@@ -15,8 +15,8 @@ use sc_kernel::{Ctx, TaskKey};
 use sc_sat::{Budget, SatKnobs};
 use sc_synth::codes::SYN0602;
 use sc_synth::{
-    BitRefinement, BitSubject, EquivPortKnobs, HierKnobs, HoldConstants, HoldInputs, RemoveUnread,
-    SynthKnobs, TOPS, Tops, applied_in, run_pass, tops_in,
+    BitRefinement, BitSubject, EquivPortKnobs, HierKnobs, HoldConstants, HoldInputs,
+    RegisterCorrespondence, RemoveUnread, SynthKnobs, TOPS, Tops, applied_in, run_pass, tops_in,
 };
 use sc_word::{WORD, WordIr};
 use schemars::JsonSchema;
@@ -71,8 +71,89 @@ pub struct UnreadRemoval {
     pub gates_removed: u32,
     /// The register bits of the design before.
     pub registers_before: u32,
+    /// The register correspondence of `synth.seq_sweep`.
+    pub seq: SeqSweep,
     /// The register bits of the design after.
     pub registers_after: u32,
+}
+
+/// What the register correspondence (`synth.seq_sweep`) did: simulation candidates, what the
+/// induction proved and applied, and the cost of the proof. All zero with the knob off.
+#[derive(Debug, Default, Serialize, JsonSchema)]
+pub struct SeqSweep {
+    /// The registers that stayed at one value in the simulation.
+    pub candidate_const: u32,
+    /// The registers that stayed equal to or opposite to another register in the simulation.
+    pub candidate_merge: u32,
+    /// The register bits replaced by a constant (proved by induction).
+    pub proved_const: u32,
+    /// The register bits merged into another register (equal or opposite, proved).
+    pub merged: u32,
+    /// The candidates refuted by a counterexample.
+    pub refuted: u32,
+    /// The candidates dropped on the conflict budget or the round cap.
+    pub undecided: u32,
+    /// The rounds of the induction, summed over the modules.
+    pub rounds: u32,
+    /// The solver calls.
+    pub calls: u64,
+    /// The conflicts of all calls.
+    pub conflicts: u64,
+}
+
+/// The register correspondence of `synth.seq_sweep`, through the runner, with its notes.
+fn seq_sweep(ctx: &mut Ctx, subject: &mut BitSubject) -> Result<SeqSweep, Diagnostic> {
+    if !SynthKnobs::from_values(&ctx.env.knobs)?.seq_sweep {
+        return Ok(SeqSweep::default());
+    }
+    let check = CheckKnobs::from_values(&ctx.env.knobs)?;
+    let sat = SatKnobs::from_values(&ctx.env.knobs)?;
+    let opts = CheckOpts {
+        sim_words: u32::try_from(check.sim_words).unwrap_or(u32::MAX),
+        budget: Budget::conflicts(u64::try_from(sat.inproc_conflicts).unwrap_or(1)),
+        escalation: 0,
+        members: MEMBER_TRIES,
+        local: check.local_match,
+        seed: ctx.env.rng(TaskKey(3)).next_u64(),
+    };
+    let (mut pass, refinement) = RegisterCorrespondence::new(opts);
+    run_pass(&mut ctx.env, &mut pass, subject, &refinement)?;
+    let sum = |f: fn(&sc_synth::ModuleSweep) -> u32| -> u32 { pass.modules.iter().map(f).sum() };
+    let out = SeqSweep {
+        candidate_const: sum(|m| m.candidate_const),
+        candidate_merge: sum(|m| m.candidate_merge),
+        proved_const: pass.constants(),
+        merged: pass.merged(),
+        refuted: sum(|m| m.refuted),
+        undecided: sum(|m| m.undecided),
+        rounds: sum(|m| m.rounds),
+        calls: pass.total(|m| m.calls),
+        conflicts: pass.total(|m| m.conflicts),
+    };
+    for d in pass.notes() {
+        ctx.env.emit(d);
+    }
+    Ok(out)
+}
+
+/// The metrics of the register correspondence.
+#[allow(clippy::cast_precision_loss, reason = "counts far below 2^52")]
+fn seq_metrics(ctx: &mut Ctx, seq: &SeqSweep) {
+    for (name, v) in [
+        ("seq_candidate_const", f64::from(seq.candidate_const)),
+        ("seq_candidate_merge", f64::from(seq.candidate_merge)),
+        ("seq_proved_const", f64::from(seq.proved_const)),
+        ("seq_merged", f64::from(seq.merged)),
+        ("seq_refuted", f64::from(seq.refuted)),
+        ("seq_undecided", f64::from(seq.undecided)),
+        ("seq_rounds", f64::from(seq.rounds)),
+        ("seq_calls", seq.calls as f64),
+        ("seq_conflicts", seq.conflicts as f64),
+    ] {
+        ctx.env
+            .events
+            .metric(None, &format!("synth.remove_unread.{name}"), v);
+    }
 }
 
 impl UnreadRemoval {
@@ -88,6 +169,7 @@ impl UnreadRemoval {
             hold_reset_none: 0,
             hold_reset_other: 0,
             gates_removed: 0,
+            seq: SeqSweep::default(),
             registers_before: registers,
             registers_after: registers,
         }
@@ -170,6 +252,7 @@ pub(super) fn hold_inputs(values: &sc_api::knob::KnobValues) -> Result<HoldInput
             .map(|(port, level)| (port.clone(), level != "low"))
             .collect(),
         clock,
+        seq_sweep: SynthKnobs::from_values(values)?.seq_sweep,
     })
 }
 
@@ -242,6 +325,10 @@ command = "synth.remove_unread"
         )
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one command in phases: hold, correspondence, removal"
+    )]
     fn run(&self, ctx: &mut Ctx, p: RemoveUnreadParams) -> Result<UnreadRemoval, Diagnostic> {
         ctx.env.job.check()?;
         let snap = ctx.db.snapshot();
@@ -273,6 +360,7 @@ command = "synth.remove_unread"
         } else {
             HoldCounts::default()
         };
+        let seq = seq_sweep(ctx, &mut subject)?;
         let mut pass = RemoveUnread::default();
         run_pass(&mut ctx.env, &mut pass, &mut subject, &BitRefinement)?;
         let out = UnreadRemoval {
@@ -286,6 +374,7 @@ command = "synth.remove_unread"
             hold_reset_none: held.none,
             hold_reset_other: held.other,
             gates_removed: pass.removed.iter().map(|r| r.gates).sum(),
+            seq,
             registers_before: registers(bit),
             registers_after: registers(&subject.ir),
         };
@@ -303,10 +392,11 @@ command = "synth.remove_unread"
                 .events
                 .metric(None, &format!("synth.remove_unread.{name}"), f64::from(v));
         }
+        seq_metrics(ctx, &out.seq);
         for d in pass.notes() {
             ctx.env.emit(d);
         }
-        if pass.removed.is_empty() {
+        if pass.removed.is_empty() && out.seq.proved_const + out.seq.merged == 0 {
             return Ok(out);
         }
         let mut t = ctx.db.begin();

@@ -342,6 +342,14 @@ pub const SYN1009: Code = Code::error("SYN1009");
 pub const SYN1010: Code = Code::error("SYN1010");
 /// The flat copy cannot keep a wire.
 pub const SYN1011: Code = Code::error("SYN1011");
+/// Register bits replaced by a constant or merged into another register.
+pub const SYN1101: Code = Code::note("SYN1101");
+/// Register correspondence candidates dropped on the conflict budget or the round cap.
+pub const SYN1102: Code = Code::note("SYN1102");
+/// The register correspondence result does not refine its input.
+pub const SYN1103: Code = Code::error("SYN1103");
+/// Registers that the netlist lacks, proved constant or merged by `synth.check`.
+pub const SYN1104: Code = Code::note("SYN1104");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -1177,5 +1185,25 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1011,
         summary: "the flat copy cannot keep a wire",
         explanation: "A module of the tree has a wire that the copy cannot keep: the output of an instance of a module drives it (the driver would be the logic of the callee, not a cell), or a member of it has no copy. The copy keeps the wires of the tree as the wires of the one module, merged through the `inout` ports of the modules between. The message names the module and the wire. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1101,
+        summary: "register bits replaced by a constant or merged into another",
+        explanation: "Per module, the flops that `synth.seq_sweep` proved by induction to stay at one constant, or to stay equal to or the complement of another flop, and replaced by that constant or by the other flop. The message names the module, both counts, the number of candidates that the simulation found and the rounds of the induction. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1102,
+        summary: "register correspondence candidates dropped on the budget",
+        explanation: "Per module, the candidates of the register correspondence that a solver call could not decide within `sat.inproc_conflicts` conflicts, or that were dropped because the rounds of the induction reached their cap. A dropped candidate is never applied; the registers stay as they were. The message names the module and the count. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1103,
+        summary: "the register correspondence result does not refine its input",
+        explanation: "The self-check of `synth.seq_sweep` proved the final set of relations again on the input and rebuilt the result from the input and the set. Either a relation is not closed under the step (or not decided again), or the result is not the input with the proved registers replaced. The pass is wrong. The Bit IR is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1104,
+        summary: "registers that the netlist lacks, proved constant or merged",
+        explanation: "`synth.check` found flops of the frozen Word IR that the netlist lacks and proved by induction on the golden side that each is a constant, or equal to or the complement of a flop that the netlist has, and compared the golden side with them substituted. The message names the module and the counts. Severity: note.",
     },
 ];

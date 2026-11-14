@@ -1,0 +1,553 @@
+//! Register correspondence: constant registers and equal or opposite registers, found by
+//! simulation and proved by induction.
+//!
+//! The method is signal correspondence restricted to registers [@vaneijk00; @mishchenko08,
+//! sections 3.2 and 3.3]: random simulation forms the candidate classes (`sim.rs`), the
+//! classes are proved together by induction and refined to a fixed point (`induct.rs`), and
+//! the proved relations are applied: a constant register is replaced by its constant, an equal
+//! or opposite register by the representative of its class (or its complement). The gates and
+//! registers that nothing reads then go with `RemoveUnread`.
+//!
+//! The reading of x and of the start of a register (design page "Semantics", rules "Free
+//! start" and "Paired start" of the equivalence check): a register without an initial value
+//! starts at any 0 or 1 on both sides, the claim is that for every start of the implementation
+//! some start of gold has equal outputs, and the implementation may take either value where
+//! gold has an x. So a register that provably never changes after its start may be replaced by
+//! a constant that the tool chooses, and two registers that provably stay equal once equal may
+//! be merged: both remove starts of the implementation, and each start that remains behaves as
+//! a start of the input. The base case of the papers is then not needed: the relations only have
+//! to hold in some start state, and a closed set of relations has one (a class has one value,
+//! a constant class one constant). A register is a candidate only when it is a flop; latches,
+//! clock gates, cell and instance outputs and module inputs are free in every step.
+//!
+//! Relation to `HoldConstants`: this pass finds in one module what the hold pass finds there
+//! (a register that holds its reset value is a constant that is closed under the step) and
+//! also registers without a reset and equal registers. The hold pass stays for what this one
+//! does not do: the facts that cross module boundaries (a constant port of an instance that
+//! every parent ties, the reset facts that give the value a register starts at) and runs first.
+//! After `synth.inline` the body is one module, so this pass sees every instance in its own
+//! context.
+//!
+//! Soundness: nothing is applied without a round of the induction that proved the whole set
+//! (`induct::fixed_point` ends with such a round). A candidate that is refuted or not decided
+//! within the conflict budget is dropped. `SeqRefinement`, the self-check of the runner, proves
+//! the final set again on the input with no search and rebuilds the result as the input with
+//! the proved registers replaced; `synth.check` proves the set again on the golden side
+//! (`check.rs`), where the registers that the netlist lacks are the ones to remove.
+//!
+//! Parallel: one task per module (costed by node count), inside a module the simulation runs
+//! `sim::COLUMNS` columns in parallel and the induction runs one task per cost-packed group of
+//! obligations; the result does not depend on the thread count. The serial parts are the
+//! topological order of a module (one pass over its gates), the sort of the class keys of a
+//! simulation round, the cutting of the obligations into tasks and the merge of verdicts, each
+//! one pass over the registers or the gates of the module. Memory: threads times the larger of
+//! the simulation tables (`COLUMNS * nodes * 8` bytes) and one induction task (`induct`).
+
+#![allow(
+    clippy::many_single_char_names,
+    clippy::cast_possible_truncation,
+    reason = "short names for the nodes of the formulas; the node count of a design is below 2^32 (`MAX_NODES`), so a local number fits a `u32`"
+)]
+
+pub(crate) mod check;
+mod induct;
+mod model;
+mod sim;
+
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
+
+use sc_api::diag::Diagnostic;
+use sc_bit::{BModuleId, BitIr, Lit, NodeId};
+use sc_check::CheckOpts;
+use sc_kernel::{Env, Job, try_map, try_map_costed};
+
+use self::induct::Rel;
+use self::model::Model;
+use crate::codes::{SYN1101, SYN1102, SYN1103};
+use crate::runner::{Mismatch, Pass, Refinement};
+use crate::sweep::BitSubject;
+
+/// A proved relation of one register, by node ID.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Proved {
+    /// The register is this constant.
+    Const(bool),
+    /// The register equals `rep`, complemented when `inv`.
+    Eq {
+        /// The representative.
+        rep: NodeId,
+        /// Whether the register is the complement.
+        inv: bool,
+    },
+}
+
+/// What the analysis of one module found and did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModuleSweep {
+    /// The module name.
+    pub module: String,
+    /// The flops of the module.
+    pub registers: u32,
+    /// Constant candidates of the simulation.
+    pub candidate_const: u32,
+    /// Merge candidates (registers that join a class of another).
+    pub candidate_merge: u32,
+    /// Constants proved and applied.
+    pub proved_const: u32,
+    /// Registers merged into another (equal or opposite) and applied.
+    pub proved_merge: u32,
+    /// Obligations refuted by a counterexample.
+    pub refuted: u32,
+    /// Obligations dropped on the conflict budget or the round cap.
+    pub undecided: u32,
+    /// Simulation rounds, steps per lane, induction rounds, solver calls and conflicts.
+    pub sim_rounds: u32,
+    /// Steps run in every lane.
+    pub sim_steps: u64,
+    /// Rounds of the fixed point.
+    pub rounds: u32,
+    /// Solver calls.
+    pub calls: u64,
+    /// Conflicts of all calls.
+    pub conflicts: u64,
+    /// Tasks of all rounds.
+    pub tasks: u64,
+}
+
+/// The final set of a module: the relation of each register that has one, by node ID, sorted.
+pub type ModuleSet = Vec<(NodeId, Proved)>;
+
+/// The result of the analysis of one module.
+pub(crate) struct Analysis {
+    pub(crate) set: ModuleSet,
+    pub(crate) sweep: ModuleSweep,
+    pub(crate) work: u64,
+}
+
+fn mix(mut z: u64) -> u64 {
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// Which registers may be removed and which may only serve as representatives.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Scope {
+    /// The registers that are not candidates at all: nothing reads them.
+    pub unread: BTreeSet<NodeId>,
+    /// When set, only these registers are removed (the registers that the netlist lacks); a
+    /// representative is a register that is not in it, when the class has one.
+    pub removable: Option<BTreeSet<NodeId>>,
+}
+
+/// The most times the refuted registers of a class are tried against another representative.
+const RETRIES: u32 = 4;
+
+/// Finds and proves the relations of module `m`.
+///
+/// # Errors
+/// The errors of the job (`KRN0002`, `KRN0003`).
+#[allow(
+    clippy::too_many_lines,
+    reason = "one analysis in phases, each commented"
+)]
+pub(crate) fn analyse(
+    ir: &BitIr,
+    m: BModuleId,
+    opts: &CheckOpts,
+    scope: &Scope,
+    job: &Job,
+) -> Result<Option<Analysis>, Diagnostic> {
+    let Some(model) = Model::new(ir, m) else {
+        return Ok(None);
+    };
+    let nr = model.regs.len();
+    if nr == 0 {
+        return Ok(None);
+    }
+    let live = |r: usize| !scope.unread.contains(&model.regs[r].id);
+    let may_remove = |r: usize| {
+        scope
+            .removable
+            .as_ref()
+            .is_none_or(|s| s.contains(&model.regs[r].id))
+    };
+    let seed = mix(opts.seed ^ mix(u64::from(m.raw()) + 1));
+    let cand = sim::candidates(&model, seed);
+    let mut rel = vec![Rel::Keep; nr];
+    let mut sweep = ModuleSweep {
+        module: ir.module_name(m).to_owned(),
+        registers: u32::try_from(nr).unwrap_or(u32::MAX),
+        sim_rounds: cand.rounds,
+        sim_steps: cand.steps,
+        ..ModuleSweep::default()
+    };
+    // The classes: registers with equal keys that are not constant, in register order.
+    let mut by_key: Vec<((u64, u64), u32)> = (0..nr)
+        .filter(|&r| live(r) && !cand.constant[r])
+        .map(|r| (cand.key[r], u32::try_from(r).unwrap_or(u32::MAX)))
+        .collect();
+    by_key.sort_unstable();
+    let mut i = 0;
+    while i < by_key.len() {
+        let mut j = i + 1;
+        while j < by_key.len() && by_key[j].0 == by_key[i].0 {
+            j += 1;
+        }
+        if j - i >= 2 {
+            let class = &by_key[i..j];
+            // The representative: a register that stays (not removable) when there is one,
+            // else the first.
+            let rep = class
+                .iter()
+                .map(|c| c.1 as usize)
+                .find(|&r| !may_remove(r))
+                .unwrap_or(class[0].1 as usize);
+            for &(_, r) in class {
+                let r = r as usize;
+                if r != rep && may_remove(r) {
+                    rel[r] = Rel::Eq {
+                        rep: u32::try_from(rep).unwrap_or(u32::MAX),
+                        inv: cand.reference[r] ^ cand.reference[rep],
+                    };
+                    sweep.candidate_merge += 1;
+                }
+            }
+        }
+        i = j;
+    }
+    for (r, slot) in rel.iter_mut().enumerate() {
+        if live(r) && cand.constant[r] && may_remove(r) {
+            *slot = Rel::Const(cand.reference[r]);
+            sweep.candidate_const += 1;
+        }
+    }
+    // The fixed point, then a new representative for each register that was refuted against its
+    // one: a class of the simulation can hold registers that differ (the simulation has not
+    // told them apart) and the representative is only the first of them. The refuted registers
+    // are tried against the next register of the class that has no relation of its own
+    // [@vaneijk00, p. 816: the class is refined]; the relations proved so far are proved again.
+    let mut tried: Vec<Vec<u32>> = vec![Vec::new(); nr];
+    for (r, x) in rel.iter().enumerate() {
+        if let Rel::Eq { rep, .. } = *x {
+            tried[r].push(rep);
+        }
+    }
+    let mut total = induct::Outcome::default();
+    for attempt in 0..RETRIES {
+        let (next, out) = induct::fixed_point(&model, rel.clone(), opts.budget, job)?;
+        total.rounds += out.rounds;
+        total.refuted += out.refuted;
+        total.undecided += out.undecided;
+        total.capped += out.capped;
+        total.calls += out.calls;
+        total.conflicts += out.conflicts;
+        total.tasks += out.tasks;
+        let refuted: Vec<usize> = (0..nr)
+            .filter(|&r| matches!(rel[r], Rel::Eq { .. }) && next[r] == Rel::Keep)
+            .collect();
+        rel = next;
+        if refuted.is_empty() || attempt + 1 == RETRIES {
+            break;
+        }
+        let mut any = false;
+        for &r in &refuted {
+            let lo = by_key.partition_point(|x| x.0 < cand.key[r]);
+            let hi = by_key.partition_point(|x| x.0 <= cand.key[r]);
+            let rep = by_key[lo..hi].iter().map(|c| c.1 as usize).find(|&m| {
+                m != r
+                    && rel[m] == Rel::Keep
+                    && !tried[r].contains(&(m as u32))
+                    && (!may_remove(m) || !refuted.contains(&m) || m < r)
+            });
+            if let Some(m) = rep {
+                rel[r] = Rel::Eq {
+                    rep: m as u32,
+                    inv: cand.reference[r] ^ cand.reference[m],
+                };
+                tried[r].push(m as u32);
+                any = true;
+            }
+        }
+        if !any {
+            break;
+        }
+    }
+    let out = total;
+    sweep.refuted = out.refuted;
+    sweep.undecided = out.undecided + out.capped;
+    sweep.rounds = out.rounds;
+    sweep.calls = out.calls;
+    sweep.conflicts = out.conflicts;
+    sweep.tasks = out.tasks;
+    let mut set: ModuleSet = Vec::new();
+    for (r, x) in rel.iter().enumerate() {
+        let id = model.regs[r].id;
+        match *x {
+            Rel::Keep => {}
+            Rel::Const(v) => {
+                sweep.proved_const += 1;
+                set.push((id, Proved::Const(v)));
+            }
+            Rel::Eq { rep, inv } => {
+                sweep.proved_merge += 1;
+                set.push((
+                    id,
+                    Proved::Eq {
+                        rep: model.regs[rep as usize].id,
+                        inv,
+                    },
+                ));
+            }
+        }
+    }
+    set.sort_by_key(|x| x.0);
+    Ok(Some(Analysis {
+        set,
+        sweep,
+        work: job.progress().done,
+    }))
+}
+
+/// The literal that replaces a proved register.
+fn replacement(p: Proved) -> Lit {
+    match p {
+        Proved::Const(false) => Lit::FALSE,
+        Proved::Const(true) => Lit::TRUE,
+        Proved::Eq { rep, inv } => Lit::new(rep, inv),
+    }
+}
+
+/// The substitution pairs of the sets, in module order.
+fn pairs_of(sets: &[(BModuleId, ModuleSet)]) -> Vec<(Lit, Lit)> {
+    sets.iter()
+        .flat_map(|(_, s)| s.iter())
+        .map(|&(id, p)| (Lit::new(id, false), replacement(p)))
+        .collect()
+}
+
+/// The proved sets that the pass hands to its refinement.
+pub type Record = Arc<Mutex<Vec<(BModuleId, ModuleSet)>>>;
+
+/// The pass: finds the relations of every module that is not a keep boundary and applies them.
+#[derive(Debug)]
+pub struct RegisterCorrespondence {
+    opts: CheckOpts,
+    record: Record,
+    /// What the last run did, by module in ID order, modules with a flop only.
+    pub modules: Vec<ModuleSweep>,
+}
+
+impl RegisterCorrespondence {
+    /// The pass and its refinement. `opts.budget` is the conflict budget of one solver call.
+    #[must_use]
+    pub fn new(opts: CheckOpts) -> (RegisterCorrespondence, SeqRefinement) {
+        let record: Record = Arc::new(Mutex::new(Vec::new()));
+        (
+            RegisterCorrespondence {
+                opts,
+                record: record.clone(),
+                modules: Vec::new(),
+            },
+            SeqRefinement { record, opts },
+        )
+    }
+
+    /// The register bits replaced by a constant by the last run.
+    #[must_use]
+    pub fn constants(&self) -> u32 {
+        self.modules.iter().map(|m| m.proved_const).sum()
+    }
+
+    /// The register bits merged into another by the last run.
+    #[must_use]
+    pub fn merged(&self) -> u32 {
+        self.modules.iter().map(|m| m.proved_merge).sum()
+    }
+
+    /// The sum of a count over the modules.
+    #[must_use]
+    pub fn total(&self, f: impl Fn(&ModuleSweep) -> u64) -> u64 {
+        self.modules.iter().map(f).sum()
+    }
+
+    /// The notes of the last run: `SYN1101` per module that lost register bits and `SYN1102`
+    /// per module with obligations that were not decided.
+    #[must_use]
+    pub fn notes(&self) -> Vec<Diagnostic> {
+        let mut out = Vec::new();
+        for s in &self.modules {
+            if s.proved_const + s.proved_merge > 0 {
+                out.push(
+                    Diagnostic::new(
+                        SYN1101,
+                        format!(
+                            "module {}: {} register bits replaced by a constant and {} merged into another, of {} candidates, in {} rounds",
+                            s.module,
+                            s.proved_const,
+                            s.proved_merge,
+                            s.candidate_const + s.candidate_merge,
+                            s.rounds
+                        ),
+                    )
+                    .with_payload(serde_json::json!({
+                        "module": s.module,
+                        "constants": s.proved_const,
+                        "merged": s.proved_merge,
+                        "candidates": s.candidate_const + s.candidate_merge,
+                        "refuted": s.refuted,
+                        "rounds": s.rounds,
+                    })),
+                );
+            }
+            if s.undecided > 0 {
+                out.push(Diagnostic::new(
+                    SYN1102,
+                    format!(
+                        "module {}: {} candidates were dropped on the conflict budget or the round cap",
+                        s.module, s.undecided
+                    ),
+                ));
+            }
+        }
+        out
+    }
+}
+
+/// The unread registers of module `m`, which are no candidates.
+fn unread_regs(ir: &BitIr, mods: &[BModuleId]) -> BTreeSet<NodeId> {
+    // One walk of the module boundary; instance inputs count as read (the walk is per
+    // module and does not look into the instance tree), so this is the conservative side.
+    let _ = mods;
+    ir.unread_nodes()
+        .map(|v| {
+            v.into_iter()
+                .filter(|&n| ir.node_kind(n) == sc_bit::NodeKind::Dff)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+impl Pass<BitSubject> for RegisterCorrespondence {
+    fn name(&self) -> &'static str {
+        "regcorr"
+    }
+
+    fn run(&mut self, subject: &mut BitSubject, env: &mut Env) -> Result<(), Diagnostic> {
+        self.modules.clear();
+        if let Ok(mut r) = self.record.lock() {
+            r.clear();
+        }
+        let ir = &subject.ir;
+        let kept: BTreeSet<u32> = subject.kept.iter().map(|m| m.raw()).collect();
+        let mods: Vec<BModuleId> = ir
+            .modules()
+            .into_iter()
+            .filter(|m| !kept.contains(&m.raw()))
+            .collect();
+        let scope = Scope {
+            unread: unread_regs(ir, &mods),
+            removable: None,
+        };
+        let cost: Vec<u64> = mods.iter().map(|&m| ir.nodes_of(m).len() as u64).collect();
+        let items: Vec<(BModuleId, u64)> = mods.iter().copied().zip(cost).collect();
+        let job = &env.job;
+        let done = try_map_costed(
+            &items,
+            |x| x.1,
+            |_, &(m, _)| {
+                let child = job.child(None);
+                analyse(ir, m, &self.opts, &scope, &child)
+            },
+        )?;
+        let mut sets: Vec<(BModuleId, ModuleSet)> = Vec::new();
+        for (&(m, _), a) in items.iter().zip(done) {
+            let Some(a) = a else { continue };
+            job.charge(a.work)?;
+            self.modules.push(a.sweep);
+            if !a.set.is_empty() {
+                sets.push((m, a.set));
+            }
+        }
+        let pairs = pairs_of(&sets);
+        if !pairs.is_empty() {
+            subject.ir.replace_uses_many(&pairs)?;
+        }
+        if let Ok(mut r) = self.record.lock() {
+            *r = sets;
+        }
+        Ok(())
+    }
+}
+
+/// The self-check of the pass: the final set is proved again on the input with no search, and
+/// the result is the input with the proved registers replaced.
+#[derive(Debug)]
+pub struct SeqRefinement {
+    record: Record,
+    opts: CheckOpts,
+}
+
+/// The relations of `set` as a table over the registers of `model`, or the first ID that is
+/// not a flop of the module.
+fn table(model: &Model, set: &ModuleSet) -> Result<Vec<Rel>, NodeId> {
+    let find = |id: NodeId| model.ids.binary_search(&id).ok();
+    let reg_at = |id: NodeId| find(id).map(|k| model.reg_of[k]).filter(|&r| r != u32::MAX);
+    let mut rel = vec![Rel::Keep; model.regs.len()];
+    for &(id, p) in set {
+        let r = reg_at(id).ok_or(id)? as usize;
+        rel[r] = match p {
+            Proved::Const(v) => Rel::Const(v),
+            Proved::Eq { rep, inv } => Rel::Eq {
+                rep: reg_at(rep).ok_or(rep)?,
+                inv,
+            },
+        };
+    }
+    Ok(rel)
+}
+
+impl Refinement<BitSubject> for SeqRefinement {
+    fn check(
+        &self,
+        before: &BitSubject,
+        after: &BitSubject,
+        env: &Env,
+        _patterns: u32,
+    ) -> Result<Vec<Mismatch>, Diagnostic> {
+        let fail = |what: String| Err(Diagnostic::new(SYN1103, what));
+        let sets = self.record.lock().map(|r| r.clone()).unwrap_or_default();
+        if sets.is_empty() {
+            return if before.ir.content_eq(&after.ir) {
+                Ok(Vec::new())
+            } else {
+                fail("the pass proved nothing and still changed the Bit IR".to_owned())
+            };
+        }
+        let job = &env.job;
+        let verdicts = try_map(&sets, |_, (m, set)| {
+            let Some(model) = Model::new(&before.ir, *m) else {
+                return Ok(Err("the module has no model".to_owned()));
+            };
+            let rel = match table(&model, set) {
+                Ok(r) => r,
+                Err(id) => return Ok(Err(format!("{id} is not a flop of the module"))),
+            };
+            let child = job.child(None);
+            let v = induct::verify(&model, &rel, self.opts.budget, &child)?;
+            Ok(v.map_err(|e| format!("module {}: {e}", before.ir.module_name(*m))))
+        })?;
+        if let Some(Err(why)) = verdicts.into_iter().find(Result::is_err) {
+            return fail(format!("the final set is not proved again: {why}"));
+        }
+        let mut expect = before.ir.clone();
+        expect.replace_uses_many(&pairs_of(&sets))?;
+        if !expect.content_eq(&after.ir) {
+            return fail(
+                "the result is not the input with the proved registers replaced".to_owned(),
+            );
+        }
+        Ok(Vec::new())
+    }
+}

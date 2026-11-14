@@ -208,10 +208,12 @@ command = "synth.check"
         let hold = {
             // The hold step specialises the frozen Word IR side the way `synth.remove_unread`
             // did, so it runs only with `synth.hold_constants` on (the knob of the pass).
-            let has = SynthKnobs::from_values(&ctx.env.knobs)?.hold_constants
-                && !sc_synth::EquivPortKnobs::from_values(&ctx.env.knobs)?
-                    .resets
-                    .is_empty();
+            let knobs = SynthKnobs::from_values(&ctx.env.knobs)?;
+            let has = knobs.seq_sweep
+                || (knobs.hold_constants
+                    && !sc_synth::EquivPortKnobs::from_values(&ctx.env.knobs)?
+                        .resets
+                        .is_empty());
             if has {
                 Some(hold_inputs(&ctx.env.knobs)?)
             } else {

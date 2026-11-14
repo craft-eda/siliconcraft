@@ -24,6 +24,9 @@ pub struct HoldInputs {
     pub resets: Vec<(String, bool)>,
     /// The clock port, if the run names one.
     pub clock: Option<String>,
+    /// Whether `synth.seq_sweep` is on: `synth.check` then also proves the registers that the
+    /// register correspondence removed.
+    pub seq_sweep: bool,
 }
 
 /// A reset fact: the node is 1 exactly when the port bit `reset` of the list is at its active

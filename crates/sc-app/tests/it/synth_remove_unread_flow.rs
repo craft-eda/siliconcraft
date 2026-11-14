@@ -201,6 +201,10 @@ fn check_runs_no_hold_step_with_the_knob_off_whatever_equiv_resets_says() {
     c.env
         .knobs
         .insert("synth.hold_constants".into(), KnobValue::Bool(false));
+    // The register correspondence would find `spare` too; it has its own knob.
+    c.env
+        .knobs
+        .insert("synth.seq_sweep".into(), KnobValue::Bool(false));
     c.env.knobs.insert(
         "equiv.resets".into(),
         KnobValue::Map([("rst".to_owned(), "high".to_owned())].into()),

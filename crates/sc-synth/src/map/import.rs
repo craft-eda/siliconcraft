@@ -2889,6 +2889,14 @@ pub(crate) fn compare_netlist(
         done.held = held.registers;
         done.hold_rounds = held.rounds;
         done.notes = held.notes;
+        // The registers that the netlist lacks and the hold step did not explain: constants
+        // and registers merged into another (`regcorr::check`).
+        if hc.inputs.seq_sweep {
+            let hint = lacking(&gold, &imp, &by_name);
+            let merged = crate::regcorr::check::seq_golden(&mut gold, &hint, applied, opts, job)?;
+            done.held += merged.registers;
+            done.notes.extend(merged.notes);
+        }
     }
     // A clock gate is compared in its latch form on both sides, so a latch in clock-gate form
     // that the mapping took as a clock gate pairs with the latch of its read-back.

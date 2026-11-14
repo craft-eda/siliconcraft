@@ -34,7 +34,7 @@ fn env() -> Env {
 /// `s` (asynchronous set, so reset value 1, data `s | d`), `s2` (reset value 1, data `s2 & !d`),
 /// `y = q ^ p`, `z = s ^ s2`. `top(clk, rst_n, en, x)`: `u1` with `d = 0`, `u2` with `d = x`.
 /// So `q`, `p` (once `q` is known: a chain) and `s2` hold in `u1` only, and `s` holds 1 in both.
-fn design() -> (BitIr, BModuleId) {
+pub(super) fn design() -> (BitIr, BModuleId) {
     design_with(Lit::FALSE)
 }
 
@@ -99,6 +99,7 @@ fn sweep(ir: BitIr, tops: Vec<BModuleId>) -> (BitSubject, u32, u32) {
     let inputs = HoldInputs {
         resets: vec![("rst_n".to_owned(), false)],
         clock: Some("clk".to_owned()),
+        ..HoldInputs::default()
     };
     let opts = CheckOpts {
         sim_words: 4,
@@ -115,7 +116,7 @@ fn sweep(ir: BitIr, tops: Vec<BModuleId>) -> (BitSubject, u32, u32) {
     (s, hold.replaced, rm.registers())
 }
 
-fn names(ir: &BitIr, m: BModuleId) -> Vec<String> {
+pub(super) fn names(ir: &BitIr, m: BModuleId) -> Vec<String> {
     let mut v: Vec<String> = ir
         .nodes_of(m)
         .into_iter()
@@ -127,7 +128,7 @@ fn names(ir: &BitIr, m: BModuleId) -> Vec<String> {
     v
 }
 
-fn flat_top(ir: &BitIr) -> BModuleId {
+pub(super) fn flat_top(ir: &BitIr) -> BModuleId {
     let m = ir.modules();
     assert_eq!(m.len(), 1);
     m[0]
@@ -287,7 +288,16 @@ impl Sim<'_> {
 
 /// Whether the two designs give the same outputs over the same patterns, cycle by cycle, with
 /// the reset low in about one pattern of eight.
-fn same_behaviour((a, ta): (&BitIr, BModuleId), (b, tb): (&BitIr, BModuleId)) -> bool {
+fn same_behaviour(a: (&BitIr, BModuleId), b: (&BitIr, BModuleId)) -> bool {
+    same_behaviour_from(0, a, b)
+}
+
+/// [`same_behaviour`] comparing the outputs from cycle `skip` on.
+pub(super) fn same_behaviour_from(
+    skip: usize,
+    (a, ta): (&BitIr, BModuleId),
+    (b, tb): (&BitIr, BModuleId),
+) -> bool {
     let mut x = 0x5eed_u64;
     let mut rnd = move || {
         x ^= x << 13;
@@ -307,7 +317,8 @@ fn same_behaviour((a, ta): (&BitIr, BModuleId), (b, tb): (&BitIr, BModuleId)) ->
         // value is then in that state, whatever value (0 or 1) it is reset to.
         let reset = if cycle == 0 { 0 } else { rnd() | rnd() | rnd() };
         let ins = [rnd(), reset, rnd(), rnd()];
-        same &= sa.cycle(ta, &ins) == sb.cycle(tb, &ins);
+        let (oa, ob) = (sa.cycle(ta, &ins), sb.cycle(tb, &ins));
+        same &= cycle < skip || oa == ob;
     }
     same
 }

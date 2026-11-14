@@ -10035,3 +10035,147 @@ digits = 2
 better = "higher"
 change = { abs = 0.05 }
 host_bound = true
+
+[[metric]]
+key = "sweep.seq.candidate_const"
+stage = "synth"
+label = "sweep: constant candidates of the simulation"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep.seq.candidate_merge"
+stage = "synth"
+label = "sweep: merge candidates of the simulation"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep.seq.proved_const"
+stage = "synth"
+label = "sweep: registers replaced by a proved constant"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep.seq.merged"
+stage = "synth"
+label = "sweep: registers merged into another, proved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep.seq.refuted"
+stage = "synth"
+label = "sweep: candidates refuted by induction"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep.seq.undecided"
+stage = "synth"
+label = "sweep: candidates dropped on the budget"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep.seq.rounds"
+stage = "synth"
+label = "sweep: induction rounds"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep.seq.calls"
+stage = "synth"
+label = "sweep: induction solver calls"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep.seq.conflicts"
+stage = "synth"
+label = "sweep: induction solver conflicts"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep_flat.seq.candidate_const"
+stage = "synth"
+label = "sweep_flat: constant candidates of the simulation"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep_flat.seq.candidate_merge"
+stage = "synth"
+label = "sweep_flat: merge candidates of the simulation"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep_flat.seq.proved_const"
+stage = "synth"
+label = "sweep_flat: registers replaced by a proved constant"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep_flat.seq.merged"
+stage = "synth"
+label = "sweep_flat: registers merged into another, proved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep_flat.seq.refuted"
+stage = "synth"
+label = "sweep_flat: candidates refuted by induction"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep_flat.seq.undecided"
+stage = "synth"
+label = "sweep_flat: candidates dropped on the budget"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep_flat.seq.rounds"
+stage = "synth"
+label = "sweep_flat: induction rounds"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep_flat.seq.calls"
+stage = "synth"
+label = "sweep_flat: induction solver calls"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep_flat.seq.conflicts"
+stage = "synth"
+label = "sweep_flat: induction solver conflicts"
+unit = ""
+digits = 0
+better = "none"

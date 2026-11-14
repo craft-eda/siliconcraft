@@ -32,6 +32,7 @@ fn inputs(resets: &[(&str, bool)], clock: Option<&str>) -> HoldInputs {
     HoldInputs {
         resets,
         clock: clock.map(str::to_owned),
+        ..HoldInputs::default()
     }
 }
 

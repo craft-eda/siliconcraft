@@ -214,6 +214,7 @@ fn inputs() -> HoldInputs {
     HoldInputs {
         resets: vec![("rst".to_owned(), true)],
         clock: Some("clk".to_owned()),
+        ..HoldInputs::default()
     }
 }
 

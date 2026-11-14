@@ -27,6 +27,7 @@ mod multi_cover;
 mod multi_delay;
 mod multi_pairs;
 mod narrow;
+mod regcorr;
 mod repeater;
 mod reuse;
 mod runner;

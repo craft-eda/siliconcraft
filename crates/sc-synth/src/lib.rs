@@ -27,6 +27,7 @@ pub mod lower;
 pub mod map;
 pub mod matchlib;
 pub mod narrow;
+pub mod regcorr;
 pub mod runner;
 pub mod specialise;
 pub mod stored;
@@ -76,6 +77,7 @@ pub use matchlib::{
     tie_cell, tie_output, usable,
 };
 pub use narrow::{NarrowCounts, NarrowDivisions, narrow_divisions};
+pub use regcorr::{ModuleSweep, RegisterCorrespondence, SeqRefinement};
 pub use runner::{Mismatch, Pass, PassReport, Refinement, Subject, run_pass};
 pub use specialise::{
     EqPremise, Equated, Forced, ModuleConstants, Premise, Propagated, check_propagation,

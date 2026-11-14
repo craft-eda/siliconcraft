@@ -1,0 +1,342 @@
+//! The register correspondence (`synth.seq_sweep`): constants and equal or opposite registers
+//! found by simulation and proved by induction.
+#![allow(
+    clippy::unwrap_used,
+    clippy::many_single_char_names,
+    reason = "tests; literals read best as a, b, m"
+)]
+
+use sc_api::knob::Knobs;
+use sc_bit::{BModuleId, BitIr, DffSpec, Lit, SetReset};
+use sc_check::CheckOpts;
+use sc_db::DpRegionTable;
+use sc_kernel::Env;
+use sc_sat::Budget;
+use sc_synth::inline::inline_flat;
+use sc_synth::{
+    BitRefinement, BitSubject, RegisterCorrespondence, RemoveUnread, SynthKnobs, run_pass,
+};
+
+use super::flat_sweep::{design, flat_top, names, same_behaviour_from};
+
+fn env() -> Env {
+    let mut env = Env::default();
+    for d in SynthKnobs::defs() {
+        env.knobs.insert(d.name, d.default);
+    }
+    env.step = "sweep".into();
+    env.seed = 1;
+    env
+}
+
+fn opts() -> CheckOpts {
+    CheckOpts {
+        sim_words: 4,
+        budget: Budget::conflicts(2000),
+        escalation: 0,
+        members: 1,
+        local: false,
+        seed: 7,
+    }
+}
+
+/// The module with the inputs `clk`, `rst_n`, `en`, `x`; `body` adds registers and returns the
+/// output literals `y0`, `y1`, ...
+fn module(body: impl FnOnce(&mut BitIr, BModuleId, [Lit; 4]) -> Vec<Lit>) -> (BitIr, BModuleId) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let ins = [
+        ir.add_input(m, "clk", 0).unwrap(),
+        ir.add_input(m, "rst_n", 0).unwrap(),
+        ir.add_input(m, "en", 0).unwrap(),
+        ir.add_input(m, "x", 0).unwrap(),
+    ];
+    for (i, l) in body(&mut ir, m, ins).into_iter().enumerate() {
+        ir.add_output(m, &format!("y{i}"), 0, l).unwrap();
+    }
+    (ir, m)
+}
+
+fn dff(ir: &mut BitIr, m: BModuleId, name: &str, spec: DffSpec) -> Lit {
+    ir.dff(m, spec, name, None).unwrap().1
+}
+
+fn plain(clk: Lit, d: Lit, en: Option<Lit>) -> DffSpec {
+    DffSpec {
+        clk,
+        d,
+        en,
+        async_ctrl: None,
+        sync_ctrl: None,
+    }
+}
+
+fn reset(clk: Lit, rst: Lit, d: Lit, en: Option<Lit>, sr: SetReset) -> DffSpec {
+    DffSpec {
+        clk,
+        d,
+        en,
+        async_ctrl: Some((rst.not(), sr)),
+        sync_ctrl: None,
+    }
+}
+
+/// A literal that is always 0 and that no folding at construction sees: `(en & x) & (en & !x)`.
+fn never(ir: &mut BitIr, m: BModuleId, en: Lit, x: Lit) -> Lit {
+    let a = ir.and(m, en, x, None).unwrap();
+    let b = ir.and(m, en, x.not(), None).unwrap();
+    ir.and(m, a, b, None).unwrap()
+}
+
+struct Run {
+    s: BitSubject,
+    pass: RegisterCorrespondence,
+    removed: u32,
+}
+
+/// The pass through the runner (verify, pass, verify, self-check), then the removal of what
+/// nothing reads.
+fn run(ir: BitIr, top: BModuleId) -> Run {
+    let mut s = BitSubject {
+        ir,
+        regions: DpRegionTable::default(),
+        libs: None,
+        tops: vec![top],
+        kept: vec![],
+    };
+    let (mut pass, refinement) = RegisterCorrespondence::new(opts());
+    run_pass(&mut env(), &mut pass, &mut s, &refinement).unwrap();
+    let mut rm = RemoveUnread::default();
+    run_pass(&mut env(), &mut rm, &mut s, &BitRefinement).unwrap();
+    Run {
+        s,
+        pass,
+        removed: rm.registers(),
+    }
+}
+
+fn top_of(ir: &BitIr) -> BModuleId {
+    ir.modules()[0]
+}
+
+#[test]
+fn a_register_stuck_at_its_reset_value_behind_an_enable_that_is_never_set() {
+    let (ir, m) = module(|ir, m, [clk, rst, en, x]| {
+        let n = never(ir, m, en, x);
+        let q = dff(ir, m, "q", reset(clk, rst, x, Some(n), SetReset::Reset));
+        let y = ir.xor(m, q, x, None).unwrap();
+        vec![y]
+    });
+    let r = run(ir.clone(), m);
+    assert_eq!(names(&r.s.ir, top_of(&r.s.ir)), Vec::<String>::new());
+    assert_eq!((r.pass.constants(), r.pass.merged(), r.removed), (1, 0, 1));
+    assert!(same_behaviour_from(0, (&ir, m), (&r.s.ir, top_of(&r.s.ir))));
+}
+
+#[test]
+fn a_chain_where_each_register_is_constant_only_given_the_one_before() {
+    // `q1` never loads; `q2` loads only while `q1` is 1; `q3` only while `q2` is 1. Each is
+    // constant 0 only if the one before is, so the proof of `q3` needs the assumptions on
+    // `q2` and `q1` together.
+    let (ir, m) = module(|ir, m, [clk, rst, en, x]| {
+        let n = never(ir, m, en, x);
+        let q1 = dff(ir, m, "q1", reset(clk, rst, x, Some(n), SetReset::Reset));
+        let e2 = ir.and(m, q1, en, None).unwrap();
+        let q2 = dff(ir, m, "q2", reset(clk, rst, x, Some(e2), SetReset::Reset));
+        let e3 = ir.and(m, q2, en, None).unwrap();
+        let q3 = dff(ir, m, "q3", reset(clk, rst, x, Some(e3), SetReset::Reset));
+        let a = ir.xor(m, q1, q2, None).unwrap();
+        let y = ir.xor(m, a, q3, None).unwrap();
+        vec![y]
+    });
+    let r = run(ir.clone(), m);
+    assert_eq!(r.pass.constants(), 3);
+    assert_eq!(r.removed, 3);
+    assert!(same_behaviour_from(0, (&ir, m), (&r.s.ir, top_of(&r.s.ir))));
+}
+
+#[test]
+fn two_equal_registers_are_merged() {
+    let (ir, m) = module(|ir, m, [clk, rst, en, x]| {
+        let a = dff(ir, m, "a", reset(clk, rst, x, Some(en), SetReset::Reset));
+        let b = dff(ir, m, "b", reset(clk, rst, x, Some(en), SetReset::Reset));
+        let y = ir.and(m, a, b, None).unwrap();
+        let z = ir.xor(m, a, b, None).unwrap();
+        vec![y, z]
+    });
+    let r = run(ir.clone(), m);
+    assert_eq!((r.pass.constants(), r.pass.merged(), r.removed), (0, 1, 1));
+    assert_eq!(names(&r.s.ir, top_of(&r.s.ir)), ["a"]);
+    assert!(same_behaviour_from(0, (&ir, m), (&r.s.ir, top_of(&r.s.ir))));
+}
+
+#[test]
+fn two_opposite_registers_are_merged_through_a_complement() {
+    // `a` resets to 0 and `b` to 1, both load `x` and `!x`: `b` is `!a` in every state they
+    // reach.
+    let (ir, m) = module(|ir, m, [clk, rst, en, x]| {
+        let a = dff(ir, m, "a", reset(clk, rst, x, Some(en), SetReset::Reset));
+        let b = dff(
+            ir,
+            m,
+            "b",
+            reset(clk, rst, x.not(), Some(en), SetReset::Set),
+        );
+        let y = ir.and(m, a, b, None).unwrap();
+        let z = ir.xor(m, a, b, None).unwrap();
+        vec![y, z]
+    });
+    let r = run(ir.clone(), m);
+    assert_eq!((r.pass.constants(), r.pass.merged(), r.removed), (0, 1, 1));
+    // `a & !a` is 0 and `a ^ !a` is 1 in every cycle. The start of `b` in the reference
+    // evaluator is 0, not its set value, so the first cycles (until `en` has loaded both) are
+    // left out: a start the relation removes.
+    assert!(same_behaviour_from(
+        20,
+        (&ir, m),
+        (&r.s.ir, top_of(&r.s.ir))
+    ));
+}
+
+#[test]
+fn a_candidate_that_simulation_suggests_and_induction_refutes_is_dropped() {
+    // `q` loads 1 when 40 inputs are all 1: random simulation never sees it, so `q` is a
+    // constant candidate. The induction finds the step that loads it.
+    let (ir, m) = module(|ir, m, [clk, rst, en, x]| {
+        let mut ins = vec![en, x];
+        for i in 0..38 {
+            ins.push(ir.add_input(m, &format!("w{i}"), 0).unwrap());
+        }
+        let mut t = ins[0];
+        for &l in &ins[1..] {
+            t = ir.and(m, t, l, None).unwrap();
+        }
+        let q = dff(ir, m, "q", reset(clk, rst, t, None, SetReset::Reset));
+        vec![q]
+    });
+    let r = run(ir, m);
+    assert_eq!(names(&r.s.ir, top_of(&r.s.ir)), ["q"]);
+    let s = &r.pass.modules[0];
+    assert_eq!((s.candidate_const, s.proved_const, s.refuted), (1, 0, 1));
+}
+
+#[test]
+fn a_register_without_a_reset_that_never_changes_is_a_constant_of_our_choice() {
+    // Rule "free start": the implementation is checked for every one of its starts, and the
+    // design is free to take one. `q` holds whatever it started at.
+    let (ir, m) = module(|ir, m, [clk, _rst, en, x]| {
+        let n = never(ir, m, en, x);
+        let q = dff(ir, m, "q", plain(clk, x, Some(n)));
+        let y = ir.xor(m, q, x, None).unwrap();
+        vec![y]
+    });
+    let r = run(ir.clone(), m);
+    assert_eq!((r.pass.constants(), r.removed), (1, 1));
+    assert!(same_behaviour_from(0, (&ir, m), (&r.s.ir, top_of(&r.s.ir))));
+}
+
+#[test]
+fn two_registers_without_a_reset_that_stay_equal_once_equal_are_merged() {
+    // Both load `x` while `en`: equal after the first load, whatever they started at.
+    let (ir, m) = module(|ir, m, [clk, _rst, en, x]| {
+        let a = dff(ir, m, "a", plain(clk, x, Some(en)));
+        let b = dff(ir, m, "b", plain(clk, x, Some(en)));
+        let y = ir.xor(m, a, b, None).unwrap();
+        vec![y]
+    });
+    let r = run(ir.clone(), m);
+    assert_eq!((r.pass.merged(), r.removed), (1, 1));
+}
+
+#[test]
+fn registers_on_different_clocks_or_controls_are_not_merged() {
+    let (ir, m) = module(|ir, m, [clk, rst, en, x]| {
+        let clk2 = ir.add_input(m, "clk2", 0).unwrap();
+        let a = dff(ir, m, "a", reset(clk, rst, x, Some(en), SetReset::Reset));
+        let b = dff(ir, m, "b", reset(clk2, rst, x, Some(en), SetReset::Reset));
+        let c = dff(ir, m, "c", plain(clk, x, Some(en)));
+        let y = ir.xor(m, a, b, None).unwrap();
+        vec![y, c]
+    });
+    let r = run(ir, m);
+    assert_eq!((r.pass.constants(), r.pass.merged(), r.removed), (0, 0, 0));
+}
+
+#[test]
+fn the_result_is_the_same_at_any_thread_count() {
+    let got = sc_kernel::determinism_check(|| {
+        let (ir, m) = module(|ir, m, [clk, rst, en, x]| {
+            let n = never(ir, m, en, x);
+            let q = dff(ir, m, "q", reset(clk, rst, x, Some(n), SetReset::Reset));
+            let a = dff(ir, m, "a", reset(clk, rst, x, Some(en), SetReset::Reset));
+            let b = dff(ir, m, "b", reset(clk, rst, x, Some(en), SetReset::Reset));
+            let y = ir.xor(m, q, a, None).unwrap();
+            vec![y, b]
+        });
+        let r = run(ir, m);
+        (
+            names(&r.s.ir, top_of(&r.s.ir)),
+            r.pass.constants(),
+            r.pass.merged(),
+            r.pass.modules[0].clone(),
+        )
+    });
+    assert_eq!((got.1, got.2), (1, 1));
+}
+
+#[test]
+fn the_flat_body_behaves_as_the_hierarchy() {
+    // `u1.d` is 0, so after the inline `u1/q` only ever loads 0 and `u1/p` follows it: both
+    // are the constant 0, a chain, while `u2` keeps its registers.
+    let (ir, top) = design();
+    let (flat, _) = inline_flat(&ir, top, &[]).unwrap();
+    let t = flat_top(&flat);
+    assert!(names(&flat, t).contains(&"u1/q".to_owned()));
+    let r = run(flat, t);
+    // The chain `u1/q`, `u1/p` goes (and the constants of the other registers with it); the
+    // instance `u2` keeps `q` and `p`.
+    let left = names(&r.s.ir, t);
+    assert!(
+        !left.contains(&"u1/q".to_owned()) && !left.contains(&"u1/p".to_owned()),
+        "{left:?}"
+    );
+    assert!(
+        left.contains(&"u2/q".to_owned()) && left.contains(&"u2/p".to_owned()),
+        "{left:?}"
+    );
+    assert!(r.pass.constants() >= 2);
+    assert!(same_behaviour_from(0, (&ir, top), (&r.s.ir, t)));
+    // `q` and `p` of the leaf alone are not constant: its inputs are free.
+    let leaf = run(ir.clone(), top);
+    let leaf_m = leaf.s.ir.modules()[0];
+    let kept = names(&leaf.s.ir, leaf_m);
+    assert!(
+        kept.contains(&"q".to_owned()) && kept.contains(&"p".to_owned()),
+        "{kept:?}"
+    );
+}
+
+#[test]
+fn a_class_whose_first_register_differs_still_merges_the_others() {
+    // `c` (the first of the class) loads `x` except when 40 inputs are all 1, which the
+    // simulation never draws, so `c`, `a` and `b` fall into one class. `a` and `b` are not
+    // equal to `c`, but they are equal to each other: they are tried against each other once
+    // the first representative is refuted.
+    let (ir, m) = module(|ir, m, [clk, rst, en, x]| {
+        let mut t = en;
+        for i in 0..38 {
+            let w = ir.add_input(m, &format!("w{i}"), 0).unwrap();
+            t = ir.and(m, t, w, None).unwrap();
+        }
+        let rare = ir.and(m, t, x, None).unwrap();
+        let dc = ir.xor(m, x, rare, None).unwrap();
+        let c = dff(ir, m, "c", reset(clk, rst, dc, None, SetReset::Reset));
+        let a = dff(ir, m, "a", reset(clk, rst, x, None, SetReset::Reset));
+        let b = dff(ir, m, "b", reset(clk, rst, x, None, SetReset::Reset));
+        let y = ir.xor(m, a, b, None).unwrap();
+        vec![y, c]
+    });
+    let r = run(ir, m);
+    assert_eq!((r.pass.merged(), r.removed), (1, 1));
+    assert_eq!(names(&r.s.ir, top_of(&r.s.ir)), ["a", "c"]);
+}
