@@ -33,6 +33,7 @@ use super::expr::{
     and_all, concat, icmp, int_const, konst, mux, nary, resize_at, slice, width as value_width,
 };
 use super::name::Layouts;
+use super::select_build::{Select, SelectKind, Signals, build};
 use super::{Cx, location};
 use crate::codes::{RTL0212, RTL0222, RTL0250};
 use crate::exchange::model::{Exchange, FieldInit, Module, Span, Type};
@@ -278,17 +279,6 @@ fn in_window(cx: &mut Cx<'_>, g: &Geom, idx: (ValueId, bool), span: &Span) -> R<
     Ok(Some(and_all(cx, &conds, span)?))
 }
 
-/// Whether the decoded read of `n` elements of `w` bits has fewer AND nodes than the tree of
-/// `mux` ops, counting a `mux` as three ANDs. The tree costs `3 (n - 1)` per bit. The decoded
-/// form costs `n` ANDs of the hits with the elements and `n - 1` ORs per bit, `2n - 1`, and the
-/// decode of the position, `n (l - 1)` ANDs at most (`l` the bits of the position), once for
-/// all `w` bits. So it is smaller when `w (n - 2) > n (l - 1)`. Readers of the same array
-/// with the same index share the decode in the Bit IR, which only makes it smaller.
-fn decoded_is_smaller(n: u64, w: u32) -> bool {
-    let l = u64::from(level_count(n));
-    n >= 4 && u64::from(w) * (n - 2) > n * (l - 1)
-}
-
 /// The number of bits that a position needs: the width of `count - 1`, at least 0.
 fn level_count(count: u64) -> u32 {
     64 - count.saturating_sub(1).leading_zeros()
@@ -329,14 +319,21 @@ pub(super) fn read_element(
         return Err(too_big(cx, span));
     }
     let levels = level_count(n);
-    let mut dflt: Option<ValueId> = None;
     // The elements, in position order.
-    let mut layer: Vec<ValueId> = Vec::new();
+    let mut entries: Vec<ValueId> = Vec::new();
     for p in 0..n {
         let low = u32::try_from(p * u64::from(ew)).map_err(|_| too_big(cx, span))?;
-        layer.push(slice(cx, base, low, ew, span)?);
+        entries.push(slice(cx, base, low, ew, span)?);
     }
-    if levels > 0 {
+    let window = in_window(cx, g, (v, signed), span)?;
+    // The arm of an invalid index: the window takes it, and the tree takes it at the leaves
+    // that no element fills.
+    let dflt = if window.is_some() || n < (1u64 << levels) {
+        Some(default_value(cx, g.elem_ty, span)?)
+    } else {
+        None
+    };
+    let picked = if levels > 0 {
         // The low bits of the position are exact inside the dimension, whatever the index
         // is outside it: the arithmetic is modular.
         let wp = levels;
@@ -351,56 +348,19 @@ pub(super) fn read_element(
                 nary(cx, OpKind::Sub, &[left, k], span)?
             }
         };
-        if decoded_is_smaller(n, ew) && n == 1u64 << levels {
-            // The decoded form: one compare of the position per element, shared by every bit
-            // and every reader, and an AND-OR of the elements with those hits.
-            let mut terms = Vec::with_capacity(layer.len());
-            for (p, e) in (0..n).zip(layer.iter()) {
-                let k = int_const(cx, wp, i128::from(p), span)?;
-                let hit = icmp(cx, Pred::Eq, pos, k, span)?;
-                let mask = resize_at(cx, hit, ew, true, span)?;
-                terms.push(nary(cx, OpKind::And, &[mask, *e], span)?);
-            }
-            layer = vec![nary(cx, OpKind::Or, &terms, span)?];
-        }
-        for j in 0..levels {
-            if layer.len() == 1 {
-                break;
-            }
-            let sel = slice(cx, pos, j, 1, span)?;
-            let mut next = Vec::with_capacity(layer.len().div_ceil(2));
-            let mut it = layer.chunks(2);
-            for pair in it.by_ref() {
-                next.push(match pair {
-                    [lo, hi] => mux(cx, sel, *hi, *lo, span)?,
-                    [lo] => {
-                        // An element beyond the last is an invalid index.
-                        let d = if let Some(d) = dflt {
-                            d
-                        } else {
-                            let d = default_value(cx, g.elem_ty, span)?;
-                            dflt = Some(d);
-                            d
-                        };
-                        mux(cx, sel, d, *lo, span)?
-                    }
-                    _ => return Err(too_big(cx, span)),
-                });
-            }
-            layer = next;
-        }
-    }
-    let tree = layer.first().copied().ok_or_else(|| too_big(cx, span))?;
-    match in_window(cx, g, (v, signed), span)? {
-        None => Ok(tree),
-        Some(inwin) => {
-            let d = if let Some(d) = dflt {
-                d
-            } else {
-                default_value(cx, g.elem_ty, span)?
-            };
-            mux(cx, inwin, tree, d, span)
-        }
+        let sel = Select {
+            kind: SelectKind::Indexed,
+            entries: &entries,
+            signals: Signals::Position { pos, width: wp },
+            default: dflt,
+        };
+        build(cx, &sel, ew, &|cx| too_big(cx, span), span)?
+    } else {
+        entries[0]
+    };
+    match (window, dflt) {
+        (Some(inwin), Some(d)) => mux(cx, inwin, picked, d, span),
+        _ => Ok(picked),
     }
 }
 

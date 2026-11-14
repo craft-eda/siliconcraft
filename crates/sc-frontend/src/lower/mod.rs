@@ -52,6 +52,7 @@ mod lvalue;
 mod module;
 mod name;
 mod proc;
+pub(super) mod select_build;
 #[cfg(test)]
 mod select_tests;
 mod seqname;

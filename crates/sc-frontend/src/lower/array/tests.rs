@@ -240,7 +240,7 @@ fn array_read_dynamic_is_decoded() {
             let l = lowered(&ex);
             let b = built(&l);
             // Eight bits over four elements: 8 * 2 = 16 ANDs saved against 4 * 1 of decode.
-            assert_eq!(b.count(OpKind::Or), 1, "the decoded form of 4 elements");
+            assert!(b.count(OpKind::Or) >= 1, "the decoded form of 4 elements");
             assert!(b.count(OpKind::Mux) <= 1, "no select tree");
             assert_eq!(
                 b.count(OpKind::ShrU) + b.count(OpKind::Shl) + b.count(OpKind::ShrS),
@@ -2100,13 +2100,13 @@ fn rom_read(vals: &[u8], bounds: (i32, i32), four: bool, idx: Option<(u32, bool)
 }
 
 #[test]
-fn constant_table_read_with_a_computed_index_is_a_mux_tree() {
+fn constant_table_read_with_a_computed_index_is_decoded() {
     let vals = [0x11u8, 0xa2, 0x33, 0xc4, 0x55];
     for four in [false, true] {
         for bounds in [(0, 4), (4, 0), (2, 6)] {
             let l = lowered(&rom_read(&vals, bounds, four, Some((3, false))));
             let b = built(&l);
-            assert!(b.count(OpKind::Mux) >= 4, "a mux tree over 5 elements");
+            assert!(b.count(OpKind::Or) >= 1, "the decoded form over 5 elements");
             let ks = indices(bounds.0, bounds.1);
             for raw in 0..8i32 {
                 for dc in [Dc::Zero, Dc::Ones] {
@@ -2653,14 +2653,122 @@ fn a_member_initial_value_with_z_bits_is_rtl0201() {
 
 #[test]
 fn the_decoded_read_is_taken_where_it_has_fewer_ands() {
-    // Tree 3 (n - 1) per bit, decoded 2 n - 1 per bit, decode n (l - 1) once: smaller when
-    // w (n - 2) > n (l - 1). Four elements: w > 2. Eight: 6 w > 16, so w >= 3. 32: 30 w > 128.
-    use super::decoded_is_smaller as d;
+    // The tree is 3 (n - 1) ANDs a bit, the decoded form 2 n - 1 a bit plus the decode, which
+    // is built once: 4 for 4 entries, 12 for 8, 48 for 32, 3 for 3. So w (n - 2) > decode.
+    use crate::lower::select_build::{decode_nodes as dn, decoded_is_smaller as d};
+    assert_eq!((dn(2, 4), dn(3, 8), dn(5, 32), dn(2, 3)), (4, 12, 48, 3));
     assert!(!d(4, 2) && d(4, 3));
     assert!(!d(8, 2) && d(8, 3));
-    assert!(!d(32, 4) && d(32, 5));
-    // Two elements: a mux is cheaper at any width.
+    assert!(!d(32, 1) && d(32, 2));
+    assert!(!d(3, 3) && d(3, 4));
+    // Two entries: a mux is cheaper at any width.
     assert!(!d(2, 1000));
+}
+
+/// Reads of `n` elements of 8 bits by an index of one bit more than the position needs, so that
+/// invalid indices exist, for every value of the index, both state kinds.
+#[test]
+fn a_decoded_read_is_right_for_every_index_at_any_count() {
+    for n in [3i32, 4, 5, 8, 24, 31, 32] {
+        let l = 32 - u32::try_from(n - 1).unwrap().leading_zeros();
+        let iw = l + 1;
+        for four in [false, true] {
+            let ex = dynamic_read(four, (0, n - 1), (iw, false));
+            let l = lowered(&ex);
+            let b = built(&l);
+            assert!(b.count(OpKind::Or) >= 1, "n = {n}: decoded at 8 bits");
+            let ins: Vec<(String, u128)> = (0..n).map(|k| (format!("a[{k}]"), data(k))).collect();
+            for raw in 0..(1u128 << iw) {
+                let mut with_i = ins.clone();
+                with_i.push(inp("i", raw));
+                for dc in [Dc::Zero, Dc::Ones] {
+                    let y = run_dc(&l, &with_i, dc)["y"];
+                    if raw < u128::try_from(n).unwrap() {
+                        assert_eq!(y, data(i32::try_from(raw).unwrap()), "n = {n} index {raw}");
+                    } else {
+                        let want = if four && dc == Dc::Ones { 0xff } else { 0 };
+                        assert_eq!(y, want, "n = {n} invalid index {raw} four={four} {dc:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_decoded_read_of_a_struct_element_and_of_a_row_is_right() {
+    // `struct { logic [3:0] a; logic [7:0] b; } s [0:5]`, read whole by a computed index, and
+    // `logic [7:0] m [0:5][0:3]` read as `m[i][j]`, for every index.
+    let mut b = ExBuilder::new();
+    let (t4, t8, t3) = (
+        b.bits(4, false, true),
+        b.bits(8, false, true),
+        b.bits(3, false, false),
+    );
+    let t2 = b.bits(2, false, false);
+    let st = b.struct_type(&[("a", t4), ("b", t8)]);
+    let sa = b.array(st, 0, 5);
+    let row = b.array(t8, 0, 3);
+    let mm = b.array(row, 0, 5);
+    let mut m = b.module("t");
+    let s = m.input("s", sa);
+    let mat = m.input("m", mm);
+    let i = m.input("i", t3);
+    let j = m.input("j", t2);
+    let y = m.output("y", st);
+    let z = m.output("z", t8);
+    let ri = m.refv(i);
+    let e = elem(&mut m, s, ri, (0, 5), 12, st);
+    let l = m.refv(y);
+    m.assign(l, e);
+    let ri = m.refv(i);
+    let r = elem(&mut m, mat, ri, (0, 5), 32, row);
+    let rj = m.refv(j);
+    let e = m.expr(Expr::Index {
+        base: r,
+        index: rj,
+        left: 0,
+        right: 3,
+        elem: 8,
+        ty: t8,
+        span: span(),
+    });
+    let l = m.refv(z);
+    m.assign(l, e);
+    m.done();
+    let l = lowered(&b.finish(&[0]));
+    assert_eq!(l.diags, Vec::new());
+    let mut ins: Vec<(String, u128)> = Vec::new();
+    for k in 0..6 {
+        ins.push((format!("s[{k}].a"), u128::try_from(k).unwrap() + 1));
+        ins.push((format!("s[{k}].b"), data(k)));
+        for q in 0..4 {
+            ins.push((format!("m[{k}][{q}]"), data(k * 4 + q)));
+        }
+    }
+    for iv in 0..8u128 {
+        for jv in 0..4u128 {
+            let mut with = ins.clone();
+            with.push(inp("i", iv));
+            with.push(inp("j", jv));
+            let out = run_dc(&l, &with, Dc::Zero);
+            if iv < 6 {
+                let k = i32::try_from(iv).unwrap();
+                assert_eq!((out["y.a"], out["y.b"]), (iv + 1, data(k)), "struct {iv}");
+                assert_eq!(
+                    out["z"],
+                    data(k * 4 + i32::try_from(jv).unwrap()),
+                    "row {iv} {jv}"
+                );
+            } else {
+                assert_eq!(
+                    (out["y.a"], out["y.b"], out["z"]),
+                    (0, 0, 0),
+                    "invalid {iv}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

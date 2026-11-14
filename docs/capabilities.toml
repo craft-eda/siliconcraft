@@ -477,7 +477,7 @@ reference = "none"
 status = "done"
 issues = [1298]
 own = true
-note = "A computed read of an unpacked array of a power of two elements, at least four, is an `icmp` of the position per element, ANDed with the element and ORed, where the AND count of the form (`w (n - 2) > n (l - 1)`) is below that of the `mux` tree; the Bit IR shares the decode among bits and readers. Any other read is the tree."
+note = "A computed read of an unpacked array of at least three elements, is an `icmp` of the position per element, ANDed with the element and ORed, where the AND count of the form is below that of the `mux` tree; the decode is built once for the bits and shared by arrays read with the same index. Any other read is the tree. Multi-way selects are built by one function (`lower/select_build.rs`); only the array read uses it."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
