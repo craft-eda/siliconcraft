@@ -19,6 +19,8 @@ use std::collections::BTreeMap;
 use sc_bit::{BModuleId, BitIr, Lit, NodeId};
 use sc_core::id::LibCellId;
 
+use std::sync::RwLock;
+
 use sc_kernel::{TASK_COST, WaveStats};
 
 use super::cost::{CostModel, MinArea};
@@ -337,18 +339,52 @@ impl Ranking for Unit {
     fn settle(&self, (): &mut (), _: usize, _: Option<&Cut>) {}
 }
 
-/// The answers of a cost model to [`CostModel::cut`], cached by `(k, tt)` for one chunk.
+/// The answers of a cost model to [`CostModel::cut`], cached by `(k, tt)`: the memo of one chunk.
 type PriceMemo = BTreeMap<(u8, u64), f64>;
+
+/// The value of `key`: from the memo of the chunk, else from the memo that all chunks share, else
+/// made by `make` and put in both. The value is a pure function of the key, so what the chunks
+/// find in the shared memo, and in what order, does not change a result; the canonical form of a
+/// function of six inputs costs far more than the lookups, and a design has few functions.
+fn memoised<V: Copy>(
+    local: &mut BTreeMap<(u8, u64), V>,
+    shared: &RwLock<BTreeMap<(u8, u64), V>>,
+    key: (u8, u64),
+    make: impl FnOnce() -> V,
+) -> V {
+    if let Some(&v) = local.get(&key) {
+        return v;
+    }
+    let found = shared.read().ok().and_then(|m| m.get(&key).copied());
+    let v = found.unwrap_or_else(|| {
+        let v = make();
+        if let Ok(mut w) = shared.write() {
+            w.insert(key, v);
+        }
+        v
+    });
+    local.insert(key, v);
+    v
+}
 
 /// Cuts priced by a cost model: the area flow.
 struct Priced<'a, C: CostModel + ?Sized> {
     cost: &'a C,
+    /// The prices found so far by any chunk.
+    shared: RwLock<PriceMemo>,
 }
 
-impl<C: CostModel + ?Sized> Priced<'_, C> {
+impl<'a, C: CostModel + ?Sized> Priced<'a, C> {
+    fn new(cost: &'a C) -> Priced<'a, C> {
+        Priced {
+            cost,
+            shared: RwLock::new(PriceMemo::new()),
+        }
+    }
+
     fn price(&self, memo: &mut PriceMemo, tt: u64, k: usize) -> f64 {
         let k = k as u8;
-        *memo.entry((k, tt)).or_insert_with(|| self.cost.cut(tt, k))
+        memoised(memo, &self.shared, (k, tt), || self.cost.cut(tt, k))
     }
 }
 
@@ -475,7 +511,7 @@ pub(in crate::map) fn priced_in<C: CostModel + ?Sized>(
     cost: &C,
     chunk_cost: u64,
 ) -> (Cuts, WaveStats) {
-    engine_cuts::enumerate(body, &Priced { cost }, limits(lim), chunk_cost)
+    engine_cuts::enumerate(body, &Priced::new(cost), limits(lim), chunk_cost)
 }
 
 /// As [`enumerate_priced_nodes`], with the cuts of each node ranked as `t.rank` says.
@@ -562,10 +598,10 @@ pub(crate) fn enumerate_timed_slots_with<C: CostModel + ?Sized>(
     let body = Body::new(ir, m, nodes, None);
     let lim = limits((k, keep, slot));
     match t.rank {
-        CutRank::Area => engine_cuts::enumerate(&body, &Priced { cost }, lim, TASK_COST).0,
+        CutRank::Area => engine_cuts::enumerate(&body, &Priced::new(cost), lim, TASK_COST).0,
         CutRank::Arrival { area_slot } => {
             let rank = Timed {
-                price: Priced { cost },
+                price: Priced::new(cost),
                 clock: Arrivals::new(lib, t, area_slot, &body),
             };
             engine_cuts::enumerate(&body, &rank, lim, chunk_cost).0
@@ -593,6 +629,8 @@ struct Arrivals<'a> {
     wire_d: Vec<Fs>,
     /// By local index: the arrival of a source.
     source: Vec<Fs>,
+    /// The cells found so far by any chunk.
+    shared: RwLock<CellMemo>,
 }
 
 impl<'a> Arrivals<'a> {
@@ -639,6 +677,7 @@ impl<'a> Arrivals<'a> {
             load,
             wire_d,
             source,
+            shared: RwLock::new(CellMemo::new()),
         }
     }
 
@@ -646,7 +685,7 @@ impl<'a> Arrivals<'a> {
     /// is needed.
     fn cell(&self, memo: &mut CellMemo, tt: u64, k: u8) -> Option<CellPick> {
         let (lib, model) = (self.lib, self.t.model);
-        *memo.entry((k, tt)).or_insert_with(|| {
+        memoised(memo, &self.shared, (k, tt), || {
             let ms = lib.matches(tt, k);
             let cell = ms.first()?.cell;
             let plain = ms
