@@ -35,6 +35,7 @@ use std::sync::Arc;
 
 use sc_drc::{Class, Engine, Owner, Rule, Scope, Shape, Store};
 
+use super::counters::Counters;
 use super::graph::{
     CLS_DOWN, CLS_HI, CLS_LO, CLS_START, CLS_UP, EMPTY, END_DOWN, END_UP, END_WIRE, FIXED, HELD,
     Kit, LayerUse, MANY, NONE, WindowGraph, gap_strip, gap_violates,
@@ -117,6 +118,8 @@ pub(super) struct WindowOut {
     pub states: u64,
     /// Nodes taken from the queue.
     pub pops: u64,
+    /// The counters of the window.
+    pub ctr: Counters,
     /// Searches run.
     pub searches: u64,
     /// Wire ends extended for the minimum area.
@@ -1663,6 +1666,7 @@ pub(super) fn route_window(
     let mut search = Search::new(nodes, states, nl, size, options.margin as u16);
     let pops0 = search.work.pops;
     let base = queue_on.then(|| graph.marks.clone());
+    let base_bytes = base.as_ref().map_or(0, super::graph::Marks::bytes);
     let mut router = Router {
         kit,
         input,
@@ -1769,6 +1773,13 @@ pub(super) fn route_window(
         );
     }
     out.pops = search.work.pops - pops0;
+    let (track, line) = router.graph.node_split();
+    out.ctr = std::mem::take(&mut search.ctr);
+    out.ctr.graph(out.nodes, track, line, out.states);
+    out.ctr.marks_bytes.add(router.graph.marks.bytes());
+    out.ctr.base_bytes.add(base_bytes);
+    out.ctr.tables_bytes.add(search.table_bytes());
+    out.ctr.record_bytes.add(search.work.record_bytes());
     out
 }
 
@@ -1997,9 +2008,27 @@ pub(super) struct Search {
     states: usize,
     size: (usize, usize),
     margin: u16,
+    /// What the searches of the window did.
+    pub(super) ctr: Counters,
 }
 
 impl Search {
+    /// The bytes of the search records the work holds.
+    pub(super) fn record_bytes(&self) -> u64 {
+        self.work.record_bytes()
+    }
+
+    /// The bytes of the node tables and the guide flags.
+    pub(super) fn table_bytes(&self) -> u64 {
+        (self.target.capacity() * 4
+            + self.price.capacity() * 4
+            + self.pad.capacity()
+            + self.pad_at.capacity() * 4
+            + self.root_at.capacity() * 4
+            + self.in_tree.capacity() * 4
+            + self.guide.capacity()) as u64
+    }
+
     /// The memory of a window of `nodes` nodes and `states` search states over `layers` layers
     /// and `size` `GCell`s.
     pub(super) fn new(
@@ -2028,6 +2057,7 @@ impl Search {
             states,
             size,
             margin,
+            ctr: Counters::default(),
         }
     }
 }
@@ -2324,7 +2354,23 @@ pub(super) fn grow_tree(
             let was_first = first;
             first = false;
             out.searches += 1;
-            let Some(found) = s.work.run(&view, sources) else {
+            let (pops0, pushes0) = (s.work.pops, s.work.pushes);
+            let found = s.work.run(&view, sources);
+            let boxed: u64 = (0..view.g.grids.len())
+                .map(|l| {
+                    let (i0, i1, c0, c1) = view.region[l];
+                    u64::from(i1.saturating_sub(i0))
+                        * u64::from(c1.saturating_sub(c0))
+                        * u64::from(view.g.grids[l].k)
+                })
+                .sum();
+            s.ctr.search(
+                s.work.pops - pops0,
+                s.work.pushes - pushes0,
+                boxed,
+                s.states as u64,
+            );
+            let Some(found) = found else {
                 out.failed = true;
                 break;
             };

@@ -2389,3 +2389,65 @@ fn a_via_dropped_onto_a_small_planar_pin_gets_a_stub_for_the_minimum_area() {
         r.routes[0]
     );
 }
+
+#[test]
+fn the_counters_of_the_first_pass_count_its_searches_and_graph() {
+    // One window of 3 layers, 10 tracks of each by 12 coordinates: the straight route of 9 steps
+    // pops 10 states, and its box is the whole window.
+    let i = input(1, vec![net(7, vec![term(100, 500, 0), term(1900, 500, 0)])]);
+    let e = store_of(tech(|_| {}), Vec::new());
+    let r = pass(&i, &e, &options());
+    let c = &r.first;
+    assert_eq!((c.searches, c.pops, c.pushes), (1, 10, 23));
+    assert_eq!(c.searches, r.stats.searches);
+    assert_eq!(c.pops, r.stats.pops);
+    assert_eq!(c.pops_per_search.count(), 1);
+    assert_eq!((c.pops_per_search.sum(), c.pops_per_search.max()), (10, 10));
+    assert_eq!((c.box_states.sum(), c.box_permille.max()), (360, 1000));
+    assert_eq!(c.windows, 1);
+    assert_eq!((c.nodes.sum, c.track_nodes.sum, c.line_nodes.sum), (360, 360, 0));
+    assert_eq!((c.states.sum, c.states.max), (360, 360));
+    // The marks hold 5 words per node and 6 with the line ends; the records 16 bytes per state.
+    assert_eq!(c.marks_bytes.max, 360 * 11 * 4);
+    assert_eq!(c.record_bytes.max, 360 * 16);
+    assert_eq!((c.refused, c.refused_same), (0, 0));
+    assert_eq!(r.repair.search.windows, 0);
+}
+
+#[test]
+fn a_pin_off_the_tracks_adds_nodes_on_a_line_made_for_it() {
+    let i = input(1, vec![net(7, vec![term(300, 550, 0), term(1500, 500, 0)])]);
+    let e = store_of(tech(|_| {}), Vec::new());
+    let r = pass(&i, &e, &options());
+    let c = &r.first;
+    // The row 550 is a line on each layer it crosses: 12 nodes beside the 370 of the tracks.
+    assert_eq!((c.nodes.sum, c.track_nodes.sum, c.line_nodes.sum), (382, 370, 12));
+}
+
+#[test]
+fn the_repair_counts_its_windows_and_the_ones_it_refused() {
+    let block = Shape {
+        layer: 0,
+        owner: Owner::Blockage(0),
+        rect: rect(1750, 450, 1950, 550),
+        class: Class::Fixed,
+    };
+    let i = input(
+        1,
+        vec![
+            net(1, vec![term(100, 500, 0), term(1900, 500, 0)]),
+            net(2, vec![term(700, 500, 0), term(1300, 500, 0)]),
+        ],
+    );
+    let e = store_of(tech(|_| {}), vec![block]);
+    let r = pass(&i, &e, &cheap(30));
+    let rep = &r.repair;
+    let kept: u64 = rep.iterations.iter().map(|x| x.kept).sum();
+    let c = &rep.search;
+    assert_eq!(c.refused + rep.endgame.refused, kept);
+    // Five windows with a net to route, the first of them accepted; each refusal after the
+    // first meets the same area, the same shapes around it and the same metal of its nets.
+    assert_eq!((c.windows, c.searches, c.refused, c.refused_same), (5, 7, 4, 3));
+    assert_eq!(kept, 4);
+    assert!(c.refused_pops <= c.pops && c.refused_busy_ns <= c.busy_ns);
+}

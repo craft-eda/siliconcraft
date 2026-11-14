@@ -365,6 +365,58 @@ fn grid_patterns(v: &[i32]) -> Vec<(i32, u32, i32)> {
 /// The violations after each pass by the 1-based number of the pass: the repair iterations (0 is
 /// the first pass), or the first pass alone with the final count `last` when the repair did not
 /// run.
+/// The counters of a phase as metrics `route.detailed.ctr.<phase>.*` (times in nanoseconds; the
+/// percentiles of a histogram are the low end of their bucket, within an eighth above 16).
+#[allow(clippy::cast_precision_loss, reason = "counts")]
+fn emit_counters(
+    ev: &mut sc_api::event::EventBuf,
+    phase: &str,
+    c: &sc_route::detailed::counters::Counters,
+) {
+    let mut put = |name: &str, v: u64| {
+        ev.metric(
+            None,
+            &format!("route.detailed.ctr.{phase}.{name}"),
+            v as f64,
+        );
+    };
+    put("searches", c.searches);
+    put("pops", c.pops);
+    put("pushes", c.pushes);
+    for (name, h) in [
+        ("pops_per_search", &c.pops_per_search),
+        ("box_states", &c.box_states),
+        ("box_permille", &c.box_permille),
+    ] {
+        put(&format!("{name}.p50"), h.quantile(1, 2));
+        put(&format!("{name}.p90"), h.quantile(9, 10));
+        put(&format!("{name}.p99"), h.quantile(99, 100));
+        put(&format!("{name}.max"), h.max());
+    }
+    put("box_states.sum", c.box_states.sum());
+    put("windows", c.windows);
+    for (name, s) in [
+        ("nodes", c.nodes),
+        ("track_nodes", c.track_nodes),
+        ("line_nodes", c.line_nodes),
+        ("states", c.states),
+        ("marks_bytes", c.marks_bytes),
+        ("base_bytes", c.base_bytes),
+        ("tables_bytes", c.tables_bytes),
+        ("record_bytes", c.record_bytes),
+    ] {
+        put(&format!("{name}.sum"), s.sum);
+        put(&format!("{name}.max"), s.max);
+    }
+    put("refused", c.refused);
+    put("refused_same", c.refused_same);
+    put("refused_searches", c.refused_searches);
+    put("refused_pops", c.refused_pops);
+    put("busy_ns", c.busy_ns);
+    put("refused_busy_ns", c.refused_busy_ns);
+    put("refused_same_busy_ns", c.refused_same_busy_ns);
+}
+
 fn per_pass(
     iterations: &[sc_route::detailed::repair::RepairIter],
     last: u64,
@@ -873,6 +925,34 @@ params = { }
                         *n as f64,
                     );
                 }
+            }
+        }
+        {
+            let mut all = r.first.clone();
+            all.merge(&r.repair.search);
+            all.merge(&r.repair.endgame);
+            for (phase, c) in [
+                ("first", &r.first),
+                ("repair", &r.repair.search),
+                ("endgame", &r.repair.endgame),
+                ("all", &all),
+            ] {
+                emit_counters(&mut ctx.env.events, phase, c);
+            }
+            let ev = &mut ctx.env.events;
+            for (at, rss, hwm) in std::iter::once(&("first_end", r.rss_first.0, r.rss_first.1))
+                .chain(r.repair.rss.iter())
+            {
+                ev.metric(
+                    None,
+                    &format!("route.detailed.mem.{at}.rss_kib"),
+                    *rss as f64,
+                );
+                ev.metric(
+                    None,
+                    &format!("route.detailed.mem.{at}.peak_kib"),
+                    *hwm as f64,
+                );
             }
         }
         Ok(RouteDetailedOut {

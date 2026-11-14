@@ -339,6 +339,27 @@ pub(super) const END_DOWN: usize = 1;
 pub(super) const END_WIRE: usize = 2;
 
 impl Marks {
+    /// The bytes the marks hold.
+    pub fn bytes(&self) -> u64 {
+        let v = [
+            &self.wire_short,
+            &self.wire_space,
+            &self.via_short,
+            &self.via_space,
+            &self.via_gap,
+            &self.end,
+        ]
+        .iter()
+        .map(|x| x.capacity() * 4)
+        .sum::<usize>();
+        let w = self
+            .ww
+            .iter()
+            .map(|m| (m.short.capacity() + m.space.capacity() + m.gap.capacity()) * 4)
+            .sum::<usize>();
+        (v + w) as u64
+    }
+
     /// The mark of `kind` (`END_*`) at `node` on the high (`hi`) or the low side along the wires.
     #[inline]
     pub fn end_at(&self, node: usize, kind: usize, hi: bool) -> u32 {
@@ -614,6 +635,19 @@ impl WindowGraph {
                 ww: Vec::new(),
             },
         }
+    }
+
+    /// The nodes on the lines that are tracks of their layer, and on the lines made for access
+    /// points.
+    pub fn node_split(&self) -> (u64, u64) {
+        let (mut track, mut line) = (0u64, 0u64);
+        for g in &self.grids {
+            let off = g.off_track.iter().filter(|&&o| o).count() as u64;
+            let nc = g.coords.len() as u64;
+            line += off * nc;
+            track += (g.lines.len() as u64 - off) * nc;
+        }
+        (track, line)
     }
 
     /// The layer of a grid node.

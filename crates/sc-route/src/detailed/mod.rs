@@ -23,6 +23,7 @@
     reason = "net, window and crossing counts below 2^31 of a pass"
 )]
 
+pub mod counters;
 pub(crate) mod graph;
 pub(crate) mod prep;
 pub mod repair;
@@ -281,6 +282,10 @@ pub struct DetailedResult {
     pub stats: DetailedStats,
     /// The repair, per iteration.
     pub repair: repair::RepairReport,
+    /// The counters of the first pass.
+    pub first: counters::Counters,
+    /// The resident set and its peak in KiB after the first pass.
+    pub rss_first: (u64, u64),
     /// The notes of the pass, in layer order.
     pub notes: Vec<Diagnostic>,
 }
@@ -713,7 +718,9 @@ pub fn route(
     };
     let mut routes: Vec<RoutedNet> = vec![RoutedNet::default(); input.nets.len()];
     let mut picks: Vec<window::Pick> = Vec::new();
+    let mut first = counters::Counters::default();
     for r in &results {
+        first.merge(&r.ctr);
         stats.searches += r.searches;
         stats.pops += r.pops;
         stats.max_nodes = stats.max_nodes.max(r.nodes);
@@ -755,6 +762,7 @@ pub fn route(
     };
     let orig = input;
     let input = chosen_input.as_ref().unwrap_or(input);
+    let rss_first = counters::resident_kib();
     let mut report = repair::RepairReport::default();
     // The terminals the repair ended at, per net; empty where the input's stand.
     let mut final_terms: Vec<Vec<Terminal>> = Vec::new();
@@ -827,6 +835,8 @@ pub fn route(
         opens,
         stats,
         repair: report,
+        first,
+        rss_first,
         notes,
     })
 }

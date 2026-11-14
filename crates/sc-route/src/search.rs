@@ -197,6 +197,8 @@ pub struct SearchWork {
     queue: Dial,
     /// Nodes taken from the queue since the work was made.
     pub pops: u64,
+    /// Nodes put in the queue since the work was made.
+    pub pushes: u64,
 }
 
 impl SearchWork {
@@ -207,6 +209,12 @@ impl SearchWork {
             recs: vec![FRESH; n],
             ..SearchWork::default()
         }
+    }
+
+    /// The bytes of the records held.
+    #[must_use]
+    pub fn record_bytes(&self) -> u64 {
+        (self.recs.len() * std::mem::size_of::<Rec>()) as u64
     }
 
     /// The records held.
@@ -239,6 +247,7 @@ impl SearchWork {
         let epoch = self.epoch;
         let closed = epoch | CLOSED;
         self.queue.reset(graph.ring());
+        let mut pushes = 0u64;
         for (v, c) in sources {
             let r = &mut self.recs[v as usize];
             if r.epoch == epoch && r.g <= c {
@@ -250,6 +259,7 @@ impl SearchWork {
                 epoch,
             };
             self.queue.push(c + graph.heuristic(v), v);
+            pushes += 1;
         }
         let mut pops = 0u64;
         let mut found = None;
@@ -277,6 +287,7 @@ impl SearchWork {
             let (back, nback) = self.ancestors(graph, e);
             if let Some(s) = graph.stop(e, &back[..nback]) {
                 self.queue.push(g + s, e | STOP);
+                pushes += 1;
             }
             let (recs, queue) = (&mut self.recs, &mut self.queue);
             graph.edges(e, &back[..nback], |u, c, h| {
@@ -294,12 +305,14 @@ impl SearchWork {
                         epoch,
                     };
                     if fresh {
+                        pushes += 1;
                         queue.push(ng + h, u);
                     }
                 }
             });
         }
         self.pops += pops;
+        self.pushes += pushes;
         found
     }
 

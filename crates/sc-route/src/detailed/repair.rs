@@ -128,6 +128,7 @@ use sc_drc::{Class, Engine, Owner, Rule, Shape, Tech, Violation};
 use sc_kernel::Job;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::counters::Counters;
 use super::graph::{Kit, LayerUse, Marks, WindowGraph};
 use super::prep::{NetGuide, Piece, Window as PrepWindow, cell_of, gap};
 use super::window::{
@@ -231,6 +232,12 @@ pub struct RepairReport {
     pub best: u32,
     /// Why it stopped.
     pub stop: RepairStop,
+    /// The counters of the search iterations.
+    pub search: Counters,
+    /// The counters of the end game.
+    pub endgame: Counters,
+    /// The resident set and its peak in KiB at the phase boundaries.
+    pub rss: Vec<(&'static str, u64, u64)>,
 }
 
 /// A net's routed metal with the shape of each piece in the engine: a wire's shape, a via's
@@ -1419,12 +1426,17 @@ pub(super) type Window = (Vec<Routed>, u64, bool, u64, u32, ClipStat);
 /// queue (the members that start empty routed once), the nets it started empty, the nets it
 /// searched and the nets that kept their metal at the start and were searched because a violation
 /// named them.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct ClipStat {
     pub first: u64,
     pub empty: u64,
     pub searched: u64,
     pub named: u64,
+    /// The counters of the window (set by `route_plans`).
+    pub ctr: Option<Box<Counters>>,
+    /// What the window saw: its area, the metal of every net in reach, the metal of its own
+    /// nets (set by `route_plans`, for the count of windows refused again unchanged).
+    pub sig: u64,
 }
 
 /// The counters of an end-game clip (none for the search).
@@ -1441,6 +1453,7 @@ fn clip_stat(phase: &Phase, members: &[Member<'_>], tries: &[u32], first: usize)
             .zip(tries)
             .filter(|(m, t)| !m.empty && **t > 0)
             .count() as u64,
+        ..ClipStat::default()
     }
 }
 
@@ -1755,6 +1768,97 @@ fn route_plans(
     k: u32,
     phase: &Phase,
 ) -> Window {
+    if plans.is_empty() {
+        return route_plans_in(
+            kit,
+            input,
+            pins,
+            guides,
+            o,
+            prices,
+            engine,
+            w,
+            plans,
+            markers,
+            k,
+            phase,
+            &mut Probe::default(),
+        );
+    }
+    let t0 = std::time::Instant::now();
+    let mut probe = Probe::default();
+    let mut out = route_plans_in(
+        kit, input, pins, guides, o, prices, engine, w, plans, markers, k, phase, &mut probe,
+    );
+    let ns = u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX);
+    let mut ctr = probe.ctr;
+    if ctr.windows == 0 {
+        // The window was cut before its graph was built.
+        ctr.windows = 1;
+    }
+    ctr.busy_ns = ns;
+    if out.2 {
+        ctr.refused = 1;
+        ctr.refused_searches = ctr.searches;
+        ctr.refused_pops = ctr.pops;
+        ctr.refused_busy_ns = ns;
+    }
+    out.5.ctr = Some(Box::new(ctr));
+    out.5.sig = probe.sig;
+    out
+}
+
+/// What `route_plans_in` hands back besides the window: its counters and its signature.
+#[derive(Default)]
+struct Probe {
+    ctr: Counters,
+    sig: u64,
+}
+
+/// What a window saw: its area, the shapes around it (the sum of their hashes, so the order does
+/// not matter) and the metal and terminals of its own nets.
+fn signature(w: &RWin, context: &[Shape], plans: &[RipPlan]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let one = |f: &dyn Fn(&mut std::hash::DefaultHasher)| {
+        let mut h = std::hash::DefaultHasher::new();
+        f(&mut h);
+        h.finish()
+    };
+    let mut sum = one(&|h| w.rect.hash(h));
+    for s in context {
+        sum = sum.wrapping_add(one(&|h| s.hash(h)));
+    }
+    for p in plans {
+        sum = sum.wrapping_add(one(&|h| {
+            p.net.hash(h);
+            p.terms.hash(h);
+            for x in &p.inside {
+                (x.a, x.b, x.layer).hash(h);
+            }
+            for v in &p.inside_vias {
+                (v.via, v.at).hash(h);
+            }
+        }));
+    }
+    sum
+}
+
+#[allow(clippy::too_many_arguments, reason = "route_plans and its probe")]
+fn route_plans_in(
+    kit: &Kit<'_>,
+    input: &DetailedInput,
+    pins: &Pins<'_>,
+    guides: &[NetGuide],
+    o: &DetailedOptions,
+    prices: Prices,
+    engine: &Engine,
+    w: &RWin,
+    plans: &[RipPlan],
+    markers: &[Marker],
+    k: u32,
+    phase: &Phase,
+    probe: &mut Probe,
+) -> Window {
     let none: Vec<Routed> = vec![None; plans.len()];
     if plans.is_empty() {
         return (none, 0, false, 0, 0, ClipStat::default());
@@ -1805,6 +1909,13 @@ fn route_plans(
         return (none, 0, false, plans.len() as u64, 0, ClipStat::default());
     }
     drop(uses);
+    let (track, line) = graph.node_split();
+    probe.ctr.graph(
+        u64::from(graph.n_nodes),
+        track,
+        line,
+        u64::from(graph.n_states),
+    );
     let mut terms: Vec<Vec<Term>> = Vec::with_capacity(plans.len());
     for (p, set) in plans.iter().zip(&sets) {
         let now = pins.terminals(p.net);
@@ -1917,6 +2028,7 @@ fn route_plans(
         let id = input.nets[p.net as usize].id;
         context.extend(p.keep.iter().map(|w| wire_shape(kit, w, id)));
     }
+    probe.sig = signature(w, &context, plans);
     // In an end-game clip the nets that are no member cannot be routed again there: their metal
     // is held, at the routed price, and no violation names it.
     let movable: Vec<u32> = {
@@ -1990,7 +2102,7 @@ fn route_plans(
         })
         .collect();
     let live = vec![true; members.len()];
-    run_queue(
+    let out = run_queue(
         kit,
         input,
         o,
@@ -2007,7 +2119,14 @@ fn route_plans(
         phase.inner.max(1),
         phase,
         grown(w.rect, gap(kit)),
-    )
+    );
+    let mut ctr = std::mem::take(&mut search.ctr);
+    ctr.marks_bytes.add(router.graph.marks.bytes());
+    ctr.base_bytes.add(base.bytes());
+    ctr.tables_bytes.add(search.table_bytes());
+    ctr.record_bytes.add(search.record_bytes());
+    probe.ctr.merge(&ctr);
+    out
 }
 
 /// Per terminal of `p` the other points of its pin that lie in the window `rect` (half open, as
@@ -3051,6 +3170,8 @@ impl Repair<'_> {
             Engine::build(tech, shapes, sc_drc::Scope::Routed)
         })?;
         let engine = &mut built;
+        let (rss, hwm) = super::counters::resident_kib();
+        report.rss.push(("repair_built", rss, hwm));
         let tiles = check_tiles(engine, Partition::Adaptive)?;
         let mut by_tile: Vec<Vec<Violation>> = {
             let e: &Engine = engine;
@@ -3104,6 +3225,8 @@ impl Repair<'_> {
         let mut totals: Vec<i128> = vec![i128::from(best.0)];
         // The phase and where in the trace it began: the stop rules count from there.
         let mut phase = Phase::search(o);
+        let mut refused_seen: std::collections::BTreeMap<(i32, i32, i32, i32), u64> =
+            std::collections::BTreeMap::new();
         let (mut phase_at, mut phase_k) = (0usize, 0u32);
         report.stop = RepairStop::Iterations;
         for k in 1..=o.iterations {
@@ -3297,7 +3420,25 @@ impl Repair<'_> {
                     let mut new_ids: Vec<u32> = Vec::new();
                     let mut add: Vec<Shape> = Vec::new();
                     let mut what: Vec<Landed> = Vec::new();
-                    for (ps, (routed, _, kept, failed, most, clip)) in plans.iter().zip(&outs) {
+                    for (wi, (ps, (routed, _, kept, failed, most, clip))) in
+                        plans.iter().zip(&outs).enumerate()
+                    {
+                        if let Some(c) = &clip.ctr {
+                            let mut c = (**c).clone();
+                            if *kept {
+                                let r = wins[mine[wi] as usize].rect;
+                                let key = (r.lo.x, r.lo.y, r.hi.x, r.hi.y);
+                                if refused_seen.insert(key, clip.sig) == Some(clip.sig) {
+                                    c.refused_same = 1;
+                                    c.refused_same_busy_ns = c.busy_ns;
+                                }
+                            }
+                            if clash {
+                                report.endgame.merge(&c);
+                            } else {
+                                report.search.merge(&c);
+                            }
+                        }
                         if *kept {
                             stat.kept += 1;
                         }
@@ -3464,6 +3605,8 @@ impl Repair<'_> {
             match next_step(o, &phase, &totals, phase_at, best.1, phase_k, k) {
                 Next::Go => {}
                 Next::Switch => {
+                    let (rss, hwm) = super::counters::resident_kib();
+                    report.rss.push(("search_end", rss, hwm));
                     phase = Phase::clash(o);
                     (phase_at, phase_k) = (totals.len() - 1, k);
                 }
@@ -3474,6 +3617,8 @@ impl Repair<'_> {
             }
         }
         report.best = best.1;
+        let (rss, hwm) = super::counters::resident_kib();
+        report.rss.push(("repair_end", rss, hwm));
         Ok((best_routes, best_terms, report))
     }
 }
