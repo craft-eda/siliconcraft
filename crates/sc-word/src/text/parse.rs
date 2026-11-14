@@ -14,6 +14,7 @@ use sc_irtext::{Tok, check_layout, error_at as err, lex};
 use super::{
     MAX_CONST_WORDS, MAX_TEXT_BYTES, Span, TextError, dialect, kind_from_text, pred_from_text,
 };
+use crate::attach::{Member, MemberOf};
 use crate::bits::Bits;
 use crate::codes::{WRD0115, WRD0201, WRD0202, WRD0203, WRD0204, WRD0205, WRD0206, WRD0207};
 use crate::ids::{MAX_WIDTH, NONE, ValueId, WModuleId};
@@ -54,6 +55,36 @@ struct ModuleAst<'a> {
     name: String,
     name_span: Span,
     lines: Vec<Line<'a>>,
+    inouts: Vec<InoutAst>,
+    attaches: Vec<AttachAst>,
+}
+
+struct InoutAst {
+    name: String,
+    width: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MemberKind {
+    Port,
+    Pin,
+    Drive,
+}
+
+struct MemberAst {
+    kind: MemberKind,
+    /// The port, or the instance.
+    first: String,
+    /// The pin or the output of the instance; empty for a port.
+    second: String,
+    lo: u32,
+    hi: u32,
+    span: Span,
+}
+
+struct AttachAst {
+    name: String,
+    members: Vec<MemberAst>,
 }
 
 struct Ast<'a> {
@@ -108,6 +139,8 @@ impl<'a> P<'a> {
         self.c.expect(&Tok::LBrace, "`{`")?;
         self.c.end_of_line()?;
         let mut lines = Vec::new();
+        let mut inouts = Vec::new();
+        let mut attaches = Vec::new();
         loop {
             let t = self.c.peek().clone();
             match t.tok {
@@ -120,12 +153,67 @@ impl<'a> P<'a> {
                         name,
                         name_span,
                         lines,
+                        inouts,
+                        attaches,
                     });
                 }
                 Tok::Eof => return self.c.fail(t.span, "the module is not closed by `}`"),
+                _ if self.c.is_ident("inout") => {
+                    self.c.pos += 1;
+                    let (name, _) = self.c.string("the port name")?;
+                    self.c.expect(&Tok::Colon, "`:` and the type")?;
+                    let (width, _) = self.ty()?;
+                    self.c.end_of_line()?;
+                    inouts.push(InoutAst { name, width });
+                }
+                _ if self.c.is_ident("attach") => {
+                    self.c.pos += 1;
+                    attaches.push(self.attach()?);
+                }
                 _ => lines.push(self.line(library)?),
             }
         }
+    }
+
+    /// `attach "wire" member, member, ...`; the keyword is read.
+    fn attach(&mut self) -> R<AttachAst> {
+        let (name, _) = self.c.string("the name of the wire")?;
+        let mut members = Vec::new();
+        loop {
+            let t = self.c.bump();
+            let kind = match (t.tok == Tok::Ident).then(|| self.c.text(t.span)) {
+                Some("port") => MemberKind::Port,
+                Some("pin") => MemberKind::Pin,
+                Some("drive") => MemberKind::Drive,
+                _ => return self.c.fail(t.span, "expected `port`, `pin` or `drive`"),
+            };
+            let (first, _) = self.c.string("a name")?;
+            let second = if kind == MemberKind::Port {
+                String::new()
+            } else {
+                self.c.string("the pin name")?.0
+            };
+            let (lo, lo_span) = self.c.dec("the lowest bit")?;
+            self.c.expect(&Tok::DotDot, "`..`")?;
+            let (hi, hi_span) = self.c.dec("one past the highest bit")?;
+            members.push(MemberAst {
+                kind,
+                first,
+                second,
+                lo,
+                hi,
+                span: Span {
+                    start: t.span.start,
+                    end: hi_span.end.max(lo_span.end),
+                },
+            });
+            if self.c.peek().tok != Tok::Comma {
+                break;
+            }
+            self.c.pos += 1;
+        }
+        self.c.end_of_line()?;
+        Ok(AttachAst { name, members })
     }
 
     fn line(&mut self, library: bool) -> R<Line<'a>> {
@@ -355,6 +443,16 @@ struct Resolved {
     bits: Option<Bits>,
 }
 
+/// A member of an attach entry with its names resolved: the index of the `inout` port, or of
+/// the line of the instance, and the index of the pin or output.
+struct RMember {
+    kind: MemberKind,
+    first: usize,
+    second: u32,
+    lo: u32,
+    hi: u32,
+}
+
 /// The constant of a line, or the diagnostic that says why not.
 fn constant(
     src: &str,
@@ -391,7 +489,7 @@ fn constant(
 )]
 /// Resolves the names of the tree: values, regions and callees. Returns per module and line
 /// what the build needs, or every diagnostic.
-fn resolve(ast: &Ast<'_>, src: &str, file: &str) -> Result<Vec<Vec<Resolved>>, Vec<Diagnostic>> {
+fn resolve(ast: &Ast<'_>, src: &str, file: &str) -> Result<Resolution, Vec<Diagnostic>> {
     let mut diags = Vec::new();
     let mut regions = Regions::declare(&ast.regions, &WRD0203, file, &mut diags);
     let mut modules: BTreeMap<&str, u32> = BTreeMap::new();
@@ -411,6 +509,7 @@ fn resolve(ast: &Ast<'_>, src: &str, file: &str) -> Result<Vec<Vec<Resolved>>, V
     let mut next = 0u32;
     let mut budget = 0usize;
     let mut out = Vec::new();
+    let mut wires = Vec::new();
     for m in &ast.modules {
         let mut names: BTreeMap<&str, u32> = BTreeMap::new();
         for l in &m.lines {
@@ -476,14 +575,122 @@ fn resolve(ast: &Ast<'_>, src: &str, file: &str) -> Result<Vec<Vec<Resolved>>, V
                 bits,
             });
         }
+        wires.push(resolve_wires(ast, m, &lines, &modules, file, &mut diags));
         out.push(lines);
     }
     regions.report_unused(&WRD0207, "op", file, &mut diags);
     if diags.is_empty() {
-        Ok(out)
+        Ok(Resolution { lines: out, wires })
     } else {
         Err(diags)
     }
+}
+
+/// What the name pass gives the build.
+struct Resolution {
+    lines: Vec<Vec<Resolved>>,
+    /// Per module and attach entry: its members.
+    wires: Vec<Vec<Vec<RMember>>>,
+}
+
+/// Resolves the members of the attach entries of module `m`: ports, instances by name and the
+/// pins and outputs of their callees.
+fn resolve_wires(
+    ast: &Ast<'_>,
+    m: &ModuleAst<'_>,
+    lines: &[Resolved],
+    modules: &BTreeMap<&str, u32>,
+    file: &str,
+    diags: &mut Vec<Diagnostic>,
+) -> Vec<Vec<RMember>> {
+    let _ = modules;
+    let mut insts: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (i, l) in m.lines.iter().enumerate() {
+        if let Extra::Inst { name, .. } = &l.extra {
+            insts.entry(name.as_str()).or_default().push(i);
+        }
+    }
+    let mut out = Vec::new();
+    for a in &m.attaches {
+        let mut members = Vec::new();
+        for mem in &a.members {
+            let bad = |msg: String| err(WRD0202, mem.span, file, msg);
+            match mem.kind {
+                MemberKind::Port => match m.inouts.iter().position(|p| p.name == mem.first) {
+                    Some(i) => members.push(RMember {
+                        kind: mem.kind,
+                        first: i,
+                        second: 0,
+                        lo: mem.lo,
+                        hi: mem.hi,
+                    }),
+                    None => diags.push(bad(format!(
+                        "module {:?} has no inout port {:?}",
+                        m.name, mem.first
+                    ))),
+                },
+                MemberKind::Pin | MemberKind::Drive => {
+                    let found = insts.get(mem.first.as_str()).map_or(&[][..], Vec::as_slice);
+                    let line = match found {
+                        [one] => *one,
+                        [] => {
+                            diags.push(bad(format!(
+                                "module {:?} has no instance {:?}",
+                                m.name, mem.first
+                            )));
+                            continue;
+                        }
+                        _ => {
+                            diags.push(err(
+                                WRD0203,
+                                mem.span,
+                                file,
+                                format!(
+                                    "the instance name {:?} is used by more than one instance of module {:?}",
+                                    mem.first, m.name
+                                ),
+                            ));
+                            continue;
+                        }
+                    };
+                    let Some(callee) = lines[line].callee else {
+                        continue;
+                    };
+                    let callee_ast = &ast.modules[callee.index()];
+                    let index = if mem.kind == MemberKind::Pin {
+                        callee_ast.inouts.iter().position(|p| p.name == mem.second)
+                    } else {
+                        callee_ast
+                            .lines
+                            .iter()
+                            .filter(|l| l.kind == OpKind::Output)
+                            .position(|l| matches!(&l.extra, Extra::Name(n) if *n == mem.second))
+                    };
+                    match index {
+                        Some(i) => members.push(RMember {
+                            kind: mem.kind,
+                            first: line,
+                            second: u32::try_from(i).unwrap_or(NONE),
+                            lo: mem.lo,
+                            hi: mem.hi,
+                        }),
+                        None => diags.push(bad(format!(
+                            "module {:?} has no {} {:?}",
+                            callee_ast.name,
+                            if mem.kind == MemberKind::Pin {
+                                "inout port"
+                            } else {
+                                "output"
+                            },
+                            mem.second
+                        ))),
+                    }
+                }
+            }
+        }
+        out.push(members);
+    }
+    out
 }
 
 // ----- build -----
@@ -491,7 +698,7 @@ fn resolve(ast: &Ast<'_>, src: &str, file: &str) -> Result<Vec<Vec<Resolved>>, V
 /// Builds the IR. The tree resolved without errors, so every lookup succeeds.
 fn build(
     ast: &Ast<'_>,
-    resolved: &[Vec<Resolved>],
+    resolved: &Resolution,
     region_ids: &[DpRegionId],
 ) -> Result<WordIr, Diagnostic> {
     let mut ir = WordIr::new();
@@ -503,8 +710,20 @@ fn build(
             ir.add_module(&m.name)?
         });
     }
-    for ((m, ast_m), lines) in mods.iter().zip(&ast.modules).zip(resolved) {
+    // The inout ports first: an entry names the pins of a callee that may come later.
+    for (m, ast_m) in mods.iter().zip(&ast.modules) {
+        for p in &ast_m.inouts {
+            ir.add_inout(*m, &p.name, p.width)?;
+        }
+    }
+    for (((m, ast_m), lines), wires) in mods
+        .iter()
+        .zip(&ast.modules)
+        .zip(&resolved.lines)
+        .zip(&resolved.wires)
+    {
         let mut ports = [0u32; 2];
+        let mut op_ids = Vec::new();
         for (l, r) in ast_m.lines.iter().zip(lines) {
             let attr = match &l.extra {
                 Extra::Name(s) => {
@@ -535,7 +754,7 @@ fn build(
                 start: s.start,
                 end: s.end,
             });
-            ir.add_op_unchecked(
+            op_ids.push(ir.add_op_unchecked(
                 *m,
                 l.kind,
                 &r.args,
@@ -543,7 +762,30 @@ fn build(
                 &widths,
                 r.region.and_then(|i| region_ids.get(i).copied()),
                 span,
-            );
+            ));
+        }
+        for (a, members) in ast_m.attaches.iter().zip(wires) {
+            let list: Vec<Member> = members
+                .iter()
+                .map(|r| Member {
+                    of: match r.kind {
+                        MemberKind::Port => MemberOf::Port {
+                            port: u32::try_from(r.first).unwrap_or(NONE),
+                        },
+                        MemberKind::Pin => MemberOf::Pin {
+                            inst: op_ids[r.first],
+                            pin: r.second,
+                        },
+                        MemberKind::Drive => MemberOf::Drive {
+                            inst: op_ids[r.first],
+                            result: r.second,
+                        },
+                    },
+                    lo: r.lo,
+                    hi: r.hi,
+                })
+                .collect();
+            ir.add_attach(*m, &a.name, &list)?;
         }
     }
     Ok(ir)

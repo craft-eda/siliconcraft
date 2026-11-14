@@ -8,6 +8,7 @@ use sc_db::Design;
 use sc_irtext::print::{hex, loc, quote, region_lines, region_numbers, region_tag};
 
 use super::{kind_text, pred_text};
+use crate::attach::MemberOf;
 use crate::ids::{NONE, OpId, StrId, ValueId, WModuleId};
 use crate::ir::{REG_ASYNC, REG_EN_FIRST, REG_ENABLE, REG_RESET, WordIr};
 use crate::op::{OpKind, Pred};
@@ -137,6 +138,60 @@ impl Printer<'_> {
         out.push('\n');
     }
 
+    /// The `inout` ports of a module and its attach entries, after the ops.
+    fn wires(&self, m: WModuleId, out: &mut String) {
+        let ir = self.ir;
+        for p in ir.inout_ports(m) {
+            out.push_str("  inout ");
+            quote(p.name, out);
+            let _ = writeln!(out, " : i{}", p.width);
+        }
+        let inst_name = |inst: OpId| string(ir, ir.op_attr(inst)[1]).to_owned();
+        for e in ir.attach_entries(m) {
+            out.push_str("  attach ");
+            quote(e.name, out);
+            out.push(' ');
+            let mut first = true;
+            for mem in &e.members {
+                if !first {
+                    out.push_str(", ");
+                }
+                first = false;
+                match mem.of {
+                    MemberOf::Port { port } => {
+                        out.push_str("port ");
+                        quote(
+                            ir.inout_ports(m).get(port as usize).map_or("", |p| p.name),
+                            out,
+                        );
+                    }
+                    MemberOf::Pin { inst, pin } => {
+                        out.push_str("pin ");
+                        quote(&inst_name(inst), out);
+                        out.push(' ');
+                        let name = ir
+                            .inst_callee(m, inst)
+                            .and_then(|c| ir.inout_ports(c).get(pin as usize).map(|p| p.name))
+                            .unwrap_or("");
+                        quote(name, out);
+                    }
+                    MemberOf::Drive { inst, result } => {
+                        out.push_str("drive ");
+                        quote(&inst_name(inst), out);
+                        out.push(' ');
+                        let name = ir
+                            .inst_callee(m, inst)
+                            .and_then(|c| ir.output_name(c, result))
+                            .unwrap_or("");
+                        quote(name, out);
+                    }
+                }
+                let _ = write!(out, " {}..{}", mem.lo, mem.hi);
+            }
+            out.push('\n');
+        }
+    }
+
     fn reg(&self, args: &[ValueId], flags: u32, out: &mut String) {
         let _ = write!(out, " {}, {}", self.arg(args, 0), self.arg(args, 1));
         let mut i = 2;
@@ -217,6 +272,7 @@ pub fn print(ir: &WordIr, design: &Design) -> String {
         for op in &by_module[m.index()] {
             p.op(*op, &mut out);
         }
+        p.wires(m, &mut out);
         out.push_str("}\n");
     }
     out

@@ -58,6 +58,18 @@ pub const WRD0120: Code = Code::error("WRD0120");
 pub const WRD0121: Code = Code::error("WRD0121");
 /// A synchronous reset under the enable without an enable.
 pub const WRD0122: Code = Code::error("WRD0122");
+/// A wire of an attach list is also read or driven by logic.
+pub const WRD0123: Code = Code::error("WRD0123");
+/// A wire has more than one driver pin.
+pub const WRD0124: Code = Code::error("WRD0124");
+/// The members of a wire do not have one width.
+pub const WRD0125: Code = Code::error("WRD0125");
+/// A bit of an inout port is in no attach entry.
+pub const WRD0126: Code = Code::error("WRD0126");
+/// A bit is in two attach entries.
+pub const WRD0127: Code = Code::error("WRD0127");
+/// An instance named by a wire shares its name with another instance.
+pub const WRD0128: Code = Code::error("WRD0128");
 /// A syntax error in the text form.
 pub const WRD0201: Code = Code::error("WRD0201");
 /// A name in the text form is not defined.
@@ -231,9 +243,39 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A `word.reg`, `word.latch` or `word.clock_gate` has a name that is not a string of the pool, is empty, does not name exactly the bits of the op (`bit_names`: pieces such as `q[7:4]` or `m[3:0][7:0]`), or is the name of another live register, latch or clock gate of the same module. The names of the bits are the names of the elements in the Bit IR, and later passes pair elements by them, so they must be unique in a module. The message names the op, and for a repeated name the first op. Severity: error.",
     },
     CodeInfo {
+        code: WRD0128,
+        summary: "an instance on a wire shares its name",
+        explanation: "The attach entries of the text form name an instance by its name, so an instance that is a member of an entry has a name that no other instance of its module has. The message names the wire and the instance. Rename one of the instances. Severity: error.",
+    },
+    CodeInfo {
         code: WRD0122,
         summary: "reset under the enable without an enable",
         explanation: "A `word.reg` has a synchronous reset that acts only while the enable is 1 (`rst sync_en`), and no enable, or an asynchronous reset. Such a reset needs an enable to act under; a register without one has a plain synchronous reset (`rst sync`). The message names the flags. Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0123,
+        summary: "a wire is read or driven by logic",
+        explanation: "A bit of an output pin of an instance is on a wire of the attach list of its module and an op of the graph also reads it. A bit is in the graph or on a wire, never in both, so no logic reads or drives a pad wire. The message names the wire, the instance, the output and the first op that reads it. Remove the read, or take the bit off the wire. Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0124,
+        summary: "a wire has more than one driver",
+        explanation: "An attach entry has more than one member that is an output pin of an instance. A wire has at most one driver pin; the other members are `inout` ports of the module and `inout` pins of instances, which only connect. The message names the wire and the drivers. Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0125,
+        summary: "the members of a wire have different widths",
+        explanation: "The members of an attach entry are ranges of ports and pins, and all of them have the same number of bits: bit k of each member is bit k of the wire. The message names the wire and the widths. Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0126,
+        summary: "an inout port is in no attach entry",
+        explanation: "A bit of an `inout` port of a module is in no entry of the attach list of its module. An `inout` port has no value in the graph, so a bit that is on no wire connects to nothing and has no meaning. Put the port on a wire of its own (an entry with the port as its only member, named like the port) when nothing else uses it. The message names the port and the first bit. Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0127,
+        summary: "a bit is in two attach entries",
+        explanation: "A bit of a port or pin is a member of two entries of the attach list, or twice of one. A bit is on one wire. The message names the two wires and the bit. Severity: error.",
     },
     CodeInfo {
         code: WRD0201,
@@ -332,6 +374,6 @@ mod tests {
                 c.code.as_str()
             );
         }
-        assert_eq!(seen.len(), 36);
+        assert_eq!(seen.len(), 42);
     }
 }

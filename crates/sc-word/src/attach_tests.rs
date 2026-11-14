@@ -1,0 +1,724 @@
+//! Tests of the wires: the builder, the text form, the checkpoint, the verifier rules and the
+//! flattening of a pass-through.
+
+use std::sync::Arc;
+
+use sc_db::checkpoint::read_owned;
+use sc_db::{Design, DpRegionTable};
+
+use crate::tests::{db_with, registry, write_db};
+use crate::text::{Detached, parse_with, structurally_equal};
+use crate::{
+    Member, MemberOf, OpId, OpSpec, ValueId, VerifyOptions, WModuleId, WORD, WordIr, print, verify,
+};
+
+const PAD: &str = "PAD";
+const DRV: &str = "DRV";
+
+fn val(ir: &WordIr, op: OpId) -> ValueId {
+    ValueId::new(ir.op_results(op).start)
+}
+
+fn input(ir: &mut WordIr, m: WModuleId, name: &str, width: u32) -> ValueId {
+    let op = ir
+        .add_op(m, OpSpec::Input { name, width }, None, None)
+        .unwrap();
+    val(ir, op)
+}
+
+/// The cells: `PAD` has an input `oe` and an inout `pad` of 4 bits, `DRV` has an input `en` and
+/// an output `o` of 4 bits.
+fn cells(ir: &mut WordIr) -> (WModuleId, WModuleId) {
+    let pad = ir.add_library_module(PAD).unwrap();
+    let oe = input(ir, pad, "oe", 1);
+    ir.add_op(
+        pad,
+        OpSpec::LibraryOutput {
+            name: "q",
+            width: 1,
+            deps: &[oe],
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    ir.add_inout(pad, "pad", 4).unwrap();
+    let drv = ir.add_library_module(DRV).unwrap();
+    let en = input(ir, drv, "en", 1);
+    ir.add_op(
+        drv,
+        OpSpec::LibraryOutput {
+            name: "o",
+            width: 4,
+            deps: &[en],
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    (pad, drv)
+}
+
+struct Model {
+    ir: WordIr,
+    top: WModuleId,
+    pad_inst: OpId,
+    drv_inst: OpId,
+}
+
+/// `top` has the inout `io`, a pad cell and a driver cell, and one wire that joins the three.
+fn model() -> Model {
+    let mut ir = WordIr::new();
+    let (pad, drv) = cells(&mut ir);
+    let top = ir.add_module("top").unwrap();
+    let oe = input(&mut ir, top, "oe", 1);
+    ir.add_inout(top, "io", 4).unwrap();
+    let pad_inst = ir
+        .add_op(
+            top,
+            OpSpec::Inst {
+                callee: pad,
+                name: "u_pad",
+                args: &[oe],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let drv_inst = ir
+        .add_op(
+            top,
+            OpSpec::Inst {
+                callee: drv,
+                name: "u_drv",
+                args: &[oe],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    ir.add_attach(
+        top,
+        "io",
+        &[
+            Member {
+                of: MemberOf::Port { port: 0 },
+                lo: 0,
+                hi: 4,
+            },
+            Member {
+                of: MemberOf::Pin {
+                    inst: pad_inst,
+                    pin: 0,
+                },
+                lo: 0,
+                hi: 4,
+            },
+            Member {
+                of: MemberOf::Drive {
+                    inst: drv_inst,
+                    result: 0,
+                },
+                lo: 0,
+                hi: 4,
+            },
+        ],
+    )
+    .unwrap();
+    Model {
+        ir,
+        top,
+        pad_inst,
+        drv_inst,
+    }
+}
+
+fn messages(ir: &WordIr) -> Vec<(String, String)> {
+    verify(ir, &DpRegionTable::default(), &VerifyOptions::structural(0))
+        .diags
+        .into_iter()
+        .map(|d| (d.code().as_str().to_owned(), d.message))
+        .collect()
+}
+
+fn mem(of: MemberOf, lo: u32, hi: u32) -> Member {
+    Member { of, lo, hi }
+}
+
+#[test]
+fn the_model_verifies_and_a_driver_with_a_pad_pin_is_one_driver() {
+    let m = model();
+    assert_eq!(messages(&m.ir), Vec::<(String, String)>::new());
+    let entries = m.ir.attach_entries(m.top);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].name, "io");
+    assert_eq!(entries[0].members.len(), 3);
+    assert_eq!(m.ir.inout_ports(m.top)[0].name, "io");
+}
+
+#[test]
+fn the_text_form_writes_inout_and_attach_and_reads_them_back_exactly() {
+    let m = model();
+    let text = print(&m.ir, &Design::new());
+    let want = "sc.word 1\n\
+library \"PAD\" {\n  %0 = input \"oe\" : i1\n  %1 = output \"q\" %0 : i1\n  inout \"pad\" : i4\n}\n\
+library \"DRV\" {\n  %0 = input \"en\" : i1\n  %1 = output \"o\" %0 : i4\n}\n\
+module \"top\" {\n  %0 = input \"oe\" : i1\n  %1 = inst \"PAD\" \"u_pad\" (%0) : i1\n  %2 = inst \"DRV\" \"u_drv\" (%0) : i4\n  \
+inout \"io\" : i4\n  attach \"io\" port \"io\" 0..4, pin \"u_pad\" \"pad\" 0..4, drive \"u_drv\" \"o\" 0..4\n}\n";
+    assert_eq!(text, want);
+    let (back, notes) = parse_with(&text, "t", &mut Detached::default()).unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
+    assert!(structurally_equal(&m.ir, &back));
+    assert_eq!(print(&back, &Design::new()), text);
+}
+
+#[test]
+fn a_callee_that_comes_later_in_the_text_is_resolved() {
+    let m = model();
+    let text = print(&m.ir, &Design::new());
+    // The cells after the module that uses them.
+    let (cells, top) = text.split_at(text.find("module \"top\"").unwrap());
+    let header_end = cells.find('\n').unwrap() + 1;
+    let swapped = format!("{}{top}{}", &cells[..header_end], &cells[header_end..]);
+    let (back, _) = parse_with(&swapped, "t", &mut Detached::default()).unwrap();
+    // The modules keep the order of the text, and the wires name the callee pins all the same.
+    assert_eq!(print(&back, &Design::new()), swapped);
+}
+
+#[test]
+fn the_text_reader_names_what_it_cannot_find() {
+    let m = model();
+    let text = print(&m.ir, &Design::new());
+    for (from, to, code, needle) in [
+        (
+            "port \"io\" 0..4",
+            "port \"nope\" 0..4",
+            "WRD0202",
+            "has no inout port \"nope\"",
+        ),
+        (
+            "pin \"u_pad\" \"pad\"",
+            "pin \"u_pad\" \"nope\"",
+            "WRD0202",
+            "has no inout port \"nope\"",
+        ),
+        (
+            "pin \"u_pad\" \"pad\"",
+            "pin \"x\" \"pad\"",
+            "WRD0202",
+            "has no instance \"x\"",
+        ),
+        (
+            "drive \"u_drv\" \"o\"",
+            "drive \"u_drv\" \"x\"",
+            "WRD0202",
+            "has no output \"x\"",
+        ),
+        (
+            "attach \"io\" port",
+            "attach \"io\" wire",
+            "WRD0201",
+            "expected `port`, `pin` or `drive`",
+        ),
+    ] {
+        let bad = text.replace(from, to);
+        let e = parse_with(&bad, "t", &mut Detached::default()).unwrap_err();
+        assert_eq!(e[0].code().as_str(), code, "{from}: {e:?}");
+        assert!(e[0].message.contains(needle), "{from}: {}", e[0].message);
+    }
+}
+
+#[test]
+fn the_checkpoint_round_trips_the_wires_byte_for_byte() {
+    let m = model();
+    let golden = m.ir.golden();
+    let db = db_with(vec![Arc::new(m.ir.clone()), Arc::new(golden)], 0);
+    let dir = tempfile::tempdir().unwrap();
+    let w = write_db(&db, &dir.path().join("a"));
+    let (loaded, _) = read_owned(&w.file, &registry()).unwrap();
+    let snap = loaded.snapshot();
+    let got = snap.design.ext::<WordIr>(&WORD).unwrap();
+    assert!(got.content_eq(&m.ir));
+    assert_eq!(got.attach_entries(m.top), m.ir.attach_entries(m.top));
+    assert_eq!(got.inout_ports(m.top), m.ir.inout_ports(m.top));
+    let w2 = write_db(&loaded, &dir.path().join("b"));
+    assert_eq!(
+        std::fs::read(dir.path().join("a")).unwrap(),
+        std::fs::read(dir.path().join("b")).unwrap()
+    );
+    assert_eq!(w.manifest_hash, w2.manifest_hash);
+    // Wires that differ are not content equal.
+    let mut other = m.ir.clone();
+    other
+        .add_attach(m.top, "again", &[mem(MemberOf::Port { port: 0 }, 0, 1)])
+        .unwrap();
+    assert!(!other.content_eq(&m.ir));
+}
+
+#[test]
+fn the_checkpoint_loader_refuses_a_wire_that_points_out_of_range() {
+    let m = model();
+    let mut bad = m.ir.clone();
+    // A member that names an inout port that the module does not have.
+    bad.wires.member_a.set(0, [0, 99]);
+    let db = db_with(vec![Arc::new(bad)], 0);
+    let dir = tempfile::tempdir().unwrap();
+    let w = write_db(&db, &dir.path().join("a"));
+    let e = sc_api::diag::Diagnostic::from(read_owned(&w.file, &registry()).unwrap_err());
+    assert_eq!(e.code().as_str(), "DB0106");
+    assert!(
+        e.message.contains("word.attach.members.a") && e.message.contains("out of range"),
+        "{}",
+        e.message
+    );
+}
+
+#[test]
+fn a_wire_that_logic_reads_is_wrd0123() {
+    let mut m = model();
+    // An output of the module reads the driver pin that is on the wire.
+    let r = val(&m.ir, m.drv_inst);
+    m.ir.add_op(
+        m.top,
+        OpSpec::Output {
+            name: "y",
+            value: r,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let got = messages(&m.ir);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].0, "WRD0123");
+    assert_eq!(
+        got[0].1,
+        format!(
+            "u_drv.o is on the wire \"io\" of module \"top\" and wop#{} reads it: a bit is in the graph or on a wire, not both",
+            m.ir.op_count() - 1
+        )
+    );
+}
+
+#[test]
+fn a_slice_that_reads_other_bits_is_not_a_read_of_the_wire() {
+    // The wire covers bits 0..2 of the 4-bit driver output; a slice of bits 2..4 is logic that
+    // reads other bits.
+    let mut ir = WordIr::new();
+    let (pad, drv) = cells(&mut ir);
+    let _ = pad;
+    let top = ir.add_module("top").unwrap();
+    let en = input(&mut ir, top, "en", 1);
+    ir.add_inout(top, "io", 2).unwrap();
+    let d = ir
+        .add_op(
+            top,
+            OpSpec::Inst {
+                callee: drv,
+                name: "u_drv",
+                args: &[en],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let o = val(&ir, d);
+    ir.add_attach(
+        top,
+        "io",
+        &[
+            mem(MemberOf::Port { port: 0 }, 0, 2),
+            mem(MemberOf::Drive { inst: d, result: 0 }, 0, 2),
+        ],
+    )
+    .unwrap();
+    let hi = ir
+        .add_op(
+            top,
+            OpSpec::Slice {
+                a: o,
+                low: 2,
+                width: 2,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let hv = val(&ir, hi);
+    ir.add_op(
+        top,
+        OpSpec::Output {
+            name: "hi",
+            value: hv,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(messages(&ir), Vec::<(String, String)>::new());
+    let lo = ir
+        .add_op(
+            top,
+            OpSpec::Slice {
+                a: o,
+                low: 1,
+                width: 2,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let lv = val(&ir, lo);
+    ir.add_op(
+        top,
+        OpSpec::Output {
+            name: "lo",
+            value: lv,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let got = messages(&ir);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].0, "WRD0123");
+}
+
+#[test]
+fn a_wire_with_two_drivers_is_wrd0124() {
+    let mut m = model();
+    let (_, drv) = {
+        let mut found = None;
+        for x in m.ir.modules() {
+            if m.ir.module_name(x) == DRV {
+                found = Some(x);
+            }
+        }
+        (0, found.unwrap())
+    };
+    let oe = ValueId::new(m.ir.op_results(m.ir.ops_of(m.top)[0]).start);
+    let second =
+        m.ir.add_op(
+            m.top,
+            OpSpec::Inst {
+                callee: drv,
+                name: "u_drv2",
+                args: &[oe],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    m.ir.add_attach(
+        m.top,
+        "other",
+        &[
+            mem(
+                MemberOf::Drive {
+                    inst: m.drv_inst,
+                    result: 0,
+                },
+                0,
+                4,
+            ),
+            mem(
+                MemberOf::Drive {
+                    inst: second,
+                    result: 0,
+                },
+                0,
+                4,
+            ),
+        ],
+    )
+    .unwrap();
+    let got = messages(&m.ir);
+    let codes: Vec<&str> = got.iter().map(|g| g.0.as_str()).collect();
+    // The first driver is also on "io": a bit on two wires, and the new wire has two drivers.
+    assert!(codes.contains(&"WRD0124"), "{got:?}");
+    let two = got.iter().find(|g| g.0 == "WRD0124").unwrap();
+    assert_eq!(
+        two.1,
+        "the wire \"other\" of module \"top\" has 2 driver pins: u_drv.o, u_drv2.o"
+    );
+    assert!(codes.contains(&"WRD0127"), "{got:?}");
+}
+
+#[test]
+fn members_of_different_widths_are_wrd0125() {
+    let mut m = model();
+    m.ir.add_inout(m.top, "narrow", 2).unwrap();
+    m.ir.add_attach(
+        m.top,
+        "bad",
+        &[
+            mem(MemberOf::Port { port: 1 }, 0, 2),
+            mem(
+                MemberOf::Pin {
+                    inst: m.pad_inst,
+                    pin: 0,
+                },
+                0,
+                4,
+            ),
+        ],
+    )
+    .unwrap();
+    let got = messages(&m.ir);
+    let w: Vec<_> = got.iter().filter(|g| g.0 == "WRD0125").collect();
+    assert_eq!(w.len(), 1, "{got:?}");
+    assert_eq!(
+        w[0].1,
+        "the members of the wire \"bad\" of module \"top\" have different widths: narrow has 2, u_pad.pad has 4"
+    );
+}
+
+#[test]
+fn an_inout_bit_on_no_wire_is_wrd0126() {
+    let mut m = model();
+    m.ir.add_inout(m.top, "stray", 3).unwrap();
+    // A wire that covers only the low two bits of it.
+    m.ir.add_attach(m.top, "stray", &[mem(MemberOf::Port { port: 1 }, 0, 2)])
+        .unwrap();
+    let got = messages(&m.ir);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].0, "WRD0126");
+    assert_eq!(
+        got[0].1,
+        "bit 2 of the inout port \"stray\" of module \"top\" is on no wire"
+    );
+    // A port with no entry at all names bit 0.
+    let mut none = model();
+    none.ir.add_inout(none.top, "lonely", 1).unwrap();
+    let got = messages(&none.ir);
+    assert_eq!(
+        got[0].1,
+        "bit 0 of the inout port \"lonely\" of module \"top\" is on no wire"
+    );
+}
+
+#[test]
+fn a_bit_on_two_wires_is_wrd0127() {
+    let mut m = model();
+    m.ir.add_attach(m.top, "again", &[mem(MemberOf::Port { port: 0 }, 3, 4)])
+        .unwrap();
+    let got = messages(&m.ir);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].0, "WRD0127");
+    assert_eq!(
+        got[0].1,
+        "bit 3 of io is on the wires \"io\" and \"again\" of module \"top\""
+    );
+}
+
+#[test]
+fn two_instances_with_the_name_of_a_member_are_wrd0128() {
+    let mut m = model();
+    let (pad, _) = {
+        let mut found = None;
+        for x in m.ir.modules() {
+            if m.ir.module_name(x) == PAD {
+                found = Some(x);
+            }
+        }
+        (found.unwrap(), 0)
+    };
+    let oe = ValueId::new(m.ir.op_results(m.ir.ops_of(m.top)[0]).start);
+    m.ir.add_op(
+        m.top,
+        OpSpec::Inst {
+            callee: pad,
+            name: "u_pad",
+            args: &[oe],
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let got = messages(&m.ir);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].0, "WRD0128");
+    assert_eq!(
+        got[0].1,
+        "the instance \"u_pad\" on the wire \"io\" of module \"top\" shares its name with another instance"
+    );
+}
+
+#[test]
+fn the_builder_checks_references_ranges_and_names() {
+    let mut m = model();
+    let code = |r: Result<u32, sc_api::diag::Diagnostic>| r.unwrap_err().code().as_str().to_owned();
+    assert_eq!(code(m.ir.add_attach(m.top, "x", &[])), "WRD0102");
+    assert_eq!(
+        code(m.ir.add_attach(m.top, "x", &[mem(MemberOf::Port { port: 7 }, 0, 1)])),
+        "WRD0103"
+    );
+    assert_eq!(
+        code(m.ir.add_attach(m.top, "x", &[mem(MemberOf::Port { port: 0 }, 2, 9)])),
+        "WRD0101"
+    );
+    assert_eq!(code(m.ir.add_inout(m.top, "io", 4)), "WRD0105");
+    assert_eq!(code(m.ir.add_inout(m.top, "oe", 4)), "WRD0105");
+    assert_eq!(code(m.ir.add_inout(m.top, "z", 0)), "WRD0101");
+    let lib =
+        m.ir.modules()
+            .into_iter()
+            .find(|x| m.ir.is_library(*x))
+            .unwrap();
+    assert_eq!(
+        code(m.ir.add_attach(lib, "x", &[mem(MemberOf::Port { port: 0 }, 0, 1)])),
+        "WRD0118"
+    );
+    let mut g = m.ir.golden();
+    assert_eq!(code(g.add_inout(m.top, "q", 1)), "WRD0003");
+}
+
+/// A two-level pass-through: `top` has the inout `pad`, which joins the inout `p` of an instance
+/// of `mid`; `mid` joins its inout `p` to the pin of a pad cell and to a driver. Flattening
+/// merges the wires through `mid`.
+fn two_levels() -> (WordIr, WModuleId) {
+    let mut ir = WordIr::new();
+    let (pad, drv) = cells(&mut ir);
+    let mid = ir.add_module("mid").unwrap();
+    let en = input(&mut ir, mid, "en", 1);
+    ir.add_inout(mid, "p", 4).unwrap();
+    let cell = ir
+        .add_op(
+            mid,
+            OpSpec::Inst {
+                callee: pad,
+                name: "c",
+                args: &[en],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let d = ir
+        .add_op(
+            mid,
+            OpSpec::Inst {
+                callee: drv,
+                name: "d",
+                args: &[en],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    ir.add_attach(
+        mid,
+        "p",
+        &[
+            mem(MemberOf::Port { port: 0 }, 0, 4),
+            mem(MemberOf::Pin { inst: cell, pin: 0 }, 0, 4),
+            mem(MemberOf::Drive { inst: d, result: 0 }, 0, 4),
+        ],
+    )
+    .unwrap();
+    let top = ir.add_module("top").unwrap();
+    let en = input(&mut ir, top, "en", 1);
+    ir.add_inout(top, "pad", 4).unwrap();
+    let u = ir
+        .add_op(
+            top,
+            OpSpec::Inst {
+                callee: mid,
+                name: "u",
+                args: &[en],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    ir.add_attach(
+        top,
+        "pad",
+        &[
+            mem(MemberOf::Port { port: 0 }, 0, 4),
+            mem(MemberOf::Pin { inst: u, pin: 0 }, 0, 4),
+        ],
+    )
+    .unwrap();
+    (ir, top)
+}
+
+#[test]
+fn flattening_merges_the_wires_through_the_inout_ports_of_a_child() {
+    let (ir, top) = two_levels();
+    assert_eq!(messages(&ir), Vec::<(String, String)>::new());
+    let flat = ir.flat_wires(top);
+    // Four bits, each joins the pad port of the top, the pad cell and the driver of `mid`.
+    assert_eq!(flat.len(), 4);
+    for (bit, group) in flat.iter().enumerate() {
+        assert_eq!(
+            group,
+            &vec![
+                format!("pad[{bit}]"),
+                format!("u.c.pad[{bit}]"),
+                format!("u.d.o[{bit}]"),
+            ],
+            "bit {bit}"
+        );
+    }
+}
+
+#[test]
+fn flattening_follows_slices_bit_by_bit() {
+    // `top.lo` (2 bits) is bits 0..2 and `top.hi` (2 bits) is bits 2..4 of the inout `p`.
+    let mut ir = WordIr::new();
+    let (pad, _) = cells(&mut ir);
+    let top = ir.add_module("top").unwrap();
+    let oe = input(&mut ir, top, "oe", 1);
+    ir.add_inout(top, "lo", 2).unwrap();
+    ir.add_inout(top, "hi", 2).unwrap();
+    let c = ir
+        .add_op(
+            top,
+            OpSpec::Inst {
+                callee: pad,
+                name: "c",
+                args: &[oe],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    ir.add_attach(
+        top,
+        "lo",
+        &[
+            mem(MemberOf::Port { port: 0 }, 0, 2),
+            mem(MemberOf::Pin { inst: c, pin: 0 }, 0, 2),
+        ],
+    )
+    .unwrap();
+    ir.add_attach(
+        top,
+        "hi",
+        &[
+            mem(MemberOf::Port { port: 1 }, 0, 2),
+            mem(MemberOf::Pin { inst: c, pin: 0 }, 2, 4),
+        ],
+    )
+    .unwrap();
+    assert_eq!(messages(&ir), Vec::<(String, String)>::new());
+    assert_eq!(
+        ir.flat_wires(top),
+        vec![
+            vec!["c.pad[0]".to_owned(), "lo[0]".to_owned()],
+            vec!["c.pad[1]".to_owned(), "lo[1]".to_owned()],
+            vec!["c.pad[2]".to_owned(), "hi[0]".to_owned()],
+            vec!["c.pad[3]".to_owned(), "hi[1]".to_owned()],
+        ]
+    );
+}
+
+#[test]
+fn a_design_with_wires_round_trips_through_the_text_with_two_levels() {
+    let (ir, _) = two_levels();
+    let text = print(&ir, &Design::new());
+    let (back, _) = parse_with(&text, "t", &mut Detached::default()).unwrap();
+    assert!(structurally_equal(&ir, &back));
+    assert_eq!(print(&back, &Design::new()), text);
+}

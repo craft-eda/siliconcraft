@@ -5,6 +5,7 @@
 //! [`ext::WORD_GOLDEN`], and read and written through checkpoint sections. [`verify()`] checks
 //! the invariants of a value, and [`eval_comb`] evaluates a module, the one Word IR interpreter.
 
+pub mod attach;
 pub mod bits;
 pub mod codes;
 pub mod eval;
@@ -21,6 +22,7 @@ pub mod seqname;
 pub mod text;
 pub mod verify;
 
+pub use attach::{Attach, InoutPort, Member, MemberOf};
 pub use bits::Bits;
 pub use codes::CODES;
 pub use eval::{
@@ -39,6 +41,8 @@ pub use seqname::{Overlaps, bit_count, bit_names, overlap};
 pub use text::{MAX_CONST_WORDS, MAX_TEXT_BYTES, parse, print};
 pub use verify::{OneHot, OneHotProver, Report, StructuralProver, VerifyOptions, verify};
 
+#[cfg(test)]
+mod attach_tests;
 #[cfg(test)]
 mod eval_care_tests;
 #[cfg(test)]

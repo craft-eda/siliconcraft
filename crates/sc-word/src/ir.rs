@@ -84,6 +84,8 @@ pub struct WordIr {
     /// one module costs its size and not the size of the design. Each module's list is shared
     /// on its own, so an edit after a clone copies the list of its module only.
     pub(crate) mod_ops: Arc<Vec<Arc<Vec<u32>>>>,
+    /// The `inout` ports and the attach lists, beside the graph (`attach.rs`).
+    pub(crate) wires: crate::attach::Wires,
 }
 
 impl Default for WordIr {
@@ -250,6 +252,7 @@ impl WordIr {
             intern: Arc::new(BTreeMap::new()),
             ports: Arc::new(Vec::new()),
             mod_ops: Arc::new(Vec::new()),
+            wires: crate::attach::Wires::new(),
         }
     }
 
@@ -291,6 +294,7 @@ impl WordIr {
         self.modules_library.push(false);
         Arc::make_mut(&mut self.ports).push(Vec::new());
         Arc::make_mut(&mut self.mod_ops).push(Arc::new(Vec::new()));
+        Arc::make_mut(&mut self.wires.by_module).push(crate::attach::ModWires::default());
         Ok(WModuleId::new(id))
     }
 
@@ -316,7 +320,7 @@ impl WordIr {
         *self.modules_library.get(m.raw())
     }
 
-    fn check_editable(&self) -> Result<(), Diagnostic> {
+    pub(crate) fn check_editable(&self) -> Result<(), Diagnostic> {
         if self.role == Role::Golden {
             Err(err(WRD0003, "the golden copy cannot be edited"))
         } else {
@@ -342,7 +346,7 @@ impl WordIr {
         self.str(StrId::new(*self.modules_name.get(m.raw())))
     }
 
-    fn check_module(&self, m: WModuleId) -> Result<(), Diagnostic> {
+    pub(crate) fn check_module(&self, m: WModuleId) -> Result<(), Diagnostic> {
         if m.raw() < self.modules_alive.len() && *self.modules_alive.get(m.raw()) {
             Ok(())
         } else {
@@ -1444,7 +1448,10 @@ impl WordIr {
             self.values_op.get(i) == other.values_op.get(i)
                 && self.values_width.get(i) == other.values_width.get(i)
         });
-        modules && values && (0..self.ops_alive.len()).all(|i| self.op_eq(other, OpId::new(i)))
+        modules
+            && values
+            && (0..self.ops_alive.len()).all(|i| self.op_eq(other, OpId::new(i)))
+            && self.wires_eq(other)
     }
 
     fn op_eq(&self, o: &WordIr, op: OpId) -> bool {

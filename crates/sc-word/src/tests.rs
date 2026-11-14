@@ -1580,7 +1580,7 @@ fn word_sections_match_def() {
     }
     assert_eq!(WORD.name, "word");
     assert_eq!(WORD_GOLDEN.name, "word.golden");
-    assert_eq!(WORD.sections.len(), 18);
+    assert_eq!(WORD.sections.len(), 27);
     for s in WORD_GOLDEN.sections {
         assert!(s.name.starts_with("word.golden."), "{}", s.name);
     }

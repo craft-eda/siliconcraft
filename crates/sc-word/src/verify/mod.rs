@@ -21,6 +21,7 @@ use crate::op::{OpKind, Pred};
 mod bitcycle;
 mod cycle;
 mod onehot;
+mod wires;
 
 pub use onehot::{OneHot, OneHotProver, StructuralProver};
 
@@ -253,6 +254,7 @@ pub fn verify(ir: &WordIr, dp_regions: &DpRegionTable, opts: &VerifyOptions<'_>)
     check_seq_names(&ctx, &mut sink);
     check_library(&ctx, &mut sink);
     check_regions(&ctx, dp_regions, &mut sink);
+    wires::check(&ctx, &mut sink);
     cycle::check(&ctx, &mut sink);
     let assumed = onehot::check(&ctx, opts, &mut sink);
     Report {

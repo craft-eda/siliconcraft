@@ -11,7 +11,7 @@ A text starts with the header `sc.word 1`. The number is the version of the text
 
 A writer produces the canonical form only. The reference reader accepts only the canonical form: any other spacing, a blank line, a leading zero, an upper-case hex digit or a missing final newline is `WRD0201`. A reader written from this page must accept every canonical text. It may accept more only if each extra text has the meaning that this page gives to the canonical text it stands for.
 
-The Word IR has modules, ops and values. A value is one result of an op and is a bit vector of fixed width. There is no 4-state value, no memory op and no inout port. Hierarchy is kept: an `inst` op instantiates another module.
+The Word IR has modules, ops and values. A value is one result of an op and is a bit vector of fixed width. There is no 4-state value and no memory op. A module can have `inout` ports and an attach list, the wires of a pad: they pass through the hierarchy and no op reads or drives them (see Wires below). Hierarchy is kept: an `inst` op instantiates another module.
 
 ## Lexical rules
 
@@ -41,7 +41,14 @@ The grammar is in EBNF. A quoted text is written as it stands, with the spaces i
 file        = header , { region } , { module } ;
 header      = "sc.word 1" , NL ;
 region      = "dp_region " , regionref , " " , string , NL ;
-module      = ( "module" | "library" ) , " " , string , " {" , NL , { line } , "}" , NL ;
+module      = ( "module" | "library" ) , " " , string , " {" , NL , { line } ,
+              { inoutline } , { attachline } , "}" , NL ;
+inoutline   = "  inout " , string , " : " , type , NL ;
+attachline  = "  attach " , string , " " , member , { ", " , member } , NL ;
+member      = "port " , string , " " , range
+            | "pin " , string , " " , string , " " , range
+            | "drive " , string , " " , string , " " , range ;
+range       = dec , ".." , dec ;
 
 line        = "  " , [ results , " = " ] , op , [ " : " , types ] ,
               [ " " , regionref ] , [ " loc " , string , " " , dec , ".." , dec ] , NL ;
@@ -92,7 +99,8 @@ escape      = backslash , ( quote | backslash | "n" ) | backslash , "x" , hexdig
 - **Results.** Every op has exactly one result, except `output` (none in a `module`, one in a `library`) and `inst` (one per output of the callee, in port order, and none for a callee without outputs). The line names as many values as the op has results, and then `: ` and as many types, in the same order. A line with no result has no `=` and no type.
 - **Values.** A value name is defined once per module and used only in the module that defines it. A use may come before the definition (a register reads values defined below it). The canonical writer numbers the results `%0`, `%1`, ... in line order per module; a reader takes any name that the token rule allows. The first result of an op gets the next free value, so the value order is the line order.
 - **Order of lines.** The `dp_region` lines come before the first module. A module name is unique in the text, and a module does not instantiate itself, directly or through others. The text names no top module: the caller names it, or it is the module that no `inst` names.
-- **Ports.** The `input` lines of a module give its inputs in port order, the `output` lines its outputs in port order. A port name is unique among the inputs and outputs of its module. `inst` binds its arguments to the inputs of the callee in port order and returns the callee outputs in port order.
+- **Wires.** An `inout` line adds an `inout` port to the module, after the ops; it is not an op and has no value. An `attach` line is one wire of the module: its name and members, all of one width. A member is the bits `lo..hi` (`lo` included, `hi` excluded) of an `inout` port of the module (`port "name"`), of an `inout` pin of an instance (`pin "instance" "port"`, the `inout` port of the callee) or of an output pin of an instance, which drives the wire (`drive "instance" "output"`). An instance is named by its instance name, so a module whose instances are members of a wire has no two instances with that name (`WRD0128`). A bit is in the graph or on a wire, never both: no op reads an output pin that drives a wire, and an `inout` bit has no value (`WRD0123`). A wire has at most one driver pin (`WRD0124`), its members have one width (`WRD0125`), every bit of an `inout` port of a module with a body is on a wire (`WRD0126`) and a bit is on one wire (`WRD0127`). A wire with a port of the module as its only member is named like that port. The `inout` pins of a library module are the pins of the cell: it has no attach line. Flattening merges the wires through the `inout` ports of the modules between.
+- **Ports.** The `input` lines of a module give its inputs in port order, the `output` lines its outputs in port order. A port name is unique among the inputs, outputs and `inout` ports of its module. `inst` binds its arguments to the inputs of the callee in port order and returns the callee outputs in port order.
 - **Operand counts.** `add`, `and`, `or`, `xor` and `concat` take 2 or more operands. `sub`, `mul`, `divu`, `divs`, `modu`, `mods`, `shl`, `shru`, `shrs` take 2. `neg`, `not`, `and_r`, `or_r`, `xor_r`, `zext`, `sext`, `slice`, `replicate` take 1. `icmp` takes 2, `mux` 3, `tristate` 2, `onehot_mux` 3 or more (the select and at least two data values), `latch` 2, `clock_gate` 3. `reg` takes the clock and the data, then the enable if `en` is written, then the reset and its value if `rst` is written.
 - **Region and location.** `dp_region` lines and the `#k` tag of a line belong to datapath optimisation, and `loc` is a byte range of a source file. None of them has a meaning for the value of a module; a reader parses them and may drop them. A region number is declared once: a second `dp_region` line with the same number is `WRD0203`, whatever its name. A tag names a declared region, and a declared region has an op that uses it (`WRD0202`, `WRD0207`). In `loc "f" a..b` the reference reader does not compare `a` and `b`: `a > b` is read and kept, and has no meaning. A writer writes `a <= b`.
 - **Empty ports.** A module may have no inputs, no outputs, or neither. No rule of the verifier counts ports. A module without outputs has no behaviour to observe, and an `inst` of a callee without outputs has no result. The canonical writer numbers the regions `#0`, `#1`, ... in the order of their lines.
@@ -113,6 +121,12 @@ The reference reader works in two phases. While it reads, it finds the syntax, n
 | `WRD0118`, `WRD0119` | A library module holds ports only, and its outputs have the library form. |
 | `WRD0121` | The name of a `reg`, `latch` or `clock_gate` names exactly the bits of the op, and no two such names of a module share a bit. |
 | `WRD0122` | A `reg` with `rst sync_en` has an `en`. |
+| `WRD0123` | A bit is in the graph or on a wire, never both: no op reads an output pin that drives a wire. |
+| `WRD0124` | A wire has at most one driver pin (an output pin of an instance). |
+| `WRD0125` | The members of a wire have one width. |
+| `WRD0126` | Every bit of an `inout` port of a module with a body is on a wire. |
+| `WRD0127` | A bit is on one wire. |
+| `WRD0128` | An instance on a wire has a name that no other instance of its module has. |
 
 The reference reader gives `WRD0201` for a syntax error, `WRD0202` for a value, region or callee that is not defined, `WRD0203` for a name defined twice, `WRD0204` for a bad header or version, `WRD0205` for a budget, `WRD0206` for a type width, `WRD0207` for an unused region and `WRD0115` for a constant that does not fit.
 

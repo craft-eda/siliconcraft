@@ -42,6 +42,10 @@ impl WordIr {
     /// The values are numbered before any op is built, so an operand that is defined later in
     /// its module (the output of a register read by its own input) is mapped too.
     #[must_use]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the modules, the ops and the wires, one pass each"
+    )]
     pub fn compacted(&self) -> Option<WordIr> {
         let mut out = WordIr::new();
         let modules = self.modules();
@@ -55,6 +59,14 @@ impl WordIr {
             }
             .ok()?;
             module_map[m.index()] = new.raw();
+        }
+        // The inout ports of every module first: an entry names the pins of a callee that may
+        // come later.
+        for m in &modules {
+            let new_module = WModuleId::new(module_map[m.index()]);
+            for p in self.inout_ports(*m) {
+                out.add_inout(new_module, p.name, p.width).ok()?;
+            }
         }
         // The live ops of each module in ID order, and the regions they use.
         let mut by_module: Vec<Vec<OpId>> = vec![Vec::new(); self.modules_alive.len() as usize];
@@ -87,6 +99,7 @@ impl WordIr {
             }
         }
         // Pass 2: build the ops.
+        let mut op_map: std::collections::BTreeMap<u32, OpId> = std::collections::BTreeMap::new();
         for m in &modules {
             let new_module = WModuleId::new(module_map[m.index()]);
             for &op in &by_module[m.index()] {
@@ -132,7 +145,7 @@ impl WordIr {
                     let k = rank.binary_search(&r.raw()).ok()?;
                     Some(sc_core::id::DpRegionId::new(u32::try_from(k).ok()?))
                 });
-                out.add_op_unchecked(
+                let new_op = out.add_op_unchecked(
                     new_module,
                     kind,
                     &args,
@@ -141,6 +154,41 @@ impl WordIr {
                     region,
                     self.op_span(op),
                 );
+                op_map.insert(op.raw(), new_op);
+            }
+            // The wires: the inout ports and the entries, with the instances of the copy.
+            for e in self.attach_entries(*m) {
+                let members: Vec<crate::attach::Member> = e
+                    .members
+                    .iter()
+                    .filter_map(|mem| {
+                        let of = match mem.of {
+                            crate::attach::MemberOf::Port { port } => {
+                                crate::attach::MemberOf::Port { port }
+                            }
+                            crate::attach::MemberOf::Pin { inst, pin } => {
+                                crate::attach::MemberOf::Pin {
+                                    inst: *op_map.get(&inst.raw())?,
+                                    pin,
+                                }
+                            }
+                            crate::attach::MemberOf::Drive { inst, result } => {
+                                crate::attach::MemberOf::Drive {
+                                    inst: *op_map.get(&inst.raw())?,
+                                    result,
+                                }
+                            }
+                        };
+                        Some(crate::attach::Member {
+                            of,
+                            lo: mem.lo,
+                            hi: mem.hi,
+                        })
+                    })
+                    .collect();
+                if !members.is_empty() {
+                    out.add_attach(new_module, e.name, &members).ok()?;
+                }
             }
         }
         Some(out)

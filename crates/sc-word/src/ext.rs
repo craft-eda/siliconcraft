@@ -25,9 +25,54 @@ macro_rules! sections {
                 doc: "Operand pool: the ValueId of each operand of each op.",
             },
             SectionDoc {
+                name: concat!($p, ".attach.entries.members"),
+                kind: ElemKind::U32x2,
+                doc: "Per attach entry: [start, count] of its members in the member tables.",
+            },
+            SectionDoc {
+                name: concat!($p, ".attach.entries.module"),
+                kind: ElemKind::U32,
+                doc: "Per attach entry: the WModuleId of its module.",
+            },
+            SectionDoc {
+                name: concat!($p, ".attach.entries.name"),
+                kind: ElemKind::U32,
+                doc: "Per attach entry: the StrId of the name of the wire.",
+            },
+            SectionDoc {
+                name: concat!($p, ".attach.members.a"),
+                kind: ElemKind::U32x2,
+                doc: "Per attach member: [kind, port or inst]: kind 0 is an inout port of the module (its index), 1 an inout pin of an instance, 2 an output pin of an instance (the OpId).",
+            },
+            SectionDoc {
+                name: concat!($p, ".attach.members.b"),
+                kind: ElemKind::U32x2,
+                doc: "Per attach member: [pin or result index, lowest bit].",
+            },
+            SectionDoc {
+                name: concat!($p, ".attach.members.hi"),
+                kind: ElemKind::U32,
+                doc: "Per attach member: one past its highest bit.",
+            },
+            SectionDoc {
                 name: concat!($p, ".consts.words"),
                 kind: ElemKind::U32,
                 doc: "Constant pool: little-endian 32-bit words of every constant.",
+            },
+            SectionDoc {
+                name: concat!($p, ".inouts.module"),
+                kind: ElemKind::U32,
+                doc: "Per inout port: the WModuleId of its module.",
+            },
+            SectionDoc {
+                name: concat!($p, ".inouts.name"),
+                kind: ElemKind::U32,
+                doc: "Per inout port: the StrId of its name.",
+            },
+            SectionDoc {
+                name: concat!($p, ".inouts.width"),
+                kind: ElemKind::U32,
+                doc: "Per inout port: its width in bits.",
             },
             SectionDoc {
                 name: concat!($p, ".modules.alive"),
@@ -131,23 +176,32 @@ pub static WORD_GOLDEN: ExtensionDef = ExtensionDef {
 
 // Indexes into the sections of a definition.
 const ARGS_VALUE: usize = 0;
-const CONSTS_WORDS: usize = 1;
-const MODULES_ALIVE: usize = 2;
-const MODULES_LIBRARY: usize = 3;
-const MODULES_NAME: usize = 4;
-const OPS_ALIVE: usize = 5;
-const OPS_ARGS: usize = 6;
-const OPS_ATTR: usize = 7;
-const OPS_DP_REGION: usize = 8;
-const OPS_KIND: usize = 9;
-const OPS_MODULE: usize = 10;
-const OPS_RESULTS: usize = 11;
-const OPS_SPAN: usize = 12;
-const OPS_SPAN_FILE: usize = 13;
-const STRINGS_BYTES: usize = 14;
-const STRINGS_OFFSETS: usize = 15;
-const VALUES_OP: usize = 16;
-const VALUES_WIDTH: usize = 17;
+const ATTACH_ENTRIES_MEMBERS: usize = 1;
+const ATTACH_ENTRIES_MODULE: usize = 2;
+const ATTACH_ENTRIES_NAME: usize = 3;
+const ATTACH_MEMBERS_A: usize = 4;
+const ATTACH_MEMBERS_B: usize = 5;
+const ATTACH_MEMBERS_HI: usize = 6;
+const CONSTS_WORDS: usize = 7;
+const INOUTS_MODULE: usize = 8;
+const INOUTS_NAME: usize = 9;
+const INOUTS_WIDTH: usize = 10;
+const MODULES_ALIVE: usize = 11;
+const MODULES_LIBRARY: usize = 12;
+const MODULES_NAME: usize = 13;
+const OPS_ALIVE: usize = 14;
+const OPS_ARGS: usize = 15;
+const OPS_ATTR: usize = 16;
+const OPS_DP_REGION: usize = 17;
+const OPS_KIND: usize = 18;
+const OPS_MODULE: usize = 19;
+const OPS_RESULTS: usize = 20;
+const OPS_SPAN: usize = 21;
+const OPS_SPAN_FILE: usize = 22;
+const STRINGS_BYTES: usize = 23;
+const STRINGS_OFFSETS: usize = 24;
+const VALUES_OP: usize = 25;
+const VALUES_WIDTH: usize = 26;
 
 fn load_working(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
     load(r, &WORD, Role::Working)
@@ -188,6 +242,15 @@ fn load(
     let ops_span = r.column(n(OPS_SPAN), Some::<[u32; 2]>)?;
     let ops_span_file = r.column(n(OPS_SPAN_FILE), Some::<u32>)?;
     let strings = r.strings(n(STRINGS_OFFSETS), n(STRINGS_BYTES))?;
+    let inout_module = r.column(n(INOUTS_MODULE), Some::<u32>)?;
+    let inout_name = r.column(n(INOUTS_NAME), Some::<u32>)?;
+    let inout_width = r.column(n(INOUTS_WIDTH), Some::<u32>)?;
+    let entry_members = r.column(n(ATTACH_ENTRIES_MEMBERS), Some::<[u32; 2]>)?;
+    let entry_module = r.column(n(ATTACH_ENTRIES_MODULE), Some::<u32>)?;
+    let entry_name = r.column(n(ATTACH_ENTRIES_NAME), Some::<u32>)?;
+    let member_a = r.column(n(ATTACH_MEMBERS_A), Some::<[u32; 2]>)?;
+    let member_b = r.column(n(ATTACH_MEMBERS_B), Some::<[u32; 2]>)?;
+    let member_hi = r.column(n(ATTACH_MEMBERS_HI), Some::<u32>)?;
     let values_op = r.column(n(VALUES_OP), Some::<u32>)?;
     let values_width = r.column(n(VALUES_WIDTH), Some::<u32>)?;
 
@@ -210,6 +273,21 @@ fn load(
     let n_val = r.same_len(&[
         (n(VALUES_OP), values_op.len()),
         (n(VALUES_WIDTH), values_width.len()),
+    ])?;
+    let n_inouts = r.same_len(&[
+        (n(INOUTS_MODULE), inout_module.len()),
+        (n(INOUTS_NAME), inout_name.len()),
+        (n(INOUTS_WIDTH), inout_width.len()),
+    ])?;
+    let n_entries = r.same_len(&[
+        (n(ATTACH_ENTRIES_MEMBERS), entry_members.len()),
+        (n(ATTACH_ENTRIES_MODULE), entry_module.len()),
+        (n(ATTACH_ENTRIES_NAME), entry_name.len()),
+    ])?;
+    let n_members = r.same_len(&[
+        (n(ATTACH_MEMBERS_A), member_a.len()),
+        (n(ATTACH_MEMBERS_B), member_b.len()),
+        (n(ATTACH_MEMBERS_HI), member_hi.len()),
     ])?;
     let n_pool = args_value.len();
     let n_consts = consts_words.len();
@@ -328,6 +406,65 @@ fn load(
         }
     }
 
+    // The inout ports and the attach lists: references and ranges here, the rules in the
+    // verifier.
+    let mut by_module = vec![crate::attach::ModWires::default(); n_mod as usize];
+    for i in 0..n_inouts {
+        let m = *inout_module.get(i);
+        if m >= n_mod {
+            return Err(r.malformed(n(INOUTS_MODULE), "a module is out of range"));
+        }
+        if *inout_name.get(i) >= n_str {
+            return Err(r.malformed(n(INOUTS_NAME), "a name is not a string of the pool"));
+        }
+        if !(1..=MAX_WIDTH).contains(inout_width.get(i)) {
+            return Err(r.malformed(n(INOUTS_WIDTH), "a width is not between 1 and the maximum"));
+        }
+        by_module[m as usize].inouts.push(i);
+    }
+    let mut claimed = vec![false; n_members as usize];
+    for e in 0..n_entries {
+        let m = *entry_module.get(e);
+        if m >= n_mod {
+            return Err(r.malformed(n(ATTACH_ENTRIES_MODULE), "a module is out of range"));
+        }
+        if *entry_name.get(e) >= n_str {
+            return Err(r.malformed(n(ATTACH_ENTRIES_NAME), "a name is not a string of the pool"));
+        }
+        let [start, count] = *entry_members.get(e);
+        if u64::from(start) + u64::from(count) > u64::from(n_members) {
+            return Err(r.malformed(
+                n(ATTACH_ENTRIES_MEMBERS),
+                "a member range is past the member tables",
+            ));
+        }
+        for j in start..start + count {
+            if std::mem::replace(&mut claimed[j as usize], true) {
+                return Err(r.malformed(
+                    n(ATTACH_ENTRIES_MEMBERS),
+                    "a member belongs to two attach entries",
+                ));
+            }
+        }
+        by_module[m as usize].entries.push(e);
+    }
+    for j in 0..n_members {
+        let [kind, a] = *member_a.get(j);
+        let bound = match kind {
+            crate::attach::MEMBER_PORT => n_inouts,
+            crate::attach::MEMBER_PIN | crate::attach::MEMBER_DRIVE => n_ops,
+            _ => return Err(r.malformed(n(ATTACH_MEMBERS_A), "a member has an unknown kind")),
+        };
+        if a >= bound {
+            return Err(r.malformed(
+                n(ATTACH_MEMBERS_A),
+                "a member names a port or op out of range",
+            ));
+        }
+        if member_b.get(j)[1] >= *member_hi.get(j) {
+            return Err(r.malformed(n(ATTACH_MEMBERS_HI), "a member has an empty bit range"));
+        }
+    }
     let mut ports = vec![Vec::new(); n_mod as usize];
     for i in 0..n_ops {
         if matches!(*ops_kind.get(i), OpKind::Input | OpKind::Output) {
@@ -366,6 +503,18 @@ fn load(
         intern: Arc::new(intern),
         ports: Arc::new(ports),
         mod_ops: Arc::new(mod_ops.into_iter().map(Arc::new).collect()),
+        wires: crate::attach::Wires {
+            inout_module,
+            inout_name,
+            inout_width,
+            entry_module,
+            entry_name,
+            entry_members,
+            member_a,
+            member_b,
+            member_hi,
+            by_module: Arc::new(by_module),
+        },
     }))
 }
 
@@ -384,7 +533,28 @@ impl Extension for WordIr {
             RawSection::strings(n(STRINGS_OFFSETS), n(STRINGS_BYTES), &self.strings)?;
         Ok(vec![
             RawSection::pod(n(ARGS_VALUE), ElemKind::U32, &self.args_value),
+            RawSection::pod(
+                n(ATTACH_ENTRIES_MEMBERS),
+                ElemKind::U32x2,
+                &self.wires.entry_members,
+            ),
+            RawSection::pod(
+                n(ATTACH_ENTRIES_MODULE),
+                ElemKind::U32,
+                &self.wires.entry_module,
+            ),
+            RawSection::pod(
+                n(ATTACH_ENTRIES_NAME),
+                ElemKind::U32,
+                &self.wires.entry_name,
+            ),
+            RawSection::pod(n(ATTACH_MEMBERS_A), ElemKind::U32x2, &self.wires.member_a),
+            RawSection::pod(n(ATTACH_MEMBERS_B), ElemKind::U32x2, &self.wires.member_b),
+            RawSection::pod(n(ATTACH_MEMBERS_HI), ElemKind::U32, &self.wires.member_hi),
             RawSection::pod(n(CONSTS_WORDS), ElemKind::U32, &self.consts_words),
+            RawSection::pod(n(INOUTS_MODULE), ElemKind::U32, &self.wires.inout_module),
+            RawSection::pod(n(INOUTS_NAME), ElemKind::U32, &self.wires.inout_name),
+            RawSection::pod(n(INOUTS_WIDTH), ElemKind::U32, &self.wires.inout_width),
             RawSection::mapped(n(MODULES_ALIVE), ElemKind::U8, &self.modules_alive, |b| {
                 u8::from(*b)
             }),
