@@ -10,7 +10,10 @@
 //! is cut into four, a marker counts in the tile of its lower-left corner. `--thread-counts` routes ours again at each
 //! count and compares the digests of the DEF. Per design `<name>/iterations.tsv` holds our
 //! repair per iteration (violations by rule kind of our checker, wire, vias, windows, ripped nets)
-//! and the reference's violations per iteration from its log. Not part of CI (needs
+//! and the reference's violations per iteration from its log. `--no-reference-route` skips the
+//! reference's routing (its checker still reads our DEF); `--no-our-route` skips ours and
+//! routes and checks only the reference, for a DEF whose result of ours is known (ours is
+//! deterministic). Not part of CI (needs
 //! `nix develop .#ref` unless `--ours-only`).
 
 #![allow(
@@ -50,6 +53,8 @@ pub(crate) struct Options {
     pub reference_full: bool,
     /// Skip `OpenROAD`'s routing; its checker still reads our DEF.
     pub no_reference_route: bool,
+    /// Skip our router; only `OpenROAD` routes and its DEF is checked.
+    pub no_our_route: bool,
     /// `OpenROAD` routes on the guides of our `route.global` (`read_guides` of the file of
     /// `io.write_guides`) instead of its own `global_route`.
     pub our_guides: bool,
@@ -303,6 +308,26 @@ pub(crate) fn detail(c: &crate::drc_compare::Compared) -> String {
     j.to_string()
 }
 
+/// The options that exclude each other: our router is skipped, so nothing may ask for its
+/// result.
+fn check_options(o: &Options) -> Result<()> {
+    if !o.no_our_route {
+        return Ok(());
+    }
+    if o.no_reference_route || o.ours_only {
+        bail!(
+            "`--no-our-route` leaves nothing to run with `--no-reference-route` or `--ours-only`"
+        );
+    }
+    if o.our_guides {
+        bail!("`--no-our-route` and `--our-guides` exclude each other: the guides are ours");
+    }
+    if !o.thread_counts.is_empty() || !o.sets.is_empty() {
+        bail!("`--no-our-route` leaves no run of ours for `--thread-count` or `--set`");
+    }
+    Ok(())
+}
+
 /// Runs the comparison.
 ///
 /// # Errors
@@ -312,6 +337,7 @@ pub(crate) fn detail(c: &crate::drc_compare::Compared) -> String {
     reason = "the two sides and the report in order"
 )]
 pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
+    check_options(o)?;
     let Some(grid) = route_grid(o.kit) else {
         bail!("the kit has no routing grid (`route_tile_um` in bench/reference/synth.toml)");
     };
@@ -332,7 +358,9 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
         let def = std::path::absolute(&p.def)?;
         let mut digest = None;
         let mut counts_at = o.thread_counts.clone();
-        if !counts_at.contains(&o.threads) {
+        if o.no_our_route {
+            counts_at.clear();
+        } else if !counts_at.contains(&o.threads) {
             counts_at.insert(0, o.threads);
         }
         for &t in &counts_at {
@@ -426,16 +454,23 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
         let compare = |def: &Path, name: &str| {
             crate::drc_compare::compare_def(&bin, &lefs, liberty, def, o.threads, &work, name)
         };
-        let ours = compare(&sc_def, "check-sc")?;
-        let ours_detail = detail(&ours);
+        let ours = if o.no_our_route {
+            None
+        } else {
+            let c = compare(&sc_def, "check-sc")?;
+            let d = detail(&c);
+            Some((c, d))
+        };
         if o.no_reference_route {
-            let _ = writeln!(
-                report,
-                "{}\tsc by openroad\t{}\t\t\t\t\t{}\t{ours_detail}\t",
-                p.name,
-                o.threads,
-                ours.confirmed.len(),
-            );
+            if let Some((ours, ours_detail)) = &ours {
+                let _ = writeln!(
+                    report,
+                    "{}\tsc by openroad\t{}\t\t\t\t\t{}\t{ours_detail}\t",
+                    p.name,
+                    o.threads,
+                    ours.confirmed.len(),
+                );
+            }
             continue;
         }
         let or_def = work.join("or.def");
@@ -483,16 +518,63 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
             theirs.confirmed.len(),
             detail(&theirs),
         );
-        let _ = writeln!(
-            report,
-            "{}\tsc by openroad\t{}\t\t\t\t\t{}\t{ours_detail}\t",
-            p.name,
-            o.threads,
-            ours.confirmed.len(),
-        );
+        if let Some((ours, ours_detail)) = &ours {
+            let _ = writeln!(
+                report,
+                "{}\tsc by openroad\t{}\t\t\t\t\t{}\t{ours_detail}\t",
+                p.name,
+                o.threads,
+                ours.confirmed.len(),
+            );
+        }
     }
     print!("{report}");
     std::fs::create_dir_all(&dir)?;
     std::fs::write(dir.join("report.tsv"), report)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn options() -> Options {
+        Options {
+            defs: vec![],
+            kit: Kit::Sky130,
+            threads: 4,
+            thread_counts: vec![],
+            sets: vec![],
+            ours_only: false,
+            reference_full: false,
+            no_reference_route: false,
+            no_our_route: true,
+            our_guides: false,
+            out: None,
+        }
+    }
+
+    #[test]
+    fn no_our_route_alone_is_valid() {
+        assert!(check_options(&options()).is_ok());
+    }
+
+    #[test]
+    fn no_our_route_excludes_options_that_need_our_router() {
+        for (name, edit) in [
+            (
+                "no-reference-route",
+                (|o: &mut Options| o.no_reference_route = true) as fn(&mut Options),
+            ),
+            ("ours-only", |o| o.ours_only = true),
+            ("our-guides", |o| o.our_guides = true),
+            ("thread-count", |o| o.thread_counts = vec![2]),
+            ("set", |o| o.sets = vec!["a=1".to_owned()]),
+        ] {
+            let mut o = options();
+            edit(&mut o);
+            let e = check_options(&o).unwrap_err().to_string();
+            assert!(e.contains("--no-our-route"), "{name}: {e}");
+        }
+    }
 }

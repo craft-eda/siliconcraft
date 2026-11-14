@@ -350,6 +350,12 @@ pub enum Suite {
         /// Skip the reference's routing; its checker still reads our DEF.
         #[arg(long)]
         no_reference_route: bool,
+        /// Skip our router; only the reference routes, and its DEF is checked by the shared
+        /// comparison. Our router is deterministic, so this gives a reference row for a DEF
+        /// whose result of ours is known. Excludes `--no-reference-route`, `--ours-only`,
+        /// `--our-guides`, `--thread-count` and `--set`.
+        #[arg(long)]
+        no_our_route: bool,
         /// The reference routes on the guides of our `route.global` (`read_guides`) instead of
         /// its own `global_route`, so both detailed routers see the same guides.
         #[arg(long)]
@@ -1339,6 +1345,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             ours_only,
             reference_full,
             no_reference_route,
+            no_our_route,
             our_guides,
             out,
         } => {
@@ -1353,6 +1360,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     ours_only: *ours_only,
                     reference_full: *reference_full,
                     no_reference_route: *no_reference_route,
+                    no_our_route: *no_our_route,
                     our_guides: *our_guides,
                     out: out.clone(),
                 },
