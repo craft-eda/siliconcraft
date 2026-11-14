@@ -62,6 +62,9 @@ pub struct NetlistStats {
     pub area_um2: f64,
     /// The area of the flops, latches and clock gates, in square microns.
     pub seq_area_um2: f64,
+    /// The flops placed as a twin cell whose second output drives the complement of the
+    /// stored value.
+    pub flop_complements: u32,
     /// The number of instances of each library cell, by cell name.
     pub by_cell: BTreeMap<String, u32>,
     /// The notes and warnings of the write (`SYN0513`).
@@ -1138,6 +1141,7 @@ impl Mw<'_> {
                     })
             };
             stats.seq_area_um2 += master.area_um2.unwrap_or(0.0);
+            stats.flop_complements += u32::from(twin.is_some());
             match ir.node_kind(n) {
                 NodeKind::Dff => stats.flops += 1,
                 NodeKind::Latch => stats.latches += 1,

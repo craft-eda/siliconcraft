@@ -635,6 +635,15 @@ better = "lower"
 change = { pct = 0.5 }
 
 [[metric]]
+key = "map.flop_complements"
+stage = "synth"
+label = "map: flops placed with a complement output"
+unit = ""
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
 key = "map.gates"
 stage = "synth"
 label = "map: gates"
@@ -836,6 +845,15 @@ unit = "um2"
 digits = 1
 better = "lower"
 change = { pct = 0.5 }
+
+[[metric]]
+key = "map_delay.flop_complements"
+stage = "synth"
+label = "map_delay: flops placed with a complement output"
+unit = ""
+digits = 0
+better = "higher"
+change = { pct = 5 }
 
 [[metric]]
 key = "map_delay.gates"

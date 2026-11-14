@@ -714,9 +714,9 @@ struct State<'a> {
     group_at: Vec<u32>,
     /// The groups of the last exact pass that cost as much as their alternative.
     ties: u64,
-    /// Per node: the area the twin cell of a flop source costs more than the flop, when the
-    /// complement of the source can be the twin's second output.
-    qn: Vec<Option<FlopTwin>>,
+    /// The flop sources whose complement can be the second output of a twin cell, as (local
+    /// index, twin), ascending: a few entries, searched, so no table per node.
+    qn: Vec<(usize, FlopTwin)>,
 }
 
 /// No group.
@@ -783,11 +783,11 @@ impl<'a> State<'a> {
             grefs: Vec::new(),
             group_at: vec![NO_GROUP; n_nodes],
             ties: 0,
-            qn: vec![None; n_nodes],
+            qn: Vec::new(),
         };
         for &(node, twin) in flop_qn {
             if let Ok(i) = st.ids.binary_search(&node) {
-                st.qn[i] = Some(twin);
+                st.qn.push((i, twin));
             }
         }
         st.order = topological(ir, cuts)
@@ -978,11 +978,19 @@ impl<'a> State<'a> {
         }
     }
 
+    /// The twin cell of flop source `n`, if it has one.
+    fn twin(&self, n: usize) -> Option<FlopTwin> {
+        self.qn
+            .binary_search_by_key(&n, |x| x.0)
+            .ok()
+            .map(|i| self.qn[i].1)
+    }
+
     /// The own price of the inverter of phase `p` of node `n`, which reads the other phase.
     fn inv_price(&self, n: usize, p: usize) -> f64 {
         let leaf = [Lit::new(self.node(n), p == 0)];
         let at = self.site(n, p as u8, &leaf);
-        match self.qn[n] {
+        match self.twin(n) {
             // The complement of a source with a twin cell: its second output.
             Some(t) if p == 1 => self.cost.flop_complement(t.extra_um2, at),
             _ => self.cost.inverter(at),
@@ -1231,7 +1239,7 @@ impl<'a> State<'a> {
             for p in 0..2 {
                 if self.refs[n][p] > 0 {
                     a += match self.imp[n][p] {
-                        Imp::Inv => match self.qn[n] {
+                        Imp::Inv => match self.twin(n) {
                             Some(t) if p == 1 => t.extra_um2,
                             _ => lib.inverter().1,
                         },
@@ -1804,14 +1812,13 @@ impl<'a> State<'a> {
                             outs[g as usize].push((r.pos, root));
                         }
                     }
-                    Imp::Inv if p == 1 && self.qn[n].is_some() => {
-                        if let Some(t) = self.qn[n] {
-                            flop_qn.push(FlopComplement {
-                                lit: root,
-                                twin: t.cell,
-                                qn_pin: t.qn_pin,
-                            });
-                        }
+                    Imp::Inv if p == 1 && self.twin(n).is_some() => {
+                        let t = self.twin(n).expect("checked by the guard");
+                        flop_qn.push(FlopComplement {
+                            lit: root,
+                            twin: t.cell,
+                            qn_pin: t.qn_pin,
+                        });
                     }
                     Imp::Inv => gates.push(Gate::single(
                         root,

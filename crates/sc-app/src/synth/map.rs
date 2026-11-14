@@ -58,6 +58,10 @@ pub struct Mapping {
     /// The area of the flops, latches and clock gates, in square microns.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seq_area_um2: Option<f64>,
+    /// The flops placed as the library cell with a complement output, whose second output
+    /// drives the complement of the stored value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flop_complements: Option<u32>,
     /// The number of combinational cells, inverters included.
     pub gates: u32,
     /// The number of flops.
@@ -471,6 +475,7 @@ fn netlist_counts(d: &sc_db::Design, record: &MapRecord) -> Mapping {
         cells: 0,
         area_um2: 0.0,
         seq_area_um2: None,
+        flop_complements: None,
         gates: 0,
         flops: None,
         latches: None,
@@ -653,6 +658,7 @@ fn record(ctx: &mut Ctx, out: &Mapping) {
     }
     for (name, v) in [
         ("flops", out.flops),
+        ("flop_complements", out.flop_complements),
         ("latches", out.latches),
         ("clock_gates", out.clock_gates),
         ("fixed_cells", out.fixed_cells),
@@ -956,6 +962,7 @@ command = "synth.map"
             cells: s.cells(),
             area_um2: s.area_um2,
             seq_area_um2: Some(s.seq_area_um2),
+            flop_complements: Some(s.flop_complements),
             gates: s.gates,
             flops: Some(s.flops),
             latches: Some(s.latches),

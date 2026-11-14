@@ -1144,8 +1144,8 @@ fn a_flop_has_a_twin_with_a_complement_output_when_it_costs_at_most_an_inverter(
     }
     // The enable flop's twin costs less than an inverter.
     assert!(ml.flop_twin(id("edfxtp_1")).unwrap().extra_um2 < inv - 1.0);
-    // A flop that has the complement output itself, a larger drive whose twin costs more than
-    // an inverter, and a flop with both a clear and a preset have none.
+    // A flop that has the complement output itself, and a flop with both a clear and a preset,
+    // have none.
     for none in ["dfxbp_1", "dfbbp_1"] {
         assert!(ml.flop_twin(id(none)).is_none(), "{none}");
     }
