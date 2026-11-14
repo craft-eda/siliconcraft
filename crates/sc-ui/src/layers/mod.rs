@@ -242,6 +242,8 @@ pub struct LayerState {
     pub anchor: Option<String>,
     /// The panel is drawn in the wide variant (a dock of 600 points or more).
     pub wide: bool,
+    /// The matchers of `q`, made once per text ([`LayerState::terms`]).
+    pub matchers: filter::Matchers,
 }
 
 /// Which column a gesture is on.
@@ -406,6 +408,7 @@ impl LayerState {
             cur: None,
             anchor: None,
             wide: false,
+            matchers: filter::Matchers::default(),
         };
         state.sync_pins();
         state

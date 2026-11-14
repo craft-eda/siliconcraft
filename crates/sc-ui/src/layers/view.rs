@@ -182,7 +182,7 @@ fn name_label(
     ui: &mut Ui,
     cell: Rect,
     text: &str,
-    terms: &[String],
+    terms: &filter::Terms,
     color: Color32,
     mono_font: bool,
 ) {
@@ -200,7 +200,7 @@ fn name_label(
         ..egui::TextFormat::simple(font, t.text_strong)
     };
     let mut at = 0;
-    for (a, b) in filter::ranges(terms, text) {
+    for (a, b) in terms.ranges(text) {
         job.append(&text[at..a], 0.0, normal.clone());
         job.append(&text[a..b], 0.0, mark.clone());
         at = b;
@@ -247,7 +247,7 @@ struct Frame<'a> {
     hier: &'a crate::hier::Hier,
     hues: [Color32; 12],
     look: &'a Look,
-    terms: &'a [String],
+    terms: &'a filter::Terms,
     wide: bool,
     acts: &'a mut Vec<Act>,
     idx: usize,
@@ -1309,7 +1309,7 @@ pub fn panel(ui: &mut Ui, c: &mut Connected, presets: &mut SavedPresets) {
     }
     colhead(ui, &c.layers, wide, &mut acts);
     let foot = if wide { 0.0 } else { 46.0 };
-    let terms = filter::terms(&c.layers.q);
+    let terms = c.layers.terms();
     let list_h = (ui.available_height() - foot).max(40.0);
     list_area(
         ui, &c.layers, &c.hier, &look, &terms, wide, &mut acts, list_h,
@@ -1332,7 +1332,7 @@ fn list_area(
     st: &LayerState,
     hier: &crate::hier::Hier,
     look: &Look,
-    terms: &[String],
+    terms: &filter::Terms,
     wide: bool,
     acts: &mut Vec<Act>,
     height: f32,
@@ -1547,12 +1547,13 @@ mod hier_rows {
                         style: sc_render::style_for(ui.ctx()),
                         overlay: crate::view_style::overlay_style(ui.ctx()),
                     };
+                    let none = filter::Terms::default();
                     let mut f = Frame {
                         st: &st,
                         hier: h,
                         hues: crate::hier::view::hues(ui.ctx()),
                         look: &look,
-                        terms: &[],
+                        terms: &none,
                         wide: false,
                         acts: &mut acts,
                         idx: 0,
@@ -1819,7 +1820,8 @@ mod hier_rows {
                     // above the hierarchy colours), under a head of an uneven height.
                     ui.allocate_exact_size(Vec2::new(10.0, 37.3), egui::Sense::hover());
                     pitch = kl::ROW;
-                    list_area(ui, &st, h, &look, &[], false, &mut acts, 560.0);
+                    let none = filter::Terms::default();
+                    list_area(ui, &st, h, &look, &none, false, &mut acts, 560.0);
                 },
             );
             shapes.clear();

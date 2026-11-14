@@ -307,10 +307,10 @@ fn show_n_and_hide_n_act_on_the_matching_rows_only() {
 
 #[test]
 fn highlight_ranges_are_the_matched_characters_merged() {
-    let t = filter::terms("me, met");
-    assert_eq!(filter::ranges(&t, "met1 met2"), vec![(0, 3)]);
-    let t = filter::terms("mt1");
-    assert_eq!(filter::ranges(&t, "metal1"), vec![(0, 1), (2, 3), (5, 6)]);
+    let t = filter::Terms::new("me, met");
+    assert_eq!(t.ranges("met1 met2"), vec![(0, 3)]);
+    let t = filter::Terms::new("mt1");
+    assert_eq!(t.ranges("metal1"), vec![(0, 1), (2, 3), (5, 6)]);
 }
 
 /// F1: the Layers filter is the one fuzzy matcher of names: `mt1` finds `metal1` and `met1`; a
@@ -318,7 +318,7 @@ fn highlight_ranges_are_the_matched_characters_merged() {
 /// on Placement), a scattered match (`met` on Placement) shows only the rows that match themselves.
 #[test]
 fn the_layers_filter_is_the_shared_fuzzy_matcher() {
-    assert!(filter::hit(&filter::terms("mt1"), "metal1"));
+    assert!(filter::Terms::new("mt1").hit("metal1"));
     let mut s = st();
     s.q = "mt1".into();
     assert!(s.order().contains(&"t.met1".to_string()), "{:?}", s.order());
@@ -340,8 +340,9 @@ fn the_layers_filter_is_the_shared_fuzzy_matcher() {
 /// the hierarchy index).
 #[test]
 fn the_filters_hold_no_matcher_of_their_own() {
+    // The code before the test module (a test counter of the file stays in).
     let code = |src: &str| {
-        src.split("#[cfg(test)]")
+        src.split("\nmod tests")
             .next()
             .unwrap_or_default()
             .to_owned()
@@ -357,6 +358,12 @@ fn the_filters_hold_no_matcher_of_their_own() {
             "starts_with(",
             "ends_with(",
             "to_lowercase",
+            "eq_ignore_ascii_case",
+            "char_indices",
+            "Regex",
+            "strip_prefix(",
+            "strip_suffix(",
+            ".matches(",
         ] {
             assert!(!src.contains(own), "{file} matches with {own} on its own");
         }
@@ -365,6 +372,32 @@ fn the_filters_hold_no_matcher_of_their_own() {
         layers.contains("Fuzzy::new"),
         "the Layers filter calls the shared matcher"
     );
+}
+
+/// I2: the matchers of the filter are made once per filter text, not per term and name on every
+/// frame: the rows, the count of the matches, the marks of every name and a second frame with the
+/// same text make no new matcher; a new text makes one per term.
+#[test]
+fn the_filter_makes_its_matchers_once_per_text() {
+    let made = || filter::MADE.with(std::cell::Cell::get);
+    let mut s = st();
+    s.q = "met, via".into();
+    let before = made();
+    for _frame in 0..3 {
+        assert!(s.shown().iter().any(|r| r.name_match));
+        assert!(s.matching().contains(&"t.met1".to_owned()));
+        let t = s.terms();
+        for g in &s.groups {
+            for i in &g.items {
+                let _ = t.ranges(&i.name);
+            }
+        }
+    }
+    assert_eq!(made() - before, 2, "one matcher per term, once");
+    s.q = "mt1".into();
+    let _ = s.shown();
+    let _ = s.shown();
+    assert_eq!(made() - before, 3, "a new text makes its own");
 }
 
 fn sv() -> SavedPresets {
