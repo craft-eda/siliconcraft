@@ -76,6 +76,7 @@ impl View {
         set: &sc_api::knob::KnobValues,
     ) -> Self {
         let cid = sc_tiles::hex(&archive.meta().content_id);
+        let world = archive.meta().world;
         let knobs = Arc::new(sc_app::served_timing::knobs_for(&snapshot, set));
         Self {
             snapshot,
@@ -87,7 +88,7 @@ impl View {
             asked: Mutex::new(Clock::now()),
             net_index: Arc::default(),
             object_index: Arc::default(),
-            hier: Arc::default(),
+            hier: Arc::new(sc_app::hier::ViewHier::for_world(world)),
             jobs: crate::job::Jobs::new(epoch, &knobs),
             knobs,
         }

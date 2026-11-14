@@ -21,7 +21,7 @@ mod session;
 mod shapes;
 
 pub(crate) use commands::add_all;
-pub use commands::{KindParam, PageOut};
+pub use commands::{KindParam, MatchParam, PageOut};
 pub use connect::{Connection, Dir, PinPoint, instance_connections, net_points};
 pub use find::{FindError, FindOut, FindQuery, Found, Mode, find};
 pub(crate) use hier::check as hier_check;

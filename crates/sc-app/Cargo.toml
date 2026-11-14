@@ -29,7 +29,6 @@ blake3 = "1.8.7"
 # The finite state transducer of the name index of the design queries (`inspect/names.rs`).
 fst = { version = "0.4.7", default-features = false }
 # The fuzzy scorer of `design.find` (fzf-style scores and match positions).
-nucleo-matcher = "0.3.1"
 # getrusage, for the CPU time of the phases.
 nix = { version = "0.31.3", default-features = false, features = ["resource", "time"] }
 parquet = { version = "60.0.0", default-features = false, optional = true }
@@ -49,7 +48,7 @@ sc-aiger = { path = "../sc-aiger" }
 sc-bit = { path = "../sc-bit" }
 sc-buffer = { path = "../sc-buffer" }
 sc-check = { path = "../sc-check" }
-sc-core = { path = "../sc-core" }
+sc-core = { path = "../sc-core", features = ["fuzzy"] }
 sc-db = { path = "../sc-db" }
 sc-equiv = { path = "../sc-equiv" }
 sc-ctree = { path = "../sc-ctree" }

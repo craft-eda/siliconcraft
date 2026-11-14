@@ -21,19 +21,22 @@
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use sc_api::diag::Diagnostic;
 use sc_db::hierarchy::NONE;
 use sc_db::library::MasterClass;
 use sc_db::{Design, HIER, HierRecord, MasterRef, PlaceStatus};
 
-use super::cover::Far;
+use super::cover::{Cover, Far};
 use crate::codes::{HIER_MALFORMED, HIER_NONE};
 use crate::grid::ItemGrid;
+use crate::inspect::Mode;
 
 /// Instance rows per task.
 const CHUNK: usize = 16 * 1024;
+/// Nodes per task of a match.
+const MATCH_CHUNK: usize = 4096;
 
 /// What a node holds: counts, area in square microns by function, and the box of its placed cells.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -138,13 +141,13 @@ pub struct HierIndex {
     parent: Vec<u32>,
     depth: Vec<u16>,
     end: Vec<u32>,
-    name: Vec<Box<str>>,
-    module: Vec<Box<str>>,
-    path: Vec<Box<str>>,
-    /// Lower-case instance name and module of each node, for the filter.
-    name_lc: Vec<Box<str>>,
-    module_lc: Vec<Box<str>>,
-    /// The trigrams of `name_lc` and `module_lc`: the filter reads its candidates from them.
+    /// The instance name, module, path and lower-case instance name and module of each node, as
+    /// numbers of `strs` (a module is stored once; a lower-case form is the name itself when
+    /// lower casing changes nothing).
+    text: Vec<[u32; 5]>,
+    strs: Strs,
+    /// The trigrams of the lower-case names and modules: the filter reads its candidates from
+    /// them.
     trigrams: super::trigram::Trigrams,
     own: Vec<Stats>,
     sub: Vec<Stats>,
@@ -160,23 +163,89 @@ pub struct HierIndex {
     macros: Vec<u32>,
     dbu_per_um: f64,
     levels: u32,
-    /// The raster levels of the world they were built for; the lock is held while they are
-    /// built, so two first tiles do not build them twice.
-    far: Mutex<Option<(sc_tiles::World, Arc<Far>)>>,
-    found: Mutex<Vec<(String, Arc<Matches>)>>,
+    /// The raster levels and their pyramid for the world of the view; the lock is held only to
+    /// find or add the slot, never while they are built.
+    far: Mutex<Option<(sc_tiles::World, Arc<FarSlot>)>>,
+    /// The most cells of a tile of a vector level: [`super::tile::VECTOR_MAX`], less in tests.
+    vector_max: std::sync::atomic::AtomicUsize,
+    found: Mutex<Vec<((Mode, String), Arc<Matches>)>>,
 }
 
-/// The nodes whose name or module matches a pattern, in tree order, and how they group by parent.
+/// The raster levels of one world and their pyramid, each made once: the levels first (the counts
+/// of [`super::cover::densest`]), the pyramid after them. A tile of a vector level waits only for
+/// the levels, never for the pyramid.
+#[derive(Debug, Default)]
+pub struct FarSlot {
+    vector_from: OnceLock<Result<u8, Diagnostic>>,
+    cover: OnceLock<Result<Option<Arc<Cover>>, Diagnostic>>,
+}
+
+/// The fields of `HierIndex::text`.
+const NAME: usize = 0;
+const MODULE: usize = 1;
+const PATH: usize = 2;
+const NAME_LC: usize = 3;
+const MODULE_LC: usize = 4;
+
+/// Interned strings: one text and the start of each string in it, so a node costs a few numbers
+/// and not a box per string.
+#[derive(Debug, Default)]
+struct Strs {
+    text: String,
+    start: Vec<u32>,
+    /// The strings stored once (the modules), only while the index is built.
+    once: std::collections::HashMap<Box<str>, u32>,
+}
+
+impl Strs {
+    fn push(&mut self, s: &str) -> u32 {
+        if self.start.is_empty() {
+            self.start.push(0);
+        }
+        self.text.push_str(s);
+        self.start
+            .push(u32::try_from(self.text.len()).unwrap_or(u32::MAX));
+        (self.start.len() - 2) as u32
+    }
+
+    fn push_once(&mut self, s: &str) -> u32 {
+        if let Some(&i) = self.once.get(s) {
+            return i;
+        }
+        let i = self.push(s);
+        self.once.insert(Box::from(s), i);
+        i
+    }
+
+    fn get(&self, i: u32) -> &str {
+        let i = i as usize;
+        &self.text[self.start[i] as usize..self.start[i + 1] as usize]
+    }
+
+    fn bytes(&self) -> usize {
+        self.text.len() + 4 * self.start.len()
+    }
+}
+
+/// The nodes whose name or module matches a pattern, in rank order (tree order outside `fuzzy`;
+/// with `fuzzy` the best score first, then tree order), and how they group by parent.
 #[derive(Debug, Default)]
 pub struct Matches {
-    /// Every match, ascending.
+    /// Every match, in rank order.
     pub list: Vec<u32>,
-    /// The matches of each parent (the top has none: it is in `list` under the key `u32::MAX`).
+    /// The matches of each parent in rank order (the top has none: it is under the key
+    /// `u32::MAX`).
     pub by_parent: BTreeMap<u32, Vec<u32>>,
-    /// The first [`GROUP_FIRST`] matches of every parent, ascending.
+    /// The first [`GROUP_FIRST`] matches of every parent, in rank order.
     pub eligible: Vec<u32>,
     /// For the last eligible match of a parent with more: how many more it has.
     pub more: BTreeMap<u32, u32>,
+    /// Where each eligible match is in `eligible`: a cursor is the match before the page.
+    pub eligible_at: BTreeMap<u32, usize>,
+    /// Where each match is in the matches of its parent.
+    pub group_at: BTreeMap<u32, usize>,
+    /// With `fuzzy`: the score of each match.
+    pub scores: BTreeMap<u32, u32>,
 }
 
 /// Matches of each parent shown before the row that offers more.
@@ -351,29 +420,33 @@ impl HierIndex {
         let top: &str = d
             .top
             .map_or("", |m| d.names.get(d.modules.name.get(m.raw()).raw()));
-        let name: Vec<Box<str>> = insts
-            .iter()
-            .enumerate()
-            .map(|(i, h)| {
-                if i == 0 {
-                    Box::from(top)
-                } else {
-                    Box::from(rec.str(h.name))
-                }
-            })
-            .collect();
-        let module: Vec<Box<str>> = insts.iter().map(|h| Box::from(rec.str(h.module))).collect();
-        let path: Vec<Box<str>> = insts.iter().map(|h| Box::from(rec.str(h.path))).collect();
-        let name_lc: Vec<Box<str>> = name.iter().map(|x| x.to_lowercase().into()).collect();
-        let module_lc: Vec<Box<str>> = module.iter().map(|x| x.to_lowercase().into()).collect();
+        // The strings of the nodes, in one interned table (serial: one pass over the nodes that
+        // copies their names, small next to the cells).
+        let mut strs = Strs::default();
+        let mut text: Vec<[u32; 5]> = Vec::with_capacity(n);
+        for (i, h) in insts.iter().enumerate() {
+            let nm = if i == 0 { top } else { rec.str(h.name) };
+            let md = rec.str(h.module);
+            let a = strs.push(nm);
+            let b = strs.push_once(md);
+            let c = strs.push(rec.str(h.path));
+            let nl = nm.to_lowercase();
+            let a_lc = if nl == nm { a } else { strs.push(&nl) };
+            let ml = md.to_lowercase();
+            let b_lc = if ml == md { b } else { strs.push_once(&ml) };
+            text.push([a, b, c, a_lc, b_lc]);
+        }
+        strs.once = std::collections::HashMap::new();
+        strs.text.shrink_to_fit();
+        strs.start.shrink_to_fit();
         let trigrams = {
-            let pairs: Vec<[&str; 2]> = name_lc
+            let pairs: Vec<[&str; 2]> = text
                 .iter()
-                .zip(&module_lc)
-                .map(|(a, b)| [&**a, &**b])
+                .map(|t| [strs.get(t[NAME_LC]), strs.get(t[MODULE_LC])])
                 .collect();
             super::trigram::Trigrams::build(&pairs)
         };
+        let name = |i: u32| strs.get(text[i as usize][NAME]);
         // Subtree sizes: a node is after its parent, so one backward pass.
         let mut end: Vec<u32> = (1..=n as u32).collect();
         for i in (1..n).rev() {
@@ -422,13 +495,13 @@ impl HierIndex {
         let sorted = sc_kernel::try_map(&nodes, |_, &p| {
             let r = kid_start[p] as usize..kid_start[p + 1] as usize;
             let mut a = by_name[r.clone()].to_vec();
-            a.sort_by(|&x, &y| natural(&name[x as usize], &name[y as usize]).then(x.cmp(&y)));
+            a.sort_by(|&x, &y| natural(name(x), name(y)).then(x.cmp(&y)));
             let mut b = a.clone();
             b.sort_by(|&x, &y| {
                 sub[y as usize]
                     .area
                     .total_cmp(&sub[x as usize].area)
-                    .then_with(|| natural(&name[x as usize], &name[y as usize]))
+                    .then_with(|| natural(name(x), name(y)))
                     .then(x.cmp(&y))
             });
             Ok((a, b))
@@ -466,11 +539,8 @@ impl HierIndex {
             parent,
             depth,
             end,
-            name,
-            module,
-            path,
-            name_lc,
-            module_lc,
+            text,
+            strs,
             trigrams,
             own,
             sub,
@@ -485,6 +555,7 @@ impl HierIndex {
             dbu_per_um,
             levels,
             far: Mutex::new(None),
+            vector_max: std::sync::atomic::AtomicUsize::new(super::tile::VECTOR_MAX),
             found: Mutex::new(Vec::new()),
         })
     }
@@ -529,19 +600,19 @@ impl HierIndex {
     /// The instance name of `n` (the top module name for the top).
     #[must_use]
     pub fn name(&self, n: u32) -> &str {
-        &self.name[n as usize]
+        self.strs.get(self.text[n as usize][NAME])
     }
 
     /// The module of `n`.
     #[must_use]
     pub fn module(&self, n: u32) -> &str {
-        &self.module[n as usize]
+        self.strs.get(self.text[n as usize][MODULE])
     }
 
     /// The path of `n`: empty for the top.
     #[must_use]
     pub fn path(&self, n: u32) -> &str {
-        &self.path[n as usize]
+        self.strs.get(self.text[n as usize][PATH])
     }
 
     /// The cells and area of the cells directly in `n`.
@@ -594,30 +665,77 @@ impl HierIndex {
             .filter(|n| *n != NONE)
     }
 
-    /// The nodes whose instance or module name matches the glob `pat` (lower case), cached for the
-    /// last few patterns: a page, a count and the pages of each group are slices of one list. The
-    /// matches come from the trigram index, matched in parallel; the cache is locked only to look
-    /// up and to store, never while matching.
+    /// The nodes whose instance or module name matches `pat` read as `mode` (the meanings of
+    /// `design.find`), cached for the last few patterns: a page, a count and the pages of each group
+    /// are slices of one list. `glob` ignores case (the pattern is taken in lower case); `exact` is
+    /// the whole instance or module name; `fuzzy` is the one matcher of names
+    /// (`sc_core::fuzzy`), and a node scores the better of its instance and module name. The
+    /// trigram index only narrows the candidates (a glob or an exact name: the nodes that hold the
+    /// trigrams of its literal runs); what it cannot narrow (a fuzzy pattern, a glob without a
+    /// trigram) is every node. The candidates are matched in parallel chunks that join in order;
+    /// the cache is locked only to look up and to store, never while matching.
     #[must_use]
-    pub fn matched(&self, pat: &str) -> Arc<Matches> {
+    pub fn matched(&self, mode: Mode, pat: &str) -> Arc<Matches> {
+        let pat = if mode == Mode::Glob {
+            pat.to_lowercase()
+        } else {
+            pat.to_owned()
+        };
+        let key = (mode, pat);
         {
             let mut cache = self
                 .found
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(i) = cache.iter().position(|(p, _)| p == pat) {
+            if let Some(i) = cache.iter().position(|(p, _)| *p == key) {
                 let hit = cache.remove(i);
                 let m = Arc::clone(&hit.1);
                 cache.push(hit);
                 return m;
             }
         }
-        let list = super::trigram::matches(
-            &self.trigrams,
-            self.len(),
-            |i| [&*self.name_lc[i as usize], &*self.module_lc[i as usize]],
-            pat,
-        );
+        let pat = key.1.as_str();
+        let cands: Option<Vec<u32>> = match mode {
+            Mode::Glob => self.trigrams.candidates(pat),
+            Mode::Exact => self.trigrams.candidates(&pat.to_lowercase()),
+            Mode::Fuzzy => None,
+        };
+        let n = cands.as_ref().map_or(self.len() as usize, Vec::len);
+        let at = |i: usize| cands.as_ref().map_or(i as u32, |c| c[i]);
+        let fuzzy = sc_core::fuzzy::Fuzzy::new(pat);
+        // Per chunk the matches and their scores (a score of 0 outside `fuzzy`), in node order.
+        let parts = sc_kernel::map_range(n.div_ceil(MATCH_CHUNK), |c| {
+            let mut fz = fuzzy.clone();
+            let mut out: Vec<(u32, u32)> = Vec::new();
+            for i in c * MATCH_CHUNK..n.min((c + 1) * MATCH_CHUNK) {
+                let node = at(i);
+                let t = &self.text[node as usize];
+                let hit = match mode {
+                    Mode::Glob => [t[NAME_LC], t[MODULE_LC]]
+                        .iter()
+                        .any(|&s| sc_core::names::glob(pat, self.strs.get(s)))
+                        .then_some(0),
+                    Mode::Exact => [t[NAME], t[MODULE]]
+                        .iter()
+                        .any(|&s| self.strs.get(s) == pat)
+                        .then_some(0),
+                    Mode::Fuzzy => fz.as_mut().and_then(|f| {
+                        let a = f.score(self.strs.get(t[NAME]));
+                        let b = f.score(self.strs.get(t[MODULE]));
+                        a.max(b)
+                    }),
+                };
+                if let Some(s) = hit {
+                    out.push((node, s));
+                }
+            }
+            out
+        });
+        let mut ranked: Vec<(u32, u32)> = parts.into_iter().flatten().collect();
+        // Best first: the score, then the node (tree order); a total order, so the same at any
+        // thread count. Outside `fuzzy` every score is 0 and this is tree order.
+        sc_kernel::sort_by_key(&mut ranked, |&(node, s)| (u32::MAX - s, node));
+        let list: Vec<u32> = ranked.iter().map(|r| r.0).collect();
         let mut by_parent: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         for &m in &list {
             by_parent
@@ -625,6 +743,7 @@ impl HierIndex {
                 .or_default()
                 .push(m);
         }
+        let rank: BTreeMap<u32, usize> = list.iter().enumerate().map(|(i, &m)| (m, i)).collect();
         let mut eligible = Vec::new();
         let mut more = BTreeMap::new();
         for g in by_parent.values() {
@@ -633,24 +752,44 @@ impl HierIndex {
                 more.insert(g[GROUP_FIRST - 1], (g.len() - GROUP_FIRST) as u32);
             }
         }
-        eligible.sort_unstable();
+        eligible.sort_unstable_by_key(|m| rank[m]);
+        let eligible_at = eligible.iter().enumerate().map(|(i, &m)| (m, i)).collect();
+        let group_at = by_parent
+            .values()
+            .flat_map(|g| g.iter().enumerate().map(|(i, &m)| (m, i)))
+            .collect();
+        let scores = if mode == Mode::Fuzzy {
+            ranked.iter().map(|&(m, s)| (m, s)).collect()
+        } else {
+            BTreeMap::new()
+        };
         let m = Arc::new(Matches {
             list,
             by_parent,
             eligible,
             more,
+            eligible_at,
+            group_at,
+            scores,
         });
         let mut cache = self
             .found
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !cache.iter().any(|(p, _)| p == pat) {
+        if !cache.iter().any(|(p, _)| *p == key) {
             if cache.len() == 4 {
                 cache.remove(0);
             }
-            cache.push((pat.to_owned(), Arc::clone(&m)));
+            cache.push((key, Arc::clone(&m)));
         }
         m
+    }
+
+    /// The bytes of the strings of the nodes (names, modules, paths and their lower-case forms)
+    /// and of their numbers.
+    #[must_use]
+    pub fn string_bytes(&self) -> usize {
+        self.strs.bytes() + 20 * self.text.len()
     }
 
     /// The bytes of the trigram index of the filter.
@@ -659,25 +798,69 @@ impl HierIndex {
         self.trigrams.bytes()
     }
 
-    /// The raster levels over `world` and their coverage pyramid, built once by the first tile
-    /// (a second first tile waits for it instead of building it again). The world of a content id
-    /// does not change; another world builds them again.
-    ///
-    /// # Errors
-    /// The error of the parallel map.
-    pub fn far(&self, world: &sc_tiles::World) -> Result<Arc<Far>, Diagnostic> {
+    /// The slot of the raster levels of `world`: the lock is held only to find or add it. The world
+    /// of a content id does not change; another world starts a new slot.
+    fn far_slot(&self, world: &sc_tiles::World) -> Arc<FarSlot> {
         let mut held = self
             .far
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((w, f)) = held.as_ref()
-            && w == world
-        {
-            return Ok(Arc::clone(f));
+        match held.as_ref() {
+            Some((w, s)) if w == world => Arc::clone(s),
+            _ => {
+                let s = Arc::new(FarSlot::default());
+                *held = Some((*world, Arc::clone(&s)));
+                s
+            }
         }
-        let built = Arc::new(Far::build(&self.cells, world, super::tile::VECTOR_MAX)?);
-        *held = Some((*world, Arc::clone(&built)));
-        Ok(built)
+    }
+
+    /// Tiles of vector levels of at most `n` cells, for the tests (before the first tile).
+    #[cfg(test)]
+    pub(crate) fn set_vector_max(&self, n: usize) {
+        self.vector_max
+            .store(n, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether the pyramid of `world` is built (for the tests of who builds it).
+    #[must_use]
+    pub fn cover_built(&self, world: &sc_tiles::World) -> bool {
+        self.far_slot(world).cover.get().is_some()
+    }
+
+    /// The first vector level of the colour layer over `world` ([`Far::vector_from`]), decided
+    /// once; a second caller waits for the first.
+    ///
+    /// # Errors
+    /// The error of the parallel map.
+    pub fn vector_from(&self, world: &sc_tiles::World) -> Result<u8, Diagnostic> {
+        self.far_slot(world)
+            .vector_from
+            .get_or_init(|| {
+                let most = self.vector_max.load(std::sync::atomic::Ordering::Relaxed);
+                Far::vector_from(&self.cells, world, most)
+            })
+            .clone()
+    }
+
+    /// The coverage pyramid of the raster levels over `world` (its base from [`Far::base`]), built
+    /// once: by the background build that starts after the index ([`super::ViewHier`]), or by the
+    /// first raster tile, which then waits for it. None without a raster level.
+    ///
+    /// # Errors
+    /// The error of the parallel map.
+    pub fn cover(&self, world: &sc_tiles::World) -> Result<Option<Arc<Cover>>, Diagnostic> {
+        let vector_from = self.vector_from(world)?;
+        self.far_slot(world)
+            .cover
+            .get_or_init(|| match vector_from.checked_sub(1) {
+                Some(finest) => {
+                    let base = Far::base(&self.cells, world, finest);
+                    Cover::build(&self.cells, world, base).map(|c| c.map(Arc::new))
+                }
+                None => Ok(None),
+            })
+            .clone()
     }
 
     /// The cells that are macros, as rows of [`HierIndex::cells`].

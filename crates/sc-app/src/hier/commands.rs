@@ -12,7 +12,7 @@ use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::colour::{ColourState, Op};
+use super::colour::{ColourState, Entry, Op};
 use crate::codes::INSPECT_INVALID;
 use crate::registry::Registry;
 
@@ -207,7 +207,12 @@ fn shown_of(h: &super::HierIndex, state: &ColourState, n: u32) -> ShownColour {
     }
 }
 
-fn out(h: &super::HierIndex, version: u64, state: &ColourState, page: &Page<'_>) -> ColourOut {
+/// The answer for the state of `entry` at `version`: what the page asks (`O(page)` and
+/// `O(nodes asked x depth)`) and the summary of the state, made once per state. Called with the
+/// store unlocked.
+fn out(h: &super::HierIndex, version: u64, entry: &Entry, page: &Page<'_>) -> ColourOut {
+    let state = &entry.state;
+    let sum = entry.summary(h);
     let start = page.after.map_or(0, |a| a.saturating_add(1));
     let limit = if page.limit == 0 {
         MAX_ROWS
@@ -221,11 +226,6 @@ fn out(h: &super::HierIndex, version: u64, state: &ColourState, page: &Page<'_>)
     } else {
         None
     };
-    let mut depths = state.colours.keys().map(|n| h.depth(*n));
-    let depth = depths
-        .next()
-        .and_then(|d| depths.all(|e| e == d).then_some(d));
-    let used: std::collections::BTreeSet<u8> = state.colours.values().map(|c| c.slot).collect();
     ColourOut {
         version,
         digest: state.digest(),
@@ -247,42 +247,19 @@ fn out(h: &super::HierIndex, version: u64, state: &ColourState, page: &Page<'_>)
         hues: super::colour::SLOTS,
         unchanged: false,
         colours_total: u32::try_from(state.colours.len()).unwrap_or(u32::MAX),
-        uncoloured_cells: uncoloured_cells(h, state),
+        uncoloured_cells: sum.uncoloured_cells,
         own_share: if h.total_area() > 0.0 {
             100.0 * h.own(0).area / h.total_area()
         } else {
             0.0
         },
-        selected_cells: selected_cells(h, state),
-        visible_total: u32::try_from(state.colours.values().filter(|c| !c.hidden).count())
-            .unwrap_or(u32::MAX),
-        used: used.into_iter().collect(),
-        depth,
+        selected_cells: sum.selected_cells,
+        visible_total: sum.visible_total,
+        used: sum.used.clone(),
+        depth: sum.depth,
         next,
         shown: page.nodes.iter().map(|n| shown_of(h, state, *n)).collect(),
     }
-}
-
-/// The cells of the nodes that show no colour: the own cells of each node whose hue is none.
-fn uncoloured_cells(h: &super::HierIndex, state: &ColourState) -> u64 {
-    let classes = state.classes(h);
-    (0..h.len())
-        .filter(|&i| classes[i as usize] & sc_tiles::hier::HUE_MASK == 0)
-        .map(|i| u64::from(h.own(i).cells))
-        .sum()
-}
-
-/// The cells of the selected hierarchies, a hierarchy inside a selected one counted once.
-fn selected_cells(h: &super::HierIndex, state: &ColourState) -> u64 {
-    let mut end = 0;
-    let mut sum = 0u64;
-    for &n in &state.selection {
-        if n >= end {
-            sum += u64::from(h.sub(n).cells);
-            end = h.end(n);
-        }
-    }
-    sum
 }
 
 macro_rules! flat_example {
@@ -304,6 +281,7 @@ macro_rules! flat_example {
         )
     };
 }
+pub(crate) use flat_example;
 
 fn meta(id: &'static str, summary: &'static str, description: &'static str) -> CommandMeta {
     CommandMeta::new(
@@ -406,15 +384,21 @@ impl Command<Ctx> for ColourCmd {
                 format!("the hierarchy has {} nodes, no node {n}", h.len()),
             ));
         }
-        let mut store = view.store();
-        let next = store.current().apply(h, op)?;
-        store.set(next);
+        // A `get` copies nothing under the lock: the state is read from its entry after it.
+        let (version, entry) = {
+            let mut store = view.store();
+            if op != Op::Get {
+                let next = store.current().apply(h, op)?;
+                store.set(next);
+            }
+            (store.version(), store.current_entry())
+        };
         let page = Page {
             after: p.after,
             limit,
             nodes: &p.nodes,
         };
-        Ok(out(h, store.version(), store.current(), &page))
+        Ok(out(h, version, &entry, &page))
     }
 }
 
@@ -443,10 +427,14 @@ pub struct SelectParams {
     /// The nodes of the hierarchy.
     #[serde(default)]
     pub nodes: Vec<u32>,
-    /// With `set` and `add`: also every node whose instance or module name matches this glob (case
-    /// ignored), as `design.find` with `hier_node` lists them.
+    /// With `set` and `add`: also every node whose instance or module name matches this pattern,
+    /// read as `match` says, as `design.find` with `hier_node` lists them.
     #[serde(default)]
     pub pattern: Option<String>,
+    /// How `pattern` is read, as in `design.find`: `glob` (the default, case ignored), `exact` or
+    /// `fuzzy` (the characters in order, the one matcher of names).
+    #[serde(default, rename = "match")]
+    pub match_mode: crate::inspect::MatchParam,
 }
 
 struct SelectCmd;
@@ -459,7 +447,7 @@ impl Command<Ctx> for SelectCmd {
         meta(
             "view.select",
             "Select hierarchies of the design",
-            "Selects nodes of the recorded hierarchy (numbers of `design.find` with kind `hier_node`, and with `pattern` every node whose name or module matches a glob); the viewer draws the cells of the selected hierarchies in the highlight colour and dims the rest. `op` is `get` (the default), `set` (exactly `nodes`), `add` (`nodes` join the selection, a selected one is taken out) or `clear`. A node that is not in the hierarchy is `APP1415`. The answer is the state of `view.colour`. The viewer server keeps the selection with the colours of the view.",
+            "Selects nodes of the recorded hierarchy (numbers of `design.find` with kind `hier_node`, and with `pattern` every node whose name or module matches it, read as `match` says: `glob` (the default, case ignored), `exact` or `fuzzy`, as in `design.find`); the viewer draws the cells of the selected hierarchies in the highlight colour and dims the rest. `op` is `get` (the default), `set` (exactly `nodes`), `add` (`nodes` join the selection, a selected one is taken out) or `clear`. A node that is not in the hierarchy is `APP1415`. The answer is the state of `view.colour`. The viewer server keeps the selection with the colours of the view.",
         )
         .with_examples(const { &[
             flat_example!("Select the top", "view.select", "{ op = \"set\", nodes = [0] }"),
@@ -489,16 +477,21 @@ impl Command<Ctx> for SelectCmd {
                     "`pattern` is empty or too long",
                 ));
             }
-            nodes.extend(h.matched(&pat.to_lowercase()).list.iter().copied());
+            nodes.extend(h.matched(p.match_mode.into(), pat).list.iter().copied());
         }
-        let mut store = view.store();
-        let next = match p.op {
-            SelectOp::Get => store.current().clone(),
-            SelectOp::Set => store.current().select(h, Some(&nodes), false)?,
-            SelectOp::Add => store.current().select(h, Some(&nodes), true)?,
-            SelectOp::Clear => store.current().select(h, None, false)?,
+        let (version, entry) = {
+            let mut store = view.store();
+            let next = match p.op {
+                SelectOp::Get => None,
+                SelectOp::Set => Some(store.current().select(h, Some(&nodes), false)?),
+                SelectOp::Add => Some(store.current().select(h, Some(&nodes), true)?),
+                SelectOp::Clear => Some(store.current().select(h, None, false)?),
+            };
+            if let Some(next) = next {
+                store.set(next);
+            }
+            (store.version(), store.current_entry())
         };
-        store.set(next);
-        Ok(out(h, store.version(), store.current(), &Page::default()))
+        Ok(out(h, version, &entry, &Page::default()))
     }
 }

@@ -40,13 +40,12 @@ use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
 use fst::{Automaton, IntoStreamer, Streamer};
-use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization};
-use nucleo_matcher::{Config as MatcherConfig, Matcher, Utf32Str};
 use rayon::prelude::*;
 use regex_automata::Input;
 use regex_automata::dfa::Automaton as _;
 use regex_automata::dfa::dense::{Config, DFA};
 use regex_automata::util::syntax;
+use sc_core::fuzzy::Fuzzy;
 use sc_db::Design;
 use sc_io::glob::{Pattern, push_regex_escaped};
 
@@ -348,38 +347,24 @@ fn keep_best(heap: &mut BinaryHeap<Cand>, k: usize, cand: Cand) {
 
 /// The best `k` matches by score, kept in a bounded heap: memory is `k` candidates, whatever the
 /// number of keys the walk offers.
-struct TopK<'a> {
+struct TopK {
     k: usize,
     heap: BinaryHeap<Cand>,
-    atom: &'a Atom,
-    matcher: Matcher,
-    buf: Vec<char>,
+    /// The one matcher of names (`sc_core::fuzzy`), a clone per range.
+    fuzzy: Fuzzy,
 }
 
-/// The text to score: the bytes of an ASCII name, else its characters (one per Unicode scalar
-/// value, which is what the positions count and what the viewer highlights).
-fn haystack<'a>(name: &'a str, buf: &'a mut Vec<char>) -> Utf32Str<'a> {
-    if name.is_ascii() {
-        Utf32Str::Ascii(name.as_bytes())
-    } else {
-        buf.clear();
-        buf.extend(name.chars());
-        Utf32Str::Unicode(buf)
-    }
-}
-
-impl Sink for TopK<'_> {
+impl Sink for TopK {
     fn push(&mut self, kind: Kind, key: &[u8], row: u32) -> bool {
         let name = String::from_utf8_lossy(&key[1..]);
-        let hay = haystack(&name, &mut self.buf);
-        let Some(score) = self.atom.score(hay, &mut self.matcher) else {
+        let Some(score) = self.fuzzy.score(&name) else {
             return true;
         };
         keep_best(
             &mut self.heap,
             self.k,
             Cand {
-                score: u32::from(score),
+                score,
                 hit: (kind, row, key.to_vec()),
             },
         );
@@ -889,22 +874,24 @@ fn fuzzy(
     share: u64,
     dfa: Option<&DFA<Vec<u32>>>,
 ) -> FindOut {
-    let atom = Atom::new(
-        text,
-        CaseMatching::Smart,
-        Normalization::Never,
-        AtomKind::Fuzzy,
-        true,
-    );
+    let Some(fz) = Fuzzy::new(text) else {
+        return FindOut {
+            page: Page {
+                items: Vec::new(),
+                next: None,
+            },
+            next: None,
+            count: None,
+            cut: false,
+        };
+    };
     let (heap, cut) = jobs
         .par_iter()
         .map(|j| {
             let mut top = TopK {
                 k: limit,
                 heap: BinaryHeap::new(),
-                atom: &atom,
-                matcher: Matcher::new(MatcherConfig::DEFAULT.match_paths()),
-                buf: Vec::new(),
+                fuzzy: fz.clone(),
             };
             let over = walk(index, j, GlobDfa { dfa }, share, &mut top);
             (top.heap, over)
@@ -921,17 +908,12 @@ fn fuzzy(
     // Best first: score descending, then key.
     let mut best: Vec<Cand> = heap.into_vec();
     best.sort();
-    let mut matcher = Matcher::new(MatcherConfig::DEFAULT.match_paths());
-    let mut buf = Vec::new();
+    let mut fz = fz;
     let mut found = Vec::with_capacity(best.len());
     for c in best {
         let full = String::from_utf8_lossy(&c.hit.2[1..]).into_owned();
         let mut f = items(d, vec![c.hit], limits).remove(0);
-        let hay = haystack(&full, &mut buf);
-        let mut pos = Vec::new();
-        atom.indices(hay, &mut matcher, &mut pos);
-        pos.sort_unstable();
-        pos.dedup();
+        let mut pos = fz.positions(&full).map(|p| p.1).unwrap_or_default();
         // The name of the item may be cut; positions are those of the same text.
         let shown = u32::try_from(f.name.chars().count()).unwrap_or(u32::MAX);
         pos.retain(|p| *p < shown);

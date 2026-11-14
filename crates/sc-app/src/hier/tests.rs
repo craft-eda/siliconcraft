@@ -416,13 +416,11 @@ fn the_filter_keeps_the_ancestors_flagged_and_pages_by_matches() {
         .run("design.find", json!({"kind": ["hier_node", "instance"]}))
         .unwrap_err();
     assert_eq!(e.code(), &INSPECT_INVALID);
-    let e = f
-        .run(
-            "design.find",
-            json!({"kind": "hier_node", "name": "x", "match": "fuzzy"}),
-        )
-        .unwrap_err();
-    assert_eq!(e.code(), &INSPECT_INVALID);
+    let r = find(
+        &mut f,
+        json!({"kind": "hier_node", "name": "x", "match": "fuzzy", "count": true}),
+    );
+    assert_eq!(r["count"], 0, "fuzzy: no node holds an x");
 }
 
 #[test]
@@ -960,13 +958,19 @@ fn a_far_tile_from_the_coverage_pyramid_has_the_bins_of_the_cells_and_reads_no_c
     }
     // The pyramid holds whole bins of every level and the tile asked it, not the cells.
     let cover = levels.cover.as_ref().unwrap();
-    assert_eq!(cover.base(), 4);
+    // The base is the finest level whose bin is as wide as a typical cell: the cells of the fixture
+    // are wider than a bin of level 4, so the base is coarser than the finest raster level.
+    assert_eq!(
+        cover.base(),
+        super::cover::Far::base(h.cells(), &world(), 4)
+    );
+    assert!(cover.base() < 4, "{}", cover.base());
     assert!(cover.entries() > 0);
     let mut visited = 0usize;
     cover.tile_bins(id, |_, _, e| visited += e.len());
     assert!(visited <= cover.entries());
     // The levels above the base give the same coverage in coarser bins: the areas add up.
-    let mut area = [0u64; 4];
+    let mut area = vec![0u64; usize::from(cover.base()) + 1];
     for (z, a) in area.iter_mut().enumerate() {
         let id = TileId {
             z: z as u8,
@@ -1500,4 +1504,292 @@ fn more_than_500_colours_page_and_the_colour_of_any_node_is_asked_by_number() {
         INSPECT_INVALID
     );
     assert_eq!(code(&mut f, json!({"nodes": [99_999]})), INSPECT_INVALID);
+}
+
+/// A flattened design with the names of the top of CVA6: `ex_unit_stage` comes first in tree
+/// order and also holds the characters of `ex_st`, so a list in tree order would put it first.
+fn cva6_like() -> Fixture {
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.set_libs(libs()).unwrap();
+    let buf = MasterRef::LibCell(LibCellId::new(1));
+    let top = t.add_module("cva6");
+    t.set_top(Some(top)).unwrap();
+    for (inst, module) in [
+        ("ex_unit_stage", "unit"),
+        ("gen_cache_wt.i_cache_subsystem", "wt_cache_subsystem"),
+        ("i_frontend", "frontend"),
+        ("id_stage_i", "id_stage"),
+        ("issue_stage_i", "issue_stage"),
+        ("ex_stage_i", "ex_stage"),
+        ("commit_stage_i", "commit_stage"),
+        ("csr_regfile_i", "csr_regfile"),
+    ] {
+        let m = t.add_module(module);
+        t.add_inst("c0", m, buf).unwrap();
+        t.add_inst(inst, top, MasterRef::Module(m)).unwrap();
+    }
+    let _ = t.commit("d");
+    let mut t = db.begin();
+    sc_db::flatten(&mut t).unwrap();
+    let _ = t.commit("flat");
+    let mut ctx = Ctx::new(db);
+    let view = Arc::new(ViewHier::default());
+    ctx.env.hier = Some(Arc::clone(&view) as Arc<dyn std::any::Any + Send + Sync>);
+    Fixture {
+        ctx,
+        reg: Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap(),
+        view,
+    }
+}
+
+/// F1: `design.find` on `hier_node` with `match` `fuzzy` is the one matcher of names: `ex_st`,
+/// `exstage` and `exstg` find `ex_stage_i` as the best match, first in the answer (after its
+/// ancestor), with its score and the characters of its name that matched; a module name matches
+/// too, with its positions; `count` and the cursor work as with a glob.
+#[test]
+fn a_fuzzy_filter_of_the_hierarchy_finds_ex_stage_i_best_first() {
+    let mut f = cva6_like();
+    for pat in ["ex_st", "exstage", "exstg"] {
+        let r = f
+            .run(
+                "design.find",
+                json!({"kind": "hier_node", "name": pat, "match": "fuzzy", "fields": ["matched"]}),
+            )
+            .unwrap();
+        let items = r["items"].as_array().unwrap();
+        let first = items
+            .iter()
+            .find(|i| field(i, "matched") == Some("true"))
+            .unwrap_or_else(|| panic!("{pat}: a match"));
+        assert_eq!(
+            first["name"], "ex_stage_i",
+            "{pat}: the best match first: {r}"
+        );
+        assert!(first["score"].as_u64().unwrap() > 0, "{pat}: {first}");
+        let pos: Vec<u64> = first["positions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p.as_u64().unwrap())
+            .collect();
+        let name: Vec<char> = "ex_stage_i".chars().collect();
+        let picked: String = pos.iter().map(|&p| name[p as usize]).collect();
+        assert_eq!(
+            picked.replace('_', ""),
+            pat.replace('_', ""),
+            "{pat}: the positions are the characters typed"
+        );
+    }
+    // The order: ex_stage_i before ex_unit_stage, which comes first in tree order.
+    let r = f
+        .run(
+            "design.find",
+            json!({"kind": "hier_node", "name": "ex_st", "match": "fuzzy", "fields": ["matched"]}),
+        )
+        .unwrap();
+    let matched: Vec<&str> = r["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| field(i, "matched") == Some("true"))
+        .map(|i| i["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(matched[..2], ["ex_stage_i", "ex_unit_stage"], "{r}");
+    // A module name: `wtcs` is in `wt_cache_subsystem` only.
+    let r = f
+        .run(
+            "design.find",
+            json!({"kind": "hier_node", "name": "wtcsub", "match": "fuzzy", "fields": ["matched"]}),
+        )
+        .unwrap();
+    let hit = r["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| field(i, "matched") == Some("true"))
+        .unwrap();
+    assert_eq!(hit["module"], "wt_cache_subsystem");
+    assert!(
+        !hit["module_positions"].as_array().unwrap().is_empty(),
+        "{hit}"
+    );
+    // Count and a cursor of one match a page.
+    let r = f
+        .run(
+            "design.find",
+            json!({"kind": "hier_node", "name": "stage", "match": "fuzzy", "count": true}),
+        )
+        .unwrap();
+    let total = r["count"].as_u64().unwrap();
+    assert!(total >= 5, "{r}");
+    let mut seen = Vec::new();
+    let mut after: Option<String> = None;
+    loop {
+        let mut p = json!({"kind": "hier_node", "name": "stage", "match": "fuzzy", "limit": 1,
+                           "fields": ["matched"]});
+        if let Some(a) = &after {
+            p["after"] = json!(a);
+        }
+        let r = f.run("design.find", p).unwrap();
+        for i in r["items"].as_array().unwrap() {
+            if field(i, "matched") == Some("true") {
+                seen.push(i["score"].as_u64().unwrap());
+            }
+        }
+        match r["next"].as_str() {
+            Some(n) => after = Some(n.to_owned()),
+            None => break,
+        }
+    }
+    assert_eq!(seen.len() as u64, total, "every match once over the pages");
+    assert!(
+        seen.windows(2).all(|w| w[0] >= w[1]),
+        "the pages go from the best score down: {seen:?}"
+    );
+    // `view.select` takes the same pattern and mode: Enter selects every match.
+    let r = f
+        .run(
+            "view.select",
+            json!({"op": "set", "pattern": "exstg", "match": "fuzzy"}),
+        )
+        .unwrap();
+    let ex = f.node("ex_stage_i");
+    assert!(
+        r["selection"].as_array().unwrap().contains(&json!(ex)),
+        "{r}"
+    );
+}
+
+/// F1: the fuzzy matches of the hierarchy, their order and scores are the same at one thread and
+/// at many, over more nodes than one task matches.
+#[test]
+fn the_fuzzy_matches_are_the_same_at_any_thread_count() {
+    let f = fixture(9000);
+    let h = f.index();
+    for pat in ["m12", "g1", "c"] {
+        let one = sc_kernel::serial(|| h.matched(crate::inspect::Mode::Fuzzy, pat));
+        // The cache would answer the second call: a fresh index matches again.
+        let f2 = fixture(9000);
+        let many = f2.index().matched(crate::inspect::Mode::Fuzzy, pat);
+        assert!(!one.list.is_empty(), "{pat}");
+        assert_eq!(one.list, many.list, "{pat}");
+        assert_eq!(one.scores, many.scores, "{pat}");
+        assert_eq!(one.eligible, many.eligible, "{pat}");
+    }
+}
+
+/// I2: the numbers of a state (uncoloured cells, hues in use, level, shown and selected counts)
+/// are made once per state, not on every answer: a series of `get`s with `nodes` and `after` (which
+/// skip the `since` shortcut) makes no new summary, and a change makes one.
+#[test]
+fn the_numbers_of_a_state_are_made_once_per_state() {
+    use std::sync::atomic::Ordering;
+    let mut f = fixture(30);
+    f.run("view.colour", json!({"op": "depth", "depth": 1}))
+        .unwrap();
+    let first = f.run("view.colour", json!({"nodes": [0, 1]})).unwrap();
+    let made = super::colour::SUMMARIES.load(Ordering::SeqCst);
+    for i in 0..5u32 {
+        let r = f
+            .run("view.colour", json!({"nodes": [i], "after": i, "limit": 3}))
+            .unwrap();
+        assert_eq!(r["uncoloured_cells"], first["uncoloured_cells"]);
+        assert_eq!(r["used"], first["used"]);
+        let r = f.run("view.select", json!({})).unwrap();
+        assert_eq!(r["visible_total"], first["visible_total"]);
+    }
+    assert_eq!(
+        super::colour::SUMMARIES.load(Ordering::SeqCst),
+        made,
+        "no summary per answer"
+    );
+    f.run("view.select", json!({"op": "set", "nodes": [1]}))
+        .unwrap();
+    assert_eq!(
+        super::colour::SUMMARIES.load(Ordering::SeqCst),
+        made + 1,
+        "one for the new state"
+    );
+}
+
+/// I3: a tile of a vector level waits only for the decision of the levels and never builds the
+/// pyramid; a raster tile builds it (or waits for it); in a served view the pyramid is built in the
+/// background right after the index, before any tile asks.
+#[test]
+fn the_pyramid_is_built_off_the_request_path_and_a_vector_tile_never_waits_for_it() {
+    let f = fixture(12);
+    let h = f.index();
+    // As `every_tile_of_a_level_is_drawn_the_same_way`: tiles of a few cells, so the coarse levels
+    // are rasters.
+    h.set_vector_max(3);
+    let w = world();
+    let classes = ColourState::default()
+        .apply(&h, Op::Children(0))
+        .unwrap()
+        .classes(&h);
+    let vector_from = h.vector_from(&w).unwrap();
+    assert!(vector_from > 0 && vector_from <= w.zmax, "{vector_from}");
+    let _ = super::tile::tile(
+        &h,
+        &classes,
+        &w,
+        TileId {
+            z: vector_from,
+            x: 0,
+            y: 0,
+        },
+    )
+    .unwrap();
+    assert!(!h.cover_built(&w), "a vector tile builds no pyramid");
+    let _ = super::tile::tile(&h, &classes, &w, TileId { z: 0, x: 0, y: 0 }).unwrap();
+    assert!(h.cover_built(&w), "a raster tile has the pyramid");
+
+    // A served view: the index starts the build of the pyramid on its own thread.
+    let view = super::ViewHier::for_world(w);
+    let snap = f.ctx.db.snapshot();
+    let served = Arc::clone(view.index(&snap.design).unwrap());
+    let mut built = false;
+    for _ in 0..2000 {
+        if served.cover_built(&w) {
+            built = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(built, "the pyramid is built after the index without a tile");
+}
+
+/// I3: the counts of the levels and the pyramid are the same at one thread and at many, over more
+/// entries than one task of their passes takes.
+#[test]
+fn the_levels_and_the_pyramid_do_not_depend_on_the_thread_count() {
+    let f = fixture(9000);
+    let h = f.index();
+    let w = World {
+        origin: [0, 0],
+        log2_side: 30,
+        zmax: 10,
+    };
+    let run = |threads: usize| {
+        sc_kernel::pool::run_at(threads, || {
+            let most = super::cover::densest(h.cells(), &w).unwrap();
+            let cover = super::cover::Cover::build(h.cells(), &w, 6)
+                .unwrap()
+                .unwrap();
+            let mut bins = Vec::new();
+            for z in 0..=6u8 {
+                for x in 0..(1u32 << z).min(8) {
+                    cover.tile_bins(TileId { z, x, y: 0 }, |c, r, e| {
+                        bins.push((z, x, c, r, e.to_vec()));
+                    });
+                }
+            }
+            (most, cover.entries(), bins)
+        })
+        .unwrap()
+    };
+    let one = run(1);
+    assert!(one.1 > 0 && !one.2.is_empty());
+    assert_eq!(one, run(8));
 }

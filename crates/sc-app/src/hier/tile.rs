@@ -93,16 +93,23 @@ pub fn tile(
     world: &World,
     id: TileId,
 ) -> Result<Option<Vec<u8>>, Diagnostic> {
-    let far = h.far(world)?;
-    tile_in(h, classes, world, id, &far)
+    // A vector level waits for the decision of the levels only; a raster level for the pyramid.
+    let vector_from = h.vector_from(world)?;
+    let cover = if id.z < vector_from {
+        h.cover(world)?
+    } else {
+        None
+    };
+    tile_in(h, classes, world, id, &Far { vector_from, cover })
 }
 
 /// [`tile`] with tiles of at most `vector_max` cells at the vector levels; the raster levels and
-/// their pyramid are built for the call.
+/// their pyramid are built for the call. For the tests only: it builds them on every call.
 ///
 /// # Errors
 /// The error of the parallel map, or of the compressor.
-pub fn tile_with(
+#[cfg(test)]
+pub(crate) fn tile_with(
     h: &HierIndex,
     classes: &[u8],
     world: &World,
@@ -137,7 +144,7 @@ pub fn tile_in(
     let bin = (side as f64 / BINS as f64).max(1.0);
     let cells = h.cells();
     let raster = far.raster(id.z);
-    let pyramid = far.cover.as_ref().filter(|c| raster && c.serves(id.z));
+    let pyramid = far.cover.as_deref().filter(|c| raster && c.serves(id.z));
     if let Some(cover) = pyramid {
         out.bin = bin as u32;
         let bin_area = (side / BINS as i64).max(1).pow(2) as u64;

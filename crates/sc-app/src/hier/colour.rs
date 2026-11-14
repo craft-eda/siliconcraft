@@ -328,7 +328,72 @@ impl ColourState {
     }
 }
 
-/// A state with the classes of its nodes, made once on the first tile that needs them.
+/// The numbers of a state that every answer of `view.colour` and `view.select` carries, made once
+/// per state.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Summary {
+    /// The own cells of the nodes that show no colour.
+    pub uncoloured_cells: u64,
+    /// The cells of the selected hierarchies, a nested one counted once.
+    pub selected_cells: u64,
+    /// The hues in use, ascending.
+    pub used: Vec<u8>,
+    /// The level of every colour, when they are all on one.
+    pub depth: Option<u32>,
+    /// How many colours are shown (not hidden).
+    pub visible_total: u32,
+}
+
+/// Nodes per task of the summary.
+const SUMMARY_CHUNK: usize = 16 * 1024;
+
+/// How many summaries were made, for the test that they are made once per state.
+#[cfg(test)]
+pub(crate) static SUMMARIES: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+impl Summary {
+    /// The summary of `state` over `h`, with the classes of its nodes `classes`: the uncoloured
+    /// cells in parallel chunks of nodes (an integer sum, the same at any thread count), the rest
+    /// one pass over the colours and the selection.
+    fn of(h: &HierIndex, state: &ColourState, classes: &[u8]) -> Summary {
+        #[cfg(test)]
+        SUMMARIES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let n = classes.len();
+        let uncoloured_cells = sc_kernel::map_range(n.div_ceil(SUMMARY_CHUNK), |c| {
+            (c * SUMMARY_CHUNK..n.min((c + 1) * SUMMARY_CHUNK))
+                .filter(|&i| classes[i] & HUE == 0)
+                .map(|i| u64::from(h.own(i as u32).cells))
+                .sum::<u64>()
+        })
+        .into_iter()
+        .sum();
+        let mut end = 0;
+        let mut selected_cells = 0u64;
+        for &s in &state.selection {
+            if s >= end {
+                selected_cells += u64::from(h.sub(s).cells);
+                end = h.end(s);
+            }
+        }
+        let used: std::collections::BTreeSet<u8> = state.colours.values().map(|c| c.slot).collect();
+        let mut depths = state.colours.keys().map(|k| h.depth(*k));
+        let depth = depths
+            .next()
+            .and_then(|d| depths.all(|e| e == d).then_some(d));
+        Summary {
+            uncoloured_cells,
+            selected_cells,
+            used: used.into_iter().collect(),
+            depth,
+            visible_total: u32::try_from(state.colours.values().filter(|c| !c.hidden).count())
+                .unwrap_or(u32::MAX),
+        }
+    }
+}
+
+/// A state with the classes of its nodes and its summary, each made once on the first request
+/// that needs it.
 #[derive(Debug)]
 pub struct Entry {
     /// The state.
@@ -336,6 +401,7 @@ pub struct Entry {
     /// The digest of the state.
     pub digest: String,
     classes: OnceLock<Arc<[u8]>>,
+    summary: OnceLock<Summary>,
 }
 
 impl Default for Entry {
@@ -345,6 +411,7 @@ impl Default for Entry {
             digest: state.digest(),
             state,
             classes: OnceLock::new(),
+            summary: OnceLock::new(),
         }
     }
 }
@@ -354,6 +421,12 @@ impl Entry {
     pub fn classes(&self, h: &HierIndex) -> &Arc<[u8]> {
         self.classes
             .get_or_init(|| Arc::from(self.state.classes(h)))
+    }
+
+    /// The summary of the state over `h`, made once from the classes.
+    pub fn summary(&self, h: &HierIndex) -> &Summary {
+        self.summary
+            .get_or_init(|| Summary::of(h, &self.state, self.classes(h)))
     }
 }
 
@@ -378,6 +451,12 @@ impl Store {
         &self.current.state
     }
 
+    /// The current state with its classes and summary, to read after the lock is released.
+    #[must_use]
+    pub fn current_entry(&self) -> Arc<Entry> {
+        Arc::clone(&self.current)
+    }
+
     /// Makes `s` current; the version grows when it differs. The state is kept by digest, the
     /// oldest of [`RECENT`] dropped.
     pub fn set(&mut self, s: ColourState) {
@@ -389,6 +468,7 @@ impl Store {
             state: s,
             digest: digest.clone(),
             classes: OnceLock::new(),
+            summary: OnceLock::new(),
         });
         self.version += 1;
         self.current = Arc::clone(&e);

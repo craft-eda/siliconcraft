@@ -15,11 +15,11 @@ use sc_api::diag::Diagnostic;
 use sc_kernel::Ctx;
 
 use super::commands::{
-    EntryOut, FieldOut, FindOutput, FindParams, IncludeParam, ItemOut, MatchParam, ObjectOut,
-    ObjectParams, PageOut, SortParam,
+    EntryOut, FieldOut, FindOutput, FindParams, IncludeParam, ItemOut, ObjectOut, ObjectParams,
+    PageOut, SortParam,
 };
 use super::model::ref_text;
-use super::{Kind, Limits};
+use super::{Kind, Limits, Mode};
 use crate::codes::{INSPECT_INVALID, INSPECT_NOT_FOUND};
 use crate::hier::colour::ColourState;
 use crate::hier::index::{HierIndex, Sort};
@@ -261,6 +261,7 @@ fn of_owner(
             module: Some(h.module(n).to_owned()),
             score: None,
             positions: Vec::new(),
+            module_positions: Vec::new(),
             fields: field_out(fields(h, state, n, Some(i == last), None, &|k| {
                 wanted.iter().any(|w| w == k)
             })),
@@ -298,11 +299,6 @@ pub(super) fn find(
             "`hier_node` cannot be asked with other kinds: it has its own order, the tree order",
         ));
     }
-    if p.match_mode != MatchParam::Glob {
-        return Err(invalid(
-            "`hier_node` takes only the `glob` pattern, case ignored",
-        ));
-    }
     let view = crate::hier::of(ctx);
     let h = view.index(&snap.design)?;
     let state = view.store().current().clone();
@@ -319,7 +315,8 @@ pub(super) fn find(
             "a page of hier_node has at most {MAX_PAGE} rows, `limit` is {size}"
         )));
     }
-    let pat = p.name.as_deref().map(str::to_lowercase);
+    let mode: Mode = p.match_mode.into();
+    let pat = p.name.clone();
     if pat.as_deref().is_some_and(str::is_empty) {
         return Err(invalid("the name is empty"));
     }
@@ -347,18 +344,43 @@ pub(super) fn find(
         return Err(invalid("`under` of a `hier_node` goes with a name pattern"));
     }
     let wanted = &p.fields;
-    let make = |n: u32, matched: Option<bool>, more: Option<u32>| ItemOut {
-        kind: Kind::HierNode.name().to_owned(),
-        id: n,
-        name: h.name(n).to_owned(),
-        reference: ref_text(Kind::HierNode, &n.to_string()),
-        module: Some(h.module(n).to_owned()),
-        score: None,
-        positions: Vec::new(),
-        fields: field_out(fields(h, &state, n, matched, more, &|k| {
-            wanted.iter().any(|w| w == k)
-        })),
-        owners: None,
+    // With `fuzzy` a match carries its score and the characters of its instance and module name
+    // that matched (the one matcher of names, for the page only).
+    let fuzzy = (mode == Mode::Fuzzy)
+        .then(|| pat.as_deref().and_then(sc_core::fuzzy::Fuzzy::new))
+        .flatten();
+    let hits = |n: u32, matched: Option<bool>| -> (Option<u32>, Vec<u32>, Vec<u32>) {
+        match (&fuzzy, matched) {
+            (Some(f), Some(true)) => {
+                let mut f = f.clone();
+                let a = f.positions(h.name(n));
+                let b = f.positions(h.module(n));
+                let score = a.as_ref().map(|x| x.0).max(b.as_ref().map(|x| x.0));
+                (
+                    score,
+                    a.map(|x| x.1).unwrap_or_default(),
+                    b.map(|x| x.1).unwrap_or_default(),
+                )
+            }
+            _ => (None, Vec::new(), Vec::new()),
+        }
+    };
+    let make = |n: u32, matched: Option<bool>, more: Option<u32>| {
+        let (score, positions, module_positions) = hits(n, matched);
+        ItemOut {
+            kind: Kind::HierNode.name().to_owned(),
+            id: n,
+            name: h.name(n).to_owned(),
+            reference: ref_text(Kind::HierNode, &n.to_string()),
+            module: Some(h.module(n).to_owned()),
+            score,
+            positions,
+            module_positions,
+            fields: field_out(fields(h, &state, n, matched, more, &|k| {
+                wanted.iter().any(|w| w == k)
+            })),
+            owners: None,
+        }
     };
     let Some(pat) = pat else {
         // Without a pattern: the nodes in tree order.
@@ -381,11 +403,20 @@ pub(super) fn find(
             cut: false,
         });
     };
-    let m = h.matched(&pat);
+    let m = h.matched(mode, &pat);
+    // The match a cursor names is the one before the page: its place in `seq`, or for a glob or
+    // an exact name (whose order is the tree order) the first match after that node.
+    let from = |seq: &[u32], at: &std::collections::BTreeMap<u32, usize>, a: u32| match at.get(&a) {
+        Some(i) => Ok(i + 1),
+        None if mode != Mode::Fuzzy => Ok(seq.partition_point(|x| *x <= a)),
+        None => Err(invalid(format!(
+            "`after` hier:{a} is not a match of this pattern"
+        ))),
+    };
     if let Some(parent) = under {
         // The next matches of one parent, no ancestors.
         let seq: &[u32] = m.by_parent.get(&parent).map_or(&[], Vec::as_slice);
-        let start = after.map_or(0, |a| seq.partition_point(|x| *x <= a));
+        let start = after.map_or(Ok(0), |a| from(seq, &m.group_at, a))?;
         if p.count {
             return Ok(FindOutput {
                 items: Vec::new(),
@@ -426,7 +457,7 @@ pub(super) fn find(
     // The first matches of every parent in tree order, each with the ancestors not yet in the page;
     // the last of a parent that has more says how many.
     let seq = &m.eligible;
-    let start = after.map_or(0, |a| seq.partition_point(|x| *x <= a));
+    let start = after.map_or(Ok(0), |a| from(seq, &m.eligible_at, a))?;
     let end = seq.len().min(start + size);
     let mut emitted: BTreeSet<u32> = BTreeSet::new();
     let mut items = Vec::new();

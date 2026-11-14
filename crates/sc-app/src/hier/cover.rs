@@ -66,8 +66,67 @@ pub struct Cover {
 
 type Raw = (u64, u32, u64);
 
-/// Entries per task of the merge of equal keys.
+/// Entries per task of the merge of equal keys and of the other passes over sorted lists.
 const MERGE_RANGE: usize = 64 * 1024;
+
+/// The bounds of ranges of `0..n` of about [`MERGE_RANGE`] items, cut only where `same(i)` (item
+/// `i` has the key of item `i - 1`) is false, so no key is in two ranges. The walk visits one item
+/// per range and the items of a run of one key across a cut.
+fn cuts(n: usize, same: impl Fn(usize) -> bool) -> Vec<usize> {
+    let mut out: Vec<usize> = vec![0];
+    let mut at = MERGE_RANGE;
+    while at < n {
+        while at < n && same(at) {
+            at += 1;
+        }
+        if at < n {
+            out.push(at);
+        }
+        at += MERGE_RANGE;
+    }
+    out.push(n);
+    out
+}
+
+/// The parts joined in order, each copied in parallel to its place in the result.
+fn concat<T: Copy + Default + Send + Sync>(parts: &[Vec<T>]) -> Vec<T> {
+    let mut bounds = Vec::with_capacity(parts.len() + 1);
+    bounds.push(0usize);
+    for p in parts {
+        bounds.push(bounds[bounds.len() - 1] + p.len());
+    }
+    let mut out = vec![T::default(); bounds[bounds.len() - 1]];
+    sc_kernel::for_ranges_mut(&mut out, &bounds, |k, s| s.copy_from_slice(&parts[k]));
+    out
+}
+
+/// `f` of each chunk of [`MERGE_RANGE`] items of `v`, in parallel, joined in order.
+fn map_chunks<T: Sync, R: Copy + Default + Send + Sync>(
+    v: &[T],
+    f: impl Fn(&[T]) -> Vec<R> + Sync,
+) -> Vec<R> {
+    let parts = sc_kernel::map_range(v.len().div_ceil(MERGE_RANGE), |c| {
+        f(&v[c * MERGE_RANGE..v.len().min((c + 1) * MERGE_RANGE)])
+    });
+    concat(&parts)
+}
+
+/// The counts of a sorted list of `(key, count)` with equal keys added up: in parallel on ranges
+/// cut where the key changes, so the result is the same at any thread count.
+fn add_runs(sorted: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    let bounds = cuts(sorted.len(), |i| sorted[i - 1].0 == sorted[i].0);
+    let parts = sc_kernel::map_range(bounds.len() - 1, |r| {
+        let mut out: Vec<(u64, u64)> = Vec::new();
+        for &(k, c) in &sorted[bounds[r]..bounds[r + 1]] {
+            match out.last_mut() {
+                Some(l) if l.0 == k => l.1 += c,
+                _ => out.push((k, c)),
+            }
+        }
+        out
+    });
+    concat(&parts)
+}
 
 fn merge_sorted(raw: &[Raw]) -> Vec<Raw> {
     let mut out: Vec<Raw> = Vec::with_capacity(raw.len());
@@ -85,41 +144,33 @@ fn merge_sorted(raw: &[Raw]) -> Vec<Raw> {
 /// and the ranges join in order: the result is the same at any thread count.
 fn merge(mut raw: Vec<Raw>) -> Vec<Raw> {
     sc_kernel::sort_by_key(&mut raw, |e| (e.0, e.1));
-    let mut cuts: Vec<usize> = vec![0];
-    let mut at = MERGE_RANGE;
-    while at < raw.len() {
-        while at < raw.len() && raw[at - 1].0 == raw[at].0 && raw[at - 1].1 == raw[at].1 {
-            at += 1;
-        }
-        if at < raw.len() {
-            cuts.push(at);
-        }
-        at += MERGE_RANGE;
-    }
-    cuts.push(raw.len());
-    let ranges: Vec<(usize, usize)> = cuts.windows(2).map(|w| (w[0], w[1])).collect();
-    let parts = sc_kernel::map_range(ranges.len(), |i| {
-        merge_sorted(&raw[ranges[i].0..ranges[i].1])
+    let bounds = cuts(raw.len(), |i| {
+        raw[i - 1].0 == raw[i].0 && raw[i - 1].1 == raw[i].1
     });
-    let mut out: Vec<Raw> = Vec::with_capacity(parts.iter().map(Vec::len).sum());
-    for p in parts {
-        out.extend(p);
-    }
-    out
+    let parts = sc_kernel::map_range(bounds.len() - 1, |i| {
+        merge_sorted(&raw[bounds[i]..bounds[i + 1]])
+    });
+    concat(&parts)
 }
 
+/// A level laid out as arrays from its merged entries, in parallel chunks: the bins where the bin
+/// changes and their starts, and the entries.
 fn level_of(merged: &[Raw]) -> Level {
-    let mut l = Level::default();
-    for (i, e) in merged.iter().enumerate() {
-        if l.ids.last() != Some(&e.0) {
-            l.ids.push(e.0);
-            l.start.push(u32::try_from(i).unwrap_or(u32::MAX));
-        }
-        l.entries.push((e.1, e.2));
+    let parts = sc_kernel::map_range(merged.len().div_ceil(MERGE_RANGE), |c| {
+        let lo = c * MERGE_RANGE;
+        (lo..merged.len().min(lo + MERGE_RANGE))
+            .filter(|&i| i == 0 || merged[i - 1].0 != merged[i].0)
+            .map(|i| (merged[i].0, u32::try_from(i).unwrap_or(u32::MAX)))
+            .collect::<Vec<_>>()
+    });
+    let heads: Vec<(u64, u32)> = concat(&parts);
+    let mut start: Vec<u32> = heads.iter().map(|h| h.1).collect();
+    start.push(u32::try_from(merged.len()).unwrap_or(u32::MAX));
+    Level {
+        ids: heads.iter().map(|h| h.0).collect(),
+        start,
+        entries: map_chunks(merged, |s| s.iter().map(|e| (e.1, e.2)).collect()),
     }
-    l.start
-        .push(u32::try_from(merged.len()).unwrap_or(u32::MAX));
-    l
 }
 
 impl Cover {
@@ -177,19 +228,19 @@ impl Cover {
             }
             Ok(merge(raw))
         })?;
-        let mut all: Vec<Raw> = Vec::with_capacity(parts.iter().map(Vec::len).sum());
-        for p in parts {
-            all.extend(p);
-        }
-        let mut merged = merge(all);
+        let mut merged = merge(concat(&parts));
+        drop(parts);
         let mut levels: Vec<Level> = Vec::with_capacity(usize::from(base) + 1);
         levels.push(level_of(&merged));
         let mut w = bins as u64;
         for _ in 0..base {
-            let up: Vec<Raw> = sc_kernel::map_range(merged.len(), |i| {
-                let (id, node, area) = merged[i];
-                let (x, y) = (id % w, id / w);
-                ((y / 2) * (w / 2) + x / 2, node, area)
+            let up: Vec<Raw> = map_chunks(&merged, |s| {
+                s.iter()
+                    .map(|&(id, node, area)| {
+                        let (x, y) = (id % w, id / w);
+                        ((y / 2) * (w / 2) + x / 2, node, area)
+                    })
+                    .collect()
             });
             merged = merge(up);
             w /= 2;
@@ -235,7 +286,7 @@ pub struct Far {
     pub vector_from: u8,
     /// The pyramid of the raster levels; none when there is no raster level or the world is too
     /// small for its bins (the raster tiles then add up their own cells).
-    pub cover: Option<Cover>,
+    pub cover: Option<std::sync::Arc<Cover>>,
 }
 
 /// Interleaves the bits of `x` and `y` (x in the even bits): the key of a tile in Morton order,
@@ -283,52 +334,101 @@ pub fn densest(cells: &[Cell], world: &World) -> Result<Vec<u64>, Diagnostic> {
         }
         Ok(keys)
     })?;
-    let mut keys: Vec<u64> = Vec::with_capacity(parts.iter().map(Vec::len).sum());
-    for p in parts {
-        keys.extend(p);
-    }
+    let mut keys: Vec<u64> = concat(&parts);
+    drop(parts);
     sc_kernel::sort_by_key(&mut keys, |k| *k);
-    let mut counts: Vec<(u64, u64)> = Vec::new();
-    for k in keys {
-        match counts.last_mut() {
-            Some(l) if l.0 == k => l.1 += 1,
-            _ => counts.push((k, 1)),
+    // The counts per tile of the finest level, then of each level above: a key of a parent is the
+    // key of a child shifted right by two, so the list stays sorted and equal keys are neighbours.
+    let bounds = cuts(keys.len(), |i| keys[i - 1] == keys[i]);
+    let runs = sc_kernel::map_range(bounds.len() - 1, |r| {
+        let mut out: Vec<(u64, u64)> = Vec::new();
+        for &k in &keys[bounds[r]..bounds[r + 1]] {
+            match out.last_mut() {
+                Some(l) if l.0 == k => l.1 += 1,
+                _ => out.push((k, 1)),
+            }
         }
-    }
+        out
+    });
+    let mut counts = concat(&runs);
+    drop(runs);
+    drop(keys);
     let mut most = vec![0u64; usize::from(zmax) + 1];
     for z in (0..=zmax).rev() {
-        most[usize::from(z)] = counts.iter().map(|c| c.1).max().unwrap_or(0);
+        most[usize::from(z)] = sc_kernel::map_range(counts.len().div_ceil(MERGE_RANGE), |c| {
+            counts[c * MERGE_RANGE..counts.len().min((c + 1) * MERGE_RANGE)]
+                .iter()
+                .map(|x| x.1)
+                .max()
+                .unwrap_or(0)
+        })
+        .into_iter()
+        .max()
+        .unwrap_or(0);
         if z > 0 {
-            let mut up: Vec<(u64, u64)> = Vec::with_capacity(counts.len() / 2 + 1);
-            for (k, c) in counts {
-                match up.last_mut() {
-                    Some(l) if l.0 == k >> 2 => l.1 += c,
-                    _ => up.push((k >> 2, c)),
-                }
-            }
-            counts = up;
+            let up = map_chunks(&counts, |s| s.iter().map(|&(k, c)| (k >> 2, c)).collect());
+            counts = add_runs(&up);
         }
     }
     Ok(most)
 }
 
+/// Cells of the sample whose median gives the typical size of a cell.
+const SAMPLE: usize = 64 * 1024;
+
 impl Far {
-    /// The raster levels of `cells` over `world` for tiles of at most `vector_max` cells, and the
-    /// pyramid with the finest of them as its base.
+    /// The first level whose tiles hold at most `vector_max` cells (the densest tile of each level,
+    /// [`densest`]); the levels above it are rasters.
     ///
     /// # Errors
     /// The error of the parallel map.
-    pub fn build(cells: &[Cell], world: &World, vector_max: usize) -> Result<Far, Diagnostic> {
+    pub fn vector_from(cells: &[Cell], world: &World, vector_max: usize) -> Result<u8, Diagnostic> {
         let most = densest(cells, world)?;
         let limit = u64::try_from(vector_max).unwrap_or(u64::MAX);
-        let vector_from = most
+        Ok(most
             .iter()
             .position(|m| *m <= limit)
             .map_or(world.zmax.saturating_add(1), |z| {
                 u8::try_from(z).unwrap_or(u8::MAX)
-            });
+            }))
+    }
+
+    /// The base of the pyramid for the raster levels `0..=finest`: the finest level whose bin is at
+    /// least as wide as a typical cell (the median of the larger side of every cell of an evenly
+    /// spaced sample of at most [`SAMPLE`] cells), so a typical cell meets at most 2 by 2 bins of
+    /// the base and the base holds at most about 4 entries per cell. The raster levels finer than
+    /// the base add up their own cells per tile (at most 4 times [`crate::hier::tile::VECTOR_MAX`]
+    /// cells a level above the vector levels, 16 times two levels above).
+    #[must_use]
+    pub fn base(cells: &[Cell], world: &World, finest: u8) -> u8 {
+        let step = cells.len().div_ceil(SAMPLE).max(1);
+        let mut sides: Vec<i64> = cells
+            .iter()
+            .step_by(step)
+            .map(|c| {
+                (i64::from(c.rect[2]) - i64::from(c.rect[0]))
+                    .max(i64::from(c.rect[3]) - i64::from(c.rect[1]))
+            })
+            .collect();
+        if sides.is_empty() {
+            return finest;
+        }
+        let mid = sides.len() / 2;
+        let typical = *sides.select_nth_unstable(mid).1;
+        let bin = |z: u8| world.side() / (i64::from(TILE_BINS) << z);
+        (0..=finest).rev().find(|&z| bin(z) >= typical).unwrap_or(0)
+    }
+
+    /// The raster levels of `cells` over `world` for tiles of at most `vector_max` cells, and the
+    /// pyramid with its base from [`Far::base`].
+    ///
+    /// # Errors
+    /// The error of the parallel map.
+    pub fn build(cells: &[Cell], world: &World, vector_max: usize) -> Result<Far, Diagnostic> {
+        let vector_from = Far::vector_from(cells, world, vector_max)?;
         let cover = match vector_from.checked_sub(1) {
-            Some(base) => Cover::build(cells, world, base)?,
+            Some(finest) => Cover::build(cells, world, Far::base(cells, world, finest))?
+                .map(std::sync::Arc::new),
             None => None,
         };
         Ok(Far { vector_from, cover })

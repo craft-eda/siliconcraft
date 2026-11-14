@@ -1,8 +1,9 @@
 //! The trigram index of the filter of the hierarchy: for every run of three bytes of a lower-case
 //! instance or module name, the nodes whose names hold it (an inverted index of trigrams, the
-//! technique of indexed regular expression search, Cox 2012). A glob is answered from the
-//! nodes that hold every trigram of its literal runs, and only those are matched against the glob;
-//! a glob with no literal run of three bytes matches every node, in parallel chunks.
+//! technique of indexed regular expression search, Cox 2012). It only narrows: the candidates of a
+//! glob or an exact name are the nodes that hold every trigram of its literal runs, and the
+//! hierarchy index matches them (`HierIndex::matched`, with the matchers of `sc_core`); this file
+//! matches nothing itself.
 //!
 //! Built once with the hierarchy index. Nodes are read in parallel chunks, each giving its sorted
 //! (trigram, node) pairs; the pairs are sorted in parallel and their duplicates dropped on ranges
@@ -12,9 +13,7 @@
 //! peak is about three times the pairs (the chunk parts, their concatenation and the deduplicated
 //! copy).
 
-use sc_core::names::glob;
-
-/// Nodes per task of the build and of a match.
+/// Nodes per task of the build.
 const CHUNK: usize = 4096;
 /// Sorted pairs per task of the deduplication.
 const DEDUP_RANGE: usize = 64 * 1024;
@@ -135,30 +134,6 @@ impl Trigrams {
     }
 }
 
-/// The nodes of `0..n` whose instance or module name (`names(i)`, lower case) matches the glob
-/// `pat`, ascending: the candidates of the trigram index `t` (every node when the glob has no
-/// trigram), matched in parallel chunks that join in order.
-#[must_use]
-pub fn matches<'a>(
-    t: &Trigrams,
-    n: u32,
-    names: impl Fn(u32) -> [&'a str; 2] + Sync,
-    pat: &str,
-) -> Vec<u32> {
-    let cands: Vec<u32> = t.candidates(pat).unwrap_or_else(|| (0..n).collect());
-    let chunks = cands.len().div_ceil(CHUNK);
-    sc_kernel::map_range(chunks, |c| {
-        cands[c * CHUNK..cands.len().min((c + 1) * CHUNK)]
-            .iter()
-            .copied()
-            .filter(|&i| names(i).iter().any(|s| glob(pat, s)))
-            .collect::<Vec<u32>>()
-    })
-    .into_iter()
-    .flatten()
-    .collect()
-}
-
 #[cfg(test)]
 #[allow(
     clippy::cast_possible_truncation,
@@ -166,6 +141,7 @@ pub fn matches<'a>(
 )]
 mod tests {
     use super::*;
+    use sc_core::names::glob;
 
     fn names() -> Vec<[&'static str; 2]> {
         vec![
@@ -185,10 +161,10 @@ mod tests {
             .collect()
     }
 
-    /// The matches from the index are those of a scan of every name, for globs with and without
-    /// trigrams, with `?`, across the instance and the module name, and none.
+    /// The candidates of the index hold every match of a scan of every name, for globs with and
+    /// without trigrams, with `?`, across the instance and the module name, and none.
     #[test]
-    fn the_index_gives_the_matches_of_a_full_scan() {
+    fn the_candidates_hold_the_matches_of_a_full_scan() {
         let n = names();
         let t = Trigrams::build(&n);
         for pat in [
@@ -208,11 +184,11 @@ mod tests {
             "*wt_cache_subsystem*",
             "*e_wt.i*",
         ] {
-            assert_eq!(
-                matches(&t, n.len() as u32, |i| n[i as usize], pat),
-                scan(&n, pat),
-                "{pat}"
-            );
+            let all: Vec<u32> = (0..n.len() as u32).collect();
+            let c = t.candidates(pat).unwrap_or(all);
+            for m in scan(&n, pat) {
+                assert!(c.contains(&m), "{pat}: {m} is a candidate");
+            }
         }
         assert_eq!(
             t.candidates("*a*"),
@@ -239,9 +215,9 @@ mod tests {
         assert_eq!(one.keys, many.keys);
         assert_eq!(one.start, many.start);
         assert_eq!(one.nodes, many.nodes);
-        assert_eq!(
-            matches(&many, n.len() as u32, |i| n[i as usize], "*_42_*"),
-            scan(&n, "*_42_*")
-        );
+        let c = many.candidates("*_42_*").unwrap();
+        for m in scan(&n, "*_42_*") {
+            assert!(c.contains(&m));
+        }
     }
 }

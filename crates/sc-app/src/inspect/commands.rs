@@ -419,6 +419,16 @@ pub enum MatchParam {
     Fuzzy,
 }
 
+impl From<MatchParam> for Mode {
+    fn from(m: MatchParam) -> Mode {
+        match m {
+            MatchParam::Glob => Mode::Glob,
+            MatchParam::Exact => Mode::Exact,
+            MatchParam::Fuzzy => Mode::Fuzzy,
+        }
+    }
+}
+
 /// The parameters of `design.find`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -516,6 +526,10 @@ pub struct ItemOut {
     /// `name` that matched, ascending.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub positions: Vec<u32>,
+    /// `hier_node` with `fuzzy`: the indices, in characters, of the characters of `module` that
+    /// matched, ascending.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub module_positions: Vec<u32>,
     /// The fields asked for with `fields`, as in `design.object`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<FieldOut>,
@@ -650,6 +664,7 @@ fn find_markers(
                     module: None,
                     score: None,
                     positions: Vec::new(),
+                    module_positions: Vec::new(),
                     fields: super::markers::fields(d, &page.model, i, &|k| {
                         p.fields.iter().any(|w| w == k)
                     })
@@ -681,13 +696,14 @@ impl Command<Ctx> for FindCmd {
             "design.find",
             "Find objects of the design by kind and name pattern",
             "Lists the live modules, instances, nets, pins and ports whose full name matches a pattern, or counts them. `kind` is one kind or a list (all without it); `name` is an SDC pattern with `*` and `?` and `\\` as the escape. A name without a wildcard is one lookup in the name index of the design, `lsu*` walks only the names under that prefix, and `*lsu*` walks the whole index, in parallel by key range, under the work budget. The names are the full names of the netlist: a flat design stores `a/b/c` as one name, a hierarchical one gives the path of instance names from the top module; a pin is `instance/pin`.\n\n\
-            The order is by kind (module, instance, net, pin, port) and then by name in byte order. A page has at most 1000 items (100 without `limit`); `after` is the cursor of the previous page, the `next` of its answer, which is the reference of its last item, so it stays valid while the design does not change. `count` gives the number of matches and no items. A walk that needs more than `work` keys and transitions (or the bound of the server) is stopped with `APP1417`, never answered slowly. A whole name that two objects have is `APP1418` (a pattern lists both objects). A pattern whose automaton would be too large is `APP1415`; a design too large for the name index is `APP1419`. `fuzzy` takes neither a cursor nor `count`. A parameter above a limit is `APP1415`, never clamped. With `match` `fuzzy` the name is typed text: its characters in order anywhere in the full name, ignoring case unless it has an upper-case letter, scored with the matcher of the Helix editor (`nucleo-matcher`, which prefers matches at the start of a word and after a `/`); the answer is the best `limit` matches, best first, each with its `score` and the `positions` of the matched characters, and `cut` says that the work budget stopped the walk. The fields of each kind are in the design field reference. The kind `ctree_node` lists the nodes of one clock tree (`under` is `ctree:<tree>`) in the order of the record, a parent before its children, with the same pages and cursor; it needs `under`, takes no name pattern and no other kind. `fields` adds named fields of the kind to each item, so a page of a table asks for its columns in the same request. Arrivals are not here: the timer is asked with `timing.clock_latency` for the pins of a page. The kind `marker` lists the violations of a rule check (`under` is `drc:<scope>`, the scope of `route.check`) in the order of the check, with the same pages, cursor and `count`; it takes no name pattern and no other kind, and filters by `rule` (the short name of the rule kind), `layer`, `owner` (a `net:` or `inst:` reference) and `within` (a box in DBU), which apply to no other kind; with `count`, `after` counts the markers after that one, so a viewer finds the place of a marker in its list. A served view lists the markers of its job `drc:<scope>` and answers `APP1422` until that check is ready; a session checks the design for the call.\n\n\
+            The order is by kind (module, instance, net, pin, port) and then by name in byte order. A page has at most 1000 items (100 without `limit`); `after` is the cursor of the previous page, the `next` of its answer, which is the reference of its last item, so it stays valid while the design does not change. `count` gives the number of matches and no items. A walk that needs more than `work` keys and transitions (or the bound of the server) is stopped with `APP1417`, never answered slowly. A whole name that two objects have is `APP1418` (a pattern lists both objects). A pattern whose automaton would be too large is `APP1415`; a design too large for the name index is `APP1419`. `fuzzy` takes neither a cursor nor `count`. A parameter above a limit is `APP1415`, never clamped. With `match` `fuzzy` the name is typed text: its characters in order anywhere in the full name, ignoring case unless it has an upper-case letter, scored with the matcher of the Helix editor (`nucleo-matcher`, which prefers matches at the start of a word and after a `/`); the answer is the best `limit` matches, best first, each with its `score` and the `positions` of the matched characters, and `cut` says that the work budget stopped the walk. The fields of each kind are in the design field reference. The kind `ctree_node` lists the nodes of one clock tree (`under` is `ctree:<tree>`) in the order of the record, a parent before its children, with the same pages and cursor; it needs `under`, takes no name pattern and no other kind. `fields` adds named fields of the kind to each item, so a page of a table asks for its columns in the same request. Arrivals are not here: the timer is asked with `timing.clock_latency` for the pins of a page. The kind `marker` lists the violations of a rule check (`under` is `drc:<scope>`, the scope of `route.check`) in the order of the check, with the same pages, cursor and `count`; it takes no name pattern and no other kind, and filters by `rule` (the short name of the rule kind), `layer`, `owner` (a `net:` or `inst:` reference) and `within` (a box in DBU), which apply to no other kind; with `count`, `after` counts the markers after that one, so a viewer finds the place of a marker in its list. A served view lists the markers of its job `drc:<scope>` and answers `APP1422` until that check is ready; a session checks the design for the call. The kind `hier_node` lists the nodes of the recorded hierarchy (a flattened design): without a name in tree order; with a name the matches of the instance or the module name, each after the ancestors not yet in the page (field `matched` false), at most 10 matches of a parent with the count of the rest on the last (field `more`), and with `under` (`hier:<node>`) the next matches of that parent. `match` has the same meanings: `glob` (case ignored) and `exact` list in tree order, and `fuzzy` is the matcher above, the best score first, then tree order, each match with its `score`, the `positions` in the instance name and the `module_positions` in the module name; a `hier_node` page has a cursor and a `count` in every mode, at most 50 items.\n\n\
             The viewer server runs the command on a served checkpoint; it changes nothing.",
         )
         .with_examples(const { &[
             example!("Find the instances and nets whose name contains f0", "design.find", "{ kind = [\"instance\", \"net\"], name = \"*f0*\" }"),
             example!("Count the pins of the design", "design.find", "{ kind = \"pin\", count = true }"),
             example!("Find by typing a few characters of the name", "design.find", "{ kind = \"instance\", name = \"f0\", match = \"fuzzy\", limit = 3 }"),
+            crate::hier::commands::flat_example!("Find a hierarchy by typing a few characters of its name", "design.find", "{ kind = \"hier_node\", name = \"s1\", match = \"fuzzy\", limit = 3 }"),
             ctree_example!("Page the nodes of a clock tree with their columns", "design.find", "{ kind = \"ctree_node\", under = \"ctree:0\", limit = 4, fields = [\"role\", \"pin\", \"level\"] }"),
         ] })
         .with_see_also(&["design.object"])
@@ -716,11 +732,7 @@ impl Command<Ctx> for FindCmd {
         }
         super::markers::no_filters(&filter)?;
         let q = FindQuery {
-            mode: match p.match_mode {
-                MatchParam::Glob => Mode::Glob,
-                MatchParam::Exact => Mode::Exact,
-                MatchParam::Fuzzy => Mode::Fuzzy,
-            },
+            mode: p.match_mode.into(),
             kinds: &kinds,
             under: p.under.as_deref(),
             name: p.name.as_deref(),
@@ -752,6 +764,7 @@ impl Command<Ctx> for FindCmd {
                     module: f.module,
                     score: f.score,
                     positions: f.positions,
+                    module_positions: Vec::new(),
                     owners: None,
                 })
                 .collect(),
