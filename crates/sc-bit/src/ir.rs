@@ -363,7 +363,7 @@ impl BitIr {
                 .or_insert_with(|| u32::try_from(i).unwrap_or(NONE));
         }
         BitIr::from_flat_tables(
-            modules, nodes, ports, seqs, cells, insts, tris, strings, interner,
+            modules, nodes, ports, seqs, cells, insts, tris, wires, strings, interner,
         )
     }
 
@@ -378,6 +378,7 @@ impl BitIr {
         cells: CellTable,
         insts: InstTable,
         tris: TriTable,
+        wires: WireTable,
         strings: Column<Arc<str>>,
         interner: BTreeMap<Arc<str>, u32>,
     ) -> BitIr {

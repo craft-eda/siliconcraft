@@ -1018,6 +1018,7 @@ impl<'a> FlatPlan<'a> {
             cells,
             InstTable::default(),
             TriTable::default(),
+            crate::wires::WireTable::default(),
             strings,
             st.interner,
         );

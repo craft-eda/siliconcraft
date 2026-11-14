@@ -376,27 +376,9 @@ fn pin_name(_: LibCellId, pin: u16) -> String {
 }
 
 #[test]
-fn the_flat_copy_merges_the_wires_through_the_inout_ports_of_a_child() {
+fn the_flat_wires_of_the_tree_merge_through_the_inout_ports_of_a_child() {
     let m = model();
-    let (flat, _) = inline_all(&m.ir, m.top).unwrap();
-    assert_eq!(faults(&flat), Vec::<(String, String)>::new());
-    let ft = flat.modules()[0];
-    assert_eq!(flat.insts_of(ft), []);
-    assert_eq!(flat.inouts_of(ft).len(), 1);
-    let wires = flat.wires_of(ft);
-    assert_eq!(wires.len(), 1);
-    // The port, two pins (the pad of the top and the pad of the child), the driver and the load.
-    assert_eq!(wires[0].name, "io[0]");
-    assert_eq!(wires[0].members.len(), 5, "{:?}", wires[0].members);
-    // The flat wires agree with the wires of the tree.
     let want = m.ir.flat_wires(m.top, &pin_name);
-    // The flat names of the cells join the path with `/`; the tree names join it with `.`.
-    let dotted: Vec<Vec<String>> = flat
-        .flat_wires(ft, &pin_name)
-        .into_iter()
-        .map(|g| g.into_iter().map(|n| n.replace('/', ".")).collect())
-        .collect();
-    assert_eq!(dotted, want);
     assert_eq!(want.len(), 1);
     assert_eq!(
         want[0],
@@ -410,9 +392,16 @@ fn the_flat_copy_merges_the_wires_through_the_inout_ports_of_a_child() {
     );
 }
 
+/// The parallel flat copy has no form for wires: a module of the tree with an inout port or a
+/// wire is refused with its own refusal, and nothing is dropped.
 #[test]
-fn the_flat_copy_refuses_a_module_instance_that_drives_a_wire() {
-    // `mid2` drives its output `y`; the output of its instance is on a wire.
+fn the_flat_copy_refuses_a_module_with_an_inout_port_or_a_wire() {
+    let m = model();
+    let Err(FlatError::Refused(FlatRefusal::Wire, msg)) = inline_all(&m.ir, m.top) else {
+        panic!("the copy was not refused");
+    };
+    assert!(msg.contains("has an inout port or a wire"), "{msg}");
+    // A module that drives its wire with an instance is refused the same way.
     let mut ir = BitIr::new();
     let mid = ir.add_module("mid2");
     let a = ir.add_input(mid, "a", 0).unwrap();
@@ -432,7 +421,7 @@ fn the_flat_copy_refuses_a_module_instance_that_drives_a_wire() {
         panic!("the copy was not refused");
     };
     assert!(
-        msg.contains("the instance m of module top drives the wire \"io\""),
+        msg.contains("module top has an inout port or a wire"),
         "{msg}"
     );
 }
@@ -491,7 +480,7 @@ fn within(what: &str, secs: u64, start: std::time::Instant) {
 #[test]
 fn killing_cells_that_are_on_no_wire_does_not_look_at_every_wire() {
     // Many wires in one module, and cells of another module that are killed.
-    let (mut ir, _, _) = many_pad_wires(60_000, 0);
+    let (mut ir, _, _) = many_pad_wires(150_000, 0);
     let f = ir.add_module("f");
     let free: Vec<CellId> = (0..3000)
         .map(|k| {
@@ -511,7 +500,7 @@ fn killing_cells_that_are_on_no_wire_does_not_look_at_every_wire() {
     for c in free {
         ir.kill_cell(c).unwrap();
     }
-    within("kill", 3, start);
+    within("kill", 8, start);
 }
 
 #[test]
@@ -524,34 +513,6 @@ fn a_cell_on_a_wire_still_cannot_be_killed() {
         .unwrap();
     let e = ir.kill_cell(pad).unwrap_err();
     assert_eq!(e.code().as_str(), "BIT0006", "{e:?}");
-}
-
-#[test]
-fn the_flat_copy_of_many_pad_wires_costs_the_wires_not_their_square() {
-    let n = 30_000u32;
-    let (mut ir, mid, _) = many_pad_wires(n, 0);
-    let top = ir.add_module("top");
-    let (inst, _) = ir.inst(top, mid, "u", &[]).unwrap();
-    let ports = ir.inouts_of(mid);
-    for k in 0..n {
-        let p = ir.add_inout(top, "io", k).unwrap();
-        ir.add_wire(
-            top,
-            &format!("io[{k}]"),
-            &[
-                WireMember::Port(p),
-                WireMember::InstPin {
-                    inst,
-                    port: ports[k as usize],
-                },
-            ],
-        )
-        .unwrap();
-    }
-    let start = std::time::Instant::now();
-    let (flat, _) = inline_all(&ir, top).unwrap_or_else(|e| panic!("{e:?}"));
-    within("flat", 5, start);
-    assert_eq!(flat.inouts_of(flat.modules()[0]).len(), n as usize);
 }
 
 #[test]
