@@ -13,14 +13,15 @@ use sc_db::Column;
 use sc_db::error::{DB0001, DB0002};
 
 use crate::codes::{
-    BIT0001, BIT0002, BIT0003, BIT0004, BIT0005, BIT0101, BIT0104, BIT0106, BIT0107, BIT0111,
-    BIT0112, BIT0114, BIT0115,
+    BIT0001, BIT0002, BIT0003, BIT0004, BIT0005, BIT0006, BIT0101, BIT0104, BIT0106, BIT0107,
+    BIT0111, BIT0112, BIT0114, BIT0115, BIT0116,
 };
 use crate::ids::{
     BInstId, BModuleId, BPortId, BStrId, CellId, MAX_NODES, NONE, NodeId, SeqId, TriId,
 };
 use crate::kind::{ASYNC_SETS, BitPortDir, CellKind, NodeKind, SYNC_SETS};
 use crate::lit::Lit;
+use crate::wires::{Wire, WireMember, WireTable, member_row};
 
 mod uses;
 #[cfg(test)]
@@ -180,6 +181,7 @@ struct ModRows {
     cells: Vec<u32>,
     insts: Vec<u32>,
     tris: Vec<u32>,
+    wires: Vec<u32>,
 }
 
 #[cfg(test)]
@@ -291,6 +293,7 @@ pub struct BitIr {
     pub(crate) cells: CellTable,
     pub(crate) insts: InstTable,
     pub(crate) tris: TriTable,
+    pub(crate) wires: WireTable,
     pub(crate) strings: Column<Arc<str>>,
     pub(crate) scope_rows: ScopeTable,
     interner: BTreeMap<Arc<str>, u32>,
@@ -325,6 +328,7 @@ impl BitIr {
             CellTable::default(),
             InstTable::default(),
             TriTable::default(),
+            WireTable::default(),
             Column::new(),
         );
         ir.nodes.alive.push(true);
@@ -346,6 +350,7 @@ impl BitIr {
         cells: CellTable,
         insts: InstTable,
         tris: TriTable,
+        wires: WireTable,
         strings: Column<Arc<str>>,
     ) -> BitIr {
         let mut interner = BTreeMap::new();
@@ -395,16 +400,21 @@ impl BitIr {
         for i in 0..tris.module.len() {
             add(*tris.module.get(i), |r| &mut r.tris, i);
         }
+        for i in 0..wires.module.len() {
+            add(*wires.module.get(i), |r| &mut r.wires, i);
+        }
         let mut port_bits = BTreeMap::new();
         for i in 0..ports.dir.len() {
             let m = *ports.module.get(i);
             let dir = *ports.dir.get(i);
+            // An inout port is no input, output or tri-state port of the module.
             let col = match dir {
-                BitPortDir::In => 0,
-                BitPortDir::Out => 1,
-                BitPortDir::TriOut => 2,
+                BitPortDir::In => Some(0),
+                BitPortDir::Out => Some(1),
+                BitPortDir::TriOut => Some(2),
+                BitPortDir::Inout => None,
             };
-            if let Some(c) = mod_ports.get_mut(m as usize) {
+            if let (Some(col), Some(c)) = (col, mod_ports.get_mut(m as usize)) {
                 c[col] += 1;
             }
             if let Some(&name) = interner.get(&**strings.get(*ports.name.get(i))) {
@@ -426,6 +436,7 @@ impl BitIr {
             cells,
             insts,
             tris,
+            wires,
             strings,
             scope_rows: ScopeTable::default(),
             interner,
@@ -580,11 +591,14 @@ impl BitIr {
             r.ports.push(id);
         }
         let col = match dir {
-            BitPortDir::In => 0,
-            BitPortDir::Out => 1,
-            BitPortDir::TriOut => 2,
+            BitPortDir::In => Some(0),
+            BitPortDir::Out => Some(1),
+            BitPortDir::TriOut => Some(2),
+            BitPortDir::Inout => None,
         };
-        self.mod_ports[m.index()][col] += 1;
+        if let Some(col) = col {
+            self.mod_ports[m.index()][col] += 1;
+        }
         self.port_bits
             .insert((m.raw(), name, dir == BitPortDir::In), bit);
         BPortId::new(id)
@@ -1038,6 +1052,30 @@ impl BitIr {
         self.push_port(m, name, bit, BitPortDir::Out, driver);
     }
 
+    /// Adds an `inout` port bit without any check.
+    pub(crate) fn raw_inout(&mut self, m: BModuleId, name: &str, bit: u32) {
+        self.push_port(m, name, bit, BitPortDir::Inout, NONE);
+    }
+
+    /// Adds a wire without any check; the members are rows as stored.
+    pub(crate) fn raw_wire(&mut self, m: BModuleId, name: &str, members: &[WireMember]) {
+        let name = self.intern(name);
+        let start = self.wires.kind.len();
+        for mem in members {
+            let (kind, a, b) = member_row(*mem);
+            self.wires.kind.push(kind);
+            self.wires.a.push(a);
+            self.wires.b.push(b);
+        }
+        let count = u32::try_from(members.len()).unwrap_or(u32::MAX);
+        let row = self.wires.module.push(m.raw());
+        self.wires.name.push(name);
+        self.wires.members.push([start, count]);
+        if let Some(r) = self.rows.get_mut(m.index()) {
+            r.wires.push(row);
+        }
+    }
+
     /// Adds a tri-state output port bit.
     pub(crate) fn raw_tri_output(
         &mut self,
@@ -1235,6 +1273,7 @@ impl BitIr {
             cells: Vec::new(),
             insts: Vec::new(),
             tris: Vec::new(),
+            wires: Vec::new(),
         };
         self.rows.get(m.index()).unwrap_or(&EMPTY)
     }
@@ -1272,7 +1311,22 @@ impl BitIr {
     /// The ports of a module, in ID order. The cost follows the rows of the module.
     #[must_use]
     pub fn ports_of(&self, m: BModuleId) -> Vec<BPortId> {
-        Self::pick(&self.rows_of(m).ports, |_| true, BPortId::new)
+        Self::pick(
+            &self.rows_of(m).ports,
+            |i| *self.ports.dir.get(i) != BitPortDir::Inout,
+            BPortId::new,
+        )
+    }
+
+    /// The `inout` port bits of a module, in ID order. They are not in [`BitIr::ports_of`]:
+    /// an `inout` port is not an input or an output. The cost follows the rows of the module.
+    #[must_use]
+    pub fn inouts_of(&self, m: BModuleId) -> Vec<BPortId> {
+        Self::pick(
+            &self.rows_of(m).ports,
+            |i| *self.ports.dir.get(i) == BitPortDir::Inout,
+            BPortId::new,
+        )
     }
 
     /// The live cell nodes of a module, in ID order. The cost follows the rows of the
@@ -1615,11 +1669,11 @@ impl BitIr {
         self.slots_from(from).count()
     }
 
-    fn slots(&self) -> impl Iterator<Item = Slot> + '_ {
+    pub(crate) fn slots(&self) -> impl Iterator<Item = Slot> + '_ {
         self.slots_from(BitMark::default())
     }
 
-    fn read(&self, s: Slot) -> u32 {
+    pub(crate) fn read(&self, s: Slot) -> u32 {
         match s {
             Slot::Fanin(i, k) => self.nodes.fanin.get(i)[k],
             Slot::SeqCtrl(i, k) => self.seqs.ctrl.get(i)[k],
@@ -2390,7 +2444,7 @@ impl BitIr {
                             top_outs.push(i);
                         }
                     }
-                    BitPortDir::TriOut => {}
+                    BitPortDir::TriOut | BitPortDir::Inout => {}
                 }
             }
         }
@@ -2516,6 +2570,7 @@ impl BitIr {
         if !*self.cells.alive.get(cell.raw()) {
             return Err(Diagnostic::new(DB0001, format!("{cell} is deleted")));
         }
+        self.check_not_on_wire(Owner::Cell(cell.raw()), &cell.to_string())?;
         let outs = self.outputs_of(NodeKind::CellOut, cell.raw());
         self.kill_outputs(Owner::Cell(cell.raw()), &cell.to_string(), &outs)?;
         self.cells.alive.set(cell.raw(), false);
@@ -2534,6 +2589,7 @@ impl BitIr {
         if !*self.insts.alive.get(inst.raw()) {
             return Err(Diagnostic::new(DB0001, format!("{inst} is deleted")));
         }
+        self.check_not_on_wire(Owner::Inst(inst.raw()), &inst.to_string())?;
         let outs = self.outputs_of(NodeKind::InstOut, inst.raw());
         self.kill_outputs(Owner::Inst(inst.raw()), &inst.to_string(), &outs)?;
         self.insts.alive.set(inst.raw(), false);
@@ -2542,6 +2598,18 @@ impl BitIr {
             c[3] = c[3].saturating_sub(1);
         }
         Ok(())
+    }
+
+    /// A cell or instance that is on a wire is not removed: the wire would lose a member
+    /// without a word.
+    fn check_not_on_wire(&self, owner: Owner, what: &str) -> Result<(), Diagnostic> {
+        match self.wire_of_row(owner) {
+            Some(w) => Err(Diagnostic::new(
+                BIT0006,
+                format!("{what} is a member of the wire {w:?} and cannot be removed"),
+            )),
+            None => Ok(()),
+        }
     }
 
     fn retag_rows(&mut self, from: DpRegionId, to: Option<DpRegionId>) -> u32 {
@@ -2635,6 +2703,12 @@ impl BitIr {
             && same(&a.tris.data, &b.tris.data)
             && same(&a.tris.en, &b.tris.en)
             && same(&a.tris.module, &b.tris.module)
+            && same(&a.wires.module, &b.wires.module)
+            && same(&a.wires.name, &b.wires.name)
+            && same(&a.wires.members, &b.wires.members)
+            && same(&a.wires.kind, &b.wires.kind)
+            && same(&a.wires.a, &b.wires.a)
+            && same(&a.wires.b, &b.wires.b)
             && same(&a.strings, &b.strings)
             && same(&a.scope_rows.module, &b.scope_rows.module)
             && same(&a.scope_rows.parent, &b.scope_rows.parent)
@@ -2866,5 +2940,171 @@ impl BitIr {
         if m.raw() < self.modules.scopes.len() {
             self.modules.scopes.set(m.raw(), scopes);
         }
+    }
+}
+
+// ---- wires ----
+
+impl BitIr {
+    /// Adds an `inout` port bit to a module. An `inout` port bit is not a node, has no value
+    /// and is no input or output: only the wires of the module name it (see
+    /// [`BitPortDir::Inout`]).
+    ///
+    /// # Errors
+    /// `DB0001` or `DB0002` for a dead or missing module, `BIT0104` when `bit` is not above the
+    /// last bit of `name`.
+    pub fn add_inout(&mut self, m: BModuleId, name: &str, bit: u32) -> Result<BPortId, Diagnostic> {
+        self.check_module(m)?;
+        self.check_port_bit(m, name, bit, BitPortDir::Inout)?;
+        Ok(self.push_port(m, name, bit, BitPortDir::Inout, NONE))
+    }
+
+    /// Adds a wire to a module and returns its index among the wires of the module. Only the
+    /// references are checked here; the rest is for the verifier.
+    ///
+    /// # Errors
+    /// `DB0001` or `DB0002` for a dead or missing module, `BIT0116` when a member names a
+    /// port, cell, instance or node that is not a live one of this module (or an `inout` port
+    /// of the callee), a cell pin that is not a master pin, or a load that is not an input of
+    /// its cell.
+    pub fn add_wire(
+        &mut self,
+        m: BModuleId,
+        name: &str,
+        members: &[WireMember],
+    ) -> Result<u32, Diagnostic> {
+        self.check_module(m)?;
+        for mem in members {
+            self.check_member(m, *mem)?;
+        }
+        let name = self.intern(name);
+        let start = self.wires.kind.len();
+        for mem in members {
+            let (kind, a, b) = member_row(*mem);
+            self.wires.kind.push(kind);
+            self.wires.a.push(a);
+            self.wires.b.push(b);
+        }
+        let count = u32::try_from(members.len()).unwrap_or(u32::MAX);
+        let row = self.wires.module.push(m.raw());
+        self.wires.name.push(name);
+        self.wires.members.push([start, count]);
+        let r = &mut self.rows[m.index()];
+        r.wires.push(row);
+        Ok(u32::try_from(r.wires.len() - 1).unwrap_or(0))
+    }
+
+    fn check_member(&self, m: BModuleId, mem: WireMember) -> Result<(), Diagnostic> {
+        let bad = |what: String| Diagnostic::new(BIT0116, what);
+        let live_cell = |c: CellId| {
+            c.raw() < self.cells.alive.len()
+                && *self.cells.alive.get(c.raw())
+                && *self.cells.module.get(c.raw()) == m.raw()
+        };
+        match mem {
+            WireMember::Port(p) => {
+                let ok = p.raw() < self.ports.dir.len()
+                    && *self.ports.module.get(p.raw()) == m.raw()
+                    && *self.ports.dir.get(p.raw()) == BitPortDir::Inout;
+                if !ok {
+                    return Err(bad(format!("{p} is not an inout port of {m}")));
+                }
+            }
+            WireMember::CellPin { cell, pin } => {
+                if !live_cell(cell) || *self.cells.kind.get(cell.raw()) != CellKind::Fixed {
+                    return Err(bad(format!("{cell} is not a live fixed cell of {m}")));
+                }
+                let (ins, outs) = self.cell_master_pins(cell);
+                if ins.contains(&pin) || outs.contains(&pin) {
+                    return Err(bad(format!(
+                        "pin {pin} of {cell} is an input or output pin, not an inout pin"
+                    )));
+                }
+            }
+            WireMember::InstPin { inst, port } => {
+                let live = inst.raw() < self.insts.alive.len()
+                    && *self.insts.alive.get(inst.raw())
+                    && *self.insts.module.get(inst.raw()) == m.raw();
+                if !live {
+                    return Err(bad(format!("{inst} is not a live instance of {m}")));
+                }
+                let callee = *self.insts.callee.get(inst.raw());
+                let ok = port.raw() < self.ports.dir.len()
+                    && *self.ports.module.get(port.raw()) == callee
+                    && *self.ports.dir.get(port.raw()) == BitPortDir::Inout;
+                if !ok {
+                    return Err(bad(format!(
+                        "{port} is not an inout port of the callee of {inst}"
+                    )));
+                }
+            }
+            WireMember::Drive(n) => {
+                let ok = n.raw() < self.nodes.alive.len()
+                    && *self.nodes.alive.get(n.raw())
+                    && *self.nodes.module.get(n.raw()) == m.raw()
+                    && matches!(
+                        self.nodes.kind.get(n.raw()),
+                        NodeKind::CellOut | NodeKind::InstOut
+                    );
+                if !ok {
+                    return Err(bad(format!(
+                        "{n} is not a live output of a cell or instance of {m}"
+                    )));
+                }
+            }
+            WireMember::Load { cell, input } => {
+                if !live_cell(cell) || *self.cells.kind.get(cell.raw()) != CellKind::Fixed {
+                    return Err(bad(format!("{cell} is not a live fixed cell of {m}")));
+                }
+                if input >= self.cells.pins.get(cell.raw())[1] {
+                    return Err(bad(format!("{cell} has no input {input}")));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The wires of a module, in creation order. The cost follows the rows of the module.
+    #[must_use]
+    pub fn wires_of(&self, m: BModuleId) -> Vec<Wire<'_>> {
+        self.rows_of(m)
+            .wires
+            .iter()
+            .map(|w| {
+                visit();
+                Wire {
+                    name: self.str(BStrId::new(*self.wires.name.get(*w))),
+                    members: self.wires.members_of(*w),
+                }
+            })
+            .collect()
+    }
+
+    /// Whether a cell, an instance or a node is a member of a wire; the name of the wire.
+    fn wire_of_row(&self, owner: Owner) -> Option<String> {
+        for w in 0..self.wires.module.len() {
+            for mem in self.wires.members_of(w) {
+                let hit = match (owner, mem) {
+                    (
+                        Owner::Cell(c),
+                        WireMember::CellPin { cell, .. } | WireMember::Load { cell, .. },
+                    ) => cell.raw() == c,
+                    (Owner::Inst(i), WireMember::InstPin { inst, .. }) => inst.raw() == i,
+                    (Owner::Cell(c), WireMember::Drive(n)) => {
+                        *self.nodes.kind.get(n.raw()) == NodeKind::CellOut
+                            && self.nodes.fanin.get(n.raw())[0] == c
+                    }
+                    (Owner::Inst(i), WireMember::Drive(n)) => {
+                        *self.nodes.kind.get(n.raw()) == NodeKind::InstOut
+                            && self.nodes.fanin.get(n.raw())[0] == i
+                    }
+                    _ => false,
+                };
+                if hit {
+                    return Some(self.str(BStrId::new(*self.wires.name.get(w))).to_owned());
+                }
+            }
+        }
+        None
     }
 }

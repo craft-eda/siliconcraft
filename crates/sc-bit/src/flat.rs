@@ -135,6 +135,8 @@ pub enum FlatRefusal {
     NoOutputs,
     /// A loop through logic that no instance breaks.
     Loop,
+    /// A module of the tree has an `inout` port or a wire: the copy has no form for them.
+    Wire,
 }
 
 /// The error of the flat copy.
@@ -294,6 +296,14 @@ fn count(n: usize) -> Result<u32, FlatError> {
 )]
 fn layout(src: &BitIr, m: BModuleId, outs_of: &dyn Fn(u32) -> u32) -> Result<ModLayout, FlatError> {
     let mname = src.module_name(m);
+    // The parallel copy has no form for the wires of the modules between: a module with an
+    // `inout` port or a wire is refused, and nothing is dropped.
+    if !src.inouts_of(m).is_empty() || !src.wires_of(m).is_empty() {
+        return refuse(
+            FlatRefusal::Wire,
+            format!("module {mname} has an inout port or a wire, which a flat copy cannot keep"),
+        );
+    }
     let mut inputs = Vec::new();
     let mut outs = Vec::new();
     let mut n_in = 0u32;
@@ -305,6 +315,7 @@ fn layout(src: &BitIr, m: BModuleId, outs_of: &dyn Fn(u32) -> u32) -> Result<Mod
                 n_in += 1;
             }
             BitPortDir::Out => outs.push(driver),
+            BitPortDir::Inout => {}
             BitPortDir::TriOut => {
                 return refuse(
                     FlatRefusal::TriState,

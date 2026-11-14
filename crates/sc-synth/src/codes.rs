@@ -69,6 +69,8 @@ pub const SYN0125: Code = Code::note("SYN0125");
 pub const SYN0126: Code = Code::error("SYN0126");
 /// An equality of two output bits across module boundaries does not hold.
 pub const SYN0127: Code = Code::error("SYN0127");
+/// A wire of the Word IR cannot be lowered.
+pub const SYN0128: Code = Code::error("SYN0128");
 /// A worker job of the logic optimisation failed.
 pub const SYN0201: Code = Code::error("SYN0201");
 /// A job result was not accepted: its gain is below the threshold.
@@ -241,6 +243,8 @@ pub const SYN0536: Code = Code::note("SYN0536");
 pub const SYN0537: Code = Code::error("SYN0537");
 /// The copies of a gate in a cover are not valid.
 pub const SYN0538: Code = Code::error("SYN0538");
+/// The netlist write does not keep wires.
+pub const SYN0539: Code = Code::error("SYN0539");
 /// Register bits that nothing reads were removed from a module.
 pub const SYN0601: Code = Code::note("SYN0601");
 /// The design has no Bit IR to remove unread registers from.
@@ -333,6 +337,8 @@ pub const SYN1008: Code = Code::error("SYN1008");
 pub const SYN1009: Code = Code::error("SYN1009");
 /// `hier.mode = flat` with `logic_opt.windows` off: no fall-back for a job that is refused.
 pub const SYN1010: Code = Code::error("SYN1010");
+/// The flat copy cannot keep a wire.
+pub const SYN1011: Code = Code::error("SYN1011");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -498,6 +504,16 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0127,
         summary: "an equality of two output bits across module boundaries does not hold",
         explanation: "After it propagates equalities across module boundaries (see `SYN0125`), the lowering reads each fact again from the result: the callee drives the two output port bits with the same literal (or with complements, when the replacement is complemented). A fact that does not hold, or an equated node that is not the instance output its fact names, is this code, and so is a golden copy that does not show the fact when `synth.check` reads it again. The class of instances is refused; the Bit IR is left as it was. The message names the module, the instance and the bits. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0128,
+        summary: "a wire of the Word IR cannot be lowered",
+        explanation: "The lowering writes each entry of the attach list of a Word module as one wire for each bit, with the `inout` ports of the module as `inout` port bits. A member has no place in the Bit IR when the callee of an instance failed to lower, when the cell of the library lacks the pin that the `inout` port names (a port `p` of one bit is the pin `p`, or `p[0]`; a port of `w` bits is the pins `p[0]` to `p[w-1]`), or when the instance has no output or input bit of that number. The wire is not dropped: the module fails. The message names the module, the wire and the member. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0539,
+        summary: "the netlist write does not keep wires",
+        explanation: "A Bit IR module has `inout` port bits or wires (pad wires that pass through the hierarchy to the pins of cells), and the mapped netlist has no form for them yet, so writing it would lose them. The write is refused before anything is written, and nothing is dropped. The message names the module and the counts. Severity: error.",
     },
     CodeInfo {
         code: SYN0113,
@@ -837,7 +853,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0519,
         summary: "a port of the netlist is an inout port",
-        explanation: "The netlist has an inout port. The Bit IR has only input, output and three-state output ports, so the netlist is not imported. The message names the module and the port. The pass that wrote the netlist fails. Severity: error.",
+        explanation: "The netlist has an inout port. The import reads a netlist into a Bit IR whose wires come from the netlist, and the netlist has no form for a wire yet, so the netlist is not imported. The message names the module and the port. The pass that wrote the netlist fails. Severity: error.",
     },
     CodeInfo {
         code: SYN0520,
@@ -1153,5 +1169,10 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1010,
         summary: "flat synthesis needs the fall-back of the logic optimisation",
         explanation: "`hier.mode = flat` makes one body of the design. With `logic_opt.windows` off, a job that the check of its answer does not accept keeps its logic and nothing cuts it into pieces, and the body of a flat design is one big connected job, so a refusal would leave the design unoptimised. With `logic_opt.windows` on, such a job goes to the windows. Set `logic_opt.windows` on, or `hier.mode = keep`. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1011,
+        summary: "the flat copy cannot keep a wire",
+        explanation: "A module of the tree has a wire that the copy cannot keep: the output of an instance of a module drives it (the driver would be the logic of the callee, not a cell), or a member of it has no copy. The copy keeps the wires of the tree as the wires of the one module, merged through the `inout` ports of the modules between. The message names the module and the wire. The design is as it was. Severity: error.",
     },
 ];

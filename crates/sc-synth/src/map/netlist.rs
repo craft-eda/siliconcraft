@@ -34,7 +34,7 @@ use super::delay::{Loads, ModuleTimes};
 use super::seq::{DemandSink, SeqMap};
 use crate::codes::{
     SYN0501, SYN0502, SYN0503, SYN0504, SYN0505, SYN0508, SYN0509, SYN0510, SYN0511, SYN0512,
-    SYN0513, SYN0534, SYN0538,
+    SYN0513, SYN0534, SYN0538, SYN0539,
 };
 use crate::matchlib::{comb_outputs, comb_pins};
 use crate::timing::{LitNets, ModuleNets};
@@ -365,6 +365,10 @@ pub(super) fn check_outputs(g: &Gate, outs: &[u16], cell: &str) -> Result<(), St
 /// and `SYN0510` for a gate that does not fit its cell, `SYN0534` for a gate whose outputs do not fit the output pins of its cell; `SYN0511` for a pin the cell or callee
 /// lacks; `SYN0512` for a port bit that does not fit a bit index. The caller drops the
 /// transaction on error.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the refusal of wires, the modules and their statistics in one sequence"
+)]
 pub fn write(
     ir: &BitIr,
     covers: &[(BModuleId, Cover)],
@@ -380,6 +384,21 @@ pub fn write(
         ));
     }
     let modules = ir.modules();
+    // The netlist has no wires yet: a module with an inout port or a wire would lose them, so
+    // the write refuses it (`SYN0539`).
+    for &m in &modules {
+        if !ir.inouts_of(m).is_empty() || !ir.wires_of(m).is_empty() {
+            return Err(Diagnostic::new(
+                SYN0539,
+                format!(
+                    "module {} has {} inout port bits and {} wires, which the netlist write does not keep",
+                    ir.module_name(m),
+                    ir.inouts_of(m).len(),
+                    ir.wires_of(m).len()
+                ),
+            ));
+        }
+    }
     let mut ids: BTreeMap<u32, ModuleId> = BTreeMap::new();
     for &m in &modules {
         ids.insert(m.raw(), txn.add_module(ir.module_name(m)));
@@ -656,7 +675,7 @@ impl Mw<'_> {
                 match info.dir {
                     BitPortDir::In => c.ins.push((name, bit, c.ins.len())),
                     BitPortDir::Out => c.outs.push((name, bit, c.outs.len())),
-                    BitPortDir::TriOut => {}
+                    BitPortDir::TriOut | BitPortDir::Inout => {}
                 }
             }
             msb_first(&mut c.ins);
@@ -691,6 +710,8 @@ impl Mw<'_> {
             let dir = match info.dir {
                 BitPortDir::In => PortDir::Input,
                 BitPortDir::Out | BitPortDir::TriOut => PortDir::Output,
+                // `ports_of` leaves out the inout ports, and the write refuses a module that has one.
+                BitPortDir::Inout => PortDir::Inout,
             };
             let port = txn.add_port(self.dm, &name, bit, dir)?;
             self.names.reserve(&name);

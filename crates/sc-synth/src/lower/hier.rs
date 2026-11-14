@@ -50,7 +50,8 @@ impl Lowerer<'_> {
         for a in self.word.op_args(op) {
             inputs.extend(self.operand(md, a)?);
         }
-        let (_, outs) = self.bit.inst(md.b, callee_bit, &name, &inputs)?;
+        let (inst, outs) = self.bit.inst(md.b, callee_bit, &name, &inputs)?;
+        md.wires.insts.insert(op, inst);
         let mut at = 0;
         let mut results = Vec::with_capacity(widths.len());
         for w in widths {
@@ -132,7 +133,8 @@ impl Lowerer<'_> {
             inputs.extend(pins.iter().copied().zip(lits));
         }
         let flat: Vec<u16> = out_pins.iter().flatten().copied().collect();
-        let (_, outs) = self.bit.fixed_cell(md.b, cell, name, &inputs, &flat, dp)?;
+        let (id, outs) = self.bit.fixed_cell(md.b, cell, name, &inputs, &flat, dp)?;
+        md.wires.cells.insert(op, id);
         let mut at = 0;
         let mut results = Vec::with_capacity(out_pins.len());
         for pins in &out_pins {

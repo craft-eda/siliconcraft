@@ -88,6 +88,40 @@ enum Body<'a> {
         data: LitRef<'a>,
         lib: u32,
     },
+    Inout {
+        name: String,
+        bit: u32,
+    },
+    Wire {
+        name: String,
+        members: Vec<WMember<'a>>,
+    },
+}
+
+/// A member of a wire as written.
+enum WMember<'a> {
+    Port {
+        name: String,
+        bit: u32,
+        span: Span,
+    },
+    CellPin {
+        cell: String,
+        pin: u16,
+        span: Span,
+    },
+    InstPin {
+        inst: String,
+        port: String,
+        bit: u32,
+        span: Span,
+    },
+    Drive(LitRef<'a>),
+    Load {
+        cell: String,
+        input: u32,
+        span: Span,
+    },
 }
 
 struct Line<'a> {
@@ -284,6 +318,65 @@ impl<'a> P<'a> {
         })
     }
 
+    /// One member of a wire: `port "p" bit`, `cellpin "cell" pin`, `instpin "inst" "port" bit`,
+    /// `drive %n` or `load "cell" input`.
+    fn wire_member(&mut self) -> R<WMember<'a>> {
+        let t = self.c.bump();
+        let word = if t.tok == Tok::Ident {
+            self.c.text(t.span)
+        } else {
+            ""
+        };
+        Ok(match word {
+            "port" => {
+                let (name, _) = self.c.string("the port name")?;
+                let (bit, end) = self.c.dec("a bit number")?;
+                let _ = end;
+                WMember::Port {
+                    name,
+                    bit,
+                    span: t.span,
+                }
+            }
+            "cellpin" => {
+                let (cell, _) = self.c.string("the cell name")?;
+                let pin = self.pin()?;
+                WMember::CellPin {
+                    cell,
+                    pin,
+                    span: t.span,
+                }
+            }
+            "instpin" => {
+                let (inst, _) = self.c.string("the instance name")?;
+                let (port, _) = self.c.string("the port name")?;
+                let (bit, _) = self.c.dec("a bit number")?;
+                WMember::InstPin {
+                    inst,
+                    port,
+                    bit,
+                    span: t.span,
+                }
+            }
+            "drive" => WMember::Drive(self.lit()?),
+            "load" => {
+                let (cell, _) = self.c.string("the cell name")?;
+                let (input, _) = self.c.dec("an input number")?;
+                WMember::Load {
+                    cell,
+                    input,
+                    span: t.span,
+                }
+            }
+            _ => {
+                return self.c.fail(
+                    t.span,
+                    "expected `port`, `cellpin`, `instpin`, `drive` or `load`",
+                );
+            }
+        })
+    }
+
     #[allow(clippy::too_many_lines, reason = "one arm per kind of line")]
     fn line(&mut self) -> R<Line<'a>> {
         let first = self.c.peek().span;
@@ -397,6 +490,20 @@ impl<'a> P<'a> {
                 let driver = self.lit()?;
                 (Body::Output { name, bit, driver }, Some(0))
             }
+            "inout" => {
+                let (name, _) = self.c.string("the port name")?;
+                let (bit, _) = self.c.dec("a bit number")?;
+                (Body::Inout { name, bit }, Some(0))
+            }
+            "wire" => {
+                let (name, _) = self.c.string("the name of the wire")?;
+                let mut members = vec![self.wire_member()?];
+                while self.c.peek().tok == Tok::Comma {
+                    self.c.pos += 1;
+                    members.push(self.wire_member()?);
+                }
+                (Body::Wire { name, members }, Some(0))
+            }
             "tri" => {
                 let (name, _) = self.c.string("the port name")?;
                 let (bit, _) = self.c.dec("a bit number")?;
@@ -459,7 +566,10 @@ impl<'a> P<'a> {
             };
         }
         // Ports make no node, cell or instance row, so they have no scope to write.
-        let has_row = !matches!(body, Body::Output { .. } | Body::Tri { .. });
+        let has_row = !matches!(
+            body,
+            Body::Output { .. } | Body::Tri { .. } | Body::Inout { .. } | Body::Wire { .. }
+        );
         let origin = if has_row && self.c.eat_ident("scope") {
             let (n, span) = self.c.dec("a scope number")?;
             if n == 0 {
@@ -491,6 +601,10 @@ struct Resolved {
 
 /// Resolves the names of the tree: nodes, regions and callees. Returns per module and line
 /// what the build needs, or every diagnostic.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the names of every kind of line in one pass"
+)]
 fn resolve(ast: &Ast<'_>, file: &str) -> Result<Vec<Vec<Resolved>>, Vec<Diagnostic>> {
     let mut diags = Vec::new();
     let mut regions = Regions::declare(&ast.regions, &BIT0603, file, &mut diags);
@@ -508,10 +622,97 @@ fn resolve(ast: &Ast<'_>, file: &str) -> Result<Vec<Vec<Resolved>>, Vec<Diagnost
             }
         }
     }
+    // The `inout` port bits of each module, for the pins of the instances that wires name.
+    let inouts: Vec<std::collections::BTreeSet<(&str, u32)>> = ast
+        .modules
+        .iter()
+        .map(|m| {
+            m.lines
+                .iter()
+                .filter_map(|l| match &l.body {
+                    Body::Inout { name, bit } => Some((name.as_str(), *bit)),
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect();
     let mut out = Vec::new();
-    for m in &ast.modules {
+    for (mi, m) in ast.modules.iter().enumerate() {
         let mut lines = Vec::new();
+        let cells: std::collections::BTreeSet<&str> = m
+            .lines
+            .iter()
+            .filter_map(|l| match &l.body {
+                Body::Fixed { name, .. } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        let insts: BTreeMap<&str, &str> = m
+            .lines
+            .iter()
+            .filter_map(|l| match &l.body {
+                Body::Inst { name, callee, .. } => Some((name.as_str(), callee.as_str())),
+                _ => None,
+            })
+            .collect();
         for l in &m.lines {
+            if let Body::Wire { members, .. } = &l.body {
+                for mem in members {
+                    let missing = |span: Span, what: String, diags: &mut Vec<Diagnostic>| {
+                        diags.push(error_at(BIT0602, span, file, what));
+                    };
+                    match mem {
+                        WMember::Port { name, bit, span } => {
+                            if !inouts[mi].contains(&(name.as_str(), *bit)) {
+                                missing(
+                                    *span,
+                                    format!(
+                                        "module {:?} has no inout port {name:?} bit {bit}",
+                                        m.name
+                                    ),
+                                    &mut diags,
+                                );
+                            }
+                        }
+                        WMember::CellPin { cell, span, .. } | WMember::Load { cell, span, .. } => {
+                            if !cells.contains(cell.as_str()) {
+                                missing(
+                                    *span,
+                                    format!("module {:?} has no fixed cell {cell:?}", m.name),
+                                    &mut diags,
+                                );
+                            }
+                        }
+                        WMember::InstPin {
+                            inst,
+                            port,
+                            bit,
+                            span,
+                        } => {
+                            let callee = insts
+                                .get(inst.as_str())
+                                .and_then(|c| modules.get(*c))
+                                .and_then(|i| inouts.get(*i as usize));
+                            match callee {
+                                None => missing(
+                                    *span,
+                                    format!("module {:?} has no instance {inst:?}", m.name),
+                                    &mut diags,
+                                ),
+                                Some(set) if !set.contains(&(port.as_str(), *bit)) => missing(
+                                    *span,
+                                    format!(
+                                        "the callee of instance {inst:?} has no inout port {port:?} bit {bit}"
+                                    ),
+                                    &mut diags,
+                                ),
+                                Some(_) => {}
+                            }
+                        }
+                        WMember::Drive(_) => {}
+                    }
+                }
+            }
             for r in refs(&l.body) {
                 if local(r.name).is_none_or(|k| k > m.nodes) {
                     diags.push(error_at(
@@ -557,7 +758,7 @@ fn resolve(ast: &Ast<'_>, file: &str) -> Result<Vec<Vec<Resolved>>, Vec<Diagnost
 /// The literals a body names, in text order.
 fn refs<'a>(body: &Body<'a>) -> Vec<LitRef<'a>> {
     match body {
-        Body::Input { .. } => vec![],
+        Body::Input { .. } | Body::Inout { .. } => vec![],
         Body::Gate { ops, .. } => ops.to_vec(),
         Body::Dff {
             clk,
@@ -579,6 +780,13 @@ fn refs<'a>(body: &Body<'a>) -> Vec<LitRef<'a>> {
         Body::Fixed { ins, .. } => ins.iter().map(|p| p.1).collect(),
         Body::Output { driver, .. } => vec![*driver],
         Body::Tri { en, data, .. } => vec![*en, *data],
+        Body::Wire { members, .. } => members
+            .iter()
+            .filter_map(|m| match m {
+                WMember::Drive(r) => Some(*r),
+                _ => None,
+            })
+            .collect(),
     }
 }
 
@@ -589,9 +797,12 @@ fn refs<'a>(body: &Body<'a>) -> Vec<LitRef<'a>> {
 fn build(ast: &Ast<'_>, resolved: &[Vec<Resolved>], region_ids: &[DpRegionId]) -> BitIr {
     let mut ir = BitIr::new();
     let mods: Vec<BModuleId> = ast.modules.iter().map(|m| ir.add_module(&m.name)).collect();
+    // The first node of each module, for the wires that are added after every module.
+    let mut bases: Vec<u32> = Vec::new();
     for ((m, ast_m), lines) in mods.iter().zip(&ast.modules).zip(resolved) {
         // The nodes of the module are consecutive: local number k is node `base + k - 1`.
         let base = ir.nodes.alive.len();
+        bases.push(base);
         let raw = |r: &LitRef<'_>| -> u32 {
             let k = local(r.name).unwrap_or(0);
             let node = if k == 0 { 0 } else { base.wrapping_add(k - 1) };
@@ -687,6 +898,9 @@ fn build(ast: &Ast<'_>, resolved: &[Vec<Resolved>], region_ids: &[DpRegionId]) -
                 Body::Output { name, bit, driver } => {
                     ir.raw_output(*m, name, *bit, raw(driver));
                 }
+                Body::Inout { name, bit } => ir.raw_inout(*m, name, *bit),
+                // Wires name the rows of every module, so they come after the last one.
+                Body::Wire { .. } => {}
                 Body::Tri {
                     name,
                     bit,
@@ -707,7 +921,84 @@ fn build(ast: &Ast<'_>, resolved: &[Vec<Resolved>], region_ids: &[DpRegionId]) -
             ir.raw_origin_since(before, l.origin);
         }
     }
+    build_wires(&mut ir, ast, &mods, &bases);
     ir
+}
+
+/// Adds the wires of every module. The names were resolved, so a lookup that fails (a
+/// repeated name picks the first row) only makes the verifier say so.
+fn build_wires(ir: &mut BitIr, ast: &Ast<'_>, mods: &[BModuleId], bases: &[u32]) {
+    use crate::ids::{BInstId, BPortId, CellId, NodeId};
+    use crate::wires::WireMember;
+    let inout_port = |ir: &BitIr, m: BModuleId, name: &str, bit: u32| -> BPortId {
+        ir.inouts_of(m)
+            .into_iter()
+            .find(|p| {
+                ir.str(crate::ids::BStrId::new(*ir.ports.name.get(p.raw()))) == name
+                    && *ir.ports.bit.get(p.raw()) == bit
+            })
+            .unwrap_or_else(|| BPortId::new(NONE))
+    };
+    for ((m, ast_m), base) in mods.iter().zip(&ast.modules).zip(bases) {
+        for l in &ast_m.lines {
+            let Body::Wire { name, members } = &l.body else {
+                continue;
+            };
+            let mut list = Vec::with_capacity(members.len());
+            for mem in members {
+                let by_cell = |ir: &BitIr, n: &str| {
+                    ir.cells_of(*m)
+                        .into_iter()
+                        .find(|c| ir.str(crate::ids::BStrId::new(*ir.cells.name.get(c.raw()))) == n)
+                        .unwrap_or_else(|| CellId::new(NONE))
+                };
+                list.push(match mem {
+                    WMember::Port { name, bit, .. } => {
+                        WireMember::Port(inout_port(ir, *m, name, *bit))
+                    }
+                    WMember::CellPin { cell, pin, .. } => WireMember::CellPin {
+                        cell: by_cell(ir, cell),
+                        pin: *pin,
+                    },
+                    WMember::Load { cell, input, .. } => WireMember::Load {
+                        cell: by_cell(ir, cell),
+                        input: *input,
+                    },
+                    WMember::InstPin {
+                        inst, port, bit, ..
+                    } => {
+                        let found = ir.insts_of(*m).into_iter().find(|i| {
+                            ir.str(crate::ids::BStrId::new(*ir.insts.name.get(i.raw()))) == inst
+                        });
+                        match found {
+                            Some(i) => WireMember::InstPin {
+                                inst: i,
+                                port: inout_port(
+                                    ir,
+                                    BModuleId::new(*ir.insts.callee.get(i.raw())),
+                                    port,
+                                    *bit,
+                                ),
+                            },
+                            None => WireMember::InstPin {
+                                inst: BInstId::new(NONE),
+                                port: BPortId::new(NONE),
+                            },
+                        }
+                    }
+                    WMember::Drive(r) => {
+                        let k = local(r.name).unwrap_or(0);
+                        WireMember::Drive(NodeId::new(if k == 0 {
+                            0
+                        } else {
+                            base.wrapping_add(k - 1)
+                        }))
+                    }
+                });
+            }
+            ir.raw_wire(*m, name, &list);
+        }
+    }
 }
 
 /// Reads the first line of `text` as the header, lexing only that line.

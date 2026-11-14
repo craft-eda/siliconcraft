@@ -374,6 +374,10 @@ pub enum Action {
         /// Read the variant without the Slang options.
         #[arg(long)]
         no_slang_options: bool,
+        /// Run the synthesis steps after the elaboration, up to this one, with the sky130
+        /// library loaded besides the macro views (a measurement, not part of a sweep).
+        #[arg(long, value_enum)]
+        through: Option<elaborate::Through>,
     },
 }
 
@@ -613,7 +617,8 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             variant,
             out,
             no_slang_options,
-        } => elaborate::one(root, *corpus, variant, out, !*no_slang_options),
+            through,
+        } => elaborate::one(root, *corpus, variant, out, !*no_slang_options, *through),
         Action::Measure {
             timeout,
             cap_kib,

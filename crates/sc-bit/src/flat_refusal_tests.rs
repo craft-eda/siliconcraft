@@ -324,6 +324,7 @@ impl Sim<'_> {
                 }
                 BitPortDir::Out => outs.push(driver),
                 BitPortDir::TriOut => panic!("a tri-state port"),
+                BitPortDir::Inout => {}
             }
         }
         let outs: Vec<u64> = outs.into_iter().map(|l| self.val(&mut o, l)).collect();

@@ -35,6 +35,42 @@ use super::slang_args;
 use super::summary;
 use crate::corpus::{Job, Macros, Runner, unsupported_constructs};
 
+/// The last synthesis step that `elaborate-one --through` runs after the elaboration, with the
+/// steps before it. The library of the kit is loaded with the macro views.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum Through {
+    /// `synth.lower`.
+    Lower,
+    /// `synth.lower` and `synth.remove_unread`.
+    RemoveUnread,
+    /// ... and `synth.inline`.
+    Inline,
+    /// ... and `synth.logic_opt`.
+    LogicOpt,
+    /// ... and `synth.map`.
+    Map,
+}
+
+impl Through {
+    fn steps(self) -> Vec<&'static str> {
+        let all = [
+            "synth.lower",
+            "synth.remove_unread",
+            "synth.inline",
+            "synth.logic_opt",
+            "synth.map",
+        ];
+        let n = match self {
+            Through::Lower => 1,
+            Through::RemoveUnread => 2,
+            Through::Inline => 3,
+            Through::LogicOpt => 4,
+            Through::Map => 5,
+        };
+        all[..n].to_vec()
+    }
+}
+
 /// The tool of an elaboration target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Tool {
@@ -257,6 +293,8 @@ fn rtl_bench_job(
         sclibs: views.sclibs,
         black_boxes: views.black_boxes,
         read_only: false,
+        through: Vec::new(),
+        sdc: None,
     };
     Ok((job, macros))
 }
@@ -279,12 +317,22 @@ pub(crate) fn one(
     id: &str,
     out: &Path,
     with_slang_args: bool,
+    through: Option<Through>,
 ) -> Result<()> {
     let runner = Runner::new()?;
-    let (job, macros) = match corpus {
+    let (mut job, mut macros) = match corpus {
         Corpus::Pulp => (pulp_job(root, id, with_slang_args)?, Macros::default()),
         Corpus::RtlBench => rtl_bench_job(root, id, with_slang_args, &runner)?,
     };
+    if let Some(t) = through {
+        job.library = Some("sky130_hd".to_owned());
+        macros.through = t.steps();
+        // A measurement: no clock, so the map has no timing to meet.
+        let sdc = out.with_extension("sdc");
+        std::fs::write(&sdc, "# no constraints\n")
+            .with_context(|| format!("cannot write {}", sdc.display()))?;
+        macros.sdc = Some(sdc);
+    }
     let run = runner.run_with_macros(&job, &macros)?;
     for d in &run.diags {
         if d.severity() != Severity::Note {

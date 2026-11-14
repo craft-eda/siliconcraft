@@ -15,6 +15,9 @@ use crate::ir::{
     BitIr, CellTable, InstTable, ModTable, NodeTable, PortTable, ScopeTable, SeqTable, TriTable,
 };
 use crate::kind::{BitPortDir, CellKind, NodeKind};
+use crate::wires::{
+    MEMBER_CELL_PIN, MEMBER_DRIVE, MEMBER_INST_PIN, MEMBER_LOAD, MEMBER_PORT, WireTable,
+};
 
 const fn sd(name: &'static str, kind: ElemKind, doc: &'static str) -> SectionDoc {
     SectionDoc { name, kind, doc }
@@ -169,12 +172,12 @@ pub static BIT: ExtensionDef = ExtensionDef {
         sd(
             "bit.ports.dir",
             ElemKind::U8,
-            "The direction of each port: 0 in, 1 out, 2 tri_out.",
+            "The direction of each port: 0 in, 1 out, 2 tri_out, 3 inout.",
         ),
         sd(
             "bit.ports.driver",
             ElemKind::U32,
-            "An input's node literal, an output's driving literal or a tri-state port's node ID.",
+            "An input's node literal, an output's driving literal, a tri-state port's node ID or 4294967295 for an inout port.",
         ),
         sd(
             "bit.ports.module",
@@ -275,6 +278,36 @@ pub static BIT: ExtensionDef = ExtensionDef {
             "bit.tri.module",
             ElemKind::U32,
             "The module of each tri-state port node.",
+        ),
+        sd(
+            "bit.wires.a",
+            ElemKind::U32,
+            "Per wire member: the inout port, cell, instance or node.",
+        ),
+        sd(
+            "bit.wires.b",
+            ElemKind::U32,
+            "Per wire member: the master pin of a cell pin, the inout port of the callee of an instance pin, the input of a load; 0 for the others.",
+        ),
+        sd(
+            "bit.wires.kind",
+            ElemKind::U8,
+            "Per wire member: 0 inout port bit, 1 inout pin of a cell, 2 inout pin of an instance, 3 driver output, 4 load.",
+        ),
+        sd(
+            "bit.wires.members",
+            ElemKind::U32x2,
+            "The start and count of the members of each wire in the member rows.",
+        ),
+        sd(
+            "bit.wires.module",
+            ElemKind::U32,
+            "The module of each wire.",
+        ),
+        sd(
+            "bit.wires.name",
+            ElemKind::U32,
+            "The name of each wire, as a string ID.",
         ),
     ],
     load: load_bit,
@@ -377,6 +410,14 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
         en: words(r, "bit.tri.en")?,
         module: words(r, "bit.tri.module")?,
     };
+    let wires = WireTable {
+        module: words(r, "bit.wires.module")?,
+        name: words(r, "bit.wires.name")?,
+        members: pairs(r, "bit.wires.members")?,
+        kind: r.column("bit.wires.kind", |v: u8| (v <= MEMBER_LOAD).then_some(v))?,
+        a: words(r, "bit.wires.a")?,
+        b: words(r, "bit.wires.b")?,
+    };
     let strings = r.strings("bit.strings.offsets", "bit.strings.bytes")?;
 
     let n_mod = r.same_len(&[
@@ -434,6 +475,16 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
         ("bit.tri.data", tris.data.len()),
         ("bit.tri.en", tris.en.len()),
         ("bit.tri.module", tris.module.len()),
+    ])?;
+    r.same_len(&[
+        ("bit.wires.module", wires.module.len()),
+        ("bit.wires.name", wires.name.len()),
+        ("bit.wires.members", wires.members.len()),
+    ])?;
+    let n_members = r.same_len(&[
+        ("bit.wires.kind", wires.kind.len()),
+        ("bit.wires.a", wires.a.len()),
+        ("bit.wires.b", wires.b.len()),
     ])?;
     let n_str = strings.len();
 
@@ -577,6 +628,7 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
             }
             BitPortDir::Out => *driver < lit_lim,
             BitPortDir::TriOut => *driver < n_tris,
+            BitPortDir::Inout => *driver == NONE,
         };
         if !ok {
             return bad(
@@ -691,7 +743,39 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
             return bad("bit.scopes.parent", "a parent is not a smaller scope");
         }
     }
-    let mut ir = BitIr::from_tables(modules, nodes, ports, seqs, cells, insts, tris, strings);
+    // Wires.
+    if !below(&wires.module, n_mod, false) {
+        return bad("bit.wires.module", "a wire is not in a module");
+    }
+    if !below(&wires.name, n_str, false) {
+        return bad("bit.wires.name", "a name is not a string");
+    }
+    if !ranges_fit(&wires.members, n_members) {
+        return bad(
+            "bit.wires.members",
+            "a member range is past the member rows",
+        );
+    }
+    for ((kind, a), b) in wires.kind.iter().zip(wires.a.iter()).zip(wires.b.iter()) {
+        let (bound, ok_b) = match *kind {
+            MEMBER_PORT => (n_ports, true),
+            MEMBER_CELL_PIN => (n_cells, u16::try_from(*b).is_ok()),
+            MEMBER_INST_PIN => (n_insts, *b < n_ports),
+            MEMBER_DRIVE => (n_nodes, true),
+            MEMBER_LOAD => (n_cells, true),
+            _ => (0, false),
+        };
+        if *a >= bound || !ok_b {
+            return bad(
+                "bit.wires.a",
+                "a wire member names a port, cell, instance or node that does not exist",
+            );
+        }
+    }
+
+    let mut ir = BitIr::from_tables(
+        modules, nodes, ports, seqs, cells, insts, tris, wires, strings,
+    );
     ir.scope_rows = scope_rows;
     Ok(Arc::new(ir))
 }
@@ -774,6 +858,12 @@ impl Extension for BitIr {
             u32s("bit.tri.data", &tris.data),
             u32s("bit.tri.en", &tris.en),
             u32s("bit.tri.module", &tris.module),
+            u32s("bit.wires.a", &self.wires.a),
+            u32s("bit.wires.b", &self.wires.b),
+            RawSection::pod("bit.wires.kind", ElemKind::U8, &self.wires.kind),
+            u32x2("bit.wires.members", &self.wires.members),
+            u32s("bit.wires.module", &self.wires.module),
+            u32s("bit.wires.name", &self.wires.name),
         ];
         Ok(all)
     }

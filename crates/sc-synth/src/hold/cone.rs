@@ -172,7 +172,8 @@ impl ModIndex {
         for p in ir.ports_of(m) {
             let info = ir.port_info(p);
             match info.dir {
-                BitPortDir::In => {}
+                // An input is no read, and an inout port has no value in the graph.
+                BitPortDir::In | BitPortDir::Inout => {}
                 BitPortDir::Out => at(Lit::from_raw(info.driver), 0, Pin::Port),
                 BitPortDir::TriOut => at(Lit::from_raw(info.driver), 0, Pin::Other),
             }

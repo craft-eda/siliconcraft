@@ -36,6 +36,7 @@ mod specialise;
 mod stored;
 mod sweep;
 mod windows;
+mod wires;
 mod word;
 
 /// The folder of this crate, read at run time: `env!` keeps the path of the worktree whose build

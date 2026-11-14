@@ -76,6 +76,14 @@ impl NodeKind {
 }
 
 /// The direction of a port.
+///
+/// `TriOut` and `Inout` are different things. `TriOut` is an output that the module drives
+/// itself through a tri-state port node (an enable, data and a library cell): it has a value
+/// in the graph, which the enable can release. `Inout` is a connection-only port bit: a pad
+/// wire that passes through the hierarchy to the pins that use it. It has no value in the
+/// graph, no node and no driver literal, and nothing reads or drives it; only the wires of a
+/// module (`BitIr::add_wire`) name it. An `Inout` port is not an input or an output of the
+/// module, so an instance has no operand and no result for it.
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
 pub enum BitPortDir {
     /// An input.
@@ -84,25 +92,33 @@ pub enum BitPortDir {
     Out,
     /// An output driven by a tri-state port node.
     TriOut,
+    /// A connection-only bit: it is on a wire and has no value (see the type documentation).
+    Inout,
 }
 
 impl BitPortDir {
-    /// The stored code: 0 `in`, 1 `out`, 2 `tri_out`.
+    /// The stored code: 0 `in`, 1 `out`, 2 `tri_out`, 3 `inout`.
     #[must_use]
     pub const fn code(self) -> u8 {
         match self {
             BitPortDir::In => 0,
             BitPortDir::Out => 1,
             BitPortDir::TriOut => 2,
+            BitPortDir::Inout => 3,
         }
     }
 
     /// The direction with `code`, or `None`.
     #[must_use]
     pub fn from_code(code: u8) -> Option<BitPortDir> {
-        [BitPortDir::In, BitPortDir::Out, BitPortDir::TriOut]
-            .into_iter()
-            .find(|d| d.code() == code)
+        [
+            BitPortDir::In,
+            BitPortDir::Out,
+            BitPortDir::TriOut,
+            BitPortDir::Inout,
+        ]
+        .into_iter()
+        .find(|d| d.code() == code)
     }
 }
 

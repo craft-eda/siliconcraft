@@ -247,6 +247,75 @@ impl Printer<'_> {
         emit(&line, out);
     }
 
+    /// The line of a wire: `wire "name" member, member`.
+    fn wire(&self, w: &crate::wires::Wire<'_>, out: &mut String) {
+        use crate::wires::WireMember;
+        let ir = self.ir;
+        let mut line = String::from("wire ");
+        quote(w.name, &mut line);
+        for (i, mem) in w.members.iter().enumerate() {
+            line.push_str(if i == 0 { " " } else { ", " });
+            match *mem {
+                WireMember::Port(p) => {
+                    let (name, bit) = if p.raw() < ir.ports.name.len() {
+                        (
+                            string(ir, *ir.ports.name.get(p.raw())),
+                            *ir.ports.bit.get(p.raw()),
+                        )
+                    } else {
+                        ("", 0)
+                    };
+                    line.push_str("port ");
+                    quote(name, &mut line);
+                    let _ = write!(line, " {bit}");
+                }
+                WireMember::CellPin { cell, pin } => {
+                    line.push_str("cellpin ");
+                    quote(self.cell_name(cell.raw()), &mut line);
+                    let _ = write!(line, " {pin}");
+                }
+                WireMember::InstPin { inst, port } => {
+                    line.push_str("instpin ");
+                    let name = if inst.raw() < ir.insts.name.len() {
+                        string(ir, *ir.insts.name.get(inst.raw()))
+                    } else {
+                        ""
+                    };
+                    quote(name, &mut line);
+                    line.push(' ');
+                    let (pname, bit) = if port.raw() < ir.ports.name.len() {
+                        (
+                            string(ir, *ir.ports.name.get(port.raw())),
+                            *ir.ports.bit.get(port.raw()),
+                        )
+                    } else {
+                        ("", 0)
+                    };
+                    quote(pname, &mut line);
+                    let _ = write!(line, " {bit}");
+                }
+                WireMember::Drive(n) => {
+                    line.push_str("drive ");
+                    self.lit(n.raw() << 1, &mut line);
+                }
+                WireMember::Load { cell, input } => {
+                    line.push_str("load ");
+                    quote(self.cell_name(cell.raw()), &mut line);
+                    let _ = write!(line, " {input}");
+                }
+            }
+        }
+        emit(&line, out);
+    }
+
+    fn cell_name(&self, cell: u32) -> &str {
+        if cell < self.ir.cells.name.len() {
+            string(self.ir, *self.ir.cells.name.get(cell))
+        } else {
+            ""
+        }
+    }
+
     /// The line of an output or tri-state port; none for an input.
     fn port(&self, p: u32, out: &mut String) {
         let ir = self.ir;
@@ -261,6 +330,11 @@ impl Printer<'_> {
                 quote(name, &mut line);
                 let _ = write!(line, " {bit} ");
                 self.lit(driver, &mut line);
+            }
+            BitPortDir::Inout => {
+                line.push_str("inout ");
+                quote(name, &mut line);
+                let _ = write!(line, " {bit}");
             }
             BitPortDir::TriOut => {
                 line.push_str("tri ");
@@ -383,6 +457,12 @@ pub fn print(ir: &BitIr, design: &Design) -> String {
         }
         for port in ir.ports_of(*m) {
             p.port(port.raw(), &mut out);
+        }
+        for port in ir.inouts_of(*m) {
+            p.port(port.raw(), &mut out);
+        }
+        for w in ir.wires_of(*m) {
+            p.wire(&w, &mut out);
         }
         out.push_str("}\n");
     }

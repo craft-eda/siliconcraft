@@ -32,6 +32,7 @@ mod select;
 mod shift;
 mod state;
 mod tristate;
+pub(crate) mod wires;
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
@@ -128,6 +129,8 @@ pub(crate) struct ModState {
     pub(crate) tri_reported: BTreeSet<ValueId>,
     /// The module has a tri-state port.
     pub(crate) has_tri: bool,
+    /// The `inout` ports and the instances, for the wires.
+    pub(crate) wires: wires::WireRefs,
 }
 
 /// The key of a hashed gate: is XOR, the two fanin literals, the region tag.
@@ -363,7 +366,9 @@ impl<'a> Lowerer<'a> {
             tri_used: BTreeSet::new(),
             tri_reported: BTreeSet::new(),
             has_tri: false,
+            wires: wires::WireRefs::default(),
         };
+        self.lower_inouts(&mut md);
         let ops = self.ops_by_module[wm.index()].clone();
         {
             let _s = tracing::info_span!("lower_inputs").entered();
@@ -404,6 +409,7 @@ impl<'a> Lowerer<'a> {
                 }
             }
         }
+        self.lower_wires(&mut md);
         self.check_tri_unused(&mut md);
         if md.dontcare_bits > 0 {
             self.diags.push(Diagnostic::new(

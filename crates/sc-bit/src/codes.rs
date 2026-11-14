@@ -18,6 +18,8 @@ pub const BIT0003: Code = Code::error("BIT0003");
 pub const BIT0004: Code = Code::error("BIT0004");
 /// A node of this kind cannot be removed.
 pub const BIT0005: Code = Code::error("BIT0005");
+/// A cell or instance on a wire cannot be removed.
+pub const BIT0006: Code = Code::error("BIT0006");
 /// A fanin is not valid.
 pub const BIT0101: Code = Code::error("BIT0101");
 /// An operand is not sorted, or another kind has a stray value.
@@ -48,6 +50,18 @@ pub const BIT0113: Code = Code::error("BIT0113");
 pub const BIT0114: Code = Code::error("BIT0114");
 /// An origin is not a scope of its module.
 pub const BIT0115: Code = Code::error("BIT0115");
+/// A member of a wire names something that is not there.
+pub const BIT0116: Code = Code::error("BIT0116");
+/// A wire is read or driven by logic.
+pub const BIT0117: Code = Code::error("BIT0117");
+/// A wire has more than one driver.
+pub const BIT0118: Code = Code::error("BIT0118");
+/// An `inout` port bit is on no wire.
+pub const BIT0119: Code = Code::error("BIT0119");
+/// A member is on two wires.
+pub const BIT0120: Code = Code::error("BIT0120");
+/// A load has a value from the graph.
+pub const BIT0121: Code = Code::error("BIT0121");
 
 /// The circuit cannot be converted.
 pub const BIT0302: Code = Code::error("BIT0302");
@@ -116,6 +130,11 @@ pub const CODES: &[CodeInfo] = &[
                       nodes. The list has an `input`, `cell_out` or `inst_out` node: an input \
                       belongs to its port, and the outputs of a cell or an instance go with \
                       `kill_cell` and `kill_inst`. `BitIr::kill_node` refuses the same nodes. Nothing is changed. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0006,
+        summary: "cell or instance on a wire cannot be removed",
+        explanation: "`BitIr::kill_cell` and `BitIr::kill_inst` refuse a cell or an instance that is a member of a wire: as an `inout` pin, a load, or the owner of the output that drives the wire. Removing it would take a member off the wire without a word. Take it off the wire first. Nothing is changed. Severity: error.",
     },
     CodeInfo {
         code: BIT0101,
@@ -200,6 +219,36 @@ pub const CODES: &[CodeInfo] = &[
         code: BIT0115,
         summary: "origin not a scope of its module",
         explanation: "The origin of a node, cell or instance is the RTL scope it comes from: a row below the scope count of its module (`bit.modules.scopes`, at least 1; scope 0 is the module itself). Node 0 has origin 0, a cell or instance output has the origin of its row, and a scope count is never below 1 or below an origin in use. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0116,
+        summary: "wire member names something that is not there",
+        explanation: "A member of a wire is an `inout` port bit of the module, an `inout` pin of a fixed cell (a master pin that is no input or output of the cell) or of an instance (an `inout` port bit of its callee), the `cell_out` or `inst_out` node that drives the wire, or an input of a fixed cell (a load). Each must be live and in the module of the wire, and a wire has at least one member. The message names the wire and the member. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0117,
+        summary: "wire read or driven by logic",
+        explanation: "The output node of a cell or instance that drives a wire is also read by a node, a cell, an instance or an output port. A bit is in the graph or on a wire, never in both, so no logic reads a pad wire. Remove the read, or take the output off the wire. The message names the wire and the reader. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0118,
+        summary: "wire has more than one driver",
+        explanation: "A wire has more than one member that is the output of a cell or instance. A wire has at most one driver; its other members are `inout` ports of the module and `inout` pins, which only connect, and loads, which only read. The message names the wire and the drivers. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0119,
+        summary: "inout port bit on no wire",
+        explanation: "An `inout` port bit of a module is a member of no wire. An `inout` port has no value in the graph, so a bit that is on no wire connects to nothing. Put it on a wire of its own when nothing else uses it. The message names the port bit. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0120,
+        summary: "member on two wires",
+        explanation: "A port bit, pin, driver or load is a member of two wires, or twice of one. A bit is on one wire. The message names the two wires. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0121,
+        summary: "load has a value from the graph",
+        explanation: "A member of a wire is an input of a fixed cell (a load) and the literal on that input is not the constant 0. The bits of a load come from the wire, not from the graph, so its input is a placeholder that no logic fills; a node there would put the bit in the graph and on the wire. The message names the wire and the cell. Severity: error.",
     },
     CodeInfo {
         code: BIT0302,

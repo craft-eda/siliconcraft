@@ -152,7 +152,7 @@ command = "synth.inline"
         .with_see_also(&["synth.remove_unread", "synth.logic_opt", "synth.check"])
         .with_diagnostics(&[
             "SYN0001", "SYN1001", "SYN1002", "SYN1003", "SYN1004", "SYN1005", "SYN1006",
-            "SYN1007", "SYN1008", "SYN1009", "SYN1010",
+            "SYN1007", "SYN1008", "SYN1009", "SYN1010", "SYN1011",
         ])
         .with_phases(&["plan", "build", "verify", "commit"])
         .with_undoable(true)

@@ -178,6 +178,8 @@ pub fn module_to_aig(ir: &BitIr, m: BModuleId) -> Result<Aig, Diagnostic> {
             BitPortDir::TriOut => {
                 return Err(not_convertible(format!("{p} is a tri-state port")));
             }
+            // `ports_of` leaves out the inout ports: a wire is no input or output of the AIG.
+            BitPortDir::Inout => {}
         }
     }
     let mut e = Export {

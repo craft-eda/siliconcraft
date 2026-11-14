@@ -128,7 +128,7 @@ fn build_topo(ir: &BitIr, pos: &[usize], m: sc_bit::BModuleId) -> ModTopo {
         match info.dir {
             BitPortDir::In => ins.push(Lit::from_raw(info.driver).node()),
             BitPortDir::Out => outs.push(Lit::from_raw(info.driver)),
-            BitPortDir::TriOut => {}
+            BitPortDir::TriOut | BitPortDir::Inout => {}
         }
     }
     let mut in_sorted: Vec<(u32, u32)> = ins

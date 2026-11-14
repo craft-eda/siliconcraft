@@ -258,6 +258,7 @@ pub fn with_node_module(ir: &BitIr, n: crate::NodeId, m: crate::BModuleId) -> Bi
         ir.cells.clone(),
         ir.insts.clone(),
         ir.tris.clone(),
+        ir.wires.clone(),
         ir.strings.clone(),
     )
 }

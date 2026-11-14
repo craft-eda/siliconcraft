@@ -52,12 +52,13 @@ fn codes_are_pinned() {
         (BitPortDir::In, 0),
         (BitPortDir::Out, 1),
         (BitPortDir::TriOut, 2),
+        (BitPortDir::Inout, 3),
     ];
     for (d, c) in dirs {
         assert_eq!(d.code(), c);
         assert_eq!(BitPortDir::from_code(c), Some(d));
     }
-    assert_eq!(BitPortDir::from_code(3), None);
+    assert_eq!(BitPortDir::from_code(4), None);
 
     let cells = [
         (CellKind::FullAdder, 1, 3, 2),
@@ -1277,6 +1278,7 @@ fn assert_rows_agree(ir: &BitIr) {
         ir.cells.clone(),
         ir.insts.clone(),
         ir.tris.clone(),
+        ir.wires.clone(),
         ir.strings.clone(),
     );
     for m in ir.modules() {
