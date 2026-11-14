@@ -182,6 +182,9 @@ struct ModRows {
     insts: Vec<u32>,
     tris: Vec<u32>,
     wires: Vec<u32>,
+    /// The first wire (a row of the wire table) that each cell (`0`) or instance (`1`) of the
+    /// module is a member of, by kind and row: what a kill asks.
+    wire_owners: std::collections::BTreeMap<(u8, u32), u32>,
 }
 
 #[cfg(test)]
@@ -1071,8 +1074,12 @@ impl BitIr {
         let row = self.wires.module.push(m.raw());
         self.wires.name.push(name);
         self.wires.members.push([start, count]);
+        let owners = self.wire_owner_keys(row);
         if let Some(r) = self.rows.get_mut(m.index()) {
             r.wires.push(row);
+            for k in owners {
+                r.wire_owners.entry(k).or_insert(row);
+            }
         }
     }
 
@@ -1274,6 +1281,7 @@ impl BitIr {
             insts: Vec::new(),
             tris: Vec::new(),
             wires: Vec::new(),
+            wire_owners: std::collections::BTreeMap::new(),
         };
         self.rows.get(m.index()).unwrap_or(&EMPTY)
     }
@@ -2989,8 +2997,12 @@ impl BitIr {
         let row = self.wires.module.push(m.raw());
         self.wires.name.push(name);
         self.wires.members.push([start, count]);
+        let owners = self.wire_owner_keys(row);
         let r = &mut self.rows[m.index()];
         r.wires.push(row);
+        for k in owners {
+            r.wire_owners.entry(k).or_insert(row);
+        }
         Ok(u32::try_from(r.wires.len() - 1).unwrap_or(0))
     }
 
@@ -3080,31 +3092,39 @@ impl BitIr {
             .collect()
     }
 
-    /// Whether a cell, an instance or a node is a member of a wire; the name of the wire.
-    fn wire_of_row(&self, owner: Owner) -> Option<String> {
-        for w in 0..self.wires.module.len() {
-            for mem in self.wires.members_of(w) {
-                let hit = match (owner, mem) {
-                    (
-                        Owner::Cell(c),
-                        WireMember::CellPin { cell, .. } | WireMember::Load { cell, .. },
-                    ) => cell.raw() == c,
-                    (Owner::Inst(i), WireMember::InstPin { inst, .. }) => inst.raw() == i,
-                    (Owner::Cell(c), WireMember::Drive(n)) => {
-                        *self.nodes.kind.get(n.raw()) == NodeKind::CellOut
-                            && self.nodes.fanin.get(n.raw())[0] == c
-                    }
-                    (Owner::Inst(i), WireMember::Drive(n)) => {
-                        *self.nodes.kind.get(n.raw()) == NodeKind::InstOut
-                            && self.nodes.fanin.get(n.raw())[0] == i
-                    }
-                    _ => false,
-                };
-                if hit {
-                    return Some(self.str(BStrId::new(*self.wires.name.get(w))).to_owned());
+    /// The cells (`0`) and instances (`1`) that wire row `row` has as members, as kind and row:
+    /// a pin, a load, or the owner of a driven output.
+    fn wire_owner_keys(&self, row: u32) -> Vec<(u8, u32)> {
+        self.wires
+            .members_of(row)
+            .into_iter()
+            .filter_map(|mem| match mem {
+                WireMember::CellPin { cell, .. } | WireMember::Load { cell, .. } => {
+                    Some((0, cell.raw()))
                 }
-            }
-        }
-        None
+                WireMember::InstPin { inst, .. } => Some((1, inst.raw())),
+                WireMember::Drive(n) => {
+                    let owner = self.nodes.fanin.get(n.raw())[0];
+                    match self.nodes.kind.get(n.raw()) {
+                        NodeKind::CellOut => Some((0, owner)),
+                        NodeKind::InstOut => Some((1, owner)),
+                        _ => None,
+                    }
+                }
+                WireMember::Port(_) => None,
+            })
+            .collect()
+    }
+
+    /// The name of the wire that a cell or an instance is a member of, if it is on one. One
+    /// lookup in the index of its module.
+    fn wire_of_row(&self, owner: Owner) -> Option<String> {
+        let (key, module) = match owner {
+            Owner::Cell(c) => ((0, c), *self.cells.module.get(c)),
+            Owner::Inst(i) => ((1, i), *self.insts.module.get(i)),
+            _ => return None,
+        };
+        let w = self.rows.get(module as usize)?.wire_owners.get(&key)?;
+        Some(self.str(BStrId::new(*self.wires.name.get(*w))).to_owned())
     }
 }

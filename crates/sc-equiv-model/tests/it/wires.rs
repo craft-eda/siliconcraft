@@ -5,7 +5,8 @@
     clippy::unwrap_used,
     clippy::too_many_lines,
     clippy::assert_is_empty,
-    reason = "test code: a failed unwrap is the failure"
+    clippy::disallowed_methods,
+    reason = "test code: a failed unwrap is the failure; the cost test bounds the wall time"
 )]
 
 use std::collections::BTreeMap;

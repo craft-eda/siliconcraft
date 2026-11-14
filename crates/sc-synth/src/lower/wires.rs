@@ -117,6 +117,7 @@ impl Lowerer<'_> {
     #[allow(clippy::too_many_lines, reason = "one arm for each kind of member")]
     pub(crate) fn lower_wires(&mut self, md: &mut ModState) {
         let word = self.word;
+        let mut by_callee: BTreeMap<u32, BTreeMap<(String, u32), BPortId>> = BTreeMap::new();
         for e in word.attach_entries(md.w) {
             let Some(width) = e.members.first().map(sc_word::Member::width) else {
                 continue;
@@ -149,16 +150,26 @@ impl Lowerer<'_> {
                                         .map(|pin| WireMember::CellPin { cell: *cell, pin })
                                 })
                             } else {
-                                md.wires.insts.get(&inst).and_then(|bi| {
-                                    let cb = self.bmods.get(&callee)?;
-                                    self.bit
-                                        .inouts_of(*cb)
-                                        .into_iter()
-                                        .find(|x| {
-                                            let info = self.bit.port_info(*x);
-                                            self.bit.str(info.name) == p.name && info.bit == bit
-                                        })
-                                        .map(|port| WireMember::InstPin { inst: *bi, port })
+                                let bi = md.wires.insts.get(&inst).copied();
+                                let cb = self.bmods.get(&callee).copied();
+                                bi.zip(cb).and_then(|(bi, cb)| {
+                                    // One index of the inout ports of each callee.
+                                    let index = by_callee.entry(cb.raw()).or_insert_with(|| {
+                                        self.bit
+                                            .inouts_of(cb)
+                                            .into_iter()
+                                            .map(|x| {
+                                                let info = self.bit.port_info(x);
+                                                ((self.bit.str(info.name).to_owned(), info.bit), x)
+                                            })
+                                            .collect()
+                                    });
+                                    index.get(&(p.name.to_owned(), bit)).map(|port| {
+                                        WireMember::InstPin {
+                                            inst: bi,
+                                            port: *port,
+                                        }
+                                    })
                                 })
                             }
                         }

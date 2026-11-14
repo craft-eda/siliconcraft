@@ -227,19 +227,26 @@ impl WordIr {
             .collect()
     }
 
+    /// The width of the `inout` port `index` of module `m`: one lookup, not a list of the
+    /// ports.
+    fn inout_width_of(&self, m: WModuleId, index: u32) -> Option<u32> {
+        let row = self
+            .wires
+            .by_module
+            .get(m.index())?
+            .inouts
+            .get(usize::try_from(index).ok()?)?;
+        Some(*self.wires.inout_width.get(*row))
+    }
+
     /// The width of the range-addressed target of a member in module `m`, or `None` when the
     /// member names something that is not there.
     pub(crate) fn member_target_width(&self, m: WModuleId, of: MemberOf) -> Option<u32> {
         match of {
-            MemberOf::Port { port } => self
-                .inout_ports(m)
-                .get(usize::try_from(port).ok()?)
-                .map(|p| p.width),
+            MemberOf::Port { port } => self.inout_width_of(m, port),
             MemberOf::Pin { inst, pin } => {
                 let callee = self.inst_callee(m, inst)?;
-                self.inout_ports(callee)
-                    .get(usize::try_from(pin).ok()?)
-                    .map(|p| p.width)
+                self.inout_width_of(callee, pin)
             }
             MemberOf::Drive { inst, result } => {
                 let r = self.op_results(inst);

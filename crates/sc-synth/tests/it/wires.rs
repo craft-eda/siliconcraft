@@ -8,7 +8,8 @@
 #![allow(
     clippy::unwrap_used,
     clippy::many_single_char_names,
-    reason = "tests; a, b, m, u are names of a small fixture"
+    clippy::disallowed_methods,
+    reason = "tests; a, b, m, u are names of a small fixture; the cost tests bound the wall time"
 )]
 
 use std::sync::OnceLock;
@@ -538,4 +539,97 @@ fn the_verilog_of_a_pad_wire_declares_the_port_once_and_binds_every_pin_to_it() 
     for bind in [".B(io)", ".X(io)", ".A(io)"] {
         assert!(text.contains(bind), "{bind} in\n{text}");
     }
+}
+
+// ----- the cost of the wires: one index for each module, no loop over the members for each member
+
+/// `top` has `n` inout ports and, for each, a pad cell whose pad pin is on it.
+fn many_pads(n: u32) -> (WordIr, WModuleId) {
+    let mut ir = WordIr::new();
+    let c = cell(&mut ir, "B");
+    let top = ir.add_module("top").unwrap();
+    let a = input(&mut ir, top, "a");
+    for k in 0..n {
+        let name = format!("io{k}");
+        ir.add_inout(top, &name, 1).unwrap();
+        let p = inst(&mut ir, top, c, &format!("u{k}"), a);
+        ir.add_attach(
+            top,
+            &name,
+            &[
+                mem(MemberOf::Port { port: k }),
+                mem(MemberOf::Pin { inst: p, pin: 0 }),
+            ],
+        )
+        .unwrap();
+    }
+    (ir, top)
+}
+
+/// `leaf` has an inout of `n` bits that nothing uses; `top` passes an inout of `n` bits to it.
+fn wide_pass_through(n: u32) -> (WordIr, WModuleId) {
+    let wide = |of| sc_word::Member { of, lo: 0, hi: n };
+    let mut ir = WordIr::new();
+    let leaf = ir.add_module("leaf").unwrap();
+    ir.add_inout(leaf, "p", n).unwrap();
+    ir.add_attach(leaf, "p", &[wide(MemberOf::Port { port: 0 })])
+        .unwrap();
+    let top = ir.add_module("top").unwrap();
+    ir.add_inout(top, "io", n).unwrap();
+    let u = ir
+        .add_op(
+            top,
+            OpSpec::Inst {
+                callee: leaf,
+                name: "u",
+                args: &[],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    ir.add_attach(
+        top,
+        "io",
+        &[
+            wide(MemberOf::Port { port: 0 }),
+            wide(MemberOf::Pin { inst: u, pin: 0 }),
+        ],
+    )
+    .unwrap();
+    (ir, top)
+}
+
+fn within(what: &str, secs: u64, start: std::time::Instant) {
+    let took = start.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(secs),
+        "{what}: {took:?}"
+    );
+}
+
+#[test]
+fn lowering_the_pins_of_a_wide_inout_costs_the_bits_not_their_square() {
+    let (w, _) = wide_pass_through(40_000);
+    let start = std::time::Instant::now();
+    let l = lower(&w, libs(), match_lib(), &LowerOpts::default()).unwrap();
+    within("lower", 5, start);
+    assert!(l.bit.modules().len() >= 2);
+}
+
+#[test]
+fn writing_and_reading_many_pad_wires_costs_the_wires_not_their_square() {
+    let (w, _) = many_pads(60_000);
+    let start = std::time::Instant::now();
+    let l = lower(&w, libs(), match_lib(), &LowerOpts::default()).unwrap();
+    within("lower", 10, start);
+    let start = std::time::Instant::now();
+    let db = mapped(&l.bit);
+    within("map", 4, start);
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let start = std::time::Instant::now();
+    let (back, _) = sc_synth::import(d, d.top.unwrap(), false).unwrap();
+    within("import", 4, start);
+    assert_eq!(back.wires_of(back.modules()[0]).len(), 60_000);
 }

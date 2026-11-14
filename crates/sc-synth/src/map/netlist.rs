@@ -806,12 +806,14 @@ impl Mw<'_> {
     fn wire_nets(&mut self, txn: &mut Txn<'_>, rows: &[PortRow]) -> Result<(), Diagnostic> {
         use sc_bit::WireMember;
         let ir = self.ir;
+        // One index of the port rows by port, so a member costs a lookup.
+        let by_port: BTreeMap<u32, &PortRow> = rows.iter().map(|r| (r.bport, r)).collect();
         for w in ir.wires_of(self.m) {
             let port_rows: Vec<&PortRow> = w
                 .members
                 .iter()
                 .filter_map(|mem| match mem {
-                    WireMember::Port(p) => rows.iter().find(|r| r.bport == p.raw()),
+                    WireMember::Port(p) => by_port.get(&p.raw()).copied(),
                     _ => None,
                 })
                 .collect();

@@ -1432,6 +1432,39 @@ impl<'a> Cx<'_, 'a, '_> {
         self.add_members(at, pend);
     }
 
+    /// The place from the least significant bit of member `k` of the inout bus pin `base`, from
+    /// its `shape`; `k` itself for a pin the library gives no bus for. `None` after the error
+    /// of a member the bus does not have (`EQV0414`) or a type that does not number its members
+    /// (`EQV0349`).
+    fn member_place(
+        &mut self,
+        what: &str,
+        base: &str,
+        shape: Option<Result<PinShape, &str>>,
+        k: u32,
+    ) -> Option<u32> {
+        match shape {
+            Some(Ok(s)) if s.bus => {
+                let place = s.position(k);
+                if place.is_none() {
+                    self.err(
+                        EQV0414,
+                        format!(
+                            "{what}, pin `{base}`: the member {k} is bound, but the bus has the members {} to {}",
+                            s.first, s.last
+                        ),
+                    );
+                }
+                place
+            }
+            Some(Err(why)) => {
+                self.err(EQV0349, format!("{what}, pin `{base}`: {why}"));
+                None
+            }
+            _ => Some(k),
+        }
+    }
+
     /// The width of the bus pin bound bit by bit (`v`, sorted, each bit once) from its `shape`
     /// in the library: a bus (`EQV0409` for a scalar pin or a pin the library gives no shape)
     /// whose type numbers its members (`EQV0349`), down to bit 0 (`EQV0347`), not wider than
@@ -1584,6 +1617,7 @@ impl<'a> Cx<'_, 'a, '_> {
 
     #[allow(
         clippy::too_many_lines,
+        clippy::many_single_char_names,
         reason = "the pins, the bus pins bound bit by bit and the gate split of one instance"
     )]
     fn cell_inst(&mut self, inst: &'a Instance, what: &str) {
@@ -1624,26 +1658,14 @@ impl<'a> Cx<'_, 'a, '_> {
             if let Some((base, member)) = wire_pin {
                 let first = match member {
                     None => 0,
-                    Some(k) => match w.cells.pin_shape(master, base) {
-                        Some(Ok(s)) if s.bus => match s.position(k) {
-                            Some(p) => p,
-                            None => {
-                                self.err(
-                                    EQV0414,
-                                    format!(
-                                        "{what}, pin `{base}`: the member {k} is bound, but the bus has the members {} to {}",
-                                        s.first, s.last
-                                    ),
-                                );
-                                continue;
-                            }
-                        },
-                        Some(Err(why)) => {
-                            self.err(EQV0349, format!("{what}, pin `{base}`: {why}"));
+                    Some(k) => {
+                        let Some(p) =
+                            self.member_place(what, base, w.cells.pin_shape(master, base), k)
+                        else {
                             continue;
-                        }
-                        _ => k,
-                    },
+                        };
+                        p
+                    }
                 };
                 if let Some((mut v, _)) = self.wire_bits(e, base, first, Role::Pin) {
                     pend.append(&mut v);

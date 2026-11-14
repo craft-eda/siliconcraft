@@ -748,27 +748,25 @@ impl Cx<'_> {
                                 .map(|(pin, inst)| WireMember::Load { inst, pin, bit })
                         }
                     };
-                    match made {
-                        Some(w) => members.push(w),
-                        None => {
-                            let place = match mem.of {
-                                MemberOf::Port { port } => format!("the inout port {port}"),
-                                MemberOf::Pin { inst, .. }
-                                | MemberOf::Drive { inst, .. }
-                                | MemberOf::Load { inst, .. } => format!(
-                                    "the instance `{}`, which has no instance in the model (a clock gate) or no such pin",
-                                    str_of(ir, ir.op_attr(inst)[1])
-                                ),
-                            };
-                            return Err(Diagnostic::new(
-                                EQV0351,
-                                format!(
-                                    "module `{}`: a member of the wire `{}` is on {place}",
-                                    self.mname, e.name
-                                ),
-                            ));
-                        }
-                    }
+                    let Some(w) = made else {
+                        let place = match mem.of {
+                            MemberOf::Port { port } => format!("the inout port {port}"),
+                            MemberOf::Pin { inst, .. }
+                            | MemberOf::Drive { inst, .. }
+                            | MemberOf::Load { inst, .. } => format!(
+                                "the instance `{}`, which has no instance in the model (a clock gate) or no such pin",
+                                str_of(ir, ir.op_attr(inst)[1])
+                            ),
+                        };
+                        return Err(Diagnostic::new(
+                            EQV0351,
+                            format!(
+                                "module `{}`: a member of the wire `{}` is on {place}",
+                                self.mname, e.name
+                            ),
+                        ));
+                    };
+                    members.push(w);
                 }
                 out.push(Wire { members });
             }

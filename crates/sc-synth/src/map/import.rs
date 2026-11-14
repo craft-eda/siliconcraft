@@ -1305,18 +1305,28 @@ impl Imp<'_> {
     /// pins in design order, the driver and the loads.
     fn build_wires(&mut self, sc: &Scope, ports: &[PortRow]) -> Res<()> {
         use sc_bit::WireMember;
+        // One index of the ports and of the members by net, and one of the inout ports of each
+        // callee, so a net costs its own members and not a pass over all of them.
+        let mut ports_by_net: BTreeMap<u32, Vec<&PortRow>> = BTreeMap::new();
+        for p in ports.iter().filter(|p| p.dir == PortDir::Inout) {
+            if let Some(n) = p.net {
+                ports_by_net.entry(n.raw()).or_default().push(p);
+            }
+        }
+        let mut members_by_net: BTreeMap<u32, Vec<&Member>> = BTreeMap::new();
+        for (k, m) in &sc.wire_members {
+            members_by_net.entry(*k).or_default().push(m);
+        }
+        let mut inouts: BTreeMap<u32, BTreeMap<(String, u32), sc_bit::BPortId>> = BTreeMap::new();
         for &net in &sc.wire_nets {
             let n = NetId::new(net);
             let mut members: Vec<(u8, WireMember)> = Vec::new();
-            for p in ports
-                .iter()
-                .filter(|p| p.dir == PortDir::Inout && p.net == Some(n))
-            {
+            for p in ports_by_net.get(&net).into_iter().flatten() {
                 if let Some(id) = sc.inout_ids.get(&(p.name.clone(), p.bit_u32)) {
                     members.push((0, WireMember::Port(*id)));
                 }
             }
-            for (_, m) in sc.wire_members.iter().filter(|(k, _)| *k == net) {
+            for m in members_by_net.get(&net).into_iter().flatten().copied() {
                 let lost = |what: &str| {
                     Diagnostic::new(
                         SYN0515,
@@ -1331,14 +1341,18 @@ impl Imp<'_> {
                     Member::InstPin(inst, callee, key) => {
                         let i = *sc.made_insts.get(inst).ok_or_else(|| lost(inst))?;
                         let bit = u32::try_from(key.1.unwrap_or(0)).unwrap_or(0);
-                        let port = self
-                            .ir
-                            .inouts_of(*callee)
-                            .into_iter()
-                            .find(|x| {
-                                let info = self.ir.port_info(*x);
-                                self.ir.str(info.name) == key.0 && info.bit == bit
-                            })
+                        let index = inouts.entry(callee.raw()).or_insert_with(|| {
+                            self.ir
+                                .inouts_of(*callee)
+                                .into_iter()
+                                .map(|x| {
+                                    let info = self.ir.port_info(x);
+                                    ((self.ir.str(info.name).to_owned(), info.bit), x)
+                                })
+                                .collect()
+                        });
+                        let port = *index
+                            .get(&(key.0.clone(), bit))
                             .ok_or_else(|| lost(&key.0))?;
                         members.push((1, WireMember::InstPin { inst: i, port }));
                     }

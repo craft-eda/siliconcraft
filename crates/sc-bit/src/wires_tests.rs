@@ -4,6 +4,10 @@
     clippy::many_single_char_names,
     reason = "literals and ids read best as a, b, c, m, n"
 )]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "the cost tests pin a bound on the wall time; it reaches no result"
+)]
 
 use std::sync::Arc;
 
@@ -431,4 +435,121 @@ fn the_flat_copy_refuses_a_module_instance_that_drives_a_wire() {
         msg.contains("the instance m of module top drives the wire \"io\""),
         "{msg}"
     );
+}
+
+// ----- the cost: an index for each module, not a pass over all wires for each row -----
+
+/// A module with `n` pad cells, each on its own wire with its own inout port, and `n` fixed
+/// cells that no wire has.
+fn many_pad_wires(n: u32, free: u32) -> (BitIr, BModuleId, Vec<CellId>) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("m");
+    for k in 0..n {
+        let p = ir.add_inout(m, "io", k).unwrap();
+        let (c, _) = ir
+            .fixed_cell(
+                m,
+                LibCellId::new(LIB),
+                &format!("pad{k}"),
+                &[(0, Lit::FALSE)],
+                &[],
+                None,
+            )
+            .unwrap();
+        ir.add_wire(
+            m,
+            &format!("io[{k}]"),
+            &[WireMember::Port(p), WireMember::CellPin { cell: c, pin: 1 }],
+        )
+        .unwrap();
+    }
+    let free: Vec<CellId> = (0..free)
+        .map(|k| {
+            ir.fixed_cell(
+                m,
+                LibCellId::new(LIB),
+                &format!("free{k}"),
+                &[(0, Lit::FALSE)],
+                &[],
+                None,
+            )
+            .unwrap()
+            .0
+        })
+        .collect();
+    (ir, m, free)
+}
+
+fn within(what: &str, secs: u64, start: std::time::Instant) {
+    let took = start.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(secs),
+        "{what}: {took:?}"
+    );
+}
+
+#[test]
+fn killing_cells_that_are_on_no_wire_does_not_look_at_every_wire() {
+    // Many wires in one module, and cells of another module that are killed.
+    let (mut ir, _, _) = many_pad_wires(60_000, 0);
+    let f = ir.add_module("f");
+    let free: Vec<CellId> = (0..3000)
+        .map(|k| {
+            ir.fixed_cell(
+                f,
+                LibCellId::new(LIB),
+                &format!("free{k}"),
+                &[(0, Lit::FALSE)],
+                &[],
+                None,
+            )
+            .unwrap()
+            .0
+        })
+        .collect();
+    let start = std::time::Instant::now();
+    for c in free {
+        ir.kill_cell(c).unwrap();
+    }
+    within("kill", 3, start);
+}
+
+#[test]
+fn a_cell_on_a_wire_still_cannot_be_killed() {
+    let (mut ir, m, _) = many_pad_wires(3, 0);
+    let pad = ir
+        .cells_of(m)
+        .into_iter()
+        .find(|c| ir.str(ir.cell_name(*c)) == "pad1")
+        .unwrap();
+    let e = ir.kill_cell(pad).unwrap_err();
+    assert_eq!(e.code().as_str(), "BIT0006", "{e:?}");
+}
+
+#[test]
+fn the_flat_copy_of_many_pad_wires_costs_the_wires_not_their_square() {
+    let n = 30_000u32;
+    let (mut ir, mid, _) = many_pad_wires(n, 0);
+    let top = ir.add_module("top");
+    let (inst, _) = ir.inst(top, mid, "u", &[]).unwrap();
+    let ports = ir.inouts_of(mid);
+    for k in 0..n {
+        let p = ir.add_inout(top, "io", k).unwrap();
+        ir.add_wire(
+            top,
+            &format!("io[{k}]"),
+            &[
+                WireMember::Port(p),
+                WireMember::InstPin {
+                    inst,
+                    port: ports[k as usize],
+                },
+            ],
+        )
+        .unwrap();
+    }
+    let start = std::time::Instant::now();
+    let (flat, _) = inline_all(&ir, top).unwrap_or_else(|e| panic!("{e:?}"));
+    within("flat", 5, start);
+    assert_eq!(flat.inouts_of(flat.modules()[0]).len(), n as usize);
 }
