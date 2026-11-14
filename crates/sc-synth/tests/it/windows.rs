@@ -820,3 +820,179 @@ fn the_whole_first_pass_gives_the_same_module_at_any_thread_count() {
     assert!(equal(&ir0, &got.0, m));
     assert_eq!(got.1, 1);
 }
+
+// The fall-backs of the whole pass: a refusal, a failure and a missing gain all end at the windows.
+
+/// A module with the logic of `spec` in `ir`, the sources and the gates created in index order.
+fn add_module_of(ir: &mut BitIr, name: &str, spec: &[GateSpec], k: usize) -> BModuleId {
+    let m = ir.add_module(name);
+    let mut lit: Vec<Option<Lit>> = vec![None; k + spec.len()];
+    for (s, slot) in lit.iter_mut().take(k).enumerate() {
+        *slot = Some(ir.add_input(m, &format!("i{s}"), 0).unwrap());
+    }
+    let mut read = BTreeSet::new();
+    for (g, ((a, na), (b, nb))) in spec.iter().copied().enumerate() {
+        let pick = |i: usize, n: bool| {
+            let l = lit[i].unwrap_or(Lit::FALSE);
+            if n { l.not() } else { l }
+        };
+        let l = ir.and(m, pick(a, na), pick(b, nb), None).unwrap();
+        read.insert(a);
+        read.insert(b);
+        lit[k + g] = Some(l);
+    }
+    for g in 0..spec.len() {
+        if !read.contains(&(k + g)) {
+            ir.add_output(m, "o", u32::try_from(g).unwrap(), lit[k + g].unwrap())
+                .unwrap();
+        }
+    }
+    m
+}
+
+fn windows_of_cost_60(whole: bool) -> WindowSettings {
+    WindowSettings {
+        whole_first: whole,
+        ..settings(cost(60), 0)
+    }
+}
+
+fn run_mode(mode: &str, recipes: u32, set: &WindowSettings, ir: &mut BitIr) -> OptReport {
+    let rig = Rig::new(mode);
+    let o = LogicOptOpts { recipes, ..opts() };
+    logic_opt_planned(ir, &rig.env(), match_lib(), &o, Some(set), &|_, _| {}).unwrap()
+}
+
+#[test]
+fn the_cap_note_counts_the_rounds_of_windows_not_the_whole_pass() {
+    let (ir0, m) = local(600);
+    let mut ir = ir0.clone();
+    let set = WindowSettings {
+        round_gain: 0.0,
+        ..windows_of_cost_60(true)
+    };
+    // `zero`: neither answer of the whole job is accepted, the windows run, and with no
+    // threshold the cap of 2 ends them.
+    let r = run_mode("zero", 2, &set, &mut ir);
+    assert_eq!(r.window_rounds, 2);
+    assert_eq!(r.rounds, 3, "the whole pass and two rounds of windows");
+    let caps: Vec<_> = r
+        .diags
+        .iter()
+        .filter(|d| d.code().as_str() == "SYN0214")
+        .collect();
+    assert_eq!(caps.len(), 1);
+    assert!(
+        caps[0].message.contains("cap of 2 rounds"),
+        "{}",
+        caps[0].message
+    );
+    assert!(equal(&ir0, &ir, m));
+}
+
+#[test]
+fn a_worker_failure_on_the_whole_job_goes_to_the_windows() {
+    let (ir0, m) = local(600);
+    let mut ir = ir0.clone();
+    let r = run_mode("fail_large", 2, &windows_of_cost_60(true), &mut ir);
+    let notes: Vec<_> = r
+        .diags
+        .iter()
+        .filter(|d| d.code().as_str() == "SYN0215")
+        .collect();
+    assert_eq!(notes.len(), 1, "{:?}", r.diags);
+    assert!(notes[0].message.contains("worker failed"));
+    assert!(r.plan.windows > 3, "{:?}", r.plan);
+    assert_eq!(r.whole_refused, 1);
+    assert!(equal(&ir0, &ir, m));
+    assert!(gates(&ir, m) < gates(&ir0, m));
+}
+
+#[test]
+fn a_refused_whole_answer_and_a_first_answer_without_a_gain_go_to_the_windows() {
+    let (ir0, m) = local(600);
+    let mut ir = ir0.clone();
+    let r = run_mode("late_zero_copy", 2, &windows_of_cost_60(true), &mut ir);
+    assert_eq!(
+        r.diags
+            .iter()
+            .filter(|d| d.code().as_str() == "SYN0215")
+            .count(),
+        1,
+        "{:?}",
+        r.diags
+    );
+    assert!(r.plan.windows > 3, "{:?}", r.plan);
+    assert!(equal(&ir0, &ir, m));
+}
+
+fn two_modules() -> (BitIr, BModuleId, BModuleId) {
+    let mut ir = BitIr::new();
+    let big = add_module_of(&mut ir, "big", &dag(900, 30, 100, 5), 30);
+    let small = add_module_of(&mut ir, "small", &dag(100, 12, 30, 9), 12);
+    (ir, big, small)
+}
+
+#[test]
+fn some_jobs_are_spliced_whole_and_the_refused_one_goes_to_the_windows() {
+    let (ir0, big, small) = two_modules();
+    let mut ir = ir0.clone();
+    let r = run_mode("zero_large", 2, &windows_of_cost_60(true), &mut ir);
+    // The small module's job was accepted whole and stays in the report once; the big one is
+    // counted as refused whole, and its windows are the jobs that took it over.
+    assert_eq!(
+        r.whole_refused,
+        1,
+        "{:?} {:?}",
+        r.jobs
+            .iter()
+            .map(|j| (j.name.clone(), j.status))
+            .collect::<Vec<_>>(),
+        r.diags
+    );
+    assert!(
+        r.jobs
+            .iter()
+            .any(|j| j.name.starts_with("small/") && j.status != sc_synth::JobStatus::Refused),
+        "{:?}",
+        r.jobs
+            .iter()
+            .map(|j| (j.name.clone(), j.status))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        r.jobs
+            .iter()
+            .all(|j| j.status != sc_synth::JobStatus::Refused),
+        "{:?}",
+        r.jobs
+            .iter()
+            .map(|j| (j.name.clone(), j.status))
+            .collect::<Vec<_>>()
+    );
+    assert!(r.plan.windows > 3, "{:?}", r.plan);
+    assert!(equal(&ir0, &ir, big));
+    assert!(equal(&ir0, &ir, small));
+    assert!(gates(&ir, big) < gates(&ir0, big));
+}
+
+#[test]
+fn the_fall_back_to_the_windows_gives_the_same_module_at_any_thread_count() {
+    #[derive(Debug)]
+    struct Snap(BitIr, u32, u32, u32);
+    impl PartialEq for Snap {
+        fn eq(&self, o: &Snap) -> bool {
+            self.0.content_eq(&o.0) && self.1 == o.1 && self.2 == o.2 && self.3 == o.3
+        }
+    }
+    let (ir0, big, small) = two_modules();
+    let set = windows_of_cost_60(true);
+    let got = determinism_check(|| {
+        let mut ir = ir0.clone();
+        let r = run_mode("zero_large", 2, &set, &mut ir);
+        Snap(ir, r.rounds, r.window_rounds, r.whole_refused)
+    });
+    assert!(equal(&ir0, &got.0, big));
+    assert!(equal(&ir0, &got.0, small));
+    assert_eq!(got.3, 1);
+}

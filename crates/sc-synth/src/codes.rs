@@ -331,7 +331,7 @@ pub const SYN1007: Code = Code::error("SYN1007");
 pub const SYN1008: Code = Code::error("SYN1008");
 /// A loop through logic that no instance breaks.
 pub const SYN1009: Code = Code::error("SYN1009");
-/// `hier.mode = flat` with `logic_opt.windows` off.
+/// `hier.mode = flat` with `logic_opt.windows` off: no fall-back for a job that is refused.
 pub const SYN1010: Code = Code::error("SYN1010");
 
 /// The codes of this crate.
@@ -582,7 +582,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0215,
         summary: "a job was not accepted whole and the windows took over",
-        explanation: "With `logic_opt.windows` the first pass runs each job whole: one run of the worker and one check of its answer. The answer of the whole script was refused for a job, and so was the answer of the current script alone (the fall-back of `logic_opt.recipes` 2), so the job kept its logic. The windows then run over the design, as many rounds as `logic_opt.rounds` and `logic_opt.round_gain` allow, and cut that job into pieces that the check can decide. The message gives the number of jobs that were not accepted whole. Severity: note.",
+        explanation: "With `logic_opt.windows` the first pass runs each job whole: one run of the worker and one check of its answer. For a job the answer of the whole script was refused and the answer of the current script alone (the fall-back of `logic_opt.recipes` 2) was refused or gave no gain, or `logic_opt.recipes` is 1 and the one answer was refused, or the worker failed on the job (`SYN0201`, a kill by the hang guard included); the job kept its logic. The windows then run over the design, as many rounds as `logic_opt.rounds` and `logic_opt.round_gain` allow, and cut that job into pieces that the check can decide. The message gives the number of jobs that were not accepted whole. Severity: note.",
     },
     CodeInfo {
         code: SYN0301,
@@ -1151,7 +1151,7 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: SYN1010,
-        summary: "flat synthesis needs the windows of the logic optimisation",
-        explanation: "`hier.mode = flat` makes one body of the design. With `logic_opt.windows` off, `synth.logic_opt` would send the whole body as one job, a job of the size of the design. Set `logic_opt.windows` on, or `hier.mode = keep`. The design is as it was. Severity: error.",
+        summary: "flat synthesis needs the fall-back of the logic optimisation",
+        explanation: "`hier.mode = flat` makes one body of the design. With `logic_opt.windows` off, a job that the check of its answer does not accept keeps its logic and nothing cuts it into pieces, and the body of a flat design is one big connected job, so a refusal would leave the design unoptimised. With `logic_opt.windows` on, such a job goes to the windows. Set `logic_opt.windows` on, or `hier.mode = keep`. The design is as it was. Severity: error.",
     },
 ];

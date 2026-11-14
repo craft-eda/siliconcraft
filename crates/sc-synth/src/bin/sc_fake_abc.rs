@@ -15,6 +15,11 @@
 //!   redundant ANDs on each output, larger than the hard answer) and the answer of `zero` or of
 //!   `hard` to `out.aig`, so the answer of the whole run is refused and the first one is not.
 //!
+//! - `late_zero_copy`: as `late_zero`, but the current script alone gives the input unchanged
+//!   (an answer without a gain, so the whole script's refusal is not covered by it).
+//! - `fail_large` and `zero_large`: an input of more than 400 ANDs gets the answer of `fail` or
+//!   of `zero`, a smaller one the answer of `strash` (a job that is refused whole, the windows
+//!   that cut it are not).
 //! - `late_copy`: the current script alone gives `strash`; a script that goes on gives the input
 //!   unchanged in `out.aig` and `strash` in `first.aig`.
 //! - `first_missing`, `first_garbage`, `first_huge`: `strash` as the answer, and `first.aig` is
@@ -270,7 +275,8 @@ fn main() -> ExitCode {
             return ExitCode::from(3);
         }
         "strash" | "sweep" | "swap" | "extra_input" | "hard" | "zero" | "late_zero"
-        | "late_hard" | "late_copy" | "first_missing" | "first_garbage" | "first_huge" => {
+        | "late_zero_copy" | "late_hard" | "late_copy" | "first_missing" | "first_garbage"
+        | "first_huge" | "fail_large" | "zero_large" => {
             let Ok(aig) = read(&bytes, "in.aig") else {
                 eprintln!("sc-fake-abc: in.aig is not AIGER");
                 return ExitCode::from(2);
@@ -278,13 +284,19 @@ fn main() -> ExitCode {
             // The current script alone, and a run of the whole script, differ in the `late_`
             // modes only.
             let whole = script.contains("write_aiger first.aig");
+            if mode == "fail_large" && aig.ands.len() > 400 {
+                let _ = std::fs::write("out.aig", "");
+                let _ = std::fs::write("first.aig", "");
+                println!("Error: the fake worker was told to fail on a large job");
+                return ExitCode::from(3);
+            }
             if whole && mode.starts_with("late_") {
                 // `late_hard` falls back to a larger answer than the hard one, so that the
                 // price sends the hard one to the check first.
-                let a = if mode == "late_hard" {
-                    pad(&aig, 70)
-                } else {
-                    strash(&aig)
+                let a = match mode {
+                    "late_hard" => pad(&aig, 70),
+                    "late_zero_copy" => aig.clone(),
+                    _ => strash(&aig),
                 };
                 first = write(&a, Format::Binary).ok();
             }
@@ -295,12 +307,14 @@ fn main() -> ExitCode {
                     _ => {}
                 }
             }
+            let large = aig.ands.len() > 400;
             let mode = match mode {
-                "late_zero" if whole => "zero",
+                "late_zero" | "late_zero_copy" if whole => "zero",
+                "zero_large" if large => "zero",
                 "late_copy" if whole => "copy",
                 "late_hard" if whole => "hard",
-                "late_zero" | "late_hard" | "late_copy" | "first_missing" | "first_garbage"
-                | "first_huge" => "strash",
+                "late_zero" | "late_zero_copy" | "late_hard" | "late_copy" | "first_missing"
+                | "first_garbage" | "first_huge" | "zero_large" | "fail_large" => "strash",
                 m => m,
             };
             let changed = match mode {

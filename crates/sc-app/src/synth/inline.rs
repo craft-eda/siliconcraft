@@ -118,7 +118,7 @@ impl Command<Ctx> for InlineCmd {
         )
         .with_description(
             "With `hier.mode = flat`, replaces the Bit IR by one module: the top with every instance copied into it, to any depth. The steps after it (`synth.logic_opt`, `synth.map`) see one body, so the window planner of the logic optimisation cuts across the former module boundaries. The name of a register or fixed cell is the instance path, a `/` and its name in its module; the ports of the top stay. The copy carries the origin of every row (the occurrence it came from, as a scope of the flat module) and its datapath region tags: each region tag of each occurrence is a new region named by the instance path and the old name, so `logic_opt.region_cuts` cuts the body by occurrence and tag. Under `hier.mode = keep`, the default, the command copies nothing and reports `inlined = false`.\n\n\
-            The command refuses, each case with its own code, what the copy cannot do correctly: no single top (`SYN1002`), a keep boundary below the top (`SYN1003`), a tri-state port in a module of the tree (`SYN1004`), pin counts that do not match (`SYN1005`), an input that no port binds or a node with no copy (`SYN1006`), two elements with one flat name, for example a `/` in an escaped name that equals a path (`SYN1007`), a cell without outputs (`SYN1008`) and a loop through logic (`SYN1009`). Nothing is bound to the constant 0 silently. `hier.mode = flat` with `logic_opt.windows` off is `SYN1010`: the job of the logic optimisation would be the size of the design. The copy goes through the verifier (`SYN0001`). The design is as it was after any error.\n\n\
+            The command refuses, each case with its own code, what the copy cannot do correctly: no single top (`SYN1002`), a keep boundary below the top (`SYN1003`), a tri-state port in a module of the tree (`SYN1004`), pin counts that do not match (`SYN1005`), an input that no port binds or a node with no copy (`SYN1006`), two elements with one flat name, for example a `/` in an escaped name that equals a path (`SYN1007`), a cell without outputs (`SYN1008`) and a loop through logic (`SYN1009`). Nothing is bound to the constant 0 silently. `hier.mode = flat` with `logic_opt.windows` off is `SYN1010`: a job that the check refuses would keep its logic with nothing to cut it into pieces, and a flat body is one big job. The copy goes through the verifier (`SYN0001`). The design is as it was after any error.\n\n\
             The copy runs in parallel by block of rows and gives the same result at any thread count; the walk of the module tree, the flat names and the per-module row lists are serial. `synth.check` compares the netlist with the frozen design inlined by the same function.",
         )
         .with_examples(const { &[
@@ -191,7 +191,7 @@ command = "synth.inline"
         if !windows {
             return Err(Diagnostic::new(
                 SYN1010,
-                "`hier.mode = flat` needs `logic_opt.windows`: without it the logic optimisation would send the whole design as one job",
+                "`hier.mode = flat` needs `logic_opt.windows`: without it a job that is refused keeps its logic and nothing cuts it into pieces, and a flat body is one big job",
             ));
         }
         let word = design.ext::<WordIr>(&WORD);

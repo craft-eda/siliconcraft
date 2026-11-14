@@ -207,8 +207,10 @@ sc_api::knobs! {
         /// the current script and then the SAT sweeping script in the same run.
         recipes: i64 = 2, range(0, 2), proposed, experimental, semantic;
         /// The conflict budget of each SAT call of the self-check of an answer of the worker. An
-        /// answer that is not decided within it is refused.
-        conflicts: i64 = 3000, range(1, 1_000_000_000), measured("cv32e40p.default, per module and flat, docs/design/frontend-and-synthesis/logic-optimisation"), experimental, semantic;
+        /// answer that is not decided within it is refused. It also bounds the conflicts at one
+        /// node of the sweeping command of the second script (`&fraig -C`), by convention (one
+        /// knob instead of two).
+        conflicts: i64 = 3000, range(1, 1_000_000_000), measured("cv32e40p.default, per module and flat, and cvfpu.full as one job (the sweep: -C 100 to 3000 give the same AND counts within 0.04 %), docs/design/frontend-and-synthesis/logic-optimisation"), experimental, semantic;
         /// The smallest relative area gain that accepts a result.
         accept_gain: f64 = 0.001, range(0.0, 1.0), proposed, experimental, semantic;
         /// Cut the circuit into one job per region instead of one job per module.
@@ -216,9 +218,10 @@ sc_api::knobs! {
         /// Leave the four-way multiplexers that the library has a cell for out of the jobs, so
         /// that the mapper still finds their shape.
         keep_mux: bool = false, any, proposed, experimental, semantic;
-        /// Cut each job into windows of a fixed estimated cost by min-cut bisection, instead of
-        /// packing its connected components, and repeat for `logic_opt.rounds` rounds with the
-        /// cuts of the round before moved inside windows.
+        /// Run each job whole first (one run of the worker, one check of its answer) and cut
+        /// only the jobs that are not accepted whole into windows of a fixed estimated cost by
+        /// min-cut bisection, for `logic_opt.rounds` rounds with the cuts of the round before
+        /// moved inside windows.
         windows: bool = false, any, proposed, experimental, semantic;
         /// The target estimated cost of a window, in units where a window of 1000 gates costs
         /// 1000. Read when `logic_opt.windows` is on.

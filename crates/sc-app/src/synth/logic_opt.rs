@@ -283,6 +283,8 @@ command = "synth.logic_opt"
             let p = report.plan;
             for (name, v) in [
                 ("rounds", report.rounds),
+                ("window_rounds", report.window_rounds),
+                ("whole_refused", report.whole_refused),
                 ("regions", p.regions),
                 ("windows", p.windows),
                 ("cut_nets", p.cut_nets),

@@ -31,13 +31,14 @@ pub const RECIPE_A: &str = "strash; balance; rewrite; refactor; balance; rewrite
 /// same function (`&fraig -x -C conflicts`), heavy rewriting of the AIG follows (`&dc2`), and the
 /// result goes back to the classic network (`&put`) for the write.
 ///
-/// `conflicts` is `logic_opt.conflicts`, the conflicts that our own check spends on one call.
-/// `&fraig -C` bounds the conflicts that ABC spends on one node (its default is 1,000,000 and
-/// the command has no bound on the total). An equivalence that ABC needs more conflicts to find
-/// than the check is given to prove is of no use to us: the answer that rests on it is refused
-/// and the job keeps the result of the current script. So the sweep is not given more than the
-/// check has. Without a bound the sweep of a 356,000-AND job did not finish in 1,473 s, with
-/// `-C 3000` it takes 83 s (design page, "What the worker does on one large job").
+/// `conflicts` is `logic_opt.conflicts`, the budget of the conflicts of one call of our own check.
+/// `&fraig -C` bounds the conflicts that ABC spends on one node pair (its default is 1,000,000,
+/// and the command has no bound on the total). The two counts are not the same thing (ABC's own
+/// solver, one node pair; ours, one call on the miter of the whole answer against the job), so
+/// the tie is a convention, one knob instead of two, and not a derivation. The value hardly
+/// matters: on the sweep of 356,000 AND nodes of `cvfpu.full`, `-C 100` gives 333,113 AND nodes
+/// in 9 s and `-C 3000` 333,005 in 83 s, while the default does not finish in 1,473 s (design
+/// page, "What the worker does on one large job"). A sweep without a bound is what must not run.
 #[must_use]
 pub fn sat_sweep(conflicts: u64) -> String {
     format!("&get -n; &fraig -x -C {}; &dc2; &put", conflicts.max(1))

@@ -157,8 +157,14 @@ pub struct OptReport {
     /// The splices that took the whole-design path because an earlier splice changed what
     /// they read (0 when the prepared state is used for every job).
     pub fallbacks: usize,
-    /// The rounds that ran (1 without windows).
+    /// The passes over the design that ran: 1 without windows, and with windows the whole pass
+    /// (when it ran) and the rounds of windows.
     pub rounds: u32,
+    /// The rounds of windows that ran (0 when every job was accepted whole).
+    pub window_rounds: u32,
+    /// The jobs that were not accepted whole and went to the windows. Their whole run is not in
+    /// `jobs`; the windows that took them over are.
+    pub whole_refused: u32,
     /// What the window planner did, over all rounds; zero without windows.
     pub plan: PlanStats,
     /// What the result cache did, over all rounds.
@@ -375,6 +381,7 @@ pub fn logic_opt_cached(
         }
         total = rep;
     }
+    let mut window_rounds = 0u32;
     for r in 0..base.rounds.max(1) {
         let set = WindowSettings { round: r, ..*base };
         let _round = tracing::info_span!("round", index = r).entered();
@@ -412,6 +419,8 @@ pub fn logic_opt_cached(
         total.reuse.add(rep.reuse);
         total.fallbacks += rep.fallbacks;
         total.rounds += 1;
+        window_rounds += 1;
+        total.window_rounds = window_rounds;
         if gain < base.round_gain {
             break;
         }
@@ -419,8 +428,8 @@ pub fn logic_opt_cached(
             total.diags.push(Diagnostic::new(
                 SYN0214,
                 format!(
-                    "the logic optimisation stopped at the cap of {} rounds (`logic_opt.rounds`) and the last round still gained {:.2} % of the area (the stop is below {:.2} %)",
-                    total.rounds,
+                    "the logic optimisation stopped at the cap of {} rounds of windows (`logic_opt.rounds`) and the last round still gained {:.2} % of the area (the stop is below {:.2} %)",
+                    window_rounds,
                     gain * 100.0,
                     base.round_gain * 100.0
                 ),
@@ -434,8 +443,14 @@ pub fn logic_opt_cached(
 
 /// The first pass of the windows: every job whole, one run of the worker and one check of its
 /// answer (serial for a flat body, which is one job; the jobs of a hierarchy run in parallel).
-/// Returns the report (with the note `SYN0215` when a job was refused whole, neither the answer of
-/// the whole script nor that of the current script) and the number of jobs refused.
+///
+/// A job that the pass does not take whole goes to the windows: neither the answer of the whole
+/// script nor that of the current script was accepted (a current script's answer without a gain
+/// leaves the job refused as well), or the worker failed on the job (`SYN0201`, a hang-guard kill
+/// included).
+/// Returns the report and the number of such jobs, with the note `SYN0215` when it is above 0.
+/// The jobs that are refused whole are not in the report (the windows that take them over are);
+/// when the worker failed, the pass changed nothing and the report is empty.
 #[allow(
     clippy::too_many_arguments,
     reason = "the state of one run, as for `run_round`"
@@ -451,22 +466,36 @@ fn whole_pass(
     cache: &ResultCache,
     lib: &MatchLib,
 ) -> Result<(OptReport, usize), Vec<Diagnostic>> {
-    let round = run_round(
+    let round = match run_round(
         ir, env, prices, opts, exchange, None, progress, top, cache, lib,
-    )?;
+    ) {
+        Ok(r) => r,
+        Err(d) if d.iter().any(|x| x.code().as_str() == "SYN0201") => {
+            // `run_round` edits a clone: the design is as it was.
+            let mut rep = OptReport {
+                whole_refused: 1,
+                ..OptReport::default()
+            };
+            rep.diags.push(Diagnostic::new(
+                SYN0215,
+                "the worker failed on a whole job; the windows take the design over",
+            ));
+            return Ok((rep, 1));
+        }
+        Err(d) => return Err(d),
+    };
     let mut rep = round.report;
     rep.rounds = 1;
-    let refused = rep
-        .jobs
-        .iter()
-        .filter(|j| j.status == JobStatus::Refused)
-        .count();
+    let not_whole = |j: &JobReport| j.status == JobStatus::Refused;
+    let refused = rep.jobs.iter().filter(|j| not_whole(j)).count();
     if refused > 0 {
+        let of = rep.jobs.len();
+        rep.jobs.retain(|j| !not_whole(j));
+        rep.whole_refused = u32::try_from(refused).unwrap_or(u32::MAX);
         rep.diags.push(Diagnostic::new(
             SYN0215,
             format!(
-                "{refused} of {} jobs were not accepted whole (neither the answer of the whole script nor that of the current script); the windows take the design over",
-                rep.jobs.len()
+                "{refused} of {of} jobs were not accepted whole (the answer of the whole script was refused and the current script gave no accepted answer, or there is no current script alone); the windows take the design over"
             ),
         ));
     }
@@ -575,11 +604,25 @@ fn run_round(
         let mut got_all: Vec<(usize, Outcome1)> = Vec::with_capacity(list.len());
         let mut done = 0;
         progress(0, total);
+        // The job directory of a job that failed stays: every pass (the whole pass and each
+        // round of windows) numbers its jobs from another base, so a later pass never meets it.
+        let base = windows.map_or(0usize, |(set, _)| {
+            (usize::try_from(set.round).unwrap_or(0) + 1) << 24
+        });
         for part in order.chunks(chunk) {
             let got = try_map(part, |_, &i| {
                 let (name, spec, _, _) = &list[i];
                 Ok(run_job(
-                    shared, env, prices, opts, exchange, cache, i, name, spec, &parent,
+                    shared,
+                    env,
+                    prices,
+                    opts,
+                    exchange,
+                    cache,
+                    base + i,
+                    name,
+                    spec,
+                    &parent,
                 ))
             })
             .map_err(|d| vec![d])?;
