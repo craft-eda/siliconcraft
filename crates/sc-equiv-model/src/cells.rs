@@ -140,6 +140,24 @@ pub struct PinShape {
     pub runs_down: bool,
     /// The pin is a bus (a scalar pin has no bits to bind one by one).
     pub bus: bool,
+    /// The number of the first member (`bit_from`, the most significant bit); 0 for a scalar.
+    pub first: u32,
+    /// The number of the last member (`bit_to`, the least significant bit); 0 for a scalar.
+    pub last: u32,
+}
+
+impl PinShape {
+    /// The place from the least significant bit (0) of member number `index`, or `None` when
+    /// the bus has no such member. The members run from `first` to `last`, up or down.
+    #[must_use]
+    pub fn position(&self, index: u32) -> Option<u32> {
+        let p = if self.first >= self.last {
+            index.checked_sub(self.last)?
+        } else {
+            self.last.checked_sub(index)?
+        };
+        (p < self.width).then_some(p)
+    }
 }
 
 /// A module definition of the gold RTL that stands for a library cell, as `synth.elaborate`
@@ -400,6 +418,8 @@ pub fn from_liberty(lib: &Library) -> Result<CellLib, Vec<Diagnostic>> {
                         width: 1,
                         runs_down: true,
                         bus: false,
+                        first: 0,
+                        last: 0,
                     })
                 };
                 out.shapes
@@ -414,6 +434,8 @@ pub fn from_liberty(lib: &Library) -> Result<CellLib, Vec<Diagnostic>> {
                     width: 1,
                     runs_down: true,
                     bus: false,
+                    first: 0,
+                    last: 0,
                 })
             };
             out.shapes.insert((cell.name.clone(), name), shape);
@@ -505,6 +527,8 @@ pub fn bus_shape(lib: &Library, cell: &Cell, name: &str) -> Result<PinShape, Str
         width: u32::try_from(width).map_err(|_| "the bus is too wide".to_owned())?,
         runs_down: to == 0,
         bus: true,
+        first: u32::try_from(from).map_err(|_| "the bus is too wide".to_owned())?,
+        last: u32::try_from(to).map_err(|_| "the bus is too wide".to_owned())?,
     })
 }
 

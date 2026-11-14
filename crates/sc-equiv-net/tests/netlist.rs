@@ -1713,3 +1713,85 @@ fn a_load_pin_with_wire_and_other_bits_is_eqv0417() {
         d.message
     );
 }
+
+// ---- an inout bus pin: one bit numbering for the whole pin and for its bits ----
+
+fn pad_bus_lib(ty: &str) -> CellLib {
+    let text = format!(
+        "library (pads) {{
+  type (t) {{ base_type : array; data_type : bit; {ty} }}
+  cell (PADB) {{
+    pin (I) {{ direction : input; }}
+    bus (PAD) {{ bus_type : t; direction : inout; }}
+  }}
+}}"
+    );
+    let (liberty, _) = sc_io::liberty::read(text.as_bytes(), "pads.lib").unwrap();
+    from_liberty(&liberty).unwrap()
+}
+
+fn pad_bus_pins(lib: &CellLib, src: &str) -> Vec<Vec<(String, u32)>> {
+    use sc_equiv_model::ir::WireMember as M;
+    let m =
+        map_netlist(&parse(src), "top", lib, &Rules::exact()).unwrap_or_else(|d| panic!("{d:?}"));
+    m.wires[&0]
+        .iter()
+        .map(|w| {
+            let mut v: Vec<(String, u32)> = w
+                .members
+                .iter()
+                .filter_map(|x| match x {
+                    M::Pin { pin, bit, .. } => Some((pin.clone(), *bit)),
+                    _ => None,
+                })
+                .collect();
+            v.sort();
+            v
+        })
+        .collect()
+}
+
+#[test]
+fn the_bits_of_an_inout_bus_pin_have_one_numbering_whole_or_by_bits() {
+    // The members run up (`[0:3]`) or from another start (`[8:11]`) and down: the declared
+    // first member is the most significant bit of the pin, the last the least significant.
+    for (ty, first, step) in [
+        (
+            "bit_width : 4; bit_from : 0; bit_to : 3; downto : false;",
+            0i32,
+            1i32,
+        ),
+        (
+            "bit_width : 4; bit_from : 8; bit_to : 11; downto : false;",
+            8,
+            1,
+        ),
+        (
+            "bit_width : 4; bit_from : 3; bit_to : 0; downto : true;",
+            3,
+            -1,
+        ),
+    ] {
+        let lib = pad_bus_lib(ty);
+        let whole = "module top (i, p); input i; inout [3:0] p; PADB u (.I(i), .PAD(p)); endmodule";
+        // `.PAD[k] (p[..])`: the first declared member takes the most significant bit.
+        let bits: Vec<String> = (0..4)
+            .map(|n| format!(".\\PAD[{}] (p[{}])", first + step * n, 3 - n))
+            .collect();
+        let by_bits = format!(
+            "module top (i, p); input i; inout [3:0] p; PADB u (.I(i), {}); endmodule",
+            bits.join(", ")
+        );
+        let a = pad_bus_pins(&lib, whole);
+        let b = pad_bus_pins(&lib, &by_bits);
+        assert_eq!(a, b, "{ty}");
+        // The wire of `p[k]` has bit `k` of the pin.
+        for (k, w) in a.iter().enumerate() {
+            assert_eq!(
+                w,
+                &vec![("PAD".to_owned(), u32::try_from(k).unwrap())],
+                "{ty}"
+            );
+        }
+    }
+}

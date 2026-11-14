@@ -1611,13 +1611,40 @@ impl<'a> Cx<'_, 'a, '_> {
         for (pin, e) in list {
             let pname = pin.text(self.src);
             let Some(e) = e else { continue };
-            // An `inout` pin is a wire pin: members of the wire, no connection.
+            // An `inout` pin is a wire pin: members of the wire, no connection. The bits of a
+            // pin are numbered from its least significant bit: a bit bound by its member
+            // number (`.PAD[k]`) is the place of member `k` in the declared range.
             let wire_pin = if entry.inouts.contains(pname) {
-                Some((pname, 0))
+                Some((pname, None))
             } else {
-                bus_bit(pname).filter(|(b, _)| entry.inouts.contains(b))
+                bus_bit(pname)
+                    .filter(|(b, _)| entry.inouts.contains(b))
+                    .map(|(b, k)| (b, Some(k)))
             };
-            if let Some((base, first)) = wire_pin {
+            if let Some((base, member)) = wire_pin {
+                let first = match member {
+                    None => 0,
+                    Some(k) => match w.cells.pin_shape(master, base) {
+                        Some(Ok(s)) if s.bus => match s.position(k) {
+                            Some(p) => p,
+                            None => {
+                                self.err(
+                                    EQV0414,
+                                    format!(
+                                        "{what}, pin `{base}`: the member {k} is bound, but the bus has the members {} to {}",
+                                        s.first, s.last
+                                    ),
+                                );
+                                continue;
+                            }
+                        },
+                        Some(Err(why)) => {
+                            self.err(EQV0349, format!("{what}, pin `{base}`: {why}"));
+                            continue;
+                        }
+                        _ => k,
+                    },
+                };
                 if let Some((mut v, _)) = self.wire_bits(e, base, first, Role::Pin) {
                     pend.append(&mut v);
                 }

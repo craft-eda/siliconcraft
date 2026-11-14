@@ -26,6 +26,37 @@ use crate::codes::SYN0128;
 
 use super::{Lowerer, ModState};
 
+/// The master pin of bit `bit` (from the least significant bit) of the `inout` port `name` of
+/// `width` bits of a cell. A bus of the cell gives the pin of its member at that place in the
+/// order of its `type` group, from `bit_from`, the most significant bit, to `bit_to`, so a bus
+/// that does not run down to 0 is numbered as the netlist numbers it. A port of one bit is the
+/// pin `name`, or `name[0]`.
+pub(crate) fn inout_pin_of(
+    master: &sc_db::library::Master,
+    name: &str,
+    width: u32,
+    bit: u32,
+) -> Option<u16> {
+    if let Some(bus) = master.buses.iter().find(|b| b.name == name)
+        && u32::try_from(bus.pins.len()).ok() == Some(width)
+    {
+        let at = usize::try_from(width.checked_sub(1)?.checked_sub(bit)?).ok()?;
+        return bus.pins.get(at).copied();
+    }
+    let pin = |n: &str| {
+        master
+            .pins
+            .iter()
+            .position(|p| p.name == n)
+            .and_then(|i| u16::try_from(i).ok())
+    };
+    if width == 1 {
+        pin(name).or_else(|| pin(&format!("{name}[0]")))
+    } else {
+        pin(&format!("{name}[{bit}]"))
+    }
+}
+
 /// What the lowering of a module knows of its instances, for the wires.
 #[derive(Default)]
 pub(crate) struct WireRefs {
@@ -79,19 +110,7 @@ impl Lowerer<'_> {
         bit: u32,
     ) -> Option<u16> {
         let cell = self.libs.cell(self.word.module_name(callee))?;
-        let master = self.libs.master(cell);
-        let pin = |n: &str| {
-            master
-                .pins
-                .iter()
-                .position(|p| p.name == n)
-                .and_then(|i| u16::try_from(i).ok())
-        };
-        if width == 1 {
-            pin(name).or_else(|| pin(&format!("{name}[0]")))
-        } else {
-            pin(&format!("{name}[{bit}]"))
-        }
+        inout_pin_of(self.libs.master(cell), name, width, bit)
     }
 
     /// The wires of the module, after its body.
@@ -184,5 +203,103 @@ impl Lowerer<'_> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::inout_pin_of;
+    use sc_core::geom::Point;
+    use sc_core::id::{FootprintId, SiteId};
+    use sc_db::library::{
+        Master, MasterBus, MasterClass, MasterPin, PinDirection, PinThresholds, PinUse, Symmetry,
+    };
+
+    fn pin(name: &str) -> MasterPin {
+        MasterPin {
+            name: name.to_owned(),
+            direction: PinDirection::Inout,
+            use_: PinUse::Signal,
+            cap_ff: 0.0,
+            rise_cap_ff: None,
+            fall_cap_ff: None,
+            max_transition_ps: None,
+            max_cap_ff: None,
+            max_fanout: None,
+            fanout_load: None,
+            function: None,
+            three_state: None,
+            thresholds: PinThresholds::default(),
+            shapes: Vec::new(),
+        }
+    }
+
+    /// A pad with the inout bus `PAD` whose members `PAD[k]` are pins 1 to 4 in the order of
+    /// `numbers`, which is the order of the `type` group from the most significant bit.
+    fn master(numbers: [u32; 4]) -> Master {
+        let mut pins = vec![pin("I")];
+        pins.extend(
+            numbers
+                .iter()
+                .map(|k| pin(&format!("PAD[{k}]")))
+                .collect::<Vec<_>>(),
+        );
+        let pin_of = |k: u32| {
+            u16::try_from(
+                pins.iter()
+                    .position(|p| p.name == format!("PAD[{k}]"))
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        let bus = MasterBus {
+            name: "PAD".to_owned(),
+            pins: numbers.iter().map(|k| pin_of(*k)).collect(),
+        };
+        Master {
+            name: "PADB".to_owned(),
+            class: MasterClass::Pad,
+            size: Point { x: 100, y: 100 },
+            site: Some(SiteId::new(0)),
+            symmetry: Symmetry::default(),
+            area_um2: None,
+            dont_use: false,
+            special: Vec::new(),
+            has_liberty: false,
+            liberty_footprint: None,
+            estimated: false,
+            buses: vec![bus],
+            pins,
+            obstructions: Vec::new(),
+            seq: None,
+            arcs: Vec::new(),
+            family: None,
+            footprint: FootprintId::new(0),
+        }
+    }
+
+    /// The name of the pin that bit `bit` of the 4-bit port `PAD` is.
+    fn name_of(m: &Master, bit: u32) -> String {
+        m.pins[usize::from(inout_pin_of(m, "PAD", 4, bit).unwrap())]
+            .name
+            .clone()
+    }
+
+    #[test]
+    fn a_bus_that_does_not_run_down_to_zero_is_numbered_by_its_order() {
+        // `[3:0]`: bit 0 is member 0.
+        let down = master([3, 2, 1, 0]);
+        assert_eq!(name_of(&down, 0), "PAD[0]");
+        assert_eq!(name_of(&down, 3), "PAD[3]");
+        // `[0:3]`: bit 0, the least significant, is the last member, 3.
+        let up = master([0, 1, 2, 3]);
+        assert_eq!(name_of(&up, 0), "PAD[3]");
+        assert_eq!(name_of(&up, 3), "PAD[0]");
+        // `[8:11]`.
+        let high = master([8, 9, 10, 11]);
+        assert_eq!(name_of(&high, 0), "PAD[11]");
+        assert_eq!(name_of(&high, 3), "PAD[8]");
+        // A bit outside the bus is no pin.
+        assert!(inout_pin_of(&up, "PAD", 4, 4).is_none());
     }
 }

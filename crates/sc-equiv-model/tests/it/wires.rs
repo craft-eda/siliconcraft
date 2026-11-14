@@ -335,8 +335,15 @@ fn bus_chain(depth: u32, width: u32) -> Model {
             (0..width)
                 .map(|k| {
                     vec![
-                        M::Port { name: "a".into(), bit: k },
-                        M::Pin { inst: 0, pin: "a".into(), bit: k },
+                        M::Port {
+                            name: "a".into(),
+                            bit: k,
+                        },
+                        M::Pin {
+                            inst: 0,
+                            pin: "a".into(),
+                            bit: k,
+                        },
                     ]
                 })
                 .collect::<Vec<_>>(),
@@ -348,8 +355,15 @@ fn bus_chain(depth: u32, width: u32) -> Model {
         (0..width)
             .map(|k| {
                 vec![
-                    M::Port { name: "a".into(), bit: k },
-                    M::Pin { inst: 0, pin: "PAD".into(), bit: k },
+                    M::Port {
+                        name: "a".into(),
+                        bit: k,
+                    },
+                    M::Pin {
+                        inst: 0,
+                        pin: "PAD".into(),
+                        bit: k,
+                    },
                 ]
             })
             .collect::<Vec<_>>(),
