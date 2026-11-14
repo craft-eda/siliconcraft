@@ -18,6 +18,10 @@
 //!    to a later one. The windows are then ordered consumers first.
 //! 5. **Round 2**: the gates within [`SEAM_LEVELS`] levels of a seam of the round before are
 //!    contracted into one vertex (up to half the window cost) before the bisection.
+//! 6. **Order** ([`structure`]): every choice between equal candidates (the vertex order and seed of
+//!    METIS, the packing, the contracted seams, the chunks of a merged window, the window order)
+//!    follows a structural rank of the gates, never a node number, so the plan is the same under any
+//!    numbering of the same design.
 //!
 //! METIS keeps its random state in the process (`GKlib`, `rand`), so its calls go through one
 //! lock; every call sets its own seed, so a call gives the same answer in any order. This is the
@@ -209,6 +213,215 @@ fn to32(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
+/// The structural order of the gates of a job: a function of the logic and of the names of its
+/// sources, never of the node numbers.
+///
+/// `hash[i]` of gate `i` of the job is the hash of its cone: its kind and the hashes of its
+/// fanins (as a pair that does not depend on their order, with the complements), down to the
+/// sources, which count by their declared name (`BitIr::leaf_label`; a source without one by
+/// its kind, and a gate of another job by its kind). `rank[i]` is the position of the gate in a
+/// depth-first post-order that starts at the gates no gate of the job reads, in order of hash,
+/// and visits the fanins in order of hash, so the order is topological and a cone is
+/// contiguous. Equal hashes (two sources with one name, or equal cones, which structural
+/// hashing has merged) are told apart by node number, the only place where a number decides.
+pub struct Structure {
+    /// The rank of each gate of the job.
+    pub rank: Vec<u32>,
+    /// The cone hash of each gate of the job.
+    pub hash: Vec<u64>,
+}
+
+fn word(bytes: &[u8]) -> u64 {
+    let h = blake3::hash(bytes);
+    let mut w = [0u8; 8];
+    w.copy_from_slice(&h.as_bytes()[..8]);
+    u64::from_le_bytes(w)
+}
+
+fn source_hash(ir: &BitIr, n: NodeId) -> u64 {
+    if n.raw() == 0 {
+        return mix(1);
+    }
+    let kind = ir.node_kind(n) as u64;
+    match ir.leaf_label(n) {
+        Some((name, k)) => mix(word(name.as_bytes()) ^ mix(u64::from(k) + 2) ^ (kind << 56)),
+        None => mix(0x5eed ^ (kind << 56)),
+    }
+}
+
+/// The position of each scope of the module of the job among the scopes by instance path.
+fn scope_ordinals(ir: &BitIr, job_gates: &[u32]) -> Vec<u32> {
+    let Some(m) = job_gates
+        .first()
+        .and_then(|&g| ir.node_module(NodeId::new(g)))
+    else {
+        return Vec::new();
+    };
+    let Some((parents, names)) = ir.scope_tree(m) else {
+        return Vec::new();
+    };
+    let mut path: Vec<String> = Vec::with_capacity(parents.len());
+    for (k, &p) in parents.iter().enumerate() {
+        let up = if p == u32::MAX || p as usize >= k {
+            String::new()
+        } else {
+            path[p as usize].clone()
+        };
+        path.push(format!("{up}/{}", ir.str(names[k])));
+    }
+    let mut by_path: Vec<u32> = (0..to32(path.len())).collect();
+    by_path.sort_unstable_by(|&a, &b| path[a as usize].cmp(&path[b as usize]).then(a.cmp(&b)));
+    let mut ord = vec![0u32; path.len()];
+    for (r, &k) in by_path.iter().enumerate() {
+        ord[k as usize] = to32(r);
+    }
+    ord
+}
+
+/// See [`Structure`]. Serial, linear in the gates of the job (a binary search for each fanin);
+/// the planner's cut calls that follow cost more.
+#[must_use]
+#[allow(
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    reason = "the hash walk, the sinks and the post-order in one place; i, n, g, f, k are gates and operands"
+)]
+pub fn structure(ir: &BitIr, job_gates: &[u32]) -> Structure {
+    let n = job_gates.len();
+    let scope = scope_ordinals(ir, job_gates);
+    let scope_of = |i: u32| -> u32 {
+        if scope.is_empty() {
+            return 0;
+        }
+        let o = ir.node_origin(NodeId::new(job_gates[i as usize])) as usize;
+        scope.get(o).copied().unwrap_or(0)
+    };
+    let kids = |i: usize| -> [u32; 2] {
+        let mut k = [NONE; 2];
+        for (s, f) in ir.fanins(NodeId::new(job_gates[i])).into_iter().enumerate() {
+            if let Ok(j) = job_gates.binary_search(&f.node().raw()) {
+                k[s] = to32(j);
+            }
+        }
+        k
+    };
+    let lit_hash = |hash: &[u64], f: sc_bit::Lit| -> u64 {
+        let c = if f.is_compl() {
+            0x9e37_79b9_7f4a_7c15
+        } else {
+            0
+        };
+        let base = match job_gates.binary_search(&f.node().raw()) {
+            Ok(j) => hash[j],
+            Err(_) => match ir.node_kind(f.node()) {
+                sc_bit::NodeKind::And | sc_bit::NodeKind::Xor => {
+                    mix(0xa11d ^ ir.node_kind(f.node()) as u64)
+                }
+                _ => source_hash(ir, f.node()),
+            },
+        };
+        base ^ c
+    };
+    let mut hash = vec![0u64; n];
+    let mut state = vec![0u8; n];
+    let mut stack: Vec<u32> = Vec::new();
+    for root in 0..n {
+        if state[root] != 0 {
+            continue;
+        }
+        stack.push(to32(root));
+        while let Some(&top) = stack.last() {
+            let i = top as usize;
+            match state[i] {
+                2 => {
+                    stack.pop();
+                }
+                0 => {
+                    state[i] = 1;
+                    for k in kids(i) {
+                        if k != NONE && state[k as usize] == 0 {
+                            stack.push(k);
+                        }
+                    }
+                }
+                _ => {
+                    let g = NodeId::new(job_gates[i]);
+                    let f = ir.fanins(g);
+                    let (mut a, mut b) = (lit_hash(&hash, f[0]), lit_hash(&hash, f[1]));
+                    if a > b {
+                        std::mem::swap(&mut a, &mut b);
+                    }
+                    hash[i] = mix(mix(a ^ ((ir.node_kind(g) as u64) << 56)) ^ b.rotate_left(17));
+                    state[i] = 2;
+                    stack.pop();
+                }
+            }
+        }
+    }
+    // The gates no gate of the job reads, by hash.
+    let mut read = vec![false; n];
+    for i in 0..n {
+        for k in kids(i) {
+            if k != NONE {
+                read[k as usize] = true;
+            }
+        }
+    }
+    let mut sinks: Vec<u32> = (0..to32(n)).filter(|&i| !read[i as usize]).collect();
+    sinks.sort_unstable_by_key(|&i| (scope_of(i), hash[i as usize], i));
+    let mut rank = vec![NONE; n];
+    let mut next = 0u32;
+    let mut seen = vec![false; n];
+    let sorted_kids = |i: u32| -> Vec<u32> {
+        let mut k: Vec<u32> = kids(i as usize)
+            .into_iter()
+            .filter(|&k| k != NONE)
+            .collect();
+        k.sort_unstable_by_key(|&j| (hash[j as usize], j));
+        k.dedup();
+        k
+    };
+    let mut frames: Vec<(u32, Vec<u32>)> = Vec::new();
+    let mut visit = |start: u32, seen: &mut Vec<bool>, rank: &mut Vec<u32>, next: &mut u32| {
+        if seen[start as usize] {
+            return;
+        }
+        seen[start as usize] = true;
+        frames.push((start, sorted_kids(start)));
+        while let Some((v, ks)) = frames.last_mut() {
+            if let Some(c) = ks.pop() {
+                // `ks` is popped from the back, so it was stored in reverse.
+                if !seen[c as usize] {
+                    seen[c as usize] = true;
+                    let kk = sorted_kids(c);
+                    frames.push((c, kk));
+                }
+            } else {
+                rank[*v as usize] = *next;
+                *next += 1;
+                frames.pop();
+            }
+        }
+    };
+    for &s in &sinks {
+        visit(s, &mut seen, &mut rank, &mut next);
+    }
+    for i in 0..to32(n) {
+        visit(i, &mut seen, &mut rank, &mut next);
+    }
+    Structure { rank, hash }
+}
+
+impl Structure {
+    /// The least rank of a set of gates (job-local indices).
+    fn first(&self, list: &[u32]) -> u32 {
+        list.iter()
+            .map(|&i| self.rank[i as usize])
+            .min()
+            .unwrap_or(NONE)
+    }
+}
+
 /// Plans the windows of one job and returns them in splice order (a window before every window
 /// it reads from).
 ///
@@ -229,6 +442,7 @@ pub fn plan_job(
     let gmax = gates_within(set.cost);
     let n = job_gates.len();
     let mut windows: Vec<Vec<u32>> = Vec::new();
+    let ord = &structure(ir, job_gates);
     if n <= gmax {
         windows.push((0..to32(n)).collect());
     } else {
@@ -242,22 +456,26 @@ pub fn plan_job(
         stats.regions += to32(by_region.len());
         let mut small: Vec<Vec<u32>> = Vec::new();
         let mut big: Vec<Vec<u32>> = Vec::new();
-        for (_, list) in by_region {
+        let mut regions: Vec<Vec<u32>> = by_region.into_values().collect();
+        regions.sort_by_key(|l| ord.first(l));
+        for list in regions {
             if list.len() <= gmax {
                 small.push(list);
             } else {
                 big.push(list);
             }
         }
-        windows.extend(pack(small, gmax));
-        windows.extend(cut_regions(ir, job_gates, &big, gmax, set, seams, stats)?);
+        windows.extend(pack(small, gmax, ord));
+        windows.extend(cut_regions(
+            ir, job_gates, &big, gmax, set, seams, stats, ord,
+        )?);
     }
-    finish(ir, job_gates, outs, &windows, gmax, stats)
+    finish(ir, job_gates, outs, &windows, gmax, stats, ord)
 }
 
 /// Packs regions best fit, largest first, into windows of at most `gmax` gates.
-fn pack(mut regions: Vec<Vec<u32>>, gmax: usize) -> Vec<Vec<u32>> {
-    regions.sort_by(|a, b| b.len().cmp(&a.len()).then(a[0].cmp(&b[0])));
+fn pack(mut regions: Vec<Vec<u32>>, gmax: usize, ord: &Structure) -> Vec<Vec<u32>> {
+    regions.sort_by(|a, b| b.len().cmp(&a.len()).then(ord.first(a).cmp(&ord.first(b))));
     let mut bins: Vec<Vec<u32>> = Vec::new();
     let mut room: BTreeSet<(usize, usize)> = BTreeSet::new();
     for r in regions {
@@ -274,7 +492,7 @@ fn pack(mut regions: Vec<Vec<u32>>, gmax: usize) -> Vec<Vec<u32>> {
     for b in &mut bins {
         b.sort_unstable();
     }
-    bins.sort_by_key(|b| b[0]);
+    bins.sort_by_key(|b| ord.first(b));
     bins
 }
 
@@ -305,6 +523,7 @@ impl Local {
         seams: &[u32],
         cap: usize,
         contract_seams: bool,
+        ord: &Structure,
     ) -> Local {
         let nodes: Vec<u32> = list.iter().map(|&i| job_gates[i as usize]).collect();
         let n = nodes.len();
@@ -340,17 +559,24 @@ impl Local {
         };
         let mut parent: Vec<u32> = (0..to32(n)).collect();
         let mut size = vec![1u32; n];
+        // The gates in structural order: the order of the seams that are contracted, of the
+        // atoms and so of the vertices that the partitioner sees.
+        let mut by_rank: Vec<u32> = (0..to32(n)).collect();
+        by_rank.sort_unstable_by_key(|&i| ord.rank[loc.job_idx[i as usize] as usize]);
         if contract_seams {
-            for &s in seams {
-                if let Ok(c) = nodes.binary_search(&s) {
-                    loc.contract(c, cap, &mut parent, &mut size);
-                }
+            let mut cs: Vec<usize> = seams
+                .iter()
+                .filter_map(|s| nodes.binary_search(s).ok())
+                .collect();
+            cs.sort_unstable_by_key(|&c| ord.rank[loc.job_idx[c] as usize]);
+            for c in cs {
+                loc.contract(c, cap, &mut parent, &mut size);
             }
         }
         let mut atom_id: BTreeMap<u32, u32> = BTreeMap::new();
         let mut atom_of = vec![0u32; n];
         let mut atoms: Vec<Vec<u32>> = Vec::new();
-        for i in 0..to32(n) {
+        for &i in &by_rank {
             let r = find(&mut parent, i);
             let a = *atom_id.entry(r).or_insert_with(|| {
                 atoms.push(Vec::new());
@@ -538,6 +764,10 @@ fn bisect(loc: &Local, set: &[u32], seed: u64) -> Option<(Vec<u32>, Vec<u32>)> {
 /// Cuts the regions above `gmax` gates into windows by recursive bisection and returns the
 /// windows as job-local gate indices. The sets of one level, of all regions together, are
 /// bisected in parallel and the results are read in order.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the job, its regions, the settings and the order of one plan"
+)]
 fn cut_regions(
     ir: &BitIr,
     job_gates: &[u32],
@@ -546,6 +776,7 @@ fn cut_regions(
     set: &WindowSettings,
     seams: &[u32],
     stats: &mut PlanStats,
+    ord: &Structure,
 ) -> Result<Vec<Vec<u32>>, Diagnostic> {
     if big.is_empty() {
         return Ok(Vec::new());
@@ -560,6 +791,7 @@ fn cut_regions(
             seams,
             cap,
             contract_seams,
+            ord,
         ))
     })?;
     for l in &locals {
@@ -588,7 +820,7 @@ fn cut_regions(
         let halves = try_map(&todo, |_, &k| {
             let (r, s) = &frontier[k];
             let first = locals[*r].job_idx[locals[*r].atoms[s[0] as usize][0] as usize];
-            let seed = mix(set.seed ^ (u64::from(set.round) << 40) ^ u64::from(first));
+            let seed = mix(set.seed ^ (u64::from(set.round) << 40) ^ ord.hash[first as usize]);
             Ok(bisect(&locals[*r], s, seed))
         })?;
         stats.bisections += to32(halves.iter().flatten().count());
@@ -733,7 +965,13 @@ fn scc(n: usize, edges: &[(u32, u32)]) -> Vec<u32> {
 
 /// Cuts the gates `gates` (job-local indices, ascending) into `ceil(n / gmax)` consecutive
 /// chunks of a topological order (producers first; of the ready gates the smallest index first).
-fn topo_chunks(ir: &BitIr, job_gates: &[u32], gates: &[u32], gmax: usize) -> Vec<Vec<u32>> {
+fn topo_chunks(
+    ir: &BitIr,
+    job_gates: &[u32],
+    gates: &[u32],
+    gmax: usize,
+    ord: &Structure,
+) -> Vec<Vec<u32>> {
     let n = gates.len();
     let nodes: Vec<u32> = gates.iter().map(|&i| job_gates[i as usize]).collect();
     let mut indeg = vec![0u32; n];
@@ -746,17 +984,18 @@ fn topo_chunks(ir: &BitIr, job_gates: &[u32], gates: &[u32], gmax: usize) -> Vec
             }
         }
     }
-    let mut ready: BinaryHeap<Reverse<u32>> = (0..n)
+    let key = |i: u32| Reverse((ord.rank[gates[i as usize] as usize], i));
+    let mut ready: BinaryHeap<Reverse<(u32, u32)>> = (0..n)
         .filter(|&i| indeg[i] == 0)
-        .map(|i| Reverse(to32(i)))
+        .map(|i| key(to32(i)))
         .collect();
     let mut order: Vec<u32> = Vec::with_capacity(n);
-    while let Some(Reverse(i)) = ready.pop() {
+    while let Some(Reverse((_, i))) = ready.pop() {
         order.push(i);
         for &c in &readers[i as usize] {
             indeg[c as usize] -= 1;
             if indeg[c as usize] == 0 {
-                ready.push(Reverse(c));
+                ready.push(key(c));
             }
         }
     }
@@ -784,6 +1023,7 @@ fn finish(
     windows: &[Vec<u32>],
     gmax: usize,
     stats: &mut PlanStats,
+    ord: &Structure,
 ) -> Result<Vec<Piece>, Diagnostic> {
     let n = job_gates.len();
     let assign_of = |ws: &[Vec<u32>]| {
@@ -816,16 +1056,17 @@ fn finish(
         all.sort_unstable();
         if all.len() > two {
             stats.split += 1;
-            merged_windows.extend(topo_chunks(ir, job_gates, &all, gmax));
+            merged_windows.extend(topo_chunks(ir, job_gates, &all, gmax, ord));
         } else {
             merged_windows.push(all);
         }
     }
-    merged_windows.sort_by_key(|w| w[0]);
+    merged_windows.sort_by_key(|w| ord.first(w));
     assign = assign_of(&merged_windows);
     let (edges, seam_nodes) = cross(ir, job_gates, &assign)?;
     stats.cut_nets += to32(seam_nodes.len());
-    let order = consumers_first(&merged_windows, &edges);
+
+    let order = consumers_first(&merged_windows, &edges, ord);
     let pieces = try_map(&order, |_, &w| {
         let w = w as usize;
         Ok(piece(
@@ -845,7 +1086,7 @@ fn finish(
 
 /// The windows in an order where a window comes before every window it reads from. Of the
 /// windows that are ready the one with the smallest first gate goes first.
-fn consumers_first(windows: &[Vec<u32>], edges: &[(u32, u32)]) -> Vec<u32> {
+fn consumers_first(windows: &[Vec<u32>], edges: &[(u32, u32)], ord: &Structure) -> Vec<u32> {
     let n = windows.len();
     let mut left = vec![0u32; n];
     let mut producers: Vec<Vec<u32>> = vec![Vec::new(); n];
@@ -855,7 +1096,7 @@ fn consumers_first(windows: &[Vec<u32>], edges: &[(u32, u32)]) -> Vec<u32> {
     }
     let mut ready: BTreeSet<(u32, u32)> = (0..n)
         .filter(|&w| left[w] == 0)
-        .map(|w| (windows[w][0], to32(w)))
+        .map(|w| (ord.first(&windows[w]), to32(w)))
         .collect();
     let mut order = Vec::with_capacity(n);
     while let Some((_, w)) = ready.pop_first() {
@@ -863,7 +1104,7 @@ fn consumers_first(windows: &[Vec<u32>], edges: &[(u32, u32)]) -> Vec<u32> {
         for &p in &producers[w as usize] {
             left[p as usize] -= 1;
             if left[p as usize] == 0 {
-                ready.insert((windows[p as usize][0], p));
+                ready.insert((ord.first(&windows[p as usize]), p));
             }
         }
     }
@@ -944,5 +1185,6 @@ pub fn plan_assigned(
         windows[w as usize].push(to32(i));
     }
     windows.retain(|w| !w.is_empty());
-    finish(ir, job_gates, outs, &windows, gmax, stats)
+    let st = structure(ir, job_gates);
+    finish(ir, job_gates, outs, &windows, gmax, stats, &st)
 }

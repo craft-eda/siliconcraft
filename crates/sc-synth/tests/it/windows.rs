@@ -11,9 +11,10 @@
 use std::collections::BTreeSet;
 
 use sc_bit::aiger::{JobSpec, export_job, splice_job};
-use sc_bit::{BModuleId, BitIr, Lit, NodeId};
+use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
 use sc_kernel::determinism_check;
-use sc_synth::logic_opt::window::{PlanStats, cost, gates_within, plan_assigned};
+use sc_synth::logic_opt::cache::{Form, canonical};
+use sc_synth::logic_opt::window::{PlanStats, cost, gates_within, plan_assigned, structure};
 use sc_synth::logic_opt::{Cutter, Part, job_parts_with};
 use sc_synth::{WindowSettings, logic_opt_planned};
 
@@ -397,4 +398,203 @@ fn the_pass_without_windows_is_the_one_before() {
     assert_eq!(ra, rb);
     assert_eq!((ra.rounds, ra.plan), (1, PlanStats::default()));
     assert!(equal(&ir0, &a, m));
+}
+
+// The result does not depend on the numbering of the nodes.
+
+/// A gate of a circuit given by indices: operands are the sources `0..k` and the gates before it
+/// (`k + g`), each with a complement flag.
+type GateSpec = ((usize, bool), (usize, bool));
+
+/// `n` gates over `k` sources, each reading two earlier nodes of the last `reach`, no pair twice.
+fn dag(n: usize, k: usize, reach: usize, mut state: u64) -> Vec<GateSpec> {
+    let mut next = move |m: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        usize::try_from(state % m as u64).unwrap()
+    };
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    while out.len() < n {
+        let top = k + out.len();
+        let lo = top.saturating_sub(reach);
+        let (a, b) = (lo + next(top - lo), lo + next(top - lo));
+        let (na, nb) = (next(2) == 1, next(2) == 1);
+        if a == b || !seen.insert((a.min(b), a.max(b), na, nb)) {
+            continue;
+        }
+        out.push(((a, na), (b, nb)));
+    }
+    out
+}
+
+/// The circuit built with its sources and gates created in the given orders (`gate_order` is a
+/// topological order of the gates): the same logic, other node numbers.
+fn numbered(
+    spec: &[GateSpec],
+    k: usize,
+    src_order: &[usize],
+    gate_order: &[usize],
+) -> (BitIr, BModuleId) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let mut lit: Vec<Option<Lit>> = vec![None; k + spec.len()];
+    for &s in src_order {
+        lit[s] = Some(ir.add_input(m, &format!("i{s}"), 0).unwrap());
+    }
+    let mut read = BTreeSet::new();
+    for &g in gate_order {
+        let ((a, na), (b, nb)) = spec[g];
+        let pick = |i: usize, n: bool| {
+            let l = lit[i].unwrap_or(Lit::FALSE);
+            if n { l.not() } else { l }
+        };
+        let l = ir.and(m, pick(a, na), pick(b, nb), None).unwrap();
+        read.insert(a);
+        read.insert(b);
+        lit[k + g] = Some(l);
+    }
+    for g in 0..spec.len() {
+        if !read.contains(&(k + g)) {
+            ir.add_output(m, "o", u32::try_from(g).unwrap(), lit[k + g].unwrap())
+                .unwrap();
+        }
+    }
+    (ir, m)
+}
+
+/// Orders of the same circuit: by index, by level (a breadth-first order) with the sources
+/// reversed, and a seeded random topological order with the sources shuffled.
+fn orders(spec: &[GateSpec], k: usize) -> Vec<(Vec<usize>, Vec<usize>)> {
+    let n = spec.len();
+    let mut depth = vec![0usize; n];
+    #[allow(
+        clippy::needless_range_loop,
+        reason = "depth[g] is read for earlier gates"
+    )]
+    for g in 0..n {
+        let d = |i: usize| if i < k { 0 } else { depth[i - k] + 1 };
+        depth[g] = d(spec[g].0.0).max(d(spec[g].1.0));
+    }
+    let by_index: Vec<usize> = (0..n).collect();
+    let mut by_level = by_index.clone();
+    by_level.sort_by_key(|&g| (depth[g], std::cmp::Reverse(g)));
+    let mut left: Vec<usize> = (0..n)
+        .map(|g| usize::from(spec[g].0.0 >= k) + usize::from(spec[g].1.0 >= k))
+        .collect();
+    let mut readers: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (g, gate) in spec.iter().enumerate() {
+        for i in [gate.0.0, gate.1.0] {
+            if i >= k {
+                readers[i - k].push(g);
+            }
+        }
+    }
+    let key = |g: usize| (g as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 11;
+    let mut ready: Vec<usize> = (0..n).filter(|&g| left[g] == 0).collect();
+    let mut random = Vec::new();
+    while !ready.is_empty() {
+        let at = (0..ready.len()).min_by_key(|&j| key(ready[j])).unwrap();
+        let g = ready.swap_remove(at);
+        random.push(g);
+        for &r in &readers[g] {
+            left[r] -= 1;
+            if left[r] == 0 {
+                ready.push(r);
+            }
+        }
+    }
+    let fwd: Vec<usize> = (0..k).collect();
+    let rev: Vec<usize> = (0..k).rev().collect();
+    let mut shuf = fwd.clone();
+    shuf.sort_by_key(|&s| (s as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 7);
+    vec![(fwd, by_index), (rev, by_level), (shuf, random)]
+}
+
+/// What a plan is, without node numbers: for each window in splice order, the structural hash of
+/// each output (sorted), the inputs, seams and gates counted, and the canonical form that the
+/// worker is given.
+type Plan = Vec<(Vec<u64>, usize, usize, usize, Form)>;
+
+fn plan_of(ir: &BitIr, m: BModuleId, set: &WindowSettings) -> (Plan, PlanStats) {
+    let (p, stats) = parts(ir, m, set, &[]);
+    let mut sorted: Vec<u32> = ir
+        .nodes_of(m)
+        .into_iter()
+        .filter(|&n| matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor))
+        .map(NodeId::raw)
+        .collect();
+    sorted.sort_unstable();
+    let st = structure(ir, &sorted);
+    let hash_of = |n: NodeId| st.hash[sorted.binary_search(&n.raw()).unwrap()];
+    let plan = p
+        .iter()
+        .map(|w| {
+            let mut h: Vec<u64> = w.spec.outputs.iter().map(|l| hash_of(l.node())).collect();
+            h.sort_unstable();
+            let (aig, _) = export_job(ir, &w.spec).unwrap();
+            (
+                h,
+                w.spec.inputs.len(),
+                w.seams.len(),
+                w.gates,
+                canonical(&aig).form,
+            )
+        })
+        .collect();
+    (plan, stats)
+}
+
+#[test]
+fn the_windows_and_the_worker_input_do_not_depend_on_the_numbering() {
+    let (n, k) = (1800, 40);
+    let spec = dag(n, k, 150, 11);
+    let set = settings(cost(260), 0);
+    let mut first: Option<(Plan, PlanStats)> = None;
+    for (src, gates_order) in orders(&spec, k) {
+        let (ir, m) = numbered(&spec, k, &src, &gates_order);
+        let got = plan_of(&ir, m, &set);
+        assert!(got.1.windows > 4, "{:?}", got.1);
+        assert!(
+            got.1.split > 0,
+            "the chunking of merged windows runs: {:?}",
+            got.1
+        );
+        match &first {
+            None => first = Some(got),
+            Some(f) => {
+                assert_eq!(f.1, got.1, "the plan statistics");
+                assert_eq!(f.0, got.0, "windows, their order and the worker input");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_result_of_the_pass_does_not_depend_on_the_numbering() {
+    let (n, k) = (900, 30);
+    let spec = dag(n, k, 100, 5);
+    let rig = Rig::new("strash");
+    let set = settings(cost(200), 0);
+    let mut first: Option<String> = None;
+    for (src, gates_order) in orders(&spec, k) {
+        let (mut ir, m) = numbered(&spec, k, &src, &gates_order);
+        let before = gates(&ir, m);
+        let r = logic_opt_planned(
+            &mut ir,
+            &rig.env(),
+            match_lib(),
+            &opts(),
+            Some(&set),
+            &|_, _| {},
+        )
+        .unwrap();
+        assert!(gates(&ir, m) < before);
+        let got = format!("{:?} {:?} {}", r.after, r.plan, gates(&ir, m));
+        match &first {
+            None => first = Some(got),
+            Some(f) => assert_eq!(f, &got),
+        }
+    }
 }

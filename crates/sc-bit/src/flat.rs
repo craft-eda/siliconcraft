@@ -34,8 +34,10 @@
 //! the choice: each module keeps the order and the locality that its own passes already
 //! see, so the window planner and the cover cut and tie-break as they do for the module. A
 //! numbering by logic level (a topological order, found by the pass below and a counting
-//! sort) spreads the gates of one cone over the whole body; it was measured to leave more
-//! AND nodes and area at the map on all three designs of the design page.
+//! sort) spreads the gates of one cone over the whole body. The logic optimisation does not
+//! depend on the numbering (it orders by structure, see the design page), and the environment
+//! variable `SC_FLAT_NUMBERING=level` gives the level numbering for tests and measurements; no
+//! flow sets it.
 //!
 //! The same parallel breadth-first pass over the nodes (every round one map over the
 //! frontier, tasks of at most 4,096 nodes) finds a loop that no instance of one module shows
@@ -881,7 +883,7 @@ impl<'a> FlatPlan<'a> {
                 return NONE;
             }
             let t = l >> 1;
-            (t << 1) | ((l & 1) ^ u32::from(order.polarity(t)))
+            (order.new_id(t) << 1) | ((l & 1) ^ u32::from(order.polarity(t)))
         };
 
         // Stage 4, parallel: the final tables, in the new order.
@@ -890,7 +892,7 @@ impl<'a> FlatPlan<'a> {
                 (span(j, total, b).end - span(j, total, b).start) as usize,
             );
             for jn in span(j, total, b) {
-                let r = jn;
+                let r = order.old_id(jn);
                 let (kind, f, dp, origin) = raw_nodes.get(r);
                 let fanin = match kind {
                     NodeKind::And => {
@@ -898,7 +900,7 @@ impl<'a> FlatPlan<'a> {
                         if x <= y { [x, y] } else { [y, x] }
                     }
                     NodeKind::Xor => {
-                        let (x, y) = ((f[0] >> 1) << 1, (f[1] >> 1) << 1);
+                        let (x, y) = (order.new_id(f[0] >> 1) << 1, order.new_id(f[1] >> 1) << 1);
                         if x <= y { [x, y] } else { [y, x] }
                     }
                     _ => f,
@@ -918,7 +920,7 @@ impl<'a> FlatPlan<'a> {
                 o.flags.push(s.flags[k]);
                 o.kind.push(s.kind[k]);
                 o.name.push(s.name[k]);
-                o.node.push(s.node[k]);
+                o.node.push(order.new_id(s.node[k]));
             }
             Ok(o)
         })?;
@@ -1487,6 +1489,10 @@ fn deps(
 /// operand that is itself an XOR node is its polarity, known one round before.
 struct Order {
     pol: Vec<AtomicU8>,
+    /// Debug: the numbering by logic level (`SC_FLAT_NUMBERING=level`), else empty.
+    new: Vec<Vec<u32>>,
+    inv: Vec<AtomicU32>,
+    b: u32,
 }
 
 impl Order {
@@ -1550,6 +1556,9 @@ impl Order {
             }
         });
         // The rounds.
+        let level = atomic(n);
+        let by_level = std::env::var("SC_FLAT_NUMBERING").is_ok_and(|v| v == "level");
+        let mut round = 0u32;
         let pol: Vec<AtomicU8> = (0..n).map(|_| AtomicU8::new(0)).collect();
         let mut frontier: Vec<Vec<u32>> = par.map(nb, |j| {
             span(j, total, b)
@@ -1566,6 +1575,7 @@ impl Order {
             let next: Vec<Vec<u32>> = par.map(tasks.len(), |i| {
                 let mut out = Vec::new();
                 for &v in tasks[i] {
+                    level[v as usize].store(round, Ordering::Relaxed);
                     let (kind, f, _, _) = nodes.get(v);
                     if kind == NodeKind::Xor {
                         pol[v as usize].store(tot(f[0]) ^ tot(f[1]), Ordering::Relaxed);
@@ -1582,6 +1592,7 @@ impl Order {
                 out
             });
             frontier = next;
+            round += 1;
         }
         if done != n {
             return refuse(
@@ -1589,7 +1600,58 @@ impl Order {
                 "loop through logic across the ports of the instances".to_owned(),
             );
         }
-        Ok(Order { pol })
+        if !by_level {
+            return Ok(Order {
+                pol,
+                new: Vec::new(),
+                inv: Vec::new(),
+                b,
+            });
+        }
+        let levels = round as usize;
+        let hist: Vec<Vec<u32>> = par.map(nb, |j| {
+            let mut h = vec![0u32; levels];
+            for v in span(j, total, b) {
+                h[level[v as usize].load(Ordering::Relaxed) as usize] += 1;
+            }
+            h
+        });
+        let mut first = vec![0u32; levels * nb];
+        let mut at = 0u32;
+        for l in 0..levels {
+            for j in 0..nb {
+                first[j * levels + l] = at;
+                at += hist[j][l];
+            }
+        }
+        let inv: Vec<AtomicU32> = atomic(n);
+        let new: Vec<Vec<u32>> = par.map(nb, |j| {
+            let mut cur: Vec<u32> = first[j * levels..(j + 1) * levels].to_vec();
+            span(j, total, b)
+                .map(|v| {
+                    let l = level[v as usize].load(Ordering::Relaxed) as usize;
+                    let id = cur[l];
+                    cur[l] += 1;
+                    inv[id as usize].store(v, Ordering::Relaxed);
+                    id
+                })
+                .collect()
+        });
+        Ok(Order { pol, new, inv, b })
+    }
+
+    fn new_id(&self, r: u32) -> u32 {
+        if self.new.is_empty() {
+            return r;
+        }
+        self.new[(r / self.b) as usize][(r % self.b) as usize]
+    }
+
+    fn old_id(&self, j: u32) -> u32 {
+        if self.inv.is_empty() {
+            return j;
+        }
+        self.inv[j as usize].load(Ordering::Relaxed)
     }
 
     fn polarity(&self, r: u32) -> u8 {

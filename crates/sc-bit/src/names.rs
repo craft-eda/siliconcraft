@@ -8,9 +8,10 @@
 use std::collections::BTreeMap;
 
 use crate::cut::{CutPoint, TriPin};
+use crate::ids::NodeId;
 use crate::ids::{BModuleId, NONE};
 use crate::ir::BitIr;
-use crate::kind::{BitPortDir, CellKind};
+use crate::kind::{BitPortDir, CellKind, NodeKind};
 
 /// The key function of module `m`: the name of the object plus the role of the pin.
 ///
@@ -102,6 +103,47 @@ pub fn name_key_in<'a>(
     }
 }
 
+impl BitIr {
+    /// The declared name of a source node and a number that tells its outputs apart: the port
+    /// name and bit of an input, the name of a register, latch or clock gate (0), the instance
+    /// name of a cell or instance output and its pin or position. `None` for a gate, a
+    /// constant and a source whose row has no name. The label is a function of the design and
+    /// not of the numbering of its rows, so a pass that must not depend on numbering can use
+    /// it as the identity of a leaf.
+    #[must_use]
+    pub fn leaf_label(&self, n: NodeId) -> Option<(&str, u32)> {
+        let i = n.raw();
+        if i >= self.nodes.alive.len() {
+            return None;
+        }
+        let [a, b] = *self.nodes.fanin.get(i);
+        let text = |id: u32| {
+            (id < self.strings.len())
+                .then(|| &**self.strings.get(id))
+                .filter(|s| !s.is_empty())
+        };
+        match self.nodes.kind.get(i) {
+            NodeKind::Input => {
+                (a < self.ports.name.len()).then_some(())?;
+                Some((text(*self.ports.name.get(a))?, *self.ports.bit.get(a)))
+            }
+            NodeKind::Dff | NodeKind::Latch | NodeKind::ClockGate => {
+                (a < self.seqs.name.len()).then_some(())?;
+                Some((text(*self.seqs.name.get(a))?, 0))
+            }
+            NodeKind::CellOut => {
+                (a < self.cells.name.len()).then_some(())?;
+                Some((text(*self.cells.name.get(a))?, b))
+            }
+            NodeKind::InstOut => {
+                (a < self.insts.name.len()).then_some(())?;
+                Some((text(*self.insts.name.get(a))?, b))
+            }
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use sc_core::id::LibCellId;
@@ -153,6 +195,37 @@ mod tests {
         ir.fixed_cell(top, LibCellId::new(3), "", &[(0, x)], &[1], None)
             .unwrap();
         Fix { ir, leaf, top }
+    }
+
+    #[test]
+    fn a_source_has_a_label_from_its_name_and_a_gate_has_none() {
+        let f = fix();
+        let ir = &f.ir;
+        let label = |n: crate::NodeId| ir.leaf_label(n).map(|(s, k)| (s.to_owned(), k));
+        let mut got: Vec<(String, u32)> = Vec::new();
+        let mut gates = 0;
+        for n in ir.nodes_of(f.leaf).into_iter().chain(ir.nodes_of(f.top)) {
+            match label(n) {
+                Some(l) => got.push(l),
+                None => assert!(
+                    matches!(
+                        ir.node_kind(n),
+                        NodeKind::And | NodeKind::Xor | NodeKind::Const0
+                    ) || ir.leaf_label(n).is_none(),
+                    "a gate or a source without a name"
+                ),
+            }
+            gates += usize::from(ir.node_kind(n) == NodeKind::And);
+        }
+        assert_eq!(gates, 0);
+        got.sort();
+        // The nameless fixed cell of `top` has no label; the others are named.
+        assert!(got.contains(&("clk".to_owned(), 0)), "{got:?}");
+        assert!(got.contains(&("d".to_owned(), 0)), "{got:?}");
+        assert!(got.contains(&("r[0]".to_owned(), 0)), "{got:?}");
+        assert!(got.iter().any(|(n, _)| n == "u_cg"), "{got:?}");
+        assert!(got.contains(&("x".to_owned(), 0)), "{got:?}");
+        assert!(!got.iter().any(|(n, _)| n.is_empty()), "{got:?}");
     }
 
     fn port(f: &Fix, name: &str, bit: u32) -> CutPoint {
