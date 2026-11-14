@@ -347,18 +347,11 @@ pub struct Summary {
 /// Nodes per task of the summary.
 const SUMMARY_CHUNK: usize = 16 * 1024;
 
-/// How many summaries were made, for the test that they are made once per state.
-#[cfg(test)]
-pub(crate) static SUMMARIES: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-
 impl Summary {
     /// The summary of `state` over `h`, with the classes of its nodes `classes`: the uncoloured
     /// cells in parallel chunks of nodes (an integer sum, the same at any thread count), the rest
     /// one pass over the colours and the selection.
     fn of(h: &HierIndex, state: &ColourState, classes: &[u8]) -> Summary {
-        #[cfg(test)]
-        SUMMARIES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let n = classes.len();
         let uncoloured_cells = sc_kernel::map_range(n.div_ceil(SUMMARY_CHUNK), |c| {
             (c * SUMMARY_CHUNK..n.min((c + 1) * SUMMARY_CHUNK))
@@ -402,6 +395,9 @@ pub struct Entry {
     pub digest: String,
     classes: OnceLock<Arc<[u8]>>,
     summary: OnceLock<Summary>,
+    /// Counts the summaries made, shared with the store, for the tests.
+    #[cfg(test)]
+    made: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Default for Entry {
@@ -412,6 +408,8 @@ impl Default for Entry {
             state,
             classes: OnceLock::new(),
             summary: OnceLock::new(),
+            #[cfg(test)]
+            made: Arc::default(),
         }
     }
 }
@@ -425,8 +423,21 @@ impl Entry {
 
     /// The summary of the state over `h`, made once from the classes.
     pub fn summary(&self, h: &HierIndex) -> &Summary {
-        self.summary
-            .get_or_init(|| Summary::of(h, &self.state, self.classes(h)))
+        self.summary.get_or_init(|| {
+            #[cfg(test)]
+            self.made.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Summary::of(h, &self.state, self.classes(h))
+        })
+    }
+
+    /// An entry of `state` named `digest`, for the tests.
+    #[cfg(test)]
+    pub(crate) fn named(state: ColourState, digest: &str) -> Entry {
+        Entry {
+            state,
+            digest: digest.to_owned(),
+            ..Entry::default()
+        }
     }
 }
 
@@ -436,6 +447,10 @@ pub struct Store {
     version: u64,
     current: Arc<Entry>,
     recent: VecDeque<(String, Arc<Entry>)>,
+    /// Counts the summaries the entries of the store made, for the tests: one counter per store,
+    /// so tests that run at the same time in one process do not share it.
+    #[cfg(test)]
+    pub(crate) made: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Store {
@@ -469,6 +484,8 @@ impl Store {
             digest: digest.clone(),
             classes: OnceLock::new(),
             summary: OnceLock::new(),
+            #[cfg(test)]
+            made: Arc::clone(&self.made),
         });
         self.version += 1;
         self.current = Arc::clone(&e);

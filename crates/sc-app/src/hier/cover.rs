@@ -4,10 +4,12 @@
 //! holds more than [`crate::hier::tile::VECTOR_MAX`] cells, the coarse ones. Every tile of a level
 //! is drawn the same way (all bins or all rectangles), so no tile border shows in the colouring.
 //! The base of the pyramid is the finest raster level, made coarser until a bin is as wide as a
-//! typical cell ([`Far::base`]); the raster levels up to the base are served by it and read no
-//! cell, a raster level finer than the base adds up its own cells per tile (a bounded number). The
-//! cells per tile are counted at the finest level by the tiles a cell meets and added up the levels (a cell that meets two tiles of a parent counts twice, so the
-//! count is an upper bound and a vector tile never holds more than the limit).
+//! typical cell, by at most [`WALK_LEVELS`] levels ([`Far::base`]); the raster levels up to the
+//! base are served by it and read no cell, a raster level finer than the base adds up its own
+//! cells per tile (at most [`WALK_MAX`] times the cells of a vector tile). The cells per tile are
+//! counted at the finest level by the tiles a cell meets and added up the levels (a cell that
+//! meets two tiles of a parent counts twice, so the count is an upper bound and a vector tile never
+//! holds more than the limit).
 //!
 //! [`Cover`] holds, for each bin of each raster level, the area of every node's cells in it, as a
 //! sparse list sorted by node. The base has [`TILE_BINS`] bins on a side per tile; each level
@@ -27,9 +29,9 @@
 //! Built in parallel by chunks of cells; the chunks are sorted and merged by (bin, node), so the
 //! pyramid is the same at any thread count. Every pass over sorted entries runs in parallel on
 //! ranges cut where the key changes: the merge of equal keys, the counts of [`densest`] and their
-//! walk up the levels, the concatenation of parts (each copied to its place) and the layout of a
-//! level as arrays. The serial parts are the bounds of the ranges and of the parts, one number per
-//! range or part.
+//! walk up the levels, the concatenation of parts (each item written once at its place) and the
+//! layout of a level as arrays. The serial parts are the bounds of the ranges and of the parts, one
+//! number per range or part.
 
 #![allow(
     clippy::many_single_char_names,
@@ -91,20 +93,23 @@ fn cuts(n: usize, same: impl Fn(usize) -> bool) -> Vec<usize> {
     out
 }
 
-/// The parts joined in order, each copied in parallel to its place in the result.
-fn concat<T: Copy + Default + Send + Sync>(parts: &[Vec<T>]) -> Vec<T> {
+/// The parts joined in order. Each item is written once, in parallel, at its place in the result
+/// (an indexed parallel collect: no serial fill or copy of the result); an item finds its part by a
+/// binary search of the part bounds, one number per part.
+pub(crate) fn concat<T: Copy + Send + Sync>(parts: &[Vec<T>]) -> Vec<T> {
     let mut bounds = Vec::with_capacity(parts.len() + 1);
     bounds.push(0usize);
     for p in parts {
         bounds.push(bounds[bounds.len() - 1] + p.len());
     }
-    let mut out = vec![T::default(); bounds[bounds.len() - 1]];
-    sc_kernel::for_ranges_mut(&mut out, &bounds, |k, s| s.copy_from_slice(&parts[k]));
-    out
+    sc_kernel::map_range(bounds[bounds.len() - 1], |i| {
+        let k = bounds.partition_point(|&b| b <= i) - 1;
+        parts[k][i - bounds[k]]
+    })
 }
 
 /// `f` of each chunk of [`MERGE_RANGE`] items of `v`, in parallel, joined in order.
-fn map_chunks<T: Sync, R: Copy + Default + Send + Sync>(
+fn map_chunks<T: Sync, R: Copy + Send + Sync>(
     v: &[T],
     f: impl Fn(&[T]) -> Vec<R> + Sync,
 ) -> Vec<R> {
@@ -194,15 +199,31 @@ impl Cover {
     ///
     /// # Errors
     /// The error of the parallel map.
+    pub fn build(cells: &[Cell], world: &World, base: u8) -> Result<Option<Cover>, Diagnostic> {
+        Ok(Cover::build_until(cells, world, base, &|| false)?.flatten())
+    }
+
+    /// [`Cover::build`] that gives up when `stop` turns true: it is asked before each task of
+    /// cells and between the passes, so a stopped build ends within one pass. `None` when it
+    /// stopped.
+    ///
+    /// # Errors
+    /// The error of the parallel map.
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
-        reason = "bin numbers are clamped to the grid and areas are non-negative"
+        clippy::option_option,
+        reason = "bin numbers are clamped to the grid and areas are non-negative; stopped or built"
     )]
-    pub fn build(cells: &[Cell], world: &World, base: u8) -> Result<Option<Cover>, Diagnostic> {
+    pub fn build_until(
+        cells: &[Cell],
+        world: &World,
+        base: u8,
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Option<Option<Cover>>, Diagnostic> {
         let side = world.side();
         if u32::from(base) + 8 > u32::from(world.log2_side) || base > 23 {
-            return Ok(None);
+            return Ok(Some(None));
         }
         let bins = i64::from(TILE_BINS) << base;
         let bin = side / bins;
@@ -210,6 +231,9 @@ impl Cover {
         let starts: Vec<usize> = (0..cells.len()).step_by(CHUNK).collect();
         let parts = sc_kernel::try_map(&starts, |_, &lo| {
             let mut raw: Vec<Raw> = Vec::new();
+            if stop() {
+                return Ok(raw);
+            }
             for c in &cells[lo..cells.len().min(lo + CHUNK)] {
                 if c.is_macro {
                     continue;
@@ -231,12 +255,18 @@ impl Cover {
             }
             Ok(merge(raw))
         })?;
+        if stop() {
+            return Ok(None);
+        }
         let mut merged = merge(concat(&parts));
         drop(parts);
         let mut levels: Vec<Level> = Vec::with_capacity(usize::from(base) + 1);
         levels.push(level_of(&merged));
         let mut w = bins as u64;
         for _ in 0..base {
+            if stop() {
+                return Ok(None);
+            }
             let up: Vec<Raw> = map_chunks(&merged, |s| {
                 s.iter()
                     .map(|&(id, node, area)| {
@@ -250,7 +280,7 @@ impl Cover {
             levels.push(level_of(&merged));
         }
         levels.reverse();
-        Ok(Some(Cover { base, levels }))
+        Ok(Some(Some(Cover { base, levels })))
     }
 
     /// The entries of every bin of tile `id` that has some: `visit(column, row, entries)` with the
@@ -279,6 +309,19 @@ impl Cover {
     #[must_use]
     pub fn entries(&self) -> usize {
         self.levels.iter().map(|l| l.entries.len()).sum()
+    }
+
+    /// The bytes the pyramid holds: its entries, and the numbers and starts of its bins.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        self.levels
+            .iter()
+            .map(|l| {
+                l.entries.len() * std::mem::size_of::<Entry>()
+                    + l.ids.len() * std::mem::size_of::<u64>()
+                    + l.start.len() * std::mem::size_of::<u32>()
+            })
+            .sum()
     }
 }
 
@@ -376,6 +419,13 @@ pub fn densest(cells: &[Cell], world: &World) -> Result<Vec<u64>, Diagnostic> {
     Ok(most)
 }
 
+/// The most raster levels finer than the base of the pyramid: such a level adds up its own cells
+/// per tile.
+pub const WALK_LEVELS: u8 = 2;
+/// The most cells a raster tile finer than the base adds up, in multiples of
+/// [`crate::hier::tile::VECTOR_MAX`]: `4^WALK_LEVELS`.
+pub const WALK_MAX: u64 = 1 << (2 * WALK_LEVELS);
+
 /// Cells of the sample whose median gives the typical size of a cell.
 const SAMPLE: usize = 64 * 1024;
 
@@ -399,9 +449,14 @@ impl Far {
     /// The base of the pyramid for the raster levels `0..=finest`: the finest level whose bin is at
     /// least as wide as a typical cell (the median of the larger side of every cell of an evenly
     /// spaced sample of at most 65 536 cells), so a typical cell meets at most 2 by 2 bins of
-    /// the base and the base holds at most about 4 entries per cell. The raster levels finer than
-    /// the base add up their own cells per tile (at most 4 times [`crate::hier::tile::VECTOR_MAX`]
-    /// cells a level above the vector levels, 16 times two levels above).
+    /// the base and the base holds at most about 4 entries per cell; but never more than
+    /// [`WALK_LEVELS`] levels above `finest`. A raster level finer than the base adds up its own
+    /// cells per tile: the densest tile of level `finest - k` holds at most `4^(k + 1)` times
+    /// [`crate::hier::tile::VECTOR_MAX`] cells (a parent adds up its 4 children, and the vector
+    /// level below `finest` holds at most the limit), so with the clamp a raster request walks at
+    /// most [`WALK_MAX`] times `VECTOR_MAX` cells. When the clamp makes the base finer than a
+    /// typical cell, a cell meets more bins: a cell `s` bins wide on its larger side gives at most
+    /// `(s + 1)^2` entries at the base.
     #[must_use]
     pub fn base(cells: &[Cell], world: &World, finest: u8) -> u8 {
         let step = cells.len().div_ceil(SAMPLE).max(1);
@@ -419,7 +474,8 @@ impl Far {
         let mid = sides.len() / 2;
         let typical = *sides.select_nth_unstable(mid).1;
         let bin = |z: u8| world.side() / (i64::from(TILE_BINS) << z);
-        (0..=finest).rev().find(|&z| bin(z) >= typical).unwrap_or(0)
+        let wide = (0..=finest).rev().find(|&z| bin(z) >= typical).unwrap_or(0);
+        wide.max(finest.saturating_sub(WALK_LEVELS))
     }
 
     /// The raster levels of `cells` over `world` for tiles of at most `vector_max` cells, and the
@@ -447,6 +503,58 @@ impl Far {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// I3: cells as large as a bin of level 0 would put the base at level 0, far under the finest
+    /// raster level; the base is clamped to [`WALK_LEVELS`] levels under it, so the densest tile
+    /// of every raster level finer than the base holds at most [`WALK_MAX`] times the cells of a
+    /// vector tile.
+    #[test]
+    fn a_raster_level_finer_than_the_base_walks_a_bounded_number_of_cells() {
+        // A world of 2^20 DBU and levels 0 to 6; 256 by 256 cells of 4096 DBU side by side, so
+        // a tile of level 6 holds 4 by 4 cells and a cell is as wide as a bin of level 0.
+        let w = World {
+            origin: [0, 0],
+            log2_side: 20,
+            zmax: 6,
+        };
+        let side = 4096;
+        let cells: Vec<Cell> = (0..256 * 256)
+            .map(|k| {
+                let (x, y) = (k % 256 * side, k / 256 * side);
+                Cell {
+                    rect: [x, y, x + side, y + side],
+                    node: 1,
+                    is_macro: false,
+                }
+            })
+            .collect();
+        let vector_max = 16;
+        let vector_from = Far::vector_from(&cells, &w, vector_max).unwrap();
+        assert_eq!(vector_from, 6, "level 6 holds 16 cells a tile");
+        let finest = vector_from - 1;
+        let base = Far::base(&cells, &w, finest);
+        assert_eq!(base, finest - WALK_LEVELS, "clamped, not level 0");
+        let most = densest(&cells, &w).unwrap();
+        let limit = WALK_MAX * u64::try_from(vector_max).unwrap();
+        for z in base + 1..=finest {
+            assert!(
+                most[usize::from(z)] <= limit,
+                "level {z}: {} cells in a tile, more than {limit}",
+                most[usize::from(z)]
+            );
+        }
+        // The bound is tight: the level under the base would walk more.
+        assert!(most[usize::from(base)] > limit);
+        // Cells smaller than a bin of the finest raster level keep the base there.
+        let small: Vec<Cell> = cells
+            .iter()
+            .map(|c| Cell {
+                rect: [c.rect[0], c.rect[1], c.rect[0] + 16, c.rect[1] + 16],
+                ..*c
+            })
+            .collect();
+        assert_eq!(Far::base(&small, &w, finest), finest);
+    }
 
     /// A list with many equal keys that straddle the cuts of the ranges (`MERGE_RANGE` entries
     /// each) merges to what one serial pass gives, at one and at many threads.

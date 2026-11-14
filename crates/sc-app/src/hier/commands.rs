@@ -190,7 +190,7 @@ fn unchanged_out(version: u64, state: &ColourState) -> ColourOut {
 
 /// What a `get` asks besides the state: the page of the rows and the nodes whose colour it gives.
 #[derive(Default)]
-struct Page<'a> {
+pub(super) struct Page<'a> {
     after: Option<u32>,
     limit: usize,
     nodes: &'a [u32],
@@ -210,7 +210,7 @@ fn shown_of(h: &super::HierIndex, state: &ColourState, n: u32) -> ShownColour {
 /// The answer for the state of `entry` at `version`: what the page asks (`O(page)` and
 /// `O(nodes asked x depth)`) and the summary of the state, made once per state. Called with the
 /// store unlocked.
-fn out(h: &super::HierIndex, version: u64, entry: &Entry, page: &Page<'_>) -> ColourOut {
+pub(super) fn out(h: &super::HierIndex, version: u64, entry: &Entry, page: &Page<'_>) -> ColourOut {
     let state = &entry.state;
     let sum = entry.summary(h);
     let start = page.after.map_or(0, |a| a.saturating_add(1));
@@ -228,7 +228,7 @@ fn out(h: &super::HierIndex, version: u64, entry: &Entry, page: &Page<'_>) -> Co
     };
     ColourOut {
         version,
-        digest: state.digest(),
+        digest: entry.digest.clone(),
         colours: taken
             .into_iter()
             .map(|(n, c)| ColourRow {
@@ -431,7 +431,8 @@ pub struct SelectParams {
     /// read as `match` says, as `design.find` with `hier_node` lists them.
     #[serde(default)]
     pub pattern: Option<String>,
-    /// How `pattern` is read, as in `design.find`: `glob` (the default, case ignored), `exact` or
+    /// How `pattern` is read, as in `design.find`: `glob` (the default: `*` and `?`, case ignored,
+    /// no escape), `exact` or
     /// `fuzzy` (the characters in order, the one matcher of names).
     #[serde(default, rename = "match")]
     pub match_mode: crate::inspect::MatchParam,
@@ -447,7 +448,7 @@ impl Command<Ctx> for SelectCmd {
         meta(
             "view.select",
             "Select hierarchies of the design",
-            "Selects nodes of the recorded hierarchy (numbers of `design.find` with kind `hier_node`, and with `pattern` every node whose name or module matches it, read as `match` says: `glob` (the default, case ignored), `exact` or `fuzzy`, as in `design.find`); the viewer draws the cells of the selected hierarchies in the highlight colour and dims the rest. `op` is `get` (the default), `set` (exactly `nodes`), `add` (`nodes` join the selection, a selected one is taken out) or `clear`. A node that is not in the hierarchy is `APP1415`. The answer is the state of `view.colour`. The viewer server keeps the selection with the colours of the view.",
+            "Selects nodes of the recorded hierarchy (numbers of `design.find` with kind `hier_node`, and with `pattern` every node whose name or module matches it, read as `match` says: `glob` (the default: `*` and `?`, case ignored, no escape), `exact` or `fuzzy`, as in `design.find`); the viewer draws the cells of the selected hierarchies in the highlight colour and dims the rest. `op` is `get` (the default), `set` (exactly `nodes`), `add` (`nodes` join the selection, a selected one is taken out) or `clear`. A node that is not in the hierarchy is `APP1415`. The answer is the state of `view.colour`. The viewer server keeps the selection with the colours of the view.",
         )
         .with_examples(const { &[
             flat_example!("Select the top", "view.select", "{ op = \"set\", nodes = [0] }"),

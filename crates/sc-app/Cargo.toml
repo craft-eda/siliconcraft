@@ -28,7 +28,6 @@ tracy = ["dep:tracing-tracy"]
 blake3 = "1.8.7"
 # The finite state transducer of the name index of the design queries (`inspect/names.rs`).
 fst = { version = "0.4.7", default-features = false }
-# The fuzzy scorer of `design.find` (fzf-style scores and match positions).
 # getrusage, for the CPU time of the phases.
 nix = { version = "0.31.3", default-features = false, features = ["resource", "time"] }
 parquet = { version = "60.0.0", default-features = false, optional = true }

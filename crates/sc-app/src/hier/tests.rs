@@ -1661,22 +1661,84 @@ fn a_fuzzy_filter_of_the_hierarchy_finds_ex_stage_i_best_first() {
     );
 }
 
-/// F1: the fuzzy matches of the hierarchy, their order and scores are the same at one thread and
-/// at many, over more nodes than one task matches.
+/// The first matches of every parent and the counts of the rest, from the list of every match in
+/// rank order: one plain pass, the reference of the parallel grouping.
+fn grouped_by_hand(h: &HierIndex, list: &[u32]) -> (Vec<u32>, Vec<(u32, u32)>) {
+    let mut by_parent: std::collections::BTreeMap<Option<u32>, Vec<u32>> =
+        std::collections::BTreeMap::new();
+    for &m in list {
+        by_parent.entry(h.parent(m)).or_default().push(m);
+    }
+    let first = super::index::GROUP_FIRST;
+    let mut eligible: Vec<u32> = list
+        .iter()
+        .copied()
+        .filter(|m| by_parent[&h.parent(*m)].iter().take(first).any(|x| x == m))
+        .collect();
+    eligible.dedup();
+    let mut more: Vec<(u32, u32)> = by_parent
+        .values()
+        .filter(|g| g.len() > first)
+        .map(|g| (g[first - 1], (g.len() - first) as u32))
+        .collect();
+    more.sort_unstable();
+    (eligible, more)
+}
+
+/// F1 and I1: the fuzzy matches of the hierarchy, their order and their grouping by parent are the
+/// same at one thread and at many, over more matches than one task groups, and the grouping is
+/// the one a plain pass gives.
 #[test]
 fn the_fuzzy_matches_are_the_same_at_any_thread_count() {
     let f = fixture(9000);
     let h = f.index();
-    for pat in ["m12", "g1", "c"] {
+    for pat in ["m12", "g1", "c", "m"] {
         let one = sc_kernel::serial(|| h.matched(crate::inspect::Mode::Fuzzy, pat));
         // The cache would answer the second call: a fresh index matches again.
         let f2 = fixture(9000);
         let many = f2.index().matched(crate::inspect::Mode::Fuzzy, pat);
         assert!(!one.list.is_empty(), "{pat}");
         assert_eq!(one.list, many.list, "{pat}");
-        assert_eq!(one.scores, many.scores, "{pat}");
         assert_eq!(one.eligible, many.eligible, "{pat}");
+        assert_eq!(one.more, many.more, "{pat}");
+        let (eligible, more) = grouped_by_hand(&h, &one.list);
+        assert_eq!(one.eligible, eligible, "{pat}");
+        assert_eq!(one.more, more, "{pat}");
     }
+    // `m` matches more than one task of the grouping (4096) under the top.
+    assert!(h.matched(crate::inspect::Mode::Fuzzy, "m").list.len() > 4096);
+}
+
+/// I1: the cache of the filter is bounded in bytes: an answer above the budget is given in full
+/// and not kept, the answers that fit are kept, and the bytes kept never pass the budget.
+#[test]
+fn the_cache_of_the_filter_keeps_at_most_its_budget_of_bytes() {
+    use crate::inspect::Mode;
+    let f = fixture(9000);
+    let h = f.index();
+    let big = h.matched(Mode::Fuzzy, "m").bytes();
+    let small = h.matched(Mode::Fuzzy, "m12").bytes();
+    assert!(big > 4 * small, "{big} {small}");
+    // A fresh index with a budget between the two.
+    let f = fixture(9000);
+    let h = f.index();
+    let budget = big - 1;
+    h.set_match_budget(budget);
+    let m = h.matched(Mode::Fuzzy, "m");
+    assert!(m.list.len() > 4096, "the answer is given in full");
+    assert_eq!(h.cached().0, Vec::<String>::new(), "and not kept");
+    for pat in ["m12", "m13", "m14"] {
+        let _ = h.matched(Mode::Fuzzy, pat);
+    }
+    let (kept, bytes) = h.cached();
+    assert_eq!(kept, ["m12", "m13", "m14"]);
+    assert!(bytes <= budget);
+    // Room for one large answer only: the older ones go.
+    h.set_match_budget(big + small);
+    let _ = h.matched(Mode::Fuzzy, "m");
+    let (kept, bytes) = h.cached();
+    assert_eq!(kept, ["m14", "m"], "{bytes}");
+    assert!(bytes <= big + small);
 }
 
 /// I2: the numbers of a state (uncoloured cells, hues in use, level, shown and selected counts)
@@ -1689,7 +1751,7 @@ fn the_numbers_of_a_state_are_made_once_per_state() {
     f.run("view.colour", json!({"op": "depth", "depth": 1}))
         .unwrap();
     let first = f.run("view.colour", json!({"nodes": [0, 1]})).unwrap();
-    let made = super::colour::SUMMARIES.load(Ordering::SeqCst);
+    let made = f.view.store().made.load(Ordering::SeqCst);
     for i in 0..5u32 {
         let r = f
             .run("view.colour", json!({"nodes": [i], "after": i, "limit": 3}))
@@ -1700,14 +1762,14 @@ fn the_numbers_of_a_state_are_made_once_per_state() {
         assert_eq!(r["visible_total"], first["visible_total"]);
     }
     assert_eq!(
-        super::colour::SUMMARIES.load(Ordering::SeqCst),
+        f.view.store().made.load(Ordering::SeqCst),
         made,
         "no summary per answer"
     );
     f.run("view.select", json!({"op": "set", "nodes": [1]}))
         .unwrap();
     assert_eq!(
-        super::colour::SUMMARIES.load(Ordering::SeqCst),
+        f.view.store().made.load(Ordering::SeqCst),
         made + 1,
         "one for the new state"
     );
@@ -1745,19 +1807,60 @@ fn the_pyramid_is_built_off_the_request_path_and_a_vector_tile_never_waits_for_i
     let _ = super::tile::tile(&h, &classes, &w, TileId { z: 0, x: 0, y: 0 }).unwrap();
     assert!(h.cover_built(&w), "a raster tile has the pyramid");
 
-    // A served view: the index starts the build of the pyramid on its own thread.
-    let view = super::ViewHier::for_world(w);
+    // A served view whose level 0 is a raster: the index starts the build of the pyramid on its
+    // own thread.
+    let view = super::ViewHier::for_world_with(w, 3);
     let snap = f.ctx.db.snapshot();
     let served = Arc::clone(view.index(&snap.design).unwrap());
-    let mut built = false;
-    for _ in 0..2000 {
-        if served.cover_built(&w) {
-            built = true;
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    assert!(built, "the pyramid is built after the index without a tile");
+    view.join_builder();
+    assert!(
+        served.cover_built(&w),
+        "the pyramid is built after the index without a tile"
+    );
+    assert!(served.cover(&w).unwrap().is_some(), "a pyramid, not none");
+}
+
+/// I4: a view that is retired or dropped stops the background build of its pyramid: a retired
+/// view starts none, a stopped build keeps nothing (the next caller builds it), and a drop tells
+/// the build to stop.
+#[test]
+fn a_retired_or_dropped_view_stops_the_build_of_its_pyramid() {
+    let f = fixture(12);
+    let w = world();
+    let snap = f.ctx.db.snapshot();
+    let view = super::ViewHier::for_world_with(w, 3);
+    view.retire();
+    let h = Arc::clone(view.index(&snap.design).unwrap());
+    view.join_builder();
+    assert!(!h.cover_built(&w), "a retired view starts no build");
+    assert!(
+        h.cover_until(&w, &|| true).unwrap().is_none(),
+        "a build told to stop gives up"
+    );
+    assert!(!h.cover_built(&w), "and keeps nothing");
+    assert!(h.cover(&w).unwrap().is_some(), "the next caller builds it");
+    assert_eq!(Arc::strong_count(&h), 2, "the index and the view's own");
+    let view = super::ViewHier::for_world_with(w, 3);
+    let stop = view.stop_flag();
+    let _ = view.index(&snap.design).unwrap();
+    drop(view);
+    assert!(
+        stop.load(std::sync::atomic::Ordering::SeqCst),
+        "a drop stops it"
+    );
+}
+
+/// The answer of `view.colour` names the state by the digest kept with it, not by a hash of the
+/// state on every answer.
+#[test]
+fn an_answer_takes_the_digest_kept_with_its_state() {
+    let f = fixture(12);
+    let h = f.index();
+    let s = ColourState::default().apply(&h, Op::Children(0)).unwrap();
+    assert_ne!(s.digest(), "kept");
+    let e = super::colour::Entry::named(s, "kept");
+    let out = super::commands::out(&h, 3, &e, &super::commands::Page::default());
+    assert_eq!(out.digest, "kept");
 }
 
 /// I3: the counts of the levels and the pyramid are the same at one thread and at many, over more

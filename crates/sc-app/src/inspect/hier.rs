@@ -346,13 +346,16 @@ pub(super) fn find(
     let wanted = &p.fields;
     // With `fuzzy` a match carries its score and the characters of its instance and module name
     // that matched (the one matcher of names, for the page only).
-    let fuzzy = (mode == Mode::Fuzzy)
-        .then(|| pat.as_deref().and_then(sc_core::fuzzy::Fuzzy::new))
-        .flatten();
+    // One matcher for the request (its scratch space is made once), used by one row at a time.
+    let fuzzy = std::cell::RefCell::new(
+        (mode == Mode::Fuzzy)
+            .then(|| pat.as_deref().and_then(sc_core::fuzzy::Fuzzy::new))
+            .flatten(),
+    );
     let hits = |n: u32, matched: Option<bool>| -> (Option<u32>, Vec<u32>, Vec<u32>) {
-        match (&fuzzy, matched) {
+        let mut held = fuzzy.borrow_mut();
+        match (held.as_mut(), matched) {
             (Some(matcher), Some(true)) => {
-                let mut matcher = matcher.clone();
                 let in_name = matcher.positions(h.name(n));
                 let in_module = matcher.positions(h.module(n));
                 let score = in_name
@@ -406,20 +409,31 @@ pub(super) fn find(
             cut: false,
         });
     };
-    let m = h.matched(mode, &pat);
-    // The match a cursor names is the one before the page: its place in `seq`, or for a glob or
-    // an exact name (whose order is the tree order) the first match after that node.
-    let from = |seq: &[u32], at: &std::collections::BTreeMap<u32, usize>, a: u32| match at.get(&a) {
-        Some(i) => Ok(i + 1),
-        None if mode != Mode::Fuzzy => Ok(seq.partition_point(|x| *x <= a)),
-        None => Err(invalid(format!(
-            "`after` hier:{a} is not a match of this pattern"
-        ))),
+    // The rank of a node: (best score first, node); outside `fuzzy` every score is the same, so
+    // this is tree order. A node that is no fuzzy match has none.
+    let rank = |n: u32| -> Option<(u32, u32)> {
+        match fuzzy.borrow_mut().as_mut() {
+            Some(f) => h.fuzzy_score(f, n).map(|s| (u32::MAX - s, n)),
+            None => Some((0, n)),
+        }
+    };
+    // The match a cursor names is the one before the page, found by a binary search of `seq` (in
+    // rank order) by its rank; for a glob or an exact name (whose order is the tree order) the
+    // first match after that node.
+    let from = |seq: &[u32], a: u32| -> Result<usize, Diagnostic> {
+        let not = || invalid(format!("`after` hier:{a} is not a match of this pattern"));
+        let ka = rank(a).ok_or_else(not)?;
+        let i = seq.partition_point(|&x| rank(x).is_some_and(|k| k <= ka));
+        if mode == Mode::Fuzzy && (i == 0 || seq[i - 1] != a) {
+            return Err(not());
+        }
+        Ok(i)
     };
     if let Some(parent) = under {
-        // The next matches of one parent, no ancestors.
-        let seq: &[u32] = m.by_parent.get(&parent).map_or(&[], Vec::as_slice);
-        let start = after.map_or(Ok(0), |a| from(seq, &m.group_at, a))?;
+        // The next matches of one parent, no ancestors: found among its children per request.
+        let seq = h.matched_under(mode, &pat, parent);
+        let seq = seq.as_slice();
+        let start = after.map_or(Ok(0), |a| from(seq, a))?;
         if p.count {
             return Ok(FindOutput {
                 items: Vec::new(),
@@ -449,6 +463,7 @@ pub(super) fn find(
             cut: false,
         });
     }
+    let m = h.matched(mode, &pat);
     if p.count {
         return Ok(FindOutput {
             items: Vec::new(),
@@ -460,7 +475,7 @@ pub(super) fn find(
     // The first matches of every parent in tree order, each with the ancestors not yet in the page;
     // the last of a parent that has more says how many.
     let seq = &m.eligible;
-    let start = after.map_or(Ok(0), |a| from(seq, &m.eligible_at, a))?;
+    let start = after.map_or(Ok(0), |a| from(seq, a))?;
     let end = seq.len().min(start + size);
     let mut emitted: BTreeSet<u32> = BTreeSet::new();
     let mut items = Vec::new();
@@ -471,7 +486,7 @@ pub(super) fn find(
             }
         }
         emitted.insert(n);
-        items.push(make(n, Some(true), m.more.get(&n).copied()));
+        items.push(make(n, Some(true), m.more_of(n)));
     }
     Ok(FindOutput {
         items,
