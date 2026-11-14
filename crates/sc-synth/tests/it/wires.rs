@@ -242,7 +242,7 @@ fn pin_name(lib: LibCellId, pin: u16) -> String {
 }
 
 #[test]
-fn the_flat_wires_of_the_bit_ir_are_those_of_the_word_ir_and_the_flat_copy_refuses_them() {
+fn the_flat_wires_of_the_bit_ir_are_those_of_the_word_ir() {
     for (w, top) in [pads(), two_levels()] {
         let l = lowered(&w);
         let want = w.flat_wires(top);
@@ -250,9 +250,17 @@ fn the_flat_wires_of_the_bit_ir_are_those_of_the_word_ir_and_the_flat_copy_refus
         let btop = l.map.module(top).unwrap();
         // The tree itself.
         assert_eq!(l.bit.flat_wires(btop, &pin_name), want);
-        // The copy of the tree into one module has no form for the wires: SYN1011.
-        let e = sc_synth::inline::inline_flat(&l.bit, btop, &[]).unwrap_err();
-        assert_eq!(e.code().as_str(), "SYN1011", "{e:?}");
+        // The copy of the tree into one module: the same wires, with `/` in the names.
+        let (flat, _) = sc_synth::inline::inline_flat(&l.bit, btop, &[]).unwrap();
+        let report = sc_bit::verify_with(&flat, &DpRegionTable::default(), Some(libs()));
+        assert!(report.diags.is_empty(), "{:#?}", report.diags);
+        let ft = flat.modules()[0];
+        let dotted: Vec<Vec<String>> = flat
+            .flat_wires(ft, &pin_name)
+            .into_iter()
+            .map(|g| g.into_iter().map(|n| n.replace('/', ".")).collect())
+            .collect();
+        assert_eq!(dotted, want);
     }
 }
 

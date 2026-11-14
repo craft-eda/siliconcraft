@@ -521,7 +521,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0541,
         summary: "the flat import cannot keep a wire",
-        explanation: "The import of a netlist that joins the hierarchy into one module (`flatten`) found a module with an `inout` port or a net with `inout` pins. The flat import has no form for the wires of the modules between, so it refuses the module before reading it. Import without flattening. The message names the module. Severity: error.",
+        explanation: "The import of a netlist that joins the hierarchy into one module (`flatten`) found a module with an `inout` port or a net with `inout` pins. The flat import has no form for the wires of the modules between, so it refuses the module before reading it. Import without flattening, or use the flat copy of the Bit IR (`SYN1011` for what it cannot keep). The message names the module. Severity: error.",
     },
     CodeInfo {
         code: SYN0113,
@@ -1175,7 +1175,7 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: SYN1011,
-        summary: "the flat copy has no form for a wire",
-        explanation: "A module of the tree has an `inout` port or a wire. The flat copy has no form for the wires of the modules between, so it refuses the module before it copies anything, and nothing is dropped. The message names the module. Use hierarchical synthesis for a design with pads. The design is as it was. Severity: error.",
+        summary: "the flat copy cannot keep a wire",
+        explanation: "A module of the tree has a wire that the copy cannot keep: the output of an instance of a module drives it (the driver would be the logic of the callee, not a cell), or a member of it has no copy. The copy keeps the wires of the tree as the wires of the one module, merged through the `inout` ports of the modules between. The message names the module and the wire. The design is as it was. Severity: error.",
     },
 ];

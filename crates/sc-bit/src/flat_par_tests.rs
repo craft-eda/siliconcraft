@@ -17,7 +17,7 @@ use crate::*;
 
 /// A map on `n` threads that take the next index from a counter, so the order of the work
 /// changes from run to run and the results are put back in index order.
-struct Threads(usize);
+pub(crate) struct Threads(pub(crate) usize);
 
 impl Par for Threads {
     #[allow(

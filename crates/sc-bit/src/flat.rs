@@ -71,7 +71,8 @@
 //! Memory: the output, plus the raw body (about the same size), plus about 17 bytes for each
 //! node for the pass (degrees, successor lists, polarity), plus the occurrence
 //! table (about 30 bytes for each occurrence), a layout of each module (the size of its
-//! source, shared by its occurrences) and, for each thread, one block. A walk keeps no table.
+//! source, shared by its occurrences) and, for each thread, one block. A walk keeps no table. The wires
+//! add about 60 bytes for each wire member of each occurrence while they are joined.
 //!
 //! What is not parallel, and what it costs:
 //!
@@ -80,12 +81,15 @@
 //! - the ports of the top and the scope names: one step for each port and occurrence;
 //! - the flat names: one insert into the string table for each register and fixed cell (the
 //!   table is also the name check, `SYN1007`);
+//! - the wires: one entry of an ordered map for each wire member of each occurrence, and the
+//!   union of the entries (the places of the members in each module are made in parallel with
+//!   the layouts);
 //! - the rounds of the pass: one barrier for each level of the longest path;
 //! - `BitIr::from_flat_tables`: one pass over the rows for the per-module row lists.
 //!
 //! The copy refuses what it cannot do correctly ([`FlatRefusal`]): a tri-state port in any
 //! module of the tree, an instance whose pins do not match the ports of its callee, an input
-//! node that no port binds, a node with no copy, a cell without outputs, a loop through logic
+//! node that no port binds, a node with no copy, a cell without outputs that no wire names, a wire that an instance of a module drives, a loop through logic
 //! (also through the ports of instances) and two elements with the same flat name. Nothing
 //! becomes constant zero silently.
 
@@ -112,6 +116,7 @@ use crate::ids::{BInstId, BModuleId, BStrId, CellId, MAX_NODES, NONE, NodeId, Se
 use crate::ir::{BitIr, CellTable, InstTable, ModTable, NodeTable, PortTable, SeqTable, TriTable};
 use crate::kind::{BitPortDir, CellKind, NodeKind};
 use crate::lit::Lit;
+use crate::wires::{Wire, WireMember};
 
 /// What a flat copy holds besides the value.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -135,7 +140,8 @@ pub enum FlatRefusal {
     NoOutputs,
     /// A loop through logic that no instance breaks.
     Loop,
-    /// A module of the tree has an `inout` port or a wire: the copy has no form for them.
+    /// A wire the copy cannot keep: an instance of a module drives it (the driver would be a
+    /// node of the logic of the callee), or one of its members has no copy.
     Wire,
 }
 
@@ -232,6 +238,8 @@ struct ModLayout {
     outs: Vec<u32>,
     /// The live instances, by row.
     insts: Vec<u32>,
+    /// The wires of the module, each as its members by place in this layout.
+    wires: Vec<Vec<WireRef>>,
     /// The distinct region tags of the gates, elements and cells, sorted.
     regions: Vec<u32>,
 }
@@ -261,6 +269,111 @@ impl ModLayout {
     fn rank_of_gate(&self, n: u32) -> Option<u32> {
         self.gates.binary_search(&n).ok().map(|r| r as u32)
     }
+}
+
+/// The key of a node of the wire union: the kind (0 port bit, 1 cell pin, 2 driver, 3 load) and
+/// two numbers.
+type WireKey = (u8, u32, u32);
+
+/// The root of the set of `i` in the union `parent`.
+fn find(parent: &mut [usize], mut i: usize) -> usize {
+    while parent[i] != i {
+        parent[i] = parent[parent[i]];
+        i = parent[i];
+    }
+    i
+}
+
+/// A member of a wire of a module, by place in its layout, so that the members of each
+/// occurrence are found without a search.
+#[derive(Copy, Clone)]
+enum WireRef {
+    /// The port bit, by row in the source.
+    Port(u32),
+    /// The `inout` port bit `port` (row in the source) of the callee of the live instance `kid`.
+    InstPin { kid: u32, port: u32 },
+    /// The pin of the cell at place `cell` of the layout.
+    CellPin { cell: u32, pin: u16 },
+    /// The input `input` of the cell at place `cell`.
+    Load { cell: u32, input: u32 },
+    /// The output `out` of the cell at place `cell`.
+    Drive { cell: u32, out: u32 },
+}
+
+/// The wires of module `m` as [`WireRef`]s. Done for each module once, in parallel with the
+/// other modules; the merge over the occurrences is serial and small.
+///
+/// A member that has no place (an instance or a cell that is not live) and a driver that is an
+/// output of an instance, whose logic would be the logic of the callee, are refused
+/// ([`FlatRefusal::Wire`]).
+fn wire_members(
+    src: &BitIr,
+    m: BModuleId,
+    wires: &[Wire<'_>],
+    insts: &[u32],
+    cells: &[u32],
+) -> Result<Vec<Vec<WireRef>>, FlatError> {
+    let mname = src.module_name(m);
+    let mut out = Vec::with_capacity(wires.len());
+    for w in wires {
+        let lost = |what: &str| -> FlatError {
+            FlatError::Refused(
+                FlatRefusal::Wire,
+                format!(
+                    "a member of the wire {:?} of module {mname} has no copy: {what}",
+                    w.name
+                ),
+            )
+        };
+        let mut refs = Vec::with_capacity(w.members.len());
+        for mem in &w.members {
+            refs.push(match *mem {
+                WireMember::Port(p) => WireRef::Port(p.raw()),
+                WireMember::InstPin { inst, port } => {
+                    let kid = insts
+                        .binary_search(&inst.raw())
+                        .map_err(|_| lost("an instance that is not live"))?;
+                    WireRef::InstPin {
+                        kid: kid as u32,
+                        port: port.raw(),
+                    }
+                }
+                WireMember::CellPin { cell, pin } => WireRef::CellPin {
+                    cell: cells
+                        .binary_search(&cell.raw())
+                        .map_err(|_| lost("a cell that is not live"))? as u32,
+                    pin,
+                },
+                WireMember::Load { cell, input } => WireRef::Load {
+                    cell: cells
+                        .binary_search(&cell.raw())
+                        .map_err(|_| lost("a cell that is not live"))? as u32,
+                    input,
+                },
+                WireMember::Drive(n) => {
+                    let [row, k] = src.fanins(n).map(Lit::raw);
+                    if src.node_kind(n) != NodeKind::CellOut {
+                        return refuse(
+                            FlatRefusal::Wire,
+                            format!(
+                                "the instance {} of module {mname} drives the wire {:?} with the logic of its callee, which a flat copy cannot keep as a wire",
+                                src.str(src.inst_name(BInstId::new(row))),
+                                w.name
+                            ),
+                        );
+                    }
+                    WireRef::Drive {
+                        cell: cells
+                            .binary_search(&row)
+                            .map_err(|_| lost("a cell that is not live"))? as u32,
+                        out: k,
+                    }
+                }
+            });
+        }
+        out.push(refs);
+    }
+    Ok(out)
 }
 
 /// A column from whole chunks.
@@ -296,13 +409,16 @@ fn count(n: usize) -> Result<u32, FlatError> {
 )]
 fn layout(src: &BitIr, m: BModuleId, outs_of: &dyn Fn(u32) -> u32) -> Result<ModLayout, FlatError> {
     let mname = src.module_name(m);
-    // The parallel copy has no form for the wires of the modules between: a module with an
-    // `inout` port or a wire is refused, and nothing is dropped.
-    if !src.inouts_of(m).is_empty() || !src.wires_of(m).is_empty() {
-        return refuse(
-            FlatRefusal::Wire,
-            format!("module {mname} has an inout port or a wire, which a flat copy cannot keep"),
-        );
+    // The cells that a wire names as a pin or a load: a pad cell has no output, and is kept
+    // when a wire names it.
+    let wire_rows = src.wires_of(m);
+    let mut wired: BTreeSet<u32> = BTreeSet::new();
+    for w in &wire_rows {
+        for mem in &w.members {
+            if let WireMember::CellPin { cell, .. } | WireMember::Load { cell, .. } = mem {
+                wired.insert(cell.raw());
+            }
+        }
     }
     let mut inputs = Vec::new();
     let mut outs = Vec::new();
@@ -381,7 +497,7 @@ fn layout(src: &BitIr, m: BModuleId, outs_of: &dyn Fn(u32) -> u32) -> Result<Mod
     let (mut cell_out, mut cell_pin, mut cell_master) = (vec![0u32], vec![0u32], vec![0u32]);
     for c in src.cells_of(m) {
         let n_out = src.cell_output_count(c);
-        if n_out == 0 {
+        if n_out == 0 && !wired.contains(&c.raw()) {
             return refuse(
                 FlatRefusal::NoOutputs,
                 format!("the cell {c} of module {mname} has no outputs"),
@@ -421,6 +537,8 @@ fn layout(src: &BitIr, m: BModuleId, outs_of: &dyn Fn(u32) -> u32) -> Result<Mod
         cell_pin.push(p.checked_add(n_ins).ok_or_else(|| too_big("pins"))?);
         cell_master.push(ms.checked_add(masters).ok_or_else(|| too_big("pins"))?);
     }
+    let insts: Vec<u32> = insts_rows.into_iter().map(BInstId::raw).collect();
+    let wire_refs = wire_members(src, m, &wire_rows, &insts, &cells)?;
     let l = ModLayout {
         module: m,
         gates,
@@ -431,7 +549,8 @@ fn layout(src: &BitIr, m: BModuleId, outs_of: &dyn Fn(u32) -> u32) -> Result<Mod
         cell_master,
         inputs,
         outs,
-        insts: insts_rows.into_iter().map(BInstId::raw).collect(),
+        insts,
+        wires: wire_refs,
         regions: regions.into_iter().collect(),
     };
     if let Some(what) = find_loop(src, &l) {
@@ -850,6 +969,18 @@ impl<'a> FlatPlan<'a> {
                 out_ports.push((row, *src.ports.driver.get(p.raw())));
             }
         }
+        // The `inout` ports of the top: port rows with no driver, by the row of the source.
+        let mut top_inouts: BTreeMap<u32, u32> = BTreeMap::new();
+        for p in src.inouts_of(top) {
+            let row = ports.bit.len();
+            let name = st.intern(src.str(BStrId::new(*src.ports.name.get(p.raw()))));
+            ports.bit.push(*src.ports.bit.get(p.raw()));
+            ports.dir.push(BitPortDir::Inout);
+            ports.module.push(0);
+            ports.name.push(name);
+            ports.driver.push(NONE);
+            top_inouts.insert(p.raw(), row);
+        }
         let walk = Walk { p: self };
         let mut out_raw = Vec::with_capacity(out_ports.len());
         for &(_, driver) in &out_ports {
@@ -1029,7 +1160,151 @@ impl<'a> FlatPlan<'a> {
             ir.scope_rows.parent.push(occ.parent);
             ir.scope_rows.name.push(scope_names[o]);
         }
+        self.write_wires(&mut ir, &order, &top_inouts)?;
         Ok(ir)
+    }
+
+    /// The wires of the copy: the wires of the occurrences, joined through the `inout` ports
+    /// of the modules between, one wire for each set that has a leaf.
+    ///
+    /// A bit of a port of an occurrence is a node, named by the occurrence and the row of the
+    /// port; the pin of an instance is the node of the port of its callee. A leaf is the `inout`
+    /// port of the top, a pin of a cell, a driver or a load, each named by its row in the copy.
+    /// The nodes are in an ordered map, so the wires and their members come in the order of
+    /// their keys at any thread count.
+    ///
+    /// Serial, and sized by the members of the wires of all occurrences (one map entry for each,
+    /// about 60 bytes); a design without wires costs one test. The per-module part (the places
+    /// of the members) is made in parallel with the layouts.
+    ///
+    /// # Errors
+    /// [`FlatError::Build`] when the builder of the wire refuses a member.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the members, the union and the wires in order"
+    )]
+    fn write_wires(
+        &self,
+        ir: &mut BitIr,
+        order: &Order,
+        top_inouts: &BTreeMap<u32, u32>,
+    ) -> Result<(), FlatError> {
+        if self.layouts.iter().all(|l| l.wires.is_empty()) {
+            return Ok(());
+        }
+        let mut index: BTreeMap<WireKey, usize> = BTreeMap::new();
+        let mut parent: Vec<usize> = Vec::new();
+        let mut leaf: Vec<Option<WireMember>> = Vec::new();
+        for o in 0..self.occs.len() as u32 {
+            let l = self.layout_of(o);
+            for w in &l.wires {
+                let mut first: Option<usize> = None;
+                for m in w {
+                    let (key, member): (WireKey, Option<WireMember>) = match *m {
+                        WireRef::Port(p) => (
+                            (0, o, p),
+                            if o == 0 {
+                                top_inouts
+                                    .get(&p)
+                                    .map(|row| WireMember::Port(crate::ids::BPortId::new(*row)))
+                            } else {
+                                None
+                            },
+                        ),
+                        WireRef::InstPin { kid, port } => {
+                            let child = self.kids[(self.kid_base[o as usize] + kid) as usize];
+                            ((0, child, port), None)
+                        }
+                        WireRef::CellPin { cell, pin } => {
+                            let dst = self.cell_base[o as usize] + cell;
+                            (
+                                (1, dst, u32::from(pin)),
+                                Some(WireMember::CellPin {
+                                    cell: CellId::new(dst),
+                                    pin,
+                                }),
+                            )
+                        }
+                        WireRef::Load { cell, input } => {
+                            let dst = self.cell_base[o as usize] + cell;
+                            (
+                                (3, dst, input),
+                                Some(WireMember::Load {
+                                    cell: CellId::new(dst),
+                                    input,
+                                }),
+                            )
+                        }
+                        WireRef::Drive { cell, out } => {
+                            let dst = self.cell_base[o as usize] + cell;
+                            let raw = self.node_base[o as usize]
+                                + l.gates.len() as u32
+                                + l.cell_out[cell as usize]
+                                + out;
+                            (
+                                (2, dst, out),
+                                Some(WireMember::Drive(NodeId::new(order.new_id(raw)))),
+                            )
+                        }
+                    };
+                    let i = *index.entry(key).or_insert_with(|| {
+                        parent.push(parent.len());
+                        leaf.push(None);
+                        parent.len() - 1
+                    });
+                    if member.is_some() {
+                        leaf[i] = member;
+                    }
+                    match first {
+                        None => first = Some(i),
+                        Some(f) => {
+                            let (rf, ri) = (find(&mut parent, f), find(&mut parent, i));
+                            if rf != ri {
+                                parent[ri] = rf;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // The sets with a leaf, each with its leaves in key order, in the order of the first key.
+        let mut sets: BTreeMap<usize, Vec<WireMember>> = BTreeMap::new();
+        let mut order_of_sets: Vec<usize> = Vec::new();
+        for &i in index.values() {
+            let Some(member) = leaf[i] else { continue };
+            let r = find(&mut parent, i);
+            sets.entry(r)
+                .or_insert_with(|| {
+                    order_of_sets.push(r);
+                    Vec::new()
+                })
+                .push(member);
+        }
+        // `index.values()` is in key order, so the first leaf of a set is its smallest key; the
+        // wires come in the order of those first leaves, not of the roots.
+        for r in order_of_sets {
+            let members = sets.remove(&r).unwrap_or_default();
+            let name = match members[0] {
+                WireMember::Port(p) => format!(
+                    "{}[{}]",
+                    ir.str(BStrId::new(*ir.ports.name.get(p.raw()))),
+                    *ir.ports.bit.get(p.raw())
+                ),
+                WireMember::CellPin { cell, pin } => {
+                    format!("{}.pin{pin}", ir.str(ir.cell_name(cell)))
+                }
+                WireMember::Load { cell, input } => {
+                    format!("{}.in{input}", ir.str(ir.cell_name(cell)))
+                }
+                WireMember::Drive(n) => {
+                    let [cell, k] = ir.fanins(n).map(Lit::raw);
+                    format!("{}.out{k}", ir.str(ir.cell_name(CellId::new(cell))))
+                }
+                WireMember::InstPin { .. } => String::new(),
+            };
+            ir.add_wire(BModuleId::new(0), &name, &members)?;
+        }
+        Ok(())
     }
 
     /// The flat names of the elements and fixed cells, in row order, in the string table. A
