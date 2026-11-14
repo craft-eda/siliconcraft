@@ -344,6 +344,31 @@ The default of 20,000 is a pick (two values on two designs, see the cost functio
 
 The worker costs about the same for the whole body as for the windows (it is linear here), the check of the answer costs 3 to 7 times more: the check is what grows with the size on the control designs. On `cvfpu.full` the whole body is stopped by the worker: its first run had not returned an answer when the step reached its CPU limit, and the check had not started.
 
+**What the worker does on one large job.** The script of the worker (`strash; balance; rewrite; refactor; balance; rewrite; rewrite -z; balance; refactor -z; rewrite -z; balance; resub -K 6 -N 2`, then `&get -n; &fraig -x; &dc2; &put`) on three exported jobs, outside the flow, in one `yosys-abc` process each (Yosys 0.70, the worker of the flow) with the `time` of ABC after each command. Seconds of ABC's own timer, load average 21.6 at the start of these three runs (above 16: read the times as upper bounds), AND nodes as ABC counts them (an XOR is three ANDs):
+
+| Command | cv32e40p whole body (51,447 ANDs) | cvfpu window of 28,000 gates (28,008 ANDs) | cvfpu whole body (536,391 ANDs) |
+|---|---|---|---|
+| `strash` | 0.02 | 0.02 | 0.25 |
+| `balance` | 0.03 | 0.01 | 0.26 |
+| `rewrite` | 0.79 | 0.17 | 4.78 |
+| `refactor` | 0.43 | 0.08 | 2.38 |
+| `balance` | 0.04 | 0.01 | 0.15 |
+| `rewrite` | 0.42 | 0.03 | 2.97 |
+| `rewrite -z` | 0.43 | 0.09 | 4.12 |
+| `balance` | 0.01 | 0.01 | 0.22 |
+| `refactor -z` | 0.32 | 0.17 | 4.22 |
+| `rewrite -z` | 0.38 | 0.06 | 4.92 |
+| `balance` | 0.02 | 0.02 | 0.22 |
+| `resub -K 6 -N 2` | 0.15 | 0.06 | 1.52 |
+| AND nodes after these | 40,659 | 18,119 | 356,286 |
+| `&get -n` | 0.01 | 0.01 | 0.18 |
+| `&fraig -x` | 0.18 | 0.03 | not finished after 1,473 s |
+| AND nodes after it | 36,822 | 18,119 | |
+| `&dc2` | 1.02 | 0.41 | |
+| AND nodes after it | 35,210 | 17,149 | |
+
+The commands of the first script grow about linearly (10 times the size, 6 to 12 times the time, 27 s for the whole of the 536,000 ANDs). `&fraig -x` is the command that does not finish: from 40,659 ANDs (0.18 s) to 356,286 ANDs (more than 1,473 s) the time grows at least with the 4th power of the size, a bound, since the run was stopped; and it depends on the function (the 28,000-gate cvfpu window needs 0.03 s). The verbose log of `&fraig -x` on the 356,286 ANDs shows, after 300 s, 13 rounds (8 of simulation, then SAT rounds of up to 3 s) and still 11,075 `cst` and 10,690 `cls` entries; the usage text lists no limit on the total time. The usage text of the pinned ABC (`&fraig -h`) has the bounds that the script does not set: `-C num : the max number of conflicts at a node [default = 1000000]`, `-I num : the number of sweeping iterations [default = 2000]`, `-L num : the max number of levels of nodes to consider [default = 0]`, `-D num : the max number of steps of speculative reduction [default = 0]`, `-P num : the number of pattern generation iterations [default = 100]`. `&dc2 -h` has only `-l` and `-v`; `resub -h` has `-K` (set to 6), `-N` (set to 2), `-M` (default 1) and `-F` (default 0). With `-C 100` the same `&fraig -x` finishes the 356,286 ANDs in 9.3 s (333,113 ANDs after it, 318,394 after `&dc2` in 10.5 s), and on the other two jobs `-C 1000`, `-C 100` and `-C 10` give the same AND counts (36,822 and 35,210; 18,119 and 17,149; `-C 10` gives 36,826 and 35,282 on the control job). A bound of the conflicts of one node is therefore what the sweep lacks. It is a measurement of the worker on three jobs; the flow does not set it.
+
 **Rounds close the gap.** Round r plans again with the seams of round r - 1 contracted into one vertex, so what was cut shows up inside a window. The rounds end when a round gains less than `logic_opt.round_gain` (0.001) or at the cap `logic_opt.rounds` (default 2). Same windows (default limit); the columns are the rounds that are run; AND nodes / area um2 at the map / cells, the load average 11 to 40 (no times given):
 
 | Design | 2 rounds (default) | 4 rounds, no stop | stop rule, cap 8 | Whole body |
