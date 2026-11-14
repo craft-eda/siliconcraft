@@ -145,6 +145,11 @@ pub enum Suite {
         #[arg(long = "design", value_name = "NAME")]
         designs: Vec<String>,
     },
+    /// Upload the run folders of the sweeps (`out/corpus/<corpus>/<sweep>/`) to the S3 bucket on
+    /// the NAS under `ci/nightly/<stamp>/`, with an `index.tsv` of path, bytes and SHA-256. Needs
+    /// `rclone` (`nix develop .#nightly`) and `NAS_S3_ACCESS_KEY_ID` and
+    /// `NAS_S3_SECRET_ACCESS_KEY`; `--dry-run` needs neither.
+    Upload(crate::bench_upload::Options),
     /// Writes a SPEF of a hand-built RC network with `sc_io::spef`, has `OpenSTA` read it and
     /// requires every capacitance, resistor and connection to come back equal. Needs
     /// `SC_OPENSTA` (run inside `nix develop .#ref`).
@@ -1184,6 +1189,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
         } => return crate::ref_synth::run(root, designs, *sec_timeout),
         Suite::Sec { .. } => return sec(root, suite),
         Suite::SynthArea { designs } => return crate::synth_area::run(root, designs),
+        Suite::Upload(o) => return crate::bench_upload::run(root, o),
         Suite::SpefRoundtrip => return crate::spef_roundtrip::run(),
         Suite::PlaceEval {
             defs,

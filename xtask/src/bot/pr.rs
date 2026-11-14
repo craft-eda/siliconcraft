@@ -63,14 +63,14 @@ fn replaced(json: &str, new_branch: &str) -> Result<Vec<u64>> {
         .collect())
 }
 
-/// The summaries as the body of the pull request, one after the other.
-fn body(summaries: &[String]) -> String {
-    summaries
-        .iter()
-        .map(|s| s.trim_end())
-        .collect::<Vec<_>>()
-        .join("\n\n")
-        + "\n"
+/// The summaries as the body of the pull request, one after the other, then the line that names
+/// where the run folders were uploaded (when they were).
+fn body(summaries: &[String], artifacts: Option<&str>) -> String {
+    let mut parts: Vec<String> = summaries.iter().map(|s| s.trim_end().to_owned()).collect();
+    if let Some(url) = artifacts {
+        parts.push(format!("Run folders: {url}"));
+    }
+    parts.join("\n\n") + "\n"
 }
 
 /// The git commands that start the branch of the pull request. It starts at the current `main`
@@ -87,7 +87,13 @@ fn branch_commands(branch: &str) -> [Vec<&str>; 2] {
 }
 
 /// Runs the step.
-pub fn run(sha: &str, summary: &[PathBuf], name: &str, email: &str) -> Result<()> {
+pub fn run(
+    sha: &str,
+    summary: &[PathBuf],
+    artifacts: Option<&str>,
+    name: &str,
+    email: &str,
+) -> Result<()> {
     check_summaries(summary)?;
     let texts = summary
         .iter()
@@ -132,7 +138,7 @@ pub fn run(sha: &str, summary: &[PathBuf], name: &str, email: &str) -> Result<()
             "--title",
             &title,
             "--body",
-            &body(&texts),
+            &body(&texts, artifacts),
         ],
     )?;
     let url = url.trim();
@@ -268,8 +274,19 @@ mod tests {
     #[test]
     fn the_body_joins_the_summaries() {
         assert_eq!(
-            body(&["### a\n\nx\n".to_owned(), "### b\n".to_owned()]),
+            body(&["### a\n\nx\n".to_owned(), "### b\n".to_owned()], None),
             "### a\n\nx\n\n### b\n"
+        );
+    }
+
+    #[test]
+    fn the_body_names_the_uploaded_run_folders() {
+        assert_eq!(
+            body(
+                &["### a\n".to_owned()],
+                Some("s3://siliconcraft/ci/nightly/20261114T070000Z/")
+            ),
+            "### a\n\nRun folders: s3://siliconcraft/ci/nightly/20261114T070000Z/\n"
         );
     }
 }

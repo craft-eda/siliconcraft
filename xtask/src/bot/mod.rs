@@ -49,6 +49,9 @@ pub enum Action {
         /// A summary file written by `--summary` of a sweep; repeatable. Each must exist.
         #[arg(long = "summary", value_name = "FILE", required = true)]
         summary: Vec<PathBuf>,
+        /// Where the run folders were uploaded (`bench upload` prints it); a line in the body.
+        #[arg(long, value_name = "URL")]
+        artifacts: Option<String>,
         /// The name of the author of the commit (no git config is changed).
         #[arg(long)]
         author_name: String,
@@ -97,9 +100,16 @@ pub fn run(action: &Action) -> Result<()> {
         Action::ResultsPr {
             sha,
             summary,
+            artifacts,
             author_name,
             author_email,
-        } => pr::run(sha, summary, author_name, author_email),
+        } => pr::run(
+            sha,
+            summary,
+            artifacts.as_deref(),
+            author_name,
+            author_email,
+        ),
         Action::MergeCheck { pr } => merge::run(*pr),
         Action::Retry {
             attempt,
