@@ -441,6 +441,8 @@ pub(crate) struct Frame {
     widest: Vec<Dbu>,
     /// The offset of the origin of tracks: the placed corner of the first instance.
     pub at: Point,
+    /// True for a macro block or an I/O pad: the cell of the instance is `block`.
+    pub block: bool,
 }
 
 impl Frame {
@@ -535,6 +537,7 @@ impl Frame {
             fixed,
             widest,
             at: inst.at,
+            block: cell.block,
         }
     }
 

@@ -40,6 +40,9 @@ pub struct AccessLayer {
     pub x_tracks: Vec<TrackPattern>,
     /// The horizontal tracks (positions along y).
     pub y_tracks: Vec<TrackPattern>,
+    /// True when wires of the layer in the preferred direction must lie on its tracks
+    /// (`LEF58_RIGHTWAYONGRIDONLY`): a via from below lands on a track only.
+    pub on_grid: bool,
 }
 
 /// A via a pin may be reached by.
@@ -94,6 +97,9 @@ pub struct AccessCell {
     pub pins: Vec<AccessPin>,
     /// The obstructions.
     pub obstructions: Vec<Piece>,
+    /// True for a macro block or an I/O pad (and the shape of an I/O pin): the layers with the
+    /// rule of tracks do not restrict its access points.
+    pub block: bool,
 }
 
 /// A placed cell.

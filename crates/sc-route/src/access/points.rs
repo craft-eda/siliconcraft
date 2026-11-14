@@ -8,7 +8,8 @@
 //! check of two points), or when a planar stub on a layer in the routing range breaks none. The
 //! search ends after the first pair at which the pin has `k` valid points (the larger of the
 //! published count and the candidate count), so a larger pin may get more than `k`. Pin layers
-//! are tried from the lowest. `POINT_CAP` bounds a pin with thousands of track crossings.
+//! are tried from the lowest. A pin of a cell that is no block takes the on-track type only for
+//! the second coordinate when the next routing layer holds its wires on its tracks. `POINT_CAP` bounds a pin with thousands of track crossings.
 
 use std::collections::BTreeMap;
 
@@ -312,7 +313,16 @@ fn pin_points(ck: &mut Checker<'_, '_>, i: usize, k: usize, out: &mut Vec<Access
         let x_info = &input.layers[usize::from(axes.x_src)];
         let y_info = &input.layers[usize::from(axes.y_src)];
         let mut seen: Vec<(Dbu, Dbu)> = Vec::new();
-        for t1 in 0u8..4 {
+        // A pin of a cell that is no block gets no point whose via would land off the tracks of
+        // the next routing layer when that layer holds its wires on its tracks
+        // (`LEF58_RIGHTWAYONGRIDONLY`): only on-track coordinates of the second axis, as the
+        // reference generator of access points (`OnlyAllowOnGridAccess`).
+        let on_tracks_only = !frame.block
+            && input.layers[usize::from(layer) + 1..]
+                .iter()
+                .find(|l| l.class == LayerClass::Routing)
+                .is_some_and(|l| l.on_grid);
+        for t1 in 0u8..if on_tracks_only { 1 } else { 4 } {
             for t0 in 0u8..4 {
                 let (tx, ty) = if axes.t0_is_y { (t1, t0) } else { (t0, t1) };
                 let mut cands: Vec<(Dbu, Dbu)> = Vec::new();

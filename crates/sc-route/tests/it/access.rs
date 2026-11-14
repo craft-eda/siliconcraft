@@ -49,6 +49,7 @@ fn stack() -> Vec<AccessLayer> {
         width: 40,
         x_tracks: tracks(50, 100),
         y_tracks: tracks(50, 100),
+        on_grid: false,
     };
     let cut = |name: &str| AccessLayer {
         name: name.to_owned(),
@@ -57,6 +58,7 @@ fn stack() -> Vec<AccessLayer> {
         width: 30,
         x_tracks: Vec::new(),
         y_tracks: Vec::new(),
+        on_grid: false,
     };
     vec![
         metal("M1", false),
@@ -161,6 +163,7 @@ fn cell(name: &str, width: i32, pins: Vec<AccessPin>) -> AccessCell {
         size: Point { x: width, y: 300 },
         pins,
         obstructions: Vec::new(),
+        block: false,
     }
 }
 
@@ -262,6 +265,28 @@ fn a_bar_away_from_tracks_and_half_tracks_gets_its_centre() {
         points(&res, 0, 0),
         vec![(120, 50, 2, 0), (120, 150, 2, 0), (120, 250, 2, 0)]
     );
+}
+
+#[test]
+fn a_pin_over_a_layer_that_holds_its_wires_on_the_tracks_gets_points_on_those_tracks_only() {
+    // The bar spans 60 to 140 along y and no track of M2 (50, 150): without the rule it gets its
+    // half-track and boundary points, with the rule none, and a block keeps them; a bar that spans a track gets
+    // the same points either way.
+    let bar = |on_grid: bool, block: bool, y0: i32, y1: i32| {
+        let mut c = cell("c", 100, vec![pin("A", M1, &[r(30, y0, 70, y1)])]);
+        c.block = block;
+        let mut i = input(vec![c], vec![at(0, 0, 0)]);
+        i.layers[usize::from(M2)].on_grid = on_grid;
+        let res = run(&i, Selection::Sat);
+        (points(&res, 0, 0), res.stats.no_access)
+    };
+    assert_eq!(
+        bar(false, false, 60, 140).0,
+        vec![(50, 100, 0, 1), (50, 80, 0, 3), (50, 120, 0, 3)]
+    );
+    assert_eq!(bar(true, false, 60, 140), (Vec::new(), 1));
+    assert_eq!(bar(true, true, 60, 140).0, bar(false, false, 60, 140).0);
+    assert_eq!(bar(true, false, 0, 300).0, bar(false, false, 0, 300).0);
 }
 
 #[test]

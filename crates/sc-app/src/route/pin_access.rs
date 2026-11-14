@@ -15,7 +15,7 @@ use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
 use sc_core::geom::{Point, Rect, turn_rect};
 use sc_core::id::{InstId, LayerId, LibCellId};
-use sc_db::library::{Direction, LayerKind, PinUse, ViaRule};
+use sc_db::library::{Direction, LayerKind, MasterClass, PinUse, ViaRule};
 use sc_db::tracks::{Tracks, tracks_of};
 use sc_db::{Design, LibSet, MasterRef, PlaceStatus, TrackDir};
 use sc_drc::Tech;
@@ -268,6 +268,10 @@ pub(crate) fn build(
             width: l.width,
             x_tracks: tracks(TrackDir::X),
             y_tracks: tracks(TrackDir::Y),
+            on_grid: libs
+                .layer_rules()
+                .get(i)
+                .is_some_and(|x| x.right_way_on_grid_only.is_some()),
         });
     }
     let vias = access_vias(libs);
@@ -288,6 +292,7 @@ pub(crate) fn build(
                     })
                     .collect(),
                 obstructions: pieces(&m.obstructions),
+                block: matches!(m.class, MasterClass::Block | MasterClass::Pad),
             }
         })
         .collect();
@@ -364,6 +369,7 @@ pub(crate) fn build(
                     }],
                 }],
                 obstructions: Vec::new(),
+                block: true,
             });
             u32::try_from(cells.len() - 1).unwrap_or(u32::MAX)
         });
