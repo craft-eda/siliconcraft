@@ -636,14 +636,20 @@ fn map_netlist_of(netlist: &str, areas: &LibCells) -> Result<MapNetlist> {
     })
 }
 
+/// Puts the figures of the netlist file `pre` (the mapped netlist before buffering and sizing)
+/// into `side.map_netlist`, leaving the figures of the final netlist alone.
+fn record_map_netlist(side: &mut Side, pre: &Path, areas: &LibCells) {
+    match read(pre).and_then(|t| map_netlist_of(&t, areas)) {
+        Ok(m) => side.map_netlist = Some(m),
+        Err(e) => side.failed.push(format!("area before buffering: {e:#}")),
+    }
+}
+
 impl Judge<'_> {
     /// The area, cells and flops of the mapped netlist before buffering and sizing, by the same
     /// reader and library cells as the final netlist.
     fn measure_map_netlist(&self, side: &mut Side, netlist: &Path) {
-        match read(netlist).and_then(|t| map_netlist_of(&t, &self.areas)) {
-            Ok(m) => side.map_netlist = Some(m),
-            Err(e) => side.failed.push(format!("area before buffering: {e:#}")),
-        }
+        record_map_netlist(side, netlist, &self.areas);
     }
 }
 
@@ -1291,9 +1297,14 @@ mod tests {
         let f = map_netlist_of(&post, &areas).unwrap();
         assert_eq!((m.cells, m.flops), (2, 1));
         assert!((m.area_um2 - 24.0).abs() < 1e-9 && (f.area_um2 - 31.5).abs() < 1e-9);
+        let dir = tempfile::tempdir().unwrap();
+        let pre_file = dir.path().join("pre.v");
+        std::fs::write(&pre_file, pre).unwrap();
         let mut r = row();
         r.reference.area_um2 = Some(f.area_um2);
-        r.reference.map_netlist = Some(m);
+        record_map_netlist(&mut r.reference, &pre_file, &areas);
+        assert_eq!(r.reference.map_netlist.as_ref(), Some(&m));
+        assert_eq!(r.reference.area_um2, Some(f.area_um2));
         let json = serde_json::to_string(&r).unwrap();
         assert!(
             json.contains("\"map_netlist\":{\"area_um2\":24.0,\"cells\":2,\"flops\":1}"),
