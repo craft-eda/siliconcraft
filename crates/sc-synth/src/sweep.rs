@@ -143,6 +143,7 @@ impl Pass<BitSubject> for RemoveUnread {
 
     fn run(&mut self, subject: &mut BitSubject, env: &mut Env) -> Result<(), Diagnostic> {
         env.job.check()?;
+        let _phase = env.live.phase("unread");
         self.removed.clear();
         let unread = unread_to_remove(&subject.ir, &subject.tops, &subject.kept)?;
         blank_dead(&mut subject.ir, &unread, &subject.tops, &subject.kept)?;
@@ -252,9 +253,10 @@ impl Refinement<BitSubject> for BitRefinement {
         &self,
         before: &BitSubject,
         after: &BitSubject,
-        _env: &Env,
+        env: &Env,
         _patterns: u32,
     ) -> Result<Vec<Mismatch>, Diagnostic> {
+        let _phase = env.live.phase("unread_check");
         let (b, a) = (&before.ir, &after.ir);
         if b.node_count() != a.node_count() {
             return Err(Diagnostic::new(

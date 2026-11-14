@@ -31,8 +31,9 @@ fn env() -> Env {
 }
 
 /// `leaf(clk, rst_n, en, d)`: `q` (reset 0, enable `en`, data `d`), `p` (reset 0, data `q`),
-/// `y = q ^ p`. `top(clk, rst_n, en, x)`: `u1` with `d = 0`, `u2` with `d = x`; both outputs.
-/// So `q` and `p` hold 0 in `u1` only, and `p` only once `q` is known (a chain).
+/// `s` (asynchronous set, so reset value 1, data `s | d`), `s2` (reset value 1, data `s2 & !d`),
+/// `y = q ^ p`, `z = s ^ s2`. `top(clk, rst_n, en, x)`: `u1` with `d = 0`, `u2` with `d = x`.
+/// So `q`, `p` (once `q` is known: a chain) and `s2` hold in `u1` only, and `s` holds 1 in both.
 fn design() -> (BitIr, BModuleId) {
     design_with(Lit::FALSE)
 }
@@ -54,8 +55,23 @@ fn design_with(d1: Lit) -> (BitIr, BModuleId) {
     };
     let (_, q) = ir.dff(leaf, spec(d, Some(en)), "q", None).unwrap();
     let (_, p) = ir.dff(leaf, spec(q, None), "p", None).unwrap();
+    let set = |d| DffSpec {
+        clk,
+        d,
+        en: None,
+        async_ctrl: Some((rst.not(), SetReset::Set)),
+        sync_ctrl: None,
+    };
+    let (ss, s) = ir.dff(leaf, set(Lit::FALSE), "s", None).unwrap();
+    let sd = ir.and(leaf, s.not(), d.not(), None).unwrap().not();
+    ir.set_seq_data(ss, sd).unwrap();
+    let (ss2, s2) = ir.dff(leaf, set(Lit::FALSE), "s2", None).unwrap();
+    let s2d = ir.and(leaf, s2, d.not(), None).unwrap();
+    ir.set_seq_data(ss2, s2d).unwrap();
     let y = ir.xor(leaf, q, p, None).unwrap();
+    let z = ir.xor(leaf, s, s2, None).unwrap();
     ir.add_output(leaf, "y", 0, y).unwrap();
+    ir.add_output(leaf, "z", 0, z).unwrap();
     let top = ir.add_module("top");
     let clk = ir.add_input(top, "clk", 0).unwrap();
     let rst = ir.add_input(top, "rst_n", 0).unwrap();
@@ -65,6 +81,8 @@ fn design_with(d1: Lit) -> (BitIr, BModuleId) {
     let (_, o2) = ir.inst(top, leaf, "u2", &[clk, rst, en, x]).unwrap();
     ir.add_output(top, "y1", 0, o1[0]).unwrap();
     ir.add_output(top, "y2", 0, o2[0]).unwrap();
+    ir.add_output(top, "z1", 0, o1[1]).unwrap();
+    ir.add_output(top, "z2", 0, o2[1]).unwrap();
     (ir, top)
 }
 
@@ -284,8 +302,11 @@ fn same_behaviour((a, ta): (&BitIr, BModuleId), (b, tb): (&BitIr, BModuleId)) ->
     };
     let (mut sa, mut sb) = (new(a), new(b));
     let mut same = true;
-    for _ in 0..40 {
-        let ins = [rnd(), rnd() | rnd() | rnd(), rnd(), rnd()];
+    for cycle in 0..40 {
+        // The first cycle resets every pattern: a register that is claimed to hold its reset
+        // value is then in that state, whatever value (0 or 1) it is reset to.
+        let reset = if cycle == 0 { 0 } else { rnd() | rnd() | rnd() };
+        let ins = [rnd(), reset, rnd(), rnd()];
         same &= sa.cycle(ta, &ins) == sb.cycle(tb, &ins);
     }
     same
@@ -295,9 +316,10 @@ fn same_behaviour((a, ta): (&BitIr, BModuleId), (b, tb): (&BitIr, BModuleId)) ->
 fn per_module_the_registers_stay_because_one_instance_drives_them() {
     let (ir, top) = design();
     let (s, held, removed) = sweep(ir, vec![top]);
-    assert_eq!((held, removed), (0, 0));
+    // `s` holds 1 in both instances, so it goes in the module; the others differ.
+    assert_eq!((held, removed), (1, 1));
     let leaf = s.ir.modules()[0];
-    assert_eq!(names(&s.ir, leaf), ["p", "q"]);
+    assert_eq!(names(&s.ir, leaf), ["p", "q", "s2"]);
 }
 
 #[test]
@@ -305,11 +327,17 @@ fn after_the_inline_only_the_instance_that_holds_loses_its_registers() {
     let (ir, top) = design();
     let (flat, _) = inline_flat(&ir, top, &[]).unwrap();
     let t = flat_top(&flat);
-    assert_eq!(names(&flat, t), ["u1/p", "u1/q", "u2/p", "u2/q"]);
+    assert_eq!(
+        names(&flat, t),
+        [
+            "u1/p", "u1/q", "u1/s", "u1/s2", "u2/p", "u2/q", "u2/s", "u2/s2"
+        ]
+    );
     let (s, held, removed) = sweep(flat, vec![t]);
-    // `u1/p` holds only once `u1/q` is known to hold: both go, in one run.
-    assert_eq!((held, removed), (2, 2));
-    assert_eq!(names(&s.ir, t), ["u2/p", "u2/q"]);
+    // `u1/p` holds only once `u1/q` is known to hold: both go, in one run, with `u1/s2`
+    // (reset value 1) and the two copies of `s` (asynchronous set).
+    assert_eq!((held, removed), (5, 5));
+    assert_eq!(names(&s.ir, t), ["u2/p", "u2/q", "u2/s2"]);
     // The flat body that kept two registers is the hierarchy.
     assert!(same_behaviour((&ir, top), (&s.ir, t)));
 }
@@ -323,7 +351,7 @@ fn the_flat_sweep_is_the_same_at_any_thread_count() {
         let (s, held, removed) = sweep(flat, vec![t]);
         (names(&s.ir, t), held, removed)
     });
-    assert_eq!(got.1, 2);
+    assert_eq!(got.1, 5);
 }
 
 #[test]
@@ -332,4 +360,32 @@ fn the_comparison_sees_a_flat_body_that_is_not_the_hierarchy() {
     let (ir, top) = design();
     let (other, other_top) = design_with(Lit::TRUE);
     assert!(!same_behaviour((&ir, top), (&other, other_top)));
+}
+
+/// The flat register `name`.
+fn flat_reg(ir: &BitIr, m: BModuleId, name: &str) -> Lit {
+    ir.nodes_of(m)
+        .into_iter()
+        .filter(|&n| ir.is_alive(n))
+        .find(|&n| ir.seq_of(n).is_some_and(|s| ir.str(ir.seq_name(s)) == name))
+        .map(|n| Lit::new(n, false))
+        .unwrap()
+}
+
+#[test]
+fn a_register_with_reset_value_1_replaced_by_0_is_seen_by_the_comparison() {
+    // A base case that took every claim as the constant 0 would pass a test whose registers all
+    // reset to 0: here `u1/s` and `u1/s2` reset to 1, and the comparison starts with a reset.
+    let (ir, top) = design();
+    let (flat, _) = inline_flat(&ir, top, &[]).unwrap();
+    let t = flat_top(&flat);
+    for name in ["u1/s", "u1/s2", "u2/s"] {
+        let mut wrong = flat.clone();
+        let q = flat_reg(&wrong, t, name);
+        wrong.replace_uses_many(&[(q, Lit::FALSE)]).unwrap();
+        assert!(!same_behaviour((&ir, top), (&wrong, t)), "{name}");
+        let mut right = flat.clone();
+        right.replace_uses_many(&[(q, Lit::TRUE)]).unwrap();
+        assert!(same_behaviour((&ir, top), (&right, t)), "{name}");
+    }
 }

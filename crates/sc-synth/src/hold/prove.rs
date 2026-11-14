@@ -162,6 +162,8 @@ pub struct Proof {
     pub set: ProofSet,
     /// The rounds run.
     pub rounds: u32,
+    /// The queries run over all rounds (an item whose cone did not change keeps its verdict).
+    pub queries: u32,
     /// The notes `SYN0913`, in module order.
     pub notes: Vec<Diagnostic>,
 }
@@ -186,6 +188,14 @@ enum Verdict {
     Refuted(String),
 }
 
+/// The last round, for the items that need no new proof: the set it proved, its verdicts
+/// and the nodes each cone read.
+struct Reuse<'a> {
+    old: &'a ProofSet,
+    items: &'a [Vec<(Key, Verdict)>],
+    deps: &'a [BTreeMap<Key, Vec<NodeId>>],
+}
+
 /// What a query asks.
 enum Goal {
     /// The next state of the register is the value.
@@ -198,6 +208,11 @@ enum Goal {
 struct ModuleVerdicts {
     module: BModuleId,
     items: Vec<(Key, Verdict)>,
+    /// The substituted nodes that the cone of each item read: the item must be proved again
+    /// when one of them is no longer substituted, and only then.
+    deps: BTreeMap<Key, Vec<NodeId>>,
+    /// The queries that were run (the others kept their verdict).
+    queries: u32,
     work: u64,
 }
 
@@ -412,14 +427,25 @@ impl<'a> Prover<'a> {
         let mut set = start;
         let mut dirty = self.touched(&set);
         let mut results: Vec<Vec<(Key, Verdict)>> = vec![Vec::new(); self.slots()];
+        let mut deps: Vec<BTreeMap<Key, Vec<NodeId>>> = vec![BTreeMap::new(); self.slots()];
+        // The set of the last round, once there was one: the items whose cones do not read a
+        // node that left the substitution keep their verdict (the query is the same).
+        let mut last: Option<ProofSet> = None;
         let mut proof = Proof::default();
         let mut notes: BTreeMap<BModuleId, (u32, u32)> = BTreeMap::new();
         loop {
             job.check()?;
             proof.rounds += 1;
             let mods: Vec<BModuleId> = dirty.iter().copied().collect();
-            for r in self.round(&set, &mods, job)? {
+            let reuse = last.as_ref().map(|old| Reuse {
+                old,
+                items: &results,
+                deps: &deps,
+            });
+            for r in self.round(&set, &mods, job, reuse)? {
+                proof.queries = proof.queries.saturating_add(r.queries);
                 results[r.module.raw() as usize] = r.items;
+                deps[r.module.raw() as usize] = r.deps;
             }
             // Undecided items are dropped; a refutation was an error above. The caller's `rerun`
             // takes the dependents of the dropped items out of the set, so no refutation can
@@ -452,13 +478,9 @@ impl<'a> Prover<'a> {
             }
             self.count_dependents(&set, &next, &dropped, &mut notes);
             dirty = self.reached(&set, &next);
-            // Whatever the next set no longer holds has no verdict.
-            for (i, items) in results.iter_mut().enumerate() {
-                let m = BModuleId::new(u32::try_from(i).unwrap_or(u32::MAX));
-                if dirty.contains(&m) {
-                    items.clear();
-                }
-            }
+            // The verdicts of a module that the change reaches stay until its round gives new
+            // ones: an item that did not read a changed node keeps its verdict in it.
+            last = Some(set);
             set = next;
         }
         proof.set = set;
@@ -496,7 +518,7 @@ impl<'a> Prover<'a> {
     pub fn verify(&self, set: &ProofSet, job: &Job) -> Result<Result<(), String>, Diagnostic> {
         self.base_hyps(set)?;
         let mods: Vec<BModuleId> = self.touched(set).into_iter().collect();
-        for r in self.round(set, &mods, job)? {
+        for r in self.round(set, &mods, job, None)? {
             for (k, v) in r.items {
                 match v {
                     Verdict::Equal => {}
@@ -544,11 +566,14 @@ impl<'a> Prover<'a> {
         set: &ProofSet,
         mods: &[BModuleId],
         job: &Job,
+        reuse: Option<Reuse<'_>>,
     ) -> Result<Vec<ModuleVerdicts>, Diagnostic> {
         let view = View::new(set, self.slots());
+        let old_view = reuse.as_ref().map(|r| View::new(r.old, self.slots()));
         let out = try_map(mods, |_, &m| {
             let child = job.child(None);
-            let mut r = self.check_module(&view, m, &child)?;
+            let again = reuse.as_ref().zip(old_view.as_ref());
+            let mut r = self.check_module(&view, m, &child, again)?;
             r.work = child.progress().done;
             Ok(r)
         })?;
@@ -665,9 +690,27 @@ impl<'a> Prover<'a> {
         view: &View<'_>,
         m: BModuleId,
         job: &Job,
+        again: Option<(&Reuse<'_>, &View<'_>)>,
     ) -> Result<ModuleVerdicts, Diagnostic> {
         let ir = self.ir;
         let sub = self.substitution(view, m);
+        // The nodes that were substituted in the last round and are not now: an item whose
+        // cone did not read one of them, and that was equal, is equal again (the substitution
+        // only shrinks, so a leaf that was free stays free).
+        let changed: Option<BTreeSet<NodeId>> = again.map(|(_, old)| {
+            self.substitution(old, m)
+                .into_iter()
+                .filter(|(n, v)| sub.get(n) != Some(v))
+                .map(|(n, _)| n)
+                .collect()
+        });
+        let keep = |k: Key| -> Option<Vec<NodeId>> {
+            let ((r, _), changed) = again.zip(changed.as_ref())?;
+            let at = m.raw() as usize;
+            let old = r.items.get(at)?.iter().find(|(x, _)| *x == k)?;
+            let d = r.deps.get(at)?.get(&k)?;
+            (old.1 == Verdict::Equal && d.iter().all(|n| !changed.contains(n))).then(|| d.clone())
+        };
         let mut items: Vec<(Key, Verdict)> = Vec::new();
         let mut asks: Vec<(Key, Goal)> = Vec::new();
         let mut unsafe_nodes: Option<(ModIndex, Vec<bool>)> = None;
@@ -703,19 +746,33 @@ impl<'a> Prover<'a> {
         // parallel even when the module is the whole flat design; each has a child job and the
         // work is charged to `job` in query order afterwards, so the verdicts and the work do
         // not depend on the thread count. Memory: threads times one cone plus a solver.
-        let done = try_map(&asks, |_, (_, goal)| {
+        let mut deps: BTreeMap<Key, Vec<NodeId>> = BTreeMap::new();
+        let mut todo: Vec<&(Key, Goal)> = Vec::new();
+        for a in &asks {
+            match keep(a.0) {
+                Some(d) => {
+                    items.push((a.0, Verdict::Equal));
+                    deps.insert(a.0, d);
+                }
+                None => todo.push(a),
+            }
+        }
+        let done = try_map(&todo, |_, (_, goal)| {
             let child = job.child(None);
             let v = self.decide(m, &sub, goal, &child)?;
             Ok((v, child.progress().done))
         })?;
-        for ((k, _), (v, work)) in asks.iter().zip(done) {
+        for (a, ((v, d), work)) in todo.iter().zip(done) {
             job.charge(work)?;
-            items.push((*k, v));
+            items.push((a.0, v));
+            deps.insert(a.0, d);
         }
         items.sort_by_key(|x| x.0);
         Ok(ModuleVerdicts {
             module: m,
             items,
+            deps,
+            queries: u32::try_from(todo.len()).unwrap_or(u32::MAX),
             work: 0,
         })
     }
@@ -798,12 +855,15 @@ impl<'a> Prover<'a> {
         sub: &BTreeMap<NodeId, bool>,
         goal: &Goal,
         job: &Job,
-    ) -> Result<Verdict, Diagnostic> {
+    ) -> Result<(Verdict, Vec<NodeId>), Diagnostic> {
         let mut cone = Cone::new(self.ir, sub);
         let (f, c) = match *goal {
             Goal::Lit(l, c) => (cone.lit(l)?, c),
             Goal::Next(n, c) => (cone.next_state(n)?, c),
         };
+        let mut used = std::mem::take(&mut cone.used);
+        used.sort_unstable();
+        used.dedup();
         let (mut a, ma) = (cone.out, cone.m);
         a.add_output(ma, "o", 0, f)?;
         let mut b = BitIr::new();
@@ -826,7 +886,7 @@ impl<'a> Prover<'a> {
             &mut BatSolver::new(),
             job,
         )?;
-        Ok(match rep.outputs.first().map(|o| &o.1) {
+        let verdict = match rep.outputs.first().map(|o| &o.1) {
             Some(OutStatus::Equal) => Verdict::Equal,
             Some(OutStatus::Differs(cex)) => Verdict::Refuted(format!(
                 "the next-state function or signal is not {} (a counterexample over {} free signals of module {})",
@@ -835,7 +895,8 @@ impl<'a> Prover<'a> {
                 self.ir.module_name(m)
             )),
             _ => Verdict::Undecided,
-        })
+        };
+        Ok((verdict, used))
     }
 }
 
@@ -880,6 +941,8 @@ struct Cone<'a> {
     m: BModuleId,
     map: BTreeMap<NodeId, Lit>,
     leaves: u32,
+    /// The substituted nodes that the copy read.
+    used: Vec<NodeId>,
 }
 
 impl<'a> Cone<'a> {
@@ -895,6 +958,7 @@ impl<'a> Cone<'a> {
             m,
             map,
             leaves: 0,
+            used: Vec::new(),
         }
     }
 
@@ -919,6 +983,7 @@ impl<'a> Cone<'a> {
                     }
                     _ => {
                         if let Some(&v) = self.sub.get(&n) {
+                            self.used.push(n);
                             konst(v)
                         } else {
                             let k = self.leaves;

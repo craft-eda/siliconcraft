@@ -390,7 +390,7 @@ digits = 0
 better = "none"
 
 [[metric]]
-key = "sweep.reset_listed"
+key = "sweep.hold_reset_listed"
 stage = "synth"
 label = "sweep: register bits with a listed reset"
 unit = ""
@@ -398,7 +398,7 @@ digits = 0
 better = "none"
 
 [[metric]]
-key = "sweep.reset_none"
+key = "sweep.hold_reset_none"
 stage = "synth"
 label = "sweep: register bits with no reset"
 unit = ""
@@ -406,7 +406,7 @@ digits = 0
 better = "none"
 
 [[metric]]
-key = "sweep.reset_other"
+key = "sweep.hold_reset_other"
 stage = "synth"
 label = "sweep: register bits with another reset"
 unit = ""
@@ -478,7 +478,7 @@ digits = 0
 better = "none"
 
 [[metric]]
-key = "sweep_flat.reset_listed"
+key = "sweep_flat.hold_reset_listed"
 stage = "synth"
 label = "sweep_flat: register bits with a listed reset"
 unit = ""
@@ -486,7 +486,7 @@ digits = 0
 better = "none"
 
 [[metric]]
-key = "sweep_flat.reset_none"
+key = "sweep_flat.hold_reset_none"
 stage = "synth"
 label = "sweep_flat: register bits with no reset"
 unit = ""
@@ -494,7 +494,7 @@ digits = 0
 better = "none"
 
 [[metric]]
-key = "sweep_flat.reset_other"
+key = "sweep_flat.hold_reset_other"
 stage = "synth"
 label = "sweep_flat: register bits with another reset"
 unit = ""

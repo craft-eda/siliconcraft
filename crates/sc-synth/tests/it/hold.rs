@@ -1297,6 +1297,34 @@ fn hard_design() -> (BitIr, BModuleId, Lit, Lit) {
     (ir, t, hold, hard)
 }
 
+/// `hold` and `anded` (which reads `hard` and itself) and `hard`, whose proof needs a decision.
+#[test]
+fn a_drop_keeps_the_verdict_of_the_items_that_did_not_read_the_dropped_claim() {
+    let mut ir = BitIr::new();
+    let (t, clk, rst, x) = top(&mut ir);
+    let y = ir.add_input(t, "y", 0).unwrap();
+    let hold = async_flop(&mut ir, t, clk, rst, "hold", None, |_, q| q);
+    let hard = async_flop(&mut ir, t, clk, rst, "hard", None, |ir, _| {
+        let a = ir.xor(t, x, y, None).unwrap();
+        let b = ir.and(t, x, y, None).unwrap();
+        ir.and(t, a, b, None).unwrap()
+    });
+    let anded = async_flop(&mut ir, t, clk, rst, "anded", None, |ir, q| {
+        ir.and(t, q, hard, None).unwrap()
+    });
+    observe(&mut ir, t, &[hold, hard, anded]);
+    let node = hard.node();
+    let hook = move |p: &mut HoldConstants| p.extra_claims.push((t, node, false));
+    let (_, pass, r) = prove_run(ir, check_opts(0, false), &hook);
+    r.unwrap();
+    assert_eq!(messages(&pass, "SYN0913").len(), 1);
+    // Round 1: the three claims. Round 2: `hard` is gone, and `anded`, which read it, goes with
+    // it (it rested on it in the fixpoint). `hold` is still claimed and did not read `hard`,
+    // so it keeps its verdict and no query is run: 3 queries, not 4.
+    assert_eq!(pass.proof_rounds, 2);
+    assert_eq!(pass.proof_queries, 3);
+}
+
 #[test]
 fn an_undecided_claim_is_dropped_with_syn0913_and_the_rest_proceeds() {
     let (ir, t, hold, hard) = hard_design();

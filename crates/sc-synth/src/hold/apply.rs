@@ -179,7 +179,7 @@ pub(crate) fn substitute_checked(
 ) -> Result<Propagated, Vec<Diagnostic>> {
     let (subst, tied) = substitute(ir, claims, tops, kept).map_err(|d| vec![d])?;
     tied.verify_premises(ir, tops, kept).map_err(|d| vec![d])?;
-    let reference = tied.reference(&subst).map_err(|d| vec![d])?;
+    let reference = tied.reference_from(subst).map_err(|d| vec![d])?;
     check_propagation(&reference, ir, &tied, opts, job)?;
     Ok(tied)
 }
@@ -217,6 +217,7 @@ pub(super) fn run_proof(
         return Ok(());
     }
     let (tops, kept) = (subject.tops.clone(), subject.kept.clone());
+    let proof_phase = env.live.phase("proof");
     let proof = houdini(
         &env.job,
         HoudiniIn {
@@ -233,13 +234,16 @@ pub(super) fn run_proof(
             measure: false,
         },
     )?;
+    drop(proof_phase);
     h.notes.extend(proof.notes);
     h.proof_rounds = proof.rounds;
+    h.proof_queries = proof.queries;
     h.record.set(Some(proof.set.clone()));
     let claims = proof.set.all_claims();
     if claims.is_empty() {
         return Ok(());
     }
+    let _rewrite_phase = env.live.phase("rewrite");
     let tied = match substitute_checked(&mut subject.ir, &claims, (&tops, &kept), opts, &env.job) {
         Ok(t) => t,
         Err(mut diags) => {
@@ -306,6 +310,7 @@ impl Refinement<BitSubject> for HoldRefinement {
             };
         };
         let (tops, kept) = (&before.tops, &before.kept);
+        let reprove_phase = env.live.phase("reprove");
         let prover = Prover::new(&before.ir, &self.inputs, (tops, kept), &self.opts);
         match prover.verify(&set, &env.job) {
             Err(d) if *d.code() == SYN0912 => {
@@ -315,12 +320,14 @@ impl Refinement<BitSubject> for HoldRefinement {
             Ok(Err(msg)) => return fail(format!("the final set is not proved again: {msg}")),
             Ok(Ok(())) => {}
         }
+        drop(reprove_phase);
+        let _rebuild_phase = env.live.phase("rebuild");
         let claims = set.all_claims();
         let mut expect = before.ir.clone();
         if !claims.is_empty() {
             let (subst, tied) = substitute(&mut expect, &claims, tops, kept)?;
             tied.verify_premises(&expect, tops, kept)?;
-            let reference = tied.reference(&subst)?;
+            let reference = tied.reference_from(subst)?;
             if let Err(diags) = check_propagation(&reference, &expect, &tied, &self.opts, &env.job)
             {
                 return Err(diags.into_iter().next().unwrap_or_else(|| {

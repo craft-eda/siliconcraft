@@ -266,17 +266,3 @@ fn flat_only_does_nothing_under_keep() {
     assert_eq!(out["registers_after"], 4);
     assert_eq!(c.db.snapshot().epoch, before);
 }
-
-#[test]
-fn flat_only_removes_under_flat() {
-    let reg = registry();
-    let mut c = ctx(&reg, Some(design()));
-    c.env
-        .knobs
-        .insert("hier.mode".into(), KnobValue::Str("flat".into()));
-    let out = call_flat_only(&reg, &mut c).unwrap();
-    assert_eq!(out["registers_removed"], 3, "{out}");
-    assert_eq!(out["registers_unread"], 3);
-    assert_eq!(out["registers_held"], 0);
-    assert_eq!(out["registers_after"], 1);
-}

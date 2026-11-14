@@ -251,7 +251,15 @@ impl Propagated {
     /// # Errors
     /// The errors of [`BitIr::replace_uses_many`].
     pub fn reference(&self, before: &BitIr) -> Result<BitIr, Diagnostic> {
-        let mut r = before.clone();
+        self.reference_from(before.clone())
+    }
+
+    /// [`Propagated::reference`] on a Bit IR it may change, so a caller that does not need
+    /// `before` again saves the copy.
+    ///
+    /// # Errors
+    /// The errors of [`BitIr::replace_uses_many`].
+    pub fn reference_from(&self, mut r: BitIr) -> Result<BitIr, Diagnostic> {
         let mut direct: BTreeMap<NodeId, Lit> = BTreeMap::new();
         for f in &self.forced {
             direct.insert(f.node, constant_lit(f.value));

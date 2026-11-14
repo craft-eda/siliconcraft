@@ -2609,8 +2609,10 @@ pub(crate) fn compare_netlist(
         )]);
     };
     let hints = Hints::new(gold);
+    let import_span = tracing::info_span!("phase", name = "import").entered();
     let (mut imp, imp_top, nets) =
         import_one(design, top, false, Some(&hints), cover.is_some()).map_err(|e| vec![e])?;
+    drop(import_span);
     let base = gold.node_count();
     let Some(libs) = design.libs.as_deref() else {
         return Err(vec![Diagnostic::new(
@@ -2631,6 +2633,7 @@ pub(crate) fn compare_netlist(
         && let Some(hc) = hold
     {
         let hint = lacking(&gold, &imp, &by_name);
+        let _hold_span = tracing::info_span!("phase", name = "hold_golden").entered();
         let held = crate::hold::check::hold_golden(
             &mut gold,
             &hint,
@@ -2653,6 +2656,7 @@ pub(crate) fn compare_netlist(
     if pass == Pass::Check {
         let top_name = imp.module_name(imp_top).to_owned();
         let boundaries = applied;
+        let unread_span = tracing::info_span!("phase", name = "drop_unread").entered();
         done.unread = drop_unread(
             &mut gold,
             &mut imp,
@@ -2661,6 +2665,7 @@ pub(crate) fn compare_netlist(
             (&top_name, &mut blanked),
             boundaries,
         );
+        drop(unread_span);
         // A frozen Word IR without the module of the top compares nothing.
         if !gold
             .modules()

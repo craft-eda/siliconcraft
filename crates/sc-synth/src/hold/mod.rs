@@ -100,6 +100,8 @@ pub struct HoldConstants {
     record: HoldRecord,
     /// The rounds of the prover in the last run.
     pub proof_rounds: u32,
+    /// The SAT queries of the prover in the last run.
+    pub proof_queries: u32,
     /// The register bits of the last run that were proved to hold their reset value and
     /// replaced by it.
     pub replaced: u32,
@@ -163,6 +165,7 @@ impl Pass<BitSubject> for HoldConstants {
         self.rounds = RoundStats::default();
         self.facts = Facts::default();
         self.proof_rounds = 0;
+        self.proof_queries = 0;
         self.replaced = 0;
         self.folded = 0;
         self.record.set(None);
@@ -173,17 +176,21 @@ impl Pass<BitSubject> for HoldConstants {
             ));
             return Ok(());
         }
+        let facts_phase = env.live.phase("facts");
         self.notes.extend(table_notes(ir, &self.inputs));
         self.facts = Facts::compute(ir, &self.inputs, &subject.kept);
         let mods = ir.modules();
         let (facts, ir_ref) = (&self.facts, ir);
         let counts = sc_kernel::try_map(&mods, |_, &m| Ok(classify_module(ir_ref, facts, m)))?;
+        drop(facts_phase);
+        let fixpoint_phase = env.live.phase("fixpoint");
         let opts = rounds::Options {
             limit: self.round_limit,
             measure: self.measure,
             ..rounds::Options::default()
         };
         let done = rounds::rounds(ir_ref, facts, opts)?;
+        drop(fixpoint_phase);
         for (&d, name) in done.stats.dirty.iter().zip(0u32..) {
             env.events.metric(
                 None,

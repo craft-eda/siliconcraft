@@ -280,3 +280,58 @@ fn a_tri_state_port_is_refused_with_its_own_code() {
     assert!(e.message.contains("tri-state port t[0]"), "{}", e.message);
     assert_eq!(c.db.snapshot().epoch, epoch);
 }
+
+/// `leaf(clk, a)` with one flop `q` driving `y`; `top` has `u1` and `u2` of it and reads only
+/// `u1.y`: the flop is read in one instance and not in the other.
+fn one_instance_unread() -> BitIr {
+    let mut ir = BitIr::new();
+    let leaf = ir.add_module("leaf");
+    let clk = ir.add_input(leaf, "clk", 0).unwrap();
+    let a = ir.add_input(leaf, "a", 0).unwrap();
+    let spec = DffSpec {
+        clk,
+        d: a,
+        en: None,
+        async_ctrl: None,
+        sync_ctrl: None,
+    };
+    let (_, q) = ir.dff(leaf, spec, "q", None).unwrap();
+    ir.add_output(leaf, "y", 0, q).unwrap();
+    let top = ir.add_module("top");
+    let clk = ir.add_input(top, "clk", 0).unwrap();
+    let a = ir.add_input(top, "a", 0).unwrap();
+    let (_, o1) = ir.inst(top, leaf, "u1", &[clk, a]).unwrap();
+    ir.inst(top, leaf, "u2", &[clk, a]).unwrap();
+    ir.add_output(top, "y", 0, o1[0]).unwrap();
+    ir
+}
+
+#[test]
+fn the_flat_sweep_removes_what_one_instance_does_not_read_and_the_sweep_before_the_inline_cannot() {
+    let sweep = |c: &mut Ctx, flat_only: bool| {
+        registry()
+            .command("synth.remove_unread")
+            .unwrap()
+            .run_json(c, json!({ "flat_only": flat_only }))
+            .unwrap()
+    };
+    let mut c = ctx(Some(one_instance_unread()), &["top"], true, true);
+    // Per module the flop is read by `u1`, so it stays.
+    let before = sweep(&mut c, false);
+    assert_eq!(before["registers_removed"], 0, "{before}");
+    inline(&mut c).unwrap();
+    let flat = sweep(&mut c, true);
+    assert_eq!(flat["registers_removed"], 1, "{flat}");
+    assert_eq!(flat["registers_unread"], 1);
+    assert_eq!(flat["registers_before"], 2);
+    assert_eq!(flat["registers_after"], 1);
+    let bit = bit_of(&c);
+    let names: Vec<String> = bit
+        .nodes_of(bit.modules()[0])
+        .into_iter()
+        .filter(|&n| bit.is_alive(n))
+        .filter_map(|n| bit.seq_of(n))
+        .map(|s| bit.str(bit.seq_name(s)).to_owned())
+        .collect();
+    assert_eq!(names, ["u1/q"]);
+}

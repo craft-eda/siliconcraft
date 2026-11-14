@@ -298,6 +298,9 @@ fn check_golden_mode(
     job: &Job,
     progress: &(dyn Fn(u64, u64) + Sync),
 ) -> Result<Checked, Vec<Diagnostic>> {
+    // Spans named `phase` are read by the phase recorder (`phases.json`), so the cost of each
+    // part of the check is measured; they cost nothing without a subscriber.
+    let lower_span = tracing::info_span!("phase", name = "golden_lower").entered();
     let mut lowered = lower(
         golden,
         libs,
@@ -312,6 +315,8 @@ fn check_golden_mode(
     // checked here as it is in `synth.lower`, so its folding rules are not trusted: the facts
     // are read again from the result, and every changed module is compared with the lowered
     // module with only those constants substituted.
+    drop(lower_span);
+    let propagate_span = tracing::info_span!("phase", name = "golden_propagate").entered();
     let tops = crate::specialise::tops_in(
         &lowered.bit,
         golden,
@@ -334,6 +339,8 @@ fn check_golden_mode(
         opts,
         job,
     )?;
+    drop(propagate_span);
+    let inline_span = tracing::info_span!("phase", name = "golden_inline").entered();
     let (tops, kept) = if flat {
         let top = crate::inline::single_top(&tops).map_err(|d| vec![d])?;
         let (one, _) = crate::inline::inline_flat(&lowered.bit, top, &kept).map_err(|d| vec![d])?;
@@ -347,7 +354,11 @@ fn check_golden_mode(
     } else {
         (tops, kept)
     };
+    drop(inline_span);
+    let hints_span = tracing::info_span!("phase", name = "golden_hints").entered();
     let hints = subject.map(|(s, t)| golden_hints(&lowered.bit, s, t));
+    drop(hints_span);
+    let compare_span = tracing::info_span!("phase", name = "compare").entered();
     let hold_check = hold.map(|inputs| HoldCheck {
         inputs,
         tops: &tops,
@@ -362,6 +373,7 @@ fn check_golden_mode(
         Pass::Check,
         progress,
     )?;
+    drop(compare_span);
     Ok(Checked {
         modules: c.modules,
         registers: c.registers,
