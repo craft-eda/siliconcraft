@@ -55,6 +55,13 @@ pub struct UnreadRemoval {
     pub registers_unread: u32,
     /// The gates folded by the constants of the hold step.
     pub gates_folded: u32,
+    /// The register bits whose reset is a listed port at its active level (the candidates of the
+    /// hold step), over the modules as they are in the Bit IR (a shared module counts once).
+    pub reset_listed: u32,
+    /// The register bits with no reset, or a constant one: never candidates.
+    pub reset_none: u32,
+    /// The register bits with another reset (`SYN0904`, `SYN0909`, `SYN0910`).
+    pub reset_other: u32,
     /// The AND and XOR gates removed, which fed only unread nodes, in every module (also in a
     /// module that lost no register bit).
     pub gates_removed: u32,
@@ -185,6 +192,9 @@ command = "synth.remove_unread"
                 registers_held: 0,
                 registers_unread: 0,
                 gates_folded: 0,
+                reset_listed: 0,
+                reset_none: 0,
+                reset_other: 0,
                 gates_removed: 0,
                 registers_before: n,
                 registers_after: n,
@@ -204,6 +214,7 @@ command = "synth.remove_unread"
                 .unwrap_or_default(),
         };
         let mut replaced = (0u32, 0u32);
+        let mut kinds = [0u32; 3];
         if SynthKnobs::from_values(&ctx.env.knobs)?.hold_constants {
             let inputs = hold_inputs(&ctx.env.knobs)?;
             let check = CheckKnobs::from_values(&ctx.env.knobs)?;
@@ -219,6 +230,11 @@ command = "synth.remove_unread"
             let (mut hold, refinement) = HoldConstants::proving(inputs, opts);
             run_pass(&mut ctx.env, &mut hold, &mut subject, &refinement)?;
             replaced = (hold.replaced, hold.folded);
+            for (_, c) in &hold.modules {
+                kinds[0] += c.listed;
+                kinds[1] += c.none;
+                kinds[2] += c.other + c.synchroniser + c.kept;
+            }
             for d in hold.notes() {
                 ctx.env.emit(d);
             }
@@ -232,6 +248,9 @@ command = "synth.remove_unread"
             registers_held: replaced.0,
             registers_unread: pass.registers().saturating_sub(replaced.0),
             gates_folded: replaced.1,
+            reset_listed: kinds[0],
+            reset_none: kinds[1],
+            reset_other: kinds[2],
             gates_removed: pass.removed.iter().map(|r| r.gates).sum(),
             registers_before: registers(bit),
             registers_after: registers(&subject.ir),
@@ -241,6 +260,9 @@ command = "synth.remove_unread"
             ("registers_held", out.registers_held),
             ("registers_unread", out.registers_unread),
             ("gates_folded", out.gates_folded),
+            ("reset_listed", out.reset_listed),
+            ("reset_none", out.reset_none),
+            ("reset_other", out.reset_other),
             ("gates_removed", out.gates_removed),
         ] {
             ctx.env

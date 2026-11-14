@@ -390,6 +390,30 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "sweep.reset_listed"
+stage = "synth"
+label = "sweep: register bits with a listed reset"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep.reset_none"
+stage = "synth"
+label = "sweep: register bits with no reset"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep.reset_other"
+stage = "synth"
+label = "sweep: register bits with another reset"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "sweep.gates_removed"
 stage = "synth"
 label = "sweep: gates removed"
@@ -449,6 +473,30 @@ better = "none"
 key = "sweep_flat.gates_folded"
 stage = "synth"
 label = "sweep_flat: gates folded by constants"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep_flat.reset_listed"
+stage = "synth"
+label = "sweep_flat: register bits with a listed reset"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep_flat.reset_none"
+stage = "synth"
+label = "sweep_flat: register bits with no reset"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep_flat.reset_other"
+stage = "synth"
+label = "sweep_flat: register bits with another reset"
 unit = ""
 digits = 0
 better = "none"

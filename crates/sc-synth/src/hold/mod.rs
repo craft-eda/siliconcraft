@@ -60,6 +60,8 @@ pub enum ResetKind {
 /// The register bits of one module by the kind of their reset.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModuleResets {
+    /// Registers with no reset (or a constant one); they are never candidates.
+    pub none: u32,
     /// Resets that are a listed port at its active level.
     pub listed: u32,
     /// Resets that are not (`SYN0904`).
@@ -371,7 +373,7 @@ fn classify_module(ir: &BitIr, facts: &Facts, m: BModuleId) -> ModuleResets {
             info.sync_ctrl.map(|c| c.0),
         );
         match k {
-            ResetKind::None => {}
+            ResetKind::None => out.none += 1,
             ResetKind::Listed => out.listed += 1,
             ResetKind::Other => out.other += 1,
             ResetKind::Synchroniser => out.synchroniser += 1,
