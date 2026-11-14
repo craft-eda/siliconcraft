@@ -10,8 +10,9 @@
 //! wave whichever chunk made it, and the state is the same at any thread count. A wave that fits
 //! one chunk runs on the calling thread.
 //!
-//! Memory: the outputs of one batch are alive together, so the scratch peak is `threads()` times
-//! the output of one chunk, not the output of the widest wave.
+//! Memory: the outputs of one batch are alive together, and a batch is [`BATCH_CHUNKS_PER_THREAD`]
+//! times `threads()` chunks, so the scratch peak is that many times the output of one chunk, not
+//! the output of the widest wave.
 
 use rayon::prelude::*;
 
@@ -19,9 +20,15 @@ use crate::levels::Levels;
 use crate::rows::{compact, cost_ranges_by, row_offsets};
 use crate::sort::sort_by_key;
 
-/// A wave of fewer vertices computes its cost prefix on the calling thread: a data constant,
-/// the cost of the tasks is above the cost of the wave.
-const INLINE_WAVE: usize = 1024;
+use crate::levels::INLINE_WAVE;
+
+/// The chunks of a batch for each thread. The batch ends at a barrier (the serial `append`), so
+/// it waits for its slowest chunk; with several chunks for each thread the pool balances a slow
+/// chunk against the others by work stealing, as it does for the tasks of `cost_ranges`. The
+/// number affects speed and the memory bound only, never a result: the chunks are cut by cost
+/// alone and `append` takes them in chunk order whatever the size of the batch. The value is a speed
+/// setting: the page `technology-mapping` gives the run that supports it.
+pub const BATCH_CHUNKS_PER_THREAD: usize = 4;
 
 /// The vertices of each wave of a [`Levels`], in vertex order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,8 +96,16 @@ pub struct WaveStats {
 /// order, so the state grows in vertex order within a wave. The cost of a vertex is read when
 /// its wave starts, so it may depend on the output of earlier waves.
 ///
-/// What is serial: the cost prefix of a wave under 1024 vertices, the cut of the
+/// What is serial: the cost prefix of a wave under `INLINE_WAVE` (1024) vertices, the cut of the
 /// chunks (a binary search per chunk) and `append`. The caller names its `append` cost.
+///
+/// Memory: a batch is [`BATCH_CHUNKS_PER_THREAD`] times `threads()` chunks, so at most that many
+/// chunk outputs are alive at once.
+///
+/// # Panics
+///
+/// In a debug build, inside a `serial` scope: the levels that make the waves are not covered by
+/// it either.
 pub fn run_waves<S: Sync, T: Send>(
     waves: &Waves,
     state: &mut S,
@@ -100,14 +115,17 @@ pub fn run_waves<S: Sync, T: Send>(
     mut append: impl FnMut(&mut S, &[u32], T),
 ) -> WaveStats {
     let mut tally = WaveStats::default();
-    let batch = crate::pool::threads();
-    let serial = crate::pool::is_serial();
+    debug_assert!(
+        !crate::pool::is_serial(),
+        "`run_waves` is not one of the blocks a `serial` scope covers"
+    );
+    let batch = crate::pool::threads() * BATCH_CHUNKS_PER_THREAD;
     for w in 0..waves.len() {
         let nodes = waves.wave(w);
         tally.waves += 1;
         let ranges = {
             let s: &S = state;
-            let prefix = if nodes.len() < INLINE_WAVE || serial {
+            let prefix = if nodes.len() < INLINE_WAVE {
                 let mut p = Vec::with_capacity(nodes.len() + 1);
                 let mut sum = 0_u32;
                 p.push(0);
@@ -132,18 +150,11 @@ pub fn run_waves<S: Sync, T: Send>(
         }
         tally.split_waves += 1;
         for group in ranges.chunks(batch) {
-            let outs: Vec<T> = if serial {
-                group
-                    .iter()
-                    .map(|r| make(state, &nodes[r.clone()]))
-                    .collect()
-            } else {
-                let s: &S = state;
-                group
-                    .par_iter()
-                    .map(|r| make(s, &nodes[r.clone()]))
-                    .collect()
-            };
+            let s: &S = state;
+            let outs: Vec<T> = group
+                .par_iter()
+                .map(|r| make(s, &nodes[r.clone()]))
+                .collect();
             for (r, out) in group.iter().zip(outs) {
                 append(state, &nodes[r.clone()], out);
             }

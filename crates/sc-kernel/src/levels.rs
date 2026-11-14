@@ -21,7 +21,7 @@ use crate::rows::{compact, cost_ranges, map_range, row_offsets};
 
 /// A wave of fewer vertices runs on the calling thread: a data constant, the cost of the tasks
 /// is above the cost of the wave.
-const INLINE_WAVE: usize = 1024;
+pub(crate) const INLINE_WAVE: usize = 1024;
 
 /// The result of [`levels`].
 #[derive(Clone, Debug, PartialEq, Eq)]

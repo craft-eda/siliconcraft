@@ -345,7 +345,7 @@ type PriceMemo = BTreeMap<(u8, u64), f64>;
 /// The value of `key`: from the memo of the chunk, else from the memo that all chunks share, else
 /// made by `make` and put in both. The value is a pure function of the key, so what the chunks
 /// find in the shared memo, and in what order, does not change a result; the canonical form of a
-/// function of six inputs costs far more than the lookups, and a design has few functions.
+/// function of six inputs costs far more than a lookup.
 fn memoised<V: Copy>(
     local: &mut BTreeMap<(u8, u64), V>,
     shared: &RwLock<BTreeMap<(u8, u64), V>>,
@@ -598,7 +598,7 @@ pub(crate) fn enumerate_timed_slots_with<C: CostModel + ?Sized>(
     let body = Body::new(ir, m, nodes, None);
     let lim = limits((k, keep, slot));
     match t.rank {
-        CutRank::Area => engine_cuts::enumerate(&body, &Priced::new(cost), lim, TASK_COST).0,
+        CutRank::Area => engine_cuts::enumerate(&body, &Priced::new(cost), lim, chunk_cost).0,
         CutRank::Arrival { area_slot } => {
             let rank = Timed {
                 price: Priced::new(cost),

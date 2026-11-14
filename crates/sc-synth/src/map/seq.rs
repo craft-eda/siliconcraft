@@ -953,7 +953,8 @@ pub(in crate::map) fn depths(body: &Body<'_>, cuts: &Cuts, chunk_cost: u64) -> V
         body,
         chunk_cost,
         0_u32,
-        |i| u32::try_from(cuts.set_len(i)).unwrap_or(u32::MAX),
+        // A node reads the leaves of its best cut.
+        |i| cuts.set(i).first().map_or(0, |c| u32::from(c.size())),
         |seen, i| match cuts.set(i) {
             [first, _, ..] => {
                 let deepest = first

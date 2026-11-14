@@ -306,6 +306,7 @@ pub fn map_design_live(
         map_range(items.len(), |k| work_ref.nodes_of(items[k].0).len() as u64)
     };
     let found: Vec<(BModuleId, Cover, multi::PairStats)> = by_share(&costs, Some(live), task)
+        .map_err(|d| vec![d])?
         .into_iter()
         .collect::<Result<_, _>>()
         .map_err(|d| vec![d])?;
@@ -556,7 +557,7 @@ pub(crate) fn seq_stage(
     let mut work = ir.clone();
     let notes = take_clock_gates(&mut work, lib).map_err(|d| vec![d])?;
     progress(0, steps);
-    let (maps, early) = map_seq_windows(&mut work, modules, lib, opts, progress, steps, live);
+    let (maps, early) = map_seq_windows(&mut work, modules, lib, opts, progress, steps, live)?;
     Ok(SeqStage {
         work,
         notes,
@@ -596,14 +597,19 @@ pub(crate) fn relax_note(ir: &BitIr, m: BModuleId, t: &CoverTiming) -> Option<Di
 /// phase `modules` and the large ones `large_modules` (a phase opens on the thread of the
 /// step); one item gets no phase here, its caller times it.
 ///
-/// The items run in no order that a result may depend on: each `f` reads shared data only.
+/// The items run in no order that a result may depend on: each `f` reads shared data only. The
+/// error is the one of the lowest index (`f` itself never fails here).
+///
+/// # Errors
+///
+/// The error of the lowest failing item of the small ones.
 fn by_share<R: Send>(
     costs: &[u64],
     live: Option<&Live>,
     f: impl Fn(usize, u64) -> R + Sync,
-) -> Vec<R> {
+) -> Result<Vec<R>, Diagnostic> {
     if costs.len() == 1 {
-        return vec![f(0, TASK_COST)];
+        return Ok(vec![f(0, TASK_COST)]);
     }
     let total: u64 = costs.iter().sum();
     let t = threads() as u64;
@@ -612,12 +618,9 @@ fn by_share<R: Send>(
     let mut out: Vec<Option<R>> = (0..costs.len()).map(|_| None).collect();
     if !small.is_empty() {
         let _p = live.map(|l| l.phase("modules"));
-        let done: Result<Vec<R>, Diagnostic> =
-            try_map_costed(&small, |&k| costs[k], |_, &k| Ok(f(k, u64::MAX)));
-        if let Ok(done) = done {
-            for (&k, r) in small.iter().zip(done) {
-                out[k] = Some(r);
-            }
+        let done = try_map_costed(&small, |&k| costs[k], |_, &k| Ok(f(k, u64::MAX)))?;
+        for (&k, r) in small.iter().zip(done) {
+            out[k] = Some(r);
         }
     }
     if !large.is_empty() {
@@ -626,7 +629,7 @@ fn by_share<R: Send>(
             out[k] = Some(f(k, TASK_COST));
         }
     }
-    out.into_iter().flatten().collect()
+    Ok(out.into_iter().flatten().collect())
 }
 
 /// The sequential maps of the modules done, and the error that ended the pass, if any.
@@ -651,7 +654,7 @@ fn map_seq_windows(
     progress: &(dyn Fn(u64, u64) + Sync),
     steps: u64,
     live: &Live,
-) -> Windowed {
+) -> Result<Windowed, Vec<Diagnostic>> {
     let window = sc_kernel::threads();
     let mut maps: Vec<SeqMap> = Vec::with_capacity(modules.len());
     let mut early: Option<Vec<Diagnostic>> = None;
@@ -698,6 +701,7 @@ fn map_seq_windows(
                     ),
                 }
             })
+            .map_err(|d| vec![d])?
             .into_iter();
             pending
                 .iter()
@@ -721,5 +725,5 @@ fn map_seq_windows(
         }
         start = end;
     }
-    (maps, early)
+    Ok((maps, early))
 }

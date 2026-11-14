@@ -35,6 +35,8 @@
     reason = "a cut has at most six leaves, a module has fewer than MAX_NODES nodes, and a, b, i, j, k are cuts, cursors and the leaf limit of a merge, and every node a lookup asks for is in the sorted ID list that was built from the same module"
 )]
 
+use std::sync::Mutex;
+
 use sc_bit::{BitIr, Lit, NodeId};
 use sc_kernel::{WaveStats, map_range, run_waves};
 
@@ -97,6 +99,10 @@ struct State<'a, R: Ranking> {
     k: usize,
     keep: usize,
     slot: bool,
+    /// The scratch of the chunks that are done, taken again by the next chunk: a memo of prices
+    /// then lives for the whole enumeration on a thread, not for one chunk. A scratch is a memo of
+    /// pure functions, so which chunk gets which scratch does not change a result.
+    pool: Mutex<Vec<R::Scratch>>,
 }
 
 /// What a chunk made, in the order of its nodes.
@@ -125,6 +131,7 @@ pub(in crate::map) fn enumerate<R: Ranking>(
         k: usize::from(limits.k.clamp(2, MAX_LEAVES as u8)),
         keep: usize::from(limits.keep.max(1)),
         slot: limits.slot,
+        pool: Mutex::new(Vec::new()),
     };
     let stats = run_waves(
         &body.waves,
@@ -160,7 +167,12 @@ fn trivial(raw: u32) -> Cut {
 }
 
 fn make<R: Ranking>(st: &State<'_, R>, chunk: &[u32]) -> Out<R::Aux> {
-    let mut sc = st.rank.scratch();
+    let mut sc = st
+        .pool
+        .lock()
+        .ok()
+        .and_then(|mut p| p.pop())
+        .unwrap_or_else(|| st.rank.scratch());
     let mut out = Out {
         cuts: Vec::new(),
         len: Vec::with_capacity(chunk.len()),
@@ -188,6 +200,9 @@ fn make<R: Ranking>(st: &State<'_, R>, chunk: &[u32]) -> Out<R::Aux> {
         out.len.push((out.cuts.len() - before) as u32);
         out.flow.push(flow);
         out.aux.push(aux);
+    }
+    if let Ok(mut p) = st.pool.lock() {
+        p.push(sc);
     }
     out
 }

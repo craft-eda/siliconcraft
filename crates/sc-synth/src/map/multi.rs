@@ -396,6 +396,7 @@ fn without_inner_pairs(
         let edges = edges_into(ir, root, other, leaves);
         edges > 0 && cuts.uses(NodeId::new(other)) <= edges
     };
+    // The unit of `chunk_cost` here is a group: one cone search each.
     let ranges = chunks(all.len(), chunk_cost);
     let kept: Vec<Vec<bool>> = map_range(ranges.len(), |k| {
         // A pair has a wiring for each cell, so the cone search runs once for each pair in the
@@ -416,7 +417,7 @@ fn without_inner_pairs(
     all
 }
 
-/// The ranges of `n` items in chunks of `chunk_cost` items.
+/// The ranges of `n` items in chunks of `chunk_cost` items (the caller says what an item is).
 fn chunks(n: usize, chunk_cost: u64) -> Vec<Range<usize>> {
     let step = usize::try_from(chunk_cost.max(1)).unwrap_or(usize::MAX);
     (0..n.div_ceil(step))
@@ -426,6 +427,7 @@ fn chunks(n: usize, chunk_cost: u64) -> Vec<Range<usize>> {
 
 /// Sets [`Group::negated_sources`] of every group.
 fn mark_negated_sources(ir: &BitIr, all: &mut [Group], chunk_cost: u64) {
+    // The unit of `chunk_cost` here is a group.
     let mut bounds: Vec<usize> = chunks(all.len(), chunk_cost)
         .into_iter()
         .map(|r| r.start)

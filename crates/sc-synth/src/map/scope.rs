@@ -407,7 +407,8 @@ pub fn cover_region(
             rank: run.rank,
         },
         false,
-        sc_kernel::TASK_COST,
+        // The region is covered inside a task of a module: its waves run whole on that thread.
+        u64::MAX,
     );
     let timed = Timed {
         model: run.model,

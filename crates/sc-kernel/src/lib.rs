@@ -82,4 +82,4 @@ pub use sc_db::Csr;
 pub use scan::exclusive_scan;
 pub use sort::{sort_by, sort_by_key};
 pub use view::{Chunked, View};
-pub use waves::{WaveStats, Waves, run_waves};
+pub use waves::{BATCH_CHUNKS_PER_THREAD, WaveStats, Waves, run_waves};

@@ -447,3 +447,43 @@ fn context_nodes_are_leaves_and_only_active_nodes_get_cuts() {
         "context has no cuts to map"
     );
 }
+
+/// 300 inputs and 30 000 gates over distinct pairs of them: one wide wave, far above the cost of
+/// a chunk.
+fn wide() -> (BitIr, BModuleId) {
+    let (mut ir, m, i) = module(300);
+    'pairs: for a in 0..i.len() {
+        for b in a + 1..i.len() {
+            if ir.node_count() > 30_300 {
+                break 'pairs;
+            }
+            ir.and(m, i[a], i[b], None).unwrap();
+        }
+    }
+    (ir, m)
+}
+
+#[test]
+fn a_module_that_runs_as_one_task_among_others_runs_its_waves_whole() {
+    let (ir, m) = wide();
+    let nodes = ir.nodes_of(m);
+    let waves_split = |chunk: u64| {
+        priced(&ir, m, &nodes, (6, 8, false), &MinArea::new(lib()), chunk)
+            .1
+            .split_waves
+    };
+    let cost = nodes.len() as u64;
+    sc_kernel::run_at(8, || {
+        // Alone, the body is cut into chunks that fill the pool.
+        let alone = crate::map::by_share(&[cost], None, |_, c| waves_split(c)).unwrap();
+        assert!(alone[0] > 0, "{alone:?}");
+        // Eight modules of this size: each is at most the fair share, so none splits a wave.
+        let beside = crate::map::by_share(&[cost; 8], None, |_, c| waves_split(c)).unwrap();
+        assert_eq!(beside, vec![0; 8]);
+        // One module above the fair share runs alone and splits; the small ones do not.
+        let mixed =
+            crate::map::by_share(&[cost * 20, cost, cost], None, |_, c| waves_split(c)).unwrap();
+        assert!(mixed[0] > 0 && mixed[1] == 0 && mixed[2] == 0, "{mixed:?}");
+    })
+    .unwrap();
+}
