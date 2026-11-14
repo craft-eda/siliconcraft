@@ -2521,3 +2521,39 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod hier_instance_tests {
+    use super::*;
+    use sc_tiles::hier::{DIMMED, HCell, HierTile, MACRO, SELECTED};
+
+    #[test]
+    fn the_class_of_a_cell_keeps_its_hue_and_the_selected_dimmed_and_macro_bits() {
+        let t = HierTile {
+            cells: vec![
+                HCell {
+                    class: 3 | SELECTED,
+                    rect: [0, 0, 10, 10],
+                },
+                HCell {
+                    class: 5 | DIMMED,
+                    rect: [20, 0, 30, 10],
+                },
+                HCell {
+                    class: 7 | MACRO | SELECTED,
+                    rect: [40, 0, 50, 10],
+                },
+            ],
+            ..HierTile::default()
+        };
+        let v = hier_instances(&t, [0, 0], None);
+        let word = |i: usize| v[i].meta[0];
+        assert_eq!(word(0) & 0xf, 3);
+        assert_eq!((word(0) >> 4) & 1, 1, "selected");
+        assert_eq!((word(1) >> 5) & 1, 1, "outside the selection");
+        assert_eq!(word(1) & 0xf, 5, "the hue stays");
+        assert_eq!(word(2) & 0xf, 7);
+        assert_ne!(word(2) & HIER_MACRO, 0);
+        assert_eq!(word(0) & HIER_MACRO, 0);
+    }
+}

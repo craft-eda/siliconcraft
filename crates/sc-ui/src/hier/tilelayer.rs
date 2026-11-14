@@ -255,3 +255,39 @@ pub fn hud(
         !c.hier.colours.selection.is_empty(),
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hier::wire::ColourWire;
+    use crate::hier::{Answer, Ask, Reply};
+
+    #[test]
+    fn the_layer_keeps_the_hues_under_a_selection_and_dims_by_strength() {
+        let style = crate::view_style::overlay_style(&egui::Context::default());
+        let mut h = Hier::new("c");
+        assert!(draw_params(&h, &style, 1.0).is_none());
+        h.apply(
+            0.0,
+            "c",
+            Answer {
+                ask: Ask::Colour {
+                    cid: "c".into(),
+                    params: serde_json::json!({}),
+                },
+                reply: Reply::Colour(ColourWire {
+                    version: 1,
+                    digest: "abc".into(),
+                    selection: vec![3],
+                    ..ColourWire::default()
+                }),
+            },
+        );
+        assert_eq!(group_name(&h).as_deref(), Some("hier-abc"));
+        let d = draw_params(&h, &style, 1.0).unwrap();
+        // Nothing, the twelve hues and the selection colour: no colour of the dimmed class.
+        assert_eq!(d.colors.len(), 14);
+        assert!((d.dim - SELECTION_DIM).abs() < f32::EPSILON);
+        assert!(d.colors[1..13].iter().all(|c| c[3] > 0.99));
+    }
+}

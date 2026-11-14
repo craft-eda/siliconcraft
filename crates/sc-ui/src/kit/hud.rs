@@ -249,6 +249,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_right_item_sits_at_the_edge_and_never_covers_an_item_of_the_flow() {
+        let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        let mut flow = Flow::new(area);
+        let left = flow.place(Vec2::new(300.0, 200.0));
+        let bottom = flow.place_right(Vec2::new(300.0, 100.0), false);
+        assert!((bottom.right() - (area.right() - MARGIN)).abs() < 1e-3);
+        assert!((bottom.bottom() - (area.bottom() - MARGIN)).abs() < 1e-3);
+        assert!(!bottom.intersects(left));
+        let top = flow.place_right(Vec2::new(300.0, 100.0), true);
+        assert!((top.top() - (area.top() + MARGIN)).abs() < 1e-3);
+        // A narrow canvas where the flow's item reaches the right edge: the right item moves up
+        // past it instead of covering it.
+        let narrow = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 600.0));
+        let mut flow = Flow::new(narrow);
+        let wide = flow.place(Vec2::new(300.0, 120.0));
+        let r = flow.place_right(Vec2::new(300.0, 100.0), false);
+        assert!(!r.intersects(wide), "{r:?} covers {wide:?}");
+    }
+
+    #[test]
     fn a_scale_bar_is_a_round_length_that_fits() {
         assert!((nice_um(70.0) - 50.0).abs() < 1e-9);
         assert!((nice_um(250.0) - 200.0).abs() < 1e-9);
