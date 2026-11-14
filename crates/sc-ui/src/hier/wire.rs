@@ -69,6 +69,9 @@ pub struct Node {
     pub centre: Option<[i32; 2]>,
     /// With a filter: the matches the parent has beyond the ones shown (on the last shown).
     pub more: Option<u32>,
+    /// With a filter: the characters of the instance name and of the module that matched (indices
+    /// in characters, from the server).
+    pub hits: [Vec<u32>; 2],
 }
 
 fn field<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
@@ -77,6 +80,16 @@ fn field<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
         .iter()
         .find(|f| f["name"] == k)
         .and_then(|f| f["value"].as_str())
+}
+
+fn positions(v: &Value) -> Vec<u32> {
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|p| p.as_u64().and_then(|p| u32::try_from(p).ok()))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// A node from an item of `design.find`, an entry of a page or the answer of `design.object`.
@@ -117,6 +130,10 @@ pub fn node_of(v: &Value) -> Node {
             Some([it.next()??, it.next()??])
         }),
         more: field(v, "more").and_then(|x| x.parse().ok()),
+        hits: [
+            positions(&v["positions"]),
+            positions(&v["module_positions"]),
+        ],
     }
 }
 
@@ -263,7 +280,7 @@ pub enum Ask {
         sort: Sort,
         after: u64,
     },
-    /// A page of matches of a pattern (a glob), with their ancestors.
+    /// A page of matches of a pattern (fuzzy, the one matcher of names), with their ancestors.
     Find {
         cid: String,
         pat: String,
@@ -419,7 +436,8 @@ pub fn serve(api: &Api, ask: Ask) -> Answer {
             },
         ),
         Ask::Find { cid, pat, after } => {
-            let mut p = json!({"kind": "hier_node", "name": pat, "limit": PAGE, "fields": FIELDS});
+            let mut p = json!({"kind": "hier_node", "name": pat, "match": "fuzzy", "limit": PAGE,
+                               "fields": FIELDS});
             if let Some(a) = after {
                 p["after"] = json!(a);
             }
@@ -437,7 +455,7 @@ pub fn serve(api: &Api, ask: Ask) -> Answer {
             api,
             cid,
             "design.find",
-            &json!({"kind": "hier_node", "name": pat, "count": true}),
+            &json!({"kind": "hier_node", "name": pat, "match": "fuzzy", "count": true}),
             |v| Reply::Count(v["count"].as_u64().unwrap_or(0)),
         ),
         Ask::Colour { cid, params } => cmd(api, cid, "view.colour", params, colour_reply),
@@ -493,8 +511,8 @@ pub fn serve(api: &Api, ask: Ask) -> Answer {
             parent,
             after,
         } => {
-            let mut p = json!({"kind": "hier_node", "name": pat, "under": format!("hier:{parent}"),
-                               "limit": PAGE, "fields": FIELDS});
+            let mut p = json!({"kind": "hier_node", "name": pat, "match": "fuzzy",
+                               "under": format!("hier:{parent}"), "limit": PAGE, "fields": FIELDS});
             if let Some(a) = after {
                 p["after"] = json!(a);
             }

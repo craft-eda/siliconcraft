@@ -1,6 +1,9 @@
-//! The filter of the Layers tab: it matches layer, kind and rule names. A group whose title
-//! matches shows all its rows; a row shown because only a kind matches is open with the matching
-//! kinds only.
+//! The filter of the Layers tab: it matches layer, kind and rule names with the one fuzzy matcher
+//! of names (`sc_core::fuzzy`, as `design.find` and the hierarchy filter: the characters of a term
+//! in order, so `mt1` finds `metal1`). A group whose title matches in one run shows all its rows (see
+//! [`title_hit`]); a row shown because only a kind matches is open with the matching kinds only.
+
+use sc_core::fuzzy::Fuzzy;
 
 use super::{GroupId, Item, LayerState};
 
@@ -23,35 +26,44 @@ impl Shown {
     }
 }
 
-/// The terms of a filter text: split at commas and spaces, lower case, empty ones dropped.
+/// The terms of a filter text: split at commas and spaces, empty ones dropped. A term in lower case
+/// ignores case (smart case of the matcher).
 #[must_use]
 pub fn terms(q: &str) -> Vec<String> {
     q.split([',', ' '])
-        .map(|t| t.trim().to_lowercase())
+        .map(|t| t.trim().to_owned())
         .filter(|t| !t.is_empty())
         .collect()
 }
 
-/// True when `name` contains one of `terms`.
+/// True when `name` holds one of `terms` (the one fuzzy matcher of names).
 #[must_use]
 pub fn hit(terms: &[String], name: &str) -> bool {
-    let n = name.to_lowercase();
-    terms.iter().any(|t| n.contains(t.as_str()))
+    terms
+        .iter()
+        .filter_map(|t| Fuzzy::new(t))
+        .any(|mut f| f.score(name).is_some())
 }
 
-/// The byte ranges of `name` that match a term, for the highlight; non-overlapping, ascending.
+/// True when a term matches the group title `title` in one run (the positions the one matcher
+/// returns are neighbours, so `place` or `ment` on `Placement`): the whole group is then shown. A
+/// scattered match (`met` on `Placement`) shows only the rows that match themselves.
+#[must_use]
+pub fn title_hit(terms: &[String], title: &str) -> bool {
+    terms
+        .iter()
+        .filter_map(|t| Fuzzy::new(t).and_then(|mut f| f.positions(title)))
+        .any(|(_, pos)| pos.windows(2).all(|w| w[1] == w[0] + 1))
+}
+
+/// The byte ranges of `name` of the characters the terms matched, for the highlight;
+/// non-overlapping, ascending.
 #[must_use]
 pub fn ranges(terms: &[String], name: &str) -> Vec<(usize, usize)> {
-    let low = name.to_lowercase();
-    if low.len() != name.len() {
-        return Vec::new();
-    }
     let mut out: Vec<(usize, usize)> = Vec::new();
     for t in terms {
-        let mut at = 0;
-        while let Some(p) = low[at..].find(t.as_str()) {
-            out.push((at + p, at + p + t.len()));
-            at += p + t.len();
+        if let Some((_, pos)) = Fuzzy::new(t).and_then(|mut f| f.positions(name)) {
+            out.extend(sc_core::fuzzy::byte_ranges(name, &pos));
         }
     }
     out.sort_unstable();
@@ -88,7 +100,7 @@ impl LayerState {
                 }
                 continue;
             }
-            let group_hit = hit(&t, g.id.title());
+            let group_hit = title_hit(&t, g.id.title());
             for i in &g.items {
                 let name_hit = group_hit || hit(&t, &i.name);
                 let kinds: Vec<usize> = if name_hit {

@@ -816,11 +816,12 @@ pub fn show(
     let st = style_for(&ctx);
     let role = |r: ObjectRole| st.object(r).stroke.color;
     ui.painter().rect_filled(rect, 0.0, st.background);
+    let cam = c.cam;
     let cb = tile_callback(
         c,
         &ctx,
         &plan,
-        (origin_px, size_px),
+        (&cam, origin_px, size_px),
         ppp,
         (ctree, drc, hier),
     );
@@ -992,15 +993,15 @@ pub(crate) fn hier_draw(
     )
 }
 
-/// The paint callback of the tiles of a frame: the plan of `c` with the viewport `(origin_px,
-/// size_px)` in physical pixels, the styles of `ctx`, the layers of `c` and the clock tree, rule
-/// check and hierarchy layers `extra`. It takes the GPU work of the core. The canvas paints with
+/// The paint callback of the tiles of a frame: the plan of `c` seen by the camera `cam` with the
+/// viewport `(origin_px, size_px)` in physical pixels, the styles of `ctx`, the layers of `c` and
+/// the clock tree, rule check and hierarchy layers. It takes the GPU work of the core. The canvas paints with
 /// it and so do the render tests.
 pub(crate) fn tile_callback(
     c: &mut Connected,
     ctx: &egui::Context,
     plan: &Plan,
-    (origin_px, size_px): ([f32; 2], [f32; 2]),
+    (cam, origin_px, size_px): (&Camera, [f32; 2], [f32; 2]),
     ppp: f64,
     (ctree, drc, hier): (
         Option<crate::tiles::gpu::CtreeDraw>,
@@ -1014,9 +1015,9 @@ pub(crate) fn tile_callback(
         die: Some(c.die().map(|v| v.round() as i64)),
         work: c.core.take_gpu_work(),
         draws: plan.draws.clone(),
-        scale: (c.cam.scale * ppp) as f32,
+        scale: (cam.scale * ppp) as f32,
         view: size_px,
-        center: c.cam.center,
+        center: cam.center,
         origin_px,
         vis: c.visibility(),
         placement: placement_styles(&st),

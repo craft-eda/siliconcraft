@@ -31,6 +31,7 @@ fn node(id: u32, name: &str, parent: Option<u32>, depth: u32, children: u32, cel
         levels: 4,
         centre: None,
         more: None,
+        hits: [Vec::new(), Vec::new()],
     }
 }
 
@@ -463,13 +464,13 @@ fn the_filter_is_sent_when_the_text_has_been_still_and_keeps_the_ancestors() {
         find,
         Ask::Find {
             cid: CID.into(),
-            pat: "*a*".into(),
+            pat: "A".into(),
             after: None
         }
     );
     assert!(asks.contains(&Ask::Count {
         cid: CID.into(),
-        pat: "*a*".into()
+        pat: "A".into()
     }));
     assert!(h.filtering());
     h.apply(
@@ -478,7 +479,7 @@ fn the_filter_is_sent_when_the_text_has_been_still_and_keeps_the_ancestors() {
         Answer {
             ask: Ask::Count {
                 cid: CID.into(),
-                pat: "*a*".into(),
+                pat: "A".into(),
             },
             reply: Reply::Count(3),
         },
@@ -534,7 +535,7 @@ fn the_filter_is_sent_when_the_text_has_been_still_and_keeps_the_ancestors() {
     assert!(
         asks.contains(&Ask::Find {
             cid: CID.into(),
-            pat: "*a*".into(),
+            pat: "A".into(),
             after: Some("hier:5".into())
         }),
         "{asks:?}"
@@ -545,7 +546,7 @@ fn the_filter_is_sent_when_the_text_has_been_still_and_keeps_the_ancestors() {
         Answer {
             ask: Ask::Find {
                 cid: CID.into(),
-                pat: "*a*".into(),
+                pat: "A".into(),
                 after: Some("hier:5".into()),
             },
             reply: Reply::Found(vec![], None),
@@ -591,7 +592,7 @@ fn enter_selects_every_match_reading_the_pages_to_the_end() {
         asks,
         [Ask::Select {
             cid: CID.into(),
-            params: json!({"op": "set", "pattern": "*x*"})
+            params: json!({"op": "set", "pattern": "x", "match": "fuzzy"})
         }],
         "one request, no node list"
     );
@@ -640,7 +641,7 @@ fn a_parent_with_more_matches_gets_its_row_with_the_number_and_asks_its_own_page
     assert!(
         asks.iter().any(|a| matches!(
             a,
-            Ask::FindUnder { parent: 1, pat, .. } if pat == "*x*"
+            Ask::FindUnder { parent: 1, pat, .. } if pat == "x"
         )),
         "{asks:?}"
     );
@@ -1069,6 +1070,62 @@ fn a_click_on_a_cell_selects_the_hierarchy_of_its_cluster() {
         cid: CID.into(),
         params: json!({"op": "set", "nodes": [0]})
     }));
+}
+
+/// I1: a click waits for the colours of its chain; a hover of another cell whose chain also waits
+/// does not replace it, and the click selects once the colours come.
+#[test]
+fn a_hover_while_a_click_waits_for_its_colours_does_not_lose_the_click() {
+    let mut h = model();
+    tree3(&mut h);
+    set_state(&mut h, state(1, &[(1, 2, false)], &[]));
+    let pick = Ask::Owner {
+        cid: CID.into(),
+        row: 77,
+        why: Why::Pick(false),
+    };
+    h.apply(
+        2.1,
+        CID,
+        Answer {
+            ask: pick,
+            reply: Reply::Chain(vec![
+                node(0, "top", None, 0, 3, 1000),
+                node(1, "a", Some(0), 1, 2, 600),
+                node(4, "a1", Some(1), 2, 0, 400),
+            ]),
+        },
+    );
+    // The pointer moves to a cell of b before the colours arrive.
+    h.hover_cell(Some(88));
+    h.apply(
+        2.2,
+        CID,
+        Answer {
+            ask: Ask::Owner {
+                cid: CID.into(),
+                row: 88,
+                why: Why::Hover,
+            },
+            reply: Reply::Chain(vec![
+                node(0, "top", None, 0, 3, 1000),
+                node(2, "b", Some(0), 1, 0, 300),
+            ]),
+        },
+    );
+    assert!(!h.tick(2.25).iter().any(|a| matches!(a, Ask::Select { .. })));
+    shown(
+        &mut h,
+        &[(0, None), (1, Some((2, 1))), (4, Some((2, 1))), (2, None)],
+    );
+    assert!(
+        h.tick(2.3).contains(&Ask::Select {
+            cid: CID.into(),
+            params: json!({"op": "set", "nodes": [1]})
+        }),
+        "the click is not lost"
+    );
+    assert_eq!(h.hover, Some((88, 2)), "and the hover is shown too");
 }
 
 #[test]

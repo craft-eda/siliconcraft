@@ -688,14 +688,13 @@ fn draw_served(
     plan: &super::Plan,
     ppp: f32,
 ) -> Vec<u8> {
-    c.cam = *cam;
     let hier = crate::canvas::hier_draw(c, ctx, f64::from(ppp));
     assert!(hier.is_some(), "the canvas draws the hierarchy layer");
     let cb = crate::canvas::tile_callback(
         c,
         ctx,
         plan,
-        ([0.0; 2], [SIZE as f32; 2]),
+        (cam, [0.0; 2], [SIZE as f32; 2]),
         f64::from(ppp),
         (None, None, hier),
     );

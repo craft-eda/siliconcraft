@@ -26,10 +26,37 @@ pub fn hues(ctx: &egui::Context) -> [Color32; 12] {
     crate::view_style::overlay_style(ctx).series.hier
 }
 
-/// `text` as one line in the data font with the first place of `needle` marked.
+/// The positions `pos` (characters of `full`, ascending) as positions in `shown`, the text the row
+/// shows: `full` itself, or `full` cut once with `…` (in its middle or at its end); a character
+/// that was cut out has none.
+fn shown_positions(full: &str, shown: &str, pos: &[u32]) -> Vec<u32> {
+    if full == shown {
+        return pos.to_vec();
+    }
+    let n = full.chars().count() as u32;
+    let s: Vec<char> = shown.chars().collect();
+    let Some(cut) = s.iter().position(|c| *c == '…') else {
+        return Vec::new();
+    };
+    let (head, tail) = (cut as u32, (s.len() - cut - 1) as u32);
+    pos.iter()
+        .filter_map(|&p| {
+            if p < head {
+                Some(p)
+            } else if p >= n.saturating_sub(tail) && tail > 0 {
+                Some(p - (n - tail) + head + 1)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// `text` as one line in the data font with the characters at `pos` (as the server matched them,
+/// in characters) marked in the kit `.match` style.
 fn marked(
     text: &str,
-    needle: Option<&str>,
+    pos: &[u32],
     font: &egui::FontId,
     base: Color32,
     hit: Color32,
@@ -37,31 +64,22 @@ fn marked(
 ) -> LayoutJob {
     let mut job = LayoutJob::default();
     let plain = TextFormat::simple(font.clone(), base);
-    let found = needle.and_then(|n| {
-        let lower = text.to_lowercase();
-        // Only when lower casing kept the length, so the byte range is the same in the text.
-        (lower.len() == text.len())
-            .then(|| lower.find(n))
-            .flatten()
-            .map(|i| (i, i + n.len()))
-    });
-    match found {
-        Some((a, b)) if text.is_char_boundary(a) && text.is_char_boundary(b) => {
-            job.append(&text[..a], 0.0, plain.clone());
-            job.append(
-                &text[a..b],
-                0.0,
-                // The kit `.match` style: the accent as a soft background, strong text, an accent
-                // underline.
-                TextFormat {
-                    background: accent.gamma_multiply(0.22),
-                    underline: egui::Stroke::new(1.0, accent),
-                    ..TextFormat::simple(font.clone(), hit)
-                },
-            );
-            job.append(&text[b..], 0.0, plain);
+    // The kit `.match` style: the accent as a soft background, strong text, an accent underline.
+    let mark = TextFormat {
+        background: accent.gamma_multiply(0.22),
+        underline: egui::Stroke::new(1.0, accent),
+        ..TextFormat::simple(font.clone(), hit)
+    };
+    let mut at = 0;
+    for (a, b) in sc_core::fuzzy::byte_ranges(text, pos) {
+        if a > at {
+            job.append(&text[at..a], 0.0, plain.clone());
         }
-        _ => job.append(text, 0.0, plain),
+        job.append(&text[a..b], 0.0, mark.clone());
+        at = b;
+    }
+    if at < text.len() || text.is_empty() {
+        job.append(&text[at..], 0.0, plain);
     }
     job
 }
@@ -257,7 +275,6 @@ fn tree(ui: &mut Ui, h: &mut Hier, height: f32) {
     let hue = hues(ui.ctx());
     let rows = h.rows();
     let selection: std::collections::BTreeSet<u32> = h.colours.selection.iter().copied().collect();
-    let needle = h.needle();
     let sort_area = h.sort == Sort::Area;
     // Every column is shown. The number columns are as wide as the widest value of the loaded
     // rows (and their title), so no number is cut; the name column takes the rest.
@@ -428,9 +445,14 @@ fn tree(ui: &mut Ui, h: &mut Hier, height: f32) {
                                             measure("  ", &name_font),
                                             &|s| measure(s, &module_font),
                                         );
+                                        let hits = h.filter_hits(*id);
+                                        let at = |k: usize, full: &str, shown: &str| {
+                                            hits.map(|x| shown_positions(full, shown, &x[k]))
+                                                .unwrap_or_default()
+                                        };
                                         let mut job = marked(
                                             &name,
-                                            needle.as_deref(),
+                                            &at(0, &n.name, &name),
                                             &name_font,
                                             ink,
                                             t.text_strong,
@@ -439,7 +461,7 @@ fn tree(ui: &mut Ui, h: &mut Hier, height: f32) {
                                         if let Some(module) = module {
                                             let tail = marked(
                                                 &module,
-                                                needle.as_deref(),
+                                                &at(1, &n.module, &module),
                                                 &module_font,
                                                 t.text_dim,
                                                 t.text,
@@ -1148,11 +1170,11 @@ mod tests {
     }
 
     #[test]
-    fn the_first_place_of_the_needle_is_marked() {
+    fn the_characters_the_server_matched_are_marked() {
         let font = egui::FontId::monospace(11.0);
         let job = marked(
             "gen_sram[0]",
-            Some("sram"),
+            &[4, 5, 6, 7],
             &font,
             Color32::GRAY,
             Color32::WHITE,
@@ -1174,13 +1196,47 @@ mod tests {
         assert!(job.sections[0].format.underline.width.abs() < f32::EPSILON);
         let none = marked(
             "alu",
-            Some("sram"),
+            &[],
             &font,
             Color32::GRAY,
             Color32::WHITE,
             Color32::RED,
         );
         assert_eq!(none.sections.len(), 1);
+    }
+
+    /// F1: the positions of the server are marked where the characters are on the row, also in a
+    /// name cut in its middle or at its end; a cut-out character is not marked.
+    #[test]
+    fn the_matched_characters_follow_a_cut_name() {
+        let full = "gen_cache_wt.i_cache_subsystem";
+        assert_eq!(shown_positions(full, full, &[0, 4]), vec![0, 4]);
+        // "gen_cache…subsystem": 9 characters, the cut, the last 9.
+        let shown = "gen_cache…subsystem";
+        assert_eq!(
+            shown_positions(full, shown, &[0, 10, 21, 29]),
+            vec![0, 10, 18],
+            "the head stays, the middle is cut, the tail moves"
+        );
+        assert_eq!(
+            shown_positions("ex_stage", "ex_st…", &[0, 3, 6]),
+            vec![0, 3]
+        );
+        let job = marked(
+            "ex_stage_i",
+            &[0, 1, 3, 4],
+            &egui::FontId::monospace(11.0),
+            Color32::GRAY,
+            Color32::WHITE,
+            Color32::RED,
+        );
+        let marked_text: Vec<&str> = job
+            .sections
+            .iter()
+            .filter(|s| s.format.underline.width > 0.0)
+            .map(|s| &job.text[s.byte_range.start.0..s.byte_range.end.0])
+            .collect();
+        assert_eq!(marked_text, ["ex", "st"]);
     }
 
     fn painted_texts(shape: &egui::Shape, out: &mut Vec<(String, f32)>) {

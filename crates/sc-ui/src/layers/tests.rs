@@ -306,9 +306,65 @@ fn show_n_and_hide_n_act_on_the_matching_rows_only() {
 }
 
 #[test]
-fn highlight_ranges_merge_overlaps() {
+fn highlight_ranges_are_the_matched_characters_merged() {
     let t = filter::terms("me, met");
-    assert_eq!(filter::ranges(&t, "met1 met2"), vec![(0, 3), (5, 8)]);
+    assert_eq!(filter::ranges(&t, "met1 met2"), vec![(0, 3)]);
+    let t = filter::terms("mt1");
+    assert_eq!(filter::ranges(&t, "metal1"), vec![(0, 1), (2, 3), (5, 6)]);
+}
+
+/// F1: the Layers filter is the one fuzzy matcher of names: `mt1` finds `metal1` and `met1`; a
+/// group title opens its whole group only when the matched characters are one run (`place`, `ment`
+/// on Placement), a scattered match (`met` on Placement) shows only the rows that match themselves.
+#[test]
+fn the_layers_filter_is_the_shared_fuzzy_matcher() {
+    assert!(filter::hit(&filter::terms("mt1"), "metal1"));
+    let mut s = st();
+    s.q = "mt1".into();
+    assert!(s.order().contains(&"t.met1".to_string()), "{:?}", s.order());
+    s.q = "met".into();
+    assert!(
+        !s.order().iter().any(|id| id.starts_with("pl.")),
+        "met is scattered on Placement: {:?}",
+        s.order()
+    );
+    for q in ["place", "ment", "Placement"] {
+        s.q = q.into();
+        let pl = s.order().iter().filter(|id| id.starts_with("pl.")).count();
+        assert_eq!(pl, 7, "{q}: the whole group");
+    }
+}
+
+/// F1: the Layers filter and the trigram index of the hierarchy hold no matcher of their own: the
+/// only matching is `sc_core::fuzzy` (and, for a hierarchy glob, `sc_core::names::glob`, called by
+/// the hierarchy index).
+#[test]
+fn the_filters_hold_no_matcher_of_their_own() {
+    let code = |src: &str| {
+        src.split("#[cfg(test)]")
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let layers = code(include_str!("filter.rs"));
+    let trigram = code(include_str!("../../../sc-app/src/hier/trigram.rs"));
+    for (file, src) in [("layers/filter.rs", &layers), ("hier/trigram.rs", &trigram)] {
+        for own in [
+            ".contains(",
+            ".find(",
+            "glob(",
+            "nucleo",
+            "starts_with(",
+            "ends_with(",
+            "to_lowercase",
+        ] {
+            assert!(!src.contains(own), "{file} matches with {own} on its own");
+        }
+    }
+    assert!(
+        layers.contains("Fuzzy::new"),
+        "the Layers filter calls the shared matcher"
+    );
 }
 
 fn sv() -> SavedPresets {

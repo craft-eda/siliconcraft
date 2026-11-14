@@ -11,8 +11,8 @@
 //! - The tree is read lazily: the top on open, the children of a node when it opens, a page of
 //!   [`wire::PAGE`] at a time (`Show next` asks the next), in the order the server gives them
 //!   (by area or by name, a change of order loads again).
-//! - A filter is a glob made of the text between stars, sent after the text has been still for a
-//!   moment; the answer is the first matches of each parent with the ancestors in tree order, and a
+//! - A filter is the text as typed, matched on the server by the one fuzzy matcher of names, sent
+//!   after the text has been still for a moment (the characters it matched are marked); the answer is the first matches of each parent with the ancestors in tree order, and a
 //!   row per parent that has more (`N more matches`) that asks the next page of that parent.
 //! - The colours and the selection are those of the server's state for the view: every change is a
 //!   command, the answer is the new state, and the state is asked again once a second with the
@@ -97,6 +97,9 @@ struct Kids {
 struct Found {
     pat: String,
     items: BTreeMap<u32, bool>,
+    /// The characters of the instance name and of the module of each match that the server
+    /// matched.
+    hits: BTreeMap<u32, [Vec<u32>; 2]>,
     /// A parent: how many more matches it has, and the last of its matches the window has.
     more: BTreeMap<u32, (u32, u32)>,
     asking: BTreeSet<u32>,
@@ -170,9 +173,11 @@ pub struct Details {
     pub path: Vec<Node>,
 }
 
+/// The pattern of the filter text: the text as typed, trimmed (the one fuzzy matcher of names on
+/// the server; lower case ignores case).
 fn pattern(text: &str) -> Option<String> {
     let t = text.trim();
-    (!t.is_empty()).then(|| format!("*{}*", t.to_lowercase()))
+    (!t.is_empty()).then(|| t.to_owned())
 }
 
 /// The path of a node as the panel shows it: from the first child, with a leading `/`.
@@ -209,8 +214,11 @@ pub struct Hier {
     more_next: Option<u32>,
     /// How many coloured rows the Layers group shows.
     pub layer_rows: usize,
-    /// A click or hover on a cell waits for the colours of its nodes: the row, why and the nodes.
-    pending_owner: Option<(u32, Why, Vec<u32>)>,
+    /// A click on a cell waits for the colours of its nodes: the row, why and the nodes. Kept apart
+    /// from a waiting hover, so a hover never replaces a click.
+    pending_pick: Option<(u32, Why, Vec<u32>)>,
+    /// A hover on a cell waits for the colours of its nodes: the row and the nodes.
+    pending_hover: Option<(u32, Why, Vec<u32>)>,
     /// The text of the depth field.
     pub depth_text: String,
     /// The legend is shown on the canvas.
@@ -292,7 +300,8 @@ impl Hier {
             more_rows: Vec::new(),
             more_next: None,
             layer_rows: wire::PAGE as usize,
-            pending_owner: None,
+            pending_pick: None,
+            pending_hover: None,
             depth_text: "1".to_owned(),
             legend_on: true,
             palette: None,
@@ -678,6 +687,9 @@ impl Hier {
                 f.inflight = false;
                 for (n, matched) in items {
                     let id = n.id;
+                    if matched {
+                        f.hits.insert(id, n.hits.clone());
+                    }
                     if let (Some(more), Some(parent)) = (n.more, n.parent) {
                         f.more.insert(parent, (more, id));
                     }
@@ -696,6 +708,7 @@ impl Hier {
                 f.more.remove(&parent);
                 for (n, _) in items {
                     let id = n.id;
+                    f.hits.insert(id, n.hits.clone());
                     if let Some(more) = n.more {
                         f.more.insert(parent, (more, id));
                     }
@@ -761,7 +774,10 @@ impl Hier {
                     });
                     self.shown.insert(w.node, (c.version, s));
                 }
-                if let Some((row, why, ids)) = self.pending_owner.take() {
+                for (row, why, ids) in [self.pending_pick.take(), self.pending_hover.take()]
+                    .into_iter()
+                    .flatten()
+                {
                     self.resolve_owner(row, why, ids);
                 }
             }
@@ -841,7 +857,11 @@ impl Hier {
             .iter()
             .any(|id| self.shown.get(id).is_none_or(|e| e.0 < v))
         {
-            self.pending_owner = Some((row, why, ids));
+            if why == Why::Hover {
+                self.pending_hover = Some((row, why, ids));
+            } else {
+                self.pending_pick = Some((row, why, ids));
+            }
             return;
         }
         let Some(pick) = self.cluster_of(&ids) else {
@@ -875,7 +895,7 @@ impl Hier {
             .collect();
         out.extend(self.details.as_ref().map(|d| d.node.id));
         out.extend(self.palette);
-        if let Some((_, _, ids)) = &self.pending_owner {
+        for (_, _, ids) in self.pending_pick.iter().chain(&self.pending_hover) {
             out.extend(ids.iter().copied());
         }
         let mut seen = BTreeSet::new();
@@ -1147,7 +1167,7 @@ impl Hier {
         self.own_selects += 1;
         self.pending.push(Ask::Select {
             cid: self.cid.clone(),
-            params: serde_json::json!({"op": "set", "pattern": f.pat}),
+            params: serde_json::json!({"op": "set", "pattern": f.pat, "match": "fuzzy"}),
         });
     }
 
@@ -1476,11 +1496,11 @@ impl Hier {
         }
     }
 
-    /// The text of the filter, lower case, for marking the matches.
+    /// The characters of the instance name and of the module of `id` that the filter matched,
+    /// as the server gave them; none outside a filter or for an ancestor kept for the path.
     #[must_use]
-    pub fn needle(&self) -> Option<String> {
-        let t = self.filter.trim().to_lowercase();
-        (!t.is_empty()).then_some(t)
+    pub fn filter_hits(&self, id: u32) -> Option<&[Vec<u32>; 2]> {
+        self.found.as_ref()?.hits.get(&id)
     }
 }
 
