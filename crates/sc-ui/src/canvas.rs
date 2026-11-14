@@ -972,12 +972,6 @@ const LABEL_ASPECT: f32 = 0.6;
 /// The distance of two lines of a label over its font size.
 const LABEL_LINE: f32 = 1.1;
 
-#[allow(
-    clippy::many_single_char_names,
-    reason = "a, b the corners of the view and r the rounding"
-)]
-/// The HUD of the canvas: the legend of the clock tree, then the scale bar, the legend and the
-/// cards of the rule check, laid out by one [`crate::kit::hud::Flow`]. The places it gave.
 /// What the canvas draws the hierarchy layer with this frame: the theme of `ctx`, the cell colour
 /// of the placement and `ppp` physical pixels a point; none while the layer is off.
 pub(crate) fn hier_draw(
@@ -1038,6 +1032,12 @@ pub(crate) fn tile_callback(
     }
 }
 
+#[allow(
+    clippy::many_single_char_names,
+    reason = "a, b the corners of the view and r the rounding"
+)]
+/// The HUD of the canvas: the legend of the clock tree, then the scale bar, the legend and the
+/// cards of the rule check, laid out by one [`crate::kit::hud::Flow`]. The places it gave.
 pub fn hud(
     ui: &mut egui::Ui,
     rect: Rect,
