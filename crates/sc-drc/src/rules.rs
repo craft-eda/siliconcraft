@@ -25,7 +25,7 @@ use sc_core::geom::{Dbu, Rect};
 use sc_db::library::{
     CornerKind, CornerSpacing, CutClass, CutEnclosure, CutEnclosureKind, CutSameKind, CutSpacing,
     CutSpacingTable, Direction, EnclosureSide, EolKeepOut, EolLength, Layer, LayerKind, LayerRules,
-    MinimumCut, RangeThen, SpacingRule, SpacingTable, area_dbu2,
+    MinimumCut, RangeThen, RightWayOnGridOnly, SpacingRule, SpacingTable, area_dbu2,
 };
 
 use crate::codes::RULE_NOT_CHECKED;
@@ -195,6 +195,9 @@ pub struct LayerTech {
     pub corner_spacing: Vec<CornerSpacing>,
     /// `LEF58_RECTONLY`.
     pub rect_only: bool,
+    /// `LEF58_RIGHTWAYONGRIDONLY` without `CHECKMASK`: wires in the preferred direction lie
+    /// on a track of the layer.
+    pub right_way_on_grid: Option<RightWayOnGridOnly>,
     /// The layer has a rule for wires against its direction that this checker does not
     /// check: a `LEF58_WIDTHTABLE` with `WRONGDIRECTION` or a `LEF58_SPACING` with
     /// `WRONGDIRECTION`.
@@ -264,6 +267,9 @@ impl Tech {
                 eol_keepout: r.eol_keepout.clone(),
                 corner_spacing: Vec::new(),
                 rect_only: routing && r.rect_only.is_some(),
+                right_way_on_grid: r
+                    .right_way_on_grid_only
+                    .filter(|g| routing && !g.check_mask),
                 wrong_direction_rules: routing
                     && (r.wrong_direction_spacing
                         || r.width_tables.iter().any(|w| w.wrong_direction)),
@@ -351,8 +357,10 @@ impl Tech {
             if !r.width_tables.is_empty() {
                 skip("LEF58_WIDTHTABLE");
             }
-            if r.right_way_on_grid_only.is_some() {
-                skip("LEF58_RIGHTWAYONGRIDONLY");
+            if r.right_way_on_grid_only.is_some_and(|g| g.check_mask)
+                || !routing && r.right_way_on_grid_only.is_some()
+            {
+                skip("LEF58_RIGHTWAYONGRIDONLY CHECKMASK");
             }
             if r.pitch.is_some() {
                 skip("LEF58_PITCH");

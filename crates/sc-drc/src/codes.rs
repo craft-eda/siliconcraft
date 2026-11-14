@@ -41,6 +41,8 @@ pub const CUT_CLASS_SPACING: Code = Code::error("DRC0017");
 pub const CUT_CLASS_ENCLOSURE: Code = Code::error("DRC0018");
 /// A via on wide metal under a `MINIMUMCUT` rule.
 pub const MINIMUM_CUT: Code = Code::error("DRC0019");
+/// A wire in the preferred direction off the tracks of a layer with `RIGHTWAYONGRIDONLY`.
+pub const RIGHT_WAY_ON_GRID: Code = Code::error("DRC0020");
 /// The counts of a check that reports instead of failing.
 pub const REPORT: Code = Code::note("DRC0090");
 /// A stored rule that the checker does not check.
@@ -52,6 +54,8 @@ pub const VIA_WITHOUT_SHAPES: Code = Code::note("DRC0103");
 /// A shape outside the coordinate range.
 pub const SHAPE_OUT_OF_RANGE: Code = Code::error("DRC0104");
 
+/// A layer with `RIGHTWAYONGRIDONLY` that has no tracks.
+pub const RIGHT_WAY_NO_TRACKS: Code = Code::note("DRC0106");
 /// A check of a design without a library set.
 pub const NO_LIBRARY: Code = Code::error("DRC0105");
 
@@ -153,6 +157,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A via of the owner lands on a maximal rectangle at least as wide as a `MINIMUMCUT` rule for that side, as the reference checker flags it. The rectangle is the space or common part of the two. Severity: error.",
     },
     CodeInfo {
+        code: RIGHT_WAY_ON_GRID,
+        summary: "wire in the preferred direction off the tracks",
+        explanation: "A regular wire segment of a layer with `LEF58_RIGHTWAYONGRIDONLY` runs in the preferred direction of the layer and its centre line is not on a track of the layer (the `TRACKS` of the design, else the default track rule of the floorplan). A segment against the preferred direction, a segment of no length, a rectangle segment, special wiring and vias are not checked. The rectangle is the wire. `CHECKMASK` is not checked (`DRC0101`). Severity: error.",
+    },
+    CodeInfo {
         code: REPORT,
         summary: "rule check counts",
         explanation: "The rule check ran with `require = report`: the message gives the number of violations of each rule kind; the step succeeds. Severity: note.",
@@ -176,6 +185,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SHAPE_OUT_OF_RANGE,
         summary: "shape outside the coordinate range",
         explanation: "A shape placed by its instance or via leaves the 32-bit coordinate range, so it cannot be checked. The message names the object. Severity: error.",
+    },
+    CodeInfo {
+        code: RIGHT_WAY_NO_TRACKS,
+        summary: "no tracks for a layer that asks for wires on tracks",
+        explanation: "A layer with `LEF58_RIGHTWAYONGRIDONLY` has no tracks in the design and the default track rule of the floorplan makes none over the die (or the design has no die), so `DRC0020` is not checked on it. The message names the layer. Severity: note.",
     },
     CodeInfo {
         code: NO_LIBRARY,

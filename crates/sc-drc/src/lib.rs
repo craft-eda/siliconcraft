@@ -12,6 +12,8 @@
 //!   by edits.
 //! - [`check`]: the checks of a region ([`Engine::check_region`]); [`lef58`]: those of the
 //!   `LEF58_*` property rules and `MINIMUMCUT`.
+//! - [`right_way`]: [`OnGrid`], the one rule that reads the route segments of the design
+//!   (`LEF58_RIGHTWAYONGRIDONLY`, a wire is not a shape of the engine).
 //! - [`partition`]: the windows of a full check, sized by cost.
 //! - [`store`]: the shape store and the check by tiles ([`check_tiled`]), a full check without one
 //!   engine of every shape.
@@ -37,6 +39,7 @@ pub mod index;
 pub mod lef58;
 pub mod partition;
 pub mod poly;
+pub mod right_way;
 pub mod rules;
 pub mod shape;
 pub mod store;
@@ -45,6 +48,7 @@ pub mod violation;
 pub use codes::CODES;
 pub use engine::Engine;
 pub use partition::Partition;
+pub use right_way::OnGrid;
 pub use rules::Tech;
 pub use shape::{Class, Owner, Scope, Shape};
 pub use store::{Store, Tiled, check_tiled};

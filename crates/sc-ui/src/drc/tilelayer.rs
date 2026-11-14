@@ -477,7 +477,7 @@ mod tests {
             0.0,
         ));
         let p = draw_params(&d, &style, 2.0, 38).unwrap();
-        assert_eq!(p.colors.len(), 19);
+        assert_eq!(p.colors.len(), 20);
         assert_eq!((p.hidden, p.max_bin), (0, 38.0));
         assert!(
             (p.min_px - 20.0).abs() < f32::EPSILON,

@@ -47,11 +47,13 @@ pub enum Rule {
     CutClassEnclosure,
     /// `MINIMUMCUT`.
     MinimumCut,
+    /// `LEF58_RIGHTWAYONGRIDONLY`.
+    RightWayOnGrid,
 }
 
 impl Rule {
     /// Every rule kind, in code order.
-    pub const ALL: [Rule; 19] = [
+    pub const ALL: [Rule; 20] = [
         Rule::Short,
         Rule::CutShort,
         Rule::MinWidth,
@@ -71,6 +73,7 @@ impl Rule {
         Rule::CutClassSpacing,
         Rule::CutClassEnclosure,
         Rule::MinimumCut,
+        Rule::RightWayOnGrid,
     ];
 
     /// The diagnostic code.
@@ -96,6 +99,7 @@ impl Rule {
             Rule::CutClassSpacing => codes::CUT_CLASS_SPACING,
             Rule::CutClassEnclosure => codes::CUT_CLASS_ENCLOSURE,
             Rule::MinimumCut => codes::MINIMUM_CUT,
+            Rule::RightWayOnGrid => codes::RIGHT_WAY_ON_GRID,
         }
     }
 
@@ -122,6 +126,7 @@ impl Rule {
             Rule::CutClassSpacing => "CutClassSpacing",
             Rule::CutClassEnclosure => "CutClassEnclosure",
             Rule::MinimumCut => "MinimumCut",
+            Rule::RightWayOnGrid => "RightWayOnGrid",
         }
     }
 
@@ -148,6 +153,7 @@ impl Rule {
             Rule::CutClassSpacing => "cut_class_spacing",
             Rule::CutClassEnclosure => "cut_class_enclosure",
             Rule::MinimumCut => "minimum_cut",
+            Rule::RightWayOnGrid => "right_way_on_grid",
         }
     }
 }

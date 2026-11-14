@@ -1840,6 +1840,12 @@ title = "OpenROAD: detailed router grid graph search, src/drt/src/dr/FlexGridGra
 url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/drt/src/dr/FlexGridGraph_maze.cpp"
 note = "At commit 6556255d82c707820dd400e9b8cf331b378b735e (the pin of nix/openroad-rev.nix): the cost of a via that ends a run whose length is in a forbidden range."
 
+[openroad-drt-grid]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD: detailed router grid graph, src/drt/src/dr/FlexGridGraph.cpp"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/drt/src/dr/FlexGridGraph.cpp"
+note = "At commit 6556255d82c707820dd400e9b8cf331b378b735e (the pin of nix/openroad-rev.nix): on a layer with RIGHTWAYONGRIDONLY an edge in the preferred direction exists only on a track, and a via off the tracks only at an access point."
+
 [rstar90]
 authors = ["Norbert Beckmann", "Hans-Peter Kriegel", "Ralf Schneider", "Bernhard Seeger"]
 title = "The R*-tree: An Efficient and Robust Access Method for Points and Rectangles"

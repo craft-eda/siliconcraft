@@ -5,7 +5,7 @@
 Layer 3, see `xtask/layers.toml`. Owns the design rules of routed shapes: the rules per layer and the rule queries (`rules.rs`: `Tech`, extension point E7), the shapes with owner and class and the scope of a check (`shape.rs`), the shapes of a design (`extract.rs`), the exact union of touching rectangles (`poly.rs`), the polygons, the region index and edits (`engine.rs`, `index.rs`), the checks of a region (`check.rs`, `lef58.rs`), the windows of a full check (`partition.rs`), the shape store and the check by tiles (`store.rs`; besides the check, the store gives a router a local engine of whole polygons around a rectangle `Store::local_engine`, the polygon anchors `visit_anchors` and the shapes meeting a rectangle `shapes_in`), the violations (`violation.rs`) and the codes (`codes.rs`). The command `route.check` is in `sc-app`; `cargo xtask bench drc-compare` compares it with the reference checker.
 
 - Depends on `sc-api`, `sc-core`, `sc-db` and `sc-kernel`. No engine, no timer, no floorplan: supply connections come in as a function of the caller.
-- Codes use the prefix `DRC`, in `CODES`: `DRC0001` to `DRC0019` one code per rule kind, `DRC0090` the report note, `DRC0101` to `DRC0105` the rules and shapes read.
+- Codes use the prefix `DRC`, in `CODES`: `DRC0001` to `DRC0020` one code per rule kind (`DRC0020` is the one rule that reads the route segments of the design, `right_way.rs`, not the shapes), `DRC0090` the report note, `DRC0101` to `DRC0106` the rules and shapes read.
 - Design page: `design/routing/rule-checker.md`.
 - Test: `nix develop -c cargo nextest run -p sc-drc`.
 

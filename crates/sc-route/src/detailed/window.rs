@@ -1103,10 +1103,13 @@ impl SearchGraph for NetView<'_> {
                 }
             }};
         }
-        if c + 1 < r_c1 {
+        // A line that is no track of a layer with `LEF58_RIGHTWAYONGRIDONLY` is a place for a
+        // via (the access point) and no wire runs along it.
+        let along = !(g.off_track[i as usize] && self.kit.on_grid(l));
+        if along && c + 1 < r_c1 {
             step!(c + 1, node, true);
         }
-        if c > r_c0 {
+        if along && c > r_c0 {
             step!(c - 1, node - 1, false);
         }
         // A path does not go back by the via it came by: the detour is no wire, and the zigzag
@@ -4574,6 +4577,43 @@ mod tests {
         g.grids[0].usable[row] = false;
         assert_eq!(with_view(&kit, &g, b, |v| edge_cost(v, a, b)), None);
         assert_eq!(with_view(&kit, &g, a, |v| edge_cost(v, up, a)), None);
+    }
+
+    #[test]
+    fn a_line_that_is_no_track_of_a_layer_that_asks_for_wires_on_tracks_has_a_via_and_no_step_along_it()
+     {
+        // The point (300, 550) is on a track of `m2` and off the tracks of `m1`, whose rows are
+        // 100, 300, 500, 700.
+        let at = Point { x: 300, y: 550 };
+        let probe = |on_grid: bool| {
+            let mut fix = Fix::new(0);
+            fix.tech.layers[0].right_way_on_grid =
+                on_grid.then_some(sc_db::library::RightWayOnGridOnly { check_mask: false });
+            let kit = fix.kit();
+            let mut uses: Vec<LayerUse> = kit.layers.iter().map(|_| LayerUse::default()).collect();
+            for u in &mut uses {
+                u.used = vec![true];
+            }
+            super::force_point(&kit, &mut uses, 0, at);
+            let mut g = WindowGraph::build(&kit, rect(0, 0, 2000, 2000), (0, 0), (1, 1), &uses);
+            g.terminal(&kit, 0, at, ME);
+            g.finish(&kit);
+            let here = node(&g, &kit, 0, 300, 550);
+            let next = node(&g, &kit, 0, 500, 550);
+            let up = node(&g, &kit, 1, 300, 550);
+            let on_track = node(&g, &kit, 0, 300, 500);
+            let on_track_next = node(&g, &kit, 0, 500, 500);
+            let along = with_view(&kit, &g, next, |v| edge_cost(v, here, next));
+            let via = with_view(&kit, &g, up, |v| edge_cost(v, up, here));
+            let run = with_view(&kit, &g, on_track_next, |v| {
+                edge_cost(v, on_track, on_track_next)
+            });
+            (along.is_some(), via.is_some(), run.is_some())
+        };
+        // Without the rule a wire runs on the row of the point.
+        assert_eq!(probe(false), (true, true, true));
+        // With it the row of the point has the via and no wire; a track keeps its wire.
+        assert_eq!(probe(true), (false, true, true));
     }
 
     #[test]

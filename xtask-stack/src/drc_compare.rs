@@ -652,6 +652,7 @@ fn their_name(r: Rule) -> &'static str {
         Rule::CutClassSpacing => "Lef58CutSpacingTable",
         Rule::CutClassEnclosure => "Lef58Enclosure",
         Rule::MinimumCut => "Minimum Cut",
+        Rule::RightWayOnGrid => "(right way on grid: not checked by the reference)",
     }
 }
 

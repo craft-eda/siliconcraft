@@ -26,7 +26,7 @@ use crate::encode::{put_varint, zigzag};
 
 /// The short names of the rule kinds by their number in a tile: the order of the rule kinds of
 /// the checker (`sc_drc::Rule::ALL`, checked against it where both are seen).
-pub const RULES: [&str; 19] = [
+pub const RULES: [&str; 20] = [
     "short",
     "cut_short",
     "min_width",
@@ -46,6 +46,7 @@ pub const RULES: [&str; 19] = [
     "cut_class_spacing",
     "cut_class_enclosure",
     "minimum_cut",
+    "right_way_on_grid",
 ];
 
 /// The version of the rule check tile format.

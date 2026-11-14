@@ -169,13 +169,21 @@ pub(crate) fn check_of(d: &sc_db::Design, scope: Scope, job: &Job) -> Result<Che
     };
     let (shapes, diags) = sc_drc::extract::shapes_of(d, libs, &supply)?;
     notes.extend(diags);
+    let (on_grid, grid_notes) = sc_drc::OnGrid::of_design(d, libs, &tech);
+    notes.extend(grid_notes);
+    let wires = on_grid.check_design(d)?;
     let t = sc_drc::check_tiled(tech, shapes, scope, job)?;
     notes.extend(t.warnings);
+    let mut violations = t.violations;
+    if !wires.is_empty() {
+        violations.extend(wires);
+        sc_drc::violation::canonical(&mut violations);
+    }
     Ok(Checked {
         shapes: t.shapes,
         polygons: t.polygons,
         windows: t.windows,
-        violations: t.violations,
+        violations,
         notes,
     })
 }
@@ -332,7 +340,7 @@ impl Command<Ctx> for RouteCheckCmd {
         .with_outputs(&["violations_out"])
         .with_serving(sc_api::command::Serving::Job)
         .with_description(
-            "Checks the shapes of the design against the routing rules of the library: shorts (`DRC0001`, cuts `DRC0002`), minimum width (`DRC0003`), metal spacing by width and parallel run length (`DRC0004`), end-of-line spacing (`DRC0005`), cut spacing (`DRC0006`), via enclosure (`DRC0007`), minimum area (`DRC0008`), minimum enclosed area (`DRC0009`), minimum step (`DRC0010`), the manufacturing grid (`DRC0011`), non-sufficient metal overlap (`DRC0012`), `LEF58` end-of-line spacing (`DRC0013`), end-of-line keep-out (`DRC0014`), corner spacing (`DRC0015`), rect only (`DRC0016`), cut class spacing (`DRC0017`) and enclosure (`DRC0018`) and minimum cut (`DRC0019`). The shapes are the regular and special wiring, the pins and obstructions of placed cells, the I/O pins and the routing blockages. A cell pin without a net belongs to the supply net that `floorplan.supply_nets` connects it to.\n\n\
+            "Checks the shapes of the design against the routing rules of the library: shorts (`DRC0001`, cuts `DRC0002`), minimum width (`DRC0003`), metal spacing by width and parallel run length (`DRC0004`), end-of-line spacing (`DRC0005`), cut spacing (`DRC0006`), via enclosure (`DRC0007`), minimum area (`DRC0008`), minimum enclosed area (`DRC0009`), minimum step (`DRC0010`), the manufacturing grid (`DRC0011`), non-sufficient metal overlap (`DRC0012`), `LEF58` end-of-line spacing (`DRC0013`), end-of-line keep-out (`DRC0014`), corner spacing (`DRC0015`), rect only (`DRC0016`), cut class spacing (`DRC0017`) and enclosure (`DRC0018`), minimum cut (`DRC0019`) and wires in the preferred direction off the tracks (`DRC0020`). The shapes are the regular and special wiring, the pins and obstructions of placed cells, the I/O pins and the routing blockages. A cell pin without a net belongs to the supply net that `floorplan.supply_nets` connects it to.\n\n\
             `scope` decides which shapes are the check's own: `routed` (regular wiring, the scope of the reference checker), `wiring` (regular and special wiring) or `all`. A pair of two shapes outside the scope is not checked, and a shape rule needs a part of the polygon in the scope. Stored rules that are not checked are notes (`DRC0101`).\n\n\
             `require` is `clean` or `report`. With `clean`, each rule kind with violations is one error with its count and the first rectangles. With `report`, one note `DRC0090` gives the counts and the step succeeds. `violations_out` writes every violation. It changes nothing.\n\n\
             A viewer server runs the check of a scope once per content id, as the job `drc:<scope>` of the view: the first request starts it and is answered with the state of the job until the result is there, and later requests read that result. `design.find` lists its violations as the objects of kind `marker`. A served request may not write `violations_out` (`APP1421`).",
@@ -359,8 +367,8 @@ params = { require = "report", scope = "routed" }
         .with_diagnostics(&[
             "DRC0001", "DRC0002", "DRC0003", "DRC0004", "DRC0005", "DRC0006", "DRC0007",
             "DRC0008", "DRC0009", "DRC0010", "DRC0011", "DRC0012", "DRC0013", "DRC0014", "DRC0015",
-            "DRC0016", "DRC0017", "DRC0018", "DRC0019", "DRC0090", "DRC0101", "DRC0102",
-            "DRC0103", "DRC0104", "DRC0105", "IO0002", "KRN0002", "KRN0003", "APP1421",
+            "DRC0016", "DRC0017", "DRC0018", "DRC0019", "DRC0020", "DRC0090", "DRC0101", "DRC0102",
+            "DRC0103", "DRC0104", "DRC0105", "DRC0106", "IO0002", "KRN0002", "KRN0003", "APP1421",
         ])
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Floorplan], &[], &[])
     }

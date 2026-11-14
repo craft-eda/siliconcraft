@@ -121,6 +121,16 @@ pub(super) struct Kit<'a> {
 }
 
 impl Kit<'_> {
+    /// True when wires of layer `l` in the preferred direction must lie on its tracks
+    /// (`LEF58_RIGHTWAYONGRIDONLY`): a line that is no track carries no such wire.
+    #[inline]
+    pub fn on_grid(&self, l: usize) -> bool {
+        self.tech
+            .layers
+            .get(usize::from(self.layers[l].lib))
+            .is_some_and(|t| t.right_way_on_grid.is_some())
+    }
+
     /// The cost position of a coordinate: costs are differences of these, so that they add up
     /// exactly along a line and the heuristic stays exact.
     #[inline]
@@ -480,7 +490,12 @@ impl WindowGraph {
             // On a layer with wrong-way steps a path changes line by a priced jog, so every line
             // may be used; on a layer without them the lines made for points would only serve
             // as stairs of short jogs between neighbouring points.
-            let usable: Vec<bool> = off_track.iter().map(|&o| !o || info.wrong_way).collect();
+            // A layer that asks for wires on its tracks has no jog onto a line that is no track:
+            // the wire there could not go on.
+            let usable: Vec<bool> = off_track
+                .iter()
+                .map(|&o| !o || (info.wrong_way && !kit.on_grid(l)))
+                .collect();
             grids.push(Grid {
                 lines,
                 off_track,
