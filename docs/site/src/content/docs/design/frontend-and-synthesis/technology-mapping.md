@@ -73,6 +73,7 @@ Mapping reads the library once into a `MatchLib` and never looks at the library 
   - Cuts (`Cuts`): the cut sets of all nodes in one list, 48 bytes a cut (six leaf IDs, the truth table, the area flow), up to `priority_cuts` + 1 per logic node (with `map.multi_output` on, also the dropped cuts of at most 3 leaves: at most `priority_cuts` of them, best ranked first), and per known node its ID, slot, start, area flow and use count (28 bytes).
   - Cover (`State`): the candidates of all nodes in one list of 12 bytes each (`Packed`: the cell as an entry of a per-module table of cells and areas, each input as the position of its leaf in the cut and a negation bit, the cut, the input count and the phase). A candidate is every cell of the matched class and every distinct wiring of it on every cut, so a node has tens of them. Per node the cover adds about 80 bytes of tables (the two phase choices, area flows, uses, offsets).
   - The sequential pricing enumerates the cuts of a module with flops before the builds that lose are removed, and the cover enumerates them again after; the first list is dropped before the second is made, so the peak is one list.
+  - The cut enumeration runs in waves (see [Engine core](#engine-core)): the sets of a batch are alive in the outputs of its chunks and in the store, so its scratch is the threads times one chunk. What stays design-sized is the store, the per-node tables and the body view.
 
 ```mermaid
 flowchart TD
@@ -106,7 +107,36 @@ The time of `synth.map` is recorded per pass, as phases of the step opened with 
 | `emit` | the gates of the cover |
 | `write` | the netlist written into the transaction |
 
-A phase opens and closes on the thread of the step. With one module the cover runs on that thread and the passes of the cover are phases. With several modules the covers run on pool threads at the same time, and `Live::phase` cannot sum a phase over concurrent tasks (the open phases are one stack, a worker span has no parent, and the wall time of a key runs from its first enter to its last exit). Their time is then one phase, `modules`; `flops`, `flop_price` and `write` are reported as with one module. The call count of `flop_price` is the number of windows of modules priced together, which depends on the thread count. Only the area cover is split; a delay cover reports `demands` and, with several modules, `modules`.
+A phase opens and closes on the thread of the step. With one module the cover runs on that thread and the passes of the cover are phases. With several modules the covers of the modules at most the fair share run on pool threads at the same time, and `Live::phase` cannot sum a phase over concurrent tasks (the open phases are one stack, a worker span has no parent, and the wall time of a key runs from its first enter to its last exit). Their time is then one phase, `modules`; the larger modules run one after the other on the thread of the step, as the phase `large_modules` (their passes are not phases); `flops`, `flop_price` and `write` are reported as with one module. The call count of `flop_price` is the number of windows of modules priced together, which depends on the thread count. Only the area cover is split; a delay cover reports `demands` and, with several modules, `modules`.
+
+## Engine core
+
+The passes of the mapper share one core, in `map/engine/`. It knows nothing of area or delay: a pass gives it a ranking (what a cut costs and how a leaf's value is shared), and the core gives back the cuts. Three parts:
+
+- **Body.** `Body` is the view of a module, or of the flat body, under a dense local index (the position in the sorted IDs of the nodes it knows, as `Cuts::index`). It holds the uses of each node (fanins of logic nodes and every other consumer, at least one), the logic nodes that read each node as a fanout table, and the levels by Kahn's in-degree count [@kahn62] (`sc_kernel::levels`). Wave 0 is the sources (cut points, the constant, nodes of other modules); wave `l` is the nodes whose longest path to a source has `l` edges, so every fanin of a node is in an earlier wave. An optional active set names the logic nodes a pass may change; the others are context, read as they are and given the trivial cut like a source. The body is built in parallel (classification, readers, levels, the sort and the counts of the uses); the walk over the ports, cells, instances and tristates of the module for their uses is serial and linear in them.
+- **Wave runner.** `sc_kernel::run_waves` (next to `levels`) runs a closure over each wave in chunks cut by cost with `cost_ranges_by` (about `TASK_COST` units; the cost of a node is the number of merges, the product of the sizes of its fanins' cut sets), a batch of `threads()` chunks at a time, and appends the outputs of a batch to the state in chunk order, so the state grows in node order within a wave. A wave that fits one chunk runs on the calling thread. Chunks, batches and waves are units of scheduling only: every chunk reads the one global state, so a node merges the full cut sets of its fanins wherever they were made (an earlier chunk of an earlier wave or batch), a cut may have leaves in any chunk or wave, and the tables (flow, uses, the per-node value of the ranking) are global. There is no frozen partition and no stitched result: the result is the one of any topological walk, at any chunk cost and thread count.
+- **Cut store and ranking.** `Cuts` is the store, one list of cut sets and per-node tables, and `enumerate` (`engine/cuts.rs`) fills it over the waves, generic over the trait `Ranking`: the price of a function, the share of a leaf's flow, and for a ranking by arrival the arrival of a cut and of a node. Three rankings use it: area flow priced by a cost model (the pricing and cover cuts), a unit price per cut (`enumerate`, as for a LUT mapper) and the arrival ranking of the delay cover. The calls are static: the enumeration is generic over the ranking and the cost model, and the kind of the cost model is matched once per module, so no boxed or `dyn` call is made in the loop over cuts (the delay model of the arrival ranking is still a `dyn` trait, until the delay cover moves onto the core).
+
+Users:
+
+- **Pricing cuts and cover cuts** are two separate enumerations on purpose. The cover keeps the small cuts that multi-output matching needs, and removing the flop builds that lose changes the use counts and so the area flow and the ranking, so one enumeration would change the cover.
+- **Pair search** (`multi.rs`) is parallel and sees the whole body: the records are made per chunk of nodes and sorted into one vector (`sc_kernel::sort_by_key`), so a pair may join nodes of different chunks; the groups are made per run of one leaf set, in chunks cut by the square of the run, and sorted by their key; the filter of inner pairs and the count of negated sources run per chunk of groups.
+- **Depths of the flop stage** (`seq.rs`, `depths`) is a forward pass over the waves (`engine/pass.rs`) with a unit value per level: a node is one deeper than the deepest leaf of its best cut. The leaves of a cut lie in the fanin cone, so they are in earlier waves.
+- **Module scheduling** (`by_share`). A module of at most the fair share (the total nodes over the threads) runs as one task among others with its waves whole on its thread; a larger one, or a single module, runs alone on the thread of the step with its waves cut into chunks that fill the pool. No pool of chunks nests in a pool of modules. This applies to the pricing window of the flop stage and to the covers.
+
+The exact passes of the cover keep their depth-first visiting order (`cover.rs`, `topological`), because their result depends on the order in which nodes give up and take cells; the cover is the one checked in as a digest (`tests/map_memory.rs`) and the area flow pass takes any topological order.
+
+Serial parts and why:
+
+| Part | Why it is serial |
+| --- | --- |
+| walk over the waves | one step per wave; a wave is parallel inside |
+| append of a batch to the store | a copy of the cut sets of its chunks in chunk order, linear in the cuts made and cheap next to merging them |
+| uses from ports, cells, instances and tristates | linear in them, small next to the logic nodes |
+| greedy choice of groups (`select`) | each choice reads what the choices before it took, in a fixed order; its time is the sub-phase `pairs` after the parallel parts |
+| cover passes (candidates, flow, exact passes, emit) | unchanged: the exact passes depend on the visiting order |
+
+Memory. A batch holds at most `threads()` chunk outputs (about the chunk cost in merges, each node at most `(2 * priority_cuts + 1)^2` candidates, 48 bytes a cut), copied into the store when the batch ends, so the scratch peak is the threads times one chunk and not the widest wave. Still design-sized: the cut store (every node's set, kept for the cover), the per-node tables and the body (about 40 bytes a node).
 
 ## Cover
 
