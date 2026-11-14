@@ -818,3 +818,24 @@ fn a_plain_enclosure_holds_in_either_order() {
         [rect(0, 0, 100, 100)]
     );
 }
+
+#[test]
+fn the_tech_tests_two_cuts_of_one_owner_with_the_checkers_table() {
+    let t = with_cuts(
+        vec![class("a", 100, None)],
+        vec![table(Some(0), (Some(150), Some(150)))],
+    );
+    let a = rect(0, 0, 100, 100);
+    assert!(t.cut_pair_violates(1, a, rect(220, 0, 320, 100)));
+    assert!(!t.cut_pair_violates(1, a, rect(250, 0, 350, 100)));
+    // Cuts that touch are a short, not a spacing.
+    assert!(!t.cut_pair_violates(1, a, rect(50, 0, 150, 100)));
+    // The checker answers the same for one owner.
+    let shapes = [cut(1, 0, 0, 100, 100), cut(1, 220, 0, 320, 100)];
+    assert_eq!(
+        of(&t, &shapes, Rule::CutClassSpacing),
+        [rect(100, 0, 220, 100)]
+    );
+    assert_eq!(t.cut_reach(1, true), 150);
+    assert_eq!(t.cut_reach(1, false), 150);
+}

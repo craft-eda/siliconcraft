@@ -6,7 +6,7 @@
 //! Each check owns its violations as `check.rs` says: an edge rule and a corner rule by the
 //! lower end of the edge the rule starts from, a cut rule by the rectangle or the cut.
 
-use sc_core::geom::{Point, Rect};
+use sc_core::geom::{Dbu, Point, Rect};
 use sc_db::library::LayerKind;
 use sc_db::library::{
     ConvexOnly, CornerKind, CutClassRef, CutEdge, CutEnclosure, CutEnclosureKind, CutSameKind,
@@ -16,7 +16,7 @@ use sc_db::library::{
 use crate::check::{between, clip, grow, overlaps, owns, pair};
 use crate::engine::{Engine, Poly};
 use crate::poly::{self, Dir, Edge};
-use crate::rules::Eol;
+use crate::rules::{Eol, Tech};
 use crate::shape::Owner;
 use crate::violation::{Measure, Rule, Violation};
 
@@ -918,44 +918,6 @@ impl Engine {
         }
     }
 
-    /// The cut class of a cut: the class with its width and length.
-    fn cut_class(&self, l: usize, cut: Rect) -> Option<u32> {
-        let (w, h) = (cut.width(), cut.height());
-        let (short, long) = (w.min(h), w.max(h));
-        let classes = &self.tech.layers[l].cut_classes;
-        classes
-            .iter()
-            .rposition(|c| {
-                i64::from(c.width) == short && i64::from(c.length.unwrap_or(c.width)) == long
-            })
-            .and_then(|k| u32::try_from(k).ok())
-    }
-
-    /// The two spacings of a pair of cut classes and sides in table `t`, `-` taking the default.
-    fn table_entry(
-        t: &CutSpacingTable,
-        c1: Option<u32>,
-        side1: bool,
-        c2: Option<u32>,
-        side2: bool,
-    ) -> (i64, i64) {
-        let default = i64::from(t.default.unwrap_or(0));
-        let find = |list: &[CutClassRef], c: Option<u32>, side: bool| {
-            let c = c?;
-            list.iter()
-                .position(|x| x.class == c && x.edge.is_none_or(|e| (e == CutEdge::Side) == side))
-        };
-        match (find(&t.rows, c2, side2), find(&t.cols, c1, side1)) {
-            (Some(r), Some(k)) => t.entry(r, k).map_or((default, default), |e| {
-                (
-                    e.spacing1.map_or(default, i64::from),
-                    e.spacing2.map_or(default, i64::from),
-                )
-            }),
-            _ => (default, default),
-        }
-    }
-
     /// True when a metal maximal rectangle holds parts of both cuts.
     fn same_metal(&self, l: usize, a: Rect, b: Rect) -> bool {
         let (below, _) = self.tech.cut_neighbours(l);
@@ -969,74 +931,8 @@ impl Engine {
 
     /// The spacing tables of cut classes for a pair of cuts with a gap.
     pub(crate) fn cut_tables(&self, l: usize, a: Rect, b: Rect, same: bool) -> bool {
-        let tables = &self.tech.layers[l].cut_tables;
-        let has = |k: CutSameKind| tables.iter().any(|t| t.same == Some(k));
-        let c1 = self.cut_class(l, a);
-        let c2 = self.cut_class(l, b);
-        tables.iter().any(|t| {
-            match t.same {
-                Some(CutSameKind::Net) => {
-                    if !same {
-                        return false;
-                    }
-                }
-                Some(CutSameKind::Metal) => {
-                    if !same || !self.same_metal(l, a, b) {
-                        return false;
-                    }
-                }
-                _ => {
-                    if same
-                        && (has(CutSameKind::Net)
-                            || (has(CutSameKind::Metal) && self.same_metal(l, a, b)))
-                    {
-                        return false;
-                    }
-                }
-            }
-            Self::table_hit(t, a, c1, b, c2) || Self::table_hit(t, b, c2, a, c1)
-        })
-    }
-
-    /// The reference checker's test of table `t`, from cut `a` to cut `b`.
-    fn table_hit(t: &CutSpacingTable, a: Rect, c1: Option<u32>, b: Rect, c2: Option<u32>) -> bool {
-        let (dx, px) = axis(a.lo.x, a.hi.x, b.lo.x, b.hi.x);
-        let (dy, py) = axis(a.lo.y, a.hi.y, b.lo.y, b.hi.y);
-        let same = |x: Option<u32>, r: &CutClassRef| x == Some(r.class);
-        let mut req_prl = t.prl.as_ref().map_or(0, |p| i64::from(p.prl));
-        if let Some(p) = &t.prl {
-            for (x, y, v) in &p.pairs {
-                if (same(c1, x) && same(c2, y)) || (same(c2, x) && same(c1, y)) {
-                    req_prl = i64::from(*v);
-                }
-            }
-        }
-        let prl_valid = px > req_prl || py > req_prl;
-        let c2c = t
-            .center_to_center
-            .iter()
-            .any(|(x, y)| (same(c1, x) && same(c2, y)) || (same(c2, x) && same(c1, y)));
-        let d2 = dx * dx + dy * dy;
-        let cx = i64::from(a.lo.x) + i64::from(a.hi.x) - i64::from(b.lo.x) - i64::from(b.hi.x);
-        let cy = i64::from(a.lo.y) + i64::from(a.hi.y) - i64::from(b.lo.y) - i64::from(b.hi.y);
-        let centre2 = cx * cx + cy * cy;
-        let hit = |vertical: bool| {
-            let side = |r: Rect| {
-                if vertical {
-                    r.width() > r.height()
-                } else {
-                    r.height() > r.width()
-                }
-            };
-            let (first, second) = Self::table_entry(t, c1, side(a), c2, side(b));
-            let req = if prl_valid { second } else { first };
-            if c2c {
-                centre2 < 4 * req * req
-            } else {
-                d2 < req * req
-            }
-        };
-        (dy > 0 && hit(true)) || (dx > 0 && hit(false))
+        self.tech
+            .cut_tables_hit(l, a, b, same, || self.same_metal(l, a, b))
     }
 
     /// `LEF58_ENCLOSURE` of a cut: the widest metal of its owner that holds the cut.
@@ -1049,7 +945,7 @@ impl Engine {
     ) {
         let l = layer as usize;
         let rules = &self.tech.layers[l].cut_enclosure;
-        let Some(class) = self.cut_class(l, c) else {
+        let Some(class) = self.tech.cut_class(l, c) else {
             return;
         };
         let (below, above) = self.tech.cut_neighbours(l);
@@ -1118,5 +1014,165 @@ impl Engine {
                 });
             }
         }
+    }
+}
+
+impl Tech {
+    /// True when two cuts `a` and `b` of cut layer `l`, of one owner (`same`) or of two, break
+    /// a spacing table of cut classes. `same_metal` tells, only when a table asks, whether the
+    /// two cuts sit in one metal shape. The checker and the router share this test.
+    pub fn cut_tables_hit(
+        &self,
+        l: usize,
+        a: Rect,
+        b: Rect,
+        same: bool,
+        same_metal: impl Fn() -> bool,
+    ) -> bool {
+        let tables = &self.layers[l].cut_tables;
+        let has = |k: CutSameKind| tables.iter().any(|t| t.same == Some(k));
+        let c1 = self.cut_class(l, a);
+        let c2 = self.cut_class(l, b);
+        tables.iter().any(|t| {
+            match t.same {
+                Some(CutSameKind::Net) => {
+                    if !same {
+                        return false;
+                    }
+                }
+                Some(CutSameKind::Metal) => {
+                    if !same || !same_metal() {
+                        return false;
+                    }
+                }
+                _ => {
+                    if same && (has(CutSameKind::Net) || (has(CutSameKind::Metal) && same_metal()))
+                    {
+                        return false;
+                    }
+                }
+            }
+            Self::table_hit(t, a, c1, b, c2) || Self::table_hit(t, b, c2, a, c1)
+        })
+    }
+
+    /// True when two cuts of one owner in one metal shape, apart on cut layer `l`, break a
+    /// classic cut spacing or a spacing table, as the checker asks of them.
+    #[must_use]
+    pub fn cut_pair_violates(&self, l: usize, a: Rect, b: Rect) -> bool {
+        let (dx, _) = axis(a.lo.x, a.hi.x, b.lo.x, b.hi.x);
+        let (dy, _) = axis(a.lo.y, a.hi.y, b.lo.y, b.hi.y);
+        if dx == 0 && dy == 0 {
+            return false;
+        }
+        let classic = self.cut_spacing(l, true).any(|r| {
+            let s = i64::from(r.min);
+            if r.center_to_center {
+                let cx =
+                    i64::from(a.lo.x) + i64::from(a.hi.x) - i64::from(b.lo.x) - i64::from(b.hi.x);
+                let cy =
+                    i64::from(a.lo.y) + i64::from(a.hi.y) - i64::from(b.lo.y) - i64::from(b.hi.y);
+                cx * cx + cy * cy < 4 * s * s
+            } else {
+                dx * dx + dy * dy < s * s
+            }
+        });
+        classic || self.cut_tables_hit(l, a, b, true, || true)
+    }
+
+    /// The largest distance at which a rule of cut layer `l` relates two cuts of one owner
+    /// (`same`) or of two: the classic spacings that apply and the entries of the tables.
+    #[must_use]
+    pub fn cut_reach(&self, l: usize, same: bool) -> Dbu {
+        let Some(t) = self.layers.get(l) else {
+            return 0;
+        };
+        let mut r = self.cut_spacing(l, same).map(|c| c.min).max().unwrap_or(0);
+        for c in &t.cut_tables {
+            r = r.max(c.default.unwrap_or(0));
+            for e in &c.entries {
+                r = r.max(e.spacing1.unwrap_or(0)).max(e.spacing2.unwrap_or(0));
+            }
+        }
+        r
+    }
+
+    /// The cut class of a cut: the class with its width and length.
+    pub(crate) fn cut_class(&self, l: usize, cut: Rect) -> Option<u32> {
+        let (w, h) = (cut.width(), cut.height());
+        let (short, long) = (w.min(h), w.max(h));
+        let classes = &self.layers[l].cut_classes;
+        classes
+            .iter()
+            .rposition(|c| {
+                i64::from(c.width) == short && i64::from(c.length.unwrap_or(c.width)) == long
+            })
+            .and_then(|k| u32::try_from(k).ok())
+    }
+
+    /// The two spacings of a pair of cut classes and sides in table `t`, `-` taking the default.
+    fn table_entry(
+        t: &CutSpacingTable,
+        c1: Option<u32>,
+        side1: bool,
+        c2: Option<u32>,
+        side2: bool,
+    ) -> (i64, i64) {
+        let default = i64::from(t.default.unwrap_or(0));
+        let find = |list: &[CutClassRef], c: Option<u32>, side: bool| {
+            let c = c?;
+            list.iter()
+                .position(|x| x.class == c && x.edge.is_none_or(|e| (e == CutEdge::Side) == side))
+        };
+        match (find(&t.rows, c2, side2), find(&t.cols, c1, side1)) {
+            (Some(r), Some(k)) => t.entry(r, k).map_or((default, default), |e| {
+                (
+                    e.spacing1.map_or(default, i64::from),
+                    e.spacing2.map_or(default, i64::from),
+                )
+            }),
+            _ => (default, default),
+        }
+    }
+
+    /// The reference checker's test of table `t`, from cut `a` to cut `b`.
+    fn table_hit(t: &CutSpacingTable, a: Rect, c1: Option<u32>, b: Rect, c2: Option<u32>) -> bool {
+        let (dx, px) = axis(a.lo.x, a.hi.x, b.lo.x, b.hi.x);
+        let (dy, py) = axis(a.lo.y, a.hi.y, b.lo.y, b.hi.y);
+        let same = |x: Option<u32>, r: &CutClassRef| x == Some(r.class);
+        let mut req_prl = t.prl.as_ref().map_or(0, |p| i64::from(p.prl));
+        if let Some(p) = &t.prl {
+            for (x, y, v) in &p.pairs {
+                if (same(c1, x) && same(c2, y)) || (same(c2, x) && same(c1, y)) {
+                    req_prl = i64::from(*v);
+                }
+            }
+        }
+        let prl_valid = px > req_prl || py > req_prl;
+        let c2c = t
+            .center_to_center
+            .iter()
+            .any(|(x, y)| (same(c1, x) && same(c2, y)) || (same(c2, x) && same(c1, y)));
+        let d2 = dx * dx + dy * dy;
+        let cx = i64::from(a.lo.x) + i64::from(a.hi.x) - i64::from(b.lo.x) - i64::from(b.hi.x);
+        let cy = i64::from(a.lo.y) + i64::from(a.hi.y) - i64::from(b.lo.y) - i64::from(b.hi.y);
+        let centre2 = cx * cx + cy * cy;
+        let hit = |vertical: bool| {
+            let side = |r: Rect| {
+                if vertical {
+                    r.width() > r.height()
+                } else {
+                    r.height() > r.width()
+                }
+            };
+            let (first, second) = Self::table_entry(t, c1, side(a), c2, side(b));
+            let req = if prl_valid { second } else { first };
+            if c2c {
+                centre2 < 4 * req * req
+            } else {
+                d2 < req * req
+            }
+        };
+        (dy > 0 && hit(true)) || (dx > 0 && hit(false))
     }
 }

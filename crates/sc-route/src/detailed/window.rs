@@ -718,6 +718,7 @@ impl NetView<'_> {
     /// jog, a jog and the last pad all fall under it. When both vias come from one layer their
     /// pads on it are priced the same way. The marks see the shapes of earlier paths only; this
     /// is the same rule on the path itself. `hop` per layer in violation.
+    #[allow(clippy::too_many_lines, reason = "the shapes of one run and their pairs")]
     fn hop(&self, l: usize, run: &Run, to: Option<Second>) -> u64 {
         let g = &self.g.grids[l];
         // A run of one node has no gap: the vias are one stack.
@@ -826,7 +827,34 @@ impl NetView<'_> {
         {
             price += self.prices.hop;
         }
+        if self.cuts_clash(l, run, to, here, last) {
+            price += self.prices.hop;
+        }
         price
+    }
+
+    /// True when the vias of a run come from one layer and go to one layer and their cuts, at
+    /// `last` and `here`, are two cuts of one owner on one cut layer that break the cut spacing
+    /// or its table: a track change one pitch apart.
+    fn cuts_clash(
+        &self,
+        l: usize,
+        run: &Run,
+        to: Option<Second>,
+        here: Point,
+        last: Point,
+    ) -> bool {
+        let (Some(Second::Via(t)), Landing::Via(f)) = (to, run.landing) else {
+            return false;
+        };
+        if f != t {
+            return false;
+        }
+        let pair = &self.kit.pairs[t.min(l)];
+        let (a, b) = (moved(pair.cut, last), moved(pair.cut, here));
+        self.kit
+            .tech
+            .cut_pair_violates(usize::from(pair.cut_lib), a, b)
     }
 
     #[inline]
@@ -3399,6 +3427,12 @@ mod tests {
 
     /// [`end_tech`], and with `spacing` a plain spacing of 100 on both.
     fn tech_with(spacing: bool) -> Tech {
+        tech_built(spacing, None)
+    }
+
+    /// [`tech_with`], and with `cut` the default spacing of a cut spacing table of `v1`, whose
+    /// one class is the 60 wide cut of the kit.
+    fn tech_built(spacing: bool, cut: Option<i32>) -> Tech {
         let l = |name: &str, kind, direction| Layer {
             name: name.to_owned(),
             kind,
@@ -3452,6 +3486,34 @@ mod tests {
                 parallel_edge: None,
                 enclose_cut: None,
             });
+        }
+        if let Some(default) = cut {
+            let c = sc_db::library::CutClassRef {
+                class: 0,
+                edge: None,
+            };
+            rules[1].cut_classes = vec![sc_db::library::CutClass {
+                name: "c".to_owned(),
+                width: 60,
+                length: None,
+                cuts: None,
+            }];
+            rules[1]
+                .cut_spacing_tables
+                .push(sc_db::library::CutSpacingTable {
+                    default: Some(default),
+                    same: None,
+                    layer: None,
+                    center_to_center: Vec::new(),
+                    center_and_edge: None,
+                    prl: None,
+                    cols: vec![c],
+                    rows: vec![c],
+                    entries: vec![sc_db::library::CutTableEntry {
+                        spacing1: None,
+                        spacing2: None,
+                    }],
+                });
         }
         Tech::new(&layers, &rules, 1000, 1).0
     }
@@ -3838,6 +3900,28 @@ mod tests {
             (1, 500, 500, 0),
         ];
         assert_eq!(via_up(&fix, 70, (1100, 500), 0, &far), VIA);
+    }
+
+    #[test]
+    fn two_cuts_of_one_run_pay_the_cut_spacing_table() {
+        // The cuts are 60 wide: one track (200) apart they are 140 apart, two tracks 340. The
+        // table asks 200. The pads (100 wide) and the metal are legal at both distances.
+        let fix = Fix {
+            tech: tech_built(true, Some(200)),
+            ..Fix::new(0)
+        };
+        let g = graph(&hop_kit(&fix, 50));
+        let h = g.grids[0].h;
+        // The search reads at least as far as the table: the cut and its spacing.
+        assert!(g.grids[0].reach >= 60 + 200, "{}", g.grids[0].reach);
+        let back = [(0, 500, 500, h + 1), (1, 500, 500, 0)];
+        assert_eq!(via_up(&fix, 50, (700, 500), h, &back), VIA + 2 * SPACE);
+        let back = [(0, 700, 500, h), (0, 500, 500, h + 1), (1, 500, 500, 0)];
+        assert_eq!(via_up(&fix, 50, (900, 500), 0, &back), VIA);
+        // Without the table the same run is free.
+        let plain = Fix::spaced(0);
+        let back = [(0, 500, 500, h + 1), (1, 500, 500, 0)];
+        assert_eq!(via_up(&plain, 50, (700, 500), h, &back), VIA);
     }
 
     #[test]
