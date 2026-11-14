@@ -35,9 +35,8 @@
 //! see, so the window planner and the cover cut and tie-break as they do for the module. A
 //! numbering by logic level (a topological order, found by the pass below and a counting
 //! sort) spreads the gates of one cone over the whole body. The logic optimisation does not
-//! depend on the numbering (it orders by structure, see the design page), and the environment
-//! variable `SC_FLAT_NUMBERING=level` gives the level numbering for tests and measurements; no
-//! flow sets it.
+//! depend on the numbering (it orders by structure, see the design page); `build_numbered`
+//! gives the level numbering to the tests that show it.
 //!
 //! The same parallel breadth-first pass over the nodes (every round one map over the
 //! frontier, tasks of at most 4,096 nodes) finds a loop that no instance of one module shows
@@ -791,12 +790,29 @@ impl<'a> FlatPlan<'a> {
     /// # Errors
     /// As [`FlatPlan::build`].
     #[doc(hidden)]
-    #[allow(clippy::too_many_lines, reason = "the stages of the copy in order")]
     pub fn build_blocks<P: Par>(
         &self,
         par: &P,
         region_base: Option<u32>,
         block: u32,
+    ) -> Result<BitIr, FlatError> {
+        self.build_numbered(par, region_base, block, false)
+    }
+
+    /// [`FlatPlan::build_blocks`] with the numbering by logic level and raw row when `level` is
+    /// set, instead of the raw layout order (a hook for the tests: the same design under two
+    /// numberings).
+    ///
+    /// # Errors
+    /// As [`FlatPlan::build`].
+    #[doc(hidden)]
+    #[allow(clippy::too_many_lines, reason = "the stages of the copy in order")]
+    pub fn build_numbered<P: Par>(
+        &self,
+        par: &P,
+        region_base: Option<u32>,
+        block: u32,
+        level: bool,
     ) -> Result<BitIr, FlatError> {
         let b = block.max(1);
         let src = self.src;
@@ -877,7 +893,7 @@ impl<'a> FlatPlan<'a> {
         })?;
 
         // Stage 3: the order and the polarity of the XOR nodes.
-        let order = Order::new(par, &raw_nodes, &raw_cells, &raw_pins, total, b)?;
+        let order = Order::new(par, &raw_nodes, &raw_cells, &raw_pins, total, b, level)?;
         let fix = |l: u32| -> u32 {
             if l == NONE {
                 return NONE;
@@ -1489,7 +1505,7 @@ fn deps(
 /// operand that is itself an XOR node is its polarity, known one round before.
 struct Order {
     pol: Vec<AtomicU8>,
-    /// Debug: the numbering by logic level (`SC_FLAT_NUMBERING=level`), else empty.
+    /// The numbering by logic level, when asked for (the tests), else empty.
     new: Vec<Vec<u32>>,
     inv: Vec<AtomicU32>,
     b: u32,
@@ -1504,6 +1520,7 @@ impl Order {
         pins: &Blocks<Vec<u32>>,
         total: u32,
         b: u32,
+        by_level: bool,
     ) -> Result<Order, FlatError> {
         let n = total as usize;
         let nb = nblocks(total, b);
@@ -1556,8 +1573,8 @@ impl Order {
             }
         });
         // The rounds.
-        let level = atomic(n);
-        let by_level = std::env::var("SC_FLAT_NUMBERING").is_ok_and(|v| v == "level");
+        // The level of each node, kept only for the numbering by level (a test hook).
+        let level = if by_level { atomic(n) } else { Vec::new() };
         let mut round = 0u32;
         let pol: Vec<AtomicU8> = (0..n).map(|_| AtomicU8::new(0)).collect();
         let mut frontier: Vec<Vec<u32>> = par.map(nb, |j| {
@@ -1575,7 +1592,9 @@ impl Order {
             let next: Vec<Vec<u32>> = par.map(tasks.len(), |i| {
                 let mut out = Vec::new();
                 for &v in tasks[i] {
-                    level[v as usize].store(round, Ordering::Relaxed);
+                    if by_level {
+                        level[v as usize].store(round, Ordering::Relaxed);
+                    }
                     let (kind, f, _, _) = nodes.get(v);
                     if kind == NodeKind::Xor {
                         pol[v as usize].store(tot(f[0]) ^ tot(f[1]), Ordering::Relaxed);

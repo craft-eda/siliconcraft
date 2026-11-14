@@ -421,6 +421,39 @@ fn the_body_is_in_the_layout_order_of_the_design() {
 }
 
 #[test]
+fn the_level_numbering_is_the_same_design_with_every_gate_after_its_operands() {
+    let (ir, top) = adder_chain(30);
+    let plan = FlatPlan::new(&ir, top, &Threads(4)).unwrap();
+    let layout = plan.build_numbered(&Threads(4), None, 7, false).unwrap();
+    let level = plan.build_numbered(&Threads(4), None, 7, true).unwrap();
+    let (lm, vm) = (layout.modules()[0], level.modules()[0]);
+    assert_eq!(layout.node_count(), level.node_count());
+    assert!(same_behaviour((&ir, top), (&level, vm)));
+    assert!(same_behaviour((&layout, lm), (&level, vm)));
+    assert!(sc_bit_verifies(&level));
+    // The numbers differ, and in the level numbering a gate reads only smaller numbers.
+    let kinds = |b: &BitIr, m| -> Vec<NodeKind> {
+        b.nodes_of(m).into_iter().map(|n| b.node_kind(n)).collect()
+    };
+    assert_ne!(kinds(&layout, lm), kinds(&level, vm));
+    for n in level.nodes_of(vm) {
+        if matches!(level.node_kind(n), NodeKind::And | NodeKind::Xor) {
+            for f in level.fanins(n) {
+                assert!(
+                    f.node().raw() < n.raw(),
+                    "gate {} reads {}",
+                    n.raw(),
+                    f.node().raw()
+                );
+            }
+        }
+    }
+    // Two block sizes give the same level numbering.
+    let again = plan.build_numbered(&Threads(1), None, 64, true).unwrap();
+    assert!(again.content_eq(&level));
+}
+
+#[test]
 fn a_loop_through_the_ports_of_instances_is_refused_with_its_message() {
     // Two pass-through instances that read each other: no gate, no register, no node on the
     // loop, so only the bindings show it.
