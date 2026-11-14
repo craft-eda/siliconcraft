@@ -85,10 +85,11 @@ pub(crate) const SCHEMA_VERSION: u32 = 1;
 
 /// The synthesis steps, as `bench corpus synth` runs them in full buffering mode (`synth.rs`,
 /// `BACK_STEPS`). Duplicated here: see the module doc for why.
-const SYNTH_STEPS: [(&str, &str); 13] = [
+const SYNTH_STEPS: [(&str, &str); 14] = [
     ("lower", "synth.lower"),
     ("sweep", "synth.remove_unread"),
     ("inline", "synth.inline"),
+    ("sweep_flat", "synth.remove_unread"),
     ("opt", "synth.logic_opt"),
     ("constraints", "io.read_sdc"),
     ("map", "synth.map"),
@@ -1332,7 +1333,9 @@ fn back_steps_timed(
 ) -> Result<String> {
     let mut text = String::new();
     for (path, command) in SYNTH_STEPS {
-        let params = if command == "io.write_verilog" {
+        let params = if path == "sweep_flat" {
+            serde_json::json!({"flat_only": true})
+        } else if command == "io.write_verilog" {
             serde_json::json!({"out": "out/netlist.v", "hierarchy": "stored"})
         } else if command == "io.read_sdc" {
             serde_json::json!({"files": [sdc.to_string_lossy()]})
@@ -3882,6 +3885,7 @@ mod tests {
                 "lower",
                 "sweep",
                 "inline",
+                "sweep_flat",
                 "opt",
                 "constraints",
                 "map",

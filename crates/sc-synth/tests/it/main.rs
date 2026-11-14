@@ -11,6 +11,7 @@ mod cover_optimal;
 mod cuts;
 mod delay;
 mod dump;
+mod flat_sweep;
 mod hold;
 mod import;
 mod keep;

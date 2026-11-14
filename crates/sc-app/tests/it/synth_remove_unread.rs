@@ -94,7 +94,7 @@ fn contract_and_knobs() {
     assert_eq!(m.invalidates, [Fact::Netlist]);
     assert_eq!(
         m.knobs,
-        ["synth", "equiv.resets", "equiv.clock", "check", "sat"]
+        ["synth", "hier", "equiv.resets", "equiv.clock", "check", "sat"]
     );
     assert_eq!(m.kind, CommandKind::Mutation);
     assert!(m.undoable && m.cancellable);
@@ -240,4 +240,36 @@ fn hold_constants_off_raises_no_hold_note_and_on_raises_the_notes() {
         KnobValue::List(vec!["clk".into(), "up".into()]),
     );
     assert_eq!(call(&reg, &mut c).unwrap_err().code().as_str(), "APP1002");
+}
+
+fn call_flat_only(reg: &Registry, c: &mut Ctx) -> Result<Value, Diagnostic> {
+    reg.command("synth.remove_unread")
+        .unwrap()
+        .run_json(c, json!({"flat_only": true}))
+}
+
+#[test]
+fn flat_only_does_nothing_under_keep() {
+    let reg = registry();
+    let mut c = ctx(&reg, Some(design()));
+    let before = c.db.snapshot().epoch;
+    let out = call_flat_only(&reg, &mut c).unwrap();
+    assert_eq!(out["registers_removed"], 0, "{out}");
+    assert_eq!(out["registers_before"], 4);
+    assert_eq!(out["registers_after"], 4);
+    assert_eq!(c.db.snapshot().epoch, before);
+}
+
+#[test]
+fn flat_only_removes_under_flat() {
+    let reg = registry();
+    let mut c = ctx(&reg, Some(design()));
+    c.env
+        .knobs
+        .insert("hier.mode".into(), KnobValue::Str("flat".into()));
+    let out = call_flat_only(&reg, &mut c).unwrap();
+    assert_eq!(out["registers_removed"], 3, "{out}");
+    assert_eq!(out["registers_unread"], 3);
+    assert_eq!(out["registers_held"], 0);
+    assert_eq!(out["registers_after"], 1);
 }

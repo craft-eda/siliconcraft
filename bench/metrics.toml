@@ -366,6 +366,30 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "sweep.registers_held"
+stage = "synth"
+label = "sweep: registers replaced by constants"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep.registers_unread"
+stage = "synth"
+label = "sweep: registers removed as unread"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep.gates_folded"
+stage = "synth"
+label = "sweep: gates folded by constants"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "sweep.gates_removed"
 stage = "synth"
 label = "sweep: gates removed"
@@ -385,6 +409,70 @@ better = "none"
 key = "sweep.registers_after"
 stage = "synth"
 label = "sweep: registers after"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep_flat.modules"
+stage = "synth"
+label = "sweep_flat: modules"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep_flat.registers_removed"
+stage = "synth"
+label = "sweep_flat: registers removed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep_flat.registers_held"
+stage = "synth"
+label = "sweep_flat: registers replaced by constants"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep_flat.registers_unread"
+stage = "synth"
+label = "sweep_flat: registers removed as unread"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep_flat.gates_folded"
+stage = "synth"
+label = "sweep_flat: gates folded by constants"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep_flat.gates_removed"
+stage = "synth"
+label = "sweep_flat: gates removed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep_flat.registers_before"
+stage = "synth"
+label = "sweep_flat: registers before"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep_flat.registers_after"
+stage = "synth"
+label = "sweep_flat: registers after"
 unit = ""
 digits = 0
 better = "none"

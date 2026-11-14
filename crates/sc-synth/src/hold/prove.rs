@@ -699,9 +699,18 @@ impl<'a> Prover<'a> {
                 }
             }
         }
-        for (k, goal) in asks {
-            let v = self.decide(m, &sub, &goal, job)?;
-            items.push((k, v));
+        // The queries are independent (a fresh scratch circuit and solver each), so they run in
+        // parallel even when the module is the whole flat design; each has a child job and the
+        // work is charged to `job` in query order afterwards, so the verdicts and the work do
+        // not depend on the thread count. Memory: threads times one cone plus a solver.
+        let done = try_map(&asks, |_, (_, goal)| {
+            let child = job.child(None);
+            let v = self.decide(m, &sub, goal, &child)?;
+            Ok((v, child.progress().done))
+        })?;
+        for ((k, _), (v, work)) in asks.iter().zip(done) {
+            job.charge(work)?;
+            items.push((*k, v));
         }
         items.sort_by_key(|x| x.0);
         Ok(ModuleVerdicts {

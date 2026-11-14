@@ -98,6 +98,11 @@ pub struct HoldConstants {
     record: HoldRecord,
     /// The rounds of the prover in the last run.
     pub proof_rounds: u32,
+    /// The register bits of the last run that were proved to hold their reset value and
+    /// replaced by it.
+    pub replaced: u32,
+    /// The gates folded by the constants of the last run.
+    pub folded: u32,
     /// Test hook: claims added to those of the rounds, wrong ones included.
     #[doc(hidden)]
     pub extra_claims: Vec<(BModuleId, NodeId, bool)>,
@@ -156,6 +161,8 @@ impl Pass<BitSubject> for HoldConstants {
         self.rounds = RoundStats::default();
         self.facts = Facts::default();
         self.proof_rounds = 0;
+        self.replaced = 0;
+        self.folded = 0;
         self.record.set(None);
         if self.inputs.resets.is_empty() {
             self.notes.push(Diagnostic::new(

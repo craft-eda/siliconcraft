@@ -155,10 +155,11 @@ pub(crate) const DELAY_MAP_KNOBS: &str =
 /// area netlist that `uniquify` copied: the timer of its provider refuses a shared module
 /// (`TIM0101`), so it runs only with the copies. It is in no flow unless `delay_map` of the
 /// options (or the mode `delay-map`) asks for it.
-const BACK_STEPS: [(&str, &str, Buffering); 14] = [
+const BACK_STEPS: [(&str, &str, Buffering); 15] = [
     ("lower", "synth.lower", Buffering::Off),
     ("sweep", "synth.remove_unread", Buffering::Off),
     ("inline", "synth.inline", Buffering::Off),
+    ("sweep_flat", "synth.remove_unread", Buffering::Off),
     ("opt", "synth.logic_opt", Buffering::Off),
     ("constraints", "io.read_sdc", Buffering::Off),
     ("map", "synth.map", Buffering::Off),
@@ -174,13 +175,14 @@ const BACK_STEPS: [(&str, &str, Buffering); 14] = [
 
 /// Every step the flow can have, in order: the full buffering flow with the optional
 /// `map_delay`. A run takes the steps of [`flow_steps`].
-pub(crate) const STEPS: [&str; 17] = [
+pub(crate) const STEPS: [&str; 18] = [
     "load",
     "read",
     "elaborate",
     "lower",
     "sweep",
     "inline",
+    "sweep_flat",
     "opt",
     "constraints",
     "map",
@@ -196,13 +198,14 @@ pub(crate) const STEPS: [&str; 17] = [
 
 /// The steps of the flow with buffering off.
 #[cfg(test)]
-const LEGACY_STEPS: [&str; 12] = [
+const LEGACY_STEPS: [&str; 13] = [
     "load",
     "read",
     "elaborate",
     "lower",
     "sweep",
     "inline",
+    "sweep_flat",
     "opt",
     "constraints",
     "map",
@@ -778,7 +781,9 @@ fn back_steps(
         if !runs_in(mode, from) || (path == "map_delay" && !delay_map) {
             continue;
         }
-        let params = if command == "io.write_verilog" {
+        let params = if path == "sweep_flat" {
+            serde_json::json!({"flat_only": true})
+        } else if command == "io.write_verilog" {
             serde_json::json!({"out": "out/netlist.v", "hierarchy": "stored"})
         } else if command == "opt.buffer" && signoff {
             serde_json::json!({"def_out": format!("{SIGNOFF_DIR}/design.def")})
@@ -2580,11 +2585,10 @@ mod tests {
                     // `synth.remove_unread` joined the flow has no `sweep`.
                     let mut expected =
                         steps_of(recorded_mode(r.buffering.as_ref().map(|c| c.mode.as_str())));
-                    if !steps.contains(&"sweep") {
-                        expected.retain(|x| *x != "sweep");
-                    }
-                    if !steps.contains(&"inline") {
-                        expected.retain(|x| *x != "inline");
+                    for step in ["sweep", "inline", "sweep_flat"] {
+                        if !steps.contains(&step) {
+                            expected.retain(|x| *x != step);
+                        }
                     }
                     if !steps.contains(&"map_delay") {
                         let at = |k: &str| steps.iter().position(|s| *s == k);
@@ -3155,7 +3159,8 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             let at = |k: &str| v.iter().position(|s| *s == k).unwrap();
             assert_eq!(at("sweep"), at("lower") + 1, "{mode:?}");
             assert_eq!(at("inline"), at("sweep") + 1, "{mode:?}");
-            assert_eq!(at("opt"), at("inline") + 1, "{mode:?}");
+            assert_eq!(at("sweep_flat"), at("inline") + 1, "{mode:?}");
+            assert_eq!(at("opt"), at("sweep_flat") + 1, "{mode:?}");
             let text = back_steps(Path::new("/c.sdc"), None, mode, false, true).unwrap();
             let sweep = text
                 .find("synth.remove_unread")

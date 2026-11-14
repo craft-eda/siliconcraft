@@ -251,6 +251,12 @@ pub(super) fn run_proof(
         }
     };
     let ir = &subject.ir;
+    h.replaced = u32::try_from(claims.len()).unwrap_or(u32::MAX);
+    h.folded = tied
+        .modules
+        .iter()
+        .map(|x| x.gates)
+        .fold(0u32, u32::saturating_add);
     for m in ir.modules() {
         let bits = claims.iter().filter(|c| c.0 == m).count();
         let gates = tied
