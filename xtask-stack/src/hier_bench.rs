@@ -3,7 +3,10 @@
 //! In process (the code of this workspace), on the checkpoint and on a generated hierarchy of 111 111
 //! nodes: the build of the hierarchy index (with its trigram index) and new filter patterns (a glob
 //! and fuzzy ones), at each thread count, with their wall time, CPU time, efficiency, the share of
-//! time with one thread busy, and the bytes of the strings and the trigram index. Over the route:
+//! time with one thread busy, the bytes of the strings and the trigram index and the bytes each
+//! fuzzy pattern keeps in the cache of the filter; on the checkpoint also the raster levels over
+//! the world of its tile pyramid (the first vector level, the base of the coverage pyramid) and
+//! the build of the coverage pyramid with its entries and bytes. Over the route:
 //! for each thread count, `sc serve` of the base build (the `--base` program, main) and of the head
 //! build (`--sc`) in alternating order (base first in even runs, head first in odd ones, at least
 //! five runs; the median, the least and the most are printed), each answering the
@@ -475,11 +478,47 @@ fn in_process(what: &str, design: &sc_db::Design, threads: usize) -> Result<()> 
             Ok(h.matched(sc_app::inspect::Mode::Glob, "*stage*").list.len())
         })?;
         rows.push((format!("filter glob `*stage*` ({n_glob} matches)"), s_glob));
-        for pat in ["exst", "stg3", "lane", "gen_unit"] {
-            let (s, n) = timed(pid, every, || {
-                Ok(h.matched(sc_app::inspect::Mode::Fuzzy, pat).list.len())
+        for pat in ["exst", "stg3", "lane", "gen_unit", "g"] {
+            let (s, (n, bytes)) = timed(pid, every, || {
+                let m = h.matched(sc_app::inspect::Mode::Fuzzy, pat);
+                Ok((m.list.len(), m.bytes()))
             })?;
-            rows.push((format!("filter fuzzy `{pat}` ({n} matches)"), s));
+            rows.push((
+                format!("filter fuzzy `{pat}` ({n} matches, {bytes} bytes kept)"),
+                s,
+            ));
+        }
+        // The raster levels and the pyramid over the world of the tile pyramid of the design.
+        let mut levels = None;
+        if !h.cells().is_empty() {
+            let world = sc_tiles::build(
+                design,
+                &mut std::io::sink(),
+                &sc_tiles::BuildOptions::default(),
+            )
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?
+            .world;
+            let (s_levels, vector_from) = timed(pid, every, || {
+                h.vector_from(&world)
+                    .map_err(|d| anyhow::anyhow!(d.message))
+            })?;
+            rows.push(("raster levels (cells per tile)".into(), s_levels));
+            let rss_before = status_kib(pid, "VmRSS:");
+            let (s_cover, cover) = timed(pid, every, || {
+                h.cover(&world).map_err(|d| anyhow::anyhow!(d.message))
+            })?;
+            rows.push(("coverage pyramid".into(), s_cover));
+            let base = vector_from
+                .checked_sub(1)
+                .map(|f| sc_app::hier::cover::Far::base(h.cells(), &world, f));
+            levels = Some((
+                world,
+                vector_from,
+                base,
+                cover.as_ref().map_or(0, |c| c.entries()),
+                cover.as_ref().map_or(0, |c| c.bytes()),
+                status_kib(pid, "VmRSS:").saturating_sub(rss_before),
+            ));
         }
         println!(
             "\nin process, {what}, {threads} thread(s), {} nodes:",
@@ -502,6 +541,20 @@ fn in_process(what: &str, design: &sc_db::Design, threads: usize) -> Result<()> 
             h.string_bytes(),
             h.trigram_bytes()
         );
+        if let Some((w, vector_from, base, entries, bytes, rss)) = levels {
+            println!(
+                "world 2^{} DBU, levels 0 to {}; vector levels from {vector_from}; pyramid base {}; \
+                 {} cells, {entries} entries ({:.2} a cell), {bytes} bytes ({:.0} a cell), \
+                 {:.0} MB of RSS",
+                w.log2_side,
+                w.zmax,
+                base.map_or_else(|| "none".to_owned(), |b| b.to_string()),
+                h.cells().len(),
+                entries as f64 / h.cells().len().max(1) as f64,
+                bytes as f64 / h.cells().len().max(1) as f64,
+                rss as f64 / 1024.0
+            );
+        }
         Ok(())
     })
     .map_err(|d| anyhow::anyhow!(d.message))?

@@ -39,7 +39,8 @@ sc-route = { path = "../crates/sc-route" }
 sc-sat = { path = "../crates/sc-sat" }
 sc-steiner = { path = "../crates/sc-steiner" }
 sc-synth = { path = "../crates/sc-synth" }
-sc-tiles = { path = "../crates/sc-tiles", default-features = false }
+# `build`: hier-bench builds the tile pyramid of the checkpoint in process for its world.
+sc-tiles = { path = "../crates/sc-tiles", default-features = false, features = ["build"] }
 sc-timing = { path = "../crates/sc-timing" }
 sc-word = { path = "../crates/sc-word", features = ["testing"] }
 sc-worker = { path = "../crates/sc-worker" }
