@@ -593,9 +593,10 @@ pub(crate) fn relax_note(ir: &BitIr, m: BModuleId, t: &CoverTiming) -> Option<Di
 /// its thread. The other items run one at a time on the calling thread with `TASK_COST`: their
 /// waves are cut into chunks that fill the pool. So no pool of chunks nests in a pool of
 /// modules, and a task holds at most its own module (at most the fair share) while the large
-/// one is alone. A single item is large. With `live`, the tasks of the small items are the
-/// phase `modules` and the large ones `large_modules` (a phase opens on the thread of the
-/// step); one item gets no phase here, its caller times it.
+/// one is alone. A single item is large. With `live`, small and large items together are the
+/// one phase `modules` (a phase opens on the thread of the step, and the stage list of the
+/// command has `modules` and nothing inside a task); one item gets no phase here, its caller
+/// times it.
 ///
 /// The items run in no order that a result may depend on: each `f` reads shared data only. The
 /// error is the one of the lowest index (`f` itself never fails here).
@@ -616,18 +617,15 @@ fn by_share<R: Send>(
     let (small, large): (Vec<usize>, Vec<usize>) =
         (0..costs.len()).partition(|&k| costs[k].saturating_mul(t) <= total);
     let mut out: Vec<Option<R>> = (0..costs.len()).map(|_| None).collect();
+    let _p = live.map(|l| l.phase("modules"));
     if !small.is_empty() {
-        let _p = live.map(|l| l.phase("modules"));
         let done = try_map_costed(&small, |&k| costs[k], |_, &k| Ok(f(k, u64::MAX)))?;
         for (&k, r) in small.iter().zip(done) {
             out[k] = Some(r);
         }
     }
-    if !large.is_empty() {
-        let _p = live.map(|l| l.phase("large_modules"));
-        for &k in &large {
-            out[k] = Some(f(k, TASK_COST));
-        }
+    for &k in &large {
+        out[k] = Some(f(k, TASK_COST));
     }
     Ok(out.into_iter().flatten().collect())
 }

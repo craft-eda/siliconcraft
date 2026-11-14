@@ -5,8 +5,8 @@
 //! area-flow pass with its exact passes, and the same under required times when the input
 //! carries [`Timed`]. The public `cover*` functions of `cover.rs` are thin wrappers over it.
 //!
-//! Under it, the engine core that the passes share: [`body`] is the view of a module (dense local
-//! index, uses, levels, waves, an active set) and [`cuts`] the cut enumeration over its waves
+//! Under it, the engine core that the passes share: `body` is the view of a module (dense local
+//! index, uses, levels, waves, an active set) and `cuts` the cut enumeration over its waves
 //! into one store, generic over the ranking. The core knows nothing of area or delay.
 
 pub(super) mod body;
