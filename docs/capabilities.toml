@@ -329,12 +329,21 @@ note = "Construct inventory and coverage in CI"
 
 [[capability]]
 area = "RTL frontend and elaboration"
-name = "Tri-state buses and bidirectional ports"
+name = "Connection-only inout ports (pad wires)"
+need = "Tri-state and inout handling"
+reference = "Yosys tribuf"
+status = "done"
+issues = [158]
+note = "An inout port that only joins ports and cell pins is a wire in the Word IR and the Bit IR. It passes through synthesis, the mapped netlist and its import, and the equivalence check compares the wires of the two sides."
+
+[[capability]]
+area = "RTL frontend and elaboration"
+name = "Tri-state buses"
 need = "Tri-state and inout handling"
 reference = "Yosys tribuf"
 status = "planned"
-issues = [158, 180, 198]
-note = "Merge of several drivers exists"
+issues = [180, 198, 1318]
+note = "Merge of several drivers exists. Logic that reads or drives an inout port is refused."
 
 [[capability]]
 area = "RTL frontend and elaboration"
