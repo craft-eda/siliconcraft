@@ -2705,6 +2705,12 @@ title = "A perceptual color space for image processing"
 year = 2020
 url = "https://bottosson.github.io/posts/oklab/"
 
+[cox2012trigram]
+authors = ["Russ Cox"]
+title = "Regular Expression Matching with a Trigram Index or How Google Code Search Worked"
+year = 2012
+url = "https://swtch.com/~rsc/regexp/regexp4.html"
+
 [css-color-4]
 authors = ["Tab Atkins Jr.", "Chris Lilley", "Lea Verou"]
 title = "CSS Color Module Level 4"
