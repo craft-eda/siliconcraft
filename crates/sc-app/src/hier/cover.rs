@@ -398,7 +398,7 @@ impl Far {
 
     /// The base of the pyramid for the raster levels `0..=finest`: the finest level whose bin is at
     /// least as wide as a typical cell (the median of the larger side of every cell of an evenly
-    /// spaced sample of at most [`SAMPLE`] cells), so a typical cell meets at most 2 by 2 bins of
+    /// spaced sample of at most 65 536 cells), so a typical cell meets at most 2 by 2 bins of
     /// the base and the base holds at most about 4 entries per cell. The raster levels finer than
     /// the base add up their own cells per tile (at most 4 times [`crate::hier::tile::VECTOR_MAX`]
     /// cells a level above the vector levels, 16 times two levels above).
