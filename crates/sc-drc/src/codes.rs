@@ -159,7 +159,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RIGHT_WAY_ON_GRID,
         summary: "wire in the preferred direction off the tracks",
-        explanation: "A regular wire segment of a layer with `LEF58_RIGHTWAYONGRIDONLY` runs in the preferred direction of the layer and its centre line is not on a track of the layer (the `TRACKS` of the design, else the default track rule of the floorplan). A segment against the preferred direction, a segment of no length, a rectangle segment, special wiring and vias are not checked. The rectangle is the wire. `CHECKMASK` is not checked (`DRC0101`). Severity: error.",
+        explanation: "A regular wire segment of a layer with `LEF58_RIGHTWAYONGRIDONLY` runs in the preferred direction of the layer and its centre line is not on a track of the layer (the `TRACKS` of the design, else the default track rule of the floorplan). A segment against the preferred direction, a segment of no length, a rectangle segment, special wiring and vias are not checked. The rectangle is the wire. With `CHECKMASK` the on-track part is checked and the mask part is not (`DRC0101`). Severity: error.",
     },
     CodeInfo {
         code: REPORT,

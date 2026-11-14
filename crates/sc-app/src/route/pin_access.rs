@@ -292,7 +292,10 @@ pub(crate) fn build(
                     })
                     .collect(),
                 obstructions: pieces(&m.obstructions),
-                block: matches!(m.class, MasterClass::Block | MasterClass::Pad),
+                block: matches!(
+                    m.class,
+                    MasterClass::Block | MasterClass::Pad | MasterClass::Ring
+                ),
             }
         })
         .collect();

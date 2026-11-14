@@ -97,7 +97,7 @@ pub struct AccessCell {
     pub pins: Vec<AccessPin>,
     /// The obstructions.
     pub obstructions: Vec<Piece>,
-    /// True for a macro block or an I/O pad (and the shape of an I/O pin): the layers with the
+    /// True for a macro block, an I/O pad or a ring (and the shape of an I/O pin): the layers with the
     /// rule of tracks do not restrict its access points.
     pub block: bool,
 }

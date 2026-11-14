@@ -267,9 +267,7 @@ impl Tech {
                 eol_keepout: r.eol_keepout.clone(),
                 corner_spacing: Vec::new(),
                 rect_only: routing && r.rect_only.is_some(),
-                right_way_on_grid: r
-                    .right_way_on_grid_only
-                    .filter(|g| routing && !g.check_mask),
+                right_way_on_grid: r.right_way_on_grid_only.filter(|_| routing),
                 wrong_direction_rules: routing
                     && (r.wrong_direction_spacing
                         || r.width_tables.iter().any(|w| w.wrong_direction)),
@@ -357,10 +355,11 @@ impl Tech {
             if !r.width_tables.is_empty() {
                 skip("LEF58_WIDTHTABLE");
             }
-            if r.right_way_on_grid_only.is_some_and(|g| g.check_mask)
-                || !routing && r.right_way_on_grid_only.is_some()
-            {
-                skip("LEF58_RIGHTWAYONGRIDONLY CHECKMASK");
+            if r.right_way_on_grid_only.is_some_and(|g| g.check_mask) && routing {
+                skip("LEF58_RIGHTWAYONGRIDONLY CHECKMASK (the mask part)");
+            }
+            if r.right_way_on_grid_only.is_some() && !routing {
+                skip("LEF58_RIGHTWAYONGRIDONLY on a layer that is no routing layer");
             }
             if r.pitch.is_some() {
                 skip("LEF58_PITCH");

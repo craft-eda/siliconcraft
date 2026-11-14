@@ -17,7 +17,7 @@ The list is the set of rules that the reference router's checker turns into cons
 | `LEF58_SPACING` with `ENDOFLINE` (`ENDTOEND`, `PARALLELEDGE`) | 6 layers | no | yes | `eol_spacing` |
 | `LEF58_EOLKEEPOUT` | 7 | no | yes | `eol_keepout` |
 | `LEF58_CORNERSPACING` (convex corner) | 7 | no | yes | `corner_spacing` |
-| `LEF58_RIGHTWAYONGRIDONLY`, `LEF58_RECTONLY` | 6 each | no | yes, `CHECKMASK` not | `right_way_on_grid_only`, `rect_only` |
+| `LEF58_RIGHTWAYONGRIDONLY`, `LEF58_RECTONLY` | 6 each | no | yes, with `CHECKMASK` the on-track part only | `right_way_on_grid_only`, `rect_only` |
 | `LEF58_WIDTHTABLE` | 6 | no | only `ORTHOGONAL` | `width_tables` |
 | `LEF58_CUTCLASS`, cut `LEF58_SPACINGTABLE` (`DEFAULT` with cut class table) | 4 cut layers | no | yes | `cut_classes`, `cut_spacing_tables` |
 | `LEF58_ENCLOSURE` (`EOL`, `END` `SIDE`, plain) | 4 cut layers | no | yes, with a cut class | `cut_enclosure` |

@@ -416,7 +416,20 @@ fn try_point(
     }
     let mut dirs = 0u8;
     if planar {
+        // On a layer that holds its wires on the tracks, a point off the tracks of the layer
+        // takes no wire along the preferred direction (`LEF58_RIGHTWAYONGRIDONLY`, as the
+        // reference generator); the router steps along no such line either.
+        let info = &prep.input.layers[usize::from(layer)];
+        let along = match info.horizontal {
+            Some(true) => DIR_EAST | DIR_WEST,
+            Some(false) => DIR_NORTH | DIR_SOUTH,
+            None => 0,
+        };
+        let skip = if info.on_grid && t0 != 0 { along } else { 0 };
         for d in [DIR_EAST, DIR_WEST, DIR_NORTH, DIR_SOUTH] {
+            if d & skip != 0 {
+                continue;
+            }
             match ck.check_stub(layer, x, y, d, owner) {
                 None => dirs |= d,
                 Some(h) => *hits.entry((rule_index(h), h.layer)).or_insert(0) += 1,

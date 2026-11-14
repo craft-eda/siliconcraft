@@ -290,6 +290,33 @@ fn a_pin_over_a_layer_that_holds_its_wires_on_the_tracks_gets_points_on_those_tr
 }
 
 #[test]
+fn a_point_off_the_tracks_of_a_layer_with_the_rule_has_no_planar_access_along_the_preferred_direction()
+ {
+    // An M2 bar (horizontal) between the tracks y = 50 and 150: its half-track point at y = 100
+    // is off the tracks of M2. With the rule M2 takes no east or west there; without it all four.
+    let dirs = |on_grid: bool| {
+        let mut i = input(
+            vec![cell("c", 400, vec![pin("A", M2, &[r(0, 60, 400, 140)])])],
+            vec![at(0, 0, 0)],
+        );
+        i.layers[usize::from(M2)].on_grid = on_grid;
+        let res = run(&i, Selection::Sat);
+        res.data
+            .points_of(0, 0)
+            .filter(|p| p.point.t0 != 0)
+            .map(|p| p.point.dirs)
+            .collect::<Vec<_>>()
+    };
+    let free = dirs(false);
+    assert!(
+        !free.is_empty() && free.iter().any(|d| d & 0b0011 != 0),
+        "{free:?}"
+    );
+    let held = dirs(true);
+    assert!(held.iter().all(|d| d.trailing_zeros() >= 2), "{held:?}");
+}
+
+#[test]
 fn a_centre_too_close_to_a_shape_moves_to_the_enclosure_boundary() {
     // The centre at 220 puts via metal at 240, 35 from the obstruction; the boundary point at 215
     // aligns the via metal with the upper side of the pin at 235 and is clean.
