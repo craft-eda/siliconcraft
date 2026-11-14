@@ -164,7 +164,7 @@ jobs:
             echo "::notice::The run folders are not uploaded: TS_BENCH_OAUTH_SECRET, NAS_S3_ACCESS_KEY_ID or NAS_S3_SECRET_ACCESS_KEY is not set."
             exit 0
           fi
-          # Userspace networking: no root and no TUN device. The upload goes through the HTTP proxy.
+          # Userspace networking: no root and no TUN device. Only rclone goes through the HTTP proxy.
           sock="$RUNNER_TEMP/tailscaled.sock"
           tailscaled --tun=userspace-networking --state=mem: --socket="$sock" \
             --outbound-http-proxy-listen=localhost:1055 > "$RUNNER_TEMP/tailscaled.log" 2>&1 &
@@ -182,13 +182,11 @@ jobs:
           tailscale --socket="$sock" up \
             --authkey="$authkey" \
             --advertise-tags=tag:bench-vm --hostname="bench-vm-${GITHUB_RUN_ID}" --timeout=120s
-          export HTTP_PROXY=http://localhost:1055 HTTPS_PROXY=http://localhost:1055
-          export NO_PROXY=localhost,127.0.0.1
           # The tailnet address does not depend on how the proxy resolves MagicDNS names.
           ip=$(tailscale --socket="$sock" ip -4 nas || true)
           endpoint=http://nas:3900
           if [ -n "$ip" ]; then endpoint="http://$ip:3900"; fi
-          cargo xtask bench upload --endpoint "$endpoint" | tee "$RUNNER_TEMP/upload.txt"
+          cargo xtask bench upload --endpoint "$endpoint" --proxy http://localhost:1055 | tee "$RUNNER_TEMP/upload.txt"
           sed -n 's/^prefix: //p' "$RUNNER_TEMP/upload.txt" | sed 's/^/prefix=/' >> "$GITHUB_OUTPUT"
       # The sweeps can run for hours and an App token lives one hour: mint it only now.
       - id: app

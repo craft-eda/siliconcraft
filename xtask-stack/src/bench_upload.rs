@@ -46,6 +46,10 @@ pub struct Options {
     /// Print the keys and sizes and upload nothing; no credentials are needed.
     #[arg(long)]
     pub dry_run: bool,
+    /// An HTTP proxy for rclone only (the userspace Tailscale node of the nightly), so that no
+    /// other program of the step goes through it.
+    #[arg(long, value_name = "URL")]
+    pub proxy: Option<String>,
 }
 
 /// One sweep folder.
@@ -276,11 +280,15 @@ pub fn rclone_args(src: &str, dest: &str, endpoint: &str) -> Vec<String> {
     .to_vec()
 }
 
-fn rclone(args: &[String], key_id: &str, secret_key: &str) -> Result<()> {
-    let status = Command::new("rclone")
-        .args(args)
+fn rclone(args: &[String], key_id: &str, secret_key: &str, proxy: Option<&str>) -> Result<()> {
+    let mut cmd = Command::new("rclone");
+    cmd.args(args)
         .env("RCLONE_S3_ACCESS_KEY_ID", key_id)
-        .env("RCLONE_S3_SECRET_ACCESS_KEY", secret_key)
+        .env("RCLONE_S3_SECRET_ACCESS_KEY", secret_key);
+    if let Some(p) = proxy {
+        cmd.env("HTTP_PROXY", p).env("HTTPS_PROXY", p);
+    }
+    let status = cmd
         .status()
         .context("cannot run rclone (it comes from `nix develop .#nightly`)")?;
     if !status.success() {
@@ -317,7 +325,12 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
     for s in &sweeps {
         let dest = format!("{}{}/{}", prefix(&stamp), s.corpus, s.id);
         let src = s.dir.to_str().context("a sweep path that is not UTF-8")?;
-        rclone(&rclone_args(src, &dest, &o.endpoint), &key_id, &secret_key)?;
+        rclone(
+            &rclone_args(src, &dest, &o.endpoint),
+            &key_id,
+            &secret_key,
+            o.proxy.as_deref(),
+        )?;
     }
     // The index goes last: a run with an index.tsv was uploaded completely.
     let dir = tempfile::tempdir().context("cannot make a temporary folder")?;
@@ -332,6 +345,7 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
         &rclone_args(src, dest.trim_end_matches('/'), &o.endpoint),
         &key_id,
         &secret_key,
+        o.proxy.as_deref(),
     )?;
     print!("{}", totals(&stamp, &entries));
     Ok(())
