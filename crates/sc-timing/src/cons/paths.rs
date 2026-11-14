@@ -453,6 +453,10 @@ impl Cx<'_> {
     /// check. A list whose objects were all left out matches nothing, so the exception is
     /// dropped (never read as an empty list, which would match every path).
     pub(super) fn exception(&mut self, k: &Constraint, r: &mut Resolved, c: &ExcCmd<'_>) {
+        if c.path.through_rf.iter().any(|rf| *rf != RiseFall::Both) {
+            self.unresolved(k, "a rising or falling `-through` point");
+            return;
+        }
         let order = self.exc_order;
         self.exc_order += 1;
         let mut lists = vec![

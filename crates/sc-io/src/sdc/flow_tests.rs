@@ -651,7 +651,7 @@ fn the_side_that_is_not_read_is_still_parsed() {
 #[test]
 fn a_variable_is_one_operand_and_is_not_substituted_again() {
     // `$a` is the text `$b`, which is no number: an error, not `5` and not a string compare.
-    for cond in ["$a != 5", "$a == 5", "$a == $a", "$a < 5"] {
+    for cond in ["$a != 5", "$a == 5", "$a < 5"] {
         let (_, d) = run(&format!("set a {{$b}}\nset b 5\nif {{{cond}}} {{hit}}"));
         assert_eq!(codes(&d), ["SDC0008"], "{cond}");
         assert_eq!(
@@ -665,15 +665,9 @@ fn a_variable_is_one_operand_and_is_not_substituted_again() {
     assert_eq!(d[0].message, "variable `n` is not a plain decimal number");
     let (_, d) = run("set n \"1 || 1\"\nif {$n && 1} {hit}");
     assert_eq!(codes(&d), ["SDC0008"]);
-    // Strings are not compared, with any operator, and not used in arithmetic.
-    for cond in [
-        "$s < $t",
-        "$s == $s",
-        "$s != $t",
-        "$s + 1 > 0",
-        "!$s",
-        "$s && 1",
-    ] {
+    // A string is not used in arithmetic or as a truth value (two strings do compare:
+    // `strings_compare_with_eq_and_ne_and_between_strings_with_the_equal_signs`).
+    for cond in ["$s + 1 > 0", "!$s", "$s && 1"] {
         let (_, d) = run(&format!("set s abc\nset t abd\nif {{{cond}}} {{hit}}"));
         assert_eq!(codes(&d), ["SDC0008"], "{cond}");
         assert!(
@@ -812,4 +806,78 @@ fn a_vector_name_names_every_bit_and_nothing_else() {
     assert_eq!(size("da"), "0");
     // Two patterns for the same bits count them once.
     assert_eq!(size("data_i data_i[0]"), "3");
+}
+
+/// Which of the bodies of `if {cond} {hit} else {miss}` runs, after `setup`.
+fn branch(setup: &str, cond: &str) -> (Vec<String>, Vec<Diagnostic>) {
+    let (c, d) = run(&format!("{setup}\nif {{{cond}}} {{hit}} else {{miss}}"));
+    (names(&c).iter().map(|s| (*s).to_owned()).collect(), d)
+}
+
+#[test]
+fn strings_compare_with_eq_and_ne_and_between_strings_with_the_equal_signs() {
+    // The tool name of a flow: the text of a variable against a quoted word.
+    let setup = "set tool tool_a\nset none \"\"\nset off 0";
+    for (cond, hit) in [
+        ("$tool eq \"tool_a\"", true),
+        ("$tool eq \"tool_b\"", false),
+        ("$tool ne \"tool_b\"", true),
+        ("$tool ne \"tool_a\"", false),
+        ("$tool eq {tool_a}", true),
+        ("$tool == \"tool_a\"", true),
+        ("$tool != \"tool_a\"", false),
+        ("$none != \"\"", false),
+        ("$none == \"\"", true),
+        ("$tool != \"\"", true),
+        ("$tool eq \"tool_b\" || $tool eq \"tool_a\"", true),
+        ("$tool eq \"tool_b\" && $tool eq \"tool_a\"", false),
+        ("!$off", true),
+        ("!($tool eq \"tool_a\")", false),
+        ("\"a\" < \"b\"", true),
+        ("\"b\" < \"a\"", false),
+        // A number is text too: `eq` compares the text of the number.
+        ("$off eq \"0\"", true),
+        ("5 eq \"5\"", true),
+    ] {
+        let (ran, d) = branch(setup, cond);
+        assert!(d.is_empty(), "{cond}: {d:?}");
+        assert_eq!(ran, [if hit { "hit" } else { "miss" }], "{cond}");
+    }
+}
+
+#[test]
+fn a_string_is_no_number_and_a_number_is_not_compared_with_a_string_by_the_equal_signs() {
+    let setup = "set tool tool_a";
+    for cond in [
+        "$tool + 1 == 1",
+        "$tool",
+        "!$tool",
+        "$tool == 5",
+        "5 != $tool",
+        "$tool < 5",
+        "-$tool == 1",
+    ] {
+        let (ran, d) = branch(setup, cond);
+        assert_eq!(codes(&d), ["SDC0008"], "{cond}: {d:?}");
+        assert_eq!(
+            d[0].message, "variable `tool` is not a plain decimal number",
+            "{cond}"
+        );
+        assert!(ran.is_empty(), "{cond}");
+    }
+    // A word that is no number and no string of a variable or a quote has no meaning.
+    let (_, d) = branch(setup, "$tool eq tool_a");
+    assert_eq!(codes(&d), ["SDC0008"]);
+    assert_eq!(d[0].message, "`tool_a` is not a number");
+    // A quoted word with a substitution is not read.
+    let (_, d) = branch(setup, "$tool eq \"$tool\"");
+    assert_eq!(codes(&d), ["SDC0008"]);
+    assert_eq!(
+        d[0].message,
+        "a quoted word in an expression holds no `$`, `[` or backslash"
+    );
+    // The forms Tcl reads as numbers that this reader does not stay errors.
+    let (_, d) = branch("set h 0x10", "$h == 16");
+    assert_eq!(codes(&d), ["SDC0008"]);
+    assert_eq!(d[0].message, "variable `h` is not a plain decimal number");
 }

@@ -12,11 +12,11 @@ use sc_kernel::Job;
 
 use super::{ClockCx, Resolved, Target, pin_kinds, resolve};
 use crate::codes::{
-    CLOCK_FILTER_DEFINES, CLOCK_NO_WAVEFORM, CLOCK_TWICE, DRIVE_NO_SLEW, DRIVING_CELL_UNKNOWN,
-    DRIVING_PIN_UNCLEAR, GROUPS_ALLOW_PATHS, GROUPS_SINGLE, INVARIANT, KIND_UNSUPPORTED,
-    LIBS_REQUIRED, LOAD_NOT_PIN, LOOKUP_BUDGET, NAME_AMBIGUOUS, OPTIONS_CONTRADICT, PORT_DIRECTION,
-    PORT_NO_LOAD, PORT_NO_SLEW, QUERY_EMPTY, QUERY_FLAG, REGISTER_NO_LIB_CELL, UNIT_NAME,
-    UNITS_CONFLICT, UNITS_FROM_LIBRARY, UNITS_UNKNOWN, WRONG_KIND,
+    CLOCK_FILTER_DEFINES, CLOCK_NO_WAVEFORM, CLOCK_TWICE, CONSTRAINT_UNRESOLVED, DRIVE_NO_SLEW,
+    DRIVING_CELL_UNKNOWN, DRIVING_PIN_UNCLEAR, GROUPS_ALLOW_PATHS, GROUPS_SINGLE, INVARIANT,
+    KIND_UNSUPPORTED, LIBS_REQUIRED, LOAD_NOT_PIN, LOOKUP_BUDGET, NAME_AMBIGUOUS,
+    OPTIONS_CONTRADICT, PORT_DIRECTION, PORT_NO_LOAD, PORT_NO_SLEW, QUERY_EMPTY, QUERY_FLAG,
+    REGISTER_NO_LIB_CELL, UNIT_NAME, UNITS_CONFLICT, UNITS_FROM_LIBRARY, UNITS_UNKNOWN, WRONG_KIND,
 };
 use crate::delay::testlib::{a_y, library, master, set};
 use crate::graph::Graph;
@@ -205,6 +205,56 @@ fn regexp_is_tim0202() {
         assert_eq!(codes(&d), [QUERY_FLAG.as_str()], "{flag}");
         assert!(d[0].message.contains(flag), "{}", d[0].message);
         assert!(span_text(&text, &d[0]).contains("get_ports"));
+    }
+}
+
+#[test]
+fn stored_forms_the_timer_does_not_resolve_are_tim0227() {
+    let fx = design();
+    // A query form, a command, a library pin load and a transition at a through point.
+    let cases = [
+        (
+            "set_input_delay 1 -clock clk [get_pins -filter {x} u1/g/Y]",
+            "`-filter` in a query",
+        ),
+        (
+            "set_input_delay 1 -clock clk [get_pins -leaf u1/g/Y]",
+            "`-leaf` in a query",
+        ),
+        (
+            "set_input_delay 1 -clock clk [get_nets -segments n]",
+            "`-segments` in a query",
+        ),
+        (
+            "set_input_delay 1 -clock clk [get_pins -of_objects u1/g/Y]",
+            "`-of_objects` in a query",
+        ),
+        (
+            "set_input_delay 1 -clock clk [get_ports \"i $x\"]",
+            "a collection joined with names",
+        ),
+        (
+            "set_sense -stop_propagation u1/g/Y",
+            "`set_sense` is stored but",
+        ),
+        (
+            "set_disable_clock_gating_check [get_cells u1/g]",
+            "`set_disable_clock_gating_check` is stored but",
+        ),
+        (
+            "set_load [load_of lib/cell/A] [get_ports o]",
+            "`set_load` with `load_of` is stored but",
+        ),
+        (
+            "set_false_path -fall_through [get_pins u1/g/Y] -to [get_ports o]",
+            "a rising or falling `-through` point is stored but",
+        ),
+    ];
+    for (cmd, msg) in cases {
+        let text = format!("{U}{CLK}set x [get_ports i]\n{cmd}\n");
+        let d = err(run(&fx, &text));
+        assert_eq!(codes(&d), [CONSTRAINT_UNRESOLVED.as_str()], "{cmd}");
+        assert!(d[0].message.contains(msg), "{cmd}: {}", d[0].message);
     }
 }
 

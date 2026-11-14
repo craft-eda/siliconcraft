@@ -6,7 +6,7 @@
 
 use super::cmds::{Cx, PARSERS};
 use super::constructs::find;
-use super::eval::{Command, eval_with};
+use super::eval::{Command, Vars, eval_in};
 use super::ports::PortNames;
 use crate::codes::{SDC0002, SDC0003, SDC0004, SDC0015};
 use crate::coverage::{Support, Tally};
@@ -43,7 +43,22 @@ pub fn read(src: &[u8], file: &str) -> ReadResult<Vec<Constraint>> {
 ///
 /// The diagnostics, when there is at least one error.
 pub fn read_with(src: &[u8], file: &str, ports: Option<&PortNames>) -> ReadResult<Vec<Constraint>> {
-    let (cmds, eval_diags) = eval_with(src, file, ports);
+    read_in(src, file, ports, &mut Vars::new())
+}
+
+/// [`read_with`] with variables that are set before the first command; at the end `vars` holds
+/// the text variables of the file, which the next file of the flow starts with.
+///
+/// # Errors
+///
+/// The diagnostics, when there is at least one error.
+pub fn read_in(
+    src: &[u8],
+    file: &str,
+    ports: Option<&PortNames>,
+    vars: &mut Vars,
+) -> ReadResult<Vec<Constraint>> {
+    let (cmds, eval_diags) = eval_in(src, file, ports, vars);
     let mut cx = Cx {
         src,
         file,
@@ -146,8 +161,8 @@ mod tests {
     use crate::codes::{SDC0005, SDC0006};
     use crate::sdc::constructs::{CONSTRUCTS, PARSED};
     use sc_db::constraints::{
-        ClockSel, Cmd, EarlyLate, GroupKind, IoDir, LoadKind, MinMax, ObjSpec, PathSpec, Query,
-        QueryKind, RiseFall, SetupHold, StartEnd, Unit,
+        ClockSel, Cmd, EarlyLate, GroupKind, IoDir, LoadKind, MinMax, ObjSpec, PathClass, PathSpec,
+        Query, QueryKind, RiseFall, SenseKind, SetupHold, StartEnd, Unit,
     };
     use std::collections::BTreeSet;
 
@@ -232,6 +247,11 @@ mod tests {
             reg_rise_clocks: Vec::new(),
             reg_fall_clocks: Vec::new(),
             reg_result: None,
+            filter: None,
+            leaf: false,
+            segments: false,
+            of_objects: Vec::new(),
+            objects: Vec::new(),
             at: sp(src, bracket, from),
         })
     }
@@ -830,6 +850,7 @@ mod tests {
                             &["u2/A"]
                         )],
                     ],
+                    through_rf: vec![RiseFall::Both, RiseFall::Both],
                 },
             }
         );
@@ -843,6 +864,7 @@ mod tests {
                     from: vec![nm(src, "-from", "x")],
                     to: vec![nm(src, "-fall_to", "y")],
                     through: Vec::new(),
+                    through_rf: Vec::new(),
                 },
             }
         );
@@ -878,6 +900,7 @@ mod tests {
                     from: vec![nm(src, "-from", "a")],
                     to: vec![nm(src, "-to", "b")],
                     through: Vec::new(),
+                    through_rf: Vec::new(),
                 },
             }
         );
@@ -922,6 +945,7 @@ mod tests {
                     from: vec![nm(src, "-from", "i")],
                     to: vec![ports(src, "[get_ports o]", &["o"])],
                     through: Vec::new(),
+                    through_rf: Vec::new(),
                 },
             }
         );
@@ -1290,7 +1314,9 @@ mod tests {
                 Cmd::SetIoDelay {
                     dir: IoDir::Output, ..
                 } => "set_output_delay",
-                Cmd::SetLoad { .. } => "set_load",
+                Cmd::SetLoad { .. } | Cmd::SetLoadOf { .. } => "set_load",
+                Cmd::SetSense { .. } => "set_sense",
+                Cmd::SetDisableClockGatingCheck { .. } => "set_disable_clock_gating_check",
                 Cmd::SetDrivingCell { .. } => "set_driving_cell",
                 Cmd::SetInputTransition { .. } => "set_input_transition",
                 Cmd::SetCaseAnalysis { .. } => "set_case_analysis",
@@ -1541,5 +1567,283 @@ mod tests {
         assert_eq!(codes(&d), ["SDC0002"]);
         assert_eq!(text(src, &d[0]), "set_disable_timing");
         assert!(d[0].message.contains("loop"), "{}", d[0].message);
+    }
+
+    fn notes(src: &str) -> (Vec<Cmd>, Vec<(String, String)>) {
+        let (c, d) = run(src).unwrap();
+        (
+            c.into_iter().map(|c| c.cmd).collect(),
+            d.iter()
+                .map(|d| (d.code().as_str().to_owned(), d.message.clone()))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn set_sense_and_its_spelling() {
+        let src = "set_sense -type clock -negative -clock_leaf -clocks clk [get_pins u1/Y]";
+        assert_eq!(
+            one(src),
+            Cmd::SetSense {
+                kind: SenseKind::Negative,
+                path: PathClass::Clock,
+                clocks: vec![nm(src, "-clocks ", "clk")],
+                clock_leaf: true,
+                pins: vec![query(
+                    src,
+                    "",
+                    "[get_pins u1/Y]",
+                    QueryKind::Pins,
+                    &["u1/Y"]
+                )],
+            }
+        );
+        let src = "set_clock_sense -stop_propagation -clock [get_clocks c] top/q_reg*/Q";
+        assert_eq!(
+            one(src),
+            Cmd::SetSense {
+                kind: SenseKind::Stop,
+                path: PathClass::Both,
+                clocks: vec![query(src, "", "[get_clocks c]", QueryKind::Clocks, &["c"])],
+                clock_leaf: false,
+                pins: vec![nm(src, "[get_clocks c] ", "top/q_reg*/Q")],
+            }
+        );
+        let c = one("set_sense -type data -logical_stop_propagation p");
+        assert!(matches!(
+            c,
+            Cmd::SetSense {
+                kind: SenseKind::LogicalStop,
+                path: PathClass::Data,
+                ..
+            }
+        ));
+        let c = one("set_sense -positive p");
+        assert!(matches!(
+            c,
+            Cmd::SetSense {
+                kind: SenseKind::Positive,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn set_sense_errors() {
+        let cases = [
+            ("set_sense p", "SDC0010", "needs one of"),
+            ("set_sense -positive", "SDC0010", "needs the pins"),
+            (
+                "set_sense -positive -negative p",
+                "SDC0011",
+                "exclude each other",
+            ),
+            (
+                "set_sense -positive -clocks a -clock b p",
+                "SDC0011",
+                "exclude each other",
+            ),
+            (
+                "set_sense -type bad -positive p",
+                "SDC0005",
+                "takes `clock` or `data`, not `bad`",
+            ),
+            ("set_sense -non_unate p", "SDC0002", "not applied"),
+            ("set_sense -pulse p", "SDC0002", "not applied"),
+            ("set_sense -positive p q", "SDC0014", "takes no argument"),
+        ];
+        for (src, code, msg) in cases {
+            let d = errs(src);
+            assert_eq!(codes(&d), [code], "{src}");
+            assert!(d[0].message.contains(msg), "{src}: {}", d[0].message);
+        }
+    }
+
+    #[test]
+    fn disable_clock_gating_check_is_stored() {
+        let src = "set_disable_clock_gating_check [get_cells -of_objects [gpo u/Y]]";
+        let Cmd::SetDisableClockGatingCheck { objects } = one(src) else {
+            panic!();
+        };
+        let ObjSpec::Query(q) = &objects[0] else {
+            panic!("{objects:?}");
+        };
+        assert_eq!(q.kind, QueryKind::Cells);
+        let ObjSpec::Query(inner) = &q.of_objects[0] else {
+            panic!("{q:?}");
+        };
+        assert_eq!(inner.kind, QueryKind::Pins);
+        assert_eq!(codes(&errs("set_disable_clock_gating_check")), ["SDC0010"]);
+        assert_eq!(
+            codes(&errs("set_disable_clock_gating_check a b")),
+            ["SDC0014"]
+        );
+        assert_eq!(
+            codes(&errs("set_disable_clock_gating_check -x a")),
+            ["SDC0006"]
+        );
+    }
+
+    #[test]
+    fn through_points_keep_their_transitions_in_order() {
+        let Cmd::SetFalsePath { path, .. } =
+            one("set_false_path -through a -fall_through b -rise_through c -through d -hold")
+        else {
+            panic!();
+        };
+        assert_eq!(path.through.len(), 4);
+        assert_eq!(
+            path.through_rf,
+            [
+                RiseFall::Both,
+                RiseFall::Fall,
+                RiseFall::Rise,
+                RiseFall::Both
+            ]
+        );
+        let Cmd::SetFalsePath { sh, path, .. } =
+            one("set_false_path -hold -fall_through [get_pins u/OE]")
+        else {
+            panic!();
+        };
+        assert_eq!(sh, SetupHold::Hold);
+        assert_eq!(path.through_rf, [RiseFall::Fall]);
+        assert!(path.from.is_empty() && path.to.is_empty());
+        let Cmd::SetMulticyclePath { path, .. } =
+            one("set_multicycle_path 2 -rise_through a -to b")
+        else {
+            panic!();
+        };
+        assert_eq!(path.through_rf, [RiseFall::Rise]);
+        let Cmd::SetMaxDelay { path, .. } = one("set_max_delay 3 -fall_through a -fall_through b")
+        else {
+            panic!();
+        };
+        assert_eq!(path.through_rf, [RiseFall::Fall, RiseFall::Fall]);
+        // The start and the whole command keep their errors.
+        let d = errs("set_false_path -rise_from a");
+        assert_eq!(codes(&d), ["SDC0002"]);
+        assert!(
+            d[0].message.contains("transition at the start"),
+            "{}",
+            d[0].message
+        );
+        let d = errs("set_min_delay 1 -fall_through a");
+        assert_eq!(codes(&d), ["SDC0002"]);
+        assert!(d[0].message.contains("not checked"), "{}", d[0].message);
+    }
+
+    #[test]
+    fn load_of_is_a_library_pin_load() {
+        let src = "set_load -pin_load -max [load_of lib/cell/A] [get_ports o]";
+        assert_eq!(
+            one(src),
+            Cmd::SetLoadOf {
+                lib_pin: "lib/cell/A".to_owned(),
+                mm: MinMax::Max,
+                kind: LoadKind::Pin,
+                objects: vec![ports(src, "[get_ports o]", &["o"])],
+            }
+        );
+        assert_eq!(codes(&errs("set_load [load_of lib/cell/A]")), ["SDC0010"]);
+        let d = errs("set_load [get_ports a] [get_ports o]");
+        assert_eq!(codes(&d), ["SDC0005"]);
+        assert!(
+            d[0].message.contains("must be a finite number"),
+            "{}",
+            d[0].message
+        );
+    }
+
+    #[test]
+    fn puts_and_optimisation_directives_are_ignored_with_a_note() {
+        let src = "puts \"Applying\"\nset_size_only -all_instances [get_cells -h *u_size_only*] true\nset_dont_touch [get_cells *x*]\nset_dont_touch [get_cells *y*]";
+        let (c, n) = notes(src);
+        assert!(c.is_empty(), "{c:?}");
+        let got: Vec<&str> = n.iter().map(|n| n.0.as_str()).collect();
+        assert_eq!(got, ["SDC0003", "SDC0003", "SDC0022", "SDC0003"]);
+        assert!(
+            n[0].1.contains("ignored `puts` in `top` (1 time)"),
+            "{}",
+            n[0].1
+        );
+        assert!(
+            n[0].1.contains("printing has no effect on timing"),
+            "{}",
+            n[0].1
+        );
+        assert!(n[1].1.contains("`set_size_only`"), "{}", n[1].1);
+        assert!(
+            n[3].1.contains("`set_dont_touch` in `top` (2 times)"),
+            "{}",
+            n[3].1
+        );
+    }
+
+    #[test]
+    fn a_repeated_flag_is_read_once_with_a_note() {
+        let (c, n) = notes("create_clock -name c -add -period 5 p -add");
+        assert!(matches!(&c[..], [Cmd::CreateClock { add: true, .. }]));
+        assert_eq!(n.len(), 1, "{n:?}");
+        assert_eq!(n[0].0, "SDC0023");
+        assert!(
+            n[0].1
+                .contains("flag `-add` of `create_clock` is given more than once"),
+            "{}",
+            n[0].1
+        );
+        // An option with a value is not a flag.
+        let d = errs("create_clock -period 1 -period 2 p");
+        assert_eq!(codes(&d), ["SDC0014"]);
+        assert!(d[0].message.contains("`-period`"), "{}", d[0].message);
+    }
+
+    #[test]
+    fn a_short_option_of_a_command_is_read_with_a_note() {
+        let (c, n) = notes("set_clock_groups -async -group a -group b");
+        assert!(matches!(
+            &c[..],
+            [Cmd::SetClockGroups {
+                kind: GroupKind::Asynchronous,
+                ..
+            }]
+        ));
+        assert_eq!(n[0].0, "SDC0022");
+        assert!(
+            n[0].1
+                .contains("`-async` of `set_clock_groups` is read as `-asynchronous`"),
+            "{}",
+            n[0].1
+        );
+        let (c, n) = notes("create_generated_clock -name g -source p -master c -divide_by 2 q");
+        assert!(matches!(
+            &c[..],
+            [Cmd::CreateGeneratedClock {
+                master: Some(_),
+                ..
+            }]
+        ));
+        assert_eq!(n.len(), 1, "{n:?}");
+        let d = errs("set_clock_groups -a -group x -group y");
+        assert_eq!(codes(&d), ["SDC0006"]);
+        assert!(
+            d[0].message
+                .contains("not clear: it starts `-allow_paths`, `-asynchronous`"),
+            "{}",
+            d[0].message
+        );
+        // The whole name wins, and a name that no option starts is unknown.
+        assert_eq!(codes(&errs("set_load -bogus 1 a")), ["SDC0006"]);
+    }
+
+    #[test]
+    fn no_design_rule_takes_no_value() {
+        let (c, n) = notes("set_driving_cell -no_design_rule -lib_cell BUF -pin X [get_ports i]");
+        let [Cmd::SetDrivingCell { lib_cell, pin, .. }] = &c[..] else {
+            panic!("{c:?}");
+        };
+        assert_eq!((lib_cell.as_str(), pin.as_deref()), ("BUF", Some("X")));
+        assert_eq!(n.len(), 1, "{n:?}");
+        assert!(n[0].1.contains("`-no_design_rule`"), "{}", n[0].1);
     }
 }

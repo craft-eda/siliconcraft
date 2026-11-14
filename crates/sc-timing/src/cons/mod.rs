@@ -25,8 +25,8 @@ use sc_db::constraints::{
 };
 
 use crate::codes::{
-    CLOCK_NO_WAVEFORM, CLOCK_TWICE, GROUPS_ALLOW_PATHS, GROUPS_SINGLE, INVARIANT,
-    OPTIONS_CONTRADICT,
+    CLOCK_NO_WAVEFORM, CLOCK_TWICE, CONSTRAINT_UNRESOLVED, GROUPS_ALLOW_PATHS, GROUPS_SINGLE,
+    INVARIANT, OPTIONS_CONTRADICT,
 };
 use crate::delay::PackedLib;
 use crate::graph::Graph;
@@ -849,6 +849,11 @@ impl Cx<'_> {
                 },
                 objects,
             ),
+            Cmd::SetSense { .. } => self.unresolved(k, "`set_sense`"),
+            Cmd::SetDisableClockGatingCheck { .. } => {
+                self.unresolved(k, "`set_disable_clock_gating_check`");
+            }
+            Cmd::SetLoadOf { .. } => self.unresolved(k, "`set_load` with `load_of`"),
             Cmd::SetMaxFanout { value, objects } => self.drc_limit(
                 k,
                 r,
@@ -861,6 +866,17 @@ impl Cx<'_> {
                 objects,
             ),
         }
+    }
+
+    /// A command the reader stores and the timer does not resolve.
+    pub(super) fn unresolved(&mut self, k: &Constraint, what: &str) {
+        self.diags.push(
+            Diagnostic::new(
+                CONSTRAINT_UNRESOLVED,
+                format!("{what} is stored but the timer does not resolve it"),
+            )
+            .at(self.loc_of(k)),
+        );
     }
 
     /// The vertex of a port or pin object.

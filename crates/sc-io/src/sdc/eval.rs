@@ -4,13 +4,13 @@
 //! substitution; brackets that hold one object query, one `list` or one numeric `expr`.
 //! Anything else is an error with a span, and evaluation goes on at the next command.
 
-use super::constructs::find;
+use super::constructs::{Expanded, expand_option, find};
 use super::ports::PortNames;
 use super::scan::{Kind, RawCommand, RawWord, Scanner, braced_end, bracket_end, continuation};
 use super::scope::{DEFAULT_SEP, SEPARATORS, Scope, flat_name, model_name};
 use crate::codes::{
     SDC0001, SDC0002, SDC0003, SDC0005, SDC0006, SDC0007, SDC0008, SDC0009, SDC0010, SDC0011,
-    SDC0012, SDC0013, SDC0014, SDC0016, SDC0017, SDC0018,
+    SDC0012, SDC0013, SDC0014, SDC0016, SDC0017, SDC0018, SDC0022,
 };
 use crate::coverage::Support;
 use crate::{MAX_DEPTH, Span, Spanned, check_len};
@@ -27,6 +27,9 @@ const MAX_LIST: usize = 1 << 20;
 /// bounded by the file size.
 const MAX_EXPANDED: usize = 1 << 26;
 
+/// The message for a collection that touches other text in one word.
+const JOINED: &str = "a collection in a word must be separated from the other text by white space";
+
 /// What one level of an instance path costs besides its text: its `String` header.
 const LEVEL_COST: usize = 32;
 
@@ -37,7 +40,7 @@ const NAMESPACED: &str = "namespaced variables are not supported (#141)";
 const MAX_NUMBER_LEN: usize = 64;
 
 /// The object queries allowed in brackets.
-const QUERIES: [(&str, QueryKind); 9] = [
+const QUERIES: [(&str, QueryKind); 12] = [
     ("get_ports", QueryKind::Ports),
     ("get_pins", QueryKind::Pins),
     ("get_cells", QueryKind::Cells),
@@ -47,6 +50,9 @@ const QUERIES: [(&str, QueryKind); 9] = [
     ("all_outputs", QueryKind::AllOutputs),
     ("all_registers", QueryKind::AllRegisters),
     ("current_design", QueryKind::Design),
+    ("get_clock", QueryKind::Clocks),
+    ("gpo", QueryKind::Pins),
+    ("load_of", QueryKind::LibPin),
 ];
 
 /// What the options of one query have set so far.
@@ -56,6 +62,14 @@ struct Seen {
     result: Option<String>,
     /// The separator of this query alone (`-hsc`).
     hsc: Option<char>,
+    /// `-of_objects` was given.
+    of_objects: bool,
+}
+
+/// A piece of a word that has substitutions: text, or the value of a variable or bracket.
+enum Part {
+    Text(Vec<u8>),
+    Val(Value),
 }
 
 /// An evaluated word.
@@ -95,24 +109,31 @@ impl Value {
     fn weight(&self) -> usize {
         match self {
             Value::Str(s) => s.value.len(),
-            Value::Objects(o) => o
-                .value
-                .iter()
-                .map(|o| match o {
-                    ObjSpec::Query(q) => {
-                        64 + q
-                            .patterns
-                            .iter()
-                            .chain(&q.reg_clocks)
-                            .chain(&q.reg_rise_clocks)
-                            .chain(&q.reg_fall_clocks)
-                            .map(String::len)
-                            .sum::<usize>()
-                    }
-                    ObjSpec::Name { text, .. } => 16 + text.len(),
-                })
-                .sum(),
+            Value::Objects(o) => o.value.iter().map(object_weight).sum(),
         }
+    }
+}
+
+/// What copying one object costs: its bytes, with a fixed price per query and per name.
+fn object_weight(o: &ObjSpec) -> usize {
+    match o {
+        ObjSpec::Query(q) => {
+            64 + q
+                .patterns
+                .iter()
+                .chain(&q.reg_clocks)
+                .chain(&q.reg_rise_clocks)
+                .chain(&q.reg_fall_clocks)
+                .map(String::len)
+                .sum::<usize>()
+                + q.filter.as_ref().map_or(0, String::len)
+                + q.of_objects
+                    .iter()
+                    .chain(&q.objects)
+                    .map(object_weight)
+                    .sum::<usize>()
+        }
+        ObjSpec::Name { text, .. } => 16 + text.len(),
     }
 }
 
@@ -258,6 +279,23 @@ pub fn eval_with(
     file: &str,
     ports: Option<&PortNames>,
 ) -> (Vec<Command>, Vec<Diagnostic>) {
+    eval_in(src, file, ports, &mut Vars::new())
+}
+
+/// The variables of a script that are text: the name and the value. The flow gives the ones the
+/// files read and do not set (the tool name, for example), and the variables that a file sets
+/// are the ones the next file starts with.
+pub type Vars = std::collections::BTreeMap<String, String>;
+
+/// [`eval_with`] with variables that are set before the first command. At the end `vars` holds
+/// the variables of the script that are text, so a second script starts with them.
+#[must_use]
+pub fn eval_in(
+    src: &[u8],
+    file: &str,
+    ports: Option<&PortNames>,
+    vars: &mut Vars,
+) -> (Vec<Command>, Vec<Diagnostic>) {
     if let Err(d) = check_len(src, file) {
         return (Vec::new(), vec![d]);
     }
@@ -273,7 +311,18 @@ pub fn eval_with(
     let mut ev = Eval {
         src,
         file,
-        vars: HashMap::new(),
+        vars: vars
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.clone(),
+                    Value::Str(Spanned {
+                        value: v.clone(),
+                        span: Span::from_range(0, 0),
+                    }),
+                )
+            })
+            .collect(),
         diags: Vec::new(),
         spent: 0,
         scope: Rc::new(Scope::default()),
@@ -283,6 +332,12 @@ pub fn eval_with(
     let mut cmds = Vec::new();
     // An abort has reported itself and stops the file.
     let _ = ev.script(0, src.len(), &mut cmds);
+    vars.clear();
+    for (k, v) in &ev.vars {
+        if let Value::Str(s) = v {
+            vars.insert(k.clone(), s.value.clone());
+        }
+    }
     (cmds, ev.diags)
 }
 
@@ -456,7 +511,8 @@ impl<'a> Eval<'a> {
         let (from, to) = cond.body();
         let src: &'a [u8] = self.src;
         let v = self.eval_expr(&src[from..to], Some(from), cond.start, cond.end)?;
-        Ok(v.to_bool())
+        v.to_bool()
+            .map_err(|e| self.expr_fail(e, cond.start, cond.end))
     }
 
     fn command(&mut self, raw: &RawCommand) -> Res<Option<Command>> {
@@ -473,10 +529,14 @@ impl<'a> Eval<'a> {
             return Err(Fail::Skip);
         }
         let mut it = vals.into_iter();
-        let Some(Value::Str(name)) = it.next() else {
+        let Some(Value::Str(mut name)) = it.next() else {
             return Err(self.err(SDC0005, "a command name must be text", raw.start, raw.end));
         };
         let args: Vec<Value> = it.collect();
+        // `set_clock_sense` is a spelling of `set_sense`.
+        if name.value == "set_clock_sense" {
+            "set_sense".clone_into(&mut name.value);
+        }
         if name.value != "current_design" && QUERIES.iter().any(|(q, _)| *q == name.value) {
             let msg = format!(
                 "`{}` is an object query and only works inside brackets",
@@ -491,6 +551,10 @@ impl<'a> Eval<'a> {
         }
         if name.value == "set" {
             self.set(&args, raw)?;
+            return Ok(None);
+        }
+        if name.value == "append_to_collection" {
+            self.append_to_collection(&args, raw)?;
             return Ok(None);
         }
         if name.value == "current_instance" {
@@ -842,10 +906,6 @@ impl<'a> Eval<'a> {
 
     /// Substitutes `src[from..to]`, the body of a quoted or bare word.
     fn subst(&mut self, from: usize, to: usize, span: Span, depth: usize) -> Res<Value> {
-        enum Part {
-            Text(Vec<u8>),
-            Val(Value, usize, usize),
-        }
         let mut parts: Vec<Part> = Vec::new();
         let mut text: Vec<u8> = Vec::new();
         let mut i = from;
@@ -883,17 +943,23 @@ impl<'a> Eval<'a> {
                         continue;
                     };
                     parts.push(Part::Text(std::mem::take(&mut text)));
-                    parts.push(Part::Val(val, i, end));
+                    parts.push(Part::Val(val));
                     i = end;
                 }
                 b'[' => {
+                    if let Some(close) = index_end(self.src, i, to) {
+                        // `[12]` is the index of a bus bit, not a command.
+                        text.extend_from_slice(&self.src[i..close]);
+                        i = close;
+                        continue;
+                    }
                     let end = match bracket_end(self.src, self.file, i, to, depth) {
                         Ok(e) => e,
                         Err(d) => return Err(self.diag_err(d)),
                     };
                     let val = self.bracket(i, end, depth + 1)?;
                     parts.push(Part::Text(std::mem::take(&mut text)));
-                    parts.push(Part::Val(val, i, end));
+                    parts.push(Part::Val(val));
                     i = end;
                 }
                 _ => {
@@ -905,26 +971,77 @@ impl<'a> Eval<'a> {
         parts.push(Part::Text(text));
         parts.retain(|p| !matches!(p, Part::Text(t) if t.is_empty()));
         if let [Part::Val(..)] = parts.as_slice()
-            && let Some(Part::Val(val, _, _)) = parts.pop()
+            && let Some(Part::Val(val)) = parts.pop()
         {
             return Ok(val.respan(span));
+        }
+        if parts
+            .iter()
+            .any(|p| matches!(p, Part::Val(Value::Objects(_))))
+        {
+            return self.collection_word(parts, span);
         }
         let mut out = String::new();
         for p in parts {
             match p {
                 Part::Text(t) => out.push_str(utf8(&t)),
-                Part::Val(Value::Str(s), _, _) => out.push_str(&s.value),
-                Part::Val(_, start, end) => {
-                    return Err(self.err(
-                        SDC0005,
-                        "an object query or list cannot be part of a larger word",
-                        start,
-                        end,
-                    ));
-                }
+                Part::Val(Value::Str(s)) => out.push_str(&s.value),
+                Part::Val(Value::Objects(_)) => {}
             }
         }
         Ok(Value::Str(Spanned { value: out, span }))
+    }
+
+    /// A word of text and collections: the words are names, the collections stay queries.
+    fn collection_word(&mut self, parts: Vec<Part>, span: Span) -> Res<Value> {
+        // Text words and collections in one word make one list of objects: the words are
+        // names, the collections stay queries.
+        let at = src_span(span.start as usize, span.end as usize);
+        let mut specs: Vec<ObjSpec> = Vec::new();
+        let mut cur = String::new();
+        let mut after_collection = false;
+        for p in parts {
+            match p {
+                Part::Text(t) => {
+                    let t = utf8(&t);
+                    if after_collection && !t.starts_with(char::is_whitespace) {
+                        return Err(self.err_at(SDC0005, JOINED, span));
+                    }
+                    after_collection = false;
+                    cur.push_str(t);
+                }
+                Part::Val(Value::Str(s)) => {
+                    if after_collection && !s.value.starts_with(char::is_whitespace) {
+                        return Err(self.err_at(SDC0005, JOINED, span));
+                    }
+                    after_collection = false;
+                    cur.push_str(&s.value);
+                }
+                Part::Val(Value::Objects(o)) => {
+                    if !cur.is_empty() && !cur.ends_with(char::is_whitespace) {
+                        return Err(self.err_at(SDC0005, JOINED, span));
+                    }
+                    for w in cur.split_ascii_whitespace() {
+                        specs.push(ObjSpec::Name {
+                            text: w.to_owned(),
+                            at,
+                        });
+                    }
+                    cur.clear();
+                    specs.extend(o.value);
+                    after_collection = true;
+                }
+            }
+        }
+        for w in cur.split_ascii_whitespace() {
+            specs.push(ObjSpec::Name {
+                text: w.to_owned(),
+                at,
+            });
+        }
+        let value = Value::Objects(Spanned { value: specs, span });
+        self.charge(value.weight(), span.start as usize, span.end as usize)?;
+        Ok(value)
     }
 
     /// Evaluates the bracket `src[open..end]` (`end` is after the `]`).
@@ -988,7 +1105,13 @@ impl<'a> Eval<'a> {
                 Ok(Value::Str(Spanned { value, span: whole }))
             }
             Some(kind) => {
-                let q = self.query(kind, &name, &args, open, end)?;
+                // `get_clock` is a spelling of `get_clocks`.
+                let canon = if name == "get_clock" {
+                    "get_clocks"
+                } else {
+                    name.as_str()
+                };
+                let q = self.query(kind, canon, &args, open, end)?;
                 Ok(Value::Objects(Spanned {
                     value: vec![ObjSpec::Query(q)],
                     span: whole,
@@ -997,20 +1120,29 @@ impl<'a> Eval<'a> {
         }
     }
 
-    /// Adds the patterns of the positional argument `arg` of a query.
-    fn pattern(&mut self, arg: &Value, name: &str, is_get: bool, out: &mut Vec<String>) -> bool {
+    /// Adds the patterns, or the collection, of the positional argument `arg` of a query.
+    /// A name in a collection joined with names is a pattern; a query in it is an object.
+    fn pattern(&mut self, arg: &Value, name: &str, is_get: bool, out: &mut Query) -> bool {
         if !is_get {
             let msg = format!("`{name}` takes no patterns");
             self.err_at(SDC0014, msg, arg.span());
             return false;
         }
-        let Value::Str(word) = arg else {
-            self.err_at(SDC0005, "an object query cannot be a pattern", arg.span());
-            return false;
+        let word = match arg {
+            Value::Str(word) => word,
+            Value::Objects(objs) => {
+                for o in &objs.value {
+                    match o {
+                        ObjSpec::Name { text, .. } => out.patterns.push(text.clone()),
+                        ObjSpec::Query(_) => out.objects.push(o.clone()),
+                    }
+                }
+                return true;
+            }
         };
         match self.split(word) {
             Ok(list) => {
-                out.extend(list.into_iter().map(|item| item.value));
+                out.patterns.extend(list.into_iter().map(|item| item.value));
                 true
             }
             Err(d) => {
@@ -1018,6 +1150,61 @@ impl<'a> Eval<'a> {
                 false
             }
         }
+    }
+
+    /// The objects of the value of `-of_objects` (or of the arguments of `gpo`): the queries
+    /// as they are and the names of a text, as bare names. `None` after an error.
+    fn object_list(&mut self, val: &Value) -> Option<Vec<ObjSpec>> {
+        match val {
+            Value::Objects(o) => Some(o.value.clone()),
+            Value::Str(word) => match self.split(word) {
+                Ok(list) => Some(
+                    list.into_iter()
+                        .map(|item| ObjSpec::Name {
+                            text: item.value,
+                            at: SrcSpan {
+                                start: item.span.start,
+                                end: item.span.end,
+                            },
+                        })
+                        .collect(),
+                ),
+                Err(d) => {
+                    self.diags.push(d);
+                    None
+                }
+            },
+        }
+    }
+
+    /// `load_of library/cell/pin`: the library pin as a query of its own kind.
+    fn lib_pin(&mut self, mut out: Query, args: &[Value], open: usize, end: usize) -> Res<Query> {
+        let [arg] = args else {
+            let (code, msg) = if args.is_empty() {
+                (SDC0010, "`load_of` needs a library pin")
+            } else {
+                (SDC0014, "`load_of` takes one library pin")
+            };
+            return Err(self.err(code, msg, open, end));
+        };
+        let Value::Str(word) = arg else {
+            let msg = "`load_of` takes a library pin written `library/cell/pin`";
+            return Err(self.err_at(SDC0005, msg, arg.span()));
+        };
+        let parts: Vec<&str> = word.value.split('/').collect();
+        if parts.len() != 3
+            || parts
+                .iter()
+                .any(|p| p.is_empty() || p.contains(char::is_whitespace))
+        {
+            let msg = format!(
+                "`load_of` takes a library pin written `library/cell/pin`, not `{}`",
+                word.value
+            );
+            return Err(self.err_at(SDC0005, msg, word.span));
+        }
+        out.patterns.push(word.value.clone());
+        Ok(out)
     }
 
     fn query(
@@ -1038,27 +1225,47 @@ impl<'a> Eval<'a> {
             reg_rise_clocks: Vec::new(),
             reg_fall_clocks: Vec::new(),
             reg_result: None,
+            filter: None,
+            leaf: false,
+            segments: false,
+            of_objects: Vec::new(),
+            objects: Vec::new(),
             at: src_span(open, end),
         };
+        if kind == QueryKind::LibPin {
+            return self.lib_pin(out, args, open, end);
+        }
+        let gpo = name == "gpo";
         let is_get = !matches!(
             kind,
             QueryKind::AllInputs
                 | QueryKind::AllOutputs
                 | QueryKind::AllRegisters
                 | QueryKind::Design
-        );
+        ) && !gpo;
         let mut ok = true;
         let mut seen = Seen::default();
         let mut it = args.iter();
         while let Some(arg) = it.next() {
             ok &= match arg {
-                Value::Str(w) if super::cmds::is_option_text(&w.value) => {
+                Value::Str(w) if !gpo && super::cmds::is_option_text(&w.value) => {
                     self.option(&mut out, name, w, &mut it, &mut seen)
                 }
-                _ => self.pattern(arg, name, is_get, &mut out.patterns),
+                _ if gpo => match self.object_list(arg) {
+                    Some(list) => {
+                        out.of_objects.extend(list);
+                        true
+                    }
+                    None => false,
+                },
+                _ => self.pattern(arg, name, is_get, &mut out),
             };
         }
-        if is_get && out.patterns.is_empty() && ok {
+        let needs_pattern = out.patterns.is_empty()
+            && out.objects.is_empty()
+            && out.filter.is_none()
+            && !seen.of_objects;
+        if (is_get && needs_pattern || gpo && out.of_objects.is_empty()) && ok {
             let msg = format!("`{name}` needs a pattern");
             return Err(self.err(SDC0010, msg, open, end));
         }
@@ -1070,6 +1277,7 @@ impl<'a> Eval<'a> {
     }
 
     /// Applies one option of a query. Returns false after reporting an error.
+    #[allow(clippy::too_many_lines, reason = "one arm per option")]
     fn option(
         &mut self,
         out: &mut Query,
@@ -1086,10 +1294,76 @@ impl<'a> Eval<'a> {
                 | QueryKind::Design
         );
         let reg = out.kind == QueryKind::AllRegisters;
-        match opt.value.as_str() {
+        let full = match expand_option(name, &opt.value) {
+            Expanded::Exact | Expanded::Unknown => opt.value.as_str(),
+            Expanded::Short(full) => {
+                self.short_option(name, &opt.value, full, opt.span);
+                full
+            }
+            Expanded::Ambiguous(names) => {
+                let msg = format!(
+                    "option `{}` of `{name}` is not clear: it starts `{}`",
+                    opt.value,
+                    names.join("`, `")
+                );
+                self.err_at(SDC0006, msg, opt.span);
+                return false;
+            }
+        };
+        match full {
             "-regexp" if get => out.regexp = true,
             "-nocase" if get => out.nocase = true,
             "-hierarchical" if get => out.hierarchical = true,
+            "-leaf" if out.kind == QueryKind::Pins => out.leaf = true,
+            "-segments" if out.kind == QueryKind::Nets => out.segments = true,
+            "-filter" if matches!(out.kind, QueryKind::Pins | QueryKind::Cells) => {
+                let Some(val) = it.next() else {
+                    self.err_at(SDC0010, "`-filter` needs an expression", opt.span);
+                    return false;
+                };
+                let Value::Str(text) = val else {
+                    self.err_at(SDC0005, "`-filter` takes text", val.span());
+                    return false;
+                };
+                if out.filter.is_some() {
+                    self.err_at(
+                        SDC0014,
+                        "option `-filter` is given more than once",
+                        opt.span,
+                    );
+                    return false;
+                }
+                out.filter = Some(text.value.clone());
+            }
+            "-of_objects"
+                if matches!(
+                    out.kind,
+                    QueryKind::Pins | QueryKind::Cells | QueryKind::Nets
+                ) =>
+            {
+                let Some(val) = it.next() else {
+                    self.err_at(SDC0010, "`-of_objects` needs objects", opt.span);
+                    return false;
+                };
+                if seen.of_objects {
+                    let msg = "option `-of_objects` is given more than once";
+                    self.err_at(SDC0014, msg, opt.span);
+                    return false;
+                }
+                seen.of_objects = true;
+                let Some(list) = self.object_list(val) else {
+                    return false;
+                };
+                if list.is_empty() {
+                    self.err_at(
+                        SDC0010,
+                        "`-of_objects` needs at least one object",
+                        val.span(),
+                    );
+                    return false;
+                }
+                out.of_objects = list;
+            }
             "-quiet" if get => {
                 // Queries never print, so `-quiet` changes nothing.
                 let msg = format!("option `-quiet` of `{name}` is ignored: queries never print");
@@ -1137,6 +1411,17 @@ impl<'a> Eval<'a> {
             }
         }
         true
+    }
+
+    /// The note for an option written as the start of its name.
+    fn short_option(&mut self, context: &str, written: &str, full: &str, at: Span) {
+        let msg = format!("option `{written}` of `{context}` is read as `{full}`");
+        let payload = serde_json::json!({"context": context, "written": written, "option": full});
+        self.diags.push(
+            Diagnostic::new(SDC0022, msg)
+                .at(at.loc(self.file))
+                .with_payload(payload),
+        );
     }
 
     fn result_option(
@@ -1300,7 +1585,7 @@ impl<'a> Eval<'a> {
             text.push_str(&word.value);
         }
         let v = self.eval_expr(text.as_bytes(), None, open, end)?;
-        let n = v.into_num();
+        let n = v.into_num().map_err(|e| self.expr_fail(e, open, end))?;
         Ok(number_text(n.v))
     }
 
@@ -1438,6 +1723,61 @@ impl<'a> Eval<'a> {
         }
     }
 
+    /// `append_to_collection [-unique] variable collection`: the objects of `collection` are
+    /// added to the collection in `variable`, which is made when it is not there.
+    fn append_to_collection(&mut self, args: &[Value], raw: &RawCommand) -> Res<()> {
+        let mut unique = None;
+        let mut rest: Vec<&Value> = Vec::new();
+        for a in args {
+            match a {
+                Value::Str(w) if super::cmds::is_option_text(&w.value) => {
+                    if w.value != "-unique" {
+                        let msg = format!("unknown option `{}` of `append_to_collection`", w.value);
+                        return Err(self.err_at(SDC0006, msg, w.span));
+                    }
+                    if unique.is_some() {
+                        return Err(self.err_at(SDC0014, "`-unique` is given twice", w.span));
+                    }
+                    unique = Some(w.clone());
+                }
+                _ => rest.push(a),
+            }
+        }
+        let (var, coll) = match rest.as_slice() {
+            [Value::Str(var), coll @ Value::Objects(_)] => (var, (*coll).clone()),
+            [Value::Str(_), other] => {
+                let msg = "`append_to_collection` adds a collection (an object query), not text";
+                return Err(self.err_at(SDC0005, msg, other.span()));
+            }
+            [other, _] => {
+                return Err(self.err_at(SDC0005, "a variable name must be text", other.span()));
+            }
+            [] | [_] => {
+                let msg = "`append_to_collection` needs a variable and a collection";
+                return Err(self.err(SDC0010, msg, raw.start, raw.end));
+            }
+            [_, _, extra, ..] => {
+                let msg = "`append_to_collection` takes a variable and a collection";
+                return Err(self.err_at(SDC0014, msg, extra.span()));
+            }
+        };
+        let joined = match self.vars.get(&var.value).cloned() {
+            None => coll,
+            Some(cur @ Value::Objects(_)) => {
+                let mut both: Vec<Value> = unique.into_iter().map(Value::Str).collect();
+                both.push(cur);
+                both.push(coll);
+                self.add_to_collection(both, raw.start, raw.end)?
+            }
+            Some(Value::Str(_)) => {
+                let msg = format!("the variable `{}` holds text, not a collection", var.value);
+                return Err(self.err_at(SDC0005, msg, var.span));
+            }
+        };
+        self.vars.insert(var.value.clone(), joined);
+        Ok(())
+    }
+
     /// `add_to_collection [-unique] collection1 collection2`: the objects of both, in order.
     /// With `-unique`, an object that is already in the result is not added again.
     fn add_to_collection(&mut self, args: Vec<Value>, open: usize, end: usize) -> Res<Value> {
@@ -1505,6 +1845,15 @@ fn same_object(a: &ObjSpec, b: &ObjSpec) -> bool {
     }
 }
 
+/// The offset after `[12]` when `src[at..to]` starts with a bracket that holds only digits.
+fn index_end(src: &[u8], at: usize, to: usize) -> Option<usize> {
+    let digits = src[at + 1..to]
+        .iter()
+        .take_while(|b| b.is_ascii_digit())
+        .count();
+    (digits > 0 && at + 1 + digits < to && src[at + 1 + digits] == b']').then_some(at + digits + 2)
+}
+
 /// One element of a Tcl list as text: bare when that reads back as one element, in braces when
 /// it is empty, has white space or starts with a brace or quote. `None` when braces cannot hold
 /// it: an unbalanced brace or a backslash.
@@ -1565,18 +1914,22 @@ struct Num {
     int: bool,
 }
 
-/// An operand: a number. A value from a variable or a bracket must be a plain decimal number
-/// (see [`text_number`]); any other text is an error, so a number is never compared as a
-/// string and the forms Tcl reads as numbers but this reader does not (`0x10`, `Inf`) cannot
-/// take a wrong branch.
-#[derive(Clone, Copy)]
-struct Val {
-    num: Num,
+/// An operand: a number, or text. A value from a variable or a bracket that is a plain
+/// decimal number (see [`text_number`]) is a number; any other text is a string, which only the
+/// string operators read (`eq`, `ne`, and `==`, `!=`, `<`, `<=`, `>`, `>=` between two strings).
+/// A string is never read as a number and a number is never compared with a string by the
+/// signs, so the forms Tcl reads as numbers but this reader does not (`0x10`, `Inf`) cannot take
+/// a wrong branch: they are errors.
+#[derive(Clone)]
+enum Val {
+    Num(Num),
+    /// The text and, for a variable, its name.
+    Str(String, Option<String>),
 }
 
 impl Val {
     fn number(n: Num) -> Val {
-        Val { num: n }
+        Val::Num(n)
     }
 
     fn boolean(b: bool) -> Val {
@@ -1586,25 +1939,53 @@ impl Val {
         })
     }
 
-    /// The number that the text of a variable (`origin` is its name) or a bracket is.
+    /// The value that the text of a variable (`origin` is its name) or a bracket is: a number
+    /// when it is a plain decimal number, else a string. The forms that Tcl reads as numbers
+    /// and this reader does not are errors.
     fn from_text(text: &str, origin: Option<&str>) -> Result<Val, ExprError> {
         match text_number(text)? {
             Some(n) => Ok(Val::number(n)),
-            None => match origin {
+            None if tcl_number_form(text) => match origin {
                 Some(name) => bad(format!("variable `{name}` is not a plain decimal number")),
                 None => bad(format!("`{text}` is not a plain decimal number")),
             },
+            None => Ok(Val::Str(text.to_owned(), origin.map(str::to_owned))),
         }
     }
 
-    fn into_num(self) -> Num {
-        self.num
+    /// The error of a string where a number is read.
+    fn not_a_number<T>(&self) -> Result<T, ExprError> {
+        match self {
+            Val::Str(_, Some(name)) => {
+                bad(format!("variable `{name}` is not a plain decimal number"))
+            }
+            Val::Str(text, None) => bad(format!("`{text}` is not a number")),
+            Val::Num(_) => bad("not a number"),
+        }
+    }
+
+    fn into_num(self) -> Result<Num, ExprError> {
+        match self {
+            Val::Num(n) => Ok(n),
+            s @ Val::Str(..) => s.not_a_number(),
+        }
     }
 
     /// The truth value: a number is true when it is not zero. The words of Tcl's boolean type
     /// are not read.
-    fn to_bool(self) -> bool {
-        self.num.v != 0.0
+    fn to_bool(&self) -> Result<bool, ExprError> {
+        match self {
+            Val::Num(n) => Ok(n.v != 0.0),
+            s @ Val::Str(..) => s.not_a_number(),
+        }
+    }
+
+    /// The text of the value, as `eq` and `ne` compare it.
+    fn text(&self) -> String {
+        match self {
+            Val::Num(n) => number_text(n.v),
+            Val::Str(t, _) => t.clone(),
+        }
     }
 }
 
@@ -1678,21 +2059,21 @@ impl ExprParser<'_, '_, '_> {
     }
 
     /// The truth of `v`; nothing is checked while the operand is not needed.
-    fn truth(&self, v: Val) -> bool {
-        self.live && v.to_bool()
+    fn truth(&self, v: &Val) -> Result<bool, ExprError> {
+        if self.live { v.to_bool() } else { Ok(false) }
     }
 
     /// `a || b`. The right side is parsed but not read when the left side is true.
     fn or(&mut self, depth: usize) -> Result<Val, ExprError> {
         let mut v = self.and(depth)?;
         while self.eat(b"||") {
-            let left = self.truth(v);
+            let left = self.truth(&v)?;
             let saved = self.live;
             if left {
                 self.live = false;
             }
             let r = self.and(depth)?;
-            let right = self.truth(r);
+            let right = self.truth(&r)?;
             self.live = saved;
             v = Val::boolean(left || right);
         }
@@ -1703,43 +2084,75 @@ impl ExprParser<'_, '_, '_> {
     fn and(&mut self, depth: usize) -> Result<Val, ExprError> {
         let mut v = self.equality(depth)?;
         while self.eat(b"&&") {
-            let left = self.truth(v);
+            let left = self.truth(&v)?;
             let saved = self.live;
             if !left {
                 self.live = false;
             }
             let r = self.equality(depth)?;
-            let right = self.truth(r);
+            let right = self.truth(&r)?;
             self.live = saved;
             v = Val::boolean(left && right);
         }
         Ok(v)
     }
 
-    /// `==` and `!=`: numbers compare as numbers, anything else as strings.
+    /// `==`, `!=`, `eq` and `ne`. Two numbers compare as numbers and two strings as strings
+    /// with the signs; a number and a string are an error there (Tcl would compare the text).
+    /// `eq` and `ne` compare the text of any two operands.
     fn equality(&mut self, depth: usize) -> Result<Val, ExprError> {
         let mut v = self.relation(depth)?;
         loop {
-            let eq = if self.eat(b"==") {
-                true
+            // (the operator is the text of a word: `eq` then `ne`; the signs are not)
+            let (eq, text) = if self.eat(b"==") {
+                (true, false)
             } else if self.eat(b"!=") {
-                false
+                (false, false)
+            } else if self.eat_word(b"eq") {
+                (true, true)
+            } else if self.eat_word(b"ne") {
+                (false, true)
             } else {
                 return Ok(v);
             };
             let r = self.relation(depth)?;
             if self.live {
-                v = Val::boolean((Self::order(v, r) == std::cmp::Ordering::Equal) == eq);
+                let same = if text {
+                    v.text() == r.text()
+                } else {
+                    Self::order(&v, &r)? == std::cmp::Ordering::Equal
+                };
+                v = Val::boolean(same == eq);
             }
         }
     }
 
-    /// The order of two numbers. Both are finite.
-    fn order(a: Val, b: Val) -> std::cmp::Ordering {
-        a.num
-            .v
-            .partial_cmp(&b.num.v)
-            .unwrap_or(std::cmp::Ordering::Equal)
+    /// The order of two numbers, or of two strings. A number and a string have none.
+    fn order(a: &Val, b: &Val) -> Result<std::cmp::Ordering, ExprError> {
+        match (a, b) {
+            (Val::Num(x), Val::Num(y)) => {
+                Ok(x.v.partial_cmp(&y.v).unwrap_or(std::cmp::Ordering::Equal))
+            }
+            (Val::Str(x, _), Val::Str(y, _)) => Ok(x.cmp(y)),
+            (Val::Str(..), _) => a.not_a_number(),
+            _ => b.not_a_number(),
+        }
+    }
+
+    /// Consumes the word `w` if it comes next and no letter, digit or `_` follows it.
+    fn eat_word(&mut self, w: &[u8]) -> bool {
+        self.ws();
+        let rest = &self.s[self.i..];
+        if rest.starts_with(w)
+            && !rest
+                .get(w.len())
+                .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
+        {
+            self.i += w.len();
+            true
+        } else {
+            false
+        }
     }
 
     fn relation(&mut self, depth: usize) -> Result<Val, ExprError> {
@@ -1760,7 +2173,7 @@ impl ExprParser<'_, '_, '_> {
             };
             let r = self.sum(depth)?;
             if self.live {
-                let o = Self::order(v, r);
+                let o = Self::order(&v, &r)?;
                 v = Val::boolean(match op {
                     0 => o != Greater,
                     1 => o != Less,
@@ -1775,8 +2188,8 @@ impl ExprParser<'_, '_, '_> {
         let mut v = self.product(depth)?;
         while let Some(op @ (b'+' | b'-')) = self.peek() {
             self.i += 1;
-            let r = self.product(depth)?.into_num();
-            let l = v.into_num();
+            let r = self.product(depth)?.into_num()?;
+            let l = v.into_num()?;
             v = Val::number(Num {
                 v: Self::finite(if op == b'+' { l.v + r.v } else { l.v - r.v })?,
                 int: l.int && r.int,
@@ -1789,8 +2202,8 @@ impl ExprParser<'_, '_, '_> {
         let mut v = self.unary(depth)?;
         while let Some(op @ (b'*' | b'/')) = self.peek() {
             self.i += 1;
-            let r = self.unary(depth)?.into_num();
-            let l = v.into_num();
+            let r = self.unary(depth)?.into_num()?;
+            let l = v.into_num()?;
             if op == b'/' && r.v == 0.0 {
                 if self.live {
                     return bad("division by zero");
@@ -1818,7 +2231,7 @@ impl ExprParser<'_, '_, '_> {
         match self.peek() {
             Some(b'-') => {
                 self.i += 1;
-                let n = self.unary(depth + 1)?.into_num();
+                let n = self.unary(depth + 1)?.into_num()?;
                 Ok(Val::number(Num {
                     v: Self::finite(-n.v)?,
                     int: n.int,
@@ -1826,13 +2239,13 @@ impl ExprParser<'_, '_, '_> {
             }
             Some(b'+') => {
                 self.i += 1;
-                let n = self.unary(depth + 1)?.into_num();
+                let n = self.unary(depth + 1)?.into_num()?;
                 Ok(Val::number(n))
             }
             Some(b'!') if self.s.get(self.i + 1) != Some(&b'=') => {
                 self.i += 1;
                 let v = self.unary(depth + 1)?;
-                Ok(Val::boolean(!self.truth(v)))
+                Ok(Val::boolean(!self.truth(&v)?))
             }
             Some(b'(') => {
                 self.i += 1;
@@ -1845,6 +2258,8 @@ impl ExprParser<'_, '_, '_> {
             }
             Some(b'$') => self.var(),
             Some(b'[') => self.bracket(),
+            Some(b'"') => self.quoted(),
+            Some(b'{') => self.braced(),
             Some(c) if c.is_ascii_digit() || c == b'.' => self.number(),
             Some(_) => bad(format!(
                 "`{}` is not a number",
@@ -1879,6 +2294,34 @@ impl ExprParser<'_, '_, '_> {
             v: parse_number(&text)?,
             int: is_integer_text(&text),
         }))
+    }
+
+    /// A quoted word: its text, which holds nothing to substitute.
+    fn quoted(&mut self) -> Result<Val, ExprError> {
+        let start = self.i + 1;
+        let Some(len) = self.s[start..].iter().position(|b| *b == b'"') else {
+            return bad("a quoted word is not closed");
+        };
+        let body = &self.s[start..start + len];
+        if body.iter().any(|b| matches!(b, b'$' | b'[' | b'\\')) {
+            return bad("a quoted word in an expression holds no `$`, `[` or backslash");
+        }
+        self.i = start + len + 1;
+        Ok(Val::Str(utf8(body).to_owned(), None))
+    }
+
+    /// A braced word: its text, as it is written.
+    fn braced(&mut self) -> Result<Val, ExprError> {
+        let start = self.i + 1;
+        let Some(len) = self.s[start..].iter().position(|b| *b == b'}') else {
+            return bad("a braced word is not closed");
+        };
+        let body = &self.s[start..start + len];
+        if body.contains(&b'{') {
+            return bad("a braced word in an expression holds no brace");
+        }
+        self.i = start + len + 1;
+        Ok(Val::Str(utf8(body).to_owned(), None))
     }
 
     /// `[command]`: read by the evaluator when the expression is a range of the source.
@@ -1942,6 +2385,21 @@ impl ExprParser<'_, '_, '_> {
         }
         Val::from_text(&text, Some(name))
     }
+}
+
+/// Whether `t` is a form that Tcl 8.6 reads as a number and [`text_number`] does not: a hex, octal
+/// or binary number (`0x10`), `Inf` and `NaN`, or a number with `_` between digits.
+fn tcl_number_form(t: &str) -> bool {
+    let t = t.trim_matches(|c: char| c.is_ascii_whitespace());
+    let t = t.strip_prefix(['+', '-']).unwrap_or(t).to_ascii_lowercase();
+    matches!(t.as_str(), "inf" | "infinity" | "nan")
+        || (t.len() > 2
+            && matches!(&t[..2], "0x" | "0o" | "0b")
+            && t[2..].bytes().all(|b| b.is_ascii_hexdigit() || b == b'_'))
+        || (t.bytes().next().is_some_and(|b| b.is_ascii_digit())
+            && t.contains('_')
+            && t.bytes()
+                .all(|b| b.is_ascii_digit() || b == b'_' || b == b'.'))
 }
 
 /// The number that `t` is, when it is a plain decimal number: optional ASCII white space, an
@@ -2148,7 +2606,7 @@ mod tests {
         let mut a: Vec<&str> = QUERIES
             .iter()
             .map(|q| q.0)
-            .filter(|n| *n != "current_design")
+            .filter(|n| *n != "current_design" && !crate::sdc::constructs::GENERAL.contains(n))
             .collect();
         let mut b: Vec<&str> = crate::sdc::EVALUATED
             .iter()
@@ -2277,10 +2735,12 @@ mod tests {
 
     #[test]
     fn query_in_a_larger_word_is_a_wrong_type() {
-        let src = "a x[get_ports p]\nb [get_ports [get_ports p]]\nc ok";
+        let src = "a x[get_ports p]\nb [get_ports p]y\nc ok";
         let (c, d) = run(src);
         assert_eq!(codes(&d), ["SDC0005", "SDC0005"]);
-        assert_eq!(at(src, &d[0]), "[get_ports p]");
+        assert_eq!(at(src, &d[0]), "x[get_ports p]");
+        assert!(d[0].message.contains("white space"), "{}", d[0].message);
+        assert_eq!(at(src, &d[1]), "[get_ports p]y");
         assert_eq!(names(&c), ["c"]);
     }
 
@@ -2959,5 +3419,217 @@ mod tests {
         let (c, d) = run(&src);
         assert_eq!(codes(&d), ["SDC0009"]);
         assert_eq!(names(&c), Vec::<&str>::new());
+    }
+
+    fn obj_query(o: &ObjSpec) -> &Query {
+        match o {
+            ObjSpec::Query(q) => q,
+            ObjSpec::Name { .. } => panic!("a name: {o:?}"),
+        }
+    }
+
+    #[test]
+    fn query_options_of_objects_filter_leaf_and_segments() {
+        let src = "x [get_pins -leaf -filter {@pin_direction == in} -of_objects [get_nets -segments -of_objects [get_pins u5/Y]]]";
+        let (c, d) = run(src);
+        assert!(d.is_empty(), "{d:?}");
+        let pins = first_query(&c);
+        assert_eq!(pins.kind, QueryKind::Pins);
+        assert!(pins.leaf && !pins.segments);
+        assert_eq!(pins.filter.as_deref(), Some("@pin_direction == in"));
+        assert_eq!(pins.patterns, Vec::<String>::new());
+        let [net] = pins.of_objects.as_slice() else {
+            panic!("{pins:?}");
+        };
+        let net = obj_query(net);
+        assert_eq!(net.kind, QueryKind::Nets);
+        assert!(net.segments && !net.leaf);
+        assert_eq!(obj_query(&net.of_objects[0]).patterns, ["u5/Y"]);
+        // A bare name is a name.
+        let (c, d) = run("x [get_cells -of_objects {u1/Y u2/Y}]");
+        assert!(d.is_empty(), "{d:?}");
+        let cells = first_query(&c);
+        assert!(
+            matches!(&cells.of_objects[..], [ObjSpec::Name { text, .. }, ObjSpec::Name { .. }] if text == "u1/Y")
+        );
+    }
+
+    #[test]
+    fn filter_alone_is_a_query_and_the_options_are_checked() {
+        let (c, d) = run("x [get_cells -hierarchical -filter {full_name =~ *u1*}]");
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(first_query(&c).filter.as_deref(), Some("full_name =~ *u1*"));
+        let src = "a [get_cells -filter]\nb [get_cells -filter x -filter y a]\nc [get_cells -leaf a]\nd [get_ports -filter x a]\ne [get_pins -segments a]\nf [get_nets -leaf a]\ng [get_pins -of_objects]\nh [get_pins -of_objects a -of_objects b]";
+        let (_, d) = run(src);
+        assert_eq!(
+            codes(&d),
+            [
+                "SDC0010", "SDC0014", "SDC0006", "SDC0006", "SDC0006", "SDC0006", "SDC0010",
+                "SDC0014"
+            ]
+        );
+        assert!(d[0].message.contains("`-filter` needs"), "{}", d[0].message);
+        assert!(d[1].message.contains("more than once"), "{}", d[1].message);
+        assert!(
+            d[2].message.contains("`get_cells` has no option `-leaf`"),
+            "{}",
+            d[2].message
+        );
+        assert!(
+            d[3].message.contains("`get_ports` has no option `-filter`"),
+            "{}",
+            d[3].message
+        );
+    }
+
+    #[test]
+    fn a_short_option_is_read_as_the_option_with_a_note() {
+        let src = "x [get_cells -h a]";
+        let (c, d) = run(src);
+        assert_eq!(codes(&d), ["SDC0022"]);
+        assert_eq!(at(src, &d[0]), "-h");
+        assert!(
+            d[0].message
+                .contains("`-h` of `get_cells` is read as `-hierarchical`"),
+            "{}",
+            d[0].message
+        );
+        assert!(first_query(&c).hierarchical);
+        let (c, d) = run("x [get_pins -hier a]\ny [get_nets -of u1/n]");
+        assert_eq!(codes(&d), ["SDC0022", "SDC0022"]);
+        assert!(q(&c[0].args[0]).hierarchical);
+        assert_eq!(q(&c[1].args[0]).of_objects.len(), 1);
+        // An option that two options start with is not read.
+        let src = "x [get_pins -h a]";
+        let (_, d) = run(src);
+        assert_eq!(codes(&d), ["SDC0006"]);
+        assert!(
+            d[0].message
+                .contains("not clear: it starts `-hierarchical`, `-hsc`"),
+            "{}",
+            d[0].message
+        );
+        // The whole name of one option wins over the start of another.
+        let (_, d) = run("x [get_pins -hsc / a]");
+        assert!(d.is_empty(), "{d:?}");
+        // An error row is still an error when written short.
+        let (_, d) = run("x [all_registers -no_h]");
+        assert_eq!(codes(&d), ["SDC0022", "SDC0002"]);
+    }
+
+    #[test]
+    fn a_digit_bracket_is_the_index_of_a_bus_bit() {
+        let src =
+            "x [get_pins u1/in_o[38]]\ny [get_ports {a[0]}]\nz a[12]b\nw [get_pins u/q[1][2]]";
+        let (c, d) = run(src);
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(q(&c[0].args[0]).patterns, ["u1/in_o[38]"]);
+        let Value::Str(z) = &c[2].args[0] else {
+            panic!("{:?}", c[2]);
+        };
+        assert_eq!(z.value, "a[12]b");
+        let Value::Objects(w) = &c[3].args[0] else {
+            panic!("{:?}", c[3]);
+        };
+        assert_eq!(obj_query(&w.value[0]).patterns, ["u/q[1][2]"]);
+        // A bracket that holds anything else is still a command.
+        let src = "x a[b]\ny a[1a]\nz a[]";
+        let (_, d) = run(src);
+        assert_eq!(codes(&d), ["SDC0013", "SDC0013", "SDC0013"]);
+        assert_eq!(at(src, &d[0]), "[b]");
+    }
+
+    #[test]
+    fn get_clock_is_get_clocks_and_gpo_and_load_of_are_forms() {
+        let (c, d) = run("x [get_clock -regexp {c.*}]\ny [gpo u6/Y]\nz [load_of lib/cell/A]");
+        assert!(d.is_empty(), "{d:?}");
+        let clocks = q(&c[0].args[0]);
+        assert_eq!(clocks.kind, QueryKind::Clocks);
+        assert!(clocks.regexp);
+        let pins = q(&c[1].args[0]);
+        assert_eq!(pins.kind, QueryKind::Pins);
+        assert_eq!(pins.patterns, Vec::<String>::new());
+        assert!(matches!(&pins.of_objects[..], [ObjSpec::Name { text, .. }] if text == "u6/Y"));
+        let lib = q(&c[2].args[0]);
+        assert_eq!(lib.kind, QueryKind::LibPin);
+        assert_eq!(lib.patterns, ["lib/cell/A"]);
+        let src = "a [load_of]\nb [load_of x y]\nc [load_of a/b]\nd [load_of a//c]\ne [gpo]\nf [get_clock]\nload_of a/b/c";
+        let (_, d) = run(src);
+        assert_eq!(
+            codes(&d),
+            [
+                "SDC0010", "SDC0014", "SDC0005", "SDC0005", "SDC0010", "SDC0010", "SDC0002"
+            ]
+        );
+        assert!(
+            d[2].message.contains("library/cell/pin"),
+            "{}",
+            d[2].message
+        );
+        assert!(
+            d[6].message.contains("only works inside brackets"),
+            "{}",
+            d[6].message
+        );
+    }
+
+    #[test]
+    fn a_collection_in_a_word_makes_names_and_objects() {
+        let src = "set c [get_ports a*]\nx [get_ports \"b ${c} d*\"]";
+        let (c, d) = run(src);
+        assert!(d.is_empty(), "{d:?}");
+        let ports = first_query(&c);
+        assert_eq!(ports.patterns, ["b", "d*"]);
+        let [only] = ports.objects.as_slice() else {
+            panic!("{ports:?}");
+        };
+        assert_eq!(obj_query(only).patterns, ["a*"]);
+        // A word of names and a collection is a list of both for any command.
+        let (c, d) = run("set c [get_ports a*]\nx \"n1 $c\"");
+        assert!(d.is_empty(), "{d:?}");
+        let Value::Objects(o) = &c[0].args[0] else {
+            panic!("{:?}", c[0]);
+        };
+        assert!(
+            matches!(&o.value[..], [ObjSpec::Name { text, .. }, ObjSpec::Query(_)] if text == "n1")
+        );
+        // The collection has to stand apart.
+        let (_, d) = run("set c [get_ports a*]\nx \"n1$c\"\ny \"${c}n2\"");
+        assert_eq!(codes(&d), ["SDC0005", "SDC0005"]);
+        assert!(d[0].message.contains("separated"), "{}", d[0].message);
+    }
+
+    #[test]
+    fn append_to_collection_grows_the_variable() {
+        let src = "set b [get_ports IOA*]\nappend_to_collection b [get_ports IOB*]\nappend_to_collection -unique b [get_ports IOB*]\nappend_to_collection fresh [get_ports c]\nx $b $fresh";
+        let (c, d) = run(src);
+        assert!(d.is_empty(), "{d:?}");
+        let Value::Objects(b) = &c[0].args[0] else {
+            panic!("{:?}", c[0]);
+        };
+        let pats: Vec<&Vec<String>> = b.value.iter().map(|o| &obj_query(o).patterns).collect();
+        assert_eq!(pats, [&vec!["IOA*".to_owned()], &vec!["IOB*".to_owned()]]);
+        let Value::Objects(f) = &c[0].args[1] else {
+            panic!("{:?}", c[0]);
+        };
+        assert_eq!(f.value.len(), 1);
+        let src = "append_to_collection\nappend_to_collection v\nappend_to_collection v [get_ports a] extra\nappend_to_collection v text\nappend_to_collection -x v [get_ports a]\nappend_to_collection -unique -unique v [get_ports a]\nset t 1\nappend_to_collection t [get_ports a]\nappend_to_collection [get_ports a] [get_ports b]";
+        let (_, d) = run(src);
+        assert_eq!(
+            codes(&d),
+            [
+                "SDC0010", "SDC0010", "SDC0014", "SDC0005", "SDC0006", "SDC0014", "SDC0005",
+                "SDC0005"
+            ]
+        );
+        assert!(d[3].message.contains("not text"), "{}", d[3].message);
+        assert!(d[6].message.contains("holds text"), "{}", d[6].message);
+    }
+
+    #[test]
+    fn set_clock_sense_is_set_sense() {
+        let (c, d) = run("set_clock_sense -negative p");
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(names(&c), ["set_sense"]);
     }
 }

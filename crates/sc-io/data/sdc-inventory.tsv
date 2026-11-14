@@ -501,3 +501,22 @@ collection	sizeof_collection argument	extra	Tcl dialect command argument; the gr
 then	if argument	extra	Tcl conditional; optional word between a test and its body	
 elseif	if argument	extra	Tcl conditional; starts a further test and body after the first	
 else	if argument	extra	Tcl conditional; starts the body that runs when no test held	
+append_to_collection	top	extra	Tcl dialect command for object collections, not in SDC 2.2 Table 3; adds a collection to the collection in a variable	
+-unique	append_to_collection	extra	Tcl dialect option; an object already in the variable is not added again	
+variable	append_to_collection argument	extra	Tcl dialect command argument; the Tcl name that holds the collection	
+collection	append_to_collection argument	extra	Tcl dialect command argument; the group of objects to add	
+get_clock	top	extra	Tcl dialect spelling of the clock query, not in SDC 2.2 Table 2; read as the query of the clocks	
+set_clock_sense	top	extra	Tcl dialect spelling of set_sense, not in SDC 2.2 Table 1; read as set_sense	
+gpo	top	extra	Tcl dialect command, not in SDC 2.2; read as the pins of the objects, get_pins -of_objects	
+load_of	top	extra	Tcl dialect command, not in SDC 2.2; the capacitance of a library pin written library/cell/pin	
+set_disable_clock_gating_check	top	extra	not in SDC 2.2; a command of the Tcl dialect that switches off the gating check of cells or pins	
+object_list	set_disable_clock_gating_check argument	extra	command argument of the Tcl dialect; the cells or pins	
+puts	top	extra	Tcl command that prints text, not in SDC 2.2; ignored because printing has no effect on timing	
+set_size_only	top	extra	not in SDC 2.2; an optimisation directive of the Tcl dialect, ignored because it does not change timing	
+set_dont_touch	top	extra	not in SDC 2.2; an optimisation directive of the Tcl dialect, ignored because it does not change timing	
+-logical_stop_propagation	set_sense	extra	Tcl dialect option; the clock stops at the pin for timing only	
+-clock	set_sense	extra	Tcl dialect spelling of the option that lists the clocks	
+-filter	get_cells	extra	Tcl dialect option; keeps the objects that a filter expression holds for	
+-filter	get_pins	extra	Tcl dialect option; keeps the objects that a filter expression holds for	
+-leaf	get_pins	extra	Tcl dialect option; only the pins of leaf cells	
+-segments	get_nets	extra	Tcl dialect option; the segments of the nets	

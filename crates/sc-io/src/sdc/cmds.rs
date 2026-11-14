@@ -14,12 +14,12 @@
     reason = "`a` is the arguments, `c` the command, `v` a word"
 )]
 
-use super::constructs::find;
+use super::constructs::{Expanded, expand_option, find};
 use super::eval::{Command, Value, split_list};
 use super::scope::{Scope, flat_name};
 use crate::codes::{
     SDC0002, SDC0003, SDC0005, SDC0006, SDC0010, SDC0011, SDC0014, SDC0016, SDC0017, SDC0020,
-    SDC0021,
+    SDC0021, SDC0022, SDC0023,
 };
 use crate::coverage::{Support, Tally};
 use crate::num::Num;
@@ -27,7 +27,7 @@ use crate::{Span, Spanned};
 use sc_api::diag::{Code, Diagnostic};
 use sc_db::constraints::{
     ClockSel, Cmd, EarlyLate, GroupKind, IoDir, LoadKind, MinMax, ObjSpec, PathClass, PathSpec,
-    QueryKind, RiseFall, SetupHold, SrcSpan, StartEnd, Unit,
+    QueryKind, RiseFall, SenseKind, SetupHold, SrcSpan, StartEnd, Unit,
 };
 use std::rc::Rc;
 
@@ -71,6 +71,11 @@ pub(super) const PARSERS: &[(&str, ParseFn)] = &[
     ("set_max_delay", set_max_delay),
     ("set_units", set_units),
     ("current_design", current_design),
+    ("set_sense", set_sense),
+    (
+        "set_disable_clock_gating_check",
+        set_disable_clock_gating_check,
+    ),
 ];
 
 fn src_span(s: Span) -> SrcSpan {
@@ -311,7 +316,29 @@ fn scan<'v>(cx: &mut Cx<'_>, c: &'v Command, flags: &[&str], repeat: &[&str]) ->
             a.pos.push(v);
             continue;
         };
-        let name = o.value.as_str();
+        let mut name = o.value.as_str();
+        match expand_option(cmd, name) {
+            Expanded::Exact | Expanded::Unknown => {}
+            Expanded::Short(full) => {
+                let m = format!("option `{name}` of `{cmd}` is read as `{full}`");
+                let payload = serde_json::json!({"context": cmd, "written": name, "option": full});
+                cx.diags.push(
+                    Diagnostic::new(SDC0022, m)
+                        .at(o.span.loc(cx.file))
+                        .with_payload(payload),
+                );
+                name = full;
+            }
+            Expanded::Ambiguous(names) => {
+                let m = format!(
+                    "option `{name}` of `{cmd}` is not clear: it starts `{}`",
+                    names.join("`, `")
+                );
+                let _: Res<()> = cx.fail(SDC0006, m, o.span);
+                bad = true;
+                continue;
+            }
+        }
         match find(cmd, name) {
             None => {
                 let m = format!("`{cmd}` has no option `{name}`");
@@ -336,6 +363,16 @@ fn scan<'v>(cx: &mut Cx<'_>, c: &'v Command, flags: &[&str], repeat: &[&str]) ->
                 };
                 if row.support == Support::Ignored {
                     cx.tally.ignored(SDC0003, cmd, name, o.span, row.note);
+                    continue;
+                }
+                if val.is_none() && a.opts.iter().any(|p| p.name == name) {
+                    let m = format!("flag `{name}` of `{cmd}` is given more than once");
+                    let payload = serde_json::json!({"context": cmd, "flag": name});
+                    cx.diags.push(
+                        Diagnostic::new(SDC0023, m)
+                            .at(o.span.loc(cx.file))
+                            .with_payload(payload),
+                    );
                     continue;
                 }
                 if a.opts.iter().any(|p| p.name == name) && !repeat.contains(&name) {
@@ -778,9 +815,18 @@ fn set_load(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
     let a = scan(cx, c, &["-min", "-max", "-pin_load", "-wire_load"], &[])?;
     a.at_most(cx, 2)?;
     a.exclude(cx, "-pin_load", "-wire_load")?;
-    let value = {
-        let v = a.need(cx, 0, "a capacitance")?;
-        non_negative(cx, v, "the capacitance")?
+    let first = a.need(cx, 0, "a capacitance")?;
+    let lib_pin = match first {
+        Value::Objects(o) => match o.value.as_slice() {
+            [ObjSpec::Query(q)] if q.kind == QueryKind::LibPin => q.patterns.first().cloned(),
+            _ => None,
+        },
+        Value::Str(_) => None,
+    };
+    let value = if lib_pin.is_some() {
+        0.0
+    } else {
+        non_negative(cx, first, "the capacitance")?
     };
     let objects = {
         let v = a.need(cx, 1, "the ports or nets")?;
@@ -793,6 +839,14 @@ fn set_load(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
         LoadKind::Wire,
         LoadKind::Total,
     );
+    if let Some(lib_pin) = lib_pin {
+        return Ok(Cmd::SetLoadOf {
+            lib_pin,
+            mm: a.mm(),
+            kind,
+            objects,
+        });
+    }
     Ok(Cmd::SetLoad {
         value,
         mm: a.mm(),
@@ -811,7 +865,12 @@ fn non_negative(cx: &mut Cx<'_>, v: &Value, what: &str) -> Res<f64> {
 }
 
 fn set_driving_cell(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
-    let a = scan(cx, c, &["-rise", "-fall", "-min", "-max"], &[])?;
+    let a = scan(
+        cx,
+        c,
+        &["-rise", "-fall", "-min", "-max", "-no_design_rule"],
+        &[],
+    )?;
     a.at_most(cx, 1)?;
     let Some(l) = a.val("-lib_cell") else {
         return cx.fail(SDC0010, "`set_driving_cell` needs `-lib_cell`", c.at);
@@ -949,6 +1008,77 @@ fn set_ideal_network(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
     })
 }
 
+fn set_sense(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
+    const SENSES: [&str; 4] = [
+        "-positive",
+        "-negative",
+        "-stop_propagation",
+        "-logical_stop_propagation",
+    ];
+    let a = scan(
+        cx,
+        c,
+        &[
+            "-positive",
+            "-negative",
+            "-stop_propagation",
+            "-logical_stop_propagation",
+            "-clock_leaf",
+        ],
+        &[],
+    )?;
+    a.at_most(cx, 1)?;
+    a.at_most_one(cx, &SENSES)?;
+    a.exclude(cx, "-clocks", "-clock")?;
+    let kind = if a.has("-positive") {
+        SenseKind::Positive
+    } else if a.has("-negative") {
+        SenseKind::Negative
+    } else if a.has("-stop_propagation") {
+        SenseKind::Stop
+    } else if a.has("-logical_stop_propagation") {
+        SenseKind::LogicalStop
+    } else {
+        let m = "`set_sense` needs one of `-positive`, `-negative`, `-stop_propagation` and \
+                 `-logical_stop_propagation`";
+        return cx.fail(SDC0010, m, c.at);
+    };
+    let path = match a.val("-type") {
+        None => PathClass::Both,
+        Some(v) => match cx.string(v, "`-type`")?.as_str() {
+            "clock" => PathClass::Clock,
+            "data" => PathClass::Data,
+            other => {
+                let m = format!("`-type` takes `clock` or `data`, not `{other}`");
+                return cx.fail(SDC0005, m, v.span());
+            }
+        },
+    };
+    let clocks = match a.val("-clocks").or_else(|| a.val("-clock")) {
+        Some(v) => cx.clock_objects(v, "the clock list")?,
+        None => Vec::new(),
+    };
+    let pins = {
+        let v = a.need(cx, 0, "the pins")?;
+        cx.some_objects(v, "the pin list")?
+    };
+    Ok(Cmd::SetSense {
+        kind,
+        path,
+        clocks,
+        clock_leaf: a.has("-clock_leaf"),
+        pins,
+    })
+}
+
+fn set_disable_clock_gating_check(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
+    let a = scan(cx, c, &[], &[])?;
+    a.at_most(cx, 1)?;
+    let v = a.need(cx, 0, "the cells or pins")?;
+    let objects = cx.some_objects(v, "the object list")?;
+    Ok(Cmd::SetDisableClockGatingCheck { objects })
+}
+
 fn set_propagated_clock(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
     let a = scan(cx, c, &[], &[])?;
     a.at_most(cx, 1)?;
@@ -968,8 +1098,18 @@ fn path_spec(cx: &mut Cx<'_>, a: &Args<'_>) -> Res<(RiseFall, PathSpec)> {
     };
     let from = list(cx, "-from")?;
     let mut through = Vec::new();
-    for t in a.all("-through") {
-        through.push(cx.some_objects(t, "`-through`")?);
+    let mut through_rf = Vec::new();
+    for o in &a.opts {
+        let rf = match o.name {
+            "-through" => RiseFall::Both,
+            "-rise_through" => RiseFall::Rise,
+            "-fall_through" => RiseFall::Fall,
+            _ => continue,
+        };
+        if let Some(v) = o.val {
+            through.push(cx.some_objects(v, &format!("`{}`", o.name))?);
+            through_rf.push(rf);
+        }
     }
     let (rf, to) = if a.has("-rise_to") {
         (RiseFall::Rise, list(cx, "-rise_to")?)
@@ -985,11 +1125,24 @@ fn path_spec(cx: &mut Cx<'_>, a: &Args<'_>) -> Res<(RiseFall, PathSpec)> {
         );
         return cx.fail(SDC0010, m, a.cmd.at);
     }
-    Ok((rf, PathSpec { from, to, through }))
+    Ok((
+        rf,
+        PathSpec {
+            from,
+            to,
+            through,
+            through_rf,
+        },
+    ))
 }
 
 fn set_false_path(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
-    let a = scan(cx, c, &["-setup", "-hold"], &["-through"])?;
+    let a = scan(
+        cx,
+        c,
+        &["-setup", "-hold"],
+        &["-through", "-rise_through", "-fall_through"],
+    )?;
     a.at_most(cx, 0)?;
     let (rf, path) = path_spec(cx, &a)?;
     Ok(Cmd::SetFalsePath {
@@ -1000,7 +1153,12 @@ fn set_false_path(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
 }
 
 fn set_multicycle_path(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
-    let a = scan(cx, c, &["-setup", "-hold", "-start", "-end"], &["-through"])?;
+    let a = scan(
+        cx,
+        c,
+        &["-setup", "-hold", "-start", "-end"],
+        &["-through", "-rise_through", "-fall_through"],
+    )?;
     a.at_most(cx, 1)?;
     a.exclude(cx, "-start", "-end")?;
     let v = a.need(cx, 0, "a number of cycles")?;
@@ -1024,7 +1182,7 @@ fn set_multicycle_path(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
 }
 
 fn set_max_delay(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
-    let a = scan(cx, c, &[], &["-through"])?;
+    let a = scan(cx, c, &[], &["-through", "-rise_through", "-fall_through"])?;
     a.at_most(cx, 1)?;
     let value = {
         let v = a.need(cx, 0, "a delay value")?;

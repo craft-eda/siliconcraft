@@ -353,6 +353,10 @@ pub const SDC0019: Code = Code::warning("SDC0019");
 pub const SDC0020: Code = Code::error("SDC0020");
 /// `-reference_pin` of an I/O delay together with a latency inclusion flag (error).
 pub const SDC0021: Code = Code::error("SDC0021");
+/// An SDC option written as the start of its name, read as the whole option (note).
+pub const SDC0022: Code = Code::note("SDC0022");
+/// An SDC flag given more than once, read as given once (note).
+pub const SDC0023: Code = Code::note("SDC0023");
 
 /// Verilog syntax error.
 pub const VLG0001: Code = Code::error("VLG0001");
@@ -1650,6 +1654,24 @@ pub const CODES: &[CodeInfo] = &[
                       Severity: error.",
     },
     CodeInfo {
+        code: SDC0022,
+        summary: "SDC option written as the start of its name",
+        explanation: "The SDC file writes an option as the first letters of its name, such as \
+                      `-async` for `-asynchronous`, and no other option of the command starts \
+                      with those letters, so the reader reads the whole option. The note names \
+                      the text, the option and the command. An option that several options \
+                      start with is `SDC0006`. Write the whole name to remove the note. \
+                      Severity: note.",
+    },
+    CodeInfo {
+        code: SDC0023,
+        summary: "SDC flag given more than once",
+        explanation: "The SDC file gives a flag, an option without a value, twice in one \
+                      command. A flag that is given again says the same as before, so the \
+                      reader reads it once. The note names the flag and the command. An \
+                      option with a value that is given twice is `SDC0014`. Severity: note.",
+    },
+    CodeInfo {
         code: VLG0001,
         summary: "Verilog syntax error",
         explanation: "The Verilog text breaks the syntax: an unclosed comment, string or \
@@ -1982,6 +2004,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 217);
+        assert_eq!(CODES.len(), 219);
     }
 }

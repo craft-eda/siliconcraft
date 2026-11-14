@@ -587,6 +587,27 @@ if {[sizeof_collection $data_inputs] == 0} {
 set both [add_to_collection $data_inputs [all_outputs]]
 set_input_delay 1 -clock clk $both
 ",
+    r#"
+set vars [get_ports a]
+append_to_collection vars [get_ports b]
+append_to_collection -unique vars [get_ports a]
+set_input_delay 1 -clock clk [get_ports "c $vars"]
+set_sense -type clock -negative -clock_leaf -clocks clk [get_pins u1/Y]
+set_sense -type data -positive [get_pins u2/Y]
+set_sense -stop_propagation [get_pins u3/Y]
+set_sense -logical_stop_propagation -clock clk [get_pins u4/Y]
+set_clock_sense -stop_propagation -clock clk [get_pins -leaf -filter {@pin_direction == in} -of_objects [get_nets -segments -of_objects [get_pins u5/Y]]]
+set_disable_clock_gating_check [get_cells -filter {@is_sequential} -of_objects [gpo u6/Y]]
+set_load [load_of lib/cell/A] [all_outputs]
+set_clock_latency 1 [get_clock clk]
+set_false_path -rise_through [get_pins u1/A] -fall_through [get_pins u2/A] -to [get_ports a]
+set_multicycle_path 2 -rise_through [get_pins u1/A] -fall_through [get_pins u2/A] -to [get_pins r/D]
+set_max_delay 5 -from [all_inputs] -rise_through [get_pins u1/A] -fall_through [get_pins u2/A]
+create_clock -name c -add -add -period 5 [get_ports clk]
+set_clock_groups -async -group clk
+puts "done"
+set_dont_touch [get_cells -h u7*]
+"#,
 ];
 
 /// Small valid Bookshelf files that cover every supported construct, keyed by file kind

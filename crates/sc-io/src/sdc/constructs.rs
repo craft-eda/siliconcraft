@@ -39,12 +39,21 @@ pub const PARSED: &[&str] = &[
     "set_max_delay",
     "set_units",
     "current_design",
+    "set_sense",
+    "set_disable_clock_gating_check",
 ];
 
-/// The general-purpose commands among the evaluated ones; the rest are object queries.
+/// The general-purpose and Tcl dialect commands among the evaluated ones, and the spellings and
+/// forms the evaluator rewrites (`get_clock`, `set_clock_sense`, `gpo`, `load_of`); the rest are
+/// object queries with options of their own.
 pub const GENERAL: &[&str] = &[
     "if",
     "add_to_collection",
+    "append_to_collection",
+    "get_clock",
+    "gpo",
+    "load_of",
+    "set_clock_sense",
     "sizeof_collection",
     "set",
     "expr",
@@ -59,6 +68,11 @@ pub const GENERAL: &[&str] = &[
 pub const EVALUATED: &[&str] = &[
     "if",
     "add_to_collection",
+    "append_to_collection",
+    "get_clock",
+    "gpo",
+    "load_of",
+    "set_clock_sense",
     "sizeof_collection",
     "set",
     "expr",
@@ -86,7 +100,16 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("top", "run by the evaluator, not stored";
         "get_clocks", "get_ports", "all_inputs", "all_outputs", "get_cells", "get_pins", "get_nets",
         "all_registers", "current_instance", "expr", "list", "set", "set_hierarchy_separator",
-        "if", "add_to_collection", "sizeof_collection");
+        "if", "add_to_collection", "sizeof_collection", "append_to_collection");
+    Supported("top", "an alias of `get_clocks`, not in SDC 2.2"; "get_clock");
+    Supported("top", "an alias of `set_sense`, not in SDC 2.2"; "set_clock_sense");
+    Supported("top", "Tcl dialect form, read as the pins of the objects, `get_pins -of_objects`; not in SDC 2.2"; "gpo");
+    Supported("top", "Tcl dialect form for the capacitance of a library pin, `library/cell/pin`; not in SDC 2.2"; "load_of");
+    Supported("top", "stored as a constraint, not in SDC 2.2"; "set_disable_clock_gating_check");
+    Supported("set_disable_clock_gating_check argument", ""; "object_list");
+    Ignored("top", "printing has no effect on timing"; "puts");
+    Ignored("top", "an optimisation directive, it does not change timing";
+        "set_size_only", "set_dont_touch");
     Warned("top", "the clock transition is not applied (#150)"; "set_clock_transition");
     Warned("top", "the check is not done (#124)"; "set_data_check", "set_min_pulse_width");
     Warned("top", "the ideal latency is not applied, so the ideal network keeps zero latency (#130)";
@@ -119,8 +142,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Error("top", "net resistance is not applied, so wire delay could be too low"; "set_resistance");
     Error("top", "derating is not supported, results would be optimistic (#122)";
         "set_timing_derate");
-    Error("top", "sense settings are not applied, so clock and data paths could be timed wrongly";
-        "set_sense");
+    Supported("top", "stored as a constraint"; "set_sense");
     Error("top", "minimum delay constraints are not checked, so violations could be missed";
         "set_min_delay");
     Error("top", "voltages are not applied, so delays could be too low"; "set_voltage");
@@ -327,28 +349,28 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Error("set_timing_derate argument", "derating is not supported, results would be optimistic (#122)";
         "derate_value", "object_list");
 
-    Error("set_sense", "sense settings are not applied, so clock and data paths could be timed wrongly";
-        "-type", "-non_unate", "-positive", "-negative", "-clock_leaf", "-stop_propagation",
-        "-pulse", "-clocks");
+    Supported("set_sense", "";
+        "-type", "-positive", "-negative", "-clock_leaf", "-stop_propagation", "-clocks");
+    Supported("set_sense", "Tcl dialect option, not in SDC 2.2";
+        "-logical_stop_propagation", "-clock");
+    Error("set_sense", "this sense is not applied, so clock paths could be timed wrongly";
+        "-non_unate", "-pulse");
 
-    Error("set_sense argument", "sense settings are not applied, so clock and data paths could be timed wrongly";
-        "pin_list");
+    Supported("set_sense argument", ""; "pin_list");
 
     Supported("set_false_path", "";
-        "-setup", "-hold", "-from", "-to", "-through", "-rise_to", "-fall_to");
+        "-setup", "-hold", "-from", "-to", "-through", "-rise_to", "-fall_to", "-rise_through",
+        "-fall_through");
     Error("set_false_path", "`-rise` and `-fall` are not supported"; "-rise", "-fall");
     Error("set_false_path", "a transition at the start is not supported";
         "-rise_from", "-fall_from");
-    Error("set_false_path", "a transition at a through point is not supported";
-        "-rise_through", "-fall_through");
     Ignored("set_false_path", "comments are dropped"; "-comment");
 
     Error("set_max_delay", "`-rise` and `-fall` are not supported"; "-rise", "-fall");
-    Supported("set_max_delay", ""; "-from", "-to", "-through", "-rise_to", "-fall_to");
+    Supported("set_max_delay", "";
+        "-from", "-to", "-through", "-rise_to", "-fall_to", "-rise_through", "-fall_through");
     Error("set_max_delay", "a transition at the start is not supported";
         "-rise_from", "-fall_from");
-    Error("set_max_delay", "a transition at a through point is not supported";
-        "-rise_through", "-fall_through");
     Error("set_max_delay", "ignoring clock latency is not supported"; "-ignore_clock_latency");
     Ignored("set_max_delay", "comments are dropped"; "-comment");
     Error("set_max_delay", "probe constraints are not supported"; "-probe");
@@ -363,12 +385,11 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "delay_value");
 
     Supported("set_multicycle_path", "";
-        "-setup", "-hold", "-start", "-end", "-from", "-to", "-through", "-rise_to", "-fall_to");
+        "-setup", "-hold", "-start", "-end", "-from", "-to", "-through", "-rise_to", "-fall_to",
+        "-rise_through", "-fall_through");
     Error("set_multicycle_path", "`-rise` and `-fall` are not supported"; "-rise", "-fall");
     Error("set_multicycle_path", "a transition at the start is not supported";
         "-rise_from", "-fall_from");
-    Error("set_multicycle_path", "a transition at a through point is not supported";
-        "-rise_through", "-fall_through");
     Ignored("set_multicycle_path", "comments are dropped"; "-comment");
 
     Supported("set_multicycle_path argument", ""; "value");
@@ -427,20 +448,20 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Error("all_outputs", "filtering by clock or trigger is not supported";
         "-level_sensitive", "-edge_triggered", "-clock");
 
-    Supported("get_cells", ""; "-hierarchical", "-regexp", "-nocase");
-    Error("get_cells", "the objects of other objects are not resolved"; "-of_objects");
+    Supported("get_cells", ""; "-hierarchical", "-regexp", "-nocase", "-of_objects");
+    Supported("get_cells", "Tcl dialect option, not in SDC 2.2"; "-filter");
     Ignored("get_cells", "queries never print"; "-quiet");
 
     Supported("get_cells argument", ""; "patterns");
 
-    Supported("get_pins", ""; "-hierarchical", "-hsc", "-regexp", "-nocase");
-    Error("get_pins", "the objects of other objects are not resolved"; "-of_objects");
+    Supported("get_pins", ""; "-hierarchical", "-hsc", "-regexp", "-nocase", "-of_objects");
+    Supported("get_pins", "Tcl dialect option, not in SDC 2.2"; "-filter", "-leaf");
     Ignored("get_pins", "queries never print"; "-quiet");
 
     Supported("get_pins argument", ""; "patterns");
 
-    Supported("get_nets", ""; "-hierarchical", "-hsc", "-regexp", "-nocase");
-    Error("get_nets", "the objects of other objects are not resolved"; "-of_objects");
+    Supported("get_nets", ""; "-hierarchical", "-hsc", "-regexp", "-nocase", "-of_objects");
+    Supported("get_nets", "Tcl dialect option, not in SDC 2.2"; "-segments");
     Ignored("get_nets", "queries never print"; "-quiet");
 
     Supported("get_nets argument", ""; "patterns");
@@ -470,6 +491,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
 
     Supported("expr argument", ""; "args");
     Supported("if argument", ""; "condition", "body", "then", "elseif", "else");
+    Supported("append_to_collection", ""; "-unique");
+    Supported("append_to_collection argument", ""; "variable", "collection");
     Supported("add_to_collection", ""; "-unique");
     Supported("add_to_collection argument", ""; "collection1", "collection2");
     Supported("sizeof_collection argument", ""; "collection");
@@ -483,6 +506,39 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("set_units", "";
         "-capacitance", "-resistance", "-time", "-voltage", "-current", "-power");
 };
+
+/// How the text of an option reads against the options of a command.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Expanded {
+    /// The text is an option of the command.
+    Exact,
+    /// The text is the start of exactly one option, which is given.
+    Short(&'static str),
+    /// The text is the start of several options.
+    Ambiguous(Vec<&'static str>),
+    /// No option of the command starts with the text.
+    Unknown,
+}
+
+/// Reads `text` as an option of `context`: whole, or as the start of exactly one option.
+#[must_use]
+pub fn expand_option(context: &str, text: &str) -> Expanded {
+    if find(context, text).is_some() {
+        return Expanded::Exact;
+    }
+    let mut hits: Vec<&'static str> = CONSTRUCTS
+        .iter()
+        .filter(|c| c.context == context && c.name.starts_with(text) && c.name.starts_with('-'))
+        .map(|c| c.name)
+        .collect();
+    hits.sort_unstable();
+    hits.dedup();
+    match hits.as_slice() {
+        [] => Expanded::Unknown,
+        [one] => Expanded::Short(one),
+        _ => Expanded::Ambiguous(hits),
+    }
+}
 
 /// Finds the row for `name` inside `context`.
 #[must_use]
@@ -566,6 +622,8 @@ mod tests {
                         | "set_max_transition"
                         | "set_max_capacitance"
                         | "set_max_fanout"
+                        | "set_sense"
+                        | "set_disable_clock_gating_check"
                 )
             })
         {
@@ -576,7 +634,7 @@ mod tests {
 
     use sc_db::constraints::{
         ClockSel, Cmd, EarlyLate, GroupKind, IoDir, LoadKind, MinMax, ObjSpec, PathClass, PathSpec,
-        Query, QueryKind, RiseFall, SetupHold, SrcSpan, StartEnd, Unit,
+        Query, QueryKind, RiseFall, SenseKind, SetupHold, SrcSpan, StartEnd, Unit,
     };
 
     type Row = (String, &'static str);
@@ -605,6 +663,11 @@ mod tests {
             reg_rise_clocks: _,
             reg_fall_clocks: _,
             reg_result: _,
+            filter: _,
+            leaf: _,
+            segments: _,
+            of_objects: _,
+            objects: _,
             at: _,
         } = q;
         let (cmd, get) = match kind {
@@ -617,11 +680,18 @@ mod tests {
             QueryKind::AllOutputs => ("all_outputs", false),
             QueryKind::AllRegisters => ("all_registers", false),
             QueryKind::Design => ("current_design", false),
+            QueryKind::LibPin => ("load_of", false),
         };
         let mut rows = Vec::new();
         if get {
             rows.extend(args(cmd, &["patterns"]));
             rows.extend(opts(cmd, &["-regexp", "-nocase", "-hierarchical"]));
+            match kind {
+                QueryKind::Pins => rows.extend(opts(cmd, &["-filter", "-leaf", "-of_objects"])),
+                QueryKind::Cells => rows.extend(opts(cmd, &["-filter", "-of_objects"])),
+                QueryKind::Nets => rows.extend(opts(cmd, &["-segments", "-of_objects"])),
+                _ => {}
+            }
         }
         if *kind == QueryKind::AllRegisters {
             rows.extend(opts(
@@ -806,11 +876,42 @@ mod tests {
                 mm: _,
                 kind: _,
                 objects: _,
+            }
+            | Cmd::SetLoadOf {
+                lib_pin: _,
+                mm: _,
+                kind: _,
+                objects: _,
             } => [
                 opts("set_load", &["-min", "-max", "-pin_load", "-wire_load"]),
                 args("set_load", &["value", "objects"]),
             ]
             .concat(),
+            Cmd::SetSense {
+                kind: _,
+                path: _,
+                clocks: _,
+                clock_leaf: _,
+                pins: _,
+            } => [
+                opts(
+                    "set_sense",
+                    &[
+                        "-type",
+                        "-positive",
+                        "-negative",
+                        "-stop_propagation",
+                        "-logical_stop_propagation",
+                        "-clocks",
+                        "-clock_leaf",
+                    ],
+                ),
+                args("set_sense", &["pin_list"]),
+            ]
+            .concat(),
+            Cmd::SetDisableClockGatingCheck { objects: _ } => {
+                args("set_disable_clock_gating_check", &["object_list"])
+            }
             Cmd::SetDrivingCell {
                 lib_cell: _,
                 library: _,
@@ -896,11 +997,20 @@ mod tests {
                     from: _,
                     to: _,
                     through: _,
+                    through_rf: _,
                 } = path;
                 opts(
                     "set_false_path",
                     &[
-                        "-setup", "-hold", "-rise_to", "-fall_to", "-from", "-through", "-to",
+                        "-setup",
+                        "-hold",
+                        "-rise_to",
+                        "-fall_to",
+                        "-from",
+                        "-through",
+                        "-rise_through",
+                        "-fall_through",
+                        "-to",
                     ],
                 )
             }
@@ -915,13 +1025,23 @@ mod tests {
                     from: _,
                     to: _,
                     through: _,
+                    through_rf: _,
                 } = path;
                 [
                     opts(
                         "set_multicycle_path",
                         &[
-                            "-setup", "-hold", "-rise_to", "-fall_to", "-start", "-end", "-from",
-                            "-through", "-to",
+                            "-setup",
+                            "-hold",
+                            "-rise_to",
+                            "-fall_to",
+                            "-start",
+                            "-end",
+                            "-from",
+                            "-through",
+                            "-rise_through",
+                            "-fall_through",
+                            "-to",
                         ],
                     ),
                     args("set_multicycle_path", &["value"]),
@@ -937,11 +1057,20 @@ mod tests {
                     from: _,
                     to: _,
                     through: _,
+                    through_rf: _,
                 } = path;
                 [
                     opts(
                         "set_max_delay",
-                        &["-rise_to", "-fall_to", "-from", "-through", "-to"],
+                        &[
+                            "-rise_to",
+                            "-fall_to",
+                            "-from",
+                            "-through",
+                            "-rise_through",
+                            "-fall_through",
+                            "-to",
+                        ],
                     ),
                     args("set_max_delay", &["value"]),
                 ]
@@ -957,6 +1086,7 @@ mod tests {
             from: Vec::new(),
             to: Vec::new(),
             through: Vec::new(),
+            through_rf: Vec::new(),
         };
         let io = |dir| Cmd::SetIoDelay {
             dir,
@@ -1089,6 +1219,22 @@ mod tests {
                 rf: RiseFall::Both,
                 path: path(),
             },
+            Cmd::SetSense {
+                kind: SenseKind::Stop,
+                path: PathClass::Both,
+                clocks: Vec::new(),
+                clock_leaf: false,
+                pins: Vec::new(),
+            },
+            Cmd::SetDisableClockGatingCheck {
+                objects: Vec::new(),
+            },
+            Cmd::SetLoadOf {
+                lib_pin: String::new(),
+                mm: MinMax::Both,
+                kind: LoadKind::Total,
+                objects: Vec::new(),
+            },
         ]
     }
 
@@ -1114,6 +1260,7 @@ mod tests {
             QueryKind::AllOutputs,
             QueryKind::AllRegisters,
             QueryKind::Design,
+            QueryKind::LibPin,
         ] {
             let q = Query {
                 kind,
@@ -1125,6 +1272,11 @@ mod tests {
                 reg_rise_clocks: Vec::new(),
                 reg_fall_clocks: Vec::new(),
                 reg_result: None,
+                filter: None,
+                leaf: false,
+                segments: false,
+                of_objects: Vec::new(),
+                objects: Vec::new(),
                 at: SrcSpan { start: 0, end: 0 },
             };
             for (ctx, name) in query_rows(&q) {

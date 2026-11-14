@@ -19,8 +19,23 @@ pub(super) fn add(reg: &mut Registry) {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReadSdcParams {
-    /// The SDC files, read in this order.
+    /// The SDC files, read in this order. A Tcl variable that a file sets is there for the files
+    /// after it.
     pub files: Vec<String>,
+    /// Variables that are set before the first file: the Tcl variables that the files read and
+    /// do not set (the name of the tool in an `if`, for example).
+    #[serde(default)]
+    pub variables: Vec<SdcVariable>,
+}
+
+/// A Tcl variable set before the first file of `io.read_sdc`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SdcVariable {
+    /// The name of the variable, without `$`.
+    pub name: String,
+    /// The text it holds (a number is text too).
+    pub value: String,
 }
 
 /// The output of `io.read_sdc`.
@@ -28,6 +43,9 @@ pub struct ReadSdcParams {
 pub struct SdcRead {
     /// The number of constraint commands stored.
     pub commands: u32,
+    /// The number of commands stored for each kind of command, by the name of its `Cmd`
+    /// variant.
+    pub by_command: std::collections::BTreeMap<String, u32>,
     /// The number of uses of constructs the reader ignores with a note.
     pub ignored: u32,
     /// The number of uses of commands the reader skips with a warning because skipping them
@@ -136,6 +154,7 @@ impl Command<Ctx> for ReadSdcCmd {
             &[],
             &["files"],
         )
+        .with_plain_strings(&["variables[].name", "variables[].value"])
         .with_description(
             "Reads SDC files into the design as typed constraint commands, in the order given. Object queries such as `get_ports` stay unresolved here, except that `sizeof_collection` of a port query counts the ports of the top module (the netlist top, or the Bit IR). The timing commands resolve them against the netlist later.\n\n\
             Constructs the reader ignores are notes. A command that the reader skips although that can make timing optimistic is a warning (`SDC0015`).\n\n\
@@ -180,6 +199,13 @@ params = { files = ["crates/sc-app/help/data/flat.sdc"] }
         drop(snap);
         let mut t = ctx.db.begin();
         let mut commands = 0_u32;
+        let mut by_command: std::collections::BTreeMap<String, u32> =
+            std::collections::BTreeMap::new();
+        let mut vars: sdc::Vars = p
+            .variables
+            .iter()
+            .map(|v| (v.name.clone(), v.value.clone()))
+            .collect();
         let mut ignored = 0_u64;
         let mut warned = 0_u64;
         let mut notes = Vec::new();
@@ -195,7 +221,7 @@ params = { files = ["crates/sc-app/help/data/flat.sdc"] }
                     break;
                 }
             };
-            match sdc::read_with(&src, file, ports.as_ref()) {
+            match sdc::read_in(&src, file, ports.as_ref(), &mut vars) {
                 Ok((cmds, diags)) => {
                     for d in &diags {
                         let count = d.payload["count"].as_u64().unwrap_or(1);
@@ -208,6 +234,17 @@ params = { files = ["crates/sc-app/help/data/flat.sdc"] }
                     notes.extend(diags);
                     notes.extend(driving_cell_checks(libs.as_deref(), &cmds, &src, file));
                     let n = u32::try_from(cmds.len()).unwrap_or(u32::MAX);
+                    for c in &cmds {
+                        // The variant name is the key of the tagged form of the command.
+                        let kind = match serde_json::to_value(&c.cmd) {
+                            Ok(serde_json::Value::Object(o)) => {
+                                o.keys().next().cloned().unwrap_or_default()
+                            }
+                            Ok(serde_json::Value::String(s)) => s,
+                            _ => String::new(),
+                        };
+                        *by_command.entry(kind).or_insert(0) += 1;
+                    }
                     match t.add_constraints(file, cmds) {
                         Ok(_) => commands = commands.saturating_add(n),
                         Err(e) => {
@@ -235,6 +272,7 @@ params = { files = ["crates/sc-app/help/data/flat.sdc"] }
         }
         Ok(SdcRead {
             commands,
+            by_command,
             ignored: u32::try_from(ignored).unwrap_or(u32::MAX),
             warned: u32::try_from(warned).unwrap_or(u32::MAX),
         })
@@ -430,6 +468,39 @@ mod tests {
             assert!(text[from..to].starts_with("create_clock"));
         }
         assert_eq!(ctx.db.history().len(), 1, "one transaction");
+    }
+
+    /// A variable that the flow gives is read by the files (the tool name of an `if`), and a
+    /// variable that a file sets is there for the next file of the call.
+    #[test]
+    fn read_sdc_variables_come_from_the_flow_and_from_the_file_before() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let setup = write_file(dir.path(), "setup.tcl", "set PERIOD 5\n");
+        let sdc = write_file(
+            dir.path(),
+            "a.sdc",
+            "if { $tool eq \"tool_a\" } {\ncreate_clock -name c1 -period $PERIOD\n} else {\ncreate_clock -name c2 -period 99\n}\n",
+        );
+        let mut ctx = Ctx::new(Db::new());
+        let out = run(
+            &reg,
+            &mut ctx,
+            json!({"files": [setup, sdc.clone()], "variables": [{"name": "tool", "value": "tool_a"}]}),
+        )
+        .unwrap();
+        assert_eq!(out["commands"], 1);
+        assert_eq!(out["by_command"], json!({"CreateClock": 1}));
+        let set = ctx.db.snapshot().design.constraints.clone();
+        let sc_db::constraints::Cmd::CreateClock { name, period, .. } = &set.cmds[0].cmd else {
+            panic!("{:?}", set.cmds[0]);
+        };
+        assert_eq!((name.as_deref(), *period), (Some("c1"), 5.0));
+        // Without the variable the read fails with SDC0007 and the design is as it was.
+        let mut ctx = Ctx::new(Db::new());
+        let e = run(&reg, &mut ctx, json!({"files": [sdc]})).unwrap_err();
+        assert_eq!(e.code().as_str(), "SDC0007");
+        assert_eq!(ctx.db.snapshot().design.constraints.files.len(), 0);
     }
 
     #[test]

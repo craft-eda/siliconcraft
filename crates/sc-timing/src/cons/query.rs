@@ -24,8 +24,8 @@ use super::Cx;
 use super::clocks::lib_kind;
 use super::units::span;
 use crate::codes::{
-    CLOCK_FILTER_DEFINES, KIND_UNSUPPORTED, LIBS_REQUIRED, LOOKUP_BUDGET, NAME_AMBIGUOUS,
-    QUERY_EMPTY, QUERY_FLAG, REGISTER_NO_LIB_CELL, WRONG_KIND,
+    CLOCK_FILTER_DEFINES, CONSTRAINT_UNRESOLVED, KIND_UNSUPPORTED, LIBS_REQUIRED, LOOKUP_BUDGET,
+    NAME_AMBIGUOUS, QUERY_EMPTY, QUERY_FLAG, REGISTER_NO_LIB_CELL, WRONG_KIND,
 };
 use crate::graph::ArcKind;
 use crate::source::PinKind::{InOutPort, InPort, OutPort};
@@ -365,7 +365,28 @@ impl Cx<'_> {
             );
             return None;
         }
+        for (on, form) in [
+            (q.filter.is_some(), "`-filter`"),
+            (q.leaf, "`-leaf`"),
+            (q.segments, "`-segments`"),
+            (!q.of_objects.is_empty(), "`-of_objects`"),
+            (!q.objects.is_empty(), "a collection joined with names"),
+            (q.kind == Qk::LibPin, "a library pin (`load_of`)"),
+        ] {
+            if on {
+                let loc = self.loc(file, q.at);
+                self.diags.push(
+                    Diagnostic::new(
+                        CONSTRAINT_UNRESOLVED,
+                        format!("{what}: {form} in a query is not resolved by the timer"),
+                    )
+                    .at(loc),
+                );
+                return None;
+            }
+        }
         let want = match q.kind {
+            Qk::LibPin => return None,
             Qk::Design => Want::Design,
             Qk::Ports | Qk::AllInputs | Qk::AllOutputs => Want::Port,
             Qk::Pins => Want::Pin,
@@ -716,6 +737,7 @@ fn describe(q: &Query) -> String {
         Qk::AllOutputs => "all_outputs",
         Qk::AllRegisters => "all_registers",
         Qk::Design => "current_design",
+        Qk::LibPin => "load_of",
     };
     let mut out = name.to_owned();
     if !q.patterns.is_empty() {

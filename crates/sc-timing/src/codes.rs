@@ -130,6 +130,8 @@ pub const REF_PIN_VIRTUAL: Code = Code::error("TIM0224");
 pub const REF_PIN_COUNT: Code = Code::error("TIM0225");
 /// The `-reference_pin` of an I/O delay is not reached by its clock.
 pub const REF_PIN_OFF_CLOCK: Code = Code::warning("TIM0226");
+/// A constraint form that the reader stores and the timer does not resolve.
+pub const CONSTRAINT_UNRESOLVED: Code = Code::error("TIM0227");
 /// A `set_max_delay` names a `-from` pin that starts no path or a `-to` pin that ends none.
 pub const MAX_DELAY_INTERNAL: Code = Code::error("TIM0251");
 /// A `set_multicycle_path` has neither `-setup` nor `-hold` and applies to setup.
@@ -600,6 +602,18 @@ pub const CODES: &[CodeInfo] = &[
                       constraints give the pin or the clock. The message names the pin and \
                       the clock, once for each pair. Name a pin the \
                       clock reaches. Severity: warning.",
+    },
+    CodeInfo {
+        code: CONSTRAINT_UNRESOLVED,
+        summary: "constraint form the timer does not resolve",
+        explanation: "The constraints hold a form that the reader stores and the timer cannot \
+                      apply: `set_sense`, `set_disable_clock_gating_check`, `set_load` with \
+                      `load_of`, a rising or falling `-through` point, or an object query with \
+                      `-filter`, `-leaf`, `-segments`, `-of_objects` or a collection joined \
+                      with names. Skipping it would leave paths timed that the file changes, so \
+                      the timer refuses it. The message names the form and the command is not \
+                      applied. Remove the form from the constraints, or time with a timer that \
+                      resolves it. Severity: error.",
     },
     CodeInfo {
         code: MAX_DELAY_INTERNAL,
@@ -1620,22 +1634,23 @@ mod tests {
                 "TIM0113", "TIM0201", "TIM0202", "TIM0204", "TIM0205", "TIM0207", "TIM0208",
                 "TIM0209", "TIM0210", "TIM0211", "TIM0212", "TIM0213", "TIM0214", "TIM0215",
                 "TIM0216", "TIM0217", "TIM0218", "TIM0219", "TIM0220", "TIM0221", "TIM0222",
-                "TIM0223", "TIM0224", "TIM0225", "TIM0226", "TIM0251", "TIM0252", "TIM0253",
-                "TIM0254", "TIM0255", "TIM0256", "TIM0257", "TIM0270", "TIM0271", "TIM0272",
-                "TIM0273", "TIM0274", "TIM0275", "TIM0276", "TIM0277", "TIM0278", "TIM0279",
-                "TIM0280", "TIM0281", "TIM0282", "TIM0283", "TIM0284", "TIM0285", "TIM0286",
-                "TIM0287", "TIM0288", "TIM0302", "TIM0303", "TIM0304", "TIM0305", "TIM0306",
-                "TIM0307", "TIM0308", "TIM0309", "TIM0401", "TIM0403", "TIM0404", "TIM0405",
-                "TIM0406", "TIM0407", "TIM0408", "TIM0409", "TIM0410", "TIM0411", "TIM0413",
-                "TIM0414", "TIM0415", "TIM0416", "TIM0417", "TIM0418", "TIM0419", "TIM0420",
-                "TIM0421", "TIM0422", "TIM0501", "TIM0503", "TIM0504", "TIM0505", "TIM0506",
-                "TIM0507", "TIM0508", "TIM0509", "TIM0510", "TIM0511", "TIM0512", "TIM0513",
-                "TIM0514", "TIM0515", "TIM0516", "TIM0601", "TIM0602", "TIM0603", "TIM0604",
-                "TIM0605", "TIM0606", "TIM0607", "TIM0609", "TIM0610", "TIM0611", "TIM0612",
-                "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706", "TIM0707",
-                "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712", "TIM0713", "TIM0714",
-                "TIM0715", "TIM0716", "TIM0718", "TIM0719", "TIM0720", "TIM0721", "TIM0722",
-                "TIM0723", "TIM0724", "TIM0725", "TIM0726", "TIM0727", "TIM0728", "TIM0729"
+                "TIM0223", "TIM0224", "TIM0225", "TIM0226", "TIM0227", "TIM0251", "TIM0252",
+                "TIM0253", "TIM0254", "TIM0255", "TIM0256", "TIM0257", "TIM0270", "TIM0271",
+                "TIM0272", "TIM0273", "TIM0274", "TIM0275", "TIM0276", "TIM0277", "TIM0278",
+                "TIM0279", "TIM0280", "TIM0281", "TIM0282", "TIM0283", "TIM0284", "TIM0285",
+                "TIM0286", "TIM0287", "TIM0288", "TIM0302", "TIM0303", "TIM0304", "TIM0305",
+                "TIM0306", "TIM0307", "TIM0308", "TIM0309", "TIM0401", "TIM0403", "TIM0404",
+                "TIM0405", "TIM0406", "TIM0407", "TIM0408", "TIM0409", "TIM0410", "TIM0411",
+                "TIM0413", "TIM0414", "TIM0415", "TIM0416", "TIM0417", "TIM0418", "TIM0419",
+                "TIM0420", "TIM0421", "TIM0422", "TIM0501", "TIM0503", "TIM0504", "TIM0505",
+                "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510", "TIM0511", "TIM0512",
+                "TIM0513", "TIM0514", "TIM0515", "TIM0516", "TIM0601", "TIM0602", "TIM0603",
+                "TIM0604", "TIM0605", "TIM0606", "TIM0607", "TIM0609", "TIM0610", "TIM0611",
+                "TIM0612", "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706",
+                "TIM0707", "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712", "TIM0713",
+                "TIM0714", "TIM0715", "TIM0716", "TIM0718", "TIM0719", "TIM0720", "TIM0721",
+                "TIM0722", "TIM0723", "TIM0724", "TIM0725", "TIM0726", "TIM0727", "TIM0728",
+                "TIM0729"
             ]
         );
     }
