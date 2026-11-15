@@ -506,11 +506,7 @@ impl<'a, O: Objective> State<'a, O> {
     fn inv_price(&self, n: usize, p: usize) -> f64 {
         let leaf = [Lit::new(self.node(n), p == 0)];
         let at = self.site(n, p as u8, &leaf);
-        match self.twin(n) {
-            // The complement of a source with a twin cell: its second output.
-            Some(t) if p == 1 => self.obj.own_flop_complement(t.extra_um2, at),
-            _ => self.obj.own_inverter(at),
-        }
+        self.obj.own_inverter(at)
     }
 
     /// The own price of the cell of group `g`, asked at its deciding root.
@@ -527,10 +523,9 @@ impl<'a, O: Objective> State<'a, O> {
     fn settle(&mut self, n: usize, direct: [(O::Value, Imp); 2]) {
         for p in 0..2 {
             let leaf = [Lit::new(self.node(n), p == 0)];
-            let twin = self.twin(n).filter(|_| p == 1).map(|t| t.extra_um2);
             let alt = self
                 .obj
-                .inverted(direct[1 - p].0, self.site(n, p as u8, &leaf), twin);
+                .inverted(direct[1 - p].0, self.site(n, p as u8, &leaf));
             let (value, imp) =
                 if self.obj.is_some(&direct[p].0) && !self.obj.better(&alt, &direct[p].0) {
                     direct[p]

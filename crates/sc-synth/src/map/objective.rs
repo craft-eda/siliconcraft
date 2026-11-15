@@ -15,13 +15,14 @@ use super::cover::Timed;
 use super::engine::objective::Objective;
 use super::engine::state::{cover_on, timed_cover as timed_cover_on};
 use super::engine::{CoverInput, CoverResult};
+use crate::matchlib::FlopTwin;
 
 /// The area cover of the engine (`AreaFlowEngine`) with the prices of `cost`.
 pub(super) fn area_cover<C: CostModel + ?Sized>(
     input: &CoverInput<'_>,
     cost: &C,
 ) -> Result<CoverResult, Diagnostic> {
-    cover_on(input, &AreaObjective::new(cost))
+    cover_on(input, &AreaObjective::new(cost, input.flop_qn))
 }
 
 /// The cover under required times of the engine with the area prices of `cost`.
@@ -30,18 +31,32 @@ pub(super) fn timed_cover<C: CostModel + ?Sized>(
     timed: &Timed<'_>,
     cost: &C,
 ) -> Result<CoverResult, Diagnostic> {
-    timed_cover_on(input, timed, &AreaObjective::new(cost))
+    timed_cover_on(input, timed, &AreaObjective::new(cost, input.flop_qn))
 }
 
 /// The area-flow objective over the prices of a cost model.
 pub(super) struct AreaObjective<'a, C: CostModel + ?Sized> {
     cost: &'a C,
+    /// The flop sources (node ID, ascending) whose complement is the second output of a twin
+    /// cell, and the twin: the price of that complement is its extra area, not an inverter.
+    flop_qn: &'a [(u32, FlopTwin)],
 }
 
 impl<'a, C: CostModel + ?Sized> AreaObjective<'a, C> {
     /// The objective that prices through `cost`.
-    pub(super) fn new(cost: &'a C) -> Self {
-        AreaObjective { cost }
+    pub(super) fn new(cost: &'a C, flop_qn: &'a [(u32, FlopTwin)]) -> Self {
+        AreaObjective { cost, flop_qn }
+    }
+
+    /// The extra area of the twin of the flop source at `at`, when `at` is its complement.
+    fn twin_extra(&self, at: &Site<'_>) -> Option<f64> {
+        if at.phase != 1 {
+            return None;
+        }
+        self.flop_qn
+            .binary_search_by_key(&at.node, |x| x.0)
+            .ok()
+            .map(|i| self.flop_qn[i].1.extra_um2)
     }
 }
 
@@ -81,11 +96,8 @@ impl<C: CostModel + ?Sized> Objective for AreaObjective<'_, C> {
         leaf
     }
 
-    fn inverted(&self, v: f64, at: Site<'_>, twin: Option<f64>) -> f64 {
-        v + match twin {
-            Some(extra) => self.cost.flop_complement(extra, at),
-            None => self.cost.inverter(at),
-        }
+    fn inverted(&self, v: f64, at: Site<'_>) -> f64 {
+        v + self.own_inverter(at)
     }
 
     fn group(
@@ -109,11 +121,11 @@ impl<C: CostModel + ?Sized> Objective for AreaObjective<'_, C> {
     }
 
     fn own_inverter(&self, at: Site<'_>) -> f64 {
-        self.cost.inverter(at)
-    }
-
-    fn own_flop_complement(&self, extra: f64, at: Site<'_>) -> f64 {
-        self.cost.flop_complement(extra, at)
+        match self.twin_extra(&at) {
+            // The complement of a source with a twin cell: its second output.
+            Some(extra) => self.cost.flop_complement(extra, at),
+            None => self.cost.inverter(at),
+        }
     }
 
     fn own_group(&self, cell: LibCellId, at: Site<'_>) -> f64 {

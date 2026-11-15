@@ -57,9 +57,10 @@ pub(in crate::map) trait Objective: Sync {
     /// The value of a wire from a leaf of shared value `leaf`: no cell, the value of the leaf.
     fn wire(&self, leaf: Self::Value) -> Self::Value;
     /// The value of the phase `v` of the node at `at` (whose one leaf is the other phase)
-    /// through an inverter. `twin` is the extra cost of the second output of the twin cell of a
-    /// flop, which takes the place of the inverter on the complement of that flop.
-    fn inverted(&self, v: Self::Value, at: Site<'_>, twin: Option<f64>) -> Self::Value;
+    /// through an inverter. Whether the complement of this node is something else than an
+    /// inverter (the second output of the twin cell of a flop) is the objective's to know: it
+    /// answers from the site, with the tables it was built with.
+    fn inverted(&self, v: Self::Value, at: Site<'_>) -> Self::Value;
     /// The value of output `out` (its position among the output pins) of the cell with several
     /// outputs `cell` for the root at `at`, read through the shared values `leaves` of its
     /// inputs in cell input order; the estimated uses of this root (`mine`) among those of both
@@ -76,11 +77,9 @@ pub(in crate::map) trait Objective: Sync {
 
     /// The own cost of the cell `cell` placed at `at`.
     fn own_cell(&self, cell: LibCellId, at: Site<'_>) -> f64;
-    /// The own cost of an inverter at `at`.
+    /// The own cost of the inverter at `at`, which reads the other phase of its node: the
+    /// price of the complement of a flop that has a twin cell is the objective's to give here.
     fn own_inverter(&self, at: Site<'_>) -> f64;
-    /// The own cost of the complement of a flop taken from the second output of its twin cell,
-    /// which costs `extra` more than the flop.
-    fn own_flop_complement(&self, extra: f64, at: Site<'_>) -> f64;
     /// The own cost of a cell with several outputs at `at`.
     fn own_group(&self, cell: LibCellId, at: Site<'_>) -> f64;
     /// The tolerance in the unit of the own costs under which two sums tie.

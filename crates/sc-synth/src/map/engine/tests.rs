@@ -614,7 +614,7 @@ macro_rules! toy_objective {
                 leaf
             }
 
-            fn inverted(&self, v: f64, _: Site<'_>, _: Option<f64>) -> f64 {
+            fn inverted(&self, v: f64, _: Site<'_>) -> f64 {
                 v + 1.0
             }
 
@@ -636,10 +636,6 @@ macro_rules! toy_objective {
 
             fn own_inverter(&self, _: Site<'_>) -> f64 {
                 1.0
-            }
-
-            fn own_flop_complement(&self, extra: f64, _: Site<'_>) -> f64 {
-                extra
             }
 
             fn own_group(&self, _: LibCellId, _: Site<'_>) -> f64 {
