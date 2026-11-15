@@ -6,7 +6,7 @@
 //! Where LEF and Liberty both say what a cell is, they must agree, else the build fails with
 //! both values.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use sc_api::diag::Diagnostic;
 use sc_db::library::{
@@ -15,7 +15,10 @@ use sc_db::library::{
 use sc_io::liberty::{Cell, Library};
 use sc_io::num::Num;
 
-use crate::codes::{LB0090, LB0091, LB0092, LB0093, LB0094, LB0095, LB0096, LB0097, LB0098};
+use crate::codes::{
+    LB0090, LB0091, LB0092, LB0093, LB0094, LB0095, LB0096, LB0097, LB0098, LB0099, LB0101, LB0102,
+    LB0103,
+};
 use crate::ctx::Ctx;
 
 /// A supply voltage of a `voltage_map`.
@@ -45,6 +48,16 @@ impl Scale {
 /// absent (Reference Manual R-2020.09, p33).
 fn voltage_scale(lib: &Library, file: &str, ctx: &mut Ctx) -> Option<Scale> {
     let Some(u) = &lib.voltage_unit else {
+        if !lib.voltage_maps.is_empty()
+            || !lib.input_voltages.is_empty()
+            || !lib.output_voltages.is_empty()
+        {
+            ctx.emit(
+                LB0101,
+                format!("{file}: no voltage_unit; 1V applies, the published default (Liberty RM R-2020.09, p33)"),
+                Some(lib.span.loc(file)),
+            );
+        }
         return Some(Scale { num: 1.0, den: 1.0 });
     };
     let s = match u.value.trim().to_ascii_lowercase().as_str() {
@@ -242,6 +255,10 @@ fn pad_pin_names(cell: &Cell) -> impl Iterator<Item = &str> {
 
 /// Checks that Liberty and LEF agree on what the cell is. Reports `LB0090`, `LB0091`, `LB0092`
 /// and `LB0093`.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one check after another, each with its own message"
+)]
 fn agree(cell: &Cell, file: &str, m: &Master, ctx: &mut Ctx) {
     let sub = m.io.as_ref().and_then(|i| i.sub);
     let signal = matches!(
@@ -278,6 +295,57 @@ fn agree(cell: &Cell, file: &str, m: &Master, ctx: &mut Ctx) {
             Some(at.clone()),
         );
     }
+    if cell.is_filler_cell && decided {
+        ctx.emit(
+            LB0102,
+            format!(
+                "cell `{}`: LEF CLASS is {} but Liberty has is_filler_cell true",
+                cell.name,
+                lef_class(m)
+            ),
+            Some(at.clone()),
+        );
+    }
+    let no_pad = matches!(
+        sub,
+        Some(
+            ClassSub::PadSpacer
+                | ClassSub::EndcapTopLeft
+                | ClassSub::EndcapTopRight
+                | ClassSub::EndcapBottomLeft
+                | ClassSub::EndcapBottomRight
+        )
+    );
+    if no_pad {
+        for name in pad_pin_names(cell) {
+            ctx.emit(
+                LB0103,
+                format!(
+                    "cell `{}`: LEF CLASS is {} but `{name}` has is_pad true",
+                    cell.name,
+                    lef_class(m)
+                ),
+                Some(at.clone()),
+            );
+        }
+    }
+    // A `pg_pin` marked as the pad must be a LEF power or ground pin.
+    for g in cell.pg_pins.iter().filter(|g| g.is_pad) {
+        let lef_signal = m
+            .pins
+            .iter()
+            .any(|q| q.name == g.name && !matches!(q.use_, PinUse::Power | PinUse::Ground));
+        if lef_signal {
+            ctx.emit(
+                LB0092,
+                format!(
+                    "cell `{}`: pg_pin `{}` has is_pad true but the LEF pin is a signal pin",
+                    cell.name, g.name
+                ),
+                Some(g.span.loc(file)),
+            );
+        }
+    }
     let want_dir = match sub {
         Some(ClassSub::PadInput) => Some("input"),
         Some(ClassSub::PadOutput) => Some("output"),
@@ -310,7 +378,7 @@ fn agree(cell: &Cell, file: &str, m: &Master, ctx: &mut Ctx) {
             );
         }
         if let Some(want) = want_dir {
-            // A missing Liberty direction is input (Reference Manual R-2020.09, p253 area).
+            // A missing Liberty direction is input (Liberty RM 3-12).
             let have = p.direction.as_deref().unwrap_or("input");
             if !supply_pin && !have.eq_ignore_ascii_case(want) {
                 ctx.emit(
@@ -342,6 +410,57 @@ fn agree(cell: &Cell, file: &str, m: &Master, ctx: &mut Ctx) {
     }
 }
 
+/// The Liberty data that only I/O cells use and that a cell which is not an I/O cell has: it is
+/// not stored, and `LB0099` says so once per build.
+#[derive(Default)]
+struct Dropped {
+    names: BTreeSet<&'static str>,
+    count: u64,
+}
+
+impl Dropped {
+    fn one(&mut self, name: &'static str, n: u64) {
+        if n > 0 {
+            self.names.insert(name);
+            self.count += n;
+        }
+    }
+
+    fn add(&mut self, cell: &Cell) {
+        self.one("dont_touch", u64::from(cell.dont_touch));
+        self.one("is_filler_cell", u64::from(cell.is_filler_cell));
+        self.one("define_cell_area resource", cell.pad_slots.len() as u64);
+        for p in &cell.pins {
+            self.one("is_pad", u64::from(p.is_pad));
+            self.one("drive_current", u64::from(p.drive_current.is_some()));
+            self.one(
+                "related_power_pin",
+                u64::from(p.related_power_pin.is_some()),
+            );
+            self.one(
+                "related_ground_pin",
+                u64::from(p.related_ground_pin.is_some()),
+            );
+            self.one("input_voltage", u64::from(p.input_voltage.is_some()));
+            self.one("output_voltage", u64::from(p.output_voltage.is_some()));
+        }
+        for g in &cell.pg_pins {
+            self.one("is_pad", u64::from(g.is_pad));
+            self.one("voltage_name", u64::from(g.voltage_name.is_some()));
+        }
+    }
+
+    /// The library-level data of a file none of whose cells is an I/O cell.
+    fn library(&mut self, lib: &Library) {
+        self.one("voltage_unit", u64::from(lib.voltage_unit.is_some()));
+        self.one("current_unit", u64::from(lib.current_unit.is_some()));
+        self.one("define_cell_area", lib.cell_areas.len() as u64);
+        self.one("voltage_map", lib.voltage_maps.len() as u64);
+        self.one("input_voltage group", lib.input_voltages.len() as u64);
+        self.one("output_voltage group", lib.output_voltages.len() as u64);
+    }
+}
+
 /// Stores the pad flags of `cell` in its master and the pad data of its pins.
 #[allow(
     clippy::too_many_lines,
@@ -352,18 +471,23 @@ fn store(
     file: &str,
     cur: Option<Scale>,
     volts: &FileVoltages,
+    dropped: &mut Dropped,
     m: &mut Master,
     ctx: &mut Ctx,
-) {
-    let flags = cell.pad_cell || cell.is_filler_cell || cell.bond_pads.is_some();
+) -> bool {
+    let flags = cell.pad_cell || cell.is_filler_cell || !cell.pad_slots.is_empty();
     let physical = matches!(
         m.class,
         MasterClass::Pad | MasterClass::Cover | MasterClass::Endcap
     );
     if !(cell.pad_cell || (physical && (flags || cell.dont_touch))) {
-        return;
+        dropped.add(cell);
+        return false;
     }
-    let bond = cell.bond_pads.as_ref().and_then(|b| {
+    // The bond pads are the `pad_slots` resources of the cell (Reference Manual R-2020.09,
+    // p35): the sum of the attributes that `define_cell_area` types as `pad_slots`.
+    let mut bond: Option<u32> = None;
+    for b in &cell.pad_slots {
         let v = b.value.value;
         if v >= 0.0 && v.fract() == 0.0 && v <= f64::from(u32::MAX) {
             #[allow(
@@ -371,16 +495,16 @@ fn store(
                 clippy::cast_sign_loss,
                 reason = "checked"
             )]
-            Some(v as u32)
+            let n = v as u32;
+            bond = Some(bond.unwrap_or(0).saturating_add(n));
         } else {
             ctx.emit(
                 LB0097,
-                format!("cell `{}`: bond_pads {} is not a count", cell.name, v),
+                format!("cell `{}`: {} {} is not a count", cell.name, b.name, v),
                 Some(b.span.loc(file)),
             );
-            None
         }
-    });
+    }
     let io = m.io.get_or_insert_with(MasterIo::default);
     io.pad_cell = cell.pad_cell;
     io.is_filler_cell = cell.is_filler_cell;
@@ -463,6 +587,7 @@ fn store(
             mp.pad = Some(data);
         }
     }
+    true
 }
 
 /// Reads the I/O data of all Liberty files into `masters` (sorted by name). `None` after an
@@ -473,6 +598,7 @@ pub(crate) fn apply(
     ctx: &mut Ctx,
 ) -> Option<()> {
     let mut ok = true;
+    let mut dropped = Dropped::default();
     for &(file, lib) in libs {
         let (Some(volts), Some(cur)) = (voltages(lib, file, ctx), current_scale(lib, file, ctx))
         else {
@@ -480,15 +606,30 @@ pub(crate) fn apply(
             continue;
         };
         let mut seen: HashSet<&str> = HashSet::new();
+        let mut any_io = false;
         for cell in &lib.cells {
             if !seen.insert(cell.name.as_str()) {
                 continue;
             }
             if let Ok(i) = masters.binary_search_by(|m| m.name.as_str().cmp(&cell.name)) {
                 agree(cell, file, &masters[i], ctx);
-                store(cell, file, cur, &volts, &mut masters[i], ctx);
+                any_io |= store(cell, file, cur, &volts, &mut dropped, &mut masters[i], ctx);
             }
         }
+        if !any_io {
+            dropped.library(lib);
+        }
+    }
+    if dropped.count > 0 {
+        ctx.emit(
+            LB0099,
+            format!(
+                "Liberty data that only I/O cells use is not stored for cells that are not I/O cells: {} statements ({})",
+                dropped.count,
+                dropped.names.iter().copied().collect::<Vec<_>>().join(", ")
+            ),
+            None,
+        );
     }
     ok.then_some(())
 }
@@ -532,7 +673,7 @@ mod tests {
 
     #[test]
     fn a_pad_cell_stores_its_flags_pins_and_scaled_values() {
-        let header = "voltage_unit : \"100mV\"; current_unit : \"1uA\"; voltage_map (vdd, 33); \
+        let header = "define_cell_area (bond_pads, pad_slots); voltage_unit : \"100mV\"; current_unit : \"1uA\"; voltage_map (vdd, 33); \
                       input_voltage (core) { vil : 5; vih : 20; vimin : 0; vimax : 33; }";
         let cell = "cell (p) { pad_cell : true; dont_touch : true; bond_pads : 1; \
                     pg_pin (vdd) { voltage_name : vdd; pg_type : primary_power; } \
@@ -691,7 +832,7 @@ mod tests {
     fn one_supply_name_with_two_voltages_in_a_file_is_lb0096() {
         let cell = "cell (p) { pad_cell : true; pin (pad) { direction : inout; is_pad : true; } }";
         let (_, d) = run(
-            "voltage_map (vdd, 1.8); voltage_map (vdd, 3.3);",
+            "voltage_unit : \"1V\"; voltage_map (vdd, 1.8); voltage_map (vdd, 3.3);",
             cell,
             "PAD INOUT",
             SIG_PINS,
@@ -706,7 +847,7 @@ mod tests {
         );
         // The same value twice is no conflict.
         let (_, d) = run(
-            "voltage_map (vdd, 1.8); voltage_map (vdd, 1.8);",
+            "voltage_unit : \"1V\"; voltage_map (vdd, 1.8); voltage_map (vdd, 1.8);",
             cell,
             "PAD INOUT",
             SIG_PINS,
@@ -717,7 +858,12 @@ mod tests {
     #[test]
     fn bond_pads_that_is_not_a_count_is_lb0097() {
         let cell = "cell (p) { pad_cell : true; bond_pads : 1.5; pin (pad) { direction : inout; is_pad : true; } }";
-        let (_, d) = run("", cell, "PAD INOUT", SIG_PINS);
+        let (_, d) = run(
+            "define_cell_area (bond_pads, pad_slots);",
+            cell,
+            "PAD INOUT",
+            SIG_PINS,
+        );
         assert_eq!(codes(&d), ["LB0097"]);
         assert!(d[0].message.contains("1.5"), "{}", d[0].message);
     }
@@ -753,7 +899,93 @@ mod tests {
             "CORE SPACER",
             "",
         );
-        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(codes(&d), ["LB0099"]);
+        assert_eq!(d[0].severity(), Severity::Note);
+        assert!(
+            d[0].message
+                .contains("2 statements (dont_touch, is_filler_cell)"),
+            "{}",
+            d[0].message
+        );
         assert!(m[0].io.is_none());
+    }
+
+    #[test]
+    fn library_data_of_a_library_without_io_cells_is_noted_once() {
+        let header = "voltage_unit : \"1V\"; voltage_map (a, 1); voltage_map (b, 2);";
+        let (_, d) = run(header, "cell (p) { }", "CORE", "");
+        assert_eq!(codes(&d), ["LB0099"]);
+        assert!(
+            d[0].message
+                .contains("3 statements (voltage_map, voltage_unit)"),
+            "{}",
+            d[0].message
+        );
+    }
+
+    #[test]
+    fn voltage_data_without_a_unit_notes_the_published_default() {
+        let cell = "cell (p) { pad_cell : true; pin (pad) { direction : inout; is_pad : true; } }";
+        let (_, d) = run("voltage_map (vdd, 1.8);", cell, "PAD INOUT", SIG_PINS);
+        assert_eq!(codes(&d), ["LB0101"]);
+        assert_eq!(d[0].severity(), Severity::Note);
+        assert!(
+            d[0].message.contains("1V") && d[0].message.contains("p33"),
+            "{}",
+            d[0].message
+        );
+    }
+
+    #[test]
+    fn bond_pads_are_the_pad_slots_resource_of_define_cell_area() {
+        let cell = "cell (p) { pad_cell : true; slots : 2; extra : 3; pin (pad) { direction : inout; is_pad : true; } }";
+        let header =
+            "define_cell_area (slots, pad_slots); define_cell_area (extra, pad_driver_sites);";
+        let (m, d) = run(header, cell, "PAD INOUT", SIG_PINS);
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(m[0].io.as_ref().unwrap().bond_pads, Some(2));
+        // The same cell without the defines has no bond pad count.
+        let (m, _) = run("", cell, "PAD INOUT", SIG_PINS);
+        assert_eq!(m[0].io.as_ref().unwrap().bond_pads, None);
+    }
+
+    #[test]
+    fn is_filler_cell_on_a_pad_subclass_is_lb0102() {
+        let cell = "cell (p) { pad_cell : true; is_filler_cell : true; pin (pad) { direction : inout; is_pad : true; } }";
+        let (_, d) = run("", cell, "PAD INOUT", SIG_PINS);
+        assert_eq!(codes(&d), ["LB0102"]);
+        assert!(
+            d[0].message.contains("PAD INOUT") && d[0].message.contains("is_filler_cell true"),
+            "{}",
+            d[0].message
+        );
+    }
+
+    #[test]
+    fn is_pad_on_a_spacer_or_a_corner_is_lb0103() {
+        let cell = "cell (p) { pin (vdd) { direction : inout; is_pad : true; } }";
+        for class in ["PAD SPACER", "ENDCAP TOPLEFT"] {
+            let (_, d) = run("", cell, class, SIG_PINS);
+            // The `is_pad` of the cell is also data that a non-I/O cell does not store.
+            assert_eq!(codes(&d), ["LB0103", "LB0099"], "{class}");
+            assert!(
+                d[0].message.contains(class) && d[0].message.contains("`vdd`"),
+                "{}",
+                d[0].message
+            );
+        }
+    }
+
+    #[test]
+    fn a_pg_pin_marked_as_the_pad_on_a_signal_lef_pin_is_lb0092() {
+        let cell = "cell (p) { pad_cell : true; pg_pin (pad) { pg_type : primary_power; is_pad : true; } }";
+        let (_, d) = run("", cell, "PAD POWER", SIG_PINS);
+        assert_eq!(codes(&d), ["LB0092"]);
+        assert!(
+            d[0].message.contains("pg_pin `pad`")
+                && d[0].message.contains("LEF pin is a signal pin"),
+            "{}",
+            d[0].message
+        );
     }
 }

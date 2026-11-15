@@ -16,7 +16,7 @@
 //!   `sc run FILE --print-output --run-dir out/help/<id>-<n>`.
 //!
 //! Before the examples, a setup makes the files they share in `out/help/`: the compiled sky130
-//! library `hd.sclib`, the compiled IHP I/O library `io.sclib`, a copy of its Liberty file `hd.lib`, the run directory `base/` of a flow that reads a netlist, a placement and
+//! library `hd.sclib`, the compiled IHP I/O library `io.sclib`, a copy of the sky130 Liberty file as `hd.lib`, the run directory `base/` of a flow that reads a netlist, a placement and
 //! constraints (its checkpoints are inputs of `db.migrate`), and the folder `bks/`. An example
 //! that needs the slang worker (`ExampleNeeds::Worker`) runs only where `SC_WORKERS` is set
 //! (`nix develop .#synth`). Elsewhere the run fails and lists the examples it could not run;

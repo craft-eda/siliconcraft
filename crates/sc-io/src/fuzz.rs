@@ -207,6 +207,8 @@ library (pads) {
   delay_model : table_lookup;
   voltage_unit : "1V";
   current_unit : "1mA";
+  define_cell_area (bond_pads, pad_slots);
+  define_cell_area (pad_drivers, pad_driver_sites);
   voltage_map (VDDIO, 3.3);
   voltage_map (VSSIO, 0);
   input_voltage (PADIN) { vil : 0.8; vih : 2.4; vimin : 0; vimax : 3.6; }
@@ -216,6 +218,7 @@ library (pads) {
     pad_cell : true;
     dont_touch : true;
     bond_pads : 1;
+    pad_drivers : 2;
     pg_pin (VDDIO) { voltage_name : VDDIO; pg_type : primary_power; is_pad : false; }
     pin (PAD) {
       direction : output;

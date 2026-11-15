@@ -9,9 +9,9 @@ use crate::codes::{
 use crate::coverage::{Support, Tally};
 use crate::liberty::constructs;
 use crate::liberty::model::{
-    Bus, BusKind, BusType, Cell, InputVoltage, Library, OutputVoltage, PgPin, Pin, PinThresholds,
-    Seq, SeqKind, Table, TableKind, Template, Thresholds, Timing, VoltageMap, WireLoad,
-    WireLoadRange, WireLoadSelection,
+    Bus, BusKind, BusType, Cell, CellAreaDef, InputVoltage, Library, OutputVoltage, PadSlots,
+    PgPin, Pin, PinThresholds, Seq, SeqKind, Table, TableKind, Template, Thresholds, Timing,
+    VoltageMap, WireLoad, WireLoadRange, WireLoadSelection,
 };
 use crate::liberty::scan::{Event, Scanner, Value, ValueKind};
 use crate::num::Num;
@@ -260,6 +260,26 @@ fn library_attr(l: &mut Library, name: &str, stmt: &Stmt<'_, '_>, span: Span) ->
             l.default_wire_load_mode = Some(m);
         }
         "pulling_resistance_unit" => l.pulling_resistance_unit = Some(spanned(simple(stmt)?)?),
+        "define_cell_area" => {
+            let [n, r] = complex(stmt)? else {
+                return Err(Problem::bad("expected `(area_name, resource_type)`"));
+            };
+            let resource = text(r)?;
+            if !matches!(
+                resource.as_str(),
+                "pad_slots"
+                    | "pad_input_driver_sites"
+                    | "pad_output_driver_sites"
+                    | "pad_driver_sites"
+            ) {
+                return Err(Problem::bad(format!("`{resource}` is not a resource type")));
+            }
+            l.cell_areas.push(CellAreaDef {
+                name: text(n)?,
+                resource,
+                span,
+            });
+        }
         "voltage_unit" => l.voltage_unit = Some(spanned(simple(stmt)?)?),
         "current_unit" => l.current_unit = Some(spanned(simple(stmt)?)?),
         "voltage_map" => {
@@ -375,7 +395,7 @@ fn template_attr(t: &mut Template, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
     Ok(())
 }
 
-fn cell_attr(c: &mut Cell, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()> {
+fn cell_attr(c: &mut Cell, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
     match name {
         "area" => c.area = Some(num(simple(stmt)?)?),
         "cell_footprint" => c.footprint = Some(text(simple(stmt)?)?),
@@ -383,7 +403,6 @@ fn cell_attr(c: &mut Cell, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<(
         "pad_cell" => c.pad_cell = boolean(simple(stmt)?)?,
         "is_filler_cell" => c.is_filler_cell = boolean(simple(stmt)?)?,
         "dont_touch" => c.dont_touch = boolean(simple(stmt)?)?,
-        "bond_pads" => c.bond_pads = Some(num_at(stmt, span)?),
         "clock_gating_integrated_cell" => {
             c.clock_gating_integrated_cell = Some(spanned(simple(stmt)?)?);
         }
@@ -518,7 +537,7 @@ fn attr(f: &mut Frame, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()> {
     match f {
         Frame::Library(x) => library_attr(x, name, stmt, span),
         Frame::Template(x) => template_attr(x, name, stmt),
-        Frame::Cell(x) => cell_attr(x, name, stmt, span),
+        Frame::Cell(x) => cell_attr(x, name, stmt),
         Frame::Pin(x) => pin_attr(x, name, stmt, span),
         Frame::Bus(x) => bus_attr(x, name, stmt, span),
         Frame::Type(x) => type_attr(x, name, stmt),
@@ -686,7 +705,7 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
             pad_cell: false,
             is_filler_cell: false,
             dont_touch: false,
-            bond_pads: None,
+            pad_slots: Vec::new(),
             pins: Vec::new(),
             bus_naming_style: None,
             types: Vec::new(),
@@ -823,6 +842,7 @@ impl<'f> Reader<'f> {
                         pulling_resistance_unit: None,
                         voltage_unit: None,
                         current_unit: None,
+                        cell_areas: Vec::new(),
                         voltage_maps: Vec::new(),
                         input_voltages: Vec::new(),
                         output_voltages: Vec::new(),
@@ -960,6 +980,40 @@ impl<'f> Reader<'f> {
 
     fn statement(&mut self, name: &[u8], stmt: &Stmt<'_, '_>, span: Span) {
         let name = String::from_utf8_lossy(name);
+        // A cell attribute named by a `define_cell_area` of the library is a resource count.
+        let define = match (self.stack.last(), self.stack.first()) {
+            (Some(Frame::Cell(_)), Some(Frame::Library(l))) => l
+                .cell_areas
+                .iter()
+                .find(|d| d.name == *name)
+                .map(|d| d.resource.clone()),
+            _ => None,
+        };
+        if let Some(resource) = define {
+            if resource == "pad_slots" {
+                match simple(stmt).and_then(num) {
+                    Ok(value) => {
+                        if let Some(Frame::Cell(c)) = self.stack.last_mut() {
+                            c.pad_slots.push(PadSlots {
+                                name: name.to_string(),
+                                value,
+                                span,
+                            });
+                        }
+                    }
+                    Err(p) => self.problem(&name, p, span),
+                }
+            } else {
+                self.tally.ignored(
+                    LIB0005,
+                    "cell",
+                    &name,
+                    span,
+                    "cell area resource other than pad slots lost",
+                );
+            }
+            return;
+        }
         let Some(top) = self.stack.last_mut() else {
             self.top_level(span);
             return;
@@ -1700,10 +1754,7 @@ library (tiny) {
             .find(|s| s.contains("library (pads)"))
             .unwrap();
         let (lib, d) = read(src.as_bytes(), "p.lib").unwrap();
-        assert!(
-            d.iter().all(|d| d.code() != LIB0005 && d.code() != LIB0006),
-            "{d:?}"
-        );
+        assert!(d.iter().all(|d| d.code() != LIB0006), "{d:?}");
         assert_eq!(lib.voltage_unit.as_ref().unwrap().value, "1V");
         assert_eq!(lib.current_unit.as_ref().unwrap().value, "1mA");
         let maps: Vec<(&str, f64)> = lib
@@ -1726,7 +1777,18 @@ library (tiny) {
         assert_eq!(lib.output_voltages[0].voh.as_ref().unwrap().value, 3.0);
         let c = &lib.cells[0];
         assert!(c.pad_cell && c.dont_touch && !c.is_filler_cell);
-        assert_eq!(c.bond_pads.as_ref().unwrap().value.value, 1.0);
+        assert_eq!(c.pad_slots.len(), 1);
+        assert_eq!(
+            (c.pad_slots[0].name.as_str(), c.pad_slots[0].value.value),
+            ("bond_pads", 1.0)
+        );
+        assert_eq!(lib.cell_areas.len(), 2);
+        // `pad_drivers` is a resource other than pad slots: noted, not read.
+        assert!(
+            d.iter()
+                .any(|d| d.code() == LIB0005 && d.message.contains("pad_drivers")),
+            "{d:?}"
+        );
         assert_eq!(c.pg_pins[0].voltage_name.as_deref(), Some("VDDIO"));
         assert!(!c.pg_pins[0].is_pad);
         let pad = &c.pins[0];
@@ -1743,7 +1805,8 @@ library (tiny) {
     fn a_pad_attribute_that_is_not_a_boolean_or_number_is_lib0007() {
         for body in [
             "cell (c) { pad_cell : maybe; }",
-            "cell (c) { bond_pads : many; }",
+            "define_cell_area (b, pad_slots); cell (c) { b : many; }",
+            "define_cell_area (b, nonsense);",
             "cell (c) { pin (p) { is_pad : 3; } }",
             "cell (c) { pin (p) { drive_current : fast; } }",
             "voltage_map (a);",

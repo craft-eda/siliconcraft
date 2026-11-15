@@ -201,8 +201,9 @@ pub struct PadSupply {
     /// The Liberty `related_power_pin` (for power) or `related_ground_pin` (for ground) of a
     /// Liberty `pin` marked as the pad.
     pub related: Option<String>,
-    /// The domain when it is decided: `Some(Io)` when a signal pad pad pin is powered from the
-    /// rail; `None` when no marker decides (the candidates are then core and I/O).
+    /// The domain when it is decided: `Some(Io)` when an `is_pad` pin of a signal pad is powered
+    /// from a supply of the same identity (`voltage_name` and its `voltage_map` voltage); `None`
+    /// when no marker decides (the candidates are then core and I/O).
     pub domain: Option<Domain>,
     /// The voltage of the rail in volts, when `voltage_map` gives it.
     pub volts: Option<f64>,
@@ -236,6 +237,15 @@ fn pad_pins(m: &Master) -> (bool, bool) {
         }
     }
     (signal, supply)
+}
+
+/// The identity of the supply of a `pg_pin`: its `voltage_name` and its voltage, which comes from
+/// `voltage_map`. `None` for a pin without both: it does not name a supply of the library.
+fn supply_identity(d: &PinPad) -> Option<(&str, u64)> {
+    if !d.pg_pin {
+        return None;
+    }
+    Some((d.voltage_name.as_deref()?, d.volts?.to_bits()))
 }
 
 fn role_of(m: &Master) -> Option<Role> {
@@ -274,7 +284,9 @@ impl Library {
     /// decides a domain, so any other rail has none.
     #[must_use]
     pub fn io_cells(&self) -> Vec<IoCell> {
-        let mut io_rails: Vec<&str> = Vec::new();
+        // The supplies of the I/O ring, by identity: the `voltage_name` and the voltage that
+        // `voltage_map` gives it. A pin name means a supply only inside its own cell.
+        let mut io_supplies: Vec<(&str, u64)> = Vec::new();
         for m in &self.masters {
             if role_of(m) != Some(Role::Decided(IoRole::SignalPad)) {
                 continue;
@@ -283,8 +295,15 @@ impl Library {
                 let Some(d) = p.pad.as_ref().filter(|d| d.is_pad) else {
                     continue;
                 };
-                io_rails.extend(d.related_power.as_deref());
-                io_rails.extend(d.related_ground.as_deref());
+                for related in [&d.related_power, &d.related_ground].into_iter().flatten() {
+                    let id = m
+                        .pins
+                        .iter()
+                        .find(|q| q.name == *related)
+                        .and_then(|q| q.pad.as_ref())
+                        .and_then(supply_identity);
+                    io_supplies.extend(id);
+                }
             }
         }
         let mut out = Vec::new();
@@ -314,9 +333,8 @@ impl Library {
                             Polarity::Ground => d.related_ground.clone(),
                         }
                     };
-                    let domain = rail
-                        .as_deref()
-                        .is_some_and(|r| io_rails.contains(&r))
+                    let domain = supply_identity(d)
+                        .is_some_and(|id| io_supplies.contains(&id))
                         .then_some(Domain::Io);
                     let volts = d.volts;
                     supplies.push(PadSupply {
@@ -555,17 +573,14 @@ mod tests {
                 vec![pin("p", PinUse::Signal, Some(pad(false)))],
             ),
         ]);
-        let got: Vec<(String, bool)> = roles(&lib)
-            .into_iter()
-            .map(|(n, r)| (n, matches!(r, Role::Decided(_))))
-            .collect();
+        let both = Role::Ambiguous(vec![IoRole::SignalPad, IoRole::SupplyPad]);
         assert_eq!(
-            got,
+            roles(&lib),
             [
-                ("both".to_owned(), false),
-                ("sig".to_owned(), true),
-                ("sup".to_owned(), true),
-                ("unmarked".to_owned(), false),
+                ("both".to_owned(), both.clone()),
+                ("sig".to_owned(), Role::Decided(IoRole::SignalPad)),
+                ("sup".to_owned(), Role::Decided(IoRole::SupplyPad)),
+                ("unmarked".to_owned(), both),
             ]
         );
     }
@@ -573,29 +588,55 @@ mod tests {
     #[test]
     fn the_io_domain_is_a_rail_a_signal_pad_pin_is_powered_from() {
         let mut sig_pad = pad(true);
-        sig_pad.related_power = Some("iovdd".to_owned());
-        sig_pad.related_ground = Some("iovss".to_owned());
+        sig_pad.related_power = Some("p".to_owned());
+        let rail = |supply: &str, volts: f64| PinPad {
+            pg_pin: true,
+            voltage_name: Some(supply.to_owned()),
+            volts: Some(volts),
+            ..PinPad::default()
+        };
+        // The signal pad names its supply pin `p`; the supply is `IO` at 3.3 V.
         let signal = master(
             "sig",
             MasterClass::Pad,
             Some(ClassSub::PadInout),
-            vec![pin("pad", PinUse::Signal, Some(sig_pad))],
+            vec![
+                pin("p", PinUse::Power, Some(rail("IO", 3.3))),
+                pin("pad", PinUse::Signal, Some(sig_pad)),
+            ],
         );
-        let supply = |name: &str, use_: PinUse| {
-            let mut d = pad(true);
-            d.pg_pin = true;
-            d.volts = Some(3.3);
+        // Another cell uses the pin name `p` for a different supply, and a third calls the
+        // I/O supply `q`: only the identity decides, never the pin name.
+        let supply = |name: &str, pin_name: &str, supply: &str, volts: f64| {
+            let mut d = rail(supply, volts);
+            d.is_pad = true;
             master(
                 name,
                 MasterClass::Pad,
                 Some(ClassSub::PadPower),
-                vec![pin(name, use_, Some(d))],
+                vec![pin(pin_name, PinUse::Power, Some(d))],
             )
         };
         let lib = library(vec![
             signal,
-            supply("iovdd", PinUse::Power),
-            supply("vdd", PinUse::Power),
+            supply("iovdd", "q", "IO", 3.3),
+            supply("vdd", "p", "CORE", 1.0),
+            supply("other_volts", "p", "IO", 1.8),
+            master(
+                "noname",
+                MasterClass::Pad,
+                Some(ClassSub::PadPower),
+                vec![pin(
+                    "q",
+                    PinUse::Power,
+                    Some(PinPad {
+                        is_pad: true,
+                        pg_pin: true,
+                        volts: Some(3.3),
+                        ..PinPad::default()
+                    }),
+                )],
+            ),
             master(
                 "bare",
                 MasterClass::Pad,
@@ -612,14 +653,24 @@ mod tests {
         };
         let io = &by("iovdd").supplies;
         assert_eq!(io.len(), 1);
-        assert_eq!(io[0].rail.as_deref(), Some("iovdd"));
+        assert_eq!(io[0].rail.as_deref(), Some("q"));
         assert_eq!(io[0].domain, Some(Domain::Io));
         assert_eq!(io[0].polarity, Polarity::Power);
         assert_eq!(io[0].volts, Some(3.3));
         let core = &by("vdd").supplies;
         assert_eq!(
             core[0].domain, None,
-            "no marker puts `vdd` in either domain"
+            "a pin named like the signal pad's supply pin is another supply"
+        );
+        assert_eq!(
+            by("other_volts").supplies[0].domain,
+            None,
+            "the same supply name at another voltage is another supply"
+        );
+        assert_eq!(
+            by("noname").supplies[0].domain,
+            None,
+            "a pg_pin without a voltage_name names no supply"
         );
         let bare = by("bare");
         assert_eq!(bare.supplies.len(), 0);

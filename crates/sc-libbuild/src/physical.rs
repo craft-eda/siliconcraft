@@ -20,7 +20,7 @@ use sc_io::lef::{Lef, Macro, Pin, Stmts};
 
 use crate::codes::{
     LB0002, LB0005, LB0006, LB0007, LB0011, LB0013, LB0016, LB0018, LB0019, LB0020, LB0037, LB0041,
-    LB0060, LB0072, LB0073, LB0088, LB0089,
+    LB0060, LB0072, LB0073, LB0088, LB0089, LB0100,
 };
 use crate::ctx::Ctx;
 use crate::techrc::TechRc;
@@ -429,6 +429,17 @@ fn class(m: &Macro, file: &str, ctx: &mut Ctx) -> (MasterClass, Option<ClassSub>
     (class, sub)
 }
 
+/// The edges of a closed polygon as `(dx, dy)` in DBU.
+fn edges(pts: &[Point]) -> impl Iterator<Item = (i64, i64)> + '_ {
+    (0..pts.len()).map(move |i| {
+        let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+        (
+            i64::from(b.x) - i64::from(a.x),
+            i64::from(b.y) - i64::from(a.y),
+        )
+    })
+}
+
 struct Geo<'a> {
     dbu: DbuPerMicron,
     layers: &'a [Layer],
@@ -481,7 +492,9 @@ impl Geo<'_> {
         }
         if let Some(rs) = crate::route::rects_of_polygon(&pts) {
             rs.into_iter().map(|rect| Shape { layer, rect }).collect()
-        } else if obstruction && !pts.is_empty() {
+        } else if obstruction && self.malformed(&pts, poly, owner, ctx) {
+            Vec::new()
+        } else if obstruction && !edges(&pts).all(|(dx, dy)| dx == 0 || dy == 0) {
             let (mut lo, mut hi) = (pts[0], pts[0]);
             for q in &pts {
                 lo = Point {
@@ -496,7 +509,7 @@ impl Geo<'_> {
             ctx.fold(
                 LB0088,
                 "obstruction polygon",
-                "an obstruction POLYGON that is not rectilinear is stored as its bounding rectangle",
+                "an obstruction POLYGON with edges at 45 degrees is stored as its bounding rectangle",
                 Some(poly.span.loc(self.file)),
             );
             vec![Shape {
@@ -515,6 +528,30 @@ impl Geo<'_> {
             );
             Vec::new()
         }
+    }
+
+    /// Reports `LB0100` and returns true for a polygon with fewer than three points or an
+    /// edge that is not horizontal, vertical or at 45 degrees.
+    fn malformed(
+        &self,
+        pts: &[Point],
+        poly: &sc_io::lef::PolygonShape,
+        owner: &str,
+        ctx: &mut Ctx,
+    ) -> bool {
+        let why = if pts.len() < 3 {
+            "has fewer than 3 points"
+        } else if edges(pts).any(|(dx, dy)| dx != 0 && dy != 0 && dx.abs() != dy.abs()) {
+            "has an edge that is not horizontal, vertical or at 45 degrees"
+        } else {
+            return false;
+        };
+        ctx.emit(
+            LB0100,
+            format!("{owner}: a POLYGON on layer {} {why}", poly.layer),
+            Some(poly.span.loc(self.file)),
+        );
+        true
     }
 
     fn shape(&self, shape: &sc_io::lef::Shape, ctx: &mut Ctx) -> Option<Shape> {
@@ -737,12 +774,17 @@ fn master(
             // A pin given again has the ports of the first one when it says the same about
             // the direction and the use; anything else is two different pins of one name.
             let lef_first = m.pins.iter().find(|q| q.name == p.name);
-            let same = lef_first.is_some_and(|q| {
-                q.direction.as_deref().map(str::to_ascii_uppercase)
-                    == p.direction.as_deref().map(str::to_ascii_uppercase)
-                    && q.use_.as_deref().map(str::to_ascii_uppercase)
-                        == p.use_.as_deref().map(str::to_ascii_uppercase)
-            });
+            // The LEF defaults apply before the compare: `INPUT` and `SIGNAL`.
+            let key = |q: &Pin| {
+                (
+                    q.direction
+                        .as_deref()
+                        .unwrap_or("INPUT")
+                        .to_ascii_uppercase(),
+                    q.use_.as_deref().unwrap_or("SIGNAL").to_ascii_uppercase(),
+                )
+            };
+            let same = lef_first.is_some_and(|q| key(q) == key(p));
             if same {
                 pins[first].shapes.extend(shapes);
                 ctx.fold(
@@ -1044,13 +1086,47 @@ END met2
 
     #[test]
     fn a_diagonal_obstruction_polygon_is_stored_as_its_bounding_rectangle() {
-        let src = macro_lef(" OBS\n LAYER met1 ;\n POLYGON 0.1 0.2 0.5 0.2 0.3 0.9 ;\n END");
+        let src = macro_lef(" OBS\n LAYER met1 ;\n POLYGON 0.1 0.2 0.5 0.2 0.5 0.6 ;\n END");
         let (m, d) = build(&src);
         assert_eq!(codes(&d), ["LB0088"]);
         assert_eq!(d[0].severity(), sc_api::diag::Severity::Note);
+        assert!(d[0].message.contains("45 degrees"), "{}", d[0].message);
         assert_eq!(m[0].obstructions.len(), 1);
         let r = m[0].obstructions[0].rect;
-        assert_eq!((r.lo.x, r.lo.y, r.hi.x, r.hi.y), (100, 200, 500, 900));
+        assert_eq!((r.lo.x, r.lo.y, r.hi.x, r.hi.y), (100, 200, 500, 600));
+    }
+
+    #[test]
+    fn an_obstruction_polygon_with_another_angle_is_lb0100() {
+        let src = macro_lef(" OBS\n LAYER met1 ;\n POLYGON 0.1 0.2 0.5 0.2 0.3 0.9 ;\n END");
+        let (m, d) = build(&src);
+        assert_eq!(codes(&d), ["LB0100"]);
+        assert_eq!(d[0].severity(), sc_api::diag::Severity::Error);
+        assert!(
+            d[0].message.contains("macro m OBS")
+                && d[0].message.contains("met1")
+                && d[0].message.contains("45 degrees"),
+            "{}",
+            d[0].message
+        );
+        assert_eq!(m[0].obstructions.len(), 0);
+    }
+
+    #[test]
+    fn a_rectilinear_obstruction_polygon_over_the_point_limit_is_lb0072() {
+        use std::fmt::Write as _;
+        // A staircase of 2 * 2100 + 2 points, closed by two straight edges.
+        let n = 2100;
+        let mut pts = String::from("0 0");
+        for k in 1..=n {
+            let (a, b) = (f64::from(k) * 0.01, f64::from(k - 1) * 0.01);
+            let _ = write!(pts, " {a:.2} {b:.2} {a:.2} {a:.2}");
+        }
+        let _ = write!(pts, " 0 {:.2}", f64::from(n) * 0.01);
+        let src = macro_lef(&format!(" OBS\n LAYER met1 ;\n POLYGON {pts} ;\n END"));
+        let (_, d) = build(&src);
+        assert_eq!(codes(&d), ["LB0072"]);
+        assert!(d[0].message.contains("met1"), "{}", d[0].message);
     }
 
     fn pin_polygon(points: &str) -> String {
@@ -1181,6 +1257,19 @@ END met2
         assert_eq!(d[0].severity(), sc_api::diag::Severity::Note);
         assert_eq!(m[0].pins.len(), 1);
         assert_eq!(m[0].pins[0].shapes.len(), 2);
+    }
+
+    #[test]
+    fn a_second_pin_statement_is_compared_after_the_lef_defaults() {
+        let bare = " PIN A\n END A\n";
+        let explicit = " PIN A\n DIRECTION INPUT ;\n USE SIGNAL ;\n END A\n";
+        let (m, d) = build(&macro_lef(&format!("{bare}{explicit}")));
+        assert!(codes(&d).contains(&"LB0089"), "{d:?}");
+        assert!(!codes(&d).contains(&"LB0041"), "{d:?}");
+        assert_eq!(m[0].pins.len(), 1);
+        let power = " PIN A\n USE POWER ;\n END A\n";
+        let (_, d) = build(&macro_lef(&format!("{bare}{power}")));
+        assert!(codes(&d).contains(&"LB0041"), "{d:?}");
     }
 
     #[test]

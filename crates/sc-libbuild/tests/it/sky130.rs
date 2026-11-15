@@ -87,6 +87,7 @@ fn sky130_diagnostics() {
         ("LB0034", Warning, 1),
         ("LB0035", Note, 2),
         ("LB0043", Note, 1),
+        ("LB0099", Note, 1),
         ("LEF0003", Note, 12),
         ("LEF0011", Note, 1),
         ("LIB0005", Note, 47),
@@ -94,6 +95,16 @@ fn sky130_diagnostics() {
     .map(|(c, s, n)| (c.to_owned(), s, n))
     .to_vec();
     assert_eq!(summary(&built().diags), expected);
+    // What the hd library has of the I/O data is counted in one note, with the names.
+    let note = built()
+        .diags
+        .iter()
+        .find(|d| d.code().as_str() == "LB0099")
+        .unwrap();
+    for name in ["voltage_unit", "current_unit", "voltage_map"] {
+        assert!(note.message.contains(name), "{}", note.message);
+    }
+    assert!(note.message.contains("not I/O cells"), "{}", note.message);
     // Folding across files keeps the total: 3559 occurrences in 12 notes.
     let total: u64 = built()
         .diags

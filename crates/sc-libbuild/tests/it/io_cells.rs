@@ -194,14 +194,15 @@ fn sky130_roles_come_from_markers_that_decide_alone() {
         Role::Ambiguous(vec![IoRole::SignalPad, IoRole::SupplyPad])
     );
     assert!(
-        b.library
-            .masters
-            .iter()
-            .all(|m| m.name != "sky130_ef_io__bare_pad"
-                || b.library
-                    .io_cells()
-                    .iter()
-                    .all(|c| b.library.masters[c.master].name != m.name)),
+        {
+            let bare = b
+                .library
+                .masters
+                .iter()
+                .position(|m| m.name == "sky130_ef_io__bare_pad")
+                .expect("bare_pad is in the library");
+            b.library.io_cells().iter().all(|c| c.master != bare)
+        },
         "a BLOCK macro is not an I/O cell"
     );
 }
@@ -301,8 +302,7 @@ fn ihp_builds_for_every_corner_with_only_the_listed_diagnostics() {
             ("LB0043", Note, 1),
             ("LEF0003", Note, 56),
             ("LEF0011", Note, 26),
-            ("LIB0005", Note, 266),
-            ("LIB0006", Warning, 10),
+            ("LIB0005", Note, 274),
         ]);
         rows.sort_by(|a, b| (a.0, a.1 as u8).cmp(&(b.0, b.1 as u8)));
         expect(&rows)
@@ -329,7 +329,24 @@ fn ihp_builds_for_every_corner_with_only_the_listed_diagnostics() {
     ];
     for (corner, rows) in want {
         assert!(IHP_CORNERS.contains(&corner));
-        assert_eq!(summary(&ihp(corner).diags), rows, "{corner}");
+        let b = ihp(corner);
+        assert_eq!(summary(&b.diags), rows, "{corner}");
+        // The resources other than pad slots are named in a note, the bond pad count is read.
+        assert!(
+            b.diags.iter().any(|d| d.code().as_str() == "LIB0005"
+                && d.message.contains("pad_drivers")
+                && d.message
+                    .contains("cell area resource other than pad slots")),
+            "{corner}"
+        );
+        let msg = |code: &str| {
+            b.diags
+                .iter()
+                .find(|d| d.code().as_str() == code)
+                .map_or_else(|| panic!("{corner}: no {code}"), |d| d.message.clone())
+        };
+        assert!(msg("LB0012").contains("physical-only masters"), "{corner}");
+        assert!(msg("LB0028").contains("sg13g2_IOPadAnalog"), "{corner}");
     }
 }
 

@@ -12,7 +12,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("library", ""; "time_unit", "capacitive_load_unit", "lu_table_template", "cell",
         "type", "bus_naming_style");
     Supported("library", "the voltage and current units, the supply voltages and the input and output levels reach the I/O cell roles";
-        "voltage_unit", "current_unit", "voltage_map", "input_voltage", "output_voltage");
+        "voltage_unit", "current_unit", "voltage_map", "input_voltage", "output_voltage",
+        "define_cell_area");
     Supported("input_voltage", ""; "vil", "vih", "vimin", "vimax");
     Supported("output_voltage", ""; "vol", "voh", "vomin", "vomax");
     Supported("type", ""; "base_type", "bit_from", "bit_to", "bit_width", "data_type",
@@ -31,7 +32,9 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "is_clock_isolation_cell", "is_level_shifter", "level_shifter_type", "always_on",
         "retention_cell", "switch_cell_type", "bus", "bundle", "type", "bus_naming_style");
     Supported("cell", "the I/O cell flags reach the I/O cell roles";
-        "pad_cell", "is_filler_cell", "dont_touch", "bond_pads");
+        "pad_cell", "is_filler_cell", "dont_touch");
+    Ignored("cell", "cell area resource lost: it is read only under the name that a define_cell_area gives it";
+        "bond_pads");
     Supported("bus", ""; "pin", "bus_type", "capacitance", "direction", "function", "clock",
         "timing");
     Supported("bundle", ""; "members", "pin", "capacitance", "direction", "function", "timing");
@@ -68,7 +71,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "k_temp_cell_rise", "k_temp_cell_fall", "k_temp_fall_propagation", "k_temp_fall_transition",
         "k_temp_pin_cap", "k_temp_rise_propagation", "k_temp_rise_transition", "k_volt_cell_fall",
         "k_volt_cell_rise", "k_volt_fall_propagation", "k_volt_fall_transition", "k_volt_pin_cap",
-        "k_volt_rise_propagation", "k_volt_rise_transition", "define_cell_area", "timing",
+        "k_volt_rise_propagation", "k_volt_rise_transition", "timing",
         "define_group");
     Ignored("library", "operating point data lost"; "operating_conditions",
         "default_operating_conditions", "nom_process", "nom_temperature", "nom_voltage",

@@ -46,6 +46,8 @@ pub struct Library {
     pub voltage_unit: Option<Spanned<String>>,
     /// `current_unit`, as written (`1uA`, `10uA`, `100uA`, `1mA`, `10mA`, `100mA` or `1A`).
     pub current_unit: Option<Spanned<String>>,
+    /// The `define_cell_area` attributes, in file order.
+    pub cell_areas: Vec<CellAreaDef>,
     /// The `voltage_map` attributes, in file order.
     pub voltage_maps: Vec<VoltageMap>,
     /// The `input_voltage` groups, in file order.
@@ -53,6 +55,30 @@ pub struct Library {
     /// The `output_voltage` groups, in file order.
     pub output_voltages: Vec<OutputVoltage>,
     /// The `library` group.
+    pub span: Span,
+}
+
+/// A `define_cell_area (area_name, resource_type)` attribute (Reference Manual R-2020.09, p35):
+/// the name a cell uses for a resource, and the resource type, one of `pad_slots`,
+/// `pad_input_driver_sites`, `pad_output_driver_sites` and `pad_driver_sites`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CellAreaDef {
+    /// The attribute name that cells use.
+    pub name: String,
+    /// The resource type.
+    pub resource: String,
+    /// The statement.
+    pub span: Span,
+}
+
+/// A cell attribute that names a `pad_slots` resource of `define_cell_area`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PadSlots {
+    /// The attribute name.
+    pub name: String,
+    /// The value.
+    pub value: Num,
+    /// The statement.
     pub span: Span,
 }
 
@@ -242,9 +268,10 @@ pub struct Cell {
     pub is_filler_cell: bool,
     /// `dont_touch` (Reference Manual R-2020.09, p106).
     pub dont_touch: bool,
-    /// `bond_pads`: how many bond pad resources the cell needs (Reference Manual R-2020.09,
-    /// `define_cell_area`; User Guide Volume 1, p743).
-    pub bond_pads: Option<Spanned<Num>>,
+    /// The cell area resources the cell uses, by the names that `define_cell_area` gives
+    /// (Reference Manual R-2020.09, p35): the attribute `name : value` of a cell. Only the
+    /// resource type `pad_slots` is read (the bond pads of User Guide Volume 1, p743).
+    pub pad_slots: Vec<PadSlots>,
     /// The pins.
     pub pins: Vec<Pin>,
     /// `bus_naming_style` of the cell, which overrides the library's.
