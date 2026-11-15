@@ -315,6 +315,11 @@ reason = "the command names its cells with `gpo`, a command that SDC 2.2 does no
 
 [[variant.sdc_skips]]
 file = "designs/opentitan/constraints/chip_earlgrey_asic.sdc"
+line = 31
+reason = "set_ideal_network of u_clkgate/Q: the RTL of the package has no instance named u_clkgate (no source under designs/opentitan/src names one), so the command applies to nothing in any netlist of this design; a stale constraint"
+
+[[variant.sdc_skips]]
+file = "designs/opentitan/constraints/chip_earlgrey_asic.sdc"
 line = 239
 reason = "set_clock_sense -clock: the option starts both -clocks and -clock_leaf of set_sense (SDC 2.2 Table 5, p. 24), and no held reference has -clock itself"
 
@@ -398,10 +403,6 @@ reason = "signal of the RTL (spi_passthrough.sv, `logic sck_gate_en`) that the c
 [[variant.sdc_unresolved]]
 pattern = "top_earlgrey/u_spi_device/u_passthrough/cmd_info_reg_read_pipeline_mode*"
 reason = "signals of the RTL that the constraints name and that logic optimisation removed: their drivers were merged into other cells, so no net or pin carries the name"
-
-[[variant.sdc_unresolved]]
-pattern = "u_clkgate/Q"
-reason = "the RTL of the package has no instance named u_clkgate (no source under designs/opentitan/src names one), so no cell of that name exists"
 
 [[variant.sdc_unresolved]]
 pattern = "get_pins -filter {full_name =~ *_DR/*}"
