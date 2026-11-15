@@ -1298,17 +1298,20 @@ fn check_once(
         .copied()
         .filter(|&n| ix_b.get(n).is_some_and(|i| meets[i]))
         .collect();
-    let (reduced, again) = reduce_first(
-        &mut miter,
-        solver,
-        (ira, &ta, &mark_a),
-        &open_b,
-        &resim,
-        &mut classes,
-        pairs,
-        opts,
-        job,
-    )?;
+    let (reduced, again) = {
+        let _s = tracing::info_span!("reduce_first", open = open_b.len()).entered();
+        reduce_first(
+            &mut miter,
+            solver,
+            (ira, &ta, &mark_a),
+            &open_b,
+            &resim,
+            &mut classes,
+            pairs,
+            opts,
+            job,
+        )?
+    };
     merged += reduced;
     hashed += again;
     let fanouts = if opts.local {

@@ -1711,6 +1711,7 @@ fn the_passes_open_spans_and_the_result_does_not_change() {
         "self_check",
         "check_simulate",
         "check_sweep",
+        "reduce_first",
         "check_outputs",
     ] {
         assert_eq!(count(per_job), jobs, "span {per_job}");
