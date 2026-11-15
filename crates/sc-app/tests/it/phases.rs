@@ -343,8 +343,8 @@ const DROUTE_PHASES: &[&str] = &[
     "repair",
     "best",
     "compact",
-    "clips",
     "rebuild",
+    "clips",
     "tidy",
 ];
 

@@ -292,6 +292,12 @@ impl SearchWork {
             let (recs, queue) = (&mut self.recs, &mut self.queue);
             graph.edges(e, &back[..nback], |u, c, h| {
                 debug_assert_eq!(h, graph.heuristic(u), "the heuristic handed with an edge");
+                // Consistent: `h(e) <= c + h(u)` on every edge.
+                debug_assert!(
+                    graph.heuristic(e) <= c.saturating_add(h),
+                    "the heuristic is not consistent on an edge: {} > {c} + {h}",
+                    graph.heuristic(e)
+                );
                 let r = &mut recs[u as usize];
                 if r.epoch == closed {
                     return;

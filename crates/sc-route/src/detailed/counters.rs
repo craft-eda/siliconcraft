@@ -137,6 +137,9 @@ pub struct Counters {
     pub pops: u64,
     /// The states put in the queues.
     pub pushes: u64,
+    /// Of the searches, those with more than one unfinished terminal, and their pops.
+    pub multi_searches: u64,
+    pub multi_pops: u64,
     /// Per search the states it expanded.
     pub pops_per_search: Hist,
     /// Per search the states of its box (the lines and coordinates it may use, all states).
@@ -185,6 +188,8 @@ impl Counters {
         self.searches += o.searches;
         self.pops += o.pops;
         self.pushes += o.pushes;
+        self.multi_searches += o.multi_searches;
+        self.multi_pops += o.multi_pops;
         self.pops_per_search.merge(&o.pops_per_search);
         self.box_states.merge(&o.box_states);
         self.box_permille.merge(&o.box_permille);
@@ -207,8 +212,19 @@ impl Counters {
     }
 
     /// One search: what it popped and pushed and the box it was allowed.
-    pub fn search(&mut self, pops: u64, pushes: u64, box_states: u64, window_states: u64) {
+    pub fn search(
+        &mut self,
+        pops: u64,
+        pushes: u64,
+        box_states: u64,
+        window_states: u64,
+        multi: bool,
+    ) {
         self.searches += 1;
+        if multi {
+            self.multi_searches += 1;
+            self.multi_pops += pops;
+        }
         self.pops += pops;
         self.pushes += pushes;
         self.pops_per_search.add(pops);

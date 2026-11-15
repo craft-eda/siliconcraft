@@ -48,6 +48,11 @@ use crate::search::{MAX_BACK, SearchGraph, SearchWork, ring_for};
 /// pitches of the least one.
 const SOURCE_SLACK: u64 = 8;
 
+/// The unfinished terminals of a search that get their own aim, the nearest first; the others
+/// share one (see [`Aim`]). Every pop computes the line part of each aim, so the cost of a pop
+/// grows with this count.
+const FULL_AIMS: usize = 8;
+
 /// The prices of a search, in cost units.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Prices {
@@ -190,6 +195,26 @@ pub(super) struct Pick {
 /// - the area and arrival classes of a state, the marks and markers only add to the cost of an
 ///   edge and do not enter `h`; a state of the same node has the same `h`;
 /// - a stop costs at least `min_price`, and `h` is at most `min_price` at a node of the aim.
+///
+/// **Several terminals.** With more than one unfinished terminal a path may stop at the nodes of
+/// any of them. The bound of a terminal `T` above is admissible for the stops at `T` alone and
+/// consistent, and so is the minimum of them over all unfinished terminals: for the stop set
+/// `S = S_1 + ... + S_m` and `h = min_T h_T`,
+///
+/// - admissible: a path to a stop in `S_j` costs at least `h_j(s)`, which is at least `h(s)`;
+/// - consistent: for an edge `u -> v` let `j` be the terminal with `h(v) = h_j(v)`; then
+///   `h(u) <= h_j(u) <= c(u, v) + h_j(v) = c(u, v) + h(v)`;
+/// - at a stop of `S_j`, `h(s) <= h_j(s)` is at most the price of the stop.
+///
+/// Terminals beyond the `FULL_AIMS` nearest are bounded together by one aim whose box is the box
+/// of all their nodes, whose layers are the span of their layers and whose stop price is the
+/// least of theirs, without a track change or a wish line. Each term of it is at most the term of
+/// the full bound of any of its terminals (the distance to a box that holds a node is at most the
+/// distance to the node, the same for the span of layers and for the least price), so it is
+/// admissible for each of them, and consistent by the same terms that make a single bound
+/// consistent without the track change. The start nodes are chosen on the distance to the
+/// nearest terminal alone (`plain`), so the least cost of a search is that of the search
+/// without a heuristic; only the order in which equal keys come depends on it.
 #[derive(Clone, Debug, Default)]
 struct Aim {
     /// The box in cost positions: `x` low and high, `y` low and high.
@@ -272,6 +297,32 @@ impl Aim {
             (None, None) => 0,
         }
     }
+}
+
+/// The aims of a search from the aims of its unfinished terminals with their distance from the
+/// last connected node: the nearest (the first of equal distance), the next `FULL_AIMS - 1` and,
+/// for the others, one aim over all of them (see [`Aim`]).
+fn combine_aims(mut all: Vec<(u64, Aim)>) -> (Aim, Vec<Aim>) {
+    all.sort_by_key(|x| x.0);
+    let mut it = all.into_iter().map(|x| x.1);
+    let first = it.next().unwrap_or_default();
+    let mut more: Vec<Aim> = it.by_ref().take(FULL_AIMS - 1).collect();
+    let mut rest: Option<Aim> = None;
+    for a in it {
+        let r = rest.get_or_insert_with(|| Aim {
+            x: (i64::MAX, i64::MIN),
+            y: (i64::MAX, i64::MIN),
+            layers: (i64::MAX, i64::MIN),
+            min_price: u64::MAX,
+            ..Aim::default()
+        });
+        r.x = (r.x.0.min(a.x.0), r.x.1.max(a.x.1));
+        r.y = (r.y.0.min(a.y.0), r.y.1.max(a.y.1));
+        r.layers = (r.layers.0.min(a.layers.0), r.layers.1.max(a.layers.1));
+        r.min_price = r.min_price.min(a.min_price);
+    }
+    more.extend(rest);
+    (first, more)
 }
 
 /// How a path leaves a node, for the price of the metal end it makes there.
@@ -371,8 +422,11 @@ struct NetView<'a> {
     g: &'a WindowGraph,
     me: u32,
     prices: Prices,
-    /// What the search aims at.
+    /// What the search aims at: the nearest unfinished terminal.
     aim: Aim,
+    /// The other aims of a search with several unfinished terminals (at most `FULL_AIMS - 1`
+    /// terminals and one aim for the rest); the heuristic is the least over all of them.
+    more: Vec<Aim>,
     /// Per layer: lines and coordinates allowed, half open.
     region: &'a [(u32, u32, u32, u32)],
     /// One flag per layer, column and row of the window: inside the guide of the piece.
@@ -518,34 +572,40 @@ impl NetView<'_> {
         g.base + g.div_k.quot(v - g.base_state)
     }
 
-    /// The distance part of the heuristic of a grid state on layer `l` at the cost positions
-    /// `line` and `coord`: the distance to the aim and the vias to its layers. It is the whole
-    /// heuristic of the start nodes' choice.
+    /// The distance part of the heuristic of the nearest terminal of a grid state on layer `l`
+    /// at the cost positions `line` and `coord`: the distance to the aim and the vias to its
+    /// layers. It is the whole heuristic of the start nodes' choice.
     #[inline]
     fn dist_at(&self, l: usize, line: i64, coord: i64) -> u64 {
+        self.dist_a(&self.aim, l, line, coord)
+    }
+
+    /// [`Self::dist_at`] for the aim `a`.
+    #[inline]
+    fn dist_a(&self, a: &Aim, l: usize, line: i64, coord: i64) -> u64 {
         let (x, y) = if self.kit.layers[l].horizontal {
             (coord, line)
         } else {
             (line, coord)
         };
-        self.aim.dx(x) + self.aim.dy(y) + self.layer_h(l)
+        a.dx(x) + a.dy(y) + self.layer_h(a, l)
     }
 
-    /// The vias between layer `l` and the layers of the aim.
+    /// The vias between layer `l` and the layers of the aim `a`.
     #[inline]
-    fn layer_h(&self, l: usize) -> u64 {
+    fn layer_h(&self, a: &Aim, l: usize) -> u64 {
         let l = l as i64;
-        let (lo, hi) = self.aim.layers;
+        let (lo, hi) = a.layers;
         (lo - l).max(l - hi).max(0).unsigned_abs() * self.prices.via
     }
 
-    /// The part of the heuristic that depends on the line only (not on the position along it):
-    /// the track change and the stop price. See [`Aim`].
+    /// The part of the heuristic of the aim `a` that depends on the line only (not on the
+    /// position along it): the track change and the stop price. See [`Aim`].
     #[inline]
-    fn line_h(&self, l: usize, line: i64) -> u64 {
-        let mut h = self.aim.min_price;
-        if self.aim.line_layer == Some(l) {
-            let d = self.aim.line_gap(line);
+    fn line_h(&self, a: &Aim, l: usize, line: i64) -> u64 {
+        let mut h = a.min_price;
+        if a.line_layer == Some(l) {
+            let d = a.line_gap(line);
             if d > 0 {
                 let via2 = 2 * self.prices.via;
                 h += if self.kit.layers[l].wrong_way {
@@ -558,11 +618,19 @@ impl NetView<'_> {
         h
     }
 
+    /// The aim `k`: 0 is the nearest terminal, the others are `more`.
+    #[inline]
+    fn aim_k(&self, k: usize) -> &Aim {
+        if k == 0 { &self.aim } else { &self.more[k - 1] }
+    }
+
     /// The heuristic of a grid state on layer `l` at the cost positions `line` and `coord`: the
-    /// same value as [`SearchGraph::heuristic`], without decoding the state.
+    /// same value as [`SearchGraph::heuristic`], without decoding the state. The least of the
+    /// bounds of the aims.
     #[inline]
     fn h_at(&self, l: usize, line: i64, coord: i64) -> u64 {
-        self.dist_at(l, line, coord) + self.line_h(l, line)
+        let one = |a: &Aim| self.dist_a(a, l, line, coord) + self.line_h(a, l, line);
+        self.more.iter().fold(one(&self.aim), |m, a| m.min(one(a)))
     }
 
     /// The distance part of the heuristic of state `v`.
@@ -1047,15 +1115,35 @@ impl SearchGraph for NetView<'_> {
             }
         };
         // The heuristic of a step along the line: the part of the line and of the layer is the
-        // same for every step, so it is computed once.
+        // same for every step, so it is computed once per aim.
         let horizontal = self.kit.layers[l].horizontal;
-        let h_line = self.line_h(l, g.pos_line[i as usize])
-            + self.layer_h(l)
-            + if horizontal {
-                self.aim.dy(g.pos_line[i as usize])
+        let n_aims = 1 + self.more.len();
+        // Per aim: the part of the bound that is the same along the line, and the interval
+        // (or the wish line) of the aim along it.
+        let mut along = [(0u64, 0i64, 0i64, None::<i64>); FULL_AIMS + 1];
+        for (k, slot) in along.iter_mut().enumerate().take(n_aims) {
+            let a = self.aim_k(k);
+            let line_pos = g.pos_line[i as usize];
+            let base = self.line_h(a, l, line_pos)
+                + self.layer_h(a, l)
+                + if horizontal {
+                    a.dy(line_pos)
+                } else {
+                    a.dx(line_pos)
+                };
+            *slot = if horizontal {
+                (base, a.x.0, a.x.1, a.wish_x)
             } else {
-                self.aim.dx(g.pos_line[i as usize])
+                (base, a.y.0, a.y.1, a.wish_y)
             };
+        }
+        let h_along = |pc: i64| {
+            let mut m = u64::MAX;
+            for &(base, lo, hi, wish) in &along[..n_aims] {
+                m = m.min(base + Aim::axis(pc, (lo, hi), wish));
+            }
+            m
+        };
         // The states of the line: `row + coordinate * k + k'`.
         let row = g.base_state + i * g.coords.len() as u32 * g.k;
         let last_area = g.k_area as i32 - 1;
@@ -1090,16 +1178,7 @@ impl SearchGraph for NetView<'_> {
                     }
                     // The step arrives from the low side when it goes up.
                     let at = Self::class_offset(g, if $up { CLS_LO } else { CLS_HI });
-                    f(
-                        row + to_c * g.k + at + tk,
-                        cost,
-                        h_line
-                            + if horizontal {
-                                self.aim.dx(pc)
-                            } else {
-                                self.aim.dy(pc)
-                            },
-                    );
+                    f(row + to_c * g.k + at + tk, cost, h_along(pc));
                 }
             }};
         }
@@ -2246,12 +2325,10 @@ pub(super) fn grow_tree(
                 }
             }
             let (lx, ly, _) = point_pos(router, last);
-            // The aim: the unconnected terminal nearest to the last connected.
-            let mut aim: Option<(u64, Aim)> = None;
-            // The track change and the wish line are lower bounds of the stop at the aim only
-            // when it is the one terminal left: with several, the search may stop at any of them.
-            let single = done.iter().filter(|&&d| !d).count() == 1;
-            let mut min_price = u64::MAX;
+            // The aims: one per unconnected terminal, the nearest to the last connected first.
+            let mut aims: Vec<(u64, Aim)> = Vec::new();
+            let mut aim_nodes: Vec<Vec<u32>> = Vec::new();
+            let multi = done.iter().filter(|&&d| !d).count() > 1;
             for (k, x) in t.iter().enumerate() {
                 if done[k] {
                     continue;
@@ -2264,6 +2341,7 @@ pub(super) fn grow_tree(
                 };
                 // The nodes of the terminal as (line position, price), on the layer of the first.
                 let mut cands: Vec<(i64, u64)> = Vec::new();
+                let mut nodes: Vec<u32> = Vec::new();
                 for (q, (&n, &c)) in x.nodes.iter().zip(&x.price).enumerate() {
                     if banned.contains(&(k, q)) {
                         continue;
@@ -2282,7 +2360,6 @@ pub(super) fn grow_tree(
                         c
                     };
                     s.price[n as usize] = c;
-                    min_price = min_price.min(u64::from(c));
                     if kit.hops {
                         s.pad_at[n as usize] = 0;
                         if let Some(r) = target_pad(router.input, kit, x, q) {
@@ -2296,8 +2373,10 @@ pub(super) fn grow_tree(
                     b.layers = (b.layers.0.min(al), b.layers.1.max(al));
                     let horizontal = kit.layers[al as usize].horizontal;
                     cands.push((if horizontal { ay } else { ax }, u64::from(c)));
+                    nodes.push(n);
                 }
-                if single && b.layers.0 == b.layers.1 && !cands.is_empty() {
+                // The track change and the wish line of a terminal bound the stops at it only.
+                if b.layers.0 == b.layers.1 && !cands.is_empty() {
                     let l = b.layers.0 as usize;
                     b.line_layer = Some(l);
                     b.lines = cands.iter().map(|x| x.0).collect();
@@ -2309,26 +2388,49 @@ pub(super) fn grow_tree(
                 }
                 let d = |v: i64, lo: i64, hi: i64| (lo - v).max(v - hi).max(0).unsigned_abs();
                 let dist = d(lx, b.x.0, b.x.1) + d(ly, b.y.0, b.y.1);
-                if aim.as_ref().is_none_or(|(best, _)| dist < *best) {
-                    aim = Some((dist, b));
-                }
+                aims.push((dist, b));
+                aim_nodes.push(nodes);
             }
-            let Some((_, mut aim_box)) = aim else {
+            if aims.is_empty() {
                 break;
-            };
-            // A wish line prices the stop already: the distance to it is the least price.
-            aim_box.min_price = if single && aim_box.wish.is_some() {
-                0
-            } else {
-                min_price
-            };
-            if let (Some(w), Some(l)) = (aim_box.wish.take(), aim_box.line_layer) {
-                if kit.layers[l].horizontal {
-                    aim_box.wish_y = Some(w);
+            }
+            // The prices of the nodes are final now (a node of two terminals has the price of the
+            // later one): the least price of a terminal is over what the search reads, and a wish
+            // line holds only when every node has the price it was made from.
+            for ((_, b), nodes) in aims.iter_mut().zip(&aim_nodes) {
+                let cands_ok = b.wish.is_none()
+                    || nodes.iter().all(|&n| {
+                        let w = b.wish.unwrap_or(0);
+                        let (ax, ay, al) = point_pos(router, n);
+                        let p = if kit.layers[al as usize].horizontal {
+                            ay
+                        } else {
+                            ax
+                        };
+                        u64::from(s.price[n as usize]) == (p - w).unsigned_abs()
+                    });
+                if !cands_ok {
+                    b.wish = None;
+                }
+                // A wish line prices the stop already: the distance to it is the least price.
+                b.min_price = if b.wish.is_some() {
+                    0
                 } else {
-                    aim_box.wish_x = Some(w);
+                    nodes
+                        .iter()
+                        .map(|&n| u64::from(s.price[n as usize]))
+                        .min()
+                        .unwrap_or(0)
+                };
+                if let (Some(w), Some(l)) = (b.wish.take(), b.line_layer) {
+                    if kit.layers[l].horizontal {
+                        b.wish_y = Some(w);
+                    } else {
+                        b.wish_x = Some(w);
+                    }
                 }
             }
+            let (aim_box, more_aims) = combine_aims(aims);
             // The pads the first search starts from: the area counts from them, and the access
             // via of a point that is not in the shapes is the first via of the path.
             for &n in &s.root_nodes {
@@ -2353,6 +2455,7 @@ pub(super) fn grow_tree(
                 me,
                 prices: router.prices,
                 aim: aim_box,
+                more: more_aims,
                 region: &s.region,
                 guide: &s.guide,
                 target: &s.target,
@@ -2420,6 +2523,7 @@ pub(super) fn grow_tree(
                 s.work.pushes - pushes0,
                 boxed,
                 s.states as u64,
+                multi,
             );
             let Some(found) = found else {
                 out.failed = true;
@@ -3678,11 +3782,30 @@ mod tests {
         (stop, tracks): (u32, Option<u64>),
         f: impl FnOnce(&NetView<'_>) -> T,
     ) -> T {
+        with_view_multi(kit, g, &[(target, stop)], extra, pads, roots, tracks, f)
+    }
+
+    /// [`with_view_full`] with several terminals, each a node and its stop price; the first is
+    /// the nearest. The pad of the first is the one `pads` gives.
+    #[allow(clippy::too_many_arguments, reason = "a test helper")]
+    fn with_view_multi<T>(
+        kit: &Kit<'_>,
+        g: &WindowGraph,
+        terms: &[(u32, u32)],
+        extra: &Extra,
+        pads: &[[Option<Rect>; 2]],
+        roots: &[(u32, [Option<Rect>; 2])],
+        tracks: Option<u64>,
+        f: impl FnOnce(&NetView<'_>) -> T,
+    ) -> T {
+        let target = terms[0].0;
         let nodes = g.n_nodes as usize;
         let mut price = vec![0u32; nodes];
-        price[target as usize] = stop;
         let mut targets = vec![0u32; nodes];
-        targets[target as usize] = 1;
+        for &(n, p) in terms {
+            price[n as usize] = p;
+            targets[n as usize] = 1;
+        }
         let mut root_at = vec![0u32; nodes];
         let mut root_rects = Vec::new();
         for &(n, r) in roots {
@@ -3698,11 +3821,24 @@ mod tests {
             .iter()
             .map(|x| (0, x.lines.len() as u32, 0, x.coords.len() as u32))
             .collect();
-        let l = g.layer_of(target);
-        let (x, y, _) = {
-            let (_, at) = g.point_of(kit, target);
-            (kit.pos(at.x), kit.pos(at.y), l)
-        };
+        let aims: Vec<(u64, super::Aim)> = terms
+            .iter()
+            .enumerate()
+            .map(|(k, &(n, stop))| {
+                let l = g.layer_of(n);
+                let (_, at) = g.point_of(kit, n);
+                let (x, y) = (kit.pos(at.x), kit.pos(at.y));
+                let mut a = super::Aim::point(x, y, l);
+                if tracks.is_some() {
+                    let horizontal = kit.layers[l].horizontal;
+                    a.line_layer = Some(l);
+                    a.lines = vec![if horizontal { y } else { x }];
+                    a.min_price = u64::from(stop);
+                }
+                (k as u64, a)
+            })
+            .collect();
+        let (aim, more) = super::combine_aims(aims);
         let view = NetView {
             kit,
             g,
@@ -3719,16 +3855,8 @@ mod tests {
                 across: 3,
                 access: 0,
             },
-            aim: {
-                let mut a = super::Aim::point(x, y, l);
-                if tracks.is_some() {
-                    let horizontal = kit.layers[l].horizontal;
-                    a.line_layer = Some(l);
-                    a.lines = vec![if horizontal { y } else { x }];
-                    a.min_price = u64::from(stop);
-                }
-                a
-            },
+            more,
+            aim,
             region: &region,
             guide: &[true; 2],
             target: &targets,
@@ -4849,6 +4977,137 @@ mod tests {
             );
         }
         assert!(tight > 10, "the new terms were rarely in play: {tight}");
+    }
+
+    #[test]
+    fn the_heuristic_of_several_terminals_is_consistent_and_least_cost() {
+        // Two to `FULL_AIMS + 3` terminals (more than `FULL_AIMS`, so the shared aim of the rest is in
+        // play), random stop prices, marks of every kind. On every edge `h(v) <= c + h(u)`, at
+        // every terminal `h <= stop price`, and the search costs the least of
+        // `distance + stop price` over the terminals, by Bellman-Ford over the same edges.
+        let fix = wrong_way_fix();
+        let kit = wrong_way_kit(&fix);
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |m: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % m
+        };
+        let mut shared = 0;
+        let mut tighter = 0;
+        for case in 0..60 {
+            let mut g = wrong_way_graph(&kit);
+            let owner = |r: u64| match r {
+                0 => OTHER,
+                1 => ME,
+                _ => EMPTY,
+            };
+            for m in &mut g.marks.ww[0].short {
+                *m = owner(next(6));
+            }
+            for m in &mut g.marks.wire_space {
+                *m = owner(next(4));
+            }
+            for m in &mut g.marks.via_space {
+                *m = owner(next(4));
+            }
+            let nodes = g.n_nodes as usize;
+            let src = next(nodes as u64) as u32;
+            let n_terms = 2 + next(super::FULL_AIMS as u64 + 2) as usize;
+            let mut terms: Vec<(u32, u32)> = Vec::new();
+            while terms.len() < n_terms {
+                let n = next(nodes as u64) as u32;
+                if n != src && terms.iter().all(|t| t.0 != n) {
+                    terms.push((n, [0, 5, 40][next(3) as usize]));
+                }
+            }
+            shared += usize::from(n_terms > super::FULL_AIMS);
+            with_view_multi(
+                &kit,
+                &g,
+                &terms,
+                &Extra::default(),
+                &[],
+                &[],
+                Some([16, 40, 70][next(3) as usize]),
+                |view| {
+                    assert_eq!(view.more.len(), (n_terms - 1).min(super::FULL_AIMS));
+                    let adj = all_edges(view);
+                    for &(n, stop) in &terms {
+                        let t = view.state_of_node(n, 0);
+                        assert!(view.heuristic(t) <= u64::from(stop), "case {case}");
+                    }
+                    let s = view.state_of_node(src, 0);
+                    let mut dist = vec![u64::MAX; adj.len()];
+                    dist[s as usize] = 0;
+                    loop {
+                        let mut changed = false;
+                        for v in 0..adj.len() {
+                            if dist[v] == u64::MAX {
+                                continue;
+                            }
+                            for &(u, c) in &adj[v] {
+                                if dist[v] + c < dist[u as usize] {
+                                    dist[u as usize] = dist[v] + c;
+                                    changed = true;
+                                }
+                            }
+                        }
+                        if !changed {
+                            break;
+                        }
+                    }
+                    let least = terms
+                        .iter()
+                        .filter_map(|&(n, stop)| {
+                            let d = dist[view.state_of_node(n, 0) as usize];
+                            (d != u64::MAX).then(|| d + u64::from(stop))
+                        })
+                        .min();
+                    let mut w = SearchWork::default();
+                    let found = w.run(view, [(s, 0)]);
+                    assert_eq!(found.map(|f| f.cost), least, "case {case}");
+                    tighter += u64::from(view.heuristic(s) > view.plain(s));
+                },
+            );
+        }
+        assert!(shared > 0, "the shared aim was rarely in play: {shared}");
+        assert!(tighter > 10, "the new terms were rarely in play: {tighter}");
+    }
+
+    #[test]
+    fn two_terminals_on_two_tracks_of_one_layer_pop_far_fewer_states_with_their_own_bounds() {
+        // met2 is vertical with no wrong-way steps: from a node on its own column, the two
+        // terminals are on other columns and each needs two vias, which the distance alone does
+        // not know. The bound of each terminal knows it (the least over them is the bound).
+        let fix = Fix::new(0);
+        let kit = fix.kit();
+        let g = graph(&kit);
+        let a = node(&g, &kit, 1, 300, 1100);
+        let terms = [
+            (node(&g, &kit, 1, 1500, 1100), 0),
+            (node(&g, &kit, 1, 1700, 900), 0),
+        ];
+        let pops = |tracks: bool| {
+            with_view_multi(
+                &kit,
+                &g,
+                &terms,
+                &Extra::default(),
+                &[],
+                &[],
+                tracks.then_some(16),
+                |view| {
+                    let mut w = SearchWork::default();
+                    let found = w.run(view, [(view.state_of_node(a, 0), 0)]).unwrap();
+                    (found.cost, w.pops)
+                },
+            )
+        };
+        let ((c0, old), (c1, new)) = (pops(false), pops(true));
+        assert_eq!(c0, c1, "the least cost is the same");
+        assert!(new * 2 <= old, "pops {old} -> {new}");
     }
 
     #[test]

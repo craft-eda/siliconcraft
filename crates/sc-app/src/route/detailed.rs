@@ -383,6 +383,8 @@ fn emit_counters(
     put("searches", c.searches);
     put("pops", c.pops);
     put("pushes", c.pushes);
+    put("multi_searches", c.multi_searches);
+    put("multi_pops", c.multi_pops);
     for (name, h) in [
         ("pops_per_search", &c.pops_per_search),
         ("box_states", &c.box_states),
