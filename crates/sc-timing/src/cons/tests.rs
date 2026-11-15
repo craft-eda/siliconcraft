@@ -2098,6 +2098,20 @@ fn through_lists_and_edges_of_different_number_are_an_error() {
 }
 
 #[test]
+fn a_query_inside_a_through_list_reads_a_hierarchy_pin_as_its_net() {
+    let fx = crossing();
+    // `get_nets -of_objects u_x/in` is the net `n`, and through it is the driver and the sinks.
+    let (r, _) = ok(run(
+        &fx,
+        &format!("{U}set_false_path -through [get_nets -of_objects [get_pins u_x/in]]\n"),
+    ));
+    let pins = &r.exceptions[0].through[0].pins;
+    for p in ["ga/Y", "gb/A", "u_x/c/A"] {
+        assert!(pins.contains(&vertex(&fx, p)), "{p} in {pins:?}");
+    }
+}
+
+#[test]
 fn a_through_hierarchy_pin_is_the_pins_across_its_border() {
     let fx = crossing();
     let through = |pin: &str| {

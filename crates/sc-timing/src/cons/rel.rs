@@ -9,7 +9,7 @@ use sc_db::constraints::{ObjSpec, Query, SrcSpan};
 use sc_io::glob::Pattern;
 
 use super::Cx;
-use super::query::{Obj, Want};
+use super::query::{HierUse, Obj, Want};
 use super::topo::{Filter, FilterError, Op, Topo, direction, parse_filter};
 use crate::codes::{CONNECTIVITY_REQUIRED, FILTER_ATTRIBUTE, FILTER_DEPTH, FILTER_SYNTAX};
 use crate::source::{ObjRef, PinKind, QueryKind};
@@ -58,12 +58,16 @@ impl<'a> Cx<'a> {
             return None;
         };
         self.relational = true;
+        // The objects it leads from are read as nets, whatever the list around the query takes.
+        let outer = std::mem::replace(&mut self.hier_use, HierUse::Net);
         let given = self.object_list(
             &q.of_objects,
             file,
             what,
             &[&[Want::Net, Want::Cell, Want::Pin, Want::Port]],
-        )?;
+        );
+        self.hier_use = outer;
+        let given = given?;
         let mut out: BTreeSet<ObjRef> = BTreeSet::new();
         for o in given {
             let Obj::Src(r) = o else {
@@ -298,6 +302,9 @@ impl<'a> Cx<'a> {
         what: &str,
         tiers: &[&[Want]],
     ) -> Option<Vec<Obj>> {
-        self.object_list(specs, file, what, tiers)
+        let outer = std::mem::replace(&mut self.hier_use, HierUse::Net);
+        let out = self.object_list(specs, file, what, tiers);
+        self.hier_use = outer;
+        out
     }
 }
