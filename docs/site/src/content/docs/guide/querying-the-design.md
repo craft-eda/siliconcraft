@@ -1864,43 +1864,26 @@ target/debug/sc run out/drc.toml --to check --print-output --run-dir out/d-check
 ✓ load
 ✓ place
 note[DEF0003]: ignored `USE` in `SPECIALNETS` (2 times): special net data is lost; the connections are not read
-    ,-[ bench/reference/routed-def/routed.def:94:24 ]
-    |
- 94 |     - VDD ( * VPWR ) + USE POWER
-    |                        ^^^^|^^^^  
-    |                            `------ here
-----'
+  --> bench/reference/routed-def/routed.def:94:24
+   |
+94 |     - VDD ( * VPWR ) + USE POWER
+   |                        ^^^^^^^^^
 note[DEF0013]: a via without OFFSET has the offsets 0 0 0 0 (LEF/DEF 6.0, Vias) (3 times)
-    ,-[ bench/reference/routed-def/routed.def:36:7 ]
-    |
- 36 |     - via2_3_1600_480_1_5_320_320 + VIARULE M1M2_PR + CUTSIZE 150 150  + LAYERS met1 via met2  + CUTSPACING 170 170  + ENCLOSURE 85 165 55 85  + ROWCOL 1 5  ;
-    |       ^^^^^^^^^^^^^|^^^^^^^^^^^^^  
-    |                    `--------------- here
-----'
+  --> bench/reference/routed-def/routed.def:36:7
+   |
+36 |     - via2_3_1600_480_1_5_320_320 + VIARULE M1M2_PR + CUTSIZE 150 150  + LAYERS met1 via met2  + CUTSPACING 170 170  + ENCLOSURE 85 ...
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 note[DEF0013]: a via without ORIGIN has the origin 0 0 (LEF/DEF 6.0, Vias) (3 times)
-    ,-[ bench/reference/routed-def/routed.def:36:7 ]
-    |
- 36 |     - via2_3_1600_480_1_5_320_320 + VIARULE M1M2_PR + CUTSIZE 150 150  + LAYERS met1 via met2  + CUTSPACING 170 170  + ENCLOSURE 85 165 55 85  + ROWCOL 1 5  ;
-    |       ^^^^^^^^^^^^^|^^^^^^^^^^^^^  
-    |                    `--------------- here
-----'
+  --> bench/reference/routed-def/routed.def:36:7
+   |
+36 |     - via2_3_1600_480_1_5_320_320 + VIARULE M1M2_PR + CUTSIZE 150 150  + LAYERS met1 via met2  + CUTSPACING 170 170  + ENCLOSURE 85 ...
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 ✓ check
 note[DRC0101]: layer `li1`: the rule `antenna` is not checked
 note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
 note[DRC0101]: layer `met1`: the rule `antenna` is not checked
-note[DRC0101]: layer `met1`: the rule `MAXIMUMDENSITY or MINIMUMDENSITY` is not checked
-note[DRC0101]: layer `via`: the rule `antenna` is not checked
-note[DRC0101]: layer `met2`: the rule `antenna` is not checked
-note[DRC0101]: layer `met2`: the rule `MAXIMUMDENSITY or MINIMUMDENSITY` is not checked
-note[DRC0101]: layer `via2`: the rule `antenna` is not checked
-note[DRC0101]: layer `met3`: the rule `antenna` is not checked
-note[DRC0101]: layer `met3`: the rule `MAXIMUMDENSITY or MINIMUMDENSITY` is not checked
-note[DRC0101]: layer `via3`: the rule `antenna` is not checked
-note[DRC0101]: layer `met4`: the rule `antenna` is not checked
-note[DRC0101]: layer `met4`: the rule `MAXIMUMDENSITY or MINIMUMDENSITY` is not checked
-note[DRC0101]: layer `via4`: the rule `antenna` is not checked
-note[DRC0101]: layer `met5`: the rule `antenna` is not checked
 note[DRC0090]: 34 rule violations: 18 short, 16 ns_metal
+note: 12 more DRC0101 in the run record
 {
   "shapes": 3201,
   "polygons": 1263,
@@ -1951,43 +1934,26 @@ target/debug/sc run out/drc.toml --to markers --print-output --run-dir out/d-mar
 ✓ load
 ✓ place
 note[DEF0003]: ignored `USE` in `SPECIALNETS` (2 times): special net data is lost; the connections are not read
-    ,-[ bench/reference/routed-def/routed.def:94:24 ]
-    |
- 94 |     - VDD ( * VPWR ) + USE POWER
-    |                        ^^^^|^^^^  
-    |                            `------ here
-----'
+  --> bench/reference/routed-def/routed.def:94:24
+   |
+94 |     - VDD ( * VPWR ) + USE POWER
+   |                        ^^^^^^^^^
 note[DEF0013]: a via without OFFSET has the offsets 0 0 0 0 (LEF/DEF 6.0, Vias) (3 times)
-    ,-[ bench/reference/routed-def/routed.def:36:7 ]
-    |
- 36 |     - via2_3_1600_480_1_5_320_320 + VIARULE M1M2_PR + CUTSIZE 150 150  + LAYERS met1 via met2  + CUTSPACING 170 170  + ENCLOSURE 85 165 55 85  + ROWCOL 1 5  ;
-    |       ^^^^^^^^^^^^^|^^^^^^^^^^^^^  
-    |                    `--------------- here
-----'
+  --> bench/reference/routed-def/routed.def:36:7
+   |
+36 |     - via2_3_1600_480_1_5_320_320 + VIARULE M1M2_PR + CUTSIZE 150 150  + LAYERS met1 via met2  + CUTSPACING 170 170  + ENCLOSURE 85 ...
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 note[DEF0013]: a via without ORIGIN has the origin 0 0 (LEF/DEF 6.0, Vias) (3 times)
-    ,-[ bench/reference/routed-def/routed.def:36:7 ]
-    |
- 36 |     - via2_3_1600_480_1_5_320_320 + VIARULE M1M2_PR + CUTSIZE 150 150  + LAYERS met1 via met2  + CUTSPACING 170 170  + ENCLOSURE 85 165 55 85  + ROWCOL 1 5  ;
-    |       ^^^^^^^^^^^^^|^^^^^^^^^^^^^  
-    |                    `--------------- here
-----'
+  --> bench/reference/routed-def/routed.def:36:7
+   |
+36 |     - via2_3_1600_480_1_5_320_320 + VIARULE M1M2_PR + CUTSIZE 150 150  + LAYERS met1 via met2  + CUTSPACING 170 170  + ENCLOSURE 85 ...
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 ✓ check
 note[DRC0101]: layer `li1`: the rule `antenna` is not checked
 note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
 note[DRC0101]: layer `met1`: the rule `antenna` is not checked
-note[DRC0101]: layer `met1`: the rule `MAXIMUMDENSITY or MINIMUMDENSITY` is not checked
-note[DRC0101]: layer `via`: the rule `antenna` is not checked
-note[DRC0101]: layer `met2`: the rule `antenna` is not checked
-note[DRC0101]: layer `met2`: the rule `MAXIMUMDENSITY or MINIMUMDENSITY` is not checked
-note[DRC0101]: layer `via2`: the rule `antenna` is not checked
-note[DRC0101]: layer `met3`: the rule `antenna` is not checked
-note[DRC0101]: layer `met3`: the rule `MAXIMUMDENSITY or MINIMUMDENSITY` is not checked
-note[DRC0101]: layer `via3`: the rule `antenna` is not checked
-note[DRC0101]: layer `met4`: the rule `antenna` is not checked
-note[DRC0101]: layer `met4`: the rule `MAXIMUMDENSITY or MINIMUMDENSITY` is not checked
-note[DRC0101]: layer `via4`: the rule `antenna` is not checked
-note[DRC0101]: layer `met5`: the rule `antenna` is not checked
 note[DRC0090]: 34 rule violations: 18 short, 16 ns_metal
+note: 12 more DRC0101 in the run record
 ✓ markers
 {
   "items": [
@@ -2068,43 +2034,26 @@ target/debug/sc run out/drc.toml --to shorts --print-output --run-dir out/d-shor
 ✓ load
 ✓ place
 note[DEF0003]: ignored `USE` in `SPECIALNETS` (2 times): special net data is lost; the connections are not read
-    ,-[ bench/reference/routed-def/routed.def:94:24 ]
-    |
- 94 |     - VDD ( * VPWR ) + USE POWER
-    |                        ^^^^|^^^^  
-    |                            `------ here
-----'
+  --> bench/reference/routed-def/routed.def:94:24
+   |
+94 |     - VDD ( * VPWR ) + USE POWER
+   |                        ^^^^^^^^^
 note[DEF0013]: a via without OFFSET has the offsets 0 0 0 0 (LEF/DEF 6.0, Vias) (3 times)
-    ,-[ bench/reference/routed-def/routed.def:36:7 ]
-    |
- 36 |     - via2_3_1600_480_1_5_320_320 + VIARULE M1M2_PR + CUTSIZE 150 150  + LAYERS met1 via met2  + CUTSPACING 170 170  + ENCLOSURE 85 165 55 85  + ROWCOL 1 5  ;
-    |       ^^^^^^^^^^^^^|^^^^^^^^^^^^^  
-    |                    `--------------- here
-----'
+  --> bench/reference/routed-def/routed.def:36:7
+   |
+36 |     - via2_3_1600_480_1_5_320_320 + VIARULE M1M2_PR + CUTSIZE 150 150  + LAYERS met1 via met2  + CUTSPACING 170 170  + ENCLOSURE 85 ...
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 note[DEF0013]: a via without ORIGIN has the origin 0 0 (LEF/DEF 6.0, Vias) (3 times)
-    ,-[ bench/reference/routed-def/routed.def:36:7 ]
-    |
- 36 |     - via2_3_1600_480_1_5_320_320 + VIARULE M1M2_PR + CUTSIZE 150 150  + LAYERS met1 via met2  + CUTSPACING 170 170  + ENCLOSURE 85 165 55 85  + ROWCOL 1 5  ;
-    |       ^^^^^^^^^^^^^|^^^^^^^^^^^^^  
-    |                    `--------------- here
-----'
+  --> bench/reference/routed-def/routed.def:36:7
+   |
+36 |     - via2_3_1600_480_1_5_320_320 + VIARULE M1M2_PR + CUTSIZE 150 150  + LAYERS met1 via met2  + CUTSPACING 170 170  + ENCLOSURE 85 ...
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 ✓ check
 note[DRC0101]: layer `li1`: the rule `antenna` is not checked
 note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
 note[DRC0101]: layer `met1`: the rule `antenna` is not checked
-note[DRC0101]: layer `met1`: the rule `MAXIMUMDENSITY or MINIMUMDENSITY` is not checked
-note[DRC0101]: layer `via`: the rule `antenna` is not checked
-note[DRC0101]: layer `met2`: the rule `antenna` is not checked
-note[DRC0101]: layer `met2`: the rule `MAXIMUMDENSITY or MINIMUMDENSITY` is not checked
-note[DRC0101]: layer `via2`: the rule `antenna` is not checked
-note[DRC0101]: layer `met3`: the rule `antenna` is not checked
-note[DRC0101]: layer `met3`: the rule `MAXIMUMDENSITY or MINIMUMDENSITY` is not checked
-note[DRC0101]: layer `via3`: the rule `antenna` is not checked
-note[DRC0101]: layer `met4`: the rule `antenna` is not checked
-note[DRC0101]: layer `met4`: the rule `MAXIMUMDENSITY or MINIMUMDENSITY` is not checked
-note[DRC0101]: layer `via4`: the rule `antenna` is not checked
-note[DRC0101]: layer `met5`: the rule `antenna` is not checked
 note[DRC0090]: 34 rule violations: 18 short, 16 ns_metal
+note: 12 more DRC0101 in the run record
 ✓ markers
 ✓ shorts
 {
@@ -2124,43 +2073,26 @@ target/debug/sc run out/drc.toml --to marker --print-output --run-dir out/d-mark
 ✓ load
 ✓ place
 note[DEF0003]: ignored `USE` in `SPECIALNETS` (2 times): special net data is lost; the connections are not read
-    ,-[ bench/reference/routed-def/routed.def:94:24 ]
-    |
- 94 |     - VDD ( * VPWR ) + USE POWER
-    |                        ^^^^|^^^^  
-    |                            `------ here
-----'
+  --> bench/reference/routed-def/routed.def:94:24
+   |
+94 |     - VDD ( * VPWR ) + USE POWER
+   |                        ^^^^^^^^^
 note[DEF0013]: a via without OFFSET has the offsets 0 0 0 0 (LEF/DEF 6.0, Vias) (3 times)
-    ,-[ bench/reference/routed-def/routed.def:36:7 ]
-    |
- 36 |     - via2_3_1600_480_1_5_320_320 + VIARULE M1M2_PR + CUTSIZE 150 150  + LAYERS met1 via met2  + CUTSPACING 170 170  + ENCLOSURE 85 165 55 85  + ROWCOL 1 5  ;
-    |       ^^^^^^^^^^^^^|^^^^^^^^^^^^^  
-    |                    `--------------- here
-----'
+  --> bench/reference/routed-def/routed.def:36:7
+   |
+36 |     - via2_3_1600_480_1_5_320_320 + VIARULE M1M2_PR + CUTSIZE 150 150  + LAYERS met1 via met2  + CUTSPACING 170 170  + ENCLOSURE 85 ...
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 note[DEF0013]: a via without ORIGIN has the origin 0 0 (LEF/DEF 6.0, Vias) (3 times)
-    ,-[ bench/reference/routed-def/routed.def:36:7 ]
-    |
- 36 |     - via2_3_1600_480_1_5_320_320 + VIARULE M1M2_PR + CUTSIZE 150 150  + LAYERS met1 via met2  + CUTSPACING 170 170  + ENCLOSURE 85 165 55 85  + ROWCOL 1 5  ;
-    |       ^^^^^^^^^^^^^|^^^^^^^^^^^^^  
-    |                    `--------------- here
-----'
+  --> bench/reference/routed-def/routed.def:36:7
+   |
+36 |     - via2_3_1600_480_1_5_320_320 + VIARULE M1M2_PR + CUTSIZE 150 150  + LAYERS met1 via met2  + CUTSPACING 170 170  + ENCLOSURE 85 ...
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 ✓ check
 note[DRC0101]: layer `li1`: the rule `antenna` is not checked
 note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
 note[DRC0101]: layer `met1`: the rule `antenna` is not checked
-note[DRC0101]: layer `met1`: the rule `MAXIMUMDENSITY or MINIMUMDENSITY` is not checked
-note[DRC0101]: layer `via`: the rule `antenna` is not checked
-note[DRC0101]: layer `met2`: the rule `antenna` is not checked
-note[DRC0101]: layer `met2`: the rule `MAXIMUMDENSITY or MINIMUMDENSITY` is not checked
-note[DRC0101]: layer `via2`: the rule `antenna` is not checked
-note[DRC0101]: layer `met3`: the rule `antenna` is not checked
-note[DRC0101]: layer `met3`: the rule `MAXIMUMDENSITY or MINIMUMDENSITY` is not checked
-note[DRC0101]: layer `via3`: the rule `antenna` is not checked
-note[DRC0101]: layer `met4`: the rule `antenna` is not checked
-note[DRC0101]: layer `met4`: the rule `MAXIMUMDENSITY or MINIMUMDENSITY` is not checked
-note[DRC0101]: layer `via4`: the rule `antenna` is not checked
-note[DRC0101]: layer `met5`: the rule `antenna` is not checked
 note[DRC0090]: 34 rule violations: 18 short, 16 ns_metal
+note: 12 more DRC0101 in the run record
 ✓ markers
 ✓ shorts
 ✓ marker

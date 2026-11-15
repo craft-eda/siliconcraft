@@ -99,19 +99,15 @@ target/debug/sc run out/flow.toml --run-dir out/run1
 ✓ place
 ✓ constraints
 warning[SDC0019]: crates/sc-io/testdata/sdc/example.sdc:38: set_driving_cell names library cell `BUF_X2`, but no loaded library has it
-    ,-[ crates/sc-io/testdata/sdc/example.sdc:38:1 ]
-    |
- 38 | set_driving_cell -lib_cell BUF_X2 -library lib -pin Z -from_pin A -rise -min -input_transition_rise 0.1 -input_transition_fall 0.2 [get_ports din*]
-    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^|^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^  
-    |                                                                          `--------------------------------------------------------------------------- here
-----'
+  --> crates/sc-io/testdata/sdc/example.sdc:38:1
+   |
+38 | set_driving_cell -lib_cell BUF_X2 -library lib -pin Z -from_pin A -rise -min -input_transition_rise 0.1 -input_transition_fall 0.2 [get_ports din*]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 warning[SDC0019]: crates/sc-io/testdata/sdc/example.sdc:39: set_driving_cell names library cell `BUF_X4`, but no loaded library has it
-    ,-[ crates/sc-io/testdata/sdc/example.sdc:39:1 ]
-    |
- 39 | set_driving_cell -lib_cell BUF_X4 -fall -max [get_ports rst]
-    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^|^^^^^^^^^^^^^^^^^^^^^^^^^^^^^  
-    |                               `------------------------------- here
-----'
+  --> crates/sc-io/testdata/sdc/example.sdc:39:1
+   |
+39 | set_driving_cell -lib_cell BUF_X4 -fall -max [get_ports rst]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 ✓ stats
 ✓ write_def
 note[DEF0212]: bus declarations are not written, the bits are written as `name[bit]` (2 times)
