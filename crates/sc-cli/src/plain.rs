@@ -648,7 +648,7 @@ mod tests {
     }
 
     #[test]
-    fn repeated_diagnostics_fold_to_the_first_and_a_summary() {
+    fn repeated_diagnostics_fold_after_the_first_three_and_a_summary() {
         let warn = |slang: &str, n: u32| {
             diag(
                 Diagnostic::new(sc_api::diag::Code::warning("RTL0402"), format!("w{n}"))
@@ -670,6 +670,8 @@ mod tests {
                 warn("UnnamedGenerate", 3),
                 err(1),
                 warn("UnnamedGenerate", 4),
+                warn("UnnamedGenerate", 5),
+                warn("UnnamedGenerate", 6),
                 err(2),
             ],
         ))
@@ -681,7 +683,9 @@ mod tests {
             "\u{2717} s  failed\n\
              warning[RTL0402]: w1\n\
              warning[RTL0402]: w2\n\
+             warning[RTL0402]: w3\n\
              error[RTL0001]: e1\n\
+             warning[RTL0402]: w4\n\
              error[RTL0001]: e2\n\
              note: 2 more RTL0402 (UnnamedGenerate) in the run record\n"
         );

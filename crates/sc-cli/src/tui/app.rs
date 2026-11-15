@@ -1689,6 +1689,8 @@ mod tests {
             warn(2),
             err(1),
             warn(3),
+            warn(4),
+            warn(5),
             err(2),
             ev(sc_api::event::EventBody::StepEnd {
                 status: sc_api::event::StepStatus::Ok,
@@ -1709,7 +1711,11 @@ mod tests {
             .collect();
         let rows = rows.join("\n");
         assert!(rows.contains("warning[RTL0402]: w1"), "{rows}");
-        assert!(!rows.contains("w2") && !rows.contains("w3"), "{rows}");
+        assert!(
+            rows.contains("warning[RTL0402]: w2") && rows.contains("warning[RTL0402]: w3"),
+            "{rows}"
+        );
+        assert!(!rows.contains("w4") && !rows.contains("w5"), "{rows}");
         assert!(
             rows.contains("error[RTL0001]: e1") && rows.contains("error[RTL0001]: e2"),
             "{rows}"
