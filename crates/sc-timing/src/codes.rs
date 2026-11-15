@@ -157,6 +157,10 @@ pub const FILTER_SYNTAX: Code = Code::error("TIM0236");
 pub const FILTER_ATTRIBUTE: Code = Code::error("TIM0237");
 /// A `-filter` expression nests deeper than the limit.
 pub const FILTER_DEPTH: Code = Code::error("TIM0238");
+/// Objects declared missing by the flow take points away from the lists of an exception.
+pub const DECLARED_MISSING_POINTS: Code = Code::warning("TIM0239");
+/// Objects declared missing by the flow take all objects of a list, and the command is dropped.
+pub const DECLARED_MISSING_DROPPED: Code = Code::warning("TIM0240");
 /// A `set_max_delay` names a `-from` pin that starts no path or a `-to` pin that ends none.
 pub const MAX_DELAY_INTERNAL: Code = Code::error("TIM0251");
 /// A `set_multicycle_path` has neither `-setup` nor `-hold` and applies to setup.
@@ -688,10 +692,10 @@ pub const CODES: &[CodeInfo] = &[
                       the kit does not have. The object is left out of the command; a command \
                       that has no object left is not applied. The message names the object, \
                       the row and its reason. A command whose objects are all missing is dropped only \
-                      where dropping makes the timing more pessimistic (a timing exception, \
-                      `set_case_analysis`, `set_ideal_network`, `set_sense`, \
-                      `set_disable_timing`, a clock gating check disable, `set_clock_groups`); \
-                      any other is `TIM0232`. An object that no row covers is `TIM0201`. \
+                      where dropping makes the timing more pessimistic (a false path, a \
+                      multicycle path for `-hold` alone, `set_case_analysis`, `set_sense`, \
+                      the clock gating check disable, `set_clock_groups`); any other is \
+                      `TIM0232`. An object that no row covers is `TIM0201`. \
                       Severity: note.",
     },
     CodeInfo {
@@ -701,10 +705,33 @@ pub const CODES: &[CodeInfo] = &[
                       row of the flow (`sdc_unresolved`) declares it missing, and the command \
                       is one that makes the timing less pessimistic when it is dropped or that \
                       cannot be dropped at all: a clock definition, a delay, a latency, an \
-                      uncertainty, a load, a drive. The timing would differ from what the file \
+                      uncertainty, a load, a drive, a maximum delay, a setup multicycle \
+                      path, `set_ideal_network`. The timing would differ from what the file \
                       constrains. The message names the command, the object and the row. \
                       Remove the command from the file list with `sdc_skip`, or make the \
                       object exist. Severity: error.",
+    },
+    CodeInfo {
+        code: DECLARED_MISSING_POINTS,
+        summary: "declared-missing objects take objects away from a command",
+        explanation: "A command that is not a clock definition names several objects in a \
+                      list (an exception in its `-from`, `-through` or `-to`), and some of \
+                      them are missing from the netlist as a row of the flow \
+                      (`sdc_unresolved`) declares, while every list keeps an object. The \
+                      command applies to the others only: an exception covers fewer paths, a \
+                      delay or a load fewer ports. The message names the objects and the \
+                      rows. Make the objects exist or correct the rows. Severity: warning.",
+    },
+    CodeInfo {
+        code: DECLARED_MISSING_DROPPED,
+        summary: "declared-missing objects drop a command that only adds pessimism",
+        explanation: "Every object of a list of a command is missing from the netlist as a \
+                      row of the flow (`sdc_unresolved`) declares, and the command is one \
+                      whose absence only makes the timing more pessimistic (a false path, a \
+                      multicycle path for `-hold` alone, `set_case_analysis`, `set_sense`, a \
+                      clock gating check disable, `set_clock_groups`). The whole command is \
+                      not applied, never the list alone, which would widen it. The message \
+                      names the list, the objects and the rows. Severity: warning.",
     },
     CodeInfo {
         code: DECLARED_MISSING_SOURCES,
@@ -1788,22 +1815,23 @@ mod tests {
                 "TIM0215", "TIM0216", "TIM0217", "TIM0218", "TIM0219", "TIM0220", "TIM0221",
                 "TIM0222", "TIM0223", "TIM0224", "TIM0225", "TIM0226", "TIM0227", "TIM0228",
                 "TIM0229", "TIM0230", "TIM0231", "TIM0232", "TIM0233", "TIM0234", "TIM0235",
-                "TIM0236", "TIM0237", "TIM0238", "TIM0251", "TIM0252", "TIM0253", "TIM0254",
-                "TIM0255", "TIM0256", "TIM0257", "TIM0258", "TIM0270", "TIM0271", "TIM0272",
-                "TIM0273", "TIM0274", "TIM0275", "TIM0276", "TIM0277", "TIM0278", "TIM0279",
-                "TIM0280", "TIM0281", "TIM0282", "TIM0283", "TIM0284", "TIM0285", "TIM0286",
-                "TIM0287", "TIM0288", "TIM0302", "TIM0303", "TIM0304", "TIM0305", "TIM0306",
-                "TIM0307", "TIM0308", "TIM0309", "TIM0401", "TIM0403", "TIM0404", "TIM0405",
-                "TIM0406", "TIM0407", "TIM0408", "TIM0409", "TIM0410", "TIM0411", "TIM0413",
-                "TIM0414", "TIM0415", "TIM0416", "TIM0417", "TIM0418", "TIM0419", "TIM0420",
-                "TIM0421", "TIM0422", "TIM0501", "TIM0503", "TIM0504", "TIM0505", "TIM0506",
-                "TIM0507", "TIM0508", "TIM0509", "TIM0510", "TIM0511", "TIM0512", "TIM0513",
-                "TIM0514", "TIM0515", "TIM0516", "TIM0601", "TIM0602", "TIM0603", "TIM0604",
-                "TIM0605", "TIM0606", "TIM0607", "TIM0609", "TIM0610", "TIM0611", "TIM0612",
-                "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706", "TIM0707",
-                "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712", "TIM0713", "TIM0714",
-                "TIM0715", "TIM0716", "TIM0718", "TIM0719", "TIM0720", "TIM0721", "TIM0722",
-                "TIM0723", "TIM0724", "TIM0725", "TIM0726", "TIM0727", "TIM0728", "TIM0729"
+                "TIM0236", "TIM0237", "TIM0238", "TIM0239", "TIM0240", "TIM0251", "TIM0252",
+                "TIM0253", "TIM0254", "TIM0255", "TIM0256", "TIM0257", "TIM0258", "TIM0270",
+                "TIM0271", "TIM0272", "TIM0273", "TIM0274", "TIM0275", "TIM0276", "TIM0277",
+                "TIM0278", "TIM0279", "TIM0280", "TIM0281", "TIM0282", "TIM0283", "TIM0284",
+                "TIM0285", "TIM0286", "TIM0287", "TIM0288", "TIM0302", "TIM0303", "TIM0304",
+                "TIM0305", "TIM0306", "TIM0307", "TIM0308", "TIM0309", "TIM0401", "TIM0403",
+                "TIM0404", "TIM0405", "TIM0406", "TIM0407", "TIM0408", "TIM0409", "TIM0410",
+                "TIM0411", "TIM0413", "TIM0414", "TIM0415", "TIM0416", "TIM0417", "TIM0418",
+                "TIM0419", "TIM0420", "TIM0421", "TIM0422", "TIM0501", "TIM0503", "TIM0504",
+                "TIM0505", "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510", "TIM0511",
+                "TIM0512", "TIM0513", "TIM0514", "TIM0515", "TIM0516", "TIM0601", "TIM0602",
+                "TIM0603", "TIM0604", "TIM0605", "TIM0606", "TIM0607", "TIM0609", "TIM0610",
+                "TIM0611", "TIM0612", "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705",
+                "TIM0706", "TIM0707", "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712",
+                "TIM0713", "TIM0714", "TIM0715", "TIM0716", "TIM0718", "TIM0719", "TIM0720",
+                "TIM0721", "TIM0722", "TIM0723", "TIM0724", "TIM0725", "TIM0726", "TIM0727",
+                "TIM0728", "TIM0729"
             ]
         );
     }

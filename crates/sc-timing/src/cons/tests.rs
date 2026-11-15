@@ -13,13 +13,14 @@ use sc_kernel::Job;
 use super::{ClockCx, Resolved, SenseRec, Target, pin_kinds, resolve};
 use crate::codes::{
     CLOCK_FILTER_DEFINES, CLOCK_NO_WAVEFORM, CLOCK_TWICE, CONNECTIVITY_REQUIRED,
-    CONSTRAINT_UNRESOLVED, DECLARED_MISSING_DROPS, DECLARED_MISSING_SOURCES, DRIVE_NO_SLEW,
-    DRIVING_CELL_UNKNOWN, DRIVING_PIN_UNCLEAR, EXC_THROUGH_EDGES, FILTER_ATTRIBUTE, FILTER_DEPTH,
-    FILTER_SYNTAX, GATING_CHECK_NONE, GROUPS_ALLOW_PATHS, GROUPS_SINGLE, INVARIANT,
-    KIND_UNSUPPORTED, LIB_PIN_UNKNOWN, LIBS_REQUIRED, LOAD_NOT_PIN, LOAD_OF_OUTSIDE_LOAD,
-    LOOKUP_BUDGET, NAME_AMBIGUOUS, NAME_READ_AS_PATTERN, OPTIONS_CONTRADICT, PORT_DIRECTION,
-    PORT_NO_LOAD, PORT_NO_SLEW, QUERY_DECLARED_MISSING, QUERY_EMPTY, QUERY_FLAG,
-    REGISTER_NO_LIB_CELL, UNIT_NAME, UNITS_CONFLICT, UNITS_FROM_LIBRARY, UNITS_UNKNOWN, WRONG_KIND,
+    CONSTRAINT_UNRESOLVED, DECLARED_MISSING_DROPPED, DECLARED_MISSING_DROPS,
+    DECLARED_MISSING_POINTS, DECLARED_MISSING_SOURCES, DRIVE_NO_SLEW, DRIVING_CELL_UNKNOWN,
+    DRIVING_PIN_UNCLEAR, EXC_THROUGH_EDGES, FILTER_ATTRIBUTE, FILTER_DEPTH, FILTER_SYNTAX,
+    GATING_CHECK_NONE, GROUPS_ALLOW_PATHS, GROUPS_SINGLE, INVARIANT, KIND_UNSUPPORTED,
+    LIB_PIN_UNKNOWN, LIBS_REQUIRED, LOAD_NOT_PIN, LOAD_OF_OUTSIDE_LOAD, LOOKUP_BUDGET,
+    NAME_AMBIGUOUS, NAME_READ_AS_PATTERN, OPTIONS_CONTRADICT, PORT_DIRECTION, PORT_NO_LOAD,
+    PORT_NO_SLEW, QUERY_DECLARED_MISSING, QUERY_EMPTY, QUERY_FLAG, REGISTER_NO_LIB_CELL, UNIT_NAME,
+    UNITS_CONFLICT, UNITS_FROM_LIBRARY, UNITS_UNKNOWN, WRONG_KIND,
 };
 use crate::delay::testlib::{a_y, library, master, set};
 use crate::graph::Graph;
@@ -1917,11 +1918,15 @@ fn objects_a_row_of_the_flow_declares_missing_are_notes() {
     // A row for both: the notes are all there is. The pin that is there stays, and the command
     // with nothing left is not applied.
     let (r, d) = ok(rows("u1/g/pad/*"));
+    // The notes of the objects, a warning for the list of the first command that keeps `u1/g/A`
+    // and one for the false path that is dropped as a whole.
     assert_eq!(
         codes(&d),
         [
             QUERY_DECLARED_MISSING.as_str(),
-            QUERY_DECLARED_MISSING.as_str()
+            DECLARED_MISSING_POINTS.as_str(),
+            QUERY_DECLARED_MISSING.as_str(),
+            DECLARED_MISSING_DROPPED.as_str()
         ]
     );
     assert_eq!(r.propagated, [crate::cons::Target::Pin(a)]);
@@ -1980,6 +1985,18 @@ fn a_command_that_must_stay_and_loses_all_its_objects_to_a_row_is_an_error() {
             "set_clock_latency 1 [get_pins u1/g/pad/SR]\n",
             "set_clock_latency object list",
         ),
+        (
+            "set_max_delay 100 -through [get_pins u1/g/pad/SR]\n",
+            "set_max_delay -through",
+        ),
+        (
+            "set_multicycle_path 2 -setup -through [get_pins u1/g/pad/SR]\n",
+            "set_multicycle_path -through",
+        ),
+        (
+            "set_ideal_network [get_pins u1/g/pad/SR]\n",
+            "set_ideal_network",
+        ),
     ] {
         let all = with_row(&fx, cmd, "u1/g/pad/*").unwrap_err();
         let d: Vec<Diagnostic> = all
@@ -2006,13 +2023,90 @@ fn a_command_that_must_stay_and_loses_all_its_objects_to_a_row_is_an_error() {
     // The commands that only add pessimism are left out with a note.
     for cmd in [
         "set_false_path -through [get_pins u1/g/pad/SR]\n",
-        "set_multicycle_path 2 -setup -through [get_pins u1/g/pad/SR]\n",
+        "set_multicycle_path 2 -hold -through [get_pins u1/g/pad/SR]\n",
         "set_sense -stop_propagation [get_pins u1/g/pad/SR]\n",
         "set_disable_clock_gating_check [get_pins u1/g/pad/SR]\n",
     ] {
         let (_, d) = ok(with_row(&fx, cmd, "u1/g/pad/*"));
-        assert_eq!(codes(&d), [QUERY_DECLARED_MISSING.as_str()], "{cmd}");
+        assert_eq!(
+            codes(&d),
+            [
+                QUERY_DECLARED_MISSING.as_str(),
+                DECLARED_MISSING_DROPPED.as_str()
+            ],
+            "{cmd}"
+        );
+        assert_eq!(d[1].severity(), Severity::Warning);
     }
+}
+
+/// An exception keeps every clause. A clause that loses all its objects to a row drops the
+/// exception: without its `-through` the false path would cover every path from `i` to `o`.
+#[test]
+fn a_clause_that_loses_all_its_objects_drops_the_exception_and_never_widens_it() {
+    let fx = design();
+    let cmd =
+        "set_false_path -from [get_ports i] -through [get_pins u1/g/pad/SR] -to [get_ports o]\n";
+    let (r, d) = ok(with_row(&fx, cmd, "u1/g/pad/*"));
+    assert_eq!(r.exceptions.len(), 0);
+    let w = only(&d, DECLARED_MISSING_DROPPED.as_str());
+    assert_eq!(w.severity(), Severity::Warning);
+    assert!(
+        w.message.contains("`u1/g/pad/SR` by the row `u1/g/pad/*`")
+            && w.message.contains("set_false_path -through"),
+        "{}",
+        w.message
+    );
+    // The same with a clause that is not missing: the exception stands, with all three.
+    let (r, _) = ok(with_row(
+        &fx,
+        "set_false_path -from [get_ports i] -through [get_pins u1/g/A] -to [get_ports o]\n",
+        "u1/g/pad/*",
+    ));
+    let e = &r.exceptions[0];
+    assert_eq!(
+        (e.from.is_empty(), e.through.len(), e.to.is_empty()),
+        (false, 1, false)
+    );
+    // A clause that keeps an object is narrower, with a warning that names the object.
+    let (r, d) = ok(with_row(
+        &fx,
+        "set_false_path -from [get_ports i] -through [get_pins {u1/g/A u1/g/pad/SR}] -to [get_ports o]\n",
+        "u1/g/pad/*",
+    ));
+    assert_eq!(r.exceptions[0].through[0].pins, [vertex(&fx, "u1/g/A")]);
+    let w = only(&d, DECLARED_MISSING_POINTS.as_str());
+    assert!(w.message.contains("`u1/g/pad/SR`"), "{}", w.message);
+    // The kinds that are not pessimistic to drop are an error, with every clause.
+    let all = with_row(
+        &fx,
+        "set_max_delay 100 -from [get_ports i] -through [get_pins u1/g/pad/SR] -to [get_ports o]\n",
+        "u1/g/pad/*",
+    )
+    .unwrap_err();
+    assert!(
+        all.iter()
+            .any(|d| d.code().as_str() == DECLARED_MISSING_DROPS.as_str()),
+        "{all:?}"
+    );
+}
+
+#[test]
+fn a_maximum_delay_that_loses_some_points_to_a_row_is_a_warning() {
+    let fx = design();
+    let (r, d) = ok(with_row(
+        &fx,
+        "set_max_delay 100 -from [get_ports {i nope}]\n",
+        "nope",
+    ));
+    assert_eq!(r.exceptions.len(), 1);
+    let w = only(&d, DECLARED_MISSING_POINTS.as_str());
+    assert!(
+        w.message.contains("`nope` by the row `nope`"),
+        "{}",
+        w.message
+    );
+    assert_eq!(w.severity(), Severity::Warning);
 }
 
 #[test]
@@ -2164,10 +2258,101 @@ fn a_through_pin_of_a_feed_through_is_the_pins_across_its_border_by_the_directio
         v.sort_unstable();
         v
     };
-    // The net is driven outside for both pins. The input pin leads inside; the output pin
-    // leads outside, to the sinks of the net that are not in `u_x`.
+    // The input pin leads inside, to what its port reaches without leaving by another port
+    // (the port `out` is on the same net inside, and it is not left by). The output pin leads
+    // to the net of the pin in the parent: `gb/A`. `gd/A` is on the net before `u_x/in`, and no
+    // path to it passes `u_x/out`.
     assert_eq!(through("u_x/in"), sorted(&["u_x/c/A"]));
-    assert_eq!(through("u_x/out"), sorted(&["gd/A", "gb/A"]));
+    assert_eq!(through("u_x/out"), sorted(&["gb/A"]));
+}
+
+/// `u` has two inputs, `in1` and `in2`, on the same net of the parent, and inside the inverter
+/// `c1` is on `in1` and `c2` on `in2`.
+#[test]
+fn two_pins_of_one_instance_on_one_net_lead_to_their_own_sinks() {
+    let mut fx = Fixture::new();
+    let inv = fx.cell("INV");
+    let top = fx.top;
+    fx.edit(|t| {
+        let sub = t.add_module("sub");
+        let (m1, m2) = (t.add_net("m1", sub).unwrap(), t.add_net("m2", sub).unwrap());
+        let (z1, z2) = (t.add_net("z1", sub).unwrap(), t.add_net("z2", sub).unwrap());
+        for (name, net) in [("in1", m1), ("in2", m2)] {
+            let p = t.add_port(sub, name, None, PortDir::Input).unwrap();
+            t.connect_port(p, Some(net)).unwrap();
+        }
+        leaf(t, sub, "c1", inv, &[("A", m1), ("Y", z1)]);
+        leaf(t, sub, "c2", inv, &[("A", m2), ("Y", z2)]);
+        let n = t.add_net("n", top).unwrap();
+        let p = t.add_port(top, "i", None, PortDir::Input).unwrap();
+        t.connect_port(p, Some(n)).unwrap();
+        let u = t.add_inst("u", top, MasterRef::Module(sub)).unwrap();
+        for port in ["in1", "in2"] {
+            let pin = t.add_pin(u, port).unwrap();
+            t.connect(pin, Some(n)).unwrap();
+        }
+    });
+    for (pin, sink) in [("u/in1", "u/c1/A"), ("u/in2", "u/c2/A")] {
+        let (r, _) = ok(run(
+            &fx,
+            &format!("{U}set_false_path -through [get_pins {pin}]\n"),
+        ));
+        assert_eq!(
+            r.exceptions[0].through[0].pins,
+            [vertex(&fx, sink)],
+            "{pin}"
+        );
+    }
+}
+
+/// The output `out` of `u` is on a parent net that its input `in2` is on too: a path through
+/// `u/out` goes back into `u` and to `c2` inside, and on to `gb`.
+#[test]
+fn an_output_looped_back_into_its_instance_reaches_what_is_inside_by_the_other_pin() {
+    let mut fx = Fixture::new();
+    let inv = fx.cell("INV");
+    let top = fx.top;
+    fx.edit(|t| {
+        let sub = t.add_module("sub");
+        let ids: Vec<_> = ["m", "y", "m2", "z"]
+            .iter()
+            .map(|n| t.add_net(n, sub).unwrap())
+            .collect();
+        for (name, dir, net) in [
+            ("in", PortDir::Input, ids[0]),
+            ("out", PortDir::Output, ids[1]),
+            ("in2", PortDir::Input, ids[2]),
+        ] {
+            let p = t.add_port(sub, name, None, dir).unwrap();
+            t.connect_port(p, Some(net)).unwrap();
+        }
+        leaf(t, sub, "c1", inv, &[("A", ids[0]), ("Y", ids[1])]);
+        leaf(t, sub, "c2", inv, &[("A", ids[2]), ("Y", ids[3])]);
+        let (a, lp, b) = (
+            t.add_net("a", top).unwrap(),
+            t.add_net("lp", top).unwrap(),
+            t.add_net("b", top).unwrap(),
+        );
+        let p = t.add_port(top, "i", None, PortDir::Input).unwrap();
+        t.connect_port(p, Some(a)).unwrap();
+        let o = t.add_port(top, "o", None, PortDir::Output).unwrap();
+        t.connect_port(o, Some(b)).unwrap();
+        leaf(t, top, "gb", inv, &[("A", lp), ("Y", b)]);
+        let u = t.add_inst("u", top, MasterRef::Module(sub)).unwrap();
+        for (port, net) in [("in", a), ("out", lp), ("in2", lp)] {
+            let pin = t.add_pin(u, port).unwrap();
+            t.connect(pin, Some(net)).unwrap();
+        }
+    });
+    let (r, _) = ok(run(
+        &fx,
+        &format!("{U}set_false_path -through [get_pins u/out]\n"),
+    ));
+    let mut want = vec![vertex(&fx, "gb/A"), vertex(&fx, "u/c2/A")];
+    want.sort_unstable();
+    let mut got = r.exceptions[0].through[0].pins.clone();
+    got.sort_unstable();
+    assert_eq!(got, want);
 }
 
 /// As `crossing`, and the inverter `d` inside `u_x` also reads the net the pin `out` is on.

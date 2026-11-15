@@ -80,17 +80,7 @@ pub(super) enum Obj {
 }
 
 /// A hierarchy pin that a lookup found.
-#[derive(Clone, Debug)]
-pub(super) struct HierRec {
-    /// The name of the pin.
-    pub(super) name: String,
-    /// The flat net the pin is on.
-    pub(super) net: u32,
-    /// Whether the net enters the instance at the pin.
-    pub(super) input: bool,
-    /// The instance the pin belongs to.
-    pub(super) scope: String,
-}
+pub(super) type HierRec = HierPin;
 
 /// What a hierarchy pin stands for in the list being resolved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -285,12 +275,7 @@ impl Cx<'_> {
             .hier_ix
             .entry((h.name.clone(), h.net))
             .or_insert_with(|| {
-                self.hiers.push(HierRec {
-                    name: h.name,
-                    net: h.net,
-                    input: h.input,
-                    scope: h.scope,
-                });
+                self.hiers.push(h);
                 u32::try_from(self.hiers.len() - 1).unwrap_or(u32::MAX)
             });
         Obj::Hier(at)
@@ -308,27 +293,20 @@ impl Cx<'_> {
         }
     }
 
-    /// The sinks of the net `net` on the far side of the border of the instance `scope`: the
-    /// sinks inside it for an input pin of the instance, the sinks outside for an output pin.
-    pub(super) fn far_side(&self, net: u32, scope: &str, input: bool) -> Vec<SrcPin> {
+    /// The sinks that the hierarchy pin `h` stands for: those of its flat net that the hierarchy
+    /// reaches on the far side of its border ([`ObjectIndex::hier_far`]).
+    pub(super) fn far_side(&self, h: &HierPin) -> Vec<SrcPin> {
         let g = self.g;
-        let n = net as usize;
-        if n >= g.nets.driver.len() || n >= g.nets.sinks.rows() {
+        let n = h.net as usize;
+        if n >= g.nets.sinks.rows() {
             return Vec::new();
         }
-        let inside = |p: SrcPin| {
-            self.src
-                .name(ObjRef::Pin(p))
-                .strip_prefix(scope)
-                .is_some_and(|rest| rest.starts_with('/'))
-        };
-        let mut out: Vec<SrcPin> = g
-            .nets
-            .sinks
-            .row(n)
-            .iter()
-            .map(|&s| g.vertex_src[s as usize])
-            .filter(|&p| inside(p) == input)
+        let sinks = g.nets.sinks.row(n);
+        let mut out: Vec<SrcPin> = self
+            .src
+            .hier_far(h)
+            .into_iter()
+            .filter(|&p| g.vertex(p).is_some_and(|v| sinks.binary_search(&v).is_ok()))
             .collect();
         out.sort_unstable();
         out.dedup();
@@ -358,7 +336,7 @@ impl Cx<'_> {
                 out.push(Obj::Src(ObjRef::Net(h.net)));
                 continue;
             }
-            let pins = self.far_side(h.net, &h.scope, h.input);
+            let pins = self.far_side(&h);
             if pins.is_empty() {
                 let text = h.name.clone();
                 self.empty(

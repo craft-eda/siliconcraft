@@ -37,6 +37,18 @@ pub struct ReadSdcParams {
     pub unresolved: Vec<SdcUnresolved>,
 }
 
+/// Whether `file` ends with the path `end` by whole components, a `.` component left out of
+/// both (`./a/x.sdc` names `a/x.sdc`).
+fn ends_with_components(file: &str, end: &str) -> bool {
+    let norm = |p: &str| -> std::path::PathBuf {
+        std::path::Path::new(p)
+            .components()
+            .filter(|c| !matches!(c, std::path::Component::CurDir))
+            .collect()
+    };
+    norm(file).ends_with(norm(end))
+}
+
 /// A command of an SDC file that `io.read_sdc` leaves out.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -270,7 +282,7 @@ params = { files = ["crates/sc-app/help/data/flat.sdc"] }
                 .skips
                 .iter()
                 .enumerate()
-                .filter(|(_, s)| std::path::Path::new(file).ends_with(&s.file))
+                .filter(|(_, s)| ends_with_components(file, &s.file))
                 .map(|(i, s)| {
                     used[i] = true;
                     sdc::Skip {
@@ -690,6 +702,14 @@ mod tests {
             json!({"files": [sdc], "skips": [skip("data.sdc")]}),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_skip_file_is_matched_without_dot_components() {
+        assert!(super::ends_with_components("/w/a/x.sdc", "./a/x.sdc"));
+        assert!(super::ends_with_components("./w/./a/x.sdc", "a/x.sdc"));
+        assert!(!super::ends_with_components("/w/ba/x.sdc", "./a/x.sdc"));
+        assert!(!super::ends_with_components("/w/data.sdc", "./a.sdc"));
     }
 
     #[test]

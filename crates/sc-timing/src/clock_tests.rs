@@ -1964,19 +1964,93 @@ fn a_through_list_of_a_split_pad_covers_the_driver_side_and_the_end_of_the_port(
         ends_at_io("set_false_path -through [get_pins u_cap/D]\n"),
         0
     );
-    // `-from` the pad cell: the driver side of its pin is among the start pins, and the cell
-    // is not reported as one that starts no path.
+    // `-from` the pad cell starts no path on a combinational pad: a false path leaves the
+    // cell out (`TIM0253`) and a maximum delay is refused (`TIM0251`), as for any such cell.
     let sdc = format!("{HEAD}{PAD_SDC}set_false_path -from [get_cells u_pad]\n");
-    let (t, diags) = timer(&snap, &sdc);
-    assert!(!codes(&diags).contains(&"TIM0253"), "{diags:?}");
-    let drive = t.graph().shadows.iter().find(|s| !s.end).unwrap().vertex;
-    let ex = &t.resolved().exceptions;
-    assert_eq!(ex.len(), 2, "one for each check");
-    assert!(
-        ex[0]
-            .from
-            .cell_pins
-            .contains(&crate::types::VertexId(drive))
+    let (_, diags) = timer(&snap, &sdc);
+    assert!(codes(&diags).contains(&"TIM0253"), "{diags:?}");
+    let sdc = format!("{HEAD}{PAD_SDC}set_max_delay 100 -from [get_cells u_pad]\n");
+    let e = crate::timer::tests::timer_with(&snap, &sdc, &knobs())
+        .err()
+        .unwrap();
+    assert_eq!(e.code().as_str(), "TIM0251", "{e:?}");
+}
+
+/// The core drives a pad of the module `ring` through `a`; the pad pin `IO` is on the inout port
+/// `pad` of `ring`, which is on the net of the inout port `io` of the top.
+fn ringed_pad() -> sc_db::Db {
+    use sc_db::MasterRef;
+    let libs = crate::timer::tests::libs();
+    let bio = libs.cell("BIO").unwrap();
+    let mut db = sc_db::Db::new();
+    let mut t = db.begin();
+    t.set_libs(libs).unwrap();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    let ring = t.add_module("ring");
+    let (ra, rp, ry) = (
+        t.add_net("ra", ring).unwrap(),
+        t.add_net("rp", ring).unwrap(),
+        t.add_net("ry", ring).unwrap(),
+    );
+    for (name, dir, net) in [("a", PortDir::Input, ra), ("pad", PortDir::Inout, rp)] {
+        let p = t.add_port(ring, name, None, dir).unwrap();
+        t.connect_port(p, Some(net)).unwrap();
+    }
+    let u_pad = t.add_inst("u_pad", ring, MasterRef::LibCell(bio)).unwrap();
+    for (pin, net) in [("A", ra), ("IO", rp), ("Y", ry)] {
+        let q = t.add_pin(u_pad, pin).unwrap();
+        t.connect(q, Some(net)).unwrap();
+    }
+    let (nd, nio) = (
+        t.add_net("n_d", top).unwrap(),
+        t.add_net("n_io", top).unwrap(),
+    );
+    for (name, dir, net) in [("d", PortDir::Input, nd), ("io", PortDir::Inout, nio)] {
+        let p = t.add_port(top, name, None, dir).unwrap();
+        t.connect_port(p, Some(net)).unwrap();
+    }
+    let ur = t.add_inst("u_ring", top, MasterRef::Module(ring)).unwrap();
+    for (port, net) in [("a", nd), ("pad", nio)] {
+        let q = t.add_pin(ur, port).unwrap();
+        t.connect(q, Some(net)).unwrap();
+    }
+    t.add_constraints(
+        "t.sdc",
+        crate::timer::tests::parse(
+            "set_units -time ps -capacitance fF\ncreate_clock -name v -period 1000\n\
+             set_input_delay 10 -clock v [get_ports d]\nset_output_delay 20 -clock v [get_ports io]\n",
+        )
+        .cmds,
+    )
+    .unwrap();
+    let _ = t.commit("design");
+    db
+}
+
+/// A `-through` of an inout hierarchy pin of a pad covers both sides of the border and the
+/// port end of the split port: the path core, pad, port is through it.
+#[test]
+fn a_through_inout_hierarchy_pin_covers_the_path_into_the_port_of_a_split_pad() {
+    let ends_at_io = |through: &str| {
+        let mut db = ringed_pad();
+        if !through.is_empty() {
+            let mut t = db.begin();
+            t.add_constraints("x.sdc", crate::timer::tests::parse(through).cmds)
+                .unwrap();
+            let _ = t.commit("through");
+        }
+        let mut t = pad_timer(&db, false, "none");
+        assert_ne!(t.graph().shadows.len(), 0);
+        all_paths(&mut t)
+            .iter()
+            .filter(|p| p.endpoint_name == "io")
+            .count()
+    };
+    assert_ne!(ends_at_io(""), 0);
+    assert_eq!(
+        ends_at_io("set_false_path -through [get_pins u_ring/pad]\n"),
+        0
     );
 }
 

@@ -254,6 +254,10 @@ impl ObjectIndex for Recording<'_> {
         Ok(found)
     }
 
+    fn hier_far(&self, pin: &HierPin) -> Vec<SrcPin> {
+        self.inner.hier_far(pin)
+    }
+
     fn name(&self, obj: ObjRef) -> String {
         self.inner.name(obj)
     }

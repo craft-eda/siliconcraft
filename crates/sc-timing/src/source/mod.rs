@@ -204,12 +204,22 @@ pub struct HierPin {
     pub name: String,
     /// The flat net the pin is on.
     pub net: u32,
-    /// Whether the pin is an input of its instance: the net enters the instance there. An
-    /// output pin leaves it.
-    pub input: bool,
-    /// The name of the instance the pin belongs to: the pins of the flat netlist whose names
-    /// start with it and `/` are inside the instance.
-    pub scope: String,
+    /// The row of the pin of the instance in the design: the source finds what the pin leads
+    /// to in the hierarchy it keeps ([`ObjectIndex::hier_far`]).
+    pub pin: u32,
+    /// The direction of the port of the module that the pin is on.
+    pub dir: HierDir,
+}
+
+/// The direction of a hierarchy pin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum HierDir {
+    /// The net enters the instance.
+    Input,
+    /// The net leaves the instance.
+    Output,
+    /// Both.
+    Inout,
 }
 
 /// Name lookup for constraint resolution, limited to what the source names.
@@ -239,6 +249,16 @@ pub trait ObjectIndex: Send + Sync {
     /// `TIM0107` when the budget runs out.
     fn hier_pins(&self, _pattern: &Pattern, _budget: &mut u64) -> Result<Vec<HierPin>, Diagnostic> {
         Ok(Vec::new())
+    }
+
+    /// The pins that the hierarchy pin `pin` stands for on the far side of its border, derived
+    /// from the hierarchy the source keeps. An input pin: what the net of its port reaches
+    /// inside the instance without leaving by another port. An output pin: what the net of the
+    /// pin reaches in the parent (other instances, the ports of the parent and what they reach
+    /// further up), also back into the same instance by another pin. An inout pin: both. Cell
+    /// pins and ports of the design, drivers among them; the caller keeps the sinks.
+    fn hier_far(&self, _pin: &HierPin) -> Vec<SrcPin> {
+        Vec::new()
     }
 
     /// The name of an object, with `/` between the levels of the hierarchy.

@@ -587,7 +587,7 @@ impl Cx<'_> {
                 // A pin of a module instance stands for the pins across its border.
                 Obj::Hier(i) => {
                     let h = self.hiers[i as usize].clone();
-                    let pins = self.far_side(h.net, &h.scope, h.input);
+                    let pins = self.far_side(&h);
                     let mut on: Vec<VertexId> = Vec::new();
                     for p in pins {
                         on.extend(self.g.vertex(p).map(VertexId));
@@ -598,6 +598,15 @@ impl Cx<'_> {
                                 .filter(|&v| self.g.is_end(v))
                                 .map(VertexId),
                         );
+                    }
+                    // A bidirectional pin leads to the added nets of its net as well: the port
+                    // end of a split port is reached there.
+                    if h.dir == crate::source::HierDir::Inout {
+                        for added in self.g.split_nets_of(h.net) {
+                            let added = added as usize;
+                            on.push(VertexId(self.g.nets.driver[added]));
+                            on.extend(self.g.nets.sinks.row(added).iter().map(|&s| VertexId(s)));
+                        }
                     }
                     if on.is_empty() {
                         self.off_graph(k, c, role, &format!("hierarchy pin `{}`", h.name));
@@ -697,9 +706,9 @@ impl Cx<'_> {
                         .copied()
                         .filter(|&v| role == Role::Through || self.fits(v, role))
                         .collect();
-                    // The driver sides of the split pins of the cell: its pins in `-through`,
-                    // the start of the paths a pad drives in `-from`.
-                    if role != Role::To {
+                    // The driver sides of the split pins of the cell are pins of the cell in
+                    // `-through`. In `-from` they start no path: only the pins that fit do.
+                    if role == Role::Through {
                         for &v in &on {
                             let pin = self.g.vertex_src[v.0 as usize];
                             fit.extend(

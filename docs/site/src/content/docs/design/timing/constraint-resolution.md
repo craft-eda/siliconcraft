@@ -40,7 +40,23 @@ A bare name with `*` or `?` is a pattern: it names every object of the kinds of 
 
 A hierarchy pin stands for the crossing of its net at the border of its instance, not for the whole flat net: the net is driven inside the instance or outside it, and the pin is the pins of the net on the other side. In a `-through` list it is those pins (an input pin of an instance gives the sinks inside, an output pin the sinks outside), so the paths that stay on one side of the border do not pass it; a clock defined at a hierarchy pin (`create_clock`, the target of `create_generated_clock`) enters at those pins and reaches no sink on the driver side. Any other command that takes pins takes the pin that drives the net.
 
-A row of the flow (`io.read_sdc` `unresolved`, stored as `Cmd::KnownMissing`) declares that objects of a name cannot exist in the netlist. The row is a pattern for the whole name that the file looks up, and `*` and `?` stay in one level of the hierarchy (the path-aware mode of `sc_io::glob`), so a row names as many levels as it has `/` and cannot hide a typo of a pin that exists. A pattern or a bare name that finds nothing and matches a row is the note `TIM0228` naming the object, the row and its reason, in place of `TIM0201`; the object is left out of its list. A command with no object left is dropped only where that makes the timing more pessimistic: a timing exception, `set_case_analysis`, `set_ideal_network`, `set_sense`, a clock gating check disable or `set_clock_groups`. Any other command (a clock, a delay, a latency, an uncertainty, a load, a drive) is the error `TIM0232`, and a clock that loses some of its sources is the warning `TIM0233`. An object that no row covers stays `TIM0201`.
+A row of the flow (`io.read_sdc` `unresolved`, stored as `Cmd::KnownMissing`) declares that objects of a name cannot exist in the netlist. The row is a pattern for the whole name that the file looks up, and `*` and `?` stay in one level of the hierarchy (the path-aware mode of `sc_io::glob`), so a row names as many levels as it has `/` and cannot hide a typo of a pin that exists. A pattern or a bare name that finds nothing and matches a row is the note `TIM0228` naming the object, the row and its reason, in place of `TIM0201`; the object is left out of its list. A command keeps every list: a list that loses all its objects drops the whole command and never the list alone (a false path without its `-through` would cover every path). What dropping or narrowing does, and its severity:
+
+| Command | List loses all objects | List loses some objects | Reason |
+| --- | --- | --- | --- |
+| false path | dropped, warning `TIM0240` | narrower, warning `TIM0239` | without it more paths are timed (setup and hold) |
+| multicycle path for `-hold` alone | dropped, warning `TIM0240` | narrower, warning `TIM0239` | the hold check keeps its default, the stricter one |
+| multicycle path for setup or both | error `TIM0232` | warning `TIM0239` | dropped, its setup relaxation is lost; kept for its `-hold` companion alone it would leave hold optimistic |
+| maximum or minimum delay | error `TIM0232` | warning `TIM0239` | a limit that is not checked loosens setup (hold for a minimum) |
+| `set_case_analysis` | dropped, warning `TIM0240` | warning `TIM0239` | without the constant more paths are timed |
+| `set_sense` | dropped, warning `TIM0240` | warning `TIM0239` | the clock keeps more paths and both polarities |
+| clock gating check disable | dropped, warning `TIM0240` | warning `TIM0239` | the timer makes no gating checks |
+| `set_clock_groups` | dropped, warning `TIM0240` | warning `TIM0239` | without it paths between the clocks are timed |
+| `set_ideal_network` | error `TIM0232` | warning `TIM0239` | on a propagated clock the network delay is not one-sided |
+| clock, generated clock | error `TIM0232` | warning `TIM0233` (sources) | the clock is undefined or has fewer sources |
+| delay, latency, uncertainty, load, drive, design-rule limit, propagated clock | error `TIM0232` | warning `TIM0239` | the constraint is missing, so the timing is optimistic |
+
+The notes `TIM0228` stay as the detail of each object. An object that no row covers stays `TIM0201`.
 
 A resolution that fails reports every diagnostic of the resolution, the case analysis included, in the order of the constraints; the error that stands for the failure is the first error, and the other diagnostics ride on it (`Diagnostic::with_related`, `sc_timing::timer::problems`), which the commands that build a timer emit before returning it.
 

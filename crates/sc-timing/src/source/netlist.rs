@@ -31,7 +31,7 @@ use sc_kernel::Job;
 use super::build::{BuildFailure, FlatNetlist};
 use super::rejoin::{self, Boundary, NetEdit};
 use super::{
-    GraphInput, HierPin, Names, ObjKinds, ObjRef, ObjectIndex, PinKind, QueryKind, SrcPin,
+    GraphInput, HierDir, HierPin, Names, ObjKinds, ObjRef, ObjectIndex, PinKind, QueryKind, SrcPin,
     SrcPinRec, TimingSource,
 };
 use crate::build::checkpoint;
@@ -60,13 +60,32 @@ pub struct NetlistSource {
     members: OnceLock<Vec<Vec<u32>>>,
     /// The flat nets of the pins of module instances by name, built on the first lookup of
     /// one and dropped by every topology edit.
-    hier: OnceLock<BTreeMap<String, Vec<(u32, bool)>>>,
+    hier: OnceLock<BTreeMap<String, Vec<HierRow>>>,
+    /// The adjacency of the hierarchy that the far side of a hierarchy pin is read from, built
+    /// on the first one and dropped by every topology edit.
+    hier_adj: OnceLock<HierAdj>,
     /// The joins across module boundaries, made on the first topology edit that touches them.
     boundary: Option<Boundary>,
 }
 
-/// A hierarchy pin name with its flat nets, each with whether the net enters the instance there.
-type HierEntry<'a> = (&'a String, &'a Vec<(u32, bool)>);
+/// A hierarchy pin of a name: its flat net, its row in the design and its direction.
+#[derive(Clone, Copy)]
+struct HierRow {
+    flat: u32,
+    pin: u32,
+    dir: HierDir,
+}
+
+type HierEntry<'a> = (&'a String, &'a Vec<HierRow>);
+
+/// The adjacency of the hierarchy: the pins on each net, the ports on each net and the ports by
+/// module, name and bit. One pass over the pins and the ports.
+struct HierAdj {
+    pins: sc_db::Csr,
+    ports_of_net: std::collections::HashMap<u32, Vec<u32>>,
+    port_by: std::collections::HashMap<(u32, u32, i32), u32>,
+    inst_of_module: std::collections::HashMap<u32, u32>,
+}
 
 /// The first placed I/O pin of each port, or `NONE`; indexed by port.
 fn port_io(d: &Design) -> Vec<u32> {
@@ -146,6 +165,7 @@ impl NetlistSource {
             literal: Default::default(),
             members: OnceLock::new(),
             hier: OnceLock::new(),
+            hier_adj: OnceLock::new(),
             boundary: None,
         })
     }
@@ -164,6 +184,7 @@ impl NetlistSource {
             literal: Default::default(),
             members: OnceLock::new(),
             hier: OnceLock::new(),
+            hier_adj: OnceLock::new(),
             boundary: None,
         })
     }
@@ -308,6 +329,7 @@ impl NetlistSource {
         let (added, removed) = (&topo.added, &topo.removed);
         let new = &snap.design;
         self.hier = OnceLock::new();
+        self.hier_adj = OnceLock::new();
         // The names that go, read before the rows go.
         let mut gone: Vec<(QueryKind, ObjRef, String)> =
             removed.iter().flat_map(|&i| self.edit_objects(i)).collect();
@@ -703,6 +725,157 @@ impl NetlistSource {
         (cell != NONE).then_some(cell)
     }
 
+    fn adj(&self) -> &HierAdj {
+        self.hier_adj.get_or_init(|| {
+            let d = &self.d;
+            let mut ports_of_net: std::collections::HashMap<u32, Vec<u32>> =
+                std::collections::HashMap::new();
+            let mut port_by = std::collections::HashMap::new();
+            for p in 0..d.ports.len() {
+                let id = PortId::new(p);
+                if !d.ports.is_alive(id) {
+                    continue;
+                }
+                if let Some(n) = d.ports.net_of(id) {
+                    ports_of_net.entry(n.raw()).or_default().push(p);
+                }
+                port_by
+                    .entry((
+                        d.ports.module.get(p).raw(),
+                        d.ports.name.get(p).raw(),
+                        d.ports.bit_of(id).unwrap_or(i32::MIN),
+                    ))
+                    .or_insert(p);
+            }
+            // A module has one instance: a shared module is refused when the source is built.
+            let mut inst_of_module = std::collections::HashMap::new();
+            for i in 0..d.insts.len() {
+                if d.insts.is_alive(InstId::new(i))
+                    && let MasterRef::Module(m) = *d.insts.master.get(i)
+                {
+                    inst_of_module.insert(m.raw(), i);
+                }
+            }
+            HierAdj {
+                pins: d.net_pins(),
+                ports_of_net,
+                port_by,
+                inst_of_module,
+            }
+        })
+    }
+
+    /// The port of the module of an instance that pin `p` is on.
+    fn port_of_pin(&self, adj: &HierAdj, p: u32) -> Option<u32> {
+        let inst = self.d.pins.inst.get(p).raw();
+        let MasterRef::Module(m) = *self.d.insts.master.get(inst) else {
+            return None;
+        };
+        let bit = self
+            .d
+            .pins
+            .bit_of(sc_core::id::PinId::new(p))
+            .unwrap_or(i32::MIN);
+        adj.port_by
+            .get(&(m.raw(), self.d.pins.port.get(p).raw(), bit))
+            .copied()
+    }
+
+    fn pin_dir(&self, adj: &HierAdj, p: u32) -> HierDir {
+        match self.port_of_pin(adj, p).map(|q| *self.d.ports.dir.get(q)) {
+            Some(PortDir::Output) => HierDir::Output,
+            Some(PortDir::Inout) => HierDir::Inout,
+            _ => HierDir::Input,
+        }
+    }
+
+    /// The net inside the module that the port of pin `p` is connected to.
+    fn child_net(&self, adj: &HierAdj, p: u32) -> Option<u32> {
+        let q = self.port_of_pin(adj, p)?;
+        self.d.ports.net_of(PortId::new(q)).map(NetId::raw)
+    }
+
+    /// What net `net` reaches inside its module: its cell pins, and into the instances on it
+    /// by their input pins; not out by a port of the module.
+    fn down(
+        &self,
+        adj: &HierAdj,
+        net: u32,
+        seen: &mut std::collections::HashSet<u32>,
+        out: &mut Vec<SrcPin>,
+    ) {
+        if !seen.insert(net) {
+            return;
+        }
+        for q in adj.pins.row(net as usize) {
+            let q = q.raw();
+            if self.leaf_pin(q).is_some() {
+                out.push(SrcPin(q));
+            } else if self.pin_dir(adj, q) != HierDir::Output
+                && let Some(c) = self.child_net(adj, q)
+            {
+                self.down(adj, c, seen, out);
+            }
+        }
+    }
+
+    /// What net `net` reaches from its module outwards: its cell pins, the instances on it by
+    /// their input pins (`skip` is the pin that was left by), the ports of the top module, and
+    /// the net the instance of the module has on a port of the module.
+    fn up(
+        &self,
+        adj: &HierAdj,
+        net: u32,
+        skip: Option<u32>,
+        seen: &mut std::collections::HashSet<u32>,
+        out: &mut Vec<SrcPin>,
+    ) {
+        if !seen.insert(net) {
+            return;
+        }
+        for q in adj.pins.row(net as usize) {
+            let q = q.raw();
+            if Some(q) == skip {
+                continue;
+            }
+            if self.leaf_pin(q).is_some() {
+                out.push(SrcPin(q));
+            } else if self.pin_dir(adj, q) != HierDir::Output
+                && let Some(c) = self.child_net(adj, q)
+            {
+                self.down(adj, c, seen, out);
+            }
+        }
+        for &port in adj.ports_of_net.get(&net).into_iter().flatten() {
+            let id = PortId::new(port);
+            if *self.d.ports.dir.get(port) == PortDir::Input {
+                continue;
+            }
+            let module = *self.d.ports.module.get(port);
+            if Some(module) == self.d.top {
+                out.push(SrcPin(self.flat.pin_base + port));
+                continue;
+            }
+            // The instance of the module has a pin of this port on a net of its parent.
+            let Some(&inst) = adj.inst_of_module.get(&module.raw()) else {
+                continue;
+            };
+            let (name, bit) = (
+                self.d.ports.name.get(port).raw(),
+                self.d.ports.bit_of(id).unwrap_or(i32::MIN),
+            );
+            for pin in self.d.pins_of(InstId::new(inst)) {
+                let bit_of = self.d.pins.bit_of(pin).unwrap_or(i32::MIN);
+                if self.d.pins.port.get(pin.raw()).raw() == name
+                    && bit_of == bit
+                    && let Some(n2) = *self.d.pins.net.get(pin.raw())
+                {
+                    self.up(adj, n2.raw(), Some(pin.raw()), seen, out);
+                }
+            }
+        }
+    }
+
     fn pin_name(&self, pin: SrcPin) -> String {
         if pin.0 >= self.flat.pin_base {
             return self.port_name(pin.0 - self.flat.pin_base);
@@ -873,18 +1046,8 @@ impl ObjectIndex for NetlistSource {
             )
         };
         let map = self.hier.get_or_init(|| {
-            let mut m: BTreeMap<String, Vec<(u32, bool)>> = BTreeMap::new();
-            // The direction of each port of a module by its name, in one pass over the ports.
-            let mut outputs: std::collections::HashSet<(u32, u32)> =
-                std::collections::HashSet::new();
-            for p in 0..self.d.ports.len() {
-                if *self.d.ports.dir.get(p) == PortDir::Output && *self.d.ports.alive.get(p) {
-                    outputs.insert((
-                        self.d.ports.module.get(p).raw(),
-                        self.d.ports.name.get(p).raw(),
-                    ));
-                }
-            }
+            let mut m: BTreeMap<String, Vec<HierRow>> = BTreeMap::new();
+            let adj = self.adj();
             for p in 0..self.flat.pin_base {
                 if !*self.d.pins.alive.get(p) || self.leaf_pin(p).is_some() {
                     continue;
@@ -899,28 +1062,20 @@ impl ObjectIndex for NetlistSource {
                     if let Some(b) = self.d.pins.bit_of(sc_core::id::PinId::new(p)) {
                         name = format!("{name}[{b}]");
                     }
-                    // A pin of an instance of a module is an output of the instance when the
-                    // port of that name is an output of the module.
-                    let inst = self.d.pins.inst.get(p).raw();
-                    let output = match self.d.insts.master.get(inst) {
-                        MasterRef::Module(md) => {
-                            outputs.contains(&(md.raw(), self.d.pins.port.get(p).raw()))
-                        }
-                        MasterRef::LibCell(_) => false,
-                    };
-                    m.entry(name).or_default().push((flat, !output));
+                    let dir = self.pin_dir(adj, p);
+                    m.entry(name)
+                        .or_default()
+                        .push(HierRow { flat, pin: p, dir });
                 }
             }
             m
         });
         let mut hits: Vec<HierPin> = Vec::new();
-        let pin = |name: &String, (n, input): (u32, bool)| HierPin {
+        let pin = |name: &String, r: HierRow| HierPin {
             name: name.clone(),
-            net: n,
-            input,
-            scope: name
-                .rsplit_once('/')
-                .map_or(String::new(), |(s, _)| s.to_owned()),
+            net: r.flat,
+            pin: r.pin,
+            dir: r.dir,
         };
         if let Some(lit) = pattern.literal() {
             *budget = budget.checked_sub(1).ok_or_else(out_of_steps)?;
@@ -948,6 +1103,25 @@ impl ObjectIndex for NetlistSource {
         hits.sort_unstable();
         hits.dedup();
         Ok(hits)
+    }
+
+    fn hier_far(&self, h: &HierPin) -> Vec<SrcPin> {
+        let adj = self.adj();
+        let mut seen = std::collections::HashSet::new();
+        let mut out: Vec<SrcPin> = Vec::new();
+        if matches!(h.dir, HierDir::Input | HierDir::Inout)
+            && let Some(c) = self.child_net(adj, h.pin)
+        {
+            self.down(adj, c, &mut seen, &mut out);
+        }
+        if matches!(h.dir, HierDir::Output | HierDir::Inout)
+            && let Some(n) = *self.d.pins.net.get(h.pin)
+        {
+            self.up(adj, n.raw(), Some(h.pin), &mut seen, &mut out);
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     fn name(&self, obj: ObjRef) -> String {

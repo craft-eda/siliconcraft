@@ -26,9 +26,9 @@ use sc_db::constraints::{
 };
 
 use crate::codes::{
-    CLOCK_NO_WAVEFORM, CLOCK_TWICE, CONSTRAINT_UNRESOLVED, DECLARED_MISSING_DROPS,
-    DECLARED_MISSING_SOURCES, GATING_CHECK_NONE, GROUPS_ALLOW_PATHS, GROUPS_SINGLE, INVARIANT,
-    OPTIONS_CONTRADICT,
+    CLOCK_NO_WAVEFORM, CLOCK_TWICE, CONSTRAINT_UNRESOLVED, DECLARED_MISSING_DROPPED,
+    DECLARED_MISSING_DROPS, DECLARED_MISSING_POINTS, DECLARED_MISSING_SOURCES, GATING_CHECK_NONE,
+    GROUPS_ALLOW_PATHS, GROUPS_SINGLE, INVARIANT, OPTIONS_CONTRADICT,
 };
 use crate::delay::PackedLib;
 use crate::graph::Graph;
@@ -441,23 +441,36 @@ fn els_of(el: EarlyLate) -> &'static [El] {
     }
 }
 
-/// Whether a command that is not applied for want of objects only makes the timing more
-/// pessimistic: a timing exception, a constant, an ideal network, a sense, a clock gating check
-/// or a clock group. Any other command (a clock, a delay, a latency, an uncertainty, a load, a
-/// drive, a design-rule limit, a propagated clock) makes the timing optimistic or leaves a
-/// clock undefined.
+/// Whether a command that is not applied for want of objects can only make the timing more
+/// pessimistic, so that a flow may declare its objects missing and the command goes. The reason
+/// for each kind:
+///
+/// - a false path: without it more paths are timed;
+/// - a multicycle path with `-hold` alone: the hold check keeps its default, which is the
+///   stricter one for a hold multicycle; a setup multicycle (or one for both) is not on the
+///   list, since its `-hold` companion alone would be optimistic for hold;
+/// - `set_case_analysis`: without the constant more paths are timed;
+/// - `set_sense`: a stop or a polarity that is not applied gives the clock more paths and both
+///   polarities;
+/// - the clock gating check disable: the timer makes no gating checks, so it changes nothing;
+/// - `set_clock_groups`: without it paths between the clocks are timed.
+///
+/// Not on the list: a maximum or minimum delay (without it a limit is not checked, which
+/// loosens), `set_ideal_network` (on a propagated clock the network is not one-sided), and
+/// a clock, a delay, a latency, an uncertainty, a load, a drive, a design-rule limit and a
+/// propagated clock (each makes the timing optimistic or leaves a clock undefined).
 fn pessimistic_to_drop(c: &Cmd) -> bool {
-    matches!(
-        c,
-        Cmd::SetFalsePath { .. }
-            | Cmd::SetMulticyclePath { .. }
-            | Cmd::SetMaxDelay { .. }
-            | Cmd::SetCaseAnalysis { .. }
-            | Cmd::SetIdealNetwork { .. }
-            | Cmd::SetSense { .. }
-            | Cmd::SetDisableClockGatingCheck { .. }
-            | Cmd::SetClockGroups { .. }
-    )
+    match c {
+        Cmd::SetMulticyclePath { sh, .. } => *sh == Some(SetupHold::Hold),
+        other => matches!(
+            other,
+            Cmd::SetFalsePath { .. }
+                | Cmd::SetCaseAnalysis { .. }
+                | Cmd::SetSense { .. }
+                | Cmd::SetDisableClockGatingCheck { .. }
+                | Cmd::SetClockGroups { .. }
+        ),
+    }
 }
 
 /// What a walk over the commands reads.
@@ -1004,7 +1017,21 @@ impl Cx<'_> {
             Cmd::CreateClock { .. } | Cmd::CreateGeneratedClock { .. }
         );
         if let Some(what) = dropped {
-            if !pessimistic_to_drop(&k.cmd) {
+            // A list of the command lost all its objects: the whole command goes, never the
+            // list alone (an exception without its `-through` would cover every path).
+            if pessimistic_to_drop(&k.cmd) {
+                self.diags.push(
+                    Diagnostic::new(
+                        DECLARED_MISSING_DROPPED,
+                        format!(
+                            "{what}: every object is declared missing ({}), so the command is \
+                             not applied; without it more paths are timed",
+                            named(&rows)
+                        ),
+                    )
+                    .at(self.loc_of(k)),
+                );
+            } else {
                 self.diags.push(
                     Diagnostic::new(
                         DECLARED_MISSING_DROPS,
@@ -1025,6 +1052,19 @@ impl Cx<'_> {
                     format!(
                         "the clock is defined without some of its sources, which the flow \
                          declares missing: {}",
+                        named(&rows)
+                    ),
+                )
+                .at(self.loc_of(k)),
+            );
+        } else {
+            // Every list keeps an object, so the command is narrower than the file says.
+            self.diags.push(
+                Diagnostic::new(
+                    DECLARED_MISSING_POINTS,
+                    format!(
+                        "the command is applied without some of the objects of its lists, \
+                         which the flow declares missing: {}",
                         named(&rows)
                     ),
                 )
