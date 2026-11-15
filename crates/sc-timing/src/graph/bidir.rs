@@ -134,14 +134,19 @@ pub(crate) fn expand(input: &GraphInput, lib: &PackedLib) -> Option<Expanded> {
             });
             end
         });
+        // What a pad drives: the loads of the net, the port that ends the paths and the
+        // receivers of the other bidirectional pins on the net; a pad never drives its own
+        // receiver. Each pad has one added net, and each load is a sink of it once.
         let loads: Vec<SrcPin> = net
             .sinks
             .iter()
             .copied()
             .filter(|&s| {
                 rec(s).is_some_and(|r| {
-                    matches!(r.kind, PinKind::CellIn | PinKind::OutPort)
-                        || (!by_port && r.kind == PinKind::InOutPort)
+                    matches!(
+                        r.kind,
+                        PinKind::CellIn | PinKind::OutPort | PinKind::CellInOut
+                    ) || (!by_port && r.kind == PinKind::InOutPort)
                 })
             })
             .collect();
@@ -160,7 +165,7 @@ pub(crate) fn expand(input: &GraphInput, lib: &PackedLib) -> Option<Expanded> {
                 end: false,
             });
             // The ends of the sinks ascend: the loads are pins of the input, the end is new.
-            let mut sinks = loads.clone();
+            let mut sinks: Vec<SrcPin> = loads.iter().copied().filter(|&s| s != pad.id).collect();
             sinks.extend(end);
             split_nets.push((i, u32::try_from(out.nets.len()).unwrap_or(NONE)));
             out.nets.push(SrcNet {

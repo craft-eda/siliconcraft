@@ -220,8 +220,9 @@ pub struct Graph {
     pub shadows: Vec<bidir::ShadowVertex>,
     /// The vertices of `shadows` by the pin they split, ascending: `(source pin, vertex)`.
     pub shadow_pins: Vec<(u32, u32)>,
-    /// The nets that a split added, by the net they split: `(net, added net)`, ascending. A net
-    /// that is the first of a pair is a pad net; the added nets follow every net of the source.
+    /// The nets that a split added, by the net they split: `(net, added net)`, ascending in
+    /// both columns. A net that is the first of a pair is a pad net; the added nets follow
+    /// every net of the source and are made in the order of the nets they split.
     pub pad_nets: Vec<(u32, u32)>,
     /// The nets.
     pub nets: NetTable,
@@ -353,7 +354,23 @@ impl Graph {
     /// Whether the graph split a pin of net `net`, or the net is one that a split added.
     #[must_use]
     pub fn is_pad_net(&self, net: u32) -> bool {
-        self.split_nets_of(net).next().is_some() || self.pad_nets.iter().any(|&(_, v)| v == net)
+        self.split_nets_of(net).next().is_some() || self.is_added_net(net)
+    }
+
+    /// Whether net `net` is one that a split added.
+    #[must_use]
+    pub fn is_added_net(&self, net: u32) -> bool {
+        self.pad_nets
+            .binary_search_by_key(&net, |&(_, added)| added)
+            .is_ok()
+    }
+
+    /// Whether vertex `v` is the end of a split port: where the paths that drive the port end.
+    #[must_use]
+    pub fn is_end(&self, v: u32) -> bool {
+        self.shadows
+            .binary_search_by_key(&v, |s| s.vertex)
+            .is_ok_and(|i| self.shadows[i].end)
     }
 
     /// The vertex of this graph that stands for vertex `w` of `other`, a graph of the same
@@ -364,10 +381,7 @@ impl Graph {
         match other.shadows.binary_search_by_key(&w, |s| s.vertex) {
             Ok(i) => {
                 let s = other.shadows[i];
-                self.shadows
-                    .iter()
-                    .find(|x| x.real == s.real && x.end == s.end)
-                    .map(|x| x.vertex)
+                self.shadows_of(s.real).find(|&x| self.is_end(x) == s.end)
             }
             Err(_) => self.vertex(other.vertex_src[w as usize]),
         }
@@ -377,10 +391,7 @@ impl Graph {
     /// bidirectional port: the port itself starts the paths that it feeds.
     #[must_use]
     pub fn end_vertex(&self, pin: SrcPin) -> Option<u32> {
-        self.shadows
-            .iter()
-            .find(|s| s.end && s.real == pin)
-            .map(|s| s.vertex)
+        self.shadows_of(pin).find(|&v| self.is_end(v))
     }
 
     /// The vertex of a source pin, if the graph has one.

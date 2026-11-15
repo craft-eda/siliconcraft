@@ -1479,19 +1479,16 @@ impl Timer {
         let mut fresh_para = para.fresh();
         let mut fresh = self.fresh(snap, placement, &mut fresh_para, job)?;
         fresh.update_full(job)?;
-        // The comparison matches vertices by source pin and nets by name, which a graph that
-        // split pins of pads has twice; the values below are compared all the same.
-        if self.graph.shadows.is_empty()
-            && let Some(m) = self.graph_difference(&fresh)
-        {
+        // A graph that split pins of pads has two vertices for such a pin and two nets for the
+        // net of a pad: they are matched by `Graph::counterpart` and by their place among the
+        // nets that a split added.
+        if let Some(m) = self.graph_difference(&fresh) {
             return Err(Diagnostic::new(GRAPH_MISMATCH, m));
         }
         if let Some(m) = self.value_difference(&fresh) {
             return Err(Diagnostic::new(INCR_MISMATCH, m));
         }
-        if self.graph.shadows.is_empty()
-            && let Some(m) = self.cache_difference(&fresh)
-        {
+        if let Some(m) = self.cache_difference(&fresh) {
             return Err(Diagnostic::new(CACHE_MISMATCH, m));
         }
         if let Some(m) = para_difference(para, &fresh_para) {
@@ -1516,21 +1513,20 @@ impl Timer {
     pub fn graph_difference(&self, full: &Timer) -> Option<String> {
         // An arc as the other end's pin, its kind with its model, its flags (disabled, by
         // constant propagation, cut), and for a net arc the root of its net.
-        type ArcKey = (
-            crate::source::SrcPin,
-            u8,
-            Option<ArcModel>,
-            bool,
-            bool,
-            bool,
-            u32,
-        );
+        type ArcKey = (Pin, u8, Option<ArcModel>, bool, bool, bool, u32);
         let (g, fg) = (&self.graph, &full.graph);
         let both = |what: String, a: &dyn std::fmt::Debug, b: &dyn std::fmt::Debug| {
             Some(format!(
                 "{what} is {a:?} in the patched graph and {b:?} in a fresh build"
             ))
         };
+        if g.pad_nets != fg.pad_nets {
+            return both(
+                "the nets that a split added".to_owned(),
+                &g.pad_nets,
+                &fg.pad_nets,
+            );
+        }
         if g.live() != fg.live() || g.nets.driver.len() != fg.nets.driver.len() {
             return both(
                 "the number of vertices and nets".to_owned(),
@@ -1555,7 +1551,7 @@ impl Timer {
                 ArcKind::Check(m) => (2, Some(g.models[m as usize]), NONE),
             };
             (
-                g.vertex_src[end as usize],
+                pin_role(g, end),
                 k,
                 m,
                 g.arcs.disabled[a],
@@ -1579,7 +1575,10 @@ impl Timer {
             if !fg.is_live(vid(w).0) {
                 continue;
             }
-            let Some(v) = g.vertex(fg.vertex_src[w]).map(|v| v as usize) else {
+            let Some(v) = g
+                .counterpart(fg, u32::try_from(w).unwrap_or(NONE))
+                .map(|v| v as usize)
+            else {
                 return both(
                     format!("the vertex of `{}`", full.name(vid(w))),
                     &None::<u32>,
@@ -1637,17 +1636,11 @@ impl Timer {
                 }
             }
         }
-        let by_name: BTreeMap<u32, usize> = g
-            .nets
-            .name_id
-            .iter()
-            .enumerate()
-            .map(|(n, &id)| (id, n))
-            .collect();
-        let pin = |g: &crate::graph::Graph, v: u32| (v != NONE).then(|| g.vertex_src[v as usize]);
+        let by_name = net_names(g);
+        let pin = |g: &crate::graph::Graph, v: u32| (v != NONE).then(|| pin_role(g, v));
         for m in 0..fg.nets.driver.len() {
             let name = || format!("net `{}`", full.src.names().net(fg.nets.name_id[m]));
-            let Some(&n) = by_name.get(&fg.nets.name_id[m]) else {
+            let Some(n) = counterpart_net(g, fg, &by_name, m) else {
                 return both(name(), &None::<u32>, &m);
             };
             // The order of the nets is that of a fresh build: readers go through them by index.
@@ -1833,8 +1826,8 @@ impl Timer {
             .map(|b| b.0 as usize)
             .filter(|&b| fg.arcs.to[b] == fv && class(fg, b) == class(fg, a))
             .position(|b| b == a)?;
-        let u = g.vertex(fg.vertex_src[fu as usize])?;
-        let v = g.vertex(fg.vertex_src[fv as usize])?;
+        let u = g.counterpart(fg, fu)?;
+        let v = g.counterpart(fg, fv)?;
         g.fanout
             .row(u as usize)
             .iter()
@@ -1879,17 +1872,10 @@ impl Timer {
                 return both(format!("the delay of {}", name()), &da, &db);
             }
         }
-        let by_name: BTreeMap<u32, usize> = self
-            .graph
-            .nets
-            .name_id
-            .iter()
-            .enumerate()
-            .map(|(n, &id)| (id, n))
-            .collect();
+        let by_name = net_names(&self.graph);
         for m in 0..fg.nets.driver.len() {
             let name = || format!("net `{}`", full.src.names().net(fg.nets.name_id[m]));
-            let Some(&n) = by_name.get(&fg.nets.name_id[m]) else {
+            let Some(n) = counterpart_net(&self.graph, fg, &by_name, m) else {
                 return both(format!("the load of {}", name()), &None::<u32>, &m);
             };
             let (la, lb) = (
@@ -1942,6 +1928,50 @@ impl Timer {
             return Some(format!("{m} in the patched source and a fresh one"));
         }
         None
+    }
+}
+
+/// A pin as the graph has it: its source pin and what a split made of it (0 not split, 1 the
+/// driver side of a bidirectional pin, 2 the end of a port).
+type Pin = (crate::source::SrcPin, u8);
+
+fn pin_role(g: &crate::graph::Graph, v: u32) -> Pin {
+    let role = match g.shadows.binary_search_by_key(&v, |s| s.vertex) {
+        Ok(i) => 1 + u8::from(g.shadows[i].end),
+        Err(_) => 0,
+    };
+    (g.vertex_src[v as usize], role)
+}
+
+/// The nets of `g` that a split did not add, by the key of their name.
+fn net_names(g: &crate::graph::Graph) -> BTreeMap<u32, usize> {
+    g.nets
+        .name_id
+        .iter()
+        .enumerate()
+        .filter(|&(n, _)| !g.is_added_net(u32::try_from(n).unwrap_or(NONE)))
+        .map(|(n, &id)| (id, n))
+        .collect()
+}
+
+/// The net of `g` that is net `m` of `fg`, a graph of the same design: by its name, or for a
+/// net that a split added the net that the split added at the same place for the same net.
+fn counterpart_net(
+    g: &crate::graph::Graph,
+    fg: &crate::graph::Graph,
+    by_name: &BTreeMap<u32, usize>,
+    m: usize,
+) -> Option<usize> {
+    let m32 = u32::try_from(m).unwrap_or(NONE);
+    match fg.pad_nets.binary_search_by_key(&m32, |&(_, added)| added) {
+        Ok(i) => {
+            let (parent, _) = fg.pad_nets[i];
+            g.pad_nets
+                .get(i)
+                .filter(|&&(p, _)| p == parent)
+                .map(|&(_, added)| added as usize)
+        }
+        Err(_) => by_name.get(&fg.nets.name_id[m]).copied(),
     }
 }
 

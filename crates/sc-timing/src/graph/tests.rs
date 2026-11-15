@@ -658,6 +658,100 @@ fn a_pad_pin_is_a_driver_and_a_receiver_apart_and_has_no_loop() {
     assert_eq!(from_to(v_io, true).len(), 0);
 }
 
+/// Two pads and the port on one net (as `IOA2` and `IOA3` share a net in a design): each pad
+/// drives the receiver of the other and the end of the port, and never its own receiver.
+#[test]
+fn two_pads_on_one_net_drive_each_other_and_the_port_but_not_themselves() {
+    use crate::source::PinKind;
+    let mut t = Toy::default();
+    let io = t.add_pin("io", PinKind::InOutPort, None);
+    let mut pad = |name: &str| {
+        let c = t.cell(vec![
+            (0, 1, crate::testdb::LINE),
+            (1, 2, crate::testdb::LINE),
+        ]);
+        let out_i = t.add_pin(&format!("{name}/out_i"), PinKind::CellIn, Some((c, 0)));
+        let pin = t.add_pin(
+            &format!("{name}/inout_io"),
+            PinKind::CellInOut,
+            Some((c, 1)),
+        );
+        let in_o = t.add_pin(&format!("{name}/in_o"), PinKind::CellOut, Some((c, 2)));
+        (out_i, pin, in_o)
+    };
+    let (out1, pin1, in1) = pad("pad1");
+    let (out2, pin2, in2) = pad("pad2");
+    t.add_net("pad_net", Some(io), &[pin1, pin2]);
+    let (g, d) = Graph::build_with(
+        &t.input,
+        &PackedLib::default(),
+        &Job::new(None),
+        &t,
+        0.0,
+        false,
+        false,
+    )
+    .unwrap();
+    assert!(!g.loops, "{d:?}");
+    // The end of the port and one driver side for each pad.
+    assert_eq!(g.shadows.len(), 3);
+    let end = g.end_vertex(io).unwrap();
+    let drive = |pin: SrcPin| g.shadows_of(pin).next().unwrap();
+    let (drive1, drive2) = (drive(pin1), drive(pin2));
+    let (v_pin1, v_pin2) = (g.vertex(pin1).unwrap(), g.vertex(pin2).unwrap());
+    let to = |v: u32| -> Vec<u32> {
+        g.fanout
+            .row(v as usize)
+            .iter()
+            .map(|a| g.arcs.to[a.0 as usize])
+            .collect()
+    };
+    // The driver of a pad drives the receiver of the other pad and the end of the port: the
+    // path `out_i` of pad 1 to the pin of pad 2 and on to its `in_o` exists, and the one to the
+    // pin of its own receiver does not.
+    let mut want1 = vec![v_pin2, end];
+    want1.sort_unstable();
+    let mut want2 = vec![v_pin1, end];
+    want2.sort_unstable();
+    let sorted = |mut v: Vec<u32>| {
+        v.sort_unstable();
+        v
+    };
+    assert_eq!(sorted(to(drive1)), want1);
+    assert_eq!(sorted(to(drive2)), want2);
+    assert!(!to(drive1).contains(&v_pin1) && !to(drive2).contains(&v_pin2));
+    assert!(to(v_pin2).contains(&g.vertex(in2).unwrap()));
+    assert!(to(v_pin1).contains(&g.vertex(in1).unwrap()));
+    // The cell arcs of each pad end at its driver side.
+    assert_eq!(g.fanin.row(drive1 as usize).len(), 1);
+    assert_eq!(
+        g.arcs.from[g.fanin.row(drive2 as usize)[0].0 as usize],
+        g.vertex(out2).unwrap()
+    );
+    assert_eq!(
+        g.arcs.from[g.fanin.row(drive1 as usize)[0].0 as usize],
+        g.vertex(out1).unwrap()
+    );
+    // Each pad has one added net, and each of its sinks is on it once: the loads are counted
+    // once for each driver.
+    for (pin, drv) in [(pin1, drive1), (pin2, drive2)] {
+        let nets: Vec<u32> = g
+            .pad_nets
+            .iter()
+            .filter(|&&(_, added)| g.nets.driver[added as usize] == drv)
+            .map(|&(_, added)| added)
+            .collect();
+        assert_eq!(nets.len(), 1, "{pin:?}");
+        let sinks = g.nets.sinks.row(nets[0] as usize);
+        let mut dedup = sinks.to_vec();
+        dedup.dedup();
+        assert_eq!(dedup, sinks);
+        assert_eq!(sinks.len(), 2);
+    }
+    // The pad net is one net of the source with two added nets.
+    assert_eq!(g.split_nets_of(0).count(), 2);
+}
+
 /// The net of the pad has a cell output on it as well, an analog pin: it drives the net, the
 /// port and the pad pin are sinks, and the loop through the pad is still there with one vertex
 /// for the pin. The driver side of the pin drives the port, which ends the paths.

@@ -1931,6 +1931,55 @@ fn a_false_path_to_the_port_of_a_pad_frees_the_output_paths_only() {
     assert!(paths.iter().any(|p| p.endpoint_name == "u_cap/D"));
 }
 
+/// A `-through` of a pin, a port, a net or a cell of a split pad covers the driver side of the pin
+/// and the end of the port: the path that the pad drives into the port is through it.
+#[test]
+fn a_through_list_of_a_split_pad_covers_the_driver_side_and_the_end_of_the_port() {
+    let snap = pad_loopback();
+    let ends_at_io = |through: &str| {
+        let sdc = format!("{HEAD}{PAD_SDC}{through}");
+        let (mut t, _) = timer(&snap, &sdc);
+        all_paths(&mut t)
+            .iter()
+            .filter(|p| p.endpoint_name == "io")
+            .count()
+    };
+    // Without the exception the output paths into the port are there.
+    assert_ne!(ends_at_io(""), 0);
+    for through in [
+        "[get_pins u_pad/IO]",
+        "[get_ports io]",
+        "[get_nets n_io]",
+        "[get_cells u_pad]",
+    ] {
+        assert_eq!(
+            ends_at_io(&format!("set_false_path -through {through}\n")),
+            0,
+            "{through}"
+        );
+    }
+    // A pin that the path does not pass leaves it: `u_and/B` is on the output path of the
+    // flop, and the path through `u_cap/D` is not.
+    assert_ne!(
+        ends_at_io("set_false_path -through [get_pins u_cap/D]\n"),
+        0
+    );
+    // `-from` the pad cell: the driver side of its pin is among the start pins, and the cell
+    // is not reported as one that starts no path.
+    let sdc = format!("{HEAD}{PAD_SDC}set_false_path -from [get_cells u_pad]\n");
+    let (t, diags) = timer(&snap, &sdc);
+    assert!(!codes(&diags).contains(&"TIM0253"), "{diags:?}");
+    let drive = t.graph().shadows.iter().find(|s| !s.end).unwrap().vertex;
+    let ex = &t.resolved().exceptions;
+    assert_eq!(ex.len(), 2, "one for each check");
+    assert!(
+        ex[0]
+            .from
+            .cell_pins
+            .contains(&crate::types::VertexId(drive))
+    );
+}
+
 fn pad_db() -> sc_db::Db {
     let mut db = crate::timer::tests::design_db(
         &[
@@ -2067,6 +2116,28 @@ fn a_move_in_a_design_with_a_pad_is_patched_and_equals_a_fresh_timer() {
             );
         }
     }
+}
+
+/// `timing.check_full` compares the arcs and the nets of a graph that split pins of pads with a
+/// fresh one, through `Graph::counterpart`, and finds a stale cache entry on a split vertex.
+#[test]
+fn check_full_catches_a_stale_cache_entry_on_a_split_vertex() {
+    let mut db = pad_db();
+    let mut t = pad_timer(&db, false, "none");
+    // The driver side of the pin of the pad drives the end of the port: a net arc.
+    let drive = t.graph().shadows.iter().find(|s| !s.end).unwrap().vertex;
+    let a = t.graph().fanout.row(drive as usize)[0].0 as usize;
+    // A stale delay that nothing reads: every value agrees, the cache does not.
+    t.corrupt_arc_delay(a, false);
+    move_inst(&mut db, "u_and", 92_000);
+    let e = t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap_err();
+    assert_eq!(*e.code(), crate::codes::CACHE_MISMATCH, "{e:?}");
+    assert!(
+        e.message.contains("from `u_pad/IO` to `io` is ")
+            && e.message.starts_with("the delay of arc "),
+        "{}",
+        e.message
+    );
 }
 
 fn pin_of(db: &sc_db::Db, inst: &str, pin: &str) -> sc_core::id::PinId {
