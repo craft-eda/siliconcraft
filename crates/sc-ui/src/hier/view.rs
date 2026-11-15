@@ -626,8 +626,8 @@ fn dim_of(matched: bool, t: &sc_craft_adapter::theme::Tokens) -> Color32 {
 
 /// The instance name and the module of a tree row in `width`: both whole when they fit; else the
 /// module cut at its end (at least one character before the ellipsis); else the module left out
-/// and the name cut in its middle, keeping its leaf (the part after the last `.`) and as much of
-/// its start as fits (`gen_cache_wt…i_cache_subsystem`). `gap` is the width of the space between.
+/// and the name cut in its middle, keeping its leaf (the part after the last `.` or `/`, with that separator) and as much of
+/// its start as fits (`gen_cache_….i_cache_subsystem`). `gap` is the width of the space between.
 #[must_use]
 pub fn fit_instance(
     name: &str,
@@ -654,27 +654,11 @@ pub fn fit_instance(
     (middle_cut(name, width, measure_name), None)
 }
 
-/// `name` cut in its middle to `width`: its leaf (after the last `.`, else its second half) kept
-/// whole when it fits with the ellipsis, and as much of its start before the ellipsis as fits.
+/// `name` cut to `width` by the rule of [`sc_core::fit_name::fit_name`]: its leaf (after the last
+/// `.` or `/`) whole behind as much of its start as fits, the separator after the ellipsis.
 #[must_use]
 pub fn middle_cut(name: &str, width: f32, measure: &dyn Fn(&str) -> f32) -> String {
-    let chars: Vec<(usize, char)> = name.char_indices().collect();
-    let leaf_at = name
-        .rfind('.')
-        .map_or_else(|| chars.get(chars.len() / 2).map_or(0, |c| c.0), |i| i + 1);
-    let leaf = &name[leaf_at..];
-    let tail = format!("…{leaf}");
-    if measure(&tail) > width {
-        // Not even the leaf: as much of its end as fits.
-        let at: Vec<usize> = leaf.char_indices().map(|c| c.0).collect();
-        let end = |k: usize| format!("…{}", &leaf[at[at.len() - k]..]);
-        return last_fit(1, at.len() + 1, |k| measure(&end(k)) <= width)
-            .map_or_else(|| "…".to_owned(), end);
-    }
-    // As many characters of the start before the leaf as fit.
-    let before = chars.iter().take_while(|c| c.0 < leaf_at).count();
-    let head = |k: usize| format!("{}…{leaf}", &name[..chars[k].0]);
-    last_fit(1, before, |k| measure(&head(k)) <= width).map_or(tail, head)
+    sc_core::fit_name::fit_name(name, width, measure)
 }
 
 /// The largest `k` in `lo..hi` with `fits(k)`, for a `fits` that holds up to some `k` and not
@@ -1226,7 +1210,7 @@ mod tests {
         let cut = middle_cut(&name, 40.0, &measure);
         assert_eq!(cut.chars().count(), 40, "{cut}");
         assert!(
-            cut.ends_with("…leaf_i") && cut.starts_with("gen_x"),
+            cut.ends_with("….leaf_i") && cut.starts_with("gen_x"),
             "{cut}"
         );
         assert!(calls.get() <= 12, "{} measurements", calls.get());
@@ -1242,7 +1226,7 @@ mod tests {
         assert_eq!(n, "ex_stage_i");
         assert_eq!(m.map(|m| m.chars().count()), Some(88));
         assert!(calls.get() <= 14, "{} measurements", calls.get());
-        assert_eq!(middle_cut("abcdef.ghijkl", 4.0, &measure), "…jkl");
+        assert_eq!(middle_cut("abcdef.ghijkl", 4.0, &measure), "…");
     }
 
     /// F1: the positions of the server are marked where the characters are on the row, also in a
@@ -1771,7 +1755,7 @@ mod tests {
         let long = "gen_cache_wt.i_cache_subsystem";
         let cut = head_text(long, 32_097, 40.0, &m);
         assert!(
-            cut.ends_with("…i_cache_subsystem · 32\u{202F}097 cells"),
+            cut.ends_with("….i_cache_subsystem · 32\u{202F}097 cells"),
             "{cut}"
         );
         assert!(m(&cut) <= 40.0, "{cut}");
@@ -1798,13 +1782,15 @@ mod tests {
             "the name fits, the module goes"
         );
         let (n, md) = fit_instance(long, "wt_cache_subsystem", 29.0, &m, 2.0, &m);
-        assert_eq!((n.as_str(), md), ("gen_cache_w…i_cache_subsystem", None));
+        assert_eq!((n.as_str(), md), ("gen_cache_….i_cache_subsystem", None));
         let (n, _) = fit_instance(long, "x", 22.0, &m, 2.0, &m);
-        assert_eq!(n, "gen_…i_cache_subsystem");
+        assert_eq!(n, "gen….i_cache_subsystem");
         assert_eq!(
             middle_cut("gen_cache_wt.i_cache_subsystem", 10.0, &m),
             "…subsystem"
         );
+        // No separator: the whole name is the leaf, so its start goes.
+        assert_eq!(middle_cut("i_cva6_lsu_wrap_long", 12.0, &m), "…u_wrap_long");
     }
 
     /// Counts the fills of `zebra` and the texts of a hit in `s`.

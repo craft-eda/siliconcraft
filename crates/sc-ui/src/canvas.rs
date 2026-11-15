@@ -968,7 +968,7 @@ const LABEL_MIN: f32 = 7.0;
 /// The steps in which the font grows from the smallest to the largest.
 const LABEL_STEP: f32 = 0.5;
 /// The fewest characters of a name that an elided label keeps.
-const LABEL_MIN_TAIL: usize = 4;
+const LABEL_MIN_TAIL: usize = sc_core::fit_name::MIN_TAIL;
 /// The width of a monospace character over its font size.
 const LABEL_ASPECT: f32 = 0.6;
 /// The distance of two lines of a label over its font size.
@@ -1159,14 +1159,14 @@ fn layout(path: &str, w: f32, h: f32) -> Option<(Vec<String>, f32)> {
     }
     let Some((k, _)) = choose(&segs, cols, lines) else {
         // The leaf alone is too long: the end of it tells the registers of a bank apart, so the
-        // start is what goes. The ellipsis takes one place; fewer than four characters are noise.
+        // start goes (a leaf with a dot keeps a start and the dot, see `fit_name`). Fewer than
+        // `MIN_TAIL` characters after the ellipsis are noise: then there is no label.
         let leaf = segs[segs.len() - 1];
         if cols < 1 + LABEL_MIN_TAIL {
             return None;
         }
-        let n = leaf.chars().count();
-        let tail: String = leaf.chars().skip(n - (cols - 1)).collect();
-        return Some((vec![format!("…{tail}")], LABEL_MIN));
+        let cut = sc_core::fit_name::fit_name(leaf, cols as f32, &|s| s.chars().count() as f32);
+        return Some((vec![cut], LABEL_MIN));
     };
     let steps = ((LABEL_MAX - LABEL_MIN) / LABEL_STEP).round() as u32;
     (0..=steps).rev().find_map(|i| {
@@ -1183,7 +1183,8 @@ fn layout(path: &str, w: f32, h: f32) -> Option<(Vec<String>, f32)> {
 /// The label of an instance in a cell of `cell_w` by `cell_h` points. The font grows with the
 /// cell, from 7 to 16 points. The text is the whole path when it fits, else `…/` and as many
 /// trailing segments as fit, broken after a `/` over as many lines as the cell holds, the leaf
-/// whole; only a leaf wider than the cell is cut to `…` and its end. A tall thin cell shows
+/// whole; only a leaf wider than the cell is cut by `fit_name` (`…` and its end, or for a dotted
+/// leaf a start, `…` and the part from the last dot). A tall thin cell shows
 /// the text turned by 90 degrees when that shows more of it. `None` when not even that fits.
 /// The result is never larger than the cell.
 fn fit_label(path: &str, cell_w: f32, cell_h: f32) -> Option<LabelFit> {
@@ -1772,6 +1773,12 @@ mod label_tests {
                 assert!(f.text.chars().count() > LABEL_MIN_TAIL, "{w}: {}", f.text);
             }
         }
+    }
+
+    #[test]
+    fn a_too_wide_leaf_with_a_dot_is_cut_by_the_rule_of_fit_name() {
+        let f = fit_label("x/held_status_q.reg_value[12]", 70.0, 12.0).unwrap();
+        assert_eq!(f.text, "h….reg_value[12]");
     }
 
     #[test]
