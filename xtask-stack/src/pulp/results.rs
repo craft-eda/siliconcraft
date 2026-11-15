@@ -177,6 +177,17 @@ pub(crate) struct Machine {
     pub kernel: String,
 }
 
+impl Machine {
+    /// The host that times and memory compare on: the first 16 hex digits of the SHA-256 of the CPU
+    /// model, the core count and the memory in whole GiB. Not `host_id`: each nightly run gets a
+    /// fresh VM with a new machine id on the same hardware. Whole GiB, so a kernel that reserves a
+    /// few MiB more does not make a new host.
+    pub fn host_key(&self) -> String {
+        let text = format!("{}\n{}\n{}", self.cpu_model, self.cores, self.mem_total_mib / 1024);
+        crate::place_eval::sha256_hex(text.as_bytes())[..16].to_owned()
+    }
+}
+
 /// One sweep of one target over the corpus.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -416,6 +427,33 @@ pub(crate) fn print_issues(classes: &BTreeSet<String>, issues: &BTreeMap<String,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn vm(host_id: &str, cpu_model: &str, mem_total_mib: u64) -> Machine {
+        Machine {
+            host_id: host_id.into(),
+            cpu_model: cpu_model.into(),
+            cores: 16,
+            mem_total_mib,
+            kernel: "6.12".into(),
+        }
+    }
+
+    #[test]
+    fn the_host_key_is_the_hardware_and_not_the_machine_id() {
+        let a = vm("675184d491ba3c43", "AMD EPYC 9B45", 64305);
+        assert_eq!(a.host_key(), vm("c9ebf6f4d1dc909a", "AMD EPYC 9B45", 64305).host_key());
+        assert_eq!(a.host_key(), vm("x", "AMD EPYC 9B45", 63999).host_key());
+        assert_ne!(a.host_key(), vm("x", "AMD EPYC 9B45", 65536).host_key());
+        assert_ne!(a.host_key(), vm("x", "Intel(R) Core(TM) i7-14700", 64305).host_key());
+        let more_cores = Machine { cores: 28, ..a.clone() };
+        assert_ne!(a.host_key(), more_cores.host_key());
+        let key = a.host_key();
+        assert_eq!(key.len(), 16);
+        assert_eq!(
+            key,
+            crate::place_eval::sha256_hex(b"AMD EPYC 9B45\n16\n62")[..16]
+        );
+    }
 
     fn set(v: &[&str]) -> BTreeSet<String> {
         v.iter().map(|s| (*s).to_owned()).collect()

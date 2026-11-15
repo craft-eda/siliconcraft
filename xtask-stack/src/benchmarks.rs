@@ -356,7 +356,8 @@ struct Suite {
 struct Target {
     /// `elaborate`, `synth`, `pnr` or `compare`.
     kind: &'static str,
-    /// The host of the latest run: the one the trends and the changed list follow.
+    /// The host of the latest run (`Machine::host_key`): the one the trends and the changed list
+    /// follow.
     host_id: String,
     runs: Vec<Run>,
     changed: Changed,
@@ -424,6 +425,7 @@ pub(crate) struct Run {
     on_main: Option<bool>,
     /// From the UTC stamp of the file name.
     date: String,
+    /// `Machine::host_key`: the hardware, not the machine id.
     host_id: String,
     cores: u64,
     /// The one-minute load average at the start of the first row.
@@ -1258,7 +1260,7 @@ fn parse_file(rel: &Path, text: &str, registry: &Registry) -> Result<Parsed> {
             dirty: h.dirty,
             on_main: None,
             date,
-            host_id: h.machine.host_id,
+            host_id: h.machine.host_key(),
             cores: h.machine.cores,
             load: h.load.map(norm),
             marks,
@@ -2259,8 +2261,9 @@ stages = ["routing"]
         );
     }
 
+    // The CPU model names the host: runs compare by their hardware (`Machine::host_key`).
     fn machine(host: &str) -> Value {
-        json!({"host_id": host, "cpu_model": "cpu", "cores": 16, "mem_total_mib": 1024,
+        json!({"host_id": host, "cpu_model": format!("cpu {host}"), "cores": 16, "mem_total_mib": 1024,
                "kernel": "6.12"})
     }
 
@@ -2341,6 +2344,29 @@ stages = ["routing"]
     fn render(files: &[(PathBuf, String)]) -> Value {
         let out = build(files, &main_commits, None).unwrap();
         serde_json::to_value(&out).unwrap()
+    }
+
+    /// Each nightly run gets a fresh VM: a new machine id on the same hardware is the same host,
+    /// so the target follows both runs.
+    #[test]
+    fn runs_on_fresh_machines_of_the_same_hardware_are_one_host() {
+        let (p1, first) = synth_at("20261101T000000Z", "main1", false, 1.0);
+        let (p2, second) = synth_at("20261102T000000Z", "main2", false, 1.0);
+        let second = second.replace("\"host_id\": \"hostA\"", "\"host_id\": \"other\"");
+        assert!(second.contains("\"other\""), "the machine id is replaced");
+        let out = render(&[(p1, first), (p2, second)]);
+        let t = &out["suites"]["corpus/pulp"]["targets"]["sc-synth-sky130"];
+        let key = crate::pulp::results::Machine {
+            host_id: "x".into(),
+            cpu_model: "cpu hostA".into(),
+            cores: 16,
+            mem_total_mib: 1024,
+            kernel: "6.12".into(),
+        }
+        .host_key();
+        assert_eq!(t["host_id"], json!(key));
+        assert_eq!(t["runs"][0]["host_id"], json!(key));
+        assert_eq!(t["runs"][1]["host_id"], json!(key));
     }
 
     /// The nightly records the rtl-bench corpus in `corpus/rtl-bench/sc-elaborate/`: it is a
