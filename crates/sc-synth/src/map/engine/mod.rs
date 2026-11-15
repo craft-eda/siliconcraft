@@ -76,7 +76,7 @@ pub trait CoverEngine: Send + Sync {
 /// 2007), under required times when `CoverInput::timed` is set.
 ///
 /// It owns its cost model by value, so every price in the passes is a static call (the passes
-/// are generic over the objective, see [`objective::Objective`]); the one dynamic call is the
+/// are generic over the objective, see the trait `Objective` in `engine/objective.rs`); the one dynamic call is the
 /// one per module, through [`CoverEngine`].
 #[derive(Clone, Copy, Debug)]
 pub struct AreaFlowEngine<C: CostModel> {
