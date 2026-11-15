@@ -1765,8 +1765,7 @@ fn timing_report_names_paths_through_a_clamped_query() {
         let slack = setup
             .split_once(", slack ")
             .and_then(|(_, r)| r.split_once(" ps, first"))
-            .map(|(v, _)| v)
-            .unwrap_or_else(|| panic!("{setup}"));
+            .map_or_else(|| panic!("{setup}"), |(v, _)| v);
         let (_, frac) = slack.split_once('.').unwrap_or_else(|| panic!("{setup}"));
         assert_eq!(frac.len(), 1, "{setup}");
         assert!(setup.contains("(cell sky130_fd_sc_hd__"), "{setup}");
