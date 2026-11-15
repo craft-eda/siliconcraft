@@ -16,7 +16,7 @@ use super::shimmer::{animated_dot, shimmer_spans, static_dot, truecolor_from};
 use super::terminal::Frame;
 use crate::plain::{
     SEP, clean, clock_text, duration_text, fmt_column, fmt_value, history_text, metric_label,
-    metric_text, metric_unit,
+    metric_shown, metric_text, metric_unit,
 };
 use crate::view::{HistoryItem, IterRow, PhaseRow, PhaseState, RunningStep, View};
 
@@ -295,7 +295,12 @@ fn iteration_table(rows: &[IterRow], order: &[String], command: &str) -> Option<
         .map(|name| {
             let values: Vec<Option<f64>> = rows
                 .iter()
-                .map(|r| r.values.iter().find(|(m, _)| m == name).map(|(_, x)| *x))
+                .map(|r| {
+                    r.values
+                        .iter()
+                        .find(|(m, _)| m == name)
+                        .map(|(_, x)| metric_shown(name, *x))
+                })
                 .collect();
             fmt_column(&values)
         })

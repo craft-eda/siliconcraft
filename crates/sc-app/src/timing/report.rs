@@ -216,7 +216,7 @@ impl Clamped {
                 .map(|l| format!(", load {l} fF"))
                 .unwrap_or_default();
             self.worst = Some(format!(
-                "endpoint `{}`, slack {} ps, first overloaded stage: pin `{}` (cell {}{load})",
+                "endpoint `{}`, slack {:.1} ps, first overloaded stage: pin `{}` (cell {}{load})",
                 path.endpoint_name,
                 path.slack,
                 t.name(v),

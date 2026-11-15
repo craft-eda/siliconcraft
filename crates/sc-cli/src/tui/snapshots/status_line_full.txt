@@ -1,1 +1,1 @@
-1/9 place.global · 0:42 · WNS setup −13.98 ns TNS setup −2 104 ns area 133 284 um² · ⚠ 1 ✗ 0
+1/9 place.global · 0:42 · WNS setup −0.014 ns TNS setup −2.10 ns area 133 284 um² · ⚠ 1 ✗ 0

@@ -173,23 +173,39 @@ pub fn name_matches(pattern: &str, name: &str) -> bool {
     pats.len() == segs.len() && pats.iter().zip(&segs).all(|(p, s)| segment_matches(p, s))
 }
 
-/// The unit of the metric families we know, by name pattern. Names that fit no pattern have
-/// no unit: a count called `area` stays a count.
-const UNITS: &[(&str, &str)] = &[
-    ("timing.wns.*", "ns"),
-    ("timing.tns.*", "ns"),
-    ("**.timing.*.wns", "ns"),
-    ("**.timing.*.tns", "ns"),
-    ("**.*area_um2", "um\u{b2}"),
+/// The unit of the metric families we know, by name pattern, and the factor from the value
+/// of the metric to the value shown: the timing metrics are in ps and shown in ns. Names that
+/// fit no pattern have no unit and are shown as they are: a count called `area` stays a count.
+const UNITS: &[(&str, &str, f64)] = &[
+    ("timing.wns.*", "ns", 1e-3),
+    ("timing.tns.*", "ns", 1e-3),
+    ("**.timing.*.wns", "ns", 1e-3),
+    ("**.timing.*.tns", "ns", 1e-3),
+    ("**.*area_um2", "um\u{b2}", 1.0),
 ];
+
+fn family(name: &str) -> Option<&'static (&'static str, &'static str, f64)> {
+    UNITS
+        .iter()
+        .find(|(pattern, _, _)| name_matches(pattern, name))
+}
 
 /// The unit shown after the value of metric `name`, if its family has one.
 #[must_use]
 pub fn metric_unit(name: &str) -> Option<&'static str> {
-    UNITS
-        .iter()
-        .find(|(pattern, _)| name_matches(pattern, name))
-        .map(|(_, unit)| *unit)
+    family(name).map(|(_, unit, _)| *unit)
+}
+
+/// The factor from the value of metric `name` to the value shown next to its unit.
+#[must_use]
+pub fn metric_scale(name: &str) -> f64 {
+    family(name).map_or(1.0, |(_, _, scale)| *scale)
+}
+
+/// The value of metric `name` as shown next to its unit.
+#[must_use]
+pub fn metric_shown(name: &str, value: f64) -> f64 {
+    value * metric_scale(name)
 }
 
 fn timing_kind(segment: &str) -> bool {
@@ -227,7 +243,11 @@ pub fn metric_label(name: &str, command: Option<&str>) -> String {
 /// One metric as `label value unit`.
 #[must_use]
 pub fn metric_text(name: &str, value: f64, command: Option<&str>) -> String {
-    let mut text = format!("{} {}", metric_label(name, command), fmt_value(value));
+    let mut text = format!(
+        "{} {}",
+        metric_label(name, command),
+        fmt_value(metric_shown(name, value))
+    );
     if let Some(unit) = metric_unit(name) {
         text.push(' ');
         text.push_str(unit);
@@ -730,6 +750,24 @@ mod tests {
         assert_eq!(metric_unit("timing.wns"), None);
     }
 
+    /// The timing metrics are in ps; the result line shows ns.
+    #[test]
+    fn timing_metrics_show_ns() {
+        assert_eq!(metric_scale("timing.wns.setup"), 1e-3);
+        assert_eq!(metric_scale("place.timing.cgp.tns"), 1e-3);
+        assert_eq!(metric_scale("synth.map.area_um2"), 1.0);
+        assert_eq!(metric_scale("cells"), 1.0);
+        assert_eq!(
+            metric_text("timing.wns.setup", 11.343_505_440_165_245, None),
+            "WNS setup 0.011 ns"
+        );
+        assert_eq!(
+            metric_text("timing.tns.setup", -2104.0, None),
+            "TNS setup \u{2212}2.10 ns"
+        );
+        assert_eq!(metric_text("cells", 17148.0, None), "cells 17 148");
+    }
+
     #[test]
     fn labels_keep_what_tells_metrics_apart() {
         assert_eq!(metric_label("timing.wns.setup", None), "WNS setup");
@@ -764,7 +802,7 @@ mod tests {
     fn metrics_carry_label_and_unit() {
         assert_eq!(
             metric_text("timing.wns.setup", -13.98, None),
-            "WNS setup \u{2212}13.98 ns"
+            "WNS setup \u{2212}0.014 ns"
         );
         assert_eq!(
             metric_text("synth.map.area_um2", 133_284.0, Some("synth.map")),

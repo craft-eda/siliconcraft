@@ -1761,6 +1761,14 @@ fn timing_report_names_paths_through_a_clamped_query() {
             "{setup}"
         );
         assert!(setup.contains("first overloaded stage: pin `u_"), "{setup}");
+        // The slack is in ps with one decimal, like the other timing messages.
+        let slack = setup
+            .split_once(", slack ")
+            .and_then(|(_, r)| r.split_once(" ps, first"))
+            .map(|(v, _)| v)
+            .unwrap_or_else(|| panic!("{setup}"));
+        let (_, frac) = slack.split_once('.').unwrap_or_else(|| panic!("{setup}"));
+        assert_eq!(frac.len(), 1, "{setup}");
         assert!(setup.contains("(cell sky130_fd_sc_hd__"), "{setup}");
         assert!(setup.contains(" fF)"), "{setup}");
         let summary = std::fs::read_to_string(out.join("summary.txt")).unwrap();
