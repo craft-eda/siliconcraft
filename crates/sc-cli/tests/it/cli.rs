@@ -1365,19 +1365,13 @@ fn a_run_writes_phases_json_unless_no_phases_is_given() {
     assert!(!off.join("phases.json").exists());
 }
 
-/// An RTL diagnostic with a span is drawn with the file and the line of the text that
-/// `rtl.read` stored under its logical path (`CC/...`), not with the bytes of the span.
-#[test]
-#[ignore = "needs the pinned tools of nix develop .#synth"]
-fn rtl_diagnostics_have_snippets_from_the_stored_text() {
+/// Runs `rtl.read` (root `CC`) and `synth.elaborate` on `g.sv` with the pinned slang worker and
+/// returns the exit code, standard error and the host directory of the source.
+fn run_rtl_flow(sv: &str) -> (i32, String, std::path::PathBuf) {
     let d = tempfile::tempdir().unwrap();
     let src = d.path().join("src");
     std::fs::create_dir(&src).unwrap();
-    write(
-        &src,
-        "g.sv",
-        "module g(input logic a, output logic y);\n  if (1) begin\n    assign y = a;\n  end\nendmodule\n",
-    );
+    write(&src, "g.sv", sv);
     let flow = write(
         d.path(),
         "f.toml",
@@ -1397,11 +1391,36 @@ fn rtl_diagnostics_have_snippets_from_the_stored_text() {
         Box::new(Buf::default()),
         Box::new(err.clone()),
     );
-    let err = err.text();
+    (code, err.text(), src)
+}
+
+/// An RTL diagnostic with a span is drawn with the file and the line of the text that
+/// `rtl.read` stored under its logical path (`CC/...`), not with the bytes of the span.
+#[test]
+#[ignore = "needs the pinned tools of nix develop .#synth"]
+fn rtl_diagnostics_have_snippets_from_the_stored_text() {
+    let (code, err, src) = run_rtl_flow(
+        "module g(input logic a, output logic y);\n  if (1) begin\n    assign y = a;\n  end\nendmodule\n",
+    );
     assert_eq!(code, 0, "{err}");
     assert!(err.contains("RTL0402"), "{err}");
     assert!(err.contains("CC/g.sv:2:"), "{err}");
     assert!(err.contains("if (1) begin"), "{err}");
+    assert!(!err.contains("bytes"), "{err}");
+    assert!(!err.contains(src.to_str().unwrap()), "{err}");
+}
+
+/// `WRD0110` of the Word IR verifier points at the `unique case` of the RTL.
+#[test]
+#[ignore = "needs the pinned tools of nix develop .#synth"]
+fn an_assumed_one_hot_select_has_a_snippet_of_its_case() {
+    let (code, err, src) = run_rtl_flow(
+        "module g(input logic [1:0] s, input logic a, input logic b, output logic y);\n  always_comb begin\n    y = 1'b0;\n    unique case (s)\n      2'b01: y = a;\n      2'b10: y = b;\n      default: y = 1'b0;\n    endcase\n  end\nendmodule\n",
+    );
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("note[WRD0110]"), "{err}");
+    assert!(err.contains("CC/g.sv:4:"), "{err}");
+    assert!(err.contains("unique case (s)"), "{err}");
     assert!(!err.contains("bytes"), "{err}");
     assert!(!err.contains(src.to_str().unwrap()), "{err}");
 }
