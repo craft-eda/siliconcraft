@@ -194,7 +194,7 @@ pub struct CoverTiming {
     pub arrival: Vec<(Lit, Fs)>,
     /// The required time each demand was held to: its required time from the module times, or
     /// its pass-D arrival when that was later (relaxed), or with [`Relax::Worst`] the worst
-    /// pass-D arrival of the module when a demand missed; [`FS_INF`] when unconstrained.
+    /// pass-D arrival of the module when a demand missed; [`FS_INF`](super::delay::FS_INF) when unconstrained.
     pub required: Vec<(Lit, Fs)>,
     /// The demands whose pass-D arrival was later than their required time (relaxed).
     pub relaxed: u32,

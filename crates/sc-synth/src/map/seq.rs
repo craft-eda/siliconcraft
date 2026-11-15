@@ -1721,6 +1721,10 @@ mod tests {
     /// The builds of many registers priced with the chunks forced small (a chunk of one
     /// literal or one register) and at several thread counts choose what one chunk chooses.
     #[test]
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "m, a, b, d, k, q are the module, two inputs, the data, the register index and its output"
+    )]
     fn the_pricing_does_not_depend_on_the_chunks_or_the_thread_count() {
         use sc_bit::DffSpec;
         use sc_kernel::determinism_check;
