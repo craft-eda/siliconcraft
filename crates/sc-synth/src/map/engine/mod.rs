@@ -7,7 +7,10 @@
 //!
 //! Under it, the engine core that the passes share: `body` is the view of a module (dense local
 //! index, uses, levels, waves, an active set) and `cuts` the cut enumeration over its waves
-//! into one store, generic over the ranking. The core knows nothing of area or delay.
+//! into one store, generic over the ranking, `cands` the candidates, `objective` what a pass asks of
+//! its objective, `state` the cover state and its passes over any objective. The core
+//! (everything but this file) knows nothing of area or delay; this file is where the area
+//! objective is plugged in (`AreaFlowEngine`), through `map/objective.rs`.
 
 pub(super) mod body;
 pub(super) mod cands;
@@ -26,8 +29,8 @@ use super::cost::{CostKind, CostModel, MinArea};
 use super::cover::{Cover, Timed};
 use super::cuts::Cuts;
 use super::multi::Group;
+use super::objective::{area_cover, timed_cover};
 use crate::matchlib::{FlopTwin, MatchLib};
-use state::{area_cover, timed_cover};
 
 /// What every engine reads, made once per module.
 #[derive(Clone, Copy)]
@@ -57,6 +60,11 @@ pub struct CoverInput<'a> {
     /// [`super::map_design_live`]); the caller gives it only when no other cover runs at the
     /// same time, because phases open and close on the thread of the step.
     pub live: Option<&'a Live>,
+    /// The cost of a chunk of the parallel work of the cover (the candidates), as
+    /// [`super::by_share`] sets it for the module: `sc_kernel::TASK_COST` for a module that runs
+    /// alone, `u64::MAX` for one that runs as one task among others, so that its candidates
+    /// run on its thread and no pool nests inside the pool of modules.
+    pub chunk_cost: u64,
 }
 
 /// An algorithm that covers a module.
@@ -132,6 +140,9 @@ pub struct EngineStats {
     pub bytes: u64,
     /// The nodes those tables are sized by.
     pub nodes: u64,
+    /// The chunks the candidates were made in (1 for a module that runs as one task among
+    /// others; see [`CoverInput::chunk_cost`]).
+    pub chunks: u64,
 }
 
 /// An engine with the cost model it runs on, as `map.cost_model` selects them together.
@@ -159,8 +170,15 @@ impl CostKind {
     /// The engine and the model of this kind over the usable library.
     #[must_use]
     pub fn mapper<'a>(self, lib: &'a MatchLib) -> Mapper<'a> {
+        self.mapper_with(MinArea::new(lib))
+    }
+
+    /// As [`CostKind::mapper`], with the area model the caller already has (the caller that
+    /// also ranks cuts with it builds it once).
+    #[must_use]
+    pub fn mapper_with<'a>(self, cost: MinArea<'a>) -> Mapper<'a> {
         let engine: Box<dyn CoverEngine + 'a> = match self {
-            CostKind::Area => Box::new(AreaFlowEngine::new(MinArea::new(lib))),
+            CostKind::Area => Box::new(AreaFlowEngine::new(cost)),
         };
         Mapper { engine }
     }

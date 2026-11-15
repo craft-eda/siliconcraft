@@ -347,6 +347,7 @@ pub fn cover_groups_counted(
         flop_qn: &[],
         timed: None,
         live: None,
+        chunk_cost: sc_kernel::TASK_COST,
     };
     let r = CostKind::Area.mapper(lib).cover(&input)?;
     Ok((r.cover, r.stats.ties))
@@ -427,6 +428,7 @@ pub fn cover_timed_groups(
         flop_qn: &[],
         timed: Some(timed),
         live: None,
+        chunk_cost: sc_kernel::TASK_COST,
     };
     Ok(CostKind::Area.mapper(lib).cover(&input)?.cover)
 }

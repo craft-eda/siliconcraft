@@ -418,6 +418,7 @@ fn delay_cover(
         flop_qn: &[],
         timed: Some(&timed),
         live: None,
+        chunk_cost,
     };
     let mut cover = mapper.cover(&input)?.cover;
     if let Some(l) = run.load {
@@ -458,10 +459,14 @@ fn area_cover(
     chunk_cost: u64,
     live: Option<&Live>,
 ) -> Result<(Cover, multi::PairStats), Diagnostic> {
-    let mapper = opts.cost_model.mapper(lib);
-    // The kind is matched once per module, so the loops over cuts are monomorphised.
-    let (cuts, mut stats, groups) = match opts.cost_model {
-        CostKind::Area => area_cuts(ir, m, opts, lib, &MinArea::new(lib), chunk_cost, live),
+    // The kind is matched once per module, so the loops over cuts are monomorphised; the model
+    // is built once and ranks the cuts and prices the cover.
+    let (cuts, mut stats, groups, mapper) = match opts.cost_model {
+        CostKind::Area => {
+            let cost = MinArea::new(lib);
+            let (cuts, stats, groups) = area_cuts(ir, m, opts, lib, &cost, chunk_cost, live);
+            (cuts, stats, groups, opts.cost_model.mapper_with(cost))
+        }
     };
     let input = CoverInput {
         ir,
@@ -474,6 +479,7 @@ fn area_cover(
         flop_qn,
         timed: None,
         live,
+        chunk_cost,
     };
     let result = mapper.cover(&input)?;
     let cover = result.cover;

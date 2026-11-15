@@ -20,18 +20,16 @@ use sc_api::diag::Diagnostic;
 use sc_api::live::{Live, PhaseGuard};
 use sc_bit::{BModuleId, BitIr, Lit, NodeId};
 use sc_core::id::LibCellId;
-use sc_kernel::TASK_COST;
 
 use super::cands::{Cand, Candidates, Kind, Packed, reduce};
 use super::objective::Objective;
 use super::{CoverInput, CoverResult, EngineStats};
 use crate::codes::{SYN0401, SYN0405, SYN0407, SYN0408, SYN0411, SYN0413};
-use crate::map::cost::{CostModel, Site};
+use crate::map::cost::Site;
 use crate::map::cover::{Cover, CoverTiming, FlopComplement, Gate, Relax, Timed};
 use crate::map::cuts::Cuts;
 use crate::map::delay::{FS_INF, Fs, MatchDelay, add, node_load, sink_pins, sinks_of, sub};
 use crate::map::multi::Group;
-use crate::map::objective::AreaObjective;
 use crate::matchlib::{Excluded, FlopTwin, MatchLib, Reason};
 
 /// The phase `name` of the step when the cover is timed (`CoverInput::live`).
@@ -42,17 +40,8 @@ pub(in crate::map) fn phase(live: Option<&Live>, name: &'static str) -> Option<P
 /// The phase of each exact pass (the area cover runs two); a later pass would share the last.
 pub(in crate::map) const EXACT_PHASES: [&str; 2] = ["exact_1", "exact_2"];
 
-/// The area cover of the engine (`AreaFlowEngine`) with the prices of `cost`.
-pub(in crate::map) fn area_cover<C: CostModel + ?Sized>(
-    input: &CoverInput<'_>,
-    cost: &C,
-) -> Result<CoverResult, Diagnostic> {
-    cover_on(input, &AreaObjective::new(cost))
-}
-
 /// The cover of the engine under any objective: the flow pass, the reference counts and the
-/// exact passes of [`State`], which name no unit. [`area_cover`] is this under
-/// [`AreaObjective`]. `CoverResult::objective` and `Cover::objective_passes` are the sums of the
+/// exact passes of [`State`], which name no unit. `CoverResult::objective` and `Cover::objective_passes` are the sums of the
 /// own costs, `cell_area` the Liberty area.
 pub(in crate::map) fn cover_on<O: Objective<Value = f64>>(
     input: &CoverInput<'_>,
@@ -68,11 +57,12 @@ pub(in crate::map) fn cover_on<O: Objective<Value = f64>>(
         exact,
         flop_qn,
         live,
+        chunk_cost,
         ..
     } = *input;
     let mut st = {
         let _p = phase(live, "candidates");
-        State::new(ir, cuts, lib, demands, groups, flop_qn, obj)
+        State::new(ir, cuts, lib, demands, groups, flop_qn, obj, chunk_cost)
     };
     {
         let _p = phase(live, "flow");
@@ -123,11 +113,12 @@ pub(in crate::map) fn cover_on<O: Objective<Value = f64>>(
     })
 }
 
-/// The delay cover of the engine (`AreaFlowEngine`) with the prices of `cost`.
-pub(in crate::map) fn timed_cover<C: CostModel + ?Sized>(
+/// The cover under required times: the area-flow and the exact passes under the arrivals of
+/// `timed`, priced by `obj`.
+pub(in crate::map) fn timed_cover<O: Objective<Value = f64>>(
     input: &CoverInput<'_>,
     timed: &Timed<'_>,
-    cost: &C,
+    obj: &O,
 ) -> Result<CoverResult, Diagnostic> {
     let CoverInput {
         ir,
@@ -138,10 +129,10 @@ pub(in crate::map) fn timed_cover<C: CostModel + ?Sized>(
         groups,
         exact,
         flop_qn,
+        chunk_cost,
         ..
     } = *input;
-    let obj = AreaObjective::new(cost);
-    let mut st = State::new(ir, cuts, lib, demands, groups, flop_qn, &obj);
+    let mut st = State::new(ir, cuts, lib, demands, groups, flop_qn, obj, chunk_cost);
     let mut t = Clock::new(&st, ir, lib, demands, timed);
     st.flow_timed(&mut t, true);
     if let Some(d) = demands
@@ -309,7 +300,11 @@ struct GInfo {
 
 const INF: f64 = f64::INFINITY;
 
-impl<'a, O: Objective<Value = f64>> State<'a, O> {
+impl<'a, O: Objective> State<'a, O> {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the module's IR, cuts and library, its demands, groups and twins, the objective and the chunk cost of the candidates"
+    )]
     fn new(
         ir: &BitIr,
         cuts: &'a Cuts,
@@ -318,6 +313,7 @@ impl<'a, O: Objective<Value = f64>> State<'a, O> {
         groups: &[Group],
         flop_qn: &[(u32, FlopTwin)],
         obj: &'a O,
+        chunk_cost: u64,
     ) -> State<'a, O> {
         let mut ids: Vec<u32> = cuts.known().to_vec();
         ids.extend(demands.iter().map(|d| d.node().raw()));
@@ -358,7 +354,7 @@ impl<'a, O: Objective<Value = f64>> State<'a, O> {
         }
         // The candidates in local order: those of a node do not depend on the order in which
         // the nodes are visited, so the engine makes them in parallel.
-        st.cd = Candidates::build(cuts, lib, &st.ids, &st.logic, TASK_COST);
+        st.cd = Candidates::build(cuts, lib, &st.ids, &st.logic, chunk_cost);
         st.add_groups(lib, groups);
         st.uses = st.estimate(ir, demands);
         st
@@ -438,6 +434,7 @@ impl<'a, O: Objective<Value = f64>> State<'a, O> {
             ties: 0,
             bytes: (n * per_node + self.cd.bytes()) as u64,
             nodes: n as u64,
+            chunks: self.cd.chunk_count() as u64,
         }
     }
 
@@ -529,7 +526,11 @@ impl<'a, O: Objective<Value = f64>> State<'a, O> {
     /// phase: the direct ones, then the other phase plus an inverter.
     fn settle(&mut self, n: usize, direct: [(O::Value, Imp); 2]) {
         for p in 0..2 {
-            let alt = self.obj.inverted(direct[1 - p].0, self.inv_price(n, p));
+            let leaf = [Lit::new(self.node(n), p == 0)];
+            let twin = self.twin(n).filter(|_| p == 1).map(|t| t.extra_um2);
+            let alt = self
+                .obj
+                .inverted(direct[1 - p].0, self.site(n, p as u8, &leaf), twin);
             let (value, imp) =
                 if self.obj.is_some(&direct[p].0) && !self.obj.better(&alt, &direct[p].0) {
                     direct[p]
@@ -546,11 +547,23 @@ impl<'a, O: Objective<Value = f64>> State<'a, O> {
 
     fn flow(&mut self) {
         // A constant is free in both values.
-        let free = self.obj.source();
-        self.settle(0, [(free, Imp::Source), (free, Imp::Source)]);
+        let free = |me: &Self, n: usize, p: u8| me.obj.source(me.site(n, p, &[]));
+        self.settle(
+            0,
+            [
+                (free(self, 0, 0), Imp::Source),
+                (free(self, 0, 1), Imp::Source),
+            ],
+        );
         for n in 0..self.ids.len() {
             if n != 0 && !self.is_logic(n) {
-                self.settle(n, [(free, Imp::Source), (self.obj.none(), Imp::None)]);
+                self.settle(
+                    n,
+                    [
+                        (free(self, n, 0), Imp::Source),
+                        (self.obj.none(), Imp::None),
+                    ],
+                );
             }
         }
         // The shared values of the leaves of a candidate, in leaf order.
@@ -579,10 +592,8 @@ impl<'a, O: Objective<Value = f64>> State<'a, O> {
                             .collect();
                         let p = usize::from(out_neg);
                         if spread(&lits, &mut shared) {
-                            let own = self
-                                .obj
-                                .own_cell(cell, self.site(n, out_neg.into(), c.inputs()));
-                            let v = self.obj.cell(own, &shared);
+                            let at = self.site(n, out_neg.into(), c.inputs());
+                            let v = self.obj.cell(cell, at, &shared);
                             if self.obj.better(&v, &direct[p].0) {
                                 direct[p] = (v, Imp::Cand(ci as u32));
                             }
@@ -633,10 +644,12 @@ impl<'a, O: Objective<Value = f64>> State<'a, O> {
         let sum = uses(&g.roots[0]) + uses(&g.roots[1]);
         // `group_at` is set at the two roots only, so `n` is one of them.
         let me = &g.roots[usize::from(g.roots[0].node as usize != n)];
+        let at = self.site(me.node as usize, me.phase, &g.ins[..usize::from(g.len)]);
         Some((
             gi,
             usize::from(me.phase),
-            self.obj.group(self.group_price(g), &shared, uses(me), sum),
+            self.obj
+                .group(g.cell, usize::from(me.pos), at, &shared, uses(me), sum),
         ))
     }
 
@@ -817,7 +830,12 @@ impl<'a, O: Objective<Value = f64>> State<'a, O> {
         }
         v
     }
+}
 
+/// The exact passes. They take an optional [`Clock`], so they read arrivals and required times
+/// as `Fs` through the timed methods, which need a value that is a number: this is the only part
+/// of the state that does (the flow pass, the counts and the emit take any objective).
+impl<O: Objective<Value = f64>> State<'_, O> {
     fn exact(&mut self) {
         self.ties = 0;
         for oi in 0..self.order.len() {
@@ -1058,7 +1076,9 @@ impl<'a, O: Objective<Value = f64>> State<'a, O> {
             t.arr[n][p] = self.arrival_of(t, n, p, self.imp[n][p]).unwrap_or(FS_INF);
         }
     }
+}
 
+impl<'a, O: Objective> State<'a, O> {
     /// Gives every used root of group `gi` to the group, and every latent root (whose group
     /// phase has no uses) an inverter on its group phase; returns the area added.
     fn take_all(

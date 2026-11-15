@@ -564,29 +564,25 @@ fn the_cells_of_the_candidates_are_numbered_in_node_order() {
     let split = Candidates::build(&cuts, lib(), &ids, &logic, 1);
     assert_eq!(whole.cells(), split.cells());
     assert!(whole.cells().len() > 3);
-    let mut first_seen = Vec::new();
-    for p in whole.all().copied() {
-        if p.flags & Packed::WIRE == 0 {
-            let c = whole.cells()[p.cell as usize];
-            if !first_seen.contains(&c) {
-                first_seen.push(c);
+    for cd in [&whole, &split] {
+        let mut first_seen = Vec::new();
+        for p in cd.all().copied() {
+            if p.flags & Packed::WIRE == 0 {
+                let c = cd.cells()[p.cell as usize];
+                if !first_seen.contains(&c) {
+                    first_seen.push(c);
+                }
             }
         }
+        assert_eq!(first_seen, cd.cells());
     }
-    assert_eq!(first_seen, whole.cells());
 }
 
-/// An objective that is not area: a cell costs the cube of its input count less one (a
-/// four-input cell 27, a two-input one 1), an inverter and a group 1. It is a second
-/// implementation of the trait, and the engine runs on it without a change.
-struct Cubic;
-
-/// An objective that charges one for every cell, an inverter included.
-struct PerCell;
-
-/// What both toy objectives share: values are flows, summed in leaf order.
-macro_rules! flow_objective {
-    ($t:ty, |$at:ident| $cell:expr) => {
+/// What the three toy objectives share: values are numbers, a leaf's value is shared among its
+/// uses, the best is the least. They differ in `$own` (the own cost the exact passes add up) and
+/// in `$value` (the value of a cell from its site and the shared values of its leaves).
+macro_rules! toy_objective {
+    ($t:ty, own: |$oat:ident| $own:expr, value: |$vat:ident, $leaves:ident| $value:expr, share: |$v:ident, $u:ident| $share:expr) => {
         impl Objective for $t {
             type Value = f64;
 
@@ -598,7 +594,7 @@ macro_rules! flow_objective {
                 v.is_finite()
             }
 
-            fn source(&self) -> f64 {
+            fn source(&self, _: Site<'_>) -> f64 {
                 0.0
             }
 
@@ -606,28 +602,36 @@ macro_rules! flow_objective {
                 a < b
             }
 
-            fn share(&self, v: f64, uses: f64) -> f64 {
-                v / uses
+            fn share(&self, $v: f64, $u: f64) -> f64 {
+                $share
             }
 
-            fn cell(&self, own: f64, leaves: &[f64]) -> f64 {
-                own + leaves.iter().sum::<f64>()
+            fn cell(&self, _: LibCellId, $vat: Site<'_>, $leaves: &[f64]) -> f64 {
+                $value
             }
 
             fn wire(&self, leaf: f64) -> f64 {
                 leaf
             }
 
-            fn inverted(&self, v: f64, own: f64) -> f64 {
-                v + own
+            fn inverted(&self, v: f64, _: Site<'_>, _: Option<f64>) -> f64 {
+                v + 1.0
             }
 
-            fn group(&self, own: f64, leaves: &[f64], mine: f64, all: f64) -> f64 {
-                (own + leaves.iter().sum::<f64>()) * mine / all
+            fn group(
+                &self,
+                _: LibCellId,
+                _: usize,
+                _: Site<'_>,
+                leaves: &[f64],
+                mine: f64,
+                all: f64,
+            ) -> f64 {
+                (1.0 + leaves.iter().sum::<f64>()) * mine / all
             }
 
-            fn own_cell(&self, _: LibCellId, $at: Site<'_>) -> f64 {
-                $cell
+            fn own_cell(&self, _: LibCellId, $oat: Site<'_>) -> f64 {
+                $own
             }
 
             fn own_inverter(&self, _: Site<'_>) -> f64 {
@@ -649,10 +653,44 @@ macro_rules! flow_objective {
     };
 }
 
-flow_objective!(Cubic, |at| f64::from(at.leaves.len() as u32 - 1).powi(3));
-flow_objective!(PerCell, |_at| 1.0);
+/// A cell costs the cube of its input count less one (a four-input cell 27, a two-input one 1),
+/// an inverter and a group 1.
+struct Cubic;
 
-fn run_with<O: Objective<Value = f64>>(ir: &BitIr, m: BModuleId, out: Lit, obj: &O) -> CoverResult {
+/// Every cell costs one, an inverter included.
+struct PerCell;
+
+/// A value that is not a sum: the arrival, the latest leaf plus a unit for the cell. The own
+/// cost stays one a cell, so the exact passes count cells. It is written without touching the
+/// engine: the value of a cell is whatever the objective reads from the site and the leaves.
+struct Arrival;
+
+fn cube(at: &Site<'_>) -> f64 {
+    f64::from(at.leaves.len() as u32 - 1).powi(3)
+}
+
+toy_objective!(Cubic, own: |at| cube(&at), value: |at, leaves| cube(&at) + leaves.iter().sum::<f64>(), share: |v, u| v / u);
+toy_objective!(PerCell, own: |_at| 1.0, value: |_at, leaves| 1.0 + leaves.iter().sum::<f64>(), share: |v, u| v / u);
+toy_objective!(Arrival, own: |_at| 1.0, value: |_at, leaves| 1.0 + leaves.iter().copied().fold(0.0, f64::max), share: |v, _u| v);
+
+fn run_with<O: Objective<Value = f64>>(
+    ir: &BitIr,
+    m: BModuleId,
+    out: Lit,
+    obj: &O,
+    exact: u8,
+) -> CoverResult {
+    run_chunked(ir, m, out, obj, exact, sc_kernel::TASK_COST)
+}
+
+fn run_chunked<O: Objective<Value = f64>>(
+    ir: &BitIr,
+    m: BModuleId,
+    out: Lit,
+    obj: &O,
+    exact: u8,
+    chunk_cost: u64,
+) -> CoverResult {
     let cuts = priced_cuts(ir, m);
     let demands = [out];
     let input = CoverInput {
@@ -662,18 +700,21 @@ fn run_with<O: Objective<Value = f64>>(ir: &BitIr, m: BModuleId, out: Lit, obj: 
         lib: lib(),
         demands: &demands,
         groups: &[],
-        exact: 2,
+        exact,
         flop_qn: &[],
         timed: None,
         live: None,
+        chunk_cost,
     };
     cover_on(&input, obj).unwrap()
 }
 
 /// `z = (a & b) & (c & d)`. With one per cell the four-input AND is one cell: one gate, the
 /// objective 1. With a cell of n inputs at (n - 1)^3 the same engine takes two-input cells only
-/// (three of them cost 3, one four-input cell 27). The objective decides; the engine names
-/// none.
+/// (three of them cost 3, one four-input cell 27). The objective decides, in the flow pass
+/// alone (`exact: 0`) and after the exact passes; the engine names none. An arrival objective,
+/// whose value is the latest leaf and not a sum, takes the one-level cell: its value is read from
+/// the site and the leaves by the objective alone.
 #[test]
 fn the_objective_decides_the_cover() {
     let (mut ir, m, i) = module(4);
@@ -682,19 +723,25 @@ fn the_objective_decides_the_cover() {
     let z = ir.and(m, x, y, None).unwrap();
     ir.add_output(m, "z", 0, z).unwrap();
 
-    let unit = run_with(&ir, m, z, &PerCell);
-    assert_eq!(unit.cover.gates.len(), 1, "{:?}", unit.cover.gates);
-    assert_eq!(unit.cover.gates[0].inputs.len(), 4);
-    assert!((unit.objective - 1.0).abs() < 1e-12, "{}", unit.objective);
+    for exact in [0, 2] {
+        let unit = run_with(&ir, m, z, &PerCell, exact);
+        assert_eq!(unit.cover.gates.len(), 1, "{:?}", unit.cover.gates);
+        assert_eq!(unit.cover.gates[0].inputs.len(), 4);
+        assert!((unit.objective - 1.0).abs() < 1e-12, "{}", unit.objective);
 
-    let cubic = run_with(&ir, m, z, &Cubic);
-    assert_eq!(cubic.cover.gates.len(), 3, "{:?}", cubic.cover.gates);
-    assert!(
-        cubic.cover.gates.iter().all(|g| g.inputs.len() == 2),
-        "{:?}",
-        cubic.cover.gates
-    );
-    assert!((cubic.objective - 3.0).abs() < 1e-12, "{}", cubic.objective);
+        let cubic = run_with(&ir, m, z, &Cubic, exact);
+        assert_eq!(cubic.cover.gates.len(), 3, "{:?}", cubic.cover.gates);
+        assert!(
+            cubic.cover.gates.iter().all(|g| g.inputs.len() == 2),
+            "{:?}",
+            cubic.cover.gates
+        );
+        assert!((cubic.objective - 3.0).abs() < 1e-12, "{}", cubic.objective);
+
+        let arrival = run_with(&ir, m, z, &Arrival, exact);
+        assert_eq!(arrival.cover.gates.len(), 1, "{:?}", arrival.cover.gates);
+        assert_eq!(arrival.cover.gates[0].inputs.len(), 4);
+    }
 }
 
 /// The objective of a cover is the sum of the own costs of its cells: under one per cell it is
@@ -704,7 +751,7 @@ fn the_objective_of_a_cover_is_the_sum_of_the_own_costs() {
     for seed in [11, 12] {
         let (ir, m) = random_circuit(seed, 60);
         let out = Lit::new(*ir.nodes_of(m).last().unwrap(), false);
-        let r = run_with(&ir, m, out, &PerCell);
+        let r = run_with(&ir, m, out, &PerCell, 2);
         assert!(
             (r.objective - f64::from(r.cover.gates.len() as u32)).abs() < 1e-9,
             "seed {seed}: {} against {} gates",
@@ -712,4 +759,19 @@ fn the_objective_of_a_cover_is_the_sum_of_the_own_costs() {
             r.cover.gates.len()
         );
     }
+}
+
+/// The chunk cost of the module reaches the candidates: a module that runs as one task among
+/// others (`u64::MAX`, see `by_share`) makes them in one chunk on its own thread, with no pool
+/// of chunks inside the pool of modules; a module that runs alone is cut by cost. The cover is
+/// the same.
+#[test]
+fn the_chunk_cost_of_the_module_reaches_the_candidates() {
+    let (ir, m) = random_circuit(13, 300);
+    let out = Lit::new(*ir.nodes_of(m).last().unwrap(), false);
+    let task = run_chunked(&ir, m, out, &PerCell, 2, u64::MAX);
+    let split = run_chunked(&ir, m, out, &PerCell, 2, 1);
+    assert_eq!(task.stats.chunks, 1);
+    assert!(split.stats.chunks > 1, "{}", split.stats.chunks);
+    assert_eq!(task.cover.gates, split.cover.gates);
 }

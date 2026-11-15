@@ -8,8 +8,30 @@
 
 use sc_core::id::LibCellId;
 
+use sc_api::diag::Diagnostic;
+
 use super::cost::{CostModel, Site};
+use super::cover::Timed;
 use super::engine::objective::Objective;
+use super::engine::state::{cover_on, timed_cover as timed_cover_on};
+use super::engine::{CoverInput, CoverResult};
+
+/// The area cover of the engine (`AreaFlowEngine`) with the prices of `cost`.
+pub(super) fn area_cover<C: CostModel + ?Sized>(
+    input: &CoverInput<'_>,
+    cost: &C,
+) -> Result<CoverResult, Diagnostic> {
+    cover_on(input, &AreaObjective::new(cost))
+}
+
+/// The cover under required times of the engine with the area prices of `cost`.
+pub(super) fn timed_cover<C: CostModel + ?Sized>(
+    input: &CoverInput<'_>,
+    timed: &Timed<'_>,
+    cost: &C,
+) -> Result<CoverResult, Diagnostic> {
+    timed_cover_on(input, timed, &AreaObjective::new(cost))
+}
 
 /// The area-flow objective over the prices of a cost model.
 pub(super) struct AreaObjective<'a, C: CostModel + ?Sized> {
@@ -34,7 +56,7 @@ impl<C: CostModel + ?Sized> Objective for AreaObjective<'_, C> {
         v.is_finite()
     }
 
-    fn source(&self) -> f64 {
+    fn source(&self, _: Site<'_>) -> f64 {
         0.0
     }
 
@@ -46,7 +68,8 @@ impl<C: CostModel + ?Sized> Objective for AreaObjective<'_, C> {
         self.cost.share(v, uses)
     }
 
-    fn cell(&self, own: f64, leaves: &[f64]) -> f64 {
+    fn cell(&self, cell: LibCellId, at: Site<'_>, leaves: &[f64]) -> f64 {
+        let own = self.cost.cell(cell, at);
         let mut s = 0.0;
         for l in leaves {
             s += l;
@@ -58,12 +81,23 @@ impl<C: CostModel + ?Sized> Objective for AreaObjective<'_, C> {
         leaf
     }
 
-    fn inverted(&self, v: f64, own: f64) -> f64 {
-        v + own
+    fn inverted(&self, v: f64, at: Site<'_>, twin: Option<f64>) -> f64 {
+        v + match twin {
+            Some(extra) => self.cost.flop_complement(extra, at),
+            None => self.cost.inverter(at),
+        }
     }
 
-    fn group(&self, own: f64, leaves: &[f64], mine: f64, all: f64) -> f64 {
-        let mut total = own;
+    fn group(
+        &self,
+        cell: LibCellId,
+        _out: usize,
+        at: Site<'_>,
+        leaves: &[f64],
+        mine: f64,
+        all: f64,
+    ) -> f64 {
+        let mut total = self.cost.group(cell, at);
         for l in leaves {
             total += l;
         }

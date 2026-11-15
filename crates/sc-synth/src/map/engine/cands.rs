@@ -94,11 +94,11 @@ pub(in crate::map) struct Candidates {
     /// The candidates, one list for each chunk of nodes as it was made and never copied: the
     /// list grows by whole chunks, so the peak is the lists themselves and no copy or doubling
     /// of one big list stands beside them. The candidates of node `n` are
-    /// `chunks[chunk_of[n]][start[n]..start[n] + count[n]]`.
+    /// `chunks[chunk_of[n]][start[n]..]` up to the start of the next node of the chunk (the
+    /// end of the chunk for its last node).
     chunks: Vec<Vec<Packed>>,
     chunk_of: Vec<u32>,
     start: Vec<u32>,
-    count: Vec<u32>,
     /// Where the cuts of each logic node start in the list of all cuts (`Cuts::first`).
     first_cut: Vec<usize>,
 }
@@ -148,7 +148,6 @@ impl Candidates {
             chunks: Vec::new(),
             chunk_of: Vec::new(),
             start: Vec::new(),
-            count: Vec::new(),
             first_cut: Vec::new(),
         }
     }
@@ -217,7 +216,6 @@ impl Candidates {
             chunks: Vec::with_capacity(ranges.len()),
             chunk_of: Vec::with_capacity(n),
             start: Vec::with_capacity(n),
-            count: Vec::with_capacity(n),
             first_cut: Vec::with_capacity(n),
         };
         let mut global: BTreeMap<LibCellId, u32> = BTreeMap::new();
@@ -255,14 +253,18 @@ impl Candidates {
                     st.start.push(at);
                     at += c;
                 }
-                st.count.extend(o.count);
                 st.first_cut.extend(o.first_cut);
                 o.cands.shrink_to_fit();
                 st.chunks.push(o.cands);
             }
         }
-        debug_assert_eq!(st.count.len(), n);
+        debug_assert_eq!(st.start.len(), n);
         st
+    }
+
+    /// The chunks the candidates were made in.
+    pub(in crate::map) fn chunk_count(&self) -> usize {
+        self.chunks.len()
     }
 
     /// The cells the candidates name, in the order first seen.
@@ -277,7 +279,14 @@ impl Candidates {
 
     /// The number of candidates of node `n`.
     pub(in crate::map) fn count(&self, n: usize) -> usize {
-        self.count[n] as usize
+        let c = self.chunk_of[n] as usize;
+        let from = self.start[n] as usize;
+        // The gap to the next node of the chunk, or to the end of the chunk for its last node.
+        let to = match self.chunk_of.get(n + 1) {
+            Some(&next) if next as usize == c => self.start[n + 1] as usize,
+            _ => self.chunks[c].len(),
+        };
+        to - from
     }
 
     /// Candidate `i` of node `n`, packed.
@@ -289,8 +298,7 @@ impl Candidates {
     pub(in crate::map) fn bytes(&self) -> usize {
         self.chunks.iter().map(Vec::len).sum::<usize>() * std::mem::size_of::<Packed>()
             + self.first_cut.len() * std::mem::size_of::<usize>()
-            + (self.chunk_of.len() + self.start.len() + self.count.len())
-                * std::mem::size_of::<u32>()
+            + (self.chunk_of.len() + self.start.len()) * std::mem::size_of::<u32>()
     }
 
     /// Candidate `i` of node `n`, read from the cut it was made from.

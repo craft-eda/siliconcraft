@@ -429,6 +429,7 @@ pub fn cover_region(
         flop_qn: &[],
         timed: Some(&timed),
         live: None,
+        chunk_cost: sc_kernel::TASK_COST,
     };
     let cover = mapper.cover(&input).map(|r| r.cover).map_err(|mut d| {
         d.message = format!("region of module `{}`: {}", ir.module_name(m), d.message);

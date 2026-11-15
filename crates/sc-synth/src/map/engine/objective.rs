@@ -28,6 +28,13 @@ use sc_core::id::LibCellId;
 use crate::map::cost::Site;
 
 /// What a pass of the cover engine asks of its objective.
+///
+/// Every value method gets the [`Site`] of the implementation (the node, the phase, the leaves
+/// in master pin order and the estimated uses), so an objective reads from it whatever it
+/// prices by: a cost model for area, the arrival of each input and the load for a delay. The
+/// engine hands over the shared values of the leaves and takes a value back; it never builds one
+/// from an own cost. The `own_*` costs are a separate number, the one the exact passes add up
+/// to keep their counts.
 pub(in crate::map) trait Objective: Sync {
     /// The value of one phase of one node: what a forward pass computes and compares.
     type Value: Copy + Send + Sync;
@@ -36,31 +43,43 @@ pub(in crate::map) trait Objective: Sync {
     fn none(&self) -> Self::Value;
     /// Whether `v` is the value of an implemented phase.
     fn is_some(&self, v: &Self::Value) -> bool;
-    /// The value of a phase that is a source: it costs nothing.
-    fn source(&self) -> Self::Value;
+    /// The value of a phase that is a source (a cut point, the constant), at `at`: the node and
+    /// phase, no leaves.
+    fn source(&self, at: Site<'_>) -> Self::Value;
     /// Whether `a` is strictly better than `b`. A tie is not better: the earlier candidate
     /// stays.
     fn better(&self, a: &Self::Value, b: &Self::Value) -> bool;
     /// The part of the value `v` of a leaf that one of its `uses` readers pays.
     fn share(&self, v: Self::Value, uses: f64) -> Self::Value;
-    /// The value of a cell of own cost `own` read through the shared values `leaves` of its
-    /// inputs, added in leaf order.
-    fn cell(&self, own: f64, leaves: &[Self::Value]) -> Self::Value;
+    /// The value of the cell `cell` at `at`, read through the shared values `leaves` of its
+    /// inputs, in master pin order (the order of `at.leaves`).
+    fn cell(&self, cell: LibCellId, at: Site<'_>, leaves: &[Self::Value]) -> Self::Value;
     /// The value of a wire from a leaf of shared value `leaf`: no cell, the value of the leaf.
     fn wire(&self, leaf: Self::Value) -> Self::Value;
-    /// The value of the phase `v` through an inverter of own cost `own`.
-    fn inverted(&self, v: Self::Value, own: f64) -> Self::Value;
-    /// The value of a cell with several outputs for one of its roots: own cost `own`, the
-    /// shared values of its inputs, and the estimated uses of this root (`mine`) among those
-    /// of both roots (`all`).
-    fn group(&self, own: f64, leaves: &[Self::Value], mine: f64, all: f64) -> Self::Value;
+    /// The value of the phase `v` of the node at `at` (whose one leaf is the other phase)
+    /// through an inverter. `twin` is the extra cost of the second output of the twin cell of a
+    /// flop, which takes the place of the inverter on the complement of that flop.
+    fn inverted(&self, v: Self::Value, at: Site<'_>, twin: Option<f64>) -> Self::Value;
+    /// The value of output `out` (its position among the output pins) of the cell with several
+    /// outputs `cell` for the root at `at`, read through the shared values `leaves` of its
+    /// inputs in cell input order; the estimated uses of this root (`mine`) among those of both
+    /// roots (`all`).
+    fn group(
+        &self,
+        cell: LibCellId,
+        out: usize,
+        at: Site<'_>,
+        leaves: &[Self::Value],
+        mine: f64,
+        all: f64,
+    ) -> Self::Value;
 
     /// The own cost of the cell `cell` placed at `at`.
     fn own_cell(&self, cell: LibCellId, at: Site<'_>) -> f64;
     /// The own cost of an inverter at `at`.
     fn own_inverter(&self, at: Site<'_>) -> f64;
-    /// The own cost of the complement of a flop from the second output of its twin cell, which
-    /// has `extra` more area than the flop.
+    /// The own cost of the complement of a flop taken from the second output of its twin cell,
+    /// which costs `extra` more than the flop.
     fn own_flop_complement(&self, extra: f64, at: Site<'_>) -> f64;
     /// The own cost of a cell with several outputs at `at`.
     fn own_group(&self, cell: LibCellId, at: Site<'_>) -> f64;
