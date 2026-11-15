@@ -65,6 +65,9 @@ pub struct NetlistSource {
     boundary: Option<Boundary>,
 }
 
+/// A hierarchy pin name with its flat nets, each with whether the net enters the instance there.
+type HierEntry<'a> = (&'a String, &'a Vec<(u32, bool)>);
+
 /// The first placed I/O pin of each port, or `NONE`; indexed by port.
 fn port_io(d: &Design) -> Vec<u32> {
     match port_io_checked(
@@ -926,15 +929,14 @@ impl ObjectIndex for NetlistSource {
             }
         } else {
             let prefix = pattern.literal_prefix();
-            let names: Box<dyn Iterator<Item = (&String, &Vec<(u32, bool)>)> + '_> =
-                if prefix.is_empty() {
-                    Box::new(map.iter())
-                } else {
-                    Box::new(
-                        map.range(prefix.clone()..)
-                            .take_while(|(k, _)| k.starts_with(&prefix)),
-                    )
-                };
+            let names: Box<dyn Iterator<Item = HierEntry<'_>> + '_> = if prefix.is_empty() {
+                Box::new(map.iter())
+            } else {
+                Box::new(
+                    map.range(prefix.clone()..)
+                        .take_while(|(k, _)| k.starts_with(&prefix)),
+                )
+            };
             for (name, nets) in names {
                 match pattern.matches(name, budget) {
                     Some(true) => hits.extend(nets.iter().map(|&n| pin(name, n))),
