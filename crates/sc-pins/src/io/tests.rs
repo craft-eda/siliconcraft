@@ -983,3 +983,79 @@ fn a_bad_database_unit_is_a_library_fault() {
     assert_eq!(e.code().as_str(), "PIN0062");
     assert!(e.message.contains("0 DBU per micron"), "{}", e.message);
 }
+
+#[test]
+fn one_decided_pad_and_lef_only_candidates_need_a_name() {
+    // `vddio_pad` loses its Liberty pad data: only its LEF power pin is left.
+    let mut lib = library(KIT);
+    for m in &mut lib.masters {
+        if m.name == "vddio_pad" {
+            for p in &mut m.pins {
+                p.pad = None;
+            }
+        }
+    }
+    let text = with_supplies("", &[supply("s", "top", "at_um = 0.0")]);
+    let e = run_with(&text, &lib, &[]).unwrap_err();
+    assert_eq!(e.code().as_str(), "PIN0063");
+    assert!(
+        e.message.contains("io_supply s has the role core_power")
+            && e.message.contains(
+                "one is decided by its Liberty supplies and the others have only LEF pins"
+            )
+            && e.message.contains("vdd_pad, vddio_pad"),
+        "{}",
+        e.message
+    );
+    // Named, it is accepted.
+    let named = format!("{text}[io_cells]\ncore_power = \"vdd_pad\"\n");
+    run_with(&named, &lib, &[]).unwrap();
+}
+
+#[test]
+fn the_pad_taken_without_a_name_is_checked_against_the_grid() {
+    let mut lib = library(KIT);
+    for m in &mut lib.masters {
+        if m.name == "vdd_pad" {
+            m.size.x = 20_500;
+        }
+    }
+    let text = with_supplies("", &[supply("s", "top", "at_um = 0.0")]);
+    let e = run_with(&text, &lib, &[]).unwrap_err();
+    assert_eq!(e.code().as_str(), "PIN0064");
+    assert!(
+        e.message
+            .contains("the only supply pad the library offers for core_power is vdd_pad")
+            && e.message.contains("20500 DBU")
+            && e.message.contains("position grid of 1000 DBU"),
+        "{}",
+        e.message
+    );
+}
+
+#[test]
+fn a_long_chain_and_many_fillers_are_checked_without_a_square_cost() {
+    // 20000 supply pads in one chain, each after the next, the last at a position.
+    let n = 20_000;
+    let supplies: Vec<IoSupply> = (0..n)
+        .map(|i| IoSupply {
+            name: format!("s{i}"),
+            role: SupplyRole::CorePower,
+            guide: "top".into(),
+            place: if i + 1 == n {
+                SupplyPlace::At(0)
+            } else {
+                SupplyPlace::After(format!("s{}", i + 1))
+            },
+        })
+        .collect();
+    check_after(&[], &[], &supplies).unwrap();
+    // The same chain closed into a ring is refused.
+    let mut ring = supplies;
+    ring[n - 1].place = SupplyPlace::After("s0".into());
+    let e = check_after(&[], &[], &ring).unwrap_err();
+    assert_eq!(e.code().as_str(), "PIN0047");
+    assert!(e.message.contains("leads back to it"), "{}", e.message);
+    let fillers: Vec<String> = (0..n).map(|i| format!("f{i}")).collect();
+    check_fillers(&fillers).unwrap();
+}

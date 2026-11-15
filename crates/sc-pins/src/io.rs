@@ -1068,6 +1068,8 @@ pub fn build(
 
     // A role used by a supply pad needs a cell: named, or at least one the library offers.
     let cells = Cells::new(libs);
+    // The pads taken without a name: the one decided pad of a role.
+    let mut taken: Vec<(SupplyRole, String)> = Vec::new();
     for r in SupplyRole::ALL {
         let Some(s) = supplies.iter().find(|s| s.role == r) else {
             continue;
@@ -1080,12 +1082,16 @@ pub fn build(
             Polarity::Power => "power",
             Polarity::Ground => "ground",
         };
-        if o.decided.len() > 1 || (o.decided.is_empty() && !o.candidates.is_empty()) {
-            let (list, why) = if o.decided.is_empty() {
-                (&o.candidates, "no library marker says which of them it is")
-            } else {
-                (&o.decided, "several fit")
+        if o.decided.len() > 1 || !o.candidates.is_empty() {
+            let all: Vec<String> = o.decided.iter().chain(&o.candidates).cloned().collect();
+            let why = match (o.decided.len(), o.candidates.is_empty()) {
+                (0, _) => "no library marker says which of them it is",
+                (1, _) => {
+                    "one is decided by its Liberty supplies and the others have only LEF pins, which decide no role"
+                }
+                _ => "several fit",
             };
+            let list = &all;
             return Err(Diagnostic::new(
                 codes::IO_AMBIGUOUS_CELL,
                 format!(
@@ -1096,6 +1102,9 @@ pub fn build(
                     r.key()
                 ),
             ));
+        }
+        if let [only] = &o.decided[..] {
+            taken.push((r, only.clone()));
         }
         if o.decided.is_empty() {
             return Err(Diagnostic::new(
@@ -1123,7 +1132,7 @@ pub fn build(
     if !(out.groups.is_empty() && out.pads.is_empty() && out.supplies.is_empty()) {
         let (grid, note) = position_grid(&out, libs, dbu_per_micron)?;
         notes.extend(note);
-        check_cell_widths(&out, &cells, grid, units)?;
+        check_cell_widths(&out, &cells, &taken, grid, units)?;
         check_on_grid(&out, grid, units)?;
     } else if let Some(s) = out.slot {
         // Nothing is placed, but a slot that breaks the grid is still wrong.
@@ -1253,8 +1262,9 @@ fn check_supply_names(
 
 /// Checks that no filler is named twice.
 fn check_fillers(f: &[String]) -> Result<(), Diagnostic> {
-    for (i, n) in f.iter().enumerate() {
-        if f[..i].contains(n) {
+    let mut seen = BTreeSet::new();
+    for n in f {
+        if !seen.insert(n.as_str()) {
             return Err(bad(format!("io_cells fillers names {n} twice")));
         }
     }
@@ -1324,20 +1334,32 @@ fn check_nets(
 fn check_cell_widths(
     io: &IoRules,
     cells: &Cells<'_>,
+    taken: &[(SupplyRole, String)],
     grid: i64,
     units: DbuPerMicron,
 ) -> Result<(), Diagnostic> {
     let um_of = |v: i64| f64::from(i32::try_from(v).unwrap_or(i32::MAX)) / f64::from(units.get());
-    let mut named: Vec<(&str, &str)> = Vec::new();
+    let mut named: Vec<(String, &str)> = Vec::new();
     if let Some(c) = &io.cells.corner {
-        named.push(("corner", c));
+        named.push(("io_cells corner names".to_owned(), c));
     }
-    named.extend(io.cells.fillers.iter().map(|f| ("fillers", f.as_str())));
+    named.extend(
+        io.cells
+            .fillers
+            .iter()
+            .map(|f| ("io_cells fillers names".to_owned(), f.as_str())),
+    );
     for r in SupplyRole::ALL {
         if let Some(c) = io.supply_cell(r) {
-            named.push((r.key(), c));
+            named.push((format!("io_cells {} names", r.key()), c));
         }
     }
+    named.extend(taken.iter().map(|(r, c)| {
+        (
+            format!("the only supply pad the library offers for {} is", r.key()),
+            c.as_str(),
+        )
+    }));
     for (key, name) in named {
         let Some((l, c)) = cells.find(name) else {
             continue;
@@ -1347,7 +1369,7 @@ fn check_cell_widths(
             return Err(Diagnostic::new(
                 codes::IO_CELL_OFF_GRID,
                 format!(
-                    "io_cells {key} names {name}, which is {w} DBU ({} um) wide, not a multiple of the position grid of {grid} DBU ({} um); the fill could not close the gaps",
+                    "{key} {name}, which is {w} DBU ({} um) wide, not a multiple of the position grid of {grid} DBU ({} um); the fill could not close the gaps",
                     um_of(w),
                     um_of(grid)
                 ),
@@ -1410,22 +1432,30 @@ fn check_after(
                 "io_supply {other} and {rule} are both directly after {t}; put one after the other"
             )));
         }
-        // The chain must end at a pad or a supply with a position.
-        let mut at = t.as_str();
-        for _ in 0..=supplies.len() {
-            match by_name.get(at) {
-                Some(IoSupply {
-                    place: SupplyPlace::After(next),
-                    ..
-                }) => at = next,
-                _ => break,
+    }
+    // Each chain of supply pads must end at a pad or at a supply with a position. A walk marks
+    // what it passed, so the work is linear in the supply pads.
+    let mut done: BTreeSet<&str> = BTreeSet::new();
+    for s in supplies {
+        let mut path: BTreeSet<&str> = BTreeSet::new();
+        let mut at = s.name.as_str();
+        while !done.contains(at) {
+            let Some(IoSupply {
+                place: SupplyPlace::After(next),
+                ..
+            }) = by_name.get(at).copied()
+            else {
+                break;
+            };
+            if !path.insert(at) {
+                return Err(Diagnostic::new(
+                    codes::IO_BAD_REF,
+                    format!("io_supply {at} is after a chain of supply pads that leads back to it"),
+                ));
             }
-            if at == s.name {
-                return Err(reference(format!(
-                    "{rule} is after a chain of supply pads that leads back to it"
-                )));
-            }
+            at = next;
         }
+        done.extend(path);
     }
     Ok(())
 }

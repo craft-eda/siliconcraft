@@ -421,12 +421,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: IO_SLOT_GRID,
         summary: "`slot_um` is not a multiple of the position grid",
-        explanation: "The `io` table gives a `slot_um` that the site of the pads, or the narrowest filler, does not divide. The message gives both values. Severity: error.",
+        explanation: "The `io` table gives a `slot_um` that is not a multiple of the width of every pad site (or of the narrowest filler when the pads name no site). The message gives the slot and the widths. Severity: error.",
     },
     CodeInfo {
         code: IO_OFF_GRID,
         summary: "a pad position is off the position grid",
-        explanation: "The `at_um` of an `io_pad` or an `io_supply`, or the `from_um` or `pitch_um` of an `io_group`, is not a multiple of the position grid. The message names the rule, the key and both values. Severity: error.",
+        explanation: "The `at_um` of an `io_pad` or an `io_supply`, or the `from_um`, `to_um` or `pitch_um` of an `io_group`, is not a multiple of the position grid. The message names the rule, the key and both values. Severity: error.",
     },
     CodeInfo {
         code: IO_SUPPLY_PORT_NAME,

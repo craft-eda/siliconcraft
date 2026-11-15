@@ -62,7 +62,7 @@ The library's supply domain of a pad is a hint. `io_supply_nets` and `io_supply`
 | | `guide` | guide name | yes | The guide. |
 | | `after`, `at_um` | pad port or supply pad name, or number | exactly one | The place: directly after that pad (a port of an ordered group, an `io_pad`, or another `io_supply`, on the same guide, followed by one supply pad only), or an absolute position. |
 
-Positions (`at_um`, `from_um`, `to_um`, `pitch_um`) are multiples of the position grid, and so are the widths of the named corner, filler and supply pad cells. A supply role that an `io_supply` uses and `io_cells` does not name takes the one supply pad whose Liberty supplies decide it; with several, or with only LEF-only candidates, the file must name the cell (`PIN0063`).
+Positions (`at_um`, `from_um`, `to_um`, `pitch_um`) are multiples of the position grid, and so are the widths of the named corner, filler and supply pad cells. A supply role that an `io_supply` uses and `io_cells` does not name takes the one supply pad whose Liberty supplies decide it, when no other pad could fill the role; with several decided pads, or with any LEF-only candidate besides, the file must name the cell (`PIN0063`).
 
 The `geometry` table replaces the pin geometry that `floorplan.init` stored; without it the stored geometry stays. `floorplan.init` stores its own geometry again when it runs after the rules.
 
