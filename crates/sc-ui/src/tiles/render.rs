@@ -1175,6 +1175,9 @@ struct Settle {
     /// Frames and milliseconds until the first sharp frame.
     sharp_frames: usize,
     sharp_ms: f64,
+    /// The requests to the source before the first sharp frame (that frame asks for the
+    /// ancestors).
+    sharp_requests: u64,
     /// Milliseconds until nothing more is asked for (the ancestors are in too).
     idle_ms: f64,
     /// The share of the view drawn from each level in the first frame (the placement group).
@@ -1204,24 +1207,29 @@ fn settle_view(
 ) -> Settle {
     let t = std::time::Instant::now();
     let mut first = None;
-    let mut sharp: Option<(usize, f64)> = None;
+    let mut sharp: Option<(usize, f64, u64)> = None;
+    let asked = core.pyramid().requested;
     for n in 1.. {
+        let before = core.pyramid().requested - asked;
         let (plan, _, _) = frame(core, cam);
         if first.is_none() {
             first = Some(level_shares(&plan, view_px));
         }
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         if plan.sharp && sharp.is_none() {
-            sharp = Some((n, ms));
+            sharp = Some((n, ms, before));
         }
         let (queued, flying) = core.pyramid().fetcher.counts();
-        if let Some((sharp_frames, sharp_ms)) = sharp
+        // Idle is judged a frame after the sharp one, which may have asked for the ancestors.
+        if let Some((sharp_frames, sharp_ms, sharp_requests)) = sharp
+            && n > sharp_frames
             && queued == 0
             && flying == 0
         {
             return Settle {
                 sharp_frames,
                 sharp_ms,
+                sharp_requests,
                 idle_ms: ms,
                 first: first.unwrap_or_default(),
             };
@@ -1441,6 +1449,7 @@ fn measure_the_whole_die_with_every_group() {
             "gpu_bytes": gpu_bytes,
             "settle_ms": settle.sharp_ms,
             "idle_ms": settle.idle_ms,
+            "sharp_requests": settle.sharp_requests,
             "frame_ms_median": q(0.5),
             "frame_ms_p95": q(0.95),
             "frames": times.len(),

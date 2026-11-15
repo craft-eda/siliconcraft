@@ -2511,7 +2511,9 @@ fn the_first_sharp_view_asks_for_its_own_tiles_only_and_the_ancestors_after() {
     let asked = script.asked();
     let root = id(0, 0, 0);
     assert!(
-        asked.iter().all(|(_, t)| p.needed.contains(t) || *t == root),
+        asked
+            .iter()
+            .all(|(_, t)| p.needed.contains(t) || *t == root),
         "{asked:?}"
     );
     // Then the ancestors.
