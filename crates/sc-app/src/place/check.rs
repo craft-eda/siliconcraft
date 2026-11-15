@@ -7,8 +7,8 @@ use sc_core::units::DbuPerMicron;
 use sc_kernel::Ctx;
 use sc_place::check::OVERLAP_PAIR_CAP;
 use sc_place::codes::{
-    KINDS, NO_TAP_DISTANCE, NOT_LEGAL_YET, OVERLAP, OVERLAP_TRUNCATED, ROW_DOUBLE, ROW_GAP,
-    TAP_DISTANCE, TAP_FAR,
+    BAD_DBU, KINDS, NO_TAP_DISTANCE, NOT_LEGAL_YET, OVERLAP, OVERLAP_TRUNCATED, ROW_DOUBLE,
+    ROW_GAP, TAP_DISTANCE, TAP_FAR,
 };
 use sc_place::{PlaceModel, Violation, check, hpwl};
 use schemars::JsonSchema;
@@ -161,7 +161,7 @@ fn row_checks(
         }
         if p.tap_distance_um.is_some() || recorded.is_some() {
             let scale = DbuPerMicron::new(lay.libs().dbu_per_micron())
-                .map_err(|e| Diagnostic::new(TAP_DISTANCE, format!("the library set: {e}")))?;
+                .map_err(|e| Diagnostic::new(BAD_DBU, format!("the library set: {e}")))?;
             let dist = match p.tap_distance_um {
                 Some(um) if um.is_finite() && um > 0.0 => scale.to_dbu(um).ok(),
                 Some(_) => None,
@@ -174,7 +174,7 @@ fn row_checks(
             let r = check_taps(&lay, dist);
             out.far = r.far;
             out.tapped = true;
-            if r.far > 0 {
+            if r.far > 0 && p.require == Require::Legal {
                 ctx.env.emit(Diagnostic::new(
                     TAP_FAR,
                     format!(
@@ -212,7 +212,7 @@ impl Command<Ctx> for PlaceCheckCmd {
             "Measures the half-perimeter wirelength of the committed placement and checks its legality.\n\n\
             `require` is `legal` or `report`. With `legal`, each kind of violation is one error with its count and the first names, so an illegal placement fails the step: a fixed object that moved (`PLC0101`), a movable object outside the rows (`PLC0102`), not on a row or a site (`PLC0103`), an overlap (`PLC0104`) and a wrong orientation (`PLC0105`). With `report`, an illegal placement raises one note `PLC0107` with the count of each kind, and the step succeeds.\n\n\
             An overlap count cut short at the pair cap is a note (`PLC0106`) in both modes. The metrics are `place.hpwl.dbu`, `place.hpwl.um`, `place.violations.<kind>` for `fixed_moved`, `outside_rows`, `off_grid`, `overlap` and `orientation`, and `place.violations.truncated`.\n\n\
-            With `require_filled`, every row site must be covered by exactly one placed instance: an uncovered site is `PLC0108` and a site covered twice `PLC0109`, each with the count and the first locations. Every standard cell must have a well tap cell in its row or an adjacent row at most the tap distance away horizontally between the cell centres, else `PLC0110`. The distance is the one `floorplan.tapcells` recorded in the design; `tap_distance_um` replaces it (for taps that came from a read DEF), and a distance that is not positive is `PLC0111`. With neither, no tap check is made, and the note `PLC0112` says so when the design has tap cells. Both checks are errors in both modes and add the metrics `place.row_gaps` and `place.row_double` (with `require_filled`) and `place.tap_far` (with a tap distance).\n\n\
+            With `require_filled`, every row site must be covered by exactly one placed instance: an uncovered site is `PLC0108` and a site covered twice `PLC0109`, each with the count and the first locations. Every standard cell must have a well tap cell in its row or an adjacent row at most the tap distance away horizontally between the cell centres, else `PLC0110`. The distance is the one `floorplan.tapcells` recorded in the design; `tap_distance_um` replaces it (for taps that came from a read DEF), and a distance that is not positive is `PLC0111`. With neither, no tap check is made, and the note `PLC0112` says so when the design has tap cells. The row check is an error in both modes; the tap check follows `require`: with `report` its count joins the note `PLC0107` and the step succeeds. Both add the metrics `place.row_gaps` and `place.row_double` (with `require_filled`) and `place.tap_far` (with a tap distance).\n\n\
             It changes no design state. A design the placement model cannot read, for example one without rows, is an error.",
         )
         .with_examples(const { &[
@@ -279,7 +279,7 @@ params = { require = "legal" }
             ),
         ]})
         .with_see_also(&["place.legalize", "place.detailed", "io.read_placed_def"])
-        .with_diagnostics(&["PLC0101", "PLC0102", "PLC0103", "PLC0104", "PLC0105", "PLC0106", "PLC0107", "PLC0108", "PLC0109", "PLC0110", "PLC0111", "PLC0112", "PLC0001"])
+        .with_diagnostics(&["PLC0101", "PLC0102", "PLC0103", "PLC0104", "PLC0105", "PLC0106", "PLC0107", "PLC0108", "PLC0109", "PLC0110", "PLC0111", "PLC0112", "PLC0016", "PLC0018", "PLC0001"])
         .with_summary(&["place.hpwl.dbu", "place.violations.truncated"])
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Floorplan], &[], &[])
     }
@@ -306,6 +306,7 @@ params = { require = "legal" }
         }
         let truncated = report.get(&OVERLAP).is_some_and(|v| v.truncated);
         metric("place.violations.truncated", f64::from(u8::from(truncated)));
+        let rc = row_checks(ctx, &snap, &p)?;
         match p.require {
             Require::Legal => {
                 for kind in &KINDS {
@@ -325,7 +326,7 @@ params = { require = "legal" }
                 }
             }
             Require::Report => {
-                let counts: Vec<String> = KINDS
+                let mut counts: Vec<String> = KINDS
                     .iter()
                     .filter_map(|kind| {
                         let v = report.get(&kind.code)?;
@@ -333,6 +334,9 @@ params = { require = "legal" }
                         Some(format!("{} {at_least}{}", kind.name, v.count))
                     })
                     .collect();
+                if rc.far > 0 {
+                    counts.push(format!("tap_far {}", rc.far));
+                }
                 if !counts.is_empty() {
                     ctx.env.emit(Diagnostic::new(
                         NOT_LEGAL_YET,
@@ -347,7 +351,6 @@ params = { require = "legal" }
                 format!("the overlap search stopped at {OVERLAP_PAIR_CAP} pairs; the count is a lower bound"),
             ));
         }
-        let rc = row_checks(ctx, &snap, &p)?;
         if rc.filled {
             metric_row("place.row_gaps", rc.gaps, ctx);
             metric_row("place.row_double", rc.double, ctx);

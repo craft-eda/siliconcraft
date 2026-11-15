@@ -7,7 +7,7 @@ use sc_core::geom::{Dbu, Point};
 use sc_db::library::MasterClass;
 use sc_db::{MasterRef, PlaceStatus};
 use sc_kernel::Ctx;
-use sc_place::codes::{FILL_GAP_LEFT, FILL_MASTER, FILL_NAME_TAKEN};
+use sc_place::codes::{FILL_GAP_LEFT, FILL_MASTER, FILL_NAME_TAKEN, NO_TOP};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -73,8 +73,8 @@ impl Command<Ctx> for FillersCmd {
         )
         .with_description(
             "Adds fixed filler and decap cells with no nets to every free site of every row, so that each row site holds exactly one cell. Run it after the last placement step; a cell that overlaps another is not repaired here, `place.check` with `require_filled` reports it.\n\n\
-            A free span of a row is filled from its left end with the decap masters first, the widest first, and then the filler masters, the widest first, each as often as it fits: the common practice of filling with the largest cells first, so that a row has few cells and the decoupling capacitance goes where space allows. The cells take the orientation of their row and are named `FILL_<row>_<k>` and `DECAP_<row>_<k>`. A free span narrower than the smallest master stays empty and is counted in the warning `PLC1003`; a master of one site avoids it.\n\n\
-            A master that is not of class `CORE SPACER`, not of the site of every row, not allowed in the orientation of a row, or whose width is not a whole number of sites is `PLC1001`; a name that is taken is `PLC1002`. Blockages are not read: fillers go under halos too.",
+            A free span of a row is filled from its left end with the decap masters first, the widest first, and then the filler masters, the widest first, each as often as it fits: the common practice of filling with the largest cells first, so that a row has few cells and the decoupling capacitance goes where space allows. The cells take the orientation of their row and are named `FILL_<row>_<k>` and `DECAP_<row>_<k>`, `k` counted from 0 or after the highest existing one of the row. A free span narrower than the smallest master stays empty and is counted in the warning `PLC1003`; a master of one site avoids it.\n\n\
+            A master that is not of class `CORE SPACER`, not of the site of every row, not allowed in the orientation of a row, or whose width is not a whole number of sites is `PLC1001`; a name that is taken is `PLC1002`. Nothing is placed under a hard placement blockage; a halo made of soft or partial blockages is filled. A span is rounded inward to the site grid of its row, so a macro whose width is not a whole number of sites leaves no filler off the grid. A second run fills the gaps a change left: the numbers `<k>` of a row go on after the highest one of that row.",
         )
         .with_examples(const { &[Example::flow(
             "Fill the free sites of a legalised sky130 placement",
@@ -130,7 +130,7 @@ params = { filler_masters = ["sky130_fd_sc_hd__fill_1", "sky130_fd_sc_hd__fill_2
         let top = snap
             .design
             .top
-            .ok_or_else(|| Diagnostic::new(FILL_MASTER, "the design has no top module"))?;
+            .ok_or_else(|| Diagnostic::new(NO_TOP, "the design has no top module"))?;
         if p.filler_masters.is_empty() {
             return Err(bad("`filler_masters` is empty".into()));
         }
@@ -198,13 +198,26 @@ params = { filler_masters = ["sky130_fd_sc_hd__fill_1", "sky130_fd_sc_hd__fill_2
         });
         let widths: Vec<Dbu> = masters.iter().map(|(m, _)| m.width).collect();
 
-        let spans = lay.row_spans();
+        let mut spans = lay.row_spans();
+        let hard = lay.row_hard();
         let rows = &lay.rows;
+        for (s, h) in spans.iter_mut().zip(hard) {
+            s.extend(h);
+        }
         let plans: Vec<RowPlan> = sc_kernel::map_range(rows.len(), |k| {
             let r = &rows[k];
-            let (gaps, _) = coverage(r.rect.lo.x, r.rect.hi.x, merged(spans[k].clone()));
+            let (gaps, _) = coverage(
+                r.rect.lo.x,
+                r.rect.hi.x,
+                r.sw,
+                &merged(spans[k].clone()),
+                &[],
+            );
             let (cells, left) = fill_gaps(&gaps, &widths);
-            let (mut nf, mut nd) = (0u32, 0u32);
+            let (mut nf, mut nd) = (
+                lay.next_index(&r.name, false),
+                lay.next_index(&r.name, true),
+            );
             let mut filled = 0u64;
             let insts = cells
                 .into_iter()
@@ -228,14 +241,22 @@ params = { filler_masters = ["sky130_fd_sc_hd__fill_1", "sky130_fd_sc_hd__fill_2
         });
         drop(phase);
 
-        if let Some(taken) = plans
+        // Two rows of one name would give the same instance names.
+        let mut named: Vec<&str> = rows
             .iter()
-            .flat_map(|r| &r.insts)
-            .find(|(n, ..)| lay.names.contains(n))
+            .zip(&plans)
+            .filter(|(_, pl)| !pl.insts.is_empty())
+            .map(|(r, _)| r.name.as_str())
+            .collect();
+        named.sort_unstable();
+        if let Some(dup) = named
+            .iter()
+            .zip(named.iter().skip(1))
+            .find_map(|(a, b)| (a == b).then_some(*a))
         {
             return Err(Diagnostic::new(
                 FILL_NAME_TAKEN,
-                format!("the top module has an instance named `{}` already", taken.0),
+                format!("two rows are named `{dup}`, so their instances would get the same names"),
             ));
         }
         let mut out = FillersOut {

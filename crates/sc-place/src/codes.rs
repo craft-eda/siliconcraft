@@ -35,6 +35,12 @@ pub const SITE_SIZE: Code = Code::error("PLC0013");
 pub const OVERLAY_STALE: Code = Code::error("PLC0014");
 /// Committed placement blockages are left out of a model on an overlay.
 pub const OVERLAY_BLOCKAGES: Code = Code::note("PLC0015");
+/// The design has no library set.
+pub const NO_LIBRARY_SET: Code = Code::error("PLC0016");
+/// The design has no top module.
+pub const NO_TOP: Code = Code::error("PLC0017");
+/// The database units per micron of the library set are not usable.
+pub const BAD_DBU: Code = Code::error("PLC0018");
 
 /// A fixed object moved.
 pub const FIXED_MOVED: Code = Code::error("PLC0101");
@@ -309,7 +315,22 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: NOT_LEGAL_YET,
         summary: "placement not legal yet",
-        explanation: "`place.check` ran with `require: report` on a placement with violations, as for an intermediate placement before legalisation. The message gives the count of each kind of violation that was found, and a lower bound where the overlap search stopped at its pair cap. The step succeeds. With `require: legal` the same violations are the errors `PLC0101` to `PLC0105`. Severity: note.",
+        explanation: "`place.check` ran with `require: report` on a placement with violations, as for an intermediate placement before legalisation. The message gives the count of each kind of violation that was found (and `tap_far`, the cells too far from a tap, when the tap check ran), and a lower bound where the overlap search stopped at its pair cap. The step succeeds. With `require: legal` the same violations are the errors `PLC0101` to `PLC0105`. Severity: note.",
+    },
+    CodeInfo {
+        code: NO_LIBRARY_SET,
+        summary: "no library set",
+        explanation: "The design has no library set, so rows, sites and masters have no sizes: `place.check` with a row check and `finish.fillers` stop before any work. Load a library with `lib.load`. Severity: error.",
+    },
+    CodeInfo {
+        code: NO_TOP,
+        summary: "no top module",
+        explanation: "The design has no top module, so there is no module to add filler cells to. Read a netlist or set the top first. Severity: error.",
+    },
+    CodeInfo {
+        code: BAD_DBU,
+        summary: "database units of the library set not usable",
+        explanation: "The library set gives no usable number of database units per micron, so a length in microns (`tap_distance_um` of `place.check`) cannot be turned into database units. The message gives the reason. Severity: error.",
     },
     CodeInfo {
         code: ROW_GAP,
@@ -324,12 +345,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: TAP_FAR,
         summary: "standard cell far from a well tap cell",
-        explanation: "`place.check` with `tap_distance_um` found standard cells with no well tap cell (class CORE WELLTAP) in their row or an adjacent row within that horizontal distance between cell centres. The message gives the count and the first cells. Severity: error.",
+        explanation: "`place.check` found standard cells with no well tap cell (class CORE WELLTAP) in their row level or an adjacent one within the tap distance, taken as the horizontal distance between cell centres. The distance is the one `floorplan.tapcells` recorded in the design, or `tap_distance_um` when that is given. A tap does not count across a fixed macro or a hard placement blockage on the level of the cell or of the tap. The message gives the count and the first cells. With `require: report` the count is part of the note `PLC0107` and the step succeeds. Severity: error.",
     },
     CodeInfo {
         code: TAP_DISTANCE,
         summary: "tap distance is not a positive length",
-        explanation: "`tap_distance_um` of `place.check` is not a finite positive number, or does not fit the coordinates. Give the distance `floorplan.tapcells` used. Severity: error.",
+        explanation: "`tap_distance_um` of `place.check` is not a finite positive number, or does not fit the coordinates in database units. Give the distance `floorplan.tapcells` used. Severity: error.",
     },
     CodeInfo {
         code: NO_TAP_DISTANCE,

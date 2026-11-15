@@ -387,3 +387,6 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod tap_record_tests;

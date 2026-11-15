@@ -244,7 +244,7 @@ fn a_logic_master_is_plc1001() {
 }
 
 #[test]
-fn narrow_gaps_are_plc1003_and_a_second_run_hits_taken_names() {
+fn narrow_gaps_are_plc1003_and_a_second_run_closes_them() {
     let dir = tempfile::tempdir().unwrap();
     let first = format!(
         "{}{}",
@@ -270,6 +270,5 @@ fn narrow_gaps_are_plc1003_and_a_second_run_hits_taken_names() {
         )
     );
     let (ok, diags, _) = run_any(&second);
-    assert!(!ok);
-    assert!(diags.iter().any(|(c, _)| c == "PLC1002"), "{diags:?}");
+    assert!(ok, "{diags:?}");
 }

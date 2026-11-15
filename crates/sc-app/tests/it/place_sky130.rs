@@ -48,7 +48,7 @@ pub(super) fn step(path: &str, command: &str, params: &serde_json::Value) -> Str
     format!("[[step]]\npath = \"{path}\"\ncommand = \"{command}\"\nparams = {params}\n")
 }
 
-fn lib_params(out: &Path) -> serde_json::Value {
+pub(super) fn lib_params(out: &Path) -> serde_json::Value {
     let hd = sc_io::testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()

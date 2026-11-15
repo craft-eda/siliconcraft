@@ -272,14 +272,20 @@ const CTS_STEPS: [(&str, &str); 4] = [
     ("cts_report", "cts.report"),
 ];
 
-/// The last steps: the legality check (`require = "legal"`), the design-rule check and the
-/// DEF.
-const FINAL_STEPS: [(&str, &str); 4] = [
-    ("fill", "finish.fillers"),
+/// The last steps of the placement: the legality check (`require = "legal"`), the design-rule
+/// check and the DEF.
+const FINAL_STEPS: [(&str, &str); 3] = [
     ("place_check", "place.check"),
     ("drc", "timing.drc"),
     ("def", "io.write_def"),
 ];
+
+/// The filler steps, for a kit with filler cells (`TapKit::fill_masters`): `finish.fillers`
+/// and the check that every row site is covered once (`require_filled`). The reference flow
+/// fills after the detailed routing, so a kit with routing data has them after `droute` and
+/// before the routed DEF is written ([`ROUTE_STEPS`]); a kit without routing data has them
+/// after [`FINAL_STEPS`].
+const FILL_STEPS: [(&str, &str); 2] = [("fill", "finish.fillers"), ("fill_check", "place.check")];
 
 /// The routing steps, after the final steps (so the placed DEF is written whether or not a
 /// router finishes), for a kit with routing data (`RouteGrid`): `route.global`, the route guides
@@ -446,7 +452,12 @@ fn place_steps(
     }
     v.extend(FINAL_STEPS);
     if route {
-        v.extend(ROUTE_STEPS);
+        let (before, after) = ROUTE_STEPS.split_at(3);
+        v.extend(before);
+        v.extend(FILL_STEPS);
+        v.extend(after);
+    } else {
+        v.extend(FILL_STEPS);
     }
     v
 }
@@ -459,7 +470,7 @@ const FRONT_STEPS: [&str; 3] = ["load", "read", "elaborate"];
 /// `routing`; `bench/metrics.toml`), or `None` for a step the flow does not have.
 pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
     let named = |l: &[(&str, &str)]| l.iter().any(|(p, _)| *p == step);
-    if named(&ROUTE_STEPS) {
+    if named(&ROUTE_STEPS) || named(&FILL_STEPS) {
         Some("routing")
     } else if FRONT_STEPS.contains(&step)
         || named(&SYNTH_STEPS)
@@ -1356,7 +1367,7 @@ fn back_steps_timed(
         fp.pdn.is_some(),
         timing,
     ) {
-        if command == "finish.fillers" && tap.fill_masters.is_empty() {
+        if FILL_STEPS.iter().any(|(p, _)| *p == path) && tap.fill_masters.is_empty() {
             continue;
         }
         let params = match command {
@@ -1448,7 +1459,7 @@ fn back_steps_timed(
             "floorplan.macro_halos" => serde_json::json!({
                 "halo_um": fp.macros.as_ref().map(|m| m.halo_um)
             }),
-            "place.check" if !tap.fill_masters.is_empty() => {
+            "place.check" if path == "fill_check" => {
                 serde_json::json!({"require": "legal", "require_filled": true})
             }
             "place.check" => serde_json::json!({"require": "legal"}),
@@ -2966,8 +2977,7 @@ mod tests {
             at("timing_cts") + 1 + usize::from(HOLD_AFTER == "timing_cts")
         );
         assert_eq!(at("cts_report"), at("repair_fourth") + 1);
-        assert_eq!(at("fill"), at("cts_report") + 1);
-        assert_eq!(at("place_check"), at("fill") + 1);
+        assert_eq!(at("place_check"), at("cts_report") + 1);
         assert_eq!(at("drc"), at("place_check") + 1);
         assert_eq!(at("def"), at("drc") + 1);
         // No placement step after the clock tree: it would drop the tree record.
@@ -3368,10 +3378,10 @@ mod tests {
         assert!(text.contains(r#"endcap_master = "e""#), "{text}");
     }
 
-    /// A kit with filler masters fills the rows after the last repair and requires it of the
-    /// check; a kit without them has neither.
+    /// A kit with filler masters fills the rows after the detailed routing and checks that every
+    /// row site is covered once before the routed DEF; a kit without them has neither.
     #[test]
-    fn a_kit_with_fillers_fills_before_the_check() {
+    fn a_kit_with_fillers_fills_after_the_detailed_routing() {
         let fp = FloorplanRecord::new(
             "unithd",
             0.6,
@@ -3387,15 +3397,23 @@ mod tests {
             decap_masters: vec!["d1".into()],
             ..tap()
         };
-        let text = back_steps(Path::new("/x/s.sdc"), &fp, &with, None, None).unwrap();
+        let g = grid();
+        let text = back_steps(Path::new("/x/s.sdc"), &fp, &with, None, Some(&g)).unwrap();
         let at = |n: &str| text.find(&format!("path = \"{n}\"")).unwrap();
-        assert!(at("fill") < at("place_check"), "{text}");
+        assert!(at("droute") < at("fill"), "{text}");
+        assert!(at("fill") < at("fill_check"), "{text}");
+        assert!(at("fill_check") < at("routed_def"), "{text}");
         assert!(text.contains(r#"filler_masters = ["f1", "f2"]"#), "{text}");
         assert!(text.contains(r#"decap_masters = ["d1"]"#), "{text}");
-        assert!(text.contains("require_filled = true"), "{text}");
-        let without = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), None, None).unwrap();
+        assert_eq!(text.matches("require_filled = true").count(), 1, "{text}");
+        let check = text
+            .split("[[step]]")
+            .find(|s| s.contains("path = \"place_check\""))
+            .unwrap();
+        assert!(!check.contains("require_filled"), "{check}");
+        let without = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), None, Some(&g)).unwrap();
         assert!(!without.contains("finish.fillers"), "{without}");
-        assert!(!without.contains("require_filled"), "{without}");
+        assert!(!without.contains("fill_check"), "{without}");
     }
 
     #[test]
@@ -3963,18 +3981,20 @@ mod tests {
                 "repair_third",
                 "repair_fourth",
                 "cts_report",
-                "fill",
                 "place_check",
                 "drc",
                 "def",
                 "groute",
                 "guides",
                 "droute",
+                "fill",
+                "fill_check",
                 "routed_def",
                 "timing_route",
             ]
         );
-        assert_eq!(steps(true, false).last(), Some(&"def"));
+        // Without routing data the filler steps follow the final steps.
+        assert_eq!(steps(true, false).last(), Some(&"fill_check"));
     }
 
     fn grid() -> RouteGrid {
@@ -3994,7 +4014,10 @@ mod tests {
         assert_eq!(at("guides"), at("groute") + 1);
         assert_eq!(at("droute"), at("guides") + 1);
         // The routed DEF is written before the timing report: a failing report keeps it.
-        assert_eq!(at("routed_def"), at("droute") + 1);
+        // The rows are filled after the detailed routing and checked before the routed DEF.
+        assert_eq!(at("fill"), at("droute") + 1);
+        assert_eq!(at("fill_check"), at("fill") + 1);
+        assert_eq!(at("routed_def"), at("fill_check") + 1);
         assert_eq!(at("timing_route"), at("routed_def") + 1);
         let g = grid();
         let steps = flow_steps(Some(&cts_data()), Some(&g));

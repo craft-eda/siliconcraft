@@ -10278,7 +10278,7 @@ better = "none"
 
 [[metric]]
 key = "fill.fillers"
-stage = "cts"
+stage = "routing"
 label = "fill: filler cells"
 unit = ""
 digits = 0
@@ -10286,7 +10286,7 @@ better = "none"
 
 [[metric]]
 key = "fill.decaps"
-stage = "cts"
+stage = "routing"
 label = "fill: decap cells"
 unit = ""
 digits = 0
@@ -10294,7 +10294,7 @@ better = "none"
 
 [[metric]]
 key = "fill.sites_filled"
-stage = "cts"
+stage = "routing"
 label = "fill: sites filled"
 unit = ""
 digits = 0
@@ -10302,7 +10302,7 @@ better = "none"
 
 [[metric]]
 key = "fill.sites_left"
-stage = "cts"
+stage = "routing"
 label = "fill: sites left empty"
 unit = ""
 digits = 0
@@ -10311,7 +10311,7 @@ change = { abs = 1 }
 
 [[metric]]
 key = "fill.gaps_left"
-stage = "cts"
+stage = "routing"
 label = "fill: gaps left empty"
 unit = ""
 digits = 0
@@ -10340,6 +10340,79 @@ change = { abs = 1 }
 key = "place_check.tap_far"
 stage = "cts"
 label = "place_check: cells far from a tap"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "fill_check.hpwl_um"
+ignore = true
+
+[[metric]]
+key = "fill_check.hpwl_dbu"
+stage = "routing"
+label = "fill_check: hpwl"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "fill_check.objects"
+stage = "routing"
+label = "fill_check: objects"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "fill_check.nets"
+stage = "routing"
+label = "fill_check: nets"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "fill_check.violations"
+stage = "routing"
+label = "fill_check: violations"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+# Arrays the output of a step prints in full only when short: past the limit of a row they
+# are kept as their length, a number that needs an entry. The lists of names and of per-round
+# records are not metrics.
+
+[[metric]]
+key = "fill_check.violations.*.first"
+ignore = true
+
+[[metric]]
+key = "fill_check.row_gaps"
+stage = "routing"
+label = "fill_check: row sites uncovered"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "fill_check.row_double"
+stage = "routing"
+label = "fill_check: row sites covered twice"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "fill_check.tap_far"
+stage = "routing"
+label = "fill_check: cells far from a tap"
 unit = ""
 digits = 0
 better = "lower"

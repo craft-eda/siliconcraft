@@ -7,6 +7,7 @@ mod common;
 mod cts_build;
 mod execute;
 mod finish_fillers;
+mod finish_rows;
 mod flatten_sky130;
 mod flatten_writeback;
 mod floorplan_tracks;
