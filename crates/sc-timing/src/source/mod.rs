@@ -204,6 +204,9 @@ pub struct HierPin {
     pub name: String,
     /// The flat net the pin is on.
     pub net: u32,
+    /// Whether the pin is an input of its instance: the net enters the instance there. An
+    /// output pin leaves it.
+    pub input: bool,
     /// The name of the instance the pin belongs to: the pins of the flat netlist whose names
     /// start with it and `/` are inside the instance.
     pub scope: String,

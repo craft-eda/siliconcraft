@@ -587,7 +587,7 @@ impl Cx<'_> {
                 // A pin of a module instance stands for the pins across its border.
                 Obj::Hier(i) => {
                     let h = self.hiers[i as usize].clone();
-                    let pins = self.far_side(h.net, &h.scope);
+                    let pins = self.far_side(h.net, &h.scope, h.input);
                     let mut on: Vec<VertexId> = Vec::new();
                     for p in pins {
                         on.extend(self.g.vertex(p).map(VertexId));

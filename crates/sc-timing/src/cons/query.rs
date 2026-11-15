@@ -86,6 +86,8 @@ pub(super) struct HierRec {
     pub(super) name: String,
     /// The flat net the pin is on.
     pub(super) net: u32,
+    /// Whether the net enters the instance at the pin.
+    pub(super) input: bool,
     /// The instance the pin belongs to.
     pub(super) scope: String,
 }
@@ -286,6 +288,7 @@ impl Cx<'_> {
                 self.hiers.push(HierRec {
                     name: h.name,
                     net: h.net,
+                    input: h.input,
                     scope: h.scope,
                 });
                 u32::try_from(self.hiers.len() - 1).unwrap_or(u32::MAX)
@@ -305,29 +308,27 @@ impl Cx<'_> {
         }
     }
 
-    /// The pins of the net `net` on the far side of the border of the instance `scope`: where
-    /// the net is driven outside the instance, the sinks inside it; where it is driven inside,
-    /// the sinks outside. A net without a driver is read as driven outside.
-    pub(super) fn far_side(&self, net: u32, scope: &str) -> Vec<SrcPin> {
+    /// The sinks of the net `net` on the far side of the border of the instance `scope`: the
+    /// sinks inside it for an input pin of the instance, the sinks outside for an output pin.
+    pub(super) fn far_side(&self, net: u32, scope: &str, input: bool) -> Vec<SrcPin> {
         let g = self.g;
         let n = net as usize;
-        let (Some(&driver), true) = (g.nets.driver.get(n), n < g.nets.sinks.rows()) else {
+        if n >= g.nets.driver.len() || n >= g.nets.sinks.rows() {
             return Vec::new();
-        };
+        }
         let inside = |p: SrcPin| {
             self.src
                 .name(ObjRef::Pin(p))
                 .strip_prefix(scope)
                 .is_some_and(|rest| rest.starts_with('/'))
         };
-        let driven_inside = driver != crate::graph::NONE && inside(g.vertex_src[driver as usize]);
         let mut out: Vec<SrcPin> = g
             .nets
             .sinks
             .row(n)
             .iter()
             .map(|&s| g.vertex_src[s as usize])
-            .filter(|&p| inside(p) != driven_inside)
+            .filter(|&p| inside(p) == input)
             .collect();
         out.sort_unstable();
         out.dedup();
@@ -357,7 +358,7 @@ impl Cx<'_> {
                 out.push(Obj::Src(ObjRef::Net(h.net)));
                 continue;
             }
-            let pins = self.far_side(h.net, &h.scope);
+            let pins = self.far_side(h.net, &h.scope, h.input);
             if pins.is_empty() {
                 let text = h.name.clone();
                 self.empty(

@@ -60,7 +60,7 @@ pub struct NetlistSource {
     members: OnceLock<Vec<Vec<u32>>>,
     /// The flat nets of the pins of module instances by name, built on the first lookup of
     /// one and dropped by every topology edit.
-    hier: OnceLock<BTreeMap<String, Vec<u32>>>,
+    hier: OnceLock<BTreeMap<String, Vec<(u32, bool)>>>,
     /// The joins across module boundaries, made on the first topology edit that touches them.
     boundary: Option<Boundary>,
 }
@@ -870,7 +870,18 @@ impl ObjectIndex for NetlistSource {
             )
         };
         let map = self.hier.get_or_init(|| {
-            let mut m: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+            let mut m: BTreeMap<String, Vec<(u32, bool)>> = BTreeMap::new();
+            // The direction of each port of a module by its name, in one pass over the ports.
+            let mut outputs: std::collections::HashSet<(u32, u32)> =
+                std::collections::HashSet::new();
+            for p in 0..self.d.ports.len() {
+                if *self.d.ports.dir.get(p) == PortDir::Output && *self.d.ports.alive.get(p) {
+                    outputs.insert((
+                        self.d.ports.module.get(p).raw(),
+                        self.d.ports.name.get(p).raw(),
+                    ));
+                }
+            }
             for p in 0..self.flat.pin_base {
                 if !*self.d.pins.alive.get(p) || self.leaf_pin(p).is_some() {
                     continue;
@@ -885,15 +896,25 @@ impl ObjectIndex for NetlistSource {
                     if let Some(b) = self.d.pins.bit_of(sc_core::id::PinId::new(p)) {
                         name = format!("{name}[{b}]");
                     }
-                    m.entry(name).or_default().push(flat);
+                    // A pin of an instance of a module is an output of the instance when the
+                    // port of that name is an output of the module.
+                    let inst = self.d.pins.inst.get(p).raw();
+                    let output = match self.d.insts.master.get(inst) {
+                        MasterRef::Module(md) => {
+                            outputs.contains(&(md.raw(), self.d.pins.port.get(p).raw()))
+                        }
+                        MasterRef::LibCell(_) => false,
+                    };
+                    m.entry(name).or_default().push((flat, !output));
                 }
             }
             m
         });
         let mut hits: Vec<HierPin> = Vec::new();
-        let pin = |name: &String, n: u32| HierPin {
+        let pin = |name: &String, (n, input): (u32, bool)| HierPin {
             name: name.clone(),
             net: n,
+            input,
             scope: name
                 .rsplit_once('/')
                 .map_or(String::new(), |(s, _)| s.to_owned()),
@@ -905,14 +926,15 @@ impl ObjectIndex for NetlistSource {
             }
         } else {
             let prefix = pattern.literal_prefix();
-            let names: Box<dyn Iterator<Item = (&String, &Vec<u32>)> + '_> = if prefix.is_empty() {
-                Box::new(map.iter())
-            } else {
-                Box::new(
-                    map.range(prefix.clone()..)
-                        .take_while(|(k, _)| k.starts_with(&prefix)),
-                )
-            };
+            let names: Box<dyn Iterator<Item = (&String, &Vec<(u32, bool)>)> + '_> =
+                if prefix.is_empty() {
+                    Box::new(map.iter())
+                } else {
+                    Box::new(
+                        map.range(prefix.clone()..)
+                            .take_while(|(k, _)| k.starts_with(&prefix)),
+                    )
+                };
             for (name, nets) in names {
                 match pattern.matches(name, budget) {
                     Some(true) => hits.extend(nets.iter().map(|&n| pin(name, n))),
