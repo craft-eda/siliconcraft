@@ -2037,6 +2037,11 @@ fn a_clock_that_loses_some_of_its_sources_to_a_row_is_a_warning() {
 /// `b` (to the output `o1`) and the pin `in` of the instance `u_x`; inside `u_x` the inverter
 /// `c` drives the pin `out`, which is on the net of the output `o2`.
 fn crossing() -> Fixture {
+    crossing_with(false)
+}
+
+/// [`crossing`], and with `reader` an inverter `d` inside `u_x` that reads the net of `out`.
+fn crossing_with(reader: bool) -> Fixture {
     let mut fx = Fixture::new();
     let inv = fx.cell("INV");
     let top = fx.top;
@@ -2049,6 +2054,10 @@ fn crossing() -> Fixture {
         t.connect_port(pin, Some(m)).unwrap();
         t.connect_port(pout, Some(y)).unwrap();
         leaf(t, sub, "c", inv, &[("A", m), ("Y", y)]);
+        if reader {
+            let z = t.add_net("z", sub).unwrap();
+            leaf(t, sub, "d", inv, &[("A", y), ("Y", z)]);
+        }
         let nets: Vec<_> = ["a", "n", "b", "c2"]
             .iter()
             .map(|n| t.add_net(n, top).unwrap())
@@ -2095,6 +2104,82 @@ fn through_lists_and_edges_of_different_number_are_an_error() {
         "{}",
         d[0].message
     );
+}
+
+/// `sub` passes `in` to `out` on one net and has an inverter `c` reading it; in `top` the inverter
+/// `ga` drives the net `n` (pin `in`), which feeds the inverter `gd` (to `o2`); the pin `out` is
+/// on the net `nb` that feeds `gb` (to `o1`). One flat net: driven outside, with `c/A` inside and
+/// `gd/A`, `gb/A` outside.
+fn feed_through() -> Fixture {
+    let mut fx = Fixture::new();
+    let inv = fx.cell("INV");
+    let top = fx.top;
+    fx.edit(|t| {
+        let sub = t.add_module("sub");
+        let m = t.add_net("m", sub).unwrap();
+        let z = t.add_net("z", sub).unwrap();
+        let pin = t.add_port(sub, "in", None, PortDir::Input).unwrap();
+        let pout = t.add_port(sub, "out", None, PortDir::Output).unwrap();
+        t.connect_port(pin, Some(m)).unwrap();
+        t.connect_port(pout, Some(m)).unwrap();
+        leaf(t, sub, "c", inv, &[("A", m), ("Y", z)]);
+        let nets: Vec<_> = ["a", "n", "nb", "b2", "o2n"]
+            .iter()
+            .map(|n| t.add_net(n, top).unwrap())
+            .collect();
+        for (name, dir, net) in [
+            ("i", PortDir::Input, nets[0]),
+            ("o1", PortDir::Output, nets[3]),
+            ("o2", PortDir::Output, nets[4]),
+        ] {
+            let p = t.add_port(top, name, None, dir).unwrap();
+            t.connect_port(p, Some(net)).unwrap();
+        }
+        leaf(t, top, "ga", inv, &[("A", nets[0]), ("Y", nets[1])]);
+        leaf(t, top, "gd", inv, &[("A", nets[1]), ("Y", nets[4])]);
+        leaf(t, top, "gb", inv, &[("A", nets[2]), ("Y", nets[3])]);
+        let ux = t.add_inst("u_x", top, MasterRef::Module(sub)).unwrap();
+        for (port, net) in [("in", nets[1]), ("out", nets[2])] {
+            let pin = t.add_pin(ux, port).unwrap();
+            t.connect(pin, Some(net)).unwrap();
+        }
+    });
+    fx
+}
+
+#[test]
+fn a_through_pin_of_a_feed_through_is_the_pins_across_its_border_by_the_direction_of_its_port() {
+    let fx = feed_through();
+    let through = |pin: &str| {
+        let (r, _) = ok(run(
+            &fx,
+            &format!("{U}set_false_path -through [get_pins {pin}]\n"),
+        ));
+        let mut v = r.exceptions[0].through[0].pins.clone();
+        v.sort_unstable();
+        v
+    };
+    let sorted = |names: &[&str]| {
+        let mut v: Vec<_> = names.iter().map(|n| vertex(&fx, n)).collect();
+        v.sort_unstable();
+        v
+    };
+    // The net is driven outside for both pins. The input pin leads inside; the output pin
+    // leads outside, to the sinks of the net that are not in `u_x`.
+    assert_eq!(through("u_x/in"), sorted(&["u_x/c/A"]));
+    assert_eq!(through("u_x/out"), sorted(&["gd/A", "gb/A"]));
+}
+
+/// As `crossing`, and the inverter `d` inside `u_x` also reads the net the pin `out` is on.
+#[test]
+fn a_clock_at_an_output_hierarchy_pin_reaches_the_sinks_outside_only() {
+    let fx = crossing_with(true);
+    let (r, _) = ok(run(
+        &fx,
+        &format!("{U}create_clock -name c -period 10 [get_pins u_x/out]\n"),
+    ));
+    // Not the driver `u_x/c/Y`, not the sink `u_x/d/A` that shares its net inside.
+    assert_eq!(sources_of(&r), [vertex(&fx, "o2")]);
 }
 
 #[test]
