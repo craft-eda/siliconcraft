@@ -331,9 +331,9 @@ const BOLD: &str = "\x1b[1m";
 
 fn severity_style(s: Severity) -> &'static str {
     match s {
-        Severity::Error => "\x1b[1;31m",
+        Severity::Error => "\x1b[1;91m",
         Severity::Warning => "\x1b[1;33m",
-        Severity::Note => "\x1b[1;36m",
+        Severity::Note => "\x1b[1;92m",
     }
 }
 
@@ -368,7 +368,7 @@ pub fn item_text(item: &HistoryItem, color: bool, snippets: &mut Snippets) -> St
                 let (code, msg) = rest.split_once("]: ").unwrap_or((rest, ""));
                 let _ = write!(
                     out,
-                    "{}{sev}{RESET}{BOLD}{code}]{RESET}: {msg}",
+                    "{}{sev}{code}]{RESET}{BOLD}: {msg}{RESET}",
                     severity_style(d.severity())
                 );
             }
@@ -644,7 +644,7 @@ mod tests {
             text.starts_with("\u{2717} s  failed\nerror[LIB0001]: bad\n"),
             "{text}"
         );
-        assert!(text.contains(" 2 | def"), "{text}");
+        assert!(text.contains("\n2 | def\n"), "{text}");
     }
 
     #[test]
@@ -702,7 +702,7 @@ mod tests {
         let t = b.text();
         assert!(t.contains("\x1b[1;31m\u{2717}\x1b[0m s  failed"), "{t:?}");
         assert!(
-            t.contains("\x1b[1;31merror\x1b[0m\x1b[1m[API0001]\x1b[0m: e\n"),
+            t.contains("\x1b[1;91merror[API0001]\x1b[0m\x1b[1m: e\x1b[0m\n"),
             "{t:?}"
         );
         assert!(t.contains("\x1b[1;33mwarning"), "{t:?}");

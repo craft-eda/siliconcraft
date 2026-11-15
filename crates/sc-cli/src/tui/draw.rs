@@ -693,9 +693,9 @@ pub fn history_lines_with(
             .collect(),
         HistoryItem::Diag(d) => {
             let (sev_style, word) = match d.severity() {
-                Severity::Error => (fg(Color::Red), "error"),
+                Severity::Error => (fg(Color::LightRed), "error"),
                 Severity::Warning => (fg(Color::Yellow), "warning"),
-                Severity::Note => (fg(Color::Cyan), "note"),
+                Severity::Note => (fg(Color::LightGreen), "note"),
             };
             let text = history_text(item, true).join("\n");
             let mut rows = text.split('\n');
@@ -704,16 +704,11 @@ pub fn history_lines_with(
             let (code, msg) = rest.split_once("]: ").unwrap_or((rest, ""));
             let mut out = vec![Line::from(vec![
                 Span::styled(word.to_owned(), sev_style.add_modifier(Modifier::BOLD)),
-                Span::styled(format!("{code}]"), bold()),
-                Span::raw(format!(": {msg}")),
+                Span::styled(format!("{code}]"), sev_style.add_modifier(Modifier::BOLD)),
+                Span::styled(format!(": {msg}"), bold()),
             ])];
             out.extend(rows.map(|r| Line::raw(format!("  {r}"))));
-            out.extend(
-                snippets
-                    .locations(d, false)
-                    .lines()
-                    .map(|r| Line::raw(clean(r))),
-            );
+            out.extend(super::sgr::lines(&snippets.locations(d, true)));
             out
         }
         HistoryItem::Folded { .. } => history_text(item, true)
@@ -1128,6 +1123,50 @@ mod tests {
             "{rows:?}"
         );
         assert!(!rows.iter().any(|r| r.contains("bytes")), "{rows:?}");
+    }
+
+    #[test]
+    fn snippet_rows_carry_the_styles_of_annotate_snippets() {
+        use sc_api::diag::{Code, Location};
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("bad.lib");
+        std::fs::write(&path, "library (x) {\n  cell (a) { area : ; }\n}\n").unwrap();
+        let diag = Diagnostic::new(Code::error("LIB0001"), "bad").at(Location::Span {
+            file: path.to_str().unwrap().to_owned(),
+            start: 16,
+            end: 20,
+        });
+        let lines = history_lines(&HistoryItem::Diag(Box::new(diag)), 80);
+        // the header: the severity word and the code in the colour, the message bold
+        assert_eq!(lines[0].spans[0].style.fg, Some(Color::LightRed));
+        assert!(
+            lines[0].spans[2]
+                .style
+                .add_modifier
+                .contains(Modifier::BOLD)
+        );
+        let span_with = |text: &str| {
+            lines
+                .iter()
+                .flat_map(|l| l.spans.iter())
+                .find(|s| s.content.contains(text))
+                .unwrap_or_else(|| panic!("no span with {text}"))
+        };
+        let arrow = span_with("-->");
+        assert_eq!(arrow.style.fg, Some(Color::LightBlue));
+        assert!(arrow.style.add_modifier.contains(Modifier::BOLD));
+        let gutter = lines
+            .iter()
+            .flat_map(|l| l.spans.iter())
+            .find(|s| s.content == "2")
+            .expect("the line number");
+        assert_eq!(gutter.style.fg, Some(Color::LightBlue));
+        let carets = span_with("^^^^");
+        assert_eq!(carets.style.fg, Some(Color::LightRed));
+        assert_eq!(carets.content, "^^^^");
+        // no escape byte reaches the screen rows
+        let rows: Vec<String> = lines.iter().map(row_text).collect();
+        assert!(!rows.iter().any(|r| r.contains('\x1b')), "{rows:?}");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Turns text with SGR escapes (bold, dim, colours) into styled rows.
 //!
-//! Only the help pages of the session use it (`UiMsg::Page`): their text comes from our own
-//! renderer. Everything but the colour sequences `ESC [ ... m` is dropped, so the text cannot
+//! The help pages of the session (`UiMsg::Page`, text from our own renderer) and the snippets of
+//! diagnostics (annotate-snippets: bold and the 16 basic colours) use it. Everything but the colour sequences `ESC [ ... m` is dropped, so the text cannot
 //! steer the terminal.
 
 use ratatui::style::{Color, Modifier, Style};
@@ -75,10 +75,22 @@ fn apply(mut style: Style, params: &str) -> Style {
             "1" => style.add_modifier(Modifier::BOLD),
             "2" => style.add_modifier(Modifier::DIM),
             "22" => style.remove_modifier(Modifier::BOLD | Modifier::DIM),
+            "30" => style.fg(Color::Black),
             "31" => style.fg(Color::Red),
             "32" => style.fg(Color::Green),
             "33" => style.fg(Color::Yellow),
+            "34" => style.fg(Color::Blue),
+            "35" => style.fg(Color::Magenta),
             "36" => style.fg(Color::Cyan),
+            "37" => style.fg(Color::Gray),
+            "90" => style.fg(Color::DarkGray),
+            "91" => style.fg(Color::LightRed),
+            "92" => style.fg(Color::LightGreen),
+            "93" => style.fg(Color::LightYellow),
+            "94" => style.fg(Color::LightBlue),
+            "95" => style.fg(Color::LightMagenta),
+            "96" => style.fg(Color::LightCyan),
+            "97" => style.fg(Color::White),
             "39" => style.fg(Color::Reset),
             _ => style,
         };
