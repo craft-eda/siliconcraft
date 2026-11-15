@@ -13,3 +13,4 @@ pub mod json;
 pub mod knob;
 pub mod knob_macro;
 pub mod live;
+pub mod progress;
