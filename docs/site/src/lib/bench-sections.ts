@@ -33,7 +33,7 @@ export const RUNTIME_GROUPS = [
   { id: "pnr", title: "Place and route", target: "sc-pnr" },
   { id: "synth", title: "Synthesis", target: "sc-synth" },
 ] as const;
-export const RUNTIME_SECTIONS: Section[] = ["Heatmap", "Latest run by step", "Wall time against efficiency", "Table"].map(section);
+export const RUNTIME_SECTIONS: Section[] = ["Heatmap", "Wall time against efficiency", "Table"].map(section);
 
 /** The id of the `details` of one step of a stage page in the tab of one kit. */
 export const stepId = (kit: string, step: string): string => `per-step-${kit === "" ? "all" : slug(kit)}-${slug(step)}`;

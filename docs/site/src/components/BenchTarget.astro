@@ -1,11 +1,10 @@
 ---
 // One section of one flow stage of one benchmark target (`STAGE_SECTIONS`): the status, the stage
 // timing, the charts, the steps, then the compact table of the latest run with the changed list and
-// the rest behind `details`. The page has the headings. The tables, the bars and the lists are plain
-// HTML; the trend lines are an enhancement (`BenchTrends.tsx`).
+// the rest behind `details`. The page has the headings. The watchlists (`BenchWatchlist.astro`), the
+// tables, the bars and the lists are plain HTML and SVG drawn on the server.
 import BenchBars from "./BenchBars.astro";
-import BenchTrends from "./BenchTrends.tsx";
-import Latest from "./BenchLatest.astro";
+import BenchWatchlist from "./BenchWatchlist.astro";
 import {
   type Run,
   type Stage,
@@ -16,7 +15,6 @@ import {
   latestRun,
   loadBenchmarks,
   isMarked,
-  latestTable,
   num,
   otherHostRuns,
   reachedStage,
@@ -43,7 +41,7 @@ const t = entry.target;
 const latest = latestRun(t);
 const synth = stage.id === "synth";
 const rows = [...latest.rows].sort((a, b) => a.design_id.localeCompare(b.design_id));
-const byId = new Map<string, Run>(t.runs.map((r) => [r.id, r]));
+const byId = new Map<string, Run>(t.runs.flatMap((r) => (r.ids ?? [r.id]).map((id): [string, Run] => [id, r])));
 const runText = (id?: string): string => {
   const r = id === undefined ? undefined : byId.get(id);
   return r ? `${shortHash(r.commit)} (${stampText(r.date)})` : (id ?? "");
@@ -60,10 +58,7 @@ const stageChanges = stageFlowChanges(stage, t, flowChanges);
 const { trends, bars } = splitCharts(stage, t);
 const timing = splitMetrics(t, stageTiming(all, stage.id));
 const groups = stageGroups(t, registryMetrics(all, stage.id));
-const timingTable = latestTable(t, timing.trends);
-const groupTables = groups.map((g) => latestTable(t, g.trends));
 const reached = rows.filter((r) => reachedStage(stage, r)).length;
-const failed = rows.filter((r) => r.status !== "ok");
 const columnHead = (label: string, unit: string) => (unit ? `${label} (${unit})` : label);
 ---
 
@@ -73,82 +68,6 @@ const columnHead = (label: string, unit: string) => (unit ? `${label} (${unit})`
   <p class="bench-meta">
     <strong>{reached} of {rows.length}</strong> designs reached this stage. Latest run <code>{shortHash(latest.commit)}</code>, {stampText(latest.date)}, load {latest.load === undefined ? "not recorded" : num(latest.load, 2)} on {latest.cores} cores{isMarked(latest) ? `, ${latest.marks.join(", ").replaceAll("_", " ")}` : ""}.
   </p>
-  {
-    failed.length > 0 ? (
-      <ul class="bench-failed">
-        {failed.map((r) => (
-          <li><span class="bench-bad">&#9670;</span> <code>{r.design_id}</code> {failureText(r)}</li>
-        ))}
-      </ul>
-    ) : null
-  }
-  </>) : null}
-
-  {
-    section === "stage-timing" ? (
-      timing.trends.length + timing.bars.length > 0 ? (
-      <>
-        <p class="bench-block">Setup and hold slack at the end of the stage.</p>
-        {timing.trends.length > 0 ? (
-          <>
-            <BenchTrends data={trendData(t, timing.trends)} client:only="react" />
-            <noscript><p>The charts need JavaScript. The table has the latest values.</p></noscript>
-            <Latest table={timingTable} />
-          </>
-        ) : null}
-        {timing.bars.length > 0 ? (
-          <div class="bench-bar-grid">
-            {timing.bars.map((m) => <BenchBars chart={barChart(t, m)} />)}
-          </div>
-        ) : null}
-      </>
-    ) : <p>No design of this target has a timing value at this stage yet.</p>
-    ) : null
-  }
-  {
-    section === "charts" && trends.length > 0 ? (
-      <>
-        <BenchTrends data={trendData(t, trends)} client:only="react" />
-        <noscript><p>The trend lines need JavaScript. The table has the latest values.</p></noscript>
-      </>
-    ) : null
-  }
-  {
-    section === "charts" && bars.length > 0 ? (
-      <div class="bench-bar-grid">
-        {bars.map((m) => <BenchBars chart={barChart(t, m)} />)}
-      </div>
-    ) : null
-  }
-  {section === "charts" && trends.length + bars.length === 0 ? <p>No design of this target has a value for the charts at this stage yet.</p> : null}
-  {
-    section === "per-step" ? (
-      groups.length > 0 ? (
-      <>
-        <p class="bench-block">One section per step in flow order. Open a step to see its charts.</p>
-        {groups.map((g, i) => (
-          <details class="bench-more bench-step" id={stepId(entry.kit, g.step)}>
-            <summary>{g.step} ({g.trends.length + g.bars.length} metrics)</summary>
-            {g.trends.length > 0 ? (
-              <>
-                <BenchTrends data={trendData(t, g.trends)} lazy client:only="react" />
-                <noscript><p>The charts need JavaScript. The table has the latest values.</p></noscript>
-                <Latest table={groupTables[i]!} />
-              </>
-            ) : null}
-            {g.bars.length > 0 ? (
-              <div class="bench-bar-grid">
-                {g.bars.map((m) => <BenchBars chart={barChart(t, m)} />)}
-              </div>
-            ) : null}
-          </details>
-        ))}
-      </>
-    ) : <p>No step of this stage has a value yet.</p>
-    ) : null
-  }
-
-  {section === "changes-and-the-rest" ? (<>
   <div class="bench-scroll">
     <table class="bench-table">
       <thead>
@@ -182,6 +101,68 @@ const columnHead = (label: string, unit: string) => (unit ? `${label} (${unit})`
       </tbody>
     </table>
   </div>
+  </>) : null}
+
+  {
+    section === "stage-timing" ? (
+      timing.trends.length + timing.bars.length > 0 ? (
+      <>
+        <p class="bench-block">Setup and hold slack at the end of the stage.</p>
+        {timing.trends.length > 0 ? (
+          <>
+            <BenchWatchlist data={trendData(t, timing.trends)} />
+          </>
+        ) : null}
+        {timing.bars.length > 0 ? (
+          <div class="bench-bar-grid">
+            {timing.bars.map((m) => <BenchBars chart={barChart(t, m)} />)}
+          </div>
+        ) : null}
+      </>
+    ) : <p>No design of this target has a timing value at this stage yet.</p>
+    ) : null
+  }
+  {
+    section === "charts" && trends.length > 0 ? (
+      <>
+        <BenchWatchlist data={trendData(t, trends)} />
+      </>
+    ) : null
+  }
+  {
+    section === "charts" && bars.length > 0 ? (
+      <div class="bench-bar-grid">
+        {bars.map((m) => <BenchBars chart={barChart(t, m)} />)}
+      </div>
+    ) : null
+  }
+  {section === "charts" && trends.length + bars.length === 0 ? <p>No design of this target has a value for the charts at this stage yet.</p> : null}
+  {
+    section === "per-step" ? (
+      groups.length > 0 ? (
+      <>
+        <p class="bench-block">One section per step in flow order. Open a step to see its metrics.</p>
+        {groups.map((g, i) => (
+          <details class="bench-more bench-step" id={stepId(entry.kit, g.step)}>
+            <summary>{g.step} ({g.trends.length + g.bars.length} metrics)</summary>
+            {g.trends.length > 0 ? (
+              <>
+                <BenchWatchlist data={trendData(t, g.trends)} />
+              </>
+            ) : null}
+            {g.bars.length > 0 ? (
+              <div class="bench-bar-grid">
+                {g.bars.map((m) => <BenchBars chart={barChart(t, m)} />)}
+              </div>
+            ) : null}
+          </details>
+        ))}
+      </>
+    ) : <p>No step of this stage has a value yet.</p>
+    ) : null
+  }
+
+  {section === "changes-and-the-rest" ? (<>
 
   {
     synth ? (
@@ -237,7 +218,7 @@ const columnHead = (label: string, unit: string) => (unit ? `${label} (${unit})`
     stageChanges.length > 0 ? (
       <details class="bench-more">
         <summary>Changes of the flow at this stage ({stageChanges.length})</summary>
-        <p>Rows before and after a change do not compare; the trend lines run on across the change.</p>
+        <p>Rows before and after a change do not compare; the watchlists compare across the change.</p>
         <ul class="bench-flow-changes">
           {stageChanges.map((c) => (
             <li>

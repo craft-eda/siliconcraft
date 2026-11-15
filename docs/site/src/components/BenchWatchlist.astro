@@ -1,0 +1,89 @@
+---
+// The watchlist of trend metrics: per metric, one row per design with a small trend line on its own
+// scale, the latest value and the change from the previous clean run, coloured by the direction of
+// the metric (blue better, orange worse). Plain HTML and SVG drawn on the server: no JavaScript.
+// Designs with no change are folded under the table.
+import type { TrendData } from "../lib/benchmarks.ts";
+import { type WatchRow, deltaText, sparkline, tone, watchRows } from "../lib/bench-watchlist.ts";
+
+interface Props {
+  data: TrendData;
+}
+const { data } = Astro.props;
+const W = 140;
+const H = 24;
+const PAD = 4;
+const fmt = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
+const marked = data.runs.map((r) => r.marks.length > 0);
+const n = data.runs.length;
+const first = data.runs[0];
+const last = data.runs[n - 1];
+---
+
+{data.metrics.map((m) => {
+  const better = m.better;
+  const rows = watchRows(data, m.key);
+  const moved = rows.filter((r) => r.change !== undefined && r.change !== 0 && !r.stale);
+  const rest = rows.filter((r) => !moved.includes(r));
+  // `hover`: a tooltip per point; only on the changed rows, where it is read, to keep the page small.
+  const table = (list: WatchRow[], hover: boolean) => (
+    <table class="bench-watch-table">
+      <thead>
+        <tr>
+          <th scope="col">Design</th>
+          <th scope="col" class="bench-watch-trend">Trend <span class="bench-watch-axis">{first?.hash} to {last?.hash}</span></th>
+          <th scope="col" class="num">Latest</th>
+          <th scope="col" class="num">Change</th>
+          <th scope="col">From</th>
+        </tr>
+      </thead>
+      <tbody>
+        {list.map((r) => {
+          const values = data.values[m.key]?.[r.d] ?? [];
+          const line = sparkline(values, marked, n, W, H, PAD);
+          const pts = line.points;
+          const tn = r.stale ? "none" : tone(r.change, better);
+          // The latest and previous points, when the latest is clean (a marked run is not on the line).
+          const end = pts.find((p) => p.i === r.latest?.i);
+          const prev = pts.find((p) => p.i === r.previous?.i);
+          const run = (i: number) => data.runs[i];
+          const text = r.change === undefined || !r.previous || !r.latest ? "first run" : r.change === 0 ? "no change" : deltaText(r.latest.v, r.previous.v);
+          return (
+            <tr class:list={[r.stale ? "bench-watch-stale" : null]}>
+              <th scope="row">{r.design}</th>
+              <td class="bench-watch-trend">
+                <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`trend of ${r.design} over ${pts.length} clean ${pts.length === 1 ? "run" : "runs"}`}>
+                  {prev ? <line class="bench-watch-ref" x1={PAD} x2={W - PAD} y1={prev.y} y2={prev.y} /> : null}
+                  {pts.length > 1 ? <polyline class="bench-watch-line" points={pts.map((p) => `${p.x},${p.y}`).join(" ")} /> : null}
+                  {prev && end ? <line class:list={["bench-watch-step", `bench-watch-${tn}`]} x1={prev.x} y1={prev.y} x2={end.x} y2={end.y} /> : null}
+                  {prev ? <circle class="bench-watch-prev" cx={prev.x} cy={prev.y} r="2.5" /> : null}
+                  {end ? <circle class:list={["bench-watch-end", `bench-watch-${tn}`]} cx={end.x} cy={end.y} r="3" /> : null}
+                  {hover ? pts.map((p) => (
+                    <circle class="bench-watch-hit" cx={p.x} cy={p.y} r="7">
+                      <title>{`${run(p.i)?.hash} ${run(p.i)?.day}: ${fmt.format(p.v)}${m.unit ? ` ${m.unit}` : ""}`}</title>
+                    </circle>
+                  )) : null}
+                </svg>
+              </td>
+              <td class="num">{r.latest ? fmt.format(r.latest.v) : ""}{r.stale && r.latest ? <span class="bench-watch-note"> ({data.runs[r.latest.i]?.hash})</span> : null}</td>
+              <td class:list={["num", "bench-watch-change", `bench-watch-${tn}`]}>{r.stale ? "not in latest run" : text}</td>
+              <td>{r.previous ? data.runs[r.previous.i]?.hash : ""}</td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+  return (
+    <figure class="bench-watch">
+      <figcaption>{m.label}{m.unit ? ` (${m.unit})` : ""}{better && better !== "none" ? <span class="bench-watch-dir"> · {better} is better</span> : null}</figcaption>
+      {moved.length > 0 ? table(moved, true) : <p class="bench-watch-quiet">No design changed in the latest run.</p>}
+      {rest.length > 0 ? (
+        <details class="bench-watch-rest">
+          <summary>{rest.length} {rest.length === 1 ? "design" : "designs"} unchanged, new or not in the latest run</summary>
+          {table(rest, false)}
+        </details>
+      ) : null}
+    </figure>
+  );
+})}

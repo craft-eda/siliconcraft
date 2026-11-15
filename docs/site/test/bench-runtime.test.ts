@@ -11,7 +11,7 @@ import {
   mergeKeys,
   runtimeTable,
   singleShare,
-  stepBars,
+  stepRows,
 } from "../src/lib/bench-runtime.ts";
 
 test("heatmapCells is 1 for a run equal to its median and null with fewer than 2 runs before", () => {
@@ -98,7 +98,7 @@ test("runtimeTable has a column per run of the host with phases and a ratio agai
   assert.deepEqual(designsWithPhases(target([{ ...run("r1", "h", []) }])), []);
 });
 
-test("latestPhases and stepBars take the latest column and count top-level phases only", () => {
+test("latestPhases takes the latest column in flow order", () => {
   const t = target([
     run("r1", "h", [phase("buffer", "trial", 1)]),
     run("r2", "h", [
@@ -110,23 +110,39 @@ test("latestPhases and stepBars take the latest column and count top-level phase
   ]);
   const latest: LatestPhase[] = latestPhases(runtimeTable(t, "pulp/d", short));
   assert.deepEqual(latest.map((p) => `${p.step}/${p.path}`), ["buffer/trial", "buffer/trial/global", "buffer/build", "lower/lower"]);
-  const bars = stepBars(latest);
-  assert.deepEqual(bars.map((b) => [b.step, b.parts.map((p) => p.path), Math.round(b.wall * 100) / 100]), [
-    ["buffer", ["trial", "build"], 2.9],
-    ["lower", ["lower"], 0.05],
-  ]);
+  assert.deepEqual(latest.map((p) => p.wall), [2.4, 2.3, 0.5, 0.05]);
 });
 
-test("a step with no phase is a bar of its own and the part (other) is a part of its step", () => {
+test("stepRows sums the top-level parts of each step per run, with a ratio against the runs before", () => {
   const t = target([
-    run("r1", "h", [phase("def", "def", 0.4), phase("buffer", "build", 1), phase("buffer", "(other)", 0.5)]),
-    run("r2", "h", [phase("def", "def", 0.4), phase("buffer", "build", 1), phase("buffer", "(other)", 0.5)]),
+    run("r1", "h", [phase("def", "def", 0.4), phase("buffer", "build", 1), phase("buffer", "build/inner", 0.9), phase("buffer", "(other)", 1)]),
+    run("r2", "h", [phase("def", "def", 0.4), phase("buffer", "build", 1), phase("buffer", "(other)", 1)]),
+    run("r3", "h", [phase("buffer", "build", 3), phase("buffer", "(other)", 1)]),
   ]);
-  const bars = stepBars(latestPhases(runtimeTable(t, "pulp/d", short)));
-  assert.deepEqual(bars.map((b) => [b.step, b.parts.map((p) => p.path), b.wall]), [
-    ["def", ["def"], 0.4],
-    ["buffer", ["build", "(other)"], 1.5],
+  const table = runtimeTable(t, "pulp/d", short);
+  const rows = stepRows(table);
+  assert.deepEqual(rows.map((r) => [r.step, r.keys]), [
+    ["def", [0]],
+    ["buffer", [1, 2, 3]],
   ]);
+  assert.deepEqual(rows[0]?.folds, false);
+  assert.deepEqual(rows[1]?.folds, true);
+  const buffer = rows[1]?.cells ?? [];
+  assert.deepEqual(buffer.map((c) => c?.wall), [2, 2, 4]);
+  assert.deepEqual(buffer.map((c) => c?.cpu), [4, 4, 8]);
+  assert.deepEqual(buffer.map((c) => c?.ratio), [null, null, 2]);
+  assert.equal(buffer[0]?.efficiency, 1 / 2);
+  assert.equal(buffer[0]?.calls, 1);
+  assert.deepEqual(rows[0]?.cells.map((c) => c?.wall), [0.4, 0.4, undefined]);
+  assert.equal(rows[0]?.cells[2], null);
+});
+
+test("a step row has no efficiency when one of its parts is a measurement gap", () => {
+  const gap = { ...phase("buffer", "(other)", 1), measurement_gap: true };
+  const t = target([run("r1", "h", [phase("buffer", "build", 1), gap])]);
+  const cell = stepRows(runtimeTable(t, "pulp/d", short))[0]?.cells[0];
+  assert.equal(cell?.gap, true);
+  assert.equal(cell?.efficiency, undefined);
 });
 
 import {

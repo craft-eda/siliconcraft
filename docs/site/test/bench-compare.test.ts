@@ -101,7 +101,7 @@ test("trends need two runs and draw a line per design and side", () => {
     run("b", "h", columns({ absent: "gone" }, { value: 1 }), [0]),
   ]);
   const droute = compareTrendData(t, group("droute"))!;
-  assert.deepEqual(droute.designs, ["ibex.minimal, ours", "ibex.minimal, ORFS"]);
+  assert.deepEqual(droute.designs, ["pulp/ibex.minimal, ours", "pulp/ibex.minimal, ORFS"]);
   assert.deepEqual(droute.metrics.map((m) => m.label), ["violations, check_drc (same checker, ORFS iterates)"]);
   assert.deepEqual(droute.values["drt_check_drc"], [[3, 1], [0, 0]]);
   // An absent value is a gap, not a zero.

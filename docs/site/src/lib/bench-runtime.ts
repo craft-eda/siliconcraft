@@ -141,7 +141,57 @@ export function runtimeTable(t: Target, design: string, shortHash: (c: string) =
   };
 }
 
-/** One phase of the latest run, for the table, the bars and the scatter. */
+/** One step of the heatmap: its own row, with the rows of its phases folded under it. */
+export interface StepRow {
+  step: string;
+  /** The indexes of its phases in `RuntimeTable.keys`, in flow order. */
+  keys: number[];
+  /** Whether it has phases to fold: false for a step with no phase (one row named as the step). */
+  folds: boolean;
+  /** Per run: the sum of its top-level parts (a nested phase, with a slash in its path, is inside its parent), the ratio from `heatmapCells` over these
+   *  sums; null where the run has none of its parts. */
+  cells: (RuntimeCell | null)[];
+}
+
+/** The steps of the table in flow order, each with its wall and CPU time per run. */
+export function stepRows(table: RuntimeTable): StepRow[] {
+  const rows: StepRow[] = [];
+  table.keys.forEach((k, i) => {
+    let row = rows.find((r) => r.step === k.step);
+    if (!row) {
+      row = { step: k.step, keys: [], folds: false, cells: [] };
+      rows.push(row);
+    }
+    row.keys.push(i);
+  });
+  for (const row of rows) {
+    const first = table.keys[row.keys[0] as number];
+    row.folds = row.keys.length > 1 || first?.path !== row.step;
+    const sums = table.runs.map((r, j): RuntimeCell | null => {
+      const parts = row.keys
+        .filter((i) => !(table.keys[i]?.path ?? "").includes("/"))
+        .map((i) => table.cells[i]?.[j])
+        .filter((c): c is RuntimeCell => !!c);
+      if (parts.length === 0) return null;
+      const wall = parts.reduce((a, c) => a + c.wall, 0);
+      const cpu = parts.reduce((a, c) => a + c.cpu, 0);
+      const gap = parts.some((c) => c.gap === true);
+      return {
+        wall,
+        cpu,
+        calls: 1,
+        ratio: null,
+        gap,
+        efficiency: !gap && wall > 0 && r.threads > 0 ? cpu / (wall * r.threads) : undefined,
+      };
+    });
+    const ratios = heatmapCells(sums.map((c) => c?.wall));
+    row.cells = sums.map((c, j) => (c ? { ...c, ratio: ratios[j] ?? null } : null));
+  }
+  return rows;
+}
+
+/** One phase of the latest run, for the table and the scatter. */
 export interface LatestPhase extends PhaseKey, RuntimeCell {}
 
 /** The phases of the latest run of the table, in flow order. */
@@ -153,30 +203,6 @@ export function latestPhases(table: RuntimeTable): LatestPhase[] {
   });
 }
 
-export interface StepBar {
-  step: string;
-  /** The wall time of the step (its top-level phases and the part `(other)`): the length of the bar. */
-  wall: number;
-  parts: { path: string; wall: number }[];
-}
-
-/** The top-level parts of each step as one bar, in flow order: its top-level phases and the part
- *  `(other)` (a step with no phase has one part, named as the step). A nested phase (its path has
- *  a slash) is inside its parent's time and is not a part of its own. */
-export function stepBars(phases: LatestPhase[]): StepBar[] {
-  const bars: StepBar[] = [];
-  for (const p of phases) {
-    if (p.path.includes("/")) continue;
-    let bar = bars.find((b) => b.step === p.step);
-    if (!bar) {
-      bar = { step: p.step, wall: 0, parts: [] };
-      bars.push(bar);
-    }
-    bar.parts.push({ path: p.path, wall: p.wall });
-    bar.wall += p.wall;
-  }
-  return bars;
-}
 
 /** How a heatmap cell is drawn: `fast` or `slow` against the median, `even` at 1, `none` with no
  *  ratio. `percent` is the share of the full colour (0 to 60): the strongest colour is at twice the

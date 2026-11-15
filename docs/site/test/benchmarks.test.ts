@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  STAGES,
   type Change,
   type FlowChange,
   type RegistryEntry,
@@ -10,13 +11,13 @@ import {
   barChart,
   changeText,
   getStage,
-  latestTable,
   overviewTile,
   registryMetrics,
   splitCharts,
   stageGroups,
   stageTiming,
   stageFlowChanges,
+  kitTargets,
   trendData,
 } from "../src/lib/benchmarks.ts";
 
@@ -227,23 +228,6 @@ test("a slow phase shows its step, its path, the median and the new wall time", 
   assert.equal(changeText(change), "phase global / global/solve wall time 2.0 s (median of the runs before) to 3.5 s (+75.0 %)");
 });
 
-test("the table of a block has the latest value of each design and leaves out a metric without one", () => {
-  const extra = registryMetrics({ metrics: registry }, "placement");
-  const t = target("h", [
-    run("a", "h", [row("x", { metrics: { "repair.moves": 4 } }), row("y", { metrics: { "repair.moves": 7 } })]),
-    run("b", "h", [row("x", { metrics: { "repair.moves": 5, "buffer.moves": 1.25 } })]),
-  ]);
-  const table = latestTable(t, extra);
-  assert.deepEqual(table.designs, ["x", "y"]);
-  assert.deepEqual(
-    table.rows.map((r) => [r.metric.key, r.values]),
-    [
-      ["repair.moves", [5, 7]],
-      ["buffer.moves", [1.25, undefined]],
-    ],
-  );
-});
-
 test("the expanded keys of a starred entry are drawn, one trend per key, in the listed order", () => {
   const keys = ["droute.violations_per_pass.1", "droute.violations_per_pass.2", "groute.layers.met1.vias"];
   const listed = keys.map((k) => entry(k, "routing", { label: `label of ${k}` }));
@@ -256,4 +240,44 @@ test("the expanded keys of a starred entry are drawn, one trend per key, in the 
   const groups = stageGroups(t, extra);
   assert.deepEqual(groups.map((g) => g.step), ["droute", "groute"]);
   assert.deepEqual(trendData(t, extra).values[keys[1]!], [[4, 3]]);
+});
+
+test("every chart and column metric of a stage states the direction of an improvement", () => {
+  const missing = STAGES.flatMap((s) => [...s.charts, ...s.columns].filter((m) => m.better === undefined).map((m) => `${s.id}: ${m.key}`));
+  assert.deepEqual(missing, []);
+});
+
+test("the targets of one name in several corpora are one target: runs of one commit, host and state are one run", () => {
+  const at = (id: string, commit: string, date: string, rows: Row[], dirty = false): Run => ({ ...run(id, "h", rows), commit, date, dirty });
+  const pulp = target("h", [
+    at("p1", "c1", "2026-11-14T07:25:00Z", [row("pulp/a", {})]),
+    at("p2", "c2", "2026-11-15T07:27:00Z", [row("pulp/a", {}), row("pulp/b", {})]),
+  ]);
+  pulp.changed = { from: "p1", to: "p2", items: [{ design_id: "pulp/b", kind: "newly_ok" }] };
+  const rtl = target("h", [
+    at("r1", "c1", "2026-11-14T07:30:00Z", [row("rtl-bench/x", {})]),
+    at("r2", "c2", "2026-11-15T07:34:00Z", [row("rtl-bench/x", {})], true),
+    at("r3", "c3", "2026-11-16T07:34:00Z", [row("rtl-bench/x", {})]),
+  ]);
+  const found = kitTargets("sc-elaborate", {
+    "corpus/pulp": { targets: { "sc-elaborate": pulp } },
+    "corpus/rtl-bench": { targets: { "sc-elaborate": rtl } },
+  });
+  assert.equal(found.length, 1);
+  const t = found[0]!.target;
+  assert.equal(found[0]!.suite, "corpus/pulp, corpus/rtl-bench");
+  assert.deepEqual(
+    t.runs.map((r) => [r.ids ?? [r.id], r.commit, r.dirty, r.date, r.rows.map((x) => x.design_id)]),
+    [
+      [["p1", "r1"], "c1", false, "2026-11-14T07:30:00Z", ["pulp/a", "rtl-bench/x"]],
+      [["p2"], "c2", false, "2026-11-15T07:27:00Z", ["pulp/a", "pulp/b"]],
+      [["r2"], "c2", true, "2026-11-15T07:34:00Z", ["rtl-bench/x"]],
+      [["r3"], "c3", false, "2026-11-16T07:34:00Z", ["rtl-bench/x"]],
+    ],
+  );
+  assert.equal(t.host_id, "h");
+  assert.deepEqual(t.changed.items.map((c) => c.design_id), ["pulp/b"]);
+  assert.equal(t.changed.from, "p1");
+  const single = kitTargets("sc-elaborate", { "corpus/pulp": { targets: { "sc-elaborate": pulp } } });
+  assert.equal(single[0]!.target, pulp, "one corpus: the target as it is");
 });

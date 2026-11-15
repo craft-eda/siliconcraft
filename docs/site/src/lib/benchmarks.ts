@@ -108,6 +108,8 @@ export interface Run {
   /** The indexes of the flow changes (`Benchmarks.flow_changes`) that the commit contains. */
   flow_changes: number[];
   rows: Row[];
+  /** The ids of the runs of several corpora that make this run (`mergeTargets`); absent for one. */
+  ids?: string[];
 }
 
 /** One change of the flow (a file of `bench/flow-changes/`): the rows of its stages do not compare with
@@ -196,7 +198,7 @@ export const latestRun = (t: Target): Run => {
   return run;
 };
 
-/** A run is marked when it is off main or dirty: drawn apart and left out of trend lines. */
+/** A run is marked when it is off main or dirty: left out of the trend lines and the comparisons. */
 export const isMarked = (r: Run): boolean => r.marks.length > 0;
 
 // ---------------------------------------------------------------------------------------
@@ -251,43 +253,45 @@ export const stepOf = (key: string): string => {
   return parts[0] === "cost" ? (parts[1] ?? "cost") : (parts[0] ?? key);
 };
 
+// `better`: the direction of an improvement, drawn by the watchlist. `none` for a size of the
+// design or an input of the run, where a change is neither good nor bad.
 const M = {
-  ops: { key: "ops", label: "Word operations", unit: "", digits: 0 },
-  registers: { key: "registers", label: "Registers", unit: "", digits: 0 },
-  cells: { key: "cells", label: "Cells", unit: "", digits: 0 },
-  flops: { key: "flops", label: "Flip-flops", unit: "", digits: 0 },
-  area: { key: "area_um2", label: "Area", unit: "um^2", digits: 1 },
-  period: { key: "clock_period_ns", label: "Clock period of the run", unit: "ns", digits: 3 },
-  achievedEstimate: { key: "achieved_period_estimate_ns", label: "Achieved period, estimate", unit: "ns", digits: 3 },
-  achievedCorrelate: { key: "achieved_period_correlate_ns", label: "Achieved period, correlate", unit: "ns", digits: 3 },
-  achievedOpensta: { key: "achieved_period_opensta_ns", label: "Achieved period, OpenSTA", unit: "ns", digits: 3 },
-  setupEstimate: { key: "setup_path_delay_estimate_ns", label: "Setup path, estimate", unit: "ns", digits: 3 },
-  setupCorrelate: { key: "setup_path_delay_correlate_ns", label: "Setup path, correlate", unit: "ns", digits: 3 },
-  setupOpensta: { key: "setup_path_delay_opensta_ns", label: "Setup path, OpenSTA", unit: "ns", digits: 3 },
-  asyncOpensta: { key: "async_path_delay_opensta_ns", label: "Recovery path, OpenSTA", unit: "ns", digits: 3 },
-  hpwl: { key: "hpwl_dbu", label: "HPWL after detailed placement", unit: "dbu", digits: 0 },
-  hpwlCts: { key: "hpwl_after_cts_dbu", label: "HPWL after the clock tree", unit: "dbu", digits: 0 },
-  skew: { key: "cts_skew_ps", label: "Clock skew", unit: "ps", digits: 1 },
-  latencyMin: { key: "cts_latency_min_ps", label: "Clock latency, min", unit: "ps", digits: 1 },
-  latencyMax: { key: "cts_latency_max_ps", label: "Clock latency, max", unit: "ps", digits: 1 },
-  clockBuffers: { key: "cts_buffers", label: "Clock buffers", unit: "", digits: 0 },
-  clockArea: { key: "cts_buffer_area_um2", label: "Clock buffer area", unit: "um^2", digits: 1 },
-  clockWire: { key: "cts_wire_dbu", label: "Clock wire", unit: "dbu", digits: 0 },
-  routeOverflow: { key: "route_overflow_um", label: "Route overflow", unit: "um", digits: 1 },
-  routeOverflowCells: { key: "route_overflow_gcell_layers", label: "Route overflow", unit: "GCell-layers", digits: 0 },
-  routePeak: { key: "route_peak_utilisation", label: "Route peak utilisation", unit: "", digits: 2 },
-  routeGrid: { key: "route_grid_wirelength_um", label: "Route wire, GCell centres", unit: "um", digits: 0 },
-  routeRun: { key: "route_run_wirelength_um", label: "Route wire, reported form", unit: "um", digits: 0 },
-  routeVias: { key: "route_vias", label: "Route vias", unit: "", digits: 0 },
-  routeIterations: { key: "route_iterations", label: "Route iterations", unit: "", digits: 0 },
-  routeWall: { key: "route_wall_s", label: "Route time", unit: "s", digits: 1, hostBound: true },
-  routeRss: { key: "route_max_rss_mib", label: "Route peak memory", unit: "MiB", digits: 0, hostBound: true },
-  wall: { key: "wall_s", label: "Wall time", unit: "s", digits: 1, hostBound: true },
-  flowWall: { key: "wall_s", label: "Flow wall time", unit: "s", digits: 1, hostBound: true },
-  cpu: { key: "cpu_s", label: "CPU time", unit: "s", digits: 1, hostBound: true },
-  flowCpu: { key: "cpu_s", label: "Flow CPU time", unit: "s", digits: 1, hostBound: true },
-  rss: { key: "max_rss_mib", label: "Peak memory", unit: "MiB", digits: 0, hostBound: true },
-  flowRss: { key: "max_rss_mib", label: "Flow peak memory", unit: "MiB", digits: 0, hostBound: true },
+  ops: { key: "ops", label: "Word operations", unit: "", digits: 0, better: "none" },
+  registers: { key: "registers", label: "Registers", unit: "", digits: 0, better: "none" },
+  cells: { key: "cells", label: "Cells", unit: "", digits: 0, better: "lower" },
+  flops: { key: "flops", label: "Flip-flops", unit: "", digits: 0, better: "none" },
+  area: { key: "area_um2", label: "Area", unit: "um^2", digits: 1, better: "lower" },
+  period: { key: "clock_period_ns", label: "Clock period of the run", unit: "ns", digits: 3, better: "none" },
+  achievedEstimate: { key: "achieved_period_estimate_ns", label: "Achieved period, estimate", unit: "ns", digits: 3, better: "lower" },
+  achievedCorrelate: { key: "achieved_period_correlate_ns", label: "Achieved period, correlate", unit: "ns", digits: 3, better: "lower" },
+  achievedOpensta: { key: "achieved_period_opensta_ns", label: "Achieved period, OpenSTA", unit: "ns", digits: 3, better: "lower" },
+  setupEstimate: { key: "setup_path_delay_estimate_ns", label: "Setup path, estimate", unit: "ns", digits: 3, better: "lower" },
+  setupCorrelate: { key: "setup_path_delay_correlate_ns", label: "Setup path, correlate", unit: "ns", digits: 3, better: "lower" },
+  setupOpensta: { key: "setup_path_delay_opensta_ns", label: "Setup path, OpenSTA", unit: "ns", digits: 3, better: "lower" },
+  asyncOpensta: { key: "async_path_delay_opensta_ns", label: "Recovery path, OpenSTA", unit: "ns", digits: 3, better: "lower" },
+  hpwl: { key: "hpwl_dbu", label: "HPWL after detailed placement", unit: "dbu", digits: 0, better: "lower" },
+  hpwlCts: { key: "hpwl_after_cts_dbu", label: "HPWL after the clock tree", unit: "dbu", digits: 0, better: "lower" },
+  skew: { key: "cts_skew_ps", label: "Clock skew", unit: "ps", digits: 1, better: "lower" },
+  latencyMin: { key: "cts_latency_min_ps", label: "Clock latency, min", unit: "ps", digits: 1, better: "none" },
+  latencyMax: { key: "cts_latency_max_ps", label: "Clock latency, max", unit: "ps", digits: 1, better: "lower" },
+  clockBuffers: { key: "cts_buffers", label: "Clock buffers", unit: "", digits: 0, better: "lower" },
+  clockArea: { key: "cts_buffer_area_um2", label: "Clock buffer area", unit: "um^2", digits: 1, better: "lower" },
+  clockWire: { key: "cts_wire_dbu", label: "Clock wire", unit: "dbu", digits: 0, better: "lower" },
+  routeOverflow: { key: "route_overflow_um", label: "Route overflow", unit: "um", digits: 1, better: "lower" },
+  routeOverflowCells: { key: "route_overflow_gcell_layers", label: "Route overflow", unit: "GCell-layers", digits: 0, better: "lower" },
+  routePeak: { key: "route_peak_utilisation", label: "Route peak utilisation", unit: "", digits: 2, better: "lower" },
+  routeGrid: { key: "route_grid_wirelength_um", label: "Route wire, GCell centres", unit: "um", digits: 0, better: "lower" },
+  routeRun: { key: "route_run_wirelength_um", label: "Route wire, reported form", unit: "um", digits: 0, better: "lower" },
+  routeVias: { key: "route_vias", label: "Route vias", unit: "", digits: 0, better: "lower" },
+  routeIterations: { key: "route_iterations", label: "Route iterations", unit: "", digits: 0, better: "none" },
+  routeWall: { key: "route_wall_s", label: "Route time", unit: "s", digits: 1, hostBound: true, better: "lower" },
+  routeRss: { key: "route_max_rss_mib", label: "Route peak memory", unit: "MiB", digits: 0, hostBound: true, better: "lower" },
+  wall: { key: "wall_s", label: "Wall time", unit: "s", digits: 1, hostBound: true, better: "lower" },
+  flowWall: { key: "wall_s", label: "Flow wall time", unit: "s", digits: 1, hostBound: true, better: "lower" },
+  cpu: { key: "cpu_s", label: "CPU time", unit: "s", digits: 1, hostBound: true, better: "lower" },
+  flowCpu: { key: "cpu_s", label: "Flow CPU time", unit: "s", digits: 1, hostBound: true, better: "lower" },
+  rss: { key: "max_rss_mib", label: "Peak memory", unit: "MiB", digits: 0, hostBound: true, better: "lower" },
+  flowRss: { key: "max_rss_mib", label: "Flow peak memory", unit: "MiB", digits: 0, hostBound: true, better: "lower" },
 } satisfies Record<string, Metric>;
 
 // ---------------------------------------------------------------------------------------
@@ -401,8 +405,51 @@ export function kitTargets(prefix: string, suites: Benchmarks["suites"] = loadBe
       }
     }
   }
+  // A target of one name in several corpora (`corpus/pulp`, `corpus/rtl-bench`) is one target: its
+  // designs are one list, each named with its corpus.
+  const merged: StageTarget[] = [];
+  for (const e of found) {
+    const same = merged.find((m) => m.name === e.name);
+    if (!same) merged.push(e);
+    else {
+      same.suite = `${same.suite}, ${e.suite}`;
+      same.target = mergeTargets(same.target, e.target);
+    }
+  }
   const rank = (kit: string) => (kit === FIRST_KIT ? "" : kit);
-  return found.sort((a, b) => rank(a.kit).localeCompare(rank(b.kit)));
+  return merged.sort((a, b) => rank(a.kit).localeCompare(rank(b.kit)));
+}
+
+/** Two targets of one name from two corpora as one: the runs of one commit, host and state (dirty,
+ *  on main) are one run with the rows of both, dated by the later one; the others stay as they are.
+ *  Runs in date order, the host that of the latest run, the changed lists one after the other.
+ *  Needed while each corpus is its own sweep; goes when one sweep records every corpus (#1360). */
+export function mergeTargets(a: Target, b: Target): Target {
+  const key = (r: Run) => `${r.commit}|${r.host_id}|${r.dirty}|${r.on_main}`;
+  const groups = new Map<string, Run[]>();
+  for (const r of [...a.runs, ...b.runs]) groups.set(key(r), [...(groups.get(key(r)) ?? []), r]);
+  const runs = [...groups.values()].map((g): Run => {
+    if (g.length === 1) return g[0]!;
+    const first = g[0]!;
+    const loads = g.flatMap((r) => (r.load === undefined ? [] : [r.load]));
+    return {
+      ...first,
+      ids: g.map((r) => r.id),
+      date: g.map((r) => r.date).sort().at(-1)!,
+      ...(loads.length ? { load: Math.max(...loads) } : {}),
+      marks: [...new Set(g.flatMap((r) => r.marks))],
+      flow_changes: [...new Set(g.flatMap((r) => r.flow_changes))].sort((x, y) => x - y),
+      rows: g.flatMap((r) => r.rows).sort((x, y) => x.design_id.localeCompare(y.design_id)),
+    };
+  });
+  runs.sort((x, y) => x.date.localeCompare(y.date));
+  const withItems = [a, b].find((t) => t.changed.items.length > 0) ?? a;
+  return {
+    kind: a.kind,
+    host_id: runs.at(-1)?.host_id ?? a.host_id,
+    runs,
+    changed: { ...withItems.changed, items: [...a.changed.items, ...b.changed.items] },
+  };
 }
 
 /** The targets of a stage in tab order. */
@@ -480,28 +527,6 @@ export function splitMetrics(t: Target, metrics: Metric[]): { trends: Metric[]; 
     else if (runs === 1) bars.push(m);
   }
   return { trends, bars };
-}
-
-/** The latest value of each design for each metric with a value, for the table that stands in for
- *  the trend lines without JavaScript. The designs are those of the rows listed, sorted. */
-export function latestTable(
-  t: Target,
-  metrics: Metric[],
-): { designs: string[]; rows: { metric: Metric; values: (number | undefined)[] }[] } {
-  const designs = [...new Set(t.runs.flatMap((r) => r.rows.map((x) => x.design_id)))].sort();
-  const rows = metrics
-    .map((metric) => ({
-      metric,
-      values: designs.map((d) => {
-        for (const run of [...metricRuns(t, metric)].reverse()) {
-          const v = valueIn(run.rows.find((x) => x.design_id === d), metric.key);
-          if (v !== undefined) return v;
-        }
-        return undefined;
-      }),
-    }))
-    .filter((r) => r.values.some((v) => v !== undefined));
-  return { designs, rows };
 }
 
 /** The charts of one step of the flow. */
@@ -584,10 +609,40 @@ export function flowChangesOf(stages: string[], t: Target, changes: FlowChange[]
     });
 }
 
-/** The data of the trend charts (`BenchTrends.tsx`): all runs of the target, the designs that any
- *  of them has, and per metric the value of each design in each run. A metric bound to a host has
- *  values from the host of the target only; `first` is the first run of a metric with a value. */
-export function trendData(t: Target, metrics: Metric[]) {
+export interface TrendRun {
+  hash: string;
+  /** `2026-10-30`. */
+  day: string;
+  /** `2026-10-30 19:30 UTC`. */
+  text: string;
+  marks: string[];
+}
+
+export interface TrendMetric {
+  key: string;
+  label: string;
+  unit: string;
+  /** The direction of an improvement; undefined: none known. */
+  better?: RegistryEntry["better"];
+}
+
+/** The values of metrics over the runs of a target, for the watchlist (`BenchWatchlist.astro`).
+ *  `values[metric][design][run]` is a number, or null when the design has no value in that run. */
+export interface TrendData {
+  runs: TrendRun[];
+  designs: string[];
+  metrics: TrendMetric[];
+  values: Record<string, (number | null)[][]>;
+  /** Per metric, the first run with a value: a metric bound to one host starts there. */
+  first: Record<string, number>;
+  /** `notProved[design][run]`. */
+  notProved: boolean[][];
+}
+
+/** The trend data of a target: all runs, the designs that any of them has, and per metric the
+ *  value of each design in each run. A metric bound to a host has values from the host of the
+ *  target only; `first` is the first run of a metric with a value. */
+export function trendData(t: Target, metrics: Metric[]): TrendData {
   const runs = t.runs;
   const designs: string[] = [];
   for (const run of runs) {
@@ -613,7 +668,7 @@ export function trendData(t: Target, metrics: Metric[]) {
       marks: r.marks,
     })),
     designs,
-    metrics: metrics.map(({ key, label, unit }) => ({ key, label, unit })),
+    metrics: metrics.map(({ key, label, unit, better }) => ({ key, label, unit, ...(better ? { better } : {}) })),
     values,
     first,
     notProved: designs.map((d) =>

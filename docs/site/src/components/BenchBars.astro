@@ -39,7 +39,7 @@ const title = `${chart.label}${chart.unit ? ` (${chart.unit})` : ""}`;
     {
       chart.rows.map((r) => (
         <li class:list={[r.value === undefined ? "bench-bars-none" : null]} title={r.value === undefined ? undefined : `${r.name}: ${full(r.value)} ${chart.unit}`.trimEnd()}>
-          <span class="bench-bars-name">{r.name.replace(/^pulp\//, "")}</span>
+          <span class="bench-bars-name">{r.name}</span>
           {r.value !== undefined ? (
             <>
               <span class="bench-bars-track">

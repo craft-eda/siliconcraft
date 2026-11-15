@@ -1,10 +1,9 @@
 // Our flow against OpenROAD-flow-scripts (ORFS) per kit: the records of `bench flow-compare`
 // (`xtask-stack/src/flow_compare.rs`), one run of a `flow-compare-<kit>` target per record, its one
 // row holding both flows in `compare`. This file turns them into the bars of the latest run
-// (`BenchBars.astro`) and the trend lines over the runs (`BenchTrends.tsx`).
+// (`BenchBars.astro`) and the watchlist over the runs (`BenchWatchlist.astro`).
 
-import type { TrendData } from "../components/BenchTrends.tsx";
-import {
+import { type TrendData,
   type BarChart,
   type BarRow,
   type Row,
@@ -135,7 +134,7 @@ export function cellBar(name: string, c: Cell | undefined, series: number): BarR
   return { name, failed: c.failed };
 }
 
-const design = (r: Row): string => r.design_id.replace(/^pulp\//, "");
+const design = (r: Row): string => r.design_id;
 
 /** The latest row of each design of the target, by design name. */
 export function latestRows(t: Target): { run: Run; row: Row & { compare: CompareColumns } }[] {
@@ -204,7 +203,7 @@ function lineValue(row: Row, key: string, side: "ours" | "orfs"): number | null 
 export function compareTrendData(t: Target, group: CompareGroup | undefined): TrendData | undefined {
   const runs = t.runs;
   const designs = [...new Set(runs.flatMap((r) => r.rows.map((x) => x.design_id)))].sort();
-  const lines = designs.flatMap((d) => SIDES.map((s) => ({ d, side: s.id, name: `${d.replace(/^pulp\//, "")}, ${s.label}` })));
+  const lines = designs.flatMap((d) => SIDES.map((s) => ({ d, side: s.id, name: `${d}, ${s.label}` })));
   const metrics = group
     ? group.keys.flatMap((key) => {
         const cr = runs.flatMap((r) => r.rows).flatMap((r) => r.compare?.rows ?? []).find((x) => x.key === key);
@@ -232,7 +231,7 @@ export function compareTrendData(t: Target, group: CompareGroup | undefined): Tr
   return {
     runs: runs.map((r) => ({ hash: shortHash(r.commit), day: r.date.slice(0, 10), text: stampText(r.date), marks: r.marks })),
     designs: lines.map((l) => l.name),
-    metrics: kept.map(({ key, label, unit }) => ({ key, label, unit })),
+    metrics: kept.map(({ key, label, unit, host }) => ({ key, label, unit, ...(host ? { better: "lower" as const } : {}) })),
     values,
     first,
     notProved: lines.map(() => runs.map(() => false)),

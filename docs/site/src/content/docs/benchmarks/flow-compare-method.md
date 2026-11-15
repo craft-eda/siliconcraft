@@ -38,4 +38,4 @@ Each row carries a note on how far it is like for like; the page shows it as a s
 
 ## Trends
 
-Each recorded run is one point per variant and flow. A change of `bench/flow-changes/` that names a stage of a section splits its trend lines there; the timing and cost lines split at a change of any stage. Times compare only between runs of one host.
+Each recorded run is one point per variant and flow in the watchlist of a row. A change of `bench/flow-changes/` that names a stage of a section is listed with the first run that contains it; the timing and cost rows list a change of any stage. Times compare only between runs of one host.

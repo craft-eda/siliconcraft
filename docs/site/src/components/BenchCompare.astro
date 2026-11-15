@@ -2,11 +2,10 @@
 // One section of our flow against ORFS on one kit (`src/lib/bench-compare.ts`, the sections in
 // `bench-sections.ts`; the page has the headings): per part of the flow, the bars of
 // the latest run (ours and ORFS per row, with the short like-for-like label and the full note as
-// its tooltip) and, from two runs on, the trend lines with the flow changes; then the cost of each
-// stage. The bars and the tables are plain HTML; the trend lines are an enhancement
-// (`BenchTrends.tsx`).
+// its tooltip) and, from two runs on, the watchlist of each row (`BenchWatchlist.astro`) with the
+// flow changes; then the cost of each stage. All plain HTML and SVG drawn on the server.
 import BenchBars from "./BenchBars.astro";
-import BenchTrends from "./BenchTrends.tsx";
+import BenchWatchlist from "./BenchWatchlist.astro";
 import { type StageTarget, flowChangesOf, loadBenchmarks, num, shortHash, stampText } from "../lib/benchmarks.ts";
 import {
   ALL_STAGES,
@@ -67,18 +66,13 @@ const digits = (unit: string) => (unit === "ps" || unit === "um2" ? 1 : 0);
         ) : (
           <p>No row of this part in the latest run.</p>
         )}
-        {trends ? (
-          <>
-            <BenchTrends data={trends} client:only="react" />
-            <noscript><p>The trend lines need JavaScript. The table below has the latest values.</p></noscript>
-          </>
-        ) : null}
+        {trends ? <BenchWatchlist data={trends} /> : null}
       </>
     ))
   }
 
   {section === "cost-per-stage" ? <div class="bench-bar-grid">{costBars(t).map((c) => <BenchBars chart={c} />)}</div> : null}
-  {costTrends ? <BenchTrends data={costTrends} client:only="react" /> : null}
+  {costTrends ? <BenchWatchlist data={costTrends} /> : null}
 
   {
     section === "changes-and-the-rest" && listed.length > 0 ? (
