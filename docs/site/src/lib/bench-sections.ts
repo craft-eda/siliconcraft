@@ -18,7 +18,7 @@ export const slug = (title: string): string =>
 const section = (title: string): Section => ({ id: slug(title), title });
 
 /** The sections of a flow stage page, in page order. */
-export const STAGE_SECTIONS: Section[] = ["Status", "Quality of results", "Stage timing", "Per step", "Changes and the rest"].map(section);
+export const STAGE_SECTIONS: Section[] = ["Status", "Quality of results", "Per step", "Changes and the rest"].map(section);
 
 /** The sections of the comparison page: status, one per part of the flow, the cost, the rest. */
 export const COMPARE_SECTIONS: (Section & { group?: string })[] = [

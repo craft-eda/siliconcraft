@@ -20,6 +20,8 @@ const first = data.runs[0];
 const last = data.runs[n - 1];
 ---
 
+<p class="bench-watch-runs">Runs {first?.hash} ({first?.day}) to {last?.hash} ({last?.day}); a change is from the previous clean run of the design (its run is in the tooltip).</p>
+<div class="bench-watch-grid">
 {data.metrics.map((m) => {
   const better = m.better;
   const rows = watchRows(data, m.key);
@@ -28,13 +30,18 @@ const last = data.runs[n - 1];
   // `hover`: a tooltip per point; only on the changed rows, where it is read, to keep the page small.
   const table = (list: WatchRow[], hover: boolean) => (
     <table class="bench-watch-table">
+      <colgroup>
+        <col class="bench-watch-c-design" />
+        <col class="bench-watch-c-trend" />
+        <col class="bench-watch-c-latest" />
+        <col class="bench-watch-c-change" />
+      </colgroup>
       <thead>
         <tr>
           <th scope="col">Design</th>
-          <th scope="col" class="bench-watch-trend">Trend <span class="bench-watch-axis">{first?.hash} to {last?.hash}</span></th>
+          <th scope="col">Trend</th>
           <th scope="col" class="num">Latest</th>
           <th scope="col" class="num">Change</th>
-          <th scope="col">From</th>
         </tr>
       </thead>
       <tbody>
@@ -66,8 +73,7 @@ const last = data.runs[n - 1];
                 </svg>
               </td>
               <td class="num">{r.latest ? fmt.format(r.latest.v) : ""}{r.stale && r.latest ? <span class="bench-watch-note"> ({data.runs[r.latest.i]?.hash})</span> : null}</td>
-              <td class:list={["num", "bench-watch-change", `bench-watch-${tn}`]}>{r.stale ? "not in latest run" : text}</td>
-              <td>{r.previous ? data.runs[r.previous.i]?.hash : ""}</td>
+              <td class:list={["num", "bench-watch-change", `bench-watch-${tn}`]} title={r.previous ? `from ${run(r.previous.i)?.hash} (${run(r.previous.i)?.day})` : undefined}>{r.stale ? "not in latest run" : text}</td>
             </tr>
           );
         })}
@@ -87,3 +93,4 @@ const last = data.runs[n - 1];
     </figure>
   );
 })}
+</div>

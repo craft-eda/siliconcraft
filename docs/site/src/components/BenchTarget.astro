@@ -53,7 +53,7 @@ const others = otherHostRuns(t);
 const all = loadBenchmarks();
 const flowChanges = all.flow_changes;
 const stageChanges = stageFlowChanges(stage, t, flowChanges);
-// The quality of results (the hand-picked metrics) comes first, then the stage timing; both stay open; every other registry metric is under the
+// The quality of results comes first: the stage timing, then the hand-picked metrics, both open; every other registry metric is under the
 // `details` of its step.
 const { trends, bars } = splitCharts(stage, t);
 const timing = splitMetrics(t, stageTiming(all, stage.id));
@@ -103,40 +103,28 @@ const columnHead = (label: string, unit: string) => (unit ? `${label} (${unit})`
   </div>
   </>) : null}
 
-  {
-    section === "stage-timing" ? (
-      timing.trends.length + timing.bars.length > 0 ? (
-      <>
-        <p class="bench-block">Setup and hold slack at the end of the stage.</p>
-        {timing.trends.length > 0 ? (
-          <>
-            <BenchWatchlist data={trendData(t, timing.trends)} />
-          </>
-        ) : null}
-        {timing.bars.length > 0 ? (
-          <div class="bench-bar-grid">
-            {timing.bars.map((m) => <BenchBars chart={barChart(t, m)} />)}
-          </div>
-        ) : null}
-      </>
-    ) : <p>No design of this target has a timing value at this stage yet.</p>
-    ) : null
-  }
-  {
-    section === "quality-of-results" && trends.length > 0 ? (
-      <>
-        <BenchWatchlist data={trendData(t, trends)} />
-      </>
-    ) : null
-  }
-  {
-    section === "quality-of-results" && bars.length > 0 ? (
-      <div class="bench-bar-grid">
-        {bars.map((m) => <BenchBars chart={barChart(t, m)} />)}
-      </div>
-    ) : null
-  }
-  {section === "quality-of-results" && trends.length + bars.length === 0 ? <p>No design of this target has a value for the charts at this stage yet.</p> : null}
+  {section === "quality-of-results" ? (<>
+    {timing.trends.length + timing.bars.length > 0 ? (<>
+      <h3 class="bench-sub">Timing</h3>
+      <p class="bench-block">Setup and hold slack at the end of the stage.</p>
+      {timing.trends.length > 0 ? <BenchWatchlist data={trendData(t, timing.trends)} /> : null}
+      {timing.bars.length > 0 ? (
+        <div class="bench-bar-grid">
+          {timing.bars.map((m) => <BenchBars chart={barChart(t, m)} />)}
+        </div>
+      ) : null}
+    </>) : null}
+    {trends.length + bars.length > 0 ? (<>
+      {timing.trends.length + timing.bars.length > 0 ? <h3 class="bench-sub">Results of the stage</h3> : null}
+      {trends.length > 0 ? <BenchWatchlist data={trendData(t, trends)} /> : null}
+      {bars.length > 0 ? (
+        <div class="bench-bar-grid">
+          {bars.map((m) => <BenchBars chart={barChart(t, m)} />)}
+        </div>
+      ) : null}
+    </>) : null}
+    {trends.length + bars.length + timing.trends.length + timing.bars.length === 0 ? <p>No design of this target has a value at this stage yet.</p> : null}
+  </>) : null}
   {
     section === "per-step" ? (
       groups.length > 0 ? (
