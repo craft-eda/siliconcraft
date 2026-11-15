@@ -298,7 +298,9 @@ mod tests {
     /// source there it says so and passes.
     #[test]
     fn the_copied_query_is_the_file_of_the_locked_crate() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let dir = std::env::var("CARGO_MANIFEST_DIR")
+            .expect("CARGO_MANIFEST_DIR is not set: run the tests with cargo test or nextest");
+        let root = std::path::Path::new(&dir).join("../..");
         let lock = std::fs::read_to_string(root.join("Cargo.lock")).unwrap();
         let version = lock
             .split("[[package]]")
