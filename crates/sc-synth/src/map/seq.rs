@@ -42,11 +42,12 @@ use sc_bit::{
 use sc_check::comb_cut;
 use sc_core::id::{DpRegionId, LibCellId};
 use sc_db::library::{ClockGate, FnVar, Function, GateEdge, GateTest};
-use sc_kernel::TASK_COST;
+use sc_kernel::{TASK_COST, cost_ranges_by, map_range, row_offsets};
 
 use super::cost::{CostModel, MinArea};
-use super::cuts::{CutMatcher, Cuts, enumerate_priced_with, priced_in};
+use super::cuts::{Cuts, enumerate_priced_with, priced_in};
 use super::engine::body::Body;
+use super::engine::cands::Matchers;
 use super::engine::pass::forward;
 use crate::codes::{SYN0402, SYN0403, SYN0404, SYN0406, SYN0409};
 use crate::matchlib::{FlopTwin, MatchLib, SeqCell};
@@ -973,10 +974,18 @@ pub(in crate::map) fn depths(body: &Body<'_>, cuts: &Cuts, chunk_cost: u64) -> V
 }
 
 /// The area and the delay of the builds of the registers of one module.
+///
+/// The area reads the tables of the engine: the cut flow and fanout of `cuts`, and the one
+/// matcher ([`Matchers`], the matcher the candidates of the cover read). It keeps only its own
+/// price rule, the cell plus one inverter per negated pin and output. The price of a literal is
+/// a pure function of its cuts, so the prices of all literals of all builds are made at once in
+/// parallel ([`Pricer::precompute`]) and the choice then reads them.
 struct Pricer<'a> {
     lib: &'a MatchLib,
     cuts: &'a Cuts,
-    matcher: CutMatcher,
+    matchers: Matchers,
+    /// The price of the literals the builds add, ascending by literal.
+    flows: Vec<(u32, f64)>,
     depth: Vec<u32>,
     level_ps: f64,
     /// The registers whose builds use each new node.
@@ -1001,7 +1010,57 @@ impl Pricer<'_> {
     /// The area flow of the literal `l` in its own phase: over the cuts of its node, the
     /// cheapest cell that gives `l` with an inverter for each negated input and a negated
     /// output, plus the shares of the leaves. The area flow of the cuts when no cell fits.
-    fn phase_flow(&mut self, l: Lit) -> f64 {
+    fn phase_flow(&self, l: Lit) -> f64 {
+        match self.flows.binary_search_by_key(&l.raw(), |x| x.0) {
+            Ok(i) => self.flows[i].1,
+            Err(_) => self.flow_of(l),
+        }
+    }
+
+    /// Makes the price of every literal that the builds of `regs` add, in parallel: the
+    /// literals are cut into chunks by their cuts (`chunk_cost`, as the waves of the cuts are),
+    /// and a chunk takes a matcher from the pool. Same prices at any chunk cost and thread
+    /// count, since a price depends on the literal alone.
+    fn precompute(&mut self, regs: &[(SeqId, Vec<Build>)], chunk_cost: u64) {
+        let mut lits: Vec<Lit> = Vec::new();
+        for (_, builds) in regs {
+            for b in builds {
+                for (l, bases) in &b.logic {
+                    if l.node().raw() != 0 && !bases.iter().any(|x| x.node() == l.node()) {
+                        lits.push(*l);
+                    }
+                }
+            }
+        }
+        lits.sort_by_key(|l| l.raw());
+        lits.dedup();
+        let prefix = row_offsets(lits.len(), |i| {
+            u32::try_from(self.cuts.mappable(lits[i].node()).len()).unwrap_or(u32::MAX)
+        })
+        .unwrap_or_default();
+        if prefix.is_empty() {
+            return;
+        }
+        let ranges = cost_ranges_by(&prefix, chunk_cost);
+        let this = &*self;
+        let parts: Vec<Vec<f64>> = map_range(ranges.len(), |k| {
+            ranges[k].clone().map(|i| this.flow_of(lits[i])).collect()
+        });
+        self.flows = lits
+            .iter()
+            .map(|l| l.raw())
+            .zip(parts.into_iter().flatten())
+            .collect();
+    }
+
+    fn flow_of(&self, l: Lit) -> f64 {
+        let mut matcher = self.matchers.take();
+        let v = self.flow_with(&mut matcher, l);
+        self.matchers.give(matcher);
+        v
+    }
+
+    fn flow_with(&self, matcher: &mut super::cuts::CutMatcher, l: Lit) -> f64 {
         let n = l.node();
         let inv = self.lib.inverter().1;
         let mut best = f64::INFINITY;
@@ -1014,8 +1073,7 @@ impl Pricer<'_> {
             };
             let tt = if l.is_compl() { !c.tt() & mask } else { c.tt() };
             let cut = super::cuts::Cut::new(c.leaves(), tt);
-            let cell = self
-                .matcher
+            let cell = matcher
                 .matches(&cut, self.lib)
                 .iter()
                 .map(|m| m.area + inv * f64::from(m.in_neg.count_ones() + u32::from(m.out_neg)))
@@ -1032,7 +1090,7 @@ impl Pricer<'_> {
 
     /// The area that `new` adds to the literals it is made of, shared by the registers that
     /// use it.
-    fn marginal(&mut self, new: Lit, bases: &[Lit]) -> f64 {
+    fn marginal(&self, new: Lit, bases: &[Lit]) -> f64 {
         let n = new.node();
         if n.raw() == 0 || bases.iter().any(|b| b.node() == n) {
             return 0.0;
@@ -1046,7 +1104,7 @@ impl Pricer<'_> {
         (self.phase_flow(new) - below).max(0.0) / f64::from(uses)
     }
 
-    fn area(&mut self, b: &Build, s: &FlopShape, inv_area: f64) -> f64 {
+    fn area(&self, b: &Build, s: &FlopShape, inv_area: f64) -> f64 {
         let mut logic = 0.0;
         for (l, bases) in &b.logic {
             logic += self.marginal(*l, bases);
@@ -1246,19 +1304,35 @@ impl SeqPending {
         let mut pricer = Pricer {
             lib,
             cuts: &cuts,
-            matcher: CutMatcher::new(),
+            matchers: Matchers::default(),
+            flows: Vec::new(),
             depth: depths(&body, &cuts, chunk_cost),
             level_ps: self.level_ps,
             uses,
         };
+        pricer.precompute(&self.regs, chunk_cost);
         // The longest path of the module: no register build may lengthen it for area.
         let crit = comb_cut(ir, m)
             .outputs
             .iter()
             .map(|(_, l)| pricer.arrival(*l))
             .fold(0.0, f64::max);
-        for (seq, builds) in &self.regs {
-            let (chosen, by_delay) = choose(builds, &self.shapes, &mut pricer, crit);
+        // The choice of a register reads the prices and the depths only, so the registers are
+        // chosen in parallel (chunks cut by their builds) and taken in register order.
+        let costs = row_offsets(self.regs.len(), |i| {
+            u32::try_from(self.regs[i].1.len()).unwrap_or(u32::MAX)
+        })
+        .unwrap_or_default();
+        let ranges = cost_ranges_by(&costs, chunk_cost);
+        let pricer = &pricer;
+        let picks: Vec<Vec<(usize, bool)>> = map_range(ranges.len(), |k| {
+            ranges[k]
+                .clone()
+                .map(|i| choose(&self.regs[i].1, &self.shapes, pricer, crit))
+                .collect()
+        });
+        let picks = picks.into_iter().flatten();
+        for ((seq, builds), (chosen, by_delay)) in self.regs.iter().zip(picks) {
             let b = &builds[chosen];
             let s = &self.shapes.flops[b.shape];
             let c = &mut out.builds;
@@ -1414,7 +1488,7 @@ fn drop_losers(
 /// one level of logic longer than the shortest one. The estimate does not tell paths apart by
 /// less, so a flop is not changed for a setup time a few ps shorter. Ties go to the lower cell,
 /// then the earlier build. Returns the build and whether the delay decided.
-fn choose(builds: &[Build], sh: &Shapes, pricer: &mut Pricer<'_>, crit: f64) -> (usize, bool) {
+fn choose(builds: &[Build], sh: &Shapes, pricer: &Pricer<'_>, crit: f64) -> (usize, bool) {
     let costs: Vec<(f64, f64, LibCellId)> = builds
         .iter()
         .map(|b| {
@@ -1680,7 +1754,8 @@ mod tests {
         let mut pricer = Pricer {
             lib: &ml,
             cuts: &cuts,
-            matcher: CutMatcher::new(),
+            matchers: Matchers::default(),
+            flows: Vec::new(),
             depth: depths(&Body::new(&ir, m, &ir.nodes_of(m), None), &cuts, TASK_COST),
             level_ps: 1.0,
             uses: BTreeMap::new(),

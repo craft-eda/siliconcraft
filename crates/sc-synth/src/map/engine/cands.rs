@@ -33,8 +33,8 @@ use sc_kernel::{
     BATCH_CHUNKS_PER_THREAD, cost_ranges_by, for_ranges_mut, map_range, row_offsets, threads,
 };
 
-use crate::map::cuts::{Cut, Cuts};
-use crate::matchlib::{Match, MatchLib};
+use crate::map::cuts::{Cut, CutMatcher, Cuts};
+use crate::matchlib::MatchLib;
 
 /// How a candidate implements a phase of a node.
 #[derive(Clone, Copy, Debug)]
@@ -108,8 +108,32 @@ struct Out {
     cells: Vec<LibCellId>,
 }
 
-/// The memo of matches of a thread: a pure function of the table and its size.
-type Memo = BTreeMap<(u8, u64), Vec<Match>>;
+/// The matchers of the chunks that are done, taken again by the next chunk, so that a memo of
+/// matches lives for a whole pass on a thread and not for one chunk. A matcher is a memo of
+/// pure functions of the table and its size, so which chunk gets which matcher changes no
+/// result. This is the one matcher of the mapper: the candidates and the flop pricing read it.
+#[derive(Default)]
+pub(in crate::map) struct Matchers {
+    pool: Mutex<Vec<CutMatcher>>,
+}
+
+impl Matchers {
+    /// A matcher: one that is free, else a new one.
+    pub(in crate::map) fn take(&self) -> CutMatcher {
+        self.pool
+            .lock()
+            .ok()
+            .and_then(|mut p| p.pop())
+            .unwrap_or_default()
+    }
+
+    /// Gives a matcher back for the next chunk.
+    pub(in crate::map) fn give(&self, m: CutMatcher) {
+        if let Ok(mut p) = self.pool.lock() {
+            p.push(m);
+        }
+    }
+}
 
 impl Candidates {
     /// No candidates.
@@ -143,13 +167,9 @@ impl Candidates {
         })
         .expect("the cuts of a module fit u32");
         let ranges = cost_ranges_by(&prefix, chunk_cost);
-        let pool: Mutex<Vec<Memo>> = Mutex::new(Vec::new());
+        let pool = Matchers::default();
         let make = |r: std::ops::Range<usize>| -> Out {
-            let mut memo = pool
-                .lock()
-                .ok()
-                .and_then(|mut p| p.pop())
-                .unwrap_or_default();
+            let mut memo = pool.take();
             let mut out = Out {
                 cands: Vec::new(),
                 count: Vec::with_capacity(r.len()),
@@ -182,9 +202,7 @@ impl Candidates {
                 );
                 out.count.push((out.cands.len() - before) as u32);
             }
-            if let Ok(mut p) = pool.lock() {
-                p.push(memo);
-            }
+            pool.give(memo);
             out
         };
         let mut st = Candidates {
@@ -329,7 +347,7 @@ pub(in crate::map) fn reduce(c: &Cut) -> (Vec<usize>, u64) {
 fn node_candidates(
     cuts: &[Cut],
     lib: &MatchLib,
-    memo: &mut Memo,
+    memo: &mut CutMatcher,
     intern: &mut impl FnMut(LibCellId) -> u32,
     out: &mut Vec<Packed>,
 ) {
@@ -354,9 +372,7 @@ fn node_candidates(
                 }
             }
             k => {
-                let found = memo
-                    .entry((k as u8, tt))
-                    .or_insert_with(|| lib.matches_all(tt, k as u8));
+                let found = memo.all(tt, k as u8, lib);
                 for mt in found.iter() {
                     // Every matched cell is a combinational cell of `k` variables, each a pin.
                     let pins = lib.var_pins(mt.cell).filter(|p| p.len() == k);

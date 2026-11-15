@@ -805,6 +805,9 @@ pub fn cut_matches(c: &Cut, lib: &MatchLib) -> Vec<Match> {
 #[derive(Debug, Default)]
 pub struct CutMatcher {
     cache: BTreeMap<(u8, u64), Vec<Match>>,
+    /// The same per function with every leaf wiring ([`MatchLib::matches_all`]), which the
+    /// candidates of the cover read.
+    all: BTreeMap<(u8, u64), Vec<Match>>,
 }
 
 impl CutMatcher {
@@ -819,6 +822,14 @@ impl CutMatcher {
         self.cache
             .entry((c.len, c.tt))
             .or_insert_with(|| cut_matches(c, lib))
+    }
+
+    /// Every match of the function `tt` of `k` leaves, one per distinct wiring
+    /// ([`MatchLib::matches_all`]).
+    pub fn all(&mut self, tt: u64, k: u8, lib: &MatchLib) -> &[Match] {
+        self.all
+            .entry((k, tt))
+            .or_insert_with(|| lib.matches_all(tt, k))
     }
 
     /// The number of distinct functions seen.
