@@ -88,6 +88,40 @@ pub const NO_REGISTERS: Code = Code::note("PIN0041");
 pub const BELOW_AREA: Code = Code::error("PIN0042");
 /// The size given to a placed pin is below the minimum area of its layer.
 pub const SIZE_BELOW_AREA: Code = Code::error("PIN0043");
+/// The rule file has I/O tables and no `io` table.
+pub const IO_NO_TABLE: Code = Code::error("PIN0044");
+/// An I/O table names a guide that does not exist.
+pub const IO_UNKNOWN_GUIDE: Code = Code::error("PIN0045");
+/// A value of an I/O table is out of range or the table is malformed.
+pub const IO_BAD_VALUE: Code = Code::error("PIN0046");
+/// An `io_supply` places itself after something that cannot hold it.
+pub const IO_BAD_REF: Code = Code::error("PIN0047");
+/// A pad port is in two I/O rules.
+pub const IO_PORT_TWICE: Code = Code::error("PIN0048");
+/// A pad port is also in a pin rule.
+pub const IO_PORT_RULE: Code = Code::error("PIN0049");
+/// A supply pad has the name of an instance of the top module.
+pub const IO_NAME_TAKEN: Code = Code::error("PIN0050");
+/// `io_cells` names a cell that is not an I/O cell of the library.
+pub const IO_UNKNOWN_CELL: Code = Code::error("PIN0051");
+/// `io_cells` names a cell for a role outside the candidates the library gives it.
+pub const IO_ROLE_MISMATCH: Code = Code::error("PIN0052");
+/// The rule file and a decided library hint about a supply domain disagree.
+pub const IO_HINT: Code = Code::warning("PIN0053");
+/// A supply role has no cell to fill it.
+pub const IO_NO_SUPPLY_CELL: Code = Code::error("PIN0054");
+/// A supply role used by a supply pad has no net.
+pub const IO_NO_SUPPLY_NET: Code = Code::error("PIN0055");
+/// The nets of `io_supply_nets` contradict each other or a pad port.
+pub const IO_SUPPLY_CLASH: Code = Code::error("PIN0056");
+/// The position grid of the I/O cells cannot be derived.
+pub const IO_NO_GRID: Code = Code::error("PIN0057");
+/// The position grid is the width of the narrowest filler.
+pub const IO_GRID_FILLER: Code = Code::note("PIN0058");
+/// `slot_um` is not a multiple of the position grid of the I/O cells.
+pub const IO_SLOT_GRID: Code = Code::error("PIN0059");
+/// A pad position is not a multiple of the position grid.
+pub const IO_OFF_GRID: Code = Code::error("PIN0060");
 
 /// Every code of this crate, for the registry.
 pub const CODES: &[CodeInfo] = &[
@@ -301,6 +335,91 @@ pub const CODES: &[CodeInfo] = &[
         summary: "the size given to a placed pin is below the minimum area of its layer",
         explanation: "`floorplan.place_pin` was given a `size_um` whose area is less than `AREA` of the layer. The step never lengthens a size it was given. The message gives the size, the areas and the depth the pin needs at that size along the edge. Severity: error.",
     },
+    CodeInfo {
+        code: IO_NO_TABLE,
+        summary: "the rule file has I/O tables and no `io` table",
+        explanation: "The file has an `io_cells`, `io_supply_nets`, `io_group`, `io_pad` or `io_supply` table and no `io` table. The `io` table holds the offset of the ring, which every I/O table needs. Add `[io]` with `offset_um`. Severity: error.",
+    },
+    CodeInfo {
+        code: IO_UNKNOWN_GUIDE,
+        summary: "an I/O table names an unknown guide",
+        explanation: "An `io_group`, `io_pad` or `io_supply` table names a guide that is not one of the guides of the design. The message lists the guides. Guides are named by a string, so a later kind of guide needs no new rule. Severity: error.",
+    },
+    CodeInfo {
+        code: IO_BAD_VALUE,
+        summary: "a value of an I/O table is out of range",
+        explanation: "An I/O table has a value out of range or a malformed entry: an offset, grid, position, pitch or interval that is not a finite whole number of DBU, below 0 (or 0 where it must be above 0) or reversed; an empty or repeated name, an `io_group` without ports, a `pitch_um` with a spacing that is not `pitch` or `spacing = \"pitch\"` without it, an `io_supply` with both or neither of `after` and `at_um`, an `io_pad` pattern that matches more than one port, empty or repeated `fillers`, or an empty net name. The message names the table, the key and the value. Severity: error.",
+    },
+    CodeInfo {
+        code: IO_BAD_REF,
+        summary: "an io_supply is placed after a name that does not work",
+        explanation: "The `after` key of an `io_supply` names itself, a name that is no pad port of the file and no supply pad, a pad on another guide, a pad port of an `io_group` that is not ordered, a pad that another supply pad already follows directly, or a chain of supply pads that leads back to it. The message names the supply pad and the cause. Severity: error.",
+    },
+    CodeInfo {
+        code: IO_PORT_TWICE,
+        summary: "a pad port is in two I/O rules",
+        explanation: "A port is in two `io_group` tables, or in an `io_group` and an `io_pad`. A port has one pad. The message names both rules. Severity: error.",
+    },
+    CodeInfo {
+        code: IO_PORT_RULE,
+        summary: "a pad port is also in a pin rule",
+        explanation: "A port that has a pad (an `io_group` or `io_pad`) is also in a `group`, `region`, `mirror` or `layer` table. The pin steps leave pad ports alone, so that rule would never apply. The message names both rules. Severity: error.",
+    },
+    CodeInfo {
+        code: IO_NAME_TAKEN,
+        summary: "a supply pad has the name of an existing instance",
+        explanation: "An `io_supply` is a new instance, and the top module already has an instance of that name. The message names the supply pad. Severity: error.",
+    },
+    CodeInfo {
+        code: IO_UNKNOWN_CELL,
+        summary: "`io_cells` names a cell that is no I/O cell",
+        explanation: "A cell named in `io_cells` is not in any library of the design, or is in one and is not an I/O cell (a cell with no pad, bond pad or corner marker). The message says which. Severity: error.",
+    },
+    CodeInfo {
+        code: IO_ROLE_MISMATCH,
+        summary: "`io_cells` names a cell for a role it cannot fill",
+        explanation: "A cell named in `io_cells` has a role that is decided by a library marker and is not the named one, has candidates that do not include it, or (for a supply role) has no pin of the polarity of the role. The message gives the named role and what the library says. Severity: error.",
+    },
+    CodeInfo {
+        code: IO_HINT,
+        summary: "the rule file overrides a decided domain hint of the library",
+        explanation: "`io_cells` names a cell as a core supply pad, and the library puts every supply of that polarity of the cell in the I/O ring (the rail powers or references the pad pins of a signal pad). The domain of a library is a hint: the rule file decides which pad feeds which net. The message names the cell, the role and the hint. Severity: warning.",
+    },
+    CodeInfo {
+        code: IO_NO_SUPPLY_CELL,
+        summary: "a supply role has no cell",
+        explanation: "An `io_supply` has a role for which `io_cells` names no cell and the library has no supply pad with a pin of the polarity of the role (outside the other domain, when the library decides it). Name the cell in `io_cells`. Severity: error.",
+    },
+    CodeInfo {
+        code: IO_NO_SUPPLY_NET,
+        summary: "a supply role has no net",
+        explanation: "An `io_supply` has a role, and `io_supply_nets` gives no net for that role. The table decides which net each role feeds. Severity: error.",
+    },
+    CodeInfo {
+        code: IO_SUPPLY_CLASH,
+        summary: "the supply nets contradict each other",
+        explanation: "A power role and a ground role of `io_supply_nets` have the same net, or a role has the name of a pad port. Two roles of one polarity may share a net (joined grounds). The message names the roles and the net. Severity: error.",
+    },
+    CodeInfo {
+        code: IO_NO_GRID,
+        summary: "the position grid is not known",
+        explanation: "The pads name no site and no filler is named in `io_cells` or decided by the library, or the pads name sites of different widths. Give `slot_um` in the `io` table. Severity: error.",
+    },
+    CodeInfo {
+        code: IO_GRID_FILLER,
+        summary: "the position grid is the width of the narrowest filler",
+        explanation: "The pads name no site (a macro `SITE` is optional in LEF), so the grid is the width of the narrowest filler, because fill must close every gap exactly. The message names the filler and the width. Give `slot_um` to set the grid. Severity: note.",
+    },
+    CodeInfo {
+        code: IO_SLOT_GRID,
+        summary: "`slot_um` is not a multiple of the position grid",
+        explanation: "The `io` table gives a `slot_um` that the site of the pads, or the narrowest filler, does not divide. The message gives both values. Severity: error.",
+    },
+    CodeInfo {
+        code: IO_OFF_GRID,
+        summary: "a pad position is off the position grid",
+        explanation: "The `at_um` of an `io_pad` or an `io_supply`, or the `from_um` or `pitch_um` of an `io_group`, is not a multiple of the position grid. The message names the rule, the key and both values. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -323,15 +442,18 @@ mod tests {
                 ASSIGN_DEFAULT,
                 NO_NET_PINS,
                 NO_REGISTERS,
+                IO_GRID_FILLER,
             ]
             .contains(&c.code)
             {
                 "Severity: note."
+            } else if c.code == IO_HINT {
+                "Severity: warning."
             } else {
                 "Severity: error."
             };
             assert!(c.explanation.ends_with(want), "{}", c.code.as_str());
         }
-        assert_eq!(CODES.len(), 42);
+        assert_eq!(CODES.len(), 59);
     }
 }

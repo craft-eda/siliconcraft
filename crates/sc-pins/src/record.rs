@@ -11,11 +11,12 @@ use sc_db::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
 use sc_db::{Column, Design, ExtReader, Extension, ExtensionDef};
 use serde::{Deserialize, Serialize};
 
+use crate::io::IoRules;
 use crate::ports::PortRules;
 use crate::rules::PinRequest;
 
 /// The first byte of `pin_rules.record`: the layout of the bytes that follow.
-pub const FORMAT: u8 = 1;
+pub const FORMAT: u8 = 2;
 
 /// The value of the `pin_rules` extension.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -25,6 +26,8 @@ pub struct PinRecord {
     pub geometry: Option<PinRequest>,
     /// The port rules.
     pub rules: PortRules,
+    /// The I/O rules (the `io` tables of the rule file); `None` when no file set them.
+    pub io: Option<IoRules>,
 }
 
 /// The extension definition: one section with the canonical bytes of the record.
@@ -34,7 +37,7 @@ pub static PIN_RULES: ExtensionDef = ExtensionDef {
     sections: &[SectionDoc {
         name: "pin_rules.record",
         kind: ElemKind::U8,
-        doc: "A format byte (1), then the postcard encoding of the pin geometry (layer lists, boundary, spacing in tracks, corner keep-out in microns, or none) and the port rules (groups with ports and order, edge intervals with ports, mirrored pairs, excluded intervals, layer rules), ports and layers by name, intervals in DBU from the lower-left corner of the boundary. The reader checks the format byte, the canonical form, the geometry values, that intervals are not empty, that group names are unique, that a pair names two ports and that no port is in two rules of one kind.",
+        doc: "A format byte (2), then the postcard encoding of the pin geometry (layer lists, boundary, spacing in tracks, corner keep-out in microns, or none) and the port rules (groups with ports and order, edge intervals with ports, mirrored pairs, excluded intervals, layer rules), then the I/O rules (the offset of the ring and the position grid in DBU, the cells and the supply nets named for roles, the groups of pad ports with their guide, order, spacing and interval, the pads at absolute positions and the supply pads with their guide and place), ports, layers, guides and cells by name, intervals in DBU from the lower-left corner of the boundary. The reader checks the format byte, the canonical form, the geometry values, that intervals are not empty, that group names are unique, that a pair names two ports, that no port is in two rules of one kind, and that the I/O rules have a known guide on every group, pad and supply pad, unique names, no pad port twice and no negative position.",
     }],
     load,
 };
@@ -90,7 +93,11 @@ impl PinRecord {
                 return Err("has a negative corner keep-out".to_owned());
             }
         }
-        self.rules.validate()
+        self.rules.validate()?;
+        if let Some(io) = &self.io {
+            io.validate()?;
+        }
+        Ok(())
     }
 }
 
@@ -154,6 +161,54 @@ mod tests {
     use crate::rules::PinBoundary;
     use crate::slots::Edge;
 
+    pub(crate) fn sample_io() -> IoRules {
+        use crate::io::{IoCellNames, IoGroup, IoPad, IoSupply, Spacing, SupplyPlace, SupplyRole};
+        IoRules {
+            offset: 2000,
+            slot: Some(1000),
+            cells: IoCellNames {
+                corner: Some("corner".into()),
+                fillers: vec!["fill20".into(), "fill1".into()],
+                bond_pad: None,
+                supply: [Some("vdd_pad".into()), None, None, None],
+            },
+            supply_nets: [
+                Some("VDD".into()),
+                Some("VSS".into()),
+                None,
+                Some("VSS".into()),
+            ],
+            groups: vec![IoGroup {
+                name: "bus".into(),
+                guide: "left".into(),
+                ports: vec!["a[0]".into(), "a[1]".into()],
+                ordered: true,
+                spacing: Spacing::Pitch(30_000),
+                from: Some(5000),
+                to: None,
+            }],
+            pads: vec![IoPad {
+                port: "clk".into(),
+                guide: "top".into(),
+                at: 100_000,
+            }],
+            supplies: vec![
+                IoSupply {
+                    name: "vdd0".into(),
+                    role: SupplyRole::CorePower,
+                    guide: "left".into(),
+                    place: SupplyPlace::After("a[1]".into()),
+                },
+                IoSupply {
+                    name: "vss0".into(),
+                    role: SupplyRole::CoreGround,
+                    guide: "top".into(),
+                    place: SupplyPlace::At(7000),
+                },
+            ],
+        }
+    }
+
     pub(crate) fn sample() -> PinRecord {
         let iv = |edge, from, to| Interval { edge, from, to };
         PinRecord {
@@ -184,6 +239,7 @@ mod tests {
                     layers: vec!["met4".into()],
                 }],
             },
+            io: Some(sample_io()),
         }
     }
 
@@ -243,6 +299,55 @@ mod tests {
             PinRecord::from_bytes(&v.to_bytes().unwrap())
                 .unwrap_err()
                 .contains("without a boundary or a spacing")
+        );
+    }
+
+    #[test]
+    fn the_io_rules_are_stored_and_a_record_without_them_round_trips() {
+        let v = sample();
+        let back = PinRecord::from_bytes(&v.to_bytes().unwrap()).unwrap();
+        assert_eq!(back.io.as_ref().unwrap(), &sample_io());
+        let mut none = sample();
+        none.io = None;
+        assert_eq!(
+            PinRecord::from_bytes(&none.to_bytes().unwrap()).unwrap().io,
+            None
+        );
+    }
+
+    #[test]
+    fn the_format_byte_is_two_and_the_old_layout_is_refused() {
+        assert_eq!(FORMAT, 2);
+        let mut bytes = sample().to_bytes().unwrap();
+        bytes[0] = 1;
+        assert!(
+            PinRecord::from_bytes(&bytes)
+                .unwrap_err()
+                .contains("format 1")
+        );
+    }
+
+    #[test]
+    fn an_invalid_io_record_is_refused() {
+        let refuse = |edit: &dyn Fn(&mut IoRules), want: &str| {
+            let mut v = sample();
+            edit(v.io.as_mut().unwrap());
+            let err = PinRecord::from_bytes(&v.to_bytes().unwrap()).unwrap_err();
+            assert!(err.contains(want), "{err}");
+        };
+        refuse(&|io| io.offset = -1, "negative I/O offset");
+        refuse(
+            &|io| io.groups[0].guide = "diagonal".into(),
+            "bad I/O group `bus`",
+        );
+        refuse(&|io| io.pads[0].port = "a[0]".into(), "bad I/O pad `a[0]`");
+        refuse(
+            &|io| io.supplies[1].name = "vdd0".into(),
+            "bad supply pad `vdd0`",
+        );
+        refuse(
+            &|io| io.groups[0].ports.push("a[0]".into()),
+            "pad port `a[0]` twice",
         );
     }
 }

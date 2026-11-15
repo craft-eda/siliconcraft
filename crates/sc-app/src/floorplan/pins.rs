@@ -5,6 +5,7 @@
 //! it and apply the result in one transaction. The rules live in the `pin_rules` extension of the
 //! design, beside the pin geometry that `floorplan.init` stores.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
@@ -153,9 +154,35 @@ pub struct PinRulesOut {
     pub layer_rules: u32,
     /// Whether the file set the pin geometry.
     pub geometry: bool,
+    /// The I/O groups of pad ports.
+    pub io_groups: u32,
+    /// The pads at absolute positions.
+    pub io_pads: u32,
+    /// The supply pads.
+    pub io_supplies: u32,
+    /// Whether the file set the I/O rules (an `io` table).
+    pub io: bool,
     /// Whether the slots of the edge intervals were counted (the design has a die and pin
     /// layer lists).
     pub slots_checked: bool,
+}
+
+/// The names among `names` that an instance of the top module `top` already has. The scan over
+/// the instances is parallel and returns at most `names.len()` names.
+fn existing_instances(d: &Design, top: ModuleId, names: &BTreeSet<&str>) -> BTreeSet<String> {
+    use rayon::prelude::*;
+    use sc_core::names::NameLookup as _;
+    if names.is_empty() {
+        return BTreeSet::new();
+    }
+    let t = &d.insts;
+    (0..t.name.len())
+        .into_par_iter()
+        .filter(|&i| *t.alive.get(i) && *t.parent.get(i) == top)
+        .map(|i| d.name(*t.name.get(i)))
+        .filter(|n| names.contains(n))
+        .map(str::to_owned)
+        .collect::<BTreeSet<String>>()
 }
 
 fn count(n: usize) -> u32 {
@@ -179,7 +206,7 @@ impl Command<Ctx> for PinRulesCmd {
         )
         .with_description(
             "Reads a pin rule file and stores its rules in the design, replacing the rules stored before. The rules are groups of ports placed together on one edge (optionally in list order), edge intervals of ports or groups, mirrored pairs (opposite edges, the same position along the edge), excluded edge intervals and layer rules (a subset of the pin layer lists per port or group). An optional `geometry` table sets the pin layer lists, the boundary, the spacing in tracks and the corner keep-out under the parameter names of `floorplan.init`; without it the geometry `floorplan.init` stored stays. The format is on the pin rule file reference page.\n\n\
-            Port names may use `*` (any run) and `?` (one character); each matches at least one port of the top module (`PIN0009`). A port is in at most one rule of each kind (`PIN0010`). Values out of range are `PIN0011`, an unknown group `PIN0012`, a layer outside the lists `PIN0013`, rules that contradict each other `PIN0014` (for example an interval inside the excluded intervals, or a pair in one group) and a layer rule without pin layer lists `PIN0015`. With a die, each edge interval must hold as many slots as it has ports (`PIN0016`). The rules are user input: the step decides no placement and changes no pin. `floorplan.pin_check` checks the pins against them. A failed check changes nothing.",
+            Port names may use `*` (any run) and `?` (one character); each matches at least one port of the top module (`PIN0009`). A port is in at most one rule of each kind (`PIN0010`). Values out of range are `PIN0011`, an unknown group `PIN0012`, a layer outside the lists `PIN0013`, rules that contradict each other `PIN0014` (for example an interval inside the excluded intervals, or a pair in one group) and a layer rule without pin layer lists `PIN0015`. With a die, each edge interval must hold as many slots as it has ports (`PIN0016`). The rules are user input: the step decides no placement and changes no pin. `floorplan.pin_check` checks the pins against them. The I/O tables (`io`, `io_cells`, `io_supply_nets`, `io_group`, `io_pad`, `io_supply`) describe a ring of pad cells: the pad ports of each guide, the supply pads and the cells and nets that fill the roles. They are stored with the pin rules and checked against the top module and the library roles of its I/O cells (`PIN0044` to `PIN0060`). The library's supply domain is a hint: the tables decide which pad feeds which net, and a decided hint that disagrees is the warning `PIN0053`. A role that the library leaves ambiguous is named in `io_cells`; a name outside the candidates is `PIN0052`. The position grid is the site of the pads, else the narrowest filler (note `PIN0058`), else `slot_um`. A file replaces every stored rule, the I/O rules too. A failed check changes nothing.",
         )
         .with_examples(const { &[Example::flow(
             "Keep the data inputs together on the left edge",
@@ -208,7 +235,7 @@ params = { file = "crates/sc-app/help/data/pins.toml" }
             ),
         )]})
         .with_see_also(&["floorplan.place_pin", "floorplan.pin_check", "floorplan.init"])
-        .with_diagnostics(&["FLP0009", "FLP0010", "IO0002", "PIN0001", "PIN0005", "PIN0007", "PIN0008", "PIN0009", "PIN0010", "PIN0011", "PIN0012", "PIN0013", "PIN0014", "PIN0015", "PIN0016"])
+        .with_diagnostics(&["FLP0009", "FLP0010", "IO0002", "PIN0001", "PIN0005", "PIN0007", "PIN0008", "PIN0009", "PIN0010", "PIN0011", "PIN0012", "PIN0013", "PIN0014", "PIN0015", "PIN0016", "PIN0044", "PIN0045", "PIN0046", "PIN0047", "PIN0048", "PIN0049", "PIN0050", "PIN0051", "PIN0052", "PIN0053", "PIN0054", "PIN0055", "PIN0056", "PIN0057", "PIN0058", "PIN0059", "PIN0060"])
         .with_undoable(true)
         .with_facts(&[Fact::Library, Fact::Netlist], &[], &[])
     }
@@ -224,6 +251,19 @@ params = { file = "crates/sc-app/help/data/pins.toml" }
         let (_, names) = top_ports(d, top);
         let stored = sc_pins::record_of(d).and_then(|r| r.geometry.clone());
         let built = sc_pins::file::build(&file, &names, libs.dbu_per_micron(), stored.as_ref())?;
+        let supply_names: BTreeSet<&str> =
+            file.io_supplies.iter().map(|s| s.name.as_str()).collect();
+        let existing = existing_instances(d, top, &supply_names);
+        let lib_refs: Vec<&sc_db::library::Library> =
+            libs.libs.iter().map(|l| &*l.library).collect();
+        let io = sc_pins::io::build(
+            &file,
+            &names,
+            libs.dbu_per_micron(),
+            &built.rules,
+            &lib_refs,
+            &existing,
+        )?;
         let geometry = built.geometry.clone().or(stored);
         let mut slots_checked = false;
         if let (Some(req), Some(_)) = (&geometry, d.die) {
@@ -240,12 +280,17 @@ params = { file = "crates/sc-app/help/data/pins.toml" }
             mirrors: count(r.mirrors.len()),
             excluded: count(r.excluded.len()),
             layer_rules: count(r.layers.len()),
+            io_groups: count(io.rules.as_ref().map_or(0, |i| i.groups.len())),
+            io_pads: count(io.rules.as_ref().map_or(0, |i| i.pads.len())),
+            io_supplies: count(io.rules.as_ref().map_or(0, |i| i.supplies.len())),
+            io: io.rules.is_some(),
             geometry: built.geometry.is_some(),
             slots_checked,
         };
         let record = PinRecord {
             geometry,
             rules: built.rules,
+            io: io.rules,
         };
         drop(snap);
         let mut t = ctx.db.begin();
@@ -254,7 +299,7 @@ params = { file = "crates/sc-app/help/data/pins.toml" }
             return Err(Diagnostic::from(e));
         }
         let _ = t.commit("floorplan.pin_rules");
-        for n in built.notes {
+        for n in built.notes.into_iter().chain(io.notes) {
             ctx.env.emit(n);
         }
         Ok(out)

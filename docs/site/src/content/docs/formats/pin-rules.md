@@ -1,15 +1,15 @@
 ---
 title: Pin rule file
-description: The TOML file of I/O pin rules that floorplan.pin_rules reads.
+description: The TOML file of I/O pin rules and I/O ring rules that floorplan.pin_rules reads.
 ---
 
 ## Read and written
 
-`floorplan.pin_rules` reads a pin rule file and stores its rules in the design (the `pin_rules` checkpoint section), replacing the rules stored before. Nothing writes the file; the rules travel in the checkpoint. The format is our own. The reader is `sc_pins::file` and the rule model is on the [pin rules](/design/floorplan/pin-rules/) design page.
+`floorplan.pin_rules` reads a pin rule file and stores its rules, the pin rules and the I/O ring rules, in the design (the `pin_rules` checkpoint section), replacing the rules stored before. Nothing writes the file; the rules travel in the checkpoint. The format is our own. The reader is `sc_pins::file` and the rule model is on the [pin rules](/design/floorplan/pin-rules/) design page.
 
 ## Round trip
 
-None: there is no writer. A checkpoint keeps the rules as they were set, with ports by name and intervals in DBU.
+None: there is no writer. A checkpoint keeps the rules as they were set, with ports by name and intervals and positions in DBU.
 
 ## Form
 
@@ -36,6 +36,34 @@ Ports are named as the top module has them: `name` for a scalar port, `name[bit]
 | `layer` (any) | `ports`, `groups` | as `region` | no | The ports or groups the rule applies to; at least one. |
 | | `layers` | list of layer names | yes | The layers the pins may use, each in a pin layer list, none twice. |
 
+### I/O tables
+
+The I/O tables describe a ring of pad cells. Guides are named by a string; the guides are `bottom`, `right`, `top` and `left`, each a full side of the die at `offset_um` inside the die edge, and a later kind of guide needs no new key. Positions along a guide are microns from its start, counter-clockwise as for pins. A port with a pad (a pad port) is a top port whose net reaches a signal pad; the pin steps leave it alone, so it is in none of the pin rule tables above. Any I/O table needs the `io` table.
+
+The library's supply domain of a pad is a hint. `io_supply_nets` and `io_supply` decide which pad feeds which net and whether the core and I/O grounds are separate nets or one net (give both roles the same net name).
+
+| Table | Key | Type | Required | Meaning |
+|---|---|---|---|---|
+| `io` (one) | `offset_um` | number, 0 or more | yes | The die edge to the outer edge of the I/O cells, for every guide. |
+| | `slot_um` | number above 0 | no | The position grid. Not given: the width of the site that the pads name, else the width of the narrowest filler (note `PIN0058`), else an error (`PIN0057`). A multiple of the derived grid, else `PIN0059`. |
+| `io_cells` (one) | `corner`, `bond_pad`, `core_power`, `core_ground`, `io_power`, `io_ground` | cell name | where the library leaves the role ambiguous | Names the cell for a role. The cell must be an I/O cell whose role (decided, or one of its candidates) is that role. |
+| | `fillers` | list of cell names | no | The fillers, none twice. |
+| `io_supply_nets` (one) | `core_power`, `core_ground`, `io_power`, `io_ground` | net name | for each role an `io_supply` uses | The net that pads of the role feed. A power and a ground role cannot share a net; two roles of one kind can. |
+| `io_group` (any) | `name` | string | yes | A name of its own among the I/O groups. |
+| | `guide` | guide name | yes | The guide the pads sit on. |
+| | `ports` | list of names or patterns | yes | The pad ports, in order; a port is in one `io_group` or `io_pad`. |
+| | `ordered` | boolean | yes | Whether the pads follow the list order counter-clockwise. |
+| | `spacing` | `"even"`, `"packed"` or `"pitch"` | yes | The free length spread equally, from the start (or `from_um`) with no gap, or every `pitch_um`. |
+| | `pitch_um` | number above 0 | with `pitch` only | The pitch. |
+| | `from_um`, `to_um` | numbers | no | The interval of the guide the group stays in; `0 <= from_um < to_um`. |
+| `io_pad` (any) | `port`, `guide`, `at_um` | name, guide name, number | yes | One pad port at an absolute position. `port` is one port. |
+| `io_supply` (any) | `name` | string | yes | The name of the new supply pad instance; no instance of the top module has it. |
+| | `role` | `"core_power"`, `"core_ground"`, `"io_power"` or `"io_ground"` | yes | The role. |
+| | `guide` | guide name | yes | The guide. |
+| | `after`, `at_um` | pad port or supply pad name, or number | exactly one | The place: directly after that pad (a port of an ordered group, an `io_pad`, or another `io_supply`, on the same guide, followed by one supply pad only), or an absolute position. |
+
+Positions (`at_um`, `from_um`, `pitch_um`) are multiples of the position grid.
+
 The `geometry` table replaces the pin geometry that `floorplan.init` stored; without it the stored geometry stays. `floorplan.init` stores its own geometry again when it runs after the rules.
 
 ## Checks
@@ -52,6 +80,23 @@ The `geometry` table replaces the pin geometry that `floorplan.init` stored; wit
 | `PIN0014` | Rules that contradict each other: an interval that excluded intervals cover, an interval on an edge with none of the layers of the port's layer rule, members of one group in intervals on different edges, a mirrored pair in one group, a mirrored pair in intervals that are not on opposite edges. |
 | `PIN0015` | A `layer` table and no pin layer lists (neither `floorplan.init` nor a `geometry` table set them). |
 | `PIN0016` | With a die: an interval with fewer slots (on the layers its ports may use, without the excluded intervals) than ports. |
+| `PIN0044` | An I/O table and no `io` table. |
+| `PIN0045` | A guide name that is not a guide; the message lists them. |
+| `PIN0046` | An I/O value out of range or a malformed entry: an offset, grid, position or pitch that is not a finite whole number of DBU, below 0 or reversed, an empty or repeated name, a group without ports, `pitch_um` and `spacing` that do not go together, an `io_supply` with both or neither of `after` and `at_um`, an `io_pad` that matches more than one port, empty or repeated `fillers`, an empty net name, a supply pad with the name of a pad port. |
+| `PIN0047` | An `after` that names the supply pad itself, an unknown name, a pad on another guide, a port of an unordered group, a pad that another supply pad already follows, or a chain that leads back. |
+| `PIN0048` | A pad port in two I/O rules. |
+| `PIN0049` | A pad port that is also in a `group`, `region`, `mirror` or `layer` table. |
+| `PIN0050` | A supply pad with the name of an instance of the top module. |
+| `PIN0051` | An `io_cells` name that is not an I/O cell of the library set. |
+| `PIN0052` | An `io_cells` name whose role is not the named one: decided as another role, not among its candidates, or without a pin of the polarity. The message gives both. |
+| `PIN0053` | Warning: `io_cells` names a cell as a core supply pad and the library puts its supplies of that polarity in the I/O ring. The rule file decides; the message names both. |
+| `PIN0054` | A role an `io_supply` uses, no cell named in `io_cells`, and no supply pad in the library with a pin of the polarity outside the other domain. |
+| `PIN0055` | A role an `io_supply` uses and no net for it in `io_supply_nets`. |
+| `PIN0056` | A power role and a ground role with one net, or a supply net with the name of a pad port. |
+| `PIN0057` | No position grid: no site, no filler and no `slot_um`, or pads on sites of different widths. |
+| `PIN0058` | Note: the grid is the width of the narrowest filler. |
+| `PIN0059` | A `slot_um` that is not a multiple of the derived grid. |
+| `PIN0060` | A pad position that is not a multiple of the grid. |
 
 ## Example
 
@@ -80,4 +125,50 @@ from_um = 0.0
 to_um = 5.0
 ```
 
-Code: `crates/sc-pins/src/file.rs`. The codes with prefix `PIN` are in the [code reference](/reference/codes/).
+A ring on the sky130 I/O library (cell names from the pinned `sky130_ef_io` files; the pads there have no site, so the grid is the narrowest filler):
+
+```toml
+[io]
+offset_um = 0.0
+
+[io_cells]
+corner = "sky130_ef_io__corner_pad"
+fillers = ["sky130_ef_io__com_bus_slice_20um", "sky130_ef_io__com_bus_slice_10um",
+           "sky130_ef_io__com_bus_slice_5um", "sky130_ef_io__com_bus_slice_1um"]
+core_power = "sky130_ef_io__vccd_lvc_clamped_pad"
+core_ground = "sky130_ef_io__vssd_lvc_clamped_pad"
+io_power = "sky130_ef_io__vddio_hvc_clamped_pad"
+io_ground = "sky130_ef_io__vssio_hvc_clamped_pad"
+
+[io_supply_nets]
+core_power = "VDD"
+core_ground = "VSS"
+io_power = "VDDIO"
+io_ground = "VSSIO"
+
+[[io_group]]
+name = "left_bus"
+guide = "left"
+ports = ["d[*]"]
+ordered = true
+spacing = "even"
+
+[[io_pad]]
+port = "clk"
+guide = "top"
+at_um = 400.0
+
+[[io_supply]]
+name = "vdd_l0"
+role = "core_power"
+guide = "left"
+after = "d[7]"
+
+[[io_supply]]
+name = "vss_l0"
+role = "core_ground"
+guide = "left"
+after = "vdd_l0"
+```
+
+Code: `crates/sc-pins/src/file.rs` and `crates/sc-pins/src/io.rs`. The codes with prefix `PIN` are in the [code reference](/reference/codes/).

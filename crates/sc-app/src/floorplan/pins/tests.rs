@@ -131,7 +131,7 @@ fn rules_place_check_remove_and_a_checkpoint_round_trip() {
     .unwrap();
     assert_eq!(
         out,
-        json!({"groups": 1, "regions": 1, "mirrors": 0, "excluded": 1, "layer_rules": 1, "geometry": false, "slots_checked": true})
+        json!({"groups": 1, "regions": 1, "mirrors": 0, "excluded": 1, "layer_rules": 1, "io_groups": 0, "io_pads": 0, "io_supplies": 0, "io": false, "geometry": false, "slots_checked": true})
     );
     let r = record(&ctx);
     assert_eq!(r.rules.groups[0].ports, ["d[0]", "d[1]", "d[2]", "d[3]"]);
@@ -452,4 +452,143 @@ fn the_pin_steps_contracts() {
     assert!(m.undoable);
     let m = reg.command("floorplan.pin_check").unwrap().meta();
     assert!(!m.undoable);
+}
+
+const IO_FILE: &str = r#"
+[io]
+offset_um = 2.0
+slot_um = 1.0
+
+[[io_group]]
+name = "data"
+guide = "left"
+ports = ["d[*]"]
+ordered = true
+spacing = "pitch"
+pitch_um = 5.0
+from_um = 10.0
+
+[[io_pad]]
+port = "clk"
+guide = "bottom"
+at_um = 30.0
+"#;
+
+fn file_in(dir: &std::path::Path, name: &str, text: &str) -> String {
+    let p = dir.join(name);
+    std::fs::write(&p, text).unwrap();
+    p.display().to_string()
+}
+
+#[test]
+fn io_tables_are_stored_and_survive_a_checkpoint_and_a_later_init() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = netlist(&reg, dir.path());
+    let file = file_in(dir.path(), "io.toml", IO_FILE);
+    let out = run(&reg, "floorplan.pin_rules", &mut ctx, json!({"file": file})).unwrap();
+    assert_eq!(
+        (
+            &out["io"],
+            &out["io_groups"],
+            &out["io_pads"],
+            &out["io_supplies"]
+        ),
+        (&json!(true), &json!(1), &json!(1), &json!(0))
+    );
+    assert_eq!(codes(&mut ctx), Vec::<String>::new());
+    let r = record(&ctx);
+    let io = r.io.as_ref().unwrap();
+    assert_eq!((io.offset, io.slot), (2000, Some(1000)));
+    // The pattern takes its ports in port order.
+    assert_eq!(io.groups[0].ports, ["d[3]", "d[2]", "d[1]", "d[0]"]);
+    assert_eq!(io.groups[0].guide, "left");
+    assert_eq!(io.groups[0].spacing, sc_pins::io::Spacing::Pitch(5000));
+    assert_eq!(io.pads[0].at, 30_000);
+
+    // `floorplan.init` keeps the I/O rules.
+    run(&reg, "floorplan.init", &mut ctx, none()).unwrap();
+    assert_eq!(record(&ctx).io, r.io);
+
+    // The record survives a checkpoint.
+    let cp = dir.path().join("io.sccp");
+    write(
+        &ctx.db,
+        CheckpointHash::root(b"t"),
+        "test",
+        FactSet::new(),
+        &cp,
+    )
+    .unwrap();
+    let (db, _) =
+        sc_db::checkpoint::read(&cp, dir.path(), &crate::sections::section_registry()).unwrap();
+    assert_eq!(
+        sc_pins::record_of(&db.snapshot().design).unwrap(),
+        &record(&ctx)
+    );
+
+    // A file without I/O tables replaces them, as it replaces the other rules.
+    let plain = file_in(
+        dir.path(),
+        "plain.toml",
+        "[[group]]\nname = \"g\"\nports = [\"d[0]\"]\nordered = false\n",
+    );
+    run(
+        &reg,
+        "floorplan.pin_rules",
+        &mut ctx,
+        json!({"file": plain}),
+    )
+    .unwrap();
+    assert_eq!(record(&ctx).io, None);
+}
+
+#[test]
+fn each_io_error_of_the_command_leaves_the_design_alone() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = netlist(&reg, dir.path());
+    run(&reg, "floorplan.init", &mut ctx, none()).unwrap();
+    let epoch = ctx.db.snapshot().epoch;
+    let supply = |name: &str| {
+        format!(
+            "[io]\noffset_um = 0.0\nslot_um = 1.0\n[io_supply_nets]\ncore_power = \"VDD\"\n[[io_supply]]\nname = \"{name}\"\nrole = \"core_power\"\nguide = \"top\"\nat_um = 5.0\n"
+        )
+    };
+    let cases = [
+        // The library has no pad cell for the role.
+        (
+            supply("vdd0"),
+            "PIN0054",
+            "io_supply vdd0 has the role core_power",
+        ),
+        // The top module has an instance of that name.
+        (supply("b0"), "PIN0050", "instance named b0"),
+        // A pad port with a pin rule.
+        (
+            format!(
+                "{IO_FILE}[[group]]\nname = \"g\"\nports = [\"d[0]\", \"d[1]\"]\nordered = false\n"
+            ),
+            "PIN0049",
+            "pad port d[0] (io_group data) is also in group g",
+        ),
+        // A port the top module does not have.
+        (
+            IO_FILE.replace("\"clk\"", "\"clock\""),
+            "PIN0009",
+            "io_pad 1 names clock",
+        ),
+    ];
+    for (i, (text, code, want)) in cases.into_iter().enumerate() {
+        let file = file_in(dir.path(), &format!("e{i}.toml"), &text);
+        let (c, msg) = err(run(
+            &reg,
+            "floorplan.pin_rules",
+            &mut ctx,
+            json!({"file": file}),
+        ));
+        assert_eq!(c, code, "{msg}");
+        assert!(msg.contains(want), "{msg}");
+        assert_eq!(ctx.db.snapshot().epoch, epoch, "{code}");
+    }
 }

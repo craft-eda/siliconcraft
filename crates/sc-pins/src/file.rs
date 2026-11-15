@@ -2,9 +2,12 @@
 //!
 //! The tables are `geometry` (the pin layer lists, the boundary, the spacing and the corner
 //! keep-out, under the parameter names of `floorplan.init`), `group`, `region`, `mirror`,
-//! `exclude` and `layer`. A key or table the format does not define is an error (`PIN0008`).
+//! `exclude` and `layer`, and the I/O tables (`io`, `io_cells`, `io_supply_nets`, `io_group`,
+//! `io_pad`, `io_supply`; see [`crate::io`]). A key or table the format does not define is an error
+//! (`PIN0008`).
 //! [`parse`] reads the text; [`build`] expands the port patterns against the ports of the top
-//! module, converts microns to DBU and checks the rules against each other.
+//! module, converts microns to DBU and checks the rules against each other. The I/O tables are built
+//! by [`crate::io::build`], which needs the libraries of the design.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -15,6 +18,7 @@ use sc_core::units::DbuPerMicron;
 use serde::Deserialize;
 
 use crate::codes;
+use crate::io::{FileIo, FileIoCells, FileIoGroup, FileIoPad, FileIoSupply, FileSupplyNets};
 use crate::ports::{Group, Interval, LayerRule, Mirror, PortRules, Region, edge_name, opposite};
 use crate::rules::{PinBoundary, PinRequest};
 use crate::slots::Edge;
@@ -124,6 +128,24 @@ pub struct RuleFile {
     /// The layer rules.
     #[serde(default, rename = "layer")]
     pub layers: Vec<FileLayer>,
+    /// The `io` table: the ring offset and the position grid.
+    #[serde(default)]
+    pub io: Option<FileIo>,
+    /// The `io_cells` table: cells named for roles.
+    #[serde(default)]
+    pub io_cells: Option<FileIoCells>,
+    /// The `io_supply_nets` table: the net of each supply role.
+    #[serde(default)]
+    pub io_supply_nets: Option<FileSupplyNets>,
+    /// The pad port groups of the guides.
+    #[serde(default, rename = "io_group")]
+    pub io_groups: Vec<FileIoGroup>,
+    /// The pads at absolute positions.
+    #[serde(default, rename = "io_pad")]
+    pub io_pads: Vec<FileIoPad>,
+    /// The supply pads.
+    #[serde(default, rename = "io_supply")]
+    pub io_supplies: Vec<FileIoSupply>,
 }
 
 /// Reads the text of a pin rule file; `file` names it in the message.
@@ -160,7 +182,7 @@ fn bad(msg: String) -> Diagnostic {
 /// Expands the names and patterns `pats` of `rule` against `ports` (names in port order): a
 /// pattern with `*` or `?` takes its matches in port order, any other name itself. The ports
 /// are matched in parallel.
-fn expand(
+pub(crate) fn expand(
     pats: &[String],
     ports: &[String],
     names: &HashSet<&str>,

@@ -31,6 +31,7 @@ fn with_rules(db: &mut Db, rules: PortRules) {
     t.set_extension(Arc::new(PinRecord {
         geometry: None,
         rules,
+        io: None,
     }))
     .unwrap();
     let _ = t.commit("rules");

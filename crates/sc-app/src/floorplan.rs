@@ -286,8 +286,8 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
             tracks: tracks::to_rules(p.tracks.as_deref()),
         };
         let plan = init(&snap, &params)?;
-        let rules = sc_pins::record_of(&snap.design)
-            .map(|r| r.rules.clone())
+        let (rules, io) = sc_pins::record_of(&snap.design)
+            .map(|r| (r.rules.clone(), r.io.clone()))
             .unwrap_or_default();
         let mut t = ctx.db.begin();
         let applied = (|| {
@@ -310,6 +310,7 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
             t.set_extension(std::sync::Arc::new(PinRecord {
                 geometry: Some(plan.geometry.clone()),
                 rules: rules.clone(),
+                io: io.clone(),
             }))?;
             Ok::<(), sc_db::DbError>(())
         })();

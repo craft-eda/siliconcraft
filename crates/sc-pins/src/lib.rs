@@ -18,6 +18,7 @@ pub mod codes;
 pub mod file;
 #[cfg(test)]
 mod fixture;
+pub mod io;
 pub mod ports;
 pub mod record;
 pub mod rules;
@@ -26,6 +27,7 @@ pub mod slots;
 pub use assign::{Anchor, Assigned, Limit, Method, Outcome, Settings, Want, assign};
 pub use check::{Report, check};
 pub use codes::CODES;
+pub use io::{IoRules, SupplyRole};
 pub use ports::{Bound, Interval, PinAt, PortRules, bind};
 pub use record::{PIN_RULES, PinRecord, record_of};
 pub use rules::{

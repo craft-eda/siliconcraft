@@ -732,6 +732,15 @@ note = "`lib.io_cells` lists the I/O cells by role from the LEF pad, bump and co
 
 [[capability]]
 area = "Floorplanning"
+name = "I/O ring rules"
+need = "Rules of a pad ring in the design: guides, position grid, pad ports, supply pads, cells and nets of the roles"
+reference = "pad"
+status = "done"
+issues = [1282]
+note = "`floorplan.pin_rules` reads the I/O tables of the pin rule file (the ring offset and grid, cells named for roles, supply nets, pad port groups, pads at positions, supply pads) and stores them in the `pin_rules` record; read-time checks against the netlist and the library roles of the I/O cells, with the library's supply domain a hint that the file overrides with a warning. No pad is placed"
+
+[[capability]]
+area = "Floorplanning"
 name = "I/O pad ring"
 need = "Pad cells and bump planning"
 reference = "pad"

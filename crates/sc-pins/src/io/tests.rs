@@ -1,0 +1,846 @@
+#![allow(clippy::unwrap_used, reason = "test code")]
+
+use sc_core::geom::Point;
+use sc_core::id::{FootprintId, SiteId};
+use sc_db::library::io::{ClassSub, MasterIo, PinPad};
+use sc_db::library::{
+    DelayKind, DesignRules, Master, MasterClass, MasterPin, PinDirection, PinThresholds, PinUse,
+    RouteRules, Site, SiteClass, Symmetry, Thresholds, WireLoads,
+};
+
+use super::*;
+use crate::file::parse;
+use crate::fixture::ports;
+
+fn pin(name: &str, use_: PinUse, pad: Option<PinPad>) -> MasterPin {
+    MasterPin {
+        name: name.to_owned(),
+        direction: PinDirection::Inout,
+        use_,
+        cap_ff: 0.0,
+        rise_cap_ff: None,
+        fall_cap_ff: None,
+        max_transition_ps: None,
+        max_cap_ff: None,
+        function: None,
+        three_state: None,
+        shapes: Vec::new(),
+        thresholds: PinThresholds::default(),
+        max_fanout: None,
+        fanout_load: None,
+        pad,
+    }
+}
+
+/// A `pg_pin` marked as the pad, on a supply named `volt` of `volts` volts.
+fn rail(volt: &str, volts: f64) -> PinPad {
+    PinPad {
+        is_pad: true,
+        voltage_name: Some(volt.to_owned()),
+        volts: Some(volts),
+        pg_pin: true,
+        ..PinPad::default()
+    }
+}
+
+fn master(
+    name: &str,
+    class: MasterClass,
+    sub: Option<ClassSub>,
+    width: i32,
+    site: Option<u32>,
+    pins: Vec<MasterPin>,
+) -> Master {
+    Master {
+        name: name.to_owned(),
+        class,
+        size: Point { x: width, y: 2000 },
+        site: site.map(SiteId::new),
+        symmetry: Symmetry::default(),
+        area_um2: None,
+        dont_use: false,
+        special: Vec::new(),
+        has_liberty: false,
+        liberty_footprint: None,
+        estimated: false,
+        buses: Vec::new(),
+        pins,
+        obstructions: Vec::new(),
+        seq: None,
+        arcs: Vec::new(),
+        family: None,
+        footprint: FootprintId::new(0),
+        io: sub.map(|s| MasterIo {
+            sub: Some(s),
+            ..MasterIo::default()
+        }),
+    }
+}
+
+/// What the test library holds besides the cells.
+#[derive(Clone, Copy)]
+struct Kit {
+    /// The pads name a site of this width.
+    site: Option<i32>,
+    /// A second pad names a site of another width.
+    second_site: bool,
+    /// The ground pads exist.
+    grounds: bool,
+    /// The spacers exist.
+    spacers: bool,
+}
+
+const KIT: Kit = Kit {
+    site: Some(1000),
+    second_site: false,
+    grounds: true,
+    spacers: true,
+};
+
+/// A library: a signal pad powered from `VDDIO`, supply pads for core power (`vdd_pad`), I/O power
+/// (`vddio_pad`, which the signal pad is powered from, so its domain is decided), core ground
+/// and I/O ground, a corner, two spacers (candidates corner, filler, break), a bond pad and a
+/// core cell.
+#[allow(clippy::too_many_lines, reason = "one list of cells")]
+fn library(k: Kit) -> Library {
+    let site = k.site.map(|_| 0);
+    let sig = master(
+        "sig",
+        MasterClass::Pad,
+        Some(ClassSub::PadInout),
+        20_000,
+        site,
+        vec![
+            pin(
+                "PAD",
+                PinUse::Signal,
+                Some(PinPad {
+                    is_pad: true,
+                    related_power: Some("VDDIO".to_owned()),
+                    related_ground: Some("VSSIO".to_owned()),
+                    ..PinPad::default()
+                }),
+            ),
+            pin("VDDIO", PinUse::Power, Some(rail("VDDIO", 3.3))),
+            pin("VSSIO", PinUse::Ground, Some(rail("VSSIO", 0.0))),
+        ],
+    );
+    let mut ms = vec![
+        sig,
+        master(
+            "vdd_pad",
+            MasterClass::Pad,
+            Some(ClassSub::PadPower),
+            20_000,
+            site,
+            vec![pin("VDD", PinUse::Power, Some(rail("VDD", 1.8)))],
+        ),
+        master(
+            "vddio_pad",
+            MasterClass::Pad,
+            Some(ClassSub::PadPower),
+            20_000,
+            if k.second_site { Some(1) } else { site },
+            vec![pin("VDDIO", PinUse::Power, Some(rail("VDDIO", 3.3)))],
+        ),
+        master(
+            "corner",
+            MasterClass::Endcap,
+            Some(ClassSub::EndcapTopLeft),
+            50_000,
+            None,
+            vec![],
+        ),
+        master("cover", MasterClass::Cover, None, 70_000, None, vec![]),
+        master("inv", MasterClass::Core, None, 1000, None, vec![]),
+    ];
+    if k.grounds {
+        ms.push(master(
+            "vss_pad",
+            MasterClass::Pad,
+            Some(ClassSub::PadPower),
+            20_000,
+            site,
+            vec![pin("VSS", PinUse::Ground, Some(rail("VSS", 0.0)))],
+        ));
+        ms.push(master(
+            "vssio_pad",
+            MasterClass::Pad,
+            Some(ClassSub::PadPower),
+            20_000,
+            site,
+            vec![pin("VSSIO", PinUse::Ground, Some(rail("VSSIO", 0.0)))],
+        ));
+    }
+    if k.spacers {
+        for (n, w) in [("fill20", 20_000), ("fill5", 5000), ("fill1", 1000)] {
+            ms.push(master(
+                n,
+                MasterClass::Pad,
+                Some(ClassSub::PadSpacer),
+                w,
+                None,
+                vec![],
+            ));
+        }
+    }
+    ms.sort_by(|a, b| a.name.cmp(&b.name));
+    let sites = match k.site {
+        Some(w) => {
+            let site = |name: &str, w: i32| Site {
+                name: name.to_owned(),
+                class: SiteClass::Pad,
+                size: Point { x: w, y: 2000 },
+                symmetry: Symmetry::default(),
+            };
+            let mut v = vec![site("iosite", w)];
+            if k.second_site {
+                v.push(site("iosite2", w * 2));
+            }
+            v
+        }
+        None => Vec::new(),
+    };
+    Library {
+        name: "t".to_owned(),
+        dbu_per_micron: 1000,
+        manufacturing_grid: 1,
+        delay: DelayKind::Liberty,
+        ref_slew: None,
+        inputs: Vec::new(),
+        layers: Vec::new(),
+        sites,
+        masters: ms,
+        families: Vec::new(),
+        footprints: Vec::new(),
+        thresholds: Thresholds::default(),
+        source_units: None,
+        route: RouteRules::default(),
+        design_rules: DesignRules::default(),
+        wire_loads: WireLoads::default(),
+    }
+}
+
+fn run_with(text: &str, lib: &Library, existing: &[&str]) -> Result<IoBuilt, Diagnostic> {
+    let file = parse(text, "r.toml").unwrap();
+    let existing: BTreeSet<String> = existing.iter().map(|s| (*s).to_owned()).collect();
+    build(
+        &file,
+        &ports(),
+        1000,
+        &PortRules::default(),
+        &[lib],
+        &existing,
+    )
+}
+
+fn run(text: &str) -> Result<IoBuilt, Diagnostic> {
+    run_with(text, &library(KIT), &[])
+}
+
+fn fail(text: &str) -> (String, String) {
+    let e = run(text).unwrap_err();
+    (e.code().as_str().to_owned(), e.message)
+}
+
+const FULL: &str = r#"
+[io]
+offset_um = 2.0
+
+[io_cells]
+corner = "fill20"
+fillers = ["fill20", "fill5", "fill1"]
+bond_pad = "cover"
+core_power = "vdd_pad"
+core_ground = "vss_pad"
+io_power = "vddio_pad"
+io_ground = "vssio_pad"
+
+[io_supply_nets]
+core_power = "VDD"
+core_ground = "VSS"
+io_power = "VDDIO"
+io_ground = "VSS"
+
+[[io_group]]
+name = "bus"
+guide = "left"
+ports = ["d[*]"]
+ordered = true
+spacing = "pitch"
+pitch_um = 30.0
+from_um = 5.0
+to_um = 400.0
+
+[[io_group]]
+name = "ctl"
+guide = "top"
+ports = ["p0", "p1"]
+ordered = true
+spacing = "even"
+
+[[io_pad]]
+port = "p9"
+guide = "bottom"
+at_um = 100.0
+
+[[io_supply]]
+name = "vdd0"
+role = "core_power"
+guide = "left"
+after = "d[3]"
+
+[[io_supply]]
+name = "vss0"
+role = "core_ground"
+guide = "left"
+after = "vdd0"
+
+[[io_supply]]
+name = "vddio0"
+role = "io_power"
+guide = "bottom"
+at_um = 200.0
+"#;
+
+fn notes(b: &IoBuilt) -> Vec<(String, String)> {
+    b.notes
+        .iter()
+        .map(|d| (d.code().as_str().to_owned(), d.message.clone()))
+        .collect()
+}
+
+#[test]
+fn every_io_table_is_read() {
+    let b = run(FULL).unwrap();
+    let io = b.rules.clone().unwrap();
+    assert_eq!(io.offset, 2000);
+    assert_eq!(io.slot, None);
+    assert_eq!(io.cells.corner.as_deref(), Some("fill20"));
+    assert_eq!(io.cells.fillers, ["fill20", "fill5", "fill1"]);
+    assert_eq!(io.cells.bond_pad.as_deref(), Some("cover"));
+    assert_eq!(io.supply_cell(SupplyRole::IoGround), Some("vssio_pad"));
+    assert_eq!(io.net(SupplyRole::CoreGround), Some("VSS"));
+    assert_eq!(io.net(SupplyRole::IoGround), Some("VSS"));
+    assert_eq!(io.net(SupplyRole::IoPower), Some("VDDIO"));
+    assert_eq!(io.groups.len(), 2);
+    let bus = &io.groups[0];
+    assert_eq!(bus.ports, ["d[0]", "d[1]", "d[2]", "d[3]"]);
+    assert_eq!(bus.guide, "left");
+    assert_eq!(bus.spacing, Spacing::Pitch(30_000));
+    assert_eq!((bus.from, bus.to), (Some(5000), Some(400_000)));
+    assert!(bus.ordered);
+    assert_eq!(io.groups[1].spacing, Spacing::Even);
+    assert_eq!(
+        io.pads,
+        [IoPad {
+            port: "p9".into(),
+            guide: "bottom".into(),
+            at: 100_000
+        }]
+    );
+    assert_eq!(io.supplies.len(), 3);
+    assert_eq!(io.supplies[0].place, SupplyPlace::After("d[3]".into()));
+    assert_eq!(io.supplies[2].place, SupplyPlace::At(200_000));
+    // The pads name a site of 1000 DBU: no note.
+    assert_eq!(notes(&b), []);
+}
+
+#[test]
+fn a_file_without_io_tables_has_no_io_rules() {
+    let b = run("").unwrap();
+    assert_eq!(b.rules, None);
+    assert_eq!(notes(&b), []);
+}
+
+#[test]
+fn io_tables_without_the_io_table_are_refused() {
+    let (code, msg) = fail("[io_supply_nets]\ncore_power = \"VDD\"\n");
+    assert_eq!(code, "PIN0044");
+    assert!(
+        msg.contains("no io table") && msg.contains("offset_um"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn an_unknown_guide_lists_the_guides() {
+    let (code, msg) = fail(
+        "[io]\noffset_um = 0.0\n[[io_pad]]\nport = \"p0\"\nguide = \"diagonal\"\nat_um = 1.0\n",
+    );
+    assert_eq!(code, "PIN0045");
+    assert!(
+        msg.contains("io_pad 1")
+            && msg.contains("diagonal")
+            && msg.contains("bottom, right, top, left"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn bad_values_name_the_table_and_the_key() {
+    let group = |extra: &str| {
+        format!(
+            "[io]\noffset_um = 0.0\n[[io_group]]\nname = \"g\"\nguide = \"top\"\nports = [\"p0\"]\nordered = true\n{extra}"
+        )
+    };
+    let cases: Vec<(String, &str)> = vec![
+        ("[io]\noffset_um = -1.0\n".into(), "offset_um"),
+        ("[io]\noffset_um = 0.0004\n".into(), "whole number of DBU"),
+        ("[io]\noffset_um = 0.0\nslot_um = 0.0\n".into(), "slot_um"),
+        (group("spacing = \"pitch\"\n"), "no pitch_um"),
+        (group("spacing = \"even\"\npitch_um = 3.0\n"), "only spacing = \"pitch\""),
+        (
+            group("spacing = \"pitch\"\npitch_um = 0.0\n"),
+            "pitch_um = 0",
+        ),
+        (
+            group("spacing = \"even\"\nfrom_um = 9.0\nto_um = 3.0\n"),
+            "runs from 9 to 3 um",
+        ),
+        (
+            group("spacing = \"even\"\n[[io_group]]\nname = \"g\"\nguide = \"top\"\nports = [\"p1\"]\nordered = true\nspacing = \"even\"\n"),
+            "two io_group tables are named g",
+        ),
+        (
+            "[io]\noffset_um = 0.0\n[[io_group]]\nname = \"g\"\nguide = \"top\"\nports = []\nordered = true\nspacing = \"even\"\n".into(),
+            "io_group g names no port",
+        ),
+        (
+            "[io]\noffset_um = 0.0\n[[io_pad]]\nport = \"d[*]\"\nguide = \"top\"\nat_um = 0.0\n".into(),
+            "an io_pad names exactly one",
+        ),
+        (
+            "[io]\noffset_um = 0.0\n[[io_pad]]\nport = \"p0\"\nguide = \"top\"\nat_um = -2.0\n".into(),
+            "at_um = -2",
+        ),
+        (
+            "[io]\noffset_um = 0.0\n[io_cells]\nfillers = []\n".into(),
+            "fillers is empty",
+        ),
+        (
+            "[io]\noffset_um = 0.0\n[io_cells]\nfillers = [\"fill1\", \"fill1\"]\n".into(),
+            "fillers names fill1 twice",
+        ),
+        (
+            "[io]\noffset_um = 0.0\n[io_supply_nets]\nio_power = \"\"\n".into(),
+            "io_power is an empty name",
+        ),
+    ];
+    for (text, want) in cases {
+        let (code, msg) = fail(&text);
+        assert_eq!(code, "PIN0046", "{want}: {msg}");
+        assert!(msg.contains(want), "want {want}: {msg}");
+    }
+}
+
+fn supply(name: &str, guide: &str, place: &str) -> String {
+    format!(
+        "[[io_supply]]\nname = \"{name}\"\nrole = \"core_power\"\nguide = \"{guide}\"\n{place}\n"
+    )
+}
+
+fn with_supplies(groups: &str, supplies: &[String]) -> String {
+    format!(
+        "[io]\noffset_um = 0.0\n[io_supply_nets]\ncore_power = \"VDD\"\n{groups}{}",
+        supplies.concat()
+    )
+}
+
+const ORDERED: &str = "[[io_group]]\nname = \"g\"\nguide = \"top\"\nports = [\"p0\", \"p1\"]\nordered = true\nspacing = \"even\"\n";
+const LOOSE: &str = "[[io_group]]\nname = \"g\"\nguide = \"top\"\nports = [\"p0\", \"p1\"]\nordered = false\nspacing = \"even\"\n";
+
+#[test]
+fn a_supply_has_exactly_one_place() {
+    for place in ["", "after = \"p0\"\nat_um = 3.0"] {
+        let (code, msg) = fail(&with_supplies(ORDERED, &[supply("s", "top", place)]));
+        assert_eq!(code, "PIN0046", "{msg}");
+        assert!(
+            msg.contains("io_supply s needs exactly one of after and at_um"),
+            "{msg}"
+        );
+    }
+}
+
+#[test]
+fn a_bad_after_names_the_supply_and_the_cause() {
+    let cases: Vec<(String, &str)> = vec![
+        (
+            with_supplies(ORDERED, &[supply("s", "top", "after = \"s\"")]),
+            "io_supply s is after itself",
+        ),
+        (
+            with_supplies(ORDERED, &[supply("s", "top", "after = \"nowhere\"")]),
+            "after nowhere, which is neither a pad port",
+        ),
+        (
+            with_supplies(ORDERED, &[supply("s", "left", "after = \"p0\"")]),
+            "on the left guide and after p0, which is on the top guide",
+        ),
+        (
+            with_supplies(LOOSE, &[supply("s", "top", "after = \"p0\"")]),
+            "p0, which is in an io_group that is not ordered",
+        ),
+        (
+            with_supplies(
+                ORDERED,
+                &[
+                    supply("s", "top", "after = \"p0\""),
+                    supply("t", "top", "after = \"p0\""),
+                ],
+            ),
+            "io_supply s and io_supply t are both directly after p0",
+        ),
+        (
+            with_supplies(
+                ORDERED,
+                &[
+                    supply("s", "top", "after = \"t\""),
+                    supply("t", "top", "after = \"s\""),
+                ],
+            ),
+            "leads back to it",
+        ),
+    ];
+    for (text, want) in cases {
+        let (code, msg) = fail(&text);
+        assert_eq!(code, "PIN0047", "{want}: {msg}");
+        assert!(msg.contains(want), "want {want}: {msg}");
+    }
+}
+
+#[test]
+fn a_supply_chain_ending_at_a_position_is_fine() {
+    let text = with_supplies(
+        ORDERED,
+        &[
+            supply("s", "top", "after = \"t\""),
+            supply("t", "top", "at_um = 7.0"),
+        ],
+    );
+    run(&text).unwrap();
+}
+
+#[test]
+fn a_pad_port_has_one_pad() {
+    let two_groups = format!(
+        "[io]\noffset_um = 0.0\n{ORDERED}[[io_group]]\nname = \"h\"\nguide = \"left\"\nports = [\"p1\"]\nordered = true\nspacing = \"even\"\n"
+    );
+    let (code, msg) = fail(&two_groups);
+    assert_eq!(code, "PIN0048");
+    assert!(
+        msg.contains("pad port p1 is in io_group g and in io_group h"),
+        "{msg}"
+    );
+    let pad_too = format!(
+        "[io]\noffset_um = 0.0\n{ORDERED}[[io_pad]]\nport = \"p0\"\nguide = \"left\"\nat_um = 0.0\n"
+    );
+    let (code, msg) = fail(&pad_too);
+    assert_eq!(code, "PIN0048");
+    assert!(msg.contains("p0 is in io_group g and in io_pad 1"), "{msg}");
+}
+
+#[test]
+fn a_pad_port_in_a_pin_rule_is_refused() {
+    let file = parse(&format!("[io]\noffset_um = 0.0\n{ORDERED}"), "r.toml").unwrap();
+    let rules = PortRules {
+        groups: vec![crate::ports::Group {
+            name: "data".into(),
+            ports: vec!["p1".into(), "p2".into()],
+            ordered: false,
+        }],
+        ..PortRules::default()
+    };
+    let e = build(
+        &file,
+        &ports(),
+        1000,
+        &rules,
+        &[&library(KIT)],
+        &BTreeSet::new(),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "PIN0049");
+    assert!(
+        e.message
+            .contains("pad port p1 (io_group g) is also in group data"),
+        "{}",
+        e.message
+    );
+}
+
+#[test]
+fn an_unknown_pad_port_is_pin0009() {
+    let (code, msg) =
+        fail("[io]\noffset_um = 0.0\n[[io_pad]]\nport = \"nope\"\nguide = \"top\"\nat_um = 0.0\n");
+    assert_eq!(code, "PIN0009");
+    assert!(msg.contains("io_pad 1 names nope"), "{msg}");
+}
+
+#[test]
+fn a_supply_pad_name_that_an_instance_has_is_refused() {
+    let text = with_supplies(ORDERED, &[supply("u_core", "top", "at_um = 5.0")]);
+    let e = run_with(&text, &library(KIT), &["u_core"]).unwrap_err();
+    assert_eq!(e.code().as_str(), "PIN0050");
+    assert!(e.message.contains("instance named u_core"), "{}", e.message);
+}
+
+#[test]
+fn a_supply_pad_with_the_name_of_a_pad_port_is_refused() {
+    let text = with_supplies(ORDERED, &[supply("p0", "top", "at_um = 5.0")]);
+    let (code, msg) = fail(&text);
+    assert_eq!(code, "PIN0046");
+    assert!(msg.contains("the name of the pad port p0"), "{msg}");
+}
+
+fn cells(body: &str) -> String {
+    format!("[io]\noffset_um = 0.0\n[io_cells]\n{body}")
+}
+
+#[test]
+fn a_cell_that_is_no_io_cell_is_refused() {
+    for (body, want) in [
+        ("corner = \"nowhere\"", "which no library of the design has"),
+        (
+            "corner = \"inv\"",
+            "which is a cell of the library but not an I/O cell",
+        ),
+    ] {
+        let (code, msg) = fail(&cells(body));
+        assert_eq!(code, "PIN0051", "{msg}");
+        assert!(
+            msg.contains("io_cells corner") && msg.contains(want),
+            "{msg}"
+        );
+    }
+}
+
+#[test]
+fn a_role_outside_the_candidates_gives_both() {
+    // Decided: a signal pad is no corner.
+    let (code, msg) = fail(&cells("corner = \"sig\""));
+    assert_eq!(code, "PIN0052");
+    assert!(
+        msg.contains("io_cells corner names sig")
+            && msg.contains("signal pad (decided by a library marker)")
+            && msg.contains("needs a corner"),
+        "{msg}"
+    );
+    // Candidates: a spacer is corner, filler or break, not a bond pad.
+    let (code, msg) = fail(&cells("bond_pad = \"fill1\""));
+    assert_eq!(code, "PIN0052");
+    assert!(
+        msg.contains("one of corner, filler, break (no marker decides)")
+            && msg.contains("needs a bond pad"),
+        "{msg}"
+    );
+    // A supply role needs a pin of its polarity.
+    let (code, msg) = fail(&cells("io_ground = \"vddio_pad\""));
+    assert_eq!(code, "PIN0052");
+    assert!(msg.contains("has no ground pin"), "{msg}");
+    let (code, msg) = fail(&cells("fillers = [\"fill1\", \"corner\"]"));
+    assert_eq!(code, "PIN0052");
+    assert!(msg.contains("io_cells fillers names corner"), "{msg}");
+    // A name inside the candidates is accepted.
+    run(&cells(
+        "corner = \"fill20\"\nfillers = [\"fill1\"]\nbond_pad = \"cover\"",
+    ))
+    .unwrap();
+}
+
+#[test]
+fn a_decided_hint_that_the_file_overrides_is_a_warning() {
+    // `vddio_pad` powers the signal pad, so the library puts it in the I/O ring.
+    let b = run(&cells("core_power = \"vddio_pad\"")).unwrap();
+    let n = notes(&b);
+    assert_eq!(n.len(), 1, "{n:?}");
+    assert_eq!(n[0].0, "PIN0053");
+    assert!(
+        n[0].1.contains("io_cells core_power names vddio_pad")
+            && n[0].1.contains("puts its power supply in the I/O ring")
+            && n[0].1.contains("rule file decides"),
+        "{}",
+        n[0].1
+    );
+    // The record keeps the file's choice.
+    assert_eq!(
+        b.rules.unwrap().supply_cell(SupplyRole::CorePower),
+        Some("vddio_pad")
+    );
+    // No disagreement for the I/O role, nor for a pad the library does not decide.
+    assert_eq!(notes(&run(&cells("io_power = \"vddio_pad\"")).unwrap()), []);
+    assert_eq!(notes(&run(&cells("core_power = \"vdd_pad\"")).unwrap()), []);
+    assert_eq!(notes(&run(&cells("io_power = \"vdd_pad\"")).unwrap()), []);
+}
+
+#[test]
+fn a_supply_role_without_a_cell_is_refused() {
+    let lib = library(Kit {
+        grounds: false,
+        ..KIT
+    });
+    let text = "[io]\noffset_um = 0.0\n[io_supply_nets]\nio_ground = \"VSS\"\n[[io_supply]]\nname = \"g0\"\nrole = \"io_ground\"\nguide = \"top\"\nat_um = 0.0\n";
+    let e = run_with(text, &lib, &[]).unwrap_err();
+    assert_eq!(e.code().as_str(), "PIN0054");
+    assert!(
+        e.message.contains("io_supply g0 has the role io_ground")
+            && e.message.contains("no supply pad with a ground pin"),
+        "{}",
+        e.message
+    );
+}
+
+#[test]
+fn the_core_role_leaves_out_the_pads_of_the_io_ring() {
+    // Only `vddio_pad` has an I/O ring supply with a power pin besides `vdd_pad`; remove `vdd_pad`
+    // by using a library whose only power pad is in the ring: a core role has no cell.
+    let mut lib = library(KIT);
+    lib.masters.retain(|m| m.name != "vdd_pad");
+    let text = with_supplies("", &[supply("s", "top", "at_um = 0.0")]);
+    let e = run_with(&text, &lib, &[]).unwrap_err();
+    assert_eq!(e.code().as_str(), "PIN0054");
+    // The same role as an I/O role finds `vddio_pad`.
+    let text = text.replace("core_power", "io_power");
+    run_with(&text, &lib, &[]).unwrap();
+}
+
+#[test]
+fn a_role_with_a_pad_needs_its_net() {
+    let text = "[io]\noffset_um = 0.0\n[io_supply_nets]\ncore_power = \"VDD\"\n[[io_supply]]\nname = \"g0\"\nrole = \"io_ground\"\nguide = \"top\"\nat_um = 0.0\n";
+    let (code, msg) = fail(text);
+    assert_eq!(code, "PIN0055");
+    assert!(
+        msg.contains("io_supply g0 has the role io_ground") && msg.contains("gives no net"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn supply_nets_may_join_grounds_but_not_power_and_ground() {
+    let nets = |body: &str| format!("[io]\noffset_um = 0.0\n[io_supply_nets]\n{body}");
+    let b = run(&nets("core_ground = \"VSS\"\nio_ground = \"VSS\"")).unwrap();
+    let io = b.rules.clone().unwrap();
+    assert_eq!(io.net(SupplyRole::CoreGround), io.net(SupplyRole::IoGround));
+    run(&nets("core_ground = \"VSS\"\nio_ground = \"VSSIO\"")).unwrap();
+    let (code, msg) = fail(&nets("core_power = \"X\"\nio_ground = \"X\""));
+    assert_eq!(code, "PIN0056");
+    assert!(
+        msg.contains("net X to core_power and to io_ground") && msg.contains("share a net"),
+        "{msg}"
+    );
+    let (code, msg) = fail(&format!(
+        "{}{}",
+        nets("core_power = \"p0\"\n"),
+        "[[io_pad]]\nport = \"p0\"\nguide = \"top\"\nat_um = 0.0\n"
+    ));
+    assert_eq!(code, "PIN0056");
+    assert!(
+        msg.contains("io_supply_nets core_power is the net p0"),
+        "{msg}"
+    );
+}
+
+fn one_pad(slot: &str) -> String {
+    format!(
+        "[io]\noffset_um = 0.0\n{slot}[[io_pad]]\nport = \"p0\"\nguide = \"top\"\nat_um = 4.0\n"
+    )
+}
+
+#[test]
+fn the_grid_is_the_width_of_the_site_the_pads_name() {
+    let io = run(&one_pad("")).unwrap().rules.unwrap();
+    let (grid, note) = position_grid(&io, &[&library(KIT)]).unwrap();
+    assert_eq!((grid, note), (1000, None));
+}
+
+#[test]
+fn without_a_site_the_grid_is_the_narrowest_filler_with_a_note() {
+    let lib = library(Kit { site: None, ..KIT });
+    let text = format!(
+        "{}[io_cells]\nfillers = [\"fill20\", \"fill5\", \"fill1\"]\n",
+        one_pad("")
+    );
+    let b = run_with(&text, &lib, &[]).unwrap();
+    let n = notes(&b);
+    assert_eq!(n.len(), 1, "{n:?}");
+    assert_eq!(n[0].0, "PIN0058");
+    assert!(
+        n[0].1.contains("grid is 1000 DBU (1 um)") && n[0].1.contains("narrowest filler fill1"),
+        "{}",
+        n[0].1
+    );
+}
+
+#[test]
+fn without_a_site_or_a_filler_the_grid_needs_slot_um() {
+    let lib = library(Kit { site: None, ..KIT });
+    let e = run_with(&one_pad(""), &lib, &[]).unwrap_err();
+    assert_eq!(e.code().as_str(), "PIN0057");
+    assert!(e.message.contains("give slot_um"), "{}", e.message);
+    // With slot_um the grid is that value and there is no note.
+    let b = run_with(&one_pad("slot_um = 2.0\n"), &lib, &[]).unwrap();
+    assert_eq!(notes(&b), []);
+    assert_eq!(b.rules.unwrap().slot, Some(2000));
+}
+
+#[test]
+fn pads_on_sites_of_different_widths_need_slot_um() {
+    let lib = library(Kit {
+        second_site: true,
+        ..KIT
+    });
+    let e = run_with(&one_pad(""), &lib, &[]).unwrap_err();
+    assert_eq!(e.code().as_str(), "PIN0057");
+    assert!(
+        e.message.contains("iosite (1000 DBU)") && e.message.contains("iosite2 (2000 DBU)"),
+        "{}",
+        e.message
+    );
+}
+
+#[test]
+fn slot_um_must_be_a_multiple_of_the_derived_grid() {
+    let (code, msg) = fail(&one_pad("slot_um = 1.5\n"));
+    assert_eq!(code, "PIN0059");
+    assert!(
+        msg.contains("slot_um is 1500 DBU") && msg.contains("position grid of 1000 DBU"),
+        "{msg}"
+    );
+    let io = run(&one_pad("slot_um = 2.0\n")).unwrap().rules.unwrap();
+    assert_eq!(io.slot, Some(2000));
+    // The same check holds with no pad placed.
+    let (code, _) = fail("[io]\noffset_um = 0.0\nslot_um = 1.5\n");
+    assert_eq!(code, "PIN0059");
+}
+
+#[test]
+fn positions_are_on_the_grid() {
+    let cases = [
+        (
+            "[[io_pad]]\nport = \"p0\"\nguide = \"top\"\nat_um = 4.5\n",
+            "io_pad 1 has at_um = 4.5 um",
+        ),
+        (
+            "[[io_group]]\nname = \"g\"\nguide = \"top\"\nports = [\"p0\"]\nordered = true\nspacing = \"pitch\"\npitch_um = 2.5\n",
+            "io_group g has pitch_um = 2.5 um",
+        ),
+        (
+            "[[io_group]]\nname = \"g\"\nguide = \"top\"\nports = [\"p0\"]\nordered = true\nspacing = \"packed\"\nfrom_um = 0.5\n",
+            "io_group g has from_um = 0.5 um",
+        ),
+        (
+            "[io_supply_nets]\ncore_power = \"V\"\n[[io_supply]]\nname = \"s\"\nrole = \"core_power\"\nguide = \"top\"\nat_um = 0.25\n",
+            "io_supply s has at_um = 0.25 um",
+        ),
+    ];
+    for (body, want) in cases {
+        let (code, msg) = fail(&format!("[io]\noffset_um = 0.0\n{body}"));
+        assert_eq!(code, "PIN0060", "{msg}");
+        assert!(msg.contains(want) && msg.contains("grid of 1 um"), "{msg}");
+    }
+}
+
+#[test]
+fn the_result_is_the_same_each_time() {
+    assert_eq!(run(FULL).unwrap(), run(FULL).unwrap());
+}

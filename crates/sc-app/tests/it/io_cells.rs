@@ -73,7 +73,7 @@ fn loaded(liberty: &[String], tech: &Path, lefs: &[String]) -> (Ctx, sc_app::Reg
     (c, reg)
 }
 
-fn sky130() -> (Ctx, sc_app::Registry) {
+pub(crate) fn sky130() -> (Ctx, sc_app::Registry) {
     let io = sc_io::testdata::sky130_io();
     let hd = sc_io::testdata::sky130_hd();
     loaded(
