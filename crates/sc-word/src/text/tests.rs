@@ -1107,6 +1107,29 @@ fn the_vector_mark_of_a_port_is_read_printed_and_kept_apart_from_the_index() {
 }
 
 #[test]
+fn the_vector_mark_of_an_inout_port_is_read_and_printed() {
+    let text = "sc.word 1\nmodule \"m\" {\n  %0 = input \"a\" : i1\n  output \"y\" %0\n  inout \"pad\" vector : i1\n  inout \"io\" : i1\n  inout \"bus\" : i4\n  attach \"pad\" port \"pad\" 0..1\n  attach \"io\" port \"io\" 0..1\n  attach \"bus\" port \"bus\" 0..4\n}\n";
+    let (ir, _) = read(text).unwrap_or_else(|d| panic!("{d:?}"));
+    let m = ir.modules()[0];
+    let ports: Vec<(&str, u32, bool)> = ir
+        .inout_ports(m)
+        .iter()
+        .map(|p| (p.name, p.width, p.vector))
+        .collect();
+    assert_eq!(
+        ports,
+        [("pad", 1, true), ("io", 1, false), ("bus", 4, false)]
+    );
+    // The text prints as it was read, and the copy keeps the mark.
+    assert_eq!(round(text), text);
+    let copy = ir.compacted().unwrap();
+    assert!(copy.inout_ports(copy.modules()[0])[0].vector);
+    // A mark on a wide inout port is `WRD0109`.
+    let d = fails(&text.replace("inout \"bus\" : i4", "inout \"bus\" vector : i4"));
+    assert!(d.iter().any(|x| x.code().as_str() == "WRD0109"), "{d:?}");
+}
+
+#[test]
 fn a_vector_mark_on_a_wide_port_is_wrd0109() {
     let d = fails(&module(
         "  %0 = input \"a\" vector : i8\n  output \"y\" vector %0\n",

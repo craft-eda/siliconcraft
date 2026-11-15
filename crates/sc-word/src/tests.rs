@@ -1998,6 +1998,39 @@ fn word_load_rejects_an_operand_of_another_module() {
 }
 
 #[test]
+fn set_inout_vector_marks_one_bit_inouts_and_survives_the_checkpoint() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("m").unwrap();
+    let pad = ir.add_inout(m, "pad", 1).unwrap();
+    let bus = ir.add_inout(m, "bus", 4).unwrap();
+    ir.set_inout_vector(m, pad).unwrap();
+    let marks = |ir: &WordIr| -> Vec<(u32, bool)> {
+        ir.inout_ports(ir.modules()[0])
+            .iter()
+            .map(|p| (p.width, p.vector))
+            .collect()
+    };
+    assert_eq!(marks(&ir), [(1, true), (4, false)]);
+    // A wide port is a vector already (`WRD0109`) and a missing port is `WRD0103`; nothing changes.
+    let e = ir.set_inout_vector(m, bus).unwrap_err();
+    assert_eq!(e.code().as_str(), "WRD0109");
+    assert!(e.message.contains("4 bits wide"), "{}", e.message);
+    assert_eq!(
+        ir.set_inout_vector(m, 9).unwrap_err().code().as_str(),
+        "WRD0103"
+    );
+    assert_eq!(marks(&ir), [(1, true), (4, false)]);
+    // The mark is not part of the width, and the checkpoint keeps both.
+    let db = db_with(vec![Arc::new(ir.clone())], 1);
+    let dir = tempfile::tempdir().unwrap();
+    let wr = write_db(&db, &dir.path().join("a"));
+    let (loaded, _) = read_owned(&wr.file, &registry()).unwrap();
+    let snap = loaded.snapshot();
+    let got = snap.design.ext::<WordIr>(&WORD).unwrap();
+    assert_eq!(marks(got), [(1, true), (4, false)]);
+}
+
+#[test]
 fn set_port_vector_marks_one_bit_ports_only() {
     let mut ir = WordIr::new();
     let m = ir.add_module("m").unwrap();

@@ -72,17 +72,23 @@ impl Lowerer<'_> {
     /// The `inout` port bits of the module, before its body: an instance of the module names
     /// them when it is lowered.
     pub(crate) fn lower_inouts(&mut self, md: &mut ModState) {
-        let ports: Vec<(String, u32)> = self
+        let ports: Vec<(String, u32, bool)> = self
             .word
             .inout_ports(md.w)
             .iter()
-            .map(|p| (p.name.to_owned(), p.width))
+            .map(|p| (p.name.to_owned(), p.width, p.vector))
             .collect();
-        for (name, width) in ports {
+        for (name, width, vector) in ports {
             let mut bits = Vec::with_capacity(width as usize);
             for k in 0..width {
                 match self.bit.add_inout(md.b, &name, k) {
-                    Ok(p) => bits.push(p),
+                    Ok(p) => {
+                        bits.push(p);
+                        // A one-bit port declared with a range keeps it: its bit is `pad[0]`.
+                        if vector && width == 1 {
+                            self.mark_last_port();
+                        }
+                    }
                     Err(e) => self.error(e),
                 }
             }

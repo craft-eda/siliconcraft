@@ -63,6 +63,8 @@ struct ModuleAst<'a> {
 struct InoutAst {
     name: String,
     width: u32,
+    /// The word `vector` after the name.
+    vector: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -163,10 +165,15 @@ impl<'a> P<'a> {
                 _ if self.c.is_ident("inout") => {
                     self.c.pos += 1;
                     let (name, _) = self.c.string("the port name")?;
+                    let vector = self.vector_mark();
                     self.c.expect(&Tok::Colon, "`:` and the type")?;
                     let (width, _) = self.ty()?;
                     self.c.end_of_line()?;
-                    inouts.push(InoutAst { name, width });
+                    inouts.push(InoutAst {
+                        name,
+                        width,
+                        vector,
+                    });
                 }
                 _ if self.c.is_ident("attach") => {
                     self.c.pos += 1;
@@ -738,7 +745,10 @@ fn build(
     // The inout ports first: an entry names the pins of a callee that may come later.
     for (m, ast_m) in mods.iter().zip(&ast.modules) {
         for p in &ast_m.inouts {
-            ir.add_inout(*m, &p.name, p.width)?;
+            let index = ir.add_inout(*m, &p.name, p.width)?;
+            if p.vector {
+                ir.set_inout_vector(*m, index)?;
+            }
         }
     }
     for (((m, ast_m), lines), wires) in mods

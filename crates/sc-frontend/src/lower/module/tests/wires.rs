@@ -197,6 +197,25 @@ fn an_unattached_inout_of_a_module_with_a_body_is_a_wire_of_its_own() {
     has_line(&l, "attach \"io\" port \"io\" 0..4");
 }
 
+#[test]
+fn an_inout_of_one_bit_with_a_declared_range_keeps_the_mark_and_a_scalar_does_not() {
+    // `inout logic [0:0] pad` and `inout logic io`: the range is part of the shape of the port.
+    let mut b = ExBuilder::new();
+    let scalar = b.bits(1, false, true);
+    let ranged = b.bits_declared(1, false, true, &[[0, 0]]);
+    let mut m = b.module("t");
+    let a = m.input("a", scalar);
+    let y = m.output("y", scalar);
+    m.inout("pad", ranged);
+    m.inout("io", scalar);
+    let (ra, ly) = (m.refv(a), m.refv(y));
+    m.assign(ly, ra);
+    m.done();
+    let l = ok(&b.finish(&[0]));
+    has_line(&l, "inout \"pad\" vector : i1");
+    has_line(&l, "inout \"io\" : i1");
+}
+
 fn inout_logic(f: impl FnOnce(&mut ModBuilder<'_>, u32, u32, u32)) -> Exchange {
     let mut b = ExBuilder::new();
     let t1 = b.bits(1, false, true);

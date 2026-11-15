@@ -490,7 +490,11 @@ impl Run<'_> {
         let m = self.ir.add_module(name).map_err(one)?;
         for (p, l) in md.ports.iter().zip(&leaves) {
             if let (PortDir::InOut, [leaf]) = (p.dir, l.as_slice()) {
-                self.ir.add_inout(m, &p.name, leaf.width).map_err(one)?;
+                let index = self.ir.add_inout(m, &p.name, leaf.width).map_err(one)?;
+                // `inout logic [0:0] pad` keeps its range: its bit is `pad[0]` in the netlist.
+                if leaf.ranged && leaf.suffix.is_empty() && leaf.width == 1 {
+                    self.ir.set_inout_vector(m, index).map_err(one)?;
+                }
             }
         }
         let mut outs = Vec::new();

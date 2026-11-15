@@ -541,6 +541,29 @@ fn the_verilog_of_a_pad_wire_declares_the_port_once_and_binds_every_pin_to_it() 
     }
 }
 
+#[test]
+fn an_inout_port_of_one_bit_with_a_range_keeps_its_bit_to_the_netlist() {
+    let (mut w, top) = pads();
+    w.set_inout_vector(top, 0).unwrap();
+    let l = lowered(&w);
+    // The Bit IR port bit has the mark.
+    let bt = bit_module(&l, &w, "top");
+    let port = l.bit.inouts_of(bt)[0];
+    assert!(l.bit.port_info(port).vector);
+    let db = mapped(&l.bit);
+    let text = sc_io::verilog::write(&db.snapshot().design).unwrap();
+    assert!(text.contains("inout [0:0] io;"), "{text}");
+    // The pins are on the net of the port bit, which the netlist names `io[0]`.
+    assert!(text.contains("= io[0];"), "{text}");
+    // Without the mark the port is the scalar `io`.
+    let (w, _) = pads();
+    let text = sc_io::verilog::write(&mapped(&lowered(&w).bit).snapshot().design).unwrap();
+    assert!(
+        text.contains("inout io;") && !text.contains("io[0]"),
+        "{text}"
+    );
+}
+
 // ----- the cost of the wires: one index for each module, no loop over the members for each member
 
 /// `top` has `n` inout ports and, for each, a pad cell whose pad pin is on it.

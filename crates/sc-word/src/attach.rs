@@ -16,9 +16,9 @@ use std::sync::Arc;
 use sc_api::diag::Diagnostic;
 use sc_db::Column;
 
-use crate::codes::{WRD0101, WRD0102, WRD0103, WRD0105, WRD0118};
+use crate::codes::{WRD0101, WRD0102, WRD0103, WRD0105, WRD0109, WRD0118};
 use crate::ids::{MAX_WIDTH, OpId, StrId, WModuleId};
-use crate::ir::WordIr;
+use crate::ir::{PORT_VECTOR, WordIr};
 use crate::op::OpKind;
 
 /// The kind codes of a member in the tables, pinned by the checkpoint.
@@ -71,6 +71,9 @@ pub struct InoutPort<'a> {
     pub name: &'a str,
     /// The width in bits.
     pub width: u32,
+    /// Whether the one-bit port is declared with a range (`inout logic [0:0] pad`): the
+    /// netlist writes its bit as `pad[0]`, as for the other ports ([`WordIr::port_is_vector`]).
+    pub vector: bool,
 }
 
 /// One entry of an attach list: a wire.
@@ -197,6 +200,40 @@ impl WordIr {
         Ok(u32::try_from(list.len() - 1).unwrap_or(0))
     }
 
+    /// Marks the one-bit `inout` port `index` of module `m` as declared with a range, as
+    /// `inout logic [0:0] pad`: a netlist writes its bit as `pad[0]`. A port of more bits is a
+    /// vector already and needs no mark. The mark is kept in the top bit of the stored width.
+    ///
+    /// # Errors
+    /// `WRD0103` when the module or the port does not exist; `WRD0109` when the port is not
+    /// one bit wide. A failing call changes nothing.
+    pub fn set_inout_vector(&mut self, m: WModuleId, index: u32) -> Result<(), Diagnostic> {
+        self.check_editable()?;
+        self.check_module(m)?;
+        let row = usize::try_from(index)
+            .ok()
+            .and_then(|i| self.wires.by_module[m.index()].inouts.get(i).copied())
+            .ok_or_else(|| {
+                err(
+                    WRD0103,
+                    format!("module {:?} has no inout port {index}", self.module_name(m)),
+                )
+            })?;
+        let width = *self.wires.inout_width.get(row) & !PORT_VECTOR;
+        if width != 1 {
+            return Err(err(
+                WRD0109,
+                format!(
+                    "inout port {index} of module {:?} is {width} bits wide: only a one-bit \
+                     port takes the vector mark",
+                    self.module_name(m)
+                ),
+            ));
+        }
+        self.wires.inout_width.set(row, width | PORT_VECTOR);
+        Ok(())
+    }
+
     /// Whether `name` is the name of an input, an output or an `inout` port of `m`.
     fn port_name_taken(&self, m: WModuleId, name: &str) -> bool {
         let strings = self.strings.len();
@@ -220,9 +257,13 @@ impl WordIr {
         self.wires.by_module[m.index()]
             .inouts
             .iter()
-            .map(|r| InoutPort {
-                name: self.str(StrId::new(*self.wires.inout_name.get(*r))),
-                width: *self.wires.inout_width.get(*r),
+            .map(|r| {
+                let stored = *self.wires.inout_width.get(*r);
+                InoutPort {
+                    name: self.str(StrId::new(*self.wires.inout_name.get(*r))),
+                    width: stored & !PORT_VECTOR,
+                    vector: stored & PORT_VECTOR != 0,
+                }
             })
             .collect()
     }
@@ -236,7 +277,7 @@ impl WordIr {
             .get(m.index())?
             .inouts
             .get(usize::try_from(index).ok()?)?;
-        Some(*self.wires.inout_width.get(*row))
+        Some(*self.wires.inout_width.get(*row) & !PORT_VECTOR)
     }
 
     /// The width of the range-addressed target of a member in module `m`, or `None` when the

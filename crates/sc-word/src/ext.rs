@@ -417,8 +417,17 @@ fn load(
         if *inout_name.get(i) >= n_str {
             return Err(r.malformed(n(INOUTS_NAME), "a name is not a string of the pool"));
         }
-        if !(1..=MAX_WIDTH).contains(inout_width.get(i)) {
+        // The top bit is the vector mark of a one-bit port.
+        let stored = *inout_width.get(i);
+        let width = stored & !crate::ir::PORT_VECTOR;
+        if !(1..=MAX_WIDTH).contains(&width) {
             return Err(r.malformed(n(INOUTS_WIDTH), "a width is not between 1 and the maximum"));
+        }
+        if stored != width && width != 1 {
+            return Err(r.malformed(
+                n(INOUTS_WIDTH),
+                "the vector mark is on a port that is not one bit wide",
+            ));
         }
         by_module[m as usize].inouts.push(i);
     }

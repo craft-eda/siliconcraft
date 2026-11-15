@@ -65,7 +65,10 @@ impl WordIr {
         for m in &modules {
             let new_module = WModuleId::new(module_map[m.index()]);
             for p in self.inout_ports(*m) {
-                out.add_inout(new_module, p.name, p.width).ok()?;
+                let index = out.add_inout(new_module, p.name, p.width).ok()?;
+                if p.vector {
+                    out.set_inout_vector(new_module, index).ok()?;
+                }
             }
         }
         // The live ops of each module in ID order, and the regions they use.

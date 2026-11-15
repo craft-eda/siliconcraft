@@ -1443,7 +1443,7 @@ mod tests {
         ir.add_input(m, "hi", 1).unwrap();
         ir.add_input(m, "v", 0).unwrap();
         ir.add_input(m, "v", 1).unwrap();
-        // A one-bit port that the RTL declares with a range is a vector, bit .
+        // A one-bit port that the RTL declares with a range is a vector, bit `r[0]`.
         ir.add_input(m, "r", 0).unwrap();
         let r = ir.last_port().unwrap();
         ir.set_port_vector(r).unwrap();

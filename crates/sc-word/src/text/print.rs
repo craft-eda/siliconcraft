@@ -150,6 +150,9 @@ impl Printer<'_> {
         for p in ir.inout_ports(m) {
             out.push_str("  inout ");
             quote(p.name, out);
+            if p.vector {
+                out.push_str(" vector");
+            }
             let _ = writeln!(out, " : i{}", p.width);
         }
         let inst_name = |inst: OpId| string(ir, ir.op_attr(inst)[1]).to_owned();
