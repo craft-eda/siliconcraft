@@ -1257,17 +1257,22 @@ impl Core {
         self.active.cache.class_bytes(u64::from(group)) as u64
     }
 
-    /// The tiles of `groups` that the view of the last plan needs, and how many of them the cache
-    /// knows (decoded or known empty). The first is `groups.len()` times the tiles of the view.
+    /// The tiles of `groups` that the view of the last plan needs, and how many of them are known:
+    /// in the cache (decoded, compressed or empty) or under a known empty ancestor, which the plan
+    /// draws as empty and never asks for. The first is `groups.len()` times the tiles of the view.
     #[must_use]
     pub fn view_tiles(&self, groups: &[u16]) -> (usize, usize) {
         let needed = &self.active.last_needed;
+        let p = &self.active;
         let known = groups
             .iter()
             .map(|g| {
                 needed
                     .iter()
-                    .filter(|t| self.active.cache.peek(&(*g, **t)).is_some())
+                    .filter(|t| {
+                        p.cache.peek(&(*g, **t)).is_some()
+                            || fallback(**t, &|id| p.slot((*g, id))) == Fallback::Nothing
+                    })
                     .count()
             })
             .sum();

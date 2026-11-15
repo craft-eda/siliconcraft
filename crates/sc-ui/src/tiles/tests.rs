@@ -2528,3 +2528,54 @@ fn the_first_sharp_view_asks_for_its_own_tiles_only_and_the_ancestors_after() {
     }
     panic!("the ancestors were not decoded after the view was sharp");
 }
+
+#[test]
+fn the_tiles_under_a_known_empty_ancestor_count_as_known_in_the_view() {
+    // Every tile of levels 0 to 3 but the tile (2, 1, 1) and its children, which the source has
+    // not: an area of the layer with no shape.
+    let empty = |t: TileId| t.z >= 2 && (t.x >> (t.z - 2), t.y >> (t.z - 2)) == (1, 1);
+    let script = Arc::new(Script::default());
+    for z in 0..=3u8 {
+        for y in 0..(1u32 << z) {
+            for x in 0..(1u32 << z) {
+                let t = id(z, x, y);
+                if !empty(t) {
+                    script.put(OLD, &labelled(t, "x"));
+                }
+            }
+        }
+    }
+    let source: Arc<dyn TileSource> = script.clone();
+    let mut c = Core::new(source, meta(OLD), 4, 64 << 20, Arc::new(|| {}));
+    let mut step = 0.0;
+    let mut settle = |c: &mut Core, (cam, view): (Camera, [f64; 2])| -> Plan {
+        for _ in 0..1500 {
+            step += 1.0;
+            c.poll(step);
+            let p = c.plan(&cam, view, 1.0, step);
+            if p.sharp && c.pyramid().fetcher.counts() == (0, 0) {
+                return p;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("not sharp");
+    };
+    // Level 2 knows the empty tile; then level 3 at a window of 3800 by 2000 pixels.
+    let _ = settle(&mut c, at_level(2, 2048.0, 0.0));
+    let w = world();
+    let side = w.side() as f64;
+    let cam = Camera {
+        center: [
+            f64::from(w.origin[0]) + side / 2.0,
+            f64::from(w.origin[1]) + side / 2.0,
+        ],
+        scale: w.px_per_dbu(3),
+    };
+    let p = settle(&mut c, (cam, [3800.0, 2000.0]));
+    assert!(
+        p.needed.iter().any(|t| empty(*t)),
+        "the view covers the empty area"
+    );
+    let (needed, known) = c.view_tiles(&[P]);
+    assert_eq!(known, needed, "the view is drawn from known tiles");
+}
