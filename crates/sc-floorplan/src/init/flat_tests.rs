@@ -133,6 +133,8 @@ fn a_trial_plan_has_the_tracks_of_the_pin_layers_and_no_track_note() {
     let plan = flat_plan(
         &db,
         &InitParams {
+            die_um: None,
+            core_um: None,
             tracks: None,
             ..params()
         },

@@ -141,8 +141,71 @@ pub const MACRO_FILE: Code = Code::error("FLP0066");
 pub const MACRO_SOURCE: Code = Code::error("FLP0067");
 /// A block component of the placed DEF has no position.
 pub const MACRO_DEF_UNPLACED: Code = Code::error("FLP0068");
+/// `die_um` and `core_um` are given together with the area values.
+pub const BOTH_SIZES: Code = Code::error("FLP0069");
+/// `die_um` or `core_um` is given without the other.
+pub const DIE_CORE_PAIR: Code = Code::error("FLP0070");
+/// Neither the area values nor `die_um` and `core_um` are complete.
+pub const NO_SIZE: Code = Code::error("FLP0071");
+/// A value of `die_um` or `core_um` is not a valid length.
+pub const DIE_VALUE: Code = Code::error("FLP0072");
+/// The core is not inside the die.
+pub const CORE_OUTSIDE_DIE: Code = Code::error("FLP0073");
+/// The core is not on the site and row grid.
+pub const CORE_OFF_GRID: Code = Code::error("FLP0074");
+/// The core is smaller than the cells it must hold.
+pub const CORE_TOO_SMALL: Code = Code::error("FLP0075");
+/// A placed pad instance overlaps the core.
+pub const PAD_IN_CORE: Code = Code::error("FLP0076");
+/// The design has pad instances that the plan leaves outside the core.
+pub const PADS: Code = Code::note("FLP0077");
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
+    CodeInfo {
+        code: BOTH_SIZES,
+        summary: "the die is given and also sized from the cell area",
+        explanation: "`floorplan.init` sizes the core in one of two ways: from the cell area (`utilisation`, `aspect_ratio` and `core_margin_um`) or as given (`die_um` and `core_um`). Both at once would leave one of them unused, so it is an error. The message names the area values that were given. Severity: error.",
+    },
+    CodeInfo {
+        code: DIE_CORE_PAIR,
+        summary: "die_um and core_um are given without each other",
+        explanation: "`die_um` and `core_um` fix the die and the core together; the core is placed inside the die, so one without the other has no meaning, and neither has a default. Severity: error.",
+    },
+    CodeInfo {
+        code: NO_SIZE,
+        summary: "the floorplan has no size",
+        explanation: "`floorplan.init` needs `utilisation`, `aspect_ratio` and `core_margin_um` (none has a default: no published default exists), or `die_um` and `core_um`. The message names the area values that are missing. Severity: error.",
+    },
+    CodeInfo {
+        code: DIE_VALUE,
+        summary: "a value of die_um or core_um is not a valid length",
+        explanation: "Each value of `die_um` (`[width, height]`) and `core_um` (`[x0, y0, x1, y1]`) must be finite and a whole number of DBU inside the coordinate range. The die has a positive width and height; the core has `0 <= x0 < x1` and `0 <= y0 < y1`. The message names the value. Severity: error.",
+    },
+    CodeInfo {
+        code: CORE_OUTSIDE_DIE,
+        summary: "the core is not inside the die",
+        explanation: "The die starts at (0, 0) and has the size of `die_um`; the core of `core_um` must lie inside it (it may touch the die edge). The message gives both in DBU. Severity: error.",
+    },
+    CodeInfo {
+        code: CORE_OFF_GRID,
+        summary: "the core is not on the site and row grid",
+        explanation: "The rows of a given core start at its lower-left corner, so the corner and the width must be whole sites in x and the corner and the height whole rows in y. Nothing is rounded. The message gives the site and the nearest core inside the one given. Severity: error.",
+    },
+    CodeInfo {
+        code: CORE_TOO_SMALL,
+        summary: "the core is smaller than the cells it must hold",
+        explanation: "The sum of the areas of the standard cells and blocks is larger than the area of the core of `core_um`. The message gives both in square DBU. Severity: error.",
+    },
+    CodeInfo {
+        code: PAD_IN_CORE,
+        summary: "a placed pad instance overlaps the core",
+        explanation: "Pad instances are fixed outside the core. A pad that is already placed (for example by a DEF) must not overlap the core, which the rows would otherwise run under. The message names the first pad, the core and the number of such pads. Severity: error.",
+    },
+    CodeInfo {
+        code: PADS,
+        summary: "pad instances stay outside the core",
+        explanation: "The design has instances of pad masters. `floorplan.init` adds nothing of them to the area of the core and does not place them; placement never moves a pad. The message gives the number. Severity: note.",
+    },
     CodeInfo {
         code: MACRO_UNKNOWN,
         summary: "a macro to place names no instance of the design",

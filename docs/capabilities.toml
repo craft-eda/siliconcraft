@@ -656,7 +656,7 @@ need = "Auto-size from cell area and utilisation"
 reference = "ifp"
 status = "done"
 issues = [183]
-note = "`floorplan.init`, sc-floorplan; block instances as movable or fixed macros"
+note = "`floorplan.init`, sc-floorplan; the die and core from utilisation, aspect ratio and margin or as given (`die_um`, `core_um`, on the site and row grid); block instances as movable or fixed macros; pad instances accepted outside the core, fixed, never moved by placement"
 
 [[capability]]
 area = "Floorplanning"

@@ -16,11 +16,11 @@ use sc_pins::{PinBoundary, PinRequest};
 use super::{InitParams, IoPins, MacroMode, Plan, init};
 use crate::tracks::TrackRuleUm;
 
-fn p(x: i32, y: i32) -> Point {
+pub(super) fn p(x: i32, y: i32) -> Point {
     Point { x, y }
 }
 
-fn site(name: &str, class: SiteClass) -> Site {
+pub(super) fn site(name: &str, class: SiteClass) -> Site {
     site_sized(name, class, 10, 10)
 }
 
@@ -52,7 +52,7 @@ pub(crate) fn layer(
     }
 }
 
-fn master(name: &str, class: MasterClass, size: Point) -> Master {
+pub(super) fn master(name: &str, class: MasterClass, size: Point) -> Master {
     Master {
         name: name.into(),
         class,
@@ -134,7 +134,7 @@ pub(super) fn design(sites: Vec<Site>, master: &str, cells: usize, ports: usize)
 }
 
 /// As [`design`], with the masters `extra` added to the library.
-fn design_with(
+pub(super) fn design_with(
     sites: Vec<Site>,
     extra: Vec<Master>,
     master: &str,
@@ -170,9 +170,11 @@ pub(crate) fn unit() -> Vec<Site> {
 
 pub(super) fn params() -> InitParams {
     InitParams {
-        utilisation: 0.5,
-        aspect_ratio: 2.0,
-        core_margin_um: 0.0,
+        die_um: None,
+        core_um: None,
+        utilisation: Some(0.5),
+        aspect_ratio: Some(2.0),
+        core_margin_um: Some(0.0),
         site: None,
         pins: PinRequest {
             horizontal: vec!["met2".into()],
@@ -226,7 +228,9 @@ fn core_area_from_utilisation_hand_value() {
 
     // Aspect ratio 1 gives 56.57 by 56.57, rounded up to 6 sites by 6 rows.
     let sq = InitParams {
-        aspect_ratio: 1.0,
+        die_um: None,
+        core_um: None,
+        aspect_ratio: Some(1.0),
         ..params()
     };
     let plan = super::init(&db.snapshot(), &sq).unwrap();
@@ -244,7 +248,9 @@ fn margin_rounds_up_to_whole_sites_and_adds_on_each_side() {
     let db = design(unit(), "c4", 4, 0);
     // 0.015 um at 1000 DBU per um is 15 DBU, rounded up to 2 sites and 2 rows: 20 DBU.
     let with_margin = InitParams {
-        core_margin_um: 0.015,
+        die_um: None,
+        core_um: None,
+        core_margin_um: Some(0.015),
         ..params()
     };
     let plan = plan(&db, &with_margin).unwrap();
@@ -412,7 +418,9 @@ fn io_pins_go_on_the_die_edge_or_on_the_core_edge() {
     // Margin 20: core (20, 20) to (60, 100), die (0, 0) to (80, 120).
     let db = design(unit(), "c4", 4, 4);
     let die = InitParams {
-        core_margin_um: 0.015,
+        die_um: None,
+        core_um: None,
+        core_margin_um: Some(0.015),
         ..params()
     };
     // Die: 7 slots on x (10 to 70), 11 on y (10 to 110), 36 in all: slots 4, 13, 22, 31.
@@ -423,6 +431,8 @@ fn io_pins_go_on_the_die_edge_or_on_the_core_edge() {
     );
     // No io_edge is the die edge.
     let default = InitParams {
+        die_um: None,
+        core_um: None,
         pins: PinRequest {
             boundary: None,
             ..die.pins.clone()
@@ -432,6 +442,8 @@ fn io_pins_go_on_the_die_edge_or_on_the_core_edge() {
     assert_eq!(points(&plan(&db, &default).unwrap()), points(&plan_die));
     // Core: 3 slots on x (30 to 50), 7 on y (30 to 90), 20 in all: slots 2, 7, 12, 17.
     let core = InitParams {
+        die_um: None,
+        core_um: None,
         pins: PinRequest {
             boundary: Some(PinBoundary::Core),
             ..die.pins.clone()
@@ -449,8 +461,10 @@ fn io_pins_go_on_the_die_edge_or_on_the_core_edge() {
 /// square DBU at utilisation 0.01 and aspect ratio 1).
 fn defaults() -> InitParams {
     InitParams {
-        utilisation: 0.01,
-        aspect_ratio: 1.0,
+        die_um: None,
+        core_um: None,
+        utilisation: Some(0.01),
+        aspect_ratio: Some(1.0),
         pins: PinRequest {
             boundary: None,
             min_spacing_tracks: None,
@@ -526,6 +540,8 @@ fn a_given_keep_out_applies_to_every_edge() {
     // 0.02 micron = 20 DBU at a step of 10: 2 slots off each end of every edge.
     let db = design(unit(), "c4", 4, 4);
     let keep = InitParams {
+        die_um: None,
+        core_um: None,
         pins: PinRequest {
             corner_keepout_um: Some(0.02),
             ..params().pins
@@ -545,6 +561,8 @@ fn the_layer_lists_choose_the_layers_of_the_edges() {
     lib.layers[1].direction = Some(Direction::Vertical);
     let db = design_on(lib, 4, 8);
     let swapped = InitParams {
+        die_um: None,
+        core_um: None,
         pins: PinRequest {
             horizontal: vec!["met1".into()],
             vertical: vec!["met2".into()],
@@ -579,7 +597,9 @@ fn bad_utilisation_is_flp0001() {
         let (c, m) = code(plan(
             &db,
             &InitParams {
-                utilisation: u,
+                die_um: None,
+                core_um: None,
+                utilisation: Some(u),
                 ..params()
             },
         ));
@@ -590,7 +610,9 @@ fn bad_utilisation_is_flp0001() {
     plan(
         &db,
         &InitParams {
-            utilisation: 1.0,
+            die_um: None,
+            core_um: None,
+            utilisation: Some(1.0),
             ..params()
         },
     )
@@ -604,7 +626,9 @@ fn bad_aspect_ratio_and_margin_are_flp0001() {
         let (c, m) = code(plan(
             &db,
             &InitParams {
-                aspect_ratio: a,
+                die_um: None,
+                core_um: None,
+                aspect_ratio: Some(a),
                 ..params()
             },
         ));
@@ -618,7 +642,9 @@ fn bad_aspect_ratio_and_margin_are_flp0001() {
         let (c, m) = code(plan(
             &db,
             &InitParams {
-                core_margin_um: g,
+                die_um: None,
+                core_um: None,
+                core_margin_um: Some(g),
                 ..params()
             },
         ));
@@ -643,6 +669,8 @@ fn two_core_sites_is_flp0002() {
     );
     // Naming one of them works; naming the pad site or an unknown one does not.
     let named = InitParams {
+        die_um: None,
+        core_um: None,
         site: Some("b".into()),
         ..params()
     };
@@ -651,6 +679,8 @@ fn two_core_sites_is_flp0002() {
         let (c, m) = code(plan(
             &db,
             &InitParams {
+                die_um: None,
+                core_um: None,
                 site: Some(bad.into()),
                 ..params()
             },
@@ -715,20 +745,6 @@ fn block_instance_is_flp0005() {
 }
 
 #[test]
-fn pad_cover_and_ring_instances_are_flp0005() {
-    for (name, class) in [
-        ("padc", MasterClass::Pad),
-        ("covc", MasterClass::Cover),
-        ("ringc", MasterClass::Ring),
-    ] {
-        let db = design_with(unit(), vec![master(name, class, p(10, 10))], name, 1, 0);
-        let (c, m) = code(plan(&db, &params()));
-        assert_eq!(c, "FLP0005", "{name}");
-        assert!(m.contains(&format!("({name}, {class:?})")), "{m}");
-    }
-}
-
-#[test]
 fn module_instance_is_flp0006() {
     let mut db = design(unit(), "c4", 4, 0);
     let mut t = db.begin();
@@ -785,7 +801,9 @@ fn huge_die_is_flp0008() {
     let (c, m) = code(plan(
         &db,
         &InitParams {
-            utilisation: 1e-18,
+            die_um: None,
+            core_um: None,
+            utilisation: Some(1e-18),
             ..params()
         },
     ));
@@ -830,9 +848,11 @@ fn wide(t: i32) -> (Db, InitParams) {
     let db = design_of(libset_of(lib), "wide", 1, 0);
     let half = f64::from(t) - 0.5;
     let params = InitParams {
-        utilisation: 1.0,
-        aspect_ratio: f64::from(t) / (half * half),
-        core_margin_um: 0.0,
+        die_um: None,
+        core_um: None,
+        utilisation: Some(1.0),
+        aspect_ratio: Some(f64::from(t) / (half * half)),
+        core_margin_um: Some(0.0),
         site: None,
         tracks: None,
         ..params()
@@ -856,7 +876,9 @@ fn a_die_one_past_i32_max_is_flp0008() {
     let (c, m) = code(plan(
         &db,
         &InitParams {
-            core_margin_um: 0.001,
+            die_um: None,
+            core_um: None,
+            core_margin_um: Some(0.001),
             ..params
         },
     ));
@@ -869,7 +891,9 @@ fn a_core_that_fits_while_core_plus_margin_does_not_is_flp0008() {
     // 1 DBU of margin: the core ends at 1 + (MAX - 1) = MAX, the die at MAX + 1.
     let (db, params) = wide(i32::MAX - 1);
     let with = InitParams {
-        core_margin_um: 0.001,
+        die_um: None,
+        core_um: None,
+        core_margin_um: Some(0.001),
         ..params
     };
     let (c, _) = code(plan(&db, &with));
@@ -878,7 +902,9 @@ fn a_core_that_fits_while_core_plus_margin_does_not_is_flp0008() {
     let ok = plan(
         &db,
         &InitParams {
-            core_margin_um: 0.0,
+            die_um: None,
+            core_um: None,
+            core_margin_um: Some(0.0),
             ..with
         },
     )
@@ -889,7 +915,9 @@ fn a_core_that_fits_while_core_plus_margin_does_not_is_flp0008() {
     let fits = plan(
         &db,
         &InitParams {
-            core_margin_um: 0.001,
+            die_um: None,
+            core_um: None,
+            core_margin_um: Some(0.001),
             ..params
         },
     )
@@ -905,7 +933,9 @@ fn margin_is_never_below_the_request() {
     let plan = plan(
         &db,
         &InitParams {
-            core_margin_um: 0.0105,
+            die_um: None,
+            core_um: None,
+            core_margin_um: Some(0.0105),
             ..params()
         },
     )
@@ -929,7 +959,9 @@ fn margin_past_the_coordinate_range_is_flp0014() {
     let (c, m) = code(plan(
         &db,
         &InitParams {
-            core_margin_um: 1e9,
+            die_um: None,
+            core_um: None,
+            core_margin_um: Some(1e9),
             ..params()
         },
     ));
@@ -952,8 +984,10 @@ fn too_many_rows_is_flp0012() {
     let (c, m) = code(plan(
         &db,
         &InitParams {
-            aspect_ratio: 1e12,
-            utilisation: 1.0,
+            die_um: None,
+            core_um: None,
+            aspect_ratio: Some(1e12),
+            utilisation: Some(1.0),
             ..params()
         },
     ));
@@ -1003,6 +1037,8 @@ fn with_blocks(blocks: usize, estimated: bool) -> Db {
 
 pub(super) fn movable() -> InitParams {
     InitParams {
+        die_um: None,
+        core_um: None,
         macros: Some(MacroMode::Movable),
         ..params()
     }
@@ -1038,6 +1074,8 @@ fn fixed_blocks_are_packed_along_the_bottom_edge() {
     // so it starts a shelf above the first, 100 DBU up.
     let db = with_blocks(2, false);
     let p3 = InitParams {
+        die_um: None,
+        core_um: None,
         macros: Some(MacroMode::Fixed),
         ..params()
     };
@@ -1054,8 +1092,10 @@ fn a_block_larger_than_the_core_is_flp0016() {
     // is 7600 square DBU, 43.6 by 174.3, so the block is wider than the core.
     let db = with_blocks(1, false);
     let params = InitParams {
-        utilisation: 1.0,
-        aspect_ratio: 4.0,
+        die_um: None,
+        core_um: None,
+        utilisation: Some(1.0),
+        aspect_ratio: Some(4.0),
         macros: Some(MacroMode::Movable),
         ..params()
     };
@@ -1073,31 +1113,16 @@ fn fixed_blocks_that_do_not_fit_together_are_flp0016() {
     // 180. One block fits at x = 0, the second needs a shelf at y = 100 and ends at 200 > 180.
     let db = with_blocks(3, false);
     let params = InitParams {
-        utilisation: 1.0,
-        aspect_ratio: 1.0,
+        die_um: None,
+        core_um: None,
+        utilisation: Some(1.0),
+        aspect_ratio: Some(1.0),
         macros: Some(MacroMode::Fixed),
         ..params()
     };
     let (c, m) = code(plan(&db, &params));
     assert_eq!(c, "FLP0016");
     assert!(m.starts_with("block m1 (blk, 100 by 100 DBU) does not fit, with the macros before it, in the core of 180 by 180 DBU"), "{m}");
-}
-
-#[test]
-fn pads_are_still_flp0005_with_macros_set() {
-    let db = design_with(
-        unit(),
-        vec![master("padc", MasterClass::Pad, p(10, 10))],
-        "padc",
-        1,
-        0,
-    );
-    let (c, m) = code(plan(&db, &movable()));
-    assert_eq!(c, "FLP0005");
-    assert!(
-        m.ends_with("1 such instances; remove them from the netlist"),
-        "{m}"
-    );
 }
 
 #[test]
@@ -1132,6 +1157,8 @@ fn an_edge_spreads_its_pins_over_every_layer_of_its_list() {
     lib.layers.push(met3);
     let db = design_on(lib, 4, 7);
     let two = InitParams {
+        die_um: None,
+        core_um: None,
         pins: PinRequest {
             vertical: vec!["met1".into(), "met3".into()],
             ..params().pins
@@ -1169,6 +1196,8 @@ fn the_plan_has_the_tracks_of_the_rules_and_the_pins_sit_on_them() {
     // tracks from 10. The bottom pins take x on 5 to 35, no longer 10 to 30.
     let db = design(unit(), "c4", 4, 2);
     let shifted = InitParams {
+        die_um: None,
+        core_um: None,
         tracks: Some(vec![
             TrackRuleUm {
                 x_offset_um: 0.005,
@@ -1205,6 +1234,8 @@ fn without_rules_every_routing_layer_takes_its_lef_tracks_with_a_note() {
     let plan = plan(
         &db,
         &InitParams {
+            die_um: None,
+            core_um: None,
             tracks: None,
             ..params()
         },
@@ -1222,6 +1253,8 @@ fn a_bad_track_rule_fails_before_the_instances_are_read() {
     let (c, _) = code(plan(
         &db,
         &InitParams {
+            die_um: None,
+            core_um: None,
             tracks: Some(Vec::new()),
             ..params()
         },

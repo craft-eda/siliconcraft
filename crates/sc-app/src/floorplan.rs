@@ -40,18 +40,29 @@ pub(crate) fn add(reg: &mut Registry) {
 }
 
 /// The parameters of `floorplan.init`. Utilisation, aspect ratio and margin have no default: no
-/// published default exists, so the flow states them. The I/O pin rules take the defaults of
+/// published default exists, so the flow states them, or it gives `die_um` and `core_um`. The I/O pin rules take the defaults of
 /// the reference pin placer, each reported as the note `PIN0001`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InitCmdParams {
-    /// Cell area over core area, above 0 and at most 1.
-    pub utilisation: f64,
+    /// Cell area over core area, above 0 and at most 1. With `aspect_ratio` and
+    /// `core_margin_um`, and without `die_um` and `core_um` (`FLP0069`).
+    #[serde(default)]
+    pub utilisation: Option<f64>,
     /// Core height over core width, above 0.
-    pub aspect_ratio: f64,
+    #[serde(default)]
+    pub aspect_ratio: Option<f64>,
     /// Space between core and die edge in microns, 0 or more. Rounded up to whole sites in x
     /// and whole rows in y.
-    pub core_margin_um: f64,
+    #[serde(default)]
+    pub core_margin_um: Option<f64>,
+    /// The die `[width, height]` in microns, from the origin (0, 0). Given with `core_um`.
+    #[serde(default)]
+    pub die_um: Option<[f64; 2]>,
+    /// The core `[x0, y0, x1, y1]` in microns: inside the die, its corner and size on the site
+    /// and row grid (nothing is rounded). Given with `die_um`.
+    #[serde(default)]
+    pub core_um: Option<[f64; 4]>,
     /// The row site. Required when the library set has more than one `CORE` site.
     #[serde(default)]
     pub site: Option<String>,
@@ -174,6 +185,8 @@ pub struct Floorplan {
     pub io_layers_vertical: Vec<String>,
     /// The sum of the standard cell instance areas in square microns.
     pub cell_area_um2: f64,
+    /// The number of pad instances, left outside the core.
+    pub pads: u32,
     /// The number of block (macro) instances.
     pub macros: u32,
     /// The sum of the block instance areas in square microns.
@@ -205,7 +218,8 @@ impl Command<Ctx> for InitCmd {
             The core area is the sum of the cell instance areas over `utilisation`, cut to `aspect_ratio` (height over width) and rounded up to whole sites and whole rows. The die adds `core_margin_um` on each side, rounded up to whole sites in x and whole rows in y. Rows alternate `N` and `FS` from the bottom.\n\n\
             With `pins = \"even\"` (or without `pins`, note `PIN0036`) there is one I/O pin per top port, on the die edge (or the core edge with `io_edge = \"core\"`). The left and right edges take the layers of `io_layers_horizontal`, each with a horizontal preferred direction, the bottom and top edges those of `io_layers_vertical`, each vertical. A pin slot is a track of one layer of the edge, at least `io_min_spacing_tracks` tracks from the next slot of that layer and `io_corner_keepout_um` from each corner; two layers may have a slot at one position; the pins take the slots evenly in port ID order, counter-clockwise from the lower-left corner (a proposed spread). Fixed I/O pins (placed by `floorplan.place_pin` or read from a DEF) stay: their ports get no new pin, and the slots of their layer closer than the spacing are not used; nor are the excluded intervals of the stored pin rules. The even spread does not follow the rules of single ports (groups, edge intervals, mirrored pairs, layer rules): with such rules in the design `pins = \"even\"` is `PIN0017`. With `pins = \"none\"` no pin is placed. Either way the pin geometry (the layer lists, the boundary, the spacing and the keep-out) is stored in the design for the pin steps. The site is the only `CORE` site of the library set, or `site`.\n\n\
             The routing tracks follow the rules of `tracks` as `floorplan.tracks` makes them, or, without `tracks`, the LEF pitch and offset of every routing layer in both directions (note `FLP0045`); the pin slots are on these tracks.\n\n\
-            Utilisation, aspect ratio, margin and the layer lists have no default. The other pin rules default to those of the reference pin placer (die edge, two tracks, 15 tracks of keep-out at most 1 micron), each with the note `PIN0001`. A design that has a die, rows or I/O pins that are not fixed, an instance of a block, pad, cover or ring master or of a module, or more rows than the cap is an error. A failed check changes nothing.",
+            Instead of the area values, `die_um = [width, height]` and `core_um = [x0, y0, x1, y1]` give the die (from the origin) and the core as they are: the core must lie inside the die and its corner and size must be whole sites in x and whole rows in y, nothing is rounded; the rows cover the core. Giving them together with `utilisation`, `aspect_ratio` or `core_margin_um`, one without the other, or neither way complete is an error; the core must hold the cell and block area. Instances of pad masters are accepted: they add nothing to the core area, stay outside the core (a pad that is placed and overlaps the core is an error), and a placed pad is fixed where it is; the note `FLP0077` counts them. Placement never moves a pad. `pins = \"none\"` places no pin, as for a chip whose I/O are pads.\n\n\
+            Utilisation, aspect ratio, margin (or the die and core) and the layer lists have no default. The other pin rules default to those of the reference pin placer (die edge, two tracks, 15 tracks of keep-out at most 1 micron), each with the note `PIN0001`. A design that has a die, rows or I/O pins that are not fixed, an instance of a block, pad, cover or ring master or of a module, or more rows than the cap is an error. A failed check changes nothing.",
         )
         .with_examples(const { &[
             Example::flow(
@@ -228,7 +242,7 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
             ),
         ]})
         .with_see_also(&["place.global", "io.read_verilog", "floorplan.tracks", "floorplan.place_pin", "floorplan.pin_rules"])
-        .with_diagnostics(&["FLP0001", "FLP0002", "FLP0004", "FLP0005", "FLP0006", "FLP0009", "FLP0010", "FLP0018", "FLP0045", "FLP0046", "FLP0047", "FLP0048", "PIN0001", "PIN0002", "PIN0004", "PIN0005", "PIN0006", "PIN0007", "PIN0009", "PIN0013", "PIN0017", "PIN0036"])
+        .with_diagnostics(&["FLP0001", "FLP0002", "FLP0004", "FLP0005", "FLP0006", "FLP0009", "FLP0010", "FLP0018", "FLP0045", "FLP0046", "FLP0047", "FLP0048", "FLP0069", "FLP0070", "FLP0071", "FLP0072", "FLP0073", "FLP0074", "FLP0075", "FLP0076", "FLP0077", "PIN0001", "PIN0002", "PIN0004", "PIN0005", "PIN0006", "PIN0007", "PIN0009", "PIN0013", "PIN0017", "PIN0036"])
         .with_undoable(true)
         .with_plain_strings(&["site", "io_layers_horizontal", "io_layers_vertical", "tracks[].layer"])
         .with_facts(
@@ -248,6 +262,8 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
             utilisation: p.utilisation,
             aspect_ratio: p.aspect_ratio,
             core_margin_um: p.core_margin_um,
+            die_um: p.die_um,
+            core_um: p.core_um,
             site: p.site,
             pins: PinRequest {
                 horizontal: p.io_layers_horizontal.clone(),
@@ -287,6 +303,9 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
             }
             for m in &plan.macros {
                 t.place(m.inst, m.at, Orient::N, PlaceStatus::Fixed)?;
+            }
+            for pad in &plan.fixed_pads {
+                t.place(pad.inst, pad.at, pad.orient, PlaceStatus::Fixed)?;
             }
             t.set_extension(std::sync::Arc::new(PinRecord {
                 geometry: Some(plan.geometry.clone()),
@@ -357,6 +376,7 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
             io_layers_horizontal: p.io_layers_horizontal,
             io_layers_vertical: p.io_layers_vertical,
             cell_area_um2: cell_dbu2 / per_um2,
+            pads: plan.pad_count,
             macros: plan.macro_count,
             macro_area_um2: macro_dbu2 / per_um2,
             estimated_macros: plan.estimated_masters,

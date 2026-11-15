@@ -244,6 +244,24 @@ fn unplaced_pad_is_plc0002() {
 }
 
 #[test]
+fn a_placed_pad_cover_or_ring_is_never_movable_even_when_not_fixed() {
+    use sc_db::library::MasterClass;
+    for class in [MasterClass::Pad, MasterClass::Cover, MasterClass::Ring] {
+        let mut db = unplaced_macro(Some(class));
+        let mac = inst(&db, "macro");
+        let mut t = db.begin();
+        t.place(mac, Point { x: 10, y: 0 }, Orient::N, PlaceStatus::Placed)
+            .unwrap();
+        let _ = t.commit("place");
+        let (m, _) = model(&db);
+        let i = obj(&m, "macro");
+        assert!(!m.objs.movable[i], "{class:?}");
+        assert!(!m.objs.multi_row[i], "{class:?}");
+        assert_eq!(m.objs.at[i], Point { x: 10, y: 0 }, "{class:?}");
+    }
+}
+
+#[test]
 fn an_unplaced_block_is_a_movable_macro() {
     let db = unplaced_macro(None);
     let (m, _) = model(&db);

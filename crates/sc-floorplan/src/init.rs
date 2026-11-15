@@ -36,13 +36,19 @@ use sc_pins::{PinAt, PinBoundary, PinRequest};
 #[derive(Clone, Debug)]
 pub struct InitParams {
     /// Sum of the cell instance areas over the core area, above 0 and at most 1. The core is
-    /// rounded up to whole sites and rows, so the built value is a little lower.
-    pub utilisation: f64,
+    /// rounded up to whole sites and rows, so the built value is a little lower. Given with
+    /// `aspect_ratio` and `core_margin_um` and without `die_um` and `core_um`.
+    pub utilisation: Option<f64>,
     /// Core height over core width, above 0.
-    pub aspect_ratio: f64,
+    pub aspect_ratio: Option<f64>,
     /// Space between core and die edge in microns, 0 or more. It is rounded up to whole DBU and
     /// then up to whole sites in x and whole rows in y, so it is never below the request.
-    pub core_margin_um: f64,
+    pub core_margin_um: Option<f64>,
+    /// The die size `[width, height]` in microns, from the origin (0, 0). Given with `core_um`
+    /// and without the three values above.
+    pub die_um: Option<[f64; 2]>,
+    /// The core `[x0, y0, x1, y1]` in microns, inside the die, on the site and row grid.
+    pub core_um: Option<[f64; 4]>,
     /// The row site. `None` takes the only `CORE` site of the library set.
     pub site: Option<String>,
     /// The I/O pin rules: the layers of each edge direction, the boundary, the spacing and the
@@ -76,6 +82,17 @@ pub enum MacroMode {
     /// edge of the core: left to right, in instance order, on the site grid, in shelves of
     /// whole rows. A proposed convention, not a published one.
     Fixed,
+}
+
+/// A placed pad that `init` fixes where it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PadPlacement {
+    /// The instance.
+    pub inst: InstId,
+    /// The lower-left corner, as placed.
+    pub at: Point,
+    /// The orientation, as placed.
+    pub orient: Orient,
 }
 
 /// A macro that `init` places.
@@ -145,6 +162,10 @@ pub struct Plan {
     /// The names of the block masters that are abstract estimated views, sorted, without
     /// repeats.
     pub estimated_masters: Vec<String>,
+    /// The number of pad instances, which the plan leaves where they are.
+    pub pad_count: u32,
+    /// The placed pad instances that are not fixed yet: the plan fixes them where they are.
+    pub fixed_pads: Vec<PadPlacement>,
     /// The macros placed and fixed, for [`MacroMode::Fixed`]; empty otherwise.
     pub macros: Vec<MacroPlacement>,
     /// The routing tracks over the die; a trial plan ([`init_flat`]) has those of the pin
@@ -197,7 +218,7 @@ enum Scope {
     reason = "the checks in the order of their codes, then the plan"
 )]
 fn plan_scope(snap: &Snapshot, p: &InitParams, scope: Scope) -> Result<Plan, Diagnostic> {
-    check_params(p)?;
+    let sizing = check_params(p)?;
     let d = &snap.design;
     let libs = d
         .libs
@@ -217,7 +238,28 @@ fn plan_scope(snap: &Snapshot, p: &InitParams, scope: Scope) -> Result<Plan, Dia
     let areas = cell_area(d, libs, top, p.macros, scope)?;
     let area = areas.cells + areas.macros;
 
-    let geo = Geometry::new(p, libs.dbu_per_micron(), site, site_name, area)?;
+    let geo = match &sizing {
+        Sizing::Area {
+            utilisation,
+            aspect_ratio,
+            margin_um,
+        } => Geometry::new(
+            (*utilisation, *aspect_ratio, *margin_um),
+            libs.dbu_per_micron(),
+            site,
+            site_name,
+            area,
+        )?,
+        Sizing::Explicit { die_um, core_um } => Geometry::explicit(
+            *die_um,
+            *core_um,
+            libs.dbu_per_micron(),
+            site,
+            site_name,
+            area,
+        )?,
+    };
+    let fixed_pads = check_pads(d, libs, top, scope, geo.core)?;
     let placed = if p.macros.is_some() {
         place_macros(&areas.blocks, &geo, site, p.macros)?
     } else {
@@ -253,6 +295,15 @@ fn plan_scope(snap: &Snapshot, p: &InitParams, scope: Scope) -> Result<Plan, Dia
             shape: rules.shape(&s),
         })
         .collect();
+    if areas.pads > 0 {
+        notes.push(Diagnostic::new(
+            codes::PADS,
+            format!(
+                "{} pad instances stay outside the core and add nothing to its area; the I/O steps place them and placement never moves them",
+                areas.pads
+            ),
+        ));
+    }
     if !areas.estimated.is_empty() {
         notes.push(Diagnostic::new(
             codes::ESTIMATED_MACROS,
@@ -272,6 +323,8 @@ fn plan_scope(snap: &Snapshot, p: &InitParams, scope: Scope) -> Result<Plan, Dia
         macro_area_dbu2: areas.macros,
         macro_count: u32::try_from(areas.blocks.len()).unwrap_or(u32::MAX),
         estimated_masters: areas.estimated,
+        pad_count: areas.pads,
+        fixed_pads,
         macros: placed,
         tracks: planned,
         geometry,
@@ -356,7 +409,7 @@ struct Geometry {
 
 impl Geometry {
     fn new(
-        p: &InitParams,
+        (utilisation, aspect_ratio, core_margin_um): (f64, f64, f64),
         dbu_per_micron: u32,
         site: &Site,
         site_name: &str,
@@ -375,17 +428,15 @@ impl Geometry {
             Diagnostic::new(
                 codes::TOO_LARGE,
                 format!(
-                    "the die for a cell area of {area} square DBU at utilisation {} does not fit the coordinate range",
-                    p.utilisation
+                    "the die for a cell area of {area} square DBU at utilisation {utilisation} does not fit the coordinate range"
                 ),
             )
         };
-        let margin = margin_dbu(p.core_margin_um, dbu_per_micron).ok_or_else(|| {
+        let margin = margin_dbu(core_margin_um, dbu_per_micron).ok_or_else(|| {
             Diagnostic::new(
                 codes::MARGIN_RANGE,
                 format!(
-                    "core_margin_um {} is more than the largest coordinate at {dbu_per_micron} DBU per micron",
-                    p.core_margin_um
+                    "core_margin_um {core_margin_um} is more than the largest coordinate at {dbu_per_micron} DBU per micron"
                 ),
             )
         })?;
@@ -401,13 +452,13 @@ impl Geometry {
             clippy::cast_precision_loss,
             reason = "the relative error 2^-53 is far below one site"
         )]
-        let core_area = area as f64 / p.utilisation;
-        let width = (core_area / p.aspect_ratio).sqrt();
-        let height = width * p.aspect_ratio;
+        let core_area = area as f64 / utilisation;
+        let width = (core_area / aspect_ratio).sqrt();
+        let height = width * aspect_ratio;
         // A positive width and height give at least one site and one row.
         let sites = whole((width / f64::from(site.size.x)).ceil()).ok_or_else(too_large)?;
         let rows = whole((height / f64::from(site.size.y)).ceil()).ok_or_else(too_large)?;
-        check_rows(rows, area, p.aspect_ratio, p.utilisation)?;
+        check_rows(rows, area, aspect_ratio, utilisation)?;
         let (core_hi_x, core_hi_y) = (margin_x + sites * site_w, margin_y + rows * site_h);
         let core = Rect {
             lo: Point {
@@ -426,51 +477,270 @@ impl Geometry {
                 y: fit(core_hi_y + margin_y).ok_or_else(too_large)?,
             },
         };
-        let count = u32::try_from(sites).map_err(|_| too_large())?;
-        let rows = (0..rows)
-            .map(|k| {
-                Ok(RowSpec {
-                    name: format!("ROW_{k}"),
-                    site: site_name.to_owned(),
-                    origin: Point {
-                        x: core.lo.x,
-                        y: fit(margin_y + k * site_h).ok_or_else(too_large)?,
-                    },
-                    orient: if k % 2 == 0 { Orient::N } else { Orient::FS },
-                    count,
-                    step: Point {
-                        x: site.size.x,
-                        y: 0,
-                    },
-                })
+        let rows = make_rows(core, site, site_name, sites, rows)?;
+        Ok(Geometry { core, die, rows })
+    }
+
+    /// The die and core as given, in microns. The die starts at (0, 0). The core must be inside
+    /// the die with its corner and size on the site and row grid; nothing is rounded.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one check per code, in the order of the codes"
+    )]
+    fn explicit(
+        die_um: [f64; 2],
+        core_um: [f64; 4],
+        dbu_per_micron: u32,
+        site: &Site,
+        site_name: &str,
+        area: i128,
+    ) -> Result<Geometry, Diagnostic> {
+        let (site_w, site_h) = (i64::from(site.size.x), i64::from(site.size.y));
+        if site_w <= 0 || site_h <= 0 {
+            return Err(Diagnostic::new(
+                codes::SITE_SIZE,
+                format!(
+                    "site {site_name} has the size {site_w} by {site_h} DBU; a row needs a positive size"
+                ),
+            ));
+        }
+        let conv = DbuPerMicron::new(dbu_per_micron).map_err(|_| {
+            Diagnostic::new(
+                codes::DIE_VALUE,
+                format!("{dbu_per_micron} DBU per micron is not a valid scale"),
+            )
+        })?;
+        let dbu = |name: &str, v: f64| -> Result<i64, Diagnostic> {
+            conv.to_dbu(v).map(i64::from).map_err(|e| {
+                Diagnostic::new(
+                    codes::DIE_VALUE,
+                    format!(
+                        "{name} is {v}; it must be a finite length that is a whole number of DBU ({dbu_per_micron} per micron) inside the coordinate range ({e})"
+                    ),
+                )
             })
-            .collect::<Result<Vec<_>, Diagnostic>>()?;
+        };
+        let (dw, dh) = (dbu("die_um[0]", die_um[0])?, dbu("die_um[1]", die_um[1])?);
+        let names = ["core_um[0]", "core_um[1]", "core_um[2]", "core_um[3]"];
+        let mut c = [0_i64; 4];
+        for k in 0..4 {
+            c[k] = dbu(names[k], core_um[k])?;
+        }
+        if dw <= 0 || dh <= 0 {
+            return Err(Diagnostic::new(
+                codes::DIE_VALUE,
+                format!("die_um is {dw} by {dh} DBU; both sides must be above 0"),
+            ));
+        }
+        let [x0, y0, x1, y1] = c;
+        if x0 < 0 || y0 < 0 || x1 <= x0 || y1 <= y0 {
+            return Err(Diagnostic::new(
+                codes::DIE_VALUE,
+                format!(
+                    "core_um is [{x0}, {y0}, {x1}, {y1}] DBU; it must be [x0, y0, x1, y1] with 0 <= x0 < x1 and 0 <= y0 < y1"
+                ),
+            ));
+        }
+        if x1 > dw || y1 > dh {
+            return Err(Diagnostic::new(
+                codes::CORE_OUTSIDE_DIE,
+                format!(
+                    "the core [{x0}, {y0}, {x1}, {y1}] DBU is not inside the die of {dw} by {dh} DBU"
+                ),
+            ));
+        }
+        if x0 % site_w != 0
+            || y0 % site_h != 0
+            || (x1 - x0) % site_w != 0
+            || (y1 - y0) % site_h != 0
+        {
+            let snap_lo = |v: i64, u: i64| (v + u - 1) / u * u;
+            let snap_hi = |v: i64, u: i64| v / u * u;
+            return Err(Diagnostic::new(
+                codes::CORE_OFF_GRID,
+                format!(
+                    "the core [{x0}, {y0}, {x1}, {y1}] DBU is not on the grid of site {site_name} ({site_w} by {site_h} DBU): its corner and its size must be whole sites in x and whole rows in y; the nearest core inside it is [{}, {}, {}, {}]",
+                    snap_lo(x0, site_w),
+                    snap_lo(y0, site_h),
+                    snap_lo(x0, site_w) + snap_hi(x1 - snap_lo(x0, site_w), site_w),
+                    snap_lo(y0, site_h) + snap_hi(y1 - snap_lo(y0, site_h), site_h),
+                ),
+            ));
+        }
+        let too_large = || {
+            Diagnostic::new(
+                codes::TOO_LARGE,
+                "the die does not fit the coordinate range".to_owned(),
+            )
+        };
+        let (sites, rows) = ((x1 - x0) / site_w, (y1 - y0) / site_h);
+        if rows > MAX_ROWS {
+            return Err(Diagnostic::new(
+                codes::TOO_MANY_ROWS,
+                format!(
+                    "the core would have {rows} rows, more than the cap of {MAX_ROWS} (core_um gives a height of {} DBU)",
+                    y1 - y0
+                ),
+            ));
+        }
+        let core_area = i128::from(x1 - x0) * i128::from(y1 - y0);
+        if area > core_area {
+            return Err(Diagnostic::new(
+                codes::CORE_TOO_SMALL,
+                format!(
+                    "the cells and blocks need {area} square DBU and the core of core_um has {core_area}; enlarge the core"
+                ),
+            ));
+        }
+        let core = Rect {
+            lo: Point {
+                x: fit(x0).ok_or_else(too_large)?,
+                y: fit(y0).ok_or_else(too_large)?,
+            },
+            hi: Point {
+                x: fit(x1).ok_or_else(too_large)?,
+                y: fit(y1).ok_or_else(too_large)?,
+            },
+        };
+        let die = Rect {
+            lo: Point { x: 0, y: 0 },
+            hi: Point {
+                x: fit(dw).ok_or_else(too_large)?,
+                y: fit(dh).ok_or_else(too_large)?,
+            },
+        };
+        let rows = make_rows(core, site, site_name, sites, rows)?;
         Ok(Geometry { core, die, rows })
     }
 }
 
-fn check_params(p: &InitParams) -> Result<(), Diagnostic> {
+/// `rows` rows of `sites` sites from the bottom of the core, alternating `N` and `FS`.
+fn make_rows(
+    core: Rect,
+    site: &Site,
+    site_name: &str,
+    sites: i64,
+    rows: i64,
+) -> Result<Vec<RowSpec>, Diagnostic> {
+    let too_large = || {
+        Diagnostic::new(
+            codes::TOO_LARGE,
+            "the die does not fit the coordinate range".to_owned(),
+        )
+    };
+    let count = u32::try_from(sites).map_err(|_| too_large())?;
+    (0..rows)
+        .map(|k| {
+            Ok(RowSpec {
+                name: format!("ROW_{k}"),
+                site: site_name.to_owned(),
+                origin: Point {
+                    x: core.lo.x,
+                    y: fit(i64::from(core.lo.y) + k * i64::from(site.size.y))
+                        .ok_or_else(too_large)?,
+                },
+                orient: if k % 2 == 0 { Orient::N } else { Orient::FS },
+                count,
+                step: Point {
+                    x: site.size.x,
+                    y: 0,
+                },
+            })
+        })
+        .collect()
+}
+
+/// How a plan sizes the die and the core.
+enum Sizing {
+    /// From the cell area: utilisation, aspect ratio and margin.
+    Area {
+        utilisation: f64,
+        aspect_ratio: f64,
+        margin_um: f64,
+    },
+    /// Given: the die size and the core box in microns.
+    Explicit { die_um: [f64; 2], core_um: [f64; 4] },
+}
+
+fn check_params(p: &InitParams) -> Result<Sizing, Diagnostic> {
     let bad = |name: &str, v: f64, want: &str| {
         Err(Diagnostic::new(
             codes::BAD_PARAM,
             format!("parameter {name} is {v}; it must be {want}"),
         ))
     };
-    if !(p.utilisation > 0.0 && p.utilisation <= 1.0) {
-        return bad("utilisation", p.utilisation, "above 0 and at most 1");
-    }
-    if !(p.aspect_ratio > 0.0 && p.aspect_ratio.is_finite()) {
-        return bad("aspect_ratio", p.aspect_ratio, "a finite number above 0");
-    }
-    if !(p.core_margin_um >= 0.0 && p.core_margin_um.is_finite()) {
-        return bad(
-            "core_margin_um",
-            p.core_margin_um,
-            "a finite number, 0 or more",
-        );
-    }
     p.pins.check()?;
-    Ok(())
+    let area_given: Vec<&str> = [
+        ("utilisation", p.utilisation.is_some()),
+        ("aspect_ratio", p.aspect_ratio.is_some()),
+        ("core_margin_um", p.core_margin_um.is_some()),
+    ]
+    .iter()
+    .filter(|(_, g)| *g)
+    .map(|(n, _)| *n)
+    .collect();
+    match (p.die_um, p.core_um) {
+        (Some(die_um), Some(core_um)) => {
+            if !area_given.is_empty() {
+                return Err(Diagnostic::new(
+                    codes::BOTH_SIZES,
+                    format!(
+                        "die_um and core_um give the die and the core, and {} would size the core from the cell area; give one way or the other",
+                        area_given.join(", ")
+                    ),
+                ));
+            }
+            Ok(Sizing::Explicit { die_um, core_um })
+        }
+        (Some(_), None) => Err(Diagnostic::new(
+            codes::DIE_CORE_PAIR,
+            "die_um is given without core_um; die_um and core_um are given together",
+        )),
+        (None, Some(_)) => Err(Diagnostic::new(
+            codes::DIE_CORE_PAIR,
+            "core_um is given without die_um; die_um and core_um are given together",
+        )),
+        (None, None) => {
+            let (Some(utilisation), Some(aspect_ratio), Some(core_margin_um)) =
+                (p.utilisation, p.aspect_ratio, p.core_margin_um)
+            else {
+                let missing: Vec<&str> = [
+                    ("utilisation", p.utilisation.is_none()),
+                    ("aspect_ratio", p.aspect_ratio.is_none()),
+                    ("core_margin_um", p.core_margin_um.is_none()),
+                ]
+                .iter()
+                .filter(|(_, m)| *m)
+                .map(|(n, _)| *n)
+                .collect();
+                return Err(Diagnostic::new(
+                    codes::NO_SIZE,
+                    format!(
+                        "no size for the die: {} not given; give utilisation, aspect_ratio and core_margin_um (they have no default), or die_um and core_um",
+                        missing.join(", ")
+                    ),
+                ));
+            };
+            if !(utilisation > 0.0 && utilisation <= 1.0) {
+                return bad("utilisation", utilisation, "above 0 and at most 1");
+            }
+            if !(aspect_ratio > 0.0 && aspect_ratio.is_finite()) {
+                return bad("aspect_ratio", aspect_ratio, "a finite number above 0");
+            }
+            if !(core_margin_um >= 0.0 && core_margin_um.is_finite()) {
+                return bad(
+                    "core_margin_um",
+                    core_margin_um,
+                    "a finite number, 0 or more",
+                );
+            }
+            Ok(Sizing::Area {
+                utilisation,
+                aspect_ratio,
+                margin_um: core_margin_um,
+            })
+        }
+    }
 }
 
 /// The design has no die, no live row and no live I/O pin that is not fixed.
@@ -542,6 +812,8 @@ struct Areas {
     blocks: Vec<Block>,
     /// The estimated block masters, sorted.
     estimated: Vec<String>,
+    /// The pad instances: fixed outside the core, no part of the core area.
+    pads: u32,
 }
 
 /// The sum of the cell instance areas of the top module in square DBU, and the blocks apart.
@@ -575,6 +847,7 @@ fn cell_area(
     let mut area: i128 = 0;
     let mut block_area: i128 = 0;
     let mut cells = 0_u64;
+    let mut pads = 0_u32;
     let mut rejected: Vec<String> = Vec::new();
     let mut modules: Vec<String> = Vec::new();
     let mut kept: Vec<String> = Vec::new();
@@ -615,10 +888,8 @@ fn cell_area(
                             estimated: m.estimated,
                         });
                     }
-                    MasterClass::Block
-                    | MasterClass::Pad
-                    | MasterClass::Cover
-                    | MasterClass::Ring => {
+                    MasterClass::Pad => pads += 1,
+                    MasterClass::Block | MasterClass::Cover | MasterClass::Ring => {
                         rejected.push(format!("{name} ({}, {:?})", m.name, m.class));
                     }
                     _ => {
@@ -679,7 +950,76 @@ fn cell_area(
         macros: block_area,
         blocks,
         estimated,
+        pads,
     })
+}
+
+/// A placed pad instance must lie outside the core: pads are fixed outside it, and the rows
+/// would otherwise run under a pad. Unplaced pads are fine; the I/O steps place them. Only the
+/// top module's own instances count in a committed plan, every module's in a flat one.
+#[allow(clippy::many_single_char_names, reason = "box corners")]
+fn check_pads(
+    d: &Design,
+    libs: &sc_db::LibSet,
+    top: sc_core::id::ModuleId,
+    scope: Scope,
+    core: Rect,
+) -> Result<Vec<PadPlacement>, Diagnostic> {
+    if scope == Scope::Flat {
+        return Ok(Vec::new());
+    }
+    let mut kept: Vec<PadPlacement> = Vec::new();
+    let mut inside: Vec<String> = Vec::new();
+    for i in 0..d.insts.len() {
+        if !*d.insts.alive.get(i)
+            || *d.insts.parent.get(i) != top
+            || *d.insts.status.get(i) == PlaceStatus::Unplaced
+        {
+            continue;
+        }
+        let MasterRef::LibCell(c) = *d.insts.master.get(i) else {
+            continue;
+        };
+        let m = libs.master(c);
+        if m.class != MasterClass::Pad {
+            continue;
+        }
+        let (w, h) = if sc_core::geom::sideways(*d.insts.orient.get(i)) {
+            (m.size.y, m.size.x)
+        } else {
+            (m.size.x, m.size.y)
+        };
+        let (x, y) = (*d.insts.x.get(i), *d.insts.y.get(i));
+        if *d.insts.status.get(i) != PlaceStatus::Fixed {
+            kept.push(PadPlacement {
+                inst: InstId::new(i),
+                at: Point { x, y },
+                orient: *d.insts.orient.get(i),
+            });
+        }
+        let (x1, y1) = (i64::from(x) + i64::from(w), i64::from(y) + i64::from(h));
+        if i64::from(x) < i64::from(core.hi.x)
+            && x1 > i64::from(core.lo.x)
+            && i64::from(y) < i64::from(core.hi.y)
+            && y1 > i64::from(core.lo.y)
+        {
+            inside.push(format!("{} at ({x}, {y})", d.name(*d.insts.name.get(i))));
+        }
+    }
+    if let Some(first) = inside.first() {
+        return Err(Diagnostic::new(
+            codes::PAD_IN_CORE,
+            format!(
+                "pad instance {first} overlaps the core [{}, {}, {}, {}] DBU; {} such pads; pads sit outside the core",
+                core.lo.x,
+                core.lo.y,
+                core.hi.x,
+                core.hi.y,
+                inside.len()
+            ),
+        ));
+    }
+    Ok(kept)
 }
 
 /// Checks that every block fits the core and, for [`MacroMode::Fixed`], packs them in shelves
@@ -827,6 +1167,8 @@ impl Plan {
 
 #[cfg(test)]
 mod flat_tests;
+#[cfg(test)]
+mod pad_tests;
 #[cfg(test)]
 mod pin_tests;
 #[cfg(test)]

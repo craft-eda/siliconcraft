@@ -117,9 +117,11 @@ pub fn trial_placement(
     env.backend("place", &[Backend::Cpu])?;
     let d = &snap.design;
     let params = InitParams {
-        utilisation: k.utilisation,
-        aspect_ratio: k.aspect_ratio,
-        core_margin_um: k.margin_um,
+        utilisation: Some(k.utilisation),
+        aspect_ratio: Some(k.aspect_ratio),
+        core_margin_um: Some(k.margin_um),
+        die_um: None,
+        core_um: None,
         site: one_name(&k.site, "site", sc_synth::codes::SYN0708)?,
         pins: PinRequest {
             horizontal: k.io_layers_horizontal.clone(),

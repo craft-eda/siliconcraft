@@ -3024,6 +3024,14 @@ better = "lower"
 change = { pct = 0.5 }
 
 [[metric]]
+key = "floorplan.pads"
+stage = "placement"
+label = "floorplan: pads"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "floorplan.macros"
 stage = "placement"
 label = "floorplan: macros"

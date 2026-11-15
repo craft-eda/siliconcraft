@@ -19,6 +19,8 @@ fn p(x: i32, y: i32) -> Point {
 
 fn none() -> InitParams {
     InitParams {
+        die_um: None,
+        core_um: None,
         io_pins: IoPins::None,
         ..params()
     }
@@ -54,6 +56,8 @@ fn pins_none_places_no_pin_and_keeps_the_geometry() {
     assert_eq!(plan.geometry.horizontal, ["met2"]);
     // The pin rules are still checked.
     let bad = InitParams {
+        die_um: None,
+        core_um: None,
         pins: sc_pins::PinRequest {
             horizontal: vec!["met1".into()],
             ..params().pins
@@ -71,6 +75,8 @@ fn plan_of(db: &Db, p: &InitParams) -> Result<super::Plan, sc_api::diag::Diagnos
 fn the_geometry_settles_the_defaults() {
     let db = design(unit(), "c4", 4, 8);
     let p = InitParams {
+        die_um: None,
+        core_um: None,
         pins: sc_pins::PinRequest {
             boundary: None,
             min_spacing_tracks: None,
