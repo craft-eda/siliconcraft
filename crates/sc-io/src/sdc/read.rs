@@ -1144,7 +1144,7 @@ mod tests {
         assert_eq!(text(src, &d[0]), "foreach");
         assert_eq!(text(src, &d[1]), "proc");
         assert_eq!(text(src, &d[2]), "source");
-        assert!(!d[0].message.contains("#"));
+        assert!(!d[0].message.contains('#'));
         // The command after them is still read: no SDC0004 or parse error for it, and a
         // second error after them is still found.
         let src = "source x.sdc\ncurrent_design\n";
