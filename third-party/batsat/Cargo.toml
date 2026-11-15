@@ -13,16 +13,9 @@
 edition = "2018"
 name = "batsat"
 version = "0.6.0"
-authors = [
-    "Simon Cruanes",
-    "Masaki Hara <ackie.h.gmai@gmail.com>",
-]
+authors = ["Simon Cruanes", "Masaki Hara <ackie.h.gmai@gmail.com>"]
 build = false
-exclude = [
-    "../../benchs",
-    "../../papers",
-    "../../scripts",
-]
+exclude = ["../../benchs", "../../papers", "../../scripts"]
 publish = true
 autolib = false
 autobins = false
@@ -32,10 +25,7 @@ autobenches = false
 description = "Extensible SAT solver in Rust"
 homepage = "https://github.com/c-cube/batsat"
 readme = "README.md"
-keywords = [
-    "sat",
-    "minisat",
-]
+keywords = ["sat", "minisat"]
 categories = ["algorithms"]
 license = "MIT"
 repository = "https://github.com/c-cube/batsat"
