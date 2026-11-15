@@ -28257,6 +28257,7 @@
   ],
   "issues": {
     "buffer/timeout": 926,
-    "drc_before/memory_cap": 1276
+    "drc_before/memory_cap": 1276,
+    "timing/correlate_design/timeout": 926
   }
 }
