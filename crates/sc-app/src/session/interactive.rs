@@ -446,7 +446,7 @@ impl Session {
         };
         let live = self.live_for(&flow, 0);
         live.step_begin(&step.command);
-        let mut execution = self.checked_execution(
+        let mut execution = self.run_checked_step(
             &cx,
             &flow,
             &prepared,

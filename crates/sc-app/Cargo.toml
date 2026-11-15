@@ -106,6 +106,11 @@ path = "tests/it/main.rs"
 name = "trace"
 path = "tests/trace.rs"
 
+# Own process: the global tracing subscriber, which the pool threads of the run must see.
+[[test]]
+name = "step_entry"
+path = "tests/step_entry.rs"
+
 # Own process: the global tracing subscriber, installed by `init_tracy` first.
 [[test]]
 name = "trace_tracy"

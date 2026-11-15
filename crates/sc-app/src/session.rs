@@ -995,15 +995,6 @@ impl Session {
         Ok((loaded.facts, loaded.notes))
     }
 
-    /// Runs the command of a step in the pool of the run.
-    fn exec(&mut self, cx: &RunCx, step: &Step) -> Result<Value, Diagnostic> {
-        let reg = Arc::clone(&self.reg);
-        let ctx = &mut self.ctx;
-        let span = tracing::info_span!("step", path = step.path.as_str());
-        cx.pool
-            .install(|| span.in_scope(|| run_parts(&reg, ctx, step)))
-    }
-
     /// What a query step must leave unchanged: the database itself (a command can swap
     /// `ctx.db`), the epoch, the high-water marks and the number of names (a dropped
     /// transaction still adds names).
@@ -1161,7 +1152,7 @@ impl Session {
         };
         self.ctx.db.start_step();
         self.source_changed();
-        let mut result = self.checked_execution(
+        let mut result = self.run_checked_step(
             cx,
             flow,
             p,
@@ -1195,12 +1186,19 @@ impl Session {
         )
     }
 
+    /// Runs one checked command step on the in-memory design. This is the one place that
+    /// opens the `step` span (field `path`), which the phase recording and the trace read.
+    /// It sets the environment of the step (job, knobs, seed, scratch, live output), runs
+    /// the hooks and the command in the pool of the run, applies the diagnostic policy,
+    /// checks the contract facts and saves the output. The flow runner (`run_step`) and the
+    /// interactive session (`interactive_step`) both call it; the input, the restore after
+    /// a failure and the undo history stay with the caller.
     #[allow(
         clippy::too_many_arguments,
         clippy::too_many_lines,
         reason = "shared checked step body, with boundary owned by the caller"
     )]
-    fn checked_execution(
+    fn run_checked_step(
         &mut self,
         cx: &RunCx,
         flow: &Flow,
@@ -1242,7 +1240,13 @@ impl Session {
         let mut output = None;
         let mut failed = false;
         if step.enabled {
-            match self.exec(cx, step) {
+            let reg = Arc::clone(&self.reg);
+            let ctx = &mut self.ctx;
+            let span = tracing::info_span!("step", path = step.path.as_str());
+            let ran = cx
+                .pool
+                .install(|| span.in_scope(|| run_parts(&reg, ctx, step)));
+            match ran {
                 Ok(v) => output = Some(v),
                 Err(d) => {
                     self.ctx.env.emit(d);
