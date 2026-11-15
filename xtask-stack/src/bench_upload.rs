@@ -2,13 +2,18 @@
 //!
 //! The folders below `out/corpus/<corpus>/<sweep>/` (logs, `*.output.json`, `phases.json`,
 //! netlists, DEFs, checkpoints) go to `s3://siliconcraft/ci/nightly/<stamp>/<corpus>/<sweep>/...`,
-//! with an `index.tsv` of path, bytes and SHA-256 next to them. The copy is done by `rclone`
-//! (multipart, streaming; memory is bounded by transfers times concurrency times chunk size, not
-//! by file size); this module picks the folders, builds the keys and the index and runs the
-//! process. It uses no platform crate.
+//! with an `index.tsv` of path, bytes, SHA-256 and original bytes next to them. A `.log` or
+//! `.json` file is compressed with zstd first (streamed into a temporary folder; memory does not
+//! grow with the file) and uploaded as `<name>.zst`; every other file as it is. The copy is done
+//! by `rclone` (multipart, streaming; memory is bounded by transfers times concurrency times
+//! chunk size, not by file size); this module picks the folders, compresses, builds the keys and
+//! the index and runs the process. It uses no platform crate. The compression is the `zstd`
+//! crate (MIT or Apache-2.0, release 0.13.4, maintained; `sc-tiles` uses it already, so no new
+//! package enters `Cargo.lock`), not a tool of `nix develop .#nightly`: the step then needs
+//! nothing the build does not already have.
 
 use std::fmt::Write as _;
-use std::io::Read as _;
+use std::io::{BufReader, BufWriter, Read as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -28,6 +33,13 @@ const TRANSFERS: &str = "4";
 const CHUNK: &str = "16Mi";
 /// Parts in flight per file. Memory is at most `4 * 4 * 16 MiB` plus buffers.
 const CONCURRENCY: &str = "4";
+/// The suffixes of the files that are compressed before the upload.
+const TEXT_SUFFIXES: [&str; 2] = [".log", ".json"];
+/// The suffix of a compressed file.
+const ZSTD_SUFFIX: &str = ".zst";
+/// The zstd level: the default of the library, about 3 to 4 times smaller on a log at a speed
+/// far above the disk.
+const ZSTD_LEVEL: i32 = 3;
 
 #[derive(Args)]
 pub struct Options {
@@ -66,6 +78,20 @@ pub struct Entry {
     pub path: String,
     pub abs: PathBuf,
     pub bytes: u64,
+}
+
+/// One file as it goes to the bucket: `path` is relative to the run prefix and ends in `.zst`
+/// when `abs` is the compressed copy of the file.
+#[derive(Debug)]
+pub struct Upload {
+    pub path: String,
+    /// The file to send: the original, or its compressed copy in the temporary folder.
+    pub abs: PathBuf,
+    /// The bytes sent.
+    pub bytes: u64,
+    /// The bytes of the original file.
+    pub original_bytes: u64,
+    pub compressed: bool,
 }
 
 /// `YYYYMMDDTHHMMSSZ-<target>`, as the writers name a sweep.
@@ -183,6 +209,71 @@ pub fn entries(sweeps: &[Sweep]) -> Result<Vec<Entry>> {
     Ok(out)
 }
 
+/// Whether a file is compressed before the upload: a `.log` or a `.json` file.
+fn is_text(path: &str) -> bool {
+    TEXT_SUFFIXES.iter().any(|s| path.ends_with(s))
+}
+
+/// Writes `abs` compressed with zstd to `out`, streamed: memory is the buffers of the codec,
+/// whatever the size of the file.
+fn compress(abs: &Path, out: &Path) -> Result<()> {
+    if let Some(dir) = out.parent() {
+        std::fs::create_dir_all(dir)
+            .with_context(|| format!("cannot make the folder {}", dir.display()))?;
+    }
+    let src = std::fs::File::open(abs).with_context(|| format!("cannot open {}", abs.display()))?;
+    let dst =
+        std::fs::File::create(out).with_context(|| format!("cannot write {}", out.display()))?;
+    let mut w = BufWriter::new(dst);
+    zstd::stream::copy_encode(BufReader::new(src), &mut w, ZSTD_LEVEL)
+        .with_context(|| format!("cannot compress {}", abs.display()))?;
+    w.into_inner()
+        .map_err(|e| anyhow::anyhow!("cannot write {}: {e}", out.display()))?
+        .sync_all()
+        .with_context(|| format!("cannot write {}", out.display()))?;
+    Ok(())
+}
+
+/// The files to upload: a `.log` or `.json` file is compressed into `<dir>/<path>.zst` and goes
+/// as `<path>.zst`, every other file goes as it is. In path order of the uploaded names.
+///
+/// # Errors
+/// A file that cannot be read or written, or a name with a line break (the list of plain files
+/// of a sweep has one name per line).
+pub fn stage(entries: &[Entry], dir: &Path) -> Result<Vec<Upload>> {
+    let mut out = Vec::with_capacity(entries.len());
+    for e in entries {
+        if e.path.contains('\n') {
+            bail!("the file name {:?} has a line break", e.path);
+        }
+        if is_text(&e.path) {
+            let path = format!("{}{ZSTD_SUFFIX}", e.path);
+            let abs = dir.join(&path);
+            compress(&e.abs, &abs)?;
+            let bytes = std::fs::metadata(&abs)
+                .with_context(|| format!("cannot read {}", abs.display()))?
+                .len();
+            out.push(Upload {
+                path,
+                abs,
+                bytes,
+                original_bytes: e.bytes,
+                compressed: true,
+            });
+        } else {
+            out.push(Upload {
+                path: e.path.clone(),
+                abs: e.abs.clone(),
+                bytes: e.bytes,
+                original_bytes: e.bytes,
+                compressed: false,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(out)
+}
+
 /// The key prefix of a run, with the trailing slash.
 fn prefix(stamp: &str) -> String {
     format!("{ROOT_PREFIX}{stamp}/")
@@ -190,14 +281,15 @@ fn prefix(stamp: &str) -> String {
 
 /// The object key of a file.
 #[must_use]
-pub fn key(stamp: &str, e: &Entry) -> String {
-    format!("{}{}", prefix(stamp), e.path)
+pub fn key(stamp: &str, u: &Upload) -> String {
+    format!("{}{}", prefix(stamp), u.path)
 }
 
-/// One line of `index.tsv`.
+/// One line of `index.tsv`: the uploaded path, its bytes and SHA-256, and the bytes of the file
+/// before compression (the same as the bytes of a file that was not compressed).
 #[must_use]
-pub fn index_line(path: &str, bytes: u64, sha256: &str) -> String {
-    format!("{path}\t{bytes}\t{sha256}\n")
+pub fn index_line(path: &str, bytes: u64, sha256: &str, original_bytes: u64) -> String {
+    format!("{path}\t{bytes}\t{sha256}\t{original_bytes}\n")
 }
 
 fn sha256_file(path: &Path) -> Result<String> {
@@ -220,35 +312,42 @@ fn sha256_file(path: &Path) -> Result<String> {
     }))
 }
 
-/// The text of `index.tsv`: path, bytes and SHA-256 of every file, streamed from disk.
+/// The text of `index.tsv`: path, bytes, SHA-256 and original bytes of every uploaded file,
+/// streamed from disk.
 ///
 /// # Errors
 /// A file that cannot be read.
-pub fn index_text(entries: &[Entry]) -> Result<String> {
+pub fn index_text(uploads: &[Upload]) -> Result<String> {
     let mut text = String::new();
-    for e in entries {
-        text.push_str(&index_line(&e.path, e.bytes, &sha256_file(&e.abs)?));
+    for u in uploads {
+        text.push_str(&index_line(
+            &u.path,
+            u.bytes,
+            &sha256_file(&u.abs)?,
+            u.original_bytes,
+        ));
     }
     Ok(text)
 }
 
-fn totals(stamp: &str, entries: &[Entry]) -> String {
-    let bytes: u64 = entries.iter().map(|e| e.bytes).sum();
+fn totals(stamp: &str, uploads: &[Upload]) -> String {
+    let bytes: u64 = uploads.iter().map(|u| u.bytes).sum();
+    let original: u64 = uploads.iter().map(|u| u.original_bytes).sum();
     format!(
-        "prefix: s3://{BUCKET}/{}\nfiles: {}\nbytes: {bytes}\n",
+        "prefix: s3://{BUCKET}/{}\nfiles: {}\nbytes: {bytes}\noriginal bytes: {original}\n",
         prefix(stamp),
-        entries.len()
+        uploads.len()
     )
 }
 
-/// The `--dry-run` output: key and size per file, then the totals.
+/// The `--dry-run` output: key, uploaded bytes and original bytes per file, then the totals.
 #[must_use]
-pub fn dry_run_text(stamp: &str, entries: &[Entry]) -> String {
+pub fn dry_run_text(stamp: &str, uploads: &[Upload]) -> String {
     let mut text = String::new();
-    for e in entries {
-        let _ = writeln!(text, "{}\t{}", key(stamp, e), e.bytes);
+    for u in uploads {
+        let _ = writeln!(text, "{}\t{}\t{}", key(stamp, u), u.bytes, u.original_bytes);
     }
-    text + &totals(stamp, entries)
+    text + &totals(stamp, uploads)
 }
 
 /// The `rclone` remote of the bucket: a connection string, so no config file is needed. The
@@ -259,10 +358,12 @@ fn remote(endpoint: &str) -> String {
     )
 }
 
-/// The arguments of `rclone copy <src> <bucket>/<dest>`; `dest` is a key prefix.
+/// The arguments of `rclone copy <src> <bucket>/<dest>`; `dest` is a key prefix. With
+/// `files_from` only the files named in that list (one path relative to `src` per line) are
+/// copied.
 #[must_use]
-pub fn rclone_args(src: &str, dest: &str, endpoint: &str) -> Vec<String> {
-    [
+pub fn rclone_args(src: &str, dest: &str, endpoint: &str, files_from: Option<&str>) -> Vec<String> {
+    let mut args: Vec<String> = [
         "copy",
         src,
         &format!("{}/{dest}", remote(endpoint)),
@@ -277,7 +378,12 @@ pub fn rclone_args(src: &str, dest: &str, endpoint: &str) -> Vec<String> {
         "60s",
     ]
     .map(str::to_owned)
-    .to_vec()
+    .to_vec();
+    if let Some(list) = files_from {
+        args.push("--files-from".to_owned());
+        args.push(list.to_owned());
+    }
+    args
 }
 
 fn rclone(args: &[String], key_id: &str, secret_key: &str, proxy: Option<&str>) -> Result<()> {
@@ -304,6 +410,22 @@ fn credential(name: &str) -> Result<String> {
     }
 }
 
+/// The plain files of a sweep, as the list `rclone --files-from` reads: paths relative to the
+/// sweep folder, one per line. `None` when the sweep has none.
+fn plain_list(s: &Sweep, uploads: &[Upload]) -> Option<String> {
+    let head = format!("{}/{}/", s.corpus, s.id);
+    let list: String = uploads
+        .iter()
+        .filter(|u| !u.compressed)
+        .filter_map(|u| u.path.strip_prefix(&head))
+        .fold(String::new(), |mut t, p| {
+            t.push_str(p);
+            t.push('\n');
+            t
+        });
+    (!list.is_empty()).then_some(list)
+}
+
 /// Runs the command.
 ///
 /// # Errors
@@ -316,38 +438,63 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
     };
     check_stamp(&stamp)?;
     let entries = entries(&sweeps)?;
+    // The compressed copies and the lists live here until the end of the run. The dry run makes
+    // them too: the sizes it prints are those of the compressed files.
+    let tmp = tempfile::tempdir().context("cannot make a temporary folder")?;
+    let stage_dir = tmp.path().join("stage");
+    let uploads = stage(&entries, &stage_dir)?;
     if o.dry_run {
-        print!("{}", dry_run_text(&stamp, &entries));
+        print!("{}", dry_run_text(&stamp, &uploads));
         return Ok(());
     }
     let key_id = credential("NAS_S3_ACCESS_KEY_ID")?;
     let secret_key = credential("NAS_S3_SECRET_ACCESS_KEY")?;
+    let proxy = o.proxy.as_deref();
     for s in &sweeps {
         let dest = format!("{}{}/{}", prefix(&stamp), s.corpus, s.id);
-        let src = s.dir.to_str().context("a sweep path that is not UTF-8")?;
-        rclone(
-            &rclone_args(src, &dest, &o.endpoint),
-            &key_id,
-            &secret_key,
-            o.proxy.as_deref(),
-        )?;
+        if let Some(list) = plain_list(s, &uploads) {
+            let list_file = tmp.path().join(format!("{}-{}.files", s.corpus, s.id));
+            std::fs::write(&list_file, list).context("cannot write a file list")?;
+            let src = s.dir.to_str().context("a sweep path that is not UTF-8")?;
+            let list_path = list_file
+                .to_str()
+                .context("a temporary path that is not UTF-8")?;
+            rclone(
+                &rclone_args(src, &dest, &o.endpoint, Some(list_path)),
+                &key_id,
+                &secret_key,
+                proxy,
+            )?;
+        }
+        let staged = stage_dir.join(&s.corpus).join(&s.id);
+        if staged.is_dir() {
+            let src = staged
+                .to_str()
+                .context("a temporary path that is not UTF-8")?;
+            rclone(
+                &rclone_args(src, &dest, &o.endpoint, None),
+                &key_id,
+                &secret_key,
+                proxy,
+            )?;
+        }
     }
     // The index goes last: a run with an index.tsv was uploaded completely.
-    let dir = tempfile::tempdir().context("cannot make a temporary folder")?;
-    std::fs::write(dir.path().join("index.tsv"), index_text(&entries)?)
+    let index_dir = tmp.path().join("index");
+    std::fs::create_dir_all(&index_dir).context("cannot make a temporary folder")?;
+    std::fs::write(index_dir.join("index.tsv"), index_text(&uploads)?)
         .context("cannot write index.tsv")?;
-    let src = dir
-        .path()
+    let src = index_dir
         .to_str()
         .context("a temporary path that is not UTF-8")?;
     let dest = prefix(&stamp);
     rclone(
-        &rclone_args(src, dest.trim_end_matches('/'), &o.endpoint),
+        &rclone_args(src, dest.trim_end_matches('/'), &o.endpoint, None),
         &key_id,
         &secret_key,
-        o.proxy.as_deref(),
+        proxy,
     )?;
-    print!("{}", totals(&stamp, &entries));
+    print!("{}", totals(&stamp, &uploads));
     Ok(())
 }
 
@@ -364,6 +511,10 @@ mod tests {
             (
                 "out/corpus/pulp/20261114T070000Z-sky130/spi_host.default/out/phases.json",
                 "{}",
+            ),
+            (
+                "out/corpus/pulp/20261114T070000Z-sky130/spi_host.default/placed.def",
+                "DESIGN x ;\n",
             ),
             (
                 "out/corpus/pulp/20261114T070000Z-sky130/rows.jsonl",
@@ -385,6 +536,12 @@ mod tests {
 
     fn names(s: &[Sweep]) -> Vec<String> {
         s.iter().map(|s| format!("{}/{}", s.corpus, s.id)).collect()
+    }
+
+    /// The uploads of the sweep `id` of `tree`, staged in `stage_dir`.
+    fn staged(root: &Path, stage_dir: &Path, id: &str) -> Vec<Upload> {
+        let s = sweeps(root, &[id.to_owned()]).unwrap();
+        stage(&entries(&s).unwrap(), stage_dir).unwrap()
     }
 
     #[test]
@@ -419,56 +576,124 @@ mod tests {
     }
 
     #[test]
-    fn keys_mirror_the_corpus_folder() {
+    fn keys_mirror_the_corpus_folder_and_text_files_get_the_zst_suffix() {
         let d = tempfile::tempdir().unwrap();
         tree(d.path());
-        let s = sweeps(d.path(), &["20261114T070000Z-sky130".to_owned()]).unwrap();
-        let e = entries(&s).unwrap();
-        let got: Vec<(String, u64)> = e
+        let t = tempfile::tempdir().unwrap();
+        let u = staged(d.path(), t.path(), "20261114T070000Z-sky130");
+        let got: Vec<(String, u64, bool)> = u
             .iter()
-            .map(|e| (key("20261114T070000Z", e), e.bytes))
+            .map(|u| (key("20261114T070000Z", u), u.original_bytes, u.compressed))
             .collect();
         let p = "ci/nightly/20261114T070000Z/pulp/20261114T070000Z-sky130";
         assert_eq!(
             got,
             [
-                (format!("{p}/rows.jsonl"), 4),
-                (format!("{p}/spi_host.default/out/phases.json"), 2),
-                (format!("{p}/spi_host.default/step1.log"), 3),
+                (format!("{p}/rows.jsonl"), 4, false),
+                (format!("{p}/spi_host.default/out/phases.json.zst"), 2, true),
+                (format!("{p}/spi_host.default/placed.def"), 11, false),
+                (format!("{p}/spi_host.default/step1.log.zst"), 3, true),
             ]
         );
     }
 
     #[test]
-    fn index_lines_are_tab_separated() {
+    fn a_compressed_file_decompresses_to_the_original_bytes() {
+        let d = tempfile::tempdir().unwrap();
+        let big: Vec<u8> = (0..300_000u32)
+            .flat_map(|i| format!("line {i} of a log\n").into_bytes())
+            .collect();
+        let f = d
+            .path()
+            .join("out/corpus/pulp/20261114T070000Z-sky130/v/big.log");
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(&f, &big).unwrap();
+        let t = tempfile::tempdir().unwrap();
+        let u = staged(d.path(), t.path(), "20261114T070000Z-sky130");
+        assert_eq!(u.len(), 1);
+        assert_eq!(u[0].path, "pulp/20261114T070000Z-sky130/v/big.log.zst");
+        assert_eq!(u[0].original_bytes, big.len() as u64);
+        let packed = std::fs::read(&u[0].abs).unwrap();
+        assert_eq!(u[0].bytes, packed.len() as u64);
+        assert!(packed.len() < big.len() / 4, "{}", packed.len());
+        assert_eq!(zstd::stream::decode_all(&packed[..]).unwrap(), big);
+    }
+
+    #[test]
+    fn index_lines_have_the_uploaded_and_the_original_bytes() {
         assert_eq!(
-            index_line("pulp/s/a.log", 3, "ab12"),
-            "pulp/s/a.log\t3\tab12\n"
+            index_line("pulp/s/a.log.zst", 9, "ab12", 30),
+            "pulp/s/a.log.zst\t9\tab12\t30\n"
         );
         let d = tempfile::tempdir().unwrap();
         tree(d.path());
-        let s = sweeps(d.path(), &["20261114T070500Z-elaborate".to_owned()]).unwrap();
-        let e = entries(&s).unwrap();
+        let t = tempfile::tempdir().unwrap();
+        let u = staged(d.path(), t.path(), "20261114T070000Z-sky130");
+        let packed = std::fs::read(&u[3].abs).unwrap();
+        let sha: String = Sha256::digest(&packed)
+            .iter()
+            .fold(String::new(), |mut s, b| {
+                let _ = write!(s, "{b:02x}");
+                s
+            });
+        let p = "pulp/20261114T070000Z-sky130";
+        let text = index_text(&u).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 4);
+        // A file that is not compressed: its own bytes and hash, twice the same size.
         assert_eq!(
-            index_text(&e).unwrap(),
-            "rtl-bench/20261114T070500Z-elaborate/a.json\t5\t5994471abb01112afcc18159f6cc74b4f511b99806da59b3caf5a9c173cacfc5\n"
+            lines[2],
+            format!(
+                "{p}/spi_host.default/placed.def\t11\t{}\t11",
+                "727aa11878a5dd07eaf3d52917f88f97b3c81678b8ccb0d48eb6d92300560816"
+            )
+        );
+        // A compressed one: the bytes and hash of the `.zst`, the size of the log.
+        assert_eq!(
+            lines[3],
+            format!(
+                "{p}/spi_host.default/step1.log.zst\t{}\t{sha}\t3",
+                packed.len()
+            )
         );
     }
 
     #[test]
-    fn dry_run_prints_keys_sizes_and_totals() {
+    fn dry_run_prints_keys_both_sizes_and_totals() {
         let d = tempfile::tempdir().unwrap();
         tree(d.path());
-        let s = sweeps(d.path(), &["20261114T070000Z-sky130".to_owned()]).unwrap();
-        let e = entries(&s).unwrap();
-        let p = "ci/nightly/20261114T070000Z/pulp/20261114T070000Z-sky130";
+        let t = tempfile::tempdir().unwrap();
+        let u = staged(d.path(), t.path(), "20261114T070000Z-sky130");
+        let (phases, step) = (u[1].bytes, u[3].bytes);
+        let base = "ci/nightly/20261114T070000Z/pulp/20261114T070000Z-sky130";
+        let total = 4 + phases + 11 + step;
         assert_eq!(
-            dry_run_text("20261114T070000Z", &e),
+            dry_run_text("20261114T070000Z", &u),
             format!(
-                "{p}/rows.jsonl\t4\n{p}/spi_host.default/out/phases.json\t2\n{p}/spi_host.default/step1.log\t3\n\
-                 prefix: s3://siliconcraft/ci/nightly/20261114T070000Z/\nfiles: 3\nbytes: 9\n"
+                "{base}/rows.jsonl\t4\t4\n{base}/spi_host.default/out/phases.json.zst\t{phases}\t2\n\
+                 {base}/spi_host.default/placed.def\t11\t11\n{base}/spi_host.default/step1.log.zst\t{step}\t3\n\
+                 prefix: s3://siliconcraft/ci/nightly/20261114T070000Z/\nfiles: 4\nbytes: {total}\noriginal bytes: 20\n"
             )
         );
+    }
+
+    #[test]
+    fn the_plain_files_of_a_sweep_are_listed_relative_to_its_folder() {
+        let d = tempfile::tempdir().unwrap();
+        tree(d.path());
+        let t = tempfile::tempdir().unwrap();
+        let id = "20261114T070000Z-sky130";
+        let u = staged(d.path(), t.path(), id);
+        let s = sweeps(d.path(), &[id.to_owned()]).unwrap();
+        assert_eq!(
+            plain_list(&s[0], &u).unwrap(),
+            "rows.jsonl\nspi_host.default/placed.def\n"
+        );
+        // A sweep with text files only has no plain files.
+        let id = "20261114T070500Z-elaborate";
+        let u = staged(d.path(), t.path(), id);
+        let s = sweeps(d.path(), &[id.to_owned()]).unwrap();
+        assert_eq!(plain_list(&s[0], &u), None);
     }
 
     #[test]
@@ -482,7 +707,7 @@ mod tests {
 
     #[test]
     fn rclone_gets_the_endpoint_and_the_bounds() {
-        let a = rclone_args("/x/out", "ci/nightly/S/pulp/sw", "http://nas:3900");
+        let a = rclone_args("/x/out", "ci/nightly/S/pulp/sw", "http://nas:3900", None);
         assert_eq!(
             a,
             [
@@ -500,5 +725,7 @@ mod tests {
                 "60s"
             ]
         );
+        let b = rclone_args("/x/out", "p", "http://nas:3900", Some("/t/list"));
+        assert_eq!(b[b.len() - 2..], ["--files-from", "/t/list"]);
     }
 }

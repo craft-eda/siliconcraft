@@ -7667,6 +7667,7 @@ dependencies = [
  "tempfile",
  "toml",
  "xtask",
+ "zstd",
 ]
 
 [[package]]

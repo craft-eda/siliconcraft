@@ -53,6 +53,8 @@ sha2 = "0.11.0"
 tempfile = "3.27.0"
 toml = "1.1.7"
 xtask = { path = "../xtask" }
+# `bench upload` compresses the `.log` and `.json` files of the run folders (the version of `sc-tiles`).
+zstd = { version = "0.13.3", default-features = false }
 
 [dev-dependencies]
 sc-io = { path = "../crates/sc-io", features = ["testing"] }
