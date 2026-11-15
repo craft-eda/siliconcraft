@@ -79,6 +79,8 @@ pub const CONSTANTS_PROPAGATED: Code = Code::note("TIM0111");
 pub const CASE_CONFLICT: Code = Code::warning("TIM0112");
 /// A case analysis value on a pin that has no net.
 pub const CASE_UNCONNECTED: Code = Code::note("TIM0113");
+/// Bidirectional pins are timed as a driver and a receiver apart.
+pub const BIDIRECT_SPLIT: Code = Code::note("TIM0114");
 
 /// A constraint query or name resolves to nothing.
 pub const QUERY_EMPTY: Code = Code::error("TIM0201");
@@ -1170,6 +1172,20 @@ pub const CODES: &[CodeInfo] = &[
                       and names the first pins. Severity: note.",
     },
     CodeInfo {
+        code: BIDIRECT_SPLIT,
+        summary: "bidirectional pins timed as a driver and a receiver",
+        explanation: "The port of a pad is bidirectional, and so is the pin of the pad cell \
+                      on its net. A path that the cell drives into the pin does not go on \
+                      from the pin into the cell: the pin is a driver and a receiver apart, \
+                      as OpenSTA does when `sta_bidirect_inst_paths_enabled` is off. The \
+                      cell arcs into the pin end at its driver, which drives the port (an \
+                      endpoint of the output delay) and the other loads of the net, and the \
+                      paths that the port feeds go through the pin into the cell. The message \
+                      gives the count of the pins and names the first. The knob \
+                      `timing.bidirect_inst_paths` turns the paths into the cell on, and the \
+                      loops that follow are broken (`TIM0103`). Severity: note.",
+    },
+    CodeInfo {
         code: NO_LAUNCH,
         summary: "endpoints not timed: no launch reaches them",
         explanation: "These endpoints have a capture clock, but no startpoint with a clock \
@@ -1679,26 +1695,26 @@ mod tests {
             [
                 "TIM0001", "TIM0003", "TIM0101", "TIM0102", "TIM0103", "TIM0104", "TIM0105",
                 "TIM0106", "TIM0107", "TIM0108", "TIM0109", "TIM0110", "TIM0111", "TIM0112",
-                "TIM0113", "TIM0201", "TIM0202", "TIM0204", "TIM0205", "TIM0207", "TIM0208",
-                "TIM0209", "TIM0210", "TIM0211", "TIM0212", "TIM0213", "TIM0214", "TIM0215",
-                "TIM0216", "TIM0217", "TIM0218", "TIM0219", "TIM0220", "TIM0221", "TIM0222",
-                "TIM0223", "TIM0224", "TIM0225", "TIM0226", "TIM0227", "TIM0228", "TIM0229",
-                "TIM0230", "TIM0231", "TIM0251", "TIM0252", "TIM0253", "TIM0254", "TIM0255",
-                "TIM0256", "TIM0257", "TIM0270", "TIM0271", "TIM0272", "TIM0273", "TIM0274",
-                "TIM0275", "TIM0276", "TIM0277", "TIM0278", "TIM0279", "TIM0280", "TIM0281",
-                "TIM0282", "TIM0283", "TIM0284", "TIM0285", "TIM0286", "TIM0287", "TIM0288",
-                "TIM0302", "TIM0303", "TIM0304", "TIM0305", "TIM0306", "TIM0307", "TIM0308",
-                "TIM0309", "TIM0401", "TIM0403", "TIM0404", "TIM0405", "TIM0406", "TIM0407",
-                "TIM0408", "TIM0409", "TIM0410", "TIM0411", "TIM0413", "TIM0414", "TIM0415",
-                "TIM0416", "TIM0417", "TIM0418", "TIM0419", "TIM0420", "TIM0421", "TIM0422",
-                "TIM0501", "TIM0503", "TIM0504", "TIM0505", "TIM0506", "TIM0507", "TIM0508",
-                "TIM0509", "TIM0510", "TIM0511", "TIM0512", "TIM0513", "TIM0514", "TIM0515",
-                "TIM0516", "TIM0601", "TIM0602", "TIM0603", "TIM0604", "TIM0605", "TIM0606",
-                "TIM0607", "TIM0609", "TIM0610", "TIM0611", "TIM0612", "TIM0701", "TIM0702",
-                "TIM0703", "TIM0704", "TIM0705", "TIM0706", "TIM0707", "TIM0708", "TIM0709",
-                "TIM0710", "TIM0711", "TIM0712", "TIM0713", "TIM0714", "TIM0715", "TIM0716",
-                "TIM0718", "TIM0719", "TIM0720", "TIM0721", "TIM0722", "TIM0723", "TIM0724",
-                "TIM0725", "TIM0726", "TIM0727", "TIM0728", "TIM0729"
+                "TIM0113", "TIM0114", "TIM0201", "TIM0202", "TIM0204", "TIM0205", "TIM0207",
+                "TIM0208", "TIM0209", "TIM0210", "TIM0211", "TIM0212", "TIM0213", "TIM0214",
+                "TIM0215", "TIM0216", "TIM0217", "TIM0218", "TIM0219", "TIM0220", "TIM0221",
+                "TIM0222", "TIM0223", "TIM0224", "TIM0225", "TIM0226", "TIM0227", "TIM0228",
+                "TIM0229", "TIM0230", "TIM0231", "TIM0251", "TIM0252", "TIM0253", "TIM0254",
+                "TIM0255", "TIM0256", "TIM0257", "TIM0270", "TIM0271", "TIM0272", "TIM0273",
+                "TIM0274", "TIM0275", "TIM0276", "TIM0277", "TIM0278", "TIM0279", "TIM0280",
+                "TIM0281", "TIM0282", "TIM0283", "TIM0284", "TIM0285", "TIM0286", "TIM0287",
+                "TIM0288", "TIM0302", "TIM0303", "TIM0304", "TIM0305", "TIM0306", "TIM0307",
+                "TIM0308", "TIM0309", "TIM0401", "TIM0403", "TIM0404", "TIM0405", "TIM0406",
+                "TIM0407", "TIM0408", "TIM0409", "TIM0410", "TIM0411", "TIM0413", "TIM0414",
+                "TIM0415", "TIM0416", "TIM0417", "TIM0418", "TIM0419", "TIM0420", "TIM0421",
+                "TIM0422", "TIM0501", "TIM0503", "TIM0504", "TIM0505", "TIM0506", "TIM0507",
+                "TIM0508", "TIM0509", "TIM0510", "TIM0511", "TIM0512", "TIM0513", "TIM0514",
+                "TIM0515", "TIM0516", "TIM0601", "TIM0602", "TIM0603", "TIM0604", "TIM0605",
+                "TIM0606", "TIM0607", "TIM0609", "TIM0610", "TIM0611", "TIM0612", "TIM0701",
+                "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706", "TIM0707", "TIM0708",
+                "TIM0709", "TIM0710", "TIM0711", "TIM0712", "TIM0713", "TIM0714", "TIM0715",
+                "TIM0716", "TIM0718", "TIM0719", "TIM0720", "TIM0721", "TIM0722", "TIM0723",
+                "TIM0724", "TIM0725", "TIM0726", "TIM0727", "TIM0728", "TIM0729"
             ]
         );
     }

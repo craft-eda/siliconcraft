@@ -561,3 +561,151 @@ fn empty_input_has_no_levels() {
     assert_eq!(diags, []);
     assert_eq!((g.vertices(), g.levels()), (0, 0));
 }
+
+/// A pad: the port `io` and the bidirectional pin of the pad cell are on one net. The cell
+/// drives the pin (`out_i` to `pin`) and reads it (`pin` to `in_o`), and the chip logic reads
+/// `in_o` and drives `out_i` through an inverter: a loop with one vertex for the pin.
+fn pad() -> (Toy, [SrcPin; 3]) {
+    use crate::source::PinKind;
+    let mut t = Toy::default();
+    let io = t.add_pin("io", PinKind::InOutPort, None);
+    let c = t.cell(vec![
+        (0, 1, crate::testdb::LINE),
+        (1, 2, crate::testdb::LINE),
+    ]);
+    let out_i = t.add_pin("pad/out_i", PinKind::CellIn, Some((c, 0)));
+    let pin = t.add_pin("pad/inout_io", PinKind::CellInOut, Some((c, 1)));
+    let in_o = t.add_pin("pad/in_o", PinKind::CellOut, Some((c, 2)));
+    let (a, y) = t.inv("u_inv");
+    t.add_net("pad_net", Some(io), &[pin]);
+    t.add_net("in_net", Some(in_o), &[a]);
+    t.add_net("out_net", Some(y), &[out_i]);
+    (t, [io, pin, out_i])
+}
+
+fn build_pad(bidirect_inst_paths: bool) -> (Toy, [SrcPin; 3], Graph, Vec<Diagnostic>) {
+    let (t, pins) = pad();
+    let (g, d) = Graph::build_with(
+        &t.input,
+        &PackedLib::default(),
+        &Job::new(None),
+        &t,
+        0.0,
+        false,
+        bidirect_inst_paths,
+    )
+    .unwrap();
+    (t, pins, g, d)
+}
+
+#[test]
+fn a_pad_pin_is_one_vertex_when_the_paths_into_the_cell_are_on_and_its_loop_is_broken() {
+    let (_, _, g, d) = build_pad(true);
+    assert!(g.loops);
+    assert_eq!(g.shadows.len(), 0);
+    let codes: Vec<&str> = d.iter().map(|d| d.code().as_str()).collect();
+    assert_eq!(codes, ["TIM0103"], "{d:?}");
+}
+
+#[test]
+fn a_pad_pin_is_a_driver_and_a_receiver_apart_and_has_no_loop() {
+    let (t, [io, pin, out_i], g, d) = build_pad(false);
+    assert!(!g.loops);
+    let codes: Vec<&str> = d.iter().map(|d| d.code().as_str()).collect();
+    assert_eq!(codes, ["TIM0114"], "{d:?}");
+    assert!(
+        d[0].message.contains("1 bidirectional pins of pads")
+            && d[0].message.contains("pad/inout_io"),
+        "{}",
+        d[0].message
+    );
+    // The port and the pin split: the port ends the paths that drive it in a vertex of its own,
+    // and the vertex of the pin is the one the paths from the port go through.
+    assert_eq!(g.shadows.len(), 2);
+    let (v_io, v_pin) = (g.vertex(io).unwrap(), g.vertex(pin).unwrap());
+    let end = g.end_vertex(io).unwrap();
+    assert_ne!(end, v_io);
+    // The names are those of the pins that were split.
+    assert_eq!(g.vertex_src[end as usize], io);
+    let drive = g.shadows.iter().find(|s| !s.end).map(|s| s.vertex).unwrap();
+    assert_eq!(g.vertex_src[drive as usize], pin);
+    assert_ne!(drive, v_pin);
+    let from_to = |v: u32, fan_in: bool| -> Vec<(u32, u32)> {
+        let row = if fan_in {
+            g.fanin.row(v as usize)
+        } else {
+            g.fanout.row(v as usize)
+        };
+        row.iter()
+            .map(|a| (g.arcs.from[a.0 as usize], g.arcs.to[a.0 as usize]))
+            .collect()
+    };
+    // The pin takes the paths of the port, and goes on into the cell, through `in_o`.
+    let in_o = u32::try_from(
+        g.vertex_src
+            .iter()
+            .position(|&s| crate::source::Names::pin(&t, s) == "pad/in_o")
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(from_to(v_pin, true), [(v_io, v_pin)]);
+    assert_eq!(from_to(v_pin, false), [(v_pin, in_o)]);
+    // The cell drives the driver side of the pin, which drives the end of the port.
+    let v_out = g.vertex(out_i).unwrap();
+    assert_eq!(from_to(drive, true), [(v_out, drive)]);
+    assert_eq!(from_to(drive, false), [(drive, end)]);
+    assert_eq!(from_to(end, false).len(), 0);
+    assert_eq!(from_to(v_io, true).len(), 0);
+}
+
+/// The net of the pad has a cell output on it as well, an analog pin: it drives the net, the
+/// port and the pad pin are sinks, and the loop through the pad is still there with one vertex
+/// for the pin. The driver side of the pin drives the port, which ends the paths.
+#[test]
+fn a_pad_net_that_a_cell_output_drives_splits_the_pin_and_keeps_the_port_as_it_is() {
+    use crate::source::PinKind;
+    let mut t = Toy::default();
+    let io = t.add_pin("io", PinKind::InOutPort, None);
+    let (_, analog) = t.inv("u_analog");
+    let c = t.cell(vec![
+        (0, 1, crate::testdb::LINE),
+        (1, 2, crate::testdb::LINE),
+    ]);
+    let out_i = t.add_pin("pad/out_i", PinKind::CellIn, Some((c, 0)));
+    let pin = t.add_pin("pad/inout_io", PinKind::CellInOut, Some((c, 1)));
+    let in_o = t.add_pin("pad/in_o", PinKind::CellOut, Some((c, 2)));
+    let (a, y) = t.inv("u_inv");
+    t.add_net("pad_net", Some(analog), &[io, pin]);
+    t.add_net("in_net", Some(in_o), &[a]);
+    t.add_net("out_net", Some(y), &[out_i]);
+    let build = |bidirect| {
+        Graph::build_with(
+            &t.input,
+            &PackedLib::default(),
+            &Job::new(None),
+            &t,
+            0.0,
+            false,
+            bidirect,
+        )
+        .unwrap()
+    };
+    let (g, d) = build(true);
+    assert!(g.loops, "{d:?}");
+    let (g, d) = build(false);
+    assert!(!g.loops, "{d:?}");
+    // The port is no start here and gets no end vertex of its own: it is a sink.
+    assert_eq!(g.end_vertex(io), None);
+    assert_eq!(g.shadows.len(), 1);
+    let drive = g.shadows[0].vertex;
+    let v_io = g.vertex(io).unwrap();
+    let to: Vec<u32> = g
+        .fanout
+        .row(drive as usize)
+        .iter()
+        .map(|a| g.arcs.to[a.0 as usize])
+        .collect();
+    assert_eq!(to, [v_io]);
+    assert_eq!(g.fanout.row(v_io as usize).len(), 0);
+    let _ = pin;
+}

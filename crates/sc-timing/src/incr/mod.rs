@@ -305,7 +305,11 @@ impl Timer {
         // The moves evaluated so far are compared with this sync, before it patches anything.
         let check = self.take_cone_check(&snap, changes.as_ref());
         let cone_stats = self.cone_stats;
+        // A graph that split bidirectional pins has vertices that no patch knows: it is built
+        // again (see `graph::bidir`).
+        let split = !self.graph.shadows.is_empty();
         let plan = match (changes, self.src.as_netlist_mut()) {
+            (Some(_), Some(_)) if split => Plan::Rebuild(Rebuild::Topology),
             (Some(d), Some(nl)) => {
                 let reached = |m| nl.reaches(m);
                 classify(

@@ -25,6 +25,7 @@ use crate::delay::ArcModel;
 use crate::source::SrcPin;
 use crate::types::{ArcId, NetIdx};
 
+pub mod bidir;
 pub mod build;
 pub mod index_build;
 pub mod layout;
@@ -214,6 +215,9 @@ pub struct Graph {
     pub vertex_src: Vec<SrcPin>,
     /// The vertex of each source pin ID, or [`NONE`].
     pub src_vertex: Vec<u32>,
+    /// The vertices that stand for a split bidirectional pin, ascending by vertex (see
+    /// `bidir`). Each has the source pin of the pin it splits, which stays the vertex of the pin.
+    pub shadows: Vec<bidir::ShadowVertex>,
     /// The nets.
     pub nets: NetTable,
     /// The vertices that case analysis gave a value on a sink pin (not a driver), ascending:
@@ -321,6 +325,16 @@ impl Graph {
     #[must_use]
     pub fn level_range(&self, level: usize) -> std::ops::Range<u32> {
         self.level_start[level]..self.level_start[level + 1]
+    }
+
+    /// The vertex where the paths that drive the port `pin` end, when the graph split a
+    /// bidirectional port: the port itself starts the paths that it feeds.
+    #[must_use]
+    pub fn end_vertex(&self, pin: SrcPin) -> Option<u32> {
+        self.shadows
+            .iter()
+            .find(|s| s.end && s.real == pin)
+            .map(|s| s.vertex)
     }
 
     /// The vertex of a source pin, if the graph has one.

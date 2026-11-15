@@ -697,7 +697,13 @@ fn an_inout_sink_behind_an_inserted_buffer_is_sorted_again() {
         leaf(t, top, "z", zio, &[("A", n0), ("IO", n1)]);
         leaf(t, top, "s", buf, &[("A", n1), ("Y", n2)]);
     });
-    let mut t = timer(&fx.db, &knobs(0.125, 1.0));
+    // One vertex for the pin, as the patch of such a sink is about (a graph that split the pin
+    // is built again on a sync).
+    let k = crate::TimingKnobs {
+        bidirect_inst_paths: true,
+        ..knobs(0.125, 1.0)
+    };
+    let mut t = timer(&fx.db, &k);
     let (io, a) = (t.vertex("z/IO").unwrap(), t.vertex("s/A").unwrap());
     let level = |t: &Timer, v: crate::VertexId| t.graph().vlevel[v.0 as usize];
     assert_eq!(level(&t, io), level(&t, a));

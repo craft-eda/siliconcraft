@@ -372,6 +372,23 @@ fn tbuf() -> sc_db::library::Master {
     )
 }
 
+/// The cell of a pad: `A` (0) drives the bidirectional pin `IO` (1), and `IO` drives `Y` (2).
+fn bidir() -> sc_db::library::Master {
+    use sc_db::library::PinDirection::{Inout, Input, Output};
+    master(
+        "BIO",
+        vec![
+            pin("A", Input, 2.0, None, None),
+            pin("IO", Inout, 2.0, None, None),
+            pin("Y", Output, 0.0, None, None),
+        ],
+        vec![
+            arc(0, 1, ArcKind::Combinational, Sense::Positive, inv_tables()),
+            arc(1, 2, ArcKind::Combinational, Sense::Positive, inv_tables()),
+        ],
+    )
+}
+
 /// A latch: `D` (0), `G` (1), `Q` (2).
 fn latch() -> sc_db::library::Master {
     latch_with("LAT", inv_tables())
@@ -427,7 +444,7 @@ fn shaped(mut p: MasterPin) -> MasterPin {
     p
 }
 
-/// The library, in name order: `AND2`, `DFF`, `DFFN`, `DFFR` (recovery, removal and minimum
+/// The library, in name order: `AND2`, `BIO` (a pad cell), `DFF`, `DFFN`, `DFFR` (recovery, removal and minimum
 /// pulse width checks), `DFFS` (no hold arc), `ICG`, `INV`, `LAT`, `LATF` (a latch whose
 /// data-to-output delay falls with the slew), `NU`, `OR2`, `RO` (rising output edge only),
 /// `TBUF` (a three-state buffer), `TIEHI`, `TIELO`. `AND2`, `OR2` and `INV` have their Liberty function.
@@ -459,6 +476,7 @@ pub(crate) fn libs_with_estimated(names: &[&str]) -> LibSet {
         Thresholds::default(),
         vec![
             gate2("AND2"),
+            bidir(),
             flop("DFF", false),
             flop("DFFN", true),
             flop_reset(),
@@ -539,8 +557,8 @@ pub(crate) fn design_db(insts: Insts<'_>, ports: Ports<'_>) -> Db {
 
 pub(crate) fn design_db_in(libs: LibSet, insts: Insts<'_>, ports: Ports<'_>) -> Db {
     let cells: Vec<(String, LibCellId)> = [
-        "AND2", "DFF", "DFFN", "DFFR", "DFFS", "ICG", "INV", "LAT", "LATF", "NU", "OR2", "RO",
-        "TBUF", "TIEHI", "TIELO",
+        "AND2", "BIO", "DFF", "DFFN", "DFFR", "DFFS", "ICG", "INV", "LAT", "LATF", "NU", "OR2",
+        "RO", "TBUF", "TIEHI", "TIELO",
     ]
     .iter()
     .map(|n| ((*n).to_owned(), libs.cell(n).unwrap()))

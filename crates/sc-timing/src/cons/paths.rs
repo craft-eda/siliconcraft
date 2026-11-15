@@ -581,7 +581,12 @@ impl Cx<'_> {
                 }
                 Obj::Src(ObjRef::Port(p) | ObjRef::Pin(p)) => {
                     let name = self.src.name(ObjRef::Pin(p));
-                    let Some(v) = self.g.vertex(p).map(VertexId) else {
+                    // The paths that drive a split bidirectional port end at a vertex of their own.
+                    let found = match role {
+                        Role::To => self.g.end_vertex(p).or_else(|| self.g.vertex(p)),
+                        _ => self.g.vertex(p),
+                    };
+                    let Some(v) = found.map(VertexId) else {
                         self.off_graph(k, c, role, &format!("pin `{name}`"));
                         continue;
                     };

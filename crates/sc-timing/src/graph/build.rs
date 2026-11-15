@@ -23,11 +23,12 @@ use sc_kernel::{
     for_ranges_mut, map_range, row_offsets, scatter, sort_by_key,
 };
 
+use super::bidir::{self, DRIVE_PIN, Shadow, ShadowNames, ShadowVertex};
 use super::index_build::{GraphIndex, parallel_index};
 use super::loops::levels_and_loops;
 use super::{ArcKind, ArcTable, Graph, NO_PIN, NONE, NetTable, Rows};
 use crate::build::checkpoint;
-use crate::codes::{FLOATING_NET, INVARIANT, PRESET_CLEAR_OFF};
+use crate::codes::{BIDIRECT_SPLIT, FLOATING_NET, INVARIANT, PRESET_CLEAR_OFF};
 use crate::delay::{ArcModel, PackedLib};
 use crate::source::{CellModel, GraphInput, Names, SrcPin};
 use crate::types::{ArcId, NetIdx};
@@ -98,8 +99,9 @@ fn role(kind: LibArcKind, latch: bool, preset_clear: bool) -> Role {
 }
 
 impl Graph {
-    /// Builds the graph of `input` with no spare slots and without the preset and clear arcs:
-    /// [`Graph::build_with`] with a spare fraction of 0 and `preset_clear` false.
+    /// Builds the graph of `input` with no spare slots, without the preset and clear arcs and
+    /// with one vertex for each bidirectional pin: [`Graph::build_with`] with a spare fraction
+    /// of 0, `preset_clear` false and `bidirect_inst_paths` true.
     ///
     /// # Errors
     /// As [`Graph::build_with`].
@@ -109,13 +111,16 @@ impl Graph {
         job: &Job,
         names: &dyn Names,
     ) -> Result<(Graph, Vec<Diagnostic>), Diagnostic> {
-        Graph::build_with(input, lib, job, names, 0.0, false)
+        Graph::build_with(input, lib, job, names, 0.0, false, true)
     }
 
     /// Builds the graph of `input`, each level range followed by `ceil(len * spare)` spare
     /// slots (`timing.level_spare`). The asynchronous preset and clear arcs are delay arcs when
     /// `preset_clear` is set (`timing.preset_clear_arcs`) and left out otherwise, with one
     /// folded `TIM0110`.
+    ///
+    /// With `bidirect_inst_paths` off, the bidirectional pins of pads are split (see `bidir`,
+    /// `TIM0114`); with it on a pin is one vertex.
     ///
     /// The diagnostics are `TIM0103` for each loop that was broken and one folded `TIM0105`
     /// for nets with sinks and no driver. A cell arc whose pins are not both in the graph (a pin
@@ -137,7 +142,27 @@ impl Graph {
         names: &dyn Names,
         spare: f64,
         preset_clear: bool,
+        bidirect_inst_paths: bool,
     ) -> Result<(Graph, Vec<Diagnostic>), Diagnostic> {
+        let expanded = if bidirect_inst_paths {
+            None
+        } else {
+            bidir::expand(input, lib)
+        };
+        let (input, shadows): (&GraphInput, &[Shadow]) = match &expanded {
+            Some((i, s)) => (i, s),
+            None => (input, &[]),
+        };
+        let shadow_names;
+        let names: &dyn Names = if shadows.is_empty() {
+            names
+        } else {
+            shadow_names = ShadowNames {
+                inner: names,
+                shadows,
+            };
+            &shadow_names
+        };
         let n = input.pins.len();
         let mut diags = Vec::new();
         let GraphIndex {
@@ -191,6 +216,9 @@ impl Graph {
                 .ok()
                 .map(|i| row[i].1)
         };
+        // The pin that an arc ends at: the driver side of a split pin when the cell has one.
+        let find_to =
+            |c: usize, k: u16| -> Option<u32> { find(c, k | DRIVE_PIN).or_else(|| find(c, k)) };
         job.charge(n as u64)?;
 
         // A cell library lacks is an error, at the lowest cell.
@@ -214,7 +242,8 @@ impl Graph {
                     let rec = &lib.cells[id.raw() as usize];
                     for a in rec.arcs.clone() {
                         let ar = &lib.arcs[a as usize];
-                        let (Some(f), Some(t)) = (find(c, ar.from_pin), find(c, ar.to_pin)) else {
+                        let (Some(f), Some(t)) = (find(c, ar.from_pin), find_to(c, ar.to_pin))
+                        else {
                             continue;
                         };
                         match role(ar.kind, rec.latch, preset_clear) {
@@ -228,7 +257,7 @@ impl Graph {
                 }
                 CellModel::Arcs(list) => {
                     for (k, &(from, to, _)) in list.iter().enumerate() {
-                        if let (Some(f), Some(t)) = (find(c, from), find(c, to)) {
+                        if let (Some(f), Some(t)) = (find(c, from), find_to(c, to)) {
                             visit(f, t, RowRole::Delay, u32::try_from(k).unwrap_or(NONE));
                         }
                     }
@@ -324,7 +353,7 @@ impl Graph {
             let rec = &input.pins[pos_of[driver.0 as usize] as usize];
             let cell_pin = match (rec.cell, rec.lib_pin) {
                 (Some(c), Some(k)) => match &input.cells[c as usize].model {
-                    CellModel::Lib(id) => Some((*id, k)),
+                    CellModel::Lib(id) => Some((*id, k & !DRIVE_PIN)),
                     CellModel::Arcs(_) => None,
                 },
                 _ => None,
@@ -526,7 +555,39 @@ impl Graph {
         let vertex_src: Vec<SrcPin> = map_range(total_v, |v| SrcPin(raw_src[v]));
         drop(raw_src);
         let vlevel = scatter(total_v, NONE, n, |p| Some((vertex_of[p], level[p])));
-        let src_vertex = scatter(max_id, NONE, n, |p| Some((src[p].0, vertex_of[p])));
+        let mut src_vertex = scatter(max_id, NONE, n, |p| Some((src[p].0, vertex_of[p])));
+        // A pin that was split keeps its identity: the vertices of the pins that were added
+        // have the source pin of the pin they split, and only that one has a vertex of its own.
+        let mut vertex_src = vertex_src;
+        let mut split: Vec<ShadowVertex> = Vec::with_capacity(shadows.len());
+        for s in shadows {
+            let v = vertex_of[pos_of[s.id.0 as usize] as usize];
+            vertex_src[v as usize] = s.real;
+            split.push(ShadowVertex {
+                vertex: v,
+                real: s.real,
+                end: s.end,
+            });
+        }
+        if let Some(first) = shadows.first() {
+            src_vertex.truncate(first.id.0 as usize);
+            split.sort_unstable_by_key(|s| s.vertex);
+            diags.push(Diagnostic::new(
+                BIDIRECT_SPLIT,
+                format!(
+                    "{} bidirectional pins of pads are timed as a driver and a receiver \
+                     apart: a path that the cell drives into the pin does not go on into \
+                     the cell (`timing.bidirect_inst_paths` is off); first: `{}`",
+                    shadows.iter().filter(|s| !s.end).count(),
+                    names.pin(
+                        shadows
+                            .iter()
+                            .find(|s| !s.end)
+                            .map_or(first.real, |s| s.real)
+                    ),
+                ),
+            ));
+        }
         job.charge(n as u64)?;
         Ok((
             Graph {
@@ -542,6 +603,7 @@ impl Graph {
                 models,
                 vertex_src,
                 src_vertex,
+                shadows: split,
                 nets,
                 sink_const: Vec::new(),
                 derived: false,

@@ -70,6 +70,13 @@ sc_api::knobs! {
         /// OpenSTA (`sta_preset_clear_arcs_enabled`, default 0): the arcs are left out
         /// (`TIM0110`) and a reset path ends at the reset pin.
         preset_clear_arcs: bool = false, any, literature("OpenSTA documentation, Variables, sta_preset_clear_arcs_enabled, default 0"), experimental, semantic;
+        /// Whether a path goes on from a bidirectional pin back into its own cell, as through the
+        /// pad of a port that the cell drives and reads. Off, as in the documented default of
+        /// OpenSTA (`sta_bidirect_inst_paths_enabled`, default 0): the pin is a driver and a
+        /// receiver apart (`TIM0114`), a path that the cell drives into the pin ends there or
+        /// at the port, and the paths that the port feeds start at the pin. On, the pin is one
+        /// vertex, and the loops that this makes are broken (`TIM0103`).
+        bidirect_inst_paths: bool = false, any, literature("OpenSTA, include/sta/Variables.hh, bidirect_inst_paths_enabled_, default false; Tcl variable sta_bidirect_inst_paths_enabled"), experimental, semantic;
         /// The most paths a path query returns for one endpoint. A path is the worst path of one
         /// launch tag and one edge at the endpoint, so the number cannot exceed what the endpoint
         /// has. Fixed by convention, not measured.

@@ -565,6 +565,7 @@ impl Timer {
             src.names(),
             knobs.level_spare,
             knobs.preset_clear_arcs,
+            knobs.bidirect_inst_paths,
         )?;
         diags.extend(gd);
         let lines = graph

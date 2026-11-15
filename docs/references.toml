@@ -534,6 +534,11 @@ title = "Variables"
 publisher = "OpenSTA documentation"
 url = "https://opensta.readthedocs.io/en/latest/Variables/"
 
+[opensta-variables-source]
+title = "include/sta/Variables.hh"
+publisher = "OpenSTA source"
+url = "https://github.com/The-OpenROAD-Project/OpenSTA/blob/master/include/sta/Variables.hh"
+
 [bc09]
 authors = ["J. Bhasker", "R. Chadha"]
 title = "Static Timing Analysis for Nanometer Designs: A Practical Approach"

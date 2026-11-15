@@ -1780,3 +1780,238 @@ fn the_last_case_analysis_on_a_pin_wins() {
         );
     }
 }
+
+/// A pad: the port `io` and the bidirectional pin of the pad cell `u_pad` (`BIO`) are on one
+/// net. The chip logic reads `Y` and drives `A` through an AND gate, a loopback through the
+/// pad. The flop `u_q1` also drives the gate, and the flop `u_cap` reads `Y`.
+fn pad_loopback() -> sc_db::Snapshot {
+    design(
+        &[
+            (
+                "u_q1",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_d"), ("Q", "n_q1")],
+            ),
+            (
+                "u_and",
+                "AND2",
+                &[("A", "n_y"), ("B", "n_q1"), ("Y", "n_a")],
+            ),
+            (
+                "u_pad",
+                "BIO",
+                &[("A", "n_a"), ("IO", "n_io"), ("Y", "n_y")],
+            ),
+            (
+                "u_cap",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_y"), ("Q", "n_o")],
+            ),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("d", PortDir::Input, "n_d"),
+            ("io", PortDir::Inout, "n_io"),
+            ("out", PortDir::Output, "n_o"),
+        ],
+    )
+}
+
+const PAD_SDC: &str = "set_input_delay 100 -clock clk [get_ports d]\n\
+     set_input_delay 50 -clock clk [get_ports io]\n\
+     set_output_delay 200 -clock clk [get_ports io]\n\
+     set_output_delay 10 -clock clk [get_ports out]\n";
+
+fn all_paths(t: &mut Timer) -> Vec<crate::path::Path> {
+    let f = crate::path::PathFilter {
+        clock: None,
+        endpoint: None,
+        through: None,
+        tag: None,
+        el: El::Late,
+    };
+    t.critical_paths(100, &f).unwrap()
+}
+
+/// A pad with a loopback through the chip logic has no loop: what the cell drives into the
+/// pin ends at the port, an endpoint of its output delay, and what the port feeds starts at
+/// the port, with its input delay, and goes through the pin into the cell (`OpenSTA` does not
+/// time a path from a bidirectional pin back into its instance).
+#[test]
+fn a_pad_with_a_loopback_has_no_loop_and_its_port_is_an_endpoint_and_a_startpoint() {
+    let snap = pad_loopback();
+    let (mut t, diags) = timer(&snap, &format!("{HEAD}{PAD_SDC}"));
+    assert!(!codes(&diags).contains(&"TIM0103"), "{diags:?}");
+    let note = only(&diags, "TIM0114");
+    assert!(
+        note.message.starts_with("1 bidirectional pins of pads")
+            && note.message.contains("`u_pad/IO`"),
+        "{}",
+        note.message
+    );
+    let paths = all_paths(&mut t);
+    let names = |p: &crate::path::Path| -> Vec<String> {
+        p.points.iter().map(|x| x.name.clone()).collect()
+    };
+    // The output endpoint: the flop `u_q1` through the gate and the cell into the port, which
+    // is timed against its output delay of 200 ps in the period of 1000 ps.
+    let through = crate::path::PathFilter {
+        clock: None,
+        endpoint: None,
+        through: Some(at(&mut t, "u_and/B")),
+        tag: None,
+        el: El::Late,
+    };
+    let from_flop = t.critical_paths(10, &through).unwrap();
+    assert_eq!(from_flop.len(), 1, "{from_flop:?}");
+    let out = &from_flop[0];
+    assert_eq!(out.endpoint_name, "io");
+    assert_eq!(names(out).first().map(String::as_str), Some("u_q1/CK"));
+    let n = names(out);
+    assert!(
+        n.iter().any(|x| x == "u_pad/A") && n.iter().any(|x| x == "u_pad/IO"),
+        "{n:?}"
+    );
+    assert_eq!(n.last().map(String::as_str), Some("io"), "{n:?}");
+    // The input of the port goes through the pad and the logic and back to the port as an
+    // output: the path starts and ends at the port, whose ends are two vertices.
+    assert!(
+        paths.iter().any(|p| p.endpoint_name == "io"
+            && names(p).first().map(String::as_str) == Some("io")
+            && names(p).iter().any(|x| x == "u_and/A")),
+        "no path from the port through the loopback to the port"
+    );
+    close(out.required, 800.0);
+    // The paths into `u_cap` start at the port, with the input delay, and none starts at the
+    // flop: the cell does not feed its own pin back.
+    let into: Vec<_> = paths
+        .iter()
+        .filter(|p| p.endpoint_name == "u_cap/D")
+        .collect();
+    assert_ne!(into.len(), 0);
+    for p in &into {
+        let n = names(p);
+        assert_eq!(n.first().map(String::as_str), Some("io"), "{n:?}");
+        assert!(
+            n.iter().any(|x| x == "u_pad/IO") && n.iter().any(|x| x == "u_pad/Y"),
+            "{n:?}"
+        );
+        assert!(p.arrival >= 50.0, "{}", p.arrival);
+    }
+}
+
+/// With `timing.bidirect_inst_paths` the pin is one vertex again, and the loop is broken.
+#[test]
+fn bidirect_inst_paths_bring_back_the_loop_of_the_pad() {
+    let snap = pad_loopback();
+    let k = TimingKnobs {
+        bidirect_inst_paths: true,
+        ..knobs()
+    };
+    let (_, diags) = timer_with(&snap, &format!("{HEAD}{PAD_SDC}"), &k).unwrap();
+    assert!(codes(&diags).contains(&"TIM0103"), "{diags:?}");
+    assert!(!codes(&diags).contains(&"TIM0114"), "{diags:?}");
+}
+
+/// An exception `-to` the port of a pad frees the paths that end at the port, which is its
+/// end vertex, and leaves the paths that the port feeds.
+#[test]
+fn a_false_path_to_the_port_of_a_pad_frees_the_output_paths_only() {
+    let snap = pad_loopback();
+    let sdc = format!("{HEAD}{PAD_SDC}set_false_path -to [get_ports io]\n");
+    let (mut t, _) = timer(&snap, &sdc);
+    let paths = all_paths(&mut t);
+    // The paths into the port are false: the worst of them has no check.
+    let into_port: Vec<_> = paths.iter().filter(|p| p.endpoint_name == "io").collect();
+    assert!(
+        into_port.is_empty(),
+        "{:?}",
+        into_port.iter().map(|p| p.slack).collect::<Vec<_>>()
+    );
+    assert!(paths.iter().any(|p| p.endpoint_name == "u_cap/D"));
+}
+
+/// A graph that split a pad is built again on a sync, and a fresh timer reads what it reads.
+#[test]
+fn a_timer_of_a_pad_builds_again_on_a_sync_and_equals_a_fresh_one() {
+    use sc_core::geom::{Orient, Point};
+    let mut db = crate::timer::tests::design_db(
+        &[
+            (
+                "u_q1",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_d"), ("Q", "n_q1")],
+            ),
+            (
+                "u_and",
+                "AND2",
+                &[("A", "n_y"), ("B", "n_q1"), ("Y", "n_a")],
+            ),
+            (
+                "u_pad",
+                "BIO",
+                &[("A", "n_a"), ("IO", "n_io"), ("Y", "n_y")],
+            ),
+            (
+                "u_cap",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_y"), ("Q", "n_o")],
+            ),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("d", PortDir::Input, "n_d"),
+            ("io", PortDir::Inout, "n_io"),
+            ("out", PortDir::Output, "n_o"),
+        ],
+    );
+    let k = crate::knobs::TimingKnobs {
+        check_full: true,
+        ..knobs()
+    };
+    let mut cons = db.begin();
+    cons.add_constraints(
+        "t.sdc",
+        crate::timer::tests::parse(&format!("{HEAD}{PAD_SDC}")).cmds,
+    )
+    .unwrap();
+    let _ = cons.commit("sdc");
+    let build = |db: &sc_db::Db| {
+        let (mut t, _) = Timer::from_db_committed(
+            db,
+            &k,
+            &crate::knobs::WireKnobs::default(),
+            &sc_kernel::Job::new(None),
+        )
+        .unwrap();
+        t.update(&sc_kernel::Job::new(None)).unwrap();
+        t
+    };
+    let mut t = build(&db);
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let and = (0..d.insts.len())
+        .map(sc_core::id::InstId::new)
+        .find(|&i| db.name(*d.insts.name.get(i.raw())) == "u_and")
+        .unwrap();
+    let mut x = db.begin();
+    x.place(
+        and,
+        Point { x: 920, y: 0 },
+        Orient::N,
+        sc_db::PlaceStatus::Placed,
+    )
+    .unwrap();
+    let _ = x.commit("move");
+    t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+    assert_eq!(t.incr_stats().rebuilds, 1);
+    let mut f = build(&db);
+    for pin in ["u_cap/D", "u_q1/D", "u_pad/IO"] {
+        let (a, b) = (at(&mut t, pin), at(&mut f, pin));
+        assert_eq!(
+            t.slack(a, SC, El::Late).unwrap(),
+            f.slack(b, SC, El::Late).unwrap(),
+            "{pin}"
+        );
+    }
+}
