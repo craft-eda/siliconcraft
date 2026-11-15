@@ -414,12 +414,12 @@ reason = "cells of the test logic inside the analog block (AST); the block is a 
 
 [[variant.cpu_limits]]
 kit = "sky130"
-measured_cpu_s = 2917
+measured_cpu_s = 3410
 margin_percent = 125
-commit = "53e780129"
+commit = "550e59da4"
 date = "2026-11-15"
-loadavg = "3.93/1.66"
-reason = "the buffer step costs about 1860 CPU s and the whole flow with the timing summary about 2900 CPU s, above the default of 2200 s"
+loadavg = "84.23/16.73"
+reason = "run 20261115T124647Z on a loaded host: the buffer step costs about 2090 CPU s and the whole flow with the timing summary about 3410 CPU s, above the default of 2200 s; an unloaded host measured 2917"
 
 [[variant]]
 id = "vortex.default"
