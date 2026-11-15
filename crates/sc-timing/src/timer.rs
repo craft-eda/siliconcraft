@@ -2047,8 +2047,8 @@ fn first_names(names: &[String]) -> String {
 }
 
 /// One `TIM0509` per kind of library check the timer does not do, naming the pins that have
-/// one in vertex order: recovery and removal (#123), non-sequential setup and hold (#124) and
-/// minimum pulse width (#124). These pins are not endpoints and are never counted as passing.
+/// one in vertex order: recovery and removal, non-sequential setup and hold and
+/// minimum pulse width. These pins are not endpoints and are never counted as passing.
 fn checks_not_done(
     lib: &PackedLib,
     info: &[VInfo],
@@ -2056,10 +2056,9 @@ fn checks_not_done(
     names: &dyn crate::source::Names,
 ) -> Vec<Diagnostic> {
     use sc_db::library::ArcKind as K;
-    let kinds: [(&str, &str, &[K]); 3] = [
+    let kinds: [(&str, &[K]); 3] = [
         (
             "recovery or removal",
-            "#123",
             &[
                 K::RecoveryRising,
                 K::RecoveryFalling,
@@ -2069,13 +2068,12 @@ fn checks_not_done(
         ),
         (
             "non-sequential setup or hold",
-            "#124",
             &[K::NonSeqSetupRising, K::NonSeqHoldRising],
         ),
-        ("minimum pulse width", "#124", &[K::MinPulseWidth]),
+        ("minimum pulse width", &[K::MinPulseWidth]),
     ];
     let mut out = Vec::new();
-    for (what, issue, ks) in kinds {
+    for (what, ks) in kinds {
         // The pins in vertex order, found in parallel; only the listed ones get a name.
         let found = sc_kernel::compact(info.len(), |v| {
             let i = &info[v];
@@ -2094,7 +2092,7 @@ fn checks_not_done(
             out.push(Diagnostic::new(
                 CHECK_NOT_DONE,
                 format!(
-                    "{} pins have {what} checks, which the timer does not do ({issue}); they \
+                    "{} pins have {what} checks, which the timer does not do; they \
                      are not checked; first: {}",
                     found.len(),
                     first_names(&pins)

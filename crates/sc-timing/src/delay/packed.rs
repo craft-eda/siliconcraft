@@ -272,15 +272,15 @@ pub struct PackedLib {
 /// `fall_transition`, `rise_constraint`, `fall_constraint`.
 pub(super) type Six = [Option<TableRef>; 6];
 
-/// The kinds that M1a does not time, with the issue that tracks each.
-pub(super) const UNTIMED: [(ArcKind, &str); 7] = [
-    (ArcKind::RecoveryRising, "#123"),
-    (ArcKind::RecoveryFalling, "#123"),
-    (ArcKind::RemovalRising, "#123"),
-    (ArcKind::RemovalFalling, "#123"),
-    (ArcKind::NonSeqSetupRising, "#124"),
-    (ArcKind::NonSeqHoldRising, "#124"),
-    (ArcKind::MinPulseWidth, "#124"),
+/// The kinds that the timer does not time.
+pub(super) const UNTIMED: [ArcKind; 7] = [
+    ArcKind::RecoveryRising,
+    ArcKind::RecoveryFalling,
+    ArcKind::RemovalRising,
+    ArcKind::RemovalFalling,
+    ArcKind::NonSeqSetupRising,
+    ArcKind::NonSeqHoldRising,
+    ArcKind::MinPulseWidth,
 ];
 
 /// Whether `pin` is the output of a tie cell: an output pin whose function has no variable (a
@@ -356,7 +356,7 @@ fn pin_func(pin: &sc_db::library::MasterPin) -> Option<PinFunc> {
 impl PackedLib {
     /// Packs the timing data of every cell of `libs`.
     ///
-    /// The diagnostics are notes: one `TIM0304` per arc kind that M1a does not time, with the
+    /// The diagnostics are notes: one `TIM0304` per arc kind that the timer does not time, with the
     /// count. Such an arc is still packed, so the arc order of its cell is unchanged.
     ///
     /// # Errors
@@ -453,7 +453,7 @@ impl PackedLib {
                     allocation.checkpoint(job, "packed.arc")?;
                     let rec =
                         p.pack_arc(m, arc, &lib.delay, &mut tables, &mut fits, job, allocation)?;
-                    if let Some(i) = UNTIMED.iter().position(|(k, _)| *k == arc.kind) {
+                    if let Some(i) = UNTIMED.iter().position(|k| *k == arc.kind) {
                         untimed[i] += 1;
                     }
                     allocation.room(p.arcs.len(), 1, counts.arcs, "arcs")?;
@@ -472,11 +472,11 @@ impl PackedLib {
         }
         let mut notes = Vec::new();
         allocation.reserve(&mut notes, UNTIMED.len(), "notes")?;
-        for ((kind, issue), n) in UNTIMED.iter().zip(untimed).filter(|(_, n)| *n > 0) {
+        for (kind, n) in UNTIMED.iter().zip(untimed).filter(|(_, n)| *n > 0) {
             allocation.room(notes.len(), 1, UNTIMED.len(), "notes")?;
             notes.push(allocation.diagnostic(
                 ARC_KIND_NOT_TIMED,
-                format_args!("{n} arcs of kind {kind:?} are not timed in M1a (tracked in {issue})"),
+                format_args!("{n} arcs of kind {kind:?} are not timed"),
             )?);
         }
         allocation.checkpoint(job, "packed.done")?;

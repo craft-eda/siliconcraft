@@ -1421,9 +1421,9 @@ mod tests {
         assert_eq!(
             msgs,
             [
-                "2 arcs of kind RecoveryRising are not timed in M1a (tracked in #123)",
-                "1 arcs of kind RemovalFalling are not timed in M1a (tracked in #123)",
-                "1 arcs of kind MinPulseWidth are not timed in M1a (tracked in #124)",
+                "2 arcs of kind RecoveryRising are not timed",
+                "1 arcs of kind RemovalFalling are not timed",
+                "1 arcs of kind MinPulseWidth are not timed",
             ]
         );
         assert!(notes.iter().all(|n| n.code().as_str() == "TIM0304"));

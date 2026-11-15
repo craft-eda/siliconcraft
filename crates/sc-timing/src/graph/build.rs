@@ -68,7 +68,7 @@ enum Role {
     Launch,
     /// A timing check.
     Check,
-    /// An arc kind that M1a does not time (`TIM0304`).
+    /// An arc kind that the timer does not time (`TIM0304`).
     Skip,
     /// An asynchronous preset or clear arc with `timing.preset_clear_arcs` off (`TIM0110`).
     Async,

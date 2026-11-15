@@ -185,7 +185,7 @@ pub const NO_FIT: Code = Code::note("TIM0302");
 pub const OUT_OF_FIT_RANGE: Code = Code::note("TIM0303");
 /// Clock-to-output queries read the slew 0 of an ideal clock pin, below the fit range.
 pub const IDEAL_CLOCK_SLEW: Code = Code::note("TIM0309");
-/// An arc kind that M1a does not time.
+/// An arc kind that the timer does not time.
 pub const ARC_KIND_NOT_TIMED: Code = Code::note("TIM0304");
 
 // `TIM0310` to `TIM0313` (the capped load of high-fanout nets) are retired and never reused: the
@@ -876,7 +876,7 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: ARC_KIND_NOT_TIMED,
-        summary: "arc kind not timed in M1a",
+        summary: "arc kind not timed",
         explanation: "The library has arcs of a kind that the timer does not time: recovery and \
                       removal checks, minimum pulse width and non-sequential checks. The \
                       message gives the kind and the count. Severity: note.",

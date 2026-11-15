@@ -63,7 +63,7 @@ fn fixture(arcs: usize, shared: bool, elements: u32, notes: bool) -> LibSet {
             Arc::new((*tables).clone())
         };
         if notes {
-            a.kind = UNTIMED[i % UNTIMED.len()].0;
+            a.kind = UNTIMED[i % UNTIMED.len()];
         }
         result.push(a);
     }

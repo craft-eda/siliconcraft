@@ -792,9 +792,9 @@ fn recovery_endpoint_unchecked_tim0509() {
     assert_eq!(
         msgs,
         [
-            "1 pins have recovery or removal checks, which the timer does not do (#123); they \
+            "1 pins have recovery or removal checks, which the timer does not do; they \
              are not checked; first: `u_r/RB`",
-            "1 pins have minimum pulse width checks, which the timer does not do (#124); they \
+            "1 pins have minimum pulse width checks, which the timer does not do; they \
              are not checked; first: `u_r/CK`",
         ]
     );

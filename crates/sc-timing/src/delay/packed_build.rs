@@ -158,7 +158,7 @@ impl<'a> PackedBuildPlan<'a> {
                 check(job, "packed.plan.master")?;
                 for arc in &master.arcs {
                     check(job, "packed.plan.arc")?;
-                    if let Some(i) = UNTIMED.iter().position(|(kind, _)| *kind == arc.kind) {
+                    if let Some(i) = UNTIMED.iter().position(|kind| *kind == arc.kind) {
                         untimed[i] = untimed[i].checked_add(1).ok_or(PackedPlanError::Overflow)?;
                     }
                     errors = errors.max(super::packed::error_text_bound(master, arc)?);
@@ -177,13 +177,11 @@ impl<'a> PackedBuildPlan<'a> {
         let table_map = fresh_hash_map_layout::<*const Nldm, Six>(counts.arcs)?.size();
         let fit_map = fresh_hash_map_layout::<*const FittedDelay, u32>(counts.fits)?.size();
         let mut notes = fresh_vec_layout::<Diagnostic>(UNTIMED.len())?.size();
-        for ((kind, issue), n) in UNTIMED.iter().zip(untimed) {
+        for (kind, n) in UNTIMED.iter().zip(untimed) {
             if n != 0 {
                 notes = add(
                     notes,
-                    formatted_len(format_args!(
-                        "{n} arcs of kind {kind:?} are not timed in M1a (tracked in {issue})"
-                    ))?,
+                    formatted_len(format_args!("{n} arcs of kind {kind:?} are not timed"))?,
                 )?;
             }
         }
