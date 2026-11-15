@@ -52,31 +52,35 @@ module "case_full_four_state" {
   %49 = and %48, %39 : i4 loc "case_full_four_state.sv" 877..1018
   %50 = or %43, %45, %47, %49 : i4 loc "case_full_four_state.sv" 877..1018
   %51 = or %3, %4 : i4 loc "case_full_four_state.sv" 1066..1071
-  %52 = mux %30, %4, %51 : i4 loc "case_full_four_state.sv" 834..1084
-  %53 = mux %28, %50, %52 : i4 loc "case_full_four_state.sv" 834..1084
-  %54 = const 0x0 : i2 loc "case_full_four_state.sv" 1116..1200
-  %55 = icmp eq %0, %54 : i1 loc "case_full_four_state.sv" 1116..1200
-  %56 = const 0x1 : i2 loc "case_full_four_state.sv" 1116..1200
-  %57 = icmp eq %0, %56 : i1 loc "case_full_four_state.sv" 1116..1200
-  %58 = const 0x2 : i2 loc "case_full_four_state.sv" 1116..1200
-  %59 = icmp eq %0, %58 : i1 loc "case_full_four_state.sv" 1116..1200
-  %60 = xor %3, %4 : i4 loc "case_full_four_state.sv" 1182..1187
-  %61 = or %55, %57, %59 : i1 loc "case_full_four_state.sv" 1116..1200
-  %62 = not %61 : i1 loc "case_full_four_state.sv" 1116..1200
-  %63 = const 0x1 : i1 loc "case_full_four_state.sv" 1116..1200
-  %64 = const 0x0 : i1 loc "case_full_four_state.sv" 1116..1200
-  %65 = or %55, %57, %59 : i1 loc "case_full_four_state.sv" 1116..1200
-  %66 = mux %65, %63, %64 : i1 loc "case_full_four_state.sv" 1116..1200
-  %67 = or %55, %62 : i1 loc "case_full_four_state.sv" 1116..1200
-  %68 = sext %67 : i4 loc "case_full_four_state.sv" 1116..1200
-  %69 = and %68, %3 : i4 loc "case_full_four_state.sv" 1116..1200
-  %70 = sext %57 : i4 loc "case_full_four_state.sv" 1116..1200
-  %71 = and %70, %4 : i4 loc "case_full_four_state.sv" 1116..1200
-  %72 = sext %59 : i4 loc "case_full_four_state.sv" 1116..1200
-  %73 = and %72, %60 : i4 loc "case_full_four_state.sv" 1116..1200
-  %74 = or %69, %71, %73 : i4 loc "case_full_four_state.sv" 1116..1200
-  %75 = latch "u[3:0]" %66, %74 : i4 loc "case_full_four_state.sv" 1094..1206
+  %52 = or %28, %30 : i1 loc "case_full_four_state.sv" 834..1084
+  %53 = not %52 : i1 loc "case_full_four_state.sv" 834..1084
+  %54 = sext %28 : i4 loc "case_full_four_state.sv" 834..1084
+  %55 = and %54, %50 : i4 loc "case_full_four_state.sv" 834..1084
+  %56 = sext %30 : i4 loc "case_full_four_state.sv" 834..1084
+  %57 = and %56, %4 : i4 loc "case_full_four_state.sv" 834..1084
+  %58 = sext %53 : i4 loc "case_full_four_state.sv" 834..1084
+  %59 = and %58, %51 : i4 loc "case_full_four_state.sv" 834..1084
+  %60 = or %55, %57, %59 : i4 loc "case_full_four_state.sv" 834..1084
+  %61 = const 0x0 : i2 loc "case_full_four_state.sv" 1116..1200
+  %62 = icmp eq %0, %61 : i1 loc "case_full_four_state.sv" 1116..1200
+  %63 = const 0x1 : i2 loc "case_full_four_state.sv" 1116..1200
+  %64 = icmp eq %0, %63 : i1 loc "case_full_four_state.sv" 1116..1200
+  %65 = const 0x2 : i2 loc "case_full_four_state.sv" 1116..1200
+  %66 = icmp eq %0, %65 : i1 loc "case_full_four_state.sv" 1116..1200
+  %67 = xor %3, %4 : i4 loc "case_full_four_state.sv" 1182..1187
+  %68 = or %62, %64, %66 : i1 loc "case_full_four_state.sv" 1116..1200
+  %69 = not %68 : i1 loc "case_full_four_state.sv" 1116..1200
+  %70 = not %69 : i1 loc "case_full_four_state.sv" 1116..1200
+  %71 = or %62, %69 : i1 loc "case_full_four_state.sv" 1116..1200
+  %72 = sext %71 : i4 loc "case_full_four_state.sv" 1116..1200
+  %73 = and %72, %3 : i4 loc "case_full_four_state.sv" 1116..1200
+  %74 = sext %64 : i4 loc "case_full_four_state.sv" 1116..1200
+  %75 = and %74, %4 : i4 loc "case_full_four_state.sv" 1116..1200
+  %76 = sext %66 : i4 loc "case_full_four_state.sv" 1116..1200
+  %77 = and %76, %67 : i4 loc "case_full_four_state.sv" 1116..1200
+  %78 = or %73, %75, %77 : i4 loc "case_full_four_state.sv" 1116..1200
+  %79 = latch "u[3:0]" %70, %78 : i4 loc "case_full_four_state.sv" 1094..1206
   output "y" %23 loc "case_full_four_state.sv" 613..614
-  output "z" %53 loc "case_full_four_state.sv" 639..640
-  output "u" %75 loc "case_full_four_state.sv" 665..666
+  output "z" %60 loc "case_full_four_state.sv" 639..640
+  output "u" %79 loc "case_full_four_state.sv" 665..666
 }

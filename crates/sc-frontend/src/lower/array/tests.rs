@@ -727,13 +727,18 @@ fn slice_write_in_a_procedure_with_constant_bounds_that_sticks_out() {
 /// A register file: `always_ff @(posedge clk) if (we) mem[wa] <= wd;` over `mem [0:3]` of 8 bits
 /// with a read port `q = mem[ra]`. `wa` and `ra` have `iw` bits.
 fn register_file(iw: u32) -> Exchange {
+    register_file_in(iw, (0, 3))
+}
+
+/// [`register_file`] over `mem [left:right]` of four elements.
+fn register_file_in(iw: u32, bounds: (i32, i32)) -> Exchange {
     let mut b = ExBuilder::new();
     let (t1, t8, ti) = (
         b.bits(1, false, false),
         b.bits(8, false, false),
         b.bits(iw, false, false),
     );
-    let at = b.array(t8, 0, 3);
+    let at = b.array(t8, bounds.0, bounds.1);
     let mut m = b.module("t");
     let clk = m.input("clk", t1);
     let we = m.input("we", t1);
@@ -743,14 +748,14 @@ fn register_file(iw: u32) -> Exchange {
     let q = m.output("q", t8);
     let mem = m.var("mem", VarKind::Variable, at);
     let (rwa, rwd) = (m.refv(wa), m.refv(wd));
-    let target = elem(&mut m, mem, rwa, (0, 3), 8, t8);
+    let target = elem(&mut m, mem, rwa, bounds, 8, t8);
     let write = m.stmt_assign(target, rwd, true);
     let rwe = m.refv(we);
     let body = m.stmt_if(rwe, write, None);
     let rclk = m.refv(clk);
     m.proc_ff(Edge::Pos, rclk, body);
     let rra = m.refv(ra);
-    let read = elem(&mut m, mem, rra, (0, 3), 8, t8);
+    let read = elem(&mut m, mem, rra, bounds, 8, t8);
     let l = m.refv(q);
     m.assign(l, read);
     m.done();
@@ -853,6 +858,74 @@ fn the_write_decode_compares_the_low_bits_and_tests_the_high_bits_once() {
         for (k, id) in r.iter().enumerate() {
             let want = if wa == k as u128 { 0xee } else { old[k] };
             assert_eq!(next[id], want, "wa={wa:#x} element {k}");
+        }
+    }
+}
+
+#[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    reason = "test indices are small"
+)]
+fn the_write_decode_of_an_array_not_declared_from_zero_is_the_decode_of_its_read() {
+    // `mem [3:0]`, `mem [5:2]` (descending, left not 0) and `mem [2:5]` (ascending, left not 0):
+    // the low bits of the write position are built from the index as the read builds them, so
+    // there are two subtractions of the low width (read and write) and none other, and every
+    // index writes the element it names and no other.
+    for (bounds, iw) in [
+        ((3, 0), 3),
+        ((5, 2), 3),
+        ((2, 5), 3),
+        ((5, 2), 32),
+        ((2, 5), 32),
+    ] {
+        let l = lowered(&register_file_in(iw, bounds));
+        assert_eq!(l.diags, Vec::new(), "{bounds:?}");
+        let low_subs = (0..l.ir.op_count())
+            .map(sc_word::OpId::new)
+            .filter(|o| l.ir.op_kind(*o) == sc_word::OpKind::Sub)
+            .filter(|o| {
+                l.ir.value_width(sc_word::ValueId::new(l.ir.op_results(*o).start)) == 2
+            })
+            .count();
+        assert_eq!(low_subs, 2, "{bounds:?} iw={iw}");
+        let r = regs(&l);
+        let old: Vec<u128> = vec![0x11, 0x22, 0x33, 0x44];
+        let mut state = Storage::new();
+        for (id, v) in r.iter().zip(&old) {
+            state.insert(*id, *v);
+        }
+        let probe: Vec<u128> = if iw == 3 {
+            (0..8).collect()
+        } else {
+            vec![0, 1, 2, 3, 4, 5, 6, 7, 0x1_0005, 0x8000_0002, 0xffff_ffff]
+        };
+        for wa in probe {
+            for ra in 0..4u128 {
+                let ins = [inp("we", 1), inp("wa", wa), inp("wd", 0xee), inp("ra", ra)];
+                let (out, next) = run_state(&l, &ins, &state);
+                for (p, id) in r.iter().enumerate() {
+                    // The element at position p has the index left - p (descending) or
+                    // left + p (ascending).
+                    let index = if bounds.0 >= bounds.1 {
+                        i128::from(bounds.0) - p as i128
+                    } else {
+                        i128::from(bounds.0) + p as i128
+                    };
+                    let want = if wa as i128 == index { 0xee } else { old[p] };
+                    assert_eq!(next[id], want, "{bounds:?} wa={wa:#x} position {p}");
+                }
+                let rpos = if bounds.0 >= bounds.1 {
+                    i128::from(bounds.0) - ra as i128
+                } else {
+                    ra as i128 - i128::from(bounds.0)
+                };
+                if (0..4).contains(&rpos) {
+                    assert_eq!(out["q"], old[rpos as usize], "{bounds:?} read {ra}");
+                }
+            }
         }
     }
 }

@@ -42,6 +42,10 @@ fn mux_depth(l: &Lowered) -> usize {
     best
 }
 
+/// The values 0 to 15 in hex.
+const HEX16: [&str; 16] = [
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f",
+];
 /// The values 0 to 7 in hex.
 const HEX: [&str; 8] = ["0", "1", "2", "3", "4", "5", "6", "7"];
 
@@ -51,7 +55,9 @@ type Label = (u32, bool, &'static str);
 /// `case (s)` over a selector `s` of `sel` (width, signed) with items of `labels`, item `k`
 /// giving `y = k + 1`, and a default `y = 15` when `default` is set; `y` has 4 bits.
 fn const_case(sel: (u32, bool), items: &[&[Label]], default: bool) -> Exchange {
-    let vals: Vec<u32> = (1..=items.len()).map(|k| u32::try_from(k).unwrap()).collect();
+    let vals: Vec<u32> = (1..=items.len())
+        .map(|k| u32::try_from(k).unwrap())
+        .collect();
     const_case_with(sel, items, &vals, default)
 }
 
@@ -113,6 +119,40 @@ fn reference(sel: (u32, bool), items: &[&[Label]], default: bool, s: u128) -> Op
         }
     }
     default.then_some(15)
+}
+
+/// Lowers a case without a default and checks every selector value against [`reference`]: a
+/// selector value that no item matches keeps the old value 9 of the latch that the paths
+/// without an assignment make (`RTL0204`), and none is made when the items cover every value.
+fn check_held(sel: (u32, bool), items: &[&[Label]], vals: &[u32]) {
+    let l = lowered(&const_case_with(sel, items, vals, false));
+    assert_clean(&l);
+    let latches = storage(&l, OpKind::Latch);
+    let mut state = Storage::new();
+    for id in &latches {
+        state.insert(*id, 9);
+    }
+    assert_eq!(
+        of(&l.diags, &RTL0204).len(),
+        latches.len().min(1),
+        "{}",
+        text(&l)
+    );
+    for s in 0..(1u128 << sel.0) {
+        let hit = items.iter().position(|labels| {
+            labels.iter().any(|(w, sg, hex)| {
+                let c = u128::from_str_radix(hex, 16).unwrap();
+                let wide = sel.0.max(*w);
+                let sgn = sel.1 && *sg;
+                ext(s, sel.0, wide, sgn) == ext(c, *w, wide, sgn)
+            })
+        });
+        let (out, _) = run_state(&l, &[("s", s)], &state);
+        match hit {
+            Some(k) => assert_eq!(out["y"], u128::from(vals[k]), "s={s}\n{}", text(&l)),
+            None => assert_eq!(out["y"], 9, "s={s}: no item matches\n{}", text(&l)),
+        }
+    }
 }
 
 /// Lowers the case and checks every selector value against [`reference`].
@@ -334,6 +374,8 @@ fn tree_equals_the_chain_on_small_cases() {
                 .collect();
             let refs: Vec<&[Label]> = items.iter().map(Vec::as_slice).collect();
             check_all((2, false), &refs, true);
+            let vals: Vec<u32> = (1..=n).map(|k| u32::try_from(k).unwrap()).collect();
+            check_held((2, false), &refs, &vals);
             seen += 1;
         }
     }
@@ -341,9 +383,16 @@ fn tree_equals_the_chain_on_small_cases() {
 }
 
 #[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    reason = "test indices are small"
+)]
 fn random_cases_with_few_values_equal_the_rule_at_every_selector_value() {
-    // 4 to 9 items over a 3-bit selector, labels drawn with repeats, results drawn from three
-    // values so that entries share values, a default: the first item with the label wins.
+    // 2 to 9 items over a selector of 2, 3 or 4 bits, labels drawn with repeats, results drawn
+    // from three values so that entries share values, with a default and without one (the
+    // paths that match nothing keep the old value): the first item with the label wins.
     let mut seed = 0x2545_f491_4f6c_dd1du64;
     let mut next = move || {
         seed ^= seed << 13;
@@ -351,17 +400,22 @@ fn random_cases_with_few_values_equal_the_rule_at_every_selector_value() {
         seed ^= seed << 17;
         seed
     };
-    for round in 0..200 {
-        let n = 4 + (next() % 6) as usize;
+    for round in 0..300 {
+        let bits = 2 + (round % 3) as u32;
+        let n = 2 + (next() % 8) as usize;
         let labels: Vec<[Label; 1]> = (0..n)
-            .map(|_| [(3, false, HEX[(next() % 8) as usize])])
+            .map(|_| [(bits, false, HEX16[(next() % (1 << bits)) as usize])])
             .collect();
         let vals: Vec<u32> = (0..n).map(|_| 1 + (next() % 3) as u32).collect();
         let items: Vec<&[Label]> = labels.iter().map(<[Label; 1]>::as_slice).collect();
-        let l = lowered(&const_case_with((3, false), &items, &vals, true));
+        if round % 2 == 0 {
+            check_held((bits, false), &items, &vals);
+            continue;
+        }
+        let l = lowered(&const_case_with((bits, false), &items, &vals, true));
         assert_eq!(l.diags, Vec::new(), "round {round}");
         assert_clean(&l);
-        for s in 0..8u128 {
+        for s in 0..(1u128 << bits) {
             let want = labels
                 .iter()
                 .position(|lb| u128::from_str_radix(lb[0].2, 16).unwrap() == s)
@@ -373,5 +427,171 @@ fn random_cases_with_few_values_equal_the_rule_at_every_selector_value() {
                 text(&l)
             );
         }
+    }
+}
+
+#[test]
+fn two_and_three_entries_merge_by_their_hits() {
+    let a: [Label; 1] = [(2, false, "0")];
+    let b: [Label; 1] = [(2, false, "1")];
+    // Two entries (one item and the default) with two values: one `mux`.
+    let l = check_all((2, false), &[&a], true);
+    assert_eq!(count(&l, OpKind::Mux), 1, "{}", text(&l));
+    // Three entries with three values: an AND-OR, no `mux`.
+    let l = check_all((2, false), &[&a, &b], true);
+    assert_eq!(count(&l, OpKind::Mux), 0, "{}", text(&l));
+    assert_eq!(count(&l, OpKind::And), 3, "{}", text(&l));
+    // Two entries over a one-bit selector that the labels cover: no default, no latch.
+    let (z, o): ([Label; 1], [Label; 1]) = ([(1, false, "0")], [(1, false, "1")]);
+    let l = check_all((1, false), &[&z, &o], false);
+    assert_eq!(count(&l, OpKind::Mux), 1, "{}", text(&l));
+    // Three entries with a default that does not cover: the paths that match nothing hold.
+    check_held((2, false), &[&a, &b], &[1, 2]);
+}
+
+#[test]
+fn a_variable_assigned_in_only_some_arms_keeps_its_earlier_value_elsewhere() {
+    // z = 0; case (s) 0: begin y = 1; z = 5; end 1: y = 2; 2: begin y = 3; z = 6; end 3: y = 4;
+    let mut b = ExBuilder::new();
+    let (t4, t2) = (b.bits(4, false, false), b.bits(2, false, false));
+    let mut m = b.module("t");
+    let s = m.input("s", t2);
+    let (y, z) = (m.output("y", t4), m.output("z", t4));
+    let z0 = kw(&mut m, 4, "0");
+    let init = asg(&mut m, z, z0);
+    let mut arms = Vec::new();
+    for (k, (yv, zv)) in [("1", Some("5")), ("2", None), ("3", Some("6")), ("4", None)]
+        .into_iter()
+        .enumerate()
+    {
+        let v = kw(&mut m, 4, yv);
+        let mut body = vec![asg(&mut m, y, v)];
+        if let Some(zv) = zv {
+            let v = kw(&mut m, 4, zv);
+            body.push(asg(&mut m, z, v));
+        }
+        let lab = kw(&mut m, 2, &k.to_string());
+        arms.push((lab, m.stmt_block(&body)));
+    }
+    let sel = rd(&mut m, s);
+    let items: Vec<(Vec<u32>, u32)> = arms.iter().map(|(l, b)| (vec![*l], *b)).collect();
+    let refs: Vec<(&[u32], u32)> = items.iter().map(|(l, b)| (l.as_slice(), *b)).collect();
+    let case = stmt_case(&mut m, CaseKind::Case, Check::None, sel, &refs, None);
+    let all = m.stmt_block(&[init, case]);
+    m.proc_comb(all);
+    m.done();
+    let l = lowered(&b.finish(&[0]));
+    assert_eq!(l.diags, Vec::new());
+    assert_clean(&l);
+    for s in 0..4u128 {
+        let out = run(&l, &[("s", s)]);
+        assert_eq!(out["y"], s + 1, "s={s}");
+        assert_eq!(out["z"], [5, 0, 6, 0][s as usize], "s={s}");
+    }
+}
+
+#[test]
+fn a_break_in_an_arm_leaves_the_loop_on_the_paths_of_that_arm() {
+    // y = 0; for (i = 0; i < 4; i++) case (s) 0: y = y + 1; 1: break; 2: y = y + 2; 3: y = y;
+    let ex = comb_module(|m, v| {
+        let (s, y) = (v[4], v[6]);
+        let t4 = m.bits(4, false, false);
+        let i = m.var("i", VarKind::Local, t4);
+        let z = kw(m, 4, "0");
+        let s0 = asg(m, y, z);
+        let mut arms = Vec::new();
+        for k in 0..4u32 {
+            let lab = kw(m, 2, &k.to_string());
+            let body = match k {
+                1 => m.stmt(Stmt::Break { span: span() }),
+                3 => {
+                    let ry = rd(m, y);
+                    asg(m, y, ry)
+                }
+                _ => {
+                    let (ry, c) = (rd(m, y), kw(m, 4, if k == 0 { "1" } else { "2" }));
+                    let sum = m.binary(BinOp::Add, ry, c);
+                    asg(m, y, sum)
+                }
+            };
+            arms.push((vec![lab], body));
+        }
+        let sel = rd(m, s);
+        let refs: Vec<(&[u32], u32)> = arms.iter().map(|(l, b)| (l.as_slice(), *b)).collect();
+        let case = stmt_case(m, CaseKind::Case, Check::None, sel, &refs, None);
+        let lp = for_loop(m, i, 4, "4", case);
+        m.stmt_block(&[s0, lp])
+    });
+    let l = lowered(&ex);
+    assert_eq!(l.diags, Vec::new());
+    assert_clean(&l);
+    for (s, want) in [(0u128, 4u128), (1, 0), (2, 8), (3, 0)] {
+        assert_eq!(run(&l, &[("s", s)])["y"], want, "s={s}");
+    }
+}
+
+#[test]
+fn a_return_in_an_arm_leaves_the_function_on_the_paths_of_that_arm() {
+    // function f(x); g = 1; case (x) 0: return 5; 1: g = 2; 2: g = 3; 3: g = g; endcase
+    // f = 6; endfunction; y = f(a); o = g.
+    let mut b = ExBuilder::new();
+    let t4 = b.bits(4, false, false);
+    let mut m = b.module("t");
+    let a = m.input("a", t4);
+    let (y, o) = (m.output("y", t4), m.output("o", t4));
+    let g = m.var("g", VarKind::Variable, t4);
+    let x = local_var(&mut m, "x", 4);
+    let r = local_var(&mut m, "f", 4);
+    let one = kw(&mut m, 4, "1");
+    let s1 = asg(&mut m, g, one);
+    let mut arms = Vec::new();
+    for k in 0..4u32 {
+        let lab = kw(&mut m, 4, &k.to_string());
+        let body = match k {
+            0 => {
+                let five = kw(&mut m, 4, "5");
+                m.stmt(Stmt::Return {
+                    e: Some(five),
+                    span: span(),
+                })
+            }
+            3 => {
+                let rg = rd(&mut m, g);
+                asg(&mut m, g, rg)
+            }
+            _ => {
+                let v = kw(&mut m, 4, &(k + 1).to_string());
+                asg(&mut m, g, v)
+            }
+        };
+        arms.push((vec![lab], body));
+    }
+    let sel = rd(&mut m, x);
+    let refs: Vec<(&[u32], u32)> = arms.iter().map(|(l, b)| (l.as_slice(), *b)).collect();
+    let case = stmt_case(&mut m, CaseKind::Case, Check::None, sel, &refs, None);
+    let six = kw(&mut m, 4, "6");
+    let s3 = asg(&mut m, r, six);
+    let body = m.stmt_block(&[s1, case, s3]);
+    let f = m.sub("f", Some(r), &[(PortDir::In, x)], body);
+    let ra = rd(&mut m, a);
+    let c = call(&mut m, f, &[ra], 4);
+    let sy = asg(&mut m, y, c);
+    let rg = rd(&mut m, g);
+    let so = asg(&mut m, o, rg);
+    let all = m.stmt_block(&[sy, so]);
+    m.proc_comb(all);
+    m.done();
+    let l = lowered(&b.finish(&[0]));
+    assert_eq!(l.diags, Vec::new());
+    assert_clean(&l);
+    for a in 0..16u128 {
+        let out = run(&l, &[("a", a)]);
+        let (wy, wo) = match a {
+            0 => (5, 1),
+            1 => (6, 2),
+            2 => (6, 3),
+            _ => (6, 1),
+        };
+        assert_eq!((out["y"], out["o"]), (wy, wo), "a={a}");
     }
 }

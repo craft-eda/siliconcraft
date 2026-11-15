@@ -384,8 +384,10 @@ fn case_first_match_wins() {
             assert_eq!(got, want, "s={s}");
         }
     }
-    // Item 2 is overlapped by item 1 for s = 1, so the select of `b` still tests s == 2.
-    assert_eq!(count(&l, OpKind::Mux), 2, "{}", text(&l));
+    // Item 2 is overlapped by item 1 for s = 1, so the hit of `b` still tests s == 2: three
+    // entries with three values, an AND-OR of the hits.
+    assert_eq!(count(&l, OpKind::Mux), 0, "{}", text(&l));
+    assert_eq!(count(&l, OpKind::And), 3, "{}", text(&l));
 }
 
 /// `case*` over a 4-bit selector `s` (the input `a`) with the items `(value, x, z)` giving `a`,
@@ -649,7 +651,7 @@ fn unique0_case_without_a_match_keeps_the_old_value() {
 }
 
 #[test]
-fn priority_case_is_priority_mux() {
+fn priority_case_with_distinct_labels_merges_by_hits() {
     // priority case: first match wins, with mux and no onehot_mux. The four items cover every
     // value of the two-state selector, so the last item is the else: the labels are distinct
     // constants, so the four values are an AND-OR of the hits, with no mux.
@@ -5766,7 +5768,7 @@ fn pin_entry(out: &mut String, name: &str, ex: &Exchange) {
 /// `scaling`. A change of the state that does not change the IR leaves this digest as it is.
 /// When the lowering changes on purpose, write the text with `SC_DUMP=<file>`, review the diff
 /// and put the new digest here.
-const DIGEST: &str = "31d7b65590a57f0c4913b1920907cc6f76fa313de490cf73d7321a22df951b84";
+const DIGEST: &str = "27ea1630a14ef72863645d7c2319335b2d9d3cb36d5070513344517e27830a2f";
 
 #[test]
 fn state_propagation_keeps_the_ir() {

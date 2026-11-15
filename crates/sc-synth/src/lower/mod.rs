@@ -42,7 +42,7 @@ use sc_bit::{BModuleId, BitIr, Lit};
 use sc_db::LibSet;
 use sc_word::{OpId, OpKind, StrId, ValueId, WModuleId, WordIr};
 
-use crate::codes::{SYN0101, SYN0102, SYN0107, SYN0113};
+use crate::codes::{SYN0101, SYN0102, SYN0107, SYN0113, SYN0129};
 use crate::knobs::DatapathKnobs;
 use crate::matchlib::MatchLib;
 
@@ -108,14 +108,17 @@ pub(crate) struct TriBit {
 pub(crate) struct ModState {
     pub(crate) w: WModuleId,
     pub(crate) b: BModuleId,
-    /// The bits of `dontcare` that were lowered to 0.
+    /// The bits of the `dontcare` ops of the module.
     pub(crate) dontcare_bits: u64,
+    /// The bits where a `mux` took the other arm of a don't-care arm.
+    pub(crate) dc_arm_bits: u64,
     /// The bits of divides by the constant 0 that were lowered to 0.
     pub(crate) div_zero_bits: u64,
     /// The don't-care bits of the values that have some: `dontcare`, the bit moves of those,
     /// and a `mux` whose two arms are don't care at a bit. A `mux` takes the other arm at such
     /// a bit; every other reader sees the literal 0. Only values with a don't-care bit are
-    /// here, so it is as large as the `dontcare` ops of the module.
+    /// here, and a value is at most as wide as its op, so the map is bounded by the ops of the
+    /// module that move bits of a don't care.
     pub(crate) dc: BTreeMap<ValueId, Vec<bool>>,
     /// The placeholders of values that an op read before it was lowered.
     holders: BTreeMap<ValueId, Vec<Lit>>,
@@ -362,6 +365,7 @@ impl<'a> Lowerer<'a> {
             w: wm,
             b,
             dontcare_bits: 0,
+            dc_arm_bits: 0,
             div_zero_bits: 0,
             dc: BTreeMap::new(),
             holders: BTreeMap::new(),
@@ -417,26 +421,7 @@ impl<'a> Lowerer<'a> {
         }
         self.lower_wires(&mut md);
         self.check_tri_unused(&mut md);
-        if md.dontcare_bits > 0 {
-            self.diags.push(Diagnostic::new(
-                SYN0102,
-                format!(
-                    "module {}: {} bits of dontcare were resolved (a select takes its other arm, any other reader takes 0)",
-                    self.word.module_name(wm),
-                    md.dontcare_bits
-                ),
-            ));
-        }
-        if md.div_zero_bits > 0 {
-            self.diags.push(Diagnostic::new(
-                SYN0113,
-                format!(
-                    "module {}: {} bits of a divide by the constant 0 were lowered to 0",
-                    self.word.module_name(wm),
-                    md.div_zero_bits
-                ),
-            ));
-        }
+        self.module_notes(&md, wm);
         if md.has_tri {
             self.tri_modules.insert(wm);
         }
@@ -445,6 +430,38 @@ impl<'a> Lowerer<'a> {
         }
         span.record("bit_nodes", self.bit.node_count() - nodes_before);
         self.failed |= was_failed;
+    }
+
+    /// The notes of a module about the bits that were lowered to a fixed value.
+    fn module_notes(&mut self, md: &ModState, wm: WModuleId) {
+        let name = self.word.module_name(wm);
+        if md.dontcare_bits > 0 {
+            self.diags.push(Diagnostic::new(
+                SYN0102,
+                format!(
+                    "module {name}: {} bits of dontcare were lowered to 0",
+                    md.dontcare_bits
+                ),
+            ));
+        }
+        if md.dc_arm_bits > 0 {
+            self.diags.push(Diagnostic::new(
+                SYN0129,
+                format!(
+                    "module {name}: {} bits of a select took the other arm of a dontcare",
+                    md.dc_arm_bits
+                ),
+            ));
+        }
+        if md.div_zero_bits > 0 {
+            self.diags.push(Diagnostic::new(
+                SYN0113,
+                format!(
+                    "module {name}: {} bits of a divide by the constant 0 were lowered to 0",
+                    md.div_zero_bits
+                ),
+            ));
+        }
     }
 
     fn lower_input(&mut self, md: &mut ModState, op: OpId) {

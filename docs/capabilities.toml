@@ -481,13 +481,13 @@ note = "`place.trial` and the wire model `trial` of the synthesis timing provide
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
-name = "Don't-care arms and case merge through the select builder"
+name = "Don't-care select arms, case merge and array write decode"
 need = "Take the other arm of a select where one arm is a don't care, build the merge of a case with distinct constant labels as an AND-OR of the hits over the distinct values, and decode the write position of an array like its read"
 reference = "none"
 status = "in-progress"
 issues = [1333]
 own = true
-note = "A `mux` takes the other arm at the bits where one arm is a don't care and makes no gate. A plain or `priority` case with at least four entries and distinct constant labels merges by exclusive hits through the select builder. The write position of an array is compared on its low bits with one shared test of the high bits."
+note = "A `mux` takes the other arm at the bits where one arm is a don't care and makes no gate. A plain or `priority` case with distinct constant labels merges by the exclusive hit of each entry. The write position of an array is compared on its low bits with one shared test of the high bits."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"

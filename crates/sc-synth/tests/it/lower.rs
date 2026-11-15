@@ -407,6 +407,15 @@ fn a_select_arm_of_dontcare_bits_takes_the_other_arm() {
     output(&mut ir, m, "r", r);
     let l = lowered(&ir);
     let top = module(&l.bit, "top");
+    // The note counts the bits where a select took the other arm: two selects of four bits.
+    let notes: Vec<_> = l
+        .diags
+        .iter()
+        .filter(|d| d.code().as_str() == "SYN0129")
+        .collect();
+    assert_eq!(notes.len(), 1, "{:?}", l.diags);
+    assert_eq!(notes[0].severity(), Severity::Note);
+    assert!(notes[0].message.contains("8 bits"), "{}", notes[0].message);
     // No gate, and each output bit is the bit of `a` itself.
     assert_eq!(count(&l.bit, top, NodeKind::And), 0);
     for k in 0..4 {
@@ -474,6 +483,105 @@ fn a_select_of_two_dontcare_arms_is_zero_and_a_known_arm_is_kept() {
     }
     // `s & a` per bit: one AND each, so the zero arm is not mistaken for a don't care.
     assert_eq!(count(&l.bit, top, NodeKind::And), 3);
+}
+
+#[test]
+fn dontcare_bits_pass_through_replicate_and_extensions_only() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let s = input(&mut ir, m, "s", 1);
+    let a3 = input(&mut ir, m, "a3", 3);
+    let b4 = input(&mut ir, m, "b4", 4);
+    // replicate: three open bits.
+    let d1 = dc(&mut ir, m, 1);
+    let rep = ir
+        .add_op(m, OpSpec::Replicate { a: d1, count: 3 }, None, None)
+        .unwrap();
+    let rep = value(&ir, rep);
+    let y_rep = mux(&mut ir, m, s, rep, a3);
+    // zext: two open bits, two known zeros.
+    let d2 = dc(&mut ir, m, 2);
+    let z = ir
+        .add_op(
+            m,
+            OpSpec::Ext {
+                kind: OpKind::Zext,
+                a: d2,
+                width: 4,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let z = value(&ir, z);
+    let with_zeros = mux(&mut ir, m, s, z, b4);
+    // sext: the sign bit is open, so the four bits are.
+    let d3 = dc(&mut ir, m, 2);
+    let e = ir
+        .add_op(
+            m,
+            OpSpec::Ext {
+                kind: OpKind::Sext,
+                a: d3,
+                width: 4,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let e = value(&ir, e);
+    let with_sign = mux(&mut ir, m, s, e, b4);
+    // Ops that are not bit moves do not pass the open bits on: `and` of an open value with an
+    // input is a known 0 in the Bit IR, and `icmp` of an open value is a bit of logic.
+    let d4 = dc(&mut ir, m, 3);
+    let an = nary(&mut ir, m, OpKind::And, &[d4, a3]);
+    let y_and = mux(&mut ir, m, s, an, a3);
+    let d5 = dc(&mut ir, m, 3);
+    let cmp = ir
+        .add_op(
+            m,
+            OpSpec::Icmp {
+                pred: sc_word::Pred::Eq,
+                a: d5,
+                b: a3,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let cmp = value(&ir, cmp);
+    let i1 = input(&mut ir, m, "i1", 1);
+    let y_cmp = mux(&mut ir, m, s, cmp, i1);
+    for (n, v) in [
+        ("rep", y_rep),
+        ("zext", with_zeros),
+        ("sext", with_sign),
+        ("and", y_and),
+        ("cmp", y_cmp),
+    ] {
+        output(&mut ir, m, n, v);
+    }
+    let l = lowered(&ir);
+    let top = module(&l.bit, "top");
+    let (a, b) = (
+        l.map.get(a3).unwrap().to_vec(),
+        l.map.get(b4).unwrap().to_vec(),
+    );
+    for k in 0..3 {
+        assert_eq!(driver(&l.bit, top, "rep", k), a[k as usize]);
+        assert_ne!(driver(&l.bit, top, "and", k), a[k as usize]);
+    }
+    for k in 0..2 {
+        assert_eq!(driver(&l.bit, top, "zext", k), b[k as usize]);
+    }
+    for k in 2..4 {
+        // The known zero is a real arm: `!s & b`.
+        assert_ne!(driver(&l.bit, top, "zext", k), b[k as usize]);
+    }
+    for k in 0..4 {
+        assert_eq!(driver(&l.bit, top, "sext", k), b[k as usize]);
+    }
+    assert_ne!(driver(&l.bit, top, "cmp", 0), l.map.get(i1).unwrap()[0]);
 }
 
 // ---- selects ----------------------------------------------------------------------------------

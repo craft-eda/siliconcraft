@@ -1,9 +1,9 @@
 //! The one place that builds a multi-way select.
 //!
 //! A select is an object: its kind, its entries, its select signals and the arm that an
-//! unmatched select takes. [`build`] returns the value of its bits. Today the read of an
+//! unmatched select takes. [`build`] returns the value of its bits. The read of an
 //! unpacked array with a computed index builds through it, and so does the merge of the paths
-//! of a `case` statement whose labels are distinct constants (`Merge::Tree` in `stmt.rs`, by
+//! of a `case` statement whose labels are distinct constants (`Merge::Exclusive` in `stmt.rs`, by
 //! `state::exclusive`), so that how a select is implemented is decided here and nowhere else.
 //!
 //! - [`SelectKind::Indexed`]: the entries are picked by a position, entry `p` when the position
@@ -14,8 +14,6 @@
 //!   ([`decoded_is_smaller`]), else the tree.
 //! - [`SelectKind::OneHot`]: the entries are picked by one condition each; with no condition
 //!   true the result is 0. The conditions are taken as exclusive.
-//! - [`SelectKind::Priority`]: the first true condition picks its entry; with none true the
-//!   default arm.
 //!
 //! A select keeps no identity in the Bit IR today: its gates carry no tag of their own, and
 //! nothing reads a select again after it is built.
@@ -31,14 +29,9 @@ type R<T> = Result<T, Diagnostic>;
 
 /// How the entries are picked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(
-    dead_code,
-    reason = "Priority is built by the case lowering in a later change"
-)]
 pub(super) enum SelectKind {
     Indexed,
     OneHot,
-    Priority,
 }
 
 /// The select signals.
@@ -122,15 +115,6 @@ pub(super) fn build(
                 terms.push(gated(cx, *k, *e, w, span)?);
             }
             or_of_terms(cx, &terms, span)
-        }
-        (SelectKind::Priority, Signals::Conditions(c)) if c.len() == s.entries.len() => {
-            let Some(mut acc) = s.default else {
-                return Err(bad(cx));
-            };
-            for (k, e) in c.iter().zip(s.entries).rev() {
-                acc = mux(cx, *k, *e, acc, span)?;
-            }
-            Ok(acc)
         }
         _ => Err(bad(cx)),
     }

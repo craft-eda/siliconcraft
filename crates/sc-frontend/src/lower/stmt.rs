@@ -12,8 +12,9 @@
 //!   condition, or a case item that is constant against a constant selector, takes its branch
 //!   alone. `unique` and `unique0` merge with a `onehot_mux`. A plain or `priority` `case`
 //!   whose items are constants with no x or z bit, compared against one selector, drops the
-//!   labels that an earlier label already has and merges with a balanced tree of `mux`
-//!   (`Merge::Tree`); every other selection with a chain of `mux` in source order.
+//!   labels that an earlier label already has and merges by the hit of each entry
+//!   (`Merge::Exclusive`, `state::exclusive`); every other selection with a chain of `mux` in source
+//!   order.
 //! - A loop unrolls: its condition must be a constant (`RTL0210`) once the constants of the
 //!   loop variables are propagated (`Cx::known`) unless a conjunct of it bounds the loop
 //!   (`loop_bound`), when the rest is a guard like a `break` at the top of the iteration, and
@@ -352,7 +353,7 @@ enum Merge {
     /// variable takes the value of the entry that matches, the last entry being the else (no
     /// other matches). The select builder decides the form for each variable by the number of
     /// distinct values.
-    Tree,
+    Exclusive,
     /// A `onehot_mux` over the matches.
     OneHot,
 }
@@ -1370,9 +1371,10 @@ impl<'e> Exec<'e> {
         }
         // Where the position of each level equals each element number. The position has at
         // least 34 bits and the element numbers fit the low `bits` of them, so the compare is
-        // the low bits against the number, one decode shared by all elements (the decode of an
-        // array read), and one test that the high bits are 0, which also rejects a negative
-        // position and one past the last element.
+        // the low bits against the number, built from the index as a read builds them (one
+        // decode shared by all elements and by the reads of the same index), and one test that
+        // the high bits of the exact position are 0, which also rejects a negative position
+        // and one past the last element.
         let mut eq: Vec<Vec<ValueId>> = Vec::with_capacity(open.len());
         for l in &open {
             let pw = value_width(cx, l.pos);
@@ -1403,7 +1405,8 @@ impl<'e> Exec<'e> {
                     },
                     span,
                 )?;
-                let low = slice_value(cx, l.pos, 0, bits, span)?;
+                let (idx, signed, left, asc) = l.index;
+                let low = super::array::low_position(cx, (idx, signed), (left, asc), bits, span)?;
                 for k in 0..l.count {
                     let c = const_value(cx, bits, u128::from(k), span)?;
                     let hit = emit_op(
@@ -2272,7 +2275,7 @@ impl<'e> Exec<'e> {
     /// constants decide, then runs the bodies and merges. `full` says that some item always
     /// matches, so there is no path that matches none; `disjoint` that no two items can
     /// match together (the labels are distinct constants), so a selection that is not
-    /// one-hot merges as a tree.
+    /// one-hot merges by the hit of each entry.
     #[allow(
         clippy::too_many_arguments,
         reason = "the parts of one selection statement, as the case and if chains give them"
@@ -2349,7 +2352,7 @@ impl<'e> Exec<'e> {
         let merge = if onehot {
             Merge::OneHot
         } else if disjoint {
-            Merge::Tree
+            Merge::Exclusive
         } else {
             Merge::Chain
         };
@@ -2386,8 +2389,8 @@ impl<'e> Exec<'e> {
             self.st = base;
             return Ok(());
         }
-        // Below four entries a tree is no shallower than the chain.
-        let merge = if merge == Merge::Tree && entries.len() < 4 {
+        // One entry has no hit to build.
+        let merge = if merge == Merge::Exclusive && entries.len() < 2 {
             Merge::Chain
         } else {
             merge
@@ -2408,7 +2411,7 @@ impl<'e> Exec<'e> {
                 }
                 acc
             }
-            Merge::Tree => {
+            Merge::Exclusive => {
                 // The labels are distinct constants, so the hits of the entries are exclusive;
                 // the last entry is the else, the paths where no other entry hits. Each
                 // variable takes the value of the entry that hits, as the select builder builds

@@ -25,8 +25,14 @@ impl Lowerer<'_> {
                     both[k] = true;
                     Lit::FALSE
                 }
-                (true, false) => f[k],
-                (false, true) => t[k],
+                (true, false) => {
+                    md.dc_arm_bits += 1;
+                    f[k]
+                }
+                (false, true) => {
+                    md.dc_arm_bits += 1;
+                    t[k]
+                }
                 (false, false) => self.mux(md.b, s, t[k], f[k], dp)?,
             });
         }

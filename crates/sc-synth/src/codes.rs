@@ -21,7 +21,7 @@ pub const SYN0005: Code = Code::note("SYN0005");
 pub const SYN0006: Code = Code::error("SYN0006");
 /// An op has no lowering to the Bit IR.
 pub const SYN0101: Code = Code::error("SYN0101");
-/// A `dontcare` was resolved by the lowering.
+/// A `dontcare` was lowered to 0.
 pub const SYN0102: Code = Code::note("SYN0102");
 /// No usable cell drives a tri-state port.
 pub const SYN0103: Code = Code::error("SYN0103");
@@ -71,6 +71,8 @@ pub const SYN0126: Code = Code::error("SYN0126");
 pub const SYN0127: Code = Code::error("SYN0127");
 /// A wire of the Word IR cannot be lowered.
 pub const SYN0128: Code = Code::error("SYN0128");
+/// A select took the other arm of a `dontcare` arm.
+pub const SYN0129: Code = Code::note("SYN0129");
 /// A worker job of the logic optimisation failed.
 pub const SYN0201: Code = Code::error("SYN0201");
 /// A job result was not accepted: its gain is below the threshold.
@@ -433,8 +435,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: SYN0102,
-        summary: "dontcare resolved by the lowering",
-        explanation: "A `dontcare` value may take any value. A `mux` that has don't-care bits in one arm takes the other arm at those bits, which costs no gate; every other reader takes 0, the value that costs the least, since every candidate has the same cost. The note is raised once per module and counts the bits of its `dontcare` ops. The Word IR leaves the bit open, so the self-check does not compare it. Severity: note.",
+        summary: "dontcare lowered to 0",
+        explanation: "A `dontcare` value may take any value, and the lowering takes 0, the value that costs the least: every candidate has the same cost, so the tie goes to 0. The note is raised once per module and counts the bits. The Word IR leaves the bit open, so the self-check does not compare it. Severity: note.",
     },
     CodeInfo {
         code: SYN0103,
@@ -540,6 +542,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0128,
         summary: "a wire of the Word IR cannot be lowered",
         explanation: "The lowering writes each entry of the attach list of a Word module as one wire for each bit, with the `inout` ports of the module as `inout` port bits. A member has no place in the Bit IR when the callee of an instance failed to lower, when the cell of the library lacks the pin that the `inout` port names (a port `p` of one bit is the pin `p`, or `p[0]`; a port of `w` bits is the pins `p[0]` to `p[w-1]`), or when the instance has no output or input bit of that number. The wire is not dropped: the module fails. The message names the module, the wire and the member. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0129,
+        summary: "select took the other arm of a dontcare",
+        explanation: "A `mux` has don't-care bits in one arm. A `dontcare` may take any value, so the lowering takes the bits of the other arm there, which makes no gate. The note is raised once per module and counts the bits of the selects that did so. The Word IR leaves the don't-care bits open, so the self-check does not compare them. Severity: note.",
     },
     CodeInfo {
         code: SYN0540,

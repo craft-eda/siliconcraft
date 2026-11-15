@@ -196,11 +196,64 @@ impl Cond {
         if conds.iter().all(|c| *c == conds[0]) {
             return Ok(conds[0]);
         }
+        if let Pick::Exact(hits) = pick {
+            return Cond::exclusive(hits, conds, cx, span);
+        }
         let mut data = Vec::with_capacity(conds.len());
         for c in conds {
             data.push(c.value(cx, span)?);
         }
         Ok(Cond::Val(pick_value(cx, pick, &data, span)?))
+    }
+
+    /// One of the conditions, picked by exclusive and exhaustive `hits`, in the algebra of
+    /// conditions so that the result stays simple: where every condition is `Always` or
+    /// `Never` it is the `or` of the hits of the `Always` ones or the `not` of the `or` of the
+    /// hits of the `Never` ones, whichever has fewer (one hit gives the hit or its `not`, which
+    /// a later `or` with its complement folds to `Always`); else the `or` of each hit `and` its
+    /// condition.
+    fn exclusive(hits: &[ValueId], conds: &[Cond], cx: &mut Cx<'_>, span: &Span) -> R<Cond> {
+        let any = |cx: &mut Cx<'_>, vs: &[ValueId]| -> R<Cond> {
+            match vs {
+                [one] => Ok(Cond::Val(*one)),
+                _ => Ok(Cond::Val(emit_op(
+                    cx,
+                    OpSpec::Nary {
+                        kind: OpKind::Or,
+                        args: vs,
+                    },
+                    span,
+                )?)),
+            }
+        };
+        if conds
+            .iter()
+            .all(|c| matches!(c, Cond::Always | Cond::Never))
+        {
+            let on: Vec<ValueId> = hits
+                .iter()
+                .zip(conds)
+                .filter(|(_, c)| **c == Cond::Always)
+                .map(|(h, _)| *h)
+                .collect();
+            let off: Vec<ValueId> = hits
+                .iter()
+                .zip(conds)
+                .filter(|(_, c)| **c == Cond::Never)
+                .map(|(h, _)| *h)
+                .collect();
+            return if on.len() <= off.len() {
+                any(cx, &on)
+            } else {
+                any(cx, &off)?.not(cx, span)
+            };
+        }
+        let mut acc = Cond::Never;
+        for (h, c) in hits.iter().zip(conds) {
+            let term = Cond::Val(*h).and(*c, cx, span)?;
+            acc = acc.or(term, cx, span)?;
+        }
+        Ok(acc)
     }
 }
 

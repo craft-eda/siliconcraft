@@ -41,7 +41,7 @@ use crate::exchange::model::{Exchange, FieldInit, Module, Span, Type};
 type R<T> = Result<T, Diagnostic>;
 
 /// The geometry of one unpacked dimension.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Geom {
     /// The element type.
     pub elem_ty: u32,
@@ -279,6 +279,32 @@ fn in_window(cx: &mut Cx<'_>, g: &Geom, idx: (ValueId, bool), span: &Span) -> R<
     Ok(Some(and_all(cx, &conds, span)?))
 }
 
+/// The low `bits` bits of the element position of a computed index: `index - left` for an
+/// ascending dimension and `left - index` for a descending one, in `bits` bits, modular. The
+/// read and the write of an array build it with this one function, so equal indices give equal
+/// gates and the decode is shared.
+///
+/// # Errors
+/// The errors of the ops.
+pub(super) fn low_position(
+    cx: &mut Cx<'_>,
+    idx: (ValueId, bool),
+    (left, ascending): (i32, bool),
+    bits: u32,
+    span: &Span,
+) -> R<ValueId> {
+    let k = resize_at(cx, idx.0, bits, idx.1, span)?;
+    if left == 0 && ascending {
+        return Ok(k);
+    }
+    let l = int_const(cx, bits, i128::from(left), span)?;
+    if ascending {
+        nary(cx, OpKind::Sub, &[k, l], span)
+    } else {
+        nary(cx, OpKind::Sub, &[l, k], span)
+    }
+}
+
 /// The number of bits that a position needs: the width of `count - 1`, at least 0.
 pub(super) fn level_count(count: u64) -> u32 {
     64 - count.saturating_sub(1).leading_zeros()
@@ -336,18 +362,8 @@ pub(super) fn read_element(
     let picked = if levels > 0 {
         // The low bits of the position are exact inside the dimension, whatever the index
         // is outside it: the arithmetic is modular.
+        let pos = low_position(cx, (v, signed), (g.left, g.left <= g.right), levels, span)?;
         let wp = levels;
-        let k = resize_at(cx, v, wp, signed, span)?;
-        let pos = if g.left == 0 && g.left <= g.right {
-            k
-        } else {
-            let left = int_const(cx, wp, i128::from(g.left), span)?;
-            if g.left <= g.right {
-                nary(cx, OpKind::Sub, &[k, left], span)?
-            } else {
-                nary(cx, OpKind::Sub, &[left, k], span)?
-            }
-        };
         let sel = Select {
             kind: SelectKind::Indexed,
             entries: &entries,

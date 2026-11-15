@@ -3254,6 +3254,10 @@ pub(crate) struct Level {
     pub count: u32,
     /// The bits of one element.
     pub stride: u32,
+    /// The index, whether it is signed, the left bound and whether the dimension ascends, from
+    /// which the low bits of the position are built as a read builds them
+    /// (`array::low_position`).
+    pub index: (ValueId, bool, i32, bool),
 }
 
 /// Whether the computed element select `chain[k]` (`e`) is a row of a packed array that is
@@ -3384,6 +3388,7 @@ pub(super) fn elem_target(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Opti
                             pos,
                             count: u32::try_from(g.count()).map_err(|_| range_err(cx, span))?,
                             stride: g.ew,
+                            index: (idx, t.signed, g.left, g.left <= g.right),
                         });
                     }
                     (Start::Dyn(_), None) => {

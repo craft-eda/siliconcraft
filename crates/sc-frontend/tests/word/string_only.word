@@ -3,20 +3,30 @@ module "string_only" {
   %0 = input "op" : i4 loc "string_only.sv" 299..301
   %1 = const 0x4142 : i16 loc "string_only.sv" 471..475
   %2 = const 0x6e76616c6964 : i48 loc "string_only.sv" 538..547
-  %3 = const 0x0 : i4 loc "string_only.sv" 577..581
-  %4 = const 0x1 : i4 loc "string_only.sv" 587..794
-  %5 = icmp eq %0, %4 : i1 loc "string_only.sv" 587..794
-  %6 = const 0x2 : i4 loc "string_only.sv" 587..794
-  %7 = icmp eq %0, %6 : i1 loc "string_only.sv" 587..794
-  %8 = const 0x444d535243 : i48 loc "string_only.sv" 633..640
-  %9 = const 0x5 : i4 loc "string_only.sv" 677..681
-  %10 = const 0x444d445354 : i48 loc "string_only.sv" 729..736
-  %11 = const 0x6 : i4 loc "string_only.sv" 750..754
-  %12 = mux %7, %11, %3 : i4 loc "string_only.sv" 587..794
-  %13 = mux %7, %10, %2 : i48 loc "string_only.sv" 587..794
-  %14 = mux %5, %9, %12 : i4 loc "string_only.sv" 587..794
-  %15 = mux %5, %8, %13 : i48 loc "string_only.sv" 587..794
-  output "y" %14 loc "string_only.sv" 327..328
+  %3 = const 0x1 : i4 loc "string_only.sv" 587..794
+  %4 = icmp eq %0, %3 : i1 loc "string_only.sv" 587..794
+  %5 = const 0x2 : i4 loc "string_only.sv" 587..794
+  %6 = icmp eq %0, %5 : i1 loc "string_only.sv" 587..794
+  %7 = const 0x444d535243 : i48 loc "string_only.sv" 633..640
+  %8 = const 0x5 : i4 loc "string_only.sv" 677..681
+  %9 = const 0x444d445354 : i48 loc "string_only.sv" 729..736
+  %10 = const 0x6 : i4 loc "string_only.sv" 750..754
+  %11 = or %4, %6 : i1 loc "string_only.sv" 587..794
+  %12 = not %11 : i1 loc "string_only.sv" 587..794
+  %13 = sext %4 : i4 loc "string_only.sv" 587..794
+  %14 = and %13, %8 : i4 loc "string_only.sv" 587..794
+  %15 = sext %6 : i4 loc "string_only.sv" 587..794
+  %16 = and %15, %10 : i4 loc "string_only.sv" 587..794
+  %17 = const 0x0 : i4 loc "string_only.sv" 587..794
+  %18 = or %14, %16, %17 : i4 loc "string_only.sv" 587..794
+  %19 = sext %4 : i48 loc "string_only.sv" 587..794
+  %20 = and %19, %7 : i48 loc "string_only.sv" 587..794
+  %21 = sext %6 : i48 loc "string_only.sv" 587..794
+  %22 = and %21, %9 : i48 loc "string_only.sv" 587..794
+  %23 = sext %12 : i48 loc "string_only.sv" 587..794
+  %24 = and %23, %2 : i48 loc "string_only.sv" 587..794
+  %25 = or %20, %22, %24 : i48 loc "string_only.sv" 587..794
+  output "y" %18 loc "string_only.sv" 327..328
   output "tag" %1 loc "string_only.sv" 354..357
-  output "name_o" %15 loc "string_only.sv" 383..389
+  output "name_o" %25 loc "string_only.sv" 383..389
 }
