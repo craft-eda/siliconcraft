@@ -124,6 +124,25 @@ pub trait SatSolver {
     /// clauses small.
     fn reset(&mut self);
 
+    /// Restricts the variables that the search may choose to decide on to `vars` and, until the
+    /// next call, to nothing else: a variable made after the call is not one either. The
+    /// variables outside the set are still propagated and still constrain the search; they are
+    /// only never picked, as in the decisions limited to the cones of a query (Mishchenko,
+    /// Chatterjee, Brayton and Een, ICCAD 2006, section 3.3). Every variable of the cones
+    /// of the clauses the next call asks about must be in `vars`: a satisfiable answer is
+    /// then a model of the clauses over the variables assigned, and the variables left
+    /// unassigned read as false in [`Model`].
+    ///
+    /// An engine that cannot restrict its decisions ignores the call and decides over every
+    /// clause, which gives the same verdicts.
+    fn restrict_decisions(&mut self, _vars: &[Var]) {}
+
+    /// The number of variables that the search may choose at the moment: every variable of an
+    /// engine that was never restricted. [`SatSolver::reset`] lifts the restriction.
+    fn decision_vars(&self) -> u32 {
+        self.num_vars()
+    }
+
     /// The work counts so far.
     fn stats(&self) -> SatStats;
 }

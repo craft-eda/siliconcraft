@@ -49,6 +49,12 @@ impl Callbacks for Hooks {
 pub struct BatSolver {
     inner: batsat::Solver<Hooks>,
     stats: SatStats,
+    /// Whether the decisions are restricted to `eligible` ([`SatSolver::restrict_decisions`]).
+    restricted: bool,
+    /// The variables that may be decided on while restricted.
+    eligible: Vec<u32>,
+    /// The variables that existed at the last restriction.
+    known: u32,
 }
 
 impl Default for BatSolver {
@@ -90,6 +96,9 @@ impl BatSolver {
         Self {
             inner: engine(),
             stats: SatStats::default(),
+            restricted: false,
+            eligible: Vec::new(),
+            known: 0,
         }
     }
 }
@@ -100,7 +109,11 @@ impl SatSolver for BatSolver {
     }
 
     fn new_var(&mut self) -> Var {
-        Var(self.inner.new_var_default().idx())
+        if self.restricted {
+            Var(self.inner.new_var(lbool::UNDEF, false).idx())
+        } else {
+            Var(self.inner.new_var_default().idx())
+        }
     }
 
     fn num_vars(&self) -> u32 {
@@ -166,6 +179,43 @@ impl SatSolver for BatSolver {
 
     fn reset(&mut self) {
         self.inner = engine();
+        self.restricted = false;
+        self.eligible.clear();
+        self.known = 0;
+    }
+
+    fn restrict_decisions(&mut self, vars: &[Var]) {
+        // The variables of the last restriction and those made since lose the flag, then the
+        // new set gains it: the work is the two sets, not the solver.
+        for &v in &self.eligible {
+            self.inner
+                .set_decision_var(BVar::from_index(v as usize), false);
+        }
+        for v in self.known..self.inner.num_vars() {
+            self.inner
+                .set_decision_var(BVar::from_index(v as usize), false);
+        }
+        self.eligible.clear();
+        for &v in vars {
+            if v.0 < self.inner.num_vars() {
+                self.inner
+                    .set_decision_var(BVar::from_index(v.0 as usize), true);
+                self.eligible.push(v.0);
+            }
+        }
+        self.known = self.inner.num_vars();
+        self.restricted = true;
+    }
+
+    fn decision_vars(&self) -> u32 {
+        if self.restricted {
+            let mut set = self.eligible.clone();
+            set.sort_unstable();
+            set.dedup();
+            u32::try_from(set.len()).unwrap_or(u32::MAX)
+        } else {
+            self.inner.num_vars()
+        }
     }
 
     fn stats(&self) -> SatStats {
@@ -205,6 +255,84 @@ mod tests {
         };
         assert!(!model.lit_value(y));
         assert_eq!(s.stats().calls, 2);
+    }
+
+    #[test]
+    fn only_the_restricted_variables_are_decided_on() {
+        let job = Job::default();
+        // 100 variables with no clause: the search decides on every one it may.
+        let decisions = |restrict: Option<&[u32]>| {
+            let mut s = BatSolver::new();
+            let vars: Vec<Var> = (0..100).map(|_| s.new_var()).collect();
+            if let Some(keep) = restrict {
+                let keep: Vec<Var> = keep.iter().map(|&i| vars[i as usize]).collect();
+                s.restrict_decisions(&keep);
+                assert_eq!(s.decision_vars(), u32::try_from(keep.len()).unwrap());
+            } else {
+                assert_eq!(s.decision_vars(), 100);
+            }
+            assert!(matches!(
+                s.solve(&[], Budget::UNLIMITED, &job).unwrap(),
+                SatResult::Sat(_)
+            ));
+            s.stats().decisions
+        };
+        assert_eq!(decisions(None), 100);
+        assert_eq!(decisions(Some(&[3, 50, 99])), 3);
+        assert_eq!(decisions(Some(&[])), 0);
+    }
+
+    #[test]
+    fn a_restriction_moves_with_each_call_and_covers_the_variables_made_after_it() {
+        let job = Job::default();
+        let mut s = BatSolver::new();
+        let vars: Vec<Var> = (0..10).map(|_| s.new_var()).collect();
+        s.restrict_decisions(&vars[..2]);
+        // A variable made now is not one to decide on, and a new restriction replaces the old.
+        let late = s.new_var();
+        s.restrict_decisions(&vars[5..6]);
+        assert_eq!(s.decision_vars(), 1);
+        let before = s.stats().decisions;
+        s.solve(&[], Budget::UNLIMITED, &job).unwrap();
+        assert_eq!(s.stats().decisions - before, 1);
+        // The variable made after the last restriction is left out of the next one that does
+        // not name it, and one that names it brings it back.
+        s.restrict_decisions(&[late]);
+        let before = s.stats().decisions;
+        s.solve(&[], Budget::UNLIMITED, &job).unwrap();
+        assert_eq!(s.stats().decisions - before, 1);
+        // A reset lifts the restriction.
+        s.reset();
+        let v: Vec<Var> = (0..4).map(|_| s.new_var()).collect();
+        assert_eq!(s.decision_vars(), 4);
+        s.solve(&[], Budget::UNLIMITED, &job).unwrap();
+        assert_eq!(s.stats().decisions, 1 + 1 + 4);
+        let _ = v;
+    }
+
+    #[test]
+    fn a_restricted_search_still_propagates_through_the_other_variables() {
+        // x implies y implies z; only x is decided on. The search must still find z true.
+        let job = Job::default();
+        let mut s = BatSolver::new();
+        let (x, y, z) = (
+            Lit::pos(s.new_var()),
+            Lit::pos(s.new_var()),
+            Lit::pos(s.new_var()),
+        );
+        s.add_clause(&[!x, y]);
+        s.add_clause(&[!y, z]);
+        s.restrict_decisions(&[x.var()]);
+        let SatResult::Sat(model) = s.solve(&[x], Budget::UNLIMITED, &job).unwrap() else {
+            panic!("satisfiable");
+        };
+        assert!(model.lit_value(x) && model.lit_value(y) && model.lit_value(z));
+        // Unsatisfiability is found just the same.
+        s.add_clause(&[!z]);
+        assert!(matches!(
+            s.solve(&[x], Budget::UNLIMITED, &job).unwrap(),
+            SatResult::Unsat(_)
+        ));
     }
 
     #[test]

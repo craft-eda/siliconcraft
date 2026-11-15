@@ -82,7 +82,22 @@ pub struct Encoder {
     /// hashing, not by a proof of its own function.
     hashed_b: Vec<bool>,
     konst: Option<sc_sat::Lit>,
+    /// Per node of each circuit (by local number): the walk of [`Encoder::cone_vars`] that
+    /// last reached it.
+    seen_a: Vec<u32>,
+    seen_b: Vec<u32>,
+    walk: u32,
+    /// Per gate of each circuit (by local number): the local numbers of its fanins, made when a
+    /// walk first reaches the node ([`UNSET`] before, [`SOURCE`] for a node that is no gate).
+    fan_a: Vec<[u32; 2]>,
+    fan_b: Vec<[u32; 2]>,
 }
+
+/// A fanin entry that is not made yet.
+const UNSET: u32 = u32::MAX;
+
+/// A fanin entry of a node that is no gate.
+const SOURCE: u32 = u32::MAX - 1;
 
 impl Encoder {
     /// An encoder for the modules of the local indices `a` and `b` that has encoded
@@ -102,6 +117,11 @@ impl Encoder {
             subst_b: vec![None; nb],
             hashed_b: vec![false; nb],
             konst: None,
+            seen_a: vec![0; na],
+            seen_b: vec![0; nb],
+            walk: 0,
+            fan_a: vec![[UNSET; 2]; na],
+            fan_b: vec![[UNSET; 2]; nb],
         }
     }
 
@@ -232,6 +252,112 @@ impl Encoder {
             self.var_b[k as usize] = None;
         }
         self.konst = None;
+    }
+
+    /// [`Encoder::canon_of`] for the node of local number `k` of `side`, read and given by local
+    /// number: the side and local number of the node it stands for. The constant of either side
+    /// is the constant of the first.
+    fn canon_k(&self, side: Side, k: usize) -> (Side, usize) {
+        let (mut side, mut k) = (side, k);
+        loop {
+            if self.local_index(side).node(k).raw() == 0 {
+                return (Side::A, 0);
+            }
+            let next = match side {
+                Side::A => self.subst_a[k].map(|r| (Side::A, r)),
+                Side::B => self.subst[k]
+                    .map(|r| (Side::A, r))
+                    .or(self.subst_b[k].map(|r| (Side::B, r))),
+            };
+            let Some((s, r)) = next else {
+                return (side, k);
+            };
+            side = s;
+            k = self.at(s, r.node());
+        }
+    }
+
+    /// The solver variables of the cones of `roots`, read through the replacements, each node
+    /// once: the variables that a query about the roots may decide on. Every node of the cones
+    /// must be encoded ([`Encoder::lit`] for each root first). The constant is in it when a
+    /// cone reaches it.
+    ///
+    /// The walk works on local numbers; the fanins of a node are looked up once, the first
+    /// time a walk reaches it, and read from a table after that.
+    ///
+    /// # Panics
+    /// Panics when a node is not in the module of its side.
+    pub fn cone_vars(
+        &mut self,
+        (ira, irb): (&BitIr, &BitIr),
+        roots: [(Side, Lit); 2],
+        out: &mut Vec<sc_sat::Var>,
+    ) {
+        // A walk is told from the walks before it by its number, so the marks are never cleared.
+        self.walk = self.walk.wrapping_add(1);
+        if self.walk == 0 {
+            self.seen_a.fill(0);
+            self.seen_b.fill(0);
+            self.walk = 1;
+        }
+        // A stack entry is a local number times two, plus one for the second circuit.
+        let enter =
+            |s: Side, k: usize| u32::try_from(k).unwrap_or(0) << 1 | u32::from(s == Side::B);
+        let mut stack: Vec<u32> = roots
+            .iter()
+            .map(|&(s, l)| enter(s, self.at(s, l.node())))
+            .collect();
+        while let Some(e) = stack.pop() {
+            let side = if e & 1 == 1 { Side::B } else { Side::A };
+            let (sd, k) = self.canon_k(side, (e >> 1) as usize);
+            let seen = if sd == Side::A {
+                &mut self.seen_a
+            } else {
+                &mut self.seen_b
+            };
+            if seen[k] == self.walk {
+                continue;
+            }
+            seen[k] = self.walk;
+            let var = if sd == Side::A {
+                self.var_a[k]
+            } else {
+                self.var_b[k]
+            };
+            if let Some(v) = var {
+                out.push(v.var());
+            }
+            let fan = if sd == Side::A {
+                &mut self.fan_a
+            } else {
+                &mut self.fan_b
+            };
+            if fan[k][0] == UNSET {
+                let ix = if sd == Side::A {
+                    &self.ix_a
+                } else {
+                    &self.ix_b
+                };
+                let ir = if sd == Side::A { ira } else { irb };
+                let n = ix.node(k);
+                fan[k] = if n.raw() != 0 && matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor)
+                {
+                    let [f0, f1] = ir.fanins(n);
+                    let at = |f: Lit| match ix.get(f.node()) {
+                        Some(i) => u32::try_from(i).unwrap_or(0),
+                        None => panic!("{} is not in the module of side {sd:?}", f.node()),
+                    };
+                    [at(f0), at(f1)]
+                } else {
+                    [SOURCE; 2]
+                };
+            }
+            let [f0, f1] = fan[k];
+            if f0 != SOURCE {
+                stack.push(enter(sd, f0 as usize));
+                stack.push(enter(sd, f1 as usize));
+            }
+        }
     }
 
     /// The solver variable of node `n` of `side`, if it is encoded.

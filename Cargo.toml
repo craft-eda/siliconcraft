@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["xtask", "xtask-cloud", "xtask-stack", "crates/*"]
-exclude = ["third-party/rayon-core"]
+exclude = ["third-party/rayon-core", "third-party/batsat"]
 # The native workstation (sc-ui, sc-render, sc-craft-adapter: egui, eframe, wgpu) builds only
 # with `-p` or `--workspace`. A new crate needs an entry here.
 default-members = [
@@ -117,6 +117,7 @@ opt-level = 2
 # A dependency workspace patch is not inherited by its consumers.
 [patch.crates-io]
 rayon-core = { path = "third-party/rayon-core" }
+batsat = { path = "third-party/batsat" }
 ecolor = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
 emath = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
 epaint = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }

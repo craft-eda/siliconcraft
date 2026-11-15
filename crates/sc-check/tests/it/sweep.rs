@@ -2031,3 +2031,89 @@ fn hashing_and_rounds_are_deterministic() {
     let first = run_calls(&c, &d, &opts());
     assert_eq!(determinism_check(|| run_calls(&c, &d, &opts())), first);
 }
+
+// ---- decisions in the cones of the query ----
+
+/// A solver that notes, at each call, the variables that the search may decide on and the
+/// variables it holds.
+struct Watching {
+    inner: BatSolver,
+    calls: Vec<(u32, u32)>,
+}
+
+impl SatSolver for Watching {
+    fn name(&self) -> &'static str {
+        "watching"
+    }
+    fn new_var(&mut self) -> sc_sat::Var {
+        self.inner.new_var()
+    }
+    fn num_vars(&self) -> u32 {
+        self.inner.num_vars()
+    }
+    fn add_clause(&mut self, lits: &[sc_sat::Lit]) {
+        self.inner.add_clause(lits);
+    }
+    fn solve(
+        &mut self,
+        assumptions: &[sc_sat::Lit],
+        budget: Budget,
+        job: &Job,
+    ) -> Result<sc_sat::SatResult, sc_api::diag::Diagnostic> {
+        self.calls
+            .push((self.inner.decision_vars(), self.inner.num_vars()));
+        self.inner.solve(assumptions, budget, job)
+    }
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+    fn restrict_decisions(&mut self, vars: &[sc_sat::Var]) {
+        self.inner.restrict_decisions(vars);
+    }
+    fn decision_vars(&self) -> u32 {
+        self.inner.decision_vars()
+    }
+    fn stats(&self) -> sc_sat::SatStats {
+        self.inner.stats()
+    }
+}
+
+/// The most variables the search may decide on at a call of a check of `n` independent adders,
+/// the variables the solver held then, and whether every output is equal.
+fn most_decision_vars(n: usize) -> (u32, u32, bool) {
+    let a = lanes(n, Adder::Ripple, &[]);
+    let b = lanes(n, Adder::Sklansky, &[]);
+    let pairs = paired(&a, &b);
+    let mut solver = Watching {
+        inner: BatSolver::new(),
+        calls: Vec::new(),
+    };
+    let r = check_comb(
+        (&a.0, a.1),
+        (&b.0, b.1),
+        &pairs,
+        &opts(),
+        &mut solver,
+        &Job::default(),
+    )
+    .unwrap();
+    let (dec, held) = solver
+        .calls
+        .iter()
+        .fold((0, 0), |(d, h), c| (d.max(c.0), h.max(c.1)));
+    (dec, held, r.all_equal())
+}
+
+#[test]
+fn a_call_decides_on_the_variables_of_its_cones_only() {
+    // The lanes share no input. A query of one lane has the cones of that lane to decide on, so
+    // the most variables decided on in a check of three lanes is that of a check of one,
+    // while the solver holds more of them (the other lanes, loaded by earlier queries).
+    let (one, held_one, equal) = most_decision_vars(1);
+    assert!(equal);
+    let (three, held_three, equal) = most_decision_vars(3);
+    assert!(equal);
+    assert!(one > 0 && one <= held_one);
+    assert_eq!(three, one);
+    assert!(held_three > held_one, "{held_three} against {held_one}");
+}

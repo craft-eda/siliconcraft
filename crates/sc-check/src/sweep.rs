@@ -358,6 +358,8 @@ struct Miter<'a> {
     calls: u32,
     /// The restarts so far.
     restarts: u32,
+    /// The variables of the cones of the last call, a scratch list.
+    cone: Vec<sc_sat::Var>,
     /// The gates of both circuits by their structure.
     hash: Strash,
     /// Per node of each circuit (by local number): its place in the topological order.
@@ -447,6 +449,16 @@ impl Miter<'_> {
             self.calls = 0;
             self.restarts += 1;
         }
+    }
+
+    /// Records a call about the literals `roots`, whose cones are loaded, before it is asked:
+    /// the search may decide on the variables of those cones only (Mishchenko et al. 2006,
+    /// section 3.3), so a call costs the cones it asks about and not what the solver holds.
+    fn call(&mut self, s: &mut dyn SatSolver, roots: [(Side, Lit); 2]) {
+        self.calls += 1;
+        self.cone.clear();
+        self.enc.cone_vars(self.irs, roots, &mut self.cone);
+        s.restrict_decisions(&self.cone);
     }
 
     /// The value of each paired input under `model`, by the point of the first circuit. An
@@ -1151,11 +1163,13 @@ fn check_once(
 
     // The check restarts the solver when it has grown, so it starts from no clauses too.
     solver.reset();
+    let base = solver.stats();
     let mut miter = Miter {
         irs: (ira, irb),
         enc: Encoder::new(Arc::clone(&ix_a), Arc::clone(&ix_b)),
         calls: 0,
         restarts: 0,
+        cone: Vec::new(),
         hash: Strash::new(),
         pos: (places(&ix_a, &ta), places(&ix_b, &tb)),
     };
@@ -1174,7 +1188,10 @@ fn check_once(
         sweep_nodes = tb.len(),
         sat_calls = tracing::field::Empty,
         hinted = tracing::field::Empty,
-        restarts = tracing::field::Empty
+        restarts = tracing::field::Empty,
+        conflicts = tracing::field::Empty,
+        propagations = tracing::field::Empty,
+        decisions = tracing::field::Empty
     )
     .entered();
     let mut sat_calls = 0u32;
@@ -1354,7 +1371,7 @@ fn check_once(
                     break;
                 }
                 sat_calls += 1;
-                miter.calls += 1;
+                miter.call(solver, [(Side::A, ra), (Side::B, Lit::new(n, flip))]);
                 match can_differ(solver, (x, y), opts.budget, job)? {
                     SatResult::Unsat(_) => {
                         merge(solver, x, y);
@@ -1398,12 +1415,16 @@ fn check_once(
     sweep_span.record("sat_calls", sat_calls);
     sweep_span.record("hinted", hinted);
     sweep_span.record("restarts", miter.restarts);
+    record_work(&sweep_span, solver.stats(), base);
     drop(sweep_span);
     let out_span = tracing::info_span!(
         "check_outputs",
         outputs = pairs.outputs.len(),
         escalated = tracing::field::Empty,
-        restarts = tracing::field::Empty
+        restarts = tracing::field::Empty,
+        conflicts = tracing::field::Empty,
+        propagations = tracing::field::Empty,
+        decisions = tracing::field::Empty
     )
     .entered();
     // The output pairs.
@@ -1471,6 +1492,7 @@ fn check_once(
     };
     out_span.record("escalated", escalated);
     out_span.record("restarts", miter.restarts);
+    record_work(&out_span, solver.stats(), base);
     drop(out_span);
     replay(
         (ira, &ix_a, &ta, &cut_a),
@@ -1494,6 +1516,17 @@ type Resim<'a> = dyn Fn(&Patterns) -> Result<(Values, Values), Diagnostic> + 'a;
 
 /// The values of both circuits on the patterns, and the patterns.
 type Sim<'a> = (&'a Values, &'a Values, &'a Patterns);
+
+/// Records on `span` the work the solver did since `base`: the conflicts, propagations and
+/// decisions that a call costs, so a report can say which part of a check the solver spent.
+fn record_work(span: &tracing::Span, now: sc_sat::SatStats, base: sc_sat::SatStats) {
+    span.record("conflicts", now.conflicts.saturating_sub(base.conflicts));
+    span.record(
+        "propagations",
+        now.propagations.saturating_sub(base.propagations),
+    );
+    span.record("decisions", now.decisions.saturating_sub(base.decisions));
+}
 
 /// Decides one output pair `(la, lb)` within `budget` conflicts a solver call: simulation
 /// first (a differing pattern is a counterexample), then the solver. With `kinds_differ` (a
@@ -1521,7 +1554,7 @@ fn decide(
     if kinds_differ {
         let x = miter.lit(solver, Side::A, la);
         let y = miter.lit(solver, Side::B, lb);
-        miter.calls += 1;
+        miter.call(solver, [(Side::A, la), (Side::B, lb)]);
         match can_fire(solver, (x, y), budget, job)? {
             SatResult::Sat(model) => {
                 let w = miter.witness(pairs, &model);
@@ -1541,7 +1574,7 @@ fn decide(
     if x == y {
         return Ok(OutStatus::Equal);
     }
-    miter.calls += 1;
+    miter.call(solver, [(Side::A, la), (Side::B, lb)]);
     Ok(match can_differ(solver, (x, y), budget, job)? {
         SatResult::Unsat(_) => {
             merge(solver, x, y);
@@ -1758,7 +1791,7 @@ fn reduce_first(
             if a == b {
                 break;
             }
-            miter.calls += 1;
+            miter.call(solver, [(Side::A, m), (Side::A, Lit::new(x, fx))]);
             match can_differ(solver, (a, b), opts.budget, job)? {
                 SatResult::Unsat(_) => {
                     merge(solver, a, b);
@@ -1933,7 +1966,10 @@ fn ask_hints(ask: &mut Ask<'_, '_>, table: &HintTable, n: NodeId) -> Result<Aske
         let y = ask.miter.lit(ask.solver, Side::B, Lit::new(n, false));
         if x != y {
             out.calls += 1;
-            ask.miter.calls += 1;
+            ask.miter.call(
+                ask.solver,
+                [(Side::A, target), (Side::B, Lit::new(n, false))],
+            );
             match can_differ(ask.solver, (x, y), ask.budget, ask.job)? {
                 SatResult::Unsat(_) => merge(ask.solver, x, y),
                 SatResult::Sat(model) => {
@@ -1972,7 +2008,7 @@ fn prove_open(
     let r = if x == y {
         SatResult::Unsat(Vec::new())
     } else {
-        miter.calls += 1;
+        miter.call(solver, [(Side::A, o.ra), (Side::B, Lit::new(o.n, o.flip))]);
         can_differ(solver, (x, y), budget, job)?
     };
     if let SatResult::Unsat(_) = r {
@@ -2116,6 +2152,7 @@ mod tests {
                 enc: Encoder::new(Arc::clone(&ix_a), Arc::clone(&ix_b)),
                 calls: 0,
                 restarts: 0,
+                cone: Vec::new(),
                 hash: Strash::new(),
                 pos: (
                     places(&ix_a, &check_cut(&a.0, &ix_a, &cut(0), &pats).unwrap()),
@@ -2209,6 +2246,7 @@ mod tests {
             enc: Encoder::new(Arc::clone(&ix_a), Arc::clone(&ix_b)),
             calls: 0,
             restarts: 0,
+            cone: Vec::new(),
             hash: Strash::new(),
             pos: (
                 places(&ix_a, &check_cut(&ia, &ix_a, &cut(0), &pats).unwrap()),
