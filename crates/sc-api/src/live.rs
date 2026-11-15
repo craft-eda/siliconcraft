@@ -7,13 +7,13 @@
 //!
 //! - span `step`, target `sc::run`: `run`, `path`, `command`; made by [`Live::for_step`].
 //! - span `phase`, target `sc::run`: `name`, `unit`, `total` (0 when unknown); child of
-//!   `step`.
+//!   the innermost open phase, otherwise `step`.
 //! - span `unit`, target `sc::run`: `key`; child of the innermost open phase (or of `step`).
 //! - event target `sc::count`: `done`, `total`.
 //! - event target `sc::row`: `kind`, `iter`, `limit` (0 for none), `v0`..`v11`; or `kind`,
-//!   `stop`; or `bad = true`, `kind` for a row that did not fit its kind.
+//!   `stop`; or `kind`, `bad = true` for a row or a stop that did not fit its kind.
 //! - event target `sc::detail`: `kind`, `iter`, `labels` (joined with `,`, empty for none),
-//!   `v0`..`v11`.
+//!   `v0`..`v11`; or `kind`, `bad = true` for a detail that did not fit its kind.
 //! - event target `sc::metric`: `seq`, `task` (-1 for none), `iter` (-1 for none), `name`,
 //!   `value`.
 //!
@@ -152,6 +152,11 @@ impl Live {
     /// unit in the meta (or no phase is open).
     pub fn progress(&self, done: u64, total: u64) {
         let Some(inner) = &self.inner else { return };
+        // Debug builds still check the meta, so a missing subscriber hides nothing.
+        if !cfg!(debug_assertions) && !tracing::enabled!(target: "sc::count", tracing::Level::INFO)
+        {
+            return;
+        }
         let phase = inner
             .open
             .lock()
@@ -251,6 +256,11 @@ impl Live {
                 _span: Span::none(),
             };
         };
+        if !tracing::enabled!(target: "sc::run", tracing::Level::INFO) {
+            return UnitGuard {
+                _span: Span::none(),
+            };
+        }
         UnitGuard {
             _span: tracing::info_span!(target: "sc::run", parent: &inner.parent(), "unit", key),
         }
@@ -270,6 +280,9 @@ impl Live {
             kind.name
         );
         let Some(inner) = &self.inner else { return };
+        if !tracing::enabled!(target: "sc::row", tracing::Level::INFO) {
+            return;
+        }
         let parent = inner.parent();
         if !check_row(kind, values) {
             tracing::event!(
@@ -298,17 +311,29 @@ impl Live {
     ///
     /// # Panics
     ///
-    /// In debug builds, if `code` is not a stop of the kind.
+    /// In debug builds, if `code` is not a stop of the kind. In release builds the stop is
+    /// dropped and an event with `bad = true` is emitted.
     pub fn stop(&self, kind: &'static Kind, code: &'static str) {
-        debug_assert!(
-            kind.stops.iter().any(|s| s.code == code),
-            "stop `{code}` is not a stop of kind `{}`",
-            kind.name
-        );
+        let ok = kind.stops.iter().any(|s| s.code == code);
+        debug_assert!(ok, "stop `{code}` is not a stop of kind `{}`", kind.name);
         let Some(inner) = &self.inner else { return };
+        if !tracing::enabled!(target: "sc::row", tracing::Level::INFO) {
+            return;
+        }
+        let parent = inner.parent();
+        if !ok {
+            tracing::event!(
+                target: "sc::row",
+                parent: &parent,
+                tracing::Level::INFO,
+                kind = kind.name,
+                bad = true
+            );
+            return;
+        }
         tracing::event!(
             target: "sc::row",
-            parent: &inner.parent(),
+            parent: &parent,
             tracing::Level::INFO,
             kind = kind.name,
             stop = code
@@ -322,29 +347,40 @@ impl Live {
     /// # Panics
     ///
     /// In debug builds, if `values` or `labels` are longer than `MAX_FIELDS`, or `labels` is
-    /// given or missing against the kind. In release builds extra entries are cut.
+    /// given or missing against the kind. In release builds the detail is dropped and an
+    /// event with `bad = true` is emitted.
     pub fn detail(&self, kind: &'static Kind, iter: u32, labels: Option<&[&str]>, values: &[f64]) {
+        let sized = values.len() <= MAX_FIELDS && labels.is_none_or(|l| l.len() <= MAX_FIELDS);
+        let labelled = labels.is_some() == matches!(kind.detail, Detail::Bars { labels: None });
         debug_assert!(
-            values.len() <= MAX_FIELDS && labels.is_none_or(|l| l.len() <= MAX_FIELDS),
+            sized,
             "detail of kind `{}` has more than {MAX_FIELDS} entries",
             kind.name
         );
         debug_assert!(
-            labels.is_some() == matches!(kind.detail, Detail::Bars { labels: None }),
+            labelled,
             "detail of kind `{}`: labels are given exactly when the kind has none",
             kind.name
         );
         let Some(inner) = &self.inner else { return };
-        let labels = labels.map_or_else(String::new, |l| {
-            l.iter()
-                .take(MAX_FIELDS)
-                .copied()
-                .collect::<Vec<_>>()
-                .join(",")
-        });
+        if !tracing::enabled!(target: "sc::detail", tracing::Level::INFO) {
+            return;
+        }
+        let parent = inner.parent();
+        if !(sized && labelled) {
+            tracing::event!(
+                target: "sc::detail",
+                parent: &parent,
+                tracing::Level::INFO,
+                kind = kind.name,
+                bad = true
+            );
+            return;
+        }
+        let labels = labels.map_or_else(String::new, |l| l.join(","));
         let v = padded(values);
         values_event!(
-            &inner.parent(),
+            &parent,
             "sc::detail",
             [
                 kind = kind.name,
@@ -366,6 +402,9 @@ impl Live {
         value: f64,
     ) {
         let Some(inner) = &self.inner else { return };
+        if !tracing::enabled!(target: "sc::metric", tracing::Level::INFO) {
+            return;
+        }
         let none = -1_i64;
         tracing::event!(
             target: "sc::metric",
@@ -585,6 +624,22 @@ mod tests {
     }
 
     #[test]
+    fn nested_phase_is_a_child_of_the_outer_phase() {
+        let r = record(|| {
+            let l = handle();
+            let _a = l.phase("a");
+            let _b = l.phase("b");
+        });
+        let step = spans(&r, "step")[0].id;
+        let p = spans(&r, "phase");
+        assert!(step.is_some() && p[0].id.is_some());
+        assert_eq!(p[0].get("name"), Some(&Val::S("a".into())));
+        assert_eq!(p[0].parent, step);
+        assert_eq!(p[1].get("name"), Some(&Val::S("b".into())));
+        assert_eq!(p[1].parent, p[0].id);
+    }
+
+    #[test]
     fn phase_guards_nest_and_end_on_drop() {
         let r = record(|| {
             let l = handle();
@@ -717,6 +772,36 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(debug_assertions))]
+    fn bad_stop_is_dropped_in_release() {
+        let r = record(|| handle().stop(&KIND, "ZZZZ"));
+        let rows = events(&r, "sc::row");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].get("bad"), Some(&Val::B(true)));
+        assert_eq!(rows[0].get("kind"), Some(&Val::S("test_loop".into())));
+        assert_eq!(rows[0].get("stop"), None);
+    }
+
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn bad_detail_is_dropped_in_release() {
+        let r = record(|| {
+            let l = handle();
+            l.detail(&KIND, 1, Some(&["x"]), &[1.0]);
+            l.detail(&BARS_KIND, 1, None, &[1.0]);
+            l.detail(&KIND, 1, None, &[0.0; MAX_FIELDS + 1]);
+            l.detail(&BARS_KIND, 1, Some(&["x"; MAX_FIELDS + 1]), &[1.0]);
+        });
+        let d = events(&r, "sc::detail");
+        assert_eq!(d.len(), 4);
+        for e in d {
+            assert_eq!(e.get("bad"), Some(&Val::B(true)));
+            assert_eq!(e.get("kind").is_some(), true);
+            assert_eq!(e.get("v0"), None);
+        }
+    }
+
+    #[test]
     #[cfg(debug_assertions)]
     #[should_panic(expected = "does not fit its fields")]
     fn bad_row_panics_in_debug() {
@@ -804,6 +889,8 @@ mod tests {
         let r = record(|| {
             let l = Live::none();
             let _g = l.phase("anything");
+            let _t = l.phase_total("anything", 3);
+            l.detail(&BARS_KIND, 1, Some(&["x"]), &[1.0]);
             let _u = l.unit("k");
             l.progress(1, 2);
             l.row(&KIND, 1, None, &[1.0, 2.0]);
