@@ -19,6 +19,9 @@
         # The ASAP7 RVT TT standard cells: Liberty, cell LEF and tech LEF.
         asap7 = pkgs.callPackage ./nix/asap7.nix { };
         sky130-sram = pkgs.callPackage ./nix/sky130-sram.nix { };
+        # The sky130 I/O cells (`sky130_ef_io` of open_pdks) and the IHP sg13g2 I/O cells.
+        sky130-io = pkgs.callPackage ./nix/sky130-io.nix { };
+        ihp-io = pkgs.callPackage ./nix/ihp-io.nix { };
         limbo-src = pkgs.callPackage ./nix/limbo-src.nix { };
         limbo-bookshelf-dump = pkgs.callPackage ./nix/limbo-bookshelf-dump {
           limbo-src = self.packages.${pkgs.stdenv.hostPlatform.system}.limbo-src;
@@ -120,6 +123,10 @@
           # The efabless sky130 SRAM macros (LEF, Liberty, logs): the data behind the abstract
           # SRAM views.
           SC_SKY130_SRAM = self.packages.${pkgs.stdenv.hostPlatform.system}.sky130-sram;
+          # The sky130 I/O cells `sky130_ef_io` (LEF, Liberty) and the IHP sg13g2 I/O cells
+          # (technology LEF, I/O LEF, bond pad LEF, Liberty): the data of the I/O roles.
+          SC_SKY130_IO = self.packages.${pkgs.stdenv.hostPlatform.system}.sky130-io;
+          SC_IHP_IO = self.packages.${pkgs.stdenv.hostPlatform.system}.ihp-io;
           # Every build goes through sccache; the cache directory and size come
           # from the environment (CI sets them in the runner unit).
           RUSTC_WRAPPER = "sccache";

@@ -764,6 +764,46 @@ fn check_fit(f: &Fit, field: Arguments<'_>) -> Result<(), LibraryError> {
     Ok(())
 }
 
+/// The pad data of a pin: finite numbers, and only in a cell with I/O data.
+fn check_pin_pad(
+    p: &crate::library::MasterPin,
+    m: &Master,
+    pf: &Arguments<'_>,
+) -> Result<(), LibraryError> {
+    let Some(d) = &p.pad else {
+        return Ok(());
+    };
+    opt_num(d.drive_current_ma, format_args!("{pf}.drive_current_ma"))?;
+    non_negative(d.drive_current_ma, format_args!("{pf}.drive_current_ma"))?;
+    opt_num(d.volts, format_args!("{pf}.volts"))?;
+    if let Some(l) = &d.input_voltage {
+        for (x, n) in [
+            (l.vil, "vil"),
+            (l.vih, "vih"),
+            (l.vimin, "vimin"),
+            (l.vimax, "vimax"),
+        ] {
+            opt_num(x, format_args!("{pf}.input_voltage.{n}"))?;
+        }
+    }
+    if let Some(l) = &d.output_voltage {
+        for (x, n) in [
+            (l.vol, "vol"),
+            (l.voh, "voh"),
+            (l.vomin, "vomin"),
+            (l.vomax, "vomax"),
+        ] {
+            opt_num(x, format_args!("{pf}.output_voltage.{n}"))?;
+        }
+    }
+    if m.io.is_none() {
+        return Err(invalid(format!(
+            "{pf}: pad data on a cell without I/O data"
+        )));
+    }
+    Ok(())
+}
+
 fn check_master(m: &Master, lib: &Library) -> Result<(), LibraryError> {
     let field = format_args!("master {}", m.name);
     if m.site.is_some_and(|s| s.index() >= lib.sites.len()) {
@@ -803,6 +843,7 @@ fn check_master(m: &Master, lib: &Library) -> Result<(), LibraryError> {
         )?;
         check_shapes(&p.shapes, lib.layers.len(), pf)?;
         check_pin_thresholds(&p.thresholds, &lib.thresholds, pf)?;
+        check_pin_pad(p, m, &pf)?;
     }
     for b in &m.buses {
         if b.pins.iter().any(|&i| usize::from(i) >= pins) {
@@ -1283,6 +1324,7 @@ mod tests {
                 layer: LayerId::new(0),
                 rect: Rect::new(Point { x: 0, y: 0 }, Point { x: 10, y: 10 }),
             }],
+            pad: None,
         }
     }
 
@@ -1340,6 +1382,7 @@ mod tests {
             }],
             family: Some(FamilyId::new(0)),
             footprint: FootprintId::new(0),
+            io: None,
         }
     }
 
@@ -2647,11 +2690,11 @@ mod tests {
         let body = &bytes[bytes.len() - body_len(&bytes)..];
         assert_eq!(
             blake3::hash(body).to_hex().as_str(),
-            "2bf7e3b60f1deded02fc4086a9eceda4e5b175f332853b911e12015cf84461dd"
+            "73a0a2c895c56ceaf6193ac0781b92c61394161efcc4e9db1f7b6e9e3e392ec7"
         );
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            "f1fd66825a94a7f8f5f17bf6a2f5151356dbb0384789631b2eddf4b69b217804"
+            "4b294ece050b2bb3c3f9a60654524286dcc4ea0bdb2ea04e78e06a76fa85ed66"
         );
     }
 

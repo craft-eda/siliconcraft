@@ -197,6 +197,7 @@ fn master(m: &SyntheticMaster, dbu: DbuPerMicron, shared: &Shared, ctx: &mut Ctx
                 layer: LayerId::new(0),
                 rect: Rect::new(at, at),
             }],
+            pad: None,
         });
     }
     pins.sort_by(|a, b| a.name.cmp(&b.name));
@@ -251,6 +252,7 @@ fn master(m: &SyntheticMaster, dbu: DbuPerMicron, shared: &Shared, ctx: &mut Ctx
         arcs,
         family: None,
         footprint: FootprintId::new(0),
+        io: None,
     }
 }
 

@@ -2,6 +2,7 @@
 
 pub mod format;
 pub mod intern;
+pub mod io;
 pub mod model;
 pub mod route;
 pub mod rules;
@@ -11,6 +12,10 @@ pub use format::{
     write_file,
 };
 pub use intern::ArcInterner;
+pub use io::{
+    ClassSub, Domain, InputLevels, IoCell, IoRole, MasterIo, OutputLevels, PadSupply, PinPad,
+    Polarity, Role,
+};
 pub use model::{
     Aig, ArcKind, ClockGate, DelayKind, DesignRules, Direction, Family, Fit, FittedDelay, FnVar,
     Footprint, Function, GateEdge, GateTest, InputDigest, InputRole, Layer, LayerKind, Library,

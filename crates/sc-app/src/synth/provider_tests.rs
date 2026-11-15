@@ -58,6 +58,7 @@ fn pin(name: &str, dir: PinDirection, function: Option<Function>) -> MasterPin {
         three_state: None,
         shapes: vec![],
         thresholds: PinThresholds::default(),
+        pad: None,
     }
 }
 
@@ -169,6 +170,7 @@ fn master(name: &str, pins: Vec<MasterPin>, arcs: Vec<TimingArc>) -> Master {
         arcs,
         family: None,
         footprint: FootprintId::new(0),
+        io: None,
     }
 }
 

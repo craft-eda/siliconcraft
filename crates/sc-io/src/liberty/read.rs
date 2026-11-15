@@ -9,8 +9,9 @@ use crate::codes::{
 use crate::coverage::{Support, Tally};
 use crate::liberty::constructs;
 use crate::liberty::model::{
-    Bus, BusKind, BusType, Cell, Library, PgPin, Pin, PinThresholds, Seq, SeqKind, Table,
-    TableKind, Template, Thresholds, Timing, WireLoad, WireLoadRange, WireLoadSelection,
+    Bus, BusKind, BusType, Cell, InputVoltage, Library, OutputVoltage, PgPin, Pin, PinThresholds,
+    Seq, SeqKind, Table, TableKind, Template, Thresholds, Timing, VoltageMap, WireLoad,
+    WireLoadRange, WireLoadSelection,
 };
 use crate::liberty::scan::{Event, Scanner, Value, ValueKind};
 use crate::num::Num;
@@ -37,6 +38,8 @@ enum Frame {
     Table(TableKind, Table),
     WireLoad(WireLoad),
     WireLoadSelection(WireLoadSelection),
+    InputVoltage(InputVoltage),
+    OutputVoltage(OutputVoltage),
 }
 
 impl Frame {
@@ -61,6 +64,8 @@ impl Frame {
             Frame::Table(..) => "table",
             Frame::WireLoad(_) => "wire_load",
             Frame::WireLoadSelection(_) => "wire_load_selection",
+            Frame::InputVoltage(_) => "input_voltage",
+            Frame::OutputVoltage(_) => "output_voltage",
         }
     }
 
@@ -78,6 +83,8 @@ impl Frame {
             Frame::Table(_, x) => &mut x.span,
             Frame::WireLoad(x) => &mut x.span,
             Frame::WireLoadSelection(x) => &mut x.span,
+            Frame::InputVoltage(x) => &mut x.span,
+            Frame::OutputVoltage(x) => &mut x.span,
         };
         span.end = end;
     }
@@ -253,6 +260,18 @@ fn library_attr(l: &mut Library, name: &str, stmt: &Stmt<'_, '_>, span: Span) ->
             l.default_wire_load_mode = Some(m);
         }
         "pulling_resistance_unit" => l.pulling_resistance_unit = Some(spanned(simple(stmt)?)?),
+        "voltage_unit" => l.voltage_unit = Some(spanned(simple(stmt)?)?),
+        "current_unit" => l.current_unit = Some(spanned(simple(stmt)?)?),
+        "voltage_map" => {
+            let [n, v] = complex(stmt)? else {
+                return Err(Problem::bad("expected `(name, value)`"));
+            };
+            l.voltage_maps.push(VoltageMap {
+                name: text(n)?,
+                value: num(v)?,
+                span,
+            });
+        }
         "delay_model" => {
             let m = spanned(simple(stmt)?)?;
             let ok = m.value == "table_lookup";
@@ -356,11 +375,15 @@ fn template_attr(t: &mut Template, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
     Ok(())
 }
 
-fn cell_attr(c: &mut Cell, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
+fn cell_attr(c: &mut Cell, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()> {
     match name {
         "area" => c.area = Some(num(simple(stmt)?)?),
         "cell_footprint" => c.footprint = Some(text(simple(stmt)?)?),
         "dont_use" => c.dont_use = boolean(simple(stmt)?)?,
+        "pad_cell" => c.pad_cell = boolean(simple(stmt)?)?,
+        "is_filler_cell" => c.is_filler_cell = boolean(simple(stmt)?)?,
+        "dont_touch" => c.dont_touch = boolean(simple(stmt)?)?,
+        "bond_pads" => c.bond_pads = Some(num_at(stmt, span)?),
         "clock_gating_integrated_cell" => {
             c.clock_gating_integrated_cell = Some(spanned(simple(stmt)?)?);
         }
@@ -412,6 +435,12 @@ fn pin_attr(p: &mut Pin, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()>
         "clock_gate_out_pin" => p.clock_gate_out_pin = Some(boolean(v)?),
         "function" => p.function = Some(spanned(v)?),
         "three_state" => p.three_state = Some(spanned(v)?),
+        "is_pad" => p.is_pad = boolean(v)?,
+        "drive_current" => p.drive_current = Some(num(v)?),
+        "related_power_pin" => p.related_power_pin = Some(text(v)?),
+        "related_ground_pin" => p.related_ground_pin = Some(text(v)?),
+        "input_voltage" => p.input_voltage = Some(text(v)?),
+        "output_voltage" => p.output_voltage = Some(text(v)?),
         "input_threshold_pct_rise" => p.thresholds.input_rise = Some(num_at(stmt, span)?),
         "input_threshold_pct_fall" => p.thresholds.input_fall = Some(num_at(stmt, span)?),
         "slew_lower_threshold_pct_rise" => {
@@ -489,7 +518,7 @@ fn attr(f: &mut Frame, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()> {
     match f {
         Frame::Library(x) => library_attr(x, name, stmt, span),
         Frame::Template(x) => template_attr(x, name, stmt),
-        Frame::Cell(x) => cell_attr(x, name, stmt),
+        Frame::Cell(x) => cell_attr(x, name, stmt, span),
         Frame::Pin(x) => pin_attr(x, name, stmt, span),
         Frame::Bus(x) => bus_attr(x, name, stmt, span),
         Frame::Type(x) => type_attr(x, name, stmt),
@@ -503,8 +532,38 @@ fn attr(f: &mut Frame, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()> {
                 x.pg_type = text(simple(stmt)?)?;
                 Ok(())
             }
+            "voltage_name" => {
+                x.voltage_name = Some(text(simple(stmt)?)?);
+                Ok(())
+            }
+            "is_pad" => {
+                x.is_pad = boolean(simple(stmt)?)?;
+                Ok(())
+            }
             _ => Err(Problem::bad("unexpected statement shape")),
         },
+        Frame::InputVoltage(x) => {
+            let v = Some(num(simple(stmt)?)?);
+            match name {
+                "vil" => x.vil = v,
+                "vih" => x.vih = v,
+                "vimin" => x.vimin = v,
+                "vimax" => x.vimax = v,
+                _ => return Err(Problem::bad("unexpected statement shape")),
+            }
+            Ok(())
+        }
+        Frame::OutputVoltage(x) => {
+            let v = Some(num(simple(stmt)?)?);
+            match name {
+                "vol" => x.vol = v,
+                "voh" => x.voh = v,
+                "vomin" => x.vomin = v,
+                "vomax" => x.vomax = v,
+                _ => return Err(Problem::bad("unexpected statement shape")),
+            }
+            Ok(())
+        }
     }
 }
 
@@ -541,6 +600,12 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
         clock_gate_out_pin: None,
         function: None,
         three_state: None,
+        is_pad: false,
+        drive_current: None,
+        related_power_pin: None,
+        related_ground_pin: None,
+        input_voltage: None,
+        output_voltage: None,
         thresholds: PinThresholds::default(),
         timing: Vec::new(),
         span,
@@ -583,6 +648,22 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
             fanout_length: Vec::new(),
             span,
         }),
+        ("library", "input_voltage") => Frame::InputVoltage(InputVoltage {
+            name: one_arg(args)?,
+            vil: None,
+            vih: None,
+            vimin: None,
+            vimax: None,
+            span,
+        }),
+        ("library", "output_voltage") => Frame::OutputVoltage(OutputVoltage {
+            name: one_arg(args)?,
+            vol: None,
+            voh: None,
+            vomin: None,
+            vomax: None,
+            span,
+        }),
         ("library", "wire_load_selection") => Frame::WireLoadSelection(WireLoadSelection {
             name: one_arg(args)?,
             ranges: Vec::new(),
@@ -602,6 +683,10 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
             always_on: false,
             retention_cell: None,
             switch_cell_type: None,
+            pad_cell: false,
+            is_filler_cell: false,
+            dont_touch: false,
+            bond_pads: None,
             pins: Vec::new(),
             bus_naming_style: None,
             types: Vec::new(),
@@ -615,6 +700,8 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
         ("cell", "pg_pin") => Frame::PgPin(PgPin {
             name: one_arg(args)?,
             pg_type: String::new(),
+            voltage_name: None,
+            is_pad: false,
             span,
         }),
         ("cell", "ff" | "latch") => {
@@ -734,6 +821,11 @@ impl<'f> Reader<'f> {
                         default_wire_load_mode: None,
                         wire_load_selections: Vec::new(),
                         pulling_resistance_unit: None,
+                        voltage_unit: None,
+                        current_unit: None,
+                        voltage_maps: Vec::new(),
+                        input_voltages: Vec::new(),
+                        output_voltages: Vec::new(),
                         span,
                     })),
                     Err(p) => {
@@ -822,6 +914,8 @@ impl<'f> Reader<'f> {
             (Frame::Library(l), Frame::Cell(c)) => l.cells.push(c),
             (Frame::Library(l), Frame::WireLoad(w)) => l.wire_loads.push(w),
             (Frame::Library(l), Frame::WireLoadSelection(w)) => l.wire_load_selections.push(w),
+            (Frame::Library(l), Frame::InputVoltage(v)) => l.input_voltages.push(v),
+            (Frame::Library(l), Frame::OutputVoltage(v)) => l.output_voltages.push(v),
             (Frame::Cell(c), Frame::Pin(p)) => c.pins.push(p),
             (Frame::Cell(c), Frame::PgPin(p)) => c.pg_pins.push(p),
             (Frame::Cell(c), Frame::Seq(s)) => {
@@ -1596,6 +1690,68 @@ library (tiny) {
                 "{d:?}"
             );
             assert!(e[0].message.contains(why), "{name}: {d:?}");
+        }
+    }
+
+    #[test]
+    fn pad_attributes_units_and_levels_are_read() {
+        let src = crate::fuzz::SEEDS_LIBERTY
+            .iter()
+            .find(|s| s.contains("library (pads)"))
+            .unwrap();
+        let (lib, d) = read(src.as_bytes(), "p.lib").unwrap();
+        assert!(
+            d.iter().all(|d| d.code() != LIB0005 && d.code() != LIB0006),
+            "{d:?}"
+        );
+        assert_eq!(lib.voltage_unit.as_ref().unwrap().value, "1V");
+        assert_eq!(lib.current_unit.as_ref().unwrap().value, "1mA");
+        let maps: Vec<(&str, f64)> = lib
+            .voltage_maps
+            .iter()
+            .map(|m| (m.name.as_str(), m.value.value))
+            .collect();
+        assert_eq!(maps, [("VDDIO", 3.3), ("VSSIO", 0.0)]);
+        let i = &lib.input_voltages[0];
+        assert_eq!(i.name, "PADIN");
+        assert_eq!(
+            (
+                i.vil.as_ref().unwrap().value,
+                i.vih.as_ref().unwrap().value,
+                i.vimin.as_ref().unwrap().value,
+                i.vimax.as_ref().unwrap().value
+            ),
+            (0.8, 2.4, 0.0, 3.6)
+        );
+        assert_eq!(lib.output_voltages[0].voh.as_ref().unwrap().value, 3.0);
+        let c = &lib.cells[0];
+        assert!(c.pad_cell && c.dont_touch && !c.is_filler_cell);
+        assert_eq!(c.bond_pads.as_ref().unwrap().value.value, 1.0);
+        assert_eq!(c.pg_pins[0].voltage_name.as_deref(), Some("VDDIO"));
+        assert!(!c.pg_pins[0].is_pad);
+        let pad = &c.pins[0];
+        assert!(pad.is_pad);
+        assert_eq!(pad.drive_current.as_ref().unwrap().value, 4.0);
+        assert_eq!(pad.related_power_pin.as_deref(), Some("VDDIO"));
+        assert_eq!(pad.related_ground_pin.as_deref(), Some("VSSIO"));
+        assert_eq!(pad.output_voltage.as_deref(), Some("PADOUT"));
+        assert_eq!(c.pins[1].input_voltage.as_deref(), Some("PADIN"));
+        assert!(lib.cells[1].is_filler_cell);
+    }
+
+    #[test]
+    fn a_pad_attribute_that_is_not_a_boolean_or_number_is_lib0007() {
+        for body in [
+            "cell (c) { pad_cell : maybe; }",
+            "cell (c) { bond_pads : many; }",
+            "cell (c) { pin (p) { is_pad : 3; } }",
+            "cell (c) { pin (p) { drive_current : fast; } }",
+            "voltage_map (a);",
+            "input_voltage (x) { vil : high; }",
+        ] {
+            let src = format!("library (t) {{ {body} }}");
+            let e = read(src.as_bytes(), "t.lib").unwrap_err();
+            assert!(e.iter().any(|d| d.code() == LIB0007), "{body}: {e:?}");
         }
     }
 

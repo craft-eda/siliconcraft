@@ -39,6 +39,30 @@ pub fn sky130_sram() -> PathBuf {
     }
 }
 
+/// The directory of the sky130 I/O cells (`nix/sky130-io.nix`): the `sky130_ef_io__*.lef` files
+/// and the TT Liberty files that go with them.
+///
+/// Panics when `SC_SKY130_IO` is not set.
+#[must_use]
+pub fn sky130_io() -> PathBuf {
+    match std::env::var_os("SC_SKY130_IO") {
+        Some(p) => PathBuf::from(p),
+        None => panic!("SC_SKY130_IO is not set; run inside nix develop"),
+    }
+}
+
+/// The directory of the IHP sg13g2 I/O cells (`nix/ihp-io.nix`): the technology LEF,
+/// `sg13g2_io.lef`, `bondpad_70x70.lef` and the six `sg13g2_io_*.lib` files.
+///
+/// Panics when `SC_IHP_IO` is not set.
+#[must_use]
+pub fn ihp_io() -> PathBuf {
+    match std::env::var_os("SC_IHP_IO") {
+        Some(p) => PathBuf::from(p),
+        None => panic!("SC_IHP_IO is not set; run inside nix develop"),
+    }
+}
+
 /// The names of the three efabless SRAM macros of [`sky130_sram`].
 pub const SKY130_SRAM_MACROS: [&str; 3] = [
     "sky130_sram_1kbyte_1rw1r_32x256_8",

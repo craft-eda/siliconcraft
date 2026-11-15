@@ -48,6 +48,7 @@ fn master(name: &str, class: MasterClass, size: Point, area: Option<f64>, fp: u3
         arcs: Vec::new(),
         family: None,
         footprint: FootprintId::new(fp),
+        io: None,
     }
 }
 

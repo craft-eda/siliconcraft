@@ -76,6 +76,7 @@ fn pin(name: &str, use_: PinUse, shapes: Vec<Shape>) -> MasterPin {
         three_state: None,
         shapes,
         thresholds: PinThresholds::default(),
+        pad: None,
     }
 }
 
@@ -116,6 +117,7 @@ fn master(name: &str, class: MasterClass, width: i32) -> Master {
         arcs: Vec::new(),
         family: None,
         footprint: FootprintId::new(0),
+        io: None,
     }
 }
 

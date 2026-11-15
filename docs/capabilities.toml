@@ -723,6 +723,15 @@ note = "`floorplan.tapcells`, sc-floorplan: checkerboard taps and end caps at ro
 
 [[capability]]
 area = "Floorplanning"
+name = "I/O cell roles of a library"
+need = "Know the pad, corner, filler, bond pad and bump cells of a library by role"
+reference = "pad"
+status = "done"
+issues = [1279]
+note = "`lib.io_cells` lists the I/O cells by role from the LEF pad, bump and corner subclasses and the Liberty pad attributes; roles no marker decides list their candidates; the sky130 and IHP I/O libraries are read unmodified"
+
+[[capability]]
+area = "Floorplanning"
 name = "I/O pad ring"
 need = "Pad cells and bump planning"
 reference = "pad"

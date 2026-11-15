@@ -12,15 +12,15 @@ use sc_core::geom::{Dbu, Point, Rect};
 use sc_core::id::{FootprintId, LayerId, SiteId};
 use sc_core::units::DbuPerMicron;
 use sc_db::library::{
-    Direction, Layer, LayerKind, Master, MasterClass, MasterPin, PinDirection, PinUse, Shape, Site,
-    SiteClass, Symmetry,
+    ClassSub, Direction, Layer, LayerKind, Master, MasterClass, MasterIo, MasterPin, PinDirection,
+    PinUse, Shape, Site, SiteClass, Symmetry,
 };
 use sc_io::Span;
 use sc_io::lef::{Lef, Macro, Pin, Stmts};
 
 use crate::codes::{
     LB0002, LB0005, LB0006, LB0007, LB0011, LB0013, LB0016, LB0018, LB0019, LB0020, LB0037, LB0041,
-    LB0060, LB0072, LB0073,
+    LB0060, LB0072, LB0073, LB0088, LB0089,
 };
 use crate::ctx::Ctx;
 use crate::techrc::TechRc;
@@ -368,7 +368,7 @@ fn unit_rc(
     (res, cap, via)
 }
 
-fn class(m: &Macro, file: &str, ctx: &mut Ctx) -> MasterClass {
+fn class(m: &Macro, file: &str, ctx: &mut Ctx) -> (MasterClass, Option<ClassSub>) {
     let Some(words) = m.class.as_deref() else {
         // LEF/DEF 5.7, p173: a macro without CLASS is a CORE macro.
         ctx.fold(
@@ -377,38 +377,45 @@ fn class(m: &Macro, file: &str, ctx: &mut Ctx) -> MasterClass {
             "macro without CLASS; using CORE (LEF/DEF 5.7, p173)",
             Some(m.span.loc(file)),
         );
-        return MasterClass::Core;
+        return (MasterClass::Core, None);
     };
     let words = words.to_ascii_uppercase();
-    // The classes and subclasses of LEF/DEF 5.7, p172. Where the subclass does not matter
-    // downstream, it is dropped with an LB0037 note.
-    let (class, exact) = match words.as_str() {
-        "CORE" => (MasterClass::Core, true),
-        "CORE SPACER" => (MasterClass::CoreSpacer, true),
-        "CORE WELLTAP" => (MasterClass::CoreWelltap, true),
-        "CORE ANTENNACELL" => (MasterClass::CoreAntenna, true),
-        "CORE TIEHIGH" => (MasterClass::CoreTieHigh, true),
-        "CORE TIELOW" => (MasterClass::CoreTieLow, true),
-        "CORE FEEDTHRU" => (MasterClass::CoreFeedthru, true),
-        "BLOCK" => (MasterClass::Block, true),
-        "BLOCK BLACKBOX" | "BLOCK SOFT" => (MasterClass::Block, false),
-        "COVER" => (MasterClass::Cover, true),
-        "COVER BUMP" => (MasterClass::Cover, false),
-        "RING" => (MasterClass::Ring, true),
-        "PAD" => (MasterClass::Pad, true),
-        "PAD INPUT" | "PAD OUTPUT" | "PAD INOUT" | "PAD POWER" | "PAD SPACER" | "PAD AREAIO" => {
-            (MasterClass::Pad, false)
-        }
-        "ENDCAP" => (MasterClass::Endcap, true),
-        "ENDCAP PRE" | "ENDCAP POST" | "ENDCAP TOPLEFT" | "ENDCAP TOPRIGHT"
-        | "ENDCAP BOTTOMLEFT" | "ENDCAP BOTTOMRIGHT" => (MasterClass::Endcap, false),
+    // The classes and subclasses of LEF/DEF 5.7, p172. The pad subclasses, `COVER BUMP` and the
+    // corner subclasses of `ENDCAP` are kept as `ClassSub`; where another subclass does not
+    // matter downstream, it is dropped with an LB0037 note.
+    let (class, exact, sub) = match words.as_str() {
+        "CORE" => (MasterClass::Core, true, None),
+        "CORE SPACER" => (MasterClass::CoreSpacer, true, None),
+        "CORE WELLTAP" => (MasterClass::CoreWelltap, true, None),
+        "CORE ANTENNACELL" => (MasterClass::CoreAntenna, true, None),
+        "CORE TIEHIGH" => (MasterClass::CoreTieHigh, true, None),
+        "CORE TIELOW" => (MasterClass::CoreTieLow, true, None),
+        "CORE FEEDTHRU" => (MasterClass::CoreFeedthru, true, None),
+        "BLOCK" => (MasterClass::Block, true, None),
+        "BLOCK BLACKBOX" | "BLOCK SOFT" => (MasterClass::Block, false, None),
+        "COVER" => (MasterClass::Cover, true, None),
+        "COVER BUMP" => (MasterClass::Cover, true, Some(ClassSub::CoverBump)),
+        "RING" => (MasterClass::Ring, true, None),
+        "PAD" => (MasterClass::Pad, true, None),
+        "PAD INPUT" => (MasterClass::Pad, true, Some(ClassSub::PadInput)),
+        "PAD OUTPUT" => (MasterClass::Pad, true, Some(ClassSub::PadOutput)),
+        "PAD INOUT" => (MasterClass::Pad, true, Some(ClassSub::PadInout)),
+        "PAD POWER" => (MasterClass::Pad, true, Some(ClassSub::PadPower)),
+        "PAD SPACER" => (MasterClass::Pad, true, Some(ClassSub::PadSpacer)),
+        "PAD AREAIO" => (MasterClass::Pad, true, Some(ClassSub::PadAreaIo)),
+        "ENDCAP" => (MasterClass::Endcap, true, None),
+        "ENDCAP TOPLEFT" => (MasterClass::Endcap, true, Some(ClassSub::EndcapTopLeft)),
+        "ENDCAP TOPRIGHT" => (MasterClass::Endcap, true, Some(ClassSub::EndcapTopRight)),
+        "ENDCAP BOTTOMLEFT" => (MasterClass::Endcap, true, Some(ClassSub::EndcapBottomLeft)),
+        "ENDCAP BOTTOMRIGHT" => (MasterClass::Endcap, true, Some(ClassSub::EndcapBottomRight)),
+        "ENDCAP PRE" | "ENDCAP POST" => (MasterClass::Endcap, false, None),
         _ => {
             ctx.emit(
                 LB0016,
                 format!("macro {}: unknown CLASS `{words}`", m.name),
                 Some(at(file, &m.stmts, "CLASS", m.span)),
             );
-            return MasterClass::Core;
+            return (MasterClass::Core, None);
         }
     };
     if !exact {
@@ -419,7 +426,7 @@ fn class(m: &Macro, file: &str, ctx: &mut Ctx) -> MasterClass {
             Some(at(file, &m.stmts, "CLASS", m.span)),
         );
     }
-    class
+    (class, sub)
 }
 
 struct Geo<'a> {
@@ -434,9 +441,17 @@ impl Geo<'_> {
         conv(self.dbu, v - origin, self.file, span, what, ctx)
     }
 
-    /// The rectangles that cover `poly` exactly; none (with `LB0072`) when it is not
-    /// rectilinear.
-    fn polygon(&self, poly: &sc_io::lef::PolygonShape, owner: &str, ctx: &mut Ctx) -> Vec<Shape> {
+    /// The rectangles that cover `poly` exactly. A polygon that is not rectilinear (or has too
+    /// many points) gives none and `LB0072` for a pin; for an obstruction it gives its
+    /// bounding rectangle, which blocks at least what the polygon blocks, and the note
+    /// `LB0088`.
+    fn polygon(
+        &self,
+        poly: &sc_io::lef::PolygonShape,
+        owner: &str,
+        obstruction: bool,
+        ctx: &mut Ctx,
+    ) -> Vec<Shape> {
         let Some(idx) = self.layers.iter().position(|l| l.name == poly.layer) else {
             ctx.emit(
                 LB0013,
@@ -466,6 +481,28 @@ impl Geo<'_> {
         }
         if let Some(rs) = crate::route::rects_of_polygon(&pts) {
             rs.into_iter().map(|rect| Shape { layer, rect }).collect()
+        } else if obstruction && !pts.is_empty() {
+            let (mut lo, mut hi) = (pts[0], pts[0]);
+            for q in &pts {
+                lo = Point {
+                    x: lo.x.min(q.x),
+                    y: lo.y.min(q.y),
+                };
+                hi = Point {
+                    x: hi.x.max(q.x),
+                    y: hi.y.max(q.y),
+                };
+            }
+            ctx.fold(
+                LB0088,
+                "obstruction polygon",
+                "an obstruction POLYGON that is not rectilinear is stored as its bounding rectangle",
+                Some(poly.span.loc(self.file)),
+            );
+            vec![Shape {
+                layer,
+                rect: Rect::new(lo, hi),
+            }]
         } else {
             ctx.emit(
                 LB0072,
@@ -641,6 +678,10 @@ pub(crate) fn masters(
     out
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "one pass over the size, the site, the pins and the obstructions of a macro"
+)]
 fn master(
     m: &Macro,
     file: &str,
@@ -655,7 +696,7 @@ fn master(
         file,
         origin: m.origin,
     };
-    let class = class(m, file, ctx);
+    let (class, sub) = class(m, file, ctx);
     if let Some(model) = m.property(sc_io::lef::ABSTRACT_PROPERTY) {
         ctx.emit(
             LB0060,
@@ -687,20 +728,39 @@ fn master(
     });
     let mut pins: Vec<MasterPin> = Vec::new();
     for p in &m.pins {
-        if pins.iter().any(|q| q.name == p.name) {
-            ctx.push(
-                Diagnostic::new(
-                    LB0041,
-                    format!("macro {}: duplicate pin `{}`", m.name, p.name),
-                )
-                .at(p.span.loc(file)),
-            );
-            continue;
-        }
         let mut shapes: Vec<Shape> = p.shapes.iter().filter_map(|s| geo.shape(s, ctx)).collect();
         let owner = format!("macro {} pin {}", m.name, p.name);
         for poly in &p.polygons {
-            shapes.extend(geo.polygon(poly, &owner, ctx));
+            shapes.extend(geo.polygon(poly, &owner, false, ctx));
+        }
+        if let Some(first) = pins.iter().position(|q| q.name == p.name) {
+            // A pin given again has the ports of the first one when it says the same about
+            // the direction and the use; anything else is two different pins of one name.
+            let lef_first = m.pins.iter().find(|q| q.name == p.name);
+            let same = lef_first.is_some_and(|q| {
+                q.direction.as_deref().map(str::to_ascii_uppercase)
+                    == p.direction.as_deref().map(str::to_ascii_uppercase)
+                    && q.use_.as_deref().map(str::to_ascii_uppercase)
+                        == p.use_.as_deref().map(str::to_ascii_uppercase)
+            });
+            if same {
+                pins[first].shapes.extend(shapes);
+                ctx.fold(
+                    LB0089,
+                    "pin given twice",
+                    "a pin given twice with the same direction and use keeps the ports of both",
+                    Some(p.span.loc(file)),
+                );
+            } else {
+                ctx.push(
+                    Diagnostic::new(
+                        LB0041,
+                        format!("macro {}: duplicate pin `{}`", m.name, p.name),
+                    )
+                    .at(p.span.loc(file)),
+                );
+            }
+            continue;
         }
         pins.push(MasterPin {
             name: p.name.clone(),
@@ -717,13 +777,14 @@ fn master(
             three_state: None,
             thresholds: sc_db::library::PinThresholds::default(),
             shapes,
+            pad: None,
         });
     }
     pins.sort_by(|a, b| a.name.cmp(&b.name));
     let mut obstructions: Vec<Shape> = m.obs.iter().filter_map(|s| geo.shape(s, ctx)).collect();
     let owner = format!("macro {} OBS", m.name);
     for poly in &m.obs_polygons {
-        obstructions.extend(geo.polygon(poly, &owner, ctx));
+        obstructions.extend(geo.polygon(poly, &owner, true, ctx));
     }
     Master {
         name: m.name.clone(),
@@ -744,6 +805,10 @@ fn master(
         arcs: Vec::new(),
         family: None,
         footprint: FootprintId::new(0),
+        io: sub.map(|s| MasterIo {
+            sub: Some(s),
+            ..MasterIo::default()
+        }),
     }
 }
 
@@ -977,6 +1042,17 @@ END met2
         );
     }
 
+    #[test]
+    fn a_diagonal_obstruction_polygon_is_stored_as_its_bounding_rectangle() {
+        let src = macro_lef(" OBS\n LAYER met1 ;\n POLYGON 0.1 0.2 0.5 0.2 0.3 0.9 ;\n END");
+        let (m, d) = build(&src);
+        assert_eq!(codes(&d), ["LB0088"]);
+        assert_eq!(d[0].severity(), sc_api::diag::Severity::Note);
+        assert_eq!(m[0].obstructions.len(), 1);
+        let r = m[0].obstructions[0].rect;
+        assert_eq!((r.lo.x, r.lo.y, r.hi.x, r.hi.y), (100, 200, 500, 900));
+    }
+
     fn pin_polygon(points: &str) -> String {
         macro_lef(&format!(
             " PIN A\n DIRECTION INPUT ;\n USE SIGNAL ;\n PORT\n LAYER met1 ;\n POLYGON {points} ;\n END\n END A"
@@ -1085,9 +1161,26 @@ END met2
     #[test]
     fn duplicate_pin_is_error() {
         let pin = " PIN A\n DIRECTION INPUT ;\n USE SIGNAL ;\n END A\n";
-        let (m, d) = build(&macro_lef(&format!("{pin}{pin}")));
+        let other = " PIN A\n DIRECTION OUTPUT ;\n USE SIGNAL ;\n END A\n";
+        let (m, d) = build(&macro_lef(&format!("{pin}{other}")));
         assert_eq!(codes(&d), ["LB0041"]);
+        assert!(
+            d[0].message.contains("duplicate pin `A`"),
+            "{}",
+            d[0].message
+        );
         assert_eq!(m[0].pins.len(), 1);
+    }
+
+    #[test]
+    fn a_pin_given_twice_with_the_same_direction_and_use_joins_its_ports() {
+        let one = " PIN A\n DIRECTION INPUT ;\n USE SIGNAL ;\n PORT\n LAYER met1 ;\n RECT 0 0 1 1 ;\n END\n END A\n";
+        let two = one.replace("RECT 0 0 1 1", "RECT 2 2 3 3");
+        let (m, d) = build(&macro_lef(&format!("{one}{two}")));
+        assert_eq!(codes(&d), ["LB0089"]);
+        assert_eq!(d[0].severity(), sc_api::diag::Severity::Note);
+        assert_eq!(m[0].pins.len(), 1);
+        assert_eq!(m[0].pins[0].shapes.len(), 2);
     }
 
     #[test]
@@ -1220,6 +1313,7 @@ END met2
 
     #[test]
     fn every_published_macro_class_is_accepted() {
+        use sc_db::library::ClassSub as S;
         use sc_db::library::MasterClass as C;
         let exact = [
             ("CORE", C::Core),
@@ -1238,25 +1332,34 @@ END met2
         let mapped = [
             ("BLOCK BLACKBOX", C::Block),
             ("BLOCK SOFT", C::Block),
-            ("COVER BUMP", C::Cover),
-            ("PAD INPUT", C::Pad),
-            ("PAD OUTPUT", C::Pad),
-            ("PAD INOUT", C::Pad),
-            ("PAD POWER", C::Pad),
-            ("PAD SPACER", C::Pad),
-            ("PAD AREAIO", C::Pad),
             ("ENDCAP PRE", C::Endcap),
             ("ENDCAP POST", C::Endcap),
-            ("ENDCAP TOPLEFT", C::Endcap),
-            ("ENDCAP TOPRIGHT", C::Endcap),
-            ("ENDCAP BOTTOMLEFT", C::Endcap),
-            ("ENDCAP BOTTOMRIGHT", C::Endcap),
+        ];
+        let kept = [
+            ("COVER BUMP", C::Cover, S::CoverBump),
+            ("PAD INPUT", C::Pad, S::PadInput),
+            ("PAD OUTPUT", C::Pad, S::PadOutput),
+            ("PAD INOUT", C::Pad, S::PadInout),
+            ("PAD POWER", C::Pad, S::PadPower),
+            ("PAD SPACER", C::Pad, S::PadSpacer),
+            ("PAD AREAIO", C::Pad, S::PadAreaIo),
+            ("ENDCAP TOPLEFT", C::Endcap, S::EndcapTopLeft),
+            ("ENDCAP TOPRIGHT", C::Endcap, S::EndcapTopRight),
+            ("ENDCAP BOTTOMLEFT", C::Endcap, S::EndcapBottomLeft),
+            ("ENDCAP BOTTOMRIGHT", C::Endcap, S::EndcapBottomRight),
         ];
         let lef = |class: &str| format!("MACRO m\n CLASS {class} ;\n SIZE 1 BY 2 ;\nEND m\n");
         for (class, want) in exact {
             let (m, d) = build(&lef(class));
             assert!(d.is_empty(), "{class}: {d:?}");
             assert_eq!(m[0].class, want, "{class}");
+        }
+        for (class, want, sub) in kept {
+            let (m, d) = build(&lef(class));
+            assert!(d.is_empty(), "{class}: {d:?}");
+            assert_eq!(m[0].class, want, "{class}");
+            assert_eq!(m[0].io.as_ref().and_then(|i| i.sub), Some(sub), "{class}");
+            assert_eq!(sub.lef_words(), class);
         }
         for (class, want) in mapped {
             let (m, d) = build(&lef(class));

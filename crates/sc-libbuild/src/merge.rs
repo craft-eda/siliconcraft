@@ -124,7 +124,10 @@ fn pins(cell: &Cell, lib_file: &str, m: &Macro, lef_file: &str, ctx: &mut Ctx) {
                 );
             }
         }
-        if !lef_signal.contains(p.name.as_str()) {
+        // The pad pin of a supply pad is a Liberty `pin` with `is_pad`, and a LEF power or
+        // ground pin (Reference Manual R-2020.09, p111).
+        let supply_pad_pin = p.is_pad && lef_power.contains(p.name.as_str());
+        if !lef_signal.contains(p.name.as_str()) && !supply_pad_pin {
             ctx.push(
                 Diagnostic::new(
                     LB0004,
@@ -192,6 +195,23 @@ mod tests {
     }
 
     const BUF_LEF: &str = "MACRO buf\n CLASS CORE ;\n SIZE 1 BY 2 ;\n PIN A\n DIRECTION INPUT ;\n USE SIGNAL ;\n END A\n PIN X\n DIRECTION OUTPUT ;\n USE SIGNAL ;\n END X\n PIN VPWR\n DIRECTION INOUT ;\n USE POWER ;\n END VPWR\nEND buf\n";
+
+    const PAD_LEF: &str = "MACRO p\n CLASS PAD POWER ;\n SIZE 1 BY 2 ;\n PIN VDD_PAD\n DIRECTION INOUT ;\n USE POWER ;\n END VDD_PAD\nEND p\n";
+
+    #[test]
+    fn the_pad_pin_of_a_supply_pad_may_be_a_liberty_pin_on_a_power_pin() {
+        let d = run(
+            "cell (p) { pad_cell : true; pin (VDD_PAD) { direction : inout; is_pad : true; } }",
+            PAD_LEF,
+        );
+        assert!(d.is_empty(), "{d:?}");
+        let d = run("cell (p) { pin (VDD_PAD) { direction : inout; } }", PAD_LEF);
+        assert_eq!(
+            d.iter().map(|d| d.code().as_str()).collect::<Vec<_>>(),
+            ["LB0004"]
+        );
+        assert!(d[0].message.contains("in Liberty but not in LEF"));
+    }
 
     fn codes(d: &[Diagnostic]) -> Vec<&str> {
         d.iter().map(|d| d.code().as_str()).collect()

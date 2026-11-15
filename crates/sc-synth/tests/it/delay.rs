@@ -62,6 +62,7 @@ fn pin(name: &str, dir: PinDirection, cap: f64, function: Option<Function>) -> M
         three_state: None,
         thresholds: sc_db::library::PinThresholds::default(),
         shapes: Vec::new(),
+        pad: None,
     }
 }
 
@@ -123,6 +124,7 @@ fn comb(name: &str, area: f64, k: u8, bits: u64, cap: f64, lines: &[(f64, f64)])
         arcs,
         family: None,
         footprint: FootprintId::new(0),
+        io: None,
     }
 }
 

@@ -71,6 +71,7 @@ fn libset_with(dbu: u32, block: bool) -> LibSet {
         thresholds: PinThresholds::default(),
         max_fanout: None,
         fanout_load: None,
+        pad: None,
     };
     let cell = Master {
         name: "CELL".into(),
@@ -100,6 +101,7 @@ fn libset_with(dbu: u32, block: bool) -> LibSet {
         arcs: Vec::new(),
         family: None,
         footprint: FootprintId::new(0),
+        io: None,
     };
     let mut masters = vec![cell.clone()];
     let mut footprints = vec![Footprint {

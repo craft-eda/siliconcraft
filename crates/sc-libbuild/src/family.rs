@@ -302,6 +302,7 @@ mod tests {
             three_state: None,
             thresholds: sc_db::library::PinThresholds::default(),
             shapes: vec![shape(0)],
+            pad: None,
         }
     }
 
@@ -339,6 +340,7 @@ mod tests {
             arcs: Vec::new(),
             family: None,
             footprint: UNSET,
+            io: None,
         }
     }
 

@@ -16,7 +16,7 @@
 //!   `sc run FILE --print-output --run-dir out/help/<id>-<n>`.
 //!
 //! Before the examples, a setup makes the files they share in `out/help/`: the compiled sky130
-//! library `hd.sclib`, a copy of its Liberty file `hd.lib`, the run directory `base/` of a flow that reads a netlist, a placement and
+//! library `hd.sclib`, the compiled IHP I/O library `io.sclib`, a copy of its Liberty file `hd.lib`, the run directory `base/` of a flow that reads a netlist, a placement and
 //! constraints (its checkpoints are inputs of `db.migrate`), and the folder `bks/`. An example
 //! that needs the slang worker (`ExampleNeeds::Worker`) runs only where `SC_WORKERS` is set
 //! (`nix develop .#synth`). Elsewhere the run fails and lists the examples it could not run;
@@ -262,6 +262,15 @@ fn setup(root: &Path) -> Result<()> {
          --tech-lef $HD/sky130_fd_sc_hd__nom.tlef --cell-lefs $HD/cells/*.lef \
          --out out/help/hd.sclib 2>out/help/setup-lib-build.log",
     )?;
+    // The IHP I/O library (`lib.io_cells`): the typical corner, the I/O LEF and the bond pad LEF.
+    run_one(
+        root,
+        "setup: lib.build of the I/O cells",
+        "IO=$SC_IHP_IO\n\
+         target/debug/sc lib build --liberty $IO/sg13g2_io_typ_1p2V_3p3V_25C.lib \
+         --tech-lef $IO/sg13g2_tech.lef --cell-lefs $IO/sg13g2_io.lef $IO/bondpad_70x70.lef \
+         --out out/help/io.sclib 2>out/help/setup-io-build.log",
+    )?;
     // The Liberty file the netlist equivalence example reads (`equiv.netlist`).
     let hd = std::env::var_os("SC_SKY130_HD").context("SC_SKY130_HD is not set")?;
     std::fs::copy(
@@ -282,6 +291,9 @@ fn setup(root: &Path) -> Result<()> {
 pub fn run(root: &Path, bless: bool, allow_skip: bool) -> Result<()> {
     if std::env::var_os("SC_SKY130_HD").is_none() {
         bail!("SC_SKY130_HD is not set: run inside `nix develop`");
+    }
+    if std::env::var_os("SC_IHP_IO").is_none() {
+        bail!("SC_IHP_IO is not set: run inside `nix develop`");
     }
     cmd::run("cargo", &["build", "-p", "sc-cli", "--locked"])?;
     examples::link_binary(root)?;

@@ -13,6 +13,7 @@ mod function;
 pub mod fuzz;
 mod knobs;
 mod merge;
+mod pads;
 mod physical;
 mod route;
 mod synthetic;

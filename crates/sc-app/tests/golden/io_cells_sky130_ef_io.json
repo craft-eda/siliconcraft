@@ -1,0 +1,1306 @@
+[
+  {
+    "name": "sky130_ef_io__gpiov2_pad",
+    "library": "sky130_ef_io__gpiov2_pad_tt_tt_025C_1v80_3v30+sky130_ef_io__gpiov2_pad_wrapped_tt_tt_025C_1v80_3v30+sky130_ef_io__vccd_lvc_clamped3_pad_tt_025C_1v80_3v30_3v30+sky130_ef_io__vccd_lvc_clamped_pad_tt_025C_1v80_3v30_3v30+sky130_ef_io__vdda_hvc_clamped_pad_tt_025C_1v80_3v30_3v30+sky130_ef_io__vddio_hvc_clamped_pad_tt_025C_1v80_3v30_3v30+sky130_ef_io__vssa_hvc_clamped_pad_tt_025C_1v80_3v30_3v30+sky130_ef_io__vssd_lvc_clamped3_pad_tt_025C_1v80_3v30+sky130_ef_io__vssd_lvc_clamped_pad_tt_025C_1v80_3v30+sky130_ef_io__vssio_hvc_clamped_pad_tt_025C_1v80_3v30_3v30",
+    "role": "signal_pad",
+    "candidates": [],
+    "class": "PAD INOUT",
+    "size_um": [
+      80.0,
+      197.965
+    ],
+    "site": null,
+    "pad_cell": true,
+    "is_filler_cell": false,
+    "dont_touch": true,
+    "dont_use": true,
+    "bond_pads": null,
+    "signal_pins": [
+      {
+        "name": "AMUXBUS_A",
+        "direction": "Inout",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": "VDDA",
+        "ground": "VSSA",
+        "input_levels": {
+          "name": "GENERAL_IO_VDDIO_VOLTAGE",
+          "vil": 0.825,
+          "vih": 2.475,
+          "vimin": -0.165,
+          "vimax": 3.465
+        },
+        "output_levels": {
+          "name": "GENERAL_IO_VDDIO_VOLTAGE",
+          "vol": 0.33,
+          "voh": 2.97,
+          "vomin": -0.165,
+          "vomax": 3.465
+        }
+      },
+      {
+        "name": "AMUXBUS_B",
+        "direction": "Inout",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": "VDDA",
+        "ground": "VSSA",
+        "input_levels": {
+          "name": "GENERAL_IO_VDDIO_VOLTAGE",
+          "vil": 0.825,
+          "vih": 2.475,
+          "vimin": -0.165,
+          "vimax": 3.465
+        },
+        "output_levels": {
+          "name": "GENERAL_IO_VDDIO_VOLTAGE",
+          "vol": 0.33,
+          "voh": 2.97,
+          "vomin": -0.165,
+          "vomax": 3.465
+        }
+      },
+      {
+        "name": "ANALOG_EN",
+        "direction": "Input",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": "VCCD",
+        "ground": "VSSD",
+        "input_levels": {
+          "name": "GENERAL_CORE_VOLTAGE",
+          "vil": 0.54,
+          "vih": 1.26,
+          "vimin": -0.09,
+          "vimax": 1.89
+        },
+        "output_levels": null
+      },
+      {
+        "name": "ANALOG_POL",
+        "direction": "Input",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": "VCCD",
+        "ground": "VSSD",
+        "input_levels": {
+          "name": "GENERAL_CORE_VOLTAGE",
+          "vil": 0.54,
+          "vih": 1.26,
+          "vimin": -0.09,
+          "vimax": 1.89
+        },
+        "output_levels": null
+      },
+      {
+        "name": "ANALOG_SEL",
+        "direction": "Input",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": "VCCD",
+        "ground": "VSSD",
+        "input_levels": {
+          "name": "GENERAL_CORE_VOLTAGE",
+          "vil": 0.54,
+          "vih": 1.26,
+          "vimin": -0.09,
+          "vimax": 1.89
+        },
+        "output_levels": null
+      },
+      {
+        "name": "DM[0]",
+        "direction": "Input",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": null,
+        "ground": null,
+        "input_levels": null,
+        "output_levels": null
+      },
+      {
+        "name": "DM[1]",
+        "direction": "Input",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": null,
+        "ground": null,
+        "input_levels": null,
+        "output_levels": null
+      },
+      {
+        "name": "DM[2]",
+        "direction": "Input",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": null,
+        "ground": null,
+        "input_levels": null,
+        "output_levels": null
+      },
+      {
+        "name": "ENABLE_H",
+        "direction": "Input",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": "VDDIO",
+        "ground": "VSSIO",
+        "input_levels": {
+          "name": "GENERAL_IO_VDDIO_VOLTAGE",
+          "vil": 0.825,
+          "vih": 2.475,
+          "vimin": -0.165,
+          "vimax": 3.465
+        },
+        "output_levels": null
+      },
+      {
+        "name": "ENABLE_INP_H",
+        "direction": "Input",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": "VDDIO",
+        "ground": "VSSIO",
+        "input_levels": {
+          "name": "GENERAL_IO_VDDIO_VOLTAGE",
+          "vil": 0.825,
+          "vih": 2.475,
+          "vimin": -0.165,
+          "vimax": 3.465
+        },
+        "output_levels": null
+      },
+      {
+        "name": "ENABLE_VDDA_H",
+        "direction": "Input",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": "VDDA",
+        "ground": "VSSA",
+        "input_levels": {
+          "name": "GENERAL_IO_VDDIO_VOLTAGE",
+          "vil": 0.825,
+          "vih": 2.475,
+          "vimin": -0.165,
+          "vimax": 3.465
+        },
+        "output_levels": null
+      },
+      {
+        "name": "ENABLE_VDDIO",
+        "direction": "Input",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": "VCCHIB",
+        "ground": "VSSD",
+        "input_levels": {
+          "name": "GENERAL_CORE_VOLTAGE",
+          "vil": 0.54,
+          "vih": 1.26,
+          "vimin": -0.09,
+          "vimax": 1.89
+        },
+        "output_levels": null
+      },
+      {
+        "name": "ENABLE_VSWITCH_H",
+        "direction": "Input",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": "VSWITCH",
+        "ground": "VSSA",
+        "input_levels": {
+          "name": "GENERAL_IO_VDDIO_VOLTAGE",
+          "vil": 0.825,
+          "vih": 2.475,
+          "vimin": -0.165,
+          "vimax": 3.465
+        },
+        "output_levels": null
+      },
+      {
+        "name": "HLD_H_N",
+        "direction": "Input",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": "VDDIO",
+        "ground": "VSSIO",
+        "input_levels": {
+          "name": "GENERAL_IO_VDDIO_VOLTAGE",
+          "vil": 0.825,
+          "vih": 2.475,
+          "vimin": -0.165,
+          "vimax": 3.465
+        },
+        "output_levels": null
+      },
+      {
+        "name": "HLD_OVR",
+        "direction": "Input",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": "VCCD",
+        "ground": "VSSD",
+        "input_levels": {
+          "name": "GENERAL_CORE_VOLTAGE",
+          "vil": 0.54,
+          "vih": 1.26,
+          "vimin": -0.09,
+          "vimax": 1.89
+        },
+        "output_levels": null
+      },
+      {
+        "name": "IB_MODE_SEL",
+        "direction": "Input",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": "VCCD",
+        "ground": "VSSD",
+        "input_levels": {
+          "name": "GENERAL_CORE_VOLTAGE",
+          "vil": 0.54,
+          "vih": 1.26,
+          "vimin": -0.09,
+          "vimax": 1.89
+        },
+        "output_levels": null
+      },
+      {
+        "name": "IN",
+        "direction": "Output",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": "VCCHIB",
+        "ground": "VSSD",
+        "input_levels": null,
+        "output_levels": {
+          "name": "GENERAL_CORE_VOLTAGE",
+          "vol": 0.18,
+          "voh": 1.62,
+          "vomin": -0.09,
+          "vomax": 1.89
+        }
+      },
+      {
+        "name": "INP_DIS",
+        "direction": "Input",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": "VCCD",
+        "ground": "VSSD",
+        "input_levels": {
+          "name": "GENERAL_CORE_VOLTAGE",
+          "vil": 0.54,
+          "vih": 1.26,
+          "vimin": -0.09,
+          "vimax": 1.89
+        },
+        "output_levels": null
+      },
+      {
+        "name": "IN_H",
+        "direction": "Output",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": "VDDIO_Q",
+        "ground": "VSSD",
+        "input_levels": null,
+        "output_levels": {
+          "name": "GENERAL_IO_VDDIO_VOLTAGE",
+          "vol": 0.33,
+          "voh": 2.97,
+          "vomin": -0.165,
+          "vomax": 3.465
+        }
+      },
+      {
+        "name": "OE_N",
+        "direction": "Input",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": "VCCHIB",
+        "ground": "VSSD",
+        "input_levels": {
+          "name": "GENERAL_CORE_VOLTAGE",
+          "vil": 0.54,
+          "vih": 1.26,
+          "vimin": -0.09,
+          "vimax": 1.89
+        },
+        "output_levels": null
+      },
+      {
+        "name": "OUT",
+        "direction": "Input",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": "VCCHIB",
+        "ground": "VSSD",
+        "input_levels": {
+          "name": "GENERAL_CORE_VOLTAGE",
+          "vil": 0.54,
+          "vih": 1.26,
+          "vimin": -0.09,
+          "vimax": 1.89
+        },
+        "output_levels": null
+      },
+      {
+        "name": "PAD",
+        "direction": "Inout",
+        "pad": true,
+        "drive_current_ma": null,
+        "power": "VDDIO",
+        "ground": "VSSIO",
+        "input_levels": {
+          "name": "GENERAL_IO_VDDIO_VOLTAGE",
+          "vil": 0.825,
+          "vih": 2.475,
+          "vimin": -0.165,
+          "vimax": 3.465
+        },
+        "output_levels": {
+          "name": "GENERAL_IO_VDDIO_VOLTAGE",
+          "vol": 0.33,
+          "voh": 2.97,
+          "vomin": -0.165,
+          "vomax": 3.465
+        }
+      },
+      {
+        "name": "PAD_A_ESD_0_H",
+        "direction": "Inout",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": "VDDIO",
+        "ground": "VSSIO",
+        "input_levels": null,
+        "output_levels": null
+      },
+      {
+        "name": "PAD_A_ESD_1_H",
+        "direction": "Inout",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": "VDDIO",
+        "ground": "VSSIO",
+        "input_levels": null,
+        "output_levels": null
+      },
+      {
+        "name": "PAD_A_NOESD_H",
+        "direction": "Inout",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": "VDDIO",
+        "ground": "VSSIO",
+        "input_levels": null,
+        "output_levels": null
+      },
+      {
+        "name": "SLOW",
+        "direction": "Input",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": "VCCD",
+        "ground": "VSSD",
+        "input_levels": {
+          "name": "GENERAL_CORE_VOLTAGE",
+          "vil": 0.54,
+          "vih": 1.26,
+          "vimin": -0.09,
+          "vimax": 1.89
+        },
+        "output_levels": null
+      },
+      {
+        "name": "TIE_HI_ESD",
+        "direction": "Output",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": "VDDIO",
+        "ground": "VSSIO",
+        "input_levels": null,
+        "output_levels": {
+          "name": "GENERAL_IO_VDDIO_VOLTAGE",
+          "vol": 0.33,
+          "voh": 2.97,
+          "vomin": -0.165,
+          "vomax": 3.465
+        }
+      },
+      {
+        "name": "TIE_LO_ESD",
+        "direction": "Output",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": "VDDIO",
+        "ground": "VSSIO",
+        "input_levels": null,
+        "output_levels": {
+          "name": "GENERAL_IO_VDDIO_VOLTAGE",
+          "vol": 0.33,
+          "voh": 2.97,
+          "vomin": -0.165,
+          "vomax": 3.465
+        }
+      },
+      {
+        "name": "VTRIP_SEL",
+        "direction": "Input",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": "VCCD",
+        "ground": "VSSD",
+        "input_levels": {
+          "name": "GENERAL_CORE_VOLTAGE",
+          "vil": 0.54,
+          "vih": 1.26,
+          "vimin": -0.09,
+          "vimax": 1.89
+        },
+        "output_levels": null
+      }
+    ],
+    "supply_pins": [
+      {
+        "name": "VCCD",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": 1.8
+      },
+      {
+        "name": "VCCHIB",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": 1.8
+      },
+      {
+        "name": "VDDA",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": 3.3
+      },
+      {
+        "name": "VDDIO",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": 3.3
+      },
+      {
+        "name": "VDDIO_Q",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": 3.3
+      },
+      {
+        "name": "VSSA",
+        "polarity": "ground",
+        "pad": false,
+        "voltage_v": 0.0
+      },
+      {
+        "name": "VSSD",
+        "polarity": "ground",
+        "pad": false,
+        "voltage_v": 0.0
+      },
+      {
+        "name": "VSSIO",
+        "polarity": "ground",
+        "pad": false,
+        "voltage_v": 0.0
+      },
+      {
+        "name": "VSSIO_Q",
+        "polarity": "ground",
+        "pad": false,
+        "voltage_v": 0.0
+      },
+      {
+        "name": "VSWITCH",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": 3.3
+      }
+    ],
+    "supplies": [],
+    "supply_candidates": []
+  },
+  {
+    "name": "sky130_ef_io__vddio_hvc_clamped_pad",
+    "library": "sky130_ef_io__gpiov2_pad_tt_tt_025C_1v80_3v30+sky130_ef_io__gpiov2_pad_wrapped_tt_tt_025C_1v80_3v30+sky130_ef_io__vccd_lvc_clamped3_pad_tt_025C_1v80_3v30_3v30+sky130_ef_io__vccd_lvc_clamped_pad_tt_025C_1v80_3v30_3v30+sky130_ef_io__vdda_hvc_clamped_pad_tt_025C_1v80_3v30_3v30+sky130_ef_io__vddio_hvc_clamped_pad_tt_025C_1v80_3v30_3v30+sky130_ef_io__vssa_hvc_clamped_pad_tt_025C_1v80_3v30_3v30+sky130_ef_io__vssd_lvc_clamped3_pad_tt_025C_1v80_3v30+sky130_ef_io__vssd_lvc_clamped_pad_tt_025C_1v80_3v30+sky130_ef_io__vssio_hvc_clamped_pad_tt_025C_1v80_3v30_3v30",
+    "role": "supply_pad",
+    "candidates": [],
+    "class": "PAD POWER",
+    "size_um": [
+      75.0,
+      197.965
+    ],
+    "site": null,
+    "pad_cell": true,
+    "is_filler_cell": false,
+    "dont_touch": true,
+    "dont_use": true,
+    "bond_pads": null,
+    "signal_pins": [
+      {
+        "name": "AMUXBUS_A",
+        "direction": "Inout",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": "VDDIO",
+        "ground": "VSSD",
+        "input_levels": null,
+        "output_levels": null
+      },
+      {
+        "name": "AMUXBUS_B",
+        "direction": "Inout",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": "VDDIO",
+        "ground": "VSSD",
+        "input_levels": null,
+        "output_levels": null
+      }
+    ],
+    "supply_pins": [
+      {
+        "name": "VCCD",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": 1.8
+      },
+      {
+        "name": "VCCHIB",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": 1.8
+      },
+      {
+        "name": "VDDA",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": 3.3
+      },
+      {
+        "name": "VDDIO",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": 3.3
+      },
+      {
+        "name": "VDDIO_PAD",
+        "polarity": "power",
+        "pad": true,
+        "voltage_v": null
+      },
+      {
+        "name": "VDDIO_Q",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": 3.3
+      },
+      {
+        "name": "VSSA",
+        "polarity": "ground",
+        "pad": false,
+        "voltage_v": 0.0
+      },
+      {
+        "name": "VSSD",
+        "polarity": "ground",
+        "pad": false,
+        "voltage_v": 0.0
+      },
+      {
+        "name": "VSSIO",
+        "polarity": "ground",
+        "pad": false,
+        "voltage_v": 0.0
+      },
+      {
+        "name": "VSSIO_Q",
+        "polarity": "ground",
+        "pad": false,
+        "voltage_v": 0.0
+      },
+      {
+        "name": "VSWITCH",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": 3.3
+      }
+    ],
+    "supplies": [
+      {
+        "pin": "VDDIO_PAD",
+        "polarity": "power",
+        "rail": null,
+        "related": "VDDIO",
+        "domain": null,
+        "domain_candidates": [
+          "core",
+          "io"
+        ],
+        "voltage_v": null
+      }
+    ],
+    "supply_candidates": []
+  },
+  {
+    "name": "sky130_ef_io__vssd_lvc_clamped_pad",
+    "library": "sky130_ef_io__gpiov2_pad_tt_tt_025C_1v80_3v30+sky130_ef_io__gpiov2_pad_wrapped_tt_tt_025C_1v80_3v30+sky130_ef_io__vccd_lvc_clamped3_pad_tt_025C_1v80_3v30_3v30+sky130_ef_io__vccd_lvc_clamped_pad_tt_025C_1v80_3v30_3v30+sky130_ef_io__vdda_hvc_clamped_pad_tt_025C_1v80_3v30_3v30+sky130_ef_io__vddio_hvc_clamped_pad_tt_025C_1v80_3v30_3v30+sky130_ef_io__vssa_hvc_clamped_pad_tt_025C_1v80_3v30_3v30+sky130_ef_io__vssd_lvc_clamped3_pad_tt_025C_1v80_3v30+sky130_ef_io__vssd_lvc_clamped_pad_tt_025C_1v80_3v30+sky130_ef_io__vssio_hvc_clamped_pad_tt_025C_1v80_3v30_3v30",
+    "role": "supply_pad",
+    "candidates": [],
+    "class": "PAD POWER",
+    "size_um": [
+      75.0,
+      197.965
+    ],
+    "site": null,
+    "pad_cell": true,
+    "is_filler_cell": false,
+    "dont_touch": true,
+    "dont_use": true,
+    "bond_pads": null,
+    "signal_pins": [
+      {
+        "name": "AMUXBUS_A",
+        "direction": "Inout",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": "VDDIO",
+        "ground": "VSSD",
+        "input_levels": null,
+        "output_levels": null
+      },
+      {
+        "name": "AMUXBUS_B",
+        "direction": "Inout",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": "VDDIO",
+        "ground": "VSSD",
+        "input_levels": null,
+        "output_levels": null
+      }
+    ],
+    "supply_pins": [
+      {
+        "name": "VCCD",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": 1.8
+      },
+      {
+        "name": "VCCHIB",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": 1.8
+      },
+      {
+        "name": "VDDA",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": 3.3
+      },
+      {
+        "name": "VDDIO",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": 3.3
+      },
+      {
+        "name": "VDDIO_Q",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": 3.3
+      },
+      {
+        "name": "VSSA",
+        "polarity": "ground",
+        "pad": false,
+        "voltage_v": 0.0
+      },
+      {
+        "name": "VSSD",
+        "polarity": "ground",
+        "pad": false,
+        "voltage_v": 0.0
+      },
+      {
+        "name": "VSSD_PAD",
+        "polarity": "ground",
+        "pad": true,
+        "voltage_v": null
+      },
+      {
+        "name": "VSSIO",
+        "polarity": "ground",
+        "pad": false,
+        "voltage_v": 0.0
+      },
+      {
+        "name": "VSSIO_Q",
+        "polarity": "ground",
+        "pad": false,
+        "voltage_v": 0.0
+      },
+      {
+        "name": "VSWITCH",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": 3.3
+      }
+    ],
+    "supplies": [
+      {
+        "pin": "VSSD_PAD",
+        "polarity": "ground",
+        "rail": null,
+        "related": "VSSD",
+        "domain": null,
+        "domain_candidates": [
+          "core",
+          "io"
+        ],
+        "voltage_v": null
+      }
+    ],
+    "supply_candidates": []
+  },
+  {
+    "name": "sky130_ef_io__vccd_lvc_pad",
+    "library": "sky130_ef_io__gpiov2_pad_tt_tt_025C_1v80_3v30+sky130_ef_io__gpiov2_pad_wrapped_tt_tt_025C_1v80_3v30+sky130_ef_io__vccd_lvc_clamped3_pad_tt_025C_1v80_3v30_3v30+sky130_ef_io__vccd_lvc_clamped_pad_tt_025C_1v80_3v30_3v30+sky130_ef_io__vdda_hvc_clamped_pad_tt_025C_1v80_3v30_3v30+sky130_ef_io__vddio_hvc_clamped_pad_tt_025C_1v80_3v30_3v30+sky130_ef_io__vssa_hvc_clamped_pad_tt_025C_1v80_3v30_3v30+sky130_ef_io__vssd_lvc_clamped3_pad_tt_025C_1v80_3v30+sky130_ef_io__vssd_lvc_clamped_pad_tt_025C_1v80_3v30+sky130_ef_io__vssio_hvc_clamped_pad_tt_025C_1v80_3v30_3v30",
+    "role": "supply_pad",
+    "candidates": [],
+    "class": "PAD POWER",
+    "size_um": [
+      75.0,
+      197.965
+    ],
+    "site": null,
+    "pad_cell": false,
+    "is_filler_cell": false,
+    "dont_touch": false,
+    "dont_use": false,
+    "bond_pads": null,
+    "signal_pins": [
+      {
+        "name": "AMUXBUS_A",
+        "direction": "Inout",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": null,
+        "ground": null,
+        "input_levels": null,
+        "output_levels": null
+      },
+      {
+        "name": "AMUXBUS_B",
+        "direction": "Inout",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": null,
+        "ground": null,
+        "input_levels": null,
+        "output_levels": null
+      }
+    ],
+    "supply_pins": [
+      {
+        "name": "BDY2_B2B",
+        "polarity": "ground",
+        "pad": false,
+        "voltage_v": null
+      },
+      {
+        "name": "DRN_LVC1",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": null
+      },
+      {
+        "name": "DRN_LVC2",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": null
+      },
+      {
+        "name": "SRC_BDY_LVC1",
+        "polarity": "ground",
+        "pad": false,
+        "voltage_v": null
+      },
+      {
+        "name": "SRC_BDY_LVC2",
+        "polarity": "ground",
+        "pad": false,
+        "voltage_v": null
+      },
+      {
+        "name": "VCCD",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": null
+      },
+      {
+        "name": "VCCD_PAD",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": null
+      },
+      {
+        "name": "VCCHIB",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": null
+      },
+      {
+        "name": "VDDA",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": null
+      },
+      {
+        "name": "VDDIO",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": null
+      },
+      {
+        "name": "VDDIO_Q",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": null
+      },
+      {
+        "name": "VSSA",
+        "polarity": "ground",
+        "pad": false,
+        "voltage_v": null
+      },
+      {
+        "name": "VSSD",
+        "polarity": "ground",
+        "pad": false,
+        "voltage_v": null
+      },
+      {
+        "name": "VSSIO",
+        "polarity": "ground",
+        "pad": false,
+        "voltage_v": null
+      },
+      {
+        "name": "VSSIO_Q",
+        "polarity": "ground",
+        "pad": false,
+        "voltage_v": null
+      },
+      {
+        "name": "VSWITCH",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": null
+      }
+    ],
+    "supplies": [],
+    "supply_candidates": [
+      "BDY2_B2B",
+      "DRN_LVC1",
+      "DRN_LVC2",
+      "SRC_BDY_LVC1",
+      "SRC_BDY_LVC2",
+      "VCCD",
+      "VCCD_PAD",
+      "VCCHIB",
+      "VDDA",
+      "VDDIO",
+      "VDDIO_Q",
+      "VSSA",
+      "VSSD",
+      "VSSIO",
+      "VSSIO_Q",
+      "VSWITCH"
+    ]
+  },
+  {
+    "name": "sky130_ef_io__corner_pad",
+    "library": "sky130_ef_io__gpiov2_pad_tt_tt_025C_1v80_3v30+sky130_ef_io__gpiov2_pad_wrapped_tt_tt_025C_1v80_3v30+sky130_ef_io__vccd_lvc_clamped3_pad_tt_025C_1v80_3v30_3v30+sky130_ef_io__vccd_lvc_clamped_pad_tt_025C_1v80_3v30_3v30+sky130_ef_io__vdda_hvc_clamped_pad_tt_025C_1v80_3v30_3v30+sky130_ef_io__vddio_hvc_clamped_pad_tt_025C_1v80_3v30_3v30+sky130_ef_io__vssa_hvc_clamped_pad_tt_025C_1v80_3v30_3v30+sky130_ef_io__vssd_lvc_clamped3_pad_tt_025C_1v80_3v30+sky130_ef_io__vssd_lvc_clamped_pad_tt_025C_1v80_3v30+sky130_ef_io__vssio_hvc_clamped_pad_tt_025C_1v80_3v30_3v30",
+    "role": "corner",
+    "candidates": [],
+    "class": "ENDCAP TOPRIGHT",
+    "size_um": [
+      200.0,
+      204.0
+    ],
+    "site": null,
+    "pad_cell": false,
+    "is_filler_cell": false,
+    "dont_touch": false,
+    "dont_use": false,
+    "bond_pads": null,
+    "signal_pins": [
+      {
+        "name": "AMUXBUS_A",
+        "direction": "Inout",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": null,
+        "ground": null,
+        "input_levels": null,
+        "output_levels": null
+      },
+      {
+        "name": "AMUXBUS_B",
+        "direction": "Inout",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": null,
+        "ground": null,
+        "input_levels": null,
+        "output_levels": null
+      }
+    ],
+    "supply_pins": [
+      {
+        "name": "VCCD",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": null
+      },
+      {
+        "name": "VCCHIB",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": null
+      },
+      {
+        "name": "VDDA",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": null
+      },
+      {
+        "name": "VDDIO",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": null
+      },
+      {
+        "name": "VDDIO_Q",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": null
+      },
+      {
+        "name": "VSSA",
+        "polarity": "ground",
+        "pad": false,
+        "voltage_v": null
+      },
+      {
+        "name": "VSSD",
+        "polarity": "ground",
+        "pad": false,
+        "voltage_v": null
+      },
+      {
+        "name": "VSSIO",
+        "polarity": "ground",
+        "pad": false,
+        "voltage_v": null
+      },
+      {
+        "name": "VSSIO_Q",
+        "polarity": "ground",
+        "pad": false,
+        "voltage_v": null
+      },
+      {
+        "name": "VSWITCH",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": null
+      }
+    ],
+    "supplies": [],
+    "supply_candidates": []
+  },
+  {
+    "name": "sky130_ef_io__com_bus_slice_1um",
+    "library": "sky130_ef_io__gpiov2_pad_tt_tt_025C_1v80_3v30+sky130_ef_io__gpiov2_pad_wrapped_tt_tt_025C_1v80_3v30+sky130_ef_io__vccd_lvc_clamped3_pad_tt_025C_1v80_3v30_3v30+sky130_ef_io__vccd_lvc_clamped_pad_tt_025C_1v80_3v30_3v30+sky130_ef_io__vdda_hvc_clamped_pad_tt_025C_1v80_3v30_3v30+sky130_ef_io__vddio_hvc_clamped_pad_tt_025C_1v80_3v30_3v30+sky130_ef_io__vssa_hvc_clamped_pad_tt_025C_1v80_3v30_3v30+sky130_ef_io__vssd_lvc_clamped3_pad_tt_025C_1v80_3v30+sky130_ef_io__vssd_lvc_clamped_pad_tt_025C_1v80_3v30+sky130_ef_io__vssio_hvc_clamped_pad_tt_025C_1v80_3v30_3v30",
+    "role": null,
+    "candidates": [
+      "corner",
+      "filler",
+      "break"
+    ],
+    "class": "PAD SPACER",
+    "size_um": [
+      1.0,
+      197.965
+    ],
+    "site": null,
+    "pad_cell": false,
+    "is_filler_cell": false,
+    "dont_touch": false,
+    "dont_use": false,
+    "bond_pads": null,
+    "signal_pins": [
+      {
+        "name": "AMUXBUS_A",
+        "direction": "Inout",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": null,
+        "ground": null,
+        "input_levels": null,
+        "output_levels": null
+      },
+      {
+        "name": "AMUXBUS_B",
+        "direction": "Inout",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": null,
+        "ground": null,
+        "input_levels": null,
+        "output_levels": null
+      }
+    ],
+    "supply_pins": [
+      {
+        "name": "VCCD",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": null
+      },
+      {
+        "name": "VCCHIB",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": null
+      },
+      {
+        "name": "VDDA",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": null
+      },
+      {
+        "name": "VDDIO",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": null
+      },
+      {
+        "name": "VDDIO_Q",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": null
+      },
+      {
+        "name": "VSSA",
+        "polarity": "ground",
+        "pad": false,
+        "voltage_v": null
+      },
+      {
+        "name": "VSSD",
+        "polarity": "ground",
+        "pad": false,
+        "voltage_v": null
+      },
+      {
+        "name": "VSSIO",
+        "polarity": "ground",
+        "pad": false,
+        "voltage_v": null
+      },
+      {
+        "name": "VSSIO_Q",
+        "polarity": "ground",
+        "pad": false,
+        "voltage_v": null
+      },
+      {
+        "name": "VSWITCH",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": null
+      }
+    ],
+    "supplies": [],
+    "supply_candidates": []
+  },
+  {
+    "name": "sky130_ef_io__analog_pad",
+    "library": "sky130_ef_io__gpiov2_pad_tt_tt_025C_1v80_3v30+sky130_ef_io__gpiov2_pad_wrapped_tt_tt_025C_1v80_3v30+sky130_ef_io__vccd_lvc_clamped3_pad_tt_025C_1v80_3v30_3v30+sky130_ef_io__vccd_lvc_clamped_pad_tt_025C_1v80_3v30_3v30+sky130_ef_io__vdda_hvc_clamped_pad_tt_025C_1v80_3v30_3v30+sky130_ef_io__vddio_hvc_clamped_pad_tt_025C_1v80_3v30_3v30+sky130_ef_io__vssa_hvc_clamped_pad_tt_025C_1v80_3v30_3v30+sky130_ef_io__vssd_lvc_clamped3_pad_tt_025C_1v80_3v30+sky130_ef_io__vssd_lvc_clamped_pad_tt_025C_1v80_3v30+sky130_ef_io__vssio_hvc_clamped_pad_tt_025C_1v80_3v30_3v30",
+    "role": null,
+    "candidates": [
+      "signal_pad",
+      "supply_pad"
+    ],
+    "class": "PAD",
+    "size_um": [
+      75.0,
+      200.0
+    ],
+    "site": null,
+    "pad_cell": false,
+    "is_filler_cell": false,
+    "dont_touch": false,
+    "dont_use": false,
+    "bond_pads": null,
+    "signal_pins": [
+      {
+        "name": "AMUXBUS_A",
+        "direction": "Input",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": null,
+        "ground": null,
+        "input_levels": null,
+        "output_levels": null
+      },
+      {
+        "name": "AMUXBUS_B",
+        "direction": "Input",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": null,
+        "ground": null,
+        "input_levels": null,
+        "output_levels": null
+      },
+      {
+        "name": "P_CORE",
+        "direction": "Input",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": null,
+        "ground": null,
+        "input_levels": null,
+        "output_levels": null
+      },
+      {
+        "name": "P_PAD",
+        "direction": "Input",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": null,
+        "ground": null,
+        "input_levels": null,
+        "output_levels": null
+      },
+      {
+        "name": "VCCD",
+        "direction": "Input",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": null,
+        "ground": null,
+        "input_levels": null,
+        "output_levels": null
+      },
+      {
+        "name": "VCCHIB",
+        "direction": "Input",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": null,
+        "ground": null,
+        "input_levels": null,
+        "output_levels": null
+      },
+      {
+        "name": "VDDA",
+        "direction": "Input",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": null,
+        "ground": null,
+        "input_levels": null,
+        "output_levels": null
+      },
+      {
+        "name": "VDDIO",
+        "direction": "Input",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": null,
+        "ground": null,
+        "input_levels": null,
+        "output_levels": null
+      },
+      {
+        "name": "VDDIO_Q",
+        "direction": "Input",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": null,
+        "ground": null,
+        "input_levels": null,
+        "output_levels": null
+      },
+      {
+        "name": "VSSA",
+        "direction": "Input",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": null,
+        "ground": null,
+        "input_levels": null,
+        "output_levels": null
+      },
+      {
+        "name": "VSSD",
+        "direction": "Input",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": null,
+        "ground": null,
+        "input_levels": null,
+        "output_levels": null
+      },
+      {
+        "name": "VSSIO",
+        "direction": "Input",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": null,
+        "ground": null,
+        "input_levels": null,
+        "output_levels": null
+      },
+      {
+        "name": "VSSIO_Q",
+        "direction": "Input",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": null,
+        "ground": null,
+        "input_levels": null,
+        "output_levels": null
+      },
+      {
+        "name": "VSWITCH",
+        "direction": "Input",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": null,
+        "ground": null,
+        "input_levels": null,
+        "output_levels": null
+      }
+    ],
+    "supply_pins": [],
+    "supplies": [],
+    "supply_candidates": []
+  }
+]

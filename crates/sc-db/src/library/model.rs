@@ -418,6 +418,8 @@ pub struct Master {
     pub family: Option<FamilyId>,
     /// The footprint class of this cell.
     pub footprint: FootprintId,
+    /// The LEF subclass and the Liberty pad flags. `None` for a cell with neither.
+    pub io: Option<super::io::MasterIo>,
 }
 
 /// A bus port of a cell: the order of its bits as the Liberty `type` group declares it.
@@ -490,6 +492,8 @@ pub struct MasterPin {
     pub max_fanout: Option<f64>,
     /// The fanout load an input pin counts for (`fanout_load`), if given.
     pub fanout_load: Option<f64>,
+    /// The Liberty pad data. `Some` only for a pin of a cell with [`super::io::MasterIo`].
+    pub pad: Option<super::io::PinPad>,
 }
 
 /// The signal direction of a pin.

@@ -175,6 +175,7 @@ mod tests {
             thresholds: PinThresholds::default(),
             max_fanout: None,
             fanout_load: None,
+            pad: None,
         }
     }
 
@@ -206,6 +207,7 @@ mod tests {
             arcs: Vec::new(),
             family: None,
             footprint: FootprintId::new(0),
+            io: None,
         };
         let library = Library {
             route: RouteRules::default(),

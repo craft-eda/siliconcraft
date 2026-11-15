@@ -33,6 +33,7 @@ fn one_cell_libs() -> sc_db::LibSet {
         arcs: Vec::new(),
         family: None,
         footprint: FootprintId::new(0),
+        io: None,
     };
     let library = Library {
         route: RouteRules::default(),

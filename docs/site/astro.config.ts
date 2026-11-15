@@ -153,6 +153,7 @@ export default defineConfig({
                 "design/library-and-delay/sram-abstract-views",
                 "design/library-and-delay/delay-model",
                 "design/library-and-delay/delay-calculation",
+                "design/library-and-delay/io-cell-roles",
               ],
             },
             {

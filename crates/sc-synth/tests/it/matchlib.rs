@@ -192,6 +192,7 @@ pub(crate) fn pin(name: &str, dir: PinDirection, function: Option<Function>) -> 
         three_state: None,
         thresholds: sc_db::library::PinThresholds::default(),
         shapes: Vec::new(),
+        pad: None,
     }
 }
 
@@ -215,6 +216,7 @@ pub(crate) fn master(name: &str, area: f64, pins: Vec<MasterPin>) -> Master {
         arcs: Vec::new(),
         family: None,
         footprint: FootprintId::new(0),
+        io: None,
     }
 }
 

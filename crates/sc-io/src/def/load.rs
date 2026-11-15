@@ -1168,6 +1168,7 @@ pub(in crate::def) mod tests {
             three_state: None,
             thresholds: sc_db::library::PinThresholds::default(),
             shapes: vec![],
+            pad: None,
         }
     }
 
@@ -1194,6 +1195,7 @@ pub(in crate::def) mod tests {
             arcs: vec![],
             family: None,
             footprint: FootprintId::new(0),
+            io: None,
         }
     }
 

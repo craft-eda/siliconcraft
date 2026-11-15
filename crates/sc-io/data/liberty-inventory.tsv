@@ -399,6 +399,7 @@ end_setting	pg_setting_transition	2020.09	RM p208, end_setting Simple Attribute
 pg_pin	cell	2020.09	RM p209, pg_pin Group	
 voltage_name	pg_pin	2020.09	RM p209, Simple Attributes	
 pg_type	pg_pin	2020.09	RM p210, pg_type Simple Attribute	
+is_pad	pg_pin	2020.09	RM p111, is_pad Simple Attribute	
 user_pg_type	pg_pin	2020.09	RM p209, Simple Attributes	
 physical_connection	pg_pin	2020.09	RM p209, Simple Attributes	
 related_bias_pin	pg_pin	2020.09	RM p209, Simple Attributes	

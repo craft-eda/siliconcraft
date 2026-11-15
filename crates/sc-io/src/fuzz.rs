@@ -202,6 +202,34 @@ library (buses) {
   }
 }
 "#,
+    r#"
+library (pads) {
+  delay_model : table_lookup;
+  voltage_unit : "1V";
+  current_unit : "1mA";
+  voltage_map (VDDIO, 3.3);
+  voltage_map (VSSIO, 0);
+  input_voltage (PADIN) { vil : 0.8; vih : 2.4; vimin : 0; vimax : 3.6; }
+  output_voltage (PADOUT) { vol : 0.3; voh : 3.0; vomin : 0; vomax : 3.6; }
+  cell (OUTPAD) {
+    area : 100;
+    pad_cell : true;
+    dont_touch : true;
+    bond_pads : 1;
+    pg_pin (VDDIO) { voltage_name : VDDIO; pg_type : primary_power; is_pad : false; }
+    pin (PAD) {
+      direction : output;
+      is_pad : true;
+      drive_current : 4;
+      output_voltage : PADOUT;
+      related_power_pin : VDDIO;
+      related_ground_pin : VSSIO;
+    }
+    pin (C2P) { direction : input; input_voltage : PADIN; }
+  }
+  cell (FILL) { area : 10; pad_cell : true; is_filler_cell : true; }
+}
+"#,
 ];
 
 /// Small valid LEF snippets that cover every supported construct.

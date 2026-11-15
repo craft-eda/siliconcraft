@@ -14,6 +14,7 @@ mod flatten_writeback;
 mod floorplan_tracks;
 mod frontend_commands;
 mod interactive_session;
+mod io_cells;
 mod io_die_core;
 mod kit_floorplan;
 mod live;

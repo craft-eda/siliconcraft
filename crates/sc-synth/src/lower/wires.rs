@@ -248,6 +248,7 @@ mod tests {
             three_state: None,
             thresholds: PinThresholds::default(),
             shapes: Vec::new(),
+            pad: None,
         }
     }
 
@@ -292,6 +293,7 @@ mod tests {
             arcs: Vec::new(),
             family: None,
             footprint: FootprintId::new(0),
+            io: None,
         }
     }
 

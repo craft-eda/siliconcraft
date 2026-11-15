@@ -40,6 +40,7 @@ fn pin(
                 hi: Point { x: x + 2, y: 2 },
             },
         }],
+        pad: None,
     }
 }
 
@@ -84,6 +85,7 @@ fn master(name: &str, pins: Vec<MasterPin>) -> Master {
         arcs: Vec::new(),
         family: None,
         footprint: FootprintId::new(0),
+        io: None,
     }
 }
 

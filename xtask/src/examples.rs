@@ -57,7 +57,7 @@ const GUIDE: &str = "docs/site/src/content/docs/guide";
 pub const TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Variables a block may copy into another variable (`HD=$SC_SKY130_HD`).
-pub const VARS: &[&str] = &["SC_SKY130_HD"];
+pub const VARS: &[&str] = &["SC_SKY130_HD", "SC_IHP_IO"];
 
 /// One fenced block of a page: its info string and the line range of its body.
 #[derive(Debug, PartialEq)]

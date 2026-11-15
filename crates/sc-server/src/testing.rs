@@ -51,6 +51,7 @@ fn bare_master() -> Master {
         arcs: Vec::new(),
         family: None,
         footprint: FootprintId::new(0),
+        io: None,
     }
 }
 
@@ -156,6 +157,7 @@ fn wired_pin(name: &str, direction: PinDirection, shapes: Vec<Rect>) -> MasterPi
         thresholds: PinThresholds::default(),
         max_fanout: None,
         fanout_load: None,
+        pad: None,
     }
 }
 
@@ -507,6 +509,7 @@ pub fn write_demo_checkpoint(dir: &Path, rows: i32, width: i32) -> PathBuf {
         thresholds: PinThresholds::default(),
         max_fanout: None,
         fanout_load: None,
+        pad: None,
     };
     let mut masters = Vec::new();
     let mut base = None;
@@ -545,6 +548,7 @@ pub fn write_demo_checkpoint(dir: &Path, rows: i32, width: i32) -> PathBuf {
             arcs: Vec::new(),
             family: None,
             footprint: FootprintId::new(0),
+            io: None,
         };
         if base.is_none() {
             base = Some(m.clone());

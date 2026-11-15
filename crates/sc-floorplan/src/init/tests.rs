@@ -72,6 +72,7 @@ pub(super) fn master(name: &str, class: MasterClass, size: Point) -> Master {
         arcs: Vec::new(),
         family: None,
         footprint: FootprintId::new(0),
+        io: None,
     }
 }
 

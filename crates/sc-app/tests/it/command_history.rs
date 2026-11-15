@@ -733,6 +733,7 @@ fn tiny_library(path: &std::path::Path) {
             arcs: vec![],
             family: None,
             footprint: sc_core::id::FootprintId::new(0),
+            io: None,
         }],
         families: vec![],
         route: sc_db::library::route::RouteRules {

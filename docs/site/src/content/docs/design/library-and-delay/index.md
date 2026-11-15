@@ -22,3 +22,4 @@ flowchart TD
 2. [Library sets](/design/library-and-delay/library-sets/): the libraries that a design uses for one corner.
 3. [Cell delay model](/design/library-and-delay/delay-model/): the delay plane of an arc.
 4. [Delay calculation](/design/library-and-delay/delay-calculation/): the trait and its two modes.
+5. [I/O cell roles](/design/library-and-delay/io-cell-roles/): the roles of pad, corner, filler, bond pad and bump cells, and the markers that decide them.

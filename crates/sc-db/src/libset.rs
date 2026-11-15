@@ -449,6 +449,7 @@ pub(crate) mod testlib {
                 arcs: vec![],
                 family: None,
                 footprint: FootprintId::new(0),
+                io: None,
             })
             .collect();
         let members = (0..masters.len())

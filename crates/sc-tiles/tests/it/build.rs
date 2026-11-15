@@ -35,6 +35,7 @@ fn libset() -> LibSet {
         thresholds: PinThresholds::default(),
         max_fanout: None,
         fanout_load: None,
+        pad: None,
     };
     let master = Master {
         name: "CELL".into(),
@@ -55,6 +56,7 @@ fn libset() -> LibSet {
         arcs: Vec::new(),
         family: None,
         footprint: FootprintId::new(0),
+        io: None,
     };
     let mut slim = master.clone();
     slim.name = "SLIM".into();

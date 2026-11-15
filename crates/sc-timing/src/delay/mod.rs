@@ -289,6 +289,7 @@ pub(crate) mod testlib {
             three_state: None,
             shapes: vec![],
             thresholds: PinThresholds::default(),
+            pad: None,
         }
     }
 
@@ -406,6 +407,7 @@ pub(crate) mod testlib {
             arcs,
             family: None,
             footprint: FootprintId::new(0),
+            io: None,
         }
     }
 

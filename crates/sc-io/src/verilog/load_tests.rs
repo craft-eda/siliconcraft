@@ -32,7 +32,8 @@ fn pin(name: &str, dir: PinDirection) -> MasterPin {
         three_state: None,
         thresholds: sc_db::library::PinThresholds::default(),
         shapes: vec![],
-    }
+pad: None,
+}
 }
 
 /// A library with `BUS2(D[0], D[1], Q)`, `INV(A, Y)`, `NAND2(A, B, Y)`, `TIEH(Y)` and
@@ -81,7 +82,8 @@ pub(crate) fn libset() -> LibSet {
             arcs: vec![],
             family: None,
             footprint: FootprintId::new(0),
-        })
+io: None,
+})
         .collect();
     let lib = Library {
         route: sc_db::library::RouteRules::default(),

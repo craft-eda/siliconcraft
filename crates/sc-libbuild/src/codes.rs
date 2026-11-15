@@ -286,6 +286,39 @@ pub const LB0086: Code = Code::warning("LB0086");
 /// `pulling_resistance_unit` is not `1ohm`, `10ohm`, `100ohm` or `1kohm`.
 pub const LB0087: Code = Code::warning("LB0087");
 
+/// An obstruction polygon that is not rectilinear is stored as its bounding rectangle.
+pub const LB0088: Code = Code::note("LB0088");
+
+/// A LEF pin given twice with the same direction and use keeps the ports of both.
+pub const LB0089: Code = Code::note("LB0089");
+
+/// A Liberty `pad_cell` and the LEF class of the macro disagree.
+pub const LB0090: Code = Code::error("LB0090");
+
+/// The direction of the Liberty pad pin and the LEF signal pad subclass disagree.
+pub const LB0091: Code = Code::error("LB0091");
+
+/// A Liberty `is_pad` pin is of another kind than the LEF pad subclass says.
+pub const LB0092: Code = Code::error("LB0092");
+
+/// A Liberty pad cell has no `is_pad` pin.
+pub const LB0093: Code = Code::warning("LB0093");
+
+/// `voltage_unit` or `current_unit` is not a published value.
+pub const LB0094: Code = Code::error("LB0094");
+
+/// A pin has `drive_current` and the library has no `current_unit`.
+pub const LB0095: Code = Code::error("LB0095");
+
+/// A supply or level group name has two different values in one build.
+pub const LB0096: Code = Code::error("LB0096");
+
+/// `bond_pads` is not a count.
+pub const LB0097: Code = Code::error("LB0097");
+
+/// A pin names an `input_voltage` or `output_voltage` group that the library does not have.
+pub const LB0098: Code = Code::warning("LB0098");
+
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -854,11 +887,11 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: LB0072,
         summary: "pin or obstruction polygon cannot be stored",
-        explanation: "A `POLYGON` of a pin port or an obstruction has an edge that is neither \
-                      horizontal nor vertical, or more than 4096 points. The library stores a \
-                      polygon as the rectangles that cover it exactly, which needs a rectilinear \
-                      outline. The message names the macro, the pin or obstruction and the \
-                      layer. Severity: error.",
+        explanation: "A `POLYGON` of a pin port, or an obstruction `POLYGON` with more than \
+                      4096 points, has an edge that is neither horizontal nor vertical or too \
+                      many points. The library stores a polygon as the rectangles that cover \
+                      it exactly, which needs a rectilinear outline. The message names the \
+                      macro, the pin or obstruction and the layer. Severity: error.",
     },
     CodeInfo {
         code: LB0073,
@@ -992,6 +1025,96 @@ pub const CODES: &[CodeInfo] = &[
                       resistance has none. The message names the value and the file. Severity: \
                       warning.",
     },
+    CodeInfo {
+        code: LB0088,
+        summary: "obstruction polygon stored as its bounding rectangle",
+        explanation: "An obstruction `POLYGON` of a macro has an edge that is neither \
+                      horizontal nor vertical, so the library cannot store it as the rectangles \
+                      that cover it exactly. It stores the bounding rectangle of the polygon, \
+                      which blocks at least everything the polygon blocks. One note per build, \
+                      with the count. Severity: note.",
+    },
+    CodeInfo {
+        code: LB0089,
+        summary: "LEF pin given twice with the same direction and use",
+        explanation: "A macro of a cell LEF file has two `PIN` statements of one name, with the \
+                      same `DIRECTION` and `USE`. The library keeps one pin with the ports of \
+                      both. Two statements that differ in direction or use are `LB0041`. One \
+                      note per build, with the count. Severity: note.",
+    },
+    CodeInfo {
+        code: LB0090,
+        summary: "Liberty pad_cell and the LEF class disagree",
+        explanation: "A Liberty cell has `pad_cell : true` and the LEF macro of that name is \
+                      not of class `PAD`, or the LEF macro has a signal or supply pad subclass \
+                      (`PAD INPUT`, `PAD OUTPUT`, `PAD INOUT`, `PAD POWER`, `PAD AREAIO`) and \
+                      the Liberty cell is not a pad cell. The message gives the LEF class and \
+                      the Liberty value. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0091,
+        summary: "Liberty pad pin direction and the LEF signal pad subclass disagree",
+        explanation: "A macro of class `PAD INPUT`, `PAD OUTPUT` or `PAD INOUT` has a Liberty \
+                      pin with `is_pad : true` whose direction is not `input`, `output` or \
+                      `inout` respectively. The message gives the LEF subclass, the pin and its \
+                      Liberty direction. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0092,
+        summary: "Liberty pad marker of the wrong kind for the LEF pad subclass",
+        explanation: "A macro of class `PAD POWER` has an `is_pad` pin that is a LEF signal pin, \
+                      or a macro of class `PAD INPUT`, `PAD OUTPUT` or `PAD INOUT` has an \
+                      `is_pad` pin or `pg_pin` that is a LEF power or ground pin. The message \
+                      gives the LEF subclass, the pin and its LEF use. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0093,
+        summary: "pad cell without an is_pad pin",
+        explanation: "A Liberty cell has `pad_cell : true` and no pin or `pg_pin` with \
+                      `is_pad : true`, which the Liberty Reference Manual R-2020.09 (p116) \
+                      requires. The cell is kept as a pad cell and its pad pin is not known. \
+                      The message names the cell. Severity: warning.",
+    },
+    CodeInfo {
+        code: LB0094,
+        summary: "voltage_unit or current_unit is not a published value",
+        explanation: "The `voltage_unit` of the Liberty file is not one of `1mV`, `10mV`, \
+                      `100mV` or `1V`, or its `current_unit` is not one of `1uA`, `10uA`, \
+                      `100uA`, `1mA`, `10mA`, `100mA` or `1A` (Liberty Reference Manual R-2020.09, \
+                      p22 and p33). The message names the attribute, the value and the file. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: LB0095,
+        summary: "drive_current without a current_unit",
+        explanation: "A pin has `drive_current` and the Liberty file has no `current_unit`, \
+                      which the reference gives no default (Liberty Reference Manual R-2020.09, \
+                      p22), so the current is not known in mA. The message names the cell, the \
+                      pin and the file. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0096,
+        summary: "voltage name with two different values",
+        explanation: "The `voltage_map` attributes, or the `input_voltage` or `output_voltage` \
+                      groups, of one Liberty file or of the files of one build give one name \
+                      two different values. The message names the supply or group and both \
+                      values. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0097,
+        summary: "bond_pads is not a count",
+        explanation: "The `bond_pads` attribute of a Liberty cell is not a whole number that is \
+                      not negative (Liberty Reference Manual R-2020.09, `define_cell_area`). The \
+                      message names the cell and the value. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0098,
+        summary: "pin names a voltage level group the library lacks",
+        explanation: "A pin has `input_voltage` or `output_voltage` that names a group which no \
+                      Liberty file of the build defines. The library keeps the name and has no \
+                      levels for it. The message names the cell, the pin and the group. \
+                      Severity: warning.",
+    },
 ];
 
 #[cfg(test)]
@@ -1007,9 +1130,9 @@ mod tests {
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        // LB0001 to LB0083 with no gap.
-        assert_eq!(CODES.len(), 87);
-        for n in 1..=83 {
+        // LB0001 to LB0098 with no gap.
+        assert_eq!(CODES.len(), 98);
+        for n in 1..=98 {
             assert!(
                 seen.contains(&format!("LB{n:04}")),
                 "LB{n:04} not registered"

@@ -101,6 +101,18 @@ latch has both functions, that the pin indices are in range, distinct and of the
 a latch-free cell and `precontrol` and `postcontrol` with a latch, and that observability logic
 comes with test control.
 
+# I/O cells
+
+A master has `io` (`MasterIo`) when its LEF class has a kept subclass (`PAD INPUT`, `PAD OUTPUT`,
+`PAD INOUT`, `PAD POWER`, `PAD SPACER`, `PAD AREAIO`, `COVER BUMP`, the four corner subclasses of
+`ENDCAP`) or when it is a cell of class `PAD`, `COVER` or `ENDCAP` with a Liberty `pad_cell`,
+`is_filler_cell`, `dont_touch` or `bond_pads`. The pins of such a cell have `pad` (`PinPad`) when
+Liberty gives `is_pad`, `drive_current`, `related_power_pin`, `related_ground_pin`, an
+`input_voltage` or `output_voltage` group or a `pg_pin` voltage. Voltages are volts and the drive
+current is mA, resolved in the Liberty file of the cell. `validate` checks that every number is
+finite and that a pin has pad data only in a cell with `io`. The roles of the cells are not stored:
+`Library::io_cells` derives them (design page "I/O cell roles").
+
 # Thresholds and source units
 
 `Library.thresholds` is meaningful only for `DelayKind::Liberty`; a `DelayKind::Unit` library

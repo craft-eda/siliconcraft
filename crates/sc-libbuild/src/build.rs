@@ -451,6 +451,7 @@ fn import(
     for (_, (_, orders)) in &expanded {
         crate::bus::attach(orders, &mut masters);
     }
+    crate::pads::apply(&libs, &mut masters, ctx)?;
     let mut library = Library {
         route,
         name: libs

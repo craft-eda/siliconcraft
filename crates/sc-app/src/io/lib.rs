@@ -4,15 +4,21 @@ use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _,
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_db::LibSet;
+use sc_db::library::{
+    Domain, InputLevels, IoRole, Library, Master, OutputLevels, PinDirection, PinUse, Polarity,
+    Role,
+};
 use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::builtin::blake3_text;
+use crate::codes::NO_LIBRARY;
 use crate::registry::Registry;
 
 pub(super) fn add(reg: &mut Registry) {
     reg.add(Box::new(LibLoadCmd));
+    reg.add(Box::new(LibIoCellsCmd));
 }
 
 /// The parameters of `lib.load`.
@@ -77,6 +83,265 @@ impl Command<Ctx> for LibLoadCmd {
         t.set_libs(set)?;
         let _ = t.commit("lib.load");
         Ok(out)
+    }
+}
+
+/// The parameters of `lib.io_cells`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LibIoCellsParams {
+    /// List only the cells that have this role. A cell whose role is not decided is listed when
+    /// the role is one of its candidates.
+    #[serde(default)]
+    pub role: Option<IoRole>,
+}
+
+/// The output of `lib.io_cells`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct LibIoCells {
+    /// The I/O cells, library by library in load order, each library in cell name order.
+    pub cells: Vec<IoCellOut>,
+}
+
+/// One I/O cell.
+#[derive(Debug, Serialize, JsonSchema)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one flag for each Liberty cell attribute"
+)]
+pub struct IoCellOut {
+    /// The cell name.
+    pub name: String,
+    /// The name of the library of the cell.
+    pub library: String,
+    /// The role, when one marker decides it alone.
+    pub role: Option<IoRole>,
+    /// The candidates, when the markers do not decide the role.
+    pub candidates: Vec<IoRole>,
+    /// The LEF class and subclass.
+    pub class: String,
+    /// Width and height in microns.
+    pub size_um: [f64; 2],
+    /// The placement site, if the macro names one.
+    pub site: Option<String>,
+    /// Liberty `pad_cell`.
+    pub pad_cell: bool,
+    /// Liberty `is_filler_cell`.
+    pub is_filler_cell: bool,
+    /// Liberty `dont_touch`.
+    pub dont_touch: bool,
+    /// Liberty `dont_use`.
+    pub dont_use: bool,
+    /// Liberty `bond_pads`.
+    pub bond_pads: Option<u32>,
+    /// The signal pins.
+    pub signal_pins: Vec<IoSignalPin>,
+    /// The power and ground pins.
+    pub supply_pins: Vec<IoSupplyPin>,
+    /// What a supply pad provides, from its `is_pad` pins.
+    pub supplies: Vec<IoSupply>,
+    /// For a supply pad whose Liberty file marks no pad pin: the power and ground pins, among
+    /// which the supply is not decided.
+    pub supply_candidates: Vec<String>,
+}
+
+/// A signal pin of an I/O cell.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct IoSignalPin {
+    /// The pin name.
+    pub name: String,
+    /// The direction.
+    pub direction: PinDirection,
+    /// Liberty `is_pad`: the pin is the pad.
+    pub pad: bool,
+    /// Liberty `drive_current` in mA.
+    pub drive_current_ma: Option<f64>,
+    /// Liberty `related_power_pin`.
+    pub power: Option<String>,
+    /// Liberty `related_ground_pin`.
+    pub ground: Option<String>,
+    /// The input levels the pin names (Liberty `input_voltage`), in volts.
+    pub input_levels: Option<InputLevels>,
+    /// The output levels the pin names (Liberty `output_voltage`), in volts.
+    pub output_levels: Option<OutputLevels>,
+}
+
+/// A power or ground pin of an I/O cell.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct IoSupplyPin {
+    /// The pin name.
+    pub name: String,
+    /// Power or ground, from the LEF `USE`.
+    pub polarity: Polarity,
+    /// Liberty `is_pad`: the pin is the pad.
+    pub pad: bool,
+    /// The voltage in volts, from the `voltage_map` of the Liberty file.
+    pub voltage_v: Option<f64>,
+}
+
+/// A supply that a supply pad provides.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct IoSupply {
+    /// The pad pin.
+    pub pin: String,
+    /// Power or ground.
+    pub polarity: Polarity,
+    /// The rail the pad connects, when the pad pin is a Liberty `pg_pin`.
+    pub rail: Option<String>,
+    /// The related power or ground pin of a Liberty `pin` marked as the pad, as written.
+    pub related: Option<String>,
+    /// The domain, when a marker decides it.
+    pub domain: Option<Domain>,
+    /// The candidates, when no marker decides the domain.
+    pub domain_candidates: Vec<Domain>,
+    /// The voltage of the rail in volts.
+    pub voltage_v: Option<f64>,
+}
+
+struct LibIoCellsCmd;
+
+fn class_words(m: &Master) -> String {
+    match m.io.as_ref().and_then(|i| i.sub) {
+        Some(s) => s.lef_words().to_owned(),
+        None => match m.class {
+            sc_db::library::MasterClass::Pad => "PAD".to_owned(),
+            sc_db::library::MasterClass::Cover => "COVER".to_owned(),
+            c => format!("{c:?}"),
+        },
+    }
+}
+
+fn cell_out(lib: &Library, c: &sc_db::library::IoCell) -> IoCellOut {
+    let m = &lib.masters[c.master];
+    let um = |d: i32| f64::from(d) / f64::from(lib.dbu_per_micron);
+    let io = m.io.clone().unwrap_or_default();
+    let (role, candidates) = match &c.role {
+        Role::Decided(r) => (Some(*r), Vec::new()),
+        Role::Ambiguous(v) => (None, v.clone()),
+    };
+    let mut signal_pins = Vec::new();
+    let mut supply_pins = Vec::new();
+    for p in &m.pins {
+        let pad = p.pad.clone().unwrap_or_default();
+        match p.use_ {
+            PinUse::Power | PinUse::Ground => supply_pins.push(IoSupplyPin {
+                name: p.name.clone(),
+                polarity: if p.use_ == PinUse::Power {
+                    Polarity::Power
+                } else {
+                    Polarity::Ground
+                },
+                pad: pad.is_pad,
+                voltage_v: pad.volts,
+            }),
+            _ => signal_pins.push(IoSignalPin {
+                name: p.name.clone(),
+                direction: p.direction,
+                pad: pad.is_pad,
+                drive_current_ma: pad.drive_current_ma,
+                power: pad.related_power,
+                ground: pad.related_ground,
+                input_levels: pad.input_voltage,
+                output_levels: pad.output_voltage,
+            }),
+        }
+    }
+    IoCellOut {
+        name: m.name.clone(),
+        library: lib.name.clone(),
+        role,
+        candidates,
+        class: class_words(m),
+        size_um: [um(m.size.x), um(m.size.y)],
+        site: m.site.map(|s| lib.sites[s.index()].name.clone()),
+        pad_cell: io.pad_cell,
+        is_filler_cell: io.is_filler_cell,
+        dont_touch: io.dont_touch,
+        dont_use: m.dont_use,
+        bond_pads: io.bond_pads,
+        signal_pins,
+        supply_pins,
+        supplies: c
+            .supplies
+            .iter()
+            .map(|s| IoSupply {
+                pin: s.pin.clone(),
+                polarity: s.polarity,
+                rail: s.rail.clone(),
+                related: s.related.clone(),
+                domain: s.domain,
+                domain_candidates: if s.domain.is_some() {
+                    Vec::new()
+                } else {
+                    vec![Domain::Core, Domain::Io]
+                },
+                voltage_v: s.volts,
+            })
+            .collect(),
+        supply_candidates: c.supply_candidates.clone(),
+    }
+}
+
+impl Command<Ctx> for LibIoCellsCmd {
+    type Params = LibIoCellsParams;
+    type Output = LibIoCells;
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "lib.io_cells",
+            "List the I/O cells of the loaded libraries by role",
+            CommandKind::Query,
+            Stability::Experimental,
+            &[],
+            &[],
+        )
+        .with_description(
+            "Lists the I/O cells of the loaded libraries with their role: signal pad, supply pad, corner, filler, bond pad, bump or break. A role comes only from a marker that decides it alone: the LEF subclasses `PAD INPUT`, `PAD OUTPUT`, `PAD INOUT` (signal pad), `PAD POWER` (supply pad), `COVER BUMP` (bump) and the corner subclasses of `ENDCAP` (corner), and the Liberty `is_pad` marker for a cell of class `PAD` without a subclass. A cell whose markers do not decide is listed with its candidates and no role: `PAD SPACER` (corner, filler or break) and a plain `COVER` cell (bond pad). Nothing is decided from a name or a shape.\n\n\
+            Each cell shows its size, site, Liberty flags, signal pins (direction, pad marker, drive current, supply pins and voltage levels) and power pins. A supply pad shows the supply its `is_pad` pins provide: the rail (when the pad pin is a Liberty `pg_pin`) or the related pin as written (when it is a `pin`), power or ground, and the voltage when `voltage_map` gives it. The domain of a rail is the I/O ring when a pad pin of a signal pad is powered from it; for any other rail no marker decides and both domains are listed as candidates. A supply pad without a Liberty pad marker lists its power and ground pins as candidates. Voltages are in volts and currents in mA.\n\n\
+            `role` lists only the cells with that role, and the cells that have it as a candidate. The query reads the design's libraries and changes nothing.",
+        )
+        .with_examples(const { &[
+            Example::flow(
+                "The bond pad of the IHP I/O library",
+                r#"[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/io.sclib"] }
+
+[[step]]
+path = "io_cells"
+command = "lib.io_cells"
+params = { role = "bond_pad" }
+"#,
+            ),
+        ]})
+        .with_see_also(&["lib.load", "lib.build"])
+        .with_diagnostics(&["APP0802"])
+        .with_facts(&[Fact::Library], &[], &[])
+    }
+
+    fn run(&self, ctx: &mut Ctx, p: LibIoCellsParams) -> Result<LibIoCells, Diagnostic> {
+        let snap = ctx.db.snapshot();
+        let Some(set) = snap.design.libs.as_deref() else {
+            return Err(Diagnostic::new(
+                NO_LIBRARY,
+                "lib.io_cells: the design holds no library: run `lib.load` first",
+            ));
+        };
+        let mut cells = Vec::new();
+        for l in &set.libs {
+            for c in l.library.io_cells() {
+                let keep = match (&p.role, &c.role) {
+                    (None, _) => true,
+                    (Some(r), Role::Decided(d)) => r == d,
+                    (Some(r), Role::Ambiguous(v)) => v.contains(r),
+                };
+                if keep {
+                    cells.push(cell_out(&l.library, &c));
+                }
+            }
+        }
+        Ok(LibIoCells { cells })
     }
 }
 

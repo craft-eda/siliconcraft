@@ -21,9 +21,11 @@ fn gcroots_dir(home: &Path) -> PathBuf {
 }
 
 /// The packages `cargo xtask ci` needs, each as `(flake attribute, out-link name)`.
-const CI_PACKAGES: [(&str, &str); 2] = [
+const CI_PACKAGES: [(&str, &str); 4] = [
     (".#sky130-hd", "sky130-hd"),
     (".#sky130-sram", "sky130-sram"),
+    (".#sky130-io", "sky130-io"),
+    (".#ihp-io", "ihp-io"),
 ];
 
 /// The packages that only `nix develop .#bench` needs: the ISPD 2005 benchmarks, the contest
@@ -126,12 +128,17 @@ mod tests {
                 .map(|p| p.1)
                 .collect()
         };
-        assert_eq!(names(false), ["sky130-hd", "sky130-sram"]);
+        assert_eq!(
+            names(false),
+            ["sky130-hd", "sky130-sram", "sky130-io", "ihp-io"]
+        );
         assert_eq!(
             names(true),
             [
                 "sky130-hd",
                 "sky130-sram",
+                "sky130-io",
+                "ihp-io",
                 "ispd2005",
                 "ispd2005-scripts",
                 "ispd2008",
@@ -153,6 +160,8 @@ mod tests {
             [
                 "sky130-hd",
                 "sky130-sram",
+                "sky130-io",
+                "ihp-io",
                 "sc-workers",
                 "equiv-tools",
                 "ibex-src",
@@ -176,6 +185,8 @@ mod tests {
             [
                 "sky130-hd",
                 "sky130-sram",
+                "sky130-io",
+                "ihp-io",
                 "opensta",
                 "openroad",
                 "yosys",

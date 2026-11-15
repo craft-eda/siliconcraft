@@ -42,7 +42,67 @@ pub struct Library {
     pub wire_load_selections: Vec<WireLoadSelection>,
     /// `pulling_resistance_unit`, as written (`1ohm`, `10ohm`, `100ohm` or `1kohm`).
     pub pulling_resistance_unit: Option<Spanned<String>>,
+    /// `voltage_unit`, as written (`1mV`, `10mV`, `100mV` or `1V`).
+    pub voltage_unit: Option<Spanned<String>>,
+    /// `current_unit`, as written (`1uA`, `10uA`, `100uA`, `1mA`, `10mA`, `100mA` or `1A`).
+    pub current_unit: Option<Spanned<String>>,
+    /// The `voltage_map` attributes, in file order.
+    pub voltage_maps: Vec<VoltageMap>,
+    /// The `input_voltage` groups, in file order.
+    pub input_voltages: Vec<InputVoltage>,
+    /// The `output_voltage` groups, in file order.
+    pub output_voltages: Vec<OutputVoltage>,
     /// The `library` group.
+    pub span: Span,
+}
+
+/// A `voltage_map (name, value)` attribute (Reference Manual R-2020.09, p39): the voltage of a
+/// supply name, in the voltage unit of the file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VoltageMap {
+    /// The supply name.
+    pub name: String,
+    /// The voltage.
+    pub value: Num,
+    /// The statement.
+    pub span: Span,
+}
+
+/// An `input_voltage` group (Reference Manual R-2020.09, p61): the input levels a pin refers to
+/// by name. A value the group does not give is `None`. Voltages are in the voltage unit of the
+/// file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InputVoltage {
+    /// The group name.
+    pub name: String,
+    /// `vil`: the highest voltage read as low.
+    pub vil: Option<Num>,
+    /// `vih`: the lowest voltage read as high.
+    pub vih: Option<Num>,
+    /// `vimin`: the lowest voltage the input accepts.
+    pub vimin: Option<Num>,
+    /// `vimax`: the highest voltage the input accepts.
+    pub vimax: Option<Num>,
+    /// The group.
+    pub span: Span,
+}
+
+/// An `output_voltage` group (Reference Manual R-2020.09, p75): the output levels a pin refers
+/// to by name. A value the group does not give is `None`. Voltages are in the voltage unit of
+/// the file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OutputVoltage {
+    /// The group name.
+    pub name: String,
+    /// `vol`: the highest voltage of a low output.
+    pub vol: Option<Num>,
+    /// `voh`: the lowest voltage of a high output.
+    pub voh: Option<Num>,
+    /// `vomin`: the lowest voltage the output reaches.
+    pub vomin: Option<Num>,
+    /// `vomax`: the highest voltage the output reaches.
+    pub vomax: Option<Num>,
+    /// The group.
     pub span: Span,
 }
 
@@ -176,6 +236,15 @@ pub struct Cell {
     pub retention_cell: Option<String>,
     /// `switch_cell_type`, as written.
     pub switch_cell_type: Option<String>,
+    /// `pad_cell`: the cell is an I/O pad cell (Reference Manual R-2020.09, p116).
+    pub pad_cell: bool,
+    /// `is_filler_cell` (User Guide Volume 1, R-2020.09, p112).
+    pub is_filler_cell: bool,
+    /// `dont_touch` (Reference Manual R-2020.09, p106).
+    pub dont_touch: bool,
+    /// `bond_pads`: how many bond pad resources the cell needs (Reference Manual R-2020.09,
+    /// `define_cell_area`; User Guide Volume 1, p743).
+    pub bond_pads: Option<Spanned<Num>>,
     /// The pins.
     pub pins: Vec<Pin>,
     /// `bus_naming_style` of the cell, which overrides the library's.
@@ -251,6 +320,10 @@ pub struct PgPin {
     pub name: String,
     /// `pg_type`.
     pub pg_type: String,
+    /// `voltage_name`: the supply name that `voltage_map` gives a voltage.
+    pub voltage_name: Option<String>,
+    /// `is_pad`: the supply pin is the pad (Reference Manual R-2020.09, p111).
+    pub is_pad: bool,
     /// The group.
     pub span: Span,
 }
@@ -329,6 +402,18 @@ pub struct Pin {
     pub function: Option<Spanned<String>>,
     /// `three_state`.
     pub three_state: Option<Spanned<String>>,
+    /// `is_pad`: the pin is the pad (Reference Manual R-2020.09, p255).
+    pub is_pad: bool,
+    /// `drive_current`, in the current unit of the file (Reference Manual R-2020.09, p238).
+    pub drive_current: Option<Num>,
+    /// `related_power_pin`: the supply pin that powers this pin.
+    pub related_power_pin: Option<String>,
+    /// `related_ground_pin`: the ground pin that this pin is referenced to.
+    pub related_ground_pin: Option<String>,
+    /// `input_voltage`: the name of an `input_voltage` group.
+    pub input_voltage: Option<String>,
+    /// `output_voltage`: the name of an `output_voltage` group.
+    pub output_voltage: Option<String>,
     /// The pin-level threshold attributes.
     pub thresholds: PinThresholds,
     /// The timing groups.

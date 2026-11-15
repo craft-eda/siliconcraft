@@ -902,6 +902,7 @@ fn pin(name: &str, direction: PinDirection, use_: PinUse) -> MasterPin {
         three_state: None,
         thresholds: sc_db::library::PinThresholds::default(),
         shapes: Vec::new(),
+        pad: None,
     }
 }
 
@@ -1033,6 +1034,7 @@ fn icg_set() -> LibSet {
             arcs: vec![],
             family: None,
             footprint: FootprintId::new(0),
+            io: None,
         })
         .collect();
     let mut masters = masters;

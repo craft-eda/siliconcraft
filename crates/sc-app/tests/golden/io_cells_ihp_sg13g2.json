@@ -1,0 +1,296 @@
+[
+  {
+    "name": "sg13g2_IOPadTriOut16mA",
+    "library": "sg13g2_io_typ_1p2V_3p3V_25C",
+    "role": "signal_pad",
+    "candidates": [],
+    "class": "PAD OUTPUT",
+    "size_um": [
+      80.0,
+      180.0
+    ],
+    "site": "sg13g2_ioSite",
+    "pad_cell": true,
+    "is_filler_cell": false,
+    "dont_touch": false,
+    "dont_use": false,
+    "bond_pads": 1,
+    "signal_pins": [
+      {
+        "name": "c2p",
+        "direction": "Input",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": "vdd",
+        "ground": "vss",
+        "input_levels": {
+          "name": "core",
+          "vil": 0.0,
+          "vih": 1.2,
+          "vimin": 0.0,
+          "vimax": 1.2
+        },
+        "output_levels": null
+      },
+      {
+        "name": "c2p_en",
+        "direction": "Input",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": "vdd",
+        "ground": "vss",
+        "input_levels": {
+          "name": "core",
+          "vil": 0.0,
+          "vih": 1.2,
+          "vimin": 0.0,
+          "vimax": 1.2
+        },
+        "output_levels": null
+      },
+      {
+        "name": "pad",
+        "direction": "Output",
+        "pad": true,
+        "drive_current_ma": 16.0,
+        "power": "iovdd",
+        "ground": "iovss",
+        "input_levels": null,
+        "output_levels": {
+          "name": "pad",
+          "vol": 0.0,
+          "voh": 3.3,
+          "vomin": 0.0,
+          "vomax": 3.3
+        }
+      }
+    ],
+    "supply_pins": [
+      {
+        "name": "iovdd",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": 3.3
+      },
+      {
+        "name": "iovss",
+        "polarity": "ground",
+        "pad": false,
+        "voltage_v": 0.0
+      },
+      {
+        "name": "vdd",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": 1.2
+      },
+      {
+        "name": "vss",
+        "polarity": "ground",
+        "pad": false,
+        "voltage_v": 0.0
+      }
+    ],
+    "supplies": [],
+    "supply_candidates": []
+  },
+  {
+    "name": "sg13g2_IOPadIOVdd",
+    "library": "sg13g2_io_typ_1p2V_3p3V_25C",
+    "role": "supply_pad",
+    "candidates": [],
+    "class": "PAD POWER",
+    "size_um": [
+      80.0,
+      180.0
+    ],
+    "site": "sg13g2_ioSite",
+    "pad_cell": true,
+    "is_filler_cell": false,
+    "dont_touch": true,
+    "dont_use": false,
+    "bond_pads": 1,
+    "signal_pins": [],
+    "supply_pins": [
+      {
+        "name": "iovdd",
+        "polarity": "power",
+        "pad": true,
+        "voltage_v": 3.3
+      },
+      {
+        "name": "iovss",
+        "polarity": "ground",
+        "pad": false,
+        "voltage_v": 0.0
+      },
+      {
+        "name": "vdd",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": 1.2
+      },
+      {
+        "name": "vss",
+        "polarity": "ground",
+        "pad": false,
+        "voltage_v": 0.0
+      }
+    ],
+    "supplies": [
+      {
+        "pin": "iovdd",
+        "polarity": "power",
+        "rail": "iovdd",
+        "related": null,
+        "domain": "io",
+        "domain_candidates": [],
+        "voltage_v": 3.3
+      }
+    ],
+    "supply_candidates": []
+  },
+  {
+    "name": "sg13g2_IOPadVdd",
+    "library": "sg13g2_io_typ_1p2V_3p3V_25C",
+    "role": "supply_pad",
+    "candidates": [],
+    "class": "PAD POWER",
+    "size_um": [
+      80.0,
+      180.0
+    ],
+    "site": "sg13g2_ioSite",
+    "pad_cell": true,
+    "is_filler_cell": false,
+    "dont_touch": true,
+    "dont_use": false,
+    "bond_pads": 1,
+    "signal_pins": [],
+    "supply_pins": [
+      {
+        "name": "iovdd",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": 3.3
+      },
+      {
+        "name": "iovss",
+        "polarity": "ground",
+        "pad": false,
+        "voltage_v": 0.0
+      },
+      {
+        "name": "vdd",
+        "polarity": "power",
+        "pad": true,
+        "voltage_v": 1.2
+      },
+      {
+        "name": "vss",
+        "polarity": "ground",
+        "pad": false,
+        "voltage_v": 0.0
+      }
+    ],
+    "supplies": [
+      {
+        "pin": "vdd",
+        "polarity": "power",
+        "rail": "vdd",
+        "related": null,
+        "domain": null,
+        "domain_candidates": [
+          "core",
+          "io"
+        ],
+        "voltage_v": 1.2
+      }
+    ],
+    "supply_candidates": []
+  },
+  {
+    "name": "sg13g2_Corner",
+    "library": "sg13g2_io_typ_1p2V_3p3V_25C",
+    "role": null,
+    "candidates": [
+      "corner",
+      "filler",
+      "break"
+    ],
+    "class": "PAD SPACER",
+    "size_um": [
+      180.0,
+      180.0
+    ],
+    "site": "sg13g2_cornerSite",
+    "pad_cell": false,
+    "is_filler_cell": true,
+    "dont_touch": true,
+    "dont_use": true,
+    "bond_pads": null,
+    "signal_pins": [],
+    "supply_pins": [
+      {
+        "name": "iovdd",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": 3.3
+      },
+      {
+        "name": "iovss",
+        "polarity": "ground",
+        "pad": false,
+        "voltage_v": 0.0
+      },
+      {
+        "name": "vdd",
+        "polarity": "power",
+        "pad": false,
+        "voltage_v": 1.2
+      },
+      {
+        "name": "vss",
+        "polarity": "ground",
+        "pad": false,
+        "voltage_v": 0.0
+      }
+    ],
+    "supplies": [],
+    "supply_candidates": []
+  },
+  {
+    "name": "bondpad_70x70",
+    "library": "sg13g2_io_typ_1p2V_3p3V_25C",
+    "role": null,
+    "candidates": [
+      "bond_pad"
+    ],
+    "class": "COVER",
+    "size_um": [
+      70.0,
+      70.0
+    ],
+    "site": "sg13g2_ioSite",
+    "pad_cell": false,
+    "is_filler_cell": false,
+    "dont_touch": false,
+    "dont_use": false,
+    "bond_pads": null,
+    "signal_pins": [
+      {
+        "name": "pad",
+        "direction": "Input",
+        "pad": false,
+        "drive_current_ma": null,
+        "power": null,
+        "ground": null,
+        "input_levels": null,
+        "output_levels": null
+      }
+    ],
+    "supply_pins": [],
+    "supplies": [],
+    "supply_candidates": []
+  }
+]

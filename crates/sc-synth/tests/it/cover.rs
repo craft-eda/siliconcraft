@@ -106,6 +106,7 @@ fn pin(name: &str, dir: PinDirection, function: Option<Function>) -> MasterPin {
         three_state: None,
         thresholds: sc_db::library::PinThresholds::default(),
         shapes: Vec::new(),
+        pad: None,
     }
 }
 
@@ -129,6 +130,7 @@ fn master(name: &str, area: f64, pins: Vec<MasterPin>) -> Master {
         arcs: Vec::new(),
         family: None,
         footprint: FootprintId::new(0),
+        io: None,
     }
 }
 
