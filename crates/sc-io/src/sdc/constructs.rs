@@ -348,7 +348,6 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
 
     Supported("set_sense", "";
         "-type", "-positive", "-negative", "-clock_leaf", "-stop_propagation", "-clocks");
-    Supported("set_sense", "Tcl dialect option, not in SDC 2.2"; "-clock");
     Error("set_sense", "no held reference defines it (SDC 2.2 p. 24 lists `-stop_propagation` only), so its effect is not known; a file that uses it needs an `sdc_skip` row";
         "-logical_stop_propagation");
     Error("set_sense", "this sense is not applied, so clock paths could be timed wrongly";

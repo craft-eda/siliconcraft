@@ -192,7 +192,7 @@ pub(crate) fn run(root: &Path, variant: &str, to: &str, cpu_limit: u64, alloc: b
             variants: vec![variant.to_owned()],
             max_cells: parse_cells("5M")?,
             max_size: "5M".to_owned(),
-            cpu_limit_s: cpu_limit,
+            cpu_limit_s: Some(cpu_limit),
             mem_cap_mib: None,
             jobs: 1,
             dry: true,

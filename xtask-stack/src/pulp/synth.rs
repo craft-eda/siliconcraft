@@ -232,6 +232,15 @@ fn runs_in(mode: Buffering, from: Buffering) -> bool {
     }
 }
 
+/// The CPU time limit of a variant that has no `[[cpu_limit]]` row and no `--cpu-limit`, in s.
+pub(crate) const DEFAULT_CPU_LIMIT_S: u64 = 2200;
+
+/// The CPU time limit of a run: `--cpu-limit`, else the limit the data of the selected variants
+/// names, else the default.
+pub(crate) fn resolve_cpu_limit(flag: Option<u64>, data: Option<u64>) -> u64 {
+    flag.or(data).unwrap_or(DEFAULT_CPU_LIMIT_S)
+}
+
 /// The wall time limit of a variant as a multiple of its CPU time limit: a backstop for a
 /// variant that waits and does not compute.
 pub(crate) const WALL_FACTOR: u64 = 4;
@@ -262,8 +271,10 @@ pub(crate) struct Options {
     pub variants: Vec<String>,
     pub max_cells: u64,
     pub max_size: String,
-    /// The CPU time limit of a variant; the wall time limit is `WALL_FACTOR` times it.
-    pub cpu_limit_s: u64,
+    /// The CPU time limit of a variant, from `--cpu-limit`; the wall time limit is `WALL_FACTOR`
+    /// times it. `None`: the largest `[[cpu_limit]]` row of the selected variants for the kit
+    /// of the run, else `DEFAULT_CPU_LIMIT_S`.
+    pub cpu_limit_s: Option<u64>,
     /// The memory cap of a step; `None`: the memory of the host divided by `jobs`.
     pub mem_cap_mib: Option<u64>,
     /// How many variants run at the same time.
@@ -1060,6 +1071,8 @@ struct Env<'a> {
     buffering_kit: &'a BufferingKit,
     areas: &'a LibCells,
     o: &'a Options,
+    /// The CPU time limit of a variant, as the run resolved it.
+    cpu_limit_s: u64,
     mem_cap_mib: u64,
     /// The `OpenSTA` binary (`SC_OPENSTA`); `None`: its columns are not measured.
     opensta: Option<&'a Path>,
@@ -1118,11 +1131,11 @@ fn step_error(
     got: &Measured,
     log: &str,
 ) -> (Option<String>, Option<String>) {
-    let wall_limit = env.o.cpu_limit_s * WALL_FACTOR;
+    let wall_limit = env.cpu_limit_s * WALL_FACTOR;
     match (status, got.killed) {
         (Status::Ok, _) => (None, None),
         (Status::Timeout, Some(Killed::CpuLimit)) => {
-            (Some(format!("CPU limit of {} s", env.o.cpu_limit_s)), None)
+            (Some(format!("CPU limit of {} s", env.cpu_limit_s)), None)
         }
         (Status::Timeout, _) => (Some(format!("wall limit of {wall_limit} s")), None),
         (Status::MemoryCap, _) => (Some(format!("memory cap of {} MiB", env.mem_cap_mib)), None),
@@ -1159,7 +1172,7 @@ fn run_steps(
 ) {
     let mut outputs = BTreeMap::new();
     let cap_kib = env.mem_cap_mib * 1024;
-    let wall_limit = env.o.cpu_limit_s * WALL_FACTOR;
+    let wall_limit = env.cpu_limit_s * WALL_FACTOR;
     let mut steps: Vec<StepRow> = Vec::new();
     let (mut cpu_spent, mut wall_spent) = (0.0_f64, 0.0_f64);
     let mut all = env.o.steps();
@@ -1174,8 +1187,8 @@ fn run_steps(
         all.insert(at, TIMING_STEP);
     }
     for (i, step) in all.iter().enumerate() {
-        let Some(cpu_left) = seconds_left(env.o.cpu_limit_s, cpu_spent) else {
-            let why = format!("CPU limit of {} s spent before the step", env.o.cpu_limit_s);
+        let Some(cpu_left) = seconds_left(env.cpu_limit_s, cpu_spent) else {
+            let why = format!("CPU limit of {} s spent before the step", env.cpu_limit_s);
             let (row, fail) = failed_step(step, Status::Timeout, why);
             steps.push(row);
             return (steps, Some(fail), outputs);
@@ -1520,7 +1533,7 @@ fn run_timing(
     let design_sdc = work.join("timing-design.sdc");
     let cap_kib = env.mem_cap_mib * 1024;
     let (mut cpu_spent, mut wall_spent) = spent;
-    let wall_limit = env.o.cpu_limit_s * WALL_FACTOR;
+    let wall_limit = env.cpu_limit_s * WALL_FACTOR;
     let mut jobs: Vec<TimingJob> = Vec::new();
     for mode in ["estimate", "correlate"] {
         jobs.push(TimingJob::Mode(mode));
@@ -1624,7 +1637,7 @@ fn run_timing(
             }
         };
         let (Some(cpu_left), Some(wall_left)) = (
-            seconds_left(env.o.cpu_limit_s, cpu_spent),
+            seconds_left(env.cpu_limit_s, cpu_spent),
             seconds_left(wall_limit, wall_spent),
         ) else {
             fail(
@@ -1659,7 +1672,7 @@ fn run_timing(
             let (line, code) = first_error_of(&log);
             let limit = match (status, got.killed) {
                 (Status::Timeout, Some(Killed::CpuLimit)) => {
-                    Some(format!("CPU limit of {} s", env.o.cpu_limit_s))
+                    Some(format!("CPU limit of {} s", env.cpu_limit_s))
                 }
                 (Status::Timeout, _) => Some(format!("wall limit of {wall_limit} s")),
                 (Status::MemoryCap, _) => Some(format!("memory cap of {} MiB", env.mem_cap_mib)),
@@ -2349,6 +2362,8 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let manifest = o.corpus.manifest();
     let text = read(&root.join(&manifest))?;
     let (pulp, rtl);
+    // The limit that the selected variants name for the kit, the largest of them.
+    let mut data_limit: Option<u64> = None;
     let (variants, skipped): (Vec<Variant>, Vec<Skipped>) = match o.corpus {
         Corpus::Pulp => {
             pulp = Manifest::parse(&text)?;
@@ -2380,6 +2395,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
                 o.max_cells,
                 &o.max_size,
             )?;
+            data_limit = run.iter().filter_map(|v| v.cpu_limit_for(o.kit.id())).max();
             (run.into_iter().map(pulp_shaped).collect(), skipped)
         }
     };
@@ -2407,7 +2423,9 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let exe = std::env::current_exe().context("the xtask binary")?;
     let machine = machine();
     let mem_cap_mib = resolve_mem_cap(machine.mem_total_mib, o.jobs, o.mem_cap_mib)?;
+    let cpu_limit_s = resolve_cpu_limit(o.cpu_limit_s, data_limit);
     let env = Env {
+        cpu_limit_s,
         mem_cap_mib,
         root,
         exe: &exe,
@@ -2454,8 +2472,8 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         tool_version: format!("workers {workers}"),
         library: kit.library.clone(),
         dont_use,
-        cpu_limit_s: o.cpu_limit_s,
-        wall_limit_s: o.cpu_limit_s * WALL_FACTOR,
+        cpu_limit_s,
+        wall_limit_s: cpu_limit_s * WALL_FACTOR,
         mem_cap_mib,
         threads: o.threads,
         machine,
@@ -2500,6 +2518,13 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
 mod tests {
     use super::timing::ModeTiming;
     use super::*;
+
+    #[test]
+    fn the_flag_beats_the_data_which_beats_the_default() {
+        assert_eq!(resolve_cpu_limit(Some(10), Some(3000)), 10);
+        assert_eq!(resolve_cpu_limit(None, Some(3000)), 3000);
+        assert_eq!(resolve_cpu_limit(None, None), DEFAULT_CPU_LIMIT_S);
+    }
     use crate::synth_area::flow_text;
 
     /// A recorded row with the mode `uniquify` is a `delay-map` row; no field is `off`.
@@ -2984,7 +3009,7 @@ mod tests {
             variants: vec![],
             max_cells: 0,
             max_size: String::new(),
-            cpu_limit_s: 10,
+            cpu_limit_s: Some(10),
             mem_cap_mib: Some(1024),
             jobs: 2,
             dry: true,
@@ -3003,6 +3028,7 @@ mod tests {
         };
         let areas = BTreeMap::new();
         let env = Env {
+            cpu_limit_s: 10,
             root: tmp.path(),
             exe: Path::new("/nonexistent/xtask"),
             sc: Path::new("/nonexistent/sc"),
@@ -3087,7 +3113,7 @@ mod tests {
             variants: vec![],
             max_cells: 0,
             max_size: String::new(),
-            cpu_limit_s: 10,
+            cpu_limit_s: Some(10),
             mem_cap_mib: Some(1024),
             jobs: 1,
             dry: true,
@@ -3117,6 +3143,7 @@ mod tests {
             place_density: 0.6,
         };
         let mke = |o| Env {
+            cpu_limit_s: 10,
             root: tmp.path(),
             exe: Path::new("/nonexistent/xtask"),
             sc: Path::new("/nonexistent/sc"),
@@ -3183,7 +3210,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             variants: vec![],
             max_cells: 0,
             max_size: String::new(),
-            cpu_limit_s: 1000,
+            cpu_limit_s: Some(1000),
             mem_cap_mib: Some(1024),
             jobs: 1,
             dry: true,
@@ -3202,6 +3229,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         };
         let areas = BTreeMap::new();
         let env = Env {
+            cpu_limit_s: 1000,
             root: tmp.path(),
             exe: &exe,
             sc: Path::new("/nonexistent/sc"),
@@ -3309,7 +3337,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             variants: vec![],
             max_cells: 0,
             max_size: String::new(),
-            cpu_limit_s: 10,
+            cpu_limit_s: Some(10),
             mem_cap_mib: Some(1024),
             jobs: 1,
             dry: false,
@@ -3339,7 +3367,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             variants: vec![],
             max_cells: 0,
             max_size: String::new(),
-            cpu_limit_s: 1,
+            cpu_limit_s: Some(1),
             mem_cap_mib: None,
             jobs: 1,
             dry: true,
@@ -3436,7 +3464,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             variants: vec![],
             max_cells: 0,
             max_size: String::new(),
-            cpu_limit_s: 1,
+            cpu_limit_s: Some(1),
             mem_cap_mib: None,
             jobs: 1,
             dry: true,
@@ -3468,7 +3496,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             variants: vec![],
             max_cells: 0,
             max_size: String::new(),
-            cpu_limit_s: 10,
+            cpu_limit_s: Some(10),
             mem_cap_mib: Some(1024),
             jobs: 1,
             dry: true,
@@ -3574,7 +3602,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             variants: vec![],
             max_cells: 0,
             max_size: String::new(),
-            cpu_limit_s: 10,
+            cpu_limit_s: Some(10),
             mem_cap_mib: None,
             jobs: 1,
             dry: true,
@@ -4145,7 +4173,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             variants: vec![],
             max_cells: 0,
             max_size: String::new(),
-            cpu_limit_s: 10,
+            cpu_limit_s: Some(10),
             mem_cap_mib: Some(1024),
             jobs: 1,
             dry: true,
@@ -4164,6 +4192,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         };
         let areas = BTreeMap::new();
         let env = Env {
+            cpu_limit_s: 10,
             root: tmp.path(),
             exe: Path::new("/nonexistent/xtask"),
             sc: Path::new("/nonexistent/sc"),

@@ -1147,6 +1147,7 @@ mod tests {
             sdc_variables: Vec::new(),
             sdc_skips: Vec::new(),
             sdc_unresolved: Vec::new(),
+            cpu_limits: Vec::new(),
         }
     }
 

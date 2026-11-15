@@ -281,7 +281,7 @@ fn ours_options(
         variants: vec![id.to_owned()],
         max_cells: crate::pulp::manifest::parse_cells("5M")?,
         max_size: "5M".to_owned(),
-        cpu_limit_s: o.cpu_limit_s,
+        cpu_limit_s: Some(o.cpu_limit_s),
         mem_cap_mib: None,
         jobs: 1,
         dry: true,

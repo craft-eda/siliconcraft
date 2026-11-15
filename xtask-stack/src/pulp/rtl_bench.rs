@@ -38,6 +38,50 @@ pub(crate) struct Overlay {
     pub sdc_skip: Vec<OverlaySkip>,
     #[serde(default)]
     pub sdc_unresolved: Vec<OverlayUnresolved>,
+    #[serde(default)]
+    pub cpu_limit: Vec<OverlayCpuLimit>,
+}
+
+/// The CPU time limit of a variant of the synthesis sweep for one kit: the measured CPU time of
+/// a stated run times a margin, with the source of the measurement.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OverlayCpuLimit {
+    pub variant: String,
+    /// The kit (`sky130` or `asap7`) the measurement is for.
+    pub kit: String,
+    /// The CPU time of the whole flow in that run, in whole seconds, rounded up.
+    pub measured_cpu_s: u64,
+    /// The margin on the measured time, in percent; at least 100.
+    pub margin_percent: u64,
+    /// The commit the measurement ran on.
+    pub commit: String,
+    /// The day of the measurement, `YYYY-MM-DD`.
+    pub date: String,
+    /// The 1-minute load average at the start and end of the run, `start/end`.
+    pub loadavg: String,
+    /// Why the default limit does not do.
+    pub reason: String,
+}
+
+/// A CPU time limit of a variant for one kit, as the manifest keeps it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CpuLimit {
+    pub kit: String,
+    pub measured_cpu_s: u64,
+    pub margin_percent: u64,
+    pub commit: String,
+    pub date: String,
+    pub loadavg: String,
+    pub reason: String,
+}
+
+impl CpuLimit {
+    /// The limit: the measured CPU time times the margin, rounded up to a whole second.
+    pub(crate) fn cpu_s(&self) -> u64 {
+        (self.measured_cpu_s * self.margin_percent).div_ceil(100)
+    }
 }
 
 /// A command of a constraint file that the flow leaves out.
@@ -251,6 +295,26 @@ impl Overlay {
             }
         }
         let mut seen = BTreeSet::new();
+        for c in &o.cpu_limit {
+            let what = format!("CPU limit of {} for {}", c.variant, c.kit);
+            if !OVERLAY_KITS.contains(&c.kit.as_str()) {
+                bail!("rtl-bench-overlay.toml: {what}: the kit is not sky130 or asap7");
+            }
+            if c.reason.trim().is_empty() || c.commit.trim().is_empty() || c.date.trim().is_empty()
+            {
+                bail!("rtl-bench-overlay.toml: {what} has no reason, commit or date");
+            }
+            if c.measured_cpu_s == 0 {
+                bail!("rtl-bench-overlay.toml: {what}: the measured CPU time is not positive");
+            }
+            if c.margin_percent < 100 {
+                bail!("rtl-bench-overlay.toml: {what}: the margin is below 100 percent");
+            }
+            if !seen.insert((c.variant.as_str(), c.kit.as_str())) {
+                bail!("rtl-bench-overlay.toml: {what} is listed twice");
+            }
+        }
+        let mut seen = BTreeSet::new();
         for t in &o.tcl {
             let what = format!("Tcl variable {} of {}", t.name, t.variant);
             if t.reason.trim().is_empty() {
@@ -346,6 +410,18 @@ impl Overlay {
                 pattern: u.pattern.clone(),
                 reason: u.reason.clone(),
                 kit: u.kit.clone(),
+            });
+        }
+        for c in &self.cpu_limit {
+            let i = find(variants, &c.variant)?;
+            variants[i].cpu_limits.push(CpuLimit {
+                kit: c.kit.clone(),
+                measured_cpu_s: c.measured_cpu_s,
+                margin_percent: c.margin_percent,
+                commit: c.commit.clone(),
+                date: c.date.clone(),
+                loadavg: c.loadavg.clone(),
+                reason: c.reason.clone(),
             });
         }
         for t in &self.tcl {
@@ -500,9 +576,21 @@ pub(crate) struct Variant {
     /// The objects of the constraint files that the netlist cannot have.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sdc_unresolved: Vec<SdcUnresolved>,
+    /// The CPU time limits of the synthesis sweep that the default does not do for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cpu_limits: Vec<CpuLimit>,
 }
 
 impl Variant {
+    /// The CPU time limit of the synthesis sweep for `kit` (`sky130` or `asap7`), when the
+    /// variant has a row for it.
+    pub(crate) fn cpu_limit_for(&self, kit: &str) -> Option<u64> {
+        self.cpu_limits
+            .iter()
+            .find(|c| c.kit == kit)
+            .map(CpuLimit::cpu_s)
+    }
+
     /// The constraint files of the flow in the order they are read: the Tcl scripts first, in the
     /// order of the package, then the SDC files in the order of the package. A Tcl script of the
     /// package sets the variables its SDC files use.
@@ -748,6 +836,7 @@ pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
             sdc_variables: Vec::new(),
             sdc_skips: Vec::new(),
             sdc_unresolved: Vec::new(),
+            cpu_limits: Vec::new(),
         });
     }
     overlay.apply(&mut variants)?;
@@ -831,6 +920,7 @@ mod tests {
             sdc_variables: Vec::new(),
             sdc_skips: Vec::new(),
             sdc_unresolved: Vec::new(),
+            cpu_limits: Vec::new(),
         }
     }
 
@@ -1070,6 +1160,40 @@ mod tests {
         assert_eq!(
             e.to_string(),
             "variant a.v: Tcl variables without constraint files"
+        );
+    }
+
+    #[test]
+    fn a_cpu_limit_row_is_checked_and_gives_the_limit_of_its_kit() {
+        let t = "[[cpu_limit]]\nvariant = \"a.v\"\nkit = \"sky130\"\nmeasured_cpu_s = 2917\n\
+                 margin_percent = 125\ncommit = \"abc\"\ndate = \"2026-11-15\"\nloadavg = \"4.2/1.7\"\n\
+                 reason = \"the buffer step costs 1857 CPU s\"\n";
+        let o = Overlay::parse(t).unwrap();
+        let mut vs = vec![variant("a.v")];
+        o.apply(&mut vs).unwrap();
+        // 2917 s with a margin of 25 percent, rounded up.
+        assert_eq!(vs[0].cpu_limit_for("sky130"), Some(3647));
+        assert_eq!(vs[0].cpu_limit_for("asap7"), None);
+        let msg = |t: &str| Overlay::parse(t).unwrap_err().to_string();
+        assert_eq!(
+            msg(&t.replace("125", "99")),
+            "rtl-bench-overlay.toml: CPU limit of a.v for sky130: the margin is below 100 percent"
+        );
+        assert_eq!(
+            msg(&t.replace("sky130", "gf180")),
+            "rtl-bench-overlay.toml: CPU limit of a.v for gf180: the kit is not sky130 or asap7"
+        );
+        assert_eq!(
+            msg(&t.replace("2917", "0")),
+            "rtl-bench-overlay.toml: CPU limit of a.v for sky130: the measured CPU time is not positive"
+        );
+        assert_eq!(
+            msg(&t.replace("the buffer step costs 1857 CPU s", " ")),
+            "rtl-bench-overlay.toml: CPU limit of a.v for sky130 has no reason, commit or date"
+        );
+        assert_eq!(
+            msg(&format!("{t}{t}")),
+            "rtl-bench-overlay.toml: CPU limit of a.v for sky130 is listed twice"
         );
     }
 

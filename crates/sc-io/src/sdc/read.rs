@@ -1615,7 +1615,7 @@ mod tests {
                 )],
             }
         );
-        let src = "set_clock_sense -stop_propagation -clock [get_clocks c] top/q_reg*/Q";
+        let src = "set_clock_sense -stop_propagation -clocks [get_clocks c] top/q_reg*/Q";
         assert_eq!(
             one(src),
             Cmd::SetSense {
@@ -1648,8 +1648,8 @@ mod tests {
             ),
             (
                 "set_sense -positive -clocks a -clock b p",
-                "SDC0011",
-                "exclude each other",
+                "SDC0006",
+                "option `-clock` of `set_sense` is not clear",
             ),
             (
                 "set_sense -type bad -positive p",
@@ -1657,6 +1657,17 @@ mod tests {
                 "takes `clock` or `data`, not `bad`",
             ),
             ("set_sense -non_unate p", "SDC0002", "not applied"),
+            // `-clock` starts both `-clocks` and `-clock_leaf`, and no held reference has it.
+            (
+                "set_sense -stop_propagation -clock c p",
+                "SDC0006",
+                "option `-clock` of `set_sense` is not clear: it starts `-clock_leaf`, `-clocks`",
+            ),
+            (
+                "set_clock_sense -stop_propagation -clock c p",
+                "SDC0006",
+                "option `-clock` of `set_sense` is not clear",
+            ),
             ("set_sense -pulse p", "SDC0002", "not applied"),
             (
                 "set_sense -logical_stop_propagation p",

@@ -514,7 +514,6 @@ puts	top	extra	Tcl command that prints text, not in SDC 2.2; ignored because pri
 set_size_only	top	extra	not in SDC 2.2; an optimisation directive of the Tcl dialect, ignored because it does not change timing	
 set_dont_touch	top	extra	not in SDC 2.2; an optimisation directive of the Tcl dialect, ignored because it does not change timing	
 -logical_stop_propagation	set_sense	extra	Tcl dialect option that no held reference defines; an error	
--clock	set_sense	extra	Tcl dialect spelling of the option that lists the clocks	
 -filter	get_cells	extra	Tcl dialect option; keeps the objects that a filter expression holds for	
 -filter	get_pins	extra	Tcl dialect option; keeps the objects that a filter expression holds for	
 -leaf	get_pins	extra	Tcl dialect option; only the pins of leaf cells	

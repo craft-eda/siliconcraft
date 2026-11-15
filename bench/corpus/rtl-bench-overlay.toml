@@ -129,6 +129,48 @@ reason = "the command names its cells with `gpo`, a command that SDC 2.2 does no
 [[sdc_skip]]
 variant = "opentitan.earlgrey"
 file = "designs/opentitan/constraints/chip_earlgrey_asic.sdc"
+line = 239
+reason = "set_clock_sense -clock: the option starts both -clocks and -clock_leaf of set_sense (SDC 2.2 Table 5, p. 24), and no held reference has -clock itself"
+
+[[sdc_skip]]
+variant = "opentitan.earlgrey"
+file = "designs/opentitan/constraints/chip_earlgrey_asic.sdc"
+line = 254
+reason = "set_clock_sense -clock: the option starts both -clocks and -clock_leaf of set_sense (SDC 2.2 Table 5, p. 24), and no held reference has -clock itself"
+
+[[sdc_skip]]
+variant = "opentitan.earlgrey"
+file = "designs/opentitan/constraints/chip_earlgrey_asic.sdc"
+line = 502
+reason = "set_clock_sense -clock: the option starts both -clocks and -clock_leaf of set_sense (SDC 2.2 Table 5, p. 24), and no held reference has -clock itself"
+
+[[sdc_skip]]
+variant = "opentitan.earlgrey"
+file = "designs/opentitan/constraints/chip_earlgrey_asic.sdc"
+line = 614
+reason = "set_clock_sense -clock: the option starts both -clocks and -clock_leaf of set_sense (SDC 2.2 Table 5, p. 24), and no held reference has -clock itself"
+
+[[sdc_skip]]
+variant = "opentitan.earlgrey"
+file = "designs/opentitan/constraints/chip_earlgrey_asic.sdc"
+line = 786
+reason = "set_clock_sense -clock: the option starts both -clocks and -clock_leaf of set_sense (SDC 2.2 Table 5, p. 24), and no held reference has -clock itself"
+
+[[sdc_skip]]
+variant = "opentitan.earlgrey"
+file = "designs/opentitan/constraints/chip_earlgrey_asic.sdc"
+line = 1016
+reason = "set_clock_sense -clock: the option starts both -clocks and -clock_leaf of set_sense (SDC 2.2 Table 5, p. 24), and no held reference has -clock itself"
+
+[[sdc_skip]]
+variant = "opentitan.earlgrey"
+file = "designs/opentitan/constraints/chip_earlgrey_asic.sdc"
+line = 1186
+reason = "set_clock_sense -clock: the option starts both -clocks and -clock_leaf of set_sense (SDC 2.2 Table 5, p. 24), and no held reference has -clock itself"
+
+[[sdc_skip]]
+variant = "opentitan.earlgrey"
+file = "designs/opentitan/constraints/chip_earlgrey_asic.sdc"
 line = 284
 reason = "set_clock_groups with one -group: the held references do not say what one group means (SDC 2.2 Table 5, p. 19, lists -group clock_list and the options only; the parser package of SDC 1.7 to 2.1 declares -group as a repeatable list); the timer reads two or more groups"
 
@@ -193,3 +235,13 @@ reason = "pins of cells inside an upstream pad macro (named ..._DR, as `PINC_33_
 variant = "opentitan.earlgrey"
 pattern = "get_cells -filter {full_name =~ *u_ast_dft*}"
 reason = "cells of the test logic inside the analog block (AST); the block is a black box here, a macro with its ports only"
+
+[[cpu_limit]]
+variant = "opentitan.earlgrey"
+kit = "sky130"
+measured_cpu_s = 2917
+margin_percent = 125
+commit = "53e780129"
+date = "2026-11-15"
+loadavg = "3.93/1.66"
+reason = "the buffer step costs about 1860 CPU s and the whole flow with the timing summary about 2900 CPU s, above the default of 2200 s"

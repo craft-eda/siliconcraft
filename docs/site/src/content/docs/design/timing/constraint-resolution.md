@@ -94,7 +94,7 @@ A maximum delay `-from` an input port without an input delay (and not a clock so
 
 ### Sense and gating checks
 
-`set_sense` on clocks gives `Resolved::sense`, one record per pin. `-stop_propagation` ends the clock at the pin: the pin is reached and no arc beyond it carries the clock. `-positive` and `-negative` give the clock the polarity at the pin, rising or falling relative to its source, in place of what the arcs before it gave; with `-clocks` (or `-clock`) only those clocks are affected. `-type data` and `-clock_leaf` are `TIM0227`. `set_disable_clock_gating_check` must name objects that exist and changes nothing, since the timer makes no gating checks (`TIM0230`).
+`set_sense` on clocks gives `Resolved::sense`, one record per pin. `-stop_propagation` ends the clock at the pin: the pin is reached and no arc beyond it carries the clock. `-positive` and `-negative` give the clock the polarity at the pin, rising or falling relative to its source, in place of what the arcs before it gave; with `-clocks` only those clocks are affected. `-type data` and `-clock_leaf` are `TIM0227`. `set_disable_clock_gating_check` must name objects that exist and changes nothing, since the timer makes no gating checks (`TIM0230`).
 
 ### I/O delays
 

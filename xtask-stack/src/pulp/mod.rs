@@ -118,10 +118,12 @@ pub enum Action {
         max_size: String,
         /// The CPU time limit of one variant (the sum over its steps and their processes), in
         /// seconds. The step that reaches it is killed and recorded as `timeout`. The wall
-        /// time limit is 4 times this. The default is above the 1800 s of earlier sweeps because
-        /// the buffer step of the largest variants costs about 1300 CPU s.
-        #[arg(long, value_name = "SECONDS", default_value_t = 2200)]
-        cpu_limit: u64,
+        /// time limit is 4 times this. Without it a variant has the limit of its `[[cpu_limit]]`
+        /// row of the overlay for the kit (the largest of the selected variants), else 2200 s,
+        /// which is above the 1800 s of earlier sweeps because the buffer step of the larger
+        /// variants costs about 1300 CPU s.
+        #[arg(long, value_name = "SECONDS")]
+        cpu_limit: Option<u64>,
         /// The memory cap of one step, in GiB (the sum of the resident sets of the tree).
         /// Default: the memory of the host divided by `--jobs`. The command refuses a value
         /// with `--jobs` times it above the memory of the host.

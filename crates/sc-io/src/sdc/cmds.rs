@@ -1018,7 +1018,6 @@ fn set_sense(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
     )?;
     a.at_most(cx, 1)?;
     a.at_most_one(cx, &SENSES)?;
-    a.exclude(cx, "-clocks", "-clock")?;
     let kind = if a.has("-positive") {
         SenseKind::Positive
     } else if a.has("-negative") {
@@ -1040,7 +1039,7 @@ fn set_sense(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
             }
         },
     };
-    let clocks = match a.val("-clocks").or_else(|| a.val("-clock")) {
+    let clocks = match a.val("-clocks") {
         Some(v) => cx.clock_objects(v, "the clock list")?,
         None => Vec::new(),
     };
