@@ -1070,8 +1070,8 @@ impl Timer {
                 sinks: Vec::new(),
                 tie: constant.get(&n).copied().unwrap_or(false),
             };
-            // A bidirectional pin drives only a net that nothing else drives, the lowest of
-            // them; otherwise it is a sink (`TimingSource::input`).
+            // A bidirectional pin drives only a net that nothing else drives, a port first and
+            // else the lowest of them; otherwise it is a sink (`TimingSource::input`).
             let mut weak = Vec::new();
             for p in pins {
                 let Some(v) = g.vertex(p) else {
@@ -1094,7 +1094,12 @@ impl Timer {
                 }
             }
             if np.driver.is_none() && !weak.is_empty() {
-                np.driver = Some(weak.remove(0));
+                // A bidirectional port first, else the lowest pin, as `TimingSource::input`.
+                let first = weak
+                    .iter()
+                    .position(|&v| self.info[v as usize].kind == PinKind::InOutPort)
+                    .unwrap_or(0);
+                np.driver = Some(weak.remove(first));
             }
             np.sinks.extend(weak);
             np.sinks.sort_by_key(|&v| g.vertex_src[v as usize]);
@@ -1302,7 +1307,10 @@ impl Timer {
             || delta.gone.iter().any(|&o| self.qlog.lists(o))
             || nets.iter().any(|&n| self.qlog.lists(ObjRef::Net(n)));
         self.stats.resolution_names += visited;
-        hit
+        // A query that read the connectivity depends on every net: any change of the topology
+        // builds the resolution again.
+        hit || (self.qlog.relational()
+            && (!delta.names.is_empty() || !delta.gone.is_empty() || !nets.is_empty()))
     }
 
     /// Whether a topology edit touches a constant (see `apply_topology`): a net of `changed`

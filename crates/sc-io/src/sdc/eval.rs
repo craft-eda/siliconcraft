@@ -10,7 +10,7 @@ use super::scan::{Kind, RawCommand, RawWord, Scanner, braced_end, bracket_end, c
 use super::scope::{DEFAULT_SEP, SEPARATORS, Scope, flat_name, model_name};
 use crate::codes::{
     SDC0001, SDC0002, SDC0003, SDC0005, SDC0006, SDC0007, SDC0008, SDC0009, SDC0010, SDC0011,
-    SDC0012, SDC0013, SDC0014, SDC0016, SDC0017, SDC0018, SDC0022,
+    SDC0012, SDC0013, SDC0014, SDC0016, SDC0017, SDC0018, SDC0022, SDC0024, SDC0025,
 };
 use crate::coverage::Support;
 use crate::{MAX_DEPTH, Span, Spanned, check_len};
@@ -40,7 +40,7 @@ const NAMESPACED: &str = "namespaced variables are not supported (#141)";
 const MAX_NUMBER_LEN: usize = 64;
 
 /// The object queries allowed in brackets.
-const QUERIES: [(&str, QueryKind); 12] = [
+const QUERIES: [(&str, QueryKind); 11] = [
     ("get_ports", QueryKind::Ports),
     ("get_pins", QueryKind::Pins),
     ("get_cells", QueryKind::Cells),
@@ -51,7 +51,6 @@ const QUERIES: [(&str, QueryKind); 12] = [
     ("all_registers", QueryKind::AllRegisters),
     ("current_design", QueryKind::Design),
     ("get_clock", QueryKind::Clocks),
-    ("gpo", QueryKind::Pins),
     ("load_of", QueryKind::LibPin),
 ];
 
@@ -258,6 +257,11 @@ struct Eval<'a> {
     ports: Option<&'a PortNames>,
     /// What is left of the matching budget for the size of collections.
     steps: u64,
+    /// The commands the flow leaves out, and which of them were found.
+    skips: &'a [Skip],
+    skipped: Vec<bool>,
+    /// A byte offset and the line it is on, to count lines from.
+    line_at: (usize, usize),
 }
 
 /// The pattern matching steps one file may spend on the size of collections.
@@ -296,6 +300,29 @@ pub fn eval_in(
     ports: Option<&PortNames>,
     vars: &mut Vars,
 ) -> (Vec<Command>, Vec<Diagnostic>) {
+    eval_skipping(src, file, ports, vars, &[])
+}
+
+/// A command of a file that the flow leaves out: the line it starts on and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Skip {
+    /// The line the command starts on, from 1.
+    pub line: u32,
+    /// Why the flow leaves it out.
+    pub reason: String,
+}
+
+/// [`eval_in`] that leaves out the commands of `skips`. A skipped command is not read and gives
+/// the warning `SDC0024` with its line and reason; a skip whose line is not the start of a
+/// command of the script is `SDC0025`.
+#[must_use]
+pub fn eval_skipping(
+    src: &[u8],
+    file: &str,
+    ports: Option<&PortNames>,
+    vars: &mut Vars,
+    skips: &[Skip],
+) -> (Vec<Command>, Vec<Diagnostic>) {
     if let Err(d) = check_len(src, file) {
         return (Vec::new(), vec![d]);
     }
@@ -328,10 +355,23 @@ pub fn eval_in(
         scope: Rc::new(Scope::default()),
         ports,
         steps: MAX_STEPS,
+        skips,
+        skipped: vec![false; skips.len()],
+        line_at: (0, 1),
     };
     let mut cmds = Vec::new();
     // An abort has reported itself and stops the file.
     let _ = ev.script(0, src.len(), &mut cmds);
+    for (s, done) in skips.iter().zip(&ev.skipped) {
+        if !done {
+            let msg = format!(
+                "the line {} is not the start of a command, so the skip `{}` has nothing to skip",
+                s.line, s.reason
+            );
+            ev.diags
+                .push(Diagnostic::new(SDC0025, msg).at(sp(0, 0).loc(file)));
+        }
+    }
     vars.clear();
     for (k, v) in &ev.vars {
         if let Value::Str(s) = v {
@@ -385,6 +425,9 @@ impl<'a> Eval<'a> {
         loop {
             match scan.next_command(0) {
                 Ok(Some(raw)) => {
+                    if self.skip(&raw) {
+                        continue;
+                    }
                     let first = raw.words[0];
                     let is_if = match self.word_text(first) {
                         Ok(t) => t.as_deref() == Some("if"),
@@ -407,6 +450,35 @@ impl<'a> Eval<'a> {
                 Err(d) => self.diags.push(d),
             }
         }
+    }
+
+    /// Whether the flow leaves `raw` out; the warning is given here.
+    fn skip(&mut self, raw: &RawCommand) -> bool {
+        if self.skips.is_empty() {
+            return false;
+        }
+        // The line of the command, counted from the last one that was asked for.
+        let (mut at, mut line) = self.line_at;
+        if raw.start < at {
+            (at, line) = (0, 1);
+        }
+        line += self.src[at..raw.start].split(|b| *b == b'\n').count() - 1;
+        self.line_at = (raw.start, line);
+        let Some(i) = self.skips.iter().position(|s| s.line as usize == line) else {
+            return false;
+        };
+        self.skipped[i] = true;
+        let msg = format!(
+            "the command on line {line} is left out by the flow: {}",
+            self.skips[i].reason
+        );
+        let payload = serde_json::json!({"line": line, "reason": self.skips[i].reason});
+        self.diags.push(
+            Diagnostic::new(SDC0024, msg)
+                .at(sp(raw.start, raw.end).loc(self.file))
+                .with_payload(payload),
+        );
+        true
     }
 
     /// The text of a word that is a string once substituted (`if`, `"if"`, `{if}`, `\if` and
@@ -1152,7 +1224,7 @@ impl<'a> Eval<'a> {
         }
     }
 
-    /// The objects of the value of `-of_objects` (or of the arguments of `gpo`): the queries
+    /// The objects of the value of `-of_objects`: the queries
     /// as they are and the names of a text, as bare names. `None` after an error.
     fn object_list(&mut self, val: &Value) -> Option<Vec<ObjSpec>> {
         match val {
@@ -1235,29 +1307,21 @@ impl<'a> Eval<'a> {
         if kind == QueryKind::LibPin {
             return self.lib_pin(out, args, open, end);
         }
-        let gpo = name == "gpo";
         let is_get = !matches!(
             kind,
             QueryKind::AllInputs
                 | QueryKind::AllOutputs
                 | QueryKind::AllRegisters
                 | QueryKind::Design
-        ) && !gpo;
+        );
         let mut ok = true;
         let mut seen = Seen::default();
         let mut it = args.iter();
         while let Some(arg) = it.next() {
             ok &= match arg {
-                Value::Str(w) if !gpo && super::cmds::is_option_text(&w.value) => {
+                Value::Str(w) if super::cmds::is_option_text(&w.value) => {
                     self.option(&mut out, name, w, &mut it, &mut seen)
                 }
-                _ if gpo => match self.object_list(arg) {
-                    Some(list) => {
-                        out.of_objects.extend(list);
-                        true
-                    }
-                    None => false,
-                },
                 _ => self.pattern(arg, name, is_get, &mut out),
             };
         }
@@ -1265,7 +1329,7 @@ impl<'a> Eval<'a> {
             && out.objects.is_empty()
             && out.filter.is_none()
             && !seen.of_objects;
-        if (is_get && needs_pattern || gpo && out.of_objects.is_empty()) && ok {
+        if is_get && needs_pattern && ok {
             let msg = format!("`{name}` needs a pattern");
             return Err(self.err(SDC0010, msg, open, end));
         }
@@ -3540,26 +3604,29 @@ mod tests {
     }
 
     #[test]
-    fn get_clock_is_get_clocks_and_gpo_and_load_of_are_forms() {
-        let (c, d) = run("x [get_clock -regexp {c.*}]\ny [gpo u6/Y]\nz [load_of lib/cell/A]");
+    fn get_clock_is_get_clocks_and_load_of_is_a_form() {
+        let (c, d) = run("x [get_clock -regexp {c.*}]\ny [load_of lib/cell/A]");
         assert!(d.is_empty(), "{d:?}");
         let clocks = q(&c[0].args[0]);
         assert_eq!(clocks.kind, QueryKind::Clocks);
         assert!(clocks.regexp);
-        let pins = q(&c[1].args[0]);
-        assert_eq!(pins.kind, QueryKind::Pins);
-        assert_eq!(pins.patterns, Vec::<String>::new());
-        assert!(matches!(&pins.of_objects[..], [ObjSpec::Name { text, .. }] if text == "u6/Y"));
-        let lib = q(&c[2].args[0]);
+        let lib = q(&c[1].args[0]);
         assert_eq!(lib.kind, QueryKind::LibPin);
         assert_eq!(lib.patterns, ["lib/cell/A"]);
-        let src = "a [load_of]\nb [load_of x y]\nc [load_of a/b]\nd [load_of a//c]\ne [gpo]\nf [get_clock]\nload_of a/b/c";
+        let src = "a [load_of]\nb [load_of x y]\nc [load_of a/b]\nd [load_of a//c]\ne [get_clock]\nf [gpo u6/Y]\nload_of a/b/c";
         let (_, d) = run(src);
         assert_eq!(
             codes(&d),
             [
-                "SDC0010", "SDC0014", "SDC0005", "SDC0005", "SDC0010", "SDC0010", "SDC0002"
+                "SDC0010", "SDC0014", "SDC0005", "SDC0005", "SDC0010", "SDC0013", "SDC0002"
             ]
+        );
+        // `gpo` is not a command of SDC 2.2: it is refused at its place.
+        assert_eq!(at(src, &d[5]), "[gpo u6/Y]");
+        assert!(
+            d[5].message.contains("`gpo` is not allowed"),
+            "{}",
+            d[5].message
         );
         assert!(
             d[2].message.contains("library/cell/pin"),
@@ -3631,5 +3698,49 @@ mod tests {
         let (c, d) = run("set_clock_sense -negative p");
         assert!(d.is_empty(), "{d:?}");
         assert_eq!(names(&c), ["set_sense"]);
+    }
+
+    #[test]
+    fn a_skip_leaves_out_the_command_on_its_line_with_a_warning() {
+        let src = b"a 1\nb [get_ports x]\nc \\\n  3\nd 4\n";
+        let skip = |line| Skip {
+            line,
+            reason: "the flow says so".to_owned(),
+        };
+        let (c, d) = eval_skipping(src, "t.sdc", None, &mut Vars::new(), &[skip(2)]);
+        assert_eq!(names(&c), ["a", "c", "d"]);
+        assert_eq!(codes(&d), ["SDC0024"]);
+        assert_eq!(d[0].severity(), sc_api::diag::Severity::Warning);
+        assert_eq!(at("a 1\nb [get_ports x]", &d[0]), "b [get_ports x]");
+        assert!(d[0].message.contains("line 2"), "{}", d[0].message);
+        assert!(
+            d[0].message.contains("the flow says so"),
+            "{}",
+            d[0].message
+        );
+        // The command that continues on the next line is found by the line it starts on.
+        let (c, d) = eval_skipping(src, "t.sdc", None, &mut Vars::new(), &[skip(3), skip(5)]);
+        assert_eq!(names(&c), ["a", "b"]);
+        assert_eq!(codes(&d), ["SDC0024", "SDC0024"]);
+    }
+
+    #[test]
+    fn a_skip_that_starts_no_command_is_sdc0025() {
+        let src = b"a 1\nb \\\n  2\n# note\nc 3\n";
+        for line in [3, 4, 9] {
+            let skip = Skip {
+                line,
+                reason: "r".to_owned(),
+            };
+            let (c, d) = eval_skipping(src, "t.sdc", None, &mut Vars::new(), &[skip]);
+            assert_eq!(names(&c), ["a", "b", "c"], "{line}");
+            assert_eq!(codes(&d), ["SDC0025"], "{line}");
+            assert_eq!(d[0].severity(), sc_api::diag::Severity::Error);
+            assert!(
+                d[0].message.contains(&format!("line {line}")),
+                "{}",
+                d[0].message
+            );
+        }
     }
 }

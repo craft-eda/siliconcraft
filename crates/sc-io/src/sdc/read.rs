@@ -6,7 +6,7 @@
 
 use super::cmds::{Cx, PARSERS};
 use super::constructs::find;
-use super::eval::{Command, Vars, eval_in};
+use super::eval::{Command, Skip, Vars, eval_skipping};
 use super::ports::PortNames;
 use crate::codes::{SDC0002, SDC0003, SDC0004, SDC0015};
 use crate::coverage::{Support, Tally};
@@ -58,7 +58,22 @@ pub fn read_in(
     ports: Option<&PortNames>,
     vars: &mut Vars,
 ) -> ReadResult<Vec<Constraint>> {
-    let (cmds, eval_diags) = eval_in(src, file, ports, vars);
+    read_skipping(src, file, ports, vars, &[])
+}
+
+/// [`read_in`] that leaves out the commands of `skips` (see [`eval_skipping`]).
+///
+/// # Errors
+///
+/// The diagnostics, when there is at least one error.
+pub fn read_skipping(
+    src: &[u8],
+    file: &str,
+    ports: Option<&PortNames>,
+    vars: &mut Vars,
+    skips: &[Skip],
+) -> ReadResult<Vec<Constraint>> {
+    let (cmds, eval_diags) = eval_skipping(src, file, ports, vars, skips);
     let mut cx = Cx {
         src,
         file,
@@ -1330,7 +1345,9 @@ mod tests {
                 Cmd::SetMaxDelay { .. } => "set_max_delay",
                 Cmd::SetUnits { .. } => "set_units",
                 Cmd::CurrentDesign { .. } => "current_design",
-                Cmd::SetIoLatency { .. } => unreachable!("the reader never makes it"),
+                Cmd::SetIoLatency { .. } | Cmd::KnownMissing { .. } => {
+                    unreachable!("the reader never makes it")
+                }
             })
             .collect();
         assert_eq!(kinds, PARSED.iter().copied().collect());
@@ -1661,7 +1678,7 @@ mod tests {
 
     #[test]
     fn disable_clock_gating_check_is_stored() {
-        let src = "set_disable_clock_gating_check [get_cells -of_objects [gpo u/Y]]";
+        let src = "set_disable_clock_gating_check [get_cells -of_objects [get_pins u/Y]]";
         let Cmd::SetDisableClockGatingCheck { objects } = one(src) else {
             panic!();
         };

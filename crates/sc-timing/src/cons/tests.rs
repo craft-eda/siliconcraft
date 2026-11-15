@@ -6,16 +6,17 @@
 )]
 
 use sc_api::diag::{Diagnostic, Location, Severity};
-use sc_db::constraints::{Cmd, Constraint, Constraints, SrcSpan, Unit};
+use sc_db::constraints::{Cmd, Constraint, Constraints, SenseKind, SrcSpan, Unit};
 use sc_db::{LibSet, MasterRef, PortDir};
 use sc_kernel::Job;
 
-use super::{ClockCx, Resolved, Target, pin_kinds, resolve};
+use super::{ClockCx, Resolved, SenseRec, Target, pin_kinds, resolve};
 use crate::codes::{
     CLOCK_FILTER_DEFINES, CLOCK_NO_WAVEFORM, CLOCK_TWICE, CONSTRAINT_UNRESOLVED, DRIVE_NO_SLEW,
-    DRIVING_CELL_UNKNOWN, DRIVING_PIN_UNCLEAR, GROUPS_ALLOW_PATHS, GROUPS_SINGLE, INVARIANT,
-    KIND_UNSUPPORTED, LIBS_REQUIRED, LOAD_NOT_PIN, LOOKUP_BUDGET, NAME_AMBIGUOUS,
-    OPTIONS_CONTRADICT, PORT_DIRECTION, PORT_NO_LOAD, PORT_NO_SLEW, QUERY_EMPTY, QUERY_FLAG,
+    DRIVING_CELL_UNKNOWN, DRIVING_PIN_UNCLEAR, GATING_CHECK_NONE, GROUPS_ALLOW_PATHS,
+    GROUPS_SINGLE, INVARIANT, KIND_UNSUPPORTED, LIB_PIN_UNKNOWN, LIBS_REQUIRED, LOAD_NOT_PIN,
+    LOOKUP_BUDGET, NAME_AMBIGUOUS, NAME_READ_AS_PATTERN, OPTIONS_CONTRADICT, PORT_DIRECTION,
+    PORT_NO_LOAD, PORT_NO_SLEW, QUERY_DECLARED_MISSING, QUERY_EMPTY, QUERY_FLAG,
     REGISTER_NO_LIB_CELL, UNIT_NAME, UNITS_CONFLICT, UNITS_FROM_LIBRARY, UNITS_UNKNOWN, WRONG_KIND,
 };
 use crate::delay::testlib::{a_y, library, master, set};
@@ -81,6 +82,7 @@ fn clk_of<'a>(src: &'a NetlistSource, kinds: &'a [crate::source::PinKind]) -> Cl
     ClockCx {
         names: src.names(),
         kinds,
+        topo: None,
     }
 }
 
@@ -96,6 +98,7 @@ fn run_with(fx: &Fixture, cons: &Constraints, libs: Option<&LibSet>) -> Out {
     let clk = ClockCx {
         names: src.names(),
         kinds: &kinds,
+        topo: Some(&input),
     };
     resolve(cons, src.objects(), &g, &lib, libs, clk)
 }
@@ -209,56 +212,6 @@ fn regexp_is_tim0202() {
 }
 
 #[test]
-fn stored_forms_the_timer_does_not_resolve_are_tim0227() {
-    let fx = design();
-    // A query form, a command, a library pin load and a transition at a through point.
-    let cases = [
-        (
-            "set_input_delay 1 -clock clk [get_pins -filter {x} u1/g/Y]",
-            "`-filter` in a query",
-        ),
-        (
-            "set_input_delay 1 -clock clk [get_pins -leaf u1/g/Y]",
-            "`-leaf` in a query",
-        ),
-        (
-            "set_input_delay 1 -clock clk [get_nets -segments n]",
-            "`-segments` in a query",
-        ),
-        (
-            "set_input_delay 1 -clock clk [get_pins -of_objects u1/g/Y]",
-            "`-of_objects` in a query",
-        ),
-        (
-            "set_input_delay 1 -clock clk [get_ports \"i $x\"]",
-            "a collection joined with names",
-        ),
-        (
-            "set_sense -stop_propagation u1/g/Y",
-            "`set_sense` is stored but",
-        ),
-        (
-            "set_disable_clock_gating_check [get_cells u1/g]",
-            "`set_disable_clock_gating_check` is stored but",
-        ),
-        (
-            "set_load [load_of lib/cell/A] [get_ports o]",
-            "`set_load` with `load_of` is stored but",
-        ),
-        (
-            "set_false_path -fall_through [get_pins u1/g/Y] -to [get_ports o]",
-            "a rising or falling `-through` point is stored but",
-        ),
-    ];
-    for (cmd, msg) in cases {
-        let text = format!("{U}{CLK}set x [get_ports i]\n{cmd}\n");
-        let d = err(run(&fx, &text));
-        assert_eq!(codes(&d), [CONSTRAINT_UNRESOLVED.as_str()], "{cmd}");
-        assert!(d[0].message.contains(msg), "{cmd}: {}", d[0].message);
-    }
-}
-
-#[test]
 fn bare_name_port_and_clock_is_tim0204() {
     let fx = design();
     // `clk` is the port and the clock.
@@ -296,9 +249,15 @@ fn star_matches_across_levels_as_text() {
         &fx,
         &format!("{U}create_clock -name c -period 10 [get_pins u1*]\n"),
     ));
+    // It also matches the pins `u1/p` and `u1/q` of the instance `u1`, which are the nets `a`
+    // and `b`; a source is the pin that drives the net: the port `i` and `u1/g/Y`.
     assert_eq!(
         sources_of(&r),
-        [vertex(&fx, "u1/g/A"), vertex(&fx, "u1/g/Y")]
+        [
+            vertex(&fx, "i"),
+            vertex(&fx, "u1/g/A"),
+            vertex(&fx, "u1/g/Y")
+        ]
     );
     // A pattern that is not a prefix of the flat name matches nothing, however it would read
     // level by level.
@@ -1711,4 +1670,545 @@ fn an_escaped_vector_name_with_a_bracket_does_not_name_bit_zero_of_another_vecto
     ))
     .0;
     assert_eq!(r.io_delays.len(), 8);
+}
+
+/// Constraints that give every port the value it needs.
+const PORTS: &str = "set_input_transition 1 [all_inputs]\nset_load 1 [all_outputs]\n";
+
+/// The vertices a `set_propagated_clock` of `query` gets, and the notes of the resolution.
+fn pins_of(fx: &Fixture, query: &str) -> Result<(Vec<VertexId>, Vec<Diagnostic>), Vec<Diagnostic>> {
+    let (r, d) = run(fx, &format!("{U}{PORTS}set_propagated_clock {query}\n"))?;
+    let v = r
+        .propagated
+        .iter()
+        .filter_map(|t| match t {
+            crate::cons::Target::Pin(v) => Some(*v),
+            crate::cons::Target::Clock(_) => None,
+        })
+        .collect();
+    Ok((v, d))
+}
+
+#[test]
+fn of_objects_leads_from_nets_cells_and_pins_to_pins() {
+    let fx = design();
+    let (a, y) = (vertex(&fx, "u1/g/A"), vertex(&fx, "u1/g/Y"));
+    // The cell pins on a net: the port `i` on net `a` is not a pin.
+    let (v, _) = pins_of(&fx, "[get_pins -of_objects [get_nets a]]").unwrap();
+    assert_eq!(v, [a]);
+    // The nets are found by the names of every member: `u1/m` is net `b` too.
+    let (v, _) = pins_of(&fx, "[get_pins -of_objects [get_nets u1/m]]").unwrap();
+    assert_eq!(v, [y]);
+    // The pins of a cell, given by its name.
+    let (v, _) = pins_of(&fx, "[get_pins -of_objects u1/g]").unwrap();
+    assert_eq!(v, [a, y]);
+    // The pins on the net of a pin, from the leaf pins and through the segments of the net.
+    let q = "[get_pins -leaf -filter {@pin_direction == out} -of_objects \
+             [get_nets -segments -of_objects [get_pins u1/g/A]]]";
+    let err = pins_of(&fx, q).unwrap_err();
+    // Net `a` has the input pin only: nothing is left.
+    assert_eq!(codes(&err), [QUERY_EMPTY.as_str()]);
+    let q = q.replace("u1/g/A", "u1/g/Y");
+    let (v, _) = pins_of(&fx, &q).unwrap();
+    assert_eq!(v, [y]);
+    let q = q.replace("== out", "== in").replace("u1/g/Y", "u1/g/A");
+    let (v, _) = pins_of(&fx, &q).unwrap();
+    assert_eq!(v, [a]);
+}
+
+#[test]
+fn of_objects_leads_to_cells_and_nets_and_a_pattern_narrows_it() {
+    let fx = design();
+    let gate = |q: &str| {
+        let (_, d) = run(
+            &fx,
+            &format!("{U}{PORTS}set_disable_clock_gating_check {q}\n"),
+        )?;
+        Ok::<_, Vec<Diagnostic>>(only(&d, GATING_CHECK_NONE.as_str()).message)
+    };
+    // The cell of a pin, and the cells of a net.
+    let m = gate("[get_cells -of_objects [get_pins u1/g/A]]").unwrap();
+    assert!(m.contains("names 1 objects"), "{m}");
+    let m = gate("[get_cells -of_objects [get_nets a]]").unwrap();
+    assert!(m.contains("names 1 objects"), "{m}");
+    // A pattern keeps the cells whose names match.
+    let e = gate("[get_cells -of_objects [get_nets a] nothing*]").unwrap_err();
+    assert_eq!(codes(&err(Err(e))), [QUERY_EMPTY.as_str()]);
+    // The nets of a pin are one net, whatever the names of its members.
+    let (v, _) = pins_of(
+        &fx,
+        "[get_pins -of_objects [get_nets -of_objects [get_pins u1/g/A]]]",
+    )
+    .unwrap();
+    assert_eq!(v, [vertex(&fx, "u1/g/A")]);
+}
+
+#[test]
+fn filter_reads_direction_sequential_names_and_globs() {
+    let fx = design();
+    let y = vertex(&fx, "u1/g/Y");
+    let (v, _) = pins_of(
+        &fx,
+        "[get_pins -hierarchical -filter {full_name =~ u1/g/Y}]",
+    )
+    .unwrap();
+    assert_eq!(v, [y]);
+    let (v, _) = pins_of(
+        &fx,
+        "[get_pins -hierarchical -filter {name == Y || name == A}]",
+    )
+    .unwrap();
+    assert_eq!(v.len(), 2);
+    let (v, _) = pins_of(
+        &fx,
+        "[get_pins -hierarchical -filter {@pin_direction != in && name != A}]",
+    )
+    .unwrap();
+    assert_eq!(v, [y]);
+    // The design has no register: the flag is false for every cell.
+    let e = run(
+        &fx,
+        &format!("{U}set_disable_clock_gating_check [get_cells -filter {{@is_sequential}}]\n"),
+    );
+    assert_eq!(codes(&err(e)), [QUERY_EMPTY.as_str()]);
+    let (_, d) = run(
+        &fx,
+        &format!("{U}set_disable_clock_gating_check [get_cells -filter {{!@is_sequential}}]\n"),
+    )
+    .unwrap();
+    assert!(
+        only(&d, GATING_CHECK_NONE.as_str())
+            .message
+            .contains("names 1 objects")
+    );
+}
+
+#[test]
+fn a_filter_that_cannot_be_read_is_tim0227() {
+    let fx = design();
+    for (filter, msg) in [
+        ("@bogus == 1", "the attribute `bogus` is not read"),
+        ("@pin_direction ==", "has no value"),
+        ("(@pin_direction == in", "a parenthesis is not closed"),
+        ("@pin_direction = in", "is not an operator"),
+        ("", "the expression is empty"),
+    ] {
+        let q = format!("{U}set_propagated_clock [get_pins -hierarchical -filter {{{filter}}}]\n");
+        let d = err(run(&fx, &q));
+        assert_eq!(codes(&d), [CONSTRAINT_UNRESOLVED.as_str()], "{filter}");
+        assert!(d[0].message.contains(msg), "{filter}: {}", d[0].message);
+    }
+    // An attribute of the wrong kind of object.
+    let q =
+        format!("{U}set_disable_clock_gating_check [get_cells -filter {{@pin_direction == in}}]\n");
+    let d = err(run(&fx, &q));
+    assert_eq!(codes(&d), [CONSTRAINT_UNRESOLVED.as_str()]);
+    assert!(
+        d[0].message.contains("an attribute of pins"),
+        "{}",
+        d[0].message
+    );
+}
+
+#[test]
+fn a_collection_joined_with_names_is_both() {
+    let fx = design();
+    // The reader makes the names of the word patterns and its collections objects.
+    let text = format!(
+        "{U}{PORTS}set x [get_pins u1/g/Y]\nset_propagated_clock [get_pins \"u1/g/A $x\"]\n"
+    );
+    let (r, _) = ok(run(&fx, &text));
+    assert_eq!(
+        r.propagated,
+        [
+            Target::Pin(vertex(&fx, "u1/g/A")),
+            Target::Pin(vertex(&fx, "u1/g/Y"))
+        ]
+    );
+}
+
+#[test]
+fn objects_a_row_of_the_flow_declares_missing_are_notes() {
+    let fx = design();
+    let a = vertex(&fx, "u1/g/A");
+    let rows = |pattern: &str| {
+        let mut c = parse(&[(
+            "t.sdc",
+            &format!(
+                "{U}{PORTS}set_propagated_clock [get_pins {{u1/g/A u1/g/pad/SR}}]\nset_propagated_clock [get_pins u1/g/pad/OE]\n"
+            ),
+        )]);
+        if !pattern.is_empty() {
+            c.cmds.push(sc_db::constraints::Constraint {
+                file: 0,
+                at: sc_db::constraints::SrcSpan { start: 0, end: 0 },
+                cmd: sc_db::constraints::Cmd::KnownMissing {
+                    pattern: pattern.to_owned(),
+                    reason: "pin inside the pad macro".to_owned(),
+                },
+            });
+        }
+        let libs = fx.snap().design.libs.clone();
+        run_with(&fx, &c, libs.as_deref())
+    };
+    // Without a row both missing pins are errors, one for each command, in order.
+    let e = err(rows(""));
+    assert_eq!(codes(&e), [QUERY_EMPTY.as_str(), QUERY_EMPTY.as_str()]);
+    assert!(e[0].message.contains("u1/g/pad/SR") && e[1].message.contains("u1/g/pad/OE"));
+    // A row for one of them: the other stays an error.
+    let e = rows("u1/g/pad/S?");
+    let d = e.unwrap_err();
+    assert_eq!(
+        codes(
+            &d.iter()
+                .filter(|d| d.severity() == Severity::Error)
+                .cloned()
+                .collect::<Vec<_>>()
+        ),
+        [QUERY_EMPTY.as_str()]
+    );
+    let note = only(&d, QUERY_DECLARED_MISSING.as_str());
+    assert!(note.message.contains("`u1/g/pad/SR`"), "{}", note.message);
+    assert!(
+        note.message.contains("the row `u1/g/pad/S?`"),
+        "{}",
+        note.message
+    );
+    assert!(
+        note.message.contains("pin inside the pad macro"),
+        "{}",
+        note.message
+    );
+    // A row for both: the notes are all there is. The pin that is there stays, and the command
+    // with nothing left is not applied.
+    let (r, d) = ok(rows("u1/g/pad/*"));
+    assert_eq!(
+        codes(&d),
+        [
+            QUERY_DECLARED_MISSING.as_str(),
+            QUERY_DECLARED_MISSING.as_str()
+        ]
+    );
+    assert_eq!(r.propagated, [crate::cons::Target::Pin(a)]);
+}
+
+#[test]
+fn load_of_is_the_capacitance_of_the_library_pin() {
+    let fx = design();
+    let o = vertex(&fx, "o");
+    let libs = crate::testdb::libs();
+    let lib = packed();
+    let inv = libs.cell("INV").unwrap();
+    let cap = lib.pin_cap_ff(inv, 0, Rf::Rise);
+    assert!(cap > 0.0);
+    let (r, _) = ok(run(
+        &fx,
+        &format!("{U}set_load [load_of lib/INV/A] [get_ports o]\n"),
+    ));
+    assert_eq!(r.out_load, [(o, [cap, cap])]);
+    // Not a library pin, a pin the cell does not have, and another library.
+    for (pin, msg) in [
+        ("lib/INV/Z", "cell `INV` has no pin `Z`"),
+        ("lib/NOPE/A", "no library cell `NOPE`"),
+        (
+            "other/INV/A",
+            "cell `INV` is in library `lib`, not in `other`",
+        ),
+    ] {
+        let d = err(run(
+            &fx,
+            &format!("{U}set_load [load_of {pin}] [get_ports o]\n"),
+        ));
+        assert_eq!(codes(&d), [LIB_PIN_UNKNOWN.as_str()], "{pin}");
+        assert!(d[0].message.contains(msg), "{pin}: {}", d[0].message);
+    }
+    // The value is a value of `set_load` only.
+    let d = err(run(
+        &fx,
+        &format!("{U}set_propagated_clock [load_of lib/INV/A]\n"),
+    ));
+    assert_eq!(codes(&d), [CONSTRAINT_UNRESOLVED.as_str()]);
+    assert!(d[0].message.contains("`set_load` only"), "{}", d[0].message);
+}
+
+#[test]
+fn set_sense_is_resolved_to_pins_and_clocks() {
+    let fx = design();
+    let (a, y) = (vertex(&fx, "u1/g/A"), vertex(&fx, "u1/g/Y"));
+    let (r, d) = ok(run(
+        &fx,
+        &format!(
+            "{U}{CLK}set_sense -stop_propagation -clocks clk [get_pins u1/g/A]\nset_clock_sense -negative u1/g/Y\n"
+        ),
+    ));
+    assert!(d.iter().all(|d| d.severity() == Severity::Note), "{d:?}");
+    assert_eq!(
+        r.sense,
+        [
+            SenseRec {
+                vertex: a,
+                kind: SenseKind::Stop,
+                clocks: vec![ClockId(0)]
+            },
+            SenseRec {
+                vertex: y,
+                kind: SenseKind::Negative,
+                clocks: vec![]
+            },
+        ]
+    );
+    // A name with wildcards is the pattern of the pins, with a note.
+    let (r, d) = ok(run(
+        &fx,
+        &format!("{U}set_sense -logical_stop_propagation u1/g/*\n"),
+    ));
+    assert_eq!(
+        r.sense
+            .iter()
+            .map(|s| (s.vertex, s.kind))
+            .collect::<Vec<_>>(),
+        [(a, SenseKind::LogicalStop), (y, SenseKind::LogicalStop)]
+    );
+    let note = only(&d, NAME_READ_AS_PATTERN.as_str());
+    assert!(note.message.contains("`u1/g/*`"), "{}", note.message);
+    // What the timer does not apply.
+    for (cmd, msg) in [
+        (
+            "set_sense -type data -positive u1/g/A",
+            "`set_sense -type data`",
+        ),
+        (
+            "set_sense -stop_propagation -clock_leaf u1/g/A",
+            "`set_sense -clock_leaf`",
+        ),
+    ] {
+        let d = err(run(&fx, &format!("{U}{cmd}\n")));
+        assert_eq!(codes(&d), [CONSTRAINT_UNRESOLVED.as_str()], "{cmd}");
+        assert!(d[0].message.contains(msg), "{cmd}: {}", d[0].message);
+    }
+    // A pin that is not there is an error like any other.
+    let d = err(run(&fx, &format!("{U}set_sense -positive u1/g/Z\n")));
+    assert_eq!(codes(&d), [QUERY_EMPTY.as_str()]);
+}
+
+#[test]
+fn disabling_the_gating_check_names_the_objects_and_changes_nothing() {
+    let fx = design();
+    let (_, d) = ok(run(
+        &fx,
+        &format!("{U}set_disable_clock_gating_check [get_pins u1/g/*]\n"),
+    ));
+    let note = only(&d, GATING_CHECK_NONE.as_str());
+    assert!(note.message.contains("names 2 objects"), "{}", note.message);
+    assert!(
+        note.message.contains("no clock gating checks"),
+        "{}",
+        note.message
+    );
+    let d = err(run(
+        &fx,
+        &format!("{U}set_disable_clock_gating_check [get_cells nothing]\n"),
+    ));
+    assert_eq!(codes(&d), [QUERY_EMPTY.as_str()]);
+}
+
+#[test]
+fn a_query_that_read_the_connectivity_is_in_the_log() {
+    let fx = design();
+    let snap = fx.snap();
+    let src = NetlistSource::new(&snap).unwrap();
+    let lib = packed();
+    let input = src.input(&lib, &Job::new(None)).unwrap();
+    let (g, _) = Graph::build(&input, &lib, &Job::new(None), src.names()).unwrap();
+    let kinds = pin_kinds(&input, &g);
+    let log = |text: &str, topo: bool| {
+        let clk = ClockCx {
+            names: src.names(),
+            kinds: &kinds,
+            topo: topo.then_some(&input),
+        };
+        crate::cons::resolve_logged(
+            &parse(&[("t.sdc", text)]),
+            src.objects(),
+            &g,
+            &lib,
+            None,
+            clk,
+        )
+    };
+    let (_, _, l) = log(
+        &format!("{U}set_propagated_clock [get_pins u1/g/A]\n"),
+        true,
+    )
+    .unwrap();
+    assert!(!l.relational());
+    let (_, _, l) = log(
+        &format!("{U}set_propagated_clock [get_pins -of_objects [get_nets a]]\n"),
+        true,
+    )
+    .unwrap();
+    assert!(l.relational());
+    // Without the connectivity such a query is `TIM0227`, and nothing is guessed.
+    let d = log(
+        &format!("{U}set_propagated_clock [get_pins -of_objects [get_nets a]]\n"),
+        false,
+    )
+    .unwrap_err();
+    let d: Vec<_> = d
+        .into_iter()
+        .filter(|d| d.severity() == Severity::Error)
+        .collect();
+    assert_eq!(codes(&d), [CONSTRAINT_UNRESOLVED.as_str()]);
+    assert!(
+        d[0].message.contains("needs the connectivity"),
+        "{}",
+        d[0].message
+    );
+}
+
+#[test]
+fn a_hierarchy_pin_is_its_net_and_a_command_that_takes_pins_gets_the_driver() {
+    let fx = design();
+    let (i, a, y) = (
+        vertex(&fx, "i"),
+        vertex(&fx, "u1/g/A"),
+        vertex(&fx, "u1/g/Y"),
+    );
+    // `u1/p` is the port of the instance that net `a` is on, `u1/q` the one on net `b`.
+    let (v, _) = pins_of(&fx, "[get_pins u1/p]").unwrap();
+    assert_eq!(v, [i]);
+    let (v, _) = pins_of(&fx, "[get_pins u1/q]").unwrap();
+    assert_eq!(v, [y]);
+    let (v, _) = pins_of(&fx, "u1/q").unwrap();
+    assert_eq!(v, [y]);
+    // A sense at the pin is a sense at the pin that drives its net.
+    let (r, _) = ok(run(
+        &fx,
+        &format!("{U}set_sense -stop_propagation [get_pins u1/q]\n"),
+    ));
+    assert_eq!(r.sense.iter().map(|s| s.vertex).collect::<Vec<_>>(), [y]);
+    // A query with a filter reads leaf pins only.
+    let (v, _) = pins_of(&fx, "[get_pins -hierarchical -filter {name == A}]").unwrap();
+    assert_eq!(v, [a]);
+    // A pin that is no pin of an instance is still `TIM0201`.
+    let e = pins_of(&fx, "[get_pins u1/zz]").unwrap_err();
+    assert_eq!(codes(&e), [QUERY_EMPTY.as_str()]);
+    // Without the connectivity a pin command cannot take the driver.
+    let snap = fx.snap();
+    let src = NetlistSource::new(&snap).unwrap();
+    let lib = packed();
+    let input = src.input(&lib, &Job::new(None)).unwrap();
+    let (g, _) = Graph::build(&input, &lib, &Job::new(None), src.names()).unwrap();
+    let kinds = pin_kinds(&input, &g);
+    let clk = ClockCx {
+        names: src.names(),
+        kinds: &kinds,
+        topo: None,
+    };
+    let c = parse(&[(
+        "t.sdc",
+        &format!("{U}set_propagated_clock [get_pins u1/p]\n"),
+    )]);
+    let d = resolve(&c, src.objects(), &g, &lib, None, clk).unwrap_err();
+    let d: Vec<_> = d
+        .into_iter()
+        .filter(|d| d.severity() == Severity::Error)
+        .collect();
+    assert_eq!(codes(&d), [CONSTRAINT_UNRESOLVED.as_str()]);
+    assert!(
+        d[0].message
+            .contains("a hierarchy pin needs the connectivity"),
+        "{}",
+        d[0].message
+    );
+}
+
+#[test]
+fn the_pin_of_a_bit_of_a_vector_port_of_an_instance_is_named_with_its_bit() {
+    let mut fx = Fixture::new();
+    let inv = fx.cell("INV");
+    let top = fx.top;
+    fx.edit(|t| {
+        let sub = t.add_module("sub");
+        let n = t.add_net("n", sub).unwrap();
+        let m = t.add_net_bit("q", Some(1), sub).unwrap();
+        let p = t.add_port(sub, "p", None, PortDir::Input).unwrap();
+        let q = t.add_port(sub, "q", Some(1), PortDir::Output).unwrap();
+        t.connect_port(p, Some(n)).unwrap();
+        t.connect_port(q, Some(m)).unwrap();
+        leaf(t, sub, "g", inv, &[("A", n), ("Y", m)]);
+        let a = t.add_net("a", top).unwrap();
+        let b = t.add_net_bit("b", Some(1), top).unwrap();
+        let i = t.add_port(top, "i", None, PortDir::Input).unwrap();
+        let o = t.add_port(top, "o", Some(1), PortDir::Output).unwrap();
+        t.connect_port(i, Some(a)).unwrap();
+        t.connect_port(o, Some(b)).unwrap();
+        let u1 = t.add_inst("u1", top, MasterRef::Module(sub)).unwrap();
+        let pin = t.add_pin(u1, "p").unwrap();
+        t.connect(pin, Some(a)).unwrap();
+        let pin = t.add_pin_bit(u1, "q", Some(1)).unwrap();
+        t.connect(pin, Some(b)).unwrap();
+    });
+    let y = vertex(&fx, "u1/g/Y");
+    let (v, _) = pins_of(&fx, "[get_pins {u1/q[1]}]").unwrap();
+    assert_eq!(v, [y]);
+    // The same name is a net and a pin of the instance: one object, not an ambiguity.
+    let (v, _) = pins_of(&fx, "[get_pins -of_objects {u1/q[1]}]").unwrap();
+    assert_eq!(v, [y]);
+    // The name of the vector alone is not the name of a pin.
+    let e = pins_of(&fx, "[get_pins u1/q]").unwrap_err();
+    assert_eq!(codes(&e), [QUERY_EMPTY.as_str()]);
+}
+
+#[test]
+fn a_bare_name_with_wildcards_is_a_pattern_of_every_kind_that_matches() {
+    let fx = design();
+    // `i*` matches the port `i` only; `u1/g*` the cell and its pins' names are not matched.
+    let text = format!("{U}{CLK}set_false_path -from i* -to o\n");
+    let (r, d) = ok(run(&fx, &text));
+    assert_eq!(r.exceptions.len(), 2);
+    let note = only(&d, NAME_READ_AS_PATTERN.as_str());
+    assert!(
+        note.message
+            .contains("`i*` has wildcards and is read as a pattern"),
+        "{}",
+        note.message
+    );
+    // A pattern that matches a port and a cell names both, and no `TIM0204`.
+    let text = format!("{U}{CLK}set_false_path -from [get_clocks clk] -through u1* -to o\n");
+    let (r, _) = ok(run(&fx, &text));
+    assert_eq!(r.exceptions[0].through.len(), 1);
+    // A pattern that matches nothing is `TIM0201` like any other.
+    let text = format!("{U}{CLK}set_false_path -from nothing* -to o\n");
+    let d = err(run(&fx, &text));
+    assert_eq!(codes(&d), [QUERY_EMPTY.as_str()]);
+    // A name without wildcards is read as written, and no note is given.
+    let text = format!("{U}{CLK}set_false_path -from i -to o\n");
+    let (_, d) = ok(run(&fx, &text));
+    assert!(
+        d.iter()
+            .all(|d| d.code().as_str() != NAME_READ_AS_PATTERN.as_str()),
+        "{d:?}"
+    );
+}
+
+#[test]
+fn and_and_or_are_the_words_of_the_filter_operators() {
+    let fx = design();
+    let y = vertex(&fx, "u1/g/Y");
+    let q = |f: &str| pins_of(&fx, &format!("[get_pins -hierarchical -filter {{{f}}}]"));
+    let (v, _) = q("@pin_direction == out and name == Y").unwrap();
+    assert_eq!(v, [y]);
+    let (v, _) = q("name == Y or name == A").unwrap();
+    assert_eq!(v.len(), 2);
+    // A word that is not an operator is a value or an attribute, not a silent `&&`.
+    let e = q("name == Y android name == A").unwrap_err();
+    assert_eq!(codes(&e), [CONSTRAINT_UNRESOLVED.as_str()]);
+    // A filter is shown in the message of a query that finds nothing.
+    let e = q("name == Nothing").unwrap_err();
+    assert!(
+        e[0].message.contains("get_pins -filter {name == Nothing}"),
+        "{}",
+        e[0].message
+    );
 }

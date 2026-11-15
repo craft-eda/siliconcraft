@@ -407,6 +407,30 @@ impl Diagnostic {
         self
     }
 
+    /// Keeps `related` in the payload, under the key `related`: the other diagnostics of the
+    /// failure this one stands for. [`Diagnostic::take_related`] gives them back.
+    #[must_use]
+    pub fn with_related(mut self, related: &[Diagnostic]) -> Self {
+        let list = serde_json::to_value(related).unwrap_or(serde_json::Value::Null);
+        match &mut self.payload {
+            serde_json::Value::Object(o) => {
+                o.insert("related".to_owned(), list);
+            }
+            other => *other = serde_json::json!({ "related": list }),
+        }
+        self
+    }
+
+    /// Removes and returns the diagnostics that [`Diagnostic::with_related`] kept.
+    pub fn take_related(&mut self) -> Vec<Diagnostic> {
+        let list = match &mut self.payload {
+            serde_json::Value::Object(o) => o.remove("related"),
+            _ => None,
+        };
+        list.and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default()
+    }
+
     /// Adds a fix-it.
     #[must_use]
     pub fn with_fixit(mut self, fixit: FixIt) -> Self {

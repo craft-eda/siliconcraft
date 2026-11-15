@@ -618,7 +618,7 @@ impl Timer {
     /// The slots of vertex `u` whose tag the path has as `tag` at vertex `v`, the end of an arc
     /// from `u`: the slot of `tag` itself unless `v` is in a `-through` list, which moves the
     /// exception state on. In slot order.
-    fn pred_slots(&self, u: usize, v: usize, tag: TagId) -> Vec<usize> {
+    fn pred_slots(&self, u: usize, v: usize, tag: TagId, rf: Rf) -> Vec<usize> {
         let through = u32::try_from(v).is_ok_and(|x| self.res.exc_index.is_through(x));
         if !through {
             return find_slot(SlotIndex::of(&self.vals), u, tag)
@@ -627,7 +627,7 @@ impl Timer {
         }
         let step = self.stepper();
         self.slots(VertexId(u32::try_from(u).unwrap_or(NONE)))
-            .filter(|&s| step.at(self.vals.tag_slots[s], v) == Some(tag))
+            .filter(|&s| step.at(self.vals.tag_slots[s], v, rf) == Some(tag))
             .collect()
     }
 
@@ -647,7 +647,7 @@ impl Timer {
             match g.arcs.kind[ai] {
                 ArcKind::Check(_) => {}
                 ArcKind::Net(_) => {
-                    for su in self.pred_slots(u, v.0 as usize, tag_id) {
+                    for su in self.pred_slots(u, v.0 as usize, tag_id, rf) {
                         let xu = vals.arrival[Values::time_ix(su, el, rf)];
                         let d = self.arc_delay.get(ai)[el.idx()][rf.idx()][rf.idx()];
                         if same(xu + d, x) {
@@ -696,7 +696,7 @@ impl Timer {
                             }
                         }
                     } else if !self.clk.is_ideal(uid) {
-                        let preds = self.pred_slots(u, v.0 as usize, tag_id);
+                        let preds = self.pred_slots(u, v.0 as usize, tag_id, rf);
                         for in_rf in Rf::ALL {
                             if !out_edges(rec.sense, in_rf).contains(&rf) {
                                 continue;
@@ -994,13 +994,14 @@ impl Timer {
                     }
                 };
                 let to = VertexId(g.arcs.to[ai]);
-                let Some(tv) = step.at(tag_id, to.0 as usize) else {
-                    continue;
-                };
-                let Some(sv) = find_slot(SlotIndex::of(&self.vals), to.0 as usize, tv) else {
-                    continue;
-                };
                 for &out_rf in outs {
+                    // The tag of the path at the end of the arc depends on the edge there.
+                    let Some(tv) = step.at(tag_id, to.0 as usize, out_rf) else {
+                        continue;
+                    };
+                    let Some(sv) = find_slot(SlotIndex::of(&self.vals), to.0 as usize, tv) else {
+                        continue;
+                    };
                     let d = self.arc_delay.get(ai)[el.idx()][cur.rf.idx()][out_rf.idx()];
                     let rv = self.vals.required[Values::time_ix(sv, el, out_rf)];
                     if d.is_finite() && rv.is_finite() && same(rv - d, r) {
@@ -1473,10 +1474,10 @@ impl Timer {
             }
             let mut tag = tag_id;
             let mut slots = vec![0; chain.len()];
-            for (k, &(v, ..)) in chain.iter().enumerate().rev() {
+            for (k, &(v, rf_at, ..)) in chain.iter().enumerate().rev() {
                 let vid = VertexId(u32::try_from(v).unwrap_or(u32::MAX));
                 slots[k] = step
-                    .at(tag, v)
+                    .at(tag, v, rf_at)
                     .inspect(|&x| tag = x)
                     .and_then(|x| find_slot(SlotIndex::of(&self.vals), v, x))
                     .ok_or_else(|| {

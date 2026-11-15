@@ -2700,3 +2700,89 @@ fn an_overlay_must_cover_the_pins_and_belong_to_the_design() {
         e.message
     );
 }
+
+/// The clock reaches `u_ff1` through an inverter, as in `clock_through_inverter_flips_polarity`.
+fn inverted_clock() -> Snapshot {
+    design(
+        &[
+            ("u_cinv", "INV", &[("A", "n_clk"), ("Y", "n_ckb")]),
+            (
+                "u_ff1",
+                "DFF",
+                &[("CK", "n_ckb"), ("D", "n_d"), ("Q", "n_q1")],
+            ),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n_d"),
+            ("dout", PortDir::Output, "n_q1"),
+        ],
+    )
+}
+
+/// `set_sense -positive` and `-negative` give the clock the polarity at the pin, whatever the
+/// cells before it do.
+#[test]
+fn set_sense_gives_the_clock_a_polarity_at_the_pin() {
+    let snap = inverted_clock();
+    let polarity = |sense: &str| {
+        let (mut t, _) = timer(&snap, &format!("{HEAD}{IO}{sense}"));
+        let ck = at(&mut t, "u_ff1/CK");
+        t.clock_net().pins_at(ck).to_vec()
+    };
+    let ck = |t: &mut Timer| at(t, "u_ff1/CK");
+    let (mut t, _) = timer(&snap, &format!("{HEAD}{IO}"));
+    let ck = ck(&mut t);
+    // The inverter makes it a falling clock.
+    assert_eq!(polarity(""), [(ck, crate::types::ClockId(0), Rf::Fall)]);
+    // `-positive` makes the clock rising at the pin; `-negative` agrees with the inverter.
+    assert_eq!(
+        polarity("set_sense -positive [get_pins u_ff1/CK]\n"),
+        [(ck, crate::types::ClockId(0), Rf::Rise)]
+    );
+    assert_eq!(
+        polarity("set_sense -negative [get_pins u_ff1/CK]\n"),
+        [(ck, crate::types::ClockId(0), Rf::Fall)]
+    );
+    // Another name of the same command, and a clock that is not the one: no effect.
+    assert_eq!(
+        polarity("set_clock_sense -positive [get_pins u_ff1/CK]\n"),
+        [(ck, crate::types::ClockId(0), Rf::Rise)]
+    );
+    let two = format!(
+        "{HEAD}{IO}create_clock -name other -period 1000 [get_ports din]\n\
+         set_sense -positive -clocks other [get_pins u_ff1/CK]\n"
+    );
+    let (mut t, _) = timer(&snap, &two);
+    let ck = at(&mut t, "u_ff1/CK");
+    assert_eq!(
+        t.clock_net().pins_at(ck),
+        &[(ck, crate::types::ClockId(0), Rf::Fall)]
+    );
+}
+
+/// `set_sense -stop_propagation` ends the clock at the pin: it is reached and goes no
+/// further. `-logical_stop_propagation` does the same here.
+#[test]
+fn set_sense_stop_propagation_ends_the_clock_at_the_pin() {
+    let snap = inverted_clock();
+    for flag in ["-stop_propagation", "-logical_stop_propagation"] {
+        let sdc = format!("{HEAD}{IO}set_sense {flag} [get_pins u_cinv/Y]\n");
+        let (mut t, _) = timer(&snap, &sdc);
+        let y = at(&mut t, "u_cinv/Y");
+        let ck = at(&mut t, "u_ff1/CK");
+        assert!(t.clock_net().is_member(y), "{flag}");
+        assert!(t.clock_net().pins_at(ck).is_empty(), "{flag}");
+    }
+    // Only the clock named by `-clocks` stops there.
+    let sdc = format!(
+        "{HEAD}{IO}create_clock -name other -period 1000 [get_ports din]\n\
+         set_sense -stop_propagation -clocks other [get_pins u_cinv/Y]\n"
+    );
+    let (mut t, _) = timer(&snap, &sdc);
+    let ck = at(&mut t, "u_ff1/CK");
+    assert_eq!(
+        t.clock_net().pins_at(ck),
+        &[(ck, crate::types::ClockId(0), Rf::Fall)]
+    );
+}

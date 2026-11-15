@@ -171,13 +171,19 @@ pub(crate) fn fanout_required(
             continue;
         }
         let v = graph.arcs.to[ai] as usize;
-        let Some(sv) = step.at(tag, v).and_then(|t| find_slot(ix, v, t)) else {
+        // The tag of the path at the sink depends on the edge there (`-rise_through`).
+        let sv_of = |rf: Rf| step.at(tag, v, rf).and_then(|t| find_slot(ix, v, t));
+        let svs = Rf::ALL.map(sv_of);
+        if svs.iter().all(Option::is_none) {
             continue;
-        };
+        }
         let d = &arc_delay.get(ai);
         for el in El::ALL {
             for in_rf in Rf::ALL {
                 for out_rf in Rf::ALL {
+                    let Some(sv) = svs[out_rf.idx()] else {
+                        continue;
+                    };
                     let dl = d[el.idx()][in_rf.idx()][out_rf.idx()];
                     let r = req(sv * 4 + el.idx() * 2 + out_rf.idx());
                     if dl.is_finite() && r.is_finite() {

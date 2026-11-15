@@ -1391,6 +1391,8 @@ impl Timer {
             Diagnostic::new(crate::codes::NO_LIBRARY, "the design has no library set")
         })?;
         let kinds: Vec<crate::source::PinKind> = self.info.iter().map(|i| i.kind).collect();
+        // The connectivity the queries with `-of_objects` and `-filter` read.
+        let topo = self.src.input(&self.lib, &sc_kernel::Job::new(None)).ok();
         let differs = |what: &str| {
             Diagnostic::new(
                 crate::codes::RESOLUTION_KEPT,
@@ -1406,6 +1408,7 @@ impl Timer {
             crate::cons::ClockCx {
                 names: self.src.names(),
                 kinds: &kinds,
+                topo: topo.as_ref(),
             },
         ) {
             Ok(x) => x,

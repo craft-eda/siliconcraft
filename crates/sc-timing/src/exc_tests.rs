@@ -1281,3 +1281,62 @@ fn forward_values_do_not_depend_on_the_piece_size() {
     assert_eq!(run(1), whole);
     assert_eq!(run(2), whole);
 }
+
+/// `-rise_through` and `-fall_through` keep the paths whose edge at the pin is the other one.
+/// The slow branch of `branches` inverts at every cell: a rising edge at `u_a2/Y` is a falling
+/// edge at `u_ff2/D`, and the other way round.
+#[test]
+fn rise_through_and_fall_through_split_the_paths_by_the_edge_at_the_pin() {
+    let snap = branches();
+    let late = |extra: &str, name: &str| {
+        let (mut t, _) = timer(&snap, &format!("{HEAD}{extra}"));
+        slack(&mut t, name, El::Late).unwrap()
+    };
+    let base = late("", "u_ff2/D");
+    let rise = late(
+        "set_false_path -rise_through [get_pins u_a2/Y]\n",
+        "u_ff2/D",
+    );
+    let fall = late(
+        "set_false_path -fall_through [get_pins u_a2/Y]\n",
+        "u_ff2/D",
+    );
+    let both = late("set_false_path -through [get_pins u_a2/Y]\n", "u_ff2/D");
+    // Index 0 is the rising edge at the endpoint. The slow branch falls at the endpoint when it
+    // rises at `u_a2/Y`, so `-rise_through` frees the falling edge only.
+    close(rise[0], base[0]);
+    assert!(rise[1] > base[1], "{rise:?} {base:?}");
+    close(fall[1], base[1]);
+    assert!(fall[0] > base[0], "{fall:?} {base:?}");
+    // Both together are the plain `-through`.
+    close(both[0], fall[0]);
+    close(both[1], rise[1]);
+    // The required time walks back across the pin by the edge: at `u_a1/Y` the edge that
+    // becomes a rising edge at `u_a2/Y` has no check, the other one keeps its check.
+    let a1 = late("set_false_path -rise_through [get_pins u_a2/Y]\n", "u_a1/Y");
+    // A rising edge at `u_a1/Y` falls at `u_a2/Y`, which the exception does not name.
+    assert!(a1[0].is_finite() && a1[1].is_infinite(), "{a1:?}");
+    // A path through the pin with the edge that matches has no check, and one with the other
+    // edge is timed.
+    let (mut t, _) = timer(
+        &snap,
+        &format!("{HEAD}set_false_path -rise_through [get_pins u_a2/Y]\n"),
+    );
+    let f = PathFilter {
+        clock: None,
+        endpoint: None,
+        through: Some(at(&mut t, "u_a2/Y")),
+        tag: None,
+        el: El::Late,
+    };
+    let paths = t.critical_paths(1, &f).unwrap();
+    assert_eq!(paths.len(), 1);
+    assert_eq!(paths[0].endpoint_name, "u_ff2/D");
+    // The check of a multicycle path of one edge moves by the cycle and the other edge stays.
+    let mc = late(
+        "set_multicycle_path 2 -setup -rise_through [get_pins u_a2/Y]\n",
+        "u_ff2/D",
+    );
+    close(mc[0], base[0]);
+    assert!(mc[1] > base[1], "{mc:?} {base:?}");
+}

@@ -26,6 +26,36 @@ pub struct ReadSdcParams {
     /// do not set (the name of the tool in an `if`, for example).
     #[serde(default)]
     pub variables: Vec<SdcVariable>,
+    /// Commands of the files that are left out, by file and line. Each gives the warning
+    /// `SDC0024`; one that matches no command is `SDC0025`.
+    #[serde(default)]
+    pub skips: Vec<SdcSkip>,
+    /// Objects the files name that the netlist cannot have. The timer reports such an object
+    /// when it resolves the constraints as a note instead of an error.
+    #[serde(default)]
+    pub unresolved: Vec<SdcUnresolved>,
+}
+
+/// A command of an SDC file that `io.read_sdc` leaves out.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SdcSkip {
+    /// The file: its path, or the end of it (`constraints/chip.sdc`).
+    pub file: String,
+    /// The line the command starts on, from 1.
+    pub line: u32,
+    /// Why the flow leaves it out.
+    pub reason: String,
+}
+
+/// A declaration that objects of a name cannot exist in the netlist.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SdcUnresolved {
+    /// The name pattern (`*` and `?`).
+    pub pattern: String,
+    /// Why no such object can exist.
+    pub reason: String,
 }
 
 /// A Tcl variable set before the first file of `io.read_sdc`.
@@ -154,7 +184,14 @@ impl Command<Ctx> for ReadSdcCmd {
             &[],
             &["files"],
         )
-        .with_plain_strings(&["variables[].name", "variables[].value"])
+        .with_plain_strings(&[
+            "variables[].name",
+            "variables[].value",
+            "skips[].file",
+            "skips[].reason",
+            "unresolved[].pattern",
+            "unresolved[].reason",
+        ])
         .with_description(
             "Reads SDC files into the design as typed constraint commands, in the order given. Object queries such as `get_ports` stay unresolved here, except that `sizeof_collection` of a port query counts the ports of the top module (the netlist top, or the Bit IR). The timing commands resolve them against the netlist later.\n\n\
             Constructs the reader ignores are notes. A command that the reader skips although that can make timing optimistic is a warning (`SDC0015`).\n\n\
@@ -186,6 +223,10 @@ params = { files = ["crates/sc-app/help/data/flat.sdc"] }
         .with_facts(&[], &[Fact::Constraints], &[])
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one pass: read, skip rows, declarations, store"
+    )]
     fn run(&self, ctx: &mut Ctx, p: ReadSdcParams) -> Result<SdcRead, Diagnostic> {
         if p.files.is_empty() {
             return Err(Diagnostic::new(
@@ -210,6 +251,7 @@ params = { files = ["crates/sc-app/help/data/flat.sdc"] }
         let mut warned = 0_u64;
         let mut notes = Vec::new();
         let mut failure = None;
+        let mut used = vec![false; p.skips.len()];
         for file in &p.files {
             let src = match std::fs::read(file) {
                 Ok(s) => s,
@@ -221,7 +263,20 @@ params = { files = ["crates/sc-app/help/data/flat.sdc"] }
                     break;
                 }
             };
-            match sdc::read_in(&src, file, ports.as_ref(), &mut vars) {
+            let skips: Vec<sdc::Skip> = p
+                .skips
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| file.ends_with(&s.file))
+                .map(|(i, s)| {
+                    used[i] = true;
+                    sdc::Skip {
+                        line: s.line,
+                        reason: s.reason.clone(),
+                    }
+                })
+                .collect();
+            match sdc::read_skipping(&src, file, ports.as_ref(), &mut vars, &skips) {
                 Ok((cmds, diags)) => {
                     for d in &diags {
                         let count = d.payload["count"].as_u64().unwrap_or(1);
@@ -257,6 +312,43 @@ params = { files = ["crates/sc-app/help/data/flat.sdc"] }
                     failure = Some(diags);
                     break;
                 }
+            }
+        }
+        if failure.is_none() {
+            let unread: Vec<Diagnostic> = p
+                .skips
+                .iter()
+                .zip(&used)
+                .filter(|(_, u)| !**u)
+                .map(|(s, _)| {
+                    Diagnostic::new(
+                        sc_io::codes::SDC0025,
+                        format!(
+                            "the skip of line {} of `{}` (`{}`) names a file that is not read",
+                            s.line, s.file, s.reason
+                        ),
+                    )
+                })
+                .collect();
+            if !unread.is_empty() {
+                failure = Some(unread);
+            }
+        }
+        if failure.is_none() && !p.unresolved.is_empty() {
+            let rows: Vec<sc_db::constraints::Constraint> = p
+                .unresolved
+                .iter()
+                .map(|u| sc_db::constraints::Constraint {
+                    file: 0,
+                    at: sc_db::constraints::SrcSpan { start: 0, end: 0 },
+                    cmd: sc_db::constraints::Cmd::KnownMissing {
+                        pattern: u.pattern.clone(),
+                        reason: u.reason.clone(),
+                    },
+                })
+                .collect();
+            if let Err(e) = t.add_constraints("sdc_unresolved of the flow", rows) {
+                failure = Some(vec![Diagnostic::from(e)]);
             }
         }
         if let Some(diags) = failure {
@@ -501,6 +593,71 @@ mod tests {
         let e = run(&reg, &mut ctx, json!({"files": [sdc]})).unwrap_err();
         assert_eq!(e.code().as_str(), "SDC0007");
         assert_eq!(ctx.db.snapshot().design.constraints.files.len(), 0);
+    }
+
+    /// A skip leaves one command out with a warning that names the line and the reason, a skip
+    /// that matches no command or no file is `SDC0025`, and a declaration of the flow is stored.
+    #[test]
+    fn read_sdc_skips_and_declared_missing_objects() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let sdc = write_file(
+            dir.path(),
+            "a.sdc",
+            "create_clock -name c1 -period 5\nunknown_cmd 1\ncreate_clock -name c2 -period 6\n",
+        );
+        let skip =
+            |file: &str, line: u32| json!({"file": file, "line": line, "reason": "not defined"});
+        let mut ctx = Ctx::new(Db::new());
+        let out = run(
+            &reg,
+            &mut ctx,
+            json!({
+                "files": [sdc.clone()],
+                "skips": [skip("a.sdc", 2)],
+                "unresolved": [{"pattern": "u/*/SR", "reason": "inside the pad"}],
+            }),
+        )
+        .unwrap();
+        assert_eq!(out["commands"], 2);
+        let cmds = &ctx.db.snapshot().design.constraints.cmds;
+        assert!(matches!(
+            &cmds[2].cmd,
+            sc_db::constraints::Cmd::KnownMissing { pattern, reason }
+                if pattern == "u/*/SR" && reason == "inside the pad"
+        ));
+        let (events, _) = ctx.env.events.take_sorted();
+        let warned = events
+            .into_iter()
+            .map(|(_, _, d)| d)
+            .find(|d| d.code().as_str() == "SDC0024")
+            .expect("the warning of the skip");
+        assert!(warned.message.contains("line 2"), "{}", warned.message);
+        assert!(warned.message.contains("not defined"), "{}", warned.message);
+        // Without the skip the unknown command is an error.
+        let mut ctx = Ctx::new(Db::new());
+        let e = run(&reg, &mut ctx, json!({"files": [sdc.clone()]})).unwrap_err();
+        assert_eq!(e.code().as_str(), "SDC0004");
+        // A line that starts no command.
+        let mut ctx = Ctx::new(Db::new());
+        let e = run(
+            &reg,
+            &mut ctx,
+            json!({"files": [sdc.clone()], "skips": [skip("a.sdc", 2), skip("a.sdc", 9)]}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code().as_str(), "SDC0025");
+        assert!(e.message.contains("line 9"), "{}", e.message);
+        // A file that is not read.
+        let mut ctx = Ctx::new(Db::new());
+        let e = run(
+            &reg,
+            &mut ctx,
+            json!({"files": [sdc], "skips": [skip("a.sdc", 2), skip("b.sdc", 1)]}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code().as_str(), "SDC0025");
+        assert!(e.message.contains("b.sdc"), "{}", e.message);
     }
 
     #[test]

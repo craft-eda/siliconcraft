@@ -399,6 +399,38 @@ fn find_charges_the_budget_and_runs_out_with_tim0107() {
     );
 }
 
+/// A pattern with a literal start matches only the names that start so: the names between are
+/// the only ones that cost steps, and the hits are those of a scan of all the names.
+#[test]
+fn a_pattern_with_a_literal_prefix_matches_the_range_of_names_that_start_with_it() {
+    let mut fx = Fixture::new();
+    let top = fx.top;
+    fx.edit(|t| {
+        for n in ["aa1", "aa2", "ab1", "b1", "ba1", "zz"] {
+            t.add_net(n, top).unwrap();
+        }
+    });
+    let src = NetlistSource::new(&fx.snap()).unwrap();
+    let spent = |pat: &str| {
+        let mut budget = 10_000;
+        let hits = src
+            .objects()
+            .find(QueryKind::Net, &Pattern::parse(pat), &mut budget)
+            .unwrap();
+        (hits.len(), 10_000 - budget)
+    };
+    // Same hits as a scan: `a*1` finds `aa1` and `ab1`, `*1` the four that end in 1.
+    let (prefix_hits, prefix_cost) = spent("a*1");
+    let (scan_hits, scan_cost) = spent("*1");
+    assert_eq!((prefix_hits, scan_hits), (2, 4));
+    // The range holds `aa1`, `aa2` and `ab1`; the scan matches every name.
+    assert!(prefix_cost < scan_cost, "{prefix_cost} {scan_cost}");
+    // A prefix that no name has finds nothing and costs nothing.
+    assert_eq!(spent("q*"), (0, 0));
+    // A name that is the prefix itself is in the range.
+    assert_eq!(spent("zz*").0, 1);
+}
+
 #[test]
 fn bus_net_and_port_names_carry_the_bit() {
     let mut fx = Fixture::new();
@@ -559,15 +591,16 @@ fn pad_net(with_output: bool) -> NetlistSource {
 
 #[test]
 fn inout_pins_alone_on_a_net_are_fine() {
-    // No other driver: the lowest of the two inout pins, `pad/IO`, drives; the port is a sink.
+    // No other driver: the port drives, not the lower inout pin `pad/IO`: a pad is reached from
+    // its port.
     let src = pad_net(false);
     let inp = input(&src);
     assert_eq!(inp, src.input(&packed(), &Job::default()).unwrap());
     let (pins, _) = names(&src, &inp);
     assert_eq!(pins, ["pad/IO", "p"]);
     assert_eq!(inp.pins[1].kind, PinKind::InOutPort);
-    assert_eq!(inp.nets[0].driver, Some(SrcPin(0)));
-    assert_eq!(inp.nets[0].sinks, [SrcPin(1)]);
+    assert_eq!(inp.nets[0].driver, Some(SrcPin(1)));
+    assert_eq!(inp.nets[0].sinks, [SrcPin(0)]);
 }
 
 #[test]

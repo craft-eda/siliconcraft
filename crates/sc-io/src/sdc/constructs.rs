@@ -44,14 +44,13 @@ pub const PARSED: &[&str] = &[
 ];
 
 /// The general-purpose and Tcl dialect commands among the evaluated ones, and the spellings and
-/// forms the evaluator rewrites (`get_clock`, `set_clock_sense`, `gpo`, `load_of`); the rest are
+/// forms the evaluator rewrites (`get_clock`, `set_clock_sense`, `load_of`); the rest are
 /// object queries with options of their own.
 pub const GENERAL: &[&str] = &[
     "if",
     "add_to_collection",
     "append_to_collection",
     "get_clock",
-    "gpo",
     "load_of",
     "set_clock_sense",
     "sizeof_collection",
@@ -70,7 +69,6 @@ pub const EVALUATED: &[&str] = &[
     "add_to_collection",
     "append_to_collection",
     "get_clock",
-    "gpo",
     "load_of",
     "set_clock_sense",
     "sizeof_collection",
@@ -103,7 +101,6 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "if", "add_to_collection", "sizeof_collection", "append_to_collection");
     Supported("top", "an alias of `get_clocks`, not in SDC 2.2"; "get_clock");
     Supported("top", "an alias of `set_sense`, not in SDC 2.2"; "set_clock_sense");
-    Supported("top", "Tcl dialect form, read as the pins of the objects, `get_pins -of_objects`; not in SDC 2.2"; "gpo");
     Supported("top", "Tcl dialect form for the capacitance of a library pin, `library/cell/pin`; not in SDC 2.2"; "load_of");
     Supported("top", "stored as a constraint, not in SDC 2.2"; "set_disable_clock_gating_check");
     Supported("set_disable_clock_gating_check argument", ""; "object_list");
@@ -869,8 +866,13 @@ mod tests {
                 ]
                 .concat()
             }
-            // Not an SDC command: `timing.set_io_latency` writes it.
-            Cmd::SetIoLatency { value: _, clock: _ } => Vec::new(),
+            // Not SDC commands: `timing.set_io_latency` and the declarations of the flow
+            // (`io.read_sdc`) write them.
+            Cmd::SetIoLatency { value: _, clock: _ }
+            | Cmd::KnownMissing {
+                pattern: _,
+                reason: _,
+            } => Vec::new(),
             Cmd::SetLoad {
                 value: _,
                 mm: _,

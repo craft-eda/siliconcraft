@@ -132,6 +132,15 @@ pub const REF_PIN_COUNT: Code = Code::error("TIM0225");
 pub const REF_PIN_OFF_CLOCK: Code = Code::warning("TIM0226");
 /// A constraint form that the reader stores and the timer does not resolve.
 pub const CONSTRAINT_UNRESOLVED: Code = Code::error("TIM0227");
+/// An object the constraints name is missing from the netlist, and the flow declares it
+/// cannot exist.
+pub const QUERY_DECLARED_MISSING: Code = Code::note("TIM0228");
+/// The library pin of a `load_of` is not in the libraries.
+pub const LIB_PIN_UNKNOWN: Code = Code::error("TIM0229");
+/// `set_disable_clock_gating_check` names objects, and the timer makes no gating checks.
+pub const GATING_CHECK_NONE: Code = Code::note("TIM0230");
+/// A bare name with wildcards in an object list is read as a pattern.
+pub const NAME_READ_AS_PATTERN: Code = Code::note("TIM0231");
 /// A `set_max_delay` names a `-from` pin that starts no path or a `-to` pin that ends none.
 pub const MAX_DELAY_INTERNAL: Code = Code::error("TIM0251");
 /// A `set_multicycle_path` has neither `-setup` nor `-hold` and applies to setup.
@@ -607,13 +616,52 @@ pub const CODES: &[CodeInfo] = &[
         code: CONSTRAINT_UNRESOLVED,
         summary: "constraint form the timer does not resolve",
         explanation: "The constraints hold a form that the reader stores and the timer cannot \
-                      apply: `set_sense`, `set_disable_clock_gating_check`, `set_load` with \
-                      `load_of`, a rising or falling `-through` point, or an object query with \
-                      `-filter`, `-leaf`, `-segments`, `-of_objects` or a collection joined \
-                      with names. Skipping it would leave paths timed that the file changes, so \
-                      the timer refuses it. The message names the form and the command is not \
-                      applied. Remove the form from the constraints, or time with a timer that \
-                      resolves it. Severity: error.",
+                      apply: `set_sense -type data` or `-clock_leaf`, a library pin (`load_of`) \
+                      outside `set_load`, `-of_objects` or `-filter` in a resolution that has \
+                      not got the connectivity of the netlist, or a filter that cannot be read \
+                      (an operator, a missing value, an attribute the filter does not know, an \
+                      attribute of the wrong kind of object). Skipping it would leave paths \
+                      timed that the file changes, so the timer refuses it. The message names \
+                      the form. Remove the form from the constraints. Severity: error.",
+    },
+    CodeInfo {
+        code: QUERY_DECLARED_MISSING,
+        summary: "object missing from the netlist as declared by the flow",
+        explanation: "A name or pattern of the constraints matches no object, and a row of \
+                      the flow (`sdc_unresolved`) declares that such objects cannot exist in \
+                      this netlist, for example a pin inside a pad macro that the pad cell of \
+                      the kit does not have. The object is left out of the command; a command \
+                      that has no object left is not applied. The message names the object, \
+                      the row and its reason. An object that no row covers is `TIM0201`. \
+                      Severity: note.",
+    },
+    CodeInfo {
+        code: LIB_PIN_UNKNOWN,
+        summary: "library pin of load_of not found",
+        explanation: "The `load_of` of a `set_load` names a library pin as \
+                      `library/cell/pin`, and the libraries of the design have no such pin: the \
+                      cell is not there, it is in another library, or it has no such pin. The \
+                      message says which. Write a pin of a loaded library. Severity: error.",
+    },
+    CodeInfo {
+        code: GATING_CHECK_NONE,
+        summary: "clock gating checks are not made",
+        explanation: "`set_disable_clock_gating_check` names cells or pins, and the timer \
+                      makes no clock gating checks (`set_clock_gating_check` is refused for \
+                      that reason), so there is no check to disable and the command changes \
+                      nothing. The message says how many objects it names. The note keeps the \
+                      command from being dropped without a trace. Severity: note.",
+    },
+    CodeInfo {
+        code: NAME_READ_AS_PATTERN,
+        summary: "name with wildcards read as a pattern",
+        explanation: "A bare name of an object list (`-from SPI_D*`, a pin list) has `*` or \
+                      `?`. SDC 2.2 gives such a name no pattern rule, and a bare name is \
+                      otherwise read as it is written. The timer reads a name with wildcards \
+                      as a pattern, as the constraint files that write it mean it: it names \
+                      every port, pin, cell or net of the first kinds that match. The message \
+                      names the text. Write the `get_*` query to remove the note. \
+                      Severity: note.",
     },
     CodeInfo {
         code: MAX_DELAY_INTERNAL,
@@ -1634,23 +1682,23 @@ mod tests {
                 "TIM0113", "TIM0201", "TIM0202", "TIM0204", "TIM0205", "TIM0207", "TIM0208",
                 "TIM0209", "TIM0210", "TIM0211", "TIM0212", "TIM0213", "TIM0214", "TIM0215",
                 "TIM0216", "TIM0217", "TIM0218", "TIM0219", "TIM0220", "TIM0221", "TIM0222",
-                "TIM0223", "TIM0224", "TIM0225", "TIM0226", "TIM0227", "TIM0251", "TIM0252",
-                "TIM0253", "TIM0254", "TIM0255", "TIM0256", "TIM0257", "TIM0270", "TIM0271",
-                "TIM0272", "TIM0273", "TIM0274", "TIM0275", "TIM0276", "TIM0277", "TIM0278",
-                "TIM0279", "TIM0280", "TIM0281", "TIM0282", "TIM0283", "TIM0284", "TIM0285",
-                "TIM0286", "TIM0287", "TIM0288", "TIM0302", "TIM0303", "TIM0304", "TIM0305",
-                "TIM0306", "TIM0307", "TIM0308", "TIM0309", "TIM0401", "TIM0403", "TIM0404",
-                "TIM0405", "TIM0406", "TIM0407", "TIM0408", "TIM0409", "TIM0410", "TIM0411",
-                "TIM0413", "TIM0414", "TIM0415", "TIM0416", "TIM0417", "TIM0418", "TIM0419",
-                "TIM0420", "TIM0421", "TIM0422", "TIM0501", "TIM0503", "TIM0504", "TIM0505",
-                "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510", "TIM0511", "TIM0512",
-                "TIM0513", "TIM0514", "TIM0515", "TIM0516", "TIM0601", "TIM0602", "TIM0603",
-                "TIM0604", "TIM0605", "TIM0606", "TIM0607", "TIM0609", "TIM0610", "TIM0611",
-                "TIM0612", "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706",
-                "TIM0707", "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712", "TIM0713",
-                "TIM0714", "TIM0715", "TIM0716", "TIM0718", "TIM0719", "TIM0720", "TIM0721",
-                "TIM0722", "TIM0723", "TIM0724", "TIM0725", "TIM0726", "TIM0727", "TIM0728",
-                "TIM0729"
+                "TIM0223", "TIM0224", "TIM0225", "TIM0226", "TIM0227", "TIM0228", "TIM0229",
+                "TIM0230", "TIM0231", "TIM0251", "TIM0252", "TIM0253", "TIM0254", "TIM0255",
+                "TIM0256", "TIM0257", "TIM0270", "TIM0271", "TIM0272", "TIM0273", "TIM0274",
+                "TIM0275", "TIM0276", "TIM0277", "TIM0278", "TIM0279", "TIM0280", "TIM0281",
+                "TIM0282", "TIM0283", "TIM0284", "TIM0285", "TIM0286", "TIM0287", "TIM0288",
+                "TIM0302", "TIM0303", "TIM0304", "TIM0305", "TIM0306", "TIM0307", "TIM0308",
+                "TIM0309", "TIM0401", "TIM0403", "TIM0404", "TIM0405", "TIM0406", "TIM0407",
+                "TIM0408", "TIM0409", "TIM0410", "TIM0411", "TIM0413", "TIM0414", "TIM0415",
+                "TIM0416", "TIM0417", "TIM0418", "TIM0419", "TIM0420", "TIM0421", "TIM0422",
+                "TIM0501", "TIM0503", "TIM0504", "TIM0505", "TIM0506", "TIM0507", "TIM0508",
+                "TIM0509", "TIM0510", "TIM0511", "TIM0512", "TIM0513", "TIM0514", "TIM0515",
+                "TIM0516", "TIM0601", "TIM0602", "TIM0603", "TIM0604", "TIM0605", "TIM0606",
+                "TIM0607", "TIM0609", "TIM0610", "TIM0611", "TIM0612", "TIM0701", "TIM0702",
+                "TIM0703", "TIM0704", "TIM0705", "TIM0706", "TIM0707", "TIM0708", "TIM0709",
+                "TIM0710", "TIM0711", "TIM0712", "TIM0713", "TIM0714", "TIM0715", "TIM0716",
+                "TIM0718", "TIM0719", "TIM0720", "TIM0721", "TIM0722", "TIM0723", "TIM0724",
+                "TIM0725", "TIM0726", "TIM0727", "TIM0728", "TIM0729"
             ]
         );
     }

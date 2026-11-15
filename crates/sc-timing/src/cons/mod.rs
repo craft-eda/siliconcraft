@@ -21,12 +21,13 @@ use sc_api::diag::{Diagnostic, Severity};
 use sc_core::id::LibCellId;
 use sc_db::LibSet;
 use sc_db::constraints::{
-    Cmd, Constraint, Constraints, EarlyLate, IoDir, MinMax, ObjSpec, PathClass, RiseFall, SetupHold,
+    Cmd, Constraint, Constraints, EarlyLate, IoDir, MinMax, ObjSpec, PathClass, RiseFall,
+    SenseKind, SetupHold,
 };
 
 use crate::codes::{
-    CLOCK_NO_WAVEFORM, CLOCK_TWICE, CONSTRAINT_UNRESOLVED, GROUPS_ALLOW_PATHS, GROUPS_SINGLE,
-    INVARIANT, OPTIONS_CONTRADICT,
+    CLOCK_NO_WAVEFORM, CLOCK_TWICE, CONSTRAINT_UNRESOLVED, GATING_CHECK_NONE, GROUPS_ALLOW_PATHS,
+    GROUPS_SINGLE, INVARIANT, OPTIONS_CONTRADICT,
 };
 use crate::delay::PackedLib;
 use crate::graph::Graph;
@@ -41,6 +42,8 @@ mod io;
 pub mod log;
 pub mod paths;
 mod query;
+mod rel;
+pub mod topo;
 pub(crate) use query::escape;
 #[cfg(test)]
 mod tests;
@@ -54,9 +57,15 @@ pub use log::QueryLog;
 pub use paths::{ExcIndex, ExcKind, Exception, PointSet, UNCLOCKED};
 use query::{Obj, Want};
 
-/// Glob steps one resolution may spend in all. A step is a few nanoseconds, so this bounds a
-/// resolution to a few seconds; it is a limit on hostile patterns, not a default of the model.
+/// Glob steps one resolution may spend in all, besides the allowance per vertex. A step is a few
+/// nanoseconds, so this bounds a resolution to a few seconds; it is a limit on hostile
+/// patterns, not a default of the model.
 const LOOKUP_STEPS: u64 = 1 << 30;
+
+/// The glob steps a resolution may spend more for each vertex of the graph: a pattern that
+/// starts with a wildcard is matched against every name of the design, so what a pattern costs
+/// grows with the design. About 40 such patterns per walk over the design, which has 3 walks.
+const LOOKUP_STEPS_PER_VERTEX: u64 = 2048;
 
 /// How a generated clock derives from its master (BC09 section 7.3, pp. 190 to 200).
 ///
@@ -247,6 +256,17 @@ pub struct ClockGroups {
     pub groups: Vec<Vec<ClockId>>,
 }
 
+/// One `set_sense` at a pin: what happens to the clocks that reach it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SenseRec {
+    /// The pin.
+    pub vertex: VertexId,
+    /// What the command does there.
+    pub kind: SenseKind,
+    /// The clocks it applies to, sorted; empty for every clock.
+    pub clocks: Vec<ClockId>,
+}
+
 /// The constraints resolved against a design, in ps and fF.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Resolved {
@@ -278,6 +298,8 @@ pub struct Resolved {
     pub ideal: Vec<IdealSource>,
     /// The design-rule limits, in command order.
     pub drc: Vec<DrcLimit>,
+    /// The `set_sense` of clocks, in command order.
+    pub sense: Vec<SenseRec>,
     /// The timing exceptions, one per command and check, in command order.
     pub exceptions: Vec<Exception>,
     /// The exceptions as the propagation reads them.
@@ -285,12 +307,24 @@ pub struct Resolved {
 }
 
 /// The state of one resolution.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent switches of one pass"
+)]
 pub(crate) struct Cx<'a> {
     cons: &'a Constraints,
     src: &'a dyn ObjectIndex,
     g: &'a Graph,
     lib: &'a PackedLib,
     libs: Option<&'a LibSet>,
+    /// The connectivity of the flat source, when the caller has it.
+    topo: Option<&'a GraphInput>,
+    /// The cells that are registers, found on the first filter that reads it.
+    seq_cells: Option<std::collections::BTreeSet<u32>>,
+    /// A query read the connectivity: the resolution depends on every net.
+    relational: bool,
+    /// A filter ran out of the glob steps.
+    budget_over: bool,
     budget: u64,
     diags: Vec<Diagnostic>,
     clocks: Vec<Clock>,
@@ -314,6 +348,10 @@ pub(crate) struct Cx<'a> {
     /// The name of the design the last `current_design NAME` gave: a bare name that equals it
     /// is the design in a design-rule command.
     design: Option<String>,
+    /// The rows of the flow that declare objects missing: the pattern and the reason.
+    known: Vec<(sc_io::glob::Pattern, String)>,
+    /// An unresolved object of the current query or spec matched a row of the flow.
+    declared: bool,
 }
 
 /// What [`resolve`] needs to trace the clock network when a command reads it.
@@ -323,6 +361,9 @@ pub struct ClockCx<'a> {
     pub names: &'a dyn Names,
     /// The kind of the pin of every vertex of the graph ([`pin_kinds`]).
     pub kinds: &'a [PinKind],
+    /// The flat source the graph was built from, which `-of_objects` and `-filter` read.
+    /// Without it such a query is `TIM0227`.
+    pub topo: Option<&'a GraphInput>,
 }
 
 /// The pin record of every vertex of `g`, which `input` was made into, in vertex order;
@@ -394,6 +435,8 @@ struct Env<'a> {
     g: &'a Graph,
     lib: &'a PackedLib,
     libs: Option<&'a LibSet>,
+    /// The connectivity of the flat source, for `-of_objects` and `-filter`.
+    topo: Option<&'a GraphInput>,
 }
 
 /// One walk over the commands in file order, with the clock network `net` if there is one.
@@ -415,7 +458,11 @@ fn walk<'a>(
         g: e.g,
         lib: e.lib,
         libs: e.libs,
-        budget: LOOKUP_STEPS,
+        topo: e.topo,
+        seq_cells: None,
+        relational: false,
+        budget_over: false,
+        budget: LOOKUP_STEPS + LOOKUP_STEPS_PER_VERTEX * e.g.vertices() as u64,
         diags,
         clocks: Vec::new(),
         units,
@@ -428,6 +475,18 @@ fn walk<'a>(
         only_case,
         case: Vec::new(),
         design: None,
+        known: e
+            .cons
+            .cmds
+            .iter()
+            .filter_map(|k| match &k.cmd {
+                Cmd::KnownMissing { pattern, reason } => {
+                    Some((sc_io::glob::Pattern::parse(pattern), reason.clone()))
+                }
+                _ => None,
+            })
+            .collect(),
+        declared: false,
     };
     let mut r = Resolved::default();
     for k in &e.cons.cmds {
@@ -456,6 +515,7 @@ pub fn case_analysis(
     g: &Graph,
     lib: &PackedLib,
     libs: Option<&LibSet>,
+    topo: Option<&GraphInput>,
 ) -> Result<CaseSeeds, Vec<Diagnostic>> {
     let env = Env {
         cons,
@@ -463,6 +523,7 @@ pub fn case_analysis(
         g,
         lib,
         libs,
+        topo,
     };
     let (cx, _) = walk(env, None, false, true);
     if cx.diags.iter().any(|d| d.severity() == Severity::Error) {
@@ -521,6 +582,7 @@ pub fn resolve_logged(
         g,
         lib,
         libs,
+        topo: clk.topo,
     };
     // The lookups of `set_case_analysis` go into the log too: a new pin a pattern of it
     // matches, or a removed one it named, changes the constants. Its values and diagnostics
@@ -543,10 +605,14 @@ pub fn resolve_logged(
     r.exc_index = ExcIndex::build(&r.exceptions, g.vertices(), r.clocks.len());
     r.exc_index.set_unclocked(from);
     let failed = cx.diags.iter().any(|d| d.severity() == Severity::Error);
+    let relational = cx.relational;
     let diags = cx.diags;
     if failed {
         Err(diags)
     } else {
+        if relational {
+            rec.mark_relational();
+        }
         Ok((r, diags, rec.into_log()))
     }
 }
@@ -575,6 +641,7 @@ impl Resolved {
             groups,
             ideal,
             drc,
+            sense,
             exceptions,
             exc_index
         );
@@ -617,7 +684,7 @@ impl Cx<'_> {
         }
         match &k.cmd {
             Cmd::CurrentDesign { name } => self.design = Some(name.clone()),
-            Cmd::SetUnits { .. } => {}
+            Cmd::SetUnits { .. } | Cmd::KnownMissing { .. } => {}
             Cmd::CreateClock {
                 name,
                 period,
@@ -849,11 +916,20 @@ impl Cx<'_> {
                 },
                 objects,
             ),
-            Cmd::SetSense { .. } => self.unresolved(k, "`set_sense`"),
-            Cmd::SetDisableClockGatingCheck { .. } => {
-                self.unresolved(k, "`set_disable_clock_gating_check`");
-            }
-            Cmd::SetLoadOf { .. } => self.unresolved(k, "`set_load` with `load_of`"),
+            Cmd::SetSense {
+                kind,
+                path,
+                clocks,
+                clock_leaf,
+                pins,
+            } => self.sense(k, r, *kind, *path, clocks, *clock_leaf, pins),
+            Cmd::SetDisableClockGatingCheck { objects } => self.disable_gating_check(k, objects),
+            Cmd::SetLoadOf {
+                lib_pin,
+                mm,
+                kind,
+                objects,
+            } => self.set_load_of(k, lib_pin, *mm, *kind, objects),
             Cmd::SetMaxFanout { value, objects } => self.drc_limit(
                 k,
                 r,
@@ -866,6 +942,14 @@ impl Cx<'_> {
                 objects,
             ),
         }
+    }
+
+    /// The number of errors given so far.
+    fn error_count(&self) -> usize {
+        self.diags
+            .iter()
+            .filter(|d| d.severity() == Severity::Error)
+            .count()
     }
 
     /// A command the reader stores and the timer does not resolve.
@@ -896,6 +980,83 @@ impl Cx<'_> {
             return None;
         };
         Some(VertexId(v))
+    }
+
+    /// `set_sense` on clocks: stop the clock at the pins, or give it a polarity there.
+    #[allow(clippy::too_many_arguments, reason = "the fields of one command")]
+    fn sense(
+        &mut self,
+        k: &Constraint,
+        r: &mut Resolved,
+        kind: SenseKind,
+        path: PathClass,
+        clocks: &[ObjSpec],
+        clock_leaf: bool,
+        pins: &[ObjSpec],
+    ) {
+        if path == PathClass::Data {
+            self.unresolved(k, "`set_sense -type data`");
+            return;
+        }
+        if clock_leaf {
+            self.unresolved(k, "`set_sense -clock_leaf`");
+            return;
+        }
+        let pins = self.object_list(
+            pins,
+            k.file,
+            "set_sense pin list",
+            &[&[Want::Pin, Want::Port]],
+        );
+        let ids = if clocks.is_empty() {
+            Some(Vec::new())
+        } else {
+            self.object_list(clocks, k.file, "set_sense clock list", &[&[Want::Clock]])
+                .map(|v| {
+                    v.into_iter()
+                        .filter_map(|o| match o {
+                            Obj::Clock(c) => Some(c),
+                            _ => None,
+                        })
+                        .collect()
+                })
+        };
+        let (Some(pins), Some(ids)) = (pins, ids) else {
+            return;
+        };
+        for o in pins {
+            if let Some(vertex) = self.vertex_of(o, k) {
+                r.sense.push(SenseRec {
+                    vertex,
+                    kind,
+                    clocks: ids.clone(),
+                });
+            }
+        }
+    }
+
+    /// `set_disable_clock_gating_check`: the objects must be there; the timer makes no gating
+    /// checks, so there is nothing to disable.
+    fn disable_gating_check(&mut self, k: &Constraint, objects: &[ObjSpec]) {
+        let Some(found) = self.object_list(
+            objects,
+            k.file,
+            "set_disable_clock_gating_check object list",
+            &[&[Want::Cell], &[Want::Pin]],
+        ) else {
+            return;
+        };
+        self.diags.push(
+            Diagnostic::new(
+                GATING_CHECK_NONE,
+                format!(
+                    "set_disable_clock_gating_check names {} objects; the timer makes no \
+                     clock gating checks, so it changes nothing",
+                    found.len()
+                ),
+            )
+            .at(self.loc_of(k)),
+        );
     }
 
     /// `set_propagated_clock`: the clocks, ports and pins whose clocks are propagated.

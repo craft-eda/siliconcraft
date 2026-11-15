@@ -55,8 +55,9 @@ impl PinKind {
     }
 
     /// Whether a pin of this kind drives its net only when no pin that [`PinKind::drives`] is
-    /// on it, and is a sink otherwise. Of several such pins on a net with no other driver, the
-    /// one with the lowest ID drives.
+    /// on it, and is a sink otherwise. Of several such pins on a net with no other driver, a
+    /// port drives (a pad is reached from its port), and of several ports or of several pins
+    /// the one with the lowest ID.
     #[must_use]
     pub fn drives_if_alone(self) -> bool {
         matches!(self, PinKind::CellInOut | PinKind::InOutPort)
@@ -212,6 +213,17 @@ pub trait ObjectIndex: Send + Sync {
         pattern: &Pattern,
         budget: &mut u64,
     ) -> Result<Vec<ObjRef>, Diagnostic>;
+
+    /// The pins of module instances (hierarchy pins) whose name matches `pattern`, as the flat
+    /// net each is on. A flat netlist has leaf pins only, so a hierarchy pin of the constraints
+    /// (`top/u_buf/clk_o`) is found here and stands for its net. A source without hierarchy
+    /// pins finds none.
+    ///
+    /// # Errors
+    /// `TIM0107` when the budget runs out.
+    fn hier_pins(&self, _pattern: &Pattern, _budget: &mut u64) -> Result<Vec<ObjRef>, Diagnostic> {
+        Ok(Vec::new())
+    }
 
     /// The name of an object, with `/` between the levels of the hierarchy.
     fn name(&self, obj: ObjRef) -> String;

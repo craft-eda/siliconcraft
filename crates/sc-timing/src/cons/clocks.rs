@@ -25,6 +25,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
+use sc_db::constraints::SenseKind;
 use sc_db::library::ArcKind as LibArcKind;
 use sc_db::library::Sense;
 
@@ -341,6 +342,13 @@ pub fn trace(
         defined.entry(v.0).or_default().push(c);
     }
     let mut stack: Vec<(u32, ClockId, Rf)> = Vec::new();
+    let mut sense: BTreeMap<u32, Vec<(Vec<ClockId>, SenseKind)>> = BTreeMap::new();
+    for s in &res.sense {
+        sense
+            .entry(s.vertex.0)
+            .or_default()
+            .push((s.clocks.clone(), s.kind));
+    }
     // One clock at a time, in clock order, so a generated clock finds its master traced.
     for ci in 0..res.clocks.len() {
         let c = ClockId(u32::try_from(ci).unwrap_or(u32::MAX));
@@ -361,7 +369,7 @@ pub fn trace(
                 .iter()
                 .any(|v| register_output(g, lib, v.0));
         let mut t = Found::new(n);
-        trace_from(g, lib, kinds, &defined, &mut stack, &mut t);
+        trace_from(g, lib, kinds, &defined, &sense, &mut stack, &mut t);
         keep_gate_paths(&mut t, &res.clocks[ci].sources, n);
         if on_register {
             keep_clock_paths(g, &mut main, t, &res.clocks[ci].sources);
@@ -943,13 +951,26 @@ fn trace_from(
     lib: &PackedLib,
     kinds: &[PinKind],
     defined: &BTreeMap<u32, Vec<ClockId>>,
+    sense: &BTreeMap<u32, Vec<(Vec<ClockId>, SenseKind)>>,
     stack: &mut Vec<(u32, ClockId, Rf)>,
     f: &mut Found,
 ) {
-    while let Some((v, c, pol)) = stack.pop() {
+    while let Some((v, c, mut pol)) = stack.pop() {
         // A pin that another clock is defined on: the clocks there are the ones defined on it.
         if defined.get(&v).is_some_and(|cs| !cs.contains(&c)) {
             continue;
+        }
+        // `set_sense` at the pin: a polarity for the clock there, or an end to its way.
+        let mut stop = false;
+        for (clocks, kind) in sense.get(&v).into_iter().flatten() {
+            if !clocks.is_empty() && !clocks.contains(&c) {
+                continue;
+            }
+            match kind {
+                SenseKind::Positive => pol = Rf::Rise,
+                SenseKind::Negative => pol = Rf::Fall,
+                SenseKind::Stop | SenseKind::LogicalStop => stop = true,
+            }
         }
         if !f.seen.insert((v, c, pol)) {
             continue;
@@ -996,6 +1017,10 @@ fn trace_from(
             if matches!(g.arcs.kind[a.0 as usize], ArcKind::Check(_)) {
                 roles.stops = true;
             }
+        }
+        if stop {
+            next.clear();
+            gate_to.clear();
         }
         if roles.clock_pin {
             f.pins.insert((VertexId(v), c, pol));

@@ -25,7 +25,8 @@ use super::clocks::lib_kind;
 use super::units::span;
 use crate::codes::{
     CLOCK_FILTER_DEFINES, CONSTRAINT_UNRESOLVED, KIND_UNSUPPORTED, LIBS_REQUIRED, LOOKUP_BUDGET,
-    NAME_AMBIGUOUS, QUERY_EMPTY, QUERY_FLAG, REGISTER_NO_LIB_CELL, WRONG_KIND,
+    NAME_AMBIGUOUS, NAME_READ_AS_PATTERN, QUERY_DECLARED_MISSING, QUERY_EMPTY, QUERY_FLAG,
+    REGISTER_NO_LIB_CELL, WRONG_KIND,
 };
 use crate::graph::ArcKind;
 use crate::source::PinKind::{InOutPort, InPort, OutPort};
@@ -115,12 +116,12 @@ fn fn_pins(f: &Function) -> Vec<u16> {
 }
 
 impl Cx<'_> {
-    fn loc(&self, file: u32, at: SrcSpan) -> sc_api::diag::Location {
+    pub(super) fn loc(&self, file: u32, at: SrcSpan) -> sc_api::diag::Location {
         span(self.cons, file, at)
     }
 
     /// Reports a spent lookup budget (`TIM0107`) for the pattern `text` at `at`.
-    fn budget_spent(&mut self, text: &str, file: u32, at: SrcSpan) {
+    pub(super) fn budget_spent(&mut self, text: &str, file: u32, at: SrcSpan) {
         let loc = self.loc(file, at);
         self.diags.push(
             Diagnostic::new(
@@ -186,6 +187,18 @@ impl Cx<'_> {
             return self.lookup_clock(text, file, at);
         };
         let mut hits = self.find(kind, text, file, at)?;
+        if kind == QueryKind::Pin {
+            // A hierarchy pin of the constraints is a pin of a module instance, which the flat
+            // netlist has no vertex for: it stands for its net.
+            let pat = Pattern::parse(text);
+            match self.src.hier_pins(&pat, &mut self.budget) {
+                Ok(nets) => hits.extend(nets),
+                Err(d) => {
+                    self.diags.push(d);
+                    return None;
+                }
+            }
+        }
         if hier {
             hits.extend(self.find(kind, &format!("*/{text}"), file, at)?);
             hits.sort_unstable();
@@ -236,8 +249,30 @@ impl Cx<'_> {
         Some(out)
     }
 
-    fn empty(&mut self, what: &str, text: &str, file: u32, at: SrcSpan) {
+    /// `TIM0201` for an object that is not there, or the note `TIM0228` when a row of the flow
+    /// declares objects of that name missing. Returns whether a row did.
+    fn empty(&mut self, what: &str, text: &str, file: u32, at: SrcSpan) -> bool {
         let loc = self.loc(file, at);
+        let mut budget = u64::MAX;
+        if let Some((row, reason)) = self
+            .known
+            .iter()
+            .find(|(p, _)| p.matches(text, &mut budget) == Some(true))
+            .map(|(p, r)| (p.as_str().to_owned(), r.clone()))
+        {
+            self.diags.push(
+                Diagnostic::new(
+                    QUERY_DECLARED_MISSING,
+                    format!(
+                        "{what}: `{text}` matches no object; the row `{row}` of the flow \
+                         declares it missing: {reason}"
+                    ),
+                )
+                .at(loc),
+            );
+            self.declared = true;
+            return true;
+        }
         self.diags.push(
             Diagnostic::new(
                 QUERY_EMPTY,
@@ -245,6 +280,7 @@ impl Cx<'_> {
             )
             .at(loc),
         );
+        false
     }
 
     /// Resolves one object argument. `what` names the argument for messages, `tiers` lists the
@@ -263,10 +299,78 @@ impl Cx<'_> {
         what: &str,
         tiers: &[&[Want]],
     ) -> Option<Vec<Obj>> {
-        match spec {
-            ObjSpec::Query(q) => self.query(q, file, what, tiers),
-            ObjSpec::Name { text, at } => self.bare(text, *at, file, what, tiers),
+        let (found, at) = match spec {
+            ObjSpec::Query(q) => (self.query(q, file, what, tiers), q.at),
+            ObjSpec::Name { text, at } => (self.bare(text, *at, file, what, tiers), *at),
+        };
+        let found = found?;
+        // A hierarchy pin gives a net. A command that takes no net takes the pin that drives it.
+        if tiers.iter().any(|t| t.contains(&Want::Net))
+            || !found.iter().any(|o| o.want() == Want::Net)
+        {
+            return Some(found);
         }
+        let wants_pin = tiers
+            .iter()
+            .any(|t| t.contains(&Want::Pin) || t.contains(&Want::Port));
+        if !wants_pin {
+            return Some(found);
+        }
+        self.drivers_of(found, file, what, at)
+    }
+
+    /// The pins that drive the nets of `objs`, in place of them; the other objects stay. A net
+    /// without a driver is given by its sinks. `None` after `TIM0227` without the connectivity.
+    fn drivers_of(
+        &mut self,
+        objs: Vec<Obj>,
+        file: u32,
+        what: &str,
+        at: SrcSpan,
+    ) -> Option<Vec<Obj>> {
+        let Some(input) = self.topo else {
+            let loc = self.loc(file, at);
+            self.diags.push(
+                Diagnostic::new(
+                    CONSTRAINT_UNRESOLVED,
+                    format!(
+                        "{what}: a hierarchy pin needs the connectivity of the netlist, which \
+                         this resolution has not got"
+                    ),
+                )
+                .at(loc),
+            );
+            return None;
+        };
+        self.relational = true;
+        let mut out = Vec::with_capacity(objs.len());
+        for o in objs {
+            let Obj::Src(ObjRef::Net(n)) = o else {
+                out.push(o);
+                continue;
+            };
+            let Some(net) = input.nets.get(n as usize) else {
+                continue;
+            };
+            let pins: Vec<crate::source::SrcPin> = match net.driver {
+                Some(d) => vec![d],
+                None => net.sinks.clone(),
+            };
+            for p in pins {
+                let port = input
+                    .pins
+                    .binary_search_by_key(&p.0, |r| r.id.0)
+                    .is_ok_and(|i| input.pins[i].cell.is_none());
+                out.push(Obj::Src(if port {
+                    ObjRef::Port(p)
+                } else {
+                    ObjRef::Pin(p)
+                }));
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        Some(out)
     }
 
     /// Resolves every spec of a list, in order, and merges the results sorted without
@@ -281,10 +385,18 @@ impl Cx<'_> {
         let mut out = Vec::new();
         let mut ok = true;
         for s in specs {
+            let errors = self.error_count();
+            self.declared = false;
             match self.objects(s, file, what, tiers) {
                 Some(v) => out.extend(v),
+                // A spec that the flow declares missing is left out; the others stay.
+                None if self.error_count() == errors && self.declared => {}
                 None => ok = false,
             }
+        }
+        if out.is_empty() && ok && !specs.is_empty() {
+            // Every spec was declared missing: the command has nothing to apply to.
+            return None;
         }
         if !ok {
             return None;
@@ -302,7 +414,20 @@ impl Cx<'_> {
         what: &str,
         tiers: &[&[Want]],
     ) -> Option<Vec<Obj>> {
-        let lit = escape(text);
+        // A name with `*` or `?` is a pattern, as the commands of a file read it; a name
+        // without is read as it is written.
+        let wild = text.contains(['*', '?']);
+        let lit = if wild { text.to_owned() } else { escape(text) };
+        if wild {
+            let loc = self.loc(file, at);
+            self.diags.push(
+                Diagnostic::new(
+                    NAME_READ_AS_PATTERN,
+                    format!("{what}: `{text}` has wildcards and is read as a pattern"),
+                )
+                .at(loc),
+            );
+        }
         for tier in tiers {
             let mut found: Vec<(Want, Vec<Obj>)> = Vec::new();
             for &w in *tier {
@@ -321,6 +446,18 @@ impl Cx<'_> {
                 if !hits.is_empty() {
                     found.push((w, hits));
                 }
+            }
+            if wild && !found.is_empty() {
+                // A pattern names every object that matches, whatever the kind.
+                let mut all: Vec<Obj> = found.into_iter().flat_map(|(_, h)| h).collect();
+                all.sort_unstable();
+                all.dedup();
+                return Some(all);
+            }
+            // The same objects found as two kinds (a hierarchy pin and a net of one name) are
+            // not two objects.
+            if found.len() > 1 && found.iter().all(|(_, h)| *h == found[0].1) {
+                found.truncate(1);
             }
             if found.len() > 1 {
                 let loc = self.loc(file, at);
@@ -349,6 +486,7 @@ impl Cx<'_> {
     }
 
     fn query(&mut self, q: &Query, file: u32, what: &str, tiers: &[&[Want]]) -> Option<Vec<Obj>> {
+        self.declared = false;
         if q.regexp || q.nocase {
             let flag = match (q.regexp, q.nocase) {
                 (true, true) => "-regexp and -nocase",
@@ -365,29 +503,19 @@ impl Cx<'_> {
             );
             return None;
         }
-        for (on, form) in [
-            (q.filter.is_some(), "`-filter`"),
-            (q.leaf, "`-leaf`"),
-            (q.segments, "`-segments`"),
-            (!q.of_objects.is_empty(), "`-of_objects`"),
-            (!q.objects.is_empty(), "a collection joined with names"),
-            (q.kind == Qk::LibPin, "a library pin (`load_of`)"),
-        ] {
-            if on {
-                let loc = self.loc(file, q.at);
-                self.diags.push(
-                    Diagnostic::new(
-                        CONSTRAINT_UNRESOLVED,
-                        format!("{what}: {form} in a query is not resolved by the timer"),
-                    )
-                    .at(loc),
-                );
-                return None;
-            }
+        if q.kind == Qk::LibPin {
+            let loc = self.loc(file, q.at);
+            self.diags.push(
+                Diagnostic::new(
+                    CONSTRAINT_UNRESOLVED,
+                    format!("{what}: a library pin (`load_of`) is a value of `set_load` only"),
+                )
+                .at(loc),
+            );
+            return None;
         }
         let want = match q.kind {
-            Qk::LibPin => return None,
-            Qk::Design => Want::Design,
+            Qk::LibPin | Qk::Design => Want::Design,
             Qk::Ports | Qk::AllInputs | Qk::AllOutputs => Want::Port,
             Qk::Pins => Want::Pin,
             Qk::Cells => Want::Cell,
@@ -433,14 +561,31 @@ impl Cx<'_> {
             );
             return None;
         }
-        let out = match q.kind {
+        let mut out = match q.kind {
             Qk::Design => vec![Obj::Design],
             Qk::AllInputs | Qk::AllOutputs => self.all_ports(q, file)?,
             Qk::AllRegisters => self.registers(q, file, what)?,
+            _ if !q.of_objects.is_empty() => self.of_objects(q, want, file, what)?,
+            // Only a collection joined with names: its objects are the whole result.
+            _ if q.patterns.is_empty() && !q.objects.is_empty() => Vec::new(),
             _ => self.patterns(q, want, file, what)?,
         };
+        if !q.objects.is_empty() {
+            out.extend(self.joined_objects(&q.objects, file, what, tiers)?);
+            out.sort_unstable();
+            out.dedup();
+        }
+        if let Some(f) = &q.filter {
+            // A hierarchy pin (a net here) has no direction and no cell: the filter reads the
+            // leaf pins.
+            out.retain(|o| o.want() != Want::Net || q.kind == Qk::Nets);
+            out = self.filter_objects(out, f, file, what, q.at)?;
+        }
         if out.is_empty() {
-            self.empty(what, &describe(q), file, q.at);
+            // Every pattern was declared missing: its notes are given, the query is empty.
+            if !self.declared {
+                self.empty(what, &describe(q), file, q.at);
+            }
             return None;
         }
         Some(out)
@@ -458,8 +603,7 @@ impl Cx<'_> {
         let mut ok = true;
         for p in pats {
             let hits = self.lookup(want, p, q.hierarchical, file, q.at)?;
-            if hits.is_empty() {
-                self.empty(what, p, file, q.at);
+            if hits.is_empty() && !self.empty(what, p, file, q.at) {
                 ok = false;
             }
             out.extend(hits);
@@ -743,6 +887,9 @@ fn describe(q: &Query) -> String {
     if !q.patterns.is_empty() {
         out.push(' ');
         out.push_str(&q.patterns.join(" "));
+    }
+    if let Some(f) = &q.filter {
+        let _ = write!(out, " -filter {{{f}}}");
     }
     for (flag, list) in [
         ("-clock", &q.reg_clocks),

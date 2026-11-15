@@ -114,6 +114,9 @@ pub struct Exception {
     pub from: PointSet,
     /// The pins the paths pass, one set per `-through`, in order.
     pub through: Vec<PointSet>,
+    /// The transition the data has at the pins of each `-through` set (`-rise_through` and
+    /// `-fall_through`; `Both` for `-through`), in the order of `through`.
+    pub through_rf: Vec<RiseFall>,
     /// Where the paths end; empty for any end.
     pub to: PointSet,
     /// The position of the command among the exception commands.
@@ -181,6 +184,9 @@ pub type Entry = (u32, u32);
 pub struct ExcIndex {
     /// Whether each vertex is in a `-through` list of a tracked exception.
     thru: Vec<bool>,
+    /// The vertices in a `-through` list that names a transition: a tag that passes one splits
+    /// by the transition.
+    thru_split: BTreeSet<u32>,
     /// The tracked exceptions without `-from`: every launch starts in them.
     from_all: Vec<u32>,
     /// The tracked exceptions by the clocks of their `-from`.
@@ -235,9 +241,12 @@ impl ExcIndex {
                 for &v in e.from.pins.iter().chain(&e.from.cell_pins) {
                     x.from_pin.entry(v).or_default().push(i);
                 }
-                for t in &e.through {
+                for (t, rf) in e.through.iter().zip(&e.through_rf) {
                     for &v in t.pins.iter().chain(&t.cell_pins) {
                         x.thru[v.0 as usize] = true;
+                        if *rf != RiseFall::Both {
+                            x.thru_split.insert(v.0);
+                        }
                     }
                 }
             } else {
@@ -266,6 +275,10 @@ impl ExcIndex {
                 .map(|&o| self.thru.get(o as usize).copied().unwrap_or(false))
                 .collect();
         }
+        self.thru_split = std::mem::take(&mut self.thru_split)
+            .into_iter()
+            .map(|v| crate::graph::renumber::renamed(new_of, v))
+            .collect();
         for map in [&mut self.from_pin, &mut self.to_pin] {
             *map = std::mem::take(map)
                 .into_iter()
@@ -288,6 +301,13 @@ impl ExcIndex {
     #[must_use]
     pub fn is_through(&self, v: u32) -> bool {
         self.thru.get(v as usize).copied().unwrap_or(false)
+    }
+
+    /// Whether a `-through` list that names a transition has vertex `v`: a tag that passes it
+    /// splits by the transition of the data there.
+    #[must_use]
+    pub fn splits(&self, v: u32) -> bool {
+        self.thru_split.contains(&v)
     }
 
     /// Whether input port `v` launches a path with no launch clock.
@@ -330,17 +350,23 @@ impl ExcIndex {
 
     /// The state `state` after the path passes vertex `v`, or `None` when it stays as it is.
     #[must_use]
-    pub fn step(&self, list: &[Exception], state: &[Entry], v: u32) -> Option<Vec<Entry>> {
+    pub fn step(&self, list: &[Exception], state: &[Entry], v: u32, rf: Rf) -> Option<Vec<Entry>> {
         if !self.is_through(v) {
             return None;
         }
         let mut out: Option<Vec<Entry>> = None;
         for (i, &(e, pos)) in state.iter().enumerate() {
             let ex = &list[e as usize];
-            if ex
-                .through
-                .get(pos as usize)
-                .is_some_and(|t| t.has_pin(VertexId(v)))
+            let edge = match ex.through_rf.get(pos as usize) {
+                Some(RiseFall::Rise) => rf == Rf::Rise,
+                Some(RiseFall::Fall) => rf == Rf::Fall,
+                _ => true,
+            };
+            if edge
+                && ex
+                    .through
+                    .get(pos as usize)
+                    .is_some_and(|t| t.has_pin(VertexId(v)))
             {
                 out.get_or_insert_with(|| state.to_vec())[i].1 = pos + 1;
             }
@@ -453,10 +479,6 @@ impl Cx<'_> {
     /// check. A list whose objects were all left out matches nothing, so the exception is
     /// dropped (never read as an empty list, which would match every path).
     pub(super) fn exception(&mut self, k: &Constraint, r: &mut Resolved, c: &ExcCmd<'_>) {
-        if c.path.through_rf.iter().any(|rf| *rf != RiseFall::Both) {
-            self.unresolved(k, "a rising or falling `-through` point");
-            return;
-        }
         let order = self.exc_order;
         self.exc_order += 1;
         let mut lists = vec![
@@ -497,6 +519,7 @@ impl Cx<'_> {
                 kind,
                 check,
                 rf: c.rf,
+                through_rf: c.path.through_rf.clone(),
                 from: from.clone(),
                 through: through.clone(),
                 to: to.clone(),

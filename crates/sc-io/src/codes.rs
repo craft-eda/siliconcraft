@@ -357,6 +357,10 @@ pub const SDC0021: Code = Code::error("SDC0021");
 pub const SDC0022: Code = Code::note("SDC0022");
 /// An SDC flag given more than once, read as given once (note).
 pub const SDC0023: Code = Code::note("SDC0023");
+/// An SDC command that the flow leaves out (warning).
+pub const SDC0024: Code = Code::warning("SDC0024");
+/// A skip of the flow whose line is not the start of a command (error).
+pub const SDC0025: Code = Code::error("SDC0025");
 
 /// Verilog syntax error.
 pub const VLG0001: Code = Code::error("VLG0001");
@@ -1672,6 +1676,26 @@ pub const CODES: &[CodeInfo] = &[
                       option with a value that is given twice is `SDC0014`. Severity: note.",
     },
     CodeInfo {
+        code: SDC0024,
+        summary: "SDC command left out by the flow",
+        explanation: "The flow that reads the file names a command of it, by file and line, \
+                      that is not read: the file stays as the upstream wrote it and the \
+                      command has no effect. The message gives the line and the reason of the \
+                      flow. It is a warning because the constraint is missing from the \
+                      timing. Remove the skip when the reader or the design can handle the \
+                      command. Severity: warning.",
+    },
+    CodeInfo {
+        code: SDC0025,
+        summary: "skip of the flow that matches no command",
+        explanation: "The flow names a line of an SDC file to leave out, and no command of \
+                      the file starts on that line (the file changed, the line is inside a \
+                      command or in a comment, or the command is in a branch that is not \
+                      read). Nothing is skipped, so the skip would hide a change of the file. \
+                      The message gives the line and the reason. Correct the line. \
+                      Severity: error.",
+    },
+    CodeInfo {
         code: VLG0001,
         summary: "Verilog syntax error",
         explanation: "The Verilog text breaks the syntax: an unclosed comment, string or \
@@ -2004,6 +2028,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 219);
+        assert_eq!(CODES.len(), 221);
     }
 }

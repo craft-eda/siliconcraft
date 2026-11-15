@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use sc_api::diag::Diagnostic;
 
 use super::tags::{ExcState, Tag, TagTable};
-use super::{Arr, Env, LevelOut, VOut, merge_into};
+use super::{Arr, Env, LevelOut, NAN_ARR, VOut, merge_into};
 use crate::codes::{EXC_STATES_OVER, INVARIANT};
 use crate::cons::Resolved;
 use crate::cons::paths::Entry;
@@ -133,43 +133,72 @@ pub(crate) fn settle(env: &Env<'_>, tags: &TagTable, out: &mut VOut, v: u32) {
     if !x.is_through(v) {
         return;
     }
+    let split = x.splits(v);
     let old = std::mem::take(&mut out.tags);
-    let mut moved: BTreeMap<ExcState, ExcState> = BTreeMap::new();
+    // The state a tag moves to, by its state and the transition at the vertex (`None` when the
+    // transitions do not matter at this vertex).
+    let mut moved: BTreeMap<(ExcState, Option<Rf>), ExcState> = BTreeMap::new();
     let mut pending: BTreeMap<Vec<Entry>, ExcState> = out
         .states
         .iter()
         .enumerate()
         .map(|(k, e)| (e.clone(), ExcState(PENDING | u32::try_from(k).unwrap_or(0))))
         .collect();
+    let mut state_of = |out: &mut VOut, exc: ExcState, rf: Option<Rf>| -> ExcState {
+        if let Some(&s) = moved.get(&(exc, rf)) {
+            return s;
+        }
+        let s = match x.step(
+            &env.res.exceptions,
+            entries(tags, &out.states, exc),
+            v,
+            rf.unwrap_or(Rf::Rise),
+        ) {
+            None => exc,
+            Some(e) => match tags.states().id_of(&e) {
+                Some(s) => s,
+                None => *pending.entry(e.clone()).or_insert_with(|| {
+                    out.states.push(e);
+                    ExcState(PENDING | u32::try_from(out.states.len() - 1).unwrap_or(0))
+                }),
+            },
+        };
+        moved.insert((exc, rf), s);
+        s
+    };
     let mut new: Vec<(Tag, Arr)> = Vec::with_capacity(old.len());
     let mut at: BTreeMap<Tag, usize> = BTreeMap::new();
-    for (mut t, a) in old {
-        t.exc = if let Some(&s) = moved.get(&t.exc) {
-            s
-        } else {
-            let s = match x.step(&env.res.exceptions, entries(tags, &out.states, t.exc), v) {
-                None => t.exc,
-                Some(e) => match tags.states().id_of(&e) {
-                    Some(s) => s,
-                    None => *pending.entry(e.clone()).or_insert_with(|| {
-                        out.states.push(e);
-                        ExcState(PENDING | u32::try_from(out.states.len() - 1).unwrap_or(0))
-                    }),
-                },
-            };
-            moved.insert(t.exc, s);
-            s
-        };
-        if let Some(&i) = at.get(&t) {
-            let cur = &mut new[i].1;
-            for el in El::ALL {
-                for rf in Rf::ALL {
-                    merge_into(el, &mut cur[el.idx()][rf.idx()], a[el.idx()][rf.idx()]);
+    for (t0, a0) in old {
+        // The tags the tag becomes: one, or two when a path that rises at the vertex and one
+        // that falls there are in different states afterwards.
+        let mut parts: Vec<(Option<Rf>, Arr)> = Vec::with_capacity(2);
+        if split && state_of(out, t0.exc, Some(Rf::Rise)) != state_of(out, t0.exc, Some(Rf::Fall)) {
+            for rf in Rf::ALL {
+                let mut only = NAN_ARR;
+                for el in El::ALL {
+                    only[el.idx()][rf.idx()] = a0[el.idx()][rf.idx()];
+                }
+                if only.iter().flatten().any(|x| !x.is_nan()) {
+                    parts.push((Some(rf), only));
                 }
             }
         } else {
-            at.insert(t, new.len());
-            new.push((t, a));
+            parts.push((None, a0));
+        }
+        for (rf, a) in parts {
+            let mut t = t0;
+            t.exc = state_of(out, t0.exc, rf);
+            if let Some(&i) = at.get(&t) {
+                let cur = &mut new[i].1;
+                for el in El::ALL {
+                    for rf in Rf::ALL {
+                        merge_into(el, &mut cur[el.idx()][rf.idx()], a[el.idx()][rf.idx()]);
+                    }
+                }
+            } else {
+                at.insert(t, new.len());
+                new.push((t, a));
+            }
         }
     }
     out.tags = new;
@@ -263,7 +292,7 @@ impl Stepper<'_> {
     /// The tag that `tag` becomes at vertex `v`: the same unless `v` moves its state on;
     /// `None` when that tag does not exist.
     #[must_use]
-    pub fn at(&self, tag: TagId, v: usize) -> Option<TagId> {
+    pub fn at(&self, tag: TagId, v: usize, rf: Rf) -> Option<TagId> {
         let index = &self.res.exc_index;
         let vertex = u32::try_from(v).ok()?;
         if !index.is_through(vertex) {
@@ -271,7 +300,7 @@ impl Stepper<'_> {
         }
         let old = self.tags.get(tag)?;
         let state = self.tags.states().get(old.exc)?;
-        match index.step(&self.res.exceptions, state, vertex) {
+        match index.step(&self.res.exceptions, state, vertex, rf) {
             None => Some(tag),
             Some(next) => {
                 let exc = self.tags.states().id_of(&next)?;

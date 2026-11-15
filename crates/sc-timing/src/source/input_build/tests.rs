@@ -669,10 +669,9 @@ fn full_vectors_preserve_dead_gaps_disconnected_fanout_many_unused_and_weak_rule
             panic!("input failed");
         };
         let net = &input.nets[0];
+        // A strong driver, else the weak port (a port drives before a weak pin of a cell does).
         let driver = if strong {
             width + weak
-        } else if weak > 0 {
-            width
         } else {
             snap.design.pins.len() as usize
         };

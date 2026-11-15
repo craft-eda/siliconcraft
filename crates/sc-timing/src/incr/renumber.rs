@@ -262,6 +262,9 @@ impl Timer {
         for (v, _) in &mut res.clock_sources {
             *v = vid(new_of, *v);
         }
+        for s in &mut res.sense {
+            s.vertex = vid(new_of, s.vertex);
+        }
         for c in &mut res.clocks {
             for v in &mut c.sources {
                 *v = vid(new_of, *v);

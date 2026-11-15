@@ -16,7 +16,7 @@
 //! such a driver is on the net, every `inout` pin is a sink. Two drivers of the first kind are
 //! `TIM0104`; a model of tri-state buses is #198.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
 use sc_api::diag::Diagnostic;
@@ -55,9 +55,12 @@ pub struct NetlistSource {
     /// Hierarchy and numbering built by the common borrowed materializer.
     pub(super) flat: FlatNetlist,
     /// Exact names by kind, built on the first literal lookup.
-    literal: [OnceLock<HashMap<String, Vec<ObjRef>>>; 5],
+    literal: [OnceLock<BTreeMap<String, Vec<ObjRef>>>; 5],
     /// The live design nets of each flat net, ascending, built on the first use.
     members: OnceLock<Vec<Vec<u32>>>,
+    /// The flat nets of the pins of module instances by name, built on the first lookup of
+    /// one and dropped by every topology edit.
+    hier: OnceLock<BTreeMap<String, Vec<u32>>>,
     /// The joins across module boundaries, made on the first topology edit that touches them.
     boundary: Option<Boundary>,
 }
@@ -139,6 +142,7 @@ impl NetlistSource {
             flat,
             literal: Default::default(),
             members: OnceLock::new(),
+            hier: OnceLock::new(),
             boundary: None,
         })
     }
@@ -156,6 +160,7 @@ impl NetlistSource {
             flat,
             literal: Default::default(),
             members: OnceLock::new(),
+            hier: OnceLock::new(),
             boundary: None,
         })
     }
@@ -299,6 +304,7 @@ impl NetlistSource {
     ) -> Option<NetEdit> {
         let (added, removed) = (&topo.added, &topo.removed);
         let new = &snap.design;
+        self.hier = OnceLock::new();
         // The names that go, read before the rows go.
         let mut gone: Vec<(QueryKind, ObjRef, String)> =
             removed.iter().flat_map(|&i| self.edit_objects(i)).collect();
@@ -577,7 +583,7 @@ impl NetlistSource {
             let Some(mine) = self.literal[kind as usize].get() else {
                 continue;
             };
-            let sorted = |m: &HashMap<String, Vec<ObjRef>>| -> std::collections::BTreeMap<String, Vec<ObjRef>> {
+            let sorted = |m: &BTreeMap<String, Vec<ObjRef>>| -> BTreeMap<String, Vec<ObjRef>> {
                 m.iter()
                     .map(|(k, v)| {
                         let mut v = v.clone();
@@ -586,7 +592,7 @@ impl NetlistSource {
                     })
                     .collect()
             };
-            let mut theirs: HashMap<String, Vec<ObjRef>> = HashMap::new();
+            let mut theirs: BTreeMap<String, Vec<ObjRef>> = BTreeMap::new();
             for (name, o) in fresh.named_objects(kind) {
                 theirs.entry(name).or_default().push(o);
             }
@@ -812,31 +818,100 @@ impl ObjectIndex for NetlistSource {
                 ),
             )
         };
+        // The exact names, sorted: a literal is a lookup, and the names a pattern can match start
+        // with its literal prefix, which is a range of them.
+        let map = self.literal[kind as usize].get_or_init(|| {
+            let mut m = BTreeMap::new();
+            for (name, o) in self.named_objects(kind) {
+                m.entry(name).or_insert_with(Vec::new).push(o);
+            }
+            m
+        });
         if let Some(lit) = pattern.literal() {
             // One step for the lookup, however many names there are.
             *budget = budget.checked_sub(1).ok_or_else(out_of_steps)?;
-            let slot = &self.literal[kind as usize];
-            let map = slot.get_or_init(|| {
-                let mut m = HashMap::new();
-                for (name, o) in self.named_objects(kind) {
-                    m.entry(name).or_insert_with(Vec::new).push(o);
-                }
-                m
-            });
             let mut hits = map.get(&lit).cloned().unwrap_or_default();
             hits.sort_unstable();
             hits.dedup();
             return Ok(hits);
         }
+        let prefix = pattern.literal_prefix();
         let mut hits = Vec::new();
-        for (name, o) in self.named_objects(kind) {
-            match pattern.matches(&name, budget) {
-                Some(true) => hits.push(o),
+        let names: Box<dyn Iterator<Item = (&String, &Vec<ObjRef>)> + '_> = if prefix.is_empty() {
+            Box::new(map.iter())
+        } else {
+            Box::new(
+                map.range(prefix.clone()..)
+                    .take_while(|(k, _)| k.starts_with(&prefix)),
+            )
+        };
+        for (name, objs) in names {
+            match pattern.matches(name, budget) {
+                Some(true) => hits.extend(objs.iter().copied()),
                 Some(false) => {}
                 None => return Err(out_of_steps()),
             }
         }
         // A net found by several member names is reported once.
+        hits.sort_unstable();
+        hits.dedup();
+        Ok(hits)
+    }
+
+    fn hier_pins(&self, pattern: &Pattern, budget: &mut u64) -> Result<Vec<ObjRef>, Diagnostic> {
+        let out_of_steps = || {
+            Diagnostic::new(
+                LOOKUP_BUDGET,
+                format!(
+                    "matching the pattern `{}` took more steps than the budget of the lookup \
+                     allows",
+                    pattern.as_str()
+                ),
+            )
+        };
+        let map = self.hier.get_or_init(|| {
+            let mut m: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+            for p in 0..self.flat.pin_base {
+                if !*self.d.pins.alive.get(p) || self.leaf_pin(p).is_some() {
+                    continue;
+                }
+                let Some(net) = *self.d.pins.net.get(p) else {
+                    continue;
+                };
+                let flat = self.flat.flat_net[net.raw() as usize];
+                if flat != NONE {
+                    // A bit of a vector port is named with its bit, as in the constraints.
+                    let mut name = self.pin_name(SrcPin(p));
+                    if let Some(b) = self.d.pins.bit_of(sc_core::id::PinId::new(p)) {
+                        name = format!("{name}[{b}]");
+                    }
+                    m.entry(name).or_default().push(flat);
+                }
+            }
+            m
+        });
+        let mut hits: Vec<ObjRef> = Vec::new();
+        if let Some(lit) = pattern.literal() {
+            *budget = budget.checked_sub(1).ok_or_else(out_of_steps)?;
+            hits.extend(map.get(&lit).into_iter().flatten().map(|&n| ObjRef::Net(n)));
+        } else {
+            let prefix = pattern.literal_prefix();
+            let names: Box<dyn Iterator<Item = (&String, &Vec<u32>)> + '_> = if prefix.is_empty() {
+                Box::new(map.iter())
+            } else {
+                Box::new(
+                    map.range(prefix.clone()..)
+                        .take_while(|(k, _)| k.starts_with(&prefix)),
+                )
+            };
+            for (name, nets) in names {
+                match pattern.matches(name, budget) {
+                    Some(true) => hits.extend(nets.iter().map(|&n| ObjRef::Net(n))),
+                    Some(false) => {}
+                    None => return Err(out_of_steps()),
+                }
+            }
+        }
         hits.sort_unstable();
         hits.dedup();
         Ok(hits)

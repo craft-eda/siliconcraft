@@ -600,11 +600,36 @@ impl Timer {
             }
         });
         let kinds: Vec<PinKind> = sc_kernel::map_range(nv, |v| info[v].kind);
-        drop(input);
         // Constants: case analysis, then the values through the logic. Before the resolution,
         // which reads the disabled arcs.
-        let (seeds, sd) = crate::cons::case_analysis(cons, src.objects(), &graph, &lib, Some(libs))
-            .map_err(|ds| first_error(&ds))?;
+        let case =
+            crate::cons::case_analysis(cons, src.objects(), &graph, &lib, Some(libs), Some(&input));
+        let (seeds, sd) = match case {
+            Ok(ok) => ok,
+            Err(case_diags) => {
+                // The values of the case analysis are not applied; the resolution still runs,
+                // so that one pass reports every problem of the constraints.
+                let clk_cx = ClockCx {
+                    names: src.names(),
+                    kinds: &kinds,
+                    topo: Some(&input),
+                };
+                let rest = match crate::cons::resolve_logged(
+                    cons,
+                    src.objects(),
+                    &graph,
+                    &lib,
+                    Some(libs),
+                    clk_cx,
+                ) {
+                    Ok((_, d, _)) | Err(d) => d,
+                };
+                return Err(problems_error(
+                    cons,
+                    case_diags.into_iter().chain(rest).collect(),
+                ));
+            }
+        };
         diags.extend(sd);
         diags.extend(constant_notes(
             &crate::constants::propagate(&mut graph, &lib, &info, &seeds),
@@ -614,11 +639,13 @@ impl Timer {
         let clk_cx = ClockCx {
             names: src.names(),
             kinds: &kinds,
+            topo: Some(&input),
         };
         let (mut res, rd, qlog) =
             crate::cons::resolve_logged(cons, src.objects(), &graph, &lib, Some(libs), clk_cx)
-                .map_err(|ds| first_error(&ds))?;
+                .map_err(|ds| problems_error(cons, ds))?;
         diags.extend(rd);
+        drop(input);
 
         // The clock network, which also makes the waveforms of the generated clocks. Serial: one
         // clock at a time in clock order, a generated clock needs its master; the work is the
@@ -2075,6 +2102,42 @@ fn checks_not_done(
         }
     }
     out
+}
+
+/// The error of a failed resolution: the first error, with every diagnostic of the resolution
+/// (the case analysis and the rest, in the order of the constraints) kept as its related
+/// diagnostics. A caller that reports all of them uses [`problems`].
+fn problems_error(cons: &sc_db::constraints::Constraints, mut ds: Vec<Diagnostic>) -> Diagnostic {
+    let rank = |d: &Diagnostic| match d.locations.first() {
+        Some(sc_api::diag::Location::Span { file, start, .. }) => (
+            cons.files
+                .iter()
+                .position(|f| f == file)
+                .unwrap_or(usize::MAX),
+            *start,
+        ),
+        _ => (usize::MAX, 0),
+    };
+    ds.sort_by_key(rank);
+    first_error(&ds).with_related(&ds)
+}
+
+/// The diagnostics of a failed resolution other than the error that stands for it, in the
+/// order of the constraints, and that error without them. A caller emits the first and returns
+/// the second.
+#[must_use]
+pub fn problems(mut error: Diagnostic) -> (Vec<Diagnostic>, Diagnostic) {
+    let list = error.take_related();
+    let mut dropped = false;
+    let others = list
+        .into_iter()
+        .filter(|d| {
+            let same = !dropped && d.code() == error.code() && d.message == error.message;
+            dropped |= same;
+            !same
+        })
+        .collect();
+    (others, error)
 }
 
 fn first_error(ds: &[Diagnostic]) -> Diagnostic {

@@ -155,7 +155,16 @@ fn timer_with(ctx: &mut Ctx, model: Option<&Buffered>) -> Result<Timer, Diagnost
     let wire = WireKnobs::from_values(&ctx.env.knobs)?;
     let snap = ctx.db.snapshot();
     let build = ctx.env.live.phase("build");
-    let (mut t, notes) = Timer::new_buffered(&snap, &knobs, &wire, model, &ctx.env.job)?;
+    let (mut t, notes) =
+        Timer::new_buffered(&snap, &knobs, &wire, model, &ctx.env.job).map_err(|e| {
+            // A failed resolution of the constraints gives all its diagnostics, not the first
+            // alone; the error that stands for it comes last.
+            let (others, first) = sc_timing::timer::problems(e);
+            for d in others {
+                ctx.env.emit(d);
+            }
+            first
+        })?;
     drop(build);
     let _update = ctx.env.live.phase("update");
     for n in notes {

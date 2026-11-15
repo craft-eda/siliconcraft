@@ -17,8 +17,8 @@ use super::query::{Obj, Want};
 use super::units::span;
 use super::{Cx, IoDelay, PortDrive, PortSlew, Resolved, els, rfs};
 use crate::codes::{
-    DRIVE_NO_SLEW, DRIVING_CELL_UNKNOWN, DRIVING_PIN_UNCLEAR, INVARIANT, LOAD_NOT_PIN,
-    PORT_DIRECTION, PORT_NO_LOAD, PORT_NO_SLEW, REF_PIN_COUNT, REF_PIN_VIRTUAL,
+    DRIVE_NO_SLEW, DRIVING_CELL_UNKNOWN, DRIVING_PIN_UNCLEAR, INVARIANT, LIB_PIN_UNKNOWN,
+    LOAD_NOT_PIN, PORT_DIRECTION, PORT_NO_LOAD, PORT_NO_SLEW, REF_PIN_COUNT, REF_PIN_VIRTUAL,
 };
 use crate::delay::PackedLib;
 use crate::source::{ObjRef, PinKind, QueryKind};
@@ -64,6 +64,45 @@ pub(super) struct DrivingCell<'a> {
     pub(super) library: Option<&'a str>,
     pub(super) pin: Option<&'a str>,
     pub(super) from_pin: Option<&'a str>,
+}
+
+/// The capacitance in fF of the pin `library/cell/pin`. The error is what is wrong.
+fn lib_pin_cap(
+    libs: Option<&LibSet>,
+    lib: &PackedLib,
+    text: &str,
+    mm: MinMax,
+) -> Result<f64, String> {
+    let parts: Vec<&str> = text.split('/').collect();
+    let [library, cell, pin] = parts[..] else {
+        return Err("write the library pin as `library/cell/pin`".to_owned());
+    };
+    let libs = libs.ok_or_else(|| "the design has no libraries".to_owned())?;
+    let id = libs
+        .cell(cell)
+        .ok_or_else(|| format!("no library cell `{cell}`"))?;
+    let have = &libs.libs[libs.lib_of(id).0].library.name;
+    if have != library {
+        return Err(format!(
+            "cell `{cell}` is in library `{have}`, not in `{library}`"
+        ));
+    }
+    let m = libs.master(id);
+    let i = m
+        .pins
+        .iter()
+        .position(|p| p.name == pin)
+        .ok_or_else(|| format!("cell `{cell}` has no pin `{pin}`"))?;
+    let i = u16::try_from(i).map_err(|_| format!("cell `{cell}` has too many pins"))?;
+    let (r, f) = (
+        lib.pin_cap_ff(id, i, Rf::Rise),
+        lib.pin_cap_ff(id, i, Rf::Fall),
+    );
+    Ok(if mm == MinMax::Min {
+        r.min(f)
+    } else {
+        r.max(f)
+    })
 }
 
 /// A library cell with the pin indices of an arc from `from_pin` to `to_pin`.
@@ -363,6 +402,41 @@ impl Cx<'_> {
         specs: &[ObjSpec],
     ) {
         let ff = self.ff(value, k.file, k.at);
+        self.set_load_ff(k, ff, mm, kind, specs);
+    }
+
+    /// `set_load` with the capacitance of a library pin (`load_of library/cell/pin`): the larger
+    /// of the rise and the fall capacitance of the pin for a maximum load, the smaller for a
+    /// minimum load.
+    pub(super) fn set_load_of(
+        &mut self,
+        k: &Constraint,
+        lib_pin: &str,
+        mm: MinMax,
+        kind: LoadKind,
+        specs: &[ObjSpec],
+    ) {
+        let ff = match lib_pin_cap(self.libs, self.lib, lib_pin, mm) {
+            Ok(ff) => Some(ff),
+            Err(why) => {
+                self.diags.push(
+                    Diagnostic::new(LIB_PIN_UNKNOWN, format!("load_of {lib_pin}: {why}"))
+                        .at(span(self.cons, k.file, k.at)),
+                );
+                None
+            }
+        };
+        self.set_load_ff(k, ff, mm, kind, specs);
+    }
+
+    fn set_load_ff(
+        &mut self,
+        k: &Constraint,
+        ff: Option<f64>,
+        mm: MinMax,
+        kind: LoadKind,
+        specs: &[ObjSpec],
+    ) {
         let objs = self.object_list(
             specs,
             k.file,

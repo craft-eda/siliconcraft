@@ -48,6 +48,9 @@ pub struct QueryLog {
     parsed: Vec<(QueryKind, Pattern)>,
     /// The objects the lookups returned.
     found: BTreeSet<ObjRef>,
+    /// A query read the connectivity (`-of_objects`, `-filter`): any edit of the topology can
+    /// change the result.
+    relational: bool,
 }
 
 impl QueryLog {
@@ -78,6 +81,12 @@ impl QueryLog {
             .iter()
             .filter(|(k, _)| *k == kind)
             .any(|(_, p)| p.matches(name, &mut steps).unwrap_or(true))
+    }
+
+    /// Whether a query read the connectivity of the netlist.
+    #[must_use]
+    pub fn relational(&self) -> bool {
+        self.relational
     }
 
     /// Whether a lookup returned `obj`.
@@ -117,10 +126,14 @@ impl QueryLog {
     }
 }
 
-/// An object index that writes down the lookups made through it.
+/// An object index that writes down the lookups made through it, and gives the answer of a
+/// lookup it has made already without matching again: the walks over the commands, and the
+/// commands themselves, repeat the same queries.
 pub(super) struct Recording<'a> {
     inner: &'a dyn ObjectIndex,
     log: Mutex<QueryLog>,
+    /// The answers by kind and pattern text; a hierarchy pin lookup has its own.
+    answers: Mutex<std::collections::HashMap<(QueryKind, String, bool), Vec<ObjRef>>>,
 }
 
 impl<'a> Recording<'a> {
@@ -128,7 +141,48 @@ impl<'a> Recording<'a> {
         Recording {
             inner,
             log: Mutex::new(QueryLog::default()),
+            answers: Mutex::new(std::collections::HashMap::new()),
         }
+    }
+
+    /// The answer of an earlier lookup, which costs one step.
+    fn answered(
+        &self,
+        key: &(QueryKind, String, bool),
+        budget: &mut u64,
+    ) -> Result<Option<Vec<ObjRef>>, Diagnostic> {
+        let answers = self
+            .answers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(found) = answers.get(key) else {
+            return Ok(None);
+        };
+        *budget = budget.checked_sub(1).ok_or_else(|| {
+            Diagnostic::new(
+                crate::codes::LOOKUP_BUDGET,
+                format!(
+                    "matching the pattern `{}` took more steps than the budget of the lookup \
+                     allows",
+                    key.1
+                ),
+            )
+        })?;
+        Ok(Some(found.clone()))
+    }
+
+    fn remember(&self, key: (QueryKind, String, bool), found: &[ObjRef]) {
+        self.answers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key, found.to_vec());
+    }
+
+    pub(super) fn mark_relational(&self) {
+        self.log
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .relational = true;
     }
 
     pub(super) fn into_log(self) -> QueryLog {
@@ -149,11 +203,31 @@ impl ObjectIndex for Recording<'_> {
         pattern: &Pattern,
         budget: &mut u64,
     ) -> Result<Vec<ObjRef>, Diagnostic> {
+        let key = (kind, pattern.as_str().to_owned(), false);
+        if let Some(found) = self.answered(&key, budget)? {
+            return Ok(found);
+        }
         let found = self.inner.find(kind, pattern, budget)?;
+        self.remember(key, &found);
         self.log
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .record(kind, pattern, &found);
+        Ok(found)
+    }
+
+    fn hier_pins(&self, pattern: &Pattern, budget: &mut u64) -> Result<Vec<ObjRef>, Diagnostic> {
+        let key = (QueryKind::Pin, pattern.as_str().to_owned(), true);
+        if let Some(found) = self.answered(&key, budget)? {
+            return Ok(found);
+        }
+        let found = self.inner.hier_pins(pattern, budget)?;
+        self.remember(key, &found);
+        // A hierarchy pin is a pin of the constraints: the lookup is logged as a pin lookup.
+        self.log
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .record(QueryKind::Pin, pattern, &found);
         Ok(found)
     }
 
@@ -171,5 +245,70 @@ impl ObjectIndex for Recording<'_> {
 
     fn lib_cell(&self, cell: u32) -> Option<LibCellId> {
         self.inner.lib_cell(cell)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::*;
+
+    /// An index that finds one object for every pattern, costs ten steps and counts its calls.
+    struct Counting(AtomicU32);
+
+    impl ObjectIndex for Counting {
+        fn kinds(&self) -> ObjKinds {
+            ObjKinds::none().with(QueryKind::Pin)
+        }
+        fn find(
+            &self,
+            _: QueryKind,
+            _: &Pattern,
+            budget: &mut u64,
+        ) -> Result<Vec<ObjRef>, Diagnostic> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            *budget -= 10;
+            Ok(vec![ObjRef::Pin(SrcPin(7))])
+        }
+        fn name(&self, _: ObjRef) -> String {
+            String::new()
+        }
+        fn all_names(&self, _: ObjRef) -> Vec<String> {
+            Vec::new()
+        }
+        fn port_kind(&self, _: SrcPin) -> Option<PinKind> {
+            None
+        }
+        fn lib_cell(&self, _: u32) -> Option<LibCellId> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_lookup_made_again_is_answered_from_the_first_and_costs_one_step() {
+        let inner = Counting(AtomicU32::new(0));
+        let rec = Recording::new(&inner);
+        let mut budget = 100;
+        let p = Pattern::parse("a*");
+        let first = rec.find(QueryKind::Pin, &p, &mut budget).unwrap();
+        assert_eq!(budget, 90);
+        let again = rec.find(QueryKind::Pin, &p, &mut budget).unwrap();
+        assert_eq!((again, budget), (first, 89));
+        assert_eq!(inner.0.load(Ordering::SeqCst), 1);
+        // Another pattern and another kind are other lookups.
+        rec.find(QueryKind::Pin, &Pattern::parse("b*"), &mut budget)
+            .unwrap();
+        rec.find(QueryKind::Net, &p, &mut budget).unwrap();
+        assert_eq!(inner.0.load(Ordering::SeqCst), 3);
+        // The log has each pattern once.
+        let log = rec.into_log();
+        assert_eq!(log.sizes().0, 3);
+        // A repeat with no step left is the error of the budget.
+        let rec = Recording::new(&inner);
+        let mut budget = 10;
+        rec.find(QueryKind::Pin, &p, &mut budget).unwrap();
+        let e = rec.find(QueryKind::Pin, &p, &mut budget).unwrap_err();
+        assert_eq!(e.code().as_str(), crate::codes::LOOKUP_BUDGET.as_str());
     }
 }

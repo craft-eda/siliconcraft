@@ -965,6 +965,8 @@ pub(super) fn input_walk(
         )?;
     }
     a.charge(job, u64::from(flat.pin_base))?;
+    // The weak pins of cells come first in `weak`; those of ports follow (`weak_ports`).
+    let weak_ports = weak.len();
     for &p in &flat.ports {
         a.check(job, "source.input.port")?;
         let kind = match *d.ports.dir.get(p) {
@@ -996,7 +998,10 @@ pub(super) fn input_walk(
         )?;
     }
     let mut touched = a.vector(q, "touched")?;
-    for (f, pin) in weak {
+    // A bidirectional port drives its net before a bidirectional pin of a cell does: a pad is
+    // reached from the port. Else the lowest pin drives.
+    let (cells_weak, ports_weak) = weak.split_at(weak_ports);
+    for &(f, pin) in ports_weak.iter().chain(cells_weak) {
         a.check(job, "source.input.weak")?;
         if nets[f].driver.is_none() {
             nets[f].driver = Some(pin);
@@ -1057,7 +1062,7 @@ pub(super) fn input_walk(
 /// one makes its tables a row at a time. The records of the pins and ports in ID order; then
 /// the attached records grouped by net (`csr_from_pairs`, ascending within a net), and each net
 /// made from its row. A strong driver is the first in ID order and a weak pin drives only when
-/// the net has no strong driver and it is the first weak pin; every other pin is a sink, so the
+/// the net has no strong driver and it is the first weak port, else the first weak pin; every other pin is a sink, so the
 /// sinks stay ascending. Serial: the constants, one step per constant net. Memory: the input
 /// plus 12 bytes per pin for the grouping, at any thread count.
 #[allow(
@@ -1235,9 +1240,11 @@ pub(super) fn parallel_input(
             .find(|r| is_strong(r))
             .map(|r| r.id);
         let weak_driver = strong_driver.is_none().then(|| {
+            // A bidirectional port first, else the lowest bidirectional pin.
             row.iter()
                 .map(|&i| &pins[i as usize])
-                .find(|r| is_weak(r))
+                .filter(|r| is_weak(r))
+                .min_by_key(|r| (r.kind != PinKind::InOutPort, r.id))
                 .map(|r| r.id)
         });
         let driver = strong_driver.or(weak_driver.flatten());

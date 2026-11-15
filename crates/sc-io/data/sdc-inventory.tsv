@@ -507,7 +507,6 @@ variable	append_to_collection argument	extra	Tcl dialect command argument; the T
 collection	append_to_collection argument	extra	Tcl dialect command argument; the group of objects to add	
 get_clock	top	extra	Tcl dialect spelling of the clock query, not in SDC 2.2 Table 2; read as the query of the clocks	
 set_clock_sense	top	extra	Tcl dialect spelling of set_sense, not in SDC 2.2 Table 1; read as set_sense	
-gpo	top	extra	Tcl dialect command, not in SDC 2.2; read as the pins of the objects, get_pins -of_objects	
 load_of	top	extra	Tcl dialect command, not in SDC 2.2; the capacitance of a library pin written library/cell/pin	
 set_disable_clock_gating_check	top	extra	not in SDC 2.2; a command of the Tcl dialect that switches off the gating check of cells or pins	
 object_list	set_disable_clock_gating_check argument	extra	command argument of the Tcl dialect; the cells or pins	
