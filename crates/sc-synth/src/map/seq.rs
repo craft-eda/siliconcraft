@@ -1718,6 +1718,75 @@ mod tests {
         assert!(reserve(u32::MAX, &plans, u32::MAX).is_err());
     }
 
+    /// The builds of many registers priced with the chunks forced small (a chunk of one
+    /// literal or one register) and at several thread counts choose what one chunk chooses.
+    #[test]
+    fn the_pricing_does_not_depend_on_the_chunks_or_the_thread_count() {
+        use sc_bit::DffSpec;
+        use sc_kernel::determinism_check;
+        use std::sync::Arc;
+        let dir = sc_io::testdata::sky130_hd();
+        let file = |p: &std::path::Path| sc_libbuild::SourceFile {
+            bytes: std::fs::read(p).unwrap(),
+            path: p.display().to_string(),
+        };
+        let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "lef"))
+            .collect();
+        cells.sort();
+        let inputs = sc_libbuild::LibInputs {
+            liberty: file(&dir.join("sky130_fd_sc_hd__tt_025C_1v80.lib")),
+            tech_lef: file(&dir.join("sky130_fd_sc_hd__nom.tlef")),
+            cell_lefs: cells.iter().map(|p| file(p)).collect(),
+        };
+        let lib = sc_db::LoadedLib {
+            path: "sky130".to_owned(),
+            digest: [0; 32],
+            library: Arc::new(sc_libbuild::build(&inputs, "test").unwrap().library),
+        };
+        let set = sc_db::LibSet::from_libraries("tt", vec![lib]).unwrap();
+        let ml = MatchLib::new(&set, &crate::DontUse::none()).unwrap();
+        let mut ir = BitIr::new();
+        let m = ir.add_module("top");
+        let clk = ir.add_input(m, "clk", 0).unwrap();
+        let en = ir.add_input(m, "en", 0).unwrap();
+        let rst = ir.add_input(m, "rst", 0).unwrap();
+        let ins: Vec<Lit> = (0..8).map(|i| ir.add_input(m, "i", i).unwrap()).collect();
+        for k in 0..24_usize {
+            let a = ins[k % 8];
+            let b = ins[(k * 3 + 1) % 8];
+            let d = if k % 3 == 0 {
+                ir.xor(m, a, b, None).unwrap()
+            } else {
+                ir.and(m, a.not(), b, None).unwrap()
+            };
+            let spec = DffSpec {
+                clk,
+                d,
+                en: (k % 2 == 0).then_some(en),
+                async_ctrl: None,
+                sync_ctrl: (k % 4 < 2).then_some((rst, SetReset::Reset)),
+            };
+            let (_, q) = ir.dff(m, spec, "q", None).unwrap();
+            ir.add_output(m, "q", u32::try_from(k).unwrap(), q).unwrap();
+        }
+        let pending = map_seq_build(&mut ir, m, &ml, MAX_NODES).unwrap();
+        let nodes = ir.nodes_of(m);
+        let render = |chunk: u64| {
+            format!(
+                "{:?}",
+                pending.price_in(&ir, m, &ml, &nodes, (6, 8), &MinArea::new(&ml), chunk)
+            )
+        };
+        let want = render(u64::MAX);
+        assert_eq!(want.matches("SeqBinding").count(), 24, "{want}");
+        for chunk in [1, 3, TASK_COST] {
+            assert_eq!(determinism_check(|| render(chunk)), want, "chunk {chunk}");
+        }
+    }
+
     #[test]
     fn shared_logic_is_charged_once_over_its_registers() {
         use std::sync::Arc;
