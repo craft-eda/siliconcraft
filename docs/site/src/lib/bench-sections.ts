@@ -6,6 +6,10 @@ import { COMPARE_GROUPS } from "./bench-compare.ts";
 export interface Section {
   id: string;
   title: string;
+  /** The heading level; 2 when absent. */
+  level?: 3;
+  /** A heading with no component of its own: its sections are the h3 under it. */
+  headingOnly?: true;
 }
 
 /** The id Starlight gives a heading: lower case, runs of other characters as one dash. */
@@ -17,8 +21,20 @@ export const slug = (title: string): string =>
 
 const section = (title: string): Section => ({ id: slug(title), title });
 
-/** The sections of a flow stage page, in page order. */
-export const STAGE_SECTIONS: Section[] = ["Status", "Quality of results", "Per step", "Changes and the rest"].map(section);
+/** The sections of a flow stage page, in page order. Quality of results is a heading over the
+ *  timing of the stage and its key metrics. */
+export const STAGE_SECTIONS: Section[] = [
+  section("Status"),
+  { ...section("Quality of results"), headingOnly: true },
+  { ...section("Timing"), level: 3 },
+  { ...section("Key metrics"), level: 3 },
+  section("Per step"),
+  section("Changes and the rest"),
+];
+
+/** The sections of the page of one stage: elaboration has no timing. */
+export const stageSections = (stage: string): Section[] =>
+  STAGE_SECTIONS.filter((s) => s.id !== "timing" || stage !== "elaborate");
 
 /** The sections of the comparison page: status, one per part of the flow, the cost, the rest. */
 export const COMPARE_SECTIONS: (Section & { group?: string })[] = [

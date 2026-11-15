@@ -52,12 +52,12 @@ test("a metric with one run is bars and one with two runs is a trend", () => {
   const stage = getStage("placement");
   const one = splitCharts(stage, target("h", [run("a", "h", [row("d", { hpwl_dbu: 5, cells: 3 })])]));
   assert.deepEqual(one.trends.map((m) => m.key), []);
-  assert.deepEqual(one.bars.map((m) => m.key), ["hpwl_dbu", "cells", "wall_s", "max_rss_mib"]);
+  assert.deepEqual(one.bars.map((m) => m.key), ["hpwl_dbu", "cells"]);
   const two = splitCharts(
     stage,
     target("h", [run("a", "h", [row("d", { hpwl_dbu: 5 })]), run("b", "h", [row("d", { hpwl_dbu: 6 })])]),
   );
-  assert.deepEqual(two.trends.map((m) => m.key), ["hpwl_dbu", "wall_s", "max_rss_mib"]);
+  assert.deepEqual(two.trends.map((m) => m.key), ["hpwl_dbu"]);
   assert.deepEqual(two.bars.map((m) => m.key), []);
 });
 
@@ -85,12 +85,12 @@ test("the flow changes of a stage are listed with the first run that contains ea
 });
 
 test("time follows the host of the target and a size takes every host", () => {
-  const stage = getStage("placement");
+  const stage = getStage("elaborate");
   const split = splitCharts(
     stage,
-    target("h", [run("a", "other", [row("d", { hpwl_dbu: 5 })]), run("b", "h", [row("d", { hpwl_dbu: 6 })])]),
+    target("h", [run("a", "other", [row("d", { ops: 5 })]), run("b", "h", [row("d", { ops: 6 })])]),
   );
-  assert.deepEqual(split.trends.map((m) => m.key), ["hpwl_dbu"]);
+  assert.deepEqual(split.trends.map((m) => m.key), ["ops"]);
   assert.deepEqual(split.bars.map((m) => m.key), ["wall_s", "max_rss_mib"]);
 });
 
@@ -188,7 +188,7 @@ test("a registry metric reads the metrics of a row and is split like any chart",
     run("b", "h", [row("d", { metrics: { "repair.moves": 5, "buffer.moves": 1 } })]),
   ]);
   const split = splitCharts(stage, t, extra);
-  assert.deepEqual(split.trends.map((m) => m.key), ["wall_s", "max_rss_mib", "repair.moves"]);
+  assert.deepEqual(split.trends.map((m) => m.key), ["repair.moves"]);
   assert.deepEqual(split.bars.map((m) => m.key), ["buffer.moves"]);
   const data = trendData(t, extra);
   assert.deepEqual(data.values["repair.moves"], [[4, 5]]);
@@ -280,4 +280,9 @@ test("the targets of one name in several corpora are one target: runs of one com
   assert.equal(t.changed.from, "p1");
   const single = kitTargets("sc-elaborate", { "corpus/pulp": { targets: { "sc-elaborate": pulp } } });
   assert.equal(single[0]!.target, pulp, "one corpus: the target as it is");
+});
+
+test("the key metrics of a stage leave run time and memory to the run-time page, except elaboration, which it does not cover", () => {
+  const timed = STAGES.flatMap((s) => s.charts.filter((m) => m.hostBound).map((m) => `${s.id}: ${m.key}`));
+  assert.deepEqual(timed, ["elaborate: wall_s", "elaborate: max_rss_mib"]);
 });

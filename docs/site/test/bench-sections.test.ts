@@ -6,6 +6,7 @@ import {
   RUNTIME_GROUPS,
   RUNTIME_SECTIONS,
   STAGE_SECTIONS,
+  stageSections,
   type TocItem,
   slug,
   stepId,
@@ -30,7 +31,7 @@ function outline(mdx: string): { level: number; text: string; sections: string[]
 test("the ids of the sections are the slugs of their titles, readable and stable", () => {
   assert.deepEqual(
     STAGE_SECTIONS.map((s) => s.id),
-    ["status", "quality-of-results", "per-step", "changes-and-the-rest"],
+    ["status", "quality-of-results", "timing", "key-metrics", "per-step", "changes-and-the-rest"],
   );
   assert.deepEqual(
     RUNTIME_SECTIONS.map((s) => s.id),
@@ -45,10 +46,11 @@ test("every stage page has the stage sections as headings, each with its compone
   for (const [name, stage] of Object.entries(stages)) {
     const mdx = page(name);
     const o = outline(mdx);
-    assert.deepEqual(o.map((h) => h.text), STAGE_SECTIONS.map((s) => s.title), name);
-    assert.ok(o.every((h) => h.level === 2), name);
-    assert.deepEqual(o.map((h) => h.sections), STAGE_SECTIONS.map((s) => [s.id]), name);
-    assert.equal(mdx.split(`<BenchStage stage="${stage}"`).length - 1, STAGE_SECTIONS.length, name);
+    const want = stageSections(stage);
+    assert.deepEqual(o.map((h) => h.text), want.map((s) => s.title), name);
+    assert.deepEqual(o.map((h) => h.level), want.map((s) => s.level ?? 2), name);
+    assert.deepEqual(o.map((h) => h.sections), want.map((s) => (s.headingOnly ? [] : [s.id])), name);
+    assert.equal(mdx.split(`<BenchStage stage="${stage}"`).length - 1, want.filter((s) => !s.headingOnly).length, name);
   }
 });
 

@@ -12,7 +12,7 @@ import { COMPARE_SECTIONS, STAGE_SECTIONS } from "../lib/bench-sections.ts";
 type Props = { stage: Stage["id"]; section: string; compare?: undefined } | { compare: true; section: string; stage?: undefined };
 const { section } = Astro.props;
 const stage = Astro.props.stage === undefined ? undefined : getStage(Astro.props.stage);
-const known = (stage ? STAGE_SECTIONS : COMPARE_SECTIONS).map((s) => s.id);
+const known = (stage ? STAGE_SECTIONS.filter((s) => !s.headingOnly) : COMPARE_SECTIONS).map((s) => s.id);
 if (!known.includes(section)) throw new Error(`unknown section "${section}"; known: ${known.join(", ")}`);
 const entries = stage ? stageTargets(stage) : kitTargets(COMPARE_TARGET);
 ---
