@@ -2,7 +2,7 @@
 //! `PLC020x` wirelength model, `PLC030x` spectral transforms, `PLC031x` density model,
 //! `PLC040x` global placement solver, `PLC050x` mixed size, `PLC06xx` legalisation, `PLC070x`
 //! detailed placement (swap and re-ordering), `PLC075x` matching, `PLC080x` timing-driven
-//! weights, `PLC090x` wire demand. `PLC0404` and `PLC0901` to `PLC0903` are retired and never
+//! weights, `PLC090x` wire demand, `PLC10xx` row filling (`finish.fillers`). `PLC0404` and `PLC0901` to `PLC0903` are retired and never
 //! reused.
 
 use sc_api::diag::{Code, CodeInfo};
@@ -50,6 +50,23 @@ pub const ORIENTATION: Code = Code::error("PLC0105");
 pub const OVERLAP_TRUNCATED: Code = Code::note("PLC0106");
 /// The placement is not legal yet, reported by `place.check` with `require: report`.
 pub const NOT_LEGAL_YET: Code = Code::note("PLC0107");
+/// A row site is covered by no cell.
+pub const ROW_GAP: Code = Code::error("PLC0108");
+/// A row site is covered by more than one cell.
+pub const ROW_DOUBLE: Code = Code::error("PLC0109");
+/// A standard cell has no well tap cell within the tap distance.
+pub const TAP_FAR: Code = Code::error("PLC0110");
+/// `tap_distance_um` is not a positive length.
+pub const TAP_DISTANCE: Code = Code::error("PLC0111");
+/// `place.check` has no tap distance, so it makes no tap check.
+pub const NO_TAP_DISTANCE: Code = Code::note("PLC0112");
+
+/// A filler or decap master cannot fill the rows.
+pub const FILL_MASTER: Code = Code::error("PLC1001");
+/// A filler or decap instance name is taken.
+pub const FILL_NAME_TAKEN: Code = Code::error("PLC1002");
+/// Gaps narrower than the smallest filler stay empty.
+pub const FILL_GAP_LEFT: Code = Code::warning("PLC1003");
 
 /// The wirelength or gradient of a net is not finite.
 pub const NON_FINITE_WL: Code = Code::error("PLC0201");
@@ -293,6 +310,46 @@ pub const CODES: &[CodeInfo] = &[
         code: NOT_LEGAL_YET,
         summary: "placement not legal yet",
         explanation: "`place.check` ran with `require: report` on a placement with violations, as for an intermediate placement before legalisation. The message gives the count of each kind of violation that was found, and a lower bound where the overlap search stopped at its pair cap. The step succeeds. With `require: legal` the same violations are the errors `PLC0101` to `PLC0105`. Severity: note.",
+    },
+    CodeInfo {
+        code: ROW_GAP,
+        summary: "row site covered by no cell",
+        explanation: "`place.check` with `require_filled` found row sites that no placed instance covers, so a row has a gap that `finish.fillers` has not filled. The message gives the count of sites and the first locations. Severity: error.",
+    },
+    CodeInfo {
+        code: ROW_DOUBLE,
+        summary: "row site covered more than once",
+        explanation: "`place.check` with `require_filled` found row sites that more than one placed instance covers, for example a filler over a logic cell. The message gives the count of sites and the first locations. Severity: error.",
+    },
+    CodeInfo {
+        code: TAP_FAR,
+        summary: "standard cell far from a well tap cell",
+        explanation: "`place.check` with `tap_distance_um` found standard cells with no well tap cell (class CORE WELLTAP) in their row or an adjacent row within that horizontal distance between cell centres. The message gives the count and the first cells. Severity: error.",
+    },
+    CodeInfo {
+        code: TAP_DISTANCE,
+        summary: "tap distance is not a positive length",
+        explanation: "`tap_distance_um` of `place.check` is not a finite positive number, or does not fit the coordinates. Give the distance `floorplan.tapcells` used. Severity: error.",
+    },
+    CodeInfo {
+        code: NO_TAP_DISTANCE,
+        summary: "no tap distance to check",
+        explanation: "`place.check` has no tap distance for a design that has tap cells: `floorplan.tapcells` recorded none in the design (the taps were read from a DEF) and `tap_distance_um` is not given. The step makes no tap check. Give `tap_distance_um` to check taps that came from elsewhere. Severity: note.",
+    },
+    CodeInfo {
+        code: FILL_MASTER,
+        summary: "filler or decap master cannot fill the rows",
+        explanation: "A master named in `finish.fillers` is not a cell of the library set, is not of class CORE SPACER, has no width that is a whole number of sites, is not a cell of the site of every row, or does not allow the orientation of a row. The message names the master and the reason. Severity: error.",
+    },
+    CodeInfo {
+        code: FILL_NAME_TAKEN,
+        summary: "filler instance name is taken",
+        explanation: "The top module has an instance named `FILL_<row>_<k>` or `DECAP_<row>_<k>` already, for example from an earlier `finish.fillers` run that left gaps to fill. The message names it. Severity: error.",
+    },
+    CodeInfo {
+        code: FILL_GAP_LEFT,
+        summary: "gap narrower than the smallest filler",
+        explanation: "`finish.fillers` left row sites empty because the gap is narrower than the smallest filler master. The message gives the count of sites and the first locations; a filler master of one site closes every gap. Severity: warning.",
     },
     CodeInfo {
         code: NON_FINITE_WL,

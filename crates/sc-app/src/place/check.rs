@@ -3,13 +3,18 @@
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
+use sc_core::units::DbuPerMicron;
 use sc_kernel::Ctx;
 use sc_place::check::OVERLAP_PAIR_CAP;
-use sc_place::codes::{KINDS, NOT_LEGAL_YET, OVERLAP, OVERLAP_TRUNCATED};
+use sc_place::codes::{
+    KINDS, NO_TAP_DISTANCE, NOT_LEGAL_YET, OVERLAP, OVERLAP_TRUNCATED, ROW_DOUBLE, ROW_GAP,
+    TAP_DISTANCE, TAP_FAR,
+};
 use sc_place::{PlaceModel, Violation, check, hpwl};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::rowfill::{Layout, check_cover, check_taps, has_taps};
 use crate::registry::Registry;
 
 pub(super) fn add(reg: &mut Registry) {
@@ -34,6 +39,18 @@ pub struct PlaceCheckParams {
     /// Whether violations fail the step (`legal`) or are only reported (`report`). There is no
     /// default.
     pub require: Require,
+    /// When true, every row site must be covered by exactly one placed instance, as after
+    /// `place.fillers`: an uncovered site is `PLC0108`, a site covered twice `PLC0109`. Not
+    /// given: false.
+    #[serde(default)]
+    pub require_filled: Option<bool>,
+    /// The tap distance in microns, for tap cells that did not come from `floorplan.tapcells`
+    /// (a read DEF): every standard cell must have a well tap cell (class CORE WELLTAP) in its
+    /// row or an adjacent row at most this far away horizontally between the cell centres, else
+    /// `PLC0110`. Not given: the distance `floorplan.tapcells` recorded; with none recorded,
+    /// no tap check, and the note `PLC0112` when the design has tap cells.
+    #[serde(default)]
+    pub tap_distance_um: Option<f64>,
 }
 
 /// One kind of violation, folded.
@@ -62,6 +79,12 @@ pub struct PlaceChecked {
     pub nets: u64,
     /// The violations, by code; empty when the placement is legal.
     pub violations: Vec<ViolationOut>,
+    /// The row sites that no instance covers; 0 without `require_filled`.
+    pub row_gaps: u64,
+    /// The row sites that more than one instance covers; 0 without `require_filled`.
+    pub row_double: u64,
+    /// The standard cells too far from a well tap cell; 0 without `tap_distance_um`.
+    pub tap_far: u64,
 }
 
 fn out(v: &Violation) -> ViolationOut {
@@ -77,6 +100,97 @@ fn out(v: &Violation) -> ViolationOut {
 #[allow(clippy::cast_precision_loss, reason = "a value for reporting")]
 fn as_f64(n: u64) -> f64 {
     n as f64
+}
+
+/// What the row checks found, and which of them ran.
+#[derive(Default)]
+struct RowChecks {
+    gaps: u64,
+    double: u64,
+    far: u64,
+    filled: bool,
+    tapped: bool,
+}
+
+/// The row checks of `place.check`: the sites covered once (`require_filled`) and the tap
+/// distance. Returns the uncovered sites, the sites covered twice and the cells far from a tap.
+fn row_checks(
+    ctx: &mut Ctx,
+    snap: &sc_db::Snapshot,
+    p: &PlaceCheckParams,
+) -> Result<RowChecks, Diagnostic> {
+    let mut out = RowChecks::default();
+    let recorded = snap
+        .design
+        .ext::<sc_floorplan::TapRecord>(&sc_floorplan::TAP)
+        .map(sc_floorplan::TapRecord::distance);
+    if p.tap_distance_um.is_none() && recorded.is_none() && has_taps(snap) {
+        ctx.env.emit(Diagnostic::new(
+                NO_TAP_DISTANCE,
+                "no tap distance is recorded and `tap_distance_um` is not given: the tap distance is not checked",
+            ));
+    }
+    if p.require_filled == Some(true) || p.tap_distance_um.is_some() || recorded.is_some() {
+        let lay = Layout::read(snap)?;
+        if p.require_filled == Some(true) {
+            let c = check_cover(&lay);
+            out.gaps = c.gap_sites;
+            out.double = c.double_sites;
+            out.filled = true;
+            for (code, n, first, what) in [
+                (
+                    ROW_GAP,
+                    c.gap_sites,
+                    &c.first_gaps,
+                    "row sites are covered by no cell",
+                ),
+                (
+                    ROW_DOUBLE,
+                    c.double_sites,
+                    &c.first_doubles,
+                    "row sites are covered more than once",
+                ),
+            ] {
+                if n > 0 {
+                    ctx.env.emit(Diagnostic::new(
+                        code,
+                        format!("{n} {what}; first: {}", first.join("; ")),
+                    ));
+                }
+            }
+        }
+        if p.tap_distance_um.is_some() || recorded.is_some() {
+            let scale = DbuPerMicron::new(lay.libs().dbu_per_micron())
+                .map_err(|e| Diagnostic::new(TAP_DISTANCE, format!("the library set: {e}")))?;
+            let dist = match p.tap_distance_um {
+                Some(um) if um.is_finite() && um > 0.0 => scale.to_dbu(um).ok(),
+                Some(_) => None,
+                None => recorded,
+            }
+            .ok_or_else(|| {
+                Diagnostic::new(TAP_DISTANCE, "`tap_distance_um` is not a positive length")
+            })?;
+            let um = f64::from(dist) / f64::from(lay.libs().dbu_per_micron());
+            let r = check_taps(&lay, dist);
+            out.far = r.far;
+            out.tapped = true;
+            if r.far > 0 {
+                ctx.env.emit(Diagnostic::new(
+                    TAP_FAR,
+                    format!(
+                        "{} standard cells have no well tap cell within {um} um; first: {}",
+                        r.far,
+                        r.first.join(", ")
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn metric_row(name: &str, n: u64, ctx: &mut Ctx) {
+    ctx.env.events.metric(None, name, as_f64(n));
 }
 
 struct PlaceCheckCmd;
@@ -98,6 +212,7 @@ impl Command<Ctx> for PlaceCheckCmd {
             "Measures the half-perimeter wirelength of the committed placement and checks its legality.\n\n\
             `require` is `legal` or `report`. With `legal`, each kind of violation is one error with its count and the first names, so an illegal placement fails the step: a fixed object that moved (`PLC0101`), a movable object outside the rows (`PLC0102`), not on a row or a site (`PLC0103`), an overlap (`PLC0104`) and a wrong orientation (`PLC0105`). With `report`, an illegal placement raises one note `PLC0107` with the count of each kind, and the step succeeds.\n\n\
             An overlap count cut short at the pair cap is a note (`PLC0106`) in both modes. The metrics are `place.hpwl.dbu`, `place.hpwl.um`, `place.violations.<kind>` for `fixed_moved`, `outside_rows`, `off_grid`, `overlap` and `orientation`, and `place.violations.truncated`.\n\n\
+            With `require_filled`, every row site must be covered by exactly one placed instance: an uncovered site is `PLC0108` and a site covered twice `PLC0109`, each with the count and the first locations. Every standard cell must have a well tap cell in its row or an adjacent row at most the tap distance away horizontally between the cell centres, else `PLC0110`. The distance is the one `floorplan.tapcells` recorded in the design; `tap_distance_um` replaces it (for taps that came from a read DEF), and a distance that is not positive is `PLC0111`. With neither, no tap check is made, and the note `PLC0112` says so when the design has tap cells. Both checks are errors in both modes and add the metrics `place.row_gaps` and `place.row_double` (with `require_filled`) and `place.tap_far` (with a tap distance).\n\n\
             It changes no design state. A design the placement model cannot read, for example one without rows, is an error.",
         )
         .with_examples(const { &[
@@ -164,7 +279,7 @@ params = { require = "legal" }
             ),
         ]})
         .with_see_also(&["place.legalize", "place.detailed", "io.read_placed_def"])
-        .with_diagnostics(&["PLC0101", "PLC0102", "PLC0103", "PLC0104", "PLC0105", "PLC0106", "PLC0107", "PLC0001"])
+        .with_diagnostics(&["PLC0101", "PLC0102", "PLC0103", "PLC0104", "PLC0105", "PLC0106", "PLC0107", "PLC0108", "PLC0109", "PLC0110", "PLC0111", "PLC0112", "PLC0001"])
         .with_summary(&["place.hpwl.dbu", "place.violations.truncated"])
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Floorplan], &[], &[])
     }
@@ -232,7 +347,18 @@ params = { require = "legal" }
                 format!("the overlap search stopped at {OVERLAP_PAIR_CAP} pairs; the count is a lower bound"),
             ));
         }
+        let rc = row_checks(ctx, &snap, &p)?;
+        if rc.filled {
+            metric_row("place.row_gaps", rc.gaps, ctx);
+            metric_row("place.row_double", rc.double, ctx);
+        }
+        if rc.tapped {
+            metric_row("place.tap_far", rc.far, ctx);
+        }
         Ok(PlaceChecked {
+            row_gaps: rc.gaps,
+            row_double: rc.double,
+            tap_far: rc.far,
             hpwl_dbu: wire.dbu(),
             hpwl_um: um,
             objects: model.objs.len() as u64,

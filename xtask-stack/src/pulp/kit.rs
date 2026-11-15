@@ -89,6 +89,12 @@ pub(crate) struct KitEntry {
     /// The end cap cell of `floorplan.tapcells`; none: no end caps.
     #[serde(default)]
     pub tap_endcap_master: Option<String>,
+    /// The filler cells of `finish.fillers` in `bench corpus pnr`; none: the flow fills no row.
+    #[serde(default)]
+    pub fill_masters: Vec<String>,
+    /// The decap cells of `finish.fillers`; none: no decap cells.
+    #[serde(default)]
+    pub decap_masters: Vec<String>,
     /// The power grid of `bench corpus pnr`; none: the flow builds no grid.
     #[serde(default)]
     pub pdn: Option<PdnKit>,
@@ -225,6 +231,10 @@ pub(crate) struct TapKit {
     pub distance_um: f64,
     /// None: no end caps.
     pub endcap_master: Option<String>,
+    /// The filler masters of `finish.fillers`; none: the flow fills no row.
+    pub fill_masters: Vec<String>,
+    /// The decap masters of `finish.fillers`.
+    pub decap_masters: Vec<String>,
 }
 
 impl TapKit {
@@ -245,7 +255,25 @@ impl TapKit {
             master: master.ok_or_else(|| miss("`tap_master`"))?.to_owned(),
             distance_um,
             endcap_master: endcap_master.map(str::to_owned),
+            fill_masters: Vec::new(),
+            decap_masters: Vec::new(),
         })
+    }
+
+    /// `self` with the filler and decap masters of the kit entry.
+    pub(crate) fn with_fill(mut self, fill: &[String], decap: &[String]) -> TapKit {
+        self.fill_masters = fill.to_vec();
+        self.decap_masters = decap.to_vec();
+        self
+    }
+
+    /// The `params` of the `finish.fillers` step.
+    pub(crate) fn fill_params(&self) -> serde_json::Value {
+        let mut p = serde_json::json!({"filler_masters": self.fill_masters});
+        if !self.decap_masters.is_empty() {
+            p["decap_masters"] = serde_json::json!(self.decap_masters);
+        }
+        p
     }
 
     /// The `params` of the `floorplan.tapcells` step.
@@ -276,6 +304,7 @@ pub(crate) fn tap_kit(text: &str, kit: Kit) -> Result<TapKit> {
                 l.tap_distance_um,
                 l.tap_endcap_master.as_deref(),
             )
+            .map(|t| t.with_fill(&l.fill_masters, &l.decap_masters))
         }
         Kit::Asap7 => {
             let e = entry(text, "asap7")?;
@@ -285,6 +314,7 @@ pub(crate) fn tap_kit(text: &str, kit: Kit) -> Result<TapKit> {
                 e.tap_distance_um,
                 e.tap_endcap_master.as_deref(),
             )
+            .map(|t| t.with_fill(&e.fill_masters, &e.decap_masters))
         }
     }
 }

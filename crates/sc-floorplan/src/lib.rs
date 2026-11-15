@@ -10,6 +10,7 @@ pub mod init;
 pub mod macro_place;
 pub mod pdn;
 pub mod tap;
+pub mod tap_record;
 pub mod tracks;
 
 pub use codes::CODES;
@@ -18,3 +19,4 @@ pub use init::{
     init_flat,
 };
 pub use pdn::PDN;
+pub use tap_record::{TAP, TapRecord};

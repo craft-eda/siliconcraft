@@ -69,6 +69,12 @@ pub struct Library {
     /// The end cap cell of `floorplan.tapcells`; none: no end caps.
     #[serde(default)]
     pub tap_endcap_master: Option<String>,
+    /// The filler cells of `finish.fillers` in `bench corpus pnr`; none: no row is filled.
+    #[serde(default)]
+    pub fill_masters: Vec<String>,
+    /// The decap cells of `finish.fillers`; none: no decap cells.
+    #[serde(default)]
+    pub decap_masters: Vec<String>,
     /// The power grid of `bench corpus pnr`; none: the flow builds no grid.
     #[serde(default)]
     pub pdn: Option<crate::pulp::kit::PdnKit>,

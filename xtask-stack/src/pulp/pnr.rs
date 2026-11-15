@@ -274,7 +274,8 @@ const CTS_STEPS: [(&str, &str); 4] = [
 
 /// The last steps: the legality check (`require = "legal"`), the design-rule check and the
 /// DEF.
-const FINAL_STEPS: [(&str, &str); 3] = [
+const FINAL_STEPS: [(&str, &str); 4] = [
+    ("fill", "finish.fillers"),
     ("place_check", "place.check"),
     ("drc", "timing.drc"),
     ("def", "io.write_def"),
@@ -1355,7 +1356,11 @@ fn back_steps_timed(
         fp.pdn.is_some(),
         timing,
     ) {
+        if command == "finish.fillers" && tap.fill_masters.is_empty() {
+            continue;
+        }
         let params = match command {
+            "finish.fillers" => tap.fill_params(),
             "floorplan.init" => {
                 let mut p = serde_json::json!({
                     "utilisation": fp.utilisation,
@@ -1443,6 +1448,9 @@ fn back_steps_timed(
             "floorplan.macro_halos" => serde_json::json!({
                 "halo_um": fp.macros.as_ref().map(|m| m.halo_um)
             }),
+            "place.check" if !tap.fill_masters.is_empty() => {
+                serde_json::json!({"require": "legal", "require_filled": true})
+            }
             "place.check" => serde_json::json!({"require": "legal"}),
             "io.write_def" => {
                 let out = if path == "routed_def" {
@@ -2745,6 +2753,8 @@ mod tests {
             master: "t".into(),
             distance_um: 14.0,
             endcap_master: None,
+            fill_masters: Vec::new(),
+            decap_masters: Vec::new(),
         }
     }
 
@@ -2956,7 +2966,8 @@ mod tests {
             at("timing_cts") + 1 + usize::from(HOLD_AFTER == "timing_cts")
         );
         assert_eq!(at("cts_report"), at("repair_fourth") + 1);
-        assert_eq!(at("place_check"), at("cts_report") + 1);
+        assert_eq!(at("fill"), at("cts_report") + 1);
+        assert_eq!(at("place_check"), at("fill") + 1);
         assert_eq!(at("drc"), at("place_check") + 1);
         assert_eq!(at("def"), at("drc") + 1);
         // No placement step after the clock tree: it would drop the tree record.
@@ -3355,6 +3366,36 @@ mod tests {
         };
         let text = back_steps(Path::new("/x/s.sdc"), &fp, &with, None, None).unwrap();
         assert!(text.contains(r#"endcap_master = "e""#), "{text}");
+    }
+
+    /// A kit with filler masters fills the rows after the last repair and requires it of the
+    /// check; a kit without them has neither.
+    #[test]
+    fn a_kit_with_fillers_fills_before_the_check() {
+        let fp = FloorplanRecord::new(
+            "unithd",
+            0.6,
+            &crate::pulp::kit::IoLayers {
+                horizontal: vec!["met3".into()],
+                vertical: vec!["met2".into()],
+            },
+            &[],
+            &[],
+        );
+        let with = TapKit {
+            fill_masters: vec!["f1".into(), "f2".into()],
+            decap_masters: vec!["d1".into()],
+            ..tap()
+        };
+        let text = back_steps(Path::new("/x/s.sdc"), &fp, &with, None, None).unwrap();
+        let at = |n: &str| text.find(&format!("path = \"{n}\"")).unwrap();
+        assert!(at("fill") < at("place_check"), "{text}");
+        assert!(text.contains(r#"filler_masters = ["f1", "f2"]"#), "{text}");
+        assert!(text.contains(r#"decap_masters = ["d1"]"#), "{text}");
+        assert!(text.contains("require_filled = true"), "{text}");
+        let without = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), None, None).unwrap();
+        assert!(!without.contains("finish.fillers"), "{without}");
+        assert!(!without.contains("require_filled"), "{without}");
     }
 
     #[test]
@@ -3922,6 +3963,7 @@ mod tests {
                 "repair_third",
                 "repair_fourth",
                 "cts_report",
+                "fill",
                 "place_check",
                 "drc",
                 "def",
@@ -4595,6 +4637,8 @@ mod tests {
             master: "t".into(),
             distance_um: 1.0,
             endcap_master: None,
+            fill_masters: Vec::new(),
+            decap_masters: Vec::new(),
         };
         let areas = BTreeMap::new();
         let o = Options {

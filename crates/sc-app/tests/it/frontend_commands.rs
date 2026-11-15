@@ -1289,6 +1289,7 @@ fn section_registry_has_rtl() {
             "rtl",
             "seq_relations",
             "slang.bundle",
+            "tap",
             "tops",
             "word",
             "word.golden"

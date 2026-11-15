@@ -162,6 +162,7 @@ impl Registry {
         crate::cts::add_all(&mut reg);
         crate::opt::add_all(&mut reg);
         crate::place::add_all(&mut reg);
+        crate::finish::add_all(&mut reg);
         crate::route::add_all(&mut reg);
         crate::timing::add_all(&mut reg);
         crate::inspect::add_all(&mut reg);

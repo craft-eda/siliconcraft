@@ -62,6 +62,8 @@ pub struct TapInst {
 /// What [`tapcells`] adds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TapPlan {
+    /// The tap distance in DBU, as the plan was made with.
+    pub distance: Dbu,
     /// The cells to add and fix, end caps first, row by row.
     pub insts: Vec<TapInst>,
     /// The number of tap cells.
@@ -84,7 +86,9 @@ fn bad(msg: String) -> Diagnostic {
     Diagnostic::new(codes::TAP_PARAM, msg)
 }
 
-fn allows(s: Symmetry, o: Orient) -> bool {
+/// Whether a master with symmetry `s` may take the row orientation `o`.
+#[must_use]
+pub fn allows(s: Symmetry, o: Orient) -> bool {
     match o {
         Orient::N => true,
         Orient::FS => s.x,
@@ -328,6 +332,7 @@ fn plan_rows(
     }
 
     let mut plan = TapPlan {
+        distance: dist,
         insts: Vec::new(),
         taps: 0,
         endcaps: 0,

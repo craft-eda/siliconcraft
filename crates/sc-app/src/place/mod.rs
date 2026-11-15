@@ -9,6 +9,7 @@ mod detailed;
 mod global;
 mod legalize;
 pub(crate) mod maps;
+pub(crate) mod rowfill;
 mod rudy;
 mod split_ties;
 mod timing_weights;

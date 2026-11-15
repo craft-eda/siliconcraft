@@ -139,7 +139,8 @@ pub fn core(d: &Design, libs: &LibSet) -> Option<Rect> {
 }
 
 /// The live horizontal rows: their rectangle, orientation, site index and row ID, in ID order.
-pub(crate) fn rows(d: &Design, libs: &LibSet) -> Vec<(Rect, Orient, usize, u32)> {
+#[must_use]
+pub fn rows(d: &Design, libs: &LibSet) -> Vec<(Rect, Orient, usize, u32)> {
     let t = &d.rows;
     let mut out = Vec::new();
     for i in 0..t.len() {

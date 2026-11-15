@@ -97,6 +97,15 @@ io_layers_vertical = ["met2", "met4"]
 # platform gives no end cap master, so there are no end caps (`tap_endcap_master` is left out).
 tap_master = "sky130_fd_sc_hd__tapvpwrvgnd_1"
 tap_distance_um = 14.0
+# The filler cells of `finish.fillers` in `bench corpus pnr`, from the same platform file, line 59:
+# `FILL_CELLS ?= sky130_fd_sc_hd__fill_1 sky130_fd_sc_hd__fill_2 sky130_fd_sc_hd__fill_4
+# sky130_fd_sc_hd__fill_8`. The platform names no decap cell, so there are none.
+fill_masters = [
+  "sky130_fd_sc_hd__fill_1",
+  "sky130_fd_sc_hd__fill_2",
+  "sky130_fd_sc_hd__fill_4",
+  "sky130_fd_sc_hd__fill_8",
+]
 # The clock tree of `bench corpus pnr` (`cts.build`): the buffers it may insert and the slew
 # limit of the clock nets (`cts.cells`, `cts.max_slew_ps`). The library marks no cell for clock
 # use and the reference platform gives no clock buffer list (its `config.mk` has no CTS
@@ -248,6 +257,19 @@ route_max_layer = "M7"
 tap_master = "TAPCELL_ASAP7_75t_R"
 tap_distance_um = 25.0
 tap_endcap_master = "TAPCELL_ASAP7_75t_R"
+# The filler and decap cells of `finish.fillers`, from flow/platforms/asap7/config.mk of the same
+# commit, lines 107 to 113, `FILL_CELLS_T` (`FILLERxp5_ASAP7_75t_`, `FILLER_ASAP7_75t_`,
+# `DECAPx1_ASAP7_75t_` to `DECAPx10_ASAP7_75t_`) with the tag `R` of line 137. The platform lists
+# the decap cells among its fill cells; the library marks them with the name only (LEF class
+# `CORE SPACER` for all), so the kit data names them.
+fill_masters = ["FILLERxp5_ASAP7_75t_R", "FILLER_ASAP7_75t_R"]
+decap_masters = [
+  "DECAPx1_ASAP7_75t_R",
+  "DECAPx2_ASAP7_75t_R",
+  "DECAPx4_ASAP7_75t_R",
+  "DECAPx6_ASAP7_75t_R",
+  "DECAPx10_ASAP7_75t_R",
+]
 # The clock tree of `bench corpus pnr` (`cts.build`): our choice, from the measurement on the
 # design page `design/cts/tree-building` ("Measured: clock buffers and slew limit on ASAP7"). The
 # library marks no cell for clock use (no Liberty clock attribute; LEF `USE CLOCK` only on the

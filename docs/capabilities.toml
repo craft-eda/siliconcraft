@@ -1416,8 +1416,9 @@ area = "Routing, DRC, antenna, filler"
 name = "Filler and decap insertion"
 need = "Fill rows"
 reference = "dpl filler_placement, psm"
-status = "planned"
+status = "done"
 issues = [225]
+note = "`finish.fillers`: every free row site gets filler cells and, when the caller names them, decap cells, widest first, fixed and with no nets; `place.check` with `require_filled` reports row sites covered not exactly once and checks every standard cell against the tap distance that `floorplan.tapcells` recorded; the corpus flow runs both after the last repair"
 
 [[capability]]
 area = "Routing, DRC, antenna, filler"

@@ -27,7 +27,7 @@ use sc_db::{MasterRef, PlaceStatus};
 
 /// A sink that keeps the events and metrics for the assertions.
 #[derive(Clone, Default)]
-struct Memory(Arc<Mutex<MemorySink>>);
+pub(super) struct Memory(pub(super) Arc<Mutex<MemorySink>>);
 
 impl Sink for Memory {
     fn events(&mut self, e: &[Event]) -> Result<(), Diagnostic> {
@@ -43,7 +43,7 @@ impl Sink for Memory {
     }
 }
 
-fn step(path: &str, command: &str, params: &serde_json::Value) -> String {
+pub(super) fn step(path: &str, command: &str, params: &serde_json::Value) -> String {
     let params = toml::Value::try_from(params).unwrap();
     format!("[[step]]\npath = \"{path}\"\ncommand = \"{command}\"\nparams = {params}\n")
 }
@@ -66,7 +66,7 @@ fn lib_params(out: &Path) -> serde_json::Value {
 }
 
 /// Runs the flow in a fresh session; the session and the sink are returned.
-fn run(text: &str) -> (Session, Memory) {
+pub(super) fn run(text: &str) -> (Session, Memory) {
     let build = BuildId::from_parts("0.0.0", None, false);
     let reg = Arc::new(Registry::standard(&build).unwrap());
     let mut s = Session::new(reg.clone(), build.clone(), &sc_worker::Workers::default()).unwrap();
@@ -89,7 +89,7 @@ fn run(text: &str) -> (Session, Memory) {
     (s, sink)
 }
 
-fn flow_text(dir: &Path) -> String {
+pub(super) fn flow_text(dir: &Path) -> String {
     let p = |n: &str| dir.join(n);
     std::fs::write(p("flat.v"), sc_io::testdata::SKY130_FLAT_V).unwrap();
     let sclib = p("hd.sclib");

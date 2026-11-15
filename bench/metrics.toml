@@ -10275,3 +10275,72 @@ label = "sweep_flat: replaced or merged registers without a reset"
 unit = ""
 digits = 0
 better = "none"
+
+[[metric]]
+key = "fill.fillers"
+stage = "cts"
+label = "fill: filler cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "fill.decaps"
+stage = "cts"
+label = "fill: decap cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "fill.sites_filled"
+stage = "cts"
+label = "fill: sites filled"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "fill.sites_left"
+stage = "cts"
+label = "fill: sites left empty"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "fill.gaps_left"
+stage = "cts"
+label = "fill: gaps left empty"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "place_check.row_gaps"
+stage = "cts"
+label = "place_check: row sites uncovered"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "place_check.row_double"
+stage = "cts"
+label = "place_check: row sites covered twice"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "place_check.tap_far"
+stage = "cts"
+label = "place_check: cells far from a tap"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
