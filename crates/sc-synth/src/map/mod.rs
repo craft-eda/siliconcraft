@@ -506,12 +506,12 @@ fn area_cuts<C: CostModel>(
     chunk_cost: u64,
     live: Option<&Live>,
 ) -> (Cuts, multi::PairStats, Vec<multi::Group>) {
-    let cuts_phase = cover::phase(live, "cuts");
+    let cuts_phase = engine::state::phase(live, "cuts");
     let lim = (opts.cut_size, opts.priority_cuts, opts.multi_output);
     let (cuts, _) = cuts::priced(ir, m, &ir.nodes_of(m), lim, cost, chunk_cost);
     drop(cuts_phase);
     if opts.multi_output {
-        let _pairs_phase = cover::phase(live, "pairs");
+        let _pairs_phase = engine::state::phase(live, "pairs");
         let (groups, stats) = multi::find_in(ir, &cuts, lib, chunk_cost);
         (cuts, stats, groups)
     } else {

@@ -14,6 +14,7 @@ pub(super) mod cands;
 pub(super) mod cuts;
 pub(super) mod objective;
 pub(super) mod pass;
+pub(super) mod state;
 #[cfg(test)]
 mod tests;
 
@@ -22,10 +23,11 @@ use sc_api::live::Live;
 use sc_bit::{BModuleId, BitIr, Lit};
 
 use super::cost::{CostKind, CostModel, MinArea};
-use super::cover::{Cover, Timed, area_cover, timed_cover};
+use super::cover::{Cover, Timed};
 use super::cuts::Cuts;
 use super::multi::Group;
 use crate::matchlib::{FlopTwin, MatchLib};
+use state::{area_cover, timed_cover};
 
 /// What every engine reads, made once per module.
 #[derive(Clone, Copy)]

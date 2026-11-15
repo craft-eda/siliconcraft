@@ -21,7 +21,7 @@ Users:
 - **Depths of the flop stage** (`seq.rs`, `depths`) is a forward pass over the waves (`engine/pass.rs`) with a unit value per level: a node is one deeper than the deepest leaf of its best cut. The leaves of a cut lie in the fanin cone, so they are in earlier waves.
 - **Module scheduling** (`by_share`). A module of at most the fair share (the total nodes over the threads) runs as one task among others with its waves whole on its thread; a larger one, or a single module, runs alone on the thread of the step with its waves cut into chunks that fill the pool. No pool of chunks nests in a pool of modules. This applies to the pricing window of the flop stage and to the covers.
 
-The exact passes of the cover keep their depth-first visiting order (`cover.rs`, `topological`), because their result depends on the order in which nodes give up and take cells; the cover is the one checked in as a digest (`tests/map_memory.rs`) and the area flow pass takes any topological order.
+The exact passes of the cover keep their depth-first visiting order (`engine/state.rs`, `topological`), because their result depends on the order in which nodes give up and take cells; the cover is the one checked in as a digest (`tests/map_memory.rs`) and the area flow pass takes any topological order.
 
 Serial parts and why:
 
