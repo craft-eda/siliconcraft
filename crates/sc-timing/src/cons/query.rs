@@ -24,13 +24,13 @@ use super::Cx;
 use super::clocks::lib_kind;
 use super::units::span;
 use crate::codes::{
-    CLOCK_FILTER_DEFINES, CONSTRAINT_UNRESOLVED, KIND_UNSUPPORTED, LIBS_REQUIRED, LOOKUP_BUDGET,
-    NAME_AMBIGUOUS, NAME_READ_AS_PATTERN, QUERY_DECLARED_MISSING, QUERY_EMPTY, QUERY_FLAG,
-    REGISTER_NO_LIB_CELL, WRONG_KIND,
+    CLOCK_FILTER_DEFINES, CONNECTIVITY_REQUIRED, KIND_UNSUPPORTED, LIBS_REQUIRED,
+    LOAD_OF_OUTSIDE_LOAD, LOOKUP_BUDGET, NAME_AMBIGUOUS, NAME_READ_AS_PATTERN,
+    QUERY_DECLARED_MISSING, QUERY_EMPTY, QUERY_FLAG, REGISTER_NO_LIB_CELL, WRONG_KIND,
 };
 use crate::graph::ArcKind;
 use crate::source::PinKind::{InOutPort, InPort, OutPort};
-use crate::source::{ObjRef, QueryKind};
+use crate::source::{HierPin, ObjRef, QueryKind, SrcPin};
 use crate::types::{ClockId, Rf, VertexId};
 use sc_db::library::ArcKind as LibArcKind;
 
@@ -74,6 +74,32 @@ pub(super) enum Obj {
     Clock(ClockId),
     Design,
     Src(ObjRef),
+    /// A pin of a module instance, by its place in `Cx::hiers`: it stands for the crossing of
+    /// its net at the border of the instance.
+    Hier(u32),
+}
+
+/// A hierarchy pin that a lookup found.
+#[derive(Clone, Debug)]
+pub(super) struct HierRec {
+    /// The name of the pin.
+    pub(super) name: String,
+    /// The flat net the pin is on.
+    pub(super) net: u32,
+    /// The instance the pin belongs to.
+    pub(super) scope: String,
+}
+
+/// What a hierarchy pin stands for in the list being resolved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HierUse {
+    /// Its net, or the pin that drives it for a command that takes no net.
+    Net,
+    /// The pins across the border: the pins of its net on the other side of the border from
+    /// where the net is driven (`-through`).
+    Through,
+    /// The sinks of its net across the border, where a clock enters (a clock definition).
+    Sinks,
 }
 
 impl Obj {
@@ -82,7 +108,7 @@ impl Obj {
             Obj::Clock(_) => Want::Clock,
             Obj::Design => Want::Design,
             Obj::Src(ObjRef::Port(_)) => Want::Port,
-            Obj::Src(ObjRef::Pin(_)) => Want::Pin,
+            Obj::Src(ObjRef::Pin(_)) | Obj::Hier(_) => Want::Pin,
             Obj::Src(ObjRef::Cell(_)) => Want::Cell,
             Obj::Src(ObjRef::Net(_)) => Want::Net,
         }
@@ -187,12 +213,13 @@ impl Cx<'_> {
             return self.lookup_clock(text, file, at);
         };
         let mut hits = self.find(kind, text, file, at)?;
+        let mut hier_hits: Vec<HierPin> = Vec::new();
         if kind == QueryKind::Pin {
             // A hierarchy pin of the constraints is a pin of a module instance, which the flat
-            // netlist has no vertex for: it stands for its net.
+            // netlist has no vertex for: it stands for the crossing of its net.
             let pat = Pattern::parse(text);
             match self.src.hier_pins(&pat, &mut self.budget) {
-                Ok(nets) => hits.extend(nets),
+                Ok(found) => hier_hits = found,
                 Err(d) => {
                     self.diags.push(d);
                     return None;
@@ -228,9 +255,130 @@ impl Cx<'_> {
                     }
                 }
                 hits = kept;
+                let pat = Pattern::parse(text);
+                let mut kept = Vec::new();
+                for h in hier_hits {
+                    let last = h.name.rsplit('/').next().unwrap_or(&h.name);
+                    match pat.matches(last, &mut self.budget) {
+                        Some(true) => kept.push(h),
+                        Some(false) => {}
+                        None => {
+                            self.budget_spent(text, file, at);
+                            return None;
+                        }
+                    }
+                }
+                hier_hits = kept;
             }
         }
-        Some(hits.into_iter().map(Obj::Src).collect())
+        let mut out: Vec<Obj> = hits.into_iter().map(Obj::Src).collect();
+        out.extend(hier_hits.into_iter().map(|h| self.hier_obj(h)));
+        Some(out)
+    }
+
+    /// The object of a hierarchy pin that a lookup found.
+    fn hier_obj(&mut self, h: HierPin) -> Obj {
+        let at = self
+            .hiers
+            .iter()
+            .position(|r| r.net == h.net && r.name == h.name)
+            .unwrap_or_else(|| {
+                self.hiers.push(HierRec {
+                    name: h.name,
+                    net: h.net,
+                    scope: h.scope,
+                });
+                self.hiers.len() - 1
+            });
+        Obj::Hier(u32::try_from(at).unwrap_or(u32::MAX))
+    }
+
+    /// The object as the flat netlist has it, so that a hierarchy pin and the net it is on
+    /// are one object.
+    fn same_object(&self, o: Obj) -> Obj {
+        match o {
+            Obj::Hier(i) => self
+                .hiers
+                .get(i as usize)
+                .map_or(o, |h| Obj::Src(ObjRef::Net(h.net))),
+            other => other,
+        }
+    }
+
+    /// The pins of the net `net` on the far side of the border of the instance `scope`: where
+    /// the net is driven outside the instance, the sinks inside it; where it is driven inside,
+    /// the sinks outside. A net without a driver is read as driven outside.
+    pub(super) fn far_side(&self, net: u32, scope: &str) -> Vec<SrcPin> {
+        let g = self.g;
+        let n = net as usize;
+        let (Some(&driver), true) = (g.nets.driver.get(n), n < g.nets.sinks.rows()) else {
+            return Vec::new();
+        };
+        let inside = |p: SrcPin| {
+            self.src
+                .name(ObjRef::Pin(p))
+                .strip_prefix(scope)
+                .is_some_and(|rest| rest.starts_with('/'))
+        };
+        let driven_inside = driver != crate::graph::NONE && inside(g.vertex_src[driver as usize]);
+        let mut out: Vec<SrcPin> = g
+            .nets
+            .sinks
+            .row(n)
+            .iter()
+            .map(|&s| g.vertex_src[s as usize])
+            .filter(|&p| inside(p) != driven_inside)
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// What the hierarchy pins of `found` stand for in this list ([`HierUse`]). `None` after
+    /// a diagnostic.
+    fn cross_hier(
+        &mut self,
+        found: Vec<Obj>,
+        file: u32,
+        what: &str,
+        at: SrcSpan,
+    ) -> Option<Vec<Obj>> {
+        if self.hier_use == HierUse::Through || !found.iter().any(|o| matches!(o, Obj::Hier(_))) {
+            return Some(found);
+        }
+        let mut out = Vec::with_capacity(found.len());
+        for o in found {
+            let Obj::Hier(i) = o else {
+                out.push(o);
+                continue;
+            };
+            let h = self.hiers[i as usize].clone();
+            if self.hier_use == HierUse::Net {
+                out.push(Obj::Src(ObjRef::Net(h.net)));
+                continue;
+            }
+            let pins = self.far_side(h.net, &h.scope);
+            if pins.is_empty() {
+                let text = h.name.clone();
+                self.empty(
+                    &format!("{what} (the hierarchy pin has no pin across its border)"),
+                    &text,
+                    file,
+                    at,
+                );
+                return None;
+            }
+            for p in pins {
+                out.push(Obj::Src(if self.src.port_kind(p).is_some() {
+                    ObjRef::Port(p)
+                } else {
+                    ObjRef::Pin(p)
+                }));
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        Some(out)
     }
 
     fn lookup_clock(&mut self, text: &str, file: u32, at: SrcSpan) -> Option<Vec<Obj>> {
@@ -260,6 +408,7 @@ impl Cx<'_> {
             .find(|(p, _)| p.matches(text, &mut budget) == Some(true))
             .map(|(p, r)| (p.as_str().to_owned(), r.clone()))
         {
+            self.hit_rows.push((text.to_owned(), row.clone()));
             self.diags.push(
                 Diagnostic::new(
                     QUERY_DECLARED_MISSING,
@@ -304,6 +453,7 @@ impl Cx<'_> {
             ObjSpec::Name { text, at } => (self.bare(text, *at, file, what, tiers), *at),
         };
         let found = found?;
+        let found = self.cross_hier(found, file, what, at)?;
         // A hierarchy pin gives a net. A command that takes no net takes the pin that drives it.
         if tiers.iter().any(|t| t.contains(&Want::Net))
             || !found.iter().any(|o| o.want() == Want::Net)
@@ -332,7 +482,7 @@ impl Cx<'_> {
             let loc = self.loc(file, at);
             self.diags.push(
                 Diagnostic::new(
-                    CONSTRAINT_UNRESOLVED,
+                    CONNECTIVITY_REQUIRED,
                     format!(
                         "{what}: a hierarchy pin needs the connectivity of the netlist, which \
                          this resolution has not got"
@@ -396,6 +546,7 @@ impl Cx<'_> {
         }
         if out.is_empty() && ok && !specs.is_empty() {
             // Every spec was declared missing: the command has nothing to apply to.
+            self.dropped = Some(what.to_owned());
             return None;
         }
         if !ok {
@@ -456,8 +607,14 @@ impl Cx<'_> {
             }
             // The same objects found as two kinds (a hierarchy pin and a net of one name) are
             // not two objects.
-            if found.len() > 1 && found.iter().all(|(_, h)| *h == found[0].1) {
-                found.truncate(1);
+            if found.len() > 1 {
+                let norm = |cx: &Self, h: &[Obj]| -> Vec<Obj> {
+                    h.iter().map(|&o| cx.same_object(o)).collect()
+                };
+                let first = norm(self, &found[0].1);
+                if found.iter().all(|(_, h)| norm(self, h) == first) {
+                    found.truncate(1);
+                }
             }
             if found.len() > 1 {
                 let loc = self.loc(file, at);
@@ -485,6 +642,7 @@ impl Cx<'_> {
         None
     }
 
+    #[allow(clippy::too_many_lines, reason = "one step for each part of a query")]
     fn query(&mut self, q: &Query, file: u32, what: &str, tiers: &[&[Want]]) -> Option<Vec<Obj>> {
         self.declared = false;
         if q.regexp || q.nocase {
@@ -507,7 +665,7 @@ impl Cx<'_> {
             let loc = self.loc(file, q.at);
             self.diags.push(
                 Diagnostic::new(
-                    CONSTRAINT_UNRESOLVED,
+                    LOAD_OF_OUTSIDE_LOAD,
                     format!("{what}: a library pin (`load_of`) is a value of `set_load` only"),
                 )
                 .at(loc),
@@ -578,7 +736,9 @@ impl Cx<'_> {
         if let Some(f) = &q.filter {
             // A hierarchy pin (a net here) has no direction and no cell: the filter reads the
             // leaf pins.
-            out.retain(|o| o.want() != Want::Net || q.kind == Qk::Nets);
+            out.retain(|o| {
+                !matches!(o, Obj::Hier(_)) && (o.want() != Want::Net || q.kind == Qk::Nets)
+            });
             out = self.filter_objects(out, f, file, what, q.at)?;
         }
         if out.is_empty() {
@@ -743,7 +903,7 @@ impl Cx<'_> {
             }
             out.extend(hits.into_iter().filter_map(|o| match o {
                 Obj::Clock(c) => Some(c),
-                Obj::Src(_) | Obj::Design => None,
+                Obj::Src(_) | Obj::Hier(_) | Obj::Design => None,
             }));
         }
         ok.then_some(out)

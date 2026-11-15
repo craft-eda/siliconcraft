@@ -26,8 +26,9 @@ use sc_db::constraints::{
 };
 
 use crate::codes::{
-    CLOCK_NO_WAVEFORM, CLOCK_TWICE, CONSTRAINT_UNRESOLVED, GATING_CHECK_NONE, GROUPS_ALLOW_PATHS,
-    GROUPS_SINGLE, INVARIANT, OPTIONS_CONTRADICT,
+    CLOCK_NO_WAVEFORM, CLOCK_TWICE, CONSTRAINT_UNRESOLVED, DECLARED_MISSING_DROPS,
+    DECLARED_MISSING_SOURCES, GATING_CHECK_NONE, GROUPS_ALLOW_PATHS, GROUPS_SINGLE, INVARIANT,
+    OPTIONS_CONTRADICT,
 };
 use crate::delay::PackedLib;
 use crate::graph::Graph;
@@ -348,10 +349,21 @@ pub(crate) struct Cx<'a> {
     /// The name of the design the last `current_design NAME` gave: a bare name that equals it
     /// is the design in a design-rule command.
     design: Option<String>,
-    /// The rows of the flow that declare objects missing: the pattern and the reason.
+    /// The rows of the flow that declare objects missing: the path-aware pattern and the reason.
     known: Vec<(sc_io::glob::Pattern, String)>,
     /// An unresolved object of the current query or spec matched a row of the flow.
     declared: bool,
+    /// The objects of the current command that a row declared missing: the name and the row.
+    hit_rows: Vec<(String, String)>,
+    /// A list of the current command lost all its objects to the rows of the flow: the
+    /// command is not applied. The text names the list.
+    dropped: Option<String>,
+    /// The hierarchy pins found so far; `Obj::Hier` indexes it.
+    hiers: Vec<query::HierRec>,
+    /// What a hierarchy pin stands for in the list being resolved.
+    hier_use: query::HierUse,
+    /// The connectivity of the flat source, made on the first query that reads it.
+    topo_ix: Option<std::rc::Rc<topo::Topo<'a>>>,
 }
 
 /// What [`resolve`] needs to trace the clock network when a command reads it.
@@ -427,6 +439,25 @@ fn els_of(el: EarlyLate) -> &'static [El] {
     }
 }
 
+/// Whether a command that is not applied for want of objects only makes the timing more
+/// pessimistic: a timing exception, a constant, an ideal network, a sense, a clock gating check
+/// or a clock group. Any other command (a clock, a delay, a latency, an uncertainty, a load, a
+/// drive, a design-rule limit, a propagated clock) makes the timing optimistic or leaves a
+/// clock undefined.
+fn pessimistic_to_drop(c: &Cmd) -> bool {
+    matches!(
+        c,
+        Cmd::SetFalsePath { .. }
+            | Cmd::SetMulticyclePath { .. }
+            | Cmd::SetMaxDelay { .. }
+            | Cmd::SetCaseAnalysis { .. }
+            | Cmd::SetIdealNetwork { .. }
+            | Cmd::SetSense { .. }
+            | Cmd::SetDisableClockGatingCheck { .. }
+            | Cmd::SetClockGroups { .. }
+    )
+}
+
 /// What a walk over the commands reads.
 #[derive(Clone, Copy)]
 struct Env<'a> {
@@ -481,16 +512,22 @@ fn walk<'a>(
             .iter()
             .filter_map(|k| match &k.cmd {
                 Cmd::KnownMissing { pattern, reason } => {
-                    Some((sc_io::glob::Pattern::parse(pattern), reason.clone()))
+                    Some((sc_io::glob::Pattern::parse_path(pattern), reason.clone()))
                 }
                 _ => None,
             })
             .collect(),
         declared: false,
+        hit_rows: Vec::new(),
+        dropped: None,
+        hiers: Vec::new(),
+        hier_use: query::HierUse::Net,
+        topo_ix: None,
     };
     let mut r = Resolved::default();
     for k in &e.cons.cmds {
         cx.command(k, &mut r);
+        cx.after_command(k);
         if cx.restart {
             break;
         }
@@ -944,6 +981,55 @@ impl Cx<'_> {
         }
     }
 
+    /// What the rows of the flow took out of the command `k`: an error when the command is
+    /// dropped and dropping it does not make the timing more pessimistic, a warning when a
+    /// clock lost some of its sources.
+    fn after_command(&mut self, k: &Constraint) {
+        let rows = std::mem::take(&mut self.hit_rows);
+        let dropped = self.dropped.take();
+        if rows.is_empty() {
+            return;
+        }
+        let named = |rows: &[(String, String)]| {
+            rows.iter()
+                .map(|(n, r)| format!("`{n}` by the row `{r}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let clock = matches!(
+            k.cmd,
+            Cmd::CreateClock { .. } | Cmd::CreateGeneratedClock { .. }
+        );
+        if let Some(what) = dropped {
+            if !pessimistic_to_drop(&k.cmd) {
+                self.diags.push(
+                    Diagnostic::new(
+                        DECLARED_MISSING_DROPS,
+                        format!(
+                            "{what}: every object is declared missing ({}), so the command \
+                             would not be applied; dropping it makes the timing optimistic or \
+                             leaves a clock undefined",
+                            named(&rows)
+                        ),
+                    )
+                    .at(self.loc_of(k)),
+                );
+            }
+        } else if clock {
+            self.diags.push(
+                Diagnostic::new(
+                    DECLARED_MISSING_SOURCES,
+                    format!(
+                        "the clock is defined without some of its sources, which the flow \
+                         declares missing: {}",
+                        named(&rows)
+                    ),
+                )
+                .at(self.loc_of(k)),
+            );
+        }
+    }
+
     /// The number of errors given so far.
     fn error_count(&self) -> usize {
         self.diags
@@ -1080,7 +1166,7 @@ impl Cx<'_> {
     fn target_of(&mut self, o: Obj, k: &Constraint) -> Option<Target> {
         match o {
             Obj::Clock(c) => Some(Target::Clock(c)),
-            Obj::Src(_) => self.vertex_of(o, k).map(Target::Pin),
+            Obj::Src(_) | Obj::Hier(_) => self.vertex_of(o, k).map(Target::Pin),
             Obj::Design => None,
         }
     }
@@ -1098,12 +1184,15 @@ impl Cx<'_> {
         let objs = if sources.is_empty() {
             Some(Vec::new())
         } else {
-            self.object_list(
+            self.hier_use = query::HierUse::Sinks;
+            let objs = self.object_list(
                 sources,
                 k.file,
                 "create_clock source list",
                 &[&[Want::Port, Want::Pin]],
-            )
+            );
+            self.hier_use = query::HierUse::Net;
+            objs
         };
         let (Some(period_ps), Some(objs)) = (period_ps, objs) else {
             return;
@@ -1241,17 +1330,19 @@ impl Cx<'_> {
                     v.into_iter()
                         .filter_map(|o| match o {
                             Obj::Clock(c) => Some(c),
-                            Obj::Src(_) | Obj::Design => None,
+                            Obj::Src(_) | Obj::Hier(_) | Obj::Design => None,
                         })
                         .collect()
                 }),
         };
+        self.hier_use = query::HierUse::Sinks;
         let objs = self.object_list(
             targets,
             k.file,
             "create_generated_clock source list",
             &[&[Want::Port, Want::Pin]],
         );
+        self.hier_use = query::HierUse::Net;
         let (Some(src), Some(candidates), Some(objs)) = (src, candidates, objs) else {
             return;
         };
@@ -1315,7 +1406,7 @@ impl Cx<'_> {
                     v.into_iter()
                         .filter_map(|o| match o {
                             Obj::Clock(c) => Some(c),
-                            Obj::Src(_) | Obj::Design => None,
+                            Obj::Src(_) | Obj::Hier(_) | Obj::Design => None,
                         })
                         .collect(),
                 ),
@@ -1375,7 +1466,7 @@ impl Cx<'_> {
                 v.into_iter()
                     .map(|o| match o {
                         Obj::Clock(c) => Some(c),
-                        Obj::Src(_) | Obj::Design => None,
+                        Obj::Src(_) | Obj::Hier(_) | Obj::Design => None,
                     })
                     .collect()
             })

@@ -132,7 +132,7 @@ pub const REF_PIN_VIRTUAL: Code = Code::error("TIM0224");
 pub const REF_PIN_COUNT: Code = Code::error("TIM0225");
 /// The `-reference_pin` of an I/O delay is not reached by its clock.
 pub const REF_PIN_OFF_CLOCK: Code = Code::warning("TIM0226");
-/// A constraint form that the reader stores and the timer does not resolve.
+/// A `set_sense` form that the reader stores and the timer does not resolve.
 pub const CONSTRAINT_UNRESOLVED: Code = Code::error("TIM0227");
 /// An object the constraints name is missing from the netlist, and the flow declares it
 /// cannot exist.
@@ -143,6 +143,20 @@ pub const LIB_PIN_UNKNOWN: Code = Code::error("TIM0229");
 pub const GATING_CHECK_NONE: Code = Code::note("TIM0230");
 /// A bare name with wildcards in an object list is read as a pattern.
 pub const NAME_READ_AS_PATTERN: Code = Code::note("TIM0231");
+/// Objects declared missing by the flow take a command away that must not be dropped.
+pub const DECLARED_MISSING_DROPS: Code = Code::error("TIM0232");
+/// Objects declared missing by the flow take some sources of a clock away.
+pub const DECLARED_MISSING_SOURCES: Code = Code::warning("TIM0233");
+/// A query needs the connectivity of the netlist, which the resolution has not got.
+pub const CONNECTIVITY_REQUIRED: Code = Code::error("TIM0234");
+/// A library pin (`load_of`) is the value of a command other than `set_load`.
+pub const LOAD_OF_OUTSIDE_LOAD: Code = Code::error("TIM0235");
+/// A `-filter` expression breaks the syntax of the filter.
+pub const FILTER_SYNTAX: Code = Code::error("TIM0236");
+/// A `-filter` expression reads an attribute the filter does not know or cannot give.
+pub const FILTER_ATTRIBUTE: Code = Code::error("TIM0237");
+/// A `-filter` expression nests deeper than the limit.
+pub const FILTER_DEPTH: Code = Code::error("TIM0238");
 /// A `set_max_delay` names a `-from` pin that starts no path or a `-to` pin that ends none.
 pub const MAX_DELAY_INTERNAL: Code = Code::error("TIM0251");
 /// A `set_multicycle_path` has neither `-setup` nor `-hold` and applies to setup.
@@ -158,6 +172,8 @@ pub const EXC_THROUGH_CLOCK: Code = Code::warning("TIM0255");
 pub const EXC_FROM_CLOCK_PORT: Code = Code::warning("TIM0256");
 /// `-rise_to` or `-fall_to` of an exception names a clock.
 pub const EXC_EDGE_CLOCK: Code = Code::error("TIM0257");
+/// An exception has a different number of `-through` points and `-through` edges.
+pub const EXC_THROUGH_EDGES: Code = Code::error("TIM0258");
 
 /// Arcs with a delay table but no delay fit read their tables in estimate mode.
 pub const NO_FIT: Code = Code::note("TIM0302");
@@ -616,15 +632,52 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: CONSTRAINT_UNRESOLVED,
-        summary: "constraint form the timer does not resolve",
-        explanation: "The constraints hold a form that the reader stores and the timer cannot \
-                      apply: `set_sense -type data` or `-clock_leaf`, a library pin (`load_of`) \
-                      outside `set_load`, `-of_objects` or `-filter` in a resolution that has \
-                      not got the connectivity of the netlist, or a filter that cannot be read \
-                      (an operator, a missing value, an attribute the filter does not know, an \
-                      attribute of the wrong kind of object). Skipping it would leave paths \
-                      timed that the file changes, so the timer refuses it. The message names \
-                      the form. Remove the form from the constraints. Severity: error.",
+        summary: "set_sense form the timer does not resolve",
+        explanation: "`set_sense` has a form that the reader stores and the timer cannot \
+                      apply: `-type data` or `-clock_leaf`. Skipping it would leave paths \
+                      timed that the file changes, so the timer refuses it. The message \
+                      names the form. Remove the form from the constraints. Severity: error.",
+    },
+    CodeInfo {
+        code: CONNECTIVITY_REQUIRED,
+        summary: "query needs the connectivity of the netlist",
+        explanation: "A query reads the connectivity of the netlist (`-of_objects`, \
+                      `-filter`, or a pin of a module instance that stands for the net behind \
+                      it) and this resolution has not got it, so the objects cannot be \
+                      found. The message names the query. Resolve the constraints against a \
+                      netlist. Severity: error.",
+    },
+    CodeInfo {
+        code: LOAD_OF_OUTSIDE_LOAD,
+        summary: "library pin used outside set_load",
+        explanation: "A library pin (`load_of`) is a value of `set_load` only, and another \
+                      command takes it as an object. The message names the command. Remove \
+                      it from that command. Severity: error.",
+    },
+    CodeInfo {
+        code: FILTER_SYNTAX,
+        summary: "filter expression breaks the syntax",
+        explanation: "A `-filter` expression is empty, has an operator the filter does not \
+                      have, a missing value, a quote or parenthesis that is not closed or \
+                      text after the end of the expression. The message names the filter and \
+                      the problem. Write the expression as the filter reads it (`==`, `!=`, \
+                      `=~`, `&&`, `||`, `!`, parentheses). Severity: error.",
+    },
+    CodeInfo {
+        code: FILTER_ATTRIBUTE,
+        summary: "filter attribute not read",
+        explanation: "A `-filter` expression names an attribute the filter does not read, \
+                      uses an attribute as a flag that is not one, or reads an attribute of \
+                      pins on another kind of object. The message names the filter and the \
+                      attribute. Use `pin_direction`, `is_sequential`, `full_name` or \
+                      `name` on objects that have them. Severity: error.",
+    },
+    CodeInfo {
+        code: FILTER_DEPTH,
+        summary: "filter expression nests too deep",
+        explanation: "A `-filter` expression has parentheses or `!` nested deeper than the \
+                      limit of the filter reader, which bounds the work on file content. The \
+                      message names the limit. Write a flatter expression. Severity: error.",
     },
     CodeInfo {
         code: QUERY_DECLARED_MISSING,
@@ -634,8 +687,34 @@ pub const CODES: &[CodeInfo] = &[
                       this netlist, for example a pin inside a pad macro that the pad cell of \
                       the kit does not have. The object is left out of the command; a command \
                       that has no object left is not applied. The message names the object, \
-                      the row and its reason. An object that no row covers is `TIM0201`. \
+                      the row and its reason. A command whose objects are all missing is dropped only \
+                      where dropping makes the timing more pessimistic (a timing exception, \
+                      `set_case_analysis`, `set_ideal_network`, `set_sense`, \
+                      `set_disable_timing`, a clock gating check disable, `set_clock_groups`); \
+                      any other is `TIM0232`. An object that no row covers is `TIM0201`. \
                       Severity: note.",
+    },
+    CodeInfo {
+        code: DECLARED_MISSING_DROPS,
+        summary: "declared-missing objects drop a command that must stay",
+        explanation: "Every object of a list of a command is missing from the netlist and a \
+                      row of the flow (`sdc_unresolved`) declares it missing, and the command \
+                      is one that makes the timing less pessimistic when it is dropped or that \
+                      cannot be dropped at all: a clock definition, a delay, a latency, an \
+                      uncertainty, a load, a drive. The timing would differ from what the file \
+                      constrains. The message names the command, the object and the row. \
+                      Remove the command from the file list with `sdc_skip`, or make the \
+                      object exist. Severity: error.",
+    },
+    CodeInfo {
+        code: DECLARED_MISSING_SOURCES,
+        summary: "declared-missing objects take sources away from a clock",
+        explanation: "A clock definition names several sources, and some of them are missing \
+                      from the netlist as a row of the flow (`sdc_unresolved`) declares. The \
+                      clock is defined at the others only, so the paths of the missing \
+                      sources are not timed from it. The message names the command, the \
+                      sources and the row. Make the sources exist or correct the row. \
+                      Severity: warning.",
     },
     CodeInfo {
         code: LIB_PIN_UNKNOWN,
@@ -732,6 +811,15 @@ pub const CODES: &[CodeInfo] = &[
                       endpoint, and no held source says which, so the timer does not guess. \
                       Name the endpoint pins with `-rise_to` or `-fall_to`, or the clock with \
                       `-to`. Severity: error.",
+    },
+    CodeInfo {
+        code: EXC_THROUGH_EDGES,
+        summary: "through points and through edges differ in number",
+        explanation: "An exception has one edge selection (`-rise_through`, `-fall_through`) \
+                      for each `-through` point, and the two lists have a different length, \
+                      so a point would be left without an edge or an edge without a point. \
+                      The message names the two numbers. The reader of the constraints and \
+                      the checkpoint make the lists equal. Severity: error.",
     },
     CodeInfo {
         code: NO_FIT,
@@ -1699,22 +1787,23 @@ mod tests {
                 "TIM0208", "TIM0209", "TIM0210", "TIM0211", "TIM0212", "TIM0213", "TIM0214",
                 "TIM0215", "TIM0216", "TIM0217", "TIM0218", "TIM0219", "TIM0220", "TIM0221",
                 "TIM0222", "TIM0223", "TIM0224", "TIM0225", "TIM0226", "TIM0227", "TIM0228",
-                "TIM0229", "TIM0230", "TIM0231", "TIM0251", "TIM0252", "TIM0253", "TIM0254",
-                "TIM0255", "TIM0256", "TIM0257", "TIM0270", "TIM0271", "TIM0272", "TIM0273",
-                "TIM0274", "TIM0275", "TIM0276", "TIM0277", "TIM0278", "TIM0279", "TIM0280",
-                "TIM0281", "TIM0282", "TIM0283", "TIM0284", "TIM0285", "TIM0286", "TIM0287",
-                "TIM0288", "TIM0302", "TIM0303", "TIM0304", "TIM0305", "TIM0306", "TIM0307",
-                "TIM0308", "TIM0309", "TIM0401", "TIM0403", "TIM0404", "TIM0405", "TIM0406",
-                "TIM0407", "TIM0408", "TIM0409", "TIM0410", "TIM0411", "TIM0413", "TIM0414",
-                "TIM0415", "TIM0416", "TIM0417", "TIM0418", "TIM0419", "TIM0420", "TIM0421",
-                "TIM0422", "TIM0501", "TIM0503", "TIM0504", "TIM0505", "TIM0506", "TIM0507",
-                "TIM0508", "TIM0509", "TIM0510", "TIM0511", "TIM0512", "TIM0513", "TIM0514",
-                "TIM0515", "TIM0516", "TIM0601", "TIM0602", "TIM0603", "TIM0604", "TIM0605",
-                "TIM0606", "TIM0607", "TIM0609", "TIM0610", "TIM0611", "TIM0612", "TIM0701",
-                "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706", "TIM0707", "TIM0708",
-                "TIM0709", "TIM0710", "TIM0711", "TIM0712", "TIM0713", "TIM0714", "TIM0715",
-                "TIM0716", "TIM0718", "TIM0719", "TIM0720", "TIM0721", "TIM0722", "TIM0723",
-                "TIM0724", "TIM0725", "TIM0726", "TIM0727", "TIM0728", "TIM0729"
+                "TIM0229", "TIM0230", "TIM0231", "TIM0232", "TIM0233", "TIM0234", "TIM0235",
+                "TIM0236", "TIM0237", "TIM0238", "TIM0251", "TIM0252", "TIM0253", "TIM0254",
+                "TIM0255", "TIM0256", "TIM0257", "TIM0258", "TIM0270", "TIM0271", "TIM0272",
+                "TIM0273", "TIM0274", "TIM0275", "TIM0276", "TIM0277", "TIM0278", "TIM0279",
+                "TIM0280", "TIM0281", "TIM0282", "TIM0283", "TIM0284", "TIM0285", "TIM0286",
+                "TIM0287", "TIM0288", "TIM0302", "TIM0303", "TIM0304", "TIM0305", "TIM0306",
+                "TIM0307", "TIM0308", "TIM0309", "TIM0401", "TIM0403", "TIM0404", "TIM0405",
+                "TIM0406", "TIM0407", "TIM0408", "TIM0409", "TIM0410", "TIM0411", "TIM0413",
+                "TIM0414", "TIM0415", "TIM0416", "TIM0417", "TIM0418", "TIM0419", "TIM0420",
+                "TIM0421", "TIM0422", "TIM0501", "TIM0503", "TIM0504", "TIM0505", "TIM0506",
+                "TIM0507", "TIM0508", "TIM0509", "TIM0510", "TIM0511", "TIM0512", "TIM0513",
+                "TIM0514", "TIM0515", "TIM0516", "TIM0601", "TIM0602", "TIM0603", "TIM0604",
+                "TIM0605", "TIM0606", "TIM0607", "TIM0609", "TIM0610", "TIM0611", "TIM0612",
+                "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706", "TIM0707",
+                "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712", "TIM0713", "TIM0714",
+                "TIM0715", "TIM0716", "TIM0718", "TIM0719", "TIM0720", "TIM0721", "TIM0722",
+                "TIM0723", "TIM0724", "TIM0725", "TIM0726", "TIM0727", "TIM0728", "TIM0729"
             ]
         );
     }

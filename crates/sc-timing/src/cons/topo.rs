@@ -152,21 +152,67 @@ pub enum Op {
 /// The attributes a filter can read.
 pub const ATTRIBUTES: [&str; 4] = ["pin_direction", "is_sequential", "full_name", "name"];
 
+/// The deepest nesting of parentheses a filter may have, and the most operands it may join:
+/// the filter is file content, and the parser and the evaluation recurse on its tree.
+pub const MAX_FILTER_DEPTH: usize = 64;
+
+/// What is wrong with a filter expression.
+#[derive(Debug, PartialEq, Eq)]
+pub enum FilterError {
+    /// The expression breaks the syntax.
+    Syntax(String),
+    /// An attribute that the filter does not read.
+    Attribute(String),
+    /// The expression nests deeper than [`MAX_FILTER_DEPTH`].
+    Depth,
+}
+
+impl std::fmt::Display for FilterError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FilterError::Syntax(m) | FilterError::Attribute(m) => f.write_str(m),
+            FilterError::Depth => write!(
+                f,
+                "the expression nests or joins more than {MAX_FILTER_DEPTH} levels"
+            ),
+        }
+    }
+}
+
+type Res<T> = Result<T, FilterError>;
+
+fn syntax<T>(m: impl Into<String>) -> Res<T> {
+    Err(FilterError::Syntax(m.into()))
+}
+
+/// The state of the parser: the tokens, the position and the height of the tree so far.
+struct Parser<'t> {
+    t: &'t [String],
+    at: usize,
+    /// The parentheses open at the position.
+    depth: usize,
+}
+
 /// Parses a filter expression.
 ///
 /// # Errors
-/// The message of what is wrong: a character, a missing value, an attribute that is not read.
-pub fn parse_filter(text: &str) -> Result<Filter, String> {
+/// What is wrong: a character, a missing value ([`FilterError::Syntax`]), an attribute that
+/// is not read ([`FilterError::Attribute`]) or a tree deeper than [`MAX_FILTER_DEPTH`].
+pub fn parse_filter(text: &str) -> Result<Filter, FilterError> {
     let toks = tokens(text)?;
-    let mut at = 0;
-    let f = or(&toks, &mut at)?;
-    if at != toks.len() {
-        return Err(format!("`{}` follows the expression", toks[at]));
+    let mut p = Parser {
+        t: &toks,
+        at: 0,
+        depth: 0,
+    };
+    let (f, _) = p.or()?;
+    if p.at != toks.len() {
+        return syntax(format!("`{}` follows the expression", toks[p.at]));
     }
     Ok(f)
 }
 
-fn tokens(text: &str) -> Result<Vec<String>, String> {
+fn tokens(text: &str) -> Res<Vec<String>> {
     let mut out = Vec::new();
     let cs: Vec<char> = text.chars().collect();
     let mut i = 0;
@@ -193,14 +239,14 @@ fn tokens(text: &str) -> Result<Vec<String>, String> {
             let end = cs[i + 1..]
                 .iter()
                 .position(|x| *x == c)
-                .ok_or_else(|| "a quote is not closed".to_owned())?;
+                .ok_or_else(|| FilterError::Syntax("a quote is not closed".to_owned()))?;
             out.push(format!(
                 "\u{1}{}",
                 cs[i + 1..i + 1 + end].iter().collect::<String>()
             ));
             i += end + 2;
         } else if matches!(c, '=' | '&' | '|') {
-            return Err(format!("`{c}` is not an operator of the filter"));
+            return syntax(format!("`{c}` is not an operator of the filter"));
         } else {
             let start = i;
             #[allow(
@@ -227,76 +273,94 @@ fn tokens(text: &str) -> Result<Vec<String>, String> {
         }
     }
     if out.is_empty() {
-        return Err("the expression is empty".to_owned());
+        return syntax("the expression is empty");
     }
     Ok(out)
 }
 
-fn or(t: &[String], at: &mut usize) -> Result<Filter, String> {
-    let mut left = and(t, at)?;
-    while t.get(*at).is_some_and(|x| x == "||") {
-        *at += 1;
-        left = Filter::Or(Box::new(left), Box::new(and(t, at)?));
+impl Parser<'_> {
+    /// `a || b || c`, with the height of the tree it made. A left-nested chain is as deep as
+    /// it is long, so the height counts the operands too.
+    fn or(&mut self) -> Res<(Filter, usize)> {
+        let (mut left, mut h) = self.and()?;
+        while self.t.get(self.at).is_some_and(|x| x == "||") {
+            self.at += 1;
+            let (right, hr) = self.and()?;
+            h = h.max(hr) + 1;
+            if h > MAX_FILTER_DEPTH {
+                return Err(FilterError::Depth);
+            }
+            left = Filter::Or(Box::new(left), Box::new(right));
+        }
+        Ok((left, h))
     }
-    Ok(left)
-}
 
-fn and(t: &[String], at: &mut usize) -> Result<Filter, String> {
-    let mut left = atom(t, at)?;
-    while t.get(*at).is_some_and(|x| x == "&&") {
-        *at += 1;
-        left = Filter::And(Box::new(left), Box::new(atom(t, at)?));
+    fn and(&mut self) -> Res<(Filter, usize)> {
+        let (mut left, mut h) = self.atom()?;
+        while self.t.get(self.at).is_some_and(|x| x == "&&") {
+            self.at += 1;
+            let (right, hr) = self.atom()?;
+            h = h.max(hr) + 1;
+            if h > MAX_FILTER_DEPTH {
+                return Err(FilterError::Depth);
+            }
+            left = Filter::And(Box::new(left), Box::new(right));
+        }
+        Ok((left, h))
     }
-    Ok(left)
-}
 
-fn attribute(name: &str) -> Result<String, String> {
-    let name = name.strip_prefix('@').unwrap_or(name);
-    if ATTRIBUTES.contains(&name) {
-        Ok(name.to_owned())
-    } else {
-        Err(format!(
-            "the attribute `{name}` is not read; the filter reads {}",
-            ATTRIBUTES.join(", ")
+    fn atom(&mut self) -> Res<(Filter, usize)> {
+        let Some(tok) = self.t.get(self.at) else {
+            return syntax("the expression ends where an attribute is needed");
+        };
+        self.at += 1;
+        if tok == "(" {
+            self.depth += 1;
+            if self.depth > MAX_FILTER_DEPTH {
+                return Err(FilterError::Depth);
+            }
+            let (f, h) = self.or()?;
+            self.depth -= 1;
+            if self.t.get(self.at).is_none_or(|x| x != ")") {
+                return syntax("a parenthesis is not closed");
+            }
+            self.at += 1;
+            return Ok((f, h + 1));
+        }
+        if tok == "!" {
+            let Some(name) = self.t.get(self.at) else {
+                return syntax("`!` needs an attribute");
+            };
+            self.at += 1;
+            return Ok((Filter::Flag(attribute(name)?, true), 1));
+        }
+        let name = attribute(tok)?;
+        let op = match self.t.get(self.at).map(String::as_str) {
+            Some("==") => Op::Eq,
+            Some("!=") => Op::Ne,
+            Some("=~") => Op::Glob,
+            _ => return Ok((Filter::Flag(name, false), 1)),
+        };
+        self.at += 1;
+        let Some(v) = self.t.get(self.at) else {
+            return syntax(format!("the comparison of `{name}` has no value"));
+        };
+        self.at += 1;
+        Ok((
+            Filter::Cmp(name, op, v.strip_prefix('\u{1}').unwrap_or(v).to_owned()),
+            1,
         ))
     }
 }
 
-fn atom(t: &[String], at: &mut usize) -> Result<Filter, String> {
-    let Some(tok) = t.get(*at) else {
-        return Err("the expression ends where an attribute is needed".to_owned());
-    };
-    *at += 1;
-    if tok == "(" {
-        let f = or(t, at)?;
-        if t.get(*at).is_none_or(|x| x != ")") {
-            return Err("a parenthesis is not closed".to_owned());
-        }
-        *at += 1;
-        return Ok(f);
+fn attribute(name: &str) -> Res<String> {
+    let name = name.strip_prefix('@').unwrap_or(name);
+    if ATTRIBUTES.contains(&name) {
+        Ok(name.to_owned())
+    } else {
+        Err(FilterError::Attribute(format!(
+            "the attribute `{name}` is not read; the filter reads {}",
+            ATTRIBUTES.join(", ")
+        )))
     }
-    if tok == "!" {
-        let Some(name) = t.get(*at) else {
-            return Err("`!` needs an attribute".to_owned());
-        };
-        *at += 1;
-        return Ok(Filter::Flag(attribute(name)?, true));
-    }
-    let name = attribute(tok)?;
-    let op = match t.get(*at).map(String::as_str) {
-        Some("==") => Op::Eq,
-        Some("!=") => Op::Ne,
-        Some("=~") => Op::Glob,
-        _ => return Ok(Filter::Flag(name, false)),
-    };
-    *at += 1;
-    let Some(v) = t.get(*at) else {
-        return Err(format!("the comparison of `{name}` has no value"));
-    };
-    *at += 1;
-    Ok(Filter::Cmp(
-        name,
-        op,
-        v.strip_prefix('\u{1}').unwrap_or(v).to_owned(),
-    ))
 }

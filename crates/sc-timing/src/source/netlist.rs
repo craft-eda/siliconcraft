@@ -31,8 +31,8 @@ use sc_kernel::Job;
 use super::build::{BuildFailure, FlatNetlist};
 use super::rejoin::{self, Boundary, NetEdit};
 use super::{
-    GraphInput, Names, ObjKinds, ObjRef, ObjectIndex, PinKind, QueryKind, SrcPin, SrcPinRec,
-    TimingSource,
+    GraphInput, HierPin, Names, ObjKinds, ObjRef, ObjectIndex, PinKind, QueryKind, SrcPin,
+    SrcPinRec, TimingSource,
 };
 use crate::build::checkpoint;
 use crate::codes::{INVARIANT, LOOKUP_BUDGET, PIN_NOT_IN_CELL};
@@ -858,7 +858,7 @@ impl ObjectIndex for NetlistSource {
         Ok(hits)
     }
 
-    fn hier_pins(&self, pattern: &Pattern, budget: &mut u64) -> Result<Vec<ObjRef>, Diagnostic> {
+    fn hier_pins(&self, pattern: &Pattern, budget: &mut u64) -> Result<Vec<HierPin>, Diagnostic> {
         let out_of_steps = || {
             Diagnostic::new(
                 LOOKUP_BUDGET,
@@ -890,10 +890,19 @@ impl ObjectIndex for NetlistSource {
             }
             m
         });
-        let mut hits: Vec<ObjRef> = Vec::new();
+        let mut hits: Vec<HierPin> = Vec::new();
+        let pin = |name: &String, n: u32| HierPin {
+            name: name.clone(),
+            net: n,
+            scope: name
+                .rsplit_once('/')
+                .map_or(String::new(), |(s, _)| s.to_owned()),
+        };
         if let Some(lit) = pattern.literal() {
             *budget = budget.checked_sub(1).ok_or_else(out_of_steps)?;
-            hits.extend(map.get(&lit).into_iter().flatten().map(|&n| ObjRef::Net(n)));
+            if let Some((name, nets)) = map.get_key_value(&lit) {
+                hits.extend(nets.iter().map(|&n| pin(name, n)));
+            }
         } else {
             let prefix = pattern.literal_prefix();
             let names: Box<dyn Iterator<Item = (&String, &Vec<u32>)> + '_> = if prefix.is_empty() {
@@ -906,7 +915,7 @@ impl ObjectIndex for NetlistSource {
             };
             for (name, nets) in names {
                 match pattern.matches(name, budget) {
-                    Some(true) => hits.extend(nets.iter().map(|&n| ObjRef::Net(n))),
+                    Some(true) => hits.extend(nets.iter().map(|&n| pin(name, n))),
                     Some(false) => {}
                     None => return Err(out_of_steps()),
                 }

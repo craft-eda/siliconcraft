@@ -197,6 +197,18 @@ pub enum ObjRef {
     Net(u32),
 }
 
+/// A pin of a module instance (a hierarchy pin) that a lookup found.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct HierPin {
+    /// The name of the pin, with `/` between the levels.
+    pub name: String,
+    /// The flat net the pin is on.
+    pub net: u32,
+    /// The name of the instance the pin belongs to: the pins of the flat netlist whose names
+    /// start with it and `/` are inside the instance.
+    pub scope: String,
+}
+
 /// Name lookup for constraint resolution, limited to what the source names.
 pub trait ObjectIndex: Send + Sync {
     /// The kinds of object the source can answer.
@@ -214,14 +226,15 @@ pub trait ObjectIndex: Send + Sync {
         budget: &mut u64,
     ) -> Result<Vec<ObjRef>, Diagnostic>;
 
-    /// The pins of module instances (hierarchy pins) whose name matches `pattern`, as the flat
-    /// net each is on. A flat netlist has leaf pins only, so a hierarchy pin of the constraints
-    /// (`top/u_buf/clk_o`) is found here and stands for its net. A source without hierarchy
-    /// pins finds none.
+    /// The pins of module instances (hierarchy pins) whose name matches `pattern`, with the flat
+    /// net each is on and the instance it belongs to. A flat netlist has leaf pins only, so a
+    /// hierarchy pin of the constraints (`top/u_buf/clk_o`) is found here; it stands for the
+    /// crossing of its net at the border of the instance. A source without hierarchy pins
+    /// finds none.
     ///
     /// # Errors
     /// `TIM0107` when the budget runs out.
-    fn hier_pins(&self, _pattern: &Pattern, _budget: &mut u64) -> Result<Vec<ObjRef>, Diagnostic> {
+    fn hier_pins(&self, _pattern: &Pattern, _budget: &mut u64) -> Result<Vec<HierPin>, Diagnostic> {
         Ok(Vec::new())
     }
 

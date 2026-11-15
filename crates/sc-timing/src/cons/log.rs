@@ -31,7 +31,7 @@ use sc_api::diag::Diagnostic;
 use sc_core::id::LibCellId;
 use sc_io::glob::Pattern;
 
-use crate::source::{ObjKinds, ObjRef, ObjectIndex, PinKind, QueryKind, SrcPin};
+use crate::source::{HierPin, ObjKinds, ObjRef, ObjectIndex, PinKind, QueryKind, SrcPin};
 
 /// Glob steps one name may spend against all patterns of the log. A name that spends them is
 /// taken to match, which builds the resolution again.
@@ -134,6 +134,8 @@ pub(super) struct Recording<'a> {
     log: Mutex<QueryLog>,
     /// The answers by kind and pattern text; a hierarchy pin lookup has its own.
     answers: Mutex<std::collections::HashMap<(QueryKind, String, bool), Vec<ObjRef>>>,
+    /// The answers of the hierarchy pin lookups by pattern text.
+    hier_answers: Mutex<std::collections::HashMap<String, Vec<HierPin>>>,
 }
 
 impl<'a> Recording<'a> {
@@ -142,6 +144,7 @@ impl<'a> Recording<'a> {
             inner,
             log: Mutex::new(QueryLog::default()),
             answers: Mutex::new(std::collections::HashMap::new()),
+            hier_answers: Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -216,18 +219,38 @@ impl ObjectIndex for Recording<'_> {
         Ok(found)
     }
 
-    fn hier_pins(&self, pattern: &Pattern, budget: &mut u64) -> Result<Vec<ObjRef>, Diagnostic> {
-        let key = (QueryKind::Pin, pattern.as_str().to_owned(), true);
-        if let Some(found) = self.answered(&key, budget)? {
+    fn hier_pins(&self, pattern: &Pattern, budget: &mut u64) -> Result<Vec<HierPin>, Diagnostic> {
+        let key = pattern.as_str().to_owned();
+        let known = self
+            .hier_answers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&key)
+            .cloned();
+        if let Some(found) = known {
+            *budget = budget.checked_sub(1).ok_or_else(|| {
+                Diagnostic::new(
+                    crate::codes::LOOKUP_BUDGET,
+                    format!(
+                        "matching the pattern `{key}` took more steps than the budget of the \
+                         lookup allows"
+                    ),
+                )
+            })?;
             return Ok(found);
         }
         let found = self.inner.hier_pins(pattern, budget)?;
-        self.remember(key, &found);
-        // A hierarchy pin is a pin of the constraints: the lookup is logged as a pin lookup.
+        self.hier_answers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key, found.clone());
+        // A hierarchy pin is a pin of the constraints: the lookup is logged as a pin lookup,
+        // and the log holds the net each one stands for.
+        let nets: Vec<ObjRef> = found.iter().map(|h| ObjRef::Net(h.net)).collect();
         self.log
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .record(QueryKind::Pin, pattern, &found);
+            .record(QueryKind::Pin, pattern, &nets);
         Ok(found)
     }
 

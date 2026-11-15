@@ -67,7 +67,7 @@ pub(super) struct DrivingCell<'a> {
 }
 
 /// The capacitance in fF of the pin `library/cell/pin`. The error is what is wrong.
-fn lib_pin_cap(
+pub(super) fn lib_pin_cap(
     libs: Option<&LibSet>,
     lib: &PackedLib,
     text: &str,
@@ -78,15 +78,17 @@ fn lib_pin_cap(
         return Err("write the library pin as `library/cell/pin`".to_owned());
     };
     let libs = libs.ok_or_else(|| "the design has no libraries".to_owned())?;
-    let id = libs
-        .cell(cell)
-        .ok_or_else(|| format!("no library cell `{cell}`"))?;
-    let have = &libs.libs[libs.lib_of(id).0].library.name;
-    if have != library {
-        return Err(format!(
-            "cell `{cell}` is in library `{have}`, not in `{library}`"
-        ));
-    }
+    // The cell of the library the command names: another library may have a cell of the same
+    // name.
+    let Some(id) = libs.cell_in(library, cell) else {
+        return Err(match libs.cell(cell) {
+            Some(other) => {
+                let have = &libs.libs[libs.lib_of(other).0].library.name;
+                format!("cell `{cell}` is in library `{have}`, not in `{library}`")
+            }
+            None => format!("no library cell `{cell}`"),
+        });
+    };
     let m = libs.master(id);
     let i = m
         .pins
@@ -120,17 +122,23 @@ fn drive_arc(
     let unknown = |why: String| (DRIVING_CELL_UNKNOWN, why);
     let libs =
         libs.ok_or_else(|| unknown(format!("cell `{name}`: the design has no libraries")))?;
-    let id = libs
-        .cell(name)
-        .ok_or_else(|| unknown(format!("no library cell `{name}`")))?;
-    if let Some(l) = cell.library {
-        let have = &libs.libs[libs.lib_of(id).0].library.name;
-        if have != l {
-            return Err(unknown(format!(
-                "cell `{name}` is in library `{have}`, not in `{l}`"
-            )));
-        }
-    }
+    let id = match cell.library {
+        Some(l) => match libs.cell_in(l, name) {
+            Some(id) => id,
+            None => {
+                return Err(unknown(match libs.cell(name) {
+                    Some(other) => {
+                        let have = &libs.libs[libs.lib_of(other).0].library.name;
+                        format!("cell `{name}` is in library `{have}`, not in `{l}`")
+                    }
+                    None => format!("no library cell `{name}`"),
+                }));
+            }
+        },
+        None => libs
+            .cell(name)
+            .ok_or_else(|| unknown(format!("no library cell `{name}`")))?,
+    };
     let m = libs.master(id);
     let index_of = |pin: &str| {
         m.pins

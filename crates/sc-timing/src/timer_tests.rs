@@ -1371,6 +1371,71 @@ fn clock_through_a_non_unate_arc_has_both_polarities() {
     assert_eq!(edges, [Rf::Rise, Rf::Fall]);
 }
 
+/// The arrival at `pin` for each tag: the edge of the tag and the late arrival at that edge.
+fn arrivals_of(t: &mut Timer, pin: &str) -> Vec<(Rf, f64)> {
+    let v = at(t, pin);
+    let arr = t.arrival(v, SC).unwrap();
+    arr.iter()
+        .map(|(id, a)| {
+            let rf = t.tags().unwrap().get(*id).unwrap().edge;
+            (rf, a[El::Late.idx()][rf.idx()])
+        })
+        .collect()
+}
+
+/// A propagated clock through a non-unate arc has the edge that `set_sense` forces at the
+/// pin: with `-positive` the rising edge at the clock pin is the rising edge of the source,
+/// with `-negative` it is the falling edge of the source (500 ps later in this waveform), and
+/// without either both are there.
+#[test]
+fn a_propagated_clock_through_a_non_unate_arc_follows_the_polarity_of_set_sense() {
+    let snap = design(
+        &[
+            ("u_nu", "NU", &[("A", "n_clk"), ("Y", "n_ckx")]),
+            (
+                "u_ff1",
+                "DFF",
+                &[("CK", "n_ckx"), ("D", "n_d"), ("Q", "n_q1")],
+            ),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n_d"),
+            ("dout", PortDir::Output, "n_q1"),
+        ],
+    );
+    let run = |sense: &str| {
+        let sdc = format!("{HEAD}{IO}set_propagated_clock [get_clocks clk]\n{sense}");
+        let (mut t, _) = timer(&snap, &sdc);
+        let ck = at(&mut t, "u_ff1/CK");
+        let pins = t.clock_net().pins_at(ck).to_vec();
+        (pins, arrivals_of(&mut t, "u_ff1/Q"))
+    };
+    let c = crate::types::ClockId(0);
+    let (pins, both) = run("");
+    assert_eq!(
+        pins.iter().map(|p| p.2).collect::<Vec<_>>(),
+        [Rf::Rise, Rf::Fall]
+    );
+    assert_eq!(both.len(), 2, "{both:?}");
+    let (pins, pos) = run("set_sense -positive [get_pins u_ff1/CK]\n");
+    let ck = pins[0].0;
+    assert_eq!(pins, [(ck, c, Rf::Rise)]);
+    let (pins, neg) = run("set_sense -negative [get_pins u_ff1/CK]\n");
+    assert_eq!(pins, [(ck, c, Rf::Fall)]);
+    // One launch each, and the two differ by the half period: the clock the flop sees rising
+    // is the rising source clock, or the falling one.
+    assert_eq!(pos.len(), 1, "{pos:?}");
+    assert_eq!(neg.len(), 1, "{neg:?}");
+    assert_eq!((pos[0].0, neg[0].0), (Rf::Rise, Rf::Fall));
+    // The flop is slower to launch a falling clock edge by a few ps: the launch of the
+    // source's falling edge is 500 ps plus that later.
+    assert!(
+        (neg[0].1 - pos[0].1 - 500.0).abs() < 10.0 && neg[0].1 - pos[0].1 > 500.0,
+        "positive {pos:?}, negative {neg:?}"
+    );
+}
+
 /// The reader refuses a period of 0, but a constraint set built in memory can hold one; the
 /// timer refuses it too, and a waveform that is not in order.
 #[test]

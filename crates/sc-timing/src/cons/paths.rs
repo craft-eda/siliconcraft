@@ -22,7 +22,7 @@ use super::query::{Obj, Want};
 use super::{Cx, Resolved};
 use crate::codes::{
     EXC_EDGE_CLOCK, EXC_FROM_CLOCK_PORT, EXC_OFF_GRAPH, EXC_POINT_NOT_END, EXC_THROUGH_CLOCK,
-    MAX_DELAY_INTERNAL, MCP_DEFAULT_SETUP,
+    EXC_THROUGH_EDGES, MAX_DELAY_INTERNAL, MCP_DEFAULT_SETUP,
 };
 use crate::delay::ArcModel;
 use crate::graph::ArcKind;
@@ -481,6 +481,23 @@ impl Cx<'_> {
     pub(super) fn exception(&mut self, k: &Constraint, r: &mut Resolved, c: &ExcCmd<'_>) {
         let order = self.exc_order;
         self.exc_order += 1;
+        // The database refuses such a command; a set that came another way is not read, as
+        // the index would pair the lists with the wrong edges.
+        if c.path.through.len() != c.path.through_rf.len() {
+            self.diags.push(
+                Diagnostic::new(
+                    EXC_THROUGH_EDGES,
+                    format!(
+                        "`{}` has {} `-through` lists and {} `-through` edges",
+                        c.name,
+                        c.path.through.len(),
+                        c.path.through_rf.len()
+                    ),
+                )
+                .at(self.loc_of(k)),
+            );
+            return;
+        }
         let mut lists = vec![
             self.points(k, c, &c.path.from, Role::From),
             self.points(k, c, &c.path.to, Role::To),
@@ -552,7 +569,14 @@ impl Cx<'_> {
             Role::From | Role::To => &[&[Want::Port, Want::Pin, Want::Cell], &[Want::Clock]],
             Role::Through => &[&[Want::Port, Want::Pin, Want::Cell], &[Want::Net]],
         };
-        let Some(objs) = self.object_list(specs, k.file, &what, tiers) else {
+        self.hier_use = if role == Role::Through {
+            super::query::HierUse::Through
+        } else {
+            super::query::HierUse::Net
+        };
+        let objs = self.object_list(specs, k.file, &what, tiers);
+        self.hier_use = super::query::HierUse::Net;
+        let Some(objs) = objs else {
             return Points::Failed;
         };
         let mut ok = true;
@@ -560,6 +584,29 @@ impl Cx<'_> {
             match o {
                 // No exception command takes a design: the query refuses it (`TIM0216`).
                 Obj::Design => {}
+                // A pin of a module instance stands for the pins across its border.
+                Obj::Hier(i) => {
+                    let h = self.hiers[i as usize].clone();
+                    let pins = self.far_side(h.net, &h.scope);
+                    let mut on: Vec<VertexId> = Vec::new();
+                    for p in pins {
+                        on.extend(self.g.vertex(p).map(VertexId));
+                        // A port that the graph split takes the paths into it at its end.
+                        on.extend(
+                            self.g
+                                .shadows_of(p)
+                                .filter(|&v| self.g.is_end(v))
+                                .map(VertexId),
+                        );
+                    }
+                    if on.is_empty() {
+                        self.off_graph(k, c, role, &format!("hierarchy pin `{}`", h.name));
+                        continue;
+                    }
+                    out.pins.extend(on.iter().copied());
+                    out.objects
+                        .push((format!("hierarchy pin `{}`", h.name), on));
+                }
                 Obj::Clock(clock) => {
                     if role == Role::To && c.rf != RiseFall::Both {
                         let name = self.clocks[clock.0 as usize].name.clone();
@@ -596,7 +643,12 @@ impl Cx<'_> {
                     }
                     out.pins.push(v);
                     if role == Role::Through {
-                        out.objects.push((format!("pin `{name}`"), vec![v]));
+                        // The driver side of a split bidirectional pin and the end of a split
+                        // port are the same pin: a path through it passes them.
+                        let mut all = vec![v];
+                        all.extend(self.g.shadows_of(p).map(VertexId));
+                        out.pins.extend(all[1..].iter().copied());
+                        out.objects.push((format!("pin `{name}`"), all));
                     }
                 }
                 Obj::Src(ObjRef::Net(n)) => {
@@ -608,6 +660,14 @@ impl Cx<'_> {
                     }
                     out.pins
                         .extend(self.g.nets.sinks.row(n).iter().map(|&s| VertexId(s)));
+                    // The nets a split of the pins on this net added: their drivers are the
+                    // driver sides of the pads.
+                    for added in self.g.split_nets_of(u32::try_from(n).unwrap_or(u32::MAX)) {
+                        let added = added as usize;
+                        out.pins.push(VertexId(self.g.nets.driver[added]));
+                        out.pins
+                            .extend(self.g.nets.sinks.row(added).iter().map(|&s| VertexId(s)));
+                    }
                     let name = self.src.name(ObjRef::Net(u32::try_from(n).unwrap_or(0)));
                     if out.pins.len() == before {
                         self.off_graph(k, c, role, &format!("net `{name}`"));
@@ -632,10 +692,24 @@ impl Cx<'_> {
                         self.off_graph(k, c, role, &format!("cell `{name}`"));
                         continue;
                     }
-                    let fit: Vec<VertexId> = on
-                        .into_iter()
+                    let mut fit: Vec<VertexId> = on
+                        .iter()
+                        .copied()
                         .filter(|&v| role == Role::Through || self.fits(v, role))
                         .collect();
+                    // The driver sides of the split pins of the cell: its pins in `-through`,
+                    // the start of the paths a pad drives in `-from`.
+                    if role != Role::To {
+                        for &v in &on {
+                            let pin = self.g.vertex_src[v.0 as usize];
+                            fit.extend(
+                                self.g
+                                    .shadows_of(pin)
+                                    .filter(|&s| !self.g.is_end(s))
+                                    .map(VertexId),
+                            );
+                        }
+                    }
                     if fit.is_empty() {
                         ok &= self.not_end(k, c, role, &format!("cell `{name}`"));
                         continue;

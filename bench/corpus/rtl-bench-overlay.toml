@@ -7,7 +7,9 @@
 # reference run). `[[macro]]`: a module that the variant keeps as a macro and the package does not
 # list. `[[sdc_skip]]`: a command of a constraint file that the flow leaves out (file, line,
 # reason; a warning names it). `[[sdc_unresolved]]`: objects of the files that the netlist cannot
-# have (a pattern and why; a note names the row; `kit` as for `[[tcl]]`). `[[tcl]]`: a Tcl variable
+# have (a pattern and why; a note names the row; `kit` as for `[[tcl]]`). The pattern is
+# matched against the whole name that the file looks up, and `*` and `?` stay inside one level of
+# the hierarchy (they do not match `/`), so a row names as many levels as it has `/`. `[[tcl]]`: a Tcl variable
 # that the constraint files of the variant read and do not set; the
 # flow sets it before it reads the files (`kit`: only for that kit, `sky130` or `asap7`). A kit
 # without a row for a variable the files read gets the diagnostic `SDC0007`.
@@ -182,13 +184,18 @@ reason = "set_propagated_clock names SPI_DEV_CLK, which is a clock and a port: S
 
 [[sdc_unresolved]]
 variant = "opentitan.earlgrey"
-pattern = "u_padring/*/gen_techlib_u_impl_techlib/*"
+pattern = "u_padring/*/gen_techlib_u_impl_techlib/*/*"
 reason = "cell or pin inside the upstream pad macro; the pad wrapper is a black box here (the package lists prim_pad_wrapper as a macro), so it has its own pins and none of the cells inside"
 
 [[sdc_unresolved]]
 variant = "opentitan.earlgrey"
-pattern = "*padring/*"
-reason = "pin of a cell inside the pad wrapper, or a field of its attribute struct (`attr_i_od_en`); the pad wrapper is a black box here with its own pins, and its struct ports are vectors of bits without field names"
+pattern = "u_padring/*/attr_i?od_en*"
+reason = "field of the attribute struct of a pad (`attr_i_od_en`); the pad wrapper is a black box here with its own pins, and its struct ports are vectors of bits without field names"
+
+[[sdc_unresolved]]
+variant = "opentitan.earlgrey"
+pattern = "*padring/*pad/*/*"
+reason = "pin of a cell inside the pad wrapper (`in_o`, `out_i`, `oe_i`); the pad wrapper is a black box here with its own pins and none of the cells inside"
 
 [[sdc_unresolved]]
 variant = "opentitan.earlgrey"
@@ -197,17 +204,22 @@ reason = "pin of a cell inside the analog block (AST); the block is a black box 
 
 [[sdc_unresolved]]
 variant = "opentitan.earlgrey"
-pattern = "top_earlgrey/u_pinmux_aon/*_pad_attr_q_reg*"
+pattern = "top_earlgrey/u_pinmux_aon/*_pad_attr_q_reg*/*"
 reason = "flop of an unpacked struct array that the upstream flow names by element and field (`mio_pad_attr_q_reg_0__invert`); this netlist keeps the packed vector, whose flops are `..._reg[N]` and carry no field name"
 
 [[sdc_unresolved]]
 variant = "opentitan.earlgrey"
-pattern = "top_earlgrey/*/gen_techlib_u_impl_techlib/*"
+pattern = "top_earlgrey/u_pinmux_aon/u_pinmux_strap_sampling/u_prim_lc_sender_pinmux_hw_debug_en/gen_flops_u_prim_flop/u_secure_anchor_flop/gen_techlib_u_impl_techlib/gen_flops*u_size_only_reg/CK"
 reason = "cell of the technology implementation of a primitive (`gen_techlib_u_impl_techlib`, as the upstream flow builds it); this netlist uses the generic implementation (`gen_generic_u_impl_generic`), whose cells have other names"
 
 [[sdc_unresolved]]
 variant = "opentitan.earlgrey"
-pattern = "*_reg*/CK"
+pattern = "top_earlgrey/u_pinmux_aon/u_pinmux_strap_sampling/u_prim_lc_sync_lc_dft_en/gen_flops_u_prim_flop_2sync/gen_generic_u_impl_generic/u_sync_2/gen_techlib_u_impl_techlib/gen_flops*u_size_only_reg/CK"
+reason = "cell of the technology implementation of a primitive (`gen_techlib_u_impl_techlib`, as the upstream flow builds it); this netlist uses the generic implementation (`gen_generic_u_impl_generic`), whose cells have other names"
+
+[[sdc_unresolved]]
+variant = "opentitan.earlgrey"
+pattern = "top_earlgrey/u_pinmux_aon/u_pinmux_strap_sampling/tap_strap_q_reg*/CK"
 kit = "sky130"
 reason = "clock pin of a flop named CK in the upstream constraints; the flops of the sky130 kit name it CLK"
 

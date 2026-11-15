@@ -117,7 +117,7 @@ impl Cx<'_> {
                     Some(v) => DrcScope::Pin(v),
                     None => continue,
                 },
-                Obj::Src(_) => continue,
+                Obj::Src(_) | Obj::Hier(_) => continue,
             };
             r.drc.push(DrcLimit {
                 class,

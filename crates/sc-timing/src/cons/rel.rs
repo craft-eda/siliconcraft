@@ -10,16 +10,28 @@ use sc_io::glob::Pattern;
 
 use super::Cx;
 use super::query::{Obj, Want};
-use super::topo::{Filter, Op, Topo, direction, parse_filter};
-use crate::codes::CONSTRAINT_UNRESOLVED;
+use super::topo::{Filter, FilterError, Op, Topo, direction, parse_filter};
+use crate::codes::{CONNECTIVITY_REQUIRED, FILTER_ATTRIBUTE, FILTER_DEPTH, FILTER_SYNTAX};
 use crate::source::{ObjRef, PinKind, QueryKind};
+use sc_api::diag::Code;
+use std::rc::Rc;
 
-impl Cx<'_> {
-    /// `TIM0227` for a form of a query that the timer cannot read.
-    fn unread(&mut self, what: &str, why: &str, file: u32, at: SrcSpan) {
+impl<'a> Cx<'a> {
+    /// The diagnostic `code` for a form of a query that the timer cannot read.
+    fn unread(&mut self, code: Code, what: &str, why: &str, file: u32, at: SrcSpan) {
         let loc = self.loc(file, at);
         self.diags
-            .push(Diagnostic::new(CONSTRAINT_UNRESOLVED, format!("{what}: {why}")).at(loc));
+            .push(Diagnostic::new(code, format!("{what}: {why}")).at(loc));
+    }
+
+    /// The connectivity of the flat source, made once for the resolution. `None` when the
+    /// resolution has not got the source.
+    pub(super) fn topo_index(&mut self) -> Option<Rc<Topo<'a>>> {
+        let input = self.topo?;
+        Some(Rc::clone(
+            self.topo_ix
+                .get_or_insert_with(|| Rc::new(Topo::new(input))),
+        ))
     }
 
     /// The objects of kind `want` that `q.of_objects` lead to: the pins on a net or of a cell,
@@ -35,8 +47,9 @@ impl Cx<'_> {
         file: u32,
         what: &str,
     ) -> Option<Vec<Obj>> {
-        let Some(input) = self.topo else {
+        let Some(topo) = self.topo_index() else {
             self.unread(
+                CONNECTIVITY_REQUIRED,
                 what,
                 "`-of_objects` needs the connectivity of the netlist, which this resolution has not got",
                 file,
@@ -45,7 +58,6 @@ impl Cx<'_> {
             return None;
         };
         self.relational = true;
-        let topo = Topo::new(input);
         let given = self.object_list(
             &q.of_objects,
             file,
@@ -153,12 +165,18 @@ impl Cx<'_> {
         let f = match parse_filter(filter) {
             Ok(f) => f,
             Err(e) => {
-                self.unread(what, &format!("`-filter` `{filter}`: {e}"), file, at);
+                let code = match e {
+                    FilterError::Syntax(_) => FILTER_SYNTAX,
+                    FilterError::Attribute(_) => FILTER_ATTRIBUTE,
+                    FilterError::Depth => FILTER_DEPTH,
+                };
+                self.unread(code, what, &format!("`-filter` `{filter}`: {e}"), file, at);
                 return None;
             }
         };
-        let Some(input) = self.topo else {
+        let Some(topo) = self.topo_index() else {
             self.unread(
+                CONNECTIVITY_REQUIRED,
                 what,
                 "`-filter` needs the connectivity of the netlist, which this resolution has not got",
                 file,
@@ -167,7 +185,6 @@ impl Cx<'_> {
             return None;
         };
         self.relational = true;
-        let topo = Topo::new(input);
         if self.seq_cells.is_none() {
             let mut budget = u64::MAX;
             let found = self
@@ -194,7 +211,13 @@ impl Cx<'_> {
                 Ok(true) => kept.push(o),
                 Ok(false) => {}
                 Err(e) => {
-                    self.unread(what, &format!("`-filter` `{filter}`: {e}"), file, at);
+                    self.unread(
+                        FILTER_ATTRIBUTE,
+                        what,
+                        &format!("`-filter` `{filter}`: {e}"),
+                        file,
+                        at,
+                    );
                     return None;
                 }
             }
