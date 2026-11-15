@@ -30,7 +30,7 @@ function outline(mdx: string): { level: number; text: string; sections: string[]
 test("the ids of the sections are the slugs of their titles, readable and stable", () => {
   assert.deepEqual(
     STAGE_SECTIONS.map((s) => s.id),
-    ["status", "stage-timing", "charts", "per-step", "changes-and-the-rest"],
+    ["status", "quality-of-results", "stage-timing", "per-step", "changes-and-the-rest"],
   );
   assert.deepEqual(
     RUNTIME_SECTIONS.map((s) => s.id),
