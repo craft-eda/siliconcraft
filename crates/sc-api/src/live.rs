@@ -10,10 +10,11 @@
 //!   the innermost open phase, otherwise `step`.
 //! - span `unit`, target `sc::run`: `key`; child of the innermost open phase (or of `step`).
 //! - event target `sc::count`: `done`, `total`.
-//! - event target `sc::row`: `kind`, `iter`, `limit` (0 for none), `v0`..`v11`; or `kind`,
-//!   `stop`; or `kind`, `bad = true` for a row or a stop that did not fit its kind.
+//! - event target `sc::row`: `kind`, `iter`, `limit` (0 for none), `n` (the number of
+//!   values), `v0`..`v11`; or `kind`, `stop`; or `kind`, `bad = true` for a row or a stop that
+//!   did not fit its kind.
 //! - event target `sc::detail`: `kind`, `iter`, `labels` (joined with `,`, empty for none),
-//!   `v0`..`v11`; or `kind`, `bad = true` for a detail that did not fit its kind.
+//!   `n`, `v0`..`v11`; or `kind`, `bad = true` for a detail that did not fit its kind.
 //! - event target `sc::metric`: `seq`, `task` (-1 for none), `iter` (-1 for none), `name`,
 //!   `value`.
 //!
@@ -25,6 +26,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use tracing::Span;
 
 use crate::progress::{Detail, Kind, MAX_FIELDS, check_row};
+
+#[cfg(feature = "testing")]
+pub mod testing;
 
 struct Inner {
     step: String,
@@ -133,6 +137,15 @@ impl Live {
                 open: Mutex::new(Vec::new()),
             })),
         }
+    }
+
+    /// The `step` span, for the runner to enter around the work of the step so the spans
+    /// of the trace nest under it. A none handle gives `Span::none()`.
+    #[must_use]
+    pub fn step_span(&self) -> Span {
+        self.inner
+            .as_ref()
+            .map_or_else(Span::none, |i| i.span.clone())
     }
 
     /// A handle that emits nothing: no span is made, every call is a branch.
@@ -301,7 +314,8 @@ impl Live {
             [
                 kind = kind.name,
                 iter = u64::from(iter),
-                limit = u64::from(limit.unwrap_or(0))
+                limit = u64::from(limit.unwrap_or(0)),
+                n = values.len() as u64
             ],
             v
         );
@@ -385,7 +399,8 @@ impl Live {
             [
                 kind = kind.name,
                 iter = u64::from(iter),
-                labels = labels.as_str()
+                labels = labels.as_str(),
+                n = values.len() as u64
             ],
             v
         );
@@ -608,6 +623,18 @@ mod tests {
     }
 
     #[test]
+    fn step_span_gives_the_step_and_none_gives_none() {
+        let mut id = None;
+        let r = record(|| {
+            let l = handle();
+            id = l.step_span().id().map(|i| i.into_u64());
+        });
+        assert!(id.is_some());
+        assert_eq!(id, spans(&r, "step")[0].id);
+        assert!(Live::none().step_span().is_none());
+    }
+
+    #[test]
     fn phase_is_a_child_of_the_step_span() {
         let r = record(|| {
             let l = handle();
@@ -750,6 +777,7 @@ mod tests {
         assert_eq!(rows[0].get("v0"), Some(&Val::F(1.5)));
         assert_eq!(rows[0].get("v1"), Some(&Val::F(-2.0)));
         assert_eq!(rows[0].get("v2"), Some(&Val::F(0.0)));
+        assert_eq!(rows[0].get("n"), Some(&Val::U(2)));
         assert_eq!(rows[1].get("limit"), Some(&Val::U(0)));
         assert_eq!(rows[1].get("v1"), Some(&Val::F(0.25)));
     }
@@ -838,6 +866,8 @@ mod tests {
         assert_eq!(d[0].get("iter"), Some(&Val::U(2)));
         assert_eq!(d[0].get("v1"), Some(&Val::F(2.0)));
         assert_eq!(d[1].get("labels"), Some(&Val::S(String::new())));
+        assert_eq!(d[0].get("n"), Some(&Val::U(2)));
+        assert_eq!(d[1].get("n"), Some(&Val::U(1)));
     }
 
     #[test]

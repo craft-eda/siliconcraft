@@ -48,6 +48,28 @@ pub enum EventBody {
         /// The diagnostic.
         diagnostic: Box<Diagnostic>,
     },
+    /// One row of a loop of the step (`Live::row`). The rows of a step come after its
+    /// diagnostics, sorted by iteration and then by the order they were sent.
+    Row {
+        /// The event kind of the loop (`progress::Kind::name`). Written as `row_kind`, since
+        /// `kind` names the event.
+        #[serde(rename = "row_kind")]
+        kind: String,
+        /// The iteration.
+        iter: u32,
+        /// The most iterations the loop runs, if known.
+        limit: Option<u32>,
+        /// One value per field of the kind.
+        values: Vec<f64>,
+    },
+    /// How a loop of the step stopped (`Live::stop`). It follows the last row of its loop.
+    Stop {
+        /// The event kind of the loop. Written as `row_kind`.
+        #[serde(rename = "row_kind")]
+        kind: String,
+        /// The stop reason, one of the stops of the kind.
+        code: String,
+    },
     /// A step ends.
     StepEnd {
         /// How it ended.
@@ -57,7 +79,7 @@ pub enum EventBody {
     },
 }
 
-/// A record in `events.jsonl`: a step start, a diagnostic or a step end.
+/// A record in `events.jsonl`: a step start, a diagnostic, a loop row or stop, or a step end.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
 pub struct Event {
     /// The step path.
@@ -379,6 +401,38 @@ mod tests {
         let (out, _) = b.take_sorted();
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].1, 0);
+    }
+
+    #[test]
+    fn row_and_stop_json() {
+        let e = Event {
+            step: "a".into(),
+            body: EventBody::Row {
+                kind: "k.iter".into(),
+                iter: 3,
+                limit: Some(10),
+                values: vec![1.5, -2.0],
+            },
+        };
+        let s = serde_json::to_string(&e).unwrap();
+        assert_eq!(
+            s,
+            r#"{"step":"a","kind":"row","row_kind":"k.iter","iter":3,"limit":10,"values":[1.5,-2.0]}"#
+        );
+        assert_eq!(serde_json::from_str::<Event>(&s).unwrap(), e);
+        let e = Event {
+            step: "a".into(),
+            body: EventBody::Stop {
+                kind: "k.iter".into(),
+                code: "converged".into(),
+            },
+        };
+        let s = serde_json::to_string(&e).unwrap();
+        assert_eq!(
+            s,
+            r#"{"step":"a","kind":"stop","row_kind":"k.iter","code":"converged"}"#
+        );
+        assert_eq!(serde_json::from_str::<Event>(&s).unwrap(), e);
     }
 
     #[test]

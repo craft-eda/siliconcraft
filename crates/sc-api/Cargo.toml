@@ -11,8 +11,8 @@ workspace = true
 
 [features]
 command_line = ["dep:clap"]
-# `CommandMeta::with_stub_help`, for the fixture commands of tests.
-testing = []
+# `CommandMeta::with_stub_help` for the fixture commands of tests, and `live::testing::PhaseLog`.
+testing = ["dep:tracing-subscriber"]
 
 [dependencies]
 clap = { version = "4.6.7", features = ["string"], optional = true }
@@ -21,6 +21,8 @@ schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { workspace = true }
 tracing = "0.1.44"
+# The phase log of `live::testing`.
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["registry"], optional = true }
 
 [dev-dependencies]
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["registry"] }
