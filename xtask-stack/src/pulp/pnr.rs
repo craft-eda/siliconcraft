@@ -561,6 +561,8 @@ pub(crate) fn all_step_commands() -> Vec<(&'static str, &'static str)> {
         ("load", "lib.load"),
         ("read", "rtl.read"),
         ("elaborate", "synth.elaborate"),
+        // The step that times an rtl-bench variant with constraints (`bench corpus synth`).
+        (super::synth::TIMING_STEP, "timing.summary"),
     ];
     v.extend(SYNTH_STEPS);
     for macros in [
@@ -1333,11 +1335,34 @@ fn back_steps(
     back_steps_timed(sdc, fp, tap, cts, route, "", &TIMING_STEPS)
 }
 
-/// The `[[step]]` texts of `back_steps` with `knobs` (a `knobs = ...` line, or empty) on
-/// the steps of [`TIMED_STEPS`].
-#[allow(clippy::too_many_lines, reason = "one arm per step")]
+/// [`back_steps_with`] for one constraint file.
+#[cfg(test)]
 fn back_steps_timed(
     sdc: &Path,
+    fp: &FloorplanRecord,
+    tap: &TapKit,
+    cts: Option<&CtsKit>,
+    route: Option<&RouteGrid>,
+    knobs: &str,
+    timing: &[&str],
+) -> Result<String> {
+    back_steps_with(
+        &super::synth::Constraints::one(sdc),
+        fp,
+        tap,
+        cts,
+        route,
+        knobs,
+        timing,
+    )
+}
+
+/// The `[[step]]` texts of `back_steps` with `knobs` (a `knobs = ...` line, or empty) on
+/// the steps of [`TIMED_STEPS`]. `cons` are the constraint files the step `constraints` reads,
+/// as in `bench corpus synth`: the Tcl scripts first, then the SDC files, with the variables.
+#[allow(clippy::too_many_lines, reason = "one arm per step")]
+fn back_steps_with(
+    cons: &super::synth::Constraints,
     fp: &FloorplanRecord,
     tap: &TapKit,
     cts: Option<&CtsKit>,
@@ -1352,7 +1377,7 @@ fn back_steps_timed(
         } else if command == "io.write_verilog" {
             serde_json::json!({"out": "out/netlist.v", "hierarchy": "stored"})
         } else if command == "io.read_sdc" {
-            serde_json::json!({"files": [sdc.to_string_lossy()]})
+            cons.params()
         } else {
             serde_json::json!({})
         };
@@ -1845,8 +1870,8 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
         work.join(KEPT_FLOORPLAN),
         serde_json::to_string_pretty(&fp)? + "\n",
     )?;
-    let back = back_steps_timed(
-        &sdc,
+    let back = back_steps_with(
+        &super::synth::Constraints::one(&sdc),
         &fp,
         env.tap,
         env.cts,
@@ -2814,6 +2839,51 @@ mod tests {
         let text = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), cts, route).unwrap();
         let t: toml::Value = toml::from_str(&text).unwrap();
         t["step"].as_array().unwrap().clone()
+    }
+
+    /// The step `constraints` reads the files in the order given, with the variables, like the
+    /// step of `bench corpus synth`; one file is what the sweep writes.
+    #[test]
+    fn the_constraints_step_reads_the_list_of_files_with_the_variables() {
+        let fp = FloorplanRecord::new(
+            "unithd",
+            0.6,
+            &crate::pulp::kit::IoLayers {
+                horizontal: vec!["met3".into()],
+                vertical: vec!["met2".into()],
+            },
+            &[],
+            &[],
+        );
+        let cons = crate::pulp::synth::Constraints {
+            files: vec![PathBuf::from("/x/setup.tcl"), PathBuf::from("/x/c.sdc")],
+            variables: vec![("tool".to_owned(), "a".to_owned())],
+            skips: vec![("c.sdc".to_owned(), 3, "why".to_owned())],
+            unresolved: vec![("u/*".to_owned(), "inside".to_owned())],
+            timed: false,
+        };
+        let text = back_steps_with(&cons, &fp, &tap(), None, None, "", &TIMING_STEPS).unwrap();
+        let t: toml::Value = toml::from_str(&text).unwrap();
+        let step = t["step"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["path"].as_str() == Some("constraints"))
+            .unwrap();
+        let p = &step["params"];
+        assert_eq!(
+            p["files"].as_array().unwrap(),
+            &[
+                toml::Value::from("/x/setup.tcl"),
+                toml::Value::from("/x/c.sdc")
+            ]
+        );
+        assert_eq!(p["variables"][0]["name"].as_str(), Some("tool"));
+        assert_eq!(p["skips"][0]["line"].as_integer(), Some(3));
+        assert_eq!(p["unresolved"][0]["pattern"].as_str(), Some("u/*"));
+        // One file and nothing else is the plain form.
+        let plain = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), None, None).unwrap();
+        assert!(!plain.contains("variables") && !plain.contains("skips"));
     }
 
     /// The flow after the front steps holds the contracts of its commands: every fact a step

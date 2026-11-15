@@ -720,14 +720,6 @@ digits = 0
 better = "none"
 
 [[metric]]
-key = "constraints.by_command.*"
-stage = "synth"
-label = "constraints: commands of the kind"
-unit = ""
-digits = 0
-better = "none"
-
-[[metric]]
 key = "constraints.ignored"
 stage = "synth"
 label = "constraints: ignored"
@@ -10280,6 +10272,103 @@ better = "none"
 key = "sweep_flat.seq.no_reset"
 stage = "synth"
 label = "sweep_flat: replaced or merged registers without a reset"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_summary.clocks"
+ignore = true
+
+[[metric]]
+key = "timing_summary.checks"
+ignore = true
+
+[[metric]]
+key = "timing_summary.checks.*.histogram.counts"
+ignore = true
+
+[[metric]]
+key = "timing_summary.checks.*.histogram.width"
+ignore = true
+
+[[metric]]
+key = "timing_summary.checks.*.histogram.first"
+ignore = true
+
+[[metric]]
+key = "timing_summary.endpoints"
+stage = "synth"
+label = "timing_summary: endpoints"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_summary.clocks.*.period"
+stage = "synth"
+label = "timing_summary: clock period"
+unit = "ps"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "timing_summary.clocks.*.setup.wns"
+stage = "synth"
+label = "timing_summary: setup wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 10.0 }
+
+[[metric]]
+key = "timing_summary.clocks.*.setup.tns"
+stage = "synth"
+label = "timing_summary: setup tns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 100.0 }
+
+[[metric]]
+key = "timing_summary.clocks.*.setup.failing"
+stage = "synth"
+label = "timing_summary: setup failing endpoints"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1.0 }
+
+[[metric]]
+key = "timing_summary.clocks.*.hold.wns"
+stage = "synth"
+label = "timing_summary: hold wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 10.0 }
+
+[[metric]]
+key = "timing_summary.clocks.*.hold.tns"
+stage = "synth"
+label = "timing_summary: hold tns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 100.0 }
+
+[[metric]]
+key = "timing_summary.clocks.*.hold.failing"
+stage = "synth"
+label = "timing_summary: hold failing endpoints"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1.0 }
+[[metric]]
+key = "constraints.by_command.*"
+stage = "synth"
+label = "constraints: commands of the kind"
 unit = ""
 digits = 0
 better = "none"

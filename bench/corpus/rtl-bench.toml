@@ -308,6 +308,74 @@ name = "LOAD_PAD_PIN"
 value = "A"
 kit = "sky130"
 
+[[variant.sdc_skips]]
+file = "designs/opentitan/constraints/chip_earlgrey_asic.sdc"
+line = 1500
+reason = "the command names its cells with `gpo`, a command that SDC 2.2 does not have and that no held reference describes; the file marks it as temporary (line 1499)"
+
+[[variant.sdc_skips]]
+file = "designs/opentitan/constraints/chip_earlgrey_asic.sdc"
+line = 284
+reason = "set_clock_groups with one -group: SDC 2.2 does not say what a single group means (the timer reads two or more groups)"
+
+[[variant.sdc_skips]]
+file = "designs/opentitan/constraints/chip_earlgrey_asic.sdc"
+line = 404
+reason = "set_propagated_clock names SPI_DEV_CLK, which is a clock and a port; SDC 2.2 does not say which one the command takes, and the file may not be changed"
+
+[[variant.sdc_unresolved]]
+pattern = "u_padring/*/gen_techlib_u_impl_techlib/*"
+reason = "cell or pin inside the upstream pad macro; the pad wrapper is a black box here (the package lists prim_pad_wrapper as a macro), so it has its own pins and none of the cells inside"
+
+[[variant.sdc_unresolved]]
+pattern = "*padring/*"
+reason = "pin of a cell inside the pad wrapper, or a field of its attribute struct (`attr_i_od_en`); the pad wrapper is a black box here with its own pins, and its struct ports are vectors of bits without field names"
+
+[[variant.sdc_unresolved]]
+pattern = "u_ast/*/*"
+reason = "pin of a cell inside the analog block (AST); the block is a black box here, a macro with its ports only"
+
+[[variant.sdc_unresolved]]
+pattern = "top_earlgrey/u_pinmux_aon/*_pad_attr_q_reg*"
+reason = "flop of an unpacked struct array that the upstream flow names by element and field (`mio_pad_attr_q_reg_0__invert`); this netlist keeps the packed vector, whose flops are `..._reg[N]` and carry no field name"
+
+[[variant.sdc_unresolved]]
+pattern = "top_earlgrey/*/gen_techlib_u_impl_techlib/*"
+reason = "cell of the technology implementation of a primitive (`gen_techlib_u_impl_techlib`, as the upstream flow builds it); this netlist uses the generic implementation (`gen_generic_u_impl_generic`), whose cells have other names"
+
+[[variant.sdc_unresolved]]
+pattern = "*_reg*/CK"
+reason = "clock pin of a flop named CK in the upstream constraints; the flops of the sky130 kit name it CLK"
+kit = "sky130"
+
+[[variant.sdc_unresolved]]
+pattern = "top_earlgrey/u_spi_device/u_passthrough/sck_gate_en"
+reason = "signal of the RTL (spi_passthrough.sv, `logic sck_gate_en`) that logic optimisation removed: its driver was merged into other cells, so no net or pin carries the name"
+
+[[variant.sdc_unresolved]]
+pattern = "top_earlgrey/u_spi_device/u_passthrough/cmd_info_reg_read_pipeline_mode*"
+reason = "signals of the RTL that logic optimisation removed: their drivers were merged into other cells, so no net or pin carries the name"
+
+[[variant.sdc_unresolved]]
+pattern = "u_clkgate/Q"
+reason = "the RTL of the package has no instance named u_clkgate (no source under designs/opentitan/src names one), so no cell of that name exists"
+
+[[variant.sdc_unresolved]]
+pattern = "top_earlgrey/u_spi_host1/u_spi_core/u_fsm/u_sck_flop/*/q_o[0]"
+reason = "bit 0 of a 1-bit vector port of the generic flop: this netlist keeps a 1-bit vector as a scalar (`q_o`), so no pin has the bit name"
+
+[[variant.sdc_unresolved]]
+pattern = "SPI_HOST1_*CLK"
+reason = "clock made by a create_generated_clock whose source pin is declared missing above (the 1-bit vector pin of the sck flop), so the clock is not defined"
+
+[[variant.sdc_unresolved]]
+pattern = "get_pins -filter {full_name =~ *_DR/*}"
+reason = "pins of cells inside an upstream pad macro (named ..._DR, as `PINC_33_50_T_DR`); the pad wrapper is a black box here, so the filter finds none"
+
+[[variant.sdc_unresolved]]
+pattern = "get_cells -filter {full_name =~ *u_ast_dft*}"
+reason = "cells of the test logic inside the analog block (AST); the block is a black box here, a macro with its ports only"
+
 [[variant]]
 id = "vortex.default"
 design = "vortex"

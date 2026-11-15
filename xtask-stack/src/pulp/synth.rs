@@ -45,6 +45,10 @@ pub(crate) const EQUIV_TABLE: &str = "bench/corpus/pulp-equiv.toml";
 /// The step of the netlist check, after the steps of `STEPS`.
 pub(crate) const EQUIV_STEP: &str = "equiv";
 
+/// The step that times a variant whose constraint files the package lists (`timing.summary`:
+/// slack, worst and total, of each clock). It follows the last step of the flow.
+pub(crate) const TIMING_STEP: &str = "timing_summary";
+
 /// The files of the run of the netlist check that are kept in the log folder.
 const EQUIV_KEPT: [&str; 3] = ["verdict.json", "stats.json", "report.txt"];
 
@@ -774,30 +778,56 @@ struct EquivStep<'a> {
 }
 
 /// What the step `constraints` (`io.read_sdc`) reads.
-struct Constraints {
+pub(crate) struct Constraints {
     /// The files, in the order they are read.
-    files: Vec<PathBuf>,
+    pub(crate) files: Vec<PathBuf>,
     /// The Tcl variables set before the first file, in order.
-    variables: Vec<(String, String)>,
+    pub(crate) variables: Vec<(String, String)>,
+    /// The commands left out: the file as the package lists it, the line and the reason.
+    pub(crate) skips: Vec<(String, u32, String)>,
+    /// The declarations that objects cannot exist in the netlist: pattern and reason.
+    pub(crate) unresolved: Vec<(String, String)>,
+    /// The flow ends with the step [`TIMING_STEP`]: the files are the constraints of the
+    /// package, not a placeholder.
+    pub(crate) timed: bool,
 }
 
 impl Constraints {
     /// One file and no variable.
-    fn one(file: &Path) -> Constraints {
+    pub(crate) fn one(file: &Path) -> Constraints {
         Constraints {
             files: vec![file.to_path_buf()],
             variables: Vec::new(),
+            skips: Vec::new(),
+            unresolved: Vec::new(),
+            timed: false,
         }
     }
 
     /// The parameters of `io.read_sdc`.
-    fn params(&self) -> serde_json::Value {
+    pub(crate) fn params(&self) -> serde_json::Value {
         let files: Vec<String> = self
             .files
             .iter()
             .map(|f| f.to_string_lossy().into_owned())
             .collect();
         let mut params = serde_json::json!({ "files": files });
+        if !self.skips.is_empty() {
+            params["skips"] = self
+                .skips
+                .iter()
+                .map(|(file, line, reason)| {
+                    serde_json::json!({"file": file, "line": line, "reason": reason})
+                })
+                .collect();
+        }
+        if !self.unresolved.is_empty() {
+            params["unresolved"] = self
+                .unresolved
+                .iter()
+                .map(|(pattern, reason)| serde_json::json!({"pattern": pattern, "reason": reason}))
+                .collect();
+        }
         if !self.variables.is_empty() {
             params["variables"] = self
                 .variables
@@ -856,6 +886,11 @@ fn back_steps_with(
         if path == "map_delay" {
             text += DELAY_MAP_KNOBS;
         }
+        text.push('\n');
+    }
+    if cons.timed {
+        text += &crate::corpus::step_text(TIMING_STEP, "timing.summary", &serde_json::json!({}))?;
+        text += DRC_KNOBS;
         text.push('\n');
     }
     if let Some(e) = equiv {
@@ -1111,6 +1146,7 @@ fn keep_output(work: &Path, step: &str, status: Status, log: &str) {
 
 /// Runs the steps of `v` in `work` until one fails; the rows and the failure. A step whose
 /// limit is spent before it starts is recorded as `timeout` and not started.
+#[allow(clippy::too_many_lines, reason = "one list of steps")]
 fn run_steps(
     env: &Env,
     v: &Variant,
@@ -1126,7 +1162,17 @@ fn run_steps(
     let wall_limit = env.o.cpu_limit_s * WALL_FACTOR;
     let mut steps: Vec<StepRow> = Vec::new();
     let (mut cpu_spent, mut wall_spent) = (0.0_f64, 0.0_f64);
-    let all = env.o.steps();
+    let mut all = env.o.steps();
+    if env.o.corpus == Corpus::RtlBench
+        && rtl_bench_constraints(env, &v.id).ok().flatten().is_some()
+    {
+        // After the last step of the flow, and before the check of the netlist.
+        let at = all
+            .iter()
+            .position(|s| *s == EQUIV_STEP)
+            .unwrap_or(all.len());
+        all.insert(at, TIMING_STEP);
+    }
     for (i, step) in all.iter().enumerate() {
         let Some(cpu_left) = seconds_left(env.o.cpu_limit_s, cpu_spent) else {
             let why = format!("CPU limit of {} s spent before the step", env.o.cpu_limit_s);
@@ -1797,6 +1843,13 @@ fn rtl_bench_constraints(env: &Env, id: &str) -> Result<Option<(Constraints, Vec
     let cons = Constraints {
         files,
         variables: mv.sdc_variables_for(env.o.kit.id()),
+        skips: mv
+            .sdc_skips
+            .iter()
+            .map(|s| (s.file.clone(), s.line, s.reason.clone()))
+            .collect(),
+        unresolved: mv.sdc_unresolved_for(env.o.kit.id()),
+        timed: true,
     };
     Ok(Some((cons, names)))
 }
@@ -3347,16 +3400,24 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
                 ("A".to_owned(), "1".to_owned()),
                 ("B".to_owned(), String::new()),
             ],
+            skips: vec![("d/c.sdc".to_owned(), 7, "why".to_owned())],
+            unresolved: vec![("u/*/SR".to_owned(), "inside the pad".to_owned())],
+            timed: true,
         };
         assert_eq!(
             cons.params(),
             serde_json::json!({
                 "files": ["/s.tcl", "/c.sdc"],
                 "variables": [{"name": "A", "value": "1"}, {"name": "B", "value": ""}],
+                "skips": [{"file": "d/c.sdc", "line": 7, "reason": "why"}],
+                "unresolved": [{"pattern": "u/*/SR", "reason": "inside the pad"}],
             })
         );
         let text = back_steps_with(&cons, None, Buffering::Off, false, true).unwrap();
         assert!(text.contains("files = [\"/s.tcl\", \"/c.sdc\"]"), "{text}");
+        // A timed flow ends with the summary of the timer, before the netlist check.
+        assert!(text.contains("path = \"timing_summary\""), "{text}");
+        assert!(text.contains("command = \"timing.summary\""), "{text}");
         assert!(text.contains("name = \"A\""), "{text}");
         // One file and no variable is what the other flows write.
         assert_eq!(

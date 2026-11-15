@@ -72,6 +72,22 @@ pub struct StubSpec {
     /// Clock to output of every output, in ns; with `clock` only.
     #[serde(default)]
     pub clk_to_out_ns: Option<f64>,
+    /// Combinational arcs between one-bit ports (a pad: the pad to the data it gives, the data
+    /// and its enable to the pad), each positive unate with a fixed delay.
+    #[serde(default)]
+    pub through: Vec<StubArc>,
+}
+
+/// A combinational arc of a stub.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StubArc {
+    /// The input or bidirectional port the arc starts at.
+    pub from: String,
+    /// The output or bidirectional port it ends at.
+    pub to: String,
+    /// The delay in ns, for both edges and every load.
+    pub delay_ns: f64,
 }
 
 impl StubSpec {
@@ -118,6 +134,16 @@ impl StubSpec {
         }
         if self.per_bit_um2 > 0.0 && self.bits.is_empty() {
             bail!("a stub has per_bit_um2 and no bits factor");
+        }
+        for a in &self.through {
+            if !(a.delay_ns.is_finite() && a.delay_ns >= 0.0) {
+                bail!(
+                    "the arc `{}` to `{}` has delay_ns {}, which is not a number from 0 up",
+                    a.from,
+                    a.to,
+                    a.delay_ns
+                );
+            }
         }
         Ok(())
     }
@@ -274,6 +300,23 @@ pub fn generate_stub(
             .with_context(|| format!("{cell}: the clock `{c}` is not a port"))?;
         if q.dir != PortDir::In || q.width != 1 {
             bail!("{cell}: the clock `{c}` is not a one-bit input");
+        }
+    }
+    for a in &spec.through {
+        let port = |n: &str| {
+            ports
+                .iter()
+                .find(|q| q.name == n)
+                .with_context(|| format!("{cell}: the arc names `{n}`, which is not a port"))
+        };
+        let (from, to) = (port(&a.from)?, port(&a.to)?);
+        if from.dir == PortDir::Out || to.dir == PortDir::In || from.width != 1 || to.width != 1 {
+            bail!(
+                "{cell}: the arc `{}` to `{}` must go from a one-bit input or bidirectional \
+                 port to a one-bit output or bidirectional port",
+                a.from,
+                a.to
+            );
         }
     }
     let bits = spec.stored_bits(params, ports)?;
@@ -594,11 +637,32 @@ fn lib_text(
         };
         let is_clock = clk == Some(q.name.as_str()) || spec.more_clocks.contains(&q.name);
         let max_cap = dec(p.tables.load_pf[2] * scale, 7);
+        // The arcs of the spec that end at this pin.
+        let through = |o: &mut Out| {
+            for a in spec.through.iter().filter(|a| a.to == q.name) {
+                let d = vec![dec(a.delay_ns * scale, 4); 3].join(", ");
+                timing(
+                    o,
+                    &a.from,
+                    "combinational",
+                    Some("positive_unate"),
+                    &[
+                        ("cell_rise", "by_load", d.clone()),
+                        ("cell_fall", "by_load", d),
+                        ("rise_transition", "by_load", transition.clone()),
+                        ("fall_transition", "by_load", transition.clone()),
+                    ],
+                );
+            }
+        };
         let body = |o: &mut Out| match q.dir {
             PortDir::In if is_clock => {}
             PortDir::In => in_arcs(o),
-            PortDir::Out => out_arcs(o),
-            PortDir::InOut => {}
+            PortDir::Out => {
+                out_arcs(o);
+                through(o);
+            }
+            PortDir::InOut => through(o),
         };
         let attrs = |o: &mut Out| {
             o.attr("direction", dir);

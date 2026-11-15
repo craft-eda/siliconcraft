@@ -509,11 +509,17 @@ clk_to_out_ns = 0.5
 [[variant.module]]
 module = "prim_pad_wrapper"
 [variant.module.stub]
-reason = "pad cell model; no clock, so no timing arc; a fixed area of 2500 um2 (our choice)"
+reason = "pad cell model; no clock, so the arcs are combinational ones through the pad (the pad to the data it gives, the data and its enable to the pad) with a delay of 1 ns each (our choice), which lets a clock or data go from a port to the core; a fixed area of 2500 um2 (our choice)"
 fixed_um2 = 2500.0
 per_bit_um2 = 0.0
 bits = []
 leakage_mw = 0.0
+through = [
+  { from = "inout_io", to = "in_o", delay_ns = 1.0 },
+  { from = "inout_io", to = "in_raw_o", delay_ns = 1.0 },
+  { from = "out_i", to = "inout_io", delay_ns = 1.0 },
+  { from = "oe_i", to = "inout_io", delay_ns = 1.0 },
+]
 
 [[variant.module]]
 module = "ast"

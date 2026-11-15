@@ -1145,6 +1145,8 @@ mod tests {
             period_source: None,
             sdc: Vec::new(),
             sdc_variables: Vec::new(),
+            sdc_skips: Vec::new(),
+            sdc_unresolved: Vec::new(),
         }
     }
 

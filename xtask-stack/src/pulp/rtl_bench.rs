@@ -34,6 +34,59 @@ pub(crate) struct Overlay {
     pub macros: Vec<OverlayMacro>,
     #[serde(default)]
     pub tcl: Vec<OverlayTcl>,
+    #[serde(default)]
+    pub sdc_skip: Vec<OverlaySkip>,
+    #[serde(default)]
+    pub sdc_unresolved: Vec<OverlayUnresolved>,
+}
+
+/// A command of a constraint file that the flow leaves out.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OverlaySkip {
+    pub variant: String,
+    /// The file, relative to the package root, as `sdc` of the variant lists it.
+    pub file: String,
+    /// The line the command starts on, from 1.
+    pub line: u32,
+    pub reason: String,
+    /// The release of the package that makes the row redundant, when one will.
+    pub redundant_in: Option<String>,
+}
+
+/// Objects of the constraint files that the netlist cannot have.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OverlayUnresolved {
+    pub variant: String,
+    /// The name pattern (`*` and `?`).
+    pub pattern: String,
+    /// Why no such object can exist in the netlist.
+    pub reason: String,
+    /// The kit the row is for (`sky130` or `asap7`); absent: every kit.
+    pub kit: Option<String>,
+    /// The release of the package that makes the row redundant, when one will.
+    pub redundant_in: Option<String>,
+}
+
+/// A command of a constraint file that the flow leaves out, as the manifest keeps it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SdcSkip {
+    pub file: String,
+    pub line: u32,
+    pub reason: String,
+}
+
+/// A declaration that objects of a name cannot exist in the netlist, as the manifest keeps it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SdcUnresolved {
+    pub pattern: String,
+    pub reason: String,
+    /// The kit the row is for; absent: every kit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kit: Option<String>,
 }
 
 /// A Tcl variable that the constraint files of one variant read and do not set.
@@ -99,6 +152,7 @@ impl Overlay {
     }
 
     /// Parses the overlay: every row has a reason, a row is listed once.
+    #[allow(clippy::too_many_lines, reason = "one table per overlay section")]
     pub(crate) fn parse(text: &str) -> Result<Overlay> {
         let o: Overlay =
             toml::from_str(text).context("parsing bench/corpus/rtl-bench-overlay.toml")?;
@@ -154,6 +208,46 @@ impl Overlay {
                     m.module,
                     m.variant
                 );
+            }
+        }
+        let mut seen = BTreeSet::new();
+        for s in &o.sdc_skip {
+            let what = format!("skip of line {} of {} for {}", s.line, s.file, s.variant);
+            if s.reason.trim().is_empty() {
+                bail!("rtl-bench-overlay.toml: {what} has no reason");
+            }
+            if s.line == 0 {
+                bail!("rtl-bench-overlay.toml: {what}: lines start at 1");
+            }
+            if s.redundant_in
+                .as_deref()
+                .is_some_and(|r| r.trim().is_empty())
+            {
+                bail!("rtl-bench-overlay.toml: {what} has an empty redundant_in");
+            }
+            if !seen.insert((s.variant.as_str(), s.file.as_str(), s.line)) {
+                bail!("rtl-bench-overlay.toml: {what} is listed twice");
+            }
+        }
+        let mut seen = BTreeSet::new();
+        for u in &o.sdc_unresolved {
+            let what = format!("unresolved pattern {} of {}", u.pattern, u.variant);
+            if u.reason.trim().is_empty() || u.pattern.trim().is_empty() {
+                bail!("rtl-bench-overlay.toml: {what} has no reason or no pattern");
+            }
+            if let Some(k) = u.kit.as_deref()
+                && !OVERLAY_KITS.contains(&k)
+            {
+                bail!("rtl-bench-overlay.toml: {what} is for the kit `{k}`, not sky130 or asap7");
+            }
+            if u.redundant_in
+                .as_deref()
+                .is_some_and(|r| r.trim().is_empty())
+            {
+                bail!("rtl-bench-overlay.toml: {what} has an empty redundant_in");
+            }
+            if !seen.insert((u.variant.as_str(), u.pattern.as_str(), u.kit.as_deref())) {
+                bail!("rtl-bench-overlay.toml: {what} is listed twice");
             }
         }
         let mut seen = BTreeSet::new();
@@ -222,6 +316,36 @@ impl Overlay {
                 module: m.module.clone(),
                 model: None,
                 reason: Some(m.reason.clone()),
+            });
+        }
+        for s in &self.sdc_skip {
+            let i = find(variants, &s.variant)?;
+            if !variants[i].sdc.contains(&s.file) {
+                bail!(
+                    "rtl-bench-overlay.toml: {} does not list the constraint file {}, so line {} cannot be skipped",
+                    s.variant,
+                    s.file,
+                    s.line
+                );
+            }
+            variants[i].sdc_skips.push(SdcSkip {
+                file: s.file.clone(),
+                line: s.line,
+                reason: s.reason.clone(),
+            });
+        }
+        for u in &self.sdc_unresolved {
+            let i = find(variants, &u.variant)?;
+            if variants[i].sdc.is_empty() {
+                bail!(
+                    "rtl-bench-overlay.toml: {} has no constraint files, so no object is unresolved",
+                    u.variant
+                );
+            }
+            variants[i].sdc_unresolved.push(SdcUnresolved {
+                pattern: u.pattern.clone(),
+                reason: u.reason.clone(),
+                kit: u.kit.clone(),
             });
         }
         for t in &self.tcl {
@@ -370,6 +494,12 @@ pub(crate) struct Variant {
     /// (`bench/corpus/rtl-bench-overlay.toml`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sdc_variables: Vec<SdcVariable>,
+    /// The commands of the constraint files that the flow leaves out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sdc_skips: Vec<SdcSkip>,
+    /// The objects of the constraint files that the netlist cannot have.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sdc_unresolved: Vec<SdcUnresolved>,
 }
 
 impl Variant {
@@ -396,6 +526,15 @@ impl Variant {
             .iter()
             .filter(|v| v.kit.as_deref().is_none_or(|k| k == kit))
             .map(|v| (v.name.clone(), v.value.clone()))
+            .collect()
+    }
+
+    /// The rows of the flow that declare objects missing, for `kit`.
+    pub(crate) fn sdc_unresolved_for(&self, kit: &str) -> Vec<(String, String)> {
+        self.sdc_unresolved
+            .iter()
+            .filter(|u| u.kit.as_deref().is_none_or(|k| k == kit))
+            .map(|u| (u.pattern.clone(), u.reason.clone()))
             .collect()
     }
 
@@ -607,6 +746,8 @@ pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
             period_source: p.map(|e| e.source.clone()),
             sdc: v.constraints,
             sdc_variables: Vec::new(),
+            sdc_skips: Vec::new(),
+            sdc_unresolved: Vec::new(),
         });
     }
     overlay.apply(&mut variants)?;
@@ -688,6 +829,8 @@ mod tests {
             period_source: None,
             sdc: Vec::new(),
             sdc_variables: Vec::new(),
+            sdc_skips: Vec::new(),
+            sdc_unresolved: Vec::new(),
         }
     }
 
@@ -927,6 +1070,52 @@ mod tests {
         assert_eq!(
             e.to_string(),
             "variant a.v: Tcl variables without constraint files"
+        );
+    }
+
+    #[test]
+    fn skip_and_unresolved_rows_are_checked_and_applied() {
+        let t = "[[sdc_skip]]\nvariant = \"a.v\"\nfile = \"designs/a/c.sdc\"\nline = 5\nreason = \"r\"\n\
+                 [[sdc_unresolved]]\nvariant = \"a.v\"\npattern = \"u/*/SR\"\nreason = \"in the pad\"\nkit = \"sky130\"\n";
+        let o = Overlay::parse(t).unwrap();
+        let mut with = variant("a.v");
+        with.sdc = vec!["designs/a/c.sdc".into()];
+        let mut vs = vec![with];
+        o.apply(&mut vs).unwrap();
+        assert_eq!(
+            vs[0].sdc_skips,
+            [SdcSkip {
+                file: "designs/a/c.sdc".into(),
+                line: 5,
+                reason: "r".into()
+            }]
+        );
+        let p = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(
+            vs[0].sdc_unresolved_for("sky130"),
+            [p("u/*/SR", "in the pad")]
+        );
+        assert_eq!(vs[0].sdc_unresolved_for("asap7"), []);
+        // A skip names a file the variant lists.
+        let mut other = variant("a.v");
+        other.sdc = vec!["designs/a/d.sdc".into()];
+        let e = o.apply(&mut [other]).unwrap_err().to_string();
+        assert_eq!(
+            e,
+            "rtl-bench-overlay.toml: a.v does not list the constraint file designs/a/c.sdc, so line 5 cannot be skipped"
+        );
+        let msg = |t: &str| Overlay::parse(t).unwrap_err().to_string();
+        assert_eq!(
+            msg(&t.replace("reason = \"r\"", "reason = \" \"")),
+            "rtl-bench-overlay.toml: skip of line 5 of designs/a/c.sdc for a.v has no reason"
+        );
+        assert_eq!(
+            msg(&t.replace("line = 5", "line = 0")),
+            "rtl-bench-overlay.toml: skip of line 0 of designs/a/c.sdc for a.v: lines start at 1"
+        );
+        assert_eq!(
+            msg(&t.replace("sky130", "gf180")),
+            "rtl-bench-overlay.toml: unresolved pattern u/*/SR of a.v is for the kit `gf180`, not sky130 or asap7"
         );
     }
 

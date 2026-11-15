@@ -29,6 +29,7 @@ fn spec() -> StubSpec {
         setup_ns: Some(0.1),
         hold_ns: Some(0.05),
         clk_to_out_ns: Some(0.8),
+        through: Vec::new(),
     }
 }
 
@@ -265,4 +266,80 @@ fn integers_are_read_as_slang_prints_them() {
     assert_eq!(parse_int("32'sd7").unwrap(), 7);
     assert!(parse_int("\"x\"").is_err());
     assert!(parse_int("32'dx").is_err());
+}
+
+/// The combinational arcs of the spec end at their pins: one `timing` group with the related
+/// pin, positive unate, and the delay in every table value.
+#[test]
+fn a_through_arc_is_a_combinational_arc_of_the_pin_it_ends_at() {
+    let mut s = spec();
+    s.clock = None;
+    s.setup_ns = None;
+    s.hold_ns = None;
+    s.clk_to_out_ns = None;
+    s.through = vec![
+        StubArc {
+            from: "pad_io".to_owned(),
+            to: "x_o".to_owned(),
+            delay_ns: 1.25,
+        },
+        StubArc {
+            from: "e_i".to_owned(),
+            to: "pad_io".to_owned(),
+            delay_ns: 0.5,
+        },
+    ];
+    let mut p = vec![
+        port("pad_io", PortDir::InOut, 1),
+        port("e_i", PortDir::In, 1),
+        port("x_o", PortDir::Out, 1),
+    ];
+    p.push(port("a_i", PortDir::In, 4));
+    let lib = make(&s, &p).unwrap().lib;
+    let group = |pin: &str| {
+        let at = lib.find(&format!("pin ({pin})")).unwrap();
+        let rest = &lib[at..];
+        let end = rest.find("\n    }").unwrap();
+        rest[..end].to_owned()
+    };
+    let x = group("x_o");
+    assert!(x.contains("related_pin : \"pad_io\""), "{x}");
+    assert!(x.contains("timing_type : combinational"), "{x}");
+    assert!(x.contains("timing_sense : positive_unate"), "{x}");
+    assert!(x.contains("1.25, 1.25, 1.25"), "{x}");
+    let pad = group("pad_io");
+    assert!(pad.contains("related_pin : \"e_i\""), "{pad}");
+    assert!(pad.contains("0.5, 0.5, 0.5"), "{pad}");
+    // A pin that no arc ends at has none.
+    assert!(!group("e_i").contains("related_pin"));
+}
+
+#[test]
+fn a_through_arc_that_does_not_fit_is_an_error_with_its_message() {
+    let ports = || {
+        vec![
+            port("clk_i", PortDir::In, 1),
+            port("a_i", PortDir::In, 4),
+            port("d_i", PortDir::In, 8),
+            port("q_o", PortDir::Out, 8),
+            port("pad_io", PortDir::InOut, 1),
+            port("e_i", PortDir::In, 1),
+            port("x_o", PortDir::Out, 1),
+        ]
+    };
+    let arc = |from: &str, to: &str, delay_ns: f64| {
+        let mut s = spec();
+        s.through = vec![StubArc {
+            from: from.to_owned(),
+            to: to.to_owned(),
+            delay_ns,
+        }];
+        make(&s, &ports()).unwrap_err().to_string()
+    };
+    assert!(arc("nope", "x_o", 1.0).contains("the arc names `nope`, which is not a port"));
+    assert!(arc("x_o", "e_i", 1.0).contains("must go from a one-bit input"));
+    assert!(arc("a_i", "x_o", 1.0).contains("must go from a one-bit input"));
+    assert!(arc("e_i", "q_o", 1.0).contains("must go from a one-bit input"));
+    assert!(arc("e_i", "x_o", -1.0).contains("not a number from 0 up"));
+    assert!(arc("e_i", "x_o", f64::NAN).contains("not a number from 0 up"));
 }
