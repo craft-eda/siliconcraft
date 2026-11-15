@@ -218,6 +218,11 @@ pub struct Graph {
     /// The vertices that stand for a split bidirectional pin, ascending by vertex (see
     /// `bidir`). Each has the source pin of the pin it splits, which stays the vertex of the pin.
     pub shadows: Vec<bidir::ShadowVertex>,
+    /// The vertices of `shadows` by the pin they split, ascending: `(source pin, vertex)`.
+    pub shadow_pins: Vec<(u32, u32)>,
+    /// The nets that a split added, by the net they split: `(net, added net)`, ascending. A net
+    /// that is the first of a pair is a pad net; the added nets follow every net of the source.
+    pub pad_nets: Vec<(u32, u32)>,
     /// The nets.
     pub nets: NetTable,
     /// The vertices that case analysis gave a value on a sink pin (not a driver), ascending:
@@ -325,6 +330,47 @@ impl Graph {
     #[must_use]
     pub fn level_range(&self, level: usize) -> std::ops::Range<u32> {
         self.level_start[level]..self.level_start[level + 1]
+    }
+
+    /// The vertices that were added for the pin `real`: its driver side, or the end of a port.
+    pub fn shadows_of(&self, real: SrcPin) -> impl Iterator<Item = u32> + '_ {
+        let from = self.shadow_pins.partition_point(|&(p, _)| p < real.0);
+        self.shadow_pins[from..]
+            .iter()
+            .take_while(move |&&(p, _)| p == real.0)
+            .map(|&(_, v)| v)
+    }
+
+    /// The nets that a split added for `net`.
+    pub fn split_nets_of(&self, net: u32) -> impl Iterator<Item = u32> + '_ {
+        let from = self.pad_nets.partition_point(|&(n, _)| n < net);
+        self.pad_nets[from..]
+            .iter()
+            .take_while(move |&&(n, _)| n == net)
+            .map(|&(_, v)| v)
+    }
+
+    /// Whether the graph split a pin of net `net`, or the net is one that a split added.
+    #[must_use]
+    pub fn is_pad_net(&self, net: u32) -> bool {
+        self.split_nets_of(net).next().is_some() || self.pad_nets.iter().any(|&(_, v)| v == net)
+    }
+
+    /// The vertex of this graph that stands for vertex `w` of `other`, a graph of the same
+    /// design: the vertex of its source pin, or for a vertex that a split added the one that
+    /// this graph added for the same pin and role.
+    #[must_use]
+    pub fn counterpart(&self, other: &Graph, w: u32) -> Option<u32> {
+        match other.shadows.binary_search_by_key(&w, |s| s.vertex) {
+            Ok(i) => {
+                let s = other.shadows[i];
+                self.shadows
+                    .iter()
+                    .find(|x| x.real == s.real && x.end == s.end)
+                    .map(|x| x.vertex)
+            }
+            Err(_) => self.vertex(other.vertex_src[w as usize]),
+        }
     }
 
     /// The vertex where the paths that drive the port `pin` end, when the graph split a

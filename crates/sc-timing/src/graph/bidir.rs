@@ -76,9 +76,12 @@ fn driven(input: &GraphInput, lib: &PackedLib, rec: &SrcPinRec) -> bool {
     }
 }
 
-/// The input with the bidirectional pins of its pads split, and the pins it added; `None` when
-/// no net qualifies.
-pub(crate) fn expand(input: &GraphInput, lib: &PackedLib) -> Option<(GraphInput, Vec<Shadow>)> {
+/// The input with the bidirectional pins of its pads split, the pins it added and the nets it
+/// added with the net each one splits.
+pub(crate) type Expanded = (GraphInput, Vec<Shadow>, Vec<(u32, u32)>);
+
+/// The input with the bidirectional pins of its pads split; `None` when no net qualifies.
+pub(crate) fn expand(input: &GraphInput, lib: &PackedLib) -> Option<Expanded> {
     let rec = |p: SrcPin| -> Option<&SrcPinRec> {
         input
             .pins
@@ -107,6 +110,8 @@ pub(crate) fn expand(input: &GraphInput, lib: &PackedLib) -> Option<(GraphInput,
     let mut fresh = input.pins.last().map_or(0, |p| p.id.0 + 1);
     let mut out = input.clone();
     let mut shadows = Vec::new();
+    // The nets that were added, with the net each one splits.
+    let mut split_nets: Vec<(u32, u32)> = Vec::new();
     for i in nets {
         let net = &input.nets[i as usize];
         let Some(port) = net.driver else { continue };
@@ -157,6 +162,7 @@ pub(crate) fn expand(input: &GraphInput, lib: &PackedLib) -> Option<(GraphInput,
             // The ends of the sinks ascend: the loads are pins of the input, the end is new.
             let mut sinks = loads.clone();
             sinks.extend(end);
+            split_nets.push((i, u32::try_from(out.nets.len()).unwrap_or(NONE)));
             out.nets.push(SrcNet {
                 name_id: net.name_id,
                 driver: Some(id),
@@ -166,7 +172,7 @@ pub(crate) fn expand(input: &GraphInput, lib: &PackedLib) -> Option<(GraphInput,
         }
     }
     debug_assert!(shadows.iter().all(|s| s.id.0 != NONE));
-    Some((out, shadows))
+    Some((out, shadows, split_nets))
 }
 
 /// Names for the expanded input: a pin that [`expand`] added has the name of the pin it splits.

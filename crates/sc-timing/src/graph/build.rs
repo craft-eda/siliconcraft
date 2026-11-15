@@ -149,9 +149,10 @@ impl Graph {
         } else {
             bidir::expand(input, lib)
         };
-        let (input, shadows): (&GraphInput, &[Shadow]) = match &expanded {
-            Some((i, s)) => (i, s),
-            None => (input, &[]),
+        let (input, shadows, split_nets): (&GraphInput, &[Shadow], &[(u32, u32)]) = match &expanded
+        {
+            Some((i, s, n)) => (i, s, n),
+            None => (input, &[], &[]),
         };
         let shadow_names;
         let names: &dyn Names = if shadows.is_empty() {
@@ -560,6 +561,8 @@ impl Graph {
         // have the source pin of the pin they split, and only that one has a vertex of its own.
         let mut vertex_src = vertex_src;
         let mut split: Vec<ShadowVertex> = Vec::with_capacity(shadows.len());
+        let mut pad_nets: Vec<(u32, u32)> = Vec::new();
+        let mut shadow_pins: Vec<(u32, u32)> = Vec::new();
         for s in shadows {
             let v = vertex_of[pos_of[s.id.0 as usize] as usize];
             vertex_src[v as usize] = s.real;
@@ -572,6 +575,9 @@ impl Graph {
         if let Some(first) = shadows.first() {
             src_vertex.truncate(first.id.0 as usize);
             split.sort_unstable_by_key(|s| s.vertex);
+            pad_nets = split_nets.to_vec();
+            shadow_pins = split.iter().map(|s| (s.real.0, s.vertex)).collect();
+            shadow_pins.sort_unstable();
             diags.push(Diagnostic::new(
                 BIDIRECT_SPLIT,
                 format!(
@@ -604,6 +610,8 @@ impl Graph {
                 vertex_src,
                 src_vertex,
                 shadows: split,
+                shadow_pins,
+                pad_nets,
                 nets,
                 sink_const: Vec::new(),
                 derived: false,

@@ -1931,10 +1931,7 @@ fn a_false_path_to_the_port_of_a_pad_frees_the_output_paths_only() {
     assert!(paths.iter().any(|p| p.endpoint_name == "u_cap/D"));
 }
 
-/// A graph that split a pad is built again on a sync, and a fresh timer reads what it reads.
-#[test]
-fn a_timer_of_a_pad_builds_again_on_a_sync_and_equals_a_fresh_one() {
-    use sc_core::geom::{Orient, Point};
+fn pad_db() -> sc_db::Db {
     let mut db = crate::timer::tests::design_db(
         &[
             (
@@ -1965,53 +1962,148 @@ fn a_timer_of_a_pad_builds_again_on_a_sync_and_equals_a_fresh_one() {
             ("out", PortDir::Output, "n_o"),
         ],
     );
-    let k = crate::knobs::TimingKnobs {
-        check_full: true,
-        ..knobs()
-    };
     let mut cons = db.begin();
+    // The ports at the left edge, for Steiner wires.
+    for k in 0..4_i32 {
+        let pin = cons
+            .add_io_pin(sc_core::id::PortId::new(k.unsigned_abs()))
+            .unwrap();
+        cons.set_io_pin_shape(
+            pin,
+            None,
+            sc_core::geom::Rect::new(
+                sc_core::geom::Point { x: 0, y: 0 },
+                sc_core::geom::Point { x: 10, y: 10 },
+            ),
+        )
+        .unwrap();
+        cons.place_io_pin(
+            pin,
+            sc_core::geom::Point { x: 0, y: 3_000 * k },
+            sc_core::geom::Orient::N,
+            sc_db::PlaceStatus::Placed,
+        )
+        .unwrap();
+    }
     cons.add_constraints(
         "t.sdc",
         crate::timer::tests::parse(&format!("{HEAD}{PAD_SDC}")).cmds,
     )
     .unwrap();
     let _ = cons.commit("sdc");
-    let build = |db: &sc_db::Db| {
-        let (mut t, _) = Timer::from_db_committed(
-            db,
-            &k,
-            &crate::knobs::WireKnobs::default(),
-            &sc_kernel::Job::new(None),
-        )
-        .unwrap();
-        t.update(&sc_kernel::Job::new(None)).unwrap();
-        t
+    db
+}
+
+fn pad_timer(db: &sc_db::Db, bidirect_inst_paths: bool, wire: &str) -> Timer {
+    let k = TimingKnobs {
+        check_full: true,
+        bidirect_inst_paths,
+        wire: wire.to_owned(),
+        ..knobs()
     };
-    let mut t = build(&db);
-    let snap = db.snapshot();
-    let d = &snap.design;
-    let and = (0..d.insts.len())
-        .map(sc_core::id::InstId::new)
-        .find(|&i| db.name(*d.insts.name.get(i.raw())) == "u_and")
-        .unwrap();
-    let mut x = db.begin();
-    x.place(
-        and,
-        Point { x: 920, y: 0 },
-        Orient::N,
-        sc_db::PlaceStatus::Placed,
+    let (mut t, _) = Timer::from_db_committed(
+        db,
+        &k,
+        &crate::knobs::WireKnobs::default(),
+        &sc_kernel::Job::new(None),
     )
     .unwrap();
-    let _ = x.commit("move");
-    t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
-    assert_eq!(t.incr_stats().rebuilds, 1);
-    let mut f = build(&db);
-    for pin in ["u_cap/D", "u_q1/D", "u_pad/IO"] {
-        let (a, b) = (at(&mut t, pin), at(&mut f, pin));
-        assert_eq!(
-            t.slack(a, SC, El::Late).unwrap(),
-            f.slack(b, SC, El::Late).unwrap(),
-            "{pin}"
-        );
+    t.update(&sc_kernel::Job::new(None)).unwrap();
+    t
+}
+
+fn named_inst(db: &sc_db::Db, name: &str) -> sc_core::id::InstId {
+    let snap = db.snapshot();
+    let d = &snap.design;
+    (0..d.insts.len())
+        .map(sc_core::id::InstId::new)
+        .find(|&i| db.name(*d.insts.name.get(i.raw())) == name)
+        .unwrap()
+}
+
+fn move_inst(db: &mut sc_db::Db, name: &str, x: i32) {
+    use sc_core::geom::{Orient, Point};
+    let i = named_inst(db, name);
+    let mut t = db.begin();
+    t.place(i, Point { x, y: 0 }, Orient::N, sc_db::PlaceStatus::Placed)
+        .unwrap();
+    let _ = t.commit("move");
+}
+
+/// The slacks the tests compare: the endpoint of the pad and the pins around it.
+fn pad_slacks(t: &mut Timer) -> Vec<Option<[f64; 2]>> {
+    ["u_cap/D", "u_q1/D", "u_pad/IO", "u_pad/A", "u_and/A"]
+        .iter()
+        .map(|p| {
+            let v = at(t, p);
+            t.slack(v, SC, El::Late).unwrap()
+        })
+        .collect()
+}
+
+/// A move in a design with a pad is patched, whether it moves the pad or the logic, and the
+/// timer equals a fresh one (`timing.check_full` is on too). With `bidirect_inst_paths` the
+/// graph has one vertex for each pin and a move is patched as before.
+#[test]
+fn a_move_in_a_design_with_a_pad_is_patched_and_equals_a_fresh_timer() {
+    for (knob, wire) in [
+        (false, "none"),
+        (true, "none"),
+        (false, "steiner"),
+        (true, "steiner"),
+    ] {
+        let mut db = pad_db();
+        let mut t = pad_timer(&db, knob, wire);
+        assert_eq!(t.graph().shadows.is_empty(), knob);
+        for (inst, x) in [("u_and", 92_000), ("u_pad", 184_000), ("u_cap", 276_000)] {
+            move_inst(&mut db, inst, x);
+            t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+            assert_eq!(t.incr_stats().rebuilds, 0, "{inst} {knob} {wire}");
+            let mut f = pad_timer(&db, knob, wire);
+            assert_eq!(
+                pad_slacks(&mut t),
+                pad_slacks(&mut f),
+                "{inst} {knob} {wire}"
+            );
+        }
+    }
+}
+
+fn pin_of(db: &sc_db::Db, inst: &str, pin: &str) -> sc_core::id::PinId {
+    let i = named_inst(db, inst);
+    let snap = db.snapshot();
+    let d = &snap.design;
+    d.pins_of(i)
+        .into_iter()
+        .find(|&p| db.name(*d.pins.port.get(p.raw())) == pin)
+        .unwrap()
+}
+
+fn net_named(db: &sc_db::Db, name: &str) -> sc_core::id::NetId {
+    let snap = db.snapshot();
+    let d = &snap.design;
+    (0..d.nets.len())
+        .map(sc_core::id::NetId::new)
+        .find(|&n| db.name(*d.nets.name.get(n.raw())) == name)
+        .unwrap()
+}
+
+/// A topology edit of a design with a pad builds the timer again: the patch keeps the tables of
+/// the nets as long as the nets of the source, and the nets that a split added come after them.
+/// The timer equals a fresh one, with the knob on or off.
+#[test]
+fn a_reconnect_in_a_design_with_a_pad_builds_again_and_equals_a_fresh_timer() {
+    for (knob, rebuilds) in [(false, 1), (true, 1)] {
+        let mut db = pad_db();
+        let mut t = pad_timer(&db, knob, "none");
+        // `u_q1/D` moves to the net of `u_q1/Q`.
+        let (d_pin, n_q1) = (pin_of(&db, "u_q1", "D"), net_named(&db, "n_q1"));
+        let mut x = db.begin();
+        x.connect(d_pin, Some(n_q1)).unwrap();
+        let _ = x.commit("reconnect");
+        t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+        assert_eq!(t.incr_stats().rebuilds, rebuilds, "{knob}");
+        let mut f = pad_timer(&db, knob, "none");
+        assert_eq!(pad_slacks(&mut t), pad_slacks(&mut f), "{knob}");
     }
 }

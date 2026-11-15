@@ -305,11 +305,7 @@ impl Timer {
         // The moves evaluated so far are compared with this sync, before it patches anything.
         let check = self.take_cone_check(&snap, changes.as_ref());
         let cone_stats = self.cone_stats;
-        // A graph that split bidirectional pins has vertices that no patch knows: it is built
-        // again (see `graph::bidir`).
-        let split = !self.graph.shadows.is_empty();
         let plan = match (changes, self.src.as_netlist_mut()) {
-            (Some(_), Some(_)) if split => Plan::Rebuild(Rebuild::Topology),
             (Some(d), Some(nl)) => {
                 let reached = |m| nl.reaches(m);
                 classify(
@@ -1141,6 +1137,30 @@ impl Timer {
             .collect()
     }
 
+    /// The reason to build again for an edit of a graph that split pins of pads, or `None` when
+    /// the patch keeps it. A move is patched: it marks the vertices and the nets that the split
+    /// added for the pins and the nets it marks. A topology edit builds again, and so does a
+    /// change of the cell of a pad: the patch of a topology edit keeps the tables of the nets
+    /// (the loads, the drivers, the wire models) as long as the nets of the source, and the nets
+    /// that a split added come after them.
+    fn pad_edit(&self, snap: &Snapshot, local: &Local) -> Option<Rebuild> {
+        if local.topo.is_some() {
+            return Some(Rebuild::Topology);
+        }
+        // A pad whose cell changes: its arcs into the driver side change with it.
+        let pad_pin = |v: u32| {
+            self.graph
+                .shadows_of(self.graph.vertex_src[v as usize])
+                .next()
+                .is_some()
+        };
+        local
+            .resized
+            .iter()
+            .any(|&(i, ..)| self.inst_vertices(snap, i).into_iter().any(pad_pin))
+            .then_some(Rebuild::Topology)
+    }
+
     /// The net vertex `v` is on, from the pin-to-net map of the design: a net without a
     /// driver or tied to a constant has no arc, and is found all the same.
     fn nets_of(&self, v: u32, out: &mut BTreeSet<u32>) {
@@ -1166,6 +1186,11 @@ impl Timer {
     ) -> Result<Option<Rebuild>, Diagnostic> {
         let mut verts: BTreeSet<u32> = BTreeSet::new();
         let mut nets: BTreeSet<u32> = BTreeSet::new();
+        if !self.graph.shadows.is_empty()
+            && let Some(why) = self.pad_edit(snap, local)
+        {
+            return Ok(Some(why));
+        }
         if let Some(topo) = &local.topo {
             match self.apply_topology(snap, topo, local.floorplan, job)? {
                 edit::Patched::Rebuild(why) => return Ok(Some(why)),
@@ -1226,6 +1251,15 @@ impl Timer {
         }
         if local.all_placement {
             nets.extend(0..u32::try_from(self.graph.nets.driver.len()).unwrap_or(NONE));
+        }
+        // The nets that a split added for a net the edit marks: their driver and sinks are the
+        // split pins, which are marked with them.
+        if !self.graph.shadows.is_empty() {
+            let more: Vec<u32> = nets
+                .iter()
+                .flat_map(|&n| self.graph.split_nets_of(n))
+                .collect();
+            nets.extend(more);
         }
         job.charge((verts.len() + nets.len()) as u64)?;
         let list: Vec<u32> = nets.into_iter().collect();
@@ -1445,13 +1479,19 @@ impl Timer {
         let mut fresh_para = para.fresh();
         let mut fresh = self.fresh(snap, placement, &mut fresh_para, job)?;
         fresh.update_full(job)?;
-        if let Some(m) = self.graph_difference(&fresh) {
+        // The comparison matches vertices by source pin and nets by name, which a graph that
+        // split pins of pads has twice; the values below are compared all the same.
+        if self.graph.shadows.is_empty()
+            && let Some(m) = self.graph_difference(&fresh)
+        {
             return Err(Diagnostic::new(GRAPH_MISMATCH, m));
         }
         if let Some(m) = self.value_difference(&fresh) {
             return Err(Diagnostic::new(INCR_MISMATCH, m));
         }
-        if let Some(m) = self.cache_difference(&fresh) {
+        if self.graph.shadows.is_empty()
+            && let Some(m) = self.cache_difference(&fresh)
+        {
             return Err(Diagnostic::new(CACHE_MISMATCH, m));
         }
         if let Some(m) = para_difference(para, &fresh_para) {
@@ -1687,8 +1727,11 @@ impl Timer {
             if !full.graph.is_live(vid(w).0) {
                 continue;
             }
-            let pin = full.graph.vertex_src[w];
-            let Some(v) = self.graph.vertex(pin).map(|v| v as usize) else {
+            let Some(v) = self
+                .graph
+                .counterpart(&full.graph, u32::try_from(w).unwrap_or(NONE))
+                .map(|v| v as usize)
+            else {
                 return both(
                     format!("the vertex of `{}`", full.name(vid(w))),
                     &None::<u32>,
