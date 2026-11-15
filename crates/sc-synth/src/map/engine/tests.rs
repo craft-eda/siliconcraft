@@ -494,7 +494,10 @@ fn a_module_that_runs_as_one_task_among_others_runs_its_waves_whole() {
 
 /// What the candidates say, in a form that compares: the library cell of each candidate (not
 /// its entry in the table), the packed inputs, the cut and the flags, per node.
-fn cands_digest(cuts: &Cuts, chunk: u64) -> Vec<Vec<(Option<u32>, u32, u16, u8)>> {
+/// The cell of a candidate (`None` for a wire), its packed inputs, its cut and its flags.
+type CandKey = (Option<u32>, u32, u16, u8);
+
+fn cands_digest(cuts: &Cuts, chunk: u64) -> Vec<Vec<CandKey>> {
     let ids = cuts.known().to_vec();
     let logic: Vec<bool> = ids
         .iter()
@@ -645,7 +648,7 @@ macro_rules! flow_objective {
     };
 }
 
-flow_objective!(Cubic, |at| ((at.leaves.len() - 1) as f64).powi(3));
+flow_objective!(Cubic, |at| f64::from(at.leaves.len() as u32 - 1).powi(3));
 flow_objective!(PerCell, |_at| 1.0);
 
 fn run_with<O: Objective<Value = f64>>(ir: &BitIr, m: BModuleId, out: Lit, obj: &O) -> CoverResult {
@@ -702,7 +705,7 @@ fn the_objective_of_a_cover_is_the_sum_of_the_own_costs() {
         let out = Lit::new(*ir.nodes_of(m).last().unwrap(), false);
         let r = run_with(&ir, m, out, &PerCell);
         assert!(
-            (r.objective - r.cover.gates.len() as f64).abs() < 1e-9,
+            (r.objective - f64::from(r.cover.gates.len() as u32)).abs() < 1e-9,
             "seed {seed}: {} against {} gates",
             r.objective,
             r.cover.gates.len()

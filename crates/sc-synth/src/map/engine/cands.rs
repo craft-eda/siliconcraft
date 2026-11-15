@@ -387,7 +387,7 @@ fn node_candidates(
             }
             k => {
                 let found = memo.all(tt, k as u8, lib);
-                for mt in found.iter() {
+                for mt in found {
                     // Every matched cell is a combinational cell of `k` variables, each a pin.
                     let pins = lib.var_pins(mt.cell).filter(|p| p.len() == k);
                     debug_assert!(pins.is_some(), "no pins for the matched cell {:?}", mt.cell);
