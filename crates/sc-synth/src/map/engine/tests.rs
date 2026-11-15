@@ -561,7 +561,7 @@ fn the_cells_of_the_candidates_are_numbered_in_node_order() {
     assert_eq!(whole.cells(), split.cells());
     assert!(whole.cells().len() > 3);
     let mut first_seen = Vec::new();
-    for p in whole.all() {
+    for p in whole.all().copied() {
         if p.flags & Packed::WIRE == 0 {
             let c = whole.cells()[p.cell as usize];
             if !first_seen.contains(&c) {

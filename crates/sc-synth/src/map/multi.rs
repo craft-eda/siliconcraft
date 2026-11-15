@@ -315,7 +315,7 @@ pub fn select(groups: &[Group]) -> Vec<Group> {
     chosen
 }
 
-/// What the pair search of a module found.
+/// What the pair search of a module found, and the memory of its cover (`cover_bytes`).
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct PairStats {
     /// The records.

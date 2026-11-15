@@ -1,22 +1,23 @@
 //! The candidates of the cover: for every logic node the ways to implement it from its cuts,
 //! one matcher for all of them.
 //!
-//! A candidate is a reduced cut with a library cell (or a wire) for it. The candidates of all
-//! nodes are one list of 12-byte [`Packed`] entries with offsets per node, so a node costs its
-//! candidates and two table entries and no list of its own. The candidates of a node depend on
-//! its own cuts and the library only, never on another node or on the order of the visits, so
-//! they are made in parallel: the nodes are cut by cost (the number of cuts) into chunks, a
-//! batch of chunks runs at a time, and the chunks of a batch are appended in chunk order. The
-//! result is the list of a serial walk in local order, byte for byte, at any thread count.
+//! A candidate is a reduced cut with a library cell (or a wire) for it, stored as a 12-byte
+//! [`Packed`] entry. The candidates of a node depend on its own cuts and the library only,
+//! never on another node or on the order of the visits, so they are made in parallel: the nodes
+//! are cut by cost (the number of cuts) into chunks, a batch of chunks runs at a time, and a
+//! chunk keeps the list it made. The list of a chunk is never copied or merged into one big
+//! list: a node reads its candidates through its chunk and an offset, so the memory is the
+//! lists themselves (each shrunk to its length) and three small tables per node. The cell table
+//! and the numbering are those of a serial walk in local order, at any chunk cost and thread
+//! count.
 //!
-//! Memory: the list itself (design-sized, the cover reads it to the end), plus the outputs of
-//! one batch (threads times [`BATCH_CHUNKS_PER_THREAD`] chunks of about `chunk_cost` cuts) and
-//! the memo of matches of each scratch (one entry per distinct function, shared by the
-//! chunks that run on a thread in turn).
+//! Memory: the lists, plus the outputs of the batch that is being made (which become lists).
+//! The memo of matches of each matcher holds one entry per distinct function; the matchers are
+//! shared by the chunks that run on a thread in turn.
 //!
-//! What is serial: the append of a batch (a copy of the candidates of its chunks, linear in
-//! them) and the interning of the cells (one step per distinct cell of a chunk, the table has
-//! at most the cells of the library). The renumbering of a chunk's cells runs in parallel.
+//! What is serial: the merge of the cell tables of a batch (one step per distinct cell of a
+//! chunk, the table has at most the cells of the library) and the three table entries per node
+//! of a batch. The renumbering of a chunk's cells runs in parallel.
 
 #![allow(
     clippy::cast_possible_truncation,
@@ -90,10 +91,14 @@ const _: () = assert!(std::mem::size_of::<Packed>() == 12);
 pub(in crate::map) struct Candidates {
     /// The cells that the candidates name, in the order first seen in local node order.
     cells: Vec<LibCellId>,
-    /// The candidates of the nodes, one after the other: those of node `n` are
-    /// `cands[at[n]..at[n + 1]]`.
-    cands: Vec<Packed>,
-    at: Vec<usize>,
+    /// The candidates, one list for each chunk of nodes as it was made and never copied: the
+    /// list grows by whole chunks, so the peak is the lists themselves and no copy or doubling
+    /// of one big list stands beside them. The candidates of node `n` are
+    /// `chunks[chunk_of[n]][start[n]..start[n] + count[n]]`.
+    chunks: Vec<Vec<Packed>>,
+    chunk_of: Vec<u32>,
+    start: Vec<u32>,
+    count: Vec<u32>,
     /// Where the cuts of each logic node start in the list of all cuts (`Cuts::first`).
     first_cut: Vec<usize>,
 }
@@ -140,8 +145,10 @@ impl Candidates {
     pub(in crate::map) fn empty() -> Candidates {
         Candidates {
             cells: Vec::new(),
-            cands: Vec::new(),
-            at: vec![0],
+            chunks: Vec::new(),
+            chunk_of: Vec::new(),
+            start: Vec::new(),
+            count: Vec::new(),
             first_cut: Vec::new(),
         }
     }
@@ -207,11 +214,12 @@ impl Candidates {
         };
         let mut st = Candidates {
             cells: Vec::new(),
-            cands: Vec::new(),
-            at: Vec::with_capacity(n + 1),
+            chunks: Vec::with_capacity(ranges.len()),
+            chunk_of: Vec::with_capacity(n),
+            start: Vec::with_capacity(n),
+            count: Vec::with_capacity(n),
             first_cut: Vec::with_capacity(n),
         };
-        st.at.push(0);
         let mut global: BTreeMap<LibCellId, u32> = BTreeMap::new();
         let batch = (threads() * BATCH_CHUNKS_PER_THREAD).max(1);
         for group in ranges.chunks(batch) {
@@ -239,17 +247,21 @@ impl Candidates {
                     }
                 }
             });
-            for o in outs {
-                for c in o.count {
-                    let last = st.at.last().copied().unwrap_or(0);
-                    st.at.push(last + c as usize);
+            for mut o in outs {
+                let chunk = u32::try_from(st.chunks.len()).expect("fewer than 2^32 chunks");
+                let mut at = 0_u32;
+                for &c in &o.count {
+                    st.chunk_of.push(chunk);
+                    st.start.push(at);
+                    at += c;
                 }
+                st.count.extend(o.count);
                 st.first_cut.extend(o.first_cut);
-                st.cands.extend(o.cands);
+                o.cands.shrink_to_fit();
+                st.chunks.push(o.cands);
             }
         }
-        st.cands.shrink_to_fit();
-        debug_assert_eq!(st.at.len(), n + 1);
+        debug_assert_eq!(st.count.len(), n);
         st
     }
 
@@ -259,24 +271,26 @@ impl Candidates {
     }
 
     /// All candidates of all nodes, in node order.
-    pub(in crate::map) fn all(&self) -> &[Packed] {
-        &self.cands
+    pub(in crate::map) fn all(&self) -> impl Iterator<Item = &Packed> {
+        self.chunks.iter().flatten()
     }
 
     /// The number of candidates of node `n`.
     pub(in crate::map) fn count(&self, n: usize) -> usize {
-        self.at[n + 1] - self.at[n]
+        self.count[n] as usize
     }
 
     /// Candidate `i` of node `n`, packed.
     pub(in crate::map) fn packed(&self, n: usize, i: usize) -> Packed {
-        self.cands[self.at[n] + i]
+        self.chunks[self.chunk_of[n] as usize][self.start[n] as usize + i]
     }
 
     /// The bytes the candidates take: the list, the offsets and the first cuts.
     pub(in crate::map) fn bytes(&self) -> usize {
-        self.cands.len() * std::mem::size_of::<Packed>()
-            + (self.at.len() + self.first_cut.len()) * std::mem::size_of::<usize>()
+        self.chunks.iter().map(Vec::len).sum::<usize>() * std::mem::size_of::<Packed>()
+            + self.first_cut.len() * std::mem::size_of::<usize>()
+            + (self.chunk_of.len() + self.start.len() + self.count.len())
+                * std::mem::size_of::<u32>()
     }
 
     /// Candidate `i` of node `n`, read from the cut it was made from.

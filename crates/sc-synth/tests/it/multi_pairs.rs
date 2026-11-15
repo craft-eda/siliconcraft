@@ -368,5 +368,12 @@ fn the_knob_off_finds_nothing() {
         ..MapOpts::default()
     };
     let out = map_design(&ir, match_lib(), libs(), &off, &mut t).unwrap();
-    assert_eq!(out.pairs, sc_synth::map::multi::PairStats::default());
+    // The memory counts are not pairs: they say the cover ran.
+    assert!(out.pairs.cover_nodes > 0 && out.pairs.cover_bytes > 0);
+    let pairs = sc_synth::map::multi::PairStats {
+        cover_bytes: 0,
+        cover_nodes: 0,
+        ..out.pairs
+    };
+    assert_eq!(pairs, sc_synth::map::multi::PairStats::default());
 }

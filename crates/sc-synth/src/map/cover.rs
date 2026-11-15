@@ -2508,7 +2508,6 @@ impl<O: Objective<Value = f64>> State<'_, O> {
     fn cell_inputs(&self, e: usize) -> u8 {
         self.cd
             .all()
-            .iter()
             .find(|p| p.flags & Packed::WIRE == 0 && p.cell as usize == e)
             .map_or(0, |p| p.flags & 0b111)
     }
