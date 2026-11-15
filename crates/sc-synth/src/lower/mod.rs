@@ -112,6 +112,11 @@ pub(crate) struct ModState {
     pub(crate) dontcare_bits: u64,
     /// The bits of divides by the constant 0 that were lowered to 0.
     pub(crate) div_zero_bits: u64,
+    /// The don't-care bits of the values that have some: `dontcare`, the bit moves of those,
+    /// and a `mux` whose two arms are don't care at a bit. A `mux` takes the other arm at such
+    /// a bit; every other reader sees the literal 0. Only values with a don't-care bit are
+    /// here, so it is as large as the `dontcare` ops of the module.
+    pub(crate) dc: BTreeMap<ValueId, Vec<bool>>,
     /// The placeholders of values that an op read before it was lowered.
     holders: BTreeMap<ValueId, Vec<Lit>>,
     /// The placeholders whose value exists, with the literal that replaces each. They are
@@ -358,6 +363,7 @@ impl<'a> Lowerer<'a> {
             b,
             dontcare_bits: 0,
             div_zero_bits: 0,
+            dc: BTreeMap::new(),
             holders: BTreeMap::new(),
             pending: Vec::new(),
             late: Vec::new(),
@@ -415,7 +421,7 @@ impl<'a> Lowerer<'a> {
             self.diags.push(Diagnostic::new(
                 SYN0102,
                 format!(
-                    "module {}: {} bits of dontcare were lowered to 0",
+                    "module {}: {} bits of dontcare were resolved (a select takes its other arm, any other reader takes 0)",
                     self.word.module_name(wm),
                     md.dontcare_bits
                 ),

@@ -280,7 +280,7 @@ fn in_window(cx: &mut Cx<'_>, g: &Geom, idx: (ValueId, bool), span: &Span) -> R<
 }
 
 /// The number of bits that a position needs: the width of `count - 1`, at least 0.
-fn level_count(count: u64) -> u32 {
+pub(super) fn level_count(count: u64) -> u32 {
     64 - count.saturating_sub(1).leading_zeros()
 }
 

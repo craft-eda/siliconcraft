@@ -481,13 +481,23 @@ note = "`place.trial` and the wire model `trial` of the synthesis timing provide
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Don't-care arms and case merge through the select builder"
+need = "Take the other arm of a select where one arm is a don't care, build the merge of a case with distinct constant labels as an AND-OR of the hits over the distinct values, and decode the write position of an array like its read"
+reference = "none"
+status = "in-progress"
+issues = [1333]
+own = true
+note = "A `mux` takes the other arm at the bits where one arm is a don't care and makes no gate. A plain or `priority` case with at least four entries and distinct constant labels merges by exclusive hits through the select builder. The write position of an array is compared on its low bits with one shared test of the high bits."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
 name = "Decoded read of an array"
 need = "Lower a computed read of a register array to a decoded AND-OR form shared by all bits, where it has fewer AND nodes than the select tree"
 reference = "none"
 status = "done"
 issues = [1298]
 own = true
-note = "A computed read of an unpacked array of at least three elements, is an `icmp` of the position per element, ANDed with the element and ORed, where the AND count of the form is below that of the `mux` tree; the decode is built once for the bits and shared by arrays read with the same index. Any other read is the tree. Multi-way selects are built by one function (`lower/select_build.rs`); only the array read uses it."
+note = "A computed read of an unpacked array of at least three elements, is an `icmp` of the position per element, ANDed with the element and ORed, where the AND count of the form is below that of the `mux` tree; the decode is built once for the bits and shared by arrays read with the same index. Any other read is the tree. Multi-way selects are built by one function (`lower/select_build.rs`); the array read and the case merge use it."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"

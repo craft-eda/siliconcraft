@@ -651,12 +651,13 @@ fn unique0_case_without_a_match_keeps_the_old_value() {
 #[test]
 fn priority_case_is_priority_mux() {
     // priority case: first match wins, with mux and no onehot_mux. The four items cover every
-    // value of the two-state selector, so the last item is the else: 3 muxes (a tree of depth
-    // 2, the labels being distinct constants).
+    // value of the two-state selector, so the last item is the else: the labels are distinct
+    // constants, so the four values are an AND-OR of the hits, with no mux.
     let l = lowered(&four_way(CaseKind::Case, Check::Priority, true));
     assert_eq!(l.diags, Vec::new());
     assert_eq!(count(&l, OpKind::OnehotMux), 0, "{}", text(&l));
-    assert_eq!(count(&l, OpKind::Mux), 3, "{}", text(&l));
+    assert_eq!(count(&l, OpKind::Mux), 0, "{}", text(&l));
+    assert_eq!(count(&l, OpKind::And), 4, "{}", text(&l));
     assert_clean(&l);
     for s in 0..4u128 {
         let got = run(&l, &[("s", s), ("a", 1), ("b", 2), ("c", 4), ("d", 8)])["y"];
@@ -5765,7 +5766,7 @@ fn pin_entry(out: &mut String, name: &str, ex: &Exchange) {
 /// `scaling`. A change of the state that does not change the IR leaves this digest as it is.
 /// When the lowering changes on purpose, write the text with `SC_DUMP=<file>`, review the diff
 /// and put the new digest here.
-const DIGEST: &str = "12bd65619f09325df48c0f7c467f35b50739b5d64b61e0822bb7509ebb224ffc";
+const DIGEST: &str = "31d7b65590a57f0c4913b1920907cc6f76fa313de490cf73d7321a22df951b84";
 
 #[test]
 fn state_propagation_keeps_the_ir() {

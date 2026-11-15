@@ -1519,7 +1519,8 @@ fn a_computed_element_write_of_a_packed_array_costs_the_rows_times_the_bits() {
     let icmp = kinds.get("Icmp").copied().unwrap_or(0);
     let mux = kinds.get("Mux").copied().unwrap_or(0);
     let total: usize = kinds.values().sum();
-    assert_eq!(icmp, rows as usize, "one compare per row: {kinds:?}");
+    // One compare of the low bits of the position per row and one shared test of its high bits.
+    assert_eq!(icmp, rows as usize + 1, "one compare per row: {kinds:?}");
     assert_eq!(mux, rows as usize, "one mux per row: {kinds:?}");
     assert!(
         total <= 8 * (rows * w) as usize,

@@ -1,7 +1,7 @@
 //! Selects: `mux` and `onehot_mux`.
 
 use sc_bit::Lit;
-use sc_word::OpId;
+use sc_word::{OpId, ValueId};
 
 use super::logic::Gate;
 use super::{Lowerer, ModState, R};
@@ -14,9 +14,25 @@ impl Lowerer<'_> {
         let s = self.operand(md, args[0])?[0];
         let t = self.operand(md, args[1])?;
         let f = self.operand(md, args[2])?;
+        // A bit that one arm leaves open takes the other arm: the don't care may be either value.
+        let (dt, df) = (md.dc.get(&args[1]), md.dc.get(&args[2]));
+        let open = |m: Option<&Vec<bool>>, k: usize| m.is_some_and(|m| m[k]);
         let mut out = Vec::with_capacity(t.len());
+        let mut both = vec![false; t.len()];
         for k in 0..t.len() {
-            out.push(self.mux(md.b, s, t[k], f[k], dp)?);
+            out.push(match (open(dt, k), open(df, k)) {
+                (true, true) => {
+                    both[k] = true;
+                    Lit::FALSE
+                }
+                (true, false) => f[k],
+                (false, true) => t[k],
+                (false, false) => self.mux(md.b, s, t[k], f[k], dp)?,
+            });
+        }
+        if both.iter().any(|b| *b) {
+            let res = ValueId::new(self.word.op_results(op).start);
+            md.dc.insert(res, both);
         }
         Ok(out)
     }

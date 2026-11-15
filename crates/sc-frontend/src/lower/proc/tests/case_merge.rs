@@ -1,6 +1,8 @@
 //! The merge of a plain `case` whose labels are constants with no x or z bit (IEEE 1800-2023
-//! 12.5): no two labels with different values match together, so the merge is a balanced
-//! tree of `mux`; every other selection keeps the priority chain.
+//! 12.5): no two labels with different values match together, so the hits are exclusive and
+//! each variable takes the value of the entry that hits, by the select builder (an AND-OR of
+//! the hits over the distinct values, a `mux` for two values); every other selection keeps the
+//! priority chain.
 
 use std::collections::HashMap;
 
@@ -49,6 +51,12 @@ type Label = (u32, bool, &'static str);
 /// `case (s)` over a selector `s` of `sel` (width, signed) with items of `labels`, item `k`
 /// giving `y = k + 1`, and a default `y = 15` when `default` is set; `y` has 4 bits.
 fn const_case(sel: (u32, bool), items: &[&[Label]], default: bool) -> Exchange {
+    let vals: Vec<u32> = (1..=items.len()).map(|k| u32::try_from(k).unwrap()).collect();
+    const_case_with(sel, items, &vals, default)
+}
+
+/// [`const_case`] with item `k` giving `y = vals[k]`.
+fn const_case_with(sel: (u32, bool), items: &[&[Label]], vals: &[u32], default: bool) -> Exchange {
     let mut b = ExBuilder::new();
     let ts = b.bits(sel.0, sel.1, false);
     let t4 = b.bits(4, false, false);
@@ -65,7 +73,7 @@ fn const_case(sel: (u32, bool), items: &[&[Label]], default: bool) -> Exchange {
                 m.konst(t, hex)
             })
             .collect();
-        let v = kw(&mut m, 4, &format!("{:x}", k + 1));
+        let v = kw(&mut m, 4, &format!("{:x}", vals[k]));
         built.push((ks, asg(&mut m, y, v)));
     }
     let def = if default {
@@ -120,9 +128,9 @@ fn check_all(sel: (u32, bool), items: &[&[Label]], default: bool) -> Lowered {
 }
 
 #[test]
-fn distinct_constants_merge_as_a_balanced_tree() {
-    // case (s) with eight distinct 4-bit labels and a default: nine entries, so a tree of
-    // depth 4 where the priority chain has depth 8.
+fn distinct_constants_merge_as_an_and_or_of_the_hits() {
+    // case (s) with eight distinct 4-bit labels and a default: nine entries with nine distinct
+    // values, so one AND of each value with its hit and one OR, no `mux`.
     let items: [&[Label]; 8] = [
         &[(4, false, "7")],
         &[(4, false, "0")],
@@ -134,21 +142,65 @@ fn distinct_constants_merge_as_a_balanced_tree() {
         &[(4, false, "5")],
     ];
     let l = check_all((4, false), &items, true);
-    assert_eq!(mux_depth(&l), 4, "{}", text(&l));
-    assert_eq!(count(&l, OpKind::Mux), 8, "{}", text(&l));
+    assert_eq!(count(&l, OpKind::Mux), 0, "{}", text(&l));
     assert_eq!(count(&l, OpKind::OnehotMux), 0, "{}", text(&l));
+    // The nine terms, and no other AND: the hits are compares.
+    assert_eq!(count(&l, OpKind::And), 9, "{}", text(&l));
     // Items that cover every value of a two-state selector need no default: eight entries.
     let labels: Vec<[Label; 1]> = HEX.iter().map(|h| [(3, false, *h)]).collect();
     let items: Vec<&[Label]> = labels.iter().map(<[Label; 1]>::as_slice).collect();
     let l = check_all((3, false), &items, false);
-    assert_eq!(mux_depth(&l), 3, "{}", text(&l));
-    assert_eq!(count(&l, OpKind::Mux), 7, "{}", text(&l));
+    assert_eq!(count(&l, OpKind::Mux), 0, "{}", text(&l));
+    assert_eq!(count(&l, OpKind::And), 8, "{}", text(&l));
+}
+
+#[test]
+fn entries_with_the_same_value_share_a_term() {
+    // Eight labels whose items give two values: the hits of the items with one value are
+    // OR-ed, and two values are one `mux`; with a third value (the default) three terms.
+    let items: [&[Label]; 8] = [
+        &[(3, false, "0")],
+        &[(3, false, "1")],
+        &[(3, false, "2")],
+        &[(3, false, "3")],
+        &[(3, false, "4")],
+        &[(3, false, "5")],
+        &[(3, false, "6")],
+        &[(3, false, "7")],
+    ];
+    let vals = [1, 2, 1, 2, 2, 1, 1, 2];
+    let l = lowered(&const_case_with((3, false), &items, &vals, false));
+    assert_eq!(l.diags, Vec::new());
+    assert_clean(&l);
+    assert_eq!(count(&l, OpKind::Mux), 1, "{}", text(&l));
+    assert_eq!(count(&l, OpKind::And), 0, "{}", text(&l));
+    for s in 0..8u128 {
+        assert_eq!(
+            run(&l, &[("s", s)])["y"],
+            u128::from(vals[s as usize]),
+            "s={s}"
+        );
+    }
+    // A default of a third value: the labels 0 to 3 only.
+    let l = lowered(&const_case_with((3, false), &items[..4], &vals[..4], true));
+    assert_eq!(l.diags, Vec::new());
+    assert_clean(&l);
+    assert_eq!(count(&l, OpKind::Mux), 0, "{}", text(&l));
+    assert_eq!(count(&l, OpKind::And), 3, "{}", text(&l));
+    for s in 0..8u128 {
+        let want = if s < 4 {
+            u128::from(vals[s as usize])
+        } else {
+            15
+        };
+        assert_eq!(run(&l, &[("s", s)])["y"], want, "s={s}");
+    }
 }
 
 #[test]
 fn duplicate_labels_keep_the_first_item() {
     // case (s) 1: 1; 2, 1: 2; 1: 3; 3: 4; default: 15. The later labels 1 are dead and make
-    // no compare, item 3 has no label left, so four entries remain: depth 2.
+    // no compare, item 3 has no label left, so four entries remain, with four values.
     let items: [&[Label]; 4] = [
         &[(2, false, "1")],
         &[(2, false, "2"), (2, false, "1")],
@@ -156,7 +208,7 @@ fn duplicate_labels_keep_the_first_item() {
         &[(2, false, "3")],
     ];
     let l = check_all((2, false), &items, true);
-    assert_eq!(mux_depth(&l), 2, "{}", text(&l));
+    assert_eq!(count(&l, OpKind::And), 4, "{}", text(&l));
     assert_eq!(count(&l, OpKind::Icmp), 3, "{}", text(&l));
 }
 
@@ -175,8 +227,7 @@ fn labels_compare_in_the_wider_width_and_shared_sign() {
         &[(3, true, "2")],
     ];
     let l = check_all((2, true), &items, true);
-    // Entries: the first item, 3'b111, 2'b10, 3'sb010 and the default: depth 3.
-    assert_eq!(mux_depth(&l), 3, "{}", text(&l));
+    assert_eq!(count(&l, OpKind::OnehotMux), 0, "{}", text(&l));
 }
 
 #[test]
@@ -287,4 +338,40 @@ fn tree_equals_the_chain_on_small_cases() {
         }
     }
     assert_eq!(seen, 16 + 256 + 4096);
+}
+
+#[test]
+fn random_cases_with_few_values_equal_the_rule_at_every_selector_value() {
+    // 4 to 9 items over a 3-bit selector, labels drawn with repeats, results drawn from three
+    // values so that entries share values, a default: the first item with the label wins.
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for round in 0..200 {
+        let n = 4 + (next() % 6) as usize;
+        let labels: Vec<[Label; 1]> = (0..n)
+            .map(|_| [(3, false, HEX[(next() % 8) as usize])])
+            .collect();
+        let vals: Vec<u32> = (0..n).map(|_| 1 + (next() % 3) as u32).collect();
+        let items: Vec<&[Label]> = labels.iter().map(<[Label; 1]>::as_slice).collect();
+        let l = lowered(&const_case_with((3, false), &items, &vals, true));
+        assert_eq!(l.diags, Vec::new(), "round {round}");
+        assert_clean(&l);
+        for s in 0..8u128 {
+            let want = labels
+                .iter()
+                .position(|lb| u128::from_str_radix(lb[0].2, 16).unwrap() == s)
+                .map_or(15, |k| u128::from(vals[k]));
+            assert_eq!(
+                run(&l, &[("s", s)])["y"],
+                want,
+                "round {round} s={s}\n{}",
+                text(&l)
+            );
+        }
+    }
 }

@@ -2,9 +2,9 @@
 //!
 //! A select is an object: its kind, its entries, its select signals and the arm that an
 //! unmatched select takes. [`build`] returns the value of its bits. Today the read of an
-//! unpacked array with a computed index builds through it; the `case` statement (`Merge::Tree`
-//! in `stmt.rs`) and the write-enable decode are to call it later, so that how a select is
-//! implemented is decided here and nowhere else.
+//! unpacked array with a computed index builds through it, and so does the merge of the paths
+//! of a `case` statement whose labels are distinct constants (`Merge::Tree` in `stmt.rs`, by
+//! `state::exclusive`), so that how a select is implemented is decided here and nowhere else.
 //!
 //! - [`SelectKind::Indexed`]: the entries are picked by a position, entry `p` when the position
 //!   is `p`. A position at or above the number of entries takes the default arm, when the
@@ -33,7 +33,7 @@ type R<T> = Result<T, Diagnostic>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(
     dead_code,
-    reason = "OneHot and Priority are built by the case lowering in a later change"
+    reason = "Priority is built by the case lowering in a later change"
 )]
 pub(super) enum SelectKind {
     Indexed,
@@ -43,10 +43,6 @@ pub(super) enum SelectKind {
 
 /// The select signals.
 #[derive(Clone, Copy, Debug)]
-#[allow(
-    dead_code,
-    reason = "Conditions is read by the case lowering in a later change"
-)]
 pub(super) enum Signals<'a> {
     /// A position of `width` bits, bit 0 the least significant.
     Position { pos: ValueId, width: u32 },

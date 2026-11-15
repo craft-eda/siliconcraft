@@ -21,7 +21,7 @@ pub const SYN0005: Code = Code::note("SYN0005");
 pub const SYN0006: Code = Code::error("SYN0006");
 /// An op has no lowering to the Bit IR.
 pub const SYN0101: Code = Code::error("SYN0101");
-/// A `dontcare` was lowered to 0.
+/// A `dontcare` was resolved by the lowering.
 pub const SYN0102: Code = Code::note("SYN0102");
 /// No usable cell drives a tri-state port.
 pub const SYN0103: Code = Code::error("SYN0103");
@@ -433,8 +433,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: SYN0102,
-        summary: "dontcare lowered to 0",
-        explanation: "A `dontcare` value may take any value, and the lowering takes 0, the value that costs the least: every candidate has the same cost, so the tie goes to 0. The note is raised once per module and counts the bits. The Word IR leaves the bit open, so the self-check does not compare it. Severity: note.",
+        summary: "dontcare resolved by the lowering",
+        explanation: "A `dontcare` value may take any value. A `mux` that has don't-care bits in one arm takes the other arm at those bits, which costs no gate; every other reader takes 0, the value that costs the least, since every candidate has the same cost. The note is raised once per module and counts the bits of its `dontcare` ops. The Word IR leaves the bit open, so the self-check does not compare it. Severity: note.",
     },
     CodeInfo {
         code: SYN0103,

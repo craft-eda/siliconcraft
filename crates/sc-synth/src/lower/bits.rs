@@ -10,6 +10,53 @@ impl Lowerer<'_> {
     /// The literals of `const`, `dontcare`, `slice`, `concat`, `replicate`, `zext` and `sext`.
     /// A `dontcare` is 0 and is counted for the note of its module.
     pub(crate) fn lower_bits(&mut self, md: &mut ModState, op: OpId, kind: OpKind) -> R<Vec<Lit>> {
+        let lits = self.bit_lits(md, op, kind)?;
+        self.move_dc(md, op, kind, lits.len());
+        Ok(lits)
+    }
+
+    /// Records the don't-care bits of the result of a bit move: where its bits come from.
+    fn move_dc(&mut self, md: &mut ModState, op: OpId, kind: OpKind, width: usize) {
+        let res = ValueId::new(self.word.op_results(op).start);
+        let args = self.word.op_args(op);
+        let of = |md: &ModState, v: ValueId| md.dc.get(&v).cloned();
+        let mask: Option<Vec<bool>> = match kind {
+            OpKind::DontCare => Some(vec![true; width]),
+            OpKind::Slice => of(md, args[0]).map(|m| {
+                let low = self.word.op_attr(op)[0] as usize;
+                m[low..low + width].to_vec()
+            }),
+            OpKind::Concat => {
+                if args.iter().any(|v| md.dc.contains_key(v)) {
+                    let mut out = Vec::with_capacity(width);
+                    for v in args.iter().rev() {
+                        let n = self.word.value_width(*v) as usize;
+                        out.extend(of(md, *v).unwrap_or_else(|| vec![false; n]));
+                    }
+                    Some(out)
+                } else {
+                    None
+                }
+            }
+            OpKind::Replicate => of(md, args[0]).map(|m| {
+                let count = self.word.op_attr(op)[0] as usize;
+                (0..count).flat_map(|_| m.iter().copied()).collect()
+            }),
+            OpKind::Zext | OpKind::Sext => of(md, args[0]).map(|mut m| {
+                let fill = kind == OpKind::Sext && m.last().copied().unwrap_or(false);
+                m.resize(width, fill);
+                m
+            }),
+            _ => None,
+        };
+        if let Some(m) = mask
+            && m.iter().any(|b| *b)
+        {
+            md.dc.insert(res, m);
+        }
+    }
+
+    fn bit_lits(&mut self, md: &mut ModState, op: OpId, kind: OpKind) -> R<Vec<Lit>> {
         let width = self
             .word
             .value_width(ValueId::new(self.word.op_results(op).start));

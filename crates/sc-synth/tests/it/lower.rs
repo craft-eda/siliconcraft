@@ -385,6 +385,97 @@ fn dontcare_is_zero_with_one_note_per_module() {
     assert_eq!(driver(&l.bit, top, "d", 1), Lit::FALSE);
 }
 
+// ---- don't-care arms of a select --------------------------------------------------------------
+
+fn dc(ir: &mut WordIr, m: WModuleId, width: u32) -> ValueId {
+    let op = ir
+        .add_op(m, OpSpec::DontCare { width }, None, None)
+        .unwrap();
+    value(ir, op)
+}
+
+#[test]
+fn a_select_arm_of_dontcare_bits_takes_the_other_arm() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let s = input(&mut ir, m, "s", 1);
+    let a = input(&mut ir, m, "a", 4);
+    let d = dc(&mut ir, m, 4);
+    let f = mux(&mut ir, m, s, a, d);
+    let r = mux(&mut ir, m, s, d, a);
+    output(&mut ir, m, "f", f);
+    output(&mut ir, m, "r", r);
+    let l = lowered(&ir);
+    let top = module(&l.bit, "top");
+    // No gate, and each output bit is the bit of `a` itself.
+    assert_eq!(count(&l.bit, top, NodeKind::And), 0);
+    for k in 0..4 {
+        let want = l.map.get(a).unwrap()[k as usize];
+        assert_eq!(driver(&l.bit, top, "f", k), want);
+        assert_eq!(driver(&l.bit, top, "r", k), want);
+    }
+}
+
+#[test]
+fn only_the_dontcare_bits_of_an_arm_are_dropped() {
+    // t = {a[1:0], dc2}, f = b: the two high bits are muxes, the two low bits are `b`.
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let s = input(&mut ir, m, "s", 1);
+    let a = input(&mut ir, m, "a", 2);
+    let b = input(&mut ir, m, "b", 4);
+    let d = dc(&mut ir, m, 2);
+    let t = nary(&mut ir, m, OpKind::Concat, &[a, d]);
+    let y = mux(&mut ir, m, s, t, b);
+    output(&mut ir, m, "y", y);
+    // The same through a slice of a wider don't care.
+    let wide = dc(&mut ir, m, 6);
+    let sl = slice(&mut ir, m, wide, 1, 4);
+    let y2 = mux(&mut ir, m, s, b, sl);
+    output(&mut ir, m, "y2", y2);
+    let l = lowered(&ir);
+    let top = module(&l.bit, "top");
+    assert_eq!(count(&l.bit, top, NodeKind::And), 3 * 2);
+    let bb = l.map.get(b).unwrap().to_vec();
+    for k in 0..2 {
+        assert_eq!(driver(&l.bit, top, "y", k), bb[k as usize]);
+    }
+    for k in 0..4 {
+        assert_eq!(driver(&l.bit, top, "y2", k), bb[k as usize]);
+    }
+}
+
+#[test]
+fn a_select_of_two_dontcare_arms_is_zero_and_a_known_arm_is_kept() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let s = input(&mut ir, m, "s", 1);
+    let d1 = dc(&mut ir, m, 3);
+    let d2 = dc(&mut ir, m, 3);
+    let both = mux(&mut ir, m, s, d1, d2);
+    // A zero is a known arm, not a don't care.
+    let zero = konst(&mut ir, m, 3, 0);
+    let a = input(&mut ir, m, "a", 3);
+    let known = mux(&mut ir, m, s, a, zero);
+    // A select of a select: the inner don't care survives the outer one.
+    let a2 = input(&mut ir, m, "a2", 3);
+    let outer = mux(&mut ir, m, s, a2, both);
+    output(&mut ir, m, "both", both);
+    output(&mut ir, m, "known", known);
+    output(&mut ir, m, "outer", outer);
+    let l = lowered(&ir);
+    let top = module(&l.bit, "top");
+    for k in 0..3 {
+        assert_eq!(driver(&l.bit, top, "both", k), Lit::FALSE);
+        assert_eq!(
+            driver(&l.bit, top, "outer", k),
+            l.map.get(a2).unwrap()[k as usize]
+        );
+    }
+    // `s & a` per bit: one AND each, so the zero arm is not mistaken for a don't care.
+    assert_eq!(count(&l.bit, top, NodeKind::And), 3);
+}
+
 // ---- selects ----------------------------------------------------------------------------------
 
 #[test]

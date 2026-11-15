@@ -822,6 +822,82 @@ fn array_invalid_write_no_effect() {
 }
 
 #[test]
+fn the_write_decode_compares_the_low_bits_and_tests_the_high_bits_once() {
+    // A 32-bit write index over 4 elements: the position has 34 bits. Each element is hit by
+    // a 2-bit compare of the low bits and one shared test that the other 32 bits are 0.
+    let l = lowered(&register_file(32));
+    assert_eq!(l.diags, Vec::new());
+    let mut widths: Vec<u32> = Vec::new();
+    for o in 0..l.ir.op_count() {
+        let op = sc_word::OpId::new(o);
+        if l.ir.op_kind(op) == sc_word::OpKind::Icmp {
+            let a = l.ir.op_args(op)[0];
+            widths.push(l.ir.value_width(a));
+        }
+    }
+    // The read side compares its own 2 low bits and has one range compare of the window; the
+    // write side has one test of the high bits. Before, each of the 4 elements had a wide one.
+    let wide = widths.iter().filter(|w| **w > 2).count();
+    assert_eq!(wide, 2, "{widths:?}");
+    let r = regs(&l);
+    let old: Vec<u128> = vec![0x11, 0x22, 0x33, 0x44];
+    let mut state = Storage::new();
+    for (id, v) in r.iter().zip(&old) {
+        state.insert(*id, *v);
+    }
+    // An index in range, and indices whose low two bits name an element but whose high bits
+    // are set write nothing.
+    for wa in [0u128, 1, 2, 3, 4, 7, 0x1_0000, 0x8000_0001, 0xffff_ffff] {
+        let ins = [inp("we", 1), inp("wa", wa), inp("wd", 0xee)];
+        let (_, next) = run_state(&l, &ins, &state);
+        for (k, id) in r.iter().enumerate() {
+            let want = if wa == k as u128 { 0xee } else { old[k] };
+            assert_eq!(next[id], want, "wa={wa:#x} element {k}");
+        }
+    }
+}
+
+#[test]
+fn a_signed_write_index_with_a_negative_value_writes_nothing() {
+    // A 5-bit signed index over 6 elements (not a power of two): the numbers 6 and 7 and every
+    // negative number write nothing.
+    let mut b = ExBuilder::new();
+    let (t1, t8, ti) = (
+        b.bits(1, false, false),
+        b.bits(8, false, false),
+        b.bits(5, true, false),
+    );
+    let at = b.array(t8, 0, 5);
+    let mut m = b.module("t");
+    let clk = m.input("clk", t1);
+    let wa = m.input("wa", ti);
+    let wd = m.input("wd", t8);
+    let mem = m.var("mem", VarKind::Variable, at);
+    let (rwa, rwd) = (m.refv(wa), m.refv(wd));
+    let target = elem(&mut m, mem, rwa, (0, 5), 8, t8);
+    let write = m.stmt_assign(target, rwd, true);
+    let rclk = m.refv(clk);
+    m.proc_ff(Edge::Pos, rclk, write);
+    m.done();
+    let l = lowered(&b.finish(&[0]));
+    let r = regs(&l);
+    assert_eq!(r.len(), 6);
+    let old: Vec<u128> = vec![1, 2, 3, 4, 5, 6];
+    let mut state = Storage::new();
+    for (id, v) in r.iter().zip(&old) {
+        state.insert(*id, *v);
+    }
+    for wa in 0..32u128 {
+        let ins = [inp("wa", wa), inp("wd", 0xee)];
+        let (_, next) = run_state(&l, &ins, &state);
+        for (k, id) in r.iter().enumerate() {
+            let want = if wa == k as u128 { 0xee } else { old[k] };
+            assert_eq!(next[id], want, "wa={wa} element {k}");
+        }
+    }
+}
+
+#[test]
 fn array_constant_write_outside_is_a_note() {
     // mem[1] <= wd; mem[7] <= wd;  The second write is wholly outside and does nothing.
     let mut b = ExBuilder::new();

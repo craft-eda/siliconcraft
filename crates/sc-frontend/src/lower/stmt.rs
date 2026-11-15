@@ -48,7 +48,9 @@ use super::expr::support::{
 use super::expr::{BitSel, Extent, Level, static_window, unknown_cond};
 use super::lvalue::{Target, targets};
 use super::name::Layouts;
-use super::state::{Cond, Ctl, Seg, State, implied, meet_opt, merge2, onehot, write_map};
+use super::state::{
+    Cond, Ctl, Seg, State, exclusive, implied, meet_opt, merge2, onehot, write_map,
+};
 use crate::codes::{
     JUMP_OUTSIDE, RTL0209, RTL0210, RTL0211, RTL0223, RTL0234, RTL0236, RTL0237, RTL0238, RTL0239,
     RTL0252, WIDTH_RULE,
@@ -346,9 +348,10 @@ struct SelFrame {
 enum Merge {
     /// A priority chain of `mux` in entry order, the last entry being the else.
     Chain,
-    /// A balanced tree of `mux`: a node takes its left half where any entry of that half
-    /// matches, else its right half, the last entry being the else. The left half holds the
-    /// earlier entries, so the first entry that matches wins, as in the chain.
+    /// The entries whose labels are distinct constants, so that at most one matches: each
+    /// variable takes the value of the entry that matches, the last entry being the else (no
+    /// other matches). The select builder decides the form for each variable by the number of
+    /// distinct values.
     Tree,
     /// A `onehot_mux` over the matches.
     OneHot,
@@ -1365,22 +1368,62 @@ impl<'e> Exec<'e> {
                 ),
             ));
         }
-        // Where the position of each level equals each element number.
+        // Where the position of each level equals each element number. The position has at
+        // least 34 bits and the element numbers fit the low `bits` of them, so the compare is
+        // the low bits against the number, one decode shared by all elements (the decode of an
+        // array read), and one test that the high bits are 0, which also rejects a negative
+        // position and one past the last element.
         let mut eq: Vec<Vec<ValueId>> = Vec::with_capacity(open.len());
         for l in &open {
             let pw = value_width(cx, l.pos);
+            let bits = super::array::level_count(u64::from(l.count));
             let mut v = Vec::with_capacity(l.count as usize);
-            for k in 0..l.count {
-                let c = const_value(cx, pw, u128::from(k), span)?;
-                v.push(emit_op(
+            if bits == 0 || bits >= pw {
+                for k in 0..l.count {
+                    let c = const_value(cx, pw, u128::from(k), span)?;
+                    v.push(emit_op(
+                        cx,
+                        OpSpec::Icmp {
+                            pred: sc_word::Pred::Eq,
+                            a: l.pos,
+                            b: c,
+                        },
+                        span,
+                    )?);
+                }
+            } else {
+                let high = slice_value(cx, l.pos, bits, pw - bits, span)?;
+                let zero = const_value(cx, pw - bits, 0, span)?;
+                let inside = emit_op(
                     cx,
                     OpSpec::Icmp {
                         pred: sc_word::Pred::Eq,
-                        a: l.pos,
-                        b: c,
+                        a: high,
+                        b: zero,
                     },
                     span,
-                )?);
+                )?;
+                let low = slice_value(cx, l.pos, 0, bits, span)?;
+                for k in 0..l.count {
+                    let c = const_value(cx, bits, u128::from(k), span)?;
+                    let hit = emit_op(
+                        cx,
+                        OpSpec::Icmp {
+                            pred: sc_word::Pred::Eq,
+                            a: low,
+                            b: c,
+                        },
+                        span,
+                    )?;
+                    v.push(emit_op(
+                        cx,
+                        OpSpec::Nary {
+                            kind: OpKind::And,
+                            args: &[hit, inside],
+                        },
+                        span,
+                    )?);
+                }
             }
             eq.push(v);
         }
@@ -2366,32 +2409,29 @@ impl<'e> Exec<'e> {
                 acc
             }
             Merge::Tree => {
-                // Level by level, each pair of neighbours becomes one node: the left one
-                // where any of its entries matches, else the right one. An odd last one goes
-                // up alone, so the last entry stays the rightmost leaf, the else. Only the
-                // rightmost node is never a left one, so its match is not built.
-                let mut level: Vec<(Cond, State)> =
-                    entries.iter().map(|(c, _)| *c).zip(results).collect();
-                while level.len() > 1 {
-                    let n = level.len();
-                    let mut up = Vec::with_capacity(n.div_ceil(2));
-                    let mut it = level.into_iter().enumerate();
-                    while let Some((_, (ca, a))) = it.next() {
-                        match it.next() {
-                            Some((k, (cb, b))) => {
-                                let any = if k + 1 < n {
-                                    ca.or(cb, cx, &span)?
-                                } else {
-                                    Cond::Always
-                                };
-                                up.push((any, merge2(cx, ca, a, b, &span)?));
-                            }
-                            None => up.push((ca, a)),
-                        }
-                    }
-                    level = up;
+                // The labels are distinct constants, so the hits of the entries are exclusive;
+                // the last entry is the else, the paths where no other entry hits. Each
+                // variable takes the value of the entry that hits, as the select builder builds
+                // it (`state::exclusive`).
+                let n = entries.len();
+                let mut hits = Vec::with_capacity(n);
+                for (c, _) in &entries[..n - 1] {
+                    hits.push(c.value(cx, &span)?);
                 }
-                level.pop().map_or_else(State::new, |(_, st)| st)
+                let any = match hits.as_slice() {
+                    [one] => *one,
+                    _ => emit_op(
+                        cx,
+                        OpSpec::Nary {
+                            kind: OpKind::Or,
+                            args: &hits,
+                        },
+                        &span,
+                    )?,
+                };
+                let last = Cond::Val(any).not(cx, &span)?;
+                hits.push(last.value(cx, &span)?);
+                exclusive(cx, &hits, &results, &span)?
             }
         };
         self.st = merged.rebase(base);

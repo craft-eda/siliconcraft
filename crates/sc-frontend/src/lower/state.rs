@@ -32,11 +32,15 @@
 
 mod map;
 
+use std::collections::BTreeMap;
+
 use sc_api::diag::Diagnostic;
 use sc_word::{OpKind, OpSpec, ValueId};
 
 use super::Cx;
 use super::expr::support::{const_of, const_value, emit_op, slice_value, value_width};
+use super::select_build::{Select, SelectKind, Signals, build};
+use crate::codes::RTL0252;
 use crate::exchange::model::Span;
 
 type R<T> = Result<T, Diagnostic>;
@@ -187,8 +191,8 @@ impl Cond {
         })
     }
 
-    /// One of the conditions, picked by a one-hot select (`sels` has one bit per condition).
-    fn onehot(sels: ValueId, conds: &[Cond], cx: &mut Cx<'_>, span: &Span) -> R<Cond> {
+    /// One of the conditions, picked by a one-hot select.
+    fn onehot(pick: Pick<'_>, conds: &[Cond], cx: &mut Cx<'_>, span: &Span) -> R<Cond> {
         if conds.iter().all(|c| *c == conds[0]) {
             return Ok(conds[0]);
         }
@@ -196,14 +200,98 @@ impl Cond {
         for c in conds {
             data.push(c.value(cx, span)?);
         }
-        Ok(Cond::Val(emit_op(
-            cx,
-            OpSpec::OnehotMux {
-                sel: sels,
-                data: &data,
-            },
-            span,
-        )?))
+        Ok(Cond::Val(pick_value(cx, pick, &data, span)?))
+    }
+}
+
+/// How a merge of paths picks the value of the path that is taken.
+#[derive(Clone, Copy, Debug)]
+enum Pick<'a> {
+    /// A `onehot_mux` whose select has one bit per path (`unique`: the select is taken as
+    /// one-hot, and where it is not the value is a don't-care).
+    Mux(ValueId),
+    /// The hit of each path, which are exclusive and cover every case by construction (labels
+    /// that are distinct constants, the last path being the one where no other hits): the
+    /// select builder's AND-OR form, with no don't-care.
+    Exact(&'a [ValueId]),
+}
+
+/// The value of the path that is taken, `data[k]` being the value of path `k`.
+fn pick_value(cx: &mut Cx<'_>, pick: Pick<'_>, data: &[ValueId], span: &Span) -> R<ValueId> {
+    match pick {
+        Pick::Mux(sel) => emit_op(cx, OpSpec::OnehotMux { sel, data }, span),
+        Pick::Exact(hits) => exact_pick(cx, hits, data, span),
+    }
+}
+
+/// The select of exclusive and exhaustive `hits` over `data`. Paths with the same value are one
+/// entry whose hit is the OR of theirs. With `d` distinct values the AND-OR form has `2d - 1`
+/// AND nodes a bit and the tree of `mux` ops `3 (d - 1)`: one value is the value, two are one
+/// `mux` (the other hit is its complement), and from three the AND-OR form is smaller, so it is
+/// built by the select builder.
+fn exact_pick(cx: &mut Cx<'_>, hits: &[ValueId], data: &[ValueId], span: &Span) -> R<ValueId> {
+    // The entries with one value, found by the value or, for a constant, by its bits; the
+    // groups keep the order of their first entry.
+    let mut groups: Vec<(ValueId, Vec<ValueId>)> = Vec::new();
+    let mut by_value: BTreeMap<ValueId, usize> = BTreeMap::new();
+    let mut by_const: BTreeMap<(u32, u128), usize> = BTreeMap::new();
+    for (h, v) in hits.iter().zip(data) {
+        let at = match const_of(cx, *v) {
+            Some(k) => by_const.get(&k).copied(),
+            None => by_value.get(v).copied(),
+        };
+        if let Some(i) = at {
+            groups[i].1.push(*h);
+            continue;
+        }
+        match const_of(cx, *v) {
+            Some(k) => by_const.insert(k, groups.len()),
+            None => by_value.insert(*v, groups.len()),
+        };
+        groups.push((*v, vec![*h]));
+    }
+    let any = |cx: &mut Cx<'_>, hs: &[ValueId]| -> R<ValueId> {
+        match hs {
+            [one] => Ok(*one),
+            _ => emit_op(
+                cx,
+                OpSpec::Nary {
+                    kind: OpKind::Or,
+                    args: hs,
+                },
+                span,
+            ),
+        }
+    };
+    match groups.as_slice() {
+        [] => Err(Diagnostic::new(RTL0252, "a merge of no paths")),
+        [(v, _)] => Ok(*v),
+        [(a, ha), (b, _)] => {
+            let sel = any(cx, ha)?;
+            emit_op(cx, OpSpec::Mux { sel, t: *a, f: *b }, span)
+        }
+        _ => {
+            let mut conds = Vec::with_capacity(groups.len());
+            let mut entries = Vec::with_capacity(groups.len());
+            for (v, hs) in &groups {
+                conds.push(any(cx, hs)?);
+                entries.push(*v);
+            }
+            let w = value_width(cx, entries[0]);
+            let sel = Select {
+                kind: SelectKind::OneHot,
+                entries: &entries,
+                signals: Signals::Conditions(&conds),
+                default: None,
+            };
+            build(
+                cx,
+                &sel,
+                w,
+                &|_| Diagnostic::new(RTL0252, "a merge of paths did not build"),
+                span,
+            )
+        }
     }
 }
 
@@ -488,7 +576,7 @@ pub(crate) fn merge2(cx: &mut Cx<'_>, c: Cond, t: State, f: State, span: &Span) 
 }
 
 /// One variable merged by a one-hot select over `lists`, one list per path.
-fn onehot_segs(cx: &mut Cx<'_>, sels: ValueId, lists: &[&[Seg]], span: &Span) -> R<Vec<Seg>> {
+fn onehot_segs(cx: &mut Cx<'_>, pick: Pick<'_>, lists: &[&[Seg]], span: &Span) -> R<Vec<Seg>> {
     let bs = bounds(lists);
     let mut at = vec![0usize; lists.len()];
     let mut out = Vec::new();
@@ -510,21 +598,14 @@ fn onehot_segs(cx: &mut Cx<'_>, sels: ValueId, lists: &[&[Seg]], span: &Span) ->
             .iter()
             .map(|p| p.map_or(Cond::Never, |p| p.1))
             .collect();
-        let asg = Cond::onehot(sels, &conds, cx, span)?;
+        let asg = Cond::onehot(pick, &conds, cx, span)?;
         if asg == Cond::Never {
             continue;
         }
         let value = if values.iter().all(|v| *v == values[0]) {
             values[0]
         } else {
-            emit_op(
-                cx,
-                OpSpec::OnehotMux {
-                    sel: sels,
-                    data: &values,
-                },
-                span,
-            )?
+            pick_value(cx, pick, &values, span)?
         };
         out.push(Seg {
             lo: a,
@@ -536,10 +617,10 @@ fn onehot_segs(cx: &mut Cx<'_>, sels: ValueId, lists: &[&[Seg]], span: &Span) ->
     Ok(out)
 }
 
-fn onehot_maps(cx: &mut Cx<'_>, sels: ValueId, maps: &[&VarMap], span: &Span) -> R<VarMap> {
+fn onehot_maps(cx: &mut Cx<'_>, pick: Pick<'_>, maps: &[&VarMap], span: &Span) -> R<VarMap> {
     VarMap::combine(maps, |_, lists| {
         let refs: Vec<&[Seg]> = lists.iter().map(Vec::as_slice).collect();
-        onehot_segs(cx, sels, &refs, span)
+        onehot_segs(cx, pick, &refs, span)
     })
 }
 
@@ -560,10 +641,30 @@ pub(crate) fn onehot(cx: &mut Cx<'_>, hits: &[ValueId], states: &[State], span: 
         },
         span,
     )?;
+    merge_states(cx, Pick::Mux(sels), states, span)
+}
+
+/// The state after a selection whose `hits` are exclusive and exhaustive by construction (the
+/// labels of a `case` are distinct constants, the last path is the one that no other hits):
+/// each variable takes the value of the path that hits, as the AND-OR form of the select
+/// builder, with no don't-care.
+///
+/// # Errors
+/// The errors of the ops.
+pub(crate) fn exclusive(
+    cx: &mut Cx<'_>,
+    hits: &[ValueId],
+    states: &[State],
+    span: &Span,
+) -> R<State> {
+    merge_states(cx, Pick::Exact(hits), states, span)
+}
+
+fn merge_states(cx: &mut Cx<'_>, pick: Pick<'_>, states: &[State], span: &Span) -> R<State> {
     let conds = |f: fn(&State) -> Cond| states.iter().map(f).collect::<Vec<Cond>>();
-    let live = Cond::onehot(sels, &conds(|s| s.live), cx, span)?;
-    let brk = Cond::onehot(sels, &conds(|s| s.brk), cx, span)?;
-    let ret = Cond::onehot(sels, &conds(|s| s.ret), cx, span)?;
+    let live = Cond::onehot(pick, &conds(|s| s.live), cx, span)?;
+    let brk = Cond::onehot(pick, &conds(|s| s.brk), cx, span)?;
+    let ret = Cond::onehot(pick, &conds(|s| s.ret), cx, span)?;
     let cur_maps: Vec<&VarMap> = states.iter().map(|s| &s.cur).collect();
     let nba_maps: Vec<&VarMap> = states.iter().map(|s| &s.nba).collect();
     let ctls: Vec<&Ctl> = states.iter().map(|s| &s.ctl).collect();
@@ -574,8 +675,8 @@ pub(crate) fn onehot(cx: &mut Cx<'_>, hits: &[ValueId], states: &[State], span: 
             .fold(None, |acc, s| meet_opt(acc, f(s).clone()))
     };
     Ok(State {
-        cur: onehot_maps(cx, sels, &cur_maps, span)?,
-        nba: onehot_maps(cx, sels, &nba_maps, span)?,
+        cur: onehot_maps(cx, pick, &cur_maps, span)?,
+        nba: onehot_maps(cx, pick, &nba_maps, span)?,
         live,
         brk,
         ret,

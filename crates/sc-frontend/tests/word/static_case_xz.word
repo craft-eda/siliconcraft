@@ -11,9 +11,16 @@ module "static_case_xz" {
   %8 = const 0x2 : i4 loc "static_case_xz.sv" 426..433
   %9 = const 0x4 : i4 loc "static_case_xz.sv" 453..460
   %10 = const 0x8 : i4 loc "static_case_xz.sv" 480..487
-  %11 = or %2, %4 : i1 loc "static_case_xz.sv" 372..500
-  %12 = mux %2, %7, %8 : i4 loc "static_case_xz.sv" 372..500
-  %13 = mux %6, %9, %10 : i4 loc "static_case_xz.sv" 372..500
-  %14 = mux %11, %12, %13 : i4 loc "static_case_xz.sv" 372..500
-  output "y" %14 loc "static_case_xz.sv" 314..315
+  %11 = or %2, %4, %6 : i1 loc "static_case_xz.sv" 372..500
+  %12 = not %11 : i1 loc "static_case_xz.sv" 372..500
+  %13 = sext %2 : i4 loc "static_case_xz.sv" 372..500
+  %14 = and %13, %7 : i4 loc "static_case_xz.sv" 372..500
+  %15 = sext %4 : i4 loc "static_case_xz.sv" 372..500
+  %16 = and %15, %8 : i4 loc "static_case_xz.sv" 372..500
+  %17 = sext %6 : i4 loc "static_case_xz.sv" 372..500
+  %18 = and %17, %9 : i4 loc "static_case_xz.sv" 372..500
+  %19 = sext %12 : i4 loc "static_case_xz.sv" 372..500
+  %20 = and %19, %10 : i4 loc "static_case_xz.sv" 372..500
+  %21 = or %14, %16, %18, %20 : i4 loc "static_case_xz.sv" 372..500
+  output "y" %21 loc "static_case_xz.sv" 314..315
 }
