@@ -208,6 +208,7 @@ mod tests {
             family: None,
             footprint: FootprintId::new(0),
             io: None,
+            frame: crate::library::MasterFrame::default(),
         };
         let library = Library {
             route: RouteRules::default(),

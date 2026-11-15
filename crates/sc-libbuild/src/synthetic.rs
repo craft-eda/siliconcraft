@@ -253,6 +253,7 @@ fn master(m: &SyntheticMaster, dbu: DbuPerMicron, shared: &Shared, ctx: &mut Ctx
         family: None,
         footprint: FootprintId::new(0),
         io: None,
+        frame: sc_db::library::MasterFrame::default(),
     }
 }
 

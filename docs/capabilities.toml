@@ -290,8 +290,9 @@ area = "Formats"
 name = "GDS and OASIS stream out"
 need = "Layout stream output"
 reference = "odb gdsin/gdsout"
-status = "planned"
+status = "in-progress"
 issues = [229]
+note = "`io.write_gds` writes GDS, plain or gzip; OASIS is not written"
 
 [[capability]]
 area = "Formats"
@@ -1603,8 +1604,9 @@ area = "Physical verification hand-off"
 name = "GDS and OASIS with layer map"
 need = "Stream out for verification"
 reference = "odb gdsout (GDS only)"
-status = "planned"
+status = "in-progress"
 issues = [229]
+note = "the layer map is a technology file read as it is; GDS only, OASIS is not written"
 
 [[capability]]
 area = "Physical verification hand-off"

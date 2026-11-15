@@ -102,6 +102,7 @@ fn libset_with(dbu: u32, block: bool) -> LibSet {
         family: None,
         footprint: FootprintId::new(0),
         io: None,
+        frame: sc_db::library::MasterFrame::default(),
     };
     let mut masters = vec![cell.clone()];
     let mut footprints = vec![Footprint {
@@ -117,6 +118,7 @@ fn libset_with(dbu: u32, block: bool) -> LibSet {
             pins: vec![pin("P", vec![shape(MET2, rect(100, 100, 300, 200))])],
             obstructions: vec![shape(MET1, rect(0, 0, 4000, 3000))],
             footprint: FootprintId::new(1),
+            frame: sc_db::library::MasterFrame::default(),
             ..cell.clone()
         });
         footprints.push(Footprint {

@@ -103,6 +103,13 @@ pub(crate) struct KitEntry {
     /// The decap cells of `finish.fillers`; none: no decap cells.
     #[serde(default)]
     pub decap_masters: Vec<String>,
+    /// The layer map of `io.write_gds` in `bench corpus pnr`: a `KLayout` technology file, relative
+    /// to `flow/platforms` of the reference flow scripts (`SC_ORFS`); none: no stream is written.
+    #[serde(default)]
+    pub gds_layer_map: Option<String>,
+    /// The cell stream files of `io.write_gds`, relative to `flow/platforms` of `SC_ORFS`.
+    #[serde(default)]
+    pub gds_cells: Vec<String>,
     /// The power grid of `bench corpus pnr`; none: the flow builds no grid.
     #[serde(default)]
     pub pdn: Option<PdnKit>,
@@ -243,6 +250,9 @@ pub(crate) struct TapKit {
     pub fill_masters: Vec<String>,
     /// The decap masters of `finish.fillers`.
     pub decap_masters: Vec<String>,
+    /// The layer map and the cell stream files of `io.write_gds`, relative to
+    /// `flow/platforms` of `SC_ORFS`; none: no stream is written.
+    pub gds: Option<(String, Vec<String>)>,
 }
 
 impl TapKit {
@@ -265,7 +275,38 @@ impl TapKit {
             endcap_master: endcap_master.map(str::to_owned),
             fill_masters: Vec::new(),
             decap_masters: Vec::new(),
+            gds: None,
         })
+    }
+
+    /// `self` with the stream data of the kit entry.
+    pub(crate) fn with_gds(mut self, layer_map: Option<&str>, cells: &[String]) -> TapKit {
+        self.gds = layer_map
+            .filter(|_| !cells.is_empty())
+            .map(|m| (m.to_owned(), cells.to_vec()));
+        self
+    }
+
+    /// The `params` of the `io.write_gds` step, or the reason there are none: the kit has no
+    /// stream data, `SC_ORFS` is not set or a file is not there.
+    pub(crate) fn gds_params(&self) -> Result<serde_json::Value, String> {
+        let (map, cells) = self.gds.as_ref().ok_or("the kit has no stream data")?;
+        let root = std::env::var_os("SC_ORFS").ok_or("SC_ORFS is not set")?;
+        let base = std::path::Path::new(&root).join("flow/platforms");
+        let file = |rel: &String| {
+            let p = base.join(rel);
+            if p.is_file() {
+                Ok(p.to_string_lossy().into_owned())
+            } else {
+                Err(format!("{} is not a file", p.display()))
+            }
+        };
+        let cells: Result<Vec<String>, String> = cells.iter().map(file).collect();
+        Ok(serde_json::json!({
+            "out": "out/design.gds.gz",
+            "layer_map": file(map)?,
+            "cells": cells?,
+        }))
     }
 
     /// `self` with the filler and decap masters of the kit entry.
@@ -312,7 +353,10 @@ pub(crate) fn tap_kit(text: &str, kit: Kit) -> Result<TapKit> {
                 l.tap_distance_um,
                 l.tap_endcap_master.as_deref(),
             )
-            .map(|t| t.with_fill(&l.fill_masters, &l.decap_masters))
+            .map(|t| {
+                t.with_fill(&l.fill_masters, &l.decap_masters)
+                    .with_gds(l.gds_layer_map.as_deref(), &l.gds_cells)
+            })
         }
         Kit::Asap7 => {
             let e = entry(text, "asap7")?;
@@ -322,7 +366,10 @@ pub(crate) fn tap_kit(text: &str, kit: Kit) -> Result<TapKit> {
                 e.tap_distance_um,
                 e.tap_endcap_master.as_deref(),
             )
-            .map(|t| t.with_fill(&e.fill_masters, &e.decap_masters))
+            .map(|t| {
+                t.with_fill(&e.fill_masters, &e.decap_masters)
+                    .with_gds(e.gds_layer_map.as_deref(), &e.gds_cells)
+            })
         }
     }
 }

@@ -130,6 +130,21 @@ pub struct Layer {
     pub stmts: Stmts,
 }
 
+/// `FOREIGN foreignCellName [pt [orient]]` (LEF/DEF 6.0 p23, Macro): the layout structure of
+/// a macro.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Foreign {
+    /// The structure name.
+    pub name: String,
+    /// The offset of the macro origin (its lower left corner when it is north) from the foreign
+    /// origin; `(0, 0)` when absent.
+    pub offset: (f64, f64),
+    /// The orientation word of the foreign cell when the macro is north; `None` is `N`.
+    pub orient: Option<String>,
+    /// Where the statement is.
+    pub span: Span,
+}
+
 /// A cell master.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Macro {
@@ -139,6 +154,8 @@ pub struct Macro {
     pub class: Option<String>,
     /// `ORIGIN`; `(0, 0)` when absent.
     pub origin: (f64, f64),
+    /// The `FOREIGN` statements in file order.
+    pub foreign: Vec<Foreign>,
     /// `SIZE`: width and height.
     pub size: Option<(f64, f64)>,
     /// The `SYMMETRY` words.

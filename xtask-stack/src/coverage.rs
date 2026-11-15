@@ -84,6 +84,18 @@ pub const FORMATS: &[Format] = &[
         edition: "",
     },
     Format {
+        name: "Layer map (technology file)",
+        table: sc_io::gds::CONSTRUCTS,
+        inventory: sc_io::gds::INVENTORY,
+        page: "gds-layer-map.md",
+        title: "Layer map (technology file) coverage",
+        source: "sc_io::gds::CONSTRUCTS",
+        versions: sc_io::gds::VERSIONS,
+        writes: &[],
+        reference: "The KLayout technology files of the OpenROAD-flow-scripts platforms sky130hd (flow/platforms/sky130hd/sky130hd.lyt) and asap7 (flow/platforms/asap7/KLayout/asap7.lyt), pinned by nix/orfs.nix.",
+        edition: "",
+    },
+    Format {
         name: "ISPD 2008 global routing",
         table: sc_io::ispd08::CONSTRUCTS,
         inventory: sc_io::ispd08::INVENTORY,

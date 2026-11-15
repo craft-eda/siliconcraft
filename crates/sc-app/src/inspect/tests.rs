@@ -34,6 +34,7 @@ fn one_cell_libs() -> sc_db::LibSet {
         family: None,
         footprint: FootprintId::new(0),
         io: None,
+        frame: sc_db::library::MasterFrame::default(),
     };
     let library = Library {
         route: RouteRules::default(),

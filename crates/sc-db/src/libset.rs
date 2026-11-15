@@ -450,6 +450,7 @@ pub(crate) mod testlib {
                 family: None,
                 footprint: FootprintId::new(0),
                 io: None,
+                frame: crate::library::MasterFrame::default(),
             })
             .collect();
         let members = (0..masters.len())

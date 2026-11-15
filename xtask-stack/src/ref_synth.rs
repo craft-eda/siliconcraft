@@ -75,6 +75,13 @@ pub struct Library {
     /// The decap cells of `finish.fillers`; none: no decap cells.
     #[serde(default)]
     pub decap_masters: Vec<String>,
+    /// The layer map of `io.write_gds` in `bench corpus pnr`, relative to `flow/platforms` of
+    /// `SC_ORFS`; none: no stream is written.
+    #[serde(default)]
+    pub gds_layer_map: Option<String>,
+    /// The cell stream files of `io.write_gds`, relative to `flow/platforms` of `SC_ORFS`.
+    #[serde(default)]
+    pub gds_cells: Vec<String>,
     /// The power grid of `bench corpus pnr`; none: the flow builds no grid.
     #[serde(default)]
     pub pdn: Option<crate::pulp::kit::PdnKit>,

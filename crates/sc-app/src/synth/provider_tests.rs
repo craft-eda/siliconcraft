@@ -171,6 +171,7 @@ fn master(name: &str, pins: Vec<MasterPin>, arcs: Vec<TimingArc>) -> Master {
         family: None,
         footprint: FootprintId::new(0),
         io: None,
+        frame: sc_db::library::MasterFrame::default(),
     }
 }
 

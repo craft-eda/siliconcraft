@@ -4797,6 +4797,7 @@ name = "sc-app"
 version = "0.0.0"
 dependencies = [
  "blake3",
+ "flate2",
  "fst",
  "nix",
  "parquet",
@@ -5142,6 +5143,7 @@ name = "sc-io"
 version = "0.0.0"
 dependencies = [
  "proptest",
+ "roxmltree",
  "sc-api",
  "sc-core",
  "sc-db",

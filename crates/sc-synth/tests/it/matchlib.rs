@@ -217,6 +217,7 @@ pub(crate) fn master(name: &str, area: f64, pins: Vec<MasterPin>) -> Master {
         family: None,
         footprint: FootprintId::new(0),
         io: None,
+        frame: sc_db::library::MasterFrame::default(),
     }
 }
 

@@ -49,6 +49,7 @@ fn master(name: &str, class: MasterClass, size: Point, area: Option<f64>, fp: u3
         family: None,
         footprint: FootprintId::new(fp),
         io: None,
+        frame: sc_db::library::MasterFrame::default(),
     }
 }
 

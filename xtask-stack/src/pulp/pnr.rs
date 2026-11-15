@@ -288,6 +288,11 @@ const FINAL_STEPS: [(&str, &str); 3] = [
 /// both after [`FINAL_STEPS`].
 const FILL_STEPS: [(&str, &str); 2] = [("fill", "finish.fillers"), ("fill_check", "place.check")];
 
+/// The stream step, after the last check of a routed design for a kit with stream data
+/// (`TapKit::gds`): `io.write_gds` of the filled and routed design. A kit without the data, or a
+/// host without `SC_ORFS`, has no step and a note.
+const GDS_STEP: (&str, &str) = ("gds", "io.write_gds");
+
 /// The routing steps, after the final steps (so the placed DEF is written whether or not a
 /// router finishes), for a kit with routing data (`RouteGrid`): `route.global`, the route guides
 /// it stored, `route.detailed` on that route, the routed DEF and the timing report of the routed
@@ -458,6 +463,7 @@ fn place_steps(
         v.push(FILL_STEPS[0]);
         v.extend(after);
         v.push(FILL_STEPS[1]);
+        v.push(GDS_STEP);
     } else {
         v.extend(FILL_STEPS);
     }
@@ -472,7 +478,7 @@ const FRONT_STEPS: [&str; 3] = ["load", "read", "elaborate"];
 /// `routing`; `bench/metrics.toml`), or `None` for a step the flow does not have.
 pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
     let named = |l: &[(&str, &str)]| l.iter().any(|(p, _)| *p == step);
-    if named(&ROUTE_STEPS) || named(&FILL_STEPS) {
+    if named(&ROUTE_STEPS) || named(&FILL_STEPS) || step == GDS_STEP.0 {
         Some("routing")
     } else if FRONT_STEPS.contains(&step)
         || named(&SYNTH_STEPS)
@@ -1397,7 +1403,13 @@ fn back_steps_with(
         if FILL_STEPS.iter().any(|(p, _)| *p == path) && tap.fill_masters.is_empty() {
             continue;
         }
+        if command == "io.write_gds" && tap.gds_params().is_err() {
+            let why = tap.gds_params().err().unwrap_or_default();
+            eprintln!("note: no `gds` step: {why}");
+            continue;
+        }
         let params = match command {
+            "io.write_gds" => tap.gds_params().unwrap_or_default(),
             "finish.fillers" => tap.fill_params(),
             "floorplan.init" => {
                 let mut p = serde_json::json!({
@@ -2793,6 +2805,7 @@ mod tests {
             endcap_master: None,
             fill_masters: Vec::new(),
             decap_masters: Vec::new(),
+            gds: None,
         }
     }
 
@@ -3036,7 +3049,7 @@ mod tests {
     #[test]
     fn the_clock_tree_steps_follow_detailed_placement_and_precede_the_final_check() {
         let with = steps(true, true);
-        assert_eq!(with.len(), steps(true, false).len() + 5);
+        assert_eq!(with.len(), steps(true, false).len() + 6);
         let at = |n: &str| with.iter().position(|s| *s == n).unwrap();
         assert_eq!(at("cts_check"), at("legalize_new") + 1);
         assert_eq!(at("cts"), at("cts_check") + 1);
@@ -4063,6 +4076,7 @@ mod tests {
                 "routed_def",
                 "timing_route",
                 "fill_check",
+                "gds",
             ]
         );
         // Without routing data the filler steps follow the final steps.
@@ -4092,6 +4106,9 @@ mod tests {
         assert_eq!(at("routed_def"), at("fill") + 1);
         assert_eq!(at("fill_check"), at("timing_route") + 1);
         assert_eq!(at("timing_route"), at("routed_def") + 1);
+        // The stream is written last, from the filled and routed design.
+        assert_eq!(at("gds"), at("fill_check") + 1);
+        assert_eq!(at("gds"), with.len() - 1);
         let g = grid();
         let steps = flow_steps(Some(&cts_data()), Some(&g));
         let by = |p: &str| {
@@ -4735,6 +4752,7 @@ mod tests {
             endcap_master: None,
             fill_masters: Vec::new(),
             decap_masters: Vec::new(),
+            gds: None,
         };
         let areas = BTreeMap::new();
         let o = Options {

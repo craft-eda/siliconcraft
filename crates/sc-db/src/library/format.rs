@@ -1383,6 +1383,7 @@ mod tests {
             family: Some(FamilyId::new(0)),
             footprint: FootprintId::new(0),
             io: None,
+            frame: crate::library::MasterFrame::default(),
         }
     }
 
@@ -2690,11 +2691,11 @@ mod tests {
         let body = &bytes[bytes.len() - body_len(&bytes)..];
         assert_eq!(
             blake3::hash(body).to_hex().as_str(),
-            "73a0a2c895c56ceaf6193ac0781b92c61394161efcc4e9db1f7b6e9e3e392ec7"
+            "d0a219edcf7f3b70e3042bfbee8c9293b69b9bd794df9e4b7df7a5159122075f"
         );
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            "4b294ece050b2bb3c3f9a60654524286dcc4ea0bdb2ea04e78e06a76fa85ed66"
+            "a0d0a191b3e2c8d150524a3632837d4e6789ee407b9570f2c8b7f92042f75f62"
         );
     }
 

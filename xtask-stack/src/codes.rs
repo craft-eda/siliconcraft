@@ -107,7 +107,7 @@ mod tests {
             (
                 "sc-io",
                 vec![
-                    "BKS", "DEF", "GDE", "IGR", "IO", "LEF", "LIB", "SDC", "SPF", "VLG",
+                    "BKS", "DEF", "GDE", "GDS", "IGR", "IO", "LEF", "LIB", "SDC", "SPF", "VLG",
                 ],
             ),
             ("sc-db", vec!["SCL", "DB"]),

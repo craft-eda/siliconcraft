@@ -83,7 +83,8 @@ pub(crate) fn libset() -> LibSet {
             family: None,
             footprint: FootprintId::new(0),
 io: None,
-})
+            frame: sc_db::library::MasterFrame::default(),
+        })
         .collect();
     let lib = Library {
         route: sc_db::library::RouteRules::default(),

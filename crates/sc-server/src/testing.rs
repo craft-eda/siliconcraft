@@ -52,6 +52,7 @@ fn bare_master() -> Master {
         family: None,
         footprint: FootprintId::new(0),
         io: None,
+        frame: sc_db::library::MasterFrame::default(),
     }
 }
 
@@ -549,6 +550,7 @@ pub fn write_demo_checkpoint(dir: &Path, rows: i32, width: i32) -> PathBuf {
             family: None,
             footprint: FootprintId::new(0),
             io: None,
+            frame: sc_db::library::MasterFrame::default(),
         };
         if base.is_none() {
             base = Some(m.clone());

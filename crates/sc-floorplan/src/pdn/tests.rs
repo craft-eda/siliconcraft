@@ -118,6 +118,7 @@ fn master(name: &str, class: MasterClass, width: i32) -> Master {
         family: None,
         footprint: FootprintId::new(0),
         io: None,
+        frame: sc_db::library::MasterFrame::default(),
     }
 }
 

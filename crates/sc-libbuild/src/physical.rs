@@ -8,19 +8,19 @@
 use std::collections::HashSet;
 
 use sc_api::diag::Diagnostic;
-use sc_core::geom::{Dbu, Point, Rect};
+use sc_core::geom::{Dbu, Orient, Point, Rect};
 use sc_core::id::{FootprintId, LayerId, SiteId};
 use sc_core::units::DbuPerMicron;
 use sc_db::library::{
-    ClassSub, Direction, Layer, LayerKind, Master, MasterClass, MasterIo, MasterPin, PinDirection,
-    PinUse, Shape, Site, SiteClass, Symmetry,
+    ClassSub, Direction, Foreign, Layer, LayerKind, Master, MasterClass, MasterFrame, MasterIo,
+    MasterPin, PinDirection, PinUse, Shape, Site, SiteClass, Symmetry,
 };
 use sc_io::Span;
 use sc_io::lef::{Lef, Macro, Pin, Stmts};
 
 use crate::codes::{
     LB0002, LB0005, LB0006, LB0007, LB0011, LB0013, LB0016, LB0018, LB0019, LB0020, LB0037, LB0041,
-    LB0060, LB0072, LB0073, LB0088, LB0089, LB0100,
+    LB0060, LB0072, LB0073, LB0088, LB0089, LB0100, LB0105, LB0106,
 };
 use crate::ctx::Ctx;
 use crate::techrc::TechRc;
@@ -449,7 +449,7 @@ struct Geo<'a> {
 
 impl Geo<'_> {
     fn coord(&self, v: f64, origin: f64, span: Span, what: &str, ctx: &mut Ctx) -> Dbu {
-        conv(self.dbu, v - origin, self.file, span, what, ctx)
+        conv(self.dbu, v + origin, self.file, span, what, ctx)
     }
 
     /// The rectangles that cover `poly` exactly. A polygon that is not rectilinear (or has too
@@ -479,8 +479,8 @@ impl Geo<'_> {
         let mut pts: Vec<Point> = Vec::with_capacity(poly.points.len());
         let mut ok = true;
         for &(x, y) in &poly.points {
-            let x = try_conv(self.dbu, x - ox, self.file, poly.span, "POLYGON", ctx);
-            let y = try_conv(self.dbu, y - oy, self.file, poly.span, "POLYGON", ctx);
+            let x = try_conv(self.dbu, x + ox, self.file, poly.span, "POLYGON", ctx);
+            let y = try_conv(self.dbu, y + oy, self.file, poly.span, "POLYGON", ctx);
             if let (Some(x), Some(y)) = (x, y) {
                 pts.push(Point { x, y });
             } else {
@@ -715,6 +715,56 @@ pub(crate) fn masters(
     out
 }
 
+/// The origin and the structure of a macro (LEF/DEF 6.0 p23, Macro): `ORIGIN` shifts the
+/// geometry, which `Geo` already did, and the first `FOREIGN` gives the structure name, the
+/// offset of the macro origin from the foreign origin and the orientation of the foreign cell.
+fn frame(m: &Macro, file: &str, dbu: DbuPerMicron, ctx: &mut Ctx) -> MasterFrame {
+    let span = m.stmts.get("ORIGIN").unwrap_or(m.span);
+    let origin = pair(dbu, m.origin, file, span, "ORIGIN", ctx);
+    let mut foreign = None;
+    if let Some(f) = m.foreign.first() {
+        if m.foreign.len() > 1 {
+            ctx.emit(
+                LB0105,
+                format!(
+                    "macro {} has {} FOREIGN statements; the first (`{}`) names the structure",
+                    m.name,
+                    m.foreign.len(),
+                    f.name
+                ),
+                Some(f.span.loc(file)),
+            );
+        }
+        let orient = match f.orient.as_deref() {
+            None | Some("N") => Orient::N,
+            Some("S") => Orient::S,
+            Some("E") => Orient::E,
+            Some("W") => Orient::W,
+            Some("FN") => Orient::FN,
+            Some("FS") => Orient::FS,
+            Some("FE") => Orient::FE,
+            Some("FW") => Orient::FW,
+            Some(other) => {
+                ctx.emit(
+                    LB0106,
+                    format!(
+                        "macro {}: unknown FOREIGN orientation `{other}`; N is used",
+                        m.name
+                    ),
+                    Some(f.span.loc(file)),
+                );
+                Orient::N
+            }
+        };
+        foreign = Some(Foreign {
+            name: f.name.clone(),
+            offset: pair(dbu, f.offset, file, f.span, "FOREIGN", ctx),
+            orient,
+        });
+    }
+    MasterFrame { origin, foreign }
+}
+
 #[allow(
     clippy::too_many_lines,
     reason = "one pass over the size, the site, the pins and the obstructions of a macro"
@@ -851,6 +901,7 @@ fn master(
             sub: Some(s),
             ..MasterIo::default()
         }),
+        frame: frame(m, file, dbu, ctx),
     }
 }
 
@@ -1023,9 +1074,43 @@ END met2
         let (m, d) = build(src);
         assert!(d.is_empty(), "{d:?}");
         let r = m[0].pins[0].shapes[0].rect;
-        assert_eq!((r.lo.x, r.lo.y, r.hi.x, r.hi.y), (0, 0, 200, 200));
+        // The macro is shifted by the ORIGIN values (LEF/DEF 6.0 p23): with `ORIGIN 0 -1`,
+        // geometry at (0, 1) is at (0, 0), so with `ORIGIN 0.1 0.2` the rectangle at
+        // (0.1, 0.2) is at (0.2, 0.4).
+        assert_eq!((r.lo.x, r.lo.y, r.hi.x, r.hi.y), (200, 400, 400, 600));
+        assert_eq!(m[0].frame.origin, Point { x: 100, y: 200 });
         assert_eq!(m[0].size, Point { x: 1000, y: 2000 });
         assert!(m[0].site.is_some());
+    }
+
+    #[test]
+    fn a_negative_origin_moves_the_geometry_down_as_the_reference_example_says() {
+        // The reference: with ORIGIN 0, -1 the geometry at 0, 1 is shifted to 0, 0.
+        let src = "MACRO m\n CLASS CORE ;\n ORIGIN 0 -0.001 ;\n SIZE 1 BY 2 ;\n PIN A\n DIRECTION INPUT ;\n USE SIGNAL ;\n PORT\n LAYER met1 ;\n RECT 0 0.001 0.1 0.002 ;\n END\n END A\nEND m\n";
+        let (m, d) = build(src);
+        assert!(d.is_empty(), "{d:?}");
+        let r = m[0].pins[0].shapes[0].rect;
+        assert_eq!((r.lo.x, r.lo.y, r.hi.x, r.hi.y), (0, 0, 100, 1));
+        assert_eq!(m[0].frame.origin, Point { x: 0, y: -1 });
+    }
+
+    #[test]
+    fn foreign_keeps_the_structure_name_the_offset_and_the_orientation() {
+        let src = "MACRO m\n CLASS CORE ;\n FOREIGN abc -0.002 0.003 FS ;\n ORIGIN 0.001 0 ;\n SIZE 1 BY 2 ;\nEND m\nMACRO n\n CLASS CORE ;\n FOREIGN only ;\n FOREIGN second ;\n SIZE 1 BY 2 ;\nEND n\nMACRO o\n CLASS CORE ;\n FOREIGN x 0 0 Q ;\n SIZE 1 BY 2 ;\nEND o\nMACRO p\n CLASS CORE ;\n SIZE 1 BY 2 ;\nEND p\n";
+        let (m, d) = build(src);
+        assert_eq!(codes(&d), ["LB0105", "LB0106"]);
+        let f = m[0].frame.foreign.as_ref().unwrap();
+        assert_eq!(f.name, "abc");
+        assert_eq!(f.offset, Point { x: -2, y: 3 });
+        assert_eq!(f.orient, sc_core::geom::Orient::FS);
+        assert_eq!(m[0].frame.origin, Point { x: 1, y: 0 });
+        let n = m[1].frame.foreign.as_ref().unwrap();
+        assert_eq!((n.name.as_str(), n.offset), ("only", Point { x: 0, y: 0 }));
+        assert_eq!(
+            m[2].frame.foreign.as_ref().unwrap().orient,
+            sc_core::geom::Orient::N
+        );
+        assert_eq!(m[3].frame.foreign, None);
     }
 
     #[test]

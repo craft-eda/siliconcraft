@@ -441,6 +441,7 @@ mod tests {
                 sub: Some(s),
                 ..MasterIo::default()
             }),
+            frame: crate::library::MasterFrame::default(),
         }
     }
 

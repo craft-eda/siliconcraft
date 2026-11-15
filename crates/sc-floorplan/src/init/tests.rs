@@ -73,6 +73,7 @@ pub(super) fn master(name: &str, class: MasterClass, size: Point) -> Master {
         family: None,
         footprint: FootprintId::new(0),
         io: None,
+        frame: sc_db::library::MasterFrame::default(),
     }
 }
 

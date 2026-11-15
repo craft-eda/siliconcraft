@@ -10514,3 +10514,66 @@ unit = ""
 digits = 0
 better = "lower"
 change = { abs = 1 }
+
+[[metric]]
+key = "gds.bytes"
+stage = "routing"
+label = "gds: file bytes"
+unit = "B"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "gds.cell_structures"
+stage = "routing"
+label = "gds: structures"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "gds.chunks"
+stage = "routing"
+label = "gds: chunks"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "gds.instances"
+stage = "routing"
+label = "gds: instance references"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "gds.pins"
+stage = "routing"
+label = "gds: pin shapes"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "gds.vias"
+stage = "routing"
+label = "gds: via references"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "gds.wires"
+stage = "routing"
+label = "gds: wire boundaries"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }

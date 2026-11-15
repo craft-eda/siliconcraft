@@ -141,6 +141,7 @@ export default defineConfig({
                 "design/formats-and-io/tie-cells",
                 "design/formats-and-io/sdc-reader",
                 "design/formats-and-io/spef-writer",
+                "design/formats-and-io/gds-stream-out",
               ],
             },
             {

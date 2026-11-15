@@ -16,6 +16,8 @@ mod frontend_commands;
 mod interactive_session;
 mod io_cells;
 mod io_die_core;
+mod io_gds;
+mod io_gds_chunks;
 mod io_rules;
 mod kit_floorplan;
 mod live;

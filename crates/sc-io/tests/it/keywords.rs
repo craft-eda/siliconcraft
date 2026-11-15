@@ -59,6 +59,13 @@ const FORMATS: &[Format] = &[
         versions: sc_io::guides::VERSIONS,
     },
     Format {
+        name: "Layer map (technology file)",
+        table: sc_io::gds::CONSTRUCTS,
+        inventory: sc_io::gds::INVENTORY,
+        min_entries: 70,
+        versions: sc_io::gds::VERSIONS,
+    },
+    Format {
         name: "ISPD 2008 global routing",
         table: sc_io::ispd08::CONSTRUCTS,
         inventory: sc_io::ispd08::INVENTORY,

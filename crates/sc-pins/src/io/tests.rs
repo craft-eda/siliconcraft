@@ -74,6 +74,7 @@ fn master(
             sub: Some(s),
             ..MasterIo::default()
         }),
+        frame: sc_db::library::MasterFrame::default(),
     }
 }
 

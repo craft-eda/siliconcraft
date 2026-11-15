@@ -671,6 +671,7 @@ impl<'a> Reader<'a> {
                     name,
                     class: None,
                     origin: (0.0, 0.0),
+                    foreign: Vec::new(),
                     size: None,
                     symmetry: Vec::new(),
                     site: None,
@@ -970,6 +971,29 @@ impl<'a> Reader<'a> {
             [a, b] => Ok((self.float(*a)?, self.float(*b)?)),
             _ => Err(bad("expected two numbers", span)),
         }
+    }
+
+    /// `foreignCellName [x y [orient]]`.
+    fn foreign(&self, args: &[Tok], span: Span) -> Result<super::model::Foreign, Bad> {
+        let name = match args.first() {
+            Some(t) => self.text(*t)?.to_owned(),
+            None => return Err(bad("expected a structure name", span)),
+        };
+        let (offset, orient) = match &args[1..] {
+            [] => ((0.0, 0.0), None),
+            [x, y] => ((self.float(*x)?, self.float(*y)?), None),
+            [x, y, o] => (
+                (self.float(*x)?, self.float(*y)?),
+                Some(self.text(*o)?.to_owned()),
+            ),
+            _ => return Err(bad("expected `<name> [<x> <y> [<orient>]]`", span)),
+        };
+        Ok(super::model::Foreign {
+            name,
+            offset,
+            orient,
+            span,
+        })
     }
 
     /// `a BY b`.
@@ -1272,6 +1296,12 @@ impl<'a> Reader<'a> {
                 let v = self.pair(args, span)?;
                 if let Some(Frame::Macro(m)) = self.stack.last_mut() {
                     m.origin = v;
+                }
+            }
+            "FOREIGN" => {
+                let f = self.foreign(args, span)?;
+                if let Some(Frame::Macro(m)) = self.stack.last_mut() {
+                    m.foreign.push(f);
                 }
             }
             "SIZE" => {
@@ -1818,9 +1848,9 @@ END met1
 
     #[test]
     fn ignored_note_names_what_is_lost() {
-        let (_, diags) = read(b"MACRO m\n FOREIGN x ;\nEND m\n", "t.lef").unwrap();
+        let (_, diags) = read(b"MACRO m\n SOURCE USER ;\nEND m\n", "t.lef").unwrap();
         assert!(
-            diags[0].message.contains("layout source"),
+            diags[0].message.contains("macro data lost"),
             "{}",
             diags[0].message
         );
@@ -1981,8 +2011,8 @@ end library
 FOO a ;
 FOO b ;
 MACRO m
-  FOREIGN x ;
-  FOREIGN y ;
+  SOURCE x ;
+  SOURCE y ;
   BAR ;
 END m
 ";

@@ -294,6 +294,7 @@ mod tests {
             family: None,
             footprint: FootprintId::new(0),
             io: None,
+            frame: sc_db::library::MasterFrame::default(),
         }
     }
 

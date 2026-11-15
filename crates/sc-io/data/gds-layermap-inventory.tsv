@@ -1,0 +1,81 @@
+# Layer map inventory: the elements of a KLayout technology file that the layer map reader of io.write_gds classifies, one per line, tab separated.
+# name: the element name.
+# context: the enclosing element, `technology`, `reader-options` or `lefdef` (sc_io::gds::CONSTRUCTS). Elements inside the other children are not read.
+# version: `ORFS`, the technology files of the OpenROAD-flow-scripts platforms (nix/orfs.nix).
+# reference: the files that carry the element.
+# note: a remark about the entry.
+name	context	version	reference	note
+add-other-layers	technology	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element add-other-layers of technology	
+base-path	technology	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element base-path of technology	
+connectivity	technology	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element connectivity of technology	
+dbu	technology	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element dbu of technology	
+description	technology	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element description of technology	
+group	technology	ORFS	flow/platforms/sky130hd/sky130hd.lyt, element group of technology	
+layer-properties_file	technology	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element layer-properties_file of technology	
+name	technology	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element name of technology	
+original-base-path	technology	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element original-base-path of technology	
+reader-options	technology	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element reader-options of technology	
+writer-options	technology	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element writer-options of technology	
+cif	reader-options	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element cif of reader-options	
+common	reader-options	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element common of reader-options	
+dxf	reader-options	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element dxf of reader-options	
+gds2	reader-options	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element gds2 of reader-options	
+lefdef	reader-options	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element lefdef of reader-options	
+mag	reader-options	ORFS	flow/platforms/sky130hd/sky130hd.lyt, element mag of reader-options	
+blockages-datatype	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt, element blockages-datatype of lefdef	
+blockages-suffix	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt, element blockages-suffix of lefdef	
+cell-outline-layer	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element cell-outline-layer of lefdef	
+dbu	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element dbu of lefdef	
+inst-property-name	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element inst-property-name of lefdef	
+labels-datatype	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element labels-datatype of lefdef	
+labels-suffix	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element labels-suffix of lefdef	
+layer-map	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element layer-map of lefdef	
+lef-files	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element lef-files of lefdef	
+lef-labels-datatype	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt, element lef-labels-datatype of lefdef	
+lef-labels-suffix	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt, element lef-labels-suffix of lefdef	
+macro-resolution-mode	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt, element macro-resolution-mode of lefdef	
+map-file	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt, element map-file of lefdef	
+net-property-name	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element net-property-name of lefdef	
+obstructions-datatype	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt, element obstructions-datatype of lefdef	
+obstructions-suffix	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt, element obstructions-suffix of lefdef	
+pin-property-name	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt, element pin-property-name of lefdef	
+pins-datatype	lefdef	ORFS	flow/platforms/asap7/KLayout/asap7.lyt, element pins-datatype of lefdef	
+pins-suffix	lefdef	ORFS	flow/platforms/asap7/KLayout/asap7.lyt, element pins-suffix of lefdef	
+placement-blockage-layer	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element placement-blockage-layer of lefdef	
+produce-blockages	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element produce-blockages of lefdef	
+produce-cell-outlines	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element produce-cell-outlines of lefdef	
+produce-fills	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt, element produce-fills of lefdef	
+produce-inst-names	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element produce-inst-names of lefdef	
+produce-labels	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element produce-labels of lefdef	
+produce-lef-labels	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt, element produce-lef-labels of lefdef	
+produce-lef-pins	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt, element produce-lef-pins of lefdef	
+produce-net-names	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element produce-net-names of lefdef	
+produce-obstructions	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element produce-obstructions of lefdef	
+produce-pin-names	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt, element produce-pin-names of lefdef	
+produce-pins	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element produce-pins of lefdef	
+produce-placement-blockages	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element produce-placement-blockages of lefdef	
+produce-regions	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element produce-regions of lefdef	
+produce-routing	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element produce-routing of lefdef	
+produce-special-routing	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt, element produce-special-routing of lefdef	
+produce-via-geometry	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element produce-via-geometry of lefdef	
+read-all-layers	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element read-all-layers of lefdef	
+read-lef-with-def	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt, element read-lef-with-def of lefdef	
+region-layer	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt and flow/platforms/asap7/KLayout/asap7.lyt, element region-layer of lefdef	
+routing-datatype	lefdef	ORFS	flow/platforms/asap7/KLayout/asap7.lyt, element routing-datatype of lefdef	
+routing-datatype-string	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt, element routing-datatype-string of lefdef	
+routing-suffix	lefdef	ORFS	flow/platforms/asap7/KLayout/asap7.lyt, element routing-suffix of lefdef	
+routing-suffix-string	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt, element routing-suffix-string of lefdef	
+separate-groups	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt, element separate-groups of lefdef	
+special-fills-datatype-string	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt, element special-fills-datatype-string of lefdef	
+special-fills-suffix-string	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt, element special-fills-suffix-string of lefdef	
+special-lef_pins-datatype-string	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt, element special-lef_pins-datatype-string of lefdef	
+special-lef_pins-suffix-string	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt, element special-lef_pins-suffix-string of lefdef	
+special-pins-datatype-string	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt, element special-pins-datatype-string of lefdef	
+special-pins-suffix-string	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt, element special-pins-suffix-string of lefdef	
+special-routing-datatype-string	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt, element special-routing-datatype-string of lefdef	
+special-routing-suffix-string	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt, element special-routing-suffix-string of lefdef	
+special-via_geometry-datatype-string	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt, element special-via_geometry-datatype-string of lefdef	
+special-via_geometry-suffix-string	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt, element special-via_geometry-suffix-string of lefdef	
+via-cellname-prefix	lefdef	ORFS	flow/platforms/sky130hd/sky130hd.lyt, element via-cellname-prefix of lefdef	
+via-geometry-datatype	lefdef	ORFS	flow/platforms/asap7/KLayout/asap7.lyt, element via-geometry-datatype of lefdef	
+via-geometry-suffix	lefdef	ORFS	flow/platforms/asap7/KLayout/asap7.lyt, element via-geometry-suffix of lefdef	

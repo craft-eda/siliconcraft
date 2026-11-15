@@ -332,6 +332,7 @@ mod tests {
             dont_use: false,
             special: Vec::new(),
             liberty_footprint: None,
+            frame: sc_db::library::MasterFrame::default(),
             estimated: false,
             buses: Vec::new(),
             pins,

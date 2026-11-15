@@ -2759,3 +2759,10 @@ venue = "DAC 1997"
 pages = "588-593"
 year = 1997
 doi = "10.1145/266021.266291"
+
+[gdsii-stream-format]
+authors = ["Calma Company"]
+title = "GDSII Stream Format Manual"
+edition = "Release 6.0"
+year = 1987
+note = "Record types, data types, structures and elements."

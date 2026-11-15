@@ -51,6 +51,7 @@ Layer 4, see `xtask/layers.toml`. Owns the concrete command registry (`registry.
 - Diagnostics from a command reach the step with codes and spans. Notes are folded.
 - `APP0801` (`SILENT_FAILURE`) is only for a command that failed without an error diagnostic.
 - A failed command leaves the design untouched. Checks run before the first `Txn` call; on `Err` drop the transaction, never commit. Tests assert the epoch and undo, not only `content_eq`.
+- `io/gds.rs` is `io.write_gds`: a query that reads the layer map and the cell streams, finds the masters in use in parallel chunks of instance rows (`sc_io::gds::used_masters`), plans with `Stream::new` and writes the batches of `threads * 2` chunks in chunk order (`sc_kernel::map_range`); `.gz` is one gzip member for each piece of the prefix, each chunk and the suffix (`flate2`, zero times, level fast). The file is written as `<out>.partial` and renamed, removed on an error. The output is the same at 1 and 8 threads (`tests/it/io_gds.rs`).
 - `io/def.rs` has `io.read_def`, `io.read_placed_def` and `io.write_def`. Contracts are static, so `placed` needs its own command (`io.read_placed_def`); the file cannot change what a command provides.
 - A parameter cannot have the name of a global option (`APP0016`), so `io.write_def` takes `def_version`, not `version`.
 - A string param is classified in `inputs`, `outputs` or `plain_strings`, also behind a `$ref` (a newtype). A string enum is exempt. A `serde_json::Value` param is refused (`APP0019`); give the command a typed param instead.

@@ -1,6 +1,6 @@
 //! The compiled library model.
 
-use sc_core::geom::{Dbu, Point, Rect};
+use sc_core::geom::{Dbu, Orient, Point, Rect};
 use sc_core::id::{FamilyId, FootprintId, LayerId, LibCellId, SiteId};
 use std::sync::Arc;
 
@@ -375,6 +375,30 @@ pub enum SpecialRole {
     BackupSupply,
 }
 
+/// The layout structure of a master (LEF `FOREIGN`, LEF/DEF 6.0 p23, Macro).
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
+pub struct Foreign {
+    /// The structure name.
+    pub name: String,
+    /// The offset of the macro origin (its lower left corner when it is north) from the foreign
+    /// origin, in DBU.
+    pub offset: Point,
+    /// The orientation of the foreign cell when the macro is north.
+    pub orient: Orient,
+}
+
+/// Where the geometry of a master sits: the LEF `ORIGIN` and the `FOREIGN` structure. The
+/// shapes of the master carry the origin already (LEF/DEF 6.0 p23: the macro is shifted by the
+/// `ORIGIN` values before it is aligned with the DEF placement point).
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Default, PartialEq, Eq)]
+pub struct MasterFrame {
+    /// The `ORIGIN` in DBU. The shapes of the master carry it; the box of the master runs from
+    /// (0, 0) to its size.
+    pub origin: Point,
+    /// The first `FOREIGN` statement, if the macro has one.
+    pub foreign: Option<Foreign>,
+}
+
 /// A cell master: one library cell with its geometry, pins and timing.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
 pub struct Master {
@@ -420,6 +444,8 @@ pub struct Master {
     pub footprint: FootprintId,
     /// The LEF subclass and the Liberty pad flags. `None` for a cell with neither.
     pub io: Option<super::io::MasterIo>,
+    /// The `ORIGIN` and the `FOREIGN` structure of the macro.
+    pub frame: MasterFrame,
 }
 
 /// A bus port of a cell: the order of its bits as the Liberty `type` group declares it.

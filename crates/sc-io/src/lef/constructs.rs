@@ -120,7 +120,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("VIARULE LAYER", ""; "DIRECTION", "WIDTH");
     Supported("VIARULE GENERATE", ""; "DEFAULT", "LAYER", "ENCLOSURE", "WIDTH", "RECT",
         "SPACING", "RESISTANCE");
-    Supported("MACRO", ""; "CLASS", "ORIGIN", "SIZE", "SYMMETRY", "SITE", "PIN", "OBS", "PROPERTY");
+    Supported("MACRO", ""; "CLASS", "ORIGIN", "FOREIGN", "SIZE", "SYMMETRY", "SITE", "PIN", "OBS", "PROPERTY");
     Supported("PROPERTY", "marks an abstract, estimated view"; "sc_abstract");
     Supported("PIN", ""; "DIRECTION", "USE", "PORT");
     Supported("PORT", ""; "LAYER", "RECT", "POLYGON");
@@ -149,7 +149,6 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("LAYER", "layer height is lost"; "HEIGHT");
     Ignored("LAYER", "antenna rule lost"; "ANTENNALENGTHFACTOR");
     Ignored("LAYER", "current density limits are lost"; "DCCURRENTDENSITY", "ACCURRENTDENSITY");
-    Ignored("MACRO", "the link to the layout source is lost"; "FOREIGN");
     Ignored("MACRO", "macro data lost"; "SOURCE", "BUFFER", "INVERTER", "FUNCTION", "GENERATE",
         "GENERATOR", "CLOCKTYPE", "FIXEDMASK", "OBSSPACING");
     Ignored("MACRO", "equivalent macros are lost"; "EEQ", "LEQ");

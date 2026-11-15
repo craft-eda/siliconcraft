@@ -338,6 +338,12 @@ pub const LB0103: Code = Code::error("LB0103");
 /// A Liberty `pg_pin` with `is_pad` is a LEF signal pin.
 pub const LB0104: Code = Code::error("LB0104");
 
+/// A macro with several `FOREIGN` statements: the first names the structure (note).
+pub const LB0105: Code = Code::note("LB0105");
+
+/// A `FOREIGN` orientation that is not one of the eight: north is used.
+pub const LB0106: Code = Code::error("LB0106");
+
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -1188,6 +1194,20 @@ pub const CODES: &[CodeInfo] = &[
         summary: "pg_pin marked as the pad is a LEF signal pin",
         explanation: "A Liberty `pg_pin` has `is_pad : true` and the LEF pin of that name is a signal pin, not a power or ground pin. The message names the cell and the pin. Severity: error.",
     },
+    CodeInfo {
+        code: LB0105,
+        summary: "several FOREIGN statements in a macro",
+        explanation: "A LEF macro has more than one `FOREIGN` statement. The library keeps the \
+                      first, which names the layout structure of the macro (LEF/DEF 6.0 p23). \
+                      Severity: note.",
+    },
+    CodeInfo {
+        code: LB0106,
+        summary: "unknown FOREIGN orientation",
+        explanation: "The orientation of a `FOREIGN` statement is not N, S, E, W, FN, FS, FE or \
+                      FW. The macro keeps its structure with north as the orientation, so the \
+                      structure would be placed wrongly. Fix the LEF file. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -1203,9 +1223,9 @@ mod tests {
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        // LB0001 to LB0104 with no gap.
-        assert_eq!(CODES.len(), 104);
-        for n in 1..=104 {
+        // LB0001 to LB0106 with no gap.
+        assert_eq!(CODES.len(), 106);
+        for n in 1..=106 {
             assert!(
                 seen.contains(&format!("LB{n:04}")),
                 "LB{n:04} not registered"

@@ -23,6 +23,8 @@ pub mod hier;
 pub(crate) mod hierarchy;
 pub mod inspect;
 pub(crate) mod io;
+#[doc(hidden)]
+pub use io::write_gds_stream;
 pub mod knobs;
 pub mod normalize;
 pub(crate) mod opt;

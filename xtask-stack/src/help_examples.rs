@@ -16,7 +16,7 @@
 //!   `sc run FILE --print-output --run-dir out/help/<id>-<n>`.
 //!
 //! Before the examples, a setup makes the files they share in `out/help/`: the compiled sky130
-//! library `hd.sclib`, the compiled IHP I/O library `io.sclib`, a copy of the sky130 Liberty file as `hd.lib`, the run directory `base/` of a flow that reads a netlist, a placement and
+//! library `hd.sclib`, the compiled IHP I/O library `io.sclib`, a stream `hd-cells.gds` with a stand-in structure for each of its cells, a copy of the sky130 Liberty file as `hd.lib`, the run directory `base/` of a flow that reads a netlist, a placement and
 //! constraints (its checkpoints are inputs of `db.migrate`), and the folder `bks/`. An example
 //! that needs the slang worker (`ExampleNeeds::Worker`) runs only where `SC_WORKERS` is set
 //! (`nix develop .#synth`). Elsewhere the run fails and lists the examples it could not run;
@@ -278,6 +278,18 @@ fn setup(root: &Path) -> Result<()> {
         dir.join("hd.lib"),
     )
     .context("copying the sky130 Liberty file to out/help/hd.lib")?;
+    // The cell stream of the `io.write_gds` example: one stand-in structure for each master.
+    let libs = sc_db::LibSet::load("tt", &[dir.join("hd.sclib").to_string_lossy().into_owned()])
+        .map_err(|e| anyhow!("loading out/help/hd.sclib: {e:?}"))?;
+    let cells: Vec<(String, i32, i32)> = (0..libs.cell_count())
+        .map(|i| libs.master(sc_core::id::LibCellId::new(i)))
+        .map(|m| (m.name.clone(), m.size.x, m.size.y))
+        .collect();
+    std::fs::write(
+        dir.join("hd-cells.gds"),
+        sc_io::gds::stand_in(libs.dbu_per_micron(), &cells),
+    )
+    .context("writing out/help/hd-cells.gds")?;
     std::fs::write(dir.join("base.toml"), BASE_FLOW)?;
     run_one(
         root,

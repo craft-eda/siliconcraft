@@ -268,7 +268,7 @@ fn ispd19_b() -> (Lef, Vec<Diagnostic>) {
 #[test]
 fn ispd19_tech_lefs_lose_no_rule() {
     // Only statements that carry no rule of the reference checker are noted: the global
-    // settings, the property declaration, the link of a cell to its layout, the pin shape kind
+    // settings, the property declaration, the pin shape kind
     // and the obsolete via keyword.
     let (_, diags) = ispd19_a();
     assert!(
@@ -278,7 +278,6 @@ fn ispd19_tech_lefs_lose_no_rule() {
     assert_eq!(
         folded(&diags),
         [
-            "LEF0003 MACRO: FOREIGN",
             "LEF0003 PIN: SHAPE",
             "LEF0003 top: CLEARANCEMEASURE",
             "LEF0003 top: PROPERTYDEFINITIONS",
@@ -294,7 +293,6 @@ fn ispd19_tech_lefs_lose_no_rule() {
     assert_eq!(
         folded(&diags),
         [
-            "LEF0003 MACRO: FOREIGN",
             "LEF0003 VIA: TOPOFSTACKONLY",
             "LEF0003 top: CLEARANCEMEASURE",
             "LEF0003 top: NAMESCASESENSITIVE",
