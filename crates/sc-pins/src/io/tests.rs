@@ -79,6 +79,10 @@ fn master(
 
 /// What the test library holds besides the cells.
 #[derive(Clone, Copy)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one switch per feature of the test library"
+)]
 struct Kit {
     /// The pads name a site of this width.
     site: Option<i32>,
@@ -88,6 +92,8 @@ struct Kit {
     grounds: bool,
     /// The spacers exist.
     spacers: bool,
+    /// The supply pads have no Liberty supplies: only their LEF pins.
+    lef_only: bool,
 }
 
 const KIT: Kit = Kit {
@@ -95,6 +101,7 @@ const KIT: Kit = Kit {
     second_site: false,
     grounds: true,
     spacers: true,
+    lef_only: false,
 };
 
 /// A library: a signal pad powered from `VDDIO`, supply pads for core power (`vdd_pad`), I/O power
@@ -103,6 +110,7 @@ const KIT: Kit = Kit {
 /// core cell.
 #[allow(clippy::too_many_lines, reason = "one list of cells")]
 fn library(k: Kit) -> Library {
+    let rail = |n: &str, v: f64| if k.lef_only { None } else { Some(rail(n, v)) };
     let site = k.site.map(|_| 0);
     let sig = master(
         "sig",
@@ -121,8 +129,8 @@ fn library(k: Kit) -> Library {
                     ..PinPad::default()
                 }),
             ),
-            pin("VDDIO", PinUse::Power, Some(rail("VDDIO", 3.3))),
-            pin("VSSIO", PinUse::Ground, Some(rail("VSSIO", 0.0))),
+            pin("VDDIO", PinUse::Power, rail("VDDIO", 3.3)),
+            pin("VSSIO", PinUse::Ground, rail("VSSIO", 0.0)),
         ],
     );
     let mut ms = vec![
@@ -133,7 +141,7 @@ fn library(k: Kit) -> Library {
             Some(ClassSub::PadPower),
             20_000,
             site,
-            vec![pin("VDD", PinUse::Power, Some(rail("VDD", 1.8)))],
+            vec![pin("VDD", PinUse::Power, rail("VDD", 1.8))],
         ),
         master(
             "vddio_pad",
@@ -141,7 +149,7 @@ fn library(k: Kit) -> Library {
             Some(ClassSub::PadPower),
             20_000,
             if k.second_site { Some(1) } else { site },
-            vec![pin("VDDIO", PinUse::Power, Some(rail("VDDIO", 3.3)))],
+            vec![pin("VDDIO", PinUse::Power, rail("VDDIO", 3.3))],
         ),
         master(
             "corner",
@@ -161,7 +169,7 @@ fn library(k: Kit) -> Library {
             Some(ClassSub::PadPower),
             20_000,
             site,
-            vec![pin("VSS", PinUse::Ground, Some(rail("VSS", 0.0)))],
+            vec![pin("VSS", PinUse::Ground, rail("VSS", 0.0))],
         ));
         ms.push(master(
             "vssio_pad",
@@ -169,7 +177,7 @@ fn library(k: Kit) -> Library {
             Some(ClassSub::PadPower),
             20_000,
             site,
-            vec![pin("VSSIO", PinUse::Ground, Some(rail("VSSIO", 0.0)))],
+            vec![pin("VSSIO", PinUse::Ground, rail("VSSIO", 0.0))],
         ));
     }
     if k.spacers {
@@ -589,8 +597,11 @@ fn a_supply_pad_name_that_an_instance_has_is_refused() {
 fn a_supply_pad_with_the_name_of_a_pad_port_is_refused() {
     let text = with_supplies(ORDERED, &[supply("p0", "top", "at_um = 5.0")]);
     let (code, msg) = fail(&text);
-    assert_eq!(code, "PIN0046");
-    assert!(msg.contains("the name of the pad port p0"), "{msg}");
+    assert_eq!(code, "PIN0061");
+    assert!(
+        msg.contains("io_supply p0 has the name of the pad port p0 (io_group g)"),
+        "{msg}"
+    );
 }
 
 fn cells(body: &str) -> String {
@@ -749,7 +760,7 @@ fn one_pad(slot: &str) -> String {
 #[test]
 fn the_grid_is_the_width_of_the_site_the_pads_name() {
     let io = run(&one_pad("")).unwrap().rules.unwrap();
-    let (grid, note) = position_grid(&io, &[&library(KIT)]).unwrap();
+    let (grid, note) = position_grid(&io, &[&library(KIT)], 1000).unwrap();
     assert_eq!((grid, note), (1000, None));
 }
 
@@ -780,7 +791,7 @@ fn without_a_site_or_a_filler_the_grid_needs_slot_um() {
     // With slot_um the grid is that value and there is no note.
     let b = run_with(&one_pad("slot_um = 2.0\n"), &lib, &[]).unwrap();
     assert_eq!(notes(&b), []);
-    assert_eq!(b.rules.unwrap().slot, Some(2000));
+    assert_eq!(b.rules.as_ref().unwrap().slot, Some(2000));
 }
 
 #[test]
@@ -843,4 +854,132 @@ fn positions_are_on_the_grid() {
 #[test]
 fn the_result_is_the_same_each_time() {
     assert_eq!(run(FULL).unwrap(), run(FULL).unwrap());
+}
+
+#[test]
+fn pads_on_sites_of_different_widths_take_a_slot_that_fits_every_site() {
+    let lib = library(Kit {
+        second_site: true,
+        ..KIT
+    });
+    // 2 um is a multiple of both sites (1 and 2 um).
+    let b = run_with(&one_pad("slot_um = 2.0\n"), &lib, &[]).unwrap();
+    assert_eq!(b.rules.as_ref().unwrap().slot, Some(2000));
+    assert_eq!(notes(&b), []);
+    // 3 um is a multiple of the first only.
+    let e = run_with(&one_pad("slot_um = 3.0\n"), &lib, &[]).unwrap_err();
+    assert_eq!(e.code().as_str(), "PIN0059");
+    assert!(
+        e.message.contains("slot_um is 3000 DBU")
+            && e.message.contains("iosite (1000 DBU)")
+            && e.message.contains("iosite2 (2000 DBU)"),
+        "{}",
+        e.message
+    );
+}
+
+#[test]
+fn several_cells_for_a_role_need_a_name() {
+    // Both power pads fit io_power: Liberty marks them both.
+    let text =
+        with_supplies("", &[supply("s", "top", "at_um = 0.0")]).replace("core_power", "io_power");
+    let e = run_with(&text, &library(KIT), &[]).unwrap_err();
+    assert_eq!(e.code().as_str(), "PIN0063");
+    assert!(
+        e.message.contains("io_supply s has the role io_power")
+            && e.message.contains("several fit: vdd_pad, vddio_pad")
+            && e.message.contains("name one in io_cells io_power"),
+        "{}",
+        e.message
+    );
+    // Naming one is enough.
+    let named = format!("{text}[io_cells]\nio_power = \"vddio_pad\"\n");
+    run_with(&named, &library(KIT), &[]).unwrap();
+}
+
+#[test]
+fn a_lef_pin_alone_does_not_decide_a_role() {
+    let lib = library(Kit {
+        lef_only: true,
+        ..KIT
+    });
+    // One power pad with a LEF power pin is still only a candidate.
+    let mut one = lib.clone();
+    one.masters.retain(|m| m.name != "vddio_pad");
+    let text = with_supplies("", &[supply("s", "top", "at_um = 0.0")]);
+    for l in [&lib, &one] {
+        let e = run_with(&text, l, &[]).unwrap_err();
+        assert_eq!(e.code().as_str(), "PIN0063");
+        assert!(
+            e.message
+                .contains("no library marker says which of them it is")
+                && e.message.contains("vdd_pad"),
+            "{}",
+            e.message
+        );
+    }
+    let named = format!("{text}[io_cells]\ncore_power = \"vdd_pad\"\n");
+    run_with(&named, &lib, &[]).unwrap();
+}
+
+#[test]
+fn a_named_cell_must_be_a_multiple_of_the_grid_wide() {
+    // The grid is 2 um and the filler 1 um wide.
+    let text = format!(
+        "{}[io_cells]\nfillers = [\"fill1\"]\n",
+        one_pad("slot_um = 2.0\n")
+    );
+    let lib = library(Kit { site: None, ..KIT });
+    let e = run_with(&text, &lib, &[]).unwrap_err();
+    assert_eq!(e.code().as_str(), "PIN0064", "{}", e.message);
+    assert!(
+        e.message.contains("io_cells fillers names fill1")
+            && e.message.contains("1000 DBU (1 um) wide")
+            && e.message.contains("position grid of 2000 DBU (2 um)"),
+        "{}",
+        e.message
+    );
+    // A wide corner on a 1 um grid is fine.
+    run(&format!("{}[io_cells]\ncorner = \"fill20\"\n", one_pad(""))).unwrap();
+}
+
+#[test]
+fn the_end_of_an_interval_is_on_the_grid() {
+    let (code, msg) = fail(
+        "[io]\noffset_um = 0.0\n[[io_group]]\nname = \"g\"\nguide = \"top\"\nports = [\"p0\"]\nordered = true\nspacing = \"even\"\nto_um = 9.5\n",
+    );
+    assert_eq!(code, "PIN0060");
+    assert!(msg.contains("io_group g has to_um = 9.5 um"), "{msg}");
+}
+
+#[test]
+fn the_filler_note_uses_the_database_unit_of_the_design() {
+    let lib = library(Kit { site: None, ..KIT });
+    let io = run_with(
+        "[io]\noffset_um = 0.0\n[io_cells]\nfillers = [\"fill1\"]\n",
+        &lib,
+        &[],
+    )
+    .unwrap()
+    .rules
+    .unwrap();
+    let (grid, note) = position_grid(&io, &[&lib], 500).unwrap();
+    assert_eq!(grid, 1000);
+    assert!(note.unwrap().message.contains("(2 um)"));
+}
+
+#[test]
+fn a_bad_database_unit_is_a_library_fault() {
+    let file = parse("[io]\noffset_um = 0.0\n", "r.toml").unwrap();
+    let e = build(
+        &file,
+        &ports(),
+        0,
+        &PortRules::default(),
+        &[&library(KIT)],
+        &BTreeSet::new(),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "PIN0062");
+    assert!(e.message.contains("0 DBU per micron"), "{}", e.message);
 }

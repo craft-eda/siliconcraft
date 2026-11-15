@@ -12,6 +12,7 @@
 //! library's I/O cell roles.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fmt::Write as _;
 
 use sc_api::diag::Diagnostic;
 use sc_core::units::DbuPerMicron;
@@ -314,7 +315,6 @@ impl IoRules {
         }
         let guide_ok = |g: &str| GUIDES.contains(&g);
         let mut names = BTreeSet::new();
-        let mut ports = BTreeSet::new();
         for g in &self.groups {
             let bad_interval = match (g.from, g.to) {
                 (Some(f), Some(t)) => f < 0 || f >= t,
@@ -331,28 +331,25 @@ impl IoRules {
             {
                 return Err(format!("has a bad I/O group `{}`", g.name));
             }
-            for p in &g.ports {
-                if !ports.insert(p.as_str()) {
-                    return Err(format!("names pad port `{p}` twice"));
-                }
-            }
         }
         for p in &self.pads {
-            if p.at < 0 || !guide_ok(&p.guide) || !ports.insert(p.port.as_str()) {
+            if p.at < 0 || !guide_ok(&p.guide) {
                 return Err(format!("has a bad I/O pad `{}`", p.port));
             }
         }
-        let mut supply_names = BTreeSet::new();
         for s in &self.supplies {
             let place_bad = matches!(s.place, SupplyPlace::At(a) if a < 0);
-            if s.name.is_empty()
-                || !supply_names.insert(s.name.as_str())
-                || !guide_ok(&s.guide)
-                || place_bad
-            {
+            if !guide_ok(&s.guide) || place_bad {
                 return Err(format!("has a bad supply pad `{}`", s.name));
             }
         }
+        // The checks that `build` makes on the tables alone.
+        let rules = |e: Diagnostic| format!("has bad I/O rules: {}", e.message);
+        let owner = pad_owners(&self.groups, &self.pads).map_err(rules)?;
+        check_supply_names(&owner, &self.supplies).map_err(rules)?;
+        check_after(&self.groups, &self.pads, &self.supplies).map_err(rules)?;
+        check_fillers(&self.cells.fillers).map_err(rules)?;
+        check_nets(&self.supply_nets, &owner, &self.supplies).map_err(rules)?;
         Ok(())
     }
 }
@@ -430,6 +427,8 @@ fn role_text(r: &Role) -> String {
 /// The I/O cells of the libraries with their library.
 struct Cells<'a> {
     all: Vec<(&'a Library, IoCell)>,
+    /// The position in `all` of each cell by name (the first, as a name is in one library).
+    by_name: BTreeMap<&'a str, usize>,
 }
 
 impl<'a> Cells<'a> {
@@ -440,13 +439,17 @@ impl<'a> Cells<'a> {
                 all.push((l, c));
             }
         }
-        Cells { all }
+        let mut by_name = BTreeMap::new();
+        for (i, (l, c)) in all.iter().enumerate() {
+            by_name
+                .entry(l.masters[c.master].name.as_str())
+                .or_insert(i);
+        }
+        Cells { all, by_name }
     }
 
     fn find(&self, name: &str) -> Option<&(&'a Library, IoCell)> {
-        self.all
-            .iter()
-            .find(|(l, c)| l.masters[c.master].name == name)
+        self.by_name.get(name).map(|&i| &self.all[i])
     }
 }
 
@@ -535,17 +538,24 @@ fn check_cell(
     Ok(None)
 }
 
-/// Whether the supply pad `cell` can provide a supply of `polarity`: when Liberty marks its
-/// supplies, one of them has it; else its LEF has a pin of that use.
+fn use_of(polarity: Polarity) -> PinUse {
+    match polarity {
+        Polarity::Power => PinUse::Power,
+        Polarity::Ground => PinUse::Ground,
+    }
+}
+
+/// Whether the supply pad `cell` can provide a supply of `polarity`, for a cell the file named:
+/// when Liberty marks its supplies, one of them has it; else its LEF has a pin of that use. The
+/// file decides, so a LEF pin is enough.
 fn provides(lib: &Library, cell: &IoCell, polarity: Polarity) -> bool {
     if !cell.supplies.is_empty() {
         return cell.supplies.iter().any(|s| s.polarity == polarity);
     }
-    let use_ = match polarity {
-        Polarity::Power => PinUse::Power,
-        Polarity::Ground => PinUse::Ground,
-    };
-    lib.masters[cell.master].pins.iter().any(|p| p.use_ == use_)
+    lib.masters[cell.master]
+        .pins
+        .iter()
+        .any(|p| p.use_ == use_of(polarity))
 }
 
 /// Whether the library decides the domain of every supply of `polarity` of the cell as the I/O
@@ -561,18 +571,62 @@ fn io_ring_hint(cell: &IoCell, polarity: Polarity) -> bool {
     any
 }
 
-/// The supply pad cells the library offers for `role` when the file names none: decided supply
-/// pads with a pin of the polarity, without those whose supply the library puts in the I/O ring
-/// for a core role.
-fn offered(cells: &Cells<'_>, role: SupplyRole) -> Vec<String> {
-    cells
-        .all
-        .iter()
-        .filter(|(_, c)| c.role == Role::Decided(IoRole::SupplyPad))
-        .filter(|(l, c)| provides(l, c, role.polarity()))
-        .filter(|(_, c)| !(role.core() && io_ring_hint(c, role.polarity())))
-        .map(|(l, c)| l.masters[c.master].name.clone())
-        .collect()
+/// The supply pad cells the library offers for `role` when the file names none. `decided` are the
+/// pads whose Liberty supplies include the polarity (and, for a core role, are not all in the I/O
+/// ring): a marker decides them. `candidates` are the pads with no Liberty supplies and a LEF pin
+/// of the polarity: any LEF power or ground pin of such a pad is no proof of one role, so they
+/// are candidates only.
+struct Offer {
+    decided: Vec<String>,
+    candidates: Vec<String>,
+}
+
+fn offered(cells: &Cells<'_>, role: SupplyRole) -> Offer {
+    let mut out = Offer {
+        decided: Vec::new(),
+        candidates: Vec::new(),
+    };
+    for (l, c) in &cells.all {
+        if c.role != Role::Decided(IoRole::SupplyPad) {
+            continue;
+        }
+        let name = l.masters[c.master].name.clone();
+        if c.supplies.is_empty() {
+            if l.masters[c.master]
+                .pins
+                .iter()
+                .any(|p| p.use_ == use_of(role.polarity()))
+            {
+                out.candidates.push(name);
+            }
+        } else if c.supplies.iter().any(|s| s.polarity == role.polarity())
+            && !(role.core() && io_ring_hint(c, role.polarity()))
+        {
+            out.decided.push(name);
+        }
+    }
+    out
+}
+
+/// The first names of `v`, joined, with the count of the rest.
+fn list_names(v: &[String]) -> String {
+    const SHOWN: usize = 8;
+    let mut t = v.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
+    if v.len() > SHOWN {
+        let _ = write!(t, " and {} more", v.len() - SHOWN);
+    }
+    t
+}
+
+/// What the I/O cells give for the position grid.
+#[allow(clippy::large_enum_variant, reason = "built once per read")]
+enum Derived {
+    /// Nothing.
+    None,
+    /// The widths of the sites that the signal and supply pads name, with the site names.
+    Sites(Vec<(i64, String)>),
+    /// The width of the narrowest filler, with the note that says so.
+    Filler(i64, Diagnostic),
 }
 
 /// The position grid in DBU and, when it comes from the narrowest filler, the note that says so.
@@ -580,38 +634,77 @@ fn offered(cells: &Cells<'_>, role: SupplyRole) -> Vec<String> {
 /// The grid is `slot_um` when given. Otherwise it is the width of the site that the signal and
 /// supply pads name (when they all name sites of one width), else the width of the narrowest
 /// filler named by `io_cells` or decided by the library (note `PIN0058`). A given `slot_um` must
-/// be a multiple of the derived grid.
+/// be a multiple of the width of every pad site, or of the narrowest filler when no pad names a
+/// site. `dbu_per_micron` is that of the design, for the note.
 ///
 /// # Errors
 /// `PIN0057` when no grid can be derived and `slot_um` is not given; `PIN0059` when `slot_um` is
-/// not a multiple of the derived grid.
+/// not a multiple of the derived widths.
 pub fn position_grid(
     io: &IoRules,
     libs: &[&Library],
+    dbu_per_micron: u32,
 ) -> Result<(i64, Option<Diagnostic>), Diagnostic> {
     let cells = Cells::new(libs);
-    let (derived, note) = derive_grid(io, libs, &cells)?;
-    match (io.slot, derived) {
-        (Some(s), Some(d)) if s % d != 0 => Err(Diagnostic::new(
+    let derived = derive_grid(io, libs, &cells, dbu_per_micron);
+    let off = |s: i64, what: String| {
+        Diagnostic::new(
             codes::IO_SLOT_GRID,
             format!(
-                "slot_um is {s} DBU, which is not a multiple of the position grid of {d} DBU that the I/O cells give; the cells could not close every gap; give a multiple of it"
+                "slot_um is {s} DBU, which is not a multiple of {what}; the cells could not close every gap; give a multiple of it"
             ),
-        )),
-        (Some(s), _) => Ok((s, None)),
-        (None, Some(d)) => Ok((d, note)),
-        (None, None) => Err(Diagnostic::new(
+        )
+    };
+    match (io.slot, derived) {
+        (Some(s), Derived::Sites(v)) => {
+            if v.iter().any(|(w, _)| s % w != 0) {
+                let what = if let [(w, _)] = &v[..] {
+                    format!("the position grid of {w} DBU that the I/O cells give")
+                } else {
+                    format!(
+                        "the width of every pad site ({})",
+                        v.iter()
+                            .map(|(w, n)| format!("{n} ({w} DBU)"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                };
+                return Err(off(s, what));
+            }
+            Ok((s, None))
+        }
+        (Some(s), Derived::Filler(w, _)) => {
+            if s % w != 0 {
+                return Err(off(
+                    s,
+                    format!("the position grid of {w} DBU that the I/O cells give"),
+                ));
+            }
+            Ok((s, None))
+        }
+        (Some(s), Derived::None) => Ok((s, None)),
+        (None, Derived::Sites(v)) => {
+            if let [(w, _)] = &v[..] {
+                return Ok((*w, None));
+            }
+            let list: Vec<String> = v.iter().map(|(w, n)| format!("{n} ({w} DBU)")).collect();
+            Err(Diagnostic::new(
+                codes::IO_NO_GRID,
+                format!(
+                    "the pads name sites of different widths ({}); give slot_um in the io table",
+                    list.join(", ")
+                ),
+            ))
+        }
+        (None, Derived::Filler(w, note)) => Ok((w, Some(note))),
+        (None, Derived::None) => Err(Diagnostic::new(
             codes::IO_NO_GRID,
             "the position grid of the I/O cells is not known: the pads name no site and no filler is named in io_cells or decided by the library; give slot_um in the io table",
         )),
     }
 }
 
-fn derive_grid(
-    io: &IoRules,
-    libs: &[&Library],
-    cells: &Cells<'_>,
-) -> Result<(Option<i64>, Option<Diagnostic>), Diagnostic> {
+fn derive_grid(io: &IoRules, libs: &[&Library], cells: &Cells<'_>, dbu_per_micron: u32) -> Derived {
     let mut sites: BTreeMap<i64, String> = BTreeMap::new();
     for (l, c) in &cells.all {
         let pad = match &c.role {
@@ -630,51 +723,38 @@ fn derive_grid(
             sites.insert(i64::from(site.size.x), site.name.clone());
         }
     }
-    if sites.len() > 1 {
-        let list: Vec<String> = sites
-            .iter()
-            .map(|(w, n)| format!("{n} ({w} DBU)"))
-            .collect();
-        return Err(Diagnostic::new(
-            codes::IO_NO_GRID,
-            format!(
-                "the pads name sites of different widths ({}); give slot_um in the io table",
-                list.join(", ")
-            ),
-        ));
-    }
-    if let Some((&w, _)) = sites.iter().next() {
-        return Ok((Some(w), None));
+    if !sites.is_empty() {
+        return Derived::Sites(sites.into_iter().collect());
     }
     // The fillers: those io_cells names, else those the library decides.
+    let named: BTreeSet<&str> = io.cells.fillers.iter().map(String::as_str).collect();
     let mut fillers: Vec<(i64, String)> = Vec::new();
     for &l in libs {
         for m in &l.masters {
-            let named = io.cells.fillers.contains(&m.name);
-            let decided = cells
-                .find(&m.name)
-                .is_some_and(|(_, c)| c.role == Role::Decided(IoRole::Filler));
-            if (io.cells.fillers.is_empty() && decided) || named {
+            let take = named.contains(m.name.as_str())
+                || (named.is_empty()
+                    && cells
+                        .find(&m.name)
+                        .is_some_and(|(_, c)| c.role == Role::Decided(IoRole::Filler)));
+            if take {
                 fillers.push((i64::from(m.size.x), m.name.clone()));
             }
         }
     }
     fillers.sort();
     let Some((w, name)) = fillers.into_iter().next() else {
-        return Ok((None, None));
+        return Derived::None;
     };
-    let micron = libs.first().map_or(1, |l| l.dbu_per_micron);
-    Ok((
-        Some(w),
-        Some(Diagnostic::new(
+    let um = f64::from(i32::try_from(w).unwrap_or(i32::MAX)) / f64::from(dbu_per_micron);
+    Derived::Filler(
+        w,
+        Diagnostic::new(
             codes::IO_GRID_FILLER,
             format!(
-                "the pads name no site: the position grid is {w} DBU ({} um), the width of the narrowest filler {name}",
-                // Printed in microns with the unit of the library.
-                f64::from(i32::try_from(w).unwrap_or(i32::MAX)) / f64::from(micron)
+                "the pads name no site: the position grid is {w} DBU ({um} um), the width of the narrowest filler {name}"
             ),
-        )),
-    ))
+        ),
+    )
 }
 
 /// Builds the I/O rules of `file` for the top module with ports `ports`.
@@ -684,7 +764,7 @@ fn derive_grid(
 /// has.
 ///
 /// # Errors
-/// `PIN0044` to `PIN0057` and `PIN0059`, `PIN0060`; see the codes. `PIN0009` for a pad port the top
+/// `PIN0044` to `PIN0057` and `PIN0059` to `PIN0064`; see the codes. `PIN0009` for a pad port the top
 /// module does not have.
 #[allow(
     clippy::too_many_lines,
@@ -717,7 +797,12 @@ pub fn build(
         ));
     };
     let units = DbuPerMicron::new(dbu_per_micron)
-        .map_err(|_| bad(format!("the library has {dbu_per_micron} DBU per micron")))?;
+        .map_err(|_| {
+        Diagnostic::new(
+            codes::IO_LIB_DBU,
+            format!("the library has {dbu_per_micron} DBU per micron, which is not a valid database unit"),
+        )
+    })?;
     let mut notes = Vec::new();
     let offset = dbu_value(units, "the io table", "offset_um", io.offset_um)?;
     if offset < 0 {
@@ -840,62 +925,40 @@ pub fn build(
     }
 
     // A pad port is in one I/O rule.
-    let mut owner: BTreeMap<&str, String> = BTreeMap::new();
-    let labelled = groups
-        .iter()
-        .flat_map(|g| {
-            g.ports
-                .iter()
-                .map(move |p| (p, format!("io_group {}", g.name)))
-        })
-        .chain(
-            pads.iter()
-                .enumerate()
-                .map(|(i, p)| (&p.port, format!("io_pad {}", i + 1))),
-        );
-    for (p, label) in labelled {
-        if let Some(first) = owner.get(p.as_str()) {
-            return Err(Diagnostic::new(
-                codes::IO_PORT_TWICE,
-                format!(
-                    "pad port {p} is in {first} and in {label}; a port has one pad; drop it from one"
-                ),
-            ));
-        }
-        owner.insert(p.as_str(), label);
-    }
+    let owner = pad_owners(&groups, &pads)?;
 
     // A pad port has no pin rule: the pin steps leave it alone.
-    let pin_rule = |p: &str| -> Option<String> {
-        rules
-            .groups
-            .iter()
-            .find(|g| g.ports.iter().any(|x| x == p))
-            .map(|g| format!("group {}", g.name))
-            .or_else(|| {
-                rules
-                    .regions
-                    .iter()
-                    .position(|r| r.ports.iter().any(|x| x == p))
-                    .map(|i| format!("edge interval rule {}", i + 1))
-            })
-            .or_else(|| {
-                rules
-                    .mirrors
-                    .iter()
-                    .position(|m| m.a == p || m.b == p)
-                    .map(|i| format!("mirrored pair {}", i + 1))
-            })
-            .or_else(|| {
-                rules
-                    .layers
-                    .iter()
-                    .position(|l| l.ports.iter().any(|x| x == p))
-                    .map(|i| format!("layer rule {}", i + 1))
-            })
-    };
+    let mut pin_rule: BTreeMap<&str, String> = BTreeMap::new();
+    for g in &rules.groups {
+        for p in &g.ports {
+            pin_rule
+                .entry(p.as_str())
+                .or_insert_with(|| format!("group {}", g.name));
+        }
+    }
+    for (i, r) in rules.regions.iter().enumerate() {
+        for p in &r.ports {
+            pin_rule
+                .entry(p.as_str())
+                .or_insert_with(|| format!("edge interval rule {}", i + 1));
+        }
+    }
+    for (i, m) in rules.mirrors.iter().enumerate() {
+        for p in [&m.a, &m.b] {
+            pin_rule
+                .entry(p.as_str())
+                .or_insert_with(|| format!("mirrored pair {}", i + 1));
+        }
+    }
+    for (i, l) in rules.layers.iter().enumerate() {
+        for p in &l.ports {
+            pin_rule
+                .entry(p.as_str())
+                .or_insert_with(|| format!("layer rule {}", i + 1));
+        }
+    }
     for (p, label) in &owner {
-        if let Some(pr) = pin_rule(p) {
+        if let Some(pr) = pin_rule.get(p) {
             return Err(Diagnostic::new(
                 codes::IO_PORT_RULE,
                 format!(
@@ -911,12 +974,6 @@ pub fn build(
         let rule = format!("io_supply {}", s.name);
         if s.name.is_empty() {
             return Err(bad("an io_supply has an empty name".to_owned()));
-        }
-        if supplies.iter().any(|x| x.name == s.name) {
-            return Err(bad(format!(
-                "two io_supply tables are named {}; give each its own name",
-                s.name
-            )));
         }
         check_guide(&rule, &s.guide)?;
         let place = match (&s.after, s.at_um) {
@@ -941,12 +998,6 @@ pub fn build(
                 ),
             ));
         }
-        if owner.contains_key(s.name.as_str()) {
-            return Err(bad(format!(
-                "{rule} has the name of the pad port {}; after would be ambiguous; give the supply pad another name",
-                s.name
-            )));
-        }
         supplies.push(IoSupply {
             name: s.name.clone(),
             role: s.role,
@@ -954,6 +1005,7 @@ pub fn build(
             place,
         });
     }
+    check_supply_names(&owner, &supplies)?;
     check_after(&groups, &pads, &supplies)?;
 
     // io_cells
@@ -978,10 +1030,8 @@ pub fn build(
                     "io_cells fillers is empty; name the fillers or drop the key".to_owned(),
                 ));
             }
-            for (i, n) in f.iter().enumerate() {
-                if f[..i].contains(n) {
-                    return Err(bad(format!("io_cells fillers names {n} twice")));
-                }
+            check_fillers(f)?;
+            for n in f {
                 notes.extend(check_cell(
                     libs,
                     &cells,
@@ -1014,7 +1064,211 @@ pub fn build(
             n.io_ground.clone(),
         ];
     }
-    for (r, n) in SupplyRole::ALL.iter().zip(&nets) {
+    check_nets(&nets, &owner, &supplies)?;
+
+    // A role used by a supply pad needs a cell: named, or at least one the library offers.
+    let cells = Cells::new(libs);
+    for r in SupplyRole::ALL {
+        let Some(s) = supplies.iter().find(|s| s.role == r) else {
+            continue;
+        };
+        if cell_names.supply[r as usize].is_some() {
+            continue;
+        }
+        let o = offered(&cells, r);
+        let pol = match r.polarity() {
+            Polarity::Power => "power",
+            Polarity::Ground => "ground",
+        };
+        if o.decided.len() > 1 || (o.decided.is_empty() && !o.candidates.is_empty()) {
+            let (list, why) = if o.decided.is_empty() {
+                (&o.candidates, "no library marker says which of them it is")
+            } else {
+                (&o.decided, "several fit")
+            };
+            return Err(Diagnostic::new(
+                codes::IO_AMBIGUOUS_CELL,
+                format!(
+                    "io_supply {} has the role {}, and io_cells names no cell for it; {why}: {}; name one in io_cells {}",
+                    s.name,
+                    r.key(),
+                    list_names(list),
+                    r.key()
+                ),
+            ));
+        }
+        if o.decided.is_empty() {
+            return Err(Diagnostic::new(
+                codes::IO_NO_SUPPLY_CELL,
+                format!(
+                    "io_supply {} has the role {}, and the library has no supply pad with a {pol} pin that is not in the other domain; name the cell in io_cells {}",
+                    s.name,
+                    r.key(),
+                    r.key()
+                ),
+            ));
+        }
+    }
+
+    let out = IoRules {
+        offset,
+        slot,
+        cells: cell_names,
+        supply_nets: nets,
+        groups,
+        pads,
+        supplies,
+    };
+    // The grid, when positions are used.
+    if !(out.groups.is_empty() && out.pads.is_empty() && out.supplies.is_empty()) {
+        let (grid, note) = position_grid(&out, libs, dbu_per_micron)?;
+        notes.extend(note);
+        check_cell_widths(&out, &cells, grid, units)?;
+        check_on_grid(&out, grid, units)?;
+    } else if let Some(s) = out.slot {
+        // Nothing is placed, but a slot that breaks the grid is still wrong.
+        position_grid(
+            &IoRules {
+                slot: Some(s),
+                ..out.clone()
+            },
+            libs,
+            dbu_per_micron,
+        )
+        .map(|_| ())?;
+    }
+    Ok(IoBuilt {
+        rules: Some(out),
+        notes,
+    })
+}
+
+fn check_on_grid(io: &IoRules, grid: i64, units: DbuPerMicron) -> Result<(), Diagnostic> {
+    let um_of = |v: i64| f64::from(i32::try_from(v).unwrap_or(i32::MAX)) / f64::from(units.get());
+    let off = |rule: String, key: &str, v: i64| {
+        Diagnostic::new(
+            codes::IO_OFF_GRID,
+            format!(
+                "{rule} has {key} = {} um, which is not a multiple of the position grid of {} um; pads sit on the grid",
+                um_of(v),
+                um_of(grid)
+            ),
+        )
+    };
+    for g in &io.groups {
+        if let Spacing::Pitch(p) = g.spacing
+            && p % grid != 0
+        {
+            return Err(off(format!("io_group {}", g.name), "pitch_um", p));
+        }
+        if let Some(f) = g.from
+            && f % grid != 0
+        {
+            return Err(off(format!("io_group {}", g.name), "from_um", f));
+        }
+        if let Some(t) = g.to
+            && t % grid != 0
+        {
+            return Err(off(format!("io_group {}", g.name), "to_um", t));
+        }
+    }
+    for (i, p) in io.pads.iter().enumerate() {
+        if p.at % grid != 0 {
+            return Err(off(format!("io_pad {}", i + 1), "at_um", p.at));
+        }
+    }
+    for s in &io.supplies {
+        if let SupplyPlace::At(a) = s.place
+            && a % grid != 0
+        {
+            return Err(off(format!("io_supply {}", s.name), "at_um", a));
+        }
+    }
+    Ok(())
+}
+
+/// The pad ports of the groups and pads, each with the rule that has it.
+///
+/// # Errors
+/// `PIN0048` for a port in two rules.
+fn pad_owners<'a>(
+    groups: &'a [IoGroup],
+    pads: &'a [IoPad],
+) -> Result<BTreeMap<&'a str, String>, Diagnostic> {
+    let mut owner: BTreeMap<&str, String> = BTreeMap::new();
+    let labelled = groups
+        .iter()
+        .flat_map(|g| {
+            g.ports
+                .iter()
+                .map(move |p| (p, format!("io_group {}", g.name)))
+        })
+        .chain(
+            pads.iter()
+                .enumerate()
+                .map(|(i, p)| (&p.port, format!("io_pad {}", i + 1))),
+        );
+    for (p, label) in labelled {
+        if let Some(first) = owner.get(p.as_str()) {
+            return Err(Diagnostic::new(
+                codes::IO_PORT_TWICE,
+                format!(
+                    "pad port {p} is in {first} and in {label}; a port has one pad; drop it from one"
+                ),
+            ));
+        }
+        owner.insert(p.as_str(), label);
+    }
+    Ok(owner)
+}
+
+/// Checks the names of the supply pads: not empty, each once, none the name of a pad port.
+fn check_supply_names(
+    owner: &BTreeMap<&str, String>,
+    supplies: &[IoSupply],
+) -> Result<(), Diagnostic> {
+    let mut seen = BTreeSet::new();
+    for s in supplies {
+        if s.name.is_empty() {
+            return Err(bad("an io_supply has an empty name".to_owned()));
+        }
+        if !seen.insert(s.name.as_str()) {
+            return Err(bad(format!(
+                "two io_supply tables are named {}; give each its own name",
+                s.name
+            )));
+        }
+        if let Some(label) = owner.get(s.name.as_str()) {
+            return Err(Diagnostic::new(
+                codes::IO_SUPPLY_PORT_NAME,
+                format!(
+                    "io_supply {} has the name of the pad port {} ({label}); `after` would be ambiguous; give the supply pad another name",
+                    s.name, s.name
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Checks that no filler is named twice.
+fn check_fillers(f: &[String]) -> Result<(), Diagnostic> {
+    for (i, n) in f.iter().enumerate() {
+        if f[..i].contains(n) {
+            return Err(bad(format!("io_cells fillers names {n} twice")));
+        }
+    }
+    Ok(())
+}
+
+/// Checks the supply nets: no empty name, a net for each role a supply pad uses, no power and
+/// ground role on one net, no net with the name of a pad port.
+fn check_nets(
+    nets: &[Option<String>; 4],
+    owner: &BTreeMap<&str, String>,
+    supplies: &[IoSupply],
+) -> Result<(), Diagnostic> {
+    for (r, n) in SupplyRole::ALL.iter().zip(nets) {
         if n.as_deref() == Some("") {
             return Err(bad(format!("io_supply_nets {} is an empty name", r.key())));
         }
@@ -1062,95 +1316,42 @@ pub fn build(
             ));
         }
     }
-
-    // A role used by a supply pad needs a cell: named, or at least one the library offers.
-    let cells = Cells::new(libs);
-    for r in SupplyRole::ALL {
-        let Some(s) = supplies.iter().find(|s| s.role == r) else {
-            continue;
-        };
-        if cell_names.supply[r as usize].is_none() && offered(&cells, r).is_empty() {
-            return Err(Diagnostic::new(
-                codes::IO_NO_SUPPLY_CELL,
-                format!(
-                    "io_supply {} has the role {}, and the library has no supply pad with a {} pin that is not in the other domain; name the cell in io_cells {}",
-                    s.name,
-                    r.key(),
-                    match r.polarity() {
-                        Polarity::Power => "power",
-                        Polarity::Ground => "ground",
-                    },
-                    r.key()
-                ),
-            ));
-        }
-    }
-
-    let out = IoRules {
-        offset,
-        slot,
-        cells: cell_names,
-        supply_nets: nets,
-        groups,
-        pads,
-        supplies,
-    };
-    // The grid, when positions are used.
-    if !(out.groups.is_empty() && out.pads.is_empty() && out.supplies.is_empty()) {
-        let (grid, note) = position_grid(&out, libs)?;
-        notes.extend(note);
-        check_on_grid(&out, grid, units)?;
-    } else if let Some(s) = out.slot {
-        // Nothing is placed, but a slot that breaks the grid is still wrong.
-        position_grid(
-            &IoRules {
-                slot: Some(s),
-                ..out.clone()
-            },
-            libs,
-        )
-        .map(|_| ())?;
-    }
-    Ok(IoBuilt {
-        rules: Some(out),
-        notes,
-    })
+    Ok(())
 }
 
-fn check_on_grid(io: &IoRules, grid: i64, units: DbuPerMicron) -> Result<(), Diagnostic> {
+/// Checks that the named cells are whole multiples of the position grid wide: fill and abutment
+/// along a guide need it.
+fn check_cell_widths(
+    io: &IoRules,
+    cells: &Cells<'_>,
+    grid: i64,
+    units: DbuPerMicron,
+) -> Result<(), Diagnostic> {
     let um_of = |v: i64| f64::from(i32::try_from(v).unwrap_or(i32::MAX)) / f64::from(units.get());
-    let off = |rule: String, key: &str, v: i64| {
-        Diagnostic::new(
-            codes::IO_OFF_GRID,
-            format!(
-                "{rule} has {key} = {} um, which is not a multiple of the position grid of {} um; pads sit on the grid",
-                um_of(v),
-                um_of(grid)
-            ),
-        )
-    };
-    for g in &io.groups {
-        if let Spacing::Pitch(p) = g.spacing
-            && p % grid != 0
-        {
-            return Err(off(format!("io_group {}", g.name), "pitch_um", p));
-        }
-        if let Some(f) = g.from
-            && f % grid != 0
-        {
-            return Err(off(format!("io_group {}", g.name), "from_um", f));
+    let mut named: Vec<(&str, &str)> = Vec::new();
+    if let Some(c) = &io.cells.corner {
+        named.push(("corner", c));
+    }
+    named.extend(io.cells.fillers.iter().map(|f| ("fillers", f.as_str())));
+    for r in SupplyRole::ALL {
+        if let Some(c) = io.supply_cell(r) {
+            named.push((r.key(), c));
         }
     }
-    for (i, p) in io.pads.iter().enumerate() {
-        if p.at % grid != 0 {
-            return Err(off(format!("io_pad {}", i + 1), "at_um", p.at));
-        }
-    }
-    for s in &io.supplies {
-        if let SupplyPlace::At(a) = s.place
-            && a % grid != 0
-        {
-            return Err(off(format!("io_supply {}", s.name), "at_um", a));
+    for (key, name) in named {
+        let Some((l, c)) = cells.find(name) else {
+            continue;
+        };
+        let w = i64::from(l.masters[c.master].size.x);
+        if w % grid != 0 {
+            return Err(Diagnostic::new(
+                codes::IO_CELL_OFF_GRID,
+                format!(
+                    "io_cells {key} names {name}, which is {w} DBU ({} um) wide, not a multiple of the position grid of {grid} DBU ({} um); the fill could not close the gaps",
+                    um_of(w),
+                    um_of(grid)
+                ),
+            ));
         }
     }
     Ok(())

@@ -122,6 +122,14 @@ pub const IO_GRID_FILLER: Code = Code::note("PIN0058");
 pub const IO_SLOT_GRID: Code = Code::error("PIN0059");
 /// A pad position is not a multiple of the position grid.
 pub const IO_OFF_GRID: Code = Code::error("PIN0060");
+/// A supply pad has the name of a pad port.
+pub const IO_SUPPLY_PORT_NAME: Code = Code::error("PIN0061");
+/// The library's database unit is not valid.
+pub const IO_LIB_DBU: Code = Code::error("PIN0062");
+/// `io_cells` names no cell for a supply role the library cannot decide.
+pub const IO_AMBIGUOUS_CELL: Code = Code::error("PIN0063");
+/// A named I/O cell is not a whole number of grid steps wide.
+pub const IO_CELL_OFF_GRID: Code = Code::error("PIN0064");
 
 /// Every code of this crate, for the registry.
 pub const CODES: &[CodeInfo] = &[
@@ -420,6 +428,26 @@ pub const CODES: &[CodeInfo] = &[
         summary: "a pad position is off the position grid",
         explanation: "The `at_um` of an `io_pad` or an `io_supply`, or the `from_um` or `pitch_um` of an `io_group`, is not a multiple of the position grid. The message names the rule, the key and both values. Severity: error.",
     },
+    CodeInfo {
+        code: IO_SUPPLY_PORT_NAME,
+        summary: "a supply pad has the name of a pad port",
+        explanation: "An `io_supply` is named like a pad port of an `io_group` or `io_pad`, so `after` could mean either. The message names the supply pad and the rule of the port. Severity: error.",
+    },
+    CodeInfo {
+        code: IO_LIB_DBU,
+        summary: "the library has a database unit that is not valid",
+        explanation: "The library has a number of DBU per micron that cannot convert the microns of the I/O tables (0 or out of range). This is a fault of the library, not of the rule file. The message gives the value. Severity: error.",
+    },
+    CodeInfo {
+        code: IO_AMBIGUOUS_CELL,
+        summary: "a supply role has several cells and the file names none",
+        explanation: "An `io_supply` has a role, `io_cells` names no cell for it, and the library has several supply pads that fit, or only pads with no Liberty supplies (a LEF power or ground pin is no proof of one role). The message lists the candidates. Name one in `io_cells`. Severity: error.",
+    },
+    CodeInfo {
+        code: IO_CELL_OFF_GRID,
+        summary: "a named I/O cell is not a multiple of the position grid wide",
+        explanation: "A corner, filler or supply pad named in `io_cells` has a width that is not a multiple of the position grid, so the fill and the abutment along a guide could not close the gaps. The message names the cell, its width and the grid. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -454,6 +482,6 @@ mod tests {
             };
             assert!(c.explanation.ends_with(want), "{}", c.code.as_str());
         }
-        assert_eq!(CODES.len(), 59);
+        assert_eq!(CODES.len(), 63);
     }
 }

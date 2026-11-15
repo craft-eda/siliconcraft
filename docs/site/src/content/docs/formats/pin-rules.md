@@ -62,7 +62,7 @@ The library's supply domain of a pad is a hint. `io_supply_nets` and `io_supply`
 | | `guide` | guide name | yes | The guide. |
 | | `after`, `at_um` | pad port or supply pad name, or number | exactly one | The place: directly after that pad (a port of an ordered group, an `io_pad`, or another `io_supply`, on the same guide, followed by one supply pad only), or an absolute position. |
 
-Positions (`at_um`, `from_um`, `pitch_um`) are multiples of the position grid.
+Positions (`at_um`, `from_um`, `to_um`, `pitch_um`) are multiples of the position grid, and so are the widths of the named corner, filler and supply pad cells. A supply role that an `io_supply` uses and `io_cells` does not name takes the one supply pad whose Liberty supplies decide it; with several, or with only LEF-only candidates, the file must name the cell (`PIN0063`).
 
 The `geometry` table replaces the pin geometry that `floorplan.init` stored; without it the stored geometry stays. `floorplan.init` stores its own geometry again when it runs after the rules.
 
@@ -82,7 +82,7 @@ The `geometry` table replaces the pin geometry that `floorplan.init` stored; wit
 | `PIN0016` | With a die: an interval with fewer slots (on the layers its ports may use, without the excluded intervals) than ports. |
 | `PIN0044` | An I/O table and no `io` table. |
 | `PIN0045` | A guide name that is not a guide; the message lists them. |
-| `PIN0046` | An I/O value out of range or a malformed entry: an offset, grid, position or pitch that is not a finite whole number of DBU, below 0 or reversed, an empty or repeated name, a group without ports, `pitch_um` and `spacing` that do not go together, an `io_supply` with both or neither of `after` and `at_um`, an `io_pad` that matches more than one port, empty or repeated `fillers`, an empty net name, a supply pad with the name of a pad port. |
+| `PIN0046` | An I/O value out of range or a malformed entry: an offset, grid, position or pitch that is not a finite whole number of DBU, below 0 or reversed, an empty or repeated name, a group without ports, `pitch_um` and `spacing` that do not go together, an `io_supply` with both or neither of `after` and `at_um`, an `io_pad` that matches more than one port, empty or repeated `fillers`, an empty net name. |
 | `PIN0047` | An `after` that names the supply pad itself, an unknown name, a pad on another guide, a port of an unordered group, a pad that another supply pad already follows, or a chain that leads back. |
 | `PIN0048` | A pad port in two I/O rules. |
 | `PIN0049` | A pad port that is also in a `group`, `region`, `mirror` or `layer` table. |
@@ -90,13 +90,17 @@ The `geometry` table replaces the pin geometry that `floorplan.init` stored; wit
 | `PIN0051` | An `io_cells` name that is not an I/O cell of the library set. |
 | `PIN0052` | An `io_cells` name whose role is not the named one: decided as another role, not among its candidates, or without a pin of the polarity. The message gives both. |
 | `PIN0053` | Warning: `io_cells` names a cell as a core supply pad and the library puts its supplies of that polarity in the I/O ring. The rule file decides; the message names both. |
-| `PIN0054` | A role an `io_supply` uses, no cell named in `io_cells`, and no supply pad in the library with a pin of the polarity outside the other domain. |
+| `PIN0054` | A role an `io_supply` uses, no cell named in `io_cells`, and no supply pad in the library that could fill it. |
 | `PIN0055` | A role an `io_supply` uses and no net for it in `io_supply_nets`. |
 | `PIN0056` | A power role and a ground role with one net, or a supply net with the name of a pad port. |
-| `PIN0057` | No position grid: no site, no filler and no `slot_um`, or pads on sites of different widths. |
+| `PIN0057` | No position grid: no site, no filler and no `slot_um`, or pads on sites of different widths and no `slot_um`. |
 | `PIN0058` | Note: the grid is the width of the narrowest filler. |
-| `PIN0059` | A `slot_um` that is not a multiple of the derived grid. |
-| `PIN0060` | A pad position that is not a multiple of the grid. |
+| `PIN0059` | A `slot_um` that is not a multiple of the width of every pad site (or of the narrowest filler when the pads name no site). |
+| `PIN0060` | A pad position, pitch, or interval start or end that is not a multiple of the grid. |
+| `PIN0061` | A supply pad with the name of a pad port. |
+| `PIN0062` | A library with a database unit that cannot convert microns (a fault of the library). |
+| `PIN0063` | A role an `io_supply` uses, no cell named in `io_cells`, and several supply pads that fit, or only pads with no Liberty supplies (a LEF power or ground pin is no proof of one role). The message lists them. |
+| `PIN0064` | A corner, filler or supply pad named in `io_cells` whose width is not a multiple of the position grid. |
 
 ## Example
 

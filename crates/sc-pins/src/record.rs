@@ -340,14 +340,61 @@ mod tests {
             &|io| io.groups[0].guide = "diagonal".into(),
             "bad I/O group `bus`",
         );
-        refuse(&|io| io.pads[0].port = "a[0]".into(), "bad I/O pad `a[0]`");
+        refuse(
+            &|io| io.pads[0].port = "a[0]".into(),
+            "pad port a[0] is in io_group bus and in io_pad 1",
+        );
         refuse(
             &|io| io.supplies[1].name = "vdd0".into(),
-            "bad supply pad `vdd0`",
+            "two io_supply tables are named vdd0",
         );
         refuse(
             &|io| io.groups[0].ports.push("a[0]".into()),
-            "pad port `a[0]` twice",
+            "pad port a[0] is in io_group bus and in io_group bus",
+        );
+        // The checks of the tables that `build` makes hold for a stored record as well.
+        refuse(
+            &|io| {
+                io.supplies[1].guide = "left".into();
+                io.supplies[0].place = crate::io::SupplyPlace::After("vss0".into());
+                io.supplies[1].place = crate::io::SupplyPlace::After("vdd0".into());
+            },
+            "leads back to it",
+        );
+        refuse(
+            &|io| io.supplies[0].place = crate::io::SupplyPlace::After("nowhere".into()),
+            "after nowhere, which is neither a pad port",
+        );
+        refuse(
+            &|io| io.supplies[0].place = crate::io::SupplyPlace::After("clk".into()),
+            "on the left guide and after clk, which is on the top guide",
+        );
+        refuse(
+            &|io| io.groups[0].ordered = false,
+            "which is in an io_group that is not ordered",
+        );
+        refuse(
+            &|io| {
+                io.supplies[1].guide = "left".into();
+                io.supplies[1].place = crate::io::SupplyPlace::After("a[1]".into());
+            },
+            "are both directly after a[1]",
+        );
+        refuse(
+            &|io| io.supplies[1].name = "clk".into(),
+            "has the name of the pad port clk",
+        );
+        refuse(
+            &|io| io.supply_nets[2] = Some(String::new()),
+            "io_power is an empty name",
+        );
+        refuse(
+            &|io| io.supply_nets[0] = Some("VSS".into()),
+            "net VSS to core_power and to core_ground",
+        );
+        refuse(
+            &|io| io.cells.fillers = vec!["f".into(), "f".into()],
+            "fillers names f twice",
         );
     }
 }
