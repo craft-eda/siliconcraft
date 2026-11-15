@@ -294,7 +294,7 @@ impl Cx<'_> {
     }
 
     /// The sinks that the hierarchy pin `h` stands for: those of its flat net that the hierarchy
-    /// reaches on the far side of its border ([`ObjectIndex::hier_far`]).
+    /// reaches on the far side of its border ([`crate::source::ObjectIndex::hier_far`]).
     pub(super) fn far_side(&self, h: &HierPin) -> Vec<SrcPin> {
         let g = self.g;
         let n = h.net as usize;
