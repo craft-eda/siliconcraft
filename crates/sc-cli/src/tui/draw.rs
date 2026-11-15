@@ -662,8 +662,8 @@ pub fn history_lines(item: &HistoryItem, width: u16) -> Vec<Line<'static>> {
     history_lines_with(item, width, &mut Snippets::new())
 }
 
-/// [`history_lines`] with the snippets of `snippets`: after the first row of a diagnostic come
-/// the rows of its locations, the same text as plain output (`Snippets::locations`, without
+/// The styled rows of a history item, with the snippets of `snippets`: after the first row of a
+/// diagnostic come the rows of its locations, the same text as plain output (`Snippets::locations`, without
 /// colour), with the control characters dropped.
 #[must_use]
 pub fn history_lines_with(
