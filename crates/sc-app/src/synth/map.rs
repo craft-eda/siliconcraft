@@ -1041,6 +1041,16 @@ command = "synth.map"
         drop(commit);
         out.netlist = netlist_stats(&ctx.db);
         record(ctx, &out);
+        // The bytes of the cuts, the candidates and the tables of the area cover for each node
+        // they are sized by (a delay map reports none).
+        if mapped.pairs.cover_nodes > 0 {
+            #[allow(clippy::cast_precision_loss, reason = "a byte count is far below 2^53")]
+            ctx.env.events.metric(
+                None,
+                "synth.map.cover_bytes_per_node",
+                mapped.pairs.cover_bytes as f64 / mapped.pairs.cover_nodes as f64,
+            );
+        }
         if opts.multi_output {
             let p = &mapped.pairs;
             #[allow(

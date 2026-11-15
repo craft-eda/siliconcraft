@@ -22,6 +22,7 @@ pub mod gates;
 pub mod import;
 pub mod multi;
 pub mod netlist;
+mod objective;
 pub mod scope;
 pub mod seq;
 pub mod units;
@@ -477,6 +478,8 @@ fn area_cover(
     let result = mapper.cover(&input)?;
     let cover = result.cover;
     stats.ties = result.stats.ties;
+    stats.cover_bytes = result.stats.bytes + cuts.bytes() as u64;
+    stats.cover_nodes = result.stats.nodes;
     count_taken(&mut stats, &cover, lib);
     Ok((cover, stats))
 }

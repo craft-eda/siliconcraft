@@ -11,12 +11,16 @@
 use std::sync::{Arc, OnceLock};
 
 use sc_bit::{BModuleId, BitIr, Lit, NodeId};
+use sc_core::id::LibCellId;
 use sc_kernel::{TASK_COST, determinism_check};
 
 use super::body::{Body, Kind};
+use super::cands::{Candidates, Packed};
 use super::cuts::{self as engine_cuts, Limits};
-use crate::map::cost::MinArea;
-use crate::map::cover::cover;
+use super::objective::Objective;
+use super::{CoverInput, CoverResult};
+use crate::map::cost::{MinArea, Site};
+use crate::map::cover::{cover, cover_on};
 use crate::map::cuts::{Cuts, Unit, enumerate, priced, priced_in};
 use crate::map::multi::{Group, find_in};
 use crate::map::seq::depths;
@@ -486,4 +490,222 @@ fn a_module_that_runs_as_one_task_among_others_runs_its_waves_whole() {
         assert!(mixed[0] > 0 && mixed[1] == 0 && mixed[2] == 0, "{mixed:?}");
     })
     .unwrap();
+}
+
+/// What the candidates say, in a form that compares: the library cell of each candidate (not
+/// its entry in the table), the packed inputs, the cut and the flags, per node.
+fn cands_digest(cuts: &Cuts, chunk: u64) -> Vec<Vec<(Option<u32>, u32, u16, u8)>> {
+    let ids = cuts.known().to_vec();
+    let logic: Vec<bool> = ids
+        .iter()
+        .map(|&r| !cuts.mappable(NodeId::new(r)).is_empty())
+        .collect();
+    let cd = Candidates::build(cuts, lib(), &ids, &logic, chunk);
+    (0..ids.len())
+        .map(|n| {
+            (0..cd.count(n))
+                .map(|i| {
+                    let p = cd.packed(n, i);
+                    let cell =
+                        (p.flags & Packed::WIRE == 0).then(|| cd.cells()[p.cell as usize].raw());
+                    (cell, p.ins, p.cut, p.flags)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn priced_cuts(ir: &BitIr, m: BModuleId) -> Cuts {
+    let nodes = ir.nodes_of(m);
+    priced(
+        ir,
+        m,
+        &nodes,
+        (6, 8, false),
+        &MinArea::new(lib()),
+        TASK_COST,
+    )
+    .0
+}
+
+#[test]
+fn the_candidates_do_not_depend_on_the_chunks_or_the_thread_count() {
+    for seed in [6, 7, 8] {
+        let (ir, m) = random_circuit(seed, 400);
+        let cuts = priced_cuts(&ir, m);
+        let want = cands_digest(&cuts, u64::MAX);
+        assert!(
+            want.iter().map(Vec::len).sum::<usize>() > 400,
+            "the fixture has candidates"
+        );
+        for chunk in [1, 9, 200] {
+            let got = determinism_check(|| cands_digest(&cuts, chunk));
+            assert_eq!(got, want, "seed {seed}, chunk cost {chunk}");
+        }
+    }
+}
+
+/// The cells are numbered in the order a serial walk over the nodes meets them, whatever the
+/// chunks, so the table of the cover reads the same.
+#[test]
+fn the_cells_of_the_candidates_are_numbered_in_node_order() {
+    let (ir, m) = random_circuit(9, 400);
+    let cuts = priced_cuts(&ir, m);
+    let ids = cuts.known().to_vec();
+    let logic: Vec<bool> = ids
+        .iter()
+        .map(|&r| !cuts.mappable(NodeId::new(r)).is_empty())
+        .collect();
+    let whole = Candidates::build(&cuts, lib(), &ids, &logic, u64::MAX);
+    let split = Candidates::build(&cuts, lib(), &ids, &logic, 1);
+    assert_eq!(whole.cells(), split.cells());
+    assert!(whole.cells().len() > 3);
+    let mut first_seen = Vec::new();
+    for p in whole.all() {
+        if p.flags & Packed::WIRE == 0 {
+            let c = whole.cells()[p.cell as usize];
+            if !first_seen.contains(&c) {
+                first_seen.push(c);
+            }
+        }
+    }
+    assert_eq!(first_seen, whole.cells());
+}
+
+/// An objective that is not area: a cell costs the cube of its input count less one (a
+/// four-input cell 27, a two-input one 1), an inverter and a group 1. It is a second
+/// implementation of the trait, and the engine runs on it without a change.
+struct Cubic;
+
+/// An objective that charges one for every cell, an inverter included.
+struct PerCell;
+
+/// What both toy objectives share: values are flows, summed in leaf order.
+macro_rules! flow_objective {
+    ($t:ty, |$at:ident| $cell:expr) => {
+        impl Objective for $t {
+            type Value = f64;
+
+            fn none(&self) -> f64 {
+                f64::INFINITY
+            }
+
+            fn is_some(&self, v: &f64) -> bool {
+                v.is_finite()
+            }
+
+            fn source(&self) -> f64 {
+                0.0
+            }
+
+            fn better(&self, a: &f64, b: &f64) -> bool {
+                a < b
+            }
+
+            fn share(&self, v: f64, uses: f64) -> f64 {
+                v / uses
+            }
+
+            fn cell(&self, own: f64, leaves: &[f64]) -> f64 {
+                own + leaves.iter().sum::<f64>()
+            }
+
+            fn wire(&self, leaf: f64) -> f64 {
+                leaf
+            }
+
+            fn inverted(&self, v: f64, own: f64) -> f64 {
+                v + own
+            }
+
+            fn group(&self, own: f64, leaves: &[f64], mine: f64, all: f64) -> f64 {
+                (own + leaves.iter().sum::<f64>()) * mine / all
+            }
+
+            fn own_cell(&self, _: LibCellId, $at: Site<'_>) -> f64 {
+                $cell
+            }
+
+            fn own_inverter(&self, _: Site<'_>) -> f64 {
+                1.0
+            }
+
+            fn own_flop_complement(&self, extra: f64, _: Site<'_>) -> f64 {
+                extra
+            }
+
+            fn own_group(&self, _: LibCellId, _: Site<'_>) -> f64 {
+                1.0
+            }
+
+            fn tie(&self) -> f64 {
+                1e-9
+            }
+        }
+    };
+}
+
+flow_objective!(Cubic, |at| ((at.leaves.len() - 1) as f64).powi(3));
+flow_objective!(PerCell, |_at| 1.0);
+
+fn run_with<O: Objective<Value = f64>>(ir: &BitIr, m: BModuleId, out: Lit, obj: &O) -> CoverResult {
+    let cuts = priced_cuts(ir, m);
+    let demands = [out];
+    let input = CoverInput {
+        ir,
+        module: m,
+        cuts: &cuts,
+        lib: lib(),
+        demands: &demands,
+        groups: &[],
+        exact: 2,
+        flop_qn: &[],
+        timed: None,
+        live: None,
+    };
+    cover_on(&input, obj).unwrap()
+}
+
+/// `z = (a & b) & (c & d)`. With one per cell the four-input AND is one cell: one gate, the
+/// objective 1. With a cell of n inputs at (n - 1)^3 the same engine takes two-input cells only
+/// (three of them cost 3, one four-input cell 27). The objective decides; the engine names
+/// none.
+#[test]
+fn the_objective_decides_the_cover() {
+    let (mut ir, m, i) = module(4);
+    let x = ir.and(m, i[0], i[1], None).unwrap();
+    let y = ir.and(m, i[2], i[3], None).unwrap();
+    let z = ir.and(m, x, y, None).unwrap();
+    ir.add_output(m, "z", 0, z).unwrap();
+
+    let unit = run_with(&ir, m, z, &PerCell);
+    assert_eq!(unit.cover.gates.len(), 1, "{:?}", unit.cover.gates);
+    assert_eq!(unit.cover.gates[0].inputs.len(), 4);
+    assert!((unit.objective - 1.0).abs() < 1e-12, "{}", unit.objective);
+
+    let cubic = run_with(&ir, m, z, &Cubic);
+    assert_eq!(cubic.cover.gates.len(), 3, "{:?}", cubic.cover.gates);
+    assert!(
+        cubic.cover.gates.iter().all(|g| g.inputs.len() == 2),
+        "{:?}",
+        cubic.cover.gates
+    );
+    assert!((cubic.objective - 3.0).abs() < 1e-12, "{}", cubic.objective);
+}
+
+/// The objective of a cover is the sum of the own costs of its cells: under one per cell it is
+/// the number of gates, inverters included.
+#[test]
+fn the_objective_of_a_cover_is_the_sum_of_the_own_costs() {
+    for seed in [11, 12] {
+        let (ir, m) = random_circuit(seed, 60);
+        let out = Lit::new(*ir.nodes_of(m).last().unwrap(), false);
+        let r = run_with(&ir, m, out, &PerCell);
+        assert!(
+            (r.objective - r.cover.gates.len() as f64).abs() < 1e-9,
+            "seed {seed}: {} against {} gates",
+            r.objective,
+            r.cover.gates.len()
+        );
+    }
 }

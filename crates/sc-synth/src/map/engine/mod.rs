@@ -10,7 +10,9 @@
 //! into one store, generic over the ranking. The core knows nothing of area or delay.
 
 pub(super) mod body;
+pub(super) mod cands;
 pub(super) mod cuts;
+pub(super) mod objective;
 pub(super) mod pass;
 #[cfg(test)]
 mod tests;
@@ -57,35 +59,48 @@ pub struct CoverInput<'a> {
 
 /// An algorithm that covers a module.
 pub trait CoverEngine: Send + Sync {
-    /// The cover of `input` priced by `cost`, with its objective and the statistics of the
+    /// The cover of `input` priced by the cost model of the engine, with its objective and the statistics of the
     /// engine.
     ///
     /// # Errors
     /// `SYN0405` (`SYN0407` when all are special-purpose cells) when only cells that may not be
     /// chosen cover a node, `SYN0401` when no cell covers it, `SYN0411` when a delay cover
     /// misses a required time after a pass.
-    fn cover(
-        &self,
-        input: &CoverInput<'_>,
-        cost: &dyn CostModel,
-    ) -> Result<CoverResult, Diagnostic>;
+    fn cover(&self, input: &CoverInput<'_>) -> Result<CoverResult, Diagnostic>;
+
+    /// The cost model the engine prices with, for the cut ranking and the flop builds.
+    fn cost(&self) -> &dyn CostModel;
 }
 
 /// The area-flow pass followed by exact passes (Manohararajah et al. 2006, Mishchenko et al.
 /// 2007), under required times when `CoverInput::timed` is set.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct AreaFlowEngine;
+///
+/// It owns its cost model by value, so every price in the passes is a static call (the passes
+/// are generic over the objective, see [`objective::Objective`]); the one dynamic call is the
+/// one per module, through [`CoverEngine`].
+#[derive(Clone, Copy, Debug)]
+pub struct AreaFlowEngine<C: CostModel> {
+    cost: C,
+}
 
-impl CoverEngine for AreaFlowEngine {
-    fn cover(
-        &self,
-        input: &CoverInput<'_>,
-        cost: &dyn CostModel,
-    ) -> Result<CoverResult, Diagnostic> {
+impl<C: CostModel> AreaFlowEngine<C> {
+    /// The engine that prices with `cost`.
+    #[must_use]
+    pub fn new(cost: C) -> Self {
+        AreaFlowEngine { cost }
+    }
+}
+
+impl<C: CostModel> CoverEngine for AreaFlowEngine<C> {
+    fn cover(&self, input: &CoverInput<'_>) -> Result<CoverResult, Diagnostic> {
         match input.timed {
-            None => area_cover(input, cost),
-            Some(t) => timed_cover(input, t, cost),
+            None => area_cover(input, &self.cost),
+            Some(t) => timed_cover(input, t, &self.cost),
         }
+    }
+
+    fn cost(&self) -> &dyn CostModel {
+        &self.cost
     }
 }
 
@@ -110,12 +125,16 @@ pub struct EngineStats {
     /// The groups that the last exact pass found to cost as much as their alternative
     /// (`AreaFlowEngine`; 0 for another engine).
     pub ties: u64,
+    /// The bytes the tables and candidates of the cover take (`AreaFlowEngine`; 0 for another
+    /// engine).
+    pub bytes: u64,
+    /// The nodes those tables are sized by.
+    pub nodes: u64,
 }
 
 /// An engine with the cost model it runs on, as `map.cost_model` selects them together.
 pub struct Mapper<'a> {
     engine: Box<dyn CoverEngine + 'a>,
-    cost: Box<dyn CostModel + 'a>,
 }
 
 impl Mapper<'_> {
@@ -124,13 +143,13 @@ impl Mapper<'_> {
     /// # Errors
     /// As [`CoverEngine::cover`].
     pub fn cover(&self, input: &CoverInput<'_>) -> Result<CoverResult, Diagnostic> {
-        self.engine.cover(input, &*self.cost)
+        self.engine.cover(input)
     }
 
     /// The model, for the cut ranking and the flop builds.
     #[must_use]
     pub fn cost(&self) -> &dyn CostModel {
-        &*self.cost
+        self.engine.cost()
     }
 }
 
@@ -139,11 +158,8 @@ impl CostKind {
     #[must_use]
     pub fn mapper<'a>(self, lib: &'a MatchLib) -> Mapper<'a> {
         let engine: Box<dyn CoverEngine + 'a> = match self {
-            CostKind::Area => Box::new(AreaFlowEngine),
+            CostKind::Area => Box::new(AreaFlowEngine::new(MinArea::new(lib))),
         };
-        Mapper {
-            engine,
-            cost: Box::new(MinArea::new(lib)),
-        }
+        Mapper { engine }
     }
 }

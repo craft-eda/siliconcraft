@@ -45,16 +45,20 @@ use sc_api::live::{Live, PhaseGuard};
 use sc_bit::{BModuleId, BitIr, Lit, NodeId};
 use sc_check::comb_cut;
 use sc_core::id::LibCellId;
+use sc_kernel::TASK_COST;
 
 use super::cost::{CostKind, CostModel, Site};
-use super::cuts::{Cut, Cuts};
+use super::cuts::Cuts;
 use super::delay::{
     FS_INF, Fs, Loads, MatchDelay, ModuleTimes, add, node_load, sink_pins, sinks_of, sub,
 };
+use super::engine::cands::{Cand, Candidates, Kind, Packed, reduce};
+use super::engine::objective::Objective;
 use super::engine::{CoverInput, CoverResult, EngineStats};
 use super::multi::Group;
+use super::objective::AreaObjective;
 use crate::codes::{SYN0401, SYN0405, SYN0407, SYN0408, SYN0411, SYN0413};
-use crate::matchlib::{Excluded, FlopTwin, Match, MatchLib, Reason};
+use crate::matchlib::{Excluded, FlopTwin, MatchLib, Reason};
 use crate::timing::WireModel;
 
 /// One cell of the cover.
@@ -367,9 +371,20 @@ pub(super) fn phase(live: Option<&Live>, name: &'static str) -> Option<PhaseGuar
 pub(super) const EXACT_PHASES: [&str; 2] = ["exact_1", "exact_2"];
 
 /// The area cover of the engine (`AreaFlowEngine`) with the prices of `cost`.
-pub(super) fn area_cover(
+pub(super) fn area_cover<C: CostModel + ?Sized>(
     input: &CoverInput<'_>,
-    cost: &dyn CostModel,
+    cost: &C,
+) -> Result<CoverResult, Diagnostic> {
+    cover_on(input, &AreaObjective::new(cost))
+}
+
+/// The cover of the engine under any objective: the flow pass, the reference counts and the
+/// exact passes of [`State`], which name no unit. [`area_cover`] is this under
+/// [`AreaObjective`]. `CoverResult::objective` and `Cover::objective_passes` are the sums of the
+/// own costs, `cell_area` the Liberty area.
+pub(super) fn cover_on<O: Objective<Value = f64>>(
+    input: &CoverInput<'_>,
+    obj: &O,
 ) -> Result<CoverResult, Diagnostic> {
     let CoverInput {
         ir,
@@ -385,7 +400,7 @@ pub(super) fn area_cover(
     } = *input;
     let mut st = {
         let _p = phase(live, "candidates");
-        State::new(ir, cuts, lib, demands, groups, flop_qn, cost)
+        State::new(ir, cuts, lib, demands, groups, flop_qn, obj)
     };
     {
         let _p = phase(live, "flow");
@@ -428,7 +443,10 @@ pub(super) fn area_cover(
         cover,
         cell_area,
         objective,
-        stats: EngineStats { ties: st.ties },
+        stats: EngineStats {
+            ties: st.ties,
+            ..st.footprint()
+        },
         notes: Vec::new(),
     })
 }
@@ -513,10 +531,10 @@ pub fn cover_timed_groups(
 }
 
 /// The delay cover of the engine (`AreaFlowEngine`) with the prices of `cost`.
-pub(super) fn timed_cover(
+pub(super) fn timed_cover<C: CostModel + ?Sized>(
     input: &CoverInput<'_>,
     timed: &Timed<'_>,
-    cost: &dyn CostModel,
+    cost: &C,
 ) -> Result<CoverResult, Diagnostic> {
     let CoverInput {
         ir,
@@ -529,7 +547,8 @@ pub(super) fn timed_cover(
         flop_qn,
         ..
     } = *input;
-    let mut st = State::new(ir, cuts, lib, demands, groups, flop_qn, cost);
+    let obj = AreaObjective::new(cost);
+    let mut st = State::new(ir, cuts, lib, demands, groups, flop_qn, &obj);
     let mut t = Clock::new(&st, ir, lib, demands, timed);
     st.flow_timed(&mut t, true);
     if let Some(d) = demands
@@ -607,62 +626,15 @@ pub(super) fn timed_cover(
         cover,
         cell_area,
         objective,
-        stats: EngineStats { ties: st.ties },
+        stats: EngineStats {
+            ties: st.ties,
+            ..EngineStats::default()
+        },
         notes: Vec::new(),
     })
 }
 
 // ---- candidates -------------------------------------------------------------------------------
-
-/// How a candidate implements a phase of a node.
-#[derive(Clone, Copy, Debug)]
-enum Kind {
-    /// A library cell. It gives the node when `out_neg` is false and its complement when true.
-    Gate { cell: LibCellId, out_neg: bool },
-    /// A wire to `leaf`, complemented when `flip`. A constant is a wire to node 0.
-    Alias { leaf: u32, flip: bool },
-}
-
-/// One way to implement a node: a reduced cut and a cell (or wire) for it, as
-/// [`State::cand`] reads it from a [`Packed`].
-#[derive(Clone, Copy, Debug)]
-struct Cand {
-    kind: Kind,
-    len: u8,
-    /// The literals that feed the cell, in master pin order. For a wire, the leaf.
-    ins: [Lit; 6],
-}
-
-/// A [`Cand`] as the cover stores it: the leaves are positions in the cut of the node that it
-/// was made from, and the cell an entry of `State::cells`, so a candidate takes 12 bytes and
-/// not the 48 of a [`Cand`]. A node has tens of candidates.
-#[derive(Clone, Copy, Debug)]
-struct Packed {
-    /// The entry of the cell in `State::cells`; 0 for a wire.
-    cell: u32,
-    /// Four bits per input, in master pin order: the position of its leaf in the cut (three
-    /// bits), then whether it is negated. For a wire to a leaf, the position of the leaf.
-    ins: u32,
-    /// The position of the cut in the cuts of the node.
-    cut: u16,
-    /// The input count (bits 0 to 2), a wire (`WIRE`), the output negation of a cell or the
-    /// complement of a wire (`NEG`), a wire to the constant (`CONST`).
-    flags: u8,
-}
-
-impl Packed {
-    const WIRE: u8 = 1 << 3;
-    const NEG: u8 = 1 << 4;
-    const CONST: u8 = 1 << 5;
-}
-
-const _: () = assert!(std::mem::size_of::<Packed>() == 12);
-
-impl Cand {
-    fn inputs(&self) -> &[Lit] {
-        &self.ins[..usize::from(self.len)]
-    }
-}
 
 /// What implements one phase of a node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -679,60 +651,29 @@ enum Imp {
     Group(u32),
 }
 
-/// A cut with the leaves its function does not depend on removed: the positions in the cut of
-/// the leaves kept, and the function over them.
-pub(super) fn reduce(c: &Cut) -> (Vec<usize>, u64) {
-    let k = usize::from(c.size());
-    let tt = c.tt();
-    let depends = |i: usize| {
-        (0..1usize << k)
-            .filter(|r| r >> i & 1 == 0)
-            .any(|r| tt >> r & 1 != tt >> (r | 1 << i) & 1)
-    };
-    let keep: Vec<usize> = (0..k).filter(|&i| depends(i)).collect();
-    if keep.len() == k {
-        return (keep, tt);
-    }
-    let mut t = 0u64;
-    for r in 0..1usize << keep.len() {
-        let row = keep
-            .iter()
-            .enumerate()
-            .fold(0usize, |acc, (j, &i)| acc | (r >> j & 1) << i);
-        t |= (tt >> row & 1) << r;
-    }
-    (keep, t)
-}
-
 // ---- the state --------------------------------------------------------------------------------
 
 /// Every table is indexed by a dense local index, the position of the node in `ids`, so a module
 /// costs memory in proportion to its own size and not to the size of the design. The local
 /// order is the order of the node IDs. The candidates of all nodes are in one list.
-struct State<'a> {
+struct State<'a, O: Objective> {
     inv_cell: LibCellId,
-    /// The price of every cell, inverter and group, and the tie tolerance.
-    cost: &'a dyn CostModel,
+    /// The values and prices of every cell, inverter and group, and the tie tolerance.
+    obj: &'a O,
     /// The estimated number of uses of each node, fixed for the run (`State::estimate`).
     uses: Vec<f64>,
     /// The cuts the candidates were made from.
     cuts: &'a Cuts,
-    /// The cells that the candidates name, in the order first seen.
-    cells: Vec<LibCellId>,
     /// The IDs of the nodes the cover knows, ascending: those of the cuts and of the demands.
     ids: Vec<u32>,
     /// Logic nodes (local indices), fanins first.
     order: Vec<u32>,
     logic: Vec<bool>,
-    /// Where the cuts of each logic node start in the list of all cuts (`Cuts::first`).
-    first_cut: Vec<usize>,
-    /// The candidates of the nodes, one after the other: those of node `n` are
-    /// `cands[cand_at[n]..cand_at[n + 1]]`.
-    cands: Vec<Packed>,
-    cand_at: Vec<usize>,
+    /// The candidates of the nodes (the engine's [`Candidates`]).
+    cd: Candidates,
     imp: Vec<[Imp; 2]>,
     ok: Vec<[bool; 2]>,
-    af: Vec<[f64; 2]>,
+    af: Vec<[O::Value; 2]>,
     refs: Vec<[u32; 2]>,
     /// The groups (cells with several outputs), and the number of used (node, phase) pairs that
     /// each implements.
@@ -775,7 +716,7 @@ struct GInfo {
 
 const INF: f64 = f64::INFINITY;
 
-impl<'a> State<'a> {
+impl<'a, O: Objective<Value = f64>> State<'a, O> {
     fn new(
         ir: &BitIr,
         cuts: &'a Cuts,
@@ -783,8 +724,8 @@ impl<'a> State<'a> {
         demands: &[Lit],
         groups: &[Group],
         flop_qn: &[(u32, FlopTwin)],
-        cost: &'a dyn CostModel,
-    ) -> State<'a> {
+        obj: &'a O,
+    ) -> State<'a, O> {
         let mut ids: Vec<u32> = cuts.known().to_vec();
         ids.extend(demands.iter().map(|d| d.node().raw()));
         ids.sort_unstable();
@@ -793,19 +734,16 @@ impl<'a> State<'a> {
         let inv_cell = lib.inverter().0;
         let mut st = State {
             inv_cell,
-            cost,
+            obj,
             uses: Vec::new(),
             cuts,
-            cells: Vec::new(),
+            cd: Candidates::empty(),
             ids,
             order: Vec::new(),
             logic: vec![false; n_nodes],
-            first_cut: vec![0; n_nodes],
-            cands: Vec::new(),
-            cand_at: Vec::with_capacity(n_nodes + 1),
             imp: vec![[Imp::None; 2]; n_nodes],
             ok: vec![[false; 2]; n_nodes],
-            af: vec![[INF; 2]; n_nodes],
+            af: vec![[obj.none(); 2]; n_nodes],
             refs: vec![[0; 2]; n_nodes],
             groups: Vec::new(),
             grefs: Vec::new(),
@@ -826,34 +764,8 @@ impl<'a> State<'a> {
             st.logic[n as usize] = true;
         }
         // The candidates in local order: those of a node do not depend on the order in which
-        // the nodes are visited.
-        let mut matcher: BTreeMap<(u8, u64), Vec<Match>> = BTreeMap::new();
-        let mut cell_ix: BTreeMap<LibCellId, u32> = BTreeMap::new();
-        let mut cells: Vec<LibCellId> = Vec::new();
-        for n in 0..n_nodes {
-            st.cand_at.push(st.cands.len());
-            if !st.logic[n] {
-                continue;
-            }
-            let node = st.node(n);
-            st.first_cut[n] = cuts.first(node).expect("a logic node has cuts");
-            let mut intern = |cell: LibCellId| {
-                *cell_ix.entry(cell).or_insert_with(|| {
-                    cells.push(cell);
-                    (cells.len() - 1) as u32
-                })
-            };
-            candidates(
-                cuts.mappable(node),
-                lib,
-                &mut matcher,
-                &mut intern,
-                &mut st.cands,
-            );
-        }
-        st.cand_at.push(st.cands.len());
-        st.cands.shrink_to_fit();
-        st.cells = cells;
+        // the nodes are visited, so the engine makes them in parallel.
+        st.cd = Candidates::build(cuts, lib, &st.ids, &st.logic, TASK_COST);
         st.add_groups(lib, groups);
         st.uses = st.estimate(ir, demands);
         st
@@ -920,44 +832,30 @@ impl<'a> State<'a> {
         self.grefs = vec![0; self.groups.len()];
     }
 
+    /// The bytes of the tables and the candidates of the cover and the nodes they are sized
+    /// by, as the statistics of the engine (`ties` left at 0).
+    fn footprint(&self) -> EngineStats {
+        let n = self.ids.len();
+        let per_node = std::mem::size_of::<u32>() * 3 // ids, order, group_at
+            + std::mem::size_of::<f64>() // uses
+            + 1 // logic
+            + 2 * (std::mem::size_of::<Imp>() + 1 + std::mem::size_of::<u32>())
+            + 2 * std::mem::size_of::<O::Value>(); // af
+        EngineStats {
+            ties: 0,
+            bytes: (n * per_node + self.cd.bytes()) as u64,
+            nodes: n as u64,
+        }
+    }
+
     /// The number of candidates of node `n`.
     fn count(&self, n: usize) -> usize {
-        self.cand_at[n + 1] - self.cand_at[n]
+        self.cd.count(n)
     }
 
     /// Candidate `i` of node `n`.
     fn cand(&self, n: usize, i: usize) -> Cand {
-        let p = self.cands[self.cand_at[n] + i];
-        let cut = self.cuts.at(self.first_cut[n] + usize::from(p.cut));
-        let leaf = |slot: usize| cut.leaves()[(p.ins >> (4 * slot) & 0b111) as usize];
-        let neg = p.flags & Packed::NEG != 0;
-        let mut ins = [Lit::FALSE; 6];
-        if p.flags & Packed::WIRE != 0 {
-            let leaf = if p.flags & Packed::CONST != 0 {
-                NodeId::new(0)
-            } else {
-                leaf(0)
-            };
-            ins[0] = Lit::new(leaf, false);
-            return Cand {
-                kind: Kind::Alias {
-                    leaf: leaf.raw(),
-                    flip: neg,
-                },
-                len: 1,
-                ins,
-            };
-        }
-        let len = p.flags & 0b111;
-        for (slot, x) in ins.iter_mut().enumerate().take(usize::from(len)) {
-            *x = Lit::new(leaf(slot), p.ins >> (4 * slot + 3) & 1 == 1);
-        }
-        let cell = self.cells[p.cell as usize];
-        Cand {
-            kind: Kind::Gate { cell, out_neg: neg },
-            len,
-            ins,
-        }
+        self.cd.cand(self.cuts, n, i)
     }
 
     /// The candidates of node `n`, in order.
@@ -1020,8 +918,8 @@ impl<'a> State<'a> {
         let at = self.site(n, p as u8, &leaf);
         match self.twin(n) {
             // The complement of a source with a twin cell: its second output.
-            Some(t) if p == 1 => self.cost.flop_complement(t.extra_um2, at),
-            _ => self.cost.inverter(at),
+            Some(t) if p == 1 => self.obj.own_flop_complement(t.extra_um2, at),
+            _ => self.obj.own_inverter(at),
         }
     }
 
@@ -1029,51 +927,55 @@ impl<'a> State<'a> {
     fn group_price(&self, g: &GInfo) -> f64 {
         let r = &g.roots[usize::from(g.late)];
         let at = self.site(r.node as usize, r.phase, &g.ins[..usize::from(g.len)]);
-        self.cost.group(g.cell, at)
+        self.obj.own_group(g.cell, at)
     }
 
     // ---- the area-flow pass ----
 
     /// Sets `af`, `ok` and `imp` of a node from the cost of its best implementation of each
     /// phase: the direct ones, then the other phase plus an inverter.
-    fn settle(&mut self, n: usize, direct: [(f64, Imp); 2]) {
+    fn settle(&mut self, n: usize, direct: [(O::Value, Imp); 2]) {
         for p in 0..2 {
-            let alt = direct[1 - p].0 + self.inv_price(n, p);
-            let (cost, imp) = if direct[p].0 <= alt && direct[p].0.is_finite() {
-                direct[p]
-            } else if alt.is_finite() {
-                (alt, Imp::Inv)
-            } else {
-                (INF, Imp::None)
-            };
-            self.af[n][p] = cost;
+            let alt = self.obj.inverted(direct[1 - p].0, self.inv_price(n, p));
+            let (value, imp) =
+                if self.obj.is_some(&direct[p].0) && !self.obj.better(&alt, &direct[p].0) {
+                    direct[p]
+                } else if self.obj.is_some(&alt) {
+                    (alt, Imp::Inv)
+                } else {
+                    (self.obj.none(), Imp::None)
+                };
+            self.af[n][p] = value;
             self.imp[n][p] = imp;
-            self.ok[n][p] = cost.is_finite();
+            self.ok[n][p] = self.obj.is_some(&value);
         }
     }
 
     fn flow(&mut self) {
         // A constant is free in both values.
-        self.settle(0, [(0.0, Imp::Source), (0.0, Imp::Source)]);
+        let free = self.obj.source();
+        self.settle(0, [(free, Imp::Source), (free, Imp::Source)]);
         for n in 0..self.ids.len() {
             if n != 0 && !self.is_logic(n) {
-                self.settle(n, [(0.0, Imp::Source), (INF, Imp::None)]);
+                self.settle(n, [(free, Imp::Source), (self.obj.none(), Imp::None)]);
             }
         }
+        // The shared values of the leaves of a candidate, in leaf order.
+        let mut shared: Vec<O::Value> = Vec::with_capacity(6);
         for oi in 0..self.order.len() {
             let n = self.order[oi] as usize;
-            let mut direct = [(INF, Imp::None); 2];
+            let mut direct = [(self.obj.none(), Imp::None); 2];
             for (ci, c) in self.cands_of(n).enumerate() {
-                let spread = |lits: &[(Lit, usize)]| -> Option<f64> {
-                    let mut s = 0.0;
+                let spread = |lits: &[(Lit, usize)], shared: &mut Vec<O::Value>| -> bool {
+                    shared.clear();
                     for (l, ph) in lits {
                         let x = self.loc(l.node().raw());
                         if !self.ok[x][*ph] {
-                            return None;
+                            return false;
                         }
-                        s += self.cost.share(self.af[x][*ph], self.uses[x]);
+                        shared.push(self.obj.share(self.af[x][*ph], self.uses[x]));
                     }
-                    Some(s)
+                    true
                 };
                 match c.kind {
                     Kind::Gate { cell, out_neg } => {
@@ -1083,32 +985,33 @@ impl<'a> State<'a> {
                             .map(|l| (*l, usize::from(l.is_compl())))
                             .collect();
                         let p = usize::from(out_neg);
-                        if let Some(s) = spread(&lits) {
-                            let cost = self
-                                .cost
-                                .cell(cell, self.site(n, out_neg.into(), c.inputs()))
-                                + s;
-                            if cost < direct[p].0 {
-                                direct[p] = (cost, Imp::Cand(ci as u32));
+                        if spread(&lits, &mut shared) {
+                            let own = self
+                                .obj
+                                .own_cell(cell, self.site(n, out_neg.into(), c.inputs()));
+                            let v = self.obj.cell(own, &shared);
+                            if self.obj.better(&v, &direct[p].0) {
+                                direct[p] = (v, Imp::Cand(ci as u32));
                             }
                         }
                     }
                     Kind::Alias { leaf, flip } => {
                         for (p, d) in direct.iter_mut().enumerate() {
                             let lp = p ^ usize::from(flip);
-                            if let Some(s) = spread(&[(Lit::new(NodeId::new(leaf), false), lp)])
-                                && s < d.0
-                            {
-                                *d = (s, Imp::Cand(ci as u32));
+                            if spread(&[(Lit::new(NodeId::new(leaf), false), lp)], &mut shared) {
+                                let v = self.obj.wire(shared[0]);
+                                if self.obj.better(&v, &d.0) {
+                                    *d = (v, Imp::Cand(ci as u32));
+                                }
                             }
                         }
                     }
                 }
             }
-            if let Some((gi, p, cost)) = self.group_flow(n)
-                && cost < direct[p].0
+            if let Some((gi, p, v)) = self.group_flow(n)
+                && self.obj.better(&v, &direct[p].0)
             {
-                direct[p] = (cost, Imp::Group(gi));
+                direct[p] = (v, Imp::Group(gi));
             }
             self.settle(n, direct);
         }
@@ -1118,20 +1021,20 @@ impl<'a> State<'a> {
     /// flow of its leaves, shared by the roots in proportion to their estimated uses. The group,
     /// the phase of `n` it carries and the flow; `None` for a node without a group or with a
     /// leaf that has no implementation yet.
-    fn group_flow(&self, n: usize) -> Option<(u32, usize, f64)> {
+    fn group_flow(&self, n: usize) -> Option<(u32, usize, O::Value)> {
         let gi = self.group_at[n];
         if gi == NO_GROUP {
             return None;
         }
         let g = &self.groups[gi as usize];
-        let mut total = self.group_price(g);
+        let mut shared: Vec<O::Value> = Vec::with_capacity(6);
         for l in &g.ins[..usize::from(g.len)] {
             let x = self.loc(l.node().raw());
             let ph = usize::from(l.is_compl());
             if !self.ok[x][ph] {
                 return None;
             }
-            total += self.cost.share(self.af[x][ph], self.uses[x]);
+            shared.push(self.obj.share(self.af[x][ph], self.uses[x]));
         }
         let uses = |r: &GRoot| self.uses[r.node as usize];
         let sum = uses(&g.roots[0]) + uses(&g.roots[1]);
@@ -1140,7 +1043,7 @@ impl<'a> State<'a> {
         Some((
             gi,
             usize::from(me.phase),
-            self.cost.group_share(total, uses(me), sum),
+            self.obj.group(self.group_price(g), &shared, uses(me), sum),
         ))
     }
 
@@ -1272,9 +1175,9 @@ impl<'a> State<'a> {
                             _ => lib.inverter().1,
                         },
                         Imp::Cand(i) => {
-                            let c = self.cands[self.cand_at[n] + i as usize];
+                            let c = self.cd.packed(n, i as usize);
                             if c.flags & Packed::WIRE == 0 {
-                                area(self.cells[c.cell as usize])
+                                area(self.cd.cells()[c.cell as usize])
                             } else {
                                 0.0
                             }
@@ -1339,7 +1242,7 @@ impl<'a> State<'a> {
                         continue;
                     }
                     let a = self.trial(n, p, opt);
-                    if a < best.0 - self.cost.tie() {
+                    if a < best.0 - self.obj.tie() {
                         best = (a, opt);
                     }
                 }
@@ -1401,7 +1304,7 @@ impl<'a> State<'a> {
             }
             let delta = self.set_imp(n, q, opt, &mut log) + self.set_imp(n, p, Imp::Inv, &mut log);
             self.undo(&mut log, 0);
-            if delta < best.map_or(-self.cost.tie(), |prev| prev.0 - self.cost.tie()) {
+            if delta < best.map_or(-self.obj.tie(), |prev| prev.0 - self.obj.tie()) {
                 best = Some((delta, opt));
             }
         }
@@ -1490,18 +1393,18 @@ impl<'a> State<'a> {
             })
             .flatten();
         if let (Some(d), Some(t)) = (drop, take)
-            && (d - t).abs() <= self.cost.tie()
+            && (d - t).abs() <= self.obj.tie()
         {
             self.ties += 1;
         }
         let mut best = (0.0, 0);
         if let Some(d) = drop
-            && d < best.0 - self.cost.tie()
+            && d < best.0 - self.obj.tie()
         {
             best = (d, 1);
         }
         if let Some(t) = take
-            && t < best.0 - self.cost.tie()
+            && t < best.0 - self.obj.tie()
         {
             best = (t, 2);
         }
@@ -1609,7 +1512,7 @@ impl<'a> State<'a> {
         }
         let mark = log.len();
         let d = self.set_imp(n, q, Imp::Inv, log);
-        if d < -self.cost.tie() {
+        if d < -self.obj.tie() {
             d
         } else {
             self.undo(log, mark);
@@ -1657,7 +1560,7 @@ impl<'a> State<'a> {
             });
             self.undo(log, mark);
             if let Some(d) = swapped
-                && best.is_none_or(|b| d < b.0 - self.cost.tie())
+                && best.is_none_or(|b| d < b.0 - self.obj.tie())
             {
                 best = Some((d, true));
             }
@@ -1691,7 +1594,7 @@ impl<'a> State<'a> {
                 continue;
             }
             let a = self.trial(n, p, opt);
-            if best.is_none_or(|b| a < b.0 - self.cost.tie()) {
+            if best.is_none_or(|b| a < b.0 - self.obj.tie()) {
                 best = Some((a, opt));
             }
         }
@@ -1775,8 +1678,8 @@ impl<'a> State<'a> {
         match c.kind {
             Kind::Gate { cell, out_neg } => {
                 let own = self
-                    .cost
-                    .cell(cell, self.site(n, out_neg.into(), c.inputs()));
+                    .obj
+                    .own_cell(cell, self.site(n, out_neg.into(), c.inputs()));
                 let kids = c
                     .inputs()
                     .iter()
@@ -1797,8 +1700,8 @@ impl<'a> State<'a> {
                 let c = self.cand(n, i as usize);
                 match c.kind {
                     Kind::Gate { cell, out_neg } => self
-                        .cost
-                        .cell(cell, self.site(n, out_neg.into(), c.inputs())),
+                        .obj
+                        .own_cell(cell, self.site(n, out_neg.into(), c.inputs())),
                     Kind::Alias { .. } => 0.0,
                 }
             }
@@ -2068,7 +1971,7 @@ fn depends(bits: u64, k: usize, i: usize) -> bool {
 
 impl<'a> Clock<'a> {
     fn new(
-        st: &State<'_>,
+        st: &State<'_, impl Objective<Value = f64>>,
         ir: &BitIr,
         lib: &MatchLib,
         demands: &[Lit],
@@ -2085,7 +1988,7 @@ impl<'a> Clock<'a> {
             }
             out
         };
-        let pins = st.cells.iter().map(|&c| sorted(c)).collect();
+        let pins = st.cd.cells().iter().map(|&c| sorted(c)).collect();
         let inv_pin = sorted(st.inv_cell)[0];
         let c_ref = timed.model.c_ref_ff();
         let n = st.ids.len();
@@ -2185,7 +2088,7 @@ impl Clock<'_> {
     clippy::many_single_char_names,
     reason = "n is a node, p a phase, t the clock, r a required and a an arrival time throughout"
 )]
-impl State<'_> {
+impl<O: Objective<Value = f64>> State<'_, O> {
     /// The delay through the inverter that drives phase `p` of node `n`, fanout included.
     fn inv_delay(&self, t: &Clock<'_>, n: usize, p: usize) -> Option<Fs> {
         let d = t.model.pin_delay(self.inv_cell, t.inv_pin, t.load[n][p])?;
@@ -2232,7 +2135,7 @@ impl State<'_> {
                 Some(add(t.arr[n][1 - p], self.inv_delay(t, n, p)?))
             }
             Imp::Cand(i) => {
-                let pk = self.cands[self.cand_at[n] + i as usize];
+                let pk = self.cd.packed(n, i as usize);
                 let c = self.cand(n, i as usize);
                 match c.kind {
                     Kind::Alias { leaf, flip } => {
@@ -2357,7 +2260,7 @@ impl State<'_> {
                         if !self.ok[x][ph] {
                             return None;
                         }
-                        s += self.cost.share(self.af[x][ph], self.uses[x]);
+                        s += self.obj.share(self.af[x][ph], self.uses[x]);
                     }
                     Some(s)
                 };
@@ -2367,7 +2270,7 @@ impl State<'_> {
                         spread(&mut it)
                             .map(|s| {
                                 let at = self.site(n, out_neg.into(), c.inputs());
-                                (usize::from(out_neg), self.cost.cell(cell, at) + s)
+                                (usize::from(out_neg), self.obj.own_cell(cell, at) + s)
                             })
                             .into_iter()
                             .collect()
@@ -2441,7 +2344,7 @@ impl State<'_> {
                         _ => continue,
                     }
                     let a = self.trial(n, p, opt);
-                    if a < best.0 - self.cost.tie() {
+                    if a < best.0 - self.obj.tie() {
                         best = (a, opt);
                     }
                 }
@@ -2516,7 +2419,7 @@ impl State<'_> {
                         t.req[n][1 - p] = t.req[n][1 - p].min(sub(r, d));
                     }
                     Imp::Cand(i) => {
-                        let pk = self.cands[self.cand_at[n] + i as usize];
+                        let pk = self.cd.packed(n, i as usize);
                         let c = self.cand(n, i as usize);
                         match c.kind {
                             Kind::Alias { leaf, flip } => {
@@ -2569,7 +2472,8 @@ impl State<'_> {
     /// the cells the model gives no delay for, by name.
     fn no_delay(&self, ir: &BitIr, m: BModuleId, t: &Clock<'_>, d: Lit) -> Diagnostic {
         let mut cells: Vec<LibCellId> = self
-            .cells
+            .cd
+            .cells()
             .iter()
             .enumerate()
             .filter(|(e, c)| {
@@ -2602,7 +2506,8 @@ impl State<'_> {
     /// The input count of the cell of entry `e` of `State::cells`: the inputs of a candidate
     /// that names it.
     fn cell_inputs(&self, e: usize) -> u8 {
-        self.cands
+        self.cd
+            .all()
             .iter()
             .find(|p| p.flags & Packed::WIRE == 0 && p.cell as usize == e)
             .map_or(0, |p| p.flags & 0b111)
@@ -2677,89 +2582,4 @@ pub(super) fn topological(ir: &BitIr, cuts: &Cuts) -> Vec<u32> {
         }
     }
     order
-}
-
-/// The ways to implement a node from its cuts, cheapest cells first within a cut, added to
-/// `out`. One candidate per distinct way: the same wire, or the same output phase on the same
-/// leaf literals (the first, hence the smallest, cell wins). `intern` gives the entry of a
-/// cell in `State::cells`.
-fn candidates(
-    cuts: &[Cut],
-    lib: &MatchLib,
-    matcher: &mut BTreeMap<(u8, u64), Vec<Match>>,
-    intern: &mut dyn FnMut(LibCellId) -> u32,
-    out: &mut Vec<Packed>,
-) {
-    let mut seen: Vec<(Option<bool>, Vec<u32>)> = Vec::new();
-    for (ci, c) in cuts.iter().enumerate() {
-        let (keep, tt) = reduce(c);
-        let leaves: Vec<NodeId> = keep.iter().map(|&i| c.leaves()[i]).collect();
-        match leaves.len() {
-            0 => {
-                let key = (None, vec![0, u32::from(tt & 1 == 1)]);
-                if !seen.contains(&key) {
-                    seen.push(key);
-                    out.push(alias(ci, None, tt & 1 == 1));
-                }
-            }
-            1 => {
-                let flip = tt & 0b11 == 0b01;
-                let key = (None, vec![leaves[0].raw(), u32::from(flip)]);
-                if !seen.contains(&key) {
-                    seen.push(key);
-                    out.push(alias(ci, Some(keep[0]), flip));
-                }
-            }
-            k => {
-                let found = matcher
-                    .entry((k as u8, tt))
-                    .or_insert_with(|| lib.matches_all(tt, k as u8));
-                for mt in found.iter() {
-                    // Every matched cell is a combinational cell of `k` variables, each a pin.
-                    let pins = lib.var_pins(mt.cell).filter(|p| p.len() == k);
-                    debug_assert!(pins.is_some(), "no pins for the matched cell {:?}", mt.cell);
-                    let Some(pins) = pins else {
-                        continue;
-                    };
-                    let mut vars: Vec<usize> = (0..k).collect();
-                    vars.sort_by_key(|&i| pins[i]);
-                    let mut ins = [Lit::FALSE; 6];
-                    let mut packed = 0u32;
-                    for (slot, &i) in vars.iter().enumerate() {
-                        let leaf = usize::from(mt.perm[i]);
-                        let neg = mt.in_neg >> i & 1 == 1;
-                        ins[slot] = Lit::new(leaves[leaf], neg);
-                        packed |= (keep[leaf] as u32 | u32::from(neg) << 3) << (4 * slot);
-                    }
-                    let mut key: Vec<u32> = ins[..k].iter().map(|l| l.raw()).collect();
-                    key.sort_unstable();
-                    let key = (Some(mt.out_neg), key);
-                    if seen.contains(&key) {
-                        continue;
-                    }
-                    seen.push(key);
-                    out.push(Packed {
-                        cell: intern(mt.cell),
-                        ins: packed,
-                        cut: u16::try_from(ci).expect("a node has at most u16::MAX cuts"),
-                        flags: k as u8 | if mt.out_neg { Packed::NEG } else { 0 },
-                    });
-                }
-            }
-        }
-    }
-}
-
-/// A wire from cut `cut` to the leaf at position `leaf` of it, or to the constant (`None`),
-/// complemented when `flip`.
-fn alias(cut: usize, leaf: Option<usize>, flip: bool) -> Packed {
-    Packed {
-        cell: 0,
-        ins: leaf.unwrap_or(0) as u32,
-        cut: u16::try_from(cut).expect("a node has at most u16::MAX cuts"),
-        flags: 1
-            | Packed::WIRE
-            | if flip { Packed::NEG } else { 0 }
-            | if leaf.is_none() { Packed::CONST } else { 0 },
-    }
 }

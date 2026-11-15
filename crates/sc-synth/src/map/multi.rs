@@ -333,6 +333,11 @@ pub struct PairStats {
     /// The groups that cost exactly as much as their alternative in the last exact pass (the
     /// alternative is kept).
     pub ties: u64,
+    /// The bytes of the cuts, the candidates and the tables of the cover of the modules (the
+    /// cover of a delay map is not counted).
+    pub cover_bytes: u64,
+    /// The nodes those bytes are sized by.
+    pub cover_nodes: u64,
 }
 
 impl PairStats {
@@ -345,6 +350,8 @@ impl PairStats {
         self.taken += o.taken;
         self.taken_pairs += o.taken_pairs;
         self.ties += o.ties;
+        self.cover_bytes += o.cover_bytes;
+        self.cover_nodes += o.cover_nodes;
     }
 }
 
@@ -476,6 +483,8 @@ pub(crate) fn find_in(
         taken: 0,
         taken_pairs: 0,
         ties: 0,
+        cover_bytes: 0,
+        cover_nodes: 0,
     };
     (chosen, stats)
 }

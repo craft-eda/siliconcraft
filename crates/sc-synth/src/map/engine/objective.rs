@@ -1,0 +1,69 @@
+//! What a cover pass asks of an objective, and nothing of what the objective stands for.
+//!
+//! The passes of the engine (the forward pass over the nodes, the selection by reference
+//! counts, the exact passes) compare, add and divide values, and read the own cost of an
+//! implementation to keep the counts exact. They never name area, delay or any unit. An
+//! objective gives the value of a phase of a node ([`Objective::Value`]: a flow in um2 for the
+//! area objective, a pair of arrival and flow for a delay objective), how a candidate is made
+//! from the values of its leaves, which of two values is better and the own cost of one
+//! implementation. A new objective implements this trait; the engine is not touched.
+//!
+//! The passes are generic over the objective (`O: Objective`), so every call is static and
+//! can be inlined: no boxed call stands in a loop over cuts or candidates.
+//!
+//! Contract of an implementation:
+//!
+//! - every method is a pure function of its arguments: a price depends on the [`Site`] and
+//!   never on a reference count, so `acquire`, `release` and `undo` stay exact inverses;
+//! - [`Objective::better`] is strict and total on the values a pass compares (no NaN): of two
+//!   equal candidates the pass keeps the earlier one, so a tie never changes the result with
+//!   the order of the candidates;
+//! - the values of a candidate are added in a fixed order (leaf values in leaf order, then
+//!   the own cost), so a sum does not depend on the thread count;
+//! - [`Objective::tie`] is in the unit of the own costs and is the tolerance under which an
+//!   exact pass takes a change of the cover for none.
+
+use sc_core::id::LibCellId;
+
+use crate::map::cost::Site;
+
+/// What a pass of the cover engine asks of its objective.
+pub(in crate::map) trait Objective: Sync {
+    /// The value of one phase of one node: what a forward pass computes and compares.
+    type Value: Copy + Send + Sync;
+
+    /// The value of a phase nothing implements.
+    fn none(&self) -> Self::Value;
+    /// Whether `v` is the value of an implemented phase.
+    fn is_some(&self, v: &Self::Value) -> bool;
+    /// The value of a phase that is a source: it costs nothing.
+    fn source(&self) -> Self::Value;
+    /// Whether `a` is strictly better than `b`. A tie is not better: the earlier candidate
+    /// stays.
+    fn better(&self, a: &Self::Value, b: &Self::Value) -> bool;
+    /// The part of the value `v` of a leaf that one of its `uses` readers pays.
+    fn share(&self, v: Self::Value, uses: f64) -> Self::Value;
+    /// The value of a cell of own cost `own` read through the shared values `leaves` of its
+    /// inputs, added in leaf order.
+    fn cell(&self, own: f64, leaves: &[Self::Value]) -> Self::Value;
+    /// The value of a wire from a leaf of shared value `leaf`: no cell, the value of the leaf.
+    fn wire(&self, leaf: Self::Value) -> Self::Value;
+    /// The value of the phase `v` through an inverter of own cost `own`.
+    fn inverted(&self, v: Self::Value, own: f64) -> Self::Value;
+    /// The value of a cell with several outputs for one of its roots: own cost `own`, the
+    /// shared values of its inputs, and the estimated uses of this root (`mine`) among those
+    /// of both roots (`all`).
+    fn group(&self, own: f64, leaves: &[Self::Value], mine: f64, all: f64) -> Self::Value;
+
+    /// The own cost of the cell `cell` placed at `at`.
+    fn own_cell(&self, cell: LibCellId, at: Site<'_>) -> f64;
+    /// The own cost of an inverter at `at`.
+    fn own_inverter(&self, at: Site<'_>) -> f64;
+    /// The own cost of the complement of a flop from the second output of its twin cell, which
+    /// has `extra` more area than the flop.
+    fn own_flop_complement(&self, extra: f64, at: Site<'_>) -> f64;
+    /// The own cost of a cell with several outputs at `at`.
+    fn own_group(&self, cell: LibCellId, at: Site<'_>) -> f64;
+    /// The tolerance in the unit of the own costs under which two sums tie.
+    fn tie(&self) -> f64;
+}

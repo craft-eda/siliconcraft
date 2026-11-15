@@ -295,6 +295,14 @@ impl Cuts {
             .collect()
     }
 
+    /// The bytes the store takes: the cuts and the tables by node.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        self.all.len() * std::mem::size_of::<Cut>()
+            + self.start.len() * std::mem::size_of::<usize>()
+            + self.ids.len() * (std::mem::size_of::<u32>() * 3 + std::mem::size_of::<f64>())
+    }
+
     /// The number of cuts over all nodes, trivial cuts included.
     #[must_use]
     pub fn total(&self) -> usize {
