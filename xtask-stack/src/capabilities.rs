@@ -1,8 +1,10 @@
-//! The capability matrix `docs/capabilities.toml` and its generated page `/overview/capabilities/`.
-//! Each row has a status pill; the issue numbers are data for the maintainers and never appear on
-//! the page.
+//! The capability matrix `docs/capabilities.toml`, its generated page `/overview/capabilities/`
+//! and the data of the guide pages (`docs/site/generated/capabilities.json`). Each row names the
+//! guide page that covers it and has a status pill; the issue numbers are data for the
+//! maintainers and never appear on the page.
 
 use std::fmt::Write as _;
+use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -36,7 +38,9 @@ struct File {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Capability {
-    pub area: String,
+    /// The guide page that covers the capability: its path under `guide/` without extension
+    /// (`synthesis/mapping`). Required; checked against the pages by `check_guides`.
+    pub guide: Option<String>,
     pub name: String,
     pub need: String,
     /// The open-source tool that covers it, or `none`; data only.
@@ -50,12 +54,18 @@ pub struct Capability {
     pub own: bool,
 }
 
-/// Parses and checks the matrix: known statuses, an issue on every row that is not `done`, no
-/// issue reference or em dash in the text that the page shows.
+/// Parses and checks the matrix: a `guide` on every row, known statuses, an issue on every row
+/// that is not `done`, no issue reference or em dash in the text that the page shows.
 pub fn parse(text: &str) -> Result<Vec<Capability>> {
     let file: File = toml::from_str(text).context("docs/capabilities.toml is not valid")?;
     let mut errors = Vec::new();
     for c in &file.capability {
+        if c.guide.as_deref().is_none_or(|g| g.trim().is_empty()) {
+            errors.push(format!(
+                "`{}` has no `guide`; write the path of its guide page, such as `synthesis/mapping`",
+                c.name
+            ));
+        }
         if !STATUSES.iter().any(|s| s.0 == c.status) {
             errors.push(format!(
                 "`{}`: unknown status `{}` (done, in-progress, planned, missing)",
@@ -71,10 +81,7 @@ pub fn parse(text: &str) -> Result<Vec<Capability>> {
         if c.status != "done" && c.issues.is_empty() {
             errors.push(format!("`{}` is `{}` and names no issue", c.name, c.status));
         }
-        for s in [&c.area, &c.name, &c.need]
-            .into_iter()
-            .chain(c.note.as_ref())
-        {
+        for s in [&c.name, &c.need].into_iter().chain(c.note.as_ref()) {
             if s.contains('\u{2014}') {
                 errors.push(format!("`{}` contains an em dash", c.name));
             }
@@ -139,6 +146,163 @@ fn has_issue_ref(s: &str) -> bool {
             .any(|w| w[0] == b'#' && w[1].is_ascii_digit())
 }
 
+/// The title of the first group of the guide: the pages at its root, which have no chapter.
+pub const ROOT_TITLE: &str = "Basics";
+
+/// One page of the guide.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuidePage {
+    /// The path under `guide/` without extension: `getting-started`, `synthesis/mapping`.
+    pub path: String,
+    pub title: String,
+    pub order: u32,
+}
+
+/// A chapter of the guide: a folder with an `index.mdx`, or the root pages (`dir` empty).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuideChapter {
+    pub dir: String,
+    /// The `title` of its `index.mdx`; `ROOT_TITLE` for the root.
+    pub title: String,
+    pub order: u32,
+    /// The pages in `sidebar.order`, without the index.
+    pub pages: Vec<GuidePage>,
+}
+
+fn guide_page(path: &Path, rel: String) -> Result<GuidePage> {
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let title = xtask::examples::front_key(&text, "title")
+        .map(|t| t.trim_matches('"').to_owned())
+        .filter(|t| !t.is_empty())
+        .with_context(|| format!("{}: no `title` in the front matter", path.display()))?;
+    let order = xtask::examples::order_of(&text);
+    if order == u32::MAX {
+        bail!("{}: no `sidebar.order` in the front matter", path.display());
+    }
+    Ok(GuidePage {
+        path: rel,
+        title,
+        order,
+    })
+}
+
+fn is_page(path: &Path) -> bool {
+    path.is_file()
+        && matches!(
+            path.extension().and_then(|e| e.to_str()),
+            Some("md" | "mdx")
+        )
+}
+
+/// Reads the guide folder (`docs/site/src/content/docs/guide`): the root pages first, then the
+/// chapters (folders with an `index.mdx`) by their `sidebar.order`; the pages of each by theirs.
+/// The index is the one place a chapter title is defined.
+pub fn read_guide(dir: &Path) -> Result<Vec<GuideChapter>> {
+    let mut root = Vec::new();
+    let mut chapters = Vec::new();
+    for entry in std::fs::read_dir(dir).with_context(|| format!("cannot read {}", dir.display()))? {
+        let path = entry?.path();
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        if path.is_dir() {
+            let index = path.join("index.mdx");
+            if !index.is_file() {
+                bail!("{}: a chapter folder needs an index.mdx", path.display());
+            }
+            let head = guide_page(&index, name.clone())?;
+            let mut pages = Vec::new();
+            for e in std::fs::read_dir(&path)? {
+                let p = e?.path();
+                let file = p.file_name().unwrap_or_default().to_string_lossy();
+                if is_page(&p) && !file.starts_with("index.") {
+                    let stem = p.file_stem().unwrap_or_default().to_string_lossy();
+                    pages.push(guide_page(&p, format!("{name}/{stem}"))?);
+                }
+            }
+            pages.sort_by(|a, b| (a.order, &a.path).cmp(&(b.order, &b.path)));
+            chapters.push(GuideChapter {
+                dir: name,
+                title: head.title,
+                order: head.order,
+                pages,
+            });
+        } else if is_page(&path) {
+            let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+            root.push(guide_page(&path, stem.into_owned())?);
+        }
+    }
+    root.sort_by(|a, b| (a.order, &a.path).cmp(&(b.order, &b.path)));
+    chapters.sort_by(|a, b| (a.order, &a.dir).cmp(&(b.order, &b.dir)));
+    let mut all = vec![GuideChapter {
+        dir: String::new(),
+        title: ROOT_TITLE.to_owned(),
+        order: 0,
+        pages: root,
+    }];
+    all.extend(chapters);
+    Ok(all)
+}
+
+/// Fails, naming each row, when a row's `guide` is not the path of a page of `chapters`.
+pub fn check_guides(caps: &[Capability], chapters: &[GuideChapter]) -> Result<()> {
+    let errors: Vec<String> = caps
+        .iter()
+        .filter_map(|c| {
+            let g = c.guide.as_deref()?;
+            let found = chapters
+                .iter()
+                .any(|ch| ch.pages.iter().any(|p| p.path == g));
+            (!found).then(|| {
+                format!(
+                    "`{}`: `guide` is `{g}`, which names no page under \
+                     docs/site/src/content/docs/guide/",
+                    c.name
+                )
+            })
+        })
+        .collect();
+    if !errors.is_empty() {
+        bail!("docs/capabilities.toml:\n  {}", errors.join("\n  "));
+    }
+    Ok(())
+}
+
+/// The rows of one guide page, in file order.
+fn page_rows<'a>(caps: &'a [Capability], path: &str) -> Vec<&'a Capability> {
+    caps.iter()
+        .filter(|c| c.guide.as_deref() == Some(path))
+        .collect()
+}
+
+/// The data of the guide pages: per page, in chapter and page order, its rows in file order.
+/// Every page is listed, with no rows when none covers it.
+pub fn guide_json(caps: &[Capability], chapters: &[GuideChapter]) -> Result<String> {
+    let pages: Vec<serde_json::Value> = chapters
+        .iter()
+        .flat_map(|ch| &ch.pages)
+        .map(|p| {
+            let rows: Vec<serde_json::Value> = page_rows(caps, &p.path)
+                .into_iter()
+                .map(|c| {
+                    serde_json::json!({
+                        "name": c.name,
+                        "need": c.need,
+                        "status": c.status,
+                        "note": c.note,
+                        "own": c.own,
+                    })
+                })
+                .collect();
+            serde_json::json!({ "page": p.path, "title": p.title, "rows": rows })
+        })
+        .collect();
+    Ok(serde_json::to_string_pretty(&serde_json::json!({ "pages": pages }))? + "\n")
+}
+
 fn label(status: &str) -> &'static str {
     STATUSES.iter().find(|s| s.0 == status).map_or("", |s| s.1)
 }
@@ -158,10 +322,11 @@ fn cell(text: &str) -> String {
     text.replace('|', "\\|").replace('<', "&lt;")
 }
 
-/// The page: the definitions of the statuses, the numbers, a filter, then one table per area.
-pub fn page(caps: &[Capability], marker: &str) -> String {
+/// The page: the definitions of the statuses, the numbers, a filter, then one table per guide
+/// chapter, in chapter order, with the rows in page order. A row's name links to its page.
+pub fn page(caps: &[Capability], chapters: &[GuideChapter], marker: &str) -> String {
     let mut out = format!(
-        "---\ntitle: Capabilities\ndescription: What the tool does today, by area.\n---\n\n{marker}\n\n\
+        "---\ntitle: Capabilities\ndescription: What the tool does today, by chapter of the guide.\n---\n\n{marker}\n\n\
 This page is generated from `docs/capabilities.toml`. Do not edit it.\n\n\
 Each row is a capability that a flow from RTL to a placed and routed design needs, with its status in \
 this repository. The change that implements a capability sets its status.\n\n"
@@ -212,27 +377,30 @@ this repository. The change that implements a capability sets its status.\n\n"
     }
     out.push_str("</div>\n\n");
 
-    let mut areas: Vec<&str> = Vec::new();
-    for c in caps {
-        if !areas.contains(&c.area.as_str()) {
-            areas.push(&c.area);
+    for ch in chapters {
+        let rows: Vec<(&GuidePage, &Capability)> = ch
+            .pages
+            .iter()
+            .flat_map(|p| page_rows(caps, &p.path).into_iter().map(move |c| (p, c)))
+            .collect();
+        if rows.is_empty() {
+            continue;
         }
-    }
-    for area in areas {
-        let rows: Vec<&Capability> = caps.iter().filter(|c| c.area == area).collect();
-        let _ = writeln!(out, "## {}\n", cell(area));
-        let n = counts(&rows);
+        let _ = writeln!(out, "## {}\n", cell(&ch.title));
+        let just_rows: Vec<&Capability> = rows.iter().map(|r| r.1).collect();
+        let n = counts(&just_rows);
         let _ = writeln!(
             out,
             "<details class=\"cap-area\">\n<summary>{}</summary>\n",
             summary_with(rows.len(), &n, "span")
         );
         out.push_str("| Capability | Status | Note |\n|---|---|---|\n");
-        for c in rows {
+        for (p, c) in rows {
             let _ = writeln!(
                 out,
-                "| {}{}<span class=\"cap-need\">{}</span> | {} | {} |",
-                cell(&c.name),
+                "| [{}](/guide/{}/){}<span class=\"cap-need\">{}</span> | {} | {} |",
+                cell(&c.name).replace('[', "\\[").replace(']', "\\]"),
+                p.path,
                 if c.own {
                     " <span class=\"cap-own\" title=\"Own design: no published technique describes it\">own design</span>"
                 } else {
@@ -420,7 +588,40 @@ mod tests {
     use super::*;
 
     const ROW: &str =
-        "[[capability]]\narea = \"A\"\nname = \"N\"\nneed = \"Need\"\nreference = \"r\"\n";
+        "[[capability]]\nguide = \"one/p\"\nname = \"N\"\nneed = \"Need\"\nreference = \"r\"\n";
+
+    fn gp(path: &str, order: u32) -> GuidePage {
+        GuidePage {
+            path: path.to_owned(),
+            title: format!("Page {path}"),
+            order,
+        }
+    }
+
+    /// Two chapters and the root, as `read_guide` would return them.
+    fn chapters() -> Vec<GuideChapter> {
+        let ch = |dir: &str, title: &str, order: u32, pages: Vec<GuidePage>| GuideChapter {
+            dir: dir.to_owned(),
+            title: title.to_owned(),
+            order,
+            pages,
+        };
+        vec![
+            ch("", ROOT_TITLE, 0, vec![gp("start", 1)]),
+            ch(
+                "one",
+                "Chapter One",
+                3,
+                vec![gp("one/p", 1), gp("one/q", 2)],
+            ),
+            ch(
+                "two",
+                "Chapter Two",
+                4,
+                vec![gp("two/r", 1), gp("two/empty", 2)],
+            ),
+        ]
+    }
 
     #[test]
     fn rejects_bad_statuses_missing_issues_and_issue_text() {
@@ -471,6 +672,18 @@ mod tests {
                 format!("{ROW}status = \"done\"\nissues = []\nextra = 1"),
                 "not valid",
             ),
+            (
+                format!("{ROW}area = \"A\"\nstatus = \"done\"\nissues = []"),
+                "unknown field `area`",
+            ),
+            (
+                ROW.replace("guide = \"one/p\"\n", "") + "status = \"done\"\nissues = []",
+                "`N` has no `guide`",
+            ),
+            (
+                ROW.replace("one/p", " ") + "status = \"done\"\nissues = []",
+                "`N` has no `guide`",
+            ),
         ];
         for (text, what) in cases {
             let err = format!("{:#}", parse(&text).unwrap_err());
@@ -492,44 +705,164 @@ mod tests {
     }
 
     #[test]
-    fn page_groups_by_area_and_never_shows_issues() {
+    fn page_groups_by_chapter_in_order_links_rows_and_never_shows_issues() {
         let text = format!(
             "{ROW}status = \"done\"\nissues = [11]\nnote = \"ok\"\n\n\
-[[capability]]\narea = \"B\"\nname = \"M\"\nneed = \"x | y\"\nreference = \"r\"\nstatus = \"in-progress\"\nissues = [42, 7]\n\n\
-[[capability]]\narea = \"A\"\nname = \"L\"\nneed = \"z\"\nreference = \"r\"\nstatus = \"planned\"\nissues = [9]\n"
+[[capability]]\nguide = \"two/r\"\nname = \"M\"\nneed = \"x | y\"\nreference = \"r\"\nstatus = \"in-progress\"\nissues = [42, 7]\n\n\
+[[capability]]\nguide = \"one/q\"\nname = \"L\"\nneed = \"z\"\nreference = \"r\"\nstatus = \"planned\"\nissues = [9]\n\n\
+[[capability]]\nguide = \"one/p\"\nname = \"K\"\nneed = \"k\"\nreference = \"r\"\nstatus = \"missing\"\nissues = [3]\n\n\
+[[capability]]\nguide = \"start\"\nname = \"S\"\nneed = \"s\"\nreference = \"r\"\nstatus = \"done\"\nissues = []\n"
         );
         let caps = parse(&text).unwrap();
-        let page = page(&caps, "MARK");
+        check_guides(&caps, &chapters()).unwrap();
+        let page = page(&caps, &chapters(), "MARK");
         check_page(&page).unwrap();
         for n in ["11", "42", "9"] {
             assert!(!page.contains(&format!("#{n}")), "{page}");
         }
-        let a = page.find("## A").unwrap();
-        let b = page.find("## B").unwrap();
-        assert!(a < b, "areas in order of first appearance");
-        let l = page.find("| L<span").unwrap();
-        assert!(l < b, "row L belongs to area A");
+        let at = |s: &str| {
+            page.find(s)
+                .unwrap_or_else(|| panic!("`{s}` not in {page}"))
+        };
+        assert!(at("## Basics") < at("## Chapter One"), "root first");
+        assert!(at("## Chapter One") < at("## Chapter Two"), "chapter order");
+        assert!(
+            !page.contains("Page two/empty") && !page.contains("## Chapter Three"),
+            "{page}"
+        );
+        // Page order inside a chapter, then file order: N and K are on p, L on q.
+        let (n, k, l) = (at("| [N]("), at("| [K]("), at("| [L]("));
+        assert!(n < k && k < l && l < at("## Chapter Two"), "{page}");
+        assert!(
+            page.contains("| [N](/guide/one/p/)<span class=\"cap-need\">Need</span> |"),
+            "{page}"
+        );
+        assert!(page.contains("| [L](/guide/one/q/)<span"), "{page}");
+        assert!(page.contains("| [M](/guide/two/r/)<span"), "{page}");
         assert!(page.contains("x \\| y"), "{page}");
         assert!(page.contains("data-level=\"in-progress\">in progress</span>"));
-        assert!(page.contains("3 capabilities: done <span class=\"cov-n\">1</span> \u{b7} in progress <span class=\"cov-n\">1</span> \u{b7} planned <span class=\"cov-n\">1</span></p>"), "{page}");
-        assert!(page.contains(
-            "data-filter=\"missing\" aria-pressed=\"false\">missing <span class=\"cov-n\">0</span>"
-        ));
+        assert!(page.contains("5 capabilities: done <span class=\"cov-n\">2</span> \u{b7} in progress <span class=\"cov-n\">1</span> \u{b7} planned <span class=\"cov-n\">1</span> \u{b7} missing <span class=\"cov-n\">1</span></p>"), "{page}");
         assert!(check_page("see #12").is_err());
     }
 
     #[test]
-    fn own_rows_are_marked_and_areas_fold() {
+    fn a_guide_that_names_no_page_fails_with_the_row() {
+        let text = format!(
+            "{ROW}status = \"done\"\nissues = []\n\n[[capability]]\nguide = \"one/nope\"\nname = \"Lost row\"\nneed = \"n\"\nreference = \"r\"\nstatus = \"done\"\nissues = []\n"
+        );
+        let caps = parse(&text).unwrap();
+        let err = format!("{:#}", check_guides(&caps, &chapters()).unwrap_err());
+        assert!(
+            err.contains("`Lost row`: `guide` is `one/nope`, which names no page"),
+            "{err}"
+        );
+        assert!(!err.contains("`N`"), "only the bad row is named: {err}");
+        // A chapter folder or a chapter title is no page.
+        let text = text.replace("one/nope", "one");
+        let err = format!(
+            "{:#}",
+            check_guides(&parse(&text).unwrap(), &chapters()).unwrap_err()
+        );
+        assert!(err.contains("`guide` is `one`"), "{err}");
+    }
+
+    #[test]
+    fn guide_json_lists_every_page_with_its_rows_in_file_order() {
+        let text = format!(
+            "{ROW}status = \"done\"\nissues = []\nnote = \"ok\"\nown = true\n\n\
+[[capability]]\nguide = \"two/r\"\nname = \"M\"\nneed = \"m\"\nreference = \"r\"\nstatus = \"planned\"\nissues = [4]\n\n\
+[[capability]]\nguide = \"one/p\"\nname = \"K\"\nneed = \"k\"\nreference = \"r\"\nstatus = \"missing\"\nissues = [3]\n"
+        );
+        let caps = parse(&text).unwrap();
+        let json = guide_json(&caps, &chapters()).unwrap();
+        let row = |name: &str, need: &str, status: &str, note: &str, own: bool| serde_json::json!({"name": name, "need": need, "status": status, "note": note, "own": own});
+        let expected = serde_json::json!({"pages": [
+            {"page": "start", "title": "Page start", "rows": []},
+            {"page": "one/p", "title": "Page one/p", "rows": [
+                row("N", "Need", "done", "ok", true),
+                row("K", "k", "missing", "", false),
+            ]},
+            {"page": "one/q", "title": "Page one/q", "rows": []},
+            {"page": "two/r", "title": "Page two/r", "rows": [row("M", "m", "planned", "", false)]},
+            {"page": "two/empty", "title": "Page two/empty", "rows": []},
+        ]});
+        // A row without a note has `null`, not an empty string.
+        let mut expected = expected;
+        expected["pages"][1]["rows"][1]["note"] = serde_json::Value::Null;
+        expected["pages"][3]["rows"][0]["note"] = serde_json::Value::Null;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&json).unwrap(),
+            expected,
+            "{json}"
+        );
+        assert!(json.ends_with("}\n"), "ends with a newline");
+        assert!(!json.contains("issues"), "{json}");
+    }
+
+    #[test]
+    fn read_guide_orders_chapters_and_pages_and_takes_titles_from_the_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = |path: &str, title: &str, order: u32| {
+            let file = dir.path().join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(
+                file,
+                format!("---\ntitle: {title}\nsidebar:\n  order: {order}\n---\n\nbody\n"),
+            )
+            .unwrap();
+        };
+        w("zeta.md", "Zeta", 2);
+        w("alpha.mdx", "Alpha", 1);
+        w("b/index.mdx", "Chapter B", 4);
+        w("b/two.mdx", "Two", 2);
+        w("b/one.mdx", "One", 1);
+        w("a/index.mdx", "Chapter A", 3);
+        w("a/only.mdx", "Only", 1);
+        let g = read_guide(dir.path()).unwrap();
+        let shape: Vec<(String, Vec<String>)> = g
+            .iter()
+            .map(|c| {
+                (
+                    c.title.clone(),
+                    c.pages.iter().map(|p| p.path.clone()).collect(),
+                )
+            })
+            .collect();
+        let s = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            shape,
+            [
+                (ROOT_TITLE.to_owned(), s(&["alpha", "zeta"])),
+                ("Chapter A".to_owned(), s(&["a/only"])),
+                ("Chapter B".to_owned(), s(&["b/one", "b/two"])),
+            ]
+        );
+        assert_eq!(g[2].pages[0].title, "One");
+        // A chapter without an index and a page without an order are errors.
+        std::fs::create_dir_all(dir.path().join("c")).unwrap();
+        let err = format!("{:#}", read_guide(dir.path()).unwrap_err());
+        assert!(err.contains("needs an index.mdx"), "{err}");
+        std::fs::remove_dir_all(dir.path().join("c")).unwrap();
+        std::fs::write(dir.path().join("a/bad.mdx"), "---\ntitle: Bad\n---\n").unwrap();
+        let err = format!("{:#}", read_guide(dir.path()).unwrap_err());
+        assert!(err.contains("no `sidebar.order`"), "{err}");
+    }
+
+    #[test]
+    fn own_rows_are_marked_and_chapters_fold() {
         let text = format!("{ROW}status = \"done\"\nissues = []\nown = true\n");
-        let page = page(&parse(&text).unwrap(), "MARK");
-        assert!(page.contains("| N <span class=\"cap-own\""), "{page}");
+        let page = page(&parse(&text).unwrap(), &chapters(), "MARK");
+        assert!(
+            page.contains("| [N](/guide/one/p/) <span class=\"cap-own\""),
+            "{page}"
+        );
         assert!(
             page.contains("<details class=\"cap-area\">\n<summary><span class=\"cov-summary"),
             "{page}"
         );
         assert!(page.contains("</details>"), "{page}");
         let plain = format!("{ROW}status = \"done\"\nissues = []\n");
-        assert!(!super::page(&parse(&plain).unwrap(), "MARK").contains("cap-own\""));
+        assert!(!super::page(&parse(&plain).unwrap(), &chapters(), "MARK").contains("cap-own\""));
     }
 
     fn arch_text(extra: &str) -> String {
@@ -603,6 +936,17 @@ mod tests {
         let root = crate::workspace_root();
         let text = std::fs::read_to_string(root.join("docs/capabilities.toml")).unwrap();
         let caps = parse(&text).unwrap();
-        check_page(&page(&caps, "MARK")).unwrap();
+        let guide = read_guide(&root.join("docs/site/src/content/docs/guide")).unwrap();
+        check_guides(&caps, &guide).unwrap();
+        check_page(&page(&caps, &guide, "MARK")).unwrap();
+        let json: serde_json::Value =
+            serde_json::from_str(&guide_json(&caps, &guide).unwrap()).unwrap();
+        let rows: usize = json["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["rows"].as_array().unwrap().len())
+            .sum();
+        assert_eq!(rows, caps.len(), "every row is on exactly one page");
     }
 }

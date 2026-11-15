@@ -1,0 +1,33 @@
+---
+// The list of the pages of a chapter with their number of capabilities by status, as plain HTML.
+// The chapter comes from the URL (`/guide/<chapter>/`).
+import { chapterPages, loadCapabilities, statusCounts } from "../lib/guide-capabilities.ts";
+
+const chapter = Astro.url.pathname.replace(/^\/guide\//, "").replace(/\/+$/, "");
+const pages = chapterPages(loadCapabilities(), chapter);
+---
+
+<ul class="guide-pages">
+  {
+    pages.map((p) => {
+      const counts = statusCounts(p.rows);
+      return (
+        <li>
+          <a href={`/guide/${p.page}/`}>{p.title}</a>
+          <span class="cov-summary not-content">
+            {p.rows.length === 0 ? (
+              "not available yet"
+            ) : (
+              <Fragment>
+                {`${p.rows.length} ${p.rows.length === 1 ? "capability" : "capabilities"}`}
+                {counts.map((c, i) => (
+                  <Fragment>{`${i === 0 ? ": " : " \u00b7 "}${c.label} `}<span class="cov-n">{c.n}</span></Fragment>
+                ))}
+              </Fragment>
+            )}
+          </span>
+        </li>
+      );
+    })
+  }
+</ul>

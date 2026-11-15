@@ -3,8 +3,10 @@ title: Querying the design
 description: Find objects by kind and name pattern, describe one object with its connections, pins, children and wires, from a flow and over the command route of sc serve.
 requires: getting-started
 sidebar:
-  order: 3
+  order: 6
 ---
+
+import GuideCapabilities from "../../../../components/GuideCapabilities.astro";
 
 Two commands answer questions about the objects of a design. `design.find` says which objects: by kind and name pattern, counted or listed in pages. `design.object` describes one object and adds the parts you ask for. The workstation asks the same two commands over the command route of `sc serve`, so what a panel shows is what these examples print. The design is the netlist and placement of [Getting started](/guide/getting-started/). The decision behind the commands is on the [design queries](/design/tools-and-ui/design-queries/) page and the fields of each kind are in the [field reference](/reference/design-fields/).
 
@@ -2143,3 +2145,5 @@ note: 12 more DRC0101 in the run record
 ## Errors
 
 A parameter outside what a command accepts (a page above 1000, a cursor past the end, an empty pattern, a part that does not apply to the kind) is `APP1415`. An object that does not exist is `APP1416`. A walk above the work budget is `APP1417`, and a name that two objects have is `APP1418`. On the route they are the statuses 400, 404 and 400 with the code in the message; `sc explain APP1415` says more.
+
+<GuideCapabilities />

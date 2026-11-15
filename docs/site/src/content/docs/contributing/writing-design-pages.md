@@ -122,7 +122,7 @@ The page text states the decision on its own; the figure helps to understand it.
 
 ## Capabilities
 
-`docs/capabilities.toml` holds one row per capability, with an area, a status (`done`, `in-progress`, `planned` or `missing`), the issues of the work and a short note. The [Capabilities](/overview/capabilities/) page is generated from it, with a status pill per row, grouped by area, with a filter.
+`docs/capabilities.toml` holds one row per capability, with the guide page that covers it, a status (`done`, `in-progress`, `planned` or `missing`), the issues of the work and a short note. The [Capabilities](/overview/capabilities/) page is generated from it, with a status pill per row, grouped by guide chapter, with a filter. Each guide page shows its own rows in the box "What works today" (`GuideCapabilities`, from `docs/site/generated/capabilities.json`).
 
 - The change that implements a capability sets its status in the same commit. This is a review rule: no check can tell that a change implements a capability.
 - `cargo xtask docs` checks the rest. A row that is not `done` names at least one issue. Issue numbers are data only: the page never shows them, and the text of a row never names an issue.

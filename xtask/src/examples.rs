@@ -194,7 +194,7 @@ pub fn diff(expected: &str, actual: &str) -> String {
 }
 
 /// The front matter value of `key` at the top level, if any.
-fn front_key<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+pub fn front_key<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     text.lines()
         .skip(1)
         .take_while(|l| *l != "---")
@@ -203,7 +203,7 @@ fn front_key<'a>(text: &'a str, key: &str) -> Option<&'a str> {
 }
 
 /// The `sidebar.order` of a page: the `order:` line under `sidebar:`, else the maximum.
-fn order_of(text: &str) -> u32 {
+pub fn order_of(text: &str) -> u32 {
     let mut in_sidebar = false;
     for l in text.lines().skip(1).take_while(|l| *l != "---") {
         if !l.starts_with(' ') {
@@ -216,39 +216,59 @@ fn order_of(text: &str) -> u32 {
 }
 
 /// A guide page: its file stem, path and `requires`.
+#[derive(Debug)]
 struct Page {
     stem: String,
     path: PathBuf,
     requires: Option<String>,
 }
 
-/// The guide pages in sidebar order.
+/// The guide pages in sidebar order: the pages at the root, then the pages of each chapter (a
+/// folder with an `index.mdx`, placed by the `sidebar.order` of its index). A page is `.md` or
+/// `.mdx`; the chapter indexes carry no examples and are left out.
 fn pages(root: &Path) -> Result<Vec<Page>> {
     let dir = root.join(GUIDE);
     let mut found = Vec::new();
-    for e in std::fs::read_dir(&dir).with_context(|| format!("cannot read {}", dir.display()))? {
-        let path = e?.path();
-        if path.extension().is_some_and(|x| x == "md") {
-            let text = std::fs::read_to_string(&path)?;
+    let mut scan = |folder: &Path, chapter: u32| -> Result<()> {
+        for e in std::fs::read_dir(folder)
+            .with_context(|| format!("cannot read {}", folder.display()))?
+        {
+            let path = e?.path();
             let stem = path
                 .file_stem()
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned();
-            let requires = front_key(&text, "requires").map(str::to_owned);
-            found.push((
-                order_of(&text),
-                stem.clone(),
-                Page {
-                    stem,
-                    path,
-                    requires,
-                },
-            ));
+            if path.is_file()
+                && path.extension().is_some_and(|x| x == "md" || x == "mdx")
+                && stem != "index"
+            {
+                let text = std::fs::read_to_string(&path)?;
+                let requires = front_key(&text, "requires").map(str::to_owned);
+                found.push((
+                    (chapter, order_of(&text), stem.clone()),
+                    Page {
+                        stem,
+                        path,
+                        requires,
+                    },
+                ));
+            }
+        }
+        Ok(())
+    };
+    scan(&dir, 0)?;
+    for e in std::fs::read_dir(&dir).with_context(|| format!("cannot read {}", dir.display()))? {
+        let path = e?.path();
+        if path.is_dir() {
+            let index = path.join("index.mdx");
+            let text = std::fs::read_to_string(&index)
+                .with_context(|| format!("cannot read {}", index.display()))?;
+            scan(&path, order_of(&text).max(1))?;
         }
     }
-    found.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
-    let list: Vec<Page> = found.into_iter().map(|(_, _, p)| p).collect();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    let list: Vec<Page> = found.into_iter().map(|(_, p)| p).collect();
     for (i, p) in list.iter().enumerate() {
         if let Some(r) = &p.requires
             && !list[..i].iter().any(|q| &q.stem == r)
@@ -901,6 +921,47 @@ mod tests {
         assert!(
             pages(dir.path()).is_err(),
             "b requires a, which now comes later"
+        );
+    }
+
+    #[test]
+    fn chapters_follow_the_root_pages_and_mdx_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let guide = dir.path().join(GUIDE);
+        let w = |rel: &str, order: u32, req: &str| {
+            let file = guide.join(rel);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(
+                file,
+                format!("---\ntitle: t\n{req}sidebar:\n  order: {order}\n---\n"),
+            )
+            .unwrap();
+        };
+        w("start.md", 1, "");
+        w("late/index.mdx", 5, "");
+        w("late/z.mdx", 1, "requires: first\n");
+        w("early/index.mdx", 3, "");
+        w("early/first.mdx", 9, "requires: start\n");
+        let stems: Vec<String> = pages(dir.path())
+            .unwrap()
+            .into_iter()
+            .map(|p| p.stem)
+            .collect();
+        assert_eq!(
+            stems,
+            ["start", "first", "z"],
+            "no index page, chapters by index order"
+        );
+        w("early/index.mdx", 7, "");
+        let err = format!("{:#}", pages(dir.path()).unwrap_err());
+        assert!(
+            err.contains("z: requires first, which is not an earlier page"),
+            "{err}"
+        );
+        std::fs::remove_file(guide.join("late/index.mdx")).unwrap();
+        assert!(
+            pages(dir.path()).is_err(),
+            "a chapter folder needs its index"
         );
     }
 

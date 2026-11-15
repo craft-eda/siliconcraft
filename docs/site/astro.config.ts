@@ -8,11 +8,13 @@ import { fileURLToPath } from "node:url";
 import { citations } from "./src/plugins/citations.ts";
 import { codeLinks } from "./src/plugins/codes.ts";
 import { math } from "./src/plugins/math.ts";
+import { guideSidebar } from "./src/lib/guide-tree.ts";
 
 export default defineConfig({
   site: "https://siliconcraft.doc.zaruba.email",
   redirects: {
     "/": "/overview/",
+    "/guide/querying-the-design/": "/guide/working/querying-the-design/",
     "/benchmarks/corpus-synth-asap7/": "/benchmarks/corpus-synth/",
     "/benchmarks/corpus-pnr/": "/benchmarks/corpus-placement/",
     "/benchmarks/corpus-pnr-asap7/": "/benchmarks/corpus-placement/",
@@ -52,7 +54,8 @@ export default defineConfig({
       ],
       sidebar: [
         { label: "Overview", items: [{ autogenerate: { directory: "overview" } }] },
-        { label: "Guide", items: [{ autogenerate: { directory: "guide" } }] },
+        // The pages and the chapter titles come from the folder (`src/lib/guide-tree.ts`).
+        { label: "Guide", items: guideSidebar(fileURLToPath(new URL("./src/content/docs/guide", import.meta.url))) as never },
         {
           label: "Benchmarks",
           items: [

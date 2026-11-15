@@ -160,6 +160,10 @@ fn orphaned_pages(config: &str, pages: &[String]) -> Vec<String> {
     // Only the sidebar counts: a redirect or a commented entry does not list a page.
     let sidebar = config.find("sidebar:").map_or("", |i| &config[i..]);
     let code = strip_comments(sidebar);
+    // `guideSidebar()` lists every page of the guide from the folder.
+    if code.contains("guideSidebar(") {
+        dirs.push("guide".to_owned());
+    }
     let mut rest = code.as_str();
     while let Some(i) = rest.find(['"', '\'']) {
         let quote = rest[i..].chars().next().unwrap_or('"');
@@ -190,6 +194,9 @@ fn orphaned_pages(config: &str, pages: &[String]) -> Vec<String> {
         .cloned()
         .collect()
 }
+
+/// The folder of the guide pages, relative to `docs/site`.
+const GUIDE_DIR: &str = "src/content/docs/guide";
 
 fn site_dir(root: &Path) -> PathBuf {
     root.join("docs/site")
@@ -252,7 +259,9 @@ fn generate(root: &Path, cli: &Command) -> Result<()> {
     let codes = codelinks::table();
     codelinks::check(&docs, &codes, MARKER)?;
     let caps = capabilities::parse(&read("docs/capabilities.toml")?)?;
-    let caps_page = capabilities::page(&caps, MARKER);
+    let guide = capabilities::read_guide(&site_dir(root).join(GUIDE_DIR))?;
+    capabilities::check_guides(&caps, &guide)?;
+    let caps_page = capabilities::page(&caps, &guide, MARKER);
     capabilities::check_page(&caps_page)?;
     let keys: Vec<String> = references.keys().cloned().collect();
     let archs =
@@ -285,6 +294,9 @@ fn generate(root: &Path, cli: &Command) -> Result<()> {
     let benchmarks_json = generated.join("benchmarks.json");
     std::fs::write(&benchmarks_json, crate::benchmarks::generate(root)?)
         .with_context(|| format!("cannot write {}", benchmarks_json.display()))?;
+    let capabilities_json = generated.join("capabilities.json");
+    std::fs::write(&capabilities_json, capabilities::guide_json(&caps, &guide)?)
+        .with_context(|| format!("cannot write {}", capabilities_json.display()))?;
     write_pages(&coverage_out, &coverage_pages)?;
     let caps_path = docs.join("overview/capabilities.md");
     std::fs::write(&caps_path, caps_page)
@@ -1067,7 +1079,7 @@ fn design_fields_page() -> String {
 properties below; `design.object` lists the fields of its kind under `fields`, each a name and a \
 text value. A field that does not apply to the object (a position of an unplaced instance) is \
 absent. A reference is the kind and the name, for example `inst:u0` (see [querying the \
-design](/guide/querying-the-design/)).\n\n## Base properties\n\n| Name | Type | Meaning |\n|---|---|---|\n",
+design](/guide/working/querying-the-design/)).\n\n## Base properties\n\n| Name | Type | Meaning |\n|---|---|---|\n",
     );
     for (name, ty, doc) in model::BASE {
         let _ = writeln!(out, "| `{name}` | `{ty}` | {} |", escape(doc));
@@ -1446,6 +1458,25 @@ mod tests {
         let mut out = Vec::new();
         collect_pages(base, base, &mut out).unwrap();
         assert_eq!(out, ["_hidden/b", "design/a"]);
+    }
+
+    #[test]
+    fn the_guide_function_lists_the_guide_pages() {
+        let pages = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let with = r#"sidebar: [ { label: "Guide", items: guideSidebar(dir) } ]"#;
+        let all = pages(&[
+            "guide/concepts",
+            "guide/synthesis/mapping",
+            "guide/synthesis",
+        ]);
+        assert_eq!(orphaned_pages(with, &all), [] as [String; 0]);
+        let commented = r"sidebar: [ // guideSidebar(dir)
+        ]";
+        assert_eq!(orphaned_pages(commented, &all), all);
+        assert_eq!(
+            orphaned_pages(with, &pages(&["guidebook/x"])),
+            ["guidebook/x"]
+        );
     }
 
     #[test]

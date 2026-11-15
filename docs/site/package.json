@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "astro dev",
     "build": "astro build",
-    "test": "node --test test/citations.test.ts test/codes.test.ts test/benchmarks.test.ts test/bench-runtime.test.ts test/bench-sections.test.ts test/bench-compare.test.ts test/bench-watchlist.test.ts test/math.test.ts"
+    "test": "node --test test/citations.test.ts test/codes.test.ts test/benchmarks.test.ts test/bench-runtime.test.ts test/bench-sections.test.ts test/bench-compare.test.ts test/bench-watchlist.test.ts test/guide.test.ts test/math.test.ts"
   },
   "dependencies": {
     "@astrojs/mdx": "8.0.3",

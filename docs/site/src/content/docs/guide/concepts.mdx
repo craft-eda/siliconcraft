@@ -6,6 +6,8 @@ sidebar:
   order: 2
 ---
 
+import GuideCapabilities from "../../../components/GuideCapabilities.astro";
+
 The terms are defined in the [glossary](/reference/glossary/). This page shows how they fit together.
 
 ## Session
@@ -102,3 +104,5 @@ A compiled library (`.sclib`) is built once from Liberty and LEF by `lib.build`,
 - The body digest is the identity of the library. Designs and checkpoint hashes name a library by it. The same bytes give the same digest across tool builds.
 
 A library set is the libraries a design uses for one corner, named by their body digests. A design takes one library set and one netlist. A Bookshelf design has no cell library, so `io.read_bookshelf` builds a synthetic library from its masters. See [library identity](/design/library-and-delay/library-identity/), [library sets](/design/library-and-delay/library-sets/) and [sc-libbuild](/crates/sc-libbuild/).
+
+<GuideCapabilities />
