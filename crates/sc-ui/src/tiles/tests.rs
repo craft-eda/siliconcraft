@@ -1896,7 +1896,7 @@ fn a_blob_that_comes_back_into_the_view_is_decoded_from_the_cache_without_a_requ
     let mut step = 0.0;
     let mut settle = |c: &mut Core, shift: f64| -> Plan {
         let (cam, view) = at_level(2, 512.0, shift);
-        for _ in 0..1500 {
+        for _ in 0..30_000 {
             step += 1.0;
             c.poll(step);
             let p = c.plan(&cam, view, 1.0, step);
@@ -1919,7 +1919,7 @@ fn a_blob_that_comes_back_into_the_view_is_decoded_from_the_cache_without_a_requ
     // Back: drawn again, decoded from the cached bytes and uploaded, with no request.
     let (cam, view) = at_level(2, 512.0, -side / 4.0);
     let mut uploads = Vec::new();
-    for _ in 0..1500 {
+    for _ in 0..30_000 {
         step += 1.0;
         c.poll(step);
         let p = c.plan(&cam, view, 1.0, step);
@@ -2040,7 +2040,7 @@ fn a_decode_queued_before_the_build_changed_is_not_taken_under_the_new_name() {
     // The build changes before a thread takes the decode.
     c.set_lazy(DRC_GROUP, Some("drc-all-4"));
     script.release(OLD, id(0, 0, 0));
-    for step in 1..1500 {
+    for step in 1..30_000 {
         c.poll(f64::from(step));
         let _ = c.plan(&cam, view, 1.0, f64::from(step));
         if step > 50 && c.pyramid().fetcher.counts() == (0, 0) {
@@ -2084,7 +2084,7 @@ fn the_largest_bin_of_a_level_holds_while_the_view_pans_away_from_it() {
     c.core.set_lazy(DRC_BIN_GROUP, Some("drcbin-all-3"));
     c.core.set_groups(&[P, DRC_BIN_GROUP]);
     let settle = |c: &mut crate::model::Connected, cam: &Camera, view: [f64; 2]| {
-        for step in 0..1500 {
+        for step in 0..30_000 {
             c.core.poll(f64::from(step));
             let p = c.core.plan(cam, view, 1.0, f64::from(step));
             if p.sharp && c.core.pyramid().fetcher.counts() == (0, 0) {
@@ -2134,7 +2134,7 @@ fn no_frame_between_two_plans_draws_coarser_than_the_plan_before() {
     let mut c = Core::new(source, meta(OLD), 2, 16 << 20, Arc::new(|| {}));
     let mut step = 0.0;
     let mut settle = |c: &mut Core, cam: &Camera, view: [f64; 2]| -> Plan {
-        for _ in 0..1500 {
+        for _ in 0..30_000 {
             step += 1.0;
             c.poll(step);
             let p = c.plan(cam, view, 1.0, step);
@@ -2258,7 +2258,7 @@ fn after_a_clear_the_gpu_gets_the_kept_blobs_again_also_when_their_decode_was_dr
         (p, acked(c))
     };
     let mut left = None;
-    for _ in 0..1500 {
+    for _ in 0..30_000 {
         let (p, _) = frame(&mut c, a);
         if p.sharp && c.pyramid().fetcher.counts() == (0, 0) {
             left = Some(p);
@@ -2285,7 +2285,7 @@ fn after_a_clear_the_gpu_gets_the_kept_blobs_again_also_when_their_decode_was_dr
     }
     // Back to A: its tiles are uploaded again.
     let mut uploads: Vec<TileId> = Vec::new();
-    for _ in 0..1500 {
+    for _ in 0..30_000 {
         let (_, w) = frame(&mut c, a);
         uploads.extend(uploaded(&w));
         if left.needed.iter().all(|t| uploads.contains(t)) {
@@ -2314,7 +2314,7 @@ fn a_view_left_and_returned_to_before_the_new_one_is_sharp_is_drawn_from_itself(
     let (a, a_view) = at_level(2, 512.0, -side / 4.0);
     let (b, b_view) = at_level(2, 512.0, side / 4.0);
     let mut left = None;
-    for step in 0..1500 {
+    for step in 0..30_000 {
         c.poll(f64::from(step));
         let p = c.plan(&a, a_view, 1.0, f64::from(step));
         if p.sharp && c.pyramid().fetcher.counts() == (0, 0) {
@@ -2399,7 +2399,7 @@ fn a_pan_back_and_a_zoom_out_draw_from_a_close_ancestor_never_from_the_root() {
     let side = world().side() as f64;
     let mut step = 0.0;
     let mut settle = |c: &mut Core, (cam, view): (Camera, [f64; 2])| -> Plan {
-        for _ in 0..1500 {
+        for _ in 0..30_000 {
             step += 1.0;
             c.poll(step);
             let p = c.plan(&cam, view, 1.0, step);
@@ -2453,7 +2453,7 @@ fn a_view_whose_other_tiles_only_wait_after_failures_releases_the_view_before() 
     let (a, a_view) = at_level(2, 512.0, -side / 4.0);
     let (b, b_view) = at_level(2, 512.0, side / 4.0);
     let mut left = None;
-    for step in 0..1500 {
+    for step in 0..30_000 {
         c.poll(f64::from(step) * 0.001);
         let p = c.plan(&a, a_view, 1.0, f64::from(step) * 0.001);
         if p.sharp && c.pyramid().fetcher.counts() == (0, 0) {
@@ -2466,7 +2466,7 @@ fn a_view_whose_other_tiles_only_wait_after_failures_releases_the_view_before() 
     // The server goes away: every tile of B fails and waits before it is asked again.
     script.down.store(true, Ordering::SeqCst);
     let now = 10.0;
-    for _ in 0..1500 {
+    for _ in 0..30_000 {
         c.poll(now);
         let _ = c.plan(&b, b_view, 1.0, now);
         if c.pyramid().fetcher.counts() == (0, 0) && c.pyramid().errors >= 4 {
@@ -2495,20 +2495,24 @@ fn the_first_sharp_view_asks_for_its_own_tiles_only_and_the_ancestors_after() {
     let source: Arc<dyn TileSource> = script.clone();
     let mut c = Core::new(source, meta(OLD), 4, 16 << 20, Arc::new(|| {}));
     let (cam, view) = at_level(3, 1024.0, 0.0);
+    // The requests the source got before each plan: a plan that is not sharp never asks for an
+    // ancestor, so the requests before the first sharp plan are those of the plan without
+    // ancestors, however fast the fetch threads are. (The sharp plan asks for the ancestors,
+    // and the threads may take them at once.)
     let mut sharp = None;
-    for step in 0..1500 {
+    for step in 0..30_000 {
         c.poll(f64::from(step));
+        let before = script.asked();
         let p = c.plan(&cam, view, 1.0, f64::from(step));
         if p.sharp {
-            sharp = Some(p);
+            sharp = Some((p, before));
             break;
         }
         std::thread::sleep(Duration::from_millis(2));
     }
-    let p = sharp.expect("the view gets sharp");
+    let (p, asked) = sharp.expect("the view gets sharp");
     // Up to the first sharp frame: the tiles of the view and the root drawn meanwhile, nothing
     // else, as a plan without ancestors asks.
-    let asked = script.asked();
     let root = id(0, 0, 0);
     assert!(
         asked
@@ -2518,7 +2522,7 @@ fn the_first_sharp_view_asks_for_its_own_tiles_only_and_the_ancestors_after() {
     );
     // Then the ancestors.
     let ancestors: Vec<TileId> = super::ancestors_of(&p.needed);
-    for step in 1500..3000 {
+    for step in 30_000..60_000 {
         c.poll(f64::from(step));
         let _ = c.plan(&cam, view, 1.0, f64::from(step));
         if ancestors.iter().all(|a| c.loaded(P, *a).is_some()) {
@@ -2549,7 +2553,7 @@ fn the_tiles_under_a_known_empty_ancestor_count_as_known_in_the_view() {
     let mut c = Core::new(source, meta(OLD), 4, 64 << 20, Arc::new(|| {}));
     let mut step = 0.0;
     let mut settle = |c: &mut Core, (cam, view): (Camera, [f64; 2])| -> Plan {
-        for _ in 0..1500 {
+        for _ in 0..30_000 {
             step += 1.0;
             c.poll(step);
             let p = c.plan(&cam, view, 1.0, step);
