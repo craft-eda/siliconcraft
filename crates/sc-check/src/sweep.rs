@@ -356,6 +356,8 @@ struct Miter<'a> {
     enc: Encoder,
     /// Calls since the last restart.
     calls: u32,
+    /// The restarts so far.
+    restarts: u32,
     /// The gates of both circuits by their structure.
     hash: Strash,
     /// Per node of each circuit (by local number): its place in the topological order.
@@ -443,6 +445,7 @@ impl Miter<'_> {
             s.reset();
             self.enc.forget();
             self.calls = 0;
+            self.restarts += 1;
         }
     }
 
@@ -1152,6 +1155,7 @@ fn check_once(
         irs: (ira, irb),
         enc: Encoder::new(Arc::clone(&ix_a), Arc::clone(&ix_b)),
         calls: 0,
+        restarts: 0,
         hash: Strash::new(),
         pos: (places(&ix_a, &ta), places(&ix_b, &tb)),
     };
@@ -1169,7 +1173,8 @@ fn check_once(
         "check_sweep",
         sweep_nodes = tb.len(),
         sat_calls = tracing::field::Empty,
-        hinted = tracing::field::Empty
+        hinted = tracing::field::Empty,
+        restarts = tracing::field::Empty
     )
     .entered();
     let mut sat_calls = 0u32;
@@ -1392,11 +1397,13 @@ fn check_once(
 
     sweep_span.record("sat_calls", sat_calls);
     sweep_span.record("hinted", hinted);
+    sweep_span.record("restarts", miter.restarts);
     drop(sweep_span);
     let out_span = tracing::info_span!(
         "check_outputs",
         outputs = pairs.outputs.len(),
-        escalated = tracing::field::Empty
+        escalated = tracing::field::Empty,
+        restarts = tracing::field::Empty
     )
     .entered();
     // The output pairs.
@@ -1463,6 +1470,7 @@ fn check_once(
         )?
     };
     out_span.record("escalated", escalated);
+    out_span.record("restarts", miter.restarts);
     drop(out_span);
     replay(
         (ira, &ix_a, &ta, &cut_a),
@@ -2107,6 +2115,7 @@ mod tests {
                 irs: (&a.0, &b.0),
                 enc: Encoder::new(Arc::clone(&ix_a), Arc::clone(&ix_b)),
                 calls: 0,
+                restarts: 0,
                 hash: Strash::new(),
                 pos: (
                     places(&ix_a, &check_cut(&a.0, &ix_a, &cut(0), &pats).unwrap()),
@@ -2199,6 +2208,7 @@ mod tests {
             irs: (&ia, &ib),
             enc: Encoder::new(Arc::clone(&ix_a), Arc::clone(&ix_b)),
             calls: 0,
+            restarts: 0,
             hash: Strash::new(),
             pos: (
                 places(&ix_a, &check_cut(&ia, &ix_a, &cut(0), &pats).unwrap()),

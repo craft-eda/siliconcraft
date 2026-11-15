@@ -168,11 +168,32 @@ fn a_too_small_share_of_the_allowance_gives_chk0002() {
     let ir = design_ir(false);
     let db = mapped(&ir);
     let snap = db.snapshot();
-    // No conflict in the first pass; the escalation rounds (2, 4, ... conflicts a call) need
-    // about 150 conflicts in all for this design: 128 do not decide it whole, 160 do. The
-    // allowance of the module divided over its units leaves each unit too little.
+    let whole = |allowance: u64| {
+        let o = CheckOpts {
+            escalation: allowance,
+            ..opts(0)
+        };
+        check_units_with(&ir, &snap.design, u64::MAX, &o).is_ok()
+    };
+    // The smallest allowance that decides the whole module (no conflict in the first pass, so
+    // every output needs the escalation): the least value of a search that doubles, then halves.
+    let mut hi = 1u64;
+    while !whole(hi) {
+        hi *= 2;
+        assert!(hi <= 1 << 20, "the whole module is never decided");
+    }
+    let (mut lo, mut hi) = (hi / 2, hi);
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2;
+        if whole(mid) {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    // At that allowance the share of each unit is too little.
     let o = CheckOpts {
-        escalation: 160,
+        escalation: hi,
         ..opts(0)
     };
     check_units_with(&ir, &snap.design, u64::MAX, &o).unwrap_or_else(|d| panic!("{d:#?}"));
