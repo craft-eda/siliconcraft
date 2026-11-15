@@ -19,6 +19,68 @@ pub(crate) fn io_error(what: &str, path: &Path, e: &std::io::Error) -> Diagnosti
     )
 }
 
+/// The RTL files of the design (logical path and text), for sinks that draw source snippets.
+#[derive(Clone, Debug)]
+pub struct RtlText(sc_frontend::rtl::Rtl);
+
+impl RtlText {
+    /// The RTL of the latest design of `db`, if it holds any.
+    #[must_use]
+    pub fn of(db: &sc_db::Db) -> Option<RtlText> {
+        let snap = db.snapshot();
+        snap.design
+            .ext::<sc_frontend::rtl::Rtl>(&sc_frontend::rtl::RTL)
+            .map(|r| RtlText(r.clone()))
+    }
+
+    /// Files given as (logical path, text), for tests of sinks. `None` if a path is not a
+    /// logical path.
+    #[must_use]
+    pub fn from_files(files: Vec<(String, String)>) -> Option<RtlText> {
+        sc_frontend::rtl::Rtl::new(sc_frontend::rtl::RtlInput {
+            sources: files,
+            headers: Vec::new(),
+            include_dirs: Vec::new(),
+            defines: Vec::new(),
+            unit: sc_frontend::exchange::bundle::CompilationUnit::Single,
+        })
+        .ok()
+        .map(RtlText)
+    }
+
+    /// The text of the file with the logical path `path`.
+    #[must_use]
+    pub fn text(&self, path: &str) -> Option<&str> {
+        self.0.text(path)
+    }
+
+    /// Whether `other` holds the same files.
+    #[must_use]
+    pub fn same(&self, other: &RtlText) -> bool {
+        self.0.content_eq(&other.0)
+    }
+}
+
+/// Hands the RTL of `db` to every sink, if a diagnostic of `events` has a span. The look-up
+/// is per batch, never per diagnostic.
+pub(crate) fn offer_rtl(db: &sc_db::Db, events: &[Event], sinks: &mut [Box<dyn Sink>]) {
+    let spans = events.iter().any(|e| match &e.body {
+        sc_api::event::EventBody::Diagnostic { diagnostic, .. } => diagnostic
+            .locations
+            .iter()
+            .any(|l| matches!(l, sc_api::diag::Location::Span { .. })),
+        _ => false,
+    });
+    if !spans {
+        return;
+    }
+    if let Some(rtl) = RtlText::of(db) {
+        for s in sinks {
+            s.rtl(&rtl);
+        }
+    }
+}
+
 /// Receives the events and metrics of a run, in order.
 pub trait Sink {
     /// Takes a batch of events.
@@ -29,6 +91,10 @@ pub trait Sink {
     fn events(&mut self, _events: &[Event]) -> Result<(), Diagnostic> {
         Ok(())
     }
+
+    /// Takes the RTL of the design, before the events of a step that has a diagnostic with a
+    /// span. The paths of those spans are logical paths into these files.
+    fn rtl(&mut self, _rtl: &RtlText) {}
 
     /// Takes a batch of metrics.
     ///

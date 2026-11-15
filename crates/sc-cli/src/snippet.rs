@@ -8,6 +8,7 @@ use std::ops::Range;
 
 use ariadne::{Color, Config, IndexType, Label, Report, ReportKind, Source};
 use sc_api::diag::{Diagnostic, Location};
+use sc_app::sink::RtlText;
 
 /// A source file, read once.
 enum Cached {
@@ -23,10 +24,12 @@ enum Cached {
 ///
 /// A `Span` location is drawn with the source line and a caret. If the file is not UTF-8 or the
 /// span does not fit it, the text is `file:line:col` counted in bytes. If the file cannot be
-/// read, it is the byte range. Every file is read once.
+/// read, it is the byte range. Every file is read once. A path that the RTL of the design
+/// holds (a logical path, see [`Snippets::set_rtl`]) takes its text from there, never from disk.
 #[derive(Default)]
 pub struct Snippets {
     sources: HashMap<String, Cached>,
+    rtl: Option<RtlText>,
 }
 
 impl std::fmt::Debug for Snippets {
@@ -50,16 +53,30 @@ impl Snippets {
         Self::default()
     }
 
+    /// Takes the RTL of the design. Its files are looked up first; the cache is dropped only
+    /// when the files differ from those held before.
+    pub fn set_rtl(&mut self, rtl: &RtlText) {
+        if self.rtl.as_ref().is_some_and(|old| old.same(rtl)) {
+            return;
+        }
+        self.sources.clear();
+        self.rtl = Some(rtl.clone());
+    }
+
     fn source(&mut self, file: &str) -> &Cached {
-        self.sources
-            .entry(file.to_owned())
-            .or_insert_with(|| match std::fs::read(file) {
+        let rtl = &self.rtl;
+        self.sources.entry(file.to_owned()).or_insert_with(|| {
+            if let Some(text) = rtl.as_ref().and_then(|r| r.text(file)) {
+                return Cached::Text(Source::from(text.to_owned()));
+            }
+            match std::fs::read(file) {
                 Err(_) => Cached::Missing,
                 Ok(bytes) => match String::from_utf8(bytes) {
                     Ok(text) => Cached::Text(Source::from(text)),
                     Err(e) => Cached::Bytes(e.into_bytes()),
                 },
-            })
+            }
+        })
     }
 
     /// The text of one location, ending in a newline. With `color` the snippets use ANSI
@@ -262,6 +279,31 @@ mod tests {
             assert!(out.contains("`-- here"), "{out}");
             assert!(!out.contains("Error"), "{out}");
         }
+    }
+
+    #[test]
+    fn rtl_paths_take_their_text_from_the_design() {
+        let file = "CC/src/g.sv";
+        let rtl = RtlText::from_files(vec![(
+            file.into(),
+            "module g;\n  if (1) begin end\nendmodule\n".into(),
+        )])
+        .unwrap();
+        let d = span(file, 12, 18);
+        // without the design the path is not on disk: the byte range
+        assert_eq!(render(&d), format!("  --> {file} bytes 12..18\n"));
+        let mut s = Snippets::new();
+        s.set_rtl(&rtl);
+        let out = s.locations(&d, false);
+        assert!(out.contains(&format!(",-[ {file}:2:3 ]")), "{out}");
+        assert!(out.contains("if (1) begin end"), "{out}");
+        assert!(!out.contains("bytes"), "{out}");
+        // a path that the design does not hold still comes from disk
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("a.sdc");
+        std::fs::write(&path, "abc\n").unwrap();
+        let f = path.to_str().unwrap();
+        assert!(s.locations(&span(f, 1, 2), false).contains("abc"));
     }
 
     #[test]

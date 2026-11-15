@@ -1364,3 +1364,44 @@ fn a_run_writes_phases_json_unless_no_phases_is_given() {
     assert!(off.join("config.lock").is_file());
     assert!(!off.join("phases.json").exists());
 }
+
+/// An RTL diagnostic with a span is drawn with the file and the line of the text that
+/// `rtl.read` stored under its logical path (`CC/...`), not with the bytes of the span.
+#[test]
+#[ignore = "needs the pinned tools of nix develop .#synth"]
+fn rtl_diagnostics_have_snippets_from_the_stored_text() {
+    let d = tempfile::tempdir().unwrap();
+    let src = d.path().join("src");
+    std::fs::create_dir(&src).unwrap();
+    write(
+        &src,
+        "g.sv",
+        "module g(input logic a, output logic y);\n  if (1) begin\n    assign y = a;\n  end\nendmodule\n",
+    );
+    let flow = write(
+        d.path(),
+        "f.toml",
+        &format!(
+            "[[step]]\npath = \"read\"\ncommand = \"rtl.read\"\nparams = {{ sources = [\"{0}/g.sv\"], roots = [\"CC={0}\"], compilation_unit = \"single\" }}\n\n[[step]]\npath = \"elab\"\ncommand = \"synth.elaborate\"\nparams = {{ top = [\"g\"] }}\n",
+            src.display()
+        ),
+    );
+    let (err, build) = (Buf::default(), known());
+    let args = ["sc", "run", flow.as_str()].map(Into::into).to_vec();
+    let code = sc_cli::run(
+        registry(&build),
+        build,
+        sc_worker::Workers::from_env(),
+        false,
+        args,
+        Box::new(Buf::default()),
+        Box::new(err.clone()),
+    );
+    let err = err.text();
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("RTL0402"), "{err}");
+    assert!(err.contains("CC/g.sv:2:"), "{err}");
+    assert!(err.contains("if (1) begin"), "{err}");
+    assert!(!err.contains("bytes"), "{err}");
+    assert!(!err.contains(src.to_str().unwrap()), "{err}");
+}

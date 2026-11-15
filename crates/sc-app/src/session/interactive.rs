@@ -587,6 +587,7 @@ impl Session {
             })
             .collect();
         let mut sink_error = None;
+        crate::sink::offer_rtl(&self.ctx.db, &out.events, sinks);
         for sink in sinks {
             for result in [sink.events(&out.events), sink.metrics(&out.metrics)] {
                 if let Err(d) = result

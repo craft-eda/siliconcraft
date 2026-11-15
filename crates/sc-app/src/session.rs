@@ -874,6 +874,7 @@ impl Session {
             // Every sink gets the batch; the first error is returned afterwards, so a failing
             // file sink does not hide the lines of the step from the others.
             let mut first = Ok(());
+            crate::sink::offer_rtl(&self.ctx.db, &out.events, sinks);
             for s in sinks.iter_mut() {
                 for r in [s.events(&out.events), s.metrics(&out.metrics)] {
                     if let Err(e) = r

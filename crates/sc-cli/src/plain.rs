@@ -445,6 +445,10 @@ impl<W: Write> PlainOut<W> {
 }
 
 impl<W: Write> Sink for PlainOut<W> {
+    fn rtl(&mut self, rtl: &sc_app::sink::RtlText) {
+        self.snippets.set_rtl(rtl);
+    }
+
     fn events(&mut self, events: &[Event]) -> Result<(), Diagnostic> {
         self.flush_pending(&[])?;
         if events

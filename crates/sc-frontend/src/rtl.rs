@@ -326,6 +326,14 @@ impl Rtl {
             .collect()
     }
 
+    /// The text of the file with the logical path `path`.
+    #[must_use]
+    pub fn text(&self, path: &str) -> Option<&str> {
+        (0..self.files_path.len())
+            .find(|&i| self.string(*self.files_path.get(i)) == path)
+            .map(|i| self.string(*self.files_text.get(i)))
+    }
+
     /// The include directories in search order.
     #[must_use]
     pub fn include_dirs(&self) -> Vec<&str> {
