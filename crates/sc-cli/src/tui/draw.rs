@@ -1169,16 +1169,17 @@ mod tests {
         assert!(!rows.iter().any(|r| r.contains('\x1b')), "{rows:?}");
     }
 
+    #[cfg(feature = "highlight")]
     #[test]
     fn the_source_row_of_an_rtl_snippet_has_syntax_styles() {
         use sc_api::diag::{Code, Location};
         let t = tempfile::tempdir().unwrap();
         let path = t.path().join("g.sv");
-        std::fs::write(&path, "module g;\n  wire w = 8'hFF;\nendmodule\n").unwrap();
+        std::fs::write(&path, "module g;\n  assign w = 8'hFF;\nendmodule\n").unwrap();
         let diag = Diagnostic::new(Code::warning("RTL0402"), "w").at(Location::Span {
             file: path.to_str().unwrap().to_owned(),
             start: 12,
-            end: 16,
+            end: 18,
         });
         let lines = history_lines(&HistoryItem::Diag(Box::new(diag)), 80);
         let span = |text: &str| {
@@ -1188,13 +1189,13 @@ mod tests {
                 .find(|s| s.content == text)
                 .unwrap_or_else(|| panic!("no span {text}"))
         };
-        let keyword = span("wire");
+        let keyword = span("assign");
         assert_eq!(keyword.style.fg, Some(Color::Magenta));
         assert!(keyword.style.add_modifier.contains(Modifier::BOLD));
-        assert_eq!(span("8'hFF").style.fg, Some(Color::Cyan));
+        assert_eq!(span("8").style.fg, Some(Color::Cyan));
         let rows: Vec<String> = lines.iter().map(row_text).collect();
         assert!(
-            rows.iter().any(|r| r.contains("2 |   wire w = 8'hFF;")),
+            rows.iter().any(|r| r.contains("2 |   assign w = 8'hFF;")),
             "{rows:?}"
         );
     }

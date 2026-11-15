@@ -12,13 +12,13 @@ use annotate_snippets::{AnnotationKind, Level, Renderer, Snippet};
 use sc_api::diag::{Diagnostic, Location, Severity};
 use sc_app::sink::RtlText;
 
-use crate::highlight::{self, Class};
+use crate::highlight::{self, Class, Classes};
 
 /// A source file, read once.
 enum Cached {
     /// Valid UTF-8, with the coloured ranges of an RTL file once they were asked for (`None`
     /// inside: the file gets no colours).
-    Text(String, OnceCell<Option<Vec<(Range<usize>, Class)>>>),
+    Text(String, OnceCell<Option<Classes>>),
     /// Readable but not UTF-8.
     Bytes(Vec<u8>),
     /// Could not be read.
@@ -222,7 +222,7 @@ fn colour_line(line: &str, base: usize, classes: &[(Range<usize>, Class)]) -> St
                 next += 1;
             }
             if next < classes.len() && classes[next].0.start <= at {
-                out.push_str(&format!("\x1b[{}m", classes[next].1.sgr()));
+                let _ = write!(out, "\x1b[{}m", classes[next].1.sgr());
                 open = Some(next);
                 next += 1;
             }
@@ -240,7 +240,7 @@ fn colour_line(line: &str, base: usize, classes: &[(Range<usize>, Class)]) -> St
 }
 
 /// [`colour_line`] for the tests of the highlighter.
-#[cfg(test)]
+#[cfg(all(test, feature = "highlight"))]
 pub(crate) fn colour_line_for_test(
     line: &str,
     base: usize,
@@ -388,7 +388,7 @@ mod tests {
     #[test]
     fn layout_is_that_of_rustc() {
         let src = "module g;\n\tparameter int x = 'é' + (a ? $clog2(n) : 1'd1),\nend\n";
-        let start = src.find("(a ?").unwrap() as u32;
+        let start = u32::try_from(src.find("(a ?").unwrap()).unwrap();
         let out = render_rtl(src, start, start + 17, Severity::Warning, false);
         assert_eq!(
             out,
@@ -461,11 +461,28 @@ mod tests {
         s.locations(&d, color)
     }
 
+    /// Without the feature `highlight` the source row has no escapes while the gutter has.
+    #[cfg(not(feature = "highlight"))]
+    #[test]
+    fn without_the_feature_the_source_row_has_no_colours() {
+        let start = u32::try_from(STUB.find("(NumWords > 32").unwrap()).unwrap();
+        let out = render_file("C/m.sv", STUB, start, start + 16, true);
+        let rows: Vec<&str> = out.lines().collect();
+        assert!(rows[2].contains("\x1b[1m\x1b[94m|\x1b[0m"), "{:?}", rows[2]);
+        let source = rows[2].split_once("|\x1b[0m ").unwrap().1;
+        assert!(!source.contains('\x1b'), "{source:?}");
+        assert!(
+            source.starts_with("    parameter int unsigned"),
+            "{source:?}"
+        );
+    }
+
     /// The source text of an RTL snippet is coloured, and nothing else changes: the text and
     /// the caret row are the same bytes as without the highlighter (a file that is not RTL).
+    #[cfg(feature = "highlight")]
     #[test]
     fn the_source_row_is_coloured_and_the_carets_do_not_move() {
-        let start = STUB.find("(NumWords > 32").unwrap() as u32;
+        let start = u32::try_from(STUB.find("(NumWords > 32").unwrap()).unwrap();
         let end = start + 16;
         let rtl = render_file("C/m.sv", STUB, start, end, true);
         let plain_file = render_file("C/m.txt", STUB, start, end, true);
@@ -478,7 +495,7 @@ mod tests {
         assert_ne!(a[2], b[2], "the source row has colours");
         assert_eq!(strip(&a[2]), strip(&b[2]));
         assert!(a[2].contains("\x1b[1;35mparameter\x1b[0m"), "{:?}", a[2]);
-        assert!(a[2].contains("\x1b[36m32'd1\x1b[0m"), "{:?}", a[2]);
+        assert!(a[2].contains("\x1b[36m32\x1b[0m'd1"), "{:?}", a[2]);
         assert!(a[2].contains("\x1b[33m$clog2\x1b[0m"), "{:?}", a[2]);
         // the carets keep their severity colour and their column
         assert!(
@@ -493,7 +510,7 @@ mod tests {
     /// Without colour the bytes are those of the plain layout, whatever the file is.
     #[test]
     fn without_colour_the_bytes_are_the_same() {
-        let start = STUB.find("(NumWords > 32").unwrap() as u32;
+        let start = u32::try_from(STUB.find("(NumWords > 32").unwrap()).unwrap();
         let end = start + 16;
         let rtl = render_file("C/m.sv", STUB, start, end, false);
         let other = render_file("C/m.txt", STUB, start, end, false);

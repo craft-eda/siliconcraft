@@ -1637,7 +1637,7 @@ mod tests {
         sc_app::sink::Sink::rtl(&mut UiSink(tx), &rtl());
         match rx.try_recv() {
             Ok(UiMsg::Rtl(r)) => {
-                assert_eq!(r.text("R/a.sv"), Some("module a;\n  wire w;\nendmodule\n"))
+                assert_eq!(r.text("R/a.sv"), Some("module a;\n  wire w;\nendmodule\n"));
             }
             _ => panic!("the sink sent no RTL"),
         }

@@ -311,7 +311,9 @@ fn cargo_checks(root: &Path, sel: &Selection, scope: &Scope, cache: bool) -> Res
 }
 
 /// The terminal UI is the default feature `tui` of sc-cli; without it `sc run FLOW` still
-/// builds and prints plain lines. The scoped runs cover the default.
+/// builds and prints plain lines. The scoped runs cover the default. The feature `highlight`
+/// (syntax colours of RTL snippets, a C grammar) is not a default feature, so it is linted and
+/// tested here, once.
 fn sc_cli_without_tui(root: &Path, cache: bool) -> Result<()> {
     cmd::run(
         "cargo",
@@ -327,10 +329,26 @@ fn sc_cli_without_tui(root: &Path, cache: bool) -> Result<()> {
             "warnings",
         ],
     )?;
+    cmd::run(
+        "cargo",
+        &[
+            "clippy",
+            "-p",
+            "sc-cli",
+            "--features",
+            "highlight",
+            "--all-targets",
+            "--locked",
+            "--",
+            "-D",
+            "warnings",
+        ],
+    )?;
     let scope = ["-p".to_owned(), "sc-cli".to_owned()];
     let icd = std::env::var("SC_LVP_ICD").ok();
     let seed = test_env(icd.as_deref());
-    testcache::nextest(root, &scope, &["--no-default-features"], &seed, cache)
+    testcache::nextest(root, &scope, &["--no-default-features"], &seed, cache)?;
+    testcache::nextest(root, &scope, &["--features", "highlight"], &seed, cache)
 }
 
 fn isolated_tests(root: &std::path::Path) -> Result<()> {

@@ -4911,11 +4911,12 @@ dependencies = [
  "serde",
  "serde_json",
  "signal-hook",
+ "streaming-iterator",
  "tempfile",
  "terminal_size",
  "toml",
- "tree-sitter-highlight",
- "tree-sitter-verilog",
+ "tree-sitter",
+ "tree-sitter-systemverilog",
 ]
 
 [[package]]
@@ -6503,28 +6504,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "tree-sitter-highlight"
-version = "0.27.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3e307e63afde73bb842097e97725f1956a88b371f7d81517557a1949a2d02d9a"
-dependencies = [
- "regex",
- "streaming-iterator",
- "thiserror 2.0.21",
- "tree-sitter",
-]
-
-[[package]]
 name = "tree-sitter-language"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0af592be68c579aa78a16846bd19422978c3c52e438523d45ff5d1bff1f9d4a"
 
 [[package]]
-name = "tree-sitter-verilog"
-version = "1.0.3"
+name = "tree-sitter-systemverilog"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d4e7e0360395852f1f6ff5b7b82c72dc6557d181073188df1d60ec469ea69c66"
+checksum = "7d9f02d7fd20691acb5edf44a782f0b9fa278d9987befb1ae597c768707b95e6"
 dependencies = [
  "cc",
  "tree-sitter-language",

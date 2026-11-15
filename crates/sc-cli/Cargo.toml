@@ -25,6 +25,9 @@ tracy = ["sc-app/tracy"]
 tracy-alloc = ["tracy"]
 # The terminal UI (`src/tui/`): `sc watch` and the interactive and drawn `sc run`, on ratatui
 # and crossterm. Without it `sc run FLOW` prints plain lines.
+# Syntax colours for the source row of RTL snippets, from tree-sitter and its grammar of
+# SystemVerilog (C code). Not a default feature: it adds a C grammar to the build.
+highlight = ["dep:streaming-iterator", "dep:tree-sitter", "dep:tree-sitter-systemverilog"]
 tui = ["dep:crossterm", "dep:ratatui", "dep:ratatui-textarea", "dep:rustix", "dep:tempfile"]
 
 [dependencies]
@@ -51,8 +54,9 @@ sc-io = { path = "../sc-io" }
 sc-kernel = { path = "../sc-kernel" }
 sc-worker = { path = "../sc-worker" }
 serde_json = { workspace = true }
-tree-sitter-highlight = "0.27.2"
-tree-sitter-verilog = "1.0.3"
+streaming-iterator = { version = "0.1.9", optional = true }
+tree-sitter = { version = "0.27.2", optional = true }
+tree-sitter-systemverilog = { version = "0.4.1", optional = true }
 signal-hook = { version = "0.3.18" }
 tempfile = { version = "3.27.0", optional = true }
 terminal_size = "0.4.4"
@@ -60,6 +64,9 @@ toml = "1.1.7"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.5", features = ["event", "std"], optional = true }
+
+[build-dependencies]
+serde_json = { workspace = true }
 
 [dev-dependencies]
 sc-api = { path = "../sc-api", features = ["testing"] }
