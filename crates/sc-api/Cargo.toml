@@ -23,6 +23,7 @@ serde_json = { workspace = true }
 tracing = "0.1.44"
 
 [dev-dependencies]
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["registry"] }
 toml = "1.1.7"
 
 [[test]]

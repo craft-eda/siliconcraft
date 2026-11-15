@@ -1,79 +1,60 @@
-//! The live channel: steps, phases and metrics as they happen, for a terminal view.
+//! The live handle: a step, its phases, units, counts and loop rows as `tracing` spans and
+//! events, for a layer that routes them (terminal view, `stream.jsonl`).
 //!
-//! Nothing here is a result. A [`Live`] handle forwards events to a listener and returns
-//! nothing a pass can read, so a pass cannot depend on whether anyone listens. Phases open
-//! and close at serial points only, like `Job::charge`.
+//! Nothing here is a result. A [`Live`] handle emits and returns nothing a pass can read, so
+//! a pass cannot depend on whether anyone listens. Phases open and close at serial points
+//! only, like `Job::charge`. The spans and events (the contract of the layer):
+//!
+//! - span `step`, target `sc::run`: `run`, `path`, `command`; made by [`Live::for_step`].
+//! - span `phase`, target `sc::run`: `name`, `unit`, `total` (0 when unknown); child of
+//!   `step`.
+//! - span `unit`, target `sc::run`: `key`; child of the innermost open phase (or of `step`).
+//! - event target `sc::count`: `done`, `total`.
+//! - event target `sc::row`: `kind`, `iter`, `limit` (0 for none), `v0`..`v11`; or `kind`,
+//!   `stop`; or `bad = true`, `kind` for a row that did not fit its kind.
+//! - event target `sc::detail`: `kind`, `iter`, `labels` (joined with `,`, empty for none),
+//!   `v0`..`v11`.
+//! - event target `sc::metric`: `seq`, `task` (-1 for none), `iter` (-1 for none), `name`,
+//!   `value`.
+//!
+//! Every span has an explicit parent and every event an explicit parent span, so a worker
+//! thread needs no entered span.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use serde::{Deserialize, Serialize};
+use tracing::Span;
 
-use crate::event::Metric;
-
-/// Something that happened while a step runs.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum LiveEvent {
-    /// A step starts.
-    StepBegin {
-        /// The step path.
-        step: String,
-        /// The command the step runs.
-        command: String,
-    },
-    /// A phase of a step begins or ends.
-    Phase {
-        /// The step path.
-        step: String,
-        /// The phase names from the outermost to this phase.
-        path: Vec<String>,
-        /// True at the start, false at the end.
-        begin: bool,
-    },
-    /// How far a phase of a step has come, in the unit its meta names.
-    Progress {
-        /// The step path.
-        step: String,
-        /// The unit, for example `modules`.
-        unit: String,
-        /// The work done, in `unit`.
-        done: u64,
-        /// The work in all, in `unit`; more than zero.
-        total: u64,
-    },
-    /// A copy of a metric, sent when it is recorded.
-    Metric(Metric),
-}
-
-/// Receives the live events of a run. Called from the thread that records the event.
-pub trait LiveListener: Send + Sync {
-    /// Handles one event.
-    fn live(&self, e: &LiveEvent);
-}
+use crate::progress::{Detail, Kind, MAX_FIELDS, check_row};
 
 struct Inner {
-    listener: Option<Arc<dyn LiveListener>>,
     step: String,
+    /// The `step` span; the parent of the phases.
+    span: Span,
     phases: &'static [&'static str],
     optional: &'static [&'static str],
     units: &'static [(&'static str, &'static str)],
-    /// The unit and the done count of the last progress event sent.
+    /// The unit and the done count of the last count event sent.
     sent: Mutex<(&'static str, u64)>,
-    open: Mutex<Vec<&'static str>>,
+    /// The open phases, outermost first, with their spans.
+    open: Mutex<Vec<(&'static str, Span)>>,
 }
 
 impl Inner {
-    fn send(&self, e: &LiveEvent) {
-        if let Some(l) = &self.listener {
-            l.live(e);
-        }
+    /// The span a unit, a count or a row belongs to: the innermost open phase, else the step.
+    fn parent(&self) -> Span {
+        self.open
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .last()
+            .map_or_else(|| self.span.clone(), |(_, s)| s.clone())
     }
 }
 
-/// The live handle of one step. Cheap to clone; clones share the open phases.
+/// The live handle of one step. Cheap to clone; clones share the open phases and the step
+/// span, which closes when the last clone drops.
 ///
 /// Phases open and close at serial points only, like `Job::charge`; a [`PhaseGuard`] is not
-/// `Send`.
+/// `Send`. [`Live::unit`] may be called from any thread.
 #[derive(Clone, Default)]
 pub struct Live {
     inner: Option<Arc<Inner>>,
@@ -82,62 +63,82 @@ pub struct Live {
 impl std::fmt::Debug for Live {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Live")
-            .field("listened", &self.is_listened())
+            .field("active", &self.inner.is_some())
             .finish()
     }
 }
 
+/// The values of a row as the twelve `v` fields; missing ones are zero.
+fn padded(values: &[f64]) -> [f64; MAX_FIELDS] {
+    let mut v = [0.0; MAX_FIELDS];
+    for (o, x) in v.iter_mut().zip(values) {
+        *o = *x;
+    }
+    v
+}
+
+/// An event of `target` with `$extra` fields and the twelve value fields `v0`..`v11`.
+macro_rules! values_event {
+    ($parent:expr, $target:literal, [$($k:ident = $e:expr),*], $v:expr) => {
+        tracing::event!(
+            target: $target,
+            parent: $parent,
+            tracing::Level::INFO,
+            $($k = $e,)*
+            v0 = $v[0],
+            v1 = $v[1],
+            v2 = $v[2],
+            v3 = $v[3],
+            v4 = $v[4],
+            v5 = $v[5],
+            v6 = $v[6],
+            v7 = $v[7],
+            v8 = $v[8],
+            v9 = $v[9],
+            v10 = $v[10],
+            v11 = $v[11],
+        )
+    };
+}
+
 impl Live {
-    /// A handle for `step` that forwards to `l`. `phases` are the phase names the command
-    /// lists in its meta.
+    /// The handle of the step `step` of run `run_id`, running `command`. It makes the `step`
+    /// span (the session calls this once per step). `phases` are the phase names the command
+    /// lists in its meta, `optional` the ones only some runs open and `units` the progress
+    /// unit of each phase that has one.
     #[must_use]
-    pub fn new(l: Arc<dyn LiveListener>, step: String, phases: &'static [&'static str]) -> Live {
-        Live::build(Some(l), step, phases)
-    }
-
-    /// A handle for `step` with no listener that still knows the phase list, so a debug
-    /// build catches a phase the command does not list, listened or not.
-    #[must_use]
-    pub fn unlistened(step: String, phases: &'static [&'static str]) -> Live {
-        Live::build(None, step, phases)
-    }
-
-    fn build(
-        listener: Option<Arc<dyn LiveListener>>,
+    pub fn for_step(
+        run_id: u64,
         step: String,
+        command: &str,
         phases: &'static [&'static str],
+        optional: &'static [&'static str],
+        units: &'static [(&'static str, &'static str)],
     ) -> Live {
+        let span = tracing::info_span!(
+            target: "sc::run",
+            "step",
+            run = run_id,
+            path = %step,
+            command = %command
+        );
         Live {
             inner: Some(Arc::new(Inner {
-                listener,
                 step,
+                span,
                 phases,
-                optional: &[],
-                units: &[],
+                optional,
+                units,
                 sent: Mutex::new(("", 0)),
                 open: Mutex::new(Vec::new()),
             })),
         }
     }
 
-    /// The same handle, before it is cloned, that also accepts the phases of `optional`
-    /// (see `CommandMeta::optional_phases`).
+    /// A handle that emits nothing: no span is made, every call is a branch.
     #[must_use]
-    pub fn with_optional(mut self, optional: &'static [&'static str]) -> Live {
-        if let Some(i) = self.inner.as_mut().and_then(Arc::get_mut) {
-            i.optional = optional;
-        }
-        self
-    }
-
-    /// The same handle, before it is cloned, that knows the progress units of the phases
-    /// (see `CommandMeta::progress`).
-    #[must_use]
-    pub fn with_units(mut self, units: &'static [(&'static str, &'static str)]) -> Live {
-        if let Some(i) = self.inner.as_mut().and_then(Arc::get_mut) {
-            i.units = units;
-        }
-        self
+    pub fn none() -> Live {
+        Live { inner: None }
     }
 
     /// Reports that `done` of `total` are finished in the innermost open phase, in the unit
@@ -156,7 +157,7 @@ impl Live {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .last()
-            .copied();
+            .map(|(n, _)| *n);
         let unit = phase.and_then(|p| inner.units.iter().find(|(n, _)| *n == p).map(|u| u.1));
         debug_assert!(
             unit.is_some() || (inner.phases.is_empty() && inner.optional.is_empty()),
@@ -164,7 +165,7 @@ impl Live {
             inner.step
         );
         let Some(unit) = unit else { return };
-        if inner.listener.is_none() || total == 0 {
+        if total == 0 {
             return;
         }
         let done = done.min(total);
@@ -177,39 +178,36 @@ impl Live {
             }
             *sent = (unit, done);
         }
-        inner.send(&LiveEvent::Progress {
-            step: inner.step.clone(),
-            unit: unit.to_owned(),
+        tracing::event!(
+            target: "sc::count",
+            parent: &inner.parent(),
+            tracing::Level::INFO,
             done,
-            total,
-        });
+            total
+        );
     }
 
-    /// A handle with no listener and no phase list; every call does nothing.
-    #[must_use]
-    pub fn none() -> Live {
-        Live { inner: None }
-    }
-
-    /// True if a listener is attached.
-    #[must_use]
-    pub(crate) fn is_listened(&self) -> bool {
-        self.inner.as_ref().is_some_and(|i| i.listener.is_some())
-    }
-
-    /// Opens the phase `name`, nested in the open ones. It ends when the guard drops.
+    /// Opens the phase `name`, nested in the open ones. It ends when the guard drops. The
+    /// total of the phase is unknown (0).
     ///
     /// # Panics
     ///
-    /// In debug builds, if the handle has a phase list (see [`Live::new`] and
-    /// [`Live::unlistened`]) and `name` is not in it.
+    /// In debug builds, if `name` is in neither phase list of the handle.
     pub fn phase(&self, name: &'static str) -> PhaseGuard {
-        let span = tracing::info_span!("phase", name).entered();
+        self.phase_total(name, 0)
+    }
+
+    /// Like [`Live::phase`], with `total` units of work known up front (0 when unknown).
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, if `name` is in neither phase list of the handle.
+    pub fn phase_total(&self, name: &'static str, total: u64) -> PhaseGuard {
         let Some(inner) = &self.inner else {
             return PhaseGuard {
                 live: None,
                 name,
-                _span: span,
+                _span: None,
             };
         };
         debug_assert!(
@@ -217,278 +215,452 @@ impl Live {
             "phase `{name}` is not listed in the meta of the command of step `{}`",
             inner.step
         );
-        let path = {
-            let mut open = inner.open.lock().unwrap_or_else(PoisonError::into_inner);
-            open.push(name);
-            if inner.listener.is_some() {
-                open.iter().map(|s| (*s).to_owned()).collect()
-            } else {
-                Vec::new()
-            }
-        };
+        let unit = inner
+            .units
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map_or("", |u| u.1);
+        let span = tracing::info_span!(
+            target: "sc::run",
+            parent: &inner.parent(),
+            "phase",
+            name,
+            unit,
+            total
+        );
+        inner
+            .open
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((name, span.clone()));
         *inner.sent.lock().unwrap_or_else(PoisonError::into_inner) = ("", 0);
-        if inner.listener.is_some() {
-            inner.send(&LiveEvent::Phase {
-                step: inner.step.clone(),
-                path,
-                begin: true,
-            });
-        }
         PhaseGuard {
             live: Some(self.clone()),
             name,
-            _span: span,
+            _span: Some(span.entered()),
         }
     }
 
-    /// Announces that the step starts running `command`.
-    pub fn step_begin(&self, command: &str) {
-        if let Some(inner) = &self.inner
-            && inner.listener.is_some()
-        {
-            inner.send(&LiveEvent::StepBegin {
-                step: inner.step.clone(),
-                command: command.to_owned(),
-            });
+    /// Opens a unit of work `key` (a module, a cone, a region) in the innermost open phase.
+    /// It ends when the guard drops. The guard is `Send`: a worker may hold it. Phases are
+    /// opened and closed at serial points, so the innermost phase is the one the unit
+    /// belongs to.
+    pub fn unit(&self, key: &str) -> UnitGuard {
+        let Some(inner) = &self.inner else {
+            return UnitGuard {
+                _span: Span::none(),
+            };
+        };
+        UnitGuard {
+            _span: tracing::info_span!(target: "sc::run", parent: &inner.parent(), "unit", key),
         }
     }
 
-    /// Sends a copy of a recorded metric. Crate-internal: `EventBuf` is the only caller.
-    pub(crate) fn send_metric(&self, seq: u32, iter: Option<u32>, name: &str, value: f64) {
-        if let Some(inner) = &self.inner
-            && inner.listener.is_some()
-        {
-            inner.send(&LiveEvent::Metric(Metric {
-                step: inner.step.clone(),
-                seq,
-                iter,
-                name: name.to_owned(),
-                value,
-            }));
+    /// Emits one row of the loop of `kind` at iteration `iter`, with `limit` iterations at
+    /// most (if known) and one value per field of the kind.
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, if `values` does not fit the kind (`check_row`). In release builds
+    /// the row is dropped and an event with `bad = true` is emitted.
+    pub fn row(&self, kind: &'static Kind, iter: u32, limit: Option<u32>, values: &[f64]) {
+        debug_assert!(
+            check_row(kind, values),
+            "row of kind `{}` does not fit its fields",
+            kind.name
+        );
+        let Some(inner) = &self.inner else { return };
+        let parent = inner.parent();
+        if !check_row(kind, values) {
+            tracing::event!(
+                target: "sc::row",
+                parent: &parent,
+                tracing::Level::INFO,
+                kind = kind.name,
+                bad = true
+            );
+            return;
         }
+        let v = padded(values);
+        values_event!(
+            &parent,
+            "sc::row",
+            [
+                kind = kind.name,
+                iter = u64::from(iter),
+                limit = u64::from(limit.unwrap_or(0))
+            ],
+            v
+        );
     }
 
-    /// Sends a copy of a metric from a task buffer, numbered `seq` in this step. One clone
-    /// of the name, none without a listener. Crate-internal.
-    pub(crate) fn send_metric_copy(&self, seq: u32, m: &Metric) {
-        if let Some(inner) = &self.inner
-            && inner.listener.is_some()
-        {
-            inner.send(&LiveEvent::Metric(Metric {
-                step: inner.step.clone(),
-                seq,
-                iter: m.iter,
-                name: m.name.clone(),
-                value: m.value,
-            }));
-        }
+    /// Emits how the loop of `kind` stopped; `code` is one of `kind.stops`.
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, if `code` is not a stop of the kind.
+    pub fn stop(&self, kind: &'static Kind, code: &'static str) {
+        debug_assert!(
+            kind.stops.iter().any(|s| s.code == code),
+            "stop `{code}` is not a stop of kind `{}`",
+            kind.name
+        );
+        let Some(inner) = &self.inner else { return };
+        tracing::event!(
+            target: "sc::row",
+            parent: &inner.parent(),
+            tracing::Level::INFO,
+            kind = kind.name,
+            stop = code
+        );
+    }
+
+    /// Emits the detail of the loop of `kind` at iteration `iter`: bar or bin values, with
+    /// `labels` when the kind has none of its own (`Detail::Bars { labels: None }`), and only
+    /// then.
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, if `values` or `labels` are longer than `MAX_FIELDS`, or `labels` is
+    /// given or missing against the kind. In release builds extra entries are cut.
+    pub fn detail(&self, kind: &'static Kind, iter: u32, labels: Option<&[&str]>, values: &[f64]) {
+        debug_assert!(
+            values.len() <= MAX_FIELDS && labels.is_none_or(|l| l.len() <= MAX_FIELDS),
+            "detail of kind `{}` has more than {MAX_FIELDS} entries",
+            kind.name
+        );
+        debug_assert!(
+            labels.is_some() == matches!(kind.detail, Detail::Bars { labels: None }),
+            "detail of kind `{}`: labels are given exactly when the kind has none",
+            kind.name
+        );
+        let Some(inner) = &self.inner else { return };
+        let labels = labels.map_or_else(String::new, |l| {
+            l.iter()
+                .take(MAX_FIELDS)
+                .copied()
+                .collect::<Vec<_>>()
+                .join(",")
+        });
+        let v = padded(values);
+        values_event!(
+            &inner.parent(),
+            "sc::detail",
+            [
+                kind = kind.name,
+                iter = u64::from(iter),
+                labels = labels.as_str()
+            ],
+            v
+        );
+    }
+
+    /// Emits a recorded metric. Crate-internal: `EventBuf` is the only caller. `seq` is the
+    /// sequence number of the metric within its task.
+    pub(crate) fn metric(
+        &self,
+        seq: u32,
+        task: Option<u64>,
+        iter: Option<u32>,
+        name: &str,
+        value: f64,
+    ) {
+        let Some(inner) = &self.inner else { return };
+        let none = -1_i64;
+        tracing::event!(
+            target: "sc::metric",
+            parent: &inner.parent(),
+            tracing::Level::INFO,
+            seq = u64::from(seq),
+            task = task.and_then(|t| i64::try_from(t).ok()).unwrap_or(none),
+            iter = iter.map_or(none, i64::from),
+            name,
+            value
+        );
     }
 }
 
-/// Ends its phase on drop. It has no public state. While it lives, the `tracing` span
-/// `phase` (field `name`) is entered, so a trace shows the phase inside its step. It is not
-/// `Send`: phases open and close at serial points.
+/// Ends its phase on drop. It has no public state. While it lives, the `phase` span is
+/// entered on its thread. It is not `Send`: phases open and close at serial points.
 #[must_use = "the phase ends when the guard drops"]
 pub struct PhaseGuard {
     live: Option<Live>,
     name: &'static str,
-    _span: tracing::span::EnteredSpan,
+    _span: Option<tracing::span::EnteredSpan>,
 }
 
 impl Drop for PhaseGuard {
     fn drop(&mut self) {
         let Some(live) = &self.live else { return };
         let Some(inner) = &live.inner else { return };
-        let path = {
-            let mut open = inner.open.lock().unwrap_or_else(PoisonError::into_inner);
-            let path: Vec<String> = if inner.listener.is_some() {
-                open.iter().map(|s| (*s).to_owned()).collect()
-            } else {
-                Vec::new()
-            };
-            if let Some(i) = open.iter().rposition(|n| *n == self.name) {
-                open.truncate(i);
-            }
-            path
-        };
-        if inner.listener.is_some() {
-            inner.send(&LiveEvent::Phase {
-                step: inner.step.clone(),
-                path,
-                begin: false,
-            });
+        let mut open = inner.open.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(i) = open.iter().rposition(|(n, _)| *n == self.name) {
+            open.truncate(i);
         }
     }
+}
+
+/// Ends its unit on drop. It is `Send`, so a worker thread may hold it; it is the only
+/// guard a worker may hold. The span is not entered: its parent is explicit.
+#[must_use = "the unit ends when the guard drops"]
+pub struct UnitGuard {
+    _span: Span,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::event::{EventBuf, TaskKey};
+    use crate::progress::{Cadence, Field, Good, Stop, StopClass};
+    use tracing::field::{Field as TField, Visit};
+    use tracing::span::{Attributes, Id};
+    use tracing::{Event, Subscriber};
+    use tracing_subscriber::layer::{Context, SubscriberExt};
+    use tracing_subscriber::registry::LookupSpan;
+
+    #[derive(Debug, Clone, PartialEq)]
+    enum Val {
+        U(u64),
+        I(i64),
+        F(f64),
+        B(bool),
+        S(String),
+    }
 
     #[derive(Default)]
-    struct Sink(Mutex<Vec<LiveEvent>>);
+    struct Fields(Vec<(String, Val)>);
 
-    impl LiveListener for Sink {
-        fn live(&self, e: &LiveEvent) {
-            self.0.lock().unwrap().push(e.clone());
+    impl Visit for Fields {
+        fn record_u64(&mut self, f: &TField, v: u64) {
+            self.0.push((f.name().into(), Val::U(v)));
         }
+        fn record_i64(&mut self, f: &TField, v: i64) {
+            self.0.push((f.name().into(), Val::I(v)));
+        }
+        fn record_f64(&mut self, f: &TField, v: f64) {
+            self.0.push((f.name().into(), Val::F(v)));
+        }
+        fn record_bool(&mut self, f: &TField, v: bool) {
+            self.0.push((f.name().into(), Val::B(v)));
+        }
+        fn record_str(&mut self, f: &TField, v: &str) {
+            self.0.push((f.name().into(), Val::S(v.into())));
+        }
+        fn record_debug(&mut self, f: &TField, v: &dyn std::fmt::Debug) {
+            self.0.push((f.name().into(), Val::S(format!("{v:?}"))));
+        }
+    }
+
+    #[derive(Debug, Clone)]
+    struct Rec {
+        /// The span id for a span, None for an event.
+        id: Option<u64>,
+        name: String,
+        target: String,
+        parent: Option<u64>,
+        fields: Vec<(String, Val)>,
+    }
+
+    impl Rec {
+        fn get(&self, k: &str) -> Option<&Val> {
+            self.fields.iter().find(|(n, _)| n == k).map(|(_, v)| v)
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct Recorder(Arc<Mutex<Vec<Rec>>>);
+
+    impl<S: Subscriber + for<'a> LookupSpan<'a>> tracing_subscriber::Layer<S> for Recorder {
+        fn on_new_span(&self, attrs: &Attributes<'_>, id: &Id, _: Context<'_, S>) {
+            let mut f = Fields::default();
+            attrs.record(&mut f);
+            self.0.lock().unwrap().push(Rec {
+                id: Some(id.into_u64()),
+                name: attrs.metadata().name().into(),
+                target: attrs.metadata().target().into(),
+                parent: attrs.parent().map(Id::into_u64),
+                fields: f.0,
+            });
+        }
+        fn on_event(&self, e: &Event<'_>, _: Context<'_, S>) {
+            let mut f = Fields::default();
+            e.record(&mut f);
+            self.0.lock().unwrap().push(Rec {
+                id: None,
+                name: e.metadata().name().into(),
+                target: e.metadata().target().into(),
+                parent: e.parent().map(Id::into_u64),
+                fields: f.0,
+            });
+        }
+    }
+
+    /// Runs `f` under a recording subscriber and returns what it saw.
+    fn record(f: impl FnOnce()) -> Vec<Rec> {
+        let r = Recorder::default();
+        let sub = tracing_subscriber::registry().with(r.clone());
+        tracing::subscriber::with_default(sub, f);
+        r.0.lock().unwrap().clone()
+    }
+
+    fn spans<'a>(r: &'a [Rec], name: &str) -> Vec<&'a Rec> {
+        r.iter()
+            .filter(|x| x.id.is_some() && x.name == name)
+            .collect()
+    }
+
+    fn events<'a>(r: &'a [Rec], target: &str) -> Vec<&'a Rec> {
+        r.iter()
+            .filter(|x| x.id.is_none() && x.target == target)
+            .collect()
     }
 
     const PHASES: &[&str] = &["a", "b"];
 
-    fn handle() -> (Arc<Sink>, Live) {
-        let s = Arc::new(Sink::default());
-        let l = Live::new(s.clone(), "s1".into(), PHASES);
-        (s, l)
+    fn handle() -> Live {
+        Live::for_step(7, "s1".into(), "place.global", PHASES, &[], &[])
     }
 
-    fn phase(path: &[&str], begin: bool) -> LiveEvent {
-        LiveEvent::Phase {
-            step: "s1".into(),
-            path: path.iter().map(|s| (*s).to_owned()).collect(),
-            begin,
-        }
+    const F: Field = Field {
+        name: "wns",
+        label: "WNS",
+        unit: "ps",
+        shown_unit: "ps",
+        scale: 1.0,
+        good: Good::Up,
+        bad_if_below: None,
+        bad_if_above: None,
+        decimals: 1,
+    };
+    const STOP: Stop = Stop {
+        code: "T0001",
+        text: "done",
+        class: StopClass::Reached,
+    };
+    const KIND: Kind = Kind {
+        name: "test_loop",
+        fields: &[F, F],
+        headline: &["wns"],
+        cadence: Cadence {
+            every: 1,
+            headline_change: None,
+        },
+        stops: &[STOP],
+        detail: Detail::None,
+        target: None,
+    };
+    const BARS_KIND: Kind = Kind {
+        name: "bars_loop",
+        detail: Detail::Bars { labels: None },
+        ..KIND
+    };
+
+    #[test]
+    fn step_span_has_run_path_and_command() {
+        let r = record(|| {
+            let _l = handle();
+        });
+        let s = spans(&r, "step");
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].target, "sc::run");
+        assert_eq!(s[0].get("run"), Some(&Val::U(7)));
+        assert_eq!(s[0].get("path"), Some(&Val::S("s1".into())));
+        assert_eq!(s[0].get("command"), Some(&Val::S("place.global".into())));
+    }
+
+    #[test]
+    fn phase_is_a_child_of_the_step_span() {
+        let r = record(|| {
+            let l = handle();
+            let _a = l.phase_total("a", 5);
+        });
+        let step = spans(&r, "step")[0];
+        let p = spans(&r, "phase");
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].target, "sc::run");
+        assert_eq!(p[0].parent, step.id);
+        assert_eq!(p[0].get("name"), Some(&Val::S("a".into())));
+        assert_eq!(p[0].get("total"), Some(&Val::U(5)));
+        assert_eq!(p[0].get("unit"), Some(&Val::S(String::new())));
     }
 
     #[test]
     fn phase_guards_nest_and_end_on_drop() {
-        let (s, l) = handle();
-        {
-            let _a = l.phase("a");
+        let r = record(|| {
+            let l = handle();
             {
-                let _b = l.phase("b");
+                let _a = l.phase("a");
+                {
+                    let _b = l.phase("b");
+                    let _u = l.unit("inner");
+                }
+                let _u = l.unit("outer");
             }
-        }
-        assert_eq!(
-            *s.0.lock().unwrap(),
-            [
-                phase(&["a"], true),
-                phase(&["a", "b"], true),
-                phase(&["a", "b"], false),
-                phase(&["a"], false),
-            ]
-        );
-    }
-
-    #[test]
-    fn metric_is_sent_live_and_still_recorded() {
-        let (s, l) = handle();
-        let mut b = EventBuf::default();
-        b.set_live(l);
-        b.metric(Some(3), "m", -1.5);
-        let got = s.0.lock().unwrap().clone();
-        assert_eq!(got.len(), 1);
-        let LiveEvent::Metric(m) = &got[0] else {
-            panic!("not a metric: {got:?}");
+            let _u = l.unit("none");
+        });
+        let a = spans(&r, "phase")[0].id;
+        let b = spans(&r, "phase")[1].id;
+        let step = spans(&r, "step")[0].id;
+        assert_eq!(spans(&r, "phase")[1].parent, a);
+        let key = |k: &str| {
+            spans(&r, "unit")
+                .into_iter()
+                .find(|u| u.get("key") == Some(&Val::S(k.into())))
+                .unwrap()
+                .parent
         };
-        assert_eq!(
-            (m.step.as_str(), m.iter, m.name.as_str()),
-            ("s1", Some(3), "m")
-        );
-        assert_eq!(m.value.to_bits(), (-1.5f64).to_bits());
-        let (_, rec) = b.take_sorted();
-        assert_eq!(rec.len(), 1);
-        assert_eq!(rec[0].iter, Some(3));
-        assert_eq!(rec[0].value.to_bits(), (-1.5f64).to_bits());
+        assert_eq!(key("inner"), b);
+        assert_eq!(key("outer"), a);
+        assert_eq!(key("none"), step);
     }
 
     #[test]
-    fn task_buffer_metrics_go_live_at_append() {
-        let (s, l) = handle();
-        let mut step = EventBuf::default();
-        step.set_live(l);
-        let mut task = EventBuf::default();
-        task.metric_in(Some(TaskKey(7)), None, "t", 2.0);
-        assert!(
-            s.0.lock().unwrap().is_empty(),
-            "task buffer has no listener"
-        );
-        step.append(task);
-        let got = s.0.lock().unwrap().clone();
-        assert_eq!(got.len(), 1);
-        let LiveEvent::Metric(m) = &got[0] else {
-            panic!("not a metric: {got:?}");
-        };
-        assert_eq!((m.step.as_str(), m.name.as_str()), ("s1", "t"));
-        assert_eq!(m.value.to_bits(), 2.0f64.to_bits());
-    }
-
-    #[test]
-    fn live_event_round_trips_through_json() {
-        let evs = [
-            LiveEvent::StepBegin {
-                step: "s1".into(),
-                command: "place.global".into(),
-            },
-            phase(&["a", "b"], true),
-            LiveEvent::Metric(Metric {
-                step: "s1".into(),
-                seq: 2,
-                iter: Some(4),
-                name: "hpwl".into(),
-                value: 1.5,
-            }),
-        ];
-        for e in evs {
-            let s = serde_json::to_string(&e).unwrap();
-            assert_eq!(serde_json::from_str::<LiveEvent>(&s).unwrap(), e, "{s}");
-        }
-        assert_eq!(
-            serde_json::to_string(&phase(&["a"], false)).unwrap(),
-            r#"{"kind":"phase","step":"s1","path":["a"],"begin":false}"#
-        );
-    }
-
-    #[test]
-    fn none_handle_does_nothing() {
-        let l = Live::none();
-        assert!(!l.is_listened());
-        let _g = l.phase("anything");
-        l.step_begin("x");
-        assert_eq!(format!("{l:?}"), "Live { listened: false }");
-    }
-
-    #[test]
-    #[cfg(debug_assertions)]
-    #[should_panic(expected = "not listed")]
-    fn unlisted_phase_panics_in_debug() {
-        let (_s, l) = handle();
-        let _g = l.phase("zzz");
-    }
-
-    #[test]
-    #[cfg(debug_assertions)]
-    #[should_panic(expected = "not listed")]
-    fn unlisted_phase_panics_without_a_listener_too() {
-        let l = Live::unlistened("s1".into(), PHASES);
-        assert!(!l.is_listened());
-        let _ok = l.phase("a");
-        let _g = l.phase("zzz");
+    fn unit_on_another_thread_has_the_phase_as_parent() {
+        let r = record(|| {
+            let l = handle();
+            let _a = l.phase("a");
+            let d = tracing::dispatcher::get_default(Clone::clone);
+            let l2 = l.clone();
+            // The test stands for a worker; the kernel pool is above this crate.
+            #[allow(clippy::disallowed_methods)]
+            let h = std::thread::spawn(move || {
+                // `with_default` is per thread; a real run has a global subscriber.
+                tracing::dispatcher::with_default(&d, || {
+                    let _u = l2.unit("m0");
+                });
+            });
+            h.join().unwrap();
+        });
+        let phase = spans(&r, "phase")[0].id;
+        let u = spans(&r, "unit");
+        assert_eq!(u.len(), 1);
+        assert_eq!(u[0].target, "sc::run");
+        assert_eq!(u[0].get("key"), Some(&Val::S("m0".into())));
+        assert!(phase.is_some());
+        assert_eq!(u[0].parent, phase);
     }
 
     #[test]
     fn progress_is_sent_in_the_unit_of_the_phase_and_thinned() {
-        let s = Arc::new(Sink::default());
-        let l = Live::new(s.clone(), "s1".into(), PHASES).with_units(&[("a", "modules")]);
-        let _a = l.phase("a");
-        for done in 0..=1000 {
-            l.progress(done, 1000);
-        }
-        let got: Vec<(u64, u64)> =
-            s.0.lock()
-                .unwrap()
-                .iter()
-                .filter_map(|e| match e {
-                    LiveEvent::Progress {
-                        unit, done, total, ..
-                    } => {
-                        assert_eq!(unit, "modules");
-                        Some((*done, *total))
-                    }
-                    _ => None,
-                })
-                .collect();
+        let r = record(|| {
+            let l = Live::for_step(1, "s1".into(), "c", PHASES, &[], &[("a", "modules")]);
+            let _a = l.phase("a");
+            for done in 0..=1000 {
+                l.progress(done, 1000);
+            }
+        });
+        let phase = spans(&r, "phase")[0];
+        assert_eq!(phase.get("unit"), Some(&Val::S("modules".into())));
+        let got: Vec<(u64, u64)> = events(&r, "sc::count")
+            .iter()
+            .map(|e| {
+                assert_eq!(e.parent, phase.id);
+                let (Some(Val::U(d)), Some(Val::U(t))) = (e.get("done"), e.get("total")) else {
+                    panic!("fields {:?}", e.fields);
+                };
+                (*d, *t)
+            })
+            .collect();
         assert_eq!(got.first(), Some(&(0, 1000)));
         assert_eq!(got.last(), Some(&(1000, 1000)));
         assert!(got.len() <= 102, "{}", got.len());
@@ -497,30 +669,173 @@ mod tests {
 
     #[test]
     fn progress_with_a_zero_total_sends_nothing() {
-        let s = Arc::new(Sink::default());
-        let l = Live::new(s.clone(), "s1".into(), PHASES).with_units(&[("a", "modules")]);
-        let _a = l.phase("a");
-        l.progress(0, 0);
-        assert!(
-            !s.0.lock()
-                .unwrap()
-                .iter()
-                .any(|e| matches!(e, LiveEvent::Progress { .. }))
-        );
+        let r = record(|| {
+            let l = Live::for_step(1, "s1".into(), "c", PHASES, &[], &[("a", "modules")]);
+            let _a = l.phase("a");
+            l.progress(0, 0);
+        });
+        assert!(events(&r, "sc::count").is_empty());
+    }
+
+    #[test]
+    fn row_carries_kind_iter_and_values() {
+        let r = record(|| {
+            let l = handle();
+            let _a = l.phase("a");
+            l.row(&KIND, 3, Some(10), &[1.5, -2.0]);
+            l.row(&KIND, 4, None, &[0.0, 0.25]);
+        });
+        let phase = spans(&r, "phase")[0].id;
+        let rows = events(&r, "sc::row");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].parent, phase);
+        assert_eq!(rows[0].get("kind"), Some(&Val::S("test_loop".into())));
+        assert_eq!(rows[0].get("iter"), Some(&Val::U(3)));
+        assert_eq!(rows[0].get("limit"), Some(&Val::U(10)));
+        assert_eq!(rows[0].get("v0"), Some(&Val::F(1.5)));
+        assert_eq!(rows[0].get("v1"), Some(&Val::F(-2.0)));
+        assert_eq!(rows[0].get("v2"), Some(&Val::F(0.0)));
+        assert_eq!(rows[1].get("limit"), Some(&Val::U(0)));
+        assert_eq!(rows[1].get("v1"), Some(&Val::F(0.25)));
+    }
+
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn bad_row_is_dropped_in_release() {
+        let r = record(|| {
+            let l = handle();
+            l.row(&KIND, 1, None, &[1.0]);
+            l.row(&KIND, 2, None, &[f64::NAN, 1.0]);
+        });
+        let rows = events(&r, "sc::row");
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            assert_eq!(row.get("bad"), Some(&Val::B(true)));
+            assert_eq!(row.get("kind"), Some(&Val::S("test_loop".into())));
+            assert_eq!(row.get("v0"), None);
+        }
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "does not fit its fields")]
+    fn bad_row_panics_in_debug() {
+        let l = handle();
+        l.row(&KIND, 1, None, &[1.0]);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "is not a stop of kind")]
+    fn unknown_stop_panics_in_debug() {
+        handle().stop(&KIND, "ZZZZ");
+    }
+
+    #[test]
+    fn stop_carries_kind_and_code() {
+        let r = record(|| handle().stop(&KIND, "T0001"));
+        let rows = events(&r, "sc::row");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].get("kind"), Some(&Val::S("test_loop".into())));
+        assert_eq!(rows[0].get("stop"), Some(&Val::S("T0001".into())));
+    }
+
+    #[test]
+    fn detail_joins_labels() {
+        let r = record(|| {
+            let l = handle();
+            l.detail(&BARS_KIND, 2, Some(&["x", "y"]), &[1.0, 2.0]);
+            l.detail(&KIND, 3, None, &[4.0]);
+        });
+        let d = events(&r, "sc::detail");
+        assert_eq!(d.len(), 2);
+        assert_eq!(d[0].get("labels"), Some(&Val::S("x,y".into())));
+        assert_eq!(d[0].get("iter"), Some(&Val::U(2)));
+        assert_eq!(d[0].get("v1"), Some(&Val::F(2.0)));
+        assert_eq!(d[1].get("labels"), Some(&Val::S(String::new())));
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "labels are given exactly when")]
+    fn detail_labels_against_the_kind_panic_in_debug() {
+        handle().detail(&KIND, 1, Some(&["x"]), &[1.0]);
+    }
+
+    #[test]
+    fn metric_is_one_sc_metric_event() {
+        let mut rec = None;
+        let r = record(|| {
+            let mut b = EventBuf::default();
+            b.set_live(handle());
+            b.metric(Some(3), "m", -1.5);
+            rec = Some(b.take_sorted().1);
+        });
+        let m = events(&r, "sc::metric");
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].get("seq"), Some(&Val::U(0)));
+        assert_eq!(m[0].get("task"), Some(&Val::I(-1)));
+        assert_eq!(m[0].get("iter"), Some(&Val::I(3)));
+        assert_eq!(m[0].get("name"), Some(&Val::S("m".into())));
+        assert_eq!(m[0].get("value"), Some(&Val::F(-1.5)));
+        let rec = rec.unwrap();
+        assert_eq!(rec.len(), 1);
+        assert_eq!(rec[0].value.to_bits(), (-1.5f64).to_bits());
+    }
+
+    #[test]
+    fn task_buffer_metrics_go_live_at_append() {
+        let r = record(|| {
+            let mut step = EventBuf::default();
+            step.set_live(handle());
+            let mut task = EventBuf::default();
+            task.metric_in(Some(TaskKey(7)), None, "t", 2.0);
+            step.append(task);
+        });
+        let m = events(&r, "sc::metric");
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].get("task"), Some(&Val::I(7)));
+        assert_eq!(m[0].get("iter"), Some(&Val::I(-1)));
+        assert_eq!(m[0].get("value"), Some(&Val::F(2.0)));
+    }
+
+    #[test]
+    fn none_handle_emits_nothing() {
+        let r = record(|| {
+            let l = Live::none();
+            let _g = l.phase("anything");
+            let _u = l.unit("k");
+            l.progress(1, 2);
+            l.row(&KIND, 1, None, &[1.0, 2.0]);
+            l.stop(&KIND, "T0001");
+            let mut b = EventBuf::default();
+            b.set_live(l.clone());
+            b.metric(None, "m", 1.0);
+            assert_eq!(format!("{l:?}"), "Live { active: false }");
+        });
+        assert!(r.is_empty(), "{r:?}");
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "not listed")]
+    fn unlisted_phase_panics_in_debug() {
+        let l = handle();
+        let _g = l.phase("zzz");
     }
 
     #[test]
     #[cfg(debug_assertions)]
     #[should_panic(expected = "progress outside a phase with a unit")]
     fn progress_in_a_phase_without_a_unit_panics_in_debug() {
-        let l = Live::unlistened("s1".into(), PHASES).with_units(&[("b", "modules")]);
+        let l = Live::for_step(1, "s1".into(), "c", PHASES, &[], &[("b", "modules")]);
         let _a = l.phase("a");
         l.progress(1, 2);
     }
 
     #[test]
     fn an_optional_phase_is_accepted() {
-        let l = Live::unlistened("s1".into(), PHASES).with_optional(&["opt"]);
+        let l = Live::for_step(1, "s1".into(), "c", PHASES, &["opt"], &[]);
         let _a = l.phase("a");
         let _o = l.phase("opt");
     }
@@ -529,17 +844,7 @@ mod tests {
     #[cfg(debug_assertions)]
     #[should_panic(expected = "not listed")]
     fn a_phase_in_neither_list_panics_with_an_optional_list() {
-        let l = Live::unlistened("s1".into(), PHASES).with_optional(&["opt"]);
+        let l = Live::for_step(1, "s1".into(), "c", PHASES, &["opt"], &[]);
         let _g = l.phase("zzz");
-    }
-
-    #[test]
-    fn unlistened_handle_sends_nothing_and_nests() {
-        let l = Live::unlistened("s1".into(), PHASES);
-        let mut b = EventBuf::default();
-        b.set_live(l.clone());
-        let _a = l.phase("a");
-        b.metric(None, "m", 1.0);
-        assert_eq!(b.take_sorted().1.len(), 1);
     }
 }

@@ -158,7 +158,7 @@ impl EventBuf {
         }
         let seq = bump(&mut self.next_metric_seq, task, "metric");
         let value = if value == 0.0 { 0.0 } else { value };
-        self.live.send_metric(seq, iter, name, value);
+        self.live.metric(seq, task.map(|t| t.0), iter, name, value);
         self.metrics.push((
             task,
             seq,
@@ -180,7 +180,8 @@ impl EventBuf {
         }
         for (task, _, m) in other.metrics {
             let seq = bump(&mut self.next_metric_seq, task, "metric");
-            self.live.send_metric_copy(seq, &m);
+            self.live
+                .metric(seq, task.map(|t| t.0), m.iter, &m.name, m.value);
             self.metrics.push((task, seq, m));
         }
     }
