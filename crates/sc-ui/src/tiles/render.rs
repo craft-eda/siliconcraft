@@ -1170,26 +1170,61 @@ fn a_hierarchy_outside_the_selection_is_dimmed_the_same_at_a_raster_and_at_a_vec
     );
 }
 
-/// Frames at `cam` until the view is sharp and nothing is asked for: the frames, the time and
-/// the coarsest level a frame drew (the measurement below).
+/// The way to a sharp view (the measurement below).
+struct Settle {
+    /// Frames and milliseconds until the first sharp frame.
+    sharp_frames: usize,
+    sharp_ms: f64,
+    /// Milliseconds until nothing more is asked for (the ancestors are in too).
+    idle_ms: f64,
+    /// The share of the view drawn from each level in the first frame (the placement group).
+    first: std::collections::BTreeMap<u8, f64>,
+}
+
+/// The share of the view of `view_px` pixels that the draws of the placement group of `plan`
+/// cover, per level of the tile drawn.
+fn level_shares(plan: &super::Plan, view_px: [u32; 2]) -> std::collections::BTreeMap<u8, f64> {
+    let total = f64::from(view_px[0]) * f64::from(view_px[1]);
+    let mut m = std::collections::BTreeMap::new();
+    for d in plan.draws.iter().filter(|d| d.group == sc_tiles::PLACEMENT) {
+        let a =
+            f64::from((d.clip[2] - d.clip[0]).max(0)) * f64::from((d.clip[3] - d.clip[1]).max(0));
+        *m.entry(d.source.z).or_insert(0.0) += a / total;
+    }
+    m
+}
+
+/// Frames at `cam` until the view is sharp and nothing is asked for (the measurement below).
 #[allow(clippy::disallowed_methods, reason = "its result is wall time")]
 fn settle_view(
     frame: &mut impl FnMut(&mut Core, &super::Camera) -> (super::Plan, usize, u64),
     core: &mut Core,
     cam: &super::Camera,
-) -> (usize, f64, u8) {
+    view_px: [u32; 2],
+) -> Settle {
     let t = std::time::Instant::now();
-    let mut coarsest = u8::MAX;
+    let mut first = None;
+    let mut sharp: Option<(usize, f64)> = None;
     for n in 1.. {
         let (plan, _, _) = frame(core, cam);
-        coarsest = plan
-            .draws
-            .iter()
-            .map(|d| d.source.z)
-            .fold(coarsest, u8::min);
+        if first.is_none() {
+            first = Some(level_shares(&plan, view_px));
+        }
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        if plan.sharp && sharp.is_none() {
+            sharp = Some((n, ms));
+        }
         let (queued, flying) = core.pyramid().fetcher.counts();
-        if plan.sharp && queued == 0 && flying == 0 {
-            return (n, t.elapsed().as_secs_f64() * 1000.0, coarsest);
+        if let Some((sharp_frames, sharp_ms)) = sharp
+            && queued == 0
+            && flying == 0
+        {
+            return Settle {
+                sharp_frames,
+                sharp_ms,
+                idle_ms: ms,
+                first: first.unwrap_or_default(),
+            };
         }
         assert!(t.elapsed().as_secs() < 600, "not sharp after ten minutes");
     }
@@ -1198,8 +1233,10 @@ fn settle_view(
 
 /// The whole die of a served design with every group on, through the real core and pipeline on
 /// the adapter of the machine: the memory the tiles take once the view is sharp, the time of a
-/// cached frame, and the frames and time until the view is sharp again after a pan of one view
-/// and back and after a zoom in of one level and out. A measurement, not a check: it runs only
+/// cached frame, the time to the first sharp view and to the end of its requests (the ancestors
+/// come after), and the frames and time until the view is sharp again after a pan of one view
+/// and back and after a zoom in of one level and out, with the share of the view each level
+/// draws in the first frame after them. A measurement, not a check: it runs only
 /// when asked for by name, against the server named in `SC_TILE_BENCH_URL` (`http://host:port`
 /// of `sc serve`), and prints one JSON line. `SC_TILE_BENCH_FRAMES` frames are timed (60 when
 /// not set); `SC_TILE_BENCH_CAP` sets the cap of the cache in bytes (the cap of the machine when
@@ -1358,7 +1395,7 @@ fn measure_the_whole_die_with_every_group() {
         let gpu = resources.get::<GpuState>().expect("the state");
         (plan, gpu.resident, gpu.gpu_bytes)
     };
-    let (_, settle_ms, _) = settle_view(&mut frame, &mut core, &cam);
+    let settle = settle_view(&mut frame, &mut core, &cam, [w, h]);
     let mut times = Vec::with_capacity(frames);
     let (mut plan, mut resident, mut gpu_bytes) = frame(&mut core, &cam);
     for _ in 0..frames {
@@ -1376,12 +1413,12 @@ fn measure_the_whole_die_with_every_group() {
     // A pan of one view to the right and back, then a zoom in of one level and out.
     let mut right = cam;
     right.center[0] += f64::from(w) / (cam.scale * ppp);
-    let _ = settle_view(&mut frame, &mut core, &right);
-    let (pan_frames, pan_ms, pan_coarsest) = settle_view(&mut frame, &mut core, &cam);
+    let _ = settle_view(&mut frame, &mut core, &right, [w, h]);
+    let pan_back = settle_view(&mut frame, &mut core, &cam, [w, h]);
     let mut closer = cam;
     closer.scale *= 2.0;
-    let _ = settle_view(&mut frame, &mut core, &closer);
-    let (zoom_frames, zoom_ms, zoom_coarsest) = settle_view(&mut frame, &mut core, &cam);
+    let _ = settle_view(&mut frame, &mut core, &closer, [w, h]);
+    let zoom = settle_view(&mut frame, &mut core, &cam, [w, h]);
     println!(
         "{}",
         serde_json::json!({
@@ -1402,16 +1439,17 @@ fn measure_the_whole_die_with_every_group() {
             "requests": requests,
             "gpu_resident": resident,
             "gpu_bytes": gpu_bytes,
-            "settle_ms": settle_ms,
+            "settle_ms": settle.sharp_ms,
+            "idle_ms": settle.idle_ms,
             "frame_ms_median": q(0.5),
             "frame_ms_p95": q(0.95),
             "frames": times.len(),
-            "pan_back_frames": pan_frames,
-            "pan_back_ms": pan_ms,
-            "pan_back_coarsest_level": pan_coarsest,
-            "zoom_out_frames": zoom_frames,
-            "zoom_out_ms": zoom_ms,
-            "zoom_out_coarsest_level": zoom_coarsest,
+            "pan_back_frames": pan_back.sharp_frames,
+            "pan_back_ms": pan_back.sharp_ms,
+            "pan_back_first_frame_share_by_level": pan_back.first,
+            "zoom_out_frames": zoom.sharp_frames,
+            "zoom_out_ms": zoom.sharp_ms,
+            "zoom_out_first_frame_share_by_level": zoom.first,
             "adapter": adapter.as_ref().map(|a| a.name.clone()),
             "backend": adapter.as_ref().map(|a| format!("{:?}", a.backend)),
         })

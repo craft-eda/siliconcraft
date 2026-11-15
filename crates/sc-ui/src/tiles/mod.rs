@@ -920,11 +920,14 @@ impl Pyramid {
         for g in groups {
             view_keep.insert((*g, root));
             view_keep.extend(tiles.iter().map(|t| (*g, *t)));
-            // The ancestors come after the needed tiles, the finer first.
+            // The ancestors are asked for once the tiles of the view are in (the plan is sharp),
+            // the finer first, so they never delay the view.
             for a in &ancestors {
                 view_keep.insert((*g, *a));
-                let prio = 1 + tiles.len() as u64 + u64::from(z - a.z);
-                self.ask(prio, (*g, *a), now, &mut asks, &mut decodes);
+                if sharp {
+                    let prio = 1 + tiles.len() as u64 + u64::from(z - a.z);
+                    self.ask(prio, (*g, *a), now, &mut asks, &mut decodes);
+                }
             }
         }
         let mut keep = view_keep.clone();

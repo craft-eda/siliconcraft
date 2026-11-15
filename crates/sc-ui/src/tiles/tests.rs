@@ -381,17 +381,10 @@ fn plan_draws_the_ancestor_clipped_and_queues_the_missing_tiles() {
             assert!(!overlap, "{a:?} overlaps {b:?}");
         }
     }
-    // The needed tiles and their ancestors but the root, which is known.
-    let ancestors = super::ancestors_of(&plan.needed)
-        .into_iter()
-        .filter(|a| a.z > 0)
-        .count();
+    // The tiles of the view only: the ancestors wait until the view is sharp.
     let (queued, _) = c.pyramid().fetcher.counts();
-    assert_eq!(queued, plan.needed.len() + ancestors);
-    assert_eq!(
-        c.pyramid().requested as usize,
-        plan.needed.len() + ancestors
-    );
+    assert_eq!(queued, plan.needed.len());
+    assert_eq!(c.pyramid().requested as usize, plan.needed.len());
     // a finer tile that arrives replaces the ancestor in its own area
     let t = plan.needed[0];
     c.insert(t, Some(empty_tile(t)));
@@ -2487,4 +2480,49 @@ fn a_view_whose_other_tiles_only_wait_after_failures_releases_the_view_before() 
     for t in &left.needed {
         assert!(c.loaded(P, *t).is_none(), "{t:?} is still held");
     }
+}
+
+#[test]
+fn the_first_sharp_view_asks_for_its_own_tiles_only_and_the_ancestors_after() {
+    let script = Arc::new(Script::default());
+    for z in 0..=3u8 {
+        for y in 0..(1u32 << z) {
+            for x in 0..(1u32 << z) {
+                script.put(OLD, &labelled(id(z, x, y), &format!("{z}{x}{y}")));
+            }
+        }
+    }
+    let source: Arc<dyn TileSource> = script.clone();
+    let mut c = Core::new(source, meta(OLD), 4, 16 << 20, Arc::new(|| {}));
+    let (cam, view) = at_level(3, 1024.0, 0.0);
+    let mut sharp = None;
+    for step in 0..1500 {
+        c.poll(f64::from(step));
+        let p = c.plan(&cam, view, 1.0, f64::from(step));
+        if p.sharp {
+            sharp = Some(p);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let p = sharp.expect("the view gets sharp");
+    // Up to the first sharp frame: the tiles of the view and the root drawn meanwhile, nothing
+    // else, as a plan without ancestors asks.
+    let asked = script.asked();
+    let root = id(0, 0, 0);
+    assert!(
+        asked.iter().all(|(_, t)| p.needed.contains(t) || *t == root),
+        "{asked:?}"
+    );
+    // Then the ancestors.
+    let ancestors: Vec<TileId> = super::ancestors_of(&p.needed);
+    for step in 1500..3000 {
+        c.poll(f64::from(step));
+        let _ = c.plan(&cam, view, 1.0, f64::from(step));
+        if ancestors.iter().all(|a| c.loaded(P, *a).is_some()) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    panic!("the ancestors were not decoded after the view was sharp");
 }
