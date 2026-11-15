@@ -149,7 +149,26 @@ module "top" {
 }
 "#;
 
-const EXAMPLES: &[&str] = &[BASIC, OPS, INSTS, FORWARD, WIDE, EMPTY, LIBRARY];
+const VECTOR_PORTS: &str = r#"sc.word 1
+module "v" {
+  %0 = input "q" vector : i1
+  %1 = input "s" : i1
+  %2 = and %0, %1 : i1
+  output "o" vector %2
+  output "p" %1
+}
+"#;
+
+const EXAMPLES: &[&str] = &[
+    BASIC,
+    OPS,
+    INSTS,
+    FORWARD,
+    WIDE,
+    EMPTY,
+    LIBRARY,
+    VECTOR_PORTS,
+];
 
 fn read(text: &str) -> Result<(WordIr, Db), Vec<Diagnostic>> {
     let mut db = Db::new();
@@ -1055,5 +1074,48 @@ fn a_word_cycle_without_an_instance_is_wrd0104_also_when_no_bit_loops() {
         d[0].message.contains("combinational cycle in m"),
         "{}",
         d[0].message
+    );
+}
+
+#[test]
+fn the_vector_mark_of_a_port_is_read_printed_and_kept_apart_from_the_index() {
+    let (ir, _) = read(VECTOR_PORTS).unwrap();
+    let ops: Vec<_> = ir.modules().iter().flat_map(|m| ir.ops_of(*m)).collect();
+    let marked: Vec<(String, bool)> = ops
+        .iter()
+        .filter(|o| matches!(ir.op_kind(**o), OpKind::Input | OpKind::Output))
+        .map(|o| {
+            let name = ir.str(crate::StrId::new(ir.op_attr(*o)[0])).to_owned();
+            (name, ir.port_is_vector(*o))
+        })
+        .collect();
+    assert_eq!(
+        marked,
+        [
+            ("q".to_owned(), true),
+            ("s".to_owned(), false),
+            ("o".to_owned(), true),
+            ("p".to_owned(), false)
+        ]
+    );
+    // The port index is the place in the order, with or without the mark.
+    let s = ops
+        .iter()
+        .find(|o| ir.str(crate::StrId::new(ir.op_attr(**o)[0])) == "s")
+        .unwrap();
+    assert_eq!(ir.op_attr(*s)[1], 1);
+}
+
+#[test]
+fn a_vector_mark_on_a_wide_port_is_wrd0109() {
+    let d = fails(&module(
+        "  %0 = input \"a\" vector : i8\n  output \"y\" vector %0\n",
+    ));
+    let bad = d.iter().find(|x| x.code().as_str() == "WRD0109");
+    let bad = bad.unwrap_or_else(|| panic!("{d:?}"));
+    assert!(
+        bad.message.contains("is not one bit wide"),
+        "{}",
+        bad.message
     );
 }

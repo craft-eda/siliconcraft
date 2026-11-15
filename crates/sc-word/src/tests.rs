@@ -1996,3 +1996,76 @@ fn word_load_rejects_an_operand_of_another_module() {
     assert!(d.message.contains("another module"), "{}", d.message);
     assert!(d.message.contains("word.args.value"), "{}", d.message);
 }
+
+#[test]
+fn set_port_vector_marks_one_bit_ports_only() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("m").unwrap();
+    let a = ir
+        .add_op(
+            m,
+            OpSpec::Input {
+                name: "a",
+                width: 1,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let w = ir
+        .add_op(
+            m,
+            OpSpec::Input {
+                name: "w",
+                width: 4,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let v = val(&ir, a);
+    let o = ir
+        .add_op(
+            m,
+            OpSpec::Output {
+                name: "y",
+                value: v,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(!ir.port_is_vector(a));
+    ir.set_port_vector(a).unwrap();
+    ir.set_port_vector(o).unwrap();
+    assert!(ir.port_is_vector(a) && ir.port_is_vector(o));
+    assert!(!ir.port_is_vector(w));
+    // The wide port is a vector already: the mark is refused and nothing changes.
+    let before = ir.op_attr(w);
+    let e = ir.set_port_vector(w).unwrap_err();
+    assert_eq!(e.code().as_str(), "WRD0109");
+    assert!(e.message.contains("4 bits wide"), "{}", e.message);
+    assert_eq!(ir.op_attr(w), before);
+    // A killed op or an op that is no port is `WRD0103`.
+    let c = konst(&mut ir, m, 1, 1);
+    let e = ir
+        .set_port_vector(OpId::new(ir.value_op(c).raw()))
+        .unwrap_err();
+    assert_eq!(e.code().as_str(), "WRD0103");
+    // The IR stays valid, the compaction and the checkpoint keep the mark.
+    let report = crate::verify(
+        &ir,
+        &sc_db::tables::DpRegionTable::default(),
+        &crate::VerifyOptions::structural(0),
+    );
+    assert!(report.diags.is_empty(), "{:?}", report.diags);
+    let copy = ir.compacted().unwrap();
+    assert!(copy.port_is_vector(OpId::new(0)) && copy.port_is_vector(OpId::new(2)));
+    let db = db_with(vec![Arc::new(ir.clone())], 1);
+    let dir = tempfile::tempdir().unwrap();
+    let wr = write_db(&db, &dir.path().join("a"));
+    let (loaded, _) = read_owned(&wr.file, &registry()).unwrap();
+    let snap = loaded.snapshot();
+    let got = snap.design.ext::<WordIr>(&WORD).unwrap();
+    assert!(got.port_is_vector(a) && got.port_is_vector(o) && !got.port_is_vector(w));
+}

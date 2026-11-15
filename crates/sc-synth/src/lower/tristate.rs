@@ -108,6 +108,9 @@ impl Lowerer<'_> {
                     }
                 }
             }
+            if self.word.port_is_vector(op) && lits.len() == 1 {
+                self.mark_last_port();
+            }
             Ok(())
         })();
         if let Err(d) = result {

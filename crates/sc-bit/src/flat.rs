@@ -957,6 +957,7 @@ impl<'a> FlatPlan<'a> {
             let row = ports.bit.len();
             let name = st.intern(src.str(BStrId::new(*src.ports.name.get(p.raw()))));
             ports.bit.push(*src.ports.bit.get(p.raw()));
+            ports.vector.push(*src.ports.vector.get(p.raw()));
             ports.dir.push(*src.ports.dir.get(p.raw()));
             ports.module.push(0);
             ports.name.push(name);
@@ -975,6 +976,7 @@ impl<'a> FlatPlan<'a> {
             let row = ports.bit.len();
             let name = st.intern(src.str(BStrId::new(*src.ports.name.get(p.raw()))));
             ports.bit.push(*src.ports.bit.get(p.raw()));
+            ports.vector.push(*src.ports.vector.get(p.raw()));
             ports.dir.push(BitPortDir::Inout);
             ports.module.push(0);
             ports.name.push(name);

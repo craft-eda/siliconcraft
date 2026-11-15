@@ -457,7 +457,19 @@ impl<'a> Lowerer<'a> {
                 }
             }
         }
+        if self.word.port_is_vector(op) && lits.len() == 1 && lits[0] != Lit::FALSE {
+            self.mark_last_port();
+        }
         self.set(md, v, lits);
+    }
+
+    /// Gives the port bit made last the vector mark of its Word IR port.
+    pub(crate) fn mark_last_port(&mut self) {
+        if let Some(p) = self.bit.last_port()
+            && let Err(e) = self.bit.set_port_vector(p)
+        {
+            self.error(e);
+        }
     }
 
     /// The values an op needs before it can be lowered. A register and a latch do not need

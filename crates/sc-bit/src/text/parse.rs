@@ -35,6 +35,7 @@ enum Body<'a> {
     Input {
         name: String,
         bit: u32,
+        vector: bool,
     },
     Gate {
         kind: NodeKind,
@@ -79,6 +80,7 @@ enum Body<'a> {
     Output {
         name: String,
         bit: u32,
+        vector: bool,
         driver: LitRef<'a>,
     },
     Tri {
@@ -91,6 +93,7 @@ enum Body<'a> {
     Inout {
         name: String,
         bit: u32,
+        vector: bool,
     },
     Wire {
         name: String,
@@ -399,7 +402,8 @@ impl<'a> P<'a> {
             "input" => {
                 let (name, _) = self.c.string("the port name")?;
                 let (bit, _) = self.c.dec("a bit number")?;
-                (Body::Input { name, bit }, Some(1))
+                let vector = self.c.eat_ident("vector");
+                (Body::Input { name, bit, vector }, Some(1))
             }
             "and" | "xor" => {
                 let a = self.lit()?;
@@ -487,13 +491,23 @@ impl<'a> P<'a> {
             "output" => {
                 let (name, _) = self.c.string("the port name")?;
                 let (bit, _) = self.c.dec("a bit number")?;
+                let vector = self.c.eat_ident("vector");
                 let driver = self.lit()?;
-                (Body::Output { name, bit, driver }, Some(0))
+                (
+                    Body::Output {
+                        name,
+                        bit,
+                        vector,
+                        driver,
+                    },
+                    Some(0),
+                )
             }
             "inout" => {
                 let (name, _) = self.c.string("the port name")?;
                 let (bit, _) = self.c.dec("a bit number")?;
-                (Body::Inout { name, bit }, Some(0))
+                let vector = self.c.eat_ident("vector");
+                (Body::Inout { name, bit, vector }, Some(0))
             }
             "wire" => {
                 let (name, _) = self.c.string("the name of the wire")?;
@@ -630,7 +644,7 @@ fn resolve(ast: &Ast<'_>, file: &str) -> Result<Vec<Vec<Resolved>>, Vec<Diagnost
             m.lines
                 .iter()
                 .filter_map(|l| match &l.body {
-                    Body::Inout { name, bit } => Some((name.as_str(), *bit)),
+                    Body::Inout { name, bit, .. } => Some((name.as_str(), *bit)),
                     _ => None,
                 })
                 .collect()
@@ -815,8 +829,8 @@ fn build(ast: &Ast<'_>, resolved: &[Vec<Resolved>], region_ids: &[DpRegionId]) -
             let dp = r.region.and_then(|i| region_ids.get(i).copied());
             let n_out = u32::try_from(l.results.len()).unwrap_or(u32::MAX);
             match &l.body {
-                Body::Input { name, bit } => {
-                    ir.raw_input(*m, name, *bit, dp);
+                Body::Input { name, bit, vector } => {
+                    ir.raw_input(*m, name, *bit, *vector, dp);
                 }
                 Body::Gate { kind, ops } => {
                     ir.raw_gate(*m, *kind, [raw(&ops[0]), raw(&ops[1])], dp);
@@ -895,10 +909,15 @@ fn build(ast: &Ast<'_>, resolved: &[Vec<Resolved>], region_ids: &[DpRegionId]) -
                     let callee = BModuleId::new(r.callee.unwrap_or(NONE));
                     ir.raw_inst(*m, callee, name, &lits, n_out);
                 }
-                Body::Output { name, bit, driver } => {
-                    ir.raw_output(*m, name, *bit, raw(driver));
+                Body::Output {
+                    name,
+                    bit,
+                    vector,
+                    driver,
+                } => {
+                    ir.raw_output(*m, name, *bit, *vector, raw(driver));
                 }
-                Body::Inout { name, bit } => ir.raw_inout(*m, name, *bit),
+                Body::Inout { name, bit, vector } => ir.raw_inout(*m, name, *bit, *vector),
                 // Wires name the rows of every module, so they come after the last one.
                 Body::Wire { .. } => {}
                 Body::Tri {

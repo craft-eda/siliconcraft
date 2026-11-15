@@ -15,7 +15,7 @@ use crate::codes::{
     WRD0116, WRD0117, WRD0118, WRD0119, WRD0120, WRD0121,
 };
 use crate::ids::{MAX_WIDTH, OpId, StrId};
-use crate::ir::{Role, WordIr, check_reg_flags};
+use crate::ir::{PORT_VECTOR, Role, WordIr, check_reg_flags};
 use crate::op::{OpKind, Pred};
 
 mod bitcycle;
@@ -423,7 +423,16 @@ fn check_order(ctx: &Ctx<'_>, sink: &mut Sink) {
         }
         let want = next[m as usize][dir];
         next[m as usize][dir] += 1;
-        let got = ir.ops_attr.get(o)[1];
+        let flagged = ir.ops_attr.get(o)[1];
+        let got = flagged & !PORT_VECTOR;
+        if flagged & PORT_VECTOR != 0 && port_bits(ir, o) != 1 {
+            ctx.fault(
+                sink,
+                o,
+                WRD0109,
+                format!("wop#{o} has the vector mark of a one-bit port and is not one bit wide"),
+            );
+        }
         if got != want {
             ctx.fault(
                 sink,
@@ -433,6 +442,16 @@ fn check_order(ctx: &Ctx<'_>, sink: &mut Sink) {
             );
         }
     }
+}
+
+/// The width of the port op `o` in bits: its result, or the width of its driver.
+fn port_bits(ir: &WordIr, o: u32) -> u32 {
+    let op = OpId::new(o);
+    let results = ir.op_results(op);
+    if let Some(r) = results.clone().next() {
+        return ir.value_width(crate::ids::ValueId::new(r));
+    }
+    ir.op_args(op).first().map_or(0, |v| ir.value_width(*v))
 }
 
 /// Port names of one module are unique among its live ports.

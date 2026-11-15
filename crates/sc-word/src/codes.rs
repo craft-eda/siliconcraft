@@ -179,8 +179,8 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "An attribute of an op is not valid for its kind: a slice outside its \
                       operand, a replicate count of zero, reset flags that name an \
                       asynchronous reset without a reset or set a bit above bit 3, or an \
-                      asynchronous reset value that is not the result of a `word.const` op. \
-                      Severity: error.",
+                      asynchronous reset value that is not the result of a `word.const` op, or the \
+                      vector mark on a port that is not one bit wide. Severity: error.",
     },
     CodeInfo {
         code: WRD0110,

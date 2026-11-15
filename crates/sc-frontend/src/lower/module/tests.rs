@@ -3090,3 +3090,47 @@ fn a_construct_in_a_module_that_only_a_black_box_instantiates_is_no_error() {
     let e = lower_bb(&ex, &[]).unwrap_err();
     assert_eq!(e[0].code().as_str(), "RTL0302", "{e:?}");
 }
+
+#[test]
+fn a_one_bit_port_with_a_declared_range_keeps_the_mark_and_a_scalar_does_not() {
+    // `logic [0:0] a`, `logic s`, `output logic [0:0] y`, `output logic z`: the range of a
+    // port is part of its shape, so a netlist names the bit `a[0]`, and a scalar stays `s`.
+    let mut b = ExBuilder::new();
+    let scalar = b.bits(1, false, true);
+    let ranged = b.bits_declared(1, false, true, &[[0, 0]]);
+    let mut m = b.module("top");
+    let a = m.input("a", ranged);
+    let s = m.input("s", scalar);
+    let y = m.output("y", ranged);
+    let z = m.output("z", scalar);
+    let (ly, ra) = (m.refv(y), m.refv(a));
+    m.assign(ly, ra);
+    let (lz, rs) = (m.refv(z), m.refv(s));
+    m.assign(lz, rs);
+    m.done();
+    let l = lowered(&b.finish(&[0]));
+    let marked: Vec<(String, bool)> =
+        l.ir.ops_of(l.tops[0])
+            .into_iter()
+            .filter(|o| matches!(l.ir.op_kind(*o), OpKind::Input | OpKind::Output))
+            .map(|o| {
+                let name = l.ir.str(sc_word::StrId::new(l.ir.op_attr(o)[0]));
+                (name.to_owned(), l.ir.port_is_vector(o))
+            })
+            .collect();
+    assert_eq!(
+        marked,
+        [
+            ("a".to_owned(), true),
+            ("s".to_owned(), false),
+            ("y".to_owned(), true),
+            ("z".to_owned(), false)
+        ]
+    );
+    let t = text(&l);
+    assert!(t.contains("input \"a\" vector : i1"), "{t}");
+    assert!(t.contains("output \"y\" vector "), "{t}");
+    assert!(t.contains("input \"s\" : i1"), "{t}");
+    let r = verify(&l);
+    assert!(r.diags.is_empty(), "{:?}", r.diags);
+}

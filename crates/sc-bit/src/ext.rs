@@ -190,6 +190,11 @@ pub static BIT: ExtensionDef = ExtensionDef {
             "The name of each port, as a string ID.",
         ),
         sd(
+            "bit.ports.vector",
+            ElemKind::U8,
+            "1 for a port of one bit that the RTL declares with a range, such as `logic [0:0] q`, and 0 otherwise.",
+        ),
+        sd(
             "bit.scopes.module",
             ElemKind::U32,
             "The module of each row of the scope trees; the rows of one module follow each other in scope order.",
@@ -367,6 +372,7 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
         driver: words(r, "bit.ports.driver")?,
         module: words(r, "bit.ports.module")?,
         name: words(r, "bit.ports.name")?,
+        vector: r.column("bit.ports.vector", |v: u8| (v <= 1).then_some(v))?,
     };
     let seqs = SeqTable {
         async_: words(r, "bit.seq.async")?,
@@ -439,6 +445,7 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
         ("bit.ports.driver", ports.driver.len()),
         ("bit.ports.module", ports.module.len()),
         ("bit.ports.name", ports.name.len()),
+        ("bit.ports.vector", ports.vector.len()),
     ])?;
     let n_seqs = r.same_len(&[
         ("bit.seq.async", seqs.async_.len()),
@@ -840,6 +847,7 @@ impl Extension for BitIr {
             u32s("bit.ports.driver", &ports.driver),
             u32s("bit.ports.module", &ports.module),
             u32s("bit.ports.name", &ports.name),
+            RawSection::pod("bit.ports.vector", ElemKind::U8, &ports.vector),
             u32s("bit.scopes.module", &self.scope_rows.module),
             u32s("bit.scopes.name", &self.scope_rows.name),
             u32s("bit.scopes.parent", &self.scope_rows.parent),

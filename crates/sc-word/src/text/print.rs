@@ -73,10 +73,16 @@ impl Printer<'_> {
             OpKind::Input => {
                 out.push(' ');
                 quote(string(ir, attr[0]), out);
+                if ir.port_is_vector(op) {
+                    out.push_str(" vector");
+                }
             }
             OpKind::Output => {
                 out.push(' ');
                 quote(string(ir, attr[0]), out);
+                if ir.port_is_vector(op) {
+                    out.push_str(" vector");
+                }
                 // An output of a library module has no driver: it lists the inputs that it
                 // depends on, which may be none.
                 if ir.is_library(ir.op_module(op)) {

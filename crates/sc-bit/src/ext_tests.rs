@@ -33,7 +33,9 @@ fn sample() -> BitIr {
     let mut ir = BitIr::new();
     let leaf = ir.add_module("leaf");
     let x = ir.add_input(leaf, "x", 0).unwrap();
-    ir.add_output(leaf, "y", 0, x.not()).unwrap();
+    let py = ir.add_output(leaf, "y", 0, x.not()).unwrap();
+    // `x` is a scalar and `y` a vector of one bit (`logic [0:0] y`).
+    ir.set_port_vector(py).unwrap();
     let top = ir.add_module("top\"\u{e9}\n");
     let [a, b, c, clk, rst] =
         ["a", "b", "c", "clk", "rst"].map(|n| ir.add_input(top, n, 1).unwrap());
@@ -657,7 +659,7 @@ fn bit_sections_match_def() {
     assert!(BIT.sections.windows(2).all(|w| w[0].name < w[1].name));
     assert!(BIT.sections.iter().all(|s| s.name.starts_with("bit.")));
     assert_eq!(BIT.name, "bit");
-    assert_eq!(BIT.sections.len(), 56);
+    assert_eq!(BIT.sections.len(), 57);
     // The definition registers.
     let mut r = SectionRegistry::core();
     r.register(&BIT).unwrap();

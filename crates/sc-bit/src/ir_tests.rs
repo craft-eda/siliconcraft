@@ -326,6 +326,50 @@ fn port_on_instantiated_module_is_bit0107() {
 }
 
 #[test]
+fn the_vector_mark_is_for_a_port_of_one_bit() {
+    let (mut ir, m, [a, b, _]) = base();
+    let px = ir.ports_of(m)[0];
+    assert!(!ir.port_info(px).vector);
+    ir.set_port_vector(px).unwrap();
+    assert!(ir.port_info(px).vector);
+    assert!(!ir.port_info(ir.ports_of(m)[1]).vector);
+    let before = ir.clone();
+    // A name with a second bit is a vector already.
+    ir.add_input(m, "a", 1).unwrap();
+    let e = ir.set_port_vector(px).unwrap_err();
+    assert_eq!(code(&e), "BIT0104");
+    assert!(e.message.contains("a[0]"), "{}", e.message);
+    // Another bit than bit 0 takes no mark either.
+    let hi = ir.ports_of(m)[3];
+    assert_eq!(code(&ir.set_port_vector(hi).unwrap_err()), "BIT0104");
+    assert!(!ir.content_eq(&before));
+    // The mark is part of the content.
+    let (mut one, m1, _) = base();
+    let (other, _, _) = base();
+    assert!(one.content_eq(&other));
+    one.set_port_vector(one.ports_of(m1)[0]).unwrap();
+    assert!(!one.content_eq(&other));
+    let _ = (a, b);
+}
+
+#[test]
+fn the_verifier_refuses_a_mark_on_a_port_of_two_bits() {
+    let (mut ir, m, _) = base();
+    ir.add_input(m, "a", 1).unwrap();
+    // The builder refuses it; a damaged value is what the verifier sees.
+    let first = ir.ports_of(m)[0];
+    ir.ports.vector.set(first.raw(), 1);
+    let report = verify(&ir, &sc_db::tables::DpRegionTable::default());
+    let d = report
+        .diags
+        .iter()
+        .find(|d| d.message.contains("has the vector mark"))
+        .unwrap_or_else(|| panic!("{:?}", report.diags));
+    assert_eq!(code(d), "BIT0104");
+    assert!(d.message.contains("`a`"), "{}", d.message);
+}
+
+#[test]
 fn port_bits_ascend() {
     let (mut ir, m, [a, b, _]) = base();
     // The inputs a, b, c are bit 0 of their own names.

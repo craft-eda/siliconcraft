@@ -192,14 +192,14 @@ fn ports_of(v: &View, m: ModuleId) -> Vec<PortRow> {
 
 /// The bit of a Bit IR port bit as the design names it: scalar when the port is one bit 0.
 fn design_bit(ir: &BitIr, m: BModuleId, name: &str, bit: u32) -> Option<i32> {
-    let same: Vec<u32> = ir
+    let same: Vec<_> = ir
         .ports_of(m)
         .into_iter()
         .map(|p| ir.port_info(p))
         .filter(|i| ir.str(i.name) == name)
-        .map(|i| i.bit)
+        .map(|i| (i.bit, i.vector))
         .collect();
-    if same.len() == 1 && bit == 0 {
+    if same.len() == 1 && bit == 0 && !same[0].1 {
         None
     } else {
         i32::try_from(bit).ok()

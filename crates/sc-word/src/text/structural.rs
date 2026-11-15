@@ -116,7 +116,10 @@ impl WordIr {
                             &mut next_port[new_module.index()][usize::from(kind == OpKind::Output)];
                         let index = *slot;
                         *slot += 1;
-                        [out.intern(self.str(StrId::new(a[0]))), index]
+                        [
+                            out.intern(self.str(StrId::new(a[0]))),
+                            index | (a[1] & crate::ir::PORT_VECTOR),
+                        ]
                     }
                     OpKind::Const => {
                         let bits = self.const_bits(op);

@@ -112,17 +112,21 @@ impl Printer<'_> {
         match kind {
             NodeKind::Input => {
                 let port = fanin[0];
-                let (name, bit) = if port < ir.ports.name.len() {
+                let (name, bit, vector) = if port < ir.ports.name.len() {
                     (
                         string(ir, *ir.ports.name.get(port)),
                         *ir.ports.bit.get(port),
+                        *ir.ports.vector.get(port) != 0,
                     )
                 } else {
-                    ("", 0)
+                    ("", 0, false)
                 };
                 line.push_str("input ");
                 quote(name, &mut line);
                 let _ = write!(line, " {bit}");
+                if vector {
+                    line.push_str(" vector");
+                }
             }
             NodeKind::And | NodeKind::Xor => {
                 line.push_str(if kind == NodeKind::And {
@@ -322,19 +326,24 @@ impl Printer<'_> {
         let name = string(ir, *ir.ports.name.get(p));
         let bit = *ir.ports.bit.get(p);
         let driver = *ir.ports.driver.get(p);
+        let mark = if *ir.ports.vector.get(p) != 0 {
+            " vector"
+        } else {
+            ""
+        };
         let mut line = String::new();
         match *ir.ports.dir.get(p) {
             BitPortDir::In => return,
             BitPortDir::Out => {
                 line.push_str("output ");
                 quote(name, &mut line);
-                let _ = write!(line, " {bit} ");
+                let _ = write!(line, " {bit}{mark} ");
                 self.lit(driver, &mut line);
             }
             BitPortDir::Inout => {
                 line.push_str("inout ");
                 quote(name, &mut line);
-                let _ = write!(line, " {bit}");
+                let _ = write!(line, " {bit}{mark}");
             }
             BitPortDir::TriOut => {
                 line.push_str("tri ");

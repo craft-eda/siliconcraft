@@ -18,7 +18,7 @@ use crate::attach::{Member, MemberOf};
 use crate::bits::Bits;
 use crate::codes::{WRD0115, WRD0201, WRD0202, WRD0203, WRD0204, WRD0205, WRD0206, WRD0207};
 use crate::ids::{MAX_WIDTH, NONE, ValueId, WModuleId};
-use crate::ir::{REG_ASYNC, REG_EN_FIRST, REG_ENABLE, REG_RESET, WordIr};
+use crate::ir::{PORT_VECTOR, REG_ASYNC, REG_EN_FIRST, REG_ENABLE, REG_RESET, WordIr};
 use crate::knobs::WordKnobs;
 use crate::op::{OpKind, SrcSpan};
 use crate::verify::{VerifyOptions, verify};
@@ -27,7 +27,8 @@ use crate::verify::{VerifyOptions, verify};
 
 enum Extra {
     None,
-    Name(String),
+    /// The name of a port and whether it carries the vector mark.
+    Port(String, bool),
     Hex(Span),
     Pred(crate::op::Pred),
     Num(u32),
@@ -325,14 +326,27 @@ impl<'a> P<'a> {
         self.c.fail(t.span, "expected a type such as `i8`")
     }
 
+    /// The word `vector` after a port name, which marks a one-bit port declared with a range.
+    fn vector_mark(&mut self) -> bool {
+        let t = self.c.peek();
+        if t.tok == Tok::Ident && self.c.text(t.span) == "vector" {
+            self.c.pos += 1;
+            true
+        } else {
+            false
+        }
+    }
+
     fn operands(&mut self, kind: OpKind, library: bool) -> R<(Vec<Name<'a>>, Extra)> {
         Ok(match kind {
             OpKind::Input => {
                 let (s, _) = self.c.string("the port name")?;
-                (vec![], Extra::Name(s))
+                let vector = self.vector_mark();
+                (vec![], Extra::Port(s, vector))
             }
             OpKind::Output => {
                 let (s, _) = self.c.string("the port name")?;
+                let vector = self.vector_mark();
                 // An output of a library module has no driver and lists the inputs that it
                 // depends on, if any.
                 let args = if !library {
@@ -342,7 +356,7 @@ impl<'a> P<'a> {
                 } else {
                     vec![]
                 };
-                (args, Extra::Name(s))
+                (args, Extra::Port(s, vector))
             }
             OpKind::Const => {
                 let t = self.c.bump();
@@ -675,7 +689,7 @@ fn resolve_wires(
                             .lines
                             .iter()
                             .filter(|l| l.kind == wanted)
-                            .position(|l| matches!(&l.extra, Extra::Name(n) if *n == mem.second))
+                            .position(|l| matches!(&l.extra, Extra::Port(n, _) if *n == mem.second))
                     };
                     match index {
                         Some(i) => members.push(RMember {
@@ -737,11 +751,11 @@ fn build(
         let mut op_ids = Vec::new();
         for (l, r) in ast_m.lines.iter().zip(lines) {
             let attr = match &l.extra {
-                Extra::Name(s) => {
+                Extra::Port(s, vector) => {
                     let slot = usize::from(l.kind == OpKind::Output);
                     let index = ports[slot];
                     ports[slot] += 1;
-                    [ir.intern(s), index]
+                    [ir.intern(s), index | if *vector { PORT_VECTOR } else { 0 }]
                 }
                 Extra::Hex(_) => {
                     let words = r.bits.as_ref().map_or(&[][..], Bits::words);

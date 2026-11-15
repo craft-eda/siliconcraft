@@ -134,8 +134,19 @@ module "cells" {
 "#;
 
 /// Canonical texts that cover every construct of the text form, and texts with escapes.
+/// Ports of one bit with and without the vector mark.
+pub const VECTORS: &str = r#"sc.bit 1
+module "v" {
+  %1 = input "a" 0 vector
+  %2 = input "s" 0
+  output "o" 0 vector %1
+  output "p" 0 %2
+}
+"#;
+
 pub const SEEDS_TEXT: &[&str] = &[
     BASIC,
+    VECTORS,
     CELLS,
     SEQ,
     FORWARD,

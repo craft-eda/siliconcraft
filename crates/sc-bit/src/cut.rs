@@ -20,6 +20,9 @@ pub struct PortInfo {
     /// The raw driver: the literal of an input node or an output driver, or the tri-state
     /// port node ID for a tri-state port.
     pub driver: u32,
+    /// Whether the port is one bit that the RTL declares with a range (`logic [0:0] q`); the
+    /// netlist writes it as a vector, `q[0]`, and not as the scalar `q`.
+    pub vector: bool,
 }
 
 impl BitIr {
@@ -35,6 +38,7 @@ impl BitIr {
             bit: *self.ports.bit.get(i),
             dir: *self.ports.dir.get(i),
             driver: *self.ports.driver.get(i),
+            vector: *self.ports.vector.get(i) != 0,
         }
     }
 }

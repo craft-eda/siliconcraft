@@ -14,7 +14,7 @@ use std::fmt::Write as _;
 use sc_api::diag::{Diagnostic, Severity};
 use sc_db::library::{ArcKind, FnVar, Function, PinDirection, PinUse};
 use sc_db::libset::LibSet;
-use sc_word::{OpSpec, SrcSpan, ValueId, WModuleId, WordIr};
+use sc_word::{OpId, OpSpec, SrcSpan, ValueId, WModuleId, WordIr};
 
 use super::driver::{Drivers, OutConn, declaration_assigns};
 use super::lvalue::{Target, targets};
@@ -89,13 +89,26 @@ fn one(d: Diagnostic) -> Errors {
 
 /// An op of the module of `cx` that carries `span`; returns its first value.
 fn add(cx: &mut Cx<'_>, spec: OpSpec<'_>, span: &Span) -> Result<ValueId, Diagnostic> {
+    let op = add_op(cx, spec, span)?;
+    Ok(ValueId::new(cx.ir.op_results(op).start))
+}
+
+fn add_op(cx: &mut Cx<'_>, spec: OpSpec<'_>, span: &Span) -> Result<OpId, Diagnostic> {
     let sp = SrcSpan {
         file: file_path(cx.ex, span),
         start: span.start,
         end: span.end,
     };
-    let op = cx.ir.add_op(cx.m, spec, None, Some(sp))?;
-    Ok(ValueId::new(cx.ir.op_results(op).start))
+    cx.ir.add_op(cx.m, spec, None, Some(sp))
+}
+
+/// Marks the port `op` as declared with a range when its leaf is a packed one-bit type that
+/// has one (`logic [0:0] q`): its bit keeps the name `q[0]` through the netlist.
+fn mark_ranged(cx: &mut Cx<'_>, op: OpId, leaf: &Leaf) -> Result<(), Diagnostic> {
+    if leaf.ranged && leaf.suffix.is_empty() && leaf.width == 1 {
+        cx.ir.set_port_vector(op)?;
+    }
+    Ok(())
 }
 
 /// The pins that a logic function reads.
@@ -1250,7 +1263,11 @@ fn input_ports(
                 name: &n,
                 width: leaf.width,
             };
-            let driven = add(cx, spec, &var.span)
+            let driven = add_op(cx, spec, &var.span)
+                .and_then(|op| {
+                    mark_ranged(cx, op, leaf)?;
+                    Ok(ValueId::new(cx.ir.op_results(op).start))
+                })
                 .and_then(|v| drivers.drive(cx, p.var, lo, leaf.width, v, &var.span));
             if let Err(e) = driven {
                 errs.push(e);
@@ -1278,7 +1295,8 @@ fn output_ports(
             let n = format!("{}{}", p.name, leaf.suffix);
             let made = drivers
                 .placeholder(cx, p.var, lo, leaf.width, &var.span)
-                .and_then(|v| add(cx, OpSpec::Output { name: &n, value: v }, &var.span));
+                .and_then(|v| add_op(cx, OpSpec::Output { name: &n, value: v }, &var.span))
+                .and_then(|op| mark_ranged(cx, op, leaf));
             if let Err(e) = made {
                 errs.push(e);
             }

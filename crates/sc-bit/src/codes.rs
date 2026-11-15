@@ -155,7 +155,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BIT0104,
         summary: "port not valid",
-        explanation: "A port names a live module and a string of the pool. The bits of one name are unique and ascending in port order, for inputs and outputs apart. An input port is driven by the uncomplemented input node that names the port back. An output port is driven by a valid literal. Severity: error.",
+        explanation: "A port names a live module and a string of the pool. The bits of one name are unique and ascending in port order, for inputs and outputs apart. An input port is driven by the uncomplemented input node that names the port back. An output port is driven by a valid literal. The vector mark of a port is on bit 0 of a name that has no other bit. Severity: error.",
     },
     CodeInfo {
         code: BIT0105,

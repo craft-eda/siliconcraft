@@ -994,6 +994,12 @@ impl<'a> Verifier<'a> {
     fn ports(&mut self) {
         let ir = self.ir;
         let mut last: BTreeMap<(u32, &str, bool), u32> = BTreeMap::new();
+        let mut per_name: BTreeMap<(u32, u32), u32> = BTreeMap::new();
+        for p in 0..ir.ports.dir.len() {
+            *per_name
+                .entry((*ir.ports.module.get(p), *ir.ports.name.get(p)))
+                .or_insert(0) += 1;
+        }
         for p in 0..ir.ports.dir.len() {
             let id = BPortId::new(p);
             let (module, name, dir, bit) = (
@@ -1027,6 +1033,13 @@ impl<'a> Verifier<'a> {
                 }
             }
             last.insert(key, bit);
+            if *ir.ports.vector.get(p) != 0
+                && (bit != 0 || per_name.get(&(module, *ir.ports.name.get(p))) != Some(&1))
+            {
+                self.err(BIT0104, Obj::Port, p, || {
+                    format!("{id}: `{name}` has the vector mark and is not one bit, bit 0")
+                });
+            }
             let driver = *ir.ports.driver.get(p);
             match dir {
                 BitPortDir::In => {

@@ -3,8 +3,9 @@
 //! [`write()`] makes one design module per Bit IR module (the hierarchy is kept) with the same
 //! name, and in it:
 //!
-//! - the ports, one per bit. A port name with one bit that is bit 0 is a scalar port; any other
-//!   is a vector with a bus row from its highest to its lowest bit;
+//! - the ports, one per bit. A port name with one bit that is bit 0 is a scalar port unless the
+//!   RTL declares a range for it (the vector mark of the Bit IR); any other is a vector with a
+//!   bus row from its highest to its lowest bit;
 //! - a net for every signal: named after the input port, the sequential element, the output
 //!   port that reads it or the instance that drives it, else `n<k>` for gate `k`;
 //! - one instance per gate of the cover (`g<k>` in cover order), per flop, latch and clock gate,
@@ -494,21 +495,23 @@ pub fn uninstantiated(ir: &BitIr) -> Vec<BModuleId> {
         .collect()
 }
 
-/// The names of ports that are scalar: one bit, and it is bit 0. The netlist writes these as
-/// scalar ports and every other port as a vector with a bit per port bit.
+/// The names of ports that are scalar: one bit, it is bit 0 and the RTL declares no range for
+/// it. The netlist writes these as scalar ports and every other port as a vector with a bit
+/// per port bit, so a one-bit port with a range (`logic [0:0] q`) stays `q[0]`.
 #[must_use]
 pub fn scalar_ports(ir: &BitIr, m: BModuleId) -> BTreeSet<String> {
-    let mut seen: BTreeMap<String, (u32, u32)> = BTreeMap::new();
+    let mut seen: BTreeMap<String, (u32, u32, bool)> = BTreeMap::new();
     for p in ir.ports_of(m).into_iter().chain(ir.inouts_of(m)) {
         let info = ir.port_info(p);
         let e = seen
             .entry(ir.str(info.name).to_owned())
-            .or_insert((0, info.bit));
+            .or_insert((0, info.bit, false));
         e.0 += 1;
         e.1 = e.1.max(info.bit);
+        e.2 |= info.vector;
     }
     seen.into_iter()
-        .filter(|(_, (n, hi))| *n == 1 && *hi == 0)
+        .filter(|(_, (n, hi, vector))| *n == 1 && *hi == 0 && !*vector)
         .map(|(name, _)| name)
         .collect()
 }
@@ -1440,6 +1443,10 @@ mod tests {
         ir.add_input(m, "hi", 1).unwrap();
         ir.add_input(m, "v", 0).unwrap();
         ir.add_input(m, "v", 1).unwrap();
+        // A one-bit port that the RTL declares with a range is a vector, bit .
+        ir.add_input(m, "r", 0).unwrap();
+        let r = ir.last_port().unwrap();
+        ir.set_port_vector(r).unwrap();
         let scalar = scalar_ports(&ir, m);
         assert_eq!(scalar.into_iter().collect::<Vec<_>>(), ["s"]);
     }

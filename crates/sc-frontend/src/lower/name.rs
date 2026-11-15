@@ -65,6 +65,8 @@ pub(crate) struct Leaf {
     pub width: u32,
     /// Whether the leaf is a four-state type.
     pub four: bool,
+    /// Whether the type has a declared packed range (`logic [0:0]`), as against a scalar.
+    pub ranged: bool,
 }
 
 /// The storage in bits of every type of the exchange.
@@ -232,11 +234,15 @@ impl Layouts {
         while let Some((t, suffix)) = stack.pop() {
             match usize::try_from(t).ok().and_then(|i| ex.types.get(i)) {
                 Some(Type::Bits {
-                    width, four_state, ..
+                    width,
+                    four_state,
+                    packed,
+                    ..
                 }) => out.push(Leaf {
                     suffix,
                     width: *width,
                     four: *four_state,
+                    ranged: !packed.is_empty(),
                 }),
                 Some(Type::Array { elem, left, right }) => {
                     let step: i64 = if left <= right { 1 } else { -1 };

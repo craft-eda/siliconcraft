@@ -36,6 +36,10 @@ pub(crate) const REG_ASYNC: u32 = 4;
 /// Register flag: the synchronous reset acts only while the enable is 1. Needs
 /// [`REG_ENABLE`] and [`REG_RESET`], and not [`REG_ASYNC`].
 pub(crate) const REG_EN_FIRST: u32 = 8;
+/// Port flag, in the second word of the attribute of an `input` or `output` op: the port is
+/// declared as a vector of one bit (`logic [0:0] q`), not as a scalar, so its bit keeps the
+/// name `q[0]`. The other bits of the word are the port index.
+pub(crate) const PORT_VECTOR: u32 = 1 << 31;
 /// Every register flag.
 const REG_FLAGS: u32 = REG_ENABLE | REG_RESET | REG_ASYNC | REG_EN_FIRST;
 
@@ -412,6 +416,47 @@ impl WordIr {
     #[must_use]
     pub fn op_attr(&self, op: OpId) -> [u32; 2] {
         *self.ops_attr.get(op.raw())
+    }
+
+    /// Whether the port `op` is declared as a vector of one bit (see [`WordIr::set_port_vector`]).
+    #[must_use]
+    pub fn port_is_vector(&self, op: OpId) -> bool {
+        matches!(self.op_kind(op), OpKind::Input | OpKind::Output)
+            && self.op_attr(op)[1] & PORT_VECTOR != 0
+    }
+
+    /// Marks the one-bit port `op` as declared with a range, as `logic [0:0] q`: a netlist
+    /// writes its bit as `q[0]` and not as the scalar `q`. A port of more bits is a vector
+    /// already and needs no mark.
+    ///
+    /// # Errors
+    /// `WRD0103` when `op` is missing, dead or not an `input` or `output`; `WRD0109` when the
+    /// port is not one bit wide. A failing call changes nothing.
+    pub fn set_port_vector(&mut self, op: OpId) -> Result<(), Diagnostic> {
+        self.check_editable()?;
+        if op.raw() >= self.ops_alive.len()
+            || !self.is_alive(op)
+            || !matches!(self.op_kind(op), OpKind::Input | OpKind::Output)
+        {
+            return Err(err(
+                WRD0103,
+                format!("{op} does not exist, was killed or is not a word.input or word.output"),
+            ));
+        }
+        let width = if self.op_kind(op) == OpKind::Input {
+            self.value_width(ValueId::new(self.op_results(op).start))
+        } else {
+            self.port_width(op)
+        };
+        if width != 1 {
+            return Err(err(
+                WRD0109,
+                format!("{op} is {width} bits wide: only a one-bit port takes the vector mark"),
+            ));
+        }
+        let [name, index] = self.op_attr(op);
+        self.ops_attr.set(op.raw(), [name, index | PORT_VECTOR]);
+        Ok(())
     }
 
     /// The shape of a `reg` op: whether it has an enable and which reset it has. `None` when

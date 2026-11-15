@@ -2568,3 +2568,60 @@ fn a_flop_without_a_usable_twin_gets_an_inverter() {
     let (inst, _, _) = gated_map(&ir, &lib);
     assert_eq!(masters(&inst), ["clkinv_1", "dfxtp_1"], "{inst:#?}");
 }
+
+/// `a` and `o` are vectors of one bit (`logic [0:0]`), `b` and `p` are scalars.
+fn ranged_design() -> BitIr {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = input(&mut ir, m, "a", 0);
+    let b = input(&mut ir, m, "b", 0);
+    let and = ir.and(m, a, b, None).unwrap();
+    let o = ir.add_output(m, "o", 0, and).unwrap();
+    ir.add_output(m, "p", 0, and.not()).unwrap();
+    let pa = ir.ports_of(m)[0];
+    ir.set_port_vector(pa).unwrap();
+    ir.set_port_vector(o).unwrap();
+    ir
+}
+
+#[test]
+fn a_port_of_one_bit_with_a_declared_range_stays_a_vector_through_the_netlist() {
+    let (db, _) = mapped(&ranged_design());
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let ports: BTreeMap<String, Option<i32>> = (0..d.ports.net.len())
+        .map(|p| {
+            let id = sc_core::id::PortId::new(p);
+            (d.name(*d.ports.name.get(p)).to_owned(), d.ports.bit_of(id))
+        })
+        .collect();
+    assert_eq!(
+        ports,
+        BTreeMap::from([
+            ("a".to_owned(), Some(0)),
+            ("b".to_owned(), None),
+            ("o".to_owned(), Some(0)),
+            ("p".to_owned(), None),
+        ])
+    );
+    // The text keeps the ranges, and a read gives the same ports back.
+    let text = verilog_of(d);
+    assert!(text.contains("input [0:0] a;"), "{text}");
+    assert!(text.contains("input b;"), "{text}");
+    assert!(text.contains("output [0:0] o;"), "{text}");
+    assert!(text.contains("output p;"), "{text}");
+    let (netlist, _) = sc_io::verilog::read(text.as_bytes(), "mapped.v").unwrap();
+    let mut back = new_db();
+    let mut t = back.begin();
+    sc_io::verilog::load(&[netlist], Some("top"), &mut t).unwrap();
+    let _ = t.commit("read");
+    let snap_back = back.snapshot();
+    let b = &snap_back.design;
+    let again: BTreeMap<String, Option<i32>> = (0..b.ports.net.len())
+        .map(|p| {
+            let id = sc_core::id::PortId::new(p);
+            (b.name(*b.ports.name.get(p)).to_owned(), b.ports.bit_of(id))
+        })
+        .collect();
+    assert_eq!(again, ports);
+}

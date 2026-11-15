@@ -114,6 +114,8 @@ pub(crate) struct PortTable {
     pub driver: Column<u32>,
     pub module: Column<u32>,
     pub name: Column<u32>,
+    /// 1 for a port of one bit that the RTL declares with a range (`logic [0:0] q`), else 0.
+    pub vector: Column<u8>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -589,6 +591,7 @@ impl BitIr {
         let id = self.ports.bit.push(bit);
         self.ports.dir.push(dir);
         self.ports.driver.push(driver);
+        self.ports.vector.push(0);
         self.ports.module.push(m.raw());
         self.ports.name.push(name);
         if let Some(r) = self.rows.get_mut(m.index()) {
@@ -637,6 +640,45 @@ impl BitIr {
         let lit = Lit::new(node, false);
         self.push_port(m, name, bit, BitPortDir::In, lit.raw());
         Ok(lit)
+    }
+
+    /// The port bit made last, or `None` before the first.
+    #[must_use]
+    pub fn last_port(&self) -> Option<BPortId> {
+        let n = self.ports.bit.len();
+        (n > 0).then(|| BPortId::new(n - 1))
+    }
+
+    /// Marks the port bit `p` as declared with a range (`logic [0:0] q`), so a netlist writes
+    /// it as `q[0]`. The mark is for a port of one bit: bit 0 of a name with no other bit.
+    ///
+    /// # Errors
+    /// `DB0001` or `DB0002` for a dead or missing module, `BIT0104` when the port has another
+    /// bit than bit 0 or the name has more than one bit.
+    pub fn set_port_vector(&mut self, p: BPortId) -> Result<(), Diagnostic> {
+        let m = BModuleId::new(*self.ports.module.get(p.raw()));
+        self.check_module(m)?;
+        let info = self.port_info(p);
+        let name = info.name;
+        let bits = self
+            .ports_of(m)
+            .into_iter()
+            .chain(self.inouts_of(m))
+            .filter(|q| *self.ports.name.get(q.raw()) == name.raw())
+            .count();
+        if info.bit != 0 || bits != 1 {
+            return Err(Diagnostic::new(
+                BIT0104,
+                format!(
+                    "port {}[{}] is not a port of one bit: the vector mark is for bit 0 of a \
+                     name with no other bit",
+                    self.str(name),
+                    info.bit
+                ),
+            ));
+        }
+        self.ports.vector.set(p.raw(), 1);
+        Ok(())
     }
 
     /// Adds an output port bit driven by `driver`.
@@ -1043,22 +1085,40 @@ impl BitIr {
         m: BModuleId,
         name: &str,
         bit: u32,
+        vector: bool,
         dp_region: Option<DpRegionId>,
     ) -> NodeId {
         let port = self.ports.bit.len();
         let node = self.push_node(m.raw(), NodeKind::Input, [port, 0], dp_region);
         self.push_port(m, name, bit, BitPortDir::In, node.raw() << 1);
+        self.mark_last_port(vector);
         node
     }
 
+    /// Gives the port row just pushed the vector mark.
+    fn mark_last_port(&mut self, vector: bool) {
+        if vector {
+            self.ports.vector.set(self.ports.vector.len() - 1, 1);
+        }
+    }
+
     /// Adds an output port bit driven by the raw literal `driver`.
-    pub(crate) fn raw_output(&mut self, m: BModuleId, name: &str, bit: u32, driver: u32) {
+    pub(crate) fn raw_output(
+        &mut self,
+        m: BModuleId,
+        name: &str,
+        bit: u32,
+        vector: bool,
+        driver: u32,
+    ) {
         self.push_port(m, name, bit, BitPortDir::Out, driver);
+        self.mark_last_port(vector);
     }
 
     /// Adds an `inout` port bit without any check.
-    pub(crate) fn raw_inout(&mut self, m: BModuleId, name: &str, bit: u32) {
+    pub(crate) fn raw_inout(&mut self, m: BModuleId, name: &str, bit: u32, vector: bool) {
         self.push_port(m, name, bit, BitPortDir::Inout, NONE);
+        self.mark_last_port(vector);
     }
 
     /// Adds a wire without any check; the members are rows as stored.
@@ -2683,6 +2743,7 @@ impl BitIr {
             && same(&a.ports.driver, &b.ports.driver)
             && same(&a.ports.module, &b.ports.module)
             && same(&a.ports.name, &b.ports.name)
+            && same(&a.ports.vector, &b.ports.vector)
             && same(&a.seqs.async_, &b.seqs.async_)
             && same(&a.seqs.ctrl, &b.seqs.ctrl)
             && same(&a.seqs.data, &b.seqs.data)

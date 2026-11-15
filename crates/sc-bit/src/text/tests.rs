@@ -1025,3 +1025,35 @@ fn fuzz_entry_checks_spans() {
     let d = fails("sc.bit 1\n?\n");
     check_spans(&d, "t.bit", 11, &["BIT0601"]);
 }
+
+#[test]
+fn the_vector_mark_of_a_port_is_read_and_printed() {
+    let (ir, _) = read(crate::fuzz::VECTORS).unwrap();
+    let m = ir.modules()[0];
+    let marks: Vec<(String, bool)> = ir
+        .ports_of(m)
+        .into_iter()
+        .map(|p| {
+            let i = ir.port_info(p);
+            (ir.str(i.name).to_owned(), i.vector)
+        })
+        .collect();
+    assert_eq!(
+        marks,
+        [
+            ("a".to_owned(), true),
+            ("s".to_owned(), false),
+            ("o".to_owned(), true),
+            ("p".to_owned(), false)
+        ]
+    );
+    assert_eq!(round(crate::fuzz::VECTORS), crate::fuzz::VECTORS);
+    // A mark on a port of two bits is the verifier's `BIT0104`.
+    let bad = "sc.bit 1\nmodule \"v\" {\n  %1 = input \"a\" 0 vector\n  %2 = input \"a\" 1\n}\n";
+    let d = read(bad).unwrap_err();
+    assert!(
+        d.iter()
+            .any(|d| d.code().as_str() == "BIT0104" && d.message.contains("vector mark")),
+        "{d:?}"
+    );
+}

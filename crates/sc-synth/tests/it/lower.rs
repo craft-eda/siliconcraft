@@ -2339,3 +2339,65 @@ fn lowering_puts_every_row_in_the_scope_of_its_module() {
         assert!(kinds.contains(&k), "{k:?}");
     }
 }
+
+#[test]
+fn a_port_marked_as_a_vector_of_one_bit_keeps_the_mark_in_the_bit_ir() {
+    // `a` and `y` are `logic [0:0]`, `b` and `z` are scalars; `w` is two bits.
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = ir
+        .add_op(
+            m,
+            OpSpec::Input {
+                name: "a",
+                width: 1,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let b = input(&mut ir, m, "b", 1);
+    let w = input(&mut ir, m, "w", 2);
+    let av = value(&ir, a);
+    ir.set_port_vector(a).unwrap();
+    let y = ir
+        .add_op(
+            m,
+            OpSpec::Output {
+                name: "y",
+                value: av,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    ir.set_port_vector(y).unwrap();
+    output(&mut ir, m, "z", b);
+    output(&mut ir, m, "v", w);
+    let l = lowered(&ir);
+    let bm = module(&l.bit, "top");
+    let marks: Vec<(String, u32, bool)> = l
+        .bit
+        .ports_of(bm)
+        .into_iter()
+        .map(|p| {
+            let i = l.bit.port_info(p);
+            (l.bit.str(i.name).to_owned(), i.bit, i.vector)
+        })
+        .collect();
+    let got: BTreeSet<(String, u32, bool)> = marks.into_iter().collect();
+    let want: BTreeSet<(String, u32, bool)> = [
+        ("a", 0, true),
+        ("b", 0, false),
+        ("w", 0, false),
+        ("w", 1, false),
+        ("y", 0, true),
+        ("z", 0, false),
+        ("v", 0, false),
+        ("v", 1, false),
+    ]
+    .into_iter()
+    .map(|(n, k, v)| (n.to_owned(), k, v))
+    .collect();
+    assert_eq!(got, want);
+}
