@@ -34,6 +34,8 @@ export default defineConfig({
     starlight({
       title: "SiliconCraft",
       logo: { src: "../../assets/app-icon/siliconcraft.svg", replacesTitle: false },
+      // `public/favicon.png`: the app icon rendered at 64 px (`cargo xtask brand render --size 64`).
+      favicon: "/favicon.png",
       // Fails the build on a broken internal link or anchor.
       plugins: [starlightLinksValidator()],
       routeMiddleware: "./src/route-data.ts",
