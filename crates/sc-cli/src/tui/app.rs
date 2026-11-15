@@ -43,12 +43,15 @@ use sc_kernel::job::Progress;
 
 use super::catalog::Catalog;
 use super::composer::{Composer, ComposerAction};
-use super::draw::{Motion, draw_live, draw_status, footer_context, history_lines, live_height};
+use super::draw::{
+    Motion, draw_live, draw_status, footer_context, history_lines_with, live_height,
+};
 use super::engine::{Control, Engine, Out};
 use super::frame::FrameClock;
 use super::terminal::{Frame, InlineTerminal};
 use super::trace_pane::{TracePane, TraceSink};
 use crate::plain::PlainOut;
+use crate::snippet::Snippets;
 use crate::view::{HistoryItem, View};
 
 /// The longest wait of the loop, so the work of a step is sampled and a quiet loop stays
@@ -88,6 +91,8 @@ pub(crate) enum UiMsg {
     Page(String),
     /// A diagnostic outside the record (a bad line, a run that did not start).
     Diag(Box<Diagnostic>),
+    /// The RTL of the design, before the events of a step that has a span diagnostic.
+    Rtl(sc_app::sink::RtlText),
     /// The session waits for a line.
     Idle,
     /// The session ended with this exit code.
@@ -212,6 +217,9 @@ pub(crate) struct App {
     last_sample: Option<(String, Progress)>,
     /// Rows for the scrollback that are not view rows (text, diagnostics outside the record).
     extra: Vec<Line<'static>>,
+    /// The sources of the snippets of diagnostics; it holds the RTL of the design once the
+    /// session offered it.
+    snippets: Snippets,
     /// Text for standard output after the terminal is restored (batch mode).
     pub out: Vec<String>,
     /// Diagnostics for standard error after the terminal is restored (plain mode).
@@ -249,6 +257,7 @@ impl App {
             live: None,
             last_sample: None,
             extra: Vec::new(),
+            snippets: Snippets::new(),
             out: Vec::new(),
             diags: Vec::new(),
             quitting: false,
@@ -372,11 +381,16 @@ impl App {
             }
             UiMsg::Diag(d) => {
                 if self.draws {
-                    self.extra.extend(history_lines(&HistoryItem::Diag(d), 0));
+                    self.extra.extend(history_lines_with(
+                        &HistoryItem::Diag(d),
+                        0,
+                        &mut self.snippets,
+                    ));
                 } else {
                     self.diags.push(*d);
                 }
             }
+            UiMsg::Rtl(r) => self.snippets.set_rtl(&r),
             UiMsg::Idle => {
                 self.busy = false;
                 self.cancelling = false;
@@ -416,7 +430,7 @@ impl App {
     fn take_lines(&mut self) -> Vec<Line<'static>> {
         let mut lines = Vec::new();
         for item in self.view.take_history() {
-            lines.extend(history_lines(&item, 0));
+            lines.extend(history_lines_with(&item, 0, &mut self.snippets));
         }
         lines.append(&mut self.extra);
         lines
@@ -631,6 +645,10 @@ pub(crate) fn install_panic_exit(cancel: CancelHandle) {
 struct UiSink(SyncSender<UiMsg>);
 
 impl Sink for UiSink {
+    fn rtl(&mut self, rtl: &sc_app::sink::RtlText) {
+        let _ = self.0.send(UiMsg::Rtl(rtl.clone()));
+    }
+
     fn events(&mut self, events: &[Event]) -> Result<(), Diagnostic> {
         for e in events {
             let _ = self.0.send(UiMsg::Record(e.clone()));
@@ -1537,6 +1555,94 @@ mod tests {
 
     /// The composer is on the same screen row whatever a command printed, and after a
     /// resize it is on the bottom rows of the new screen again.
+    /// The text of the history rows of an app that got a span diagnostic of the file `R/a.sv`
+    /// after `msgs`.
+    fn span_rows(msgs: Vec<UiMsg>) -> String {
+        let (tx, _rx) = mpsc::channel();
+        let reg = registry(&Arc::new(AtomicBool::new(false)));
+        let mut app = App::new(
+            &reg,
+            None,
+            None,
+            CancelHandle::default(),
+            tx,
+            true,
+            String::new(),
+        );
+        for m in msgs {
+            app.handle(m, 0);
+        }
+        let d = Diagnostic::new(sc_frontend_code(), "a span").at(sc_api::diag::Location::Span {
+            file: "R/a.sv".into(),
+            start: 12,
+            end: 18,
+        });
+        let ev = |body| Event {
+            step: "s1".into(),
+            body,
+        };
+        app.handle(
+            UiMsg::Record(ev(sc_api::event::EventBody::StepBegin {
+                command: "t.cmd".into(),
+            })),
+            0,
+        );
+        app.handle(
+            UiMsg::Record(ev(sc_api::event::EventBody::Diagnostic {
+                task: None,
+                seq: 0,
+                diagnostic: Box::new(d),
+            })),
+            0,
+        );
+        app.view.flush_held();
+        app.take_lines()
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn sc_frontend_code() -> sc_api::diag::Code {
+        sc_api::diag::Code::warning("RTL0402")
+    }
+
+    fn rtl() -> sc_app::sink::RtlText {
+        sc_app::sink::RtlText::from_files(vec![(
+            "R/a.sv".into(),
+            "module a;\n  wire w;\nendmodule\n".into(),
+        )])
+        .unwrap()
+    }
+
+    #[test]
+    fn the_rtl_of_the_design_draws_the_snippet_in_the_history() {
+        let rows = span_rows(vec![UiMsg::Rtl(rtl())]);
+        assert!(rows.contains("R/a.sv:2:3"), "{rows}");
+        assert!(rows.contains("wire w;"), "{rows}");
+        assert!(!rows.contains("bytes"), "{rows}");
+        // without it the logical path is on no disk
+        let rows = span_rows(Vec::new());
+        assert!(rows.contains("R/a.sv bytes 12..18"), "{rows}");
+    }
+
+    #[test]
+    fn the_ui_sink_sends_the_rtl_to_the_loop() {
+        let (tx, rx) = mpsc::sync_channel::<UiMsg>(UI_CHANNEL);
+        sc_app::sink::Sink::rtl(&mut UiSink(tx), &rtl());
+        match rx.try_recv() {
+            Ok(UiMsg::Rtl(r)) => {
+                assert_eq!(r.text("R/a.sv"), Some("module a;\n  wire w;\nendmodule\n"))
+            }
+            _ => panic!("the sink sent no RTL"),
+        }
+    }
+
     #[test]
     fn the_composer_row_does_not_depend_on_the_output() {
         use super::super::test_screen::Screen;

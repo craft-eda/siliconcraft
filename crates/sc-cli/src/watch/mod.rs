@@ -25,10 +25,11 @@ use sc_app::Registry;
 use sc_app::codes::NO_TERMINAL;
 use sc_app::sink::live::LiveLine;
 
-use crate::plain::history_text;
+use crate::plain::item_text;
+use crate::snippet::Snippets;
 use crate::tui::{
-    FrameClock, Guard, InlineTerminal, Motion, draw_live, draw_status, history_lines, live_height,
-    scroll_regions_work, stdout_sink,
+    FrameClock, Guard, InlineTerminal, Motion, draw_live, draw_status, history_lines_with,
+    live_height, scroll_regions_work, stdout_sink,
 };
 use crate::view::{HistoryItem, MAX_ENDED, MAX_TEXT, View};
 use tail::{Line as TailLine, MAX_PER_POLL, Poll, Tail};
@@ -285,16 +286,18 @@ fn plain(f: &mut Follower<'_>) -> io::Result<()> {
     use std::io::Write;
     let mut out = io::stdout().lock();
     while f.poll(0) {}
+    let mut snippets = Snippets::new();
     for item in f.view.take_history() {
-        for line in history_text(&item, false) {
-            writeln!(out, "{line}")?;
-        }
+        out.write_all(item_text(&item, false, &mut snippets).as_bytes())?;
     }
     out.flush()
 }
 
-fn lines_of(items: &[HistoryItem], width: u16) -> Vec<Line<'static>> {
-    items.iter().flat_map(|i| history_lines(i, width)).collect()
+fn lines_of(items: &[HistoryItem], width: u16, snippets: &mut Snippets) -> Vec<Line<'static>> {
+    items
+        .iter()
+        .flat_map(|i| history_lines_with(i, width, snippets))
+        .collect()
 }
 
 fn event_loop(
@@ -305,6 +308,7 @@ fn event_loop(
     let motion = Motion::from_env();
     let mut clock = FrameClock::new();
     let mut width = term.viewport().width;
+    let mut snippets = Snippets::new();
     loop {
         if let Some(code) = guard.pending_exit() {
             return Ok(code);
@@ -312,7 +316,7 @@ fn event_loop(
         let backlog = f.poll(clock.elapsed_ms());
         let items = f.view.take_history();
         if !items.is_empty() {
-            term.insert_history(&lines_of(&items, width))?;
+            term.insert_history(&lines_of(&items, width, &mut snippets))?;
         }
         term.set_viewport_height(live_height(&f.view) + 1);
         let now = f.view_time(clock.elapsed_ms());

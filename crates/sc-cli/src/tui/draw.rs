@@ -18,6 +18,7 @@ use crate::plain::{
     SEP, clean, clock_text, duration_text, fmt_column, fmt_value, history_text, metric_label,
     metric_shown, metric_text, metric_unit,
 };
+use crate::snippet::Snippets;
 use crate::view::{HistoryItem, IterRow, PhaseRow, PhaseState, RunningStep, View};
 
 /// The widest the bar is drawn, in columns.
@@ -656,7 +657,20 @@ pub fn draw_status(f: &mut Frame, area: Rect, v: &View, now_ms: u64) {
 /// [`history_text`]; the time of a step and the header are added here. Wrapping at `_width`
 /// is the terminal's job.
 #[must_use]
-pub fn history_lines(item: &HistoryItem, _width: u16) -> Vec<Line<'static>> {
+#[cfg(test)]
+pub fn history_lines(item: &HistoryItem, width: u16) -> Vec<Line<'static>> {
+    history_lines_with(item, width, &mut Snippets::new())
+}
+
+/// [`history_lines`] with the snippets of `snippets`: after the first row of a diagnostic come
+/// the rows of its locations, the same text as plain output (`Snippets::locations`, without
+/// colour), with the control characters dropped.
+#[must_use]
+pub fn history_lines_with(
+    item: &HistoryItem,
+    _width: u16,
+    snippets: &mut Snippets,
+) -> Vec<Line<'static>> {
     match item {
         HistoryItem::Header {
             build,
@@ -694,6 +708,12 @@ pub fn history_lines(item: &HistoryItem, _width: u16) -> Vec<Line<'static>> {
                 Span::raw(format!(": {msg}")),
             ])];
             out.extend(rows.map(|r| Line::raw(format!("  {r}"))));
+            out.extend(
+                snippets
+                    .locations(d, false)
+                    .lines()
+                    .map(|r| Line::raw(clean(r))),
+            );
             out
         }
         HistoryItem::Typed(_) => history_text(item, true)
@@ -1069,6 +1089,32 @@ mod tests {
         let lines = history_lines(&failed, 80);
         assert_eq!(row_text(&lines[0]), "\u{2717} s  failed");
         assert_eq!(lines[0].spans[0].style.fg, Some(Color::Red));
+    }
+
+    #[test]
+    fn a_diagnostic_with_a_span_has_its_snippet_rows() {
+        use sc_api::diag::{Code, Location};
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("bad.lib");
+        std::fs::write(&path, "library (x) {\n  cell (a) { area : ; }\n}\n").unwrap();
+        let file = path.to_str().unwrap().to_owned();
+        let diag = Diagnostic::new(Code::error("LIB0001"), "bad").at(Location::Span {
+            file: file.clone(),
+            start: 16,
+            end: 20,
+        });
+        let lines = history_lines(&HistoryItem::Diag(Box::new(diag)), 80);
+        let rows: Vec<String> = lines.iter().map(row_text).collect();
+        assert!(rows[0].starts_with("error[LIB0001]: bad"), "{rows:?}");
+        assert!(
+            rows.iter().any(|r| r.contains(&format!("{file}:2:3"))),
+            "{rows:?}"
+        );
+        assert!(
+            rows.iter().any(|r| r.contains("cell (a) { area : ; }")),
+            "{rows:?}"
+        );
+        assert!(!rows.iter().any(|r| r.contains("bytes")), "{rows:?}");
     }
 
     #[test]
