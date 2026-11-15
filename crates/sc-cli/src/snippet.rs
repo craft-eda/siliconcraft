@@ -392,7 +392,7 @@ mod tests {
         let out = render_rtl(src, start, start + 17, Severity::Warning, false);
         assert_eq!(
             out,
-            " --> C/g.sv:2:26\n  |\n2 |     parameter int x = 'é' + (a ? $clog2(n) : 1'd1),\n  |                             ^^^^^^^^^^^^^^^^^\n"
+            " --> C/g.txt:2:26\n  |\n2 |     parameter int x = 'é' + (a ? $clog2(n) : 1'd1),\n  |                             ^^^^^^^^^^^^^^^^^\n"
         );
         // the carets stand under the span: the same column as its first character
         let rows: Vec<&str> = out.lines().collect();
@@ -414,7 +414,7 @@ mod tests {
         ] {
             let out = render_rtl(src, 10, 13, sev, true);
             assert!(
-                out.contains(&format!("{blue}--> \x1b[0mC/g.sv:2:1")),
+                out.contains(&format!("{blue}--> \x1b[0mC/g.txt:2:1")),
                 "{out:?}"
             );
             assert!(
@@ -495,7 +495,7 @@ mod tests {
         assert_ne!(a[2], b[2], "the source row has colours");
         assert_eq!(strip(&a[2]), strip(&b[2]));
         assert!(a[2].contains("\x1b[1;35mparameter\x1b[0m"), "{:?}", a[2]);
-        assert!(a[2].contains("\x1b[36m32\x1b[0m'd1"), "{:?}", a[2]);
+        assert!(a[2].contains("\x1b[36m32'd1\x1b[0m"), "{:?}", a[2]);
         assert!(a[2].contains("\x1b[33m$clog2\x1b[0m"), "{:?}", a[2]);
         // the carets keep their severity colour and their column
         assert!(
@@ -525,12 +525,12 @@ mod tests {
         let d = Diagnostic::new(Code::warning("RTL0402"), "m")
             .with_severity(severity)
             .at(Location::Span {
-                file: "C/g.sv".into(),
+                file: "C/g.txt".into(),
                 start,
                 end,
             });
         let mut s = Snippets::new();
-        s.set_rtl(&RtlText::from_files(vec![("C/g.sv".into(), src.into())]).unwrap());
+        s.set_rtl(&RtlText::from_files(vec![("C/g.txt".into(), src.into())]).unwrap());
         s.locations(&d, color)
     }
 

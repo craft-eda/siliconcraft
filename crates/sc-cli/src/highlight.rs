@@ -31,10 +31,13 @@ pub enum Class {
     SystemTask,
     /// A compiler directive (`` `define ``) or the name of a macro use.
     Directive,
+    /// A built-in data type or net type (`logic`, `int`, `wire`, `unsigned`).
+    Type,
 }
 
 impl Class {
-    /// The SGR parameters of the class: bold magenta, cyan, green, dim, yellow and blue.
+    /// The SGR parameters of the class: bold magenta, cyan, green, dim, yellow, blue and bold
+    /// blue.
     #[must_use]
     pub fn sgr(self) -> &'static str {
         match self {
@@ -44,6 +47,7 @@ impl Class {
             Class::Comment => "2",
             Class::SystemTask => "33",
             Class::Directive => "34",
+            Class::Type => "1;34",
         }
     }
 }
@@ -85,8 +89,12 @@ mod parse {
     /// colours do not depend on the speed of the machine.
     pub const MAX_PARSE_STEPS: usize = 1_000_000;
 
-    /// The highlight query of the grammar crate.
-    const QUERY: &str = include_str!(concat!(env!("OUT_DIR"), "/highlights.scm"));
+    /// The highlight query of the grammar crate (a copy, see its header) and our captures.
+    const QUERY: &str = concat!(
+        include_str!("highlight/highlights.scm"),
+        "\n",
+        include_str!("highlight/highlights-sc.scm")
+    );
 
     /// The class of each capture name of the query; any other name stays uncoloured.
     fn class_of(name: &str) -> Option<Class> {
@@ -97,6 +105,7 @@ mod parse {
             "comment" => Some(Class::Comment),
             "function.builtin" => Some(Class::SystemTask),
             "string.special" => Some(Class::Directive),
+            "type" => Some(Class::Type),
             _ => None,
         }
     }
@@ -170,6 +179,7 @@ mod parse {
             Some(Class::Comment) => 4,
             Some(Class::SystemTask) => 5,
             Some(Class::Directive) => 6,
+            Some(Class::Type) => 7,
         };
         for (s, e, _, c) in found {
             if s <= e && e <= paint.len() {
@@ -183,6 +193,7 @@ mod parse {
             4 => Some(Class::Comment),
             5 => Some(Class::SystemTask),
             6 => Some(Class::Directive),
+            7 => Some(Class::Type),
             _ => None,
         };
         let mut out: Classes = Vec::new();
@@ -229,13 +240,11 @@ mod tests {
         has("// note", Class::Comment);
         has("\"str\"", Class::String);
         has("$display", Class::SystemTask);
-        // the size of a based number is a number in the query; the base and value are not
-        has("8", Class::Number);
-        // names and types have no colour
-        assert!(
-            !got.iter().any(|(p, _)| matches!(*p, "m" | "s" | "wire")),
-            "{got:?}"
-        );
+        // the whole based number, and the types
+        has("8'hFF", Class::Number);
+        has("wire", Class::Type);
+        // names have no colour
+        assert!(!got.iter().any(|(p, _)| matches!(*p, "m" | "s")), "{got:?}");
     }
 
     #[test]
@@ -259,12 +268,75 @@ mod tests {
             );
         };
         at("parameter", Class::Keyword, 2);
-        at("32", Class::Number, 2);
+        at("32'd1", Class::Number, 2);
         at("$clog2", Class::SystemTask, 1);
-        // `int` and `unsigned` are types in the query: no colour
+        at("int", Class::Type, 1);
+        at("unsigned", Class::Type, 1);
+    }
+
+    #[test]
+    fn a_logic_declaration_with_a_based_number() {
+        let got = pieces(
+            "module m;\n  logic [7:0] x = 8'hFF;\n  int y = 'd5;\n  bit z = '0;\nendmodule\n",
+        );
+        let has =
+            |piece: &str, class: Class| assert!(got.contains(&(piece, class)), "{piece}: {got:?}");
+        has("logic", Class::Type);
+        has("int", Class::Type);
+        has("bit", Class::Type);
+        has("8'hFF", Class::Number);
+        has("'d5", Class::Number);
+        has("'0", Class::Number);
         assert!(
-            !got.iter().any(|(p, _)| matches!(*p, "int" | "unsigned")),
+            !got.iter().any(|(p, _)| matches!(*p, "x" | "y" | "z")),
             "{got:?}"
+        );
+    }
+
+    /// The copy of the query is the file of the crate version in `Cargo.lock`: a bump of the
+    /// crate fails here until the copy is renewed. It reads the cargo registry; without the
+    /// source there it says so and passes.
+    #[test]
+    fn the_copied_query_is_the_file_of_the_locked_crate() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let lock = std::fs::read_to_string(root.join("Cargo.lock")).unwrap();
+        let version = lock
+            .split("[[package]]")
+            .find(|p| p.contains("name = \"tree-sitter-systemverilog\""))
+            .and_then(|p| p.lines().find_map(|l| l.strip_prefix("version = \"")))
+            .and_then(|v| v.strip_suffix('"'))
+            .unwrap()
+            .to_owned();
+        let home = std::env::var_os("CARGO_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".cargo")))
+            .unwrap();
+        let found = std::fs::read_dir(home.join("registry/src"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|d| {
+                d.path().join(format!(
+                    "tree-sitter-systemverilog-{version}/queries/highlights.scm"
+                ))
+            })
+            .find(|p| p.exists());
+        let Some(path) = found else {
+            eprintln!(
+                "skipped: the source of tree-sitter-systemverilog {version} is not in the cargo registry"
+            );
+            return;
+        };
+        let theirs = std::fs::read_to_string(path).unwrap();
+        let copy = include_str!("highlight/highlights.scm");
+        let (header, body) = copy.split_once(";; ---- end of header ----\n").unwrap();
+        assert!(
+            header.contains(&format!("tree-sitter-systemverilog {version}")),
+            "{header}"
+        );
+        assert_eq!(
+            body, theirs,
+            "renew highlights.scm from the crate {version}"
         );
     }
 

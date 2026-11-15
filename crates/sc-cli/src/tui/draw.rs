@@ -1192,7 +1192,7 @@ mod tests {
         let keyword = span("assign");
         assert_eq!(keyword.style.fg, Some(Color::Magenta));
         assert!(keyword.style.add_modifier.contains(Modifier::BOLD));
-        assert_eq!(span("8").style.fg, Some(Color::Cyan));
+        assert_eq!(span("8'hFF").style.fg, Some(Color::Cyan));
         let rows: Vec<String> = lines.iter().map(row_text).collect();
         assert!(
             rows.iter().any(|r| r.contains("2 |   assign w = 8'hFF;")),

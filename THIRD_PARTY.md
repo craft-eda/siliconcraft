@@ -1,6 +1,6 @@
 # Third-party material
 
-Published sources that the code cites as a reference. No source text is copied into the repo.
+Published sources that the code cites as a reference. No source text is copied into the repo, except the file named in `THIRD-PARTY-NOTICES`.
 
 | Source | License | Use |
 |---|---|---|
@@ -25,6 +25,7 @@ Published sources that the code cites as a reference. No source text is copied i
 | `external/BS_thread_pool.hpp` of slang v12.1 | MIT | Thread pool header compiled into the slang worker only. |
 | fmt 12.2.0, mimalloc 3.5.3, toml++ 3.4.0 (nixpkgs pin, linked into the slang worker with `-lfmt -lmimalloc -ltomlplusplus`) | MIT | Libraries of the slang worker only. Never linked into the tool. |
 | CIRCT (`comb` and `seq` dialects, commit `59b984a55383732e1b15eb5924c66b306574b21c`) | Apache-2.0 WITH LLVM-exception | Model for the semantics of the Word IR ops. Op names are our own. No code is copied. |
+| `queries/highlights.scm` of tree-sitter-systemverilog 0.4.1 (`github.com/gmlarumbe/tree-sitter-systemverilog`) | MIT | Copied unmodified to `crates/sc-cli/src/highlight/highlights.scm`: the highlight query for the colours of RTL snippets (feature `highlight`). A test compares it with the file of the crate in `Cargo.lock`. |
 
 ## Limbo notice
 
