@@ -1,5 +1,6 @@
 //! The integration tests of `sc-synth`: one binary, one module per former test file.
 
+mod answer;
 mod budget;
 mod check;
 mod check_hold;

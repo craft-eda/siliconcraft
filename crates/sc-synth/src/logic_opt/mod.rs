@@ -22,6 +22,7 @@
 //! the Bit IR, which replaces the original only when every splice succeeded.
 
 pub mod abc;
+pub mod answer;
 pub mod cache;
 pub mod estimate;
 pub mod jobs;
@@ -35,16 +36,15 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use sc_bit::aiger::{
-    Aig, Format, JobSpec, Prepared, SpliceStats, aig_to_module, export_job, prepare_splice,
-    splice_prepared, tracked_nodes, write,
+    Aig, Format, JobSpec, Prepared, SpliceStats, export_job, prepare_splice, splice_prepared,
+    tracked_nodes, write,
 };
 use sc_bit::{BModuleId, BitIr, Lit, ModuleScopes, NodeId, NodeKind, UseIndex};
-use sc_check::{CheckOpts, MEMBER_TRIES, OutStatus, Stop, check_comb_stop, comb_cut, id_key, pair};
-use sc_kernel::{Job, Rng, TaskKey, threads, try_map};
-use sc_sat::{BatSolver, Budget};
+use sc_kernel::{Rng, TaskKey, threads, try_map};
 use sc_worker::{Budgets, Outcome, WorkerEnv, run};
 
 pub use abc::{AbcExchange, AbcInput, Answers, FIRST_FILE, First, RECIPE_A, sat_sweep, script_of};
+use answer::Compared;
 pub use cache::{
     Claim, Context, Done, FirstNote, Key, Refusal, RefusedAnswer, ResultCache, Verdict,
 };
@@ -1312,7 +1312,7 @@ fn execute_inner(
     for (is_first, a, q) in open {
         let compared = {
             let _s = tracing::info_span!("self_check", ands = q.after.ands).entered();
-            compare(&exported, &a, opts, seed, &child)?
+            answer::compare_answer(&exported, &a, opts, seed, &child)?
         };
         let refusal = match compared {
             Compared::Equal => {
@@ -1470,22 +1470,6 @@ fn worker_failed(name: &str, d: Diagnostic) -> Diagnostic {
         .with_payload(serde_json::Value::Object(payload))
 }
 
-/// The verdict of the self-check.
-enum Compared {
-    Equal,
-    Shape(String),
-    Differs(String),
-    Undecided(String),
-}
-
-/// The AIG as a combinational circuit without names, so that ports are `i<k>` and `o<k>`.
-fn bare(aig: &Aig) -> Aig {
-    let mut a = aig.clone();
-    a.symbols.clear();
-    a.comment = None;
-    a
-}
-
 /// The cheap shape of the answer against the job: no sequential item, the same number of inputs
 /// and outputs. `None` when it fits.
 fn shape(exported: &Aig, answer: &Aig) -> Option<String> {
@@ -1509,80 +1493,4 @@ fn shape(exported: &Aig, answer: &Aig) -> Option<String> {
         ));
     }
     None
-}
-
-/// Compares the answer with the exported job with `check_comb_stop`, input and output `k` of one
-/// with input and output `k` of the other.
-fn compare(
-    exported: &Aig,
-    answer: &Aig,
-    opts: &LogicOptOpts,
-    seed: u64,
-    job: &Job,
-) -> Result<Compared, Diagnostic> {
-    let mut scratch = BitIr::new();
-    let (ma, _) = aig_to_module(&bare(exported), &mut scratch, "job")?;
-    let mb = match aig_to_module(&bare(answer), &mut scratch, "answer") {
-        Ok((m, _)) => m,
-        Err(d) => return Ok(Compared::Shape(d.message)),
-    };
-    let key = id_key(&scratch);
-    let pairs = pair(&comb_cut(&scratch, ma), &comb_cut(&scratch, mb), &key, &key)?;
-    let check = CheckOpts {
-        sim_words: opts.sim_words,
-        budget: Budget::conflicts(opts.conflicts),
-        // A job with an undecided output is refused and keeps its logic, so the check of an
-        // answer does not escalate.
-        escalation: 0,
-        // The complete sweep: an answer node is asked against the next members of its class and
-        // equal nodes of the job are merged first, so the cones above them close. A stop only
-        // leaves outputs open, so `check_comb_stop` runs no second check after it.
-        members: MEMBER_TRIES,
-        local: true,
-        seed,
-    };
-    // A job with an open output is refused, so the check stops at the first one.
-    let stop = Stop {
-        first_undecided: true,
-    };
-    let rep = check_comb_stop(
-        (&scratch, ma),
-        (&scratch, mb),
-        &pairs,
-        &check,
-        stop,
-        &mut BatSolver::new(),
-        job,
-    )?;
-    let named = |p: &sc_check::CutPoint| key(p);
-    if let Some(d) = rep
-        .diagnostics(&named)
-        .into_iter()
-        .find(|d| d.code().as_str() == "CHK0001")
-    {
-        return Ok(Compared::Differs(d.message));
-    }
-    let open: Vec<String> = rep
-        .outputs
-        .iter()
-        .filter(|(_, s)| *s == OutStatus::Undecided)
-        .map(|(p, _)| key(p).unwrap_or_default())
-        .collect();
-    if let Some(first) = open.first() {
-        let how = if rep.stopped {
-            format!(
-                "the check stopped after {} of {} outputs, the first open is `{first}`",
-                rep.asked,
-                rep.outputs.len()
-            )
-        } else {
-            format!(
-                "{} of {} outputs are open, the first is `{first}`",
-                open.len(),
-                rep.outputs.len()
-            )
-        };
-        return Ok(Compared::Undecided(how));
-    }
-    Ok(Compared::Equal)
 }
