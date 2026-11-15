@@ -1021,6 +1021,47 @@ fn a_toggle_divider_feedback_is_master_data() {
     );
 }
 
+/// A divider whose output is only a port (no clock pin behind it) is where its generated clock
+/// is defined, so another generated clock may read it there, with the first as its master: the
+/// clock of the pad that an output of the divider drives. The master reaches its own pin.
+#[test]
+fn a_generated_clock_on_a_divider_without_clock_pins_is_the_master_of_one_on_its_output() {
+    let snap = design(
+        &[
+            (
+                "u_div",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_db"), ("Q", "n_div")],
+            ),
+            ("u_dinv", "INV", &[("A", "n_div"), ("Y", "n_db")]),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("sck", PortDir::Output, "n_div"),
+        ],
+    );
+    let (t, diags) = timer(
+        &snap,
+        &format!(
+            "{HEAD}create_generated_clock -name div2 -source [get_ports clk] -divide_by 2 \
+             [get_pins u_div/Q]\n\
+             create_generated_clock -name sckc -divide_by 1 -source [get_pins u_div/Q] \
+             -master_clock [get_clocks div2] [get_ports sck]\n"
+        ),
+    );
+    assert!(
+        !codes(&diags).contains(&GEN_SOURCE_UNREACHED.as_str()),
+        "{diags:?}"
+    );
+    let names: Vec<(&str, f64)> = t
+        .resolved()
+        .clocks
+        .iter()
+        .map(|c| (c.name.as_str(), c.period))
+        .collect();
+    assert_eq!(names, [("clk", 1000.0), ("div2", 2000.0), ("sckc", 2000.0)]);
+}
+
 /// `TOGGLE_SDC` on [`buffered_toggle`].
 const TOGGLE_SDC: &str = "set_units -time ps -capacitance fF\n\
     create_clock -name clk -period 1000 -waveform {0 500} [get_ports clk]\n\

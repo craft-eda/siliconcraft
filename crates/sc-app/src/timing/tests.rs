@@ -2360,6 +2360,50 @@ fn timing_summary_gives_the_figures_and_a_histogram_of_the_endpoint_slacks() {
     assert_eq!(s["checks"][1]["check"], "hold");
 }
 
+/// With two clocks each row has the figures of its own endpoints: `y` is checked by `clk` and
+/// `z` by the virtual clock `vfast` of 10 ps, which `z` fails alone. The failing endpoints of
+/// the rows add up to the failing endpoints of the total.
+#[test]
+fn timing_summary_gives_each_clock_the_figures_of_its_own_endpoints() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let sdc = dir.path().join("two.sdc");
+    std::fs::write(
+        &sdc,
+        "set_units -time ps -capacitance fF\n\
+         create_clock -name clk -period 1000 -waveform {0 500} [get_ports clk]\n\
+         create_clock -name vfast -period 10\n\
+         set_input_delay 150 -clock clk [get_ports {a b c}]\n\
+         set_output_delay 200 -clock clk [get_ports y]\n\
+         set_output_delay 200 -clock vfast [get_ports z]\n",
+    )
+    .unwrap();
+    let mut ctx = session_with(&reg, dir.path(), &sdc.display().to_string());
+    let s = run(&reg, "timing.summary", &mut ctx, json!({})).unwrap();
+    let rows = s["clocks"].as_array().unwrap();
+    let names: Vec<&str> = rows.iter().map(|r| r["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["clk", "vfast"]);
+    assert_eq!(rows[0]["period"], 1000.0);
+    assert_eq!(rows[1]["period"], 10.0);
+    // `z` is the one endpoint that `vfast` checks, and it fails.
+    assert_eq!(rows[1]["setup"]["failing"], 1, "{rows:?}");
+    let slow = rows[1]["setup"]["wns"].as_f64().unwrap();
+    assert!(slow < -100.0, "{slow}");
+    assert_ne!(rows[0]["setup"]["wns"], rows[1]["setup"]["wns"]);
+    // The rows and the total agree: the total is the worst row and the sum of the failures.
+    let total = &s["checks"][0]["total"];
+    let worst = rows
+        .iter()
+        .map(|r| r["setup"]["wns"].as_f64().unwrap())
+        .fold(f64::INFINITY, f64::min);
+    assert_eq!(total["wns"].as_f64().unwrap().to_bits(), worst.to_bits());
+    let failing: u64 = rows
+        .iter()
+        .map(|r| r["setup"]["failing"].as_u64().unwrap())
+        .sum();
+    assert_eq!(total["failing"].as_u64().unwrap(), failing);
+}
+
 /// The commands a viewer may run on a served view, and only those.
 #[test]
 fn the_servable_commands_are_the_read_only_queries_a_viewer_asks() {

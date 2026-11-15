@@ -598,7 +598,14 @@ fn keep_clock_paths(g: &Graph, main: &mut Found, t: Found, sources: &[VertexId])
             todo.extend(ahead.get(&v).into_iter().flatten().copied());
         }
     }
-    let kept: BTreeSet<u32> = leads.union(&behind).copied().collect();
+    // The clock is at the pins it is defined on, whether or not a clock pin is behind them: a
+    // divider that only drives a pad is the master of the clock of the pad, which reads it
+    // there (`generate`).
+    let kept: BTreeSet<u32> = leads
+        .union(&behind)
+        .copied()
+        .chain(sources.iter().map(|v| v.0))
+        .collect();
     for &v in &kept {
         if t.members.contains(VertexId(v)) {
             main.members.insert(VertexId(v));
@@ -969,7 +976,7 @@ fn trace_from(
             match kind {
                 SenseKind::Positive => pol = Rf::Rise,
                 SenseKind::Negative => pol = Rf::Fall,
-                SenseKind::Stop | SenseKind::LogicalStop => stop = true,
+                SenseKind::Stop => stop = true,
             }
         }
         if !f.seen.insert((v, c, pol)) {

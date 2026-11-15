@@ -1960,14 +1960,14 @@ fn set_sense_is_resolved_to_pins_and_clocks() {
     // A name with wildcards is the pattern of the pins, with a note.
     let (r, d) = ok(run(
         &fx,
-        &format!("{U}set_sense -logical_stop_propagation u1/g/*\n"),
+        &format!("{U}set_sense -stop_propagation u1/g/*\n"),
     ));
     assert_eq!(
         r.sense
             .iter()
             .map(|s| (s.vertex, s.kind))
             .collect::<Vec<_>>(),
-        [(a, SenseKind::LogicalStop), (y, SenseKind::LogicalStop)]
+        [(a, SenseKind::Stop), (y, SenseKind::Stop)]
     );
     let note = only(&d, NAME_READ_AS_PATTERN.as_str());
     assert!(note.message.contains("`u1/g/*`"), "{}", note.message);

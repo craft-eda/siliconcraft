@@ -1009,22 +1009,11 @@ fn set_ideal_network(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
 }
 
 fn set_sense(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
-    const SENSES: [&str; 4] = [
-        "-positive",
-        "-negative",
-        "-stop_propagation",
-        "-logical_stop_propagation",
-    ];
+    const SENSES: [&str; 3] = ["-positive", "-negative", "-stop_propagation"];
     let a = scan(
         cx,
         c,
-        &[
-            "-positive",
-            "-negative",
-            "-stop_propagation",
-            "-logical_stop_propagation",
-            "-clock_leaf",
-        ],
+        &["-positive", "-negative", "-stop_propagation", "-clock_leaf"],
         &[],
     )?;
     a.at_most(cx, 1)?;
@@ -1036,11 +1025,8 @@ fn set_sense(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
         SenseKind::Negative
     } else if a.has("-stop_propagation") {
         SenseKind::Stop
-    } else if a.has("-logical_stop_propagation") {
-        SenseKind::LogicalStop
     } else {
-        let m = "`set_sense` needs one of `-positive`, `-negative`, `-stop_propagation` and \
-                 `-logical_stop_propagation`";
+        let m = "`set_sense` needs one of `-positive`, `-negative` and `-stop_propagation`";
         return cx.fail(SDC0010, m, c.at);
     };
     let path = match a.val("-type") {

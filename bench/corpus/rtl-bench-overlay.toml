@@ -130,13 +130,13 @@ reason = "the command names its cells with `gpo`, a command that SDC 2.2 does no
 variant = "opentitan.earlgrey"
 file = "designs/opentitan/constraints/chip_earlgrey_asic.sdc"
 line = 284
-reason = "set_clock_groups with one -group: SDC 2.2 does not say what a single group means (the timer reads two or more groups)"
+reason = "set_clock_groups with one -group: the held references do not say what one group means (SDC 2.2 Table 5, p. 19, lists -group clock_list and the options only; the parser package of SDC 1.7 to 2.1 declares -group as a repeatable list); the timer reads two or more groups"
 
 [[sdc_skip]]
 variant = "opentitan.earlgrey"
 file = "designs/opentitan/constraints/chip_earlgrey_asic.sdc"
 line = 404
-reason = "set_propagated_clock names SPI_DEV_CLK, which is a clock and a port; SDC 2.2 does not say which one the command takes, and the file may not be changed"
+reason = "set_propagated_clock names SPI_DEV_CLK, which is a clock and a port: SDC 2.2 (Specifying Design Objects, p. 11) says a simple name is searched in a prioritized object list whose order varies by command and is in the man page of the tool, which no held reference contains"
 
 [[sdc_unresolved]]
 variant = "opentitan.earlgrey"
@@ -172,27 +172,17 @@ reason = "clock pin of a flop named CK in the upstream constraints; the flops of
 [[sdc_unresolved]]
 variant = "opentitan.earlgrey"
 pattern = "top_earlgrey/u_spi_device/u_passthrough/sck_gate_en"
-reason = "signal of the RTL (spi_passthrough.sv, `logic sck_gate_en`) that logic optimisation removed: its driver was merged into other cells, so no net or pin carries the name"
+reason = "signal of the RTL (spi_passthrough.sv, `logic sck_gate_en`) that the constraints name and that logic optimisation removed: its driver was merged into other cells, so no net or pin carries the name"
 
 [[sdc_unresolved]]
 variant = "opentitan.earlgrey"
 pattern = "top_earlgrey/u_spi_device/u_passthrough/cmd_info_reg_read_pipeline_mode*"
-reason = "signals of the RTL that logic optimisation removed: their drivers were merged into other cells, so no net or pin carries the name"
+reason = "signals of the RTL that the constraints name and that logic optimisation removed: their drivers were merged into other cells, so no net or pin carries the name"
 
 [[sdc_unresolved]]
 variant = "opentitan.earlgrey"
 pattern = "u_clkgate/Q"
 reason = "the RTL of the package has no instance named u_clkgate (no source under designs/opentitan/src names one), so no cell of that name exists"
-
-[[sdc_unresolved]]
-variant = "opentitan.earlgrey"
-pattern = "top_earlgrey/u_spi_host1/u_spi_core/u_fsm/u_sck_flop/*/q_o[0]"
-reason = "bit 0 of a 1-bit vector port of the generic flop: this netlist keeps a 1-bit vector as a scalar (`q_o`), so no pin has the bit name"
-
-[[sdc_unresolved]]
-variant = "opentitan.earlgrey"
-pattern = "SPI_HOST1_*CLK"
-reason = "clock made by a create_generated_clock whose source pin is declared missing above (the 1-bit vector pin of the sck flop), so the clock is not defined"
 
 [[sdc_unresolved]]
 variant = "opentitan.earlgrey"

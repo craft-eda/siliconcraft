@@ -798,6 +798,95 @@ fn a_net_driven_by_a_bidirectional_pin_keeps_the_lowest_as_driver() {
     assert_eq!(t.name(crate::VertexId(g.arcs.from[a.0 as usize])), "p1/IO");
 }
 
+/// A net with a bidirectional port and two bidirectional pins: the port drives it, though its
+/// source ID is the highest. A buffer in front of another sink changes the net, and the patch
+/// picks the port, as a fresh build does (`TimingSource::input`).
+#[test]
+fn a_bidirectional_port_drives_its_net_before_a_lower_pin_in_a_patch() {
+    use crate::testdb::{Fixture, leaf};
+    let mut fx = Fixture::new();
+    let (buf, pad) = (fx.cell("BUF"), fx.cell("PAD"));
+    let top = fx.top;
+    fx.edit(|t| {
+        let (n1, n2) = (t.add_net("n1", top).unwrap(), t.add_net("n2", top).unwrap());
+        leaf(t, top, "p1", pad, &[("IO", n1)]);
+        leaf(t, top, "p2", pad, &[("IO", n1)]);
+        leaf(t, top, "s", buf, &[("A", n1), ("Y", n2)]);
+        let io = t.add_port(top, "io", None, sc_db::PortDir::Inout).unwrap();
+        t.connect_port(io, Some(n1)).unwrap();
+        let p = t
+            .add_port(top, "out", None, sc_db::PortDir::Output)
+            .unwrap();
+        t.connect_port(p, Some(n2)).unwrap();
+    });
+    let mut t = timer(&fx.db, &knobs(0.125, 1.0));
+    let driver = |t: &Timer, sink: &str| {
+        let g = t.graph();
+        let s = t.vertex(sink).unwrap();
+        let a = g.fanin.row(s.0 as usize)[0];
+        t.name(crate::VertexId(g.arcs.from[a.0 as usize]))
+    };
+    // The port is after both pins, and still the driver.
+    assert_eq!(driver(&t, "s/A"), "io");
+    let sa = pin(&fx.db, "s", "A");
+    let n1 = net(&fx.db, sa);
+    fx.edit(|t| {
+        let b = t.add_inst("b1", top, MasterRef::LibCell(buf)).unwrap();
+        let out = t.add_net("b1_y", top).unwrap();
+        let pa = t.add_pin(b, "A").unwrap();
+        t.connect(pa, Some(n1)).unwrap();
+        let py = t.add_pin(b, "Y").unwrap();
+        t.connect(py, Some(out)).unwrap();
+        t.connect(sa, Some(out)).unwrap();
+    });
+    t.sync_db(&fx.db, &Job::new(None)).unwrap();
+    let s = t.incr_stats();
+    assert_eq!((s.rebuilds, s.topology), (0, 1), "{s:?}");
+    assert_eq!(driver(&t, "b1/A"), "io");
+    // The same net in a fresh build.
+    let fresh = timer(&fx.db, &knobs(0.125, 1.0));
+    assert_eq!(driver(&fresh, "b1/A"), "io");
+}
+
+/// `set_false_path -rise_through` splits the tags by the edge at the pin. A topology edit and a
+/// move leave the timer equal to a fresh one (`timing.check_full` is on), and the exception
+/// still frees the rising edge of `f1/D` only: `g2` does not invert, so a rise at `g2/X` is a
+/// rise at the endpoint.
+#[test]
+fn rise_through_equals_a_fresh_timer_after_edits() {
+    let (mut db, flop) = chain();
+    let late = |t: &mut Timer| {
+        let v = t.vertex("f1/D").unwrap();
+        t.slack(v, Scenario(0), El::Late).unwrap().unwrap()
+    };
+    let mut plain = timer(&db, &knobs(0.125, 1.0));
+    let before = late(&mut plain);
+    assert!(before[0].is_finite() && before[1].is_finite(), "{before:?}");
+    let mut x = db.begin();
+    let text = "set_units -time ps -capacitance fF\nset_false_path -rise_through [get_pins g2/X]\n";
+    x.add_constraints("rt.sdc", common::sdc(text, "rt.sdc"))
+        .unwrap();
+    let _ = x.commit("exception");
+    let mut t = timer(&db, &knobs(0.125, 1.0));
+    let with = late(&mut t);
+    assert!(with[0].is_infinite() && with[1].is_finite(), "{with:?}");
+    insert_buffer(&mut db, "b1", &[("g2", "A")]);
+    t.sync_db(&db, &Job::new(None)).unwrap();
+    let s = t.incr_stats();
+    assert_eq!((s.rebuilds, s.topology), (0, 1), "{s:?}");
+    assert_fresh(&mut t, &db);
+    let after = late(&mut t);
+    assert!(after[0].is_infinite() && after[1].is_finite(), "{after:?}");
+    let mut x = db.begin();
+    x.place(flop, Point { x: 460, y: 0 }, Orient::N, PlaceStatus::Placed)
+        .unwrap();
+    let _ = x.commit("move");
+    t.sync_db(&db, &Job::new(None)).unwrap();
+    assert_fresh(&mut t, &db);
+    let moved = late(&mut t);
+    assert!(moved[0].is_infinite() && moved[1].is_finite(), "{moved:?}");
+}
+
 /// The overlay of the placed `db`: every live instance at one place.
 fn overlay_of(db: &Db) -> sc_db::PlacementOverlay {
     let snap = db.snapshot();

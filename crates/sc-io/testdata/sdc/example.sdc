@@ -69,5 +69,5 @@ set_max_delay 5 -from [all_inputs] -rise_through [get_pins u1/A] -fall_through [
 set_sense -type clock -negative -clock_leaf -clocks [get_clocks clk] [get_pins u1/Y]
 set_sense -type data -positive [get_pins u2/Y]
 set_sense -stop_propagation [get_pins u3/Y]
-set_sense -logical_stop_propagation -clock [get_clocks clk] [get_pins u4/Y]
+set_sense -stop_propagation -clock [get_clocks clk] [get_pins u4/Y]
 set_disable_clock_gating_check [get_cells u5]

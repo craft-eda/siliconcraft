@@ -1626,15 +1626,6 @@ mod tests {
                 pins: vec![nm(src, "[get_clocks c] ", "top/q_reg*/Q")],
             }
         );
-        let c = one("set_sense -type data -logical_stop_propagation p");
-        assert!(matches!(
-            c,
-            Cmd::SetSense {
-                kind: SenseKind::LogicalStop,
-                path: PathClass::Data,
-                ..
-            }
-        ));
         let c = one("set_sense -positive p");
         assert!(matches!(
             c,
@@ -1667,6 +1658,11 @@ mod tests {
             ),
             ("set_sense -non_unate p", "SDC0002", "not applied"),
             ("set_sense -pulse p", "SDC0002", "not applied"),
+            (
+                "set_sense -logical_stop_propagation p",
+                "SDC0002",
+                "no held reference defines it",
+            ),
             ("set_sense -positive p q", "SDC0014", "takes no argument"),
         ];
         for (src, code, msg) in cases {

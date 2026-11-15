@@ -100,7 +100,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "all_registers", "current_instance", "expr", "list", "set", "set_hierarchy_separator",
         "if", "add_to_collection", "sizeof_collection", "append_to_collection");
     Supported("top", "an alias of `get_clocks`, not in SDC 2.2"; "get_clock");
-    Supported("top", "an alias of `set_sense`, not in SDC 2.2"; "set_clock_sense");
+    Supported("top", "an alias of `set_sense`, not in SDC 2.2; the command tables of the parser package for SDC 1.7 to 2.0 name it `set_clock_sense`"; "set_clock_sense");
     Supported("top", "Tcl dialect form for the capacitance of a library pin, `library/cell/pin`; not in SDC 2.2"; "load_of");
     Supported("top", "stored as a constraint, not in SDC 2.2"; "set_disable_clock_gating_check");
     Supported("set_disable_clock_gating_check argument", ""; "object_list");
@@ -348,8 +348,9 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
 
     Supported("set_sense", "";
         "-type", "-positive", "-negative", "-clock_leaf", "-stop_propagation", "-clocks");
-    Supported("set_sense", "Tcl dialect option, not in SDC 2.2";
-        "-logical_stop_propagation", "-clock");
+    Supported("set_sense", "Tcl dialect option, not in SDC 2.2"; "-clock");
+    Error("set_sense", "no held reference defines it (SDC 2.2 p. 24 lists `-stop_propagation` only), so its effect is not known; a file that uses it needs an `sdc_skip` row";
+        "-logical_stop_propagation");
     Error("set_sense", "this sense is not applied, so clock paths could be timed wrongly";
         "-non_unate", "-pulse");
 
@@ -903,7 +904,6 @@ mod tests {
                         "-positive",
                         "-negative",
                         "-stop_propagation",
-                        "-logical_stop_propagation",
                         "-clocks",
                         "-clock_leaf",
                     ],
