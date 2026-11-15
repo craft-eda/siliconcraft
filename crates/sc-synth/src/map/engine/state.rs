@@ -1073,7 +1073,7 @@ impl<O: Objective<Value = f64>> State<'_, O> {
     }
 }
 
-impl<'a, O: Objective> State<'a, O> {
+impl<O: Objective> State<'_, O> {
     /// Gives every used root of group `gi` to the group, and every latent root (whose group
     /// phase has no uses) an inverter on its group phase; returns the area added.
     fn take_all(

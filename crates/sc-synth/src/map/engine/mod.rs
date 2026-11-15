@@ -61,7 +61,7 @@ pub struct CoverInput<'a> {
     /// same time, because phases open and close on the thread of the step.
     pub live: Option<&'a Live>,
     /// The cost of a chunk of the parallel work of the cover (the candidates), as
-    /// [`super::by_share`] sets it for the module: `sc_kernel::TASK_COST` for a module that runs
+    /// `by_share` of the mapping sets it for the module: `sc_kernel::TASK_COST` for a module that runs
     /// alone, `u64::MAX` for one that runs as one task among others, so that its candidates
     /// run on its thread and no pool nests inside the pool of modules.
     pub chunk_cost: u64,
@@ -169,7 +169,7 @@ impl Mapper<'_> {
 impl CostKind {
     /// The engine and the model of this kind over the usable library.
     #[must_use]
-    pub fn mapper<'a>(self, lib: &'a MatchLib) -> Mapper<'a> {
+    pub fn mapper(self, lib: &MatchLib) -> Mapper<'_> {
         self.mapper_with(MinArea::new(lib))
     }
 
