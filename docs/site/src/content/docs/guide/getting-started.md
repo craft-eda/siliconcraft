@@ -138,10 +138,10 @@ checkpoints
 config.local
 config.lock
 events.jsonl
-live.jsonl
 metrics.parquet
 phases.json
 report
+stream.jsonl
 work
 
 out/run1/checkpoints:

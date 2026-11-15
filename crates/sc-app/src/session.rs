@@ -9,11 +9,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::stream::{RunHandle, RunLayer, StreamListener, next_run_id};
 use sc_api::diag::{Diagnostic, Severity};
 use sc_api::event::{Event, EventBody, Metric, SeqDiag, StepStatus};
 use sc_api::fact::FactSet;
 use sc_api::knob::{KnobValue, KnobValues};
-use sc_api::live::{Live, LiveEvent, LiveListener};
+use sc_api::live::Live;
 use sc_db::Db;
 use sc_kernel::job::Progress;
 use sc_kernel::{Ctx, Env, Job, guard};
@@ -124,17 +125,6 @@ impl CancelHandle {
     }
 }
 
-/// Sends every live event to each listener, in the order of the list.
-pub struct FanOut(pub Vec<Arc<dyn LiveListener>>);
-
-impl LiveListener for FanOut {
-    fn live(&self, e: &LiveEvent) {
-        for l in &self.0 {
-            l.live(e);
-        }
-    }
-}
-
 /// The sinks of a run that goes on over several calls of [`Session::run_in`]. They are
 /// finished once, by [`OpenRun::finish`].
 pub struct OpenRun {
@@ -191,7 +181,8 @@ impl OpenRun {
 pub struct Session {
     build: BuildId,
     cancel: Option<CancelHandle>,
-    live: Option<Arc<dyn LiveListener>>,
+    /// The run of the stream of this session: its listeners and the rows of the open step.
+    stream: RunHandle,
     reg: Arc<Registry>,
     ctx: Ctx,
     store: Box<dyn StepStore>,
@@ -569,7 +560,7 @@ impl Session {
         let source = ctx.db.source_identity();
         let session = Self {
             cancel: None,
-            live: None,
+            stream: RunLayer::register(next_run_id(), Vec::new()),
             reg,
             ctx,
             design: 1,
@@ -609,7 +600,7 @@ impl Session {
         let source = ctx.db.source_identity();
         Ok(Session {
             cancel: None,
-            live: None,
+            stream: RunLayer::register(next_run_id(), Vec::new()),
             reg,
             ctx,
             design: 1,
@@ -664,14 +655,20 @@ impl Session {
         Ok(())
     }
 
-    /// The same session that sends the live events of its steps (step begin, phases and
-    /// copies of metrics) to `l`. The record is not changed by it.
+    /// The same session that also sends the stream of its steps (step begin and end, phases,
+    /// units, progress, rows and copies of metrics) to `l`, after the listeners it has. The
+    /// record is not changed by it.
     #[must_use]
-    pub fn with_live(self, l: Arc<dyn LiveListener>) -> Session {
-        Session {
-            live: Some(l),
-            ..self
-        }
+    pub fn with_live(self, l: Arc<dyn StreamListener>) -> Session {
+        self.stream.listen(l);
+        self
+    }
+
+    /// The number of rows, stops and details of the steps so far that did not fit their kind
+    /// and were dropped.
+    #[must_use]
+    pub fn bad_events(&self) -> u64 {
+        self.stream.bad_events()
     }
 
     /// The database after the last run.
@@ -860,8 +857,7 @@ impl Session {
         let mut last = None;
         for (k, &i) in p.steps.iter().enumerate() {
             let live = self.live_for(flow, i);
-            live.step_begin(&flow.steps[i].command);
-            let out = self.run_step(
+            let mut out = self.run_step(
                 &cx,
                 flow,
                 p,
@@ -871,6 +867,7 @@ impl Session {
                 last,
                 &live,
             );
+            self.add_rows(&mut out.events, flow.steps[i].path.as_str());
             // Every sink gets the batch; the first error is returned afterwards, so a failing
             // file sink does not hide the lines of the step from the others.
             let mut first = Ok(());
@@ -884,6 +881,10 @@ impl Session {
                     }
                 }
             }
+            // The step span closes with the last handle: the stream ends the step after the
+            // record has it.
+            self.end_step();
+            drop(live);
             first?;
             let path = flow.steps[i].path.as_str().to_owned();
             report.steps.push((path.clone(), out.status));
@@ -899,9 +900,11 @@ impl Session {
         Ok(report)
     }
 
-    /// The live handle of step `i`: it forwards to the listener of the session. Without one
-    /// it still holds the phase list, so a debug build catches an unlisted phase.
+    /// The live handle of step `i`: it opens the `step` span of the run of the session (so the
+    /// stream sends the step begin), and holds the phase lists, so a debug build catches an
+    /// unlisted phase.
     fn live_for(&self, flow: &Flow, i: usize) -> Live {
+        crate::trace::ensure_subscriber();
         let step = &flow.steps[i];
         let phases = self
             .reg
@@ -912,14 +915,36 @@ impl Session {
             });
         let (phases, optional, units) = phases;
         let path = step.path.as_str().to_owned();
-        match &self.live {
-            Some(l) => Live::new(Arc::clone(l), path, phases)
-                .with_optional(optional)
-                .with_units(units),
-            None => Live::unlistened(path, phases)
-                .with_optional(optional)
-                .with_units(units),
+        Live::for_step(
+            self.stream.id(),
+            path,
+            &step.command,
+            phases,
+            optional,
+            units,
+        )
+    }
+
+    /// Puts the rows and stops of the step `path` (from the stream) into its record, between
+    /// its diagnostics and its step end.
+    fn add_rows(&self, events: &mut Vec<Event>, path: &str) {
+        let rows = self.stream.take_rows(path);
+        if rows.is_empty() {
+            return;
         }
+        let end = events.pop();
+        events.extend(rows.into_iter().map(|r| Event {
+            step: path.to_owned(),
+            body: r.body,
+        }));
+        events.extend(end);
+    }
+
+    /// Drops the live handles of the command context, so the `step` span closes with the
+    /// handle of the caller.
+    fn end_step(&mut self) {
+        self.ctx.env.live = Live::none();
+        self.ctx.env.events.set_live(Live::none());
     }
 
     /// An empty folder for the worker jobs of the step at `path`: `<root>/<path>`. A step path
@@ -1242,7 +1267,7 @@ impl Session {
         if step.enabled {
             let reg = Arc::clone(&self.reg);
             let ctx = &mut self.ctx;
-            let span = tracing::info_span!("step", path = step.path.as_str());
+            let span = ctx.env.live.step_span();
             let ran = cx
                 .pool
                 .install(|| span.in_scope(|| run_parts(&reg, ctx, step)));

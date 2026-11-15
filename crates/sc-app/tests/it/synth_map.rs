@@ -1540,14 +1540,20 @@ fn map_phases(reg: &Registry, c: &mut Ctx) -> Vec<(String, u64)> {
     use tracing_subscriber::layer::SubscriberExt as _;
     let meta = reg.command("synth.map").unwrap().meta();
     c.env.step = "map".into();
-    c.env.live = sc_api::live::Live::unlistened("map".into(), meta.phases)
-        .with_optional(meta.optional_phases)
-        .with_units(meta.progress);
     let rec = Recorder::new(None);
     rec.start();
     let sub = tracing_subscriber::registry().with(PhaseLayer::new(Arc::clone(&rec)));
     tracing::subscriber::with_default(sub, || {
-        let _s = tracing::info_span!("step", path = "map").entered();
+        // The handle is made under the recording subscriber: its spans belong to it.
+        c.env.live = sc_api::live::Live::for_step(
+            0,
+            "map".into(),
+            "synth.map",
+            meta.phases,
+            meta.optional_phases,
+            meta.progress,
+        );
+        let _s = c.env.live.step_span().entered();
         call(reg, c).unwrap();
     });
     rec.finish()

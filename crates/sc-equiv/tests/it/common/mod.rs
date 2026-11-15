@@ -8,10 +8,10 @@
 
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use sc_api::live::{Live, LiveEvent, LiveListener};
+use sc_api::live::Live;
+use sc_api::live::testing::PhaseLog;
 use sc_equiv::budget::Budget;
 use sc_equiv::model::seq::ClockSpec;
 use sc_equiv::run::FrontendJob;
@@ -298,31 +298,9 @@ const ALL_PHASES: &[&str] = &[
     "cover-induct",
 ];
 
-/// The phases a run opens, as paths (`induct/prune`), in the order they begin.
-#[derive(Default)]
-pub struct PhaseLog(Mutex<Vec<String>>);
-
-impl LiveListener for PhaseLog {
-    fn live(&self, e: &LiveEvent) {
-        if let LiveEvent::Phase {
-            path, begin: true, ..
-        } = e
-        {
-            self.0.lock().unwrap().push(path.join("/"));
-        }
-    }
-}
-
-impl PhaseLog {
-    /// The paths so far.
-    pub fn paths(&self) -> Vec<String> {
-        self.0.lock().unwrap().clone()
-    }
-}
-
-/// A handle for the step `check` and the log of the phases it opens.
-pub fn phase_log() -> (Live, Arc<PhaseLog>) {
-    let log = Arc::new(PhaseLog::default());
-    let live = Live::new(log.clone(), "check".to_owned(), ALL_PHASES);
-    (live, log)
+/// A handle for the step `check` and the log of the phases it opens, as paths
+/// (`induct/prune`) in the order they begin. Run the work inside `PhaseLog::record`.
+pub fn phase_log() -> (Live, PhaseLog) {
+    let live = Live::for_step(0, "check".to_owned(), "equiv.check", ALL_PHASES, &[], &[]);
+    (live, PhaseLog::default())
 }

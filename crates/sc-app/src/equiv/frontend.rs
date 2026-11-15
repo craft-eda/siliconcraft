@@ -572,9 +572,14 @@ pub(super) mod tests {
             .knobs
             .insert("equiv.engine".into(), KnobValue::Str("ric3".into()));
         let meta = FrontendCmd.meta();
-        c.env.live = Live::unlistened("check".to_owned(), meta.phases)
-            .with_optional(meta.optional_phases)
-            .with_units(meta.progress);
+        c.env.live = Live::for_step(
+            0,
+            "check".to_owned(),
+            "equiv.check",
+            meta.phases,
+            meta.optional_phases,
+            meta.progress,
+        );
         let mut h = fake(d.path());
         h.ric3 = true;
         let out = run_with(&mut c, &params(d.path()), &h).unwrap();

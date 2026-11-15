@@ -445,7 +445,6 @@ impl Session {
             }
         };
         let live = self.live_for(&flow, 0);
-        live.step_begin(&step.command);
         let mut execution = self.run_checked_step(
             &cx,
             &flow,
@@ -570,7 +569,7 @@ impl Session {
         recovery: InteractiveRecovery,
         sinks: &mut [Box<dyn Sink>],
     ) -> InteractiveResult {
-        let out = out_of(
+        let mut out = out_of(
             step,
             execution.diags,
             execution.metrics,
@@ -578,6 +577,7 @@ impl Session {
             execution.failed,
             execution.output,
         );
+        self.add_rows(&mut out.events, step.path.as_str());
         let diagnostics = out
             .events
             .iter()
@@ -597,6 +597,7 @@ impl Session {
                 }
             }
         }
+        self.end_step();
         let state = self.interactive_state();
         InteractiveResult {
             disposition,

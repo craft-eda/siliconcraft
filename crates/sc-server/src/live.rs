@@ -7,8 +7,9 @@
 //! - After a job that changed the design the worker hands the new snapshot to the builder. The
 //!   builder builds the pyramid in the background (the latest snapshot wins when several wait),
 //!   names it by its content id and publishes it as the next view of the hub.
-//! - The ring of observations holds the last `observation_ring` live events with increasing
-//!   numbers. It is bounded by its count only.
+//! - The ring of observations holds the last `observation_ring` events of the stream of the
+//!   session (`sc_app::stream::StreamEvent`) with increasing numbers. It is bounded by its count
+//!   only.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -19,7 +20,6 @@ use std::thread::JoinHandle;
 
 use hyper::StatusCode;
 use sc_api::diag::Diagnostic;
-use sc_api::live::{LiveEvent, LiveListener};
 use sc_app::Registry;
 use sc_app::codes::SERVE_REBUILD;
 use sc_app::flow::{Step, StepPath};
@@ -29,6 +29,7 @@ use sc_app::session::{
     InteractiveReadiness, InteractiveRecovery, ReplayDisposition, Session, SessionHistoryPolicy,
     StateKey,
 };
+use sc_app::stream::{StreamEvent, StreamListener};
 use sc_db::Snapshot;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -49,7 +50,7 @@ pub struct LiveOptions {
     pub work: PathBuf,
     /// The most accepted commands the session keeps (and can undo).
     pub history_commands: usize,
-    /// The most live events the ring keeps.
+    /// The most stream events the ring keeps.
     pub observations: usize,
 }
 
@@ -205,7 +206,7 @@ fn refresh(session: &Session, mirror: &Mutex<Mirror>) {
     m.history = history;
 }
 
-/// The ring of live events.
+/// The ring of stream events.
 pub(crate) struct Ring {
     inner: Mutex<RingInner>,
 }
@@ -213,7 +214,7 @@ pub(crate) struct Ring {
 struct RingInner {
     /// The number of the next event; the first event is 1.
     next: u64,
-    items: VecDeque<(u64, LiveEvent)>,
+    items: VecDeque<(u64, StreamEvent)>,
     cap: usize,
 }
 
@@ -230,10 +231,10 @@ impl Ring {
 
     /// The events after number `after`, at most `limit`: the page, the number to ask next and the
     /// number of the oldest event that is still held (0 when none is).
-    pub(crate) fn page(&self, after: u64, limit: usize) -> (Vec<(u64, LiveEvent)>, u64, u64) {
+    pub(crate) fn page(&self, after: u64, limit: usize) -> (Vec<(u64, StreamEvent)>, u64, u64) {
         let r = lock(&self.inner);
         let first = r.items.front().map_or(0, |(n, _)| *n);
-        let items: Vec<(u64, LiveEvent)> = r
+        let items: Vec<(u64, StreamEvent)> = r
             .items
             .iter()
             .filter(|(n, _)| *n > after)
@@ -245,8 +246,8 @@ impl Ring {
     }
 }
 
-impl LiveListener for Ring {
-    fn live(&self, e: &LiveEvent) {
+impl StreamListener for Ring {
+    fn event(&self, e: &StreamEvent) {
         let mut r = lock(&self.inner);
         let n = r.next;
         r.next += 1;

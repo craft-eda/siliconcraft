@@ -1,4 +1,5 @@
-//! Live events of a session, open runs and `job_progress`.
+//! The stream of a run (`RunLayer`, `stream.jsonl`), the rows in the record, open runs and
+//! `job_progress`.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -9,6 +10,8 @@
 
 use crate::common;
 
+use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Barrier, Mutex};
 
@@ -16,12 +19,15 @@ use common::{build, flow_of, opts, registry_with};
 use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::event::{EventBuf, TaskKey};
-use sc_api::live::{LiveEvent, LiveListener};
+use sc_api::progress::{Cadence, Detail, Field, Good, Kind, Stop, StopClass};
 use sc_app::flow::Flow;
 use sc_app::run::{Invocation, open_execution};
-use sc_app::session::{CancelHandle, FanOut, Session};
+use sc_app::session::{CancelHandle, Session};
 use sc_app::sink::{MemorySink, Sink};
+use sc_app::stream::file::{StreamLine, StreamWriter};
+use sc_app::stream::{SpanKind, StreamEvent, StreamListener};
 use sc_kernel::Ctx;
+use sc_kernel::job::Progress;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -57,6 +63,90 @@ impl Command<Ctx> for Loop {
         let _p = ctx.env.live.phase("p");
         ctx.env.events.metric(Some(0), "m", 1.5);
         ctx.env.events.metric(Some(1), "m", 0.5);
+        Ok(())
+    }
+}
+
+const F: Field = Field {
+    name: "x",
+    label: "X",
+    unit: "",
+    shown_unit: "",
+    scale: 1.0,
+    good: Good::Neutral,
+    bad_if_below: None,
+    bad_if_above: None,
+    decimals: 0,
+};
+
+/// The kind of the rows of `t.rows`.
+static ROWS: Kind = Kind {
+    name: "test.rows",
+    fields: &[F, F],
+    headline: &["x"],
+    cadence: Cadence {
+        every: 1,
+        headline_change: None,
+    },
+    stops: &[Stop {
+        code: "done",
+        text: "done",
+        class: StopClass::Reached,
+    }],
+    detail: Detail::None,
+    target: None,
+};
+
+/// The number of rows of `t.rows`.
+const ROW_COUNT: u32 = 32;
+
+/// Opens the phase `p`, then sends `ROW_COUNT` rows from parallel work, in a shuffled order
+/// (iteration `7 i mod 32` as the `i`-th item), with a unit per row, and then its stop. Each
+/// row holds its iteration and `-0.0`.
+struct Rows;
+
+impl Command<Ctx> for Rows {
+    type Params = NoParams;
+    type Output = ();
+
+    fn meta(&self) -> CommandMeta {
+        meta("t.rows", &["p"])
+    }
+
+    fn run(&self, ctx: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
+        let _p = ctx.env.live.phase("p");
+        let items: Vec<u32> = (0..ROW_COUNT).map(|i| (7 * i) % ROW_COUNT).collect();
+        let live = &ctx.env.live;
+        sc_kernel::try_map(&items, |_, &iter| {
+            let _u = live.unit(&format!("u{iter}"));
+            live.row(&ROWS, iter, Some(ROW_COUNT), &[f64::from(iter), -0.0]);
+            Ok(())
+        })?;
+        live.stop(&ROWS, "done");
+        Ok(())
+    }
+}
+
+/// Sends a row that did not fit its kind (`bad = true`), the way `Live` does in release builds.
+struct Bad;
+
+impl Command<Ctx> for Bad {
+    type Params = NoParams;
+    type Output = ();
+
+    fn meta(&self) -> CommandMeta {
+        meta("t.bad", &[])
+    }
+
+    fn run(&self, ctx: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
+        tracing::event!(
+            target: "sc::row",
+            parent: &ctx.env.live.step_span(),
+            tracing::Level::INFO,
+            kind = "test.rows",
+            bad = true
+        );
+        ctx.env.live.row(&ROWS, 0, None, &[1.0, 2.0]);
         Ok(())
     }
 }
@@ -156,47 +246,87 @@ impl Command<Ctx> for Rogue {
 }
 
 #[derive(Default)]
-struct Collect(Mutex<Vec<LiveEvent>>);
+struct Collect(Mutex<Vec<StreamEvent>>);
 
-impl LiveListener for Collect {
-    fn live(&self, e: &LiveEvent) {
+impl StreamListener for Collect {
+    fn event(&self, e: &StreamEvent) {
         self.0.lock().unwrap().push(e.clone());
     }
 }
 
+/// The phase path of every open phase span, by id, as the events go.
+#[derive(Default)]
+struct Paths(BTreeMap<u64, String>);
+
+impl Paths {
+    /// Follows `e`; for an open or a close of a phase, its path.
+    fn follow(&mut self, e: &StreamEvent) -> Option<String> {
+        match e {
+            StreamEvent::Open {
+                id,
+                parent,
+                span: SpanKind::Phase { name, .. },
+                ..
+            } => {
+                let path = match parent.and_then(|p| self.0.get(&p)) {
+                    Some(up) => format!("{up}/{name}"),
+                    None => name.clone(),
+                };
+                self.0.insert(*id, path.clone());
+                Some(path)
+            }
+            StreamEvent::Close { id, .. } => self.0.remove(id),
+            _ => None,
+        }
+    }
+}
+
+/// The events as short text: `begin s1 t.loop`, `+s1:p`, `m@0=1.5:s1`, `4/4:s1`, `-s1:p`,
+/// `end s1`. Units, rows and stops are left out.
+fn text(events: &[StreamEvent]) -> Vec<String> {
+    let mut paths = Paths::default();
+    let mut out = Vec::new();
+    for e in events {
+        let path = paths.follow(e);
+        let line = match e {
+            StreamEvent::StepBegin { step, command } => format!("begin {step} {command}"),
+            StreamEvent::Open {
+                step,
+                span: SpanKind::Phase { .. },
+                ..
+            } => format!("+{step}:{}", path.unwrap()),
+            StreamEvent::Close { step, .. } => match path {
+                Some(p) => format!("-{step}:{p}"),
+                None => continue,
+            },
+            StreamEvent::Metric(m) => {
+                let iter = m.iter.map_or_else(|| "-".to_owned(), |i| i.to_string());
+                format!("{}@{iter}={}:{}", m.name, m.value, m.step)
+            }
+            StreamEvent::Count { step, done, total } => format!("{done}/{total}:{step}"),
+            StreamEvent::StepEnd { step } => format!("end {step}"),
+            _ => continue,
+        };
+        out.push(line);
+    }
+    out
+}
+
 impl Collect {
-    /// The events as short text: `begin s1`, `+p`, `m@0=1.5`, `-p`.
+    fn events(&self) -> Vec<StreamEvent> {
+        self.0.lock().unwrap().clone()
+    }
+
     fn text(&self) -> Vec<String> {
-        self.0
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|e| match e {
-                LiveEvent::StepBegin { step, command } => format!("begin {step} {command}"),
-                LiveEvent::Phase { step, path, begin } => {
-                    format!(
-                        "{}{step}:{}",
-                        if *begin { "+" } else { "-" },
-                        path.join("/")
-                    )
-                }
-                LiveEvent::Metric(m) => {
-                    format!("{}@{}={}:{}", m.name, m.iter.unwrap(), m.value, m.step)
-                }
-                LiveEvent::Progress {
-                    step,
-                    unit,
-                    done,
-                    total,
-                } => format!("{done}/{total} {unit}:{step}"),
-            })
-            .collect()
+        text(&self.events())
     }
 }
 
 fn registry() -> Arc<sc_app::Registry> {
     registry_with(|r| {
         r.add(Box::new(Loop));
+        r.add(Box::new(Rows));
+        r.add(Box::new(Bad));
         r.add(Box::new(Count));
         r.add(Box::new(Tasks));
         r.add(Box::new(Rogue));
@@ -216,8 +346,17 @@ fn loop_and_tasks() -> String {
     flow_of(&[("s1", "t.loop", ""), ("s2", "t.tasks", "")])
 }
 
+/// A loop step, a step with rows and a step with task buffers.
+fn loop_rows_and_tasks() -> String {
+    flow_of(&[
+        ("s1", "t.loop", ""),
+        ("s2", "t.rows", ""),
+        ("s3", "t.tasks", ""),
+    ])
+}
+
 #[test]
-fn live_events_follow_the_step_order() {
+fn stream_events_follow_the_step_order() {
     let live = Arc::new(Collect::default());
     let mut s = Session::new(registry(), build(), &sc_worker::Workers::default())
         .unwrap()
@@ -238,30 +377,32 @@ fn live_events_follow_the_step_order() {
             "m@0=1.5:s1",
             "m@1=0.5:s1",
             "-s1:p",
+            "end s1",
             "begin s2 t.loop",
             "+s2:p",
             "m@0=1.5:s2",
             "m@1=0.5:s2",
             "-s2:p",
+            "end s2",
         ]
     );
 }
 
 #[test]
-fn fan_out_sends_every_event_to_every_listener() {
+fn every_listener_gets_every_event() {
     let (a, b) = (Arc::new(Collect::default()), Arc::new(Collect::default()));
-    let fan = Arc::new(FanOut(vec![a.clone(), b.clone()]));
     let mut s = Session::new(registry(), build(), &sc_worker::Workers::default())
         .unwrap()
-        .with_live(fan);
+        .with_live(a.clone())
+        .with_live(b.clone());
     s.run_flow(
         &flow(&two_loops()),
         &opts(),
         &mut [Box::new(MemorySink::default())],
     )
     .unwrap();
-    assert_eq!(a.text().len(), 10);
-    assert_eq!(a.text(), b.text());
+    assert_eq!(a.text().len(), 12);
+    assert_eq!(a.events(), b.events());
 }
 
 fn invocation(flow_text: &str, run_dir: &Path, threads: u32) -> Invocation {
@@ -285,7 +426,7 @@ fn record(live: bool, threads: u32) -> (Vec<u8>, Option<Vec<u8>>) {
 fn record_flow(text: &str, live: bool, threads: u32) -> (Vec<u8>, Option<Vec<u8>>) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("run");
-    let listener: Option<Arc<dyn LiveListener>> = live.then(|| Arc::new(Collect::default()) as _);
+    let listener: Option<Arc<dyn StreamListener>> = live.then(|| Arc::new(Collect::default()) as _);
     let inv = invocation(text, &root, threads);
     let flow = inv.flow.clone();
     let opts = inv.opts.clone();
@@ -317,6 +458,404 @@ fn record_is_byte_identical_with_a_listener() {
     assert!(record(true, 1) == record(true, 4), "1 and 4 threads differ");
 }
 
+/// The `kind` and `iter` (or `code`) of the lines of `events.jsonl` of step `step`.
+fn record_lines(events: &[u8], step: &str) -> Vec<String> {
+    String::from_utf8(events.to_vec())
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .filter(|v| v["step"] == step)
+        .map(|v| match v["kind"].as_str().unwrap() {
+            "row" => format!("row {}", v["iter"]),
+            "stop" => format!("stop {}", v["code"].as_str().unwrap()),
+            k => k.to_owned(),
+        })
+        .collect()
+}
+
+#[test]
+fn rows_reach_the_record_sorted_at_step_end() {
+    let one = record_flow(&loop_rows_and_tasks(), false, 1).0;
+    let eight = record_flow(&loop_rows_and_tasks(), true, 8).0;
+    assert!(one == eight, "events.jsonl differs at 1 and 8 threads");
+    let mut want = vec!["step_begin".to_owned()];
+    want.extend((0..ROW_COUNT).map(|i| format!("row {i}")));
+    want.push("stop done".to_owned());
+    want.push("step_end".to_owned());
+    assert_eq!(record_lines(&one, "s2"), want);
+    let text = String::from_utf8(one).unwrap();
+    let row = text
+        .lines()
+        .find(|l| l.contains("\"kind\":\"row\""))
+        .unwrap();
+    assert_eq!(
+        row,
+        "{\"step\":\"s2\",\"kind\":\"row\",\"row_kind\":\"test.rows\",\"iter\":0,\"limit\":32,\
+         \"values\":[0.0,0.0]}",
+        "-0.0 is written as 0.0"
+    );
+    assert_eq!(
+        record_lines(text.as_bytes(), "s1"),
+        ["step_begin", "step_end"]
+    );
+}
+
+#[test]
+fn a_record_without_a_stream_file_still_has_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("run");
+    let inv = invocation(&flow_of(&[("s1", "t.rows", "")]), &root, 4);
+    let (flow1, opts1) = (inv.flow.clone(), inv.opts.clone());
+    let (mut s, mut run) =
+        open_execution(registry(), inv, Vec::new(), None, CancelHandle::default()).unwrap();
+    s.run_in(&mut run, &flow1, &opts1).unwrap();
+    run.finish().unwrap();
+    assert!(!root.join("stream.jsonl").exists());
+    let events = std::fs::read(root.join("events.jsonl")).unwrap();
+    let lines = record_lines(&events, "s1");
+    assert_eq!(lines.len(), 1 + 32 + 1 + 1, "{lines:?}");
+    assert_eq!(lines[32], "row 31");
+    assert_eq!(lines[33], "stop done");
+}
+
+/// A sink whose events the test can read after the run.
+#[derive(Clone, Default)]
+struct Shared(Arc<Mutex<Vec<sc_api::event::Event>>>);
+
+impl Sink for Shared {
+    fn events(&mut self, e: &[sc_api::event::Event]) -> Result<(), Diagnostic> {
+        self.0.lock().unwrap().extend_from_slice(e);
+        Ok(())
+    }
+}
+
+#[test]
+fn two_runs_in_one_process_do_not_mix() {
+    let run = |step: &str| {
+        let live = Arc::new(Collect::default());
+        let mut s = Session::new(registry(), build(), &sc_worker::Workers::default())
+            .unwrap()
+            .with_live(live.clone());
+        let text = format!(
+            "[knobs]\n\"run.threads\" = 4\n{}",
+            flow_of(&[(step, "t.rows", ""), ("tail", "t.loop", "")])
+        );
+        let sink = Shared::default();
+        let r = s
+            .run_flow(&flow(&text), &opts(), &mut [Box::new(sink.clone())])
+            .unwrap();
+        assert!(r.ok);
+        let events = sink.0.lock().unwrap().clone();
+        (live, events)
+    };
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "test code: two runs on two threads at once"
+    )]
+    let (a, b) = std::thread::scope(|sc| {
+        let ha = sc.spawn(|| run("a"));
+        let hb = sc.spawn(|| run("b"));
+        (ha.join().unwrap(), hb.join().unwrap())
+    });
+    for ((live, record), own) in [(a, "a"), (b, "b")] {
+        let events = live.events();
+        let steps: Vec<String> = events.iter().map(step_of).collect();
+        assert!(steps.iter().all(|s| s == own || s == "tail"), "{steps:?}");
+        let rows = events
+            .iter()
+            .filter(|e| matches!(e, StreamEvent::Row { .. }))
+            .count();
+        assert_eq!(rows, 32, "every row of {own} reached its listener once");
+        let recorded: Vec<&str> = record
+            .iter()
+            .filter(|e| matches!(e.body, sc_api::event::EventBody::Row { .. }))
+            .map(|e| e.step.as_str())
+            .collect();
+        assert_eq!(
+            recorded,
+            vec![own; 32],
+            "the rows of {own} in its record only"
+        );
+    }
+}
+
+/// The step of a stream event.
+fn step_of(e: &StreamEvent) -> String {
+    match e {
+        StreamEvent::StepBegin { step, .. }
+        | StreamEvent::Open { step, .. }
+        | StreamEvent::Close { step, .. }
+        | StreamEvent::Count { step, .. }
+        | StreamEvent::Work { step, .. }
+        | StreamEvent::Row { step, .. }
+        | StreamEvent::Stop { step, .. }
+        | StreamEvent::Detail { step, .. }
+        | StreamEvent::StepEnd { step } => step.clone(),
+        StreamEvent::Metric(m) => m.step.clone(),
+    }
+}
+
+#[test]
+fn stream_file_has_every_event_in_arrival_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("run");
+    let inv = invocation(&loop_rows_and_tasks(), &root, 4);
+    let (flow1, opts1) = (inv.flow.clone(), inv.opts.clone());
+    let seen = Arc::new(Collect::default());
+    let (mut s, mut run, writer) = sc_app::run::open_execution_live(
+        registry(),
+        inv,
+        Vec::new(),
+        vec![seen.clone()],
+        CancelHandle::default(),
+    )
+    .unwrap();
+    assert!(writer.is_some());
+    let r = s.run_in(&mut run, &flow1, &opts1).unwrap();
+    run.finish().unwrap();
+    assert!(r.ok);
+    let text = std::fs::read_to_string(root.join("stream.jsonl")).unwrap();
+    let lines: Vec<StreamLine> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    // Each line is also a plain stream event.
+    for l in text.lines() {
+        serde_json::from_str::<StreamEvent>(l).unwrap();
+    }
+    let events: Vec<StreamEvent> = lines.iter().map(|l| l.event.clone()).collect();
+    assert_eq!(
+        events,
+        seen.events(),
+        "the file holds what the listener got"
+    );
+    assert!(lines.windows(2).all(|w| w[0].t_ms <= w[1].t_ms));
+    // A step begins before its spans and events and ends after them; a span opens after its
+    // parent and before its children, and closes once.
+    let mut open: BTreeMap<u64, String> = BTreeMap::new();
+    let mut running: Option<String> = None;
+    let mut rows = 0;
+    for e in &events {
+        let step = step_of(e);
+        match e {
+            StreamEvent::StepBegin { .. } => {
+                assert!(running.is_none(), "{e:?}");
+                running = Some(step);
+                continue;
+            }
+            StreamEvent::StepEnd { .. } => {
+                assert!(open.is_empty(), "{open:?} still open at {e:?}");
+                assert_eq!(running.take(), Some(step));
+                continue;
+            }
+            StreamEvent::Open { id, parent, .. } => {
+                if let Some(p) = parent {
+                    assert!(open.contains_key(p), "{e:?} before its parent");
+                }
+                assert!(open.insert(*id, step.clone()).is_none(), "{e:?}");
+            }
+            StreamEvent::Close { id, .. } => {
+                assert_eq!(open.remove(id), Some(step.clone()), "{e:?}");
+            }
+            StreamEvent::Row { .. } => rows += 1,
+            _ => {}
+        }
+        assert_eq!(running.as_deref(), Some(step.as_str()), "{e:?}");
+    }
+    assert_eq!(rows, 32);
+    let units = events
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                StreamEvent::Open {
+                    span: SpanKind::Unit { .. },
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(units, 32);
+    let ends = events
+        .iter()
+        .filter(|e| matches!(e, StreamEvent::StepEnd { .. }))
+        .count();
+    assert_eq!(ends, 3, "{text}");
+}
+
+#[test]
+fn open_execution_live_without_a_run_dir_has_no_writer() {
+    let mut inv = invocation(&two_loops(), Path::new("unused"), 1);
+    inv.run_dir = None;
+    let (_s, run, writer) = sc_app::run::open_execution_live(
+        registry(),
+        inv,
+        Vec::new(),
+        Vec::new(),
+        CancelHandle::default(),
+    )
+    .unwrap();
+    assert!(writer.is_none());
+    run.finish().unwrap();
+}
+
+#[test]
+fn a_bad_row_is_counted_and_never_recorded() {
+    let live = Arc::new(Collect::default());
+    let mut s = Session::new(registry(), build(), &sc_worker::Workers::default())
+        .unwrap()
+        .with_live(live.clone());
+    let sink = Shared::default();
+    let r = s
+        .run_flow(
+            &flow(&flow_of(&[("s1", "t.bad", "")])),
+            &opts(),
+            &mut [Box::new(sink.clone())],
+        )
+        .unwrap();
+    assert!(r.ok);
+    assert_eq!(s.bad_events(), 1);
+    let rows: Vec<StreamEvent> = live
+        .events()
+        .into_iter()
+        .filter(|e| matches!(e, StreamEvent::Row { .. }))
+        .collect();
+    assert_eq!(rows.len(), 1, "only the good row: {rows:?}");
+    let recorded = sink
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| matches!(e.body, sc_api::event::EventBody::Row { .. }))
+        .count();
+    assert_eq!(recorded, 1);
+}
+
+thread_local! {
+    /// The fake clock: one per test thread, so tests do not race.
+    static NOW: Cell<u64> = const { Cell::new(1_000) };
+}
+
+fn set_now(ms: u64) {
+    NOW.with(|n| n.set(ms));
+}
+
+fn clock() -> u64 {
+    NOW.with(Cell::get)
+}
+
+fn file_lines(path: &Path) -> Vec<StreamLine> {
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+#[test]
+fn stream_lines_carry_the_time_since_the_file_was_created() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stream.jsonl");
+    set_now(1_000);
+    let w = Arc::new(StreamWriter::create(&path, clock).unwrap());
+    let begin = StreamEvent::StepBegin {
+        step: "s1".into(),
+        command: "place.global".into(),
+    };
+    w.event(&begin);
+    set_now(1_250);
+    w.sample("s1", Progress { done: 3, total: 9 });
+    set_now(1_300);
+    let end = StreamEvent::StepEnd { step: "s1".into() };
+    w.event(&end);
+    w.sink().finish().unwrap();
+    assert_eq!(
+        file_lines(&path),
+        [
+            StreamLine {
+                t_ms: 0,
+                event: begin
+            },
+            StreamLine {
+                t_ms: 250,
+                event: StreamEvent::Work {
+                    step: "s1".into(),
+                    done: 3,
+                    total: 9
+                }
+            },
+            StreamLine {
+                t_ms: 300,
+                event: end
+            },
+        ]
+    );
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        text.lines().next().unwrap(),
+        "{\"t_ms\":0,\"kind\":\"step_begin\",\"step\":\"s1\",\"command\":\"place.global\"}"
+    );
+}
+
+#[test]
+fn work_samples_are_coalesced() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stream.jsonl");
+    set_now(5_000);
+    let w = StreamWriter::create(&path, clock).unwrap();
+    for i in 0..1000u64 {
+        set_now(5_000 + i / 20);
+        w.sample(
+            "s1",
+            Progress {
+                done: i,
+                total: 1000,
+            },
+        );
+    }
+    w.flush();
+    let got = file_lines(&path);
+    assert_eq!(got.len(), 1, "{got:?}");
+    // Another step has its own limit; the same step later writes again.
+    w.sample("s2", Progress { done: 1, total: 2 });
+    set_now(5_000 + 49 + 100);
+    w.sample(
+        "s1",
+        Progress {
+            done: 1000,
+            total: 1000,
+        },
+    );
+    w.flush();
+    assert_eq!(file_lines(&path).len(), 3);
+}
+
+#[test]
+fn lines_wait_in_the_buffer_until_a_step_end_or_100_ms() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stream.jsonl");
+    set_now(10_000);
+    let w = Arc::new(StreamWriter::create(&path, clock).unwrap());
+    let begin = StreamEvent::StepBegin {
+        step: "s1".into(),
+        command: "c".into(),
+    };
+    set_now(10_010);
+    w.event(&begin);
+    assert_eq!(file_lines(&path).len(), 0, "buffered, 10 ms old");
+    set_now(10_099);
+    w.flush_due();
+    assert_eq!(file_lines(&path).len(), 0, "99 ms is not due");
+    set_now(10_100);
+    w.flush_due();
+    assert_eq!(file_lines(&path).len(), 1, "100 ms is due");
+    set_now(10_110);
+    w.event(&begin);
+    assert_eq!(file_lines(&path).len(), 1);
+    w.event(&StreamEvent::StepEnd { step: "s1".into() });
+    assert_eq!(file_lines(&path).len(), 3, "a step end flushes");
+}
+
 #[test]
 fn task_metrics_go_live_in_the_step() {
     let live = Arc::new(Collect::default());
@@ -330,8 +869,12 @@ fn task_metrics_go_live_in_the_step() {
     )
     .unwrap();
     let got = live.text();
-    assert_eq!(got.len(), 1 + 128, "step begin and two metrics of 64 tasks");
-    assert!(got.iter().skip(1).all(|l| l.ends_with(":s1")), "{got:?}");
+    assert_eq!(
+        got.len(),
+        1 + 128 + 1,
+        "step begin, two metrics of 64 tasks and step end"
+    );
+    assert!(got[1..129].iter().all(|l| l.ends_with(":s1")), "{got:?}");
 }
 
 #[test]
@@ -465,55 +1008,6 @@ fn open_execution_claims_the_dir_before_the_sinks() {
 }
 
 #[test]
-fn open_execution_live_writes_live_jsonl_in_the_claimed_dir() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("run");
-    let inv = invocation(&two_loops(), &root, 1);
-    let opts1 = inv.opts.clone();
-    let seen = Arc::new(Collect::default());
-    let (mut s, mut run, writer) = sc_app::run::open_execution_live(
-        registry(),
-        inv,
-        Vec::new(),
-        vec![seen.clone()],
-        CancelHandle::default(),
-    )
-    .unwrap();
-    assert!(writer.is_some());
-    let r = s.run_in(&mut run, &flow(&two_loops()), &opts1).unwrap();
-    run.finish().unwrap();
-    assert!(r.ok);
-    let text = std::fs::read_to_string(root.join("live.jsonl")).unwrap();
-    let lines: Vec<sc_app::sink::live::LiveLine> = text
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
-    let ends = lines
-        .iter()
-        .filter(|l| matches!(l, sc_app::sink::live::LiveLine::StepEnd { .. }))
-        .count();
-    assert_eq!(ends, 2, "{text}");
-    // The caller's listener got the same events.
-    assert!(seen.0.lock().unwrap().len() >= 2);
-}
-
-#[test]
-fn open_execution_live_without_a_run_dir_has_no_writer() {
-    let mut inv = invocation(&two_loops(), Path::new("unused"), 1);
-    inv.run_dir = None;
-    let (_s, run, writer) = sc_app::run::open_execution_live(
-        registry(),
-        inv,
-        Vec::new(),
-        Vec::new(),
-        CancelHandle::default(),
-    )
-    .unwrap();
-    assert!(writer.is_none());
-    run.finish().unwrap();
-}
-
-#[test]
 fn config_lock_is_rewritten_for_the_flow_so_far() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("run");
@@ -572,9 +1066,9 @@ struct AtBegin {
     seen: Mutex<Vec<(String, Option<String>)>>,
 }
 
-impl LiveListener for AtBegin {
-    fn live(&self, e: &LiveEvent) {
-        if let LiveEvent::StepBegin { step, .. } = e {
+impl StreamListener for AtBegin {
+    fn event(&self, e: &StreamEvent) {
+        if let StreamEvent::StepBegin { step, .. } = e {
             let path = self.cancel.job_progress().map(|(p, _)| p);
             self.seen.lock().unwrap().push((step.clone(), path));
         }
@@ -653,7 +1147,7 @@ mod standard {
     use std::path::Path;
     use std::sync::Arc;
 
-    use super::{Collect, LiveEvent};
+    use super::{Collect, StreamEvent};
     use sc_app::flow::Flow;
     use sc_app::session::Session;
     use sc_app::sink::MemorySink;
@@ -738,12 +1232,14 @@ mod standard {
     }
 
     /// Runs the flow with a listener; returns the registry, the events and the steps.
-    pub(super) fn run() -> (Arc<Registry>, Vec<LiveEvent>, Vec<(String, String)>) {
+    pub(super) fn run() -> (Arc<Registry>, Vec<StreamEvent>, Vec<(String, String)>) {
         run_with("")
     }
 
     /// `run` with lines for the `[knobs]` table.
-    pub(super) fn run_with(knobs: &str) -> (Arc<Registry>, Vec<LiveEvent>, Vec<(String, String)>) {
+    pub(super) fn run_with(
+        knobs: &str,
+    ) -> (Arc<Registry>, Vec<StreamEvent>, Vec<(String, String)>) {
         let dir = tempfile::tempdir().unwrap();
         let build = BuildId::from_parts("0.0.0", None, false);
         let reg = Arc::new(Registry::standard(&build).unwrap());
@@ -778,7 +1274,7 @@ fn flow_steps_send_their_summaries() {
         for name in reg.command(command).unwrap().meta().summary_metrics {
             listed += 1;
             assert!(
-                events.iter().any(|e| matches!(e, LiveEvent::Metric(m)
+                events.iter().any(|e| matches!(e, StreamEvent::Metric(m)
                     if m.step == *path && m.name == *name)),
                 "step `{path}` ({command}) sent no live metric `{name}`"
             );
@@ -791,33 +1287,23 @@ fn flow_steps_send_their_summaries() {
 #[test]
 fn place_global_sends_phases_and_iterations_live() {
     let (_, events, _) = standard::run();
-    let at = |f: &dyn Fn(&LiveEvent) -> bool| events.iter().position(f);
-    let phase = |name: &str, begin: bool| {
-        at(&|e| {
-            matches!(e, LiveEvent::Phase { step, path, begin: b }
-                if step == "global" && path == &[name.to_owned()] && *b == begin)
-        })
-    };
+    let lines = text(&events);
+    let at = |l: &str| lines.iter().position(|x| x == l);
     // The phases of a plain run, in order, each closed before the next opens.
-    let mut last =
-        at(&|e| matches!(e, LiveEvent::StepBegin { step, .. } if step == "global")).unwrap();
+    let mut last = at("begin global place.global").unwrap();
     for name in ["model", "density", "global", "commit"] {
-        let b = phase(name, true).unwrap_or_else(|| panic!("no phase `{name}`"));
-        let e = phase(name, false).unwrap();
+        let b = at(&format!("+global:{name}")).unwrap_or_else(|| panic!("no phase `{name}`"));
+        let e = at(&format!("-global:{name}")).unwrap();
         assert!(last < b && b < e, "{name}: {last} {b} {e}");
         last = e;
     }
     // The iteration metrics arrive inside the solver phase, before the step ends.
-    let (gb, ge) = (
-        phase("global", true).unwrap(),
-        phase("global", false).unwrap(),
-    );
-    let iters: Vec<usize> = events
+    let (gb, ge) = (at("+global:global").unwrap(), at("-global:global").unwrap());
+    let iters: Vec<usize> = lines
         .iter()
         .enumerate()
-        .filter(|(_, e)| {
-            matches!(e, LiveEvent::Metric(m)
-                if m.step == "global" && m.name == "place.global.overflow" && m.iter.is_some())
+        .filter(|(_, l)| {
+            l.starts_with("place.global.overflow@") && !l.contains("@-") && l.ends_with(":global")
         })
         .map(|(i, _)| i)
         .collect();
@@ -826,22 +1312,26 @@ fn place_global_sends_phases_and_iterations_live() {
         iters.iter().all(|&i| gb < i && i < ge),
         "{iters:?} in {gb}..{ge}"
     );
-    let next =
-        at(&|e| matches!(e, LiveEvent::StepBegin { step, .. } if step == "legalize")).unwrap();
-    assert!(ge < next);
+    let end = at("end global").unwrap();
+    let next = at("begin legalize place.legalize").unwrap();
+    assert!(ge < end && end < next);
 }
 
-/// The phases that opened in step `step`, in order.
-fn opened(events: &[LiveEvent], step: &str) -> Vec<String> {
+/// The phases that opened in step `step`, as paths, in order.
+fn opened(events: &[StreamEvent], step: &str) -> Vec<String> {
+    let mut paths = Paths::default();
     events
         .iter()
-        .filter_map(|e| match e {
-            LiveEvent::Phase {
-                step: s,
-                path,
-                begin: true,
-            } if s == step => Some(path.join("/")),
-            _ => None,
+        .filter_map(|e| {
+            let p = paths.follow(e);
+            match e {
+                StreamEvent::Open {
+                    step: s,
+                    span: SpanKind::Phase { .. },
+                    ..
+                } if s == step => p,
+                _ => None,
+            }
         })
         .collect()
 }
@@ -880,15 +1370,28 @@ fn progress_goes_live_in_its_unit_and_never_reaches_the_record() {
         [
             "begin s1 t.count",
             "+s1:p",
-            "0/4 items:s1",
-            "1/4 items:s1",
-            "2/4 items:s1",
-            "3/4 items:s1",
-            "4/4 items:s1",
+            "0/4:s1",
+            "1/4:s1",
+            "2/4:s1",
+            "3/4:s1",
+            "4/4:s1",
             "-s1:p",
+            "end s1",
         ],
         "work units (1000) never appear"
     );
+    let units: Vec<String> = live
+        .events()
+        .iter()
+        .filter_map(|e| match e {
+            StreamEvent::Open {
+                span: SpanKind::Phase { unit, .. },
+                ..
+            } => Some(unit.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(units, ["items"]);
     assert!(
         record_flow(&text, true, 1) == record_flow(&text, false, 1),
         "the record differs with a listener"

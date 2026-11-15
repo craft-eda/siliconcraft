@@ -24,8 +24,8 @@ pub const LAYOUT: &[(&str, &str)] = &[
     ),
     ("metrics.parquet", "The metrics of the run."),
     (
-        "live.jsonl",
-        "The live events of the run: phases, work samples and copies of metrics, with times. Not a result; `sc watch` follows it.",
+        "stream.jsonl",
+        "The stream of the run: step begins and ends, phases, units, progress, loop rows, work samples and copies of metrics, with times. Not a result; `sc watch` follows it.",
     ),
     (
         "phases.json",
@@ -143,10 +143,10 @@ impl RunDir {
         self.root.join("metrics.parquet")
     }
 
-    /// The `live.jsonl` file.
+    /// The `stream.jsonl` file.
     #[must_use]
-    pub fn live(&self) -> PathBuf {
-        self.root.join("live.jsonl")
+    pub fn stream(&self) -> PathBuf {
+        self.root.join("stream.jsonl")
     }
 
     /// The `trace.log` file.
@@ -217,7 +217,7 @@ mod tests {
             d.config_local(),
             d.events(),
             d.metrics(),
-            d.live(),
+            d.stream(),
             d.trace_log(),
             d.checkpoints(),
             d.report(),

@@ -10,7 +10,6 @@ use sc_api::diag::Diagnostic;
 use sc_api::diag::Severity;
 use sc_api::event::{Event, EventBody};
 use sc_api::json::canonical_bytes;
-use sc_api::live::LiveListener;
 use serde::Serialize;
 
 use crate::codes;
@@ -22,16 +21,17 @@ use crate::prepare::{RunOptions, prepare};
 use crate::registry::Registry;
 use crate::rundir::RunDir;
 use crate::session::{
-    CancelHandle, FanOut, OpenRun, RunReport, Session, check_resume_facts, check_run_settings,
-    finish_all, hash_of,
+    CancelHandle, OpenRun, RunReport, Session, check_resume_facts, check_run_settings, finish_all,
+    hash_of,
 };
 use crate::sink::jsonl::JsonlSink;
-use crate::sink::live::LiveWriter;
 #[cfg(feature = "parquet")]
 use crate::sink::parquet::ParquetSink;
 use crate::sink::sarif::SarifSink;
 use crate::sink::{Sink, io_error};
 use crate::store::{CheckpointStore, Loaded, load_input, tool_version};
+use crate::stream::StreamListener;
+use crate::stream::file::StreamWriter;
 
 /// Everything one run needs.
 pub struct Invocation {
@@ -249,7 +249,7 @@ pub fn execute_with(
 /// claimed: the flow, the resume input and its facts, `config.lock` and `run.threads`. A run
 /// that resumes always writes a new run directory and never writes the input run. The
 /// sinks are `extra` first, then the files of the run directory and the SARIF file. The
-/// session sends its live events to `live` and can be cancelled through
+/// session sends the stream of its steps to `live` and can be cancelled through
 /// `cancel`. Run steps with [`Session::run_in`] (one or more calls) and end with
 /// [`OpenRun::finish`].
 ///
@@ -268,21 +268,22 @@ pub fn open_execution(
     reg: Arc<Registry>,
     inv: Invocation,
     extra: Vec<Box<dyn Sink>>,
-    live: Option<Arc<dyn LiveListener>>,
+    live: Option<Arc<dyn StreamListener>>,
     cancel: CancelHandle,
 ) -> Result<(Session, OpenRun), Diagnostic> {
-    let live: Vec<Arc<dyn LiveListener>> = live.into_iter().collect();
+    let live: Vec<Arc<dyn StreamListener>> = live.into_iter().collect();
     open(reg, inv, extra, live, cancel, false).map(|(s, r, _)| (s, r))
 }
 
-/// [`open_execution`] that also writes `live.jsonl` when the run has a run directory: the
-/// [`LiveWriter`] is created right after the claim, its record adapter is the last sink
-/// (after `extra` and the files of the run directory), and the session sends its live events to
-/// `live` and then to the writer. The writer is returned so the caller can sample the work
-/// of the running step into it ([`LiveWriter::sample`]).
+/// [`open_execution`] that also writes `stream.jsonl` when the run has a run directory: the
+/// [`StreamWriter`] is created right after the claim, its adapter is the last sink (after
+/// `extra` and the files of the run directory; it reports a write error at the end), and the
+/// session sends the stream of its steps to `live` and then to the writer. The writer is
+/// returned so the caller can sample the work of the running step into it
+/// ([`StreamWriter::sample`]).
 ///
 /// # Errors
-/// The errors of [`open_execution`]; `IO0002` if `live.jsonl` cannot be created.
+/// The errors of [`open_execution`]; `IO0002` if `stream.jsonl` cannot be created.
 #[allow(
     clippy::needless_pass_by_value,
     reason = "the same signature as `open_execution`"
@@ -291,9 +292,9 @@ pub fn open_execution_live(
     reg: Arc<Registry>,
     inv: Invocation,
     extra: Vec<Box<dyn Sink>>,
-    live: Vec<Arc<dyn LiveListener>>,
+    live: Vec<Arc<dyn StreamListener>>,
     cancel: CancelHandle,
-) -> Result<(Session, OpenRun, Option<Arc<LiveWriter>>), Diagnostic> {
+) -> Result<(Session, OpenRun, Option<Arc<StreamWriter>>), Diagnostic> {
     open(reg, inv, extra, live, cancel, true)
 }
 
@@ -307,10 +308,10 @@ fn open(
     reg: Arc<Registry>,
     inv: Invocation,
     extra: Vec<Box<dyn Sink>>,
-    mut live: Vec<Arc<dyn LiveListener>>,
+    mut live: Vec<Arc<dyn StreamListener>>,
     cancel: CancelHandle,
     live_file: bool,
-) -> Result<(Session, OpenRun, Option<Arc<LiveWriter>>), Diagnostic> {
+) -> Result<(Session, OpenRun, Option<Arc<StreamWriter>>), Diagnostic> {
     let p = prepare(&reg, &inv.flow, &inv.opts)?;
     let start = start_input(&inv, &p)?;
     check_run_settings(&p)?;
@@ -349,7 +350,7 @@ fn open(
     }
     file_sinks(&reg, &inv, run.as_ref(), &mut sinks)?;
     let writer = match &run {
-        Some(run) if live_file => match LiveWriter::create_now(&run.live()) {
+        Some(run) if live_file => match StreamWriter::create_now(&run.stream()) {
             Ok(w) => Some(Arc::new(w)),
             Err(e) => {
                 let _ = finish_all(&mut sinks);
@@ -360,12 +361,10 @@ fn open(
     };
     if let Some(w) = &writer {
         sinks.push(w.sink());
-        live.push(Arc::clone(w) as Arc<dyn LiveListener>);
+        live.push(Arc::clone(w) as Arc<dyn StreamListener>);
     }
-    match live.len() {
-        0 => {}
-        1 => session = session.with_live(live.remove(0)),
-        _ => session = session.with_live(Arc::new(FanOut(live))),
+    for l in live {
+        session = session.with_live(l);
     }
     let mut open = OpenRun::new(sinks, start, Some(p));
     let mut failed = None;

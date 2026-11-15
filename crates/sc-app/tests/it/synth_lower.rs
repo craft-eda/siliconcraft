@@ -305,16 +305,6 @@ fn params_reject_unknown_fields() {
     assert!(call(&reg, &mut c, json!({"top": "x"})).is_err());
 }
 
-/// Collects the live events of a run.
-#[derive(Default)]
-struct Events(std::sync::Mutex<Vec<sc_api::live::LiveEvent>>);
-
-impl sc_api::live::LiveListener for Events {
-    fn live(&self, e: &sc_api::live::LiveEvent) {
-        self.0.lock().unwrap().push(e.clone());
-    }
-}
-
 /// `word_design` and a second module `aux` that inverts its input.
 fn two_modules() -> WordIr {
     let mut ir = word_design(false);
@@ -325,51 +315,25 @@ fn two_modules() -> WordIr {
     ir
 }
 
-/// Runs the command on `word` with the self-check on or off; gives the live events.
-#[allow(
-    clippy::let_and_return,
-    reason = "the guard of the lock must drop before `events`"
-)]
-fn live_events(word: WordIr, self_check: bool) -> Vec<sc_api::live::LiveEvent> {
-    use sc_api::live::Live;
+/// Runs the command on `word` with the self-check on or off; gives the stream of the step.
+fn live_events(word: WordIr, self_check: bool) -> Arc<crate::common::StreamLog> {
     let reg = registry();
-    let meta = reg.command("synth.lower").unwrap().meta();
     let mut c = ctx(&reg, true, Some(word));
     c.env
         .knobs
         .insert("synth.self_check".to_owned(), KnobValue::Bool(self_check));
-    let events = Arc::new(Events::default());
-    c.env.live = Live::new(events.clone(), "lower".to_owned(), meta.phases)
-        .with_optional(meta.optional_phases)
-        .with_units(meta.progress);
+    let log = Arc::new(crate::common::StreamLog::default());
+    c.env.live = crate::common::live_to(&reg, "lower", "synth.lower", &log);
     call(&reg, &mut c, json!({})).unwrap();
-    let got = events.0.lock().unwrap().clone();
-    got
-}
-
-/// The phase marks of the events: `+name` when a phase opens, `-name` when it closes.
-fn marks(events: &[sc_api::live::LiveEvent]) -> Vec<String> {
-    use sc_api::live::LiveEvent;
-    events
-        .iter()
-        .filter_map(|e| match e {
-            LiveEvent::Phase { path, begin, .. } => Some(format!(
-                "{}{}",
-                if *begin { "+" } else { "-" },
-                path.join("/")
-            )),
-            _ => None,
-        })
-        .collect()
+    log
 }
 
 #[test]
 fn the_step_reports_its_phases_and_progress() {
-    use sc_api::live::LiveEvent;
     let events = live_events(two_modules(), true);
     // The phases open in order, each closed before the next opens.
     assert_eq!(
-        marks(&events),
+        events.marks("lower"),
         [
             "+verify_input",
             "-verify_input",
@@ -383,28 +347,26 @@ fn the_step_reports_its_phases_and_progress() {
             "-commit",
         ]
     );
-    // The progress events by the phase that is open; the last one of `lower` and of
-    // `self_check` counts all the modules.
-    let mut open = String::new();
+    // The counts by the phase that is open; the last one of `lower` and of `self_check` counts
+    // all the modules.
+    let mut open: Vec<(u64, String)> = Vec::new();
     let mut by_phase: Vec<(String, u64, u64)> = Vec::new();
-    for e in &events {
+    for e in events.events() {
         match e {
-            LiveEvent::Phase { path, begin, .. } => {
-                open = if *begin {
-                    path.join("/")
-                } else {
-                    String::new()
-                };
-            }
-            LiveEvent::Progress {
-                unit, done, total, ..
-            } => {
-                assert_eq!(unit, "modules");
-                by_phase.push((open.clone(), *done, *total));
+            sc_app::stream::StreamEvent::Open {
+                id,
+                span: sc_app::stream::SpanKind::Phase { name, .. },
+                ..
+            } => open.push((id, name)),
+            sc_app::stream::StreamEvent::Close { id, .. } => open.retain(|(i, _)| *i != id),
+            sc_app::stream::StreamEvent::Count { done, total, .. } => {
+                let phase = open.last().map(|(_, n)| n.clone()).unwrap_or_default();
+                by_phase.push((phase, done, total));
             }
             _ => {}
         }
     }
+    assert!(events.counts().iter().all(|(unit, _, _)| unit == "modules"));
     for phase in ["lower", "self_check"] {
         let last = by_phase.iter().rfind(|(p, _, _)| p == phase);
         assert_eq!(
@@ -419,7 +381,7 @@ fn the_step_reports_its_phases_and_progress() {
 fn without_the_self_check_the_phase_does_not_open() {
     let events = live_events(two_modules(), false);
     assert_eq!(
-        marks(&events),
+        events.marks("lower"),
         [
             "+verify_input",
             "-verify_input",

@@ -777,13 +777,13 @@ mod tests {
 #[cfg(test)]
 mod integration_live_tests {
     use super::tests::{readonly_fixture, readonly_step};
-    use sc_api::live::{LiveEvent, LiveListener};
+    use crate::stream::{SpanKind, StreamEvent, StreamListener};
     use std::sync::{Arc, Mutex};
 
     #[derive(Default)]
-    struct Collect(Mutex<Vec<LiveEvent>>);
-    impl LiveListener for Collect {
-        fn live(&self, event: &LiveEvent) {
+    struct Collect(Mutex<Vec<StreamEvent>>);
+    impl StreamListener for Collect {
+        fn event(&self, event: &StreamEvent) {
             self.0.lock().unwrap().push(event.clone());
         }
     }
@@ -802,19 +802,18 @@ mod integration_live_tests {
         assert_eq!(result.metrics[0].name, "integration.value");
         assert_eq!(result.metrics[0].value.to_bits(), 7.0f64.to_bits());
         let live = events.0.lock().unwrap();
-        assert_eq!(live.len(), 4, "{live:?}");
+        assert_eq!(live.len(), 5, "{live:?}");
         assert!(
-            matches!(&live[0], LiveEvent::StepBegin { command, .. } if command == "test.readonly")
+            matches!(&live[0], StreamEvent::StepBegin { command, .. } if command == "test.readonly")
         );
         assert!(
-            matches!(&live[1], LiveEvent::Phase { path, begin: true, .. } if path == &["integration"])
+            matches!(&live[1], StreamEvent::Open { parent: None, span: SpanKind::Phase { name, .. }, .. } if name == "integration")
         );
         assert!(
-            matches!(&live[2], LiveEvent::Metric(metric) if metric.name == "integration.value" && metric.value.to_bits() == 7.0f64.to_bits())
+            matches!(&live[2], StreamEvent::Metric(metric) if metric.name == "integration.value" && metric.value.to_bits() == 7.0f64.to_bits())
         );
-        assert!(
-            matches!(&live[3], LiveEvent::Phase { path, begin: false, .. } if path == &["integration"])
-        );
+        assert!(matches!(&live[3], StreamEvent::Close { .. }));
+        assert!(matches!(&live[4], StreamEvent::StepEnd { step } if step == "command"));
         assert!(
             result
                 .diagnostics

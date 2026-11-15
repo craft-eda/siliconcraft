@@ -1,9 +1,12 @@
 //! The trace channel: `tracing` events and spans for debugging and profiling.
 //!
-//! The runner opens a `tracing` span per step and `Live::phase` one per phase. Without a
-//! subscriber they cost a branch. [`init_subscriber`] installs one registry with a text layer
-//! that writes `trace.log` (filtered by an `EnvFilter` expression) and, built with `tracy`,
-//! the Tracy layer. Trace output has no codes and no stability promise, and never changes a
+//! `Live::for_step` opens a `tracing` span per step and `Live::phase` one per phase. Without a
+//! subscriber they cost a branch. [`init_subscriber`] installs one registry with the stream
+//! layer (`stream::RunLayer`, always), the phase layer, a text layer that writes `trace.log`
+//! (filtered by an `EnvFilter` expression) and, built with `tracy`, the Tracy layer.
+//! [`ensure_subscriber`] installs the registry without a text layer when the process has no
+//! subscriber yet; the session calls it before a step runs, so the rows of a step always reach
+//! the record. Trace output has no codes and no stability promise, and never changes a
 //! deterministic output.
 
 use std::fs::File;
@@ -21,6 +24,7 @@ use tracing_subscriber::layer::SubscriberExt;
 use crate::codes::{BAD_TRACE_FILTER, TRACE_ALREADY_SET};
 use crate::phases::PhaseLayer;
 use crate::sink::io_error;
+use crate::stream::RunLayer;
 
 /// The environment variable with the filter when `--trace` is not given.
 pub const LOG_ENV: &str = "SC_LOG";
@@ -96,6 +100,7 @@ fn build(
     let phases = crate::phases::enabled()
         .then(|| PhaseLayer::global().with_filter(filter_fn(crate::phases::wants)));
     let registry = tracing_subscriber::registry()
+        .with(RunLayer.with_filter(filter_fn(RunLayer::wants)))
         .with(fmt)
         .with(second)
         .with(phases);
@@ -157,6 +162,15 @@ pub fn init_subscriber_with(
     match tracing::subscriber::set_global_default(subscriber) {
         Err(_) if wanted => Err(already()),
         _ => Ok(()),
+    }
+}
+
+/// Installs the global subscriber without a text layer if the process has none yet, so the
+/// stream of a run reaches [`RunLayer`]. A global subscriber of another owner is kept; it
+/// must hold a [`RunLayer`], or the rows of the steps do not reach the record.
+pub fn ensure_subscriber() {
+    if !tracing::dispatcher::has_been_set() {
+        let _ = init_subscriber(None, None, false);
     }
 }
 
@@ -619,6 +633,7 @@ pub mod tracy {
         let (zones, rest) = layers();
         let phases = PhaseLayer::global().with_filter(filter_fn(crate::phases::wants));
         let registry = tracing_subscriber::registry()
+            .with(crate::stream::RunLayer.with_filter(filter_fn(crate::stream::RunLayer::wants)))
             .with(text)
             .with(phases)
             .with(zones.and_then(rest));

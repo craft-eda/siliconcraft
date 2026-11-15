@@ -462,8 +462,9 @@ fn stats_hold_the_model_sizes_and_the_candidate_sources() {
     let d = tempfile::tempdir().unwrap();
     let rn = runner(d.path(), "accept");
     let (live, log) = common::phase_log();
-    let r =
-        sc_equiv::run::run_netlist_observed(&clocked(d.path(), "net_ff", FF), &rn, &meter(), &live);
+    let r = log.record(|| {
+        sc_equiv::run::run_netlist_observed(&clocked(d.path(), "net_ff", FF), &rn, &meter(), &live)
+    });
     let count = |name: &str| {
         r.stats.counts.iter().find(|(n, _)| n == name).map_or_else(
             || panic!("no count {name}: {:?}", r.stats.counts),
@@ -603,7 +604,7 @@ fn the_bounded_search_reports_its_parts() {
     let d = tempfile::tempdir().unwrap();
     let j = netlist_job(d.path(), "net_comb", &comb_mutant());
     let (live, log) = common::phase_log();
-    let r = sc_equiv::run::run_netlist_observed(&j, &no_runner(), &meter(), &live);
+    let r = log.record(|| sc_equiv::run::run_netlist_observed(&j, &no_runner(), &meter(), &live));
     let count = |name: &str| {
         r.stats
             .counts

@@ -448,16 +448,19 @@ impl PhaseLayer {
     }
 }
 
-/// The one string field of a span (`path` of a step, `name` of a phase).
+/// The name field of a span (`path` of a step, `name` of a phase); the other fields of the
+/// span (`run`, `command`, `unit`, `total`) are not read.
 #[derive(Default)]
 struct Pick(String);
 
 impl tracing::field::Visit for Pick {
-    fn record_str(&mut self, _: &tracing::field::Field, value: &str) {
-        value.clone_into(&mut self.0);
+    fn record_str(&mut self, f: &tracing::field::Field, value: &str) {
+        if matches!(f.name(), "path" | "name") {
+            value.clone_into(&mut self.0);
+        }
     }
-    fn record_debug(&mut self, _: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        if self.0.is_empty() {
+    fn record_debug(&mut self, f: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if matches!(f.name(), "path" | "name") {
             self.0 = format!("{value:?}");
         }
     }

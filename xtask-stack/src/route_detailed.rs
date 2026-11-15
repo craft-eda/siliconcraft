@@ -242,7 +242,7 @@ pub(crate) fn openroad(
     )
 }
 
-/// The wall time of the step `detailed` from the live log of a run: from the end of the step
+/// The wall time of the step `detailed` from the stream of a run: from the end of the step
 /// before it to its end, in milliseconds.
 fn step_wall_ms(path: &Path) -> f64 {
     let text = std::fs::read_to_string(path).unwrap_or_default();
@@ -400,7 +400,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
                 std::fs::write(work.join("iterations.tsv"), our_iterations(&mx))?;
             }
             let get = |n: &str| mx.iter().find(|x| x.0 == n).map_or(0.0, |x| x.2);
-            let step_ms = step_wall_ms(&work.join(format!("run-{t}")).join("live.jsonl"));
+            let step_ms = step_wall_ms(&work.join(format!("run-{t}")).join("stream.jsonl"));
             let (rep_eff, rep_one) = repair_phases(&work.join(format!("run-{t}")), t);
             let detail = format!(
                 "detailed_ms={step_ms:.0} opens={} ours={} wire_um={:.0} vias={} windows={} colours={} run_efficiency={:.2} repair_efficiency={:.2} repair_one_busy={:.2}",

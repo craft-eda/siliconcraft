@@ -44,6 +44,16 @@ fn nested_phases_get_their_own_paths() {
 }
 
 #[test]
+fn the_fields_of_the_live_spans_do_not_change_the_names() {
+    let rec = Recorder::new(None);
+    let r = record(&rec, || {
+        let _s = info_span!("step", run = 7u64, path = %"s1", command = %"c").entered();
+        let _a = info_span!("phase", name = "a", unit = "", total = 5u64).entered();
+    });
+    assert_eq!(row(&r, "s1", "a").calls, 1);
+}
+
+#[test]
 fn wall_covers_the_children() {
     let rec = Recorder::new(None);
     let r = record(&rec, || {
@@ -353,8 +363,17 @@ fn detailed_route_records_its_phases() {
     let reg = crate::timing_driven::standard();
     let mut ctx = crate::route_detailed::placed();
     let meta = reg.command("route.detailed").unwrap().meta();
-    ctx.env.live = sc_api::live::Live::unlistened("droute".into(), meta.phases)
-        .with_optional(meta.optional_phases);
+    let live = || {
+        sc_api::live::Live::for_step(
+            0,
+            "droute".into(),
+            "route.detailed",
+            meta.phases,
+            meta.optional_phases,
+            &[],
+        )
+    };
+    ctx.env.live = live();
     crate::timing_driven::run(
         &reg,
         "route.global",
@@ -378,7 +397,9 @@ fn detailed_route_records_its_phases() {
     );
     let rec = Recorder::new(None);
     let r = record(&rec, || {
-        let _s = info_span!("step", path = "droute").entered();
+        // The handle is made under the recording subscriber: its spans belong to it.
+        ctx.env.live = live();
+        let _s = ctx.env.live.step_span().entered();
         crate::timing_driven::run(&reg, "route.detailed", &mut ctx, serde_json::json!({})).unwrap();
     });
     let paths: Vec<&str> = r.phases.iter().map(|p| p.path.as_str()).collect();
@@ -394,10 +415,18 @@ fn pin_access_records_its_phases() {
     let reg = crate::timing_driven::standard();
     let mut ctx = crate::route_detailed::placed();
     let meta = reg.command("route.pin_access").unwrap().meta();
-    ctx.env.live = sc_api::live::Live::unlistened("access".into(), meta.phases);
     let rec = Recorder::new(None);
     let r = record(&rec, || {
-        let _s = info_span!("step", path = "access").entered();
+        // The handle is made under the recording subscriber: its spans belong to it.
+        ctx.env.live = sc_api::live::Live::for_step(
+            0,
+            "access".into(),
+            "route.pin_access",
+            meta.phases,
+            &[],
+            &[],
+        );
+        let _s = ctx.env.live.step_span().entered();
         crate::timing_driven::run(
             &reg,
             "route.pin_access",
@@ -463,12 +492,18 @@ impl Pnr {
     fn phases(&mut self, step: &str, id: &str, params: serde_json::Value) -> Vec<(String, u64)> {
         let meta = self.reg.command(id).unwrap().meta();
         self.ctx.env.step = step.into();
-        self.ctx.env.live = sc_api::live::Live::unlistened(step.into(), meta.phases)
-            .with_optional(meta.optional_phases)
-            .with_units(meta.progress);
         let rec = Recorder::new(None);
         let r = record(&rec, || {
-            let _s = info_span!("step", path = step).entered();
+            // The handle is made under the recording subscriber: its spans belong to it.
+            self.ctx.env.live = sc_api::live::Live::for_step(
+                0,
+                step.into(),
+                id,
+                meta.phases,
+                meta.optional_phases,
+                meta.progress,
+            );
+            let _s = self.ctx.env.live.step_span().entered();
             crate::timing_driven::run(&self.reg, id, &mut self.ctx, params).unwrap();
         });
         let _ = &self.dir;

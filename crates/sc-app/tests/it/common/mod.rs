@@ -455,3 +455,112 @@ pub fn flow_of(steps: &[(&str, &str, &str)]) -> String {
         })
         .collect()
 }
+
+/// Collects the stream of a run, for the tests that call commands on a context.
+#[derive(Default)]
+pub struct StreamLog(std::sync::Mutex<Vec<sc_app::stream::StreamEvent>>);
+
+impl sc_app::stream::StreamListener for StreamLog {
+    fn event(&self, e: &sc_app::stream::StreamEvent) {
+        self.0.lock().unwrap().push(e.clone());
+    }
+}
+
+impl StreamLog {
+    /// The events so far.
+    pub fn events(&self) -> Vec<sc_app::stream::StreamEvent> {
+        self.0.lock().unwrap().clone()
+    }
+
+    /// The phase marks of step `step`: `+a/b` when the phase `b` in `a` opens, `-a/b` when it
+    /// closes.
+    pub fn marks(&self, step: &str) -> Vec<String> {
+        use sc_app::stream::{SpanKind, StreamEvent};
+        let mut paths = std::collections::BTreeMap::<u64, String>::default();
+        let mut out = Vec::new();
+        for e in self.events() {
+            match e {
+                StreamEvent::Open {
+                    step: s,
+                    id,
+                    parent,
+                    span: SpanKind::Phase { name, .. },
+                } => {
+                    let path = match parent.and_then(|p| paths.get(&p)) {
+                        Some(up) => format!("{up}/{name}"),
+                        None => name,
+                    };
+                    if s == step {
+                        out.push(format!("+{path}"));
+                    }
+                    paths.insert(id, path);
+                }
+                StreamEvent::Close { step: s, id } => {
+                    if let Some(path) = paths.remove(&id)
+                        && s == step
+                    {
+                        out.push(format!("-{path}"));
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// The phases step `step` opened, as paths, in order.
+    pub fn phases(&self, step: &str) -> Vec<String> {
+        self.marks(step)
+            .into_iter()
+            .filter_map(|m| m.strip_prefix('+').map(str::to_owned))
+            .collect()
+    }
+
+    /// The counts, each with the unit of the innermost open phase: `(unit, done, total)`.
+    pub fn counts(&self) -> Vec<(String, u64, u64)> {
+        use sc_app::stream::{SpanKind, StreamEvent};
+        let mut open: Vec<(u64, String)> = Vec::new();
+        let mut out = Vec::new();
+        for e in self.events() {
+            match e {
+                StreamEvent::Open {
+                    id,
+                    span: SpanKind::Phase { unit, .. },
+                    ..
+                } => open.push((id, unit)),
+                StreamEvent::Close { id, .. } => open.retain(|(i, _)| *i != id),
+                StreamEvent::Count { done, total, .. } => {
+                    let unit = open.last().map(|(_, u)| u.clone()).unwrap_or_default();
+                    out.push((unit, done, total));
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+}
+
+/// A live handle for the step `step` that runs `command` of `reg` (with the phase lists and
+/// units of its meta), whose stream goes to `log`. The run is registered while the `step` span
+/// opens; its spans and events keep their run after that.
+pub fn live_to(
+    reg: &Registry,
+    step: &str,
+    command: &str,
+    log: &Arc<StreamLog>,
+) -> sc_api::live::Live {
+    sc_app::trace::ensure_subscriber();
+    let run = sc_app::stream::RunLayer::register(
+        sc_app::stream::next_run_id(),
+        vec![Arc::clone(log) as Arc<dyn sc_app::stream::StreamListener>],
+    );
+    let m = reg.command(command).unwrap().meta();
+    sc_api::live::Live::for_step(
+        run.id(),
+        step.to_owned(),
+        command,
+        m.phases,
+        m.optional_phases,
+        m.progress,
+    )
+}

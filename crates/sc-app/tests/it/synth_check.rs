@@ -10,11 +10,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+use crate::common::StreamLog;
 use sc_api::command::CommandKind;
 use sc_api::diag::Diagnostic;
 use sc_api::fact::{Fact, SYNTH_CONTRACTS};
 use sc_api::knob::{KnobValue, KnobValues};
-use sc_api::live::{Live, LiveEvent, LiveListener};
 use sc_app::{BuildId, Registry};
 use sc_core::id::{InstId, NetId};
 use sc_core::names::NameLookup;
@@ -159,7 +159,7 @@ pub(crate) fn flow_of(reg: &Registry, rig: &Rig, top: &str) -> Ctx {
     clippy::needless_pass_by_value,
     reason = "test helper; callers hand over the listener"
 )]
-fn flow_live(reg: &Registry, rig: &Rig, listener: Option<Arc<dyn LiveListener>>) -> Ctx {
+fn flow_live(reg: &Registry, rig: &Rig, listener: Option<Arc<StreamLog>>) -> Ctx {
     flow_top(reg, rig, "ff_async_reset", listener)
 }
 
@@ -167,7 +167,7 @@ fn flow_live(reg: &Registry, rig: &Rig, listener: Option<Arc<dyn LiveListener>>)
     clippy::needless_pass_by_value,
     reason = "test helper; callers hand over the listener"
 )]
-fn flow_top(reg: &Registry, rig: &Rig, top: &str, listener: Option<Arc<dyn LiveListener>>) -> Ctx {
+fn flow_top(reg: &Registry, rig: &Rig, top: &str, listener: Option<Arc<StreamLog>>) -> Ctx {
     flow_with(
         reg,
         rig,
@@ -195,7 +195,7 @@ pub(crate) fn flow_with(
     top: &str,
     steps: &[&str],
     set: &[(&str, KnobValue)],
-    listener: Option<Arc<dyn LiveListener>>,
+    listener: Option<Arc<StreamLog>>,
 ) -> Ctx {
     let mut c = ctx(reg, Some(rig), true);
     for (name, v) in set {
@@ -225,10 +225,7 @@ pub(crate) fn flow_with(
     .unwrap();
     for id in steps.iter().copied() {
         if let Some(l) = &listener {
-            let phases = reg.command(id).unwrap().meta().phases;
-            c.env.live = Live::new(l.clone(), id.to_owned(), phases)
-                .with_optional(reg.command(id).unwrap().meta().optional_phases)
-                .with_units(reg.command(id).unwrap().meta().progress);
+            c.env.live = crate::common::live_to(reg, id, id, l);
             c.env.events.set_live(c.env.live.clone());
             id.clone_into(&mut c.env.step);
         }
@@ -518,27 +515,17 @@ fn a_golden_that_fails_the_verifier_is_syn0006() {
     assert_eq!(c.db.snapshot().epoch, epoch);
 }
 
-#[derive(Default)]
-struct Collect(std::sync::Mutex<Vec<LiveEvent>>);
-
-impl LiveListener for Collect {
-    fn live(&self, e: &LiveEvent) {
-        self.0.lock().unwrap().push(e.clone());
-    }
-}
-
 #[test]
 fn synth_steps_send_their_summaries_and_phases() {
     let reg = registry();
     let r = rig();
-    let live = Arc::new(Collect::default());
+    let live = Arc::new(StreamLog::default());
     let mut c = flow_live(&reg, &r, Some(live.clone()));
-    c.env.live = Live::new(live.clone(), "synth.check".to_owned(), &["check"])
-        .with_units(&[("check", "modules")]);
+    c.env.live = crate::common::live_to(&reg, "synth.check", "synth.check", &live);
     c.env.events.set_live(c.env.live.clone());
     c.env.step = "synth.check".to_owned();
     call(&reg, &mut c, "synth.check", json!({})).unwrap();
-    let events = live.0.lock().unwrap().clone();
+    let events = live.events();
     for id in [
         "synth.lower",
         "synth.remove_unread",
@@ -550,25 +537,15 @@ fn synth_steps_send_their_summaries_and_phases() {
         assert!(!names.is_empty(), "{id} lists no summary");
         for name in names {
             assert!(
-                events.iter().any(|e| matches!(e, LiveEvent::Metric(m)
+                events
+                    .iter()
+                    .any(|e| matches!(e, sc_app::stream::StreamEvent::Metric(m)
                     if m.step == id && m.name == *name)),
                 "{id} sent no live metric `{name}`"
             );
         }
     }
-    let phases = |id: &str| -> Vec<String> {
-        events
-            .iter()
-            .filter_map(|e| match e {
-                LiveEvent::Phase {
-                    step,
-                    path,
-                    begin: true,
-                } if step == id => Some(path.join("/")),
-                _ => None,
-            })
-            .collect()
-    };
+    let phases = |id: &str| live.phases(id);
     assert_eq!(phases("synth.logic_opt"), ["optimise", "verify"]);
     // The sub-phases of one module's map are nested in `map`; the order is the order of the passes.
     assert_eq!(

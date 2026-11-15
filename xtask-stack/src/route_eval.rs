@@ -525,7 +525,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         )?;
         let run_dir = work.join(format!("{RUN_DIR}-sc-route"));
         let mx = crate::place::ispd::metrics(&run_dir)?;
-        let live = std::fs::read_to_string(run_dir.join("live.jsonl")).unwrap_or_default();
+        let live = std::fs::read_to_string(run_dir.join("stream.jsonl")).unwrap_or_default();
         let route_ms = step_times(&live)
             .into_iter()
             .find(|t| t.0 == "route")

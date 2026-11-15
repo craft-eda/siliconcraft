@@ -1501,7 +1501,7 @@ fn routing_of(metrics: &[crate::place::ispd::Row], tile_um: f64) -> Result<Routi
 }
 
 /// What `route.estimate` gave, from its metrics, and the wall time of the three routing steps
-/// from `live.jsonl` (step ends, in ms; times are not results and move with the load).
+/// from `stream.jsonl` (step ends, in ms; times are not results and move with the load).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Estimated {
     pub wirelength_um: f64,
@@ -1563,7 +1563,7 @@ fn estimated_of(metrics: &[crate::place::ispd::Row]) -> Result<Estimated> {
     })
 }
 
-/// The wall time of each step of `live.jsonl`: the time from the end of the step before (or
+/// The wall time of each step of `stream.jsonl`: the time from the end of the step before (or
 /// the start of the file) to its own end, in ms, in file order.
 pub(crate) fn step_times(live: &str) -> Vec<(String, f64)> {
     let mut out = Vec::new();
@@ -1967,7 +1967,7 @@ fn score_sc(
     let mut score = score;
     if let Some(e) = &mut score.estimate {
         let live =
-            std::fs::read_to_string(work.join(RUN_DIR).join("live.jsonl")).unwrap_or_default();
+            std::fs::read_to_string(work.join(RUN_DIR).join("stream.jsonl")).unwrap_or_default();
         let times = step_times(&live);
         let find = |s: &str| times.iter().find(|t| t.0 == s).map(|t| t.1);
         (e.rudy_ms, e.congestion_ms, e.estimate_ms) =

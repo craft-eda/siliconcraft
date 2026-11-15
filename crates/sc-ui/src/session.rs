@@ -433,31 +433,21 @@ fn event_text(e: &Value) -> String {
     let s = |k: &str| e[k].as_str().unwrap_or("").to_owned();
     match e["kind"].as_str().unwrap_or("") {
         "step_begin" => format!("start {} ({})", s("step"), s("command")),
-        "phase" => format!(
-            "{} {} {}",
-            if e["begin"].as_bool().unwrap_or(false) {
-                "begin"
-            } else {
-                "end"
-            },
-            s("step"),
-            e["path"]
-                .as_array()
-                .map(|p| p
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join("/"))
-                .unwrap_or_default()
-        ),
-        "progress" => format!(
-            "{} {}: {} of {}",
-            s("step"),
-            s("unit"),
-            e["done"],
-            e["total"]
-        ),
+        "open" => {
+            let span = &e["span"];
+            let what = match (span["phase"]["name"].as_str(), span["unit"]["key"].as_str()) {
+                (Some(name), _) => name.to_owned(),
+                (None, Some(key)) => format!("unit {key}"),
+                (None, None) => String::new(),
+            };
+            format!("begin {} {what}", s("step"))
+        }
+        "close" => format!("end {} #{}", s("step"), e["id"]),
+        "count" => format!("{}: {} of {}", s("step"), e["done"], e["total"]),
+        "row" => format!("{} {} {}", s("step"), s("row_kind"), e["iter"]),
+        "stop" => format!("{} {} stopped: {}", s("step"), s("row_kind"), s("code")),
         "metric" => format!("{} {} = {}", s("step"), s("name"), e["value"]),
+        "step_end" => format!("end {}", s("step")),
         other => other.to_owned(),
     }
 }
@@ -1049,3 +1039,56 @@ impl Session {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod event_text_tests {
+    use super::event_text;
+    use serde_json::json;
+
+    #[test]
+    fn stream_events_read_as_short_lines() {
+        let t = |v| event_text(&v);
+        assert_eq!(
+            t(json!({"kind": "step_begin", "step": "s1", "command": "place.global"})),
+            "start s1 (place.global)"
+        );
+        assert_eq!(
+            t(
+                json!({"kind": "open", "step": "s1", "id": 3, "parent": null,
+                "span": {"phase": {"name": "global", "unit": "iterations", "total": 0}}})
+            ),
+            "begin s1 global"
+        );
+        assert_eq!(
+            t(json!({"kind": "open", "step": "s1", "id": 4, "parent": 3,
+                "span": {"unit": {"key": "m1"}}})),
+            "begin s1 unit m1"
+        );
+        assert_eq!(
+            t(json!({"kind": "close", "step": "s1", "id": 3})),
+            "end s1 #3"
+        );
+        assert_eq!(
+            t(json!({"kind": "count", "step": "s1", "done": 2, "total": 9})),
+            "s1: 2 of 9"
+        );
+        assert_eq!(
+            t(
+                json!({"kind": "row", "step": "s1", "row_kind": "k.iter", "iter": 4,
+                "limit": null, "values": [1.0]})
+            ),
+            "s1 k.iter 4"
+        );
+        assert_eq!(
+            t(json!({"kind": "stop", "step": "s1", "row_kind": "k.iter", "code": "done"})),
+            "s1 k.iter stopped: done"
+        );
+        assert_eq!(
+            t(
+                json!({"kind": "metric", "step": "s1", "seq": 0, "iter": null, "name": "m", "value": 1.5})
+            ),
+            "s1 m = 1.5"
+        );
+        assert_eq!(t(json!({"kind": "step_end", "step": "s1"})), "end s1");
+    }
+}

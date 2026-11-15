@@ -54,12 +54,8 @@ impl Command<Ctx> for Traced {
 fn trace_log_gets_debug_lines_of_the_filtered_target() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("trace.log");
-    sc_app::trace::init_subscriber(
-        Some("tracetest=debug,sc_app=info,sc_api=info"),
-        Some(&path),
-        false,
-    )
-    .unwrap();
+    sc_app::trace::init_subscriber(Some("tracetest=debug,sc::run=info"), Some(&path), false)
+        .unwrap();
     // A second request finds the global subscriber and leaves its file alone.
     let other = dir.path().join("other.log");
     let e = sc_app::trace::init_subscriber(Some("debug"), Some(&other), false).unwrap_err();

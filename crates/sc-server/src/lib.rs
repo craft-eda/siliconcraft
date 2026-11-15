@@ -364,7 +364,7 @@ fn load(opts: &Options) -> Result<Loaded, Diagnostic> {
     let ring = Arc::new(live::Ring::new(live.observations));
     let session = session
         .with_cancel(cancel.clone())
-        .with_live(Arc::clone(&ring) as Arc<dyn sc_api::live::LiveListener>);
+        .with_live(Arc::clone(&ring) as Arc<dyn sc_app::stream::StreamListener>);
     let hash = session.accepted_hash().ok_or_else(|| {
         Diagnostic::new(
             SERVE_IO,

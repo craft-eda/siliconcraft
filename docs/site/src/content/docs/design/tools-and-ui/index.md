@@ -10,7 +10,7 @@ flowchart TD
   sc["Step contracts"] -->|"required, provided facts"| fl["Flows and step hashes"]
   fl -->|"steps"| run["Run directory"]
   run -->|"checkpoints, events"| resume["Resume"]
-  run -->|"events.jsonl, live.jsonl"| tui["Terminal UI"]
+  run -->|"events.jsonl, stream.jsonl"| tui["Terminal UI"]
   fl -->|"step hash"| ck["Checkpoint store"]
 ```
 

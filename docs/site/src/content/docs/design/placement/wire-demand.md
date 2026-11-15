@@ -45,7 +45,7 @@ Release build of `01f9e974` plus this change; each DEF read with `io.read_placed
 
 **Cost at 1 and N threads.** bigblue4 of ISPD 2005 (2 177 353 objects, 2 229 886 nets) after `place.global`, the largest placement this build can resume (the placed corpus checkpoints of other builds fail the step hash). Each step is one `sc run --from S --to S` from the placed checkpoint, under `bench corpus measure` (process tree CPU time and `ru_maxrss`), tiles of 10 um (3219 x 3233 = 10.4 million tiles), 28 cores, back to back: `place.check` on main (`01f9e974`) and on the branch, then `place.rudy` on the branch, first at 1 then at 28 threads.
 
-| Run | Threads | Wall (s) | CPU (s) | Peak RSS (GiB) | Step (s, `live.jsonl`) | Load average before |
+| Run | Threads | Wall (s) | CPU (s) | Peak RSS (GiB) | Step (s, `stream.jsonl`) | Load average before |
 |---|---|---|---|---|---|---|
 | main `place.check` | 1 | 18.0 | 16.8 | 7.81 | 3.57 | 39.96 30.93 24.22 |
 | branch `place.check` | 1 | 23.0 | 20.8 | 7.80 | 3.33 | 46.66 32.90 25.01 |

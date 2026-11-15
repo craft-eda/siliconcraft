@@ -41,7 +41,7 @@ Our flow's capacity counts the tracks `floorplan.init` writes, those of the refe
 
 **Cost at 1 and N threads.** `orfs-repair` (15 229 cells, 72 by 72 tiles, five layers, the power grid in its special nets), each step one `sc run --from S --to S` from the placed run under `bench corpus measure`, five runs each interleaved, median, main (`1f47bc4e`) against this change back to back on a 28-core host at a load average of 81 to 86 (other jobs on the host).
 
-| Run | Threads | Step (ms, `live.jsonl`) | CPU (s, process) | Peak RSS (MiB) |
+| Run | Threads | Step (ms, `stream.jsonl`) | CPU (s, process) | Peak RSS (MiB) |
 |---|---|---|---|---|
 | main `place.check` | 1 | 27 | 0.067 | 41.0 |
 | branch `place.check` | 1 | 26 | 0.064 | 41.0 |

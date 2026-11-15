@@ -1,7 +1,6 @@
 //! Sinks: where the events and metrics of a run go.
 
 pub mod jsonl;
-pub mod live;
 #[cfg(feature = "parquet")]
 pub mod parquet;
 pub mod sarif;
