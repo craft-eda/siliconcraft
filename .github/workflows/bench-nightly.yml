@@ -147,8 +147,9 @@ jobs:
         run: >
           nix develop .#synth -c cargo xtask bench corpus pnr --kit sky130 --nightly --record
           --summary "$RUNNER_TEMP/pnr.md"
-      # The run folders (logs, outputs, netlists, DEFs, checkpoints) die with the VM: copy them
-      # to S3 on the NAS over Tailscale. This runs after a failed sweep too, which is when the logs
+      # The run folders of the place-and-route sweeps (logs, outputs, netlists, DEFs, checkpoints)
+      # die with the VM: copy them to S3 on the NAS over Tailscale, the text files compressed. The
+      # other sweeps are not uploaded. This runs after a failed sweep too, which is when the logs
       # matter most, and never fails the job. Without the three secrets it prints a notice and skips.
       - name: Upload the run folders
         id: upload
@@ -186,7 +187,7 @@ jobs:
           ip=$(tailscale --socket="$sock" ip -4 nas || true)
           endpoint=http://nas:3900
           if [ -n "$ip" ]; then endpoint="http://$ip:3900"; fi
-          cargo xtask bench upload --endpoint "$endpoint" --proxy http://localhost:1055 | tee "$RUNNER_TEMP/upload.txt"
+          cargo xtask bench upload --target sc-pnr --endpoint "$endpoint" --proxy http://localhost:1055 | tee "$RUNNER_TEMP/upload.txt"
           sed -n 's/^prefix: //p' "$RUNNER_TEMP/upload.txt" | sed 's/^/prefix=/' >> "$GITHUB_OUTPUT"
       # The sweeps can run for hours and an App token lives one hour: mint it only now.
       - id: app

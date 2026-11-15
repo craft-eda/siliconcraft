@@ -145,7 +145,8 @@ pub enum Suite {
         #[arg(long = "design", value_name = "NAME")]
         designs: Vec<String>,
     },
-    /// Upload the run folders of the sweeps (`out/corpus/<corpus>/<sweep>/`) to the S3 bucket on
+    /// Upload the run folders of the sweeps (`out/corpus/<corpus>/<sweep>/`, `--target` selects
+    /// by target) to the S3 bucket on
     /// the NAS under `ci/nightly/<stamp>/`, with an `index.tsv` of path, bytes, SHA-256 and original
     /// bytes. A `.log` or `.json` file goes compressed with zstd as `<name>.zst`. Needs
     /// `rclone` (`nix develop .#nightly`) and `NAS_S3_ACCESS_KEY_ID` and

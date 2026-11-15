@@ -1,6 +1,7 @@
 //! `cargo xtask bench upload`: copy the run folders of the sweeps to S3 (Garage on the NAS).
 //!
-//! The folders below `out/corpus/<corpus>/<sweep>/` (logs, `*.output.json`, `phases.json`,
+//! The folders below `out/corpus/<corpus>/<sweep>/` (all sweeps, the named ones, or the ones of a
+//! `--target`) (logs, `*.output.json`, `phases.json`,
 //! netlists, DEFs, checkpoints) go to `s3://siliconcraft/ci/nightly/<stamp>/<corpus>/<sweep>/...`,
 //! with an `index.tsv` of path, bytes, SHA-256 and original bytes next to them. A `.log` or
 //! `.json` file is compressed with zstd first (streamed into a temporary folder; memory does not
@@ -47,6 +48,11 @@ pub struct Options {
     /// repeatable. Default: every sweep folder below `out/corpus/*/`.
     #[arg(long = "sweep", value_name = "ID")]
     pub sweep: Vec<String>,
+    /// Only the sweeps of this target; repeatable. The target is the part of the sweep id after
+    /// the stamp, and `sc-pnr` matches `sc-pnr-sky130` and `sc-pnr-asap7` but not `sc-pnr2`.
+    /// Together with `--sweep` a sweep must meet both.
+    #[arg(long = "target", value_name = "TARGET")]
+    pub target: Vec<String>,
     /// The name of the run below `ci/nightly/`. Default: the oldest UTC stamp of the selected
     /// sweeps.
     #[arg(long, value_name = "STAMP")]
@@ -105,6 +111,17 @@ fn is_sweep_id(name: &str) -> bool {
         && b[16] == b'-'
 }
 
+/// Whether the target of a sweep id (the part after `<UTC stamp>-`) is `wanted` or starts with
+/// `wanted` and a `-`: `sc-pnr` is the target `sc-pnr-sky130`, `sc-pnr-asap7`, and `sc-pnr`
+/// itself.
+fn target_matches(id: &str, wanted: &str) -> bool {
+    let target = &id[17..];
+    target == wanted
+        || target
+            .strip_prefix(wanted)
+            .is_some_and(|rest| rest.starts_with('-'))
+}
+
 /// The children of a folder, sorted by name; a missing folder has none.
 fn children(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
     let Ok(rd) = std::fs::read_dir(dir) else {
@@ -122,11 +139,12 @@ fn children(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
     Ok(v)
 }
 
-/// The sweep folders to upload: those named by `ids`, or all of them, sorted by corpus and id.
+/// The sweep folders to upload: those named by `ids` (or all of them) whose target is one of
+/// `targets` (or any), sorted by corpus and id.
 ///
 /// # Errors
-/// A named sweep that has no folder, or no sweep folder at all.
-pub fn sweeps(root: &Path, ids: &[String]) -> Result<Vec<Sweep>> {
+/// A named sweep that has no folder, or no sweep folder that is selected.
+pub fn sweeps(root: &Path, ids: &[String], targets: &[String]) -> Result<Vec<Sweep>> {
     let mut all = Vec::new();
     for (corpus, cdir) in children(&root.join("out/corpus"))? {
         for (id, dir) in children(&cdir)? {
@@ -147,8 +165,17 @@ pub fn sweeps(root: &Path, ids: &[String]) -> Result<Vec<Sweep>> {
     if !ids.is_empty() {
         all.retain(|s| ids.contains(&s.id));
     }
+    if !targets.is_empty() {
+        all.retain(|s| targets.iter().any(|t| target_matches(&s.id, t)));
+    }
     if all.is_empty() {
-        bail!("no sweep folder below out/corpus/*/");
+        if targets.is_empty() {
+            bail!("no sweep folder below out/corpus/*/");
+        }
+        bail!(
+            "no sweep folder of the target {} below out/corpus/*/",
+            targets.join(", ")
+        );
     }
     Ok(all)
 }
@@ -431,7 +458,7 @@ fn plain_list(s: &Sweep, uploads: &[Upload]) -> Option<String> {
 /// # Errors
 /// No sweep folder, a missing credential, or a failed copy.
 pub fn run(root: &Path, o: &Options) -> Result<()> {
-    let sweeps = sweeps(root, &o.sweep)?;
+    let sweeps = sweeps(root, &o.sweep, &o.target)?;
     let stamp = match &o.stamp {
         Some(s) => s.clone(),
         None => default_stamp(&sweeps)?,
@@ -540,7 +567,7 @@ mod tests {
 
     /// The uploads of the sweep `id` of `tree`, staged in `stage_dir`.
     fn staged(root: &Path, stage_dir: &Path, id: &str) -> Vec<Upload> {
-        let s = sweeps(root, &[id.to_owned()]).unwrap();
+        let s = sweeps(root, &[id.to_owned()], &[]).unwrap();
         stage(&entries(&s).unwrap(), stage_dir).unwrap()
     }
 
@@ -548,7 +575,7 @@ mod tests {
     fn all_sweep_folders_are_selected_in_order() {
         let d = tempfile::tempdir().unwrap();
         tree(d.path());
-        let s = sweeps(d.path(), &[]).unwrap();
+        let s = sweeps(d.path(), &[], &[]).unwrap();
         assert_eq!(
             names(&s),
             [
@@ -564,15 +591,76 @@ mod tests {
     fn named_sweeps_are_selected_and_unknown_ones_fail() {
         let d = tempfile::tempdir().unwrap();
         tree(d.path());
-        let s = sweeps(d.path(), &["20261114T070500Z-elaborate".to_owned()]).unwrap();
+        let s = sweeps(d.path(), &["20261114T070500Z-elaborate".to_owned()], &[]).unwrap();
         assert_eq!(names(&s), ["rtl-bench/20261114T070500Z-elaborate"]);
-        let e = sweeps(d.path(), &["20261114T999999Z-x".to_owned()]).unwrap_err();
+        let e = sweeps(d.path(), &["20261114T999999Z-x".to_owned()], &[]).unwrap_err();
         assert_eq!(
             e.to_string(),
             "no sweep folder 20261114T999999Z-x below out/corpus/*/"
         );
-        let none = sweeps(&d.path().join("nothing"), &[]).unwrap_err();
+        let none = sweeps(&d.path().join("nothing"), &[], &[]).unwrap_err();
         assert_eq!(none.to_string(), "no sweep folder below out/corpus/*/");
+    }
+
+    /// The sweep folders `ids` below `out/corpus/pulp/`, empty.
+    fn sweep_folders(root: &Path, ids: &[&str]) {
+        for id in ids {
+            std::fs::create_dir_all(root.join("out/corpus/pulp").join(id)).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_target_filter_selects_by_the_part_after_the_stamp() {
+        let d = tempfile::tempdir().unwrap();
+        sweep_folders(
+            d.path(),
+            &[
+                "20261114T070000Z-sc-pnr-sky130",
+                "20261114T071000Z-sc-pnr-asap7",
+                "20261114T072000Z-sc-pnr2-sky130",
+                "20261114T073000Z-sc-synth-sky130",
+                "20261114T074000Z-sc-pnr",
+                "20261114T075000Z-xsc-pnr-sky130",
+            ],
+        );
+        let sel = |ids: &[&str], targets: &[&str]| -> Result<Vec<String>> {
+            let ids: Vec<String> = ids.iter().map(|s| (*s).to_owned()).collect();
+            let targets: Vec<String> = targets.iter().map(|s| (*s).to_owned()).collect();
+            Ok(names(&sweeps(d.path(), &ids, &targets)?))
+        };
+        // The target `sc-pnr` is `sc-pnr` and `sc-pnr-<kit>`, no other name that starts with it.
+        assert_eq!(
+            sel(&[], &["sc-pnr"]).unwrap(),
+            [
+                "pulp/20261114T070000Z-sc-pnr-sky130",
+                "pulp/20261114T071000Z-sc-pnr-asap7",
+                "pulp/20261114T074000Z-sc-pnr",
+            ]
+            .map(str::to_owned)
+        );
+        // A whole target with its kit, and two targets.
+        assert_eq!(
+            sel(&[], &["sc-synth-sky130"]).unwrap(),
+            ["pulp/20261114T073000Z-sc-synth-sky130"]
+        );
+        assert_eq!(sel(&[], &["sc-pnr2", "sc-synth"]).unwrap().len(), 2);
+        // Without a filter every sweep, with `--sweep` both must hold.
+        assert_eq!(sel(&[], &[]).unwrap().len(), 6);
+        assert_eq!(
+            sel(&["20261114T073000Z-sc-synth-sky130"], &["sc-pnr"])
+                .unwrap_err()
+                .to_string(),
+            "no sweep folder of the target sc-pnr below out/corpus/*/"
+        );
+        assert_eq!(
+            sel(&["20261114T071000Z-sc-pnr-asap7"], &["sc-pnr"]).unwrap(),
+            ["pulp/20261114T071000Z-sc-pnr-asap7"]
+        );
+        // A target that no sweep has is an error that names it.
+        assert_eq!(
+            sel(&[], &["sc-cts"]).unwrap_err().to_string(),
+            "no sweep folder of the target sc-cts below out/corpus/*/"
+        );
     }
 
     #[test]
@@ -684,7 +772,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let id = "20261114T070000Z-sky130";
         let u = staged(d.path(), t.path(), id);
-        let s = sweeps(d.path(), &[id.to_owned()]).unwrap();
+        let s = sweeps(d.path(), &[id.to_owned()], &[]).unwrap();
         assert_eq!(
             plain_list(&s[0], &u).unwrap(),
             "rows.jsonl\nspi_host.default/placed.def\n"
@@ -692,7 +780,7 @@ mod tests {
         // A sweep with text files only has no plain files.
         let id = "20261114T070500Z-elaborate";
         let u = staged(d.path(), t.path(), id);
-        let s = sweeps(d.path(), &[id.to_owned()]).unwrap();
+        let s = sweeps(d.path(), &[id.to_owned()], &[]).unwrap();
         assert_eq!(plain_list(&s[0], &u), None);
     }
 
