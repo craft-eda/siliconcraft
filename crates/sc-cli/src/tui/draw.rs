@@ -1170,6 +1170,36 @@ mod tests {
     }
 
     #[test]
+    fn the_source_row_of_an_rtl_snippet_has_syntax_styles() {
+        use sc_api::diag::{Code, Location};
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("g.sv");
+        std::fs::write(&path, "module g;\n  wire w = 8'hFF;\nendmodule\n").unwrap();
+        let diag = Diagnostic::new(Code::warning("RTL0402"), "w").at(Location::Span {
+            file: path.to_str().unwrap().to_owned(),
+            start: 12,
+            end: 16,
+        });
+        let lines = history_lines(&HistoryItem::Diag(Box::new(diag)), 80);
+        let span = |text: &str| {
+            lines
+                .iter()
+                .flat_map(|l| l.spans.iter())
+                .find(|s| s.content == text)
+                .unwrap_or_else(|| panic!("no span {text}"))
+        };
+        let keyword = span("wire");
+        assert_eq!(keyword.style.fg, Some(Color::Magenta));
+        assert!(keyword.style.add_modifier.contains(Modifier::BOLD));
+        assert_eq!(span("8'hFF").style.fg, Some(Color::Cyan));
+        let rows: Vec<String> = lines.iter().map(row_text).collect();
+        assert!(
+            rows.iter().any(|r| r.contains("2 |   wire w = 8'hFF;")),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
     fn diagnostic_and_header_rows() {
         let diag = Diagnostic::new(API0001, "first\nsecond");
         let lines = history_lines(&HistoryItem::Diag(Box::new(diag)), 80);

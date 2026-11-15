@@ -3,6 +3,7 @@
 //!
 //! This code reads source files. No terminal code here.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::ops::Range;
@@ -11,10 +12,13 @@ use annotate_snippets::{AnnotationKind, Level, Renderer, Snippet};
 use sc_api::diag::{Diagnostic, Location, Severity};
 use sc_app::sink::RtlText;
 
+use crate::highlight::{self, Class};
+
 /// A source file, read once.
 enum Cached {
-    /// Valid UTF-8.
-    Text(String),
+    /// Valid UTF-8, with the coloured ranges of an RTL file once they were asked for (`None`
+    /// inside: the file gets no colours).
+    Text(String, OnceCell<Option<Vec<(Range<usize>, Class)>>>),
     /// Readable but not UTF-8.
     Bytes(Vec<u8>),
     /// Could not be read.
@@ -68,12 +72,12 @@ impl Snippets {
         let rtl = &self.rtl;
         self.sources.entry(file.to_owned()).or_insert_with(|| {
             if let Some(text) = rtl.as_ref().and_then(|r| r.text(file)) {
-                return Cached::Text(text.to_owned());
+                return Cached::Text(text.to_owned(), OnceCell::new());
             }
             match std::fs::read(file) {
                 Err(_) => Cached::Missing,
                 Ok(bytes) => match String::from_utf8(bytes) {
-                    Ok(text) => Cached::Text(text),
+                    Ok(text) => Cached::Text(text, OnceCell::new()),
                     Err(e) => Cached::Bytes(e.into_bytes()),
                 },
             }
@@ -102,7 +106,7 @@ impl Snippets {
                         let (l, c) = line_col(bytes, start);
                         let _ = writeln!(buf, "  --> {file}:{l}:{c}");
                     }
-                    Cached::Text(text) => {
+                    Cached::Text(text, classes) => {
                         let fits = start <= end
                             && end <= text.len()
                             && text.is_char_boundary(start)
@@ -112,7 +116,15 @@ impl Snippets {
                             .flatten()
                             .and_then(|range| draw(color, severity, file, range, text));
                         if let Some(d) = drawn {
-                            buf.push_str(&d);
+                            let painted = (color && highlight::is_rtl(file))
+                                .then(|| {
+                                    classes
+                                        .get_or_init(|| highlight::classes(text))
+                                        .as_deref()
+                                        .and_then(|c| paint(&d, text, c, start))
+                                })
+                                .flatten();
+                            buf.push_str(painted.as_deref().unwrap_or(&d));
                         } else {
                             let (l, c) = line_col(text.as_bytes(), start);
                             let _ = writeln!(buf, "  --> {file}:{l}:{c}");
@@ -155,6 +167,86 @@ fn widen(text: &str, start: usize, end: usize) -> Option<Range<usize>> {
             Some(start - c.len_utf8()..start)
         }
     }
+}
+
+/// Colours the source row of the snippet `drawn` of the span that starts at byte `start` of
+/// `text`: the text after the gutter of the row that shows the line, with the tabs expanded as
+/// the renderer does. The layout is not touched: only escapes are added around pieces of the
+/// text. `None` when the row is not found as expected, so the snippet stays as it is.
+fn paint(
+    drawn: &str,
+    text: &str,
+    classes: &[(Range<usize>, Class)],
+    start: usize,
+) -> Option<String> {
+    const GUTTER_END: &str = "|\x1b[0m ";
+    let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
+    let line_end = text[line_start..]
+        .find('\n')
+        .map_or(text.len(), |i| line_start + i);
+    let line = text[line_start..line_end].trim_end_matches('\r');
+    let shown = line.replace('\t', "    ");
+    let mut out = String::with_capacity(drawn.len() + 32);
+    let mut found = false;
+    for row in drawn.split_inclusive('\n') {
+        let body = row.trim_end_matches('\n');
+        match body.split_once(GUTTER_END) {
+            Some((gutter, rest)) if !found && rest == shown => {
+                found = true;
+                out.push_str(gutter);
+                out.push_str(GUTTER_END);
+                out.push_str(&colour_line(line, line_start, classes));
+                out.push('\n');
+            }
+            _ => out.push_str(row),
+        }
+    }
+    found.then_some(out)
+}
+
+/// `line` (which starts at byte `base` of the file) with its tabs expanded to four spaces and
+/// the escapes of the classes that cover it.
+fn colour_line(line: &str, base: usize, classes: &[(Range<usize>, Class)]) -> String {
+    let first = classes.partition_point(|(r, _)| r.end <= base);
+    let mut next = first;
+    let mut open: Option<usize> = None;
+    let mut out = String::with_capacity(line.len() + 32);
+    for (i, c) in line.char_indices() {
+        let at = base + i;
+        while open.is_some_and(|o| classes[o].0.end <= at) {
+            out.push_str("\x1b[0m");
+            open = None;
+        }
+        if open.is_none() && next < classes.len() && classes[next].0.start <= at {
+            while next < classes.len() && classes[next].0.end <= at {
+                next += 1;
+            }
+            if next < classes.len() && classes[next].0.start <= at {
+                out.push_str(&format!("\x1b[{}m", classes[next].1.sgr()));
+                open = Some(next);
+                next += 1;
+            }
+        }
+        if c == '\t' {
+            out.push_str("    ");
+        } else {
+            out.push(c);
+        }
+    }
+    if open.is_some() {
+        out.push_str("\x1b[0m");
+    }
+    out
+}
+
+/// [`colour_line`] for the tests of the highlighter.
+#[cfg(test)]
+pub(crate) fn colour_line_for_test(
+    line: &str,
+    base: usize,
+    classes: &[(Range<usize>, Class)],
+) -> String {
+    colour_line(line, base, classes)
 }
 
 /// Draws one span in the layout of rustc: the arrow row, the gutter and the line with carets
@@ -313,27 +405,103 @@ mod tests {
     /// have the colour of the severity.
     #[test]
     fn colour_marks_arrow_gutter_and_carets() {
-        let src = "module g;\nwire w;\n";
+        let src = "module g;\nfoo bar;\n";
         let blue = "\x1b[1m\x1b[94m";
         for (sev, caret) in [
             (Severity::Error, "\x1b[1m\x1b[91m"),
             (Severity::Warning, "\x1b[1m\x1b[33m"),
             (Severity::Note, "\x1b[1m\x1b[92m"),
         ] {
-            let out = render_rtl(src, 10, 14, sev, true);
+            let out = render_rtl(src, 10, 13, sev, true);
             assert!(
                 out.contains(&format!("{blue}--> \x1b[0mC/g.sv:2:1")),
                 "{out:?}"
             );
             assert!(
-                out.contains(&format!("{blue}2\x1b[0m {blue}|\x1b[0m wire w;")),
+                out.contains(&format!("{blue}2\x1b[0m {blue}|\x1b[0m foo bar;")),
                 "{out:?}"
             );
             assert!(
-                out.contains(&format!("{blue}|\x1b[0m {caret}^^^^\x1b[0m")),
+                out.contains(&format!("{blue}|\x1b[0m {caret}^^^\x1b[0m")),
                 "{out:?}"
             );
         }
+    }
+
+    /// `text` without the escape sequences `ESC [ ... m`.
+    fn strip(text: &str) -> String {
+        let mut out = String::new();
+        let mut chars = text.chars();
+        while let Some(c) = chars.next() {
+            if c == '\x1b' {
+                for e in chars.by_ref() {
+                    if e == 'm' {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    const STUB: &str = "module m #(\n\tparameter int unsigned AddrWidth = (NumWords > 32'd1) ? $clog2(NumWords) : 32'd1,\n\tparameter X = 1\n);\nendmodule\n";
+
+    fn render_file(file: &str, src: &str, start: u32, end: u32, color: bool) -> String {
+        let d = Diagnostic::new(Code::warning("RTL0402"), "m")
+            .with_severity(Severity::Warning)
+            .at(Location::Span {
+                file: file.into(),
+                start,
+                end,
+            });
+        let mut s = Snippets::new();
+        s.set_rtl(&RtlText::from_files(vec![(file.into(), src.into())]).unwrap());
+        s.locations(&d, color)
+    }
+
+    /// The source text of an RTL snippet is coloured, and nothing else changes: the text and
+    /// the caret row are the same bytes as without the highlighter (a file that is not RTL).
+    #[test]
+    fn the_source_row_is_coloured_and_the_carets_do_not_move() {
+        let start = STUB.find("(NumWords > 32").unwrap() as u32;
+        let end = start + 16;
+        let rtl = render_file("C/m.sv", STUB, start, end, true);
+        let plain_file = render_file("C/m.txt", STUB, start, end, true);
+        let rows = |s: &str| s.lines().map(str::to_owned).collect::<Vec<_>>();
+        let (a, b) = (rows(&rtl), rows(&plain_file));
+        assert_eq!(a.len(), b.len());
+        // arrow differs only in the name; gutter row and caret row are equal
+        assert_eq!(a[1], b[1]);
+        assert_eq!(a[3], b[3]);
+        assert_ne!(a[2], b[2], "the source row has colours");
+        assert_eq!(strip(&a[2]), strip(&b[2]));
+        assert!(a[2].contains("\x1b[1;35mparameter\x1b[0m"), "{:?}", a[2]);
+        assert!(a[2].contains("\x1b[36m32'd1\x1b[0m"), "{:?}", a[2]);
+        assert!(a[2].contains("\x1b[33m$clog2\x1b[0m"), "{:?}", a[2]);
+        // the carets keep their severity colour and their column
+        assert!(
+            a[3].contains("\x1b[1m\x1b[33m^^^^^^^^^^^^^^^^\x1b[0m"),
+            "{:?}",
+            a[3]
+        );
+        let col = |row: &str| strip(row).find('^').unwrap();
+        assert_eq!(col(&a[3]), strip(&a[2]).find("(NumWords > 32").unwrap());
+    }
+
+    /// Without colour the bytes are those of the plain layout, whatever the file is.
+    #[test]
+    fn without_colour_the_bytes_are_the_same() {
+        let start = STUB.find("(NumWords > 32").unwrap() as u32;
+        let end = start + 16;
+        let rtl = render_file("C/m.sv", STUB, start, end, false);
+        let other = render_file("C/m.txt", STUB, start, end, false);
+        assert!(!rtl.contains('\x1b'), "{rtl:?}");
+        assert_eq!(rtl.replace("m.sv", "m.txt"), other);
+        // colour on, escapes off: the same text
+        let coloured = render_file("C/m.sv", STUB, start, end, true);
+        assert_eq!(strip(&coloured), rtl);
     }
 
     fn render_rtl(src: &str, start: u32, end: u32, severity: Severity, color: bool) -> String {

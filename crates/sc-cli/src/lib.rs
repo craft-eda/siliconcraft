@@ -6,6 +6,7 @@
 
 pub mod args;
 mod fold;
+mod highlight;
 pub mod plain;
 mod run;
 mod serve;
