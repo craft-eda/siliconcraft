@@ -39,6 +39,12 @@ pub struct DrcParams {
     /// The nets to check: `all` (the default) or `clock`.
     #[serde(default)]
     pub nets: NetsParam,
+    /// The most violations the list holds per class, the worst ones (the largest value over the
+    /// limit; equal ones in net order). Default 100 per class: enough to see what is wrong, and
+    /// the size of the output does not grow with the design. The counts per class are those of
+    /// all violations; `left_out` of a class says how many the list lacks. 0 lists none.
+    #[serde(default = "default_max_violations")]
+    pub max_violations: usize,
 }
 
 /// The counts of one class.
@@ -46,8 +52,11 @@ pub struct DrcParams {
 pub struct ClassCount {
     /// The pins that have a limit and a value.
     pub checked: u64,
-    /// The pins above their limit.
+    /// The pins above their limit, all of them.
     pub violations: u64,
+    /// The violations of the class that `violations` does not list: `violations` less the
+    /// number listed (`max_violations`).
+    pub left_out: u64,
 }
 
 /// One violation.
@@ -97,8 +106,35 @@ pub struct DrcOut {
     pub untimed_slew: u64,
     /// The sink terminals of checked fanouts that counted 1 for lack of a `fanout_load`.
     pub assumed_fanout_loads: u64,
-    /// The violations, in net order, the driver first, then the sinks.
+    /// The worst violations of each class, at most `max_violations` per class: the transition
+    /// ones first, then capacitance and fanout; in a class the largest value over the limit
+    /// first, equal ones in net order (the driver first, then the sinks).
     pub violations: Vec<ViolationOut>,
+}
+
+/// The indices of the `cap` largest excesses, the largest first, equal ones in index order. The
+/// index order of the records is the net order, so the result does not depend on how the check
+/// was split over threads. The work is linear in the number of records plus `cap log cap`.
+pub(super) fn worst_first(excess: &[f64], cap: usize) -> Vec<usize> {
+    let before = |a: &usize, b: &usize| excess[*b].total_cmp(&excess[*a]).then(a.cmp(b));
+    let mut ix: Vec<usize> = (0..excess.len()).collect();
+    if cap < ix.len() {
+        if cap == 0 {
+            return Vec::new();
+        }
+        ix.select_nth_unstable_by(cap - 1, before);
+        ix.truncate(cap);
+    }
+    ix.sort_unstable_by(before);
+    ix
+}
+
+/// The default of `max_violations`: a list of 100 per class is what a reader scrolls, the counts
+/// say the rest, and the output stays the same size on a design of any size.
+const DEFAULT_MAX_VIOLATIONS: usize = 100;
+
+fn default_max_violations() -> usize {
+    DEFAULT_MAX_VIOLATIONS
 }
 
 fn class_name(c: DrcClass) -> &'static str {
@@ -143,9 +179,9 @@ impl Command<Ctx> for DrcCmd {
             &[],
         )
         .with_description(
-            "Checks the slew of every pin, the load of every driver and the fanout of every driver against their limits and returns the pins that break one. The limit of a pin is the tighter of the SDC limits that apply to it (`set_max_transition`, `set_max_capacitance`, `set_max_fanout`; a pin or port, a clock with `-clock_path` or `-data_path`, or the design) and the Liberty limit of the pin (`max_transition`, `max_capacitance`, `max_fanout`, else the `default_*` of the library). Each violation names the net, the pin, the class, the edge for a transition, the value, the limit and where the limit comes from.\n\n\
+            "Checks the slew of every pin, the load of every driver and the fanout of every driver against their limits and returns the pins that break one. The limit of a pin is the tighter of the SDC limits that apply to it (`set_max_transition`, `set_max_capacitance`, `set_max_fanout`; a pin or port, a clock with `-clock_path` or `-data_path`, or the design) and the Liberty limit of the pin (`max_transition`, `max_capacitance`, `max_fanout`, else the `default_*` of the library). Each violation names the net, the pin, the class, the edge for a transition, the value, the limit and where the limit comes from. The list holds the worst `max_violations` violations of each class (default 100), by value over the limit, equal ones in net order; the counts of a class are those of all its violations and `left_out` says how many the list lacks.\n\n\
             The transition is the late slew in ps at the driver and at each sink of a net. A slew needs no arrival: the check takes it from every source, also where no launch reaches (an input port without an input delay, through its driving cell or its input transition, and a register or latch behind one; `TIM0719`), and where such a slew meets the slew of the timer the larger one is checked; the timing of the design does not change. A pin with no slew from any source is not checked (`TIM0716`). An input port with `set_driving_cell` is checked against the limits of the output pin of that cell, and the warning names the cell. The capacitance is the load in fF that a driver sees, the larger edge. The fanout is the sum of the `fanout_load` of the sinks. A driver with no fanout limit is not checked for fanout (`TIM0711`). The check ignores `timing.buffered`: every net is checked with its real load. Nets of ideal networks (`set_ideal_network`) are skipped and counted (`TIM0712`), and so are constant nets (`TIM0713`) and, with `nets = all`, the nets of the ideal clock network (`TIM0714`: a clock pin has the slew 0 and the load of an ideal clock net is not checked); `nets = clock` checks those nets and only those, with their real loads.\n\n\
-            Violations are in net order. One warning per class names the count and the worst violation (`TIM0708`, `TIM0709`, `TIM0710`). The command builds the timer from the committed design and changes nothing.",
+            The list is worst first within a class, the transition ones, then capacitance and fanout. One warning per class names the count and the worst violation (`TIM0708`, `TIM0709`, `TIM0710`). The command builds the timer from the committed design and changes nothing.",
         )
         .with_examples(const { &[
             Example::flow(
@@ -195,9 +231,27 @@ params = {}
         for d in t.drc_diagnostics(&rep) {
             ctx.env.emit(d);
         }
+        // The worst of each class, by index in the net order of `rep.records`.
+        let mut listed: Vec<&DrcRecord> = Vec::new();
+        let mut left_out = [0_u64; 3];
+        for (i, c) in [
+            DrcClass::Transition,
+            DrcClass::Capacitance,
+            DrcClass::Fanout,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let of_class: Vec<&DrcRecord> = rep.of(c).collect();
+            let excess: Vec<f64> = of_class.iter().map(|r| r.excess()).collect();
+            let worst = worst_first(&excess, p.max_violations);
+            left_out[i] = (of_class.len() - worst.len()) as u64;
+            listed.extend(worst.into_iter().map(|j| of_class[j]));
+        }
         let count = |c: DrcClass, i: usize| ClassCount {
             checked: rep.checked[i],
             violations: rep.of(c).count() as u64,
+            left_out: left_out[i],
         };
         Ok(DrcOut {
             nets: match p.nets {
@@ -215,7 +269,7 @@ params = {}
             no_slew: rep.no_slew,
             untimed_slew: rep.untimed_slew,
             assumed_fanout_loads: rep.assumed_fanout_loads,
-            violations: rep.records.iter().map(|r| out_of(&t, r)).collect(),
+            violations: listed.into_iter().map(|r| out_of(&t, r)).collect(),
         })
     }
 }

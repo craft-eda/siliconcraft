@@ -1237,6 +1237,77 @@ fn timing_drc_is_equal_with_the_buffered_model_on_and_off() {
     assert!(plain["capacitance"]["violations"].as_u64().unwrap() > 0);
 }
 
+/// The indices of the worst entries: the largest excess first, ties in index order, at most `cap`.
+#[test]
+fn drc_worst_first_orders_by_excess_and_ties_by_index() {
+    use super::drc::worst_first;
+    let excess = [1.0, 5.0, 3.0, 5.0, 3.0, 0.5, 5.0];
+    assert_eq!(worst_first(&excess, 4), [1, 3, 6, 2]);
+    assert_eq!(worst_first(&excess, 1), [1]);
+    assert_eq!(worst_first(&excess, 0), Vec::<usize>::new());
+    assert_eq!(worst_first(&excess, 7), [1, 3, 6, 2, 4, 0, 5]);
+    assert_eq!(worst_first(&excess, 100), [1, 3, 6, 2, 4, 0, 5]);
+    assert_eq!(worst_first(&[], 3), Vec::<usize>::new());
+}
+
+/// The list holds the worst violations of each class, at most `max_violations` per class; the
+/// counts per class do not change and `left_out` says what the list lacks.
+#[test]
+fn timing_drc_lists_the_worst_violations_up_to_the_cap() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let sdc = sdc_with(
+        dir.path(),
+        "set_max_transition 1 [current_design]\n\
+         set_max_capacitance 0.001 [current_design]\n\
+         set_max_fanout 1 [current_design]",
+    );
+    let mut ctx = session_with(&reg, dir.path(), &sdc);
+    let all = run(
+        &reg,
+        "timing.drc",
+        &mut ctx,
+        json!({"max_violations": 100_000}),
+    )
+    .unwrap();
+    let two = run(&reg, "timing.drc", &mut ctx, json!({"max_violations": 2})).unwrap();
+    let default = run(&reg, "timing.drc", &mut ctx, json!({})).unwrap();
+    let of = |o: &Value, c: &str| -> Vec<Value> {
+        o["violations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|x| x["class"] == c)
+            .cloned()
+            .collect()
+    };
+    let excess = |x: &Value| x["value"].as_f64().unwrap() - x["limit"].as_f64().unwrap();
+    for c in ["transition", "capacitance", "fanout"] {
+        let n = all[c]["violations"].as_u64().unwrap();
+        assert!(n > 2, "{c}: {n}");
+        // The counts are those of the unbounded list.
+        assert_eq!(two[c]["violations"], all[c]["violations"], "{c}");
+        assert_eq!(two[c]["checked"], all[c]["checked"], "{c}");
+        assert_eq!(all[c]["left_out"], 0, "{c}");
+        assert_eq!(of(&all, c).len() as u64, n, "{c}");
+        let full = of(&all, c);
+        let kept = of(&two, c);
+        assert_eq!(kept.len(), 2, "{c}");
+        assert_eq!(two[c]["left_out"].as_u64().unwrap(), n - 2, "{c}");
+        // Worst first; the kept ones are the first two of the full list sorted the same way.
+        let mut sorted = full.clone();
+        sorted.sort_by(|a, b| excess(b).total_cmp(&excess(a)));
+        assert_eq!(kept, sorted[..2], "{c}");
+        // The default is 100 per class, which this design does not reach.
+        assert_eq!(default[c]["left_out"], n.saturating_sub(100), "{c}");
+    }
+    // The warnings still name the count and the worst violation of the whole list.
+    let (d, _) = events(&mut ctx);
+    for code in ["TIM0708", "TIM0709", "TIM0710"] {
+        assert!(d.iter().any(|d| d.code().as_str() == code), "{code}");
+    }
+}
+
 /// The retired knobs are not registered, so they are unknown knobs; the threshold stays.
 #[test]
 fn the_retired_knobs_of_the_cap_are_not_registered() {

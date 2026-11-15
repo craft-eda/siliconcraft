@@ -175,6 +175,8 @@ What would change it: the model stays off by default until a flow has measured i
 
 `timing.drc` (`Timer::design_rules`, `drc.rs`) checks three rules per pin and says for each violation the class, the value, the limit and where the limit comes from. It serves the buffering of nets (`opt.buffer` repairs what it reports) and the check of clock nets.
 
+The command lists the worst violations of each class, not all of them: by value over the limit, equal ones in net order, at most `max_violations` per class (default 100). The counts per class are those of all violations, `left_out` says how many the list lacks, and the warnings `TIM0708` to `TIM0710` name the worst of all. The list is a selection of the check's records in net order, so it is the same at any thread count. The reason is the size of the output: a design of 1.7 million transition violations gave 0.87 GB of JSON and of log, and what a reader uses is the worst few and the counts.
+
 | Class | Value | Checked at |
 |---|---|---|
 | transition | the late slew in ps, the worse edge of a pin is one violation | the driver and every sink of a net |

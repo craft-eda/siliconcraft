@@ -1155,6 +1155,30 @@ better = "lower"
 change = { pct = 5 }
 
 [[metric]]
+key = "drc_before.transition.left_out"
+stage = "synth"
+label = "drc_before: transition left out"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_before.capacitance.left_out"
+stage = "synth"
+label = "drc_before: capacitance left out"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_before.fanout.left_out"
+stage = "synth"
+label = "drc_before: fanout left out"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "drc_before.no_fanout_limit"
 stage = "synth"
 label = "drc_before: no fanout limit"
@@ -1497,6 +1521,30 @@ unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
+
+[[metric]]
+key = "drc_after.transition.left_out"
+stage = "synth"
+label = "drc_after: transition left out"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_after.capacitance.left_out"
+stage = "synth"
+label = "drc_after: capacitance left out"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_after.fanout.left_out"
+stage = "synth"
+label = "drc_after: fanout left out"
+unit = ""
+digits = 0
+better = "none"
 
 [[metric]]
 key = "drc_after.no_fanout_limit"
@@ -9150,6 +9198,30 @@ unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
+
+[[metric]]
+key = "drc.transition.left_out"
+stage = "cts"
+label = "drc: transition left out"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc.capacitance.left_out"
+stage = "cts"
+label = "drc: capacitance left out"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc.fanout.left_out"
+stage = "cts"
+label = "drc: fanout left out"
+unit = ""
+digits = 0
+better = "none"
 
 [[metric]]
 key = "drc.no_fanout_limit"
