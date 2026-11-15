@@ -73,7 +73,8 @@ pub struct MasterIo {
     pub is_filler_cell: bool,
     /// Liberty `dont_touch`.
     pub dont_touch: bool,
-    /// Liberty `bond_pads`: the bond pad resources of the cell.
+    /// The bond pad count: the sum of the cell attributes that a Liberty `define_cell_area`
+    /// types as `pad_slots`.
     pub bond_pads: Option<u32>,
 }
 
@@ -101,6 +102,9 @@ pub struct PinPad {
     pub volts: Option<f64>,
     /// The data is that of a Liberty `pg_pin` group, not of a `pin` group.
     pub pg_pin: bool,
+    /// The index, in the build, of the Liberty file this data comes from. A supply name and its
+    /// voltage mean the same supply only inside one file.
+    pub source: u32,
 }
 
 /// An `input_voltage` group, in volts. A value the group does not give is `None`.
@@ -239,13 +243,14 @@ fn pad_pins(m: &Master) -> (bool, bool) {
     (signal, supply)
 }
 
-/// The identity of the supply of a `pg_pin`: its `voltage_name` and its voltage, which comes from
-/// `voltage_map`. `None` for a pin without both: it does not name a supply of the library.
-fn supply_identity(d: &PinPad) -> Option<(&str, u64)> {
+/// The identity of the supply of a `pg_pin`: its Liberty file, its `voltage_name` and its voltage,
+/// which comes from `voltage_map` of that file. `None` for a pin without both: it does not name
+/// a supply.
+fn supply_identity(d: &PinPad) -> Option<(u32, &str, u64)> {
     if !d.pg_pin {
         return None;
     }
-    Some((d.voltage_name.as_deref()?, d.volts?.to_bits()))
+    Some((d.source, d.voltage_name.as_deref()?, d.volts?.to_bits()))
 }
 
 fn role_of(m: &Master) -> Option<Role> {
@@ -284,9 +289,9 @@ impl Library {
     /// decides a domain, so any other rail has none.
     #[must_use]
     pub fn io_cells(&self) -> Vec<IoCell> {
-        // The supplies of the I/O ring, by identity: the `voltage_name` and the voltage that
-        // `voltage_map` gives it. A pin name means a supply only inside its own cell.
-        let mut io_supplies: Vec<(&str, u64)> = Vec::new();
+        // The supplies of the I/O ring, by identity: the Liberty file, the `voltage_name` and the
+        // voltage that its `voltage_map` gives it. A pin name means a supply only inside its own cell.
+        let mut io_supplies: Vec<(u32, &str, u64)> = Vec::new();
         for m in &self.masters {
             if role_of(m) != Some(Role::Decided(IoRole::SignalPad)) {
                 continue;
@@ -586,6 +591,10 @@ mod tests {
     }
 
     #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one table of cells and its assertions"
+    )]
     fn the_io_domain_is_a_rail_a_signal_pad_pin_is_powered_from() {
         let mut sig_pad = pad(true);
         sig_pad.related_power = Some("p".to_owned());
@@ -622,6 +631,20 @@ mod tests {
             supply("iovdd", "q", "IO", 3.3),
             supply("vdd", "p", "CORE", 1.0),
             supply("other_volts", "p", "IO", 1.8),
+            master(
+                "other_file",
+                MasterClass::Pad,
+                Some(ClassSub::PadPower),
+                vec![pin(
+                    "q",
+                    PinUse::Power,
+                    Some(PinPad {
+                        is_pad: true,
+                        source: 1,
+                        ..rail("IO", 3.3)
+                    }),
+                )],
+            ),
             master(
                 "noname",
                 MasterClass::Pad,
@@ -666,6 +689,11 @@ mod tests {
             by("other_volts").supplies[0].domain,
             None,
             "the same supply name at another voltage is another supply"
+        );
+        assert_eq!(
+            by("other_file").supplies[0].domain,
+            None,
+            "the same supply name and voltage in another Liberty file is another supply"
         );
         assert_eq!(
             by("noname").supplies[0].domain,

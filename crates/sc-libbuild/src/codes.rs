@@ -313,13 +313,13 @@ pub const LB0095: Code = Code::error("LB0095");
 /// A supply or level group name has two different values in one Liberty file.
 pub const LB0096: Code = Code::error("LB0096");
 
-/// `bond_pads` is not a count.
+/// A pad slots count of a cell is not a count.
 pub const LB0097: Code = Code::error("LB0097");
 
 /// A pin names an `input_voltage` or `output_voltage` group that its Liberty file does not define.
 pub const LB0098: Code = Code::warning("LB0098");
 
-/// Liberty data that only I/O cells use is on cells that are not I/O cells and is not stored.
+/// Liberty data that only I/O cells use is on a cell that is not an I/O cell and is not stored.
 pub const LB0099: Code = Code::note("LB0099");
 
 /// An obstruction polygon has fewer than three points or an edge that is not horizontal,
@@ -334,6 +334,9 @@ pub const LB0102: Code = Code::error("LB0102");
 
 /// A Liberty `is_pad` is on a cell whose LEF class is a spacer or a corner.
 pub const LB0103: Code = Code::error("LB0103");
+
+/// A Liberty `pg_pin` with `is_pad` is a LEF signal pin.
+pub const LB0104: Code = Code::error("LB0104");
 
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
@@ -1087,10 +1090,10 @@ pub const CODES: &[CodeInfo] = &[
         code: LB0092,
         summary: "Liberty pad marker of the wrong kind for the LEF pad subclass",
         explanation: "A macro of class `PAD POWER` has an `is_pad` pin that is a LEF \
-                      signal pin; a macro of class `PAD INPUT`, `PAD OUTPUT` or `PAD \
+                      signal pin, or a macro of class `PAD INPUT`, `PAD OUTPUT` or `PAD \
                       INOUT` has an `is_pad` pin or `pg_pin` that is a LEF power or \
-                      ground pin; or a `pg_pin` with `is_pad` is a LEF signal pin. The \
-                      message gives the LEF class or use and the pin. Severity: error.",
+                      ground pin. The message gives the LEF class and the pin. Severity: \
+                      error.",
     },
     CodeInfo {
         code: LB0093,
@@ -1129,10 +1132,13 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: LB0097,
-        summary: "bond_pads is not a count",
-        explanation: "The `bond_pads` attribute of a Liberty cell is not a whole number that is \
-                      not negative (Liberty Reference Manual R-2020.09, `define_cell_area`). The \
-                      message names the cell and the value. Severity: error.",
+        summary: "a pad slots count is not a count",
+        explanation: "The attributes of a Liberty cell that a `define_cell_area` types \
+                      as `pad_slots` (Liberty Reference Manual R-2020.09, p35) give the \
+                      bond pad count of the cell. One of them is not a whole number that \
+                      is not negative, or the counts of the cell add up to more than the \
+                      largest count of the library. The message names the cell, the \
+                      attribute and the value. Severity: error.",
     },
     CodeInfo {
         code: LB0098,
@@ -1145,7 +1151,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: LB0099,
         summary: "I/O cell data of a cell that is not an I/O cell is not stored",
-        explanation: "A Liberty cell that is not an I/O cell (its LEF class is not `PAD`, `COVER` or `ENDCAP`, or it is a filler without `pad_cell`) has attributes that the library keeps only for I/O cells: `dont_touch`, `is_filler_cell`, `is_pad`, `drive_current`, `related_power_pin`, `related_ground_pin`, `input_voltage`, `output_voltage`, `voltage_name` or a `define_cell_area` resource. A library with no I/O cell at all also does not store `voltage_unit`, `current_unit`, `define_cell_area`, `voltage_map` and the level groups. One note per build with the number of statements and their names. Severity: note.",
+        explanation: "A Liberty cell that is not an I/O cell has attributes that the \
+                      library keeps only for I/O cells: `dont_touch`, `is_filler_cell`, \
+                      `is_pad`, `drive_current`, `related_power_pin`, \
+                      `related_ground_pin`, `input_voltage`, `output_voltage`, \
+                      `voltage_name` or a `define_cell_area` resource. An I/O cell is a \
+                      cell with `pad_cell`, a cell whose LEF class is `PAD` or `COVER`, \
+                      and a cell of class `ENDCAP` with a corner subclass; the others do \
+                      not keep these attributes. A library with no I/O cell also does \
+                      not store `voltage_unit`, `current_unit`, `define_cell_area`, \
+                      `voltage_map` and the level groups. One note per build with the \
+                      number of statements and their names. Severity: note.",
     },
     CodeInfo {
         code: LB0100,
@@ -1167,6 +1183,11 @@ pub const CODES: &[CodeInfo] = &[
         summary: "is_pad on a spacer or a corner",
         explanation: "A Liberty pin or `pg_pin` has `is_pad : true` and the LEF macro of that cell has the subclass `PAD SPACER` or a corner subclass of `ENDCAP`, which have no pad. The message gives the LEF class and the pin. Severity: error.",
     },
+    CodeInfo {
+        code: LB0104,
+        summary: "pg_pin marked as the pad is a LEF signal pin",
+        explanation: "A Liberty `pg_pin` has `is_pad : true` and the LEF pin of that name is a signal pin, not a power or ground pin. The message names the cell and the pin. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -1182,9 +1203,9 @@ mod tests {
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        // LB0001 to LB0103 with no gap.
-        assert_eq!(CODES.len(), 103);
-        for n in 1..=103 {
+        // LB0001 to LB0104 with no gap.
+        assert_eq!(CODES.len(), 104);
+        for n in 1..=104 {
             assert!(
                 seen.contains(&format!("LB{n:04}")),
                 "LB{n:04} not registered"

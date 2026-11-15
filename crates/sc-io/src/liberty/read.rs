@@ -214,6 +214,47 @@ fn one_arg(args: &[Value<'_>]) -> Res<String> {
     }
 }
 
+/// `define_cell_area (area_name, resource_type)`: a definition applies to the cells after it, a
+/// name has one resource type and is not an attribute of a cell.
+fn define_cell_area(l: &mut Library, stmt: &Stmt<'_, '_>, span: Span) -> Res<()> {
+    let [n, r] = complex(stmt)? else {
+        return Err(Problem::bad("expected `(area_name, resource_type)`"));
+    };
+    let resource = text(r)?;
+    if !matches!(
+        resource.as_str(),
+        "pad_slots" | "pad_input_driver_sites" | "pad_output_driver_sites" | "pad_driver_sites"
+    ) {
+        return Err(Problem::bad(format!("`{resource}` is not a resource type")));
+    }
+    let name = text(n)?;
+    if !l.cells.is_empty() {
+        return Err(Problem::bad(format!(
+            "`{name}` is defined after a cell: a definition applies to the cells after it, so write it before the first cell"
+        )));
+    }
+    if name != "bond_pads" && constructs::find("cell", &name).is_some() {
+        return Err(Problem::bad(format!(
+            "`{name}` is an attribute of a cell and cannot name a cell area resource"
+        )));
+    }
+    match l.cell_areas.iter().find(|d| d.name == name) {
+        Some(d) if d.resource != resource => {
+            return Err(Problem::bad(format!(
+                "`{name}` is defined as `{}` and as `{resource}`",
+                d.resource
+            )));
+        }
+        Some(_) => {}
+        None => l.cell_areas.push(CellAreaDef {
+            name,
+            resource,
+            span,
+        }),
+    }
+    Ok(())
+}
+
 fn library_attr(l: &mut Library, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()> {
     match name {
         "time_unit" => l.time_unit = Some(spanned(simple(stmt)?)?),
@@ -260,26 +301,7 @@ fn library_attr(l: &mut Library, name: &str, stmt: &Stmt<'_, '_>, span: Span) ->
             l.default_wire_load_mode = Some(m);
         }
         "pulling_resistance_unit" => l.pulling_resistance_unit = Some(spanned(simple(stmt)?)?),
-        "define_cell_area" => {
-            let [n, r] = complex(stmt)? else {
-                return Err(Problem::bad("expected `(area_name, resource_type)`"));
-            };
-            let resource = text(r)?;
-            if !matches!(
-                resource.as_str(),
-                "pad_slots"
-                    | "pad_input_driver_sites"
-                    | "pad_output_driver_sites"
-                    | "pad_driver_sites"
-            ) {
-                return Err(Problem::bad(format!("`{resource}` is not a resource type")));
-            }
-            l.cell_areas.push(CellAreaDef {
-                name: text(n)?,
-                resource,
-                span,
-            });
-        }
+        "define_cell_area" => define_cell_area(l, stmt, span)?,
         "voltage_unit" => l.voltage_unit = Some(spanned(simple(stmt)?)?),
         "current_unit" => l.current_unit = Some(spanned(simple(stmt)?)?),
         "voltage_map" => {
@@ -992,6 +1014,12 @@ impl<'f> Reader<'f> {
         if let Some(resource) = define {
             if resource == "pad_slots" {
                 match simple(stmt).and_then(num) {
+                    Ok(_)
+                        if matches!(self.stack.last(), Some(Frame::Cell(c))
+                            if c.pad_slots.iter().any(|b| b.name == *name)) =>
+                    {
+                        self.problem(&name, Problem::bad("given twice in one cell"), span);
+                    }
                     Ok(value) => {
                         if let Some(Frame::Cell(c)) = self.stack.last_mut() {
                             c.pad_slots.push(PadSlots {
@@ -1799,6 +1827,37 @@ library (tiny) {
         assert_eq!(pad.output_voltage.as_deref(), Some("PADOUT"));
         assert_eq!(c.pins[1].input_voltage.as_deref(), Some("PADIN"));
         assert!(lib.cells[1].is_filler_cell);
+    }
+
+    #[test]
+    fn define_cell_area_is_checked() {
+        let bad = |body: &str, want: &str| {
+            let src = format!("library (t) {{ {body} }}");
+            let e = read(src.as_bytes(), "t.lib").unwrap_err();
+            assert!(
+                e.iter()
+                    .any(|d| d.code() == LIB0007 && d.message.contains(want)),
+                "{body}: {e:?}"
+            );
+        };
+        bad(
+            "cell (c) { } define_cell_area (b, pad_slots);",
+            "after a cell",
+        );
+        bad("define_cell_area (area, pad_slots);", "attribute of a cell");
+        bad(
+            "define_cell_area (b, pad_slots); define_cell_area (b, pad_driver_sites);",
+            "`pad_slots` and as `pad_driver_sites`",
+        );
+        bad(
+            "define_cell_area (b, pad_slots); cell (c) { b : 1; b : 2; }",
+            "given twice",
+        );
+        // The same definition twice is no conflict.
+        let src = "library (t) { define_cell_area (b, pad_slots); define_cell_area (b, pad_slots); cell (c) { b : 2; } }";
+        let (lib, _) = read(src.as_bytes(), "t.lib").unwrap();
+        assert_eq!(lib.cell_areas.len(), 1);
+        assert_eq!(lib.cells[0].pad_slots.len(), 1);
     }
 
     #[test]
