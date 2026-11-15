@@ -34,7 +34,7 @@ const JOINED: &str = "a collection in a word must be separated from the other te
 const LEVEL_COST: usize = 32;
 
 /// The message for a variable name that has a namespace.
-const NAMESPACED: &str = "namespaced variables are not supported (#141)";
+const NAMESPACED: &str = "namespaced variables are not supported";
 
 /// The longest text an `expr` reads as a variable's number.
 const MAX_NUMBER_LEN: usize = 64;
@@ -2847,7 +2847,12 @@ mod tests {
         let (c, d) = run(src);
         assert_eq!(codes(&d), ["SDC0002"; 5]);
         for d in &d {
-            assert!(d.message.contains("#141"), "{}", d.message);
+            assert!(!d.message.contains('#'), "{}", d.message);
+            assert!(
+                d.message.contains("namespaced variables are not supported"),
+                "{}",
+                d.message
+            );
         }
         let want = ["$::x", "$ns::x", "[expr {$::x + 1}]", "${::x}", "$x::y"];
         for (d, w) in d.iter().zip(want) {

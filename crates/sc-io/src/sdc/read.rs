@@ -703,7 +703,7 @@ mod tests {
             assert_eq!(codes(&d), ["SDC0015"], "{src}");
             assert_eq!(d[0].severity(), Severity::Warning, "{src}");
             assert!(d[0].message.contains(text), "{}", d[0].message);
-            assert!(d[0].message.contains("#130"), "{}", d[0].message);
+            assert!(!d[0].message.contains('#'), "{}", d[0].message);
         }
     }
 
@@ -1037,26 +1037,44 @@ mod tests {
         assert_eq!(text(src, &d[0]), "set_max_area");
         assert_eq!(d[1].payload["count"], 1);
         assert_eq!(d[1].severity(), Severity::Warning);
-        assert!(d[1].message.contains("#150"), "{}", d[1].message);
+        assert!(
+            d[1].message.contains("the clock transition is not applied"),
+            "{}",
+            d[1].message
+        );
+        assert!(!d[1].message.contains('#'), "{}", d[1].message);
         assert_eq!(text(src, &d[1]), "set_clock_transition");
     }
 
     #[test]
     fn commands_that_can_make_timing_optimistic_warn() {
         let rows = [
-            ("set_clock_transition 0.1 [get_clocks c]", "#150"),
-            ("set_ideal_latency 1 [get_pins p]", "#130"),
-            ("set_ideal_transition 1 [get_pins p]", "#130"),
-            ("set_min_pulse_width 1 [get_clocks c]", "#124"),
-            ("set_data_check 1 -from a -to b", "#124"),
+            (
+                "set_clock_transition 0.1 [get_clocks c]",
+                "the clock transition is not applied",
+            ),
+            (
+                "set_ideal_latency 1 [get_pins p]",
+                "the ideal latency is not applied",
+            ),
+            (
+                "set_ideal_transition 1 [get_pins p]",
+                "the ideal transition is not applied",
+            ),
+            (
+                "set_min_pulse_width 1 [get_clocks c]",
+                "the check is not done",
+            ),
+            ("set_data_check 1 -from a -to b", "the check is not done"),
         ];
-        for (src, issue) in rows {
+        for (src, what) in rows {
             let (c, d) = run(&format!("{src}\n{src}")).unwrap();
             assert!(c.is_empty(), "{src}");
             assert_eq!(codes(&d), ["SDC0015"], "{src}");
             assert_eq!(d[0].severity(), Severity::Warning, "{src}");
             assert_eq!(d[0].payload["count"], 2, "{src}");
-            assert!(d[0].message.contains(issue), "{src}: {}", d[0].message);
+            assert!(d[0].message.contains(what), "{src}: {}", d[0].message);
+            assert!(!d[0].message.contains('#'), "{src}: {}", d[0].message);
         }
         for src in ["set_timing_derate 1.1", "set_max_time_borrow 1 a"] {
             assert_eq!(codes(&run(src).unwrap_err()), ["SDC0002"], "{src}");
@@ -1108,7 +1126,12 @@ mod tests {
         let src = "set_timing_derate -early 0.9 [get_cells *]";
         let d = errs(src);
         assert_eq!(codes(&d), ["SDC0002"]);
-        assert!(d[0].message.contains("#122"), "{}", d[0].message);
+        assert!(!d[0].message.contains('#'), "{}", d[0].message);
+        assert!(
+            d[0].message.contains("derating is not supported"),
+            "{}",
+            d[0].message
+        );
         assert_eq!(text(src, &d[0]), "set_timing_derate");
         assert_eq!(codes(&errs("set_max_time_borrow 1 c")), ["SDC0002"]);
     }
@@ -1121,7 +1144,7 @@ mod tests {
         assert_eq!(text(src, &d[0]), "foreach");
         assert_eq!(text(src, &d[1]), "proc");
         assert_eq!(text(src, &d[2]), "source");
-        assert!(d[0].message.contains("#141"));
+        assert!(!d[0].message.contains("#"));
         // The command after them is still read: no SDC0004 or parse error for it, and a
         // second error after them is still found.
         let src = "source x.sdc\ncurrent_design\n";

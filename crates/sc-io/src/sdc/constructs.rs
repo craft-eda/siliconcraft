@@ -9,7 +9,7 @@
 //!
 //! A gap that can make results optimistic or let a timing violation go unreported is an error.
 //! One that the timing spec accepts and an issue tracks is skipped with a warning (`Warned`,
-//! `SDC0015`) that names the issue. A gap that changes no timing result, only adds pessimism or
+//! `SDC0015`) that says what is not applied or not done. A gap that changes no timing result, only adds pessimism or
 //! concerns a limit that is not a timing check is ignored with a note (`SDC0003`). The options
 //! of a command that is skipped or refused carry the class and note of the command.
 
@@ -107,21 +107,21 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("top", "printing has no effect on timing"; "puts");
     Ignored("top", "an optimisation directive, it does not change timing";
         "set_size_only", "set_dont_touch");
-    Warned("top", "the clock transition is not applied (#150)"; "set_clock_transition");
-    Warned("top", "the check is not done (#124)"; "set_data_check", "set_min_pulse_width");
-    Warned("top", "the ideal latency is not applied, so the ideal network keeps zero latency (#130)";
+    Warned("top", "the clock transition is not applied"; "set_clock_transition");
+    Warned("top", "the check is not done"; "set_data_check", "set_min_pulse_width");
+    Warned("top", "the ideal latency is not applied, so the ideal network keeps zero latency";
         "set_ideal_latency");
-    Warned("top", "the ideal transition is not applied, so the ideal network keeps zero transition (#130)";
+    Warned("top", "the ideal transition is not applied, so the ideal network keeps zero transition";
         "set_ideal_transition");
     Ignored("top", "a design rule limit is not checked"; "set_min_capacitance");
-    Ignored("top", "path groups are not used (#126)"; "group_path");
+    Ignored("top", "path groups are not used"; "group_path");
     Error("top", "disabled arcs are not applied, so a loop could be broken elsewhere and a path lost"; "set_disable_timing");
     Ignored("top", "the area limit is not checked"; "set_max_area");
     Ignored("top", "power intent does not change timing and is not used";
         "create_voltage_area", "set_level_shifter_strategy", "set_level_shifter_threshold");
     Ignored("top", "power limits are not checked";
         "set_max_dynamic_power", "set_max_leakage_power");
-    Ignored("top", "case analysis is not applied, so more paths are timed (#127)";
+    Ignored("top", "case analysis is not applied, so more paths are timed";
         "set_logic_dc", "set_logic_one", "set_logic_zero");
     Error("top", "operating conditions are not applied, so delays could be too low";
         "set_operating_conditions");
@@ -137,7 +137,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Error("top", "time borrowing limits are not supported, borrowing would be unlimited and results optimistic";
         "set_max_time_borrow");
     Error("top", "net resistance is not applied, so wire delay could be too low"; "set_resistance");
-    Error("top", "derating is not supported, results would be optimistic (#122)";
+    Error("top", "derating is not supported, results would be optimistic";
         "set_timing_derate");
     Supported("top", "stored as a constraint"; "set_sense");
     Error("top", "minimum delay constraints are not checked, so violations could be missed";
@@ -145,7 +145,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Error("top", "voltages are not applied, so delays could be too low"; "set_voltage");
     Error("top", "the query is not supported; name the clocks with `get_clocks`"; "all_clocks");
     Error("top", "library objects are not supported"; "get_libs", "get_lib_cells", "get_lib_pins");
-    Error("top", "Tcl control flow and file inclusion are not supported (#141)";
+    Error("top", "Tcl control flow and file inclusion are not supported";
         "foreach", "proc", "source");
 
     Error("set_operating_conditions", "operating conditions are not applied, so delays could be too low";
@@ -240,7 +240,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
 
     Supported("create_generated_clock argument", ""; "objects");
 
-    Ignored("group_path", "path groups are not used (#126)";
+    Ignored("group_path", "path groups are not used";
         "-name", "-default", "-weight", "-from", "-rise_from", "-fall_from", "-to", "-rise_to",
         "-fall_to", "-through", "-rise_through", "-fall_through", "-comment");
 
@@ -265,10 +265,10 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
 
     Supported("set_clock_latency argument", ""; "value", "objects");
 
-    Warned("set_clock_transition", "the clock transition is not applied (#150)";
+    Warned("set_clock_transition", "the clock transition is not applied";
         "-rise", "-fall", "-min", "-max");
 
-    Warned("set_clock_transition argument", "the clock transition is not applied (#150)";
+    Warned("set_clock_transition argument", "the clock transition is not applied";
         "transition", "clock_list");
 
     Supported("set_clock_uncertainty", "";
@@ -278,11 +278,11 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
 
     Supported("set_clock_uncertainty argument", ""; "value", "objects");
 
-    Warned("set_data_check", "the check is not done (#124)";
+    Warned("set_data_check", "the check is not done";
         "-from", "-to", "-rise_from", "-fall_from", "-rise_to", "-fall_to", "-setup", "-hold",
         "-clock");
 
-    Warned("set_data_check argument", "the check is not done (#124)"; "value");
+    Warned("set_data_check argument", "the check is not done"; "value");
 
     Error("set_disable_timing", "disabled arcs are not applied, so a loop could be broken elsewhere and a path lost";
         "-from", "-to");
@@ -290,20 +290,20 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Error("set_disable_timing argument", "disabled arcs are not applied, so a loop could be broken elsewhere and a path lost";
         "cell_pin_list");
 
-    Warned("set_ideal_latency", "the ideal latency is not applied, so the ideal network keeps zero latency (#130)";
+    Warned("set_ideal_latency", "the ideal latency is not applied, so the ideal network keeps zero latency";
         "-rise", "-fall", "-min", "-max");
 
-    Warned("set_ideal_latency argument", "the ideal latency is not applied, so the ideal network keeps zero latency (#130)";
+    Warned("set_ideal_latency argument", "the ideal latency is not applied, so the ideal network keeps zero latency";
         "delay", "object_list");
 
     Supported("set_ideal_network", ""; "-no_propagate");
 
     Supported("set_ideal_network argument", ""; "object_list");
 
-    Warned("set_ideal_transition", "the ideal transition is not applied, so the ideal network keeps zero transition (#130)";
+    Warned("set_ideal_transition", "the ideal transition is not applied, so the ideal network keeps zero transition";
         "-rise", "-fall", "-min", "-max");
 
-    Warned("set_ideal_transition argument", "the ideal transition is not applied, so the ideal network keeps zero transition (#130)";
+    Warned("set_ideal_transition argument", "the ideal transition is not applied, so the ideal network keeps zero transition";
         "transition_time", "object_list");
 
     Supported("set_input_delay", "";
@@ -317,9 +317,9 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Error("set_max_time_borrow argument", "time borrowing limits are not supported, borrowing would be unlimited and results optimistic";
         "delay_value", "object_list");
 
-    Warned("set_min_pulse_width", "the check is not done (#124)"; "-low", "-high");
+    Warned("set_min_pulse_width", "the check is not done"; "-low", "-high");
 
-    Warned("set_min_pulse_width argument", "the check is not done (#124)"; "value", "object_list");
+    Warned("set_min_pulse_width argument", "the check is not done"; "value", "object_list");
 
     Supported("set_output_delay", "";
         "-clock", "-clock_fall", "-rise", "-fall", "-max", "-min", "-add_delay",
@@ -337,13 +337,13 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Error("set_resistance argument", "net resistance is not applied, so wire delay could be too low";
         "value", "net_list");
 
-    Error("set_timing_derate", "derating is not supported, results would be optimistic (#122)";
+    Error("set_timing_derate", "derating is not supported, results would be optimistic";
         "-cell_delay", "-cell_check", "-net_delay", "-data", "-clock", "-early", "-late", "-rise",
         "-fall", "-static", "-dynamic", "-increment", "-aocvm_guardband", "-pocvm_guardband",
         "-pocvm_subtract_sigma_factor_from_nominal", "-pocvm_coefficient_scale_factor",
         "-min_period", "-min_pulse_width");
 
-    Error("set_timing_derate argument", "derating is not supported, results would be optimistic (#122)";
+    Error("set_timing_derate argument", "derating is not supported, results would be optimistic";
         "derate_value", "object_list");
 
     Supported("set_sense", "";
@@ -412,13 +412,13 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("set_case_analysis argument", "";
         "value", "port_or_pin_list");
 
-    Ignored("set_logic_dc argument", "case analysis is not applied, so more paths are timed (#127)";
+    Ignored("set_logic_dc argument", "case analysis is not applied, so more paths are timed";
         "port_list");
 
-    Ignored("set_logic_one argument", "case analysis is not applied, so more paths are timed (#127)";
+    Ignored("set_logic_one argument", "case analysis is not applied, so more paths are timed";
         "port_list");
 
-    Ignored("set_logic_zero argument", "case analysis is not applied, so more paths are timed (#127)";
+    Ignored("set_logic_zero argument", "case analysis is not applied, so more paths are timed";
         "port_list");
 
     Error("set_voltage", "voltages are not applied, so delays could be too low";
@@ -587,17 +587,17 @@ mod tests {
     }
 
     #[test]
-    fn issues_are_named() {
+    fn notes_name_no_issue() {
         let row = |n| find("top", n).unwrap();
         assert_eq!(row("set_timing_derate").support, Support::Error);
-        assert!(row("set_timing_derate").note.contains("#122"));
+        assert!(!row("set_timing_derate").note.contains('#'));
         assert_eq!(row("set_propagated_clock").support, Support::Supported);
         assert_eq!(row("set_clock_transition").support, Support::Warned);
-        assert!(row("set_clock_transition").note.contains("#150"));
+        assert!(!row("set_clock_transition").note.contains('#'));
         for cmd in ["foreach", "proc", "source"] {
             let row = find("top", cmd).unwrap();
             assert_eq!(row.support, Support::Error, "{cmd}");
-            assert!(row.note.contains("#141"), "{cmd}");
+            assert!(!row.note.contains('#'), "{cmd}");
         }
         assert_eq!(row("set_max_time_borrow").support, Support::Error);
         assert!(find("top", "no_such_command").is_none());
@@ -1370,8 +1370,13 @@ mod tests {
     fn classes_follow_the_rule_of_the_design_page() {
         for c in CONSTRUCTS {
             match c.support {
-                // A warning names the issue that tracks the gap.
-                Support::Warned => assert!(c.note.contains("(#"), "{} {}", c.context, c.name),
+                // A warning says what is not applied or not done, and names no issue.
+                Support::Warned => assert!(
+                    !c.note.contains('#') && !c.note.is_empty(),
+                    "{} {}",
+                    c.context,
+                    c.name
+                ),
                 // A note is for what changes no result, adds pessimism or is not a timing check.
                 Support::Ignored => assert!(
                     !["optimistic", "missed", "too low"]

@@ -1474,8 +1474,7 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The SDC file uses a command or option that the reader knows and does \
                       not support, such as an object query, `list`, `expr`, `sizeof_collection` or `add_to_collection` used as a command, a `list` element with an unbalanced brace or a backslash, or an option \
                       whose result would make timing optimistic, or a variable with a namespace \
-                      (`$::x`, `$ns::x`, #141). The message names it and the tracked issue \
-                      where there is one. Severity: error.",
+                      (`$::x`, `$ns::x`). The message names it. Severity: error.",
     },
     CodeInfo {
         code: SDC0003,
@@ -1588,8 +1587,8 @@ pub const CODES: &[CodeInfo] = &[
         summary: "command not supported yet; timing may be optimistic",
         explanation: "The SDC file uses a command the reader skips, and skipping it can make \
                       timing results optimistic, because the command would add a constraint or \
-                      change a model that the timing does not apply yet. The message names the \
-                      tracked issue. One warning per command, at its first use, with the number \
+                      change a model that the timing does not apply yet. The message says what \
+                      is not applied or not done. One warning per command, at its first use, with the number \
                       of uses in the message and in the payload `count`. Severity: warning.",
     },
     CodeInfo {
