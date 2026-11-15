@@ -282,9 +282,10 @@ const FINAL_STEPS: [(&str, &str); 3] = [
 
 /// The filler steps, for a kit with filler cells (`TapKit::fill_masters`): `finish.fillers`
 /// and the check that every row site is covered once (`require_filled`). The reference flow
-/// fills after the detailed routing, so a kit with routing data has them after `droute` and
-/// before the routed DEF is written ([`ROUTE_STEPS`]); a kit without routing data has them
-/// after [`FINAL_STEPS`].
+/// fills after the detailed routing, so a kit with routing data has `fill` right after `droute`,
+/// so that the routed DEF carries the fillers, and `fill_check` last, so that a failing check
+/// loses neither the DEF nor the timing report ([`ROUTE_STEPS`]); a kit without routing data has
+/// both after [`FINAL_STEPS`].
 const FILL_STEPS: [(&str, &str); 2] = [("fill", "finish.fillers"), ("fill_check", "place.check")];
 
 /// The routing steps, after the final steps (so the placed DEF is written whether or not a
@@ -454,8 +455,9 @@ fn place_steps(
     if route {
         let (before, after) = ROUTE_STEPS.split_at(3);
         v.extend(before);
-        v.extend(FILL_STEPS);
+        v.push(FILL_STEPS[0]);
         v.extend(after);
+        v.push(FILL_STEPS[1]);
     } else {
         v.extend(FILL_STEPS);
     }
@@ -3378,8 +3380,8 @@ mod tests {
         assert!(text.contains(r#"endcap_master = "e""#), "{text}");
     }
 
-    /// A kit with filler masters fills the rows after the detailed routing and checks that every
-    /// row site is covered once before the routed DEF; a kit without them has neither.
+    /// A kit with filler masters fills the rows right after the detailed routing and checks that
+    /// every row site is covered once last; a kit without them has neither.
     #[test]
     fn a_kit_with_fillers_fills_after_the_detailed_routing() {
         let fp = FloorplanRecord::new(
@@ -3401,8 +3403,8 @@ mod tests {
         let text = back_steps(Path::new("/x/s.sdc"), &fp, &with, None, Some(&g)).unwrap();
         let at = |n: &str| text.find(&format!("path = \"{n}\"")).unwrap();
         assert!(at("droute") < at("fill"), "{text}");
-        assert!(at("fill") < at("fill_check"), "{text}");
-        assert!(at("fill_check") < at("routed_def"), "{text}");
+        assert!(at("fill") < at("routed_def"), "{text}");
+        assert!(at("routed_def") < at("fill_check"), "{text}");
         assert!(text.contains(r#"filler_masters = ["f1", "f2"]"#), "{text}");
         assert!(text.contains(r#"decap_masters = ["d1"]"#), "{text}");
         assert_eq!(text.matches("require_filled = true").count(), 1, "{text}");
@@ -3988,9 +3990,9 @@ mod tests {
                 "guides",
                 "droute",
                 "fill",
-                "fill_check",
                 "routed_def",
                 "timing_route",
+                "fill_check",
             ]
         );
         // Without routing data the filler steps follow the final steps.
@@ -4014,10 +4016,11 @@ mod tests {
         assert_eq!(at("guides"), at("groute") + 1);
         assert_eq!(at("droute"), at("guides") + 1);
         // The routed DEF is written before the timing report: a failing report keeps it.
-        // The rows are filled after the detailed routing and checked before the routed DEF.
+        // The rows are filled right after the detailed routing, so the routed DEF has the
+        // fillers; the check of the rows comes last and loses nothing when it fails.
         assert_eq!(at("fill"), at("droute") + 1);
-        assert_eq!(at("fill_check"), at("fill") + 1);
-        assert_eq!(at("routed_def"), at("fill_check") + 1);
+        assert_eq!(at("routed_def"), at("fill") + 1);
+        assert_eq!(at("fill_check"), at("timing_route") + 1);
         assert_eq!(at("timing_route"), at("routed_def") + 1);
         let g = grid();
         let steps = flow_steps(Some(&cts_data()), Some(&g));

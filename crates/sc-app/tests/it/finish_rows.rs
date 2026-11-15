@@ -248,7 +248,7 @@ fn a_second_fill_goes_on_after_the_highest_name_and_closes_the_new_gaps() {
 }
 
 #[test]
-fn two_rows_of_one_name_are_plc1002_with_the_name() {
+fn two_rows_of_one_name_are_plc1004_with_the_name() {
     // The DEF reader refuses two rows of a name, so the second row is added to the design.
     let def = def_text(["same", "other"], &[], &[]);
     let (reg, mut ctx, _dir) = loaded(&def);
@@ -263,7 +263,7 @@ fn two_rows_of_one_name_are_plc1002_with_the_name() {
     );
     let _ = t.commit("second row of the name");
     let e = fill(&reg, &mut ctx, &FILLERS).unwrap_err();
-    assert_eq!(e.code().as_str(), "PLC1002");
+    assert_eq!(e.code().as_str(), "PLC1004");
     assert_eq!(
         e.message,
         "two rows are named `same`, so their instances would get the same names"

@@ -2,7 +2,7 @@
 //! `PLC020x` wirelength model, `PLC030x` spectral transforms, `PLC031x` density model,
 //! `PLC040x` global placement solver, `PLC050x` mixed size, `PLC06xx` legalisation, `PLC070x`
 //! detailed placement (swap and re-ordering), `PLC075x` matching, `PLC080x` timing-driven
-//! weights, `PLC090x` wire demand, `PLC10xx` row filling (`finish.fillers`). `PLC0404` and `PLC0901` to `PLC0903` are retired and never
+//! weights, `PLC090x` wire demand, `PLC10xx` row filling (`finish.fillers`). `PLC0404`, `PLC0901` to `PLC0903` and `PLC1002` are retired and never
 //! reused.
 
 use sc_api::diag::{Code, CodeInfo};
@@ -69,10 +69,10 @@ pub const NO_TAP_DISTANCE: Code = Code::note("PLC0112");
 
 /// A filler or decap master cannot fill the rows.
 pub const FILL_MASTER: Code = Code::error("PLC1001");
-/// A filler or decap instance name is taken.
-pub const FILL_NAME_TAKEN: Code = Code::error("PLC1002");
 /// Gaps narrower than the smallest filler stay empty.
 pub const FILL_GAP_LEFT: Code = Code::warning("PLC1003");
+/// Two rows have the same name, so their filler instances would too.
+pub const FILL_ROW_NAME: Code = Code::error("PLC1004");
 
 /// The wirelength or gradient of a net is not finite.
 pub const NON_FINITE_WL: Code = Code::error("PLC0201");
@@ -363,14 +363,14 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A master named in `finish.fillers` is not a cell of the library set, is not of class CORE SPACER, has no width that is a whole number of sites, is not a cell of the site of every row, or does not allow the orientation of a row. The message names the master and the reason. Severity: error.",
     },
     CodeInfo {
-        code: FILL_NAME_TAKEN,
-        summary: "filler instance name is taken",
-        explanation: "The top module has an instance named `FILL_<row>_<k>` or `DECAP_<row>_<k>` already, for example from an earlier `finish.fillers` run that left gaps to fill. The message names it. Severity: error.",
-    },
-    CodeInfo {
         code: FILL_GAP_LEFT,
         summary: "gap narrower than the smallest filler",
         explanation: "`finish.fillers` left row sites empty because the gap is narrower than the smallest filler master. The message gives the count of sites and the first locations; a filler master of one site closes every gap. Severity: warning.",
+    },
+    CodeInfo {
+        code: FILL_ROW_NAME,
+        summary: "two rows have the same name",
+        explanation: "Two rows that need filler cells have the same name, so their instances `FILL_<row>_<k>` and `DECAP_<row>_<k>` would get the same names. The message names the row. Give the rows distinct names. Severity: error.",
     },
     CodeInfo {
         code: NON_FINITE_WL,

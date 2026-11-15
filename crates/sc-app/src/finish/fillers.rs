@@ -7,7 +7,7 @@ use sc_core::geom::{Dbu, Point};
 use sc_db::library::MasterClass;
 use sc_db::{MasterRef, PlaceStatus};
 use sc_kernel::Ctx;
-use sc_place::codes::{FILL_GAP_LEFT, FILL_MASTER, FILL_NAME_TAKEN, NO_TOP};
+use sc_place::codes::{FILL_GAP_LEFT, FILL_MASTER, FILL_ROW_NAME, NO_TOP};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -74,7 +74,7 @@ impl Command<Ctx> for FillersCmd {
         .with_description(
             "Adds fixed filler and decap cells with no nets to every free site of every row, so that each row site holds exactly one cell. Run it after the last placement step; a cell that overlaps another is not repaired here, `place.check` with `require_filled` reports it.\n\n\
             A free span of a row is filled from its left end with the decap masters first, the widest first, and then the filler masters, the widest first, each as often as it fits: the common practice of filling with the largest cells first, so that a row has few cells and the decoupling capacitance goes where space allows. The cells take the orientation of their row and are named `FILL_<row>_<k>` and `DECAP_<row>_<k>`, `k` counted from 0 or after the highest existing one of the row. A free span narrower than the smallest master stays empty and is counted in the warning `PLC1003`; a master of one site avoids it.\n\n\
-            A master that is not of class `CORE SPACER`, not of the site of every row, not allowed in the orientation of a row, or whose width is not a whole number of sites is `PLC1001`; a name that is taken is `PLC1002`. Nothing is placed under a hard placement blockage; a halo made of soft or partial blockages is filled. A span is rounded inward to the site grid of its row, so a macro whose width is not a whole number of sites leaves no filler off the grid. A second run fills the gaps a change left: the numbers `<k>` of a row go on after the highest one of that row.",
+            A master that is not of class `CORE SPACER`, not of the site of every row, not allowed in the orientation of a row, or whose width is not a whole number of sites is `PLC1001`; two rows of one name are `PLC1004`. Nothing is placed under a hard placement blockage; a halo made of soft or partial blockages is filled. A span is rounded inward to the site grid of its row, so a macro whose width is not a whole number of sites leaves no filler off the grid. A second run fills the gaps a change left: the numbers `<k>` of a row go on after the highest one of that row.",
         )
         .with_examples(const { &[Example::flow(
             "Fill the free sites of a legalised sky130 placement",
@@ -110,7 +110,7 @@ params = { filler_masters = ["sky130_fd_sc_hd__fill_1", "sky130_fd_sc_hd__fill_2
 "#,
         )]})
         .with_see_also(&["place.check", "place.detailed", "floorplan.tapcells"])
-        .with_diagnostics(&["PLC1001", "PLC1002", "PLC1003", "PLC0001"])
+        .with_diagnostics(&["PLC1001", "PLC1003", "PLC1004", "PLC0001"])
         .with_phases(&["plan", "commit"])
         .with_undoable(true)
         .with_plain_strings(&["filler_masters", "decap_masters"])
@@ -255,7 +255,7 @@ params = { filler_masters = ["sky130_fd_sc_hd__fill_1", "sky130_fd_sc_hd__fill_2
             .find_map(|(a, b)| (a == b).then_some(*a))
         {
             return Err(Diagnostic::new(
-                FILL_NAME_TAKEN,
+                FILL_ROW_NAME,
                 format!("two rows are named `{dup}`, so their instances would get the same names"),
             ));
         }

@@ -442,6 +442,18 @@ fn blocked(spans: &[(i64, i64)], a2: i64, b2: i64) -> bool {
     spans.get(i).is_some_and(|&(s, _)| s < b2)
 }
 
+/// The rectangles a tap does not serve across: the fixed macros and the hard placement
+/// blockages.
+fn stop_rects(boxes: &[Placed], hard: &[Rect]) -> Vec<Rect> {
+    let mut stops: Vec<Rect> = boxes
+        .iter()
+        .filter(|b| b.class == MasterClass::Block && b.fixed)
+        .map(|b| b.rect)
+        .collect();
+    stops.extend(hard.iter().copied());
+    stops
+}
+
 /// Checks that every standard cell has a well tap cell in its row level or an adjacent one, at
 /// most `dist` away horizontally between the centres of the cells, with no fixed macro and no
 /// hard placement blockage between the two on the level of the cell or of the tap. A cell off
@@ -479,13 +491,7 @@ pub(crate) fn check_taps(lay: &Layout<'_>, dist: Dbu) -> TapReach {
         t.sort_unstable();
     }
     // What stops a tap from serving across it, per level, as sorted merged doubled spans.
-    let mut stops: Vec<Rect> = lay
-        .boxes
-        .iter()
-        .filter(|b| b.class == MasterClass::Block && b.fixed)
-        .map(|b| b.rect)
-        .collect();
-    stops.extend(lay.hard.iter().copied());
+    let stops = stop_rects(&lay.boxes, &lay.hard);
     let stops: Vec<Vec<(i64, i64)>> = spans_in(&levels, stops)
         .into_iter()
         .map(|v| {
@@ -618,6 +624,52 @@ mod tests {
         assert_eq!(parse_fill("FILL_x"), None);
         assert_eq!(parse_fill("FILL_x_y"), None);
         assert_eq!(parse_fill("u_fill_3"), None);
+    }
+
+    fn placed(class: MasterClass, fixed: bool, x0: Dbu, x1: Dbu) -> Placed {
+        Placed {
+            rect: Rect {
+                lo: Point { x: x0, y: 0 },
+                hi: Point { x: x1, y: 100 },
+            },
+            class,
+            inst: 0,
+            fixed,
+        }
+    }
+
+    #[test]
+    fn only_fixed_macros_and_hard_blockages_stop_a_tap() {
+        let boxes = [
+            placed(MasterClass::Block, true, 40, 60),
+            // A macro that is not fixed, and a fixed cell that is no macro, stop nothing.
+            placed(MasterClass::Block, false, 100, 120),
+            placed(MasterClass::Core, true, 200, 220),
+        ];
+        let hard = [Rect {
+            lo: Point { x: 300, y: 0 },
+            hi: Point { x: 320, y: 100 },
+        }];
+        let stops = stop_rects(&boxes, &hard);
+        assert_eq!(stops, vec![boxes[0].rect, hard[0]]);
+        // A tap at 0 and a cell at 80 with the macro between: the span is in the way.
+        let spans = spans_in(
+            &[Rect {
+                lo: Point { x: Dbu::MIN, y: 0 },
+                hi: Point {
+                    x: Dbu::MAX,
+                    y: 100,
+                },
+            }],
+            stops,
+        );
+        let doubled: Vec<(i64, i64)> = merged(spans[0].clone())
+            .into_iter()
+            .map(|(a, b)| (2 * i64::from(a), 2 * i64::from(b)))
+            .collect();
+        assert!(blocked(&doubled, 0, 160));
+        // Between the unfixed macro and the cell nothing stands in the way.
+        assert!(!blocked(&doubled, 160, 240));
     }
 
     #[test]
