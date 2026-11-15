@@ -5,8 +5,162 @@ sidebar:
   order: 3
 ---
 
-import GuideCapabilities from "../../../../components/GuideCapabilities.astro";
+import GuideSection from "../../../../components/GuideSection.astro";
 
 Adders, multipliers and other arithmetic operators are implemented from a set of architectures chosen by the cost.
 
-<GuideCapabilities />
+## Finding arithmetic
+
+<GuideSection id="finding-arithmetic">
+Locating adders, multipliers and compressors in the design.
+</GuideSection>
+
+### Regions and depth splitting
+
+<GuideSection id="regions-and-depth-splitting">
+Cutting arithmetic into regions with sign handling.
+</GuideSection>
+
+### Recognition on generic logic
+
+<GuideSection id="recognition-on-generic-logic">
+Finding operators in logic that no longer has them.
+</GuideSection>
+
+### Extraction failures
+
+<GuideSection id="extraction-failures">
+Why a region was not extracted.
+</GuideSection>
+
+## Word-level transforms
+
+<GuideSection id="word-level-transforms">
+Rewriting arithmetic before an architecture is chosen.
+</GuideSection>
+
+### Range analysis and width trimming
+
+<GuideSection id="range-analysis-and-width-trimming">
+Dropping bits that cannot change.
+</GuideSection>
+
+### Operator fusion
+
+<GuideSection id="operator-fusion">
+Carry-save-aware merging of operators.
+</GuideSection>
+
+### Multi-operand sums
+
+<GuideSection id="multi-operand-sums">
+A canonical form and re-association.
+</GuideSection>
+
+### Common subexpressions
+
+<GuideSection id="common-subexpressions">
+Sharing at word level, with undo.
+</GuideSection>
+
+### Resource sharing
+
+<GuideSection id="resource-sharing">
+Sharing between mutually exclusive uses.
+</GuideSection>
+
+### Selectors
+
+<GuideSection id="selectors">
+Composing and splitting select logic.
+</GuideSection>
+
+### Constant multipliers
+
+<GuideSection id="constant-multipliers">
+Shift-and-add forms with shared terms.
+</GuideSection>
+
+## Choosing architectures
+
+<GuideSection id="choosing-architectures">
+Ranking implementations by cost.
+</GuideSection>
+
+### Implementation database
+
+<GuideSection id="implementation-database">
+Candidates with the conditions they apply under.
+</GuideSection>
+
+### Multi-stage exploration
+
+<GuideSection id="multi-stage-exploration">
+Cost-driven search over architectures.
+</GuideSection>
+
+### Slack regimes
+
+<GuideSection id="slack-regimes">
+Weights that depend on the slack of the region.
+</GuideSection>
+
+### Learned adder hint
+
+<GuideSection id="learned-adder-hint">
+A model proposes an adder, with a fallback.
+</GuideSection>
+
+### Timing-driven reselection
+
+<GuideSection id="timing-driven-reselection">
+Choosing again once timing is known.
+</GuideSection>
+
+## Compressor trees and adders
+
+<GuideSection id="compressor-trees-and-adders">
+The structures that sum partial products.
+</GuideSection>
+
+### Final adders
+
+<GuideSection id="final-adders">
+A library of simple, hybrid and compound forms.
+</GuideSection>
+
+## Arithmetic in library cells
+
+<GuideSection id="arithmetic-in-library-cells">
+Mapping arithmetic to the cells of the library.
+</GuideSection>
+
+### Binding operators
+
+<GuideSection id="binding-operators">
+Choosing one implementation for several operators.
+</GuideSection>
+
+## Area and power recovery
+
+<GuideSection id="area-and-power-recovery">
+Giving back area where slack allows.
+</GuideSection>
+
+### Power-aware cost
+
+<GuideSection id="power-aware-cost">
+Switching activity in the cost of an architecture.
+</GuideSection>
+
+## Arithmetic across hierarchy
+
+<GuideSection id="arithmetic-across-hierarchy">
+Flattening a hierarchy where it pays.
+</GuideSection>
+
+## Annotations
+
+<GuideSection id="annotations">
+Timing and activity on the word-level netlist.
+</GuideSection>

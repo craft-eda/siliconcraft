@@ -5,8 +5,36 @@ sidebar:
   order: 5
 ---
 
-import GuideCapabilities from "../../../../components/GuideCapabilities.astro";
+import GuideSection from "../../../../components/GuideSection.astro";
 
 Passes run in parallel and give the same output at any thread count. This page lists what runs in parallel and how the tool is checked at scale.
 
-<GuideCapabilities />
+## Threads and identical results
+
+<GuideSection id="threads-and-identical-results">
+A run gives the same output at any thread count.
+</GuideSection>
+
+## Robustness and scale
+
+<GuideSection id="robustness-and-scale">
+Fuzzing, limits and behaviour on large designs.
+</GuideSection>
+
+## Remote and distributed execution
+
+<GuideSection id="remote-and-distributed-execution">
+Running steps on other machines.
+</GuideSection>
+
+### Remote jobs
+
+<GuideSection id="remote-jobs">
+Sending a job to a remote worker.
+</GuideSection>
+
+### Distributed steps
+
+<GuideSection id="distributed-steps">
+Splitting one step over workers with edit replay.
+</GuideSection>

@@ -5,8 +5,84 @@ sidebar:
   order: 1
 ---
 
-import GuideCapabilities from "../../../../components/GuideCapabilities.astro";
+import GuideSection from "../../../../components/GuideSection.astro";
 
 The global router assigns each net a route of grid cells and layers under capacity limits.
 
-<GuideCapabilities />
+## Global routing
+
+<GuideSection id="global-routing">
+Routing nets on a coarse grid with negotiated congestion and layer assignment.
+</GuideSection>
+
+### Maze search
+
+<GuideSection id="maze-search">
+A bounded search with integer costs.
+</GuideSection>
+
+### Congestion cost
+
+<GuideSection id="congestion-cost">
+Cost schedule with history and per-layer shape.
+</GuideSection>
+
+### Tree topology
+
+<GuideSection id="tree-topology">
+Pattern and maze routes chosen by criticality.
+</GuideSection>
+
+### Rip-up and parallel routing
+
+<GuideSection id="rip-up-and-parallel-routing">
+Phased rip-up and partitions that route in parallel.
+</GuideSection>
+
+### Capacity and detailed routability
+
+<GuideSection id="capacity-and-detailed-routability">
+Capacity that reflects what detailed routing can do.
+</GuideSection>
+
+## Congestion estimation
+
+<GuideSection id="congestion-estimation">
+A fast route used to estimate congestion.
+</GuideSection>
+
+### Coarse estimate
+
+<GuideSection id="coarse-estimate">
+An even faster estimate for maps.
+</GuideSection>
+
+### Choosing an estimator
+
+<GuideSection id="choosing-an-estimator">
+Selecting the estimator per design.
+</GuideSection>
+
+### Smoothed scoring
+
+<GuideSection id="smoothed-scoring">
+Scoring congestion with a kernel.
+</GuideSection>
+
+## Track assignment
+
+<GuideSection id="track-assignment">
+Placing segments on tracks before detailed routing.
+</GuideSection>
+
+## ISPD 2008 benchmarks
+
+<GuideSection id="ispd-2008-benchmarks">
+The reader and writer of the contest format and its gate.
+</GuideSection>
+
+## Several dies
+
+<GuideSection id="several-dies">
+Routing and delay fixing across dies.
+</GuideSection>

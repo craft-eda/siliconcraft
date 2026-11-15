@@ -5,8 +5,30 @@ sidebar:
   order: 4
 ---
 
-import GuideCapabilities from "../../../../components/GuideCapabilities.astro";
+import GuideSection from "../../../../components/GuideSection.astro";
 
 Every problem has a stable code with a severity. A run writes its metrics and events to files that other tools read.
 
-<GuideCapabilities />
+## Diagnostics and codes
+
+<GuideSection id="diagnostics-and-codes">
+Each diagnostic has a stable code, a severity, fix-its and a SARIF form.
+</GuideSection>
+
+## Reading the log
+
+<GuideSection id="reading-the-log">
+Where a run writes its messages and how to filter them.
+</GuideSection>
+
+## Metrics of a run
+
+<GuideSection id="metrics-of-a-run">
+The numbers each step writes for later comparison.
+</GuideSection>
+
+## Benchmark gates
+
+<GuideSection id="benchmark-gates">
+Checks of results against the stored numbers of a benchmark.
+</GuideSection>

@@ -5,8 +5,42 @@ sidebar:
   order: 2
 ---
 
-import GuideCapabilities from "../../../../components/GuideCapabilities.astro";
+import GuideSection from "../../../../components/GuideSection.astro";
 
 The detailed router works in windows, uses the pin access points and repairs violations found by the rule checker.
 
-<GuideCapabilities />
+## Detailed routing
+
+<GuideSection id="detailed-routing">
+Routing on tracks with rip-up and reroute.
+</GuideSection>
+
+## Pin access
+
+<GuideSection id="pin-access">
+Which access points a pin has.
+</GuideSection>
+
+## Search
+
+<GuideSection id="search">
+A maze search on dynamic tracks with access off the track.
+</GuideSection>
+
+## Negotiation
+
+<GuideSection id="negotiation">
+Cost per type of violation with decaying history, and what happens when a violation sticks or the run diverges.
+</GuideSection>
+
+## Stopping early
+
+<GuideSection id="stopping-early">
+A learned decision to stop.
+</GuideSection>
+
+## Parallel runs and hot spots
+
+<GuideSection id="parallel-runs-and-hot-spots">
+Partitions that alternate, and local re-route of dense areas.
+</GuideSection>

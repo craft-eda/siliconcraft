@@ -1,6 +1,6 @@
 //! The capability matrix `docs/capabilities.toml`, its generated page `/overview/capabilities/`
 //! and the data of the guide pages (`docs/site/generated/capabilities.json`). Each row names the
-//! guide page that covers it and has a status pill; the issue numbers are data for the
+//! guide section that covers it (`page#heading-id`) and has a status pill; the issue numbers are data for the
 //! maintainers and never appear on the page.
 
 use std::fmt::Write as _;
@@ -38,8 +38,9 @@ struct File {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Capability {
-    /// The guide page that covers the capability: its path under `guide/` without extension
-    /// (`synthesis/mapping`). Required; checked against the pages by `check_guides`.
+    /// The guide section that covers the capability: the path of its page under `guide/` without
+    /// extension, `#`, and the id of an H2 or H3 of the page (`synthesis/mapping#registers`).
+    /// Required; checked against the pages by `check_guides`.
     pub guide: Option<String>,
     pub name: String,
     pub need: String,
@@ -62,7 +63,7 @@ pub fn parse(text: &str) -> Result<Vec<Capability>> {
     for c in &file.capability {
         if c.guide.as_deref().is_none_or(|g| g.trim().is_empty()) {
             errors.push(format!(
-                "`{}` has no `guide`; write the path of its guide page, such as `synthesis/mapping`",
+                "`{}` has no `guide`; write its guide section, such as `synthesis/mapping#registers`",
                 c.name
             ));
         }
@@ -155,7 +156,86 @@ pub struct GuidePage {
     /// The path under `guide/` without extension: `getting-started`, `synthesis/mapping`.
     pub path: String,
     pub title: String,
+    /// The `description` of the front matter.
+    pub description: String,
     pub order: u32,
+    /// The H2 and H3 headings in the order of the page; a row names one of them.
+    pub headings: Vec<Heading>,
+}
+
+/// An H2 or H3 heading of a guide page with the anchor the site gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Heading {
+    /// 2 or 3.
+    pub level: u8,
+    pub id: String,
+    pub title: String,
+}
+
+/// The H2 and H3 headings of a page (front matter, code and HTML blocks skipped) with their ids.
+///
+/// The id is what `github-slugger` gives, which is what Astro and so Starlight use: lower case,
+/// every character that is not a letter, a digit, `_`, `-` or a space removed, each space a `-`,
+/// and a repeat gets `-1`, `-2` and so on. The slugger counts every heading of the page, from H1 to
+/// H6, in order. (Non-ASCII marks and symbols that the slugger keeps are dropped here; guide
+/// headings are ASCII.) The site test `slugify matches github-slugger` pins the rule to the real
+/// slugger, and `starlight-links-validator` checks every link to an id in the build.
+pub fn heading_ids(text: &str) -> Vec<Heading> {
+    use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+    let body = match text
+        .strip_prefix("---\n")
+        .and_then(|t| t.split_once("\n---\n"))
+    {
+        Some((_, body)) => body,
+        None => text,
+    };
+    let mut seen = std::collections::HashMap::new();
+    let mut out = Vec::new();
+    let mut open: Option<(HeadingLevel, String)> = None;
+    for event in Parser::new_ext(body, Options::empty()) {
+        match event {
+            Event::Start(Tag::Heading { level, .. }) => open = Some((level, String::new())),
+            Event::Text(t) | Event::Code(t) => {
+                if let Some((_, title)) = &mut open {
+                    title.push_str(&t);
+                }
+            }
+            Event::SoftBreak | Event::HardBreak => {
+                if let Some((_, title)) = &mut open {
+                    title.push(' ');
+                }
+            }
+            Event::End(TagEnd::Heading(_)) => {
+                if let Some((level, title)) = open.take() {
+                    let id = slug(&title, &mut seen);
+                    let level = level as u8;
+                    if level == 2 || level == 3 {
+                        out.push(Heading { level, id, title });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The slug of `github-slugger`, with its count of repeats in `seen`.
+fn slug(text: &str, seen: &mut std::collections::HashMap<String, u32>) -> String {
+    let base: String = text
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | ' '))
+        .map(|c| if c == ' ' { '-' } else { c })
+        .collect();
+    let mut id = base.clone();
+    while seen.contains_key(&id) {
+        let n = seen.entry(base.clone()).or_insert(0);
+        *n += 1;
+        id = format!("{base}-{n}");
+    }
+    seen.insert(id.clone(), 0);
+    id
 }
 
 /// A chapter of the guide: a folder with an `index.mdx`, or the root pages (`dir` empty).
@@ -180,10 +260,15 @@ fn guide_page(path: &Path, rel: String) -> Result<GuidePage> {
     if order == u32::MAX {
         bail!("{}: no `sidebar.order` in the front matter", path.display());
     }
+    let description = xtask::examples::front_key(&text, "description")
+        .map(|t| t.trim_matches('"').to_owned())
+        .unwrap_or_default();
     Ok(GuidePage {
         path: rel,
         title,
+        description,
         order,
+        headings: heading_ids(&text),
     })
 }
 
@@ -247,19 +332,47 @@ pub fn read_guide(dir: &Path) -> Result<Vec<GuideChapter>> {
     Ok(all)
 }
 
-/// Fails, naming each row, when a row's `guide` is not the path of a page of `chapters`.
+/// Splits a row's `guide` into the page and the heading id: `synthesis/mapping#registers`.
+fn split_guide(g: &str) -> (&str, Option<&str>) {
+    match g.split_once('#') {
+        Some((page, id)) => (page, Some(id)),
+        None => (g, None),
+    }
+}
+
+/// Fails, naming each row, when a row's `guide` is not `page#id` of an H2 or H3 of a page of
+/// `chapters`.
 pub fn check_guides(caps: &[Capability], chapters: &[GuideChapter]) -> Result<()> {
     let errors: Vec<String> = caps
         .iter()
         .filter_map(|c| {
             let g = c.guide.as_deref()?;
-            let found = chapters
+            let (page, id) = split_guide(g);
+            let Some(found) = chapters
                 .iter()
-                .any(|ch| ch.pages.iter().any(|p| p.path == g));
-            (!found).then(|| {
-                format!(
+                .flat_map(|ch| &ch.pages)
+                .find(|p| p.path == page)
+            else {
+                return Some(format!(
                     "`{}`: `guide` is `{g}`, which names no page under \
                      docs/site/src/content/docs/guide/",
+                    c.name
+                ));
+            };
+            let Some(id) = id else {
+                let example = found.headings.first().map_or("heading-id", |h| &h.id);
+                return Some(format!(
+                    "`{}`: `guide` is `{g}`; write the page and a heading id, such as `{page}#{example}`",
+                    c.name
+                ));
+            };
+            (!found
+                .headings
+                .iter()
+                .any(|h| matches!(h.level, 2 | 3) && h.id == id))
+            .then(|| {
+                format!(
+                    "`{}`: `guide` is `{g}`, but the page `{page}` has no H2 or H3 with the id `{id}`",
                     c.name
                 )
             })
@@ -271,33 +384,67 @@ pub fn check_guides(caps: &[Capability], chapters: &[GuideChapter]) -> Result<()
     Ok(())
 }
 
-/// The rows of one guide page, in file order.
-fn page_rows<'a>(caps: &'a [Capability], path: &str) -> Vec<&'a Capability> {
+/// The rows of one section (`page#id`), in file order.
+fn section_rows<'a>(caps: &'a [Capability], page: &str, id: &str) -> Vec<&'a Capability> {
+    let key = format!("{page}#{id}");
     caps.iter()
-        .filter(|c| c.guide.as_deref() == Some(path))
+        .filter(|c| c.guide.as_deref() == Some(key.as_str()))
         .collect()
 }
 
-/// The data of the guide pages: per page, in chapter and page order, its rows in file order.
-/// Every page is listed, with no rows when none covers it.
+/// The rows of one guide page: by section in the order of the headings, in file order inside a
+/// section, each with its section id.
+fn page_rows<'a>(caps: &'a [Capability], page: &'a GuidePage) -> Vec<(&'a str, &'a Capability)> {
+    page.headings
+        .iter()
+        .flat_map(|h| {
+            section_rows(caps, &page.path, &h.id)
+                .into_iter()
+                .map(move |c| (h.id.as_str(), c))
+        })
+        .collect()
+}
+
+fn row_json(c: &Capability) -> serde_json::Value {
+    serde_json::json!({
+        "name": c.name,
+        "need": c.need,
+        "status": c.status,
+        "note": c.note,
+        "own": c.own,
+    })
+}
+
+/// The data of the guide pages: per page, in chapter and page order, its description and its H2
+/// and H3 sections in the order of the page, each with its own rows in file order. Every page
+/// and every section is listed, with no rows when none covers it.
 pub fn guide_json(caps: &[Capability], chapters: &[GuideChapter]) -> Result<String> {
     let pages: Vec<serde_json::Value> = chapters
         .iter()
         .flat_map(|ch| &ch.pages)
         .map(|p| {
-            let rows: Vec<serde_json::Value> = page_rows(caps, &p.path)
-                .into_iter()
-                .map(|c| {
+            let sections: Vec<serde_json::Value> = p
+                .headings
+                .iter()
+                .map(|h| {
+                    let rows: Vec<serde_json::Value> = section_rows(caps, &p.path, &h.id)
+                        .into_iter()
+                        .map(row_json)
+                        .collect();
                     serde_json::json!({
-                        "name": c.name,
-                        "need": c.need,
-                        "status": c.status,
-                        "note": c.note,
-                        "own": c.own,
+                        "id": h.id,
+                        "level": h.level,
+                        "title": h.title,
+                        "rows": rows,
                     })
                 })
                 .collect();
-            serde_json::json!({ "page": p.path, "title": p.title, "rows": rows })
+            serde_json::json!({
+                "page": p.path,
+                "title": p.title,
+                "description": p.description,
+                "sections": sections,
+            })
         })
         .collect();
     Ok(serde_json::to_string_pretty(&serde_json::json!({ "pages": pages }))? + "\n")
@@ -378,16 +525,20 @@ this repository. The change that implements a capability sets its status.\n\n"
     out.push_str("</div>\n\n");
 
     for ch in chapters {
-        let rows: Vec<(&GuidePage, &Capability)> = ch
+        let rows: Vec<(&GuidePage, &str, &Capability)> = ch
             .pages
             .iter()
-            .flat_map(|p| page_rows(caps, &p.path).into_iter().map(move |c| (p, c)))
+            .flat_map(|p| {
+                page_rows(caps, p)
+                    .into_iter()
+                    .map(move |(id, c)| (p, id, c))
+            })
             .collect();
         if rows.is_empty() {
             continue;
         }
         let _ = writeln!(out, "## {}\n", cell(&ch.title));
-        let just_rows: Vec<&Capability> = rows.iter().map(|r| r.1).collect();
+        let just_rows: Vec<&Capability> = rows.iter().map(|r| r.2).collect();
         let n = counts(&just_rows);
         let _ = writeln!(
             out,
@@ -395,10 +546,10 @@ this repository. The change that implements a capability sets its status.\n\n"
             summary_with(rows.len(), &n, "span")
         );
         out.push_str("| Capability | Status | Note |\n|---|---|---|\n");
-        for (p, c) in rows {
+        for (p, id, c) in rows {
             let _ = writeln!(
                 out,
-                "| [{}](/guide/{}/){}<span class=\"cap-need\">{}</span> | {} | {} |",
+                "| [{}](/guide/{}/#{id}){}<span class=\"cap-need\">{}</span> | {} | {} |",
                 cell(&c.name).replace('[', "\\[").replace(']', "\\]"),
                 p.path,
                 if c.own {
@@ -587,14 +738,26 @@ pub fn splice_architectures(page: &str, table: &str) -> Result<String> {
 mod tests {
     use super::*;
 
-    const ROW: &str =
-        "[[capability]]\nguide = \"one/p\"\nname = \"N\"\nneed = \"Need\"\nreference = \"r\"\n";
+    const ROW: &str = "[[capability]]\nguide = \"one/p#alpha\"\nname = \"N\"\nneed = \"Need\"\nreference = \"r\"\n";
 
     fn gp(path: &str, order: u32) -> GuidePage {
         GuidePage {
             path: path.to_owned(),
             title: format!("Page {path}"),
+            description: format!("About {path}"),
             order,
+            headings: vec![
+                Heading {
+                    level: 2,
+                    id: "alpha".to_owned(),
+                    title: "Alpha".to_owned(),
+                },
+                Heading {
+                    level: 3,
+                    id: "beta".to_owned(),
+                    title: "Beta".to_owned(),
+                },
+            ],
         }
     }
 
@@ -677,11 +840,11 @@ mod tests {
                 "unknown field `area`",
             ),
             (
-                ROW.replace("guide = \"one/p\"\n", "") + "status = \"done\"\nissues = []",
+                ROW.replace("guide = \"one/p#alpha\"\n", "") + "status = \"done\"\nissues = []",
                 "`N` has no `guide`",
             ),
             (
-                ROW.replace("one/p", " ") + "status = \"done\"\nissues = []",
+                ROW.replace("one/p#alpha", " ") + "status = \"done\"\nissues = []",
                 "`N` has no `guide`",
             ),
         ];
@@ -708,10 +871,10 @@ mod tests {
     fn page_groups_by_chapter_in_order_links_rows_and_never_shows_issues() {
         let text = format!(
             "{ROW}status = \"done\"\nissues = [11]\nnote = \"ok\"\n\n\
-[[capability]]\nguide = \"two/r\"\nname = \"M\"\nneed = \"x | y\"\nreference = \"r\"\nstatus = \"in-progress\"\nissues = [42, 7]\n\n\
-[[capability]]\nguide = \"one/q\"\nname = \"L\"\nneed = \"z\"\nreference = \"r\"\nstatus = \"planned\"\nissues = [9]\n\n\
-[[capability]]\nguide = \"one/p\"\nname = \"K\"\nneed = \"k\"\nreference = \"r\"\nstatus = \"missing\"\nissues = [3]\n\n\
-[[capability]]\nguide = \"start\"\nname = \"S\"\nneed = \"s\"\nreference = \"r\"\nstatus = \"done\"\nissues = []\n"
+[[capability]]\nguide = \"two/r#alpha\"\nname = \"M\"\nneed = \"x | y\"\nreference = \"r\"\nstatus = \"in-progress\"\nissues = [42, 7]\n\n\
+[[capability]]\nguide = \"one/q#beta\"\nname = \"L\"\nneed = \"z\"\nreference = \"r\"\nstatus = \"planned\"\nissues = [9]\n\n\
+[[capability]]\nguide = \"one/p#beta\"\nname = \"K\"\nneed = \"k\"\nreference = \"r\"\nstatus = \"missing\"\nissues = [3]\n\n\
+[[capability]]\nguide = \"start#alpha\"\nname = \"S\"\nneed = \"s\"\nreference = \"r\"\nstatus = \"done\"\nissues = []\n"
         );
         let caps = parse(&text).unwrap();
         check_guides(&caps, &chapters()).unwrap();
@@ -734,62 +897,171 @@ mod tests {
         let (n, k, l) = (at("| [N]("), at("| [K]("), at("| [L]("));
         assert!(n < k && k < l && l < at("## Chapter Two"), "{page}");
         assert!(
-            page.contains("| [N](/guide/one/p/)<span class=\"cap-need\">Need</span> |"),
+            page.contains("| [N](/guide/one/p/#alpha)<span class=\"cap-need\">Need</span> |"),
             "{page}"
         );
-        assert!(page.contains("| [L](/guide/one/q/)<span"), "{page}");
-        assert!(page.contains("| [M](/guide/two/r/)<span"), "{page}");
+        assert!(page.contains("| [L](/guide/one/q/#beta)<span"), "{page}");
+        assert!(page.contains("| [M](/guide/two/r/#alpha)<span"), "{page}");
         assert!(page.contains("x \\| y"), "{page}");
         assert!(page.contains("data-level=\"in-progress\">in progress</span>"));
         assert!(page.contains("5 capabilities: done <span class=\"cov-n\">2</span> \u{b7} in progress <span class=\"cov-n\">1</span> \u{b7} planned <span class=\"cov-n\">1</span> \u{b7} missing <span class=\"cov-n\">1</span></p>"), "{page}");
         assert!(check_page("see #12").is_err());
     }
 
+    fn guide_error(rows: &str) -> String {
+        let caps = parse(&format!("{rows}status = \"done\"\nissues = []\n")).unwrap();
+        format!("{:#}", check_guides(&caps, &chapters()).unwrap_err())
+    }
+
+    fn row_with(guide: &str, name: &str) -> String {
+        format!(
+            "[[capability]]\nguide = \"{guide}\"\nname = \"{name}\"\nneed = \"n\"\nreference = \"r\"\n"
+        )
+    }
+
     #[test]
     fn a_guide_that_names_no_page_fails_with_the_row() {
-        let text = format!(
-            "{ROW}status = \"done\"\nissues = []\n\n[[capability]]\nguide = \"one/nope\"\nname = \"Lost row\"\nneed = \"n\"\nreference = \"r\"\nstatus = \"done\"\nissues = []\n"
-        );
-        let caps = parse(&text).unwrap();
-        let err = format!("{:#}", check_guides(&caps, &chapters()).unwrap_err());
+        let ok = row_with("one/p#alpha", "N");
+        let err = guide_error(&format!(
+            "{ok}status = \"done\"\nissues = []\n\n{}",
+            row_with("one/nope#alpha", "Lost row")
+        ));
         assert!(
-            err.contains("`Lost row`: `guide` is `one/nope`, which names no page"),
+            err.contains("`Lost row`: `guide` is `one/nope#alpha`, which names no page"),
             "{err}"
         );
         assert!(!err.contains("`N`"), "only the bad row is named: {err}");
         // A chapter folder or a chapter title is no page.
-        let text = text.replace("one/nope", "one");
+        let err = guide_error(&row_with("one#alpha", "Chapter row"));
+        assert!(
+            err.contains("`Chapter row`: `guide` is `one#alpha`"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_guide_that_names_no_heading_fails_with_the_row() {
+        let err = guide_error(&row_with("one/p#nope", "Lost row"));
+        assert!(
+            err.contains(
+                "`Lost row`: `guide` is `one/p#nope`, but the page `one/p` has no H2 or H3 with the id `nope`"
+            ),
+            "{err}"
+        );
+        // A page alone names no section.
+        let err = guide_error(&row_with("one/p", "Bare row"));
+        assert!(
+            err.contains("`Bare row`: `guide` is `one/p`; write the page and a heading id, such as `one/p#alpha`"),
+            "{err}"
+        );
+        // The id is whole and exact: no prefix, no other case, no H4.
+        for bad in [
+            "one/p#alph",
+            "one/p#Alpha",
+            "one/p#",
+            "#alpha",
+            "one/p#alpha#beta",
+        ] {
+            let err = guide_error(&row_with(bad, "R"));
+            assert!(
+                err.contains(&format!("`R`: `guide` is `{bad}`")),
+                "{bad}: {err}"
+            );
+        }
+        // Both H2 and H3 are good.
+        let ok = format!(
+            "{}status = \"done\"\nissues = []\n\n{}status = \"done\"\nissues = []\n",
+            row_with("one/p#alpha", "A"),
+            row_with("one/p#beta", "B")
+        );
+        check_guides(&parse(&ok).unwrap(), &chapters()).unwrap();
+        // A heading of level 4 is not offered by the page, so it cannot be named.
+        let mut deep = chapters();
+        deep[1].pages[0].headings.push(Heading {
+            level: 4,
+            id: "gamma".to_owned(),
+            title: "Gamma".to_owned(),
+        });
         let err = format!(
             "{:#}",
-            check_guides(&parse(&text).unwrap(), &chapters()).unwrap_err()
+            check_guides(
+                &parse(&format!(
+                    "{}status = \"done\"\nissues = []\n",
+                    row_with("one/p#gamma", "Deep")
+                ))
+                .unwrap(),
+                &deep
+            )
+            .unwrap_err()
         );
-        assert!(err.contains("`guide` is `one`"), "{err}");
+        assert!(err.contains("no H2 or H3 with the id `gamma`"), "{err}");
+    }
+
+    /// The expected ids are what `github-slugger` (the slugger of the site) gives, one slugger
+    /// per page, in the order of the headings, H1 and H4 to H6 included.
+    #[test]
+    fn heading_ids_follow_the_slug_rule_of_the_site() {
+        let text = "---\ntitle: T\n---\n\nimport X from \"y\";\n\n# One\n\n\
+## Registers\n\n<GuideSection id=\"registers\">\n## Not a heading\n</GuideSection>\n\n\
+### Registers\n\n#### Registers\n\n## Registers\n\n```sh\n## in code\n```\n\n\
+## Don't care: a (small) [test]\n\n## A & B, or C/D?\n\n## `Code` and Under_score 3D\n\n\
+## Registers-1\n\n## C++ 1.0\n\n## x - y\n\n## \u{dc}ber caf\u{e9}\n";
+        let got: Vec<(u8, String, String)> = heading_ids(text)
+            .into_iter()
+            .map(|h| (h.level, h.id, h.title))
+            .collect();
+        let want = [
+            (2, "registers", "Registers"),
+            (3, "registers-1", "Registers"),
+            // h4 takes registers-2
+            (2, "registers-3", "Registers"),
+            (2, "dont-care-a-small-test", "Don't care: a (small) [test]"),
+            (2, "a--b-or-cd", "A & B, or C/D?"),
+            (2, "code-and-under_score-3d", "Code and Under_score 3D"),
+            (2, "registers-1-1", "Registers-1"),
+            (2, "c-10", "C++ 1.0"),
+            (2, "x---y", "x - y"),
+            (2, "\u{fc}ber-caf\u{e9}", "\u{dc}ber caf\u{e9}"),
+        ];
+        let want: Vec<(u8, String, String)> = want
+            .iter()
+            .map(|(l, i, t)| (*l, (*i).to_owned(), (*t).to_owned()))
+            .collect();
+        assert_eq!(got, want);
     }
 
     #[test]
     fn guide_json_lists_every_page_with_its_rows_in_file_order() {
         let text = format!(
             "{ROW}status = \"done\"\nissues = []\nnote = \"ok\"\nown = true\n\n\
-[[capability]]\nguide = \"two/r\"\nname = \"M\"\nneed = \"m\"\nreference = \"r\"\nstatus = \"planned\"\nissues = [4]\n\n\
-[[capability]]\nguide = \"one/p\"\nname = \"K\"\nneed = \"k\"\nreference = \"r\"\nstatus = \"missing\"\nissues = [3]\n"
+[[capability]]\nguide = \"two/r#alpha\"\nname = \"M\"\nneed = \"m\"\nreference = \"r\"\nstatus = \"planned\"\nissues = [4]\n\n\
+[[capability]]\nguide = \"one/p#beta\"\nname = \"K\"\nneed = \"k\"\nreference = \"r\"\nstatus = \"missing\"\nissues = [3]\n\n\
+[[capability]]\nguide = \"one/p#alpha\"\nname = \"J\"\nneed = \"j\"\nreference = \"r\"\nstatus = \"planned\"\nissues = [2]\n"
         );
         let caps = parse(&text).unwrap();
         let json = guide_json(&caps, &chapters()).unwrap();
-        let row = |name: &str, need: &str, status: &str, note: &str, own: bool| serde_json::json!({"name": name, "need": need, "status": status, "note": note, "own": own});
+        let row = |name: &str, need: &str, status: &str, note: Option<&str>, own: bool| serde_json::json!({"name": name, "need": need, "status": status, "note": note, "own": own});
+        let section = |id: &str, level: u8, title: &str, rows: Vec<serde_json::Value>| serde_json::json!({"id": id, "level": level, "title": title, "rows": rows});
+        let page = |path: &str, alpha: Vec<serde_json::Value>, beta: Vec<serde_json::Value>| {
+            serde_json::json!({
+                "page": path,
+                "title": format!("Page {path}"),
+                "description": format!("About {path}"),
+                "sections": [section("alpha", 2, "Alpha", alpha), section("beta", 3, "Beta", beta)],
+            })
+        };
+        // Rows come in the order of the headings, then of the file: N and J are under alpha,
+        // K under beta, although J comes last in the file.
         let expected = serde_json::json!({"pages": [
-            {"page": "start", "title": "Page start", "rows": []},
-            {"page": "one/p", "title": "Page one/p", "rows": [
-                row("N", "Need", "done", "ok", true),
-                row("K", "k", "missing", "", false),
-            ]},
-            {"page": "one/q", "title": "Page one/q", "rows": []},
-            {"page": "two/r", "title": "Page two/r", "rows": [row("M", "m", "planned", "", false)]},
-            {"page": "two/empty", "title": "Page two/empty", "rows": []},
+            page("start", vec![], vec![]),
+            page("one/p", vec![
+                row("N", "Need", "done", Some("ok"), true),
+                row("J", "j", "planned", None, false),
+            ], vec![row("K", "k", "missing", None, false)]),
+            page("one/q", vec![], vec![]),
+            page("two/r", vec![row("M", "m", "planned", None, false)], vec![]),
+            page("two/empty", vec![], vec![]),
         ]});
-        // A row without a note has `null`, not an empty string.
-        let mut expected = expected;
-        expected["pages"][1]["rows"][1]["note"] = serde_json::Value::Null;
-        expected["pages"][3]["rows"][0]["note"] = serde_json::Value::Null;
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&json).unwrap(),
             expected,
@@ -853,7 +1125,7 @@ mod tests {
         let text = format!("{ROW}status = \"done\"\nissues = []\nown = true\n");
         let page = page(&parse(&text).unwrap(), &chapters(), "MARK");
         assert!(
-            page.contains("| [N](/guide/one/p/) <span class=\"cap-own\""),
+            page.contains("| [N](/guide/one/p/#alpha) <span class=\"cap-own\""),
             "{page}"
         );
         assert!(
@@ -945,7 +1217,8 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .map(|p| p["rows"].as_array().unwrap().len())
+            .flat_map(|p| p["sections"].as_array().unwrap())
+            .map(|s| s["rows"].as_array().unwrap().len())
             .sum();
         assert_eq!(rows, caps.len(), "every row is on exactly one page");
     }

@@ -1,7 +1,8 @@
 ---
-// The list of the pages of a chapter with their number of capabilities by status, as plain HTML.
-// The chapter comes from the URL (`/guide/<chapter>/`).
-import { chapterPages, loadCapabilities, statusCounts } from "../lib/guide-capabilities.ts";
+// The table of contents of a chapter, as plain HTML: each page with its description and its H2
+// headings, each with the status pill of its rows. The chapter comes from the URL
+// (`/guide/<chapter>/`).
+import { chapterPages, labelOf, loadCapabilities, statusOf } from "../lib/guide-capabilities.ts";
 
 const chapter = Astro.url.pathname.replace(/^\/guide\//, "").replace(/\/+$/, "");
 const pages = chapterPages(loadCapabilities(), chapter);
@@ -9,25 +10,24 @@ const pages = chapterPages(loadCapabilities(), chapter);
 
 <ul class="guide-pages">
   {
-    pages.map((p) => {
-      const counts = statusCounts(p.rows);
-      return (
-        <li>
-          <a href={`/guide/${p.page}/`}>{p.title}</a>
-          <span class="cov-summary not-content">
-            {p.rows.length === 0 ? (
-              "not available yet"
-            ) : (
-              <Fragment>
-                {`${p.rows.length} ${p.rows.length === 1 ? "capability" : "capabilities"}`}
-                {counts.map((c, i) => (
-                  <Fragment>{`${i === 0 ? ": " : " \u00b7 "}${c.label} `}<span class="cov-n">{c.n}</span></Fragment>
-                ))}
-              </Fragment>
-            )}
-          </span>
-        </li>
-      );
-    })
+    pages.map((p) => (
+      <li>
+        <a href={`/guide/${p.page}/`}>{p.title}</a>
+        <span class="guide-page-desc">{p.description}</span>
+        <ul class="guide-toc">
+          {p.sections
+            .filter((s) => s.level === 2)
+            .map((s) => {
+              const status = statusOf(p.sections, s.id);
+              return (
+                <li>
+                  <a href={`/guide/${p.page}/#${s.id}`}>{s.title}</a>
+                  {status && <span class={`cap-pill cap-${status}`} data-level={status}>{labelOf(status)}</span>}
+                </li>
+              );
+            })}
+        </ul>
+      </li>
+    ))
   }
 </ul>

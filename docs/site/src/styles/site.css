@@ -244,29 +244,61 @@
   white-space: nowrap;
 }
 
-/* The box "What works today" at the end of a guide page, and the page list of a chapter. The
-   rows use the capability classes above. */
-.guide-caps {
-  margin-block: 2rem 1rem;
-  padding: 0.5rem 1rem 0.25rem;
-  border: 1px solid var(--sl-color-hairline);
-  border-radius: 0.5rem;
-}
-.sl-markdown-content .guide-caps-title {
-  margin-block: 0.5rem 0.75rem;
-  font-size: var(--sl-text-lg);
-}
-.guide-caps table {
-  display: table;
-  width: 100%;
-}
-.guide-caps table td:first-child {
-  min-width: 10rem;
-}
-.guide-pages .cov-summary {
-  display: inline;
-  margin: 0 0 0 0.5em;
+/* The body of a guide section (the line of scope, the marker "Not written yet" and the rows of the
+   heading), the pill on a heading and the table of contents of a chapter. The pills are the
+   capability pills above, so both themes use the same colours. */
+.guide-todo {
+  display: inline-block;
+  margin-block: 0.25rem 0.5rem;
+  padding: 0 0.5em;
+  border: 1px dashed var(--sl-color-gray-3);
+  border-radius: 0.25rem;
   color: var(--sl-color-gray-2);
+  font-size: var(--sl-text-xs);
+}
+.sl-markdown-content .guide-rows {
+  margin: 0.25rem 0 1rem;
+  padding: 0;
+  list-style: none;
+  font-size: var(--sl-text-sm);
+}
+.sl-markdown-content .guide-rows li {
+  margin: 0;
+  padding-block: 0.2rem;
+  border-top: 1px solid var(--sl-color-hairline);
+}
+.guide-row-name {
+  margin-inline-end: 0.5em;
+  font-weight: 600;
+}
+.guide-rows .cap-pill,
+.guide-rows .cap-own {
+  margin-inline-end: 0.5em;
+}
+.guide-row-note {
+  display: block;
+  color: var(--sl-color-gray-2);
+}
+/* The word of a heading pill comes from its attribute, so the heading text stays the plain name. */
+.guide-heading-pill {
+  margin-inline-start: 0.6em;
+  vertical-align: middle;
+  font-family: var(--sl-font);
+  font-weight: 400;
+}
+.guide-heading-pill::before {
+  content: attr(data-label);
+}
+.guide-pages .guide-page-desc {
+  display: block;
+  color: var(--sl-color-gray-2);
+}
+.sl-markdown-content .guide-toc {
+  margin-block: 0.25rem 1rem;
+  font-size: var(--sl-text-sm);
+}
+.guide-toc .cap-pill {
+  margin-inline-start: 0.5em;
 }
 
 /* Interactive figures (React islands). The static render is the figure at its default

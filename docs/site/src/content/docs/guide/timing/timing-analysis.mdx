@@ -5,8 +5,108 @@ sidebar:
   order: 1
 ---
 
-import GuideCapabilities from "../../../../components/GuideCapabilities.astro";
+import GuideSection from "../../../../components/GuideSection.astro";
 
 The timer builds a levelised graph of the netlist, computes arrival, required time and slack and reports paths and histograms.
 
-<GuideCapabilities />
+## The timing graph
+
+<GuideSection id="the-timing-graph">
+A levelised graph built from a netlist.
+</GuideSection>
+
+## Delays
+
+<GuideSection id="delays">
+Cell delay from tables and a fitted estimate.
+</GuideSection>
+
+### Wire delay and driver model
+
+<GuideSection id="wire-delay-and-driver-model">
+Elmore delay and an effective-capacitance driver.
+</GuideSection>
+
+### Current-source models
+
+<GuideSection id="current-source-models">
+Delay from current-source data.
+</GuideSection>
+
+### Learned acceleration
+
+<GuideSection id="learned-acceleration">
+A model that speeds up delay calculation.
+</GuideSection>
+
+## Slack and checks
+
+<GuideSection id="slack-and-checks">
+Arrival, required time and slack.
+</GuideSection>
+
+### Recovery, removal and pulse width
+
+<GuideSection id="recovery-removal-and-pulse-width">
+Checks beside setup and hold.
+</GuideSection>
+
+### Tri-state buses
+
+<GuideSection id="tri-state-buses">
+Timing across tri-state drivers.
+</GuideSection>
+
+## Clocks in the analysis
+
+<GuideSection id="clocks-in-the-analysis">
+Propagated clocks and common-path pessimism removal.
+</GuideSection>
+
+## Incremental timing
+
+<GuideSection id="incremental-timing">
+Updating after an edit.
+</GuideSection>
+
+### Subgraph what-if
+
+<GuideSection id="subgraph-what-if">
+Timing a part of the graph and reconciling it.
+</GuideSection>
+
+## Signal integrity
+
+<GuideSection id="signal-integrity">
+Crosstalk delay and noise.
+</GuideSection>
+
+### Windowed analysis
+
+<GuideSection id="windowed-analysis">
+Limiting the analysis to switching windows.
+</GuideSection>
+
+## Paths and reports
+
+<GuideSection id="paths-and-reports">
+Path reports and slack histograms.
+</GuideSection>
+
+### Path-based analysis
+
+<GuideSection id="path-based-analysis">
+Timing a path rather than a graph node.
+</GuideSection>
+
+## Speed and use by optimisers
+
+<GuideSection id="speed-and-use-by-optimisers">
+Timing data that steers other steps.
+</GuideSection>
+
+### GPU propagation
+
+<GuideSection id="gpu-propagation">
+Propagating arrival times on a GPU.
+</GuideSection>

@@ -5,8 +5,90 @@ sidebar:
   order: 2
 ---
 
-import GuideCapabilities from "../../../../components/GuideCapabilities.astro";
+import GuideSection from "../../../../components/GuideSection.astro";
 
 A clock tree is built from the clock root to the sinks under limits on slew and capacitance, then refined with the timer.
 
-<GuideCapabilities />
+## The clock tree record
+
+<GuideSection id="the-clock-tree-record">
+A tree as data: adopt, remove and report.
+</GuideSection>
+
+## Checking and building
+
+<GuideSection id="checking-and-building">
+Checking a tree and building one.
+</GuideSection>
+
+## Light clock trees
+
+<GuideSection id="light-clock-trees">
+Reduced trees for early estimates.
+</GuideSection>
+
+### Reduced effort
+
+<GuideSection id="reduced-effort">
+A cheap tree for early clock power.
+</GuideSection>
+
+### Trial trees in placement
+
+<GuideSection id="trial-trees-in-placement">
+A tree built while the placement still changes.
+</GuideSection>
+
+## Full clock tree synthesis
+
+<GuideSection id="full-clock-tree-synthesis">
+Balanced trees by merging segments or an H-tree.
+</GuideSection>
+
+### Sink clustering
+
+<GuideSection id="sink-clustering">
+Clusters within the electrical limits, repaired after a change.
+</GuideSection>
+
+## Skew
+
+<GuideSection id="skew">
+Latency differences set on purpose.
+</GuideSection>
+
+### Linear-programming schedule
+
+<GuideSection id="linear-programming-schedule">
+Latencies from a linear program with a robustness search.
+</GuideSection>
+
+### Gradient sweep schedule
+
+<GuideSection id="gradient-sweep-schedule">
+Latencies from a sweep on the clock graph.
+</GuideSection>
+
+### Hold and power objectives
+
+<GuideSection id="hold-and-power-objectives">
+Schedules that weigh hold and clock power, with undo.
+</GuideSection>
+
+### Relocation and resizing
+
+<GuideSection id="relocation-and-resizing">
+Moving and resizing cells after construction.
+</GuideSection>
+
+### Clock and data together
+
+<GuideSection id="clock-and-data-together">
+Concurrent optimisation of both.
+</GuideSection>
+
+## After synthesis
+
+<GuideSection id="after-synthesis">
+Tree changes that follow toggle rates.
+</GuideSection>

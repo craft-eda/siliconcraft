@@ -5,8 +5,60 @@ sidebar:
   order: 1
 ---
 
-import GuideCapabilities from "../../../../components/GuideCapabilities.astro";
+import GuideSection from "../../../../components/GuideSection.astro";
 
 A kit is the set of library and technology files of one process. The tool compiles them once into a library that every step reads.
 
-<GuideCapabilities />
+## Cell libraries
+
+<GuideSection id="cell-libraries">
+What a library holds and how the tool reads it.
+</GuideSection>
+
+### Reading Liberty
+
+<GuideSection id="reading-liberty">
+Tables, power data, timing arcs, buses and bundles.
+</GuideSection>
+
+### Compiled libraries
+
+<GuideSection id="compiled-libraries">
+The binary, hashed library with fitted delay models.
+</GuideSection>
+
+### Preparing the delay model
+
+<GuideSection id="preparing-the-delay-model">
+Slew, arc grouping, conditional arcs and defensive checks on library data.
+</GuideSection>
+
+## Technology data
+
+<GuideSection id="technology-data">
+Layers, sites and cells of the process.
+</GuideSection>
+
+### Reading LEF
+
+<GuideSection id="reading-lef">
+Layers, sites, macros and abstract geometry, vias and rules.
+</GuideSection>
+
+### Wire RC of the layers
+
+<GuideSection id="wire-rc-of-the-layers">
+Resistance and capacitance per layer as a library build input.
+</GuideSection>
+
+## Technology kits and reference flows
+
+<GuideSection id="technology-kits-and-reference-flows">
+Test kits for several nodes and the flow that belongs to each.
+</GuideSection>
+
+## Cells the tool must not touch
+
+<GuideSection id="cells-the-tool-must-not-touch">
+Dont-use and dont-touch marks on library cells and instances.
+</GuideSection>

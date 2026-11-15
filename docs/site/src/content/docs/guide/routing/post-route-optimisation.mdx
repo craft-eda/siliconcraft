@@ -5,8 +5,30 @@ sidebar:
   order: 5
 ---
 
-import GuideCapabilities from "../../../../components/GuideCapabilities.astro";
+import GuideSection from "../../../../components/GuideSection.astro";
 
 After routing, the netlist and the wires change in small steps and the result is checked again.
 
-<GuideCapabilities />
+## Timing closure after routing
+
+<GuideSection id="timing-closure-after-routing">
+Fixing timing with routes in place.
+</GuideSection>
+
+### Phased cycles
+
+<GuideSection id="phased-cycles">
+Rounds of change and route.
+</GuideSection>
+
+## Crosstalk repair
+
+<GuideSection id="crosstalk-repair">
+Spacing changes that reduce coupling.
+</GuideSection>
+
+## Via ladders
+
+<GuideSection id="via-ladders">
+Extra vias on nets where via resistance matters.
+</GuideSection>

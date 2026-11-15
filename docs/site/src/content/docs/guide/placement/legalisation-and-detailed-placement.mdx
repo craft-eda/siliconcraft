@@ -5,8 +5,84 @@ sidebar:
   order: 3
 ---
 
-import GuideCapabilities from "../../../../components/GuideCapabilities.astro";
+import GuideSection from "../../../../components/GuideSection.astro";
 
 Legalisation moves each cell onto a row site without overlap. Detailed placement then swaps and reorders cells to shorten wires.
 
-<GuideCapabilities />
+## Legalisation
+
+<GuideSection id="legalisation">
+Moving cells to legal sites with least displacement.
+</GuideSection>
+
+### Mixed-height cells
+
+<GuideSection id="mixed-height-cells">
+Cells of several row heights.
+</GuideSection>
+
+### Gaps and rules
+
+<GuideSection id="gaps-and-rules">
+Gap-based legalisation that follows the rules and rolls back.
+</GuideSection>
+
+### Colour and diffusion
+
+<GuideSection id="colour-and-diffusion">
+Legal positions under colour and diffusion rules.
+</GuideSection>
+
+### Hybrid rows and self-check
+
+<GuideSection id="hybrid-rows-and-self-check">
+A legaliser that checks its own result.
+</GuideSection>
+
+### Parallel legalisation
+
+<GuideSection id="parallel-legalisation">
+Splitting the work over threads and machines.
+</GuideSection>
+
+## Detailed placement
+
+<GuideSection id="detailed-placement">
+Swaps, reordering and matching to shorten wirelength.
+</GuideSection>
+
+### One engine for both
+
+<GuideSection id="one-engine-for-both">
+Legalising and optimising together.
+</GuideSection>
+
+## Spacing, padding and neighbours
+
+<GuideSection id="spacing-padding-and-neighbours">
+Rules between neighbouring cells.
+</GuideSection>
+
+### Neighbourhood patterns
+
+<GuideSection id="neighbourhood-patterns">
+Legality by pattern of the neighbours.
+</GuideSection>
+
+### Fillers
+
+<GuideSection id="fillers">
+Repairing gaps that no filler fits.
+</GuideSection>
+
+### Pin access
+
+<GuideSection id="pin-access">
+Refinement that keeps pins reachable.
+</GuideSection>
+
+## Placement and legalisation together
+
+<GuideSection id="placement-and-legalisation-together">
+Timing-driven placement that sees the legaliser.
+</GuideSection>

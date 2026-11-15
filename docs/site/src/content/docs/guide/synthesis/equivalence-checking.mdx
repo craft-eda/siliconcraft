@@ -5,8 +5,48 @@ sidebar:
   order: 8
 ---
 
-import GuideCapabilities from "../../../../components/GuideCapabilities.astro";
+import GuideSection from "../../../../components/GuideSection.astro";
 
 The tool checks its own passes and compares the RTL with a netlist. Proofs come from external solvers and are checked by independent proof checkers.
 
-<GuideCapabilities />
+## Checks inside the tool
+
+<GuideSection id="checks-inside-the-tool">
+SAT sweeping on the design in memory.
+</GuideSection>
+
+## RTL against the frontend
+
+<GuideSection id="rtl-against-the-frontend">
+The frontend result against the frozen word-level netlist.
+</GuideSection>
+
+## RTL against a netlist
+
+<GuideSection id="rtl-against-a-netlist">
+The source against the gate-level result.
+</GuideSection>
+
+## Proofs and certificates
+
+<GuideSection id="proofs-and-certificates">
+External solvers prove, and a split checker checks the proofs.
+</GuideSection>
+
+## Checks around optimisation
+
+<GuideSection id="checks-around-optimisation">
+A checkpoint around each optimisation region and the provenance of its changes.
+</GuideSection>
+
+## AIGER files
+
+<GuideSection id="aiger-files">
+Reading and writing the exchange format of the proofs.
+</GuideSection>
+
+## Fuzzing the flow
+
+<GuideSection id="fuzzing-the-flow">
+Differential tests of the whole synthesis flow.
+</GuideSection>

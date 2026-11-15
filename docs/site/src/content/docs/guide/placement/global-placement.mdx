@@ -5,8 +5,150 @@ sidebar:
   order: 1
 ---
 
-import GuideCapabilities from "../../../../components/GuideCapabilities.astro";
+import GuideSection from "../../../../components/GuideSection.astro";
 
 The global placer spreads the cells to minimise wirelength under a density target, with optional timing weights and congestion handling.
 
-<GuideCapabilities />
+## The placement model
+
+<GuideSection id="the-placement-model">
+Cells, nets and positions, the exact wirelength and the legality checker.
+</GuideSection>
+
+### Benchmark gate
+
+<GuideSection id="benchmark-gate">
+Wirelength and legality on the ISPD 2005 benchmarks.
+</GuideSection>
+
+## The solver
+
+<GuideSection id="the-solver">
+Nesterov descent on a smooth wirelength with an electrostatic density.
+</GuideSection>
+
+### Wirelength model
+
+<GuideSection id="wirelength-model">
+Weighted-average wirelength and its schedule.
+</GuideSection>
+
+### Density model
+
+<GuideSection id="density-model">
+Electrostatic density, fillers and overflow, and how the target density follows the run.
+</GuideSection>
+
+### Preconditioning
+
+<GuideSection id="preconditioning">
+Scaling the gradient with second-order data.
+</GuideSection>
+
+### Constraints and objectives
+
+<GuideSection id="constraints-and-objectives">
+Hard constraints and ordered objectives.
+</GuideSection>
+
+## Effort and starting point
+
+<GuideSection id="effort-and-starting-point">
+How long a run takes and where it starts.
+</GuideSection>
+
+### Incremental placement
+
+<GuideSection id="incremental-placement">
+Starting from an earlier placement.
+</GuideSection>
+
+### Coarse placement
+
+<GuideSection id="coarse-placement">
+A fast placement for estimates and floorplan search.
+</GuideSection>
+
+### Temporary bounds
+
+<GuideSection id="temporary-bounds">
+Limiting cells to a window for one run.
+</GuideSection>
+
+## Macros, regions and fences
+
+<GuideSection id="macros-regions-and-fences">
+Mixed-size designs and constrained cells.
+</GuideSection>
+
+### Region and fence constraints
+
+<GuideSection id="region-and-fence-constraints">
+Cells confined to a region.
+</GuideSection>
+
+### Corner blockages
+
+<GuideSection id="corner-blockages">
+Staged handling of blocked corners.
+</GuideSection>
+
+## Timing-driven placement
+
+<GuideSection id="timing-driven-placement">
+Shortening the nets that limit the clock period.
+</GuideSection>
+
+### Net weights
+
+<GuideSection id="net-weights">
+Timing and clock terms in the wirelength.
+</GuideSection>
+
+### Buffer-aware delay
+
+<GuideSection id="buffer-aware-delay">
+Delay models that expect buffering, and the stages that use them.
+</GuideSection>
+
+### Timing objective
+
+<GuideSection id="timing-objective">
+A differentiable timing term tied to the main timer.
+</GuideSection>
+
+### Net-class models
+
+<GuideSection id="net-class-models">
+Different delay models per class of net.
+</GuideSection>
+
+## Routability
+
+<GuideSection id="routability">
+Keeping the placement routable.
+</GuideSection>
+
+### Demand and capacity
+
+<GuideSection id="demand-and-capacity">
+Wire-demand map and routing capacity of a placement.
+</GuideSection>
+
+### Cell inflation
+
+<GuideSection id="cell-inflation">
+Growing cells where congestion is high.
+</GuideSection>
+
+### Routing demand term
+
+<GuideSection id="routing-demand-term">
+A router inside the placer.
+</GuideSection>
+
+### Rewiring
+
+<GuideSection id="rewiring">
+Swapping equivalent inputs to relieve congestion.
+</GuideSection>

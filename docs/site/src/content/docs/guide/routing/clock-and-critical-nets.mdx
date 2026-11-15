@@ -5,8 +5,36 @@ sidebar:
   order: 3
 ---
 
-import GuideCapabilities from "../../../../components/GuideCapabilities.astro";
+import GuideSection from "../../../../components/GuideSection.astro";
 
 Some nets need wider wires, other layers or earlier routing.
 
-<GuideCapabilities />
+## Timing-driven routing
+
+<GuideSection id="timing-driven-routing">
+Routes that follow slack.
+</GuideSection>
+
+### Guarded rerouting
+
+<GuideSection id="guarded-rerouting">
+A reroute is kept only if timing holds.
+</GuideSection>
+
+### Layer assignment by slack
+
+<GuideSection id="layer-assignment-by-slack">
+Critical nets on faster layers.
+</GuideSection>
+
+## Crosstalk-aware routing
+
+<GuideSection id="crosstalk-aware-routing">
+Routes that avoid long parallel runs.
+</GuideSection>
+
+## Non-default rules
+
+<GuideSection id="non-default-rules">
+Wider or farther-spaced routes.
+</GuideSection>

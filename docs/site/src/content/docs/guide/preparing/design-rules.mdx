@@ -5,8 +5,24 @@ sidebar:
   order: 4
 ---
 
-import GuideCapabilities from "../../../../components/GuideCapabilities.astro";
+import GuideSection from "../../../../components/GuideSection.astro";
 
 Rules come from the technology files and from limits on transition, capacitance and fanout. Steps read them, and checks report violations.
 
-<GuideCapabilities />
+## Electrical limits
+
+<GuideSection id="electrical-limits">
+Maximum transition, capacitance and fanout.
+</GuideSection>
+
+## Routing rules from the technology
+
+<GuideSection id="routing-rules-from-the-technology">
+Rule properties, minimum size and cut, non-default and antenna rules.
+</GuideSection>
+
+## Reading the rule report
+
+<GuideSection id="reading-the-rule-report">
+How violations are listed.
+</GuideSection>

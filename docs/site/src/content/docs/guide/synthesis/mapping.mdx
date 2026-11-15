@@ -5,8 +5,162 @@ sidebar:
   order: 4
 ---
 
-import GuideCapabilities from "../../../../components/GuideCapabilities.astro";
+import GuideSection from "../../../../components/GuideSection.astro";
 
 The mapper covers the logic with library cells under an area and delay cost. It also maps registers, and places tie cells for constants.
 
-<GuideCapabilities />
+## How the mapper chooses cells
+
+<GuideSection id="how-the-mapper-chooses-cells">
+Cuts of the network matched to library cells under an area and delay cost.
+</GuideSection>
+
+### Comparing covers
+
+<GuideSection id="comparing-covers">
+Slack-weighted and scale-normalised choice between covers.
+</GuideSection>
+
+### Four-way multiplexer cells
+
+<GuideSection id="four-way-multiplexer-cells">
+Using wide multiplexer cells in the cover.
+</GuideSection>
+
+### Multi-output cells
+
+<GuideSection id="multi-output-cells">
+Adders and compressors as single matches.
+</GuideSection>
+
+### Restricting the candidate cells
+
+<GuideSection id="restricting-the-candidate-cells">
+Subsets of the library per run, and cells analysed in advance.
+</GuideSection>
+
+## Timing during mapping
+
+<GuideSection id="timing-during-mapping">
+How delay is estimated while cells are chosen.
+</GuideSection>
+
+### Estimates before mapping
+
+<GuideSection id="estimates-before-mapping">
+Area and timing of the generic netlist.
+</GuideSection>
+
+### Delay of unsized cells
+
+<GuideSection id="delay-of-unsized-cells">
+Family delay models and a sink-count load.
+</GuideSection>
+
+### Trial placement
+
+<GuideSection id="trial-placement">
+A quick placement that gives wire lengths to the mapper.
+</GuideSection>
+
+### Placement-informed cost
+
+<GuideSection id="placement-informed-cost">
+Using positions in the cost of a cover.
+</GuideSection>
+
+### Sizing and buffering
+
+<GuideSection id="sizing-and-buffering">
+Load-aware sizes and a light buffer pass.
+</GuideSection>
+
+### Physical-aware mapping
+
+<GuideSection id="physical-aware-mapping">
+Mapping and restructuring with wire data.
+</GuideSection>
+
+## Registers
+
+<GuideSection id="registers">
+Mapping flops and latches onto library registers.
+</GuideSection>
+
+### Relaxing constraints
+
+<GuideSection id="relaxing-constraints">
+Stages of looser matching when no cell fits.
+</GuideSection>
+
+### Comparing candidates
+
+<GuideSection id="comparing-candidates">
+Pluggable power and area comparison of register cells.
+</GuideSection>
+
+### Re-binding and sizing
+
+<GuideSection id="re-binding-and-sizing">
+Changing a register cell during optimisation.
+</GuideSection>
+
+## Constants
+
+<GuideSection id="constants">
+Cells that hold a constant.
+</GuideSection>
+
+### Tie cell insertion
+
+<GuideSection id="tie-cell-insertion">
+Constants get tie cells.
+</GuideSection>
+
+### Tie cell splitting
+
+<GuideSection id="tie-cell-splitting">
+A tie cell is split by load, before or after placement.
+</GuideSection>
+
+## After mapping
+
+<GuideSection id="after-mapping">
+Changes to a mapped netlist.
+</GuideSection>
+
+### Polarity assignment
+
+<GuideSection id="polarity-assignment">
+Choosing the polarity of signals with slew in view.
+</GuideSection>
+
+### Complex-gate merging
+
+<GuideSection id="complex-gate-merging">
+Merging cones into complex gates.
+</GuideSection>
+
+### Incremental re-mapping
+
+<GuideSection id="incremental-re-mapping">
+Re-mapping critical logic after timing.
+</GuideSection>
+
+### Rewiring and inverter pushing
+
+<GuideSection id="rewiring-and-inverter-pushing">
+Moving nets between equivalent signals.
+</GuideSection>
+
+## Staged synthesis
+
+<GuideSection id="staged-synthesis">
+Area first, then timing, with partitions and re-entry.
+</GuideSection>
+
+## Quality tracking
+
+<GuideSection id="quality-tracking">
+Benchmarks and the numbers kept per change.
+</GuideSection>

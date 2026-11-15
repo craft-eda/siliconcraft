@@ -5,8 +5,54 @@ sidebar:
   order: 4
 ---
 
-import GuideCapabilities from "../../../../components/GuideCapabilities.astro";
+import GuideSection from "../../../../components/GuideSection.astro";
 
 A macro is placed once and stays fixed for the later steps.
 
-<GuideCapabilities />
+## Manual placement
+
+<GuideSection id="manual-placement">
+Fixing a macro at a position and an orientation.
+</GuideSection>
+
+## Automatic placement
+
+<GuideSection id="automatic-placement">
+Searching positions for all macros.
+</GuideSection>
+
+### Seeded search
+
+<GuideSection id="seeded-search">
+A deterministic search from a given start.
+</GuideSection>
+
+### Seed and regularity in the cost
+
+<GuideSection id="seed-and-regularity-in-the-cost">
+A cost that prefers a given seed and regular arrangements.
+</GuideSection>
+
+### Congestion and channels
+
+<GuideSection id="congestion-and-channels">
+Space between macros adjusted for routing.
+</GuideSection>
+
+## Legalising macros
+
+<GuideSection id="legalising-macros">
+Moving macros to legal positions with the least displacement.
+</GuideSection>
+
+## Exploring floorplans
+
+<GuideSection id="exploring-floorplans">
+Searching and ranking many floorplans.
+</GuideSection>
+
+### Learned evaluation
+
+<GuideSection id="learned-evaluation">
+A model scores and retrieves floorplans.
+</GuideSection>

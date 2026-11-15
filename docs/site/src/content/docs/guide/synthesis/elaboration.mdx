@@ -5,8 +5,84 @@ sidebar:
   order: 1
 ---
 
-import GuideCapabilities from "../../../../components/GuideCapabilities.astro";
+import GuideSection from "../../../../components/GuideSection.astro";
 
 The front end reads RTL and builds the word-level form of the design. The lowering then builds the bit-level form.
 
-<GuideCapabilities />
+## Reading SystemVerilog
+
+<GuideSection id="reading-systemverilog">
+Parsing and elaborating a design.
+</GuideSection>
+
+### Language coverage
+
+<GuideSection id="language-coverage">
+Which constructs of the standard the frontend supports.
+</GuideSection>
+
+## Other source languages
+
+<GuideSection id="other-source-languages">
+Frontends beside SystemVerilog.
+</GuideSection>
+
+## The frontend worker
+
+<GuideSection id="the-frontend-worker">
+A sandboxed process reads the sources.
+</GuideSection>
+
+## Ports and buses
+
+<GuideSection id="ports-and-buses">
+Pad wires and shared buses.
+</GuideSection>
+
+### Inout ports and pad wires
+
+<GuideSection id="inout-ports-and-pad-wires">
+Inout ports that only connect.
+</GuideSection>
+
+### Tri-state buses
+
+<GuideSection id="tri-state-buses">
+Several drivers on one bus.
+</GuideSection>
+
+## Lowering to words
+
+<GuideSection id="lowering-to-words">
+From the syntax tree to the word-level netlist.
+</GuideSection>
+
+### Compare, shift and indexing
+
+<GuideSection id="compare-shift-and-indexing">
+When an operator stays an operator and when it becomes gates.
+</GuideSection>
+
+### Decoders and array reads
+
+<GuideSection id="decoders-and-array-reads">
+Decoded reads of an array, and sharing of decoders.
+</GuideSection>
+
+### Constant arrays
+
+<GuideSection id="constant-arrays">
+Constant arrays as read-only memory logic.
+</GuideSection>
+
+### Selectors
+
+<GuideSection id="selectors">
+Multiplexers and their congestion.
+</GuideSection>
+
+### Wide generic cells
+
+<GuideSection id="wide-generic-cells">
+N-ary cells across a whole bus.
+</GuideSection>

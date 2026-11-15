@@ -5,8 +5,174 @@ sidebar:
   order: 2
 ---
 
-import GuideCapabilities from "../../../../components/GuideCapabilities.astro";
+import GuideSection from "../../../../components/GuideSection.astro";
 
 These steps change the netlist on a placement to meet the design rules and the timing: buffers, resizing and delay cells.
 
-<GuideCapabilities />
+## Buffering
+
+<GuideSection id="buffering">
+Inserting buffers on long and heavily loaded nets.
+</GuideSection>
+
+### High-fanout nets before placement
+
+<GuideSection id="high-fanout-nets-before-placement">
+Buffering with cleanup ahead of placement.
+</GuideSection>
+
+### Buffer trees
+
+<GuideSection id="buffer-trees">
+Clustering sinks and searching buffer states.
+</GuideSection>
+
+### Design-rule repair
+
+<GuideSection id="design-rule-repair">
+Repair per class of violation, with timing-protected variants.
+</GuideSection>
+
+### Load-delay model
+
+<GuideSection id="load-delay-model">
+A delay model that accounts for later buffering.
+</GuideSection>
+
+### Router in the loop
+
+<GuideSection id="router-in-the-loop">
+Using global routing results in buffering.
+</GuideSection>
+
+## Sizing and threshold voltage
+
+<GuideSection id="sizing-and-threshold-voltage">
+Choosing cell sizes and threshold classes.
+</GuideSection>
+
+### Greedy sizer
+
+<GuideSection id="greedy-sizer">
+Modes, weights and acceptance of the sizer.
+</GuideSection>
+
+### Candidate cache
+
+<GuideSection id="candidate-cache">
+Candidates computed once per footprint class.
+</GuideSection>
+
+### Move cost and acceptance
+
+<GuideSection id="move-cost-and-acceptance">
+Area, leakage and delay in one cost, with thresholds per technology.
+</GuideSection>
+
+### Register sizing
+
+<GuideSection id="register-sizing">
+Dedicated passes for registers.
+</GuideSection>
+
+### Threshold-voltage budget
+
+<GuideSection id="threshold-voltage-budget">
+A limit on low-threshold cells and the classes allowed per pass.
+</GuideSection>
+
+### Reinforcement-learning hook
+
+<GuideSection id="reinforcement-learning-hook">
+A learned policy proposes sizes.
+</GuideSection>
+
+## Hold repair
+
+<GuideSection id="hold-repair">
+Fixing hold violations.
+</GuideSection>
+
+## Area and leakage recovery
+
+<GuideSection id="area-and-leakage-recovery">
+Giving back area and leakage where slack allows.
+</GuideSection>
+
+### Interleaved rounds
+
+<GuideSection id="interleaved-rounds">
+Sequential and combinational recovery in turn.
+</GuideSection>
+
+### Hot-spot recovery
+
+<GuideSection id="hot-spot-recovery">
+Recovery limited to a region.
+</GuideSection>
+
+## Restructuring and relocation
+
+<GuideSection id="restructuring-and-relocation">
+Changes beyond sizing.
+</GuideSection>
+
+### Placement-aware restructuring
+
+<GuideSection id="placement-aware-restructuring">
+Cone changes that are verified and rolled back if illegal.
+</GuideSection>
+
+### Relocation
+
+<GuideSection id="relocation">
+Moving cells and registers for timing.
+</GuideSection>
+
+### Layer promotion
+
+<GuideSection id="layer-promotion">
+Moving nets to faster layers.
+</GuideSection>
+
+## The optimisation loop
+
+<GuideSection id="the-optimisation-loop">
+Moves, their order and their commit.
+</GuideSection>
+
+### Recipes
+
+<GuideSection id="recipes">
+Data-driven passes with option profiles, uphill moves and a reduced profile.
+</GuideSection>
+
+### Ranking and commit
+
+<GuideSection id="ranking-and-commit">
+Ranking moves, committing in batches and rolling back.
+</GuideSection>
+
+### Stopping
+
+<GuideSection id="stopping">
+Improvement-rate stop, escalation and a last relaxed pass.
+</GuideSection>
+
+### Move filtering
+
+<GuideSection id="move-filtering">
+Dropping moves that cannot be legalised.
+</GuideSection>
+
+## Timing during repair
+
+<GuideSection id="timing-during-repair">
+Timing data that steers the moves.
+</GuideSection>
+
+### Prediction
+
+<GuideSection id="prediction">
+Learned criticality and corrected slack.
+</GuideSection>

@@ -5,8 +5,36 @@ sidebar:
   order: 5
 ---
 
-import GuideCapabilities from "../../../../components/GuideCapabilities.astro";
+import GuideSection from "../../../../components/GuideSection.astro";
 
 A clock gate stops the clock of registers that do not change. This page covers how the tool treats clock-gate cells and enables.
 
-<GuideCapabilities />
+## Inferring clock gates
+
+<GuideSection id="inferring-clock-gates">
+Finding registers that can share a gated clock.
+</GuideSection>
+
+## Gating styles
+
+<GuideSection id="gating-styles">
+Several gating forms, merged, expanded or collapsed.
+</GuideSection>
+
+## Cloning, merging and relocation
+
+<GuideSection id="cloning-merging-and-relocation">
+Reshaping gates as the design changes.
+</GuideSection>
+
+## Latency before clock tree synthesis
+
+<GuideSection id="latency-before-clock-tree-synthesis">
+Estimating the latency of a gate and inheriting exceptions.
+</GuideSection>
+
+## Operand isolation
+
+<GuideSection id="operand-isolation">
+Gating the inputs of datapath logic.
+</GuideSection>

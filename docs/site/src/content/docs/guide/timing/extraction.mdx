@@ -5,8 +5,90 @@ sidebar:
   order: 3
 ---
 
-import GuideCapabilities from "../../../../components/GuideCapabilities.astro";
+import GuideSection from "../../../../components/GuideSection.astro";
 
 Extraction turns wires into resistance and capacitance for the timer.
 
-<GuideCapabilities />
+## Wire trees
+
+<GuideSection id="wire-trees">
+Steiner trees for the nets.
+</GuideSection>
+
+## Estimating RC from placement
+
+<GuideSection id="estimating-rc-from-placement">
+Layer RC on the trees of a placed design.
+</GuideSection>
+
+### Early estimates
+
+<GuideSection id="early-estimates">
+Fanout-adaptive wire estimate and scalar derating.
+</GuideSection>
+
+### Layers in estimates
+
+<GuideSection id="layers-in-estimates">
+Layer distribution, capacity and delay-driven promotion.
+</GuideSection>
+
+### Learned estimates
+
+<GuideSection id="learned-estimates">
+A model for unrouted nets.
+</GuideSection>
+
+## Calibration against routed results
+
+<GuideSection id="calibration-against-routed-results">
+Scaling per layer to match routed data.
+</GuideSection>
+
+### Binned calibration
+
+<GuideSection id="binned-calibration">
+Calibration by length and fanout.
+</GuideSection>
+
+### Recalibration
+
+<GuideSection id="recalibration">
+Updating the estimator as results arrive, with diagnostics.
+</GuideSection>
+
+## Extraction from routed shapes
+
+<GuideSection id="extraction-from-routed-shapes">
+Full extraction with coupling.
+</GuideSection>
+
+### Reduction and read-back
+
+<GuideSection id="reduction-and-read-back">
+Reducing parasitics and reading them back.
+</GuideSection>
+
+### Incremental extraction
+
+<GuideSection id="incremental-extraction">
+Partitions that extract in parallel and update.
+</GuideSection>
+
+## SPEF
+
+<GuideSection id="spef">
+The parasitic exchange format.
+</GuideSection>
+
+### Writing SPEF
+
+<GuideSection id="writing-spef">
+Writing the extracted parasitics.
+</GuideSection>
+
+### Reading SPEF
+
+<GuideSection id="reading-spef">
+Reading parasitics from a file.
+</GuideSection>

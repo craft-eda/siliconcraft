@@ -7,6 +7,7 @@ import starlightLinksValidator from "starlight-links-validator";
 import { fileURLToPath } from "node:url";
 import { citations } from "./src/plugins/citations.ts";
 import { codeLinks } from "./src/plugins/codes.ts";
+import { guidePills } from "./src/plugins/guide-pills.ts";
 import { math } from "./src/plugins/math.ts";
 import { guideSidebar } from "./src/lib/guide-tree.ts";
 
@@ -33,6 +34,7 @@ export default defineConfig({
     citations({ file: fileURLToPath(new URL("../references.toml", import.meta.url)) }),
     codeLinks({ file: fileURLToPath(new URL("./generated/codes.json", import.meta.url)) }),
     math(),
+    guidePills(),
     starlight({
       title: "SiliconCraft",
       logo: { src: "../../assets/app-icon/siliconcraft.svg", replacesTitle: false },

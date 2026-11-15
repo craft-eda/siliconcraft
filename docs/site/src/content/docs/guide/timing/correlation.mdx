@@ -5,8 +5,90 @@ sidebar:
   order: 4
 ---
 
-import GuideCapabilities from "../../../../components/GuideCapabilities.astro";
+import GuideSection from "../../../../components/GuideSection.astro";
 
 Correlation measures how well an early estimate agrees with a later result or a reference tool.
 
-<GuideCapabilities />
+## Reference flows
+
+<GuideSection id="reference-flows">
+An external timer and an external place-and-route flow as references.
+</GuideSection>
+
+## Correlation framework
+
+<GuideSection id="correlation-framework">
+Comparing estimates with the reference.
+</GuideSection>
+
+### Calibrating delay estimates
+
+<GuideSection id="calibrating-delay-estimates">
+Fitting estimates to placed and routed results.
+</GuideSection>
+
+### Sweeps in estimation mode
+
+<GuideSection id="sweeps-in-estimation-mode">
+Calibration by sweeping settings.
+</GuideSection>
+
+## Predictive models
+
+<GuideSection id="predictive-models">
+Models that predict delay and slack.
+</GuideSection>
+
+### Corner and threshold sets
+
+<GuideSection id="corner-and-threshold-sets">
+Model sets per corner and threshold class, with a fallback.
+</GuideSection>
+
+### Scalers
+
+<GuideSection id="scalers">
+Calibration scalers of a model.
+</GuideSection>
+
+### Variation
+
+<GuideSection id="variation">
+Prediction under variation.
+</GuideSection>
+
+### Accuracy self-check
+
+<GuideSection id="accuracy-self-check">
+A model checks its own error.
+</GuideSection>
+
+### Model selection
+
+<GuideSection id="model-selection">
+Choosing the model per task.
+</GuideSection>
+
+### Pre-route delay
+
+<GuideSection id="pre-route-delay">
+A learned estimator before routing.
+</GuideSection>
+
+### Task-specific estimators
+
+<GuideSection id="task-specific-estimators">
+Estimators trained for one use.
+</GuideSection>
+
+## Post-route slack in a run
+
+<GuideSection id="post-route-slack-in-a-run">
+Predicting the slack after routing during the run.
+</GuideSection>
+
+## Estimation fidelity
+
+<GuideSection id="estimation-fidelity">
+Stages of increasing accuracy.
+</GuideSection>

@@ -5,8 +5,66 @@ sidebar:
   order: 7
 ---
 
-import GuideCapabilities from "../../../../components/GuideCapabilities.astro";
+import GuideSection from "../../../../components/GuideSection.astro";
 
 The workstation shows a design served by `sc serve`. It only shows what the commands compute.
 
-<GuideCapabilities />
+## The workstation
+
+<GuideSection id="the-workstation">
+The layout view, path inspector and histograms.
+</GuideSection>
+
+## Serving a design
+
+<GuideSection id="serving-a-design">
+How a design reaches the viewer.
+</GuideSection>
+
+### Tile pyramid
+
+<GuideSection id="tile-pyramid">
+A design is drawn once into tiles that the viewer loads on demand.
+</GuideSection>
+
+### Technology layers
+
+<GuideSection id="technology-layers">
+Pins, obstructions, wires and vias in the tiles.
+</GuideSection>
+
+### Command service
+
+<GuideSection id="command-service">
+Tiles, inspection and live commands over HTTP.
+</GuideSection>
+
+## Live view of a running flow
+
+<GuideSection id="live-view-of-a-running-flow">
+Exporting a design to a viewer while a flow runs.
+</GuideSection>
+
+## Timing paths and histograms
+
+<GuideSection id="timing-paths-and-histograms">
+Paths of a served checkpoint in the viewer.
+</GuideSection>
+
+## Clock tree debugger
+
+<GuideSection id="clock-tree-debugger">
+A timing diagram, a cut of a tree and the tree on the canvas.
+</GuideSection>
+
+## Rule check markers
+
+<GuideSection id="rule-check-markers">
+Running the rule check and showing its markers.
+</GuideSection>
+
+## Headless rendering
+
+<GuideSection id="headless-rendering">
+Rendering views without a window, for golden images.
+</GuideSection>

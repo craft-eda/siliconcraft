@@ -5,8 +5,30 @@ sidebar:
   order: 6
 ---
 
-import GuideCapabilities from "../../../../components/GuideCapabilities.astro";
+import GuideSection from "../../../../components/GuideSection.astro";
 
 Power intent says which parts of a design run on which supply and how they switch.
 
-<GuideCapabilities />
+## Power domains in the database
+
+<GuideSection id="power-domains-in-the-database">
+Domains and voltage areas as database objects.
+</GuideSection>
+
+## Reading a power intent file
+
+<GuideSection id="reading-a-power-intent-file">
+The UPF reader.
+</GuideSection>
+
+## Constants that break power intent
+
+<GuideSection id="constants-that-break-power-intent">
+Trimming results of constant propagation that cross a domain or restriction.
+</GuideSection>
+
+## Checking power intent
+
+<GuideSection id="checking-power-intent">
+Reports on domains, crossings and cells.
+</GuideSection>

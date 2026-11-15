@@ -5,8 +5,72 @@ sidebar:
   order: 1
 ---
 
-import GuideCapabilities from "../../../../components/GuideCapabilities.astro";
+import GuideSection from "../../../../components/GuideSection.astro";
 
 A command is one step with typed parameters. A flow is a tree of named steps that runs, resumes and reports as one unit.
 
-<GuideCapabilities />
+## Running a command
+
+<GuideSection id="running-a-command">
+Every command has a typed signature, a generated command line and built-in help.
+</GuideSection>
+
+## Flows and steps
+
+<GuideSection id="flows-and-steps">
+A flow is a tree of named steps that can be resumed and run in part.
+</GuideSection>
+
+### Enabling and disabling steps
+
+<GuideSection id="enabling-and-disabling-steps">
+Knobs switch steps on and off without changing the flow file.
+</GuideSection>
+
+### Running part of a flow
+
+<GuideSection id="running-part-of-a-flow">
+A window of the step tree, hooks and inserted steps.
+</GuideSection>
+
+## Watching a run
+
+<GuideSection id="watching-a-run">
+The terminal view of a run, an interactive session and watch mode.
+</GuideSection>
+
+## Automation
+
+<GuideSection id="automation">
+Driving the tool from scripts and agents.
+</GuideSection>
+
+### Python and MCP
+
+<GuideSection id="python-and-mcp">
+Calling commands from Python and from agent tools.
+</GuideSection>
+
+### Tcl scripts
+
+<GuideSection id="tcl-scripts">
+Running existing Tcl scripts against the command set.
+</GuideSection>
+
+## Fast estimation mode
+
+<GuideSection id="fast-estimation-mode">
+The same engines with reduced effort for early numbers.
+</GuideSection>
+
+## Learned models and the assistant
+
+<GuideSection id="learned-models-and-the-assistant">
+Training and using models inside the tool, and asking questions of the documentation.
+</GuideSection>
+
+## Stability of commands and formats
+
+<GuideSection id="stability-of-commands-and-formats">
+What stays fixed between releases.
+</GuideSection>

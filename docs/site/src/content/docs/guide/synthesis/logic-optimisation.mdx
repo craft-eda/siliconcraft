@@ -5,8 +5,180 @@ sidebar:
   order: 2
 ---
 
-import GuideCapabilities from "../../../../components/GuideCapabilities.astro";
+import GuideSection from "../../../../components/GuideSection.astro";
 
 The optimiser rewrites the bit-level logic, removes registers that nothing reads and checks every result.
 
-<GuideCapabilities />
+## Word-level optimisation
+
+<GuideSection id="word-level-optimisation">
+Simplifying the design before it becomes bits.
+</GuideSection>
+
+### Simplification sweeps
+
+<GuideSection id="simplification-sweeps">
+Forward and backward passes over words.
+</GuideSection>
+
+### Verified, undoable transforms
+
+<GuideSection id="verified-undoable-transforms">
+Each word-level change is checked and can be rolled back.
+</GuideSection>
+
+## The bit-level network
+
+<GuideSection id="the-bit-level-network">
+The two-input graph the optimiser works on, and its verifier.
+</GuideSection>
+
+## Technology-independent optimisation
+
+<GuideSection id="technology-independent-optimisation">
+Rewriting the generic network for fewer nodes and levels.
+</GuideSection>
+
+### Constants and dead logic
+
+<GuideSection id="constants-and-dead-logic">
+Sweeps driven by constants, with clock-gate bookkeeping.
+</GuideSection>
+
+### Resubstitution on mapped logic
+
+<GuideSection id="resubstitution-on-mapped-logic">
+Using input patterns that cannot occur.
+</GuideSection>
+
+### Acceptance and passes
+
+<GuideSection id="acceptance-and-passes">
+Window size, minimum gain and repeated passes.
+</GuideSection>
+
+### One cost over mixed logic
+
+<GuideSection id="one-cost-over-mixed-logic">
+Comparing generic and mapped logic with one measure.
+</GuideSection>
+
+## Timing-driven restructuring
+
+<GuideSection id="timing-driven-restructuring">
+Moves on the cone of a late path.
+</GuideSection>
+
+### Cone extraction
+
+<GuideSection id="cone-extraction">
+Which part of the network a move sees.
+</GuideSection>
+
+### Collapse and decomposition
+
+<GuideSection id="collapse-and-decomposition">
+Sum-of-products collapse ordered by arrival time.
+</GuideSection>
+
+### Depth reduction
+
+<GuideSection id="depth-reduction">
+Majority graphs, factor pulling and level pulling.
+</GuideSection>
+
+### Driver duplication
+
+<GuideSection id="driver-duplication">
+Copying a driver to split a load.
+</GuideSection>
+
+### Mux and XOR trees
+
+<GuideSection id="mux-and-xor-trees">
+Rebuilding trees in arrival order.
+</GuideSection>
+
+### Learned gating of moves
+
+<GuideSection id="learned-gating-of-moves">
+A model decides which transforms to try.
+</GuideSection>
+
+## Registers
+
+<GuideSection id="registers">
+Optimisation of sequential elements.
+</GuideSection>
+
+### Unread registers
+
+<GuideSection id="unread-registers">
+Removing registers that nothing reads.
+</GuideSection>
+
+### Constant and equivalent registers
+
+<GuideSection id="constant-and-equivalent-registers">
+Detecting them and sweeping the sequential logic.
+</GuideSection>
+
+### Merging and replication
+
+<GuideSection id="merging-and-replication">
+Merging, replicating and recognising shift registers.
+</GuideSection>
+
+### Retiming
+
+<GuideSection id="retiming">
+Moving registers across logic.
+</GuideSection>
+
+## Schedule and engines
+
+<GuideSection id="schedule-and-engines">
+How the moves are ordered.
+</GuideSection>
+
+### Engine portfolio
+
+<GuideSection id="engine-portfolio">
+The set of optimisation engines.
+</GuideSection>
+
+### Staged schedule
+
+<GuideSection id="staged-schedule">
+Stages with their own objectives and move sets.
+</GuideSection>
+
+## Large designs
+
+<GuideSection id="large-designs">
+Splitting and caching so work scales with the change.
+</GuideSection>
+
+### Partitions
+
+<GuideSection id="partitions">
+Parallel optimisation of parts with a deterministic merge.
+</GuideSection>
+
+### Result caches
+
+<GuideSection id="result-caches">
+Reusing the result of a window already seen.
+</GuideSection>
+
+### Back-annotation
+
+<GuideSection id="back-annotation">
+Keeping the link from netlist to network between passes.
+</GuideSection>
+
+## Across hierarchy
+
+<GuideSection id="across-hierarchy">
+Optimising over module boundaries.
+</GuideSection>

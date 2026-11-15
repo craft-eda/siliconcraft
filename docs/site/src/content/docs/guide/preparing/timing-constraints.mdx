@@ -5,8 +5,54 @@ sidebar:
   order: 3
 ---
 
-import GuideCapabilities from "../../../../components/GuideCapabilities.astro";
+import GuideSection from "../../../../components/GuideSection.astro";
 
 The constraints say what the design must meet. They are read as data and resolved against the design.
 
-<GuideCapabilities />
+## Reading an SDC file
+
+<GuideSection id="reading-an-sdc-file">
+Which commands the reader supports and which it reports.
+</GuideSection>
+
+## Writing constraints
+
+<GuideSection id="writing-constraints">
+Writing resolved constraints back to a file.
+</GuideSection>
+
+## Constraints against the design
+
+<GuideSection id="constraints-against-the-design">
+Resolving names, objects and patterns to the netlist.
+</GuideSection>
+
+## Clocks
+
+<GuideSection id="clocks">
+Clock definitions as they reach the analysis.
+</GuideSection>
+
+### Clock transition and path segments
+
+<GuideSection id="clock-transition-and-path-segments">
+Transition at a clock pin and segments for internal pins.
+</GuideSection>
+
+## Input and output delays
+
+<GuideSection id="input-and-output-delays">
+Delays relative to a clock and the latency they carry.
+</GuideSection>
+
+## Exceptions and case analysis
+
+<GuideSection id="exceptions-and-case-analysis">
+False paths, multicycle paths, delay limits, path groups and constants.
+</GuideSection>
+
+## Constraints after netlist edits
+
+<GuideSection id="constraints-after-netlist-edits">
+Keeping constraints valid when a step changes the netlist.
+</GuideSection>

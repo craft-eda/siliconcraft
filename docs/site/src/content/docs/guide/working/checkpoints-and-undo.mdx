@@ -5,8 +5,36 @@ sidebar:
   order: 3
 ---
 
-import GuideCapabilities from "../../../../components/GuideCapabilities.astro";
+import GuideSection from "../../../../components/GuideSection.astro";
 
 A checkpoint holds the whole design with a hash. A session undoes and redoes whole commands.
 
-<GuideCapabilities />
+## Checkpoints at every step
+
+<GuideSection id="checkpoints-at-every-step">
+Each step writes a hashed checkpoint that a later run can resume from.
+</GuideSection>
+
+## Resuming a run
+
+<GuideSection id="resuming-a-run">
+How a run decides which steps to repeat.
+</GuideSection>
+
+## Undo and redo in a session
+
+<GuideSection id="undo-and-redo-in-a-session">
+Whole-command undo and redo of a design in memory.
+</GuideSection>
+
+## Named checkpoints
+
+<GuideSection id="named-checkpoints">
+Keeping a checkpoint under a name, in several formats.
+</GuideSection>
+
+## Format stability and migration
+
+<GuideSection id="format-stability-and-migration">
+Reading checkpoints written by an older version.
+</GuideSection>
