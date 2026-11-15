@@ -218,10 +218,11 @@ fn a_failed_run_changes_nothing_and_names_its_code() {
     for (p, want) in cases {
         let e = run(&reg, "floorplan.init", &mut ctx, p).unwrap_err();
         assert_eq!(e.code().as_str(), want, "{}", e.message);
+        assert_eq!(ctx.db.snapshot().epoch, epoch, "{want} changed the design");
     }
     // A pad that is placed over the core.
     place(&mut ctx, "pad0", (60_000, 60_000), PlaceStatus::Placed);
-    let epoch = ctx.db.snapshot().epoch.max(epoch);
+    let epoch = ctx.db.snapshot().epoch;
     let e = run(&reg, "floorplan.init", &mut ctx, args()).unwrap_err();
     assert_eq!(e.code().as_str(), "FLP0076", "{}", e.message);
     assert!(ctx.db.snapshot().design.die.is_none());

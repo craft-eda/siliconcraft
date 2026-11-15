@@ -159,6 +159,10 @@ pub const CORE_TOO_SMALL: Code = Code::error("FLP0075");
 pub const PAD_IN_CORE: Code = Code::error("FLP0076");
 /// The design has pad instances that the plan leaves outside the core.
 pub const PADS: Code = Code::note("FLP0077");
+/// A trial placement leaves the pad instances out.
+pub const PADS_TRIAL: Code = Code::note("FLP0078");
+/// A placed pad instance is not inside the die.
+pub const PAD_OUTSIDE_DIE: Code = Code::error("FLP0079");
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -202,9 +206,19 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "Pad instances are fixed outside the core. A pad that is already placed (for example by a DEF) must not overlap the core, which the rows would otherwise run under. The message names the first pad, the core and the number of such pads. Severity: error.",
     },
     CodeInfo {
+        code: PADS_TRIAL,
+        summary: "a trial placement leaves the pad instances out",
+        explanation: "The trial floorplan of `place.trial` and the wire model `trial` has no pad ring: the pad instances of the design get no object, and the pins of their nets are left out of the wirelength. The message gives the number. Severity: note.",
+    },
+    CodeInfo {
+        code: PAD_OUTSIDE_DIE,
+        summary: "a placed pad instance is not inside the die",
+        explanation: "A pad instance that is already placed (for example by a DEF) must lie inside the die with its whole outline, turned as it is placed. The message names the pad, its outline and the die. Severity: error.",
+    },
+    CodeInfo {
         code: PADS,
         summary: "pad instances stay outside the core",
-        explanation: "The design has instances of pad masters. `floorplan.init` adds nothing of them to the area of the core and does not place them; placement never moves a pad. The message gives the number. Severity: note.",
+        explanation: "The design has instances of pad masters. `floorplan.init` adds nothing of them to the area of the core and does not place them; a pad must be placed before placement, which never moves it and refuses an unplaced one (`PLC0002`). The message gives the number. Severity: note.",
     },
     CodeInfo {
         code: MACRO_UNKNOWN,
@@ -304,7 +318,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: MACRO,
         summary: "the design has an instance of a master that is not a row-based standard cell and not accepted",
-        explanation: "An instance of a pad, cover or ring master needs a floorplan with pad placement, which this command does not make, and an instance of a block master needs the `macros` parameter (`movable` or `fixed`). Their area is not left out silently. Remove such instances from the netlist before this step, set `macros` for blocks, or floorplan the design in a flow that places them. Severity: error.",
+        explanation: "An instance of a cover or ring master is not a row-based cell and is not accepted, and an instance of a block master needs the `macros` parameter (`movable` or `fixed`). Their area is not left out silently. Remove such instances from the netlist before this step, or set `macros` for blocks. Instances of pad masters are accepted (`FLP0077`). Severity: error.",
     },
     CodeInfo {
         code: HIERARCHICAL,

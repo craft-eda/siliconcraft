@@ -2,6 +2,7 @@
 //! The explicit die and core of `init` and its pad instances.
 
 use sc_core::geom::{Orient, Point, Rect};
+use sc_core::names::NameLookup as _;
 use sc_db::library::MasterClass;
 use sc_db::{Db, MasterRef, PlaceStatus};
 
@@ -301,7 +302,7 @@ fn pads_add_no_area_and_give_a_note() {
         .unwrap();
     assert_eq!(
         note.message,
-        "2 pad instances stay outside the core and add nothing to its area; the I/O steps place them and placement never moves them"
+        "2 pad instances stay outside the core and add nothing to its area; a pad must be placed before placement, which never moves it and refuses an unplaced one (PLC0002)"
     );
 }
 
@@ -335,6 +336,70 @@ fn a_placed_pad_over_the_core_is_flp0076() {
             "pad instance pad0 at (30, 60) overlaps the core [40, 40, 140, 150] DBU; 1 such pads; pads sit outside the core"
         );
     }
+}
+
+/// `pad0` of a design with one unplaced pad, placed at `at` turned as `orient`.
+fn pad_turned(at: Point, orient: Orient) -> Db {
+    let mut db = with_pads(&[None]);
+    let mut t = db.begin();
+    let pad = sc_core::id::InstId::new(
+        (0..t.design().insts.len())
+            .find(|&i| t.design().name(*t.design().insts.name.get(i)) == "pad0")
+            .unwrap(),
+    );
+    t.place(pad, at, orient, PlaceStatus::Placed).unwrap();
+    let _ = t.commit("turn");
+    db
+}
+
+#[test]
+fn a_sideways_pad_uses_its_turned_outline() {
+    // The pad is 20 by 30; turned it is 30 by 20. At (15, 60) it ends at x = 35 upright, clear
+    // of the core that starts at 40, and at x = 45 turned, over it.
+    let upright = plan(&pad_turned(p(15, 60), Orient::N), &explicit()).unwrap();
+    assert_eq!(upright.fixed_pads.len(), 1);
+    let (c, m) = code(plan(&pad_turned(p(15, 60), Orient::W), &explicit()));
+    assert_eq!(c, "FLP0076");
+    assert!(
+        m.starts_with("pad instance pad0 at (15, 60) overlaps"),
+        "{m}"
+    );
+}
+
+#[test]
+fn a_placed_pad_outside_the_die_is_flp0079() {
+    // The die is 200 by 200; the upright pad of 20 by 30 at (190, 60) ends at x = 210.
+    for at in [p(190, 60), p(100, 180), p(-5, 60)] {
+        let db = pad_turned(at, Orient::N);
+        let (c, m) = code(plan(&db, &explicit()));
+        assert_eq!(c, "FLP0079", "{at:?}: {m}");
+        assert!(
+            m.contains("is not inside the die [0, 0, 200, 200] DBU"),
+            "{m}"
+        );
+    }
+    // A turned pad is judged turned: 30 wide at x = 175 ends at 205, upright it ends at 195.
+    assert!(plan(&pad_turned(p(175, 60), Orient::N), &explicit()).is_ok());
+    assert_eq!(
+        code(plan(&pad_turned(p(175, 60), Orient::W), &explicit())).0,
+        "FLP0079"
+    );
+}
+
+#[test]
+fn a_core_narrower_than_a_site_has_no_nearest_core() {
+    let db = design(unit(), "c4", 4, 0);
+    // 41 to 49 holds no whole site of 10 DBU.
+    let p = InitParams {
+        core_um: Some([0.041, 0.04, 0.049, 0.15]),
+        ..explicit()
+    };
+    let (c, m) = code(plan(&db, &p));
+    assert_eq!(c, "FLP0074");
+    assert!(
+        m.ends_with("no core inside it holds a whole site and a whole row"),
+        "{m}"
+    );
 }
 
 #[test]

@@ -1392,7 +1392,7 @@ note = "flow/platforms/asap7/config.mk at commit d4559fcdd0b460bada482e3f91d36c3
 authors = ["The OpenROAD Project"]
 title = "OpenROAD: initial floorplanning, user guide"
 url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/ifp/README.md"
-note = "src/ifp/README.md at commit 6556255d82c707820dd400e9b8cf331b378b735e (the pin of nix/openroad-rev.nix): initialize_floorplan takes -utilization (percentage, double in (0, 100]), -aspect_ratio (default 1.0, floats [0, 1.0]), -core_space and -site; make_tracks with no layer argument makes tracks for every layer, from the LEF technology pitch and offset unless overridden."
+note = "src/ifp/README.md at commit 6556255d82c707820dd400e9b8cf331b378b735e (the pin of nix/openroad-rev.nix): initialize_floorplan takes either -die_area and -core_area (coordinates in microns, each a rectangle {llx lly urx ury} or a rectilinear polygon; the example is `initialize_floorplan -die_area 0 0 2000 2000 -core_area 100 100 1900 1900 -sites ...`) or -utilization (percentage, double in (0, 100]), -aspect_ratio (default 1.0, floats [0, 1.0]), -core_space and -site; make_tracks with no layer argument makes tracks for every layer, from the LEF technology pitch and offset unless overridden."
 
 [openroad-ifp-code]
 authors = ["The OpenROAD Project"]

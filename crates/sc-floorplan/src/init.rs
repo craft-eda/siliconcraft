@@ -259,7 +259,7 @@ fn plan_scope(snap: &Snapshot, p: &InitParams, scope: Scope) -> Result<Plan, Dia
             area,
         )?,
     };
-    let fixed_pads = check_pads(d, libs, top, scope, geo.core)?;
+    let fixed_pads = check_pads(d, libs, top, scope, geo.die, geo.core)?;
     let placed = if p.macros.is_some() {
         place_macros(&areas.blocks, &geo, site, p.macros)?
     } else {
@@ -295,11 +295,19 @@ fn plan_scope(snap: &Snapshot, p: &InitParams, scope: Scope) -> Result<Plan, Dia
             shape: rules.shape(&s),
         })
         .collect();
-    if areas.pads > 0 {
+    if areas.pads > 0 && scope == Scope::Flat {
+        notes.push(Diagnostic::new(
+            codes::PADS_TRIAL,
+            format!(
+                "{} pad instances are left out of the trial placement; their nets are modelled without the pad pins",
+                areas.pads
+            ),
+        ));
+    } else if areas.pads > 0 {
         notes.push(Diagnostic::new(
             codes::PADS,
             format!(
-                "{} pad instances stay outside the core and add nothing to its area; the I/O steps place them and placement never moves them",
+                "{} pad instances stay outside the core and add nothing to its area; a pad must be placed before placement, which never moves it and refuses an unplaced one (PLC0002)",
                 areas.pads
             ),
         ));
@@ -504,21 +512,18 @@ impl Geometry {
                 ),
             ));
         }
-        let conv = DbuPerMicron::new(dbu_per_micron).map_err(|_| {
-            Diagnostic::new(
-                codes::DIE_VALUE,
-                format!("{dbu_per_micron} DBU per micron is not a valid scale"),
-            )
-        })?;
+        let conv = DbuPerMicron::new(dbu_per_micron);
         let dbu = |name: &str, v: f64| -> Result<i64, Diagnostic> {
-            conv.to_dbu(v).map(i64::from).map_err(|e| {
-                Diagnostic::new(
-                    codes::DIE_VALUE,
-                    format!(
-                        "{name} is {v}; it must be a finite length that is a whole number of DBU ({dbu_per_micron} per micron) inside the coordinate range ({e})"
-                    ),
-                )
-            })
+            conv.map_err(|e| e.to_string())
+                .and_then(|c| c.to_dbu(v).map(i64::from).map_err(|e| e.to_string()))
+                .map_err(|e| {
+                    Diagnostic::new(
+                        codes::DIE_VALUE,
+                        format!(
+                            "{name} is {v}; it must be a finite length that is a whole number of DBU ({dbu_per_micron} per micron) inside the coordinate range ({e})"
+                        ),
+                    )
+                })
         };
         let (dw, dh) = (dbu("die_um[0]", die_um[0])?, dbu("die_um[1]", die_um[1])?);
         let names = ["core_um[0]", "core_um[1]", "core_um[2]", "core_um[3]"];
@@ -556,14 +561,21 @@ impl Geometry {
         {
             let snap_lo = |v: i64, u: i64| (v + u - 1) / u * u;
             let snap_hi = |v: i64, u: i64| v / u * u;
+            let (nx, ny) = (snap_lo(x0, site_w), snap_lo(y0, site_h));
+            let (nw, nh) = (snap_hi(x1 - nx, site_w), snap_hi(y1 - ny, site_h));
+            let nearest = if nw > 0 && nh > 0 {
+                format!(
+                    "the nearest core inside it is [{nx}, {ny}, {}, {}]",
+                    nx + nw,
+                    ny + nh
+                )
+            } else {
+                "no core inside it holds a whole site and a whole row".to_owned()
+            };
             return Err(Diagnostic::new(
                 codes::CORE_OFF_GRID,
                 format!(
-                    "the core [{x0}, {y0}, {x1}, {y1}] DBU is not on the grid of site {site_name} ({site_w} by {site_h} DBU): its corner and its size must be whole sites in x and whole rows in y; the nearest core inside it is [{}, {}, {}, {}]",
-                    snap_lo(x0, site_w),
-                    snap_lo(y0, site_h),
-                    snap_lo(x0, site_w) + snap_hi(x1 - snap_lo(x0, site_w), site_w),
-                    snap_lo(y0, site_h) + snap_hi(y1 - snap_lo(y0, site_h), site_h),
+                    "the core [{x0}, {y0}, {x1}, {y1}] DBU is not on the grid of site {site_name} ({site_w} by {site_h} DBU): its corner and its size must be whole sites in x and whole rows in y; {nearest}"
                 ),
             ));
         }
@@ -954,15 +966,17 @@ fn cell_area(
     })
 }
 
-/// A placed pad instance must lie outside the core: pads are fixed outside it, and the rows
-/// would otherwise run under a pad. Unplaced pads are fine; the I/O steps place them. Only the
-/// top module's own instances count in a committed plan, every module's in a flat one.
+/// A placed pad instance must lie inside the die and outside the core: pads are fixed outside
+/// the core, and the rows would otherwise run under a pad. Unplaced pads are left alone (placement
+/// refuses them until they are placed). Only the top module's own instances count in a committed
+/// plan; a flat plan checks none, as it leaves the pads out of the trial.
 #[allow(clippy::many_single_char_names, reason = "box corners")]
 fn check_pads(
     d: &Design,
     libs: &sc_db::LibSet,
     top: sc_core::id::ModuleId,
     scope: Scope,
+    die: Rect,
     core: Rect,
 ) -> Result<Vec<PadPlacement>, Diagnostic> {
     if scope == Scope::Flat {
@@ -998,6 +1012,19 @@ fn check_pads(
             });
         }
         let (x1, y1) = (i64::from(x) + i64::from(w), i64::from(y) + i64::from(h));
+        if x < die.lo.x || y < die.lo.y || x1 > i64::from(die.hi.x) || y1 > i64::from(die.hi.y) {
+            return Err(Diagnostic::new(
+                codes::PAD_OUTSIDE_DIE,
+                format!(
+                    "pad instance {} at ({x}, {y}) with the outline to ({x1}, {y1}) is not inside the die [{}, {}, {}, {}] DBU",
+                    d.name(*d.insts.name.get(i)),
+                    die.lo.x,
+                    die.lo.y,
+                    die.hi.x,
+                    die.hi.y
+                ),
+            ));
+        }
         if i64::from(x) < i64::from(core.hi.x)
             && x1 > i64::from(core.lo.x)
             && i64::from(y) < i64::from(core.hi.y)

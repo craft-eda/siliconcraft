@@ -228,6 +228,78 @@ fn the_trial_taps_go_in_after_the_macros_are_placed() {
 
 /// A block in a module that the top does not reach is no macro of the trial: the taps still go in
 /// (before the solver), and the count is not lost.
+/// A library of sky130 hd and a signal pad `tpad` of 40 by 40 um with the pin `PAD`.
+fn sclib_with_pad(reg: &Registry, dir: &std::path::Path) -> String {
+    let hd = sc_io::testdata::sky130_hd();
+    let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "lef"))
+        .map(|p| p.display().to_string())
+        .collect();
+    cells.sort();
+    let lef = dir.join("tpad.lef");
+    std::fs::write(
+        &lef,
+        "VERSION 5.8 ;\nMACRO tpad\n  CLASS PAD INPUT ;\n  ORIGIN 0 0 ;\n  SIZE 40 BY 40 ;\n  \
+         PIN PAD\n    DIRECTION INPUT ;\n    PORT\n      LAYER met2 ;\n        \
+         RECT 0 10 0.28 10.28 ;\n    END\n  END PAD\nEND tpad\nEND LIBRARY\n",
+    )
+    .unwrap();
+    cells.push(lef.display().to_string());
+    let out = dir.join("hdp.sclib").display().to_string();
+    run(
+        reg,
+        "lib.build",
+        &mut new_ctx(),
+        json!({
+            "liberty": hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
+            "tech_lef": hd.join("sky130_fd_sc_hd__nom.tlef"),
+            "cell_lefs": cells,
+            "out": out,
+        }),
+    )
+    .unwrap();
+    out
+}
+
+/// Unplaced pad instances do not stop the trial: they get no object in its model, no
+/// placement in its overlay, and one note gives their count.
+#[test]
+fn the_trial_leaves_pads_out_with_a_note() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let lib = sclib_with_pad(&reg, dir.path());
+    let mut ctx = session_in(
+        &reg,
+        dir.path(),
+        1200,
+        &lib,
+        "  tpad pad0 (.PAD(in0));\n  tpad pad1 (.PAD(in1));\n",
+    );
+    let snap = ctx.db.snapshot();
+    let k = WireTrialKnobs::from_values(&ctx.env.knobs).unwrap();
+    let t = trial_placement(&snap, &k, &mut ctx.env).unwrap();
+    let d = &snap.design;
+    let libs = d.libs.clone().unwrap();
+    for i in 0..d.insts.len() {
+        let is_pad = matches!(*d.insts.master.get(i), MasterRef::LibCell(c) if libs.master(c).name == "tpad");
+        if *d.insts.alive.get(i) && is_pad {
+            assert!(t.overlay.inst_place(InstId::new(i)).is_none());
+        }
+    }
+    let notes = ctx.env.events.take_sorted().0;
+    let pads: Vec<_> = notes
+        .iter()
+        .filter(|(_, _, n)| n.code().as_str() == "FLP0078")
+        .collect();
+    assert_eq!(pads.len(), 1, "{notes:?}");
+    assert_eq!(
+        pads[0].2.message,
+        "2 pad instances are left out of the trial placement; their nets are modelled without the pad pins"
+    );
+}
+
 #[test]
 fn a_block_outside_the_hierarchy_does_not_drop_the_taps() {
     let reg = standard();

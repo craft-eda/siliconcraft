@@ -523,6 +523,11 @@ impl PlaceModel {
             };
             let Some(libs) = libs else { continue };
             let m = libs.master(cell);
+            // A trial on an overlay places no pad: it has no object, and its pins are left out
+            // of the nets (the caller reports the count).
+            if overlay.is_some() && fixed_class(m.class) {
+                continue;
+            }
             let status = *d.insts.status.get(i);
             let local = d.names.get(d.insts.name.get(i).raw());
             let name: Arc<str> = if base.is_empty() {
