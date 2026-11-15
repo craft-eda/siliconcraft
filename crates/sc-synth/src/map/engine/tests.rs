@@ -18,7 +18,7 @@ use super::body::{Body, Kind};
 use super::cands::{Candidates, Packed};
 use super::cuts::{self as engine_cuts, Limits};
 use super::objective::Objective;
-use super::state::cover_on;
+use super::state::{Probe, cover_on, group_roots, visit_probe};
 use super::{CoverInput, CoverResult};
 use crate::map::cost::{MinArea, Site};
 use crate::map::cover::cover;
@@ -770,4 +770,248 @@ fn the_chunk_cost_of_the_module_reaches_the_candidates() {
     assert_eq!(task.stats.chunks, 1);
     assert!(split.stats.chunks > 1, "{}", split.stats.chunks);
     assert_eq!(task.cover.gates, split.cover.gates);
+}
+
+/// The level of each node by its definition: 0 for a source, one more than the later fanin for a
+/// logic node (the local index is in ID order and the IDs of a random circuit are topological,
+/// so one forward walk is enough).
+fn levels_of(body: &Body<'_>) -> Vec<u32> {
+    let mut level = vec![0u32; body.len()];
+    for i in 0..body.len() {
+        if body.kind(i) != Kind::Source {
+            level[i] = 1 + body.fanin(i).iter().map(|&f| level[f]).max().unwrap();
+        }
+    }
+    level
+}
+
+fn level_order_with(body: &Body<'_>, parallel: bool) -> Vec<u32> {
+    let logic: Vec<bool> = (0..body.len())
+        .map(|i| body.kind(i) != Kind::Source)
+        .collect();
+    super::body::level_order(
+        &logic,
+        |i| {
+            let [a, b] = body.fanin(i);
+            [a as u32, b as u32]
+        },
+        parallel,
+    )
+}
+
+fn level_order_of(body: &Body<'_>) -> Vec<u32> {
+    level_order_with(body, true)
+}
+
+#[test]
+fn the_level_order_visits_every_node_after_its_fanins_by_level_then_id() {
+    for seed in [3, 5, 11] {
+        let (ir, m) = random_circuit(seed, 400);
+        let nodes = ir.nodes_of(m);
+        let body = Body::new(&ir, m, &nodes, None);
+        let order = level_order_of(&body);
+        let level = levels_of(&body);
+        let logic: Vec<usize> = (0..body.len())
+            .filter(|&i| body.kind(i) != Kind::Source)
+            .collect();
+        assert_eq!(order.len(), logic.len(), "every logic node, once");
+        let mut pos = vec![usize::MAX; body.len()];
+        for (k, &v) in order.iter().enumerate() {
+            assert_eq!(pos[v as usize], usize::MAX, "node {v} twice");
+            pos[v as usize] = k;
+        }
+        for &i in &logic {
+            assert_ne!(pos[i], usize::MAX, "logic node {i} is missing");
+            for f in body.fanin(i) {
+                if body.kind(f) != Kind::Source {
+                    assert!(pos[f] < pos[i], "fanin {f} of {i} comes first");
+                }
+            }
+        }
+        for w in order.windows(2) {
+            let (a, b) = (w[0] as usize, w[1] as usize);
+            assert!(
+                (level[a], a) < (level[b], b),
+                "level then index: {a} (level {}) before {b} (level {})",
+                level[a],
+                level[b]
+            );
+        }
+        // The IDs of this circuit are topological, so the order by ID alone is another valid
+        // one: the level order must differ from it, or the test could not tell them apart.
+        assert_ne!(
+            order,
+            logic.iter().map(|&i| i as u32).collect::<Vec<_>>(),
+            "seed {seed}: the level order is not the ID order"
+        );
+    }
+}
+
+#[test]
+fn the_level_order_does_not_depend_on_the_thread_count() {
+    let (ir, m) = random_circuit(7, 600);
+    let nodes = ir.nodes_of(m);
+    let body = Body::new(&ir, m, &nodes, None);
+    determinism_check(|| level_order_of(&body));
+}
+
+#[test]
+fn the_serial_level_order_of_a_module_among_others_is_the_parallel_one() {
+    for seed in [3, 7, 11] {
+        let (ir, m) = random_circuit(seed, 500);
+        let nodes = ir.nodes_of(m);
+        let body = Body::new(&ir, m, &nodes, None);
+        let level = levels_of(&body);
+        let serial = level_order_with(&body, false);
+        assert_eq!(serial, level_order_with(&body, true), "seed {seed}");
+        for w in serial.windows(2) {
+            let (a, b) = (w[0] as usize, w[1] as usize);
+            assert!((level[a], a) < (level[b], b), "seed {seed}: {a} before {b}");
+        }
+    }
+}
+
+fn probe(ir: &BitIr, m: BModuleId, which: Probe, chunk_cost: u64) -> Vec<(u32, [u64; 2])> {
+    let cuts = priced_cuts(ir, m);
+    let demands: Vec<Lit> = ir
+        .nodes_of(m)
+        .iter()
+        .rev()
+        .take(6)
+        .map(|&n| Lit::new(n, false))
+        .collect();
+    let input = CoverInput {
+        ir,
+        module: m,
+        cuts: &cuts,
+        lib: lib(),
+        demands: &demands,
+        groups: &[],
+        exact: 0,
+        flop_qn: &[],
+        timed: None,
+        live: None,
+        chunk_cost,
+    };
+    visit_probe(&input, &PerCell, which)
+}
+
+/// The area cover takes the level order and the delay cover the depth-first one: the entry
+/// points read the same constants as the probe. A seed where the two orders are the same
+/// could not tell them apart, so the test needs one where they differ.
+#[test]
+fn the_area_cover_visits_by_level_and_the_delay_cover_depth_first() {
+    let mut told_apart = 0;
+    for seed in [3, 5, 11, 17] {
+        let (ir, m) = random_circuit(seed, 300);
+        let ids = |p: &[(u32, [u64; 2])]| p.iter().map(|x| x.0).collect::<Vec<_>>();
+        let area = probe(&ir, m, Probe::Area, TASK_COST);
+        let delay = probe(&ir, m, Probe::Delay, TASK_COST);
+        let level = probe(&ir, m, Probe::Level, TASK_COST);
+        let depth = probe(&ir, m, Probe::Depth, TASK_COST);
+        assert_eq!(ids(&area), ids(&level), "seed {seed}: the area cover");
+        assert_eq!(ids(&delay), ids(&depth), "seed {seed}: the delay cover");
+        // The same order with the module as one task among others (the order is made on its
+        // thread) and alone with chunks of one cut (the order is made in parallel): the cuts of
+        // the module fit one chunk of `TASK_COST`, so the first run is the serial path too.
+        let cuts = priced_cuts(&ir, m);
+        assert!((cuts.total() as u64) < TASK_COST, "seed {seed}: one chunk");
+        assert_eq!(
+            ids(&probe(&ir, m, Probe::Area, u64::MAX)),
+            ids(&probe(&ir, m, Probe::Area, 1)),
+            "seed {seed}: serial and parallel"
+        );
+        if ids(&level) != ids(&depth) {
+            told_apart += 1;
+        }
+    }
+    assert!(told_apart > 0, "no seed tells the two orders apart");
+}
+
+/// The (earlier, later) roots of every group of `ir` under the order `which`.
+fn roots_under(ir: &BitIr, m: BModuleId, demands: &[Lit], which: Probe) -> Vec<(u32, u32)> {
+    let cuts = priced_cuts(ir, m);
+    let (groups, _) = find_in(ir, &cuts, lib(), TASK_COST);
+    let input = CoverInput {
+        ir,
+        module: m,
+        cuts: &cuts,
+        lib: lib(),
+        demands,
+        groups: &groups,
+        exact: 0,
+        flop_qn: &[],
+        timed: None,
+        live: None,
+        chunk_cost: TASK_COST,
+    };
+    group_roots(&input, &PerCell, which)
+}
+
+/// The later root of a group is the one the visit order reaches later. With both roots on one
+/// level it is the one with the later place in the order inside the level.
+#[test]
+fn a_group_with_both_roots_on_one_level_is_decided_at_the_root_that_comes_later_in_the_level() {
+    let (mut ir, m, i) = module(2);
+    let sum = ir.xor(m, i[0], i[1], None).unwrap();
+    let carry = ir.and(m, i[0], i[1], None).unwrap();
+    ir.add_output(m, "s", 0, sum).unwrap();
+    ir.add_output(m, "c", 0, carry).unwrap();
+    let demands = [sum, carry];
+    let level = roots_under(&ir, m, &demands, Probe::Level);
+    assert_eq!(level.len(), 1, "one half adder: {level:?}");
+    assert_eq!(level[0], (sum.node().raw(), carry.node().raw()));
+    assert_eq!(roots_under(&ir, m, &demands, Probe::Area), level);
+}
+
+/// A full adder whose carry is made before its sum, so that the carry has the lower node ID and
+/// the higher level. The level order reaches the sum (level 2) before the carry (level 3), the
+/// depth-first order reaches the carry's cone first and the sum after it: the later root, which
+/// decides, follows the order of the visits and not the node ID.
+#[test]
+fn a_group_with_roots_on_two_levels_is_decided_at_the_root_that_the_order_reaches_later() {
+    let (mut ir, m, i) = module(3);
+    let x = ir.xor(m, i[0], i[1], None).unwrap();
+    let g = ir.and(m, i[0], i[1], None).unwrap();
+    let p = ir.and(m, i[2], x, None).unwrap();
+    let carry = ir.and(m, g.not(), p.not(), None).unwrap().not();
+    let sum = ir.xor(m, x, i[2], None).unwrap();
+    ir.add_output(m, "c", 0, carry).unwrap();
+    ir.add_output(m, "s", 0, sum).unwrap();
+    let demands = [sum, carry];
+    let level = roots_under(&ir, m, &demands, Probe::Level);
+    let depth = roots_under(&ir, m, &demands, Probe::Depth);
+    let (s, c) = (sum.node().raw(), carry.node().raw());
+    assert!(c < s, "the carry node is made before the sum");
+    // The inner xor and and are a half adder of their own; take the full adder.
+    let adder = |v: &[(u32, u32)]| *v.iter().find(|r| [r.0, r.1].contains(&s)).unwrap();
+    assert_eq!(adder(&level), (s, c), "the carry is at the deeper level");
+    assert_eq!(
+        adder(&depth),
+        (c, s),
+        "the depth-first order ends at the sum"
+    );
+    assert_eq!(roots_under(&ir, m, &demands, Probe::Area), level);
+    assert_eq!(roots_under(&ir, m, &demands, Probe::Delay), depth);
+}
+
+/// Any topological order gives the same area-flow values.
+#[test]
+fn the_flow_values_do_not_depend_on_the_visit_order() {
+    for seed in [3, 5, 11, 17] {
+        let (ir, m) = random_circuit(seed, 300);
+        let mut level = probe(&ir, m, Probe::Level, TASK_COST);
+        let mut depth = probe(&ir, m, Probe::Depth, TASK_COST);
+        // Both orders reach every node: some phase of each logic node has a finite flow (an
+        // order that is not topological leaves them unreached, and two such orders would agree).
+        for (id, v) in &level {
+            assert!(
+                v.iter().any(|&b| f64::from_bits(b).is_finite()),
+                "seed {seed}: node {id} has no flow"
+            );
+        }
+        level.sort_unstable();
+        depth.sort_unstable();
+        assert_eq!(level, depth, "seed {seed}");
+    }
 }

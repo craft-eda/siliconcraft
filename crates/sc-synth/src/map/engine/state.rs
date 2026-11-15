@@ -4,9 +4,13 @@
 //! [`Objective`].
 //!
 //! Every table is indexed by the dense local index of the module, so the state costs memory in
-//! proportion to the module and never to the design. The passes run in today's depth-first
-//! order of the nodes (`topological`); the candidates come from [`Candidates`] and the values
-//! and prices from the objective. See the module `cover` for what a cover is.
+//! proportion to the module and never to the design.
+//!
+//! The area cover visits the nodes by level, and inside a level by node ID (`level_order`). The exact local-area step of Mishchenko, Chatterjee and Brayton (TCAD
+//! 2007) proceeds in topological order; the source gives no argument for one such order. The
+//! delay cover visits in depth-first order (`topological`). The candidates come from
+//! [`Candidates`], the values and the prices from the objective. See the module `cover` for
+//! what a cover is.
 
 #![allow(
     clippy::cast_possible_truncation,
@@ -62,7 +66,9 @@ pub(in crate::map) fn cover_on<O: Objective<Value = f64>>(
     } = *input;
     let mut st = {
         let _p = phase(live, "candidates");
-        State::new(ir, cuts, lib, demands, groups, flop_qn, obj, chunk_cost)
+        State::new(
+            ir, cuts, lib, demands, groups, flop_qn, obj, chunk_cost, AREA_VISIT,
+        )
     };
     {
         let _p = phase(live, "flow");
@@ -132,7 +138,17 @@ pub(in crate::map) fn timed_cover<O: Objective<Value = f64>>(
         chunk_cost,
         ..
     } = *input;
-    let mut st = State::new(ir, cuts, lib, demands, groups, flop_qn, obj, chunk_cost);
+    let mut st = State::new(
+        ir,
+        cuts,
+        lib,
+        demands,
+        groups,
+        flop_qn,
+        obj,
+        chunk_cost,
+        DELAY_VISIT,
+    );
     let mut t = Clock::new(&st, ir, lib, demands, timed);
     st.flow_timed(&mut t, true);
     if let Some(d) = demands
@@ -148,27 +164,7 @@ pub(in crate::map) fn timed_cover<O: Objective<Value = f64>>(
     }
     st.select(demands);
     st.forward(&mut t);
-    // Relax the demands that pass D cannot meet.
-    let mut relaxed = 0;
-    let mut latest_miss = (0, 0);
-    let mut required = Vec::with_capacity(demands.len());
-    let arrival = |d: &Lit| t.arr[st.loc(d.node().raw())][usize::from(d.is_compl())];
-    let missed = demands
-        .iter()
-        .any(|d| arrival(d) > timed.times.required(*d));
-    let floor = match timed.relax {
-        Relax::Worst if missed => demands.iter().map(arrival).max().unwrap_or(0),
-        _ => 0,
-    };
-    for d in demands {
-        let a = arrival(d);
-        let r = timed.times.required(*d);
-        if a > r {
-            relaxed += 1;
-            latest_miss = latest_miss.max((a, r));
-        }
-        required.push((*d, r.max(a).max(floor)));
-    }
+    let (required, relaxed, latest_miss) = st.relax(&t, demands, timed);
     let mut worst = vec![st.worst(&t, demands)];
     st.backward(&mut t, &required);
     st.flow_timed(&mut t, false);
@@ -250,7 +246,7 @@ struct State<'a, O: Objective> {
     cuts: &'a Cuts,
     /// The IDs of the nodes the cover knows, ascending: those of the cuts and of the demands.
     ids: Vec<u32>,
-    /// Logic nodes (local indices), fanins first.
+    /// Logic nodes (local indices) in the visit order of the cover (`Visit`), fanins first.
     order: Vec<u32>,
     logic: Vec<bool>,
     /// The candidates of the nodes (the engine's [`Candidates`]).
@@ -274,6 +270,102 @@ struct State<'a, O: Objective> {
 
 /// No group.
 const NO_GROUP: u32 = u32::MAX;
+
+/// The visit order of the area cover and of the delay cover. Both entry points and the test
+/// probe read these, so a change of either shows in the tests.
+const AREA_VISIT: Visit = Visit::Level;
+const DELAY_VISIT: Visit = Visit::Depth;
+
+/// Which order [`visit_probe`] takes: the one an entry point uses, or one named.
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(in crate::map) enum Probe {
+    Area,
+    Delay,
+    Level,
+    Depth,
+}
+
+/// The visit order of the cover and its area-flow values, as (raw node ID, the value of each
+/// phase as bits) in visit order: what a test reads to see which order a cover takes and that
+/// the flow values do not depend on it.
+#[cfg(test)]
+pub(in crate::map) fn visit_probe<O: Objective<Value = f64>>(
+    input: &CoverInput<'_>,
+    obj: &O,
+    which: Probe,
+) -> Vec<(u32, [u64; 2])> {
+    let mut st = probe_state(input, obj, which);
+    st.flow();
+    st.order
+        .iter()
+        .map(|&n| {
+            let n = n as usize;
+            (st.ids[n], [st.af[n][0].to_bits(), st.af[n][1].to_bits()])
+        })
+        .collect()
+}
+
+/// The state of the cover under the order `which`, for the probes.
+#[cfg(test)]
+fn probe_state<'a, O: Objective<Value = f64>>(
+    input: &CoverInput<'a>,
+    obj: &'a O,
+    which: Probe,
+) -> State<'a, O> {
+    let visit = match which {
+        Probe::Area => AREA_VISIT,
+        Probe::Delay => DELAY_VISIT,
+        Probe::Level => Visit::Level,
+        Probe::Depth => Visit::Depth,
+    };
+    State::new(
+        input.ir,
+        input.cuts,
+        input.lib,
+        input.demands,
+        input.groups,
+        input.flop_qn,
+        obj,
+        input.chunk_cost,
+        visit,
+    )
+}
+
+/// The groups the cover took, as (raw ID of the earlier root, raw ID of the later root) in the
+/// order of the groups; the later root decides the group. A test reads it to see which root
+/// decides under an order.
+#[cfg(test)]
+pub(in crate::map) fn group_roots<O: Objective<Value = f64>>(
+    input: &CoverInput<'_>,
+    obj: &O,
+    which: Probe,
+) -> Vec<(u32, u32)> {
+    let st = probe_state(input, obj, which);
+    st.groups
+        .iter()
+        .map(|g| {
+            let late = usize::from(g.late);
+            (
+                st.ids[g.roots[1 - late].node as usize],
+                st.ids[g.roots[late].node as usize],
+            )
+        })
+        .collect()
+}
+
+/// The order in which the passes visit the logic nodes. Every order is topological (fanins
+/// first). The area-flow and the selection passes take any topological order; the exact passes
+/// and the choice of the later root of a group depend on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Visit {
+    /// Depth-first post-order from the lowest node ID (`topological`): the order of the delay
+    /// cover.
+    Depth,
+    /// By level, then by node ID (`level_order`): the order of the area cover. The pass sees the
+    /// whole body; only the order of the visits is fixed.
+    Level,
+}
 
 /// A root of a group in local terms.
 #[derive(Clone, Copy, Debug)]
@@ -314,6 +406,7 @@ impl<'a, O: Objective> State<'a, O> {
         flop_qn: &[(u32, FlopTwin)],
         obj: &'a O,
         chunk_cost: u64,
+        visit: Visit,
     ) -> State<'a, O> {
         let mut ids: Vec<u32> = cuts.known().to_vec();
         ids.extend(demands.iter().map(|d| d.node().raw()));
@@ -345,10 +438,13 @@ impl<'a, O: Objective> State<'a, O> {
                 st.qn.push((i, twin));
             }
         }
-        st.order = topological(ir, cuts)
-            .into_iter()
-            .map(|n| st.loc(n) as u32)
-            .collect();
+        st.order = match visit {
+            Visit::Depth => topological(ir, cuts)
+                .into_iter()
+                .map(|n| st.loc(n) as u32)
+                .collect(),
+            Visit::Level => st.level_order(ir, cuts, chunk_cost),
+        };
         for &n in &st.order {
             st.logic[n as usize] = true;
         }
@@ -358,6 +454,36 @@ impl<'a, O: Objective> State<'a, O> {
         st.add_groups(lib, groups);
         st.uses = st.estimate(ir, demands);
         st
+    }
+
+    /// The logic nodes by level, then by node ID (see [`Visit::Level`]): the nodes that have
+    /// mappable cuts, as local indices. The module's
+    /// `chunk_cost`, a number of cuts as for the candidates, decides whether the order is made in
+    /// parallel: a module whose cuts fit one chunk (`u64::MAX` for a module that runs as one task
+    /// among others) makes it on its own thread and opens no parallel range.
+    fn level_order(&self, ir: &BitIr, cuts: &Cuts, chunk_cost: u64) -> Vec<u32> {
+        let n = self.ids.len();
+        let parallel = cuts.total() as u64 > chunk_cost;
+        let is_logic = |i: usize| {
+            let n = NodeId::new(self.ids[i]);
+            cuts.index(n).is_some() && !cuts.mappable(n).is_empty()
+        };
+        let logic: Vec<bool> = if parallel {
+            sc_kernel::map_range(n, is_logic)
+        } else {
+            (0..n).map(is_logic).collect()
+        };
+        super::body::level_order(
+            &logic,
+            |i| {
+                let [a, b] = ir.fanins(NodeId::new(self.ids[i]));
+                [
+                    self.loc(a.node().raw()) as u32,
+                    self.loc(b.node().raw()) as u32,
+                ]
+            },
+            parallel,
+        )
     }
 
     /// Enters `groups` in the table: those whose roots and leaves the cover knows and whose
@@ -540,6 +666,10 @@ impl<'a, O: Objective> State<'a, O> {
         }
     }
 
+    /// The area-flow pass. A node's value reads only the values of the leaves of its candidates,
+    /// which all lie in its fanin cone, so any topological order gives the same values: the pass
+    /// runs in the visit order of the cover without changing a value
+    /// (`tests::the_flow_values_do_not_depend_on_the_visit_order`).
     fn flow(&mut self) {
         // A constant is free in both values.
         let free = |me: &Self, n: usize, p: u8| me.obj.source(me.site(n, p, &[]));
@@ -831,6 +961,38 @@ impl<'a, O: Objective> State<'a, O> {
 /// as `Fs` through the timed methods, which need a value that is a number: this is the only part
 /// of the state that does (the flow pass, the counts and the emit take any objective).
 impl<O: Objective<Value = f64>> State<'_, O> {
+    /// Relaxes the demands that pass D cannot meet: the time each demand is held to, the number
+    /// of demands whose arrival was later than their required time, and the latest such miss as
+    /// (arrival, required time), `(0, 0)` without one.
+    fn relax(
+        &self,
+        t: &Clock<'_>,
+        demands: &[Lit],
+        timed: &Timed<'_>,
+    ) -> (Vec<(Lit, Fs)>, u32, (Fs, Fs)) {
+        let mut relaxed = 0;
+        let mut latest_miss = (0, 0);
+        let mut required = Vec::with_capacity(demands.len());
+        let arrival = |d: &Lit| t.arr[self.loc(d.node().raw())][usize::from(d.is_compl())];
+        let missed = demands
+            .iter()
+            .any(|d| arrival(d) > timed.times.required(*d));
+        let floor = match timed.relax {
+            Relax::Worst if missed => demands.iter().map(arrival).max().unwrap_or(0),
+            _ => 0,
+        };
+        for d in demands {
+            let a = arrival(d);
+            let r = timed.times.required(*d);
+            if a > r {
+                relaxed += 1;
+                latest_miss = latest_miss.max((a, r));
+            }
+            required.push((*d, r.max(a).max(floor)));
+        }
+        (required, relaxed, latest_miss)
+    }
+
     fn exact(&mut self) {
         self.ties = 0;
         for oi in 0..self.order.len() {

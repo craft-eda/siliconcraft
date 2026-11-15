@@ -94,13 +94,7 @@ impl<'a> Body<'a> {
             let [a, b] = ir.fanins(NodeId::new(ids[i]));
             [at(a), at(b)]
         });
-        // The edges from a fanin to the logic node that reads it, one per fanin edge.
-        let edges = compact(2 * n, |k| fan[k / 2][k % 2] != u32::MAX);
-        let pairs: Vec<(u32, u32)> = map_range(edges.len(), |e| {
-            let k = edges[e] as usize;
-            (fan[k / 2][k % 2], u32::try_from(k / 2).unwrap_or(u32::MAX))
-        });
-        let readers = csr_from_pairs(n, &pairs).expect("the edges of a body fit the offsets");
+        let readers = readers_csr(n, |i| kind[i] != Kind::Source, |i| fan[i]);
         let lv = levels(n, &readers, || Ok(())).expect("the check never fails");
         debug_assert_eq!(lv.done(), n as u64, "a body has no cycle");
         let listed = map_range(n, |i| in_nodes(ids[i]) || !readers.row(i).is_empty());
@@ -208,4 +202,113 @@ fn fanouts(ir: &BitIr, m: BModuleId, nodes: &[NodeId]) -> (Vec<u32>, Vec<u32>) {
         u32::try_from(hi - lo).unwrap_or(u32::MAX).max(1)
     });
     (ids, uses)
+}
+/// The readers of each node over the fanin edges of the nodes `is_logic` accepts: row `f` lists
+/// the logic nodes that read node `f`, one entry per fanin edge. `fanin(i)` is read for logic
+/// nodes only. Built in parallel (blocks of nodes, one write per edge slot).
+fn readers_csr(
+    n: usize,
+    is_logic: impl Fn(usize) -> bool + Sync,
+    fanin: impl Fn(usize) -> [u32; 2] + Sync,
+) -> Csr<u32> {
+    // The edges from a fanin to the logic node that reads it, one per fanin edge.
+    let edges = compact(2 * n, |k| is_logic(k / 2));
+    let pairs: Vec<(u32, u32)> = map_range(edges.len(), |e| {
+        let k = edges[e] as usize;
+        (
+            fanin(k / 2)[k % 2],
+            u32::try_from(k / 2).unwrap_or(u32::MAX),
+        )
+    });
+    csr_from_pairs(n, &pairs).expect("the edges of a body fit the offsets")
+}
+
+/// The logic nodes by level (the longest path to a source, in fanin edges; a node that is no logic
+/// node is a source), then by local index, which is the order of the node IDs. A level order is a
+/// topological order. `logic[i]` says whether node `i` is a logic node and `fanins(i)` gives the
+/// local index of its two fanins (read for logic nodes only). The levels come from Kahn's
+/// in-degree count (Kahn, 1962) over the fanin edges.
+///
+/// With `parallel` the count is `sc_kernel::levels` and the sort is the kernel's, so the work is
+/// parallel and the result does not depend on the thread count. Without it (a module that runs as
+/// one task among others: no parallel range may open inside the task) the same count and the same
+/// sort run on the calling thread; both give the same order. The serial count is the one
+/// duplicated walk: the kernel's is a parallel block that a task must not open.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "a body has fewer than MAX_NODES nodes, so a local index fits u32"
+)]
+pub(in crate::map) fn level_order(
+    logic: &[bool],
+    fanins: impl Fn(usize) -> [u32; 2] + Sync,
+    parallel: bool,
+) -> Vec<u32> {
+    let n = logic.len();
+    let level = if parallel {
+        let readers = readers_csr(n, |i| logic[i], &fanins);
+        let lv = levels(n, &readers, || Ok(())).expect("the check never fails");
+        debug_assert_eq!(lv.done(), n as u64, "a body has no cycle");
+        lv.level
+    } else {
+        levels_serial(logic, &fanins)
+    };
+    // A stable sort by level keeps the index order inside a level (the nodes start in index order).
+    let key = |v: &u32| level[*v as usize];
+    if parallel {
+        let at = compact(n, |i| logic[i]);
+        let mut order: Vec<u32> = map_range(at.len(), |j| at[j]);
+        sort_by_key(&mut order, key);
+        order
+    } else {
+        let mut order: Vec<u32> = (0..n as u32).filter(|&v| logic[v as usize]).collect();
+        order.sort_by_key(key);
+        order
+    }
+}
+
+/// `sc_kernel::levels()` on the calling thread, as the level of each node.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "a body has fewer than MAX_NODES nodes, so a local index fits u32"
+)]
+fn levels_serial(logic: &[bool], fanins: &dyn Fn(usize) -> [u32; 2]) -> Vec<u32> {
+    let n = logic.len();
+    // The readers of each node by fanin edge, as a counted table.
+    let mut start = vec![0u32; n + 1];
+    for i in (0..n).filter(|&i| logic[i]) {
+        for f in fanins(i) {
+            start[f as usize + 1] += 1;
+        }
+    }
+    for i in 0..n {
+        start[i + 1] += start[i];
+    }
+    let mut at = start.clone();
+    let mut readers = vec![0u32; start[n] as usize];
+    let mut left = vec![0u32; n];
+    for i in (0..n).filter(|&i| logic[i]) {
+        for f in fanins(i) {
+            readers[at[f as usize] as usize] = i as u32;
+            at[f as usize] += 1;
+            left[i] += 1;
+        }
+    }
+    let mut level = vec![0u32; n];
+    let mut now: Vec<u32> = (0..n as u32).filter(|&v| left[v as usize] == 0).collect();
+    let mut depth = 0;
+    while !now.is_empty() {
+        let mut next = Vec::new();
+        for &v in &now {
+            level[v as usize] = depth;
+            for &r in &readers[start[v as usize] as usize..start[v as usize + 1] as usize] {
+                left[r as usize] -= 1;
+                if left[r as usize] == 0 {
+                    next.push(r);
+                }
+            }
+        }
+        now = next;
+        depth += 1;
+    }
+    level
 }

@@ -68,6 +68,12 @@ impl Waves {
         self.len() == 0
     }
 
+    /// The vertices of all waves: wave by wave, ascending inside a wave.
+    #[must_use]
+    pub fn all(&self) -> &[u32] {
+        &self.order
+    }
+
     /// The vertices of wave `w`, ascending.
     #[must_use]
     pub fn wave(&self, w: usize) -> &[u32] {
