@@ -360,6 +360,8 @@ pub(crate) struct Cx<'a> {
     dropped: Option<String>,
     /// The hierarchy pins found so far; `Obj::Hier` indexes it.
     hiers: Vec<query::HierRec>,
+    /// The place in `hiers` of each hierarchy pin, by name and net.
+    hier_ix: std::collections::BTreeMap<(String, u32), u32>,
     /// What a hierarchy pin stands for in the list being resolved.
     hier_use: query::HierUse,
     /// The connectivity of the flat source, made on the first query that reads it.
@@ -521,6 +523,7 @@ fn walk<'a>(
         hit_rows: Vec::new(),
         dropped: None,
         hiers: Vec::new(),
+        hier_ix: std::collections::BTreeMap::new(),
         hier_use: query::HierUse::Net,
         topo_ix: None,
     };

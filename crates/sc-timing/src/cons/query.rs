@@ -278,19 +278,19 @@ impl Cx<'_> {
 
     /// The object of a hierarchy pin that a lookup found.
     fn hier_obj(&mut self, h: HierPin) -> Obj {
-        let at = self
-            .hiers
-            .iter()
-            .position(|r| r.net == h.net && r.name == h.name)
-            .unwrap_or_else(|| {
+        // One lookup in an ordered index: a pattern can find every hierarchy pin of the design.
+        let at = *self
+            .hier_ix
+            .entry((h.name.clone(), h.net))
+            .or_insert_with(|| {
                 self.hiers.push(HierRec {
                     name: h.name,
                     net: h.net,
                     scope: h.scope,
                 });
-                self.hiers.len() - 1
+                u32::try_from(self.hiers.len() - 1).unwrap_or(u32::MAX)
             });
-        Obj::Hier(u32::try_from(at).unwrap_or(u32::MAX))
+        Obj::Hier(at)
     }
 
     /// The object as the flat netlist has it, so that a hierarchy pin and the net it is on
