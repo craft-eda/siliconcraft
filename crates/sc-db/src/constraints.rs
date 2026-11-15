@@ -827,7 +827,19 @@ impl Cmd {
             };
             found = found.or(hit);
         });
-        found
+        found.or(match self {
+            Cmd::SetFalsePath { path, .. }
+            | Cmd::SetMulticyclePath { path, .. }
+            | Cmd::SetMaxDelay { path, .. }
+                if path.through.len() != path.through_rf.len() =>
+            {
+                Some(Break::ThroughEdges {
+                    through: path.through.len(),
+                    edges: path.through_rf.len(),
+                })
+            }
+            _ => None,
+        })
     }
 
     /// True when a number of the command is negative zero.
@@ -852,6 +864,11 @@ impl Cmd {
 pub(crate) enum Break {
     NotFinite,
     Span,
+    /// The numbers of `-through` lists and of their edges.
+    ThroughEdges {
+        through: usize,
+        edges: usize,
+    },
 }
 
 /// The first byte of `constraints.bytes`: the layout of the bytes that follow.
@@ -909,6 +926,11 @@ impl Constraints {
                 Some(Break::Span) => {
                     return Err(format!("command {i} has a span that ends before it starts"));
                 }
+                Some(Break::ThroughEdges { through, edges }) => {
+                    return Err(format!(
+                        "command {i} has {through} `-through` lists and {edges} `-through` edges"
+                    ));
+                }
                 None => {}
             }
         }
@@ -935,6 +957,22 @@ pub enum ConstraintRule {
         /// The command.
         at: SrcSpan,
     },
+    /// An exception has a different number of `-through` lists and `-through` edges.
+    #[error(
+        "an exception in {file} at bytes {} to {} has {through} `-through` lists and {edges} \
+         `-through` edges",
+        .at.start, .at.end
+    )]
+    ThroughEdges {
+        /// The constraint file.
+        file: String,
+        /// The command.
+        at: SrcSpan,
+        /// The number of lists.
+        through: usize,
+        /// The number of edges.
+        edges: usize,
+    },
     /// The files or the commands outnumber what a 32-bit index can count.
     #[error("there are more constraint files or commands than a 32-bit index can count")]
     TooMany,
@@ -945,6 +983,12 @@ impl Break {
         match self {
             Break::NotFinite => ConstraintRule::NotFinite { file, at },
             Break::Span => ConstraintRule::BadSpan { file, at },
+            Break::ThroughEdges { through, edges } => ConstraintRule::ThroughEdges {
+                file,
+                at,
+                through,
+                edges,
+            },
         }
     }
 }
@@ -1564,6 +1608,62 @@ mod tests {
             };
             let e = Constraints::from_bytes(&set.to_bytes().unwrap()).unwrap_err();
             assert!(e.contains("ends before it starts"), "{name}: {e}");
+        }
+    }
+
+    #[test]
+    fn through_lists_and_through_edges_must_be_as_many() {
+        let path = |through: usize, edges: usize| PathSpec {
+            from: vec![],
+            to: vec![],
+            through: vec![vec![name("a")]; through],
+            through_rf: vec![RiseFall::Both; edges],
+        };
+        let cmd = |path: PathSpec| Constraint {
+            file: 0,
+            at: at(0, 5),
+            cmd: Cmd::SetFalsePath {
+                sh: SetupHold::Both,
+                rf: RiseFall::Both,
+                path,
+            },
+        };
+        // Equal numbers pass; a list without an edge and an edge without a list do not.
+        let mut db = Db::new();
+        let mut t = db.begin();
+        t.add_constraints("a.sdc", vec![cmd(path(2, 2))]).unwrap();
+        for (through, edges) in [(2, 1), (1, 2), (1, 0)] {
+            let c = cmd(path(through, edges));
+            let e = t.add_constraints("a.sdc", vec![c.clone()]).unwrap_err();
+            assert_eq!(
+                e,
+                DbError::BadConstraint(ConstraintRule::ThroughEdges {
+                    file: "a.sdc".to_owned(),
+                    at: at(0, 5),
+                    through,
+                    edges,
+                })
+            );
+            let diag = Diagnostic::from(e);
+            assert_eq!(diag.code().as_str(), "DB0042");
+            assert!(
+                diag.message.contains(&format!(
+                    "{through} `-through` lists and {edges} `-through` edges"
+                )),
+                "{}",
+                diag.message
+            );
+            let set = Constraints {
+                files: vec!["a.sdc".into()],
+                cmds: vec![c],
+            };
+            let e = Constraints::from_bytes(&set.to_bytes().unwrap()).unwrap_err();
+            assert!(
+                e.contains(&format!(
+                    "{through} `-through` lists and {edges} `-through` edges"
+                )),
+                "{e}"
+            );
         }
     }
 

@@ -93,6 +93,9 @@ pub const DB0040: Code = Code::error("DB0040");
 /// honour.
 pub const DB0041: Code = Code::warning("DB0041");
 
+/// Code `DB0042`: an exception has a different number of `-through` lists and edges.
+pub const DB0042: Code = Code::error("DB0042");
+
 /// Code `DB0201`: cell defined in two libraries.
 pub const DB0201: Code = Code::error("DB0201");
 /// Code `DB0202`: libraries differ in database units.
@@ -383,6 +386,7 @@ impl From<DbError> for Diagnostic {
             DbError::ViaDefInUse { .. } => DB0036,
             DbError::UnknownLibVia(_) => DB0037,
             DbError::RegionInUse { .. } => DB0012,
+            DbError::BadConstraint(ConstraintRule::ThroughEdges { .. }) => DB0042,
             DbError::BadConstraint(_) => DB0014,
             DbError::DpRegionTagged { .. } => DB0015,
             DbError::SameDpRegion(_) => DB0018,
@@ -446,7 +450,9 @@ impl From<DbError> for Diagnostic {
                 at: None,
             }),
             DbError::BadConstraint(
-                ConstraintRule::NotFinite { file, at } | ConstraintRule::BadSpan { file, at },
+                ConstraintRule::NotFinite { file, at }
+                | ConstraintRule::BadSpan { file, at }
+                | ConstraintRule::ThroughEdges { file, at, .. },
             ) => d.at(Location::Span {
                 file,
                 start: at.start,
@@ -665,6 +671,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A layer of the technology LEF has a stored rule from a `LEF58_*` property (end of line spacing, end of line keep-out, corner spacing, width table, pitch, right way on grid, rectangles only, cut class spacing table, cut class enclosure), a `MINSIZE` or `MINIMUMCUT` statement or an antenna statement, and neither the router nor the rule checker of the routing design uses it yet. `sc_db::library::unhonoured_rule_warnings` returns one warning for each layer and rule, after the `DB0038` warnings of the layer. The message names the layer and the rule. Severity: warning.",
     },
     CodeInfo {
+        code: DB0042,
+        summary: "through points and through edges differ in number",
+        explanation: "A timing exception given to the database has a different number of `-through` lists and `-through` edges (`through` and `through_rf`). Each list needs one edge selection, so a list would be left without an edge or an edge without a list. The message gives the two numbers. The call had no effect. Give one edge for each list. Severity: error.",
+    },
+    CodeInfo {
         code: DB0101,
         summary: "cannot access checkpoint",
         explanation: "An operating-system call on a checkpoint file failed. The message names the path and the system error. Check that the file exists and can be read or written. Severity: error.",
@@ -875,6 +886,12 @@ mod tests {
             },
             DbError::NoSuchModule("m".into()),
             DbError::BadConstraint(ConstraintRule::TooMany),
+            DbError::BadConstraint(ConstraintRule::ThroughEdges {
+                file: "f".into(),
+                at: crate::constraints::SrcSpan { start: 0, end: 1 },
+                through: 2,
+                edges: 1,
+            }),
             DbError::DpRegionTagged {
                 inst: InstId::new(0),
                 dp_region: DpRegionId::new(0),

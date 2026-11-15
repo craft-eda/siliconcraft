@@ -228,6 +228,25 @@ impl LibSet {
         None
     }
 
+    /// The ID of the cell named `name` in the library named `library`: the library the
+    /// command of a constraint names, so a cell of the same name in another library of the
+    /// set is never taken for it.
+    #[must_use]
+    pub fn cell_in(&self, library: &str, name: &str) -> Option<LibCellId> {
+        let mut base = 0u32;
+        for l in &self.libs {
+            let masters = &l.library.masters;
+            if l.library.name == library {
+                let i = masters
+                    .binary_search_by(|m| m.name.as_str().cmp(name))
+                    .ok()?;
+                return Some(LibCellId::new(base + u32::try_from(i).ok()?));
+            }
+            base += u32::try_from(masters.len()).ok()?;
+        }
+        None
+    }
+
     /// The master of `id`.
     ///
     /// # Panics
