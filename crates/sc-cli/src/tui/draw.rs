@@ -716,6 +716,19 @@ pub fn history_lines_with(
             );
             out
         }
+        HistoryItem::Folded { .. } => history_text(item, true)
+            .into_iter()
+            .map(|t| {
+                let (word, rest) = t.split_at(4);
+                Line::from(vec![
+                    Span::styled(
+                        word.to_owned(),
+                        fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::raw(rest.to_owned()),
+                ])
+            })
+            .collect(),
         HistoryItem::Typed(_) => history_text(item, true)
             .into_iter()
             .map(|t| {

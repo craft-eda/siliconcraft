@@ -315,6 +315,13 @@ pub fn history_text(item: &HistoryItem, _color: bool) -> Vec<String> {
                 .collect::<Vec<_>>()
                 .join("\n")
         )],
+        HistoryItem::Folded { code, slang, count } => vec![format!(
+            "note: {count} more {}{} in the run record",
+            clean(code),
+            slang
+                .as_ref()
+                .map_or_else(String::new, |s| format!(" ({})", clean(s)))
+        )],
         HistoryItem::Typed(line) => vec![format!("\u{203a} {}", clean(line))],
     }
 }
@@ -641,6 +648,46 @@ mod tests {
     }
 
     #[test]
+    fn repeated_diagnostics_fold_to_the_first_and_a_summary() {
+        let warn = |slang: &str, n: u32| {
+            diag(
+                Diagnostic::new(sc_api::diag::Code::warning("RTL0402"), format!("w{n}"))
+                    .with_payload(serde_json::json!({ "slang": slang })),
+            )
+        };
+        let err = |n: u32| {
+            diag(Diagnostic::new(
+                sc_api::diag::Code::error("RTL0001"),
+                format!("e{n}"),
+            ))
+        };
+        let (mut sink, buf) = plain(false);
+        sink.events(&step(
+            StepStatus::Failed,
+            vec![
+                warn("UnnamedGenerate", 1),
+                warn("CaseDefault", 2),
+                warn("UnnamedGenerate", 3),
+                err(1),
+                warn("UnnamedGenerate", 4),
+                err(2),
+            ],
+        ))
+        .unwrap();
+        sink.metrics(&[]).unwrap();
+        sink.finish().unwrap();
+        assert_eq!(
+            buf.text(),
+            "\u{2717} s  failed\n\
+             warning[RTL0402]: w1\n\
+             warning[RTL0402]: w2\n\
+             error[RTL0001]: e1\n\
+             error[RTL0001]: e2\n\
+             note: 2 more RTL0402 (UnnamedGenerate) in the run record\n"
+        );
+    }
+
+    #[test]
     fn colour_marks_glyph_and_severity() {
         let (mut p, b) = plain(true);
         p.events(&step(
@@ -668,7 +715,8 @@ mod tests {
             .map(|i| {
                 diag(
                     Diagnostic::new(sc_api::diag::API0001, format!("n{i}"))
-                        .with_severity(Severity::Note),
+                        .with_severity(Severity::Note)
+                        .with_payload(serde_json::json!({ "slang": format!("k{i}") })),
                 )
             })
             .collect();

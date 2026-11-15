@@ -1644,6 +1644,83 @@ mod tests {
     }
 
     #[test]
+    fn the_history_folds_repeated_diagnostics_of_a_step() {
+        let (tx, _rx) = mpsc::channel();
+        let reg = registry(&Arc::new(AtomicBool::new(false)));
+        let mut app = App::new(
+            &reg,
+            None,
+            None,
+            CancelHandle::default(),
+            tx,
+            true,
+            String::new(),
+        );
+        let ev = |body| {
+            UiMsg::Record(Event {
+                step: "s1".into(),
+                body,
+            })
+        };
+        let diag = |d: Diagnostic| {
+            ev(sc_api::event::EventBody::Diagnostic {
+                task: None,
+                seq: 0,
+                diagnostic: Box::new(d),
+            })
+        };
+        let warn = |n: u32| {
+            diag(
+                Diagnostic::new(sc_api::diag::Code::warning("RTL0402"), format!("w{n}"))
+                    .with_payload(serde_json::json!({ "slang": "UnnamedGenerate" })),
+            )
+        };
+        let err = |n: u32| {
+            diag(Diagnostic::new(
+                sc_api::diag::Code::error("RTL0001"),
+                format!("e{n}"),
+            ))
+        };
+        for m in [
+            ev(sc_api::event::EventBody::StepBegin {
+                command: "t.cmd".into(),
+            }),
+            warn(1),
+            warn(2),
+            err(1),
+            warn(3),
+            err(2),
+            ev(sc_api::event::EventBody::StepEnd {
+                status: sc_api::event::StepStatus::Ok,
+                backends: std::collections::BTreeMap::new(),
+            }),
+        ] {
+            app.handle(m, 0);
+        }
+        let rows: Vec<String> = app
+            .take_lines()
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect();
+        let rows = rows.join("\n");
+        assert!(rows.contains("warning[RTL0402]: w1"), "{rows}");
+        assert!(!rows.contains("w2") && !rows.contains("w3"), "{rows}");
+        assert!(
+            rows.contains("error[RTL0001]: e1") && rows.contains("error[RTL0001]: e2"),
+            "{rows}"
+        );
+        assert!(
+            rows.contains("note: 2 more RTL0402 (UnnamedGenerate) in the run record"),
+            "{rows}"
+        );
+    }
+
+    #[test]
     fn the_composer_row_does_not_depend_on_the_output() {
         use super::super::test_screen::Screen;
         let (tx, _rx) = mpsc::channel();

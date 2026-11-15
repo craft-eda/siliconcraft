@@ -5,6 +5,7 @@
 //! all of them.
 
 pub mod args;
+mod fold;
 pub mod plain;
 mod run;
 mod serve;

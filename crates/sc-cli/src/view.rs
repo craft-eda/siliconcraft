@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use crate::fold::Fold;
 use sc_api::diag::{Diagnostic, Severity};
 use sc_api::event::{Event, EventBody, StepStatus};
 use sc_api::live::LiveEvent;
@@ -61,6 +62,15 @@ pub enum HistoryItem {
     },
     /// A diagnostic of the record.
     Diag(Box<Diagnostic>),
+    /// Diagnostics of one kind that were not drawn (see `fold.rs`); the record has them.
+    Folded {
+        /// The code.
+        code: String,
+        /// The name slang gave them, if any.
+        slang: Option<String>,
+        /// How many were not drawn.
+        count: u64,
+    },
     /// A line the user typed.
     Typed(String),
 }
@@ -173,6 +183,8 @@ pub struct View {
     ended: BTreeSet<String>,
     ended_order: VecDeque<String>,
     held: Vec<(String, Box<Diagnostic>)>,
+    /// The fold of the diagnostics of each step that has not ended.
+    folds: BTreeMap<String, Fold>,
     diags_dropped: u64,
     running: Option<RunningStep>,
     status: StatusLine,
@@ -211,6 +223,7 @@ impl View {
             ended: BTreeSet::new(),
             ended_order: VecDeque::new(),
             held: Vec::new(),
+            folds: BTreeMap::new(),
             diags_dropped: 0,
             running: None,
             status: StatusLine::default(),
@@ -255,10 +268,19 @@ impl View {
                     Severity::Warning => self.status.warnings += 1,
                     Severity::Note => {}
                 }
+                let step = clip(&e.step);
+                if !self
+                    .folds
+                    .entry(step.clone())
+                    .or_default()
+                    .admit(diagnostic)
+                {
+                    return;
+                }
                 if self.history.len() + self.held.len() >= MAX_PENDING {
                     self.diags_dropped += 1;
                 } else {
-                    self.held.push((clip(&e.step), diagnostic.clone()));
+                    self.held.push((step, diagnostic.clone()));
                 }
             }
             EventBody::StepEnd { status, .. } => self.end(&e.step, *status, t_ms, timed),
@@ -349,6 +371,19 @@ impl View {
                 self.history.push_back(HistoryItem::Diag(d));
             } else {
                 self.diags_dropped += 1;
+            }
+        }
+        for (_, fold) in std::mem::take(&mut self.folds) {
+            self.push_folded(&fold);
+        }
+    }
+
+    /// Adds the summary rows of the kinds of `fold` that were not drawn.
+    fn push_folded(&mut self, fold: &Fold) {
+        for (code, slang, count) in fold.folded() {
+            if self.history.len() < MAX_PENDING {
+                self.history
+                    .push_back(HistoryItem::Folded { code, slang, count });
             }
         }
     }
@@ -534,6 +569,9 @@ impl View {
             } else {
                 self.diags_dropped += 1;
             }
+        }
+        if let Some(fold) = self.folds.remove(&step) {
+            self.push_folded(&fold);
         }
         if self.running.as_ref().is_some_and(|r| r.step == step) {
             self.running = None;
@@ -818,7 +856,10 @@ mod tests {
         v.record(&begin("s1"), 0);
         let n = MAX_PENDING + 2_000;
         for i in 0..n {
-            v.record(&diag("s1", Diagnostic::new(API0005, format!("m{i}"))), 1);
+            // distinct kinds, so none folds
+            let d = Diagnostic::new(API0005, format!("m{i}"))
+                .with_payload(serde_json::json!({ "slang": format!("k{i}") }));
+            v.record(&diag("s1", d), 1);
         }
         v.record(&end("s1"), 2);
         let h = v.take_history();
