@@ -1648,7 +1648,7 @@ mod tests {
             ),
             (
                 "set_sense -positive -clocks a -clock b p",
-                "SDC0006",
+                "SDC0026",
                 "option `-clock` of `set_sense` is not clear",
             ),
             (
@@ -1660,12 +1660,12 @@ mod tests {
             // `-clock` starts both `-clocks` and `-clock_leaf`, and no held reference has it.
             (
                 "set_sense -stop_propagation -clock c p",
-                "SDC0006",
+                "SDC0026",
                 "option `-clock` of `set_sense` is not clear: it starts `-clock_leaf`, `-clocks`",
             ),
             (
                 "set_clock_sense -stop_propagation -clock c p",
-                "SDC0006",
+                "SDC0026",
                 "option `-clock` of `set_sense` is not clear",
             ),
             ("set_sense -pulse p", "SDC0002", "not applied"),
@@ -1849,7 +1849,7 @@ mod tests {
         ));
         assert_eq!(n.len(), 1, "{n:?}");
         let d = errs("set_clock_groups -a -group x -group y");
-        assert_eq!(codes(&d), ["SDC0006"]);
+        assert_eq!(codes(&d), ["SDC0026"]);
         assert!(
             d[0].message
                 .contains("not clear: it starts `-allow_paths`, `-asynchronous`"),

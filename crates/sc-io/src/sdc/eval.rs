@@ -10,7 +10,7 @@ use super::scan::{Kind, RawCommand, RawWord, Scanner, braced_end, bracket_end, c
 use super::scope::{DEFAULT_SEP, SEPARATORS, Scope, flat_name, model_name};
 use crate::codes::{
     SDC0001, SDC0002, SDC0003, SDC0005, SDC0006, SDC0007, SDC0008, SDC0009, SDC0010, SDC0011,
-    SDC0012, SDC0013, SDC0014, SDC0016, SDC0017, SDC0018, SDC0022, SDC0024, SDC0025,
+    SDC0012, SDC0013, SDC0014, SDC0016, SDC0017, SDC0018, SDC0022, SDC0024, SDC0025, SDC0026,
 };
 use crate::coverage::Support;
 use crate::{MAX_DEPTH, Span, Spanned, check_len};
@@ -1370,7 +1370,7 @@ impl<'a> Eval<'a> {
                     opt.value,
                     names.join("`, `")
                 );
-                self.err_at(SDC0006, msg, opt.span);
+                self.err_at(SDC0026, msg, opt.span);
                 return false;
             }
         };
@@ -3566,7 +3566,7 @@ mod tests {
         // An option that two options start with is not read.
         let src = "x [get_pins -h a]";
         let (_, d) = run(src);
-        assert_eq!(codes(&d), ["SDC0006"]);
+        assert_eq!(codes(&d), ["SDC0026"]);
         assert!(
             d[0].message
                 .contains("not clear: it starts `-hierarchical`, `-hsc`"),

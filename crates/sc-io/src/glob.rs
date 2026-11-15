@@ -33,6 +33,8 @@ enum Pat {
 pub struct Pattern {
     pat: Vec<Pat>,
     text: String,
+    /// `*` and `?` do not match `/`: see [`Pattern::parse_path`].
+    path: bool,
 }
 
 impl Pattern {
@@ -58,6 +60,18 @@ impl Pattern {
         Pattern {
             pat,
             text: text.to_owned(),
+            path: false,
+        }
+    }
+
+    /// Compiles an SDC pattern that is path-aware: `*` and `?` match no `/`, so a pattern
+    /// names as many levels of the hierarchy as it has `/`. The wildcards are those of
+    /// [`Pattern::parse`]; the match is anchored at both ends as always.
+    #[must_use]
+    pub fn parse_path(text: &str) -> Pattern {
+        Pattern {
+            path: true,
+            ..Self::parse(text)
         }
     }
 
@@ -128,7 +142,7 @@ impl Pattern {
                     star = Some((p, i));
                     p += 1;
                 }
-                Some(Pat::One) => {
+                Some(Pat::One) if !(self.path && name[i] == '/') => {
                     p += 1;
                     i += 1;
                 }
@@ -137,6 +151,7 @@ impl Pattern {
                     i += 1;
                 }
                 _ => match star {
+                    Some((_, si)) if self.path && name[si] == '/' => return Some(false),
                     Some((sp, si)) => {
                         p = sp + 1;
                         i = si + 1;
@@ -177,6 +192,21 @@ mod tests {
         // `%` is a plain character in SDC, and the escape makes a wildcard plain.
         assert!(m("u%", "u%") && !m("u%", "u1"));
         assert!(m("u\\?", "u?") && !m("u\\?", "u1") && m("u\\*", "u*") && !m("u\\*", "ux"));
+    }
+
+    #[test]
+    fn a_path_pattern_does_not_cross_the_separator() {
+        let m = |p: &str, s: &str| {
+            let mut left = u64::MAX;
+            Pattern::parse_path(p).matches(s, &mut left).unwrap()
+        };
+        assert!(m("u_padring/*/x", "u_padring/pad/x") && m("a?c", "abc") && m("*", "abc"));
+        assert!(!m("u_padring/*", "u_padring/a/b") && !m("*padring/*", "u_padring/a/b"));
+        assert!(!m("a?c", "a/c") && !m("*b", "a/b") && !m("a*", "a/b"));
+        // The plain pattern still crosses.
+        assert!(super::tests::m("u_padring/*", "u_padring/a/b"));
+        // A literal `*` of the name is matched by the wildcard.
+        assert!(m("u/*/*", "u/*_pad/attr?x"));
     }
 
     #[test]

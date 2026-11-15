@@ -361,6 +361,10 @@ pub const SDC0023: Code = Code::note("SDC0023");
 pub const SDC0024: Code = Code::warning("SDC0024");
 /// A skip of the flow whose line is not the start of a command (error).
 pub const SDC0025: Code = Code::error("SDC0025");
+/// An option of a command that starts the names of several options (error).
+pub const SDC0026: Code = Code::error("SDC0026");
+/// A skip of the flow that names a file that is not read (error).
+pub const SDC0027: Code = Code::error("SDC0027");
 
 /// Verilog syntax error.
 pub const VLG0001: Code = Code::error("VLG0001");
@@ -1506,9 +1510,9 @@ pub const CODES: &[CodeInfo] = &[
         code: SDC0006,
         summary: "unknown option of a known command",
         explanation: "A command the reader knows has an option that it does not list, such as \
-                      an unknown option of `create_clock`, or an option of an object query \
-                      such as `get_ports` that filters or prints. Queries are kept as data \
-                      and never run. Severity: error.",
+                      an unknown option of `create_clock` or of an object query such as \
+                      `get_ports`. An option that several options start with is `SDC0026`. \
+                      Severity: error.",
     },
     CodeInfo {
         code: SDC0007,
@@ -1684,6 +1688,23 @@ pub const CODES: &[CodeInfo] = &[
                       flow. It is a warning because the constraint is missing from the \
                       timing. Remove the skip when the reader or the design can handle the \
                       command. Severity: warning.",
+    },
+    CodeInfo {
+        code: SDC0026,
+        summary: "SDC option written as the start of several options",
+        explanation: "The SDC file writes an option as the first letters of its name, and \
+                      more than one option of the command starts with those letters, so the \
+                      reader cannot tell which one is meant. The message names the text and \
+                      the options. Write the whole name. An option that only one option \
+                      starts with is read as that option (`SDC0022`). Severity: error.",
+    },
+    CodeInfo {
+        code: SDC0027,
+        summary: "skip of the flow that names a file that is not read",
+        explanation: "The flow names a file of an SDC list to leave a command out of, and the \
+                      flow does not read that file. Nothing is skipped, so the skip would \
+                      hide a change of the file list. The message gives the file, the line and \
+                      the reason. Correct the file name or remove the skip. Severity: error.",
     },
     CodeInfo {
         code: SDC0025,
@@ -2028,6 +2049,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 221);
+        assert_eq!(CODES.len(), 223);
     }
 }

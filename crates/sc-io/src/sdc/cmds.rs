@@ -19,7 +19,7 @@ use super::eval::{Command, Value, split_list};
 use super::scope::{Scope, flat_name};
 use crate::codes::{
     SDC0002, SDC0003, SDC0005, SDC0006, SDC0010, SDC0011, SDC0014, SDC0016, SDC0017, SDC0020,
-    SDC0021, SDC0022, SDC0023,
+    SDC0021, SDC0022, SDC0023, SDC0026,
 };
 use crate::coverage::{Support, Tally};
 use crate::num::Num;
@@ -334,7 +334,7 @@ fn scan<'v>(cx: &mut Cx<'_>, c: &'v Command, flags: &[&str], repeat: &[&str]) ->
                     "option `{name}` of `{cmd}` is not clear: it starts `{}`",
                     names.join("`, `")
                 );
-                let _: Res<()> = cx.fail(SDC0006, m, o.span);
+                let _: Res<()> = cx.fail(SDC0026, m, o.span);
                 bad = true;
                 continue;
             }

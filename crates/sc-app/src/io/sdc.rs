@@ -27,7 +27,8 @@ pub struct ReadSdcParams {
     #[serde(default)]
     pub variables: Vec<SdcVariable>,
     /// Commands of the files that are left out, by file and line. Each gives the warning
-    /// `SDC0024`; one that matches no command is `SDC0025`.
+    /// `SDC0024`; one that matches no command is `SDC0025`, and one that names a file the flow
+    /// does not read is `SDC0027`.
     #[serde(default)]
     pub skips: Vec<SdcSkip>,
     /// Objects the files name that the netlist cannot have. The timer reports such an object
@@ -40,7 +41,8 @@ pub struct ReadSdcParams {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SdcSkip {
-    /// The file: its path, or the end of it (`constraints/chip.sdc`).
+    /// The file: its path, or the end of it by whole path components (`constraints/chip.sdc`
+    /// names `a/constraints/chip.sdc`, not `a/myconstraints/chip.sdc`).
     pub file: String,
     /// The line the command starts on, from 1.
     pub line: u32,
@@ -52,7 +54,8 @@ pub struct SdcSkip {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SdcUnresolved {
-    /// The name pattern (`*` and `?`).
+    /// The name pattern for the whole name that a file looks up (`*` and `?`, which do not
+    /// match a `/`).
     pub pattern: String,
     /// Why no such object can exist.
     pub reason: String,
@@ -267,7 +270,7 @@ params = { files = ["crates/sc-app/help/data/flat.sdc"] }
                 .skips
                 .iter()
                 .enumerate()
-                .filter(|(_, s)| file.ends_with(&s.file))
+                .filter(|(_, s)| std::path::Path::new(file).ends_with(&s.file))
                 .map(|(i, s)| {
                     used[i] = true;
                     sdc::Skip {
@@ -322,7 +325,7 @@ params = { files = ["crates/sc-app/help/data/flat.sdc"] }
                 .filter(|(_, u)| !**u)
                 .map(|(s, _)| {
                     Diagnostic::new(
-                        sc_io::codes::SDC0025,
+                        sc_io::codes::SDC0027,
                         format!(
                             "the skip of line {} of `{}` (`{}`) names a file that is not read",
                             s.line, s.file, s.reason
@@ -596,7 +599,7 @@ mod tests {
     }
 
     /// A skip leaves one command out with a warning that names the line and the reason, a skip
-    /// that matches no command or no file is `SDC0025`, and a declaration of the flow is stored.
+    /// that matches no command is `SDC0025` and one that names no file read is `SDC0027`, and a declaration of the flow is stored.
     #[test]
     fn read_sdc_skips_and_declared_missing_objects() {
         let reg = standard();
@@ -656,8 +659,37 @@ mod tests {
             json!({"files": [sdc], "skips": [skip("a.sdc", 2), skip("b.sdc", 1)]}),
         )
         .unwrap_err();
-        assert_eq!(e.code().as_str(), "SDC0025");
+        assert_eq!(e.code().as_str(), "SDC0027");
         assert!(e.message.contains("b.sdc"), "{}", e.message);
+    }
+
+    /// A skip names a file by whole path components: `a.sdc` is not the end of `data.sdc`.
+    #[test]
+    fn read_sdc_skip_file_matches_whole_path_components() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let sdc = write_file(
+            dir.path(),
+            "data.sdc",
+            "create_clock -name c1 -period 5\nunknown_cmd 1\n",
+        );
+        let skip = |file: &str| json!({"file": file, "line": 2, "reason": "not defined"});
+        let mut ctx = Ctx::new(Db::new());
+        let e = run(
+            &reg,
+            &mut ctx,
+            json!({"files": [sdc.clone()], "skips": [skip("a.sdc")]}),
+        )
+        .unwrap_err();
+        // The skip of `a.sdc` leaves nothing out of `data.sdc`: the unknown command is an error.
+        assert_eq!(e.code().as_str(), "SDC0004");
+        let mut ctx = Ctx::new(Db::new());
+        run(
+            &reg,
+            &mut ctx,
+            json!({"files": [sdc], "skips": [skip("data.sdc")]}),
+        )
+        .unwrap();
     }
 
     #[test]
