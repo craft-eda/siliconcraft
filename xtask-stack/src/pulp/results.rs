@@ -183,7 +183,12 @@ impl Machine {
     /// fresh VM with a new machine id on the same hardware. Whole GiB, so a kernel that reserves a
     /// few MiB more does not make a new host.
     pub fn host_key(&self) -> String {
-        let text = format!("{}\n{}\n{}", self.cpu_model, self.cores, self.mem_total_mib / 1024);
+        let text = format!(
+            "{}\n{}\n{}",
+            self.cpu_model,
+            self.cores,
+            self.mem_total_mib / 1024
+        );
         crate::place_eval::sha256_hex(text.as_bytes())[..16].to_owned()
     }
 }
@@ -441,11 +446,20 @@ mod tests {
     #[test]
     fn the_host_key_is_the_hardware_and_not_the_machine_id() {
         let a = vm("675184d491ba3c43", "AMD EPYC 9B45", 64305);
-        assert_eq!(a.host_key(), vm("c9ebf6f4d1dc909a", "AMD EPYC 9B45", 64305).host_key());
+        assert_eq!(
+            a.host_key(),
+            vm("c9ebf6f4d1dc909a", "AMD EPYC 9B45", 64305).host_key()
+        );
         assert_eq!(a.host_key(), vm("x", "AMD EPYC 9B45", 63999).host_key());
         assert_ne!(a.host_key(), vm("x", "AMD EPYC 9B45", 65536).host_key());
-        assert_ne!(a.host_key(), vm("x", "Intel(R) Core(TM) i7-14700", 64305).host_key());
-        let more_cores = Machine { cores: 28, ..a.clone() };
+        assert_ne!(
+            a.host_key(),
+            vm("x", "Intel(R) Core(TM) i7-14700", 64305).host_key()
+        );
+        let more_cores = Machine {
+            cores: 28,
+            ..a.clone()
+        };
         assert_ne!(a.host_key(), more_cores.host_key());
         let key = a.host_key();
         assert_eq!(key.len(), 16);
