@@ -175,8 +175,9 @@ fn a_too_small_share_of_the_allowance_gives_chk0002() {
         };
         check_units_with(&ir, &snap.design, u64::MAX, &o).is_ok()
     };
-    // The smallest allowance that decides the whole module (no conflict in the first pass, so
-    // every output needs the escalation): the least value of a search that doubles, then halves.
+    // An allowance at the edge of what decides the whole module (no conflict in the first pass,
+    // so every output needs the escalation): a search that doubles, then halves, which finds
+    // the least such value when deciding is monotone in the allowance and an edge otherwise.
     let mut hi = 1u64;
     while !whole(hi) {
         hi *= 2;

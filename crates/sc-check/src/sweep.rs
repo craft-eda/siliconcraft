@@ -302,6 +302,21 @@ fn can_fire(
     r
 }
 
+/// Ties the solver literals `x` and `y` of two nodes that were just proved equal: the two
+/// clauses of the equivalence.
+///
+/// The decisions of a call are restricted to the variables of its cones
+/// ([`Miter::call`]), and the soundness of that rests on this function: a node that is
+/// replaced by another keeps its old variable `y` in the solver, no cone reads it any more,
+/// and `y` is assigned only because these two clauses make it follow `x`, which is in the
+/// cones. Every replacement of a node that already has a variable must therefore call this
+/// before it is aliased. The sites are `Miter::take` (a node hashed onto another), the member
+/// search of the sweep, `decide` (an output proved equal), `reduce_first`, `merge_proved`
+/// (a hint proved by truth tables), `ask_hints` and `prove_open`. A replacement of a node
+/// that has no variable needs no clause, since there is no variable to fix. The solver cannot
+/// check this (it does not give the clauses back), so a new site is checked by reading this
+/// note; the test `restricting_the_decisions_does_not_change_a_verdict` runs the sweeps with
+/// the restriction and without and compares them.
 fn merge(s: &mut dyn SatSolver, x: sc_sat::Lit, y: sc_sat::Lit) {
     s.add_clause(&[!x, y]);
     s.add_clause(&[x, !y]);
@@ -462,7 +477,7 @@ impl Miter<'_> {
     }
 
     /// The value of each paired input under `model`, by the point of the first circuit. An
-    /// input that no loaded cone reads is 0: no queried literal depends on it.
+    /// input that no cone of the query reads is 0: no queried literal depends on it.
     fn witness(&self, pairs: &Pairs, model: &sc_sat::Model) -> Vec<bool> {
         pairs
             .inputs
@@ -1417,6 +1432,7 @@ fn check_once(
     sweep_span.record("restarts", miter.restarts);
     record_work(&sweep_span, solver.stats(), base);
     drop(sweep_span);
+    let (out_base, out_restarts) = (solver.stats(), miter.restarts);
     let out_span = tracing::info_span!(
         "check_outputs",
         outputs = pairs.outputs.len(),
@@ -1491,8 +1507,8 @@ fn check_once(
         )?
     };
     out_span.record("escalated", escalated);
-    out_span.record("restarts", miter.restarts);
-    record_work(&out_span, solver.stats(), base);
+    out_span.record("restarts", miter.restarts - out_restarts);
+    record_work(&out_span, solver.stats(), out_base);
     drop(out_span);
     replay(
         (ira, &ix_a, &ta, &cut_a),
@@ -1500,6 +1516,7 @@ fn check_once(
         &outputs,
         &fire,
     )?;
+    solver.lift_decisions();
     Ok(CheckReport {
         outputs,
         exhausted,

@@ -124,21 +124,35 @@ pub trait SatSolver {
     /// clauses small.
     fn reset(&mut self);
 
-    /// Restricts the variables that the search may choose to decide on to `vars` and, until the
-    /// next call, to nothing else: a variable made after the call is not one either. The
-    /// variables outside the set are still propagated and still constrain the search; they are
-    /// only never picked, as in the decisions limited to the cones of a query (Mishchenko,
-    /// Chatterjee, Brayton and Een, ICCAD 2006, section 3.3). Every variable of the cones
-    /// of the clauses the next call asks about must be in `vars`: a satisfiable answer is
-    /// then a model of the clauses over the variables assigned, and the variables left
-    /// unassigned read as false in [`Model`].
+    /// Restricts the variables that the search may choose to decide on to `vars` and, until
+    /// [`SatSolver::lift_decisions`] or [`SatSolver::reset`], to nothing else: a variable made
+    /// after the call is not one either. The variables outside the set are still propagated
+    /// and still constrain the search; they are only never picked, as in the decisions limited
+    /// to the cones of a query (Mishchenko, Chatterjee, Brayton and Een, ICCAD 2006, section
+    /// 3.3).
+    ///
+    /// The contract is the caller's. Every variable that the next call can reach by a clause
+    /// must be in `vars` or be fixed by propagation from the variables in it (a variable tied
+    /// to one in the set by the two clauses of an equivalence, for example). A search that ends
+    /// satisfiable when every variable of the set is assigned is then a model of the clauses
+    /// that touch the set; a variable that neither the set nor propagation reaches stays
+    /// unassigned and reads as false in [`Model`], so the model is not a model of the clauses
+    /// that touch only such variables. Unsatisfiable answers are those of the full clause set
+    /// whatever the restriction. A call that stops at its conflict budget may stop at another
+    /// point than an unrestricted search would, so verdicts are the same only for the answers
+    /// that were within the budget in both.
     ///
     /// An engine that cannot restrict its decisions ignores the call and decides over every
-    /// clause, which gives the same verdicts.
+    /// clause.
     fn restrict_decisions(&mut self, _vars: &[Var]) {}
 
+    /// Lifts the restriction of [`SatSolver::restrict_decisions`]: every variable may be decided
+    /// on again.
+    fn lift_decisions(&mut self) {}
+
     /// The number of variables that the search may choose at the moment: every variable of an
-    /// engine that was never restricted. [`SatSolver::reset`] lifts the restriction.
+    /// engine that was never restricted. [`SatSolver::reset`] and [`SatSolver::lift_decisions`] lift
+    /// the restriction.
     fn decision_vars(&self) -> u32 {
         self.num_vars()
     }

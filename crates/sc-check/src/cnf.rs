@@ -93,6 +93,15 @@ pub struct Encoder {
     fan_b: Vec<[u32; 2]>,
 }
 
+/// A local number as a `u32`. [`Encoder::new`] refuses a module whose numbers do not fit in 31
+/// bits (a stack entry holds one more bit), so this cannot fail for a number of that module.
+fn local_u32(k: usize) -> u32 {
+    match u32::try_from(k) {
+        Ok(v) if v < 1 << 31 => v,
+        _ => unreachable!("a local number is below 2^31 (checked by Encoder::new)"),
+    }
+}
+
 /// A fanin entry that is not made yet.
 const UNSET: u32 = u32::MAX;
 
@@ -102,9 +111,18 @@ const SOURCE: u32 = u32::MAX - 1;
 impl Encoder {
     /// An encoder for the modules of the local indices `a` and `b` that has encoded
     /// nothing. Every node it is asked about must be in the index of its side.
+    ///
+    /// # Panics
+    /// Panics when a module has 2^31 nodes or more, which the walks of the cones could not
+    /// number.
     #[must_use]
     pub fn new(a: Arc<LocalIndex>, b: Arc<LocalIndex>) -> Encoder {
         let (na, nb) = (a.len(), b.len());
+        assert!(
+            na.max(nb) < 1 << 31,
+            "a module of {} nodes is too large for one check",
+            na.max(nb)
+        );
         Encoder {
             ix_a: a,
             ix_b: b,
@@ -301,8 +319,7 @@ impl Encoder {
             self.walk = 1;
         }
         // A stack entry is a local number times two, plus one for the second circuit.
-        let enter =
-            |s: Side, k: usize| u32::try_from(k).unwrap_or(0) << 1 | u32::from(s == Side::B);
+        let enter = |s: Side, k: usize| local_u32(k) << 1 | u32::from(s == Side::B);
         let mut stack: Vec<u32> = roots
             .iter()
             .map(|&(s, l)| enter(s, self.at(s, l.node())))
@@ -344,7 +361,7 @@ impl Encoder {
                 {
                     let [f0, f1] = ir.fanins(n);
                     let at = |f: Lit| match ix.get(f.node()) {
-                        Some(i) => u32::try_from(i).unwrap_or(0),
+                        Some(i) => local_u32(i),
                         None => panic!("{} is not in the module of side {sd:?}", f.node()),
                     };
                     [at(f0), at(f1)]

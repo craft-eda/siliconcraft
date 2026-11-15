@@ -2117,3 +2117,155 @@ fn a_call_decides_on_the_variables_of_its_cones_only() {
     assert_eq!(three, one);
     assert!(held_three > held_one, "{held_three} against {held_one}");
 }
+
+/// `Watching` without its `restrict_decisions` and `lift_decisions`: it takes the defaults of
+/// the trait, so the search decides over every clause.
+struct Plain {
+    inner: BatSolver,
+}
+
+impl SatSolver for Plain {
+    fn name(&self) -> &'static str {
+        "plain"
+    }
+    fn new_var(&mut self) -> sc_sat::Var {
+        self.inner.new_var()
+    }
+    fn num_vars(&self) -> u32 {
+        self.inner.num_vars()
+    }
+    fn add_clause(&mut self, lits: &[sc_sat::Lit]) {
+        self.inner.add_clause(lits);
+    }
+    fn solve(
+        &mut self,
+        assumptions: &[sc_sat::Lit],
+        budget: Budget,
+        job: &Job,
+    ) -> Result<sc_sat::SatResult, sc_api::diag::Diagnostic> {
+        self.inner.solve(assumptions, budget, job)
+    }
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+    fn stats(&self) -> sc_sat::SatStats {
+        self.inner.stats()
+    }
+}
+
+/// The kind of a status: a witness may differ between two searches, the verdict may not.
+fn kind(s: &OutStatus) -> u8 {
+    match s {
+        OutStatus::Equal => 0,
+        OutStatus::Differs(_) => 1,
+        OutStatus::Undecided => 2,
+    }
+}
+
+/// A pair of circuits with the options of its check, and its name.
+type Case = (
+    &'static str,
+    (BitIr, BModuleId),
+    (BitIr, BModuleId),
+    CheckOpts,
+);
+
+#[test]
+fn restricting_the_decisions_does_not_change_a_verdict() {
+    // The planted differences, a hashed copy, an escalation and an equal pair with local
+    // matching on, each through a solver that restricts its decisions to the cones of the
+    // query and through one that does not. The statuses of the outputs are the same, and every
+    // witness of either replays.
+    let plant: Vec<usize> = (0..LANES).step_by(4).collect();
+    let cases: Vec<Case> = vec![
+        (
+            "planted lanes across restarts",
+            lanes(LANES, Adder::Ripple, &[]),
+            lanes(LANES, Adder::Sklansky, &plant),
+            CheckOpts {
+                sim_words: 1,
+                ..opts()
+            },
+        ),
+        (
+            "planted lane through escalation",
+            lanes(2, Adder::Ripple, &[]),
+            lanes(2, Adder::Ripple, &[1]),
+            escalating(1_000_000),
+        ),
+        (
+            "planted lane through hashing",
+            lanes(2, Adder::Ripple, &[]),
+            lanes(2, Adder::Ripple, &[1]),
+            opts(),
+        ),
+        (
+            "equal pair with local matching",
+            ripple(false, None),
+            ripple(true, None),
+            CheckOpts {
+                local: true,
+                ..opts()
+            },
+        ),
+        (
+            "equal adders",
+            lanes(3, Adder::Ripple, &[]),
+            lanes(3, Adder::Sklansky, &[]),
+            opts(),
+        ),
+    ];
+    let mut restricted_somewhere = false;
+    for (name, a, b, o) in &cases {
+        let pairs = paired(a, b);
+        let mut watching = Watching {
+            inner: BatSolver::new(),
+            calls: Vec::new(),
+        };
+        let with = check_comb(
+            (&a.0, a.1),
+            (&b.0, b.1),
+            &pairs,
+            o,
+            &mut watching,
+            &Job::default(),
+        )
+        .unwrap();
+        restricted_somewhere |= watching.calls.iter().any(|c| c.0 < c.1);
+        let mut plain = Plain {
+            inner: BatSolver::new(),
+        };
+        let without = check_comb(
+            (&a.0, a.1),
+            (&b.0, b.1),
+            &pairs,
+            o,
+            &mut plain,
+            &Job::default(),
+        )
+        .unwrap();
+        let kinds = |r: &sc_check::CheckReport| -> Vec<u8> {
+            r.outputs.iter().map(|x| kind(&x.1)).collect()
+        };
+        assert_eq!(kinds(&with), kinds(&without), "{name}");
+        // Within the budget the same pairs are proved, so the same nodes are merged.
+        assert_eq!(
+            (with.merged, with.hashed, with.rounds, with.exhausted),
+            (
+                without.merged,
+                without.hashed,
+                without.rounds,
+                without.exhausted
+            ),
+            "{name}"
+        );
+        for r in [&with, &without] {
+            for (k, (_, st)) in r.outputs.iter().enumerate() {
+                if let OutStatus::Differs(cex) = st {
+                    assert!(replay_differs(a, b, &pairs, k, cex), "{name}: output {k}");
+                }
+            }
+        }
+    }
+    assert!(restricted_somewhere, "no call was restricted");
+}

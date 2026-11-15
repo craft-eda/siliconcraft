@@ -197,6 +197,10 @@ impl SatSolver for BatSolver {
         }
         self.eligible.clear();
         for &v in vars {
+            debug_assert!(
+                v.0 < self.inner.num_vars(),
+                "a decision variable that does not exist"
+            );
             if v.0 < self.inner.num_vars() {
                 self.inner
                     .set_decision_var(BVar::from_index(v.0 as usize), true);
@@ -205,6 +209,17 @@ impl SatSolver for BatSolver {
         }
         self.known = self.inner.num_vars();
         self.restricted = true;
+    }
+
+    fn lift_decisions(&mut self) {
+        if self.restricted {
+            for v in 0..self.inner.num_vars() {
+                self.inner
+                    .set_decision_var(BVar::from_index(v as usize), true);
+            }
+            self.restricted = false;
+            self.eligible.clear();
+        }
     }
 
     fn decision_vars(&self) -> u32 {
@@ -303,11 +318,24 @@ mod tests {
         assert_eq!(s.stats().decisions - before, 1);
         // A reset lifts the restriction.
         s.reset();
-        let v: Vec<Var> = (0..4).map(|_| s.new_var()).collect();
+        for _ in 0..4 {
+            s.new_var();
+        }
         assert_eq!(s.decision_vars(), 4);
         s.solve(&[], Budget::UNLIMITED, &job).unwrap();
         assert_eq!(s.stats().decisions, 1 + 1 + 4);
-        let _ = v;
+    }
+
+    #[test]
+    fn lifting_the_restriction_makes_every_variable_a_decision_again() {
+        let job = Job::default();
+        let mut s = BatSolver::new();
+        let vars: Vec<Var> = (0..10).map(|_| s.new_var()).collect();
+        s.restrict_decisions(&vars[..2]);
+        s.lift_decisions();
+        assert_eq!(s.decision_vars(), 10);
+        s.solve(&[], Budget::UNLIMITED, &job).unwrap();
+        assert_eq!(s.stats().decisions, 10);
     }
 
     #[test]
