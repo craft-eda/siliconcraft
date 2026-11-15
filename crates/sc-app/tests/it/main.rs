@@ -48,6 +48,7 @@ mod route_pin_access;
 mod route_read_guides;
 mod rtl_library_cell;
 mod runner;
+mod sink_rtl;
 mod synth_check;
 mod synth_inline;
 mod synth_keep_boundary;
