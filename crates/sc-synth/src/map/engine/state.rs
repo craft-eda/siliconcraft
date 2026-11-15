@@ -26,12 +26,13 @@ use sc_bit::{BModuleId, BitIr, Lit, NodeId};
 use sc_core::id::LibCellId;
 
 use super::cands::{Cand, Candidates, Kind, Packed, reduce};
+use super::ledger::{Global, Imp, Ledger};
 use super::objective::Objective;
 use super::{CoverInput, CoverResult, EngineStats};
 use crate::codes::{SYN0401, SYN0405, SYN0407, SYN0408, SYN0411, SYN0413};
 use crate::map::cost::Site;
 use crate::map::cover::{Cover, CoverTiming, FlopComplement, Gate, Relax, Timed};
-use crate::map::cuts::Cuts;
+use crate::map::cuts::{Cuts, MAX_LEAVES};
 use crate::map::delay::{FS_INF, Fs, MatchDelay, add, node_load, sink_pins, sinks_of, sub};
 use crate::map::multi::Group;
 use crate::matchlib::{Excluded, FlopTwin, MatchLib, Reason};
@@ -64,7 +65,7 @@ pub(in crate::map) fn cover_on<O: Objective<Value = f64>>(
         chunk_cost,
         ..
     } = *input;
-    let mut st = {
+    let (mut st, mut led) = {
         let _p = phase(live, "candidates");
         State::new(
             ir, cuts, lib, demands, groups, flop_qn, obj, chunk_cost, AREA_VISIT,
@@ -72,7 +73,7 @@ pub(in crate::map) fn cover_on<O: Objective<Value = f64>>(
     };
     {
         let _p = phase(live, "flow");
-        st.flow();
+        st.flow(&mut led);
     }
     if let Some(d) = demands
         .iter()
@@ -82,23 +83,23 @@ pub(in crate::map) fn cover_on<O: Objective<Value = f64>>(
     }
     {
         let _p = phase(live, "references");
-        st.select(demands);
+        st.select(&mut led, demands);
     }
-    let mut passes = vec![st.objective()];
+    let mut passes = vec![st.objective(&led)];
     for i in 0..exact {
         let _p = phase(
             live,
             EXACT_PHASES[usize::from(i).min(EXACT_PHASES.len() - 1)],
         );
-        st.exact();
-        passes.push(st.objective());
+        st.exact(&mut led);
+        passes.push(st.objective(&led));
     }
     let (gates, wires, flop_qn) = {
         let _p = phase(live, "emit");
-        st.emit()
+        st.emit(&led)
     };
-    let cell_area = st.cell_area(lib);
-    let objective = st.objective();
+    let cell_area = st.cell_area(&led, lib);
+    let objective = st.objective(&led);
     let cover = Cover {
         gates,
         wires,
@@ -112,7 +113,7 @@ pub(in crate::map) fn cover_on<O: Objective<Value = f64>>(
         cell_area,
         objective,
         stats: EngineStats {
-            ties: st.ties,
+            ties: led.ties,
             ..st.footprint()
         },
         notes: Vec::new(),
@@ -138,7 +139,7 @@ pub(in crate::map) fn timed_cover<O: Objective<Value = f64>>(
         chunk_cost,
         ..
     } = *input;
-    let mut st = State::new(
+    let (mut st, mut led) = State::new(
         ir,
         cuts,
         lib,
@@ -150,44 +151,44 @@ pub(in crate::map) fn timed_cover<O: Objective<Value = f64>>(
         DELAY_VISIT,
     );
     let mut t = Clock::new(&st, ir, lib, demands, timed);
-    st.flow_timed(&mut t, true);
+    st.flow_timed(&mut led, &mut t, true);
     if let Some(d) = demands
         .iter()
         .find(|d| !st.ok[st.loc(d.node().raw())][usize::from(d.is_compl())])
     {
         let d = *d;
-        st.flow();
+        st.flow(&mut led);
         if st.ok[st.loc(d.node().raw())][usize::from(d.is_compl())] {
             return Err(st.no_delay(ir, m, &t, d));
         }
         return Err(st.explain(ir, m, cuts, lib, d));
     }
-    st.select(demands);
-    st.forward(&mut t);
+    st.select(&mut led, demands);
+    st.forward(&mut led, &mut t);
     let (required, relaxed, latest_miss) = st.relax(&t, demands, timed);
     let mut worst = vec![st.worst(&t, demands)];
-    st.backward(&mut t, &required);
-    st.flow_timed(&mut t, false);
-    st.select(demands);
-    let mut passes = vec![st.objective()];
-    st.forward(&mut t);
+    st.backward(&mut led, &mut t, &required);
+    st.flow_timed(&mut led, &mut t, false);
+    st.select(&mut led, demands);
+    let mut passes = vec![st.objective(&led)];
+    st.forward(&mut led, &mut t);
     st.check(ir, m, &t, &required, "the area-flow pass")?;
     worst.push(st.worst(&t, demands));
     for i in 0..exact {
-        st.backward(&mut t, &required);
-        st.exact_timed(&mut t);
-        passes.push(st.objective());
-        st.forward(&mut t);
+        st.backward(&mut led, &mut t, &required);
+        st.exact_timed(&mut led, &mut t);
+        passes.push(st.objective(&led));
+        st.forward(&mut led, &mut t);
         st.check(ir, m, &t, &required, &format!("exact pass {}", i + 1))?;
         worst.push(st.worst(&t, demands));
     }
-    let (gates, wires, flop_qn) = st.emit();
+    let (gates, wires, flop_qn) = st.emit(&led);
     let arrival = demands
         .iter()
         .map(|d| (*d, t.arr[st.loc(d.node().raw())][usize::from(d.is_compl())]))
         .collect();
-    let cell_area = st.cell_area(lib);
-    let objective = st.objective();
+    let cell_area = st.cell_area(&led, lib);
+    let objective = st.objective(&led);
     let cover = Cover {
         gates,
         wires,
@@ -207,28 +208,11 @@ pub(in crate::map) fn timed_cover<O: Objective<Value = f64>>(
         cell_area,
         objective,
         stats: EngineStats {
-            ties: st.ties,
+            ties: led.ties,
             ..EngineStats::default()
         },
         notes: Vec::new(),
     })
-}
-
-// ---- candidates -------------------------------------------------------------------------------
-
-/// What implements one phase of a node.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Imp {
-    /// Nothing covers the phase.
-    None,
-    /// The node is a source and the phase is its signal.
-    Source,
-    /// An inverter on the other phase.
-    Inv,
-    /// Candidate `i` of the node.
-    Cand(u32),
-    /// An output of group `g` of `State::groups`.
-    Group(u32),
 }
 
 // ---- the state --------------------------------------------------------------------------------
@@ -251,18 +235,12 @@ struct State<'a, O: Objective> {
     logic: Vec<bool>,
     /// The candidates of the nodes (the engine's [`Candidates`]).
     cd: Candidates,
-    imp: Vec<[Imp; 2]>,
     ok: Vec<[bool; 2]>,
     af: Vec<[O::Value; 2]>,
-    refs: Vec<[u32; 2]>,
-    /// The groups (cells with several outputs), and the number of used (node, phase) pairs that
-    /// each implements.
+    /// The groups (cells with several outputs).
     groups: Vec<GInfo>,
-    grefs: Vec<u32>,
     /// The group of each node, `NO_GROUP` for none (a node is a root of at most one group).
     group_at: Vec<u32>,
-    /// The groups of the last exact pass that cost as much as their alternative.
-    ties: u64,
     /// The flop sources whose complement can be the second output of a twin cell, as (local
     /// index, twin), ascending: a few entries, searched, so no table per node.
     qn: Vec<(usize, FlopTwin)>,
@@ -270,6 +248,52 @@ struct State<'a, O: Objective> {
 
 /// No group.
 const NO_GROUP: u32 = u32::MAX;
+
+/// The (node, phase) pairs that one implementation uses: at most `MAX_LEAVES` (a cut or a cell
+/// has at most that many inputs), in a fixed array, so decoding a candidate allocates nothing.
+#[derive(Clone, Copy)]
+struct Kids {
+    len: u8,
+    v: [(usize, usize); MAX_LEAVES],
+}
+
+impl Kids {
+    fn new() -> Self {
+        Kids {
+            len: 0,
+            v: [(0, 0); MAX_LEAVES],
+        }
+    }
+
+    fn one(e: (usize, usize)) -> Self {
+        let mut k = Kids::new();
+        k.push(e);
+        k
+    }
+
+    fn push(&mut self, e: (usize, usize)) {
+        self.v[usize::from(self.len)] = e;
+        self.len += 1;
+    }
+
+    fn as_slice(&self) -> &[(usize, usize)] {
+        &self.v[..usize::from(self.len)]
+    }
+}
+
+// During an exact pass the state minus the ledger is only read, so threads may share it: this
+// fails to compile if a field is not `Sync`.
+#[allow(
+    dead_code,
+    reason = "the functions are never called: the bounds are checked when they compile"
+)]
+const _: () = {
+    fn sync<T: Sync>() {}
+    fn read_only_part<'a, O: Objective + 'a>() {
+        sync::<State<'a, O>>();
+        sync::<Global>();
+    }
+};
 
 /// The visit order of the area cover and of the delay cover. Both entry points and the test
 /// probe read these, so a change of either shows in the tests.
@@ -295,8 +319,8 @@ pub(in crate::map) fn visit_probe<O: Objective<Value = f64>>(
     obj: &O,
     which: Probe,
 ) -> Vec<(u32, [u64; 2])> {
-    let mut st = probe_state(input, obj, which);
-    st.flow();
+    let (mut st, mut led) = probe_state(input, obj, which);
+    st.flow(&mut led);
     st.order
         .iter()
         .map(|&n| {
@@ -312,7 +336,7 @@ fn probe_state<'a, O: Objective<Value = f64>>(
     input: &CoverInput<'a>,
     obj: &'a O,
     which: Probe,
-) -> State<'a, O> {
+) -> (State<'a, O>, Global) {
     let visit = match which {
         Probe::Area => AREA_VISIT,
         Probe::Delay => DELAY_VISIT,
@@ -341,7 +365,7 @@ pub(in crate::map) fn group_roots<O: Objective<Value = f64>>(
     obj: &O,
     which: Probe,
 ) -> Vec<(u32, u32)> {
-    let st = probe_state(input, obj, which);
+    let (st, _) = probe_state(input, obj, which);
     st.groups
         .iter()
         .map(|g| {
@@ -407,7 +431,7 @@ impl<'a, O: Objective> State<'a, O> {
         obj: &'a O,
         chunk_cost: u64,
         visit: Visit,
-    ) -> State<'a, O> {
+    ) -> (State<'a, O>, Global) {
         let mut ids: Vec<u32> = cuts.known().to_vec();
         ids.extend(demands.iter().map(|d| d.node().raw()));
         ids.sort_unstable();
@@ -423,14 +447,10 @@ impl<'a, O: Objective> State<'a, O> {
             ids,
             order: Vec::new(),
             logic: vec![false; n_nodes],
-            imp: vec![[Imp::None; 2]; n_nodes],
             ok: vec![[false; 2]; n_nodes],
             af: vec![[obj.none(); 2]; n_nodes],
-            refs: vec![[0; 2]; n_nodes],
             groups: Vec::new(),
-            grefs: Vec::new(),
             group_at: vec![NO_GROUP; n_nodes],
-            ties: 0,
             qn: Vec::new(),
         };
         for &(node, twin) in flop_qn {
@@ -453,7 +473,14 @@ impl<'a, O: Objective> State<'a, O> {
         st.cd = Candidates::build(cuts, lib, &st.ids, &st.logic, chunk_cost);
         st.add_groups(lib, groups);
         st.uses = st.estimate(ir, demands);
-        st
+        // The implementations and the counts, apart from the tables that a pass only reads.
+        let g = Global {
+            imp: vec![[Imp::None; 2]; n_nodes],
+            refs: vec![[0; 2]; n_nodes],
+            grefs: vec![0; st.groups.len()],
+            ties: 0,
+        };
+        (st, g)
     }
 
     /// The logic nodes by level, then by node ID (see [`Visit::Level`]): the nodes that have
@@ -544,7 +571,6 @@ impl<'a, O: Objective> State<'a, O> {
                 late,
             });
         }
-        self.grefs = vec![0; self.groups.len()];
     }
 
     /// The bytes of the tables and the candidates of the cover and the nodes they are sized
@@ -646,7 +672,7 @@ impl<'a, O: Objective> State<'a, O> {
 
     /// Sets `af`, `ok` and `imp` of a node from the cost of its best implementation of each
     /// phase: the direct ones, then the other phase plus an inverter.
-    fn settle(&mut self, n: usize, direct: [(O::Value, Imp); 2]) {
+    fn settle(&mut self, led: &mut Global, n: usize, direct: [(O::Value, Imp); 2]) {
         for p in 0..2 {
             let leaf = [Lit::new(self.node(n), p == 0)];
             let alt = self
@@ -661,7 +687,7 @@ impl<'a, O: Objective> State<'a, O> {
                     (self.obj.none(), Imp::None)
                 };
             self.af[n][p] = value;
-            self.imp[n][p] = imp;
+            led.imp[n][p] = imp;
             self.ok[n][p] = self.obj.is_some(&value);
         }
     }
@@ -670,10 +696,11 @@ impl<'a, O: Objective> State<'a, O> {
     /// which all lie in its fanin cone, so any topological order gives the same values: the pass
     /// runs in the visit order of the cover without changing a value
     /// (`tests::the_flow_values_do_not_depend_on_the_visit_order`).
-    fn flow(&mut self) {
+    fn flow(&mut self, led: &mut Global) {
         // A constant is free in both values.
         let free = |me: &Self, n: usize, p: u8| me.obj.source(me.site(n, p, &[]));
         self.settle(
+            led,
             0,
             [
                 (free(self, 0, 0), Imp::Source),
@@ -683,6 +710,7 @@ impl<'a, O: Objective> State<'a, O> {
         for n in 0..self.ids.len() {
             if n != 0 && !self.is_logic(n) {
                 self.settle(
+                    led,
                     n,
                     [
                         (free(self, n, 0), Imp::Source),
@@ -742,7 +770,7 @@ impl<'a, O: Objective> State<'a, O> {
             {
                 direct[p] = (v, Imp::Group(gi));
             }
-            self.settle(n, direct);
+            self.settle(led, n, direct);
         }
     }
 
@@ -781,49 +809,48 @@ impl<'a, O: Objective> State<'a, O> {
     // ---- reference counting ----
 
     /// The (node, phase) pairs that implementation `imp` of phase `p` of node `n` uses.
-    fn children(&self, n: usize, p: usize, imp: Imp) -> Vec<(usize, usize)> {
+    fn children(&self, n: usize, p: usize, imp: Imp) -> Kids {
         match imp {
-            Imp::None | Imp::Source | Imp::Group(_) => Vec::new(),
-            Imp::Inv => vec![(n, 1 - p)],
+            Imp::None | Imp::Source | Imp::Group(_) => Kids::new(),
+            Imp::Inv => Kids::one((n, 1 - p)),
             Imp::Cand(i) => {
                 let c = self.cand(n, i as usize);
                 match c.kind {
-                    Kind::Gate { .. } => c
-                        .inputs()
-                        .iter()
-                        .map(|l| (self.loc(l.node().raw()), usize::from(l.is_compl())))
-                        .collect(),
-                    Kind::Alias { leaf, flip } => vec![(self.loc(leaf), p ^ usize::from(flip))],
+                    Kind::Gate { .. } => self.gate_kids(&c),
+                    Kind::Alias { leaf, flip } => {
+                        Kids::one((self.loc(leaf), p ^ usize::from(flip)))
+                    }
                 }
             }
         }
     }
 
+    /// The (node, phase) pairs that the inputs of the gate candidate `c` read.
+    fn gate_kids(&self, c: &Cand) -> Kids {
+        let mut k = Kids::new();
+        for l in c.inputs() {
+            k.push((self.loc(l.node().raw()), usize::from(l.is_compl())));
+        }
+        k
+    }
+
     /// Adds (`up`) or removes one use of (`n`, `p`). Returns the area of the cells that this
     /// starts or stops using.
-    fn bump(&mut self, n: usize, p: usize, up: bool) -> f64 {
+    fn bump(&self, l: &mut impl Ledger, n: usize, p: usize, up: bool) -> f64 {
         let mut total = 0.0;
         let mut stack = vec![(n, p)];
         while let Some((n, p)) = stack.pop() {
-            let r = &mut self.refs[n][p];
-            if up {
-                *r += 1;
-                if *r != 1 {
-                    continue;
-                }
-            } else {
-                *r -= 1;
-                if *r != 0 {
-                    continue;
-                }
+            let edge = if up { l.inc(n, p) } else { l.dec(n, p) };
+            if !edge {
+                continue;
             }
-            let imp = self.imp[n][p];
+            let imp = l.imp(n, p);
             let (own, kids) = self.own_and_children(n, p, imp);
             total += own;
             if let Imp::Group(g) = imp {
-                total += self.group_ref(g as usize, up, &mut stack);
+                total += self.group_ref(l, g as usize, up, &mut stack);
             }
-            stack.extend(kids);
+            stack.extend_from_slice(kids.as_slice());
         }
         total
     }
@@ -831,18 +858,16 @@ impl<'a, O: Objective> State<'a, O> {
     /// Adds or removes one use of group `g`. When its count changes between 0 and 1 the cell
     /// area is returned and the literals that feed the cell go on `stack` to be bumped the same
     /// way.
-    fn group_ref(&mut self, g: usize, up: bool, stack: &mut Vec<(usize, usize)>) -> f64 {
-        let r = &mut self.grefs[g];
-        if up {
-            *r += 1;
-            if *r != 1 {
-                return 0.0;
-            }
-        } else {
-            *r -= 1;
-            if *r != 0 {
-                return 0.0;
-            }
+    fn group_ref(
+        &self,
+        l: &mut impl Ledger,
+        g: usize,
+        up: bool,
+        stack: &mut Vec<(usize, usize)>,
+    ) -> f64 {
+        let edge = if up { l.group_inc(g) } else { l.group_dec(g) };
+        if !edge {
+            return 0.0;
         }
         let info = self.groups[g];
         for l in &info.ins[..usize::from(info.len)] {
@@ -853,36 +878,41 @@ impl<'a, O: Objective> State<'a, O> {
 
     /// Adds or removes one use of group `g` with all that follows from it: the area that this
     /// starts or stops using.
-    fn group_apply(&mut self, g: usize, up: bool) -> f64 {
+    fn group_apply(&self, l: &mut impl Ledger, g: usize, up: bool) -> f64 {
         let mut stack = Vec::new();
-        let mut total = self.group_ref(g, up, &mut stack);
+        let mut total = self.group_ref(l, g, up, &mut stack);
         for (c, q) in stack {
-            total += self.bump(c, q, up);
+            total += self.bump(l, c, q, up);
         }
         total
     }
 
     /// Resets the uses and takes one for each demand.
-    fn select(&mut self, demands: &[Lit]) {
-        self.refs.iter_mut().for_each(|r| *r = [0; 2]);
-        self.grefs.iter_mut().for_each(|r| *r = 0);
+    fn select(&self, led: &mut Global, demands: &[Lit]) {
+        led.refs.iter_mut().for_each(|r| *r = [0; 2]);
+        led.grefs.iter_mut().for_each(|r| *r = 0);
         for d in demands {
-            self.bump(self.loc(d.node().raw()), usize::from(d.is_compl()), true);
+            self.bump(
+                led,
+                self.loc(d.node().raw()),
+                usize::from(d.is_compl()),
+                true,
+            );
         }
     }
 
     /// The objective of the cells in use, summed in node order: the sum of their prices.
-    fn objective(&self) -> f64 {
+    fn objective(&self, led: &Global) -> f64 {
         let mut a = 0.0;
-        for n in 0..self.refs.len() {
+        for n in 0..led.refs.len() {
             for p in 0..2 {
-                if self.refs[n][p] > 0 {
-                    a += self.own_of(n, p, self.imp[n][p]);
+                if led.refs[n][p] > 0 {
+                    a += self.own_of(n, p, led.imp[n][p]);
                 }
             }
         }
         for (g, info) in self.groups.iter().enumerate() {
-            if self.grefs[g] > 0 {
+            if led.grefs[g] > 0 {
                 a += self.group_price(info);
             }
         }
@@ -890,17 +920,17 @@ impl<'a, O: Objective> State<'a, O> {
     }
 
     /// The Liberty area of the cells in use, summed in the order of [`State::objective`].
-    fn cell_area(&self, lib: &MatchLib) -> f64 {
+    fn cell_area(&self, led: &Global, lib: &MatchLib) -> f64 {
         let area = |cell: LibCellId| {
             let a = lib.cell_area(cell);
             debug_assert!(a.is_some(), "the cover placed a cell without an area");
             a.unwrap_or(0.0)
         };
         let mut a = 0.0;
-        for n in 0..self.refs.len() {
+        for n in 0..led.refs.len() {
             for p in 0..2 {
-                if self.refs[n][p] > 0 {
-                    a += match self.imp[n][p] {
+                if led.refs[n][p] > 0 {
+                    a += match led.imp[n][p] {
                         Imp::Inv => match self.twin(n) {
                             Some(t) if p == 1 => t.extra_um2,
                             _ => lib.inverter().1,
@@ -919,7 +949,7 @@ impl<'a, O: Objective> State<'a, O> {
             }
         }
         for (g, info) in self.groups.iter().enumerate() {
-            if self.grefs[g] > 0 {
+            if led.grefs[g] > 0 {
                 a += area(info.cell);
             }
         }
@@ -929,7 +959,7 @@ impl<'a, O: Objective> State<'a, O> {
     // ---- the exact pass ----
 
     /// The implementations that phase `p` of node `n` can have now.
-    fn options(&self, n: usize, p: usize) -> Vec<Imp> {
+    fn options(&self, l: &mut impl Ledger, n: usize, p: usize) -> Vec<Imp> {
         let mut v = Vec::new();
         for (ci, c) in self.cands_of(n).enumerate() {
             let valid = match c.kind {
@@ -947,7 +977,7 @@ impl<'a, O: Objective> State<'a, O> {
         }
         // The inverter of the other phase, unless that phase is itself the inverter: at most
         // one phase of a node is an inverter, so no inverter reads an inverter.
-        if n != 0 && self.imp[n][1 - p] != Imp::Inv && self.ok[n][1 - p] {
+        if n != 0 && l.imp(n, 1 - p) != Imp::Inv && self.ok[n][1 - p] {
             v.push(Imp::Inv);
         }
         if !self.is_logic(n) && n != 0 && p == 0 {
@@ -993,36 +1023,40 @@ impl<O: Objective<Value = f64>> State<'_, O> {
         (required, relaxed, latest_miss)
     }
 
-    fn exact(&mut self) {
-        self.ties = 0;
+    fn exact(&self, led: &mut Global) {
+        led.ties = 0;
         for oi in 0..self.order.len() {
-            let n = self.order[oi] as usize;
-            // A group root on its group keeps it until the later root decides.
-            let (held, decide) = self.group_role(n);
-            for p in 0..2 {
-                if self.refs[n][p] == 0 || held == Some(p) {
+            self.visit(self.order[oi] as usize, led);
+        }
+    }
+
+    /// The visit of node `n` in the exact area pass: the state it changes is `l` alone.
+    fn visit(&self, n: usize, l: &mut impl Ledger) {
+        // A group root on its group keeps it until the later root decides.
+        let (held, decide) = self.group_role(l, n);
+        for p in 0..2 {
+            if l.le(n, p, 0) || held == Some(p) {
+                continue;
+            }
+            let cur = l.imp(n, p);
+            let mut best = (self.release(l, n, p, cur), cur);
+            for opt in self.options(l, n, p) {
+                if opt == cur {
                     continue;
                 }
-                let cur = self.imp[n][p];
-                let mut best = (self.release(n, p, cur), cur);
-                for opt in self.options(n, p) {
-                    if opt == cur {
-                        continue;
-                    }
-                    let a = self.trial(n, p, opt);
-                    if a < best.0 - self.obj.tie() {
-                        best = (a, opt);
-                    }
+                let a = self.trial(l, n, p, opt);
+                if a < best.0 - self.obj.tie() {
+                    best = (a, opt);
                 }
-                self.imp[n][p] = best.1;
-                self.acquire(n, p, best.1);
             }
-            if let Some(gi) = decide {
-                self.decide(gi, None);
-            }
-            if self.group_at[n] == NO_GROUP {
-                self.swap(n, None);
-            }
+            l.put_imp(n, p, best.1);
+            self.acquire(l, n, p, best.1);
+        }
+        if let Some(gi) = decide {
+            self.decide(l, gi, None);
+        }
+        if self.group_at[n] == NO_GROUP {
+            self.swap(l, n, None);
         }
     }
 
@@ -1037,17 +1071,17 @@ impl<O: Objective<Value = f64>> State<'_, O> {
     /// saves more than 1e-9 um2. With a clock a state is a candidate only when `q` arrives by
     /// the earlier of its required time and that of `p` less the inverter, which also holds `p`
     /// through the inverter to its own (the checks of [`State::req_eff`]).
-    fn swap(&mut self, n: usize, mut clock: Option<&mut Clock<'_>>) {
-        let q = if self.imp[n][0] == Imp::Inv {
+    fn swap(&self, l: &mut impl Ledger, n: usize, mut clock: Option<&mut Clock<'_>>) {
+        let q = if l.imp(n, 0) == Imp::Inv {
             0
-        } else if self.imp[n][1] == Imp::Inv {
+        } else if l.imp(n, 1) == Imp::Inv {
             1
         } else {
             return;
         };
         let p = 1 - q;
         // `p` is read by the inverter of `q` and by something else; `q` by something.
-        if n == 0 || self.refs[n][q] == 0 || self.refs[n][p] < 2 {
+        if n == 0 || l.le(n, q, 0) || l.le(n, p, 1) {
             return;
         }
         // `p` must still meet what its other users ask of it, through the inverter now.
@@ -1060,7 +1094,7 @@ impl<O: Objective<Value = f64>> State<'_, O> {
         }
         let mut log = Vec::new();
         let mut best: Option<(f64, Imp)> = None;
-        for opt in self.options(n, q) {
+        for opt in self.options(l, n, q) {
             if matches!(opt, Imp::Inv | Imp::Source) {
                 continue;
             }
@@ -1070,8 +1104,9 @@ impl<O: Objective<Value = f64>> State<'_, O> {
                     _ => continue,
                 }
             }
-            let delta = self.set_imp(n, q, opt, &mut log) + self.set_imp(n, p, Imp::Inv, &mut log);
-            self.undo(&mut log, 0);
+            let delta =
+                self.set_imp(l, n, q, opt, &mut log) + self.set_imp(l, n, p, Imp::Inv, &mut log);
+            self.undo(l, &mut log, 0);
             if delta < best.map_or(-self.obj.tie(), |prev| prev.0 - self.obj.tie()) {
                 best = Some((delta, opt));
             }
@@ -1079,8 +1114,8 @@ impl<O: Objective<Value = f64>> State<'_, O> {
         let Some((_, opt)) = best else {
             return;
         };
-        self.set_imp(n, q, opt, &mut log);
-        self.set_imp(n, p, Imp::Inv, &mut log);
+        self.set_imp(l, n, q, opt, &mut log);
+        self.set_imp(l, n, p, Imp::Inv, &mut log);
         if let Some(ck) = clock {
             ck.arr[n][q] = self.arrival_of(ck, n, q, opt).unwrap_or(FS_INF);
             ck.arr[n][p] = self.arrival_of(ck, n, p, Imp::Inv).unwrap_or(FS_INF);
@@ -1089,7 +1124,7 @@ impl<O: Objective<Value = f64>> State<'_, O> {
 
     /// For node `n`: the phase that is on its group (kept until the later root decides), and the
     /// group when `n` is the later root and decides it.
-    fn group_role(&self, n: usize) -> (Option<usize>, Option<usize>) {
+    fn group_role(&self, l: &mut impl Ledger, n: usize) -> (Option<usize>, Option<usize>) {
         let mut held = None;
         let mut decide = None;
         let gi = self.group_at[n];
@@ -1097,7 +1132,7 @@ impl<O: Objective<Value = f64>> State<'_, O> {
             let g = self.groups[gi as usize];
             let me = usize::from(g.roots[0].node as usize != n);
             let phase = usize::from(g.roots[me].phase);
-            if matches!(self.imp[n][phase], Imp::Group(_)) {
+            if matches!(l.imp(n, phase), Imp::Group(_)) {
                 held = Some(phase);
             }
             if me == usize::from(g.late) {
@@ -1117,7 +1152,7 @@ impl<O: Objective<Value = f64>> State<'_, O> {
     ///
     /// With a clock (the exact pass under required times) a state is a candidate only when
     /// [`State::fits`] holds for it.
-    fn decide(&mut self, gi: usize, mut t: Option<&mut Clock<'_>>) {
+    fn decide(&self, l: &mut impl Ledger, gi: usize, mut t: Option<&mut Clock<'_>>) {
         let g = self.groups[gi];
         let roots: Vec<(usize, usize)> = g
             .roots
@@ -1127,12 +1162,12 @@ impl<O: Objective<Value = f64>> State<'_, O> {
         let used: Vec<(usize, usize)> = roots
             .iter()
             .copied()
-            .filter(|&(n, p)| self.refs[n][p] > 0)
+            .filter(|&(n, p)| !l.le(n, p, 0))
             .collect();
         let latent: Vec<(usize, usize)> = roots
             .iter()
             .copied()
-            .filter(|&(n, p)| self.refs[n][p] == 0 && self.refs[n][1 - p] > 0)
+            .filter(|&(n, p)| l.le(n, p, 0) && !l.le(n, 1 - p, 0))
             .collect();
         if used.is_empty() && latent.is_empty() {
             return;
@@ -1142,20 +1177,18 @@ impl<O: Objective<Value = f64>> State<'_, O> {
             .all(|l| self.ok[self.loc(l.node().raw())][usize::from(l.is_compl())]);
         let mut log = Vec::new();
         let drop = self
-            .price_drop(&used, &mut log)
-            .filter(|_| self.fits(&g, t.as_deref_mut()));
-        self.undo(&mut log, 0);
-        let stale: Vec<(usize, usize, Imp)> = latent
-            .iter()
-            .map(|&(n, p)| (n, p, self.imp[n][p]))
-            .collect();
+            .price_drop(l, &used, &mut log)
+            .filter(|_| self.fits(l, &g, t.as_deref_mut()));
+        self.undo(l, &mut log, 0);
+        let stale: Vec<(usize, usize, Imp)> =
+            latent.iter().map(|&(n, p)| (n, p, l.imp(n, p))).collect();
         let take = leaves_ok
             .then(|| {
-                let a = self.take_all(gi, &used, &latent, &mut log);
-                let fits = self.fits(&g, t.as_deref_mut());
-                self.undo(&mut log, 0);
+                let a = self.take_all(l, gi, &used, &latent, &mut log);
+                let fits = self.fits(l, &g, t.as_deref_mut());
+                self.undo(l, &mut log, 0);
                 for &(n, p, old) in &stale {
-                    self.imp[n][p] = old;
+                    l.put_imp(n, p, old);
                 }
                 fits.then_some(a)
             })
@@ -1163,7 +1196,7 @@ impl<O: Objective<Value = f64>> State<'_, O> {
         if let (Some(d), Some(t)) = (drop, take)
             && (d - t).abs() <= self.obj.tie()
         {
-            self.ties += 1;
+            l.tie();
         }
         let mut best = (0.0, 0);
         if let Some(d) = drop
@@ -1178,10 +1211,10 @@ impl<O: Objective<Value = f64>> State<'_, O> {
         }
         match best.1 {
             1 => {
-                self.price_drop(&used, &mut log);
+                self.price_drop(l, &used, &mut log);
             }
             2 => {
-                self.take_all(gi, &used, &latent, &mut log);
+                self.take_all(l, gi, &used, &latent, &mut log);
             }
             _ => {}
         }
@@ -1189,7 +1222,7 @@ impl<O: Objective<Value = f64>> State<'_, O> {
             && let Some(t) = t
         {
             for r in g.roots {
-                self.refresh(t, r.node as usize);
+                self.refresh(l, t, r.node as usize);
             }
         }
     }
@@ -1199,7 +1232,7 @@ impl<O: Objective<Value = f64>> State<'_, O> {
     /// the earlier root, whose readers the pass has visited already, is no later than it was.
     /// The arrivals are those of the leaves as they are now; `t.arr` of the two roots is left
     /// as it was. Without a clock every state fits.
-    fn fits(&self, g: &GInfo, t: Option<&mut Clock<'_>>) -> bool {
+    fn fits(&self, l: &mut impl Ledger, g: &GInfo, t: Option<&mut Clock<'_>>) -> bool {
         let Some(t) = t else {
             return true;
         };
@@ -1207,16 +1240,16 @@ impl<O: Objective<Value = f64>> State<'_, O> {
         let early = 1 - usize::from(g.late);
         let saved = [t.arr[nodes[0]], t.arr[nodes[1]]];
         for &n in &nodes {
-            self.refresh(t, n);
+            self.refresh(l, t, n);
         }
         let mut ok = true;
         for (i, &n) in nodes.iter().enumerate() {
             for (p, &old) in saved[i].iter().enumerate() {
-                if self.refs[n][p] == 0 {
+                if l.le(n, p, 0) {
                     continue;
                 }
                 let a = t.arr[n][p];
-                if a == FS_INF || a > self.req_eff(t, n, p) || (i == early && a > old) {
+                if a == FS_INF || a > self.req_eff(l, t, n, p) || (i == early && a > old) {
                     ok = false;
                 }
             }
@@ -1228,9 +1261,9 @@ impl<O: Objective<Value = f64>> State<'_, O> {
 
     /// Sets the arrivals of both phases of node `n` from its implementations, the phase that is
     /// not an inverter first.
-    fn refresh(&self, t: &mut Clock<'_>, n: usize) {
-        for p in self.phase_order(n) {
-            t.arr[n][p] = self.arrival_of(t, n, p, self.imp[n][p]).unwrap_or(FS_INF);
+    fn refresh(&self, l: &mut impl Ledger, t: &mut Clock<'_>, n: usize) {
+        for p in Self::phase_order(l, n) {
+            t.arr[n][p] = self.arrival_of(t, n, p, l.imp(n, p)).unwrap_or(FS_INF);
         }
     }
 }
@@ -1239,7 +1272,8 @@ impl<O: Objective> State<'_, O> {
     /// Gives every used root of group `gi` to the group, and every latent root (whose group
     /// phase has no uses) an inverter on its group phase; returns the area added.
     fn take_all(
-        &mut self,
+        &self,
+        l: &mut impl Ledger,
         gi: usize,
         used: &[(usize, usize)],
         latent: &[(usize, usize)],
@@ -1248,26 +1282,26 @@ impl<O: Objective> State<'_, O> {
         let group = Imp::Group(gi as u32);
         let mut sum = 0.0;
         for &(n, p) in used {
-            if self.refs[n][p] == 0 {
+            if l.le(n, p, 0) {
                 continue;
             }
-            if self.imp[n][p] != group {
-                sum += self.set_imp(n, p, group, log);
+            if l.imp(n, p) != group {
+                sum += self.set_imp(l, n, p, group, log);
             }
-            sum += self.try_inverter(n, 1 - p, log);
+            sum += self.try_inverter(l, n, 1 - p, log);
         }
         for &(n, p) in latent {
             // The phase has no uses, so its implementation is the group's and nothing is
             // released; the other phase reads it through an inverter when that saves area.
             // Taking the used roots may have released the uses of the other phase.
-            if self.refs[n][p] != 0 || self.refs[n][1 - p] == 0 {
+            if !l.le(n, p, 0) || l.le(n, 1 - p, 0) {
                 continue;
             }
-            let old = self.imp[n][p];
-            self.imp[n][p] = group;
-            let d = self.try_inverter(n, 1 - p, log);
-            if self.imp[n][1 - p] != Imp::Inv {
-                self.imp[n][p] = old;
+            let old = l.imp(n, p);
+            l.put_imp(n, p, group);
+            let d = self.try_inverter(l, n, 1 - p, log);
+            if l.imp(n, 1 - p) != Imp::Inv {
+                l.put_imp(n, p, old);
             }
             sum += d;
         }
@@ -1276,16 +1310,22 @@ impl<O: Objective> State<'_, O> {
 
     /// Gives phase `q` of node `n`, when it has uses and no inverter, an inverter on the other
     /// phase if that adds less than 0 area; otherwise changes nothing. Returns the area added.
-    fn try_inverter(&mut self, n: usize, q: usize, log: &mut Vec<(usize, usize, Imp)>) -> f64 {
-        if self.refs[n][q] == 0 || self.imp[n][q] == Imp::Inv || !self.ok[n][1 - q] {
+    fn try_inverter(
+        &self,
+        l: &mut impl Ledger,
+        n: usize,
+        q: usize,
+        log: &mut Vec<(usize, usize, Imp)>,
+    ) -> f64 {
+        if l.le(n, q, 0) || l.imp(n, q) == Imp::Inv || !self.ok[n][1 - q] {
             return 0.0;
         }
         let mark = log.len();
-        let d = self.set_imp(n, q, Imp::Inv, log);
+        let d = self.set_imp(l, n, q, Imp::Inv, log);
         if d < -self.obj.tie() {
             d
         } else {
-            self.undo(log, mark);
+            self.undo(l, log, mark);
             0.0
         }
     }
@@ -1294,17 +1334,18 @@ impl<O: Objective> State<'_, O> {
     /// adds (negative: saves), or `None` when a root has no alternative. Every change is in
     /// `log`.
     fn price_drop(
-        &mut self,
+        &self,
+        l: &mut impl Ledger,
         used: &[(usize, usize)],
         log: &mut Vec<(usize, usize, Imp)>,
     ) -> Option<f64> {
         let mut sum = 0.0;
         for &(n, p) in used {
-            if self.refs[n][p] == 0 {
+            if l.le(n, p, 0) {
                 continue;
             }
-            let Some(d) = self.drop_root(n, p, log) else {
-                self.undo(log, 0);
+            let Some(d) = self.drop_root(l, n, p, log) else {
+                self.undo(l, log, 0);
                 return None;
             };
             sum += d;
@@ -1316,19 +1357,25 @@ impl<O: Objective> State<'_, O> {
     /// an inverter on the other phase. When the other phase is an inverter on this one, which
     /// the group made cheap, the two phases may swap: the other phase takes a cell and this one
     /// the inverter (at most one phase of a node is an inverter). Returns the area added.
-    fn drop_root(&mut self, n: usize, p: usize, log: &mut Vec<(usize, usize, Imp)>) -> Option<f64> {
+    fn drop_root(
+        &self,
+        l: &mut impl Ledger,
+        n: usize,
+        p: usize,
+        log: &mut Vec<(usize, usize, Imp)>,
+    ) -> Option<f64> {
         let q = 1 - p;
         let mark = log.len();
-        let mut best: Option<(f64, bool)> = self.move_off(n, p, false, log).map(|d| (d, false));
-        self.undo(log, mark);
-        if self.imp[n][q] == Imp::Inv && self.refs[n][q] > 0 {
-            let swapped = self.move_off(n, q, true, log).and_then(|d1| {
-                if self.refs[n][p] == 0 {
+        let mut best: Option<(f64, bool)> = self.move_off(l, n, p, false, log).map(|d| (d, false));
+        self.undo(l, log, mark);
+        if l.imp(n, q) == Imp::Inv && !l.le(n, q, 0) {
+            let swapped = self.move_off(l, n, q, true, log).and_then(|d1| {
+                if l.le(n, p, 0) {
                     return Some(d1);
                 }
-                self.move_off(n, p, false, log).map(|d2| d1 + d2)
+                self.move_off(l, n, p, false, log).map(|d2| d1 + d2)
             });
-            self.undo(log, mark);
+            self.undo(l, log, mark);
             if let Some(d) = swapped
                 && best.is_none_or(|b| d < b.0 - self.obj.tie())
             {
@@ -1337,12 +1384,12 @@ impl<O: Objective> State<'_, O> {
         }
         let (cost, swap) = best?;
         if swap {
-            self.move_off(n, q, true, log);
-            if self.refs[n][p] > 0 {
-                self.move_off(n, p, false, log);
+            self.move_off(l, n, q, true, log);
+            if !l.le(n, p, 0) {
+                self.move_off(l, n, p, false, log);
             }
         } else {
-            self.move_off(n, p, false, log);
+            self.move_off(l, n, p, false, log);
         }
         Some(cost)
     }
@@ -1350,97 +1397,106 @@ impl<O: Objective> State<'_, O> {
     /// Gives (`n`, `p`) the implementation of least added area among its cells, wires and, unless
     /// `no_inv`, the inverter; a group is no option. `None` (nothing changed) when there is none.
     fn move_off(
-        &mut self,
+        &self,
+        l: &mut impl Ledger,
         n: usize,
         p: usize,
         no_inv: bool,
         log: &mut Vec<(usize, usize, Imp)>,
     ) -> Option<f64> {
-        let cur = self.imp[n][p];
-        let freed = self.release(n, p, cur);
+        let cur = l.imp(n, p);
+        let freed = self.release(l, n, p, cur);
         let mut best: Option<(f64, Imp)> = None;
-        for opt in self.options(n, p) {
+        for opt in self.options(l, n, p) {
             if no_inv && opt == Imp::Inv {
                 continue;
             }
-            let a = self.trial(n, p, opt);
+            let a = self.trial(l, n, p, opt);
             if best.is_none_or(|b| a < b.0 - self.obj.tie()) {
                 best = Some((a, opt));
             }
         }
         let Some((a, opt)) = best else {
-            self.acquire(n, p, cur);
+            self.acquire(l, n, p, cur);
             return None;
         };
-        self.imp[n][p] = opt;
-        self.acquire(n, p, opt);
+        l.put_imp(n, p, opt);
+        self.acquire(l, n, p, opt);
         log.push((n, p, cur));
         Some(a - freed)
     }
 
     /// Gives (`n`, `p`) the implementation `new`; returns the area added.
-    fn set_imp(&mut self, n: usize, p: usize, new: Imp, log: &mut Vec<(usize, usize, Imp)>) -> f64 {
-        let cur = self.imp[n][p];
-        let freed = self.release(n, p, cur);
-        self.imp[n][p] = new;
-        let added = self.acquire(n, p, new);
+    fn set_imp(
+        &self,
+        l: &mut impl Ledger,
+        n: usize,
+        p: usize,
+        new: Imp,
+        log: &mut Vec<(usize, usize, Imp)>,
+    ) -> f64 {
+        let cur = l.imp(n, p);
+        let freed = self.release(l, n, p, cur);
+        l.put_imp(n, p, new);
+        let added = self.acquire(l, n, p, new);
         log.push((n, p, cur));
         added - freed
     }
 
     /// Undoes the changes of `log` after `mark`, last first: the uses come back exactly.
-    fn undo(&mut self, log: &mut Vec<(usize, usize, Imp)>, mark: usize) {
+    fn undo(&self, l: &mut impl Ledger, log: &mut Vec<(usize, usize, Imp)>, mark: usize) {
         for (n, p, old) in log.drain(mark..).rev() {
-            let cur = self.imp[n][p];
-            self.release(n, p, cur);
-            self.imp[n][p] = old;
-            self.acquire(n, p, old);
+            let cur = l.imp(n, p);
+            self.release(l, n, p, cur);
+            l.put_imp(n, p, old);
+            self.acquire(l, n, p, old);
         }
     }
 
     /// Stops using what `imp` uses and returns the area that frees, with the cell of `imp`
     /// itself (for a group: its cell when this was its last use).
-    fn release(&mut self, n: usize, p: usize, imp: Imp) -> f64 {
+    fn release(&self, l: &mut impl Ledger, n: usize, p: usize, imp: Imp) -> f64 {
         if let Imp::Group(g) = imp {
-            return self.group_apply(g as usize, false);
+            return self.group_apply(l, g as usize, false);
         }
         let (own, kids) = self.own_and_children(n, p, imp);
         own + kids
-            .into_iter()
-            .map(|(c, q)| self.bump(c, q, false))
+            .as_slice()
+            .iter()
+            .map(|&(c, q)| self.bump(l, c, q, false))
             .sum::<f64>()
     }
 
     /// Starts using what `imp` uses and returns the area that adds, with the cell of `imp`
     /// itself.
-    fn acquire(&mut self, n: usize, p: usize, imp: Imp) -> f64 {
+    fn acquire(&self, l: &mut impl Ledger, n: usize, p: usize, imp: Imp) -> f64 {
         if let Imp::Group(g) = imp {
-            return self.group_apply(g as usize, true);
+            return self.group_apply(l, g as usize, true);
         }
         let (own, kids) = self.own_and_children(n, p, imp);
         let mut a = own;
-        for (c, q) in kids {
-            a += self.bump(c, q, true);
+        for &(c, q) in kids.as_slice() {
+            a += self.bump(l, c, q, true);
         }
         a
     }
 
     /// The area that implementing (`n`, `p`) by `imp` would add, leaving the uses as they are.
-    fn trial(&mut self, n: usize, p: usize, imp: Imp) -> f64 {
-        let a = self.acquire(n, p, imp);
+    fn trial(&self, l: &mut impl Ledger, n: usize, p: usize, imp: Imp) -> f64 {
+        let a = self.acquire(l, n, p, imp);
         if let Imp::Group(g) = imp {
-            self.group_apply(g as usize, false);
+            self.group_apply(l, g as usize, false);
             return a;
         }
-        for (c, q) in self.children(n, p, imp) {
-            self.bump(c, q, false);
+        for &(c, q) in self.children(n, p, imp).as_slice() {
+            self.bump(l, c, q, false);
         }
         a
     }
 
     /// The own price of `imp` and the (node, phase) pairs it uses, with one decode of the
     /// candidate.
-    fn own_and_children(&self, n: usize, p: usize, imp: Imp) -> (f64, Vec<(usize, usize)>) {
+    fn own_and_children(&self, n: usize, p: usize, imp: Imp) -> (f64, Kids) {
         let Imp::Cand(i) = imp else {
             return (self.own_of(n, p, imp), self.children(n, p, imp));
         };
@@ -1450,14 +1506,9 @@ impl<O: Objective> State<'_, O> {
                 let own = self
                     .obj
                     .own_cell(cell, self.site(n, out_neg.into(), c.inputs()));
-                let kids = c
-                    .inputs()
-                    .iter()
-                    .map(|l| (self.loc(l.node().raw()), usize::from(l.is_compl())))
-                    .collect();
-                (own, kids)
+                (own, self.gate_kids(&c))
             }
-            Kind::Alias { leaf, flip } => (0.0, vec![(self.loc(leaf), p ^ usize::from(flip))]),
+            Kind::Alias { leaf, flip } => (0.0, Kids::one((self.loc(leaf), p ^ usize::from(flip)))),
         }
     }
 
@@ -1481,8 +1532,8 @@ impl<O: Objective> State<'_, O> {
     // ---- the result ----
 
     /// The signal that carries (`n`, `p`) once wires are followed.
-    fn resolve(&self, mut n: usize, mut p: usize) -> Lit {
-        while let Imp::Cand(i) = self.imp[n][p] {
+    fn resolve(&self, led: &Global, mut n: usize, mut p: usize) -> Lit {
+        while let Imp::Cand(i) = led.imp[n][p] {
             let c = self.cand(n, i as usize);
             let Kind::Alias { leaf, flip } = c.kind else {
                 break;
@@ -1493,19 +1544,19 @@ impl<O: Objective> State<'_, O> {
         Lit::new(self.node(n), p == 1)
     }
 
-    fn emit(&self) -> (Vec<Gate>, Vec<(Lit, Lit)>, Vec<FlopComplement>) {
+    fn emit(&self, led: &Global) -> (Vec<Gate>, Vec<(Lit, Lit)>, Vec<FlopComplement>) {
         let mut gates = Vec::new();
         let mut flop_qn = Vec::new();
         let mut wires = Vec::new();
         // The used outputs of each group: position and literal.
         let mut outs: Vec<Vec<(u8, Lit)>> = vec![Vec::new(); self.groups.len()];
-        for n in 0..self.refs.len() {
+        for n in 0..led.refs.len() {
             for p in 0..2 {
-                if self.refs[n][p] == 0 {
+                if led.refs[n][p] == 0 {
                     continue;
                 }
                 let root = Lit::new(self.node(n), p == 1);
-                match self.imp[n][p] {
+                match led.imp[n][p] {
                     Imp::None | Imp::Source => {}
                     Imp::Group(g) => {
                         let info = &self.groups[g as usize];
@@ -1524,7 +1575,7 @@ impl<O: Objective> State<'_, O> {
                     Imp::Inv => gates.push(Gate::single(
                         root,
                         self.inv_cell,
-                        vec![self.resolve(n, 1 - p)],
+                        vec![self.resolve(led, n, 1 - p)],
                     )),
                     Imp::Cand(i) => {
                         let c = self.cand(n, i as usize);
@@ -1536,13 +1587,14 @@ impl<O: Objective> State<'_, O> {
                                     .iter()
                                     .map(|l| {
                                         self.resolve(
+                                            led,
                                             self.loc(l.node().raw()),
                                             usize::from(l.is_compl()),
                                         )
                                     })
                                     .collect(),
                             )),
-                            Kind::Alias { .. } => wires.push((root, self.resolve(n, p))),
+                            Kind::Alias { .. } => wires.push((root, self.resolve(led, n, p))),
                         }
                     }
                 }
@@ -1558,7 +1610,7 @@ impl<O: Objective> State<'_, O> {
                 cell: info.cell,
                 inputs: info.ins[..usize::from(info.len)]
                     .iter()
-                    .map(|l| self.resolve(self.loc(l.node().raw()), usize::from(l.is_compl())))
+                    .map(|l| self.resolve(led, self.loc(l.node().raw()), usize::from(l.is_compl())))
                     .collect(),
                 root_out: o[0].0,
                 partners: o[1..].to_vec(),
@@ -1937,9 +1989,9 @@ impl<O: Objective<Value = f64>> State<'_, O> {
 
     /// The required time phase `p` of node `n` must meet now: its own, and when the other
     /// phase is a used inverter on it, that phase's required time less the inverter.
-    fn req_eff(&self, t: &Clock<'_>, n: usize, p: usize) -> Fs {
+    fn req_eff(&self, l: &mut impl Ledger, t: &Clock<'_>, n: usize, p: usize) -> Fs {
         let mut r = t.req[n][p];
-        if self.imp[n][1 - p] == Imp::Inv && self.refs[n][1 - p] > 0 {
+        if l.imp(n, 1 - p) == Imp::Inv && !l.le(n, 1 - p, 0) {
             let d = self.inv_delay(t, n, 1 - p).unwrap_or(0);
             r = r.min(sub(t.req[n][1 - p], d));
         }
@@ -1949,7 +2001,14 @@ impl<O: Objective<Value = f64>> State<'_, O> {
     /// Chooses the implementation of each phase of `n` among the best direct ones and the
     /// other phase plus an inverter; sets `af`, `ok`, `imp` and the arrival. By arrival then
     /// area flow when `by_arrival`, else by area flow among those that meet the required time.
-    fn settle_timed(&mut self, t: &mut Clock<'_>, n: usize, direct: [Best; 2], by_arrival: bool) {
+    fn settle_timed(
+        &mut self,
+        led: &mut Global,
+        t: &mut Clock<'_>,
+        n: usize,
+        direct: [Best; 2],
+        by_arrival: bool,
+    ) {
         let inv = [self.inv_delay(t, n, 0), self.inv_delay(t, n, 1)];
         let mut pick: [Best; 2] = [(INF, FS_INF, Imp::None); 2];
         for p in 0..2 {
@@ -1986,17 +2045,17 @@ impl<O: Objective<Value = f64>> State<'_, O> {
         }
         for (p, best) in pick.iter().enumerate() {
             self.af[n][p] = best.0;
-            self.imp[n][p] = best.2;
+            led.imp[n][p] = best.2;
             self.ok[n][p] = best.0.is_finite();
         }
-        for p in self.phase_order(n) {
-            t.arr[n][p] = self.arrival_of(t, n, p, self.imp[n][p]).unwrap_or(FS_INF);
+        for p in Self::phase_order(led, n) {
+            t.arr[n][p] = self.arrival_of(t, n, p, led.imp[n][p]).unwrap_or(FS_INF);
         }
     }
 
     /// The phases of `n`, the one that is not an inverter first.
-    fn phase_order(&self, n: usize) -> [usize; 2] {
-        if self.imp[n][0] == Imp::Inv {
+    fn phase_order(l: &mut impl Ledger, n: usize) -> [usize; 2] {
+        if l.imp(n, 0) == Imp::Inv {
             [1, 0]
         } else {
             [0, 1]
@@ -2005,12 +2064,13 @@ impl<O: Objective<Value = f64>> State<'_, O> {
 
     /// The area-flow pass with times: pass D when `by_arrival`, else the area-flow pass under
     /// the required times of `t`.
-    fn flow_timed(&mut self, t: &mut Clock<'_>, by_arrival: bool) {
-        self.settle(0, [(0.0, Imp::Source), (0.0, Imp::Source)]);
+    fn flow_timed(&mut self, led: &mut Global, t: &mut Clock<'_>, by_arrival: bool) {
+        self.settle(led, 0, [(0.0, Imp::Source), (0.0, Imp::Source)]);
         t.arr[0] = [0, 0];
         for n in 1..self.ids.len() {
             if !self.is_logic(n) {
                 self.settle_timed(
+                    led,
                     t,
                     n,
                     [(0.0, t.src[n], Imp::Source), (INF, FS_INF, Imp::None)],
@@ -2081,31 +2141,31 @@ impl<O: Objective<Value = f64>> State<'_, O> {
                     }
                 }
             }
-            self.settle_timed(t, n, direct, by_arrival);
+            self.settle_timed(led, t, n, direct, by_arrival);
         }
     }
 
     /// The exact pass under required times: as [`State::exact`], each used phase choosing only
     /// among the implementations whose arrival meets its required time. Arrivals are kept
     /// current in visit order.
-    fn exact_timed(&mut self, t: &mut Clock<'_>) {
+    fn exact_timed(&mut self, led: &mut Global, t: &mut Clock<'_>) {
         for oi in 0..self.order.len() {
             let n = self.order[oi] as usize;
             // The leaves of `n` may have moved earlier in this pass: both phases from them first,
             // so an inverter option reads the arrival of the other phase as it is now.
-            for p in self.phase_order(n) {
-                t.arr[n][p] = self.arrival_of(t, n, p, self.imp[n][p]).unwrap_or(FS_INF);
+            for p in Self::phase_order(led, n) {
+                t.arr[n][p] = self.arrival_of(t, n, p, led.imp[n][p]).unwrap_or(FS_INF);
             }
-            let (held, decide) = self.group_role(n);
-            for p in self.phase_order(n) {
-                if self.refs[n][p] == 0 || held == Some(p) {
-                    t.arr[n][p] = self.arrival_of(t, n, p, self.imp[n][p]).unwrap_or(FS_INF);
+            let (held, decide) = self.group_role(led, n);
+            for p in Self::phase_order(led, n) {
+                if led.refs[n][p] == 0 || held == Some(p) {
+                    t.arr[n][p] = self.arrival_of(t, n, p, led.imp[n][p]).unwrap_or(FS_INF);
                     continue;
                 }
-                let r = self.req_eff(t, n, p);
-                let cur = self.imp[n][p];
-                let mut best = (self.release(n, p, cur), cur);
-                for opt in self.options(n, p) {
+                let r = self.req_eff(led, t, n, p);
+                let cur = led.imp[n][p];
+                let mut best = (self.release(led, n, p, cur), cur);
+                for opt in self.options(led, n, p) {
                     if opt == cur {
                         continue;
                     }
@@ -2113,26 +2173,26 @@ impl<O: Objective<Value = f64>> State<'_, O> {
                         Some(a) if a <= r => {}
                         _ => continue,
                     }
-                    let a = self.trial(n, p, opt);
+                    let a = self.trial(led, n, p, opt);
                     if a < best.0 - self.obj.tie() {
                         best = (a, opt);
                     }
                 }
-                self.imp[n][p] = best.1;
-                for (cn, cp) in self.children(n, p, best.1) {
-                    self.bump(cn, cp, true);
+                led.imp[n][p] = best.1;
+                for &(cn, cp) in self.children(n, p, best.1).as_slice() {
+                    self.bump(led, cn, cp, true);
                 }
                 t.arr[n][p] = self.arrival_of(t, n, p, best.1).unwrap_or(FS_INF);
             }
             if let Some(gi) = decide {
-                self.decide(gi, Some(&mut *t));
-                self.refresh(t, n);
+                self.decide(led, gi, Some(&mut *t));
+                self.refresh(led, t, n);
             }
             if self.group_at[n] == NO_GROUP {
-                self.swap(n, Some(&mut *t));
+                self.swap(led, n, Some(&mut *t));
             }
             for p in 0..2 {
-                if self.imp[n][p] == Imp::Inv {
+                if led.imp[n][p] == Imp::Inv {
                     t.arr[n][p] = self.arrival_of(t, n, p, Imp::Inv).unwrap_or(FS_INF);
                 }
             }
@@ -2142,7 +2202,7 @@ impl<O: Objective<Value = f64>> State<'_, O> {
     /// The required times of the used phases: `required` at the demands, then backwards over
     /// the chosen cover in reverse visit order, `req(leaf) = min over users of (req(user) -
     /// delay)`, the inverter phase of a node before the phase it reads.
-    fn backward(&mut self, t: &mut Clock<'_>, required: &[(Lit, Fs)]) {
+    fn backward(&mut self, led: &mut Global, t: &mut Clock<'_>, required: &[(Lit, Fs)]) {
         t.req.iter_mut().for_each(|r| *r = [FS_INF; 2]);
         t.req_own.iter_mut().for_each(|r| *r = [FS_INF; 2]);
         for (d, r) in required {
@@ -2154,13 +2214,13 @@ impl<O: Objective<Value = f64>> State<'_, O> {
         let nodes: Vec<usize> = (0..self.ids.len()).filter(|&n| !self.is_logic(n)).collect();
         let order: Vec<usize> = self.order.iter().rev().map(|&n| n as usize).collect();
         for n in order.into_iter().chain(nodes) {
-            let [a, b] = self.phase_order(n);
+            let [a, b] = Self::phase_order(led, n);
             for p in [b, a] {
                 let r = t.req[n][p];
-                if self.refs[n][p] == 0 || r == FS_INF {
+                if led.refs[n][p] == 0 || r == FS_INF {
                     continue;
                 }
-                match self.imp[n][p] {
+                match led.imp[n][p] {
                     Imp::None | Imp::Source => {}
                     Imp::Group(g) => {
                         let info = self.groups[g as usize];
@@ -2218,13 +2278,13 @@ impl<O: Objective<Value = f64>> State<'_, O> {
 
     /// The arrivals of every node and phase from the chosen implementations, from scratch in
     /// visit order.
-    fn forward(&self, t: &mut Clock<'_>) {
+    fn forward(&self, led: &mut Global, t: &mut Clock<'_>) {
         t.arr[0] = [0, 0];
         let sources: Vec<usize> = (1..self.ids.len()).filter(|&n| !self.is_logic(n)).collect();
         let logic: Vec<usize> = self.order.iter().map(|&n| n as usize).collect();
         for n in sources.into_iter().chain(logic) {
-            for p in self.phase_order(n) {
-                t.arr[n][p] = self.arrival_of(t, n, p, self.imp[n][p]).unwrap_or(FS_INF);
+            for p in Self::phase_order(led, n) {
+                t.arr[n][p] = self.arrival_of(t, n, p, led.imp[n][p]).unwrap_or(FS_INF);
             }
         }
     }
