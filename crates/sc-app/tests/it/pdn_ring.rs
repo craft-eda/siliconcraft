@@ -2129,3 +2129,99 @@ fn layer_orders_that_cannot_work_are_refused_with_their_code() {
         );
     }
 }
+
+#[test]
+fn a_strap_that_only_shares_an_edge_with_a_shape_of_another_net_is_flp0144() {
+    // Two vertical straps on met4, one of VDD and one of VSS, built by two strategies: the
+    // strap of VDD is 265.2 to 266.8 um, that of VSS 266.8 to 268.4 um. They share an edge and
+    // overlap nowhere; a short all the same.
+    let (mut ctx, reg, _dir) = world(RULES);
+    let strap = |name: &str, offset: f64| {
+        json!({"name": name, "kind": "straps", "layer": "met4", "direction": "vertical",
+               "width_um": 1.6, "spacing_um": 0.5, "pitch_um": 900.0, "offset_um": offset})
+    };
+    let plan = json!({
+        "patterns": [strap("pa", 13.0), strap("pb", 14.6)],
+        "strategies": [
+            {"name": "a", "pattern": "pa", "nets": ["VDD"]},
+            {"name": "b", "pattern": "pb", "nets": ["VSS"]},
+        ],
+    });
+    prepare(&mut ctx, &reg, &plan);
+    fails(
+        &mut ctx,
+        &reg,
+        "floorplan.pdn",
+        json!({}),
+        "FLP0144",
+        &[
+            "strategy `b`",
+            "a shape of net `VSS` on `met4` touches a shape of net `VDD` at (265200, ",
+        ],
+    );
+    // One unit apart they are two straps of two nets, and the build goes through.
+    let (mut ctx, reg, _dir) = world(RULES);
+    let plan = json!({
+        "patterns": [strap("pa", 13.0), strap("pb", 14.602)],
+        "strategies": [
+            {"name": "a", "pattern": "pa", "nets": ["VDD"]},
+            {"name": "b", "pattern": "pb", "nets": ["VSS"]},
+        ],
+    });
+    prepare(&mut ctx, &reg, &plan);
+    built(&mut ctx, &reg);
+}
+
+/// The stored plan with the spacing of the patterns of straps and rings set to 0, which the
+/// plan refuses (`FLP0151`) and a record from elsewhere may have.
+fn zero_the_gaps(ctx: &mut Ctx, only: &str) {
+    use sc_floorplan::pdn::data::PatternKind;
+    let snap = ctx.db.snapshot();
+    let mut data = sc_floorplan::pdn::data_of(&snap.design).unwrap().clone();
+    for p in &mut data.patterns {
+        if p.name != only {
+            continue;
+        }
+        match &mut p.kind {
+            PatternKind::Straps { spacing, .. } | PatternKind::Ring { spacing, .. } => *spacing = 0,
+            _ => {}
+        }
+    }
+    let mut t = ctx.db.begin();
+    t.set_extension(std::sync::Arc::new(data)).unwrap();
+    let _ = t.commit("zero gap");
+}
+
+#[test]
+fn two_nets_of_one_strategy_that_touch_are_flp0144_for_straps_and_for_bands() {
+    // Straps of VDD and VSS with no gap between them.
+    let (mut ctx, reg, _dir) = all();
+    zero_the_gaps(&mut ctx, "straps_v");
+    fails(
+        &mut ctx,
+        &reg,
+        "floorplan.pdn",
+        json!({}),
+        "FLP0144",
+        &[
+            "strategy `straps_v`",
+            "a shape of net `VDD` on `met4` at (",
+            "touches a shape of net `VSS` of the same strategy; give the nets a gap",
+        ],
+    );
+    // The bands of the ring of VDD and VSS with no gap between them.
+    let (mut ctx, reg, _dir) = all();
+    zero_the_gaps(&mut ctx, "ring_v");
+    fails(
+        &mut ctx,
+        &reg,
+        "floorplan.pdn",
+        json!({}),
+        "FLP0144",
+        &[
+            "strategy `ring_v`",
+            "a shape of net `VDD` on `met4` at (",
+            "touches a shape of net `VSS` of the same strategy; give the nets a gap",
+        ],
+    );
+}
