@@ -124,3 +124,14 @@ design = "ibex.minimal"
 measured_cpu_s = 960.0
 margin = 1.25
 note = "guess, 3 to 10 times the CPU of the 2026-11-07 run; replace with a measured row"
+
+# The chip floorplan of `--corpus rtl-bench` is one stage: the synthesis steps and the floorplan
+# steps of the variant (`pnr/chip.rs`) up to the DEF.
+[kit.sky130.variant."opentitan.earlgrey".synth_place]
+commit = "04504d937"
+date = "2026-11-16"
+loadavg = "27.47/38.39"
+design = "opentitan.earlgrey"
+measured_cpu_s = 3730.4
+margin = 1.25
+note = "the synthesis of 1.16M cells is 3296 s of it; the stages of the variant sum to more than 2,200 s, which the owner of the benchmarks has to approve"

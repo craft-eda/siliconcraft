@@ -33,3 +33,4 @@ flowchart TD
 6. [Macro placement](/design/floorplan/macro-placement/): macros placed by hand with checks, and the share of the wirelength gap to the reference flow that its macro positions explain.
 7. [Automatic macro placement](/design/floorplan/automatic-macro-placement/): the interface of the macro placers and the hierarchical placer.
 8. [Pad adapters](/design/floorplan/pad-adapters/): the sky130 pad cells behind the pad wrapper of OpenTitan, which pad per pad type and which pad inputs are tied.
+9. [Chip floorplan](/design/floorplan/chip-floorplan/): the floorplan of a chip with its pad ring, macros and core ring, the data of a row, and OpenTitan Earl Grey on sky130.

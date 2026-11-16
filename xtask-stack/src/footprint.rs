@@ -63,6 +63,7 @@ pub(crate) fn run_flow_to(root: &Path, f: &FlowRun, design: &str) -> Result<Path
     crate::pulp::pnr::run(
         root,
         &crate::pulp::pnr::Options {
+            corpus: crate::pulp::set::Corpus::Pulp,
             variants: vec![design.to_owned()],
             max_cells: u64::MAX,
             max_size: "no limit".to_owned(),

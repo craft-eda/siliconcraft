@@ -1,0 +1,23 @@
+# The chip floorplans of `cargo xtask bench corpus pnr --corpus rtl-bench`, by hand. A variant
+# without a row here does not run that flow. One row per variant and kit, with the reason of its
+# numbers (`xtask-stack/src/pulp/pnr/chip.rs` reads this file).
+#
+# `pin_rules`: the pad rule file (`floorplan.pin_rules`), relative to the repository root.
+# `die_um`, `core_um`: the explicit die and core of `floorplan.init`, in microns.
+# `placer`: the macro placer of `floorplan.place_macros`.
+# `ring_*`: the core ring (`floorplan.pdn_plan`, pattern `ring`); `pad_strap_*`: its straps from the
+# core supply pads.
+
+[[variant]]
+id = "opentitan.earlgrey"
+kit = "sky130"
+pin_rules = "bench/corpus/floorplan/earlgrey-sky130-pads.toml"
+die_um = [9013.0, 9012.0]
+core_um = [231.38, 231.2, 8781.4, 8780.16]
+placer = "hier"
+ring_width_um = 2.0
+ring_spacing_um = 1.0
+ring_offset_um = 3.0
+pad_strap_layer = "met3"
+pad_strap_width_um = 2.0
+reason = "provisional"

@@ -1581,6 +1581,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let logs = pnr::run(
         root,
         &pnr::Options {
+            corpus: crate::pulp::set::Corpus::Pulp,
             variants: vec![o.variant.clone()],
             max_cells: u64::MAX,
             max_size: "no limit".to_owned(),

@@ -212,6 +212,13 @@ pub enum Action {
     /// (`netlist.v` and `flow.sdc` in the variant folder of `out/corpus/pulp/<sweep>/`) for the
     /// user interface and `bench ref-pnr --variant`. Needs `nix develop .#synth`.
     Pnr {
+        /// The corpus. With `rtl-bench` a variant that has a row in
+        /// `bench/corpus/rtl-bench-floorplan.toml` is taken through the synthesis steps and then
+        /// through the floorplan of a chip (the pad ring from the rule file of the row, the
+        /// macros, the power grid with the core ring, the I/O and grid checks and the DEF); the
+        /// flow ends there. `--kit sky130` only.
+        #[arg(long, value_enum, default_value_t = Corpus::Pulp)]
+        corpus: Corpus,
         /// A variant (`design.variant`); repeatable. All of the manifest when none is given.
         #[arg(long = "variant", value_name = "ID")]
         variants: Vec<String>,
@@ -531,6 +538,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
         )
         .map(|_| ()),
         Action::Pnr {
+            corpus,
             variants,
             nightly,
             max_size,
@@ -550,6 +558,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
         } => pnr::run(
             root,
             &pnr::Options {
+                corpus: *corpus,
                 variants: nightly::pnr_variants(root, variants, *nightly)?,
                 max_cells: manifest::parse_cells(max_size)?,
                 max_size: max_size.clone(),
@@ -589,6 +598,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
         } => pnr::run(
             root,
             &pnr::Options {
+                corpus: Corpus::Pulp,
                 variants: variants.clone(),
                 max_cells: u64::MAX,
                 max_size: "no limit".to_owned(),

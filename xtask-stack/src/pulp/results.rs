@@ -27,14 +27,9 @@ pub(crate) const DIRTY_ARGS: [&str; 5] = [
     ":(exclude)bench/results",
 ];
 
-/// The directory that the result file of a run goes to: `bench/results/` with `--record` (after
-/// the check of `benchmarks::require_recordable`), else `target/bench/corpus/<corpus>/`.
-/// A dry run writes nothing (`None`).
-pub(crate) fn output_dir(root: &Path, dry: bool, record: bool) -> Result<Option<PathBuf>> {
-    output_dir_of(root, super::set::Corpus::Pulp, dry, record)
-}
-
-/// [`output_dir`] for the corpus `corpus`.
+/// The directory that the result file of a run for `corpus` goes to: `bench/results/` with
+/// `--record` (after the check of `benchmarks::require_recordable`), else
+/// `target/bench/corpus/<corpus>/`. A dry run writes nothing (`None`).
 pub(crate) fn output_dir_of(
     root: &Path,
     corpus: super::set::Corpus,

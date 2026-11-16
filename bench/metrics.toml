@@ -10750,3 +10750,195 @@ unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
+
+[[metric]]
+key = "finish_io.bond_pads"
+stage = "placement"
+label = "finish_io: bond pads"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "finish_io.corners"
+stage = "placement"
+label = "finish_io: corners"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "finish_io.deleted"
+stage = "placement"
+label = "finish_io: deleted"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "finish_io.fillers"
+stage = "placement"
+label = "finish_io: fillers"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "finish_io.rails"
+stage = "placement"
+label = "finish_io: rails"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "finish_io.runs"
+stage = "placement"
+label = "finish_io: runs"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "finish_io.terminals"
+stage = "placement"
+label = "finish_io: terminals"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "pin_check.io_cells"
+stage = "placement"
+label = "pin_check: io cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "pin_check.pins"
+stage = "placement"
+label = "pin_check: pins"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "pin_check.ports"
+stage = "placement"
+label = "pin_check: ports"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "pin_rules.excluded"
+stage = "placement"
+label = "pin_rules: excluded"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "pin_rules.groups"
+stage = "placement"
+label = "pin_rules: groups"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "pin_rules.io_groups"
+stage = "placement"
+label = "pin_rules: io groups"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "pin_rules.io_pads"
+stage = "placement"
+label = "pin_rules: io pads"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "pin_rules.io_supplies"
+stage = "placement"
+label = "pin_rules: io supplies"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "pin_rules.layer_rules"
+stage = "placement"
+label = "pin_rules: layer rules"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "pin_rules.mirrors"
+stage = "placement"
+label = "pin_rules: mirrors"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "pin_rules.regions"
+stage = "placement"
+label = "pin_rules: regions"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "place_pads.created"
+stage = "placement"
+label = "place_pads: created"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "place_pads.deleted"
+stage = "placement"
+label = "place_pads: deleted"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "place_pads.moved_supply"
+stage = "placement"
+label = "place_pads: moved supply"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "place_pads.placed"
+stage = "placement"
+label = "place_pads: placed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "finish_io.guides"
+ignore = true
+
+[[metric]]
+key = "pin_check.violations"
+ignore = true
+
+[[metric]]
+key = "place_pads.guides"
+ignore = true
+
+[[metric]]
+key = "place_pads.skipped"
+ignore = true

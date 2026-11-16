@@ -428,7 +428,7 @@ upstream = "designs/opentitan/src/generated/lowrisc_prim_abstract_pad_wrapper_0/
 upstream_sha256 = "ce0001a0daefb3fe4640adaaab777d6432a7b46c3374ef6fd25d6da1cdc2e9f9"
 adapter = "adapters/sky130/prim_pad_wrapper.sv"
 liberty = "sky130_ef_io__gpiov2_pad_wrapped_tt_tt_025C_1v80_3v30.lib"
-lef = ["sky130_ef_io__gpiov2_pad_wrapped.lef", "sky130_ef_io__analog_pad.lef"]
+lef = ["sky130_ef_io__gpiov2_pad_wrapped.lef", "sky130_ef_io__analog_pad.lef", "sky130_ef_io__corner_pad.lef", "sky130_ef_io__com_bus_slice_20um.lef", "sky130_ef_io__com_bus_slice_10um.lef", "sky130_ef_io__com_bus_slice_5um.lef", "sky130_ef_io__com_bus_slice_1um.lef", "sky130_ef_io__vccd_lvc_clamped_pad.lef", "sky130_ef_io__vssd_lvc_clamped_pad.lef", "sky130_ef_io__vddio_hvc_clamped_pad.lef", "sky130_ef_io__vssio_hvc_clamped_pad.lef"]
 cells = ["sky130_ef_io__gpiov2_pad_wrapped", "sky130_ef_io__analog_pad"]
 reason = "the pad cells of sky130_ef_io in place of the generic pad model: the GPIO pad for the input and bidirectional pad types and the analog pad for the analog ones; the pad ring of the chip gets real pad cells with their Liberty arcs"
 

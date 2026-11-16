@@ -1903,7 +1903,7 @@ const EMPTY_SDC: &str = "# no constraints: the corpus has no clock period for th
 
 /// The variant of the rtl-bench manifest in the shape the sweep reads. The fields that only the
 /// PULP package has are empty: its size is unknown (0) and it has no period.
-fn pulp_shaped(v: &rtl_bench::Variant) -> Variant {
+pub(crate) fn pulp_shaped(v: &rtl_bench::Variant) -> Variant {
     Variant {
         id: v.id.clone(),
         base: None,

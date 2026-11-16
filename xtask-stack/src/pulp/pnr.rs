@@ -60,6 +60,8 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+mod chip;
+
 use super::budget::{self, Plan, StageRow};
 use super::elaborate::{git, load_average, machine, read, select, sha256_hex};
 use super::filelist;
@@ -67,7 +69,7 @@ use super::kit::{BufferingKit, CtsKit, Kit, PdnKit, TapKit};
 use super::manifest::{MANIFEST, Manifest, Variant, generate};
 use super::phases;
 use super::proctree::{Killed, Measured};
-use super::results::{DIRTY_ARGS, Machine, Skipped, Status, output_dir, utc_stamp, write_new};
+use super::results::{DIRTY_ARGS, Machine, Skipped, Status, utc_stamp, write_new};
 use super::set::Corpus;
 use super::slang_args;
 use super::step_output::{checkpoint_bytes, step_output};
@@ -504,6 +506,7 @@ pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
         || named(&HALO_STEPS)
         || named(&MANUAL_MACRO_STEPS)
         || named(&AUTO_MACRO_STEPS)
+        || chip::is_step(step)
         || step == "timing_gp"
         || step == "timing_legal"
     {
@@ -560,6 +563,30 @@ pub(crate) fn steps_timed(
         .collect()
 }
 
+/// The steps of the flow of a run: the synthesis steps and the floorplan steps of a chip (the
+/// rtl-bench corpus), or the steps of [`steps_timed`].
+fn flow_steps(env: &Env, macros: MacroFlow) -> Vec<&'static str> {
+    if env.o.corpus == Corpus::RtlBench {
+        return FRONT_STEPS
+            .iter()
+            .copied()
+            .chain(SYNTH_STEPS.iter().map(|(p, _)| *p))
+            .chain(
+                chip::steps(macros != MacroFlow::None)
+                    .into_iter()
+                    .map(|(p, _)| p),
+            )
+            .collect();
+    }
+    steps_timed(
+        env.cts.is_some(),
+        env.route.is_some(),
+        macros,
+        env.pdn.is_some(),
+        &env.o.timing(),
+    )
+}
+
 /// Every step of the flow with its command, over all kit and macro variants (the steps of the
 /// synthesis flow included). For the check that every output array of a step has a registry
 /// entry.
@@ -583,6 +610,7 @@ pub(crate) fn all_step_commands() -> Vec<(&'static str, &'static str)> {
             v.extend(place_steps(cts, route, macros, grid, &TIMING_STEPS));
         }
     }
+    v.extend(chip::all_steps());
     v.sort_unstable();
     v.dedup();
     v
@@ -648,6 +676,8 @@ pub(crate) fn target(kit: Kit) -> &'static str {
 
 /// The options of a sweep.
 pub(crate) struct Options {
+    /// The corpus of the variants.
+    pub corpus: Corpus,
     pub variants: Vec<String>,
     pub max_cells: u64,
     pub max_size: String,
@@ -1335,6 +1365,9 @@ pub(crate) struct FloorplanRecord {
     /// The power grid of the kit; none: the flow builds no grid.
     #[serde(default)]
     pub pdn: Option<PdnKit>,
+    /// The chip floorplan of a variant of the rtl-bench corpus; none for the PULP corpus.
+    #[serde(default)]
+    pub chip: Option<chip::ChipRecord>,
 }
 
 /// The memory macros of a run, kept in the floorplan record.
@@ -1392,6 +1425,7 @@ impl FloorplanRecord {
             tracks: tracks.to_vec(),
             macros: None,
             pdn: None,
+            chip: None,
         }
     }
 }
@@ -1461,13 +1495,18 @@ fn back_steps_with(
         }
         text.push('\n');
     }
-    for (path, command) in place_steps(
-        cts.is_some(),
-        route.is_some(),
-        fp.macro_flow(),
-        fp.pdn.is_some(),
-        timing,
-    ) {
+    let steps_of_flow = if fp.chip.is_some() {
+        chip::steps(fp.macros.is_some())
+    } else {
+        place_steps(
+            cts.is_some(),
+            route.is_some(),
+            fp.macro_flow(),
+            fp.pdn.is_some(),
+            timing,
+        )
+    };
+    for (path, command) in steps_of_flow {
         if FILL_STEPS.iter().any(|(p, _)| *p == path) && tap.fill_masters.is_empty() {
             continue;
         }
@@ -1476,7 +1515,9 @@ fn back_steps_with(
             eprintln!("note: no `gds` step: {why}");
             continue;
         }
+        let chip_params = chip::params(fp, tap, path, command)?;
         let params = match command {
+            _ if chip_params.is_some() => chip_params.unwrap_or_default(),
             "io.write_gds" => tap.gds_params().unwrap_or_default(),
             "finish.fillers" => tap.fill_params(),
             "floorplan.init" => {
@@ -2028,6 +2069,48 @@ fn read_after_repair(step: &str, output: Option<&serde_json::Value>) -> Option<f
         .and_then(serde_json::Value::as_f64)
 }
 
+/// The messages of each code that starts with `prefix` in the text of a step: one for each line
+/// that starts a diagnostic (`note[CODE]`, `warning[CODE]`, `error[CODE]`) and `N` for each line
+/// `note: N more CODE in the run record`. `TIM0505` is counted by its endpoints: its message
+/// starts with their number.
+fn code_counts(log: &str, prefix: &str) -> BTreeMap<String, u64> {
+    let mut m: BTreeMap<String, u64> = BTreeMap::new();
+    for line in log.lines() {
+        if let Some(rest) = ["note[", "warning[", "error["]
+            .iter()
+            .find_map(|p| line.strip_prefix(p))
+        {
+            let Some((code, text)) = rest.split_once("]: ") else {
+                continue;
+            };
+            if !code.starts_with(prefix) {
+                continue;
+            }
+            let n = if code == "TIM0505" {
+                text.split_whitespace()
+                    .next()
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(1)
+            } else {
+                1
+            };
+            *m.entry(code.to_owned()).or_default() += n;
+        } else if let Some(rest) = line.strip_prefix("note: ") {
+            let mut w = rest.split_whitespace();
+            if let (Some(n), Some("more"), Some(code), Some("in")) = (
+                w.next().and_then(|n| n.parse::<u64>().ok()),
+                w.next(),
+                w.next(),
+                w.next(),
+            ) && code.starts_with(prefix)
+            {
+                *m.entry(code.to_owned()).or_default() += n;
+            }
+        }
+    }
+    m
+}
+
 /// A `--set` of the `place.timing` namespace: it goes on the second global placement as a step
 /// knob, not on every step.
 fn is_timing_set(x: &str) -> bool {
@@ -2056,13 +2139,7 @@ fn run_thread(
     for x in env.o.extra_sets.iter().filter(|x| !is_timing_set(x)) {
         sets.extend(["--set".to_owned(), x.clone()]);
     }
-    let all = steps_timed(
-        env.cts.is_some(),
-        env.route.is_some(),
-        p.macros,
-        env.pdn.is_some(),
-        &env.o.timing(),
-    );
+    let all = flow_steps(env, p.macros);
     let cap_kib = env.mem_cap_mib * 1024;
     let stage_of = budget::stage_of(plan, &all);
     let mut rows: Vec<StepRow> = Vec::new();
@@ -2129,6 +2206,14 @@ fn run_thread(
             status = Status::Timeout;
         }
         let output = step_output(status, &log);
+        // The constraints of an rtl-bench variant are read and resolved by the synthesis steps:
+        // the diagnostics of the timer on them are a result of the variant.
+        if env.o.corpus == Corpus::RtlBench && *step == "drc_after" && status == Status::Ok {
+            outputs.insert(
+                "constraint_codes".to_owned(),
+                serde_json::json!(code_counts(&log, "TIM")),
+            );
+        }
         let (step_overflow, step_hpwl) = read_output(step, output.as_ref());
         overflow = overflow.or(step_overflow);
         hpwl_dbu = hpwl_dbu.or(step_hpwl);
@@ -2433,20 +2518,21 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
     println!("{}: run ({} cells)", v.id, v.size);
     let load_start = load_average();
     let work = env.logs.join(&v.id);
-    let period = v.period_ps(env.o.kit, env.o.period_ps);
+    // The rtl-bench corpus takes its clocks from the constraint files of the package.
+    let period = match env.o.corpus {
+        Corpus::Pulp => v.period_ps(env.o.kit, env.o.period_ps),
+        Corpus::RtlBench => Ok(None),
+    };
     let prepared = match &period {
-        Ok(p) => prepare(env, v, p.as_ref().filter(|p| p.in_sdc).map(|p| p.ps)),
+        Ok(p) => match env.o.corpus {
+            Corpus::Pulp => prepare(env, v, p.as_ref().filter(|p| p.in_sdc).map(|p| p.ps)),
+            Corpus::RtlBench => chip::prepare(env, v),
+        },
         Err(e) => Err(anyhow::anyhow!("{e:#}")),
     };
     let period = period.ok().flatten();
     let prepared = prepared.and_then(|p| {
-        let all = steps_timed(
-            env.cts.is_some(),
-            env.route.is_some(),
-            p.macros,
-            env.pdn.is_some(),
-            &env.o.timing(),
-        );
+        let all = flow_steps(env, p.macros);
         let plan = match env.o.cpu_limit_s {
             Some(c) => budget::whole(all[0], c),
             None => env.budgets.plan(kit_name(env.o.kit), &v.id, &all)?,
@@ -2458,7 +2544,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
             let (row, fail) = failed_step("setup", Status::Error, format!("{e:#}"));
             let (step, status, first_error, error_code) = fail;
             return Row {
-                design_id: format!("pulp/{}", v.id),
+                design_id: env.o.corpus.design_id(&v.id),
                 cells_estimate: v.cells,
                 status,
                 failed_step: Some(step),
@@ -2498,13 +2584,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         Ok(p) => p,
     };
     let (prepared, plan) = prepared;
-    let all = steps_timed(
-        env.cts.is_some(),
-        env.route.is_some(),
-        prepared.macros,
-        env.pdn.is_some(),
-        &env.o.timing(),
-    );
+    let all = flow_steps(env, prepared.macros);
     let dirs = run_dirs(&prepared.work, env.o.threads, env.o.compare);
     let two_runs = dirs.len() > 1;
     let outcomes: Vec<ThreadOutcome> = dirs
@@ -2568,7 +2648,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
             (None, None) => (Status::Ok, None, None, None),
         };
     Row {
-        design_id: format!("pulp/{}", v.id),
+        design_id: env.o.corpus.design_id(&v.id),
         cells_estimate: v.cells,
         status,
         failed_step,
@@ -2724,14 +2804,27 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     if o.macro_def.is_some() && o.macro_placer.as_deref().is_some_and(|p| p != MIXED) {
         bail!("--macro-def and --macro-placer are two sources of macro positions; give one");
     }
-    let budgets = budget::Budgets::load()?;
-    let pkg = super::package()?;
-    let m = Manifest::parse(&read(&root.join(MANIFEST))?)?;
-    if generate(&pkg)? != m {
-        bail!("{MANIFEST} differs from the package; run `cargo xtask bench corpus manifest`");
+    if o.corpus == Corpus::RtlBench && (o.kit != Kit::Sky130 || o.compare || o.record) {
+        bail!(
+            "--corpus rtl-bench runs the chip floorplan on sky130 only, and takes neither --record nor pnr-determinism"
+        );
     }
-    let out_dir = output_dir(root, o.dry, o.record)?;
-    let (variants, skipped) = select_pnr(&m, &o.variants, o.max_cells, &o.max_size)?;
+    let budgets = budget::Budgets::load()?;
+    let pkg = o.corpus.package()?;
+    let (variants, skipped): (Vec<Variant>, Vec<Skipped>) = match o.corpus {
+        Corpus::Pulp => {
+            let m = Manifest::parse(&read(&root.join(MANIFEST))?)?;
+            if generate(&pkg)? != m {
+                bail!(
+                    "{MANIFEST} differs from the package; run `cargo xtask bench corpus manifest`"
+                );
+            }
+            let (run, skipped) = select_pnr(&m, &o.variants, o.max_cells, &o.max_size)?;
+            (run.into_iter().cloned().collect(), skipped)
+        }
+        Corpus::RtlBench => chip::select(root, &pkg, o)?,
+    };
+    let out_dir = super::results::output_dir_of(root, o.corpus, o.dry, o.record)?;
     for s in &skipped {
         println!("skip {}: {}", s.design_id, s.reason);
     }
@@ -2771,7 +2864,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         .map_or(0, |d| d.as_secs());
     let target_id = target(o.kit);
     let sweep_id = format!("{}-{target_id}", utc_stamp(secs));
-    let logs = root.join("out/corpus/pulp").join(&sweep_id);
+    let logs = root.join(o.corpus.logs_dir()).join(&sweep_id);
     std::fs::create_dir_all(&logs)?;
     let exe = std::env::current_exe().context("the xtask binary")?;
     let machine = machine();
@@ -2807,7 +2900,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let rows = run_parallel(
         variants.len(),
         o.jobs,
-        |i| run_variant(&env, variants[i]),
+        |i| run_variant(&env, &variants[i]),
         |row| {
             use std::io::Write as _;
             if let (Ok(line), Ok(mut f)) = (
@@ -2855,7 +2948,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             summary::write(
                 root,
                 out,
-                Corpus::Pulp,
+                o.corpus,
                 &sweep.target_id,
                 &path,
                 &pairs(&sweep),
@@ -3551,6 +3644,113 @@ mod tests {
         assert!(text.contains(r#"endcap_master = "e""#), "{text}");
     }
 
+    /// The counts of the timer diagnostics of a step log: the lines shown and the lines the log
+    /// counts as more, `TIM0505` by its endpoints, other prefixes left out.
+    #[test]
+    fn the_codes_of_a_log_are_counted_with_the_lines_it_leaves_out() {
+        let log = "note[TIM0505]: 263 endpoints have a capture clock and no launch reaches them\n\
+                   warning[TIM0253]: a\nwarning[TIM0253]: b\nwarning[TIM0240]: c\n\
+                   note[OPT0005]: not counted\nnote: 243 more TIM0253 in the run record\n\
+                   note: 100 more TIM0240 in the run record\nnote: 5 more OPT0005 in the run record\n";
+        let m = code_counts(log, "TIM");
+        assert_eq!(m.get("TIM0505"), Some(&263));
+        assert_eq!(m.get("TIM0253"), Some(&245));
+        assert_eq!(m.get("TIM0240"), Some(&101));
+        assert_eq!(m.get("TIM0103"), None);
+        assert_eq!(m.len(), 3, "{m:?}");
+    }
+
+    /// The flow of a chip floorplan has the synthesis steps and then the pad, macro, grid and check
+    /// steps in order, with the die, the core, the rule file and the ring of the row, and no
+    /// placement step.
+    #[test]
+    fn a_chip_floorplan_has_the_pad_and_grid_steps_and_no_placement() {
+        let io = crate::pulp::kit::IoLayers {
+            horizontal: vec!["met3".into()],
+            vertical: vec!["met2".into()],
+        };
+        let mut fp = FloorplanRecord::new("unithd", 0.6, &io, &[], &[]);
+        fp.pdn = Some(PdnKit {
+            supply_nets: serde_json::json!([{"name": "VPWR", "use": "power", "pins": ["VPWR"]}]),
+            plan: serde_json::json!({}),
+            macro_patterns: BTreeMap::new(),
+        });
+        fp.chip = Some(chip::ChipRecord {
+            die_um: [1100.0, 1000.0],
+            core_um: [100.0, 100.0, 900.0, 900.0],
+            pin_rules: PathBuf::from("/x/pads.toml"),
+            ring_width_um: 2.0,
+            ring_spacing_um: 1.0,
+            ring_offset_um: 3.0,
+            pad_strap_layer: "met3".into(),
+            pad_strap_width_um: 2.0,
+        });
+        fp.macros = Some(MacroRecord {
+            halo_um: 2.0,
+            lefs: Vec::new(),
+            libertys: Vec::new(),
+            placement: None,
+            placer: Some("hier".into()),
+            channel_um: Some([80.0, 80.0]),
+        });
+        let t = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), None, None).unwrap();
+        let cmds: Vec<&str> = t
+            .lines()
+            .filter_map(|l| l.strip_prefix("command = \""))
+            .map(|l| l.trim_end_matches('"'))
+            .collect();
+        let at = |c: &str| {
+            cmds.iter()
+                .position(|x| *x == c)
+                .unwrap_or_else(|| panic!("{c}"))
+        };
+        for w in [
+            "design.flatten",
+            "floorplan.init",
+            "floorplan.pin_rules",
+            "floorplan.place_pads",
+            "floorplan.finish_io",
+            "floorplan.place_macros",
+            "floorplan.macro_halos",
+            "floorplan.tapcells",
+            "floorplan.supply_nets",
+            "floorplan.pdn_plan",
+            "floorplan.pdn",
+            "floorplan.pdn_check",
+            "floorplan.pin_check",
+            "io.write_def",
+        ]
+        .windows(2)
+        {
+            assert!(at(w[0]) < at(w[1]), "{} before {}: {cmds:?}", w[0], w[1]);
+        }
+        assert!(at("synth.check") < at("design.flatten"));
+        assert!(!cmds.contains(&"place.global"), "{cmds:?}");
+        assert_eq!(cmds.last(), Some(&"io.write_def"));
+        assert!(t.contains("die_um = [1100.0, 1000.0]"), "{t}");
+        assert!(t.contains("core_um = [100.0, 100.0, 900.0, 900.0]"), "{t}");
+        assert!(t.contains(r#"file = "/x/pads.toml""#), "{t}");
+        assert!(t.contains(r#"macros = "movable""#), "{t}");
+        assert!(
+            t.contains(r#"kind = "ring""#) && t.contains("[[step]]"),
+            "{t}"
+        );
+        // With macros the grid check reports (no pattern connects the macro pins yet).
+        let checks = t.matches(r#"require = "clean""#).count();
+        assert_eq!(checks, 2, "place_pads and pin_check: {t}");
+        assert_eq!(
+            t.matches(r#"require = "report""#).count(),
+            1,
+            "pdn_check: {t}"
+        );
+        // Without macros the macro steps are left out.
+        fp.macros = None;
+        let t = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), None, None).unwrap();
+        assert!(!t.contains("floorplan.place_macros"), "{t}");
+        assert!(!t.contains(r#"macros = "movable""#), "{t}");
+        assert_eq!(t.matches(r#"require = "clean""#).count(), 3, "{t}");
+    }
+
     /// A kit with filler masters fills the rows right after the detailed routing and checks that
     /// every row site is covered once last; a kit without them has neither.
     #[test]
@@ -3749,6 +3949,7 @@ mod tests {
             threads: 1,
             compare: false,
             extra_sets: Vec::new(),
+            corpus: Corpus::Pulp,
             stop_after: None,
             keep_steps: Vec::new(),
             period_ps: None,
@@ -4776,6 +4977,7 @@ mod tests {
             threads: 1,
             compare: false,
             extra_sets: Vec::new(),
+            corpus: Corpus::Pulp,
             stop_after: None,
             keep_steps: Vec::new(),
             period_ps: None,
@@ -4833,6 +5035,7 @@ mod tests {
             threads: 1,
             compare: false,
             extra_sets: Vec::new(),
+            corpus: Corpus::Pulp,
             stop_after: None,
             keep_steps: Vec::new(),
             period_ps: Some(9000),
@@ -4897,6 +5100,7 @@ mod tests {
             threads: 1,
             compare: false,
             extra_sets: Vec::new(),
+            corpus: Corpus::Pulp,
             stop_after: None,
             keep_steps: Vec::new(),
             period_ps: None,
@@ -5537,6 +5741,7 @@ mod tests {
             threads: 1,
             compare: true,
             extra_sets: Vec::new(),
+            corpus: Corpus::Pulp,
             stop_after: None,
             keep_steps: Vec::new(),
             period_ps: None,

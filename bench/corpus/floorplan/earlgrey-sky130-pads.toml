@@ -1,0 +1,269 @@
+# The pad ring of OpenTitan Earl Grey (chip_earlgrey_asic) on sky130: 70 signal pads and the supply
+# pads of the sky130_ef_io library, on the four guides of the die. Read by
+# `floorplan.pin_rules`; the rows of bench/corpus/rtl-bench-floorplan.toml name this file.
+#
+# Signal pads: the 70 ports of the top module in the order of its port list (23 dedicated pads,
+# then the 47 multiplexed ones IOA0 to IOR13), 18 on the bottom, 18 on the right, 17 on the top and
+# 17 on the left, evenly spread over each guide (`spacing = "even"`). The two analog pads
+# (FLASH_TEST_VOLT, OTP_EXT_VOLT) are signal pads of the cell `sky130_ef_io__analog_pad`, whose
+# files decide no role: `io_pad_cell` names its outer pin and supply pins.
+#
+# Supply pads, our choice (no published count exists for this benchmark): two core supply pairs
+# (VCCD, VSSD) and two I/O supply pairs (VDDIO, VSSIO) on each side, so each side of the core
+# ring is fed by two pairs, and one I/O pair serves about nine signal pads (8 pairs for 70 pads).
+# A pair follows a pad (`after`), so the ring of a side reads 4 signal pads, a core pair, 4 signal
+# pads, an I/O pair, 4 signal pads, a core pair, 4 signal pads and an I/O pair, then the rest.
+# That is 32 supply pads on 70 signal pads.
+
+[io]
+offset_um = 0.0
+
+[io_cells]
+corner = "sky130_ef_io__corner_pad"
+bond_side = "north"
+fillers = ["sky130_ef_io__com_bus_slice_20um", "sky130_ef_io__com_bus_slice_10um",
+           "sky130_ef_io__com_bus_slice_5um", "sky130_ef_io__com_bus_slice_1um"]
+core_power = "sky130_ef_io__vccd_lvc_clamped_pad"
+core_ground = "sky130_ef_io__vssd_lvc_clamped_pad"
+io_power = "sky130_ef_io__vddio_hvc_clamped_pad"
+io_ground = "sky130_ef_io__vssio_hvc_clamped_pad"
+
+[io_supply_nets]
+core_power = "VPWR"
+core_ground = "VGND"
+io_power = "VDDIO"
+io_ground = "VSSIO"
+
+[io_ring_nets]
+VCCD = "VPWR"
+VSSD = "VGND"
+VDDIO = "VDDIO"
+VSSIO = "VSSIO"
+
+# The analog pad: its outer pin and the use of its supply pins (the LEF gives the 14 pins no
+# direction and no use).
+[[io_pad_cell]]
+cell = "sky130_ef_io__analog_pad"
+pad_pin = "P_PAD"
+power_pins = ["VDDA", "VCCD", "VDDIO", "VDDIO_Q", "VCCHIB", "VSWITCH"]
+ground_pins = ["VSSA", "VSSD", "VSSIO", "VSSIO_Q"]
+
+[[io_group]]
+name = "bottom"
+guide = "bottom"
+ports = ["POR_N", "USB_P", "USB_N", "CC1", "CC2", "FLASH_TEST_VOLT", "FLASH_TEST_MODE0", "FLASH_TEST_MODE1", "OTP_EXT_VOLT", "SPI_HOST_D0", "SPI_HOST_D1", "SPI_HOST_D2", "SPI_HOST_D3", "SPI_HOST_CLK", "SPI_HOST_CS_L", "SPI_DEV_D0", "SPI_DEV_D1", "SPI_DEV_D2"]
+ordered = true
+spacing = "even"
+
+[[io_group]]
+name = "right"
+guide = "right"
+ports = ["SPI_DEV_D3", "SPI_DEV_CLK", "SPI_DEV_CS_L", "IOR8", "IOR9", "IOA0", "IOA1", "IOA2", "IOA3", "IOA4", "IOA5", "IOA6", "IOA7", "IOA8", "IOB0", "IOB1", "IOB2", "IOB3"]
+ordered = true
+spacing = "even"
+
+[[io_group]]
+name = "top"
+guide = "top"
+ports = ["IOB4", "IOB5", "IOB6", "IOB7", "IOB8", "IOB9", "IOB10", "IOB11", "IOB12", "IOC0", "IOC1", "IOC2", "IOC3", "IOC4", "IOC5", "IOC6", "IOC7"]
+ordered = true
+spacing = "even"
+
+[[io_group]]
+name = "left"
+guide = "left"
+ports = ["IOC8", "IOC9", "IOC10", "IOC11", "IOC12", "IOR0", "IOR1", "IOR2", "IOR3", "IOR4", "IOR5", "IOR6", "IOR7", "IOR10", "IOR11", "IOR12", "IOR13"]
+ordered = true
+spacing = "even"
+
+[[io_supply]]
+name = "cp_bottom0"
+role = "core_power"
+guide = "bottom"
+after = "CC1"
+
+[[io_supply]]
+name = "cg_bottom0"
+role = "core_ground"
+guide = "bottom"
+after = "cp_bottom0"
+
+[[io_supply]]
+name = "ip_bottom0"
+role = "io_power"
+guide = "bottom"
+after = "FLASH_TEST_MODE1"
+
+[[io_supply]]
+name = "ig_bottom0"
+role = "io_ground"
+guide = "bottom"
+after = "ip_bottom0"
+
+[[io_supply]]
+name = "cp_bottom1"
+role = "core_power"
+guide = "bottom"
+after = "SPI_HOST_D2"
+
+[[io_supply]]
+name = "cg_bottom1"
+role = "core_ground"
+guide = "bottom"
+after = "cp_bottom1"
+
+[[io_supply]]
+name = "ip_bottom1"
+role = "io_power"
+guide = "bottom"
+after = "SPI_DEV_D0"
+
+[[io_supply]]
+name = "ig_bottom1"
+role = "io_ground"
+guide = "bottom"
+after = "ip_bottom1"
+
+[[io_supply]]
+name = "cp_right0"
+role = "core_power"
+guide = "right"
+after = "IOR8"
+
+[[io_supply]]
+name = "cg_right0"
+role = "core_ground"
+guide = "right"
+after = "cp_right0"
+
+[[io_supply]]
+name = "ip_right0"
+role = "io_power"
+guide = "right"
+after = "IOA2"
+
+[[io_supply]]
+name = "ig_right0"
+role = "io_ground"
+guide = "right"
+after = "ip_right0"
+
+[[io_supply]]
+name = "cp_right1"
+role = "core_power"
+guide = "right"
+after = "IOA6"
+
+[[io_supply]]
+name = "cg_right1"
+role = "core_ground"
+guide = "right"
+after = "cp_right1"
+
+[[io_supply]]
+name = "ip_right1"
+role = "io_power"
+guide = "right"
+after = "IOB1"
+
+[[io_supply]]
+name = "ig_right1"
+role = "io_ground"
+guide = "right"
+after = "ip_right1"
+
+[[io_supply]]
+name = "cp_top0"
+role = "core_power"
+guide = "top"
+after = "IOB7"
+
+[[io_supply]]
+name = "cg_top0"
+role = "core_ground"
+guide = "top"
+after = "cp_top0"
+
+[[io_supply]]
+name = "ip_top0"
+role = "io_power"
+guide = "top"
+after = "IOB11"
+
+[[io_supply]]
+name = "ig_top0"
+role = "io_ground"
+guide = "top"
+after = "ip_top0"
+
+[[io_supply]]
+name = "cp_top1"
+role = "core_power"
+guide = "top"
+after = "IOC2"
+
+[[io_supply]]
+name = "cg_top1"
+role = "core_ground"
+guide = "top"
+after = "cp_top1"
+
+[[io_supply]]
+name = "ip_top1"
+role = "io_power"
+guide = "top"
+after = "IOC6"
+
+[[io_supply]]
+name = "ig_top1"
+role = "io_ground"
+guide = "top"
+after = "ip_top1"
+
+[[io_supply]]
+name = "cp_left0"
+role = "core_power"
+guide = "left"
+after = "IOC11"
+
+[[io_supply]]
+name = "cg_left0"
+role = "core_ground"
+guide = "left"
+after = "cp_left0"
+
+[[io_supply]]
+name = "ip_left0"
+role = "io_power"
+guide = "left"
+after = "IOR2"
+
+[[io_supply]]
+name = "ig_left0"
+role = "io_ground"
+guide = "left"
+after = "ip_left0"
+
+[[io_supply]]
+name = "cp_left1"
+role = "core_power"
+guide = "left"
+after = "IOR6"
+
+[[io_supply]]
+name = "cg_left1"
+role = "core_ground"
+guide = "left"
+after = "cp_left1"
+
+[[io_supply]]
+name = "ip_left1"
+role = "io_power"
+guide = "left"
+after = "IOR12"
+
+[[io_supply]]
+name = "ig_left1"
+role = "io_ground"
+guide = "left"
+after = "ip_left1"
