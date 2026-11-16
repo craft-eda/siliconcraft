@@ -23,7 +23,8 @@ use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_sat::{BatSolver, Budget};
 use sc_synth::logic_opt::abc::{AbcExchange, AbcInput, RECIPE_A, sat_sweep, script_of};
 use sc_synth::logic_opt::{
-    JobStatus, LogicOptOpts, OptReport, census, job_name, job_parts, jobs, logic_opt, part_name,
+    AnswerCheck, CheckStats, Claim, Context, JobStatus, LogicOptOpts, OptReport, ResultCache,
+    census, job_name, job_parts, jobs, logic_opt, part_name,
 };
 use sc_synth::{DontUse, MatchLib};
 use sc_worker::{Budgets, Exchange, Limits, Response, WorkerEnv, Workers};
@@ -135,6 +136,7 @@ pub(crate) fn opts() -> LogicOptOpts {
         accept_gain: 0.001,
         region_cuts: true,
         keep_mux: true,
+        check: AnswerCheck::Prove,
         sim_words: 4,
         conflicts: 1000,
         seed: 7,
@@ -981,9 +983,9 @@ fn a_refused_answer_of_the_whole_script_falls_back_to_the_current_script() {
 }
 
 #[test]
-fn an_undecided_answer_of_the_whole_script_falls_back_to_the_current_script() {
-    // The answer of the whole run is the hard multiplier, not decided in one conflict (SYN0205);
-    // the current script alone gives the job itself, which is proved.
+fn an_unproved_answer_of_the_whole_script_is_used_and_does_not_fall_back() {
+    // The answer of the whole run is the hard multiplier, not decided in one conflict: with
+    // `prove` it is used with the warning `SYN0216`, so the current script alone is not needed.
     let (ir0, m, _) = multiplier_ir(6);
     let o = LogicOptOpts {
         conflicts: 1,
@@ -1002,10 +1004,11 @@ fn an_undecided_answer_of_the_whole_script_falls_back_to_the_current_script() {
     .unwrap();
     let o2 = LogicOptOpts { recipes: 2, ..o };
     let r = logic_opt(&mut ir, &rig.env(), match_lib(), &o2).unwrap();
-    assert_eq!(r.diags[0].code().as_str(), "SYN0205", "{:?}", r.diags);
+    assert_eq!(r.diags[0].code().as_str(), "SYN0216", "{:?}", r.diags);
     assert_eq!(r.jobs[0].status, JobStatus::Accepted);
     let s = r.refusals();
-    assert_eq!((s.refused, s.fell_back), (1, 1));
+    assert_eq!((s.refused, s.fell_back), (0, 0));
+    assert_eq!(r.checks().unproved, 1);
     assert!(equal(&ir0, &ir, m));
 }
 
@@ -1188,10 +1191,10 @@ fn the_intermediate_file_is_optional_and_its_problem_is_reported_on_its_own() {
 
 #[test]
 fn the_self_check_budget_is_the_option_of_the_run() {
-    // The hard multiplier is refused at one conflict (`undecided_is_refused`) and proved at a
-    // larger budget.
+    // The hard multiplier is left open at one conflict (`undecided_is_accepted_with_a_warning_under_prove`)
+    // and proved at a larger budget; both are used.
     let (ir0, m, _) = multiplier_ir(4);
-    for (conflicts, refused) in [(1u64, true), (1_000_000, false)] {
+    for (conflicts, proved) in [(1u64, false), (1_000_000, true)] {
         let o = LogicOptOpts {
             conflicts,
             accept_gain: f64::NEG_INFINITY,
@@ -1200,8 +1203,15 @@ fn the_self_check_budget_is_the_option_of_the_run() {
         let mut ir = ir0.clone();
         let r = run_hard(&mut ir, m, &o).unwrap();
         assert_eq!(
-            r.count(JobStatus::Refused) == 1,
-            refused,
+            r.count(JobStatus::Accepted),
+            1,
+            "{conflicts}: {:?}",
+            r.diags
+        );
+        assert_eq!(r.checks().proved == 1, proved, "{conflicts}: {:?}", r.diags);
+        assert_eq!(
+            r.checks().unproved == 1,
+            !proved,
             "{conflicts}: {:?}",
             r.diags
         );
@@ -1309,7 +1319,7 @@ fn wrong_function_is_refused() {
 }
 
 #[test]
-fn undecided_is_refused() {
+fn undecided_is_accepted_with_a_warning_under_prove() {
     let (ir0, m, product) = multiplier_ir(6);
     let mut ir = ir0.clone();
     let spec = &jobs(&ir, m, true)[0];
@@ -1320,9 +1330,8 @@ fn undecided_is_refused() {
         ..opts()
     };
     let r = run_hard(&mut ir, m, &o).unwrap();
-    assert!(ir.content_eq(&ir0));
     let d = &r.diags[0];
-    assert_eq!(d.code().as_str(), "SYN0205");
+    assert_eq!(d.code().as_str(), "SYN0216");
     assert_eq!(d.severity(), Severity::Warning);
     assert!(d.message.contains("`top/rest`"), "{}", d.message);
     assert!(
@@ -1338,12 +1347,142 @@ fn undecided_is_refused() {
         "{}",
         d.message
     );
+    assert_eq!(r.jobs[0].status, JobStatus::Accepted);
+    assert_eq!(
+        (r.checks().proved, r.checks().unproved),
+        (0, 1),
+        "{:?}",
+        r.checks()
+    );
+    assert!(equal(&ir0, &ir, m));
+}
+
+#[test]
+fn simulate_accepts_what_it_does_not_prove_and_asks_no_solver() {
+    // The hard multiplier at no conflict: `prove` leaves it open, `simulate` finds no difference
+    // and accepts it without a warning; a budget of 0 would make any solver call exhausted, so
+    // the verdict does not come from one.
+    let (ir0, m, _) = multiplier_ir(6);
+    let mut ir = ir0.clone();
+    let o = LogicOptOpts {
+        check: AnswerCheck::Simulate,
+        conflicts: 0,
+        accept_gain: f64::NEG_INFINITY,
+        ..opts()
+    };
+    let r = run_hard(&mut ir, m, &o).unwrap();
+    assert!(r.diags.is_empty(), "{:?}", r.diags);
+    assert_eq!(r.jobs[0].status, JobStatus::Accepted);
+    let c = r.checks();
+    assert_eq!(
+        (c.simulated, c.proved, c.unproved, c.unchecked),
+        (1, 0, 0, 0)
+    );
+    assert!(equal(&ir0, &ir, m));
+}
+
+#[test]
+fn simulate_refuses_a_wrong_answer_and_off_does_not() {
+    // `zero` drops every gate and changes the function: random patterns show it and the answer
+    // is refused with `SYN0204`; with the check off the same answer is spliced in.
+    let (ir0, m) = duplicated();
+    let o = LogicOptOpts {
+        check: AnswerCheck::Simulate,
+        accept_gain: 0.5,
+        ..opts()
+    };
+    let mut ir = ir0.clone();
+    let r = run("zero", &mut ir, &o).unwrap();
+    assert!(ir.content_eq(&ir0));
+    assert_eq!(r.diags[0].code().as_str(), "SYN0204", "{:?}", r.diags);
+    assert!(
+        r.diags[0].message.contains("counterexample"),
+        "{}",
+        r.diags[0].message
+    );
     assert_eq!(r.jobs[0].status, JobStatus::Refused);
+    assert_eq!(r.checks(), CheckStats::default());
+    let mut ir = ir0.clone();
+    let off = LogicOptOpts {
+        check: AnswerCheck::Off,
+        ..o
+    };
+    let r = run("zero", &mut ir, &off).unwrap();
+    assert_eq!(r.jobs[0].status, JobStatus::Accepted);
+    assert_eq!(r.checks().unchecked, 1);
+    assert!(!equal(&ir0, &ir, m));
+}
+
+#[test]
+fn a_verdict_of_simulation_is_not_served_as_a_proof() {
+    // The key of a window stands for its check: the same form and recipes under `simulate`
+    // and under `prove` are two keys, and a cache that holds one claims the other as vacant.
+    let form = sc_synth::logic_opt::cache::Form {
+        inputs: 2,
+        ands: vec![[4, 2]],
+        outputs: vec![6],
+    };
+    let parts = |check| {
+        std::sync::Arc::new(sc_synth::logic_opt::cache::Parts {
+            form: form.clone(),
+            context: Context::empty().with_recipes(2).with_check(check),
+        })
+    };
+    let cache = ResultCache::new();
+    let sim = parts(AnswerCheck::Simulate);
+    let prove = parts(AnswerCheck::Prove);
+    let (ks, kp) = (cache.key(&sim), cache.key(&prove));
+    assert_ne!(ks, kp);
+    assert_eq!(cache.claim(ks, &sim), Claim::Vacant);
+    assert_eq!(cache.claim(kp, &prove), Claim::Vacant);
+    assert_eq!(cache.claim(ks, &sim), Claim::Hit);
+    // The same check hits.
+    assert_eq!(cache.key(&parts(AnswerCheck::Simulate)), ks);
+}
+
+#[test]
+fn simulate_is_the_same_at_1_2_and_8_threads() {
+    let (ir0, _) = doubled_trees(6, 120);
+    let o = LogicOptOpts {
+        check: AnswerCheck::Simulate,
+        recipes: 2,
+        accept_gain: 0.2,
+        ..opts()
+    };
+    let rig = Rig::new("late_zero");
+    let run_with = |threads: usize| {
+        run_at(threads, || {
+            let mut ir = ir0.clone();
+            let r = logic_opt(&mut ir, &rig.env(), match_lib(), &o).unwrap();
+            let names = r.jobs.iter().map(|j| j.name.clone()).collect();
+            Snap(
+                ir,
+                names,
+                format!(
+                    "{:?} {:?} {:?} {:?}",
+                    r.splice,
+                    r.refusals(),
+                    r.checks(),
+                    r.diags
+                        .iter()
+                        .map(|d| d.message.clone())
+                        .collect::<Vec<_>>()
+                ),
+            )
+        })
+        .unwrap()
+    };
+    let one = run_with(1);
+    // The trees are wide ANDs, 0 on nearly every random pattern: the answer `zero` is not
+    // shown different by simulation and is accepted, the same at any thread count.
+    assert!(one.2.contains("simulated: 1"), "{}", one.2);
+    assert_eq!(one, run_with(2));
+    assert_eq!(one, run_with(8));
 }
 
 #[test]
 fn an_answer_below_the_gain_is_not_self_checked() {
-    // `hard` is refused SYN0205 at one conflict (`undecided_is_refused`) and `swap` is refused
+    // `hard` is left open (SYN0216) at one conflict and `swap` is refused
     // SYN0204 when the gain is reached; with the gain out of reach neither is checked.
     for (mode, ir0) in [("hard", multiplier_ir(6).0), ("swap", sample().ir)] {
         let o = LogicOptOpts {
@@ -1414,7 +1553,7 @@ fn a_gain_exactly_at_the_threshold_is_accepted() {
 #[test]
 fn the_hard_answer_is_the_same_function() {
     // The same fake answer on a multiplier of 3 bits, which the solver decides: the answer is
-    // equal, so it is not refused. This keeps `undecided_is_refused` honest.
+    // equal, so it is not refused. This keeps the unproved case honest.
     let (ir0, m, _) = multiplier_ir(3);
     let mut ir = ir0.clone();
     let o = LogicOptOpts {

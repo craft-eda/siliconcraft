@@ -421,7 +421,7 @@ need = "Rewriting, balancing, resubstitution"
 reference = "Yosys abc (external ABC)"
 status = "in-progress"
 issues = [68, 101, 113]
-note = "`synth.logic_opt`: rewriting, and with `logic_opt.recipes` 2 SAT sweeping and heavy AIG rewriting after it in the same run, in the pinned ABC worker, run per job, each answer proved equal by the self-check and spliced when the estimated area is smaller; the second script is on by default (`logic_opt.recipes` 2); a job whose answer of the whole script is refused takes the proved result of the current script alone, and of the two answers the cheaper one that reaches the gain is checked first; the self-check has its own conflict budget (`logic_opt.conflicts`); the sweep works within one module, or within one body under `hier.mode = flat`."
+note = "`synth.logic_opt`: rewriting, and with `logic_opt.recipes` 2 SAT sweeping and heavy AIG rewriting after it in the same run, in the pinned ABC worker, run per job, each answer checked as `logic_opt.check` says (random simulation by default, no solver; `prove` runs the sweep and the proof; `off`) and spliced when the estimated area is smaller; the second script is on by default (`logic_opt.recipes` 2); a job whose answer of the whole script is refused (wrong shape or a difference) takes the result of the current script alone, and of the two answers the cheaper one that reaches the gain is checked first; the proof of `prove` has its own conflict budget (`logic_opt.conflicts`) and an output it leaves open never refuses an answer; the sweep works within one module, or within one body under `hier.mode = flat`."
 
 [[capability]]
 guide = "synthesis/mapping#four-way-multiplexer-cells"
@@ -601,7 +601,7 @@ need = "Prove each synthesis step"
 reference = "Yosys equiv_* (basic)"
 status = "in-progress"
 issues = [22, 112]
-note = "Each pass checks its own result with simulation and the in-process SAT solver (`sc-check`), and `synth.check` compares the mapped netlist with the frozen Word IR, registers as cut points paired by name. An output the solver does not decide fails the query. These are checks of our own work; sign-off is the external checker. `bench synth-area` runs the flow and signs the netlist off with rIC3."
+note = "Each pass checks its own result with simulation and the in-process SAT solver (`sc-check`), and `synth.check` compares the mapped netlist with the frozen Word IR, registers as cut points paired by name. A difference fails the step; an output the solver does not decide within its budgets is a warning and a count. These are checks of our own work; sign-off is the external checker. `bench synth-area` runs the flow and signs the netlist off with rIC3."
 
 [[capability]]
 guide = "synthesis/equivalence-checking#proofs-and-certificates"

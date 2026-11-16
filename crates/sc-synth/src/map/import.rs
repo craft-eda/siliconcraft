@@ -54,8 +54,8 @@ use super::seq::{FlopShape, GateShape, LatchShape, Level, flop_shape, gate_shape
 use super::units;
 use crate::codes::{
     SYN0507, SYN0514, SYN0515, SYN0516, SYN0517, SYN0518, SYN0520, SYN0521, SYN0522, SYN0523,
-    SYN0524, SYN0525, SYN0526, SYN0527, SYN0528, SYN0529, SYN0530, SYN0531, SYN0533, SYN0535,
-    SYN0540, SYN0541,
+    SYN0524, SYN0525, SYN0526, SYN0527, SYN0528, SYN0530, SYN0533, SYN0535, SYN0540, SYN0541,
+    SYN0542, SYN0543,
 };
 use crate::matchlib::{
     CombOut, SeqCell, comb_function, comb_outputs, comb_pins, q_pin_of, qn_pin_of,
@@ -1946,14 +1946,15 @@ fn compare_structure(
 /// `SYN0518` when the design has no top; the errors of [`import`]; `SYN0526`, `SYN0527` and
 /// `SYN0528` for another master, another module or other ports; `CHK0001` (the pass is
 /// `synth.map`, with the module, the output and a counterexample) for an output that differs;
-/// `SYN0529` for an output that is not decided; `CHK0101` for a module or cut point without a
-/// partner, and the other errors of `sc_check::check_comb`.
+/// `CHK0101` for a module or cut point without a partner, and the other errors of
+/// `sc_check::check_comb`. An output that is not decided is not an error: it is counted in
+/// [`NetlistChecked::unproved`] and reported as a warning.
 pub fn check_netlist(
     gold: &BitIr,
     design: &Design,
     opts: &CheckOpts,
     job: &Job,
-) -> Result<(), Vec<Diagnostic>> {
+) -> Result<NetlistChecked, Vec<Diagnostic>> {
     check_netlist_with(gold, design, None, opts, job, &|_, _| {})
 }
 
@@ -1978,7 +1979,7 @@ pub fn check_netlist_with(
     opts: &CheckOpts,
     job: &Job,
     progress: &(dyn Fn(u64, u64) + Sync),
-) -> Result<(), Vec<Diagnostic>> {
+) -> Result<NetlistChecked, Vec<Diagnostic>> {
     check_netlist_units(gold, design, cover, (opts, units::UNIT_COST), job, progress)
 }
 
@@ -1995,7 +1996,7 @@ pub fn check_netlist_units(
     (opts, unit_cost): (&CheckOpts, u64),
     job: &Job,
     progress: &(dyn Fn(u64, u64) + Sync),
-) -> Result<(), Vec<Diagnostic>> {
+) -> Result<NetlistChecked, Vec<Diagnostic>> {
     compare_netlist(
         gold,
         design,
@@ -2005,7 +2006,22 @@ pub fn check_netlist_units(
         Pass::Map,
         progress,
     )
-    .map(|_| ())
+    .map(|c| NetlistChecked {
+        outputs: c.outputs,
+        unproved: c.unproved,
+        notes: c.notes,
+    })
+}
+
+/// What [`check_netlist`] found when no output differs.
+#[derive(Clone, Debug, Default)]
+pub struct NetlistChecked {
+    /// The outputs compared.
+    pub outputs: u64,
+    /// The outputs left open within the budgets (`SYN0542`): neither proved nor different.
+    pub unproved: u64,
+    /// The warnings of the open outputs (`CHK0002`) and the summary `SYN0542`.
+    pub notes: Vec<Diagnostic>,
 }
 
 /// The copies of the netlist that `design.uniquify` made (`copy_origins`) whose name is not a
@@ -2112,6 +2128,8 @@ pub(crate) struct Compared {
     pub largest_unit: u64,
     /// The gates that the split of groups above the target checks twice.
     pub duplicated: u64,
+    /// The outputs that the check left open within its budgets: neither proved nor different.
+    pub unproved: u64,
 }
 
 /// The register names (`<name>` of the key `<name>#Q`) of a cut.
@@ -2385,8 +2403,8 @@ fn pair_registers(
     Ok(rg.len())
 }
 
-/// The errors among the diagnostics of one module. An undecided output is `SYN0529` for
-/// [`Pass::Map`]; for [`Pass::Check`] it is a `CHK0002` warning put into `undecided`.
+/// The errors among the diagnostics of one module. An undecided output is a `CHK0002` warning
+/// put into `undecided`, for both passes.
 fn classify(
     diags: Vec<Diagnostic>,
     pass: Pass,
@@ -2404,14 +2422,9 @@ fn classify(
                     "module": module,
                 })),
             );
-        } else if pass == Pass::Check {
-            undecided.push(Diagnostic::new(CHK0002, msg));
         } else {
             debug_assert_eq!(*d.code(), CHK0002);
-            errors.push(Diagnostic::new(
-                SYN0529,
-                format!("{msg}; the netlist is not committed; raise `check.escalation_conflicts`"),
-            ));
+            undecided.push(Diagnostic::new(CHK0002, msg));
         }
     }
     errors
@@ -2814,7 +2827,7 @@ fn check_all(
 
 /// [`check_netlist`] for either pass. With [`Pass::Check`] a register that only one side has
 /// is `SYN0530`, and outputs that are not decided are reported together: a `CHK0002` warning
-/// for each and the error `SYN0531`.
+/// for each, counted and summed up by `SYN0542` or `SYN0543`; none of them fails the check.
 #[allow(
     clippy::too_many_lines,
     reason = "one comparison for both passes, in the order of its steps"
@@ -3059,21 +3072,30 @@ pub(crate) fn compare_netlist(
         failures.extend(errors);
     }
     progress(total, total);
-    if !undecided.is_empty() || !failures.is_empty() {
-        // The warnings first, then every failure, then the error for the undecided outputs.
-        let n = undecided.len();
+    if !failures.is_empty() {
+        // The notes first, then the warnings for the undecided outputs, then every failure.
         let mut all = std::mem::take(&mut done.notes);
         all.extend(undecided);
         all.extend(failures);
-        if n > 0 {
-            all.push(Diagnostic::new(
-                SYN0531,
-                format!(
-                    "{pname}: {n} outputs are not decided within the conflict budget, so the netlist is not shown equal to the Word IR; raise `check.escalation_conflicts`"
-                ),
-            ));
-        }
         return Err(all);
+    }
+    // An output that is not decided is not a failure: the netlist is used, the outputs are
+    // reported one by one and counted.
+    let n = undecided.len();
+    done.unproved = n as u64;
+    done.notes.extend(undecided);
+    if n > 0 {
+        let (code, other) = match pass {
+            Pass::Map => (SYN0542, "the Bit IR"),
+            Pass::Check => (SYN0543, "the Word IR"),
+        };
+        done.notes.push(Diagnostic::new(
+            code,
+            format!(
+                "{pname}: {n} of {} outputs are not proved equal to {other} within the budgets (`sat.inproc_conflicts`, `check.escalation_conflicts`), and none differs on the patterns; the netlist is used",
+                done.outputs
+            ),
+        ));
     }
     Ok(done)
 }

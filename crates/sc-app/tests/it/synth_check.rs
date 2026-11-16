@@ -359,7 +359,7 @@ fn without_table(c: &mut Ctx) {
 }
 
 #[test]
-fn an_undecided_output_fails_the_query() {
+fn an_undecided_output_is_a_warning_and_a_count_and_the_query_ends_ok() {
     // Multiplexers mapped to cells: structural hashing does not reach every output, and a
     // budget of 0 without escalation leaves the rest open.
     let reg = registry();
@@ -375,18 +375,22 @@ fn an_undecided_output_fails_the_query() {
         .knobs
         .insert("check.local_match".into(), KnobValue::Bool(false));
     without_table(&mut c);
-    let epoch = c.db.snapshot().epoch;
-    let e = call(&reg, &mut c, "synth.check", json!({})).unwrap_err();
-    assert_eq!(e.code().as_str(), "SYN0531", "{e:?}");
-    assert!(
-        e.message.ends_with("raise `check.escalation_conflicts`"),
-        "{}",
-        e.message
+    let out = call(&reg, &mut c, "synth.check", json!({})).unwrap();
+    let unproved = out["outputs_unproved"].as_u64().unwrap();
+    assert!(unproved > 0, "{out}");
+    assert_eq!(out["outputs_different"], 0);
+    assert_eq!(
+        out["outputs_proved"].as_u64().unwrap() + unproved,
+        out["outputs"].as_u64().unwrap(),
+        "{out}"
     );
     let warnings = emitted(&mut c);
-    assert!(!warnings.is_empty());
-    assert!(warnings.iter().all(|d| d.code().as_str() == "CHK0002"));
-    assert_eq!(c.db.snapshot().epoch, epoch);
+    let open = warnings
+        .iter()
+        .filter(|d| d.code().as_str() == "CHK0002")
+        .count();
+    assert_eq!(open as u64, unproved);
+    assert!(warnings.iter().any(|d| d.code().as_str() == "SYN0543"));
 }
 
 #[test]

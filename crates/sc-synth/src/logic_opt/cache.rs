@@ -44,6 +44,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use sc_api::diag::Diagnostic;
 use sc_bit::aiger::{Aig, AigAnd};
 
+use super::AnswerCheck;
 use super::estimate::Census;
 
 /// The rounds of colour refinement after which the colouring is used as it is. Refinement stops
@@ -125,6 +126,9 @@ pub struct Context {
     /// The number of recipes the worker runs on the window (`logic_opt.recipes`): another
     /// script is another answer, so it is part of what a key stands for.
     pub recipes: u32,
+    /// How the answer is checked (`logic_opt.check`, [`AnswerCheck::code`]): a verdict reached
+    /// by simulation is not a proof, so a key made under another check is another key.
+    pub check: u8,
 }
 
 impl Context {
@@ -152,7 +156,15 @@ impl Context {
             leaf_eq,
             out_unread,
             recipes: 0,
+            check: 0,
         }
+    }
+
+    /// The context with the check of the run.
+    #[must_use]
+    pub fn with_check(mut self, check: AnswerCheck) -> Context {
+        self.check = check.code();
+        self
     }
 
     /// The context with the number of recipes of the run.
@@ -189,6 +201,7 @@ impl Context {
             h.update(&o.to_le_bytes());
         }
         h.update(&self.recipes.to_le_bytes());
+        h.update(&[self.check]);
         first16(&h.finalize())
     }
 }
@@ -420,8 +433,19 @@ pub enum Refusal {
     Shape(String),
     /// The self-check found a difference.
     Differs(String),
-    /// The self-check did not decide.
-    Undecided(String),
+}
+
+/// What the check of an accepted answer showed (`logic_opt.check`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Checked {
+    /// Every output is proved equal.
+    Proved,
+    /// No output differs, and the proof left outputs open within the budget (`prove`): why.
+    Unproved(String),
+    /// No output differs on the random patterns (`simulate`); nothing is proved.
+    Simulated,
+    /// The answer was not checked (`off`).
+    Unchecked,
 }
 
 /// What became of the window of a key. Everything in it is a function of the form and the
@@ -437,6 +461,8 @@ pub enum Verdict {
         after: Census,
         /// The estimated area of the answer.
         area_after: f64,
+        /// What the check showed.
+        checked: Checked,
     },
     /// The gain is below the threshold, so the window keeps its logic.
     BelowGain {

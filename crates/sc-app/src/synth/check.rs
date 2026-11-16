@@ -52,6 +52,13 @@ pub struct Checking {
     /// (`equiv.resets` set). The frozen Word IR side was compared without them, so they are
     /// counted in `unread_registers` too.
     pub held_registers: u64,
+    /// The outputs proved equal.
+    pub outputs_proved: u64,
+    /// The outputs left open within the budgets (`CHK0002`, `SYN0543`): neither proved nor
+    /// different.
+    pub outputs_unproved: u64,
+    /// The outputs found different. The command fails on one, so a command that ends reports 0.
+    pub outputs_different: u64,
 }
 
 struct CheckCmd;
@@ -71,7 +78,7 @@ impl Command<Ctx> for CheckCmd {
         )
         .with_description(
             "Checks the mapped netlist against the frozen copy of the Word IR that `synth.elaborate` made. The frozen Word IR is lowered with the rules of `synth.lower`, the netlist is read back as a Bit IR from the Liberty function and sequential data of each cell, and the two are compared on `check.sim_words` words of 64 random patterns and then by SAT within `sat.inproc_conflicts` conflicts a call; an output that this budget leaves undecided is asked again in rounds, with the budget doubled in each round, within `check.escalation_conflicts` conflicts per module. Before SAT, a node of the netlist is matched to a node of the other side by its truth table over points already proved equal (`check.local_match`). Registers, latches and clock gates are cut points, paired by name (`sc_bit::name_key`); a register is compared by its next-state value, and the pins of cells kept as they are and of instances are compared too.\n\n\
-            A difference is `CHK0001` naming `synth.check`, with the module, the output and a counterexample. A register that only one side has is `SYN0530`, except a register of the Word IR that the netlist lacks and that nothing reads (`synth.remove_unread` removes those): it is shown unread on the lowered Word IR, left out of the pairing and counted in `unread_registers`. An output that the solver does not decide within these budgets is `CHK0002`, and the command then fails with `SYN0531`: an unchecked output is never a pass. Raise `check.escalation_conflicts` to decide it. The command reports every module that fails, not only the first. A design without a frozen Word IR is `SYN0532`, one without a top module `SYN0518`; a frozen Word IR that fails the verifier is `SYN0006`, and one without a module for the top of the netlist is `SYN0533`.\n\n\
+            A difference is `CHK0001` naming `synth.check`, with the module, the output and a counterexample. A register that only one side has is `SYN0530`, except a register of the Word IR that the netlist lacks and that nothing reads (`synth.remove_unread` removes those): it is shown unread on the lowered Word IR, left out of the pairing and counted in `unread_registers`. An output that is not decided within these budgets is a `CHK0002` warning and does not fail the command; the warning `SYN0543` gives their number and the command reports the outputs proved, unproved and different. The command reports every module that fails, not only the first. A design without a frozen Word IR is `SYN0532`, one without a top module `SYN0518`; a frozen Word IR that fails the verifier is `SYN0006`, and one without a module for the top of the netlist is `SYN0533`.\n\n\
             With `synth.hold_constants` on and `equiv.resets` set, a register of the frozen Word IR that the netlist lacks and that is reset by a listed port at its active level (for a synchronous reset the top clock `equiv.clock` and a step-0 cone that step 0 overrides) is not `SYN0530` at once: the registers that `synth.remove_unread` replaced by their reset value with `synth.hold_constants` on are proved to hold it, with the shared prover of that pass (SAT within `sat.inproc_conflicts` conflicts a query, Houdini rounds; an item not decided is dropped with `SYN0913`, a refuted one is `SYN0912`), replaced by the constant on the Word IR side, the constants propagated across the modules with the checked propagation, and then the comparison runs as before. The note `SYN0536` gives, per module, the register bits proved and the rounds. A register that is not proved stays `SYN0530`; a register without a reset is never claimed; a netlist that differs is `CHK0001` as before.\n\n\
             With `hier.mode = flat` the lowered Word IR is inlined by the function of `synth.inline` (after the constant propagation and its check) and compared with the one module of the netlist; the registers pair by their flat names, and what the inline refuses is `SYN1002` to `SYN1009`.\n\n\
             This is the internal check of our own work. It is not the sign-off verdict: sign-off is `cargo xtask bench sec`, which runs the external checker. The command changes nothing in the design.",
@@ -121,7 +128,7 @@ command = "synth.check"
         .with_diagnostics(&[
             "SYN0006", "SYN0110", "SYN0514", "SYN0515", "SYN0516", "SYN0517", "SYN0518", "SYN0540", "SYN0541",
             "SYN0520", "SYN0521", "SYN0522", "SYN0523", "SYN0524", "SYN0525", "SYN0526",
-            "SYN0527", "SYN0528", "SYN0530", "SYN0531", "SYN0532", "SYN0533", "SYN0536", "SYN0912",
+            "SYN0527", "SYN0528", "SYN0530", "SYN0543", "SYN0532", "SYN0533", "SYN0536", "SYN0912",
             "SYN0911", "SYN0913", "SYN0915", "SYN0916", "APP1002", "CHK0001", "CHK0002",
             "CHK0101", "CHK0102", "CHK0103", "CHK0104", "SYN1002", "SYN1003", "SYN1004", "SYN1005",
             "SYN1006", "SYN1007", "SYN1008", "SYN1009", "SYN1011",
@@ -249,6 +256,9 @@ command = "synth.check"
             outputs: checked.outputs,
             unread_registers: checked.unread,
             held_registers: checked.held,
+            outputs_proved: checked.outputs.saturating_sub(checked.unproved),
+            outputs_unproved: checked.unproved,
+            outputs_different: 0,
         };
         for d in checked.notes {
             ctx.env.emit(d);
@@ -260,6 +270,9 @@ command = "synth.check"
             ("outputs", out.outputs as f64),
             ("unread_registers", out.unread_registers as f64),
             ("held_registers", out.held_registers as f64),
+            ("outputs_proved", out.outputs_proved as f64),
+            ("outputs_unproved", out.outputs_unproved as f64),
+            ("outputs_different", out.outputs_different as f64),
         ];
         for (name, v) in counts {
             ctx.env

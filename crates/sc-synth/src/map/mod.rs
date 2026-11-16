@@ -46,7 +46,7 @@ pub use engine::{
     AreaFlowEngine, CoverEngine, CoverInput, CoverResult, EngineStats, Mapper, RoundStats,
 };
 pub use gates::take_clock_gates;
-pub use import::{check_netlist, check_netlist_units, check_netlist_with, import};
+pub use import::{NetlistChecked, check_netlist, check_netlist_units, check_netlist_with, import};
 pub use netlist::{
     NetlistStats, cover_copy_loads, cover_loads, demand_caps, reg_name, scalar_ports,
     uninstantiated, write,

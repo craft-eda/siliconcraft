@@ -81,8 +81,6 @@ pub const SYN0202: Code = Code::note("SYN0202");
 pub const SYN0203: Code = Code::warning("SYN0203");
 /// The self-check found that a worker result differs from its job.
 pub const SYN0204: Code = Code::warning("SYN0204");
-/// The self-check could not decide whether a worker result equals its job.
-pub const SYN0205: Code = Code::warning("SYN0205");
 /// The design has no Bit IR to optimise.
 pub const SYN0206: Code = Code::error("SYN0206");
 /// The design has no library set to price a logic optimisation job with.
@@ -101,6 +99,8 @@ pub const SYN0212: Code = Code::warning("SYN0212");
 pub const SYN0214: Code = Code::note("SYN0214");
 /// A job was not accepted whole, so the windows took the design over.
 pub const SYN0215: Code = Code::note("SYN0215");
+/// The answer of the worker is used although the self-check did not prove it.
+pub const SYN0216: Code = Code::warning("SYN0216");
 /// A divide or remainder by the constant 0 was lowered to 0.
 pub const SYN0113: Code = Code::note("SYN0113");
 /// No usable cell implements a function the synthesis needs.
@@ -226,12 +226,8 @@ pub const SYN0526: Code = Code::error("SYN0526");
 pub const SYN0527: Code = Code::error("SYN0527");
 /// A module of the netlist has other ports than the Bit IR.
 pub const SYN0528: Code = Code::error("SYN0528");
-/// The self-check of the netlist cannot decide an output.
-pub const SYN0529: Code = Code::error("SYN0529");
 /// A register has no partner in the check of the netlist against the frozen Word IR.
 pub const SYN0530: Code = Code::error("SYN0530");
-/// The check of the netlist against the frozen Word IR cannot decide outputs.
-pub const SYN0531: Code = Code::error("SYN0531");
 /// The design holds no frozen Word IR.
 pub const SYN0532: Code = Code::error("SYN0532");
 /// The frozen Word IR has no module for the top of the netlist.
@@ -250,6 +246,10 @@ pub const SYN0538: Code = Code::error("SYN0538");
 pub const SYN0540: Code = Code::error("SYN0540");
 /// The import that flattens the hierarchy cannot keep a wire.
 pub const SYN0541: Code = Code::error("SYN0541");
+/// The self-check of the netlist left outputs unproved.
+pub const SYN0542: Code = Code::warning("SYN0542");
+/// The check of the netlist against the frozen Word IR left outputs unproved.
+pub const SYN0543: Code = Code::warning("SYN0543");
 /// Register bits that nothing reads were removed from a module.
 pub const SYN0601: Code = Code::note("SYN0601");
 /// The design has no Bit IR to remove unread registers from.
@@ -560,6 +560,16 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The import of a netlist that joins the hierarchy into one module (`flatten`) found a module with an `inout` port or a net with `inout` pins. The flat import has no form for the wires of the modules between, so it refuses the module before reading it. Import without flattening, or use the flat copy of the Bit IR (`SYN1011` for what it cannot keep). The message names the module. Severity: error.",
     },
     CodeInfo {
+        code: SYN0542,
+        summary: "the self-check of the netlist left outputs unproved",
+        explanation: "The self-check of `synth.map` compared the netlist read back with the Bit IR it was written from, and found no output that differs, but did not prove every output equal within its budgets: `sat.inproc_conflicts` a call, the rounds of doubled budgets within `check.escalation_conflicts` per module. A warning `CHK0002` names each open output. The netlist is committed. The message gives the number of open outputs and of outputs compared; the step counts them in `outputs_unproved`. A difference is still `CHK0001` and fails the step. Severity: warning.",
+    },
+    CodeInfo {
+        code: SYN0543,
+        summary: "the check against the frozen Word IR left outputs unproved",
+        explanation: "`synth.check` compared the netlist with the frozen Word IR and found no output that differs, but did not prove every output equal within its budgets: `sat.inproc_conflicts` a call, the rounds of doubled budgets within `check.escalation_conflicts` per module. A warning `CHK0002` names each open output. The command ends ok. The message gives the number of open outputs and of outputs compared; the step counts them in `outputs_unproved`. A difference is still `CHK0001` and fails the command. Severity: warning.",
+    },
+    CodeInfo {
         code: SYN0113,
         summary: "divide by the constant 0 lowered to 0",
         explanation: "A `divu`, `divs`, `modu` or `mods` has the constant 0 as divisor. The Word IR leaves every bit of the result open, and the lowering takes 0 for each bit. The note is raised once per module and counts the bits. The self-check does not compare the open bits. A divisor that is not constant is not reported: no gate is made for zero. Severity: note.",
@@ -593,11 +603,6 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0204,
         summary: "the self-check found that a worker result differs from its job",
         explanation: "The answer of a job is valid AIGER of the right shape, but the self-check (`sc_check::check_comb` on the job and the answer, paired by input and output position) found an output with another function. The message names the job, the output and a counterexample. The answer is refused, and the run goes on with the other jobs. With `logic_opt.recipes` 2 the job then takes the result of the current script alone when that passes the price and the self-check, and the message says so; otherwise it keeps its logic. The worker is wrong, not this pass, so this is not `CHK0001`. The self-check is a check of our own work; sign-off is the external checker. Severity: warning.",
-    },
-    CodeInfo {
-        code: SYN0205,
-        summary: "the self-check could not decide whether a worker result equals its job",
-        explanation: "The answer of a job is valid AIGER of the right shape, and the self-check found no difference, but for at least one output it did not prove equality within the conflict budget of a solver call (`logic_opt.conflicts`). The check stops at the first open output, so the outputs after it may not have been asked. The message names the job, the first open output and the budget. The answer is refused, because an answer that is not proved is not used; larger budgets may decide it. The run goes on with the other jobs. With `logic_opt.recipes` 2 the job then takes the result of the current script alone when that passes the price and the self-check, and the message says so; otherwise it keeps its logic. Severity: warning.",
     },
     CodeInfo {
         code: SYN0206,
@@ -643,6 +648,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0215,
         summary: "a job was not accepted whole and the windows took over",
         explanation: "With `logic_opt.windows` the first pass runs each job whole: one run of the worker and one check of its answer. For a job the answer of the whole script was refused and the answer of the current script alone (the fall-back of `logic_opt.recipes` 2) was refused or gave no gain, or `logic_opt.recipes` is 1 and the one answer was refused, or the worker failed on the job (`SYN0201`, a kill by the hang guard included); the job kept its logic. The windows then run over the design, as many rounds as `logic_opt.rounds` and `logic_opt.round_gain` allow, and cut that job into pieces that the check can decide. The message gives the number of jobs that were not accepted whole. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0216,
+        summary: "the answer of a worker is used although the self-check did not prove it",
+        explanation: "With `logic_opt.check` set to `prove`, the self-check of the answer of a job found no output that differs, but it did not prove every output equal within the conflict budget of a solver call (`logic_opt.conflicts`). The check stops at the first open output and simulates the others, so the outputs after it are checked on the patterns only. The answer is used: an answer that is not proved is never refused for that. The message names the job, the budget and the first open output. A difference that the check finds still refuses the answer (`SYN0204`). The step counts these jobs in `checked_unproved`. Severity: warning.",
     },
     CodeInfo {
         code: SYN0301,
@@ -940,19 +950,9 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The ports of a module of the netlist (name, bit and direction) are not the ports of the Bit IR module of the same name. The import reads instance pins by the port names of the module, so the lists must agree. The message names the module and the first port that differs. The pass that wrote the netlist fails. Severity: error.",
     },
     CodeInfo {
-        code: SYN0529,
-        summary: "the self-check of the netlist cannot decide an output",
-        explanation: "The solver used all the conflicts it may spend on an output of the netlist (`sat.inproc_conflicts` a call, then the rounds of doubled budgets within `check.escalation_conflicts` per module) and found neither equality nor a difference. A netlist that is not proved equal to its Bit IR is not committed, like an answer of the worker that the self-check cannot decide. The message names the module and the output. Raise `check.escalation_conflicts`. The design is as it was. Severity: error.",
-    },
-    CodeInfo {
         code: SYN0530,
         summary: "a register has no partner in the check against the frozen Word IR",
         explanation: "`synth.check` pairs the registers, latches and clock gates of the Bit IR lowered from the frozen Word IR with those of the netlist by name (`sc_bit::name_key`). A register has a name on one side and none on the other. The only registers a pass may remove are the ones that nothing reads (`synth.remove_unread`); such a register of the Word IR side is not paired and is not reported, because the check proves on the lowered Word IR that nothing reads it. `synth.remove_unread` must run before `synth.logic_opt`. Any other register without a partner is a bug in a pass. The message names the module, the register and the side that has it. Severity: error.",
-    },
-    CodeInfo {
-        code: SYN0531,
-        summary: "the check against the frozen Word IR cannot decide outputs",
-        explanation: "The solver used all the conflicts it may spend on some outputs (`sat.inproc_conflicts` a call, then the rounds of doubled budgets within `check.escalation_conflicts` per module) and found neither equality nor a difference, so the netlist is not shown equal to the frozen Word IR. An unchecked result is never a pass: the query fails. A warning `CHK0002` names each undecided output. The message gives their number. Raise `check.escalation_conflicts`. Severity: error.",
     },
     CodeInfo {
         code: SYN0532,

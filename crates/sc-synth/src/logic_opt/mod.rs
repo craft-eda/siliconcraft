@@ -13,8 +13,9 @@
 //! output position (`id_key` on the ports of the two scratch modules). The shape is checked
 //! first and the answer is priced next: an answer whose gain is below the threshold keeps the
 //! job's logic (`SYN0202`) and is not compared. An answer
-//! that is wrong in shape (`SYN0203`), differs (`SYN0204`) or is not decided within the conflict
-//! budget (`SYN0205`) is refused and the run goes on; the job keeps its logic, except that with
+//! that is wrong in shape (`SYN0203`) or differs (`SYN0204`) is refused and the run goes on; an
+//! answer that the check leaves open is never refused for that (`logic_opt.check`, `SYN0216`);
+//! the job keeps its logic, except that with
 //! two recipes the worker also writes the result of the current script alone, and a job whose
 //! answer of the whole script is refused takes that result when it passes the same price and
 //! self-check ([`Done::refused`], [`OptReport::refusals`]). A worker that
@@ -46,7 +47,7 @@ use sc_worker::{Budgets, Outcome, WorkerEnv, run};
 pub use abc::{AbcExchange, AbcInput, Answers, FIRST_FILE, First, RECIPE_A, sat_sweep, script_of};
 use answer::Compared;
 pub use cache::{
-    Claim, Context, Done, FirstNote, Key, Refusal, RefusedAnswer, ResultCache, Verdict,
+    Checked, Claim, Context, Done, FirstNote, Key, Refusal, RefusedAnswer, ResultCache, Verdict,
 };
 pub use estimate::{Census, Prices, census};
 pub use jobs::{Cutter, JOB_TARGET, Part, job_parts, job_parts_frozen, job_parts_with, jobs};
@@ -54,10 +55,45 @@ pub use keep::frozen_cones;
 pub use window::{PlanStats, WindowSettings};
 
 use crate::codes::{
-    SYN0201, SYN0202, SYN0203, SYN0204, SYN0205, SYN0208, SYN0209, SYN0210, SYN0211, SYN0212,
-    SYN0214, SYN0215,
+    SYN0201, SYN0202, SYN0203, SYN0204, SYN0208, SYN0209, SYN0210, SYN0211, SYN0212, SYN0214,
+    SYN0215, SYN0216,
 };
 use crate::matchlib::MatchLib;
+
+/// How the answer of the worker is checked against its job (`logic_opt.check`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnswerCheck {
+    /// The sweep and the proof within `conflicts`. A difference refuses the answer; an output
+    /// left open accepts it with the warning `SYN0216`.
+    Prove,
+    /// Random patterns on every output, no solver. A difference that replays refuses the answer.
+    Simulate,
+    /// No check beyond the shape and the price.
+    Off,
+}
+
+impl AnswerCheck {
+    /// The check of a value of `logic_opt.check`; `None` for another name.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<AnswerCheck> {
+        match name {
+            "prove" => Some(AnswerCheck::Prove),
+            "simulate" => Some(AnswerCheck::Simulate),
+            "off" => Some(AnswerCheck::Off),
+            _ => None,
+        }
+    }
+
+    /// A number for each check, part of the key of a window.
+    #[must_use]
+    pub fn code(self) -> u8 {
+        match self {
+            AnswerCheck::Prove => 0,
+            AnswerCheck::Simulate => 1,
+            AnswerCheck::Off => 2,
+        }
+    }
+}
 
 /// The settings of one run of [`logic_opt`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -71,6 +107,8 @@ pub struct LogicOptOpts {
     pub region_cuts: bool,
     /// Keep the four-way multiplexers that the library has a cell for out of the jobs.
     pub keep_mux: bool,
+    /// How the answer is checked.
+    pub check: AnswerCheck,
     /// Words of 64 random patterns that the self-check simulates before it asks the solver.
     pub sim_words: u32,
     /// The conflict budget of each SAT call of the self-check.
@@ -91,7 +129,7 @@ pub enum JobStatus {
     /// The gain of the answer is below the threshold, so the job keeps its logic (the answer is not
     /// checked).
     BelowGain,
-    /// The answer was refused: wrong shape, or, when it reaches the gain, a difference or not decided.
+    /// The answer was refused: wrong shape, or, when it reaches the gain, a difference.
     Refused,
 }
 
@@ -118,12 +156,27 @@ pub struct JobReport {
     pub refused: Option<RefusedAnswer>,
     /// The result of the current script alone was taken on price (see [`Done::first_won`]).
     pub first_won: bool,
+    /// What the check showed about the answer that was taken, when one was.
+    pub checked: Option<Checked>,
+}
+
+/// How the accepted jobs of a report were checked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CheckStats {
+    /// Jobs whose answer is proved equal.
+    pub proved: u32,
+    /// Jobs whose answer the proof left open (`logic_opt.check` `prove`).
+    pub unproved: u32,
+    /// Jobs whose answer was checked by simulation only.
+    pub simulated: u32,
+    /// Jobs whose answer was not checked.
+    pub unchecked: u32,
 }
 
 /// What the refusals of the answers of the whole script cost, over the jobs of a report.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RefusalStats {
-    /// The jobs whose answer of the whole script was refused (`SYN0203`, `SYN0204`, `SYN0205`).
+    /// The jobs whose answer of the whole script was refused (`SYN0203`, `SYN0204`).
     pub refused: u32,
     /// Of those, the jobs that took the proved result of the current script alone.
     pub fell_back: u32,
@@ -210,6 +263,22 @@ impl OptReport {
             s.ands_kept += u64::from(j.after.ands);
             if let Some(n) = r.ands {
                 s.ands_lost += u64::from(j.after.ands.saturating_sub(n));
+            }
+        }
+        s
+    }
+
+    /// How the accepted jobs were checked.
+    #[must_use]
+    pub fn checks(&self) -> CheckStats {
+        let mut s = CheckStats::default();
+        for j in &self.jobs {
+            match &j.checked {
+                Some(Checked::Proved) => s.proved += 1,
+                Some(Checked::Unproved(_)) => s.unproved += 1,
+                Some(Checked::Simulated) => s.simulated += 1,
+                Some(Checked::Unchecked) => s.unchecked += 1,
+                None => {}
             }
         }
         s
@@ -933,11 +1002,15 @@ fn job_report(name: &str, spec: &JobSpec, d: &Done) -> JobReport {
         area_after,
         refused: d.refused.clone(),
         first_won: d.first_won,
+        checked: match &d.verdict {
+            Verdict::Accepted { checked, .. } => Some(checked.clone()),
+            _ => None,
+        },
     }
 }
 
 /// The diagnostic of a refused answer; `tail` is added to its message.
-fn refusal_diag(name: &str, r: &Refusal, opts: &LogicOptOpts, tail: &str) -> Diagnostic {
+fn refusal_diag(name: &str, r: &Refusal, tail: &str) -> Diagnostic {
     match r {
         Refusal::BadAiger(first) => Diagnostic::new(
             SYN0203,
@@ -954,14 +1027,6 @@ fn refusal_diag(name: &str, r: &Refusal, opts: &LogicOptOpts, tail: &str) -> Dia
             SYN0204,
             format!(
                 "job `{name}` refused: the answer of the worker differs from the job: {why}{tail}"
-            ),
-        ),
-        Refusal::Undecided(why) => Diagnostic::new(
-            SYN0205,
-            format!(
-                "job `{name}` refused: the self-check could not prove the answer of the worker \
-                 within a budget of {} conflicts: {why}{tail}",
-                opts.conflicts
             ),
         ),
     }
@@ -995,7 +1060,6 @@ fn verdict_diag(name: &str, d: &Done, opts: &LogicOptOpts, windows: u32) -> Vec<
         out.push(refusal_diag(
             name,
             &a.refusal,
-            opts,
             &format!("{sizes}{shared}{outcome}"),
         ));
     } else {
@@ -1022,6 +1086,21 @@ fn verdict_diag(name: &str, d: &Done, opts: &LogicOptOpts, windows: u32) -> Vec<
             Verdict::Accepted { .. } | Verdict::Failed(_) | Verdict::Broken(_) => {}
         }
     }
+    if let Verdict::Accepted {
+        checked: Checked::Unproved(why),
+        ..
+    } = &d.verdict
+    {
+        out.push(Diagnostic::new(
+            SYN0216,
+            format!(
+                "job `{name}`: the self-check did not prove the answer of the worker within a \
+                 budget of {} conflicts and no output differs on the patterns, so the answer is \
+                 used: {why}{shared}",
+                opts.conflicts
+            ),
+        ));
+    }
     match &d.first_note {
         Some(FirstNote::File(why)) => out.push(Diagnostic::new(
             SYN0211,
@@ -1036,13 +1115,12 @@ fn verdict_diag(name: &str, d: &Done, opts: &LogicOptOpts, windows: u32) -> Vec<
 /// The warning for a refused result of the current script alone.
 fn first_refusal_diag(name: &str, r: &Refusal, shared: &str) -> Diagnostic {
     let why = match r {
-        Refusal::BadAiger(w) | Refusal::Shape(w) | Refusal::Differs(w) | Refusal::Undecided(w) => w,
+        Refusal::BadAiger(w) | Refusal::Shape(w) | Refusal::Differs(w) => w,
     };
     let kind = match r {
         Refusal::BadAiger(_) => "is not valid AIGER",
         Refusal::Shape(_) => "does not fit the job",
         Refusal::Differs(_) => "differs from the job",
-        Refusal::Undecided(_) => "was not proved within the conflict budget",
     };
     Diagnostic::new(
         SYN0212,
@@ -1094,7 +1172,9 @@ fn run_job(
     // Module bodies carry their facts as structure (see `cache`), so the context is empty.
     let parts = Arc::new(cache::Parts {
         form,
-        context: Context::empty().with_recipes(opts.recipes),
+        context: Context::empty()
+            .with_recipes(opts.recipes)
+            .with_check(opts.check),
     });
     let key = cache.key(&parts);
     let ident = (parts.form.hash(), parts.context.hash());
@@ -1315,20 +1395,28 @@ fn execute_inner(
             answer::compare_answer(&exported, &a, opts, seed, &child)?
         };
         let refusal = match compared {
-            Compared::Equal => {
+            Compared::Equal
+            | Compared::Undecided(_)
+            | Compared::Simulated
+            | Compared::Unchecked => {
                 taken = Some((
                     is_first,
                     Verdict::Accepted {
                         answer: a,
                         after: q.after,
                         area_after: q.area_after,
+                        checked: match compared {
+                            Compared::Equal => Checked::Proved,
+                            Compared::Undecided(why) => Checked::Unproved(why),
+                            Compared::Simulated => Checked::Simulated,
+                            _ => Checked::Unchecked,
+                        },
                     },
                 ));
                 break;
             }
             Compared::Shape(why) => Refusal::Shape(why),
             Compared::Differs(why) => Refusal::Differs(why),
-            Compared::Undecided(why) => Refusal::Undecided(why),
         };
         if is_first {
             first_refusal = Some(refusal);

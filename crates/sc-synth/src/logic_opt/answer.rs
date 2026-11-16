@@ -1,7 +1,11 @@
 //! The check of an answer of the worker against its job.
 //!
 //! [`compare_answer`] compares the answer with the exported job, input and output `k` of one
-//! with input and output `k` of the other, in one call of `sc_check::check_comb_stop`.
+//! with input and output `k` of the other. With `logic_opt.check` `prove` that is one call of
+//! `sc_check::check_comb_stop`; with `simulate`, one call of `sc_check::check_simulated` (no
+//! solver); with `off` the shape is the only check. An output that the proof leaves open is no
+//! reason to refuse the answer: [`Compared::Undecided`] is a verdict of the check, and the
+//! caller uses the answer and says so.
 //!
 //! # Which circuit is first
 //!
@@ -26,11 +30,14 @@
 use sc_api::diag::Diagnostic;
 use sc_bit::BitIr;
 use sc_bit::aiger::{Aig, aig_to_module};
-use sc_check::{CheckOpts, MEMBER_TRIES, OutStatus, Stop, check_comb_stop, comb_cut, id_key, pair};
+use sc_check::{
+    CheckOpts, MEMBER_TRIES, OutStatus, Stop, check_comb_stop, check_simulated, comb_cut, id_key,
+    pair,
+};
 use sc_kernel::Job;
 use sc_sat::{BatSolver, Budget};
 
-use super::LogicOptOpts;
+use super::{AnswerCheck, LogicOptOpts};
 
 /// The verdict of the self-check.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,8 +48,12 @@ pub enum Compared {
     Shape(String),
     /// An output differs.
     Differs(String),
-    /// An output is open within the budget.
+    /// No output differs and an output is open within the budget (`prove`).
     Undecided(String),
+    /// No output differs on the random patterns; nothing is proved (`simulate`).
+    Simulated,
+    /// The answer was not checked (`off`).
+    Unchecked,
 }
 
 /// The AIG as a combinational circuit without names, so that ports are `i<k>` and `o<k>`.
@@ -73,10 +84,13 @@ pub fn compare_answer(
     };
     let key = id_key(&scratch);
     let pairs = pair(&comb_cut(&scratch, ma), &comb_cut(&scratch, mj), &key, &key)?;
+    if opts.check == AnswerCheck::Off {
+        return Ok(Compared::Unchecked);
+    }
     let check = CheckOpts {
         sim_words: opts.sim_words,
         budget: Budget::conflicts(opts.conflicts),
-        // A job with an undecided output is refused and keeps its logic, so the check of an
+        // An open output does not change what is done with the answer, so the check of an
         // answer does not escalate.
         escalation: 0,
         // The complete sweep: a node of the job is asked against the next members of its class
@@ -86,7 +100,22 @@ pub fn compare_answer(
         local: true,
         seed,
     };
-    // A job with an open output is refused, so the check stops at the first one.
+    let named = |p: &sc_check::CutPoint| key(p);
+    if opts.check == AnswerCheck::Simulate {
+        let rep = check_simulated((&scratch, ma), (&scratch, mj), &pairs, &check)?;
+        return Ok(
+            match rep
+                .diagnostics(&named)
+                .into_iter()
+                .find(|d| d.code().as_str() == "CHK0001")
+            {
+                Some(d) => Compared::Differs(d.message),
+                None => Compared::Simulated,
+            },
+        );
+    }
+    // The proof stops at the first open output: the answer is used whatever the others are,
+    // so the rest of the budget is not spent.
     let stop = Stop {
         first_undecided: true,
     };
@@ -99,7 +128,6 @@ pub fn compare_answer(
         &mut BatSolver::new(),
         job,
     )?;
-    let named = |p: &sc_check::CutPoint| key(p);
     if let Some(d) = rep
         .diagnostics(&named)
         .into_iter()

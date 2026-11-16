@@ -250,8 +250,8 @@ fn maps_commits_and_undoes() {
 fn the_escalation_decides_what_the_first_budget_leaves_open() {
     // A budget of 0 leaves the AND chain open in the read-back check (local matching off;
     // hashing and the hints of the cover decide the rest); without
-    // escalation that is `SYN0529` and nothing is committed, with it the rounds decide every
-    // output.
+    // escalation the outputs stay open (a warning and a count, the netlist is committed), with
+    // it the rounds decide every output.
     let reg = registry();
     let budget = |c: &mut Ctx| {
         c.env
@@ -266,21 +266,28 @@ fn the_escalation_decides_what_the_first_budget_leaves_open() {
     c.env
         .knobs
         .insert("check.escalation_conflicts".into(), KnobValue::Int(0));
-    let before = c.db.snapshot().epoch;
-    let e = call(&reg, &mut c).unwrap_err();
-    assert_eq!(e.code().as_str(), "SYN0529", "{e:?}");
-    assert!(
-        e.message
-            .ends_with("is undecided within the conflict budget; the netlist is not committed; raise `check.escalation_conflicts`"),
-        "{}",
-        e.message
+    let open = call(&reg, &mut c).unwrap();
+    assert_eq!(live_modules(&c), 1);
+    let unproved = open["outputs_unproved"].as_u64().unwrap();
+    assert!(unproved > 0, "{open}");
+    assert_eq!(open["outputs_different"], 0);
+    let sc_api_diags = c.env.events.take_sorted().0;
+    let codes: Vec<&str> = sc_api_diags
+        .iter()
+        .map(|(_, _, d)| d.code().as_str())
+        .collect();
+    assert_eq!(
+        codes.iter().filter(|c| **c == "CHK0002").count() as u64,
+        unproved,
+        "{codes:?}"
     );
-    assert_eq!(c.db.snapshot().epoch, before);
-    assert_eq!(live_modules(&c), 0);
+    assert!(codes.contains(&"SYN0542"), "{codes:?}");
     let mut c = ctx(&reg, true, Some(design_with_chain()));
     budget(&mut c);
     let out = call(&reg, &mut c).unwrap();
     assert_eq!(out["modules"], 1);
+    assert_eq!(out["outputs_unproved"], 0, "{out}");
+    assert!(out["outputs_proved"].as_u64().unwrap() > 0, "{out}");
     assert_eq!(live_modules(&c), 1);
     // Without escalation, local matching (on by default) decides every output alone.
     let mut c = ctx(&reg, true, Some(design_with_enable()));

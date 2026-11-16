@@ -618,6 +618,38 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "opt.checked_proved"
+stage = "synth"
+label = "opt: jobs checked by proof"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "opt.checked_unproved"
+stage = "synth"
+label = "opt: jobs left unproved by the proof"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "opt.checked_simulated"
+stage = "synth"
+label = "opt: jobs checked by simulation"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "opt.checked_unchecked"
+stage = "synth"
+label = "opt: jobs not checked"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "opt.answers_refused"
 stage = "synth"
 label = "opt: answers refused"
@@ -751,6 +783,30 @@ better = "none"
 key = "map.modules"
 stage = "synth"
 label = "map: modules"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.outputs_proved"
+stage = "synth"
+label = "map: self-check outputs proved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.outputs_unproved"
+stage = "synth"
+label = "map: self-check outputs unproved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.outputs_different"
+stage = "synth"
+label = "map: self-check outputs different"
 unit = ""
 digits = 0
 better = "none"
@@ -1656,6 +1712,30 @@ unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
+
+[[metric]]
+key = "check.outputs_proved"
+stage = "synth"
+label = "check: outputs proved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "check.outputs_unproved"
+stage = "synth"
+label = "check: outputs unproved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "check.outputs_different"
+stage = "synth"
+label = "check: outputs different"
+unit = ""
+digits = 0
+better = "none"
 
 [[metric]]
 key = "verilog.modules"

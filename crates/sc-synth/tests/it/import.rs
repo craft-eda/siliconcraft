@@ -22,7 +22,7 @@ use sc_kernel::Job;
 use sc_sat::Budget;
 use sc_synth::codes::{
     CODES, SYN0514, SYN0515, SYN0516, SYN0517, SYN0518, SYN0520, SYN0521, SYN0522, SYN0523,
-    SYN0524, SYN0526, SYN0527, SYN0528, SYN0529, SYN0540, SYN0541,
+    SYN0524, SYN0526, SYN0527, SYN0528, SYN0540, SYN0541, SYN0542,
 };
 use sc_synth::{MapOpts, check_netlist, check_netlist_with, import, map_design};
 
@@ -76,7 +76,9 @@ fn mapped(ir: &BitIr) -> Db {
 }
 
 fn check(ir: &BitIr, d: &Design) -> Result<(), Vec<Diagnostic>> {
-    check_netlist(ir, d, &opts(), &Job::default())
+    let c = check_netlist(ir, d, &opts(), &Job::default())?;
+    assert_eq!(c.unproved, 0, "{:?}", c.notes);
+    Ok(())
 }
 
 fn ok(ir: &BitIr) {
@@ -965,10 +967,11 @@ fn a_long_chain_imports_without_recursion() {
 
 #[test]
 fn every_new_code_is_registered_once() {
-    // SYN0519 is retired and never reused: the codes of the wires are SYN0540 and SYN0541.
-    for n in (514..=529).chain([540, 541]) {
+    // SYN0519 and SYN0529 are retired and never reused: the codes of the wires are SYN0540 and
+    // SYN0541, the open outputs of the self-check are SYN0542.
+    for n in (514..=529).chain([540, 541, 542]) {
         let code = format!("SYN0{n}");
-        let want = usize::from(n != 519);
+        let want = usize::from(n != 519 && n != 529);
         assert_eq!(
             CODES.iter().filter(|c| c.code.as_str() == code).count(),
             want,
@@ -1466,7 +1469,7 @@ fn a_cell_output_on_a_constant_net_is_syn0516() {
 }
 
 #[test]
-fn an_output_the_solver_cannot_decide_is_syn0529() {
+fn an_output_the_solver_cannot_decide_is_a_warning_and_a_count() {
     // No conflict is allowed, so the equality of the two forms of the counter cannot be proved.
     let ir = counter();
     let db = mapped(&ir);
@@ -1475,18 +1478,29 @@ fn an_output_the_solver_cannot_decide_is_syn0529() {
         budget: Budget::conflicts(0),
         ..opts()
     };
-    let errs = failed(
-        check_netlist(&ir, &snap.design, &tight, &Job::default()),
-        "an undecided output passed",
-    );
-    assert_eq!(*errs[0].code(), SYN0529, "{errs:?}");
-    assert!(
-        errs[0].message.starts_with("synth.map: module top: output `")
-            && errs[0].message.ends_with(
-                "is undecided within the conflict budget; the netlist is not committed; raise `check.escalation_conflicts`"
-            ),
-        "{}",
-        errs[0].message
+    let c = check_netlist(&ir, &snap.design, &tight, &Job::default())
+        .unwrap_or_else(|d| panic!("{d:#?}"));
+    assert!(c.unproved > 0 && c.unproved <= c.outputs, "{c:?}");
+    let n = c.notes.len() - 1;
+    assert_eq!(n as u64, c.unproved);
+    for w in &c.notes[..n] {
+        assert_eq!(w.code().as_str(), "CHK0002", "{w:?}");
+        assert!(
+            w.message.starts_with("synth.map: module top: output `")
+                && w.message
+                    .ends_with("is undecided within the conflict budget"),
+            "{}",
+            w.message
+        );
+    }
+    let last = &c.notes[n];
+    assert_eq!(*last.code(), SYN0542, "{last:?}");
+    assert_eq!(
+        last.message,
+        format!(
+            "synth.map: {n} of {} outputs are not proved equal to the Bit IR within the budgets (`sat.inproc_conflicts`, `check.escalation_conflicts`), and none differs on the patterns; the netlist is used",
+            c.outputs
+        )
     );
 }
 
@@ -1536,12 +1550,10 @@ fn the_cover_hints_decide_what_the_budget_leaves_open() {
         ..opts()
     };
     let none = |_, _| {};
-    let errs = failed(
-        check_netlist_with(&ir, &snap.design, None, &tight, &Job::default(), &none),
-        "an undecided output passed without hints",
-    );
-    assert_eq!(*errs[0].code(), SYN0529, "{errs:?}");
-    check_netlist_with(
+    let open = check_netlist_with(&ir, &snap.design, None, &tight, &Job::default(), &none)
+        .unwrap_or_else(|d| panic!("{d:#?}"));
+    assert!(open.unproved > 0, "{open:?}");
+    let hinted = check_netlist_with(
         &ir,
         &snap.design,
         Some(&out.stats.lit_nets),
@@ -1550,6 +1562,7 @@ fn the_cover_hints_decide_what_the_budget_leaves_open() {
         &none,
     )
     .unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!(hinted.unproved, 0, "{:?}", hinted.notes);
 }
 
 #[test]

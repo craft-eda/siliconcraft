@@ -14,6 +14,7 @@ use sc_bit::{BIT, BitIr};
 use sc_check::CheckKnobs;
 use sc_kernel::{Ctx, TaskKey};
 use sc_synth::codes::{SYN0001, SYN0206, SYN0207};
+use sc_synth::logic_opt::AnswerCheck;
 use sc_synth::{DontUse, LogicOptKnobs, LogicOptOpts, MatchLib, WindowSettings, logic_opt_planned};
 use sc_worker::WorkerEnv;
 use schemars::JsonSchema;
@@ -39,16 +40,27 @@ pub struct LogicOptParams {}
 pub struct LogicOptimisation {
     /// The number of jobs.
     pub jobs: u32,
-    /// The jobs whose answer was equal to the job and smaller, and was spliced in.
+    /// The jobs whose answer was not shown different from the job and was smaller, and was
+    /// spliced in.
     pub accepted: u32,
     /// The jobs whose answer is not smaller by `logic_opt.accept_gain`; they keep their logic and the answer is not checked.
     pub below_gain: u32,
-    /// The jobs whose answer was refused: not valid, or, when it reaches the gain, a difference or not decided.
+    /// The jobs whose answer was refused: not valid, or, when it reaches the gain, a difference.
     pub refused: u32,
+    /// Of the accepted jobs, those whose answer is proved equal (`logic_opt.check` `prove`).
+    pub checked_proved: u32,
+    /// Of the accepted jobs, those whose answer the proof left open (`logic_opt.check` `prove`);
+    /// each has a warning (`SYN0216`).
+    pub checked_unproved: u32,
+    /// Of the accepted jobs, those whose answer was checked by simulation only
+    /// (`logic_opt.check` `simulate`).
+    pub checked_simulated: u32,
+    /// Of the accepted jobs, those whose answer was not checked (`logic_opt.check` `off`).
+    pub checked_unchecked: u32,
     /// The jobs whose answer of the whole script (`logic_opt.recipes`) was refused, whether or
-    /// not they fell back; each has a warning (`SYN0203`, `SYN0204` or `SYN0205`).
+    /// not they fell back; each has a warning (`SYN0203` or `SYN0204`).
     pub answers_refused: u32,
-    /// Of those, the jobs that took the proved result of the current script alone.
+    /// Of those, the jobs that took the result of the current script alone.
     pub fell_back: u32,
     /// The jobs that took the result of the current script alone on price: the answer of the
     /// whole script was priced higher, or was below the gain.
@@ -103,6 +115,10 @@ fn record(ctx: &mut Ctx, out: &LogicOptimisation) {
         ("accepted", out.accepted),
         ("below_gain", out.below_gain),
         ("refused", out.refused),
+        ("checked_proved", out.checked_proved),
+        ("checked_unproved", out.checked_unproved),
+        ("checked_simulated", out.checked_simulated),
+        ("checked_unchecked", out.checked_unchecked),
         ("answers_refused", out.answers_refused),
         ("fell_back", out.fell_back),
         ("first_won", out.first_won),
@@ -148,8 +164,8 @@ impl Command<Ctx> for LogicOptCmd {
         )
         .with_description(
             "Optimises the logic between the cut points of the Bit IR. Each module is cut into jobs: with `logic_opt.region_cuts` on, one job for the nodes of each datapath region and one for the rest, otherwise one job. A job is the AND and XOR nodes between its input and output literals; flops, latches, clock gates, cells and instances are never changed.\n\n\
-            Each job goes to the pinned `abc` worker as an AIGER file, and the worker runs `strash; balance; rewrite; refactor; balance; rewrite; rewrite -z; balance; refactor -z; rewrite -z; balance; resub -K 6 -N 2`. With `logic_opt.recipes` 2 (the default) it then runs `&get -n; &fraig -x -C <logic_opt.conflicts>; &dc2; &put` in the same run (SAT sweeping, with at most `logic_opt.conflicts` conflicts at a node, then heavy rewriting of the AIG), after writing the result of the current script to a second file. With `logic_opt.recipes` 1 only the current script runs. The answer is read as hostile input. It must be valid AIGER with as many inputs and outputs as the job (`SYN0203`). An answer whose estimated area is not smaller by at least `logic_opt.accept_gain`, as a share of the area before, is dropped and the job keeps its logic (`SYN0202`); it is not checked. The self-check must prove any other answer equal to the job on every output within `logic_opt.conflicts` conflicts (`SYN0204` for a difference, `SYN0205` when not decided). Both answers are priced and the cheaper one that reaches the gain is checked first; a refused answer of the whole script is replaced by the result of the current script alone when that is proved (with `logic_opt.recipes` 1, or when no answer is proved, the job keeps its logic, `SYN0211` and `SYN0212` report a problem of the intermediate file or a refusal of its answer); the run goes on, the step reports the refused answers, the jobs that fell back and the AND gates kept and lost, and each refusal is a warning. The self-check is a check of our own work; sign-off is the external checker.\n\n\
-            An answer that is equal is spliced in. The estimate prices each AND at the smallest usable 2-input AND cell in any phase and each XOR at the smallest usable XOR or XNOR cell; an XOR is found in the answer by its shape of three ANDs. A job that the worker cannot run is `SYN0201`, and then the design is as it was. Jobs run in parallel and are spliced in job order, so the result is the same at any thread count.\n\n\
+            Each job goes to the pinned `abc` worker as an AIGER file, and the worker runs `strash; balance; rewrite; refactor; balance; rewrite; rewrite -z; balance; refactor -z; rewrite -z; balance; resub -K 6 -N 2`. With `logic_opt.recipes` 2 (the default) it then runs `&get -n; &fraig -x -C <logic_opt.conflicts>; &dc2; &put` in the same run (SAT sweeping, with at most `logic_opt.conflicts` conflicts at a node, then heavy rewriting of the AIG), after writing the result of the current script to a second file. With `logic_opt.recipes` 1 only the current script runs. The answer is read as hostile input. It must be valid AIGER with as many inputs and outputs as the job (`SYN0203`). An answer whose estimated area is not smaller by at least `logic_opt.accept_gain`, as a share of the area before, is dropped and the job keeps its logic (`SYN0202`); it is not checked. Any other answer is checked as `logic_opt.check` says. With `simulate`, the default, every output is compared on `check.sim_words` words of 64 random patterns and no solver is called; with `prove` the check also runs the sweep and the proof within `logic_opt.conflicts` conflicts a call and stops at the first output left open; with `off` the shape is the only check. A difference refuses the answer in every mode but `off` (`SYN0204`, with a counterexample that is replayed). An output that is not proved never refuses an answer: with `prove` the job takes it with the warning `SYN0216`, and the step counts the jobs checked by proof, by simulation, unproved and not checked. Both answers are priced and the cheaper one that reaches the gain is checked first; a refused answer of the whole script is replaced by the result of the current script alone when that is accepted (with `logic_opt.recipes` 1, or when no answer is accepted, the job keeps its logic, `SYN0211` and `SYN0212` report a problem of the intermediate file or a refusal of its answer); the run goes on, the step reports the refused answers, the jobs that fell back and the AND gates kept and lost, and each refusal is a warning. The self-check is a check of our own work; sign-off is the external checker.\n\n\
+            An answer that is accepted is spliced in. The estimate prices each AND at the smallest usable 2-input AND cell in any phase and each XOR at the smallest usable XOR or XNOR cell; an XOR is found in the answer by its shape of three ANDs. A job that the worker cannot run is `SYN0201`, and then the design is as it was. Jobs run in parallel and are spliced in job order, so the result is the same at any thread count.\n\n\
             The command needs the pinned `abc` worker (`SC_WORKERS`).",
         )
         .with_examples(const { &[
@@ -182,8 +198,8 @@ command = "synth.logic_opt"
         ]})
         .with_see_also(&["synth.lower", "lib.load"])
         .with_diagnostics(&[
-            "SYN0001", "SYN0201", "SYN0202", "SYN0203", "SYN0204", "SYN0205", "SYN0206",
-            "SYN0207", "SYN0208", "SYN0209", "SYN0210", "SYN0211", "SYN0212", "SYN0214", "SYN0215", "SYN0301", "SYN0303", "WRK0001", "WRK0003",
+            "SYN0001", "SYN0201", "SYN0202", "SYN0203", "SYN0204", "SYN0206",
+            "SYN0207", "SYN0208", "SYN0209", "SYN0210", "SYN0211", "SYN0212", "SYN0214", "SYN0215", "SYN0216", "SYN0301", "SYN0303", "WRK0001", "WRK0003",
         ])
         .with_undoable(true)
         .with_cancellable(true)
@@ -229,6 +245,7 @@ command = "synth.logic_opt"
             accept_gain: knobs.accept_gain,
             region_cuts: knobs.region_cuts,
             keep_mux: knobs.keep_mux,
+            check: AnswerCheck::from_name(&knobs.check).unwrap_or(AnswerCheck::Simulate),
             sim_words: u32::try_from(check.sim_words).unwrap_or(u32::MAX),
             conflicts: u64::try_from(knobs.conflicts).unwrap_or(1),
             seed: ctx.env.rng(TaskKey(0)).next_u64(),
@@ -259,6 +276,7 @@ command = "synth.logic_opt"
         let verified = sc_bit::verify_with(&work, &design.dp_regions, design.libs.as_deref());
         refuse(ctx, verified.diags)?;
         let refusals = report.refusals();
+        let checks = report.checks();
         let out = LogicOptimisation {
             answers_refused: refusals.refused,
             fell_back: refusals.fell_back,
@@ -269,6 +287,10 @@ command = "synth.logic_opt"
             accepted: n32(report.count(sc_synth::JobStatus::Accepted)),
             below_gain: n32(report.count(sc_synth::JobStatus::BelowGain)),
             refused: n32(report.count(sc_synth::JobStatus::Refused)),
+            checked_proved: checks.proved,
+            checked_unproved: checks.unproved,
+            checked_simulated: checks.simulated,
+            checked_unchecked: checks.unchecked,
             aig_ands_before: report.before.aig_ands,
             aig_ands_after: report.after.aig_ands,
             and_before: report.before.ands,

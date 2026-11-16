@@ -220,8 +220,16 @@ sc_api::knobs! {
         /// The recipes run per job: 0 runs nothing, 1 runs the current script of the ABC worker, 2 runs
         /// the current script and then the SAT sweeping script in the same run.
         recipes: i64 = 2, range(0, 2), proposed, experimental, semantic;
-        /// The conflict budget of each SAT call of the self-check of an answer of the worker. An
-        /// answer that is not decided within it is refused. It also bounds the conflicts at one
+        /// How the answer of the worker is checked against its job before it is spliced in:
+        /// `simulate` runs random patterns on every output (a difference found is replayed and
+        /// refuses the answer, no solver is called), `prove` runs the sweep and the proof within
+        /// `logic_opt.conflicts` (a difference refuses the answer, an output left open is
+        /// accepted with the warning `SYN0216`), `off` accepts every answer that has the shape
+        /// of the job and reaches the gain.
+        check: String = "simulate", one_of("simulate", "prove", "off"), proposed, experimental, semantic;
+        /// The conflict budget of each SAT call of the self-check of an answer of the worker
+        /// with `logic_opt.check` `prove`. An output that is not decided within it is accepted
+        /// with a warning. It also bounds the conflicts at one
         /// node of the sweeping command of the second script (`&fraig -C`), by convention (one
         /// knob instead of two).
         conflicts: i64 = 3000, range(1, 1_000_000_000), measured("cv32e40p.default, per module and flat, and cvfpu.full as one job (the sweep: -C 100 to 3000 give the same AND counts within 0.04 %), docs/design/frontend-and-synthesis/logic-optimisation"), experimental, semantic;

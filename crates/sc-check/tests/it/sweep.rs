@@ -12,7 +12,7 @@ use sc_bit::{BModuleId, BitIr, DffSpec, Lit, SetReset};
 use sc_check::{
     CHK0001, CHK0002, CHK0101, CHK0102, CHK0103, CHK0104, CHK0105, CHK0106, CheckOpts, CutPoint,
     MEMBER_TRIES, OutStatus, PairIndex, Pairs, Patterns, SeqPin, Stop, check_comb,
-    check_comb_outputs, check_comb_stop, comb_cut, id_key, pair, simulate,
+    check_comb_outputs, check_comb_stop, check_simulated, comb_cut, id_key, pair, simulate,
 };
 use sc_core::id::LibCellId;
 use sc_kernel::{Job, determinism_check};
@@ -2268,4 +2268,83 @@ fn restricting_the_decisions_does_not_change_a_verdict() {
         }
     }
     assert!(restricted_somewhere, "no call was restricted");
+}
+
+// ---- simulation only ----
+
+fn simulated(
+    a: &(BitIr, BModuleId),
+    b: &(BitIr, BModuleId),
+    o: &CheckOpts,
+) -> sc_check::CheckReport {
+    check_simulated((&a.0, a.1), (&b.0, b.1), &paired(a, b), o).unwrap()
+}
+
+/// Mutation: `check_simulated` reports an output `Equal` when no pattern differs. Mutation:
+/// the replay of a counterexample skipped (the first test then still passes, so the replay is
+/// also exercised by `replay_differs`).
+#[test]
+fn simulation_only_proves_nothing_and_finds_what_the_patterns_show() {
+    let a = adder(Adder::Ripple, None);
+    // Equal circuits: every output stays open, none is proved and none differs.
+    let r = simulated(&a, &adder(Adder::Sklansky, None), &opts());
+    assert_eq!(r.outputs.len(), 9);
+    assert!(
+        r.outputs.iter().all(|o| o.1 == OutStatus::Undecided),
+        "{r:?}"
+    );
+    assert_eq!((r.merged, r.hashed, r.rounds), (0, 0, 0));
+    // A swapped gate that many patterns show: a replayable counterexample.
+    let b = adder(Adder::Ripple, Some(5));
+    let pairs = paired(&a, &b);
+    let o = CheckOpts {
+        sim_words: 16,
+        ..opts()
+    };
+    let r = simulated(&a, &b, &o);
+    let bad = port(&a, "s", 5);
+    for (k, (point, st)) in r.outputs.iter().enumerate() {
+        if *point == bad {
+            let OutStatus::Differs(cex) = st else {
+                panic!("s[5] should differ, got {st:?}");
+            };
+            assert!(replay_differs(&a, &b, &pairs, k, cex));
+        } else {
+            assert_eq!(*st, OutStatus::Undecided, "{point:?}");
+        }
+    }
+}
+
+#[test]
+fn simulation_only_misses_a_difference_that_only_the_solver_finds() {
+    // A carry out that is wrong when all 16 inputs are 1: four words of patterns do not see it.
+    let (ok, planted) = (lanes(1, Adder::Ripple, &[]), lanes(1, Adder::Ripple, &[0]));
+    let r = simulated(&ok, &planted, &opts());
+    assert!(
+        r.outputs.iter().all(|o| o.1 == OutStatus::Undecided),
+        "{r:?}"
+    );
+    let r = run(&ok, &planted, &opts());
+    assert!(
+        r.outputs
+            .iter()
+            .any(|o| matches!(o.1, OutStatus::Differs(_))),
+        "{r:?}"
+    );
+}
+
+#[test]
+fn simulation_only_is_the_same_at_any_thread_count() {
+    let a = adder(Adder::Ripple, None);
+    let b = adder(Adder::Sklansky, Some(6));
+    let o = CheckOpts {
+        sim_words: 16,
+        ..opts()
+    };
+    let r = determinism_check(|| simulated(&a, &b, &o));
+    assert!(
+        r.outputs
+            .iter()
+            .any(|o| matches!(o.1, OutStatus::Differs(_)))
+    );
 }

@@ -37,5 +37,5 @@ pub use patterns::{Patterns, patterns};
 pub use sim::{Values, simulate};
 pub use sweep::{
     CheckOpts, CheckReport, Hint, MEMBER_TRIES, OutStatus, PairIndex, Stop, check_comb,
-    check_comb_hinted, check_comb_outputs, check_comb_stop,
+    check_comb_hinted, check_comb_outputs, check_comb_stop, check_simulated,
 };

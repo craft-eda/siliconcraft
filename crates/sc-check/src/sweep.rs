@@ -875,6 +875,86 @@ pub fn check_comb_stop(
     run(a, b, (pairs, None), (opts, stop, &[]), solver, job)
 }
 
+/// Compares the two circuits on `opts.sim_words` words of random patterns only, with no
+/// solver call: an output whose two sides differ on a pattern is `Differs` with that pattern
+/// as its counterexample, replayed on both circuits like any other; every other output is
+/// `Undecided`, because simulation proves nothing. `opts.budget`, `opts.escalation`,
+/// `opts.members` and `opts.local` are not read.
+///
+/// # Errors
+/// As [`check_comb`].
+pub fn check_simulated(
+    a: (&BitIr, BModuleId),
+    b: (&BitIr, BModuleId),
+    pairs: &Pairs,
+    opts: &CheckOpts,
+) -> Result<CheckReport, Diagnostic> {
+    let ((ira, _), (irb, _)) = (a, b);
+    let Restricted {
+        pairs: restricted,
+        ix_a,
+        ix_b,
+        ..
+    } = restrict(a, b, (pairs, None), &[])?;
+    let pairs = &restricted;
+    let cut_a = Cut {
+        inputs: pairs.inputs.iter().map(|p| p.a).collect(),
+        outputs: pairs.outputs.iter().map(|p| p.a).collect(),
+    };
+    let cut_b = Cut {
+        inputs: pairs.inputs.iter().map(|p| p.b).collect(),
+        outputs: pairs.outputs.iter().map(|p| p.b).collect(),
+    };
+    let n_in = u32::try_from(pairs.inputs.len()).unwrap_or(u32::MAX);
+    let pats: Patterns = patterns(opts.seed, n_in, opts.sim_words.max(1));
+    let _span = tracing::info_span!("check_simulate", words = pats.words()).entered();
+    let ta = check_cut(ira, &ix_a, &cut_a, &pats)?;
+    let va = simulate_in(ira, &ix_a, &ta, &cut_a, &pats)?;
+    let tb = check_cut(irb, &ix_b, &cut_b, &pats)?;
+    let vb = simulate_in(irb, &ix_b, &tb, &cut_b, &pats)?;
+    let mut outputs = Vec::with_capacity(pairs.outputs.len());
+    let mut fire = Vec::with_capacity(pairs.outputs.len());
+    for p in &pairs.outputs {
+        let kinds_differ = is_control(&p.a.0)
+            && is_control(&p.b.0)
+            && control_kind(ira, &p.a.0) != control_kind(irb, &p.b.0);
+        // A set control against a reset control needs a solver to ask whether one can be
+        // active; simulation leaves it open.
+        let shown = if kinds_differ {
+            None
+        } else {
+            first_difference(&va, &vb, p.a.1, p.b.1, pats.words())
+        };
+        let status = shown.map_or(OutStatus::Undecided, |pattern| {
+            OutStatus::Differs(
+                pairs
+                    .inputs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, q)| (q.a.0, pats.bit(u32::try_from(i).unwrap_or(0), pattern)))
+                    .collect(),
+            )
+        });
+        outputs.push((p.a.0, status));
+        fire.push(false);
+    }
+    replay(
+        (ira, &ix_a, &ta, &cut_a),
+        (irb, &ix_b, &tb, &cut_b),
+        &outputs,
+        &fire,
+    )?;
+    Ok(CheckReport {
+        asked: u32::try_from(outputs.len()).unwrap_or(u32::MAX),
+        outputs,
+        exhausted: false,
+        merged: 0,
+        stopped: false,
+        hashed: 0,
+        rounds: 0,
+    })
+}
+
 /// A candidate pair that the caller knows of: literal `b` of the second circuit is expected to
 /// equal literal `a` of the first. A hint is only a question to ask first; the check merges
 /// the two only when it proves them equal.

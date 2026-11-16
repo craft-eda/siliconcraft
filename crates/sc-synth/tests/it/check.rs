@@ -15,7 +15,7 @@ use sc_core::id::InstId;
 use sc_db::{Db, Design, MasterRef};
 use sc_kernel::Job;
 use sc_sat::Budget;
-use sc_synth::codes::{SYN0518, SYN0527, SYN0528, SYN0530, SYN0531, SYN0533};
+use sc_synth::codes::{SYN0518, SYN0527, SYN0528, SYN0530, SYN0533, SYN0543};
 use sc_synth::{
     BitRefinement, BitSubject, Checked, DatapathKnobs, LitNets, LowerOpts, MapOpts, RemoveUnread,
     check_golden, check_golden_with, check_netlist, lower, map_design, propagate_port_constants,
@@ -326,16 +326,17 @@ fn only_the_unread_registers_without_a_partner_are_left_out() {
 }
 
 #[test]
-fn an_undecided_output_is_reported_and_is_not_a_pass() {
+fn an_undecided_output_is_a_warning_and_a_count_and_not_a_failure() {
     let ir = design_ir(false);
     let db = mapped(&ir);
     let snap = db.snapshot();
-    let errs = check(&ir, &snap.design, 0).unwrap_err();
-    let last = errs.last().unwrap();
-    assert_eq!(*last.code(), SYN0531, "{errs:?}");
-    let n = errs.len() - 1;
-    assert!(n > 0);
-    for w in &errs[..n] {
+    let c = check(&ir, &snap.design, 0).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert!(c.unproved > 0 && c.unproved <= c.outputs, "{c:?}");
+    let last = c.notes.last().unwrap();
+    assert_eq!(*last.code(), SYN0543, "{:?}", c.notes);
+    let n = c.notes.len() - 1;
+    assert_eq!(n as u64, c.unproved);
+    for w in &c.notes[..n] {
         assert_eq!(w.code().as_str(), "CHK0002", "{w:?}");
         assert!(
             w.message.starts_with("synth.check: module top: output `")
@@ -348,9 +349,14 @@ fn an_undecided_output_is_reported_and_is_not_a_pass() {
     assert_eq!(
         last.message,
         format!(
-            "synth.check: {n} outputs are not decided within the conflict budget, so the netlist is not shown equal to the Word IR; raise `check.escalation_conflicts`"
+            "synth.check: {n} of {} outputs are not proved equal to the Word IR within the budgets (`sat.inproc_conflicts`, `check.escalation_conflicts`), and none differs on the patterns; the netlist is used",
+            c.outputs
         )
     );
+    // With a budget every output is proved: no count, no warning.
+    let c = check(&ir, &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!(c.unproved, 0);
+    assert!(c.notes.iter().all(|d| d.code().as_str() != "CHK0002"));
 }
 
 /// The netlist that `ir` maps to, the Bit IR it was mapped from and the literal table.
@@ -391,9 +397,11 @@ fn the_hints_of_the_mapping_decide_what_the_budget_leaves_open() {
     let ir = design_ir(false);
     let (db, bit, table) = mapped_with_table(&ir);
     let snap = db.snapshot();
-    let errs = check(&ir, &snap.design, 0).unwrap_err();
-    assert_eq!(*errs.last().unwrap().code(), SYN0531, "{errs:?}");
-    check_hinted(&ir, &snap.design, 0, (&bit, &table)).unwrap_or_else(|d| panic!("{d:#?}"));
+    let open = check(&ir, &snap.design, 0).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert!(open.unproved > 0, "{open:?}");
+    let hinted =
+        check_hinted(&ir, &snap.design, 0, (&bit, &table)).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!(hinted.unproved, 0, "{hinted:?}");
 }
 
 #[test]
@@ -670,6 +678,7 @@ fn a_work_budget_gives_the_same_verdict_at_any_thread_count() {
     let run = |budget: u64| {
         move || {
             check_netlist(bit, design, &opts(200_000), &Job::new(Some(budget)))
+                .map(|c| c.unproved)
                 .map_err(|e| messages(&e))
         }
     };
@@ -683,7 +692,7 @@ fn a_work_budget_gives_the_same_verdict_at_any_thread_count() {
     for threads in [2, 8] {
         let pool = sc_kernel::pool(threads).unwrap();
         assert_eq!(pool.install(run(1)), tight, "{threads} threads");
-        assert_eq!(pool.install(run(u64::MAX / 2)), Ok(()), "{threads} threads");
+        assert_eq!(pool.install(run(u64::MAX / 2)), Ok(0), "{threads} threads");
     }
 }
 
@@ -716,7 +725,8 @@ fn warnings_of_an_earlier_module_survive_a_later_failure() {
             .any(|(c, t)| c == "CHK0001" && t.starts_with("synth.check: module top: ")),
         "{m:#?}"
     );
-    assert_eq!(m.last().unwrap().0, "SYN0531");
+    // A failure carries no summary of the open outputs: the failure is what the step reports.
+    assert!(m.iter().all(|(c, _)| c != "SYN0543"), "{m:#?}");
 }
 
 #[test]
@@ -1530,15 +1540,16 @@ fn the_hints_of_a_copy_changed_apart_are_read_by_name() {
     // them.
     let (ir, db, bit, table, _) = copied(CopyEdit::SwapInputs);
     let snap = db.snapshot();
-    let errs = check(&ir, &snap.design, 0).unwrap_err();
-    assert_eq!(*errs.last().unwrap().code(), SYN0531, "{errs:?}");
+    let open = check(&ir, &snap.design, 0).unwrap_or_else(|d| panic!("{d:#?}"));
     assert!(
-        errs.iter().any(|e| e.code().as_str() == "CHK0002"
+        open.notes.iter().any(|e| e.code().as_str() == "CHK0002"
             && e.message
                 .starts_with("synth.check: module leaf_1: output `")),
-        "{errs:?}"
+        "{:?}",
+        open.notes
     );
     let c = check_hinted(&ir, &snap.design, 0, (&bit, &table)).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!(c.unproved, 0, "{:?}", c.notes);
     // `top`, `leaf` and the copy `leaf_1` on its own.
     assert_eq!(c.modules, 3);
 }

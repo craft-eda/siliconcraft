@@ -20,8 +20,8 @@
 
 use sc_bit::aiger::{Aig, AigAnd};
 use sc_kernel::Job;
-use sc_synth::logic_opt::LogicOptOpts;
 use sc_synth::logic_opt::answer::{Compared, compare_answer};
+use sc_synth::logic_opt::{AnswerCheck, LogicOptOpts};
 
 /// A builder of AIGs without folding, so that the gates are those that the test writes.
 struct B {
@@ -68,6 +68,7 @@ fn opts(conflicts: u64) -> LogicOptOpts {
         accept_gain: 0.001,
         region_cuts: true,
         keep_mux: true,
+        check: AnswerCheck::Prove,
         sim_words: 4,
         conflicts,
         seed: 7,
@@ -159,7 +160,7 @@ fn two_multipliers() -> (Aig, Aig) {
 fn named(c: &Compared) -> &str {
     match c {
         Compared::Differs(m) | Compared::Undecided(m) | Compared::Shape(m) => m,
-        Compared::Equal => "",
+        Compared::Equal | Compared::Simulated | Compared::Unchecked => "",
     }
 }
 
@@ -265,4 +266,57 @@ fn the_verdict_is_the_same_in_either_order() {
             }
         }
     }
+}
+
+fn run_with(check: AnswerCheck, job: &Aig, answer: &Aig, conflicts: u64) -> Compared {
+    let o = LogicOptOpts {
+        check,
+        ..opts(conflicts)
+    };
+    compare_answer(job, answer, &o, 5, &Job::default()).unwrap()
+}
+
+#[test]
+fn simulate_decides_nothing_the_patterns_do_not_show() {
+    // The solver proves the multipliers equal at a large budget; simulation only fails to find
+    // a difference, so the verdict is `Simulated` and never `Equal`, at any budget.
+    let (job, ans) = two_multipliers();
+    for conflicts in [0, 1_000_000] {
+        assert_eq!(
+            run_with(AnswerCheck::Simulate, &job, &ans, conflicts),
+            Compared::Simulated
+        );
+    }
+    assert_eq!(
+        run_with(AnswerCheck::Prove, &job, &ans, 1_000_000),
+        Compared::Equal
+    );
+}
+
+#[test]
+fn simulate_names_a_difference_the_patterns_show_and_misses_one_they_do_not() {
+    let (job, ans) = groups(&[4, 1]);
+    let c = run_with(AnswerCheck::Simulate, &job, &ans, 0);
+    assert!(matches!(c, Compared::Differs(_)), "{c:?}");
+    assert!(named(&c).contains("`o1[0]`"), "{c:?}");
+    // The AND of 20 inputs against 0 differs on one pattern in 2^20: 256 patterns do not show
+    // it, the solver does.
+    let (job, ans) = and_against_zero();
+    assert_eq!(
+        run_with(AnswerCheck::Simulate, &job, &ans, 0),
+        Compared::Simulated
+    );
+    assert!(matches!(
+        run_with(AnswerCheck::Prove, &job, &ans, 1000),
+        Compared::Differs(_)
+    ));
+}
+
+#[test]
+fn off_does_not_compare() {
+    let (job, ans) = groups(&[3]);
+    assert_eq!(
+        run_with(AnswerCheck::Off, &job, &ans, 1000),
+        Compared::Unchecked
+    );
 }

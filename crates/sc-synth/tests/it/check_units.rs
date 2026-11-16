@@ -8,7 +8,7 @@ use sc_check::{CheckOpts, comb_cut};
 use sc_core::id::InstId;
 use sc_db::{Design, MasterRef};
 use sc_kernel::Job;
-use sc_synth::codes::SYN0531;
+use sc_synth::codes::SYN0543;
 use sc_synth::{
     Checked, DatapathKnobs, LowerOpts, MapOpts, check_golden_units, check_netlist_units, lower,
     map_design,
@@ -141,20 +141,24 @@ fn the_units_of_a_hierarchy_give_the_report_of_the_whole_modules_at_any_thread_c
     assert_eq!(sc_kernel::pool(4).unwrap().install(run), split);
 }
 
-/// An output that no unit decides fails the module: the same warnings and the error as for a
-/// whole module.
+/// An output that no unit decides is open, not a failure: the same warnings and the same
+/// count as for a whole module.
 #[test]
-fn an_undecided_unit_fails_the_module() {
+fn an_undecided_unit_leaves_the_outputs_open() {
     let ir = design_ir(false);
     let db = mapped(&ir);
     let snap = db.snapshot();
-    let whole = check_units_with(&ir, &snap.design, u64::MAX, &opts(0)).unwrap_err();
-    let split = check_units_with(&ir, &snap.design, 1, &opts(0)).unwrap_err();
-    assert_eq!(*split.last().unwrap().code(), SYN0531, "{split:?}");
-    assert_eq!(verdicts(&whole), verdicts(&split));
-    assert!(split.len() > 2, "{split:?}");
+    let whole = check_units_with(&ir, &snap.design, u64::MAX, &opts(0)).unwrap();
+    let split = check_units_with(&ir, &snap.design, 1, &opts(0)).unwrap();
+    assert_eq!(*split.notes.last().unwrap().code(), SYN0543, "{split:?}");
+    assert_eq!(verdicts(&whole.notes), verdicts(&split.notes));
+    assert_eq!(
+        (whole.unproved, whole.outputs),
+        (split.unproved, split.outputs)
+    );
+    assert!(split.unproved > 1, "{split:?}");
     assert!(
-        split[..split.len() - 1]
+        split.notes[..split.notes.len() - 1]
             .iter()
             .all(|w| w.code().as_str() == "CHK0002")
     );
@@ -173,7 +177,7 @@ fn a_too_small_share_of_the_allowance_gives_chk0002() {
             escalation: allowance,
             ..opts(0)
         };
-        check_units_with(&ir, &snap.design, u64::MAX, &o).is_ok()
+        check_units_with(&ir, &snap.design, u64::MAX, &o).is_ok_and(|c| c.unproved == 0)
     };
     // An allowance at the edge of what decides the whole module (no conflict in the first pass,
     // so every output needs the escalation): a search that doubles, then halves, which finds
@@ -197,11 +201,13 @@ fn a_too_small_share_of_the_allowance_gives_chk0002() {
         escalation: hi,
         ..opts(0)
     };
-    check_units_with(&ir, &snap.design, u64::MAX, &o).unwrap_or_else(|d| panic!("{d:#?}"));
-    let split = check_units_with(&ir, &snap.design, 1, &o).unwrap_err();
-    assert_eq!(*split.last().unwrap().code(), SYN0531, "{split:?}");
+    let decided =
+        check_units_with(&ir, &snap.design, u64::MAX, &o).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!(decided.unproved, 0, "{decided:?}");
+    let split = check_units_with(&ir, &snap.design, 1, &o).unwrap();
+    assert_eq!(*split.notes.last().unwrap().code(), SYN0543, "{split:?}");
     assert!(
-        split[..split.len() - 1]
+        split.notes[..split.notes.len() - 1]
             .iter()
             .all(|w| w.code().as_str() == "CHK0002"),
         "{split:?}"

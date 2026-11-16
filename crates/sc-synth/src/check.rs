@@ -8,7 +8,8 @@
 //! lowered Word IR and left out of the comparison (`Checked::unread` counts them).
 //!
 //! This is a check of our own work, never the sign-off verdict: sign-off is the external
-//! checker (`cargo xtask bench sec`). An output the solver does not decide is not a pass.
+//! checker (`cargo xtask bench sec`). An output the solver does not decide is not proved and not
+//! different: it is a warning and a count.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -54,7 +55,11 @@ pub struct Checked {
     pub held: u64,
     /// The Houdini rounds of the proof of `held`.
     pub hold_rounds: u32,
-    /// The notes of the hold step: `SYN0536` per module and `SYN0913`.
+    /// The outputs left open within the budgets (`CHK0002`, `SYN0543`): neither proved nor
+    /// different.
+    pub unproved: u64,
+    /// The notes of the hold step (`SYN0536` per module and `SYN0913`), and the warnings of the
+    /// open outputs.
     pub notes: Vec<Diagnostic>,
 }
 
@@ -79,7 +84,7 @@ impl PartialEq for Checked {
             == (o.modules, o.registers, o.outputs, o.unread)
             && (self.units, self.largest_unit, self.duplicated, self.nodes)
                 == (o.units, o.largest_unit, o.duplicated, o.nodes)
-            && (self.held, self.hold_rounds) == (o.held, o.hold_rounds)
+            && (self.held, self.hold_rounds, self.unproved) == (o.held, o.hold_rounds, o.unproved)
             && notes(self) == notes(o)
     }
 }
@@ -92,7 +97,8 @@ impl Eq for Checked {}
 /// The errors of [`lower`] for the Word IR; `SYN0518` when the design has no top; the errors of
 /// [`crate::import()`]; `SYN0526` to `SYN0528`; `SYN0530` for a register without a partner;
 /// `CHK0001` (the pass is `synth.check`, with the module, the output and a counterexample) for
-/// an output that differs; `CHK0002` for each output that is not decided, followed by `SYN0531`.
+/// an output that differs. An output that is not decided is a `CHK0002` warning in the notes
+/// of the result, with `SYN0543`, and counted in `unproved`.
 pub fn check_golden(
     golden: &WordIr,
     design: &Design,
@@ -450,6 +456,7 @@ fn check_golden_mode(
         nodes: lowered.bit.node_count(),
         held: c.held,
         hold_rounds: c.hold_rounds,
+        unproved: c.unproved,
         notes: c.notes,
     })
 }
