@@ -1144,7 +1144,10 @@
     "role": null,
     "candidates": [
       "signal_pad",
-      "supply_pad"
+      "supply_pad",
+      "corner",
+      "filler",
+      "break"
     ],
     "class": "PAD",
     "size_um": [

@@ -239,8 +239,9 @@ fn the_role_filter_lists_decided_cells_and_candidates() {
         .iter()
         .map(|c| c["name"].as_str().unwrap())
         .collect();
-    // The decided corner and the eight spacers that may be one.
-    assert_eq!(got.len(), 9);
+    // The decided corner, the eight spacers that may be one and the three analog pads that no
+    // marker decides (a `PAD` cell with no pad pin marked may be any cell of the ring).
+    assert_eq!(got.len(), 12);
     assert!(got.contains(&"sky130_ef_io__corner_pad"));
     assert!(got.contains(&"sky130_ef_io__com_bus_slice_5um"));
     let bump = run(&reg, "lib.io_cells", &mut c, json!({"role": "bump"})).unwrap();

@@ -272,6 +272,16 @@ fn role_of(m: &Master) -> Option<Role> {
         (Some(PadAreaIo) | None, MasterClass::Pad) => match pad_pins(m) {
             (true, false) => Role::Decided(IoRole::SignalPad),
             (false, true) => Role::Decided(IoRole::SupplyPad),
+            // No pin is marked as a pad pin: no marker says what the cell is, so it may be any
+            // cell of the ring (a pad whose Liberty file has no pad data, a corner drawn as a
+            // plain pad).
+            (false, false) => Role::Ambiguous(vec![
+                IoRole::SignalPad,
+                IoRole::SupplyPad,
+                IoRole::Corner,
+                IoRole::Filler,
+                IoRole::Break,
+            ]),
             _ => Role::Ambiguous(vec![IoRole::SignalPad, IoRole::SupplyPad]),
         },
         (None, MasterClass::Cover) => Role::Ambiguous(vec![IoRole::BondPad]),
@@ -538,12 +548,20 @@ mod tests {
             master("area", MasterClass::Pad, Some(ClassSub::PadAreaIo), vec![]),
         ]);
         let want = |n: &str, v: &[IoRole]| (n.to_owned(), Role::Ambiguous(v.to_vec()));
+        // A pad with no pad pin marked in Liberty may be any cell of the ring.
+        let ring = [
+            IoRole::SignalPad,
+            IoRole::SupplyPad,
+            IoRole::Corner,
+            IoRole::Filler,
+            IoRole::Break,
+        ];
         assert_eq!(
             roles(&lib),
             [
-                want("area", &[IoRole::SignalPad, IoRole::SupplyPad]),
+                want("area", &ring),
                 want("cover", &[IoRole::BondPad]),
-                want("plain", &[IoRole::SignalPad, IoRole::SupplyPad]),
+                want("plain", &ring),
                 want("spacer", &[IoRole::Corner, IoRole::Filler, IoRole::Break]),
             ]
         );
@@ -581,13 +599,20 @@ mod tests {
             ),
         ]);
         let both = Role::Ambiguous(vec![IoRole::SignalPad, IoRole::SupplyPad]);
+        let ring = Role::Ambiguous(vec![
+            IoRole::SignalPad,
+            IoRole::SupplyPad,
+            IoRole::Corner,
+            IoRole::Filler,
+            IoRole::Break,
+        ]);
         assert_eq!(
             roles(&lib),
             [
-                ("both".to_owned(), both.clone()),
+                ("both".to_owned(), both),
                 ("sig".to_owned(), Role::Decided(IoRole::SignalPad)),
                 ("sup".to_owned(), Role::Decided(IoRole::SupplyPad)),
-                ("unmarked".to_owned(), both),
+                ("unmarked".to_owned(), ring),
             ]
         );
     }
