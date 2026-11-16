@@ -13,7 +13,8 @@
 //! - event target `sc::row`: `kind`, `iter`, `limit` (0 for none), `n` (the number of
 //!   values), `v0`..`v11`; or `kind`, `stop`; or `kind`, `bad = true` for a row or a stop that
 //!   did not fit its kind.
-//! - event target `sc::detail`: `kind`, `iter`, `labels` (joined with `,`, empty for none),
+//! - event target `sc::detail`: `kind`, `iter`, `labels` (joined with `,`, empty for none; a
+//!   label holds no comma),
 //!   `n`, `v0`..`v11`; or `kind`, `bad = true` for a detail that did not fit its kind.
 //! - event target `sc::metric`: `seq`, `task` (-1 for none), `iter` (-1 for none), `name`,
 //!   `value`.
@@ -356,13 +357,14 @@ impl Live {
 
     /// Emits the detail of the loop of `kind` at iteration `iter`: bar or bin values, with
     /// `labels` when the kind has none of its own (`Detail::Bars { labels: None }`), and only
-    /// then.
+    /// then. The labels travel joined with `,`, so a label holds no comma.
     ///
     /// # Panics
     ///
-    /// In debug builds, if `values` or `labels` are longer than `MAX_FIELDS`, or `labels` is
-    /// given or missing against the kind. In release builds the detail is dropped and an
-    /// event with `bad = true` is emitted.
+    /// In debug builds, if `values` or `labels` are longer than `MAX_FIELDS`, `labels` is
+    /// given or missing against the kind, or a label holds a comma. In release builds a detail
+    /// of the wrong size or labels is dropped and an event with `bad = true` is emitted (a
+    /// comma splits its label in the stream).
     pub fn detail(&self, kind: &'static Kind, iter: u32, labels: Option<&[&str]>, values: &[f64]) {
         let sized = values.len() <= MAX_FIELDS && labels.is_none_or(|l| l.len() <= MAX_FIELDS);
         let labelled = labels.is_some() == matches!(kind.detail, Detail::Bars { labels: None });
@@ -374,6 +376,11 @@ impl Live {
         debug_assert!(
             labelled,
             "detail of kind `{}`: labels are given exactly when the kind has none",
+            kind.name
+        );
+        debug_assert!(
+            labels.is_none_or(|l| l.iter().all(|x| !x.contains(','))),
+            "detail of kind `{}`: a label holds a comma",
             kind.name
         );
         let Some(inner) = &self.inner else { return };
@@ -868,6 +875,13 @@ mod tests {
         assert_eq!(d[1].get("labels"), Some(&Val::S(String::new())));
         assert_eq!(d[0].get("n"), Some(&Val::U(2)));
         assert_eq!(d[1].get("n"), Some(&Val::U(1)));
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "a label holds a comma")]
+    fn detail_label_with_a_comma_panics_in_debug() {
+        handle().detail(&BARS_KIND, 1, Some(&["x,y"]), &[1.0]);
     }
 
     #[test]
