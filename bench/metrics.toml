@@ -10289,6 +10289,22 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "sweep.seq.no_async"
+stage = "synth"
+label = "sweep: replaced or merged registers without an asynchronous reset"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep_flat.seq.no_async"
+stage = "synth"
+label = "sweep_flat: replaced or merged registers without an asynchronous reset"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "timing_summary.clocks"
 ignore = true
 

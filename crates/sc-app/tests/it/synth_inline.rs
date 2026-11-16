@@ -58,6 +58,9 @@ fn ctx(bit: Option<BitIr>, tops: &[&str], flat: bool, windows: bool) -> Ctx {
     for k in reg.knobs() {
         knobs.insert(k.name.clone(), k.default.clone());
     }
+    // These tests build the Bit IR by hand: the register correspondence needs the frozen Word IR
+    // that `synth.elaborate` makes (`SYN1116`), and has its own tests.
+    knobs.insert("synth.seq_sweep".into(), KnobValue::Bool(false));
     if flat {
         knobs.insert("hier.mode".into(), KnobValue::Str("flat".into()));
     }

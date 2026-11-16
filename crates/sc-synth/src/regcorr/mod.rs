@@ -100,6 +100,10 @@ pub struct ModuleSweep {
     /// Of the proved registers (constants and merged), those without any reset control: their
     /// start is free, which the sign-off pairing by name does not express (design page).
     pub proved_no_reset: u32,
+    /// Of the proved registers (constants and merged), those without an asynchronous reset: a
+    /// register that the external sign-off cannot pair by name and whose start before the end
+    /// of the reset phase it does not know (design page). Includes `proved_no_reset`.
+    pub proved_no_async: u32,
     /// Obligations refuted by a counterexample.
     pub refuted: u32,
     /// Obligations dropped on the conflict budget or the round cap.
@@ -360,6 +364,9 @@ pub(crate) fn analyse(
         let id = model.regs[r].id;
         if *x != Rel::Keep && model.regs[r].asynch.is_none() && model.regs[r].sync.is_none() {
             sweep.proved_no_reset += 1;
+        }
+        if *x != Rel::Keep && model.regs[r].asynch.is_none() {
+            sweep.proved_no_async += 1;
         }
         match *x {
             Rel::Keep => {}

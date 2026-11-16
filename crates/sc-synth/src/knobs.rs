@@ -35,9 +35,9 @@ sc_api::knobs! {
         /// start, resets active) on the circuit as the lowering made it, so a flop that only
         /// holds a free start is no constant. The pass records every relation it applies;
         /// `synth.check` proves that record, with no search of its own (design page
-        /// `register-correspondence`). Off: neither `synth.remove_unread` nor `synth.check`
-        /// runs the step.
-        seq_sweep: bool = false, any, proposed, experimental, semantic;
+        /// `register-correspondence`). On by default. Off: neither `synth.remove_unread` nor
+        /// `synth.check` runs the step.
+        seq_sweep: bool = true, any, proposed, experimental, semantic;
     }
 }
 

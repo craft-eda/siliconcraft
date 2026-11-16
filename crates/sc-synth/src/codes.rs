@@ -372,6 +372,7 @@ pub const SYN1113: Code = Code::error("SYN1113");
 pub const SYN1114: Code = Code::error("SYN1114");
 /// The golden side under `hier.mode = flat` is not one module.
 pub const SYN1115: Code = Code::error("SYN1115");
+pub const SYN1116: Code = Code::error("SYN1116");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -1282,5 +1283,10 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1115,
         summary: "the golden side under flat synthesis is not one module",
         explanation: "With `hier.mode = flat` the golden side is copied into one module and the recorded relations are resolved there. The copy has another number of modules, so no name can be resolved. The message names the row. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1116,
+        summary: "the register correspondence of synth.remove_unread has no frozen Word IR",
+        explanation: "`synth.remove_unread` runs the register correspondence (`synth.seq_sweep`, on by default). Its base case is asked on the golden side, the frozen copy of the Word IR that `synth.elaborate` makes, lowered again, and the design has none. Run `synth.elaborate` first, or switch `synth.seq_sweep` off. Severity: error.",
     },
 ];

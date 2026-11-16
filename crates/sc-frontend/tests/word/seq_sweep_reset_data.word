@@ -1,0 +1,16 @@
+sc.word 1
+module "seq_sweep_reset_data" {
+  %0 = input "clk" : i1 loc "seq_sweep_reset_data.sv" 218..221
+  %1 = input "rst_n" : i1 loc "seq_sweep_reset_data.sv" 246..251
+  %2 = input "d" : i4 loc "seq_sweep_reset_data.sv" 276..277
+  %3 = const 0x0 : i4 loc "seq_sweep_reset_data.sv" 432..436
+  %4 = replicate %1, 4 : i4 loc "seq_sweep_reset_data.sv" 456..466
+  %5 = and %2, %4 : i4 loc "seq_sweep_reset_data.sv" 452..466
+  %6 = not %1 : i1 loc "seq_sweep_reset_data.sv" 363..473
+  %7 = reg "q[3:0]" %0, %5 rst async %6, %3 : i4 loc "seq_sweep_reset_data.sv" 363..473
+  %8 = reg "p1" %0, %1 : i1 loc "seq_sweep_reset_data.sv" 476..546
+  %9 = reg "p2" %0, %1 : i1 loc "seq_sweep_reset_data.sv" 476..546
+  output "q" %7 loc "seq_sweep_reset_data.sv" 302..303
+  output "p1" %8 loc "seq_sweep_reset_data.sv" 328..330
+  output "p2" %9 loc "seq_sweep_reset_data.sv" 355..357
+}

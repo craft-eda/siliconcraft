@@ -56,6 +56,9 @@ fn ctx(reg: &Registry, bit: Option<BitIr>) -> Ctx {
     for k in reg.knobs() {
         knobs.insert(k.name.clone(), k.default.clone());
     }
+    // These tests build the Bit IR by hand: the register correspondence needs the frozen Word IR
+    // that `synth.elaborate` makes (`SYN1116`), and has its own tests.
+    knobs.insert("synth.seq_sweep".into(), KnobValue::Bool(false));
     c.env.knobs = knobs;
     if let Some(b) = bit {
         let mut t = c.db.begin();

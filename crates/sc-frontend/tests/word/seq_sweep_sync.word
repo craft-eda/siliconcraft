@@ -1,0 +1,14 @@
+sc.word 1
+module "seq_sweep_sync" {
+  %0 = input "clk" : i1 loc "seq_sweep_sync.sv" 198..201
+  %1 = input "rst" : i1 loc "seq_sweep_sync.sv" 226..229
+  %2 = input "d" : i4 loc "seq_sweep_sync.sv" 254..255
+  %3 = const 0x0 : i4 loc "seq_sweep_sync.sv" 374..378
+  %4 = const 0x0 : i4 loc "seq_sweep_sync.sv" 391..395
+  %5 = mux %1, %3, %2 : i4 loc "seq_sweep_sync.sv" 348..451
+  %6 = mux %1, %4, %2 : i4 loc "seq_sweep_sync.sv" 348..451
+  %7 = reg "a[3:0]" %0, %5 : i4 loc "seq_sweep_sync.sv" 313..457
+  %8 = reg "b[3:0]" %0, %6 : i4 loc "seq_sweep_sync.sv" 313..457
+  output "a" %7 loc "seq_sweep_sync.sv" 280..281
+  output "b" %8 loc "seq_sweep_sync.sv" 306..307
+}

@@ -401,3 +401,12 @@ fn a_relation_that_holds_only_after_a_hold_constant_was_put_in_is_refused() {
     let two = run_on(gold, reduced, m, 2, false);
     assert_eq!((two.pass.constants(), two.removed), (1, 1));
 }
+
+#[test]
+fn the_register_correspondence_is_on_by_default() {
+    let def = SynthKnobs::defs()
+        .into_iter()
+        .find(|d| d.name == "synth.seq_sweep")
+        .expect("the knob is declared");
+    assert_eq!(def.default, sc_api::knob::KnobValue::Bool(true));
+}

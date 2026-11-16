@@ -36,12 +36,18 @@
 //!    before the round; otherwise it is a dependent, dropped and counted in `SYN1104`. A
 //!    dropped register stays on the golden side and ends as `SYN0530`.
 //!
-//! Soundness: the argument is on the design page "Register correspondence": the relations and
-//! the hold constants hold in every state from step `N` on (`equiv.reset_steps`), the netlist
-//! and the golden side with them substituted are equal as functions of the cut points, so the
-//! outputs are equal from step `N` on. Trusted: that the model of a flop matches the flop
-//! within one key, the substitution and the solver. Not trusted: the simulation of the pass,
-//! its search, its choice of representatives and the record.
+//! Soundness: the argument is on the design page "Register correspondence" ("What is claimed").
+//! Every removed gold flop has a root, a constant or a kept flop; give it the start its
+//! relation names and every other gold flop the start of the netlist flop of its name. The
+//! relations hold at step 0, the induction step holds for every state that satisfies them and
+//! every input (the reset phase included), so gold equals gold with the relations substituted
+//! in every step, and the netlist equals that reduced gold as functions of the cut points. So
+//! the behaviours of the netlist are a subset of those of the netlist before the pass. The
+//! base case (step `N`) plays no part in this; it selects the relations that hold from the end
+//! of the reset phase on whatever the start, so that a sign-off from the reset sequence can
+//! decide them. Trusted: that the model of a flop matches the flop within one key, the
+//! substitution and the solver. Not trusted: the simulation of the pass, its search, its
+//! choice of representatives and the record.
 //!
 //! Parallel: the models and the key guard run one task per module (costed by node count), the
 //! base one task per module and inside it per group of relations, the step one task per module

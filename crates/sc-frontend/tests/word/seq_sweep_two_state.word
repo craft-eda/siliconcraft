@@ -1,0 +1,9 @@
+sc.word 1
+module "seq_sweep_two_state" {
+  %0 = input "clk" : i1 loc "seq_sweep_two_state.sv" 121..124
+  %1 = const 0x1 : i1 loc "seq_sweep_two_state.sv" 206..210
+  %2 = reg "h" %0, %1 : i1 loc "seq_sweep_two_state.sv" 166..229
+  %3 = reg "k" %0, %2 : i1 loc "seq_sweep_two_state.sv" 166..229
+  output "h" %2 loc "seq_sweep_two_state.sv" 141..142
+  output "k" %3 loc "seq_sweep_two_state.sv" 159..160
+}

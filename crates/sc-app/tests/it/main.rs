@@ -60,6 +60,7 @@ mod synth_lower;
 mod synth_map;
 mod synth_remove_unread;
 mod synth_remove_unread_flow;
+mod synth_seq_sweep;
 mod timing_driven;
 mod trial_placement;
 mod verilog_def;

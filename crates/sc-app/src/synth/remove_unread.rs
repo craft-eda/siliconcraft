@@ -92,6 +92,9 @@ pub struct SeqSweep {
     pub merged: u32,
     /// Of the replaced and merged register bits, those with no reset control at all.
     pub no_reset: u32,
+    /// Of the replaced and merged register bits, those with no asynchronous reset (they may
+    /// have a synchronous one). Includes `no_reset`.
+    pub no_async: u32,
     /// The candidates refuted by a counterexample.
     pub refuted: u32,
     /// The candidates dropped on the conflict budget or the round cap.
@@ -134,6 +137,7 @@ fn seq_sweep(
         proved_const: pass.constants(),
         merged: pass.merged(),
         no_reset: sum(|m| m.proved_no_reset),
+        no_async: sum(|m| m.proved_no_async),
         refuted: sum(|m| m.refuted),
         undecided: sum(|m| m.undecided),
         rounds: sum(|m| m.rounds),
@@ -161,6 +165,7 @@ fn seq_metrics(ctx: &mut Ctx, seq: &SeqSweep) {
         ("seq_proved_const", f64::from(seq.proved_const)),
         ("seq_merged", f64::from(seq.merged)),
         ("seq_no_reset", f64::from(seq.no_reset)),
+        ("seq_no_async", f64::from(seq.no_async)),
         ("seq_refuted", f64::from(seq.refuted)),
         ("seq_undecided", f64::from(seq.undecided)),
         ("seq_rounds", f64::from(seq.rounds)),
