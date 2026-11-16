@@ -1,7 +1,8 @@
 ---
 // The body of one heading of a guide page, as plain HTML: the text of the section (the slot), the
-// marker "Not written yet" unless `written`, and, beside the text on a wide screen, the
-// capabilities that name the heading, each with its status. `id` is the id of the heading just
+// marker "Not written yet" unless `written`, and the box of the
+// capabilities (first in the markup, so it can float beside the text; CSS puts it after the text
+// on a narrow screen) that name the heading, each with its status. `id` is the id of the heading just
 // above (a test checks it). The page comes from the URL; `cargo xtask docs` writes the data. The
 // status pill of the heading itself is added by the plugin `guide-pills`.
 import { labelOf, loadCapabilities, noteHtml, pageKey, sectionsOf } from "../lib/guide-capabilities.ts";
@@ -17,10 +18,6 @@ if (!section) throw new Error(`guide/${page}: no section #${id} in generated/cap
 ---
 
 <div class="guide-section">
-  <div class="guide-body">
-    <slot />
-    {!written && <p class="guide-todo">Not written yet</p>}
-  </div>
   {
     section.rows.length > 0 && (
       <aside class="guide-caps" aria-label="Capabilities of this section">
@@ -38,4 +35,8 @@ if (!section) throw new Error(`guide/${page}: no section #${id} in generated/cap
       </aside>
     )
   }
+  <div class="guide-body">
+    <slot />
+    {!written && <p class="guide-todo">Not written yet</p>}
+  </div>
 </div>

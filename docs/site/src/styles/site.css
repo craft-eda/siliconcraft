@@ -247,21 +247,28 @@
 /* The body of a guide section (the line of scope, the marker "Not written yet" and the rows of the
    heading), the pill on a heading and the table of contents of a chapter. The pills are the
    capability pills above, so both themes use the same colours. */
-/* A section is two columns on a wide screen: the text (lines at most 74ch, code and figures the
-   column's width) and, beside it, the capabilities of the heading. Narrower, the capabilities
-   follow the text. */
+/* A section on a wide screen: the capabilities of the heading float at the right of the text,
+   whose lines stay at most 74ch as everywhere; code blocks, tables and figures clear the box and
+   take the full width of the content column, as on every other page. Narrower, the box follows
+   the text. */
 .sl-markdown-content .guide-section {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0.5rem 2.5rem;
+  display: flex;
+  flex-direction: column;
+}
+.sl-markdown-content .guide-section > .guide-caps {
+  order: 2;
 }
 @media (min-width: 90rem) {
   .sl-markdown-content .guide-section {
-    grid-template-columns: minmax(0, 1fr) minmax(16rem, 24rem);
-    align-items: start;
+    display: flow-root;
   }
-  .sl-markdown-content .guide-section > .guide-body:only-child {
-    grid-column: 1;
+  .sl-markdown-content .guide-section > .guide-caps {
+    float: right;
+    width: 22rem;
+    margin: 0 0 1rem 2.5rem;
+  }
+  .sl-markdown-content .guide-body > :is(.expressive-code, pre, table, figure, .figure) {
+    clear: right;
   }
 }
 .sl-markdown-content .guide-body > :first-child {
