@@ -1,0 +1,24 @@
+extends: existence
+message: "No vendor product names or proprietary terms (see GLOSSARY.md): '%s'."
+level: error
+ignorecase: false
+tokens:
+  - Synopsys
+  - Cadence
+  - Siemens EDA
+  - Mentor
+  - Innovus
+  - Genus
+  - Tempus
+  - Voltus
+  - Conformal
+  - IC Compiler
+  - ICC2
+  - Fusion Compiler
+  - Design Compiler
+  - PrimeTime
+  - StarRC
+  - Formality
+  - Calibre
+  - Quantus
+  - RedHawk

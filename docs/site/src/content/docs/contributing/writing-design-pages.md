@@ -100,7 +100,7 @@ Full result tables do not go on design pages. The split:
 
 ## Interactive figures
 
-No new interactive figures are added for now. Page text, design pages and diagrams are unaffected. The benchmark result pages may use a chart library.
+A figure never replaces page text or a diagram. The benchmark result pages may use a chart library.
 
 Components are React files in `docs/site/src/components/`. A page that uses one is `.mdx`, imports it below the front matter and renders it with a client directive:
 
@@ -127,3 +127,16 @@ The page text states the decision on its own; the figure helps to understand it.
 - The change that implements a capability sets its status in the same commit. This is a review rule: no check can tell that a change implements a capability.
 - `cargo xtask docs` checks the rest. A row that is not `done` names at least one issue. Issue numbers are data only: the page never shows them, and the text of a row never names an issue.
 - A note states the current state only. The check rejects a note that mentions `.scratch`, a plan, `in review`, `not yet`, `pending`, `in scope`, `todo` or `see` (a reference to some other list).
+
+## Prose checks
+
+[Vale](https://vale.sh/) checks the prose of every page, the generated pages included; `cargo xtask docs build` runs it (config `.vale.ini`, rules in `docs/vale/`) and CI runs that step when `docs/` changed. Vale is a prose linter that reads Markdown (MDX is read as Markdown), skips code blocks and code spans and takes its rules from small YAML files. We use it instead of a hand-written check because it already parses Markdown, scopes rules to headings, block quotes and sentences, and has rules for words, regular expressions and counts. It comes from the Nix dev shell, so the pinned version runs everywhere. A hit in a generated page is fixed in its source (the help text, the code explanation or the generator), never by leaving the page out. An error fails the step; a warning is printed.
+
+- `SC.EmDash` (error): no em dashes.
+- `SC.Vendor` (error): no vendor product names or proprietary terms; the list is in the rule and `GLOSSARY.md` has the naming rule.
+- `SC.Future` (error): no `will`, `in the future`, `soon`, `roadmap`, `for now` or `not yet`, because a page describes the current state. A word inside a quotation of a cited source (double quotes on the same line) or a block quote is not a hit.
+- `SC.Filler` (warning): no `simply`, `easily`, `obviously`, `basically`, `very`, `really`, `of course` or `just`. The name "just-in-time" is allowed.
+- `SCGuide.GuideCodes` (error, guide pages only): no diagnostic code such as `FLP0045` in guide prose; a guide page shows how to use a step, and the codes are on the reference pages. Code blocks are not prose.
+- `SCGuide.SentenceLength` (warning, guide pages only): a sentence of more than 35 words. The limits above are for the writer; the check flags only a sentence that is clearly too long.
+
+There is no rule for passive voice and no readability gate.

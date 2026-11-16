@@ -1,0 +1,6 @@
+extends: occurrence
+message: "Sentence of more than 35 words. Split it."
+level: warning
+scope: sentence
+max: 35
+token: '\b(\w+)\b'

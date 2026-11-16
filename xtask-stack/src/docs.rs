@@ -26,7 +26,8 @@ pub enum Action {
     /// Write the generated reference pages (the default).
     #[default]
     Generate,
-    /// Generate, install packages from the lock file and build the static site.
+    /// Generate, check the prose with Vale, install packages from the lock file and build the
+    /// static site.
     Build,
     /// Generate and start the development server.
     Serve,
@@ -43,6 +44,7 @@ pub fn run(root: &Path, action: Action, cli: &Command) -> Result<()> {
     match action {
         Action::Generate => Ok(()),
         Action::Build => {
+            crate::prose::check(root)?;
             cmd::run(
                 "pnpm",
                 &[

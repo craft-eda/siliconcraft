@@ -113,6 +113,7 @@
             git
             pkg-config
             taplo
+            vale
             nodejs_24
             pnpm
           ] ++ nativeLibraries;

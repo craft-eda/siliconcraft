@@ -55,6 +55,9 @@ const XTASK_INPUT_PREFIXES: [&str; 3] = ["bench/", "workers/", "fuzz/"];
 /// The recorded benchmark runs, which the docs generation reads.
 const RESULTS_PREFIX: &str = "bench/results/";
 
+/// The config of the prose checks, run by the docs build.
+const VALE_CONFIG: &str = ".vale.ini";
+
 /// The folder of the runnable guide pages.
 const GUIDE_PREFIX: &str = "docs/site/src/content/docs/guide/";
 
@@ -158,6 +161,11 @@ pub fn select(ws: &Workspace, changed: &[String]) -> Selection {
         if f.starts_with("docs/") {
             docs = true;
             guide |= f.starts_with(GUIDE_PREFIX);
+            mapped = true;
+        }
+        if f == VALE_CONFIG {
+            // The prose checks of the docs build read it.
+            docs = true;
             mapped = true;
         }
         if f.starts_with(RESULTS_PREFIX) {
@@ -516,6 +524,9 @@ mod tests {
         assert!(s.docs && !s.guide && !s.help);
         let s = sel(&ws, &["docs/site/src/content/docs/guide/y.md"]);
         assert!(s.crates.is_empty() && s.docs && s.guide && !s.help);
+        // The prose config runs the docs build, nothing else and not the full run.
+        let s = sel(&ws, &[".vale.ini"]);
+        assert!(s.crates.is_empty() && s.docs && !s.guide && !s.help && !s.is_full());
         // A root text file runs nothing beyond the always-run checks.
         let s = sel(&ws, &["GLOSSARY.md"]);
         assert!(s.crates.is_empty() && !s.docs && !s.guide && !s.help && !s.is_full());

@@ -1,0 +1,6 @@
+extends: existence
+message: "A guide page shows how to use a step, not its diagnostics; they belong on the reference page."
+level: error
+scope: text
+raw:
+  - '\b[A-Z]{3}\d{4}\b'

@@ -36,6 +36,7 @@ mod mdtext;
 mod oracle;
 mod place;
 mod place_eval;
+mod prose;
 mod pulp;
 mod ref_designs;
 mod ref_pnr;

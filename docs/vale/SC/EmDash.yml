@@ -1,0 +1,6 @@
+extends: existence
+message: "No em dashes."
+level: error
+nonword: true
+tokens:
+  - "\u2014"

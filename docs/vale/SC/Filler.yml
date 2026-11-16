@@ -1,0 +1,7 @@
+extends: existence
+message: "Filler word: '%s'. Cut it."
+level: warning
+ignorecase: true
+# `just` is a hit unless a hyphen follows (the name "just-in-time runner").
+raw:
+  - '\b(?:(?:simply|easily|obviously|basically|very|really|of course)\b|just\b[^-])'

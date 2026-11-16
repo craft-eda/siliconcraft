@@ -1,0 +1,9 @@
+extends: existence
+message: "Docs describe the current state, not plans: say what is, or leave it out."
+level: error
+scope: ~blockquote
+ignorecase: true
+# A match must have an even number of double quotes before it on its line, so a word inside a
+# quotation of a cited source is not a hit.
+raw:
+  - '(?m)^(?:[^"\n]*"[^"\n]*")*[^"\n]*\b(?:will|in the future|soon|roadmap|for now|not yet)\b'
