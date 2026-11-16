@@ -13,8 +13,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use crate::fold::Fold;
 use sc_api::diag::{Diagnostic, Severity};
 use sc_api::event::{Event, EventBody, StepStatus};
-use sc_api::live::LiveEvent;
 use sc_app::Registry;
+use sc_app::stream::{SpanKind, StreamEvent};
 
 /// The most rows waiting in the history. Later diagnostics are dropped and counted in
 /// [`View::diags_dropped`].
@@ -33,6 +33,11 @@ pub const MAX_ITER_VALUES: usize = 64;
 pub const MAX_PHASE_DEPTH: usize = 8;
 /// The most ended steps remembered, so a late live event cannot restart one.
 pub const MAX_ENDED: usize = 10_000;
+
+/// The most unit keys listed per phase in the live area; the rest are counted.
+pub const MAX_RUNNING: usize = 32;
+/// The most open spans (phases and units) the view tracks at once; later opens are ignored.
+pub const MAX_OPEN_SPANS: usize = 4_096;
 
 /// A row for the scrollback.
 #[derive(Debug, Clone, PartialEq)]
@@ -119,6 +124,17 @@ pub struct NamedProgress {
     pub total: u64,
 }
 
+/// The units that run now inside one phase.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningUnits {
+    /// The phase they run in (empty directly under the step).
+    pub path: Vec<String>,
+    /// The keys of the first [`MAX_RUNNING`] open units, in the order they opened.
+    pub keys: Vec<String>,
+    /// Open units beyond the listed keys.
+    pub more: u64,
+}
+
 /// The step that runs now.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunningStep {
@@ -137,6 +153,23 @@ pub struct RunningStep {
     pub progress: Option<NamedProgress>,
     /// Phase rows not kept because [`MAX_PHASES`] was reached.
     pub phases_dropped: u64,
+    /// The open units, per phase.
+    pub units: Vec<RunningUnits>,
+}
+
+/// An open span the view follows.
+enum Span {
+    Phase {
+        path: Vec<String>,
+        unit: String,
+    },
+    Unit {
+        /// The enclosing phase.
+        parent: Option<u64>,
+        /// Whether its key is listed (else it is counted in `more`).
+        kept: bool,
+        key: String,
+    },
 }
 
 /// The line under the live area.
@@ -161,6 +194,9 @@ pub struct StatusLine {
     pub errors: u64,
     /// Lines of the record that could not be read ([`View::set_skipped`]).
     pub skipped: u64,
+    /// Rows, stops and details of the stream that did not fit their kind and were dropped
+    /// ([`View::set_bad_events`]).
+    pub bad_events: u64,
 }
 
 struct Meta {
@@ -190,6 +226,10 @@ pub struct View {
     status: StatusLine,
     cur: Option<(String, StepState)>,
     begun: u32,
+    /// The open spans of the running step, by id.
+    spans: BTreeMap<u64, Span>,
+    /// The ids of the open phases, outermost first.
+    open_phases: Vec<u64>,
 }
 
 fn clip(s: &str) -> String {
@@ -229,6 +269,8 @@ impl View {
             status: StatusLine::default(),
             cur: None,
             begun: 0,
+            spans: BTreeMap::new(),
+            open_phases: Vec::new(),
         }
     }
 
@@ -284,6 +326,8 @@ impl View {
                 }
             }
             EventBody::StepEnd { status, .. } => self.end(&e.step, *status, t_ms, timed),
+            // Rows and stops are drawn later; the view only accepts them.
+            EventBody::Row { .. } | EventBody::Stop { .. } => {}
         }
     }
 
@@ -293,33 +337,58 @@ impl View {
         self.status.skipped = n;
     }
 
-    /// Takes one live event.
-    pub fn live(&mut self, e: &LiveEvent, t_ms: u64) {
+    /// Sets the count shown in the status line for events of the stream that were dropped.
+    pub fn set_bad_events(&mut self, n: u64) {
+        self.status.bad_events = n;
+    }
+
+    /// Takes one event of the stream. Rows, stops, details and work samples are not drawn
+    /// here; the end of a step comes from the record.
+    pub fn live(&mut self, e: &StreamEvent, t_ms: u64) {
         match e {
-            LiveEvent::StepBegin { step, command } => self.begin(step, command, t_ms, true),
-            LiveEvent::Phase { step, path, begin } => {
-                if self.running.as_ref().is_some_and(|r| r.step == clip(step)) {
-                    self.phase(path, *begin, t_ms);
+            StreamEvent::StepBegin { step, command } => self.begin(step, command, t_ms, true),
+            StreamEvent::Open {
+                step,
+                id,
+                parent,
+                span,
+            } => {
+                if self.is_running(step) {
+                    self.open_span(*id, *parent, span, t_ms);
                 }
             }
-            LiveEvent::Progress {
-                step,
-                unit,
-                done,
-                total,
-            } => {
+            StreamEvent::Close { step, id } => {
+                if self.is_running(step) {
+                    self.close_span(*id, t_ms);
+                }
+            }
+            StreamEvent::Count { step, done, total } => {
+                let unit = self
+                    .open_phases
+                    .last()
+                    .and_then(|id| match self.spans.get(id) {
+                        Some(Span::Phase { unit, .. }) => Some(unit.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
                 if let Some(r) = &mut self.running
                     && r.step == clip(step)
                     && *total > 0
+                    && !unit.is_empty()
                 {
                     r.progress = Some(NamedProgress {
-                        unit: clip(unit),
+                        unit,
                         done: (*done).min(*total),
                         total: *total,
                     });
                 }
             }
-            LiveEvent::Metric(m) => {
+            StreamEvent::Row { .. }
+            | StreamEvent::Stop { .. }
+            | StreamEvent::Detail { .. }
+            | StreamEvent::Work { .. }
+            | StreamEvent::StepEnd { .. } => {}
+            StreamEvent::Metric(m) => {
                 let Some((s, st)) = &mut self.cur else { return };
                 let step = clip(&m.step);
                 if *s != step || self.ended.contains(&step) {
@@ -356,6 +425,100 @@ impl View {
                 self.refresh_status(t_ms);
             }
         }
+    }
+
+    fn is_running(&self, step: &str) -> bool {
+        self.running.as_ref().is_some_and(|r| r.step == clip(step))
+    }
+
+    /// The path of the phase `id`, empty for none or an unknown one.
+    fn path_of(&self, id: Option<u64>) -> Vec<String> {
+        match id.and_then(|i| self.spans.get(&i)) {
+            Some(Span::Phase { path, .. }) => path.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn open_span(&mut self, id: u64, parent: Option<u64>, span: &SpanKind, t_ms: u64) {
+        if self.spans.len() >= MAX_OPEN_SPANS {
+            return;
+        }
+        match span {
+            SpanKind::Phase { name, unit, .. } => {
+                let mut path = self.path_of(parent);
+                path.push(clip(name));
+                path.truncate(MAX_PHASE_DEPTH);
+                self.phase(&path, true, t_ms);
+                self.spans.insert(
+                    id,
+                    Span::Phase {
+                        path,
+                        unit: clip(unit),
+                    },
+                );
+                self.open_phases.retain(|p| *p != id);
+                self.open_phases.push(id);
+            }
+            SpanKind::Unit { key } => {
+                let path = self.path_of(parent);
+                let Some(r) = &mut self.running else { return };
+                let at = r.units.iter().position(|u| u.path == path);
+                let at = at.unwrap_or_else(|| {
+                    r.units.push(RunningUnits {
+                        path,
+                        keys: Vec::new(),
+                        more: 0,
+                    });
+                    r.units.len() - 1
+                });
+                let row = &mut r.units[at];
+                let key = clip(key);
+                let kept = row.keys.len() < MAX_RUNNING;
+                if kept {
+                    row.keys.push(key.clone());
+                } else {
+                    row.more += 1;
+                }
+                self.spans.insert(id, Span::Unit { parent, kept, key });
+            }
+        }
+    }
+
+    fn close_span(&mut self, id: u64, t_ms: u64) {
+        match self.spans.remove(&id) {
+            Some(Span::Phase { path, .. }) => {
+                self.open_phases.retain(|p| *p != id);
+                self.phase(&path, false, t_ms);
+                if let Some(r) = &mut self.running {
+                    r.units.retain(|u| u.path != path);
+                }
+            }
+            Some(Span::Unit { parent, kept, key }) => {
+                let path = self.path_of(parent);
+                let Some(r) = &mut self.running else { return };
+                let Some(at) = r.units.iter().position(|u| u.path == path) else {
+                    return;
+                };
+                let row = &mut r.units[at];
+                if kept {
+                    if let Some(i) = row.keys.iter().position(|k| *k == key) {
+                        row.keys.remove(i);
+                    }
+                } else {
+                    row.more = row.more.saturating_sub(1);
+                }
+                if row.keys.is_empty() && row.more == 0 {
+                    r.units.remove(at);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// The open spans followed now.
+    #[cfg(test)]
+    fn open_spans(&self) -> usize {
+        self.spans.len()
     }
 
     /// Adds a line the user typed to the history.
@@ -473,7 +636,10 @@ impl View {
             iterations: VecDeque::new(),
             progress: None,
             phases_dropped: 0,
+            units: Vec::new(),
         });
+        self.spans.clear();
+        self.open_phases.clear();
         self.refresh_status(t_ms);
     }
 
@@ -575,6 +741,8 @@ impl View {
         }
         if self.running.as_ref().is_some_and(|r| r.step == step) {
             self.running = None;
+            self.spans.clear();
+            self.open_phases.clear();
         }
         self.status.step = step;
         self.status.command = status_command;
@@ -682,15 +850,15 @@ mod tests {
         }
     }
 
-    fn lbegin(step: &str) -> LiveEvent {
-        LiveEvent::StepBegin {
+    fn lbegin(step: &str) -> StreamEvent {
+        StreamEvent::StepBegin {
             step: step.into(),
             command: "t.cmd".into(),
         }
     }
 
-    fn metric(step: &str, iter: Option<u32>, name: &str, value: f64) -> LiveEvent {
-        LiveEvent::Metric(Metric {
+    fn metric(step: &str, iter: Option<u32>, name: &str, value: f64) -> StreamEvent {
+        StreamEvent::Metric(Metric {
             step: step.into(),
             seq: 0,
             iter,
@@ -699,12 +867,194 @@ mod tests {
         })
     }
 
-    fn phase(step: &str, path: &[&str], begin: bool) -> LiveEvent {
-        LiveEvent::Phase {
-            step: step.into(),
-            path: path.iter().map(|s| (*s).to_owned()).collect(),
-            begin,
+    /// A stable id for a phase path, so a test can open and close it by name.
+    fn pid(path: &[&str]) -> u64 {
+        path.iter().fold(7, |h, p| {
+            p.bytes().fold(h.wrapping_mul(31).wrapping_add(1), |h, b| {
+                h.wrapping_mul(131).wrapping_add(u64::from(b))
+            })
+        })
+    }
+
+    /// The open or close of the phase `path`; its parent is the phase one level up.
+    fn phase(step: &str, path: &[&str], begin: bool) -> StreamEvent {
+        let id = pid(path);
+        if begin {
+            StreamEvent::Open {
+                step: step.into(),
+                id,
+                parent: (path.len() > 1).then(|| pid(&path[..path.len() - 1])),
+                span: SpanKind::Phase {
+                    name: (*path.last().unwrap()).into(),
+                    unit: String::new(),
+                    total: 0,
+                },
+            }
+        } else {
+            StreamEvent::Close {
+                step: step.into(),
+                id,
+            }
         }
+    }
+
+    fn phase_unit(step: &str, id: u64, unit: &str) -> StreamEvent {
+        StreamEvent::Open {
+            step: step.into(),
+            id,
+            parent: None,
+            span: SpanKind::Phase {
+                name: "p".into(),
+                unit: unit.into(),
+                total: 0,
+            },
+        }
+    }
+
+    fn unit(step: &str, id: u64, parent: Option<u64>, key: &str) -> StreamEvent {
+        StreamEvent::Open {
+            step: step.into(),
+            id,
+            parent,
+            span: SpanKind::Unit { key: key.into() },
+        }
+    }
+
+    fn close(step: &str, id: u64) -> StreamEvent {
+        StreamEvent::Close {
+            step: step.into(),
+            id,
+        }
+    }
+
+    fn keys(v: &View) -> Vec<(Vec<String>, Vec<String>, u64)> {
+        v.running()
+            .unwrap()
+            .units
+            .iter()
+            .map(|u| (u.path.clone(), u.keys.clone(), u.more))
+            .collect()
+    }
+
+    #[test]
+    fn running_units_are_the_open_unit_spans() {
+        let mut v = view();
+        v.live(&lbegin("s1"), 0);
+        v.live(&phase("s1", &["init"], true), 1);
+        let init = pid(&["init"]);
+        for (id, k) in [(100, "a"), (101, "b"), (102, "c")] {
+            v.live(&unit("s1", id, Some(init), k), 2);
+        }
+        let ks = |v: &View| keys(v)[0].1.clone();
+        assert_eq!(ks(&v), ["a", "b", "c"]);
+        v.live(&close("s1", 101), 3);
+        assert_eq!(
+            keys(&v),
+            [(
+                vec!["init".to_owned()],
+                vec!["a".to_owned(), "c".to_owned()],
+                0
+            )]
+        );
+        v.live(&close("s1", 100), 4);
+        v.live(&close("s1", 102), 4);
+        assert_eq!(keys(&v).len(), 0, "no unit open, no row");
+    }
+
+    #[test]
+    fn running_units_keep_max_running_keys_and_count_the_rest() {
+        let mut v = view();
+        v.live(&lbegin("s1"), 0);
+        v.live(&phase("s1", &["init"], true), 1);
+        let init = pid(&["init"]);
+        for i in 0..(MAX_RUNNING as u64 + 5) {
+            v.live(&unit("s1", 1000 + i, Some(init), &format!("k{i}")), 2);
+        }
+        let k = keys(&v);
+        assert_eq!(k[0].1.len(), MAX_RUNNING);
+        assert_eq!(k[0].2, 5);
+        // A counted unit closes: the count goes down, the keys stay.
+        v.live(&close("s1", 1000 + MAX_RUNNING as u64 + 2), 3);
+        let k = keys(&v);
+        assert_eq!((k[0].1.len(), k[0].2), (MAX_RUNNING, 4));
+        // A kept unit closes: its key goes.
+        v.live(&close("s1", 1000), 3);
+        let k = keys(&v);
+        assert_eq!((k[0].1.len(), k[0].2), (MAX_RUNNING - 1, 4));
+        assert!(!k[0].1.contains(&"k0".to_owned()));
+    }
+
+    #[test]
+    fn a_closed_phase_drops_its_units_and_open_spans_are_bounded() {
+        let mut v = view();
+        v.live(&lbegin("s1"), 0);
+        v.live(&phase("s1", &["init"], true), 1);
+        v.live(&unit("s1", 100, Some(pid(&["init"])), "a"), 2);
+        v.live(&phase("s1", &["init"], false), 3);
+        assert_eq!(keys(&v).len(), 0);
+        v.live(&close("s1", 100), 4);
+        for i in 0..(MAX_OPEN_SPANS as u64 + 50) {
+            v.live(&unit("s1", 10_000 + i, None, "u"), 5);
+        }
+        assert!(v.open_spans() <= MAX_OPEN_SPANS);
+    }
+
+    #[test]
+    fn units_of_another_step_are_ignored() {
+        let mut v = view();
+        v.live(&lbegin("s1"), 0);
+        v.live(&unit("other", 5, None, "a"), 1);
+        assert_eq!(keys(&v).len(), 0);
+    }
+
+    #[test]
+    fn a_phase_opens_under_its_parent_by_id() {
+        let mut v = view();
+        v.live(&lbegin("s1"), 0);
+        v.live(&phase("s1", &["solve"], true), 1);
+        v.live(&phase("s1", &["solve", "cg"], true), 2);
+        let paths: Vec<String> = v
+            .running()
+            .unwrap()
+            .phases
+            .iter()
+            .map(|p| p.path.join("/"))
+            .collect();
+        assert!(paths.contains(&"solve/cg".to_owned()), "{paths:?}");
+    }
+
+    #[test]
+    fn rows_stops_and_work_do_not_change_the_view() {
+        let mut v = view();
+        v.live(&lbegin("s1"), 0);
+        let before = v.running().cloned();
+        v.live(
+            &StreamEvent::Row {
+                step: "s1".into(),
+                kind: "k".into(),
+                iter: 0,
+                limit: None,
+                values: vec![1.0],
+            },
+            1,
+        );
+        v.live(
+            &StreamEvent::Stop {
+                step: "s1".into(),
+                kind: "k".into(),
+                code: "done".into(),
+            },
+            1,
+        );
+        v.live(
+            &StreamEvent::Work {
+                step: "s1".into(),
+                done: 1,
+                total: 2,
+            },
+            1,
+        );
+        assert_eq!(v.running().cloned(), before);
     }
 
     #[test]
@@ -995,7 +1345,9 @@ mod tests {
             "three listed phases exist, five more dropped"
         );
         let deep: Vec<&str> = vec!["d"; 30];
-        v.live(&phase("s1", &deep, true), 2);
+        for n in 1..=deep.len() {
+            v.live(&phase("s1", &deep[..n], true), 2);
+        }
         assert!(
             v.running()
                 .unwrap()
@@ -1024,13 +1376,12 @@ mod tests {
         v.header("b1", "run", 4);
         v.typed(&"x".repeat(1000));
         v.live(&lbegin("s1"), 0);
-        let progress = |step: &str, done, total| LiveEvent::Progress {
+        let progress = |step: &str, done, total| StreamEvent::Count {
             step: step.to_owned(),
-            unit: "modules".to_owned(),
             done,
             total,
         };
-        v.live(&phase("s1", &["init"], true), 1);
+        v.live(&phase_unit("s1", 9, "modules"), 1);
         v.live(&progress("s1", 3, 9), 2);
         v.live(&progress("other", 1, 1), 2);
         assert_eq!(
@@ -1045,7 +1396,7 @@ mod tests {
         assert_eq!(v.running().unwrap().progress.as_ref().unwrap().done, 9);
         v.live(&progress("s1", 1, 0), 3);
         assert_eq!(v.running().unwrap().progress.as_ref().unwrap().total, 9);
-        v.live(&phase("s1", &["init"], false), 4);
+        v.live(&close("s1", 9), 4);
         assert_eq!(v.running().unwrap().progress, None, "a phase end clears it");
         let h = v.take_history();
         assert!(matches!(&h[0], HistoryItem::Header { threads: 4, .. }));

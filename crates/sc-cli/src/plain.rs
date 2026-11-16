@@ -8,8 +8,8 @@ use std::io::Write;
 
 use sc_api::diag::{Diagnostic, Severity};
 use sc_api::event::{Event, EventBody, Metric, StepStatus};
-use sc_api::live::LiveEvent;
 use sc_app::sink::Sink;
+use sc_app::stream::StreamEvent;
 
 use crate::snippet::Snippets;
 use crate::view::{HistoryItem, View};
@@ -462,7 +462,7 @@ impl<W: Write> PlainOut<W> {
             self.view.record(e, 0);
         }
         for m in metrics {
-            self.view.live(&LiveEvent::Metric(m.clone()), 0);
+            self.view.live(&StreamEvent::Metric(m.clone()), 0);
         }
         for e in ends {
             self.view.record(e, 0);

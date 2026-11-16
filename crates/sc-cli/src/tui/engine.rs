@@ -18,7 +18,6 @@ use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_api::event::StepStatus;
-use sc_api::live::LiveListener;
 use sc_app::Registry;
 use sc_app::codes::{
     CODE_UNKNOWN, HELP_TOPIC_UNKNOWN, SAVE_HERMETIC, SHELL_KNOB_NOT_SET, SHELL_LINE,
@@ -30,7 +29,8 @@ use sc_app::resolve::resolve;
 use sc_app::run::{Invocation, open_execution_live, rewrite_config_lock_steps};
 use sc_app::session::{CancelHandle, OpenRun, RunReport, Session};
 use sc_app::sink::Sink;
-use sc_app::sink::live::LiveWriter;
+use sc_app::stream::StreamListener;
+use sc_app::stream::file::StreamWriter;
 
 use super::catalog::Catalog;
 use super::helpview;
@@ -91,15 +91,15 @@ pub(crate) struct Engine {
     first: Option<(Flow, RunOptions)>,
 }
 
-/// An engine and the writer of `live.jsonl`.
+/// An engine and the writer of `stream.jsonl`.
 pub(crate) struct Opened {
     pub engine: Engine,
-    pub live: Option<Arc<LiveWriter>>,
+    pub live: Option<Arc<StreamWriter>>,
 }
 
 impl Engine {
     /// Claims the run directory of `inv` and opens its sinks (those of the run directory,
-    /// `live.jsonl`, then `extra`). [`Engine::start`] runs the flow of `inv`.
+    /// `stream.jsonl`, then `extra`). [`Engine::start`] runs the flow of `inv`.
     ///
     /// # Errors
     /// The errors of `open_execution_live`.
@@ -108,7 +108,7 @@ impl Engine {
         cat: Arc<Catalog>,
         inv: Invocation,
         extra: Vec<Box<dyn Sink>>,
-        live: Vec<Arc<dyn LiveListener>>,
+        live: Vec<Arc<dyn StreamListener>>,
         cancel: CancelHandle,
     ) -> Result<Opened, Diagnostic> {
         let flow = inv.flow.clone();
@@ -173,6 +173,11 @@ impl Engine {
             })
             .collect();
         Ok(Some(report))
+    }
+
+    /// The rows, stops and details of the stream that did not fit their kind so far.
+    pub(crate) fn bad_events(&self) -> u64 {
+        self.session.bad_events()
     }
 
     /// The run directory, if the run has one.
@@ -1055,7 +1060,7 @@ mod tests {
             .filter(|l| l.contains("\"kind\":\"step_begin\""))
             .collect();
         assert_eq!(begins.len(), 2, "{events}");
-        assert!(r.run.join("live.jsonl").is_file());
+        assert!(r.run.join("stream.jsonl").is_file());
     }
 
     #[test]

@@ -536,8 +536,15 @@ fn status_text(v: &View, now_ms: u64, with_values: bool) -> Vec<Span<'static>> {
             count_style(st.errors, Color::Red),
         ),
     ];
-    let skipped = (st.skipped > 0)
-        .then(|| Span::styled(format!("{} lines skipped", st.skipped), fg(Color::Yellow)));
+    let mut notes = Vec::new();
+    if st.skipped > 0 {
+        notes.push(format!("{} lines skipped", st.skipped));
+    }
+    if st.bad_events > 0 {
+        notes.push(format!("{} bad events", st.bad_events));
+    }
+    let skipped =
+        (!notes.is_empty()).then(|| Span::styled(notes.join(" \u{b7} "), fg(Color::Yellow)));
     if st.k == 0 {
         let mut spans = counts;
         if let Some(s) = skipped {
@@ -778,8 +785,8 @@ mod tests {
     use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
     use sc_api::diag::{API0001, API0005, Diagnostic};
     use sc_api::event::{Event, EventBody, Metric};
-    use sc_api::live::LiveEvent;
     use sc_app::Registry;
+    use sc_app::stream::{SpanKind, StreamEvent};
     use sc_kernel::Ctx;
     use schemars::JsonSchema;
     use serde::Deserialize;
@@ -825,23 +832,39 @@ mod tests {
         View::new(&reg)
     }
 
-    fn lbegin() -> LiveEvent {
-        LiveEvent::StepBegin {
+    fn lbegin() -> StreamEvent {
+        StreamEvent::StepBegin {
             step: "place.global".into(),
             command: "place.global".into(),
         }
     }
 
-    fn phase(name: &str, begin: bool) -> LiveEvent {
-        LiveEvent::Phase {
-            step: "place.global".into(),
-            path: vec![name.to_owned()],
-            begin,
+    /// The open or close of the top phase `name`, which counts in iterations.
+    fn phase(name: &str, begin: bool) -> StreamEvent {
+        let id = name
+            .bytes()
+            .fold(5u64, |h, b| h.wrapping_mul(131).wrapping_add(u64::from(b)));
+        if begin {
+            StreamEvent::Open {
+                step: "place.global".into(),
+                id,
+                parent: None,
+                span: SpanKind::Phase {
+                    name: name.to_owned(),
+                    unit: "iterations".into(),
+                    total: 0,
+                },
+            }
+        } else {
+            StreamEvent::Close {
+                step: "place.global".into(),
+                id,
+            }
         }
     }
 
-    fn metric(iter: Option<u32>, name: &str, value: f64) -> LiveEvent {
-        LiveEvent::Metric(Metric {
+    fn metric(iter: Option<u32>, name: &str, value: f64) -> StreamEvent {
+        StreamEvent::Metric(Metric {
             step: "place.global".into(),
             seq: 0,
             iter,
@@ -859,9 +882,8 @@ mod tests {
         v.live(&phase("init", false), 400);
         v.live(&phase("solve", true), 400);
         v.live(
-            &LiveEvent::Progress {
+            &StreamEvent::Count {
                 step: "place.global".into(),
-                unit: "iterations".into(),
                 done: 412,
                 total: 600,
             },
@@ -1008,6 +1030,23 @@ mod tests {
     }
 
     #[test]
+    fn status_line_shows_bad_events_of_the_stream() {
+        let mut v = placing();
+        let area = Rect::new(0, 0, 110, 1);
+        let plain = text(&render(area, |f| draw_status(f, area, &v, 42_000)));
+        assert!(!plain.contains("bad events"), "{plain}");
+        v.set_bad_events(4);
+        v.set_skipped(1);
+        let shown = text(&render(area, |f| draw_status(f, area, &v, 42_000)));
+        assert!(shown.contains("4 bad events"), "{shown}");
+        assert!(shown.contains("1 lines skipped"), "{shown}");
+        let mut e = View::new(&sc_app::Registry::new());
+        e.set_bad_events(2);
+        let shown = text(&render(area, |f| draw_status(f, area, &e, 0)));
+        assert!(shown.contains("2 bad events"), "{shown}");
+    }
+
+    #[test]
     fn status_line_without_a_time_has_no_clock() {
         let mut v = view();
         v.record_untimed(&begin_event(), 50);
@@ -1023,13 +1062,13 @@ mod tests {
     #[test]
     fn status_line_keeps_short_labels_after_the_step_ends() {
         let mut v = view();
-        let begin = LiveEvent::StepBegin {
+        let begin = StreamEvent::StepBegin {
             step: "s1".into(),
             command: "place.global".into(),
         };
         v.live(&begin, 0);
         v.live(
-            &LiveEvent::Metric(Metric {
+            &StreamEvent::Metric(Metric {
                 step: "s1".into(),
                 seq: 0,
                 iter: None,
@@ -1408,22 +1447,27 @@ mod tests {
         let mut v = view();
         let evil = "st\u{202e}ep\x1b[31m\u{2066}";
         v.live(
-            &LiveEvent::StepBegin {
+            &StreamEvent::StepBegin {
                 step: evil.into(),
                 command: "place.global".into(),
             },
             0,
         );
         v.live(
-            &LiveEvent::Phase {
+            &StreamEvent::Open {
                 step: evil.into(),
-                path: vec!["so\u{202d}lve\x07".to_owned()],
-                begin: true,
+                id: 1,
+                parent: None,
+                span: SpanKind::Phase {
+                    name: "so\u{202d}lve\x07".to_owned(),
+                    unit: String::new(),
+                    total: 0,
+                },
             },
             0,
         );
         v.live(
-            &LiveEvent::Metric(Metric {
+            &StreamEvent::Metric(Metric {
                 step: evil.into(),
                 seq: 0,
                 iter: Some(0),

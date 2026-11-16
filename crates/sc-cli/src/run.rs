@@ -124,7 +124,7 @@ pub(crate) enum PrintOutput {
     Flag(bool),
 }
 
-/// Runs `inv` with plain output: the sinks of the run, `live.jsonl`, the trace and the plain
+/// Runs `inv` with plain output: the sinks of the run, `stream.jsonl`, the trace and the plain
 /// lines on standard error, then the output of the last step on standard output. The exit
 /// code is 1 for a failed step or an error.
 pub(crate) fn run_plain(

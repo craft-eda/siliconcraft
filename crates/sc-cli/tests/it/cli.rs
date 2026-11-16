@@ -407,7 +407,7 @@ fn watch_needs_a_run_argument() {
 }
 
 /// The real binary without a terminal and without `--run-dir` writes `./.sc/runs/001`, then
-/// `002`, with the record, the metrics, the step checkpoints and `live.jsonl`, and prints
+/// `002`, with the record, the metrics, the step checkpoints and `stream.jsonl`, and prints
 /// plain lines on standard error only.
 #[test]
 fn run_flow_writes_the_run_directory() {
@@ -435,7 +435,7 @@ fn run_flow_writes_the_run_directory() {
         "config.lock",
         "events.jsonl",
         "metrics.parquet",
-        "live.jsonl",
+        "stream.jsonl",
         "checkpoints",
     ] {
         assert!(run.join(f).exists(), "{f} in {}", run.display());
@@ -445,7 +445,7 @@ fn run_flow_writes_the_run_directory() {
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     assert!(ckpts.iter().any(|n| n.starts_with("a.")), "{ckpts:?}");
-    let live = std::fs::read_to_string(run.join("live.jsonl")).unwrap();
+    let live = std::fs::read_to_string(run.join("stream.jsonl")).unwrap();
     assert!(live.contains("step_end"), "{live}");
     assert_eq!(sc().status.code(), Some(0));
     assert!(d.path().join(".sc/runs/002/events.jsonl").is_file());

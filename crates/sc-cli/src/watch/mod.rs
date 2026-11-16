@@ -1,10 +1,10 @@
 //! `sc watch <run>`: the terminal view of a run directory, drawn from `events.jsonl` and
-//! `live.jsonl`.
+//! `stream.jsonl`.
 //!
 //! It draws what `sc run` draws (live area, status line, history in the scrollback) with no
 //! composer. It is display only: both files are opened read-only on every poll and nothing
 //! is written into the run directory, so the engine never waits for it. `events.jsonl` is
-//! the record and is complete without `live.jsonl`; a missing or damaged live file only
+//! the record and is complete without `stream.jsonl`; a missing or damaged live file only
 //! takes the live area and the step times away. Design page:
 //! `design/tools-and-ui/terminal-ui.mdx`.
 
@@ -20,10 +20,10 @@ use ratatui::layout::{Rect, Size};
 use ratatui::text::Line;
 use sc_api::diag::Diagnostic;
 use sc_api::event::{Event, EventBody};
-use sc_api::live::LiveEvent;
 use sc_app::Registry;
 use sc_app::codes::NO_TERMINAL;
-use sc_app::sink::live::LiveLine;
+use sc_app::stream::StreamEvent;
+use sc_app::stream::file::StreamLine;
 
 use crate::plain::item_text;
 use crate::snippet::Snippets;
@@ -47,7 +47,7 @@ fn key(step: &str) -> String {
 
 /// The two files of a run and the view they feed.
 ///
-/// The times of steps come from `live.jsonl` (`t_ms`, milliseconds since that file was
+/// The times of steps come from `stream.jsonl` (`t_ms`, milliseconds since that file was
 /// created). The view runs on that scale: `offset` places the watcher clock on it, from the
 /// newest line of the first poll that saw the file. A record without live lines has no step
 /// times, so no step gets an elapsed time.
@@ -71,7 +71,7 @@ struct Follower<'a> {
 impl<'a> Follower<'a> {
     fn new(reg: &'a Registry, run: &Path) -> Self {
         let events_path = run.join("events.jsonl");
-        let live_path = run.join("live.jsonl");
+        let live_path = run.join("stream.jsonl");
         Self {
             reg,
             events: Tail::new(events_path.clone()),
@@ -108,28 +108,28 @@ impl<'a> Follower<'a> {
         u64::try_from(clock.saturating_add(self.offset.unwrap_or(0))).unwrap_or(0)
     }
 
-    fn live_line(&mut self, line: LiveLine) {
+    fn live_line(&mut self, line: StreamLine) {
         // Both memories are bounded: at the cap they are dropped, and the steps then show
         // no elapsed time.
-        match line {
-            LiveLine::Event { t_ms, event } => {
-                if let LiveEvent::StepBegin { step, .. } = &event {
-                    if self.live_begun.len() >= MAX_ENDED {
-                        self.live_begun.clear();
-                    }
-                    self.live_begun.insert(key(step));
+        let StreamLine { t_ms, event } = line;
+        match &event {
+            StreamEvent::StepBegin { step, .. } => {
+                if self.live_begun.len() >= MAX_ENDED {
+                    self.live_begun.clear();
                 }
-                self.view.live(&event, t_ms);
+                self.live_begun.insert(key(step));
             }
-            // Job work units stay in the file for other readers; the view never draws them.
-            LiveLine::Work { .. } => {}
-            LiveLine::StepEnd { t_ms, step } => {
+            StreamEvent::StepEnd { step } => {
                 if self.live_ended.len() >= MAX_ENDED {
                     self.live_ended.clear();
                 }
-                self.live_ended.insert(key(&step), t_ms);
+                self.live_ended.insert(key(step), t_ms);
             }
+            _ => {}
         }
+        // The view draws spans and metrics; work samples, rows and stops stay in the file for
+        // other readers.
+        self.view.live(&event, t_ms);
     }
 
     fn record_line(&mut self, e: &Event, clock_ms: u64) {
@@ -156,7 +156,7 @@ impl<'a> Follower<'a> {
         let mut lines = Vec::new();
         let live = self.live.poll(&mut |line| {
             if let TailLine::Text(b) = line
-                && let Ok(l) = serde_json::from_slice::<LiveLine>(b)
+                && let Ok(l) = serde_json::from_slice::<StreamLine>(b)
             {
                 lines.push(l);
             }
@@ -198,7 +198,10 @@ impl<'a> Follower<'a> {
         let mut next = 0;
         for l in lines {
             let ended = match &l {
-                LiveLine::StepEnd { step, .. } => Some(key(step)),
+                StreamLine {
+                    event: StreamEvent::StepEnd { step },
+                    ..
+                } => Some(key(step)),
                 _ => None,
             };
             self.live_line(l);
@@ -219,12 +222,8 @@ impl<'a> Follower<'a> {
     }
 }
 
-fn live_time(l: &LiveLine) -> u64 {
-    match l {
-        LiveLine::Event { t_ms, .. }
-        | LiveLine::Work { t_ms, .. }
-        | LiveLine::StepEnd { t_ms, .. } => *t_ms,
-    }
+fn live_time(l: &StreamLine) -> u64 {
+    l.t_ms
 }
 
 /// Shows the run in `run` until the user quits (`q`, `Esc` or Ctrl-C) or SIGTERM or SIGHUP
@@ -368,6 +367,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use sc_api::event::StepStatus;
+    use sc_app::stream::SpanKind;
 
     use super::*;
     use crate::view::PhaseState;
@@ -398,23 +398,43 @@ mod tests {
         }
     }
 
-    fn live_begin(step: &str, t_ms: u64) -> LiveLine {
-        LiveLine::Event {
+    fn live_begin(step: &str, t_ms: u64) -> StreamLine {
+        StreamLine {
             t_ms,
-            event: LiveEvent::StepBegin {
+            event: StreamEvent::StepBegin {
                 step: step.into(),
                 command: "t.cmd".into(),
             },
         }
     }
 
-    fn live_phase(step: &str, begin: bool) -> LiveLine {
-        LiveLine::Event {
+    fn live_end(step: &str, t_ms: u64) -> StreamLine {
+        StreamLine {
+            t_ms,
+            event: StreamEvent::StepEnd { step: step.into() },
+        }
+    }
+
+    /// The open or close of the phase `solve` (id 1).
+    fn live_phase(step: &str, begin: bool) -> StreamLine {
+        StreamLine {
             t_ms: 5,
-            event: LiveEvent::Phase {
-                step: step.into(),
-                path: vec!["solve".into()],
-                begin,
+            event: if begin {
+                StreamEvent::Open {
+                    step: step.into(),
+                    id: 1,
+                    parent: None,
+                    span: SpanKind::Phase {
+                        name: "solve".into(),
+                        unit: String::new(),
+                        total: 0,
+                    },
+                }
+            } else {
+                StreamEvent::Close {
+                    step: step.into(),
+                    id: 1,
+                }
             },
         }
     }
@@ -442,20 +462,22 @@ mod tests {
     }
 
     #[test]
-    fn watch_shows_live_phases_from_live_jsonl() {
+    fn watch_shows_live_phases_from_stream_jsonl() {
         let d = tempfile::tempdir().unwrap();
         let reg = Registry::new();
         write(d.path(), "events.jsonl", &jsonl(&[begin("a")]));
         write(
             d.path(),
-            "live.jsonl",
+            "stream.jsonl",
             &jsonl(&[
                 live_begin("a", 1),
-                LiveLine::Work {
+                StreamLine {
                     t_ms: 4,
-                    step: "a".into(),
-                    done: 3,
-                    total: 10,
+                    event: StreamEvent::Work {
+                        step: "a".into(),
+                        done: 3,
+                        total: 10,
+                    },
                 },
                 live_phase("a", true),
             ]),
@@ -472,12 +494,12 @@ mod tests {
     }
 
     #[test]
-    fn missing_or_truncated_live_jsonl_shows_the_record() {
+    fn missing_or_truncated_stream_jsonl_shows_the_record() {
         let d = tempfile::tempdir().unwrap();
         let reg = Registry::new();
         let events = jsonl(&[begin("a"), end("a"), begin("b"), end("b"), begin("c")]);
         write(d.path(), "events.jsonl", &events);
-        // No live.jsonl at all.
+        // No stream.jsonl at all.
         let mut f = Follower::new(&reg, d.path());
         f.poll(10);
         assert_eq!(names(&results(&mut f)), ["a", "b"]);
@@ -488,9 +510,9 @@ mod tests {
             live_phase("c", true),
             live_phase("c", false),
         ]);
-        write(d.path(), "live.jsonl", &live[..live.len() - 20]);
+        write(d.path(), "stream.jsonl", &live[..live.len() - 20]);
         f.poll(20);
-        write(d.path(), "live.jsonl", "{");
+        write(d.path(), "stream.jsonl", "{");
         f.poll(30);
         assert_eq!(f.view.running().expect("c still runs").step, "c");
         assert_eq!(f.view.status().k, 3);
@@ -505,13 +527,13 @@ mod tests {
         write(d.path(), "events.jsonl", &jsonl(&[begin("a")]));
         write(
             d.path(),
-            "live.jsonl",
+            "stream.jsonl",
             &jsonl(&[live_begin("a", 1), live_phase("a", true)]),
         );
         let mut f = Follower::new(&reg, d.path());
         f.poll(10);
         assert_eq!(f.view.running().unwrap().phases.len(), 1);
-        write(d.path(), "live.jsonl", "x");
+        write(d.path(), "stream.jsonl", "x");
         f.poll(20);
         let r = f.view.running().expect("a still runs");
         assert_eq!(r.phases[0].state, PhaseState::Running, "{:?}", r.phases);
@@ -565,18 +587,12 @@ mod tests {
         );
         write(
             d.path(),
-            "live.jsonl",
+            "stream.jsonl",
             &jsonl(&[
                 live_begin("a", 100),
-                LiveLine::StepEnd {
-                    t_ms: 1_100,
-                    step: "a".into(),
-                },
+                live_end("a", 1_100),
                 live_begin("b", 1_200),
-                LiveLine::StepEnd {
-                    t_ms: 1_450,
-                    step: "b".into(),
-                },
+                live_end("b", 1_450),
             ]),
         );
         let mut f = Follower::new(&reg, d.path());

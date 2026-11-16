@@ -14,7 +14,7 @@
 //! the process.
 //!
 //! Without a terminal the same loop runs with a surface that does not draw; it still
-//! samples the work of the running step into `live.jsonl`.
+//! samples the work of the running step into `stream.jsonl`.
 
 // The threads and the clock of the loop belong to the UI, never to a result.
 #![allow(clippy::disallowed_methods, reason = "the TUI is not a result")]
@@ -33,12 +33,12 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use sc_api::diag::Diagnostic;
 use sc_api::event::{Event, Metric};
-use sc_api::live::{LiveEvent, LiveListener};
 use sc_app::Registry;
 use sc_app::run::Invocation;
 use sc_app::session::CancelHandle;
 use sc_app::sink::Sink;
-use sc_app::sink::live::LiveWriter;
+use sc_app::stream::file::StreamWriter;
+use sc_app::stream::{StreamEvent, StreamListener};
 use sc_kernel::job::Progress;
 
 use super::catalog::Catalog;
@@ -76,11 +76,13 @@ pub(crate) enum UiMsg {
     Resize(u16, u16),
     /// An event of the record.
     Record(Event),
-    /// A live event: step begin, phase, metric copy.
-    Live(LiveEvent),
-    /// The run directory is claimed: its writer of `live.jsonl`, if any, and the header.
+    /// An event of the stream.
+    Live(StreamEvent),
+    /// The number of events of the stream the session dropped as bad.
+    BadEvents(u64),
+    /// The run directory is claimed: its writer of `stream.jsonl`, if any, and the header.
     Opened {
-        live: Option<Arc<LiveWriter>>,
+        live: Option<Arc<StreamWriter>>,
         run_dir: Option<String>,
         /// The thread count of the run (`run.threads`, 0 resolved to the cores).
         threads: u32,
@@ -213,7 +215,7 @@ pub(crate) struct App {
     interactive: bool,
     cancel: CancelHandle,
     to_engine: Sender<EngineMsg>,
-    live: Option<Arc<LiveWriter>>,
+    live: Option<Arc<StreamWriter>>,
     last_sample: Option<(String, Progress)>,
     /// Rows for the scrollback that are not view rows (text, diagnostics outside the record).
     extra: Vec<Line<'static>>,
@@ -349,6 +351,7 @@ impl App {
             UiMsg::Resize(..) => {}
             UiMsg::Record(e) => self.view.record(&e, t_ms),
             UiMsg::Live(e) => self.view.live(&e, t_ms),
+            UiMsg::BadEvents(n) => self.view.set_bad_events(n),
             UiMsg::Opened {
                 live,
                 run_dir,
@@ -410,7 +413,7 @@ impl App {
         None
     }
 
-    /// Reads the work of the running step and writes it into the view and `live.jsonl`
+    /// Reads the work of the running step and writes it into the view and `stream.jsonl`
     /// when it changed.
     fn sample(&mut self) {
         let Some((step, p)) = self.cancel.job_progress() else {
@@ -665,8 +668,8 @@ impl Sink for UiSink {
 /// Sends the live events to the main loop; waits while the channel is full.
 struct UiLive(SyncSender<UiMsg>);
 
-impl LiveListener for UiLive {
-    fn live(&self, e: &LiveEvent) {
+impl StreamListener for UiLive {
+    fn event(&self, e: &StreamEvent) {
         let _ = self.0.send(UiMsg::Live(e.clone()));
     }
 }
@@ -781,7 +784,7 @@ fn session(req: Request, env: EngineEnv) {
     if let Some(make) = req.test_sink {
         extra.push(make());
     }
-    let mut live: Vec<Arc<dyn LiveListener>> = Vec::new();
+    let mut live: Vec<Arc<dyn StreamListener>> = Vec::new();
     if let Some(w) = plain {
         extra.push(Box::new(PlainOut::new(w, req.color, View::new(&req.reg))));
     } else {
@@ -813,7 +816,9 @@ fn session(req: Request, env: EngineEnv) {
             return fail(&mut out, d);
         }
     }
-    let report = match engine.start() {
+    let started = engine.start();
+    let _ = tx.send(UiMsg::BadEvents(engine.bad_events()));
+    let report = match started {
         Ok(r) => r,
         Err(d) => {
             let _ = engine.finish();
@@ -844,7 +849,9 @@ fn session(req: Request, env: EngineEnv) {
     while let Ok(msg) = rx.recv() {
         match msg {
             EngineMsg::Line(l) => {
-                if engine.exec(&l, &mut out) == Control::Quit {
+                let control = engine.exec(&l, &mut out);
+                let _ = tx.send(UiMsg::BadEvents(engine.bad_events()));
+                if control == Control::Quit {
                     break;
                 }
                 let _ = tx.send(UiMsg::Idle);
@@ -2077,14 +2084,14 @@ mod tests {
         let (tx, rx) = mpsc::sync_channel::<UiMsg>(2);
         let live = UiLive(tx);
         let sent = AtomicUsize::new(0);
-        let event = LiveEvent::StepBegin {
+        let event = StreamEvent::StepBegin {
             step: "s1".into(),
             command: "t.quick".into(),
         };
         std::thread::scope(|s| {
             s.spawn(|| {
                 for _ in 0..3 {
-                    live.live(&event);
+                    live.event(&event);
                     sent.fetch_add(1, Ordering::SeqCst);
                 }
             });
@@ -2230,7 +2237,7 @@ mod tests {
         // The session sent more than one batch, its last step end and `Done`, and ended
         // before the loop took any of it: the end and `Done` come through the drain.
         let (tx, rx) = mpsc::sync_channel::<UiMsg>(UI_CHANNEL);
-        let begin = LiveEvent::StepBegin {
+        let begin = StreamEvent::StepBegin {
             step: "s1".into(),
             command: "t.quick".into(),
         };
