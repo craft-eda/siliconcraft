@@ -6,7 +6,7 @@ title: Pad adapters
 
 A chip whose RTL has a pad wrapper gets real pad cells by an adapter: a module with the name, parameters and ports of the wrapper, built on the pad cells of the kit. The corpus data names the adapter per variant and kit (`[[replace]]` of `bench/corpus/rtl-bench-overlay.toml`, page [Corpus method](/benchmarks/corpus-method/)). The upstream source stays unmodified, and its SHA-256 is checked at every run. Other kits keep the wrapper as a macro.
 
-The first adapter is `bench/corpus/adapters/sky130/prim_pad_wrapper.sv`, for the `prim_pad_wrapper` of OpenTitan Earl Grey on the `sky130_ef_io` cells. Earl Grey has 70 pads (23 dedicated and 47 muxed).
+The adapter is `bench/corpus/adapters/sky130/prim_pad_wrapper.sv`, for the `prim_pad_wrapper` of OpenTitan Earl Grey on the `sky130_ef_io` cells. Earl Grey has 70 pads (23 dedicated and 47 muxed).
 
 | Pad type | Pads | Cell |
 |---|---|---|
@@ -56,7 +56,7 @@ The adapter instantiates the pad cells through modules it declares without a bod
 
 ## Result
 
-Earl Grey on sky130 with full buffering goes through every step of the synthesis flow with the adapter: 1165205 cells, 147139 flops, 10.01 mm2 (the netlist keeps 68 GPIO pad instances and 2 analog pad instances). The timer reports the 68 bidirectional pad pins (`TIM0114`) and reads the Liberty arcs of the pad cell in place of the arcs of the stub. The diagnostics of the constraint check are those of the run with the stub, with `TIM0103` absent and `TIM0505` at 263 endpoints (266 with the stub). The run took 2512 s wall and 3931 s CPU (the buffer step 2348 s CPU), peak 11.9 GiB (the buffer step), on a shared host.
+Earl Grey on sky130 with full buffering goes through every step of the synthesis flow with the adapter: 1165205 cells, 147139 flops, 10.01 mm2 (the netlist keeps 68 GPIO pad instances and 2 analog pad instances). The timer reports the 68 bidirectional pad pins (`TIM0114`) and reads the Liberty arcs of the pad cell in place of the arcs of the stub. In the constraint check `TIM0103` is absent and `TIM0505` is at 263 endpoints. The run took 2512 s wall and 3931 s CPU (the buffer step 2348 s CPU), peak 11.9 GiB (the buffer step), on a shared host.
 
 The trial placement of `opt.buffer` has no pad ring and places the pads as movable objects (page [Slack and wire models](/design/frontend-and-synthesis/timing-driven/slack-and-wire-models/)), so their pins have a location for the wire model.
 
