@@ -626,7 +626,10 @@ impl Engine {
                 dirty.push(self.shapes[s as usize].rect);
             }
         }
-        let mut new_ids = Vec::with_capacity(add.len());
+        // The polygons that a new shape meets are found before any new shape is indexed: the
+        // visitor looks at the maximal rectangles of the polygons only, so the shapes of this
+        // batch are no use to it, and visiting an index that grows with the batch costs the
+        // batch size squared (a batch of millions of shapes did not finish in hours).
         for sh in add {
             self.index.visit(sh.layer, sh.rect, |it| {
                 if let ItemKind::MaxRect(p, _) = it.kind {
@@ -637,6 +640,9 @@ impl Engine {
                 }
                 ControlFlow::Continue(())
             });
+        }
+        let mut new_ids = Vec::with_capacity(add.len());
+        for sh in add {
             let id = self.shapes.len() as u32;
             self.shapes.push(*sh);
             self.shape_alive.push(true);
