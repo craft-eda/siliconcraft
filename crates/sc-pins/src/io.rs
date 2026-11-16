@@ -626,12 +626,20 @@ fn check_pad_cell(cells: &Cells<'_>, r: &FileIoPadCell) -> Result<IoPadCell, Dia
     let pin_err = |msg: String| Diagnostic::new(codes::IO_PAD_CELL_PIN, format!("{rule}: {msg}"));
     let has = |n: &str| m.pins.iter().any(|p| p.name == n);
     if !has(&r.pad_pin) {
-        return Err(pin_err(format!("pad_pin {} is not a pin of the cell", r.pad_pin)));
+        return Err(pin_err(format!(
+            "pad_pin {} is not a pin of the cell",
+            r.pad_pin
+        )));
     }
-    for (key, list) in [("power_pins", &r.power_pins), ("ground_pins", &r.ground_pins)] {
+    for (key, list) in [
+        ("power_pins", &r.power_pins),
+        ("ground_pins", &r.ground_pins),
+    ] {
         for n in list {
             if !has(n) {
-                return Err(pin_err(format!("{key} names {n}, which is not a pin of the cell")));
+                return Err(pin_err(format!(
+                    "{key} names {n}, which is not a pin of the cell"
+                )));
             }
             if *n == r.pad_pin {
                 return Err(pin_err(format!(
@@ -641,10 +649,15 @@ fn check_pad_cell(cells: &Cells<'_>, r: &FileIoPadCell) -> Result<IoPadCell, Dia
         }
     }
     if let Some(n) = r.power_pins.iter().find(|n| r.ground_pins.contains(n)) {
-        return Err(pin_err(format!("the pin {n} is in power_pins and in ground_pins")));
+        return Err(pin_err(format!(
+            "the pin {n} is in power_pins and in ground_pins"
+        )));
     }
     for list in [&r.power_pins, &r.ground_pins] {
-        if let Some(n) = list.iter().find(|n| list.iter().filter(|m| m == n).count() > 1) {
+        if let Some(n) = list
+            .iter()
+            .find(|n| list.iter().filter(|m| m == n).count() > 1)
+        {
             return Err(pin_err(format!("the pin {n} is named twice in one list")));
         }
     }

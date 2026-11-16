@@ -602,12 +602,14 @@ pub fn ring_net_conns(d: &Design) -> Result<Vec<RingNetConns>, Diagnostic> {
                 let MasterRef::LibCell(c) = *d.insts.master.get(i.raw()) else {
                     continue;
                 };
-                let use_ = libs
-                    .master(c)
+                let master = libs.master(c);
+                let use_ = master
                     .pins
                     .iter()
                     .find(|p| p.name == seg.pin)
-                    .map_or(sc_db::library::PinUse::Signal, |p| p.use_);
+                    .map_or(sc_db::library::PinUse::Signal, |p| {
+                        pin_use(record.io.as_ref(), &master.name, &p.name, p.use_)
+                    });
                 let net = &seg.net;
                 let e = nets.entry(net.clone()).or_insert_with(|| RingNetConns {
                     name: net.clone(),
@@ -696,6 +698,27 @@ pub fn ring_net_conns(d: &Design) -> Result<Vec<RingNetConns>, Diagnostic> {
     Ok(nets.into_values().collect())
 }
 
+/// The use of the pin `pin` of the cell `cell`: the use the LEF gives it, or for a pad cell that
+/// an `io_pad_cell` entry names the use of the supply pins the LEF leaves as signals.
+fn pin_use(
+    io: Option<&IoRules>,
+    cell: &str,
+    pin: &str,
+    lef: sc_db::library::PinUse,
+) -> sc_db::library::PinUse {
+    use sc_db::library::PinUse;
+    let Some(entry) = io.and_then(|io| io.pad_cell(cell)) else {
+        return lef;
+    };
+    if entry.power_pins.iter().any(|n| n == pin) {
+        PinUse::Power
+    } else if entry.ground_pins.iter().any(|n| n == pin) {
+        PinUse::Ground
+    } else {
+        lef
+    }
+}
+
 /// The sides of the drawn cell `m` on which it abuts its neighbours in the ring.
 ///
 /// A corner abuts on the two sides its LEF subclass or its pin shapes give (`abut_sides`). Any
@@ -741,7 +764,7 @@ pub fn rails<'a>(
         .filter_map(|p| {
             let listed = io.ring_net(&p.name);
             let supply = matches!(
-                p.use_,
+                pin_use(Some(io), &m.name, &p.name, p.use_),
                 sc_db::library::PinUse::Power | sc_db::library::PinUse::Ground
             );
             if !supply && listed.is_none() {

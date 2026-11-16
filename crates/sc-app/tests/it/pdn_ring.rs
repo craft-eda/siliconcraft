@@ -392,13 +392,7 @@ fn plan_params(ring_offset: f64, pad_layer: &'static str, pad_width: f64, order:
     plan_json(&o, order)
 }
 
-const ORDER: [&str; 5] = [
-    "rails",
-    "core_ring",
-    "straps_v",
-    "straps_h",
-    "pad_straps",
-];
+const ORDER: [&str; 5] = ["rails", "core_ring", "straps_v", "straps_h", "pad_straps"];
 
 /// Places the pads, finishes the ring, declares `VDD` and `VSS` with the pins of the hd cells and
 /// stores the plan.
@@ -752,13 +746,7 @@ fn pad_straps_need_pads_a_shape_a_ring_and_a_free_path() {
     }
     // FLP0138: the pad straps before the ring.
     let (mut ctx, reg, _dir) = world(RULES);
-    let order = [
-        "rails",
-        "pad_straps",
-        "core_ring",
-        "straps_v",
-        "straps_h",
-    ];
+    let order = ["rails", "pad_straps", "core_ring", "straps_v", "straps_h"];
     prepare(&mut ctx, &reg, &plan_params(3.0, "met3", 2.0, &order));
     fails(
         &mut ctx,
@@ -1361,13 +1349,7 @@ fn a_strap_of_the_grid_over_the_stack_of_a_pad_strap_is_refused_whatever_the_ord
     let (mut ctx, reg, _dir) = all();
     built(&mut ctx, &reg);
     let x = f64::from(pad_strap_xs(&ctx, "VDD")[0]) / 1000.0;
-    let order = [
-        "rails",
-        "core_ring",
-        "pad_straps",
-        "straps_v",
-        "straps_h",
-    ];
+    let order = ["rails", "core_ring", "pad_straps", "straps_v", "straps_h"];
     let (mut ctx, reg, _dir) = world(RULES);
     prepare(&mut ctx, &reg, &plan_json(&strap_of_vss_over(x), &order));
     fails(
@@ -2339,4 +2321,28 @@ fn an_analog_pad_is_placed_when_the_rules_name_its_outer_pin() {
     let line = text.lines().find(|l| l.contains("p_ana")).unwrap();
     assert!(line.contains("sky130_ef_io__analog_pad"), "{line}");
     assert!(line.contains("FIXED"), "{line}");
+}
+
+#[test]
+fn the_supply_pins_an_io_pad_cell_names_are_ring_rails() {
+    // The LEF gives the analog pad no use on its pins, so without `power_pins` and `ground_pins`
+    // none of them is a rail of the ring; with them the rails of its supplies run through it.
+    let rails = |cell: &str| -> u64 {
+        let rules = format!("{ANALOG_RULES}{cell}");
+        let (mut ctx, reg, _dir) = analog_world(&rules);
+        step(
+            &mut ctx,
+            &reg,
+            "floorplan.place_pads",
+            json!({"require": "clean"}),
+        )
+        .unwrap();
+        step(&mut ctx, &reg, "floorplan.finish_io", json!({})).unwrap()["rails"]
+            .as_u64()
+            .unwrap()
+    };
+    let without =
+        rails("\n[[io_pad_cell]]\ncell = \"sky130_ef_io__analog_pad\"\npad_pin = \"P_PAD\"\n");
+    let with = rails(ANALOG_CELL);
+    assert_ne!(with, without, "with {with}, without {without}");
 }
