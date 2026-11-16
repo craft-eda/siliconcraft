@@ -668,7 +668,7 @@ issues = [69, 119]
 note = "Pinned reference script exists"
 
 [[capability]]
-guide = "floorplanning/die-rows-and-tracks#die-and-core-size"
+guide = "floorplanning/die-rows-and-tracks#die-core-and-rows"
 name = "Die and core sizing, rows from utilisation"
 need = "Auto-size from cell area and utilisation"
 reference = "ifp"

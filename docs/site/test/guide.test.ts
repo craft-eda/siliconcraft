@@ -338,7 +338,7 @@ function outline(text: string): { level: number; title: string; id: string; sect
       if (h[1].length === 2 || h[1].length === 3) out.push({ level: h[1].length, title, id, section: null });
       continue;
     }
-    const g = /^<GuideSection id="([^"]*)">$/.exec(line);
+    const g = /^<GuideSection id="([^"]*)"(?: written)?>$/.exec(line);
     if (g) {
       const last = out[out.length - 1];
       if (last) last.section = g[1];

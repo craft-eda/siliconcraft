@@ -247,6 +247,46 @@
 /* The body of a guide section (the line of scope, the marker "Not written yet" and the rows of the
    heading), the pill on a heading and the table of contents of a chapter. The pills are the
    capability pills above, so both themes use the same colours. */
+/* A section is two columns on a wide screen: the text (lines at most 74ch, code and figures the
+   column's width) and, beside it, the capabilities of the heading. Narrower, the capabilities
+   follow the text. */
+.sl-markdown-content .guide-section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.5rem 2.5rem;
+}
+@media (min-width: 90rem) {
+  .sl-markdown-content .guide-section {
+    grid-template-columns: minmax(0, 1fr) minmax(16rem, 24rem);
+    align-items: start;
+  }
+  .sl-markdown-content .guide-section > .guide-body:only-child {
+    grid-column: 1;
+  }
+}
+.sl-markdown-content .guide-body > :first-child {
+  margin-top: 0;
+}
+.sl-markdown-content .guide-caps {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--sl-color-hairline);
+  border-radius: 0.5rem;
+}
+.sl-markdown-content .guide-caps-title {
+  margin: 0;
+  color: var(--sl-color-gray-2);
+  font-size: var(--sl-text-xs);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.sl-markdown-content .guide-caps .guide-rows {
+  margin: 0.25rem 0 0;
+}
+.sl-markdown-content .guide-caps .guide-rows li:first-child {
+  border-top: 0;
+}
 .guide-todo {
   display: inline-block;
   margin-block: 0.25rem 0.5rem;

@@ -1,35 +1,41 @@
 ---
-// The body of one heading of a guide page, as plain HTML: the line of scope (the slot), the marker
-// that the section is not written yet, and the capabilities that name the heading, each with its
-// status. `id` is the id of the heading just above (a test checks it). The page comes from the URL;
-// `cargo xtask docs` writes the data. The status pill of the heading itself is added by the plugin
-// `guide-pills`.
+// The body of one heading of a guide page, as plain HTML: the text of the section (the slot), the
+// marker "Not written yet" unless `written`, and, beside the text on a wide screen, the
+// capabilities that name the heading, each with its status. `id` is the id of the heading just
+// above (a test checks it). The page comes from the URL; `cargo xtask docs` writes the data. The
+// status pill of the heading itself is added by the plugin `guide-pills`.
 import { labelOf, loadCapabilities, noteHtml, pageKey, sectionsOf } from "../lib/guide-capabilities.ts";
 
 interface Props {
   id: string;
+  written?: boolean;
 }
-const { id } = Astro.props;
+const { id, written = false } = Astro.props;
 const page = pageKey(Astro.url.pathname);
 const section = sectionsOf(loadCapabilities(), page).find((s) => s.id === id);
 if (!section) throw new Error(`guide/${page}: no section #${id} in generated/capabilities.json; run \`cargo xtask docs\``);
 ---
 
 <div class="guide-section">
-  <slot />
-  <p class="guide-todo">Not written yet</p>
+  <div class="guide-body">
+    <slot />
+    {!written && <p class="guide-todo">Not written yet</p>}
+  </div>
   {
     section.rows.length > 0 && (
-      <ul class="guide-rows">
-        {section.rows.map((r) => (
-          <li>
-            <span class="guide-row-name">{r.name}</span>
-            <span class={`cap-pill cap-${r.status}`} data-level={r.status}>{labelOf(r.status)}</span>
-            {r.own && <span class="cap-own" title="Own design: no published technique describes it">own design</span>}
-            {r.note && <span class="guide-row-note" set:html={noteHtml(r.note)} />}
-          </li>
-        ))}
-      </ul>
+      <aside class="guide-caps" aria-label="Capabilities of this section">
+        <p class="guide-caps-title">Capabilities</p>
+        <ul class="guide-rows">
+          {section.rows.map((r) => (
+            <li>
+              <span class="guide-row-name">{r.name}</span>
+              <span class={`cap-pill cap-${r.status}`} data-level={r.status}>{labelOf(r.status)}</span>
+              {r.own && <span class="cap-own" title="Own design: no published technique describes it">own design</span>}
+              {r.note && <span class="guide-row-note" set:html={noteHtml(r.note)} />}
+            </li>
+          ))}
+        </ul>
+      </aside>
     )
   }
 </div>

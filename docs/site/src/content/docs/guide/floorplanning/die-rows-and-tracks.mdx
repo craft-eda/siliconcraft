@@ -1,40 +1,198 @@
 ---
 title: Die, rows and tracks
-description: Die and core size, placement rows and routing tracks.
+description: Size the die and the core, cut the placement rows and lay out the routing tracks.
+requires: getting-started
 sidebar:
   order: 1
 ---
 
 import GuideSection from "../../../../components/GuideSection.astro";
 
-The floorplan sets the die and the core from the cell area and the utilisation, cuts the rows and lays out the tracks of every routing layer.
+The floorplan is the first physical step. `floorplan.init` sizes the core from the cell area of the netlist, puts the die around it, cuts the core into placement rows and lays out the tracks of every routing layer. Placement, pins, the power grid and routing all build on this result.
 
-## Die and core size
+## Before you start
 
-<GuideSection id="die-and-core-size">
-Sizing the die and the core from a target utilisation.
+<GuideSection id="before-you-start" written>
+`floorplan.init` needs a loaded library and a flat netlist. The examples on this page use the sky130 library `out/hd.sclib` and the netlist of [Getting started](/guide/getting-started/). The netlist may hold standard cells and, with the option `macros`, instances of block masters (macros); an instance of a module, a pad or any other master is an error (`FLP0005`, `FLP0006`). A design that already has a floorplan is an error (`FLP0004`).
+
+The command has no defaults for the choices that shape the chip: `utilisation`, `aspect_ratio`, `core_margin_um` and the pin layers must be given.
 </GuideSection>
 
-## Rows
+## Die, core and rows
 
-<GuideSection id="rows">
-Placement rows of the core.
+<GuideSection id="die-core-and-rows" written>
+The core area is the sum of the cell instance areas divided by `utilisation`, the share of the core the cells fill. `aspect_ratio` is the height of the core over its width. Both sides are rounded up to whole sites in x and whole rows in y, so the utilisation you get is at most the one you asked for. The die adds `core_margin_um` on each side, rounded the same way.
+
+The rows fill the core from the bottom, one row per row height, and alternate the orientations `N` and `FS`, so neighbouring rows share their power rail. Every row uses one site: the only `CORE` site of the library set, or the one `site` names when there are several (`FLP0002`). The sky130 library has two, `unithd` and the double-height `unithddbl`, so the examples name `unithd`.
+
+This flow loads the library, reads the netlist and makes a floorplan at 50 % utilisation with a square core. `pins = "none"` leaves the I/O pins to the pin steps (see [I/O pins](/guide/floorplanning/io-pins/)):
+
+```toml write title="out/floorplan.toml"
+[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+
+[[step]]
+path = "floorplan"
+command = "floorplan.init"
+params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", pins = "none", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
+```
+
+```sh run
+target/debug/sc run out/floorplan.toml --run-dir out/floorplan --print-output
+```
+
+```text out
+✓ load
+✓ netlist
+✓ floorplan
+note[PIN0001]: io_edge is not given: the I/O pins go on the die edge, the default of the reference pin placer
+note[PIN0001]: io_min_spacing_tracks is not given: 2 tracks between I/O pins, the default of the reference pin placer
+note[PIN0001]: io_corner_keepout_um is not given: 15 tracks, at most 1 micron, the default of the reference pin placer: 1000 DBU on met2 (bottom and top), 1000 DBU on met3 (left and right)
+note[FLP0045]: tracks is not given: every routing layer takes tracks from its LEF pitch and offset (offset/pitch in DBU), the rule of the reference floorplanner: li1 x 230/460 y 170/340, met1 x 170/340 y 170/340, met2 x 230/460 y 230/460, met3 x 340/680 y 340/680, met4 x 460/920 y 460/920, met5 x 1700/3400 y 1700/3400
+{
+  "die": {
+    "x0": 0,
+    "y0": 0,
+    "x1": 22540,
+    "y1": 24480
+  },
+  "core": {
+    "x0": 2300,
+    "y0": 2720,
+    "x1": 20240,
+    "y1": 21760
+  },
+  "site": "unithd",
+  "rows": 7,
+  "sites_per_row": 39,
+  "sites": 273,
+  "die_area_um2": 551.7792,
+  "core_area_um2": 341.5776,
+  "io_pins": 0,
+  "fixed_pins": 0,
+  "track_patterns": 12,
+  "io_layers_horizontal": [
+    "met3"
+  ],
+  "io_layers_vertical": [
+    "met2"
+  ],
+  "cell_area_um2": 156.4,
+  "macros": 0,
+  "macro_area_um2": 0.0,
+  "estimated_macros": [],
+  "utilisation": 0.45787545787545786
+}
+```
+
+`--print-output` prints the output of the last step. `die` and `core` are rectangles in database units. `rows` and `sites_per_row` give the row grid, `cell_area_um2` the area of the cells and `utilisation` the share of the core they fill after rounding. The notes `PIN0001` name the pin settings that took their default: `floorplan.init` stores them for the pin steps even with `pins = "none"`. The note `FLP0045` says where the tracks came from; the section [Tracks](#tracks) explains it.
 </GuideSection>
 
 ### Mixed-height rows and multi-row cells
 
-<GuideSection id="mixed-height-rows-and-multi-row-cells">
-Rows of different heights and cells that span several rows.
+<GuideSection id="mixed-height-rows-and-multi-row-cells" written>
+All rows have the height of the one row site. Rows of different heights in one core, and cells that span more than one row, are not supported.
+</GuideSection>
+
+### Macros in the core
+
+<GuideSection id="macros-in-the-core" written>
+With `macros = "movable"`, the area of the macros counts towards the core and the placer moves them like the cells. With `macros = "fixed"`, `floorplan.init` also places the macros along the bottom edge of the core and fixes them. Without `macros`, a design with a macro is an error. To place macros where you want them, see [Macro placement](/guide/floorplanning/macro-placement/).
 </GuideSection>
 
 ## Tracks
 
-<GuideSection id="tracks">
-Routing tracks per layer.
+<GuideSection id="tracks" written>
+A routing track is a line a wire may run on. Each routing layer gets a set of tracks in x and in y, from an offset and a pitch per axis. Without the option `tracks`, every routing layer takes the pitch and offset of the technology LEF, in both directions, and the note `FLP0045` lists them.
+
+The rule is the one of the reference floorplanner. Per axis, an offset of 0 means one pitch. The first track is at the lower edge of the die plus the offset, and the tracks repeat at the pitch up to the die side; the first moves one pitch in when half the layer width would reach below the die, and the last is dropped when half the width would reach past it. An offset past the die side leaves the layer without tracks (`FLP0048`).
+
+The I/O pin slots, the routing capacity of the global router and the DEF writer all read the tracks, so change them before those steps.
+</GuideSection>
+
+### Changing the tracks of a layer
+
+<GuideSection id="changing-the-tracks-of-a-layer" written>
+`floorplan.tracks` replaces the tracks of the layers its rules name and leaves the other layers as they are. A rule gives one layer an offset and a pitch per axis in microns; several rules may name one layer, and each adds its tracks. The same rules can be given to `floorplan.init` as `tracks`.
+
+This flow adds one step that puts met2 on twice its LEF pitch:
+
+```toml write title="out/floorplan-tracks.toml"
+[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+
+[[step]]
+path = "floorplan"
+command = "floorplan.init"
+params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", pins = "none", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
+
+[[step]]
+path = "tracks"
+command = "floorplan.tracks"
+params = { tracks = [{ layer = "met2", x_offset_um = 0.23, x_pitch_um = 0.92, y_offset_um = 0.23, y_pitch_um = 0.92 }] }
+```
+
+```sh run
+target/debug/sc run out/floorplan-tracks.toml --run-dir out/floorplan-tracks --print-output
+```
+
+```text out
+✓ load
+✓ netlist
+✓ floorplan
+note[PIN0001]: io_edge is not given: the I/O pins go on the die edge, the default of the reference pin placer
+note[PIN0001]: io_min_spacing_tracks is not given: 2 tracks between I/O pins, the default of the reference pin placer
+note[PIN0001]: io_corner_keepout_um is not given: 15 tracks, at most 1 micron, the default of the reference pin placer: 1000 DBU on met2 (bottom and top), 1000 DBU on met3 (left and right)
+note[FLP0045]: tracks is not given: every routing layer takes tracks from its LEF pitch and offset (offset/pitch in DBU), the rule of the reference floorplanner: li1 x 230/460 y 170/340, met1 x 170/340 y 170/340, met2 x 230/460 y 230/460, met3 x 340/680 y 340/680, met4 x 460/920 y 460/920, met5 x 1700/3400 y 1700/3400
+✓ tracks
+{
+  "removed": 2,
+  "patterns": [
+    {
+      "layer": "met2",
+      "dir": "X",
+      "start": 230,
+      "count": 25,
+      "step": 920
+    },
+    {
+      "layer": "met2",
+      "dir": "Y",
+      "start": 230,
+      "count": 27,
+      "step": 920
+    }
+  ]
+}
+```
+
+Each pattern is one layer and one direction: the first track (`start`, in database units), the number of tracks and the `step` between them. `removed` counts the patterns the layer had before. A name that is not a routing layer is `FLP0046`; a pitch of 0 or less, a negative offset or a value that is not a whole number of database units is `FLP0047`.
 </GuideSection>
 
 ## Sizing from the netlist
 
-<GuideSection id="sizing-from-the-netlist">
-A floorplan sized from the design, refined in stages.
+<GuideSection id="sizing-from-the-netlist" written>
+The core size comes from the cell area, the utilisation and the aspect ratio you give. The tool does not choose them from the design, and does not refine the floorplan in later steps.
+</GuideSection>
+
+## Reference
+
+<GuideSection id="reference" written>
+- [`floorplan.init`](/reference/commands/floorplan-init/): every option, its diagnostics and output.
+- [`floorplan.tracks`](/reference/commands/floorplan-tracks/): the track rules.
+- Design pages: [the floorplan](/design/floorplan/floorplan-init/) and [the routing tracks](/design/floorplan/routing-tracks/), how they are built and why.
 </GuideSection>

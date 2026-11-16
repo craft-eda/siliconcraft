@@ -100,6 +100,11 @@ h1, h2, h3, h4 { font-family: var(--sl-font); text-wrap: balance; }
 h1 { font-size: clamp(1.875rem, 2.5vw, 2.25rem); letter-spacing: -0.028em; line-height: 1.2; }
 .sl-markdown-content h2 { font-size: 1.5rem; letter-spacing: -0.02em; }
 .sl-markdown-content h3 { font-size: 1.125rem; letter-spacing: -0.01em; }
+/* Starlight sizes and centres the anchor icon from the font size of the heading wrapper, so the
+   wrapper takes the same size as its heading. */
+.sl-markdown-content .sl-heading-wrapper.level-h2 { font-size: 1.5rem; }
+.sl-markdown-content .sl-heading-wrapper.level-h3 { font-size: 1.125rem; }
+.sl-markdown-content .sl-heading-wrapper > :is(h2, h3) { font-size: inherit; }
 .sl-markdown-content { line-height: 1.75; }
 .sl-markdown-content :is(p, ul, ol) { max-width: 74ch; }
 .sl-markdown-content:has(.bench-table) :is(p, ul, ol) { max-width: none; }
