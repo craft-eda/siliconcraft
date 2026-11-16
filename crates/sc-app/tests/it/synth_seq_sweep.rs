@@ -45,6 +45,8 @@ fn run(top: &str, is_flat: bool, set: &[(&str, KnobValue)]) -> Run {
     let mut knobs = set.to_vec();
     if is_flat {
         knobs.extend(flat());
+    } else {
+        knobs.push(("hier.mode", KnobValue::Str("keep".into())));
     }
     let mut c = flow_with(&reg, &rig, top, &["synth.lower"], &knobs, None);
     let sweep = call(&reg, &mut c, "synth.remove_unread", json!({})).unwrap();
@@ -63,7 +65,7 @@ fn run(top: &str, is_flat: bool, set: &[(&str, KnobValue)]) -> Run {
     }
     call(&reg, &mut c, "synth.logic_opt", json!({})).unwrap();
     call(&reg, &mut c, "synth.map", json!({})).unwrap();
-    let check = call(&reg, &mut c, "synth.check", json!({}));
+    let check = crate::synth_check::proved_result(call(&reg, &mut c, "synth.check", json!({})));
     Run {
         sweep,
         sweep_flat,

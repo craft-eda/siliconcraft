@@ -1339,11 +1339,9 @@ fn undecided_is_accepted_with_a_warning_under_prove() {
         "{}",
         d.message
     );
-    // The check stops at the first open output; the rest is not asked. The outputs are asked
-    // in the order of the canonical form, whose first output is a hard product bit.
+    // Every output is asked; the hard product bits are open at one conflict.
     assert!(
-        d.message
-            .contains("the check stopped after 1 of 12 outputs, the first open is"),
+        d.message.contains(" of 12 outputs are open, the first is"),
         "{}",
         d.message
     );

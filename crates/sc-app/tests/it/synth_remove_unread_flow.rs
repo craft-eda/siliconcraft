@@ -139,6 +139,8 @@ fn ctx_with(reg: &Registry, ir: WordIr) -> Ctx {
     for k in reg.knobs() {
         knobs.insert(k.name.clone(), k.default.clone());
     }
+    // The flow has no `synth.inline`: it compares the hierarchy.
+    knobs.insert("hier.mode".into(), KnobValue::Str("keep".into()));
     c.env.knobs = knobs;
     let golden = ir.golden();
     let mut t = c.db.begin();
@@ -177,7 +179,7 @@ fn the_flow_removes_an_unread_register_and_check_passes() {
     assert_eq!(out["modules"], 1);
     call(&reg, &mut c, "synth.map").unwrap();
     assert_eq!(flops(&c), 4, "the netlist has a flop for `q` only");
-    let checked = call(&reg, &mut c, "synth.check").unwrap();
+    let checked = crate::synth_check::proved(call(&reg, &mut c, "synth.check").unwrap());
     assert_eq!(checked["registers"], 4, "{checked}");
     assert_eq!(checked["unread_registers"], 4, "{checked}");
 }
@@ -189,7 +191,7 @@ fn without_the_removal_the_netlist_keeps_it_and_check_pairs_it() {
     call(&reg, &mut c, "synth.lower").unwrap();
     call(&reg, &mut c, "synth.map").unwrap();
     assert_eq!(flops(&c), 8);
-    let checked = call(&reg, &mut c, "synth.check").unwrap();
+    let checked = crate::synth_check::proved(call(&reg, &mut c, "synth.check").unwrap());
     assert_eq!(checked["registers"], 8, "{checked}");
     assert_eq!(checked["unread_registers"], 0, "{checked}");
 }
@@ -221,7 +223,7 @@ fn check_runs_no_hold_step_with_the_knob_off_whatever_equiv_resets_says() {
     assert_eq!(flops(&c), 4);
     // `spare` only holds its reset value and the netlist lacks it, so a hold step would claim
     // it. With the knob off the step does not run: it is an unread register, as before.
-    let checked = call(&reg, &mut c, "synth.check").unwrap();
+    let checked = crate::synth_check::proved(call(&reg, &mut c, "synth.check").unwrap());
     assert_eq!(checked["held_registers"], 0, "{checked}");
     assert_eq!(checked["unread_registers"], 4, "{checked}");
     assert!(
@@ -252,7 +254,7 @@ fn check_proves_the_held_registers_with_the_knob_at_its_default() {
     call(&reg, &mut c, "synth.map").unwrap();
     assert_eq!(flops(&c), 4);
     let _ = c.env.events.take_sorted();
-    let checked = call(&reg, &mut c, "synth.check").unwrap();
+    let checked = crate::synth_check::proved(call(&reg, &mut c, "synth.check").unwrap());
     assert_eq!(checked["held_registers"], 4, "{checked}");
     let notes: Vec<_> = c
         .env

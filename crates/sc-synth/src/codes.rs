@@ -205,6 +205,8 @@ pub const SYN0516: Code = Code::error("SYN0516");
 pub const SYN0517: Code = Code::error("SYN0517");
 /// The netlist has no top module.
 pub const SYN0518: Code = Code::error("SYN0518");
+// `SYN0205`, `SYN0529` and `SYN0531` (an open output refuses a result) are retired and never
+// reused: an open output is a warning and a count (`SYN0216`, `SYN0542`, `SYN0543`).
 // `SYN0519` (a port of the netlist is an inout port) is retired and never reused: the Bit IR
 // holds `inout` ports, a netlist that has them is imported with their wires, and `SYN0540` and
 // `SYN0541` are the codes of what the import still refuses.
@@ -340,8 +342,6 @@ pub const SYN1007: Code = Code::error("SYN1007");
 pub const SYN1008: Code = Code::error("SYN1008");
 /// A loop through logic that no instance breaks.
 pub const SYN1009: Code = Code::error("SYN1009");
-/// `hier.mode = flat` with `logic_opt.windows` off: no fall-back for a job that is refused.
-pub const SYN1010: Code = Code::error("SYN1010");
 /// The flat copy cannot keep a wire.
 pub const SYN1011: Code = Code::error("SYN1011");
 /// Register bits replaced by a constant or merged into another register.
@@ -602,7 +602,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0204,
         summary: "the self-check found that a worker result differs from its job",
-        explanation: "The answer of a job is valid AIGER of the right shape, but the self-check (`sc_check::check_comb` on the job and the answer, paired by input and output position) found an output with another function. The message names the job, the output and a counterexample. The answer is refused, and the run goes on with the other jobs. With `logic_opt.recipes` 2 the job then takes the result of the current script alone when that passes the price and the self-check, and the message says so; otherwise it keeps its logic. The worker is wrong, not this pass, so this is not `CHK0001`. The self-check is a check of our own work; sign-off is the external checker. Severity: warning.",
+        explanation: "The answer of a job is valid AIGER of the right shape, but the self-check (paired by input and output position) found an output with another function, by `sc_check::check_simulated` (`logic_opt.check` `simulate`, a pattern that is replayed) or by `check_comb` (`prove`). The message names the job, the output and a counterexample. The answer is refused, and the run goes on with the other jobs. With `logic_opt.recipes` 2 the job then takes the result of the current script alone when that passes the price and the self-check, and the message says so; otherwise it keeps its logic. The worker is wrong, not this pass, so this is not `CHK0001`. The self-check is a check of our own work; sign-off is the external checker. Severity: warning.",
     },
     CodeInfo {
         code: SYN0206,
@@ -1205,11 +1205,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The copy of a module found a loop through gates and cells that does not pass an instance, so no order of the copy exists. The message names the node and the module. The design is as it was. Severity: error.",
     },
     CodeInfo {
-        code: SYN1010,
-        summary: "flat synthesis needs the fall-back of the logic optimisation",
-        explanation: "`hier.mode = flat` makes one body of the design. With `logic_opt.windows` off, a job that the check of its answer does not accept keeps its logic and nothing cuts it into pieces, and the body of a flat design is one big connected job, so a refusal would leave the design unoptimised. With `logic_opt.windows` on, such a job goes to the windows. Set `logic_opt.windows` on, or `hier.mode = keep`. The design is as it was. Severity: error.",
-    },
-    CodeInfo {
         code: SYN1011,
         summary: "the flat copy cannot keep a wire",
         explanation: "A module of the tree has a wire that the copy cannot keep: the output of an instance of a module drives it (the driver would be the logic of the callee, not a cell), or a member of it has no copy. The copy keeps the wires of the tree as the wires of the one module, merged through the `inout` ports of the modules between. The message names the module and the wire. The design is as it was. Severity: error.",
@@ -1267,7 +1262,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1112,
         summary: "recorded relations not decided on the budget",
-        explanation: "`synth.check` could not decide a recorded relation within `sat.inproc_conflicts` conflicts, or the rounds of the induction reached their cap. The relation is dropped and its register stays on the golden side, so the check ends with `SYN0530` for it: it is unproved for lack of budget, not shown wrong. Raise `sat.inproc_conflicts`. The message names the module and the count. Severity: warning.",
+        explanation: "`synth.check` could not decide a recorded relation within `sat.inproc_conflicts` conflicts, or the rounds of the induction reached their cap. The relation is dropped and its register stays on the golden side, so the check ends with `SYN0530` for it: it is unproved for lack of budget, not shown wrong. The message names the module and the count. Severity: warning.",
     },
     CodeInfo {
         code: SYN1113,

@@ -74,10 +74,10 @@ sc_api::knobs! {
 sc_api::knobs! {
     /// Knobs of the hierarchy handling.
     pub struct HierKnobs in "hier" {
-        /// What happens to the module hierarchy: `keep` leaves every module as it is, `flat`
-        /// makes one body of the design (`synth.inline`) before the logic optimisation, which
-        /// then needs `logic_opt.windows`.
-        mode: String = "keep", one_of("keep", "flat"), proposed, experimental, semantic;
+        /// What happens to the module hierarchy: `flat` (the default) makes one body of the
+        /// design (`synth.inline`) before the logic optimisation, which then runs with
+        /// `logic_opt.windows` on; `keep` leaves every module as it is.
+        mode: String = "flat", one_of("keep", "flat"), proposed, experimental, semantic;
     }
 }
 
@@ -243,7 +243,7 @@ sc_api::knobs! {
         /// Run each job whole first (one run of the worker, one check of its answer) and cut
         /// only the jobs that are not accepted whole into windows of a fixed estimated cost by
         /// min-cut bisection, for `logic_opt.rounds` rounds with the cuts of the round before
-        /// moved inside windows.
+        /// moved inside windows. Always on with `hier.mode = flat`, whatever this value is.
         windows: bool = false, any, proposed, experimental, semantic;
         /// The target estimated cost of a window, in units where a window of 1000 gates costs
         /// 1000. Read when `logic_opt.windows` is on.
@@ -303,7 +303,7 @@ mod tests {
             by("datapath.default_multiplier").default,
             KnobValue::Str("and_array_dadda_brent_kung".into())
         );
-        assert_eq!(by("hier.mode").default, KnobValue::Str("keep".into()));
+        assert_eq!(by("hier.mode").default, KnobValue::Str("flat".into()));
         assert_eq!(by("map.cut_size").default, KnobValue::Int(6));
         assert_eq!(by("map.cut_size").ty, KnobType::Int { min: 2, max: 6 });
         assert_eq!(by("map.priority_cuts").default, KnobValue::Int(8));

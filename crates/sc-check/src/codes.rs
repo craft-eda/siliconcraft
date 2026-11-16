@@ -38,7 +38,8 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The SAT solver used all the conflicts its budget allows on an output and \
                       found no answer, so the output is undecided: it is neither shown equal nor \
                       shown different. Budgets count conflicts, not time. The message names the \
-                      output. Raise the budget to decide it. Severity: warning.",
+                      output. The caller says what an undecided output costs: a warning and a \
+                      count in `synth.map` and `synth.check`. Severity: warning.",
     },
     CodeInfo {
         code: CHK0003,

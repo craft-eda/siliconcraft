@@ -320,3 +320,39 @@ fn off_does_not_compare() {
         Compared::Unchecked
     );
 }
+
+/// Outputs 0 to 9 are a 5 by 5 multiplier built two ways (open at a small budget); output 10 is
+/// the AND of 20 more inputs in the job and 0 in the answer, which no pattern shows.
+fn open_then_wrong() -> (Aig, Aig) {
+    let (mut job, mut ans) = (B::new(30), B::new(30));
+    for l in multiplier(&mut job, (0, 5), &[0, 1, 2, 3, 4]) {
+        job.out(l);
+    }
+    for l in multiplier(&mut ans, (0, 5), &[4, 3, 2, 1, 0]) {
+        ans.out(l);
+    }
+    let mut acc = job.input(10);
+    for k in 11..30 {
+        let x = job.input(k);
+        acc = job.and(acc, x);
+    }
+    job.out(acc);
+    let x = ans.input(10);
+    let y = ans.and(x, 0);
+    ans.out(y);
+    (job.aig, ans.aig)
+}
+
+/// Mutation: the proof stops at its first open output (`Stop { first_undecided: true }`): the
+/// wrong last output is then not asked and the answer is `Undecided`, not `Differs`.
+#[test]
+fn a_wrong_output_after_an_open_one_is_refused() {
+    let (job, ans) = open_then_wrong();
+    // The multiplier part alone is open at this budget.
+    let (mjob, mans) = two_multipliers();
+    let c = run_with(AnswerCheck::Prove, &mjob, &mans, 20);
+    assert!(matches!(c, Compared::Undecided(_)), "{c:?}");
+    let c = run_with(AnswerCheck::Prove, &job, &ans, 20);
+    assert!(matches!(c, Compared::Differs(_)), "{c:?}");
+    assert!(named(&c).contains("`o10[0]`"), "{c:?}");
+}

@@ -264,6 +264,9 @@ fn call_flat_only(reg: &Registry, c: &mut Ctx) -> Result<Value, Diagnostic> {
 fn flat_only_does_nothing_under_keep() {
     let reg = registry();
     let mut c = ctx(&reg, Some(design()));
+    c.env
+        .knobs
+        .insert("hier.mode".into(), KnobValue::Str("keep".into()));
     let before = c.db.snapshot().epoch;
     let out = call_flat_only(&reg, &mut c).unwrap();
     assert_eq!(out["registers_removed"], 0, "{out}");

@@ -9,7 +9,7 @@
 //!   the accepted ones in job order.
 //!
 //! The answer of the worker is hostile input. It is read by the AIGER reader, its shape is
-//! checked, and `sc_check::check_comb_stop` compares it with the exported job, paired by input and
+//! checked, and `sc_check::check_comb` compares it with the exported job, paired by input and
 //! output position (`id_key` on the ports of the two scratch modules). The shape is checked
 //! first and the answer is priced next: an answer whose gain is below the threshold keeps the
 //! job's logic (`SYN0202`) and is not compared. An answer

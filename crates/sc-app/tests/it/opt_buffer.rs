@@ -72,6 +72,7 @@ pub(super) fn setup_with(
     let set = |c: &mut Ctx, k: &str, v: KnobValue| {
         c.env.knobs.insert(k.to_owned(), v);
     };
+    set(&mut c, "hier.mode", KnobValue::Str("keep".into()));
     set(
         &mut c,
         "synth.wire.site",
@@ -768,7 +769,9 @@ fn a_punch_over_ports_that_carry_one_signal_passes_synth_check() {
     let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
     assert_eq!(out["nets_buffered"], 1, "{out}");
     assert!(codes(&mut c).contains(&"OPT0032".to_owned()));
-    let checked = call(&reg, &mut c, "synth.check", json!({})).unwrap_or_else(|e| panic!("{e:?}"));
+    let checked = super::synth_check::proved(
+        call(&reg, &mut c, "synth.check", json!({})).unwrap_or_else(|e| panic!("{e:?}")),
+    );
     assert_eq!(checked["modules"], 2, "{checked}");
 }
 

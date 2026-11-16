@@ -185,7 +185,7 @@ fn mapped(top: &str) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
 }
 
 fn check(reg: &sc_app::Registry, c: &mut Ctx) -> Result<serde_json::Value, Diagnostic> {
-    call(reg, c, "synth.check", json!({}))
+    crate::synth_check::proved_result(call(reg, c, "synth.check", json!({})))
 }
 
 /// A buffer `g<k>` is read as logic and the check passes.

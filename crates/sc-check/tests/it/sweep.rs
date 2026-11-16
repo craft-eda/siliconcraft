@@ -2280,9 +2280,8 @@ fn simulated(
     check_simulated((&a.0, a.1), (&b.0, b.1), &paired(a, b), o).unwrap()
 }
 
-/// Mutation: `check_simulated` reports an output `Equal` when no pattern differs. Mutation:
-/// the replay of a counterexample skipped (the first test then still passes, so the replay is
-/// also exercised by `replay_differs`).
+/// Mutation: `check_simulated` reports an output `Equal` when no pattern differs: the first
+/// assertion fails.
 #[test]
 fn simulation_only_proves_nothing_and_finds_what_the_patterns_show() {
     let a = adder(Adder::Ripple, None);

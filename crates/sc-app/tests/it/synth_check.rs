@@ -178,7 +178,8 @@ fn flow_top(reg: &Registry, rig: &Rig, top: &str, listener: Option<Arc<StreamLog
             "synth.logic_opt",
             "synth.map",
         ],
-        &[],
+        // The flow has no `synth.inline`, so `synth.check` must compare the hierarchy.
+        &[("hier.mode", KnobValue::Str("keep".into()))],
         listener,
     )
 }
@@ -572,4 +573,17 @@ fn synth_steps_send_their_summaries_and_phases() {
             "commit"
         ]
     );
+}
+
+/// The output of a successful `synth.check` that is used as the oracle of an equivalence: no
+/// output is left open, so the pass is a proof and not only an absence of a difference.
+pub(crate) fn proved(out: Value) -> Value {
+    assert_eq!(out["outputs_unproved"], 0, "{out}");
+    assert_eq!(out["outputs_different"], 0, "{out}");
+    out
+}
+
+/// [`proved`] for the result of a command call.
+pub(crate) fn proved_result(r: Result<Value, Diagnostic>) -> Result<Value, Diagnostic> {
+    r.map(proved)
 }

@@ -181,7 +181,7 @@ fn contract_and_knobs() {
     assert!(m.undoable);
     assert!(m.cancellable);
     let knob = |n: &str| reg.knob(n).unwrap().default.clone();
-    assert_eq!(knob("hier.mode"), KnobValue::Str("keep".into()));
+    assert_eq!(knob("hier.mode"), KnobValue::Str("flat".into()));
     assert_eq!(knob("map.cut_size"), KnobValue::Int(6));
     assert_eq!(knob("map.priority_cuts"), KnobValue::Int(8));
 }

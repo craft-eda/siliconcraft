@@ -628,7 +628,7 @@ fn run_scoped(
                 for note in c.notes {
                     ctx.env.emit(note);
                 }
-                counts = Some((c.outputs - c.unproved, c.unproved, 0));
+                counts = Some((c.outputs.saturating_sub(c.unproved), c.unproved, 0));
             }
             Err(diags) => {
                 drop(t);
@@ -1011,7 +1011,7 @@ command = "synth.map"
                     for note in c.notes {
                         ctx.env.emit(note);
                     }
-                    counts = Some((c.outputs - c.unproved, c.unproved, 0));
+                    counts = Some((c.outputs.saturating_sub(c.unproved), c.unproved, 0));
                 }
                 Err(diags) => {
                     drop(t);

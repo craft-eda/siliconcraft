@@ -159,7 +159,7 @@ impl Command<Ctx> for LogicOptCmd {
             "Optimise the Bit IR with the ABC worker",
             CommandKind::Mutation,
             Stability::Experimental,
-            &["logic_opt", "check", "worker", "synth.dont_use"],
+            &["logic_opt", "check", "worker", "synth.dont_use", "hier"],
             &[],
         )
         .with_description(
@@ -217,6 +217,7 @@ command = "synth.logic_opt"
     fn run(&self, ctx: &mut Ctx, _: LogicOptParams) -> Result<LogicOptimisation, Diagnostic> {
         let knobs = LogicOptKnobs::from_values(&ctx.env.knobs)?;
         let check = CheckKnobs::from_values(&ctx.env.knobs)?;
+        let hier = sc_synth::HierKnobs::from_values(&ctx.env.knobs)?;
         let dont_use = match DontUse::from_knobs(&ctx.env.knobs) {
             Ok(d) => d,
             Err(diags) => return Err(fail(ctx, diags, "reading synth.dont_use")),
@@ -251,7 +252,7 @@ command = "synth.logic_opt"
             seed: ctx.env.rng(TaskKey(0)).next_u64(),
             reuse: knobs.reuse,
         };
-        let windows = knobs.windows.then(|| WindowSettings {
+        let windows = (knobs.windows || hier.mode == "flat").then(|| WindowSettings {
             cost: f64::from(i32::try_from(knobs.window_cost).unwrap_or(i32::MAX)),
             rounds: u32::try_from(knobs.rounds).unwrap_or(1),
             round_gain: knobs.round_gain,

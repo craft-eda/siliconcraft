@@ -61,9 +61,8 @@ fn ctx(bit: Option<BitIr>, tops: &[&str], flat: bool, windows: bool) -> Ctx {
     // These tests build the Bit IR by hand: the register correspondence needs the frozen Word IR
     // that `synth.elaborate` makes (`SYN1116`), and has its own tests.
     knobs.insert("synth.seq_sweep".into(), KnobValue::Bool(false));
-    if flat {
-        knobs.insert("hier.mode".into(), KnobValue::Str("flat".into()));
-    }
+    let mode = if flat { "flat" } else { "keep" };
+    knobs.insert("hier.mode".into(), KnobValue::Str(mode.into()));
     knobs.insert("logic_opt.windows".into(), KnobValue::Bool(windows));
     c.env.knobs = knobs;
     let mut word = WordIr::new();
@@ -133,14 +132,12 @@ fn flat_makes_one_module_with_the_paths_in_the_names() {
 }
 
 #[test]
-fn flat_with_the_windows_off_is_an_error_and_changes_nothing() {
+fn flat_inlines_with_the_windows_knob_off() {
+    // The window planner follows the mode: `logic_opt.windows` is not needed for `flat`.
     let mut c = ctx(Some(two_level(false)), &["top"], true, false);
-    let epoch = c.db.snapshot().epoch;
-    let e = inline(&mut c).unwrap_err();
-    assert_eq!(e.code().as_str(), "SYN1010");
-    assert!(e.message.contains("logic_opt.windows"), "{}", e.message);
-    assert_eq!(c.db.snapshot().epoch, epoch);
-    assert_eq!(bit_of(&c).modules().len(), 2);
+    let out = inline(&mut c).unwrap();
+    assert_eq!(out["inlined"], true);
+    assert_eq!(bit_of(&c).modules().len(), 1);
 }
 
 #[test]
@@ -207,12 +204,15 @@ fn flow_check(top: &str, set: &[(&str, KnobValue)]) -> (u32, Result<Value, Diagn
         .command("synth.check")
         .unwrap()
         .run_json(&mut c, json!({}));
-    (modules, checked, c)
+    (modules, crate::synth_check::proved_result(checked), c)
 }
 
 #[test]
 fn the_flat_flow_maps_one_module_and_the_check_compares_with_the_inlined_golden() {
-    let (keep_modules, keep, _) = flow_check("hier_uniquify", &[]);
+    let (keep_modules, keep, _) = flow_check(
+        "hier_uniquify",
+        &[("hier.mode", KnobValue::Str("keep".into()))],
+    );
     let keep = keep.unwrap();
     assert!(keep_modules > 1, "{keep_modules}");
     let (flat_modules, flat, _) = flow_check("hier_uniquify", &flat_knobs());

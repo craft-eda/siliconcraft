@@ -1,4 +1,4 @@
-//! `synth.inline`: with `hier.mode = flat`, every instance copied into the top, so that the
+//! `synth.inline`: with `hier.mode = flat` (the default), every instance copied into the top, so that the
 //! later steps see one body.
 //!
 //! The command builds the copy on the snapshot and opens its transaction only at the end, so a
@@ -11,9 +11,9 @@ use sc_api::diag::{Diagnostic, Severity};
 use sc_api::knob::Knobs as _;
 use sc_bit::{BIT, BitIr};
 use sc_kernel::Ctx;
-use sc_synth::codes::{SYN0001, SYN1001, SYN1010};
+use sc_synth::codes::{SYN0001, SYN1001};
 use sc_synth::inline::{build_flat, plan_flat, single_top};
-use sc_synth::{HierKnobs, LogicOptKnobs, TOPS, Tops, applied_in, tops_in};
+use sc_synth::{HierKnobs, TOPS, Tops, applied_in, tops_in};
 use sc_word::{WORD, WordIr};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -117,13 +117,13 @@ impl Command<Ctx> for InlineCmd {
             &[],
         )
         .with_description(
-            "With `hier.mode = flat`, replaces the Bit IR by one module: the top with every instance copied into it, to any depth. The steps after it (`synth.logic_opt`, `synth.map`) see one body, so the window planner of the logic optimisation cuts across the former module boundaries. The name of a register or fixed cell is the instance path, a `/` and its name in its module; the ports of the top stay. The copy carries the origin of every row (the occurrence it came from, as a scope of the flat module) and its datapath region tags: each region tag of each occurrence is a new region named by the instance path and the old name, so `logic_opt.region_cuts` cuts the body by occurrence and tag. Under `hier.mode = keep`, the default, the command copies nothing and reports `inlined = false`.\n\n\
-            The command refuses, each case with its own code, what the copy cannot do correctly: no single top (`SYN1002`), a keep boundary below the top (`SYN1003`), a tri-state port in a module of the tree (`SYN1004`), pin counts that do not match (`SYN1005`), an input that no port binds or a node with no copy (`SYN1006`), two elements with one flat name, for example a `/` in an escaped name that equals a path (`SYN1007`), a cell without outputs (`SYN1008`) and a loop through logic (`SYN1009`). Nothing is bound to the constant 0 silently. `hier.mode = flat` with `logic_opt.windows` off is `SYN1010`: a job that the check refuses would keep its logic with nothing to cut it into pieces, and a flat body is one big job. The copy goes through the verifier (`SYN0001`). The design is as it was after any error.\n\n\
+            "With `hier.mode = flat`, replaces the Bit IR by one module: the top with every instance copied into it, to any depth. The steps after it (`synth.logic_opt`, `synth.map`) see one body, so the window planner of the logic optimisation cuts across the former module boundaries. The name of a register or fixed cell is the instance path, a `/` and its name in its module; the ports of the top stay. The copy carries the origin of every row (the occurrence it came from, as a scope of the flat module) and its datapath region tags: each region tag of each occurrence is a new region named by the instance path and the old name, so `logic_opt.region_cuts` cuts the body by occurrence and tag. Under `hier.mode = keep` the command copies nothing and reports `inlined = false`.\n\n\
+            The command refuses, each case with its own code, what the copy cannot do correctly: no single top (`SYN1002`), a keep boundary below the top (`SYN1003`), a tri-state port in a module of the tree (`SYN1004`), pin counts that do not match (`SYN1005`), an input that no port binds or a node with no copy (`SYN1006`), two elements with one flat name, for example a `/` in an escaped name that equals a path (`SYN1007`), a cell without outputs (`SYN1008`) and a loop through logic (`SYN1009`). Nothing is bound to the constant 0 silently. With `hier.mode = flat` the logic optimisation runs its window planner whatever `logic_opt.windows` says, because a flat body is one big job and a job that is refused would keep its logic with nothing to cut it into pieces. The copy goes through the verifier (`SYN0001`). The design is as it was after any error.\n\n\
             The copy runs in parallel by block of rows and gives the same result at any thread count; the walk of the module tree, the flat names and the per-module row lists are serial. `synth.check` compares the netlist with the frozen design inlined by the same function.",
         )
         .with_examples(const { &[
             Example::flow(
-                "Inline a design of one module (nothing to copy)",
+                "Inline a design of one module",
                 r#"[[step]]
 path = "load"
 command = "lib.load"
@@ -152,7 +152,7 @@ command = "synth.inline"
         .with_see_also(&["synth.remove_unread", "synth.logic_opt", "synth.check"])
         .with_diagnostics(&[
             "SYN0001", "SYN1001", "SYN1002", "SYN1003", "SYN1004", "SYN1005", "SYN1006",
-            "SYN1007", "SYN1008", "SYN1009", "SYN1010", "SYN1011",
+            "SYN1007", "SYN1008", "SYN1009", "SYN1011",
         ])
         .with_phases(&["plan", "build", "verify", "commit"])
         .with_undoable(true)
@@ -166,7 +166,6 @@ command = "synth.inline"
 
     fn run(&self, ctx: &mut Ctx, _: InlineParams) -> Result<Inlining, Diagnostic> {
         let hier = HierKnobs::from_values(&ctx.env.knobs)?;
-        let windows = LogicOptKnobs::from_values(&ctx.env.knobs)?.windows;
         ctx.env.job.check()?;
         let snap = ctx.db.snapshot();
         let design = &snap.design;
@@ -187,12 +186,6 @@ command = "synth.inline"
                 nodes_before: before.1,
                 nodes_after: before.1,
             });
-        }
-        if !windows {
-            return Err(Diagnostic::new(
-                SYN1010,
-                "`hier.mode = flat` needs `logic_opt.windows`: without it a job that is refused keeps its logic and nothing cuts it into pieces, and a flat body is one big job",
-            ));
         }
         let word = design.ext::<WordIr>(&WORD);
         let tops = design.ext::<Tops>(&TOPS);

@@ -117,6 +117,8 @@ fn ctx(reg: &Registry, libs: bool, bit: Option<BitIr>, rig: Option<&Rig>) -> Ctx
     for k in reg.knobs() {
         knobs.insert(k.name.clone(), k.default.clone());
     }
+    // These tests run the command on a hand-built module: per module, no inlined body.
+    knobs.insert("hier.mode".into(), KnobValue::Str("keep".into()));
     c.env.knobs = knobs;
     if let Some(r) = rig {
         c.env.workers = Some(Arc::new(r.workers.clone()));
@@ -167,7 +169,10 @@ fn contract_and_knobs() {
     assert_eq!(m.kind, CommandKind::Mutation);
     assert!(m.undoable);
     assert!(m.cancellable);
-    assert_eq!(m.knobs, ["logic_opt", "check", "worker", "synth.dont_use"]);
+    assert_eq!(
+        m.knobs,
+        ["logic_opt", "check", "worker", "synth.dont_use", "hier"]
+    );
     let knob = |n: &str| reg.knob(n).unwrap().default.clone();
     assert_eq!(knob("logic_opt.recipes"), KnobValue::Int(2));
     assert_eq!(knob("logic_opt.accept_gain"), KnobValue::Float(0.001));
@@ -374,4 +379,31 @@ fn params_reject_unknown_fields() {
         "{}",
         e.message
     );
+}
+
+#[test]
+fn the_window_planner_follows_the_hierarchy_mode() {
+    // `hier.mode` is `flat` by default: the planner runs although `logic_opt.windows` is off.
+    // With `keep` and the knob off it does not (no planner metrics).
+    let reg = registry();
+    let planner_metrics = |mode: &str| {
+        let r = rig("strash");
+        let mut c = ctx(&reg, true, Some(duplicated()), Some(&r));
+        assert_eq!(
+            c.env.knobs.get("logic_opt.windows"),
+            Some(&KnobValue::Bool(false))
+        );
+        c.env
+            .knobs
+            .insert("hier.mode".into(), KnobValue::Str(mode.into()));
+        call(&reg, &mut c).unwrap();
+        c.env
+            .events
+            .take_sorted()
+            .1
+            .iter()
+            .any(|m| m.name == "synth.logic_opt.rounds")
+    };
+    assert!(planner_metrics("flat"));
+    assert!(!planner_metrics("keep"));
 }

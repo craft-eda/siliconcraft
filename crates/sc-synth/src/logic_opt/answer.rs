@@ -2,7 +2,7 @@
 //!
 //! [`compare_answer`] compares the answer with the exported job, input and output `k` of one
 //! with input and output `k` of the other. With `logic_opt.check` `prove` that is one call of
-//! `sc_check::check_comb_stop`; with `simulate`, one call of `sc_check::check_simulated` (no
+//! `sc_check::check_comb`; with `simulate`, one call of `sc_check::check_simulated` (no
 //! solver); with `off` the shape is the only check. An output that the proof leaves open is no
 //! reason to refuse the answer: [`Compared::Undecided`] is a verdict of the check, and the
 //! caller uses the answer and says so.
@@ -31,8 +31,7 @@ use sc_api::diag::Diagnostic;
 use sc_bit::BitIr;
 use sc_bit::aiger::{Aig, aig_to_module};
 use sc_check::{
-    CheckOpts, MEMBER_TRIES, OutStatus, Stop, check_comb_stop, check_simulated, comb_cut, id_key,
-    pair,
+    CheckOpts, MEMBER_TRIES, OutStatus, check_comb, check_simulated, comb_cut, id_key, pair,
 };
 use sc_kernel::Job;
 use sc_sat::{BatSolver, Budget};
@@ -94,8 +93,7 @@ pub fn compare_answer(
         // answer does not escalate.
         escalation: 0,
         // The complete sweep: a node of the job is asked against the next members of its class
-        // and equal nodes of the answer are merged first, so the cones above them close. A stop
-        // only leaves outputs open, so `check_comb_stop` runs no second check after it.
+        // and equal nodes of the answer are merged first, so the cones above them close.
         members: MEMBER_TRIES,
         local: true,
         seed,
@@ -114,17 +112,13 @@ pub fn compare_answer(
             },
         );
     }
-    // The proof stops at the first open output: the answer is used whatever the others are,
-    // so the rest of the budget is not spent.
-    let stop = Stop {
-        first_undecided: true,
-    };
-    let rep = check_comb_stop(
+    // Every output gets its bounded solver call, also after an open one: a difference that
+    // the proof of a later output finds refuses the answer.
+    let rep = check_comb(
         (&scratch, ma),
         (&scratch, mj),
         &pairs,
         &check,
-        stop,
         &mut BatSolver::new(),
         job,
     )?;
@@ -144,18 +138,10 @@ pub fn compare_answer(
     let Some(first) = open.first() else {
         return Ok(Compared::Equal);
     };
-    let how = if rep.stopped {
-        format!(
-            "the check stopped after {} of {} outputs, the first open is `{first}`",
-            rep.asked,
-            rep.outputs.len()
-        )
-    } else {
-        format!(
-            "{} of {} outputs are open, the first is `{first}`",
-            open.len(),
-            rep.outputs.len()
-        )
-    };
+    let how = format!(
+        "{} of {} outputs are open, the first is `{first}`",
+        open.len(),
+        rep.outputs.len()
+    );
     Ok(Compared::Undecided(how))
 }
