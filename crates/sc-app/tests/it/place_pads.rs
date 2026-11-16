@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use crate::timing_driven::{new_ctx, run, standard};
 
-const PAD_LEF: &str = "VERSION 5.8 ;
+pub(crate) const PAD_LEF: &str = "VERSION 5.8 ;
 MACRO tpad
   CLASS PAD INPUT ;
   ORIGIN 0 0 ;

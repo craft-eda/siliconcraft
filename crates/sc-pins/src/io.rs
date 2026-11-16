@@ -61,7 +61,9 @@ impl SupplyRole {
         }
     }
 
-    fn polarity(self) -> Polarity {
+    /// Whether the role is power or ground.
+    #[must_use]
+    pub fn polarity(self) -> Polarity {
         match self {
             SupplyRole::CorePower | SupplyRole::IoPower => Polarity::Power,
             SupplyRole::CoreGround | SupplyRole::IoGround => Polarity::Ground,
@@ -483,6 +485,16 @@ fn check_cell(
                 .binary_search_by(|m| m.name.as_str().cmp(name))
                 .is_ok()
         });
+        // A cell with no I/O marker (a filler slice drawn as a block, say) is named by the file
+        // for a corner, filler or bond pad role: nothing in the library contradicts the file.
+        if known
+            && matches!(
+                want,
+                Want::Role(IoRole::Corner | IoRole::Filler | IoRole::BondPad)
+            )
+        {
+            return Ok(None);
+        }
         return Err(Diagnostic::new(
             codes::IO_UNKNOWN_CELL,
             if known {
@@ -614,6 +626,57 @@ fn offered(cells: &Cells<'_>, role: SupplyRole) -> Offer {
         }
     }
     out
+}
+
+/// The cells of a role that the rules and the libraries give, for the I/O steps that make
+/// cells: the corner, the fillers and the bond pad.
+///
+/// A cell named in `io_cells` is checked again against the libraries. Without a name, the cells
+/// the library decides for the role (none for a bond pad, as a library marker never decides it
+/// alone). Each entry is the index of the library in `libs` and the index of the master in its
+/// `Library::masters`, in the order of the names, else in master order.
+///
+/// # Errors
+/// `PIN0051` and `PIN0052` for a named cell the libraries no longer give or whose role does not
+/// fit.
+pub fn role_cells(
+    io: &IoRules,
+    libs: &[&Library],
+    role: IoRole,
+) -> Result<Vec<(usize, usize)>, Diagnostic> {
+    let cells = Cells::new(libs);
+    let (key, names): (&str, Vec<&str>) = match role {
+        IoRole::Corner => ("corner", io.cells.corner.iter().map(String::as_str).collect()),
+        IoRole::Filler => ("fillers", io.cells.fillers.iter().map(String::as_str).collect()),
+        IoRole::BondPad => ("bond_pad", io.cells.bond_pad.iter().map(String::as_str).collect()),
+        _ => return Ok(Vec::new()),
+    };
+    let mut out = Vec::new();
+    if names.is_empty() {
+        for (i, (_, c)) in cells.all.iter().enumerate() {
+            if c.role == Role::Decided(role) {
+                out.push((cells.lib_of[i], c.master));
+            }
+        }
+        return Ok(out);
+    }
+    for name in names {
+        check_cell(libs, &cells, key, name, Want::Role(role))?;
+        let found = libs.iter().enumerate().find_map(|(li, l)| {
+            l.masters
+                .binary_search_by(|m| m.name.as_str().cmp(name))
+                .ok()
+                .map(|mi| (li, mi))
+        });
+        let Some(hit) = found else {
+            return Err(Diagnostic::new(
+                codes::IO_UNKNOWN_CELL,
+                format!("io_cells {key} names {name}, which no library of the design has"),
+            ));
+        };
+        out.push(hit);
+    }
+    Ok(out)
 }
 
 /// The first names of `v`, joined, with the count of the rest.

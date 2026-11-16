@@ -39,7 +39,7 @@ use sc_db::library::io::{IoRole, Role};
 use sc_db::library::{Library, Master, PinUse};
 use sc_db::{Design, LibSet, MasterRef, PlaceStatus};
 use sc_pins::io::{GUIDES, IoSupply, Spacing, SupplyPlace, SupplyRole};
-use sc_pins::{IoRules, MadePad};
+use sc_pins::{IoRules, MadeKind, MadePad};
 
 use crate::codes;
 
@@ -93,12 +93,12 @@ struct Resolved {
 }
 
 /// A box in DBU: `(x0, y0, x1, y1)`.
-type Box4 = (i64, i64, i64, i64);
+pub(crate) type Box4 = (i64, i64, i64, i64);
 
 /// The side of the drawn cell where the shapes of the pins `pins` lie: the side of the cell
 /// centre that the middle of their box is furthest from, in units of the half cell. `None` for
 /// no shape or a tie.
-fn bond_side(m: &Master, pins: &[&str]) -> Option<Side> {
+pub(crate) fn bond_side(m: &Master, pins: &[&str]) -> Option<Side> {
     let mut lo = (i64::MAX, i64::MAX);
     let mut hi = (i64::MIN, i64::MIN);
     for s in m
@@ -131,7 +131,7 @@ fn bond_side(m: &Master, pins: &[&str]) -> Option<Side> {
 
 /// The names of the pins that make the bond pad of a master: those Liberty marks `is_pad`,
 /// supply pins included.
-fn marked_pins(m: &Master) -> Vec<&str> {
+pub(crate) fn marked_pins(m: &Master) -> Vec<&str> {
     m.pins
         .iter()
         .filter(|p| p.pad.as_ref().is_some_and(|d| d.is_pad))
@@ -140,13 +140,13 @@ fn marked_pins(m: &Master) -> Vec<&str> {
 }
 
 /// The drawn size of a master in DBU.
-fn size_of(m: &Master) -> (i64, i64) {
+pub(crate) fn size_of(m: &Master) -> (i64, i64) {
     (i64::from(m.size.x), i64::from(m.size.y))
 }
 
 /// The orientation that turns the bond side `side` of a drawn cell to the die edge of `guide`,
 /// and whether it swaps the width and the height of the cell.
-fn orient_for(side: Side, guide: &str) -> (Orient, bool) {
+pub(crate) fn orient_for(side: Side, guide: &str) -> (Orient, bool) {
     let drawn = match side {
         Side::East => 0_i32,
         Side::North => 90,
@@ -169,7 +169,7 @@ fn orient_for(side: Side, guide: &str) -> (Orient, bool) {
 
 /// The length along `guide` and the depth into the die of a cell of the drawn size `size` that
 /// the orientation `sideways` turns.
-fn along_depth(guide: &str, size: (i64, i64), sideways: bool) -> (i64, i64) {
+pub(crate) fn along_depth(guide: &str, size: (i64, i64), sideways: bool) -> (i64, i64) {
     let (bw, bh) = if sideways { (size.1, size.0) } else { size };
     if guide == "bottom" || guide == "top" {
         (bw, bh)
@@ -180,7 +180,7 @@ fn along_depth(guide: &str, size: (i64, i64), sideways: bool) -> (i64, i64) {
 
 /// The signal pad masters of the libraries by cell ID, with the outer pin of each or why it has
 /// none.
-fn signal_pad_masters(libs: &LibSet) -> HashMap<u32, Result<String, String>> {
+pub(crate) fn signal_pad_masters(libs: &LibSet) -> HashMap<u32, Result<String, String>> {
     let mut out = HashMap::new();
     let mut base = 0_u32;
     for l in &libs.libs {
@@ -448,14 +448,14 @@ fn floor_to(v: i64, grid: i64) -> i64 {
     v.div_euclid(grid) * grid
 }
 
-fn um(units: i64, v: i64) -> String {
+pub(crate) fn um(units: i64, v: i64) -> String {
     #[allow(clippy::cast_precision_loss, reason = "a message")]
     let x = v as f64 / units as f64;
     format!("{x} um")
 }
 
 /// The lower-left corner of a pad on a guide, from its length along the guide and its depth.
-fn place_of(guide: &str, die: Rect, offset: i64, pos: i64, size: (i64, i64)) -> (i64, i64) {
+pub(crate) fn place_of(guide: &str, die: Rect, offset: i64, pos: i64, size: (i64, i64)) -> (i64, i64) {
     let (w, depth) = size;
     let (lo_x, lo_y) = (i64::from(die.lo.x), i64::from(die.lo.y));
     let (hi_x, hi_y) = (i64::from(die.hi.x), i64::from(die.hi.y));
@@ -468,7 +468,7 @@ fn place_of(guide: &str, die: Rect, offset: i64, pos: i64, size: (i64, i64)) -> 
 }
 
 /// The box of a pad on a guide.
-fn box_of(guide: &str, die: Rect, offset: i64, pos: i64, size: (i64, i64)) -> Box4 {
+pub(crate) fn box_of(guide: &str, die: Rect, offset: i64, pos: i64, size: (i64, i64)) -> Box4 {
     let (x, y) = place_of(guide, die, offset, pos, size);
     let (w, h) = if guide == "bottom" || guide == "top" {
         size
@@ -479,7 +479,7 @@ fn box_of(guide: &str, die: Rect, offset: i64, pos: i64, size: (i64, i64)) -> Bo
 }
 
 /// The length of a guide in DBU.
-fn guide_len(guide: &str, die: Rect) -> i64 {
+pub(crate) fn guide_len(guide: &str, die: Rect) -> i64 {
     if guide == "bottom" || guide == "top" {
         i64::from(die.hi.x) - i64::from(die.lo.x)
     } else {
@@ -488,7 +488,7 @@ fn guide_len(guide: &str, die: Rect) -> i64 {
 }
 
 /// A coordinate that is inside the die, so it fits `i32`.
-fn to_i32(v: i64) -> i32 {
+pub(crate) fn to_i32(v: i64) -> i32 {
     i32::try_from(v).unwrap_or(if v < 0 { i32::MIN } else { i32::MAX })
 }
 
@@ -872,7 +872,7 @@ fn first_overlap(items: &[Item]) -> Option<(usize, usize)> {
 }
 
 /// Whether the instance `inst` is the one a step made: it has the recorded cell.
-fn owns(d: &Design, libs: &LibSet, inst: InstId, cell: &str) -> bool {
+pub(crate) fn owns(d: &Design, libs: &LibSet, inst: InstId, cell: &str) -> bool {
     matches!(
         *d.insts.master.get(inst.raw()),
         MasterRef::LibCell(c) if libs.master(c).name == cell
@@ -889,6 +889,7 @@ pub fn made_names(d: &Design, libs: &LibSet, top: ModuleId, made: &[MadePad]) ->
     }
     let cells: HashMap<&str, &str> = made
         .iter()
+        .filter(|m| m.kind == MadeKind::SupplyPad)
         .map(|m| (m.name.as_str(), m.cell.as_str()))
         .collect();
     (0..d.insts.len())
@@ -946,10 +947,12 @@ pub fn plan(
             "the design has no I/O rules; read a pin rule file with I/O tables (floorplan.pin_rules) first",
         )
     })?;
+    // Only the supply pads are this step's: the cells of `floorplan.finish_io` are its own.
     let made: BTreeMap<&str, &str> = record
         .map(|r| {
             r.made
                 .iter()
+                .filter(|m| m.kind == MadeKind::SupplyPad)
                 .map(|m| (m.name.as_str(), m.cell.as_str()))
                 .collect()
         })
@@ -1379,10 +1382,18 @@ pub fn plan(
     for c in &plan.creates {
         after.insert(c.name.clone(), libs.master(c.cell).name.clone());
     }
-    plan.made = after
+    let others = record
         .into_iter()
-        .map(|(name, cell)| MadePad { name, cell })
-        .collect();
+        .flat_map(|r| r.made.iter())
+        .filter(|m| m.kind != MadeKind::SupplyPad)
+        .cloned();
+    let supplies = after.into_iter().map(|(name, cell)| MadePad {
+        name,
+        cell,
+        kind: MadeKind::SupplyPad,
+    });
+    plan.made = supplies.chain(others).collect();
+    plan.made.sort_by(|a, b| (a.kind, &a.name).cmp(&(b.kind, &b.name)));
     Ok(plan)
 }
 

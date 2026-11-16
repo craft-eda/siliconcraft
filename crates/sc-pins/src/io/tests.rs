@@ -612,19 +612,33 @@ fn cells(body: &str) -> String {
 
 #[test]
 fn a_cell_that_is_no_io_cell_is_refused() {
-    for (body, want) in [
-        ("corner = \"nowhere\"", "which no library of the design has"),
+    for (key, body, want) in [
         (
-            "corner = \"inv\"",
+            "corner",
+            "corner = \"nowhere\"",
+            "which no library of the design has",
+        ),
+        (
+            "core_power",
+            "core_power = \"inv\"",
             "which is a cell of the library but not an I/O cell",
         ),
     ] {
         let (code, msg) = fail(&cells(body));
         assert_eq!(code, "PIN0051", "{msg}");
         assert!(
-            msg.contains("io_cells corner") && msg.contains(want),
+            msg.contains(&format!("io_cells {key}")) && msg.contains(want),
             "{msg}"
         );
+    }
+    // A cell with no I/O marker at all may be named for the corner, the fillers or the bond
+    // pad: the file decides its role (a filler slice drawn as a block has no marker).
+    for body in [
+        "corner = \"inv\"",
+        "fillers = [\"inv\"]",
+        "bond_pad = \"inv\"",
+    ] {
+        run(&cells(body)).unwrap();
     }
 }
 

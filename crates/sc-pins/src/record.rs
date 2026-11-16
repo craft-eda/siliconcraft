@@ -18,14 +18,49 @@ use crate::rules::PinRequest;
 /// The first byte of `pin_rules.record`: the layout of the bytes that follow.
 pub const FORMAT: u8 = 1;
 
-/// An instance the I/O steps made, with its cell.
+/// What an entry of the made list is, and so which step made it.
+///
+/// `floorplan.place_pads` makes the supply pads; `floorplan.finish_io` makes the corners, the
+/// fillers, the bond pads and the terminals. Each step removes or replaces only its own kinds.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MadeKind {
+    /// A supply pad of an `io_supply` row (`floorplan.place_pads`).
+    SupplyPad,
+    /// A corner cell (`floorplan.finish_io`).
+    Corner,
+    /// A filler cell (`floorplan.finish_io`).
+    Filler,
+    /// A bond pad on a pad (`floorplan.finish_io`).
+    BondPad,
+    /// The terminal of a pad port (`floorplan.finish_io`): the name is the port, the cell is the
+    /// cell of the pad that carries it.
+    Terminal,
+}
+
+impl MadeKind {
+    /// What the kind is called in a message.
+    #[must_use]
+    pub fn what(self) -> &'static str {
+        match self {
+            MadeKind::SupplyPad => "supply pad",
+            MadeKind::Corner => "corner",
+            MadeKind::Filler => "filler",
+            MadeKind::BondPad => "bond pad",
+            MadeKind::Terminal => "terminal",
+        }
+    }
+}
+
+/// An instance (or terminal) the I/O steps made, with its cell and its kind.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct MadePad {
-    /// The instance name.
+    /// The instance name (the port name for a terminal).
     pub name: String,
     /// The name of the cell the step gave it. An instance of this name with another cell is not
     /// the one the step made.
     pub cell: String,
+    /// Which step and what it made.
+    pub kind: MadeKind,
 }
 
 /// The value of the `pin_rules` extension.
@@ -38,11 +73,12 @@ pub struct PinRecord {
     pub rules: PortRules,
     /// The I/O rules (the `io` tables of the rule file); `None` when no file set them.
     pub io: Option<IoRules>,
-    /// The instances the I/O steps made (the supply pads of `floorplan.place_pads`), by name,
-    /// sorted, each once. An instance of that name with that cell is the pad of the supply row of
-    /// its name: the step moves it instead of making it again and deletes it when its row is
-    /// gone. An instance of the name with another cell is not ours. A rule file read again keeps
-    /// the list.
+    /// The instances the I/O steps made, sorted by kind and name, each pair once. A
+    /// [`MadeKind::SupplyPad`] of that name with that cell is the pad of the supply row of its
+    /// name: `floorplan.place_pads` moves it instead of making it again and deletes it when its
+    /// row is gone, and never touches the other kinds. `floorplan.finish_io` deletes every
+    /// entry of the other kinds and makes them again. An instance of the name with another cell
+    /// is not ours. A rule file read again keeps the list.
     pub made: Vec<MadePad>,
 }
 
@@ -53,7 +89,7 @@ pub static PIN_RULES: ExtensionDef = ExtensionDef {
     sections: &[SectionDoc {
         name: "pin_rules.record",
         kind: ElemKind::U8,
-        doc: "A format byte (1), then the postcard encoding of the pin geometry (layer lists, boundary, spacing in tracks, corner keep-out in microns, or none) and the port rules (groups with ports and order, edge intervals with ports, mirrored pairs, excluded intervals, layer rules), then the I/O rules (the offset of the ring and the position grid in DBU, the cells and the supply nets named for roles, the groups of pad ports with their guide, order, spacing and interval, the pads at absolute positions and the supply pads with their guide and place), then the instances the I/O steps made (name and cell, sorted by name, each name once, neither empty), ports, layers, guides and cells by name, intervals in DBU from the lower-left corner of the boundary. The reader checks the format byte, the canonical form, the geometry values, that intervals are not empty, that group names are unique, that a pair names two ports, that no port is in two rules of one kind, and that the I/O rules have a known guide on every group, pad and supply pad, unique names, no negative position, no pad port twice, no supply pad named like a pad port, every `after` naming a pad or supply pad of the same guide with a defined order that no other supply pad follows and with no cycle, no empty net name, no power and ground role on one net and no net named like a pad port, and no filler twice.",
+        doc: "A format byte (1), then the postcard encoding of the pin geometry (layer lists, boundary, spacing in tracks, corner keep-out in microns, or none) and the port rules (groups with ports and order, edge intervals with ports, mirrored pairs, excluded intervals, layer rules), then the I/O rules (the offset of the ring and the position grid in DBU, the cells and the supply nets named for roles, the groups of pad ports with their guide, order, spacing and interval, the pads at absolute positions and the supply pads with their guide and place), then the instances the I/O steps made (name, cell and kind: supply pad, corner, filler, bond pad or terminal; sorted by kind and name, each pair once, name and cell not empty), ports, layers, guides and cells by name, intervals in DBU from the lower-left corner of the boundary. The reader checks the format byte, the canonical form, the geometry values, that intervals are not empty, that group names are unique, that a pair names two ports, that no port is in two rules of one kind, and that the I/O rules have a known guide on every group, pad and supply pad, unique names, no negative position, no pad port twice, no supply pad named like a pad port, every `after` naming a pad or supply pad of the same guide with a defined order that no other supply pad follows and with no cycle, no empty net name, no power and ground role on one net and no net named like a pad port, and no filler twice.",
     }],
     load,
 };
@@ -117,10 +153,13 @@ impl PinRecord {
             .made
             .iter()
             .any(|m| m.name.is_empty() || m.cell.is_empty())
-            || self.made.windows(2).any(|w| w[0].name >= w[1].name)
+            || self
+                .made
+                .windows(2)
+                .any(|w| (w[0].kind, &w[0].name) >= (w[1].kind, &w[1].name))
         {
             return Err(
-                "has a list of made instances with an empty name or cell, a name twice or names out of order"
+                "has a list of made instances with an empty name or cell, a name twice or entries out of order"
                     .to_owned(),
             );
         }
@@ -271,10 +310,22 @@ mod tests {
                 MadePad {
                     name: "vdd0".into(),
                     cell: "pad_vdd".into(),
+                    kind: MadeKind::SupplyPad,
                 },
                 MadePad {
                     name: "vss0".into(),
                     cell: "pad_vss".into(),
+                    kind: MadeKind::SupplyPad,
+                },
+                MadePad {
+                    name: "io_corner_left_bottom".into(),
+                    cell: "corner".into(),
+                    kind: MadeKind::Corner,
+                },
+                MadePad {
+                    name: "clk".into(),
+                    cell: "pad_clk".into(),
+                    kind: MadeKind::Terminal,
                 },
             ],
         }
@@ -437,12 +488,20 @@ mod tests {
         let pad = |n: &str, c: &str| MadePad {
             name: n.to_owned(),
             cell: c.to_owned(),
+            kind: MadeKind::SupplyPad,
+        };
+        let of = |k: MadeKind, n: &str| MadePad {
+            kind: k,
+            ..pad(n, "c")
         };
         for made in [
             vec![pad("b", "c"), pad("a", "c")],
             vec![pad("a", "c"), pad("a", "d")],
             vec![pad("", "c")],
             vec![pad("a", "")],
+            // The kinds are in order: a corner cannot come before a supply pad.
+            vec![of(MadeKind::Corner, "a"), of(MadeKind::SupplyPad, "b")],
+            vec![of(MadeKind::Terminal, "a"), of(MadeKind::Terminal, "a")],
         ] {
             let mut v = sample();
             v.made = made;

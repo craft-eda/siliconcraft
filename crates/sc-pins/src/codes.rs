@@ -102,7 +102,7 @@ pub const IO_PORT_TWICE: Code = Code::error("PIN0048");
 pub const IO_PORT_RULE: Code = Code::error("PIN0049");
 /// A supply pad has the name of an instance of the top module.
 pub const IO_NAME_TAKEN: Code = Code::error("PIN0050");
-/// `io_cells` names a cell that is not an I/O cell of the library.
+/// `io_cells` names a cell that is not in the libraries, or a supply pad that is not an I/O cell.
 pub const IO_UNKNOWN_CELL: Code = Code::error("PIN0051");
 /// `io_cells` names a cell for a role outside the candidates the library gives it.
 pub const IO_ROLE_MISMATCH: Code = Code::error("PIN0052");
@@ -381,7 +381,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: IO_UNKNOWN_CELL,
         summary: "`io_cells` names a cell that is no I/O cell",
-        explanation: "A cell named in `io_cells` is not in any library of the design, or is in one and is not an I/O cell (a cell with no pad, bond pad or corner marker). The message says which. Severity: error.",
+        explanation: "A cell named in `io_cells` is not in any library of the design, or is in one and is not an I/O cell (a cell with no pad, bond pad or corner marker) while the name is for a supply pad. A cell with no I/O marker at all may be named for the corner, the fillers or the bond pad: the file decides its role. The message says which. Severity: error.",
     },
     CodeInfo {
         code: IO_ROLE_MISMATCH,

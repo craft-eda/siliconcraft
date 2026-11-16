@@ -8,6 +8,7 @@ mod cts_build;
 mod execute;
 mod finish_decap_lef;
 mod finish_fillers;
+mod finish_io;
 mod finish_rows;
 mod flatten_sky130;
 mod flatten_writeback;
