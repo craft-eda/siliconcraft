@@ -8,14 +8,14 @@ sidebar:
 
 import GuideSection from "../../../../components/GuideSection.astro";
 
-The floorplan is the first physical step. `floorplan.init` sizes the core from the cells of the netlist and puts the die around it. It then cuts the core into placement rows and lays out the routing tracks. Placement, pins, the power grid and routing all build on this result.
+The floorplan is the first physical step: `floorplan.init` sizes the core from the cells of the netlist, puts the die around it, and then cuts the core into placement rows and lays out the routing tracks. Placement, pins, the power grid and routing all build on this result.
 
 ## Before you start
 
 <GuideSection id="before-you-start" written>
-You need a loaded library and a flat netlist. The netlist holds standard cells, and macros if the design has them. The examples on this page use the sky130 library `out/hd.sclib` and the netlist of [Getting started](/guide/getting-started/).
+You need a loaded library and a flat netlist of standard cells, plus the macros if the design has any. The examples on this page use the sky130 library `out/hd.sclib` and the netlist of [Getting started](/guide/getting-started/).
 
-Decide four values before you start. The command has no defaults for them:
+Decide four values before you start, because the command has no defaults for them:
 
 - the utilisation,
 - the aspect ratio,
@@ -31,9 +31,9 @@ Set the size of the core with two values:
 - `utilisation` is the share of the core that the cells fill. A lower value leaves more room for buffers and routing.
 - `aspect_ratio` is the height of the core over its width. `1.0` gives a square core.
 
-`floorplan.init` rounds both sides up to whole sites and whole rows. So the utilisation you get is a little lower than the one you ask for. `core_margin_um` adds space between the core and the die on each side.
+`floorplan.init` rounds both sides up to whole sites and whole rows, so the utilisation you get is a little lower than the one you ask for. `core_margin_um` adds space between the core and the die on each side.
 
-The rows fill the core from the bottom. Neighbouring rows alternate between `N` and `FS`, so they share their power rail. All rows use one site. If the library has more than one core site, choose one with `site`. The sky130 library has `unithd` and the double-height `unithddbl`, so the examples use `unithd`.
+The rows fill the core from the bottom and alternate between the orientations `N` and `FS`, so that neighbouring rows share their power rail. All rows use one site; if the library has more than one core site, choose it with `site`. The sky130 library has `unithd` and the double-height `unithddbl`, so the examples use `unithd`.
 
 This flow loads the library, reads the netlist and makes a floorplan at 50 % utilisation with a square core. `pins = "none"` leaves the I/O pins to the pin steps (see [I/O pins](/guide/floorplanning/io-pins/)):
 
@@ -136,15 +136,15 @@ To put macros where you want them, see [Macro placement](/guide/floorplanning/ma
 ## Set the routing tracks
 
 <GuideSection id="set-the-routing-tracks" written>
-A routing track is a line that a wire can run on. Each routing layer has tracks in x and in y, set by an offset and a pitch. By default, `floorplan.init` takes the pitch and offset of each layer from the technology LEF, and a note lists them. This default suits most designs.
+A routing track is a line that a wire can run on. Each routing layer has tracks in x and in y, set by an offset and a pitch. By default `floorplan.init` takes both from the technology LEF and lists them in a note, which suits most designs.
 
-The pin steps, the global router and the DEF writer all use the tracks. Change them before those steps.
+The pin steps, the global router and the DEF writer all use the tracks, so change them before those steps.
 </GuideSection>
 
 ### Change the tracks of a layer
 
 <GuideSection id="change-the-tracks-of-a-layer" written>
-Use `floorplan.tracks` to replace the tracks of some layers. Each rule sets the offset and the pitch of one layer, in microns, for x and y. The other layers keep their tracks. You can also give the same rules to `floorplan.init` as `tracks`. The [command reference](/reference/commands/floorplan-tracks/) shows where these values put the tracks.
+Use `floorplan.tracks` to replace the tracks of some layers while the other layers keep theirs. Each rule sets the offset and the pitch of one layer, in microns, for x and y. You can also give the same rules to `floorplan.init` as `tracks`. The [command reference](/reference/commands/floorplan-tracks/) shows where these values put the tracks.
 
 This flow adds one step that puts met2 on twice its LEF pitch:
 
@@ -210,7 +210,7 @@ Each pattern is one layer in one direction: the first track (`start`, in databas
 ## Sizing from the netlist
 
 <GuideSection id="sizing-from-the-netlist" written>
-You set the size of the core with the utilisation and the aspect ratio. The tool does not choose these values from the design, and it does not change the floorplan in later steps.
+You set the size of the core with the utilisation and the aspect ratio; the tool does not choose these values from the design, and it does not change the floorplan in later steps.
 </GuideSection>
 
 ## Reference
