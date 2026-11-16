@@ -14,11 +14,11 @@ use sc_drc::shape::rect;
 use sc_drc::{Class, Engine, Owner, Partition, Rule, Scope, Shape, Store, Tech};
 use sc_kernel::Job;
 use sc_route::access::{AccessVia, Piece};
-use sc_route::detailed::repair::RepairStop;
+use sc_route::detailed::repair::{RepairIter, RepairStop};
 use sc_route::detailed::strategy::{RipUp, TABLE};
 use sc_route::detailed::{
     DetailedInput, DetailedLayer, DetailedNet, DetailedOptions, DetailedResult, RoutedNet,
-    RoutedWire, Terminal, route, window_plan,
+    RoutedWire, Terminal, route, route_with, window_plan,
 };
 
 /// `m1` (horizontal), `m2` (vertical) and `m3` (horizontal) with cuts between, width 100, 1000 DBU
@@ -896,6 +896,34 @@ fn a_net_is_routed_again_up_to_the_limit_of_its_row_and_the_best_state_is_never_
         let first = rules_of(&t, &i, &pass(&i, &e, &base(0))).len() as u64;
         let best = r.repair.iterations[r.repair.best as usize].violations;
         assert!(best <= first, "gap_hops {gap_hops}: {best} of {first}");
+    }
+}
+
+#[test]
+fn each_iteration_is_handed_over_when_it_ends_with_the_counts_of_the_report() {
+    let (i, t) = scatter();
+    let e = store_of(t, Vec::new());
+    let o = DetailedOptions {
+        window_cost: 30,
+        window_min: 1,
+        ..cheap(8)
+    };
+    let mut seen: Vec<(u32, u32, u32, u64, RepairIter)> = Vec::new();
+    let r = route_with(&i, e, &o, &Job::default(), &Live::none(), &mut |d| {
+        seen.push((d.iter.iteration, d.row, d.clip_size, d.pops, d.iter.clone()));
+    })
+    .unwrap();
+    let rep = &r.repair;
+    assert!(rep.iterations.len() > 2, "{rep:?}");
+    assert_eq!(seen.len(), rep.iterations.len());
+    for (k, (iter, row, size, pops, it)) in seen.iter().enumerate() {
+        assert_eq!(*iter as usize, k);
+        assert_eq!(*row, *iter);
+        assert_eq!(*it, rep.iterations[k]);
+        assert_eq!(*pops, rep.pops[k]);
+        if k > 0 {
+            assert!(*size > 0, "{size}");
+        }
     }
 }
 

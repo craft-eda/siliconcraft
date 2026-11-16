@@ -155,6 +155,24 @@ pub struct RepairIter {
     pub moved: u64,
 }
 
+/// One finished iteration, handed to the caller of the repair when the iteration ends (the report
+/// holds the same counts at the end of the run).
+#[derive(Clone, Copy, Debug)]
+pub struct IterDone<'a> {
+    /// The counts of the iteration.
+    pub iter: &'a RepairIter,
+    /// The row of the strategy table the iteration ran (0 for the first pass).
+    pub row: u32,
+    /// The side of a clip in `GCell`s (0 for the first pass).
+    pub clip_size: u32,
+    /// The states the searches of the iteration expanded.
+    pub pops: u64,
+    /// The busy time of the clips in nanoseconds, summed over the threads.
+    pub busy_ns: u64,
+    /// The wall time of the iteration in nanoseconds (0 for the first pass).
+    pub wall_ns: u64,
+}
+
 /// Why the repair stopped.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RepairStop {
@@ -3601,6 +3619,7 @@ impl Repair<'_> {
         routes: Vec<RoutedNet>,
         job: &Job,
         phases: &Phased,
+        on_iter: &mut dyn FnMut(&IterDone<'_>),
     ) -> Result<Repaired, Diagnostic> {
         let (kit, input, o) = (self.kit, self.input, self.options);
         let on = o.access_points && o.repair_access;
@@ -3672,6 +3691,14 @@ impl Repair<'_> {
         report
             .iterations
             .push(count(cur.per_rule, 0, wire_dbu, n_vias));
+        on_iter(&IterDone {
+            iter: &report.iterations[0],
+            row: 0,
+            clip_size: 0,
+            pops: 0,
+            busy_ns: 0,
+            wall_ns: 0,
+        });
         let mut best = (report.iterations[0].violations, 0u32);
         // The routes of the best state; the first pass to begin with.
         let mut best_routes: Vec<RoutedNet> = routes;
@@ -3692,6 +3719,11 @@ impl Repair<'_> {
             let Some(row) = strategy::row_of(k) else {
                 break;
             };
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "the wall time of an iteration goes to a metric and never to a result"
+            )]
+            let started = std::time::Instant::now();
             let viols: &[Violation] = &cur.list;
             if viols.is_empty() {
                 report.stop = RepairStop::Clean;
@@ -4114,6 +4146,16 @@ impl Repair<'_> {
             report.pops.push(pops_it);
             report.busy_ns.push(busy_it);
             report.stop_iteration = k;
+            if let Some(it) = report.iterations.last() {
+                on_iter(&IterDone {
+                    iter: it,
+                    row: k,
+                    clip_size: size,
+                    pops: pops_it,
+                    busy_ns: busy_it,
+                    wall_ns: u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX),
+                });
+            }
             if total < best.0 {
                 best = (total, k);
                 phases.serial("best", || {

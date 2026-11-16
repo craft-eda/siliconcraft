@@ -118,6 +118,78 @@ fn the_kept_iteration_of_the_repair_counts_what_the_step_reports() {
     }
 }
 
+#[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "counts of a small test design"
+)]
+fn each_iteration_of_the_repair_records_one_set_of_metrics_in_order() {
+    let (mut ctx, out) = routed();
+    let (_, metrics) = ctx.env.events.take_sorted();
+    let names = [
+        "violations",
+        "row",
+        "rip_mode",
+        "clip_size",
+        "windows",
+        "colours",
+        "ripped",
+        "refused_work",
+        "failed_searches",
+        "clips_run",
+        "refused",
+        "pops",
+        "busy_ns",
+        "wall_ns",
+        "wire_dbu",
+        "vias",
+    ];
+    let of = |n: &str, i: u32| -> Vec<f64> {
+        metrics
+            .iter()
+            .filter(|m| m.name == format!("route.detailed.repair.{n}") && m.iter == Some(i))
+            .map(|m| m.value)
+            .collect()
+    };
+    let iters: Vec<u32> = metrics
+        .iter()
+        .filter(|m| m.name == "route.detailed.repair.violations")
+        .filter_map(|m| m.iter)
+        .collect();
+    // One violations metric per iteration, in order, from the first pass on.
+    assert_eq!(iters, (0..iters.len() as u32).collect::<Vec<_>>());
+    for &i in &iters {
+        for n in names {
+            assert_eq!(of(n, i).len(), 1, "{n} of iteration {i}");
+        }
+        assert_eq!(of("row", i), [f64::from(i)]);
+    }
+    assert_eq!(of("windows", 0), [0.0]);
+    assert_eq!(of("clip_size", 0), [0.0]);
+    // The metrics of an iteration come before the ones of the next, as the iterations end.
+    let at = |i: u32| {
+        metrics
+            .iter()
+            .position(|m| m.name == "route.detailed.repair.violations" && m.iter == Some(i))
+            .unwrap()
+    };
+    assert!(iters.windows(2).all(|w| at(w[0]) < at(w[1])));
+    let kept = metrics
+        .iter()
+        .find(|m| m.name == "route.detailed.repair.kept_iteration")
+        .unwrap()
+        .value;
+    assert_eq!(
+        of("violations", kept as u32)[0],
+        out["violations"].as_f64().unwrap()
+    );
+    if iters.len() > 1 {
+        assert!(of("windows", 1)[0] >= 1.0);
+        assert!(of("clip_size", 1)[0] >= 1.0);
+    }
+}
+
 /// The violations after each pass are the ones the repair counted, keyed by the number of the
 /// pass; the wire and vias of each layer are those of the stored wiring.
 #[test]

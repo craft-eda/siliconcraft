@@ -24,10 +24,11 @@ use sc_kernel::Ctx;
 use sc_route::access::{AccessOptions, AccessResult, NO_VIA, Selection, analyse};
 use sc_route::codes::REPAIR_STOP;
 use sc_route::codes::{NO_GUIDES, NO_TRACKS, OPEN_NETS, WIRED_ALREADY};
-use sc_route::detailed::repair::{RepairReport, RepairStop};
+use sc_route::detailed::repair::{IterDone, RepairReport, RepairStop};
+use sc_route::detailed::strategy::RipUp;
 use sc_route::detailed::{
     DetailedInput, DetailedLayer, DetailedNet, DetailedOptions, DetailedResult, Effort, Terminal,
-    route,
+    route_with,
 };
 use sc_route::{RouteDetailedKnobs, RoutePinAccessKnobs};
 use schemars::JsonSchema;
@@ -429,6 +430,49 @@ fn grid_patterns(v: &[i32]) -> Vec<(i32, u32, i32)> {
 /// The violations after each pass by the 1-based number of the pass: the repair iterations (0 is
 /// the first pass), or the first pass alone with the final count `last` when the repair did not
 /// run.
+/// The metrics `route.detailed.repair.*` of one finished iteration of the repair, tagged with the
+/// iteration, recorded when the iteration ends so the stream shows them while the step runs.
+/// `row` is the row of the strategy table, `rip_mode` the mode of the row (0 `drc`, 1 `neardrc`,
+/// 2 `all`; 0 for the first pass), `clip_size` the side of a clip in `GCell`s, `busy_ns` the CPU
+/// time of the clips summed over the threads and `wall_ns` the wall time of the iteration.
+#[allow(clippy::cast_precision_loss, reason = "counts")]
+fn emit_iteration(ev: &mut sc_api::event::EventBuf, d: &IterDone<'_>) {
+    let it = d.iter;
+    let tag = Some(it.iteration);
+    let mode = match it.mode {
+        None | Some(RipUp::Drc) => 0,
+        Some(RipUp::NearDrc) => 1,
+        Some(RipUp::All) => 2,
+    };
+    for (n, v) in [
+        ("route.detailed.repair.violations", it.violations),
+        ("route.detailed.repair.row", u64::from(d.row)),
+        ("route.detailed.repair.rip_mode", mode),
+        ("route.detailed.repair.clip_size", u64::from(d.clip_size)),
+        ("route.detailed.repair.windows", it.windows),
+        ("route.detailed.repair.colours", it.colours),
+        ("route.detailed.repair.ripped", it.ripped),
+        ("route.detailed.repair.refused_work", it.refused_work),
+        ("route.detailed.repair.failed_searches", it.failed_searches),
+        ("route.detailed.repair.clips_run", it.clips_run),
+        ("route.detailed.repair.refused", it.refused),
+        ("route.detailed.repair.pops", d.pops),
+        ("route.detailed.repair.busy_ns", d.busy_ns),
+        ("route.detailed.repair.wall_ns", d.wall_ns),
+        ("route.detailed.repair.wire_dbu", it.wire_dbu),
+        ("route.detailed.repair.vias", it.vias),
+    ] {
+        ev.metric(tag, n, v as f64);
+    }
+    for (rule, n) in &it.rules {
+        ev.metric(
+            tag,
+            &format!("route.detailed.repair.{}", rule.name()),
+            *n as f64,
+        );
+    }
+}
+
 /// The counters of a phase as metrics `route.detailed.ctr.<phase>.*` (times in nanoseconds; the
 /// percentiles of a histogram are the low end of their bucket, within an eighth above 16).
 #[allow(clippy::cast_precision_loss, reason = "counts")]
@@ -831,7 +875,10 @@ params = { }
             gap_hops: knobs.gap_hops,
             iterations: last_row,
         };
-        let r = route(&input, store, &o, &ctx.env.job, &ctx.env.live)?;
+        let events = &mut ctx.env.events;
+        let r = route_with(&input, store, &o, &ctx.env.job, &ctx.env.live, &mut |d| {
+            emit_iteration(events, d);
+        })?;
         for n in &r.notes {
             ctx.env.emit(n.clone());
         }
@@ -952,48 +999,6 @@ params = { }
                 ),
             ] {
                 ev.metric(None, n, v as f64);
-            }
-            for it in &r.repair.iterations {
-                let tag = Some(it.iteration);
-                for (n, v) in [
-                    ("route.detailed.repair.violations", it.violations),
-                    ("route.detailed.repair.windows", it.windows),
-                    ("route.detailed.repair.colours", it.colours),
-                    ("route.detailed.repair.ripped", it.ripped),
-                    ("route.detailed.repair.refused_work", it.refused_work),
-                    ("route.detailed.repair.failed_searches", it.failed_searches),
-                    ("route.detailed.repair.clips_run", it.clips_run),
-                    ("route.detailed.repair.failed_searches", it.failed_searches),
-                    ("route.detailed.repair.clips_run", it.clips_run),
-                    ("route.detailed.repair.refused", it.refused),
-                    (
-                        "route.detailed.repair.pops",
-                        r.repair
-                            .pops
-                            .get(it.iteration as usize)
-                            .copied()
-                            .unwrap_or(0),
-                    ),
-                    (
-                        "route.detailed.repair.busy_ns",
-                        r.repair
-                            .busy_ns
-                            .get(it.iteration as usize)
-                            .copied()
-                            .unwrap_or(0),
-                    ),
-                    ("route.detailed.repair.wire_dbu", it.wire_dbu),
-                    ("route.detailed.repair.vias", it.vias),
-                ] {
-                    ev.metric(tag, n, v as f64);
-                }
-                for (rule, n) in &it.rules {
-                    ev.metric(
-                        tag,
-                        &format!("route.detailed.repair.{}", rule.name()),
-                        *n as f64,
-                    );
-                }
             }
         }
         #[allow(clippy::cast_precision_loss, reason = "KiB counts")]

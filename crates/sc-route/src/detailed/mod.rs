@@ -531,13 +531,29 @@ pub fn window_plan(
 /// # Errors
 /// `KRN0003` when `job` is cancelled, `RTE0020` or `RTE0021` for a library without what the search
 /// needs.
-#[allow(clippy::too_many_lines, reason = "the phases of a pass in order")]
 pub fn route(
     input: &DetailedInput,
     store: Store,
     options: &DetailedOptions,
     job: &Job,
     live: &Live,
+) -> Result<DetailedResult, Diagnostic> {
+    route_with(input, store, options, job, live, &mut |_| {})
+}
+
+/// [`route`] with `on_iter`, called from the serial part of the repair when each iteration ends
+/// (the first pass is iteration 0): one call per iteration, in order, at any thread count.
+///
+/// # Errors
+/// As [`route`].
+#[allow(clippy::too_many_lines, reason = "the phases of a pass in order")]
+pub fn route_with(
+    input: &DetailedInput,
+    store: Store,
+    options: &DetailedOptions,
+    job: &Job,
+    live: &Live,
+    on_iter: &mut dyn FnMut(&repair::IterDone<'_>),
 ) -> Result<DetailedResult, Diagnostic> {
     // The search memories of the windows are freed when the step ends, however it ends.
     let _release = window::release_at_end();
@@ -770,7 +786,7 @@ pub fn route(
         } else {
             swap_access_vias(&mut fixed, orig, &picks, &phases);
         }
-        let (kept, terms, rep) = r.run(&tech_arc, fixed, routes, job, &phases)?;
+        let (kept, terms, rep) = r.run(&tech_arc, fixed, routes, job, &phases, on_iter)?;
         routes = kept;
         final_terms = terms;
         report = rep;
