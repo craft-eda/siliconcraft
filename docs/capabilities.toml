@@ -727,8 +727,8 @@ name = "Power grid synthesis (rings, stripes, rails, via arrays)"
 need = "Generate the power grid"
 reference = "pdn"
 status = "done"
-issues = [75, 215]
-note = "`floorplan.supply_nets` and the `floorplan.pdn` commands (strategies, execution, check, removal), sc-floorplan: rails on one or more layers, straps, connections per layer pair, generated and given stacked vias; no rings or macro connections; design rules of the shapes by `route.check`"
+issues = [75, 215, 1285]
+note = "`floorplan.supply_nets` and the `floorplan.pdn` commands (strategies, execution, check, removal), sc-floorplan: rails on one or more layers, straps, connections per layer pair, generated and given stacked vias, a core ring on two layers and straps from its bands to the pin shapes of the core supply pads (rerun with `replace`, checked by `floorplan.pdn_check`); no macro connections; design rules of the shapes by `route.check`"
 
 [[capability]]
 guide = "finishing/taps-end-caps-and-fillers#well-taps-and-end-caps"

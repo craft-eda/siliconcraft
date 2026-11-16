@@ -23,7 +23,7 @@ The wiring of `NETS` and `SPECIALNETS`, the `VIAS` section and `GCELLGRID` are r
 
 `special_via_form` of `io.write_def` picks the form of the vias in special wiring: `via` (the default) writes `+ VIA name [orient] ( x y )`, `path` writes each via as a point of a routed path on its bottom layer, `NEW layer width + SHAPE shape ( x y ) name`. Both are DEF 5.8, both are read, and both make the same rows.
 
-The writer writes each route row as its own statement with its status: regular rows in `NETS`, special rows in a `SPECIALNETS` entry of the net. DEF 5.8 cannot give a regular wire a width other than the default of its layer (`DEF0217`); DEF 6.0 has no `NOSHIELD` (`DEF0218`), and no version has a path of zero length (`DEF0219`) or a row on a net that is not live (`DEF0210`).
+The writer writes each route row as its own statement with its status: regular rows in `NETS`, special rows in a `SPECIALNETS` entry of the net. The power grid writes its shapes with the uses `FOLLOWPIN`, `STRIPE`, `RING` (the core ring) and `IOWIRE` (the straps from the ring to the core supply pads); the ring and the straps are on the nets of the ring cells (`VDD`, `VSS`), so one entry of such a net holds the pins of the grid cells, the pins of the pad cells and all of its wiring. DEF 5.8 cannot give a regular wire a width other than the default of its layer (`DEF0217`); DEF 6.0 has no `NOSHIELD` (`DEF0218`), and no version has a path of zero length (`DEF0219`) or a row on a net that is not live (`DEF0210`).
 
 ## Round trip
 
