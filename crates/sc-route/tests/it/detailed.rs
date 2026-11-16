@@ -708,7 +708,7 @@ fn the_repair_clears_a_short_the_first_pass_left() {
     assert_eq!(last.violations, 0);
     assert_eq!(rep.best, last.iteration);
     assert!(rep.iterations[1].ripped >= 1, "{rep:?}");
-    assert_eq!(rep.iterations[1].failed, 0);
+    assert_eq!(rep.iterations[1].failed_searches, 0);
     // Wire and vias as the routes have them.
     let wire: i32 = r.routes.iter().map(length).sum();
     let vias: usize = r.routes.iter().map(|x| x.vias.len()).sum();
@@ -2244,6 +2244,17 @@ fn the_end_game_is_the_same_at_any_thread_count() {
         "{clash:?}"
     );
     assert!(!one.2[0].clash && !one.2[1].clash, "{:?}", one.2);
+    // The clips that ran are windows of the end game, and the work given back is part of the work
+    // done; the search runs no clip.
+    for x in &clash {
+        assert!(x.clips_run >= 1 && x.clips_run <= x.windows, "{x:?}");
+        assert!(x.refused_work <= x.ripped, "{x:?}");
+    }
+    assert!(
+        one.2.iter().filter(|x| !x.clash).all(|x| x.clips_run == 0),
+        "{:?}",
+        one.2
+    );
     assert_eq!(one.1, Vec::<u32>::new());
     assert_eq!(one, at(2));
     assert_eq!(one, at(8));

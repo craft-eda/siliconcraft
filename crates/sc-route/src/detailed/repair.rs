@@ -177,8 +177,13 @@ pub struct RepairIter {
     pub escalated: u64,
     /// The nets ripped up, counted per window.
     pub ripped: u64,
-    /// The ripped nets whose search failed, or whose window kept its old metal.
-    pub failed: u64,
+    /// The nets whose work a window that kept its old metal gave back (in the end game the nets
+    /// the refused clips searched).
+    pub refused_work: u64,
+    /// The searches that found no path.
+    pub failed_searches: u64,
+    /// The end game: the clips that ran, that is the windows with a net to route.
+    pub clips_run: u64,
     /// The windows that gave their old metal back: they did not own fewer violations after the
     /// queue.
     pub kept: u64,
@@ -3661,13 +3666,16 @@ impl Repair<'_> {
                         if *kept {
                             stat.kept += 1;
                         }
-                        stat.failed += failed;
+                        stat.failed_searches += failed;
                         if clash {
+                            if !ps.is_empty() {
+                                stat.clips_run += 1;
+                            }
                             // The members searched, and those whose work a refused clip gave
                             // back.
                             stat.ripped += clip.searched;
                             if *kept {
-                                stat.failed += clip.searched;
+                                stat.refused_work += clip.searched;
                             }
                         }
                         stat.clip_first += clip.first;
@@ -3691,7 +3699,7 @@ impl Repair<'_> {
                                 (w.clone(), v.clone(), a.clone())
                             } else {
                                 if *kept && !clash {
-                                    stat.failed += 1;
+                                    stat.refused_work += 1;
                                 }
                                 (p.inside.clone(), p.inside_vias.clone(), p.access.clone())
                             };
@@ -3793,7 +3801,9 @@ impl Repair<'_> {
             it.colours = stat.colours;
             it.escalated = stat.escalated;
             it.ripped = stat.ripped;
-            it.failed = stat.failed;
+            it.refused_work = stat.refused_work;
+            it.failed_searches = stat.failed_searches;
+            it.clips_run = stat.clips_run;
             it.kept = stat.kept;
             it.most_tries = stat.most_tries;
             it.moved = stat.moved;
