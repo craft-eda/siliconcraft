@@ -385,7 +385,7 @@ impl Live {
         let sized = values.len() <= MAX_FIELDS
             && labels.is_none_or(|l| l.len() <= MAX_FIELDS)
             && values.iter().all(|v| v.is_finite());
-        let labelled = labels.is_some() == matches!(kind.detail, Detail::Bars { labels: None });
+        let labelled = labels.is_some() == matches!(kind.detail, Detail::Bars { labels: None, .. });
         let recording = self.recording("sc::detail");
         if let (Some(inner), false, true) = (&self.inner, sized && labelled, recording) {
             Self::bad_event(inner, "sc::detail", kind);
@@ -624,7 +624,12 @@ mod tests {
     };
     const BARS_KIND: Kind = Kind {
         name: "bars_loop",
-        detail: Detail::Bars { labels: None },
+        detail: Detail::Bars {
+            title: "bars",
+            subtitle: "",
+            legend: "",
+            labels: None,
+        },
         ..KIND
     };
 

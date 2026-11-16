@@ -67,21 +67,57 @@ pub struct Cadence {
     pub headline_change: Option<f64>,
 }
 
-/// Extra detail that a loop emits with its rows.
+/// Extra detail that a loop emits with its rows. The terminal draws it as a widget with a bold
+/// `title`, a dim `subtitle` after it and a dim `legend` line under the bars; `subtitle` and
+/// `legend` may be empty. Labels write a minus sign as U+2212, as the table does.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Detail {
     /// No detail.
     None,
     /// A histogram with fixed bin labels.
     Histogram {
+        /// Name of the widget.
+        title: &'static str,
+        /// What the bins count, shown after the title; may be empty.
+        subtitle: &'static str,
+        /// A legend line; may be empty.
+        legend: &'static str,
         /// Labels of the bins.
         labels: &'static [&'static str],
     },
     /// Bars. With `labels: None` the labels come with each `detail` event.
     Bars {
+        /// Name of the widget.
+        title: &'static str,
+        /// What the bars show, shown after the title; may be empty.
+        subtitle: &'static str,
+        /// A legend line; may be empty.
+        legend: &'static str,
         /// Fixed labels of the bars, if any.
         labels: Option<&'static [&'static str]>,
     },
+}
+
+impl Detail {
+    /// The title, subtitle and legend of the widget; all empty for [`Detail::None`].
+    #[must_use]
+    pub const fn text(&self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Detail::None => ("", "", ""),
+            Detail::Histogram {
+                title,
+                subtitle,
+                legend,
+                ..
+            }
+            | Detail::Bars {
+                title,
+                subtitle,
+                legend,
+                ..
+            } => (title, subtitle, legend),
+        }
+    }
 }
 
 /// The schema of one kind of loop row.
@@ -269,5 +305,33 @@ mod tests {
         assert_eq!(find_kind(&[TEST_KIND], "test_loop"), Some(&TEST_KIND));
         assert_eq!(find_kind(&[TEST_KIND], "other"), None);
         assert_eq!(kind("missing"), None);
+    }
+
+    #[test]
+    fn a_detail_has_a_title_a_subtitle_and_a_legend() {
+        assert_eq!(Detail::None.text(), ("", "", ""));
+        let h = Detail::Histogram {
+            title: "slack",
+            subtitle: "endpoints by WNS ns",
+            legend: "",
+            labels: &["a"],
+        };
+        assert_eq!(h.text(), ("slack", "endpoints by WNS ns", ""));
+        let b = Detail::Bars {
+            title: "moves",
+            subtitle: "",
+            legend: "per kind",
+            labels: None,
+        };
+        assert_eq!(b.text(), ("moves", "", "per kind"));
+        for k in KINDS {
+            if k.detail != Detail::None {
+                assert!(
+                    !k.detail.text().0.is_empty(),
+                    "{} has no detail title",
+                    k.name
+                );
+            }
+        }
     }
 }
