@@ -378,30 +378,32 @@ At 1500 and 2000 conflicts the flat view has no refusal, the per-module view sti
 
 **Decision.** With `hier.mode = flat` the step `synth.inline` (after `synth.remove_unread`, before `synth.logic_opt`) replaces the Bit IR by one module: the top with every instance copied into it. Every later step then sees one body: the window planner above cuts across the former module boundaries and the mapper covers one module. `flat` is the default; under `keep` the step copies nothing and reports `inlined = false`, and every per-module step (the jobs of each module, the map of each module, the buffering) works as before. The window planner runs whenever the mode is `flat`, whatever `logic_opt.windows` says, because a flat body is one big job and a job that is refused would otherwise keep its logic with nothing to cut it into pieces; `logic_opt.windows` stays the switch of the planner under `keep`. The gap to the whole design that the section "Sweeping and the gap to the whole design" measures is what this view lets the jobs see.
 
-**Why flat is the default.** `bench corpus synth` (sky130, `--buffering off`, `--threads 8`, `--jobs 2`, CPU limit 20,000 s for the flow, one run each, the load average of the host varied between 5 and 45) on the corpus of 21 variants up to 5M cells, per module (`hier.mode = keep`) and flat. Area is of the written netlist with every instance counted. The logic optimisation checks its answers by simulation in both runs (`logic_opt.check`); the final `synth.check` is the proof of the netlist. No output of any check was different, in either mode.
+**Why flat is the default.** `bench corpus synth` (sky130, `--buffering off`, `--threads 8`, `--jobs 2`, CPU limit 20,000 s for the flow, one run each, the load average of the host varied between 5 and 45) on the corpus of 21 variants up to 5M cells, per module (`hier.mode = keep`) and flat. The logic optimisation checks its answers by simulation in both runs (`logic_opt.check`); the final `synth.check` is the proof of the netlist. No output of any check was different, in either mode.
 
-| Variant | Per module area (um2) | Flat area (um2) | Flat against per module | Unproved outputs, per module | Unproved outputs, flat | Final check, flat |
-|---|---|---|---|---|---|---|
-| `ara.default` | 6,843,159 | 6,232,042 | -8.93 % | 0 | 0 | ok |
-| `cheshire.default` | 5,824,561 | 5,600,880 | -3.84 % | 22 | 45 | ok |
-| `cv32e40p.default` | 168,122 | 156,837 | -6.71 % | 0 | 0 | ok |
-| `cva6.default` | 1,854,404 | 1,746,389 | -5.82 % | 22 | 47 | ok |
-| `cvfpu.fp32_fma` | 30,308 | 30,449 | +0.47 % | 0 | 0 | ok |
-| `cvfpu.full` | 1,268,057 | 1,007,267 | -20.57 % | 0 | 0 | ok |
-| `ibex.minimal` | 120,594 | 116,129 | -3.70 % | 0 | 0 | ok |
-| `ibex.full` | 2,365,361 | 2,535,706 | +7.20 % | 0 | 0 | ok |
-| `ita.default` | 4,537,038 | 4,403,045 | -2.95 % | 6 | 270 | ok |
-| `mempool.minpool` | 7,336,015 | 7,580,545 | +3.33 % | 0 | 0 | ok |
-| `nvdla.top` | 6,739,038 | 5,381,925 | -20.14 % | 0 | 16 | ok |
-| `opope.default` | 3,206,225 | 3,058,983 | -4.59 % | 0 | 0 | ok |
-| `pulp_c910.default` | 7,584,629 | 6,744,330 | -11.08 % | 0 | 0 | ok |
-| `redmule.default` | 58,809,435 | 54,773,812 | -6.86 % | 0 | - | not finished |
-| `serial_link.default` | 100,454 | 98,258 | -2.19 % | 0 | 0 | ok |
-| `snitch_cluster.minimal` | 9,073,632 | 8,286,557 | -8.67 % | 0 | 532 | ok |
-| `snitch_cluster.default` | 21,375,236 | 18,949,295 | -11.35 % | 0 | - | CPU limit of the flow |
-| `snitch_cluster.default_latch` | 20,891,235 | 18,469,989 | -11.59 % | 0 | - | not finished |
+| Variant | Per module area (um2) | Flat area (um2) | Flat against per module | Per module cells / flops / pins | Flat cells / flops / pins | Unproved, per module | Unproved, flat | Final check, flat |
+|---|---|---|---|---|---|---|---|---|
+| `ara.default` | 6,923,846 | 6,232,042 | -9.99 % | 940,655 / 65,353 / 3,803,528 | 812,282 / 63,238 / 3,067,370 | 0 | 0 | ok |
+| `cheshire.default` | 6,000,616 | 5,600,880 | -6.66 % | 690,088 / 113,477 / 3,124,496 | 617,162 / 111,661 / 2,376,156 | 22 | 45 | ok |
+| `cv32e40p.default` | 168,070 | 156,837 | -6.68 % | 21,219 / 2,130 / 90,264 | 19,443 / 2,129 / 75,742 | 0 | 0 | ok |
+| `cva6.default` | 1,853,563 | 1,746,389 | -5.78 % | 229,829 / 24,722 / 1,020,511 | 214,267 / 24,535 / 824,915 | 22 | 47 | ok |
+| `cvfpu.fp32_fma` | 30,300 | 30,449 | +0.49 % | 4,658 / 0 / 16,867 | 4,831 / 0 / 16,852 | 0 | 0 | ok |
+| `cvfpu.full` | 1,267,442 | 1,007,267 | -20.53 % | 192,341 / 6,242 / 820,450 | 147,534 / 5,255 / 555,903 | 0 | 0 | ok |
+| `ibex.minimal` | 120,471 | 116,129 | -3.60 % | 13,903 / 1,968 / 62,452 | 13,655 / 1,967 / 53,541 | 0 | 0 | ok |
+| `ibex.full` | 2,567,940 | 2,535,706 | -1.26 % | 294,946 / 63,515 / 1,116,213 | 292,388 / 63,440 / 1,079,261 | 0 | 0 | ok |
+| `ita.default` | 4,538,204 | 4,403,045 | -2.98 % | 453,679 / 33,479 / 1,720,277 | 473,982 / 33,239 / 1,717,279 | 6 | 270 | ok |
+| `mempool.minpool` | 8,250,933 | 7,580,545 | -8.12 % | 938,594 / 133,195 / 4,718,069 | 841,405 / 128,979 / 3,238,041 | 0 | 0 | ok |
+| `nvdla.top` | 6,725,742 | 5,381,925 | -19.98 % | 606,673 / 143,985 / 2,712,510 | 487,096 / 111,383 / 1,868,537 | 0 | 16 | ok |
+| `opope.default` | 3,204,127 | 3,058,983 | -4.53 % | 388,761 / 44,708 / 1,539,598 | 375,102 / 43,811 / 1,386,891 | 0 | 0 | ok |
+| `pulp_c910.default` | 7,577,708 | 6,744,330 | -11.00 % | 921,762 / 92,337 / 4,375,560 | 803,450 / 92,206 / 3,422,612 | 0 | 0 | ok |
+| `redmule.default` | 58,782,166 | 54,773,812 | -6.82 % | 5,427,899 / 700,815 / 23,999,465 | 7,224,915 / 679,435 / 28,790,550 | 0 | - | not finished |
+| `serial_link.default` | 100,405 | 98,258 | -2.14 % | 9,783 / 2,279 / 43,734 | 10,014 / 2,273 / 38,280 | 0 | 0 | ok |
+| `snitch_cluster.minimal` | 9,228,694 | 8,286,557 | -10.21 % | 1,054,202 / 213,064 / 4,624,106 | 908,557 / 200,986 / 3,429,440 | 0 | 532 | ok |
+| `snitch_cluster.default` | 21,524,385 | 18,949,295 | -11.96 % | 2,691,159 / 294,616 / 11,670,180 | 2,303,873 / 285,429 / 8,848,720 | 0 | - | CPU limit of the flow |
+| `snitch_cluster.default_latch` | 21,040,317 | 18,469,989 | -12.22 % | 2,644,656 / 268,120 / 11,475,150 | 2,254,147 / 258,933 / 8,629,459 | 0 | 0 | ok |
+| `spi_host.default` | 199,488 | 194,987 | -2.26 % | 23,692 / 5,273 / 89,254 | 23,151 / 5,267 / 83,375 | 0 | 0 | ok |
+| `cva6.narrow` | 1,853,563 | 1,746,389 | -5.78 % | 229,829 / 24,722 / 1,024,311 | 214,267 / 24,535 / 824,915 | 22 | 47 | ok |
 
-Flat is smaller on 15 of the 18 variants shown (2 % to 21 %), and larger on `ibex.full` (+7.2 %), `mempool.minpool` (+3.3 %, 128,979 flops against 110,462) and `cvfpu.fp32_fma` (+0.47 %). Issue #1383 tracks those three. The unproved outputs of the final check are higher flat on the five variants that have any (45, 47, 270, 16 and 532 flat against 22, 22, 6, 0 and 0 per module): they are the start of the equivalence work and are tracked in #1384, with the flat final check of `snitch_cluster.default`, which reached the CPU limit of the flow (20,001 CPU s in all; `synth.remove_unread` took 9,837 CPU s of it, the final check the rest) and so has no verdict. The run ends at a CPU limit, not at a difference. Its map result is final. Per-module runs of the same variants take 5 to 1,527 CPU s in the whole flow; flat takes up to 9,315 CPU s (`redmule.default`, 5.4M cells per module and 7.2M flat, 17 GiB at the map).
+Flat is smaller on 19 of the 20 variants (1.3 % to 21 %) and larger only on `cvfpu.fp32_fma` (+0.49 %, 4,831 cells against 4,658 and no register). Area, cells, flops and pins are those of the netlist after `synth.map` with every instance counted, for both modes. The unproved outputs of the final check are higher flat on the five variants that have any (45, 47, 270, 16 and 532 flat against 22, 22, 6, 0 and 0 per module): they are the start of the equivalence work and are tracked in #1384, with the flat final check of `snitch_cluster.default`, which reached the CPU limit of the flow (20,001 CPU s in all; `synth.remove_unread` took 9,837 CPU s of it, the final check the rest) and so has no verdict. The run ends at a CPU limit, not at a difference. Its map result is final. Per-module runs of the same variants take 5 to 1,527 CPU s in the whole flow; flat takes up to 9,315 CPU s (`redmule.default`: 5.4M cells per module and 7.2M flat, 17 GiB at the map, final check not finished when the table was made).
 
 **The copy.** It is `sc_bit::flat::FlatPlan`: one node, register, cell and fixed cell per occurrence, no instance; the name of a register or fixed cell is the instance path, a `/` and its name in its module. An occurrence is one instance in the tree of the top: the top is occurrence 0, the others follow depth first in the order of the instance rows, as in the hierarchy record. The rows of the flat body follow from the occurrences alone: node 0, the inputs of the top, then for each occurrence its gates and registers in the node order of its module and the outputs of its cells in cell order. The first row of an occurrence in each table (nodes, registers, cells, cell input literals, master pins) is a prefix sum of the sizes of the occurrences before it, so a row is a function of its occurrence and its place in the module. A literal of a callee is followed through the bindings (an input is the literal on the pin of its instance in the parent, an output of an instance is the driver of the output port of the callee) to the node that holds its value, with the complement of the bindings; the walk keeps a counter and nothing else, and a chain longer than the number of ports of the tree is a loop. The flat node of an XOR holds the XOR of the nodes its operands name, so the node of the source differs by the complements of the operands; the polarity of each XOR is found once, in a parallel breadth-first pass over the nodes that also finds a loop through the ports of instances, and applied to every literal that reads the node.
 
