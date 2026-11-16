@@ -263,6 +263,28 @@ pub const IO_RING_USE: Code = Code::error("FLP0130");
 pub const IO_RING_NET_SIGNAL: Code = Code::error("FLP0131");
 /// A ring net is a supply net of the power grid of the other polarity.
 pub const IO_RING_NET_POLARITY: Code = Code::error("FLP0132");
+/// A side of the core ring leaves the die or the coordinate range.
+pub const RING_OFF_DIE: Code = Code::error("FLP0133");
+/// A side of the core ring meets a blockage or a cell.
+pub const RING_BLOCKED: Code = Code::error("FLP0134");
+/// The strategy of pad straps has no core supply pad of its nets.
+pub const PAD_STRAP_NO_PADS: Code = Code::error("FLP0135");
+/// A core supply pad has no pin on the net of its role.
+pub const PAD_NO_PIN: Code = Code::error("FLP0136");
+/// A pin of a core supply pad has no shape a strap can start on.
+pub const PAD_NO_SHAPE: Code = Code::error("FLP0137");
+/// There is no core ring band of the net on the side of the pad.
+pub const PAD_STRAP_NO_RING: Code = Code::error("FLP0138");
+/// A pad strap meets a blockage or a shape of another net.
+pub const PAD_STRAP_BLOCKED: Code = Code::error("FLP0139");
+/// A core supply pad does not reach the core grid.
+pub const PAD_UNREACHED: Code = Code::error("FLP0140");
+/// A pad strap touches no pad pin or no ring of its net.
+pub const PAD_STRAP_OPEN: Code = Code::error("FLP0141");
+/// A core ring does not close.
+pub const RING_OPEN: Code = Code::error("FLP0142");
+/// The net of a core supply pad is not a supply net of the right polarity.
+pub const PAD_NET_POLARITY: Code = Code::error("FLP0143");
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -894,5 +916,60 @@ pub const CODES: &[CodeInfo] = &[
         code: IO_RING_NET_POLARITY,
         summary: "a ring net is a supply net of the power grid of the other polarity",
         explanation: "A ring net with power pins is the ground net of `floorplan.supply_nets`, or the reverse; the writers join by name, so the power grid and the ring would short a power rail and a ground rail. The message names the net and both polarities. Severity: error.",
+    },
+    CodeInfo {
+        code: RING_OFF_DIE,
+        summary: "a side of the core ring leaves the die or the coordinate range",
+        explanation: "A band of the core ring (pattern `ring`) lies at the offset and the widths of its pattern round the region of its strategy. A band, with the bands of the other nets outside it, is not inside the die, or its coordinates do not fit the database units. The message names the net, the layer and the band. Make the offset or the widths smaller. Severity: error.",
+    },
+    CodeInfo {
+        code: RING_BLOCKED,
+        summary: "a side of the core ring meets a blockage or a cell",
+        explanation: "A band of the core ring is cut by a routing blockage or a shape of a placed block on its layer, or overlaps a placed instance, so the ring would not close or would lie on a cell. The message names the net, the layer and what it meets. Severity: error.",
+    },
+    CodeInfo {
+        code: PAD_STRAP_NO_PADS,
+        summary: "the strategy of pad straps has no core supply pad of its nets",
+        explanation: "A strategy of pattern `pad_straps` straps the core supply pads (supply pads of the role core power or core ground, by `io_supply` rows) whose net, `io_supply_nets` of the role, is one of the nets of the strategy. The design has no such placed pad, or no I/O rules. The message names the nets. Run `floorplan.pin_rules` and `floorplan.place_pads` first. Severity: error.",
+    },
+    CodeInfo {
+        code: PAD_NO_PIN,
+        summary: "a core supply pad has no pin on the net of its role",
+        explanation: "The pin of a pad that carries the supply is found by the chip net `io_ring_nets` gives to a pin name. The cell of the core supply pad has no pin on the net `io_supply_nets` gives to its role. The message names the pad, its cell and the net. Severity: error.",
+    },
+    CodeInfo {
+        code: PAD_NO_SHAPE,
+        summary: "a pin of a core supply pad has no shape a strap can start on",
+        explanation: "A pad strap starts on a shape of the pad pin on the layer of the strap that reaches the side of the pad that faces the core and is at least as wide as the strap (the strap is centred on the shape). None of the shapes of the pin does. The message names the pad, the pin, the layer and the width. Choose the layer and width of the pattern from the pin shapes. Severity: error.",
+    },
+    CodeInfo {
+        code: PAD_STRAP_NO_RING,
+        summary: "there is no core ring band of the net on the side of the pad",
+        explanation: "A pad strap runs from the pad to the band of the core ring of its net on the side of the core where the pad is, and ends at the far edge of the band. No band of the net, built by a strategy of pattern `ring`, covers the strap on that side. The message names the pad and the net. Build the ring first: strategies are built in plan order. Severity: error.",
+    },
+    CodeInfo {
+        code: PAD_STRAP_BLOCKED,
+        summary: "a pad strap meets a blockage or a shape of another net",
+        explanation: "The path of a pad strap on its layer overlaps a routing blockage, a shape of a placed block, or a special shape of another net, for example a band of the ring of another net on the layer of the strap. The message names the pad, the strap and what it meets. Choose another layer for the strap. Severity: error.",
+    },
+    CodeInfo {
+        code: PAD_UNREACHED,
+        summary: "a core supply pad does not reach the core grid",
+        explanation: "The pin of a core supply pad on the net of its role must touch, on a layer, a special shape of that net that is in the largest connected piece of the net, the core grid. The message counts the pads and names the first ones. Build the ring and the pad straps with `floorplan.pdn`. Severity: error.",
+    },
+    CodeInfo {
+        code: PAD_STRAP_OPEN,
+        summary: "a pad strap touches no pad pin or no ring",
+        explanation: "A strap of pattern `pad_straps` must touch a pin shape of a core supply pad of its net on its layer and be in one connected piece with a band of the core ring of its net. The message counts the straps and names the first ones. Severity: error.",
+    },
+    CodeInfo {
+        code: RING_OPEN,
+        summary: "a core ring does not close",
+        explanation: "The bands of the core ring of a net (strategies of pattern `ring`) must be one connected piece, and each of the four sides must be one band that runs the full length of the ring. A side is missing, was cut, or a corner has no via. The message names the net and what is missing. Severity: error.",
+    },
+    CodeInfo {
+        code: PAD_NET_POLARITY,
+        summary: "the net of a core supply pad is not a supply net of the right polarity",
+        explanation: "The net `io_supply_nets` gives to the role core power must be a power net of `floorplan.supply_nets`, and the net of the role core ground a ground net. The net is no supply net, or has the other polarity. The message names the role, the net and what it is. Severity: error.",
     },
 ];

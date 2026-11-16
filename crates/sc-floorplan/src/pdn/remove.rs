@@ -26,6 +26,10 @@ pub enum ShapeUse {
     FollowPin,
     /// Straps.
     Stripe,
+    /// The sides of the core ring.
+    Ring,
+    /// The straps from the ring to the core supply pads.
+    IoWire,
 }
 
 /// What [`remove`] removes.
@@ -86,6 +90,8 @@ pub fn remove(
             }
             let use_ = match data.pattern_of(s).map(|p| &p.kind) {
                 Some(PatternKind::Rails { .. }) => ShapeUse::FollowPin,
+                Some(PatternKind::Ring { .. }) => ShapeUse::Ring,
+                Some(PatternKind::PadStraps { .. }) => ShapeUse::IoWire,
                 _ => ShapeUse::Stripe,
             };
             if by_use.is_none_or(|u| u == use_) {

@@ -7,6 +7,7 @@
 
 pub mod build;
 pub mod check;
+pub mod core_ring;
 pub mod data;
 pub mod geom;
 pub mod plan;

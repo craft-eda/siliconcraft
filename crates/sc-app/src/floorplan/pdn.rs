@@ -12,7 +12,7 @@ use sc_api::fact::Fact;
 use sc_api::knob::Knobs;
 use sc_db::{RouteKind, RouteStatus, Via, ViaRef};
 use sc_floorplan::codes::{CHECK_REPORT, DEFAULT_PLAN};
-use sc_floorplan::pdn::build::{DefRef, build_with};
+use sc_floorplan::pdn::build::{DefRef, build_replace};
 use sc_floorplan::pdn::check::check;
 use sc_floorplan::pdn::data::{Axis, Supply, SupplyUse};
 use sc_floorplan::pdn::plan::{
@@ -209,6 +209,11 @@ pub enum PatternKindParam {
     Rails,
     /// Straps.
     Straps,
+    /// The sides of a core ring along one direction.
+    Ring,
+    /// Straps from the core supply pads to the core ring.
+    #[serde(rename = "pad_straps")]
+    PadStraps,
 }
 
 /// The direction of straps.
@@ -227,10 +232,10 @@ pub enum DirectionParam {
 pub struct PatternParam {
     /// The name.
     pub name: String,
-    /// `rails` or `straps`.
+    /// `rails`, `straps`, `ring` or `pad_straps`.
     pub kind: PatternKindParam,
-    /// The routing layer. Required for straps; for rails, not given takes the lowest routing
-    /// layer of the cells' rail pins.
+    /// The routing layer. Required for straps, ring and pad straps; for rails, not given takes
+    /// the lowest routing layer of the cells' rail pins.
     #[serde(default)]
     pub layer: Option<String>,
     /// Rails: the layer of the cell pins that give the position and width of each rail, for
@@ -238,20 +243,25 @@ pub struct PatternParam {
     /// allowed.
     #[serde(default)]
     pub pin_layer: Option<String>,
-    /// Straps: the direction.
+    /// Straps and ring: the direction; for a ring `vertical` is the left and right side.
     #[serde(default)]
     pub direction: Option<DirectionParam>,
-    /// Straps: the width in microns.
+    /// Straps, ring and pad straps: the width in microns.
     #[serde(default)]
     pub width_um: Option<f64>,
-    /// Straps: the gap between the edges of two straps of one group, in microns.
+    /// Ring: the width of the sides of the other direction in microns; the two directions are
+    /// two patterns on two layers, and each needs the width of the other to close the corners.
+    #[serde(default)]
+    pub cross_width_um: Option<f64>,
+    /// Straps: the gap between the edges of two straps of one group, in microns. Ring: the gap
+    /// between the bands of two nets.
     #[serde(default)]
     pub spacing_um: Option<f64>,
     /// Straps: the distance between groups in microns.
     #[serde(default)]
     pub pitch_um: Option<f64>,
     /// Straps: from the lower or left edge of the region to the centre of the first strap,
-    /// in microns.
+    /// in microns. Ring: from the edge of the region to the inner edge of the first band.
     #[serde(default)]
     pub offset_um: Option<f64>,
 }
@@ -360,6 +370,13 @@ pub struct PdnPlanOut {
     pub default_plan: bool,
 }
 
+fn missing_for(pattern: &str, kind: &str, field: &str) -> Diagnostic {
+    Diagnostic::new(
+        sc_floorplan::codes::PLAN,
+        format!("pattern `{pattern}`: a {kind} needs `{field}`"),
+    )
+}
+
 fn missing(pattern: &str, field: &str) -> Diagnostic {
     Diagnostic::new(
         sc_floorplan::codes::PLAN,
@@ -367,8 +384,84 @@ fn missing(pattern: &str, field: &str) -> Diagnostic {
     )
 }
 
+/// The fields of a pattern that its kind does not use.
+fn unused(p: &PatternParam) -> Vec<&'static str> {
+    let given = [
+        ("pin_layer", p.pin_layer.is_some()),
+        ("direction", p.direction.is_some()),
+        ("width_um", p.width_um.is_some()),
+        ("cross_width_um", p.cross_width_um.is_some()),
+        ("spacing_um", p.spacing_um.is_some()),
+        ("pitch_um", p.pitch_um.is_some()),
+        ("offset_um", p.offset_um.is_some()),
+    ];
+    let used: &[&str] = match p.kind {
+        PatternKindParam::Rails => &["pin_layer"],
+        PatternKindParam::Straps => &[
+            "direction",
+            "width_um",
+            "spacing_um",
+            "pitch_um",
+            "offset_um",
+        ],
+        PatternKindParam::Ring => &[
+            "direction",
+            "width_um",
+            "cross_width_um",
+            "spacing_um",
+            "offset_um",
+        ],
+        PatternKindParam::PadStraps => &["width_um"],
+    };
+    given
+        .into_iter()
+        .filter(|(n, g)| *g && !used.contains(n))
+        .map(|(n, _)| n)
+        .collect()
+}
+
 fn pattern_params(p: PatternParam) -> Result<PatternParams, Diagnostic> {
+    if matches!(p.kind, PatternKindParam::Ring | PatternKindParam::PadStraps)
+        && let Some(f) = unused(&p).first()
+    {
+        return Err(Diagnostic::new(
+            sc_floorplan::codes::PLAN,
+            format!("pattern `{}`: `{f}` is not a field of this kind", p.name),
+        ));
+    }
     let spec = match p.kind {
+        PatternKindParam::Ring => PatternSpec::Ring {
+            layer: p
+                .layer
+                .ok_or_else(|| missing_for(&p.name, "ring", "layer"))?,
+            axis: match p
+                .direction
+                .ok_or_else(|| missing_for(&p.name, "ring", "direction"))?
+            {
+                DirectionParam::Horizontal => Axis::Horizontal,
+                DirectionParam::Vertical => Axis::Vertical,
+            },
+            width_um: p
+                .width_um
+                .ok_or_else(|| missing_for(&p.name, "ring", "width_um"))?,
+            cross_width_um: p
+                .cross_width_um
+                .ok_or_else(|| missing_for(&p.name, "ring", "cross_width_um"))?,
+            spacing_um: p
+                .spacing_um
+                .ok_or_else(|| missing_for(&p.name, "ring", "spacing_um"))?,
+            offset_um: p
+                .offset_um
+                .ok_or_else(|| missing_for(&p.name, "ring", "offset_um"))?,
+        },
+        PatternKindParam::PadStraps => PatternSpec::PadStraps {
+            layer: p
+                .layer
+                .ok_or_else(|| missing_for(&p.name, "pad_straps", "layer"))?,
+            width_um: p
+                .width_um
+                .ok_or_else(|| missing_for(&p.name, "pad_straps", "width_um"))?,
+        },
         PatternKindParam::Rails => PatternSpec::Rails {
             layer: p.layer,
             pin_layer: p.pin_layer,
@@ -498,7 +591,7 @@ impl Command<Ctx> for PdnPlanCmd {
         )
         .with_description(
             "Stores the plan of the power grid: patterns (geometry only) and strategies (a pattern bound to supply nets, a region, via rules and blockages). `floorplan.pdn` builds it.\n\n\
-            A `rails` pattern runs one rail per row and supply pin along the rows, as wide as the cells' rail pins, on `layer` (not given: the lowest routing layer of the cells' rail pins); `pin_layer` takes the position and width from the pins on another layer, for follow pins on a layer the cells have no pins on. A `straps` pattern has a layer, a direction, a width, the gap between the straps of one group, a pitch between groups and the offset from the region edge to the centre of the first strap. A strategy names its nets (not given: every supply net), a region (not given: the core), the via rule of a layer pair (not given: the first generate rule of the library for the pair) and blockages.\n\n\
+            A `rails` pattern runs one rail per row and supply pin along the rows, as wide as the cells' rail pins, on `layer` (not given: the lowest routing layer of the cells' rail pins); `pin_layer` takes the position and width from the pins on another layer, for follow pins on a layer the cells have no pins on. A `straps` pattern has a layer, a direction, a width, the gap between the straps of one group, a pitch between groups and the offset from the region edge to the centre of the first strap. A `ring` pattern is the sides of a core ring along one direction on one layer: one band per net round the region (not given: the core), the first net of the strategy innermost, `offset_um` from the region edge to the inner edge of the first band and `spacing_um` between the bands of two nets; the other direction is a second pattern on its layer, and each carries the width of the other in `cross_width_um` so the corners close. A `pad_straps` pattern has a layer and a width: it straps each core supply pad (the supply pads of the role core power or core ground of the I/O rules) from a shape of its pin on that layer, on the side that faces the core, to the far edge of the band of its net on that side. Build the ring strategies before the strategies of straps, so the straps run to the ring, and before the pad straps. No value of a ring or of pad straps has a default. A strategy names its nets (not given: every supply net), a region (not given: the core), the via rule of a layer pair (not given: the first generate rule of the library for the pair) and blockages.\n\n\
             `connects` lists the pairs of layers to connect. Not given, every crossing of two shapes of one net on different layers gets a stack of vias. Given, only the listed pairs do, and two parallel shapes of a listed pair that overlap get one via along the overlap. `via_arrays` gives vias by their numbers (cut size, cut pitch, rows, columns, enclosures) for a layer pair that has no generate rule that fits; such a via replaces the rule in every stack.\n\n\
             With no patterns and no strategies, the plan is the default plan of the `pdn` knobs: rails, vertical and horizontal straps on the layers of `pdn.layers` (note `FLP0035`). The knob defaults are the sky130 high-density plan of the open reference flow. A plan that breaks a rule is `FLP0022`; changing the plan while strategies are built is `FLP0024`.",
         )
@@ -619,6 +712,9 @@ params = {}
                             Axis::Vertical => "vertical",
                         }
                     ),
+                    PatternSpec::Ring { layer, .. } | PatternSpec::PadStraps { layer, .. } => {
+                        format!("{}: on {layer}", p.name)
+                    }
                 })
                 .collect();
             ctx.env.emit(Diagnostic::new(
@@ -641,9 +737,14 @@ params = {}
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PdnParams {
-    /// The strategies to build; not given or empty is every strategy that is not built.
+    /// The strategies to build; not given or empty is every strategy that is not built (with
+    /// `replace`, every strategy of the plan).
     #[serde(default)]
     pub strategies: Vec<String>,
+    /// Build the strategies again: a built one is removed first, in the same transaction, and
+    /// the new shapes are made against the design without it. A failed step changes nothing.
+    #[serde(default)]
+    pub replace: bool,
 }
 
 /// What one strategy built.
@@ -668,6 +769,8 @@ pub struct PdnOut {
     pub vias: u32,
     /// The via definitions added.
     pub via_defs: u32,
+    /// The strategies that were built and are replaced, in plan order.
+    pub replaced: Vec<String>,
 }
 
 struct PdnCmd;
@@ -688,7 +791,8 @@ impl Command<Ctx> for PdnCmd {
         .with_description(
             "Builds the strategies of the power grid plan as special wiring and commits once.\n\n\
             Rails run along every row at the position and width of the cells' rail pins (shape `FOLLOWPIN`); straps repeat every pitch inside the region in net order (shape `STRIPE`). Where a horizontal and a vertical shape of one net on different layers cross, a via is made between each pair of adjacent routing layers between them, centred in the overlap: a stacked via. Each via is the via array of the plan for its layer pair, or else comes from a generate via rule of the library with as many cuts as fit. A plan with `connects` connects only those pairs, and parallel shapes of such a pair that overlap get a via along the overlap. Shapes stop at routing blockages, at the blockages of the strategy and at the shapes of placed macros; a crossing with a blockage on a layer of its stack gets no via (note `FLP0037`), so does a crossing that overlaps too little for one cut (note `FLP0042`), and so does a crossing where a via array of the plan leaves a wire it lands on (note `FLP0055`). Straps run over the rails of their nets that cross the region edge. The segments and vias are `FIXED`. What each strategy built is recorded under its name, so `floorplan.pdn_remove` can remove it.\n\n\
-            `strategies` names the strategies to build; empty builds every strategy that is not built. A strategy that is unknown or built is `FLP0025`.",
+            `strategies` names the strategies to build; empty builds every strategy that is not built. A strategy that is unknown or built is `FLP0025`. With `replace`, the strategies named (all of the plan when none) are built again: a built one is removed first, in the same transaction, so rerunning replaces the ring and the pad straps; a failed run changes nothing.\n\n\
+            A ring band that leaves the die is `FLP0133`, one that a blockage cuts or a cell overlaps `FLP0134`. Pad straps need core supply pads (`FLP0135`), a pin of the pad on the net of its role (`FLP0136`), a pin shape on the layer that reaches the core side and is wide enough (`FLP0137`), a ring band of the net on the side of the pad (`FLP0138`) and a path free of blockages and of shapes of other nets (`FLP0139`).",
         )
         .with_examples(const { &[Example::flow("Build the default sky130 grid", 
             r#"[[step]]
@@ -720,9 +824,45 @@ params = {}
 path = "pdn"
 command = "floorplan.pdn"
 params = {}
+"#),
+            Example::flow("Build the grid with a core ring on met4 and met5",
+                r#"[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+
+[[step]]
+path = "floorplan"
+command = "floorplan.init"
+params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 8.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
+
+[[step]]
+path = "supply"
+command = "floorplan.supply_nets"
+params = { nets = [{ name = "VPWR", use = "power", pins = ["VPWR", "VPB"] }, { name = "VGND", use = "ground", pins = ["VGND", "VNB"] }] }
+
+[[step]]
+path = "plan"
+command = "floorplan.pdn_plan"
+params = { patterns = [{ name = "rails", kind = "rails", layer = "met1" }, { name = "ring_v", kind = "ring", layer = "met4", direction = "vertical", width_um = 1.6, cross_width_um = 1.6, spacing_um = 0.4, offset_um = 0.4 }, { name = "ring_h", kind = "ring", layer = "met5", direction = "horizontal", width_um = 1.6, cross_width_um = 1.6, spacing_um = 0.4, offset_um = 0.4 }], strategies = [{ name = "rails", pattern = "rails" }, { name = "ring_v", pattern = "ring_v" }, { name = "ring_h", pattern = "ring_h" }] }
+
+[[step]]
+path = "pdn"
+command = "floorplan.pdn"
+params = {}
+
+[[step]]
+path = "again"
+command = "floorplan.pdn"
+params = { strategies = ["ring_v", "ring_h"], replace = true }
 "#)]})
         .with_see_also(&["floorplan.pdn_plan", "floorplan.pdn_check", "floorplan.pdn_remove"])
-        .with_diagnostics(&["FLP0025", "FLP0026", "FLP0027", "FLP0036", "FLP0037", "FLP0039", "FLP0040", "FLP0042", "FLP0055"])
+        .with_diagnostics(&["FLP0025", "FLP0026", "FLP0027", "FLP0036", "FLP0037", "FLP0039", "FLP0040", "FLP0042", "FLP0055", "FLP0133", "FLP0134", "FLP0135", "FLP0136", "FLP0137", "FLP0138", "FLP0139"])
         .with_phases(&["plan", "straps", "vias", "commit"])
         .with_undoable(true)
         .with_plain_strings(&["strategies"])
@@ -731,10 +871,21 @@ params = {}
 
     fn run(&self, ctx: &mut Ctx, p: PdnParams) -> Result<PdnOut, Diagnostic> {
         let snap = ctx.db.snapshot();
-        let plan = build_with(&snap, &p.strategies, &ctx.env.live)?;
+        let plan = build_replace(&snap, &p.strategies, p.replace, &ctx.env.live)?;
         let commit = ctx.env.live.phase("commit");
         let mut t = ctx.db.begin();
         let applied = (|| {
+            if let Some(r) = &plan.removed {
+                for &v in &r.vias {
+                    t.delete_via(v)?;
+                }
+                for &s in &r.segs {
+                    t.delete_seg(s)?;
+                }
+                for &d in &r.defs {
+                    t.delete_via_def(d)?;
+                }
+            }
             let mut ids = Vec::with_capacity(plan.new_defs.len());
             for d in &plan.new_defs {
                 ids.push(t.add_via_def(
@@ -773,6 +924,11 @@ params = {}
         }
         let _ = t.commit("floorplan.pdn");
         drop(commit);
+        let replaced = plan
+            .removed
+            .as_ref()
+            .map(|r| r.removed.clone())
+            .unwrap_or_default();
         for n in plan.notes {
             ctx.env.emit(n);
         }
@@ -801,6 +957,7 @@ params = {}
                 })
                 .collect(),
             via_defs: u32::try_from(plan.new_defs.len()).unwrap_or(u32::MAX),
+            replaced,
         })
     }
 }
@@ -851,6 +1008,22 @@ pub struct PdnCheckOut {
     pub missing: Vec<String>,
     /// The first unconnected vias as `net layer (x, y)`.
     pub unconnected: Vec<String>,
+    /// Core supply pads on a supply net of the grid, checked.
+    pub pads: u64,
+    /// Of them, those whose pin touches no shape of the core grid.
+    pub unreached_pads: u64,
+    /// The first unreached pads as `pad (net)`.
+    pub unreached_pad_list: Vec<String>,
+    /// Straps from the ring to pads, checked.
+    pub pad_straps: u64,
+    /// Of them, those that touch no pad pin of their net or are not one piece with the ring.
+    pub open_straps: u64,
+    /// Nets with a core ring, checked.
+    pub rings: u64,
+    /// The rings that do not close, with what is missing.
+    pub open_rings: Vec<String>,
+    /// The core supply roles whose net is no supply net of the polarity of the role.
+    pub polarity: Vec<String>,
 }
 
 struct PdnCheckCmd;
@@ -875,7 +1048,7 @@ impl Command<Ctx> for PdnCheckCmd {
         )
         .with_description(
             "Checks the special wiring of the supply nets.\n\n\
-            A PG pin of a placed instance with a shape on a routing layer must touch a shape of its supply net on that layer (`FLP0028`); pins without such a shape (well and substrate pins) and the PG pins of placed macros (there is no macro connection pattern) are not checked. A horizontal and a vertical shape of one net on different layers that overlap must have a via of the net inside the overlap between each pair of adjacent routing layers between them, unless a blockage or a macro shape covers a layer of the stack (`FLP0029`). The wires of each net must be one piece: wires that touch on a layer and vias whose metal touches them join, and every piece but the largest is floating (`FLP0030`). Every special via must touch a wire or another via of the net on both its layers and reach a wire (`FLP0053`). A plan with `connects` requires vias only at the crossings of those pairs. The design rules of the shapes are the work of `route.check`.\n\n\
+            A PG pin of a placed instance with a shape on a routing layer must touch a shape of its supply net on that layer (`FLP0028`); pins without such a shape (well and substrate pins) and the PG pins of placed macros (there is no macro connection pattern) are not checked. A horizontal and a vertical shape of one net on different layers that overlap must have a via of the net inside the overlap between each pair of adjacent routing layers between them, unless a blockage or a macro shape covers a layer of the stack (`FLP0029`). The wires of each net must be one piece: wires that touch on a layer and vias whose metal touches them join, and every piece but the largest is floating (`FLP0030`). Every special via must touch a wire or another via of the net on both its layers and reach a wire (`FLP0053`). With a core ring and I/O rules: the net of the role core power must be a power net and that of core ground a ground net (`FLP0143`), the bands of the ring of a net must be four sides in one piece (`FLP0142`), each pad strap must touch a pin shape of a core supply pad of its net and be one piece with the ring (`FLP0141`), and the pin of each core supply pad must touch a shape in the largest piece of its net, the core grid (`FLP0140`). The nets of the I/O ring (`io_ring_nets` that are no supply net of the grid) are not counted: their rails are the pad cells themselves, checked by `floorplan.pin_check`. A plan with `connects` requires vias only at the crossings of those pairs. The design rules of the shapes are the work of `route.check`.\n\n\
             `require` is `clean` or `report`. With `clean`, each kind of finding is one error with its count and the first ones. With `report`, one note `FLP0038` gives the counts, one note `FLP0054` lists the first floating shapes, crossings without a via and unconnected vias, and the step succeeds. The output has the same counts and lists. It changes nothing.",
         )
         .with_examples(const { &[Example::flow("Check the default sky130 grid", 
@@ -915,7 +1088,7 @@ command = "floorplan.pdn_check"
 params = { require = "report" }
 "#)]})
         .with_see_also(&["floorplan.pdn"])
-        .with_diagnostics(&["FLP0023", "FLP0028", "FLP0029", "FLP0030", "FLP0038", "FLP0053", "FLP0054"])
+        .with_diagnostics(&["FLP0023", "FLP0028", "FLP0029", "FLP0030", "FLP0038", "FLP0053", "FLP0054", "FLP0140", "FLP0141", "FLP0142", "FLP0143"])
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Floorplan], &[], &[])
     }
 
@@ -938,12 +1111,22 @@ params = { require = "report" }
                 }
             }
             RequireParam::Report => {
-                if rep.unreached > 0 || rep.missing > 0 || floating > 0 {
+                if !rep.clean() {
                     ctx.env.emit(Diagnostic::new(
                         CHECK_REPORT,
                         format!(
-                            "power grid: {} of {} pins do not reach it, {} of {} crossings have no via, {floating} shapes are floating",
-                            rep.unreached, rep.pins, rep.missing, rep.crossings
+                            "power grid: {} of {} pins do not reach it, {} of {} crossings have no via, {floating} shapes are floating, {} of {} core supply pads do not reach it, {} of {} pad straps are open, {} of {} core rings do not close, {} supply roles have the wrong polarity",
+                            rep.unreached,
+                            rep.pins,
+                            rep.missing,
+                            rep.crossings,
+                            rep.unreached_pads,
+                            rep.pads,
+                            rep.open_straps,
+                            rep.pad_straps,
+                            rep.open_ring_list.len(),
+                            rep.rings,
+                            rep.polarity_list.len()
                         ),
                     ));
                 }
@@ -965,6 +1148,14 @@ params = { require = "report" }
             floating: rep.floating_list,
             missing: rep.missing_list,
             unconnected: rep.unconnected_via_list,
+            pads: rep.pads,
+            unreached_pads: rep.unreached_pads,
+            unreached_pad_list: rep.unreached_pad_list,
+            pad_straps: rep.pad_straps,
+            open_straps: rep.open_straps,
+            rings: rep.rings,
+            open_rings: rep.open_ring_list,
+            polarity: rep.polarity_list,
         })
     }
 }
@@ -977,6 +1168,10 @@ pub enum ShapeUseParam {
     Followpin,
     /// The straps.
     Stripe,
+    /// The sides of the core ring.
+    Ring,
+    /// The straps from the ring to the core supply pads.
+    IoWire,
 }
 
 /// The parameters of `floorplan.pdn_remove`.
@@ -1020,7 +1215,7 @@ impl Command<Ctx> for PdnRemoveCmd {
             &[],
         )
         .with_description(
-            "Removes the special wiring that strategies of the power grid built, by tag (`strategies`) or by use (`use`: `followpin` or `stripe`); with neither, every built strategy. The vias of other strategies that land on the removed shapes go too, and via definitions that no via uses afterwards. The strategies stay in the plan, so `floorplan.pdn` can build them again.\n\n\
+            "Removes the special wiring that strategies of the power grid built, by tag (`strategies`) or by use (`use`: `followpin`, `stripe`, `ring` or `io_wire`); with neither, every built strategy. The vias of other strategies that land on the removed shapes go too, and via definitions that no via uses afterwards. The strategies stay in the plan, so `floorplan.pdn` can build them again.\n\n\
             A strategy that is unknown or not built, or a selection that matches no built strategy, is `FLP0025`. Recorded shapes that are no longer in the design give the note `FLP0031`. Giving both `strategies` and `use` is `FLP0041`.",
         )
         .with_examples(const { &[Example::flow("Remove the straps", 
@@ -1077,6 +1272,8 @@ params = { use = "stripe" }
         let by_use = p.use_.map(|u| match u {
             ShapeUseParam::Followpin => ShapeUse::FollowPin,
             ShapeUseParam::Stripe => ShapeUse::Stripe,
+            ShapeUseParam::Ring => ShapeUse::Ring,
+            ShapeUseParam::IoWire => ShapeUse::IoWire,
         });
         let plan = remove(&snap, &p.strategies, by_use)?;
         let mut t = ctx.db.begin();

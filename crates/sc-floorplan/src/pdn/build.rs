@@ -14,20 +14,22 @@
 //! definitions and the records are created in that order, a map insert per via, which is
 //! inherently ordered and in proportion to what the strategy adds.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use rayon::prelude::*;
 use sc_api::diag::Diagnostic;
 use sc_api::live::Live;
 use sc_core::geom::{Dbu, Orient, Point, Rect};
-use sc_core::id::{LayerId, NetId, ViaDefId};
+use sc_core::id::{LayerId, NetId, SegId, ViaDefId, ViaId};
 use sc_core::names::NameLookup;
 use sc_db::library::{LayerKind, ViaParams, ViaRule};
 use sc_db::{Design, LibSet, RouteKind, RouteShape, RouteStatus, Seg, SegForm, Snapshot, ViaRef};
 
+use super::core_ring::{Meets, pad_paths, ring_paths};
 use super::data::{Axis, Built, PatternKind, PdnData, SegRec, Strategy, ViaArray, ViaRec};
 use super::geom::{Index, blocked, cut_interval, layer_blockers, overlap, seg_rect};
 use super::plan::{generate_rules, next_routing};
+use super::remove::{RemovePlan, remove};
 use super::supply::{top_cells, top_net};
 use crate::codes;
 
@@ -88,6 +90,8 @@ pub struct BuildPlan {
     pub counts: Vec<(String, u32, u32)>,
     /// Notes for the caller to report.
     pub notes: Vec<Diagnostic>,
+    /// What a replacing build removes first: the shapes of the built strategies it builds again.
+    pub removed: Option<RemovePlan>,
 }
 
 /// A special shape of the design or of this run.
@@ -411,7 +415,14 @@ fn rail_pins(
     Ok(out)
 }
 
-fn path(net: NetId, layer: u32, a: Point, b: Point, width: Dbu, shape: RouteShape) -> Seg {
+pub(super) fn path(
+    net: NetId,
+    layer: u32,
+    a: Point,
+    b: Point,
+    width: Dbu,
+    shape: RouteShape,
+) -> Seg {
     Seg {
         net,
         layer: LayerId::new(layer),
@@ -523,15 +534,15 @@ fn straps(
     pitch: Dbu,
     offset: Dbu,
     region: Rect,
-    extent: Rect,
+    extents: &[Rect],
     nets: &[NetId],
     blockers: &[Rect],
 ) -> Result<Vec<(usize, Seg)>, Diagnostic> {
     // `a_*` is the axis the straps repeat along (positions from `region`), `l_*` the one
-    // they run along (ends from `extent`).
-    let (a_lo, a_hi, l_lo, l_hi) = match axis {
-        Axis::Vertical => (region.lo.x, region.hi.x, extent.lo.y, extent.hi.y),
-        Axis::Horizontal => (region.lo.y, region.hi.y, extent.lo.x, extent.hi.x),
+    // they run along (ends from the extent of the net).
+    let (a_lo, a_hi) = match axis {
+        Axis::Vertical => (region.lo.x, region.hi.x),
+        Axis::Horizontal => (region.lo.y, region.hi.y),
     };
     let span = i64::from(a_hi) - i64::from(a_lo);
     let groups = if i64::from(offset) > span {
@@ -556,6 +567,11 @@ fn straps(
                 continue;
             }
             let Ok(c) = Dbu::try_from(c) else { continue };
+            let extent = extents[usize::try_from(i).unwrap_or(0)];
+            let (l_lo, l_hi) = match axis {
+                Axis::Vertical => (extent.lo.y, extent.hi.y),
+                Axis::Horizontal => (extent.lo.x, extent.hi.x),
+            };
             let rect = match axis {
                 Axis::Vertical => Rect {
                     lo: Point {
@@ -642,12 +658,13 @@ fn recorded_vias(d: &Design, data: &PdnData) -> BTreeSet<(u32, Point, String)> {
 
 /// The special shapes of the design, live and with a live net. A shape that a built strategy
 /// recorded has that strategy as its owner.
-fn design_shapes(d: &Design, data: &PdnData) -> Vec<Shape> {
+fn design_shapes(d: &Design, data: &PdnData, skip: &HashSet<SegId>) -> Vec<Shape> {
     let owners = seg_owners(d, data);
     let t = &d.segs;
     let mut out = Vec::new();
     for i in 0..t.len() {
-        if !*t.alive.get(i) || *t.kind.get(i) != RouteKind::Special {
+        if !*t.alive.get(i) || *t.kind.get(i) != RouteKind::Special || skip.contains(&SegId::new(i))
+        {
             continue;
         }
         let s = t.row(sc_core::id::SegId::new(i));
@@ -707,6 +724,26 @@ pub fn build(snap: &Snapshot, names: &[String]) -> Result<BuildPlan, Diagnostic>
     reason = "the steps of one strategy; coordinates"
 )]
 pub fn build_with(snap: &Snapshot, names: &[String], live: &Live) -> Result<BuildPlan, Diagnostic> {
+    build_replace(snap, names, false, live)
+}
+
+/// [`build_with`] that, with `replace`, builds the strategies named in `names` (all of the plan
+/// when empty) again: a built one is removed first, in the same plan, and the new shapes are
+/// made against the design without the removed ones. The removal is in [`BuildPlan::removed`].
+///
+/// # Errors
+/// As [`build`]; with `replace` a strategy that is built is not an error.
+#[allow(
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    reason = "the steps of one strategy; coordinates"
+)]
+pub fn build_replace(
+    snap: &Snapshot,
+    names: &[String],
+    replace: bool,
+    live: &Live,
+) -> Result<BuildPlan, Diagnostic> {
     let plan_phase = live.phase("plan");
     let (d, libs, top) = super::context(snap)?;
     let mut data = super::data_of(d)
@@ -718,7 +755,33 @@ pub fn build_with(snap: &Snapshot, names: &[String], live: &Live) -> Result<Buil
                 "the design has no power grid plan; run `floorplan.supply_nets` and `floorplan.pdn_plan` first",
             )
         })?;
-    let selected: Vec<usize> = if names.is_empty() {
+    let mut removed: Option<RemovePlan> = None;
+    let selected: Vec<usize> = if replace {
+        let mut v = Vec::new();
+        if names.is_empty() {
+            v.extend(0..data.strategies.len());
+        }
+        for n in names {
+            let i = data
+                .strategy(n)
+                .ok_or_else(|| strategy_error(format!("the plan has no strategy `{n}`")))?;
+            if !v.contains(&i) {
+                v.push(i);
+            }
+        }
+        v.sort_unstable();
+        let built: Vec<String> = v
+            .iter()
+            .filter(|&&i| data.built[i].is_some())
+            .map(|&i| data.strategies[i].name.clone())
+            .collect();
+        if !built.is_empty() {
+            let rp = remove(snap, &built, None)?;
+            data = rp.data.clone();
+            removed = Some(rp);
+        }
+        v
+    } else if names.is_empty() {
         let v: Vec<usize> = (0..data.strategies.len())
             .filter(|&i| data.built[i].is_none())
             .collect();
@@ -753,7 +816,19 @@ pub fn build_with(snap: &Snapshot, names: &[String], live: &Live) -> Result<Buil
     })?;
     let base_blockers = layer_blockers(d, libs);
 
-    let mut store = design_shapes(d, &data);
+    let skip_segs: HashSet<SegId> = removed
+        .as_ref()
+        .map(|r| r.segs.iter().copied().collect())
+        .unwrap_or_default();
+    let skip_vias: HashSet<ViaId> = removed
+        .as_ref()
+        .map(|r| r.vias.iter().copied().collect())
+        .unwrap_or_default();
+    let skip_defs: HashSet<ViaDefId> = removed
+        .as_ref()
+        .map(|r| r.defs.iter().copied().collect())
+        .unwrap_or_default();
+    let mut store = design_shapes(d, &data, &skip_segs);
     // The vias of the design by net, origin and layer pair, with the definition name when a
     // built strategy records the via: a later stack that needs it records it too, so it stays
     // until the last strategy that needs it is removed. A via no strategy records (read from a
@@ -761,7 +836,7 @@ pub fn build_with(snap: &Snapshot, names: &[String], live: &Live) -> Result<Buil
     let recorded = recorded_vias(d, &data);
     let mut have_via: BTreeMap<(u32, Point, u32, u32), Option<String>> = BTreeMap::new();
     for i in 0..d.vias.len() {
-        if !*d.vias.alive.get(i) {
+        if !*d.vias.alive.get(i) || skip_vias.contains(&ViaId::new(i)) {
             continue;
         }
         let v = d.vias.row(sc_core::id::ViaId::new(i));
@@ -776,7 +851,7 @@ pub fn build_with(snap: &Snapshot, names: &[String], live: &Live) -> Result<Buil
     }
     let mut defs_by_name: HashMap<String, DefRef> = HashMap::new();
     for i in 0..d.via_defs.len() {
-        if *d.via_defs.alive.get(i) {
+        if *d.via_defs.alive.get(i) && !skip_defs.contains(&ViaDefId::new(i)) {
             defs_by_name.insert(
                 d.name(*d.via_defs.name.get(i)).to_owned(),
                 DefRef::Existing(ViaDefId::new(i)),
@@ -790,7 +865,11 @@ pub fn build_with(snap: &Snapshot, names: &[String], live: &Live) -> Result<Buil
         data: PdnData::default(),
         counts: Vec::new(),
         notes: Vec::new(),
+        removed: None,
     };
+    if let Some(n) = removed.as_mut().and_then(|r| r.note.take()) {
+        plan.notes.push(n);
+    }
     let mut blocked_count = 0u64;
     let mut skipped_count = 0u64;
     let mut skipped: Option<String> = None;
@@ -823,9 +902,18 @@ pub fn build_with(snap: &Snapshot, names: &[String], live: &Live) -> Result<Buil
             .iter()
             .filter(|sh| sh.rail && nets.contains(&sh.net) && overlap(&sh.rect, &region).is_some())
             .fold(region, |a, sh| a.union(&sh.rect));
-        let layer = match pattern.kind {
-            PatternKind::Rails { layer, .. } | PatternKind::Straps { layer, .. } => layer,
-        };
+        let layer = PdnData::layer_of(&pattern.kind);
+        // Per net, the ends of its straps: the rails across the region edge, and the bands of the
+        // core ring of the net, which the straps run to.
+        let extents: Vec<Rect> = nets
+            .iter()
+            .map(|&n| {
+                store
+                    .iter()
+                    .filter(|sh| sh.net == n && sh.owner.is_some_and(|o| data.is_ring(o as usize)))
+                    .fold(extent, |a, sh| a.union(&sh.rect))
+            })
+            .collect();
         if libs.layers().get(layer as usize).map(|l| l.kind) != Some(LayerKind::Routing) {
             return Err(via_error(format!(
                 "strategy `{}`: the layer index {layer} of its pattern is not a routing layer of the library",
@@ -873,10 +961,61 @@ pub fn build_with(snap: &Snapshot, names: &[String], live: &Live) -> Result<Buil
                 pitch,
                 offset,
                 region,
-                extent,
+                &extents,
                 &nets,
                 blockers_of(layer as usize),
             )?,
+            PatternKind::Ring {
+                layer,
+                axis,
+                width,
+                cross_width,
+                spacing,
+                offset,
+            } => ring_paths(
+                d,
+                libs,
+                &s,
+                layer,
+                axis,
+                width,
+                cross_width,
+                spacing,
+                offset,
+                region,
+                &nets,
+                blockers_of(layer as usize),
+            )?,
+            PatternKind::PadStraps { layer, width } => {
+                let rings: Vec<(NetId, Rect)> = store
+                    .iter()
+                    .filter(|sh| {
+                        nets.contains(&sh.net) && sh.owner.is_some_and(|o| data.is_ring(o as usize))
+                    })
+                    .map(|sh| (sh.net, sh.rect))
+                    .collect();
+                let on_layer: Vec<(NetId, Rect)> = store
+                    .iter()
+                    .filter(|sh| sh.layer == layer)
+                    .map(|sh| (sh.net, sh.rect))
+                    .collect();
+                let index = Index::new(on_layer.iter().enumerate().map(|(k, (_, r))| (*r, k)));
+                pad_paths(
+                    d,
+                    libs,
+                    &s,
+                    layer,
+                    width,
+                    region,
+                    &nets,
+                    &Meets {
+                        blockers: blockers_of(layer as usize),
+                        on_layer: &on_layer,
+                        index: &index,
+                        rings: &rings,
+                    },
+                )?
+            }
         };
         if made.is_empty() {
             return Err(strategy_error(format!(
@@ -889,6 +1028,8 @@ pub fn build_with(snap: &Snapshot, names: &[String], live: &Live) -> Result<Buil
         let use_ = match pattern.kind {
             PatternKind::Rails { .. } => RouteShape::FollowPin,
             PatternKind::Straps { .. } => RouteShape::Stripe,
+            PatternKind::Ring { .. } => RouteShape::Ring,
+            PatternKind::PadStraps { .. } => RouteShape::IoWire,
         };
         let mut built = Built::default();
         let mut def_index: HashMap<String, u32> = HashMap::new();
@@ -1183,6 +1324,7 @@ pub fn build_with(snap: &Snapshot, names: &[String], live: &Live) -> Result<Buil
         ));
     }
     plan.data = data;
+    plan.removed = removed;
     Ok(plan)
 }
 

@@ -73,6 +73,32 @@ pub enum PatternKind {
         /// From the lower or left edge of the region to the centre line of the first strap.
         offset: i32,
     },
+    /// The sides of a core ring along `axis` on `layer`: one band per net round the region, the
+    /// first net of the strategy innermost. The two axes are two strategies on two layers; each
+    /// carries the width of the other axis, so a side runs to the outer edge of the crossing
+    /// bands and the corners close.
+    Ring {
+        /// The layer index.
+        layer: u32,
+        /// The direction of the sides: vertical is the left and right side.
+        axis: Axis,
+        /// The band width of these sides.
+        width: i32,
+        /// The band width of the sides of the other axis.
+        cross_width: i32,
+        /// The gap between the bands of two nets.
+        spacing: i32,
+        /// From the region edge to the inner edge of the first band.
+        offset: i32,
+    },
+    /// Straps from the core side supply pins of the core supply pads to the ring band of their
+    /// net on the side of the pad, one per pad pin shape on `layer`.
+    PadStraps {
+        /// The layer index.
+        layer: u32,
+        /// The strap width.
+        width: i32,
+    },
 }
 
 /// A named pattern.
@@ -392,15 +418,32 @@ impl PdnData {
             }
         }
         for p in &self.patterns {
-            if let PatternKind::Straps {
-                width,
-                spacing,
-                pitch,
-                offset,
-                ..
-            } = p.kind
-                && (width <= 0 || width % 2 != 0 || pitch <= 0 || spacing < 0 || offset < 0)
-            {
+            let bad = match p.kind {
+                PatternKind::Straps {
+                    width,
+                    spacing,
+                    pitch,
+                    offset,
+                    ..
+                } => width <= 0 || width % 2 != 0 || pitch <= 0 || spacing < 0 || offset < 0,
+                PatternKind::Ring {
+                    width,
+                    cross_width,
+                    spacing,
+                    offset,
+                    ..
+                } => {
+                    width <= 0
+                        || width % 2 != 0
+                        || cross_width <= 0
+                        || cross_width % 2 != 0
+                        || spacing < 0
+                        || offset < 0
+                }
+                PatternKind::PadStraps { width, .. } => width <= 0 || width % 2 != 0,
+                PatternKind::Rails { .. } => false,
+            };
+            if bad {
                 return Err(format!(
                     "pattern `{}` has a bad width, spacing, pitch or offset",
                     p.name
@@ -484,6 +527,35 @@ impl PdnData {
     #[must_use]
     pub fn supply(&self, net: &str) -> Option<&Supply> {
         self.supplies.iter().find(|s| s.net == net)
+    }
+
+    /// The layer of the shapes of a pattern.
+    #[must_use]
+    pub fn layer_of(kind: &PatternKind) -> u32 {
+        match *kind {
+            PatternKind::Rails { layer, .. }
+            | PatternKind::Straps { layer, .. }
+            | PatternKind::Ring { layer, .. }
+            | PatternKind::PadStraps { layer, .. } => layer,
+        }
+    }
+
+    /// True when the strategy `si` builds a core ring side.
+    #[must_use]
+    pub fn is_ring(&self, si: usize) -> bool {
+        self.strategies
+            .get(si)
+            .and_then(|s| self.pattern_of(s))
+            .is_some_and(|p| matches!(p.kind, PatternKind::Ring { .. }))
+    }
+
+    /// True when the strategy `si` builds straps to pads.
+    #[must_use]
+    pub fn is_pad_straps(&self, si: usize) -> bool {
+        self.strategies
+            .get(si)
+            .and_then(|s| self.pattern_of(s))
+            .is_some_and(|p| matches!(p.kind, PatternKind::PadStraps { .. }))
     }
 
     /// True when some strategy has built shapes.
@@ -660,6 +732,78 @@ mod tests {
                 // Some changes still give a valid record; the call must return either way.
                 let _ = PdnData::from_bytes(&bytes);
             }
+        }
+    }
+
+    #[test]
+    fn ring_and_pad_strap_patterns_round_trip_and_bad_numbers_are_refused() {
+        let mut v = sample();
+        v.patterns.push(Pattern {
+            name: "ring_v".into(),
+            kind: PatternKind::Ring {
+                layer: 4,
+                axis: Axis::Vertical,
+                width: 2000,
+                cross_width: 2000,
+                spacing: 1000,
+                offset: 3000,
+            },
+        });
+        v.patterns.push(Pattern {
+            name: "pad".into(),
+            kind: PatternKind::PadStraps {
+                layer: 2,
+                width: 2000,
+            },
+        });
+        assert_eq!(PdnData::from_bytes(&v.to_bytes().unwrap()).unwrap(), v);
+        assert_eq!(PdnData::layer_of(&v.patterns[1].kind), 4);
+        for bad in [
+            // An odd width, a width of 0, an odd width of the other sides, a negative offset.
+            PatternKind::Ring {
+                layer: 4,
+                axis: Axis::Vertical,
+                width: 2001,
+                cross_width: 2000,
+                spacing: 0,
+                offset: 0,
+            },
+            PatternKind::Ring {
+                layer: 4,
+                axis: Axis::Vertical,
+                width: 0,
+                cross_width: 2000,
+                spacing: 0,
+                offset: 0,
+            },
+            PatternKind::Ring {
+                layer: 4,
+                axis: Axis::Horizontal,
+                width: 2000,
+                cross_width: 1999,
+                spacing: 0,
+                offset: 0,
+            },
+            PatternKind::Ring {
+                layer: 4,
+                axis: Axis::Horizontal,
+                width: 2000,
+                cross_width: 2000,
+                spacing: 0,
+                offset: -1,
+            },
+            PatternKind::PadStraps {
+                layer: 2,
+                width: 1001,
+            },
+        ] {
+            let mut w = v.clone();
+            w.patterns[1].kind = bad;
+            let e = PdnData::from_bytes(&w.to_bytes().unwrap()).unwrap_err();
+            assert!(
+                e.contains("has a bad width, spacing, pitch or offset"),
+                "{e}"
+            );
         }
     }
 

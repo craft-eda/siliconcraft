@@ -36,6 +36,28 @@ pub enum PatternSpec {
         /// From the lower or left edge of the region to the centre line of the first strap.
         offset_um: f64,
     },
+    /// The sides of a core ring along `axis`.
+    Ring {
+        /// The layer name.
+        layer: String,
+        /// The direction of the sides.
+        axis: Axis,
+        /// The band width of these sides.
+        width_um: f64,
+        /// The band width of the sides of the other axis.
+        cross_width_um: f64,
+        /// The gap between the bands of two nets.
+        spacing_um: f64,
+        /// From the region edge to the inner edge of the first band.
+        offset_um: f64,
+    },
+    /// Straps from the core supply pads to the ring.
+    PadStraps {
+        /// The layer name.
+        layer: String,
+        /// The strap width.
+        width_um: f64,
+    },
 }
 
 /// A pattern as given.
@@ -395,6 +417,54 @@ pub fn plan(
                     pitch,
                     offset,
                 }
+            }
+            PatternSpec::Ring {
+                layer,
+                axis,
+                width_um,
+                cross_width_um,
+                spacing_um,
+                offset_um,
+            } => {
+                let layer = routing_layer(libs, layer, &what)?;
+                let width = dbu(scale, *width_um, &format!("{what}: the width"))?;
+                let cross_width = dbu(
+                    scale,
+                    *cross_width_um,
+                    &format!("{what}: the width of the other sides"),
+                )?;
+                let spacing = dbu(scale, *spacing_um, &format!("{what}: the spacing"))?;
+                let offset = dbu(scale, *offset_um, &format!("{what}: the offset"))?;
+                if width <= 0 || cross_width <= 0 || spacing < 0 || offset < 0 {
+                    return Err(bad(format!(
+                        "{what}: the widths must be above 0, spacing and offset 0 or more"
+                    )));
+                }
+                for (w, name) in [(width, "width"), (cross_width, "width of the other sides")] {
+                    if w % 2 != 0 {
+                        return Err(bad(format!(
+                            "{what}: the {name} of {w} DBU is odd, so the centre line is off the DBU grid"
+                        )));
+                    }
+                }
+                PatternKind::Ring {
+                    layer,
+                    axis: *axis,
+                    width,
+                    cross_width,
+                    spacing,
+                    offset,
+                }
+            }
+            PatternSpec::PadStraps { layer, width_um } => {
+                let layer = routing_layer(libs, layer, &what)?;
+                let width = dbu(scale, *width_um, &format!("{what}: the width"))?;
+                if width <= 0 || width % 2 != 0 {
+                    return Err(bad(format!(
+                        "{what}: the width of {width} DBU must be above 0 and even, so the centre line is on the DBU grid"
+                    )));
+                }
+                PatternKind::PadStraps { layer, width }
             }
         };
         out_patterns.push(Pattern {

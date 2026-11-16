@@ -69,6 +69,24 @@ pub struct CheckReport {
     /// The first unconnected vias as `net layer (x, y)`, the layer where the metal ends, or the
     /// lower layer of a via tied to no wire.
     pub unconnected_via_list: Vec<String>,
+    /// Core supply pads on a supply net of the grid, checked.
+    pub pads: u64,
+    /// Of them, those whose pin touches no shape of the core grid.
+    pub unreached_pads: u64,
+    /// The first unreached pads as `pad (net)`.
+    pub unreached_pad_list: Vec<String>,
+    /// Straps from the ring to pads, checked.
+    pub pad_straps: u64,
+    /// Of them, those that touch no pad pin of their net or are not one piece with the ring.
+    pub open_straps: u64,
+    /// The first open straps as `net layer (x, y)`.
+    pub open_strap_list: Vec<String>,
+    /// Nets with a core ring, checked.
+    pub rings: u64,
+    /// Of them, the rings that do not close, with what is missing.
+    pub open_ring_list: Vec<String>,
+    /// The core supply roles whose net is no supply net of the polarity of the role.
+    pub polarity_list: Vec<String>,
 }
 
 impl CheckReport {
@@ -78,6 +96,10 @@ impl CheckReport {
         self.unreached == 0
             && self.missing == 0
             && self.unconnected_vias == 0
+            && self.unreached_pads == 0
+            && self.open_straps == 0
+            && self.open_ring_list.is_empty()
+            && self.polarity_list.is_empty()
             && self.floating.values().all(|&n| n == 0)
     }
 
@@ -127,6 +149,48 @@ impl CheckReport {
         }
         if let Some(d) = self.via_error() {
             out.push(d);
+        }
+        if !self.polarity_list.is_empty() {
+            out.push(Diagnostic::new(
+                codes::PAD_NET_POLARITY,
+                format!(
+                    "the net of a core supply role is no supply net of the right polarity: {}",
+                    self.polarity_list.join("; ")
+                ),
+            ));
+        }
+        if !self.open_ring_list.is_empty() {
+            out.push(Diagnostic::new(
+                codes::RING_OPEN,
+                format!(
+                    "{} of {} core rings do not close: {}",
+                    self.open_ring_list.len(),
+                    self.rings,
+                    self.open_ring_list.join("; ")
+                ),
+            ));
+        }
+        if self.open_straps > 0 {
+            out.push(Diagnostic::new(
+                codes::PAD_STRAP_OPEN,
+                format!(
+                    "{} of {} pad straps touch no pad pin of their net or are not one piece with the ring, for example {}",
+                    self.open_straps,
+                    self.pad_straps,
+                    self.open_strap_list.join(", ")
+                ),
+            ));
+        }
+        if self.unreached_pads > 0 {
+            out.push(Diagnostic::new(
+                codes::PAD_UNREACHED,
+                format!(
+                    "{} of {} core supply pads do not reach the core grid, for example {}",
+                    self.unreached_pads,
+                    self.pads,
+                    self.unreached_pad_list.join(", ")
+                ),
+            ));
         }
         out
     }
@@ -394,6 +458,7 @@ pub fn check(snap: &Snapshot) -> Result<CheckReport, Diagnostic> {
     via_at.par_iter_mut().for_each(|(_, v)| v.par_sort());
 
     let mut rep = CheckReport::default();
+    let mut grids: BTreeMap<u32, usize> = BTreeMap::new();
 
     // 1. PG pins, by chunks of instances. The supplies of each master first, once per master.
     let mut rule = PinSupplies::new(data);
@@ -420,6 +485,11 @@ pub fn check(snap: &Snapshot) -> Result<CheckReport, Diagnostic> {
                         .iter()
                         .filter(|p| matches!(p.use_, PinUse::Power | PinUse::Ground))
                         .count() as u64;
+                    continue;
+                }
+                // The I/O cells (pads, corners, fillers) are the pad ring: their rails are
+                // checked by `floorplan.pin_check`, the core supply pads by the pad check below.
+                if m.class == MasterClass::Pad || m.io.is_some() {
                     continue;
                 }
                 let at = Point {
@@ -645,6 +715,9 @@ pub fn check(snap: &Snapshot) -> Result<CheckReport, Diagnostic> {
             .iter()
             .max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))
             .map(|(&r, _)| r);
+        if let Some(g) = grid {
+            grids.insert(net.raw(), g);
+        }
         let mut floating = 0u64;
         for (k, s) in shapes.iter().enumerate() {
             if s.1 == *net && Some(roots[k]) != grid {
@@ -661,7 +734,199 @@ pub fn check(snap: &Snapshot) -> Result<CheckReport, Diagnostic> {
         }
         rep.floating.insert(name.clone(), floating);
     }
+    core_ring_checks(
+        d, libs, top, data, &shapes, &roots, &index, &grids, &mut rep,
+    )?;
     Ok(rep)
+}
+
+/// The checks of the core ring and of the core supply pads: the net of each role has the
+/// polarity of the role, the bands of the ring of each net close, each pad strap touches a pad
+/// pin and the ring, and the pin of each core supply pad touches a shape of the core grid, the
+/// largest piece of its net.
+///
+/// The pads and straps are checked one task per pad or strap, in order; the rings one net at a
+/// time (four bands per net and as many shapes as the ring was cut into).
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "the pieces of the connectivity check"
+)]
+fn core_ring_checks(
+    d: &Design,
+    libs: &LibSet,
+    top: sc_core::id::ModuleId,
+    data: &super::PdnData,
+    shapes: &[(SegId, NetId, u32, Rect)],
+    roots: &[usize],
+    index: &BTreeMap<(u32, u32), Index>,
+    grids: &BTreeMap<u32, usize>,
+    rep: &mut CheckReport,
+) -> Result<(), Diagnostic> {
+    use super::core_ring::{core_pads, pad_shapes};
+    use sc_pins::io::SupplyRole;
+
+    let pads = core_pads(d, libs, top)?.unwrap_or_default();
+    let has_ring = (0..data.strategies.len()).any(|i| data.is_ring(i) || data.is_pad_straps(i));
+    if pads.is_empty() && !has_ring {
+        return Ok(());
+    }
+    let owners = super::build::seg_owners(d, data);
+    let owner_of: Vec<Option<u32>> = shapes
+        .par_iter()
+        .map(|&(id, net, layer, _)| {
+            let s = d.segs.row(id);
+            owners.get(&(net.raw(), layer, s.a, s.b, s.width)).copied()
+        })
+        .collect();
+    let io = sc_pins::record_of(d).and_then(|r| r.io.as_ref());
+    // The polarity of the net of each role that has a pad.
+    if let Some(io) = io {
+        for (role, power) in [
+            (SupplyRole::CorePower, true),
+            (SupplyRole::CoreGround, false),
+        ] {
+            if !pads.iter().any(|p| p.role == role) {
+                continue;
+            }
+            let Some(net) = io.net(role) else { continue };
+            let want = if power { "power" } else { "ground" };
+            let ok = data
+                .supply(net)
+                .is_some_and(|s| (s.use_ == super::data::SupplyUse::Power) == power);
+            if !ok {
+                let what = data.supply(net).map_or_else(
+                    || "no supply net of `floorplan.supply_nets`".to_owned(),
+                    |s| {
+                        format!(
+                            "a {} net",
+                            if s.use_ == super::data::SupplyUse::Power {
+                                "power"
+                            } else {
+                                "ground"
+                            }
+                        )
+                    },
+                );
+                rep.polarity_list.push(format!(
+                    "the {} role gives `{net}`, which is {what}, and the role is {want}",
+                    role.key()
+                ));
+            }
+        }
+    }
+    // The shapes of the rings by net (one pass), and the pieces they are in.
+    let mut ring_ks: BTreeMap<NetId, Vec<usize>> = BTreeMap::new();
+    for (k, o) in owner_of.iter().enumerate() {
+        if o.is_some_and(|o| data.is_ring(o as usize)) {
+            ring_ks.entry(shapes[k].1).or_default().push(k);
+        }
+    }
+    let ring_roots: std::collections::BTreeSet<(u32, usize)> = ring_ks
+        .iter()
+        .flat_map(|(n, ks)| ks.iter().map(|&k| (n.raw(), roots[k])))
+        .collect();
+    // The pads: the pin touches a shape of the grid of its net.
+    let pad_pins: Vec<Vec<(u32, Rect)>> = pads.par_iter().map(|p| pad_shapes(libs, p)).collect();
+    let reached: Vec<Option<bool>> = pads
+        .par_iter()
+        .zip(&pad_pins)
+        .map(|(p, pins)| {
+            let net = top_net(d, top, &p.net).filter(|_| data.supply(&p.net).is_some())?;
+            let grid = grids.get(&net.raw()).copied();
+            Some(pins.iter().any(|&(l, r)| {
+                index.get(&(net.raw(), l)).is_some_and(|ix| {
+                    ix.query(&r, touch)
+                        .into_iter()
+                        .any(|j| Some(roots[j]) == grid)
+                })
+            }))
+        })
+        .collect();
+    for (p, r) in pads.iter().zip(&reached) {
+        let Some(ok) = r else { continue };
+        rep.pads += 1;
+        if !ok {
+            rep.unreached_pads += 1;
+            if rep.unreached_pad_list.len() < LISTED {
+                rep.unreached_pad_list
+                    .push(format!("{} ({})", p.name, p.net));
+            }
+        }
+    }
+    // The straps.
+    let strap_ks: Vec<usize> = (0..shapes.len())
+        .filter(|&k| owner_of[k].is_some_and(|o| data.is_pad_straps(o as usize)))
+        .collect();
+    let open: Vec<bool> = strap_ks
+        .par_iter()
+        .map(|&k| {
+            let (_, net, layer, r) = shapes[k];
+            let on_pin = pads.iter().zip(&pad_pins).any(|(p, pins)| {
+                top_net(d, top, &p.net) == Some(net)
+                    && pins.iter().any(|(l, x)| *l == layer && touch(x, &r))
+            });
+            let on_ring = ring_roots.contains(&(net.raw(), roots[k]));
+            !(on_pin && on_ring)
+        })
+        .collect();
+    for (&k, &bad) in strap_ks.iter().zip(&open) {
+        rep.pad_straps += 1;
+        if bad {
+            rep.open_straps += 1;
+            if rep.open_strap_list.len() < LISTED {
+                let (_, net, layer, r) = shapes[k];
+                let name = top_net_name(d, net);
+                rep.open_strap_list.push(format!(
+                    "{name} {} ({}, {})",
+                    layer_name(libs, layer),
+                    r.lo.x,
+                    r.lo.y
+                ));
+            }
+        }
+    }
+    // The rings, per net in net order.
+    for (net, ks) in &ring_ks {
+        let net = *net;
+        rep.rings += 1;
+        let name = top_net_name(d, net);
+        let env = ks.iter().map(|&k| shapes[k].3).reduce(|a, b| a.union(&b));
+        let Some(e) = env else { continue };
+        let mut missing = Vec::new();
+        let wide = |r: &Rect| r.width() >= r.height();
+        let has = |f: &dyn Fn(&Rect) -> bool| ks.iter().any(|&k| f(&shapes[k].3));
+        if !has(&|r| wide(r) && r.lo.x == e.lo.x && r.hi.x == e.hi.x && r.lo.y == e.lo.y) {
+            missing.push("the bottom side");
+        }
+        if !has(&|r| wide(r) && r.lo.x == e.lo.x && r.hi.x == e.hi.x && r.hi.y == e.hi.y) {
+            missing.push("the top side");
+        }
+        if !has(&|r| !wide(r) && r.lo.y == e.lo.y && r.hi.y == e.hi.y && r.lo.x == e.lo.x) {
+            missing.push("the left side");
+        }
+        if !has(&|r| !wide(r) && r.lo.y == e.lo.y && r.hi.y == e.hi.y && r.hi.x == e.hi.x) {
+            missing.push("the right side");
+        }
+        let mut pieces: Vec<usize> = ks.iter().map(|&k| roots[k]).collect();
+        pieces.sort_unstable();
+        pieces.dedup();
+        if !missing.is_empty() {
+            rep.open_ring_list
+                .push(format!("{name}: {} is missing or cut", missing.join(", ")));
+        } else if pieces.len() > 1 {
+            rep.open_ring_list.push(format!(
+                "{name}: the ring is {} pieces, a corner has no via",
+                pieces.len()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The name of a net of the top module.
+fn top_net_name(d: &Design, net: NetId) -> String {
+    d.name(*d.nets.name.get(net.raw())).to_owned()
 }
 
 #[cfg(test)]
