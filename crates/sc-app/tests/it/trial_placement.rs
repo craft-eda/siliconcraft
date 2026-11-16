@@ -263,10 +263,10 @@ fn sclib_with_pad(reg: &Registry, dir: &std::path::Path) -> String {
     out
 }
 
-/// Unplaced pad instances do not stop the trial: they get no object in its model, no
-/// placement in its overlay, and one note gives their count.
+/// Unplaced pad instances do not stop the trial: they are movable objects of its model, so the
+/// overlay places them, and one note gives their count.
 #[test]
-fn the_trial_leaves_pads_out_with_a_note() {
+fn the_trial_places_pads_as_movable_objects_with_a_note() {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     let lib = sclib_with_pad(&reg, dir.path());
@@ -282,22 +282,46 @@ fn the_trial_leaves_pads_out_with_a_note() {
     let t = trial_placement(&snap, &k, &mut ctx.env).unwrap();
     let d = &snap.design;
     let libs = d.libs.clone().unwrap();
+    let mut pads = 0;
     for i in 0..d.insts.len() {
         let is_pad = matches!(*d.insts.master.get(i), MasterRef::LibCell(c) if libs.master(c).name == "tpad");
         if *d.insts.alive.get(i) && is_pad {
-            assert!(t.overlay.inst_place(InstId::new(i)).is_none());
+            pads += 1;
+            assert!(t.overlay.inst_place(InstId::new(i)).is_some());
+            // The design itself keeps the pad unplaced: nothing is committed.
+            assert_eq!(*d.insts.status.get(i), PlaceStatus::Unplaced);
         }
     }
+    assert_eq!(pads, 2);
     let notes = ctx.env.events.take_sorted().0;
-    let pads: Vec<_> = notes
+    let found: Vec<_> = notes
         .iter()
         .filter(|(_, _, n)| n.code().as_str() == "FLP0078")
         .collect();
-    assert_eq!(pads.len(), 1, "{notes:?}");
+    assert_eq!(found.len(), 1, "{notes:?}");
     assert_eq!(
-        pads[0].2.message,
-        "2 pad instances are left out of the trial placement; their nets are modelled without the pad pins"
+        found[0].2.message,
+        "2 pad instances are placed as movable objects in the trial placement, which has no pad ring"
     );
+}
+
+/// The pin of a pad has a location in the trial, so the timer of the trial wire model does not
+/// stop with `TIM0401` on the net of a pad.
+#[test]
+fn a_pad_pin_has_a_location_in_the_trial_and_the_timer_does_not_stop() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let lib = sclib_with_pad(&reg, dir.path());
+    let mut ctx = session_in(
+        &reg,
+        dir.path(),
+        1200,
+        &lib,
+        "  tpad pad0 (.PAD(in0));\n  tpad pad1 (.PAD(in1));\n",
+    );
+    let mut trial = provider(&mut ctx, true, 0.1);
+    let (worst, _) = slacks(&mut trial);
+    assert!(worst.is_finite(), "worst slack {worst}");
 }
 
 #[test]

@@ -299,7 +299,7 @@ fn plan_scope(snap: &Snapshot, p: &InitParams, scope: Scope) -> Result<Plan, Dia
         notes.push(Diagnostic::new(
             codes::PADS_TRIAL,
             format!(
-                "{} pad instances are left out of the trial placement; their nets are modelled without the pad pins",
+                "{} pad instances are placed as movable objects in the trial placement, which has no pad ring",
                 areas.pads
             ),
         ));
@@ -969,7 +969,7 @@ fn cell_area(
 /// A placed pad instance must lie inside the die and outside the core: pads are fixed outside
 /// the core, and the rows would otherwise run under a pad. Unplaced pads are left alone (placement
 /// refuses them until they are placed). Only the top module's own instances count in a committed
-/// plan; a flat plan checks none, as it leaves the pads out of the trial.
+/// plan; a flat plan checks none, as its trial places the pads as movable objects.
 #[allow(clippy::many_single_char_names, reason = "box corners")]
 fn check_pads(
     d: &Design,

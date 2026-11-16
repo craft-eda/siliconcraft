@@ -114,6 +114,7 @@ Nothing is committed. Die, rows, I/O pins and the position of every instance liv
 
 ### What the trial takes from floorplanning and placement
 
+- Pads as movable objects: the trial has no pad ring, so an instance of a pad, cover or ring master is a movable object of the trial model, as the memory stubs of a design are, and the overlay places it (the note `FLP0078` gives the count of pads). Its pins then have a location, and the Steiner wire model times the nets of the pads; without it a net with a pad pin stopped the timer with `TIM0401`. Placement of a committed design keeps its rule: a pad, cover or ring is never moved, whatever its status. The trial positions of the pads are not kept and are no I/O ring: `floorplan.place_pads` gives the pads their place. The pads are no part of the core area, so they add their area to the density of the trial.
 - A flat view: `PlaceModel` walks a uniquified hierarchy, and `init_flat` counts the cells of all modules, so `design.flatten` does not run and the netlist keeps its modules.
 - A plan without a commit: `init_flat` is the planning step of `floorplan.init` for a design that may have a floorplan already; its plan becomes an overlay.
 - The placement model from the overlay, the timer's locations from the overlay (no `TIM0404`), and the parameters of the floorplan as knobs (`floorplan.init` has none).

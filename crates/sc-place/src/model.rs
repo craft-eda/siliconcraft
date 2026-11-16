@@ -523,11 +523,8 @@ impl PlaceModel {
             };
             let Some(libs) = libs else { continue };
             let m = libs.master(cell);
-            // A trial on an overlay places no pad: it has no object, and its pins are left out
-            // of the nets (the caller reports the count).
-            if overlay.is_some() && fixed_class(m.class) {
-                continue;
-            }
+            // A trial on an overlay has no pad ring: a pad, cover or ring instance is a movable
+            // object like any other (below), so its pins are in the nets and have a place.
             let status = *d.insts.status.get(i);
             let local = d.names.get(d.insts.name.get(i).raw());
             let name: Arc<str> = if base.is_empty() {
@@ -535,10 +532,7 @@ impl PlaceModel {
             } else {
                 Arc::from(format!("{base}{local}"))
             };
-            if status == PlaceStatus::Unplaced
-                && fixed_class(m.class)
-                && overlay.is_none_or(|ov| ov.inst_place(id).is_none())
-            {
+            if status == PlaceStatus::Unplaced && fixed_class(m.class) && overlay.is_none() {
                 unplaced = Some(match unplaced {
                     None => (name.to_string(), 1),
                     Some((f, n)) => (f, n + 1),
