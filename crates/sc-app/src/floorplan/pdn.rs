@@ -209,7 +209,7 @@ pub enum PatternKindParam {
     Rails,
     /// Straps.
     Straps,
-    /// The sides of a core ring along one direction.
+    /// A core ring: the four sides, round the region.
     Ring,
     /// Straps from the core supply pads to the core ring.
     #[serde(rename = "pad_straps")]
@@ -226,6 +226,16 @@ pub enum DirectionParam {
     Vertical,
 }
 
+/// A value for each direction of the sides of a core ring.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Sides<T> {
+    /// The bottom and top sides.
+    pub horizontal: T,
+    /// The left and right sides.
+    pub vertical: T,
+}
+
 /// One pattern.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -234,8 +244,8 @@ pub struct PatternParam {
     pub name: String,
     /// `rails`, `straps`, `ring` or `pad_straps`.
     pub kind: PatternKindParam,
-    /// The routing layer. Required for straps, ring and pad straps; for rails, not given takes
-    /// the lowest routing layer of the cells' rail pins.
+    /// The routing layer. Required for straps and pad straps, not allowed for a ring (it has
+    /// `layers`); for rails, not given takes the lowest routing layer of the cells' rail pins.
     #[serde(default)]
     pub layer: Option<String>,
     /// Rails: the layer of the cell pins that give the position and width of each rail, for
@@ -243,16 +253,20 @@ pub struct PatternParam {
     /// allowed.
     #[serde(default)]
     pub pin_layer: Option<String>,
-    /// Straps and ring: the direction; for a ring `vertical` is the left and right side.
+    /// Ring: the routing layer of the horizontal sides (bottom and top) and of the vertical
+    /// sides (left and right). Required for a ring, not allowed for any other kind.
+    #[serde(default)]
+    pub layers: Option<Sides<String>>,
+    /// Straps: the direction.
     #[serde(default)]
     pub direction: Option<DirectionParam>,
-    /// Straps, ring and pad straps: the width in microns.
+    /// Straps and pad straps: the width in microns.
     #[serde(default)]
     pub width_um: Option<f64>,
-    /// Ring: the width of the sides of the other direction in microns; the two directions are
-    /// two patterns on two layers, and each needs the width of the other to close the corners.
+    /// Ring: the band width in microns of the horizontal and of the vertical sides. A side runs
+    /// to the outer edge of the crossing bands, so the corners are full squares.
     #[serde(default)]
-    pub cross_width_um: Option<f64>,
+    pub widths_um: Option<Sides<f64>>,
     /// Straps: the gap between the edges of two straps of one group, in microns. Ring: the gap
     /// between the bands of two nets.
     #[serde(default)]
@@ -387,31 +401,28 @@ fn missing(pattern: &str, field: &str) -> Diagnostic {
 /// The fields of a pattern that its kind does not use.
 fn unused(p: &PatternParam) -> Vec<&'static str> {
     let given = [
+        ("layer", p.layer.is_some()),
         ("pin_layer", p.pin_layer.is_some()),
+        ("layers", p.layers.is_some()),
         ("direction", p.direction.is_some()),
         ("width_um", p.width_um.is_some()),
-        ("cross_width_um", p.cross_width_um.is_some()),
+        ("widths_um", p.widths_um.is_some()),
         ("spacing_um", p.spacing_um.is_some()),
         ("pitch_um", p.pitch_um.is_some()),
         ("offset_um", p.offset_um.is_some()),
     ];
     let used: &[&str] = match p.kind {
-        PatternKindParam::Rails => &["pin_layer"],
+        PatternKindParam::Rails => &["layer", "pin_layer"],
         PatternKindParam::Straps => &[
+            "layer",
             "direction",
             "width_um",
             "spacing_um",
             "pitch_um",
             "offset_um",
         ],
-        PatternKindParam::Ring => &[
-            "direction",
-            "width_um",
-            "cross_width_um",
-            "spacing_um",
-            "offset_um",
-        ],
-        PatternKindParam::PadStraps => &["width_um"],
+        PatternKindParam::Ring => &["layers", "widths_um", "spacing_um", "offset_um"],
+        PatternKindParam::PadStraps => &["layer", "width_um"],
     };
     given
         .into_iter()
@@ -421,7 +432,9 @@ fn unused(p: &PatternParam) -> Vec<&'static str> {
 }
 
 fn pattern_params(p: PatternParam) -> Result<PatternParams, Diagnostic> {
-    if matches!(p.kind, PatternKindParam::Ring | PatternKindParam::PadStraps)
+    if (matches!(p.kind, PatternKindParam::Ring | PatternKindParam::PadStraps)
+        || p.layers.is_some()
+        || p.widths_um.is_some())
         && let Some(f) = unused(&p).first()
     {
         return Err(Diagnostic::new(
@@ -430,30 +443,26 @@ fn pattern_params(p: PatternParam) -> Result<PatternParams, Diagnostic> {
         ));
     }
     let spec = match p.kind {
-        PatternKindParam::Ring => PatternSpec::Ring {
-            layer: p
-                .layer
-                .ok_or_else(|| missing_for(&p.name, "ring", "layer"))?,
-            axis: match p
-                .direction
-                .ok_or_else(|| missing_for(&p.name, "ring", "direction"))?
-            {
-                DirectionParam::Horizontal => Axis::Horizontal,
-                DirectionParam::Vertical => Axis::Vertical,
-            },
-            width_um: p
-                .width_um
-                .ok_or_else(|| missing_for(&p.name, "ring", "width_um"))?,
-            cross_width_um: p
-                .cross_width_um
-                .ok_or_else(|| missing_for(&p.name, "ring", "cross_width_um"))?,
-            spacing_um: p
-                .spacing_um
-                .ok_or_else(|| missing_for(&p.name, "ring", "spacing_um"))?,
-            offset_um: p
-                .offset_um
-                .ok_or_else(|| missing_for(&p.name, "ring", "offset_um"))?,
-        },
+        PatternKindParam::Ring => {
+            let layers = p
+                .layers
+                .ok_or_else(|| missing_for(&p.name, "ring", "layers"))?;
+            let widths = p
+                .widths_um
+                .ok_or_else(|| missing_for(&p.name, "ring", "widths_um"))?;
+            PatternSpec::Ring {
+                layer_h: layers.horizontal,
+                layer_v: layers.vertical,
+                width_h_um: widths.horizontal,
+                width_v_um: widths.vertical,
+                spacing_um: p
+                    .spacing_um
+                    .ok_or_else(|| missing_for(&p.name, "ring", "spacing_um"))?,
+                offset_um: p
+                    .offset_um
+                    .ok_or_else(|| missing_for(&p.name, "ring", "offset_um"))?,
+            }
+        }
         PatternKindParam::PadStraps => PatternSpec::PadStraps {
             layer: p
                 .layer
@@ -591,9 +600,9 @@ impl Command<Ctx> for PdnPlanCmd {
         )
         .with_description(
             "Stores the plan of the power grid: patterns (geometry only) and strategies (a pattern bound to supply nets, a region, via rules and blockages). `floorplan.pdn` builds it.\n\n\
-            A `rails` pattern runs one rail per row and supply pin along the rows, as wide as the cells' rail pins, on `layer` (not given: the lowest routing layer of the cells' rail pins); `pin_layer` takes the position and width from the pins on another layer, for follow pins on a layer the cells have no pins on. A `straps` pattern has a layer, a direction, a width, the gap between the straps of one group, a pitch between groups and the offset from the region edge to the centre of the first strap. A `ring` pattern is the sides of a core ring along one direction on one layer: one band per net round the region (not given: the core), the first net of the strategy innermost, `offset_um` from the region edge to the inner edge of the first band and `spacing_um` between the bands of two nets; the other direction is a second pattern on its layer, and each carries the width of the other in `cross_width_um` so the corners close. A `pad_straps` pattern has a layer and a width: it straps each core supply pad (the supply pads of the role core power or core ground of the I/O rules) from a shape of its pin on that layer, on the side that faces the core, to the far edge of the band of its net on that side. Build the ring strategies before the strategies of straps, so the straps run to the ring, and before the pad straps. No value of a ring or of pad straps has a default. A strategy names its nets (not given: every supply net), a region (not given: the core), the via rule of a layer pair (not given: the first generate rule of the library for the pair) and blockages.\n\n\
+            A `rails` pattern runs one rail per row and supply pin along the rows, as wide as the cells' rail pins, on `layer` (not given: the lowest routing layer of the cells' rail pins); `pin_layer` takes the position and width from the pins on another layer, for follow pins on a layer the cells have no pins on. A `straps` pattern has a layer, a direction, a width, the gap between the straps of one group, a pitch between groups and the offset from the region edge to the centre of the first strap. A `ring` pattern is one core ring: `layers` and `widths_um` each give the horizontal sides (bottom and top) and the vertical sides (left and right), and one band per net goes round the region (not given: the core), the first net of the strategy innermost, `offset_um` from the region edge to the inner edge of the first band and `spacing_um` between the bands of two nets; every value is required. One strategy builds the four sides and the vias of the corners, and each side runs to the outer edge of the crossing bands, so the corners close. A `pad_straps` pattern has a layer and a width: it straps each core supply pad (the supply pads of the role core power or core ground of the I/O rules) from a shape of its pin on that layer, on the side that faces the core, to the far edge of the band of its net on that side. Build the ring strategy before the strategies of straps, so the straps run to the ring, and before the pad straps. No value of a ring or of pad straps has a default. A strategy names its nets (not given: every supply net), a region (not given: the core), the via rule of a layer pair (not given: the first generate rule of the library for the pair) and blockages.\n\n\
             `connects` lists the pairs of layers to connect. Not given, every crossing of two shapes of one net on different layers gets a stack of vias. Given, only the listed pairs do, and two parallel shapes of a listed pair that overlap get one via along the overlap. `via_arrays` gives vias by their numbers (cut size, cut pitch, rows, columns, enclosures) for a layer pair that has no generate rule that fits; such a via replaces the rule in every stack.\n\n\
-            With no patterns and no strategies, the plan is the default plan of the `pdn` knobs: rails, vertical and horizontal straps on the layers of `pdn.layers` (note `FLP0035`). The knob defaults are the sky130 high-density plan of the open reference flow. The ring strategies must come in pairs, one for each axis on one region, with the same nets in the same order, offset and spacing, and each with the width of the other as `cross_width` (`FLP0150`). A strategy of two nets or more whose straps or ring have a spacing of 0 is `FLP0151`. A plan that breaks a rule is `FLP0022`; changing the plan while strategies are built is `FLP0024`.",
+            With no patterns and no strategies, the plan is the default plan of the `pdn` knobs: rails, vertical and horizontal straps on the layers of `pdn.layers` (note `FLP0035`). The knob defaults are the sky130 high-density plan of the open reference flow. A strategy of two nets or more whose straps or ring have a spacing of 0 is `FLP0151`. A plan that breaks a rule is `FLP0022`; changing the plan while strategies are built is `FLP0024`.",
         )
         .with_examples(const { &[
             Example::flow("Store the default plan", 
@@ -624,11 +633,13 @@ params = {}
 "#),
         ]})
         .with_see_also(&["floorplan.supply_nets", "floorplan.pdn"])
-        .with_diagnostics(&["FLP0022", "FLP0023", "FLP0024", "FLP0035", "FLP0150", "FLP0151"])
+        .with_diagnostics(&["FLP0022", "FLP0023", "FLP0024", "FLP0035", "FLP0151"])
         .with_undoable(true)
         .with_plain_strings(&[
             "patterns[].name",
             "patterns[].layer",
+            "patterns[].layers.horizontal",
+            "patterns[].layers.vertical",
             "patterns[].pin_layer",
             "connects[].bottom",
             "connects[].top",
@@ -712,7 +723,10 @@ params = {}
                             Axis::Vertical => "vertical",
                         }
                     ),
-                    PatternSpec::Ring { layer, .. } | PatternSpec::PadStraps { layer, .. } => {
+                    PatternSpec::Ring {
+                        layer_h, layer_v, ..
+                    } => format!("{}: on {layer_v} and {layer_h}", p.name),
+                    PatternSpec::PadStraps { layer, .. } => {
                         format!("{}: on {layer}", p.name)
                     }
                 })
@@ -849,7 +863,7 @@ params = { nets = [{ name = "VPWR", use = "power", pins = ["VPWR", "VPB"] }, { n
 [[step]]
 path = "plan"
 command = "floorplan.pdn_plan"
-params = { patterns = [{ name = "rails", kind = "rails", layer = "met1" }, { name = "ring_v", kind = "ring", layer = "met4", direction = "vertical", width_um = 1.6, cross_width_um = 1.6, spacing_um = 0.4, offset_um = 0.4 }, { name = "ring_h", kind = "ring", layer = "met5", direction = "horizontal", width_um = 1.6, cross_width_um = 1.6, spacing_um = 0.4, offset_um = 0.4 }], strategies = [{ name = "rails", pattern = "rails" }, { name = "ring_v", pattern = "ring_v" }, { name = "ring_h", pattern = "ring_h" }] }
+params = { patterns = [{ name = "rails", kind = "rails", layer = "met1" }, { name = "core_ring", kind = "ring", layers = { horizontal = "met5", vertical = "met4" }, widths_um = { horizontal = 1.6, vertical = 1.6 }, spacing_um = 0.4, offset_um = 0.4 }], strategies = [{ name = "rails", pattern = "rails" }, { name = "core_ring", pattern = "core_ring" }] }
 
 [[step]]
 path = "pdn"
@@ -859,7 +873,7 @@ params = {}
 [[step]]
 path = "again"
 command = "floorplan.pdn"
-params = { strategies = ["ring_v", "ring_h"], replace = true }
+params = { strategies = ["core_ring"], replace = true }
 "#)]})
         .with_see_also(&["floorplan.pdn_plan", "floorplan.pdn_check", "floorplan.pdn_remove"])
         .with_diagnostics(&["FLP0025", "FLP0026", "FLP0027", "FLP0036", "FLP0037", "FLP0039", "FLP0040", "FLP0042", "FLP0055", "FLP0133", "FLP0134", "FLP0135", "FLP0137", "FLP0138", "FLP0139", "FLP0144", "FLP0145", "FLP0147", "FLP0152"])

@@ -36,16 +36,16 @@ pub enum PatternSpec {
         /// From the lower or left edge of the region to the centre line of the first strap.
         offset_um: f64,
     },
-    /// The sides of a core ring along `axis`.
+    /// A core ring, the sides of both directions.
     Ring {
-        /// The layer name.
-        layer: String,
-        /// The direction of the sides.
-        axis: Axis,
-        /// The band width of these sides.
-        width_um: f64,
-        /// The band width of the sides of the other axis.
-        cross_width_um: f64,
+        /// The layer name of the bottom and top sides.
+        layer_h: String,
+        /// The layer name of the left and right sides.
+        layer_v: String,
+        /// The band width of the bottom and top sides.
+        width_h_um: f64,
+        /// The band width of the left and right sides.
+        width_v_um: f64,
         /// The gap between the bands of two nets.
         spacing_um: f64,
         /// From the region edge to the inner edge of the first band.
@@ -419,28 +419,36 @@ pub fn plan(
                 }
             }
             PatternSpec::Ring {
-                layer,
-                axis,
-                width_um,
-                cross_width_um,
+                layer_h,
+                layer_v,
+                width_h_um,
+                width_v_um,
                 spacing_um,
                 offset_um,
             } => {
-                let layer = routing_layer(libs, layer, &what)?;
-                let width = dbu(scale, *width_um, &format!("{what}: the width"))?;
-                let cross_width = dbu(
+                let layer_h = routing_layer(libs, layer_h, &what)?;
+                let layer_v = routing_layer(libs, layer_v, &what)?;
+                let width_h = dbu(
                     scale,
-                    *cross_width_um,
-                    &format!("{what}: the width of the other sides"),
+                    *width_h_um,
+                    &format!("{what}: the width of the horizontal sides"),
+                )?;
+                let width_v = dbu(
+                    scale,
+                    *width_v_um,
+                    &format!("{what}: the width of the vertical sides"),
                 )?;
                 let spacing = dbu(scale, *spacing_um, &format!("{what}: the spacing"))?;
                 let offset = dbu(scale, *offset_um, &format!("{what}: the offset"))?;
-                if width <= 0 || cross_width <= 0 || spacing < 0 || offset < 0 {
+                if width_h <= 0 || width_v <= 0 || spacing < 0 || offset < 0 {
                     return Err(bad(format!(
                         "{what}: the widths must be above 0, spacing and offset 0 or more"
                     )));
                 }
-                for (w, name) in [(width, "width"), (cross_width, "width of the other sides")] {
+                for (w, name) in [
+                    (width_h, "width of the horizontal sides"),
+                    (width_v, "width of the vertical sides"),
+                ] {
                     if w % 2 != 0 {
                         return Err(bad(format!(
                             "{what}: the {name} of {w} DBU is odd, so the centre line is off the DBU grid"
@@ -448,10 +456,10 @@ pub fn plan(
                     }
                 }
                 PatternKind::Ring {
-                    layer,
-                    axis: *axis,
-                    width,
-                    cross_width,
+                    layer_h,
+                    layer_v,
+                    width_h,
+                    width_v,
                     spacing,
                     offset,
                 }
@@ -589,7 +597,6 @@ pub fn plan(
             blockages,
         });
     }
-    ring_pairs(&out_patterns, &out)?;
     let data = PdnData {
         supplies: old.supplies.clone(),
         patterns: out_patterns,
@@ -600,102 +607,4 @@ pub fn plan(
     };
     data.validate().map_err(|e| bad(format!("the plan {e}")))?;
     Ok(data)
-}
-
-/// A ring strategy with the numbers of its pattern.
-struct RingStrategy<'a> {
-    s: &'a Strategy,
-    axis: Axis,
-    width: i32,
-    cross_width: i32,
-    spacing: i32,
-    offset: i32,
-}
-
-/// Checks that the ring strategies come in pairs: each has exactly one partner on the other axis
-/// with the same region, and the two agree on the nets and their order, the offset and the
-/// spacing, and each has the width of the other as `cross_width`.
-fn ring_pairs(patterns: &[Pattern], strategies: &[Strategy]) -> Result<(), Diagnostic> {
-    let rings: Vec<RingStrategy<'_>> = strategies
-        .iter()
-        .filter_map(|s| {
-            let p = patterns.iter().find(|p| p.name == s.pattern)?;
-            match p.kind {
-                PatternKind::Ring {
-                    axis,
-                    width,
-                    cross_width,
-                    spacing,
-                    offset,
-                    ..
-                } => Some(RingStrategy {
-                    s,
-                    axis,
-                    width,
-                    cross_width,
-                    spacing,
-                    offset,
-                }),
-                _ => None,
-            }
-        })
-        .collect();
-    let err = |msg: String| Diagnostic::new(codes::RING_PATTERNS, msg);
-    for (i, a) in rings.iter().enumerate() {
-        let same: Vec<&RingStrategy<'_>> = rings
-            .iter()
-            .enumerate()
-            .filter(|(j, b)| *j != i && b.axis == a.axis && b.s.region == a.s.region)
-            .map(|(_, b)| b)
-            .collect();
-        if let Some(b) = same.first() {
-            return Err(err(format!(
-                "ring strategies `{}` and `{}` are on the same axis and the same region; a ring is one strategy for each axis",
-                a.s.name, b.s.name
-            )));
-        }
-        let partners: Vec<&RingStrategy<'_>> = rings
-            .iter()
-            .filter(|b| b.axis != a.axis && b.s.region == a.s.region)
-            .collect();
-        let [b] = partners.as_slice() else {
-            return Err(err(format!(
-                "ring strategy `{}` has {} partners on the other axis with its region; a ring is one strategy for each axis on one region",
-                a.s.name,
-                partners.len()
-            )));
-        };
-        if a.axis != Axis::Vertical {
-            continue;
-        }
-        if a.s.nets != b.s.nets {
-            return Err(err(format!(
-                "ring strategies `{}` and `{}` have different nets: {} and {}; the nets and their order must be the same",
-                a.s.name,
-                b.s.name,
-                a.s.nets.join(", "),
-                b.s.nets.join(", ")
-            )));
-        }
-        for (what, x, y) in [
-            ("offset", a.offset, b.offset),
-            ("spacing", a.spacing, b.spacing),
-        ] {
-            if x != y {
-                return Err(err(format!(
-                    "ring strategies `{}` and `{}` have a different {what}: {x} DBU and {y} DBU",
-                    a.s.name, b.s.name
-                )));
-            }
-        }
-        for (x, y) in [(a, *b), (*b, a)] {
-            if x.cross_width != y.width {
-                return Err(err(format!(
-                    "the cross width of ring strategy `{}` is {} DBU and the width of its partner `{}` is {} DBU; they must be equal or the corners do not close",
-                    x.s.name, x.cross_width, y.s.name, y.width
-                )));
-            }
-        }
-    }
-    Ok(())
 }

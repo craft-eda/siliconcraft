@@ -367,12 +367,10 @@ fn plan_json(o: &Opts, order: &[&str]) -> Value {
         {"name": "straps_h", "kind": "straps", "layer": o.straps_h, "direction": "horizontal",
          "width_um": 1.6, "spacing_um": o.strap_spacing[1].unwrap_or(o.pitch[1] / 2.0 - 1.6), "pitch_um": o.pitch[1],
          "offset_um": o.strap_offset[1]},
-        {"name": "ring_v", "kind": "ring", "layer": o.ring_v, "direction": "vertical",
-         "width_um": o.ring_w[0], "cross_width_um": o.ring_w[1], "spacing_um": o.spacing,
-         "offset_um": o.offset},
-        {"name": "ring_h", "kind": "ring", "layer": o.ring_h, "direction": "horizontal",
-         "width_um": o.ring_w[1], "cross_width_um": o.ring_w[0], "spacing_um": o.spacing,
-         "offset_um": o.offset},
+        {"name": "core_ring", "kind": "ring",
+         "layers": {"horizontal": o.ring_h, "vertical": o.ring_v},
+         "widths_um": {"horizontal": o.ring_w[1], "vertical": o.ring_w[0]},
+         "spacing_um": o.spacing, "offset_um": o.offset},
         {"name": "pad_straps", "kind": "pad_straps", "layer": o.pad_layer,
          "width_um": o.pad_width},
     ]);
@@ -394,10 +392,9 @@ fn plan_params(ring_offset: f64, pad_layer: &'static str, pad_width: f64, order:
     plan_json(&o, order)
 }
 
-const ORDER: [&str; 6] = [
+const ORDER: [&str; 5] = [
     "rails",
-    "ring_v",
-    "ring_h",
+    "core_ring",
     "straps_v",
     "straps_h",
     "pad_straps",
@@ -532,10 +529,9 @@ fn every_core_supply_pad_reaches_the_core_grid_and_the_checks_are_clean() {
             .map(|b| (b["segments"].as_u64().unwrap(), b["vias"].as_u64().unwrap()))
             .unwrap()
     };
-    // Two nets, two sides each, on each of the two layers; the corners of the second pattern
-    // are 4 corners of 2 nets, one stack of a via on each layer between met4 and met5.
-    assert_eq!(seg("ring_v").0, 4);
-    assert_eq!(seg("ring_h"), (4, 8));
+    // Two nets, two sides each, on each of the two layers; the corners are 4 corners of 2 nets,
+    // one via between met4 and met5 at each, made by the one strategy of the ring.
+    assert_eq!(seg("core_ring"), (8, 8));
     // Four core supply pads, two met3 shapes on the core side of each, one strap per shape, and
     // a stack of two vias (met3 to met4, met4 to met5) at the band of each.
     assert_eq!(seg("pad_straps"), (8, 16));
@@ -613,7 +609,7 @@ fn rerunning_replaces_the_ring_and_the_straps_in_one_undoable_step() {
         &mut ctx,
         &reg,
         "floorplan.pdn",
-        json!({"strategies": ["ring_v"]}),
+        json!({"strategies": ["core_ring"]}),
         "FLP0025",
         &["built already"],
     );
@@ -621,10 +617,10 @@ fn rerunning_replaces_the_ring_and_the_straps_in_one_undoable_step() {
         &mut ctx,
         &reg,
         "floorplan.pdn",
-        json!({"strategies": ["ring_v", "ring_h", "pad_straps"], "replace": true}),
+        json!({"strategies": ["core_ring", "pad_straps"], "replace": true}),
     )
     .unwrap();
-    assert_eq!(out["replaced"], json!(["ring_v", "ring_h", "pad_straps"]));
+    assert_eq!(out["replaced"], json!(["core_ring", "pad_straps"]));
     assert_eq!(
         ctx.db.snapshot().epoch,
         sc_core::id::Epoch(epoch.0 + 1),
@@ -669,7 +665,7 @@ fn rerunning_replaces_the_ring_and_the_straps_in_one_undoable_step() {
         (&all["straps"], &all["vias"]),
         (&first["straps"], &first["vias"])
     );
-    assert_eq!(all["replaced"].as_array().unwrap().len(), 6);
+    assert_eq!(all["replaced"].as_array().unwrap().len(), 5);
     let again = write_def(&mut ctx, &reg, dir.path(), "c.def");
     assert_eq!(special(&again), special(&before));
     // One undo takes the last replacement back, to the design after the first.
@@ -688,7 +684,7 @@ fn a_failed_rerun_changes_nothing() {
         &mut ctx,
         &reg,
         "floorplan.pdn",
-        json!({"strategies": ["ring_h"], "replace": true}),
+        json!({"strategies": ["core_ring"], "replace": true}),
         "FLP0134",
         &["ring band of net `VDD`", "met5", "blockage"],
     );
@@ -703,9 +699,9 @@ fn a_ring_band_outside_the_die_is_flp0133_and_a_cut_band_flp0134() {
         &mut ctx,
         &reg,
         "floorplan.pdn",
-        json!({"strategies": ["ring_v"]}),
+        json!({"strategies": ["core_ring"]}),
         "FLP0133",
-        &["ring_v", "VDD", "met4", "leaves the die"],
+        &["core_ring", "VDD", "met4", "leaves the die"],
     );
     let (mut ctx, reg, _dir) = all();
     blockage(&mut ctx, "met4", [246_000, 0, 249_000, 1_000_000]);
@@ -713,9 +709,9 @@ fn a_ring_band_outside_the_die_is_flp0133_and_a_cut_band_flp0134() {
         &mut ctx,
         &reg,
         "floorplan.pdn",
-        json!({"strategies": ["ring_v"]}),
+        json!({"strategies": ["core_ring"]}),
         "FLP0134",
-        &["ring_v", "met4", "blockage"],
+        &["core_ring", "met4", "blockage"],
     );
 }
 
@@ -724,11 +720,11 @@ fn pad_straps_need_pads_a_shape_a_ring_and_a_free_path() {
     // FLP0135: a net that no core supply pad feeds.
     let (mut ctx, reg, _dir) = world(RULES);
     let mut plan = plan_params(3.0, "met3", 2.0, &ORDER);
-    plan["strategies"][3] =
+    plan["strategies"][2] =
         json!({"name": "straps_v", "pattern": "straps_v", "nets": ["VDD", "VSS"]});
-    plan["strategies"][4] =
+    plan["strategies"][3] =
         json!({"name": "straps_h", "pattern": "straps_h", "nets": ["VDD", "VSS"]});
-    plan["strategies"][5] = json!({"name": "pad_straps", "pattern": "pad_straps", "nets": ["VX"]});
+    plan["strategies"][4] = json!({"name": "pad_straps", "pattern": "pad_straps", "nets": ["VX"]});
     prepare_with(&mut ctx, &reg, &plan, &supplies("power", "ground", true));
     fails(
         &mut ctx,
@@ -759,8 +755,7 @@ fn pad_straps_need_pads_a_shape_a_ring_and_a_free_path() {
     let order = [
         "rails",
         "pad_straps",
-        "ring_v",
-        "ring_h",
+        "core_ring",
         "straps_v",
         "straps_h",
     ];
@@ -824,13 +819,9 @@ fn the_check_finds_a_pad_that_does_not_reach_the_grid() {
 fn the_check_finds_an_open_ring_and_straps_that_are_off_the_ring() {
     let (mut ctx, reg, _dir) = all();
     built(&mut ctx, &reg);
-    step(
-        &mut ctx,
-        &reg,
-        "floorplan.pdn_remove",
-        json!({"strategies": ["ring_h"]}),
-    )
-    .unwrap();
+    // The bottom and top sides are cut out of the ring.
+    let n = delete_ring_sides(&mut ctx, true);
+    assert_eq!(n, 4);
     let c = check_clean_codes(&mut ctx, &reg);
     // A side is missing (FLP0142), and the straps have no band to be one piece with (FLP0148),
     // while each still touches its pad pin, so FLP0141 is not raised.
@@ -858,14 +849,17 @@ fn the_check_finds_an_open_ring_and_straps_that_are_off_the_ring() {
         ]
     );
     assert_eq!(out["open_straps"], 0);
-    assert_eq!(out["loose_straps"], 8);
+    // The straps whose via stack lands on a band that is gone have no band to be one piece
+    // with; a strap whose stack also reaches a corner via of a side that is left may stay joined.
+    let loose = out["loose_straps"].as_u64().unwrap();
+    assert!(loose >= 6, "{out}");
     let list = out["loose_strap_list"].as_array().unwrap();
-    assert_eq!(list.len(), 8);
+    assert_eq!(list.len() as u64, loose);
     assert!(
         list[0].as_str().unwrap().starts_with("VDD met3 ("),
         "{list:?}"
     );
-    // Removing the ring with `use = ring` removes the other pattern too.
+    // Removing the ring with `use = ring` removes its strategy.
     let r = step(
         &mut ctx,
         &reg,
@@ -873,7 +867,27 @@ fn the_check_finds_an_open_ring_and_straps_that_are_off_the_ring() {
         json!({"use": "ring"}),
     )
     .unwrap();
-    assert_eq!(r["removed"], json!(["ring_v"]));
+    assert_eq!(r["removed"], json!(["core_ring"]));
+}
+
+/// Deletes the segments of the ring along x (`horizontal`) or along y; returns how many.
+fn delete_ring_sides(ctx: &mut Ctx, horizontal: bool) -> usize {
+    let snap = ctx.db.snapshot();
+    let d = &snap.design;
+    let hit: Vec<u32> = (0..d.segs.len())
+        .filter(|&i| {
+            *d.segs.alive.get(i) && {
+                let s = d.segs.row(sc_core::id::SegId::new(i));
+                s.shape == sc_db::RouteShape::Ring && (s.a.y == s.b.y) == horizontal
+            }
+        })
+        .collect();
+    let mut t = ctx.db.begin();
+    for &i in &hit {
+        t.delete_seg(sc_core::id::SegId::new(i)).unwrap();
+    }
+    let _ = t.commit("delete ring sides");
+    hit.len()
 }
 
 /// Deletes the vias of the net at the points given, in um times 1000.
@@ -1303,7 +1317,7 @@ fn a_pad_with_no_free_strap_is_flp0145_and_a_shape_with_none_is_a_note() {
     plan["patterns"][1]["spacing_um"] = json!(0.1);
     plan["patterns"][1]["offset_um"] = json!(1.7);
     // The region is wider than the pin shape (24 um), so that no strap is left out at its end.
-    plan["strategies"][3]["region_um"] = json!([x - 16.0, 240.0, x + 16.0, 760.0]);
+    plan["strategies"][2]["region_um"] = json!([x - 16.0, 240.0, x + 16.0, 760.0]);
     prepare(&mut ctx, &reg, &plan);
     let out = built(&mut ctx, &reg);
     let pad = out["built"]
@@ -1349,8 +1363,7 @@ fn a_strap_of_the_grid_over_the_stack_of_a_pad_strap_is_refused_whatever_the_ord
     let x = f64::from(pad_strap_xs(&ctx, "VDD")[0]) / 1000.0;
     let order = [
         "rails",
-        "ring_v",
-        "ring_h",
+        "core_ring",
         "pad_straps",
         "straps_v",
         "straps_h",
@@ -1415,7 +1428,7 @@ fn a_gap_of_zero_between_nets_is_refused_when_the_plan_is_stored() {
         "FLP0151",
         &["strategy `straps_v` has 2 nets and pattern `straps_v` has a spacing of 0"],
     );
-    let mut p = plan_params(3.0, "met3", 2.0, &["rails", "ring_v", "ring_h"]);
+    let mut p = plan_params(3.0, "met3", 2.0, &["rails", "core_ring"]);
     p["patterns"][3]["spacing_um"] = json!(0.0);
     fails(
         &mut ctx,
@@ -1423,7 +1436,7 @@ fn a_gap_of_zero_between_nets_is_refused_when_the_plan_is_stored() {
         "floorplan.pdn_plan",
         p,
         "FLP0151",
-        &["strategy `ring_v` has 2 nets and pattern `ring_v` has a spacing of 0"],
+        &["strategy `core_ring` has 2 nets and pattern `core_ring` has a spacing of 0"],
     );
 }
 
@@ -1484,10 +1497,10 @@ fn a_ring_band_on_a_shape_of_an_io_cell_is_flp0147() {
         &mut ctx,
         &reg,
         "floorplan.pdn",
-        json!({"strategies": ["ring_v"]}),
+        json!({"strategies": ["core_ring"]}),
         "FLP0147",
         &[
-            "ring_v",
+            "core_ring",
             "net `VDD`",
             "met4",
             "overlaps a shape of the I/O cell",
@@ -1498,19 +1511,15 @@ fn a_ring_band_on_a_shape_of_an_io_cell_is_flp0147() {
 #[test]
 fn a_ring_round_a_region_is_a_ring_of_its_own_and_standard_cells_are_no_obstacle() {
     let (mut ctx, reg, _dir) = world(RULES);
-    let mut plan = plan_params(3.0, "met3", 2.0, &["rails", "ring_v", "ring_h"]);
-    for (name, axis, layer) in [
-        ("ring2_v", "vertical", "met4"),
-        ("ring2_h", "horizontal", "met5"),
-    ] {
-        plan["patterns"].as_array_mut().unwrap().push(json!({
-            "name": name, "kind": "ring", "layer": layer, "direction": axis,
-            "width_um": 2.0, "cross_width_um": 2.0, "spacing_um": 1.0, "offset_um": 0.4,
-        }));
-        plan["strategies"].as_array_mut().unwrap().push(json!({
-            "name": name, "pattern": name, "nets": ["VDD"], "region_um": [300.0, 300.0, 320.0, 310.0],
-        }));
-    }
+    let mut plan = plan_params(3.0, "met3", 2.0, &["rails", "core_ring"]);
+    plan["patterns"].as_array_mut().unwrap().push(json!({
+        "name": "ring2", "kind": "ring",
+        "layers": {"horizontal": "met5", "vertical": "met4"},
+        "widths_um": {"horizontal": 2.0, "vertical": 2.0}, "spacing_um": 1.0, "offset_um": 0.4,
+    }));
+    plan["strategies"].as_array_mut().unwrap().push(json!({
+        "name": "ring2", "pattern": "ring2", "nets": ["VDD"], "region_um": [300.0, 300.0, 320.0, 310.0],
+    }));
     // A cell under the left band of the second ring: it draws no wire on met4.
     place_inst(&mut ctx, "g0", 298_800, 303_000);
     prepare(&mut ctx, &reg, &plan);
@@ -1567,11 +1576,11 @@ fn the_pins_of_pad_cells_are_pg_pins_of_the_grid_without_io_rules() {
 }
 
 fn plan_error(ctx: &mut Ctx, reg: &sc_app::Registry, plan: Value, words: &[&str]) {
-    fails(ctx, reg, "floorplan.pdn_plan", plan, "FLP0150", words);
+    fails(ctx, reg, "floorplan.pdn_plan", plan, "FLP0022", words);
 }
 
 #[test]
-fn the_two_patterns_of_a_ring_must_agree_flp0150() {
+fn a_ring_is_one_pattern_with_every_value_and_no_field_of_another_kind() {
     let (mut ctx, reg, _dir) = world(RULES);
     step(
         &mut ctx,
@@ -1580,66 +1589,49 @@ fn the_two_patterns_of_a_ring_must_agree_flp0150() {
         supplies("power", "ground", false),
     )
     .unwrap();
-    let base = plan_params(3.0, "met3", 2.0, &["rails", "ring_v", "ring_h"]);
-    // Other nets in the other order.
+    let base = plan_params(3.0, "met3", 2.0, &["rails", "core_ring"]);
+    // Every value is required.
+    for (field, word) in [
+        ("layers", "a ring needs `layers`"),
+        ("widths_um", "a ring needs `widths_um`"),
+        ("spacing_um", "a ring needs `spacing_um`"),
+        ("offset_um", "a ring needs `offset_um`"),
+    ] {
+        let mut p = base.clone();
+        p["patterns"][3].as_object_mut().unwrap().remove(field);
+        plan_error(&mut ctx, &reg, p, &["pattern `core_ring`", word]);
+    }
+    // The fields of the old form are not fields of a ring.
+    for (field, value) in [
+        ("layer", json!("met4")),
+        ("direction", json!("vertical")),
+        ("width_um", json!(2.0)),
+    ] {
+        let mut p = base.clone();
+        p["patterns"][3][field] = value;
+        plan_error(
+            &mut ctx,
+            &reg,
+            p,
+            &[&format!("`{field}` is not a field of this kind")],
+        );
+    }
+    // The width of either direction must be even in DBU.
+    for side in ["horizontal", "vertical"] {
+        let mut p = base.clone();
+        p["patterns"][3]["widths_um"][side] = json!(2.001);
+        plan_error(
+            &mut ctx,
+            &reg,
+            p,
+            &[&format!("the width of the {side} sides of 2001 DBU is odd")],
+        );
+    }
+    // A layer that is no routing layer.
     let mut p = base.clone();
-    p["strategies"][2]["nets"] = json!(["VSS", "VDD"]);
-    plan_error(
-        &mut ctx,
-        &reg,
-        p,
-        &[
-            "`ring_v` and `ring_h`",
-            "different nets: VDD, VSS and VSS, VDD",
-        ],
-    );
-    // Another offset, another spacing.
-    let mut p = base.clone();
-    p["patterns"][4]["offset_um"] = json!(4.0);
-    plan_error(
-        &mut ctx,
-        &reg,
-        p,
-        &["different offset: 3000 DBU and 4000 DBU"],
-    );
-    let mut p = base.clone();
-    p["patterns"][4]["spacing_um"] = json!(1.2);
-    plan_error(
-        &mut ctx,
-        &reg,
-        p,
-        &["different spacing: 1000 DBU and 1200 DBU"],
-    );
-    // A cross width that is not the width of the partner.
-    let mut p = base.clone();
-    p["patterns"][3]["cross_width_um"] = json!(2.4);
-    plan_error(
-        &mut ctx,
-        &reg,
-        p,
-        &[
-            "cross width of ring strategy `ring_v` is 2400 DBU",
-            "width of its partner `ring_h` is 2000 DBU",
-        ],
-    );
-    // No partner, a partner on another region, two on one axis.
-    let p = plan_params(3.0, "met3", 2.0, &["rails", "ring_v"]);
-    plan_error(&mut ctx, &reg, p, &["`ring_v` has 0 partners"]);
-    let mut p = base.clone();
-    p["strategies"][2]["region_um"] = json!([260.0, 260.0, 740.0, 740.0]);
-    plan_error(&mut ctx, &reg, p, &["`ring_v` has 0 partners"]);
-    let mut p = base.clone();
-    p["strategies"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"name": "ring_v2", "pattern": "ring_v"}));
-    plan_error(
-        &mut ctx,
-        &reg,
-        p,
-        &["`ring_v` and `ring_v2` are on the same axis and the same region"],
-    );
-    // The pair itself is accepted.
+    p["patterns"][3]["layers"]["vertical"] = json!("nolayer");
+    plan_error(&mut ctx, &reg, p, &["nolayer"]);
+    // The ring and a second ring on another region are accepted; so is the plan itself.
     step(&mut ctx, &reg, "floorplan.pdn_plan", base).unwrap();
 }
 
@@ -2063,10 +2055,10 @@ fn a_ring_band_over_a_macro_with_an_obstruction_on_its_layer_is_flp0134() {
         &mut ctx,
         &reg,
         "floorplan.pdn",
-        json!({"strategies": ["ring_v"]}),
+        json!({"strategies": ["core_ring"]}),
         "FLP0134",
         &[
-            "strategy `ring_v`",
+            "strategy `core_ring`",
             "net `VDD`",
             "`met4`",
             "meets a blockage or a macro shape at (243000, 400000)",
@@ -2092,7 +2084,7 @@ fn a_ring_band_over_a_macro_with_an_obstruction_on_its_layer_is_flp0134() {
         &mut ctx,
         &reg,
         "floorplan.pdn",
-        json!({"strategies": ["ring_v"]}),
+        json!({"strategies": ["core_ring"]}),
     )
     .unwrap();
 }
@@ -2211,7 +2203,7 @@ fn two_nets_of_one_strategy_that_touch_are_flp0144_for_straps_and_for_bands() {
     );
     // The bands of the ring of VDD and VSS with no gap between them.
     let (mut ctx, reg, _dir) = all();
-    zero_the_gaps(&mut ctx, "ring_v");
+    zero_the_gaps(&mut ctx, "core_ring");
     fails(
         &mut ctx,
         &reg,
@@ -2219,7 +2211,7 @@ fn two_nets_of_one_strategy_that_touch_are_flp0144_for_straps_and_for_bands() {
         json!({}),
         "FLP0144",
         &[
-            "strategy `ring_v`",
+            "strategy `core_ring`",
             "a shape of net `VDD` on `met4` at (",
             "touches a shape of net `VSS` of the same strategy; give the nets a gap",
         ],

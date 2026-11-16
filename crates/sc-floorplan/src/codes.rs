@@ -297,8 +297,8 @@ pub const RING_ON_CELL: Code = Code::error("FLP0147");
 pub const PAD_STRAP_OFF_RING: Code = Code::error("FLP0148");
 /// The bands of a core ring are not one connected piece.
 pub const RING_PIECES: Code = Code::error("FLP0149");
-/// The two patterns of one core ring do not agree.
-pub const RING_PATTERNS: Code = Code::error("FLP0150");
+// `FLP0150` (the two patterns of one core ring do not agree) is retired and never reused: a core
+// ring is one pattern with both layers and widths, so there is nothing to agree.
 /// A strategy with several nets has a gap of 0 between their shapes.
 pub const SPACING_ZERO: Code = Code::error("FLP0151");
 /// A pin shape of a core supply pad gets no strap.
@@ -978,7 +978,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RING_OPEN,
         summary: "a side of a core ring is missing or cut",
-        explanation: "The bands of one core ring (the strategies of pattern `ring` of one net and one region) must be four sides, each one band that runs the full length of the ring. A side is missing or was cut. The message names the net, the region and the sides. Bands that are not one piece are `FLP0149`. Severity: error.",
+        explanation: "The bands of one core ring (the strategies of pattern `ring` of one net and one region; one strategy builds all four sides) must be four sides, each one band that runs the full length of the ring. A side is missing or was cut. The message names the net, the region and the sides. Bands that are not one piece are `FLP0149`. Severity: error.",
     },
     CodeInfo {
         code: PAD_NET_POLARITY,
@@ -1013,12 +1013,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RING_PIECES,
         summary: "the bands of a core ring are not one connected piece",
-        explanation: "The bands of one core ring (the strategies of pattern `ring` of one net and one region) must be one connected piece through the metal of the ring and its own vias at the corners. The connection is counted over the bands and the vias of the ring only, so the straps of the grid do not join them. The message names the net, the region, the number of pieces and the corner that has no via. A missing or cut side is `FLP0142`. Severity: error.",
-    },
-    CodeInfo {
-        code: RING_PATTERNS,
-        summary: "the two patterns of a core ring do not agree",
-        explanation: "A core ring is two strategies of pattern `ring`, one for each axis, on the same region. They must have the same nets in the same order, the same offset and the same spacing, and the `cross_width` of each must be the `width` of the other, or the corners do not close. A ring strategy needs exactly one partner on the other axis with the same region. The message names both values. Severity: error.",
+        explanation: "The bands of one core ring (the strategies of pattern `ring` of one net and one region; one strategy builds all four sides) must be one connected piece through the metal of the ring and its own vias at the corners. The connection is counted over the bands and the vias of the ring only, so the straps of the grid do not join them. The message names the net, the region, the number of pieces and the corner that has no via. A missing or cut side is `FLP0142`. Severity: error.",
     },
     CodeInfo {
         code: SPACING_ZERO,

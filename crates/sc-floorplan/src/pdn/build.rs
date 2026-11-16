@@ -25,7 +25,7 @@ use sc_core::names::NameLookup;
 use sc_db::library::{LayerKind, ViaParams, ViaRule};
 use sc_db::{Design, LibSet, RouteKind, RouteShape, RouteStatus, Seg, SegForm, Snapshot, ViaRef};
 
-use super::core_ring::{Meets, pad_paths, ring_paths};
+use super::core_ring::{Meets, RingNumbers, pad_paths, ring_paths};
 use super::data::{Axis, Built, PatternKind, PdnData, SegRec, Strategy, ViaArray, ViaRec};
 use super::geom::{Index, blocked, cut_interval, layer_blockers, overlap, seg_rect, touch};
 use super::plan::{generate_rules, next_routing};
@@ -1155,7 +1155,7 @@ pub fn build_replace(
             .iter()
             .filter(|sh| sh.rail && nets.contains(&sh.net) && overlap(&sh.rect, &region).is_some())
             .fold(region, |a, sh| a.union(&sh.rect));
-        let layer = PdnData::layer_of(&pattern.kind);
+        let layers = PdnData::layers_of(&pattern.kind);
         // Per net, the ends of its straps: the rails across the region edge, and the bands of the
         // core ring of the net, which the straps run to.
         let extents: Vec<Rect> = nets
@@ -1167,11 +1167,13 @@ pub fn build_replace(
                     .fold(extent, |a, sh| a.union(&sh.rect))
             })
             .collect();
-        if libs.layers().get(layer as usize).map(|l| l.kind) != Some(LayerKind::Routing) {
-            return Err(via_error(format!(
-                "strategy `{}`: the layer index {layer} of its pattern is not a routing layer of the library",
-                s.name
-            )));
+        for &l in &layers {
+            if libs.layers().get(l as usize).map(|x| x.kind) != Some(LayerKind::Routing) {
+                return Err(via_error(format!(
+                    "strategy `{}`: the layer index {l} of its pattern is not a routing layer of the library",
+                    s.name
+                )));
+            }
         }
         let blockers: Vec<Vec<Rect>> = (0..libs.layers().len())
             .map(|l| {
@@ -1240,25 +1242,27 @@ pub fn build_replace(
                 blockers_of(layer as usize),
             )?,
             PatternKind::Ring {
-                layer,
-                axis,
-                width,
-                cross_width,
+                layer_h,
+                layer_v,
+                width_h,
+                width_v,
                 spacing,
                 offset,
             } => ring_paths(
                 d,
                 libs,
                 &s,
-                layer,
-                axis,
-                width,
-                cross_width,
-                spacing,
-                offset,
+                RingNumbers {
+                    layer_v,
+                    layer_h,
+                    width_v,
+                    width_h,
+                    spacing,
+                    offset,
+                },
                 region,
                 &nets,
-                blockers_of(layer as usize),
+                (blockers_of(layer_v as usize), blockers_of(layer_h as usize)),
             )?,
             PatternKind::PadStraps { layer, width } => {
                 let rings: Vec<(NetId, u32, Rect)> = store
@@ -1334,15 +1338,15 @@ pub fn build_replace(
         }
         // The new shapes touch no obstacle of another net on their layer, and the shapes of
         // this strategy of different nets touch one another nowhere.
-        let rects: Vec<(usize, NetId, Rect)> = made
+        let rects: Vec<(usize, NetId, Rect, u32)> = made
             .iter()
-            .filter_map(|(i, seg)| seg_rect(seg).map(|r| (*i, seg.net, r)))
+            .filter_map(|(i, seg)| seg_rect(seg).map(|r| (*i, seg.net, r, seg.layer.raw())))
             .collect();
-        let hits: Vec<Option<(usize, Obst)>> = rects
+        let hits: Vec<Option<(usize, u32, Obst)>> = rects
             .par_iter()
-            .map(|&(i, net, r)| hit(layer, &r, net).map(|o| (i, o)))
+            .map(|&(i, net, r, l)| hit(l, &r, net).map(|o| (i, l, o)))
             .collect();
-        if let Some((i, o)) = hits.into_iter().flatten().next() {
+        if let Some((i, layer, o)) = hits.into_iter().flatten().next() {
             return Err(Diagnostic::new(
                 codes::SHAPE_ON_OTHER_NET,
                 format!(
@@ -1360,11 +1364,11 @@ pub fn build_replace(
             ));
         }
         let own = Index::new(rects.iter().enumerate().map(|(k, x)| (x.2, k)));
-        for (k, &(i, net, r)) in rects.iter().enumerate() {
+        for (k, &(i, net, r, layer)) in rects.iter().enumerate() {
             let other = own
                 .query(&r, touch)
                 .into_iter()
-                .filter(|&j| j > k && rects[j].1 != net)
+                .filter(|&j| j > k && rects[j].1 != net && rects[j].3 == layer)
                 .min();
             if let Some(j) = other {
                 return Err(Diagnostic::new(
@@ -1396,9 +1400,30 @@ pub fn build_replace(
         let mut mine: BTreeSet<(u32, Point, u32, u32)> = BTreeSet::new();
 
         // The shapes of the strategy's nets on other layers, by net and layer.
+        // The shapes of this strategy on its other layers are among them (the corners of a ring
+        // meet the sides of the other direction); a pair of them is found once, by the later.
+        let own_shapes: Vec<Shape> = made
+            .iter()
+            .filter_map(|(_, seg)| {
+                seg_rect(seg).map(|rect| Shape {
+                    net: seg.net,
+                    layer: seg.layer.raw(),
+                    rect,
+                    owner: Some(u32::try_from(si).unwrap_or(u32::MAX)),
+                    rail: false,
+                })
+            })
+            .collect();
+        let shape_at = |k: usize| -> Shape {
+            if k < store.len() {
+                store[k]
+            } else {
+                own_shapes[k - store.len()]
+            }
+        };
         let mut by: BTreeMap<(u32, u32), Vec<(Rect, usize)>> = BTreeMap::new();
-        for (k, sh) in store.iter().enumerate() {
-            if sh.layer != layer && nets.contains(&sh.net) {
+        for (k, sh) in store.iter().chain(own_shapes.iter()).enumerate() {
+            if nets.contains(&sh.net) {
                 by.entry((sh.net.raw(), sh.layer))
                     .or_default()
                     .push((sh.rect, k));
@@ -1408,12 +1433,26 @@ pub fn build_replace(
             by.into_iter().map(|(k, v)| (k, Index::new(v))).collect();
 
         // What each new shape meets, one shape per task; made in shape order below.
+        let own_of: Vec<Option<usize>> = {
+            let mut n = 0;
+            made.iter()
+                .map(|(_, seg)| {
+                    seg_rect(seg).map(|_| {
+                        n += 1;
+                        n - 1
+                    })
+                })
+                .collect()
+        };
         let found: Vec<Vec<Met<'_>>> = made
             .par_iter()
-            .map(|(net_ix, seg)| -> Result<Vec<Met<'_>>, Diagnostic> {
+            .enumerate()
+            .map(|(mi, (net_ix, seg))| -> Result<Vec<Met<'_>>, Diagnostic> {
                 let Some(rect) = seg_rect(seg) else {
                     return Ok(Vec::new());
                 };
+                let layer = seg.layer.raw();
+                let mine_ix = own_of[mi].unwrap_or(0);
                 let wide = rect.width() >= rect.height();
                 let mut out = Vec::new();
                 for (&(_, other_layer), ix) in
@@ -1423,8 +1462,15 @@ pub fn build_replace(
                     if !data.connected(lo, hi) {
                         continue;
                     }
+                    if other_layer == layer {
+                        continue;
+                    }
                     for k in ix.query(&rect, |a, b| overlap(a, b).is_some()) {
-                        let other = store[k];
+                        // Of two shapes of this strategy the later one makes the vias.
+                        if k >= store.len() && k - store.len() >= mine_ix {
+                            continue;
+                        }
+                        let other = shape_at(k);
                         let parallel = (other.rect.width() >= other.rect.height()) == wide;
                         // Parallel shapes connect only where the plan lists their layers.
                         if parallel && data.connects.is_empty() {
@@ -1582,7 +1628,7 @@ pub fn build_replace(
             if let Some(rect) = seg_rect(seg) {
                 store.push(Shape {
                     net: seg.net,
-                    layer,
+                    layer: seg.layer.raw(),
                     rect,
                     owner: Some(u32::try_from(si).unwrap_or(u32::MAX)),
                     rail: use_ == RouteShape::FollowPin,
@@ -1590,7 +1636,7 @@ pub fn build_replace(
             }
             built.segs.push(SegRec {
                 net: u32::try_from(*net_ix).unwrap_or(u32::MAX),
-                layer,
+                layer: seg.layer.raw(),
                 a: seg.a,
                 b: seg.b,
                 width: seg.width,
@@ -1602,7 +1648,7 @@ pub fn build_replace(
             if let Some(rect) = seg_rect(seg) {
                 obst.push(Obst {
                     net: seg.net,
-                    layer,
+                    layer: seg.layer.raw(),
                     rect,
                     via: false,
                 });

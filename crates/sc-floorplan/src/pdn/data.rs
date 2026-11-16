@@ -73,19 +73,19 @@ pub enum PatternKind {
         /// From the lower or left edge of the region to the centre line of the first strap.
         offset: i32,
     },
-    /// The sides of a core ring along `axis` on `layer`: one band per net round the region, the
-    /// first net of the strategy innermost. The two axes are two strategies on two layers; each
-    /// carries the width of the other axis, so a side runs to the outer edge of the crossing
-    /// bands and the corners close.
+    /// A core ring: one band per net round the region, the first net of the strategy innermost.
+    /// The left and right sides are on `layer_v`, the bottom and top sides on `layer_h`; each side
+    /// runs to the outer edge of the crossing bands, so the corners are full squares and close by
+    /// construction, and one strategy makes the vias of the corners.
     Ring {
-        /// The layer index.
-        layer: u32,
-        /// The direction of the sides: vertical is the left and right side.
-        axis: Axis,
-        /// The band width of these sides.
-        width: i32,
-        /// The band width of the sides of the other axis.
-        cross_width: i32,
+        /// The layer index of the bottom and top sides.
+        layer_h: u32,
+        /// The layer index of the left and right sides.
+        layer_v: u32,
+        /// The band width of the bottom and top sides.
+        width_h: i32,
+        /// The band width of the left and right sides.
+        width_v: i32,
         /// The gap between the bands of two nets.
         spacing: i32,
         /// From the region edge to the inner edge of the first band.
@@ -427,16 +427,16 @@ impl PdnData {
                     ..
                 } => width <= 0 || width % 2 != 0 || pitch <= 0 || spacing < 0 || offset < 0,
                 PatternKind::Ring {
-                    width,
-                    cross_width,
+                    width_h,
+                    width_v,
                     spacing,
                     offset,
                     ..
                 } => {
-                    width <= 0
-                        || width % 2 != 0
-                        || cross_width <= 0
-                        || cross_width % 2 != 0
+                    width_h <= 0
+                        || width_h % 2 != 0
+                        || width_v <= 0
+                        || width_v % 2 != 0
                         || spacing < 0
                         || offset < 0
                 }
@@ -529,14 +529,17 @@ impl PdnData {
         self.supplies.iter().find(|s| s.net == net)
     }
 
-    /// The layer of the shapes of a pattern.
+    /// The layers of the shapes of a pattern: one, or for a ring the layer of the left and right
+    /// sides and then that of the bottom and top sides.
     #[must_use]
-    pub fn layer_of(kind: &PatternKind) -> u32 {
+    pub fn layers_of(kind: &PatternKind) -> Vec<u32> {
         match *kind {
             PatternKind::Rails { layer, .. }
             | PatternKind::Straps { layer, .. }
-            | PatternKind::Ring { layer, .. }
-            | PatternKind::PadStraps { layer, .. } => layer,
+            | PatternKind::PadStraps { layer, .. } => vec![layer],
+            PatternKind::Ring {
+                layer_h, layer_v, ..
+            } => vec![layer_v, layer_h],
         }
     }
 
@@ -737,17 +740,18 @@ mod tests {
 
     #[test]
     fn ring_and_pad_strap_patterns_round_trip_and_bad_numbers_are_refused() {
+        let ring = |width_h, width_v, spacing, offset| PatternKind::Ring {
+            layer_h: 5,
+            layer_v: 4,
+            width_h,
+            width_v,
+            spacing,
+            offset,
+        };
         let mut v = sample();
         v.patterns.push(Pattern {
-            name: "ring_v".into(),
-            kind: PatternKind::Ring {
-                layer: 4,
-                axis: Axis::Vertical,
-                width: 2000,
-                cross_width: 2000,
-                spacing: 1000,
-                offset: 3000,
-            },
+            name: "core_ring".into(),
+            kind: ring(2000, 2200, 1000, 3000),
         });
         v.patterns.push(Pattern {
             name: "pad".into(),
@@ -757,41 +761,16 @@ mod tests {
             },
         });
         assert_eq!(PdnData::from_bytes(&v.to_bytes().unwrap()).unwrap(), v);
-        assert_eq!(PdnData::layer_of(&v.patterns[1].kind), 4);
+        assert_eq!(PdnData::layers_of(&v.patterns[1].kind), vec![4, 5]);
+        assert_eq!(PdnData::layers_of(&v.patterns[2].kind), vec![2]);
         for bad in [
-            // An odd width, a width of 0, an odd width of the other sides, a negative offset.
-            PatternKind::Ring {
-                layer: 4,
-                axis: Axis::Vertical,
-                width: 2001,
-                cross_width: 2000,
-                spacing: 0,
-                offset: 0,
-            },
-            PatternKind::Ring {
-                layer: 4,
-                axis: Axis::Vertical,
-                width: 0,
-                cross_width: 2000,
-                spacing: 0,
-                offset: 0,
-            },
-            PatternKind::Ring {
-                layer: 4,
-                axis: Axis::Horizontal,
-                width: 2000,
-                cross_width: 1999,
-                spacing: 0,
-                offset: 0,
-            },
-            PatternKind::Ring {
-                layer: 4,
-                axis: Axis::Horizontal,
-                width: 2000,
-                cross_width: 2000,
-                spacing: 0,
-                offset: -1,
-            },
+            // An odd width of either side, a width of 0, a negative offset or spacing.
+            ring(2001, 2000, 0, 0),
+            ring(2000, 1999, 0, 0),
+            ring(0, 2000, 0, 0),
+            ring(2000, 0, 0, 0),
+            ring(2000, 2000, 0, -1),
+            ring(2000, 2000, -1, 0),
             PatternKind::PadStraps {
                 layer: 2,
                 width: 1001,

@@ -90,8 +90,64 @@ pub fn bands(
     }
 }
 
+/// The numbers of a core ring pattern.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct RingNumbers {
+    /// The layer of the left and right sides.
+    pub layer_v: u32,
+    /// The layer of the bottom and top sides.
+    pub layer_h: u32,
+    /// The band width of the left and right sides.
+    pub width_v: Dbu,
+    /// The band width of the bottom and top sides.
+    pub width_h: Dbu,
+    /// The gap between the bands of two nets.
+    pub spacing: Dbu,
+    /// From the region edge to the inner edge of the first band.
+    pub offset: Dbu,
+}
+
+/// The paths of the whole ring: the left and right sides on their layer, then the bottom and top
+/// sides on theirs, each per net in net order with the lower or left side first. A side runs to
+/// the outer edge of the crossing bands of its net, so the corners are full squares.
+///
+/// # Errors
+/// The errors of [`side_paths`].
+pub(super) fn ring_paths(
+    d: &Design,
+    libs: &LibSet,
+    s: &Strategy,
+    n: RingNumbers,
+    region: Rect,
+    nets: &[NetId],
+    blockers: (&[Rect], &[Rect]),
+) -> Result<Vec<(usize, Seg)>, Diagnostic> {
+    let mut out = side_paths(
+        d,
+        libs,
+        s,
+        (n.layer_v, Axis::Vertical, n.width_v, n.width_h),
+        (n.spacing, n.offset),
+        region,
+        nets,
+        blockers.0,
+    )?;
+    out.extend(side_paths(
+        d,
+        libs,
+        s,
+        (n.layer_h, Axis::Horizontal, n.width_h, n.width_v),
+        (n.spacing, n.offset),
+        region,
+        nets,
+        blockers.1,
+    )?);
+    Ok(out)
+}
+
 /// The paths of the sides of a ring along `axis`: per net and side one path on `layer`, in net
-/// order, the lower or left side first.
+/// order, the lower or left side first. `side` is the layer, the axis, the band width of these
+/// sides and the band width of the other sides; `gap` is the spacing and the offset.
 ///
 /// # Errors
 /// `FLP0133` for a band outside the die or the database range, `FLP0134` for a band that a
@@ -101,20 +157,18 @@ pub fn bands(
     clippy::too_many_lines,
     reason = "the numbers of one ring pattern, the checks of its bands"
 )]
-pub(super) fn ring_paths(
+fn side_paths(
     d: &Design,
     libs: &LibSet,
     s: &Strategy,
-    layer: u32,
-    axis: Axis,
-    width: Dbu,
-    cross_width: Dbu,
-    spacing: Dbu,
-    offset: Dbu,
+    side: (u32, Axis, Dbu, Dbu),
+    gap: (Dbu, Dbu),
     region: Rect,
     nets: &[NetId],
     blockers: &[Rect],
 ) -> Result<Vec<(usize, Seg)>, Diagnostic> {
+    let (layer, axis, width, cross_width) = side;
+    let (spacing, offset) = gap;
     let lname = libs
         .layers()
         .get(layer as usize)
