@@ -9,7 +9,7 @@
 //! wire or a via of the net and reaches a wire; no special shape or via metal of one net
 //! overlaps or touches a special shape, a pin or an obstruction of another (the short rule of
 //! the design rule engine, `sc-drc`, run on the shapes that are in the design); and the core
-//! ring and the core supply pads (see [`core_ring_checks`]). Wires and vias join through their
+//! ring and the core supply pads (see `core_ring_checks`). Wires and vias join through their
 //! metal on one layer. Pins are not in the pieces, so a via that lands only on a pin counts as
 //! unconnected. The other design rules of the shapes are the work of `route.check`.
 //!

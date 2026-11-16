@@ -724,7 +724,7 @@ fn abutting_sides(
 /// its run).
 ///
 /// A rail is a pin that abuts: one of its shapes reaches a side on which the cell abuts its
-/// neighbours ([`abutting_sides`]), so the rails of neighbours meet; a power or ground pin inside
+/// neighbours (`abutting_sides`), so the rails of neighbours meet; a power or ground pin inside
 /// the cell (the body of a pad, say) is no rail. A pin is a rail when its LEF use is power or
 /// ground or when `io_ring_nets` lists its name (a corner draws its ring pins as signals).
 #[must_use]
