@@ -410,7 +410,9 @@ fn text(events: &[StreamEvent]) -> Vec<String> {
                 let iter = m.iter.map_or_else(|| "-".to_owned(), |i| i.to_string());
                 format!("{}@{iter}={}:{}", m.name, m.value, m.step)
             }
-            StreamEvent::Count { step, done, total } => format!("{done}/{total}:{step}"),
+            StreamEvent::Count {
+                step, done, total, ..
+            } => format!("{done}/{total}:{step}"),
             StreamEvent::StepEnd { step } => format!("end {step}"),
             _ => continue,
         };
@@ -1624,6 +1626,26 @@ fn progress_goes_live_in_its_unit_and_never_reaches_the_record() {
         })
         .collect();
     assert_eq!(units, ["items"]);
+    let events = live.events();
+    let phase = events
+        .iter()
+        .find_map(|e| match e {
+            StreamEvent::Open {
+                id,
+                span: SpanKind::Phase { .. },
+                ..
+            } => Some(*id),
+            _ => None,
+        })
+        .unwrap();
+    let spans: Vec<Option<u64>> = events
+        .iter()
+        .filter_map(|e| match e {
+            StreamEvent::Count { span, .. } => Some(*span),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(spans, vec![Some(phase); 5], "a count names its phase");
     assert!(
         record_flow(&text, true, 1) == record_flow(&text, false, 1),
         "the record differs with a listener"

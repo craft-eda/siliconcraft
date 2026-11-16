@@ -883,6 +883,7 @@ mod tests {
         v.live(&phase("solve", true), 400);
         v.live(
             &StreamEvent::Count {
+                span: None,
                 step: "place.global".into(),
                 done: 412,
                 total: 600,

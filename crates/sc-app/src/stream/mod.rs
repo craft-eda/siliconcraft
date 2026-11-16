@@ -100,10 +100,13 @@ pub enum StreamEvent {
         /// The id of the span.
         id: u64,
     },
-    /// The progress of the innermost open phase, in its unit.
+    /// The progress of a phase, in its unit.
     Count {
         /// The step path.
         step: String,
+        /// The id of the span the count was reported in (its `Open` id), `None` directly
+        /// under the step.
+        span: Option<u64>,
         /// Done so far.
         done: u64,
         /// The total.
@@ -647,6 +650,7 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for RunLayer {
         let e = match target {
             "sc::count" => StreamEvent::Count {
                 step,
+                span: (!tag.is_step).then(|| span.id().into_u64()),
                 done: f.done,
                 total: f.total,
             },

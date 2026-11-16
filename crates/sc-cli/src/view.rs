@@ -368,7 +368,9 @@ impl View {
                     self.close_span(*id, t_ms);
                 }
             }
-            StreamEvent::Count { step, done, total } => {
+            StreamEvent::Count {
+                step, done, total, ..
+            } => {
                 // A count names no span, so it belongs to the innermost phase still open
                 // (the last one opened); the loops of a step run one phase at a time.
                 let unit = self
@@ -1089,6 +1091,7 @@ mod tests {
         v.live(&phase_unit("s1", 10, "nets"), 2);
         v.live(
             &StreamEvent::Count {
+                span: None,
                 step: "s1".into(),
                 done: 1,
                 total: 2,
@@ -1099,6 +1102,7 @@ mod tests {
         v.live(&close("s1", 10), 4);
         v.live(
             &StreamEvent::Count {
+                span: None,
                 step: "s1".into(),
                 done: 1,
                 total: 2,
@@ -1490,6 +1494,7 @@ mod tests {
         v.typed(&"x".repeat(1000));
         v.live(&lbegin("s1"), 0);
         let progress = |step: &str, done, total| StreamEvent::Count {
+            span: None,
             step: step.to_owned(),
             done,
             total,
