@@ -209,11 +209,17 @@ fn pulp_job(root: &Path, id: &str, with_slang_args: bool) -> Result<Job> {
 /// The job of an rtl-bench variant: the file list as the package gives it, one compilation
 /// unit when `single_unit` is set (else one per file, as slang reads files by default), and the
 /// `slang_flags` of the design as knobs.
+///
+/// The modules that `kit` builds from an adapter (`[[replace]]` of the overlay) are read from the
+/// adapter in place of their upstream source, which must still have the hash of the row, and are
+/// no black boxes; the library of the I/O cells the adapter instantiates is loaded with the
+/// views.
 pub(crate) fn rtl_bench_job(
     root: &Path,
     id: &str,
     with_slang_args: bool,
     runner: &Runner,
+    kit: Kit,
 ) -> Result<(Job, Macros)> {
     let pkg = Corpus::RtlBench.package()?;
     let manifest = Corpus::RtlBench.manifest();
@@ -223,8 +229,22 @@ pub(crate) fn rtl_bench_job(
         .iter()
         .find(|v| v.id == id)
         .with_context(|| format!("{id} is not in {manifest}"))?;
-    let list = v.file_list(&pkg)?;
+    let mut list = v.file_list(&pkg)?;
+    let replaced = v.replacements_for(kit.id());
+    let corpus = root.join(filelist::CORPUS_DIR);
+    let sources: Vec<filelist::Replace> = replaced.iter().map(|r| r.source_of(&v.id)).collect();
+    filelist::replace_sources_of(
+        rtl_bench::OVERLAY,
+        &mut list,
+        &sources,
+        &pkg,
+        &corpus,
+        &v.id,
+    )?;
     let mut job = filelist::job_of("RTL_BENCH", &pkg, &list, &v.top)?;
+    if !sources.is_empty() {
+        job.roots.push(format!("CORPUS={}", corpus.display()));
+    }
     (if v.single_unit { "single" } else { "per_file" }).clone_into(&mut job.unit);
     job.parameters = v
         .parameters
@@ -248,10 +268,29 @@ pub(crate) fn rtl_bench_job(
         .join(Corpus::RtlBench.logs_dir())
         .join("views")
         .join(id);
-    let views = data.views(runner, v, &job, Kit::Sky130, &dir)?;
+    let skip: Vec<&str> = replaced.iter().map(|r| r.module.as_str()).collect();
+    let mut views = data.views(runner, v, &job, Kit::Sky130, &dir, &skip)?;
     eprintln!("{} macro views in {}", views.sclibs.len(), dir.display());
     for line in &views.summaries {
         eprintln!("  {line}");
+    }
+    for r in &replaced {
+        for cell in &r.cells {
+            views.black_boxes.push(serde_json::json!({
+                "module": cell,
+                "parameters": Vec::<String>::new(),
+                "ignore": Vec::<String>::new(),
+                "cell": cell,
+            }));
+        }
+        let lib = rtl_macros::io_library(&data, kit, r, &dir)?;
+        eprintln!(
+            "  {}: the adapter {} with the library {}",
+            r.module,
+            r.adapter,
+            lib.display()
+        );
+        views.sclibs.push(lib);
     }
     let macros = Macros {
         sclibs: views.sclibs,
@@ -283,7 +322,7 @@ pub(crate) fn one(
     let runner = Runner::new()?;
     let (job, macros) = match corpus {
         Corpus::Pulp => (pulp_job(root, id, with_slang_args)?, Macros::default()),
-        Corpus::RtlBench => rtl_bench_job(root, id, with_slang_args, &runner)?,
+        Corpus::RtlBench => rtl_bench_job(root, id, with_slang_args, &runner, Kit::Sky130)?,
     };
     let run = runner.run_with_macros(&job, &macros)?;
     for d in &run.diags {
@@ -1148,6 +1187,7 @@ mod tests {
             sdc_skips: Vec::new(),
             sdc_unresolved: Vec::new(),
             cpu_limits: Vec::new(),
+            replace: Vec::new(),
         }
     }
 

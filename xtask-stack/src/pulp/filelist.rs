@@ -106,18 +106,33 @@ pub(crate) fn replace_sources(
     corpus: &Path,
     id: &str,
 ) -> Result<bool> {
+    replace_sources_of(REPLACE, list, entries, pkg, corpus, id)
+}
+
+/// [`replace_sources`] for the table `file` (the name in the messages).
+///
+/// # Errors
+/// As [`replace_sources`].
+pub(crate) fn replace_sources_of(
+    file: &str,
+    list: &mut FileList,
+    entries: &[Replace],
+    pkg: &Path,
+    corpus: &Path,
+    id: &str,
+) -> Result<bool> {
     let mut replaced = false;
     for r in entries.iter().filter(|r| r.variant == id) {
         let from = join_clean(pkg, &r.source);
         let Some(slot) = list.sources.iter_mut().find(|s| **s == from) else {
-            bail!("{REPLACE}: {id}: the file list has no {}", r.source);
+            bail!("{file}: {id}: the file list has no {}", r.source);
         };
         let bytes =
             std::fs::read(&from).with_context(|| format!("cannot read {}", from.display()))?;
         let got: String = hex(&Sha256::digest(&bytes));
         if got != r.sha256 {
             bail!(
-                "{REPLACE}: {id}: {} has the SHA-256 {got}, the copy {} was made from {}; compare the copy with the new source",
+                "{file}: {id}: {} has the SHA-256 {got}, the copy {} was made from {}; compare the copy with the new source",
                 r.source,
                 r.with,
                 r.sha256
@@ -328,6 +343,32 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(e.contains("d.v: the file list has no d/other.sv"), "{e}");
+        // The messages name the table the rows come from.
+        let e = replace_sources_of(
+            "t.toml",
+            &mut list(),
+            &[entry(&hash, "d/other.sv")],
+            &pkg,
+            &corpus,
+            "d.v",
+        )
+        .unwrap_err()
+        .to_string();
+        assert_eq!(e, "t.toml: d.v: the file list has no d/other.sv");
+        let e = replace_sources_of(
+            "t.toml",
+            &mut list(),
+            &[entry("00", "d/support/s.sv")],
+            &pkg,
+            &corpus,
+            "d.v",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            e.starts_with("t.toml: d.v: d/support/s.sv has the SHA-256"),
+            "{e}"
+        );
     }
 
     /// The copy of the CVA6 memory stubs: `tc_sram` of 512 bits is four columns of 128 bits, and

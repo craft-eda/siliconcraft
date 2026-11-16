@@ -142,13 +142,18 @@ impl RtlMacroData {
         Ok(())
     }
 
-    /// Generates the views of the variant `v` on `kit` into `dir`: elaborates the job with the
+    /// Generates the views of the variant `v` on `kit` into `dir`, but none for a module of
+    /// `skip` (a module that the kit builds from an adapter): elaborates the job with the
     /// slang worker, takes the parameter sets and ports of every macro module from the
     /// exchange, writes a LEF and a Liberty file for each and builds one library per cell.
     ///
     /// # Errors
     /// The variant has no rows, the RTL does not read, a port is not a packed vector, or a
     /// view does not generate or build.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the kit, the elaboration and one view per parameter set in one sequence"
+    )]
     pub(crate) fn views(
         &self,
         runner: &Runner,
@@ -156,6 +161,7 @@ impl RtlMacroData {
         job: &Job,
         kit: Kit,
         dir: &Path,
+        skip: &[&str],
     ) -> Result<VariantViews> {
         let name = kit_name(kit);
         let rows = self
@@ -186,7 +192,11 @@ impl RtlMacroData {
             black_boxes: Vec::new(),
             summaries: Vec::new(),
         };
-        for row in &rows.module {
+        for row in rows
+            .module
+            .iter()
+            .filter(|r| !skip.contains(&r.module.as_str()))
+        {
             let mut sets: BTreeMap<Vec<(String, String)>, Vec<StubPort>> = BTreeMap::new();
             for m in ex.modules.iter().filter(|m| m.def == row.module) {
                 let params: Vec<(String, String)> = m
@@ -255,6 +265,83 @@ impl RtlMacroData {
         }
         Ok(out)
     }
+}
+
+/// The directory of the I/O cell package of `kit`: the `SC_SKY130_IO` of the sky130 kit.
+fn io_package(kit: Kit) -> Result<PathBuf> {
+    match kit {
+        Kit::Sky130 => std::env::var_os("SC_SKY130_IO")
+            .map(PathBuf::from)
+            .context("SC_SKY130_IO is not set (run inside `nix develop`)"),
+        Kit::Asap7 => bail!("kit asap7 has no I/O cell package"),
+    }
+}
+
+/// Builds the library of the I/O cells that the adapter of `r` instantiates, from the files the
+/// row names in the I/O cell package of `kit`, into `dir`: `<module>_io.sclib`, and the Liberty
+/// file next to it as `<module>_io.lib` (the timer reads it). The technology LEF is the one of
+/// the kit table of `data`. Returns the library.
+///
+/// # Errors
+/// The kit has no I/O package or no table, a file of the row is not in the package, or the
+/// library does not build.
+pub(crate) fn io_library(
+    data: &RtlMacroData,
+    kit: Kit,
+    r: &rtl_bench::Replace,
+    dir: &Path,
+) -> Result<PathBuf> {
+    let name = kit_name(kit);
+    let k = data
+        .kit
+        .iter()
+        .find(|k| k.name == name)
+        .with_context(|| format!("{MACROS}: kit `{name}` is not in the data"))?;
+    let orfs = match kit {
+        Kit::Sky130 => PathBuf::from(std::env::var_os("SC_ORFS").context("SC_ORFS is not set")?),
+        Kit::Asap7 => bail!("kit asap7 has no I/O cell package"),
+    };
+    let tlef = orfs.join(&k.tech_lef);
+    let pkg = io_package(kit)?;
+    let file = |n: &str| -> Result<PathBuf> {
+        let p = pkg.join(n);
+        if !p.is_file() {
+            bail!("{}: the I/O package of {name} has no file {n}", r.module);
+        }
+        Ok(p)
+    };
+    let liberty = file(&r.liberty)?;
+    let lefs = r.lef.iter().map(|n| file(n)).collect::<Result<Vec<_>>>()?;
+    std::fs::create_dir_all(dir)?;
+    let sclib = dir.join(format!("{}_io.sclib", r.module));
+    // The copy of a file of the store is read only: replace it.
+    let copy = sclib.with_extension("lib");
+    if copy.exists() {
+        std::fs::remove_file(&copy)?;
+    }
+    std::fs::copy(&liberty, &copy).with_context(|| format!("copying {}", liberty.display()))?;
+    if sclib.exists() {
+        std::fs::remove_file(&sclib)?;
+    }
+    sc_libbuild::build_files(
+        &liberty,
+        &tlef,
+        &lefs,
+        &sclib,
+        &sc_libbuild::FitKnobs::default(),
+        env!("CARGO_PKG_VERSION"),
+    )
+    .map_err(|d| {
+        anyhow!(
+            "{}: building the I/O library: {}",
+            r.module,
+            d.iter()
+                .map(|d| format!("{} {}", d.code().as_str(), d.message))
+                .collect::<Vec<_>>()
+                .join("; ")
+        )
+    })?;
+    Ok(sclib)
 }
 
 /// The cell of a parameter set: the module and the first 8 hex digits of the SHA-256 of the
@@ -392,6 +479,67 @@ leakage_mw = 0.0
             cell_name("ram", &[("N".to_owned(), "32'd8".to_owned())])
         );
         assert!(cell_name("ram", &p).starts_with("ram_"));
+    }
+
+    fn earl_grey_row() -> rtl_bench::Replace {
+        let path = crate::xtask_dir()
+            .join("..")
+            .join("bench/corpus/rtl-bench.toml");
+        let m = rtl_bench::Manifest::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let v = m
+            .variant
+            .into_iter()
+            .find(|v| v.id == "opentitan.earlgrey")
+            .unwrap();
+        v.replace.into_iter().find(|r| r.kit == "sky130").unwrap()
+    }
+
+    #[test]
+    fn a_kit_without_an_io_package_or_table_has_no_io_library() {
+        let data = RtlMacroData::builtin().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let e = io_library(&data, Kit::Asap7, &earl_grey_row(), dir.path())
+            .unwrap_err()
+            .to_string();
+        assert_eq!(e, format!("{MACROS}: kit `asap7` is not in the data"));
+        assert_eq!(
+            io_package(Kit::Asap7).unwrap_err().to_string(),
+            "kit asap7 has no I/O cell package"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs SC_SKY130_IO and SC_ORFS (nix develop .#synth)"]
+    fn the_io_library_has_the_pad_cells_and_the_liberty_next_to_it() {
+        let data = RtlMacroData::builtin().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let row = earl_grey_row();
+        // A second run replaces the read only copy of the first.
+        io_library(&data, Kit::Sky130, &row, dir.path()).unwrap();
+        let lib = io_library(&data, Kit::Sky130, &row, dir.path()).unwrap();
+        assert_eq!(lib, dir.path().join("prim_pad_wrapper_io.sclib"));
+        assert!(lib.is_file());
+        let liberty = std::fs::read_to_string(lib.with_extension("lib")).unwrap();
+        assert!(liberty.contains("cell (\"sky130_ef_io__gpiov2_pad_wrapped\")"));
+        // The library holds the digital and the analog pad.
+        let bytes = std::fs::read(&lib).unwrap();
+        for cell in [
+            "sky130_ef_io__gpiov2_pad_wrapped",
+            "sky130_ef_io__analog_pad",
+        ] {
+            let n = cell.as_bytes();
+            assert!(bytes.windows(n.len()).any(|w| w == n), "{cell}");
+        }
+        // A file that the package does not have is named.
+        let mut bad = row;
+        bad.lef.push("sky130_ef_io__nothing.lef".to_owned());
+        let e = io_library(&data, Kit::Sky130, &bad, dir.path())
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            e,
+            "prim_pad_wrapper: the I/O package of sky130 has no file sky130_ef_io__nothing.lef"
+        );
     }
 
     #[test]

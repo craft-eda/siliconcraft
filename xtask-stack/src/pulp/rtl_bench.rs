@@ -40,6 +40,82 @@ pub(crate) struct Overlay {
     pub sdc_unresolved: Vec<OverlayUnresolved>,
     #[serde(default)]
     pub cpu_limit: Vec<OverlayCpuLimit>,
+    #[serde(default)]
+    pub replace: Vec<OverlayReplace>,
+}
+
+/// A module of a variant that one kit builds from an adapter instead of keeping it as a macro:
+/// the upstream source that defines it is read from a file of the corpus with the same module
+/// name and ports, and the cells the adapter instantiates are the library of the kit's I/O cell
+/// package.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OverlayReplace {
+    pub variant: String,
+    /// The kit (`sky130` or `asap7`) the adapter is for.
+    pub kit: String,
+    /// The module the adapter defines; a macro of the variant.
+    pub module: String,
+    /// The upstream source that defines the module, relative to the package root.
+    pub upstream: String,
+    /// The SHA-256 of the upstream source the adapter was written against, in hex.
+    pub upstream_sha256: String,
+    /// The adapter, relative to `bench/corpus`.
+    pub adapter: String,
+    /// The Liberty file of the cells the adapter instantiates, a file name in the I/O cell
+    /// package of the kit.
+    pub liberty: String,
+    /// The LEF files of those cells, file names in the same package.
+    pub lef: Vec<String>,
+    /// The modules that the adapter declares, without a body, for the cells it instantiates:
+    /// each is a black box bound to the library cell of the same name, its ports the pins of
+    /// the cell (the frontend binds bus and bidirectional pins of a cell through a module).
+    pub cells: Vec<String>,
+    /// Why the module is not a macro for this kit.
+    pub reason: String,
+}
+
+/// A replaced module of a variant, as the manifest keeps it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Replace {
+    pub kit: String,
+    pub module: String,
+    pub upstream: String,
+    pub upstream_sha256: String,
+    pub adapter: String,
+    pub liberty: String,
+    pub lef: Vec<String>,
+    pub cells: Vec<String>,
+    pub reason: String,
+}
+
+impl Replace {
+    /// The row as a replaced source of the file list of the variant `variant`.
+    pub(crate) fn source_of(&self, variant: &str) -> filelist::Replace {
+        filelist::Replace {
+            variant: variant.to_owned(),
+            source: self.upstream.clone(),
+            sha256: self.upstream_sha256.clone(),
+            with: self.adapter.clone(),
+            reason: self.reason.clone(),
+        }
+    }
+}
+
+/// The name of the overlay in messages.
+pub(crate) const OVERLAY: &str = "rtl-bench-overlay.toml";
+
+/// Whether `p` is a non-empty relative path that stays inside its folder.
+fn inside(p: &str) -> bool {
+    !p.trim().is_empty()
+        && !p.starts_with('/')
+        && !p.split('/').any(|c| c.is_empty() || c == "." || c == "..")
+}
+
+/// Whether `n` is a plain file name.
+fn plain_name(n: &str) -> bool {
+    !n.trim().is_empty() && !n.contains('/') && n != "." && n != ".."
 }
 
 /// The CPU time limit of a variant of the synthesis sweep for one kit: the measured CPU time of
@@ -315,6 +391,56 @@ impl Overlay {
             }
         }
         let mut seen = BTreeSet::new();
+        for r in &o.replace {
+            let what = format!("replacement of {} of {} for {}", r.module, r.variant, r.kit);
+            if !OVERLAY_KITS.contains(&r.kit.as_str()) {
+                bail!("rtl-bench-overlay.toml: {what}: the kit is not sky130 or asap7");
+            }
+            if r.module.trim().is_empty() {
+                bail!("rtl-bench-overlay.toml: {what} has no module");
+            }
+            if r.reason.trim().is_empty() {
+                bail!("rtl-bench-overlay.toml: {what} has no reason");
+            }
+            if !inside(&r.upstream) {
+                bail!(
+                    "rtl-bench-overlay.toml: {what}: the upstream source is not a relative path inside the package"
+                );
+            }
+            if !inside(&r.adapter) {
+                bail!(
+                    "rtl-bench-overlay.toml: {what}: the adapter is not a relative path inside bench/corpus"
+                );
+            }
+            if r.upstream_sha256.len() != 64
+                || !r
+                    .upstream_sha256
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            {
+                bail!(
+                    "rtl-bench-overlay.toml: {what}: the SHA-256 is not 64 lower case hex digits"
+                );
+            }
+            if r.lef.is_empty() {
+                bail!("rtl-bench-overlay.toml: {what} lists no LEF file");
+            }
+            if r.cells.is_empty() {
+                bail!("rtl-bench-overlay.toml: {what} lists no cell");
+            }
+            if !r.cells.iter().all(|c| plain_name(c)) {
+                bail!("rtl-bench-overlay.toml: {what}: a cell is not a plain module name");
+            }
+            if !plain_name(&r.liberty) || !r.lef.iter().all(|l| plain_name(l)) {
+                bail!(
+                    "rtl-bench-overlay.toml: {what}: a Liberty or LEF file is not a plain file name"
+                );
+            }
+            if !seen.insert((r.variant.as_str(), r.kit.as_str(), r.module.as_str())) {
+                bail!("rtl-bench-overlay.toml: {what} is listed twice");
+            }
+        }
+        let mut seen = BTreeSet::new();
         for t in &o.tcl {
             let what = format!("Tcl variable {} of {}", t.name, t.variant);
             if t.reason.trim().is_empty() {
@@ -347,6 +473,7 @@ impl Overlay {
     ///
     /// # Errors
     /// A row names a variant that is not there, or repeats what the package already has.
+    #[allow(clippy::too_many_lines, reason = "one loop per overlay section")]
     pub(crate) fn apply(&self, variants: &mut [Variant]) -> Result<()> {
         let find = |variants: &mut [Variant], id: &str| {
             variants.iter().position(|v| v.id == id).with_context(|| {
@@ -422,6 +549,27 @@ impl Overlay {
                 date: c.date.clone(),
                 loadavg: c.loadavg.clone(),
                 reason: c.reason.clone(),
+            });
+        }
+        for r in &self.replace {
+            let i = find(variants, &r.variant)?;
+            if !variants[i].macros.iter().any(|m| m.module == r.module) {
+                bail!(
+                    "rtl-bench-overlay.toml: {} has no macro {}, so no kit can replace it",
+                    r.variant,
+                    r.module
+                );
+            }
+            variants[i].replace.push(Replace {
+                kit: r.kit.clone(),
+                module: r.module.clone(),
+                upstream: r.upstream.clone(),
+                upstream_sha256: r.upstream_sha256.clone(),
+                adapter: r.adapter.clone(),
+                liberty: r.liberty.clone(),
+                lef: r.lef.clone(),
+                cells: r.cells.clone(),
+                reason: r.reason.clone(),
             });
         }
         for t in &self.tcl {
@@ -579,6 +727,10 @@ pub(crate) struct Variant {
     /// The CPU time limits of the synthesis sweep that the default does not do for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cpu_limits: Vec<CpuLimit>,
+    /// The modules that a kit builds from an adapter instead of keeping them as macros
+    /// (`bench/corpus/rtl-bench-overlay.toml`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replace: Vec<Replace>,
 }
 
 impl Variant {
@@ -589,6 +741,12 @@ impl Variant {
             .iter()
             .find(|c| c.kit == kit)
             .map(CpuLimit::cpu_s)
+    }
+
+    /// The modules that `kit` (`sky130` or `asap7`) builds from an adapter, in the order of the
+    /// overlay.
+    pub(crate) fn replacements_for(&self, kit: &str) -> Vec<&Replace> {
+        self.replace.iter().filter(|r| r.kit == kit).collect()
     }
 
     /// The constraint files of the flow in the order they are read: the Tcl scripts first, in the
@@ -685,6 +843,17 @@ impl Manifest {
             }
             if !v.sdc_variables.is_empty() && v.sdc.is_empty() {
                 bail!("variant {}: Tcl variables without constraint files", v.id);
+            }
+            if let Some(r) = v
+                .replace
+                .iter()
+                .find(|r| !v.macros.iter().any(|m| m.module == r.module))
+            {
+                bail!(
+                    "variant {}: the replaced module {} is no macro of the variant",
+                    v.id,
+                    r.module
+                );
             }
         }
         Ok(m)
@@ -837,6 +1006,7 @@ pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
             sdc_skips: Vec::new(),
             sdc_unresolved: Vec::new(),
             cpu_limits: Vec::new(),
+            replace: Vec::new(),
         });
     }
     overlay.apply(&mut variants)?;
@@ -921,6 +1091,7 @@ mod tests {
             sdc_skips: Vec::new(),
             sdc_unresolved: Vec::new(),
             cpu_limits: Vec::new(),
+            replace: Vec::new(),
         }
     }
 
@@ -1195,6 +1366,237 @@ mod tests {
             msg(&format!("{t}{t}")),
             "rtl-bench-overlay.toml: CPU limit of a.v for sky130 is listed twice"
         );
+    }
+
+    const REPLACE_ROW: &str = "[[replace]]\nvariant = \"a.v\"\nkit = \"sky130\"\nmodule = \"m\"\n\
+         upstream = \"designs/a/src/m.sv\"\n\
+         upstream_sha256 = \"ce0001a0daefb3fe4640adaaab777d6432a7b46c3374ef6fd25d6da1cdc2e9f9\"\n\
+         adapter = \"adapters/sky130/m.sv\"\nliberty = \"pad.lib\"\nlef = [\"pad.lef\"]\n\
+         cells = [\"pad\"]\nreason = \"the pad cells\"\n";
+
+    #[test]
+    fn a_replace_row_is_applied_for_its_kit_only() {
+        let o = Overlay::parse(REPLACE_ROW).unwrap();
+        let mut vs = vec![variant("a.v")];
+        o.apply(&mut vs).unwrap();
+        let r = vs[0].replacements_for("sky130");
+        assert_eq!(r.len(), 1);
+        assert_eq!(
+            (
+                r[0].module.as_str(),
+                r[0].adapter.as_str(),
+                r[0].liberty.as_str()
+            ),
+            ("m", "adapters/sky130/m.sv", "pad.lib")
+        );
+        assert_eq!(r[0].lef, ["pad.lef"]);
+        assert_eq!(r[0].cells, ["pad"]);
+        assert_eq!(vs[0].replacements_for("asap7").len(), 0);
+        // The row is a source of the file list of its variant.
+        let src = r[0].source_of("a.v");
+        assert_eq!(
+            (src.variant.as_str(), src.source.as_str(), src.with.as_str()),
+            ("a.v", "designs/a/src/m.sv", "adapters/sky130/m.sv")
+        );
+        // It goes through the manifest text.
+        let m = Manifest { variant: vs };
+        assert_eq!(Manifest::parse(&m.text().unwrap()).unwrap(), m);
+        // The module is a macro of the variant, also in the manifest.
+        let mut other = variant("a.v");
+        other.macros.clear();
+        let e = o.apply(&mut [other]).unwrap_err().to_string();
+        assert_eq!(
+            e,
+            "rtl-bench-overlay.toml: a.v has no macro m, so no kit can replace it"
+        );
+        let mut bad = m.clone();
+        bad.variant[0].macros.clear();
+        let e = Manifest::parse(&bad.text().unwrap())
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            e,
+            "variant a.v: the replaced module m is no macro of the variant"
+        );
+        let e = o.apply(&mut [variant("b.v")]).unwrap_err().to_string();
+        assert_eq!(
+            e,
+            "rtl-bench-overlay.toml: a.v is not a variant of the package"
+        );
+    }
+
+    #[test]
+    fn a_replace_row_is_checked_and_every_key_is_known() {
+        let msg = |t: &str| Overlay::parse(t).unwrap_err().to_string();
+        let what = "replacement of m of a.v for";
+        let t = REPLACE_ROW;
+        assert_eq!(
+            msg(&t.replace("\"sky130\"", "\"gf180\"")),
+            format!("rtl-bench-overlay.toml: {what} gf180: the kit is not sky130 or asap7")
+        );
+        assert_eq!(
+            msg(&t.replace("the pad cells", " ")),
+            format!("rtl-bench-overlay.toml: {what} sky130 has no reason")
+        );
+        assert_eq!(
+            msg(&t.replace("module = \"m\"", "module = \" \"")),
+            "rtl-bench-overlay.toml: replacement of   of a.v for sky130 has no module"
+        );
+        for up in ["/designs/a/m.sv", "designs/../m.sv", "designs//m.sv", " "] {
+            assert_eq!(
+                msg(&t.replace("designs/a/src/m.sv", up)),
+                format!(
+                    "rtl-bench-overlay.toml: {what} sky130: the upstream source is not a relative path inside the package"
+                ),
+                "{up}"
+            );
+        }
+        for ad in ["/adapters/m.sv", "../m.sv", "a/./m.sv"] {
+            assert_eq!(
+                msg(&t.replace("adapters/sky130/m.sv", ad)),
+                format!(
+                    "rtl-bench-overlay.toml: {what} sky130: the adapter is not a relative path inside bench/corpus"
+                ),
+                "{ad}"
+            );
+        }
+        let sha = "ce0001a0daefb3fe4640adaaab777d6432a7b46c3374ef6fd25d6da1cdc2e9f9";
+        for bad in [&sha[1..], &sha.to_uppercase(), &sha.replace('c', "g")] {
+            assert_eq!(
+                msg(&t.replace(sha, bad)),
+                format!(
+                    "rtl-bench-overlay.toml: {what} sky130: the SHA-256 is not 64 lower case hex digits"
+                ),
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            msg(&t.replace("lef = [\"pad.lef\"]", "lef = []")),
+            format!("rtl-bench-overlay.toml: {what} sky130 lists no LEF file")
+        );
+        for (from, to) in [
+            ("liberty = \"pad.lib\"", "liberty = \"d/pad.lib\""),
+            ("liberty = \"pad.lib\"", "liberty = \"\""),
+            ("lef = [\"pad.lef\"]", "lef = [\"../pad.lef\"]"),
+        ] {
+            assert_eq!(
+                msg(&t.replace(from, to)),
+                format!(
+                    "rtl-bench-overlay.toml: {what} sky130: a Liberty or LEF file is not a plain file name"
+                ),
+                "{to}"
+            );
+        }
+        assert_eq!(
+            msg(&t.replace("cells = [\"pad\"]", "cells = []")),
+            format!("rtl-bench-overlay.toml: {what} sky130 lists no cell")
+        );
+        assert_eq!(
+            msg(&t.replace("cells = [\"pad\"]", "cells = [\"a/b\"]")),
+            format!("rtl-bench-overlay.toml: {what} sky130: a cell is not a plain module name")
+        );
+        assert_eq!(
+            msg(&format!("{t}{t}")),
+            format!("rtl-bench-overlay.toml: {what} sky130 is listed twice")
+        );
+        // The same module of one variant for two kits is two rows.
+        assert!(Overlay::parse(&format!("{t}{}", t.replace("sky130", "asap7"))).is_ok());
+        // No key is unknown, none is missing.
+        let e = format!(
+            "{:#}",
+            Overlay::parse(&format!("{t}extra = 1\n")).unwrap_err()
+        );
+        assert!(e.contains("unknown field `extra`"), "{e}");
+        let e = format!(
+            "{:#}",
+            Overlay::parse(&t.replace("adapter = \"adapters/sky130/m.sv\"\n", "")).unwrap_err()
+        );
+        assert!(e.contains("missing field `adapter`"), "{e}");
+    }
+
+    #[test]
+    fn the_pad_wrapper_of_earl_grey_is_an_adapter_on_sky130_only() {
+        let root = crate::xtask_dir().join("..");
+        let m = Manifest::parse(
+            &std::fs::read_to_string(root.join("bench/corpus/rtl-bench.toml")).unwrap(),
+        )
+        .unwrap();
+        let ot = m
+            .variant
+            .iter()
+            .find(|v| v.id == "opentitan.earlgrey")
+            .unwrap();
+        let r = ot.replacements_for("sky130");
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].module, "prim_pad_wrapper");
+        assert!(r[0].upstream.ends_with("/prim_pad_wrapper.sv"));
+        assert_eq!(ot.replacements_for("asap7").len(), 0);
+        // The module is still a macro: asap7 keeps the black box of it.
+        assert!(ot.macros.iter().any(|m| m.module == "prim_pad_wrapper"));
+        assert!(
+            m.variant
+                .iter()
+                .filter(|v| v.id != "opentitan.earlgrey")
+                .all(|v| v.replace.is_empty())
+        );
+        // The adapter defines the module and instantiates the cells of the row's library.
+        let text = std::fs::read_to_string(root.join("bench/corpus").join(&r[0].adapter)).unwrap();
+        assert!(text.contains("\nmodule prim_pad_wrapper\n"), "{text}");
+        for cell in [
+            "sky130_ef_io__gpiov2_pad_wrapped u_pad",
+            "sky130_ef_io__analog_pad u_pad",
+        ] {
+            assert!(text.contains(cell), "{cell}");
+        }
+        assert!(r[0].lef.iter().any(|l| l == "sky130_ef_io__analog_pad.lef"));
+        // Each cell is declared by the adapter as a module of its own name.
+        for cell in &r[0].cells {
+            assert!(text.contains(&format!("\nmodule {cell} (")), "{cell}");
+        }
+        assert_eq!(r[0].cells.len(), 2);
+        assert!(
+            r[0].liberty
+                .starts_with("sky130_ef_io__gpiov2_pad_wrapped_")
+        );
+    }
+
+    /// The names of the parameters and ports of the module in `text`: every identifier before a
+    /// `,` or `)` or `=` at the end of a declaration of its header, as the words in order.
+    fn header_words(text: &str) -> Vec<String> {
+        let start = text.find("\nmodule prim_pad_wrapper").unwrap();
+        let rest = &text[start..];
+        let end = rest.find(");").unwrap();
+        rest[..end]
+            .lines()
+            .map(|l| l.split("//").next().unwrap_or("").trim().to_owned())
+            .filter(|l| !l.is_empty())
+            .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "needs the package (SC_RTL_BENCH, nix develop .#synth)"]
+    fn the_adapter_has_the_ports_and_parameters_of_the_upstream_module_it_replaces() {
+        let root = crate::xtask_dir().join("..");
+        let m = Manifest::parse(
+            &std::fs::read_to_string(root.join("bench/corpus/rtl-bench.toml")).unwrap(),
+        )
+        .unwrap();
+        let ot = m
+            .variant
+            .iter()
+            .find(|v| v.id == "opentitan.earlgrey")
+            .unwrap();
+        let r = &ot.replacements_for("sky130")[0];
+        let pkg = std::path::PathBuf::from(std::env::var_os("SC_RTL_BENCH").unwrap());
+        let upstream = std::fs::read(pkg.join(&r.upstream)).unwrap();
+        assert_eq!(
+            super::super::elaborate::sha256_hex(&upstream),
+            r.upstream_sha256
+        );
+        let up = header_words(&String::from_utf8(upstream).unwrap());
+        let ad = std::fs::read_to_string(root.join("bench/corpus").join(&r.adapter)).unwrap();
+        assert_eq!(header_words(&ad), up);
     }
 
     #[test]

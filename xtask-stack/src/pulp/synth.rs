@@ -1876,7 +1876,7 @@ fn rtl_bench_inputs(
     work: &Path,
 ) -> Result<(crate::corpus::Job, Constraints, FlowLibs)> {
     let runner = crate::corpus::Runner::new()?;
-    let (job, macros) = super::elaborate::rtl_bench_job(env.root, &v.id, true, &runner)?;
+    let (job, macros) = super::elaborate::rtl_bench_job(env.root, &v.id, true, &runner, env.o.kit)?;
     let sdc = work.join("buffering.sdc");
     std::fs::write(&sdc, EMPTY_SDC)?;
     let cons = match rtl_bench_constraints(env, &v.id)? {
