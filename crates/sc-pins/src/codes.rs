@@ -140,6 +140,13 @@ pub const IO_CORNER_UNDECIDED: Code = Code::note("PIN0067");
 /// Two guides with rules meet and the library decides several corner cells.
 pub const IO_CORNER_SEVERAL: Code = Code::error("PIN0068");
 
+/// An `io_pad_cell` names a cell that cannot be a signal pad.
+pub const IO_PAD_CELL_CELL: Code = Code::error("PIN0069");
+/// An `io_pad_cell` names a pin the cell does not have or uses a pin twice.
+pub const IO_PAD_CELL_PIN: Code = Code::error("PIN0070");
+/// A cell is in two `io_pad_cell` entries.
+pub const IO_PAD_CELL_TWICE: Code = Code::error("PIN0071");
+
 /// Every code of this crate, for the registry.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -463,6 +470,21 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "Two guides with rules meet, so the grid of each starts at the inner edge of the corner between them, and the library decides several corner cells while `io_cells corner` names none. The message lists them. Name the cell in `io_cells corner`. Severity: error.",
     },
     CodeInfo {
+        code: IO_PAD_CELL_CELL,
+        summary: "an `io_pad_cell` names a cell that cannot be a signal pad",
+        explanation: "An `io_pad_cell` entry makes a cell a signal pad, with its outer pin and the use of its supply pins, for a cell whose files do not decide it (a LEF-only pad with no direction and no use on its pins, such as an analog pad). The cell must be an I/O cell of a library of the design (LEF class `PAD`) whose role is not decided as another role by a marker. The message names the cell and what the library says. Severity: error.",
+    },
+    CodeInfo {
+        code: IO_PAD_CELL_PIN,
+        summary: "an `io_pad_cell` names a pin that the cell does not have or uses a pin twice",
+        explanation: "`pad_pin`, `power_pins` and `ground_pins` of an `io_pad_cell` name pins of the cell. The outer pin is no supply, a pin is power or ground and not both, and a list names a pin once. The message names the entry, the key and the pin. Severity: error.",
+    },
+    CodeInfo {
+        code: IO_PAD_CELL_TWICE,
+        summary: "a cell is in two `io_pad_cell` entries",
+        explanation: "One `io_pad_cell` entry gives the outer pin and the supply pins of a cell; a second one for the same cell would say them twice. Merge the two. The message names the cell. Severity: error.",
+    },
+    CodeInfo {
         code: IO_SNAPPED,
         summary: "absolute pad positions took the nearest step of the grid",
         explanation: "The `io` table has `snap = \"nearest\"`, and some `at_um` of an `io_pad` or `io_supply` is not a step of the position grid of its guide (counted from the inner edge of its start corner). Each takes the nearest step; a position half way between two steps takes the step with the higher coordinate of the die, as the reference rounds its `-location`. The stored rules hold the steps. The tie rule is that of the reference only where the length of the guide between its corners is a multiple of the grid (the reference counts in the coordinates of the die, ours count from the far end on the top and left guides). The message counts the positions and names the first. Without `snap` the same position is `PIN0060`. Severity: note.",
@@ -513,6 +535,6 @@ mod tests {
             };
             assert!(c.explanation.ends_with(want), "{}", c.code.as_str());
         }
-        assert_eq!(CODES.len(), 67);
+        assert_eq!(CODES.len(), 70);
     }
 }

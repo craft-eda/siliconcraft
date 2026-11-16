@@ -279,7 +279,7 @@ impl Extension for PinRecord {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #![allow(clippy::unwrap_used, reason = "test code")]
 
     use super::*;
@@ -309,6 +309,12 @@ mod tests {
                     net: "VSS".into(),
                 },
             ],
+            pad_cells: vec![crate::io::IoPadCell {
+                cell: "analog".into(),
+                pad_pin: "P_PAD".into(),
+                power_pins: vec!["VDDA".into()],
+                ground_pins: vec!["VSSA".into(), "VSSD".into()],
+            }],
             supply_nets: [
                 Some("VDD".into()),
                 Some("VSS".into()),

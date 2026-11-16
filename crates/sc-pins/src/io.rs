@@ -146,6 +146,22 @@ pub struct FileIoCells {
     pub io_ground: Option<String>,
 }
 
+/// An `io_pad_cell` table: what the file says of one pad cell that the library cannot decide.
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct FileIoPadCell {
+    /// The cell; a signal pad.
+    pub cell: String,
+    /// The outer pin of the pad: the pin that is the bond pad.
+    pub pad_pin: String,
+    /// The pins of the cell that are power supplies, by name.
+    #[serde(default)]
+    pub power_pins: Vec<String>,
+    /// The pins of the cell that are ground supplies, by name.
+    #[serde(default)]
+    pub ground_pins: Vec<String>,
+}
+
 /// The `io_supply_nets` table: the net of each supply role.
 #[derive(Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(deny_unknown_fields)]
@@ -307,6 +323,20 @@ pub struct IoCellNames {
     pub supply: [Option<String>; 4],
 }
 
+/// A stored `io_pad_cell` entry: a cell the file makes a signal pad, with its outer pin and the
+/// use of its supply pins.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct IoPadCell {
+    /// The cell.
+    pub cell: String,
+    /// The outer pin of the pad.
+    pub pad_pin: String,
+    /// The pins that are power supplies, in the order of the file.
+    pub power_pins: Vec<String>,
+    /// The pins that are ground supplies, in the order of the file.
+    pub ground_pins: Vec<String>,
+}
+
 /// The I/O rules of a design.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct IoRules {
@@ -326,9 +356,18 @@ pub struct IoRules {
     pub supplies: Vec<IoSupply>,
     /// The chip net of each ring rail by pin name, sorted by pin, each pin once.
     pub ring_nets: Vec<RingNetRule>,
+    /// The cells that the file makes signal pads, sorted by cell, each cell once.
+    #[serde(default)]
+    pub pad_cells: Vec<IoPadCell>,
 }
 
 impl IoRules {
+    /// The `io_pad_cell` entry of the cell `name`.
+    #[must_use]
+    pub fn pad_cell(&self, name: &str) -> Option<&IoPadCell> {
+        self.pad_cells.iter().find(|p| p.cell == name)
+    }
+
     /// The chip net of the ring rails named `pin`: the entry with exactly that name, else the
     /// first entry (in the order of the list) whose pattern matches. `None` when no entry names
     /// the pin.
@@ -381,6 +420,22 @@ impl IoRules {
         {
             return Err(
                 "has io_ring_nets entries that are not sorted by pin, repeat a pin, or have an empty or path pin or an empty net"
+                    .to_owned(),
+            );
+        }
+        if self.pad_cells.windows(2).any(|w| w[0].cell >= w[1].cell)
+            || self.pad_cells.iter().any(|p| {
+                p.cell.is_empty()
+                    || p.pad_pin.is_empty()
+                    || p.power_pins
+                        .iter()
+                        .chain(&p.ground_pins)
+                        .any(|n| n.is_empty() || *n == p.pad_pin)
+                    || p.power_pins.iter().any(|n| p.ground_pins.contains(n))
+            })
+        {
+            return Err(
+                "has io_pad_cell entries that are not sorted by cell, repeat a cell, have an empty name, name the pad pin as a supply or a pin as power and ground"
                     .to_owned(),
             );
         }
@@ -540,6 +595,65 @@ impl<'a> Cells<'a> {
     fn find(&self, name: &str) -> Option<&(&'a Library, IoCell)> {
         self.by_name.get(name).map(|&i| &self.all[i])
     }
+}
+
+/// Checks an `io_pad_cell` entry against the libraries: the cell is an I/O cell that may be a
+/// signal pad, and the pins it names are pins of the cell.
+fn check_pad_cell(cells: &Cells<'_>, r: &FileIoPadCell) -> Result<IoPadCell, Diagnostic> {
+    let rule = format!("io_pad_cell {}", r.cell);
+    let Some((lib, cell)) = cells.find(&r.cell) else {
+        return Err(Diagnostic::new(
+            codes::IO_PAD_CELL_CELL,
+            format!(
+                "{rule}: no library of the design has this cell as an I/O cell (a cell of LEF class PAD)"
+            ),
+        ));
+    };
+    let fits = match &cell.role {
+        Role::Decided(x) => *x == IoRole::SignalPad,
+        Role::Ambiguous(c) => c.contains(&IoRole::SignalPad),
+    };
+    if !fits {
+        return Err(Diagnostic::new(
+            codes::IO_PAD_CELL_CELL,
+            format!(
+                "{rule}: the library gives the cell the role {}, which is not a signal pad",
+                role_text(&cell.role)
+            ),
+        ));
+    }
+    let m = &lib.masters[cell.master];
+    let pin_err = |msg: String| Diagnostic::new(codes::IO_PAD_CELL_PIN, format!("{rule}: {msg}"));
+    let has = |n: &str| m.pins.iter().any(|p| p.name == n);
+    if !has(&r.pad_pin) {
+        return Err(pin_err(format!("pad_pin {} is not a pin of the cell", r.pad_pin)));
+    }
+    for (key, list) in [("power_pins", &r.power_pins), ("ground_pins", &r.ground_pins)] {
+        for n in list {
+            if !has(n) {
+                return Err(pin_err(format!("{key} names {n}, which is not a pin of the cell")));
+            }
+            if *n == r.pad_pin {
+                return Err(pin_err(format!(
+                    "{key} names {n}, which is the pad pin; the outer pin is no supply"
+                )));
+            }
+        }
+    }
+    if let Some(n) = r.power_pins.iter().find(|n| r.ground_pins.contains(n)) {
+        return Err(pin_err(format!("the pin {n} is in power_pins and in ground_pins")));
+    }
+    for list in [&r.power_pins, &r.ground_pins] {
+        if let Some(n) = list.iter().find(|n| list.iter().filter(|m| m == n).count() > 1) {
+            return Err(pin_err(format!("the pin {n} is named twice in one list")));
+        }
+    }
+    Ok(IoPadCell {
+        cell: r.cell.clone(),
+        pad_pin: r.pad_pin.clone(),
+        power_pins: r.power_pins.clone(),
+        ground_pins: r.ground_pins.clone(),
+    })
 }
 
 /// What a named cell must be.
@@ -1037,6 +1151,7 @@ pub fn build(
         || file.io_cells.is_some()
         || file.io_supply_nets.is_some()
         || file.io_ring_nets.is_some()
+        || !file.io_pad_cells.is_empty()
         || !file.io_groups.is_empty()
         || !file.io_pads.is_empty()
         || !file.io_supplies.is_empty();
@@ -1358,6 +1473,20 @@ pub fn build(
 
     // A role used by a supply pad needs a cell: named, or at least one the library offers.
     let cells = Cells::new(libs);
+    let mut pad_cells: Vec<IoPadCell> = Vec::with_capacity(file.io_pad_cells.len());
+    for r in &file.io_pad_cells {
+        pad_cells.push(check_pad_cell(&cells, r)?);
+    }
+    pad_cells.sort_by(|a, b| a.cell.cmp(&b.cell));
+    if let Some(w) = pad_cells.windows(2).find(|w| w[0].cell == w[1].cell) {
+        return Err(Diagnostic::new(
+            codes::IO_PAD_CELL_TWICE,
+            format!(
+                "io_pad_cell names the cell {} twice; one entry gives its pad pin and its supply pins",
+                w[0].cell
+            ),
+        ));
+    }
     // The pads taken without a name: the one decided pad of a role.
     let mut taken: Vec<(SupplyRole, String)> = Vec::new();
     for r in SupplyRole::ALL {
@@ -1379,6 +1508,7 @@ pub fn build(
         pads,
         supplies,
         ring_nets,
+        pad_cells,
     };
     let mut out = out;
     // The grid, when positions are used.

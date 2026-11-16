@@ -251,6 +251,18 @@ pub fn write(
             }
             s.push('\n');
         }
+        for p in &io.pad_cells {
+            s.push_str("[[io_pad_cell]]\n");
+            let _ = writeln!(s, "cell = {}", quote(&p.cell));
+            let _ = writeln!(s, "pad_pin = {}", quote(&p.pad_pin));
+            if !p.power_pins.is_empty() {
+                let _ = writeln!(s, "power_pins = {}", list(&p.power_pins));
+            }
+            if !p.ground_pins.is_empty() {
+                let _ = writeln!(s, "ground_pins = {}", list(&p.ground_pins));
+            }
+            s.push('\n');
+        }
         if io.supply_nets.iter().any(Option::is_some) {
             s.push_str("[io_supply_nets]\n");
             for (r, n) in SupplyRole::ALL.iter().zip(&io.supply_nets) {
@@ -300,6 +312,22 @@ mod tests {
         assert_eq!(microns(239_665, 1000), "239.665");
         assert_eq!(microns(0, 1000), "0.0");
         assert_eq!(microns(1, 2000), "0.0005");
+    }
+
+    #[test]
+    fn the_pad_cells_are_written_and_read_back() {
+        let rec = crate::record::tests::sample();
+        let text = write(&rec, 1000, &[], &[], &[]);
+        assert!(
+            text.contains(
+                "[[io_pad_cell]]\ncell = \"analog\"\npad_pin = \"P_PAD\"\npower_pins = [\"VDDA\"]\nground_pins = [\"VSSA\", \"VSSD\"]\n"
+            ),
+            "{text}"
+        );
+        let file = crate::file::parse(&text, "w.toml").unwrap();
+        assert_eq!(file.io_pad_cells.len(), 1);
+        assert_eq!(file.io_pad_cells[0].cell, "analog");
+        assert_eq!(file.io_pad_cells[0].ground_pins, ["VSSA", "VSSD"]);
     }
 
     #[test]

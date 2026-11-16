@@ -2217,3 +2217,126 @@ fn two_nets_of_one_strategy_that_touch_are_flp0144_for_straps_and_for_bands() {
         ],
     );
 }
+
+// ------------------------------------------------------------------------------------------
+// A pad the library cannot decide: `io_pad_cell`.
+
+const ANALOG_NETLIST: &str = "module top (clk, ana);
+  input clk;
+  inout ana;
+  sky130_ef_io__gpiov2_pad p_clk (.PAD(clk));
+  sky130_ef_io__analog_pad p_ana (.P_PAD(ana));
+  wire w1;
+  wire w2;
+  sky130_fd_sc_hd__buf_1 g0 (.A(w1), .X(w2));
+  sky130_fd_sc_hd__buf_1 g1 (.A(w2), .X(w1));
+endmodule
+";
+
+const ANALOG_RULES: &str = r#"
+[io]
+offset_um = 0.0
+
+[io_cells]
+corner = "sky130_ef_io__corner_pad"
+bond_side = "north"
+fillers = ["sky130_ef_io__com_bus_slice_20um", "sky130_ef_io__com_bus_slice_10um",
+           "sky130_ef_io__com_bus_slice_5um", "sky130_ef_io__com_bus_slice_1um"]
+
+[[io_group]]
+name = "bottom"
+guide = "bottom"
+ports = ["clk"]
+ordered = true
+spacing = "packed"
+from_um = 300.0
+
+[[io_pad]]
+port = "ana"
+guide = "right"
+at_um = 300.0
+"#;
+
+const ANALOG_CELL: &str = r#"
+[[io_pad_cell]]
+cell = "sky130_ef_io__analog_pad"
+pad_pin = "P_PAD"
+power_pins = ["VDDA", "VCCD", "VDDIO", "VDDIO_Q", "VCCHIB", "VSWITCH"]
+ground_pins = ["VSSA", "VSSD", "VSSIO", "VSSIO_Q"]
+"#;
+
+/// The chip of two pads: a GPIO pad and the analog pad, which the library gives no role.
+fn analog_world(rules: &str) -> (Ctx, sc_app::Registry, tempfile::TempDir) {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = new_ctx();
+    run(
+        &reg,
+        "lib.load",
+        &mut ctx,
+        json!({"corner": "tt", "sclib": [sclib(&reg)]}),
+    )
+    .unwrap();
+    let v = dir.path().join("top.v");
+    std::fs::write(&v, ANALOG_NETLIST).unwrap();
+    run(&reg, "io.read_verilog", &mut ctx, json!({"files": [v]})).unwrap();
+    run(
+        &reg,
+        "floorplan.init",
+        &mut ctx,
+        json!({
+            "die_um": [1000.0, 1000.0],
+            "core_um": [253.0, 255.68, 746.12, 745.28],
+            "site": "unithd",
+            "io_layers_horizontal": ["met3"], "io_layers_vertical": ["met2"],
+            "pins": "none",
+        }),
+    )
+    .unwrap();
+    let p = dir.path().join("rules.toml");
+    std::fs::write(&p, rules).unwrap();
+    run(&reg, "floorplan.pin_rules", &mut ctx, json!({"file": p})).unwrap();
+    let _ = ctx.env.events.take_sorted();
+    (ctx, reg, dir)
+}
+
+#[test]
+fn an_analog_pad_is_placed_when_the_rules_name_its_outer_pin() {
+    // Without the entry the library gives the analog pad no role (class PAD, no direction, no
+    // use on its 14 pins): no pad reaches the port `ana`, and the rule has no pad.
+    let (mut ctx, reg, _dir) = analog_world(ANALOG_RULES);
+    let e = step(
+        &mut ctx,
+        &reg,
+        "floorplan.place_pads",
+        json!({"require": "clean"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "FLP0080", "{}", e.message);
+    assert!(e.message.contains("ana"), "{}", e.message);
+    // With the entry the pad is a signal pad with the outer pin P_PAD.
+    let rules = format!("{ANALOG_RULES}{ANALOG_CELL}");
+    let (mut ctx, reg, dir) = analog_world(&rules);
+    let out = step(
+        &mut ctx,
+        &reg,
+        "floorplan.place_pads",
+        json!({"require": "clean"}),
+    )
+    .unwrap();
+    assert_eq!(out["placed"], 2, "{out}");
+    step(&mut ctx, &reg, "floorplan.finish_io", json!({})).unwrap();
+    let pin = step(
+        &mut ctx,
+        &reg,
+        "floorplan.pin_check",
+        json!({"require": "clean"}),
+    )
+    .unwrap();
+    assert_eq!(pin["violations"], json!([]));
+    // The pad is on the right guide, at its position, fixed, with the bond pad on the die edge.
+    let text = write_def(&mut ctx, &reg, dir.path(), "analog.def");
+    let line = text.lines().find(|l| l.contains("p_ana")).unwrap();
+    assert!(line.contains("sky130_ef_io__analog_pad"), "{line}");
+    assert!(line.contains("FIXED"), "{line}");
+}

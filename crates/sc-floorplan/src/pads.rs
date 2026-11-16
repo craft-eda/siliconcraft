@@ -145,7 +145,11 @@ pub(crate) fn marked_pins(m: &Master) -> Vec<&str> {
 /// came from: the shapes of the pins Liberty marks as the pad; for a cell with no marker the side
 /// `io_cells bond_side` names, else the shapes of all its pins. `None` when no side is clear.
 pub(crate) fn cell_side(io: &IoRules, m: &Master) -> (Option<Side>, usize) {
-    let marked = marked_pins(m);
+    // A cell the file makes a signal pad has its outer pin named by the file.
+    let marked: Vec<&str> = match io.pad_cell(&m.name) {
+        Some(p) => vec![p.pad_pin.as_str()],
+        None => marked_pins(m),
+    };
     let named = io.cells.bond_side.as_deref().and_then(|s| match s {
         "north" => Some(Side::North),
         "south" => Some(Side::South),
@@ -239,8 +243,12 @@ pub(crate) fn along_depth(guide: &str, size: (i64, i64), sideways: bool) -> (i64
 }
 
 /// The signal pad masters of the libraries by cell ID, with the outer pin of each or why it has
-/// none.
-pub(crate) fn signal_pad_masters(libs: &LibSet) -> HashMap<u32, Result<String, String>> {
+/// none. A cell that an `io_pad_cell` entry of the stored rules names is a signal pad with the
+/// outer pin of the entry, whatever the library says.
+pub(crate) fn signal_pad_masters(
+    libs: &LibSet,
+    io: Option<&IoRules>,
+) -> HashMap<u32, Result<String, String>> {
     let mut out = HashMap::new();
     let mut base = 0_u32;
     for l in &libs.libs {
@@ -277,6 +285,16 @@ pub(crate) fn signal_pad_masters(libs: &LibSet) -> HashMap<u32, Result<String, S
                 out.insert(base + u32::try_from(c.master).unwrap_or(u32::MAX), pick);
             }
         }
+        if let Some(io) = io {
+            for (i, m) in lib.masters.iter().enumerate() {
+                if let Some(p) = io.pad_cell(&m.name) {
+                    out.insert(
+                        base + u32::try_from(i).unwrap_or(u32::MAX),
+                        Ok(p.pad_pin.clone()),
+                    );
+                }
+            }
+        }
         base += u32::try_from(l.library.masters.len()).unwrap_or(u32::MAX);
     }
     out
@@ -289,7 +307,8 @@ pub(crate) fn signal_pad_insts(
     libs: &LibSet,
     top: ModuleId,
 ) -> Vec<(InstId, LibCellId)> {
-    let masters = signal_pad_masters(libs);
+    let record = sc_pins::record_of(d);
+    let masters = signal_pad_masters(libs, record.and_then(|r| r.io.as_ref()));
     if masters.is_empty() {
         return Vec::new();
     }
@@ -325,7 +344,8 @@ pub fn top_port_names(d: &Design, top: ModuleId) -> Vec<(PortId, String)> {
 /// `FLP0082` for a signal pad instance whose cell has no outer pin that can be named; `FLP0083`
 /// for a pad whose outer pin net has two ports, or a port whose net reaches two pads.
 pub fn pad_ports(d: &Design, libs: &LibSet, top: ModuleId) -> Result<Vec<PadPort>, Diagnostic> {
-    let masters = signal_pad_masters(libs);
+    let record = sc_pins::record_of(d);
+    let masters = signal_pad_masters(libs, record.and_then(|r| r.io.as_ref()));
     if masters.is_empty() {
         return Ok(Vec::new());
     }
@@ -1622,6 +1642,7 @@ mod tests {
             pads: Vec::new(),
             supplies,
             ring_nets: Vec::new(),
+            pad_cells: Vec::new(),
         }
     }
 

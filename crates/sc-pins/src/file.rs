@@ -18,7 +18,9 @@ use sc_core::units::DbuPerMicron;
 use serde::Deserialize;
 
 use crate::codes;
-use crate::io::{FileIo, FileIoCells, FileIoGroup, FileIoPad, FileIoSupply, FileSupplyNets};
+use crate::io::{
+    FileIo, FileIoCells, FileIoGroup, FileIoPad, FileIoPadCell, FileIoSupply, FileSupplyNets,
+};
 use crate::ports::{Group, Interval, LayerRule, Mirror, PortRules, Region, edge_name, opposite};
 use crate::rules::{PinBoundary, PinRequest};
 use crate::slots::Edge;
@@ -140,6 +142,9 @@ pub struct RuleFile {
     /// The `io_ring_nets` table: the chip net of the ring rails by pin name.
     #[serde(default)]
     pub io_ring_nets: Option<BTreeMap<String, String>>,
+    /// The cells the file makes signal pads, with their outer pin and supply pins.
+    #[serde(default, rename = "io_pad_cell")]
+    pub io_pad_cells: Vec<FileIoPadCell>,
     /// The pad port groups of the guides.
     #[serde(default, rename = "io_group")]
     pub io_groups: Vec<FileIoGroup>,

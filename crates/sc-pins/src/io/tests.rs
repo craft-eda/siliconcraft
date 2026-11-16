@@ -1255,3 +1255,122 @@ fn the_grid_anchor_is_a_decided_corner_where_two_guides_with_rules_meet() {
         "PIN0068"
     );
 }
+
+/// The test library and a LEF-only analog pad `ana`: class `PAD`, no I/O marker, no Liberty data,
+/// and every pin a signal pin, as the pinned `sky130_ef_io__analog_pad` is.
+fn library_with_analog() -> Library {
+    let mut lib = library(KIT);
+    lib.masters.push(master(
+        "ana",
+        MasterClass::Pad,
+        None,
+        20_000,
+        None,
+        vec![
+            pin("P_PAD", PinUse::Signal, None),
+            pin("P_CORE", PinUse::Signal, None),
+            pin("VDDA", PinUse::Signal, None),
+            pin("VSSA", PinUse::Signal, None),
+        ],
+    ));
+    lib.masters.sort_by(|a, b| a.name.cmp(&b.name));
+    lib
+}
+
+const ANALOG: &str = r#"
+[io]
+offset_um = 2.0
+
+[[io_pad_cell]]
+cell = "ana"
+pad_pin = "P_PAD"
+power_pins = ["VDDA"]
+ground_pins = ["VSSA"]
+"#;
+
+fn analog_error(text: &str) -> (String, String) {
+    let e = run_with(text, &library_with_analog(), &[]).unwrap_err();
+    (e.code().as_str().to_owned(), e.message)
+}
+
+#[test]
+fn an_io_pad_cell_makes_a_lef_only_pad_a_signal_pad_with_its_pins() {
+    let b = run_with(ANALOG, &library_with_analog(), &[]).unwrap();
+    let io = b.rules.unwrap();
+    assert_eq!(
+        io.pad_cells,
+        vec![IoPadCell {
+            cell: "ana".into(),
+            pad_pin: "P_PAD".into(),
+            power_pins: vec!["VDDA".into()],
+            ground_pins: vec!["VSSA".into()],
+        }]
+    );
+    assert_eq!(io.pad_cell("ana").unwrap().pad_pin, "P_PAD");
+    assert!(io.pad_cell("sig").is_none());
+    io.validate().unwrap();
+    // A decided signal pad may be named too, for its outer pin.
+    let sig = "[io]\noffset_um = 2.0\n[[io_pad_cell]]\ncell = \"sig\"\npad_pin = \"PAD\"\n";
+    let io = run_with(sig, &library_with_analog(), &[]).unwrap().rules.unwrap();
+    assert_eq!(io.pad_cells[0].cell, "sig");
+    // The entries are sorted by cell.
+    let two = format!("{ANALOG}\n[[io_pad_cell]]\ncell = \"sig\"\npad_pin = \"PAD\"\n");
+    let io = run_with(&two, &library_with_analog(), &[]).unwrap().rules.unwrap();
+    let cells: Vec<&str> = io.pad_cells.iter().map(|p| p.cell.as_str()).collect();
+    assert_eq!(cells, ["ana", "sig"]);
+}
+
+#[test]
+fn an_io_pad_cell_needs_a_cell_that_can_be_a_signal_pad_pin0069() {
+    for (cell, why) in [
+        ("nocell", "no library of the design has this cell as an I/O cell"),
+        ("inv", "no library of the design has this cell as an I/O cell"),
+        ("vdd_pad", "the library gives the cell the role supply pad (decided by a library marker), which is not a signal pad"),
+    ] {
+        let text = format!("[io]\noffset_um = 2.0\n[[io_pad_cell]]\ncell = \"{cell}\"\npad_pin = \"P_PAD\"\n");
+        let (code, msg) = analog_error(&text);
+        assert_eq!(code, "PIN0069", "{msg}");
+        assert!(msg.contains(&format!("io_pad_cell {cell}: ")), "{msg}");
+        assert!(msg.contains(why), "{msg}");
+    }
+}
+
+#[test]
+fn the_pins_of_an_io_pad_cell_are_pins_of_the_cell_pin0070() {
+    let with = |pad: &str, power: &str, ground: &str| {
+        format!(
+            "[io]\noffset_um = 2.0\n[[io_pad_cell]]\ncell = \"ana\"\npad_pin = \"{pad}\"\npower_pins = [{power}]\nground_pins = [{ground}]\n"
+        )
+    };
+    for (text, why) in [
+        (with("NOPE", "", ""), "pad_pin NOPE is not a pin of the cell"),
+        (with("P_PAD", "\"NOPE\"", ""), "power_pins names NOPE, which is not a pin of the cell"),
+        (with("P_PAD", "", "\"NOPE\""), "ground_pins names NOPE, which is not a pin of the cell"),
+        (with("P_PAD", "\"P_PAD\"", ""), "power_pins names P_PAD, which is the pad pin"),
+        (with("P_PAD", "\"VDDA\"", "\"VDDA\""), "the pin VDDA is in power_pins and in ground_pins"),
+        (with("P_PAD", "\"VDDA\", \"VDDA\"", ""), "the pin VDDA is named twice in one list"),
+    ] {
+        let (code, msg) = analog_error(&text);
+        assert_eq!(code, "PIN0070", "{msg}");
+        assert!(msg.starts_with("io_pad_cell ana: "), "{msg}");
+        assert!(msg.contains(why), "{msg}");
+    }
+}
+
+#[test]
+fn a_cell_in_two_io_pad_cell_entries_is_pin0071() {
+    let text = format!("{ANALOG}\n[[io_pad_cell]]\ncell = \"ana\"\npad_pin = \"P_CORE\"\n");
+    let (code, msg) = analog_error(&text);
+    assert_eq!(code, "PIN0071", "{msg}");
+    assert!(msg.contains("io_pad_cell names the cell ana twice"), "{msg}");
+}
+
+#[test]
+fn a_stored_io_pad_cell_that_breaks_its_rules_is_refused() {
+    let mut io = run_with(ANALOG, &library_with_analog(), &[]).unwrap().rules.unwrap();
+    io.pad_cells[0].ground_pins = vec!["VDDA".into()];
+    assert!(io.validate().unwrap_err().contains("io_pad_cell"));
+    let mut io = run_with(ANALOG, &library_with_analog(), &[]).unwrap().rules.unwrap();
+    io.pad_cells[0].power_pins = vec!["P_PAD".into()];
+    assert!(io.validate().unwrap_err().contains("io_pad_cell"));
+}
