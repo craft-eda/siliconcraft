@@ -7,6 +7,10 @@
 //!
 //! Diagnostics come from the record only, so each is printed once. Every collection is
 //! capped, so a long or hostile input cannot grow memory without bound.
+//!
+//! A unit is listed under the phase it names. A unit whose phase was never seen (a reader
+//! that joined mid-run, a cut file) is ignored: it is not listed and its close is a no-op.
+//! The bar counts do not depend on it.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -164,8 +168,10 @@ enum Span {
         unit: String,
     },
     Unit {
-        /// The enclosing phase.
+        /// The enclosing phase, `None` directly under the step.
         parent: Option<u64>,
+        /// The path of the row it is listed in, fixed at open.
+        path: Vec<String>,
         /// Whether its key is listed (else it is counted in `more`).
         kept: bool,
         key: String,
@@ -363,6 +369,8 @@ impl View {
                 }
             }
             StreamEvent::Count { step, done, total } => {
+                // A count names no span, so it belongs to the innermost phase still open
+                // (the last one opened); the loops of a step run one phase at a time.
                 let unit = self
                     .open_phases
                     .last()
@@ -440,6 +448,8 @@ impl View {
     }
 
     fn open_span(&mut self, id: u64, parent: Option<u64>, span: &SpanKind, t_ms: u64) {
+        // An id that is still open is replaced: the old span goes first.
+        self.close_span(id, t_ms);
         if self.spans.len() >= MAX_OPEN_SPANS {
             return;
         }
@@ -460,12 +470,20 @@ impl View {
                 self.open_phases.push(id);
             }
             SpanKind::Unit { key } => {
-                let path = self.path_of(parent);
+                // A unit whose phase is not known (a reader that joined late, a cut file) is
+                // not listed; only its phase can say where it runs.
+                let path = match parent {
+                    None => Vec::new(),
+                    Some(p) => match self.spans.get(&p) {
+                        Some(Span::Phase { path, .. }) => path.clone(),
+                        _ => return,
+                    },
+                };
                 let Some(r) = &mut self.running else { return };
                 let at = r.units.iter().position(|u| u.path == path);
                 let at = at.unwrap_or_else(|| {
                     r.units.push(RunningUnits {
-                        path,
+                        path: path.clone(),
                         keys: Vec::new(),
                         more: 0,
                     });
@@ -479,7 +497,15 @@ impl View {
                 } else {
                     row.more += 1;
                 }
-                self.spans.insert(id, Span::Unit { parent, kept, key });
+                self.spans.insert(
+                    id,
+                    Span::Unit {
+                        parent,
+                        path,
+                        kept,
+                        key,
+                    },
+                );
             }
         }
     }
@@ -492,9 +518,14 @@ impl View {
                 if let Some(r) = &mut self.running {
                     r.units.retain(|u| u.path != path);
                 }
+                // The units of the phase end with it; their own closes find nothing.
+                self.spans.retain(
+                    |_, sp| !matches!(sp, Span::Unit { parent, .. } if *parent == Some(id)),
+                );
             }
-            Some(Span::Unit { parent, kept, key }) => {
-                let path = self.path_of(parent);
+            Some(Span::Unit {
+                path, kept, key, ..
+            }) => {
                 let Some(r) = &mut self.running else { return };
                 let Some(at) = r.units.iter().position(|u| u.path == path) else {
                     return;
@@ -997,6 +1028,88 @@ mod tests {
             v.live(&unit("s1", 10_000 + i, None, "u"), 5);
         }
         assert!(v.open_spans() <= MAX_OPEN_SPANS);
+    }
+
+    #[test]
+    fn a_unit_close_after_its_phase_close_leaves_the_root_row_alone() {
+        let mut v = view();
+        v.live(&lbegin("s1"), 0);
+        v.live(&unit("s1", 50, None, "a"), 1);
+        v.live(&unit("s1", 51, None, "x"), 1);
+        v.live(&phase("s1", &["init"], true), 2);
+        v.live(&unit("s1", 100, Some(pid(&["init"])), "a"), 3);
+        v.live(&phase("s1", &["init"], false), 4);
+        v.live(&close("s1", 100), 5);
+        assert_eq!(
+            keys(&v),
+            [(
+                Vec::<String>::new(),
+                vec!["a".to_owned(), "x".to_owned()],
+                0
+            )]
+        );
+    }
+
+    #[test]
+    fn a_close_without_an_open_is_a_no_op() {
+        let mut v = view();
+        v.live(&lbegin("s1"), 0);
+        v.live(&unit("s1", 50, None, "a"), 1);
+        v.live(&close("s1", 999), 2);
+        assert_eq!(keys(&v), [(Vec::<String>::new(), vec!["a".to_owned()], 0)]);
+    }
+
+    #[test]
+    fn a_unit_with_an_unseen_parent_is_not_listed() {
+        let mut v = view();
+        v.live(&lbegin("s1"), 0);
+        v.live(&unit("s1", 100, Some(4242), "a"), 1);
+        assert_eq!(keys(&v).len(), 0);
+        assert_eq!(v.open_spans(), 0, "it is not followed either");
+        v.live(&close("s1", 100), 2);
+        assert_eq!(keys(&v).len(), 0);
+    }
+
+    #[test]
+    fn a_duplicate_id_replaces_the_old_span() {
+        let mut v = view();
+        v.live(&lbegin("s1"), 0);
+        v.live(&unit("s1", 7, None, "a"), 1);
+        v.live(&unit("s1", 7, None, "b"), 2);
+        assert_eq!(keys(&v), [(Vec::<String>::new(), vec!["b".to_owned()], 0)]);
+        v.live(&close("s1", 7), 3);
+        assert_eq!(keys(&v).len(), 0, "nothing leaks");
+    }
+
+    #[test]
+    fn a_count_belongs_to_the_innermost_open_phase() {
+        let mut v = view();
+        v.live(&lbegin("s1"), 0);
+        v.live(&phase_unit("s1", 9, "modules"), 1);
+        v.live(&phase_unit("s1", 10, "nets"), 2);
+        v.live(
+            &StreamEvent::Count {
+                step: "s1".into(),
+                done: 1,
+                total: 2,
+            },
+            3,
+        );
+        assert_eq!(v.running().unwrap().progress.as_ref().unwrap().unit, "nets");
+        v.live(&close("s1", 10), 4);
+        v.live(
+            &StreamEvent::Count {
+                step: "s1".into(),
+                done: 1,
+                total: 2,
+            },
+            5,
+        );
+        assert_eq!(
+            v.running().unwrap().progress.as_ref().unwrap().unit,
+            "modules",
+            "the phase that is still open"
+        );
     }
 
     #[test]
