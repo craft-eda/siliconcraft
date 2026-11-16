@@ -708,18 +708,7 @@ at_um = 100.0
 }
 
 #[test]
-fn a_stored_rule_whose_port_is_gone_and_a_taken_supply_name() {
-    let (mut ctx, reg, dir) = design();
-    rules(&mut ctx, &reg, dir.path(), &all_pads(BOTTOM, REST_TOP));
-    place(&mut ctx, &reg, json!({"require": "clean"})).unwrap();
-    // The supply pads exist now: a second run finds the names taken.
-    fails(
-        &mut ctx,
-        &reg,
-        json!({"require": "clean"}),
-        "PIN0050",
-        &["supply pad vdd0", "an instance of the top module"],
-    );
+fn a_stored_rule_whose_port_is_gone() {
     // A port that is deleted after the rules were set.
     let (mut ctx, reg, dir) = design();
     rules(&mut ctx, &reg, dir.path(), &all_pads(BOTTOM, REST_TOP));
@@ -1045,10 +1034,10 @@ after = "vddio_r"
     assert_eq!(at(&ctx, "p_clk"), ((400_000, 0), Orient::S, fixed));
     assert_eq!(at(&ctx, "p_din"), ((480_000, 0), Orient::S, fixed));
     // The supply pads follow `din` (80 um wide, ending at 560 um) and each other.
-    let (vdd, _, _) = at(&ctx, "vdd_b");
-    assert_eq!(vdd, (560_000, 0));
-    let (vss, _, _) = at(&ctx, "vss_b");
-    assert_eq!(vss, (635_000, 0));
+    // Their pad pin (VCCD_PAD, VSSD_PAD) is in the upper half of the 197.965 um cell, as the
+    // pad of the GPIO: `S` on the bottom guide, `E` on the right.
+    assert_eq!(at(&ctx, "vdd_b"), ((560_000, 0), Orient::S, fixed));
+    assert_eq!(at(&ctx, "vss_b"), ((635_000, 0), Orient::S, fixed));
     // Right guide, `E`: x = 3000 - 197.965, y from 500.
     assert_eq!(at(&ctx, "p_dout"), ((2_802_035, 500_000), Orient::E, fixed));
     // Top guide, `N`: x = 3000 - 1000 - 80.
@@ -1066,7 +1055,7 @@ fn a_supply_pad_goes_to_the_next_grid_position_after_the_pad() {
         &p,
         format!(
             "{}{}",
-            HEAD.replace("slot_um = 1.0", "slot_um = 4.0"),
+            HEAD.replace("slot_um = 1.0", "slot_um = 5.0"),
             r#"
 [[io_group]]
 name = "g"
@@ -1078,7 +1067,7 @@ spacing = "packed"
 [[io_pad]]
 port = "a[2]"
 guide = "top"
-at_um = 8.0
+at_um = 10.0
 
 [[io_pad]]
 port = "a[3]"
@@ -1112,10 +1101,296 @@ after = "a[2]"
     .unwrap();
     run(&reg, "floorplan.pin_rules", &mut ctx, json!({"file": p})).unwrap();
     place(&mut ctx, &reg, json!({"require": "clean"})).unwrap();
-    // The pad a[0] ends at 30 um; the next multiple of 4 um is 32. The packed pad a[1] starts
-    // after the cluster (32 + 20 = 52 um).
-    assert_eq!(at(&ctx, "vdd0").0, (32_000, 0));
-    assert_eq!(at(&ctx, "pa1").0, (52_000, 0));
-    // On the top guide, from the right: a[2] at 8 um ends at 38, the supply pad at 40 um.
+    // The pad a[0] ends at 30 um, a multiple of 5 um: the supply pad abuts it. The packed pad
+    // a[1] starts after the cluster (30 + 20 = 50 um).
+    assert_eq!(at(&ctx, "vdd0").0, (30_000, 0));
+    assert_eq!(at(&ctx, "pa1").0, (50_000, 0));
+    // On the top guide, from the right: a[2] at 10 um ends at 40, the supply pad follows.
     assert_eq!(at(&ctx, "vdd1").0, (400_000 - 40_000 - 20_000, 340_000));
+}
+
+#[test]
+fn a_pad_length_off_the_grid_is_an_error() {
+    let (mut ctx, reg, dir) = design();
+    let p = dir.path().join("rules.toml");
+    std::fs::write(
+        &p,
+        format!(
+            "{}{}",
+            HEAD.replace("slot_um = 1.0", "slot_um = 4.0"),
+            r#"
+[[io_group]]
+name = "g"
+guide = "bottom"
+ports = ["a[0]", "a[1]", "a[2]", "a[3]", "b", "c"]
+ordered = true
+spacing = "packed"
+"#
+        ),
+    )
+    .unwrap();
+    run(&reg, "floorplan.pin_rules", &mut ctx, json!({"file": p})).unwrap();
+    fails(
+        &mut ctx,
+        &reg,
+        json!({"require": "clean"}),
+        "FLP0095",
+        &[
+            "pad cell tpad",
+            "30 um long along guide bottom",
+            "grid of 4 um",
+        ],
+    );
+}
+
+/// The rules of the pad on `a[0]` at `a0` um on the bottom guide and of the pad on `a[1]` at
+/// `a1` um on the right guide, with the other four pads in a group on the top guide.
+fn two_guides(a0: f64, a1: f64) -> String {
+    format!(
+        r#"
+[[io_pad]]
+port = "a[0]"
+guide = "bottom"
+at_um = {a0}
+
+[[io_pad]]
+port = "a[1]"
+guide = "right"
+at_um = {a1}
+{REST_FOUR}"#
+    )
+}
+
+const REST_FOUR: &str = r#"
+[[io_group]]
+name = "rest"
+guide = "top"
+ports = ["a[2]", "a[3]", "b", "c"]
+ordered = true
+spacing = "packed"
+"#;
+
+#[test]
+fn pads_of_two_guides_can_overlap_at_a_corner() {
+    // The bottom pad at 370 um fills x 340 to 400 (it is 30 wide, `S`: 370 to 400) and y 0 to 60;
+    // the right pad at 0 um fills x 340 to 400 and y 0 to 30: they overlap in the corner.
+    let (mut ctx, reg, dir) = design();
+    rules(&mut ctx, &reg, dir.path(), &two_guides(370.0, 0.0));
+    fails(
+        &mut ctx,
+        &reg,
+        json!({"require": "clean"}),
+        "FLP0094",
+        &[
+            "pad a[0] (guide bottom, placed now",
+            "pad a[1] (guide right, placed now",
+        ],
+    );
+    // Report: both guides are left out, the top guide is placed.
+    let out = place(&mut ctx, &reg, json!({"require": "report"})).unwrap();
+    assert_eq!(out["guides"], json!(["top"]));
+    assert_eq!(out["skipped"], json!(["bottom", "right"]));
+    assert_eq!(codes(&mut ctx), ["FLP0088"]);
+    // Pads apart are fine.
+    rules(&mut ctx, &reg, dir.path(), &two_guides(300.0, 30.0));
+    place(&mut ctx, &reg, json!({"require": "clean"})).unwrap();
+}
+
+#[test]
+fn a_pad_placed_now_cannot_overlap_a_pad_that_stays() {
+    let (mut ctx, reg, dir) = design();
+    // Place the right guide only, with its pad in the corner; the bottom pad stays unplaced.
+    rules(&mut ctx, &reg, dir.path(), &two_guides(10.0, 0.0));
+    place(
+        &mut ctx,
+        &reg,
+        json!({"guides": ["right"], "require": "clean"}),
+    )
+    .unwrap();
+    // Now the bottom pad goes into the corner: it overlaps the right pad that stays.
+    rules(&mut ctx, &reg, dir.path(), &two_guides(370.0, 0.0));
+    fails(
+        &mut ctx,
+        &reg,
+        json!({"guides": ["bottom"], "require": "clean"}),
+        "FLP0094",
+        &[
+            "pad a[0] (guide bottom, placed now",
+            "pad a[1] (guide right, kept",
+        ],
+    );
+}
+
+#[test]
+fn a_pad_outside_the_die_is_an_error() {
+    // Offset 395 um with a pad 60 um deep leaves the die.
+    let (mut ctx, reg, dir) = design();
+    let p = dir.path().join("rules.toml");
+    std::fs::write(
+        &p,
+        format!(
+            "{}{}",
+            HEAD.replace("offset_um = 0.0", "offset_um = 395.0"),
+            r#"
+[[io_group]]
+name = "g"
+guide = "bottom"
+ports = ["a[0]", "a[1]", "a[2]", "a[3]", "b", "c"]
+ordered = true
+spacing = "packed"
+"#
+        ),
+    )
+    .unwrap();
+    run(&reg, "floorplan.pin_rules", &mut ctx, json!({"file": p})).unwrap();
+    fails(
+        &mut ctx,
+        &reg,
+        json!({"require": "clean"}),
+        "FLP0079",
+        &[
+            "6 pads of guide bottom are not inside the die",
+            "offset 395 um",
+        ],
+    );
+}
+
+fn exists(ctx: &Ctx, name: &str) -> bool {
+    let snap = ctx.db.snapshot();
+    let d = &snap.design;
+    (0..d.insts.len()).any(|i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == name)
+}
+
+fn made(ctx: &Ctx) -> Vec<String> {
+    sc_pins::record_of(&ctx.db.snapshot().design)
+        .unwrap()
+        .made
+        .clone()
+}
+
+#[test]
+fn a_second_run_moves_the_pads_the_first_made() {
+    let (mut ctx, reg, dir) = design();
+    rules(&mut ctx, &reg, dir.path(), &all_pads(BOTTOM, REST_TOP));
+    let first = place(&mut ctx, &reg, json!({"require": "clean"})).unwrap();
+    assert_eq!(
+        (&first["created"], &first["moved_supply"]),
+        (&json!(2), &json!(0))
+    );
+    assert_eq!(made(&ctx), ["vdd0", "vss0"]);
+    let names = ["pa0", "pa1", "pa2", "pa3", "pb", "pc", "vdd0", "vss0"];
+    let before: Vec<_> = names.iter().map(|n| at(&ctx, n)).collect();
+    let insts = ctx.db.snapshot().design.insts.len();
+    // The same rule file again: the made pads are not taken names.
+    rules(&mut ctx, &reg, dir.path(), &all_pads(BOTTOM, REST_TOP));
+    assert_eq!(made(&ctx), ["vdd0", "vss0"]);
+    let second = place(&mut ctx, &reg, json!({"require": "clean"})).unwrap();
+    assert_eq!(
+        (&second["created"], &second["moved_supply"]),
+        (&json!(0), &json!(2))
+    );
+    assert_eq!(second["deleted"], 0);
+    let after: Vec<_> = names.iter().map(|n| at(&ctx, n)).collect();
+    assert_eq!(before, after);
+    assert_eq!(ctx.db.snapshot().design.insts.len(), insts);
+    assert_eq!(made(&ctx), ["vdd0", "vss0"]);
+}
+
+#[test]
+fn a_row_that_is_gone_loses_its_pad_and_a_user_instance_is_not_taken() {
+    let (mut ctx, reg, dir) = design();
+    rules(&mut ctx, &reg, dir.path(), &all_pads(BOTTOM, REST_TOP));
+    place(&mut ctx, &reg, json!({"require": "clean"})).unwrap();
+    assert!(exists(&ctx, "vss0"));
+    // The file without the row `vss0`.
+    let without = BOTTOM.replace(
+        r#"
+[[io_supply]]
+name = "vss0"
+role = "core_ground"
+guide = "bottom"
+after = "vdd0"
+"#,
+        "",
+    );
+    rules(&mut ctx, &reg, dir.path(), &all_pads(&without, REST_TOP));
+    let out = place(&mut ctx, &reg, json!({"require": "clean"})).unwrap();
+    assert_eq!(
+        (&out["deleted"], &out["moved_supply"]),
+        (&json!(1), &json!(1))
+    );
+    assert!(!exists(&ctx, "vss0") && exists(&ctx, "vdd0"));
+    assert_eq!(made(&ctx), ["vdd0"]);
+    // An instance of a row name that the steps did not make is `PIN0050`.
+    let (mut ctx, reg, dir) = design();
+    rules(&mut ctx, &reg, dir.path(), &all_pads(BOTTOM, REST_TOP));
+    {
+        let top = ctx.db.snapshot().design.top.unwrap();
+        let cell = ctx
+            .db
+            .snapshot()
+            .design
+            .libs
+            .as_ref()
+            .unwrap()
+            .cell("sky130_fd_sc_hd__buf_1")
+            .unwrap();
+        let mut t = ctx.db.begin();
+        t.add_inst("vdd0", top, sc_db::MasterRef::LibCell(cell))
+            .unwrap();
+        let _ = t.commit("a user instance");
+    }
+    fails(
+        &mut ctx,
+        &reg,
+        json!({"require": "clean"}),
+        "PIN0050",
+        &["supply pad vdd0", "did not make"],
+    );
+}
+
+#[test]
+fn place_pins_needs_no_bond_side() {
+    // A pad whose pad pin is in the middle of the cell, and no I/O rules at all: the mapping of
+    // the ports to the pads is enough for `floorplan.place_pins`.
+    let mid = NETLIST.replace("tpad pb (.PAD(b));", "tmid pb (.PAD(b));");
+    let (mut ctx, reg, dir) = design_with(&mid, true);
+    let pads: Vec<u32> = {
+        let snap = ctx.db.snapshot();
+        let d = &snap.design;
+        (0..d.insts.len())
+            .filter(|&i| d.name(*d.insts.name.get(i)).starts_with('p'))
+            .collect()
+    };
+    let mut t = ctx.db.begin();
+    for (k, i) in pads.iter().enumerate() {
+        t.place(
+            sc_core::id::InstId::new(*i),
+            sc_core::geom::Point {
+                x: 10_000 * i32::try_from(k).unwrap(),
+                y: 0,
+            },
+            Orient::N,
+            PlaceStatus::Placed,
+        )
+        .unwrap();
+    }
+    let _ = t.commit("pads");
+    let out = run(
+        &reg,
+        "floorplan.place_pins",
+        &mut ctx,
+        json!({"method": "nearest", "anchor": "net"}),
+    )
+    .unwrap();
+    assert_eq!(out["placed"], 1, "{out}");
+    // The same design with the I/O rules is `FLP0093` for `floorplan.place_pads`.
+    rules(&mut ctx, &reg, dir.path(), &all_pads(BOTTOM, REST_TOP));
+    fails(
+        &mut ctx,
+        &reg,
+        json!({"require": "clean"}),
+        "FLP0093",
+        &["pad instance pb", "tmid"],
+    );
 }

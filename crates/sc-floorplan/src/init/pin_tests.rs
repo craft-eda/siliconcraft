@@ -32,6 +32,7 @@ fn with_rules(db: &mut Db, rules: PortRules) {
         geometry: None,
         rules,
         io: None,
+        made: Vec::new(),
     }))
     .unwrap();
     let _ = t.commit("rules");

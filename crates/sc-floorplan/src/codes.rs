@@ -191,6 +191,12 @@ pub const PAD_BAD_GUIDES: Code = Code::error("FLP0091");
 pub const PADS_NO_DIE: Code = Code::error("FLP0092");
 /// The side of the bond pad of a pad cell cannot be told.
 pub const PAD_NO_SIDE: Code = Code::error("FLP0093");
+/// A pad placed now overlaps a pad of another guide, or a pad that stays where it is.
+pub const PAD_OVERLAP_ACROSS: Code = Code::error("FLP0094");
+/// The length of a pad along its guide is not a whole number of grid steps.
+pub const PAD_LENGTH_OFF_GRID: Code = Code::error("FLP0095");
+/// The stored I/O rules contradict themselves.
+pub const PAD_RULES_INCONSISTENT: Code = Code::error("FLP0096");
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -642,5 +648,20 @@ pub const CODES: &[CodeInfo] = &[
         code: PAD_NO_SIDE,
         summary: "the bond pad side of a pad cell cannot be told",
         explanation: "A pad is turned so that its bond pad faces the die edge. The side of the drawn cell that holds the bond pad is where the shapes of its pad pin lie (the pin Liberty marks `is_pad`, else the outer pin of a signal pad). The cell has no such shape, or the box of the shapes is as far from the cell centre in x as in y, so no side is clear. The message names the cell. Nothing is guessed from the cell name. Severity: error.",
+    },
+    CodeInfo {
+        code: PAD_OVERLAP_ACROSS,
+        summary: "a pad overlaps a pad of another guide or a pad that stays",
+        explanation: "Every guide is a full die side, so a pad near the end of one guide can overlap a pad near the start of the next, and a guide that is not placed keeps its pads. After the layout one rectangle check covers the pads placed now and the pads that stay where they are; two that overlap, one at least placed now, are this error, and the message names both with their guide and corner. The guide of the pad placed now is left out of the plan with `require = \"report\"`. Pads that only touch do not overlap. Severity: error.",
+    },
+    CodeInfo {
+        code: PAD_LENGTH_OFF_GRID,
+        summary: "the length of a pad along its guide is off the position grid",
+        explanation: "Fill closes every gap of a guide with fillers of whole grid steps, so each pad, as it is turned for its guide, must be a whole number of steps of the position grid long. The message names the cell, its length along the guide and the grid. Give `slot_um` as a divisor of the length. Severity: error.",
+    },
+    CodeInfo {
+        code: PAD_RULES_INCONSISTENT,
+        summary: "the stored I/O rules contradict themselves",
+        explanation: "The stored I/O rules have a supply pad that follows a pad that no rule of its guide places, or an `after` chain that leads back to itself. The checks at read time rule this out, so it means a record that other code made. The message names the supply pad. Set the rules again with `floorplan.pin_rules`. Severity: error.",
     },
 ];

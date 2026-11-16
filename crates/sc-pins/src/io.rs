@@ -799,7 +799,9 @@ fn unnamed_supply(cells: &Cells<'_>, r: SupplyRole, supply: &str) -> Result<Stri
 
 /// The cell of the supply pad `supply` of role `role` at the time of placement: the cell
 /// `io_cells` names (checked again against the libraries), else the one pad the library decides.
-/// Libraries can change after the rules are set, so this checks again and never guesses.
+/// Libraries can change after the rules are set, so this checks again and never guesses. The
+/// result is the index of the library in `libs` and the index of the master in its
+/// `Library::masters`.
 ///
 /// # Errors
 /// `PIN0051` and `PIN0052` for a named cell the libraries no longer give or whose role does not
@@ -809,15 +811,28 @@ pub fn resolve_supply_cell(
     libs: &[&Library],
     role: SupplyRole,
     supply: &str,
-) -> Result<String, Diagnostic> {
+) -> Result<(usize, usize), Diagnostic> {
     let cells = Cells::new(libs);
-    match io.supply_cell(role) {
+    let name = match io.supply_cell(role) {
         Some(name) => {
             check_cell(libs, &cells, role.key(), name, Want::Supply(role))?;
-            Ok(name.to_owned())
+            name.to_owned()
         }
-        None => unnamed_supply(&cells, role, supply),
-    }
+        None => unnamed_supply(&cells, role, supply)?,
+    };
+    // A named cell was found by `check_cell` and an unnamed one comes from `cells`, so the cell
+    // is there; the error is the one meaning of `PIN0051` for a named cell.
+    let (lib, cell) = cells.find(&name).ok_or_else(|| {
+        Diagnostic::new(
+            codes::IO_UNKNOWN_CELL,
+            format!("io_cells names {name}, which no library of the design has"),
+        )
+    })?;
+    let at = libs
+        .iter()
+        .position(|l| std::ptr::eq(*l, *lib))
+        .unwrap_or_default();
+    Ok((at, cell.master))
 }
 
 /// Builds the I/O rules of `file` for the top module with ports `ports`.

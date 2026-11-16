@@ -376,7 +376,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: IO_NAME_TAKEN,
         summary: "a supply pad has the name of an existing instance",
-        explanation: "An `io_supply` is a new instance, and the top module already has an instance of that name. The message names the supply pad. Severity: error.",
+        explanation: "An `io_supply` is a new instance, and the top module already has an instance of that name that the I/O steps did not make (an instance they made, listed in the pin rule record, is the pad of that row). The message names the supply pad. Severity: error.",
     },
     CodeInfo {
         code: IO_UNKNOWN_CELL,
