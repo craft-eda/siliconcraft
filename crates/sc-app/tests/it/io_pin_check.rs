@@ -371,28 +371,15 @@ fn edit_ring(ctx: &mut Ctx, edit: impl FnOnce(&mut Vec<sc_pins::RingRun>)) {
 }
 
 #[test]
-fn flp0112_a_rail_of_a_ring_cell_not_on_the_ring_net_the_rules_give() {
+fn flp0112_a_rail_on_another_net_than_io_ring_nets_gives() {
     let (mut ctx, reg, _dir) = placed(CELLS);
     all(&mut ctx, &reg);
     let _ = ctx.env.events.take_sorted();
-    assert!(clean(&mut ctx, &reg).iter().all(|x| x.0 != "FLP0112"));
-    // The rail VDD is gone from the run: vdd0, vss0 (the same cell), pc and the corner have a
-    // VDD pin.
-    edit_ring(&mut ctx, |r| r[0].pins.retain(|p| p.pin != "VDD"));
-    let (v, _) = check(&mut ctx, &reg);
-    assert_eq!(count(&v, "FLP0112"), 4, "{v:?}");
-    let e = clean(&mut ctx, &reg);
-    let hit: Vec<_> = e.iter().filter(|x| x.0 == "FLP0112").collect();
-    assert_eq!(hit.len(), 1, "{e:?}");
     assert!(
-        hit[0]
-            .1
-            .contains("pin VDD of vdd0 is on no ring net, not on VDD"),
-        "{e:?}"
+        clean(&mut ctx, &reg)
+            .iter()
+            .all(|x| x.0 != "FLP0112" && x.0 != "FLP0129")
     );
-    // The rail is on another net than `io_ring_nets` gives.
-    let (mut ctx, reg, _dir) = placed(CELLS);
-    all(&mut ctx, &reg);
     edit_ring(&mut ctx, |r| {
         for p in &mut r[0].pins {
             if p.pin == "VSS" {
@@ -400,40 +387,81 @@ fn flp0112_a_rail_of_a_ring_cell_not_on_the_ring_net_the_rules_give() {
             }
         }
     });
+    let (v, _) = check(&mut ctx, &reg);
+    assert_eq!(
+        (count(&v, "FLP0112"), count(&v, "FLP0129")),
+        (7, 0),
+        "{v:?}"
+    );
     let e = clean(&mut ctx, &reg);
     assert!(
         e.iter().any(|x| x.0 == "FLP0112"
             && x.1
-                .contains("pin VSS of vss0 is on the ring net OTHER, not on VSS")),
+                .contains("pin VSS of pa0 is on the ring net OTHER, not on VSS")),
         "{e:?}"
     );
-    // A cell that is in no stored run, and two cells of one run that are in two stored runs.
+}
+
+#[test]
+fn flp0129_a_stored_ring_that_is_not_the_ring_of_the_cells_and_rules_now() {
+    // A rail segment missing from the stored nets.
+    let (mut ctx, reg, _dir) = placed(CELLS);
+    all(&mut ctx, &reg);
+    let _ = ctx.env.events.take_sorted();
+    edit_ring(&mut ctx, |r| r[0].pins.retain(|p| p.pin != "VDD"));
+    let (v, _) = check(&mut ctx, &reg);
+    assert_eq!(
+        (count(&v, "FLP0129"), count(&v, "FLP0112")),
+        (1, 0),
+        "{v:?}"
+    );
+    let e = clean(&mut ctx, &reg);
+    assert!(
+        e.iter()
+            .any(|x| x.0 == "FLP0129" && x.1.contains("in the run ") && x.1.contains("rail")),
+        "{e:?}"
+    );
+    // A cell that is in no stored run.
     let (mut ctx, reg, _dir) = placed(CELLS);
     all(&mut ctx, &reg);
     edit_ring(&mut ctx, |r| r[0].cells.retain(|c| c != "pa0"));
     let e = clean(&mut ctx, &reg);
     assert!(
-        e.iter()
-            .any(|x| x.0 == "FLP0112" && x.1.contains("pa0 is in no run of the stored ring nets")),
+        e.iter().any(|x| x.0 == "FLP0129"
+            && x.1.contains(
+                "the cell pa0 is in the run io_fill_bottom_0 now and not in the stored one"
+            )),
         "{e:?}"
     );
+    // A run the stored ring splits that the boxes join.
     let (mut ctx, reg, _dir) = placed(CELLS);
     all(&mut ctx, &reg);
     edit_ring(&mut ctx, |r| {
         let mut second = r[0].clone();
         second.name = "zz".into();
         second.cells = vec!["pb".into()];
+        second.pins.clear();
         r[0].cells.retain(|c| c != "pb");
         r.push(second);
     });
     let e = clean(&mut ctx, &reg);
+    assert!(e.iter().any(|x| x.0 == "FLP0129"), "{e:?}");
+    // A pad that moved after a finish without fill: the run splits.
+    let (mut ctx, reg, _dir) = placed(CELLS);
+    finish(
+        &mut ctx,
+        &reg,
+        json!({"fill": false, "corners": true, "bond_pads": false, "connect": true}),
+    )
+    .unwrap();
+    move_to(&mut ctx, "pa0", 30_000, 0);
+    let e = clean(&mut ctx, &reg);
     assert!(
-        e.iter().any(|x| x.0 == "FLP0112"
-            && x.1
-                .contains("abut in one run and the stored ring nets have them in two")),
+        e.iter()
+            .any(|x| x.0 == "FLP0129" && x.1.contains("the cell pa1 is no longer in the run pa0")),
         "{e:?}"
     );
-    // A ring finished without `connect` has no stored nets and nothing to check.
+    // A ring finished without `connect` has no stored nets and nothing to compare.
     let (mut ctx, reg, _dir) = placed(CELLS);
     finish(
         &mut ctx,
@@ -442,7 +470,11 @@ fn flp0112_a_rail_of_a_ring_cell_not_on_the_ring_net_the_rules_give() {
     )
     .unwrap();
     let _ = ctx.env.events.take_sorted();
-    assert!(clean(&mut ctx, &reg).iter().all(|x| x.0 != "FLP0112"));
+    assert!(
+        clean(&mut ctx, &reg)
+            .iter()
+            .all(|x| x.0 != "FLP0112" && x.0 != "FLP0129")
+    );
 }
 
 #[test]
@@ -461,12 +493,17 @@ fn flp0113_a_run_without_the_supply_pad_of_a_role_it_needs() {
     let e = clean(&mut ctx, &reg);
     let hit: Vec<_> = e.iter().filter(|x| x.0 == "FLP0113").collect();
     assert_eq!(hit.len(), 1, "{e:?}");
-    assert!(hit[0].1.contains("no supply pad for VDD, VSS"), "{e:?}");
-    // The bottom run has its own supply pads: it is not named.
+    // The top run has the rails of `VDD` and `VSS` and no supply pad of either; the bottom run
+    // has its own supply pads and is not named.
     assert!(
-        hit[0].1.contains("1 runs") || hit[0].1.contains("run of"),
+        hit[0]
+            .1
+            .starts_with("2 rail segments have no supply pad of a net they need")
+            && hit[0].1.contains("have no supply pad for VDD")
+            && hit[0].1.contains("have no supply pad for VSS"),
         "{e:?}"
     );
+    assert!(!hit[0].1.contains("vdd0"), "{e:?}");
     // A supply pad pair on the top guide too: clean.
     let text = format!(
         "{}{}\n[[io_supply]]\nname = \"vdd1\"\nrole = \"core_power\"\nguide = \"top\"\nafter = \"c\"\n\n[[io_supply]]\nname = \"vss1\"\nrole = \"core_ground\"\nguide = \"top\"\nafter = \"vdd1\"\n",

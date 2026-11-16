@@ -65,6 +65,14 @@ MACRO tcorner
         RECT 0 5 60 10 ;
     END
   END VDD
+  PIN VSS
+    DIRECTION INOUT ;
+    USE GROUND ;
+    PORT
+      LAYER met2 ;
+        RECT 0 12 60 17 ;
+    END
+  END VSS
 END tcorner
 MACRO tcornerh
   CLASS ENDCAP BOTTOMLEFT ;
@@ -78,6 +86,14 @@ MACRO tcornerh
         RECT 0 5 60 10 ;
     END
   END VDD
+  PIN VSS
+    DIRECTION INOUT ;
+    USE GROUND ;
+    PORT
+      LAYER met2 ;
+        RECT 0 12 60 17 ;
+    END
+  END VSS
 END tcornerh
 MACRO tcorner2
   CLASS ENDCAP TOPLEFT ;
@@ -91,7 +107,35 @@ MACRO tcorner2
         RECT 0 5 60 10 ;
     END
   END VDD
+  PIN VSS
+    DIRECTION INOUT ;
+    USE GROUND ;
+    PORT
+      LAYER met2 ;
+        RECT 0 12 60 17 ;
+    END
+  END VSS
 END tcorner2
+MACRO tpadn
+  CLASS PAD INOUT ;
+  ORIGIN 0 0 ;
+  SIZE 30 BY 60 ;
+  PIN PAD
+    DIRECTION INPUT ;
+    PORT
+      LAYER met2 ;
+        RECT 5 40 25 55 ;
+    END
+  END PAD
+  PIN VSS
+    DIRECTION INOUT ;
+    USE GROUND ;
+    PORT
+      LAYER met2 ;
+        RECT 0 12 30 17 ;
+    END
+  END VSS
+END tpadn
 MACRO tfill20
   CLASS PAD SPACER ;
   ORIGIN 0 0 ;
@@ -210,6 +254,11 @@ endmodule
 ";
 
 pub(crate) fn design() -> (Ctx, sc_app::Registry, tempfile::TempDir) {
+    design_with(NETLIST)
+}
+
+/// The design of [`NETLIST`] with another netlist.
+pub(crate) fn design_with(netlist: &str) -> (Ctx, sc_app::Registry, tempfile::TempDir) {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     let lib = sclib(&reg, dir.path());
@@ -222,7 +271,7 @@ pub(crate) fn design() -> (Ctx, sc_app::Registry, tempfile::TempDir) {
     )
     .unwrap();
     let v = dir.path().join("t.v");
-    std::fs::write(&v, NETLIST).unwrap();
+    std::fs::write(&v, netlist).unwrap();
     run(&reg, "io.read_verilog", &mut ctx, json!({"files": [v]})).unwrap();
     run(
         &reg,
@@ -879,22 +928,40 @@ fn the_ring_nets_are_a_rule_of_the_record_and_make_no_pin_row_and_no_net() {
     ] {
         assert!(ring[0].cells.iter().any(|x| x == c), "{c}");
     }
-    // The rails are the power and ground pins by name: the two listed ones are on the chip nets
-    // of `io_ring_nets`, the unlisted `VCCX` of `tpadp` is on the ring net of the run.
-    let pins: Vec<(&str, &str)> = ring[0]
+    // The rails: `VDD` and `VSS` are listed (the chip nets), the unlisted `VCCX` is cut by the
+    // supply pads (they have pins but no `VCCX`, so the chain of the bottom guide ends there)
+    // and has a ring net of its own for each of its two segments.
+    let segs: Vec<(&str, &str, Vec<&str>)> = ring[0]
         .pins
         .iter()
-        .map(|p| (p.pin.as_str(), p.net.as_str()))
+        .map(|p| {
+            (
+                p.pin.as_str(),
+                p.net.as_str(),
+                p.cells.iter().map(String::as_str).collect(),
+            )
+        })
         .collect();
+    // In the order of the boxes: lowest, then leftmost.
+    let all_cells = vec![
+        "pa0",
+        "pa1",
+        "vdd0",
+        "vss0",
+        "io_corner_bottom_right",
+        "pb",
+        "pc",
+    ];
     assert_eq!(
-        pins,
+        segs,
         [
-            ("VCCX", "io_fill_bottom_0.VCCX_RING"),
-            ("VDD", "VDD"),
-            ("VSS", "VSS")
+            ("VCCX", "pa0.VCCX_RING", vec!["pa0", "pa1"]),
+            ("VCCX", "pb.VCCX_RING", vec!["pb", "pc"]),
+            ("VDD", "VDD", all_cells.clone()),
+            ("VSS", "VSS", all_cells),
         ]
     );
-    assert_eq!(out["rails"], 3);
+    assert_eq!(out["rails"], 4);
     let notes = codes(&mut ctx);
     assert_eq!(
         notes.iter().filter(|c| *c == "FLP0128").count(),
@@ -934,6 +1001,7 @@ fn io_write_def_states_the_ring_nets_in_specialnets_only() {
     for c in [
         "( vdd0 VDD )",
         "( pc VDD )",
+        "( pa0 VDD )",
         "( io_corner_bottom_right VDD )",
     ] {
         assert!(vdd.contains(c), "{c}: {vdd}");
@@ -945,7 +1013,8 @@ fn io_write_def_states_the_ring_nets_in_specialnets_only() {
         "{vss}"
     );
     assert!(
-        special.contains(" - io_fill_bottom_0.VCCX_RING ( pc VCCX ) + USE POWER ;"),
+        special.contains(" - pa0.VCCX_RING ( pa0 VCCX ) ( pa1 VCCX ) + USE POWER ;")
+            && special.contains(" - pb.VCCX_RING ( pb VCCX ) ( pc VCCX ) + USE POWER ;"),
         "{special}"
     );
     // Not in NETS: the nets are no nets of the design.
@@ -973,7 +1042,7 @@ fn io_write_def_states_the_ring_nets_in_specialnets_only() {
 }
 
 #[test]
-fn a_stored_ring_with_a_cell_that_is_gone_is_flp0129_when_the_def_is_written() {
+fn a_cell_that_is_gone_makes_the_stored_ring_stale_when_the_def_is_written() {
     let (mut ctx, reg, dir) = placed(CELLS);
     all(&mut ctx, &reg);
     let id = sc_core::id::InstId::new(find(&ctx, "io_fill_bottom_0").unwrap());
@@ -989,7 +1058,12 @@ fn a_stored_ring_with_a_cell_that_is_gone_is_flp0129_when_the_def_is_written() {
     )
     .unwrap_err();
     assert_eq!(e.code().as_str(), "FLP0129", "{}", e.message);
-    assert!(e.message.contains("io_fill_bottom_0"), "{}", e.message);
+    assert!(
+        e.message
+            .contains("the stored run io_fill_bottom_0 is the run io_fill_bottom_20000 now"),
+        "{}",
+        e.message
+    );
 }
 
 #[test]
@@ -1075,6 +1149,253 @@ fn fill_uses_the_fewest_fillers() {
         })
         .count();
     assert_eq!(gap, 18);
+}
+
+/// The DEF of the design with its ring nets, or the error it gives.
+fn write_def_of(
+    ctx: &mut Ctx,
+    reg: &sc_app::Registry,
+    dir: &Path,
+) -> Result<String, sc_api::diag::Diagnostic> {
+    let out = dir.join("ring2.def");
+    run(
+        reg,
+        "io.write_def",
+        ctx,
+        json!({"out": out.display().to_string(), "def_version": "5.8"}),
+    )?;
+    Ok(std::fs::read_to_string(&out).unwrap())
+}
+
+#[test]
+fn a_pad_that_moved_makes_the_stored_ring_stale_and_the_def_is_refused() {
+    // Finished without fill: the bottom pads and the supply pads are one run.
+    let (mut ctx, reg, dir) = placed(CELLS);
+    finish(
+        &mut ctx,
+        &reg,
+        json!({"fill": false, "corners": true, "bond_pads": false, "connect": true}),
+    )
+    .unwrap();
+    write_def_of(&mut ctx, &reg, dir.path()).unwrap();
+    // pa0 moves 10 um left: it no longer abuts pa1, so the run splits.
+    move_to(&mut ctx, "pa0", 30_000, 0);
+    let e = write_def_of(&mut ctx, &reg, dir.path()).unwrap_err();
+    assert_eq!(e.code().as_str(), "FLP0129", "{}", e.message);
+    assert!(
+        e.message
+            .contains("the cell pa1 is no longer in the run pa0")
+            && e.message.contains("run floorplan.finish_io again"),
+        "{}",
+        e.message
+    );
+    // The finish again gives a ring the DEF accepts.
+    finish(
+        &mut ctx,
+        &reg,
+        json!({"fill": false, "corners": true, "bond_pads": false, "connect": true}),
+    )
+    .unwrap();
+    write_def_of(&mut ctx, &reg, dir.path()).unwrap();
+}
+
+#[test]
+fn a_rule_change_after_the_finish_makes_the_stored_ring_stale() {
+    let (mut ctx, reg, dir) = placed(CELLS);
+    all(&mut ctx, &reg);
+    // The chip net of the core supply is renamed in the rules: the stored rail is on `VDD`.
+    let text = format!("{}{RING}", head(CELLS)).replace("\"VDD\"", "\"VDDX\"");
+    let p = dir.path().join("renamed.toml");
+    std::fs::write(&p, text).unwrap();
+    run(&reg, "floorplan.pin_rules", &mut ctx, json!({"file": p})).unwrap();
+    run(
+        &reg,
+        "floorplan.place_pads",
+        &mut ctx,
+        json!({"require": "clean"}),
+    )
+    .unwrap();
+    let e = write_def_of(&mut ctx, &reg, dir.path()).unwrap_err();
+    assert_eq!(e.code().as_str(), "FLP0129", "{}", e.message);
+    assert!(
+        e.message.contains("the rail ") && e.message.contains(" on VDD "),
+        "{}",
+        e.message
+    );
+    all(&mut ctx, &reg);
+    let text = write_def_of(&mut ctx, &reg, dir.path()).unwrap();
+    assert!(text.contains(" - VDDX "), "{text}");
+}
+
+#[test]
+fn a_ring_net_is_no_signal_net_and_no_supply_net_of_the_other_polarity() {
+    let (mut ctx, reg, dir) = placed(CELLS);
+    all(&mut ctx, &reg);
+    // A signal net of the top module named like the chip net `VDD`.
+    let top = ctx.db.snapshot().design.top.unwrap();
+    let mut tx = ctx.db.begin();
+    tx.add_net("VDD", top).unwrap();
+    let _ = tx.commit("test net");
+    let e = write_def_of(&mut ctx, &reg, dir.path()).unwrap_err();
+    assert_eq!(e.code().as_str(), "FLP0131", "{}", e.message);
+    assert!(
+        e.message.contains("the ring net VDD") && e.message.contains("no supply net"),
+        "{}",
+        e.message
+    );
+    // Declared as the supply net of the same polarity, it is the net the ring joins.
+    let nets = |vdd: &str, vss: &str| {
+        json!({"nets": [
+            {"name": "VDD", "use": vdd, "pins": ["VDD"]},
+            {"name": "VSS", "use": vss, "pins": ["VSS"]},
+        ]})
+    };
+    run(
+        &reg,
+        "floorplan.supply_nets",
+        &mut ctx,
+        nets("power", "ground"),
+    )
+    .unwrap();
+    write_def_of(&mut ctx, &reg, dir.path()).unwrap();
+    // As the supply net of the other polarity it would short the grid and the ring (the
+    // patterns match no pin: the power grid would refuse the pins of the library).
+    let swapped = json!({"nets": [
+        {"name": "VDD", "use": "ground", "pins": ["NOPE"]},
+        {"name": "VSS", "use": "power", "pins": ["NONE"]},
+    ]});
+    run(&reg, "floorplan.supply_nets", &mut ctx, swapped).unwrap();
+    let e = write_def_of(&mut ctx, &reg, dir.path()).unwrap_err();
+    assert_eq!(e.code().as_str(), "FLP0132", "{}", e.message);
+    assert!(
+        e.message
+            .contains("the ring net VDD has power pins and is the ground supply net"),
+        "{}",
+        e.message
+    );
+}
+
+#[test]
+fn a_pad_with_pins_and_no_rail_cuts_the_rail_and_each_side_needs_a_supply_pad() {
+    // The pad of `b` draws `VSS` and no `VDD`: it cuts the `VDD` chain, so `pc` on the right
+    // guide is a segment of its own and has no supply pad of `VDD`.
+    let netlist = NETLIST.replace("tpad pb", "tpadn pb");
+    let (mut ctx, reg, dir) = design_with(&netlist);
+    rules(
+        &mut ctx,
+        &reg,
+        dir.path(),
+        &format!("{}{RING}", head(CELLS)),
+    );
+    all(&mut ctx, &reg);
+    let ring = ring_of(&ctx);
+    let vdd: Vec<Vec<&str>> = ring[0]
+        .pins
+        .iter()
+        .filter(|p| p.pin == "VDD")
+        .map(|p| p.cells.iter().map(String::as_str).collect())
+        .collect();
+    assert_eq!(
+        vdd,
+        [
+            vec!["pa0", "pa1", "vdd0", "vss0", "io_corner_bottom_right"],
+            vec!["pc"]
+        ]
+    );
+    let nets: Vec<&str> = ring[0]
+        .pins
+        .iter()
+        .filter(|p| p.pin == "VDD")
+        .map(|p| p.net.as_str())
+        .collect();
+    assert_eq!(nets, ["VDD", "VDD"], "both segments are on the chip net");
+    let _ = ctx.env.events.take_sorted();
+    run(
+        &reg,
+        "floorplan.pin_check",
+        &mut ctx,
+        json!({"require": "clean"}),
+    )
+    .unwrap();
+    let (d, _) = ctx.env.events.take_sorted();
+    let found: Vec<(String, String)> = d
+        .into_iter()
+        .map(|(_, _, d)| (d.code().as_str().to_owned(), d.message))
+        .filter(|d| d.0 == "FLP0113")
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    let msg = &found[0].1;
+    assert!(
+        msg.contains("the 1 cells of the rail VDD in the run")
+            && msg.contains("have no supply pad for VDD"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn the_ring_nets_are_not_joined_across_cells_that_do_not_abut() {
+    // Two opposite guides: the two runs share no rail, whatever the names.
+    let (mut ctx, reg, dir) = design();
+    let text = format!(
+        "{}{}",
+        head(CELLS),
+        RING.replace("guide = \"right\"", "guide = \"top\"")
+    );
+    rules(&mut ctx, &reg, dir.path(), &text);
+    all(&mut ctx, &reg);
+    let ring = ring_of(&ctx);
+    assert_eq!(ring.len(), 2);
+    for r in &ring {
+        for seg in &r.pins {
+            assert!(seg.cells.iter().all(|c| r.cells.contains(c)), "{}", r.name);
+        }
+    }
+    let vdd_cells: Vec<Vec<String>> = ring
+        .iter()
+        .flat_map(|r| {
+            r.pins
+                .iter()
+                .filter(|p| p.pin == "VDD")
+                .map(|p| p.cells.clone())
+        })
+        .collect();
+    assert_eq!(vdd_cells.len(), 2);
+    assert!(vdd_cells[0].iter().all(|c| !vdd_cells[1].contains(c)));
+}
+
+#[test]
+fn corners_false_with_fill_keeps_the_fill_out_of_the_corner_squares() {
+    // The lanes start and end at the corners of the grid, made or not: the bottom guide fills to
+    // 340 um, the right guide from 60 um, and no filler overlaps.
+    let (mut ctx, reg, _dir) = placed(CELLS);
+    let out = finish(
+        &mut ctx,
+        &reg,
+        json!({"fill": true, "corners": false, "bond_pads": false, "connect": false}),
+    )
+    .unwrap();
+    assert_eq!(out["corners"], 0);
+    assert!(find(&ctx, "io_fill_bottom_340000").is_none());
+    assert!(find(&ctx, "io_fill_bottom_320000").is_some());
+    assert!(find(&ctx, "io_fill_right_0").is_none());
+    assert!(find(&ctx, "io_fill_right_60000").is_some());
+    let out = run(
+        &reg,
+        "floorplan.pin_check",
+        &mut ctx,
+        json!({"require": "report"}),
+    )
+    .unwrap();
+    let codes: Vec<&str> = out["violations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["code"].as_str().unwrap())
+        .collect();
+    assert!(
+        !codes.contains(&"FLP0105") && !codes.contains(&"FLP0110"),
+        "{codes:?}"
+    );
 }
 
 #[test]

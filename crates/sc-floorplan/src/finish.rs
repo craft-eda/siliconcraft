@@ -215,15 +215,6 @@ pub(crate) fn corner_box(die: Rect, offset: i64, corner: usize, size: (i64, i64)
     }
 }
 
-/// The extent of a corner of `size` along `guide`.
-fn extent(guide: &str, size: (i64, i64)) -> i64 {
-    if guide == "bottom" || guide == "top" {
-        size.0
-    } else {
-        size.1
-    }
-}
-
 fn cell_id(libs: &LibSet, lib: usize, master: usize) -> LibCellId {
     let base: usize = libs.libs[..lib]
         .iter()
@@ -389,56 +380,111 @@ type Item = (String, LibCellId, Box4, bool);
 /// `io_ring_nets` entry names.
 ///
 /// A run is a maximal chain of abutting cells. A rail of a cell is a pin that abuts
-/// ([`crate::ring::rails`]); every rail name of the cells of the run is one rail of the run. A listed
-/// rail is on the chip net of its `io_ring_nets` entry; any other is on the ring net
-/// `<first cell>.<pin>_RING`, the net the reference pad tool makes for the pins it joins by
-/// abutment. The work is serial and grows with the cells of the ring and their pins (a few
-/// thousand cells on a chip); the rails of each cell master are found once.
+/// ([`crate::ring::rails`]). A rail name is one net along a chain of cells that carry it and cells
+/// with no pins at all (an abstract slice drawn as obstructions only, whose rails are not in the
+/// abstract: continuity through it is assumed); a cell that has pins but not the rail cuts the
+/// chain, so one rail name can have several segments in a run and two cells that do not abut are
+/// never joined. A listed rail is on the chip net of its `io_ring_nets` entry; any other is on the
+/// ring net `<first cell>.<pin>_RING` of its segment (the lowest, then leftmost carrier), the net
+/// the reference pad tool makes for the pins it joins by abutment. The work is serial and grows
+/// with the cells of the ring, their pins and the rails of a run (a few thousand cells on a
+/// chip); the rails of each cell master are found once.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the runs, then the rails of each, then the chains of a rail"
+)]
 fn ring_runs(io: &IoRules, libs: &LibSet, items: &[Item]) -> (Vec<RingRun>, Option<Diagnostic>) {
+    // The cells in the order of their boxes (lowest, then leftmost, then by name): the order of
+    // the cells of a run does not depend on the order the caller found them in.
+    let mut sorted: Vec<Item> = items.to_vec();
+    sorted.sort_by(|a, b| (a.2.1, a.2.0, &a.0).cmp(&(b.2.1, b.2.0, &b.0)));
+    let items = &sorted[..];
     let boxes: Vec<Box4> = items.iter().map(|c| c.2).collect();
     let labels = crate::ring::runs(&boxes);
     let mut by_run: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for (i, l) in labels.iter().enumerate() {
         by_run.entry(*l).or_default().push(i);
     }
+    let mut adjacent: Vec<Vec<usize>> = vec![Vec::new(); items.len()];
+    for (i, j, _, _) in crate::ring::pairs(&boxes) {
+        adjacent[i].push(j);
+        adjacent[j].push(i);
+    }
     let mut cache: BTreeMap<(LibCellId, bool), Rails<'_>> = BTreeMap::new();
+    for (_, cell, _, corner) in items {
+        cache
+            .entry((*cell, *corner))
+            .or_insert_with(|| crate::ring::rails(io, libs.master(*cell), *corner));
+    }
+    let key = |i: usize| (items[i].2.1, items[i].2.0, items[i].0.as_str());
     let mut unlisted: BTreeSet<String> = BTreeSet::new();
     let mut out: Vec<RingRun> = Vec::new();
     for members in by_run.values() {
         let first = members
             .iter()
             .copied()
-            .min_by_key(|&i| (items[i].2.1, items[i].2.0, items[i].0.as_str()))
+            .min_by_key(|&i| key(i))
             .unwrap_or(members[0]);
-        let run_name = items[first].0.clone();
-        let mut pins: BTreeMap<String, String> = BTreeMap::new();
+        let mut names: BTreeMap<&str, Option<&str>> = BTreeMap::new();
         for &i in members {
-            let (_, cell, _, corner) = &items[i];
-            let rails = cache
-                .entry((*cell, *corner))
-                .or_insert_with(|| crate::ring::rails(io, libs.master(*cell), *corner));
-            for (pin, net) in rails.iter() {
-                pins.entry((*pin).to_owned()).or_insert_with(|| {
-                    net.map_or_else(
-                        || {
-                            unlisted.insert((*pin).to_owned());
-                            format!("{run_name}.{pin}_RING")
-                        },
-                        str::to_owned,
-                    )
+            for (pin, net) in &cache[&(items[i].1, items[i].3)] {
+                names.entry(pin).or_insert(*net);
+            }
+        }
+        let mut segments: Vec<RingPin> = Vec::new();
+        for (pin, listed) in names {
+            let has_rail = |i: usize| {
+                cache[&(items[i].1, items[i].3)]
+                    .iter()
+                    .any(|(p, _)| *p == pin)
+            };
+            let pinless = |i: usize| libs.master(items[i].1).pins.is_empty();
+            let mut seen: BTreeSet<usize> = BTreeSet::new();
+            for &start in members.iter().filter(|&&i| has_rail(i)) {
+                if seen.contains(&start) {
+                    continue;
+                }
+                // The chain through carriers and pinless cells.
+                let mut chain: Vec<usize> = vec![start];
+                seen.insert(start);
+                let mut at = 0;
+                while at < chain.len() {
+                    for &n in &adjacent[chain[at]] {
+                        if (has_rail(n) || pinless(n)) && seen.insert(n) {
+                            chain.push(n);
+                        }
+                    }
+                    at += 1;
+                }
+                let mut carriers: Vec<usize> = chain.into_iter().filter(|&i| has_rail(i)).collect();
+                carriers.sort_unstable();
+                let head = carriers
+                    .iter()
+                    .copied()
+                    .min_by_key(|&i| key(i))
+                    .unwrap_or(start);
+                let net = listed.map_or_else(
+                    || {
+                        unlisted.insert(pin.to_owned());
+                        format!("{}.{pin}_RING", items[head].0)
+                    },
+                    str::to_owned,
+                );
+                segments.push(RingPin {
+                    pin: pin.to_owned(),
+                    net,
+                    cells: carriers.iter().map(|&i| items[i].0.clone()).collect(),
                 });
             }
         }
-        if pins.is_empty() {
+        if segments.is_empty() {
             continue;
         }
+        segments.sort_by(|a, b| (&a.pin, &a.cells[0]).cmp(&(&b.pin, &b.cells[0])));
         out.push(RingRun {
-            name: run_name,
+            name: items[first].0.clone(),
             cells: members.iter().map(|&i| items[i].0.clone()).collect(),
-            pins: pins
-                .into_iter()
-                .map(|(pin, net)| RingPin { pin, net })
-                .collect(),
+            pins: segments,
         });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -446,13 +492,47 @@ fn ring_runs(io: &IoRules, libs: &LibSet, items: &[Item]) -> (Vec<RingRun>, Opti
         Diagnostic::new(
             codes::IO_RING_NET_DEFAULT,
             format!(
-                "{} ring rails are in no io_ring_nets entry and are on the ring net <first cell>.<pin>_RING of their run: {}",
+                "{} ring rails are in no io_ring_nets entry and are on the ring net <first cell>.<pin>_RING of their segment: {}",
                 unlisted.len(),
                 unlisted.iter().cloned().collect::<Vec<_>>().join(", ")
             ),
         )
     });
     (out, note)
+}
+
+/// The ring nets of the cells as they are now: the placed pads and the corners and fillers an
+/// earlier finish made, from the rules in the record. The stored ring is compared with this.
+///
+/// # Errors
+/// The errors of [`collect`] and `FLP0098` and `FLP0122` for pads that are not placed or made.
+pub fn current_runs(d: &Design, libs: &LibSet, top: ModuleId) -> Result<Vec<RingRun>, Diagnostic> {
+    let record = sc_pins::record_of(d);
+    let Some((io, made)) = record.and_then(|r| r.io.as_ref().map(|io| (io, &r.made[..]))) else {
+        return Ok(Vec::new());
+    };
+    let ring = collect(d, libs, top, io, made, &[])?;
+    complete(&ring)?;
+    Ok(runs_of_ring(d, libs, io, &ring))
+}
+
+/// The ring nets of an already collected, complete ring ([`current_runs`] without the checks).
+#[must_use]
+pub fn runs_of_ring(d: &Design, libs: &LibSet, io: &IoRules, ring: &Ring) -> Vec<RingRun> {
+    let items: Vec<Item> = ring
+        .pads
+        .iter()
+        .chain(&ring.made)
+        .map(|c| {
+            (
+                d.name(*d.insts.name.get(c.inst.raw())).to_owned(),
+                c.cell,
+                c.b,
+                c.kind == Kind::Corner,
+            )
+        })
+        .collect();
+    ring_runs(io, libs, &items).0
 }
 
 /// Plans the finish of the ring.
@@ -579,22 +659,16 @@ pub fn plan(
             }
         }
     }
-    let corner_size = corner_cells
-        .first()
-        .map(|(_, c, _)| size_of(libs.master(c.cell)));
-
     // The lanes: the guides that have pads, with the interval between their corners.
     let mut lanes: Vec<Lane<'_>> = Vec::new();
-    for (gi, &guide) in GUIDES.iter().enumerate() {
+    for &guide in &GUIDES {
         if !have(guide) {
             continue;
         }
         let len = guide_len(guide, die);
-        let has_corner = |c: usize| corner_cells.iter().any(|x| x.0 == c);
-        let ext = |c: usize| match (has_corner(c), corner_size) {
-            (true, Some(s)) => extent(guide, s),
-            _ => 0,
-        };
+        // The lane starts and ends at the corners of the grid, whether or not the corners are
+        // made: `corners = false` leaves the squares empty and the fill out of them.
+        let (from, end) = sc_pins::io::guide_ends(io, &lib_refs, guide)?;
         let mut cells: Vec<(i64, i64, &str, Box4)> = ring
             .pads
             .iter()
@@ -608,8 +682,8 @@ pub fn plan(
         lanes.push(Lane {
             guide,
             cells,
-            from: ext((gi + 3) % 4),
-            to: len - ext(gi),
+            from,
+            to: len - end,
         });
         plan.guides.push(guide);
     }

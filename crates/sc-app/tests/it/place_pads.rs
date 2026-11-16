@@ -28,6 +28,30 @@ MACRO tpad
         RECT 5 40 25 55 ;
     END
   END PAD
+  PIN VDD
+    DIRECTION INOUT ;
+    USE POWER ;
+    PORT
+      LAYER met2 ;
+        RECT 0 5 30 10 ;
+    END
+  END VDD
+  PIN VSS
+    DIRECTION INOUT ;
+    USE GROUND ;
+    PORT
+      LAYER met2 ;
+        RECT 0 12 30 17 ;
+    END
+  END VSS
+  PIN VCCX
+    DIRECTION INOUT ;
+    USE POWER ;
+    PORT
+      LAYER met2 ;
+        RECT 0 20 30 25 ;
+    END
+  END VCCX
 END tpad
 MACRO tsup
   CLASS PAD POWER ;

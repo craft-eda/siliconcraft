@@ -255,10 +255,14 @@ pub const IO_BOND_PINS: Code = Code::error("FLP0126");
 pub const IO_FILLER_SIDE: Code = Code::error("FLP0127");
 /// Ring rails that no `io_ring_nets` entry names are on ring nets of their run.
 pub const IO_RING_NET_DEFAULT: Code = Code::note("FLP0128");
-/// The stored ring nets name an instance the design does not have.
+/// The stored ring nets are not the ring of the cells and rules now.
 pub const IO_RING_STALE: Code = Code::error("FLP0129");
 /// A ring net has a power pin and a ground pin.
 pub const IO_RING_USE: Code = Code::error("FLP0130");
+/// A ring net has the name of a signal net of the netlist.
+pub const IO_RING_NET_SIGNAL: Code = Code::error("FLP0131");
+/// A ring net is a supply net of the power grid of the other polarity.
+pub const IO_RING_NET_POLARITY: Code = Code::error("FLP0132");
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -788,8 +792,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: IO_PIN_NOT_ON_NET,
-        summary: "a supply pin of a ring cell is not on the ring net the rules give",
-        explanation: "A power or ground pin of a cell of the ring, or a pin that `io_ring_nets` lists, is not a rail of its run in the stored ring nets (`floorplan.finish_io` with `connect`), or is on another net than `io_ring_nets` gives for its name, or the cell is in no stored run or in another run than the boxes give it. The message names the cell, the pin and the net it should be on. Run `floorplan.finish_io` again. Severity: error.",
+        summary: "a rail of a ring cell is on another net than io_ring_nets gives",
+        explanation: "A rail of a segment in the stored ring nets has a pin name that `io_ring_nets` lists, and the net of the segment is not the net listed for the name. The message names the cell, the pin and the net it should be on. A stored ring that differs from the cells in any other way is `FLP0129`. Severity: error.",
     },
     CodeInfo {
         code: IO_RUN_NO_SUPPLY,
@@ -829,7 +833,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: IO_CHECK_REPORT,
         summary: "the I/O checks found violations",
-        explanation: "With `require = \"report\"`, `floorplan.pin_check` reports the findings of the I/O cells in one note with the count of each kind of violation, the codes `FLP0080`, `FLP0081`, `FLP0098`, `FLP0099`, `FLP0105`, `FLP0110` to `FLP0117`, `FLP0122` to `FLP0125`. Severity: note.",
+        explanation: "With `require = \"report\"`, `floorplan.pin_check` reports the findings of the I/O cells in one note with the count of each kind of violation, the codes `FLP0080`, `FLP0081`, `FLP0098`, `FLP0099`, `FLP0105`, `FLP0110` to `FLP0117`, `FLP0122` to `FLP0125`, `FLP0129`. Severity: note.",
     },
     CodeInfo {
         code: IO_FINISH_DEFAULT,
@@ -873,12 +877,22 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: IO_RING_STALE,
-        summary: "the stored ring nets name an instance the design does not have",
-        explanation: "The ring nets that `floorplan.finish_io` stored name the cells of each run. A cell is no longer an instance of the top module, so the rule describes a ring that is gone. The message names the cell. Run `floorplan.finish_io` again. Severity: error.",
+        summary: "the stored ring nets are not the ring of the cells and rules now",
+        explanation: "The ring nets that `floorplan.finish_io` stored are compared with the ring that the cells (pads, and the corners and fillers the finish made) and the rules give now: the runs, their cells, and the segment and net of each rail. A pad that moved or was added, a cell that is gone, or a change of `io_ring_nets` makes them differ, and the writers and `floorplan.pin_check` refuse the old rule. The message names the first difference. Run `floorplan.finish_io` again. Severity: error.",
     },
     CodeInfo {
         code: IO_RING_USE,
         summary: "a ring net has a power pin and a ground pin",
-        explanation: "A ring net joins pins by name, and `+ USE` of the net in `SPECIALNETS` names one use. A net with a power pin and a ground pin has none (a pin drawn as a signal, as a corner draws its ring pins, takes the use of the other pins). A chip net of `io_ring_nets` that a power pin and a ground pin are on, or a pin name that two cells draw with different uses, is this error. The message names the net and the two pins. Severity: error.",
+        explanation: "A ring net joins pins by name, and `+ USE` of the net in `SPECIALNETS` names one use. A net with a power pin and a ground pin has none (a pin drawn as a signal, as a corner draws its ring pins, takes the use of the other pins). A chip net of `io_ring_nets` that a power pin and a ground pin are on is this error. The message names the net and the two pins. Severity: error.",
+    },
+    CodeInfo {
+        code: IO_RING_NET_SIGNAL,
+        summary: "a ring net has the name of a net of the top module that is no supply net",
+        explanation: "The DEF writer states the ring nets in `SPECIALNETS` by name, and a net of that name in `NETS` is the same net to a reader. A ring net (a chip net of `io_ring_nets`, or `<cell>.<pin>_RING`) is also a net of the top module that `floorplan.supply_nets` does not declare, so the ring would join that signal net. The message names the net. Rename the net or the chip net. Severity: error.",
+    },
+    CodeInfo {
+        code: IO_RING_NET_POLARITY,
+        summary: "a ring net is a supply net of the power grid of the other polarity",
+        explanation: "A ring net with power pins is the ground net of `floorplan.supply_nets`, or the reverse; the writers join by name, so the power grid and the ring would short a power rail and a ground rail. The message names the net and both polarities. Severity: error.",
     },
 ];

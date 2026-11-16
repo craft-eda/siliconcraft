@@ -465,7 +465,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: IO_SNAPPED,
         summary: "absolute pad positions took the nearest step of the grid",
-        explanation: "The `io` table has `snap = \"nearest\"`, and some `at_um` of an `io_pad` or `io_supply` is not a step of the position grid of its guide (counted from the inner edge of its start corner). Each takes the nearest step; a position half way between two steps takes the step with the higher coordinate of the die, as the reference rounds its `-location`. The stored rules hold the steps. The message counts the positions and names the first. Without `snap` the same position is `PIN0060`. Severity: note.",
+        explanation: "The `io` table has `snap = \"nearest\"`, and some `at_um` of an `io_pad` or `io_supply` is not a step of the position grid of its guide (counted from the inner edge of its start corner). Each takes the nearest step; a position half way between two steps takes the step with the higher coordinate of the die, as the reference rounds its `-location`. The stored rules hold the steps. The tie rule is that of the reference only where the length of the guide between its corners is a multiple of the grid (the reference counts in the coordinates of the die, ours count from the far end on the top and left guides). The message counts the positions and names the first. Without `snap` the same position is `PIN0060`. Severity: note.",
     },
     CodeInfo {
         code: IO_ROLE_NOT_REACHED,

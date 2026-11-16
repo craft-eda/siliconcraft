@@ -63,14 +63,22 @@ pub struct MadePad {
     pub kind: MadeKind,
 }
 
-/// A rail of one run of the ring: the pin name of the ring cells and the net it is on.
+/// A rail segment of one run of the ring: the pin name, the cells that carry it in one chain and
+/// the net it is on.
+///
+/// A rail runs through the cells of a chain that carry it and through cells with no pins at all
+/// (an abstract slice drawn as obstructions only); a cell that has pins but not this rail cuts it.
+/// So one pin name can have several segments in one run.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct RingPin {
-    /// The pin name of the cells of the run.
+    /// The pin name of the cells of the segment.
     pub pin: String,
-    /// The net of the rail: a chip supply net of `io_ring_nets`, or the ring net of the run
+    /// The net of the rail: a chip supply net of `io_ring_nets`, or the ring net of the segment
     /// (`<first cell>.<pin>_RING`).
     pub net: String,
+    /// The instance names of the cells that carry the rail in this segment, in run order, a subset
+    /// of the cells of the run.
+    pub cells: Vec<String>,
 }
 
 /// A run of the ring (a maximal chain of abutting I/O cells) with its ring nets.
@@ -84,7 +92,7 @@ pub struct RingRun {
     pub name: String,
     /// The instance names of the cells of the run.
     pub cells: Vec<String>,
-    /// The rails of the run, sorted by pin.
+    /// The rail segments of the run, sorted by pin and then by first cell.
     pub pins: Vec<RingPin>,
 }
 
@@ -117,7 +125,7 @@ pub static PIN_RULES: ExtensionDef = ExtensionDef {
     sections: &[SectionDoc {
         name: "pin_rules.record",
         kind: ElemKind::U8,
-        doc: "A format byte (1), then the postcard encoding of the pin geometry (layer lists, boundary, spacing in tracks, corner keep-out in microns, or none) and the port rules (groups with ports and order, edge intervals with ports, mirrored pairs, excluded intervals, layer rules), then the I/O rules (the offset of the ring and the position grid in DBU, the cells and the supply nets named for roles, the groups of pad ports with their guide, order, spacing and interval, the pads at absolute positions and the supply pads with their guide and place), then the instances the I/O steps made (name, cell and kind: supply pad, corner, filler, bond pad or terminal; sorted by kind and name, each pair once, name and cell not empty), then the runs of the ring (name, instance names of the cells, and the pin name to net pairs; runs sorted by name, no cell in two runs, pins sorted and each once, no empty name), ports, layers, guides and cells by name, intervals in DBU from the lower-left corner of the boundary. The reader checks the format byte, the canonical form, the geometry values, that intervals are not empty, that group names are unique, that a pair names two ports, that no port is in two rules of one kind, and that the I/O rules have a known guide on every group, pad and supply pad, unique names, no negative position, no pad port twice, no supply pad named like a pad port, every `after` naming a pad or supply pad of the same guide with a defined order that no other supply pad follows and with no cycle, no empty net name, no power and ground role on one net and no net named like a pad port, no filler twice, and `io_ring_nets` entries sorted by pin with no empty or path pin and no empty net or net named like a pad port. The ring runs are checked as stated.",
+        doc: "A format byte (1), then the postcard encoding of the pin geometry (layer lists, boundary, spacing in tracks, corner keep-out in microns, or none) and the port rules (groups with ports and order, edge intervals with ports, mirrored pairs, excluded intervals, layer rules), then the I/O rules (the offset of the ring and the position grid in DBU, the cells and the supply nets named for roles, the groups of pad ports with their guide, order, spacing and interval, the pads at absolute positions and the supply pads with their guide and place), then the instances the I/O steps made (name, cell and kind: supply pad, corner, filler, bond pad or terminal; sorted by kind and name, each pair once, name and cell not empty), then the runs of the ring (name, instance names of the cells, and the rail segments: pin name, net and the cells that carry it; runs sorted by name, no cell in two runs, segments sorted by pin and first cell, no empty name, cells of a segment in the run), ports, layers, guides and cells by name, intervals in DBU from the lower-left corner of the boundary. The reader checks the format byte, the canonical form, the geometry values, that intervals are not empty, that group names are unique, that a pair names two ports, that no port is in two rules of one kind, and that the I/O rules have a known guide on every group, pad and supply pad, unique names, no negative position, no pad port twice, no supply pad named like a pad port, every `after` naming a pad or supply pad of the same guide with a defined order that no other supply pad follows and with no cycle, no empty net name, no power and ground role on one net and no net named like a pad port, no filler twice, and `io_ring_nets` entries sorted by pin with no empty or path pin and no empty net or net named like a pad port. The ring runs are checked as stated.",
     }],
     load,
 };
@@ -199,12 +207,19 @@ impl PinRecord {
                     || r.cells
                         .iter()
                         .any(|c| c.is_empty() || !seen.insert(c.as_str()))
-                    || r.pins.windows(2).any(|w| w[0].pin >= w[1].pin)
-                    || r.pins.iter().any(|p| p.pin.is_empty() || p.net.is_empty())
+                    || r.pins.iter().any(|p| {
+                        p.pin.is_empty()
+                            || p.net.is_empty()
+                            || p.cells.is_empty()
+                            || p.cells.iter().any(|c| !r.cells.contains(c))
+                    })
+                    || r.pins
+                        .windows(2)
+                        .any(|w| (&w[0].pin, &w[0].cells[0]) >= (&w[1].pin, &w[1].cells[0]))
             });
         if ring_bad {
             return Err(
-                "has ring runs out of order, with an empty name, no cell, a cell twice, or pins out of order or with an empty name or net"
+                "has ring runs out of order, with an empty name, no cell, a cell twice, or rail segments out of order, with an empty name, net or cell list, or with a cell that is not in the run"
                     .to_owned(),
             );
         }
@@ -391,10 +406,12 @@ mod tests {
                     RingPin {
                         pin: "VCCD".into(),
                         net: "VDD".into(),
+                        cells: vec!["io_corner_left_bottom".into(), "vdd0".into()],
                     },
                     RingPin {
                         pin: "VDDA".into(),
                         net: "io_corner_left_bottom.VDDA_RING".into(),
+                        cells: vec!["io_corner_left_bottom".into()],
                     },
                 ],
             }],
@@ -572,8 +589,19 @@ mod tests {
         };
         refuse(&|v| v.ring[0].cells.push("vdd0".into()), "a cell twice");
         refuse(&|v| v.ring[0].cells.clear(), "no cell");
-        refuse(&|v| v.ring[0].pins.swap(0, 1), "pins out of order");
-        refuse(&|v| v.ring[0].pins[0].net.clear(), "empty name or net");
+        refuse(&|v| v.ring[0].pins.swap(0, 1), "segments out of order");
+        refuse(
+            &|v| v.ring[0].pins[0].net.clear(),
+            "empty name, net or cell list",
+        );
+        refuse(
+            &|v| v.ring[0].pins[0].cells.clear(),
+            "empty name, net or cell list",
+        );
+        refuse(
+            &|v| v.ring[0].pins[0].cells.push("elsewhere".into()),
+            "not in the run",
+        );
         refuse(&|v| v.ring[0].name.clear(), "empty name");
         refuse(
             &|v| {

@@ -478,7 +478,7 @@ pub fn complete(ring: &Ring) -> Result<(), Diagnostic> {
 /// A ring net as a writer states it: the name, its use and the component pins.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RingNetConns {
-    /// The net: a chip net of `io_ring_nets` or the ring net of a run.
+    /// The net: a chip net of `io_ring_nets` or the ring net of a segment.
     pub name: String,
     /// The use of its pins.
     pub use_: sc_db::library::PinUse,
@@ -486,17 +486,81 @@ pub struct RingNetConns {
     pub conns: Vec<(String, String)>,
 }
 
+/// The first difference between the stored ring and the ring the cells and rules give now, as a
+/// sentence, or `None` when they are the same. The nets of the segments are compared with `nets`.
+#[must_use]
+pub fn ring_difference(
+    stored: &[sc_pins::RingRun],
+    current: &[sc_pins::RingRun],
+    nets: bool,
+) -> Option<String> {
+    for (a, b) in stored.iter().zip(current) {
+        if a.name != b.name {
+            return Some(format!(
+                "the stored run {} is the run {} now; the pads or the rules changed",
+                a.name, b.name
+            ));
+        }
+        if let Some(c) = a.cells.iter().find(|c| !b.cells.contains(c)) {
+            return Some(format!("the cell {c} is no longer in the run {}", a.name));
+        }
+        if let Some(c) = b.cells.iter().find(|c| !a.cells.contains(c)) {
+            return Some(format!(
+                "the cell {c} is in the run {} now and not in the stored one",
+                a.name
+            ));
+        }
+        for (x, y) in a.pins.iter().zip(&b.pins) {
+            if x.pin != y.pin || x.cells != y.cells || (nets && x.net != y.net) {
+                return Some(format!(
+                    "in the run {} the rail {} on {} ({} cells) is the rail {} on {} ({} cells) now",
+                    a.name,
+                    x.pin,
+                    x.net,
+                    x.cells.len(),
+                    y.pin,
+                    y.net,
+                    y.cells.len()
+                ));
+            }
+        }
+        if a.pins.len() != b.pins.len() {
+            return Some(format!(
+                "the run {} has {} rail segments stored and {} now",
+                a.name,
+                a.pins.len(),
+                b.pins.len()
+            ));
+        }
+    }
+    (stored.len() != current.len()).then(|| {
+        format!(
+            "{} runs are stored and the cells give {} now",
+            stored.len(),
+            current.len()
+        )
+    })
+}
+
 /// The ring nets the record stores (`floorplan.finish_io` with `connect`), with the component pins
 /// of each, for writers that state them (`SPECIALNETS` in DEF). Nets of the same name in several
-/// runs (a chip net) are one. Empty when the record has no ring. One pass over the instance table
-/// finds the cells by name, then the work is the cells of the ring times their pins.
+/// runs or segments (a chip net) are one. Empty when the record has no ring. One pass over the
+/// instance table finds the cells by name, then the work is the cells of the ring times their
+/// pins.
+///
+/// The stored ring must be the ring the cells and the rules give now ([`ring_difference`]), and a
+/// ring net must not be a signal net of the netlist or a power grid supply net of the other
+/// polarity: the writers join by name.
 ///
 /// # Errors
-/// `FLP0129` for a cell that is no instance of the top module, `FLP0130` for a power and a ground
-/// pin on one net.
+/// `FLP0129` for a stored ring that differs from the cells and rules now, `FLP0131` for a ring net
+/// named like a signal net of the top module, `FLP0132` for a ring net that is a supply net of the
+/// power grid with the other polarity, `FLP0130` for a power and a ground pin on one net, and the
+/// errors of [`crate::finish::current_runs`].
 #[allow(
     clippy::many_single_char_names,
-    reason = "the design, the cell master, the row index and the net entry"
+    clippy::too_many_lines,
+    reason = "the design, the cell master, the row index and the net entry, then the name checks"
 )]
 pub fn ring_net_conns(d: &Design) -> Result<Vec<RingNetConns>, Diagnostic> {
     let Some(record) = sc_pins::record_of(d).filter(|r| !r.ring.is_empty()) else {
@@ -505,6 +569,15 @@ pub fn ring_net_conns(d: &Design) -> Result<Vec<RingNetConns>, Diagnostic> {
     let (Some(libs), Some(top)) = (d.libs.as_deref(), d.top) else {
         return Ok(Vec::new());
     };
+    let current = crate::finish::current_runs(d, libs, top)?;
+    if let Some(why) = ring_difference(&record.ring, &current, true) {
+        return Err(Diagnostic::new(
+            codes::IO_RING_STALE,
+            format!(
+                "the stored ring nets are not the ring of the cells and rules now: {why}; run floorplan.finish_io again"
+            ),
+        ));
+    }
     let wanted: HashSet<&str> = record
         .ring
         .iter()
@@ -519,41 +592,23 @@ pub fn ring_net_conns(d: &Design) -> Result<Vec<RingNetConns>, Diagnostic> {
         })
         .collect();
     let inst: BTreeMap<&str, InstId> = found.into_iter().collect();
-    let Some(io) = record.io.as_ref() else {
-        return Ok(Vec::new());
-    };
-    let corners: HashSet<&str> = record
-        .made
-        .iter()
-        .filter(|m| m.kind == MadeKind::Corner)
-        .map(|m| m.name.as_str())
-        .collect();
     let mut nets: BTreeMap<String, RingNetConns> = BTreeMap::new();
     for run in &record.ring {
-        for cell in &run.cells {
-            let Some(&i) = inst.get(cell.as_str()) else {
-                return Err(Diagnostic::new(
-                    codes::IO_RING_STALE,
-                    format!(
-                        "the stored ring nets of run {} name the cell {cell}, which is not an instance of the top module; run floorplan.finish_io again",
-                        run.name
-                    ),
-                ));
-            };
-            let MasterRef::LibCell(c) = *d.insts.master.get(i.raw()) else {
-                continue;
-            };
-            for (pin, _) in rails(io, libs.master(c), corners.contains(cell.as_str())) {
-                let Ok(k) = run.pins.binary_search_by(|p| p.pin.as_str().cmp(pin)) else {
+        for seg in &run.pins {
+            for cell in &seg.cells {
+                let Some(&i) = inst.get(cell.as_str()) else {
                     continue;
                 };
-                let net = &run.pins[k].net;
+                let MasterRef::LibCell(c) = *d.insts.master.get(i.raw()) else {
+                    continue;
+                };
                 let use_ = libs
                     .master(c)
                     .pins
                     .iter()
-                    .find(|p| p.name == pin)
+                    .find(|p| p.name == seg.pin)
                     .map_or(sc_db::library::PinUse::Signal, |p| p.use_);
+                let net = &seg.net;
                 let e = nets.entry(net.clone()).or_insert_with(|| RingNetConns {
                     name: net.clone(),
                     use_,
@@ -573,12 +628,68 @@ pub fn ring_net_conns(d: &Design) -> Result<Vec<RingNetConns>, Diagnostic> {
                     return Err(Diagnostic::new(
                         codes::IO_RING_USE,
                         format!(
-                            "the ring net {net} has pins of different uses: {pin} of {cell} is {use_:?} and an earlier pin is {:?}",
-                            e.use_
+                            "the ring net {net} has a power pin and a ground pin: {} of {cell} is {use_:?} and an earlier pin is {:?}",
+                            seg.pin, e.use_
                         ),
                     ));
                 }
-                e.conns.push((cell.clone(), pin.to_owned()));
+                e.conns.push((cell.clone(), seg.pin.clone()));
+            }
+        }
+    }
+    // The writers join by name: a ring net is no signal net, and no supply net of the other kind.
+    let names: HashSet<&str> = nets.keys().map(String::as_str).collect();
+    let live: Vec<&str> = (0..d.nets.len())
+        .into_par_iter()
+        .filter(|&i| *d.nets.alive.get(i) && *d.nets.parent.get(i) == top)
+        .filter_map(|i| {
+            let n = d.name(*d.nets.name.get(i));
+            names.contains(n).then_some(n)
+        })
+        .collect();
+    let supplies: Vec<(&str, bool)> = crate::pdn::data_of(d).map_or_else(Vec::new, |p| {
+        p.supplies
+            .iter()
+            .map(|s| (s.net.as_str(), s.use_ == crate::pdn::data::SupplyUse::Power))
+            .collect()
+    });
+    let mut live = live;
+    live.sort_unstable();
+    for n in live {
+        let sup = supplies.iter().find(|s| s.0 == n);
+        if sup.is_none() {
+            return Err(Diagnostic::new(
+                codes::IO_RING_NET_SIGNAL,
+                format!(
+                    "the ring net {n} has the name of a net of the top module that is no supply net of the power grid; the writers join by name, so the ring would join that net; rename the net or the chip net in io_ring_nets"
+                ),
+            ));
+        }
+    }
+    for (name, power) in &supplies {
+        if let Some(e) = nets.get(*name) {
+            let want = if *power {
+                sc_db::library::PinUse::Power
+            } else {
+                sc_db::library::PinUse::Ground
+            };
+            let supply = matches!(
+                e.use_,
+                sc_db::library::PinUse::Power | sc_db::library::PinUse::Ground
+            );
+            if supply && e.use_ != want {
+                return Err(Diagnostic::new(
+                    codes::IO_RING_NET_POLARITY,
+                    format!(
+                        "the ring net {name} has {} pins and is the {} supply net of the power grid; a ring net joins the supply net of its own polarity only",
+                        if e.use_ == sc_db::library::PinUse::Power {
+                            "power"
+                        } else {
+                            "ground"
+                        },
+                        if *power { "power" } else { "ground" },
+                    ),
+                ));
             }
         }
     }

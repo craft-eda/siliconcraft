@@ -2,6 +2,8 @@
 //! `SC_SKY130_IO` and `SC_SKY130_HD`): a ring for a small top module is read and stored, and a role the library cannot give is refused with both sides in the message.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
+use std::fmt::Write as _;
+
 use serde_json::json;
 
 use crate::io_cells::sky130;
@@ -20,6 +22,7 @@ core_power = "sky130_ef_io__vccd_lvc_clamped_pad"
 core_ground = "sky130_ef_io__vssd_lvc_clamped_pad"
 io_power = "sky130_ef_io__vddio_hvc_clamped_pad"
 io_ground = "sky130_ef_io__vssio_hvc_clamped_pad"
+bond_side = "north"
 
 [io_supply_nets]
 core_power = "VDD"
@@ -152,4 +155,102 @@ fn a_role_the_library_cannot_give_is_refused_with_both_sides() {
         assert!(e.message.contains(want), "{}", e.message);
         assert_eq!(ctx.db.snapshot().epoch, epoch);
     }
+}
+
+/// The example of the reference page, read from the page itself.
+fn page_example() -> String {
+    let page = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/site/src/content/docs/formats/pin-rules.md");
+    let text = std::fs::read_to_string(page).unwrap();
+    text.split("```toml\n")
+        .skip(1)
+        .map(|b| b.split("```").next().unwrap())
+        .find(|b| b.contains("sky130_ef_io__corner_pad"))
+        .unwrap()
+        .to_owned()
+}
+
+/// The ring of the reference page on the pinned library: read, placed, finished and checked.
+#[test]
+fn the_example_of_the_page_places_and_finishes_on_sky130_ef_io_and_checks_clean() {
+    let example = page_example();
+    assert_eq!(
+        example.trim(),
+        RING.trim(),
+        "the page and the test have one text"
+    );
+    let (mut ctx, reg) = sky130();
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = String::from("module top (clk, d);\n  input clk;\n  input [7:0] d;\n");
+    v.push_str("  sky130_ef_io__gpiov2_pad p_clk (.PAD(clk));\n");
+    for i in 0..8 {
+        let _ = writeln!(v, "  sky130_ef_io__gpiov2_pad p_d{i} (.PAD(d[{i}]));");
+    }
+    v.push_str("endmodule\n");
+    let f = dir.path().join("top.v");
+    std::fs::write(&f, v).unwrap();
+    run(&reg, "io.read_verilog", &mut ctx, json!({"files": [f]})).unwrap();
+    let mut t = ctx.db.begin();
+    t.set_die(Some(sc_core::geom::Rect {
+        lo: sc_core::geom::Point { x: 0, y: 0 },
+        hi: sc_core::geom::Point {
+            x: 4_000_000,
+            y: 4_000_000,
+        },
+    }))
+    .unwrap();
+    let _ = t.commit("die");
+    run(
+        &reg,
+        "floorplan.pin_rules",
+        &mut ctx,
+        rules(dir.path(), "page.toml", &example),
+    )
+    .unwrap();
+    run(
+        &reg,
+        "floorplan.place_pads",
+        &mut ctx,
+        json!({"require": "clean"}),
+    )
+    .unwrap();
+    let out = run(&reg, "floorplan.finish_io", &mut ctx, json!({})).unwrap();
+    assert_eq!(out["corners"], 1);
+    assert_eq!(out["terminals"], 9);
+    let _ = ctx.env.events.take_sorted();
+    run(
+        &reg,
+        "floorplan.pin_check",
+        &mut ctx,
+        json!({"require": "clean"}),
+    )
+    .unwrap();
+    let (d, _) = ctx.env.events.take_sorted();
+    let errors: Vec<String> = d
+        .into_iter()
+        .map(|(_, _, d)| d)
+        .filter(|d| d.severity() == sc_api::diag::Severity::Error)
+        .map(|d| format!("{}: {}", d.code().as_str(), d.message))
+        .collect();
+    assert_eq!(errors, Vec::<String>::new());
+    // The rails of the library: the listed pins are on the chip nets, the rest on ring nets.
+    let snap = ctx.db.snapshot();
+    let ring = &sc_pins::record_of(&snap.design).unwrap().ring;
+    assert_eq!(ring.len(), 1);
+    let net = |pin: &str| {
+        ring[0]
+            .pins
+            .iter()
+            .filter(|p| p.pin == pin)
+            .map(|p| p.net.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(net("VCCD"), ["VDD"]);
+    assert_eq!(net("VSSIO"), ["VSSIO"]);
+    assert_eq!(net("VDDA").len(), 1);
+    assert!(net("VDDA")[0].ends_with(".VDDA_RING"), "{:?}", net("VDDA"));
+    assert!(
+        ring[0].pins.iter().all(|p| p.pin != "VCCD_PAD"),
+        "pad pins inside a cell are no rails"
+    );
 }

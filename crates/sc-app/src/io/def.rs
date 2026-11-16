@@ -252,7 +252,7 @@ impl Command<Ctx> for WriteDefCmd {
             "Writes the flat design as DEF 5.8 or 6.0: die, rows, tracks, components with their placement, I/O pins, nets, blockages, regions, groups, via definitions and the special and regular wiring.\n\n\
             With DEF 5.8, reading the file with the same libraries gives an equal design. For DEF 6.0 and for unplaced objects the guarantee is narrower; see the design page on DEF import. Content that the text cannot carry is reported as notes.\n\n\
             The supply nets of the power grid (`floorplan.supply_nets`) are written in `SPECIALNETS` with `( * pin )` for each PG pin name of the cells that connects to them and `+ USE POWER` or `+ USE GROUND`; a supply net that is not a net of the top module is `FLP0040`.\n\n\
-            The ring nets of the I/O ring (`floorplan.finish_io`, stored in the pin rule record) are written in `SPECIALNETS` as well, with `( component pin )` for each pin of the cells of the ring and `+ USE` of the pins; a chip net of `io_ring_nets` that is a net of the top module has its pins added to its entry. A cell of the stored ring that is no instance is `FLP0129`, pins of one net with different uses `FLP0130`.\n\n\
+            The ring nets of the I/O ring (`floorplan.finish_io`, stored in the pin rule record) are written in `SPECIALNETS` as well, with `( component pin )` for each pin of the cells of the ring and `+ USE` of the pins; a chip net of `io_ring_nets` that is a net of the top module has its pins added to its entry. A stored ring that is not the ring of the cells and rules now (a pad moved, a rule changed, a cell gone) is `FLP0129`, a power and a ground pin on one net `FLP0130`, a ring net with the name of a signal net `FLP0131`, and one that is a power grid supply net of the other polarity `FLP0132`.\n\n\
             It changes no design state. A design that is not flat, has no die, or has a name DEF cannot hold is an error.",
         )
         .with_examples(const { &[
@@ -276,7 +276,7 @@ params = { out = "out/help/flat.def", def_version = "5.8" }
             ),
         ]})
         .with_see_also(&["io.read_def", "io.write_verilog"])
-        .with_diagnostics(&["DEF0201", "DEF0202", "DEF0203", "DEF0204", "DEF0212", "DEF0222", "FLP0040", "FLP0129", "FLP0130"])
+        .with_diagnostics(&["DEF0201", "DEF0202", "DEF0203", "DEF0204", "DEF0212", "DEF0222", "FLP0040", "FLP0129", "FLP0130", "FLP0131", "FLP0132"])
         .with_outputs(&["out"])
         .with_facts(&[Fact::Netlist, Fact::Floorplan], &[], &[])
     }

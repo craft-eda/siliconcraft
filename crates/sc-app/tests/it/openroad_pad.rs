@@ -368,7 +368,7 @@ fn the_coyote_ring_matches_the_reference() {
         }
     };
     let mut rules = String::from(
-        "[io]\noffset_um = 0.0\nsnap = \"nearest\"\n\n[io_cells]\ncorner = \"sky130_fd_io__corner_bus_overlay\"\nfillers = [\"s8iom0s8_com_bus_slice_1um\"]\nbond_side = \"north\"\nio_power = \"sky130_fd_io__top_power_hvc_wpad\"\nio_ground = \"sky130_fd_io__top_ground_hvc_wpad\"\n\n[io_supply_nets]\nio_power = \"VDDIO\"\nio_ground = \"VSSIO\"\n\n[io_ring_nets]\nVDDIO = \"VDDIO\"\nVSSIO = \"VSSIO\"\nVCCD = \"VCCD\"\nVCCHIB = \"VCCHIB\"\nVDDA = \"VDDA\"\nVDDIO_Q = \"VDDIO_Q\"\nVSSA = \"VSSA\"\nVSSD = \"VSSD\"\nVSSIO_Q = \"VSSIO_Q\"\nVSWITCH = \"VSWITCH\"\nAMUXBUS_A = \"AMUXBUS_A\"\nAMUXBUS_B = \"AMUXBUS_B\"\n\n",
+        "[io]\noffset_um = 0.0\nsnap = \"nearest\"\n\n[io_cells]\ncorner = \"sky130_fd_io__corner_bus_overlay\"\nfillers = [\"s8iom0s8_com_bus_slice_1um\"]\nbond_side = \"north\"\nio_power = \"sky130_fd_io__top_power_hvc_wpad\"\nio_ground = \"sky130_fd_io__top_ground_hvc_wpad\"\n\n[io_supply_nets]\nio_power = \"VDDIO\"\nio_ground = \"VSSIO\"\n\n[io_ring_nets]\nVDDIO = \"VDDIO\"\nVSSIO = \"VSSIO\"\nVCCD = \"VCCD\"\nVCCHIB = \"VCCHIB\"\nVDDA = \"VDDA\"\nVDDIO_Q = \"VDDIO_Q\"\nVSSA = \"VSSA\"\nVSSD = \"VSSD\"\nVSSIO_Q = \"VSSIO_Q\"\nVSWITCH = \"VSWITCH\"\nAMUXBUS_A = \"RING_AMUXBUS_A\"\nAMUXBUS_B = \"RING_AMUXBUS_B\"\n\n",
     );
     let placed_pads = tcl_pads(&tcl);
     assert_eq!(placed_pads.len(), 214, "154 signal pads and 60 supply pads");
