@@ -1,0 +1,418 @@
+//! The I/O checks of `floorplan.pin_check` and `floorplan.write_pin_rules`, on the ring of
+//! `finish_io.rs`. Each check has a test that makes exactly its violation and one that shows the
+//! finished ring clean, so a mutation of a check (its condition, or its code) fails a test.
+#![allow(clippy::unwrap_used, reason = "test code")]
+
+use std::path::Path;
+
+use sc_core::geom::{Orient, Point};
+use sc_db::PlaceStatus;
+use sc_kernel::Ctx;
+use serde_json::{Value, json};
+
+use crate::finish_io::{
+    CELLS, RING, all, at, design, find, finish, head, move_to, names_with, net_of, placed, rules,
+};
+use crate::timing_driven::run;
+
+/// `floorplan.pin_check` with `report`: the codes with findings and the messages of the
+/// diagnostics that were emitted.
+fn check(ctx: &mut Ctx, reg: &sc_app::Registry) -> (Vec<(String, u64)>, Vec<String>) {
+    let out = run(reg, "floorplan.pin_check", ctx, json!({"require": "report"})).unwrap();
+    let v: Vec<(String, u64)> = out["violations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (e["code"].as_str().unwrap().to_owned(), e["count"].as_u64().unwrap()))
+        .collect();
+    let (d, _) = ctx.env.events.take_sorted();
+    let msgs = d.into_iter().map(|(_, _, d)| d.message).collect();
+    (v, msgs)
+}
+
+/// The `clean` run: the error messages emitted, by code.
+fn clean(ctx: &mut Ctx, reg: &sc_app::Registry) -> Vec<(String, String)> {
+    run(reg, "floorplan.pin_check", ctx, json!({"require": "clean"})).unwrap();
+    let (d, _) = ctx.env.events.take_sorted();
+    d.into_iter()
+        .map(|(_, _, d)| (d.code().as_str().to_owned(), d.message))
+        .collect()
+}
+
+fn count(v: &[(String, u64)], code: &str) -> u64 {
+    v.iter().find(|e| e.0 == code).map_or(0, |e| e.1)
+}
+
+/// The io-kind codes of a report.
+fn io_codes(v: &[(String, u64)]) -> Vec<&str> {
+    v.iter()
+        .map(|e| e.0.as_str())
+        .filter(|c| c.starts_with("FLP"))
+        .collect()
+}
+
+fn delete(ctx: &mut Ctx, name: &str) {
+    let i = find(ctx, name).unwrap();
+    let mut tx = ctx.db.begin();
+    tx.delete_inst(sc_core::id::InstId::new(i)).unwrap();
+    let _ = tx.commit("test delete");
+}
+
+#[test]
+fn a_finished_ring_is_clean_and_a_port_without_a_pad_is_a_note() {
+    let (mut ctx, reg, _dir) = placed(CELLS);
+    all(&mut ctx, &reg);
+    let _ = ctx.env.events.take_sorted();
+    let out = run(&reg, "floorplan.pin_check", &mut ctx, json!({"require": "clean"})).unwrap();
+    // 4 pads + 2 supply pads + 1 corner + 29 fillers.
+    assert_eq!(out["io_cells"], 36);
+    let (d, _) = ctx.env.events.take_sorted();
+    let got: Vec<(String, String)> = d
+        .into_iter()
+        .map(|(_, _, d)| (d.code().as_str().to_owned(), d.message))
+        .collect();
+    // The port `y` has no pad on a chip with pads (a note) and, as a port without a pad, no
+    // pin yet (the pin kind). The pad ports are not missing a pin.
+    let codes: Vec<&str> = got.iter().map(|g| g.0.as_str()).collect();
+    assert_eq!(codes, ["PIN0022", "FLP0117"], "{got:?}");
+    assert!(got[0].1.contains(": y"), "{}", got[0].1);
+    assert!(got[1].1.contains("port y"), "{}", got[1].1);
+    // The pin check itself sees no pad port as missing a pin: `y` is the only port that does.
+    let v: Vec<(String, u64)> = out["violations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (e["code"].as_str().unwrap().to_owned(), e["count"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(count(&v, "PIN0022"), 1, "{v:?}");
+    assert_eq!(io_codes(&v), ["FLP0117"]);
+}
+
+#[test]
+fn flp0080_and_flp0081_a_rule_without_a_pad_and_a_pad_without_a_rule() {
+    let (mut ctx, reg, dir) = design();
+    // `y` has a rule and no pad; the pad port `c` has no rule.
+    let text = format!(
+        "{}{}",
+        head(CELLS),
+        RING.replace(
+            "[[io_pad]]\nport = \"c\"\nguide = \"right\"\nat_um = 200.0\n",
+            "[[io_pad]]\nport = \"y\"\nguide = \"right\"\nat_um = 200.0\n"
+        )
+    );
+    let p = dir.path().join("rules.toml");
+    std::fs::write(&p, text).unwrap();
+    run(&reg, "floorplan.pin_rules", &mut ctx, json!({"file": p})).unwrap();
+    let (v, msgs) = check(&mut ctx, &reg);
+    assert_eq!(count(&v, "FLP0080"), 1, "{v:?}");
+    assert_eq!(count(&v, "FLP0081"), 1, "{v:?}");
+    let e = clean(&mut ctx, &reg);
+    let msg = |code: &str| e.iter().find(|x| x.0 == code).map(|x| x.1.clone()).unwrap();
+    assert!(msg("FLP0080").contains("port y (guide right)"), "{e:?}");
+    assert!(msg("FLP0081").contains("pad port c"), "{e:?}");
+    assert!(msgs.iter().any(|m| m.contains("FLP0080")), "{msgs:?}");
+}
+
+#[test]
+fn flp0099_a_pad_off_its_guide_off_the_grid_or_not_placed() {
+    let (mut ctx, reg, _dir) = placed(CELLS);
+    all(&mut ctx, &reg);
+    // pa0 moves 10 um up: its outer edge is no longer at the die edge.
+    move_to(&mut ctx, "pa0", 40_000, 10_000);
+    let (v, _) = check(&mut ctx, &reg);
+    assert_eq!(count(&v, "FLP0099"), 1, "{v:?}");
+    let e = clean(&mut ctx, &reg);
+    assert!(
+        e.iter().any(|x| x.0 == "FLP0099"
+            && x.1.contains("pad a[0] is off its guide bottom")
+            && x.1.contains("outer edge")),
+        "{e:?}"
+    );
+    // On the guide and off the grid: 40.5 um with a grid of 1 um.
+    move_to(&mut ctx, "pa0", 40_500, 0);
+    let e = clean(&mut ctx, &reg);
+    assert!(
+        e.iter().any(|x| x.0 == "FLP0099"
+            && x.1.contains("pad a[0] is at 40.5 um along guide bottom, off the position grid of 1 um")),
+        "{e:?}"
+    );
+    // Not placed: the status goes back.
+    {
+        let i = find(&ctx, "pa1").unwrap();
+        let mut tx = ctx.db.begin();
+        tx.place(
+            sc_core::id::InstId::new(i),
+            Point { x: 0, y: 0 },
+            Orient::N,
+            PlaceStatus::Unplaced,
+        )
+        .unwrap();
+        let _ = tx.commit("test unplace");
+    }
+    let e = clean(&mut ctx, &reg);
+    assert!(
+        e.iter().any(|x| x.0 == "FLP0099" && x.1.contains("pa1 is not placed")),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn flp0105_two_cells_overlap() {
+    let (mut ctx, reg, _dir) = placed(CELLS);
+    all(&mut ctx, &reg);
+    let _ = ctx.env.events.take_sorted();
+    // pa1 (at 70 um) moves 10 um left, over pa0 (40 to 70 um).
+    move_to(&mut ctx, "pa1", 60_000, 0);
+    let e = clean(&mut ctx, &reg);
+    let hit: Vec<_> = e.iter().filter(|x| x.0 == "FLP0105").collect();
+    assert_eq!(hit.len(), 1, "{e:?}");
+    assert!(hit[0].1.contains("a[0]") && hit[0].1.contains("a[1]") && hit[0].1.contains("overlaps"), "{e:?}");
+    // Cells that only touch do not overlap.
+    move_to(&mut ctx, "pa1", 70_000, 0);
+    assert!(clean(&mut ctx, &reg).iter().all(|x| x.0 != "FLP0105"));
+}
+
+#[test]
+fn flp0110_a_gap_on_a_filled_guide() {
+    let (mut ctx, reg, _dir) = placed(CELLS);
+    all(&mut ctx, &reg);
+    let _ = ctx.env.events.take_sorted();
+    delete(&mut ctx, "io_fill_bottom_20000");
+    let e = clean(&mut ctx, &reg);
+    let hit: Vec<_> = e.iter().filter(|x| x.0 == "FLP0110").collect();
+    assert_eq!(hit.len(), 1, "{e:?}");
+    assert!(hit[0].1.contains("guide bottom has a gap at 20 um of 20 um"), "{e:?}");
+    // The gap also splits the run, which is not a finding of its own.
+    // A guide without fillers has no gap to report: the pads of the right guide only.
+    let (mut ctx2, reg2, _d2) = placed(CELLS);
+    finish(
+        &mut ctx2,
+        &reg2,
+        json!({"fill": false, "corners": false, "bond_pads": false, "connect": false}),
+    )
+    .unwrap();
+    assert!(clean(&mut ctx2, &reg2).iter().all(|x| x.0 != "FLP0110"));
+}
+
+#[test]
+fn flp0111_two_cells_touch_and_do_not_abut() {
+    let (mut ctx, reg, _dir) = placed(CELLS);
+    all(&mut ctx, &reg);
+    let _ = ctx.env.events.take_sorted();
+    // A filler 10 um up still covers its stretch of the guide, but shares only 50 of its 60 um.
+    move_to(&mut ctx, "io_fill_bottom_20000", 20_000, 10_000);
+    let e = clean(&mut ctx, &reg);
+    let hit: Vec<_> = e.iter().filter(|x| x.0 == "FLP0111").collect();
+    assert_eq!(hit.len(), 1, "{e:?}");
+    assert!(
+        hit[0].1.contains("2 pairs") || hit[0].1.contains("io_fill_bottom_20000"),
+        "{e:?}"
+    );
+    assert!(hit[0].1.contains("share 50 um and the shorter one is 60 um deep"), "{e:?}");
+    // The same filler is off its guide too.
+    assert!(e.iter().any(|x| x.0 == "FLP0099" && x.1.contains("filler io_fill_bottom_20000")));
+}
+
+#[test]
+fn flp0112_a_supply_pin_not_on_the_net_of_its_role() {
+    let (mut ctx, reg, _dir) = placed(CELLS);
+    all(&mut ctx, &reg);
+    let _ = ctx.env.events.take_sorted();
+    assert!(clean(&mut ctx, &reg).iter().all(|x| x.0 != "FLP0112"));
+    // Disconnect the pin VDD of vdd0.
+    {
+        let i = find(&ctx, "vdd0").unwrap();
+        let snap = ctx.db.snapshot();
+        let d = &snap.design;
+        let pin = d
+            .pins_of(sc_core::id::InstId::new(i))
+            .into_iter()
+            .find(|p| sc_core::names::NameLookup::name(d, *d.pins.port.get(p.raw())) == "VDD")
+            .unwrap();
+        drop(snap);
+        let mut tx = ctx.db.begin();
+        tx.connect(pin, None).unwrap();
+        let _ = tx.commit("test disconnect");
+    }
+    let e = clean(&mut ctx, &reg);
+    let hit: Vec<_> = e.iter().filter(|x| x.0 == "FLP0112").collect();
+    assert_eq!(hit.len(), 1, "{e:?}");
+    assert!(hit[0].1.contains("pin VDD of vdd0 is on no net, not on VDD"), "{e:?}");
+    assert_eq!(net_of(&ctx, "vss0", "VSS").as_deref(), Some("VSS"));
+}
+
+#[test]
+fn flp0113_a_run_without_the_supply_pad_of_a_role_it_needs() {
+    let (mut ctx, reg, dir) = design();
+    // Pads on the bottom and the top guide: two runs. The top run has `pc`, whose pins need the
+    // core supply, and no supply pad.
+    let text = format!(
+        "{}{}",
+        head(CELLS),
+        RING.replace("guide = \"right\"", "guide = \"top\"")
+    );
+    rules(&mut ctx, &reg, dir.path(), &text);
+    all(&mut ctx, &reg);
+    let _ = ctx.env.events.take_sorted();
+    let e = clean(&mut ctx, &reg);
+    let hit: Vec<_> = e.iter().filter(|x| x.0 == "FLP0113").collect();
+    assert_eq!(hit.len(), 1, "{e:?}");
+    assert!(
+        hit[0].1.contains("no supply pad for core_power, core_ground"),
+        "{e:?}"
+    );
+    // The bottom run has its own supply pads: it is not named.
+    assert!(hit[0].1.contains("1 runs") || hit[0].1.contains("run of"), "{e:?}");
+    // A supply pad pair on the top guide too: clean.
+    let text = format!(
+        "{}{}\n[[io_supply]]\nname = \"vdd1\"\nrole = \"core_power\"\nguide = \"top\"\nafter = \"c\"\n\n[[io_supply]]\nname = \"vss1\"\nrole = \"core_ground\"\nguide = \"top\"\nafter = \"vdd1\"\n",
+        head(CELLS),
+        RING.replace("guide = \"right\"", "guide = \"top\"")
+    );
+    // `c` is an io_pad, which a supply pad can follow.
+    let p = dir.path().join("rules2.toml");
+    std::fs::write(&p, text).unwrap();
+    run(&reg, "floorplan.pin_rules", &mut ctx, json!({"file": p})).unwrap();
+    run(&reg, "floorplan.place_pads", &mut ctx, json!({"require": "clean"})).unwrap();
+    all(&mut ctx, &reg);
+    let _ = ctx.env.events.take_sorted();
+    assert!(clean(&mut ctx, &reg).iter().all(|x| x.0 != "FLP0113"));
+}
+
+#[test]
+fn flp0114_a_group_out_of_order_or_outside_its_interval() {
+    let (mut ctx, reg, _dir) = placed(CELLS);
+    all(&mut ctx, &reg);
+    let _ = ctx.env.events.take_sorted();
+    assert!(clean(&mut ctx, &reg).iter().all(|x| x.0 != "FLP0114"));
+    // The group `bot` is ordered a[0], a[1] and starts at 40 um: swap the two pads.
+    move_to(&mut ctx, "pa0", 70_000, 0);
+    move_to(&mut ctx, "pa1", 40_000, 0);
+    let e = clean(&mut ctx, &reg);
+    let hit: Vec<_> = e.iter().filter(|x| x.0 == "FLP0114").collect();
+    assert_eq!(hit.len(), 1, "{e:?}");
+    assert!(
+        hit[0].1.contains("pad a[1] of group bot is at 40 um along bottom, before a[0] that is listed before it"),
+        "{e:?}"
+    );
+    // Back in order, but before the interval start.
+    move_to(&mut ctx, "pa0", 20_000, 0);
+    move_to(&mut ctx, "pa1", 70_000, 0);
+    let e = clean(&mut ctx, &reg);
+    assert!(
+        e.iter().any(|x| x.0 == "FLP0114" && x.1.contains("pad a[0] of group bot is at 20 um along bottom, outside its interval")),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn flp0115_a_terminal_not_on_its_pad() {
+    let (mut ctx, reg, _dir) = placed(CELLS);
+    all(&mut ctx, &reg);
+    let _ = ctx.env.events.take_sorted();
+    assert!(clean(&mut ctx, &reg).iter().all(|x| x.0 != "FLP0115"));
+    // Move the terminal of `a[0]` to the die edge.
+    {
+        let snap = ctx.db.snapshot();
+        let d = &snap.design;
+        let port = d
+            .module_ports(d.top.unwrap())
+            .into_iter()
+            .find(|&p| d.port_names(p).0 == "a[0]")
+            .unwrap();
+        let pin = d.io_pins_of(sc_core::id::PortId::new(port))[0];
+        drop(snap);
+        let mut tx = ctx.db.begin();
+        tx.place_io_pin(pin, Point { x: 0, y: 5_000 }, Orient::N, PlaceStatus::Fixed)
+            .unwrap();
+        let _ = tx.commit("test pin");
+    }
+    let e = clean(&mut ctx, &reg);
+    let hit: Vec<_> = e.iter().filter(|x| x.0 == "FLP0115").collect();
+    assert_eq!(hit.len(), 1, "{e:?}");
+    assert!(hit[0].1.contains("the terminal of port a[0]") && hit[0].1.contains("is not on its pad"), "{e:?}");
+}
+
+#[test]
+fn flp0116_a_signal_pad_with_no_port() {
+    let (mut ctx, reg, _dir) = placed(CELLS);
+    all(&mut ctx, &reg);
+    let _ = ctx.env.events.take_sorted();
+    let top = ctx.db.snapshot().design.top.unwrap();
+    let cell = {
+        let snap = ctx.db.snapshot();
+        snap.design.libs.as_deref().unwrap().cell("tpad").unwrap()
+    };
+    let mut tx = ctx.db.begin();
+    tx.add_inst("stray", top, sc_db::MasterRef::LibCell(cell)).unwrap();
+    let _ = tx.commit("test stray");
+    let e = clean(&mut ctx, &reg);
+    let hit: Vec<_> = e.iter().filter(|x| x.0 == "FLP0116").collect();
+    assert_eq!(hit.len(), 1, "{e:?}");
+    assert!(hit[0].1.contains("pad instance stray (tpad)"), "{e:?}");
+}
+
+#[test]
+fn the_io_checks_do_not_change_the_design_and_are_the_same_twice() {
+    let (mut ctx, reg, _dir) = placed(CELLS);
+    all(&mut ctx, &reg);
+    move_to(&mut ctx, "pa1", 60_000, 0);
+    let epoch = ctx.db.snapshot().epoch;
+    let _ = ctx.env.events.take_sorted();
+    let a = clean(&mut ctx, &reg);
+    let b = clean(&mut ctx, &reg);
+    assert_eq!(a, b);
+    assert_eq!(ctx.db.snapshot().epoch, epoch);
+    assert_eq!(names_with(&ctx, "io_corner_").len(), 1);
+}
+
+/// The rule file written back, read again and placed gives the same positions.
+#[test]
+fn write_pin_rules_reads_back_to_the_same_positions() {
+    let (mut ctx, reg, dir) = placed(CELLS);
+    all(&mut ctx, &reg);
+    let names = ["pa0", "pa1", "pb", "pc", "vdd0", "vss0"];
+    let before: Vec<_> = names.iter().map(|n| at(&ctx, n)).collect();
+    let out = dir.path().join("now.toml");
+    let w = run(
+        &reg,
+        "floorplan.write_pin_rules",
+        &mut ctx,
+        json!({"out": out}),
+    )
+    .unwrap();
+    assert_eq!(w["pads"], 4);
+    assert_eq!(w["supplies"], 2);
+    let text = std::fs::read_to_string(&out).unwrap();
+    assert!(text.contains("port = \"b\"\nguide = \"right\"\nat_um = 100.0"), "{text}");
+    assert!(text.contains("name = \"vdd0\"\nrole = \"core_power\"\nguide = \"bottom\"\nat_um = 100.0"), "{text}");
+    // Another design with the same netlist: read the file back and place.
+    let (mut ctx2, reg2, _d2) = design();
+    run(&reg2, "floorplan.pin_rules", &mut ctx2, json!({"file": out})).unwrap();
+    run(&reg2, "floorplan.place_pads", &mut ctx2, json!({"require": "clean"})).unwrap();
+    let after: Vec<_> = names.iter().map(|n| at(&ctx2, n)).collect();
+    assert_eq!(before, after);
+    // And the file written from that design is the same text.
+    let out2 = dir.path().join("again.toml");
+    run(&reg2, "floorplan.write_pin_rules", &mut ctx2, json!({"out": out2})).unwrap();
+    assert_eq!(text, std::fs::read_to_string(&out2).unwrap());
+}
+
+#[test]
+fn write_pin_rules_needs_the_pads_placed() {
+    let (mut ctx, reg, dir) = design();
+    let p = dir.path().join("r.toml");
+    std::fs::write(&p, format!("{}{RING}", head(CELLS))).unwrap();
+    run(&reg, "floorplan.pin_rules", &mut ctx, json!({"file": p})).unwrap();
+    let epoch = ctx.db.snapshot().epoch;
+    let e = run(
+        &reg,
+        "floorplan.write_pin_rules",
+        &mut ctx,
+        json!({"out": dir.path().join("x.toml")}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "FLP0098", "{}", e.message);
+    assert_eq!(ctx.db.snapshot().epoch, epoch);
+    let _: (&Path, Value) = (dir.path(), json!(null));
+}

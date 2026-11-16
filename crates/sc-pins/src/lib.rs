@@ -23,9 +23,10 @@ pub mod ports;
 pub mod record;
 pub mod rules;
 pub mod slots;
+pub mod write;
 
 pub use assign::{Anchor, Assigned, Limit, Method, Outcome, Settings, Want, assign};
-pub use check::{Report, check};
+pub use check::{Report, check, check_except};
 pub use codes::CODES;
 pub use io::{IoRules, SupplyRole};
 pub use ports::{Bound, Interval, PinAt, PortRules, bind};

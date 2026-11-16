@@ -222,6 +222,29 @@ pub(crate) fn signal_pad_masters(libs: &LibSet) -> HashMap<u32, Result<String, S
     out
 }
 
+/// The signal pad instances of the top module (instances of a cell the libraries decide as a
+/// signal pad), in instance order. The scan is one parallel pass over the instance table.
+pub(crate) fn signal_pad_insts(d: &Design, libs: &LibSet, top: ModuleId) -> Vec<(InstId, LibCellId)> {
+    let masters = signal_pad_masters(libs);
+    if masters.is_empty() {
+        return Vec::new();
+    }
+    (0..d.insts.len())
+        .into_par_iter()
+        .filter_map(|i| {
+            if !*d.insts.alive.get(i) || *d.insts.parent.get(i) != top {
+                return None;
+            }
+            match *d.insts.master.get(i) {
+                MasterRef::LibCell(c) if masters.contains_key(&c.raw()) => {
+                    Some((InstId::new(i), c))
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
 /// The names of the live top ports, in port row order, as the rule file names them.
 #[must_use]
 pub fn top_port_names(d: &Design, top: ModuleId) -> Vec<(PortId, String)> {

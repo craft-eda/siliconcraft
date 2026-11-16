@@ -153,11 +153,25 @@ fn kind(code: &Code) -> usize {
 /// against the geometry `geo` and the rules `bound`. A port with several pins is checked by
 /// each pin; the groups and pairs read its first pin.
 #[must_use]
+pub fn check(bound: &Bound, geo: &PinRules, names: &[String], pins: &[PinAt]) -> Report {
+    check_except(bound, geo, names, pins, &[])
+}
+
+/// [`check`] for a design whose ports in `skip` (by index in `names`, true to skip) have no
+/// pin on the boundary by design (a pad port has its terminal on its pad): they are not counted
+/// as missing. The caller leaves their pins out of `pins`.
+#[must_use]
 #[allow(
     clippy::too_many_lines,
     reason = "one pass per check, in the order of the codes"
 )]
-pub fn check(bound: &Bound, geo: &PinRules, names: &[String], pins: &[PinAt]) -> Report {
+pub fn check_except(
+    bound: &Bound,
+    geo: &PinRules,
+    names: &[String],
+    pins: &[PinAt],
+    skip: &[bool],
+) -> Report {
     let bnd = bound.boundary;
     let layer = |l: Option<LayerId>| l.map_or("none".to_owned(), |l| geo.layer_name(l).to_owned());
     let port = |i: usize| names.get(i).map_or("?", String::as_str);
@@ -319,7 +333,7 @@ pub fn check(bound: &Bound, geo: &PinRules, names: &[String], pins: &[PinAt]) ->
         }
     }
     for (i, h) in has_pin.iter().enumerate() {
-        if !h {
+        if !h && !skip.get(i).copied().unwrap_or(false) {
             add(kind(&codes::MISSING), port(i).to_owned());
         }
     }

@@ -757,3 +757,50 @@ fn an_instance_with_the_name_of_a_cell_the_finish_makes_is_flp0106() {
         &["io_corner_bottom_right"],
     );
 }
+
+/// Moves instance `name` to `(px, py)` DBU, keeping its orientation and status.
+pub(crate) fn move_to(ctx: &mut Ctx, name: &str, px: i32, py: i32) {
+    let idx = find(ctx, name).unwrap();
+    let (orient, status) = {
+        let snap = ctx.db.snapshot();
+        (*snap.design.insts.orient.get(idx), *snap.design.insts.status.get(idx))
+    };
+    let mut tx = ctx.db.begin();
+    tx.place(sc_core::id::InstId::new(idx), sc_core::geom::Point { x: px, y: py }, orient, status)
+        .unwrap();
+    let _ = tx.commit("test move");
+}
+
+#[test]
+fn a_pad_off_its_guide_is_flp0099_and_two_overlapping_pads_are_flp0105() {
+    let (mut ctx, reg, _dir) = placed(CELLS);
+    // pa0 is moved 10 um up, away from the die edge.
+    move_to(&mut ctx, "pa0", 40_000, 10_000);
+    fails(
+        &mut ctx,
+        &reg,
+        json!({"fill": true, "corners": true, "bond_pads": false, "connect": false}),
+        "FLP0099",
+        &["pad a[0] is not on its guide bottom", "outer edge"],
+    );
+    // On the guide again but past the end of it: pb at 380 um is 30 um long on a guide of 400.
+    move_to(&mut ctx, "pa0", 40_000, 0);
+    move_to(&mut ctx, "pb", 340_000, 380_000);
+    fails(
+        &mut ctx,
+        &reg,
+        json!({"fill": true, "corners": true, "bond_pads": false, "connect": false}),
+        "FLP0099",
+        &["pad b is not on its guide right", "not inside the guide"],
+    );
+    // pb back, pa1 over pa0.
+    move_to(&mut ctx, "pb", 340_000, 100_000);
+    move_to(&mut ctx, "pa1", 60_000, 0);
+    fails(
+        &mut ctx,
+        &reg,
+        json!({"fill": true, "corners": true, "bond_pads": false, "connect": false}),
+        "FLP0105",
+        &["pad a[0] (guide bottom) overlaps pad a[1] (guide bottom)"],
+    );
+}

@@ -7,6 +7,7 @@
 pub mod codes;
 pub mod halo;
 pub mod init;
+pub mod io_check;
 pub mod macro_place;
 pub mod pads;
 pub mod finish;

@@ -715,7 +715,9 @@ pub struct PinCheckOut {
     pub ports: u64,
     /// The placed and fixed pins.
     pub pins: u64,
-    /// The kinds with violations, in code order.
+    /// The I/O cells checked (pads, corners and fillers); 0 without I/O rules.
+    pub io_cells: u64,
+    /// The kinds with violations: the pin kinds in code order, then the I/O kinds.
     pub violations: Vec<PinViolations>,
 }
 
@@ -770,40 +772,73 @@ params = { require = "report" }
         let snap = ctx.db.snapshot();
         let d = &snap.design;
         let (libs, top) = context(d)?;
-        let req = stored_geometry(d)?;
-        let geo = resolved(d, libs, &req)?;
-        let boundary = boundary_of(d, libs, geo.boundary)?;
-        let (ids, names) = top_ports(d, top);
-        let rules = sc_pins::record_of(d)
-            .map(|r| r.rules.clone())
-            .unwrap_or_default();
-        let bound = sc_pins::bind(&rules, &geo, boundary, &names)?;
-        let pins = placed_pins(d, &ids);
-        let report = sc_pins::check(&bound, &geo, &names, &pins);
+        // The ring first: a chip with pads and no pin geometry still has its I/O checks.
+        let io_report = sc_floorplan::io_check::check(d, libs, top)?;
+        let report = match stored_geometry(d) {
+            Ok(req) => {
+                let geo = resolved(d, libs, &req)?;
+                let boundary = boundary_of(d, libs, geo.boundary)?;
+                let (ids, names) = top_ports(d, top);
+                let rules = sc_pins::record_of(d)
+                    .map(|r| r.rules.clone())
+                    .unwrap_or_default();
+                let bound = sc_pins::bind(&rules, &geo, boundary, &names)?;
+                // A pad port has its terminal on its pad: it has no pin on the boundary.
+                let mut pad = vec![false; ids.len()];
+                let index: std::collections::HashMap<PortId, usize> =
+                    ids.iter().enumerate().map(|(i, &q)| (q, i)).collect();
+                for q in sc_floorplan::pads::pad_ports(d, libs, top)? {
+                    if let Some(&i) = index.get(&q.port) {
+                        pad[i] = true;
+                    }
+                }
+                let mut pins = placed_pins(d, &ids);
+                pins.retain(|q| !pad[q.port]);
+                Some(sc_pins::check_except(&bound, &geo, &names, &pins, &pad))
+            }
+            Err(e) if io_report.is_none() => return Err(e),
+            Err(_) => None,
+        };
         match p.require {
             PinRequireParam::Clean => {
-                for e in report.errors() {
+                for e in report.iter().flat_map(sc_pins::Report::errors) {
+                    ctx.env.emit(e);
+                }
+                for e in io_report.iter().flat_map(sc_floorplan::io_check::IoReport::diagnostics) {
                     ctx.env.emit(e);
                 }
             }
             PinRequireParam::Report => {
-                if let Some(n) = report.summary() {
+                if let Some(n) = report.as_ref().and_then(sc_pins::Report::summary) {
+                    ctx.env.emit(n);
+                }
+                if let Some(n) = io_report.as_ref().and_then(sc_floorplan::io_check::IoReport::summary) {
                     ctx.env.emit(n);
                 }
             }
         }
-        Ok(PinCheckOut {
-            ports: report.ports,
-            pins: report.pins,
-            violations: report
-                .kinds
+        let violation = |code: &sc_api::diag::Code, count: u64| PinViolations {
+            code: code.as_str().to_owned(),
+            count,
+        };
+        let mut violations: Vec<PinViolations> = report
+            .iter()
+            .flat_map(|r| r.kinds.iter())
+            .filter(|k| k.count > 0)
+            .map(|k| violation(&k.code, k.count))
+            .collect();
+        violations.extend(
+            io_report
                 .iter()
+                .flat_map(|r| r.kinds.iter())
                 .filter(|k| k.count > 0)
-                .map(|k| PinViolations {
-                    code: k.code.as_str().to_owned(),
-                    count: k.count,
-                })
-                .collect(),
+                .map(|k| violation(&k.code, k.count)),
+        );
+        Ok(PinCheckOut {
+            ports: report.as_ref().map_or(0, |r| r.ports),
+            pins: report.as_ref().map_or(0, |r| r.pins),
+            io_cells: io_report.as_ref().map_or(0, |r| r.cells),
+            violations,
         })
     }
 }
