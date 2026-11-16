@@ -41,6 +41,7 @@ fn pin(
             },
         }],
         pad: None,
+        antenna: sc_db::library::PinAntenna::default(),
     }
 }
 

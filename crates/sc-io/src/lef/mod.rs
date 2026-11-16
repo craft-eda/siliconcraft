@@ -7,7 +7,7 @@ pub mod scan;
 
 pub use crate::codes::{
     LEF0001, LEF0002, LEF0003, LEF0004, LEF0005, LEF0006, LEF0007, LEF0008, LEF0009, LEF0010,
-    LEF0011,
+    LEF0011, LEF0012,
 };
 pub use constructs::CONSTRUCTS;
 pub use model::{

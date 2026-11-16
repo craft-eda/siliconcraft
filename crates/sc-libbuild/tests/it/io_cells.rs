@@ -146,7 +146,7 @@ fn sky130_ef_io_builds_with_only_the_listed_diagnostics() {
             ("LB0079", Note, 2),
             ("LB0088", Note, 189),
             ("LB0089", Note, 2),
-            ("LEF0003", Note, 61),
+            ("LEF0003", Note, 55),
             ("LEF0011", Note, 5),
             ("LIB0005", Note, 694),
             ("LIB0006", Warning, 50),
@@ -300,7 +300,7 @@ fn ihp_builds_for_every_corner_with_only_the_listed_diagnostics() {
         rows.extend_from_slice(extra);
         rows.extend_from_slice(&[
             ("LB0043", Note, 1),
-            ("LEF0003", Note, 33),
+            ("LEF0003", Note, 26),
             ("LEF0011", Note, 26),
             ("LIB0005", Note, 274),
         ]);

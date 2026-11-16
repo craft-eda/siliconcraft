@@ -554,6 +554,28 @@ impl Geo<'_> {
         true
     }
 
+    /// The antenna data of a pin with layers by ID. An unknown layer is `LB0013` and takes
+    /// layer 0 (the library is not built after an error).
+    fn antenna(&self, pin: &Pin, ctx: &mut Ctx) -> sc_db::library::PinAntenna {
+        pin.antenna
+            .map_layers(&mut |name: &String| {
+                if let Some(i) = self.layers.iter().position(|l| &l.name == name) {
+                    LayerId::new(u32::try_from(i).unwrap_or(0))
+                } else {
+                    ctx.emit(
+                        LB0013,
+                        format!(
+                            "pin {}: unknown layer `{name}` in an antenna statement",
+                            pin.name
+                        ),
+                        Some(pin.span.loc(self.file)),
+                    );
+                    LayerId::new(0)
+                }
+            })
+            .without_negative_zero()
+    }
+
     fn shape(&self, shape: &sc_io::lef::Shape, ctx: &mut Ctx) -> Option<Shape> {
         let Some(idx) = self.layers.iter().position(|l| l.name == shape.layer) else {
             ctx.emit(
@@ -820,6 +842,7 @@ fn master(
         for poly in &p.polygons {
             shapes.extend(geo.polygon(poly, &owner, false, ctx));
         }
+        let antenna = geo.antenna(p, ctx);
         if let Some(first) = pins.iter().position(|q| q.name == p.name) {
             // A pin given again has the ports of the first one when it says the same about
             // the direction and the use; anything else is two different pins of one name.
@@ -837,6 +860,7 @@ fn master(
             let same = lef_first.is_some_and(|q| key(q) == key(p));
             if same {
                 pins[first].shapes.extend(shapes);
+                pins[first].antenna.merge(antenna);
                 ctx.fold(
                     LB0089,
                     "pin given twice",
@@ -870,6 +894,7 @@ fn master(
             thresholds: sc_db::library::PinThresholds::default(),
             shapes,
             pad: None,
+            antenna,
         });
     }
     pins.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1344,6 +1369,72 @@ END met2
         assert_eq!(m[0].pins[0].shapes.len(), 2);
     }
 
+    #[test]
+    fn pin_antenna_layers_become_ids() {
+        use sc_db::library::{LayerArea, LayerRatio};
+        let pin = " PIN A\n DIRECTION INPUT ;\n USE SIGNAL ;\n ANTENNADIFFAREA 0.5 LAYER met1 ;\n \
+                   ANTENNAPARTIALMETALAREA 1.5 ;\n ANTENNAMODEL OXIDE2 ;\n ANTENNAGATEAREA 0.25 ;\n \
+                   ANTENNAMAXAREACAR 40 LAYER met2 ;\n PORT\n LAYER met1 ;\n RECT 0 0 1 1 ;\n END\n END A";
+        let (m, d) = build(&macro_lef(pin));
+        assert_eq!(codes(&d), Vec::<&str>::new(), "{d:?}");
+        let a = &m[0].pins[0].antenna;
+        // Layers in order of the tech file: li1, mcon, met1, met2.
+        let met1 = LayerId::new(2);
+        let met2 = LayerId::new(3);
+        assert_eq!(
+            a.diff_area,
+            [LayerArea {
+                layer: Some(met1),
+                area_um2: 0.5
+            }]
+        );
+        assert_eq!(
+            a.partial_metal_area,
+            [LayerArea {
+                layer: None,
+                area_um2: 1.5
+            }]
+        );
+        let [m2] = &a.models[..] else {
+            panic!("{:?}", a.models)
+        };
+        assert_eq!(m2.oxide, 2);
+        assert_eq!(m2.gate_area[0].area_um2, 0.25);
+        assert_eq!(
+            m2.max_area_car,
+            [LayerRatio {
+                layer: met2,
+                ratio: 40.0
+            }]
+        );
+    }
+
+    #[test]
+    fn pin_antenna_on_an_unknown_layer_is_lb0013() {
+        let pin =
+            " PIN A\n DIRECTION INPUT ;\n USE SIGNAL ;\n ANTENNADIFFAREA 0.5 LAYER nope ;\n END A";
+        let (_, d) = build(&macro_lef(pin));
+        assert_eq!(codes(&d), ["LB0013"]);
+        assert!(d[0].message.contains("pin A") && d[0].message.contains("`nope`"));
+    }
+
+    #[test]
+    fn a_pin_given_twice_joins_its_antenna_data() {
+        let one = " PIN A\n DIRECTION INPUT ;\n USE SIGNAL ;\n ANTENNADIFFAREA 0.5 ;\n ANTENNAMODEL OXIDE1 ;\n ANTENNAGATEAREA 1 ;\n END A\n";
+        let two = " PIN A\n DIRECTION INPUT ;\n USE SIGNAL ;\n ANTENNADIFFAREA 0.75 ;\n ANTENNAMODEL OXIDE1 ;\n ANTENNAGATEAREA 2 ;\n ANTENNAMODEL OXIDE2 ;\n ANTENNAGATEAREA 3 ;\n END A\n";
+        let (m, d) = build(&macro_lef(&format!("{one}{two}")));
+        assert_eq!(codes(&d), ["LB0089"]);
+        let a = &m[0].pins[0].antenna;
+        // The later value for the same layer (here none) wins; a new model is added.
+        assert_eq!(a.diff_area.len(), 1);
+        assert_eq!(a.diff_area[0].area_um2, 0.75);
+        let areas: Vec<(u8, f64)> = a
+            .models
+            .iter()
+            .map(|m| (m.oxide, m.gate_area[0].area_um2))
+            .collect();
+        assert_eq!(areas, [(1, 2.0), (2, 3.0)]);
+    }
     #[test]
     fn a_second_pin_statement_is_compared_after_the_lef_defaults() {
         let bare = " PIN A\n END A\n";

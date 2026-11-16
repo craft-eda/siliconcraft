@@ -1,6 +1,6 @@
 //! The LEF model. Lengths are microns, as written in the file.
 
-use sc_db::library::{LayerRules, NonDefaultRule};
+use sc_db::library::{LayerRules, NonDefaultRule, PinAntenna};
 
 use crate::{Span, Spanned};
 
@@ -211,6 +211,10 @@ pub struct Pin {
     pub shapes: Vec<Shape>,
     /// The polygons of all `PORT` blocks, in file order.
     pub polygons: Vec<PolygonShape>,
+    /// The antenna statements of the pin, layers by name.
+    pub antenna: PinAntenna<String>,
+    /// The oxide model of the last `ANTENNAMODEL` statement of the pin, 1 to 4.
+    pub antenna_model: Option<u8>,
     /// From the `PIN` keyword to the end of `END <name>`.
     pub span: Span,
     /// The statements of the block, by keyword.

@@ -520,6 +520,8 @@ pub struct MasterPin {
     pub fanout_load: Option<f64>,
     /// The Liberty pad data. `Some` only for a pin of a cell with [`super::io::MasterIo`].
     pub pad: Option<super::io::PinPad>,
+    /// The antenna data of the LEF pin (areas in square microns, layers by ID).
+    pub antenna: super::rules::PinAntenna,
 }
 
 /// The signal direction of a pin.

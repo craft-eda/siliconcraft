@@ -63,6 +63,7 @@ fn pin(name: &str, dir: PinDirection, cap: f64, function: Option<Function>) -> M
         thresholds: sc_db::library::PinThresholds::default(),
         shapes: Vec::new(),
         pad: None,
+        antenna: sc_db::library::PinAntenna::default(),
     }
 }
 

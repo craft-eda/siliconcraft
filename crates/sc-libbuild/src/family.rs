@@ -303,6 +303,7 @@ mod tests {
             thresholds: sc_db::library::PinThresholds::default(),
             shapes: vec![shape(0)],
             pad: None,
+            antenna: sc_db::library::PinAntenna::default(),
         }
     }
 

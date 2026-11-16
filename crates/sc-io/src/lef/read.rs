@@ -19,7 +19,7 @@ use crate::lef::model::{
 use crate::lef::scan::{Kind, Scanner, Tok};
 use crate::lefdef::Version;
 use crate::{ReadResult, Span, Spanned, check_len, num};
-use sc_db::library::{LayerRules, NdrLayer, NonDefaultRule};
+use sc_db::library::{LayerRules, NdrLayer, NonDefaultRule, PinAntenna};
 
 #[path = "rules.rs"]
 mod rules;
@@ -692,6 +692,8 @@ impl<'a> Reader<'a> {
                     use_: None,
                     shapes: Vec::new(),
                     polygons: Vec::new(),
+                    antenna: PinAntenna::default(),
+                    antenna_model: None,
                     span,
                     stmts: Stmts::default(),
                 })
@@ -1359,6 +1361,9 @@ impl<'a> Reader<'a> {
     fn pin_stmt(&mut self, kw: &str, args: &[Tok], span: Span) -> Result<(), Bad> {
         if let Some(Frame::Pin(p)) = self.stack.last_mut() {
             p.stmts.record(kw, span);
+        }
+        if kw.starts_with("ANTENNA") {
+            return self.pin_antenna_stmt(kw, args, span);
         }
         if kw == "DIRECTION" {
             let v = self.words(args, span)?.join(" ");

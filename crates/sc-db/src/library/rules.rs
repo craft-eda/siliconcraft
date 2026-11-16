@@ -620,6 +620,274 @@ impl AntennaRules {
     }
 }
 
+/// The antenna data of a macro pin (LEF/DEF 6.0 p64 to p67, Macro Pin Statement). Areas are
+/// square microns. The partial metal, partial cut and diffusion areas do not depend on the
+/// oxide model; the gate area and the cumulative ratios do, so they are kept per model.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
+pub struct PinAntenna<N = LayerId> {
+    /// `ANTENNADIFFAREA`.
+    pub diff_area: Vec<LayerArea<N>>,
+    /// `ANTENNAPARTIALMETALAREA`.
+    pub partial_metal_area: Vec<LayerArea<N>>,
+    /// `ANTENNAPARTIALMETALSIDEAREA`.
+    pub partial_metal_side_area: Vec<LayerArea<N>>,
+    /// `ANTENNAPARTIALCUTAREA`.
+    pub partial_cut_area: Vec<LayerArea<N>>,
+    /// The statements that follow an `ANTENNAMODEL`, one entry per oxide model in order of
+    /// first use.
+    pub models: Vec<PinAntennaModel<N>>,
+}
+
+/// An area on one layer, or on all layers (`layer` is `None`).
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
+pub struct LayerArea<N = LayerId> {
+    /// `LAYER layerName`; `None` when the statement has none.
+    pub layer: Option<N>,
+    /// The area in square microns.
+    pub area_um2: f64,
+}
+
+/// A cumulative area ratio on one layer.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
+pub struct LayerRatio<N = LayerId> {
+    /// `LAYER layerName`.
+    pub layer: N,
+    /// The ratio.
+    pub ratio: f64,
+}
+
+/// The pin antenna statements of one oxide model.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
+pub struct PinAntennaModel<N = LayerId> {
+    /// The oxide model (`ANTENNAMODEL OXIDEn`).
+    pub oxide: u8,
+    /// `ANTENNAGATEAREA`.
+    pub gate_area: Vec<LayerArea<N>>,
+    /// `ANTENNAMAXAREACAR`.
+    pub max_area_car: Vec<LayerRatio<N>>,
+    /// `ANTENNAMAXSIDEAREACAR`.
+    pub max_side_area_car: Vec<LayerRatio<N>>,
+    /// `ANTENNAMAXCUTCAR`.
+    pub max_cut_car: Vec<LayerRatio<N>>,
+}
+
+impl<N> Default for PinAntenna<N> {
+    fn default() -> Self {
+        Self {
+            diff_area: Vec::new(),
+            partial_metal_area: Vec::new(),
+            partial_metal_side_area: Vec::new(),
+            partial_cut_area: Vec::new(),
+            models: Vec::new(),
+        }
+    }
+}
+
+impl<N> PinAntennaModel<N> {
+    /// A model without statements.
+    #[must_use]
+    pub fn new(oxide: u8) -> Self {
+        Self {
+            oxide,
+            gate_area: Vec::new(),
+            max_area_car: Vec::new(),
+            max_side_area_car: Vec::new(),
+            max_cut_car: Vec::new(),
+        }
+    }
+}
+
+/// Sets `item` in `list`: a statement for the same layer replaces the earlier one (the last
+/// value of an `ANTENNA` statement given twice wins, LEF/DEF 6.0 p66).
+fn put<T>(list: &mut Vec<T>, item: T, same: impl Fn(&T, &T) -> bool) {
+    if let Some(old) = list.iter_mut().find(|o| same(o, &item)) {
+        *old = item;
+    } else {
+        list.push(item);
+    }
+}
+
+impl<N: PartialEq> PinAntenna<N> {
+    /// True when no statement was given.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.diff_area.is_empty()
+            && self.partial_metal_area.is_empty()
+            && self.partial_metal_side_area.is_empty()
+            && self.partial_cut_area.is_empty()
+            && self.models.is_empty()
+    }
+
+    /// The entry of an oxide model, made when it is not there yet.
+    pub fn model_mut(&mut self, oxide: u8) -> &mut PinAntennaModel<N> {
+        let i = if let Some(i) = self.models.iter().position(|m| m.oxide == oxide) {
+            i
+        } else {
+            self.models.push(PinAntennaModel::new(oxide));
+            self.models.len() - 1
+        };
+        &mut self.models[i]
+    }
+
+    /// Sets one area statement: the later value for a layer wins.
+    pub fn set_area(list: &mut Vec<LayerArea<N>>, item: LayerArea<N>) {
+        put(list, item, |a, b| a.layer == b.layer);
+    }
+
+    /// Sets one ratio statement: the later value for a layer wins.
+    pub fn set_ratio(list: &mut Vec<LayerRatio<N>>, item: LayerRatio<N>) {
+        put(list, item, |a, b| a.layer == b.layer);
+    }
+
+    /// Adds the statements of `other` after those of `self`; for the same layer the later value
+    /// wins.
+    pub fn merge(&mut self, other: Self) {
+        for a in other.diff_area {
+            Self::set_area(&mut self.diff_area, a);
+        }
+        for a in other.partial_metal_area {
+            Self::set_area(&mut self.partial_metal_area, a);
+        }
+        for a in other.partial_metal_side_area {
+            Self::set_area(&mut self.partial_metal_side_area, a);
+        }
+        for a in other.partial_cut_area {
+            Self::set_area(&mut self.partial_cut_area, a);
+        }
+        for m in other.models {
+            let into = self.model_mut(m.oxide);
+            for a in m.gate_area {
+                Self::set_area(&mut into.gate_area, a);
+            }
+            for a in m.max_area_car {
+                Self::set_ratio(&mut into.max_area_car, a);
+            }
+            for a in m.max_side_area_car {
+                Self::set_ratio(&mut into.max_side_area_car, a);
+            }
+            for a in m.max_cut_car {
+                Self::set_ratio(&mut into.max_cut_car, a);
+            }
+        }
+    }
+}
+
+impl<N> PinAntenna<N> {
+    /// The same data with the layers renamed by `f`.
+    pub fn map_layers<M>(&self, f: &mut impl FnMut(&N) -> M) -> PinAntenna<M> {
+        fn areas<N, M>(l: &[LayerArea<N>], f: &mut impl FnMut(&N) -> M) -> Vec<LayerArea<M>> {
+            l.iter()
+                .map(|a| LayerArea {
+                    layer: a.layer.as_ref().map(&mut *f),
+                    area_um2: a.area_um2,
+                })
+                .collect()
+        }
+        fn ratios<N, M>(l: &[LayerRatio<N>], f: &mut impl FnMut(&N) -> M) -> Vec<LayerRatio<M>> {
+            l.iter()
+                .map(|r| LayerRatio {
+                    layer: f(&r.layer),
+                    ratio: r.ratio,
+                })
+                .collect()
+        }
+        PinAntenna {
+            diff_area: areas(&self.diff_area, f),
+            partial_metal_area: areas(&self.partial_metal_area, f),
+            partial_metal_side_area: areas(&self.partial_metal_side_area, f),
+            partial_cut_area: areas(&self.partial_cut_area, f),
+            models: self
+                .models
+                .iter()
+                .map(|m| PinAntennaModel {
+                    oxide: m.oxide,
+                    gate_area: areas(&m.gate_area, f),
+                    max_area_car: ratios(&m.max_area_car, f),
+                    max_side_area_car: ratios(&m.max_side_area_car, f),
+                    max_cut_car: ratios(&m.max_cut_car, f),
+                })
+                .collect(),
+        }
+    }
+
+    /// Every layer the data names.
+    pub fn layers(&self) -> impl Iterator<Item = &N> {
+        let areas = self
+            .diff_area
+            .iter()
+            .chain(&self.partial_metal_area)
+            .chain(&self.partial_metal_side_area)
+            .chain(&self.partial_cut_area)
+            .filter_map(|a| a.layer.as_ref());
+        let models = self.models.iter().flat_map(|m| {
+            m.gate_area.iter().filter_map(|a| a.layer.as_ref()).chain(
+                m.max_area_car
+                    .iter()
+                    .chain(&m.max_side_area_car)
+                    .chain(&m.max_cut_car)
+                    .map(|r| &r.layer),
+            )
+        });
+        areas.chain(models)
+    }
+
+    /// Every `f64` the data holds, with a name for messages.
+    #[must_use]
+    pub fn reals(&self) -> Vec<(&'static str, f64)> {
+        let mut out = Vec::new();
+        let mut areas = |name: &'static str, l: &[LayerArea<N>]| {
+            out.extend(l.iter().map(|a| (name, a.area_um2)));
+        };
+        areas("ANTENNADIFFAREA", &self.diff_area);
+        areas("ANTENNAPARTIALMETALAREA", &self.partial_metal_area);
+        areas("ANTENNAPARTIALMETALSIDEAREA", &self.partial_metal_side_area);
+        areas("ANTENNAPARTIALCUTAREA", &self.partial_cut_area);
+        for m in &self.models {
+            areas("ANTENNAGATEAREA", &m.gate_area);
+        }
+        for m in &self.models {
+            for (name, l) in [
+                ("ANTENNAMAXAREACAR", &m.max_area_car),
+                ("ANTENNAMAXSIDEAREACAR", &m.max_side_area_car),
+                ("ANTENNAMAXCUTCAR", &m.max_cut_car),
+            ] {
+                out.extend(l.iter().map(|r| (name, r.ratio)));
+            }
+        }
+        out
+    }
+
+    /// The same data with every `-0.0` written as `0.0`.
+    #[must_use]
+    pub fn without_negative_zero(mut self) -> Self {
+        fn z(v: f64) -> f64 {
+            if v == 0.0 { 0.0 } else { v }
+        }
+        fn fix<N>(l: &mut [LayerArea<N>]) {
+            for a in l.iter_mut() {
+                a.area_um2 = z(a.area_um2);
+            }
+        }
+        fix(&mut self.diff_area);
+        fix(&mut self.partial_metal_area);
+        fix(&mut self.partial_metal_side_area);
+        fix(&mut self.partial_cut_area);
+        for m in &mut self.models {
+            fix(&mut m.gate_area);
+            for l in [
+                &mut m.max_area_car,
+                &mut m.max_side_area_car,
+                &mut m.max_cut_car,
+            ] {
+                for r in l.iter_mut() {
+                    r.ratio = z(r.ratio);
+                }
+            }
+        }
+        self
+    }
+}
+
 /// A non-default routing rule (LEF/DEF 6.0 p76, Nondefault Rule).
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
 pub struct NonDefaultRule<L = Dbu, N = LayerId> {

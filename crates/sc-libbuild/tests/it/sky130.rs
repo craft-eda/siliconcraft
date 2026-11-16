@@ -88,8 +88,9 @@ fn sky130_diagnostics() {
         ("LB0035", Note, 2),
         ("LB0043", Note, 1),
         ("LB0099", Note, 1),
-        ("LEF0003", Note, 12),
+        ("LEF0003", Note, 7),
         ("LEF0011", Note, 1),
+        ("LEF0012", Note, 1),
         ("LIB0005", Note, 47),
     ]
     .map(|(c, s, n)| (c.to_owned(), s, n))
@@ -105,14 +106,14 @@ fn sky130_diagnostics() {
         assert!(note.message.contains(name), "{}", note.message);
     }
     assert!(note.message.contains("not I/O cells"), "{}", note.message);
-    // Folding across files keeps the total: 3559 occurrences in 12 notes.
+    // Folding across files keeps the total: 1788 occurrences in 7 notes.
     let total: u64 = built()
         .diags
         .iter()
         .filter(|d| d.code().as_str() == "LEF0003")
         .map(|d| d.payload["count"].as_u64().unwrap())
         .sum();
-    assert_eq!(total, 3559);
+    assert_eq!(total, 1788);
 }
 
 /// The four wire-load groups of the library, as published: the capacitance is converted from pF
@@ -455,7 +456,7 @@ fn sky130_thresholds_and_units_are_read() {
 /// The body digest for the default knobs and the tool version `test`. It changes when the
 /// fits, the readers or the model change in any bit, including a different `ln` or `pow` on
 /// another host. Update it only after checking why the output changed.
-const SKY130_BODY_DIGEST: &str = "d4c4d3b623819d598ba866bea37792b2c2cf838fb5d32ca4f2ff1ad928ce78e2";
+const SKY130_BODY_DIGEST: &str = "ab7791ea44324f380c462f965b9d18c832036d0077691d5841de9a2ac9066df7";
 
 #[test]
 fn sky130_body_digest_is_pinned() {

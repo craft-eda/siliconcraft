@@ -29,6 +29,7 @@ fn pin(name: &str, use_: PinUse, pad: Option<PinPad>) -> MasterPin {
         max_fanout: None,
         fanout_load: None,
         pad,
+        antenna: sc_db::library::PinAntenna::default(),
     }
 }
 

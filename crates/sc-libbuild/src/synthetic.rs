@@ -198,6 +198,7 @@ fn master(m: &SyntheticMaster, dbu: DbuPerMicron, shared: &Shared, ctx: &mut Ctx
                 rect: Rect::new(at, at),
             }],
             pad: None,
+            antenna: sc_db::library::PinAntenna::default(),
         });
     }
     pins.sort_by(|a, b| a.name.cmp(&b.name));

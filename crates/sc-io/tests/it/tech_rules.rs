@@ -79,7 +79,6 @@ fn sky130_tech_lef_keeps_every_rule() {
         [
             "LEF0003 LAYER: ACCURRENTDENSITY",
             "LEF0003 LAYER: DCCURRENTDENSITY",
-            "LEF0003 LAYER: THICKNESS",
             "LEF0003 top: PROPERTYDEFINITIONS",
             "LEF0003 top: USEMINSPACING",
             "LEF0011 LAYER: ANTENNADIFFAREARATIO",
@@ -371,4 +370,43 @@ fn ispd19_first_technology_rules_are_read() {
                 ..
             } if within == 0.2
         )));
+}
+
+#[test]
+fn sky130_layer_thickness_is_read() {
+    let (lef, _) = sky130();
+    let t = |l: &str| rules(&lef, l).thickness_um;
+    assert_eq!(t("li1"), Some(0.1));
+    assert_eq!(t("met1"), Some(0.35));
+    assert_eq!(t("met3"), Some(0.8));
+    assert_eq!(t("met5"), Some(1.2));
+    // A layer without the statement has none.
+    assert_eq!(t("mcon"), None);
+}
+
+#[test]
+fn sky130_cell_lef_pin_antenna_is_read_as_published() {
+    let path = sc_io::testdata::sky130_hd()
+        .join("cells")
+        .join("sky130_fd_sc_hd__a2111o_1.lef");
+    let (lef, diags) = tech(&path);
+    // The gate area comes without `ANTENNAMODEL`: `OXIDE1`, one folded note; the other notes
+    // are not about antennas.
+    let antenna: Vec<String> = folded(&diags)
+        .into_iter()
+        .filter(|d| d.contains("ANTENNA"))
+        .collect();
+    assert_eq!(antenna, ["LEF0012 PIN: ANTENNAGATEAREA"], "{diags:#?}");
+    let pins = &lef.macros[0].pins;
+    let a1 = pins.iter().find(|p| p.name == "A1").unwrap();
+    let [m] = &a1.antenna.models[..] else {
+        panic!("{:?}", a1.antenna)
+    };
+    assert_eq!(m.oxide, 1);
+    assert_eq!(m.gate_area.len(), 1);
+    assert_eq!(m.gate_area[0].layer, None);
+    assert_eq!(m.gate_area[0].area_um2, 0.2475);
+    let x = pins.iter().find(|p| p.name == "X").unwrap();
+    assert_eq!(x.antenna.diff_area.len(), 1);
+    assert_eq!(x.antenna.diff_area[0].area_um2, 0.5045);
 }

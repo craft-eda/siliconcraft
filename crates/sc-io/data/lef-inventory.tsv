@@ -563,3 +563,4 @@ LAYER	LEF58_TYPE	6.0	LEF/DEF 6.0 p109, Layer (Cut)
 VIRTUAL	LEF58_TYPE	6.0	LEF/DEF 6.0 p320, Layer (Masterslice or Overlap)	
 BOUNDARYTAP	LEF58_TYPE	6.0	LEF/DEF 6.0 p320, Layer (Masterslice or Overlap)	
 RCBLOCKAGE	LEF58_TYPE	6.0	LEF/DEF 6.0 p320, Layer (Masterslice or Overlap)	
+LAYER	PIN ANTENNA	6.0	LEF/DEF 6.0 p65, Macro Pin Statement	

@@ -630,3 +630,123 @@ fn non_default_rules() {
         "no `WIDTH`",
     );
 }
+
+/// A file with one macro with one pin that has the statements `body`.
+fn pin(body: &str) -> String {
+    format!("VERSION 5.8 ;\nMACRO m\n  PIN a\n    DIRECTION INPUT ;\n{body}\n  END a\nEND m\n")
+}
+
+fn pin_antenna(body: &str) -> (sc_db::library::PinAntenna<String>, Vec<Diagnostic>) {
+    let (lef, d) = ok(&pin(body));
+    (lef.macros[0].pins[0].antenna.clone(), d)
+}
+
+#[test]
+fn layer_thickness_is_read() {
+    let (r, d) = rules(&layer("ROUTING", "  THICKNESS 0.36 ;"));
+    assert_eq!(r.thickness_um, Some(0.36));
+    assert!(d.is_empty(), "{d:?}");
+    let (r, _) = rules(&layer("CUT", "  THICKNESS 0.1 ;"));
+    assert_eq!(r.thickness_um, Some(0.1));
+    one_error(
+        &layer("ROUTING", "  THICKNESS -0.1 ;"),
+        "LEF0005",
+        "not negative",
+    );
+    one_error(
+        &layer("ROUTING", "  THICKNESS x ;"),
+        "LEF0005",
+        "not a finite",
+    );
+    one_error(
+        &layer("ROUTING", "  THICKNESS 1 2 ;"),
+        "LEF0005",
+        "THICKNESS",
+    );
+}
+
+#[test]
+fn pin_antenna_areas_with_and_without_layer() {
+    let (a, d) = pin_antenna(
+        "    ANTENNADIFFAREA 0.4 ;\n    ANTENNADIFFAREA 0.5 LAYER met1 ;\n    \
+         ANTENNAPARTIALMETALAREA 1.5 ;\n    ANTENNAPARTIALMETALAREA 2.5 LAYER met2 ;\n    \
+         ANTENNAPARTIALMETALSIDEAREA 3.5 LAYER met1 ;\n    ANTENNAPARTIALCUTAREA 0.25 LAYER via ;\n    \
+         ANTENNAPARTIALCUTAREA 0.75 LAYER via ;",
+    );
+    assert!(d.is_empty(), "{d:?}");
+    let area = |l: Option<&str>, v: f64| sc_db::library::LayerArea {
+        layer: l.map(str::to_owned),
+        area_um2: v,
+    };
+    assert_eq!(a.diff_area, [area(None, 0.4), area(Some("met1"), 0.5)]);
+    assert_eq!(
+        a.partial_metal_area,
+        [area(None, 1.5), area(Some("met2"), 2.5)]
+    );
+    assert_eq!(a.partial_metal_side_area, [area(Some("met1"), 3.5)]);
+    // Given twice for one layer: the last value.
+    assert_eq!(a.partial_cut_area, [area(Some("via"), 0.75)]);
+    assert_eq!(a.models.len(), 0);
+}
+
+#[test]
+fn pin_antenna_models_group_the_statements_after_them() {
+    let (a, d) = pin_antenna(
+        "    ANTENNAGATEAREA 1.0 ;\n    ANTENNAMAXAREACAR 50 LAYER m1 ;\n    ANTENNAMODEL OXIDE2 ;\n    \
+         ANTENNAGATEAREA 3.0 LAYER m1 ;\n    ANTENNAMAXSIDEAREACAR 7 LAYER m1 ;\n    \
+         ANTENNAMAXCUTCAR 9 LAYER v1 ;\n    ANTENNAMODEL OXIDE1 ;\n    ANTENNAGATEAREA 2.0 ;\n    \
+         ANTENNADIFFAREA 4 ;",
+    );
+    // The statements before any model are OXIDE1 with a note; the later gate area wins.
+    let mut want = note("LEF0012", "PIN", "ANTENNAGATEAREA");
+    want.extend(note("LEF0012", "PIN", "ANTENNAMAXAREACAR"));
+    assert_eq!(notes(&d), want);
+    let [m1, m2] = &a.models[..] else {
+        panic!("{:?}", a.models)
+    };
+    assert_eq!(m1.oxide, 1);
+    assert_eq!(m1.gate_area.len(), 1);
+    assert_eq!(m1.gate_area[0].layer, None);
+    assert_eq!(m1.gate_area[0].area_um2, 2.0);
+    assert_eq!(m1.max_area_car.len(), 1);
+    assert_eq!(m1.max_area_car[0].layer, "m1");
+    assert_eq!(m1.max_area_car[0].ratio, 50.0);
+    assert_eq!(m2.oxide, 2);
+    assert_eq!(m2.gate_area[0].layer.as_deref(), Some("m1"));
+    assert_eq!(m2.gate_area[0].area_um2, 3.0);
+    assert_eq!(m2.max_side_area_car[0].ratio, 7.0);
+    assert_eq!(m2.max_cut_car[0].layer, "v1");
+    // The diffusion area does not depend on the model.
+    assert_eq!(a.diff_area[0].area_um2, 4.0);
+    assert!(m1.max_side_area_car.is_empty() && m2.max_area_car.is_empty());
+}
+
+#[test]
+fn pin_antenna_bad_values() {
+    one_error(&pin("    ANTENNAGATEAREA -1 ;"), "LEF0005", "not negative");
+    one_error(&pin("    ANTENNAGATEAREA x ;"), "LEF0005", "not a finite");
+    one_error(
+        &pin("    ANTENNADIFFAREA 1 LAYER ;"),
+        "LEF0005",
+        "expected a name",
+    );
+    one_error(
+        &pin("    ANTENNADIFFAREA 1 LAYER a b ;"),
+        "LEF0005",
+        "unexpected",
+    );
+    one_error(
+        &pin("    ANTENNAMAXAREACAR 5 ;"),
+        "LEF0005",
+        "LAYER layerName",
+    );
+    one_error(&pin("    ANTENNAMODEL OXIDE5 ;"), "LEF0005", "OXIDE4");
+    one_error(&pin("    ANTENNAMODEL OXIDE0 ;"), "LEF0005", "OXIDE4");
+    one_error(&pin("    ANTENNAMODEL ;"), "LEF0005", "expected a name");
+}
+
+#[test]
+fn pin_antenna_statements_still_ignored_are_notes() {
+    let (_, d) = ok(&pin("    ANTENNASIZE 1 LAYER m1 ;"));
+    assert_eq!(notes(&d), note("LEF0003", "PIN", "ANTENNASIZE"));
+}

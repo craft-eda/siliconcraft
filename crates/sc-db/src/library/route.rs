@@ -219,6 +219,8 @@ pub struct LayerRules<L = Dbu, N = LayerId> {
     pub max_width: Option<L>,
     /// `AREA`: the minimum metal area in square microns.
     pub area_um2: Option<f64>,
+    /// `THICKNESS` of the layer in microns (a side wall area is the perimeter times it).
+    pub thickness_um: Option<f64>,
     /// The `SPACING` statements, in file order.
     pub spacing: Vec<Spacing<L, N>>,
     /// The `SPACINGTABLE` statements, in file order.
@@ -280,6 +282,7 @@ impl<L, N> Default for LayerRules<L, N> {
             min_width: None,
             max_width: None,
             area_um2: None,
+            thickness_um: None,
             spacing: Vec::new(),
             spacing_tables: Vec::new(),
             min_step: Vec::new(),
@@ -569,6 +572,7 @@ impl<A: Copy, M> LayerRules<A, M> {
             min_width: opt(self.min_width, f),
             max_width: opt(self.max_width, f),
             area_um2: self.area_um2,
+            thickness_um: self.thickness_um,
             spacing: self
                 .spacing
                 .iter()
@@ -645,6 +649,7 @@ impl<A: Copy, M> LayerRules<A, M> {
     pub fn reals(&self) -> Vec<(&'static str, f64)> {
         let mut out = Vec::new();
         out.extend(self.area_um2.map(|v| ("AREA", v)));
+        out.extend(self.thickness_um.map(|v| ("THICKNESS", v)));
         out.extend(self.max_density_pct.map(|v| ("MAXIMUMDENSITY", v)));
         out.extend(self.min_density_pct.map(|v| ("MINIMUMDENSITY", v)));
         for m in &self.min_enclosed_area {
@@ -828,6 +833,7 @@ impl<L, N> LayerRules<L, N> {
             && self.min_width.is_none()
             && self.max_width.is_none()
             && self.area_um2.is_none()
+            && self.thickness_um.is_none()
             && self.spacing.is_empty()
             && self.spacing_tables.is_empty()
             && self.min_step.is_empty()

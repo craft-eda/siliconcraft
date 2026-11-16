@@ -72,6 +72,7 @@ fn libset_with(dbu: u32, block: bool) -> LibSet {
         max_fanout: None,
         fanout_load: None,
         pad: None,
+        antenna: sc_db::library::PinAntenna::default(),
     };
     let cell = Master {
         name: "CELL".into(),

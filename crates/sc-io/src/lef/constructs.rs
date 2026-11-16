@@ -32,7 +32,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("LAYER", "a routing rule of the library"; "SPACING", "SPACINGTABLE", "AREA",
         "MINWIDTH", "MAXWIDTH", "MINENCLOSEDAREA", "ENCLOSURE", "MINSTEP", "MANUFACTURINGGRID",
         "MAXIMUMDENSITY", "DENSITYCHECKWINDOW", "DENSITYCHECKSTEP", "MINIMUMDENSITY", "MINSIZE",
-        "MINIMUMCUT");
+        "MINIMUMCUT", "THICKNESS");
     Supported("LAYER MINIMUMCUT", "a clause of a minimum cut rule"; "WIDTH", "WITHIN",
         "FROMABOVE", "FROMBELOW", "LENGTH");
     Supported("LAYER", "an antenna rule of the library"; "ANTENNAMODEL", "ANTENNAAREARATIO",
@@ -145,7 +145,6 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "FILLACTIVESPACING", "MAXADJACENTSLOTSPACING", "MAXCOAXIALSLOTSPACING",
         "MAXEDGESLOTSPACING", "SLOTLENGTH", "SLOTWIDTH", "SLOTWIREWIDTH", "SLOTWIRELENGTH",
         "SPLITWIREWIDTH", "MASK");
-    Ignored("LAYER", "layer thickness is lost"; "THICKNESS");
     Ignored("LAYER", "layer height is lost"; "HEIGHT");
     Ignored("LAYER", "antenna rule lost"; "ANTENNALENGTHFACTOR");
     Ignored("LAYER", "current density limits are lost"; "DCCURRENTDENSITY", "ACCURRENTDENSITY");
@@ -154,9 +153,10 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("MACRO", "equivalent macros are lost"; "EEQ", "LEQ");
     Ignored("MACRO", "macro density is lost"; "DENSITY");
     Ignored("PIN", "the pin shape type is lost"; "SHAPE");
-    Ignored("PIN", "antenna rule lost"; "ANTENNAGATEAREA", "ANTENNADIFFAREA",
+    Supported("PIN", "an antenna statement of a pin"; "ANTENNAGATEAREA", "ANTENNADIFFAREA",
         "ANTENNAPARTIALMETALAREA", "ANTENNAPARTIALMETALSIDEAREA", "ANTENNAPARTIALCUTAREA",
-        "ANTENNAMODEL");
+        "ANTENNAMODEL", "ANTENNAMAXAREACAR", "ANTENNAMAXSIDEAREACAR", "ANTENNAMAXCUTCAR");
+    Supported("PIN ANTENNA", "a clause of a pin antenna statement"; "LAYER");
     Ignored("PIN", "pin connectivity hints are lost"; "MUSTJOIN");
     Ignored("PIN", "the taper rule is lost"; "TAPERRULE");
     Ignored("PORT", "the port class is lost"; "CLASS");
@@ -198,8 +198,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         which ignores it"; "DESIGNRULEWIDTH");
     Error("PORT", "path shapes are not supported"; "PATH");
     Error("PORT ITERATE", "iterated shapes are not supported"; "DO");
-    Ignored("PIN", "antenna data lost"; "ANTENNAMAXAREACAR", "ANTENNAMAXSIDEAREACAR",
-        "ANTENNAMAXCUTCAR", "ANTENNASIZE", "ANTENNAMETALAREA", "ANTENNAMETALLENGTH");
+    Ignored("PIN", "antenna data lost"; "ANTENNASIZE", "ANTENNAMETALAREA", "ANTENNAMETALLENGTH");
     Ignored("SITE", "site data lost"; "ROWPATTERN");
     Supported("NONDEFAULTRULE LAYER", "a value of a non-default rule"; "WIDTH", "SPACING",
         "WIREEXTENSION");

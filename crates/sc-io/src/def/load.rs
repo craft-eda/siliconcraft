@@ -1169,6 +1169,7 @@ pub(in crate::def) mod tests {
             thresholds: sc_db::library::PinThresholds::default(),
             shapes: vec![],
             pad: None,
+            antenna: sc_db::library::PinAntenna::default(),
         }
     }
 

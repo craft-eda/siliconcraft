@@ -113,6 +113,25 @@ current is mA, resolved in the Liberty file of the cell. `validate` checks that 
 finite and that a pin has pad data only in a cell with `io`. The roles of the cells are not stored:
 `Library::io_cells` derives them (design page "I/O cell roles").
 
+# Antenna data of pins and layers
+
+`MasterPin.antenna` (`PinAntenna`) holds the antenna statements of the LEF pin (LEF/DEF 6.0 p64 to
+p67), areas in square microns and layers as IDs. `diff_area`, `partial_metal_area`,
+`partial_metal_side_area` and `partial_cut_area` are lists of (layer, area); a layer of `None` is
+the statement without `LAYER`, which applies to all layers. They do not depend on the oxide model.
+`models` has one entry per oxide model in order of first use: `gate_area` (like the lists above)
+and the cumulative ratios `max_area_car`, `max_side_area_car` and `max_cut_car` (always with a
+layer). A list has at most one value per layer; the later statement of the LEF wins, and a pin
+given twice in the LEF joins its data.
+
+`LayerRules.thickness_um` is the `THICKNESS` of a layer in microns (not DBU: a side wall area is
+the perimeter times the thickness and stays in square microns). The ratios and tables of the
+layer are in `LayerRules.antenna`, one entry per oxide model.
+
+`validate` checks that the antenna layers are in range, every value is finite and not negative,
+each list has one value per layer, the oxide models are 1 to 32 and distinct, and that the
+thickness is not negative.
+
 # Thresholds and source units
 
 `Library.thresholds` is meaningful only for `DelayKind::Liberty`; a `DelayKind::Unit` library

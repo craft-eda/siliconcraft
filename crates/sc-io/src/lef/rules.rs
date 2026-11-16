@@ -33,6 +33,7 @@ pub(super) const RULES: &[&str] = &[
     "DENSITYCHECKSTEP",
     "MINSIZE",
     "MINIMUMCUT",
+    "THICKNESS",
 ];
 
 /// True when the statement `kw` of `ctx` is a layer rule.
@@ -258,6 +259,11 @@ impl Reader<'_> {
         };
         match kw {
             "AREA" => r.area_um2 = Some(one(self, c)?),
+            "THICKNESS" => {
+                let v = self.c_area(c)?;
+                self.c_end(c, kw)?;
+                r.thickness_um = Some(v);
+            }
             "MINWIDTH" => r.min_width = Some(one(self, c)?),
             "MAXWIDTH" => r.max_width = Some(one(self, c)?),
             "MANUFACTURINGGRID" => r.grid = Some(one(self, c)?),

@@ -249,6 +249,7 @@ mod tests {
             thresholds: PinThresholds::default(),
             shapes: Vec::new(),
             pad: None,
+            antenna: sc_db::library::PinAntenna::default(),
         }
     }
 

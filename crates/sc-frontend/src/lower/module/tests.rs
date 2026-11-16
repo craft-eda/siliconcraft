@@ -903,6 +903,7 @@ fn pin(name: &str, direction: PinDirection, use_: PinUse) -> MasterPin {
         thresholds: sc_db::library::PinThresholds::default(),
         shapes: Vec::new(),
         pad: None,
+        antenna: sc_db::library::PinAntenna::default(),
     }
 }
 

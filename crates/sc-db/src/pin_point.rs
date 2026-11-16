@@ -176,6 +176,7 @@ mod tests {
             max_fanout: None,
             fanout_load: None,
             pad: None,
+            antenna: crate::library::PinAntenna::default(),
         }
     }
 

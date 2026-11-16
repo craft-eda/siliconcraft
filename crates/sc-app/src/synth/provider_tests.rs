@@ -59,6 +59,7 @@ fn pin(name: &str, dir: PinDirection, function: Option<Function>) -> MasterPin {
         shapes: vec![],
         thresholds: PinThresholds::default(),
         pad: None,
+        antenna: sc_db::library::PinAntenna::default(),
     }
 }
 

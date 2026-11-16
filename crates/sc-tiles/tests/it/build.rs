@@ -36,6 +36,7 @@ fn libset() -> LibSet {
         max_fanout: None,
         fanout_load: None,
         pad: None,
+        antenna: sc_db::library::PinAntenna::default(),
     };
     let master = Master {
         name: "CELL".into(),

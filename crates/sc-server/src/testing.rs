@@ -159,6 +159,7 @@ fn wired_pin(name: &str, direction: PinDirection, shapes: Vec<Rect>) -> MasterPi
         max_fanout: None,
         fanout_load: None,
         pad: None,
+        antenna: sc_db::library::PinAntenna::default(),
     }
 }
 
@@ -511,6 +512,7 @@ pub fn write_demo_checkpoint(dir: &Path, rows: i32, width: i32) -> PathBuf {
         max_fanout: None,
         fanout_load: None,
         pad: None,
+        antenna: sc_db::library::PinAntenna::default(),
     };
     let mut masters = Vec::new();
     let mut base = None;

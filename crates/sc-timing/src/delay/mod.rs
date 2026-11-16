@@ -290,6 +290,7 @@ pub(crate) mod testlib {
             shapes: vec![],
             thresholds: PinThresholds::default(),
             pad: None,
+            antenna: sc_db::library::PinAntenna::default(),
         }
     }
 

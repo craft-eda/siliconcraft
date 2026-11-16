@@ -647,6 +647,7 @@ fn check_route(lib: &Library) -> Result<(), LibraryError> {
             return Err(invalid(format!("{f}: SPACINGTABLE has the wrong shape")));
         }
         check_layer_rules(l, f)?;
+        non_negative(l.thickness_um, format_args!("{f}.thickness_um"))?;
     }
     for (i, n) in r.non_default_rules.iter().enumerate() {
         let f = format_args!("route.non_default_rules[{i}] {}", n.name);
@@ -764,6 +765,52 @@ fn check_fit(f: &Fit, field: Arguments<'_>) -> Result<(), LibraryError> {
     Ok(())
 }
 
+/// Checks the antenna data of a pin: layers in range, finite non-negative values, one entry per
+/// oxide model (1 to 32) and one value per layer in each list.
+fn check_pin_antenna(
+    a: &crate::library::PinAntenna,
+    layers: usize,
+    field: Arguments<'_>,
+) -> Result<(), LibraryError> {
+    for (name, v) in a.reals() {
+        num(v, format_args!("{field} {name}"))?;
+        if v < 0.0 {
+            return Err(invalid(format!("{field}: {name} is negative")));
+        }
+    }
+    if a.layers().any(|l| l.index() >= layers) {
+        return Err(invalid(format!("{field}: antenna layer out of range")));
+    }
+    let unique = |l: &[Option<LayerId>]| {
+        let mut seen = std::collections::BTreeSet::new();
+        l.iter().all(|x| seen.insert(x.map(LayerId::index)))
+    };
+    let areas =
+        |l: &[crate::library::LayerArea]| unique(&l.iter().map(|a| a.layer).collect::<Vec<_>>());
+    let ratios = |l: &[crate::library::LayerRatio]| {
+        unique(&l.iter().map(|a| Some(a.layer)).collect::<Vec<_>>())
+    };
+    let mut ok = areas(&a.diff_area)
+        && areas(&a.partial_metal_area)
+        && areas(&a.partial_metal_side_area)
+        && areas(&a.partial_cut_area);
+    let mut oxides = std::collections::BTreeSet::new();
+    for m in &a.models {
+        ok &= (1..=32).contains(&m.oxide)
+            && oxides.insert(m.oxide)
+            && areas(&m.gate_area)
+            && ratios(&m.max_area_car)
+            && ratios(&m.max_side_area_car)
+            && ratios(&m.max_cut_car);
+    }
+    if !ok {
+        return Err(invalid(format!(
+            "{field}: antenna oxide model out of range or given twice, or a layer given twice in one list"
+        )));
+    }
+    Ok(())
+}
+
 /// The pad data of a pin: finite numbers, and only in a cell with I/O data.
 fn check_pin_pad(
     p: &crate::library::MasterPin,
@@ -804,6 +851,10 @@ fn check_pin_pad(
     Ok(())
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "one check per field of a master and its pins"
+)]
 fn check_master(m: &Master, lib: &Library) -> Result<(), LibraryError> {
     let field = format_args!("master {}", m.name);
     if m.site.is_some_and(|s| s.index() >= lib.sites.len()) {
@@ -844,6 +895,7 @@ fn check_master(m: &Master, lib: &Library) -> Result<(), LibraryError> {
         check_shapes(&p.shapes, lib.layers.len(), pf)?;
         check_pin_thresholds(&p.thresholds, &lib.thresholds, pf)?;
         check_pin_pad(p, m, &pf)?;
+        check_pin_antenna(&p.antenna, lib.layers.len(), pf)?;
     }
     for b in &m.buses {
         if b.pins.iter().any(|&i| usize::from(i) >= pins) {
@@ -1325,6 +1377,7 @@ mod tests {
                 rect: Rect::new(Point { x: 0, y: 0 }, Point { x: 10, y: 10 }),
             }],
             pad: None,
+            antenna: crate::library::PinAntenna::default(),
         }
     }
 
@@ -2615,6 +2668,83 @@ mod tests {
     }
 
     #[test]
+    fn pin_antenna_and_thickness_round_trip_and_are_validated() {
+        use crate::library::{LayerArea, LayerRatio, PinAntenna, PinAntennaModel};
+        type Mutation = (&'static str, fn(&mut Library));
+        let l0 = LayerId::new(0);
+        let area = |layer: Option<LayerId>, a: f64| LayerArea { layer, area_um2: a };
+        let good = PinAntenna {
+            diff_area: vec![area(None, 0.4), area(Some(l0), 0.5)],
+            partial_metal_area: vec![area(Some(l0), 1.5)],
+            partial_metal_side_area: vec![area(Some(l0), 2.5)],
+            partial_cut_area: vec![area(None, 0.25)],
+            models: vec![
+                PinAntennaModel {
+                    oxide: 1,
+                    gate_area: vec![area(None, 0.2475)],
+                    max_area_car: vec![LayerRatio {
+                        layer: l0,
+                        ratio: 50.0,
+                    }],
+                    max_side_area_car: Vec::new(),
+                    max_cut_car: Vec::new(),
+                },
+                PinAntennaModel::new(2),
+            ],
+        };
+        let mut l = lib();
+        l.masters[0].pins[0].antenna = good.clone();
+        l.validate().unwrap();
+        let bytes = encode(&l, [7; 32], &meta()).unwrap();
+        assert_eq!(decode(&bytes).unwrap().0.masters[0].pins[0].antenna, good);
+
+        let mut t = route_lib();
+        t.route.layers[0].thickness_um = Some(0.36);
+        t.validate().unwrap();
+        let bytes = encode(&t, [7; 32], &meta()).unwrap();
+        assert_eq!(
+            decode(&bytes).unwrap().0.route.layers[0].thickness_um,
+            Some(0.36)
+        );
+
+        let cases: [Mutation; 8] = [
+            ("antenna layer out of range", |l| {
+                l.masters[0].pins[0].antenna.diff_area[1].layer = Some(LayerId::new(9));
+            }),
+            ("ANTENNAGATEAREA is negative", |l| {
+                l.masters[0].pins[0].antenna.models[0].gate_area[0].area_um2 = -1.0;
+            }),
+            ("ANTENNADIFFAREA", |l| {
+                l.masters[0].pins[0].antenna.diff_area[0].area_um2 = f64::NAN;
+            }),
+            ("ANTENNAMAXAREACAR is -0.0", |l| {
+                l.masters[0].pins[0].antenna.models[0].max_area_car[0].ratio = -0.0;
+            }),
+            ("antenna oxide model out of range or given twice", |l| {
+                l.masters[0].pins[0].antenna.models[0].oxide = 0;
+            }),
+            ("antenna oxide model out of range or given twice", |l| {
+                l.masters[0].pins[0].antenna.models[0].oxide = 2;
+            }),
+            ("a layer given twice in one list", |l| {
+                let a = l.masters[0].pins[0].antenna.diff_area[0].clone();
+                l.masters[0].pins[0].antenna.diff_area.push(a);
+            }),
+            ("thickness_um is negative or not finite", |l| {
+                l.route.layers[0].thickness_um = Some(-0.1);
+            }),
+        ];
+        for (want, mutate) in cases {
+            let mut l = route_lib();
+            l.masters = lib().masters;
+            l.masters[0].pins[0].antenna = good.clone();
+            mutate(&mut l);
+            let e = l.validate().unwrap_err();
+            assert!(e.to_string().contains(want), "{want}: {e}");
+            assert_eq!(decode(&raw_file(&l)).unwrap_err(), e, "{want}");
+        }
+    }
+    #[test]
     fn wire_loads_round_trip_and_are_validated() {
         use crate::library::{WireLoad, WireLoadRange, WireLoadSelection, WireLoads};
         type Mutation = fn(&mut WireLoads);
@@ -2691,11 +2821,11 @@ mod tests {
         let body = &bytes[bytes.len() - body_len(&bytes)..];
         assert_eq!(
             blake3::hash(body).to_hex().as_str(),
-            "d0a219edcf7f3b70e3042bfbee8c9293b69b9bd794df9e4b7df7a5159122075f"
+            "746720707e2713106f56aadca48e8b6cf9ed4172e449309cf54a64b116bc7885"
         );
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            "a0d0a191b3e2c8d150524a3632837d4e6789ee407b9570f2c8b7f92042f75f62"
+            "9fb31e98526485f6fd4226dd2c4ffb6109527a8db236e63d92b29af82443c9e0"
         );
     }
 

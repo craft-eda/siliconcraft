@@ -293,6 +293,7 @@ fn layer_rules(t: &Tech<'_>, l: &sc_io::lef::Layer, ctx: &mut Ctx) -> LayerRules
         );
     }
     rules.area_um2 = rules.area_um2.map(clean);
+    rules.thickness_um = rules.thickness_um.map(clean);
     rules.max_density_pct = rules.max_density_pct.map(clean);
     rules.min_density_pct = rules.min_density_pct.map(clean);
     for m in &mut rules.min_enclosed_area {
@@ -997,6 +998,7 @@ VERSION 5.8 ;
 UNITS DATABASE MICRONS 1000 ; END UNITS
 LAYER m1 TYPE ROUTING ; DIRECTION HORIZONTAL ; PITCH 1 ; WIDTH 0.2 ;
   PROPERTY LEF58_EOLKEEPOUT \"EOLKEEPOUT 0.01825 EXTENSION 0.0125 -0.0125 0.031 ;\" ;
+  THICKNESS 0.3625 ;
   MINSIZE 0.037 0.018 ;
 END m1
 LAYER v1 TYPE CUT ;
@@ -1017,6 +1019,8 @@ END LIBRARY
     #[test]
     fn property_lengths_are_rounded_and_non_default_rules_resolved() {
         let (rr, d) = run(PROPS);
+        assert_eq!(rr.layers[0].thickness_um, Some(0.3625));
+        assert_eq!(rr.layers[1].thickness_um, None);
         let k = &rr.layers[0].eol_keepout[0];
         assert_eq!(
             (k.eol_width, k.backward, k.side, k.forward),
