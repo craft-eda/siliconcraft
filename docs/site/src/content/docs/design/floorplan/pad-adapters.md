@@ -1,0 +1,59 @@
+---
+title: Pad adapters
+---
+
+## Decision
+
+A chip whose RTL has a pad wrapper gets real pad cells by an adapter: a module with the name, parameters and ports of the wrapper, built on the pad cells of the kit. The corpus data names the adapter per variant and kit (`[[replace]]` of `bench/corpus/rtl-bench-overlay.toml`, page [Corpus method](/benchmarks/corpus-method/)). The upstream source stays unmodified, and its SHA-256 is checked at every run. Other kits keep the wrapper as a macro.
+
+The first adapter is `bench/corpus/adapters/sky130/prim_pad_wrapper.sv`, for the `prim_pad_wrapper` of OpenTitan Earl Grey on the `sky130_ef_io` cells. Earl Grey has 70 pads (23 dedicated and 47 muxed).
+
+| Pad type | Pads | Cell |
+|---|---|---|
+| `BidirStd` | 43 | `sky130_ef_io__gpiov2_pad_wrapped` |
+| `BidirOd` | 16 | `sky130_ef_io__gpiov2_pad_wrapped` |
+| `BidirTol` | 2 | `sky130_ef_io__gpiov2_pad_wrapped` |
+| `DualBidirTol` | 2 | `sky130_ef_io__gpiov2_pad_wrapped` |
+| `InputStd` | 5 | `sky130_ef_io__gpiov2_pad_wrapped`, output never enabled |
+| `AnalogIn0`, `AnalogIn1` | 1 and 1 | `sky130_ef_io__analog_pad` |
+
+The library has one digital pad, so the voltage tolerant and open drain pad types use it too. The analog pad has no data pin: the analog consumer is wired to the pad net by the chip, as upstream, and the digital outputs of the adapter are 0. Any other pad type is an elaboration error. The supplies are no ports of the adapter; the I/O ring connects them by abutment.
+
+## Control of the digital pad
+
+The pad has three drive mode bits and separate input disable and output enable pins [@sky130-fd-io-guide, Table 102]. The adapter drives them from the attributes of the wrapper, in logic:
+
+| State | `OE_N` | `OUT` | `DM` |
+|---|---|---|---|
+| driving, `drive_strength[0]` 1 | 0 | output data | 110, push-pull |
+| driving, `drive_strength[0]` 0 | 0 | output data | 111, the two 5 kOhm drivers |
+| not driving, `pull_en` | 0 | `pull_select` | 111 |
+| not driving, no pull | 1 | `pull_select` | 001, input only |
+
+The driver is on when `oe_i` is set after the virtual open drain, as in the generic model. The output and the input are inverted by `invert`. `INP_DIS` is the complement of `ie_i` and not `input_disable`. A pull is a resistive drive because the pad has no pull while its output is tri-stated.
+
+## Inputs that are tied
+
+The wrapper has no signal for these inputs, so they take the value of a pad in normal operation with no analog function and no power sequencing. The enables and the hold pin are tied to the `TIE_HI_ESD` pin of the pad, as the guide does for `ENABLE_INP_H` [@sky130-fd-io-guide, Table 107]:
+
+- `ENABLE_H`, `ENABLE_VDDA_H`, `ENABLE_VDDIO`, `ENABLE_INP_H` and `HLD_H_N` are 1: the pad is on and not held. `ENABLE_VSWITCH_H` is 0 (from `TIE_LO_ESD`): the pumped supply is unused.
+- `HLD_OVR`, `ANALOG_EN`, `ANALOG_SEL` and `ANALOG_POL` are 0: the analog multiplexer is off [@sky130-fd-io-guide, Table 106].
+- `IB_MODE_SEL` and `VTRIP_SEL` are 0: the CMOS thresholds of the I/O supply [@sky130-fd-io-guide, Table 109]. `SLOW` is 0, the default edge rate.
+
+The pad cannot honour `slew_rate`, `schmitt_en`, `keep_en`, `od_en` and `drive_strength[3:1]`, so the adapter does not read them; a comment in the adapter lists them. `virt_od_en` is honoured in logic, as in the generic model. The scan inputs and the power sequencing inputs are unused, as in the generic model.
+
+## Binding the cells
+
+The adapter instantiates the pad cells through modules it declares without a body, one per cell (`cells` of the row). The flow binds each to the library cell of the same name as a black box. The frontend binds a bus pin (`DM`) and a bidirectional pin (`PAD`) of a library cell through the ports of such a module, and not by a direct instance of the cell. The library of the cells is built from the files that the row names in the I/O package of the kit (`SC_SKY130_IO`) and is loaded with the macro views, and the timer reads its Liberty file, so the timing arcs of the pad replace the arcs of the stub of the wrapper.
+
+## Limit
+
+A full-flow run of Earl Grey on sky130 reads the adapter and maps the design with the pad cells (the netlist has 68 GPIO pads and 2 analog pads, one cell per pad; `synth.check` passes), and the `buffer` step then stops with `TIM0401` for the first net that has a pad pin: the trial placement of `opt.buffer` places no pad (an instance of a pad master has no object in it and its pins are left out of the nets), so a pad pin has no location for the wire model. The runs without buffering stop earlier or later for other reasons of their own and do not time the pads.
+
+## Evidence
+
+Unit tests of the table (every error, every unknown or missing key, the kit that is not the row's), of the file list (the adapter in the place of the source, the hash check), of the library of the pad cells, and of the adapter (the ports and parameters equal those of the upstream module, which needs the package).
+
+## What would change it
+
+A kit with a pad that has a pull, a tolerant or an open drain mode of its own would use it for the pad types that share the one digital pad here. An equivalence check of an adapter against the generic wrapper would need a model of the pad in the checker. A cell that the frontend can instantiate with bus and bidirectional pins directly would make the declarations of the cells unnecessary.

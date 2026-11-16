@@ -2817,3 +2817,10 @@ authors = ["The OpenROAD Project"]
 title = "OpenROAD: pad test skywater130_coyote_tc, script and golden DEF"
 url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/pad/test/skywater130_coyote_tc.tcl"
 note = "src/pad/test/skywater130_coyote_tc.tcl, skywater130_coyote_tc.defok and skywater130_coyote_tc/coyote_tc.v at commit 6556255d82c707820dd400e9b8cf331b378b735e: a die of 5400 by 4616.33 um, I/O sites of 1 by 200 um and corner sites of 200 by 203.665 um, make_io_sites with offset 0 and rotation R180, 154 sky130_fd_io__top_gpiov2 pads and 60 supply pads (sky130_fd_io__top_ground_hvc_wpad and sky130_fd_io__top_power_hvc_wpad) placed with place_pad, four sky130_fd_io__corner_bus_overlay corners, s8iom0s8_com_bus_slice_1um fill (1598 cells), connect_by_abutment and place_io_terminals. The golden DEF has the pads S, E, FN and FE, the corners S, FS, N and FN (south west, south east, north east, north west), and 154 pins on met5."
+
+[sky130-fd-io-guide]
+authors = ["The SkyWater PDK Authors"]
+title = "SkyWater SKY130 PDK documentation: sky130_fd_io user guide"
+url = "https://skywater-pdk.readthedocs.io/en/main/contents/libraries/sky130_fd_io/docs/user_guide.html"
+note = "The GPIO section: Table 102 (the eight drive modes dm<2:0> with inp_dis and oe_n: 000 analog, 001 input only, 010 and 011 one strong and one 5 kOhm driver, 100 and 101 open drain, 110 push-pull, 111 two 5 kOhm drivers; out selects the driven value, oe_n high tri-states the output), the hold control hld_h_n (the control signals are latched while it is low), enable_h (0 forces the output to high impedance), the analog multiplexer controls analog_en, analog_sel and analog_pol (Table 106), Table 107 (the supplies and qualifiers: enable_vdda_h, enable_vswitch_h, enable_vddio, hld_ovr), enable_inp_h (tied to the tie_hi_esd or tie_lo_esd pin of the I/O cell) and Table 109 (ib_mode_sel and vtrip_sel pick the input thresholds)."
+
