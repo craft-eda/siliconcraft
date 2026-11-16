@@ -57,12 +57,13 @@ pub struct Stop {
     pub class: StopClass,
 }
 
-/// How often a row is emitted.
+/// Which rows the final table shows: first, last, every `every`-th, and a row where the
+/// headline moves by `headline_change`. Every row goes to the record.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Cadence {
-    /// Emit a row every this many iterations.
+    /// Show every this many iterations.
     pub every: u32,
-    /// Emit a row also when the headline value moves by this much.
+    /// Show a row also when the headline value moves by this much.
     pub headline_change: Option<f64>,
 }
 
@@ -92,7 +93,7 @@ pub struct Kind {
     pub fields: &'static [Field],
     /// Names of the fields shown in the headline.
     pub headline: &'static [&'static str],
-    /// How often a row is emitted.
+    /// Which rows the final table shows.
     pub cadence: Cadence,
     /// Ways to stop, unique codes.
     pub stops: &'static [Stop],

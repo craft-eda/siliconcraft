@@ -280,6 +280,37 @@ impl Live {
         }
     }
 
+    /// Whether an event of `target` at info level is recorded by any subscriber.
+    fn recording(&self, target: &'static str) -> bool {
+        self.inner.is_some()
+            && match target {
+                "sc::row" => tracing::enabled!(target: "sc::row", tracing::Level::INFO),
+                _ => tracing::enabled!(target: "sc::detail", tracing::Level::INFO),
+            }
+    }
+
+    /// Emits the event of a dropped row, stop or detail: `bad = true` and the kind.
+    fn bad_event(inner: &Inner, target: &'static str, kind: &'static Kind) {
+        let parent = inner.parent();
+        if target == "sc::row" {
+            tracing::event!(
+                target: "sc::row",
+                parent: &parent,
+                tracing::Level::INFO,
+                kind = kind.name,
+                bad = true
+            );
+        } else {
+            tracing::event!(
+                target: "sc::detail",
+                parent: &parent,
+                tracing::Level::INFO,
+                kind = kind.name,
+                bad = true
+            );
+        }
+    }
+
     /// Emits one row of the loop of `kind` at iteration `iter`, with `limit` iterations at
     /// most (if known) and one value per field of the kind.
     ///
@@ -288,26 +319,17 @@ impl Live {
     /// In debug builds, if `values` does not fit the kind (`check_row`). In release builds
     /// the row is dropped and an event with `bad = true` is emitted.
     pub fn row(&self, kind: &'static Kind, iter: u32, limit: Option<u32>, values: &[f64]) {
-        debug_assert!(
-            check_row(kind, values),
-            "row of kind `{}` does not fit its fields",
-            kind.name
-        );
+        let ok = check_row(kind, values);
+        let recording = self.recording("sc::row");
+        if let (Some(inner), false, true) = (&self.inner, ok, recording) {
+            Self::bad_event(inner, "sc::row", kind);
+        }
+        debug_assert!(ok, "row of kind `{}` does not fit its fields", kind.name);
         let Some(inner) = &self.inner else { return };
-        if !tracing::enabled!(target: "sc::row", tracing::Level::INFO) {
+        if !recording || !ok {
             return;
         }
         let parent = inner.parent();
-        if !check_row(kind, values) {
-            tracing::event!(
-                target: "sc::row",
-                parent: &parent,
-                tracing::Level::INFO,
-                kind = kind.name,
-                bad = true
-            );
-            return;
-        }
         let v = padded(values);
         values_event!(
             &parent,
@@ -330,22 +352,16 @@ impl Live {
     /// dropped and an event with `bad = true` is emitted.
     pub fn stop(&self, kind: &'static Kind, code: &'static str) {
         let ok = kind.stops.iter().any(|s| s.code == code);
+        let recording = self.recording("sc::row");
+        if let (Some(inner), false, true) = (&self.inner, ok, recording) {
+            Self::bad_event(inner, "sc::row", kind);
+        }
         debug_assert!(ok, "stop `{code}` is not a stop of kind `{}`", kind.name);
         let Some(inner) = &self.inner else { return };
-        if !tracing::enabled!(target: "sc::row", tracing::Level::INFO) {
+        if !recording || !ok {
             return;
         }
         let parent = inner.parent();
-        if !ok {
-            tracing::event!(
-                target: "sc::row",
-                parent: &parent,
-                tracing::Level::INFO,
-                kind = kind.name,
-                bad = true
-            );
-            return;
-        }
         tracing::event!(
             target: "sc::row",
             parent: &parent,
@@ -361,16 +377,22 @@ impl Live {
     ///
     /// # Panics
     ///
-    /// In debug builds, if `values` or `labels` are longer than `MAX_FIELDS`, `labels` is
+    /// In debug builds, if `values` or `labels` are longer than `MAX_FIELDS`, a value is not finite, `labels` is
     /// given or missing against the kind, or a label holds a comma. In release builds a detail
     /// of the wrong size or labels is dropped and an event with `bad = true` is emitted (a
     /// comma splits its label in the stream).
     pub fn detail(&self, kind: &'static Kind, iter: u32, labels: Option<&[&str]>, values: &[f64]) {
-        let sized = values.len() <= MAX_FIELDS && labels.is_none_or(|l| l.len() <= MAX_FIELDS);
+        let sized = values.len() <= MAX_FIELDS
+            && labels.is_none_or(|l| l.len() <= MAX_FIELDS)
+            && values.iter().all(|v| v.is_finite());
         let labelled = labels.is_some() == matches!(kind.detail, Detail::Bars { labels: None });
+        let recording = self.recording("sc::detail");
+        if let (Some(inner), false, true) = (&self.inner, sized && labelled, recording) {
+            Self::bad_event(inner, "sc::detail", kind);
+        }
         debug_assert!(
             sized,
-            "detail of kind `{}` has more than {MAX_FIELDS} entries",
+            "detail of kind `{}` has more than {MAX_FIELDS} entries or a non-finite value",
             kind.name
         );
         debug_assert!(
@@ -384,20 +406,10 @@ impl Live {
             kind.name
         );
         let Some(inner) = &self.inner else { return };
-        if !tracing::enabled!(target: "sc::detail", tracing::Level::INFO) {
+        if !(recording && sized && labelled) {
             return;
         }
         let parent = inner.parent();
-        if !(sized && labelled) {
-            tracing::event!(
-                target: "sc::detail",
-                parent: &parent,
-                tracing::Level::INFO,
-                kind = kind.name,
-                bad = true
-            );
-            return;
-        }
         let labels = labels.map_or_else(String::new, |l| l.join(","));
         let v = padded(values);
         values_event!(
@@ -789,13 +801,20 @@ mod tests {
         assert_eq!(rows[1].get("v1"), Some(&Val::F(0.25)));
     }
 
+    /// Runs `f`, which must panic (a debug assertion).
+    #[cfg(debug_assertions)]
+    fn panics(f: impl FnOnce()) {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+        assert!(r.is_err(), "the call did not panic");
+    }
+
     #[test]
-    #[cfg(not(debug_assertions))]
-    fn bad_row_is_dropped_in_release() {
+    #[cfg(debug_assertions)]
+    fn bad_row_records_a_bad_event_before_it_panics() {
         let r = record(|| {
             let l = handle();
-            l.row(&KIND, 1, None, &[1.0]);
-            l.row(&KIND, 2, None, &[f64::NAN, 1.0]);
+            panics(|| l.row(&KIND, 1, None, &[1.0]));
+            panics(|| l.row(&KIND, 2, None, &[f64::NAN, 1.0]));
         });
         let rows = events(&r, "sc::row");
         assert_eq!(rows.len(), 2);
@@ -807,9 +826,9 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(debug_assertions))]
-    fn bad_stop_is_dropped_in_release() {
-        let r = record(|| handle().stop(&KIND, "ZZZZ"));
+    #[cfg(debug_assertions)]
+    fn bad_stop_records_a_bad_event_before_it_panics() {
+        let r = record(|| panics(|| handle().stop(&KIND, "ZZZZ")));
         let rows = events(&r, "sc::row");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].get("bad"), Some(&Val::B(true)));
@@ -818,20 +837,21 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(debug_assertions))]
-    fn bad_detail_is_dropped_in_release() {
+    #[cfg(debug_assertions)]
+    fn bad_detail_records_a_bad_event_before_it_panics() {
         let r = record(|| {
             let l = handle();
-            l.detail(&KIND, 1, Some(&["x"]), &[1.0]);
-            l.detail(&BARS_KIND, 1, None, &[1.0]);
-            l.detail(&KIND, 1, None, &[0.0; MAX_FIELDS + 1]);
-            l.detail(&BARS_KIND, 1, Some(&["x"; MAX_FIELDS + 1]), &[1.0]);
+            panics(|| l.detail(&KIND, 1, Some(&["x"]), &[1.0]));
+            panics(|| l.detail(&BARS_KIND, 1, None, &[1.0]));
+            panics(|| l.detail(&KIND, 1, None, &[0.0; MAX_FIELDS + 1]));
+            panics(|| l.detail(&BARS_KIND, 1, Some(&["x"; MAX_FIELDS + 1]), &[1.0]));
+            panics(|| l.detail(&KIND, 1, None, &[f64::NAN]));
         });
         let d = events(&r, "sc::detail");
-        assert_eq!(d.len(), 4);
+        assert_eq!(d.len(), 5);
         for e in d {
             assert_eq!(e.get("bad"), Some(&Val::B(true)));
-            assert_eq!(e.get("kind").is_some(), true);
+            assert!(e.get("kind").is_some());
             assert_eq!(e.get("v0"), None);
         }
     }
