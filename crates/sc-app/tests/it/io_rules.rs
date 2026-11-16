@@ -159,7 +159,7 @@ fn a_role_the_library_cannot_give_is_refused_with_both_sides() {
 
 /// The example of the reference page, read from the page itself.
 fn page_example() -> String {
-    let page = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    let page = std::path::Path::new(crate::manifest_dir())
         .join("../../docs/site/src/content/docs/formats/pin-rules.md");
     let text = std::fs::read_to_string(page).unwrap();
     text.split("```toml\n")
