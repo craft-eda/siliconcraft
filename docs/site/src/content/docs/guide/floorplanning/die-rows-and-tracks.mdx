@@ -33,7 +33,7 @@ Set the size of the core with two values:
 
 `floorplan.init` rounds both sides up to whole sites and whole rows. So the utilisation you get is a little lower than the one you ask for. `core_margin_um` adds space between the core and the die on each side.
 
-The rows fill the core from the bottom. Neighbouring rows alternate between `N` and `FS`, so they share their power rail. All rows use one site. If the library has more than one core site, name it with `site`. The sky130 library has `unithd` and the double-height `unithddbl`, so the examples use `unithd`.
+The rows fill the core from the bottom. Neighbouring rows alternate between `N` and `FS`, so they share their power rail. All rows use one site. If the library has more than one core site, choose one with `site`. The sky130 library has `unithd` and the double-height `unithddbl`, so the examples use `unithd`.
 
 This flow loads the library, reads the netlist and makes a floorplan at 50 % utilisation with a square core. `pins = "none"` leaves the I/O pins to the pin steps (see [I/O pins](/guide/floorplanning/io-pins/)):
 
@@ -108,7 +108,12 @@ note[FLP0045]: tracks is not given: every routing layer takes tracks from its LE
 - `rows` and `sites_per_row` give the row grid.
 - `utilisation` is the share of the core that the cells fill after rounding.
 
-The notes name the settings that took their default. `floorplan.init` keeps the pin settings for the pin steps. [Set the routing tracks](#set-the-routing-tracks) explains the tracks.
+The lines that start with `note` show the values that `floorplan.init` chose for you, because the flow does not set them:
+
+- The first three are settings for the I/O pins. The pin steps use them later; see [I/O pins](/guide/floorplanning/io-pins/).
+- The last one lists the tracks of each routing layer; see [Set the routing tracks](#set-the-routing-tracks).
+
+Set a value in the flow, and its note goes away.
 </GuideSection>
 
 ### Mixed-height rows and multi-row cells
@@ -139,7 +144,7 @@ The pin steps, the global router and the DEF writer all use the tracks. Change t
 ### Change the tracks of a layer
 
 <GuideSection id="change-the-tracks-of-a-layer" written>
-Use `floorplan.tracks` to replace the tracks of some layers. Each rule names one layer and gives an offset and a pitch in microns for x and y. The other layers keep their tracks. You can also give the same rules to `floorplan.init` as `tracks`. The [command reference](/reference/commands/floorplan-tracks/) shows where these values put the tracks.
+Use `floorplan.tracks` to replace the tracks of some layers. Each rule sets the offset and the pitch of one layer, in microns, for x and y. The other layers keep their tracks. You can also give the same rules to `floorplan.init` as `tracks`. The [command reference](/reference/commands/floorplan-tracks/) shows where these values put the tracks.
 
 This flow adds one step that puts met2 on twice its LEF pitch:
 
