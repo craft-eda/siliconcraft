@@ -280,6 +280,12 @@ pub fn clock_text(ms: u64) -> String {
     }
 }
 
+/// A count of loops as a number to format; it does not reach 2^53.
+#[allow(clippy::cast_precision_loss)]
+fn more_loops(n: u64) -> f64 {
+    n as f64
+}
+
 /// The text rows of a history item. `color` is reserved for the escape codes of plain
 /// output; the rows carry none yet. A header has no plain row.
 #[must_use]
@@ -311,6 +317,10 @@ pub fn history_text(item: &HistoryItem, _color: bool) -> Vec<String> {
             vec![parts.join(SEP)]
         }
         HistoryItem::FinalTable(o) => table_lines(o),
+        HistoryItem::MoreLoops(n) => vec![format!(
+            "{} more loops in the run record",
+            fmt_fixed(more_loops(*n), 0)
+        )],
         HistoryItem::Diag(d) => vec![format!(
             "{}[{}]: {}",
             severity_word(d.severity()),
@@ -400,7 +410,7 @@ pub fn item_text(item: &HistoryItem, color: bool, snippets: &mut Snippets) -> St
                 let segs = result_segs(step, command, *status, o);
                 return format!("{}\n", ansi_segs(&segs, *status));
             }
-            HistoryItem::FinalTable(_) => {
+            HistoryItem::FinalTable(_) | HistoryItem::MoreLoops(_) => {
                 for line in history_text(item, color) {
                     let _ = writeln!(out, "{DIM}{line}{RESET}");
                 }
@@ -1257,5 +1267,29 @@ mod tests {
         let colour = print(true, &loop_step(StepStatus::Ok, stopped()));
         assert!(colour.contains('\x1b'));
         assert_eq!(strip(&colour), plain);
+    }
+
+    #[test]
+    fn a_failed_step_whose_loop_stopped_shows_the_stop_reason() {
+        let bad = at(
+            "repair",
+            EventBody::Diagnostic {
+                task: None,
+                seq: 0,
+                diagnostic: Box::new(Diagnostic::new(
+                    sc_api::diag::Code::error("OPT0042"),
+                    "later failure",
+                )),
+            },
+        );
+        let mut ev = vec![bad];
+        ev.extend(stopped());
+        let text = print(false, &loop_step(StepStatus::Failed, ev));
+        let first = text.lines().next().unwrap();
+        assert!(first.starts_with('\u{2717}'), "{first}");
+        assert!(
+            first.ends_with("stopped: no accepted move in 3 iterations"),
+            "{first}"
+        );
     }
 }

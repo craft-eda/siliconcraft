@@ -77,8 +77,11 @@ pub enum HistoryItem {
         outcome: Option<Box<Outcome>>,
     },
     /// The final table of a loop of the step, from the rows of the record. It follows the
-    /// [`HistoryItem::StepResult`] and comes before the diagnostics.
+    /// [`HistoryItem::StepResult`] and comes before the diagnostics. The tables of the
+    /// loops of a step come in the order of the record.
     FinalTable(Box<Outcome>),
+    /// Loops of the step that were not kept (more than `MAX_LOOPS`); the record has them.
+    MoreLoops(u64),
     /// A diagnostic of the record.
     Diag(Box<Diagnostic>),
     /// Diagnostics of one kind that were not drawn (see `fold.rs`); the record has them.
@@ -218,6 +221,12 @@ struct StepState {
     metrics: BTreeMap<String, f64>,
     /// The loops of the step as the record has them, in the order they opened.
     loops: Vec<LoopRecord>,
+    /// The stops seen, for the order of the stops.
+    stops: u32,
+    /// Loops beyond `MAX_LOOPS`, counted once each.
+    loops_dropped: u64,
+    /// Kinds of the dropped loops that have not stopped yet.
+    dropped_open: Vec<&'static str>,
 }
 
 /// The view model. See the module documentation.
@@ -398,6 +407,9 @@ impl View {
             l.push(row);
         } else if st.loops.len() < MAX_LOOPS {
             st.loops.push(LoopRecord::new(kind, row));
+        } else if !st.dropped_open.contains(&kind.name) {
+            st.dropped_open.push(kind.name);
+            st.loops_dropped += 1;
         }
     }
 
@@ -422,7 +434,10 @@ impl View {
             .rev()
             .find(|l| l.is_open() && l.kind().name == kind.name)
         {
-            l.stop(reason);
+            st.stops += 1;
+            l.stop(reason, st.stops);
+        } else {
+            st.dropped_open.retain(|k| *k != kind.name);
         }
     }
 
@@ -784,6 +799,9 @@ impl View {
                 began_ms: timed.then_some(t_ms),
                 metrics: BTreeMap::new(),
                 loops: Vec::new(),
+                stops: 0,
+                loops_dropped: 0,
+                dropped_open: Vec::new(),
             },
         ));
         self.running = Some(RunningStep {
@@ -896,11 +914,19 @@ impl View {
         let summary = summary.unwrap_or_default();
         let elapsed_ms = began_ms.filter(|_| timed).map(|b| t_ms.saturating_sub(b));
         let status_command = command.clone();
-        let loops = self
+        let (loops, loops_dropped) = self
             .cur
             .as_mut()
-            .map(|(_, st)| std::mem::take(&mut st.loops))
+            .map(|(_, st)| (std::mem::take(&mut st.loops), st.loops_dropped))
             .unwrap_or_default();
+        // The result line shows the loop that stopped last (the outermost one of nested loops),
+        // else the first that opened.
+        let headline = loops
+            .iter()
+            .enumerate()
+            .filter_map(|(i, l)| l.stop_seq().map(|s| (s, i)))
+            .max()
+            .map_or(0, |(_, i)| i);
         let fallback = self.loop_fallback(&step, status);
         let outcomes: Vec<Outcome> = loops
             .into_iter()
@@ -912,10 +938,14 @@ impl View {
             status,
             elapsed_ms,
             summary: summary.clone(),
-            outcome: outcomes.first().cloned().map(Box::new),
+            outcome: outcomes.get(headline).cloned().map(Box::new),
         });
+        // The tables keep the order of the record.
         for o in outcomes {
             self.push_row(HistoryItem::FinalTable(Box::new(o)));
+        }
+        if loops_dropped > 0 {
+            self.push_row(HistoryItem::MoreLoops(loops_dropped));
         }
         for (s, d) in std::mem::take(&mut self.held) {
             if s != step {
@@ -1934,5 +1964,85 @@ mod tests {
             matches!(&h[..], [HistoryItem::StepResult { outcome: None, .. }]),
             "{h:?}"
         );
+    }
+
+    fn rec_row(kind: &str, iter: u32) -> Event {
+        Event {
+            step: "s1".into(),
+            body: EventBody::Row {
+                kind: kind.into(),
+                iter,
+                limit: None,
+                values: vec![f64::from(iter)],
+            },
+        }
+    }
+
+    fn rec_stop(kind: &str) -> Event {
+        Event {
+            step: "s1".into(),
+            body: EventBody::Stop {
+                kind: kind.into(),
+                code: "met".into(),
+            },
+        }
+    }
+
+    #[test]
+    fn the_result_line_names_the_loop_that_stopped_last() {
+        let mut v = view().with_kinds(&[&OUTER, &INNER]);
+        v.record(&begin("s1"), 0);
+        for e in [
+            rec_row("test.inner", 1),
+            rec_stop("test.inner"),
+            rec_row("test.outer", 1),
+            rec_row("test.outer", 2),
+            rec_stop("test.outer"),
+        ] {
+            v.record(&e, 0);
+        }
+        v.record(&end("s1"), 0);
+        let h = v.take_history();
+        let [
+            HistoryItem::StepResult { outcome, .. },
+            HistoryItem::FinalTable(first),
+            HistoryItem::FinalTable(second),
+        ] = &h[..]
+        else {
+            panic!("{h:?}");
+        };
+        assert_eq!(outcome.as_ref().unwrap().kind.name, "test.outer");
+        assert_eq!(
+            first.kind.name, "test.inner",
+            "tables keep the record order"
+        );
+        assert_eq!(second.kind.name, "test.outer");
+    }
+
+    #[test]
+    fn loops_beyond_the_bound_are_counted_in_a_note() {
+        let mut v = view().with_kinds(&[&OUTER]);
+        v.record(&begin("s1"), 0);
+        for _ in 0..MAX_LOOPS + 2 {
+            v.record(&rec_row("test.outer", 1), 0);
+            v.record(&rec_row("test.outer", 2), 0);
+            v.record(&rec_stop("test.outer"), 0);
+        }
+        v.record(&end("s1"), 0);
+        let h = v.take_history();
+        assert_eq!(h.len(), 1 + MAX_LOOPS + 1, "{h:?}");
+        assert_eq!(
+            crate::plain::history_text(h.last().unwrap(), false),
+            ["2 more loops in the run record"]
+        );
+    }
+
+    #[test]
+    fn no_note_when_every_loop_fits() {
+        let mut v = view().with_kinds(&[&OUTER]);
+        v.record(&begin("s1"), 0);
+        v.record(&rec_row("test.outer", 1), 0);
+        v.record(&end("s1"), 0);
+        assert_eq!(v.take_history().len(), 2);
     }
 }

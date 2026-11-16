@@ -7,9 +7,10 @@
 //! the live view holds, so the scrollback and the plain output show the same block.
 //!
 //! Bounds: a [`LoopRecord`] keeps the first row, the last row and the rows that the cadence of
-//! the kind picks ([`picked`]), at most [`MAX_KEPT`]; later picked rows are only counted. The
-//! rows kept are those [`final_rows`] would pick from the whole list, so the block does not
-//! change. A step holds at most `MAX_LOOPS` loops (see `view.rs`).
+//! the kind picks ([`picked`]), at most [`MAX_KEPT`]. When the list is full it is thinned in
+//! place (every second row goes) and the stride doubles, so later picked rows are kept one in
+//! `stride`: deterministic, bounded, and spread over the whole loop. Below the bound the rows
+//! kept are those [`final_rows`] would pick from the whole list. A step holds at most `MAX_LOOPS` loops (see `view.rs`).
 
 use sc_api::event::StepStatus;
 use sc_api::progress::{Change, Field, Kind, StopClass};
@@ -19,8 +20,8 @@ use crate::loopview::{
 };
 use crate::plain::{SEP, clean, fmt_fixed, status_glyph};
 
-/// The most rows a [`LoopRecord`] keeps besides its first and last row.
-pub const MAX_KEPT: usize = 65_536;
+/// The most rows a [`LoopRecord`] keeps, besides the last row. Memory is bounded by it.
+pub const MAX_KEPT: usize = 4_096;
 /// The indent of the final table and of its note.
 const INDENT: &str = "    ";
 /// The spaces between the parts of the result line after the command.
@@ -68,6 +69,12 @@ pub struct LoopRecord {
     last_kept: bool,
     total: usize,
     stop: Option<StopReason>,
+    /// The order of the stop among the stops of the step.
+    stop_seq: Option<u32>,
+    /// Keep one picked row in `stride`; doubles each time `kept` is thinned.
+    stride: u64,
+    /// Picked rows since the last kept one.
+    pending: u64,
 }
 
 impl LoopRecord {
@@ -82,6 +89,9 @@ impl LoopRecord {
             last_kept: true,
             total: 1,
             stop: None,
+            stop_seq: None,
+            stride: 1,
+            pending: 0,
         }
     }
 
@@ -100,7 +110,23 @@ impl LoopRecord {
     /// Adds a row.
     pub fn push(&mut self, row: Row) {
         self.total += 1;
-        let keep = self.kept.len() < MAX_KEPT && picked(self.kind, &row, self.kept.last());
+        let mut keep = false;
+        if picked(self.kind, &row, self.kept.last()) {
+            self.pending += 1;
+            if self.pending >= self.stride {
+                self.pending = 0;
+                if self.kept.len() >= MAX_KEPT {
+                    // Every second row goes, the first stays.
+                    let mut i = 0;
+                    self.kept.retain(|_| {
+                        i += 1;
+                        i % 2 == 1
+                    });
+                    self.stride *= 2;
+                }
+                keep = true;
+            }
+        }
         self.last = row.clone();
         self.last_kept = keep;
         if keep {
@@ -108,9 +134,16 @@ impl LoopRecord {
         }
     }
 
-    /// Closes the loop with this reason.
-    pub fn stop(&mut self, reason: StopReason) {
+    /// Closes the loop with this reason; `seq` is the order of the stop in the step.
+    pub fn stop(&mut self, reason: StopReason, seq: u32) {
         self.stop = Some(reason);
+        self.stop_seq = Some(seq);
+    }
+
+    /// The order of the stop in the step, `None` while the loop is open.
+    #[must_use]
+    pub fn stop_seq(&self) -> Option<u32> {
+        self.stop_seq
     }
 
     /// The outcome. `fallback` is the end of a loop that recorded no stop.
@@ -227,6 +260,7 @@ fn figure(field: &Field, before: f64, after: f64) -> Vec<Seg> {
 
 /// The end of the line: dim `18 iterations ·` and the stop reason in the colour of its class.
 fn end_segs(o: &Outcome) -> Vec<Seg> {
+    // The iterations are the iteration number of the last row, not the count of rows.
     let n = o.last.iter;
     let iterations = format!("{} iteration{}", fmt_fixed(f64::from(n), 0), plural(n));
     let (role, text) = match &o.end {
@@ -597,5 +631,39 @@ mod tests {
         assert_eq!(o.rows.first().unwrap().iter, 0);
         assert_eq!(o.rows.last().unwrap().iter, n);
         assert_eq!(o.rows.len(), crate::loopview::FINAL_ROWS);
+    }
+
+    #[test]
+    fn thinning_keeps_rows_from_the_whole_loop() {
+        static KIND: Kind = Kind {
+            cadence: Cadence {
+                every: 1,
+                headline_change: None,
+            },
+            ..REPAIR
+        };
+        assert_eq!(MAX_KEPT, 4096);
+        let n = u32::try_from(MAX_KEPT).unwrap() * 3;
+        let row = |iter| Row {
+            iter,
+            values: vec![0.0; 4],
+        };
+        let mut rec = LoopRecord::new(&KIND, row(0));
+        for iter in 1..n {
+            rec.push(row(iter));
+        }
+        assert!(rec.kept.len() <= MAX_KEPT, "{}", rec.kept.len());
+        let o = rec.finish(End::Open);
+        assert_eq!(o.total, n as usize);
+        let iters: Vec<u32> = o.rows.iter().map(|r| r.iter).collect();
+        assert_eq!(iters[0], 0);
+        assert_eq!(*iters.last().unwrap(), n - 1);
+        for third in 0..3 {
+            let (lo, hi) = (n / 3 * third, n / 3 * (third + 1));
+            assert!(
+                iters.iter().any(|i| (lo..hi).contains(i) && *i != 0),
+                "no row in the third {third}: {iters:?}"
+            );
+        }
     }
 }

@@ -267,7 +267,7 @@ pub fn history_lines_with(
             .map(|t| result_line(t, *status, *elapsed_ms))
             .into_iter()
             .collect(),
-        HistoryItem::FinalTable(_) => history_text(item, true)
+        HistoryItem::FinalTable(_) | HistoryItem::MoreLoops(_) => history_text(item, true)
             .into_iter()
             .map(|t| Line::styled(t, dim()))
             .collect(),
