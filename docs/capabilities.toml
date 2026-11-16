@@ -487,7 +487,7 @@ issues = [407, 877]
 note = "`place.trial` and the wire model `trial` of the synthesis timing provider: a floorplan of the whole hierarchy from the cell area (`synth.wire.*`), global placement at a coarse overflow stop under a work budget per cell (`synth.wire.work_per_cell`; the note `PLC0408` when the budget ends it), and die, rows, I/O pins and positions held in a placement overlay beside the design (no epoch, no `placed` fact); the timer reads the pin locations from the overlay and times each net on its Steiner tree. A refresh puts a new instance at the centroid of its fan-in. The defaults of the floorplan and the stop are proposed; the correlation gate against placed and routed slack does not set a default wire model yet. `cargo xtask bench ref-pnr` runs the OpenROAD floorplan, global placement, legalisation and detailed placement reference flow on a netlist and SDC that gate can compare against."
 
 [[capability]]
-area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+guide = "synthesis/elaboration#selectors"
 name = "Don't-care select arms, case merge and array write decode"
 need = "Take the other arm of a select where one arm is a don't care, build the merge of a case with distinct constant labels as an AND-OR of the hits over the distinct values, and decode the write position of an array like its read"
 reference = "none"
@@ -740,7 +740,7 @@ issues = [215]
 note = "`floorplan.tapcells`, sc-floorplan: checkerboard taps and end caps at row ends; rows cut by macros get no end caps at the cut"
 
 [[capability]]
-area = "Floorplanning"
+guide = "floorplanning/pads-and-bumps#pad-ring"
 name = "I/O cell roles of a library"
 need = "Know the pad, corner, filler, bond pad and bump cells of a library by role"
 reference = "pad"
@@ -749,7 +749,7 @@ issues = [1279]
 note = "`lib.io_cells` lists the I/O cells by role from the LEF pad, bump and corner subclasses and the Liberty pad attributes; roles no marker decides list their candidates; the sky130 and IHP I/O libraries are read unmodified"
 
 [[capability]]
-area = "Floorplanning"
+guide = "floorplanning/pads-and-bumps#pad-ring"
 name = "I/O ring rules"
 need = "Rules of a pad ring in the design: guides, position grid, pad ports, supply pads, cells and nets of the roles"
 reference = "pad"
