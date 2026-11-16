@@ -762,9 +762,9 @@ guide = "floorplanning/pads-and-bumps#pad-ring"
 name = "I/O pad ring"
 need = "Pad cells and bump planning"
 reference = "pad"
-status = "planned"
-issues = [233]
-note = "No pad cell placement"
+status = "done"
+issues = [233, 1284]
+note = "`floorplan.place_pads`, `floorplan.finish_io`, `floorplan.pin_check` and `floorplan.write_pin_rules`, sc-floorplan: the signal pads of the pad ports and the supply pads on guides from the I/O rule tables, corners, fill, bond pads, the supply connection by role and the terminal of each pad port on its pad, rerun after any pad change, and the checks of the ring; pad, corner, filler and terminal positions and orientations equal those of the reference pad test on the sky130 I/O cells"
 
 [[capability]]
 guide = "floorplanning/io-pins#pin-rules"

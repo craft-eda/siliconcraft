@@ -3,7 +3,14 @@ offset_um = 0.0
 
 [io_cells]
 corner = "sg13g2_Corner"
-fillers = ["sg13g2_Filler10000", "sg13g2_Filler4000", "sg13g2_Filler2000", "sg13g2_Filler1000", "sg13g2_Filler400", "sg13g2_Filler200"]
+fillers = [
+  "sg13g2_Filler10000",
+  "sg13g2_Filler4000",
+  "sg13g2_Filler2000",
+  "sg13g2_Filler1000",
+  "sg13g2_Filler400",
+  "sg13g2_Filler200",
+]
 core_power = "sg13g2_IOPadVdd"
 core_ground = "sg13g2_IOPadVss"
 

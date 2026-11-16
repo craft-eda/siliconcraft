@@ -168,7 +168,8 @@ fn turn(o: Orient, v: (i64, i64)) -> (i64, i64) {
 /// Two of the eight orientations do that: one turns the cell, one also mirrors it along the
 /// guide. The bottom and right guides take the turn, the top and left guides the mirror, as the
 /// reference gives the pads of its sky130 test: `S`, `E`, `FN` and `FE` for cells drawn with the
-/// bond pad on the north side [@openroad-pad]. The pad pin of such a cell is not in the middle
+/// bond pad on the north side (see the design page of the pin rules). The pad pin of such a cell
+/// is not in the middle
 /// (the `PAD` shape of `sky130_fd_io__top_gpiov2` is 2.885 um right of the middle), so the mirror
 /// moves the pin by twice that.
 pub(crate) fn orient_for(side: Side, guide: &str) -> (Orient, bool) {

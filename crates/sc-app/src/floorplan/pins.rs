@@ -722,7 +722,10 @@ pub struct PinCheckOut {
     pub violations: Vec<PinViolations>,
 }
 
-#[allow(clippy::trivially_copy_pass_by_ref, reason = "the signature serde asks for")]
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "the signature serde asks for"
+)]
 fn is_zero(n: &u64) -> bool {
     *n == 0
 }

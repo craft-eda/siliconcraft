@@ -16,11 +16,12 @@ A role comes only from a marker that decides it alone. A cell whose markers do n
 | LEF `CLASS ENDCAP` with `TOPLEFT`, `TOPRIGHT`, `BOTTOMLEFT` or `BOTTOMRIGHT` | corner |
 | LEF `CLASS PAD` or `PAD AREAIO` and Liberty `is_pad` on signal pins only | signal pad |
 | LEF `CLASS PAD` or `PAD AREAIO` and Liberty `is_pad` on supply pins only | supply pad |
-| LEF `CLASS PAD` or `PAD AREAIO` with no such marker | signal pad or supply pad |
+| LEF `CLASS PAD` or `PAD AREAIO` with signal and supply pins both marked `is_pad` | signal pad or supply pad |
+| LEF `CLASS PAD` or `PAD AREAIO` with no pin marked `is_pad` | signal pad, supply pad, corner, filler or break |
 | LEF `CLASS PAD SPACER` | corner, filler or break |
 | LEF `CLASS COVER` | bond pad |
 
-The last rows are not decided. The I/O steps take the cell from a rule file that names it; without a name they report the candidates. In the IHP kit the corner and the fillers are all `PAD SPACER`, and Liberty does not tell them apart: `is_filler_cell` is true on all of them. In the sky130 kit the fillers and the break cells are all `PAD SPACER`.
+The last rows are not decided. The I/O steps take the cell from a rule file that names it; without a name they report the candidates. In the IHP kit the corner and the fillers are all `PAD SPACER`, and Liberty does not tell them apart: `is_filler_cell` is true on all of them. In the sky130 kit the fillers and the break cells are all `PAD SPACER`. A pad with no pin marked `is_pad` is whatever the rule file says: the supply pads and the corner of the sky130 `fd_io` kit are class `PAD` and its Liberty file marks only the pad of the GPIO cell, so nothing tells them from a signal pad. A cell with no I/O marker at all (a filler slice drawn as `CLASS BLOCK`) can be named in `io_cells` for the corner, the fillers or the bond pad: the file decides its role, nothing in the library contradicts it.
 
 A supply pad lists the supply its `is_pad` pins provide. A Liberty `pg_pin` with `is_pad` is the rail itself. A Liberty `pin` with `is_pad` on a LEF power or ground pin decides no rail: its `related_power_pin` or `related_ground_pin` is kept as written, because the pinned sky130 files relate such a pin to another rail than its own. The domain of a rail is the I/O ring when the `pg_pin` is a supply of the same identity as one that an `is_pad` pin of a signal pad is powered from. The identity is the Liberty file, the `voltage_name` and the voltage that the `voltage_map` of that file gives it, never the pin name, which means a supply only inside its own cell. Two files of one build that both name a supply `VSS` give two supplies, so a pad of one file never gets its domain from a pad of the other. A `pg_pin` without a `voltage_name` and a voltage names no supply. No marker puts a rail in the core, so any other rail has no domain and lists both candidates. A supply pad with no Liberty file lists its power and ground pins as candidates.
 

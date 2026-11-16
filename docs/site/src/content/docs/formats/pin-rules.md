@@ -5,11 +5,11 @@ description: The TOML file of I/O pin rules and I/O ring rules that floorplan.pi
 
 ## Read and written
 
-`floorplan.pin_rules` reads a pin rule file and stores its rules, the pin rules and the I/O ring rules, in the design (the `pin_rules` checkpoint section), replacing the rules stored before. Nothing writes the file; the rules travel in the checkpoint. The format is our own. The reader is `sc_pins::file` and the rule model is on the [pin rules](/design/floorplan/pin-rules/) design page.
+`floorplan.pin_rules` reads a pin rule file and stores its rules, the pin rules and the I/O ring rules, in the design (the `pin_rules` checkpoint section), replacing the rules stored before. `floorplan.write_pin_rules` writes the stored rules back, with the pads and the pins at the positions they have. The format is our own. The reader is `sc_pins::file`, the writer `sc_pins::write`, and the rule model is on the [pin rules](/design/floorplan/pin-rules/) design page.
 
 ## Round trip
 
-None: there is no writer. A checkpoint keeps the rules as they were set, with ports by name and intervals and positions in DBU.
+The writer gives a file that reads back to the same positions. It writes the stored geometry, groups, regions, mirrors, exclusions and layer rules as they are; every pad of the ring as a pad at an absolute position (`io_pad`, and `io_supply` with `at_um`), which carries its order and position and replaces the `io_group` tables and the `after` places; the `io`, `io_cells` and `io_supply_nets` tables as stored; and every pin on the pin boundary whose port no `region` holds as a `region` of one database unit at its position, with a `layer` table when the port has none. Reading the file and running `floorplan.place_pads` and `floorplan.place_pins` puts every pad and pin where it was, and writing again gives the same text. A checkpoint keeps the rules as they were set, with ports by name and intervals and positions in DBU.
 
 ## Form
 
@@ -46,8 +46,9 @@ The library's supply domain of a pad is a hint. `io_supply_nets` and `io_supply`
 |---|---|---|---|---|
 | `io` (one) | `offset_um` | number, 0 or more | yes | The die edge to the outer edge of the I/O cells, for every guide. |
 | | `slot_um` | number above 0 | no | The position grid. Not given: the width of the site that the pads name, else the width of the narrowest filler (note `PIN0058`), else an error (`PIN0057`). A multiple of the derived grid, else `PIN0059`. |
-| `io_cells` (one) | `corner`, `bond_pad`, `core_power`, `core_ground`, `io_power`, `io_ground` | cell name | where the library leaves the role ambiguous | Names the cell for a role. The cell must be an I/O cell whose role (decided, or one of its candidates) is that role. |
+| `io_cells` (one) | `corner`, `bond_pad`, `core_power`, `core_ground`, `io_power`, `io_ground` | cell name | where the library leaves the role ambiguous | Names the cell for a role. The cell must be an I/O cell whose role (decided, or one of its candidates) is that role. A cell with no I/O marker at all (a filler slice drawn as a block) may be named for `corner`, `bond_pad` or `fillers`: the file decides its role. A `PAD` cell with no pad pin has every role of a pad cell, corner, filler and break among its candidates. |
 | | `fillers` | list of cell names | no | The fillers, none twice. |
+| | `bond_side` | `"north"`, `"south"`, `"east"` or `"west"` | no | The side of the drawn pad cell that holds the bond pad, for the supply pads whose Liberty file marks no pad pin. Without it the side is where the shapes of all their pins lie, and `FLP0093` when that is no one side. A signal pad and a supply pad with a marked pad pin are not changed by it. |
 | `io_supply_nets` (one) | `core_power`, `core_ground`, `io_power`, `io_ground` | net name | for each role an `io_supply` uses | The net that pads of the role feed. A power and a ground role cannot share a net; two roles of one kind can. |
 | `io_group` (any) | `name` | string | yes | A name of its own among the I/O groups. |
 | | `guide` | guide name | yes | The guide the pads sit on. |
@@ -62,23 +63,63 @@ The library's supply domain of a pad is a hint. `io_supply_nets` and `io_supply`
 | | `guide` | guide name | yes | The guide. |
 | | `after`, `at_um` | pad port or supply pad name, or number | exactly one | The place: directly after that pad (a port of an ordered group, an `io_pad`, or another `io_supply`, on the same guide, followed by one supply pad only), or an absolute position. |
 
-Positions (`at_um`, `from_um`, `to_um`, `pitch_um`) are multiples of the position grid, and so are the widths of the named corner, filler and supply pad cells. A supply role that an `io_supply` uses and `io_cells` does not name takes the one supply pad whose Liberty supplies decide it, when no other pad could fill the role; with several decided pads, or with any LEF-only candidate besides, the file must name the cell (`PIN0063`).
+Positions (`at_um`, `from_um`, `to_um`) are on the position grid, `pitch_um` and the widths of the named corner, filler and supply pad cells are multiples of it. The grid of a guide starts at the inner edge of the corner at the start of the guide: where the ring has a corner there (the guide and the guide before it both have rules, and one corner cell is named in `io_cells` or decided by the library) a position minus the extent of that corner along the guide is a multiple of the grid (`PIN0060`), the interval of a group that gives no `from_um` or `to_um` is the guide between its corners, and `packed` starts at the corner. Without a corner the grid starts at the start of the guide. A supply role that an `io_supply` uses and `io_cells` does not name takes the one supply pad whose Liberty supplies decide it, when no other pad could fill the role; with several decided pads, or with any LEF-only candidate besides, the file must name the cell (`PIN0063`).
 
 ### Placing the pads (`floorplan.place_pads`)
 
 `floorplan.place_pads` places the signal pads of the pad ports and creates the supply pads of the `io_supply` rows. All placed pads are fixed. A pad port is found from the netlist: the net of the port reaches the outer pin of a signal pad instance of the top module. The outer pin is the only pin that Liberty marks `is_pad` (supply pins aside), else the only signal pin of the cell; anything else is `FLP0082`.
 
-- **Guides.** `bottom`, `right`, `top` and `left` are full sides of the die, the pad edge at `offset_um` inside the die edge. A position is the distance in microns along the guide from its start, counter-clockwise: the bottom guide from the lower-left corner to the right, the right guide from the lower-right corner up, the top guide from the upper-right corner to the left, the left guide from the upper-left corner down. It names the end of the pad that is nearest to the start. (The intervals of the pin tables above are measured from the lower-left corner on every edge; the I/O positions follow the guide.) Corner cells are not reserved: leave room with `from_um` or `at_um`.
+- **Guides.** `bottom`, `right`, `top` and `left` are full sides of the die, the pad edge at `offset_um` inside the die edge. A position is the distance in microns along the guide from its start, counter-clockwise: the bottom guide from the lower-left corner to the right, the right guide from the lower-right corner up, the top guide from the upper-right corner to the left, the left guide from the upper-left corner down. It names the end of the pad that is nearest to the start. (The intervals of the pin tables above are measured from the lower-left corner on every edge; the I/O positions follow the guide.) Corner squares are reserved by the finish ([Finishing the ring](#finishing-the-ring-floorplanfinish_io)), not by the placement.
 - **Order of placement.** Pads at absolute positions (`io_pad`, `io_supply` with `at_um`) first, then each group in the order of its list. `even` spreads the free length of the interval into equal gaps before, between and after the pads (each position rounded down to the grid, never before the end of the pad before it), `packed` places pads from the start of the interval with no gap (the next grid position after the previous pad), `pitch` places pad `k` at `from_um + k * pitch_um`. A group needs `ordered = true` (`FLP0084`).
 - **`after`.** A supply pad after a pad (a port of a group, an `io_pad`, or another supply pad) goes at the next grid position after the end of that pad, so it abuts the pad when the pad ends on the grid. The pad and the supply pads that follow it are one unit: a group spreads units, so a supply pad is never between the unit and its next pad by the spacing.
-- **Orientation.** A pad is turned, without mirroring, so that its bond pad faces the die edge. The side of the drawn cell that holds the bond pad is where the shapes of its pad pin lie (the pins Liberty marks `is_pad`, else the outer pin of a signal pad, else every pin of a supply pad); a box in the middle is `FLP0093`. For a cell drawn with the bond pad on the north side (the `sky130_ef_io` pads) that is `S` on the bottom guide, `E` on the right, `N` on the top and `W` on the left; a cell drawn the other way is turned the other way.
+- **Orientation.** A pad is turned so that its bond pad faces the die edge; on the top and left guides it is also mirrored along the guide, as the reference does [@openroad-pad]. The side of the drawn cell that holds the bond pad is where the shapes of its pad pin lie (the pins Liberty marks `is_pad`, else the outer pin of a signal pad, else every pin of a supply pad); a box in the middle is `FLP0093`. For a cell drawn with the bond pad on the north side (the `sky130_fd_io` and `sky130_ef_io` pads) that is `S` on the bottom guide, `E` on the right, `FN` on the top and `FE` on the left; a cell drawn the other way is turned and mirrored the other way. Of the two orientations that put the bond pad on the die edge, the bottom and right guides take the rotation and the top and left guides the mirror.
 - **Supply pads.** One instance per row, named by the row, of the cell of its role (named in `io_cells`, else the single pad the library decides; checked again, `PIN0051`, `PIN0052`, `PIN0054`, `PIN0063`). The pin rule record lists the instances the I/O steps made with their cell, and an instance on the list with that cell is the pad of the row of its name: a second run moves it instead of making it again, a row that is gone from the file loses its pad on the next run, and reading the same file again does not count it as taken. A same-named instance that the steps did not make, or whose cell is not the recorded one, is `PIN0050`, checked again at placement. The supply pins of the new instances are connected to nothing.
 - **Checks against the netlist.** A stored rule whose port is gone is `PIN0009`. A rule for a port without a pad is `FLP0080`, a pad port without a rule `FLP0081` (no automatic order is built).
 - **Fit.** The pads of a group beyond its interval are `FLP0085` with the length needed and available, overlapping pads `FLP0086`, a pad outside the guide `FLP0087`. `require = "report"` leaves such a guide as it is, places the others and gives one note `FLP0088`.
 
 | Code | Meaning |
 |---|---|
-| `FLP0080` to `FLP0093` | The codes of `floorplan.place_pads`; see the code reference. |
+| `FLP0080` to `FLP0097` | The codes of `floorplan.place_pads`; see the code reference. |
+
+### Finishing the ring (`floorplan.finish_io`)
+
+`floorplan.finish_io` completes the ring from the pads as they are placed and can be run again after any pad change. Parameters `fill`, `corners`, `bond_pads` and `connect` are all true when not given (note `FLP0121`).
+
+- **What it removes.** The pin rule record lists what the I/O steps made, each entry with its kind (supply pad, corner, filler, bond pad, terminal). The finish deletes the corners, fillers and bond pads that are listed and still have the listed cell, and the pins of every pad port, then builds again; `floorplan.place_pads` replaces only its own supply pads and leaves the other kinds alone, so after moving a pad the finish is run again. An instance with the name of a cell the finish makes that it did not make is `FLP0106`.
+- **Runs.** A run is a maximal chain of I/O cells that abut (they share an edge of positive length). A full ring is one run, pads on two opposite sides are two runs. The step reports the number of runs; the checks and the supply connection of a run are by cell.
+- **Corners.** A corner cell goes where two guides that have pads meet. The cell is `io_cells corner`, else the one corner the library decides (`FLP0101`). It is turned so that the two sides on which it abuts its neighbours face the two guides: the sides come from its LEF corner subclass (`ENDCAP BOTTOMLEFT` abuts east and north, and so on), else they are the two sides whose edges carry pin shapes (`FLP0102`). The orientation is one of `N`, `S`, `FN` and `FS`, so the cell keeps its width and height at every corner. A pad that overlaps a corner square is `FLP0100`.
+- **Fill.** Each guide that has pads is filled from its start to its end, between the corners where it has them, from the first gap to the last, with the fillers of `io_cells fillers` (else the fillers the library decides, `FLP0103`), the widest filler first. A gap that does not fill exactly is `FLP0104` with its position along the guide and its length. A filler is turned like a pad drawn with the bond pad on the north side.
+- **Bond pads.** With `io_cells bond_pad` named, one bond pad goes on each signal pad, its box centred on the pad pin (rounded down), turned like the pad, with its pin on the net of the pad pin. Without a name no bond pad is made (note `FLP0119`).
+- **Supply connection.** The supply pin of a role is the Liberty pad pin of the polarity of the role on the pad cell the role uses, else its only LEF pin of that use; with none or several it is `FLP0107`. Every pin of that name on a pad, corner or filler of the ring is connected to the net of the role in `io_supply_nets`; a net the top module does not have is made (note `FLP0109`), and a pin that is on another net is `FLP0108`.
+- **Terminals.** The terminal of a pad port is a fixed I/O pin on the largest shape of its pad pin, or of its bond pad: the location is the centre of the shape rounded down, the shape is relative to it, the layer is that of the shape (`FLP0118` without a shape). The pins the port had on the die edge are deleted, and `floorplan.place_pins` leaves pad ports alone.
+- **Cell names.** `io_corner_<corner>` (`bottom_right`, `right_top`, `top_left`, `left_bottom`), `io_fill_<guide>_<position in DBU>` and `io_bond_<pad instance>`.
+
+A pad that is not placed or made is `FLP0098`, one that is off its guide `FLP0099`, two that overlap `FLP0105`.
+
+### Checking the ring (`floorplan.pin_check`)
+
+With I/O rules stored, `floorplan.pin_check` also checks the ring, one code per kind, with `require = "clean"` (an error for each kind) or `"report"` (the note `FLP0120`).
+
+| Code | Violation |
+|---|---|
+| `FLP0080` | A port with an I/O rule has no pad. |
+| `FLP0081` | A pad port has no I/O rule. |
+| `FLP0099` | A pad, corner or filler is not placed, off its guide, outside it, or (a pad) off the position grid. |
+| `FLP0105` | Two I/O cells overlap. |
+| `FLP0110` | A guide that has fillers has a gap between its corners. |
+| `FLP0111` | Two cells touch along a stretch shorter than the shorter cell is deep. |
+| `FLP0112` | A supply pin of the ring is not on the net of its role. |
+| `FLP0113` | A run has no supply pad for a role that the pins of its cells need. |
+| `FLP0114` | An ordered group is out of order, or a pad is outside the interval of its group. |
+| `FLP0115` | The terminal of a pad port is not inside a shape of its pad (or bond pad). |
+| `FLP0116` | A signal pad instance has no pad port. |
+| `FLP0117` | Note: a port has no pad on a chip with pads. |
+
+A pad port has no pin on the pin boundary, so the pin check does not count it as missing a pin.
+
+| Code | Meaning |
+|---|---|
+| `FLP0098` to `FLP0121` | The codes of `floorplan.finish_io` and of the ring checks; see the code reference. |
 
 The `geometry` table replaces the pin geometry that `floorplan.init` stored; without it the stored geometry stays. `floorplan.init` stores its own geometry again when it runs after the rules.
 
@@ -98,12 +139,12 @@ The `geometry` table replaces the pin geometry that `floorplan.init` stored; wit
 | `PIN0016` | With a die: an interval with fewer slots (on the layers its ports may use, without the excluded intervals) than ports. |
 | `PIN0044` | An I/O table and no `io` table. |
 | `PIN0045` | A guide name that is not a guide; the message lists them. |
-| `PIN0046` | An I/O value out of range or a malformed entry: an offset, grid, position or pitch that is not a finite whole number of DBU, below 0 or reversed, an empty or repeated name, a group without ports, `pitch_um` and `spacing` that do not go together, an `io_supply` with both or neither of `after` and `at_um`, an `io_pad` that matches more than one port, empty or repeated `fillers`, an empty net name. |
+| `PIN0046` | An I/O value out of range or a malformed entry: an offset, grid, position or pitch that is not a finite whole number of DBU, below 0 or reversed, an empty or repeated name, a group without ports, `pitch_um` and `spacing` that do not go together, an `io_supply` with both or neither of `after` and `at_um`, an `io_pad` that matches more than one port, empty or repeated `fillers`, an empty net name, a `bond_side` that is not a side. |
 | `PIN0047` | An `after` that names the supply pad itself, an unknown name, a pad on another guide, a port of an unordered group, a pad that another supply pad already follows, or a chain that leads back. |
 | `PIN0048` | A pad port in two I/O rules. |
 | `PIN0049` | A pad port that is also in a `group`, `region`, `mirror` or `layer` table. |
 | `PIN0050` | A supply pad with the name of an instance of the top module that the I/O steps did not make. |
-| `PIN0051` | An `io_cells` name that is not an I/O cell of the library set. |
+| `PIN0051` | An `io_cells` name that no library has, or a supply pad that is not an I/O cell (a cell with no I/O marker may be named for the corner, the fillers and the bond pad). |
 | `PIN0052` | An `io_cells` name whose role is not the named one: decided as another role, not among its candidates, or without a pin of the polarity. The message gives both. |
 | `PIN0053` | Warning: `io_cells` names a cell as a core supply pad and the library puts its supplies of that polarity in the I/O ring. The rule file decides; the message names both. |
 | `PIN0054` | A role an `io_supply` uses, no cell named in `io_cells`, and no supply pad in the library that could fill it. |
@@ -112,7 +153,7 @@ The `geometry` table replaces the pin geometry that `floorplan.init` stored; wit
 | `PIN0057` | No position grid: no site, no filler and no `slot_um`, or pads on sites of different widths and no `slot_um`. |
 | `PIN0058` | Note: the grid is the width of the narrowest filler. |
 | `PIN0059` | A `slot_um` that is not a multiple of the width of every pad site (or of the narrowest filler when the pads name no site). |
-| `PIN0060` | A pad position, pitch, or interval start or end that is not a multiple of the grid. |
+| `PIN0060` | A pitch that is not a multiple of the grid, or a pad position, or an interval start or end, that is not on the grid that starts at the inner edge of the start corner of its guide. |
 | `PIN0061` | A supply pad with the name of a pad port. |
 | `PIN0062` | A library with a database unit that cannot convert microns (a fault of the library). |
 | `PIN0063` | A role an `io_supply` uses, no cell named in `io_cells`, and several supply pads that fit, or only pads with no Liberty supplies (a LEF power or ground pin is no proof of one role). The message lists them. |
