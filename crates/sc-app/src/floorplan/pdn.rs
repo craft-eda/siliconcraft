@@ -593,7 +593,7 @@ impl Command<Ctx> for PdnPlanCmd {
             "Stores the plan of the power grid: patterns (geometry only) and strategies (a pattern bound to supply nets, a region, via rules and blockages). `floorplan.pdn` builds it.\n\n\
             A `rails` pattern runs one rail per row and supply pin along the rows, as wide as the cells' rail pins, on `layer` (not given: the lowest routing layer of the cells' rail pins); `pin_layer` takes the position and width from the pins on another layer, for follow pins on a layer the cells have no pins on. A `straps` pattern has a layer, a direction, a width, the gap between the straps of one group, a pitch between groups and the offset from the region edge to the centre of the first strap. A `ring` pattern is the sides of a core ring along one direction on one layer: one band per net round the region (not given: the core), the first net of the strategy innermost, `offset_um` from the region edge to the inner edge of the first band and `spacing_um` between the bands of two nets; the other direction is a second pattern on its layer, and each carries the width of the other in `cross_width_um` so the corners close. A `pad_straps` pattern has a layer and a width: it straps each core supply pad (the supply pads of the role core power or core ground of the I/O rules) from a shape of its pin on that layer, on the side that faces the core, to the far edge of the band of its net on that side. Build the ring strategies before the strategies of straps, so the straps run to the ring, and before the pad straps. No value of a ring or of pad straps has a default. A strategy names its nets (not given: every supply net), a region (not given: the core), the via rule of a layer pair (not given: the first generate rule of the library for the pair) and blockages.\n\n\
             `connects` lists the pairs of layers to connect. Not given, every crossing of two shapes of one net on different layers gets a stack of vias. Given, only the listed pairs do, and two parallel shapes of a listed pair that overlap get one via along the overlap. `via_arrays` gives vias by their numbers (cut size, cut pitch, rows, columns, enclosures) for a layer pair that has no generate rule that fits; such a via replaces the rule in every stack.\n\n\
-            With no patterns and no strategies, the plan is the default plan of the `pdn` knobs: rails, vertical and horizontal straps on the layers of `pdn.layers` (note `FLP0035`). The knob defaults are the sky130 high-density plan of the open reference flow. A plan that breaks a rule is `FLP0022`; changing the plan while strategies are built is `FLP0024`.",
+            With no patterns and no strategies, the plan is the default plan of the `pdn` knobs: rails, vertical and horizontal straps on the layers of `pdn.layers` (note `FLP0035`). The knob defaults are the sky130 high-density plan of the open reference flow. The ring strategies must come in pairs, one for each axis on one region, with the same nets in the same order, offset and spacing, and each with the width of the other as `cross_width` (`FLP0150`). A plan that breaks a rule is `FLP0022`; changing the plan while strategies are built is `FLP0024`.",
         )
         .with_examples(const { &[
             Example::flow("Store the default plan", 
@@ -624,7 +624,7 @@ params = {}
 "#),
         ]})
         .with_see_also(&["floorplan.supply_nets", "floorplan.pdn"])
-        .with_diagnostics(&["FLP0022", "FLP0023", "FLP0024", "FLP0035"])
+        .with_diagnostics(&["FLP0022", "FLP0023", "FLP0024", "FLP0035", "FLP0150"])
         .with_undoable(true)
         .with_plain_strings(&[
             "patterns[].name",
@@ -792,7 +792,7 @@ impl Command<Ctx> for PdnCmd {
             "Builds the strategies of the power grid plan as special wiring and commits once.\n\n\
             Rails run along every row at the position and width of the cells' rail pins (shape `FOLLOWPIN`); straps repeat every pitch inside the region in net order (shape `STRIPE`). Where a horizontal and a vertical shape of one net on different layers cross, a via is made between each pair of adjacent routing layers between them, centred in the overlap: a stacked via. Each via is the via array of the plan for its layer pair, or else comes from a generate via rule of the library with as many cuts as fit. A plan with `connects` connects only those pairs, and parallel shapes of such a pair that overlap get a via along the overlap. Shapes stop at routing blockages, at the blockages of the strategy and at the shapes of placed macros; a crossing with a blockage on a layer of its stack gets no via (note `FLP0037`), so does a crossing that overlaps too little for one cut (note `FLP0042`), and so does a crossing where a via array of the plan leaves a wire it lands on (note `FLP0055`). Straps run over the rails of their nets that cross the region edge. The segments and vias are `FIXED`. What each strategy built is recorded under its name, so `floorplan.pdn_remove` can remove it.\n\n\
             `strategies` names the strategies to build; empty builds every strategy that is not built. A strategy that is unknown or built is `FLP0025`. With `replace`, the strategies named (all of the plan when none) are built again: a built one is removed first, in the same transaction, so rerunning replaces the ring and the pad straps; a failed run changes nothing.\n\n\
-            A ring band that leaves the die is `FLP0133`, one that a blockage cuts or a cell overlaps `FLP0134`. Pad straps need core supply pads (`FLP0135`), a pin of the pad on the net of its role (`FLP0136`), a pin shape on the layer that reaches the core side and is wide enough (`FLP0137`), a ring band of the net on the side of the pad (`FLP0138`) and a path free of blockages and of shapes of other nets (`FLP0139`).",
+            A ring band that leaves the die is `FLP0133`, one that a blockage or a macro shape cuts `FLP0134`, one that overlaps a shape of an I/O cell on its layer `FLP0147`. Pad straps need core supply pads (`FLP0135`), a pin shape of the pad on the net of its role, on the layer, that reaches the core side and is wide enough (`FLP0137`), a ring band of the net on the side of the pad (`FLP0138`) and a path free of blockages and macro shapes (`FLP0139`). Any shape a strategy builds that overlaps a special shape of another net on its layer is `FLP0144` (a strap that runs to a ring band of another net on its own layer, say), and a via stack whose metal on a layer it passes meets a shape of another net is `FLP0145`; both refuse the build.",
         )
         .with_examples(const { &[Example::flow("Build the default sky130 grid", 
             r#"[[step]]
@@ -862,7 +862,7 @@ command = "floorplan.pdn"
 params = { strategies = ["ring_v", "ring_h"], replace = true }
 "#)]})
         .with_see_also(&["floorplan.pdn_plan", "floorplan.pdn_check", "floorplan.pdn_remove"])
-        .with_diagnostics(&["FLP0025", "FLP0026", "FLP0027", "FLP0036", "FLP0037", "FLP0039", "FLP0040", "FLP0042", "FLP0055", "FLP0133", "FLP0134", "FLP0135", "FLP0136", "FLP0137", "FLP0138", "FLP0139"])
+        .with_diagnostics(&["FLP0025", "FLP0026", "FLP0027", "FLP0036", "FLP0037", "FLP0039", "FLP0040", "FLP0042", "FLP0055", "FLP0133", "FLP0134", "FLP0135", "FLP0137", "FLP0138", "FLP0139", "FLP0144", "FLP0145", "FLP0147"])
         .with_phases(&["plan", "straps", "vias", "commit"])
         .with_undoable(true)
         .with_plain_strings(&["strategies"])
@@ -1016,12 +1016,24 @@ pub struct PdnCheckOut {
     pub unreached_pad_list: Vec<String>,
     /// Straps from the ring to pads, checked.
     pub pad_straps: u64,
-    /// Of them, those that touch no pad pin of their net or are not one piece with the ring.
+    /// Of them, those that touch no pad pin of their net.
     pub open_straps: u64,
-    /// Nets with a core ring, checked.
+    /// The first of them as `net layer (x, y)`.
+    pub open_strap_list: Vec<String>,
+    /// Of the straps, those not in one piece with a band of the ring of their net.
+    pub loose_straps: u64,
+    /// The first of them as `net layer (x, y)`.
+    pub loose_strap_list: Vec<String>,
+    /// Core rings (one net and one region), checked.
     pub rings: u64,
-    /// The rings that do not close, with what is missing.
+    /// The rings with a side missing or cut, with what is missing.
     pub open_rings: Vec<String>,
+    /// The rings whose bands are not one piece, with the corner.
+    pub ring_pieces: Vec<String>,
+    /// Pairs of special shapes or via metal of different nets that overlap or touch on a layer.
+    pub shorts: u64,
+    /// The first pairs as `net and net, layer (x, y)`.
+    pub short_list: Vec<String>,
     /// The core supply roles whose net is no supply net of the polarity of the role.
     pub polarity: Vec<String>,
 }
@@ -1048,7 +1060,7 @@ impl Command<Ctx> for PdnCheckCmd {
         )
         .with_description(
             "Checks the special wiring of the supply nets.\n\n\
-            A PG pin of a placed instance with a shape on a routing layer must touch a shape of its supply net on that layer (`FLP0028`); pins without such a shape (well and substrate pins) and the PG pins of placed macros (there is no macro connection pattern) are not checked. A horizontal and a vertical shape of one net on different layers that overlap must have a via of the net inside the overlap between each pair of adjacent routing layers between them, unless a blockage or a macro shape covers a layer of the stack (`FLP0029`). The wires of each net must be one piece: wires that touch on a layer and vias whose metal touches them join, and every piece but the largest is floating (`FLP0030`). Every special via must touch a wire or another via of the net on both its layers and reach a wire (`FLP0053`). With a core ring and I/O rules: the net of the role core power must be a power net and that of core ground a ground net (`FLP0143`), the bands of the ring of a net must be four sides in one piece (`FLP0142`), each pad strap must touch a pin shape of a core supply pad of its net and be one piece with the ring (`FLP0141`), and the pin of each core supply pad must touch a shape in the largest piece of its net, the core grid (`FLP0140`). The nets of the I/O ring (`io_ring_nets` that are no supply net of the grid) are not counted: their rails are the pad cells themselves, checked by `floorplan.pin_check`. A plan with `connects` requires vias only at the crossings of those pairs. The design rules of the shapes are the work of `route.check`.\n\n\
+            A PG pin of a placed instance with a shape on a routing layer must touch a shape of its supply net on that layer (`FLP0028`); pins without such a shape (well and substrate pins) and the PG pins of placed macros (there is no macro connection pattern) are not checked. A horizontal and a vertical shape of one net on different layers that overlap must have a via of the net inside the overlap between each pair of adjacent routing layers between them, unless a blockage or a macro shape covers a layer of the stack (`FLP0029`). The wires of each net must be one piece: wires that touch on a layer and vias whose metal touches them join, and every piece but the largest is floating (`FLP0030`). Every special via must touch a wire or another via of the net on both its layers and reach a wire (`FLP0053`). With a core ring and I/O rules: the net of the role core power must be a power net and that of core ground a ground net (`FLP0143`), each core ring (one net and one region) must have four sides, each one band over the whole ring (`FLP0142`), and be one piece over its own bands and the vias at their overlaps (`FLP0149`), each pad strap must touch a pin shape of a core supply pad of its net (`FLP0141`) and be in one piece with a ring band of its net (`FLP0148`), and the pin of each core supply pad must touch a shape in the largest piece of its net, the core grid (`FLP0140`). The nets of the I/O ring (`io_ring_nets` that are no supply net of the grid) are not counted: their rails are the pad cells themselves, checked by `floorplan.pin_check`. A plan with `connects` requires vias only at the crossings of those pairs. The special shapes and the metal of the special vias of different nets that overlap or touch on a layer are a short (`FLP0146`), found by the design rule engine over the shapes in the design. The pins of pad cells are left out of the PG pin check when the design has I/O rules, because `floorplan.pin_check` and the pad check cover them. The design rules of the shapes are the work of `route.check`.\n\n\
             `require` is `clean` or `report`. With `clean`, each kind of finding is one error with its count and the first ones. With `report`, one note `FLP0038` gives the counts, one note `FLP0054` lists the first floating shapes, crossings without a via and unconnected vias, and the step succeeds. The output has the same counts and lists. It changes nothing.",
         )
         .with_examples(const { &[Example::flow("Check the default sky130 grid", 
@@ -1088,7 +1100,7 @@ command = "floorplan.pdn_check"
 params = { require = "report" }
 "#)]})
         .with_see_also(&["floorplan.pdn"])
-        .with_diagnostics(&["FLP0023", "FLP0028", "FLP0029", "FLP0030", "FLP0038", "FLP0053", "FLP0054", "FLP0140", "FLP0141", "FLP0142", "FLP0143"])
+        .with_diagnostics(&["FLP0023", "FLP0028", "FLP0029", "FLP0030", "FLP0038", "FLP0053", "FLP0054", "FLP0140", "FLP0141", "FLP0142", "FLP0143", "FLP0146", "FLP0148", "FLP0149"])
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Floorplan], &[], &[])
     }
 
@@ -1115,7 +1127,7 @@ params = { require = "report" }
                     ctx.env.emit(Diagnostic::new(
                         CHECK_REPORT,
                         format!(
-                            "power grid: {} of {} pins do not reach it, {} of {} crossings have no via, {floating} shapes are floating, {} of {} core supply pads do not reach it, {} of {} pad straps are open, {} of {} core rings do not close, {} supply roles have the wrong polarity",
+                            "power grid: {} of {} pins do not reach it, {} of {} crossings have no via, {floating} shapes are floating, {} of {} core supply pads do not reach it, {} of {} pad straps touch no pin, {} are off the ring, {} of {} core rings have a side missing, {} are in pieces, {} shorts, {} supply roles have the wrong polarity",
                             rep.unreached,
                             rep.pins,
                             rep.missing,
@@ -1124,8 +1136,11 @@ params = { require = "report" }
                             rep.pads,
                             rep.open_straps,
                             rep.pad_straps,
+                            rep.loose_straps,
                             rep.open_ring_list.len(),
                             rep.rings,
+                            rep.ring_pieces_list.len(),
+                            rep.shorts,
                             rep.polarity_list.len()
                         ),
                     ));
@@ -1153,8 +1168,14 @@ params = { require = "report" }
             unreached_pad_list: rep.unreached_pad_list,
             pad_straps: rep.pad_straps,
             open_straps: rep.open_straps,
+            open_strap_list: rep.open_strap_list,
+            loose_straps: rep.loose_straps,
+            loose_strap_list: rep.loose_strap_list,
             rings: rep.rings,
             open_rings: rep.open_ring_list,
+            ring_pieces: rep.ring_pieces_list,
+            shorts: rep.shorts,
+            short_list: rep.short_list,
             polarity: rep.polarity_list,
         })
     }

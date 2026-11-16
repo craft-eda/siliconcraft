@@ -35,6 +35,18 @@ use super::plan::next_routing;
 use super::supply::{LISTED, PinSupplies, top_cells, top_net};
 use crate::codes;
 
+/// A core ring: its net and its region (`None` is the core).
+type RingKey = (u32, Option<(i32, i32, i32, i32)>);
+
+/// The root of `x` in a parent list, shortening the path.
+fn find(p: &mut [usize], mut x: usize) -> usize {
+    while p[x] != x {
+        p[x] = p[p[x]];
+        x = p[x];
+    }
+    x
+}
+
 /// The instances of one task of the pin check.
 const PIN_CHUNK: usize = 4096;
 
@@ -77,14 +89,25 @@ pub struct CheckReport {
     pub unreached_pad_list: Vec<String>,
     /// Straps from the ring to pads, checked.
     pub pad_straps: u64,
-    /// Of them, those that touch no pad pin of their net or are not one piece with the ring.
+    /// Of them, those that touch no pad pin of their net.
     pub open_straps: u64,
-    /// The first open straps as `net layer (x, y)`.
+    /// The first of them as `net layer (x, y)`.
     pub open_strap_list: Vec<String>,
-    /// Nets with a core ring, checked.
+    /// Of them, those not in one piece with a band of the ring of their net.
+    pub loose_straps: u64,
+    /// The first of them as `net layer (x, y)`.
+    pub loose_strap_list: Vec<String>,
+    /// Core rings (one net and one region), checked.
     pub rings: u64,
-    /// Of them, the rings that do not close, with what is missing.
+    /// Of them, those with a side missing or cut, with what is missing.
     pub open_ring_list: Vec<String>,
+    /// Of them, those whose bands are not one piece, with the corner.
+    pub ring_pieces_list: Vec<String>,
+    /// Pairs of special shapes or via metal of different nets that overlap or touch on a layer.
+    pub shorts: u64,
+    /// The first pairs as `net and net, layer (x, y)`.
+    pub short_list: Vec<String>,
+
     /// The core supply roles whose net is no supply net of the polarity of the role.
     pub polarity_list: Vec<String>,
 }
@@ -98,7 +121,10 @@ impl CheckReport {
             && self.unconnected_vias == 0
             && self.unreached_pads == 0
             && self.open_straps == 0
+            && self.loose_straps == 0
+            && self.shorts == 0
             && self.open_ring_list.is_empty()
+            && self.ring_pieces_list.is_empty()
             && self.polarity_list.is_empty()
             && self.floating.values().all(|&n| n == 0)
     }
@@ -106,6 +132,7 @@ impl CheckReport {
     /// The errors of the report: `FLP0028`, `FLP0029`, `FLP0030`, `FLP0053`, one per kind that
     /// has a finding.
     #[must_use]
+    #[allow(clippy::too_many_lines, reason = "one error per kind of finding")]
     pub fn errors(&self) -> Vec<Diagnostic> {
         let mut out = Vec::new();
         if self.unreached > 0 {
@@ -159,14 +186,35 @@ impl CheckReport {
                 ),
             ));
         }
+        if self.shorts > 0 {
+            out.push(Diagnostic::new(
+                codes::SHORT,
+                format!(
+                    "{} pairs of special shapes or via metal of different nets overlap or touch, for example {}",
+                    self.shorts,
+                    self.short_list.join(", ")
+                ),
+            ));
+        }
         if !self.open_ring_list.is_empty() {
             out.push(Diagnostic::new(
                 codes::RING_OPEN,
                 format!(
-                    "{} of {} core rings do not close: {}",
+                    "{} of {} core rings have a side missing or cut: {}",
                     self.open_ring_list.len(),
                     self.rings,
                     self.open_ring_list.join("; ")
+                ),
+            ));
+        }
+        if !self.ring_pieces_list.is_empty() {
+            out.push(Diagnostic::new(
+                codes::RING_PIECES,
+                format!(
+                    "{} of {} core rings are not one connected piece: {}",
+                    self.ring_pieces_list.len(),
+                    self.rings,
+                    self.ring_pieces_list.join("; ")
                 ),
             ));
         }
@@ -174,10 +222,21 @@ impl CheckReport {
             out.push(Diagnostic::new(
                 codes::PAD_STRAP_OPEN,
                 format!(
-                    "{} of {} pad straps touch no pad pin of their net or are not one piece with the ring, for example {}",
+                    "{} of {} pad straps touch no pin of a core supply pad of their net, for example {}",
                     self.open_straps,
                     self.pad_straps,
                     self.open_strap_list.join(", ")
+                ),
+            ));
+        }
+        if self.loose_straps > 0 {
+            out.push(Diagnostic::new(
+                codes::PAD_STRAP_OFF_RING,
+                format!(
+                    "{} of {} pad straps are not in one piece with a band of the ring of their net, for example {}",
+                    self.loose_straps,
+                    self.pad_straps,
+                    self.loose_strap_list.join(", ")
                 ),
             ));
         }
@@ -469,6 +528,9 @@ pub fn check(snap: &Snapshot) -> Result<CheckReport, Diagnostic> {
             .entry(c)
             .or_insert_with(|| rule.of(libs, c).to_vec());
     }
+    // With I/O rules the pad ring is checked by `floorplan.pin_check` and the pad check below;
+    // without them the pad cells are cells like any other.
+    let io_rules = sc_pins::record_of(d).is_some_and(|r| r.io.is_some());
     let pin_counts: Vec<PinCounts> = cells
         .par_chunks(PIN_CHUNK)
         .map(|chunk| {
@@ -487,9 +549,7 @@ pub fn check(snap: &Snapshot) -> Result<CheckReport, Diagnostic> {
                         .count() as u64;
                     continue;
                 }
-                // The I/O cells (pads, corners, fillers) are the pad ring: their rails are
-                // checked by `floorplan.pin_check`, the core supply pads by the pad check below.
-                if m.class == MasterClass::Pad || m.io.is_some() {
+                if io_rules && (m.class == MasterClass::Pad || m.io.is_some()) {
                     continue;
                 }
                 let at = Point {
@@ -734,8 +794,52 @@ pub fn check(snap: &Snapshot) -> Result<CheckReport, Diagnostic> {
         }
         rep.floating.insert(name.clone(), floating);
     }
+    // 4. Shorts: the design rule engine finds the shorts of the special shapes and the metal of
+    // the special vias that are in the design, by the shapes themselves, whatever the build
+    // meant (`sc-drc`, tiled, the same at any thread count). The other findings of the engine
+    // are `route.check`'s work and are not read here.
+    let (tech, _) = sc_drc::Tech::new(
+        libs.layers(),
+        libs.layer_rules(),
+        libs.dbu_per_micron(),
+        libs.manufacturing_grid(),
+    );
+    let (all, _) = sc_drc::extract::shapes_of(d, libs, &|_, _| None)?;
+    let special: Vec<sc_drc::Shape> = all
+        .into_iter()
+        .filter(|x| {
+            x.class == sc_drc::Class::Special
+                && matches!(x.owner, sc_drc::Owner::Net(n) if is_supply(NetId::new(n)))
+        })
+        .collect();
+    let drc = sc_drc::check_tiled(
+        tech,
+        special,
+        sc_drc::Scope::Wiring,
+        &sc_kernel::Job::default(),
+    )?;
+    for v in drc
+        .violations
+        .iter()
+        .filter(|v| v.rule == sc_drc::Rule::Short)
+    {
+        let [Some(sc_drc::Owner::Net(a)), Some(sc_drc::Owner::Net(b))] = v.owners else {
+            continue;
+        };
+        rep.shorts += 1;
+        if rep.short_list.len() < LISTED {
+            rep.short_list.push(format!(
+                "{} and {}, {} ({}, {})",
+                net_name(NetId::new(a)),
+                net_name(NetId::new(b)),
+                layer_name(libs, u32::from(v.layer)),
+                v.rect.lo.x,
+                v.rect.lo.y
+            ));
+        }
+    }
     core_ring_checks(
-        d, libs, top, data, &shapes, &roots, &index, &grids, &mut rep,
+        d, libs, top, data, &shapes, &roots, &index, &grids, &via_at, &mut rep,
     )?;
     Ok(rep)
 }
@@ -750,7 +854,8 @@ pub fn check(snap: &Snapshot) -> Result<CheckReport, Diagnostic> {
 #[allow(
     clippy::too_many_arguments,
     clippy::too_many_lines,
-    reason = "the pieces of the connectivity check"
+    clippy::many_single_char_names,
+    reason = "the pieces of the connectivity check, the coordinates"
 )]
 fn core_ring_checks(
     d: &Design,
@@ -761,6 +866,7 @@ fn core_ring_checks(
     roots: &[usize],
     index: &BTreeMap<(u32, u32), Index>,
     grids: &BTreeMap<u32, usize>,
+    via_at: &BTreeMap<(u32, u32, u32), Vec<Point>>,
     rep: &mut CheckReport,
 ) -> Result<(), Diagnostic> {
     use super::core_ring::{core_pads, pad_shapes};
@@ -815,16 +921,23 @@ fn core_ring_checks(
             }
         }
     }
-    // The shapes of the rings by net (one pass), and the pieces they are in.
-    let mut ring_ks: BTreeMap<NetId, Vec<usize>> = BTreeMap::new();
+    // The shapes of the rings by net and region (one pass): one ring is the bands of one net
+    // that strategies of one region built.
+    let mut ring_ks: BTreeMap<RingKey, Vec<usize>> = BTreeMap::new();
     for (k, o) in owner_of.iter().enumerate() {
-        if o.is_some_and(|o| data.is_ring(o as usize)) {
-            ring_ks.entry(shapes[k].1).or_default().push(k);
+        if let Some(o) = o.filter(|&o| data.is_ring(o as usize)) {
+            let region = data.strategies[o as usize]
+                .region
+                .map(|r| (r.lo.x, r.lo.y, r.hi.x, r.hi.y));
+            ring_ks
+                .entry((shapes[k].1.raw(), region))
+                .or_default()
+                .push(k);
         }
     }
     let ring_roots: std::collections::BTreeSet<(u32, usize)> = ring_ks
         .iter()
-        .flat_map(|(n, ks)| ks.iter().map(|&k| (n.raw(), roots[k])))
+        .flat_map(|((n, _), ks)| ks.iter().map(|&k| (*n, roots[k])))
         .collect();
     // The pads: the pin touches a shape of the grid of its net.
     let pad_pins: Vec<Vec<(u32, Rect)>> = pads.par_iter().map(|p| pad_shapes(libs, p)).collect();
@@ -854,11 +967,11 @@ fn core_ring_checks(
             }
         }
     }
-    // The straps.
+    // The straps: on a pin of a pad of their net, and in one piece with a ring band.
     let strap_ks: Vec<usize> = (0..shapes.len())
         .filter(|&k| owner_of[k].is_some_and(|o| data.is_pad_straps(o as usize)))
         .collect();
-    let open: Vec<bool> = strap_ks
+    let state: Vec<(bool, bool)> = strap_ks
         .par_iter()
         .map(|&k| {
             let (_, net, layer, r) = shapes[k];
@@ -867,32 +980,45 @@ fn core_ring_checks(
                     && pins.iter().any(|(l, x)| *l == layer && touch(x, &r))
             });
             let on_ring = ring_roots.contains(&(net.raw(), roots[k]));
-            !(on_pin && on_ring)
+            (on_pin, on_ring)
         })
         .collect();
-    for (&k, &bad) in strap_ks.iter().zip(&open) {
+    for (&k, &(on_pin, on_ring)) in strap_ks.iter().zip(&state) {
         rep.pad_straps += 1;
-        if bad {
+        let (_, net, layer, r) = shapes[k];
+        let at = format!(
+            "{} {} ({}, {})",
+            top_net_name(d, net),
+            layer_name(libs, layer),
+            r.lo.x,
+            r.lo.y
+        );
+        if !on_pin {
             rep.open_straps += 1;
             if rep.open_strap_list.len() < LISTED {
-                let (_, net, layer, r) = shapes[k];
-                let name = top_net_name(d, net);
-                rep.open_strap_list.push(format!(
-                    "{name} {} ({}, {})",
-                    layer_name(libs, layer),
-                    r.lo.x,
-                    r.lo.y
-                ));
+                rep.open_strap_list.push(at.clone());
+            }
+        }
+        if !on_ring {
+            rep.loose_straps += 1;
+            if rep.loose_strap_list.len() < LISTED {
+                rep.loose_strap_list.push(at);
             }
         }
     }
-    // The rings, per net in net order.
-    for (net, ks) in &ring_ks {
-        let net = *net;
+    // The rings, one per net and region. The connection is worked out over the bands of the
+    // ring and the vias at their overlaps only, so the straps of the grid do not join them.
+    for ((net_raw, region), ks) in &ring_ks {
         rep.rings += 1;
+        let net = shapes[ks[0]].1;
         let name = top_net_name(d, net);
-        let env = ks.iter().map(|&k| shapes[k].3).reduce(|a, b| a.union(&b));
-        let Some(e) = env else { continue };
+        let place = region.map_or_else(
+            || "the core".to_owned(),
+            |r| format!("the region ({}, {}) to ({}, {})", r.0, r.1, r.2, r.3),
+        );
+        let Some(e) = ks.iter().map(|&k| shapes[k].3).reduce(|a, b| a.union(&b)) else {
+            continue;
+        };
         let mut missing = Vec::new();
         let wide = |r: &Rect| r.width() >= r.height();
         let has = |f: &dyn Fn(&Rect) -> bool| ks.iter().any(|&k| f(&shapes[k].3));
@@ -908,15 +1034,66 @@ fn core_ring_checks(
         if !has(&|r| !wide(r) && r.lo.y == e.lo.y && r.hi.y == e.hi.y && r.hi.x == e.hi.x) {
             missing.push("the right side");
         }
-        let mut pieces: Vec<usize> = ks.iter().map(|&k| roots[k]).collect();
+        if !missing.is_empty() {
+            rep.open_ring_list.push(format!(
+                "{name} round {place}: {} is missing or cut",
+                missing.join(", ")
+            ));
+            continue;
+        }
+        // Local pieces: bands on one layer that touch, bands on two layers that overlap where
+        // a via of the net joins each pair of layers between them.
+        let n = ks.len();
+        let mut parent: Vec<usize> = (0..n).collect();
+        let mut loose: Option<Point> = None;
+        for a in 0..n {
+            for b in a + 1..n {
+                let (la, ra) = (shapes[ks[a]].2, shapes[ks[a]].3);
+                let (lb, rb) = (shapes[ks[b]].2, shapes[ks[b]].3);
+                let join = if la == lb {
+                    touch(&ra, &rb)
+                } else if let Some(x) = overlap(&ra, &rb) {
+                    let (lo, hi) = (la.min(lb), la.max(lb));
+                    let mut cur = lo;
+                    let mut ok = true;
+                    while cur != hi {
+                        let Some(nxt) = next_routing(libs, cur).filter(|&q| q <= hi) else {
+                            ok = false;
+                            break;
+                        };
+                        if !via_at
+                            .get(&(*net_raw, cur, nxt))
+                            .is_some_and(|pts| any_in(pts, &x))
+                        {
+                            ok = false;
+                            break;
+                        }
+                        cur = nxt;
+                    }
+                    if !ok && loose.is_none() {
+                        loose = Some(x.lo);
+                    }
+                    ok
+                } else {
+                    false
+                };
+                if join {
+                    let (x, y) = (find(&mut parent, a), find(&mut parent, b));
+                    if x != y {
+                        parent[x.max(y)] = x.min(y);
+                    }
+                }
+            }
+        }
+        let mut pieces: Vec<usize> = (0..n).map(|k| find(&mut parent, k)).collect();
         pieces.sort_unstable();
         pieces.dedup();
-        if !missing.is_empty() {
-            rep.open_ring_list
-                .push(format!("{name}: {} is missing or cut", missing.join(", ")));
-        } else if pieces.len() > 1 {
-            rep.open_ring_list.push(format!(
-                "{name}: the ring is {} pieces, a corner has no via",
+        if pieces.len() > 1 {
+            let at = loose.map_or_else(String::new, |p| {
+                format!("; no via joins the bands at ({}, {})", p.x, p.y)
+            });
+            rep.ring_pieces_list.push(format!(
+                "{name} round {place}: the ring is {} pieces{at}",
                 pieces.len()
             ));
         }

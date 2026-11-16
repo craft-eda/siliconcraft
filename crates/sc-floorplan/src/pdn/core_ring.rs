@@ -14,8 +14,7 @@
 use rayon::prelude::*;
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Dbu, Orient, Point, Rect};
-use sc_core::id::{InstId, LibCellId, NetId};
-use sc_core::names::NameLookup;
+use sc_core::id::{LibCellId, NetId};
 use sc_db::library::LayerKind;
 use sc_db::{Design, LibSet, RouteShape, Seg};
 use sc_pins::io::SupplyRole;
@@ -95,7 +94,7 @@ pub fn bands(
 ///
 /// # Errors
 /// `FLP0133` for a band outside the die or the database range, `FLP0134` for a band that a
-/// blocker cuts or a placed instance overlaps.
+/// blocker cuts, `FLP0148` for a band that overlaps a shape of an I/O cell on its layer.
 #[allow(
     clippy::too_many_arguments,
     clippy::too_many_lines,
@@ -148,55 +147,39 @@ pub(super) fn ring_paths(
             rects.push((i, r));
         }
     }
-    // A blocker cuts a band; an instance under a band is a cell on the ring.
+    // A blocker (a routing blockage or a shape of a placed block) cuts a band, so the ring would
+    // not close; a shape of an I/O cell on the layer of the band is a cell on the ring. Both are
+    // found by an index over the rectangles, so the cost follows the bands and what is near them.
+    let blocked = Index::new(blockers.iter().enumerate().map(|(k, r)| (*r, k)));
     for &(i, r) in &rects {
-        let cuts: Vec<(Dbu, Dbu)> = blockers
+        if let Some(&k) = blocked
+            .query(&r, |a, b| overlap(a, b).is_some())
             .iter()
-            .filter_map(|b| overlap(b, &r))
-            .map(|b| match axis {
-                Axis::Vertical => (b.lo.y, b.hi.y),
-                Axis::Horizontal => (b.lo.x, b.hi.x),
-            })
-            .collect();
-        if !cuts.is_empty() {
+            .min()
+        {
+            let b = blockers[k];
             return Err(Diagnostic::new(
                 codes::RING_BLOCKED,
                 format!(
-                    "strategy `{}`: the ring band of net `{}` on `{lname}` at ({}, {}) meets a blockage or a macro shape, so the ring would not close",
-                    s.name, s.nets[i], r.lo.x, r.lo.y
+                    "strategy `{}`: the ring band of net `{}` on `{lname}` at ({}, {}) meets a blockage or a macro shape at ({}, {}), so the ring would not close",
+                    s.name, s.nets[i], r.lo.x, r.lo.y, b.lo.x, b.lo.y
                 ),
             ));
         }
     }
-    if let Some(top) = d.top {
-        let hit: Option<(usize, String)> = (0..d.insts.len())
-            .into_par_iter()
-            .filter(|&k| *d.insts.alive.get(k) && *d.insts.parent.get(k) == top)
-            .filter_map(|k| {
-                let (b, _, _) = crate::ring::placed(d, libs, InstId::new(k))?;
-                let ib = Rect {
-                    lo: Point {
-                        x: fit(b.0)?,
-                        y: fit(b.1)?,
-                    },
-                    hi: Point {
-                        x: fit(b.2)?,
-                        y: fit(b.3)?,
-                    },
-                };
-                rects.iter().find_map(|&(i, r)| {
-                    overlap(&r, &ib).map(|_| (i, d.name(*d.insts.name.get(k)).to_owned()))
-                })
-            })
-            .collect::<Vec<_>>()
+    let cells = cell_shapes(d, libs, layer)?;
+    let cell_ix = Index::new(cells.iter().enumerate().map(|(k, c)| (c.1, k)));
+    for &(i, r) in &rects {
+        if let Some(k) = cell_ix
+            .query(&r, |a, b| overlap(a, b).is_some())
             .into_iter()
-            .min_by(|a, b| a.1.cmp(&b.1));
-        if let Some((i, name)) = hit {
+            .min_by(|&a, &b| cells[a].0.cmp(&cells[b].0).then(a.cmp(&b)))
+        {
             return Err(Diagnostic::new(
-                codes::RING_BLOCKED,
+                codes::RING_ON_CELL,
                 format!(
-                    "strategy `{}`: the ring band of net `{}` on `{lname}` overlaps the instance {name}",
-                    s.name, s.nets[i]
+                    "strategy `{}`: the ring band of net `{}` on `{lname}` at ({}, {}) overlaps a shape of the I/O cell {} on that layer",
+                    s.name, s.nets[i], r.lo.x, r.lo.y, cells[k].0
                 ),
             ));
         }
@@ -218,6 +201,41 @@ pub(super) fn ring_paths(
             (i, path(nets[i], layer, a, b, width, shape))
         })
         .collect())
+}
+
+/// The shapes on `layer` of the I/O cells of the ring (pads, corners and fillers), placed, with the
+/// instance name, in ring order. Empty without I/O rules. The standard cells and the macros are
+/// not here: a standard cell draws no wire on the layers of a ring, and the shapes of macros
+/// are the blockers of the layer.
+fn cell_shapes(d: &Design, libs: &LibSet, layer: u32) -> Result<Vec<(String, Rect)>, Diagnostic> {
+    let Some(top) = d.top else {
+        return Ok(Vec::new());
+    };
+    let Some(record) = sc_pins::record_of(d) else {
+        return Ok(Vec::new());
+    };
+    let Some(io) = record.io.as_ref() else {
+        return Ok(Vec::new());
+    };
+    let ring = crate::ring::collect(d, libs, top, io, &record.made, &[])?;
+    let mut out = Vec::new();
+    for c in ring.pads.iter().chain(&ring.made) {
+        let m = libs.master(c.cell);
+        let (Some(x), Some(y)) = (fit(c.b.0), fit(c.b.1)) else {
+            continue;
+        };
+        let at = Point { x, y };
+        let shapes = m
+            .obstructions
+            .iter()
+            .chain(m.pins.iter().flat_map(|p| p.shapes.iter()));
+        for sh in shapes.filter(|sh| sh.layer.raw() == layer) {
+            if let Some(r) = place_rect(sh.rect, m.size, c.orient, at) {
+                out.push((c.name.clone(), r));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// A core supply pad: a placed supply pad of the role core power or core ground.
@@ -261,7 +279,9 @@ pub fn core_pads(
     let ring = crate::ring::collect(d, libs, top, io, &record.made, &[])?;
     let mut out = Vec::new();
     for p in &ring.pads {
-        let Kind::Supply(role) = p.kind else { continue };
+        let (Kind::Supply(role), Some(guide)) = (p.kind, p.guide) else {
+            continue;
+        };
         if !matches!(role, SupplyRole::CorePower | SupplyRole::CoreGround) {
             continue;
         }
@@ -278,7 +298,7 @@ pub fn core_pads(
             name: p.name.clone(),
             role,
             net: net.to_owned(),
-            guide: p.guide.unwrap_or("bottom"),
+            guide,
             b: p.b,
             orient: p.orient,
             cell: p.cell,
@@ -331,26 +351,66 @@ fn reaches_core(guide: &str, b: Box4, r: &Rect) -> bool {
     }
 }
 
-/// What the pad straps meet besides the pad: the blockers of the strap layer and the special
-/// shapes of the design, with their nets and layers.
+/// What the pad straps meet besides the pad: the blockers of the strap layer. (The special
+/// shapes of other nets are checked by the executor for every strategy: `FLP0144`.)
 pub(super) struct Meets<'a> {
     /// The blockers of the layer of the straps.
     pub blockers: &'a [Rect],
-    /// The special shapes on the layer of the straps: net and rectangle, indexed by `index`.
-    pub on_layer: &'a [(NetId, Rect)],
-    /// The index of `on_layer`.
-    pub index: &'a Index,
     /// The ring bands: net, rectangle.
     pub rings: &'a [(NetId, Rect)],
 }
 
-/// The paths of the pad straps of a strategy: one per usable shape of a pin of each core pad
-/// whose net is one of `nets`, in pad order.
+/// Merges the shapes of one pin on one layer: a shape inside another goes, and two shapes with
+/// the same extent on one axis that touch or overlap on the other become one. What is left is
+/// sorted, so a pin drawn in pieces gets one strap per piece of metal, not one per rectangle.
+#[must_use]
+pub fn merge_shapes(mut v: Vec<Rect>) -> Vec<Rect> {
+    v.sort_unstable_by_key(|r| (r.lo.x, r.lo.y, r.hi.x, r.hi.y));
+    v.dedup();
+    loop {
+        let mut changed = false;
+        'scan: for a in 0..v.len() {
+            for b in a + 1..v.len() {
+                let (p, q) = (v[a], v[b]);
+                let inside = |x: &Rect, y: &Rect| {
+                    y.lo.x <= x.lo.x && y.lo.y <= x.lo.y && x.hi.x <= y.hi.x && x.hi.y <= y.hi.y
+                };
+                let same_x = p.lo.x == q.lo.x && p.hi.x == q.hi.x;
+                let same_y = p.lo.y == q.lo.y && p.hi.y == q.hi.y;
+                let merged = if inside(&p, &q) {
+                    Some(q)
+                } else if inside(&q, &p) {
+                    Some(p)
+                } else if (same_x && p.lo.y <= q.hi.y && q.lo.y <= p.hi.y)
+                    || (same_y && p.lo.x <= q.hi.x && q.lo.x <= p.hi.x)
+                {
+                    Some(p.union(&q))
+                } else {
+                    None
+                };
+                if let Some(m) = merged {
+                    v[a] = m;
+                    v.remove(b);
+                    changed = true;
+                    break 'scan;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    v.sort_unstable_by_key(|r| (r.lo.x, r.lo.y, r.hi.x, r.hi.y));
+    v
+}
+
+/// The paths of the pad straps of a strategy: one per usable merged shape of the pins of each
+/// core pad whose net is one of `nets`, in pad order.
 ///
 /// # Errors
-/// `FLP0135` without such a pad, `FLP0136` for a pad without a pin on its net, `FLP0137` for a
-/// pad whose pin has no shape to start on, `FLP0138` without a band on the side of the pad,
-/// `FLP0139` for a strap that meets a blocker or a shape of another net.
+/// `FLP0135` without such a pad, `FLP0137` for a pad with no pin on its net or whose pins have
+/// no shape to start on (or a coordinate out of range), `FLP0138` without a
+/// band on the side of the pad, `FLP0139` for a strap that meets a blocker.
 #[allow(
     clippy::too_many_arguments,
     clippy::too_many_lines,
@@ -374,10 +434,10 @@ pub(super) fn pad_paths(
         .layers()
         .get(layer as usize)
         .map_or_else(|| format!("#{layer}"), |l| l.name.clone());
-    let pads: Vec<CorePad> = core_pads(d, libs, top)?
+    let pads: Vec<(usize, CorePad)> = core_pads(d, libs, top)?
         .unwrap_or_default()
         .into_iter()
-        .filter(|p| s.nets.contains(&p.net))
+        .filter_map(|p| s.nets.iter().position(|n| *n == p.net).map(|ix| (ix, p)))
         .collect();
     if pads.is_empty() {
         return Err(Diagnostic::new(
@@ -392,69 +452,87 @@ pub(super) fn pad_paths(
     let half = i64::from(width) / 2;
     let per_pad: Vec<Result<Vec<(usize, Seg)>, Diagnostic>> = pads
         .par_iter()
-        .map(|pad| {
-            let ix = s.nets.iter().position(|n| *n == pad.net).unwrap_or(0);
-            let net = nets[ix];
-            if pad.pins.is_empty() {
-                return Err(Diagnostic::new(
-                    codes::PAD_NO_PIN,
+        .map(|(ix, pad)| {
+            let (ix, net) = (*ix, nets[*ix]);
+            let range = |what: &str| {
+                Diagnostic::new(
+                    codes::PAD_NO_SHAPE,
                     format!(
-                        "strategy `{}`: the pad {} ({}) has no pin on the net `{}` of its role; `io_ring_nets` puts no pin of the cell on it",
-                        s.name,
-                        pad.name,
-                        libs.master(pad.cell).name,
-                        pad.net
+                        "strategy `{}`: a coordinate of the strap of the pad {} ({what}) leaves the database range",
+                        s.name, pad.name
                     ),
-                ));
-            }
+                )
+            };
             let (along_y, sign) = toward_core(pad.guide);
-            let mut made = Vec::new();
-            let mut seen = 0usize;
+            let on_layer: Vec<Rect> = pad_shapes(libs, pad)
+                .into_iter()
+                .filter(|(l, _)| *l == layer)
+                .map(|(_, r)| r)
+                .collect();
+            let shapes = merge_shapes(on_layer);
+            let seen = shapes.len();
+            let pins = if pad.pins.is_empty() {
+                format!("the cell has no pin on the net `{}` of its role", pad.net)
+            } else {
+                format!("{} pins on the net `{}`", pad.pins.len(), pad.net)
+            };
             let mut reach = 0usize;
-            for (l, r) in pad_shapes(libs, pad) {
-                if l != layer {
-                    continue;
-                }
-                seen += 1;
+            let mut made = Vec::new();
+            for r in shapes {
                 if !reaches_core(pad.guide, pad.b, &r) {
                     continue;
                 }
                 reach += 1;
                 let (lo, hi, mid) = if along_y {
-                    (i64::from(r.lo.x), i64::from(r.hi.x), (i64::from(r.lo.y) + i64::from(r.hi.y)).div_euclid(2))
+                    (
+                        i64::from(r.lo.x),
+                        i64::from(r.hi.x),
+                        (i64::from(r.lo.y) + i64::from(r.hi.y)).div_euclid(2),
+                    )
                 } else {
-                    (i64::from(r.lo.y), i64::from(r.hi.y), (i64::from(r.lo.x) + i64::from(r.hi.x)).div_euclid(2))
+                    (
+                        i64::from(r.lo.y),
+                        i64::from(r.hi.y),
+                        (i64::from(r.lo.x) + i64::from(r.hi.x)).div_euclid(2),
+                    )
                 };
                 let c = (lo + hi).div_euclid(2);
                 if c - half < lo || c + half > hi {
                     continue;
                 }
                 // The band of the net on the side of the pad that covers the strap.
-                let band = meets.rings.iter().filter(|(n, _)| *n == net).find_map(|(_, b)| {
-                    let (blo, bhi, wide) = (
-                        i64::from(if along_y { b.lo.x } else { b.lo.y }),
-                        i64::from(if along_y { b.hi.x } else { b.hi.y }),
-                        if along_y { b.width() >= b.height() } else { b.width() < b.height() },
-                    );
-                    if !wide || blo > c - half || bhi < c + half {
-                        return None;
-                    }
-                    let (near, far) = if along_y {
-                        (i64::from(b.lo.y), i64::from(b.hi.y))
-                    } else {
-                        (i64::from(b.lo.x), i64::from(b.hi.x))
-                    };
-                    let core_edge = if along_y {
-                        if sign > 0 { i64::from(region.lo.y) } else { i64::from(region.hi.y) }
-                    } else if sign > 0 {
-                        i64::from(region.lo.x)
-                    } else {
-                        i64::from(region.hi.x)
-                    };
-                    // On the pad side of the core, and ahead of the start.
-                    let ok = if sign > 0 { far <= core_edge && far > mid } else { near >= core_edge && near < mid };
-                    ok.then_some(if sign > 0 { far } else { near })
-                });
+                let core_edge = match (along_y, sign > 0) {
+                    (true, true) => i64::from(region.lo.y),
+                    (true, false) => i64::from(region.hi.y),
+                    (false, true) => i64::from(region.lo.x),
+                    (false, false) => i64::from(region.hi.x),
+                };
+                let band = meets
+                    .rings
+                    .iter()
+                    .filter(|(n, _)| *n == net)
+                    .find_map(|(_, b)| {
+                        let (blo, bhi, shape_ok) = if along_y {
+                            (i64::from(b.lo.x), i64::from(b.hi.x), b.width() >= b.height())
+                        } else {
+                            (i64::from(b.lo.y), i64::from(b.hi.y), b.width() < b.height())
+                        };
+                        if !shape_ok || blo > c - half || bhi < c + half {
+                            return None;
+                        }
+                        let (near, far) = if along_y {
+                            (i64::from(b.lo.y), i64::from(b.hi.y))
+                        } else {
+                            (i64::from(b.lo.x), i64::from(b.hi.x))
+                        };
+                        // On the pad side of the core, and ahead of the start.
+                        let ok = if sign > 0 {
+                            far <= core_edge && far > mid
+                        } else {
+                            near >= core_edge && near < mid
+                        };
+                        ok.then_some(if sign > 0 { far } else { near })
+                    });
                 let Some(end) = band else {
                     return Err(Diagnostic::new(
                         codes::PAD_STRAP_NO_RING,
@@ -464,34 +542,29 @@ pub(super) fn pad_paths(
                         ),
                     ));
                 };
+                let (cc, mm, ee) = (
+                    fit(c).ok_or_else(|| range("centre"))?,
+                    fit(mid).ok_or_else(|| range("start"))?,
+                    fit(end).ok_or_else(|| range("end"))?,
+                );
                 let (a, b) = if along_y {
-                    (Point { x: fit(c).unwrap_or(0), y: fit(mid).unwrap_or(0) }, Point { x: fit(c).unwrap_or(0), y: fit(end).unwrap_or(0) })
+                    (Point { x: cc, y: mm }, Point { x: cc, y: ee })
                 } else {
-                    (Point { x: fit(mid).unwrap_or(0), y: fit(c).unwrap_or(0) }, Point { x: fit(end).unwrap_or(0), y: fit(c).unwrap_or(0) })
+                    (Point { x: mm, y: cc }, Point { x: ee, y: cc })
                 };
                 let seg = path(net, layer, a, b, width, RouteShape::IoWire);
                 let Some(rect) = sc_db::seg_rect(&seg) else {
-                    continue;
+                    return Err(range("rectangle"));
                 };
-                let meet = meets
+                if meets
                     .blockers
                     .iter()
-                    .find(|x| overlap(x, &rect).is_some())
-                    .map(|_| "a blockage or a macro shape".to_owned())
-                    .or_else(|| {
-                        meets
-                            .index
-                            .query(&rect, |a, b| overlap(a, b).is_some())
-                            .into_iter()
-                            .map(|k| meets.on_layer[k])
-                            .find(|(n, _)| *n != net)
-                            .map(|(_, x)| format!("a shape of another net at ({}, {})", x.lo.x, x.lo.y))
-                    });
-                if let Some(what) = meet {
+                    .any(|x| overlap(x, &rect).is_some())
+                {
                     return Err(Diagnostic::new(
                         codes::PAD_STRAP_BLOCKED,
                         format!(
-                            "strategy `{}`: the strap of the pad {} at {c} on `{lname}` meets {what}",
+                            "strategy `{}`: the strap of the pad {} at {c} on `{lname}` meets a blockage or a macro shape",
                             s.name, pad.name
                         ),
                     ));
@@ -502,7 +575,7 @@ pub(super) fn pad_paths(
                 return Err(Diagnostic::new(
                     codes::PAD_NO_SHAPE,
                     format!(
-                        "strategy `{}`: no shape of the pins of the pad {} ({}) on `{lname}` can start a strap of {} DBU: {seen} shapes on the layer, {reach} reach the side that faces the core, none is wide enough",
+                        "strategy `{}`: no shape of the pins of the pad {} ({}) on `{lname}` can start a strap of {} DBU: {pins}; {seen} shapes on the layer, {reach} reach the side that faces the core, none is wide enough",
                         s.name,
                         pad.name,
                         libs.master(pad.cell).name,
@@ -553,6 +626,33 @@ mod tests {
         assert_eq!((corner.width(), corner.height()), (20, 40));
         // Net 1 is outside net 0: the whole ring of net 1 contains the ring of net 0.
         assert!(v1[0].lo.x < v0[0].lo.x && h1[0].lo.y < h0[0].lo.y);
+    }
+
+    #[test]
+    fn a_pin_drawn_in_pieces_is_one_shape_per_piece_of_metal() {
+        // An equal shape, a shape inside another, and two shapes of one extent that touch.
+        let v = vec![
+            r(0, 0, 10, 10),
+            r(0, 0, 10, 10),
+            r(2, 2, 5, 5),
+            r(0, 10, 10, 20),
+            r(0, 25, 10, 30),
+            r(20, 0, 30, 4),
+        ];
+        assert_eq!(
+            merge_shapes(v),
+            [r(0, 0, 10, 20), r(0, 25, 10, 30), r(20, 0, 30, 4)]
+        );
+        // The same along x, and shapes that overlap but differ in extent stay two.
+        assert_eq!(
+            merge_shapes(vec![r(0, 0, 4, 8), r(4, 0, 9, 8)]),
+            [r(0, 0, 9, 8)]
+        );
+        assert_eq!(
+            merge_shapes(vec![r(0, 0, 10, 10), r(5, 5, 15, 15)]),
+            [r(0, 0, 10, 10), r(5, 5, 15, 15)]
+        );
+        assert_eq!(merge_shapes(Vec::new()), Vec::<Rect>::new());
     }
 
     #[test]

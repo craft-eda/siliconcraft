@@ -994,12 +994,6 @@ pub fn build_replace(
                     })
                     .map(|sh| (sh.net, sh.rect))
                     .collect();
-                let on_layer: Vec<(NetId, Rect)> = store
-                    .iter()
-                    .filter(|sh| sh.layer == layer)
-                    .map(|sh| (sh.net, sh.rect))
-                    .collect();
-                let index = Index::new(on_layer.iter().enumerate().map(|(k, (_, r))| (*r, k)));
                 pad_paths(
                     d,
                     libs,
@@ -1010,8 +1004,6 @@ pub fn build_replace(
                     &nets,
                     &Meets {
                         blockers: blockers_of(layer as usize),
-                        on_layer: &on_layer,
-                        index: &index,
                         rings: &rings,
                     },
                 )?
@@ -1047,6 +1039,48 @@ pub fn build_replace(
         }
         let index: BTreeMap<(u32, u32), Index> =
             by.into_iter().map(|(k, v)| (k, Index::new(v))).collect();
+
+        // The special shapes of every net by layer: a new shape must not overlap one of another
+        // net on its layer, and a stack must not land on one on a layer it passes.
+        let mut by_layer: BTreeMap<u32, Vec<(Rect, usize)>> = BTreeMap::new();
+        for (k, sh) in store.iter().enumerate() {
+            by_layer.entry(sh.layer).or_default().push((sh.rect, k));
+        }
+        let all_ix: BTreeMap<u32, Index> = by_layer
+            .into_iter()
+            .map(|(k, v)| (k, Index::new(v)))
+            .collect();
+        let net_name = |n: NetId| d.name(*d.nets.name.get(n.raw())).to_owned();
+        if let Some(ix) = all_ix.get(&layer) {
+            let hits: Vec<Option<(usize, usize)>> = made
+                .par_iter()
+                .map(|(i, seg)| {
+                    let rect = seg_rect(seg)?;
+                    ix.query(&rect, |a, b| overlap(a, b).is_some())
+                        .into_iter()
+                        .filter(|&k| store[k].net != seg.net)
+                        .min()
+                        .map(|k| (*i, k))
+                })
+                .collect();
+            if let Some((i, k)) = hits.into_iter().flatten().next() {
+                let o = store[k];
+                return Err(Diagnostic::new(
+                    codes::SHAPE_ON_OTHER_NET,
+                    format!(
+                        "strategy `{}`: a shape of net `{}` on `{}` overlaps a shape of net `{}` at ({}, {}) to ({}, {})",
+                        s.name,
+                        s.nets[i],
+                        layer_name(libs, layer),
+                        net_name(o.net),
+                        o.rect.lo.x,
+                        o.rect.lo.y,
+                        o.rect.hi.x,
+                        o.rect.hi.y
+                    ),
+                ));
+            }
+        }
 
         // What each new shape meets, one shape per task; made in shape order below.
         let found: Vec<Vec<Met<'_>>> = made
@@ -1113,6 +1147,37 @@ pub fn build_replace(
                                 None
                             }
                         };
+                        // The layers between the two wires: no shape of another net where the
+                        // stack has its metal.
+                        let mut mid = next_routing(libs, lo);
+                        while let Some(l) = mid.filter(|&l| l < hi) {
+                            let hit = all_ix.get(&l).and_then(|ix| {
+                                ix.query(&r, |a, b| overlap(a, b).is_some())
+                                    .into_iter()
+                                    .filter(|&k| store[k].net != seg.net)
+                                    .min()
+                            });
+                            if let Some(k) = hit {
+                                let o = store[k];
+                                return Err(Diagnostic::new(
+                                    codes::STACK_ON_OTHER_NET,
+                                    format!(
+                                        "strategy `{}`: the via stack of net `{}` at ({}, {}) passes `{}` where net `{}` has a shape at ({}, {}) to ({}, {})",
+                                        s.name,
+                                        s.nets[*net_ix],
+                                        at.x,
+                                        at.y,
+                                        layer_name(libs, l),
+                                        net_name(o.net),
+                                        o.rect.lo.x,
+                                        o.rect.lo.y,
+                                        o.rect.hi.x,
+                                        o.rect.hi.y
+                                    ),
+                                ));
+                            }
+                            mid = next_routing(libs, l);
+                        }
                         while cur != hi {
                             let nxt = next_routing(libs, cur).filter(|&n| n <= hi).ok_or_else(
                                 || {

@@ -4803,6 +4803,7 @@ dependencies = [
  "nix",
  "parquet",
  "postcard",
+ "proptest",
  "rayon",
  "regex-automata",
  "sc-aiger",
@@ -5105,6 +5106,8 @@ dependencies = [
  "sc-api",
  "sc-core",
  "sc-db",
+ "sc-drc",
+ "sc-kernel",
  "sc-pins",
  "serde",
 ]

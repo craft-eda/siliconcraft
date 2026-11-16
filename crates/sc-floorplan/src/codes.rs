@@ -269,8 +269,6 @@ pub const RING_OFF_DIE: Code = Code::error("FLP0133");
 pub const RING_BLOCKED: Code = Code::error("FLP0134");
 /// The strategy of pad straps has no core supply pad of its nets.
 pub const PAD_STRAP_NO_PADS: Code = Code::error("FLP0135");
-/// A core supply pad has no pin on the net of its role.
-pub const PAD_NO_PIN: Code = Code::error("FLP0136");
 /// A pin of a core supply pad has no shape a strap can start on.
 pub const PAD_NO_SHAPE: Code = Code::error("FLP0137");
 /// There is no core ring band of the net on the side of the pad.
@@ -285,6 +283,20 @@ pub const PAD_STRAP_OPEN: Code = Code::error("FLP0141");
 pub const RING_OPEN: Code = Code::error("FLP0142");
 /// The net of a core supply pad is not a supply net of the right polarity.
 pub const PAD_NET_POLARITY: Code = Code::error("FLP0143");
+/// A new shape of the power grid overlaps a special shape of another net on its layer.
+pub const SHAPE_ON_OTHER_NET: Code = Code::error("FLP0144");
+/// A via stack lands on a special shape of another net on a layer it passes.
+pub const STACK_ON_OTHER_NET: Code = Code::error("FLP0145");
+/// Special shapes or via metal of different nets overlap or touch on a layer.
+pub const SHORT: Code = Code::error("FLP0146");
+/// A side of the core ring overlaps a shape of an I/O cell on its layer.
+pub const RING_ON_CELL: Code = Code::error("FLP0147");
+/// A pad strap is not in one piece with a ring band of its net.
+pub const PAD_STRAP_OFF_RING: Code = Code::error("FLP0148");
+/// The bands of a core ring are not one connected piece.
+pub const RING_PIECES: Code = Code::error("FLP0149");
+/// The two patterns of one core ring do not agree.
+pub const RING_PATTERNS: Code = Code::error("FLP0150");
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -925,7 +937,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RING_BLOCKED,
         summary: "a side of the core ring meets a blockage or a cell",
-        explanation: "A band of the core ring is cut by a routing blockage or a shape of a placed block on its layer, or overlaps a placed instance, so the ring would not close or would lie on a cell. The message names the net, the layer and what it meets. Severity: error.",
+        explanation: "A band of the core ring is cut by a routing blockage or by a shape of a placed block on its layer, so the ring would not close. The message names the net, the layer, the band and the blockage. A band on a shape of an I/O cell is `FLP0147`. Severity: error.",
     },
     CodeInfo {
         code: PAD_STRAP_NO_PADS,
@@ -933,14 +945,9 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A strategy of pattern `pad_straps` straps the core supply pads (supply pads of the role core power or core ground, by `io_supply` rows) whose net, `io_supply_nets` of the role, is one of the nets of the strategy. The design has no such placed pad, or no I/O rules. The message names the nets. Run `floorplan.pin_rules` and `floorplan.place_pads` first. Severity: error.",
     },
     CodeInfo {
-        code: PAD_NO_PIN,
-        summary: "a core supply pad has no pin on the net of its role",
-        explanation: "The pin of a pad that carries the supply is found by the chip net `io_ring_nets` gives to a pin name. The cell of the core supply pad has no pin on the net `io_supply_nets` gives to its role. The message names the pad, its cell and the net. Severity: error.",
-    },
-    CodeInfo {
         code: PAD_NO_SHAPE,
-        summary: "a pin of a core supply pad has no shape a strap can start on",
-        explanation: "A pad strap starts on a shape of the pad pin on the layer of the strap that reaches the side of the pad that faces the core and is at least as wide as the strap (the strap is centred on the shape). None of the shapes of the pin does. The message names the pad, the pin, the layer and the width. Choose the layer and width of the pattern from the pin shapes. Severity: error.",
+        summary: "a core supply pad has no shape a strap can start on",
+        explanation: "A pad strap starts on a shape of a pin of the core supply pad, the pins that `io_ring_nets` puts on the net `io_supply_nets` gives to its role, on the layer of the strap, that reaches the side of the pad that faces the core and is at least as wide as the strap (the strap is centred on the shape; shapes of a pin that touch or lie in one another are one shape). None of the shapes does, or the cell has no pin on the net. The message names the pad, its cell, the layer, the width and the counts. Choose the layer and width of the pattern from the pin shapes. Severity: error.",
     },
     CodeInfo {
         code: PAD_STRAP_NO_RING,
@@ -949,8 +956,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: PAD_STRAP_BLOCKED,
-        summary: "a pad strap meets a blockage or a shape of another net",
-        explanation: "The path of a pad strap on its layer overlaps a routing blockage, a shape of a placed block, or a special shape of another net, for example a band of the ring of another net on the layer of the strap. The message names the pad, the strap and what it meets. Choose another layer for the strap. Severity: error.",
+        summary: "a pad strap meets a blockage or a macro shape",
+        explanation: "The path of a pad strap on its layer overlaps a routing blockage or a shape of a placed block. The message names the pad, the strap and the layer. A strap that meets a special shape of another net is `FLP0144`. Choose another layer for the strap. Severity: error.",
     },
     CodeInfo {
         code: PAD_UNREACHED,
@@ -959,17 +966,52 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: PAD_STRAP_OPEN,
-        summary: "a pad strap touches no pad pin or no ring",
-        explanation: "A strap of pattern `pad_straps` must touch a pin shape of a core supply pad of its net on its layer and be in one connected piece with a band of the core ring of its net. The message counts the straps and names the first ones. Severity: error.",
+        summary: "a pad strap touches no pad pin of its net",
+        explanation: "A strap of pattern `pad_straps` must touch, on its layer, a pin shape of a core supply pad of its net. The message counts the straps and names the first ones. A strap that is not in one piece with the ring is `FLP0148`. Severity: error.",
     },
     CodeInfo {
         code: RING_OPEN,
-        summary: "a core ring does not close",
-        explanation: "The bands of the core ring of a net (strategies of pattern `ring`) must be one connected piece, and each of the four sides must be one band that runs the full length of the ring. A side is missing, was cut, or a corner has no via. The message names the net and what is missing. Severity: error.",
+        summary: "a side of a core ring is missing or cut",
+        explanation: "The bands of one core ring (the strategies of pattern `ring` of one net and one region) must be four sides, each one band that runs the full length of the ring. A side is missing or was cut. The message names the net, the region and the sides. Bands that are not one piece are `FLP0149`. Severity: error.",
     },
     CodeInfo {
         code: PAD_NET_POLARITY,
         summary: "the net of a core supply pad is not a supply net of the right polarity",
         explanation: "The net `io_supply_nets` gives to the role core power must be a power net of `floorplan.supply_nets`, and the net of the role core ground a ground net. The net is no supply net, or has the other polarity. The message names the role, the net and what it is. Severity: error.",
+    },
+    CodeInfo {
+        code: SHAPE_ON_OTHER_NET,
+        summary: "a new shape of the power grid overlaps a shape of another net",
+        explanation: "A shape that a strategy builds overlaps, on its layer, a special shape of another net that is in the design, for example the band of the core ring of another net on the layer of a strap that runs to the ring, or a strap over a rail of another net. The two nets would be shorted. The message names the strategy, the layer, both nets and the position. Choose layers that cross, or the offset, so that a shape meets only shapes of its own net on its layer. Severity: error.",
+    },
+    CodeInfo {
+        code: STACK_ON_OTHER_NET,
+        summary: "a via stack lands on a shape of another net",
+        explanation: "A stack of vias that a strategy makes at a crossing passes the layers between the two wires, and its metal on such a layer overlaps a special shape of another net there, for example a pad strap on a lower layer that meets a ring band on a higher layer under a strap of the other net on the layer between. The nets would be shorted. The message names the strategy, the net, the layer and the position. Move the crossing or choose layers so that no wire of another net lies on the layers the stack passes. Severity: error.",
+    },
+    CodeInfo {
+        code: SHORT,
+        summary: "special shapes of different nets overlap or touch",
+        explanation: "The special shapes and the metal of the special vias of two different supply nets overlap or touch on a routing layer, as the short rule of the design rule engine (`sc-drc`, `DRC0001`) finds them over the shapes in the design, whatever the build meant. The message counts the pairs and names the first ones by both nets, the layer and the position. Severity: error.",
+    },
+    CodeInfo {
+        code: RING_ON_CELL,
+        summary: "a side of the core ring overlaps a shape of an I/O cell",
+        explanation: "A band of the core ring overlaps, on its layer, a pin or obstruction shape of a pad, corner or filler of the I/O ring. Cells of the standard library draw no wire on the layers of a ring and the shapes of macros are blockers (`FLP0134`). The message names the net, the layer, the band and the cell. Make the offset or the widths smaller, or move the core. Severity: error.",
+    },
+    CodeInfo {
+        code: PAD_STRAP_OFF_RING,
+        summary: "a pad strap is not in one piece with a core ring band of its net",
+        explanation: "A strap of pattern `pad_straps` must be in one connected piece, through the metal of its vias, with a band of the core ring of its net. The message counts the straps and names the first ones by net, layer and position. A strap that touches no pad pin is `FLP0141`. Severity: error.",
+    },
+    CodeInfo {
+        code: RING_PIECES,
+        summary: "the bands of a core ring are not one connected piece",
+        explanation: "The bands of one core ring (the strategies of pattern `ring` of one net and one region) must be one connected piece through the metal of the ring and its own vias at the corners. The connection is counted over the bands and the vias of the ring only, so the straps of the grid do not join them. The message names the net, the region, the number of pieces and the corner that has no via. A missing or cut side is `FLP0142`. Severity: error.",
+    },
+    CodeInfo {
+        code: RING_PATTERNS,
+        summary: "the two patterns of a core ring do not agree",
+        explanation: "A core ring is two strategies of pattern `ring`, one for each axis, on the same region. They must have the same nets in the same order, the same offset and the same spacing, and the `cross_width` of each must be the `width` of the other, or the corners do not close. A ring strategy needs exactly one partner on the other axis with the same region. The message names both values. Severity: error.",
     },
 ];

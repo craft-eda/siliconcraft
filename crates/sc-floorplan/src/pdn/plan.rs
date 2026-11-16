@@ -574,6 +574,7 @@ pub fn plan(
             blockages,
         });
     }
+    ring_pairs(&out_patterns, &out)?;
     let data = PdnData {
         supplies: old.supplies.clone(),
         patterns: out_patterns,
@@ -584,4 +585,102 @@ pub fn plan(
     };
     data.validate().map_err(|e| bad(format!("the plan {e}")))?;
     Ok(data)
+}
+
+/// A ring strategy with the numbers of its pattern.
+struct RingStrategy<'a> {
+    s: &'a Strategy,
+    axis: Axis,
+    width: i32,
+    cross_width: i32,
+    spacing: i32,
+    offset: i32,
+}
+
+/// Checks that the ring strategies come in pairs: each has exactly one partner on the other axis
+/// with the same region, and the two agree on the nets and their order, the offset and the
+/// spacing, and each has the width of the other as `cross_width`.
+fn ring_pairs(patterns: &[Pattern], strategies: &[Strategy]) -> Result<(), Diagnostic> {
+    let rings: Vec<RingStrategy<'_>> = strategies
+        .iter()
+        .filter_map(|s| {
+            let p = patterns.iter().find(|p| p.name == s.pattern)?;
+            match p.kind {
+                PatternKind::Ring {
+                    axis,
+                    width,
+                    cross_width,
+                    spacing,
+                    offset,
+                    ..
+                } => Some(RingStrategy {
+                    s,
+                    axis,
+                    width,
+                    cross_width,
+                    spacing,
+                    offset,
+                }),
+                _ => None,
+            }
+        })
+        .collect();
+    let err = |msg: String| Diagnostic::new(codes::RING_PATTERNS, msg);
+    for (i, a) in rings.iter().enumerate() {
+        let same: Vec<&RingStrategy<'_>> = rings
+            .iter()
+            .enumerate()
+            .filter(|(j, b)| *j != i && b.axis == a.axis && b.s.region == a.s.region)
+            .map(|(_, b)| b)
+            .collect();
+        if let Some(b) = same.first() {
+            return Err(err(format!(
+                "ring strategies `{}` and `{}` are on the same axis and the same region; a ring is one strategy for each axis",
+                a.s.name, b.s.name
+            )));
+        }
+        let partners: Vec<&RingStrategy<'_>> = rings
+            .iter()
+            .filter(|b| b.axis != a.axis && b.s.region == a.s.region)
+            .collect();
+        let [b] = partners.as_slice() else {
+            return Err(err(format!(
+                "ring strategy `{}` has {} partners on the other axis with its region; a ring is one strategy for each axis on one region",
+                a.s.name,
+                partners.len()
+            )));
+        };
+        if a.axis != Axis::Vertical {
+            continue;
+        }
+        if a.s.nets != b.s.nets {
+            return Err(err(format!(
+                "ring strategies `{}` and `{}` have different nets: {} and {}; the nets and their order must be the same",
+                a.s.name,
+                b.s.name,
+                a.s.nets.join(", "),
+                b.s.nets.join(", ")
+            )));
+        }
+        for (what, x, y) in [
+            ("offset", a.offset, b.offset),
+            ("spacing", a.spacing, b.spacing),
+        ] {
+            if x != y {
+                return Err(err(format!(
+                    "ring strategies `{}` and `{}` have a different {what}: {x} DBU and {y} DBU",
+                    a.s.name, b.s.name
+                )));
+            }
+        }
+        for (x, y) in [(a, *b), (*b, a)] {
+            if x.cross_width != y.width {
+                return Err(err(format!(
+                    "the cross width of ring strategy `{}` is {} DBU and the width of its partner `{}` is {} DBU; they must be equal or the corners do not close",
+                    x.s.name, x.cross_width, y.s.name, y.width
+                )));
+            }
+        }
+    }
+    Ok(())
 }
