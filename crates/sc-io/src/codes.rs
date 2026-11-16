@@ -2203,6 +2203,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 238);
+        assert_eq!(CODES.len(), 239);
     }
 }
