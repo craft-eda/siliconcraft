@@ -10,7 +10,7 @@ use sc_db::PlaceStatus;
 use sc_kernel::Ctx;
 use sc_pins::PinBoundary;
 use sc_pins::io::GUIDES;
-use sc_pins::slots::{Edge, along, edge_of};
+use sc_pins::slots::{along, edge_of};
 use sc_pins::write::{PadRow, PinRow, SupplyRow, write};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -155,14 +155,8 @@ params = { out = "out/help/ihp_pads_now.toml" }
         }
         // The pins on the boundary of the pin geometry.
         let mut pins: Vec<PinRow> = Vec::new();
-        let mut edge_len = [0_i64; 4];
         if let Some(req) = &record.geometry {
             let boundary = boundary_of(d, libs, req.boundary.unwrap_or(PinBoundary::Die))?;
-            let (w, h) = (
-                i64::from(boundary.hi.x) - i64::from(boundary.lo.x),
-                i64::from(boundary.hi.y) - i64::from(boundary.lo.y),
-            );
-            edge_len = [w, h, w, h];
             let (ids, names) = top_ports(d, top);
             let t = &d.io_pins;
             let mut seen: BTreeSet<usize> = BTreeSet::new();
@@ -200,9 +194,8 @@ params = { out = "out/help/ihp_pads_now.toml" }
                     layer: listed,
                 });
             }
-            let _ = Edge::ALL;
         }
-        let text = write(&record, units, edge_len, &pads, &supplies, &pins);
+        let text = write(&record, units, &pads, &supplies, &pins);
         drop(snap);
         std::fs::write(&p.out, text)
             .map_err(|e| Diagnostic::new(sc_io::IO0002, format!("cannot write {}: {e}", p.out)))?;

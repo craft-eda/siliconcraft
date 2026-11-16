@@ -100,8 +100,7 @@ fn edge_text(e: Edge) -> &'static str {
 
 /// Writes the rule file text.
 ///
-/// `units` is the database units per micron, `edge_len` the length of each edge of the pin
-/// boundary in DBU in the order bottom, right, top, left.
+/// `units` is the database units per micron.
 #[must_use]
 #[allow(
     clippy::too_many_lines,
@@ -110,7 +109,6 @@ fn edge_text(e: Edge) -> &'static str {
 pub fn write(
     rec: &PinRecord,
     units: i64,
-    edge_len: [i64; 4],
     pads: &[PadRow],
     supplies: &[SupplyRow],
     pins: &[PinRow],
@@ -172,12 +170,7 @@ pub fn write(
         if held.contains(p.port.as_str()) {
             continue;
         }
-        let len = edge_len[p.edge as usize];
-        let (from, to) = if p.at < len {
-            (p.at, p.at + 1)
-        } else {
-            (p.at - 1, p.at)
-        };
+        let (from, to) = (p.at, p.at + 1);
         let _ = writeln!(
             s,
             "[[region]]\nports = [{}]\nedge = {}\nfrom_um = {}\nto_um = {}\n",

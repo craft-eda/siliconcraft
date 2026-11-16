@@ -994,3 +994,43 @@ fn bond_side_names_the_side_of_a_supply_pad_that_has_no_pad_pin() {
     // A signal pad is not changed: its Liberty-less pad pin is the outer pin.
     assert_eq!(at(&ctx, "pa0").1, Orient::S);
 }
+
+#[test]
+fn an_even_group_stays_between_the_corners_of_its_guide() {
+    // The bottom guide has the lower right corner at its end (60 um wide): the pads spread over
+    // 0 to 340 um, 280 um free, so the first is a third of that after the start (93.33 um, on
+    // the grid 93 um) and the second two thirds after the first pad (216.67 um, 216 um).
+    let cells = r#"corner = "tcornerh"
+fillers = ["tfill20", "tfill5", "tfill1"]"#;
+    let (mut ctx, reg, dir) = design();
+    let text = format!(
+        r#"{}
+[[io_group]]
+name = "bot"
+guide = "bottom"
+ordered = true
+spacing = "even"
+ports = ["a[0]", "a[1]"]
+
+[[io_group]]
+name = "rt"
+guide = "right"
+ordered = true
+spacing = "packed"
+ports = ["b", "c"]
+"#,
+        head(cells)
+    );
+    let p = dir.path().join("even.toml");
+    std::fs::write(&p, text).unwrap();
+    run(&reg, "floorplan.pin_rules", &mut ctx, json!({"file": p})).unwrap();
+    run(
+        &reg,
+        "floorplan.place_pads",
+        &mut ctx,
+        json!({"require": "clean"}),
+    )
+    .unwrap();
+    assert_eq!(at(&ctx, "pa0").0, (93_000, 0));
+    assert_eq!(at(&ctx, "pa1").0, (216_000, 0));
+}

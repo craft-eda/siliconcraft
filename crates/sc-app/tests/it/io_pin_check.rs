@@ -518,3 +518,77 @@ fn write_pin_rules_needs_the_pads_placed() {
     assert_eq!(ctx.db.snapshot().epoch, epoch);
     let _: (&Path, Value) = (dir.path(), json!(null));
 }
+
+/// A pin on the boundary is written as a region of one DBU with its layer, and the file reads.
+#[test]
+fn write_pin_rules_writes_the_pins_as_regions_and_reads_back() {
+    let (mut ctx, reg, dir) = placed(CELLS);
+    // The port `y` has no pad: the pin steps give it a pin on a slot.
+    run(
+        &reg,
+        "floorplan.place_pins",
+        &mut ctx,
+        json!({"method": "nearest"}),
+    )
+    .unwrap();
+    let (edge, at_um, layer) = {
+        let snap = ctx.db.snapshot();
+        let d = &snap.design;
+        let port = d
+            .module_ports(d.top.unwrap())
+            .into_iter()
+            .find(|&p| d.port_names(p).0 == "y")
+            .unwrap();
+        let pin = d.io_pins_of(sc_core::id::PortId::new(port))[0];
+        let at = *d.io_pins.at.get(pin.raw());
+        let layer = d.libs.as_deref().unwrap().layers()[d.io_pins.layer_of(pin).unwrap().index()]
+            .name
+            .clone();
+        // The die is 400 by 400 um at the origin.
+        let (edge, along) = if at.y == 0 {
+            ("bottom", at.x)
+        } else if at.x == 400_000 {
+            ("right", at.y)
+        } else if at.y == 400_000 {
+            ("top", at.x)
+        } else {
+            ("left", at.y)
+        };
+        (edge, sc_pins::write::microns(i64::from(along), 1000), layer)
+    };
+    let out = dir.path().join("pins.toml");
+    let w = run(
+        &reg,
+        "floorplan.write_pin_rules",
+        &mut ctx,
+        json!({"out": out}),
+    )
+    .unwrap();
+    assert_eq!(w["pins"], 1);
+    let text = std::fs::read_to_string(&out).unwrap();
+    assert!(
+        text.contains(&format!(
+            "[[region]]\nports = [\"y\"]\nedge = \"{edge}\"\nfrom_um = {at_um}\nto_um = "
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "[[layer]]\nports = [\"y\"]\nlayers = [\"{layer}\"]\n"
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains("[geometry]\nio_layers_horizontal = [\"met3\"]"),
+        "{text}"
+    );
+    // The file reads on a design with the same netlist and die, and the pin lands on its slot.
+    let (mut ctx2, reg2, _d2) = design();
+    run(
+        &reg2,
+        "floorplan.pin_rules",
+        &mut ctx2,
+        json!({"file": out}),
+    )
+    .unwrap();
+}

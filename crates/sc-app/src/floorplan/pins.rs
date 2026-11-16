@@ -722,6 +722,7 @@ pub struct PinCheckOut {
     pub violations: Vec<PinViolations>,
 }
 
+#[allow(clippy::trivially_copy_pass_by_ref, reason = "the signature serde asks for")]
 fn is_zero(n: &u64) -> bool {
     *n == 0
 }
@@ -743,7 +744,8 @@ impl Command<Ctx> for PinCheckCmd {
         )
         .with_description(
             "Checks the placed and fixed I/O pins of the top ports against the stored pin geometry and the port rules. Each kind of violation has its own code: a port without a pin (`PIN0022`), a pin off the edges or on a corner (`PIN0023`), a layer that is not in the list of its edge (`PIN0024`), a pin off the tracks of its layer (`PIN0025`), two pins of one layer closer than the spacing (`PIN0026`), a pin in a corner keep-out (`PIN0027`), outside its edge interval (`PIN0028`), in an excluded interval (`PIN0029`), a group not together (`PIN0030`) or out of order (`PIN0031`), a mirrored pair not mirrored (`PIN0032`) and a pin off its layer rule (`PIN0033`). Each message gives the count and the first findings with their ports, points, layers and limits.\n\n\
-            `require` is `clean` or `report`. With `clean`, each kind with findings is one error. With `report`, one note `PIN0034` gives the counts and the step succeeds. A design without stored pin geometry is `PIN0015`, without a die `PIN0021`. It changes nothing.",
+            `require` is `clean` or `report`. With `clean`, each kind with findings is one error. With `report`, one note `PIN0034` gives the counts and the step succeeds. A design without stored pin geometry is `PIN0015`, without a die `PIN0021`. It changes nothing.\n\n\
+            With I/O rules stored (`floorplan.pin_rules`) it also checks the I/O ring, one code per kind: a rule without a pad (`FLP0080`), a pad port without a rule (`FLP0081`), a cell off its guide or the position grid (`FLP0099`), overlapping cells (`FLP0105`), a gap on a filled guide (`FLP0110`), cells of a run that touch and do not abut (`FLP0111`), a supply pin off the net of its role (`FLP0112`), a run without the supply pad of a role it needs (`FLP0113`), a group out of order or outside its interval (`FLP0114`), a pad terminal not on its pad (`FLP0115`), a signal pad with no port (`FLP0116`) and, as a note, a port without a pad on a chip with pads (`FLP0117`). With `report` the note `FLP0120` gives the counts. A pad port has its terminal on its pad and is not counted as missing a pin; a chip with pads and no pin geometry gets the ring checks alone, and `io_cells` in the output counts the I/O cells checked.",
         )
         .with_examples(const { &[Example::flow(
             "Check the pins of a floorplan",
@@ -768,8 +770,8 @@ command = "floorplan.pin_check"
 params = { require = "report" }
 "#,
         )]})
-        .with_see_also(&["floorplan.pin_rules", "floorplan.place_pin"])
-        .with_diagnostics(&["FLP0009", "FLP0010", "PIN0007", "PIN0009", "PIN0013", "PIN0015", "PIN0021", "PIN0022", "PIN0023", "PIN0024", "PIN0025", "PIN0026", "PIN0027", "PIN0028", "PIN0029", "PIN0030", "PIN0031", "PIN0032", "PIN0033", "PIN0034"])
+        .with_see_also(&["floorplan.pin_rules", "floorplan.place_pin", "floorplan.finish_io", "floorplan.write_pin_rules"])
+        .with_diagnostics(&["FLP0009", "FLP0010", "PIN0007", "PIN0009", "PIN0013", "PIN0015", "PIN0021", "PIN0022", "PIN0023", "PIN0024", "PIN0025", "PIN0026", "PIN0027", "PIN0028", "PIN0029", "PIN0030", "PIN0031", "PIN0032", "PIN0033", "PIN0034", "PIN0050", "FLP0080", "FLP0081", "FLP0099", "FLP0105", "FLP0107", "FLP0110", "FLP0111", "FLP0112", "FLP0113", "FLP0114", "FLP0115", "FLP0116", "FLP0117", "FLP0120"])
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Floorplan], &[], &[])
     }
 
