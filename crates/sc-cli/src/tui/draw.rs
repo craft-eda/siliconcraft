@@ -10,14 +10,11 @@ use ratatui::widgets::Paragraph;
 use sc_api::diag::Severity;
 use sc_api::event::StepStatus;
 
-use super::runframe::{RunView, draw_frame, frame_rows, marker_for_term};
+use super::runframe::{RunView, draw_frame, frame_rows, look};
 use super::terminal::Frame;
 use crate::plain::{SEP, clean, clock_text, duration_text, history_text, metric_text};
 use crate::snippet::Snippets;
 use crate::view::{HistoryItem, View};
-
-/// The most rows of the live area.
-pub const MAX_LIVE_ROWS: u16 = 24;
 
 /// Whether the screen may move.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,16 +79,8 @@ pub(super) fn clip_line(line: Line<'static>, width: usize) -> Line<'static> {
 /// The rows the live area wants now at `width` columns on a screen of `screen_rows` rows
 /// (0 when no step runs): see [`runframe::frame_rows`].
 #[must_use]
-pub fn live_height_in(v: &View, width: u16, screen_rows: u16) -> u16 {
+pub fn live_height(v: &View, width: u16, screen_rows: u16) -> u16 {
     RunView::of(v).map_or(0, |run| frame_rows(&run, width, screen_rows))
-}
-
-/// [`live_height_in`] on the screen of this terminal. Where the size is not known (not a
-/// terminal) it assumes the largest frame.
-#[must_use]
-pub fn live_height(v: &View, width: u16) -> u16 {
-    let rows = terminal_size::terminal_size().map_or(3 * MAX_LIVE_ROWS, |(_, h)| h.0);
-    live_height_in(v, width, rows)
 }
 
 /// Draws the frame of the running step: see [`runframe::draw_frame`].
@@ -99,28 +88,23 @@ pub fn draw_live(f: &mut Frame, area: Rect, v: &View, now_ms: u64, motion: Motio
     let Some(run) = RunView::of(v).map(|r| r.moving(motion)) else {
         return;
     };
-    let marker = marker_for_term(std::env::var("TERM").ok().as_deref());
-    draw_frame(f, area, &run, now_ms, marker);
+    draw_frame(f, area, &run, now_ms, look().marker);
 }
 
 fn count_style(n: u64, color: Color) -> Style {
     if n > 0 { fg(color) } else { dim() }
 }
 
-/// The status spans. `detail` 2 shows the headline of the open loop and the summary values, 1 the
-/// headline only, 0 neither.
-fn status_text(v: &View, now_ms: u64, detail: u8) -> Vec<Span<'static>> {
+/// The status spans, as the mockup has them: `k/n step . elapsed . headline now -> target .` dim,
+/// then `warnings` yellow and `errors` red, then the notes in yellow. `with_headline` adds the
+/// headline of the open loop.
+fn status_text(v: &View, now_ms: u64, with_headline: bool) -> Vec<Span<'static>> {
     let st = v.status();
+    let sep = || Span::styled(" \u{b7} ", dim());
     let counts = vec![
-        Span::styled(
-            format!("\u{26a0} {}", st.warnings),
-            count_style(st.warnings, Color::Yellow),
-        ),
-        Span::raw(" "),
-        Span::styled(
-            format!("\u{2717} {}", st.errors),
-            count_style(st.errors, Color::Red),
-        ),
+        Span::styled(format!("\u{26a0} {}", st.warnings), fg(Color::Yellow)),
+        sep(),
+        Span::styled(format!("\u{2717} {}", st.errors), fg(Color::Red)),
     ];
     let mut notes = Vec::new();
     if st.skipped > 0 {
@@ -129,58 +113,36 @@ fn status_text(v: &View, now_ms: u64, detail: u8) -> Vec<Span<'static>> {
     if st.bad_events > 0 {
         notes.push(format!("{} bad events", st.bad_events));
     }
-    let skipped =
-        (!notes.is_empty()).then(|| Span::styled(notes.join(" \u{b7} "), fg(Color::Yellow)));
-    if st.k == 0 {
-        let mut spans = counts;
-        if let Some(s) = skipped {
-            spans.push(Span::styled(" \u{b7} ", dim()));
-            spans.push(s);
+    let tail = |mut spans: Vec<Span<'static>>| {
+        if !notes.is_empty() {
+            spans.push(sep());
+            spans.push(Span::styled(notes.join(" \u{b7} "), fg(Color::Yellow)));
         }
-        return spans;
+        spans
+    };
+    if st.k == 0 {
+        return tail(counts);
     }
     let elapsed = match v.running() {
         Some(r) if r.step == st.step => Some(now_ms.saturating_sub(r.began_ms)),
         _ => st.elapsed_ms,
     };
-    let command = v
-        .running()
-        .filter(|r| r.step == st.step)
-        .map(|r| r.command.as_str())
-        .or_else(|| (!st.command.is_empty()).then_some(st.command.as_str()));
-    let sep = || Span::styled(" \u{b7} ", dim());
-    let mut spans = vec![
-        Span::raw(format!("{}/{} ", st.k, st.n)),
-        Span::styled(clean(&st.step), bold()),
-    ];
+    let mut lead = format!("{}/{} {}", st.k, st.n, clean(&st.step));
     if let Some(e) = elapsed {
-        spans.push(sep());
-        spans.push(Span::raw(clock_text(e)));
+        lead.push_str(" \u{b7} ");
+        lead.push_str(&clock_text(e));
     }
-    if detail >= 1
+    if with_headline
         && let Some(h) = RunView::of(v)
             .filter(|r| r.running.step == st.step)
             .and_then(|r| r.headline())
     {
-        spans.push(sep());
-        spans.push(Span::raw(h));
+        lead.push_str(" \u{b7} ");
+        lead.push_str(&h);
     }
-    if detail >= 2 && !st.values.is_empty() {
-        let text: Vec<String> = st
-            .values
-            .iter()
-            .map(|(n, x)| metric_text(n, *x, command))
-            .collect();
-        spans.push(sep());
-        spans.push(Span::raw(text.join(" ")));
-    }
-    if let Some(s) = skipped {
-        spans.push(sep());
-        spans.push(s);
-    }
-    spans.push(sep());
+    let mut spans = vec![Span::styled(lead, dim()), sep()];
     spans.extend(counts);
-    spans
+    tail(spans)
 }
 
 /// The context row under the composer. Left, in the accent colour: the run directory, the
@@ -234,19 +196,18 @@ pub(super) fn footer_context(v: &View, now_ms: u64, run_dir: &str) -> super::foo
     super::footer::Context { left, right }
 }
 
-/// The status line text: `6/9 place.global . 0:42 . overflow 0.184 -> 0.10 . WNS ... . warnings
-/// errors`. The summary values are left out first when the line is wider than `width`, then the
-/// headline of the loop.
+/// The status line text: `6/9 place.global . 0:42 . overflow 0.184 -> 0.10 . warnings . errors`.
+/// The headline of the loop is left out when the line is wider than `width`.
 fn status_line(v: &View, now_ms: u64, width: u16) -> Line<'static> {
-    let fits = |l: &Line<'_>| l.width() <= usize::from(width);
-    [2, 1]
-        .into_iter()
-        .map(|d| Line::from(status_text(v, now_ms, d)))
-        .find(fits)
-        .unwrap_or_else(|| Line::from(status_text(v, now_ms, 0)))
+    let full = Line::from(status_text(v, now_ms, true));
+    if full.width() <= usize::from(width) {
+        full
+    } else {
+        Line::from(status_text(v, now_ms, false))
+    }
 }
 
-/// Draws the status line: step `k/n`, step, elapsed time, the newest summary values, and the
+/// Draws the status line: step `k/n`, step, elapsed time, the headline of the open loop, and the
 /// warning and error counts.
 pub fn draw_status(f: &mut Frame, area: Rect, v: &View, now_ms: u64) {
     if area.is_empty() {
@@ -604,51 +565,24 @@ mod tests {
     }
 
     #[test]
-    fn status_line_keeps_short_labels_after_the_step_ends() {
-        let mut v = view();
-        let begin = StreamEvent::StepBegin {
-            step: "s1".into(),
-            command: "place.global".into(),
-        };
-        v.live(&begin, 0);
-        v.live(
-            &StreamEvent::Metric(Metric {
-                step: "s1".into(),
-                seq: 0,
-                iter: None,
-                name: "place.global.area_um2".into(),
-                value: 12.5,
-            }),
-            5,
-        );
-        let area = Rect::new(0, 0, 100, 1);
-        let running = text(&render(area, |f| draw_status(f, area, &v, 9_000)));
-        v.record(
-            &Event {
-                step: "s1".into(),
-                body: EventBody::StepEnd {
-                    status: StepStatus::Ok,
-                    backends: std::collections::BTreeMap::new(),
-                },
-            },
-            10,
-        );
-        let ended = text(&render(area, |f| draw_status(f, area, &v, 9_000)));
-        for shown in [&running, &ended] {
-            assert!(shown.contains("area 12.5"), "{shown}");
-            assert!(!shown.contains("place.global.area"), "{shown}");
-        }
-    }
-
-    #[test]
-    fn status_line_drops_values_when_narrow() {
+    fn the_status_line_has_no_summary_values() {
         let v = placing();
-        let area = Rect::new(0, 0, 40, 1);
+        for width in [40, 110] {
+            let area = Rect::new(0, 0, width, 1);
+            let buf = render(area, |f| draw_status(f, area, &v, 42_000));
+            assert_eq!(
+                text(&buf),
+                "1/9 place.global \u{b7} 0:42 \u{b7} \u{26a0} 0 \u{b7} \u{2717} 0\n"
+            );
+        }
+        let area = Rect::new(0, 0, 110, 1);
         let buf = render(area, |f| draw_status(f, area, &v, 42_000));
         assert_eq!(
-            text(&buf),
-            "1/9 place.global \u{b7} 0:42 \u{b7} \u{26a0} 0 \u{2717} 0\n"
+            buf[(26, 0)].style().fg,
+            Some(Color::Yellow),
+            "the warnings are yellow even at zero"
         );
+        assert_eq!(buf[(32, 0)].style().fg, Some(Color::Red));
     }
 
     #[test]
@@ -880,14 +814,14 @@ mod tests {
 
     #[test]
     fn live_height_follows_the_step() {
-        assert_eq!(live_height_in(&view(), 112, 60), 0);
+        assert_eq!(live_height(&view(), 112, 60), 0);
         assert_eq!(
-            live_height_in(&placing(), 112, 60),
+            live_height(&placing(), 112, 60),
             8,
             "three phases: the least frame"
         );
         assert_eq!(
-            live_height_in(&placing(), 112, 18),
+            live_height(&placing(), 112, 18),
             8,
             "8 wins on a small screen"
         );

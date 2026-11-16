@@ -31,6 +31,42 @@ pub fn scroll_regions_work() -> bool {
     region_reply_ok(&reply)
 }
 
+/// Whether the terminal draws a braille pattern (U+2800) in one cell: `Some(true)` or
+/// `Some(false)` from the cursor column before and after writing one, `None` when the terminal
+/// gave no answer. Call it after [`scroll_regions_work`], which proves that it answers cursor
+/// reports. The cell written is blanked again and the cursor restored.
+#[must_use]
+pub fn braille_works() -> Option<bool> {
+    let was_raw = terminal::is_raw_mode_enabled().unwrap_or(false);
+    if !was_raw && terminal::enable_raw_mode().is_err() {
+        return None;
+    }
+    let reply = ask_braille();
+    if !was_raw {
+        let _ = terminal::disable_raw_mode();
+    }
+    braille_reply(reply.ok())
+}
+
+fn ask_braille() -> io::Result<((u16, u16), (u16, u16))> {
+    let before = crossterm::cursor::position()?;
+    let mut out = io::stdout();
+    // Save the cursor, write the pattern and ask where the cursor is.
+    write!(out, "\x1b7\u{2800}")?;
+    out.flush()?;
+    let after = crossterm::cursor::position();
+    // Blank the cell and restore the cursor, whatever the answer was.
+    write!(out, "\x1b8 \x1b8")?;
+    out.flush()?;
+    Ok((before, after?))
+}
+
+/// One cell wide: the cursor moved one column to the right on the same row.
+fn braille_reply(reply: Option<((u16, u16), (u16, u16))>) -> Option<bool> {
+    let ((bx, by), (ax, ay)) = reply?;
+    Some(ay == by && ax == bx.saturating_add(1))
+}
+
 fn ask(rows: u16) -> io::Result<(u16, u16)> {
     let mut out = io::stdout();
     // Save the cursor, go to the last row, set a full-screen region, which homes the cursor.
@@ -168,5 +204,26 @@ mod tests {
         assert_eq!(background_reply(b"\x1b]11;rgb:fffff/0/0\x07"), None);
         assert_eq!(cursor_report(b"\x1b[3;7"), None);
         assert_eq!(cursor_report(b""), None);
+    }
+
+    #[test]
+    fn braille_is_one_cell_or_the_probe_says_no_or_nothing() {
+        assert_eq!(braille_reply(Some(((0, 4), (1, 4)))), Some(true));
+        assert_eq!(
+            braille_reply(Some(((0, 4), (2, 4)))),
+            Some(false),
+            "two cells"
+        );
+        assert_eq!(
+            braille_reply(Some(((0, 4), (0, 4)))),
+            Some(false),
+            "swallowed"
+        );
+        assert_eq!(
+            braille_reply(Some(((79, 4), (0, 5)))),
+            Some(false),
+            "wrapped"
+        );
+        assert_eq!(braille_reply(None), None, "no answer");
     }
 }

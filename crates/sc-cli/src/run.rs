@@ -359,6 +359,9 @@ fn start(
     };
 
     let drawn = host.interactive && crate::tui::scroll_regions_work();
+    if drawn {
+        crate::tui::set_look(crate::tui::braille_works());
+    }
     if interactive && !drawn {
         return io.fail(Diagnostic::new(
             sc_app::codes::NO_SCROLL_REGIONS,

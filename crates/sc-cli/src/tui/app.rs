@@ -455,9 +455,9 @@ fn note(app: &App) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" \u{b7} "))
 }
 
-/// The rows the pinned area wants at `width`.
-pub(crate) fn app_height(app: &App, width: u16) -> u16 {
-    let mut h = live_height(&app.view, width);
+/// The rows the pinned area wants at `width` on a screen of `screen_rows` rows.
+pub(crate) fn app_height(app: &App, width: u16, screen_rows: u16) -> u16 {
+    let mut h = live_height(&app.view, width, screen_rows);
     if app.show_trace && app.trace.is_some() {
         h += TRACE_ROWS;
     }
@@ -471,7 +471,7 @@ pub(crate) fn app_height(app: &App, width: u16) -> u16 {
 /// Draws the pinned area: the live area, the trace pane, the note, the composer with its
 /// context and hint rows (or the status line without a composer), top to bottom. What does
 /// not fit is cut from the top.
-pub(crate) fn draw_app(f: &mut Frame, app: &App, now_ms: u64) {
+pub(crate) fn draw_app(f: &mut Frame, app: &App, now_ms: u64, screen_rows: u16) {
     let area = f.area();
     if area.is_empty() {
         return;
@@ -489,7 +489,7 @@ pub(crate) fn draw_app(f: &mut Frame, app: &App, now_ms: u64) {
     let status = composer.is_none().then(|| take(1));
     let notice = note(app).map(|t| (t, take(1)));
     let trace = (app.show_trace && app.trace.is_some()).then(|| take(TRACE_ROWS));
-    let live = take(live_height(&app.view, area.width));
+    let live = take(live_height(&app.view, area.width, screen_rows));
     draw_live(f, live, &app.view, now_ms, app.motion);
     if let (Some(t), Some(r)) = (&app.trace, trace) {
         t.draw(f, r);
@@ -578,8 +578,9 @@ impl Surface for TermSurface {
 
     fn draw(&mut self, app: &App, now_ms: u64) -> io::Result<()> {
         let width = self.term.viewport().width;
-        self.term.set_viewport_height(app_height(app, width));
-        self.term.draw(|f| draw_app(f, app, now_ms))
+        let rows = self.term.screen_rows();
+        self.term.set_viewport_height(app_height(app, width, rows));
+        self.term.draw(|f| draw_app(f, app, now_ms, rows))
     }
 
     fn resize(&mut self, size: Size) {
@@ -1315,11 +1316,11 @@ mod tests {
 
     /// The text of one draw of the pinned area, 80 columns wide.
     fn render(app: &App, now_ms: u64) -> String {
-        let h = app_height(app, 80).max(1);
+        let h = app_height(app, 80, 60).max(1);
         let area = Rect::new(0, 0, 80, h);
         let mut buf = Buffer::empty(area);
         let mut f = Frame::new(area, &mut buf);
-        draw_app(&mut f, app, now_ms);
+        draw_app(&mut f, app, now_ms, 60);
         (0..h)
             .map(|y| {
                 (0..80)
@@ -1761,8 +1762,9 @@ mod tests {
             if !lines.is_empty() {
                 term.insert_history(&lines).unwrap();
             }
-            term.set_viewport_height(app_height(app, term.viewport().width.max(60)));
-            term.draw(|f| draw_app(f, app, 0)).unwrap();
+            let rows = term.screen_rows();
+            term.set_viewport_height(app_height(app, term.viewport().width.max(60), rows));
+            term.draw(|f| draw_app(f, app, 0, rows)).unwrap();
             screen.feed(&term.writer()[fed..]);
             fed = term.writer().len();
         };
@@ -1849,8 +1851,9 @@ mod tests {
         }
 
         fn draw(&mut self, app: &App, now_ms: u64) -> io::Result<()> {
-            self.term.set_viewport_height(app_height(app, 80));
-            self.term.draw(|f| draw_app(f, app, now_ms))
+            let rows = self.term.screen_rows();
+            self.term.set_viewport_height(app_height(app, 80, rows));
+            self.term.draw(|f| draw_app(f, app, now_ms, rows))
         }
 
         fn restore(&mut self) {

@@ -28,8 +28,8 @@ use sc_app::stream::file::StreamLine;
 use crate::plain::item_text;
 use crate::snippet::Snippets;
 use crate::tui::{
-    FrameClock, Guard, InlineTerminal, Motion, draw_live, draw_status, history_lines_with,
-    live_height, scroll_regions_work, stdout_sink,
+    FrameClock, Guard, InlineTerminal, Motion, braille_works, draw_live, draw_status,
+    history_lines_with, live_height, scroll_regions_work, set_look, stdout_sink,
 };
 use crate::view::{HistoryItem, MAX_ENDED, MAX_TEXT, View};
 use tail::{Line as TailLine, MAX_PER_POLL, Poll, Tail};
@@ -255,6 +255,7 @@ pub fn watch(reg: &Registry, run: &Path, interactive: bool) -> Result<i32, Diagn
             .map(|()| 0)
             .map_err(|e| io_error("cannot print", &e));
     }
+    set_look(braille_works());
     let (cols, rows) =
         crossterm::terminal::size().map_err(|e| io_error("cannot set up the terminal", &e))?;
     crossterm::terminal::enable_raw_mode()
@@ -317,7 +318,7 @@ fn event_loop(
         if !items.is_empty() {
             term.insert_history(&lines_of(&items, width, &mut snippets))?;
         }
-        term.set_viewport_height(live_height(&f.view, width) + 1);
+        term.set_viewport_height(live_height(&f.view, width, term.screen_rows()) + 1);
         let now = f.view_time(clock.elapsed_ms());
         let view = &f.view;
         term.draw(|frame| {

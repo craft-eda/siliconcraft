@@ -10,6 +10,7 @@
 //! table, chart and detail; an outer open loop is one line in the work column.
 
 use std::fmt::Write as _;
+use std::sync::OnceLock;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -22,6 +23,7 @@ use ratatui::widgets::{
 };
 use sc_api::progress::{Detail, Field, Good, Kind};
 use sc_core::fit_name::fit_name;
+use unicode_width::UnicodeWidthStr;
 
 use super::draw::{Motion, bold, clip_line, dim, fg};
 use super::shimmer::{blink_dot, shimmer_spans, truecolor_from};
@@ -92,7 +94,7 @@ impl<'a> RunView<'a> {
     pub fn moving(self, motion: Motion) -> RunView<'a> {
         RunView {
             motion,
-            truecolor: truecolor_from(std::env::var("COLORTERM").ok().as_deref()),
+            truecolor: look().truecolor,
             ..self
         }
     }
@@ -119,6 +121,52 @@ impl<'a> RunView<'a> {
     }
 }
 
+/// The terminal facts the frame needs, decided once at start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Look {
+    /// The marker of the chart.
+    pub marker: Marker,
+    /// Whether the terminal has true colour.
+    pub truecolor: bool,
+}
+
+/// The look from the braille probe and, when the terminal gave no answer (`None`), from the name
+/// of the terminal ([`marker_for_term`]).
+#[must_use]
+pub fn look_from(probe: Option<bool>, term: Option<&str>, colorterm: Option<&str>) -> Look {
+    let marker = match probe {
+        Some(true) => Marker::Braille,
+        Some(false) => Marker::HalfBlock,
+        None => marker_for_term(term),
+    };
+    Look {
+        marker,
+        truecolor: truecolor_from(colorterm),
+    }
+}
+
+static LOOK: OnceLock<Look> = OnceLock::new();
+
+/// Fixes the look for the run with the answer of the braille probe. The first call wins; the
+/// environment is read here and never again.
+pub fn set_look(braille: Option<bool>) {
+    let term = std::env::var("TERM").ok();
+    let colorterm = std::env::var("COLORTERM").ok();
+    let _ = LOOK.set(look_from(braille, term.as_deref(), colorterm.as_deref()));
+}
+
+/// The look of the run; without [`set_look`] it comes from the environment, read once.
+#[must_use]
+pub fn look() -> Look {
+    *LOOK.get_or_init(|| {
+        look_from(
+            None,
+            std::env::var("TERM").ok().as_deref(),
+            std::env::var("COLORTERM").ok().as_deref(),
+        )
+    })
+}
+
 /// The marker of the chart for a terminal: braille dots, except on the Linux console and a dumb
 /// terminal, whose fonts have no braille patterns; they get half blocks.
 #[must_use]
@@ -135,7 +183,7 @@ fn u(n: usize) -> u16 {
 
 /// The width of `text` in cells (one per character).
 fn cells(text: &str) -> usize {
-    text.chars().count()
+    UnicodeWidthStr::width(text)
 }
 
 fn tone_style(t: Tone) -> Style {
@@ -299,7 +347,7 @@ fn phase_row_line(
             spans.push(Span::raw(name));
             if let Some(ms) = row.elapsed_ms {
                 spans.push(Span::raw(pad));
-                spans.push(Span::styled(format!("  {}", duration_text(ms)), dim()));
+                spans.push(Span::raw(format!("  {}", duration_text(ms))));
             }
         }
         PhaseState::Pending => {
@@ -402,8 +450,9 @@ fn outer_lines(run: &RunView, frame: Option<&LoopView>) -> Vec<WorkRow> {
 }
 
 /// The phase rows and the rows under the running phase. `wide` is the work column of the
-/// two-column frame; else it is the one column, which shows the running phase only.
-fn work_rows(run: &RunView, wide: bool, width: u16, now_ms: u64) -> Work {
+/// two-column frame. `tree` shows every phase; else only the running phase (the one column
+/// of a loop, which has its table under it).
+fn work_rows(run: &RunView, wide: bool, tree: bool, width: u16, now_ms: u64) -> Work {
     let r = run.running;
     let lv = run.frame();
     let last = r
@@ -436,7 +485,7 @@ fn work_rows(run: &RunView, wide: bool, width: u16, now_ms: u64) -> Work {
     let path: Vec<String> = last.map_or_else(Vec::new, |i| r.phases[i].path.clone());
     if let Some(i) = last {
         {
-            if wide {
+            if tree {
                 for p in &r.phases[..i] {
                     work.before.push(WorkRow::Line(phase_row_line(
                         run,
@@ -459,14 +508,14 @@ fn work_rows(run: &RunView, wide: bool, width: u16, now_ms: u64) -> Work {
             work.core.push(WorkRow::Line(phase_row_line(
                 run,
                 &r.phases[i],
-                if wide { name_w } else { 0 },
+                if tree { name_w } else { 0 },
                 now_ms,
                 iter_extra(wide),
             )));
         }
     } else {
         {
-            if wide {
+            if tree {
                 for p in &r.phases {
                     work.before.push(WorkRow::Line(phase_row_line(
                         run,
@@ -898,21 +947,6 @@ fn color_runs(
     runs
 }
 
-/// The dots of the dashed target line: one cell on, one off.
-fn dash_points(x0: f64, x1: f64, y: f64, plot_cols: u16, marker: Marker) -> Vec<(f64, f64)> {
-    let per_col = if marker == Marker::Braille { 2 } else { 1 };
-    let dots = usize::from(plot_cols) * per_col;
-    if dots < 2 {
-        return Vec::new();
-    }
-    #[allow(clippy::cast_precision_loss)]
-    let at = |k: usize| x0 + (x1 - x0) * k as f64 / (dots - 1) as f64;
-    (0..dots)
-        .filter(|k| (k / per_col) % 2 == 0)
-        .map(|k| (at(k), y))
-        .collect()
-}
-
 /// Puts `text` at (`x`, `y`) in `style`, cut at `right`.
 fn put(buf: &mut Buffer, x: u16, y: u16, text: &str, style: Style, right: u16) {
     for (at, ch) in (x..right).zip(text.chars()) {
@@ -998,20 +1032,13 @@ fn draw_chart(f: &mut Frame, area: Rect, lv: &LoopView, marker: Marker) {
         area.width - lw - 1,
         area.height - 2,
     );
-    let mut title = vec![Span::styled(field.label.to_owned(), bold())];
-    if !field.shown_unit.is_empty() {
-        title.push(Span::styled(format!(" {}", field.shown_unit), dim()));
-    }
     f.render_widget(
-        Paragraph::new(Line::from(title)),
+        Paragraph::new(Span::styled(field.label.to_owned(), bold())),
         Rect::new(area.x, area.y, area.width, 1),
     );
 
     let runs = color_runs(field, &pts, target);
-    let dashes = target
-        .map(|t| dash_points(x0, x1, t, g.width, marker))
-        .unwrap_or_default();
-    let mut sets: Vec<Dataset<'_>> = runs
+    let sets: Vec<Dataset<'_>> = runs
         .iter()
         .map(|(c, data)| {
             Dataset::default()
@@ -1021,15 +1048,6 @@ fn draw_chart(f: &mut Frame, area: Rect, lv: &LoopView, marker: Marker) {
                 .data(data)
         })
         .collect();
-    if !dashes.is_empty() {
-        sets.push(
-            Dataset::default()
-                .marker(marker)
-                .graph_type(GraphType::Scatter)
-                .style(dim())
-                .data(&dashes),
-        );
-    }
     f.render_widget(
         Chart::new(sets)
             .x_axis(Axis::default().bounds([x0, x1]))
@@ -1096,6 +1114,12 @@ fn draw_axes(buf: &mut Buffer, a: &Axes<'_>) {
     if let (Some(y), Some(text)) = (target_row, &a.target_t) {
         mark(buf, y, text, "\u{253c}");
         let tx = right.saturating_sub(u(TARGET_LABEL.len()));
+        // The dashes fill the empty cells of the row up to the label.
+        for x in g.x..tx.saturating_sub(1) {
+            if buf[(x, y)].symbol() == " " {
+                put(buf, x, y, "\u{2504}", dim(), right);
+            }
+        }
         put(buf, tx.saturating_sub(1), y, " ", dim(), right);
         put(buf, tx, y, TARGET_LABEL, dim(), right);
     }
@@ -1133,13 +1157,23 @@ fn draw_axes(buf: &mut Buffer, a: &Axes<'_>) {
 
 // ---- the detail widget --------------------------------------------------------------------
 
-/// The name of a detail widget: the kind of its bars.
-fn detail_title(d: Detail) -> &'static str {
-    match d {
-        Detail::None => "",
-        Detail::Histogram { .. } => "histogram",
-        Detail::Bars { .. } => "bars",
+/// The rows a detail widget needs to show all its bars: the title, a bar for each bin and the
+/// legend line when the kind has one. 0 when the kind has no detail.
+fn detail_rows(lv: &LoopView) -> u16 {
+    let (_, _, legend) = lv.kind.detail.text();
+    if lv.kind.detail == Detail::None {
+        return 0;
     }
+    let bins = lv
+        .detail
+        .as_ref()
+        .map_or_else(|| detail_labels(lv).len(), |d| d.values.len());
+    1 + u(bins) + u(usize::from(!legend.is_empty()))
+}
+
+/// The rows of the chart region: [`CHART_ROWS`], or more for a detail with many bins.
+fn region_want(lv: &LoopView) -> u16 {
+    CHART_ROWS.max(detail_rows(lv))
 }
 
 /// The labels of the bars: those of the newest detail, else those of the kind.
@@ -1150,29 +1184,39 @@ fn detail_labels(lv: &LoopView) -> Vec<String> {
         return d.labels.clone();
     }
     match lv.kind.detail {
-        Detail::Histogram { labels }
+        Detail::Histogram { labels, .. }
         | Detail::Bars {
             labels: Some(labels),
+            ..
         } => labels.iter().map(|s| (*s).to_owned()).collect(),
         _ => Vec::new(),
     }
 }
 
-/// Draws the detail widget: its title, the iteration of the detail and the bars.
+/// Draws the detail widget: the bold title, the dim subtitle after it, the bars and, when the
+/// kind has one, the dim legend as the last line.
 fn draw_detail(f: &mut Frame, area: Rect, lv: &LoopView) {
-    let mut title = vec![Span::styled(detail_title(lv.kind.detail), bold())];
-    if let Some(d) = lv.detail.as_ref() {
-        title.push(Span::styled(format!(" at iter {}", d.iter), dim()));
+    let (title, subtitle, legend) = lv.kind.detail.text();
+    let mut head = vec![Span::styled(title, bold())];
+    if !subtitle.is_empty() {
+        head.push(Span::styled(format!(" {subtitle}"), dim()));
     }
     f.render_widget(
-        Paragraph::new(Line::from(title)),
+        Paragraph::new(Line::from(head)),
         Rect::new(area.x, area.y, area.width, 1),
     );
+    let legend_rows = u(usize::from(!legend.is_empty()));
+    if legend_rows > 0 && area.height > 1 {
+        f.render_widget(
+            Paragraph::new(Span::styled(legend, dim())),
+            Rect::new(area.x, area.bottom() - 1, area.width, 1),
+        );
+    }
     let Some(d) = lv.detail.as_ref() else {
         return;
     };
     let labels = detail_labels(lv);
-    let room = usize::from(area.height.saturating_sub(1));
+    let room = usize::from(area.height.saturating_sub(1 + legend_rows));
     let bars: Vec<Bar<'_>> = d
         .values
         .iter()
@@ -1193,7 +1237,7 @@ fn draw_detail(f: &mut Frame, area: Rect, lv: &LoopView) {
     if bars.is_empty() {
         return;
     }
-    let body = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
+    let body = Rect::new(area.x, area.y + 1, area.width, u(bars.len()));
     f.render_widget(
         BarChart::horizontal(bars)
             .bar_width(1)
@@ -1273,7 +1317,7 @@ fn draw_sparks(f: &mut Frame, area: Rect, lv: &LoopView) {
     for (&fi, label) in fields.iter().zip(&labels) {
         let text = format!("{label} ");
         f.render_widget(
-            Paragraph::new(Span::styled(text.clone(), dim())),
+            Paragraph::new(Span::raw(text.clone())),
             Rect::new(x, area.y, u(cells(&text)), 1),
         );
         x += u(cells(&text));
@@ -1323,9 +1367,9 @@ pub fn frame_content_height(run: &RunView, width: u16) -> u16 {
     } else {
         inner
     };
-    let work = u(work_rows(run, wide, work_w, 0).len());
+    let work = u(work_rows(run, wide, wide || lv.is_none(), work_w, 0).len());
     let rows = match lv {
-        Some(l) if wide => work.max(1 + u(want_body(l)) + 1 + CHART_ROWS),
+        Some(l) if wide => work.max(1 + u(want_body(l)) + 1 + region_want(l)),
         Some(l) => work + 1 + u(picks(l, 2, true).len()) + 1,
         None => work,
     };
@@ -1379,7 +1423,7 @@ fn draw_bare(f: &mut Frame, area: Rect, run: &RunView, now_ms: u64) {
         );
         body = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
     }
-    let rows = work_rows(run, false, area.width, now_ms).fit(usize::from(body.height));
+    let rows = work_rows(run, false, false, area.width, now_ms).fit(usize::from(body.height));
     render_work(f, body, &rows, false);
 }
 
@@ -1392,7 +1436,7 @@ fn draw_single(f: &mut Frame, inner: Rect, run: &RunView, lv: Option<&LoopView>,
         inner.height,
     );
     let h = content.height;
-    let work = work_rows(run, false, content.width, now_ms);
+    let work = work_rows(run, false, lv.is_none(), content.width, now_ms);
     let Some(lv) = lv else {
         render_work(f, content, &work.fit(usize::from(h)), false);
         return;
@@ -1466,7 +1510,8 @@ fn draw_wide(
         work_col.width.saturating_sub(2),
         work_col.height,
     );
-    let rows = work_rows(run, true, work_area.width, now_ms).fit(usize::from(work_area.height));
+    let rows =
+        work_rows(run, true, true, work_area.width, now_ms).fit(usize::from(work_area.height));
     render_work(f, work_area, &rows, true);
 
     let right = Rect::new(
@@ -1550,14 +1595,16 @@ fn plan_right(lv: &LoopView, right: Rect) -> Plan {
     }
     let table_h = want.clamp(MIN_TABLE_ROWS, h - 1 - CHART_ONLY_ROWS);
     let mut chart_h = h - 1 - table_h;
-    if chart_h < CHART_ROWS && table_h > MIN_TABLE_ROWS {
+    let want_region = region_want(lv);
+    if chart_h < want_region && table_h > MIN_TABLE_ROWS {
         // Take the missing rows from the table, down to its least.
-        let take = (CHART_ROWS - chart_h).min(table_h - MIN_TABLE_ROWS);
+        let take = (want_region - chart_h).min(table_h - MIN_TABLE_ROWS);
         chart_h += take;
     }
     let table_h = h - 1 - chart_h;
+    // The detail widget stays only when it can show all its bars.
     let detail = lv.kind.detail != Detail::None
-        && chart_h >= CHART_ROWS
+        && chart_h >= detail_rows(lv)
         && right.width > MIN_CHART_COLS + MIN_DETAIL_COLS;
     Plan {
         table_h,
@@ -1620,7 +1667,13 @@ mod tests {
             class: StopClass::GaveUp,
         },
     ];
-    static BINS: [&str; 5] = ["< -0.2", "-0.2", "-0.1", "-0.05", "> 0"];
+    static BINS: [&str; 5] = [
+        "< \u{2212}0.2",
+        "\u{2212}0.2",
+        "\u{2212}0.1",
+        "\u{2212}0.05",
+        "> 0",
+    ];
     static REPAIR: Kind = Kind {
         name: "test.repair",
         fields: &FIELDS,
@@ -1630,8 +1683,48 @@ mod tests {
             headline_change: None,
         },
         stops: &STOPS,
-        detail: Detail::Histogram { labels: &BINS },
+        detail: Detail::Histogram {
+            title: "slack",
+            subtitle: "endpoints by WNS ns",
+            legend: "",
+            labels: &BINS,
+        },
         target: Some(("wns", 0.0)),
+    };
+    static LEGEND_BARS: [&str; 2] = ["resize", "buffer"];
+    static LEGENDED: Kind = Kind {
+        name: "test.legend",
+        fields: &FIELDS,
+        headline: &["wns"],
+        cadence: Cadence {
+            every: 5,
+            headline_change: None,
+        },
+        stops: &STOPS,
+        detail: Detail::Bars {
+            title: "moves",
+            subtitle: "",
+            legend: "per kind of move",
+            labels: Some(&LEGEND_BARS),
+        },
+        target: None,
+    };
+    static MANY: Kind = Kind {
+        name: "test.many",
+        fields: &FIELDS,
+        headline: &["wns"],
+        cadence: Cadence {
+            every: 5,
+            headline_change: None,
+        },
+        stops: &STOPS,
+        detail: Detail::Bars {
+            title: "many",
+            subtitle: "",
+            legend: "",
+            labels: None,
+        },
+        target: None,
     };
     static OUTER: Kind = Kind {
         name: "test.outer",
@@ -1676,7 +1769,7 @@ mod tests {
     fn base() -> View {
         let mut reg = sc_app::Registry::new();
         reg.add(Box::new(Cmd));
-        let mut v = View::new(&reg).with_kinds(&[&REPAIR, &OUTER]);
+        let mut v = View::new(&reg).with_kinds(&[&REPAIR, &OUTER, &LEGENDED, &MANY]);
         v.header("test", "run", 16);
         v.plan(9);
         v.live(
@@ -1854,19 +1947,16 @@ mod tests {
         let v = repairing();
         // A tall screen: the table, the chart and the detail widget.
         let tall = text(&drawn(&v, 150, 60, Marker::Braille));
-        assert!(
-            tall.contains("histogram") && tall.contains(" iter"),
-            "{tall}"
-        );
+        assert!(tall.contains("slack") && tall.contains(" iter"), "{tall}");
         // A third of 30 rows: the detail is left out, the chart stays.
         let mid = text(&drawn(&v, 150, 30, Marker::Braille));
-        assert!(!mid.contains("histogram"), "{mid}");
+        assert!(!mid.contains("slack"), "{mid}");
         assert!(mid.contains("\u{2514}") && mid.contains("target"), "{mid}");
         // 20 rows: eight rows of frame, no chart: a row of sparklines in its place.
         let short = drawn(&v, 150, 20, Marker::Braille);
         let t = text(&short);
         assert_eq!(t.lines().count(), 8, "{t}");
-        assert!(!t.contains("\u{2514}") && !t.contains("histogram"), "{t}");
+        assert!(!t.contains("\u{2514}") && !t.contains("slack"), "{t}");
         assert!(
             t.contains("WNS \u{2587}") || t.contains("WNS \u{2588}"),
             "sparklines\n{t}"
@@ -1985,7 +2075,10 @@ mod tests {
                 .add_modifier
                 .contains(Modifier::BOLD)
         );
-        assert!(style_of(&buf, "4.1 s").add_modifier.contains(Modifier::DIM));
+        assert!(
+            !style_of(&buf, "4.1 s").add_modifier.contains(Modifier::DIM),
+            "the time of a done phase is plain"
+        );
         let pending = style_of(&buf, "recover area");
         assert!(pending.add_modifier.contains(Modifier::DIM));
         let t = text(&buf);
@@ -2149,8 +2242,8 @@ mod tests {
     fn the_detail_widget_draws_bars_with_the_labels_of_the_kind() {
         let buf = drawn(&repairing(), 150, 45, Marker::Braille);
         let t = text(&buf);
-        assert!(t.contains("histogram at iter 11"), "{t}");
-        for label in ["< -0.2", "-0.05", "> 0"] {
+        assert!(t.contains("slack endpoints by WNS ns"), "{t}");
+        for label in ["< \u{2212}0.2", "\u{2212}0.05", "> 0"] {
             assert!(t.contains(label), "{label}\n{t}");
         }
         assert!(t.contains("310") && t.contains('\u{2588}'), "{t}");
@@ -2160,7 +2253,7 @@ mod tests {
             line.chars().filter(|c| *c == '\u{2588}').count()
         };
         assert!(
-            bar("< -0.2") > bar("-0.05") && bar("-0.05") > bar("> 0"),
+            bar("< \u{2212}0.2") > bar("\u{2212}0.05") && bar("\u{2212}0.05") > bar("> 0"),
             "{t}"
         );
     }
@@ -2201,7 +2294,7 @@ mod tests {
         let buf = drawn(&repairing(), 90, 45, Marker::Braille);
         let t = text(&buf);
         assert!(
-            !t.contains("histogram") && !t.contains("target") && !t.contains("\u{2514}"),
+            !t.contains("slack") && !t.contains("target") && !t.contains("\u{2514}"),
             "{t}"
         );
         assert!(
@@ -2243,7 +2336,7 @@ mod tests {
     }
 
     #[test]
-    fn the_inner_loop_owns_the_frame_and_the_outer_is_one_line() {
+    fn the_loop_opened_last_owns_the_frame_and_the_other_is_one_line() {
         let mut v = repairing();
         row(&mut v, "test.outer", 3, 8, [1.0, 2.0, 3.0, 4.0, 5.0]);
         // The outer loop opened last here, so it owns the frame: the table shows its row.
@@ -2253,10 +2346,7 @@ mod tests {
             "the other loop is a line\n{t}"
         );
         assert!(!t.contains("in test.outer"), "{t}");
-        assert!(
-            !t.contains("histogram"),
-            "the outer kind has no detail\n{t}"
-        );
+        assert!(!t.contains("slack"), "the outer kind has no detail\n{t}");
         // Stopping it hands the frame back.
         v.live(
             &StreamEvent::Stop {
@@ -2267,7 +2357,7 @@ mod tests {
             2_000,
         );
         let t = text(&drawn(&v, 150, 45, Marker::Braille));
-        assert!(t.contains("histogram"), "{t}");
+        assert!(t.contains("slack"), "{t}");
         assert!(!t.contains("in test."), "{t}");
     }
 
@@ -2369,7 +2459,7 @@ mod tests {
         };
         assert_eq!(
             line(&v, 120),
-            "1/9 repair \u{b7} 2:38 \u{b7} WNS \u{2212}0.036 \u{2192} 0.000 \u{b7} \u{26a0} 0 \u{2717} 0\n"
+            "1/9 repair \u{b7} 2:38 \u{b7} WNS \u{2212}0.036 \u{2192} 0.000 \u{b7} \u{26a0} 0 \u{b7} \u{2717} 0\n"
         );
         v.set_bad_events(3);
         let shown = line(&v, 120);
@@ -2415,5 +2505,191 @@ mod tests {
             "running names are cyan"
         );
         assert!(style_of(&buf, "+14").add_modifier.contains(Modifier::DIM));
+    }
+
+    #[test]
+    fn the_target_row_is_a_dashed_line() {
+        let buf = drawn(&repairing(), 150, 45, Marker::Braille);
+        let t = text(&buf);
+        assert!(t.contains("0.000\u{253c}\u{2504}\u{2504}\u{2504}"), "{t}");
+        assert!(
+            t.contains("\u{2504} target"),
+            "the dashes run to the label\n{t}"
+        );
+        assert!(
+            style_of(&buf, "\u{2504}")
+                .add_modifier
+                .contains(Modifier::DIM)
+        );
+        // The series and the current value stay.
+        assert!(t.contains("\u{2212}0.036"), "{t}");
+    }
+
+    #[test]
+    fn the_detail_has_title_subtitle_and_legend() {
+        let buf = drawn(&repairing(), 150, 45, Marker::Braille);
+        assert!(
+            style_of(&buf, "slack")
+                .add_modifier
+                .contains(Modifier::BOLD)
+        );
+        let sub = style_of(&buf, "endpoints by WNS ns");
+        assert!(sub.add_modifier.contains(Modifier::DIM));
+        let t = text(&buf);
+        assert!(t.contains("\u{2212}0.05"), "labels use the true minus\n{t}");
+        // A kind with a legend: the legend is the last line of the widget, dim.
+        let mut v = base();
+        phase(&mut v, "analyse", true, 0);
+        row(&mut v, "test.legend", 1, 5, [1.0; 5]);
+        v.live(
+            &StreamEvent::Detail {
+                step: "repair".into(),
+                kind: "test.legend".into(),
+                iter: 1,
+                labels: Vec::new(),
+                values: vec![3.0, 2.0],
+            },
+            10,
+        );
+        let buf = drawn(&v, 150, 45, Marker::Braille);
+        let t = text(&buf);
+        assert!(
+            t.contains("moves") && t.contains("resize") && t.contains("buffer"),
+            "{t}"
+        );
+        let legend = find(&buf, "per kind of move");
+        assert!(buf[legend].style().add_modifier.contains(Modifier::DIM));
+        assert!(legend.1 > find(&buf, "buffer").1, "under the bars\n{t}");
+    }
+
+    #[test]
+    fn the_detail_stays_only_with_all_its_bins() {
+        let mut v = base();
+        phase(&mut v, "analyse", true, 0);
+        for i in 1..=6 {
+            row(&mut v, "test.many", i, 20, [1.0, -0.5, 1.0, 1.0, 1.0]);
+        }
+        v.live(
+            &StreamEvent::Detail {
+                step: "repair".into(),
+                kind: "test.many".into(),
+                iter: 6,
+                labels: (0..8).map(|i| format!("bin{i}")).collect(),
+                values: (0..8).map(f64::from).collect(),
+            },
+            10,
+        );
+        // Room for the chart and eight bars: all of them, with the last bin.
+        let tall = text(&drawn(&v, 150, 90, Marker::Braille));
+        assert!(tall.contains("many") && tall.contains("bin7"), "{tall}");
+        // A third of 30 rows leaves the chart six rows: the detail goes whole, not cut.
+        let short = text(&drawn(&v, 150, 36, Marker::Braille));
+        assert!(
+            !short.contains("many") && !short.contains("bin0"),
+            "{short}"
+        );
+        assert!(
+            short.contains("target") || short.contains("\u{2514}"),
+            "the chart stays\n{short}"
+        );
+    }
+
+    #[test]
+    fn a_step_without_a_loop_keeps_the_phase_tree() {
+        let mut v = base();
+        phase(&mut v, "analyse", true, 0);
+        phase(&mut v, "analyse", false, 4_100);
+        phase(&mut v, "resize & buffer", true, 4_100);
+        for w in [150, 90] {
+            let t = text(&drawn(&v, w, 45, Marker::Braille));
+            assert!(t.contains("\u{2713} analyse"), "{t}");
+            assert!(t.contains("\u{2022} resize & buffer"), "{t}");
+            assert!(
+                t.contains("\u{b7} recover area") && t.contains("\u{b7} final"),
+                "{t}"
+            );
+        }
+    }
+
+    #[test]
+    fn labels_that_are_not_part_of_the_data_are_plain() {
+        let buf = drawn(&repairing(), 90, 45, Marker::Braille);
+        let (x, y) = find(&buf, "WNS \u{2588}");
+        assert!(
+            !buf[(x, y)].style().add_modifier.contains(Modifier::DIM),
+            "sparkline label"
+        );
+        let wide = drawn(&repairing(), 150, 45, Marker::Braille);
+        let t = text(&wide);
+        let rule = t.lines().position(|l| l.contains('\u{251c}')).unwrap();
+        let title: String = t
+            .lines()
+            .nth(rule + 1)
+            .unwrap()
+            .chars()
+            .skip(52)
+            .take(48)
+            .collect();
+        assert!(
+            title.contains("WNS") && !title.contains("ns"),
+            "the chart title is the field name\n{title}"
+        );
+    }
+
+    #[test]
+    fn the_look_is_decided_once_from_the_probe_then_the_terminal_name() {
+        assert_eq!(
+            look_from(Some(true), Some("linux"), None).marker,
+            Marker::Braille
+        );
+        assert_eq!(
+            look_from(Some(false), Some("xterm"), None).marker,
+            Marker::HalfBlock
+        );
+        assert_eq!(
+            look_from(None, Some("linux"), None).marker,
+            Marker::HalfBlock
+        );
+        assert_eq!(
+            look_from(None, Some("xterm-256color"), None).marker,
+            Marker::Braille
+        );
+        assert!(look_from(None, None, Some("truecolor")).truecolor);
+        assert!(!look_from(None, None, Some("")).truecolor);
+    }
+
+    #[test]
+    fn widths_count_cells_not_characters() {
+        assert_eq!(cells("\u{65e5}\u{672c}"), 4);
+        assert_eq!(cells("abc"), 3);
+    }
+
+    #[test]
+    fn the_status_line_follows_the_mockup_styles() {
+        use crate::tui::draw::draw_status;
+        let mut v = repairing();
+        let area = Rect::new(0, 0, 120, 1);
+        let buf = render(area, |f| draw_status(f, area, &v, 158_000));
+        for needle in ["1/9", "repair", "2:38", "WNS", "\u{2192}"] {
+            let st = style_of(&buf, needle);
+            assert!(st.add_modifier.contains(Modifier::DIM), "{needle} is dim");
+            assert!(
+                !st.add_modifier.contains(Modifier::BOLD),
+                "{needle} is not bold"
+            );
+        }
+        assert_eq!(style_of(&buf, "\u{26a0} 0").fg, Some(Color::Yellow));
+        assert_eq!(
+            style_of(&buf, "\u{2717} 0").fg,
+            Some(Color::Red),
+            "red at zero too"
+        );
+        v.set_bad_events(3);
+        let buf = render(area, |f| draw_status(f, area, &v, 158_000));
+        assert!(
+            text(&buf).ends_with("\u{2717} 0 \u{b7} 3 bad events\n"),
+            "{}",
+            text(&buf)
+        );
     }
 }

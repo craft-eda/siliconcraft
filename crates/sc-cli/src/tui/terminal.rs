@@ -191,6 +191,12 @@ impl<W: Write> InlineTerminal<W> {
         self.viewport
     }
 
+    /// The rows of the screen.
+    #[must_use]
+    pub const fn screen_rows(&self) -> u16 {
+        self.screen.height
+    }
+
     /// Sets the wanted height; the next [`draw`](Self::draw) applies it.
     pub fn set_viewport_height(&mut self, h: u16) {
         self.wanted_height = h;
