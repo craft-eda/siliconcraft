@@ -128,6 +128,8 @@ pub(crate) const SERVABLE_MUTATION: Code = Code::error("APP0034");
 pub(crate) const SERVABLE_WRITES: Code = Code::error("APP0035");
 /// A command declares a parameter `label`, which flow scripts give every call.
 pub(crate) const PARAM_LABEL: Code = Code::error("APP0036");
+/// A command has the name of a function of the flow script core.
+pub(crate) const COMMAND_SCRIPT_RESERVED: Code = Code::error("APP0037");
 
 /// A flow file cannot be read.
 pub(crate) const FLOW_READ: Code = Code::error("APP0101");
@@ -299,6 +301,8 @@ pub const SCRIPT_RESTORE: Code = Code::error("APP1314");
 pub const SCRIPT_CHECKPOINT_NAME: Code = Code::error("APP1315");
 /// A line a script printed.
 pub const SCRIPT_PRINT: Code = Code::note("APP1316");
+/// A script call after the run was cancelled.
+pub const SCRIPT_CANCELLED: Code = Code::error("APP1317");
 
 /// The run directory is in use.
 pub(crate) const RUN_DIR_IN_USE: Code = Code::error("APP0501");
@@ -1214,7 +1218,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SCRIPT_CALL_LIMIT,
         summary: "a script made more calls than its limit",
-        explanation: "A flow script made more calls (commands, `checkpoint.save` and `checkpoint.load`) than the call limit of the run, which stops a script that loops without end. The message names the limit. Severity: error.",
+        explanation: "A flow script made more calls (commands, `checkpoint.save` and `checkpoint.load`) than the call limit of the run, which stops a script that loops without end. The message names the limit. The error is fatal (`ScriptError::fatal`): a front end does not let the script catch it. Severity: error.",
     },
     CodeInfo {
         code: SCRIPT_KNOB_UNKNOWN,
@@ -1239,12 +1243,22 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SCRIPT_RESTORE,
         summary: "the design was lost after a failed script call",
-        explanation: "A failed call of a flow script puts back the design it started from. That failed, so the design in memory is not one the script can go on with, and every later call of the run gives this error. Severity: error.",
+        explanation: "A failed call of a flow script puts back the design it started from. That failed, so the design in memory is not one the script can go on with, and every later call of the run gives this error. The error is fatal (`ScriptError::fatal`): a front end does not let the script catch it. Severity: error.",
     },
     CodeInfo {
         code: SCRIPT_CHECKPOINT_NAME,
         summary: "a checkpoint name of a script is not valid",
         explanation: "`checkpoint.save` names the checkpoint with dot-separated segments of lower-case letters, digits and underscores, each starting with a letter, like a step path. The message names the name. Severity: error.",
+    },
+    CodeInfo {
+        code: COMMAND_SCRIPT_RESERVED,
+        summary: "command has the name of a flow script function",
+        explanation: "A command is registered under a name that the flow script core gives one of its own functions (`checkpoint.save`, `checkpoint.load`, `knob`, `source`, `print`). A front end could not tell the two apart. Rename the command. Severity: error.",
+    },
+    CodeInfo {
+        code: SCRIPT_CANCELLED,
+        summary: "a script call after the run was cancelled",
+        explanation: "The run of a flow script was cancelled (for example with Ctrl-C), so the core refuses every later call with this error. It ends the script: the error is fatal (`ScriptError::fatal`), and a front end does not let the script catch it. Severity: error.",
     },
     CodeInfo {
         code: SCRIPT_PRINT,

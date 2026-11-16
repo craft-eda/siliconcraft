@@ -39,6 +39,9 @@ pub(crate) struct ScriptStep {
     pub(crate) hash: CheckpointHash,
     /// The input digests of the step, for `config.lock`.
     pub(crate) inputs: Option<Value>,
+    /// The first error of a sink that took the events or metrics of the step. The step ran
+    /// and the session holds its result all the same.
+    pub(crate) sink_error: Option<Diagnostic>,
 }
 
 /// The error of a call when the design was lost by an earlier failed call.
@@ -67,8 +70,9 @@ impl Session {
     /// events and metrics to `sinks`. The error diagnostics of the step get `at`.
     ///
     /// # Errors
-    /// The errors of [`prepare_seeded`] (before the step span opens), `APP1314` if an earlier
-    /// call lost the design, and the first error of a sink.
+    /// The errors of [`prepare_seeded`] (before the step span opens) and `APP1314` if an
+    /// earlier call lost the design. The first error of a sink is in the result, since the
+    /// step ran.
     pub(crate) fn run_script_step(
         &mut self,
         cx: &ScriptCx,
@@ -117,7 +121,6 @@ impl Session {
         // record has it.
         self.end_step();
         drop(live);
-        first?;
         Ok(ScriptStep {
             status: out.status,
             output: out.output,
@@ -128,6 +131,7 @@ impl Session {
             },
             hash,
             inputs,
+            sink_error: first.err(),
         })
     }
 

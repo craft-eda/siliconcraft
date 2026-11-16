@@ -411,7 +411,7 @@ fn a_wrong_call_gives_its_code_at_the_position() {
     assert_eq!(
         codes,
         [
-            "APP1303", "APP1304", "APP1305", "APP1305", "APP1306", "APP1307", "APP1305", "APP1305"
+            "APP1303", "APP1304", "APP1305", "APP1305", "APP1306", "APP1307", "API0001", "APP1305"
         ]
     );
     for (k, (_, at, _)) in seen.iter().enumerate() {
@@ -550,6 +550,7 @@ fn knobs_sourcing_and_flow_options() {
     let lib = dir.path().join("lib");
     std::fs::create_dir(&lib).unwrap();
     std::fs::write(lib.join("util.test"), "util").unwrap();
+    std::fs::write(lib.join("inner.test"), "inner").unwrap();
     std::fs::write(dir.path().join("near.test"), "near").unwrap();
     let outside = tempfile::tempdir().unwrap();
     std::fs::write(outside.path().join("far.test"), "far").unwrap();
@@ -562,15 +563,24 @@ fn knobs_sourcing_and_flow_options() {
         &mut Rust(|s: &mut Script<'_>| {
             assert_eq!(s.run.knob("run.seed", None)?, Value::Int(7));
             assert_eq!(s.run.knob("no.such", None).unwrap_err().code(), "APP1310");
-            assert_eq!(s.run.source(Path::new("near.test"), None)?, "near");
-            assert_eq!(s.run.source(&lib.join("util.test"), None)?, "util");
+            assert_eq!(s.run.source(Path::new("near.test"), None, None)?.0, "near");
+            let (util, from) = s.run.source(&lib.join("util.test"), None, None)?;
+            assert_eq!(util, "util");
+            // A relative path is relative to the file that sources it.
+            let (inner, _) = s.run.source(Path::new("inner.test"), Some(&from), None)?;
+            assert_eq!(inner, "inner");
             let e = s
                 .run
-                .source(&outside.path().join("far.test"), None)
+                .source(Path::new("inner.test"), None, None)
+                .unwrap_err();
+            assert_eq!(e.code(), "IO0002");
+            let (near, _) = s.run.source(Path::new("../near.test"), Some(&from), None)?;
+            assert_eq!(near, "near");
+            let e = s
+                .run
+                .source(&outside.path().join("far.test"), None, None)
                 .unwrap_err();
             assert_eq!(e.code(), "APP1311");
-            let e = s.run.source(Path::new("../x.test"), None).unwrap_err();
-            assert_eq!(e.code(), "IO0002");
             s.run.print("hello")?;
             Ok(())
         }),
@@ -589,7 +599,7 @@ fn knobs_sourcing_and_flow_options() {
         .iter()
         .map(|f| f["path"].as_str().unwrap())
         .collect();
-    assert_eq!(sourced.len(), 2);
+    assert_eq!(sourced.len(), 4);
     assert_eq!(sourced[0], "near.test");
     let events = std::fs::read_to_string(dir.path().join("r/events.jsonl")).unwrap();
     assert!(
@@ -700,4 +710,242 @@ fn a_script_call_has_the_phases_of_the_same_flow_step() {
     let marks = flow_log.marks("fix.ph");
     assert_eq!(marks, ["+a", "+a/b", "-a/b", "-a"]);
     assert_eq!(script_log.marks("fix.ph"), marks);
+}
+
+#[test]
+fn a_cancel_stops_a_script_that_catches_every_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let cancel = CancelHandle::default();
+    let mut caught = 0;
+    let r = execute_script(
+        registry(),
+        invocation(dir.path(), None),
+        &mut Rust(|s: &mut Script<'_>| {
+            let mut ok = 0;
+            loop {
+                match s.call("t.warn", &[]) {
+                    Ok(_) => {
+                        ok += 1;
+                        if ok == 3 {
+                            cancel.request();
+                        }
+                    }
+                    Err(e) if e.fatal() => return Err(e),
+                    Err(_) => caught += 1,
+                }
+            }
+        }),
+        Vec::new(),
+        Vec::new(),
+        cancel.clone(),
+    )
+    .unwrap();
+    let e = r.error.unwrap();
+    assert_eq!(e.code(), "APP1317");
+    assert!(e.fatal());
+    assert_eq!(span(&e), Some(("flow.test".to_owned(), 40, 45)));
+    assert_eq!(caught, 0);
+    assert_eq!(r.report.steps.len(), 3);
+}
+
+#[test]
+fn a_caught_and_raised_error_is_recorded_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = run_script(registry(), dir.path(), Some("r"), |s| {
+        let kept = s.call("t.panic", &[label("boom")]).unwrap_err();
+        assert!(!kept.fatal());
+        s.call("t.grow", &[int("n", 2)])?;
+        // The front end carries the diagnostic through its own error type and raises it.
+        Err(ScriptError::front_end(kept.diagnostic().clone()))
+    });
+    assert_eq!(r.error.unwrap().code(), "KRN0004");
+    let events = std::fs::read_to_string(dir.path().join("r/events.jsonl")).unwrap();
+    assert_eq!(events.matches("KRN0004").count(), 1, "{events}");
+    // An error the core refused is recorded once, at the end.
+    let r = run_script(registry(), dir.path(), Some("q"), |s| {
+        s.call("t.nope", &[]).map(drop)
+    });
+    assert_eq!(r.error.unwrap().code(), "APP1303");
+    let events = std::fs::read_to_string(dir.path().join("q/events.jsonl")).unwrap();
+    assert_eq!(events.matches("APP1303").count(), 1, "{events}");
+}
+
+/// A sink that refuses the events of the step `w`.
+struct Refuse;
+
+impl sc_app::sink::Sink for Refuse {
+    fn events(&mut self, e: &[sc_api::event::Event]) -> Result<(), Diagnostic> {
+        if e.iter().any(|x| x.step == "w") {
+            return Err(Diagnostic::new(sc_io::IO0002, "the disk is full"));
+        }
+        Ok(())
+    }
+
+    fn metrics(&mut self, _: &[sc_api::event::Metric]) -> Result<(), Diagnostic> {
+        Ok(())
+    }
+
+    fn finish(&mut self) -> Result<(), Diagnostic> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_sink_error_after_a_call_keeps_the_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut hashes = Vec::new();
+    let r = execute_script(
+        registry(),
+        invocation(dir.path(), Some(dir.path().join("r"))),
+        &mut Rust(|s: &mut Script<'_>| {
+            s.call("t.grow", &[int("n", 2), label("g")])?;
+            hashes.push(s.run.design_hash());
+            let e = s.call("t.grow", &[int("n", 3), label("w")]).unwrap_err();
+            hashes.push(s.run.design_hash());
+            Err(e)
+        }),
+        vec![Box::new(Refuse)],
+        Vec::new(),
+        CancelHandle::default(),
+    )
+    .unwrap();
+    let e = r.error.clone().unwrap();
+    assert_eq!(e.code(), "IO0002");
+    assert_eq!(statuses(&r), [("g", StepStatus::Ok), ("w", StepStatus::Ok)]);
+    assert_eq!(r.report.outputs.len(), 2);
+    assert_ne!(hashes[0], hashes[1]);
+    let lock = lock_steps(&dir.path().join("r"));
+    assert_eq!(lock["w"]["hash"].as_str(), hashes[1].as_deref());
+}
+
+/// The parameters of `t.num`.
+#[derive(Deserialize, JsonSchema)]
+struct NumParams {
+    /// A number.
+    x: f64,
+    /// A map of counts.
+    m: Option<std::collections::BTreeMap<String, u32>>,
+}
+
+/// Takes a number and a map.
+struct Num;
+
+impl Command<Ctx> for Num {
+    type Params = NumParams;
+    type Output = ();
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "t.num",
+            "A test command.",
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &[],
+            &[],
+        )
+        .with_stub_help()
+    }
+
+    fn run(&self, _: &mut Ctx, p: NumParams) -> Result<(), Diagnostic> {
+        let _ = (p.x, p.m);
+        Ok(())
+    }
+}
+
+#[test]
+fn a_bad_parameter_has_the_code_of_the_flow_and_a_clear_message() {
+    let reg = registry_with(|r| r.add(Box::new(Num)));
+    let dir = tempfile::tempdir().unwrap();
+    let flow = execute(
+        reg.clone(),
+        Invocation {
+            flow: Flow::parse(
+                "[[step]]\npath = \"g\"\ncommand = \"t.grow\"\nparams = { n = -1 }\n",
+                "f.toml",
+                &reg,
+            )
+            .unwrap(),
+            opts: opts(),
+            run_dir: Some(dir.path().join("toml")),
+            input_run: None,
+            sarif: None,
+            notes: Vec::new(),
+        },
+    )
+    .unwrap();
+    assert!(!flow.ok);
+    let events = std::fs::read_to_string(dir.path().join("toml/events.jsonl")).unwrap();
+    assert!(events.contains("API0001"), "{events}");
+    let mut seen = Vec::new();
+    let r = run_script(reg, dir.path(), None, |s| {
+        for (command, args) in [
+            ("t.grow", vec![int("n", -1)]),
+            ("t.num", vec![("x", Value::float(f64::NAN))]),
+            (
+                "t.num",
+                vec![
+                    ("x", Value::float(1.0)),
+                    (
+                        "m",
+                        Value::Map(vec![
+                            ("a".to_owned(), Value::Int(1)),
+                            ("a".to_owned(), Value::Int(2)),
+                        ]),
+                    ),
+                ],
+            ),
+        ] {
+            let e = s.call(command, &args).unwrap_err();
+            seen.push((e.code().to_owned(), e.diagnostic().message.clone()));
+        }
+        s.call("t.num", &[("x", Value::Int(2))])?;
+        Ok(())
+    });
+    assert_eq!(r.error, None);
+    assert_eq!(seen[0].0, "API0001");
+    assert_eq!(seen[1].0, "APP1305");
+    assert!(
+        seen[1].1.contains("`x`") && seen[1].1.contains("not finite"),
+        "{}",
+        seen[1].1
+    );
+    assert_eq!(seen[2].0, "APP1305");
+    assert!(
+        seen[2].1.contains("`m`") && seen[2].1.contains("`a` twice"),
+        "{}",
+        seen[2].1
+    );
+}
+
+/// A command named like a function of the script core.
+struct Save;
+
+impl Command<Ctx> for Save {
+    type Params = NumParams;
+    type Output = ();
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "checkpoint.save",
+            "A test command.",
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &[],
+            &[],
+        )
+        .with_stub_help()
+    }
+
+    fn run(&self, _: &mut Ctx, _: NumParams) -> Result<(), Diagnostic> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_command_named_like_a_core_function_is_app0037() {
+    let mut r = Registry::new();
+    r.add(Box::new(Save));
+    let e = r.finish().err().unwrap();
+    assert_eq!(e.code().as_str(), "APP0037");
+    assert!(e.message.contains("`checkpoint.save`"), "{}", e.message);
 }

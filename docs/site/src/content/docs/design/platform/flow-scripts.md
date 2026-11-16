@@ -44,7 +44,9 @@ The store of a script session saves nothing: `run_checked_step` records the hash
 
 The call table has one entry per registry command, generated from the command's parameter schema: each parameter with its type (bool, integer, number, string, one of a set of names, a list, or a value the command reads as JSON), whether it is required or may be null, its default and its help. A new command needs no binding code in any front end.
 
-The core checks each call against its entry, with the position the front end passes in: an unknown command is `APP1303`, an unknown parameter `APP1304`, a value of the wrong type `APP1305` (also when the command's own decoder refuses it), a missing required parameter `APP1306` and a parameter given twice `APP1307`.
+The core checks each call against its entry, with the position the front end passes in: an unknown command is `APP1303`, an unknown parameter `APP1304`, a value that does not fit the type of the entry `APP1305` (also a float that is not finite, or a map that holds a name twice), a missing required parameter `APP1306` and a parameter given twice `APP1307`. Then the command checks its parameters itself, and a value it refuses gives its own code, the code a flow step with the same parameters fails with (`API0001`).
+
+The core reserves the names of its own functions, which a front end binds besides the call table: `checkpoint.save`, `checkpoint.load`, `knob`, `source` and `print`. The registry refuses a command with one of these names (`APP0037`).
 
 ### Step paths
 
@@ -62,13 +64,17 @@ A call returns the command's output, the same JSON as `--print-output`, as a val
 
 Knobs are set as for a flow (`--set`, the defaults) and `config.lock` records them. A script reads one with `knob name` (`APP1310` for an unknown knob) and passes values as call parameters. At the end of the run, `config.lock` is written again with every call as a step. `script.json` records the script file and its digest, every file the script sourced with its digest, and the front end with its version.
 
-A script sources files only under its own folder and the library folders named on the command line (`APP1311` otherwise). A line the script prints goes to the run log as the note `APP1316`.
+A script sources files only under its own folder and the library folders named on the command line (`APP1311` otherwise). A relative path is relative to the folder of the file that sources it. A line the script prints goes to the run log as the note `APP1316`.
 
 ### Errors and limits
 
-A failed command is a script error with the diagnostic code, the message and the step path; its error diagnostics in the record carry the position of the call. The front end's own error handling catches it; the core adds none. An error that ends the script and is not a failed command (a refused call) goes to the record as a diagnostic of the run.
+A failed command is a script error with the diagnostic code, the message and the step path; its error diagnostics in the record carry the position of the call. The front end's own error handling catches it; the core adds none. An error that ends the script and is not a failed command (a refused call) goes to the record as a diagnostic of the run. An error that the script catches and raises again is recorded once: the core knows the errors of the failed steps and does not record the same diagnostic again at the end.
 
-The core counts calls: commands, `checkpoint.save` and `checkpoint.load`. More than the limit of the run is `APP1309`; the limit is one million calls unless the caller sets another, which stops a script that loops without end. A front end adds its own limits (recursion, memory), each with its own code.
+A step whose events a sink refuses still ran: the design in memory is its output, and the step is in the report and in `config.lock`. The call then returns the error of the sink.
+
+Some errors are fatal: a cancelled run (`APP1317`, for example after Ctrl-C), the call limit (`APP1309`) and a lost design (`APP1314`). `ScriptError::fatal` says so, and a front end does not let the script catch them. The core also refuses every later call with the same error, so a script that catches them anyway makes no more calls.
+
+The core counts calls: commands, `checkpoint.save` and `checkpoint.load`. More than the limit of the run is the fatal `APP1309`; the limit is one million calls unless the caller sets another, which stops a script that loops without end. A front end adds its own limits (recursion, memory), each with its own code.
 
 ### Determinism
 
@@ -87,7 +93,10 @@ The tests of the core (`crates/sc-app/tests/it/script.rs`) drive it with a front
 - Default paths, labels, a loop and nested procedures get the paths above.
 - A failed command stops the script with its code and step path; a caught failure leaves the design and its hash as they were.
 - `checkpoint.save`, then `checkpoint.load` in a new run, gives the same design hash and design as the run that went on.
-- Every call error above gives its code at the position of the call.
+- Every call error above gives its code at the position of the call; a parameter the command refuses gives the code of the same flow step.
+- A script that catches every error stops at the first call after a cancel, with `APP1317`.
+- An error caught and raised again is in `events.jsonl` once.
+- A step whose events a sink refuses is in the report and in `config.lock`.
 
 ## What would change it
 

@@ -91,6 +91,16 @@ pub fn flow_option(option: &str) -> Diagnostic {
     )
 }
 
+/// The names of the functions of the core that a front end binds besides the call table.
+/// No registry command may take one of them (`APP0037`).
+pub const CORE_FUNCTIONS: &[&str] = &[
+    "checkpoint.save",
+    "checkpoint.load",
+    "knob",
+    "source",
+    "print",
+];
+
 /// The default of [`ScriptLimits::max_calls`].
 pub const DEFAULT_MAX_CALLS: u64 = 1_000_000;
 
@@ -154,7 +164,10 @@ pub struct Call<'a> {
 }
 
 /// A script error: a failed command, or a call the core refused. It carries the diagnostic
-/// code, the message, the step path of a failed command and the position of the call.
+/// code, the message, the step path of a failed command and the position of the call. A
+/// front end that catches an error and raises it again passes the same `ScriptError` (or
+/// [`ScriptError::front_end`] with the same diagnostic) to the end of the run, so the record
+/// holds it once.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScriptError {
     diagnostic: Diagnostic,
@@ -199,6 +212,18 @@ impl ScriptError {
     #[must_use]
     pub fn step(&self) -> Option<&str> {
         self.diagnostic.step.as_deref()
+    }
+
+    /// True for an error that ends the script whatever the script does: a cancelled run
+    /// (`APP1317`), the call limit (`APP1309`) and a lost design (`APP1314`). A front end
+    /// does not let the script catch it. The core refuses every later call with the same
+    /// error, so a front end that lets it be caught still makes no progress.
+    #[must_use]
+    pub fn fatal(&self) -> bool {
+        let code = self.diagnostic.code();
+        code == codes::SCRIPT_CANCELLED
+            || code == codes::SCRIPT_CALL_LIMIT
+            || code == codes::SCRIPT_RESTORE
     }
 }
 
@@ -289,6 +314,10 @@ pub struct ScriptRun {
     run_dir: Option<RunDir>,
     lock: LockSteps,
     report: RunReport,
+    cancel: CancelHandle,
+    /// The error diagnostics of the failed steps, as recorded, so an error that the front
+    /// end carried through and raised again is not recorded twice.
+    recorded: Vec<Diagnostic>,
 }
 
 impl std::fmt::Debug for ScriptRun {
@@ -376,8 +405,14 @@ impl ScriptRun {
             sarif: inv.sarif,
             notes: inv.notes,
         };
-        let (mut session, mut run, writer, run_dir) =
-            crate::run::open(Arc::clone(&reg), flow_inv, extra, live, cancel, true)?;
+        let (mut session, mut run, writer, run_dir) = crate::run::open(
+            Arc::clone(&reg),
+            flow_inv,
+            extra,
+            live,
+            cancel.clone(),
+            true,
+        )?;
         let _ = run.take_checked();
         let rest = (|| {
             session.replace_store(Box::new(store::ScriptStore))?;
@@ -434,6 +469,8 @@ impl ScriptRun {
                 outputs: Vec::new(),
                 ok: true,
             },
+            cancel,
+            recorded: Vec::new(),
         };
         Ok((script_run, writer))
     }
@@ -475,8 +512,18 @@ impl ScriptRun {
         }
     }
 
-    /// Counts one call against the call limit.
+    /// Refuses a call after a cancel (`APP1317`), and counts one call against the call
+    /// limit.
     fn count(&mut self, at: Option<&Location>) -> Result<(), ScriptError> {
+        if self.cancel.requested() {
+            return Err(ScriptError::new(
+                Diagnostic::new(
+                    codes::SCRIPT_CANCELLED,
+                    "the run was cancelled, so the script makes no more calls",
+                ),
+                at,
+            ));
+        }
         self.calls = self.calls.saturating_add(1);
         if self.calls > self.limits.max_calls {
             return Err(ScriptError::new(
@@ -507,16 +554,12 @@ impl ScriptRun {
         self.count(at)?;
         let fail = |d: Diagnostic| ScriptError::new(d, at);
         let (params, label) = self.table.params(call.command, &call.args).map_err(fail)?;
+        // The command's own check of its parameters, with its own code: the code a flow
+        // step with the same parameters fails with.
         if let Some(cmd) = self.reg.command(call.command)
             && let Err(d) = cmd.validate_json(&params)
         {
-            return Err(fail(Diagnostic::new(
-                codes::SCRIPT_PARAM_TYPE,
-                format!(
-                    "the parameters of `{}` do not fit the command: {}",
-                    call.command, d.message
-                ),
-            )));
+            return Err(fail(d));
         }
         let path = self
             .namer
@@ -545,6 +588,14 @@ impl ScriptRun {
         self.lock.hashes.inputs.push(done.inputs);
         let name = path.as_str().to_owned();
         self.report.steps.push((name.clone(), done.status));
+        if let Some(e) = done.sink_error {
+            if done.status == StepStatus::Failed {
+                self.report.ok = false;
+            } else if let Some(v) = done.output {
+                self.report.outputs.push((name, v));
+            }
+            return Err(fail(e));
+        }
         if done.status == StepStatus::Failed {
             self.report.ok = false;
             let d = done.error.unwrap_or_else(|| {
@@ -554,6 +605,7 @@ impl ScriptRun {
                 )
                 .with_step(Some(name.clone()))
             });
+            self.recorded.push(d.clone());
             return Err(ScriptError {
                 diagnostic: d,
                 recorded: true,
@@ -643,21 +695,33 @@ impl ScriptRun {
         Ok(())
     }
 
-    /// Reads the file `path` for the front end to source: relative to the folder of the
-    /// script, and only under that folder or a library folder. The run records the file and
-    /// its digest in `script.json`.
+    /// Reads the file `path` for the front end to source. A relative path is relative to the
+    /// folder of the file `from` that sources it (the script when `None`). Only files under
+    /// the folder of the script or a library folder are read. The run records the file and
+    /// its digest in `script.json`. Returns the text and the canonical path of the file,
+    /// which the front end passes as `from` when that file sources another.
     ///
     /// # Errors
     /// `IO0002` if the file cannot be read; `APP1311` outside the folders; `APP1312` if it is
     /// not UTF-8.
-    pub fn source(&mut self, path: &Path, at: Option<&Position>) -> Result<String, ScriptError> {
+    pub fn source(
+        &mut self,
+        path: &Path,
+        from: Option<&Path>,
+        at: Option<&Position>,
+    ) -> Result<(String, PathBuf), ScriptError> {
         let at = at.map(Position::location);
         let at = at.as_ref();
         let fail = |d: Diagnostic| ScriptError::new(d, at);
         let full = if path.is_absolute() {
             path.to_path_buf()
         } else {
-            self.folders[0].join(path)
+            let base = match from.and_then(Path::parent) {
+                Some(p) if !p.as_os_str().is_empty() => canonical(p).map_err(fail)?,
+                Some(_) => canonical(Path::new(".")).map_err(fail)?,
+                None => self.folders[0].clone(),
+            };
+            base.join(path)
         };
         let real = canonical(&full).map_err(fail)?;
         if !self.folders.iter().any(|f| real.starts_with(f)) {
@@ -677,7 +741,7 @@ impl ScriptRun {
         if !self.record.sourced.contains(&rec) {
             self.record.sourced.push(rec);
         }
-        Ok(text)
+        Ok((text, real))
     }
 
     /// Writes a line the script printed to the run log, as the note `APP1316`.
@@ -732,6 +796,7 @@ impl ScriptRun {
     fn write_records(&mut self, error: Option<&ScriptError>) -> Result<(), Diagnostic> {
         if let Some(e) = error
             && !e.recorded
+            && !self.recorded.contains(&e.diagnostic)
         {
             self.run_note(e.diagnostic.clone())?;
         }

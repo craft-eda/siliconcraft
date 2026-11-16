@@ -214,6 +214,12 @@ impl Registry {
                     format!("command `{id}` is a prefix of command `{other}`"),
                 ));
             }
+            if crate::script::CORE_FUNCTIONS.contains(&id.as_str()) {
+                return Some(err(
+                    codes::COMMAND_SCRIPT_RESERVED,
+                    format!("command `{id}` has the name of a flow script function"),
+                ));
+            }
         }
         for (id, cmd) in &self.commands {
             let meta = cmd.meta();

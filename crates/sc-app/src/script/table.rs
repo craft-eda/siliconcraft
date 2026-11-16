@@ -309,7 +309,13 @@ impl CallTable {
                 }
                 continue;
             }
-            params.insert(name.clone(), value.to_json().ok_or_else(wrong)?);
+            let json = value.to_json().map_err(|why| {
+                call_error(
+                    codes::SCRIPT_PARAM_TYPE,
+                    format!("parameter `{name}` of `{command}` cannot take the value: {why}"),
+                )
+            })?;
+            params.insert(name.clone(), json);
         }
         if let Some(p) = entry
             .params

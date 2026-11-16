@@ -76,22 +76,27 @@ impl Value {
         })
     }
 
-    /// The value as JSON, for the parameters of a command. `None` for a float that is not
-    /// finite, or a map that holds a name twice.
-    #[must_use]
-    pub fn to_json(&self) -> Option<Json> {
-        Some(match self {
+    /// The value as JSON, for the parameters of a command.
+    ///
+    /// # Errors
+    /// Why the value has no JSON form: a float that is not finite, or a map that holds a
+    /// name twice.
+    pub fn to_json(&self) -> Result<Json, String> {
+        Ok(match self {
             Value::Null => Json::Null,
             Value::Bool(b) => Json::Bool(*b),
             Value::Int(i) => Json::from(*i),
-            Value::Float(f) => Json::Number(serde_json::Number::from_f64(positive_zero(*f))?),
+            Value::Float(f) => Json::Number(
+                serde_json::Number::from_f64(positive_zero(*f))
+                    .ok_or_else(|| format!("the float {f} is not finite"))?,
+            ),
             Value::Str(s) => Json::String(s.clone()),
-            Value::List(l) => Json::Array(l.iter().map(Value::to_json).collect::<Option<_>>()?),
+            Value::List(l) => Json::Array(l.iter().map(Value::to_json).collect::<Result<_, _>>()?),
             Value::Map(m) => {
                 let mut out = serde_json::Map::new();
                 for (k, v) in m {
                     if out.insert(k.clone(), v.to_json()?).is_some() {
-                        return None;
+                        return Err(format!("the map holds the name `{k}` twice"));
                     }
                 }
                 Json::Object(out)
@@ -183,8 +188,14 @@ mod tests {
 
     #[test]
     fn bad_json_values_are_refused() {
-        assert_eq!(Value::Float(f64::NAN).to_json(), None);
+        assert_eq!(
+            Value::Float(f64::NAN).to_json().unwrap_err(),
+            "the float NaN is not finite"
+        );
         let twice = Value::Map(vec![("a".into(), Value::Null), ("a".into(), Value::Null)]);
-        assert_eq!(twice.to_json(), None);
+        assert_eq!(
+            twice.to_json().unwrap_err(),
+            "the map holds the name `a` twice"
+        );
     }
 }
