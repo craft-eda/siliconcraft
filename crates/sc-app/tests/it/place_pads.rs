@@ -50,6 +50,27 @@ MACRO tsup
     END
   END VSS
 END tsup
+MACRO tsup2
+  CLASS PAD POWER ;
+  ORIGIN 0 0 ;
+  SIZE 20 BY 60 ;
+  PIN VDD
+    DIRECTION INOUT ;
+    USE POWER ;
+    PORT
+      LAYER met2 ;
+        RECT 2 5 8 20 ;
+    END
+  END VDD
+  PIN VSS
+    DIRECTION INOUT ;
+    USE GROUND ;
+    PORT
+      LAYER met2 ;
+        RECT 12 5 18 20 ;
+    END
+  END VSS
+END tsup2
 MACRO ttwo
   CLASS PAD INOUT ;
   ORIGIN 0 0 ;
@@ -1247,7 +1268,7 @@ spacing = "packed"
         &mut ctx,
         &reg,
         json!({"require": "clean"}),
-        "FLP0079",
+        "FLP0097",
         &[
             "6 pads of guide bottom are not inside the die",
             "offset 395 um",
@@ -1261,11 +1282,28 @@ fn exists(ctx: &Ctx, name: &str) -> bool {
     (0..d.insts.len()).any(|i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == name)
 }
 
-fn made(ctx: &Ctx) -> Vec<String> {
+fn made_pads(ctx: &Ctx) -> Vec<(String, String)> {
     sc_pins::record_of(&ctx.db.snapshot().design)
         .unwrap()
         .made
-        .clone()
+        .iter()
+        .map(|m| (m.name.clone(), m.cell.clone()))
+        .collect()
+}
+
+fn made(ctx: &Ctx) -> Vec<String> {
+    made_pads(ctx).into_iter().map(|m| m.0).collect()
+}
+
+/// The name of the cell of an instance.
+fn cell_of(ctx: &Ctx, name: &str) -> String {
+    let i = find(ctx, name);
+    let snap = ctx.db.snapshot();
+    let d = &snap.design;
+    match *d.insts.master.get(i) {
+        sc_db::MasterRef::LibCell(c) => d.libs.as_ref().unwrap().master(c).name.clone(),
+        sc_db::MasterRef::Module(_) => String::new(),
+    }
 }
 
 #[test]
@@ -1393,4 +1431,156 @@ fn place_pins_needs_no_bond_side() {
         "FLP0093",
         &["pad instance pb", "tmid"],
     );
+}
+
+#[test]
+fn a_supply_pad_of_a_guide_that_is_not_placed_takes_part_in_the_overlap_check() {
+    let (mut ctx, reg, dir) = design();
+    let body = |a0: f64| {
+        format!(
+            r#"
+[[io_pad]]
+port = "a[0]"
+guide = "bottom"
+at_um = {a0}
+
+[[io_group]]
+name = "rest"
+guide = "top"
+ports = ["a[1]", "a[2]", "a[3]", "b", "c"]
+ordered = true
+spacing = "packed"
+
+[[io_supply]]
+name = "vdd_r"
+role = "core_power"
+guide = "right"
+at_um = 0.0
+"#
+        )
+    };
+    rules(&mut ctx, &reg, dir.path(), &body(100.0));
+    place(&mut ctx, &reg, json!({"require": "clean"})).unwrap();
+    // `vdd_r` is at the low end of the right guide: x 340 to 400, y 0 to 20.
+    assert_eq!(at(&ctx, "vdd_r").0, (340_000, 0));
+    // The bottom pad moves to the end of the bottom guide (x 370 to 400, y 0 to 60).
+    rules(&mut ctx, &reg, dir.path(), &body(370.0));
+    fails(
+        &mut ctx,
+        &reg,
+        json!({"guides": ["bottom"], "require": "clean"}),
+        "FLP0094",
+        &[
+            "pad a[0] (guide bottom, placed now",
+            "pad vdd_r (guide right, kept",
+        ],
+    );
+}
+
+#[test]
+fn a_user_instance_with_a_made_name_is_not_ours() {
+    let (mut ctx, reg, dir) = design();
+    rules(&mut ctx, &reg, dir.path(), &all_pads(BOTTOM, REST_TOP));
+    place(&mut ctx, &reg, json!({"require": "clean"})).unwrap();
+    assert_eq!(
+        made_pads(&ctx),
+        [
+            ("vdd0".to_owned(), "tsup".to_owned()),
+            ("vss0".to_owned(), "tsup".to_owned())
+        ]
+    );
+    // The user deletes `vdd0` and adds an instance of their own of the same name.
+    {
+        let (top, cell) = {
+            let snap = ctx.db.snapshot();
+            let d = &snap.design;
+            (
+                d.top.unwrap(),
+                d.libs
+                    .as_ref()
+                    .unwrap()
+                    .cell("sky130_fd_sc_hd__buf_1")
+                    .unwrap(),
+            )
+        };
+        let old = sc_core::id::InstId::new(find(&ctx, "vdd0"));
+        let mut t = ctx.db.begin();
+        t.delete_inst(old).unwrap();
+        t.add_inst("vdd0", top, sc_db::MasterRef::LibCell(cell))
+            .unwrap();
+        let _ = t.commit("a user instance");
+    }
+    fails(
+        &mut ctx,
+        &reg,
+        json!({"require": "clean"}),
+        "PIN0050",
+        &["supply pad vdd0", "did not make"],
+    );
+    assert_eq!(cell_of(&ctx, "vdd0"), "sky130_fd_sc_hd__buf_1");
+    // The rule file read again says the same.
+    let p = dir.path().join("rules.toml");
+    let e = run(&reg, "floorplan.pin_rules", &mut ctx, json!({"file": p})).unwrap_err();
+    assert_eq!(e.code().as_str(), "PIN0050", "{}", e.message);
+    // Without the row `vdd0` (`vss0` follows `a[0]` then) the instance is not deleted.
+    let without = BOTTOM
+        .replace(
+            r#"
+[[io_supply]]
+name = "vdd0"
+role = "core_power"
+guide = "bottom"
+after = "a[0]"
+"#,
+            "",
+        )
+        .replace("after = \"vdd0\"", "after = \"a[0]\"");
+    rules(&mut ctx, &reg, dir.path(), &all_pads(&without, REST_TOP));
+    let out = place(&mut ctx, &reg, json!({"require": "clean"})).unwrap();
+    assert_eq!(out["deleted"], 0);
+    assert_eq!(cell_of(&ctx, "vdd0"), "sky130_fd_sc_hd__buf_1");
+    assert_eq!(made(&ctx), ["vss0"]);
+}
+
+#[test]
+fn a_pad_whose_row_changed_its_cell_is_made_again_and_undo_restores_the_record() {
+    let (mut ctx, reg, dir) = design();
+    rules(&mut ctx, &reg, dir.path(), &all_pads(BOTTOM, REST_TOP));
+    place(&mut ctx, &reg, json!({"require": "clean"})).unwrap();
+    let before = made_pads(&ctx);
+    // The role `core_power` takes the cell `tsup2` now.
+    let p = dir.path().join("rules2.toml");
+    std::fs::write(
+        &p,
+        format!(
+            "{}{}",
+            HEAD.replace("core_power = \"tsup\"", "core_power = \"tsup2\""),
+            all_pads(BOTTOM, REST_TOP)
+        ),
+    )
+    .unwrap();
+    run(&reg, "floorplan.pin_rules", &mut ctx, json!({"file": p})).unwrap();
+    let out = place(&mut ctx, &reg, json!({"require": "clean"})).unwrap();
+    assert_eq!(
+        (&out["deleted"], &out["created"], &out["moved_supply"]),
+        (&json!(1), &json!(1), &json!(1))
+    );
+    assert_eq!(cell_of(&ctx, "vdd0"), "tsup2");
+    assert_eq!(cell_of(&ctx, "vss0"), "tsup");
+    assert_eq!(
+        made_pads(&ctx),
+        [
+            ("vdd0".to_owned(), "tsup2".to_owned()),
+            ("vss0".to_owned(), "tsup".to_owned())
+        ]
+    );
+    // Undo of the step restores the instance and the list.
+    ctx.db.undo().unwrap();
+    assert_eq!(cell_of(&ctx, "vdd0"), "tsup");
+    assert_eq!(made_pads(&ctx), before);
+    // Undo of the rule file and of the first run takes the pads and the list away again.
+    ctx.db.undo().unwrap();
+    ctx.db.undo().unwrap();
+    assert!(!exists(&ctx, "vdd0") && !exists(&ctx, "vss0"));
+    assert_eq!(made_pads(&ctx), Vec::<(String, String)>::new());
 }

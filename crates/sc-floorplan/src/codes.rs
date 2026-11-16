@@ -197,6 +197,8 @@ pub const PAD_OVERLAP_ACROSS: Code = Code::error("FLP0094");
 pub const PAD_LENGTH_OFF_GRID: Code = Code::error("FLP0095");
 /// The stored I/O rules contradict themselves.
 pub const PAD_RULES_INCONSISTENT: Code = Code::error("FLP0096");
+/// A pad that the plan places would lie outside the die.
+pub const PAD_OFFSET_OUT_OF_DIE: Code = Code::error("FLP0097");
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -663,5 +665,10 @@ pub const CODES: &[CodeInfo] = &[
         code: PAD_RULES_INCONSISTENT,
         summary: "the stored I/O rules contradict themselves",
         explanation: "The stored I/O rules have a supply pad that follows a pad that no rule of its guide places, or an `after` chain that leads back to itself. The checks at read time rule this out, so it means a record that other code made. The message names the supply pad. Set the rules again with `floorplan.pin_rules`. Severity: error.",
+    },
+    CodeInfo {
+        code: PAD_OFFSET_OUT_OF_DIE,
+        summary: "a pad the plan places would lie outside the die",
+        explanation: "The offset of the ring plus the depth of a pad, or the length of the guide, puts a pad that `floorplan.place_pads` would place partly or wholly outside the die. The message gives the number of pads, the guide, the die and the offset. A pad instance that is placed already is `FLP0079`. Severity: error.",
     },
 ];

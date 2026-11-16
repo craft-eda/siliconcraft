@@ -427,6 +427,8 @@ fn role_text(r: &Role) -> String {
 /// The I/O cells of the libraries with their library.
 struct Cells<'a> {
     all: Vec<(&'a Library, IoCell)>,
+    /// The index in the list of libraries of the library of each cell of `all`.
+    lib_of: Vec<usize>,
     /// The position in `all` of each cell by name (the first, as a name is in one library).
     by_name: BTreeMap<&'a str, usize>,
 }
@@ -434,9 +436,11 @@ struct Cells<'a> {
 impl<'a> Cells<'a> {
     fn new(libs: &[&'a Library]) -> Self {
         let mut all = Vec::new();
-        for &l in libs {
+        let mut lib_of = Vec::new();
+        for (at, &l) in libs.iter().enumerate() {
             for c in l.io_cells() {
                 all.push((l, c));
+                lib_of.push(at);
             }
         }
         let mut by_name = BTreeMap::new();
@@ -445,7 +449,11 @@ impl<'a> Cells<'a> {
                 .entry(l.masters[c.master].name.as_str())
                 .or_insert(i);
         }
-        Cells { all, by_name }
+        Cells {
+            all,
+            lib_of,
+            by_name,
+        }
     }
 
     fn find(&self, name: &str) -> Option<&(&'a Library, IoCell)> {
@@ -822,17 +830,13 @@ pub fn resolve_supply_cell(
     };
     // A named cell was found by `check_cell` and an unnamed one comes from `cells`, so the cell
     // is there; the error is the one meaning of `PIN0051` for a named cell.
-    let (lib, cell) = cells.find(&name).ok_or_else(|| {
+    let i = cells.by_name.get(name.as_str()).copied().ok_or_else(|| {
         Diagnostic::new(
             codes::IO_UNKNOWN_CELL,
             format!("io_cells names {name}, which no library of the design has"),
         )
     })?;
-    let at = libs
-        .iter()
-        .position(|l| std::ptr::eq(*l, *lib))
-        .unwrap_or_default();
-    Ok((at, cell.master))
+    Ok((cells.lib_of[i], cells.all[i].1.master))
 }
 
 /// Builds the I/O rules of `file` for the top module with ports `ports`.

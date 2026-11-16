@@ -38,8 +38,8 @@ use sc_core::names::NameLookup as _;
 use sc_db::library::io::{IoRole, Role};
 use sc_db::library::{Library, Master, PinUse};
 use sc_db::{Design, LibSet, MasterRef, PlaceStatus};
-use sc_pins::IoRules;
 use sc_pins::io::{GUIDES, IoSupply, Spacing, SupplyPlace, SupplyRole};
+use sc_pins::{IoRules, MadePad};
 
 use crate::codes;
 
@@ -407,9 +407,9 @@ pub struct PadsPlan {
     /// The pads a run made before whose rows are gone, or whose cell is not the cell of the row
     /// any more: they are deleted.
     pub deletes: Vec<InstId>,
-    /// The names of the instances the I/O steps made after this plan, sorted: the new `made` of
-    /// the record.
-    pub made: Vec<String>,
+    /// The instances the I/O steps made after this plan, sorted by name: the new `made` of the
+    /// record.
+    pub made: Vec<MadePad>,
     /// The findings of the guides that cannot hold their pads, in guide order, then the
     /// overlaps between guides. A guide with a finding has no move and no create.
     pub findings: Vec<Diagnostic>,
@@ -803,7 +803,7 @@ fn lay_out(g: &GuideIn<'_>) -> Result<Laid, Diagnostic> {
         .collect();
     if let Some(first) = out_of_die.first() {
         findings.push(Diagnostic::new(
-            codes::PAD_OUTSIDE_DIE,
+            codes::PAD_OFFSET_OUT_OF_DIE,
             format!(
                 "{} pads of guide {} are not inside the die [{}, {}, {}, {}] DBU at offset {}: {first}{}",
                 out_of_die.len(),
@@ -871,6 +871,39 @@ fn first_overlap(items: &[Item]) -> Option<(usize, usize)> {
     None
 }
 
+/// Whether the instance `inst` is the one a step made: it has the recorded cell.
+fn owns(d: &Design, libs: &LibSet, inst: InstId, cell: &str) -> bool {
+    matches!(
+        *d.insts.master.get(inst.raw()),
+        MasterRef::LibCell(c) if libs.master(c).name == cell
+    )
+}
+
+/// The names of the instances of the top module that the I/O steps made: listed in the record
+/// and with the recorded cell. An instance of a listed name with another cell is not ours. The
+/// scan is parallel and returns at most as many names as the record lists.
+#[must_use]
+pub fn made_names(d: &Design, libs: &LibSet, top: ModuleId, made: &[MadePad]) -> BTreeSet<String> {
+    if made.is_empty() {
+        return BTreeSet::new();
+    }
+    let cells: HashMap<&str, &str> = made
+        .iter()
+        .map(|m| (m.name.as_str(), m.cell.as_str()))
+        .collect();
+    (0..d.insts.len())
+        .into_par_iter()
+        .filter(|&i| *d.insts.alive.get(i) && *d.insts.parent.get(i) == top)
+        .filter_map(|i| {
+            let n = d.name(*d.insts.name.get(i));
+            cells
+                .get(n)
+                .is_some_and(|c| owns(d, libs, InstId::new(i), c))
+                .then(|| n.to_owned())
+        })
+        .collect()
+}
+
 /// What a made instance that exists does for its row.
 #[derive(Clone, Copy)]
 enum Reuse {
@@ -913,8 +946,13 @@ pub fn plan(
             "the design has no I/O rules; read a pin rule file with I/O tables (floorplan.pin_rules) first",
         )
     })?;
-    let made: BTreeSet<&str> = record
-        .map(|r| r.made.iter().map(String::as_str).collect())
+    let made: BTreeMap<&str, &str> = record
+        .map(|r| {
+            r.made
+                .iter()
+                .map(|m| (m.name.as_str(), m.cell.as_str()))
+                .collect()
+        })
         .unwrap_or_default();
     let die = d.die.ok_or_else(|| {
         Diagnostic::new(
@@ -1032,7 +1070,7 @@ pub fn plan(
         .supplies
         .iter()
         .map(|s| s.name.as_str())
-        .chain(made.iter().copied())
+        .chain(made.keys().copied())
         .collect();
     let exist: BTreeMap<&str, InstId> = if watch.is_empty() {
         BTreeMap::new()
@@ -1047,11 +1085,17 @@ pub fn plan(
             .collect();
         hits.into_iter().collect()
     };
+    // The instances the I/O steps made: the name is listed and the instance has the recorded cell.
+    let ours: BTreeSet<&str> = exist
+        .iter()
+        .filter(|&(n, &i)| made.get(n).is_some_and(|c| owns(d, libs, i, c)))
+        .map(|(n, _)| *n)
+        .collect();
     // A same-named instance that the I/O steps did not make is not the pad of the row.
     if let Some(s) = io.supplies.iter().find(|s| {
         selected.contains(&s.guide.as_str())
             && exist.contains_key(s.name.as_str())
-            && !made.contains(s.name.as_str())
+            && !ours.contains(s.name.as_str())
     }) {
         return Err(Diagnostic::new(
             sc_pins::codes::IO_NAME_TAKEN,
@@ -1115,7 +1159,9 @@ pub fn plan(
     // What each made instance that exists does for its row.
     let mut reuse: BTreeMap<&str, Reuse> = BTreeMap::new();
     for (s, cell) in &supplies {
-        if let Some(&inst) = exist.get(s.name.as_str()) {
+        if ours.contains(s.name.as_str())
+            && let Some(&inst) = exist.get(s.name.as_str())
+        {
             let same = *d.insts.master.get(inst.raw()) == MasterRef::LibCell(cell.id);
             reuse.insert(
                 s.name.as_str(),
@@ -1180,9 +1226,12 @@ pub fn plan(
             old.insert(p.name.as_str(), b);
         }
     }
+    // Every supply pad the steps made stays where it is until its guide is placed, on a guide
+    // that is not selected or left out too (also when its cell is not the cell of the row now).
     for s in &io.supplies {
-        if let Some(Reuse::Keep(inst)) = reuse.get(s.name.as_str())
-            && let Some(b) = old_box(*inst)
+        if ours.contains(s.name.as_str())
+            && let Some(&inst) = exist.get(s.name.as_str())
+            && let Some(b) = old_box(inst)
         {
             old.insert(s.name.as_str(), b);
         }
@@ -1311,24 +1360,29 @@ pub fn plan(
     }
     // The made instances whose rows are gone are deleted.
     let rows: HashSet<&str> = io.supplies.iter().map(|s| s.name.as_str()).collect();
-    for n in &made {
+    for n in made.keys() {
         if !rows.contains(n)
+            && ours.contains(n)
             && let Some(&inst) = exist.get(n)
         {
             plan.deletes.push(inst);
         }
     }
-    // The instances made after the plan: those of the rows that stay and exist, and those made now.
-    let mut after: BTreeSet<String> = BTreeSet::new();
-    for n in &made {
-        if rows.contains(n) && exist.contains_key(n) {
-            after.insert((*n).to_owned());
+    // The instances made after the plan: those of the rows that stay and that are ours (kept
+    // with the cell they have), and those made or moved now with the cell of their row.
+    let mut after: BTreeMap<String, String> = BTreeMap::new();
+    for (n, c) in &made {
+        if rows.contains(n) && ours.contains(n) {
+            after.insert((*n).to_owned(), (*c).to_owned());
         }
     }
     for c in &plan.creates {
-        after.insert(c.name.clone());
+        after.insert(c.name.clone(), libs.master(c.cell).name.clone());
     }
-    plan.made = after.into_iter().collect();
+    plan.made = after
+        .into_iter()
+        .map(|(name, cell)| MadePad { name, cell })
+        .collect();
     Ok(plan)
 }
 

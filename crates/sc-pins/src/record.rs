@@ -16,7 +16,17 @@ use crate::ports::PortRules;
 use crate::rules::PinRequest;
 
 /// The first byte of `pin_rules.record`: the layout of the bytes that follow.
-pub const FORMAT: u8 = 3;
+pub const FORMAT: u8 = 1;
+
+/// An instance the I/O steps made, with its cell.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct MadePad {
+    /// The instance name.
+    pub name: String,
+    /// The name of the cell the step gave it. An instance of this name with another cell is not
+    /// the one the step made.
+    pub cell: String,
+}
 
 /// The value of the `pin_rules` extension.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -28,11 +38,12 @@ pub struct PinRecord {
     pub rules: PortRules,
     /// The I/O rules (the `io` tables of the rule file); `None` when no file set them.
     pub io: Option<IoRules>,
-    /// The names of the instances the I/O steps made (the supply pads of `floorplan.place_pads`),
-    /// sorted, each once. An instance listed here is the pad of the supply row of its name: the
-    /// step moves it instead of making it again and removes it when its row is gone. A rule file
-    /// read again keeps the list. `floorplan.finish_io` records what it makes here too.
-    pub made: Vec<String>,
+    /// The instances the I/O steps made (the supply pads of `floorplan.place_pads`), by name,
+    /// sorted, each once. An instance of that name with that cell is the pad of the supply row of
+    /// its name: the step moves it instead of making it again and deletes it when its row is
+    /// gone. An instance of the name with another cell is not ours. A rule file read again keeps
+    /// the list.
+    pub made: Vec<MadePad>,
 }
 
 /// The extension definition: one section with the canonical bytes of the record.
@@ -42,7 +53,7 @@ pub static PIN_RULES: ExtensionDef = ExtensionDef {
     sections: &[SectionDoc {
         name: "pin_rules.record",
         kind: ElemKind::U8,
-        doc: "A format byte (3), then the postcard encoding of the pin geometry (layer lists, boundary, spacing in tracks, corner keep-out in microns, or none) and the port rules (groups with ports and order, edge intervals with ports, mirrored pairs, excluded intervals, layer rules), then the I/O rules (the offset of the ring and the position grid in DBU, the cells and the supply nets named for roles, the groups of pad ports with their guide, order, spacing and interval, the pads at absolute positions and the supply pads with their guide and place), then the names of the instances the I/O steps made (sorted, each once, not empty), ports, layers, guides and cells by name, intervals in DBU from the lower-left corner of the boundary. The reader checks the format byte, the canonical form, the geometry values, that intervals are not empty, that group names are unique, that a pair names two ports, that no port is in two rules of one kind, and that the I/O rules have a known guide on every group, pad and supply pad, unique names, no negative position, no pad port twice, no supply pad named like a pad port, every `after` naming a pad or supply pad of the same guide with a defined order that no other supply pad follows and with no cycle, no empty net name, no power and ground role on one net and no net named like a pad port, and no filler twice.",
+        doc: "A format byte (1), then the postcard encoding of the pin geometry (layer lists, boundary, spacing in tracks, corner keep-out in microns, or none) and the port rules (groups with ports and order, edge intervals with ports, mirrored pairs, excluded intervals, layer rules), then the I/O rules (the offset of the ring and the position grid in DBU, the cells and the supply nets named for roles, the groups of pad ports with their guide, order, spacing and interval, the pads at absolute positions and the supply pads with their guide and place), then the instances the I/O steps made (name and cell, sorted by name, each name once, neither empty), ports, layers, guides and cells by name, intervals in DBU from the lower-left corner of the boundary. The reader checks the format byte, the canonical form, the geometry values, that intervals are not empty, that group names are unique, that a pair names two ports, that no port is in two rules of one kind, and that the I/O rules have a known guide on every group, pad and supply pad, unique names, no negative position, no pad port twice, no supply pad named like a pad port, every `after` naming a pad or supply pad of the same guide with a defined order that no other supply pad follows and with no cycle, no empty net name, no power and ground role on one net and no net named like a pad port, and no filler twice.",
     }],
     load,
 };
@@ -102,9 +113,14 @@ impl PinRecord {
         if let Some(io) = &self.io {
             io.validate()?;
         }
-        if self.made.iter().any(String::is_empty) || self.made.windows(2).any(|w| w[0] >= w[1]) {
+        if self
+            .made
+            .iter()
+            .any(|m| m.name.is_empty() || m.cell.is_empty())
+            || self.made.windows(2).any(|w| w[0].name >= w[1].name)
+        {
             return Err(
-                "has a list of made instances with an empty name, a name twice or names out of order"
+                "has a list of made instances with an empty name or cell, a name twice or names out of order"
                     .to_owned(),
             );
         }
@@ -251,7 +267,16 @@ mod tests {
                 }],
             },
             io: Some(sample_io()),
-            made: vec!["vdd0".into(), "vss0".into()],
+            made: vec![
+                MadePad {
+                    name: "vdd0".into(),
+                    cell: "pad_vdd".into(),
+                },
+                MadePad {
+                    name: "vss0".into(),
+                    cell: "pad_vss".into(),
+                },
+            ],
         }
     }
 
@@ -328,14 +353,12 @@ mod tests {
     }
 
     #[test]
-    fn the_format_byte_is_three_and_the_old_layouts_are_refused() {
-        assert_eq!(FORMAT, 3);
+    fn the_format_byte_is_one_and_another_byte_is_refused() {
+        assert_eq!(FORMAT, 1);
         let mut bytes = sample().to_bytes().unwrap();
-        for old in [1_u8, 2] {
-            bytes[0] = old;
-            let e = PinRecord::from_bytes(&bytes).unwrap_err();
-            assert!(e.contains(&format!("format {old}")), "{e}");
-        }
+        bytes[0] = 2;
+        let e = PinRecord::from_bytes(&bytes).unwrap_err();
+        assert!(e.contains("format 2"), "{e}");
     }
 
     #[test]
@@ -411,10 +434,15 @@ mod tests {
 
     #[test]
     fn a_made_list_out_of_order_or_with_a_repeat_is_refused() {
+        let pad = |n: &str, c: &str| MadePad {
+            name: n.to_owned(),
+            cell: c.to_owned(),
+        };
         for made in [
-            vec!["b".to_owned(), "a".to_owned()],
-            vec!["a".to_owned(), "a".to_owned()],
-            vec![String::new()],
+            vec![pad("b", "c"), pad("a", "c")],
+            vec![pad("a", "c"), pad("a", "d")],
+            vec![pad("", "c")],
+            vec![pad("a", "")],
         ] {
             let mut v = sample();
             v.made = made;
