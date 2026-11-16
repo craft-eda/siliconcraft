@@ -126,7 +126,7 @@ A pad port has no pin on the pin boundary, so the pin check does not count it as
 
 | Code | Meaning |
 |---|---|
-| `FLP0098` to `FLP0132` | The codes of `floorplan.finish_io` and of the ring checks (`FLP0107` to `FLP0109` are not used); see the code reference. |
+| `FLP0098` to `FLP0132` | The codes of `floorplan.finish_io` and of the ring checks; see the code reference. |
 
 The `geometry` table replaces the pin geometry that `floorplan.init` stored; without it the stored geometry stays. `floorplan.init` stores its own geometry again when it runs after the rules.
 

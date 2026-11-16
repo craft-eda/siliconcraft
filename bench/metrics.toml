@@ -9993,6 +9993,98 @@ key = "pdn_check.missing"
 ignore = true
 
 [[metric]]
+key = "pdn.replaced"
+ignore = true
+
+[[metric]]
+key = "pdn_check.pads"
+stage = "placement"
+label = "pdn_check: core supply pads"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "pdn_check.unreached_pads"
+stage = "placement"
+label = "pdn_check: unreached core supply pads"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "pdn_check.pad_straps"
+stage = "placement"
+label = "pdn_check: pad straps"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "pdn_check.open_straps"
+stage = "placement"
+label = "pdn_check: open pad straps"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "pdn_check.loose_straps"
+stage = "placement"
+label = "pdn_check: loose pad straps"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "pdn_check.rings"
+stage = "placement"
+label = "pdn_check: core rings"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "pdn_check.shorts"
+stage = "placement"
+label = "pdn_check: shorts"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "pdn_check.unreached_pad_list"
+ignore = true
+
+[[metric]]
+key = "pdn_check.open_strap_list"
+ignore = true
+
+[[metric]]
+key = "pdn_check.loose_strap_list"
+ignore = true
+
+[[metric]]
+key = "pdn_check.open_rings"
+ignore = true
+
+[[metric]]
+key = "pdn_check.ring_pieces"
+ignore = true
+
+[[metric]]
+key = "pdn_check.short_list"
+ignore = true
+
+[[metric]]
+key = "pdn_check.polarity"
+ignore = true
+
+[[metric]]
 key = "pdn_check.unconnected"
 ignore = true
 
