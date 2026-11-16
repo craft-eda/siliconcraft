@@ -46,9 +46,11 @@ The pad cannot honour `slew_rate`, `schmitt_en`, `keep_en`, `od_en` and `drive_s
 
 The adapter instantiates the pad cells through modules it declares without a body, one per cell (`cells` of the row). The flow binds each to the library cell of the same name as a black box. The frontend binds a bus pin (`DM`) and a bidirectional pin (`PAD`) of a library cell through the ports of such a module, and not by a direct instance of the cell. The library of the cells is built from the files that the row names in the I/O package of the kit (`SC_SKY130_IO`) and is loaded with the macro views, and the timer reads its Liberty file, so the timing arcs of the pad replace the arcs of the stub of the wrapper.
 
-## Limit
+## Result
 
-A full-flow run of Earl Grey on sky130 reads the adapter and maps the design with the pad cells (the netlist has 68 GPIO pads and 2 analog pads, one cell per pad; `synth.check` passes), and the `buffer` step then stops with `TIM0401` for the first net that has a pad pin: the trial placement of `opt.buffer` places no pad (an instance of a pad master has no object in it and its pins are left out of the nets), so a pad pin has no location for the wire model. The runs without buffering stop earlier or later for other reasons of their own and do not time the pads.
+Earl Grey on sky130 with full buffering goes through every step of the synthesis flow with the adapter: 1165205 cells, 147139 flops, 10.01 mm2 (the netlist keeps 68 GPIO pad instances and 2 analog pad instances). The timer reports the 68 bidirectional pad pins (`TIM0114`) and reads the Liberty arcs of the pad cell in place of the arcs of the stub. The diagnostics of the constraint check are those of the run with the stub, with `TIM0103` absent and `TIM0505` at 263 endpoints (266 with the stub). The run took 2512 s wall and 3931 s CPU (the buffer step 2348 s CPU), peak 11.9 GiB (the buffer step), on a shared host.
+
+The trial placement of `opt.buffer` has no pad ring and places the pads as movable objects (page [Slack and wire models](/design/frontend-and-synthesis/timing-driven/slack-and-wire-models/)), so their pins have a location for the wire model.
 
 ## Evidence
 

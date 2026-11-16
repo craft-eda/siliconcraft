@@ -365,15 +365,15 @@ reason = "set_propagated_clock names SPI_DEV_CLK, which is a clock and a port: S
 
 [[variant.sdc_unresolved]]
 pattern = "u_padring/*/gen_techlib_u_impl_techlib/*/*"
-reason = "cell or pin inside the upstream pad macro; the pad wrapper is a black box here (the package lists prim_pad_wrapper as a macro), so it has its own pins and none of the cells inside"
+reason = "cell or pin inside the upstream pad macro; the pad wrapper has its own pins and none of the upstream cells inside: on sky130 it is the adapter (`[[replace]]`, a pad cell of sky130_ef_io and a few gates), on asap7 a black box (the package lists prim_pad_wrapper as a macro)"
 
 [[variant.sdc_unresolved]]
 pattern = "u_padring/*/attr_i?od_en*"
-reason = "field of the attribute struct of a pad (`attr_i_od_en`); the pad wrapper is a black box here with its own pins, and its struct ports are vectors of bits without field names"
+reason = "field of the attribute struct of a pad (`attr_i_od_en`); the pad wrapper has its own pins (on sky130 the adapter, on asap7 a black box), and its struct ports are vectors of bits without field names"
 
 [[variant.sdc_unresolved]]
 pattern = "*padring/*pad/*/*"
-reason = "pin of a cell inside the pad wrapper (`in_o`, `out_i`, `oe_i`); the pad wrapper is a black box here with its own pins and none of the cells inside"
+reason = "pin of a cell inside the pad wrapper (`in_o`, `out_i`, `oe_i`); the pad wrapper has its own pins and none of the cells inside (on sky130 the adapter, on asap7 a black box)"
 
 [[variant.sdc_unresolved]]
 pattern = "u_ast/*/*"
@@ -406,7 +406,7 @@ reason = "signals of the RTL that the constraints name and that logic optimisati
 
 [[variant.sdc_unresolved]]
 pattern = "get_pins -filter {full_name =~ *_DR/*}"
-reason = "pins of cells inside an upstream pad macro (named ..._DR, as `PINC_33_50_T_DR`); the pad wrapper is a black box here, so the filter finds none"
+reason = "pins of cells inside an upstream pad macro (named ..._DR, as `PINC_33_50_T_DR`); the pad wrapper has no such cells (on sky130 the adapter, on asap7 a black box), so the filter finds none"
 
 [[variant.sdc_unresolved]]
 pattern = "get_cells -filter {full_name =~ *u_ast_dft*}"
