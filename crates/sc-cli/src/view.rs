@@ -14,12 +14,13 @@
 //!
 //! Rows, stops and details of loops go to [`crate::loopview::Loops`] in the running step; the
 //! innermost open loop owns the frame. A row of a kind the view does not know (not in
-//! `sc_api::progress::KINDS`, not given to [`View::with_kinds`]) is ignored.
+//! `sc_api::progress::KINDS`, not given to [`View::with_kinds`]) is ignored; a stop of a known
+//! kind closes its loop whatever its code.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::fold::Fold;
-use crate::loopview::{Loops, Row};
+use crate::loopview::{Loops, Row, StopReason};
 use sc_api::diag::{Diagnostic, Severity};
 use sc_api::event::{Event, EventBody, StepStatus};
 use sc_api::progress::Kind;
@@ -467,8 +468,8 @@ impl View {
         }
     }
 
-    /// A row, stop or detail of a loop of the running step. A kind or stop the view does not
-    /// know is ignored.
+    /// A row, stop or detail of a loop of the running step. A kind the view does not know is
+    /// ignored; a stop code it does not know still closes the loop.
     fn loop_event(&mut self, e: &StreamEvent) {
         match e {
             StreamEvent::Row {
@@ -493,25 +494,27 @@ impl View {
                 let Some(kind) = self.kind_of(kind) else {
                     return;
                 };
-                let Some(stop) = kind.stops.iter().find(|s| s.code == code) else {
-                    return;
-                };
+                let reason = kind
+                    .stops
+                    .iter()
+                    .find(|s| s.code == code)
+                    .map_or_else(|| StopReason::unknown(code), StopReason::Known);
                 if let Some(r) = self.running.as_mut().filter(|r| r.step == clip(step)) {
-                    r.loops.stop(kind, stop);
+                    r.loops.stop(kind, reason);
                 }
             }
             StreamEvent::Detail {
                 step,
                 kind,
                 iter,
+                labels,
                 values,
-                ..
             } => {
                 let Some(kind) = self.kind_of(kind) else {
                     return;
                 };
                 if let Some(r) = self.running.as_mut().filter(|r| r.step == clip(step)) {
-                    r.loops.detail(kind, *iter, values.clone());
+                    r.loops.detail(kind, *iter, labels.clone(), values.clone());
                 }
             }
             _ => {}
@@ -1702,17 +1705,20 @@ mod tests {
         v.live(&lstop("test.inner", "met"), 4);
         assert_eq!(frame(&v), Some(("test.outer", 1)), "back to the outer loop");
         let l = &v.running().unwrap().loops;
-        assert_eq!(l.all()[1].stop.map(|s| s.code), Some("met"));
+        assert_eq!(
+            l.all()[1].stop,
+            Some(crate::loopview::StopReason::Known(&STOPS[0]))
+        );
         assert_eq!(l.all()[1].limit, Some(9));
     }
 
     #[test]
-    fn an_unknown_kind_or_stop_is_ignored() {
+    fn an_unknown_kind_is_ignored() {
         let mut v = view().with_kinds(&[&OUTER]);
         v.live(&lbegin("s1"), 0);
         v.live(&lrow("test.nobody", 0, 1.0), 1);
         v.live(&lstop("test.nobody", "met"), 1);
-        v.live(&lstop("test.outer", "nope"), 1);
+        v.live(&lstop("test.outer", "met"), 1);
         v.live(
             &StreamEvent::Detail {
                 step: "s1".into(),
@@ -1734,6 +1740,31 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_stop_code_closes_the_loop() {
+        let mut v = view().with_kinds(&[&OUTER, &INNER]);
+        v.live(&lbegin("s1"), 0);
+        v.live(&lrow("test.outer", 0, 1.0), 1);
+        v.live(&lrow("test.inner", 0, 2.0), 2);
+        v.live(&lstop("test.inner", &"n".repeat(50)), 3);
+        assert_eq!(
+            frame(&v),
+            Some(("test.outer", 1)),
+            "the outer owns the frame"
+        );
+        let l = &v.running().unwrap().loops;
+        assert_eq!(
+            l.all()[1].stop,
+            Some(crate::loopview::StopReason::Unknown("n".repeat(32)))
+        );
+        v.live(&lstop("test.inner", "met"), 4);
+        assert_eq!(
+            v.running().unwrap().loops.all().len(),
+            2,
+            "no open loop: ignored"
+        );
+    }
+
+    #[test]
     fn a_loop_keeps_the_newest_detail_and_a_new_step_clears_the_loops() {
         let mut v = view().with_kinds(&[&OUTER]);
         v.live(&lbegin("s1"), 0);
@@ -1744,14 +1775,18 @@ mod tests {
                     step: "s1".into(),
                     kind: "test.outer".into(),
                     iter: i,
-                    labels: Vec::new(),
+                    labels: vec![format!("l{i}"), "m".into()],
                     values: vec![f64::from(i)],
                 },
                 2,
             );
         }
         let d = v.running().unwrap().loops.frame().unwrap().detail.clone();
-        assert_eq!(d, Some((2, vec![2.0])));
+        let d = d.unwrap();
+        assert_eq!(
+            (d.iter, d.labels, d.values),
+            (2, vec!["l2".to_owned(), "m".to_owned()], vec![2.0])
+        );
         v.live(&StreamEvent::StepEnd { step: "s1".into() }, 3);
         v.record(&end("s1"), 3);
         v.live(&lbegin("s2"), 4);

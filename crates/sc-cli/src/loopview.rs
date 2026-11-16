@@ -14,7 +14,7 @@
 
 use std::collections::VecDeque;
 
-use sc_api::progress::{Field, Good, Kind, Stop};
+use sc_api::progress::{Field, Good, Kind, MAX_FIELDS, Stop};
 
 /// The most buckets of a chart series. Buckets merge in pairs when full.
 pub const CHART_BUCKETS: usize = 256;
@@ -24,6 +24,8 @@ pub const MAX_ROWS: usize = 64;
 pub const FINAL_ROWS: usize = 10;
 /// The most loops held for one step.
 pub const MAX_LOOPS: usize = 16;
+/// The longest detail label or unknown stop code kept, in characters.
+pub const MAX_LABEL: usize = 32;
 
 /// One row of a loop: the iteration and one value per field of the kind.
 #[derive(Debug, Clone, PartialEq)]
@@ -43,6 +45,35 @@ pub enum Tone {
     Bad,
     /// No direction.
     Neutral,
+}
+
+/// Why a loop stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StopReason {
+    /// A stop of its kind.
+    Known(&'static Stop),
+    /// A code the kind does not list, cut to [`MAX_LABEL`] characters.
+    Unknown(String),
+}
+
+impl StopReason {
+    /// An unknown stop code, cut to [`MAX_LABEL`] characters.
+    #[must_use]
+    pub fn unknown(code: &str) -> StopReason {
+        StopReason::Unknown(code.chars().take(MAX_LABEL).collect())
+    }
+}
+
+/// The newest detail of a loop: bars or bins at one iteration.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoopDetail {
+    /// The iteration.
+    pub iter: u32,
+    /// The labels, at most [`MAX_FIELDS`], each at most [`MAX_LABEL`] characters; empty when
+    /// the kind has its own.
+    pub labels: Vec<String>,
+    /// The values.
+    pub values: Vec<f64>,
 }
 
 /// A bucket: the iterations and the range of the values it covers.
@@ -145,9 +176,9 @@ pub struct LoopView {
     /// The most iterations, as the newest row says.
     pub limit: Option<u32>,
     /// How the loop stopped, `None` while it is open.
-    pub stop: Option<&'static Stop>,
-    /// The newest detail: its iteration and values.
-    pub detail: Option<(u32, Vec<f64>)>,
+    pub stop: Option<StopReason>,
+    /// The newest detail.
+    pub detail: Option<LoopDetail>,
 }
 
 impl LoopView {
@@ -181,8 +212,17 @@ impl LoopView {
     }
 
     /// Keeps this detail in place of the older one.
-    pub fn set_detail(&mut self, iter: u32, values: Vec<f64>) {
-        self.detail = Some((iter, values));
+    pub fn set_detail(&mut self, iter: u32, labels: Vec<String>, values: Vec<f64>) {
+        let labels = labels
+            .into_iter()
+            .take(MAX_FIELDS)
+            .map(|l| l.chars().take(MAX_LABEL).collect())
+            .collect();
+        self.detail = Some(LoopDetail {
+            iter,
+            labels,
+            values,
+        });
     }
 }
 
@@ -237,20 +277,18 @@ impl Loops {
         }
     }
 
-    /// The stop of the open loop of `kind`. A stop with no open loop of its kind is a loop of no
-    /// rows that is already stopped.
-    pub fn stop(&mut self, kind: &'static Kind, stop: &'static Stop) {
+    /// The stop of the open loop of `kind`, whatever its code. A stop with no open loop of its
+    /// kind is ignored.
+    pub fn stop(&mut self, kind: &Kind, reason: StopReason) {
         if let Some(l) = self.open_mut(kind) {
-            l.stop = Some(stop);
-        } else if let Some(l) = self.open(kind) {
-            l.stop = Some(stop);
+            l.stop = Some(reason);
         }
     }
 
     /// The detail of the open loop of `kind`; with no open loop it is dropped.
-    pub fn detail(&mut self, kind: &Kind, iter: u32, values: Vec<f64>) {
+    pub fn detail(&mut self, kind: &Kind, iter: u32, labels: Vec<String>, values: Vec<f64>) {
         if let Some(l) = self.open_mut(kind) {
-            l.set_detail(iter, values);
+            l.set_detail(iter, labels, values);
         }
     }
 }
@@ -292,7 +330,8 @@ pub fn value_tone(field: &Field, v: f64) -> Tone {
 
 /// The rows of the final table, picked from `all` (the rows the view holds): the first, the last,
 /// every `cadence.every`-th iteration, and a row where a headline field moved by
-/// `headline_change` since the last chosen row. More than [`FINAL_ROWS`] are thinned evenly,
+/// `headline_change` since the last chosen row. The live view holds only the first row and the
+/// newest window; the scrollback and the plain output pass the full row list from the record. More than [`FINAL_ROWS`] are thinned evenly,
 /// keeping the first and the last.
 #[must_use]
 pub fn final_rows<'a>(kind: &Kind, all: &'a [Row]) -> Vec<&'a Row> {
@@ -324,7 +363,8 @@ pub fn final_rows<'a>(kind: &Kind, all: &'a [Row]) -> Vec<&'a Row> {
 }
 
 /// The height of the live frame: the content height, at most a third of the screen, at most 24
-/// and at least 8 rows (8 wins on a small screen).
+/// and at least 8 rows (8 wins on a small screen). On a screen under 8 rows the caller folds
+/// or skips the frame (the terminal view does).
 #[must_use]
 pub fn frame_height(content: u16, screen_rows: u16) -> u16 {
     content.min(screen_rows / 3).clamp(8, 24)
@@ -333,7 +373,7 @@ pub fn frame_height(content: u16, screen_rows: u16) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sc_api::progress::{Cadence, Detail, StopClass};
+    use sc_api::progress::{Cadence, Detail, MAX_FIELDS, StopClass};
 
     const fn field(name: &'static str, good: Good, below: Option<f64>) -> Field {
         Field {
@@ -536,9 +576,76 @@ mod tests {
     #[test]
     fn a_loop_keeps_only_the_newest_detail() {
         let mut l = LoopView::new(&TIMING);
-        l.set_detail(1, vec![1.0]);
-        l.set_detail(2, vec![2.0, 3.0]);
-        assert_eq!(l.detail, Some((2, vec![2.0, 3.0])));
+        l.set_detail(1, vec!["x".into()], vec![1.0]);
+        let labels = vec!["b".to_owned(), "a".to_owned()];
+        l.set_detail(2, labels.clone(), vec![2.0, 3.0]);
+        assert_eq!(
+            l.detail,
+            Some(LoopDetail {
+                iter: 2,
+                labels,
+                values: vec![2.0, 3.0]
+            })
+        );
+    }
+
+    #[test]
+    fn detail_labels_are_capped() {
+        let mut l = LoopView::new(&TIMING);
+        let many: Vec<String> = (0..40).map(|i| format!("{i}{}", "x".repeat(40))).collect();
+        l.set_detail(0, many, Vec::new());
+        let d = l.detail.unwrap();
+        assert_eq!(d.labels.len(), MAX_FIELDS);
+        assert!(d.labels.iter().all(|s| s.chars().count() == 32));
+        assert_eq!(d.labels[1], format!("1{}", "x".repeat(31)));
+    }
+
+    #[test]
+    fn a_stop_reason_caps_an_unknown_code() {
+        let r = StopReason::unknown(&"c".repeat(50));
+        assert_eq!(r, StopReason::Unknown("c".repeat(32)));
+    }
+
+    #[test]
+    fn a_stop_without_an_open_loop_is_ignored() {
+        let mut loops = Loops::default();
+        loops.stop(&TIMING, StopReason::Known(&STOPS[0]));
+        assert_eq!(loops.all().len(), 0);
+        loops.row(&TIMING, row(0), None);
+        loops.stop(&TIMING, StopReason::Known(&STOPS[0]));
+        loops.stop(&TIMING, StopReason::Known(&STOPS[0]));
+        assert_eq!(loops.all().len(), 1, "the second stop has no open loop");
+    }
+
+    #[test]
+    fn a_ramp_keeps_every_range() {
+        let mut b = Buckets::default();
+        for i in 0..1000u32 {
+            b.push(i + 10, f64::from(i) * 2.0);
+        }
+        let p = b.points();
+        assert!(p.len() <= CHART_BUCKETS && p.len() > 1);
+        assert!(
+            p.windows(2).all(|w| w[0].0 < w[1].0),
+            "x strictly increases"
+        );
+        // The buckets are equal runs of `width` values, so bucket k holds the values
+        // k*w .. (k+1)*w - 1 (the last may be shorter).
+        let w = 1000u32.div_ceil(u32::try_from(p.len()).unwrap());
+        for ((x, min, max), k) in p.iter().zip(0u32..) {
+            let lo = k * w;
+            let hi = ((k + 1) * w - 1).min(999);
+            assert!(
+                (min - f64::from(lo) * 2.0).abs() < 1e-9,
+                "min of bucket {k}"
+            );
+            assert!(
+                (max - f64::from(hi) * 2.0).abs() < 1e-9,
+                "max of bucket {k}"
+            );
+            let mid = f64::from(lo + hi) / 2.0 + 10.0;
+            assert!((x - mid).abs() < 1e-9, "x of {k}");
+        }
     }
 
     #[test]
@@ -550,7 +657,7 @@ mod tests {
         loops.row(&TIMING, row(1), Some(4));
         assert_eq!(loops.frame().unwrap().kind.name, "test.timing");
         assert_eq!(loops.frame().unwrap().newest.len(), 2);
-        loops.stop(&TIMING, &STOPS[0]);
+        loops.stop(&TIMING, StopReason::Known(&STOPS[0]));
         assert_eq!(
             loops.frame().unwrap().kind.name,
             "test.outer",
@@ -563,11 +670,11 @@ mod tests {
             1,
             "a new loop of the kind"
         );
-        loops.stop(&TIMING, &STOPS[0]);
-        loops.stop(&OUTER, &STOPS[0]);
+        loops.stop(&TIMING, StopReason::Known(&STOPS[0]));
+        loops.stop(&OUTER, StopReason::Known(&STOPS[0]));
         assert!(loops.frame().is_none());
         assert_eq!(loops.all().len(), 3);
-        assert_eq!(loops.all()[0].stop, Some(&STOPS[0]));
+        assert_eq!(loops.all()[0].stop, Some(StopReason::Known(&STOPS[0])));
     }
 
     #[test]
@@ -585,7 +692,7 @@ mod tests {
         let n = u32::try_from(MAX_LOOPS).unwrap() * 2;
         for i in 0..n {
             loops.row(&TIMING, row(i), None);
-            loops.stop(&TIMING, &STOPS[0]);
+            loops.stop(&TIMING, StopReason::Known(&STOPS[0]));
         }
         assert_eq!(loops.all().len(), MAX_LOOPS);
         assert_eq!(
