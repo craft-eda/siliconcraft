@@ -53,7 +53,7 @@ pub use partition::Partition;
 pub use right_way::OnGrid;
 pub use rules::Tech;
 pub use shape::{Class, Owner, Scope, Shape};
-pub use store::{Store, Tiled, check_tiled};
+pub use store::{Store, Tiled, check_tiled, check_tiled_shorts};
 pub use violation::{Measure, Rule, Violation};
 
 use sc_api::diag::Diagnostic;

@@ -119,6 +119,32 @@ impl Engine {
         self.check_layers(region, |_| true)
     }
 
+    /// Every short whose owning point lies in `region` (half open), sorted: two shapes of
+    /// different owners that overlap or touch on a routing layer, as [`Engine::check_region`]
+    /// finds them, and nothing else. Only the maximal rectangles that meet are looked at, so
+    /// it costs a fraction of the full check and needs a halo of one unit.
+    #[must_use]
+    pub fn check_shorts(&self, region: Rect) -> Vec<Violation> {
+        let mut out = Vec::new();
+        for (l, t) in self.tech.layers.iter().enumerate() {
+            let Ok(layer) = u16::try_from(l) else { break };
+            if t.kind != LayerKind::Routing {
+                continue;
+            }
+            let mut mrs = self.mrs(layer, grow(region, 1));
+            Self::pairs(&mut mrs, 0, |a, b| {
+                if let Some(v) = self.metal_pair(layer, a, b)
+                    && v.rule == Rule::Short
+                    && owns(region, v.rect.lo)
+                {
+                    out.push(v);
+                }
+            });
+        }
+        crate::violation::canonical(&mut out);
+        out
+    }
+
     /// Every violation on the layers `keep` accepts whose owning point lies in `region` (half
     /// open), sorted. It is the part of [`Engine::check_region`] on those layers: an edit of
     /// shapes on a few layers changes the violations on those layers only.

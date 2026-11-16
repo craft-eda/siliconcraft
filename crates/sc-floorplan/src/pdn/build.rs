@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use rayon::prelude::*;
 use sc_api::diag::Diagnostic;
 use sc_api::live::Live;
-use sc_core::geom::{Dbu, Orient, Point, Rect};
+use sc_core::geom::{Dbu, Orient, Point, Rect, turn_rect};
 use sc_core::id::{LayerId, NetId, SegId, ViaDefId, ViaId};
 use sc_core::names::NameLookup;
 use sc_db::library::{LayerKind, ViaParams, ViaRule};
@@ -27,7 +27,7 @@ use sc_db::{Design, LibSet, RouteKind, RouteShape, RouteStatus, Seg, SegForm, Sn
 
 use super::core_ring::{Meets, pad_paths, ring_paths};
 use super::data::{Axis, Built, PatternKind, PdnData, SegRec, Strategy, ViaArray, ViaRec};
-use super::geom::{Index, blocked, cut_interval, layer_blockers, overlap, seg_rect};
+use super::geom::{Index, blocked, cut_interval, layer_blockers, overlap, seg_rect, touch};
 use super::plan::{generate_rules, next_routing};
 use super::remove::{RemovePlan, remove};
 use super::supply::{top_cells, top_net};
@@ -305,6 +305,225 @@ enum StackVia<'a> {
     Rule(ViaParams, LayerId, LayerId, LayerId),
     /// A via array of the plan.
     Array(&'a ViaArray),
+}
+
+/// A shape that the shapes of other nets keep clear of: a special shape or the metal of a via.
+#[derive(Clone, Copy, Debug)]
+struct Obst {
+    net: NetId,
+    layer: u32,
+    rect: Rect,
+    /// The metal of a via, not a wire.
+    via: bool,
+}
+
+impl Obst {
+    fn what(&self) -> &'static str {
+        if self.via { "via metal" } else { "a shape" }
+    }
+}
+
+/// The metal of a stack of vias on the routing layers, centred on `at`: layer and rectangle.
+fn stack_metal(vias: &[(u32, u32, StackVia<'_>)], at: Point) -> Vec<(u32, Rect)> {
+    let mut out = Vec::new();
+    for (b, t, v) in vias {
+        let rects: Vec<(LayerId, Rect)> = match v {
+            StackVia::Rule(p, bl, c, tl) => p
+                .shapes(*bl, *c, *tl)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|s| (s.layer, s.rect))
+                .collect(),
+            StackVia::Array(a) => a.rects().unwrap_or_default(),
+        };
+        for (l, r) in rects {
+            if l.raw() == *b || l.raw() == *t {
+                out.push((l.raw(), shift(r, at)));
+            }
+        }
+    }
+    out
+}
+
+/// `r` moved by `at`.
+fn shift(r: Rect, at: Point) -> Rect {
+    Rect {
+        lo: Point {
+            x: r.lo.x.saturating_add(at.x),
+            y: r.lo.y.saturating_add(at.y),
+        },
+        hi: Point {
+            x: r.hi.x.saturating_add(at.x),
+            y: r.hi.y.saturating_add(at.y),
+        },
+    }
+}
+
+/// The metal of a via of the plan that is made, on its two routing layers.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "the design, the library, the via, layers"
+)]
+fn new_via_metal(d: &Design, libs: &LibSet, defs: &[NewViaDef], v: &NewVia) -> Vec<(u32, Rect)> {
+    let at = v.at;
+    match v.def {
+        DefRef::Existing(id) => {
+            let Some((b, t)) = via_layers(d, libs, ViaRef::Design(id)) else {
+                return Vec::new();
+            };
+            let m = super::check::def_metal(d, libs, ViaRef::Design(id), b, t);
+            vec![(b, shift(m[0], at)), (t, shift(m[1], at))]
+        }
+        DefRef::New(i) => {
+            let def = &defs[i];
+            let rects: Vec<(LayerId, Rect)> = match &def.params {
+                Some(p) => p
+                    .shapes(def.bottom, def.cut, def.top)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|s| (s.layer, s.rect))
+                    .collect(),
+                None => def.rects.clone(),
+            };
+            rects
+                .into_iter()
+                .filter(|(l, _)| *l == def.bottom || *l == def.top)
+                .map(|(l, r)| (l.raw(), shift(r, at)))
+                .collect()
+        }
+    }
+}
+
+/// The stack of vias at one crossing of two wires, or why none is made.
+struct StackPlan<'a> {
+    vias: Vec<(u32, u32, StackVia<'a>)>,
+    /// No via of a rule fits: the message.
+    failed: Option<String>,
+    /// A via array of the plan does not fit: the message.
+    misfit: Option<String>,
+}
+
+/// Plans the stack of vias between the wires `wires` (layer and rectangle) at the overlap `r`,
+/// centred on `at`, every via of the stack first so a stack is made whole or not at all.
+///
+/// # Errors
+/// `FLP0027` when the library has no generate rule for a layer pair of the stack.
+#[allow(
+    clippy::too_many_arguments,
+    clippy::many_single_char_names,
+    reason = "one crossing: the strategy, the overlap, the layers"
+)]
+fn plan_stack<'a>(
+    libs: &LibSet,
+    data: &'a PdnData,
+    s: &Strategy,
+    net: &str,
+    wires: [(u32, Rect); 2],
+    r: Rect,
+    at: Point,
+    widths: [(u32, Dbu); 2],
+) -> Result<StackPlan<'a>, Diagnostic> {
+    let (lo, hi) = (wires[0].0.min(wires[1].0), wires[0].0.max(wires[1].0));
+    let mut vias = Vec::new();
+    let mut cur = lo;
+    let mut failed = None;
+    let mut misfit = None;
+    // A via of the stack on the layer of a wire has its cuts on that wire; a via between two
+    // intermediate layers stands on its own metal.
+    let wire_on = |l: u32| wires.iter().find(|w| w.0 == l).map(|w| w.1);
+    while cur != hi {
+        let nxt = next_routing(libs, cur)
+            .filter(|&n| n <= hi)
+            .ok_or_else(|| {
+                via_error(format!(
+                    "no routing layer above `{}` on the way to `{}`",
+                    layer_name(libs, cur),
+                    layer_name(libs, hi)
+                ))
+            })?;
+        let place = |rule: &str, e: String| {
+            format!(
+                "net `{net}` at ({}, {}), via {rule} between `{}` and `{}`: {e}",
+                at.x,
+                at.y,
+                layer_name(libs, cur),
+                layer_name(libs, nxt)
+            )
+        };
+        if let Some(a) = data.via_array(cur, nxt) {
+            let too_small = [cur, nxt]
+                .into_iter()
+                .filter_map(wire_on)
+                .find(|w| !array_fits(a, at, w));
+            if let Some(w) = too_small {
+                misfit = Some(place(
+                    &format!("array `{}`", a.name),
+                    format!(
+                        "its cuts do not fit the wire of {} by {} DBU",
+                        w.width(),
+                        w.height()
+                    ),
+                ));
+                break;
+            }
+            vias.push((cur, nxt, StackVia::Array(a)));
+        } else {
+            let rule = match s.via_rules.iter().find(|c| c.bottom == cur) {
+                Some(c) => libs.via_rules().iter().find(|r| r.name == c.rule),
+                None => generate_rules(libs, cur, nxt).find(|r| admits(r, &widths)),
+            }
+            .ok_or_else(|| {
+                via_error(format!(
+                    "the library has no generate via rule between `{}` and `{}` for wires of {} and {} DBU",
+                    layer_name(libs, cur),
+                    layer_name(libs, nxt),
+                    widths[0].1,
+                    widths[1].1
+                ))
+            })?;
+            match via_params(libs, rule, &r) {
+                Ok((p, b, c, t)) => {
+                    vias.push((cur, nxt, StackVia::Rule(p, b, c, t)));
+                }
+                Err(e) => {
+                    failed = Some(place(&format!("rule `{}`", rule.name), e));
+                    break;
+                }
+            }
+        }
+        cur = nxt;
+    }
+    Ok(StackPlan {
+        vias,
+        failed,
+        misfit,
+    })
+}
+
+/// The widths of the two wires of a crossing across the direction of the new one.
+fn crossing_widths(
+    rect: &Rect,
+    other: &Rect,
+    layer: u32,
+    other_layer: u32,
+    parallel: bool,
+) -> [(u32, Dbu); 2] {
+    let wide = rect.width() >= rect.height();
+    let across = |x: &Rect| if wide { x.height() } else { x.width() };
+    [
+        (layer, across(rect)),
+        (
+            other_layer,
+            if parallel {
+                across(other)
+            } else if wide {
+                other.width()
+            } else {
+                other.height()
+            },
+        ),
+    ]
+    .map(|(l, w)| (l, Dbu::try_from(w).unwrap_or(Dbu::MAX)))
 }
 
 /// What a new shape meets on another layer.
@@ -829,6 +1048,40 @@ pub fn build_replace(
         .map(|r| r.defs.iter().copied().collect())
         .unwrap_or_default();
     let mut store = design_shapes(d, &data, &skip_segs);
+    // The obstacles of other nets: the special shapes and the metal of the vias of the design
+    // (not of what a rebuild removes), and later what the strategies built before add.
+    let mut obst: Vec<Obst> = store
+        .iter()
+        .map(|sh| Obst {
+            net: sh.net,
+            layer: sh.layer,
+            rect: sh.rect,
+            via: false,
+        })
+        .collect();
+    for i in 0..d.vias.len() {
+        if !*d.vias.alive.get(i) || skip_vias.contains(&ViaId::new(i)) {
+            continue;
+        }
+        let v = d.vias.row(ViaId::new(i));
+        let Some((b, t)) = via_layers(d, libs, v.via) else {
+            continue;
+        };
+        let m = super::check::def_metal(d, libs, v.via, b, t);
+        for (l, r) in [(b, m[0]), (t, m[1])] {
+            if let Some(q) = turn_rect(r, v.orient, v.at)
+                && q.width() > 0
+                && q.height() > 0
+            {
+                obst.push(Obst {
+                    net: v.net,
+                    layer: l,
+                    rect: q,
+                    via: true,
+                });
+            }
+        }
+    }
     // The vias of the design by net, origin and layer pair, with the definition name when a
     // built strategy records the via: a later stack that needs it records it too, so it stays
     // until the last strategy that needs it is removed. A via no strategy records (read from a
@@ -933,6 +1186,27 @@ pub fn build_replace(
             .collect();
         let empty: Vec<Rect> = Vec::new();
         let blockers_of = |l: usize| blockers.get(l).unwrap_or(&empty);
+        // The obstacles by layer: a new shape must not touch one of another net on its layer, and
+        // a stack must not have metal on one on a layer it passes.
+        let mut by_layer: BTreeMap<u32, Vec<(Rect, usize)>> = BTreeMap::new();
+        for (k, o) in obst.iter().enumerate() {
+            by_layer.entry(o.layer).or_default().push((o.rect, k));
+        }
+        let all_ix: BTreeMap<u32, Index> = by_layer
+            .into_iter()
+            .map(|(k, v)| (k, Index::new(v)))
+            .collect();
+        let net_name = |n: NetId| d.name(*d.nets.name.get(n.raw())).to_owned();
+        // The first obstacle of another net than `net` that touches `r` on `l`.
+        let hit = |l: u32, r: &Rect, net: NetId| -> Option<Obst> {
+            all_ix
+                .get(&l)?
+                .query(r, touch)
+                .into_iter()
+                .filter(|&k| obst[k].net != net)
+                .min()
+                .map(|k| obst[k])
+        };
         let made = match pattern.kind {
             PatternKind::Rails { layer, pin_layer } => rails(
                 d,
@@ -987,14 +1261,54 @@ pub fn build_replace(
                 blockers_of(layer as usize),
             )?,
             PatternKind::PadStraps { layer, width } => {
-                let rings: Vec<(NetId, Rect)> = store
+                let rings: Vec<(NetId, u32, Rect)> = store
                     .iter()
                     .filter(|sh| {
                         nets.contains(&sh.net) && sh.owner.is_some_and(|o| data.is_ring(o as usize))
                     })
-                    .map(|sh| (sh.net, sh.rect))
+                    .map(|sh| (sh.net, sh.layer, sh.rect))
                     .collect();
-                pad_paths(
+                // A strap is free where it and the stack of vias to the band touch nothing of
+                // another net on any layer.
+                let free = |net: NetId, strap: &Rect, band_layer: u32, band: &Rect| -> bool {
+                    if hit(layer, strap, net).is_some() {
+                        return false;
+                    }
+                    if layer == band_layer {
+                        return true;
+                    }
+                    let Some(r) = overlap(strap, band) else {
+                        return true;
+                    };
+                    let at = Point {
+                        x: r.lo.x + Dbu::try_from(r.width() / 2).unwrap_or(0),
+                        y: r.lo.y + Dbu::try_from(r.height() / 2).unwrap_or(0),
+                    };
+                    let widths = crossing_widths(strap, band, layer, band_layer, false);
+                    let Ok(stack) = plan_stack(
+                        libs,
+                        &data,
+                        &s,
+                        "",
+                        [(layer, *strap), (band_layer, *band)],
+                        r,
+                        at,
+                        widths,
+                    ) else {
+                        return true;
+                    };
+                    if stack.failed.is_some()
+                        || stack.misfit.is_some()
+                        || ((layer.min(band_layer))..=layer.max(band_layer))
+                            .any(|l| blocked(&r, blockers_of(l as usize)))
+                    {
+                        return true;
+                    }
+                    stack_metal(&stack.vias, at)
+                        .into_iter()
+                        .all(|(l, m)| hit(l, &m, net).is_none())
+                };
+                let (paths, pad_notes) = pad_paths(
                     d,
                     libs,
                     &s,
@@ -1005,8 +1319,11 @@ pub fn build_replace(
                     &Meets {
                         blockers: blockers_of(layer as usize),
                         rings: &rings,
+                        free: &free,
                     },
-                )?
+                )?;
+                plan.notes.extend(pad_notes);
+                paths
             }
         };
         if made.is_empty() {
@@ -1015,8 +1332,58 @@ pub fn build_replace(
                 s.name
             )));
         }
+        // The new shapes touch no obstacle of another net on their layer, and the shapes of
+        // this strategy of different nets touch one another nowhere.
+        let rects: Vec<(usize, NetId, Rect)> = made
+            .iter()
+            .filter_map(|(i, seg)| seg_rect(seg).map(|r| (*i, seg.net, r)))
+            .collect();
+        let hits: Vec<Option<(usize, Obst)>> = rects
+            .par_iter()
+            .map(|&(i, net, r)| hit(layer, &r, net).map(|o| (i, o)))
+            .collect();
+        if let Some((i, o)) = hits.into_iter().flatten().next() {
+            return Err(Diagnostic::new(
+                codes::SHAPE_ON_OTHER_NET,
+                format!(
+                    "strategy `{}`: a shape of net `{}` on `{}` touches {} of net `{}` at ({}, {}) to ({}, {})",
+                    s.name,
+                    s.nets[i],
+                    layer_name(libs, layer),
+                    o.what(),
+                    net_name(o.net),
+                    o.rect.lo.x,
+                    o.rect.lo.y,
+                    o.rect.hi.x,
+                    o.rect.hi.y
+                ),
+            ));
+        }
+        let own = Index::new(rects.iter().enumerate().map(|(k, x)| (x.2, k)));
+        for (k, &(i, net, r)) in rects.iter().enumerate() {
+            let other = own
+                .query(&r, touch)
+                .into_iter()
+                .filter(|&j| j > k && rects[j].1 != net)
+                .min();
+            if let Some(j) = other {
+                return Err(Diagnostic::new(
+                    codes::SHAPE_ON_OTHER_NET,
+                    format!(
+                        "strategy `{}`: a shape of net `{}` on `{}` at ({}, {}) touches a shape of net `{}` of the same strategy; give the nets a gap",
+                        s.name,
+                        s.nets[i],
+                        layer_name(libs, layer),
+                        r.lo.x,
+                        r.lo.y,
+                        net_name(rects[j].1)
+                    ),
+                ));
+            }
+        }
         drop(straps_phase);
         let vias_phase = live.phase("vias");
+        let vias_before = plan.vias.len();
         let use_ = match pattern.kind {
             PatternKind::Rails { .. } => RouteShape::FollowPin,
             PatternKind::Straps { .. } => RouteShape::Stripe,
@@ -1039,48 +1406,6 @@ pub fn build_replace(
         }
         let index: BTreeMap<(u32, u32), Index> =
             by.into_iter().map(|(k, v)| (k, Index::new(v))).collect();
-
-        // The special shapes of every net by layer: a new shape must not overlap one of another
-        // net on its layer, and a stack must not land on one on a layer it passes.
-        let mut by_layer: BTreeMap<u32, Vec<(Rect, usize)>> = BTreeMap::new();
-        for (k, sh) in store.iter().enumerate() {
-            by_layer.entry(sh.layer).or_default().push((sh.rect, k));
-        }
-        let all_ix: BTreeMap<u32, Index> = by_layer
-            .into_iter()
-            .map(|(k, v)| (k, Index::new(v)))
-            .collect();
-        let net_name = |n: NetId| d.name(*d.nets.name.get(n.raw())).to_owned();
-        if let Some(ix) = all_ix.get(&layer) {
-            let hits: Vec<Option<(usize, usize)>> = made
-                .par_iter()
-                .map(|(i, seg)| {
-                    let rect = seg_rect(seg)?;
-                    ix.query(&rect, |a, b| overlap(a, b).is_some())
-                        .into_iter()
-                        .filter(|&k| store[k].net != seg.net)
-                        .min()
-                        .map(|k| (*i, k))
-                })
-                .collect();
-            if let Some((i, k)) = hits.into_iter().flatten().next() {
-                let o = store[k];
-                return Err(Diagnostic::new(
-                    codes::SHAPE_ON_OTHER_NET,
-                    format!(
-                        "strategy `{}`: a shape of net `{}` on `{}` overlaps a shape of net `{}` at ({}, {}) to ({}, {})",
-                        s.name,
-                        s.nets[i],
-                        layer_name(libs, layer),
-                        net_name(o.net),
-                        o.rect.lo.x,
-                        o.rect.lo.y,
-                        o.rect.hi.x,
-                        o.rect.hi.y
-                    ),
-                ));
-            }
-        }
 
         // What each new shape meets, one shape per task; made in shape order below.
         let found: Vec<Vec<Met<'_>>> = made
@@ -1116,134 +1441,43 @@ pub fn build_replace(
                             x: r.lo.x + Dbu::try_from(r.width() / 2).unwrap_or(0),
                             y: r.lo.y + Dbu::try_from(r.height() / 2).unwrap_or(0),
                         };
-                        let across = |x: &Rect| if wide { x.height() } else { x.width() };
-                        let widths = [
-                            (layer, across(&rect)),
-                            (
-                                other_layer,
-                                if parallel {
-                                    across(&other.rect)
-                                } else if wide {
-                                    other.rect.width()
-                                } else {
-                                    other.rect.height()
-                                },
-                            ),
-                        ]
-                        .map(|(l, w)| (l, Dbu::try_from(w).unwrap_or(Dbu::MAX)));
-                        // Every via of the stack first, so a stack is made whole or not at all.
-                        let mut vias = Vec::new();
-                        let mut cur = lo;
-                        let mut failed = None;
-                        let mut misfit = None;
-                        // A via of the stack on the layer of a wire has its cuts on that wire;
-                        // a via between two intermediate layers stands on its own metal.
-                        let wire_on = |l: u32| {
-                            if l == layer {
-                                Some(rect)
-                            } else if l == other_layer {
-                                Some(other.rect)
-                            } else {
-                                None
-                            }
-                        };
-                        // The layers between the two wires: no shape of another net where the
-                        // stack has its metal.
-                        let mut mid = next_routing(libs, lo);
-                        while let Some(l) = mid.filter(|&l| l < hi) {
-                            let hit = all_ix.get(&l).and_then(|ix| {
-                                ix.query(&r, |a, b| overlap(a, b).is_some())
-                                    .into_iter()
-                                    .filter(|&k| store[k].net != seg.net)
-                                    .min()
-                            });
-                            if let Some(k) = hit {
-                                let o = store[k];
-                                return Err(Diagnostic::new(
-                                    codes::STACK_ON_OTHER_NET,
-                                    format!(
-                                        "strategy `{}`: the via stack of net `{}` at ({}, {}) passes `{}` where net `{}` has a shape at ({}, {}) to ({}, {})",
-                                        s.name,
-                                        s.nets[*net_ix],
-                                        at.x,
-                                        at.y,
-                                        layer_name(libs, l),
-                                        net_name(o.net),
-                                        o.rect.lo.x,
-                                        o.rect.lo.y,
-                                        o.rect.hi.x,
-                                        o.rect.hi.y
-                                    ),
-                                ));
-                            }
-                            mid = next_routing(libs, l);
-                        }
-                        while cur != hi {
-                            let nxt = next_routing(libs, cur).filter(|&n| n <= hi).ok_or_else(
-                                || {
-                                    via_error(format!(
-                                        "no routing layer above `{}` on the way to `{}`",
-                                        layer_name(libs, cur),
-                                        layer_name(libs, hi)
-                                    ))
-                                },
-                            )?;
-                            let place = |rule: &str, e: String| {
-                                format!(
-                                    "net `{}` at ({}, {}), via {rule} between `{}` and `{}`: {e}",
-                                    s.nets[*net_ix],
-                                    at.x,
-                                    at.y,
-                                    layer_name(libs, cur),
-                                    layer_name(libs, nxt)
-                                )
-                            };
-                            if let Some(a) = data.via_array(cur, nxt) {
-                                let too_small = [cur, nxt]
-                                    .into_iter()
-                                    .filter_map(wire_on)
-                                    .find(|w| !array_fits(a, at, w));
-                                if let Some(w) = too_small {
-                                    misfit = Some(place(
-                                        &format!("array `{}`", a.name),
+                        let widths = crossing_widths(&rect, &other.rect, layer, other_layer, parallel);
+                        let stack = plan_stack(
+                            libs,
+                            &data,
+                            &s,
+                            &s.nets[*net_ix],
+                            [(layer, rect), (other_layer, other.rect)],
+                            r,
+                            at,
+                            widths,
+                        )?;
+                        // The metal of the stack on every layer it uses touches nothing of
+                        // another net.
+                        if stack.failed.is_none() && stack.misfit.is_none() {
+                            for (l, m) in stack_metal(&stack.vias, at) {
+                                if let Some(o) = hit(l, &m, seg.net) {
+                                    return Err(Diagnostic::new(
+                                        codes::STACK_ON_OTHER_NET,
                                         format!(
-                                            "its cuts do not fit the wire of {} by {} DBU",
-                                            w.width(),
-                                            w.height()
+                                            "strategy `{}`: the via stack of net `{}` at ({}, {}) has metal on `{}` that touches {} of net `{}` at ({}, {}) to ({}, {})",
+                                            s.name,
+                                            s.nets[*net_ix],
+                                            at.x,
+                                            at.y,
+                                            layer_name(libs, l),
+                                            o.what(),
+                                            net_name(o.net),
+                                            o.rect.lo.x,
+                                            o.rect.lo.y,
+                                            o.rect.hi.x,
+                                            o.rect.hi.y
                                         ),
                                     ));
-                                    break;
-                                }
-                                vias.push((cur, nxt, StackVia::Array(a)));
-                            } else {
-                                let rule = match s.via_rules.iter().find(|c| c.bottom == cur) {
-                                    Some(c) => libs.via_rules().iter().find(|r| r.name == c.rule),
-                                    None => {
-                                        generate_rules(libs, cur, nxt).find(|r| admits(r, &widths))
-                                    }
-                                }
-                                .ok_or_else(|| {
-                                    via_error(format!(
-                                        "the library has no generate via rule between `{}` and `{}` for wires of {} and {} DBU",
-                                        layer_name(libs, cur),
-                                        layer_name(libs, nxt),
-                                        widths[0].1,
-                                        widths[1].1
-                                    ))
-                                })?;
-                                match via_params(libs, rule, &r) {
-                                    Ok((p, b, c, t)) => {
-                                        vias.push((cur, nxt, StackVia::Rule(p, b, c, t)));
-                                    }
-                                    Err(e) => {
-                                        failed =
-                                            Some(place(&format!("rule `{}`", rule.name), e));
-                                        break;
-                                    }
                                 }
                             }
-                            cur = nxt;
                         }
+                        let (vias, failed, misfit) = (stack.vias, stack.failed, stack.misfit);
                         out.push(match (failed, misfit) {
                             (Some(m), _) => Met::Skipped(m),
                             (None, Some(m)) => Met::ArrayMisfit(m),
@@ -1362,6 +1596,27 @@ pub fn build_replace(
                 width: seg.width,
             });
             plan.segs.push(*seg);
+        }
+        // What this strategy built is an obstacle for the strategies after it.
+        for (_, seg) in &made {
+            if let Some(rect) = seg_rect(seg) {
+                obst.push(Obst {
+                    net: seg.net,
+                    layer,
+                    rect,
+                    via: false,
+                });
+            }
+        }
+        for v in &plan.vias[vias_before..] {
+            for (l, rect) in new_via_metal(d, libs, &plan.new_defs, v) {
+                obst.push(Obst {
+                    net: v.net,
+                    layer: l,
+                    rect,
+                    via: true,
+                });
+            }
         }
         plan.counts.push((
             s.name.clone(),

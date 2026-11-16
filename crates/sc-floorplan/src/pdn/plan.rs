@@ -504,6 +504,21 @@ pub fn plan(
                 return Err(bad(format!("{what} names `{n}` twice")));
             }
         }
+        if nets.len() >= 2
+            && matches!(
+                pat.kind,
+                PatternKind::Straps { spacing: 0, .. } | PatternKind::Ring { spacing: 0, .. }
+            )
+        {
+            return Err(Diagnostic::new(
+                codes::SPACING_ZERO,
+                format!(
+                    "{what} has {} nets and pattern `{}` has a spacing of 0, so the shapes of different nets touch; give a gap",
+                    nets.len(),
+                    pat.name
+                ),
+            ));
+        }
         if let PatternKind::Straps {
             width,
             spacing,

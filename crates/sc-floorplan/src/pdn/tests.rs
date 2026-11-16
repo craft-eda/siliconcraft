@@ -30,7 +30,7 @@ use sc_db::{
 
 use super::build::{BuildPlan, DefRef, build};
 use super::check::check;
-use super::data::{Axis, PdnData, Supply, SupplyUse};
+use super::data::{Axis, PatternKind, PdnData, Supply, SupplyUse};
 use super::plan::{
     ConnectParams, PatternParams, PatternSpec, StrategyParams, ViaArrayParams, ViaRuleParams, plan,
 };
@@ -2167,5 +2167,46 @@ fn the_plan_checks_its_connections_and_via_arrays() {
         e.message.contains("`v1` is not a routing layer"),
         "{}",
         e.message
+    );
+}
+
+#[test]
+fn nets_of_one_strategy_that_touch_are_refused() {
+    // The plan refuses a spacing of 0 for two nets (FLP0151); a record that has one is refused
+    // by the build: the straps of VDD and VSS would share an edge.
+    let mut db = planned(1);
+    let mut data = super::data_of(&db.snapshot().design).unwrap().clone();
+    for p in &mut data.patterns {
+        if let PatternKind::Straps { spacing, .. } = &mut p.kind {
+            *spacing = 0;
+        }
+    }
+    let mut t = db.begin();
+    t.set_extension(Arc::new(data)).unwrap();
+    let _ = t.commit("zero gap");
+    let e = build(&db.snapshot(), &[]).unwrap_err();
+    assert_eq!(code(&e), "FLP0144");
+    assert!(
+        e.message.contains("strategy `straps`")
+            && e.message.contains("touches a shape of net")
+            && e.message.contains("of the same strategy"),
+        "{}",
+        e.message
+    );
+}
+
+#[test]
+fn a_gap_of_zero_between_nets_is_refused_by_the_plan() {
+    let mut db = design(1);
+    apply_supply(&mut db, &supplies());
+    let mut pat = straps_pattern("v", "m2", Axis::Vertical);
+    if let PatternSpec::Straps { spacing_um, .. } = &mut pat.spec {
+        *spacing_um = 0.0;
+    }
+    let e = plan(&db.snapshot(), &[pat], &[strategy("straps", "v")], &[], &[]).unwrap_err();
+    assert_eq!(code(&e), "FLP0151");
+    assert_eq!(
+        e.message,
+        "strategy `straps` has 2 nets and pattern `v` has a spacing of 0, so the shapes of different nets touch; give a gap"
     );
 }

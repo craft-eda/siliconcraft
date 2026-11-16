@@ -76,6 +76,8 @@ pub struct Store {
     bins: Bins,
     area: Rect,
     polygons: u64,
+    /// Check shorts only ([`Engine::check_shorts`]).
+    shorts_only: bool,
 }
 
 /// The result of one window.
@@ -259,7 +261,17 @@ impl Store {
             bins,
             area,
             polygons,
+            shorts_only: false,
         })
+    }
+
+    /// This store, checking shorts only: [`Store::check_window`] and the checks above it then
+    /// give what [`Engine::check_shorts`] gives, the shorts of the full check and no other
+    /// violation.
+    #[must_use]
+    pub fn shorts_only(mut self) -> Store {
+        self.shorts_only = true;
+        self
     }
 
     /// The shapes.
@@ -513,7 +525,11 @@ impl Store {
         let mut built = have.len() as u64;
         let violations = loop {
             e.set_cover(cover.clone());
-            let violations = e.check_region(w);
+            let violations = if self.shorts_only {
+                e.check_shorts(w)
+            } else {
+                e.check_region(w)
+            };
             let escaped = e.escaped();
             if escaped.is_empty() {
                 break violations;
@@ -598,6 +614,35 @@ pub fn check_tiled(
 ) -> Result<Tiled, Diagnostic> {
     job.charge(shapes.len() as u64)?;
     let store = Store::build(tech, shapes, scope)?;
+    job.charge(store.polygons())?;
+    let windows = store.windows();
+    let c = store.check_windows(&windows, job)?;
+    job.charge(windows.len() as u64)?;
+    Ok(Tiled {
+        violations: c.violations,
+        warnings: c.warnings,
+        shapes: store.shapes().len() as u64,
+        polygons: store.polygons(),
+        windows: windows.len() as u64,
+        rebuilt: c.rebuilt,
+        built: c.built,
+    })
+}
+
+/// The shorts of `shapes` by tiles, as [`check_tiled`] finds them, and no other violation: the
+/// store is built as for the full check (the polygons are the same), but each window looks only
+/// at the maximal rectangles that meet.
+///
+/// # Errors
+/// `KRN0003` when `job` is cancelled or its budget is spent.
+pub fn check_tiled_shorts(
+    tech: impl Into<Arc<Tech>>,
+    shapes: Vec<Shape>,
+    scope: Scope,
+    job: &Job,
+) -> Result<Tiled, Diagnostic> {
+    job.charge(shapes.len() as u64)?;
+    let store = Store::build(tech, shapes, scope)?.shorts_only();
     job.charge(store.polygons())?;
     let windows = store.windows();
     let c = store.check_windows(&windows, job)?;

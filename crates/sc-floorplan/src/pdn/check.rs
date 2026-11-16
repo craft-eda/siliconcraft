@@ -1,22 +1,33 @@
 //! `check`: the connectivity of the power grid.
 //!
-//! Four checks on the special wiring of the supply nets: every PG pin of a placed instance with
-//! a shape on a routing layer touches a shape of its net on that layer; every crossing of a
-//! horizontal and a vertical shape of one net on different layers that no blockage covers, of a
-//! pair of layers the plan connects, has a via of the net inside the overlap between each pair
-//! of adjacent routing layers between them; the wires of each net are one connected piece; and
-//! every special via of a net shares metal on both its layers with a wire or a via of the net
-//! and reaches a wire. Wires and vias join through their metal on one layer. Pins are not in the
-//! pieces, so a via that lands only on a pin counts as unconnected. The design rules of the shapes are not checked
-//! here.
+//! The checks on the special wiring of the supply nets and the shapes around it: every PG pin
+//! of a placed instance with a shape on a routing layer touches a shape of its net on that
+//! layer; every crossing of a horizontal and a vertical shape of one net on different layers
+//! that no blockage covers, of a pair of layers the plan connects, has a via of the net inside
+//! the overlap between each pair of adjacent routing layers between them; the wires of each net
+//! are one connected piece; every special via of a net shares metal on both its layers with a
+//! wire or a via of the net and reaches a wire; no special shape or via metal of one net
+//! overlaps or touches a special shape, a pin or an obstruction of another (the short rule of
+//! the design rule engine, `sc-drc`, run on the shapes that are in the design); and the core
+//! ring and the core supply pads (see [`core_ring_checks`]). Wires and vias join through their
+//! metal on one layer. Pins are not in the pieces, so a via that lands only on a pin counts as
+//! unconnected. The other design rules of the shapes are the work of `route.check`.
 //!
-//! All four run in parallel: the pins by chunks of instances, the crossings and the
+//! All of them run in parallel: the pins by chunks of instances, the crossings and the
 //! connectivity one shape per task, with work stealing over the shapes, since a task costs what
 //! its shape meets. A union of two shapes is a compare-and-swap that links the larger root to
 //! the smaller, so a piece ends with its lowest node as the root at any thread count. The serial
 //! parts are the grouping of the shapes by net and layer, one move per shape, and the merge of
 //! the counts and of at most [`LISTED`] lines per task in input order. Peak memory is the
 //! shapes, the vias and their index, whatever the thread count.
+//!
+//! The short check extracts, in the task that reads each 4096 rows of a table, only the shapes
+//! it needs: the special shapes and vias of the supply nets and the pin and obstruction shapes
+//! of cells on routing layers that belong to a supply net, to unconnected power or ground pins
+//! or to an obstruction (never a signal pin). Its memory is those shapes, their polygons and
+//! the local engines of the windows (a bounded number of shapes each), and its time is that of
+//! one pass over the tables, the polygons of those shapes and, per window, the maximal
+//! rectangles that meet: no rule other than the short rule runs.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -27,7 +38,7 @@ use sc_core::geom::{Point, Rect, turn_rect};
 use sc_core::id::{NetId, SegId, ViaId};
 use sc_core::names::NameLookup;
 use sc_db::library::{LayerKind, MasterClass, PinUse};
-use sc_db::{Design, LibSet, PlaceStatus, RouteKind, Snapshot, ViaRef};
+use sc_db::{Design, LibSet, MasterRef, PlaceStatus, RouteKind, Snapshot, ViaRef};
 
 use super::build::via_layers;
 use super::geom::{Bins, Index, blocked, layer_blockers, overlap, place_rect, seg_rect, touch};
@@ -51,8 +62,11 @@ fn find(p: &mut [usize], mut x: usize) -> usize {
 const PIN_CHUNK: usize = 4096;
 
 /// The result of [`check`].
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq)]
 pub struct CheckReport {
+    /// The notes of the design rule engine on its technology and shapes (a via with no
+    /// rectangles, say), for the caller to report.
+    pub notes: Vec<Diagnostic>,
     /// PG pins with a shape on a routing layer, checked.
     pub pins: u64,
     /// Of them, those that touch no shape of their net, or match no supply net.
@@ -379,7 +393,7 @@ fn layer_name(libs: &LibSet, l: u32) -> String {
 /// The metal of a via definition on its two layers, relative to the origin: the union box of
 /// its rectangles per layer, or the origin alone when the definition has no rectangles (a cut
 /// pattern), so such a via joins what lies under its origin.
-fn def_metal(d: &Design, libs: &LibSet, v: ViaRef, bottom: u32, top: u32) -> [Rect; 2] {
+pub(super) fn def_metal(d: &Design, libs: &LibSet, v: ViaRef, bottom: u32, top: u32) -> [Rect; 2] {
     let point = Rect {
         lo: Point::default(),
         hi: Point::default(),
@@ -433,8 +447,17 @@ struct CrossCounts {
 ///
 /// # Errors
 /// `FLP0009`, `FLP0010` without a library or top module, `FLP0023` without supply nets.
-#[allow(clippy::too_many_lines, reason = "four checks over one set of shapes")]
 pub fn check(snap: &Snapshot) -> Result<CheckReport, Diagnostic> {
+    check_with(snap, &sc_kernel::Job::default())
+}
+
+/// [`check`] on the job of the command: the short check charges it and stops when it is
+/// cancelled.
+///
+/// # Errors
+/// As [`check`], and `KRN0003` when `job` is cancelled or its budget is spent.
+#[allow(clippy::too_many_lines, reason = "four checks over one set of shapes")]
+pub fn check_with(snap: &Snapshot, job: &sc_kernel::Job) -> Result<CheckReport, Diagnostic> {
     let (d, libs, top) = super::context(snap)?;
     let data = super::data_of(d)
         .filter(|x| !x.supplies.is_empty())
@@ -794,44 +817,79 @@ pub fn check(snap: &Snapshot) -> Result<CheckReport, Diagnostic> {
         }
         rep.floating.insert(name.clone(), floating);
     }
-    // 4. Shorts: the design rule engine finds the shorts of the special shapes and the metal of
-    // the special vias that are in the design, by the shapes themselves, whatever the build
-    // meant (`sc-drc`, tiled, the same at any thread count). The other findings of the engine
-    // are `route.check`'s work and are not read here.
+    // 4. Shorts: the design rule engine finds the shorts of the shapes that are in the design,
+    // whatever the build meant: special shapes and via metal of the supply nets, and the pins
+    // and obstructions of cells on routing layers that belong to a supply net, to unconnected
+    // power or ground pins or to an obstruction. The pins of an I/O cell are on the net the I/O
+    // rules give their name, the PG pins of the other cells on the net of the supply rule.
+    let supply_rules = super::supply::supply_pins(d)?;
+    let io = sc_pins::record_of(d).and_then(|r| r.io.as_ref());
+    let supply = |row: u32, pin: &str| -> Option<u32> {
+        if let (Some(io), MasterRef::LibCell(c)) = (io, *d.insts.master.get(row)) {
+            let m = libs.master(c);
+            if m.class == MasterClass::Pad || m.io.is_some() {
+                return io
+                    .ring_net(pin)
+                    .and_then(|n| top_net(d, top, n))
+                    .map(NetId::raw);
+            }
+        }
+        supply_rules
+            .iter()
+            .find(|s| s.pins.iter().any(|p| p == pin))
+            .map(|s| s.net.raw())
+    };
+    let routing = |layer: u16| {
+        libs.layers().get(usize::from(layer)).map(|l| l.kind) == Some(LayerKind::Routing)
+    };
+    let keep = |x: &sc_drc::Shape| -> bool {
+        use sc_drc::{Class, Owner};
+        match (x.class, x.owner) {
+            (Class::Special, Owner::Net(n)) => is_supply(NetId::new(n)),
+            (Class::Fixed, Owner::Net(n)) => routing(x.layer) && is_supply(NetId::new(n)),
+            (
+                Class::Fixed,
+                Owner::FloatingPower | Owner::FloatingGround | Owner::Obstruction(_),
+            ) => routing(x.layer),
+            _ => false,
+        }
+    };
+    // The notes of the technology are about rules the short check does not use.
     let (tech, _) = sc_drc::Tech::new(
         libs.layers(),
         libs.layer_rules(),
         libs.dbu_per_micron(),
         libs.manufacturing_grid(),
     );
-    let (all, _) = sc_drc::extract::shapes_of(d, libs, &|_, _| None)?;
-    let special: Vec<sc_drc::Shape> = all
-        .into_iter()
-        .filter(|x| {
-            x.class == sc_drc::Class::Special
-                && matches!(x.owner, sc_drc::Owner::Net(n) if is_supply(NetId::new(n)))
-        })
-        .collect();
-    let drc = sc_drc::check_tiled(
-        tech,
-        special,
-        sc_drc::Scope::Wiring,
-        &sc_kernel::Job::default(),
-    )?;
+    let (kept, mut notes) = sc_drc::extract::shapes_where(d, libs, &supply, &keep)?;
+    let drc = sc_drc::check_tiled_shorts(tech, kept, sc_drc::Scope::Wiring, job)?;
+    notes.extend(drc.warnings);
+    rep.notes = notes;
+    let owner_name = |o: sc_drc::Owner| -> String {
+        use sc_drc::Owner;
+        match o {
+            Owner::Net(n) => net_name(NetId::new(n)),
+            Owner::FloatingPower => "an unconnected power pin".to_owned(),
+            Owner::FloatingGround => "an unconnected ground pin".to_owned(),
+            Owner::Obstruction(r) => format!("an obstruction of {}", d.name(*d.insts.name.get(r))),
+            Owner::Pin(r, _) => format!("a pin of {}", d.name(*d.insts.name.get(r))),
+            Owner::Blockage(_) => "a blockage".to_owned(),
+        }
+    };
     for v in drc
         .violations
         .iter()
         .filter(|v| v.rule == sc_drc::Rule::Short)
     {
-        let [Some(sc_drc::Owner::Net(a)), Some(sc_drc::Owner::Net(b))] = v.owners else {
+        let [Some(a), Some(b)] = v.owners else {
             continue;
         };
         rep.shorts += 1;
         if rep.short_list.len() < LISTED {
             rep.short_list.push(format!(
                 "{} and {}, {} ({}, {})",
-                net_name(NetId::new(a)),
-                net_name(NetId::new(b)),
+                owner_name(a),
+                owner_name(b),
                 layer_name(libs, u32::from(v.layer)),
                 v.rect.lo.x,
                 v.rect.lo.y

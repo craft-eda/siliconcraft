@@ -30,6 +30,7 @@ const GRAIN: usize = 4096;
 #[allow(clippy::cast_possible_truncation, reason = "the grain fits 32 bits")]
 fn pass(
     n: u32,
+    keep: &(dyn Fn(&Shape) -> bool + Sync),
     f: impl Fn(u32, &mut Vec<Shape>, &mut Vec<String>) + Sync,
 ) -> Result<(Vec<Vec<Shape>>, Vec<String>), Diagnostic> {
     let chunks: Vec<(u32, u32)> = (0..n)
@@ -42,6 +43,9 @@ fn pass(
         for r in s..e {
             f(r, &mut v, &mut bad);
         }
+        // What the caller does not want never leaves the task, so a check of a few shapes of a
+        // large design holds a chunk of the table, not the table.
+        v.retain(|s| keep(s));
         Ok((v, bad))
     })?;
     let mut shapes = Vec::with_capacity(parts.len());
@@ -115,11 +119,25 @@ fn via_shapes(d: &Design, libs: &LibSet) -> (Vec<ViaShapes>, Vec<ViaShapes>) {
 ///
 /// # Errors
 /// The first error of a task (none today).
-#[allow(clippy::too_many_lines, reason = "one pass per table")]
 pub fn shapes_of(
     d: &Design,
     libs: &LibSet,
     supply: &(dyn Fn(u32, &str) -> Option<u32> + Sync),
+) -> Result<(Vec<Shape>, Vec<Diagnostic>), Diagnostic> {
+    shapes_where(d, libs, supply, &|_| true)
+}
+
+/// [`shapes_of`] keeping the shapes that `keep` accepts. The shapes are filtered in the task
+/// that makes them (4096 rows of a table at a time), so the memory is what is kept and a chunk.
+///
+/// # Errors
+/// The first error of a task (none today).
+#[allow(clippy::too_many_lines, reason = "one pass per table")]
+pub fn shapes_where(
+    d: &Design,
+    libs: &LibSet,
+    supply: &(dyn Fn(u32, &str) -> Option<u32> + Sync),
+    keep: &(dyn Fn(&Shape) -> bool + Sync),
 ) -> Result<(Vec<Shape>, Vec<Diagnostic>), Diagnostic> {
     let mut lists: Vec<Vec<Shape>> = Vec::new();
     let mut bad: Vec<String> = Vec::new();
@@ -129,7 +147,7 @@ pub fn shapes_of(
     };
     // Segments.
     let g = &d.segs;
-    add(pass(g.len(), |r, v, bad| {
+    add(pass(g.len(), keep, |r, v, bad| {
         if !*g.alive.get(r) || *g.form.get(r) == SegForm::Virtual {
             return;
         }
@@ -177,7 +195,7 @@ pub fn shapes_of(
             ViaRef::Design(id) => design_vias.get(id.raw() as usize)?.as_ref(),
         }
     };
-    add(pass(w.len(), |r, v, bad| {
+    add(pass(w.len(), keep, |r, v, bad| {
         if !*w.alive.get(r) {
             return;
         }
@@ -207,7 +225,7 @@ pub fn shapes_of(
     // Cells: pins and obstructions.
     let pins = d.inst_pins();
     let t = &d.insts;
-    add(pass(t.len(), |r, v, bad| {
+    add(pass(t.len(), keep, |r, v, bad| {
         if !*t.alive.get(r) || *t.status.get(r) == PlaceStatus::Unplaced {
             return;
         }
@@ -271,7 +289,7 @@ pub fn shapes_of(
     })?);
     // I/O pins.
     let io = &d.io_pins;
-    add(pass(io.len(), |r, v, bad| {
+    add(pass(io.len(), keep, |r, v, bad| {
         if !*io.alive.get(r) || *io.status.get(r) == PlaceStatus::Unplaced {
             return;
         }
@@ -302,7 +320,7 @@ pub fn shapes_of(
     })?);
     // Routing blockages.
     let b = &d.blockages;
-    add(pass(b.len(), |r, v, _| {
+    add(pass(b.len(), keep, |r, v, _| {
         if !*b.alive.get(r) || *b.kind.get(r) != BlockageKind::Routing {
             return;
         }
