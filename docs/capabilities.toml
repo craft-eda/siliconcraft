@@ -668,7 +668,7 @@ issues = [69, 119]
 note = "Pinned reference script exists"
 
 [[capability]]
-guide = "floorplanning/die-rows-and-tracks#die-core-and-rows"
+guide = "floorplanning/die-rows-and-tracks#make-a-floorplan"
 name = "Die and core sizing, rows from utilisation"
 need = "Auto-size from cell area and utilisation"
 reference = "ifp"
@@ -686,7 +686,7 @@ issues = [183, 993]
 note = "Pins on the die edge (or the core edge), a layer per edge direction, slots on tracks with a minimum spacing in tracks and a corner keep-out (defaults of the reference pin placer, each a note), each pin as long as the area of its layer needs; `floorplan.init` spreads them evenly in port order, `floorplan.place_pins` assigns them by the placed cells"
 
 [[capability]]
-guide = "floorplanning/die-rows-and-tracks#tracks"
+guide = "floorplanning/die-rows-and-tracks#set-the-routing-tracks"
 name = "Track generation"
 need = "Routing tracks from the technology"
 reference = "ifp make_tracks"

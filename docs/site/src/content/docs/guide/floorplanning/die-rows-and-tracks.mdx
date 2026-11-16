@@ -8,22 +8,32 @@ sidebar:
 
 import GuideSection from "../../../../components/GuideSection.astro";
 
-The floorplan is the first physical step. `floorplan.init` sizes the core from the cell area of the netlist, puts the die around it, cuts the core into placement rows and lays out the tracks of every routing layer. Placement, pins, the power grid and routing all build on this result.
+The floorplan is the first physical step. `floorplan.init` sizes the core from the cells of the netlist and puts the die around it. It then cuts the core into placement rows and lays out the routing tracks. Placement, pins, the power grid and routing all build on this result.
 
 ## Before you start
 
 <GuideSection id="before-you-start" written>
-`floorplan.init` starts from a loaded library and a flat netlist of standard cells, and macros if the design has them. The examples on this page use the sky130 library `out/hd.sclib` and the netlist of [Getting started](/guide/getting-started/).
+You need a loaded library and a flat netlist. The netlist holds standard cells, and macros if the design has them. The examples on this page use the sky130 library `out/hd.sclib` and the netlist of [Getting started](/guide/getting-started/).
 
-You choose the values that shape the chip: the utilisation, the aspect ratio, the margin around the core and the layers of the I/O pins. The command has no defaults for them.
+Decide four values before you start. The command has no defaults for them:
+
+- the utilisation,
+- the aspect ratio,
+- the margin around the core,
+- the layers of the I/O pins.
 </GuideSection>
 
-## Die, core and rows
+## Make a floorplan
 
-<GuideSection id="die-core-and-rows" written>
-The core area is the sum of the cell instance areas divided by `utilisation`, the share of the core the cells fill. `aspect_ratio` is the height of the core over its width. Both sides are rounded up to whole sites in x and whole rows in y, so the utilisation you get is at most the one you asked for. The die adds `core_margin_um` on each side, rounded the same way.
+<GuideSection id="make-a-floorplan" written>
+Set the size of the core with two values:
 
-The rows fill the core from the bottom, one row per row height, and alternate the orientations `N` and `FS`, so neighbouring rows share their power rail. Every row uses one site. When the library has more than one core site, name it with `site`: the sky130 library has `unithd` and the double-height `unithddbl`, so the examples name `unithd`.
+- `utilisation` is the share of the core that the cells fill. A lower value leaves more room for buffers and routing.
+- `aspect_ratio` is the height of the core over its width. `1.0` gives a square core.
+
+`floorplan.init` rounds both sides up to whole sites and whole rows. So the utilisation you get is a little lower than the one you ask for. `core_margin_um` adds space between the core and the die on each side.
+
+The rows fill the core from the bottom. Neighbouring rows alternate between `N` and `FS`, so they share their power rail. All rows use one site. If the library has more than one core site, name it with `site`. The sky130 library has `unithd` and the double-height `unithddbl`, so the examples use `unithd`.
 
 This flow loads the library, reads the netlist and makes a floorplan at 50 % utilisation with a square core. `pins = "none"` leaves the I/O pins to the pin steps (see [I/O pins](/guide/floorplanning/io-pins/)):
 
@@ -92,35 +102,44 @@ note[FLP0045]: tracks is not given: every routing layer takes tracks from its LE
 }
 ```
 
-`--print-output` prints the output of the last step. `die` and `core` are rectangles in database units. `rows` and `sites_per_row` give the row grid, `cell_area_um2` the area of the cells and `utilisation` the share of the core they fill after rounding. The notes name the settings that took their default: the pin settings, which `floorplan.init` stores for the pin steps, and the tracks, which the section [Tracks](#tracks) explains.
+`--print-output` prints the output of the last step. Read it like this:
+
+- `die` and `core` are rectangles in database units.
+- `rows` and `sites_per_row` give the row grid.
+- `utilisation` is the share of the core that the cells fill after rounding.
+
+The notes name the settings that took their default. `floorplan.init` keeps the pin settings for the pin steps. [Set the routing tracks](#set-the-routing-tracks) explains the tracks.
 </GuideSection>
 
 ### Mixed-height rows and multi-row cells
 
 <GuideSection id="mixed-height-rows-and-multi-row-cells" written>
-All rows have the height of the one row site. Rows of different heights in one core, and cells that span more than one row, are not supported.
+All rows have the height of one site. A core with rows of different heights, or cells that span several rows, is not supported.
 </GuideSection>
 
-### Macros in the core
+### Macros
 
-<GuideSection id="macros-in-the-core" written>
-Say how the macros of the design are treated with `macros`. With `"movable"`, their area counts towards the core and the placer moves them like the cells. With `"fixed"`, `floorplan.init` also places them along the bottom edge of the core and fixes them. To place macros where you want them, see [Macro placement](/guide/floorplanning/macro-placement/).
+<GuideSection id="macros" written>
+If the design has macros, set `macros`:
+
+- `"movable"`: the macros count towards the core area, and the placer moves them like cells.
+- `"fixed"`: `floorplan.init` also puts them along the bottom edge of the core and fixes them there.
+
+To put macros where you want them, see [Macro placement](/guide/floorplanning/macro-placement/).
 </GuideSection>
 
-## Tracks
+## Set the routing tracks
 
-<GuideSection id="tracks" written>
-A routing track is a line a wire may run on. Each routing layer gets a set of tracks in x and in y, from an offset and a pitch per axis. Without the option `tracks`, every routing layer takes the pitch and offset of the technology LEF, in both directions, and a note lists them. That is the right start for most designs.
+<GuideSection id="set-the-routing-tracks" written>
+A routing track is a line that a wire can run on. Each routing layer has tracks in x and in y, set by an offset and a pitch. By default, `floorplan.init` takes the pitch and offset of each layer from the technology LEF, and a note lists them. This default suits most designs.
 
-The rule is the one of the reference floorplanner. Per axis, an offset of 0 means one pitch. The first track is at the lower edge of the die plus the offset, and the tracks repeat at the pitch up to the die side; the first moves one pitch in when half the layer width would reach below the die, and the last is dropped when half the width would reach past it.
-
-The I/O pin slots, the routing capacity of the global router and the DEF writer all read the tracks, so change them before those steps.
+The pin steps, the global router and the DEF writer all use the tracks. Change them before those steps.
 </GuideSection>
 
-### Changing the tracks of a layer
+### Change the tracks of a layer
 
-<GuideSection id="changing-the-tracks-of-a-layer" written>
-`floorplan.tracks` replaces the tracks of the layers its rules name and leaves the other layers as they are. A rule gives one layer an offset and a pitch per axis in microns; several rules may name one layer, and each adds its tracks. The same rules can be given to `floorplan.init` as `tracks`.
+<GuideSection id="change-the-tracks-of-a-layer" written>
+Use `floorplan.tracks` to replace the tracks of some layers. Each rule names one layer and gives an offset and a pitch in microns for x and y. The other layers keep their tracks. You can also give the same rules to `floorplan.init` as `tracks`. The [command reference](/reference/commands/floorplan-tracks/) shows where these values put the tracks.
 
 This flow adds one step that puts met2 on twice its LEF pitch:
 
@@ -180,13 +199,13 @@ note[FLP0045]: tracks is not given: every routing layer takes tracks from its LE
 }
 ```
 
-Each pattern is one layer and one direction: the first track (`start`, in database units), the number of tracks and the `step` between them. `removed` counts the patterns the layer had before.
+Each pattern is one layer in one direction: the first track (`start`, in database units), the number of tracks (`count`) and the distance between them (`step`). `removed` counts the patterns that the layer had before.
 </GuideSection>
 
 ## Sizing from the netlist
 
 <GuideSection id="sizing-from-the-netlist" written>
-The core size comes from the cell area, the utilisation and the aspect ratio you give. The tool does not choose them from the design, and does not refine the floorplan in later steps.
+You set the size of the core with the utilisation and the aspect ratio. The tool does not choose these values from the design, and it does not change the floorplan in later steps.
 </GuideSection>
 
 ## Reference

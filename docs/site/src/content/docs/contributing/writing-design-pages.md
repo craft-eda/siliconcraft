@@ -124,7 +124,18 @@ The page text states the decision on its own; the figure helps to understand it.
 
 `docs/capabilities.toml` holds one row per capability, with the guide section that covers it (`page#heading-id`, an H2 or H3 of the page), a status (`done`, `in-progress`, `planned` or `missing`), the issues of the work and a short note. The [Capabilities](/overview/capabilities/) page is generated from it, with a status pill per row, grouped by guide chapter, with a filter. A guide page is an outline of headings. Each heading shows a status pill rolled up from its rows, and its own rows under its line of scope (`GuideSection`, from `docs/site/generated/capabilities.json`). A heading you add to a guide page needs a `<GuideSection id="...">` with the id of the heading, and `cargo xtask docs` fails when a row names a heading that does not exist.
 
-A guide page shows how the tool is meant to be used: what a step is for, the choices a user makes, a worked example and how to read its result. It does not list the errors and diagnostics of a command; those are on the command's reference page, which the guide links. Examples are runnable blocks (`cargo xtask examples`), so their output is generated, never typed. A written section has `<GuideSection id="..." written>`; without `written` it shows "Not written yet".
+The docs follow Diátaxis [@diataxis], which separates four kinds of page and keeps each page to one kind:
+
+| Kind | Here | It answers |
+|---|---|---|
+| Tutorial | [Getting started](/guide/getting-started/) | "Show me, step by step, on an example." |
+| How-to | the guide chapters | "How do I do this task?" |
+| Reference | commands, formats, diagnostic codes, knobs | "What exactly does this option or field do?" |
+| Explanation | the design pages | "Why does it work this way?" |
+
+A guide page shows how the tool is meant to be used: what a step is for, the choices a user makes, a worked example and how to read its result. Headings name tasks ("Make a floorplan", "Change the tracks of a layer"). It does not list the errors and diagnostics of a command, nor the exact rules a command follows; those are on the command's reference page and the design page, which the guide links.
+
+Sentences are short: an instruction is one sentence of at most 20 words, a description at most 25 words, in the active voice and the present tense, with one word for one meaning (`GLOSSARY.md`). These are the limits of ASD-STE100 [@asd-ste100]. A list is better than a long sentence of choices. Examples are runnable blocks (`cargo xtask examples`), so their output is generated, never typed. A written section has `<GuideSection id="..." written>`; without `written` it shows "Not written yet".
 
 - The change that implements a capability sets its status in the same commit. This is a review rule: no check can tell that a change implements a capability.
 - `cargo xtask docs` checks the rest. A row that is not `done` names at least one issue. Issue numbers are data only: the page never shows them, and the text of a row never names an issue.

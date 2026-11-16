@@ -22,6 +22,17 @@ edition = "v6.0.0"
 url = "https://github.com/chipsalliance/firrtl-spec"
 note = "Sections Analog Type and Attaches."
 
+[diataxis]
+authors = ["Daniele Procida"]
+title = "Diátaxis: a systematic approach to technical documentation authoring"
+url = "https://diataxis.fr/"
+
+[asd-ste100]
+title = "ASD-STE100 Simplified Technical English"
+publisher = "ASD (AeroSpace, Security and Defence Industries Association of Europe)"
+url = "https://www.asd-ste100.org/"
+note = "Writing rules: sentence length of procedural and descriptive text."
+
 [dm-sans-font]
 title = "DM Sans"
 url = "https://github.com/google/fonts/tree/main/ofl/dmsans"
