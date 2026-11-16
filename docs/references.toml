@@ -2778,3 +2778,25 @@ authors = ["The OpenROAD Project"]
 title = "OpenROAD: chip-level connections (pad), user guide and ICeWall.cpp"
 url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/pad/README.md"
 note = "src/pad/README.md and src/pad/src/ICeWall.cpp at commit 6556255d82c707820dd400e9b8cf331b378b735e: make_io_sites -offset is the offset from the die edge to the I/O rows; place_pad -location is the offset from the bottom left chip edge. The pad takes the orientation of its row, which the sites fix by rotation (the south row R0 by default); the placed pads of the test skywater130_coyote_tc.defok are S on the south row, E on the east row, FE on the west row and FN on the north row, for cells drawn with the pad on the north side."
+
+[bentley77-klee]
+authors = ["Jon Louis Bentley"]
+title = "Algorithms for Klee's Rectangle Problems"
+publisher = "Computer Science Department, Carnegie Mellon University"
+year = 1977
+note = "Unpublished notes. The sweep with a segment tree of covered lengths that gives the measure of a union of rectangles."
+
+[lipski80-contour]
+authors = ["W. Lipski Jr.", "F. P. Preparata"]
+title = "Finding the Contour of a Union of Iso-Oriented Rectangles"
+venue = "Journal of Algorithms"
+volume = "1(3)"
+pages = "235-246"
+year = 1980
+doi = "10.1016/0196-6774(80)90011-5"
+
+[openroad-ant-code]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD: antenna checker, src/ant/src/AntennaChecker.cc"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/ant/src/AntennaChecker.cc"
+note = "At commit 6556255d82c707820dd400e9b8cf331b378b735e, with AntennaRules.cc and Polygon.cc of the same directory. saveGates and buildLayerMaps build the partial nets by a union-find from the bottom layer up; calculateAreas sums the geometry of the nodes of a layer that share a pin; calculateWirePar and calculateViaPar the partial ratios; calculateCAR the cumulative ratios; checkPAR, checkPSR, checkCAR and checkCSR the limits; getPwlFactor the piecewise linear tables; addPinShapes adds the metal of cell pins to the net."

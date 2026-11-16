@@ -12,7 +12,7 @@ use sc_db::library::{
 use super::super::{Bad, Frame, Reader, bad};
 use super::Cur;
 use crate::Span;
-use crate::codes::{LEF0011, LEF0012};
+use crate::codes::{LEF0011, LEF0012, LEF0013};
 use crate::lef::scan::Tok;
 
 /// The most oxide models of the reference (`OXIDE1` to `OXIDE32`).
@@ -152,6 +152,13 @@ impl Reader<'_> {
                 return Err(shape());
             }
             out.push((num(&p[1])?, num(&p[2])?));
+        }
+        if out.windows(2).any(|w| w[1].0 <= w[0].0) {
+            return Err(Bad {
+                code: LEF0013,
+                why: "the diffusion areas of a `PWL` table must ascend".to_owned(),
+                span: at,
+            });
         }
         Ok(out)
     }

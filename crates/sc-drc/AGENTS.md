@@ -2,11 +2,11 @@
 
 ## Purpose
 
-Layer 3, see `xtask/layers.toml`. Owns the design rules of routed shapes: the rules per layer and the rule queries (`rules.rs`: `Tech`, extension point E7), the shapes with owner and class and the scope of a check (`shape.rs`), the shapes of a design (`extract.rs`), the exact union of touching rectangles (`poly.rs`), the polygons, the region index and edits (`engine.rs`, `index.rs`), the checks of a region (`check.rs`, `lef58.rs`), the windows of a full check (`partition.rs`), the shape store and the check by tiles (`store.rs`; besides the check, the store gives a router a local engine of whole polygons around a rectangle `Store::local_engine`, the polygon anchors `visit_anchors` and the shapes meeting a rectangle `shapes_in`), the violations (`violation.rs`) and the codes (`codes.rs`). The command `route.check` is in `sc-app`; `cargo xtask bench drc-compare` compares it with the reference checker.
+Layer 3, see `xtask/layers.toml`. Owns the design rules of routed shapes: the rules per layer and the rule queries (`rules.rs`: `Tech`, extension point E7), the shapes with owner and class and the scope of a check (`shape.rs`), the shapes of a design (`extract.rs`), the exact union of touching rectangles (`poly.rs`), the polygons, the region index and edits (`engine.rs`, `index.rs`), the checks of a region (`check.rs`, `lef58.rs`), the windows of a full check (`partition.rs`), the shape store and the check by tiles (`store.rs`; besides the check, the store gives a router a local engine of whole polygons around a rectangle `Store::local_engine`, the polygon anchors `visit_anchors` and the shapes meeting a rectangle `shapes_in`), the violations (`violation.rs`), the codes (`codes.rs`) and the antenna check (`antenna/`: `tech.rs` the rules per layer and oxide model, `union.rs` the exact area and perimeter of a union and the touching pairs, `net.rs` the check of one net, `mod.rs` the gathering by net and the parallel check). The commands `route.check` and `route.antenna_check` are in `sc-app`; `cargo xtask bench drc-compare` compares it with the reference checker.
 
-- Depends on `sc-api`, `sc-core`, `sc-db` and `sc-kernel`. No engine, no timer, no floorplan: supply connections come in as a function of the caller.
-- Codes use the prefix `DRC`, in `CODES`: `DRC0001` to `DRC0020` one code per rule kind (`DRC0020` is the one rule that reads the route segments of the design, `right_way.rs`, not the shapes), `DRC0090` the report note, `DRC0101` to `DRC0106` the rules and shapes read.
-- Design page: `design/routing/rule-checker.md`.
+- Depends on `sc-api`, `sc-core`, `sc-db`, `sc-kernel` and `rstar`. No engine, no timer, no floorplan: supply connections come in as a function of the caller.
+- Codes use the prefix `DRC`, in `CODES`: `DRC0001` to `DRC0020` one code per rule kind (`DRC0020` is the one rule that reads the route segments of the design, `right_way.rs`, not the shapes), `DRC0090` the report note, `DRC0201` to `DRC0206` the antenna ratios over a limit, `DRC0210` to `DRC0217` and `DRC0290` the antenna notes and the thickness warning, `DRC0101` to `DRC0106` the rules and shapes read.
+- Design pages: `design/routing/rule-checker.md`, `design/routing/antenna-check.md`.
 - Test: `nix develop -c cargo nextest run -p sc-drc`.
 
 ## Invariants
@@ -20,6 +20,8 @@ Layer 3, see `xtask/layers.toml`. Owns the design rules of routed shapes: the ru
 - An edit rebuilds the polygons it touches and no others; `an_edit_and_a_region_check_equal_a_new_build` compares it with a new build.
 - A polygon is exact up to `poly::MAX_CELLS`; beyond it `DRC0102` and its rectangles.
 - The measures follow the reference checker so that markers compare by rectangle: an edge is read by start and end in the true-edge condition, the rectangle of a touching short is one unit wider.
+
+- The antenna check is per net with a dense local index; a union of rectangles is measured by `antenna::union::measure`, never by `poly.rs` (its grid is quadratic in the rectangles of a long net). Nets are cut into tasks by cost (`Nets::cost`), joined in task order; tests in `tests/it/antenna.rs` assert exact ratios and `the_check_is_the_same_at_any_thread_count`.
 
 ## Recurring mistakes
 

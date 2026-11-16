@@ -591,6 +591,22 @@ fn antenna_models_and_tables() {
         "LEF0005",
         "( ( x y )",
     );
+    one_error(
+        &layer(
+            "ROUTING",
+            "  ANTENNADIFFAREARATIO PWL ( ( 0 1 ) ( 2 3 ) ( 2 4 ) ) ;",
+        ),
+        "LEF0013",
+        "must ascend",
+    );
+    one_error(
+        &layer(
+            "ROUTING",
+            "  ANTENNAAREADIFFREDUCEPWL ( ( 2 1 ) ( 1 3 ) ) ;",
+        ),
+        "LEF0013",
+        "must ascend",
+    );
 }
 
 #[test]

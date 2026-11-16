@@ -1,8 +1,9 @@
-//! The routing commands: `route.check`, `route.detailed`, `route.estimate`, `route.global`,
+//! The routing commands: `route.antenna_check`, `route.check`, `route.detailed`, `route.estimate`, `route.global`,
 //! `route.pin_access`, `io.write_guides` and `io.read_guides`, and the `groute` extension.
 
 use crate::registry::Registry;
 
+mod antenna;
 mod check;
 mod detailed;
 mod estimate;
@@ -22,6 +23,7 @@ pub(crate) fn add_all(reg: &mut Registry) {
     sc_api::command::Registry::add_knobs(reg, sc_route::RouteEstimateKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, sc_route::RouteGlobalKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, sc_route::RouteMazeKnobs::defs());
+    antenna::add(reg);
     check::add(reg);
     detailed::add(reg);
     estimate::add(reg);

@@ -76,7 +76,8 @@ The power grid is a floorplan step; its commands are on the [power grid](/design
 2. [Routing estimate](/design/routing/estimate/): `route.estimate`, the pass structure, the exact incremental replay, RC per net and the wire sources for timing and synthesis.
 3. [Detailed routing](/design/routing/detailed-routing/): pin access, track assignment, windows, the rule checker and repair.
 4. [Verification](/design/routing/verification/): the external verdicts, the benchmarks and the determinism tests.
-5. [Extension points](/design/routing/extension-points/): the interfaces that keep other strategies possible and the experiments that compare them.
+5. [Antenna check](/design/routing/antenna-check/): `route.antenna_check`, the partial net, the ratios and limits, and the differences from the reference checker.
+6. [Extension points](/design/routing/extension-points/): the interfaces that keep other strategies possible and the experiments that compare them.
 
 ## Data model
 

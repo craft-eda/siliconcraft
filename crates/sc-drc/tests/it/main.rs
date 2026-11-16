@@ -8,6 +8,7 @@
     reason = "test code with small hand-made numbers"
 )]
 
+mod antenna;
 mod common;
 mod engine;
 mod index;

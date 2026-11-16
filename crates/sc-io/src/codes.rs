@@ -283,6 +283,8 @@ pub const LEF0010: Code = Code::note("LEF0010");
 pub const LEF0011: Code = Code::note("LEF0011");
 /// A LEF pin antenna statement before any `ANTENNAMODEL` of its pin (note, folded per construct).
 pub const LEF0012: Code = Code::note("LEF0012");
+/// A `PWL` antenna table whose diffusion areas do not strictly ascend.
+pub const LEF0013: Code = Code::error("LEF0013");
 
 /// Liberty syntax error.
 pub const LIB0001: Code = Code::error("LIB0001");
@@ -1391,6 +1393,11 @@ pub const CODES: &[CodeInfo] = &[
                       count. Severity: note.",
     },
     CodeInfo {
+        code: LEF0013,
+        summary: "LEF antenna PWL table not ascending",
+        explanation: "A `PWL` antenna ratio or reduction table has a diffusion area that is not larger than the one before it. The LEF/DEF 6.0 reference requires the points in ascending order of the diffusion area; a repeated or falling value would make a limit undefined. The message names the statement. Severity: error.",
+    },
+    CodeInfo {
         code: LIB0001,
         summary: "Liberty syntax error",
         explanation: "The Liberty text breaks the syntax: an unclosed string, comment or \
@@ -2189,6 +2196,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 237);
+        assert_eq!(CODES.len(), 238);
     }
 }

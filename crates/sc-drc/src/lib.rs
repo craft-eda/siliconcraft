@@ -6,6 +6,7 @@
 //!   width, area and step).
 //! - [`shape`]: the shapes with their owner and class, and the check [`Scope`].
 //! - [`extract`]: the shapes of a design.
+//! - [`antenna`]: the antenna check of the routed nets (ratios of the gates against the layer rules).
 //! - [`poly`]: the exact union of touching rectangles: area, maximal rectangles, slices,
 //!   boundary loops and holes.
 //! - [`engine`]: [`Engine`], the polygons and the region index, built in parallel and changed
@@ -31,6 +32,7 @@
     reason = "geometry: the sides l, r, b, t, the rectangles a, b and the polygon p"
 )]
 
+pub mod antenna;
 pub mod check;
 pub mod codes;
 pub mod engine;

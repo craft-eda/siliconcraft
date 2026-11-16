@@ -1420,9 +1420,9 @@ area = "Routing, DRC, antenna, filler"
 name = "Antenna check"
 need = "Rule check on routed nets"
 reference = "ant"
-status = "planned"
+status = "done"
 issues = [82]
-note = "Layer antenna rules, layer thickness and the pin antenna areas are in `.sclib`; no check reads them yet"
+note = "`route.antenna_check` (sc-drc): per net, oxide model and routing or cut layer, the partial and cumulative area and side area ratios of every gate against the layer rules, from the exact union of the partial net's shapes and the perimeter times the layer thickness, with diffusion limits (plain, `PWL`), `DIFFUSEONLY` factors, `ANTENNAAREAMINUSDIFF`, `ANTENNAGATEPLUSDIFF`, `ANTENNAAREADIFFREDUCEPWL`, `ANTENNACUMROUTINGPLUSCUT` and the pin `MAX*CAR` values; nets in parallel in tasks cut by cost, the same at any thread count; violations and the ratios of every gate are written on request. Special wiring and top-level pins are not part of a net; a side rule on a layer without thickness is a warning"
 
 [[capability]]
 area = "Routing, DRC, antenna, filler"

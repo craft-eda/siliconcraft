@@ -257,6 +257,7 @@ export default defineConfig({
                 "design/routing/estimate",
                 "design/routing/detailed-routing",
                 "design/routing/rule-checker",
+                "design/routing/antenna-check",
                 "design/routing/verification",
                 "design/routing/extension-points",
               ],

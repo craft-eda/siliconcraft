@@ -54,6 +54,37 @@ pub const VIA_WITHOUT_SHAPES: Code = Code::note("DRC0103");
 /// A shape outside the coordinate range.
 pub const SHAPE_OUT_OF_RANGE: Code = Code::error("DRC0104");
 
+/// A gate on a routing layer whose partial area ratio is above its limit.
+pub const ANTENNA_PARTIAL_AREA: Code = Code::error("DRC0201");
+/// A gate on a routing layer whose partial side area ratio is above its limit.
+pub const ANTENNA_PARTIAL_SIDE: Code = Code::error("DRC0202");
+/// A gate on a routing layer whose cumulative area ratio is above its limit.
+pub const ANTENNA_CUMULATIVE_AREA: Code = Code::error("DRC0203");
+/// A gate on a routing layer whose cumulative side area ratio is above its limit.
+pub const ANTENNA_CUMULATIVE_SIDE: Code = Code::error("DRC0204");
+/// A gate on a cut layer whose partial area ratio is above its limit.
+pub const ANTENNA_CUT_PARTIAL: Code = Code::error("DRC0205");
+/// A gate on a cut layer whose cumulative area ratio is above its limit.
+pub const ANTENNA_CUT_CUMULATIVE: Code = Code::error("DRC0206");
+/// Input pins on routed nets without a gate area.
+pub const INPUT_WITHOUT_GATE_AREA: Code = Code::note("DRC0210");
+/// A routing layer with a side area antenna rule and no thickness.
+pub const SIDE_RULE_WITHOUT_THICKNESS: Code = Code::warning("DRC0211");
+/// Routed nets that reach top-level pins.
+pub const IO_PIN_NOT_A_GATE: Code = Code::note("DRC0212");
+/// A library without antenna rules.
+pub const ANTENNA_NO_RULES: Code = Code::note("DRC0213");
+/// More shapes in the nets of a design than the check can count.
+pub const ANTENNA_TOO_MANY_SHAPES: Code = Code::error("DRC0214");
+/// Pins of routed nets whose instance is not placed.
+pub const PIN_UNPLACED: Code = Code::note("DRC0215");
+/// Pins of routed nets that their master does not have.
+pub const PIN_NOT_IN_MASTER: Code = Code::warning("DRC0216");
+/// Pin shapes outside the coordinate range.
+pub const PIN_SHAPE_OUT_OF_RANGE: Code = Code::warning("DRC0217");
+/// The counts of an antenna check that reports instead of failing.
+pub const ANTENNA_REPORT: Code = Code::note("DRC0290");
+
 /// A layer with `RIGHTWAYONGRIDONLY` that has no tracks.
 pub const RIGHT_WAY_NO_TRACKS: Code = Code::note("DRC0106");
 /// A check of a design without a library set.
@@ -190,6 +221,81 @@ pub const CODES: &[CodeInfo] = &[
         code: RIGHT_WAY_NO_TRACKS,
         summary: "no tracks for a layer that asks for wires on tracks",
         explanation: "A layer with `LEF58_RIGHTWAYONGRIDONLY` has no tracks in the design and the default track rule of the floorplan makes none over the die (or the design has no die), so `DRC0020` is not checked on it. The message names the layer. Severity: note.",
+    },
+    CodeInfo {
+        code: ANTENNA_PARTIAL_AREA,
+        summary: "partial area ratio of a gate above its limit",
+        explanation: "The partial net of a gate at a routing layer (its metal and cuts up to that layer, with the pins it touches) has a partial area ratio above the limit of the layer: the area of its metal on the layer, with the partial areas of its pins, times the area factor, over the gate area; with diffusion the ratio is reduced as the layer rules say and compared with the limit at the diffusion area. The message names the net, the layer, the oxide model, the gate, the ratio and the limit. Severity: error.",
+    },
+    CodeInfo {
+        code: ANTENNA_PARTIAL_SIDE,
+        summary: "partial side area ratio of a gate above its limit",
+        explanation: "As `DRC0201` for the side area, the perimeter of the metal on the layer times the layer thickness. Severity: error.",
+    },
+    CodeInfo {
+        code: ANTENNA_CUMULATIVE_AREA,
+        summary: "cumulative area ratio of a gate above its limit",
+        explanation: "The sum of the partial area ratios of a gate on its layers up to a routing layer (cuts only when the layer rule says `ANTENNACUMROUTINGPLUSCUT`) is above the cumulative limit of the layer. The message names the net, the layer, the oxide model, the gate, the ratio and the limit. Severity: error.",
+    },
+    CodeInfo {
+        code: ANTENNA_CUMULATIVE_SIDE,
+        summary: "cumulative side area ratio of a gate above its limit",
+        explanation: "As `DRC0203` for the side area. Severity: error.",
+    },
+    CodeInfo {
+        code: ANTENNA_CUT_PARTIAL,
+        summary: "partial area ratio of a gate on a cut layer above its limit",
+        explanation: "As `DRC0201` on a cut layer: the area of the cuts of the partial net. Severity: error.",
+    },
+    CodeInfo {
+        code: ANTENNA_CUT_CUMULATIVE,
+        summary: "cumulative area ratio of a gate on a cut layer above its limit",
+        explanation: "As `DRC0203` on a cut layer. Severity: error.",
+    },
+    CodeInfo {
+        code: INPUT_WITHOUT_GATE_AREA,
+        summary: "input pin without a gate area",
+        explanation: "Input pins of cells on routed nets have no `ANTENNAGATEAREA` for any oxide model, so they are not gates and the nets they are on are not checked through them. The message gives the count and the first pin. Severity: note.",
+    },
+    CodeInfo {
+        code: SIDE_RULE_WITHOUT_THICKNESS,
+        summary: "side area rule on a layer without thickness",
+        explanation: "A routing layer has a side area antenna ratio and no `THICKNESS`, so its side area is unknown and its side ratios are not checked. The message names the layer. Severity: warning.",
+    },
+    CodeInfo {
+        code: IO_PIN_NOT_A_GATE,
+        summary: "routed nets that reach top-level pins",
+        explanation: "Top-level pins are not gates (the library says nothing about the cell behind them), so they add no gate area to the nets they are on. The message gives the count of routed nets with a top-level pin and the first. Severity: note.",
+    },
+    CodeInfo {
+        code: ANTENNA_NO_RULES,
+        summary: "no antenna rules in the library",
+        explanation: "No routing or cut layer of the library has an antenna rule, so the antenna check has nothing to compare with and finds no violation. Severity: note.",
+    },
+    CodeInfo {
+        code: ANTENNA_TOO_MANY_SHAPES,
+        summary: "too many shapes for the antenna check",
+        explanation: "The shapes and pins of the routed nets are more than the 32-bit offsets of the check can count, so it stops. Severity: error.",
+    },
+    CodeInfo {
+        code: PIN_UNPLACED,
+        summary: "pins of unplaced instances left out of the antenna check",
+        explanation: "A pin on a routed net belongs to an instance that is not placed, so it has no shape and is not a gate of the check. The message gives the count and the first pin. Severity: note.",
+    },
+    CodeInfo {
+        code: PIN_NOT_IN_MASTER,
+        summary: "pins that their master does not have",
+        explanation: "A pin on a routed net has a name that the master of its instance does not have, or its instance is not a library cell, so it has no shape and is not a gate of the check. The message gives the count and the first pin. Severity: warning.",
+    },
+    CodeInfo {
+        code: PIN_SHAPE_OUT_OF_RANGE,
+        summary: "pin shapes outside the coordinate range",
+        explanation: "A shape of a cell pin, placed by its instance, leaves the 32-bit coordinate range, so the shape is left out of its net. The message gives the number of pins and the first. Severity: warning.",
+    },
+    CodeInfo {
+        code: ANTENNA_REPORT,
+        summary: "antenna check counts",
+        explanation: "The antenna check ran with `require = report`: the message gives the number of violations of each kind; the step succeeds. Severity: note.",
     },
     CodeInfo {
         code: NO_LIBRARY,

@@ -42,6 +42,7 @@ mod place_resume;
 mod place_sky130;
 mod place_split_ties;
 mod query_steps;
+mod route_antenna;
 mod route_check;
 mod route_detailed;
 mod route_estimate;
