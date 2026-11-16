@@ -42,7 +42,9 @@ pub use cuts::{
 };
 pub use delay::{CellLine, FS_INF, Fs, Loads, MatchDelay, ModuleTimes, fs_of_ps};
 pub use dump::{CutDump, cut_aig, cut_dump, distinct};
-pub use engine::{AreaFlowEngine, CoverEngine, CoverInput, CoverResult, EngineStats, Mapper};
+pub use engine::{
+    AreaFlowEngine, CoverEngine, CoverInput, CoverResult, EngineStats, Mapper, RoundStats,
+};
 pub use gates::take_clock_gates;
 pub use import::{check_netlist, check_netlist_units, check_netlist_with, import};
 pub use netlist::{
@@ -145,7 +147,14 @@ pub struct Mapped {
     pub timing: Vec<(BModuleId, CoverTiming)>,
     /// The pairs found over all modules, when `MapOpts::multi_output` is on.
     pub pairs: multi::PairStats,
+    /// What the two exact passes of the area covers did when they ran in rounds (a pool of more
+    /// than one thread; all 0 otherwise), summed over the modules.
+    pub exact: [RoundStats; 2],
 }
+
+/// What the cover of one module gives: its cover, its pair statistics and the rounds of its
+/// exact passes.
+type Found = (BModuleId, Cover, multi::PairStats, [RoundStats; 2]);
 
 /// Maps every module of `ir` and writes the netlist into `txn`, in one pass.
 ///
@@ -280,7 +289,7 @@ pub fn map_design_live(
             let _p = cover_live.map(|l| l.phase("demands"));
             netlist::demands(work_ref, m, map, libs)?
         };
-        let (cover, stats) = match delay {
+        let (cover, stats, exact) = match delay {
             None => area_cover(
                 work_ref,
                 m,
@@ -299,14 +308,14 @@ pub fn map_design_live(
             *d += 1;
             progress(*d, steps);
         }
-        Ok::<_, Diagnostic>((m, cover, stats))
+        Ok::<_, Diagnostic>((m, cover, stats, exact))
     };
     let costs: Vec<u64> = if single {
         vec![0]
     } else {
         map_range(items.len(), |k| work_ref.nodes_of(items[k].0).len() as u64)
     };
-    let found: Vec<(BModuleId, Cover, multi::PairStats)> = by_share(&costs, Some(live), task)
+    let found: Vec<Found> = by_share(&costs, Some(live), task)
         .map_err(|d| vec![d])?
         .into_iter()
         .collect::<Result<_, _>>()
@@ -314,11 +323,12 @@ pub fn map_design_live(
     if let Some(e) = early {
         return Err(e);
     }
-    let mut pairs = multi::PairStats::default();
+    let (mut pairs, mut exact) = (multi::PairStats::default(), [RoundStats::default(); 2]);
     let covers: Vec<(BModuleId, Cover)> = found
         .into_iter()
-        .map(|(m, c, s)| {
+        .map(|(m, c, s, e)| {
             pairs.add(&s);
+            RoundStats::add_passes(&mut exact, &e);
             (m, c)
         })
         .collect();
@@ -351,6 +361,7 @@ pub fn map_design_live(
         builds: merged.builds,
         timing,
         pairs,
+        exact,
     })
 }
 
@@ -370,7 +381,7 @@ fn delay_cover(
     run: &DelayRun<'_>,
     demands: &[sc_bit::Lit],
     chunk_cost: u64,
-) -> Result<(Cover, multi::PairStats), Diagnostic> {
+) -> Result<(Cover, multi::PairStats, [RoundStats; 2]), Diagnostic> {
     let none = ModuleTimes::default();
     let bounds = run.of(m).unwrap_or(&none);
     let caps = netlist::demand_caps(ir, m, map, libs, bounds, run.model.c_ref_ff());
@@ -439,7 +450,7 @@ fn delay_cover(
         }
     }
     count_taken(&mut stats, &cover, lib);
-    Ok((cover, stats))
+    Ok((cover, stats, [RoundStats::default(); 2]))
 }
 
 /// The area cover of module `m` for `demands`, and with `opts.multi_output` the pairs found, the
@@ -458,7 +469,7 @@ fn area_cover(
     flop_qn: &[(u32, FlopTwin)],
     chunk_cost: u64,
     live: Option<&Live>,
-) -> Result<(Cover, multi::PairStats), Diagnostic> {
+) -> Result<(Cover, multi::PairStats, [RoundStats; 2]), Diagnostic> {
     // The kind is matched once per module, so the loops over cuts are monomorphised; the model
     // is built once and ranks the cuts and prices the cover.
     let (cuts, mut stats, groups, mapper) = match opts.cost_model {
@@ -484,10 +495,11 @@ fn area_cover(
     let result = mapper.cover(&input)?;
     let cover = result.cover;
     stats.ties = result.stats.ties;
+    let exact = result.stats.exact;
     stats.cover_bytes = result.stats.bytes + cuts.bytes() as u64;
     stats.cover_nodes = result.stats.nodes;
     count_taken(&mut stats, &cover, lib);
-    Ok((cover, stats))
+    Ok((cover, stats, exact))
 }
 
 /// Counts the cells of `cover` that have several outputs, and those that use two of them.

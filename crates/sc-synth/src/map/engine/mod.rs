@@ -16,8 +16,11 @@ pub(super) mod body;
 pub(super) mod cands;
 pub(super) mod cuts;
 mod ledger;
+mod overlay;
+pub use rounds::RoundStats;
 pub(super) mod objective;
 pub(super) mod pass;
+mod rounds;
 pub(super) mod state;
 #[cfg(test)]
 mod tests;
@@ -64,7 +67,9 @@ pub struct CoverInput<'a> {
     /// The cost of a chunk of the parallel work of the cover (the candidates), as
     /// `by_share` of the mapping sets it for the module: `sc_kernel::TASK_COST` for a module that runs
     /// alone, `u64::MAX` for one that runs as one task among others, so that its candidates
-    /// run on its thread and no pool nests inside the pool of modules.
+    /// run on its thread and no pool nests inside the pool of modules. The exact passes follow
+    /// it: they run in rounds (`rounds.rs`) only with a chunk cost below `u64::MAX` and a pool of
+    /// more than one thread.
     pub chunk_cost: u64,
 }
 
@@ -144,6 +149,9 @@ pub struct EngineStats {
     /// The chunks the candidates were made in (1 for a module that runs as one task among
     /// others; see [`CoverInput::chunk_cost`]).
     pub chunks: u64,
+    /// What the exact passes did when they ran in rounds (a pool of more than one
+    /// thread): one entry for each of the two passes, all 0 for the serial passes.
+    pub exact: [RoundStats; 2],
 }
 
 /// An engine with the cost model it runs on, as `map.cost_model` selects them together.

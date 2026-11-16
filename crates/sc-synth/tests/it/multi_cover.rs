@@ -321,6 +321,50 @@ fn the_netlist_does_not_depend_on_the_thread_count() {
     }
 }
 
+/// One module of full adders: the cover runs alone, so its exact passes run in rounds on a pool
+/// of more than one thread.
+fn one_module_of_adders() -> BitIr {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let i: Vec<Lit> = (0..3 * 40)
+        .map(|j| ir.add_input(m, "i", j).unwrap())
+        .collect();
+    for (n, w) in i.chunks(3).enumerate() {
+        let s = xor3(&mut ir, m, w[0], w[1], w[2]);
+        let c = maj(&mut ir, m, w[0], w[1], w[2]);
+        ir.add_output(m, "s", n as u32, s).unwrap();
+        ir.add_output(m, "c", n as u32, c).unwrap();
+    }
+    ir
+}
+
+#[test]
+fn the_rounds_of_the_flow_are_the_same_at_2_and_8_threads_and_absent_at_1() {
+    let ir = one_module_of_adders();
+    let opts = MapOpts {
+        multi_output: true,
+        ..MapOpts::default()
+    };
+    let run = |threads: usize| {
+        sc_kernel::pool(threads).unwrap().install(|| {
+            let mut db = new_db();
+            let mut t = db.begin();
+            let out = map_design(&ir, match_lib(), libs(), &opts, &mut t).unwrap();
+            (out.pairs, out.stats.clone(), out.exact)
+        })
+    };
+    let (one, two, eight) = (run(1), run(2), run(8));
+    assert_eq!(one.2, [sc_synth::RoundStats::default(); 2]);
+    assert!(
+        two.2.iter().all(|p| p.rounds > 0 && p.visits > 0),
+        "{:?}",
+        two.2
+    );
+    assert_eq!(two.2, eight.2);
+    assert_eq!((&one.0, &one.1), (&two.0, &two.1));
+    assert_eq!((&one.0, &one.1), (&eight.0, &eight.1));
+}
+
 #[test]
 fn the_knob_off_takes_no_group() {
     let ir = adders_design();

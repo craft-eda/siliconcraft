@@ -24,10 +24,12 @@ use sc_api::diag::Diagnostic;
 use sc_api::live::{Live, PhaseGuard};
 use sc_bit::{BModuleId, BitIr, Lit, NodeId};
 use sc_core::id::LibCellId;
+use sc_kernel::threads;
 
 use super::cands::{Cand, Candidates, Kind, Packed, reduce};
 use super::ledger::{Global, Imp, Ledger};
 use super::objective::Objective;
+use super::rounds::{self, Config, NodeBody, RoundStats};
 use super::{CoverInput, CoverResult, EngineStats};
 use crate::codes::{SYN0401, SYN0405, SYN0407, SYN0408, SYN0411, SYN0413};
 use crate::map::cost::Site;
@@ -51,6 +53,39 @@ pub(in crate::map) const EXACT_PHASES: [&str; 2] = ["exact_1", "exact_2"];
 pub(in crate::map) fn cover_on<O: Objective<Value = f64>>(
     input: &CoverInput<'_>,
     obj: &O,
+) -> Result<CoverResult, Diagnostic> {
+    // The rounds run on a pool of more than one thread, and not in a module that runs as one
+    // task among others (`chunk_cost` `u64::MAX`): no pool opens inside the pool of modules. On
+    // one thread the serial pass is the cheaper of the two (the rounds cost about a quarter more
+    // there: the overlay and the checks). The cover is the same on every path, so the choice is
+    // a speed setting only.
+    let mode = if threads() > 1 && input.chunk_cost != u64::MAX {
+        ExactMode::Rounds(rounds::PREFIX_COST)
+    } else {
+        ExactMode::Serial
+    };
+    cover_with(input, obj, mode)
+}
+
+/// How the exact passes of the area cover run.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::map) enum ExactMode {
+    /// One visit after the other, on the global state.
+    Serial,
+    /// In rounds (`engine/rounds.rs`), with the prefix cost of the round. The cover is the
+    /// serial one at any prefix cost and any thread count.
+    Rounds(u64),
+    /// In rounds in which every node after the first is taken as failed, so that each round
+    /// commits one node (the worst case of the round path; the cover is still the serial one).
+    #[cfg(test)]
+    RoundsFailing(u64),
+}
+
+/// [`cover_on`] with the mode of the exact passes given.
+pub(in crate::map) fn cover_with<O: Objective<Value = f64>>(
+    input: &CoverInput<'_>,
+    obj: &O,
+    mode: ExactMode,
 ) -> Result<CoverResult, Diagnostic> {
     let CoverInput {
         ir,
@@ -86,12 +121,23 @@ pub(in crate::map) fn cover_on<O: Objective<Value = f64>>(
         st.select(&mut led, demands);
     }
     let mut passes = vec![st.objective(&led)];
+    let mut rounds = [RoundStats::default(); 2];
     for i in 0..exact {
-        let _p = phase(
-            live,
-            EXACT_PHASES[usize::from(i).min(EXACT_PHASES.len() - 1)],
-        );
-        st.exact(&mut led);
+        let which = usize::from(i).min(EXACT_PHASES.len() - 1);
+        let _p = phase(live, EXACT_PHASES[which]);
+        match mode {
+            ExactMode::Serial => st.exact(&mut led),
+            ExactMode::Rounds(prefix_cost) => {
+                let r = st.exact_rounds(&mut led, Config::new(prefix_cost));
+                rounds[which].add(&r);
+            }
+            #[cfg(test)]
+            ExactMode::RoundsFailing(prefix_cost) => {
+                let cfg = Config::new(prefix_cost).failing_after_first();
+                let r = st.exact_rounds(&mut led, cfg);
+                rounds[which].add(&r);
+            }
+        }
         passes.push(st.objective(&led));
     }
     let (gates, wires, flop_qn) = {
@@ -114,6 +160,7 @@ pub(in crate::map) fn cover_on<O: Objective<Value = f64>>(
         objective,
         stats: EngineStats {
             ties: led.ties,
+            exact: rounds,
             ..st.footprint()
         },
         notes: Vec::new(),
@@ -244,6 +291,15 @@ struct State<'a, O: Objective> {
     /// The flop sources whose complement can be the second output of a twin cell, as (local
     /// index, twin), ascending: a few entries, searched, so no table per node.
     qn: Vec<(usize, FlopTwin)>,
+}
+
+/// The per-node body of the exact area pass as `rounds` runs it.
+struct StateVisit<'s, 'a, O: Objective>(&'s State<'a, O>);
+
+impl<O: Objective<Value = f64>> NodeBody for StateVisit<'_, '_, O> {
+    fn visit(&self, n: usize, l: &mut impl Ledger) {
+        self.0.visit(n, l);
+    }
 }
 
 /// No group.
@@ -587,6 +643,7 @@ impl<'a, O: Objective> State<'a, O> {
             bytes: (n * per_node + self.cd.bytes()) as u64,
             nodes: n as u64,
             chunks: self.cd.chunk_count() as u64,
+            exact: [RoundStats::default(); 2],
         }
     }
 
@@ -1028,6 +1085,19 @@ impl<O: Objective<Value = f64>> State<'_, O> {
         for oi in 0..self.order.len() {
             self.visit(self.order[oi] as usize, led);
         }
+    }
+
+    /// The pass in rounds: the same visits, evaluated speculatively in parallel and committed in
+    /// order (see `rounds`). The state equals that of [`State::exact`].
+    fn exact_rounds(&self, led: &mut Global, cfg: Config) -> RoundStats {
+        led.ties = 0;
+        rounds::run(
+            led,
+            &self.order,
+            &|n| 1 + self.count(n) as u64,
+            &StateVisit(self),
+            cfg,
+        )
     }
 
     /// The visit of node `n` in the exact area pass: the state it changes is `l` alone.

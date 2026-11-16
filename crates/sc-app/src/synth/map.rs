@@ -1051,6 +1051,27 @@ command = "synth.map"
                 mapped.pairs.cover_bytes as f64 / mapped.pairs.cover_nodes as f64,
             );
         }
+        // The exact passes in rounds (a pool of more than one thread): what each did.
+        for (k, r) in mapped.exact.iter().enumerate() {
+            if r.rounds == 0 {
+                continue;
+            }
+            #[allow(clippy::cast_precision_loss, reason = "a count is far below 2^53")]
+            for (name, v) in [
+                ("visits", r.visits),
+                ("rounds", r.rounds),
+                ("reevaluations", r.reevaluations),
+                ("changed", r.changed),
+                ("reads_total", r.reads_total),
+                ("reads_max", r.reads_max),
+                ("cost_total", r.cost_total),
+                ("cost_max", r.cost_max),
+            ] {
+                ctx.env
+                    .events
+                    .metric(None, &format!("synth.map.exact_{}_{name}", k + 1), v as f64);
+            }
+        }
         if opts.multi_output {
             let p = &mapped.pairs;
             #[allow(

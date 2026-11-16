@@ -14,11 +14,12 @@ use sc_bit::{BModuleId, BitIr, Lit, NodeId};
 use sc_core::id::LibCellId;
 use sc_kernel::{TASK_COST, determinism_check};
 
+use super::RoundStats;
 use super::body::{Body, Kind};
 use super::cands::{Candidates, Packed};
 use super::cuts::{self as engine_cuts, Limits};
 use super::objective::Objective;
-use super::state::{Probe, cover_on, group_roots, visit_probe};
+use super::state::{ExactMode, Probe, cover_on, cover_with, group_roots, visit_probe};
 use super::{CoverInput, CoverResult};
 use crate::map::cost::{MinArea, Site};
 use crate::map::cover::cover;
@@ -84,6 +85,12 @@ impl Rng {
 /// Eight inputs and `gates` AND and XOR gates over the nodes made so far, the last ones and some
 /// others as outputs.
 fn random_circuit(seed: u64, gates: usize) -> (BitIr, BModuleId) {
+    let (ir, m, _) = random_circuit_outputs(seed, gates);
+    (ir, m)
+}
+
+/// [`random_circuit`] with its output literals.
+fn random_circuit_outputs(seed: u64, gates: usize) -> (BitIr, BModuleId, Vec<Lit>) {
     let mut rng = Rng(seed);
     let (mut ir, m, mut pool) = module(8);
     for _ in 0..gates {
@@ -105,7 +112,8 @@ fn random_circuit(seed: u64, gates: usize) -> (BitIr, BModuleId) {
     for (bit, l) in pool[n - 6..].iter().enumerate() {
         ir.add_output(m, "o", bit as u32, *l).unwrap();
     }
-    (ir, m)
+    let outputs = pool[n - 6..].to_vec();
+    (ir, m, outputs)
 }
 
 /// Everything a cut store says, in a form that compares.
@@ -1014,4 +1022,263 @@ fn the_flow_values_do_not_depend_on_the_visit_order() {
         depth.sort_unstable();
         assert_eq!(level, depth, "seed {seed}");
     }
+}
+
+// ---- the exact passes in rounds -------------------------------------------------------------
+
+/// The cover of `ir` for `outputs` with the area objective, the exact passes in `mode`.
+fn area_cover_in(
+    ir: &BitIr,
+    m: BModuleId,
+    cuts: &Cuts,
+    outputs: &[Lit],
+    groups: &[Group],
+    mode: ExactMode,
+) -> CoverResult {
+    let cost = MinArea::new(lib());
+    let obj = crate::map::objective::AreaObjective::new(&cost, &[]);
+    let input = CoverInput {
+        ir,
+        module: m,
+        cuts,
+        lib: lib(),
+        demands: outputs,
+        groups,
+        exact: 2,
+        flop_qn: &[],
+        timed: None,
+        live: None,
+        chunk_cost: TASK_COST,
+    };
+    cover_with(&input, &obj, mode).unwrap()
+}
+
+/// The result of a cover, as it compares: the gates and wires, the area and the objective of
+/// each pass by their bits, and the ties.
+fn same_cover(a: &CoverResult, b: &CoverResult) -> bool {
+    a.cover == b.cover
+        && a.cell_area.to_bits() == b.cell_area.to_bits()
+        && a.objective.to_bits() == b.objective.to_bits()
+        && a.stats.ties == b.stats.ties
+}
+
+/// The prefix costs the tests force: one node (every visit is its own round), a few dozen
+/// nodes, and the whole order in one round.
+const PREFIXES: [u64; 3] = [1, 400, u64::MAX];
+
+/// Runs `ir` serially and in rounds at every prefix and at 1, 2 and 8 threads. Every round
+/// cover equals the serial one, and the counts of the rounds are the same at every thread
+/// count. Returns the counts of the two passes for each prefix.
+fn rounds_equal_serial(
+    ir: &BitIr,
+    m: BModuleId,
+    cuts: &Cuts,
+    outputs: &[Lit],
+    groups: &[Group],
+    what: &str,
+) -> Vec<[RoundStats; 2]> {
+    let serial = area_cover_in(ir, m, cuts, outputs, groups, ExactMode::Serial);
+    let mut all = Vec::new();
+    for prefix in PREFIXES {
+        let mut first = None;
+        for threads in [1, 2, 8] {
+            let got = sc_kernel::run_at(threads, || {
+                area_cover_in(ir, m, cuts, outputs, groups, ExactMode::Rounds(prefix))
+            })
+            .unwrap();
+            assert!(
+                same_cover(&got, &serial),
+                "{what}: prefix {prefix} at {threads} threads differs from the serial pass"
+            );
+            match first {
+                None => first = Some(got.stats.exact),
+                Some(f) => assert_eq!(
+                    got.stats.exact, f,
+                    "{what}: prefix {prefix}: counts at {threads} threads"
+                ),
+            }
+        }
+        all.push(first.unwrap());
+    }
+    all
+}
+
+#[test]
+fn random_bodies_with_groups_give_the_serial_cover_in_rounds() {
+    let mut groups_seen = 0;
+    let mut reevaluations = 0;
+    for seed in [3, 5, 11, 17, 23, 29] {
+        let (ir, m, outputs) = random_circuit_outputs(seed, 300);
+        let (cuts, _) = small_cuts(&ir, m, TASK_COST);
+        let (groups, _) = find_in(&ir, &cuts, lib(), TASK_COST);
+        groups_seen += groups.len();
+        let counts = rounds_equal_serial(&ir, m, &cuts, &outputs, &groups, &format!("seed {seed}"));
+        for per_prefix in &counts {
+            for pass in per_prefix {
+                reevaluations += pass.reevaluations;
+            }
+        }
+        // The prefix of one node: a round for each visit and nothing is evaluated twice.
+        for pass in &counts[0] {
+            assert_eq!(pass.rounds, pass.visits, "seed {seed}");
+            assert_eq!(pass.reevaluations, 0, "seed {seed}");
+        }
+    }
+    assert!(groups_seen > 0, "no multi-output group in the fixtures");
+    assert!(reevaluations > 0, "the conflict path ran on no random body");
+}
+
+/// Fixture A of the chunking tests (a cut whose leaves lie in two chunks) and fixture B (a pair
+/// whose nodes lie in two chunks) with the exact passes in rounds of one node and of more.
+#[test]
+fn the_chunking_fixtures_give_the_serial_cover_in_rounds() {
+    let (mut ir, m, i) = module(4);
+    let x = ir.and(m, i[0], i[1], None).unwrap();
+    let y = ir.and(m, i[2], i[3], None).unwrap();
+    let z = ir.and(m, x, y, None).unwrap();
+    ir.add_output(m, "z", 0, z).unwrap();
+    for chunk in [TASK_COST, 1] {
+        let (cuts, _) = small_cuts(&ir, m, chunk);
+        let counts = rounds_equal_serial(
+            &ir,
+            m,
+            &cuts,
+            &[z],
+            &[],
+            &format!("fixture A, chunk {chunk}"),
+        );
+        assert!(counts[0][0].rounds > 1, "{counts:?}");
+    }
+
+    let (mut ir, m, i) = module(4);
+    let s1 = ir.xor(m, i[0], i[1], None).unwrap();
+    let s2 = ir.xor(m, i[2], i[3], None).unwrap();
+    let c1 = ir.and(m, i[0], i[1], None).unwrap();
+    let c2 = ir.and(m, i[2], i[3], None).unwrap();
+    let outs = [s1, s2, c1, c2];
+    for (k, l) in outs.into_iter().enumerate() {
+        ir.add_output(m, "o", k as u32, l).unwrap();
+    }
+    for chunk in [TASK_COST, 1] {
+        let (cuts, _) = small_cuts(&ir, m, chunk);
+        let (groups, pairs) = find_in(&ir, &cuts, lib(), chunk);
+        assert!(pairs.chosen2 >= 2, "{pairs:?}");
+        let counts = rounds_equal_serial(
+            &ir,
+            m,
+            &cuts,
+            &outs,
+            &groups,
+            &format!("fixture B, chunk {chunk}"),
+        );
+        assert!(counts[0][0].rounds > 1, "{counts:?}");
+    }
+}
+
+/// The worst case of the round path: every node after the first of a window fails, so each
+/// round commits one node. The cover is still the serial one, and the rounds are the visits.
+#[test]
+fn a_failure_after_the_first_node_of_every_round_gives_the_serial_cover() {
+    let mut groups_seen = 0;
+    for seed in [3, 11, 23] {
+        let (ir, m, outputs) = random_circuit_outputs(seed, 300);
+        let (cuts, _) = small_cuts(&ir, m, TASK_COST);
+        let (groups, _) = find_in(&ir, &cuts, lib(), TASK_COST);
+        groups_seen += groups.len();
+        let serial = area_cover_in(&ir, m, &cuts, &outputs, &groups, ExactMode::Serial);
+        for threads in [1, 8] {
+            for prefix in [400, u64::MAX] {
+                let got = sc_kernel::run_at(threads, || {
+                    area_cover_in(
+                        &ir,
+                        m,
+                        &cuts,
+                        &outputs,
+                        &groups,
+                        ExactMode::RoundsFailing(prefix),
+                    )
+                })
+                .unwrap();
+                assert!(
+                    same_cover(&got, &serial),
+                    "seed {seed}: prefix {prefix} at {threads} threads differs from the serial pass"
+                );
+                for pass in &got.stats.exact {
+                    assert!(pass.visits > 1, "seed {seed}: {pass:?}");
+                    assert_eq!(pass.rounds, pass.visits, "seed {seed}: {pass:?}");
+                }
+            }
+        }
+    }
+    assert!(groups_seen > 0, "no multi-output group in the fixtures");
+}
+
+/// The cover that the flow takes (`cover_on`) at `threads` threads, for a module whose chunk cost
+/// is `chunk_cost`.
+fn default_cover(
+    threads: usize,
+    chunk_cost: u64,
+    (ir, m, cuts, outputs, groups): (&BitIr, BModuleId, &Cuts, &[Lit], &[Group]),
+) -> CoverResult {
+    sc_kernel::run_at(threads, || {
+        let cost = MinArea::new(lib());
+        let obj = crate::map::objective::AreaObjective::new(&cost, &[]);
+        let input = CoverInput {
+            ir,
+            module: m,
+            cuts,
+            lib: lib(),
+            demands: outputs,
+            groups,
+            exact: 2,
+            flop_qn: &[],
+            timed: None,
+            live: None,
+            chunk_cost,
+        };
+        cover_on(&input, &obj).unwrap()
+    })
+    .unwrap()
+}
+
+/// The default path (`cover_on`, which is what the flow runs) gives one cover at 1, 2 and 8
+/// threads on bodies with multi-output groups: the serial pass on one thread, the rounds on
+/// more. The counts of the rounds are the same at 2 and at 8 threads. A module that runs as one
+/// task among others (chunk cost `u64::MAX`) takes the serial pass at any thread count.
+#[test]
+fn the_default_path_gives_one_cover_at_every_thread_count() {
+    let mut groups_seen = 0;
+    for seed in [3, 5, 11, 17, 23, 29] {
+        let (ir, m, outputs) = random_circuit_outputs(seed, 300);
+        let (cuts, _) = small_cuts(&ir, m, TASK_COST);
+        let (groups, _) = find_in(&ir, &cuts, lib(), TASK_COST);
+        groups_seen += groups.len();
+        let body = (&ir, m, &cuts, &outputs[..], &groups[..]);
+        let none = [RoundStats::default(); 2];
+        let one = default_cover(1, TASK_COST, body);
+        assert_eq!(
+            one.stats.exact, none,
+            "seed {seed}: one thread runs the serial passes"
+        );
+        let two = default_cover(2, TASK_COST, body);
+        let eight = default_cover(8, TASK_COST, body);
+        for got in [&two, &eight] {
+            assert!(same_cover(got, &one), "seed {seed}: the cover differs");
+            assert!(
+                got.stats.exact.iter().all(|p| p.rounds > 0),
+                "seed {seed}: the rounds did not run"
+            );
+        }
+        assert_eq!(
+            two.stats.exact, eight.stats.exact,
+            "seed {seed}: the counts of the rounds depend on the threads"
+        );
+        let nested = default_cover(8, u64::MAX, body);
+        assert!(same_cover(&nested, &one), "seed {seed}: nested cover");
+        assert_eq!(
+            nested.stats.exact, none,
+            "seed {seed}: a module inside a task of the pool runs no rounds"
+        );
+    }
+    assert!(groups_seen > 0, "no multi-output group in the fixtures");
 }

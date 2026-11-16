@@ -1222,6 +1222,12 @@ title = "Robust Boolean Reasoning for Equivalence Checking and Functional Proper
 venue = "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems, vol. 21, no. 12"
 year = 2002
 
+[blelloch12]
+authors = ["Guy E. Blelloch", "Jeremy T. Fineman", "Phillip B. Gibbons", "Julian Shun"]
+title = "Internally Deterministic Parallel Algorithms Can Be Fast"
+venue = "PPoPP '12, February 25-29, 2012, New Orleans, Louisiana, USA"
+year = 2012
+
 [mishchenko07]
 authors = ["Alan Mishchenko", "Sungmin Cho", "Satrajit Chatterjee", "Robert Brayton"]
 title = "Combinational and Sequential Mapping with Priority Cuts"

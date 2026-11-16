@@ -183,6 +183,7 @@ fn mapped(ir: &BitIr) -> (Db, sc_synth::Mapped) {
             builds: sc_synth::BuildCounts::default(),
             timing: Vec::new(),
             pairs: sc_synth::map::multi::PairStats::default(),
+            exact: Default::default(),
         },
     )
 }
