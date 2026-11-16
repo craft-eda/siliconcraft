@@ -19,7 +19,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use crate::endview::{End, LoopRecord, Outcome};
+use crate::endview::{End, LoopRecord, Outcome, headline_index};
 use crate::fold::Fold;
 use crate::loopview::{Loops, MAX_LOOPS, Row, StopReason};
 use sc_api::diag::{Diagnostic, Severity};
@@ -72,15 +72,17 @@ pub enum HistoryItem {
         /// The summary metrics of the command that have a value, in the order of the meta,
         /// newest value each.
         summary: Vec<(String, f64)>,
-        /// The first loop of the step with its rows from the record, if it ran one. The line
-        /// shows its figures and stop reason in place of the summary.
+        /// The outermost loop of the step with its rows from the record, if it ran one (see
+        /// [`headline_index`]). The line shows its figures and stop reason in place of the
+        /// summary.
         outcome: Option<Box<Outcome>>,
     },
-    /// The final table of a loop of the step, from the rows of the record. It follows the
-    /// [`HistoryItem::StepResult`] and comes before the diagnostics. The tables of the
-    /// loops of a step come in the order of the record.
+    /// The final table of the loop of the result line, from the rows of the record. It follows
+    /// the [`HistoryItem::StepResult`] and comes before the diagnostics. No other loop of the
+    /// step has a table.
     FinalTable(Box<Outcome>),
-    /// Loops of the step that were not kept (more than `MAX_LOOPS`); the record has them.
+    /// Loops of the step without a table: the others it ran and those not kept (more than
+    /// `MAX_LOOPS`); the record has them all.
     MoreLoops(u64),
     /// A diagnostic of the record.
     Diag(Box<Diagnostic>),
@@ -375,15 +377,19 @@ impl View {
             }
             EventBody::StepEnd { status, .. } => self.end(&e.step, *status, t_ms, timed),
             EventBody::Row {
-                kind, iter, values, ..
-            } => self.record_row(&e.step, kind, *iter, values),
-            EventBody::Stop { kind, code } => self.record_stop(&e.step, kind, code),
+                kind,
+                iter,
+                values,
+                depth,
+                ..
+            } => self.record_row(&e.step, kind, *iter, values, *depth),
+            EventBody::Stop { kind, code, .. } => self.record_stop(&e.step, kind, code),
         }
     }
 
     /// A row of the record for a loop of the step. A kind the view does not know, a row without
     /// one value per field and a row of another step are ignored.
-    fn record_row(&mut self, step: &str, kind: &str, iter: u32, values: &[f64]) {
+    fn record_row(&mut self, step: &str, kind: &str, iter: u32, values: &[f64], depth: u8) {
         let Some(kind) = self.kind_of(kind) else {
             return;
         };
@@ -406,7 +412,7 @@ impl View {
         {
             l.push(row);
         } else if st.loops.len() < MAX_LOOPS {
-            st.loops.push(LoopRecord::new(kind, row));
+            st.loops.push(LoopRecord::new(kind, row, depth));
         } else if !st.dropped_open.contains(&kind.name) {
             st.dropped_open.push(kind.name);
             st.loops_dropped += 1;
@@ -533,6 +539,7 @@ impl View {
                 iter,
                 limit,
                 values,
+                ..
             } => {
                 let Some(kind) = self.kind_of(kind) else {
                     return;
@@ -545,7 +552,9 @@ impl View {
                     r.loops.row(kind, row, *limit);
                 }
             }
-            StreamEvent::Stop { step, kind, code } => {
+            StreamEvent::Stop {
+                step, kind, code, ..
+            } => {
                 let Some(kind) = self.kind_of(kind) else {
                     return;
                 };
@@ -919,33 +928,29 @@ impl View {
             .as_mut()
             .map(|(_, st)| (std::mem::take(&mut st.loops), st.loops_dropped))
             .unwrap_or_default();
-        // The result line shows the loop that stopped last (the outermost one of nested loops),
-        // else the first that opened.
-        let headline = loops
-            .iter()
-            .enumerate()
-            .filter_map(|(i, l)| l.stop_seq().map(|s| (s, i)))
-            .max()
-            .map_or(0, |(_, i)| i);
+        // The result line and the final table are those of the outermost loop; the other loops
+        // are counted in a note.
+        let headline = headline_index(&loops, status == StepStatus::Failed);
         let fallback = self.loop_fallback(&step, status);
-        let outcomes: Vec<Outcome> = loops
+        let mut outcomes: Vec<Outcome> = loops
             .into_iter()
             .map(|l| l.finish(fallback.clone()))
             .collect();
+        let head = headline.map(|i| outcomes.remove(i));
         self.push_row(HistoryItem::StepResult {
             step: step.clone(),
             command,
             status,
             elapsed_ms,
             summary: summary.clone(),
-            outcome: outcomes.get(headline).cloned().map(Box::new),
+            outcome: head.clone().map(Box::new),
         });
-        // The tables keep the order of the record.
-        for o in outcomes {
+        if let Some(o) = head {
             self.push_row(HistoryItem::FinalTable(Box::new(o)));
         }
-        if loops_dropped > 0 {
-            self.push_row(HistoryItem::MoreLoops(loops_dropped));
+        let more = u64::try_from(outcomes.len()).unwrap_or(u64::MAX) + loops_dropped;
+        if more > 0 {
+            self.push_row(HistoryItem::MoreLoops(more));
         }
         for (s, d) in std::mem::take(&mut self.held) {
             if s != step {
@@ -1339,6 +1344,7 @@ mod tests {
                 iter: 0,
                 limit: None,
                 values: vec![1.0],
+                depth: 0,
             },
             1,
         );
@@ -1347,6 +1353,7 @@ mod tests {
                 step: "s1".into(),
                 kind: "k".into(),
                 code: "done".into(),
+                depth: 0,
             },
             1,
         );
@@ -1699,6 +1706,8 @@ mod tests {
         bad_if_above: None,
         decimals: 1,
         change: sc_api::progress::Change::Absolute,
+        group: None,
+        final_table: true,
     };
     const STOPS: [sc_api::progress::Stop; 1] = [sc_api::progress::Stop {
         code: "met",
@@ -1729,6 +1738,7 @@ mod tests {
             iter,
             limit: Some(9),
             values: vec![v],
+            depth: 0,
         }
     }
 
@@ -1737,6 +1747,7 @@ mod tests {
             step: "s1".into(),
             kind: kind.into(),
             code: code.into(),
+            depth: 0,
         }
     }
 
@@ -1907,6 +1918,7 @@ mod tests {
                         iter: i,
                         limit: None,
                         values: vec![f64::from(i)],
+                        depth: 0,
                     },
                 },
                 0,
@@ -1918,6 +1930,7 @@ mod tests {
                 body: EventBody::Stop {
                     kind: "test.rec".into(),
                     code: "met".into(),
+                    depth: 0,
                 },
             },
             0,
@@ -1954,6 +1967,7 @@ mod tests {
                 iter: 1,
                 limit: None,
                 values,
+                depth: 0,
             },
         };
         v.record(&row("nope", vec![1.0]), 0);
@@ -1966,7 +1980,7 @@ mod tests {
         );
     }
 
-    fn rec_row(kind: &str, iter: u32) -> Event {
+    fn rec_row(kind: &str, iter: u32, depth: u8) -> Event {
         Event {
             step: "s1".into(),
             body: EventBody::Row {
@@ -1974,49 +1988,135 @@ mod tests {
                 iter,
                 limit: None,
                 values: vec![f64::from(iter)],
+                depth,
             },
         }
     }
 
-    fn rec_stop(kind: &str) -> Event {
+    fn rec_stop(kind: &str, depth: u8) -> Event {
         Event {
             step: "s1".into(),
             body: EventBody::Stop {
                 kind: kind.into(),
                 code: "met".into(),
+                depth,
             },
         }
     }
 
+    fn end_with(step: &str, status: StepStatus) -> Event {
+        Event {
+            step: step.into(),
+            body: EventBody::StepEnd {
+                status,
+                backends: BTreeMap::new(),
+            },
+        }
+    }
+
+    /// The loops of three outer iterations that each run an inner loop, in the order of the
+    /// record: the first inner loop (it ends before the outer loop has a row, so its depth is
+    /// 0), the outer loop, the second and the third inner loop (depth 1).
+    fn three_outer_iterations(stop_outer: bool) -> Vec<Event> {
+        let mut ev = vec![
+            rec_row("test.inner", 1, 0),
+            rec_row("test.inner", 2, 0),
+            rec_stop("test.inner", 0),
+            rec_row("test.outer", 1, 0),
+            rec_row("test.outer", 2, 0),
+            rec_row("test.outer", 3, 0),
+        ];
+        if stop_outer {
+            ev.push(rec_stop("test.outer", 0));
+        }
+        for _ in 0..2 {
+            ev.extend([
+                rec_row("test.inner", 1, 1),
+                rec_row("test.inner", 2, 1),
+                rec_stop("test.inner", 1),
+            ]);
+        }
+        ev
+    }
+
     #[test]
-    fn the_result_line_names_the_loop_that_stopped_last() {
+    fn the_result_line_names_the_outer_loop_and_only_its_table_is_printed() {
         let mut v = view().with_kinds(&[&OUTER, &INNER]);
         v.record(&begin("s1"), 0);
-        for e in [
-            rec_row("test.inner", 1),
-            rec_stop("test.inner"),
-            rec_row("test.outer", 1),
-            rec_row("test.outer", 2),
-            rec_stop("test.outer"),
-        ] {
+        for e in three_outer_iterations(true) {
             v.record(&e, 0);
         }
         v.record(&end("s1"), 0);
         let h = v.take_history();
         let [
             HistoryItem::StepResult { outcome, .. },
-            HistoryItem::FinalTable(first),
-            HistoryItem::FinalTable(second),
+            HistoryItem::FinalTable(table),
+            HistoryItem::MoreLoops(more),
         ] = &h[..]
         else {
             panic!("{h:?}");
         };
-        assert_eq!(outcome.as_ref().unwrap().kind.name, "test.outer");
+        let o = outcome.as_ref().unwrap();
+        assert_eq!(o.kind.name, "test.outer");
+        assert_eq!(table.kind.name, "test.outer");
+        assert_eq!(o.total, 3, "the rows of the outer loop");
+        assert_eq!(*more, 3, "the three inner loops");
         assert_eq!(
-            first.kind.name, "test.inner",
-            "tables keep the record order"
+            crate::plain::history_text(&h[2], false),
+            ["    3 more loops in the run record"]
         );
-        assert_eq!(second.kind.name, "test.outer");
+    }
+
+    #[test]
+    fn one_other_loop_is_a_singular_note() {
+        let mut v = view().with_kinds(&[&OUTER, &INNER]);
+        v.record(&begin("s1"), 0);
+        for e in [
+            rec_row("test.inner", 1, 0),
+            rec_stop("test.inner", 0),
+            rec_row("test.outer", 1, 0),
+            rec_stop("test.outer", 0),
+        ] {
+            v.record(&e, 0);
+        }
+        v.record(&end("s1"), 0);
+        let h = v.take_history();
+        assert_eq!(
+            crate::plain::history_text(h.last().unwrap(), false),
+            ["    1 more loop in the run record"]
+        );
+    }
+
+    #[test]
+    fn a_step_cancelled_inside_the_outer_loop_shows_the_outer_figures_and_cancelled() {
+        let mut v = view().with_kinds(&[&OUTER, &INNER]);
+        v.record(&begin("s1"), 0);
+        v.record(
+            &diag(
+                "s1",
+                Diagnostic::new(sc_kernel::codes::CANCELLED, "cancelled"),
+            ),
+            0,
+        );
+        // The outer loop has rows and no stop; the inner loops stopped.
+        for e in three_outer_iterations(false) {
+            v.record(&e, 0);
+        }
+        v.record(&end_with("s1", StepStatus::Failed), 0);
+        let h = v.take_history();
+        let Some(HistoryItem::StepResult { outcome, .. }) = h.first() else {
+            panic!("{h:?}");
+        };
+        let o = outcome.as_ref().unwrap();
+        assert_eq!(o.kind.name, "test.outer");
+        assert_eq!(o.end, crate::endview::End::Cancelled);
+        let segs = crate::endview::result_segs("s1", "t.cmd", StepStatus::Failed, o);
+        let text = crate::endview::segs_text(&segs);
+        assert!(
+            text.ends_with("3 iterations \u{b7} stopped: cancelled"),
+            "{text}"
+        );
+        assert!(text.contains("WNS 1.0 \u{2192} 3.0 ps"), "{text}");
     }
 
     #[test]
@@ -2024,16 +2124,20 @@ mod tests {
         let mut v = view().with_kinds(&[&OUTER]);
         v.record(&begin("s1"), 0);
         for _ in 0..MAX_LOOPS + 2 {
-            v.record(&rec_row("test.outer", 1), 0);
-            v.record(&rec_row("test.outer", 2), 0);
-            v.record(&rec_stop("test.outer"), 0);
+            v.record(&rec_row("test.outer", 1, 0), 0);
+            v.record(&rec_row("test.outer", 2, 0), 0);
+            v.record(&rec_stop("test.outer", 0), 0);
         }
         v.record(&end("s1"), 0);
         let h = v.take_history();
-        assert_eq!(h.len(), 1 + MAX_LOOPS + 1, "{h:?}");
+        assert_eq!(h.len(), 3, "{h:?}");
+        // The kept loops but the headline, and the two that were not kept.
         assert_eq!(
             crate::plain::history_text(h.last().unwrap(), false),
-            ["2 more loops in the run record"]
+            [format!(
+                "    {} more loops in the run record",
+                MAX_LOOPS + 1
+            )]
         );
     }
 
@@ -2041,7 +2145,7 @@ mod tests {
     fn no_note_when_every_loop_fits() {
         let mut v = view().with_kinds(&[&OUTER]);
         v.record(&begin("s1"), 0);
-        v.record(&rec_row("test.outer", 1), 0);
+        v.record(&rec_row("test.outer", 1, 0), 0);
         v.record(&end("s1"), 0);
         assert_eq!(v.take_history().len(), 2);
     }

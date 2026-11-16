@@ -1042,11 +1042,100 @@ mod tests {
         let item = HistoryItem::FinalTable(Box::new(outcome(End::Open)));
         let lines = history_lines(&item, 80);
         let plain = history_text(&item, false);
-        assert_eq!(lines.len(), 5);
+        // The header, four rows and the note.
+        assert_eq!(lines.len(), 6);
         for (l, p) in lines.iter().zip(&plain) {
             assert_eq!(&row_text(l), p);
             assert!(l.style.add_modifier.contains(Modifier::DIM), "{p}");
         }
         assert!(plain[0].starts_with("    iter"));
+    }
+
+    /// The block a step leaves in the scrollback when it ends, as a terminal of `width` columns
+    /// shows it: the result line, the final table and the note.
+    fn finished_block(width: u16) -> String {
+        use crate::endview::fixtures::{REPAIR, values_at};
+        use crate::tui::terminal::InlineTerminal;
+        use crate::tui::test_screen::Screen;
+        use ratatui::layout::Size;
+
+        let mut v = View::new(&Registry::new()).with_kinds(&[&REPAIR]);
+        let at = |body| Event {
+            step: "repair".into(),
+            body,
+        };
+        v.record(
+            &at(EventBody::StepBegin {
+                command: "opt.timing_repair".into(),
+            }),
+            0,
+        );
+        for iter in 1..=18 {
+            v.record(
+                &at(EventBody::Row {
+                    kind: "repair".into(),
+                    iter,
+                    limit: None,
+                    values: values_at(iter),
+                    depth: 0,
+                }),
+                0,
+            );
+        }
+        v.record(
+            &at(EventBody::Stop {
+                kind: "repair".into(),
+                code: "stalled".into(),
+                depth: 0,
+            }),
+            0,
+        );
+        v.record(
+            &at(EventBody::StepEnd {
+                status: StepStatus::Ok,
+                backends: std::collections::BTreeMap::new(),
+            }),
+            161_000,
+        );
+        let lines: Vec<Line<'static>> = v
+            .take_history()
+            .iter()
+            .flat_map(|item| history_lines(item, width))
+            .collect();
+        let mut t = InlineTerminal::new(Vec::new(), Size { width, height: 40 }, 38);
+        t.set_viewport_height(2);
+        t.draw(|_| {}).unwrap();
+        t.insert_history(&lines).unwrap();
+        let mut screen = Screen::new(usize::from(width), 40);
+        screen.set_cursor(38, 0);
+        screen.feed(t.writer());
+        let mut rows: Vec<String> = screen.scrollback().to_vec();
+        rows.extend(screen.rows());
+        let blank = |r: &String| r.trim().is_empty();
+        while rows.last().is_some_and(blank) {
+            rows.pop();
+        }
+        while rows.first().is_some_and(blank) {
+            rows.remove(0);
+        }
+        format!("{}\n", rows.join("\n"))
+    }
+
+    #[test]
+    fn finished_block_150_cols() {
+        let block = finished_block(150);
+        assert!(
+            block.contains("resize 301 \u{b7} buffer 104 \u{b7} swap 7"),
+            "{block}"
+        );
+        snap("finished_block_150_cols", &block);
+    }
+
+    #[test]
+    fn finished_block_90_cols() {
+        let block = finished_block(90);
+        // The table is wider than the terminal; the terminal wraps its lines.
+        assert!(block.contains("moves"), "{block}");
+        snap("finished_block_90_cols", &block);
     }
 }

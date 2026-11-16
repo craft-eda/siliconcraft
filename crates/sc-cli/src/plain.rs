@@ -318,8 +318,9 @@ pub fn history_text(item: &HistoryItem, _color: bool) -> Vec<String> {
         }
         HistoryItem::FinalTable(o) => table_lines(o),
         HistoryItem::MoreLoops(n) => vec![format!(
-            "{} more loops in the run record",
-            fmt_fixed(more_loops(*n), 0)
+            "    {} more loop{} in the run record",
+            fmt_fixed(more_loops(*n), 0),
+            if *n == 1 { "" } else { "s" }
         )],
         HistoryItem::Diag(d) => vec![format!(
             "{}[{}]: {}",
@@ -963,70 +964,9 @@ mod tests {
 
     // ---- the end of a loop ------------------------------------------------------------
 
-    use sc_api::progress::{Cadence, Change, Detail, Field, Good, Kind, Stop as KStop, StopClass};
+    use crate::endview::fixtures::{REPAIR, values_at};
+    use sc_api::progress::{Cadence, Kind};
 
-    const fn fld(
-        name: &'static str,
-        label: &'static str,
-        shown_unit: &'static str,
-        good: Good,
-        below: Option<f64>,
-        decimals: u8,
-        change: Change,
-    ) -> Field {
-        Field {
-            name,
-            label,
-            unit: shown_unit,
-            shown_unit,
-            scale: 1.0,
-            good,
-            bad_if_below: below,
-            bad_if_above: None,
-            decimals,
-            change,
-        }
-    }
-
-    static REPAIR_FIELDS: [Field; 4] = [
-        fld("wns", "WNS", "ns", Good::Up, Some(0.0), 3, Change::Absolute),
-        fld("tns", "TNS", "ns", Good::Up, Some(0.0), 2, Change::Absolute),
-        fld(
-            "violators",
-            "violators",
-            "",
-            Good::Down,
-            None,
-            0,
-            Change::Absolute,
-        ),
-        fld(
-            "area",
-            "area",
-            "\u{b5}m\u{b2}",
-            Good::Neutral,
-            None,
-            0,
-            Change::Relative,
-        ),
-    ];
-    static REPAIR_STOPS: [KStop; 1] = [KStop {
-        code: "stalled",
-        text: "no accepted move in 3 iterations",
-        class: StopClass::GaveUp,
-    }];
-    static REPAIR: Kind = Kind {
-        name: "repair",
-        fields: &REPAIR_FIELDS,
-        headline: &["wns", "tns", "violators", "area"],
-        cadence: Cadence {
-            every: 5,
-            headline_change: None,
-        },
-        stops: &REPAIR_STOPS,
-        detail: Detail::None,
-        target: None,
-    };
     static LONG: Kind = Kind {
         name: "repair.long",
         cadence: Cadence {
@@ -1043,14 +983,15 @@ mod tests {
         }
     }
 
-    fn row(step: &str, kind: &str, iter: u32, v: [f64; 4]) -> Event {
+    fn row(step: &str, kind: &str, iter: u32, values: Vec<f64>) -> Event {
         at(
             step,
             EventBody::Row {
                 kind: kind.into(),
                 iter,
                 limit: None,
-                values: v.to_vec(),
+                values,
+                depth: 0,
             },
         )
     }
@@ -1061,17 +1002,20 @@ mod tests {
             EventBody::Stop {
                 kind: kind.into(),
                 code: code.into(),
+                depth: 0,
             },
         )
     }
 
+    /// The rows 1 to `last` of the timing repair of the mockup.
+    fn repair_rows_to(last: u32) -> Vec<Event> {
+        (1..=last)
+            .map(|i| row("repair", "repair", i, values_at(i)))
+            .collect()
+    }
+
     fn repair_rows() -> Vec<Event> {
-        vec![
-            row("repair", "repair", 1, [-0.214, -38.20, 1204.0, 1_912_004.0]),
-            row("repair", "repair", 5, [-0.098, -6.41, 310.0, 1_916_115.0]),
-            row("repair", "repair", 10, [-0.061, -2.77, 122.0, 1_917_640.0]),
-            row("repair", "repair", 18, [-0.036, -0.94, 49.0, 1_918_512.0]),
-        ]
+        repair_rows_to(18)
     }
 
     fn loop_step(status: StepStatus, extra: Vec<Event>) -> Vec<Event> {
@@ -1124,11 +1068,12 @@ mod tests {
         let text = print(false, &loop_step(StepStatus::Ok, stopped()));
         let want = [
             RESULT,
-            "    iter  WNS ns  TNS ns  violators   area \u{b5}m\u{b2}",
-            "       1  \u{2212}0.214  \u{2212}38.20      1 204  1 912 004",
-            "       5  \u{2212}0.098   \u{2212}6.41        310  1 916 115",
-            "      10  \u{2212}0.061   \u{2212}2.77        122  1 917 640",
-            "      18  \u{2212}0.036   \u{2212}0.94         49  1 918 512",
+            "    iter   accepted   WNS ns   TNS ns   violators    area \u{b5}m\u{b2}   moves",
+            "       1        412   \u{2212}0.214   \u{2212}38.20       1 204   1 912 004   resize 301 \u{b7} buffer 104 \u{b7} swap 7",
+            "       5        188   \u{2212}0.098    \u{2212}6.41         310   1 916 115   resize 140 \u{b7} buffer 45 \u{b7} swap 3",
+            "      10         71   \u{2212}0.061    \u{2212}2.77         122   1 917 640   resize 52 \u{b7} buffer 19",
+            "      18         12   \u{2212}0.036    \u{2212}0.94          49   1 918 512   resize 9 \u{b7} buffer 3",
+            "    4 of 18 rows; all of them are in the run record",
         ];
         assert_eq!(text, format!("{}\n", want.join("\n")));
     }
@@ -1137,12 +1082,9 @@ mod tests {
     fn final_table_has_first_last_and_the_note() {
         let mut ev: Vec<Event> = (1..=612)
             .map(|i| {
-                row(
-                    "repair",
-                    "repair.long",
-                    i,
-                    [-1.0 + f64::from(i) / 1000.0, -1.0, 1.0, 100.0],
-                )
+                let mut v = values_at(1);
+                v[1] = -1.0 + f64::from(i) / 1000.0;
+                row("repair", "repair.long", i, v)
             })
             .collect();
         ev.push(stop("repair", "repair.long", "stalled"));
@@ -1164,7 +1106,9 @@ mod tests {
 
     #[test]
     fn no_note_when_every_row_is_shown() {
-        let text = print(false, &loop_step(StepStatus::Ok, stopped()));
+        let mut ev = repair_rows_to(1);
+        ev.push(stop("repair", "repair", "stalled"));
+        let text = print(false, &loop_step(StepStatus::Ok, ev));
         assert!(!text.contains("rows;"), "{text}");
     }
 
@@ -1179,7 +1123,7 @@ mod tests {
             },
         );
         let mut ev = vec![cancelled];
-        ev.extend(repair_rows().into_iter().take(2));
+        ev.extend(repair_rows_to(5));
         let text = print(false, &loop_step(StepStatus::Failed, ev));
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(
@@ -1191,7 +1135,11 @@ mod tests {
             "the table is still printed"
         );
         assert!(lines[3].trim_start().starts_with("5 "), "{text}");
-        assert!(lines[4].starts_with("error[KRN0003]"), "{text}");
+        assert_eq!(
+            lines[4],
+            "    2 of 5 rows; all of them are in the run record"
+        );
+        assert!(lines[5].starts_with("error[KRN0003]"), "{text}");
     }
 
     #[test]

@@ -1,0 +1,8 @@
+✓ repair  opt.timing_repair · 2:41   WNS −0.214 → −0.036 ns   TNS −38.20 → −0.94 ns   violators 1 204 → 49   area +0.34 %   18 iterations · stopped: n
+o accepted move in 3 iterations
+    iter   accepted   WNS ns   TNS ns   violators    area µm²   moves
+       1        412   −0.214   −38.20       1 204   1 912 004   resize 301 · buffer 104 · swap 7
+       5        188   −0.098    −6.41         310   1 916 115   resize 140 · buffer 45 · swap 3
+      10         71   −0.061    −2.77         122   1 917 640   resize 52 · buffer 19
+      18         12   −0.036    −0.94          49   1 918 512   resize 9 · buffer 3
+    4 of 18 rows; all of them are in the run record

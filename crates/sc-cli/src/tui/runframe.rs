@@ -29,7 +29,8 @@ use super::draw::{Motion, bold, clip_line, dim, fg};
 use super::shimmer::{blink_dot, shimmer_spans, truecolor_from};
 use super::terminal::Frame;
 use crate::loopview::{
-    LoopView, Row, Tone, delta, frame_height, head_of, headline_fields, shown, value_tone,
+    Col as LvCol, LoopView, Row, Tone, columns, delta, frame_height, group_text, head_of,
+    headline_fields, shown, value_tone,
 };
 use crate::plain::{clean, clock_text, duration_text, fmt_fixed, fmt_value};
 use crate::view::{NamedProgress, PhaseRow, PhaseState, RunningStep, View};
@@ -705,15 +706,46 @@ fn cell_of(field: &Field, v: f64, prev: Option<f64>) -> CellText {
     }
 }
 
-/// The columns of the table and their widths.
+/// The columns of the table and their widths. A group column is one left-aligned text cell
+/// (`group` holds the fields it joins, `field` is the first of them).
 struct Col {
     field: usize,
+    group: Option<Vec<usize>>,
     head: String,
     vw: usize,
     dw: usize,
 }
 
 impl Col {
+    /// The column of a field or of a group, with no width yet.
+    fn new(kind: &Kind, spec: &LvCol) -> Col {
+        match spec {
+            LvCol::Field(i) => Col {
+                field: *i,
+                group: None,
+                head: head_of(&kind.fields[*i]),
+                vw: 0,
+                dw: 0,
+            },
+            LvCol::Group { name, fields } => Col {
+                field: fields[0],
+                group: Some(fields.clone()),
+                head: (*name).to_owned(),
+                vw: 0,
+                dw: 0,
+            },
+        }
+    }
+
+    /// The head in the width of the column: a number column is right-aligned, a group left.
+    fn head_text(&self) -> String {
+        if self.group.is_some() {
+            format!("{:<w$}", self.head, w = self.width())
+        } else {
+            format!("{:>w$}", self.head, w = self.width())
+        }
+    }
+
     fn width(&self) -> usize {
         let body = self.vw + if self.dw > 0 { 1 + self.dw } else { 0 };
         body.max(cells(&self.head))
@@ -721,7 +753,8 @@ impl Col {
 }
 
 /// The table of the loop in `width` columns: the header, then `picks`. Columns that do not fit
-/// are left out from the right.
+/// are left out from the right; so is a group column that does not fit (the fields of a group
+/// share one text cell, see `sc_api::progress::Field::group`).
 fn table_widget(lv: &LoopView, picks: &[Pick<'_>], width: u16) -> Table<'static> {
     let kind = lv.kind;
     let grid: Vec<Option<Vec<CellText>>> = picks
@@ -730,6 +763,13 @@ fn table_widget(lv: &LoopView, picks: &[Pick<'_>], width: u16) -> Table<'static>
             Pick::Dots => None,
             Pick::First(r) => Some(cells_of(kind, r, None, false)),
             Pick::Row { row, prev, .. } => Some(cells_of(kind, row, *prev, true)),
+        })
+        .collect();
+    let sources: Vec<Option<&Row>> = picks
+        .iter()
+        .map(|p| match p {
+            Pick::Dots => None,
+            Pick::First(r) | Pick::Row { row: r, .. } => Some(*r),
         })
         .collect();
     let iter_w = picks
@@ -743,17 +783,21 @@ fn table_widget(lv: &LoopView, picks: &[Pick<'_>], width: u16) -> Table<'static>
         .unwrap_or(4);
     let mut cols: Vec<Col> = Vec::new();
     let mut used = iter_w;
-    for (i, field) in kind.fields.iter().enumerate() {
-        let mut col = Col {
-            field: i,
-            head: head_of(field),
-            vw: 0,
-            dw: 0,
-        };
-        for row in grid.iter().flatten() {
-            col.vw = col.vw.max(cells(&row[i].value));
-            if let Some((d, _)) = &row[i].delta {
-                col.dw = col.dw.max(cells(d));
+    for spec in columns(kind, false) {
+        let mut col = Col::new(kind, &spec);
+        let i = col.field;
+        if let Some(fields) = &col.group {
+            for r in sources.iter().flatten() {
+                col.vw = col
+                    .vw
+                    .max(cells(&clean(&group_text(kind, fields, &r.values))));
+            }
+        } else {
+            for row in grid.iter().flatten() {
+                col.vw = col.vw.max(cells(&row[i].value));
+                if let Some((d, _)) = &row[i].delta {
+                    col.dw = col.dw.max(cells(d));
+                }
             }
         }
         if used + 2 + col.width() > usize::from(width) {
@@ -764,17 +808,11 @@ fn table_widget(lv: &LoopView, picks: &[Pick<'_>], width: u16) -> Table<'static>
     }
     let header = {
         let mut cs = vec![Cell::from(Line::from(format!("{:>iter_w$}", "iter")))];
-        for c in &cols {
-            cs.push(Cell::from(Line::from(format!(
-                "{:>w$}",
-                c.head,
-                w = c.width()
-            ))));
-        }
+        cs.extend(cols.iter().map(|c| Cell::from(Line::from(c.head_text()))));
         TableRow::new(cs).style(bold().fg(Color::Gray))
     };
     let mut rows = Vec::new();
-    for (p, cells_row) in picks.iter().zip(&grid) {
+    for ((p, cells_row), source) in picks.iter().zip(&grid).zip(&sources) {
         let (iter_text, style) = match p {
             Pick::Dots => ("\u{b7}\u{b7}\u{b7}".to_owned(), dim()),
             Pick::First(r) => (r.iter.to_string(), dim()),
@@ -785,9 +823,14 @@ fn table_widget(lv: &LoopView, picks: &[Pick<'_>], width: u16) -> Table<'static>
         };
         let mut cs = vec![Cell::from(Line::from(format!("{iter_text:>iter_w$}")))];
         for c in &cols {
-            let line = match cells_row {
-                Some(row) => cell_line(&row[c.field], c, matches!(p, Pick::First(_))),
-                None => Line::from(""),
+            let line = match (cells_row, source, &c.group) {
+                (Some(_), Some(r), Some(fields)) => Line::from(format!(
+                    "{:<w$}",
+                    clean(&group_text(kind, fields, &r.values)),
+                    w = c.width()
+                )),
+                (Some(row), _, None) => cell_line(&row[c.field], c, matches!(p, Pick::First(_))),
+                _ => Line::from(""),
             };
             cs.push(Cell::from(line));
         }
@@ -1617,6 +1660,8 @@ mod tests {
             bad_if_above: None,
             decimals,
             change: Change::Absolute,
+            group: None,
+            final_table: true,
         }
     }
 
@@ -1627,6 +1672,40 @@ mod tests {
         field("violators", "violators", "", Good::Down, None, 0),
         field("area", "area", "\u{b5}m\u{b2}", Good::Neutral, None, 0),
     ];
+    /// The fields of `FIELDS` and the moves as a group, then a column of the live table only.
+    const fn moves(name: &'static str) -> Field {
+        Field {
+            group: Some("moves"),
+            ..field(name, name, "", Good::Neutral, None, 0)
+        }
+    }
+
+    static MOVE_FIELDS: [Field; 9] = [
+        field("accepted", "accepted", "", Good::Neutral, None, 0),
+        field("wns", "WNS", "ns", Good::Up, Some(0.0), 3),
+        field("tns", "TNS", "ns", Good::Up, Some(0.0), 2),
+        field("violators", "violators", "", Good::Down, None, 0),
+        field("area", "area", "\u{b5}m\u{b2}", Good::Neutral, None, 0),
+        moves("resize"),
+        moves("buffer"),
+        moves("swap"),
+        Field {
+            final_table: false,
+            ..field("step", "step", "", Good::Neutral, None, 3)
+        },
+    ];
+    static MOVED: Kind = Kind {
+        name: "test.moved",
+        fields: &MOVE_FIELDS,
+        headline: &["wns"],
+        cadence: Cadence {
+            every: 5,
+            headline_change: None,
+        },
+        stops: &STOPS,
+        detail: Detail::None,
+        target: None,
+    };
     static STOPS: [Stop; 2] = [
         Stop {
             code: "met",
@@ -1741,7 +1820,7 @@ mod tests {
     fn base() -> View {
         let mut reg = sc_app::Registry::new();
         reg.add(Box::new(Cmd));
-        let mut v = View::new(&reg).with_kinds(&[&REPAIR, &OUTER, &LEGENDED, &MANY]);
+        let mut v = View::new(&reg).with_kinds(&[&REPAIR, &OUTER, &LEGENDED, &MANY, &MOVED]);
         v.header("test", "run", 16);
         v.plan(9);
         v.live(
@@ -1803,6 +1882,7 @@ mod tests {
                 iter,
                 limit: Some(limit),
                 values: values.to_vec(),
+                depth: 0,
             },
             1_000,
         );
@@ -1906,6 +1986,89 @@ mod tests {
     fn frame_150_cols_repair() {
         let buf = drawn(&repairing(), 150, 45, Marker::Braille);
         snap("frame_150_cols_repair", &text(&buf));
+    }
+
+    /// A loop of the grouped kind: the third and the fourth row, the moves of the mockup.
+    fn moving() -> View {
+        let mut v = base();
+        phase(&mut v, "resize & buffer", true, 4_100);
+        let mut put = |iter: u32, values: [f64; 9]| {
+            v.live(
+                &StreamEvent::Row {
+                    step: "repair".into(),
+                    kind: "test.moved".into(),
+                    iter,
+                    limit: Some(50),
+                    values: values.to_vec(),
+                    depth: 0,
+                },
+                1_000,
+            );
+        };
+        put(
+            1,
+            [
+                412.0,
+                -0.214,
+                -38.20,
+                1204.0,
+                1_912_004.0,
+                301.0,
+                104.0,
+                7.0,
+                0.012,
+            ],
+        );
+        put(
+            2,
+            [
+                188.0,
+                -0.098,
+                -6.41,
+                310.0,
+                1_916_115.0,
+                52.0,
+                19.0,
+                0.0,
+                0.010,
+            ],
+        );
+        v
+    }
+
+    #[test]
+    fn a_group_is_one_text_cell_in_the_live_table_when_it_fits() {
+        let t = text(&drawn(&moving(), 240, 45, Marker::Braille));
+        assert!(t.contains("moves"), "the group names its column\n{t}");
+        assert!(
+            t.contains("resize 52 \u{b7} buffer 19"),
+            "zeros are left out\n{t}"
+        );
+        assert!(
+            t.contains("resize 301 \u{b7} buffer 104 \u{b7} swap 7"),
+            "the first row\n{t}"
+        );
+        assert!(
+            t.contains("step"),
+            "a live only column is in the live table\n{t}"
+        );
+        assert!(
+            !t.contains("swap 0") && !t.contains("resize 0"),
+            "no zero value\n{t}"
+        );
+    }
+
+    #[test]
+    fn a_group_that_does_not_fit_is_left_out_of_the_live_table() {
+        let t = text(&drawn(&moving(), 150, 45, Marker::Braille));
+        assert!(
+            t.contains("area \u{b5}m\u{b2}"),
+            "the number columns stay\n{t}"
+        );
+        assert!(
+            !t.contains("moves") && !t.contains("resize 52"),
+            "the group is left out\n{t}"
+        );
     }
 
     #[test]
@@ -2325,6 +2488,7 @@ mod tests {
                 step: "repair".into(),
                 kind: "test.outer".into(),
                 code: "met".into(),
+                depth: 0,
             },
             2_000,
         );

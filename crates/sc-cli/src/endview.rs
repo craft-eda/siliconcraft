@@ -16,7 +16,8 @@ use sc_api::event::StepStatus;
 use sc_api::progress::{Change, Field, Kind, StopClass};
 
 use crate::loopview::{
-    Row, StopReason, Tone, delta, final_rows, head_of, headline_fields, picked, shown, value_tone,
+    Col, Row, StopReason, Tone, columns, delta, final_rows, group_text, head_of, headline_fields,
+    picked, shown, value_tone,
 };
 use crate::plain::{SEP, clean, fmt_fixed, status_glyph};
 
@@ -26,6 +27,8 @@ pub const MAX_KEPT: usize = 4_096;
 const INDENT: &str = "    ";
 /// The spaces between the parts of the result line after the command.
 const GAP: &str = "   ";
+/// The spaces between the columns of the final table.
+const COL_GAP: &str = "   ";
 
 /// How a loop ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,7 +54,7 @@ pub struct Outcome {
     pub last: Row,
     /// The rows of the final table, at most `FINAL_ROWS`.
     pub rows: Vec<Row>,
-    /// The rows the record has for the loop.
+    /// The rows the record has for the loop: its iterations.
     pub total: usize,
     /// How it ended.
     pub end: End,
@@ -61,6 +64,8 @@ pub struct Outcome {
 #[derive(Debug, Clone)]
 pub struct LoopRecord {
     kind: &'static Kind,
+    /// How many loops of the step were open when this one started (0 is the outermost).
+    depth: u8,
     first: Row,
     last: Row,
     /// The first row and the rows picked by the cadence, in order.
@@ -78,11 +83,13 @@ pub struct LoopRecord {
 }
 
 impl LoopRecord {
-    /// A loop that starts with `row`. The caller checks that it has one value per field.
+    /// A loop of this depth that starts with `row`. The caller checks that it has one value per
+    /// field.
     #[must_use]
-    pub fn new(kind: &'static Kind, row: Row) -> LoopRecord {
+    pub fn new(kind: &'static Kind, row: Row, depth: u8) -> LoopRecord {
         LoopRecord {
             kind,
+            depth,
             first: row.clone(),
             last: row.clone(),
             kept: vec![row],
@@ -99,6 +106,12 @@ impl LoopRecord {
     #[must_use]
     pub fn kind(&self) -> &'static Kind {
         self.kind
+    }
+
+    /// How many loops of the step were open when the loop started.
+    #[must_use]
+    pub fn depth(&self) -> u8 {
+        self.depth
     }
 
     /// True while the loop has no stop.
@@ -165,6 +178,30 @@ impl LoopRecord {
             end: self.stop.map_or(fallback, End::Stop),
         }
     }
+}
+
+/// The loop the result line of a step is about: the outermost one (the least depth). Among
+/// loops of that depth, the one that stopped last. On a failed or cancelled step (`failed`) a
+/// loop that is still open comes first, since the step ended inside it. With no stop at all
+/// the one that opened first. `None` for no loops.
+///
+/// An inner loop that ends before the outer loop has a row has the depth of the outer one (see
+/// the stream), so the depth alone does not decide.
+#[must_use]
+pub fn headline_index(loops: &[LoopRecord], failed: bool) -> Option<usize> {
+    let least = loops.iter().map(LoopRecord::depth).min()?;
+    loops
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.depth == least)
+        .max_by_key(|(i, l)| {
+            (
+                failed && l.stop_seq().is_none(),
+                l.stop_seq(),
+                std::cmp::Reverse(*i),
+            )
+        })
+        .map(|(i, _)| i)
 }
 
 /// What a part of a line is, for the terminal view to style.
@@ -260,9 +297,9 @@ fn figure(field: &Field, before: f64, after: f64) -> Vec<Seg> {
 
 /// The end of the line: dim `18 iterations ·` and the stop reason in the colour of its class.
 fn end_segs(o: &Outcome) -> Vec<Seg> {
-    // The iterations are the iteration number of the last row, not the count of rows.
-    let n = o.last.iter;
-    let iterations = format!("{} iteration{}", fmt_fixed(f64::from(n), 0), plural(n));
+    // The iterations are the rows of the loop, not the number of its last row.
+    let n = o.total;
+    let iterations = format!("{} iteration{}", count(n), plural(n));
     let (role, text) = match &o.end {
         End::Stop(StopReason::Known(s)) => (
             match s.class {
@@ -285,8 +322,14 @@ fn end_segs(o: &Outcome) -> Vec<Seg> {
     ]
 }
 
-fn plural(n: u32) -> &'static str {
+fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
+}
+
+/// A count of rows as text; it does not reach 2^53.
+#[allow(clippy::cast_precision_loss)]
+fn count(n: usize) -> String {
+    fmt_fixed(n as f64, 0)
 }
 
 /// The result line of a step that ran a loop, in parts: glyph, step, command, the headline
@@ -321,10 +364,13 @@ pub fn segs_text(segs: &[Seg]) -> String {
 }
 
 /// The final table: the header, the rows and, when rows were thinned, the note. All lines are
-/// dim. Columns are right-aligned, two spaces apart, with no deltas.
+/// dim. Columns are right-aligned, three spaces apart, with no deltas. The fields of a group
+/// make one left-aligned text cell headed by the group name; fields that are not in the final
+/// table are left out.
 #[must_use]
 pub fn table_lines(o: &Outcome) -> Vec<String> {
     let kind = o.kind;
+    let cols = columns(kind, true);
     let iter_w = o
         .rows
         .iter()
@@ -332,18 +378,23 @@ pub fn table_lines(o: &Outcome) -> Vec<String> {
         .chain([4])
         .max()
         .unwrap_or(4);
+    let head = |c: &Col| match c {
+        Col::Field(i) => clean(&head_of(&kind.fields[*i])),
+        Col::Group { name, .. } => clean(name),
+    };
+    let cell = |c: &Col, r: &Row| match c {
+        Col::Field(i) => shown(
+            &kind.fields[*i],
+            r.values.get(*i).copied().unwrap_or(f64::NAN),
+        ),
+        Col::Group { fields, .. } => clean(&group_text(kind, fields, &r.values)),
+    };
+    let heads: Vec<String> = cols.iter().map(head).collect();
     let cells: Vec<Vec<String>> = o
         .rows
         .iter()
-        .map(|r| {
-            kind.fields
-                .iter()
-                .enumerate()
-                .map(|(i, f)| shown(f, r.values.get(i).copied().unwrap_or(f64::NAN)))
-                .collect()
-        })
+        .map(|r| cols.iter().map(|c| cell(c, r)).collect())
         .collect();
-    let heads: Vec<String> = kind.fields.iter().map(|f| clean(&head_of(f))).collect();
     let widths: Vec<usize> = heads
         .iter()
         .enumerate()
@@ -356,14 +407,23 @@ pub fn table_lines(o: &Outcome) -> Vec<String> {
                 .unwrap_or(0)
         })
         .collect();
-    let line = |iter: &str, cols: &[String]| {
+    let line = |iter: &str, texts: &[String]| {
         let mut l = format!("{INDENT}{iter:>iter_w$}");
-        for (c, w) in cols.iter().zip(&widths) {
-            let pad = w.saturating_sub(c.chars().count());
-            l.push_str("  ");
-            l.push_str(&" ".repeat(pad));
-            l.push_str(c);
+        for ((c, w), col) in texts.iter().zip(&widths).zip(&cols) {
+            let pad = " ".repeat(w.saturating_sub(c.chars().count()));
+            l.push_str(COL_GAP);
+            match col {
+                Col::Field(_) => {
+                    l.push_str(&pad);
+                    l.push_str(c);
+                }
+                Col::Group { .. } => {
+                    l.push_str(c);
+                    l.push_str(&pad);
+                }
+            }
         }
+        l.truncate(l.trim_end().len());
         l
     };
     let mut out = vec![line("iter", &heads)];
@@ -371,12 +431,10 @@ pub fn table_lines(o: &Outcome) -> Vec<String> {
         out.push(line(&r.iter.to_string(), c));
     }
     if o.rows.len() < o.total {
-        // A count of rows does not reach 2^53.
-        #[allow(clippy::cast_precision_loss)]
-        let total = fmt_fixed(o.total as f64, 0);
         out.push(format!(
-            "{INDENT}{} of {total} rows; all of them are in the run record",
-            o.rows.len()
+            "{INDENT}{} of {} rows; all of them are in the run record",
+            o.rows.len(),
+            count(o.total)
         ));
     }
     out
@@ -388,6 +446,7 @@ pub(crate) mod fixtures {
     use super::*;
     use sc_api::progress::{Cadence, Detail, Good, Stop, StopClass};
 
+    #[allow(clippy::too_many_arguments)]
     const fn fld(
         name: &'static str,
         label: &'static str,
@@ -396,6 +455,8 @@ pub(crate) mod fixtures {
         below: Option<f64>,
         decimals: u8,
         change: Change,
+        group: Option<&'static str>,
+        final_table: bool,
     ) -> Field {
         Field {
             name,
@@ -408,12 +469,51 @@ pub(crate) mod fixtures {
             bad_if_above: None,
             decimals,
             change,
+            group,
+            final_table,
         }
     }
 
-    static FIELDS: [Field; 4] = [
-        fld("wns", "WNS", "ns", Good::Up, Some(0.0), 3, Change::Absolute),
-        fld("tns", "TNS", "ns", Good::Up, Some(0.0), 2, Change::Absolute),
+    const fn count(name: &'static str, group: Option<&'static str>) -> Field {
+        fld(
+            name,
+            name,
+            "",
+            Good::Neutral,
+            None,
+            0,
+            Change::Absolute,
+            group,
+            true,
+        )
+    }
+
+    /// The fields of the timing repair of the mockup: `accepted`, the four headline figures,
+    /// the moves as a group, and a `step` that only the live table shows.
+    pub static FIELDS: [Field; 9] = [
+        count("accepted", None),
+        fld(
+            "wns",
+            "WNS",
+            "ns",
+            Good::Up,
+            Some(0.0),
+            3,
+            Change::Absolute,
+            None,
+            true,
+        ),
+        fld(
+            "tns",
+            "TNS",
+            "ns",
+            Good::Up,
+            Some(0.0),
+            2,
+            Change::Absolute,
+            None,
+            true,
+        ),
         fld(
             "violators",
             "violators",
@@ -422,6 +522,8 @@ pub(crate) mod fixtures {
             None,
             0,
             Change::Absolute,
+            None,
+            true,
         ),
         fld(
             "area",
@@ -431,6 +533,22 @@ pub(crate) mod fixtures {
             None,
             0,
             Change::Relative,
+            None,
+            true,
+        ),
+        count("resize", Some("moves")),
+        count("buffer", Some("moves")),
+        count("swap", Some("moves")),
+        fld(
+            "step",
+            "step",
+            "",
+            Good::Neutral,
+            None,
+            3,
+            Change::Absolute,
+            None,
+            false,
         ),
     ];
     pub static STOPS: [Stop; 3] = [
@@ -450,53 +568,159 @@ pub(crate) mod fixtures {
             class: StopClass::Failed,
         },
     ];
+    /// The cadence picks a row where a headline figure moved by 0.05, so a loop that holds its
+    /// values between the rows of the mockup shows exactly those rows.
     pub static REPAIR: Kind = Kind {
         name: "repair",
         fields: &FIELDS,
         headline: &["wns", "tns", "violators", "area"],
         cadence: Cadence {
-            every: 5,
-            headline_change: None,
+            every: 0,
+            headline_change: Some(0.05),
         },
         stops: &STOPS,
         detail: Detail::None,
         target: None,
     };
 
-    pub fn rows() -> Vec<Row> {
-        [
-            (1, [-0.214, -38.20, 1204.0, 1_912_004.0]),
-            (5, [-0.098, -6.41, 310.0, 1_916_115.0]),
-            (10, [-0.061, -2.77, 122.0, 1_917_640.0]),
-            (18, [-0.036, -0.94, 49.0, 1_918_512.0]),
+    /// The values of iteration `iter` of an 18 iteration loop that holds its values from the
+    /// rows 1, 5, 10 and 18 of the mockup until the next one.
+    pub fn values_at(iter: u32) -> Vec<f64> {
+        let (acc, wns, tns, viol, area, moves, step) = match iter {
+            0..=4 => (
+                412.0,
+                -0.214,
+                -38.20,
+                1204.0,
+                1_912_004.0,
+                [301.0, 104.0, 7.0],
+                0.012,
+            ),
+            5..=9 => (
+                188.0,
+                -0.098,
+                -6.41,
+                310.0,
+                1_916_115.0,
+                [140.0, 45.0, 3.0],
+                0.010,
+            ),
+            10..=17 => (
+                71.0,
+                -0.061,
+                -2.77,
+                122.0,
+                1_917_640.0,
+                [52.0, 19.0, 0.0],
+                0.008,
+            ),
+            _ => (
+                12.0,
+                -0.036,
+                -0.94,
+                49.0,
+                1_918_512.0,
+                [9.0, 3.0, 0.0],
+                0.004,
+            ),
+        };
+        vec![
+            acc, wns, tns, viol, area, moves[0], moves[1], moves[2], step,
         ]
-        .into_iter()
-        .map(|(iter, v)| Row {
-            iter,
-            values: v.to_vec(),
-        })
-        .collect()
     }
 
-    pub fn outcome(end: End) -> Outcome {
-        let mut it = rows().into_iter();
-        let mut rec = LoopRecord::new(&REPAIR, it.next().unwrap());
+    /// The rows 1 to `last` of the loop.
+    pub fn rows_to(last: u32) -> Vec<Row> {
+        (1..=last)
+            .map(|iter| Row {
+                iter,
+                values: values_at(iter),
+            })
+            .collect()
+    }
+
+    pub fn rows() -> Vec<Row> {
+        rows_to(18)
+    }
+
+    pub fn record(rows: Vec<Row>, depth: u8) -> LoopRecord {
+        let mut it = rows.into_iter();
+        let mut rec = LoopRecord::new(&REPAIR, it.next().unwrap(), depth);
         for r in it {
             rec.push(r);
         }
-        rec.finish(end)
+        rec
+    }
+
+    pub fn outcome(end: End) -> Outcome {
+        record(rows(), 0).finish(end)
     }
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 mod tests {
-    use super::fixtures::{REPAIR, STOPS, outcome};
+    use super::fixtures::{REPAIR, STOPS, outcome, record, rows_to, values_at};
     use super::*;
     use sc_api::progress::{Cadence, Detail};
 
     fn text(o: &Outcome, status: StepStatus) -> String {
         segs_text(&result_segs("repair", "opt.timing_repair", status, o))
+    }
+
+    /// The result line of section 2 of the mockup.
+    const RESULT: &str = "\u{2713} repair  opt.timing_repair   WNS \u{2212}0.214 \u{2192} \u{2212}0.036 ns   TNS \u{2212}38.20 \u{2192} \u{2212}0.94 ns   violators 1 204 \u{2192} 49   area +0.34 %   18 iterations \u{b7} stopped: no accepted move in 3 iterations";
+
+    #[test]
+    fn the_result_line_is_the_mockup_line() {
+        let o = outcome(End::Stop(StopReason::Known(&STOPS[0])));
+        assert_eq!(text(&o, StepStatus::Ok), RESULT);
+    }
+
+    #[test]
+    fn the_final_table_is_the_mockup_table() {
+        let o = outcome(End::Stop(StopReason::Known(&STOPS[0])));
+        assert_eq!(
+            table_lines(&o),
+            [
+                "    iter   accepted   WNS ns   TNS ns   violators    area \u{b5}m\u{b2}   moves",
+                "       1        412   \u{2212}0.214   \u{2212}38.20       1 204   1 912 004   resize 301 \u{b7} buffer 104 \u{b7} swap 7",
+                "       5        188   \u{2212}0.098    \u{2212}6.41         310   1 916 115   resize 140 \u{b7} buffer 45 \u{b7} swap 3",
+                "      10         71   \u{2212}0.061    \u{2212}2.77         122   1 917 640   resize 52 \u{b7} buffer 19",
+                "      18         12   \u{2212}0.036    \u{2212}0.94          49   1 918 512   resize 9 \u{b7} buffer 3",
+                "    4 of 18 rows; all of them are in the run record",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_group_with_no_value_leaves_an_empty_cell_and_no_trailing_space() {
+        let mut rows = rows_to(18);
+        for r in &mut rows {
+            r.values[5..8].fill(0.0);
+        }
+        let mut it = rows.into_iter();
+        let mut rec = LoopRecord::new(&REPAIR, it.next().unwrap(), 0);
+        for r in it {
+            rec.push(r);
+        }
+        let lines = table_lines(&rec.finish(End::Open));
+        assert!(lines[1].ends_with("1 912 004"), "{:?}", lines[1]);
+        assert!(lines.iter().all(|l| l.trim_end() == l));
+    }
+
+    #[test]
+    fn the_iterations_are_the_rows_of_the_loop_not_the_last_iteration_number() {
+        // Three rows, the last is iteration 18.
+        let rows: Vec<Row> = [1, 9, 18]
+            .into_iter()
+            .map(|iter| Row {
+                iter,
+                values: values_at(iter),
+            })
+            .collect();
+        let o = record(rows, 0).finish(End::Open);
+        assert!(text(&o, StepStatus::Ok).ends_with("area +0.34 %   3 iterations"));
     }
 
     #[test]
@@ -555,13 +779,7 @@ mod tests {
 
     #[test]
     fn one_iteration_is_singular() {
-        let rec = LoopRecord::new(
-            &REPAIR,
-            Row {
-                iter: 1,
-                values: vec![0.0; 4],
-            },
-        );
+        let rec = record(rows_to(1), 0);
         let o = rec.finish(End::Open);
         assert!(text(&o, StepStatus::Ok).ends_with("1 iteration"));
     }
@@ -572,6 +790,13 @@ mod tests {
             .wrapping_add(1_442_695_040_888_963_407);
         // 31 bits fit an f64 exactly.
         f64::from(u32::try_from(*seed >> 33).unwrap()) / 2_147_483_648.0
+    }
+
+    /// A row of nine values whose WNS (the headline) is `wns`.
+    fn wns_row(iter: u32, wns: f64) -> Row {
+        let mut values = vec![0.0; 9];
+        values[1] = wns;
+        Row { iter, values }
     }
 
     #[test]
@@ -586,12 +811,9 @@ mod tests {
         };
         let mut seed = 1;
         let all: Vec<Row> = (1..=500)
-            .map(|iter| Row {
-                iter,
-                values: vec![lcg(&mut seed), 0.0, 0.0, 0.0],
-            })
+            .map(|iter| wns_row(iter, lcg(&mut seed)))
             .collect();
-        let mut rec = LoopRecord::new(&KIND, all[0].clone());
+        let mut rec = LoopRecord::new(&KIND, all[0].clone(), 0);
         for r in &all[1..] {
             rec.push(r.clone());
         }
@@ -612,18 +834,9 @@ mod tests {
             ..REPAIR
         };
         let n = u32::try_from(MAX_KEPT).unwrap() + 100;
-        let mut rec = LoopRecord::new(
-            &KIND,
-            Row {
-                iter: 0,
-                values: vec![0.0; 4],
-            },
-        );
+        let mut rec = LoopRecord::new(&KIND, wns_row(0, 0.0), 0);
         for iter in 1..=n {
-            rec.push(Row {
-                iter,
-                values: vec![0.0; 4],
-            });
+            rec.push(wns_row(iter, 0.0));
         }
         assert!(rec.kept.len() <= MAX_KEPT + 1);
         let o = rec.finish(End::Open);
@@ -644,13 +857,9 @@ mod tests {
         };
         assert_eq!(MAX_KEPT, 4096);
         let n = u32::try_from(MAX_KEPT).unwrap() * 3;
-        let row = |iter| Row {
-            iter,
-            values: vec![0.0; 4],
-        };
-        let mut rec = LoopRecord::new(&KIND, row(0));
+        let mut rec = LoopRecord::new(&KIND, wns_row(0, 0.0), 0);
         for iter in 1..n {
-            rec.push(row(iter));
+            rec.push(wns_row(iter, 0.0));
         }
         assert!(rec.kept.len() <= MAX_KEPT, "{}", rec.kept.len());
         let o = rec.finish(End::Open);
@@ -665,5 +874,54 @@ mod tests {
                 "no row in the third {third}: {iters:?}"
             );
         }
+    }
+
+    /// A loop of the given depth with `n` rows; `stop` is the order of its stop.
+    fn loop_of(depth: u8, n: u32, stop: Option<u32>) -> LoopRecord {
+        let mut rec = record(rows_to(n), depth);
+        if let Some(seq) = stop {
+            rec.stop(StopReason::Known(&STOPS[0]), seq);
+        }
+        rec
+    }
+
+    #[test]
+    fn the_headline_is_the_outermost_loop() {
+        // Take_rows order: an inner loop first (depth 0, as the outer has no row yet), the
+        // outer loop, then two inner loops (depth 1) that stopped before the outer one.
+        let loops = [
+            loop_of(0, 2, Some(1)),
+            loop_of(0, 3, Some(4)),
+            loop_of(1, 2, Some(2)),
+            loop_of(1, 2, Some(3)),
+        ];
+        assert_eq!(headline_index(&loops, false), Some(1));
+        assert_eq!(
+            headline_index(&loops[2..], false),
+            Some(1),
+            "deeper: last stop"
+        );
+        assert_eq!(headline_index(&[], false), None);
+    }
+
+    #[test]
+    fn a_failed_step_names_the_outer_loop_that_is_still_open() {
+        let loops = [
+            loop_of(0, 2, Some(1)),
+            loop_of(0, 3, None),
+            loop_of(1, 2, Some(2)),
+        ];
+        assert_eq!(headline_index(&loops, true), Some(1), "the open outer loop");
+        assert_eq!(
+            headline_index(&loops, false),
+            Some(0),
+            "an ok step: the one that stopped"
+        );
+        let none = [loop_of(1, 2, None), loop_of(1, 5, None)];
+        assert_eq!(
+            headline_index(&none, true),
+            Some(0),
+            "the first that opened"
+        );
     }
 }

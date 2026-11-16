@@ -74,7 +74,7 @@ pub struct LoopDetail {
     /// The labels, at most [`MAX_FIELDS`], each at most [`MAX_LABEL`] characters; empty when
     /// the kind has its own.
     pub labels: Vec<String>,
-    /// The values.
+    /// The values, at most [`MAX_FIELDS`].
     pub values: Vec<f64>,
 }
 
@@ -220,6 +220,7 @@ impl LoopView {
             .take(MAX_FIELDS)
             .map(|l| l.chars().take(MAX_LABEL).collect())
             .collect();
+        let values = values.into_iter().take(MAX_FIELDS).collect();
         self.detail = Some(LoopDetail {
             iter,
             labels,
@@ -296,9 +297,13 @@ impl Loops {
 }
 
 /// The arrow and the tone of a change of `field` from `prev` to `now`: `▲` or `▼`, or a space
-/// when the value did not change. The tone follows the direction in which the field improves.
+/// when the shown values (rounded to the decimals of the field) are equal. The tone follows the direction in which the field improves.
 #[must_use]
 pub fn delta(field: &Field, prev: f64, now: f64) -> (char, Tone) {
+    // Values that read the same in the shown unit have no change to show.
+    if shown(field, prev) == shown(field, now) {
+        return (' ', Tone::Neutral);
+    }
     let up = if now > prev {
         true
     } else if now < prev {
@@ -392,6 +397,57 @@ pub fn head_of(field: &Field) -> String {
     }
 }
 
+/// A column of a table: one field, or the fields of a group as one text cell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Col {
+    /// A field with its own number column.
+    Field(usize),
+    /// Neighbouring fields of one group, headed by its name.
+    Group {
+        /// The name of the group.
+        name: &'static str,
+        /// The indices of its fields, in order.
+        fields: Vec<usize>,
+    },
+}
+
+/// The columns of the tables of `kind`, in the order of its fields. With `final_only` the
+/// fields that are not in the final table are left out. Neighbouring fields with the same group
+/// make one [`Col::Group`].
+#[must_use]
+pub fn columns(kind: &Kind, final_only: bool) -> Vec<Col> {
+    let mut out: Vec<Col> = Vec::new();
+    for (i, f) in kind.fields.iter().enumerate() {
+        if final_only && !f.final_table {
+            continue;
+        }
+        match (f.group, out.last_mut()) {
+            (Some(g), Some(Col::Group { name, fields })) if *name == g => fields.push(i),
+            (Some(g), _) => out.push(Col::Group {
+                name: g,
+                fields: vec![i],
+            }),
+            (None, _) => out.push(Col::Field(i)),
+        }
+    }
+    out
+}
+
+/// The text of a group cell: `resize 301 · buffer 104`, each field as its name and its shown
+/// value, a field whose value is zero left out. Empty when all are zero.
+#[must_use]
+pub fn group_text(kind: &Kind, fields: &[usize], values: &[f64]) -> String {
+    fields
+        .iter()
+        .filter_map(|&i| {
+            let f = kind.fields.get(i)?;
+            let v = values.get(i).copied().unwrap_or(f64::NAN);
+            (v != 0.0).then(|| format!("{} {}", f.name, shown(f, v)))
+        })
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ")
+}
+
 /// The fields of the headline: those the kind names, else the first field.
 #[must_use]
 pub fn headline_fields(kind: &Kind) -> Vec<usize> {
@@ -431,6 +487,8 @@ mod tests {
             bad_if_above: None,
             decimals: 1,
             change: Change::Absolute,
+            group: None,
+            final_table: true,
         }
     }
 
@@ -556,6 +614,84 @@ mod tests {
     }
 
     #[test]
+    fn no_arrow_when_the_shown_values_are_equal() {
+        // One decimal: 1.00 and 1.04 both show 1.0.
+        assert_eq!(delta(&FIELDS[0], 1.00, 1.04), (' ', Tone::Neutral));
+        assert_eq!(delta(&FIELDS[0], 1.04, 1.00), (' ', Tone::Neutral));
+        assert_eq!(delta(&FIELDS[0], 1.00, 1.06), ('\u{25b2}', Tone::Good));
+    }
+
+    fn grouped(name: &'static str, group: Option<&'static str>, final_table: bool) -> Field {
+        Field {
+            group,
+            final_table,
+            decimals: 0,
+            ..field(name, Good::Neutral, None)
+        }
+    }
+
+    #[test]
+    fn neighbours_of_a_group_make_one_column_and_a_live_only_field_leaves_the_final_table() {
+        let fields: &'static [Field] = Box::leak(Box::new([
+            grouped("a", None, true),
+            grouped("resize", Some("moves"), true),
+            grouped("buffer", Some("moves"), true),
+            grouped("swap", Some("moves"), true),
+            grouped("step", None, false),
+            grouped("x", Some("other"), true),
+            grouped("y", Some("moves"), true),
+        ]));
+        let kind = Kind { fields, ..TIMING };
+        let group = |name, fields: &[usize]| Col::Group {
+            name,
+            fields: fields.to_vec(),
+        };
+        assert_eq!(
+            columns(&kind, false),
+            [
+                Col::Field(0),
+                group("moves", &[1, 2, 3]),
+                Col::Field(4),
+                group("other", &[5]),
+                group("moves", &[6]),
+            ]
+        );
+        assert_eq!(
+            columns(&kind, true),
+            [
+                Col::Field(0),
+                group("moves", &[1, 2, 3]),
+                group("other", &[5]),
+                group("moves", &[6]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_group_cell_names_its_fields_and_leaves_zeros_out() {
+        let fields: &'static [Field] = Box::leak(Box::new([
+            grouped("resize", Some("moves"), true),
+            grouped("buffer", Some("moves"), true),
+            grouped("swap", Some("moves"), true),
+        ]));
+        let kind = Kind { fields, ..TIMING };
+        let idx = [0, 1, 2];
+        assert_eq!(
+            group_text(&kind, &idx, &[301.0, 104.0, 7.0]),
+            "resize 301 \u{b7} buffer 104 \u{b7} swap 7"
+        );
+        assert_eq!(
+            group_text(&kind, &idx, &[52.0, 19.0, 0.0]),
+            "resize 52 \u{b7} buffer 19"
+        );
+        assert_eq!(group_text(&kind, &idx, &[0.0, 0.0, -0.0]), "");
+        assert_eq!(
+            group_text(&kind, &idx, &[0.0, f64::NAN, 1500.0]),
+            "buffer \u{2014} \u{b7} swap 1 500"
+        );
+    }
+
+    #[test]
     fn violators_down_is_good() {
         assert_eq!(delta(&FIELDS[2], 9.0, 3.0), ('▼', Tone::Good));
         assert_eq!(delta(&FIELDS[2], 3.0, 9.0), ('▲', Tone::Bad));
@@ -643,6 +779,9 @@ mod tests {
         assert_eq!(d.labels.len(), MAX_FIELDS);
         assert!(d.labels.iter().all(|s| s.chars().count() == 32));
         assert_eq!(d.labels[1], format!("1{}", "x".repeat(31)));
+        let mut l = LoopView::new(&TIMING);
+        l.set_detail(0, Vec::new(), vec![1.0; 40]);
+        assert_eq!(l.detail.unwrap().values.len(), MAX_FIELDS, "values too");
     }
 
     #[test]
