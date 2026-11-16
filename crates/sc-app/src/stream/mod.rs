@@ -24,11 +24,13 @@
 //! arrival order and may differ between listeners; an open still comes before the spans and
 //! events inside it. A listener must not emit spans or events of the run itself.
 //!
-//! Determinism: the loops of one step run one at a time. A loop sends one row per iteration
-//! at its serial point and ends with its stop, and the serial points of different loops do not
-//! overlap. Each loop of a step gets a number when its first row (or its stop) arrives;
-//! `take_rows` sorts by loop number, iteration and arrival. The record order does not depend on
-//! the thread count only under this rule. A stop takes the loop number and
+//! Determinism: every row and stop of a step is sent from a serial point, in program order.
+//! Serial loops may nest: an inner loop runs inside an iteration of the outer one. Each loop of
+//! a step (one per kind at a time) gets a number when its first row (or its stop) arrives;
+//! `take_rows` sorts by loop number, iteration and arrival, so the record groups the rows of
+//! each loop. With an inner loop that ends before the outer row of its iteration: inner loop 1,
+//! then the rows and the stop of the outer loop, then inner loops 2 and on. The record order
+//! does not depend on the thread count only under this rule. A stop takes the loop number and
 //! the largest iteration of its loop, so it sorts after the rows of that loop, and the next
 //! loop of the kind starts a new number.
 
@@ -590,6 +592,11 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for RunLayer {
         let Some(tag) = span.extensions().get::<Tag>().cloned() else {
             return;
         };
+        // Only rows and stops go to the record; the other events are for listeners, so
+        // without one the fields are not even read.
+        if target != "sc::row" && !tag.run.listening() {
+            return;
+        }
         let mut f = Fields::default();
         event.record(&mut f);
         let run = &tag.run;

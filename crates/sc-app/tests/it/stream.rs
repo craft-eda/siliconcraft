@@ -150,6 +150,51 @@ impl Command<Ctx> for TwoLoops {
     }
 }
 
+/// The kind of the inner loop of `t.nested`.
+static INNER: Kind = Kind {
+    name: "test.inner",
+    fields: &[F, F],
+    headline: &["x"],
+    cadence: Cadence {
+        every: 1,
+        headline_change: None,
+    },
+    stops: &[Stop {
+        code: "done",
+        text: "done",
+        class: StopClass::Reached,
+    }],
+    detail: Detail::None,
+    target: None,
+};
+
+/// An outer loop of the kind of `t.rows` with an inner loop of another kind in each of its
+/// two iterations. The inner loop runs, then the outer iteration sends its row: inner rows 0
+/// and 1 and stop, outer row 0, inner rows 0 and 1 and stop, outer row 1, outer stop.
+struct Nested;
+
+impl Command<Ctx> for Nested {
+    type Params = NoParams;
+    type Output = ();
+
+    fn meta(&self) -> CommandMeta {
+        meta("t.nested", &[])
+    }
+
+    fn run(&self, ctx: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
+        let live = &ctx.env.live;
+        for outer in 0..2 {
+            for iter in 0..2 {
+                live.row(&INNER, iter, None, &[f64::from(iter), 1.0]);
+            }
+            live.stop(&INNER, "done");
+            live.row(&ROWS, outer, None, &[f64::from(outer), 2.0]);
+        }
+        live.stop(&ROWS, "done");
+        Ok(())
+    }
+}
+
 /// Does nothing.
 struct Noop;
 
@@ -367,6 +412,7 @@ fn registry() -> Arc<sc_app::Registry> {
         r.add(Box::new(Rows));
         r.add(Box::new(Bad));
         r.add(Box::new(TwoLoops));
+        r.add(Box::new(Nested));
         r.add(Box::new(Noop));
         r.add(Box::new(Count));
         r.add(Box::new(Tasks));
@@ -761,6 +807,41 @@ fn two_loops_of_one_kind_keep_their_rows_and_stops_apart() {
             "row 1",
             "stop done",
             "step_end"
+        ]
+    );
+}
+
+#[test]
+fn nested_loops_are_grouped_by_loop_in_the_record() {
+    let events = record_flow(&flow_of(&[("s1", "t.nested", "")]), false, 1).0;
+    let got: Vec<String> = String::from_utf8(events)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .filter(|v| v["step"] == "s1")
+        .filter_map(|v| {
+            let kind = v["row_kind"].as_str().unwrap_or("").to_owned();
+            match v["kind"].as_str().unwrap() {
+                "row" => Some(format!("{kind} row {}", v["iter"])),
+                "stop" => Some(format!("{} stop", v["row_kind"].as_str().unwrap_or("?"))),
+                _ => None,
+            }
+        })
+        .collect();
+    // The inner loop that ends first has the first loop number, the outer loop gets its number
+    // at its first row, the second inner loop is numbered after it.
+    assert_eq!(
+        got,
+        [
+            "test.inner row 0",
+            "test.inner row 1",
+            "test.inner stop",
+            "test.rows row 0",
+            "test.rows row 1",
+            "test.rows stop",
+            "test.inner row 0",
+            "test.inner row 1",
+            "test.inner stop",
         ]
     );
 }

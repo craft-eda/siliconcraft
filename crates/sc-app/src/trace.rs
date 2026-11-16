@@ -17,7 +17,7 @@ use std::sync::Mutex;
 use sc_api::diag::Diagnostic;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::Layer as _;
-use tracing_subscriber::filter::filter_fn;
+use tracing_subscriber::filter::{FilterExt as _, filter_fn};
 use tracing_subscriber::fmt::format::FmtSpan;
 use tracing_subscriber::layer::SubscriberExt;
 
@@ -55,6 +55,19 @@ pub fn parse_filter(text: &str) -> Result<EnvFilter, Diagnostic> {
     })
 }
 
+/// What the text layers (stderr, `trace.log`, the trace pane) show: the run stream is for the
+/// run record, not for text, so its row, count, detail and metric events and its unit spans
+/// are left out. Phase and step spans pass, so the nesting stays visible.
+fn text_wants(meta: &tracing::Metadata<'_>) -> bool {
+    if meta.is_span() {
+        return meta.name() != "unit";
+    }
+    !matches!(
+        meta.target(),
+        "sc::count" | "sc::row" | "sc::detail" | "sc::metric"
+    )
+}
+
 /// The subscriber for a trace `filter` (from `--trace`, or empty), the file `path` to write
 /// and `profile` (Tracy). An empty `filter` takes `env` (the value of `SC_LOG`). Without a
 /// filter or without a path there is no text layer and no file. With a text layer, `also`
@@ -73,7 +86,7 @@ fn build(
                 .with_writer(Mutex::new(w))
                 .with_ansi(false)
                 .with_span_events(FmtSpan::NEW)
-                .with_filter(parse_filter(text)?),
+                .with_filter(parse_filter(text)?.and(filter_fn(text_wants))),
         ),
         _ => None,
     };
@@ -86,7 +99,7 @@ fn build(
                     .with_writer(Mutex::new(file))
                     .with_ansi(false)
                     .with_span_events(FmtSpan::NEW)
-                    .with_filter(filter),
+                    .with_filter(filter.and(filter_fn(text_wants))),
             )
         }
         _ => None,
@@ -346,6 +359,47 @@ mod tests {
         );
     }
 
+    #[test]
+    fn text_layers_drop_run_rows_and_units_but_keep_phases() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trace.log");
+        let pane = Shared::default();
+        let s = build(
+            Some("info"),
+            Some(&path),
+            false,
+            None,
+            Some(Box::new(pane.clone())),
+        )
+        .unwrap();
+        tracing::subscriber::with_default(s, || {
+            let phase = tracing::info_span!(target: "sc::run", "phase", name = "phasemark");
+            let _p = phase.enter();
+            let unit = tracing::info_span!(target: "sc::run", "unit", key = "unitmark");
+            let _u = unit.enter();
+            tracing::info!(target: "sc::row", kind = "rowmark", iter = 1u64);
+            tracing::info!(target: "sc::count", done = 1u64, total = 2u64, tag = "countmark");
+            tracing::info!(target: "sc::detail", kind = "detailmark");
+            tracing::info!(target: "sc::metric", name = "metricmark");
+            tracing::info!(target: "tracetest", "textmark");
+        });
+        let pane_text = String::from_utf8(pane.0.lock().unwrap().clone()).unwrap();
+        let file_text = std::fs::read_to_string(&path).unwrap();
+        for text in [&pane_text, &file_text] {
+            assert!(text.contains("phasemark"), "{text}");
+            assert!(text.contains("textmark"), "{text}");
+            for gone in [
+                "unitmark",
+                "rowmark",
+                "countmark",
+                "detailmark",
+                "metricmark",
+            ] {
+                assert!(!text.contains(gone), "{gone} in {text}");
+            }
+        }
+    }
+
     #[cfg(feature = "tracy")]
     #[test]
     fn init_tracy_installs() {
@@ -386,7 +440,7 @@ pub mod tracy {
     use super::{parse_filter, resolve_filter};
     use crate::phases::PhaseLayer;
     use crate::sink::io_error;
-    use tracing_subscriber::filter::filter_fn;
+    use tracing_subscriber::filter::{FilterExt as _, filter_fn};
     use tracing_subscriber::layer::Context;
     use tracing_subscriber::registry::LookupSpan;
     use tracing_tracy::client::{Client, PlotConfiguration, PlotFormat, PlotName, Span};
@@ -629,7 +683,7 @@ pub mod tracy {
             .with_writer(Swap(Arc::clone(&sinks)))
             .with_ansi(false)
             .with_span_events(FmtSpan::NEW)
-            .with_filter(filter);
+            .with_filter(filter.and(filter_fn(super::text_wants)));
         let (zones, rest) = layers();
         let phases = PhaseLayer::global().with_filter(filter_fn(crate::phases::wants));
         let registry = tracing_subscriber::registry()
