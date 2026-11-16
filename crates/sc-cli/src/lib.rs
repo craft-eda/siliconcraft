@@ -7,6 +7,7 @@
 pub mod args;
 mod fold;
 mod highlight;
+pub mod loopview;
 pub mod plain;
 mod run;
 mod serve;

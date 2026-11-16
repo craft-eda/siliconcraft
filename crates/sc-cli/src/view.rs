@@ -11,12 +11,18 @@
 //! A unit is listed under the phase it names. A unit whose phase was never seen (a reader
 //! that joined mid-run, a cut file) is ignored: it is not listed and its close is a no-op.
 //! The bar counts do not depend on it.
+//!
+//! Rows, stops and details of loops go to [`crate::loopview::Loops`] in the running step; the
+//! innermost open loop owns the frame. A row of a kind the view does not know (not in
+//! `sc_api::progress::KINDS`, not given to [`View::with_kinds`]) is ignored.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::fold::Fold;
+use crate::loopview::{Loops, Row};
 use sc_api::diag::{Diagnostic, Severity};
 use sc_api::event::{Event, EventBody, StepStatus};
+use sc_api::progress::Kind;
 use sc_app::Registry;
 use sc_app::stream::{SpanKind, StreamEvent};
 
@@ -159,6 +165,8 @@ pub struct RunningStep {
     pub phases_dropped: u64,
     /// The open units, per phase.
     pub units: Vec<RunningUnits>,
+    /// The loops of the step. The innermost open one owns the frame ([`Loops::frame`]).
+    pub loops: Loops,
 }
 
 /// An open span the view follows.
@@ -236,6 +244,8 @@ pub struct View {
     spans: BTreeMap<u64, Span>,
     /// The ids of the open phases, outermost first.
     open_phases: Vec<u64>,
+    /// Kinds of loop rows beyond `sc_api::progress::KINDS`.
+    kinds: Vec<&'static Kind>,
 }
 
 fn clip(s: &str) -> String {
@@ -277,7 +287,25 @@ impl View {
             begun: 0,
             spans: BTreeMap::new(),
             open_phases: Vec::new(),
+            kinds: Vec::new(),
         }
+    }
+
+    /// Also reads rows of these kinds, besides those of `sc_api::progress::KINDS`. A row of
+    /// a kind that is in neither is ignored.
+    #[must_use]
+    pub fn with_kinds(mut self, kinds: &[&'static Kind]) -> View {
+        self.kinds.extend_from_slice(kinds);
+        self
+    }
+
+    /// The kind of rows with this name, if the view knows it.
+    fn kind_of(&self, name: &str) -> Option<&'static Kind> {
+        self.kinds
+            .iter()
+            .find(|k| k.name == name)
+            .copied()
+            .or_else(|| sc_api::progress::kind(name))
     }
 
     /// Adds the header row.
@@ -348,8 +376,8 @@ impl View {
         self.status.bad_events = n;
     }
 
-    /// Takes one event of the stream. Rows, stops, details and work samples are not drawn
-    /// here; the end of a step comes from the record.
+    /// Takes one event of the stream. Work samples are not drawn here; the end of a step
+    /// comes from the record.
     pub fn live(&mut self, e: &StreamEvent, t_ms: u64) {
         match e {
             StreamEvent::StepBegin { step, command } => self.begin(step, command, t_ms, true),
@@ -369,13 +397,16 @@ impl View {
                 }
             }
             StreamEvent::Count {
-                step, done, total, ..
+                step,
+                span,
+                done,
+                total,
             } => {
-                // A count names no span, so it belongs to the innermost phase still open
-                // (the last one opened); the loops of a step run one phase at a time.
-                let unit = self
-                    .open_phases
-                    .last()
+                // A count names its phase. Without one it belongs to the innermost phase
+                // still open (the last one opened).
+                let unit = span
+                    .as_ref()
+                    .or_else(|| self.open_phases.last())
                     .and_then(|id| match self.spans.get(id) {
                         Some(Span::Phase { unit, .. }) => Some(unit.clone()),
                         _ => None,
@@ -393,11 +424,10 @@ impl View {
                     });
                 }
             }
-            StreamEvent::Row { .. }
-            | StreamEvent::Stop { .. }
-            | StreamEvent::Detail { .. }
-            | StreamEvent::Work { .. }
-            | StreamEvent::StepEnd { .. } => {}
+            StreamEvent::Row { .. } | StreamEvent::Stop { .. } | StreamEvent::Detail { .. } => {
+                self.loop_event(e);
+            }
+            StreamEvent::Work { .. } | StreamEvent::StepEnd { .. } => {}
             StreamEvent::Metric(m) => {
                 let Some((s, st)) = &mut self.cur else { return };
                 let step = clip(&m.step);
@@ -434,6 +464,57 @@ impl View {
                 }
                 self.refresh_status(t_ms);
             }
+        }
+    }
+
+    /// A row, stop or detail of a loop of the running step. A kind or stop the view does not
+    /// know is ignored.
+    fn loop_event(&mut self, e: &StreamEvent) {
+        match e {
+            StreamEvent::Row {
+                step,
+                kind,
+                iter,
+                limit,
+                values,
+            } => {
+                let Some(kind) = self.kind_of(kind) else {
+                    return;
+                };
+                if let Some(r) = self.running.as_mut().filter(|r| r.step == clip(step)) {
+                    let row = Row {
+                        iter: *iter,
+                        values: values.clone(),
+                    };
+                    r.loops.row(kind, row, *limit);
+                }
+            }
+            StreamEvent::Stop { step, kind, code } => {
+                let Some(kind) = self.kind_of(kind) else {
+                    return;
+                };
+                let Some(stop) = kind.stops.iter().find(|s| s.code == code) else {
+                    return;
+                };
+                if let Some(r) = self.running.as_mut().filter(|r| r.step == clip(step)) {
+                    r.loops.stop(kind, stop);
+                }
+            }
+            StreamEvent::Detail {
+                step,
+                kind,
+                iter,
+                values,
+                ..
+            } => {
+                let Some(kind) = self.kind_of(kind) else {
+                    return;
+                };
+                if let Some(r) = self.running.as_mut().filter(|r| r.step == clip(step)) {
+                    r.loops.detail(kind, *iter, values.clone());
+                }
+            }
+            _ => {}
         }
     }
 
@@ -670,6 +751,7 @@ impl View {
             progress: None,
             phases_dropped: 0,
             units: Vec::new(),
+            loops: Loops::default(),
         });
         self.spans.clear();
         self.open_phases.clear();
@@ -1519,5 +1601,160 @@ mod tests {
         let h = v.take_history();
         assert!(matches!(&h[0], HistoryItem::Header { threads: 4, .. }));
         assert!(matches!(&h[1], HistoryItem::Typed(t) if t.chars().count() == MAX_TEXT + 3));
+    }
+
+    const WNS: sc_api::progress::Field = sc_api::progress::Field {
+        name: "wns",
+        label: "WNS",
+        unit: "ps",
+        shown_unit: "ps",
+        scale: 1.0,
+        good: sc_api::progress::Good::Up,
+        bad_if_below: Some(0.0),
+        bad_if_above: None,
+        decimals: 1,
+    };
+    const STOPS: [sc_api::progress::Stop; 1] = [sc_api::progress::Stop {
+        code: "met",
+        text: "met",
+        class: sc_api::progress::StopClass::Reached,
+    }];
+    const fn kind(name: &'static str) -> Kind {
+        Kind {
+            name,
+            fields: &[WNS],
+            headline: &["wns"],
+            cadence: sc_api::progress::Cadence {
+                every: 1,
+                headline_change: None,
+            },
+            stops: &STOPS,
+            detail: sc_api::progress::Detail::None,
+            target: None,
+        }
+    }
+    static OUTER: Kind = kind("test.outer");
+    static INNER: Kind = kind("test.inner");
+
+    fn lrow(kind: &str, iter: u32, v: f64) -> StreamEvent {
+        StreamEvent::Row {
+            step: "s1".into(),
+            kind: kind.into(),
+            iter,
+            limit: Some(9),
+            values: vec![v],
+        }
+    }
+
+    fn lstop(kind: &str, code: &str) -> StreamEvent {
+        StreamEvent::Stop {
+            step: "s1".into(),
+            kind: kind.into(),
+            code: code.into(),
+        }
+    }
+
+    fn frame(v: &View) -> Option<(&'static str, usize)> {
+        v.running()
+            .unwrap()
+            .loops
+            .frame()
+            .map(|l| (l.kind.name, l.newest.len()))
+    }
+
+    #[test]
+    fn a_count_names_its_phase() {
+        let mut v = view();
+        v.live(&lbegin("s1"), 0);
+        v.live(&phase_unit("s1", 9, "modules"), 1);
+        v.live(&phase_unit("s1", 10, "nets"), 2);
+        let count = |span| StreamEvent::Count {
+            step: "s1".into(),
+            span,
+            done: 1,
+            total: 2,
+        };
+        v.live(&count(Some(9)), 3);
+        assert_eq!(
+            v.running().unwrap().progress.as_ref().unwrap().unit,
+            "modules",
+            "the named phase, not the innermost"
+        );
+        v.live(&count(Some(10)), 4);
+        assert_eq!(v.running().unwrap().progress.as_ref().unwrap().unit, "nets");
+        v.live(&count(None), 5);
+        assert_eq!(
+            v.running().unwrap().progress.as_ref().unwrap().unit,
+            "nets",
+            "no span: the innermost open phase"
+        );
+    }
+
+    #[test]
+    fn the_inner_open_loop_owns_the_frame() {
+        let mut v = view().with_kinds(&[&OUTER, &INNER]);
+        v.live(&lbegin("s1"), 0);
+        assert_eq!(frame(&v), None);
+        v.live(&lrow("test.outer", 0, 1.0), 1);
+        v.live(&lrow("test.inner", 0, 2.0), 2);
+        v.live(&lrow("test.inner", 1, 3.0), 3);
+        assert_eq!(frame(&v), Some(("test.inner", 2)));
+        v.live(&lstop("test.inner", "met"), 4);
+        assert_eq!(frame(&v), Some(("test.outer", 1)), "back to the outer loop");
+        let l = &v.running().unwrap().loops;
+        assert_eq!(l.all()[1].stop.map(|s| s.code), Some("met"));
+        assert_eq!(l.all()[1].limit, Some(9));
+    }
+
+    #[test]
+    fn an_unknown_kind_or_stop_is_ignored() {
+        let mut v = view().with_kinds(&[&OUTER]);
+        v.live(&lbegin("s1"), 0);
+        v.live(&lrow("test.nobody", 0, 1.0), 1);
+        v.live(&lstop("test.nobody", "met"), 1);
+        v.live(&lstop("test.outer", "nope"), 1);
+        v.live(
+            &StreamEvent::Detail {
+                step: "s1".into(),
+                kind: "test.nobody".into(),
+                iter: 0,
+                labels: Vec::new(),
+                values: vec![1.0],
+            },
+            1,
+        );
+        assert_eq!(v.running().unwrap().loops.all().len(), 0);
+        let mut plain = view();
+        plain.live(&lbegin("s1"), 0);
+        plain.live(&lrow("test.outer", 0, 1.0), 1);
+        assert!(
+            plain.running().unwrap().loops.all().is_empty(),
+            "not given to the view"
+        );
+    }
+
+    #[test]
+    fn a_loop_keeps_the_newest_detail_and_a_new_step_clears_the_loops() {
+        let mut v = view().with_kinds(&[&OUTER]);
+        v.live(&lbegin("s1"), 0);
+        v.live(&lrow("test.outer", 0, 1.0), 1);
+        for i in 0..3 {
+            v.live(
+                &StreamEvent::Detail {
+                    step: "s1".into(),
+                    kind: "test.outer".into(),
+                    iter: i,
+                    labels: Vec::new(),
+                    values: vec![f64::from(i)],
+                },
+                2,
+            );
+        }
+        let d = v.running().unwrap().loops.frame().unwrap().detail.clone();
+        assert_eq!(d, Some((2, vec![2.0])));
+        v.live(&StreamEvent::StepEnd { step: "s1".into() }, 3);
+        v.record(&end("s1"), 3);
+        v.live(&lbegin("s2"), 4);
+        assert_eq!(v.running().unwrap().loops.all().len(), 0);
     }
 }

@@ -1,0 +1,596 @@
+//! The view model of a running loop: rows, chart buckets, deltas, tones and the cadence of the
+//! final table. No terminal code; the terminal view draws it.
+//!
+//! A loop is the rows of one [`Kind`] between its first row and its stop. [`Loops`] holds the
+//! loops of the running step in the order they opened. An open loop is a loop that has sent a
+//! row and no stop since; the innermost open loop (the one opened last that is still open) owns
+//! the frame ([`Loops::frame`]). When it stops, the frame goes back to the outer loop.
+//!
+//! Bounds: a loop keeps its first row and the newest [`MAX_ROWS`] rows, one [`Buckets`] per
+//! field of at most [`CHART_BUCKETS`] buckets, and the newest detail. [`Loops`] holds at most
+//! [`MAX_LOOPS`] loops; a new loop first replaces the oldest stopped one, and is dropped when
+//! all are open. Every row also goes to the record, so [`final_rows`] picks from the rows it is
+//! given (the first and the newest window), not from the whole loop.
+
+use std::collections::VecDeque;
+
+use sc_api::progress::{Field, Good, Kind, Stop};
+
+/// The most buckets of a chart series. Buckets merge in pairs when full.
+pub const CHART_BUCKETS: usize = 256;
+/// The most newest rows a loop keeps, besides its first row.
+pub const MAX_ROWS: usize = 64;
+/// The most rows of the final table.
+pub const FINAL_ROWS: usize = 10;
+/// The most loops held for one step.
+pub const MAX_LOOPS: usize = 16;
+
+/// One row of a loop: the iteration and one value per field of the kind.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Row {
+    /// The iteration.
+    pub iter: u32,
+    /// One value per field of the kind.
+    pub values: Vec<f64>,
+}
+
+/// How a value or a change reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    /// Better, or inside its bounds.
+    Good,
+    /// Worse, or outside its bounds.
+    Bad,
+    /// No direction.
+    Neutral,
+}
+
+/// A bucket: the iterations and the range of the values it covers.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Bucket {
+    first: u32,
+    last: u32,
+    min: f64,
+    max: f64,
+    n: u64,
+}
+
+/// A chart series of at most [`CHART_BUCKETS`] buckets. Each bucket covers the same number of
+/// values; when the series is full, buckets merge in pairs and the width doubles. A bucket keeps
+/// the minimum and the maximum of its values, so a spike stays. Memory is fixed by the bound.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Buckets {
+    buckets: Vec<Bucket>,
+    /// Values per bucket; 0 until the first value.
+    width: u64,
+}
+
+impl Buckets {
+    /// Adds the value of iteration `iter`. A value that is not finite is ignored.
+    pub fn push(&mut self, iter: u32, v: f64) {
+        if !v.is_finite() {
+            return;
+        }
+        if self.width == 0 {
+            self.width = 1;
+        }
+        if let Some(b) = self.buckets.last_mut()
+            && b.n < self.width
+        {
+            b.last = iter;
+            b.min = b.min.min(v);
+            b.max = b.max.max(v);
+            b.n += 1;
+            return;
+        }
+        if self.buckets.len() == CHART_BUCKETS {
+            self.merge();
+        }
+        self.buckets.push(Bucket {
+            first: iter,
+            last: iter,
+            min: v,
+            max: v,
+            n: 1,
+        });
+    }
+
+    /// Merges neighbours in pairs; the width doubles.
+    fn merge(&mut self) {
+        let merged = self
+            .buckets
+            .chunks(2)
+            .map(|c| {
+                let mut b = c[0];
+                if let Some(d) = c.get(1) {
+                    b.last = d.last;
+                    b.min = b.min.min(d.min);
+                    b.max = b.max.max(d.max);
+                    b.n += d.n;
+                }
+                b
+            })
+            .collect();
+        self.buckets = merged;
+        self.width *= 2;
+    }
+
+    /// The buckets as (x, min, max), x being the middle iteration of the bucket.
+    #[must_use]
+    pub fn points(&self) -> Vec<(f64, f64, f64)> {
+        self.buckets
+            .iter()
+            .map(|b| {
+                (
+                    f64::from(b.first) / 2.0 + f64::from(b.last) / 2.0,
+                    b.min,
+                    b.max,
+                )
+            })
+            .collect()
+    }
+}
+
+/// The view of one loop.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoopView {
+    /// The kind of the rows.
+    pub kind: &'static Kind,
+    /// The first row.
+    pub first: Option<Row>,
+    /// The newest [`MAX_ROWS`] rows.
+    pub newest: VecDeque<Row>,
+    /// One series per field.
+    pub series: Vec<Buckets>,
+    /// The most iterations, as the newest row says.
+    pub limit: Option<u32>,
+    /// How the loop stopped, `None` while it is open.
+    pub stop: Option<&'static Stop>,
+    /// The newest detail: its iteration and values.
+    pub detail: Option<(u32, Vec<f64>)>,
+}
+
+impl LoopView {
+    /// An empty loop of this kind.
+    #[must_use]
+    pub fn new(kind: &'static Kind) -> LoopView {
+        LoopView {
+            kind,
+            first: None,
+            newest: VecDeque::new(),
+            series: vec![Buckets::default(); kind.fields.len()],
+            limit: None,
+            stop: None,
+            detail: None,
+        }
+    }
+
+    /// Adds a row. The caller checks that it has one value per field.
+    pub fn push(&mut self, row: Row, limit: Option<u32>) {
+        for (s, v) in self.series.iter_mut().zip(&row.values) {
+            s.push(row.iter, *v);
+        }
+        if self.first.is_none() {
+            self.first = Some(row.clone());
+        }
+        if self.newest.len() == MAX_ROWS {
+            self.newest.pop_front();
+        }
+        self.newest.push_back(row);
+        self.limit = limit;
+    }
+
+    /// Keeps this detail in place of the older one.
+    pub fn set_detail(&mut self, iter: u32, values: Vec<f64>) {
+        self.detail = Some((iter, values));
+    }
+}
+
+/// The loops of the running step, in the order they opened.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Loops {
+    loops: Vec<LoopView>,
+}
+
+impl Loops {
+    /// Every held loop, oldest first.
+    #[must_use]
+    pub fn all(&self) -> &[LoopView] {
+        &self.loops
+    }
+
+    /// The innermost open loop: the one opened last that has no stop.
+    #[must_use]
+    pub fn frame(&self) -> Option<&LoopView> {
+        self.loops.iter().rev().find(|l| l.stop.is_none())
+    }
+
+    /// The open loop of this kind, if any.
+    fn open_mut(&mut self, kind: &Kind) -> Option<&mut LoopView> {
+        self.loops
+            .iter_mut()
+            .rev()
+            .find(|l| l.stop.is_none() && l.kind.name == kind.name)
+    }
+
+    /// Opens a loop of this kind, replacing the oldest stopped loop when full.
+    fn open(&mut self, kind: &'static Kind) -> Option<&mut LoopView> {
+        if self.loops.len() == MAX_LOOPS {
+            let i = self.loops.iter().position(|l| l.stop.is_some())?;
+            self.loops.remove(i);
+        }
+        self.loops.push(LoopView::new(kind));
+        self.loops.last_mut()
+    }
+
+    /// A row of `kind`. It starts a loop when none of the kind is open. A row without one value
+    /// per field is ignored.
+    pub fn row(&mut self, kind: &'static Kind, row: Row, limit: Option<u32>) {
+        if row.values.len() != kind.fields.len() {
+            return;
+        }
+        if self.open_mut(kind).is_none() && self.open(kind).is_none() {
+            return;
+        }
+        if let Some(l) = self.open_mut(kind) {
+            l.push(row, limit);
+        }
+    }
+
+    /// The stop of the open loop of `kind`. A stop with no open loop of its kind is a loop of no
+    /// rows that is already stopped.
+    pub fn stop(&mut self, kind: &'static Kind, stop: &'static Stop) {
+        if let Some(l) = self.open_mut(kind) {
+            l.stop = Some(stop);
+        } else if let Some(l) = self.open(kind) {
+            l.stop = Some(stop);
+        }
+    }
+
+    /// The detail of the open loop of `kind`; with no open loop it is dropped.
+    pub fn detail(&mut self, kind: &Kind, iter: u32, values: Vec<f64>) {
+        if let Some(l) = self.open_mut(kind) {
+            l.set_detail(iter, values);
+        }
+    }
+}
+
+/// The arrow and the tone of a change of `field` from `prev` to `now`: `▲` or `▼`, or a space
+/// when the value did not change. The tone follows the direction in which the field improves.
+#[must_use]
+pub fn delta(field: &Field, prev: f64, now: f64) -> (char, Tone) {
+    let up = if now > prev {
+        true
+    } else if now < prev {
+        false
+    } else {
+        return (' ', Tone::Neutral);
+    };
+    let arrow = if up { '▲' } else { '▼' };
+    let tone = match (field.good, up) {
+        (Good::Up, true) | (Good::Down, false) => Tone::Good,
+        (Good::Up, false) | (Good::Down, true) => Tone::Bad,
+        (Good::Neutral, _) => Tone::Neutral,
+    };
+    (arrow, tone)
+}
+
+/// The tone of a value: bad past a bound of the field, good inside the bounds of a field that
+/// has one, else neutral.
+#[must_use]
+pub fn value_tone(field: &Field, v: f64) -> Tone {
+    let bad =
+        field.bad_if_below.is_some_and(|b| v < b) || field.bad_if_above.is_some_and(|b| v > b);
+    if bad {
+        Tone::Bad
+    } else if field.bad_if_below.is_some() || field.bad_if_above.is_some() {
+        Tone::Good
+    } else {
+        Tone::Neutral
+    }
+}
+
+/// The rows of the final table, picked from `all` (the rows the view holds): the first, the last,
+/// every `cadence.every`-th iteration, and a row where a headline field moved by
+/// `headline_change` since the last chosen row. More than [`FINAL_ROWS`] are thinned evenly,
+/// keeping the first and the last.
+#[must_use]
+pub fn final_rows<'a>(kind: &Kind, all: &'a [Row]) -> Vec<&'a Row> {
+    let heads: Vec<usize> = kind
+        .headline
+        .iter()
+        .filter_map(|h| kind.fields.iter().position(|f| f.name == *h))
+        .collect();
+    let every = kind.cadence.every;
+    let mut chosen: Vec<&Row> = Vec::new();
+    for (i, r) in all.iter().enumerate() {
+        let moved = match (kind.cadence.headline_change, chosen.last()) {
+            (Some(c), Some(last)) => heads.iter().any(|&h| {
+                matches!((r.values.get(h), last.values.get(h)), (Some(a), Some(b)) if (a - b).abs() >= c)
+            }),
+            _ => false,
+        };
+        if i == 0 || i + 1 == all.len() || (every > 0 && r.iter % every == 0) || moved {
+            chosen.push(r);
+        }
+    }
+    let n = chosen.len();
+    if n <= FINAL_ROWS {
+        return chosen;
+    }
+    (0..FINAL_ROWS)
+        .map(|j| chosen[j * (n - 1) / (FINAL_ROWS - 1)])
+        .collect()
+}
+
+/// The height of the live frame: the content height, at most a third of the screen, at most 24
+/// and at least 8 rows (8 wins on a small screen).
+#[must_use]
+pub fn frame_height(content: u16, screen_rows: u16) -> u16 {
+    content.min(screen_rows / 3).clamp(8, 24)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sc_api::progress::{Cadence, Detail, StopClass};
+
+    const fn field(name: &'static str, good: Good, below: Option<f64>) -> Field {
+        Field {
+            name,
+            label: name,
+            unit: "ps",
+            shown_unit: "ps",
+            scale: 1.0,
+            good,
+            bad_if_below: below,
+            bad_if_above: None,
+            decimals: 1,
+        }
+    }
+
+    static FIELDS: [Field; 3] = [
+        field("wns", Good::Up, Some(0.0)),
+        field("area", Good::Neutral, None),
+        field("violators", Good::Down, None),
+    ];
+    static STOPS: [Stop; 1] = [Stop {
+        code: "met",
+        text: "met",
+        class: StopClass::Reached,
+    }];
+    static TIMING: Kind = Kind {
+        name: "test.timing",
+        fields: &FIELDS,
+        headline: &["wns"],
+        cadence: Cadence {
+            every: 5,
+            headline_change: Some(10.0),
+        },
+        stops: &STOPS,
+        detail: Detail::None,
+        target: None,
+    };
+    static OUTER: Kind = Kind {
+        name: "test.outer",
+        fields: &FIELDS,
+        headline: &["wns"],
+        cadence: Cadence {
+            every: 5,
+            headline_change: None,
+        },
+        stops: &STOPS,
+        detail: Detail::None,
+        target: None,
+    };
+
+    fn row(iter: u32) -> Row {
+        Row {
+            iter,
+            values: vec![f64::from(iter), 100.0, 3.0],
+        }
+    }
+
+    #[test]
+    fn one_iteration_is_first_and_newest() {
+        let mut l = LoopView::new(&TIMING);
+        l.push(row(0), Some(10));
+        assert_eq!(l.first, Some(row(0)));
+        assert_eq!(l.newest.iter().cloned().collect::<Vec<_>>(), vec![row(0)]);
+        assert_eq!(l.limit, Some(10));
+        assert_eq!(l.series.len(), 3);
+        assert_eq!(l.series[0].points(), vec![(0.0, 0.0, 0.0)]);
+    }
+
+    #[test]
+    fn thousands_of_rows_keep_first_and_newest_window() {
+        let mut l = LoopView::new(&TIMING);
+        for i in 0..5000 {
+            l.push(row(i), None);
+        }
+        assert_eq!(l.first, Some(row(0)));
+        assert_eq!(l.newest.len(), MAX_ROWS);
+        assert_eq!(l.newest.front().unwrap().iter, 5000 - 64);
+        assert_eq!(l.newest.back().unwrap().iter, 4999);
+        assert!(l.series.iter().all(|s| s.points().len() <= CHART_BUCKETS));
+    }
+
+    #[test]
+    fn buckets_keep_a_spike() {
+        let mut b = Buckets::default();
+        for i in 0..10_000u32 {
+            b.push(i, if i == 4321 { 1.0e6 } else { 1.0 });
+        }
+        let p = b.points();
+        let spike: Vec<_> = p
+            .iter()
+            .filter(|(_, _, max)| (*max - 1.0e6).abs() < 1.0)
+            .collect();
+        assert_eq!(spike.len(), 1);
+        assert!(
+            (spike[0].1 - 1.0).abs() < 1e-9,
+            "the min of the bucket is kept too"
+        );
+        assert!(p.iter().all(|(_, min, _)| (*min - 1.0).abs() < 1e-9));
+    }
+
+    #[test]
+    fn buckets_never_exceed_the_bound() {
+        let mut b = Buckets::default();
+        for i in 0..100_000u32 {
+            b.push(i, f64::from(i % 7));
+            if i % 1000 == 0 {
+                assert!(b.points().len() <= CHART_BUCKETS);
+            }
+        }
+        let p = b.points();
+        assert!(
+            p.len() <= CHART_BUCKETS && p.len() > CHART_BUCKETS / 2,
+            "{}",
+            p.len()
+        );
+        assert!(p.windows(2).all(|w| w[0].0 < w[1].0), "x increases");
+        let mut small = Buckets::default();
+        for i in 0..3 {
+            small.push(i, 1.0);
+        }
+        assert_eq!(
+            small.points().len(),
+            3,
+            "below the bound each value is a bucket"
+        );
+    }
+
+    #[test]
+    fn wns_up_is_good_area_up_is_neutral() {
+        assert_eq!(delta(&FIELDS[0], -5.0, -2.0), ('▲', Tone::Good));
+        assert_eq!(delta(&FIELDS[0], -2.0, -5.0), ('▼', Tone::Bad));
+        assert_eq!(delta(&FIELDS[1], 100.0, 120.0), ('▲', Tone::Neutral));
+        assert_eq!(delta(&FIELDS[1], 100.0, 90.0), ('▼', Tone::Neutral));
+        assert_eq!(delta(&FIELDS[0], 1.0, 1.0), (' ', Tone::Neutral));
+    }
+
+    #[test]
+    fn violators_down_is_good() {
+        assert_eq!(delta(&FIELDS[2], 9.0, 3.0), ('▼', Tone::Good));
+        assert_eq!(delta(&FIELDS[2], 3.0, 9.0), ('▲', Tone::Bad));
+    }
+
+    #[test]
+    fn slack_below_zero_is_bad() {
+        assert_eq!(value_tone(&FIELDS[0], -0.1), Tone::Bad);
+        assert_eq!(value_tone(&FIELDS[0], 0.0), Tone::Good);
+        assert_eq!(value_tone(&FIELDS[1], -1.0e9), Tone::Neutral);
+        let mut above = FIELDS[2];
+        above.bad_if_above = Some(0.0);
+        assert_eq!(value_tone(&above, 1.0), Tone::Bad);
+        assert_eq!(value_tone(&above, 0.0), Tone::Good);
+    }
+
+    #[test]
+    fn final_rows_have_first_and_last_and_at_most_ten() {
+        let all: Vec<Row> = (0..100).map(row).collect();
+        let kind = Kind {
+            cadence: Cadence {
+                every: 5,
+                headline_change: None,
+            },
+            ..TIMING
+        };
+        let picked: Vec<u32> = final_rows(&kind, &all).iter().map(|r| r.iter).collect();
+        assert_eq!(picked.len(), FINAL_ROWS);
+        assert_eq!(picked[0], 0);
+        assert_eq!(*picked.last().unwrap(), 99);
+        assert!(picked.windows(2).all(|w| w[0] < w[1]));
+        let few: Vec<Row> = (0..7).map(row).collect();
+        let picked: Vec<u32> = final_rows(&kind, &few).iter().map(|r| r.iter).collect();
+        assert_eq!(picked, [0, 5, 6], "first, every 5th, last");
+        assert_eq!(final_rows(&kind, &[]).len(), 0);
+    }
+
+    #[test]
+    fn final_rows_take_a_headline_move() {
+        // wns is the headline; iter 0..8 climbs by 1, then jumps by 20 at iter 3.
+        let all: Vec<Row> = [0.0, 1.0, 2.0, 22.0, 23.0, 24.0, 25.0, 26.0]
+            .iter()
+            .zip(0u32..)
+            .map(|(w, i)| Row {
+                iter: i + 1,
+                values: vec![*w, 0.0, 0.0],
+            })
+            .collect();
+        let picked: Vec<u32> = final_rows(&TIMING, &all).iter().map(|r| r.iter).collect();
+        assert_eq!(picked, [1, 4, 5, 8], "first, the jump, every 5th, last");
+    }
+
+    #[test]
+    fn frame_height_is_a_third_between_8_and_24() {
+        assert_eq!(frame_height(3, 60), 8, "at least 8");
+        assert_eq!(frame_height(30, 90), 24, "at most 24");
+        assert_eq!(frame_height(30, 45), 15, "at most a third of the screen");
+        assert_eq!(frame_height(12, 60), 12, "the content when it fits");
+        assert_eq!(frame_height(12, 10), 8, "8 wins on a small screen");
+        assert_eq!(frame_height(0, 0), 8);
+    }
+
+    #[test]
+    fn a_loop_keeps_only_the_newest_detail() {
+        let mut l = LoopView::new(&TIMING);
+        l.set_detail(1, vec![1.0]);
+        l.set_detail(2, vec![2.0, 3.0]);
+        assert_eq!(l.detail, Some((2, vec![2.0, 3.0])));
+    }
+
+    #[test]
+    fn inner_loop_owns_the_frame() {
+        let mut loops = Loops::default();
+        assert!(loops.frame().is_none());
+        loops.row(&OUTER, row(0), None);
+        loops.row(&TIMING, row(0), Some(4));
+        loops.row(&TIMING, row(1), Some(4));
+        assert_eq!(loops.frame().unwrap().kind.name, "test.timing");
+        assert_eq!(loops.frame().unwrap().newest.len(), 2);
+        loops.stop(&TIMING, &STOPS[0]);
+        assert_eq!(
+            loops.frame().unwrap().kind.name,
+            "test.outer",
+            "back to the outer"
+        );
+        loops.row(&TIMING, row(0), None);
+        assert_eq!(loops.frame().unwrap().kind.name, "test.timing");
+        assert_eq!(
+            loops.frame().unwrap().newest.len(),
+            1,
+            "a new loop of the kind"
+        );
+        loops.stop(&TIMING, &STOPS[0]);
+        loops.stop(&OUTER, &STOPS[0]);
+        assert!(loops.frame().is_none());
+        assert_eq!(loops.all().len(), 3);
+        assert_eq!(loops.all()[0].stop, Some(&STOPS[0]));
+    }
+
+    #[test]
+    fn a_bad_row_is_ignored_and_loops_are_bounded() {
+        let mut loops = Loops::default();
+        loops.row(
+            &TIMING,
+            Row {
+                iter: 0,
+                values: vec![1.0],
+            },
+            None,
+        );
+        assert_eq!(loops.all().len(), 0, "a row of the wrong length");
+        let n = u32::try_from(MAX_LOOPS).unwrap() * 2;
+        for i in 0..n {
+            loops.row(&TIMING, row(i), None);
+            loops.stop(&TIMING, &STOPS[0]);
+        }
+        assert_eq!(loops.all().len(), MAX_LOOPS);
+        assert_eq!(
+            loops.all().last().unwrap().first.as_ref().unwrap().iter,
+            n - 1
+        );
+    }
+}
