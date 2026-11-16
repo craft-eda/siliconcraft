@@ -611,20 +611,23 @@ fn a_mixed_size_run_opens_its_phases_in_order() {
     assert_eq!(macros(&m).len(), 1);
     let seen = sc_api::live::testing::PhaseLog::default();
     let mut e = env();
-    e.live = sc_api::live::Live::for_step(
-        0,
-        "gp".into(),
-        "place.global",
-        &["density", "global", "mlg", "filler", "cgp"],
-        &[],
-        &[
-            ("global", "iterations"),
-            ("filler", "iterations"),
-            ("cgp", "iterations"),
-        ],
-    );
-    seen.record(|| global(&m, Init::Center, &GlobalKnobs::default(), None, &mut e))
-        .unwrap();
+    seen.record(|| {
+        // The handle is made under the recording subscriber: its spans belong to it.
+        e.live = sc_api::live::Live::for_step(
+            0,
+            "gp".into(),
+            "place.global",
+            &["density", "global", "mlg", "filler", "cgp"],
+            &[],
+            &[
+                ("global", "iterations"),
+                ("filler", "iterations"),
+                ("cgp", "iterations"),
+            ],
+        );
+        global(&m, Init::Center, &GlobalKnobs::default(), None, &mut e)
+    })
+    .unwrap();
     assert_eq!(seen.paths(), ["density", "global", "mlg", "filler", "cgp"]);
 }
 

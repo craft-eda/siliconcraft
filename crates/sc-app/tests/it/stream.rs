@@ -127,6 +127,45 @@ impl Command<Ctx> for Rows {
     }
 }
 
+/// Runs two loops of the kind of `t.rows` one after the other in one step: iterations 0 to 2
+/// and a stop, then iterations 0 and 1 and a stop.
+struct TwoLoops;
+
+impl Command<Ctx> for TwoLoops {
+    type Params = NoParams;
+    type Output = ();
+
+    fn meta(&self) -> CommandMeta {
+        meta("t.two_loops", &[])
+    }
+
+    fn run(&self, ctx: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
+        for n in [3, 2] {
+            for iter in 0..n {
+                ctx.env.live.row(&ROWS, iter, None, &[f64::from(iter), 1.0]);
+            }
+            ctx.env.live.stop(&ROWS, "done");
+        }
+        Ok(())
+    }
+}
+
+/// Does nothing.
+struct Noop;
+
+impl Command<Ctx> for Noop {
+    type Params = NoParams;
+    type Output = ();
+
+    fn meta(&self) -> CommandMeta {
+        meta("t.noop", &[])
+    }
+
+    fn run(&self, _: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
+        Ok(())
+    }
+}
+
 /// Sends a row that did not fit its kind (`bad = true`), the way `Live` does in release builds.
 struct Bad;
 
@@ -327,6 +366,8 @@ fn registry() -> Arc<sc_app::Registry> {
         r.add(Box::new(Loop));
         r.add(Box::new(Rows));
         r.add(Box::new(Bad));
+        r.add(Box::new(TwoLoops));
+        r.add(Box::new(Noop));
         r.add(Box::new(Count));
         r.add(Box::new(Tasks));
         r.add(Box::new(Rogue));
@@ -624,9 +665,15 @@ fn stream_file_has_every_event_in_arrival_order() {
         serde_json::from_str::<StreamEvent>(l).unwrap();
     }
     let events: Vec<StreamEvent> = lines.iter().map(|l| l.event.clone()).collect();
+    // Each listener has its own order; both hold the same events.
+    let sorted = |e: &[StreamEvent]| {
+        let mut v: Vec<String> = e.iter().map(|x| format!("{x:?}")).collect();
+        v.sort();
+        v
+    };
     assert_eq!(
-        events,
-        seen.events(),
+        sorted(&events),
+        sorted(&seen.events()),
         "the file holds what the listener got"
     );
     assert!(lines.windows(2).all(|w| w[0].t_ms <= w[1].t_ms));
@@ -697,6 +744,71 @@ fn open_execution_live_without_a_run_dir_has_no_writer() {
     .unwrap();
     assert!(writer.is_none());
     run.finish().unwrap();
+}
+
+#[test]
+fn two_loops_of_one_kind_keep_their_rows_and_stops_apart() {
+    let events = record_flow(&flow_of(&[("s1", "t.two_loops", "")]), false, 1).0;
+    assert_eq!(
+        record_lines(&events, "s1"),
+        [
+            "step_begin",
+            "row 0",
+            "row 1",
+            "row 2",
+            "stop done",
+            "row 0",
+            "row 1",
+            "stop done",
+            "step_end"
+        ]
+    );
+}
+
+#[test]
+fn a_run_whose_step_the_stream_does_not_see_is_warned_about() {
+    // A subscriber of this thread without the stream layer: the step span opens there.
+    let sub = tracing_subscriber::registry();
+    let sink = Shared::default();
+    let r = tracing::subscriber::with_default(sub, || {
+        let mut s = Session::new(registry(), build(), &sc_worker::Workers::default()).unwrap();
+        s.run_flow(
+            &flow(&flow_of(&[("s1", "t.noop", ""), ("s2", "t.noop", "")])),
+            &opts(),
+            &mut [Box::new(sink.clone())],
+        )
+        .unwrap()
+    });
+    assert!(r.ok, "{:?}", r.steps);
+    let warned: Vec<(String, String)> = sink
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|e| match &e.body {
+            sc_api::event::EventBody::Diagnostic { diagnostic, .. } => {
+                Some((e.step.clone(), diagnostic.code().as_str().to_owned()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        warned,
+        [("s1".to_owned(), "APP0423".to_owned())],
+        "one warning, at the first step"
+    );
+    let d = sink
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|e| match &e.body {
+            sc_api::event::EventBody::Diagnostic { diagnostic, .. } => Some(diagnostic.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(d.severity(), sc_api::diag::Severity::Warning);
+    assert!(d.message.contains("rows"), "{}", d.message);
 }
 
 #[test]

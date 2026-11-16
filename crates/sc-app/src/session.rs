@@ -195,6 +195,8 @@ pub struct Session {
     interactive: Option<SessionHistory>,
     recovery: interactive::RecoveryState,
     failed_checkpoint: Option<sc_db::CommandCheckpoint>,
+    /// `APP0423` was raised: the stream did not see a step of this session.
+    stream_unseen: bool,
 }
 
 /// The folder that holds the scratch folders of the steps. Without a work directory it is a
@@ -580,6 +582,7 @@ impl Session {
             interactive: None,
             recovery: interactive::RecoveryState::default(),
             failed_checkpoint: None,
+            stream_unseen: false,
         };
         Ok((session, loaded.notes))
     }
@@ -613,6 +616,7 @@ impl Session {
             interactive: None,
             recovery: interactive::RecoveryState::default(),
             failed_checkpoint: None,
+            stream_unseen: false,
         })
     }
 
@@ -1259,6 +1263,14 @@ impl Session {
         };
         self.ctx.env.live = live.clone();
         self.ctx.env.events.set_live(live.clone());
+        if !self.stream_unseen && !self.stream.sees_step(path) {
+            self.stream_unseen = true;
+            self.ctx.env.emit(Diagnostic::new(
+                codes::STREAM_UNSEEN,
+                "the tracing subscriber has no stream layer, so the loop rows of the steps are \
+                 missing from events.jsonl and from the live view",
+            ));
+        }
         for n in notes {
             self.ctx.env.emit(n);
         }

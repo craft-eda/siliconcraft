@@ -20,20 +20,22 @@
 //! Bound: a run keeps the rows of its open steps only; the step end drops what the session did
 //! not take.
 //!
-//! Order: the listeners of a run are called under one lock of the run, so every listener sees
-//! the events in the same order, and an open comes before the spans and events inside it. A
-//! listener must not emit spans or events of the run itself.
+//! Order: each listener is called under its own lock, on the emitting thread. The order is
+//! arrival order and may differ between listeners; an open still comes before the spans and
+//! events inside it. A listener must not emit spans or events of the run itself.
 //!
-//! Determinism: the order of `take_rows` is by iteration, then by arrival. A loop sends its rows
-//! at serial points (one per iteration), so the order does not depend on the thread count. A
-//! stop takes the largest iteration of the rows of its kind that arrived before it, so it sorts
-//! after them.
+//! Determinism: rows of one kind come from one serial loop at a time, sent at its serial point
+//! (one row per iteration), and the loop ends with its stop. Each loop of a step gets a number
+//! when its first row (or its stop) arrives; `take_rows` sorts by loop number, iteration and
+//! arrival, so the order does not depend on the thread count. A stop takes the loop number and
+//! the largest iteration of its loop, so it sorts after the rows of that loop, and the next
+//! loop of the kind starts a new number.
 
 pub mod file;
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 use sc_api::event::{EventBody, Metric};
 use sc_api::progress::MAX_FIELDS;
@@ -162,8 +164,8 @@ pub enum StreamEvent {
 }
 
 /// Receives the stream of a run, in arrival order. Called on the thread that emitted the span
-/// or event, under the lock of the run, so it must be quick and must not emit spans or events
-/// of the run.
+/// or event, under a lock of its own, so it must be quick and must not emit spans or events of
+/// the run.
 pub trait StreamListener: Send + Sync {
     /// Takes one event.
     fn event(&self, e: &StreamEvent);
@@ -172,7 +174,9 @@ pub trait StreamListener: Send + Sync {
 /// A row or a stop of a step, for the record.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RowRecord {
-    /// The iteration (for a stop: the largest of the rows of its kind before it).
+    /// The number of the loop within the step, in the order the loops started.
+    pub loop_no: u32,
+    /// The iteration (for a stop: the largest of the rows of its loop, 0 for none).
     pub iter: u32,
     /// The arrival number within the step.
     pub seq: u32,
@@ -185,14 +189,23 @@ pub struct RowRecord {
 struct StepRows {
     next: u32,
     rows: Vec<RowRecord>,
-    /// The largest iteration of a row of each kind so far, for the stops.
-    last: BTreeMap<String, u32>,
+    /// The number the next loop gets.
+    next_loop: u32,
+    /// The open loop of each kind: its number and its largest iteration so far.
+    open: BTreeMap<String, (u32, u32)>,
+}
+
+/// A listener and the lock its calls take.
+struct Slot {
+    lock: Mutex<()>,
+    listener: Arc<dyn StreamListener>,
 }
 
 /// The shared state of one run.
 struct Run {
-    /// Held while an event goes to the listeners, so all of them see one order.
-    listeners: Mutex<Vec<Arc<dyn StreamListener>>>,
+    listeners: RwLock<Vec<Arc<Slot>>>,
+    /// The number of listeners, read before an event is built.
+    listening: AtomicUsize,
     steps: Mutex<BTreeMap<String, StepRows>>,
     bad: AtomicU64,
 }
@@ -202,33 +215,58 @@ impl Run {
         self.steps.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Whether the run has a listener; without one no event is built.
+    fn listening(&self) -> bool {
+        self.listening.load(Ordering::Relaxed) > 0
+    }
+
     fn send(&self, e: &StreamEvent) {
         let listeners = self
             .listeners
-            .lock()
+            .read()
             .unwrap_or_else(PoisonError::into_inner);
-        for l in listeners.iter() {
-            l.event(e);
+        for slot in listeners.iter() {
+            let _one = slot.lock.lock().unwrap_or_else(PoisonError::into_inner);
+            slot.listener.event(e);
         }
     }
 
     fn store(&self, step: &str, iter: Option<u32>, kind: &str, body: EventBody) {
         let mut steps = self.steps();
         let Some(s) = steps.get_mut(step) else { return };
-        let iter = match iter {
-            Some(i) => {
-                s.last
-                    .entry(kind.to_owned())
-                    .and_modify(|m| *m = (*m).max(i))
-                    .or_insert(i);
-                i
+        let (loop_no, iter) = if let Some(open) = s.open.get_mut(kind) {
+            let (no, last) = *open;
+            if let Some(i) = iter {
+                open.1 = last.max(i);
+                (no, i)
+            } else {
+                s.open.remove(kind);
+                (no, last)
             }
-            None => s.last.get(kind).copied().unwrap_or(0),
+        } else {
+            let no = s.next_loop;
+            s.next_loop = s.next_loop.saturating_add(1);
+            if let Some(i) = iter {
+                s.open.insert(kind.to_owned(), (no, i));
+            }
+            (no, iter.unwrap_or(0))
         };
         let seq = s.next;
         s.next = s.next.saturating_add(1);
-        s.rows.push(RowRecord { iter, seq, body });
+        s.rows.push(RowRecord {
+            loop_no,
+            iter,
+            seq,
+            body,
+        });
     }
+}
+
+fn slot(listener: Arc<dyn StreamListener>) -> Arc<Slot> {
+    Arc::new(Slot {
+        lock: Mutex::new(()),
+        listener,
+    })
 }
 
 /// The registered runs of the process. Read when a `step` span opens only.
@@ -255,7 +293,8 @@ impl RunLayer {
     #[must_use]
     pub fn register(run_id: u64, listeners: Vec<Arc<dyn StreamListener>>) -> RunHandle {
         let run = Arc::new(Run {
-            listeners: Mutex::new(listeners),
+            listening: AtomicUsize::new(listeners.len()),
+            listeners: RwLock::new(listeners.into_iter().map(slot).collect()),
             steps: Mutex::new(BTreeMap::new()),
             bad: AtomicU64::new(0),
         });
@@ -298,12 +337,21 @@ impl RunHandle {
     pub fn listen(&self, l: Arc<dyn StreamListener>) {
         self.run
             .listeners
-            .lock()
+            .write()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(l);
+            .push(slot(l));
+        self.run.listening.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// The rows and stops of the open step `step`, sorted by `(iter, seq)`, and forgets them.
+    /// Whether the step `step` of this run is open in the stream: its `step` span reached this
+    /// layer. `false` when the subscriber of the thread that opened it has no [`RunLayer`].
+    #[must_use]
+    pub fn sees_step(&self, step: &str) -> bool {
+        self.run.steps().contains_key(step)
+    }
+
+    /// The rows and stops of the open step `step`, sorted by `(loop_no, iter, seq)`, and
+    /// forgets them.
     #[must_use]
     pub fn take_rows(&self, step: &str) -> Vec<RowRecord> {
         let mut rows = self
@@ -312,7 +360,7 @@ impl RunHandle {
             .get_mut(step)
             .map(|s| std::mem::take(&mut s.rows))
             .unwrap_or_default();
-        rows.sort_by_key(|r| (r.iter, r.seq));
+        rows.sort_by_key(|r| (r.loop_no, r.iter, r.seq));
         rows
     }
 
@@ -439,6 +487,11 @@ impl Fields {
     fn iter32(&self) -> u32 {
         u32::try_from(self.iter).unwrap_or(u32::MAX)
     }
+
+    /// The limit of a row; 0 means none.
+    fn limit32(&self) -> Option<u32> {
+        u32::try_from(self.limit).ok().filter(|&l| l != 0)
+    }
 }
 
 impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for RunLayer {
@@ -461,10 +514,12 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for RunLayer {
                 step,
                 is_step: true,
             });
-            run.send(&StreamEvent::StepBegin {
-                step: f.path,
-                command: f.command,
-            });
+            if run.listening() {
+                run.send(&StreamEvent::StepBegin {
+                    step: f.path,
+                    command: f.command,
+                });
+            }
             return;
         }
         let kind = match meta.name() {
@@ -485,15 +540,17 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for RunLayer {
             is_step: false,
             ..up
         };
-        let e = StreamEvent::Open {
-            step: tag.step.to_string(),
-            id: id.into_u64(),
-            parent: parent_id,
-            span: kind,
-        };
         let run = Arc::clone(&tag.run);
+        let step = tag.step.to_string();
         span.extensions_mut().insert(tag);
-        run.send(&e);
+        if run.listening() {
+            run.send(&StreamEvent::Open {
+                step,
+                id: id.into_u64(),
+                parent: parent_id,
+                span: kind,
+            });
+        }
     }
 
     fn on_close(&self, id: Id, ctx: Context<'_, S>) {
@@ -501,9 +558,14 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for RunLayer {
         let Some(tag) = span.extensions().get::<Tag>().cloned() else {
             return;
         };
+        if tag.is_step {
+            tag.run.steps().remove(&*tag.step);
+        }
+        if !tag.run.listening() {
+            return;
+        }
         let step = tag.step.to_string();
         if tag.is_step {
-            tag.run.steps().remove(&step);
             tag.run.send(&StreamEvent::StepEnd { step });
         } else {
             tag.run.send(&StreamEvent::Close {
@@ -529,57 +591,52 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for RunLayer {
         };
         let mut f = Fields::default();
         event.record(&mut f);
-        let step = tag.step.to_string();
         let run = &tag.run;
         if f.bad {
             run.bad.fetch_add(1, Ordering::Relaxed);
             return;
         }
+        let step = &*tag.step;
+        if target == "sc::row" {
+            let body = match &f.stop {
+                Some(code) => EventBody::Stop {
+                    kind: f.kind.clone(),
+                    code: code.clone(),
+                },
+                None => EventBody::Row {
+                    kind: f.kind.clone(),
+                    iter: f.iter32(),
+                    limit: f.limit32(),
+                    values: f.values(),
+                },
+            };
+            let iter = f.stop.is_none().then(|| f.iter32());
+            run.store(step, iter, &f.kind, body);
+        }
+        if !run.listening() {
+            return;
+        }
+        let step = step.to_owned();
         let e = match target {
             "sc::count" => StreamEvent::Count {
                 step,
                 done: f.done,
                 total: f.total,
             },
-            "sc::row" => {
-                if let Some(code) = f.stop.take() {
-                    run.store(
-                        &step,
-                        None,
-                        &f.kind,
-                        EventBody::Stop {
-                            kind: f.kind.clone(),
-                            code: code.clone(),
-                        },
-                    );
-                    StreamEvent::Stop {
-                        step,
-                        kind: f.kind,
-                        code,
-                    }
-                } else {
-                    let (iter, values) = (f.iter32(), f.values());
-                    let limit = u32::try_from(f.limit).ok().filter(|&l| l != 0);
-                    run.store(
-                        &step,
-                        Some(iter),
-                        &f.kind,
-                        EventBody::Row {
-                            kind: f.kind.clone(),
-                            iter,
-                            limit,
-                            values: values.clone(),
-                        },
-                    );
-                    StreamEvent::Row {
-                        step,
-                        kind: f.kind,
-                        iter,
-                        limit,
-                        values,
-                    }
-                }
-            }
+            "sc::row" => match f.stop.take() {
+                Some(code) => StreamEvent::Stop {
+                    step,
+                    kind: f.kind,
+                    code,
+                },
+                None => StreamEvent::Row {
+                    step,
+                    iter: f.iter32(),
+                    limit: f.limit32(),
+                    values: f.values(),
+                    kind: f.kind,
+                },
+            },
             "sc::detail" => StreamEvent::Detail {
                 step,
                 iter: f.iter32(),

@@ -471,7 +471,10 @@ impl Session {
             (InteractiveDisposition::Rejected, recovery)
         } else {
             checkpoint.accept();
-            self.accept_interactive(&entry, reservation, step)?;
+            if let Err(e) = self.accept_interactive(&entry, reservation, step) {
+                self.end_step();
+                return Err(e.into());
+            }
             let _ = std::fs::remove_dir_all(&scratch);
             (
                 InteractiveDisposition::Accepted,

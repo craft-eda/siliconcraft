@@ -298,9 +298,14 @@ const ALL_PHASES: &[&str] = &[
     "cover-induct",
 ];
 
-/// A handle for the step `check` and the log of the phases it opens, as paths
-/// (`induct/prune`) in the order they begin. Run the work inside `PhaseLog::record`.
-pub fn phase_log() -> (Live, PhaseLog) {
-    let live = Live::for_step(0, "check".to_owned(), "equiv.check", ALL_PHASES, &[], &[]);
-    (live, PhaseLog::default())
+/// Runs `f` with a handle for the step `check` under a phase log, and returns its result and
+/// the phase paths (`induct/prune`) in the order they begin. The handle is made inside the
+/// recording subscriber, so its spans belong to it.
+pub fn with_phase_log<T>(f: impl FnOnce(&Live) -> T) -> (T, Vec<String>) {
+    let log = PhaseLog::default();
+    let r = log.record(|| {
+        let live = Live::for_step(0, "check".to_owned(), "equiv.check", ALL_PHASES, &[], &[]);
+        f(&live)
+    });
+    (r, log.paths())
 }

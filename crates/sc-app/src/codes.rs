@@ -216,6 +216,8 @@ pub const SAVE_HERMETIC: Code = Code::note("APP0420");
 pub const SESSION_PANICKED: Code = Code::error("APP0421");
 /// `phases.json` of a run could not be written.
 pub const PHASES_NOT_WRITTEN: Code = Code::warning("APP0422");
+/// The stream of the session does not see its steps, so loop rows are missing.
+pub const STREAM_UNSEEN: Code = Code::warning("APP0423");
 /// The run directory of `sc serve` cannot be trusted.
 pub const SERVE_RUN_DIR: Code = Code::error("APP1401");
 /// Another server already holds the run directory.
@@ -893,6 +895,11 @@ pub const CODES: &[CodeInfo] = &[
         code: PHASES_NOT_WRITTEN,
         summary: "phases.json was not written",
         explanation: "The run ended and its result is complete, but `phases.json`, the time of every step phase, could not be written into the run directory. The message holds the cause. The file is a measurement and not a result, so the run does not fail; run with `--no-phases` to leave the file out. Severity: warning.",
+    },
+    CodeInfo {
+        code: STREAM_UNSEEN,
+        summary: "the stream does not see the steps of the session",
+        explanation: "The `tracing` subscriber of the process (or of the thread that runs the session) has no stream layer, so the steps of the session do not reach it: the loop rows and stops are missing from `events.jsonl` and nothing reaches `stream.jsonl` or the live view. It happens when a program installs its own global subscriber; install it with `sc_app::trace::init_subscriber` or add `sc_app::stream::RunLayer` to it. The session warns once, at the first step that is not seen. Severity: warning.",
     },
     CodeInfo {
         code: SERVE_RUN_DIR,

@@ -461,9 +461,8 @@ fn verdict_bytes_equal_at_1_and_16_jobs() {
 fn stats_hold_the_model_sizes_and_the_candidate_sources() {
     let d = tempfile::tempdir().unwrap();
     let rn = runner(d.path(), "accept");
-    let (live, log) = common::phase_log();
-    let r = log.record(|| {
-        sc_equiv::run::run_netlist_observed(&clocked(d.path(), "net_ff", FF), &rn, &meter(), &live)
+    let (r, paths) = common::with_phase_log(|live| {
+        sc_equiv::run::run_netlist_observed(&clocked(d.path(), "net_ff", FF), &rn, &meter(), live)
     });
     let count = |name: &str| {
         r.stats.counts.iter().find(|(n, _)| n == name).map_or_else(
@@ -482,7 +481,6 @@ fn stats_hold_the_model_sizes_and_the_candidate_sources() {
         count("candidates")
             <= count("candidates-names") + count("candidates-registers") + count("candidates-sim")
     );
-    let paths = log.paths();
     for p in [
         "read/gold",
         "read/impl",
@@ -603,8 +601,9 @@ fn a_work_stop_and_a_guard_stop_are_reported_apart() {
 fn the_bounded_search_reports_its_parts() {
     let d = tempfile::tempdir().unwrap();
     let j = netlist_job(d.path(), "net_comb", &comb_mutant());
-    let (live, log) = common::phase_log();
-    let r = log.record(|| sc_equiv::run::run_netlist_observed(&j, &no_runner(), &meter(), &live));
+    let (r, paths) = common::with_phase_log(|live| {
+        sc_equiv::run::run_netlist_observed(&j, &no_runner(), &meter(), live)
+    });
     let count = |name: &str| {
         r.stats
             .counts
@@ -624,7 +623,6 @@ fn the_bounded_search_reports_its_parts() {
     );
     assert!(count("work-bmc").is_some_and(|n| n > 0));
     assert_eq!(count("claims-checked"), Some(0));
-    let paths = log.paths();
     for t in [
         "bmc",
         "bmc/bmc-search",

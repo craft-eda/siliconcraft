@@ -531,15 +531,14 @@ fn unroll_cap_of_the_job_reaches_the_mapping() {
 #[test]
 fn phases_begin_in_order() {
     let d = tempfile::tempdir().unwrap();
-    let (live, log) = common::phase_log();
     let rn = runner(d.path(), "accept");
-    let r = log.record(|| {
-        sc_equiv::run::run_frontend_observed(&job(d.path(), "run_mux", MUX), &rn, &meter(), &live)
+    let (r, paths) = common::with_phase_log(|live| {
+        sc_equiv::run::run_frontend_observed(&job(d.path(), "run_mux", MUX), &rn, &meter(), live)
     });
     assert_eq!(r.verdict.status(), RunStatus::Equivalent);
     // An equivalent run opens no bmc phase; its steps open inside the phase they belong to.
     assert_eq!(
-        log.paths(),
+        paths,
         [
             "read",
             "miter",
@@ -553,15 +552,15 @@ fn phases_begin_in_order() {
             "cover/cover-bmc-search",
         ],
     );
-    let top: Vec<String> = log
-        .paths()
+    let top: Vec<String> = paths
+        .clone()
         .into_iter()
         .filter(|p| !p.contains('/'))
         .collect();
     for p in &top {
         assert!(sc_equiv::run::PHASES.contains(&p.as_str()), "{p}");
     }
-    for p in log.paths().iter().filter_map(|p| p.split_once('/')) {
+    for p in paths.iter().filter_map(|p| p.split_once('/')) {
         assert!(sc_equiv::run::SUB_PHASES.contains(&p.1), "{}", p.1);
     }
 }
