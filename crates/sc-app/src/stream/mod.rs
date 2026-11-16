@@ -395,6 +395,19 @@ struct Tag {
     is_step: bool,
 }
 
+/// Reads the `bad` field of an event and nothing else.
+struct BadOnly(bool);
+
+impl Visit for BadOnly {
+    fn record_bool(&mut self, f: &Field, x: bool) {
+        if f.name() == "bad" {
+            self.0 = x;
+        }
+    }
+
+    fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
+}
+
 /// The fields this layer reads.
 #[derive(Default)]
 struct Fields {
@@ -594,7 +607,13 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for RunLayer {
         };
         // Only rows and stops go to the record; the other events are for listeners, so
         // without one the fields are not even read.
+        // A bad event is counted even then, so only its `bad` field is read.
         if target != "sc::row" && !tag.run.listening() {
+            let mut b = BadOnly(false);
+            event.record(&mut b);
+            if b.0 {
+                tag.run.bad.fetch_add(1, Ordering::Relaxed);
+            }
             return;
         }
         let mut f = Fields::default();

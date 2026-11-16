@@ -235,6 +235,29 @@ impl Command<Ctx> for Bad {
     }
 }
 
+/// Sends a detail that did not fit its kind (`bad = true`), the way `Live` does in release builds.
+struct BadDetail;
+
+impl Command<Ctx> for BadDetail {
+    type Params = NoParams;
+    type Output = ();
+
+    fn meta(&self) -> CommandMeta {
+        meta("t.bad_detail", &[])
+    }
+
+    fn run(&self, ctx: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
+        tracing::event!(
+            target: "sc::detail",
+            parent: &ctx.env.live.step_span(),
+            tracing::Level::INFO,
+            kind = "test.rows",
+            bad = true
+        );
+        Ok(())
+    }
+}
+
 /// Opens the phase `p`, which names the unit `items`, and reports 0 to 4 of 4 in it. It also
 /// charges work units, which are never reported.
 struct Count;
@@ -411,6 +434,7 @@ fn registry() -> Arc<sc_app::Registry> {
         r.add(Box::new(Loop));
         r.add(Box::new(Rows));
         r.add(Box::new(Bad));
+        r.add(Box::new(BadDetail));
         r.add(Box::new(TwoLoops));
         r.add(Box::new(Nested));
         r.add(Box::new(Noop));
@@ -890,6 +914,21 @@ fn a_run_whose_step_the_stream_does_not_see_is_warned_about() {
         .unwrap();
     assert_eq!(d.severity(), sc_api::diag::Severity::Warning);
     assert!(d.message.contains("rows"), "{}", d.message);
+}
+
+#[test]
+fn a_bad_detail_is_counted_without_a_listener() {
+    let mut s = Session::new(registry(), build(), &sc_worker::Workers::default()).unwrap();
+    let sink = Shared::default();
+    let r = s
+        .run_flow(
+            &flow(&flow_of(&[("s1", "t.bad_detail", "")])),
+            &opts(),
+            &mut [Box::new(sink.clone())],
+        )
+        .unwrap();
+    assert!(r.ok);
+    assert_eq!(s.bad_events(), 1);
 }
 
 #[test]
