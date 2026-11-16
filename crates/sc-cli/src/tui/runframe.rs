@@ -2628,7 +2628,11 @@ mod tests {
         let t = text(&drawn(&v, 90, 60, Marker::Braille));
         assert_eq!(t.matches("update").count(), 1, "{t}");
         assert!(t.contains("\u{2713} update \u{d7}101"), "{t}");
-        assert!(t.contains("1.0 s") || t.contains("1.0 s"), "{t}");
+        let line = t.lines().find(|l| l.contains("update")).unwrap_or_default();
+        assert!(
+            line.contains("1.0 s"),
+            "the summed time on the line of the phase: {t}"
+        );
     }
 
     #[test]
