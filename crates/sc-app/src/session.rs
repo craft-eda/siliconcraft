@@ -1216,7 +1216,8 @@ impl Session {
     }
 
     /// Runs one checked command step on the in-memory design. This is the one place that
-    /// opens the `step` span (field `path`), which the phase recording and the trace read.
+    /// runs a step inside its `step` span (opened by `Live::for_step` in `live_for`), which the
+    /// stream, the phase recording and the trace read.
     /// It sets the environment of the step (job, knobs, seed, scratch, live output), runs
     /// the hooks and the command in the pool of the run, applies the diagnostic policy,
     /// checks the contract facts and saves the output. The flow runner (`run_step`) and the

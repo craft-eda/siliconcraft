@@ -66,7 +66,12 @@ impl Visit for PathOf {
         }
     }
 
-    fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
+    // The step span of `Live::for_step` records `path` with `%`, so it comes as a debug value.
+    fn record_debug(&mut self, f: &Field, v: &dyn std::fmt::Debug) {
+        if f.name() == "path" {
+            self.0 = Some(format!("{v:?}"));
+        }
+    }
 }
 
 impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for StepSpans {
