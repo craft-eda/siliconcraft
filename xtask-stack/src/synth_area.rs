@@ -407,6 +407,10 @@ pub(crate) fn sc_leg(
         .args(["run", "flow.toml", "--color", "never"])
         .args(extra)
         .args(["--set", &dont_use_set(dont_use)?])
+        // The flow of `bench/flows/synth-area.toml` has no `synth.inline` and its buffering
+        // needs the modules: it runs per module, whatever the default of `hier.mode` is. A
+        // `--set` of the caller comes later and wins.
+        .args(["--set", "hier.mode=\"keep\""])
         .args(sets)
         .current_dir(work)
         .output()
