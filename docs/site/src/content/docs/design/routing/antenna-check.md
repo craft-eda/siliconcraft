@@ -61,6 +61,24 @@ Crates checked first. Union-find: `petgraph::unionfind` is in the lock file thro
 - A routing layer with a partial side ratio (plain or `PWL`) and no `THICKNESS` is a warning (`DRC0211`) and its side ratios are not checked; the reference checker stops with an error.
 - Top-level pins and special wiring are not part of any net (as in the reference checker); `DRC0212` counts the routed nets that reach top-level pins.
 
+## Agreement with the reference checker
+
+`cargo xtask bench antenna-compare` runs `route.antenna_check` in process at one thread and at N threads (the ratio and violation files and the output must be identical) and the reference `check_antennas -verbose` with a report file, both on the same routed DEF and the same LEF files. Entries are matched by net, layer, gate (`instance/pin`) and ratio kind, with ours restricted to the lowest oxide model, the one the reference reads. A violation is a ratio over a limit that is not 0 on both sides.
+
+The report prints a ratio with two decimals, so ratios agree when they differ by at most half of the last digit plus 1e-6 of the value. The agreement to 1e-6 relative cannot be shown against the report; the bench decides the entries, the violation sets and the printed digits. Two limits of the comparison, not of the checker: names are compared without the DEF escape (the reference writes `a\[1\]`), and only the default oxide model is compared.
+
+Inputs and results (OpenROAD commit `6556255d82c707820dd400e9b8cf331b378b735e`, platform LEF files of `nix/orfs.nix`, 8 threads):
+
+| Case | Nets | Entries matched | Ours-only | Theirs-only | Violations (both, ours-only, theirs-only) | Largest difference |
+| --- | --- | --- | --- | --- | --- | --- |
+| `bench/reference/routed-def/routed.def` (checked-in report, unit test) | 36 | all | 0 | 0 | 0, 0, 0 | within the printed digit |
+| sky130 `ibex.minimal` routed by the reference router | 15596 | 777044 | 0 | 0 | 0, 0, 0 | 0.005 absolute; 4.9e-5 relative over ratios of 100 or more |
+| the same with the diffusion ratios of the technology LEF divided by 40 (a control that has violations; both tools read the same file) | 15596 | 777044 | 0 | 0 | 78359, 0, 0 | 0.005 absolute; 4.9e-5 relative over ratios of 100 or more |
+
+In the third case the violations are partial side area on `li1` and `met1` to `met5` and partial area on the cut layers (`mcon`, `via` to `via4`); sky130 has no plain or cumulative limit, so no cumulative ratio is over a limit. The checked-in report has no violation, so the unit test pins the entries and the ratios, and a control that lowers every limit of ours must be found.
+
+Run time on `ibex.minimal` (box loaded, load average 70 to 100, so the numbers give an order of magnitude only): ours 1.5 to 1.7 s at one thread and 0.5 to 0.9 s at eight (CPU 1.0 to 1.7 s, parallel efficiency 0.24 to 0.28, 81 to 86 % of the samples with at most one thread running; the work is 1.5 s of CPU, small for eight threads, and the box was loaded), peak resident set of the process 446 MiB after the one-thread run and 590 to 700 MiB after the eight-thread run (includes the library and the DEF); the reference 2.7 to 4.6 s reading the design included, 296 MiB.
+
 ## Evidence and what would change it
 
-The hand-made nets of `tests/it/antenna.rs` assert exact ratios, limits, layers and codes for each rule kind. The agreement of the ratios with the reference checker on routed sky130 designs is measured by the comparison bench, not by this page. A measured disagreement on a published rule would change the choices above; the differences listed are the ones known today.
+The hand-made nets of `tests/it/antenna.rs` assert exact ratios, limits, layers and codes for each rule kind. The agreement with the reference checker on routed sky130 designs is the table above. A measured disagreement on a published rule would change the choices above; the differences listed are the ones known today. The LEF files of the cases carry no repeated pin statement and no block pin, so the differences about those are not exercised by them.

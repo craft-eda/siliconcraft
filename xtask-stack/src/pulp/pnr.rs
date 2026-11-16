@@ -296,18 +296,20 @@ const GDS_STEP: (&str, &str) = ("gds", "io.write_gds");
 /// The routing steps, after the final steps (so the placed DEF is written whether or not a
 /// router finishes), for a kit with routing data (`RouteGrid`): `route.global`, the route guides
 /// it stored, `route.detailed` on that route, the routed DEF and the timing report of the routed
-/// design (the DEF first, so a failing report keeps it). `route.detailed` takes its layers
+/// design (the DEF first, so a failing report keeps it) and `route.antenna_check` of the routed
+/// DEF (`require = "report"`, between the DEF and the timing report). `route.detailed` takes its layers
 /// and grid from the stored route, and its knobs keep their registered defaults but the repair,
 /// which is off ([`DETAILED_ROUTE_KNOBS`]); rule violations and open nets are results, not
 /// failures. `timing_route` (`timing.report`, with the step knobs of the timing repairs and
 /// propagated clocks on a kit with a clock tree) times the routed design after `routed_def`.
 /// The timer has no wires extracted from the routed shapes, so it estimates the wires of the
 /// design as every timing step does; its setup and hold figures are the timing of the stage.
-const ROUTE_STEPS: [(&str, &str); 5] = [
+const ROUTE_STEPS: [(&str, &str); 6] = [
     ("groute", "route.global"),
     ("guides", "io.write_guides"),
     ("droute", "route.detailed"),
     ("routed_def", "io.write_def"),
+    ("antenna", "route.antenna_check"),
     ("timing_route", "timing.report"),
 ];
 
@@ -917,6 +919,7 @@ impl Row {
             cts: None,
             route: None,
             detailed: None,
+            antenna: None,
             outputs: BTreeMap::new(),
             runs: Vec::new(),
             stages: Vec::new(),
@@ -985,6 +988,55 @@ fn detailed_row(json: &str, wall_s: f64, cpu_s: f64, max_rss_mib: u64) -> Result
     })
 }
 
+/// The antenna check of a routed design, from the output of `route.antenna_check` and the
+/// measurement of its step.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AntennaRow {
+    /// The nets with regular wiring that were checked.
+    pub nets_checked: u64,
+    /// Of them, the nets with no gate on any layer.
+    pub nets_without_gates: u64,
+    /// The violations, over every kind.
+    pub violations: u64,
+    /// The violations per kind (`partial_area`, ...), by the kind name of the step.
+    pub violations_by_kind: BTreeMap<String, u64>,
+    /// Wall time of the `antenna` step, in s.
+    pub wall_s: f64,
+    /// CPU time of the `antenna` step, in s.
+    pub cpu_s: f64,
+    /// Peak resident set of the `antenna` step, in MiB.
+    pub max_rss_mib: u64,
+}
+
+/// The figures of the JSON output of `route.antenna_check` and the step's measurement. A report
+/// with a missing field is an error: the row would not be the check's.
+fn antenna_row(json: &str, wall_s: f64, cpu_s: f64, max_rss_mib: u64) -> Result<AntennaRow> {
+    let v: serde_json::Value = serde_json::from_str(json).context("route.antenna_check output")?;
+    let n = |k: &str| {
+        v[k].as_u64()
+            .with_context(|| format!("route.antenna_check has no `{k}`"))
+    };
+    let kinds = v["kinds"]
+        .as_array()
+        .context("route.antenna_check has no `kinds`")?;
+    let mut violations_by_kind = BTreeMap::new();
+    for k in kinds {
+        let kind = k["kind"].as_str().context("a kind without a name")?;
+        let count = k["count"].as_u64().context("a kind without a count")?;
+        violations_by_kind.insert(kind.to_owned(), count);
+    }
+    Ok(AntennaRow {
+        nets_checked: n("nets_checked")?,
+        nets_without_gates: n("nets_without_gates")?,
+        violations: n("violations")?,
+        violations_by_kind,
+        wall_s,
+        cpu_s,
+        max_rss_mib,
+    })
+}
+
 /// One variant through the flow.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1024,6 +1076,10 @@ pub(crate) struct Row {
     /// The first routing pass of `droute`. Only when the flow routes and the step finished.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detailed: Option<DetailedRow>,
+    /// The antenna check of `antenna` on the routed design. Only when the flow routes and the
+    /// step finished.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub antenna: Option<AntennaRow>,
     /// The `--print-output` JSON of every step that finished and printed one, by step (arrays
     /// above 64 entries become their length; `step_output`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1518,6 +1574,10 @@ fn back_steps_with(
                 },
             ),
             "io.write_guides" => serde_json::json!({"out": "out/design.guide"}),
+            // Violations are results, as for `route.detailed`; the list is kept for the run.
+            "route.antenna_check" => serde_json::json!({
+                "require": "report", "violations_out": "out/antenna-violations.tsv"
+            }),
             _ => serde_json::json!({}),
         };
         let mut one = crate::corpus::step_text(path, command, &params)?;
@@ -1922,6 +1982,8 @@ struct ThreadOutcome {
     route: Option<RouteRow>,
     /// The first routing pass of `droute`.
     detailed: Option<DetailedRow>,
+    /// The antenna check of `antenna`.
+    antenna: Option<AntennaRow>,
     /// The output of every step that finished and printed one, by step.
     outputs: BTreeMap<String, serde_json::Value>,
     /// The step of the deepest checkpoint this run wrote, when one step finished.
@@ -2002,6 +2064,7 @@ fn run_thread(
     let mut outputs = BTreeMap::new();
     let mut route = None;
     let mut detailed = None;
+    let mut antenna = None;
     let mut last_ok = None;
     let mut failure = None;
     for (i, step) in all.iter().enumerate() {
@@ -2105,6 +2168,22 @@ fn run_thread(
                 }
             }
         }
+        if status == Status::Ok && *step == "antenna" {
+            match timing::first_json(&log).and_then(|j| {
+                antenna_row(
+                    j,
+                    round1(got.wall_s),
+                    round1(got.cpu_s),
+                    got.max_rss_kib / 1024,
+                )
+            }) {
+                Ok(r) => antenna = Some(r),
+                Err(e) => {
+                    status = Status::Error;
+                    read_err = Some(format!("{e:#}"));
+                }
+            }
+        }
         if status == Status::Ok && *step == "place_check" && env.cts.is_some() {
             hpwl_after_cts_dbu = timing::first_json(&log)
                 .ok()
@@ -2178,6 +2257,7 @@ fn run_thread(
         cts,
         route,
         detailed,
+        antenna,
         outputs,
         last_ok,
     }
@@ -2380,6 +2460,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
                 cts: None,
                 route: None,
                 detailed: None,
+                antenna: None,
                 outputs: BTreeMap::new(),
                 stages: Vec::new(),
                 runs: vec![ThreadRun {
@@ -2495,6 +2576,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         cts: outcomes[kept].cts.clone(),
         route: outcomes[kept].route.clone(),
         detailed: outcomes[kept].detailed.clone(),
+        antenna: outcomes[kept].antenna.clone(),
         outputs: outcomes[kept].outputs.clone(),
         stages: budget::stage_rows(
             &plan,
@@ -3049,7 +3131,7 @@ mod tests {
     #[test]
     fn the_clock_tree_steps_follow_detailed_placement_and_precede_the_final_check() {
         let with = steps(true, true);
-        assert_eq!(with.len(), steps(true, false).len() + 6);
+        assert_eq!(with.len(), steps(true, false).len() + 7);
         let at = |n: &str| with.iter().position(|s| *s == n).unwrap();
         assert_eq!(at("cts_check"), at("legalize_new") + 1);
         assert_eq!(at("cts"), at("cts_check") + 1);
@@ -3487,6 +3569,8 @@ mod tests {
         let at = |n: &str| text.find(&format!("path = \"{n}\"")).unwrap();
         assert!(at("droute") < at("fill"), "{text}");
         assert!(at("fill") < at("routed_def"), "{text}");
+        assert!(at("routed_def") < at("antenna"), "{text}");
+        assert!(at("antenna") < at("timing_route"), "{text}");
         assert!(at("routed_def") < at("fill_check"), "{text}");
         assert!(text.contains(r#"filler_masters = ["f1", "f2"]"#), "{text}");
         assert!(text.contains(r#"decap_masters = ["d1"]"#), "{text}");
@@ -4074,6 +4158,7 @@ mod tests {
                 "droute",
                 "fill",
                 "routed_def",
+                "antenna",
                 "timing_route",
                 "fill_check",
                 "gds",
@@ -4105,7 +4190,9 @@ mod tests {
         assert_eq!(at("fill"), at("droute") + 1);
         assert_eq!(at("routed_def"), at("fill") + 1);
         assert_eq!(at("fill_check"), at("timing_route") + 1);
-        assert_eq!(at("timing_route"), at("routed_def") + 1);
+        // The antenna check reads the routed design, after the DEF is written.
+        assert_eq!(at("antenna"), at("routed_def") + 1);
+        assert_eq!(at("timing_route"), at("antenna") + 1);
         // The stream is written last, from the filled and routed design.
         assert_eq!(at("gds"), at("fill_check") + 1);
         assert_eq!(at("gds"), with.len() - 1);
@@ -4129,6 +4216,11 @@ mod tests {
             Some("out/design.guide")
         );
         assert_eq!(by("droute")["command"].as_str(), Some("route.detailed"));
+        assert_eq!(
+            by("antenna")["command"].as_str(),
+            Some("route.antenna_check")
+        );
+        assert_eq!(by("antenna")["params"]["require"].as_str(), Some("report"));
         assert_eq!(by("routed_def")["command"].as_str(), Some("io.write_def"));
         let p = &by("routed_def")["params"];
         assert_eq!(p["out"].as_str(), Some("out/routed.def"));
@@ -4138,7 +4230,8 @@ mod tests {
         // Without routing data the flow has none of the steps.
         let plain = flow_steps(Some(&cts_data()), None);
         assert!(plain.iter().all(|s| {
-            !["groute", "guides", "droute", "routed_def"].contains(&s["path"].as_str().unwrap())
+            !["groute", "guides", "droute", "routed_def", "antenna"]
+                .contains(&s["path"].as_str().unwrap())
         }));
     }
 
@@ -4187,6 +4280,36 @@ mod tests {
         "violations": 7, "rules": [
           {"code": "DRC0001", "rule": "short", "count": 5, "layers": {"met1": 5}},
           {"code": "DRC0002", "rule": "spacing", "count": 2, "layers": {"met2": 2}}]}"#;
+
+    /// The output of `route.antenna_check`, as `--print-output` shows it.
+    const ANTENNA_OUT: &str = r#"{"nets_checked": 120, "nets_without_gates": 3, "violations": 5,
+        "kinds": [
+          {"code": "DRC0201", "kind": "partial_area", "count": 3, "layers": {"met1": 2, "met2": 1}},
+          {"code": "DRC0203", "kind": "cumulative_area", "count": 2, "layers": {"met2": 2}}],
+        "layers": [{"layer": "met1", "violations": 2, "worst_ratio_over_limit": 1.5}]}"#;
+
+    #[test]
+    fn the_antenna_row_is_read_from_the_output_and_the_step() {
+        let r = antenna_row(ANTENNA_OUT, 1.5, 6.0, 120).unwrap();
+        assert_eq!(
+            (r.nets_checked, r.nets_without_gates, r.violations),
+            (120, 3, 5)
+        );
+        assert_eq!(r.violations_by_kind.get("partial_area"), Some(&3));
+        assert_eq!(r.violations_by_kind.get("cumulative_area"), Some(&2));
+        assert_eq!((r.wall_s, r.cpu_s, r.max_rss_mib), (1.5, 6.0, 120));
+        let e = antenna_row(
+            &ANTENNA_OUT.replace("\"nets_checked\": 120,", ""),
+            1.0,
+            1.0,
+            1,
+        )
+        .unwrap_err();
+        assert!(
+            format!("{e:#}").contains("route.antenna_check has no `nets_checked`"),
+            "{e:#}"
+        );
+    }
 
     #[test]
     fn the_detailed_route_row_is_read_from_the_output_and_the_step() {
@@ -4887,6 +5010,7 @@ mod tests {
                 period_source: Some("v0: test".into()),
                 route: Some(route_row(ROUTE_OUT, 4.5, 20.0, 310).unwrap()),
                 detailed: Some(detailed_row(DETAILED_OUT, 4.5, 20.0, 310).unwrap()),
+                antenna: Some(antenna_row(ANTENNA_OUT, 1.5, 6.0, 120).unwrap()),
                 runs: vec![
                     ThreadRun {
                         threads: 1,
@@ -5214,6 +5338,7 @@ mod tests {
             cts: None,
             route: None,
             detailed: None,
+            antenna: None,
             last_ok: None,
         }
     }

@@ -526,6 +526,46 @@ pub enum Suite {
         #[arg(long = "power-grid", value_name = "NET")]
         power_grid: Vec<String>,
     },
+    /// Our antenna check (`route.antenna_check`) against `OpenROAD`'s `check_antennas -verbose`
+    /// on the same routed DEF and LEF files: ours at one thread and at `--threads` (the files
+    /// must be identical), the entries matched by net, layer, gate and ratio kind, per layer and
+    /// kind the matched, ours-only and theirs-only entries and violations, the worst difference
+    /// of the ratios, the time, the parallel efficiency and the peak memory. `--report` reads a
+    /// report of the reference that was written earlier. Needs `nix develop .#ref` unless
+    /// `--ours-only` or `--report`.
+    AntennaCompare {
+        /// The routed DEF.
+        #[arg(long, value_name = "FILE")]
+        def: PathBuf,
+        /// The technology kit; its LEF files unless given.
+        #[arg(long, value_enum)]
+        kit: crate::drc_compare::Kit,
+        /// The technology LEF instead of the kit's.
+        #[arg(long, value_name = "FILE")]
+        tech_lef: Option<PathBuf>,
+        /// A cell LEF instead of the kit's; repeatable.
+        #[arg(long = "cell-lef", value_name = "FILE")]
+        cell_lefs: Vec<PathBuf>,
+        /// Threads of our checker. Default 8.
+        #[arg(long, value_name = "N", default_value_t = 8)]
+        threads: u32,
+        /// The folder of the files. Default: `target/bench/antenna-compare/<DEF stem>`.
+        #[arg(long, value_name = "DIR")]
+        out: Option<PathBuf>,
+        /// A report of `check_antennas -verbose -report_file` to compare with instead of
+        /// running the reference.
+        #[arg(long, value_name = "FILE")]
+        report: Option<PathBuf>,
+        /// Run our checker only.
+        #[arg(long)]
+        ours_only: bool,
+        /// Wall time limit of the reference run, in seconds. Default 1800.
+        #[arg(long, value_name = "SECONDS")]
+        timeout: Option<u64>,
+        /// Memory cap of the reference run, in GiB. Default 16.
+        #[arg(long, value_name = "GIB")]
+        mem_cap_gib: Option<u64>,
+    },
     /// `OpenROAD` routes a small generated ASAP7 netlist and replaces the committed fixture
     /// `bench/reference/routed-def/asap7-routed.def`. Needs `nix develop .#ref`.
     DrcAsap7Fixture,
@@ -1412,6 +1452,34 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     scope: *scope,
                     far: *far,
                     power_grid: power_grid.clone(),
+                },
+            );
+        }
+        Suite::AntennaCompare {
+            def,
+            kit,
+            tech_lef,
+            cell_lefs,
+            threads,
+            out,
+            report,
+            ours_only,
+            timeout,
+            mem_cap_gib,
+        } => {
+            return crate::antenna_compare::run(
+                root,
+                &crate::antenna_compare::Options {
+                    def: def.clone(),
+                    kit: *kit,
+                    tech_lef: tech_lef.clone(),
+                    cell_lefs: cell_lefs.clone(),
+                    threads: *threads,
+                    out: out.clone(),
+                    report: report.clone(),
+                    ours_only: *ours_only,
+                    timeout_s: *timeout,
+                    mem_cap_gib: *mem_cap_gib,
                 },
             );
         }

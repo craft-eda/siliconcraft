@@ -9637,6 +9637,51 @@ better = "lower"
 change = { pct = 5 }
 
 [[metric]]
+key = "antenna.nets_checked"
+stage = "routing"
+label = "antenna: nets checked"
+unit = ""
+digits = 0
+better = "none"
+
+
+[[metric]]
+key = "antenna.nets_without_gates"
+stage = "routing"
+label = "antenna: nets without gates"
+unit = ""
+digits = 0
+better = "none"
+
+
+[[metric]]
+key = "antenna.violations"
+stage = "routing"
+label = "antenna: violations"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "antenna.layers.*.violations"
+stage = "routing"
+label = "antenna: violations by layer"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "antenna.layers.*.worst_ratio_over_limit"
+stage = "routing"
+label = "antenna: worst ratio over limit"
+unit = ""
+digits = 3
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
 key = "timing_route.endpoints"
 stage = "routing"
 label = "timing_route: endpoints, routing stage, estimated wires"
@@ -9872,6 +9917,14 @@ ignore = true
 
 [[metric]]
 key = "droute.rules"
+ignore = true
+
+[[metric]]
+key = "antenna.kinds"
+ignore = true
+
+[[metric]]
+key = "antenna.layers"
 ignore = true
 
 [[metric]]

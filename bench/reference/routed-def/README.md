@@ -22,3 +22,19 @@ LEF files of the flow's platform.
 - Tool: OpenROAD, commit of `nix/openroad-rev.nix`; platform files: `nix/orfs.nix`.
 - Generated: 2026-11-07.
 - Regenerate: `nix develop .#ref -c cargo xtask bench drc-asap7-fixture`.
+
+# Antenna report of the routed sky130 DEF
+
+`antenna-report.txt` is the report of OpenROAD's antenna checker on `routed.def`: every net, pin
+and layer with the partial and cumulative ratios, two decimals each, with no violation. The unit
+test of `cargo xtask bench antenna-compare` (`xtask-stack/src/antenna_compare.rs`) compares it
+with `route.antenna_check` without OpenROAD.
+
+- Tool: OpenROAD, commit `6556255d82c707820dd400e9b8cf331b378b735e` (`nix/openroad-rev.nix`).
+- Inputs: `routed.def` and the platform files `sky130_fd_sc_hd.tlef` and
+  `sky130_fd_sc_hd_merged.lef` of `SC_ORFS` (`nix/orfs.nix`).
+- Command: `read_lef` of both LEF files, `read_def routed.def`,
+  `check_antennas -verbose -report_file antenna-report.txt`.
+- Generated: 2026-11-16.
+- Regenerate: `nix develop .#ref -c cargo xtask bench antenna-compare --def bench/reference/routed-def/routed.def --kit sky130 --out DIR`
+  and copy `DIR/openroad-antennas.txt`.

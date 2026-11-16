@@ -103,7 +103,7 @@ fn file(p: &Path) -> Result<SourceFile> {
     })
 }
 
-fn env_dir(v: &str) -> Result<PathBuf> {
+pub(crate) fn env_dir(v: &str) -> Result<PathBuf> {
     std::env::var_os(v)
         .map(PathBuf::from)
         .with_context(|| format!("{v} is not set (run inside `nix develop`)"))
@@ -112,7 +112,16 @@ fn env_dir(v: &str) -> Result<PathBuf> {
 /// The technology LEF, the cell LEF files and the Liberty file of a kit; the LEF files given
 /// replace the kit's.
 fn kit_files(o: &Options) -> Result<(PathBuf, Vec<PathBuf>, PathBuf)> {
-    let (tech, mut cells, lib) = match o.kit {
+    kit_files_of(o.kit, o.tech_lef.as_deref(), &o.cell_lefs)
+}
+
+/// [`kit_files`] from the parts of the options.
+pub(crate) fn kit_files_of(
+    kit: Kit,
+    tech_lef: Option<&Path>,
+    cell_lefs: &[PathBuf],
+) -> Result<(PathBuf, Vec<PathBuf>, PathBuf)> {
+    let (tech, mut cells, lib) = match kit {
         Kit::Sky130 => {
             let d = env_dir("SC_SKY130_HD")?;
             let (tech, cells) = crate::ref_designs::sky130_lefs()?;
@@ -131,14 +140,14 @@ fn kit_files(o: &Options) -> Result<(PathBuf, Vec<PathBuf>, PathBuf)> {
             )
         }
     };
-    let tech = o.tech_lef.clone().unwrap_or(tech);
-    if !o.cell_lefs.is_empty() {
-        cells.clone_from(&o.cell_lefs);
+    let tech = tech_lef.map_or(tech, Path::to_path_buf);
+    if !cell_lefs.is_empty() {
+        cells = cell_lefs.to_vec();
     }
     Ok((tech, cells, lib))
 }
 
-fn libset(tech: &Path, cells: &[PathBuf], lib: &Path) -> Result<LibSet> {
+pub(crate) fn libset(tech: &Path, cells: &[PathBuf], lib: &Path) -> Result<LibSet> {
     let inputs = LibInputs {
         liberty: file(lib)?,
         tech_lef: file(tech)?,
@@ -158,7 +167,7 @@ fn libset(tech: &Path, cells: &[PathBuf], lib: &Path) -> Result<LibSet> {
     LibSet::from_libraries("tt", vec![lib]).map_err(|e| anyhow::anyhow!("library set: {e:?}"))
 }
 
-fn load(libs: &LibSet, text: &str) -> Result<Db> {
+pub(crate) fn load(libs: &LibSet, text: &str) -> Result<Db> {
     let (parsed, _) = def::read::read(text.as_bytes(), "design.def")
         .map_err(|d| anyhow::anyhow!("read failed: {d:#?}"))?;
     let mut db = Db::new();
@@ -404,7 +413,7 @@ fn inject(text: &str, libs: &LibSet, n: u32, seed: u64) -> Result<(String, Vec<I
     Ok((out, adds))
 }
 
-fn load_average() -> String {
+pub(crate) fn load_average() -> String {
     let text = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
     text.split_whitespace()
         .take(3)
@@ -414,9 +423,9 @@ fn load_average() -> String {
 
 /// The time and CPU of one phase, in seconds.
 #[derive(Clone, Copy, Debug, Default)]
-struct Phase {
-    wall: f64,
-    cpu: f64,
+pub(crate) struct Phase {
+    pub wall: f64,
+    pub cpu: f64,
 }
 
 fn cpu_now() -> f64 {
@@ -427,7 +436,7 @@ fn cpu_now() -> f64 {
     })
 }
 
-fn timed<R>(f: impl FnOnce() -> R) -> (R, Phase) {
+pub(crate) fn timed<R>(f: impl FnOnce() -> R) -> (R, Phase) {
     let (w, c) = (Instant::now(), cpu_now());
     let r = f();
     (
@@ -578,19 +587,19 @@ fn run_ours(
 }
 
 /// The peak resident set of this process so far, in MiB.
-fn peak_mib() -> u64 {
+pub(crate) fn peak_mib() -> u64 {
     use nix::sys::resource::{UsageWho, getrusage};
     getrusage(UsageWho::RUSAGE_SELF).map_or(0, |u| u.max_rss().cast_unsigned() / 1024)
 }
 
 /// Samples how many threads of this process run, about every millisecond, leaving out itself.
-struct Sampler {
+pub(crate) struct Sampler {
     stop: Arc<std::sync::atomic::AtomicBool>,
     handle: std::thread::JoinHandle<Vec<(f64, u32)>>,
 }
 
 impl Sampler {
-    fn start(from: Instant) -> Self {
+    pub(crate) fn start(from: Instant) -> Self {
         use std::sync::atomic::{AtomicBool, Ordering};
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
@@ -624,7 +633,7 @@ impl Sampler {
         Self { stop, handle }
     }
 
-    fn finish(self) -> Vec<(f64, u32)> {
+    pub(crate) fn finish(self) -> Vec<(f64, u32)> {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         self.handle.join().unwrap_or_default()
     }

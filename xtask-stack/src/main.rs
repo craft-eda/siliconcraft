@@ -2,6 +2,7 @@
 //! runs this binary on demand, so its own commands start without building the stack.
 
 mod aig_stats;
+mod antenna_compare;
 mod bench;
 mod bench_metrics;
 mod bench_upload;
