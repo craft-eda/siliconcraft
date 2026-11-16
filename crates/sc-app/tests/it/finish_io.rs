@@ -470,18 +470,33 @@ fn a_pad_in_the_corner_square_is_flp0100_and_changes_nothing() {
 #[test]
 fn a_gap_that_does_not_fill_is_flp0104_with_its_position_and_length() {
     let (mut ctx, reg, dir) = design();
-    // The corner is 60.5 um high, so the right guide starts at 60.5 um, off the grid of 1 um: the
-    // gap up to the pad at 100 um takes one 20 um, three 5 um and four 1 um fillers and leaves
-    // half a micron.
+    // The corner is 60.5 um high, so the grid of the right guide starts at 60.5 um and its pads
+    // are at 100.5 um and 200.5 um. The guide is 400 um long and has no end corner, so the gap
+    // after the last pad (230.5 to 400 um) takes eight 20 um, one 5 um and four 1 um fillers and
+    // leaves half a micron.
     let cells = r#"corner = "tcornerh"
 fillers = ["tfill20", "tfill5", "tfill1"]"#;
-    rules(&mut ctx, &reg, dir.path(), &format!("{}{RING}", head(cells)));
+    let ring = RING
+        .replace("at_um = 100.0", "at_um = 100.5")
+        .replace("at_um = 200.0", "at_um = 200.5");
+    rules(&mut ctx, &reg, dir.path(), &format!("{}{ring}", head(cells)));
     fails(
         &mut ctx,
         &reg,
         json!({"fill": true, "corners": true, "bond_pads": false, "connect": false}),
         "FLP0104",
-        &["guide right", "99.5 um", "0.5 um", "narrowest filler is 1 um"],
+        &["guide right", "399.5 um", "0.5 um", "narrowest filler is 1 um"],
+    );
+    // A pad that is not on the grid from the corner is refused when the rules are read.
+    let (mut ctx2, reg2, dir2) = design();
+    let p = dir2.path().join("off.toml");
+    std::fs::write(&p, format!("{}{RING}", head(cells))).unwrap();
+    let e = run(&reg2, "floorplan.pin_rules", &mut ctx2, json!({"file": p})).unwrap_err();
+    assert_eq!(e.code().as_str(), "PIN0060", "{}", e.message);
+    assert!(
+        e.message.contains("at_um = 100 um") && e.message.contains("from the inner edge of the corner at 60.5 um"),
+        "{}",
+        e.message
     );
 }
 
@@ -803,4 +818,42 @@ fn a_pad_off_its_guide_is_flp0099_and_two_overlapping_pads_are_flp0105() {
         "FLP0105",
         &["pad a[0] (guide bottom) overlaps pad a[1] (guide bottom)"],
     );
+}
+
+#[test]
+fn the_grid_of_a_guide_starts_at_the_inner_edge_of_its_corner() {
+    // The corner `tcornerh` is 60 um wide and 60.5 um high: the bottom guide, whose start corner
+    // (lower left) has no neighbour with pads, starts at 0, the right guide at 60.5 um. Packed
+    // pads start there, spread pads stay on that grid and between the corners.
+    let cells = r#"corner = "tcornerh"
+fillers = ["tfill20", "tfill5", "tfill1"]"#;
+    for (spacing, want_b, want_c) in [("packed", 60_500, 90_500), ("even", 153_500, 276_500)] {
+        let (mut ctx, reg, dir) = design();
+        let text = format!(
+            r#"{}
+[[io_group]]
+name = "bot"
+guide = "bottom"
+ordered = true
+spacing = "packed"
+ports = ["a[0]", "a[1]"]
+
+[[io_group]]
+name = "rt"
+guide = "right"
+ordered = true
+spacing = "{spacing}"
+ports = ["b", "c"]
+"#,
+            head(cells)
+        );
+        let p = dir.path().join("grid.toml");
+        std::fs::write(&p, text).unwrap();
+        run(&reg, "floorplan.pin_rules", &mut ctx, json!({"file": p})).unwrap();
+        run(&reg, "floorplan.place_pads", &mut ctx, json!({"require": "clean"})).unwrap();
+        assert_eq!(at(&ctx, "pa0").0, (0, 0), "{spacing}");
+        assert_eq!(at(&ctx, "pa1").0, (30_000, 0), "{spacing}");
+        assert_eq!(at(&ctx, "pb").0, (340_000, want_b), "{spacing}");
+        assert_eq!(at(&ctx, "pc").0, (340_000, want_c), "{spacing}");
+    }
 }

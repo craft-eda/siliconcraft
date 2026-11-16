@@ -308,9 +308,9 @@ fn packed_group_and_supply_chain_after_a_pad() {
     assert_eq!(at(&ctx, "vss0"), ((90_000, 0), Orient::N, fixed));
     assert_eq!(at(&ctx, "pa1"), ((110_000, 0), Orient::S, fixed));
     // Top, `N`: the group goes from the right end, 30 um each: x = 400 - pos - 30.
-    assert_eq!(at(&ctx, "pa3"), ((370_000, 340_000), Orient::N, fixed));
-    assert_eq!(at(&ctx, "pb"), ((340_000, 340_000), Orient::N, fixed));
-    assert_eq!(at(&ctx, "pc"), ((310_000, 340_000), Orient::N, fixed));
+    assert_eq!(at(&ctx, "pa3"), ((370_000, 340_000), Orient::FN, fixed));
+    assert_eq!(at(&ctx, "pb"), ((340_000, 340_000), Orient::FN, fixed));
+    assert_eq!(at(&ctx, "pc"), ((310_000, 340_000), Orient::FN, fixed));
     // The pins of a supply pad are connected to nothing.
     let snap = ctx.db.snapshot();
     let d = &snap.design;
@@ -356,14 +356,14 @@ at_um = 100.0
     let fixed = PlaceStatus::Fixed;
     // Even on the top guide: two pads of 30 in 400, gaps of 340 / 3 = 113.33 um, rounded down to
     // the grid: pad starts at 113 and 113 + 113.33 + 30 + ... = 256.
-    assert_eq!(at(&ctx, "pa0"), ((257_000, 340_000), Orient::N, fixed));
-    assert_eq!(at(&ctx, "pa1"), ((114_000, 340_000), Orient::N, fixed));
+    assert_eq!(at(&ctx, "pa0"), ((257_000, 340_000), Orient::FN, fixed));
+    assert_eq!(at(&ctx, "pa1"), ((114_000, 340_000), Orient::FN, fixed));
     // Pitch on the right guide, `E`: y = 20, 70, 120; x = 400 - 60.
     assert_eq!(at(&ctx, "pa2"), ((340_000, 20_000), Orient::E, fixed));
     assert_eq!(at(&ctx, "pa3"), ((340_000, 70_000), Orient::E, fixed));
     assert_eq!(at(&ctx, "pb"), ((340_000, 120_000), Orient::E, fixed));
     // Absolute on the left guide, `W`: from the top, y = 400 - 100 - 30.
-    assert_eq!(at(&ctx, "pc"), ((0, 270_000), Orient::W, fixed));
+    assert_eq!(at(&ctx, "pc"), ((0, 270_000), Orient::FE, fixed));
 }
 
 #[test]
@@ -421,14 +421,14 @@ at_um = 300.0
     place(&mut ctx, &reg, json!({"require": "clean"})).unwrap();
     let fixed = PlaceStatus::Fixed;
     // The pad is 60 deep at 5 um from the edge: the top pads start at y = 400 - 5 - 60.
-    assert_eq!(at(&ctx, "pa0"), ((370_000, 335_000), Orient::N, fixed));
-    assert_eq!(at(&ctx, "pa3"), ((5_000, 370_000), Orient::W, fixed));
+    assert_eq!(at(&ctx, "pa0"), ((370_000, 335_000), Orient::FN, fixed));
+    assert_eq!(at(&ctx, "pa3"), ((5_000, 370_000), Orient::FE, fixed));
     // The supply pad has its pins in the south half, so it is turned the other way: the pad of
     // the bottom guide stays `N`, the top guide `S`, the right `W` and the left `E`.
     assert_eq!(at(&ctx, "vdd_b"), ((300_000, 5_000), Orient::N, fixed));
-    assert_eq!(at(&ctx, "vdd_t"), ((80_000, 335_000), Orient::S, fixed));
+    assert_eq!(at(&ctx, "vdd_t"), ((80_000, 335_000), Orient::FS, fixed));
     assert_eq!(at(&ctx, "vdd_r"), ((335_000, 300_000), Orient::W, fixed));
-    assert_eq!(at(&ctx, "vdd_l"), ((5_000, 80_000), Orient::E, fixed));
+    assert_eq!(at(&ctx, "vdd_l"), ((5_000, 80_000), Orient::FW, fixed));
 }
 
 #[test]
@@ -1064,7 +1064,7 @@ after = "vddio_r"
     // Top guide, `N`: x = 3000 - 1000 - 80.
     assert_eq!(
         at(&ctx, "p_rst"),
-        ((1_920_000, 2_802_035), Orient::N, fixed)
+        ((1_920_000, 2_802_035), Orient::FN, fixed)
     );
 }
 

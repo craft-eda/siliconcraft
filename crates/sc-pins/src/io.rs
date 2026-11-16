@@ -1239,7 +1239,7 @@ pub fn build(
         let (grid, note) = position_grid(&out, libs, dbu_per_micron)?;
         notes.extend(note);
         check_cell_widths(&out, &cells, &taken, grid, units)?;
-        check_on_grid(&out, grid, units)?;
+        check_on_grid(&out, grid, units, libs)?;
     } else if let Some(s) = out.slot {
         // Nothing is placed, but a slot that breaks the grid is still wrong.
         position_grid(
@@ -1258,45 +1258,96 @@ pub fn build(
     })
 }
 
-fn check_on_grid(io: &IoRules, grid: i64, units: DbuPerMicron) -> Result<(), Diagnostic> {
+/// The extents of the corner cells at the start and at the end of `guide`, in DBU: the position
+/// grid of a guide starts at the inner edge of its start corner, and the pads of a guide stay
+/// between its corners.
+///
+/// A corner is there when the guide and its neighbour (the guide before for the start, the guide
+/// after for the end) both have a rule, and one corner cell is named in `io_cells` or decided by
+/// the library. The extent is the size of the corner cell along the guide (its width on the
+/// bottom and top guides, its height on the left and right guides): the corner keeps its size
+/// at every corner of the die. Where there is no corner the extent is 0.
+#[must_use]
+pub fn guide_ends(io: &IoRules, libs: &[&Library], guide: &str) -> (i64, i64) {
+    let Some(i) = GUIDES.iter().position(|g| *g == guide) else {
+        return (0, 0);
+    };
+    let ruled = |g: &str| {
+        io.groups.iter().any(|x| x.guide == g)
+            || io.pads.iter().any(|x| x.guide == g)
+            || io.supplies.iter().any(|x| x.guide == g)
+    };
+    let Ok(cells) = role_cells(io, libs, IoRole::Corner) else {
+        return (0, 0);
+    };
+    let [(lib, master)] = cells[..] else {
+        return (0, 0);
+    };
+    let size = libs[lib].masters[master].size;
+    let ext = i64::from(if guide == "bottom" || guide == "top" {
+        size.x
+    } else {
+        size.y
+    });
+    let here = ruled(guide);
+    let start = if here && ruled(GUIDES[(i + 3) % 4]) { ext } else { 0 };
+    let end = if here && ruled(GUIDES[(i + 1) % 4]) { ext } else { 0 };
+    (start, end)
+}
+
+fn check_on_grid(
+    io: &IoRules,
+    grid: i64,
+    units: DbuPerMicron,
+    libs: &[&Library],
+) -> Result<(), Diagnostic> {
     let um_of = |v: i64| f64::from(i32::try_from(v).unwrap_or(i32::MAX)) / f64::from(units.get());
-    let off = |rule: String, key: &str, v: i64| {
+    let start_of = |guide: &str| guide_ends(io, libs, guide).0;
+    let off = |rule: String, key: &str, v: i64, start: i64| {
         Diagnostic::new(
             codes::IO_OFF_GRID,
             format!(
-                "{rule} has {key} = {} um, which is not a multiple of the position grid of {} um; pads sit on the grid",
+                "{rule} has {key} = {} um, which is not a multiple of the position grid of {} um{}; pads sit on the grid",
                 um_of(v),
-                um_of(grid)
+                um_of(grid),
+                if start == 0 {
+                    String::new()
+                } else {
+                    format!(" from the inner edge of the corner at {} um", um_of(start))
+                }
             ),
         )
     };
     for g in &io.groups {
+        let start = start_of(&g.guide);
         if let Spacing::Pitch(p) = g.spacing
             && p % grid != 0
         {
-            return Err(off(format!("io_group {}", g.name), "pitch_um", p));
+            return Err(off(format!("io_group {}", g.name), "pitch_um", p, 0));
         }
         if let Some(f) = g.from
-            && f % grid != 0
+            && (f - start) % grid != 0
         {
-            return Err(off(format!("io_group {}", g.name), "from_um", f));
+            return Err(off(format!("io_group {}", g.name), "from_um", f, start));
         }
         if let Some(t) = g.to
-            && t % grid != 0
+            && (t - start) % grid != 0
         {
-            return Err(off(format!("io_group {}", g.name), "to_um", t));
+            return Err(off(format!("io_group {}", g.name), "to_um", t, start));
         }
     }
     for (i, p) in io.pads.iter().enumerate() {
-        if p.at % grid != 0 {
-            return Err(off(format!("io_pad {}", i + 1), "at_um", p.at));
+        let start = start_of(&p.guide);
+        if (p.at - start) % grid != 0 {
+            return Err(off(format!("io_pad {}", i + 1), "at_um", p.at, start));
         }
     }
     for s in &io.supplies {
+        let start = start_of(&s.guide);
         if let SupplyPlace::At(a) = s.place
-            && a % grid != 0
+            && (a - start) % grid != 0
         {
-            return Err(off(format!("io_supply {}", s.name), "at_um", a));
+            return Err(off(format!("io_supply {}", s.name), "at_um", a, start));
         }
     }
     Ok(())

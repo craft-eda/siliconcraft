@@ -13,9 +13,11 @@
 //! then counter-clockwise: right, top, left guides start at their lower-right, upper-right and
 //! upper-left corners) and name the near end of the pad. The side of the drawn cell that holds
 //! the bond pad is where the shapes of its pad pin lie (the pin Liberty marks `is_pad`, else the
-//! outer pin); the orientation is the rotation (no mirroring) that turns that side to the die
-//! edge (LEF/DEF 5.8 orientations: for a cell drawn with the bond pad on the north side, `S` on
-//! the bottom guide, `E` on the right, `N` on top, `W` on the left).
+//! outer pin); the orientation turns that side to the die edge, by a rotation on the bottom and
+//! right guides and by a mirror along the guide on the top and left guides, as the reference does
+//! (LEF/DEF 5.8 orientations: for a cell drawn with the bond pad on the north side, `S` on the
+//! bottom guide, `E` on the right, `FN` on top, `FE` on the left). The grid of positions of a
+//! guide starts at the inner edge of its start corner (`sc_pins::io::guide_ends`).
 //!
 //! The supply pads are instances the step makes; the record lists their names (`made`), so a
 //! second run moves them and a row that is gone loses its pad. One rectangle check covers the
@@ -144,27 +146,61 @@ pub(crate) fn size_of(m: &Master) -> (i64, i64) {
     (i64::from(m.size.x), i64::from(m.size.y))
 }
 
-/// The orientation that turns the bond side `side` of a drawn cell to the die edge of `guide`,
+/// Where an orientation takes a vector (LEF/DEF 5.8: `W` is a turn by 90 degrees, `E` by 270,
+/// `FN` mirrors about the y axis, `FS` about the x axis, `FW` and `FE` mirror and turn).
+fn turn(o: Orient, v: (i64, i64)) -> (i64, i64) {
+    let (x, y) = v;
+    match o {
+        Orient::N => (x, y),
+        Orient::S => (-x, -y),
+        Orient::W => (-y, x),
+        Orient::E => (y, -x),
+        Orient::FN => (-x, y),
+        Orient::FS => (x, -y),
+        Orient::FW => (y, x),
+        Orient::FE => (-y, -x),
+    }
+}
+
+/// The orientation that puts the bond side `side` of a drawn cell on the die edge of `guide`,
 /// and whether it swaps the width and the height of the cell.
+///
+/// Two of the eight orientations do that: one turns the cell, one also mirrors it along the
+/// guide. The bottom and right guides take the turn, the top and left guides the mirror, as the
+/// reference gives the pads of its sky130 test: `S`, `E`, `FN` and `FE` for cells drawn with the
+/// bond pad on the north side [@openroad-pad]. The pad pin of such a cell is not in the middle
+/// (the `PAD` shape of `sky130_fd_io__top_gpiov2` is 2.885 um right of the middle), so the mirror
+/// moves the pin by twice that.
 pub(crate) fn orient_for(side: Side, guide: &str) -> (Orient, bool) {
     let drawn = match side {
-        Side::East => 0_i32,
-        Side::North => 90,
-        Side::West => 180,
-        Side::South => 270,
+        Side::East => (1, 0),
+        Side::North => (0, 1),
+        Side::West => (-1, 0),
+        Side::South => (0, -1),
     };
-    let out = match guide {
-        "bottom" => 270_i32,
-        "right" => 0,
-        "top" => 90,
-        _ => 180,
+    let (out, mirrored) = match guide {
+        "bottom" => ((0, -1), false),
+        "right" => ((1, 0), false),
+        "top" => ((0, 1), true),
+        _ => ((-1, 0), true),
     };
-    match (out - drawn).rem_euclid(360) {
-        0 => (Orient::N, false),
-        90 => (Orient::W, true),
-        180 => (Orient::S, false),
-        _ => (Orient::E, true),
-    }
+    let o = [
+        Orient::N,
+        Orient::S,
+        Orient::W,
+        Orient::E,
+        Orient::FN,
+        Orient::FS,
+        Orient::FW,
+        Orient::FE,
+    ]
+    .into_iter()
+    .find(|&o| {
+        turn(o, drawn) == out
+            && matches!(o, Orient::FN | Orient::FS | Orient::FW | Orient::FE) == mirrored
+    })
+    .unwrap_or(Orient::N);
+    (o, sideways(o))
 }
 
 /// The length along `guide` and the depth into the die of a cell of the drawn size `size` that
@@ -471,6 +507,16 @@ fn floor_to(v: i64, grid: i64) -> i64 {
     v.div_euclid(grid) * grid
 }
 
+/// The next position of the grid that starts at `anchor` at or after `v`.
+fn ceil_from(v: i64, grid: i64, anchor: i64) -> i64 {
+    ceil_to(v - anchor, grid) + anchor
+}
+
+/// The last position of the grid that starts at `anchor` at or before `v`.
+fn floor_from(v: i64, grid: i64, anchor: i64) -> i64 {
+    floor_to(v - anchor, grid) + anchor
+}
+
 pub(crate) fn um(units: i64, v: i64) -> String {
     #[allow(clippy::cast_precision_loss, reason = "a message")]
     let x = v as f64 / units as f64;
@@ -521,6 +567,10 @@ struct GuideIn<'a> {
     guide: &'static str,
     die: Rect,
     grid: i64,
+    /// The extent of the corner at the start of the guide and at its end (0 for none): the grid
+    /// starts at `lo` and the pads of a group stay between `lo` and `len - hi`.
+    lo: i64,
+    hi: i64,
     units: i64,
     /// The pads of the pad ports of the selected guides.
     pads: &'a BTreeMap<&'a str, Resolved>,
@@ -683,8 +733,8 @@ fn lay_out(g: &GuideIn<'_>) -> Result<Laid, Diagnostic> {
                 clusters.push(cluster(r, &mut used)?);
             }
         }
-        let from = grp.from.unwrap_or(0);
-        let to = grp.to.unwrap_or(len);
+        let from = grp.from.unwrap_or(g.lo);
+        let to = grp.to.unwrap_or(len - g.hi);
         let total: i64 = clusters.iter().map(|c| c.len).sum();
         let n = i64::try_from(clusters.len()).unwrap_or(i64::MAX);
         let mut starts: Vec<i64> = Vec::new();
@@ -699,7 +749,7 @@ fn lay_out(g: &GuideIn<'_>) -> Result<Laid, Diagnostic> {
                         .map(|c| c.len)
                         .sum();
                     let share = i128::from(free) * i128::from(k + 1) / i128::from(n + 1);
-                    floor_to(from + i64::try_from(share).unwrap_or(0) + before, g.grid)
+                    floor_from(from + i64::try_from(share).unwrap_or(0) + before, g.grid, g.lo)
                 }
                 Spacing::Packed => from,
                 Spacing::Pitch(p) => from + k * p,
@@ -707,7 +757,7 @@ fn lay_out(g: &GuideIn<'_>) -> Result<Laid, Diagnostic> {
             let floor = if k == 0 {
                 from
             } else {
-                ceil_to(prev_end, g.grid)
+                ceil_from(prev_end, g.grid, g.lo)
             };
             let at = match grp.spacing {
                 Spacing::Pitch(_) => want,
@@ -1205,11 +1255,14 @@ pub fn plan(
     let laid: Vec<Result<Laid, Diagnostic>> = selected
         .par_iter()
         .map(|&guide| {
+            let (lo, hi) = sc_pins::io::guide_ends(io, &lib_refs, guide);
             lay_out(&GuideIn {
                 io,
                 guide,
                 die,
                 grid,
+                lo,
+                hi,
                 units,
                 pads: &resolved,
                 supplies: &supplies,
@@ -1449,21 +1502,23 @@ mod tests {
     }
 
     #[test]
-    fn the_bond_side_goes_to_the_die_edge_by_a_rotation() {
-        // (bond side as drawn, guide) -> orientation and whether width and height swap.
+    fn the_bond_side_goes_to_the_die_edge_by_a_turn_or_a_mirror() {
+        // (bond side as drawn, guide) -> orientation and whether width and height swap. The
+        // bottom and right guides turn the cell, the top and left guides mirror it along the
+        // guide: for a cell drawn with the bond pad north the reference has S, E, FN and FE.
         let cases = [
             (Side::North, "bottom", Orient::S, false),
             (Side::North, "right", Orient::E, true),
-            (Side::North, "top", Orient::N, false),
-            (Side::North, "left", Orient::W, true),
+            (Side::North, "top", Orient::FN, false),
+            (Side::North, "left", Orient::FE, true),
             (Side::South, "bottom", Orient::N, false),
             (Side::South, "right", Orient::W, true),
-            (Side::South, "top", Orient::S, false),
-            (Side::South, "left", Orient::E, true),
+            (Side::South, "top", Orient::FS, false),
+            (Side::South, "left", Orient::FW, true),
             (Side::East, "bottom", Orient::E, true),
             (Side::East, "right", Orient::N, false),
-            (Side::West, "left", Orient::N, false),
-            (Side::West, "top", Orient::E, true),
+            (Side::West, "left", Orient::FS, false),
+            (Side::West, "top", Orient::FE, true),
         ];
         for (side, guide, orient, swap) in cases {
             assert_eq!(orient_for(side, guide), (orient, swap), "{side:?} {guide}");
@@ -1572,6 +1627,8 @@ mod tests {
             guide: "bottom",
             die,
             grid: 1000,
+            lo: 0,
+            hi: 0,
             units: 1000,
             pads: &pads,
             supplies: &rows,
@@ -1616,6 +1673,8 @@ mod tests {
             guide: "bottom",
             die,
             grid: 1000,
+            lo: 0,
+            hi: 0,
             units: 1000,
             pads: &pads,
             supplies: &rows,
