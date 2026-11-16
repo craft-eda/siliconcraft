@@ -854,6 +854,54 @@ mod tests {
     }
 
     #[test]
+    fn a_diagnostic_the_fold_never_drew_is_drawn_in_a_later_step() {
+        let n = |m: &str| note_at(m, None);
+        let t = run_steps(vec![
+            (
+                "a",
+                ["alpha", "beta", "gamma", "delta", "eps"]
+                    .map(n)
+                    .into_iter()
+                    .collect(),
+            ),
+            ("b", vec![n("delta"), n("alpha")]),
+        ]);
+        assert!(t.contains("note[TIM0207]: delta\n"), "{t}");
+        assert_eq!(t.matches("note[TIM0207]: alpha").count(), 1, "{t}");
+        assert!(t.contains("note: 2 more TIM0207 in the run record"), "{t}");
+        assert!(
+            t.ends_with("1 repeated diagnostic not shown; it is in the run record\n"),
+            "{t}"
+        );
+    }
+
+    #[test]
+    fn a_note_at_the_same_place_repeats_and_names_of_objects_stay_distinct() {
+        let t = run_steps(vec![
+            (
+                "a",
+                vec![
+                    note_at("clock 1 ns", Some("x.sdc")),
+                    note_at("net n12", None),
+                ],
+            ),
+            (
+                "b",
+                vec![
+                    note_at("clock 2 ns", Some("x.sdc")),
+                    note_at("net n13", None),
+                ],
+            ),
+        ]);
+        assert_eq!(t.matches("clock").count(), 1, "{t}");
+        assert!(t.contains("net n12") && t.contains("net n13"), "{t}");
+        assert!(
+            t.ends_with("1 repeated diagnostic not shown; it is in the run record\n"),
+            "{t}"
+        );
+    }
+
+    #[test]
     fn colour_marks_glyph_and_severity() {
         let (mut p, b) = plain(true);
         p.events(&step(

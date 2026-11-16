@@ -387,7 +387,8 @@ impl View {
                     Severity::Note => {}
                 }
                 let step = clip(&e.step);
-                if self.seen.repeats(&step, diagnostic) {
+                if self.seen.is_repeat(&step, diagnostic) {
+                    self.seen.count_repeat();
                     return;
                 }
                 if !self
@@ -401,6 +402,7 @@ impl View {
                 if self.history.len() + self.held.len() >= MAX_PENDING {
                     self.diags_dropped += 1;
                 } else {
+                    self.seen.remember(&step, diagnostic);
                     self.held.push((step, diagnostic.clone()));
                 }
             }

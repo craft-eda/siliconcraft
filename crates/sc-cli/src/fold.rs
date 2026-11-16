@@ -71,34 +71,64 @@ pub(crate) struct Seen {
     repeated: u64,
 }
 
-/// `text` with every run of digits, with the `.`, `,`, `-`, `\u{2212}` and spaces between its
-/// digits and a sign in front, replaced by one `#`.
+/// `text` with every number that stands alone replaced by one `#`. A number is a run of digits
+/// with the `.`, `,`, `-`, `\u{2212}` and spaces between its digits and a sign in front. One
+/// glued to a name stays: next to a letter, digit, `_`, or inside brackets (`reg[0]`, `n12`,
+/// `u_core1`, `foo-1`, `12ns`), so notes about different objects stay different.
 fn normalise(text: &str) -> String {
     let c: Vec<char> = text.chars().collect();
     let digit = |i: usize| c.get(i).is_some_and(char::is_ascii_digit);
+    let word = |ch: char| ch.is_alphanumeric() || ch == '_';
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
     while i < c.len() {
         let sign = matches!(c[i], '-' | '\u{2212}') && digit(i + 1);
-        if digit(i) || sign {
-            i += 1;
-            loop {
-                while digit(i) {
-                    i += 1;
-                }
-                if matches!(c.get(i), Some('.' | ',' | '-' | '\u{2212}' | ' ')) && digit(i + 1) {
-                    i += 1;
-                } else {
-                    break;
-                }
-            }
-            out.push('#');
-        } else {
+        if !(digit(i) || sign) {
             out.push(c[i]);
             i += 1;
+            continue;
+        }
+        let start = i;
+        i += 1;
+        loop {
+            while digit(i) {
+                i += 1;
+            }
+            if matches!(c.get(i), Some('.' | ',' | '-' | '\u{2212}' | ' ')) && digit(i + 1) {
+                i += 1;
+            } else {
+                break;
+            }
+        }
+        let glued = (start > 0 && (word(c[start - 1]) || c[start - 1] == '['))
+            || c.get(i).is_some_and(|&n| word(n) || n == ']');
+        if glued {
+            out.extend(&c[start..i]);
+        } else {
+            out.push('#');
         }
     }
     out
+}
+
+/// The key of a warning or note, a 64-bit hash (a collision, about 1e-12 for the most keys,
+/// would hide a different problem). `DefaultHasher` is not promised stable across Rust
+/// versions: the keys live in memory for one run and are only looked up, never stored.
+fn key_of(d: &Diagnostic) -> Option<u64> {
+    if d.severity() == Severity::Error {
+        return None;
+    }
+    Some(hash_of(|h| {
+        d.code().as_str().hash(h);
+        serde_json::to_string(&d.locations)
+            .unwrap_or_default()
+            .hash(h);
+        if d.severity() == Severity::Note {
+            normalise(&d.message).hash(h);
+        } else {
+            d.message.hash(h);
+        }
+    }))
 }
 
 fn hash_of(parts: impl FnOnce(&mut DefaultHasher)) -> u64 {
@@ -108,37 +138,31 @@ fn hash_of(parts: impl FnOnce(&mut DefaultHasher)) -> u64 {
 }
 
 impl Seen {
-    /// Whether `d`, raised in `step`, repeats one of an earlier step of the run. A warning or
-    /// note is the same problem with the same code, the same places and the same text (a
-    /// note: the same text with its numbers replaced). An error never repeats. Remembers `d`.
-    pub(crate) fn repeats(&mut self, step: &str, d: &Diagnostic) -> bool {
-        if d.severity() == Severity::Error {
+    /// Whether `d`, raised in `step`, is the same problem as one an earlier step drew. A
+    /// warning or note is the same with the same code, the same places and the same text (a
+    /// note: the same text with its standing-alone numbers replaced). An error never repeats.
+    /// Reads only.
+    pub(crate) fn is_repeat(&self, step: &str, d: &Diagnostic) -> bool {
+        let (Some(key), step) = (key_of(d), hash_of(|h| step.hash(h))) else {
             return false;
-        }
-        let key = hash_of(|h| {
-            d.code().as_str().hash(h);
-            serde_json::to_string(&d.locations)
-                .unwrap_or_default()
-                .hash(h);
-            if d.severity() == Severity::Note {
-                normalise(&d.message).hash(h);
-            } else {
-                d.message.hash(h);
-            }
-        });
-        let step = hash_of(|h| step.hash(h));
-        match self.keys.get(&key) {
-            Some(&first) if first != step => {
-                self.repeated += 1;
-                true
-            }
-            Some(_) => false,
-            None => {
-                if self.keys.len() < MAX_SEEN {
-                    self.keys.insert(key, step);
-                }
-                false
-            }
+        };
+        self.keys.get(&key).is_some_and(|&first| first != step)
+    }
+
+    /// Counts a diagnostic that was not drawn because it repeats.
+    pub(crate) fn count_repeat(&mut self) {
+        self.repeated += 1;
+    }
+
+    /// Remembers `d`, which `step` drew. Only a drawn diagnostic is remembered: one the fold
+    /// counted or the history cap dropped was never shown.
+    pub(crate) fn remember(&mut self, step: &str, d: &Diagnostic) {
+        if let Some(key) = key_of(d)
+            && self.keys.len() < MAX_SEEN
+        {
+            self.keys
+                .entry(key)
+                .or_insert_with(|| hash_of(|h| step.hash(h)));
         }
     }
 
@@ -196,26 +220,48 @@ mod tests {
     }
 
     #[test]
-    fn numbers_with_their_separators_become_one_placeholder() {
+    fn numbers_standing_alone_become_one_placeholder() {
         assert_eq!(normalise("a 1.5 ns, 12 345 pins"), "a # ns, # pins");
         assert_eq!(normalise("x -3 and \u{2212}4,5 e"), "x # and # e");
-        assert_eq!(normalise("TIM0304 at 7."), "TIM# at #.");
+        assert_eq!(normalise("at 7."), "at #.");
         assert_eq!(normalise("a - b, c"), "a - b, c");
     }
 
     #[test]
-    fn seen_keeps_a_bounded_number_of_keys_and_counts_repeats() {
+    fn digits_glued_to_a_name_stay() {
+        for t in [
+            "reg[0] open",
+            "net n12",
+            "cell u_core1 x",
+            "port foo-1 y",
+            "TIM0207 says",
+            "12ns",
+            "a[3:4]",
+        ] {
+            assert_eq!(normalise(t), t);
+        }
+        assert_ne!(normalise("net n12 open"), normalise("net n13 open"));
+        assert_ne!(normalise("reg[0]"), normalise("reg[1]"));
+    }
+
+    #[test]
+    fn seen_remembers_only_what_is_asked_and_is_bounded() {
         let note = |m: &str| Diagnostic::new(Code::note("TIM0207"), m);
-        let warn_text = |m: &str| Diagnostic::new(Code::warning("TIM0110"), m);
+        let warn = |m: &str| Diagnostic::new(Code::warning("TIM0110"), m);
         let mut s = Seen::default();
-        assert!(!s.repeats("a", &note("x")));
-        assert!(!s.repeats("a", &note("x")), "the same step is the fold's");
-        assert!(s.repeats("b", &note("x")));
+        assert!(!s.is_repeat("b", &note("x")), "not remembered yet");
+        s.remember("a", &note("x"));
+        assert!(!s.is_repeat("a", &note("x")), "the same step is the fold's");
+        assert!(s.is_repeat("b", &note("x")));
+        s.count_repeat();
         for i in 0..2 * MAX_SEEN {
-            // A warning keeps its digits in the key.
-            s.repeats("a", &warn_text(&format!("m{i}")));
+            s.remember("a", &warn(&format!("m{i}")));
         }
         assert_eq!(s.keys.len(), MAX_SEEN);
+        assert!(s.is_repeat("b", &note("x")), "a stored key stays");
+        let past = warn("past the cap");
+        s.remember("a", &past);
+        assert!(!s.is_repeat("b", &past), "a key past the cap is drawn");
         assert_eq!(s.take_repeated(), 1);
         assert_eq!(s.take_repeated(), 0);
     }

@@ -1394,7 +1394,7 @@ pub fn frame_rows(run: &RunView, width: u16, screen_rows: u16) -> u16 {
     frame_height(frame_content_height(run, width), screen_rows)
 }
 
-/// Like [`frame_rows`], but never shorter than the content the step has asked for before, so a
+/// Like `frame_rows`, but never shorter than the content the step has asked for before, so a
 /// phase that closes or a unit that ends does not move the frame. The floor is the content
 /// height before the clamps of the screen.
 #[must_use]

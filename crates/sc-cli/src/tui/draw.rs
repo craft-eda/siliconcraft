@@ -78,7 +78,7 @@ pub(super) fn clip_line(line: Line<'static>, width: usize) -> Line<'static> {
 }
 
 /// The rows the live area wants now at `width` columns on a screen of `screen_rows` rows
-/// (0 when no step runs): see [`super::runframe::frame_rows`].
+/// (0 when no step runs): see [`super::runframe::frame_rows_kept`].
 #[must_use]
 pub fn live_height(v: &View, width: u16, screen_rows: u16) -> u16 {
     RunView::of(v).map_or(0, |run| frame_rows_kept(&run, width, screen_rows))
