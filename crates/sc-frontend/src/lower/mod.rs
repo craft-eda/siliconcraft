@@ -140,6 +140,9 @@ pub(crate) struct Cx<'a> {
     /// Selects of a variable (a field of a struct argument) that are known constants for the
     /// expression that is being evaluated, by expression index.
     pub known_expr: BTreeMap<u32, expr::support::KConst>,
+    /// The answers of `split::root_bit` for the ops built so far (ops do not change once built,
+    /// and a placeholder is its own signal), one cache per module.
+    pub roots: BTreeMap<(u32, u32), (u32, u32)>,
 }
 
 /// How the lowering of an expression reads a variable.

@@ -40,6 +40,7 @@ use sc_word::{OpKind, OpSpec, ValueId};
 use super::Cx;
 use super::expr::support::{const_of, const_value, emit_op, slice_value, value_width};
 use super::select_build::{Select, SelectKind, Signals, build};
+use super::split::root_bit;
 use crate::codes::RTL0252;
 use crate::exchange::model::Span;
 
@@ -272,7 +273,9 @@ enum Pick<'a> {
 /// The value of the path that is taken, `data[k]` being the value of path `k`.
 fn pick_value(cx: &mut Cx<'_>, pick: Pick<'_>, data: &[ValueId], span: &Span) -> R<ValueId> {
     match pick {
-        Pick::Mux(sel) => emit_op(cx, OpSpec::OnehotMux { sel, data }, span),
+        Pick::Mux(sel) => by_runs(cx, data, span, &mut |cx, cut, _| {
+            emit_op(cx, OpSpec::OnehotMux { sel, data: cut }, span)
+        }),
         Pick::Exact(hits) => exact_pick(cx, hits, data, span),
     }
 }
@@ -330,22 +333,85 @@ fn exact_pick(cx: &mut Cx<'_>, hits: &[ValueId], data: &[ValueId], span: &Span) 
                 conds.push(any(cx, hs)?);
                 entries.push(*v);
             }
-            let w = value_width(cx, entries[0]);
-            let sel = Select {
-                kind: SelectKind::OneHot,
-                entries: &entries,
-                signals: Signals::Conditions(&conds),
-                default: None,
-            };
-            build(
-                cx,
-                &sel,
-                w,
-                &|_| Diagnostic::new(RTL0252, "a merge of paths did not build"),
-                span,
-            )
+            let sels = Signals::Conditions(&conds);
+            by_runs(cx, &entries, span, &mut |cx, cut, len| {
+                let sel = Select {
+                    kind: SelectKind::OneHot,
+                    entries: cut,
+                    signals: sels,
+                    default: None,
+                };
+                build(
+                    cx,
+                    &sel,
+                    len,
+                    &|_| Diagnostic::new(RTL0252, "a merge of paths did not build"),
+                    span,
+                )
+            })
         }
     }
+}
+
+/// How the bits of a run are merged: the slices of the entries and their width.
+type RunPick<'a> = dyn FnMut(&mut Cx<'_>, &[ValueId], u32) -> R<ValueId> + 'a;
+
+/// One value of the merge of `entries` (one per path, of one width): the runs of bits, most
+/// significant first, where every entry has the same signal (a field that no path writes) are
+/// that signal, with no read of the select, as the `mux` of a two-way merge is for `split` (a
+/// select may read the variable itself through a signal of the module, and that is no loop);
+/// `pick` merges the other runs, given the slices of the entries and their width.
+fn by_runs(
+    cx: &mut Cx<'_>,
+    entries: &[ValueId],
+    span: &Span,
+    pick: &mut RunPick<'_>,
+) -> R<ValueId> {
+    let w = value_width(cx, entries[0]);
+    let runs = bit_runs(cx, entries, w);
+    if let [(_, _, false)] = runs.as_slice() {
+        return pick(cx, entries, w);
+    }
+    let mut parts = Vec::with_capacity(runs.len());
+    for (lo, len, same) in runs.into_iter().rev() {
+        if same {
+            parts.push(slice_value(cx, entries[0], lo, len, span)?);
+            continue;
+        }
+        let mut cut = Vec::with_capacity(entries.len());
+        for e in entries {
+            cut.push(slice_value(cx, *e, lo, len, span)?);
+        }
+        parts.push(pick(cx, &cut, len)?);
+    }
+    match parts.as_slice() {
+        [one] => Ok(*one),
+        _ => emit_op(
+            cx,
+            OpSpec::Nary {
+                kind: OpKind::Concat,
+                args: &parts,
+            },
+            span,
+        ),
+    }
+}
+
+/// The runs of bits `(low, length, same)` of `w` bits, least significant first, where `same`
+/// says that bit for bit every entry is the same signal (`split::root_bit`).
+fn bit_runs(cx: &mut Cx<'_>, entries: &[ValueId], w: u32) -> Vec<(u32, u32, bool)> {
+    let mut runs: Vec<(u32, u32, bool)> = Vec::new();
+    for j in 0..w {
+        let first = root_bit(cx.ir, &mut cx.roots, entries[0], j);
+        let same = entries[1..]
+            .iter()
+            .all(|e| root_bit(cx.ir, &mut cx.roots, *e, j) == first);
+        match runs.last_mut() {
+            Some(r) if r.2 == same => r.1 += 1,
+            _ => runs.push((j, 1, same)),
+        }
+    }
+    runs
 }
 
 /// Bits `[lo, hi)` of a variable that were written, with the value they hold where `asg` holds.

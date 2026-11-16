@@ -193,7 +193,7 @@ pub(crate) static ROOT_STEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::
 /// a bit is its own signal while its sources are being worked out, so a bit that depends on
 /// itself ends the walk as its own signal (the answer is then a different signal, never a
 /// wrong equal one). Every (value, bit) is expanded once. Walks with an explicit stack.
-fn root_bit(
+pub(super) fn root_bit(
     ir: &WordIr,
     cache: &mut BTreeMap<(u32, u32), (u32, u32)>,
     v0: ValueId,

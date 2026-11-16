@@ -532,6 +532,7 @@ impl Run<'_> {
             layouts: self.layouts,
             known: std::collections::BTreeMap::new(),
             known_expr: std::collections::BTreeMap::new(),
+            roots: std::collections::BTreeMap::new(),
         };
         let (plan, wire_errs) = wires::scan(&cx, &calls, &leaves);
         if !wire_errs.is_empty() {

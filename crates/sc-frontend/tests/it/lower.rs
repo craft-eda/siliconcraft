@@ -22,9 +22,11 @@ use sc_frontend::lower::{LowerOptions, lower};
 use sc_word::{VerifyOptions, print, verify};
 
 /// The recorded cases: the files of `tests/exchange`, which `cargo xtask frontend record` writes.
-const RECORDED: [&str; 192] = [
+const RECORDED: [&str; 194] = [
     "arrays",
     "case_full_four_state",
+    "case_hold_field",
+    "case_hold_field_unique",
     "case_inside_value_range",
     "case_xz_selector",
     "case_xz_wild",
@@ -368,7 +370,10 @@ fn ff_async_reset() -> Exchange {
 
 /// The recorded cases whose Word IR makes the verifier raise a diagnostic, with its code. Every
 /// other golden case verifies with no diagnostic at all.
-const VERIFIER_DIAGS: &[(&str, &str)] = &[("comb_if_case", "WRD0110")];
+const VERIFIER_DIAGS: &[(&str, &str)] = &[
+    ("case_hold_field_unique", "WRD0110"),
+    ("comb_if_case", "WRD0110"),
+];
 
 /// The Word IR text of a lowering that must verify clean, except for the verifier diagnostics
 /// with the codes in `allowed`.

@@ -1978,6 +1978,7 @@ fn resize_and_truth_carry_the_span_of_their_operand() {
         layouts: &layouts,
         known: std::collections::BTreeMap::new(),
         known_expr: std::collections::BTreeMap::new(),
+        roots: std::collections::BTreeMap::new(),
     };
     let wide = resize(&mut cx, a, 8, true);
     let narrow = resize(&mut cx, a, 2, false);
@@ -2029,6 +2030,7 @@ fn const_slice_reads_bits_of_a_constant_through_slices_extensions_and_concats() 
         layouts: &layouts,
         known: std::collections::BTreeMap::new(),
         known_expr: std::collections::BTreeMap::new(),
+        roots: std::collections::BTreeMap::new(),
     };
     let add = |cx: &mut Cx<'_>, spec: OpSpec<'_>| -> ValueId {
         let op = cx.ir.add_op(cx.m, spec, None, None).unwrap();
@@ -2443,6 +2445,7 @@ fn a_reorder_of_a_known_value_is_a_known_value() {
             layouts: &layouts,
             known: std::collections::BTreeMap::new(),
             known_expr: std::collections::BTreeMap::new(),
+            roots: std::collections::BTreeMap::new(),
         };
         let k = super::super::expr::support::kval(&cx, idx.get())
             .unwrap()
@@ -2505,6 +2508,7 @@ fn composed_offsets_do_not_wrap_at_the_widest_terms() {
             layouts: &layouts,
             known: std::collections::BTreeMap::new(),
             known_expr: std::collections::BTreeMap::new(),
+            roots: std::collections::BTreeMap::new(),
         };
         let step = |off| Step { off, len: 8 };
         let steps = [

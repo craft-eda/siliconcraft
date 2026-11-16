@@ -1,0 +1,57 @@
+sc.word 1
+module "case_hold_field" {
+  %0 = input "ex_in" : i2 loc "case_hold_field.sv" 409..414
+  %1 = input "a" : i4 loc "case_hold_field.sv" 439..440
+  %2 = input "b" : i4 loc "case_hold_field.sv" 465..466
+  %3 = input "c" : i4 loc "case_hold_field.sv" 491..492
+  %4 = input "rdy" : i1 loc "case_hold_field.sv" 517..520
+  %5 = not %4 : i1 loc "case_hold_field.sv" 737..741
+  %6 = const 0x0 : i2 loc "case_hold_field.sv" 753..757
+  %7 = icmp eq %49, %6 : i1 loc "case_hold_field.sv" 745..757
+  %8 = slice %50, 4 : i2 loc "case_hold_field.sv" 1008..1012
+  %9 = slice %50, 0 : i4 loc "case_hold_field.sv" 1030..1033
+  %10 = const 0x0 : i4 loc "case_hold_field.sv" 809..813
+  %11 = concat %0, %10 : i6 loc "case_hold_field.sv" 793..814
+  %12 = slice %11, 4 : i2 loc "case_hold_field.sv" 869..873
+  %13 = const 0x0 : i2 loc "case_hold_field.sv" 863..976
+  %14 = icmp eq %12, %13 : i1 loc "case_hold_field.sv" 863..976
+  %15 = const 0x1 : i2 loc "case_hold_field.sv" 863..976
+  %16 = icmp eq %12, %15 : i1 loc "case_hold_field.sv" 863..976
+  %17 = const 0x2 : i2 loc "case_hold_field.sv" 863..976
+  %18 = icmp eq %12, %17 : i1 loc "case_hold_field.sv" 863..976
+  %19 = slice %11, 4 : i2 loc "case_hold_field.sv" 889..896
+  %20 = or %14, %16, %18 : i1 loc "case_hold_field.sv" 863..976
+  %21 = not %20 : i1 loc "case_hold_field.sv" 863..976
+  %22 = slice %11, 0 : i4 loc "case_hold_field.sv" 863..976
+  %23 = sext %14 : i4 loc "case_hold_field.sv" 863..976
+  %24 = and %23, %1 : i4 loc "case_hold_field.sv" 863..976
+  %25 = sext %16 : i4 loc "case_hold_field.sv" 863..976
+  %26 = and %25, %2 : i4 loc "case_hold_field.sv" 863..976
+  %27 = sext %18 : i4 loc "case_hold_field.sv" 863..976
+  %28 = and %27, %3 : i4 loc "case_hold_field.sv" 863..976
+  %29 = sext %21 : i4 loc "case_hold_field.sv" 863..976
+  %30 = and %29, %22 : i4 loc "case_hold_field.sv" 863..976
+  %31 = or %24, %26, %28, %30 : i4 loc "case_hold_field.sv" 863..976
+  %32 = slice %11, 0 : i4 loc "case_hold_field.sv" 840..984
+  output "ex_o" %8 loc "case_hold_field.sv" 545..549
+  output "d_o" %9 loc "case_hold_field.sv" 574..577
+  output "v_o" %36 loc "case_hold_field.sv" 602..605
+  %33 = slice %19, 0 : i1 loc "case_hold_field.sv" 889..896
+  %34 = slice %19, 1 : i1 loc "case_hold_field.sv" 889..896
+  %35 = and %5, %7 : i1 loc "case_hold_field.sv" 737..758
+  %36 = not %35 : i1 loc "case_hold_field.sv" 828..834
+  %37 = slice %32, 0 : i1 loc "case_hold_field.sv" 840..984
+  %38 = slice %31, 0 : i1 loc "case_hold_field.sv" 863..976
+  %39 = mux %36, %38, %37 : i1 loc "case_hold_field.sv" 840..984
+  %40 = slice %32, 1 : i1 loc "case_hold_field.sv" 840..984
+  %41 = slice %31, 1 : i1 loc "case_hold_field.sv" 863..976
+  %42 = mux %36, %41, %40 : i1 loc "case_hold_field.sv" 840..984
+  %43 = slice %32, 2 : i1 loc "case_hold_field.sv" 840..984
+  %44 = slice %31, 2 : i1 loc "case_hold_field.sv" 863..976
+  %45 = mux %36, %44, %43 : i1 loc "case_hold_field.sv" 840..984
+  %46 = slice %32, 3 : i1 loc "case_hold_field.sv" 840..984
+  %47 = slice %31, 3 : i1 loc "case_hold_field.sv" 863..976
+  %48 = mux %36, %47, %46 : i1 loc "case_hold_field.sv" 840..984
+  %49 = concat %34, %33 : i2 loc "case_hold_field.sv" 745..749
+  %50 = concat %34, %33, %48, %45, %42, %39 : i6 loc "case_hold_field.sv" 763..990
+}
