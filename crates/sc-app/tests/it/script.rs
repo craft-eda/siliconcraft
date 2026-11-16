@@ -1,0 +1,703 @@
+//! The language-neutral core of flow scripts, driven by a front end made of Rust calls.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::assert_is_empty,
+    reason = "test code"
+)]
+
+use crate::common;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use common::{StreamLog, build, opts, registry, registry_with};
+use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use sc_api::diag::{Diagnostic, Location};
+use sc_api::event::StepStatus;
+use sc_app::Registry;
+use sc_app::flow::Flow;
+use sc_app::run::{Invocation, execute};
+use sc_app::script::{
+    Call, CallTable, FrontEnd, FrontEndInfo, LABEL, ParamType, Position, ScriptError,
+    ScriptInvocation, ScriptLimits, ScriptReport, ScriptRun, Value, execute_script,
+};
+use sc_app::session::CancelHandle;
+use sc_app::stream::StreamListener;
+use sc_kernel::Ctx;
+use schemars::JsonSchema;
+use serde::Deserialize;
+
+/// The test front end: a Rust closure that calls the core, with a stack of procedures and a
+/// made-up position for each call (the call number as the byte range).
+struct Rust<F>(F);
+
+impl<F: FnMut(&mut Script<'_>) -> Result<(), ScriptError>> FrontEnd for Rust<F> {
+    fn info(&self) -> FrontEndInfo {
+        FrontEndInfo {
+            name: "rust".to_owned(),
+            version: "1".to_owned(),
+        }
+    }
+
+    fn run(&mut self, run: &mut ScriptRun) -> Result<(), ScriptError> {
+        let mut s = Script {
+            run,
+            procs: Vec::new(),
+            next: 0,
+        };
+        (self.0)(&mut s)
+    }
+}
+
+/// What the front end has while a script runs.
+struct Script<'r> {
+    run: &'r mut ScriptRun,
+    procs: Vec<String>,
+    next: u32,
+}
+
+impl Script<'_> {
+    fn at(&mut self) -> Position {
+        self.next += 1;
+        Position {
+            file: "flow.test".to_owned(),
+            start: self.next * 10,
+            end: self.next * 10 + 5,
+        }
+    }
+
+    fn call(&mut self, command: &str, args: &[(&str, Value)]) -> Result<Value, ScriptError> {
+        let at = self.at();
+        self.run.call(&Call {
+            command,
+            args: args
+                .iter()
+                .map(|(n, v)| ((*n).to_owned(), v.clone()))
+                .collect(),
+            procs: &self.procs,
+            at: Some(at),
+        })
+    }
+
+    fn proc<T>(&mut self, name: &str, body: impl FnOnce(&mut Self) -> T) -> T {
+        self.procs.push(name.to_owned());
+        let out = body(self);
+        self.procs.pop();
+        out
+    }
+}
+
+fn label(s: &str) -> (&'static str, Value) {
+    (LABEL, Value::Str(s.to_owned()))
+}
+
+fn int(name: &'static str, n: i64) -> (&'static str, Value) {
+    (name, Value::Int(n))
+}
+
+/// A script file in `dir` (the front end does not read it).
+fn script_file(dir: &Path) -> PathBuf {
+    let p = dir.join("flow.test");
+    std::fs::write(&p, "a script of the test front end\n").unwrap();
+    p
+}
+
+fn invocation(dir: &Path, run_dir: Option<PathBuf>) -> ScriptInvocation {
+    ScriptInvocation {
+        script: script_file(dir),
+        libraries: Vec::new(),
+        opts: opts(),
+        run_dir,
+        sarif: None,
+        notes: Vec::new(),
+        limits: ScriptLimits::default(),
+    }
+}
+
+/// Runs `body` as a script with `reg`, with a run directory `run` under `dir` if given.
+fn run_script(
+    reg: Arc<Registry>,
+    dir: &Path,
+    run: Option<&str>,
+    body: impl FnMut(&mut Script<'_>) -> Result<(), ScriptError>,
+) -> ScriptReport {
+    execute_script(
+        reg,
+        invocation(dir, run.map(|r| dir.join(r))),
+        &mut Rust(body),
+        Vec::new(),
+        Vec::new(),
+        CancelHandle::default(),
+    )
+    .unwrap()
+}
+
+fn statuses(r: &ScriptReport) -> Vec<(&str, StepStatus)> {
+    r.report
+        .steps
+        .iter()
+        .map(|(p, s)| (p.as_str(), *s))
+        .collect()
+}
+
+fn lock_steps(run: &Path) -> serde_json::Value {
+    let text = std::fs::read_to_string(run.join("config.lock")).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    v["steps"].clone()
+}
+
+fn x_of(db: &sc_db::Db) -> Vec<i32> {
+    let d = db.snapshot().design;
+    (0..d.insts.len()).map(|i| *d.insts.x.get(i)).collect()
+}
+
+#[test]
+fn every_registry_command_has_a_call_table_entry() {
+    let reg = Registry::standard(&build()).unwrap();
+    let table = CallTable::new(&reg);
+    let mut n = 0;
+    for cmd in reg.commands() {
+        let id = cmd.meta().id;
+        let entry = table.get(id).unwrap_or_else(|| panic!("no entry for {id}"));
+        let schema = cmd.params_schema();
+        let mut want: Vec<String> = schema["properties"]
+            .as_object()
+            .map(|p| p.keys().cloned().collect())
+            .unwrap_or_default();
+        want.sort();
+        want.push(LABEL.to_owned());
+        let got: Vec<String> = entry.params.iter().map(|p| p.name.clone()).collect();
+        assert_eq!(got, want, "{id}");
+        n += 1;
+    }
+    assert_eq!(table.entries().count(), n);
+    assert!(n > 50, "{n}");
+    let test = CallTable::new(&registry());
+    let grow = test.get("t.grow").unwrap();
+    let p = grow.param("n").unwrap();
+    assert_eq!(p.ty, ParamType::Integer);
+    assert!(p.required);
+    assert_eq!(p.help, "The number of instances.");
+    assert_eq!(grow.param(LABEL).unwrap().ty, ParamType::String);
+    assert!(!grow.param(LABEL).unwrap().required);
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct LabelParams {
+    /// A label of its own (a bool, so no string needs a class).
+    label: bool,
+}
+
+/// A command that declares a parameter `label`.
+struct Labelled;
+
+impl Command<Ctx> for Labelled {
+    type Params = LabelParams;
+    type Output = ();
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "t.labelled",
+            "A test command.",
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &[],
+            &[],
+        )
+        .with_stub_help()
+    }
+
+    fn run(&self, _: &mut Ctx, p: LabelParams) -> Result<(), Diagnostic> {
+        let _ = p.label;
+        Ok(())
+    }
+}
+
+#[test]
+fn a_command_with_a_label_parameter_is_app0036() {
+    let mut r = Registry::new();
+    r.add(Box::new(Labelled));
+    let e = r.finish().err().unwrap();
+    assert_eq!(e.code().as_str(), "APP0036");
+    assert!(
+        e.message.contains("`t.labelled`") && e.message.contains("`label`"),
+        "{}",
+        e.message
+    );
+}
+
+const FLOW: &str = r#"
+[[step]]
+path = "grow"
+command = "t.grow"
+params = { n = 300 }
+
+[[step]]
+path = "shuffle"
+command = "t.shuffle"
+params = { iters = 2 }
+"#;
+
+fn same_as_flow(s: &mut Script<'_>) -> Result<(), ScriptError> {
+    let n = s.call("t.grow", &[int("n", 300), label("grow")])?;
+    assert_eq!(n, Value::Int(300));
+    s.call("t.shuffle", &[int("iters", 2), label("shuffle")])?;
+    Ok(())
+}
+
+#[test]
+fn a_script_gives_the_hashes_and_outputs_of_the_same_toml_flow() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = registry();
+    let flow = execute(
+        reg.clone(),
+        Invocation {
+            flow: Flow::parse(FLOW, "flow.toml", &reg).unwrap(),
+            opts: opts(),
+            run_dir: Some(dir.path().join("toml")),
+            input_run: None,
+            sarif: None,
+            notes: Vec::new(),
+        },
+    )
+    .unwrap();
+    assert!(flow.ok);
+    let script = run_script(reg.clone(), dir.path(), Some("script"), same_as_flow);
+    assert_eq!(script.error, None);
+    assert_eq!(script.report, flow);
+    let (a, b) = (
+        lock_steps(&dir.path().join("toml")),
+        lock_steps(&dir.path().join("script")),
+    );
+    assert_eq!(a, b);
+    assert_eq!(a.as_object().unwrap().len(), 2);
+    // The script run records its file, its digest and its front end.
+    let rec: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.path().join("script/script.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(rec["front_end"]["name"], "rust");
+    assert_eq!(
+        rec["script"]["digest"],
+        blake3::hash(b"a script of the test front end\n")
+            .to_hex()
+            .to_string()
+    );
+    // The same script gives the same record again.
+    let again = run_script(reg, dir.path(), Some("again"), same_as_flow);
+    assert_eq!(again.report, script.report);
+    assert_eq!(
+        std::fs::read(dir.path().join("script/events.jsonl")).unwrap(),
+        std::fs::read(dir.path().join("again/events.jsonl")).unwrap()
+    );
+}
+
+#[test]
+fn the_design_hash_and_the_design_equal_the_flow() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = registry();
+    let mut hash = None;
+    let mut xs = Vec::new();
+    run_script(reg.clone(), dir.path(), Some("s"), |s| {
+        same_as_flow(s)?;
+        hash = s.run.design_hash();
+        xs = x_of(s.run.db());
+        Ok(())
+    });
+    execute(
+        reg.clone(),
+        Invocation {
+            flow: Flow::parse(FLOW, "flow.toml", &reg).unwrap(),
+            opts: opts(),
+            run_dir: Some(dir.path().join("toml")),
+            input_run: None,
+            sarif: None,
+            notes: Vec::new(),
+        },
+    )
+    .unwrap();
+    let lock = lock_steps(&dir.path().join("toml"));
+    assert_eq!(hash.as_deref(), lock["shuffle"]["hash"].as_str());
+    assert_eq!(xs.len(), 300);
+}
+
+#[test]
+fn default_and_label_paths_with_a_loop_and_nested_procedures() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = run_script(registry(), dir.path(), None, |s| {
+        s.call("t.grow", &[int("n", 1)])?;
+        s.call("t.grow", &[int("n", 1)])?;
+        s.proc("repair", |s| {
+            for _ in 0..3 {
+                s.call("t.shuffle", &[int("iters", 1)])?;
+            }
+            s.proc("inner", |s| s.call("t.warn", &[label("check")]))?;
+            s.call("t.warn", &[label("check")])
+        })?;
+        s.call("t.warn", &[label("t.grow_3")])
+            .map(drop)
+            .unwrap_err();
+        s.call("t.warn", &[label("check")])?;
+        s.call("t.grow", &[int("n", 1)])?;
+        Ok(())
+    });
+    assert_eq!(r.error, None);
+    let names: Vec<&str> = statuses(&r).iter().map(|(p, _)| *p).collect();
+    assert_eq!(
+        names,
+        [
+            "t.grow",
+            "t.grow_2",
+            "repair.t.shuffle",
+            "repair.t.shuffle_2",
+            "repair.t.shuffle_3",
+            "repair.inner.check",
+            "repair.check",
+            "check",
+            "t.grow_3",
+        ]
+    );
+}
+
+#[test]
+fn a_bad_label_or_procedure_name_is_app1308() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = run_script(registry(), dir.path(), None, |s| {
+        let e = s.proc("Repair", |s| s.call("t.warn", &[])).unwrap_err();
+        assert_eq!(e.code(), "APP1308");
+        s.call("t.warn", &[label("a.b")])?;
+        Ok(())
+    });
+    assert_eq!(r.error.unwrap().code(), "APP1308");
+    assert!(r.report.steps.is_empty());
+}
+
+fn span(e: &ScriptError) -> Option<(String, u32, u32)> {
+    e.diagnostic().locations.iter().find_map(|l| match l {
+        Location::Span { file, start, end } => Some((file.clone(), *start, *end)),
+        Location::Object { .. } => None,
+    })
+}
+
+#[test]
+fn a_wrong_call_gives_its_code_at_the_position() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut seen = Vec::new();
+    let r = run_script(registry(), dir.path(), None, |s| {
+        let cases: Vec<(&str, Vec<(&str, Value)>)> = vec![
+            ("t.nope", vec![]),
+            ("t.grow", vec![int("n", 1), int("m", 2)]),
+            ("t.grow", vec![("n", Value::Str("3".into()))]),
+            ("t.grow", vec![("n", Value::float(1.5))]),
+            ("t.grow", vec![]),
+            ("t.grow", vec![int("n", 1), int("n", 2)]),
+            ("t.grow", vec![int("n", -1)]),
+            ("t.grow", vec![int("n", 1), (LABEL, Value::Int(1))]),
+        ];
+        for (command, args) in cases {
+            let e = s.call(command, &args).unwrap_err();
+            seen.push((
+                e.code().to_owned(),
+                span(&e),
+                e.diagnostic().message.clone(),
+            ));
+        }
+        Ok(())
+    });
+    assert_eq!(r.error, None);
+    assert!(r.report.steps.is_empty(), "{:?}", r.report.steps);
+    let codes: Vec<&str> = seen.iter().map(|(c, _, _)| c.as_str()).collect();
+    assert_eq!(
+        codes,
+        [
+            "APP1303", "APP1304", "APP1305", "APP1305", "APP1306", "APP1307", "APP1305", "APP1305"
+        ]
+    );
+    for (k, (_, at, _)) in seen.iter().enumerate() {
+        let k = u32::try_from(k).unwrap() + 1;
+        assert_eq!(*at, Some(("flow.test".to_owned(), k * 10, k * 10 + 5)));
+    }
+    assert!(seen[1].2.contains("`m`"), "{}", seen[1].2);
+    assert!(
+        seen[2].2.contains("`n`") && seen[2].2.contains("an integer"),
+        "{}",
+        seen[2].2
+    );
+    assert!(seen[4].2.contains("`n`"), "{}", seen[4].2);
+}
+
+#[test]
+fn a_failing_command_stops_the_script_with_its_code_and_step_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut after = 0;
+    let r = run_script(registry(), dir.path(), Some("r"), |s| {
+        s.call("t.grow", &[int("n", 4), label("grow")])?;
+        s.proc("fix", |s| s.call("t.panic", &[label("boom")]))?;
+        after += 1;
+        Ok(())
+    });
+    assert_eq!(after, 0);
+    let e = r.error.clone().unwrap();
+    assert_eq!(e.code(), "KRN0004");
+    assert_eq!(e.step(), Some("fix.boom"));
+    assert_eq!(span(&e), Some(("flow.test".to_owned(), 20, 25)));
+    assert_eq!(
+        statuses(&r),
+        [("grow", StepStatus::Ok), ("fix.boom", StepStatus::Failed)]
+    );
+    assert!(!r.report.ok);
+    // The record has the error once, in its step, with the position.
+    let events = std::fs::read_to_string(dir.path().join("r/events.jsonl")).unwrap();
+    assert_eq!(events.matches("KRN0004").count(), 1, "{events}");
+    assert!(events.contains("flow.test"), "{events}");
+}
+
+#[test]
+fn a_caught_failure_leaves_the_design_as_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = run_script(registry(), dir.path(), None, |s| {
+        s.call("t.grow", &[int("n", 4)])?;
+        let (hash, insts) = (
+            s.run.design_hash(),
+            s.run.db().snapshot().design.insts.len(),
+        );
+        let e = s.call("t.panic", &[]).unwrap_err();
+        assert_eq!(e.step(), Some("t.panic"));
+        assert_eq!(s.run.design_hash(), hash);
+        assert_eq!(s.run.db().snapshot().design.insts.len(), insts);
+        s.call("t.shuffle", &[int("iters", 1)])?;
+        Ok(())
+    });
+    assert_eq!(r.error, None);
+    assert_eq!(
+        statuses(&r),
+        [
+            ("t.grow", StepStatus::Ok),
+            ("t.panic", StepStatus::Failed),
+            ("t.shuffle", StepStatus::Ok)
+        ]
+    );
+}
+
+#[test]
+fn save_then_load_in_a_new_run_continues_with_the_same_design_hash() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = registry();
+    let mut file = String::new();
+    let mut want = (None, Vec::new());
+    run_script(reg.clone(), dir.path(), Some("a"), |s| {
+        s.call("t.grow", &[int("n", 50), label("grow")])?;
+        s.call("t.shuffle", &[int("iters", 1), label("s1")])?;
+        let Value::Str(f) = s.run.checkpoint_save("mid", None)? else {
+            panic!("no path")
+        };
+        file = f;
+        s.call("t.shuffle", &[int("iters", 2), label("s2")])?;
+        want = (s.run.design_hash(), x_of(s.run.db()));
+        Ok(())
+    });
+    assert!(Path::new(&file).starts_with(dir.path().join("a/checkpoints")));
+    let mut got = (None, Vec::new());
+    let r = run_script(reg, dir.path(), Some("b"), |s| {
+        s.run.checkpoint_load(Path::new(&file), None)?;
+        s.call("t.shuffle", &[int("iters", 2), label("s2")])?;
+        got = (s.run.design_hash(), x_of(s.run.db()));
+        Ok(())
+    });
+    assert_eq!(r.error, None);
+    assert!(want.0.is_some());
+    assert_eq!(got, want);
+    let e = run_script(registry(), dir.path(), None, |s| {
+        s.run.checkpoint_save("Mid", None).map(drop)
+    })
+    .error
+    .unwrap();
+    assert_eq!(e.code(), "APP1315");
+}
+
+#[test]
+fn the_call_limit_is_app1309() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut inv = invocation(dir.path(), None);
+    inv.limits = ScriptLimits { max_calls: 2 };
+    let r = execute_script(
+        registry(),
+        inv,
+        &mut Rust(|s: &mut Script<'_>| {
+            loop {
+                s.call("t.warn", &[])?;
+            }
+        }),
+        Vec::new(),
+        Vec::new(),
+        CancelHandle::default(),
+    )
+    .unwrap();
+    let e = r.error.unwrap();
+    assert_eq!(e.code(), "APP1309");
+    assert!(
+        e.diagnostic().message.contains('2'),
+        "{}",
+        e.diagnostic().message
+    );
+    assert_eq!(r.report.steps.len(), 2);
+}
+
+#[test]
+fn knobs_sourcing_and_flow_options() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = dir.path().join("lib");
+    std::fs::create_dir(&lib).unwrap();
+    std::fs::write(lib.join("util.test"), "util").unwrap();
+    std::fs::write(dir.path().join("near.test"), "near").unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("far.test"), "far").unwrap();
+    let mut inv = invocation(dir.path(), Some(dir.path().join("r")));
+    inv.opts.set = vec![("run.seed".to_owned(), sc_api::knob::KnobValue::Int(7))];
+    inv.libraries = vec![lib.clone()];
+    let r = execute_script(
+        registry(),
+        inv,
+        &mut Rust(|s: &mut Script<'_>| {
+            assert_eq!(s.run.knob("run.seed", None)?, Value::Int(7));
+            assert_eq!(s.run.knob("no.such", None).unwrap_err().code(), "APP1310");
+            assert_eq!(s.run.source(Path::new("near.test"), None)?, "near");
+            assert_eq!(s.run.source(&lib.join("util.test"), None)?, "util");
+            let e = s
+                .run
+                .source(&outside.path().join("far.test"), None)
+                .unwrap_err();
+            assert_eq!(e.code(), "APP1311");
+            let e = s.run.source(Path::new("../x.test"), None).unwrap_err();
+            assert_eq!(e.code(), "IO0002");
+            s.run.print("hello")?;
+            Ok(())
+        }),
+        Vec::new(),
+        Vec::new(),
+        CancelHandle::default(),
+    )
+    .unwrap();
+    assert_eq!(r.error, None);
+    let rec: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.path().join("r/script.json")).unwrap())
+            .unwrap();
+    let sourced: Vec<&str> = rec["sourced"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(sourced.len(), 2);
+    assert_eq!(sourced[0], "near.test");
+    let events = std::fs::read_to_string(dir.path().join("r/events.jsonl")).unwrap();
+    assert!(
+        events.contains("APP1316") && events.contains("hello"),
+        "{events}"
+    );
+    let mut inv = invocation(dir.path(), None);
+    inv.opts.from = Some("grow".to_owned());
+    let e = ScriptRun::open(
+        registry(),
+        inv,
+        FrontEndInfo {
+            name: "rust".to_owned(),
+            version: "1".to_owned(),
+        },
+        Vec::new(),
+        Vec::new(),
+        CancelHandle::default(),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "APP1302");
+}
+
+/// The parameters of `t.phased`.
+#[derive(Deserialize, JsonSchema)]
+struct NoParams {}
+
+/// Opens the phase `a` and in it the phase `b`.
+struct Phased;
+
+impl Command<Ctx> for Phased {
+    type Params = NoParams;
+    type Output = ();
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "t.phased",
+            "A test command.",
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &[],
+            &[],
+        )
+        .with_stub_help()
+        .with_phases(&["a", "b"])
+    }
+
+    fn run(&self, ctx: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
+        let _a = ctx.env.live.phase("a");
+        let _b = ctx.env.live.phase("b");
+        Ok(())
+    }
+}
+
+#[test]
+fn a_script_call_has_the_phases_of_the_same_flow_step() {
+    let reg = registry_with(|r| r.add(Box::new(Phased)));
+    let dir = tempfile::tempdir().unwrap();
+    let flow_log = Arc::new(StreamLog::default());
+    let (mut session, mut run) = sc_app::run::open_execution(
+        reg.clone(),
+        Invocation {
+            flow: Flow::parse(
+                "[[step]]\npath = \"fix.ph\"\ncommand = \"t.phased\"\n",
+                "f.toml",
+                &reg,
+            )
+            .unwrap(),
+            opts: opts(),
+            run_dir: None,
+            input_run: None,
+            sarif: None,
+            notes: Vec::new(),
+        },
+        Vec::new(),
+        Some(flow_log.clone() as Arc<dyn StreamListener>),
+        CancelHandle::default(),
+    )
+    .unwrap();
+    let p = run.take_checked().unwrap();
+    let flow = Flow::parse(
+        "[[step]]\npath = \"fix.ph\"\ncommand = \"t.phased\"\n",
+        "f.toml",
+        &reg,
+    )
+    .unwrap();
+    assert!(
+        session
+            .run_in_prepared(&mut run, &flow, &p, &opts())
+            .unwrap()
+            .ok
+    );
+    run.finish().unwrap();
+    let script_log = Arc::new(StreamLog::default());
+    let r = execute_script(
+        reg,
+        invocation(dir.path(), None),
+        &mut Rust(|s: &mut Script<'_>| {
+            s.proc("fix", |s| s.call("t.phased", &[label("ph")]))?;
+            Ok(())
+        }),
+        Vec::new(),
+        vec![script_log.clone() as Arc<dyn StreamListener>],
+        CancelHandle::default(),
+    )
+    .unwrap();
+    assert_eq!(r.error, None);
+    let marks = flow_log.marks("fix.ph");
+    assert_eq!(marks, ["+a", "+a/b", "-a/b", "-a"]);
+    assert_eq!(script_log.marks("fix.ph"), marks);
+}

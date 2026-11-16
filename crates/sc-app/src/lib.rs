@@ -40,6 +40,7 @@ pub use route::ScopeParam;
 pub use route::served as served_drc;
 pub mod run;
 pub mod rundir;
+pub mod script;
 pub mod sections;
 pub mod served;
 pub mod served_timing;

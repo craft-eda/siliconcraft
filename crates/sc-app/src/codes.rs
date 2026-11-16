@@ -126,6 +126,8 @@ pub(crate) const PROGRESS_UNKNOWN_PHASE: Code = Code::error("APP0033");
 pub(crate) const SERVABLE_MUTATION: Code = Code::error("APP0034");
 /// A command that writes files is marked servable.
 pub(crate) const SERVABLE_WRITES: Code = Code::error("APP0035");
+/// A command declares a parameter `label`, which flow scripts give every call.
+pub(crate) const PARAM_LABEL: Code = Code::error("APP0036");
 
 /// A flow file cannot be read.
 pub(crate) const FLOW_READ: Code = Code::error("APP0101");
@@ -264,6 +266,39 @@ pub const SERVED_DRC_NOT_RUN: Code = Code::error("APP1422");
 pub const HIER_NONE: Code = Code::error("APP1423");
 /// The recorded hierarchy of a design is not a tree.
 pub const HIER_MALFORMED: Code = Code::error("APP1424");
+
+/// A flow script has an extension whose front end this build does not have.
+pub const SCRIPT_FRONT_END_MISSING: Code = Code::error("APP1301");
+/// A run option of TOML flows is given with a flow script.
+pub const SCRIPT_FLOW_OPTION: Code = Code::error("APP1302");
+/// A script call names no command of the call table.
+pub const SCRIPT_UNKNOWN_COMMAND: Code = Code::error("APP1303");
+/// A script call passes a parameter the command does not have.
+pub const SCRIPT_UNKNOWN_PARAM: Code = Code::error("APP1304");
+/// A script call passes a value of the wrong type.
+pub const SCRIPT_PARAM_TYPE: Code = Code::error("APP1305");
+/// A script call leaves out a required parameter.
+pub const SCRIPT_PARAM_MISSING: Code = Code::error("APP1306");
+/// A script call passes one parameter twice.
+pub const SCRIPT_PARAM_TWICE: Code = Code::error("APP1307");
+/// A label or a procedure name of a script call is not one step path segment.
+pub const SCRIPT_NAME: Code = Code::error("APP1308");
+/// A script made more calls than its call limit.
+pub const SCRIPT_CALL_LIMIT: Code = Code::error("APP1309");
+/// A script reads a knob that is not registered.
+pub const SCRIPT_KNOB_UNKNOWN: Code = Code::error("APP1310");
+/// A script sources a file outside the script folder and the library folders.
+pub const SCRIPT_SOURCE_OUTSIDE: Code = Code::error("APP1311");
+/// A script or a sourced file is not UTF-8 text.
+pub const SCRIPT_NOT_TEXT: Code = Code::error("APP1312");
+/// An integer of a command output does not fit a script integer.
+pub const SCRIPT_VALUE_RANGE: Code = Code::error("APP1313");
+/// The design could not be restored after a failed script call.
+pub const SCRIPT_RESTORE: Code = Code::error("APP1314");
+/// A checkpoint name of a script is not a valid name.
+pub const SCRIPT_CHECKPOINT_NAME: Code = Code::error("APP1315");
+/// A line a script printed.
+pub const SCRIPT_PRINT: Code = Code::note("APP1316");
 
 /// The run directory is in use.
 pub(crate) const RUN_DIR_IN_USE: Code = Code::error("APP0501");
@@ -1130,6 +1165,91 @@ pub const CODES: &[CodeInfo] = &[
         code: EQUIV_NETLIST_NO_BUNDLE,
         summary: "the design holds no RTL request for the netlist check",
         explanation: "`equiv.netlist` maps the RTL from the exact request that `synth.elaborate` sent to the slang worker, kept in the design, and the design has none: it was not elaborated in this flow (for example a netlist read with `io.read_verilog`) or by an earlier build. Run `rtl.read` and `synth.elaborate` in the flow before the check. Severity: error.",
+    },
+    CodeInfo {
+        code: PARAM_LABEL,
+        summary: "command parameter is named `label`",
+        explanation: "A command declares a parameter `label`. Flow scripts add `label` to every command of the call table: it sets the last part of the step path of a call. A command parameter of that name could not be told apart from it. Rename the parameter. Severity: error.",
+    },
+    CodeInfo {
+        code: SCRIPT_FRONT_END_MISSING,
+        summary: "no front end for the extension of the flow script",
+        explanation: "`sc run` picks the front end of a flow script by the file extension, and this build was made without the cargo feature of that front end. The message names the extension and the feature. Use a build with the feature, or write the flow as TOML. Severity: error.",
+    },
+    CodeInfo {
+        code: SCRIPT_FLOW_OPTION,
+        summary: "a run option of TOML flows is given with a flow script",
+        explanation: "`--from`, `--to`, `--input-run` and `-i` select or resume the steps of a TOML flow. A flow script is one run with no step list to select from: `checkpoint.save` and `checkpoint.load` in the script are its only resume. Leave the option out. Severity: error.",
+    },
+    CodeInfo {
+        code: SCRIPT_UNKNOWN_COMMAND,
+        summary: "a script call names no command",
+        explanation: "A flow script called a command that is not in the call table, which holds every registry command. The message names the command and the position names the call in the script. Severity: error.",
+    },
+    CodeInfo {
+        code: SCRIPT_UNKNOWN_PARAM,
+        summary: "a script call passes an unknown parameter",
+        explanation: "A flow script passed a parameter that the command does not have. The call table entry of a command lists its parameters and `label`; `sc help <command>` shows them. The position names the call in the script. Severity: error.",
+    },
+    CodeInfo {
+        code: SCRIPT_PARAM_TYPE,
+        summary: "a script call passes a value of the wrong type",
+        explanation: "A flow script passed a value that does not fit the type of the parameter in the call table (a bool, an integer, a number, a string, one of a set of names, a list of one of these, or a value the command reads as JSON), or that the command does not accept. The message names the parameter and the type. The position names the call in the script. Severity: error.",
+    },
+    CodeInfo {
+        code: SCRIPT_PARAM_MISSING,
+        summary: "a script call leaves out a required parameter",
+        explanation: "A flow script called a command without a parameter that has no default. The message names the parameter. The position names the call in the script. Severity: error.",
+    },
+    CodeInfo {
+        code: SCRIPT_PARAM_TWICE,
+        summary: "a script call passes a parameter twice",
+        explanation: "A flow script passed one parameter more than once in one call. Pass it once. The position names the call in the script. Severity: error.",
+    },
+    CodeInfo {
+        code: SCRIPT_NAME,
+        summary: "a label or procedure name is not a step path segment",
+        explanation: "The step path of a script call is made of the names of the enclosing procedures, then the command or its `label`. Each of these names is one segment of a step path: lower-case letters, digits and underscores, starting with a letter. The message names the name. Severity: error.",
+    },
+    CodeInfo {
+        code: SCRIPT_CALL_LIMIT,
+        summary: "a script made more calls than its limit",
+        explanation: "A flow script made more calls (commands, `checkpoint.save` and `checkpoint.load`) than the call limit of the run, which stops a script that loops without end. The message names the limit. Severity: error.",
+    },
+    CodeInfo {
+        code: SCRIPT_KNOB_UNKNOWN,
+        summary: "a script reads a knob that is not registered",
+        explanation: "A flow script read a knob with `knob` that the registry does not have. `sc help knob` lists the knobs. Severity: error.",
+    },
+    CodeInfo {
+        code: SCRIPT_SOURCE_OUTSIDE,
+        summary: "a script sources a file outside its folders",
+        explanation: "A flow script may source files only under the folder of the script and the library folders named on the command line. The message names the file. Severity: error.",
+    },
+    CodeInfo {
+        code: SCRIPT_NOT_TEXT,
+        summary: "a flow script is not UTF-8 text",
+        explanation: "A flow script or a file it sources holds bytes that are not UTF-8 text. The message names the file. Severity: error.",
+    },
+    CodeInfo {
+        code: SCRIPT_VALUE_RANGE,
+        summary: "a command output integer does not fit a script integer",
+        explanation: "A script value holds integers from -2^63 to 2^63 - 1, and the output of a command holds a larger one. The message names the step. Severity: error.",
+    },
+    CodeInfo {
+        code: SCRIPT_RESTORE,
+        summary: "the design was lost after a failed script call",
+        explanation: "A failed call of a flow script puts back the design it started from. That failed, so the design in memory is not one the script can go on with, and every later call of the run gives this error. Severity: error.",
+    },
+    CodeInfo {
+        code: SCRIPT_CHECKPOINT_NAME,
+        summary: "a checkpoint name of a script is not valid",
+        explanation: "`checkpoint.save` names the checkpoint with dot-separated segments of lower-case letters, digits and underscores, each starting with a letter, like a step path. The message names the name. Severity: error.",
+    },
+    CodeInfo {
+        code: SCRIPT_PRINT,
+        summary: "a line a flow script printed",
+        explanation: "A flow script printed a line. The run log records it as this note, with the line as the message. Severity: note.",
     },
 ];
 

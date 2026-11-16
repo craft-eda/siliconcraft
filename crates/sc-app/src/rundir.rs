@@ -15,6 +15,10 @@ pub const LAYOUT: &[(&str, &str)] = &[
         "The semantic knobs, step hashes, input digests and identity of the run.",
     ),
     (
+        "script.json",
+        "For a flow script: the script file and its digest, every file it sourced with its digest, and the front end with its version.",
+    ),
+    (
         "config.local",
         "The knobs that do not change results, such as the thread count.",
     ),
@@ -125,6 +129,12 @@ impl RunDir {
         self.root.join("config.lock")
     }
 
+    /// The `script.json` file of a flow script run.
+    #[must_use]
+    pub fn script(&self) -> PathBuf {
+        self.root.join("script.json")
+    }
+
     /// The `config.local` file.
     #[must_use]
     pub fn config_local(&self) -> PathBuf {
@@ -215,6 +225,7 @@ mod tests {
         for p in [
             d.config_lock(),
             d.config_local(),
+            d.script(),
             d.events(),
             d.metrics(),
             d.stream(),

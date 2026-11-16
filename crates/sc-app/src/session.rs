@@ -33,10 +33,12 @@ use sc_worker::Workers;
 mod interactive;
 mod interactive_actions;
 mod interactive_history;
+mod script;
 pub use interactive::{
     InteractiveAdmissionError, InteractiveDisposition, InteractiveReadiness, InteractiveRecovery,
     InteractiveResult, InteractiveState,
 };
+pub(crate) use script::ScriptCx;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ExecutionAccess {

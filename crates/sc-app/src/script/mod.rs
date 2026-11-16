@@ -1,0 +1,780 @@
+//! Flow scripts: the language-neutral core.
+//!
+//! A flow script calls registry commands one after the other in one process, on the design
+//! in memory, reads their outputs and decides what to run next. A front end binds one
+//! language to this core: it reads the [`CallTable`], turns each command call of the script
+//! into a [`Call`], and converts [`Value`]s to and from its own types. The core knows no
+//! language.
+//!
+//! One script is one run ([`ScriptRun`]): one run id, one session, no child process, no
+//! journal and no step cache. Every call is a checked step through the one step entry point
+//! of the session, so it gets the step span, the phases, the policy, the contracts and the
+//! record of a flow step. No checkpoint is written between calls; `checkpoint.save` and
+//! `checkpoint.load` are the only resume. A failed call puts the design back as it was before
+//! the call, so the front end can catch the error and go on.
+
+mod naming;
+mod store;
+mod table;
+mod value;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use sc_api::diag::{Diagnostic, Location};
+use sc_api::event::{Event, EventBody, StepStatus};
+use sc_api::knob::KnobValues;
+use serde::Serialize;
+
+pub use table::{CallTable, Entry, LABEL, Param, ParamType};
+pub use value::Value;
+
+use crate::codes;
+use crate::config::{Identity, StepHashes, config_lock};
+use crate::flow::{Flow, Step, StepPath};
+use crate::prepare::RunOptions;
+use crate::registry::Registry;
+use crate::run::{Invocation, write_json};
+use crate::rundir::RunDir;
+use crate::session::{CancelHandle, OpenRun, RunReport, ScriptCx, Session};
+use crate::sink::{Sink, io_error};
+use crate::store::{CheckpointStore, tool_version};
+use crate::stream::StreamListener;
+use crate::stream::file::StreamWriter;
+
+/// A script language this tool knows, with the cargo feature that builds its front end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Language {
+    /// The file extension of its scripts, without the dot.
+    pub extension: &'static str,
+    /// The cargo feature of `sc-cli` that builds its front end.
+    pub feature: &'static str,
+}
+
+/// The script languages, by extension. A file with another extension is a TOML flow.
+pub const LANGUAGES: &[Language] = &[Language {
+    extension: "tcl",
+    feature: "tcl",
+}];
+
+/// The script language of `path`, or `None` for a TOML flow.
+#[must_use]
+pub fn language_of(path: &Path) -> Option<&'static Language> {
+    let ext = path.extension()?.to_str()?;
+    LANGUAGES.iter().find(|l| l.extension == ext)
+}
+
+/// The error for a script of `lang` in a build without its front end.
+#[must_use]
+pub fn missing_front_end(path: &Path, lang: &Language) -> Diagnostic {
+    Diagnostic::new(
+        codes::SCRIPT_FRONT_END_MISSING,
+        format!(
+            "`{}` is a flow script with the extension `.{}`, and this build has no front end \
+             for it; build `sc` with the cargo feature `{}`",
+            path.display(),
+            lang.extension,
+            lang.feature
+        ),
+    )
+}
+
+/// The error for the run option `option` (such as `--from`) given with a flow script.
+#[must_use]
+pub fn flow_option(option: &str) -> Diagnostic {
+    Diagnostic::new(
+        codes::SCRIPT_FLOW_OPTION,
+        format!(
+            "`{option}` selects or resumes the steps of a TOML flow and does not apply to a flow \
+             script; use `checkpoint.save` and `checkpoint.load` in the script"
+        ),
+    )
+}
+
+/// The default of [`ScriptLimits::max_calls`].
+pub const DEFAULT_MAX_CALLS: u64 = 1_000_000;
+
+/// The evaluation limits of the core. A front end adds its own (recursion, memory).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScriptLimits {
+    /// The most calls a run makes: commands, `checkpoint.save` and `checkpoint.load`.
+    pub max_calls: u64,
+}
+
+impl Default for ScriptLimits {
+    fn default() -> Self {
+        ScriptLimits {
+            max_calls: DEFAULT_MAX_CALLS,
+        }
+    }
+}
+
+/// The front end of a run, as recorded in `script.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FrontEndInfo {
+    /// The name, such as `tcl`.
+    pub name: String,
+    /// The version of the front end with its interpreter.
+    pub version: String,
+}
+
+/// Where a call is in the script: a byte range of a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Position {
+    /// The file, as the front end names it.
+    pub file: String,
+    /// The first byte.
+    pub start: u32,
+    /// One past the last byte.
+    pub end: u32,
+}
+
+impl Position {
+    fn location(&self) -> Location {
+        Location::Span {
+            file: self.file.clone(),
+            start: self.start,
+            end: self.end,
+        }
+    }
+}
+
+/// One command call of a script.
+#[derive(Debug, Clone)]
+pub struct Call<'a> {
+    /// The command, an entry of the call table.
+    pub command: &'a str,
+    /// The arguments by parameter name, in the order of the script; `label` among them.
+    pub args: Vec<(String, Value)>,
+    /// The user procedures the call is in, outermost first. Each name is one step path
+    /// segment.
+    pub procs: &'a [String],
+    /// Where the call is in the script.
+    pub at: Option<Position>,
+}
+
+/// A script error: a failed command, or a call the core refused. It carries the diagnostic
+/// code, the message, the step path of a failed command and the position of the call.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScriptError {
+    diagnostic: Diagnostic,
+    /// The diagnostic is in the record already (the error of a step that ran).
+    recorded: bool,
+}
+
+impl ScriptError {
+    fn new(mut d: Diagnostic, at: Option<&Location>) -> ScriptError {
+        if let Some(at) = at {
+            d.locations.push(at.clone());
+        }
+        ScriptError {
+            diagnostic: d,
+            recorded: false,
+        }
+    }
+
+    /// An error of the front end itself (a syntax error, a limit of its own), which ends
+    /// the run like an error of the core.
+    #[must_use]
+    pub fn front_end(d: Diagnostic) -> ScriptError {
+        ScriptError {
+            diagnostic: d,
+            recorded: false,
+        }
+    }
+
+    /// The diagnostic: code, message, step path and the position of the call.
+    #[must_use]
+    pub fn diagnostic(&self) -> &Diagnostic {
+        &self.diagnostic
+    }
+
+    /// The diagnostic code, such as `APP1305`.
+    #[must_use]
+    pub fn code(&self) -> &str {
+        self.diagnostic.code().as_str()
+    }
+
+    /// The step path of the failed command, if a command failed.
+    #[must_use]
+    pub fn step(&self) -> Option<&str> {
+        self.diagnostic.step.as_deref()
+    }
+}
+
+/// What a script run did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScriptReport {
+    /// The calls that ran as steps, with how each ended, and their outputs. `ok` is false if
+    /// any of them failed, also when the script caught the error.
+    pub report: RunReport,
+    /// The error that ended the script, if one did.
+    pub error: Option<ScriptError>,
+}
+
+/// Everything one script run needs.
+#[derive(Debug)]
+pub struct ScriptInvocation {
+    /// The script file.
+    pub script: PathBuf,
+    /// The library folders a script may source files from, besides its own folder.
+    pub libraries: Vec<PathBuf>,
+    /// The options: `--set`, hermetic mode, the build and the workers. `from` and `to` must
+    /// be `None`.
+    pub opts: RunOptions,
+    /// The run directory to claim, as for a flow.
+    pub run_dir: Option<PathBuf>,
+    /// Where to write the SARIF log, if anywhere.
+    pub sarif: Option<PathBuf>,
+    /// Notes of the caller for the start of the run.
+    pub notes: Vec<Diagnostic>,
+    /// The evaluation limits of the core.
+    pub limits: ScriptLimits,
+}
+
+/// A front end: binds one language to the core.
+pub trait FrontEnd {
+    /// The name and the version of the front end.
+    fn info(&self) -> FrontEndInfo;
+
+    /// Evaluates the script of `run` ([`ScriptRun::text`]).
+    ///
+    /// # Errors
+    /// The error that ended the script.
+    fn run(&mut self, run: &mut ScriptRun) -> Result<(), ScriptError>;
+}
+
+/// One file of `script.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct FileRecord {
+    /// The path as the script or the command line gave it.
+    path: String,
+    /// The blake3 digest of its bytes.
+    digest: String,
+}
+
+/// The `script.json` file of a run.
+#[derive(Debug, Clone, Serialize)]
+struct ScriptRecord {
+    format: u32,
+    front_end: FrontEndInfo,
+    script: FileRecord,
+    sourced: Vec<FileRecord>,
+}
+
+/// The calls of a run for `config.lock`: the steps with their hashes and input digests.
+struct LockSteps {
+    steps: Vec<Step>,
+    hashes: StepHashes,
+}
+
+/// A script run: the session, the open sinks and the state of the calls.
+pub struct ScriptRun {
+    reg: Arc<Registry>,
+    session: Session,
+    run: Option<OpenRun>,
+    opts: RunOptions,
+    cx: ScriptCx,
+    table: CallTable,
+    namer: naming::Namer,
+    limits: ScriptLimits,
+    calls: u64,
+    knobs: KnobValues,
+    text: String,
+    script: PathBuf,
+    /// The canonical folders a script may source from: its own, then the libraries.
+    folders: Vec<PathBuf>,
+    record: ScriptRecord,
+    checkpoints: CheckpointStore,
+    run_dir: Option<RunDir>,
+    lock: LockSteps,
+    report: RunReport,
+}
+
+impl std::fmt::Debug for ScriptRun {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScriptRun")
+            .field("script", &self.script)
+            .field("calls", &self.calls)
+            .finish_non_exhaustive()
+    }
+}
+
+fn digest(bytes: &[u8]) -> String {
+    blake3::hash(bytes).to_hex().to_string()
+}
+
+/// Reads `path` as UTF-8 text with its digest.
+fn read_text(path: &Path) -> Result<(String, String), Diagnostic> {
+    let bytes = std::fs::read(path).map_err(|e| io_error("read", path, &e))?;
+    let d = digest(&bytes);
+    let text = String::from_utf8(bytes).map_err(|_| {
+        Diagnostic::new(
+            codes::SCRIPT_NOT_TEXT,
+            format!("`{}` is not UTF-8 text", path.display()),
+        )
+    })?;
+    Ok((text, d))
+}
+
+fn canonical(path: &Path) -> Result<PathBuf, Diagnostic> {
+    path.canonicalize()
+        .map_err(|e| io_error("resolve", path, &e))
+}
+
+impl ScriptRun {
+    /// Reads the script, claims the run directory and opens the sinks, like
+    /// [`crate::run::open_execution_live`] for a flow with no step: `config.lock` and
+    /// `config.local` are written, then `config.lock` again with the calls when the run
+    /// finishes. The session keeps no checkpoint between calls.
+    ///
+    /// # Errors
+    /// `APP1302` if `from` or `to` is set; `IO0002` if the script or a library folder cannot
+    /// be read; `APP1312` if the script is not UTF-8; the errors of
+    /// [`crate::run::open_execution_live`].
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "the registry is shared by value, as for a flow"
+    )]
+    pub fn open(
+        reg: Arc<Registry>,
+        inv: ScriptInvocation,
+        front_end: FrontEndInfo,
+        extra: Vec<Box<dyn Sink>>,
+        live: Vec<Arc<dyn StreamListener>>,
+        cancel: CancelHandle,
+    ) -> Result<(ScriptRun, Option<Arc<StreamWriter>>), Diagnostic> {
+        if inv.opts.from.is_some() {
+            return Err(flow_option("--from"));
+        }
+        if inv.opts.to.is_some() {
+            return Err(flow_option("--to"));
+        }
+        let (text, script_digest) = read_text(&inv.script)?;
+        let folder = inv
+            .script
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let mut folders = vec![canonical(folder)?];
+        for l in &inv.libraries {
+            folders.push(canonical(l)?);
+        }
+        let empty = Flow {
+            knobs: toml::Table::new(),
+            steps: Vec::new(),
+        };
+        let knobs = crate::resolve::resolve(&reg, &empty, &inv.opts.set)?
+            .global()
+            .clone();
+        let opts = inv.opts.clone();
+        let flow_inv = Invocation {
+            flow: empty,
+            opts: inv.opts,
+            run_dir: inv.run_dir,
+            input_run: None,
+            sarif: inv.sarif,
+            notes: inv.notes,
+        };
+        let (mut session, mut run, writer, run_dir) =
+            crate::run::open(Arc::clone(&reg), flow_inv, extra, live, cancel, true)?;
+        let _ = run.take_checked();
+        let rest = (|| {
+            session.replace_store(Box::new(store::ScriptStore))?;
+            let checkpoints = match &run_dir {
+                Some(r) => CheckpointStore::new(r, None, &opts.build, &opts.workers, opts.hermetic),
+                None => {
+                    CheckpointStore::temp_resuming(&opts.build, &opts.workers, None, opts.hermetic)?
+                }
+            };
+            let cx = Session::script_cx(&knobs, opts.hermetic)?;
+            Ok::<_, Diagnostic>((checkpoints, cx))
+        })();
+        let (checkpoints, cx) = match rest {
+            Ok(x) => x,
+            Err(e) => {
+                let _ = run.finish();
+                return Err(e);
+            }
+        };
+        let script_run = ScriptRun {
+            table: CallTable::new(&reg),
+            reg,
+            session,
+            run: Some(run),
+            opts,
+            cx,
+            namer: naming::Namer::default(),
+            limits: inv.limits,
+            calls: 0,
+            knobs,
+            text,
+            record: ScriptRecord {
+                format: 1,
+                front_end,
+                script: FileRecord {
+                    path: inv.script.display().to_string(),
+                    digest: script_digest,
+                },
+                sourced: Vec::new(),
+            },
+            script: inv.script,
+            folders,
+            checkpoints,
+            run_dir,
+            lock: LockSteps {
+                steps: Vec::new(),
+                hashes: StepHashes {
+                    hashes: Vec::new(),
+                    inputs: Vec::new(),
+                },
+            },
+            report: RunReport {
+                steps: Vec::new(),
+                outputs: Vec::new(),
+                ok: true,
+            },
+        };
+        Ok((script_run, writer))
+    }
+
+    /// The text of the script.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The script file.
+    #[must_use]
+    pub fn script(&self) -> &Path {
+        &self.script
+    }
+
+    /// The call table: every registry command with its parameters and `label`.
+    #[must_use]
+    pub fn table(&self) -> &CallTable {
+        &self.table
+    }
+
+    /// The design in memory.
+    #[must_use]
+    pub fn db(&self) -> &sc_db::Db {
+        self.session.db()
+    }
+
+    /// The checkpoint hash of the design in memory, `None` after a lost design (`APP1314`).
+    #[must_use]
+    pub fn design_hash(&self) -> Option<String> {
+        self.session.script_hash().map(|h| h.to_string())
+    }
+
+    fn sinks(&mut self) -> &mut [Box<dyn Sink>] {
+        match &mut self.run {
+            Some(r) => r.sinks_mut(),
+            None => &mut [],
+        }
+    }
+
+    /// Counts one call against the call limit.
+    fn count(&mut self, at: Option<&Location>) -> Result<(), ScriptError> {
+        self.calls = self.calls.saturating_add(1);
+        if self.calls > self.limits.max_calls {
+            return Err(ScriptError::new(
+                Diagnostic::new(
+                    codes::SCRIPT_CALL_LIMIT,
+                    format!(
+                        "the script made more than {} calls, the call limit of the run",
+                        self.limits.max_calls
+                    ),
+                ),
+                at,
+            ));
+        }
+        Ok(())
+    }
+
+    /// Runs one command call as a step and returns its output.
+    ///
+    /// # Errors
+    /// `APP1309` over the call limit; `APP1303` to `APP1307` for a call that does not fit
+    /// the call table; `APP1308` for a bad procedure name or label; the errors of preparing
+    /// the step (such as a fact the command requires that does not hold); `APP1314` after a
+    /// lost design; the first error of a failed command, with its step path; `APP1313` for an
+    /// output integer that does not fit. Every error carries the position of the call.
+    pub fn call(&mut self, call: &Call<'_>) -> Result<Value, ScriptError> {
+        let at = call.at.as_ref().map(Position::location);
+        let at = at.as_ref();
+        self.count(at)?;
+        let fail = |d: Diagnostic| ScriptError::new(d, at);
+        let (params, label) = self.table.params(call.command, &call.args).map_err(fail)?;
+        if let Some(cmd) = self.reg.command(call.command)
+            && let Err(d) = cmd.validate_json(&params)
+        {
+            return Err(fail(Diagnostic::new(
+                codes::SCRIPT_PARAM_TYPE,
+                format!(
+                    "the parameters of `{}` do not fit the command: {}",
+                    call.command, d.message
+                ),
+            )));
+        }
+        let path = self
+            .namer
+            .path(call.procs, call.command, label.as_deref())
+            .map_err(fail)?;
+        let step = Step {
+            path: path.clone(),
+            command: call.command.to_owned(),
+            params,
+            knobs: toml::Table::new(),
+            enabled: true,
+            input: None,
+            pre: Vec::new(),
+            post: Vec::new(),
+        };
+        let sinks: &mut [Box<dyn Sink>] = match &mut self.run {
+            Some(r) => r.sinks_mut(),
+            None => &mut [],
+        };
+        let done = self
+            .session
+            .run_script_step(&self.cx, step.clone(), &self.opts, at, sinks)
+            .map_err(fail)?;
+        self.lock.steps.push(step);
+        self.lock.hashes.hashes.push(Some(done.hash));
+        self.lock.hashes.inputs.push(done.inputs);
+        let name = path.as_str().to_owned();
+        self.report.steps.push((name.clone(), done.status));
+        if done.status == StepStatus::Failed {
+            self.report.ok = false;
+            let d = done.error.unwrap_or_else(|| {
+                Diagnostic::new(
+                    codes::SILENT_FAILURE,
+                    format!("step `{name}` failed and its error was dropped by the policy"),
+                )
+                .with_step(Some(name.clone()))
+            });
+            return Err(ScriptError {
+                diagnostic: d,
+                recorded: true,
+            });
+        }
+        let output = done.output.unwrap_or(serde_json::Value::Null);
+        let value = Value::from_json(&output).map_err(|d| fail(d.with_step(Some(name.clone()))));
+        self.report.outputs.push((name, output));
+        value
+    }
+
+    /// The value of the knob `name` in this run (`--set` and the defaults).
+    ///
+    /// # Errors
+    /// `APP1310` for a knob that is not registered.
+    pub fn knob(&self, name: &str, at: Option<&Position>) -> Result<Value, ScriptError> {
+        match (self.reg.knob(name), self.knobs.get(name)) {
+            (Some(_), Some(v)) => Ok(Value::from_knob(v)),
+            _ => Err(ScriptError::new(
+                Diagnostic::new(
+                    codes::SCRIPT_KNOB_UNKNOWN,
+                    format!("`{name}` is not a knob"),
+                ),
+                at.map(Position::location).as_ref(),
+            )),
+        }
+    }
+
+    /// `checkpoint.save name`: writes the design in memory to the checkpoints of the run
+    /// under `name` and returns the path of the file.
+    ///
+    /// # Errors
+    /// `APP1309` over the call limit; `APP1315` for a bad name; `APP1314` after a lost
+    /// design; the errors of the store.
+    pub fn checkpoint_save(
+        &mut self,
+        name: &str,
+        at: Option<&Position>,
+    ) -> Result<Value, ScriptError> {
+        let at = at.map(Position::location);
+        let at = at.as_ref();
+        self.count(at)?;
+        let path = StepPath::parse(name).map_err(|_| {
+            ScriptError::new(
+                Diagnostic::new(
+                    codes::SCRIPT_CHECKPOINT_NAME,
+                    format!(
+                        "checkpoint name `{name}` is not valid: use dot-separated segments of \
+                         lower-case letters, digits and underscores, each starting with a letter"
+                    ),
+                ),
+                at,
+            )
+        })?;
+        self.session
+            .script_save(&mut self.checkpoints, &path)
+            .map_err(|d| ScriptError::new(d, at))?;
+        Ok(Value::Str(
+            self.checkpoints.file_of(&path).display().to_string(),
+        ))
+    }
+
+    /// `checkpoint.load path`: replaces the design in memory with the checkpoint file `path`.
+    /// The next call continues from its hash and facts.
+    ///
+    /// # Errors
+    /// `APP1309` over the call limit; the errors of the checkpoint reader; `APP0605` under
+    /// `--hermetic` for a checkpoint of another build; the first error of a sink.
+    pub fn checkpoint_load(
+        &mut self,
+        path: &Path,
+        at: Option<&Position>,
+    ) -> Result<(), ScriptError> {
+        let at = at.map(Position::location);
+        let at = at.as_ref();
+        self.count(at)?;
+        let fail = |d: Diagnostic| ScriptError::new(d, at);
+        let name = StepPath::parse("checkpoint.load").map_err(fail)?;
+        let tool = tool_version(&self.opts.build, &self.opts.workers);
+        let (loaded, hash) =
+            crate::store::load_file(path, &name, &tool, self.opts.hermetic).map_err(fail)?;
+        let notes = loaded.notes.clone();
+        self.session.script_load(loaded, hash);
+        for n in notes {
+            self.run_note(n.with_step(None)).map_err(fail)?;
+        }
+        Ok(())
+    }
+
+    /// Reads the file `path` for the front end to source: relative to the folder of the
+    /// script, and only under that folder or a library folder. The run records the file and
+    /// its digest in `script.json`.
+    ///
+    /// # Errors
+    /// `IO0002` if the file cannot be read; `APP1311` outside the folders; `APP1312` if it is
+    /// not UTF-8.
+    pub fn source(&mut self, path: &Path, at: Option<&Position>) -> Result<String, ScriptError> {
+        let at = at.map(Position::location);
+        let at = at.as_ref();
+        let fail = |d: Diagnostic| ScriptError::new(d, at);
+        let full = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            self.folders[0].join(path)
+        };
+        let real = canonical(&full).map_err(fail)?;
+        if !self.folders.iter().any(|f| real.starts_with(f)) {
+            return Err(fail(Diagnostic::new(
+                codes::SCRIPT_SOURCE_OUTSIDE,
+                format!(
+                    "`{}` is outside the folder of the script and the library folders",
+                    path.display()
+                ),
+            )));
+        }
+        let (text, d) = read_text(&real).map_err(fail)?;
+        let rec = FileRecord {
+            path: path.display().to_string(),
+            digest: d,
+        };
+        if !self.record.sourced.contains(&rec) {
+            self.record.sourced.push(rec);
+        }
+        Ok(text)
+    }
+
+    /// Writes a line the script printed to the run log, as the note `APP1316`.
+    ///
+    /// # Errors
+    /// The first error of a sink.
+    pub fn print(&mut self, line: &str) -> Result<(), ScriptError> {
+        self.run_note(Diagnostic::new(codes::SCRIPT_PRINT, line))
+            .map_err(ScriptError::front_end)
+    }
+
+    /// Sends a diagnostic of the run (no step) to the sinks.
+    fn run_note(&mut self, d: Diagnostic) -> Result<(), Diagnostic> {
+        let events = [Event {
+            step: String::new(),
+            body: EventBody::Diagnostic {
+                task: None,
+                seq: 0,
+                diagnostic: Box::new(d),
+            },
+        }];
+        let mut first = Ok(());
+        for s in self.sinks() {
+            if let Err(e) = s.events(&events)
+                && first.is_ok()
+            {
+                first = Err(e);
+            }
+        }
+        first
+    }
+
+    /// Ends the run: records the error that ended the script (unless the record has it from
+    /// its step), rewrites `config.lock` with the calls, writes `script.json` and finishes
+    /// the sinks.
+    ///
+    /// # Errors
+    /// The errors of `config.lock`, `IO0002` for a file that cannot be written, and the
+    /// first error of a sink. A failed call is no error: it is in the report.
+    pub fn finish(mut self, result: Result<(), ScriptError>) -> Result<ScriptReport, Diagnostic> {
+        let error = result.err();
+        let written = self.write_records(error.as_ref());
+        let finished = self.run.take().map_or(Ok(()), OpenRun::finish);
+        written?;
+        finished?;
+        Ok(ScriptReport {
+            report: self.report,
+            error,
+        })
+    }
+
+    fn write_records(&mut self, error: Option<&ScriptError>) -> Result<(), Diagnostic> {
+        if let Some(e) = error
+            && !e.recorded
+        {
+            self.run_note(e.diagnostic.clone())?;
+        }
+        let Some(dir) = &self.run_dir else {
+            return Ok(());
+        };
+        let flow = Flow {
+            knobs: toml::Table::new(),
+            steps: self.lock.steps.clone(),
+        };
+        let res = crate::resolve::resolve(&self.reg, &flow, &self.opts.set)?;
+        let all: Vec<usize> = (0..flow.steps.len()).collect();
+        let lock = config_lock(
+            &self.reg,
+            &flow,
+            &all,
+            &res,
+            &self.lock.hashes,
+            &Identity::new(&self.opts.build, &self.opts.workers),
+        )?;
+        let tmp = dir.root().join("config.lock.tmp");
+        write_json(&tmp, &lock)?;
+        let target = dir.config_lock();
+        std::fs::rename(&tmp, &target).map_err(|e| io_error("write", &target, &e))?;
+        write_json(&dir.script(), &self.record)
+    }
+}
+
+/// Runs a script with `front_end`: [`ScriptRun::open`], [`FrontEnd::run`] and
+/// [`ScriptRun::finish`].
+///
+/// # Errors
+/// The errors of [`ScriptRun::open`] and [`ScriptRun::finish`]. An error of the script is no
+/// error here: it is in the report.
+pub fn execute_script(
+    reg: Arc<Registry>,
+    inv: ScriptInvocation,
+    front_end: &mut dyn FrontEnd,
+    extra: Vec<Box<dyn Sink>>,
+    live: Vec<Arc<dyn StreamListener>>,
+    cancel: CancelHandle,
+) -> Result<ScriptReport, Diagnostic> {
+    let (mut run, _writer) = ScriptRun::open(reg, inv, front_end.info(), extra, live, cancel)?;
+    let result = front_end.run(&mut run);
+    run.finish(result)
+}

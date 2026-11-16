@@ -31,6 +31,26 @@ pub const RESERVED_OPTIONS: [&str; 8] = [
     "run-dir", "hermetic", "set", "sarif", "color", "trace", "help", "version",
 ];
 
+/// Checks the name of a parameter of command `id`: not `label`, which flow scripts give every
+/// call (`APP0036`), and not a global option of the CLI (`APP0016`).
+fn check_param_name(id: &str, name: &str) -> Option<Diagnostic> {
+    if name == crate::script::LABEL {
+        return Some(err(
+            codes::PARAM_LABEL,
+            format!("command `{id}` has a parameter `{name}`, which flow scripts give every call"),
+        ));
+    }
+    if RESERVED_OPTIONS.contains(&name.replace('_', "-").as_str()) {
+        return Some(err(
+            codes::PARAM_RESERVED,
+            format!(
+                "command `{id}` has a parameter `{name}`, which is the name of a global option"
+            ),
+        ));
+    }
+    None
+}
+
 /// The commands, knobs and codes of the tool, each by name.
 ///
 /// Adding never fails. A problem is recorded and [`Registry::finish`] reports the first one.
@@ -221,13 +241,8 @@ impl Registry {
                 .into_iter()
                 .flat_map(|p| p.keys())
             {
-                if RESERVED_OPTIONS.contains(&name.replace('_', "-").as_str()) {
-                    return Some(err(
-                        codes::PARAM_RESERVED,
-                        format!(
-                            "command `{id}` has a parameter `{name}`, which is the name of a global option"
-                        ),
-                    ));
+                if let Some(d) = check_param_name(id, name) {
+                    return Some(d);
                 }
             }
         }

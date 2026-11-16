@@ -360,11 +360,26 @@ pub fn load_service_input(
     tool: &str,
     hermetic: bool,
 ) -> Result<(Loaded, CheckpointHash), Diagnostic> {
+    let step = StepPath::parse("session_input.initial")?;
+    load_file(path, &step, tool, hermetic)
+}
+
+/// Loads the checkpoint file `path`, which this process did not write, by copy-then-map, and
+/// returns it with its hash. `name` names it in the messages.
+///
+/// # Errors
+/// `IO0002` if the scratch folder cannot be made; the diagnostics of the checkpoint reader;
+/// `APP0605` under `hermetic` for another build.
+pub(crate) fn load_file(
+    path: &Path,
+    name: &StepPath,
+    tool: &str,
+    hermetic: bool,
+) -> Result<(Loaded, CheckpointHash), Diagnostic> {
     let scratch =
         tempfile::tempdir().map_err(|e| io_error("create a scratch folder for", path, &e))?;
     let reader = Reader::open_copy(path, scratch.path())?;
-    let step = StepPath::parse("session_input.initial")?;
-    let loaded = checked_reader(&reader, &step, tool, hermetic)?;
+    let loaded = checked_reader(&reader, name, tool, hermetic)?;
     Ok((loaded, reader.hash()))
 }
 
@@ -573,6 +588,12 @@ impl CheckpointStore {
 }
 
 impl CheckpointStore {
+    /// The file that holds the checkpoint of `step` in this store.
+    #[must_use]
+    pub fn file_of(&self, step: &StepPath) -> PathBuf {
+        file_of(&self.checkpoints, step)
+    }
+
     /// The path to write the checkpoint of `step` to: the file name inside the canonical
     /// `checkpoints` folder, which must be the `checkpoints` folder of the canonical run
     /// directory. A link at the file path is not followed: the writer renames over it.

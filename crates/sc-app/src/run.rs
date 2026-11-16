@@ -66,7 +66,7 @@ impl std::fmt::Debug for Invocation {
     clippy::expect_used,
     reason = "the values written here hold only strings, numbers and maps with string keys"
 )]
-fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), Diagnostic> {
+pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), Diagnostic> {
     let v = serde_json::to_value(value).expect("a lock file serialises to JSON");
     let mut bytes = canonical_bytes(&v);
     bytes.push(b'\n');
@@ -272,7 +272,7 @@ pub fn open_execution(
     cancel: CancelHandle,
 ) -> Result<(Session, OpenRun), Diagnostic> {
     let live: Vec<Arc<dyn StreamListener>> = live.into_iter().collect();
-    open(reg, inv, extra, live, cancel, false).map(|(s, r, _)| (s, r))
+    open(reg, inv, extra, live, cancel, false).map(|(s, r, _, _)| (s, r))
 }
 
 /// [`open_execution`] that also writes `stream.jsonl` when the run has a run directory: the
@@ -295,23 +295,24 @@ pub fn open_execution_live(
     live: Vec<Arc<dyn StreamListener>>,
     cancel: CancelHandle,
 ) -> Result<(Session, OpenRun, Option<Arc<StreamWriter>>), Diagnostic> {
-    open(reg, inv, extra, live, cancel, true)
+    open(reg, inv, extra, live, cancel, true).map(|(s, r, w, _)| (s, r, w))
 }
 
-/// The run of [`open_execution`] and [`open_execution_live`].
+/// The run of [`open_execution`] and [`open_execution_live`], which also returns the claimed
+/// run directory.
 #[allow(
     clippy::needless_pass_by_value,
     clippy::type_complexity,
     reason = "the registry is shared by value; the tuple is the result of the callers"
 )]
-fn open(
+pub(crate) fn open(
     reg: Arc<Registry>,
     inv: Invocation,
     extra: Vec<Box<dyn Sink>>,
     mut live: Vec<Arc<dyn StreamListener>>,
     cancel: CancelHandle,
     live_file: bool,
-) -> Result<(Session, OpenRun, Option<Arc<StreamWriter>>), Diagnostic> {
+) -> Result<(Session, OpenRun, Option<Arc<StreamWriter>>, Option<RunDir>), Diagnostic> {
     let p = prepare(&reg, &inv.flow, &inv.opts)?;
     let start = start_input(&inv, &p)?;
     check_run_settings(&p)?;
@@ -381,5 +382,5 @@ fn open(
         let _ = open.finish();
         return Err(e);
     }
-    Ok((session, open, writer))
+    Ok((session, open, writer, run))
 }
