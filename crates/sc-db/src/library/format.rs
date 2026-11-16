@@ -66,6 +66,8 @@ pub const SCL0008: Code = Code::error("SCL0008");
 pub const SCL0009: Code = Code::error("SCL0009");
 /// A lower slew threshold is not below the upper one of the same edge.
 pub const SCL0010: Code = Code::error("SCL0010");
+/// The body matches its hash but is not in the library layout this tool reads.
+pub const SCL0011: Code = Code::error("SCL0011");
 
 /// The codes of the `.sclib` reader and writer.
 pub const CODES: &[CodeInfo] = &[
@@ -96,9 +98,10 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: SCL0005,
-        summary: ".sclib body or metadata cannot be decoded",
-        explanation: "The body or the metadata block is not valid postcard data for the \
-                      library types. The message gives the decoder error. Severity: error.",
+        summary: ".sclib metadata cannot be decoded",
+        explanation: "The metadata block is not valid postcard data for the metadata type, or \
+                      the library cannot be encoded. The message gives the encoder or decoder \
+                      error. Severity: error.",
     },
     CodeInfo {
         code: SCL0006,
@@ -136,6 +139,13 @@ pub const CODES: &[CodeInfo] = &[
                       one the pin does not set). The message names both attributes and values. \
                       This is a bug in the writer or a damaged file. Severity: error.",
     },
+    CodeInfo {
+        code: SCL0011,
+        summary: ".sclib library layout differs from this tool",
+        explanation: "The body matches its hash, so the file is intact, but it does not decode \
+                      as the library layout this tool reads: a tool with another layout wrote \
+                      it. Rebuild the library with `sc lib build`. Severity: error.",
+    },
 ];
 
 /// File metadata. It sits outside the hash: it is not part of the build input.
@@ -165,9 +175,15 @@ pub enum LibraryError {
     /// The body hash does not match the body.
     #[error("the .sclib body does not match its hash")]
     BodyHash,
-    /// The body or metadata could not be decoded.
+    /// The metadata could not be decoded, or the library could not be encoded.
     #[error("cannot decode the .sclib file: {0}")]
     Decode(String),
+    /// The body matches its hash but does not decode as this tool's library layout.
+    #[error(
+        "the library layout of this file differs from the one this sc reads; rebuild it with \
+         `sc lib build`"
+    )]
+    Layout,
     /// The body is not the canonical encoding of the library it holds.
     #[error("the .sclib body is not in canonical form")]
     NotCanonical,
@@ -210,6 +226,7 @@ impl From<LibraryError> for Diagnostic {
             LibraryError::Invalid { .. } => SCL0008,
             LibraryError::Threshold { .. } => SCL0009,
             LibraryError::ThresholdOrder { .. } => SCL0010,
+            LibraryError::Layout => SCL0011,
         };
         Diagnostic::new(code, e.to_string())
     }
@@ -1267,8 +1284,9 @@ pub fn decode(bytes: &[u8]) -> Result<(Library, [u8; 32], Meta), LibraryError> {
     }
     let meta: Meta =
         postcard::from_bytes(meta_bytes).map_err(|e| LibraryError::Decode(e.to_string()))?;
-    let mut lib: Library =
-        postcard::from_bytes(body).map_err(|e| LibraryError::Decode(e.to_string()))?;
+    // The body matches its hash, so it is intact: a body that does not decode was written in
+    // another library layout.
+    let mut lib: Library = postcard::from_bytes(body).map_err(|_| LibraryError::Layout)?;
     lib.validate()?;
     let again = postcard::to_stdvec(&lib).map_err(|e| LibraryError::Decode(e.to_string()))?;
     let meta_again = postcard::to_stdvec(&meta).map_err(|e| LibraryError::Decode(e.to_string()))?;
@@ -1566,10 +1584,10 @@ mod tests {
             assert!(seen.insert(c.code.as_str()), "duplicate");
             assert!(!c.summary.is_empty() && c.explanation.contains("Severity: error."));
         }
-        assert_eq!(CODES.len(), 10);
+        assert_eq!(CODES.len(), 11);
         let all = [
             SCL0001, SCL0002, SCL0003, SCL0004, SCL0005, SCL0006, SCL0007, SCL0008, SCL0009,
-            SCL0010,
+            SCL0010, SCL0011,
         ];
         for code in all {
             assert_eq!(CODES.iter().filter(|c| c.code == code).count(), 1);
@@ -1666,6 +1684,24 @@ mod tests {
         let mut f = good;
         f.push(0);
         assert_eq!(decode(&f).unwrap_err(), LibraryError::NotCanonical);
+    }
+
+    #[test]
+    fn a_body_with_a_matching_hash_that_does_not_decode_is_another_layout() {
+        let mut f = encode(&lib(), [7; 32], &meta()).unwrap();
+        let n = body_len(&f);
+        let at = f.len() - n;
+        f[at..].fill(0xff);
+        let hash = *blake3::hash(&f[at..]).as_bytes();
+        f[44..76].copy_from_slice(&hash);
+        let e = decode(&f).unwrap_err();
+        assert_eq!(e, LibraryError::Layout);
+        assert_eq!(Diagnostic::from(e.clone()).code(), SCL0011);
+        assert_eq!(
+            e.to_string(),
+            "the library layout of this file differs from the one this sc reads; rebuild it \
+             with `sc lib build`"
+        );
     }
 
     #[test]
