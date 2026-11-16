@@ -78,13 +78,13 @@ pub(super) fn clip_line(line: Line<'static>, width: usize) -> Line<'static> {
 }
 
 /// The rows the live area wants now at `width` columns on a screen of `screen_rows` rows
-/// (0 when no step runs): see [`runframe::frame_rows`].
+/// (0 when no step runs): see [`super::runframe::frame_rows`].
 #[must_use]
 pub fn live_height(v: &View, width: u16, screen_rows: u16) -> u16 {
     RunView::of(v).map_or(0, |run| frame_rows(&run, width, screen_rows))
 }
 
-/// Draws the frame of the running step: see [`runframe::draw_frame`].
+/// Draws the frame of the running step: see [`super::runframe::draw_frame`].
 pub fn draw_live(f: &mut Frame, area: Rect, v: &View, now_ms: u64, motion: Motion) {
     let Some(run) = RunView::of(v).map(|r| r.moving(motion)) else {
         return;
