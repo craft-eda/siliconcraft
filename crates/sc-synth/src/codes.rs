@@ -342,6 +342,8 @@ pub const SYN1007: Code = Code::error("SYN1007");
 pub const SYN1008: Code = Code::error("SYN1008");
 /// A loop through logic that no instance breaks.
 pub const SYN1009: Code = Code::error("SYN1009");
+// `SYN1010` (flat synthesis needs `logic_opt.windows`) is retired and never reused: the flat
+// view sets the windows itself.
 /// The flat copy cannot keep a wire.
 pub const SYN1011: Code = Code::error("SYN1011");
 /// Register bits replaced by a constant or merged into another register.
@@ -373,6 +375,8 @@ pub const SYN1114: Code = Code::error("SYN1114");
 /// The golden side under `hier.mode = flat` is not one module.
 pub const SYN1115: Code = Code::error("SYN1115");
 pub const SYN1116: Code = Code::error("SYN1116");
+/// The netlist under `hier.mode = flat` has more than one module at the check.
+pub const SYN1117: Code = Code::error("SYN1117");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -1283,5 +1287,10 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1116,
         summary: "the register correspondence of synth.remove_unread has no frozen Word IR",
         explanation: "`synth.remove_unread` runs the register correspondence (`synth.seq_sweep`, on by default). Its base case is asked on the golden side, the frozen copy of the Word IR that `synth.elaborate` makes, lowered again, and the design has none. Run `synth.elaborate` first, or switch `synth.seq_sweep` off. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1117,
+        summary: "the netlist under flat synthesis has more than one module at the check",
+        explanation: "With `hier.mode = flat` `synth.check` copies the golden side into one module and compares it with the netlist. The netlist still has several modules (the flow has no `synth.inline` step before the check), so the modules cannot be paired and the comparison would report lost registers. The message names the module count. Run `synth.inline` before the check or set `hier.mode = \"keep\"`. Severity: error.",
     },
 ];

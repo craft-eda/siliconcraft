@@ -16,10 +16,11 @@ use sc_db::{Db, Design, MasterRef};
 use sc_kernel::Job;
 use sc_sat::Budget;
 use sc_synth::codes::{SYN0518, SYN0527, SYN0528, SYN0530, SYN0533, SYN0543};
+use sc_synth::map::units::UNIT_COST;
 use sc_synth::{
     BitRefinement, BitSubject, Checked, DatapathKnobs, LitNets, LowerOpts, MapOpts, RemoveUnread,
-    check_golden, check_golden_with, check_netlist, lower, map_design, propagate_port_constants,
-    run_pass,
+    check_golden, check_golden_inlined, check_golden_with, check_netlist, lower, map_design,
+    propagate_port_constants, run_pass,
 };
 use sc_word::{OpId, OpKind, OpSpec, Reset, ResetKind, ValueId, WModuleId, WordIr};
 
@@ -2034,4 +2035,34 @@ fn the_check_propagates_across_an_unkept_boundary_and_not_an_applied_one() {
     let db = mapped_after_removal(&ir);
     let snap = db.snapshot();
     check(&ir, &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
+}
+
+fn check_flat(golden: &WordIr, d: &Design) -> Result<Checked, Vec<Diagnostic>> {
+    check_golden_inlined(
+        &golden.golden(),
+        d,
+        (libs(), match_lib()),
+        DatapathKnobs::default(),
+        None,
+        (&opts(200_000), UNIT_COST, None),
+        &Job::default(),
+        &|_, _| {},
+    )
+}
+
+#[test]
+fn flat_check_of_a_netlist_with_instances_is_syn1117_naming_the_count() {
+    let ir = hier_ir(false, false);
+    let db = mapped(&ir);
+    let snap = db.snapshot();
+    let errs = check_flat(&ir, &snap.design).unwrap_err();
+    assert_eq!(
+        messages(&errs),
+        [(
+            "SYN1117".to_owned(),
+            "synth.check: hier.mode = flat compares one module, but the netlist has 2 modules: \
+             run `synth.inline` before the check or set `hier.mode = \"keep\"`"
+                .to_owned()
+        )]
+    );
 }

@@ -7,6 +7,12 @@
 # Our own netlist with buffering, then the same timing report as the reference row (no wires, both delay modes),
 # then a placement that must be legal. Area is only reported: no step has a delay target.
 
+# The flow has no `synth.inline` step, so the netlist keeps its modules and `synth.check` and the
+# buffering work on them: the mode is per module, whatever the default of `hier.mode` is. A
+# `--set` of the caller comes later and wins.
+[knobs]
+"hier.mode" = "keep"
+
 [[step]]
 path = "lower"
 command = "synth.lower"

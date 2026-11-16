@@ -407,10 +407,6 @@ pub(crate) fn sc_leg(
         .args(["run", "flow.toml", "--color", "never"])
         .args(extra)
         .args(["--set", &dont_use_set(dont_use)?])
-        // The flow of `bench/flows/synth-area.toml` has no `synth.inline` and its buffering
-        // needs the modules: it runs per module, whatever the default of `hier.mode` is. A
-        // `--set` of the caller comes later and wins.
-        .args(["--set", "hier.mode=\"keep\""])
         .args(sets)
         .current_dir(work)
         .output()
@@ -481,7 +477,8 @@ impl Ours {
                 serde_json::json!({"out": "netlist.v", "hierarchy": "stored"}),
             ),
         ];
-        let mut text = String::new();
+        // No `synth.inline` step: the netlist keeps its modules, so the check pairs them.
+        let mut text = String::from("[knobs]\n\"hier.mode\" = \"keep\"\n\n");
         for (path, command, params) in steps {
             text += &step_text(path, command, &params)?;
             text.push('\n');

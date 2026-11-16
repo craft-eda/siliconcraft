@@ -20,6 +20,7 @@ use sc_db::{Design, LibSet};
 use sc_kernel::Job;
 use sc_word::WordIr;
 
+use crate::codes::SYN1117;
 use crate::hold::{HoldCheck, HoldInputs};
 use crate::knobs::DatapathKnobs;
 use crate::lower::{LowerOpts, lower};
@@ -411,6 +412,20 @@ fn check_golden_mode(
     job: &Job,
     progress: &(dyn Fn(u64, u64) + Sync),
 ) -> Result<Checked, Vec<Diagnostic>> {
+    if flat {
+        let live = (0..design.modules.len())
+            .filter(|&m| *design.modules.alive.get(m))
+            .count();
+        if live > 1 {
+            return Err(vec![Diagnostic::new(
+                SYN1117,
+                format!(
+                    "synth.check: hier.mode = flat compares one module, but the netlist has {live} \
+                     modules: run `synth.inline` before the check or set `hier.mode = \"keep\"`"
+                ),
+            )]);
+        }
+    }
     let GoldenBit {
         bit,
         tops,

@@ -131,7 +131,7 @@ command = "synth.check"
             "SYN0527", "SYN0528", "SYN0530", "SYN0543", "SYN0532", "SYN0533", "SYN0536", "SYN0912",
             "SYN0911", "SYN0913", "SYN0915", "SYN0916", "APP1002", "CHK0001", "CHK0002",
             "CHK0101", "CHK0102", "CHK0103", "CHK0104", "SYN1002", "SYN1003", "SYN1004", "SYN1005",
-            "SYN1006", "SYN1007", "SYN1008", "SYN1009", "SYN1011",
+            "SYN1006", "SYN1007", "SYN1008", "SYN1009", "SYN1011", "SYN1117",
         ])
         .with_phases(&["check"])
         .with_progress(&[("check", "modules")])

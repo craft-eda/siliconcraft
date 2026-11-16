@@ -1,5 +1,5 @@
-//! `synth.inline`: with `hier.mode = flat` (the default), every instance copied into the top, so that the
-//! later steps see one body.
+//! `synth.inline`: with `hier.mode = flat` (the default), every instance copied into the top,
+//! so that the later steps see one body.
 //!
 //! The command builds the copy on the snapshot and opens its transaction only at the end, so a
 //! refusal leaves the design as it was. Under `hier.mode = keep` it copies nothing.
@@ -113,7 +113,7 @@ impl Command<Ctx> for InlineCmd {
             "Copy every instance into the top (hier.mode = flat)",
             CommandKind::Mutation,
             Stability::Experimental,
-            &["hier", "logic_opt"],
+            &["hier"],
             &[],
         )
         .with_description(
