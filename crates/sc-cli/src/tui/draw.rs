@@ -10,7 +10,7 @@ use ratatui::widgets::Paragraph;
 use sc_api::diag::Severity;
 use sc_api::event::StepStatus;
 
-use super::runframe::{RunView, draw_frame, frame_rows, look};
+use super::runframe::{RunView, draw_frame, frame_rows_kept, look};
 use super::terminal::Frame;
 use crate::endview::{Role, Seg, result_segs};
 use crate::plain::{SEP, clean, clock_text, duration_text, history_text, metric_text};
@@ -81,7 +81,7 @@ pub(super) fn clip_line(line: Line<'static>, width: usize) -> Line<'static> {
 /// (0 when no step runs): see [`super::runframe::frame_rows`].
 #[must_use]
 pub fn live_height(v: &View, width: u16, screen_rows: u16) -> u16 {
-    RunView::of(v).map_or(0, |run| frame_rows(&run, width, screen_rows))
+    RunView::of(v).map_or(0, |run| frame_rows_kept(&run, width, screen_rows))
 }
 
 /// Draws the frame of the running step: see [`super::runframe::draw_frame`].

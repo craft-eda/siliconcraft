@@ -310,7 +310,7 @@ fn phase_row_line(
     extra: Vec<Span<'static>>,
 ) -> Line<'static> {
     let depth = row.path.len().saturating_sub(1);
-    let name = clean(row.path.last().map_or("", String::as_str));
+    let name = clean(&row.label());
     let pad = " ".repeat(name_w.saturating_sub(2 * depth + 2 + cells(&name)));
     let mut spans = vec![Span::raw(" ".repeat(2 * depth))];
     match row.state {
@@ -343,7 +343,7 @@ fn phase_row_line(
                 spans.push(Span::raw(pad));
                 spans.push(Span::raw(format!(
                     "  {}",
-                    clock_text(now_ms.saturating_sub(b))
+                    clock_text(row.total_ms.saturating_add(now_ms.saturating_sub(b)))
                 )));
             }
         }
@@ -434,11 +434,7 @@ fn work_rows(run: &RunView, wide: bool, tree: bool, width: u16, now_ms: u64) -> 
     let name_w = r
         .phases
         .iter()
-        .map(|p| {
-            2 * p.path.len().saturating_sub(1)
-                + 2
-                + cells(&clean(p.path.last().map_or("", String::as_str)))
-        })
+        .map(|p| 2 * p.path.len().saturating_sub(1) + 2 + cells(&clean(&p.label())))
         .max()
         .unwrap_or(0);
     let iter_extra = |wide: bool| match lv {
@@ -1392,9 +1388,20 @@ pub fn frame_content_height(run: &RunView, width: u16) -> u16 {
 
 /// The rows of the frame on a screen of `screen_rows` rows: its content, at most a third of the
 /// screen, at least 8 and at most 24 ([`frame_height`]).
+#[cfg(test)]
 #[must_use]
 pub fn frame_rows(run: &RunView, width: u16, screen_rows: u16) -> u16 {
     frame_height(frame_content_height(run, width), screen_rows)
+}
+
+/// Like [`frame_rows`], but never shorter than the content the step has asked for before, so a
+/// phase that closes or a unit that ends does not move the frame. The floor is the content
+/// height before the clamps of the screen.
+#[must_use]
+pub fn frame_rows_kept(run: &RunView, width: u16, screen_rows: u16) -> u16 {
+    let want = frame_content_height(run, width).max(run.running.rows_floor.get());
+    run.running.rows_floor.set(want);
+    frame_height(want, screen_rows)
 }
 
 /// Draws the frame of the running step in `area`. An area under four rows or twelve columns
@@ -2558,6 +2565,119 @@ mod tests {
             draw_frame(f, area, &run, 158_000, Marker::Braille);
         }));
         assert!(t.contains("resize & buffer"), "{t}");
+    }
+
+    fn span_event(open: bool, id: u64, parent: Option<u64>, name: &str) -> StreamEvent {
+        if open {
+            StreamEvent::Open {
+                step: "repair".into(),
+                id,
+                parent,
+                span: SpanKind::Phase {
+                    name: name.to_owned(),
+                    unit: "endpoints".into(),
+                    total: 0,
+                },
+            }
+        } else {
+            StreamEvent::Close {
+                step: "repair".into(),
+                id,
+            }
+        }
+    }
+
+    /// `repair` stays open; its child `update` opens and closes 100 times, 10 ms each.
+    fn many_updates() -> View {
+        let mut v = base();
+        v.live(&span_event(true, 4, None, "repair"), 0);
+        for i in 0..100u64 {
+            v.live(&span_event(true, 5, Some(4), "update"), 1_000 + 20 * i);
+            v.live(&span_event(false, 5, None, ""), 1_010 + 20 * i);
+        }
+        v.live(&span_event(true, 6, Some(4), "later"), 3_100);
+        v.live(&span_event(true, 5, Some(4), "update"), 3_200);
+        v.live(&span_event(false, 5, None, ""), 3_210);
+        v
+    }
+
+    #[test]
+    fn a_phase_run_many_times_keeps_one_line_with_its_count_and_summed_time() {
+        let v = many_updates();
+        let paths: Vec<Vec<String>> = v
+            .running()
+            .unwrap()
+            .phases
+            .iter()
+            .map(|p| p.path.clone())
+            .collect();
+        let name = |a: &str| a.to_owned();
+        assert_eq!(
+            paths,
+            [
+                vec![name("repair")],
+                vec![name("repair"), name("update")],
+                vec![name("repair"), name("later")],
+                vec![name("analyse")],
+                vec![name("resize & buffer")],
+                vec![name("recover area")],
+                vec![name("final")],
+            ],
+            "a re-open keeps the slot of the first one"
+        );
+        let t = text(&drawn(&v, 90, 60, Marker::Braille));
+        assert_eq!(t.matches("update").count(), 1, "{t}");
+        assert!(t.contains("\u{2713} update \u{d7}101"), "{t}");
+        assert!(t.contains("1.0 s") || t.contains("1.0 s"), "{t}");
+    }
+
+    #[test]
+    fn a_reopened_phase_is_running_in_place_and_counts_its_open_run() {
+        let mut v = many_updates();
+        v.live(&span_event(true, 5, Some(4), "update"), 4_000);
+        let t = text(&drawn(&v, 90, 60, Marker::Braille));
+        assert_eq!(t.matches("update").count(), 1, "{t}");
+        assert!(t.contains("\u{2022} update \u{d7}102"), "{t}");
+    }
+
+    #[test]
+    fn the_height_of_a_step_does_not_drop_between_two_frames() {
+        use crate::tui::draw::live_height;
+        let mut v = base();
+        phase(&mut v, "analyse", true, 0);
+        phase(&mut v, "analyse", false, 100);
+        phase(&mut v, "resize & buffer", true, 100);
+        let names: Vec<String> = (0..4).map(|i| format!("u{i}")).collect();
+        for i in 0..6 {
+            let id = 50 + i;
+            v.live(
+                &span_event(
+                    true,
+                    id,
+                    Some(phase_id("resize & buffer")),
+                    &format!("c{i}"),
+                ),
+                150,
+            );
+            v.live(&span_event(false, id, None, ""), 160);
+        }
+        units(&mut v, "resize & buffer", &names);
+        let high = live_height(&v, 150, 200);
+        for i in 0..4 {
+            v.live(
+                &StreamEvent::Close {
+                    step: "repair".into(),
+                    id: 1_000 + i,
+                },
+                1_400,
+            );
+        }
+        let bare = frame_rows(&RunView::of(&v).unwrap(), 150, 200);
+        assert!(
+            bare < high,
+            "the units made the frame taller: {bare} {high}"
+        );
+        assert_eq!(live_height(&v, 150, 200), high, "it does not shrink");
     }
 
     #[test]

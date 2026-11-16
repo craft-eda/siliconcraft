@@ -122,8 +122,25 @@ pub struct PhaseRow {
     pub state: PhaseState,
     /// When it last began, if it did.
     pub began_ms: Option<u64>,
-    /// How long it ran, once it ended.
+    /// How long it ran in all, once it ended: the sum over its runs.
     pub elapsed_ms: Option<u64>,
+    /// How many times it began in the step.
+    pub runs: u32,
+    /// The time of its ended runs.
+    pub total_ms: u64,
+}
+
+impl PhaseRow {
+    /// The name shown: the last name of the path and `×N` after a phase that ran more than once.
+    #[must_use]
+    pub fn label(&self) -> String {
+        let name = self.path.last().map_or("", String::as_str);
+        if self.runs > 1 {
+            format!("{name} \u{d7}{}", self.runs)
+        } else {
+            name.to_owned()
+        }
+    }
 }
 
 /// Progress in a named unit (`12 / 40 modules`).
@@ -168,6 +185,9 @@ pub struct RunningStep {
     pub units: Vec<RunningUnits>,
     /// The loops of the step. The innermost open one owns the frame ([`Loops::frame`]).
     pub loops: Loops,
+    /// The most rows the content of the frame has wanted in this step; the frame does not get
+    /// shorter while the step runs.
+    pub rows_floor: std::cell::Cell<u16>,
 }
 
 /// An open span the view follows.
@@ -814,6 +834,8 @@ impl View {
                         state: PhaseState::Pending,
                         began_ms: None,
                         elapsed_ms: None,
+                        runs: 0,
+                        total_ms: 0,
                     })
                     .collect()
             })
@@ -840,6 +862,7 @@ impl View {
             phases_dropped: 0,
             units: Vec::new(),
             loops: Loops::default(),
+            rows_floor: std::cell::Cell::new(0),
         });
         self.spans.clear();
         self.open_phases.clear();
@@ -882,6 +905,8 @@ impl View {
                     state: PhaseState::Pending,
                     began_ms: None,
                     elapsed_ms: None,
+                    runs: 0,
+                    total_ms: 0,
                 },
             );
             at
@@ -891,9 +916,13 @@ impl View {
             row.state = PhaseState::Running;
             row.began_ms = Some(t_ms);
             row.elapsed_ms = None;
+            row.runs = row.runs.saturating_add(1);
         } else {
             row.state = PhaseState::Done;
-            row.elapsed_ms = row.began_ms.map(|b| t_ms.saturating_sub(b));
+            if let Some(b) = row.began_ms {
+                row.total_ms = row.total_ms.saturating_add(t_ms.saturating_sub(b));
+            }
+            row.elapsed_ms = row.began_ms.map(|_| row.total_ms);
         }
     }
 
