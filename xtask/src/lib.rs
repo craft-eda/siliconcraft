@@ -16,6 +16,7 @@ pub mod examples;
 pub mod labels;
 mod layers;
 mod lints;
+mod local_ci;
 mod merge;
 mod runner;
 mod stack;
@@ -106,6 +107,14 @@ pub enum Command {
     /// or a construct row has no inventory entry.
     #[command(disable_help_flag = true)]
     Coverage(Forward),
+    /// Exit 0 when a commit (default `HEAD`) carries a `Local-CI: <tree>` trailer that names its
+    /// own tree, written by `merge` after its CI run passed on that tree. The push workflow
+    /// uses it to skip the repeated run.
+    LocalCi {
+        /// The commit to check.
+        #[arg(long, default_value = "HEAD")]
+        rev: String,
+    },
     /// Check crate dependencies against the layer table in `xtask/layers.toml`.
     Layers,
     /// Steps of the scheduled benchmark that the GitHub App performs: open the results pull
@@ -263,6 +272,7 @@ pub fn run(cli: Cli) -> Result<()> {
                 )
             }
         }
+        Command::LocalCi { rev } => local_ci::run(&std::env::current_dir()?, &rev),
         Command::Layers => layers::check(&workspace_root()),
         Command::Labels { prune } => labels::sync(&workspace_root(), prune),
         Command::Runner { action } => runner::run(&action),

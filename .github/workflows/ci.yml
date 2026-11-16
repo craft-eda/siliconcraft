@@ -42,12 +42,24 @@ jobs:
       # leave truncated files there that fail every later doc build. The doc
       # build is cheap, so it starts from an empty folder.
       - run: rm -rf "$CARGO_TARGET_DIR/doc"
+      # A push to main whose head commit carries `Local-CI: <tree>` for its own tree was checked
+      # by `cargo xtask merge` on exactly this tree (`cargo xtask local-ci`). Anything else (a
+      # direct push, a cherry-pick, a hand edit, a pull request, a manual run) is checked here.
+      # A failure of this step, also of building xtask, means "not checked".
+      - id: local
+        if: github.event_name == 'push'
+        run: if nix develop -c cargo xtask local-ci; then echo checked=true; else echo checked=false; fi >> "$GITHUB_OUTPUT"
       # The base is the previous main commit (push) or the pull request base. Without one
       # (a manual run, a new branch with an all-zero `before`), the base is the merge base
       # with origin/main, and a missing base gives the full run.
-      - run: nix develop -c cargo xtask ci --affected ${BASE:+--base "$BASE"}
+      - if: steps.local.outputs.checked != 'true'
+        run: nix develop -c cargo xtask ci --affected ${BASE:+--base "$BASE"}
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+      # The merge command leaves `[skip ci]` out only for a batch that changes docs inputs, so
+      # the checked head still needs the docs build that the skipped run would have made.
+      - if: steps.local.outputs.checked == 'true'
+        run: nix develop -c cargo xtask docs build
       # The affected run skips the docs build when no docs input changed.
       - id: docs
         run: if [ -d docs/site/dist ]; then echo built=true; else echo built=false; fi >> "$GITHUB_OUTPUT"

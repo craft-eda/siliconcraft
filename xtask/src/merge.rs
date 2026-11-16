@@ -27,6 +27,7 @@ use std::process::{Command, Stdio};
 use anyhow::{Context, Result, bail};
 
 use crate::affected;
+use crate::local_ci;
 
 /// How often the stack is rebuilt because `origin/main` moved before the push.
 const MAX_RETRIES: usize = 3;
@@ -582,14 +583,14 @@ fn docs_changed(wt: &Git, base: &str, docs: DocsInputs<'_>) -> Result<bool> {
     let yes = docs(&wt.dir, &changed)?;
     if yes {
         eprintln!(
-            "merge: [skip ci] left out: the batch changes docs inputs, so the GitHub run publishes the docs site"
+            "merge: [skip ci] left out: the batch changes docs inputs, so the GitHub run publishes the docs site (the head commit gets a Local-CI trailer, so that run skips the repeated check)"
         );
     }
     Ok(yes)
 }
 
-/// Amends the head commit with `[skip ci]` (unless `skip_ci` is false: the GitHub run then
-/// publishes the docs) and pushes it. CI passed on exactly this tree and the
+/// Amends the head commit with `[skip ci]` (or, when `skip_ci` is false, with the `Local-CI`
+/// trailer for `head_tree`: the GitHub run then only publishes the docs) and pushes it. CI passed on exactly this tree and the
 /// push fast-forwards an unchanged main, so the message may say so; the amend keeps the tree.
 /// Returns `false` when `origin/main` moved (the caller rebuilds the stack).
 fn publish(wt: &Git, base: &str, head_tree: &str, skip_ci: bool) -> Result<bool> {
@@ -597,15 +598,20 @@ fn publish(wt: &Git, base: &str, head_tree: &str, skip_ci: bool) -> Result<bool>
     if wt.rev("origin/main")? != base {
         return Ok(false);
     }
-    if skip_ci {
-        let msg = wt.out(&["log", "-1", "--format=%B"])?;
-        let file = tempfile::NamedTempFile::new()?;
-        std::fs::write(file.path(), skip_ci_message(&msg))?;
-        let f = file.path().to_string_lossy();
-        wt.out(&["commit", "-q", "--amend", "--allow-empty", "-F", &f])?;
-        if wt.rev("HEAD^{tree}")? != head_tree {
-            bail!("the tree changed while amending the head commit");
-        }
+    // `[skip ci]` when nothing needs the GitHub run; else the trailer that lets that run skip
+    // the repeated check and only build the docs. Either way the tree is the tested tree.
+    let msg = wt.out(&["log", "-1", "--format=%B"])?;
+    let file = tempfile::NamedTempFile::new()?;
+    let text = if skip_ci {
+        skip_ci_message(&msg)
+    } else {
+        local_ci::with_trailer(&msg, head_tree)
+    };
+    std::fs::write(file.path(), text)?;
+    let f = file.path().to_string_lossy();
+    wt.out(&["commit", "-q", "--amend", "--allow-empty", "-F", &f])?;
+    if wt.rev("HEAD^{tree}")? != head_tree {
+        bail!("the tree changed while amending the head commit");
     }
     if let Err(e) = wt.out(&["push", "-q", "origin", "HEAD:main"]) {
         eprintln!("merge: {e}");
@@ -972,6 +978,12 @@ mod tests {
             log.starts_with("feat: page\nfeat: one\nbase") && !log.contains("skip ci"),
             "{log}"
         );
+        // The head commit names the tested tree; the other commit has no trailer.
+        let tree = git(&f.remote, &["rev-parse", "main^{tree}"]);
+        let body = git(&f.remote, &["log", "-1", "--format=%B", "main"]);
+        assert_eq!(body, format!("feat: page\n\nLocal-CI: {tree}"));
+        assert!(local_ci::run(&f.remote, "main").is_ok());
+        assert!(local_ci::run(&f.remote, "main~1").is_err());
         let head = git(&f.remote, &["rev-parse", "main"]);
         assert_eq!(r.pushed.as_deref(), Some(head.as_str()));
     }
