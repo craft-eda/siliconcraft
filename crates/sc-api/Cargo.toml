@@ -22,7 +22,9 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { workspace = true }
 tracing = "0.1.44"
 # The phase log of `live::testing`.
-tracing-subscriber = { version = "0.3.23", default-features = false, features = ["registry"], optional = true }
+tracing-subscriber = { version = "0.3.23", default-features = false, features = [
+  "registry",
+], optional = true }
 
 [dev-dependencies]
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["registry"] }
