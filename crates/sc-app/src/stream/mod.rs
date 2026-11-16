@@ -24,10 +24,11 @@
 //! arrival order and may differ between listeners; an open still comes before the spans and
 //! events inside it. A listener must not emit spans or events of the run itself.
 //!
-//! Determinism: rows of one kind come from one serial loop at a time, sent at its serial point
-//! (one row per iteration), and the loop ends with its stop. Each loop of a step gets a number
-//! when its first row (or its stop) arrives; `take_rows` sorts by loop number, iteration and
-//! arrival, so the order does not depend on the thread count. A stop takes the loop number and
+//! Determinism: the loops of one step run one at a time. A loop sends one row per iteration
+//! at its serial point and ends with its stop, and the serial points of different loops do not
+//! overlap. Each loop of a step gets a number when its first row (or its stop) arrives;
+//! `take_rows` sorts by loop number, iteration and arrival. The record order does not depend on
+//! the thread count only under this rule. A stop takes the loop number and
 //! the largest iteration of its loop, so it sorts after the rows of that loop, and the next
 //! loop of the kind starts a new number.
 
