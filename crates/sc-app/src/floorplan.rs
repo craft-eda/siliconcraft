@@ -21,6 +21,7 @@ pub mod macro_place;
 pub mod pdn;
 pub mod pins;
 pub mod place_macros;
+pub mod place_pads;
 pub mod place_pins;
 pub mod tap;
 pub mod tracks;
@@ -35,6 +36,7 @@ pub(crate) fn add(reg: &mut Registry) {
     halo::add(reg);
     macro_place::add(reg);
     place_macros::add(reg);
+    place_pads::add(reg);
     tap::add(reg);
     tracks::add(reg);
 }

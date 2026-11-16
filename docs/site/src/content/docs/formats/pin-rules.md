@@ -64,6 +64,22 @@ The library's supply domain of a pad is a hint. `io_supply_nets` and `io_supply`
 
 Positions (`at_um`, `from_um`, `to_um`, `pitch_um`) are multiples of the position grid, and so are the widths of the named corner, filler and supply pad cells. A supply role that an `io_supply` uses and `io_cells` does not name takes the one supply pad whose Liberty supplies decide it, when no other pad could fill the role; with several decided pads, or with any LEF-only candidate besides, the file must name the cell (`PIN0063`).
 
+### Placing the pads (`floorplan.place_pads`)
+
+`floorplan.place_pads` places the signal pads of the pad ports and creates the supply pads of the `io_supply` rows. All placed pads are fixed. A pad port is found from the netlist: the net of the port reaches the outer pin of a signal pad instance of the top module. The outer pin is the only pin that Liberty marks `is_pad` (supply pins aside), else the only signal pin of the cell; anything else is `FLP0082`.
+
+- **Guides.** `bottom`, `right`, `top` and `left` are full sides of the die, the pad edge at `offset_um` inside the die edge. A position is the distance in microns along the guide from its start, counter-clockwise: the bottom guide from the lower-left corner to the right, the right guide from the lower-right corner up, the top guide from the upper-right corner to the left, the left guide from the upper-left corner down. It names the end of the pad that is nearest to the start. (The intervals of the pin tables above are measured from the lower-left corner on every edge; the I/O positions follow the guide.) Corner cells are not reserved: leave room with `from_um` or `at_um`.
+- **Order of placement.** Pads at absolute positions (`io_pad`, `io_supply` with `at_um`) first, then each group in the order of its list. `even` spreads the free length of the interval into equal gaps before, between and after the pads (each position rounded down to the grid, never before the end of the pad before it), `packed` places pads from the start of the interval with no gap (the next grid position after the previous pad), `pitch` places pad `k` at `from_um + k * pitch_um`. A group needs `ordered = true` (`FLP0084`).
+- **`after`.** A supply pad after a pad (a port of a group, an `io_pad`, or another supply pad) goes at the next grid position after the end of that pad, so it abuts the pad when the pad ends on the grid. The pad and the supply pads that follow it are one unit: a group spreads units, so a supply pad is never between the unit and its next pad by the spacing.
+- **Orientation.** A pad is turned, without mirroring, so that its bond pad faces the die edge. The side of the drawn cell that holds the bond pad is where the shapes of its pad pin lie (the pins Liberty marks `is_pad`, else the outer pin of a signal pad, else every pin of a supply pad); a box in the middle is `FLP0093`. For a cell drawn with the bond pad on the north side (the `sky130_ef_io` pads) that is `S` on the bottom guide, `E` on the right, `N` on the top and `W` on the left; a cell drawn the other way is turned the other way.
+- **Supply pads.** One instance per row, named by the row, of the cell of its role (named in `io_cells`, else the single pad the library decides; checked again, `PIN0051`, `PIN0052`, `PIN0054`, `PIN0063`). The name is checked against the instances again (`PIN0050`), so a second run stops at the supply pads of the first. The supply pins of the new instances are connected to nothing; `floorplan.finish_io` connects them.
+- **Checks against the netlist.** A stored rule whose port is gone is `PIN0009`. A rule for a port without a pad is `FLP0080`, a pad port without a rule `FLP0081` (no automatic order is built).
+- **Fit.** The pads of a group beyond its interval are `FLP0085` with the length needed and available, overlapping pads `FLP0086`, a pad outside the guide `FLP0087`. `require = "report"` leaves such a guide as it is, places the others and gives one note `FLP0088`.
+
+| Code | Meaning |
+|---|---|
+| `FLP0080` to `FLP0093` | The codes of `floorplan.place_pads`; see the code reference. |
+
 The `geometry` table replaces the pin geometry that `floorplan.init` stored; without it the stored geometry stays. `floorplan.init` stores its own geometry again when it runs after the rules.
 
 ## Checks

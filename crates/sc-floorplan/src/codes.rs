@@ -163,6 +163,34 @@ pub const PADS: Code = Code::note("FLP0077");
 pub const PADS_TRIAL: Code = Code::note("FLP0078");
 /// A placed pad instance is not inside the die.
 pub const PAD_OUTSIDE_DIE: Code = Code::error("FLP0079");
+/// A port with an I/O rule has no pad.
+pub const PAD_NO_PAD: Code = Code::error("FLP0080");
+/// A pad port has no I/O rule.
+pub const PAD_NO_RULE: Code = Code::error("FLP0081");
+/// A signal pad cell has no outer pin that can be named.
+pub const PAD_NO_OUTER_PIN: Code = Code::error("FLP0082");
+/// A pad has two ports, or a port reaches two pads.
+pub const PAD_AMBIGUOUS: Code = Code::error("FLP0083");
+/// An I/O group of pad ports is not ordered.
+pub const PAD_UNORDERED: Code = Code::error("FLP0084");
+/// The pads of a group do not fit their interval of the guide.
+pub const PAD_NO_FIT: Code = Code::error("FLP0085");
+/// Two pads of a guide overlap.
+pub const PAD_OVERLAP: Code = Code::error("FLP0086");
+/// A pad is not inside its guide.
+pub const PAD_OUTSIDE_GUIDE: Code = Code::error("FLP0087");
+/// `floorplan.place_pads` with `require = "report"` leaves guides that cannot hold their pads.
+pub const PADS_REPORT: Code = Code::note("FLP0088");
+/// A setting of `floorplan.place_pads` was not given and takes its default.
+pub const PADS_DEFAULT: Code = Code::note("FLP0089");
+/// The design has no I/O rules.
+pub const NO_IO_RULES: Code = Code::error("FLP0090");
+/// `guides` of `floorplan.place_pads` names something that is not a guide with rules.
+pub const PAD_BAD_GUIDES: Code = Code::error("FLP0091");
+/// The pads need a die.
+pub const PADS_NO_DIE: Code = Code::error("FLP0092");
+/// The side of the bond pad of a pad cell cannot be told.
+pub const PAD_NO_SIDE: Code = Code::error("FLP0093");
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -544,5 +572,75 @@ pub const CODES: &[CodeInfo] = &[
         code: CHECK_LIST,
         summary: "the first findings of the power grid check, by shape",
         explanation: "With `require` set to `report`, `floorplan.pdn_check` lists the first floating shapes, crossings without a via and unconnected vias, and counts the unconnected vias. `FLP0038` gives the other counts. Severity: note.",
+    },
+    CodeInfo {
+        code: PAD_NO_PAD,
+        summary: "a port with an I/O rule has no pad",
+        explanation: "An `io_group` or `io_pad` of the stored I/O rules names a port, and the net of that port reaches no outer pin of a signal pad instance of the top module. The outer pin of a pad cell is its only non-supply pin that Liberty marks `is_pad`, or its only non-supply pin. The message names the port and its guide. Add the pad to the netlist or drop the port from the rules. Severity: error.",
+    },
+    CodeInfo {
+        code: PAD_NO_RULE,
+        summary: "a pad port has no I/O rule",
+        explanation: "A top port whose net reaches the outer pin of a signal pad is in no `io_group` and no `io_pad`. The order of the pads is the user's: no automatic order is built, so every pad port needs a rule. The message counts the ports and names the first. Severity: error.",
+    },
+    CodeInfo {
+        code: PAD_NO_OUTER_PIN,
+        summary: "a signal pad cell has no outer pin that can be named",
+        explanation: "The top module has an instance of a signal pad whose cell has several pins that Liberty marks as the pad, or none marked and not exactly one signal pin, so the port of the pad cannot be found. The message names the instance, the cell and the reason. Nothing is guessed from the pin name. Severity: error.",
+    },
+    CodeInfo {
+        code: PAD_AMBIGUOUS,
+        summary: "a pad has two ports or a port reaches two pads",
+        explanation: "The net of the outer pin of a signal pad has more than one top port, or one top port reaches the outer pins of two pads. A pad port has one pad. The message names both sides. Severity: error.",
+    },
+    CodeInfo {
+        code: PAD_UNORDERED,
+        summary: "an I/O group of pad ports is not ordered",
+        explanation: "`floorplan.place_pads` lays the pads of a group out in the order of its list; with `ordered = false` the order is free, and no automatic order is built. Set `ordered = true`. Severity: error.",
+    },
+    CodeInfo {
+        code: PAD_NO_FIT,
+        summary: "the pads of a group do not fit their interval of the guide",
+        explanation: "The pads of an `io_group` (with the supply pads that follow them, each at the next grid position) need more length than the interval of the group (`from_um` to `to_um`, else the whole guide), or the pitch of the group puts the last pad past its end. The message gives the length needed and the length available in microns. With `require = \"report\"` the guide keeps its pads. Severity: error.",
+    },
+    CodeInfo {
+        code: PAD_OVERLAP,
+        summary: "two pads of a guide overlap",
+        explanation: "Two pads on one guide share a stretch of the guide: pads at absolute positions, a group, or supply pads placed by `after`. The message names the first pair with their positions and the number of overlaps. Pads that only touch do not overlap. Severity: error.",
+    },
+    CodeInfo {
+        code: PAD_OUTSIDE_GUIDE,
+        summary: "a pad is not inside its guide",
+        explanation: "A pad at an absolute position, a supply pad after a pad, or a pad of a group with an interval beyond the guide starts before 0 or ends after the length of the guide (the die side). The message names the first pad, the guide length and the number of such pads. Severity: error.",
+    },
+    CodeInfo {
+        code: PADS_REPORT,
+        summary: "guides that cannot hold their pads are left as they are",
+        explanation: "With `require = \"report\"`, `floorplan.place_pads` places the guides that hold their pads and leaves the others unchanged. This note counts the findings (`FLP0085` to `FLP0087`) and gives the first. Severity: note.",
+    },
+    CodeInfo {
+        code: PADS_DEFAULT,
+        summary: "a setting of floorplan.place_pads takes its default",
+        explanation: "`require` was not given: `clean`, the guides that cannot hold their pads are errors. Severity: note.",
+    },
+    CodeInfo {
+        code: NO_IO_RULES,
+        summary: "the design has no I/O rules",
+        explanation: "`floorplan.place_pads` places the pads of the I/O tables of the pin rule file, which `floorplan.pin_rules` stores. Without them there is nothing to place. Severity: error.",
+    },
+    CodeInfo {
+        code: PAD_BAD_GUIDES,
+        summary: "guides names something that is not a guide with rules",
+        explanation: "`guides` of `floorplan.place_pads` lists guide names; each must be one of the guides (`bottom`, `right`, `top`, `left`) and have at least one I/O rule. The message names the entry and the guides that have rules. Severity: error.",
+    },
+    CodeInfo {
+        code: PADS_NO_DIE,
+        summary: "the pads need a die",
+        explanation: "The guides are the sides of the die, so the design needs one: run `floorplan.init` or read a DEF with a `DIEAREA` first. Severity: error.",
+    },
+    CodeInfo {
+        code: PAD_NO_SIDE,
+        summary: "the bond pad side of a pad cell cannot be told",
+        explanation: "A pad is turned so that its bond pad faces the die edge. The side of the drawn cell that holds the bond pad is where the shapes of its pad pin lie (the pin Liberty marks `is_pad`, else the outer pin of a signal pad). The cell has no such shape, or the box of the shapes is as far from the cell centre in x as in y, so no side is clear. The message names the cell. Nothing is guessed from the cell name. Severity: error.",
     },
 ];

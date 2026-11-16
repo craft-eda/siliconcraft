@@ -233,6 +233,13 @@ params = { method = "assign", anchor = "net", section_slots = 200 }
         // The pins of the top ports: fixed ones stay, the others are replaced.
         let index: std::collections::HashMap<PortId, usize> =
             ids.iter().enumerate().map(|(i, &q)| (q, i)).collect();
+        // A pad port has its terminal on its pad: the pins are left alone.
+        let mut pad = vec![false; ids.len()];
+        for p in sc_floorplan::pads::pad_ports(d, libs, top)? {
+            if let Some(&i) = index.get(&p.port) {
+                pad[i] = true;
+            }
+        }
         let t = &d.io_pins;
         let mut fixed: Vec<PinAt> = Vec::new();
         let mut current: Vec<Option<Point>> = vec![None; ids.len()];
@@ -244,6 +251,9 @@ params = { method = "assign", anchor = "net", section_slots = 200 }
             let Some(&port) = index.get(t.port.get(i)) else {
                 continue;
             };
+            if pad[port] {
+                continue;
+            }
             let status = *t.status.get(i);
             if status == PlaceStatus::Fixed {
                 fixed.push(PinAt {
@@ -263,7 +273,7 @@ params = { method = "assign", anchor = "net", section_slots = 200 }
         for f in &fixed {
             held[f.port] = true;
         }
-        let to_place: Vec<usize> = (0..ids.len()).filter(|&i| !held[i]).collect();
+        let to_place: Vec<usize> = (0..ids.len()).filter(|&i| !held[i] && !pad[i]).collect();
 
         // The anchors.
         let nets = PortNets::new(d, &model, &held)?;

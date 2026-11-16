@@ -757,6 +757,69 @@ fn derive_grid(io: &IoRules, libs: &[&Library], cells: &Cells<'_>, dbu_per_micro
     )
 }
 
+/// The supply pad cell for `role` when the file names none: the one pad whose Liberty supplies
+/// decide the role. `supply` is the name of the `io_supply` that needs it, for the message.
+fn unnamed_supply(cells: &Cells<'_>, r: SupplyRole, supply: &str) -> Result<String, Diagnostic> {
+    let o = offered(cells, r);
+    let pol = match r.polarity() {
+        Polarity::Power => "power",
+        Polarity::Ground => "ground",
+    };
+    if o.decided.len() > 1 || !o.candidates.is_empty() {
+        let all: Vec<String> = o.decided.iter().chain(&o.candidates).cloned().collect();
+        let why = match (o.decided.len(), o.candidates.is_empty()) {
+            (0, _) => "no library marker says which of them it is",
+            (1, _) => {
+                "one is decided by its Liberty supplies and the others have only LEF pins, which decide no role"
+            }
+            _ => "several fit",
+        };
+        return Err(Diagnostic::new(
+            codes::IO_AMBIGUOUS_CELL,
+            format!(
+                "io_supply {supply} has the role {}, and io_cells names no cell for it; {why}: {}; name one in io_cells {}",
+                r.key(),
+                list_names(&all),
+                r.key()
+            ),
+        ));
+    }
+    match o.decided.into_iter().next() {
+        Some(only) => Ok(only),
+        None => Err(Diagnostic::new(
+            codes::IO_NO_SUPPLY_CELL,
+            format!(
+                "io_supply {supply} has the role {}, and the library has no supply pad with a {pol} pin that is not in the other domain; name the cell in io_cells {}",
+                r.key(),
+                r.key()
+            ),
+        )),
+    }
+}
+
+/// The cell of the supply pad `supply` of role `role` at the time of placement: the cell
+/// `io_cells` names (checked again against the libraries), else the one pad the library decides.
+/// Libraries can change after the rules are set, so this checks again and never guesses.
+///
+/// # Errors
+/// `PIN0051` and `PIN0052` for a named cell the libraries no longer give or whose role does not
+/// fit; `PIN0054` and `PIN0063` for an unnamed role without exactly one decided pad.
+pub fn resolve_supply_cell(
+    io: &IoRules,
+    libs: &[&Library],
+    role: SupplyRole,
+    supply: &str,
+) -> Result<String, Diagnostic> {
+    let cells = Cells::new(libs);
+    match io.supply_cell(role) {
+        Some(name) => {
+            check_cell(libs, &cells, role.key(), name, Want::Supply(role))?;
+            Ok(name.to_owned())
+        }
+        None => unnamed_supply(&cells, role, supply),
+    }
+}
+
 /// Builds the I/O rules of `file` for the top module with ports `ports`.
 ///
 /// `libs` are the libraries of the design, `rules` the pin port rules of the same file and
@@ -1077,46 +1140,7 @@ pub fn build(
         if cell_names.supply[r as usize].is_some() {
             continue;
         }
-        let o = offered(&cells, r);
-        let pol = match r.polarity() {
-            Polarity::Power => "power",
-            Polarity::Ground => "ground",
-        };
-        if o.decided.len() > 1 || !o.candidates.is_empty() {
-            let all: Vec<String> = o.decided.iter().chain(&o.candidates).cloned().collect();
-            let why = match (o.decided.len(), o.candidates.is_empty()) {
-                (0, _) => "no library marker says which of them it is",
-                (1, _) => {
-                    "one is decided by its Liberty supplies and the others have only LEF pins, which decide no role"
-                }
-                _ => "several fit",
-            };
-            let list = &all;
-            return Err(Diagnostic::new(
-                codes::IO_AMBIGUOUS_CELL,
-                format!(
-                    "io_supply {} has the role {}, and io_cells names no cell for it; {why}: {}; name one in io_cells {}",
-                    s.name,
-                    r.key(),
-                    list_names(list),
-                    r.key()
-                ),
-            ));
-        }
-        if let [only] = &o.decided[..] {
-            taken.push((r, only.clone()));
-        }
-        if o.decided.is_empty() {
-            return Err(Diagnostic::new(
-                codes::IO_NO_SUPPLY_CELL,
-                format!(
-                    "io_supply {} has the role {}, and the library has no supply pad with a {pol} pin that is not in the other domain; name the cell in io_cells {}",
-                    s.name,
-                    r.key(),
-                    r.key()
-                ),
-            ));
-        }
+        taken.push((r, unnamed_supply(&cells, r, &s.name)?));
     }
 
     let out = IoRules {

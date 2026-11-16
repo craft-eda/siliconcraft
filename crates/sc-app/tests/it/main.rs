@@ -37,6 +37,7 @@ mod phases;
 mod place_congestion;
 mod place_macros;
 mod place_macros_re2map;
+mod place_pads;
 mod place_resume;
 mod place_sky130;
 mod place_split_ties;

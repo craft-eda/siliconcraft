@@ -8,6 +8,7 @@ pub mod codes;
 pub mod halo;
 pub mod init;
 pub mod macro_place;
+pub mod pads;
 pub mod pdn;
 pub mod tap;
 pub mod tap_record;

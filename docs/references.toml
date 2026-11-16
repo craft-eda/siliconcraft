@@ -2766,3 +2766,9 @@ title = "GDSII Stream Format Manual"
 edition = "Release 6.0"
 year = 1987
 note = "Record types, data types, structures and elements."
+
+[openroad-pad]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD: chip-level connections (pad), user guide and ICeWall.cpp"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/pad/README.md"
+note = "src/pad/README.md and src/pad/src/ICeWall.cpp at commit 6556255d82c707820dd400e9b8cf331b378b735e: make_io_sites -offset is the offset from the die edge to the I/O rows; place_pad -location is the offset from the bottom left chip edge. The pad takes the orientation of its row, which the sites fix by rotation (the south row R0 by default); the placed pads of the test skywater130_coyote_tc.defok are S on the south row, E on the east row, FE on the west row and FN on the north row, for cells drawn with the pad on the north side."
