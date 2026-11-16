@@ -1784,7 +1784,7 @@ issues = [214]
 note = "Step and run knobs exist; no preset layers found. Expected impact: medium. Own design.. Expected impact: high. Own design.. Expected impact: high. Own design.. Expected impact: medium. Own design."
 
 [[capability]]
-area = "Scripting, flow engine, knobs, metrics, benchmarks"
+guide = "working/commands-and-flows#automation"
 name = "Flow scripts (language-neutral core)"
 need = "A flow written as a script that runs commands in one process, reads their outputs and decides what to run next"
 reference = "Tcl flow scripts"
