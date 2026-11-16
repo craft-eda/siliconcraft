@@ -21,6 +21,10 @@ pub(crate) fn placed() -> sc_kernel::Ctx {
     {
         ctx.env.knobs.insert(d.name, d.default);
     }
+    ctx.env.knobs.insert(
+        "run.effort".to_owned(),
+        sc_api::knob::KnobValue::Str("normal".to_owned()),
+    );
     run(
         &reg,
         "lib.load",

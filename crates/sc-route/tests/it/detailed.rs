@@ -123,6 +123,7 @@ fn options() -> DetailedOptions {
             .unwrap(),
         endgame_rounds: 4,
         endgame_fade: 0.02,
+        endgame_floor: 0.0,
         marker_decay: 0.95,
     }
 }

@@ -367,6 +367,9 @@ pub enum Suite {
         /// its own `global_route`, so both detailed routers see the same guides.
         #[arg(long)]
         our_guides: bool,
+        /// The wall time in seconds that one run of our router may take before it is stopped.
+        #[arg(long, value_name = "SECONDS", default_value_t = 7200)]
+        timeout_s: u64,
         /// The folder of the files. Default: `out/route-detailed/<UTC time>`.
         #[arg(long, value_name = "DIR")]
         out: Option<PathBuf>,
@@ -1355,6 +1358,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             no_reference_route,
             no_our_route,
             our_guides,
+            timeout_s,
             out,
         } => {
             return crate::route_detailed::run(
@@ -1370,6 +1374,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     no_reference_route: *no_reference_route,
                     no_our_route: *no_our_route,
                     our_guides: *our_guides,
+                    timeout_s: *timeout_s,
                     out: out.clone(),
                 },
             );

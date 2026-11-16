@@ -149,7 +149,7 @@ pub(crate) fn namespaces<'a>(reg: &'a Registry, step: &'a crate::flow::Step) -> 
 
 /// True if semantic knob `name` is readable by a command with these namespaces.
 pub(crate) fn readable(name: &str, namespaces: &[&str]) -> bool {
-    name.starts_with("run.")
+    (name.starts_with("run.") && name != "run.effort")
         || name.starts_with("diag.")
         || namespaces
             .iter()
@@ -165,6 +165,8 @@ fn in_step(d: Diagnostic, step: &str) -> Diagnostic {
 pub struct Resolution {
     /// Defaults, then the flow table.
     base: KnobValues,
+    /// The names of the flow table.
+    base_given: std::collections::BTreeSet<String>,
     /// The knobs of each step's table.
     steps: Vec<BTreeMap<String, KnobValue>>,
     /// The `--set` values.
@@ -212,7 +214,9 @@ pub fn resolve(
     }
     let mut table = BTreeMap::new();
     flatten(reg, "", &flow.knobs, &mut table)?;
+    let mut base_given = std::collections::BTreeSet::new();
     for (k, v) in table {
+        base_given.insert(k.clone());
         base.insert(k, v);
     }
     let mut steps = Vec::new();
@@ -254,8 +258,12 @@ pub fn resolve(
     for (k, v) in &chosen {
         global.insert(k.clone(), v.clone());
     }
+    for k in chosen.keys().chain(&base_given) {
+        global.mark_given(k);
+    }
     Ok(Resolution {
         base,
+        base_given,
         steps,
         set: chosen,
         global,
@@ -295,6 +303,12 @@ impl Resolution {
             };
             if keep {
                 out.insert(name.clone(), x.clone());
+                if self.base_given.contains(name)
+                    || self.steps[i].contains_key(name)
+                    || self.set.contains_key(name)
+                {
+                    out.mark_given(name);
+                }
             }
         }
         out
@@ -616,6 +630,49 @@ mod tests {
         assert!(v.get("other.x").is_none());
         assert_eq!(code(OtherKnobs::from_values(&v)), "API0003");
         assert!(DemoKnobs::from_values(&v).is_ok());
+    }
+
+    #[test]
+    fn a_knob_given_a_value_is_marked_also_at_its_default() {
+        let r = reg();
+        // The flow table, the step table and `--set` each give one knob its default value.
+        let f = flow(
+            &r,
+            &format!(
+                "[knobs]\ndemo.density = 0.7\n{}",
+                step("a", "knobs = { \"demo.count\" = 1 }")
+            ),
+        );
+        let set = [parse_set("demo.threads=1").unwrap()];
+        let res = resolve(&r, &f, &set).unwrap();
+        let v = res.for_step(&r, &f, 0);
+        for n in ["demo.density", "demo.count", "demo.threads"] {
+            assert!(v.is_given(n), "{n}");
+        }
+        assert!(!v.is_given("run.seed"));
+        // The marks are no part of the values.
+        let plain = resolve(&r, &flow(&r, &step("a", "")), &[]).unwrap();
+        assert_eq!(plain.for_step(&r, &f, 0), v);
+        assert!(res.global().is_given("demo.density") && res.global().is_given("demo.threads"));
+    }
+
+    #[test]
+    fn run_effort_is_read_only_by_the_steps_that_declare_it() {
+        let mut r = Registry::new();
+        r.add_knobs(RunKnobs::defs());
+        r.add_knobs(DiagKnobs::defs());
+        r.add_knobs(DemoKnobs::defs());
+        r.add(Box::new(Cmd("demo.run", &["demo"])));
+        r.add(Box::new(Cmd("eff.run", &["run.effort"])));
+        let r = r.finish().unwrap();
+        let text = "[[step]]\npath = \"a\"\ncommand = \"demo.run\"\n\n\
+                    [[step]]\npath = \"b\"\ncommand = \"eff.run\"\n";
+        let f = flow(&r, text);
+        let res = resolve(&r, &f, &[parse_set("run.effort=low").unwrap()]).unwrap();
+        assert!(res.for_step(&r, &f, 0).get("run.effort").is_none());
+        assert!(res.for_step(&r, &f, 1).get("run.effort").is_some());
+        // The other run knobs stay readable by every step.
+        assert!(res.for_step(&r, &f, 0).get("run.seed").is_some());
     }
 
     #[test]

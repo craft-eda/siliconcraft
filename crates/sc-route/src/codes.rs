@@ -1,7 +1,7 @@
 //! The diagnostic codes of this crate. Range: `RTE0001` to `RTE0008` the routing estimate
 //! (`RTE0006` is retired and never reused), `RTE0009` to `RTE0011` rip-up and reroute,
 //! `RTE0012` to `RTE0018` pin access (`RTE0019` is retired and never reused), `RTE0020` to
-//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0037` and `RTE0038` wrong-way wiring, `RTE0039` the first-pass queue with access point sets, `RTE0040` a window too large.
+//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0037` and `RTE0038` wrong-way wiring, `RTE0039` the first-pass queue with access point sets, `RTE0040` a window too large, `RTE0041` the stop of the repair.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -84,6 +84,8 @@ pub const WRONG_WAY_RULES: Code = Code::note("RTE0038");
 pub const ACCESS_QUEUE: Code = Code::error("RTE0039");
 /// A window has more search states than a window may have.
 pub const WINDOW_TOO_LARGE: Code = Code::warning("RTE0040");
+/// The repair of the detailed route stopped by one of its rules.
+pub const REPAIR_STOP: Code = Code::note("RTE0041");
 
 /// Every code of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -141,6 +143,11 @@ pub const CODES: &[CodeInfo] = &[
         code: WINDOW_TOO_LARGE,
         summary: "window with too many search states",
         explanation: "A window of the first pass or of the repair needs more search states than one window may hold (2^30), so it was not routed: in the first pass every net of its pieces is reported open (`RTE0023`), in the repair the old metal stays. The nodes of a window grow with its tracks and with the access points of its pins (`route.pin_access.candidates`), and the split of the windows counts the points; a window that cannot be cut further (`route.detailed.window_min`) is the case. The message gives the count of such windows. Lower `route.pin_access.candidates` or `route.detailed.window_min`. Severity: warning.",
+    },
+    CodeInfo {
+        code: REPAIR_STOP,
+        summary: "the repair of the detailed route stopped",
+        explanation: "The repair of `route.detailed` ended before it was clean. The message names the rule that stopped it (`iterations`, `patience`, `stall`, `endgame_fade` or `rate`), the level of effort, the last iteration, the violations of that iteration and the violations removed per million search pops over its last two iterations. The state with the fewest violations is kept. A higher `effort` spends longer; a lower one stops sooner. Severity: note.",
     },
     CodeInfo {
         code: ACCESS_QUEUE,

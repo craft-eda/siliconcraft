@@ -191,8 +191,86 @@ pub struct DetailedOptions {
     pub endgame_rounds: u32,
     /// The least share the end game's fewest violations must fall by over `endgame_rounds`.
     pub endgame_fade: f64,
+    /// The end game stops when the fewest violations fell by less than this many per million
+    /// search pops over its last two iterations; 0 is off.
+    pub endgame_floor: f64,
     /// The factor the marker prices of a clip take after every reroute of the end game.
     pub marker_decay: f64,
+}
+
+/// How much the repair spends before it stops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effort {
+    /// Ends a lost case early.
+    Low,
+    /// The default.
+    Normal,
+    /// Spends at least as long as `Normal`.
+    High,
+}
+
+/// The stop values of one level of effort.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stops {
+    /// `DetailedOptions::patience`.
+    pub patience: u32,
+    /// `DetailedOptions::stall_fraction`.
+    pub stall_fraction: f64,
+    /// `DetailedOptions::endgame_patience`.
+    pub endgame_patience: u32,
+    /// `DetailedOptions::endgame_fraction`.
+    pub endgame_fraction: f64,
+    /// `DetailedOptions::endgame_rounds`.
+    pub endgame_rounds: u32,
+    /// `DetailedOptions::endgame_fade`.
+    pub endgame_fade: f64,
+    /// `DetailedOptions::endgame_floor`.
+    pub endgame_floor: f64,
+}
+
+impl Effort {
+    /// The name of the level, as the parameter spells it.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Normal => "normal",
+            Self::High => "high",
+        }
+    }
+
+    /// The stop values of the level. The values that decide the switch to the end game are the
+    /// same at every level, so the search runs the same iterations at any of them and the levels
+    /// differ in where the end game stops. `High` is the stop of the end game without a floor
+    /// (the fade over `endgame_rounds` iterations ends it); `Normal` adds a floor of violations
+    /// per million pops that ends a case that falls too slowly for the work it costs; `Low`
+    /// shortens the fade and raises the floor. The floors are our own and `proposed`; the design
+    /// page has the measurement.
+    #[must_use]
+    pub fn stops(self) -> Stops {
+        let base = Stops {
+            patience: 3,
+            stall_fraction: 0.05,
+            endgame_patience: 2,
+            endgame_fraction: 0.10,
+            endgame_rounds: 4,
+            endgame_fade: 0.02,
+            endgame_floor: 0.0,
+        };
+        match self {
+            Self::Low => Stops {
+                endgame_rounds: 3,
+                endgame_fade: 0.05,
+                endgame_floor: 0.05,
+                ..base
+            },
+            Self::Normal => Stops {
+                endgame_floor: 0.005,
+                ..base
+            },
+            Self::High => base,
+        }
+    }
 }
 
 /// A routed wire, centre line, from `a` to `b`.

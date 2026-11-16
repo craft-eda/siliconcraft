@@ -11,9 +11,10 @@
 use std::collections::BTreeMap;
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::diag::API0003;
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
-use sc_api::knob::Knobs as _;
+use sc_api::knob::{KnobValue, KnobValues, Knobs as _};
 use sc_core::id::{InstId, LayerId, NetId};
 use sc_db::library::PinUse;
 use sc_db::{Design, LibSet, RouteKind, RouteShape, RouteStatus, Seg, TrackDir, Via, ViaRef};
@@ -21,9 +22,12 @@ use sc_drc::{Class, Owner, Scope, Shape, Store, Tech};
 use sc_io::IO0002;
 use sc_kernel::Ctx;
 use sc_route::access::{AccessOptions, AccessResult, NO_VIA, Selection, analyse};
+use sc_route::codes::REPAIR_STOP;
 use sc_route::codes::{NO_GUIDES, NO_TRACKS, OPEN_NETS, WIRED_ALREADY};
+use sc_route::detailed::repair::{RepairReport, RepairStop};
 use sc_route::detailed::{
-    DetailedInput, DetailedLayer, DetailedNet, DetailedOptions, DetailedResult, Terminal, route,
+    DetailedInput, DetailedLayer, DetailedNet, DetailedOptions, DetailedResult, Effort, Stops,
+    Terminal, route,
 };
 use sc_route::{RouteDetailedKnobs, RoutePinAccessKnobs};
 use schemars::JsonSchema;
@@ -46,6 +50,84 @@ pub struct RouteDetailedParams {
     /// A file for every violation after the pass, as `route.check` writes it.
     #[serde(default)]
     pub violations_out: Option<String>,
+}
+
+/// The level of effort of the flow (`run.effort`).
+///
+/// # Errors
+/// `API0003` when the knob has no value or a value that is no level.
+fn effort_of(v: &KnobValues) -> Result<Effort, Diagnostic> {
+    match v.get("run.effort") {
+        Some(KnobValue::Str(name)) => match name.as_str() {
+            "low" => Ok(Effort::Low),
+            "normal" => Ok(Effort::Normal),
+            "high" => Ok(Effort::High),
+            _ => Err(Diagnostic::new(
+                API0003,
+                format!("knob `run.effort` has the value `{name}`, which is no level"),
+            )),
+        },
+        _ => Err(Diagnostic::new(
+            API0003,
+            "knob `run.effort` has no value of the right type",
+        )),
+    }
+}
+
+/// The stop values the repair runs with: the level's, except for a knob that was given a value
+/// (by a flow table, a step table or `--set`, also one equal to its default), which wins.
+fn stops_of(level: Effort, k: &RouteDetailedKnobs, v: &KnobValues) -> Stops {
+    let given = |name: &str| v.is_given(&format!("route.detailed.{name}"));
+    let count = |x: i64| u32::try_from(x).unwrap_or(u32::MAX);
+    let mut s = level.stops();
+    if given("patience") {
+        s.patience = count(k.patience);
+    }
+    if given("stall_fraction") {
+        s.stall_fraction = k.stall_fraction;
+    }
+    if given("endgame_patience") {
+        s.endgame_patience = count(k.endgame_patience);
+    }
+    if given("endgame_fraction") {
+        s.endgame_fraction = k.endgame_fraction;
+    }
+    if given("endgame_rounds") {
+        s.endgame_rounds = count(k.endgame_rounds);
+    }
+    if given("endgame_fade") {
+        s.endgame_fade = k.endgame_fade;
+    }
+    s
+}
+
+/// Why the repair stopped.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct StopOut {
+    /// The rule: `off` (no repair), `clean`, `iterations`, `patience`, `stall`, `endgame_fade`
+    /// or `rate`.
+    pub rule: String,
+    /// The last iteration that ran; 0 is the first pass.
+    pub iteration: u32,
+    /// The violations after that iteration.
+    pub violations: u64,
+    /// The fewest violations removed per million search pops over its last two iterations; 0
+    /// when the end game had not run two iterations.
+    pub removed_per_mpop: f64,
+}
+
+/// The stop of a repair.
+fn stop_of(r: &RepairReport) -> StopOut {
+    let violations = r
+        .iterations
+        .get(r.stop_iteration as usize)
+        .map_or(0, |i| i.violations);
+    StopOut {
+        rule: r.stop.name().to_owned(),
+        iteration: r.stop_iteration,
+        violations,
+        removed_per_mpop: r.stop_rate,
+    }
 }
 
 /// What `route.detailed` stored on one routing layer.
@@ -116,6 +198,8 @@ pub struct RouteDetailedOut {
     pub per_layer: BTreeMap<String, DetailedLayerOut>,
     /// The rule kinds with violations, in code order.
     pub rules: Vec<RuleCount>,
+    /// The rule that stopped the repair.
+    pub stop: StopOut,
 }
 
 /// The input of the pass, and the pins with a net that have no access.
@@ -596,14 +680,14 @@ impl Command<Ctx> for RouteDetailedCmd {
             "Detailed routing: track-level wires and vias along the global route, then repair of the violations",
             CommandKind::Mutation,
             Stability::Experimental,
-            &["route.detailed", "route.pin_access"],
+            &["route.detailed", "route.pin_access", "run.effort"],
             &[],
         )
         .with_outputs(&["violations_out"])
         .with_phases(PHASES)
         .with_optional_phases(OPTIONAL_PHASES)
         .with_description(
-            "Routes every net with a pin between its access points (from the analysis of `route.pin_access`, run here) along its stored global route, and stores the wires and vias as regular wiring. The layers and the grid are those of `route.global`. The design is cut into windows of GCells by estimated cost (`route.detailed.window_cost`, `route.detailed.window_min`), and each window routes the part of each net inside it on one sparse graph of its used tracks, with a price for what would short or come too close to another owner, for wire outside the guide and for a segment below the minimum area. Where a wire of the guide crosses a window edge the window of the earlier colour chooses the track and the other window ends at that point. The windows of one colour run in parallel, one colour after the other, and the output is the same at any thread count. Then, for at most `route.detailed.iterations` iterations, the violations of `sc-drc` choose windows on a shifted grid; the nets that own a violation are ripped up inside a window and routed again with a price on the places of the violations and their history, and a window keeps its best try or its old metal. The state with the fewest violations is stored. `sc-drc` counts what is left.\n\n\
+            "Routes every net with a pin between its access points (from the analysis of `route.pin_access`, run here) along its stored global route, and stores the wires and vias as regular wiring. The layers and the grid are those of `route.global`. The design is cut into windows of GCells by estimated cost (`route.detailed.window_cost`, `route.detailed.window_min`), and each window routes the part of each net inside it on one sparse graph of its used tracks, with a price for what would short or come too close to another owner, for wire outside the guide and for a segment below the minimum area. Where a wire of the guide crosses a window edge the window of the earlier colour chooses the track and the other window ends at that point. The windows of one colour run in parallel, one colour after the other, and the output is the same at any thread count. Then, for at most `route.detailed.iterations` iterations, the violations of `sc-drc` choose windows on a shifted grid; the nets that own a violation are ripped up inside a window and routed again with a price on the places of the violations and their history, and a window keeps its best try or its old metal. The state with the fewest violations is stored. `sc-drc` counts what is left. The knob `run.effort` (`low`, `normal` or `high`; `normal` by default) sets how long the repair goes on: it sets the stop values of the repair and a floor of violations removed per million search pops for its end game, and a `route.detailed` knob of those that was given a value (a flow table, a step table or `--set`) wins over the level. The note `RTE0041` names the rule that stopped the repair and the output field `stop` carries it.\n\n\
             With no stored global route the step fails with `RTE0022`. A design with regular wiring is `RTE0025`; a pair of layers without a via `RTE0020`, layers in one direction `RTE0021`, a layer without tracks `RTE0024`. Nets left open give the warning `RTE0023`. The metrics, each under `route.detailed.`, are the fields of the output.",
         )
         .with_examples(const { &[Example::flow(
@@ -633,7 +717,7 @@ params = { }
         .with_diagnostics(&[
             "GRD0001", "GRD0002", "GRD0014", "GRD0017", "RTE0012", "RTE0013", "RTE0014",
             "RTE0015", "RTE0016", "RTE0017", "RTE0018", "RTE0020", "RTE0021",
-            "RTE0022", "RTE0023", "RTE0024", "RTE0025", "RTE0039", "PLC0001", "IO0002", "KRN0002", "KRN0003",
+            "RTE0022", "RTE0023", "RTE0024", "RTE0025", "RTE0039", "RTE0041", "PLC0001", "IO0002", "KRN0002", "KRN0003",
             "DRC0020", "DRC0090", "DRC0101", "DRC0102", "DRC0103", "DRC0104", "DRC0105", "DRC0106",
         ])
         .with_summary(&[
@@ -743,6 +827,8 @@ params = { }
         // result below, which builds the polygons of the fixed shapes and the routes.
         let store = Store::build(tech, shapes, Scope::Routed)?;
         let clamp = |v: i64| u32::try_from(v).unwrap_or(u32::MAX);
+        let effort = effort_of(&ctx.env.knobs)?;
+        let stops = stops_of(effort, &knobs, &ctx.env.knobs);
         let o = DetailedOptions {
             window_cost: clamp(knobs.window_cost),
             window_min: clamp(knobs.window_min),
@@ -762,8 +848,8 @@ params = { }
             line_ends: knobs.line_ends,
             gap_hops: knobs.gap_hops,
             iterations: clamp(knobs.iterations),
-            patience: clamp(knobs.patience),
-            stall_fraction: knobs.stall_fraction,
+            patience: stops.patience,
+            stall_fraction: stops.stall_fraction,
             repair_window: clamp(knobs.repair_window),
             repair_margin: clamp(knobs.repair_margin),
             inner: clamp(knobs.inner),
@@ -783,18 +869,33 @@ params = { }
             ],
             history_step: clamp(knobs.history_step),
             endgame: knobs.endgame,
-            endgame_patience: clamp(knobs.endgame_patience),
-            endgame_fraction: knobs.endgame_fraction,
+            endgame_patience: stops.endgame_patience,
+            endgame_fraction: stops.endgame_fraction,
             endgame_window: clamp(knobs.endgame_window),
             endgame_inner: clamp(knobs.endgame_inner),
             endgame_fixed: clamp(knobs.endgame_fixed),
-            endgame_rounds: clamp(knobs.endgame_rounds),
-            endgame_fade: knobs.endgame_fade,
+            endgame_rounds: stops.endgame_rounds,
+            endgame_fade: stops.endgame_fade,
+            endgame_floor: stops.endgame_floor,
             marker_decay: knobs.marker_decay,
         };
         let r = route(&input, store, &o, &ctx.env.job, &ctx.env.live)?;
         for n in &r.notes {
             ctx.env.emit(n.clone());
+        }
+        let stop = stop_of(&r.repair);
+        if !matches!(r.repair.stop, RepairStop::Off | RepairStop::Clean) {
+            ctx.env.emit(Diagnostic::new(
+                REPAIR_STOP,
+                format!(
+                    "the repair stopped at iteration {} by the rule `{}` at effort `{}` with {} violations, {:.4} removed per million pops over the last two iterations",
+                    stop.iteration,
+                    stop.rule,
+                    effort.name(),
+                    stop.violations,
+                    stop.removed_per_mpop
+                ),
+            ));
         }
         let s = r.stats;
         if !r.opens.is_empty() || missing > 0 {
@@ -915,6 +1016,22 @@ params = { }
                     ("route.detailed.repair.clip_empty", it.clip_empty),
                     ("route.detailed.repair.clip_searched", it.clip_searched),
                     ("route.detailed.repair.clip_named", it.clip_named),
+                    (
+                        "route.detailed.repair.pops",
+                        r.repair
+                            .pops
+                            .get(it.iteration as usize)
+                            .copied()
+                            .unwrap_or(0),
+                    ),
+                    (
+                        "route.detailed.repair.busy_ns",
+                        r.repair
+                            .busy_ns
+                            .get(it.iteration as usize)
+                            .copied()
+                            .unwrap_or(0),
+                    ),
                     ("route.detailed.repair.wire_dbu", it.wire_dbu),
                     ("route.detailed.repair.vias", it.vias),
                 ] {
@@ -984,7 +1101,123 @@ params = { }
             violations_per_pass,
             per_layer,
             rules,
+            stop,
         })
+    }
+}
+
+#[cfg(test)]
+mod effort_tests {
+    use super::*;
+    use sc_route::detailed::repair::RepairIter;
+
+    /// The knob values of a flow: every default, and `given` set as a table would set them.
+    fn values(effort: &str, given: &[(&str, KnobValue)]) -> (RouteDetailedKnobs, KnobValues) {
+        let mut v = KnobValues::new();
+        for d in RouteDetailedKnobs::defs() {
+            v.insert(d.name, d.default);
+        }
+        v.insert("run.effort".into(), KnobValue::Str(effort.into()));
+        for (n, x) in given {
+            v.insert(format!("route.detailed.{n}"), x.clone());
+            v.mark_given(&format!("route.detailed.{n}"));
+        }
+        (RouteDetailedKnobs::from_values(&v).unwrap(), v)
+    }
+
+    fn at(level: Effort, given: &[(&str, KnobValue)]) -> Stops {
+        let (k, v) = values("normal", given);
+        stops_of(level, &k, &v)
+    }
+
+    #[test]
+    fn a_level_sets_the_stop_values_and_normal_and_high_take_the_knob_defaults() {
+        let k = RouteDetailedKnobs::default();
+        let n = at(Effort::Normal, &[]);
+        assert_eq!(i64::from(n.endgame_rounds), k.endgame_rounds);
+        assert_eq!(n.endgame_fade.to_bits(), k.endgame_fade.to_bits());
+        assert_eq!(i64::from(n.patience), k.patience);
+        assert_eq!(n.stall_fraction.to_bits(), k.stall_fraction.to_bits());
+        assert_eq!(i64::from(n.endgame_patience), k.endgame_patience);
+        assert_eq!(n.endgame_fraction.to_bits(), k.endgame_fraction.to_bits());
+        let (l, h) = (at(Effort::Low, &[]), at(Effort::High, &[]));
+        assert_eq!(i64::from(h.endgame_rounds), k.endgame_rounds);
+        // High is the fade alone, normal adds a floor, low stops sooner on both.
+        assert!(l.endgame_rounds < n.endgame_rounds && n.endgame_rounds == h.endgame_rounds);
+        assert!(
+            l.endgame_fade > n.endgame_fade && n.endgame_fade.to_bits() == h.endgame_fade.to_bits()
+        );
+        assert!(l.endgame_floor > n.endgame_floor && n.endgame_floor > h.endgame_floor);
+        assert_eq!(h.endgame_floor.to_bits(), 0.0f64.to_bits());
+    }
+
+    #[test]
+    fn a_knob_that_was_given_wins_over_the_level_also_at_its_default_value() {
+        let k = RouteDetailedKnobs::default();
+        let given = [
+            ("endgame_rounds", KnobValue::Int(9)),
+            ("endgame_fade", KnobValue::Float(0.5)),
+            ("patience", KnobValue::Int(7)),
+        ];
+        for level in [Effort::Low, Effort::Normal, Effort::High] {
+            let s = at(level, &given);
+            assert_eq!((s.endgame_rounds, s.patience), (9, 7), "{level:?}");
+            assert_eq!(s.endgame_fade.to_bits(), 0.5f64.to_bits(), "{level:?}");
+            // The floor has no knob.
+            assert_eq!(
+                s.endgame_floor.to_bits(),
+                level.stops().endgame_floor.to_bits()
+            );
+        }
+        // A knob given its own default value still wins: low would take 3 rounds.
+        let s = at(
+            Effort::Low,
+            &[("endgame_rounds", KnobValue::Int(k.endgame_rounds))],
+        );
+        assert_eq!(i64::from(s.endgame_rounds), k.endgame_rounds);
+        assert_eq!(
+            s.endgame_fade.to_bits(),
+            Effort::Low.stops().endgame_fade.to_bits()
+        );
+    }
+
+    #[test]
+    fn the_level_is_read_from_the_knob_and_a_missing_or_bad_value_is_an_error() {
+        for (name, level) in [
+            ("low", Effort::Low),
+            ("normal", Effort::Normal),
+            ("high", Effort::High),
+        ] {
+            assert_eq!(effort_of(&values(name, &[]).1).unwrap(), level);
+        }
+        let d = effort_of(&values("extreme", &[]).1).unwrap_err();
+        assert_eq!(d.code().as_str(), "API0003");
+        assert!(d.message.contains("extreme"), "{}", d.message);
+        let d = effort_of(&KnobValues::new()).unwrap_err();
+        assert_eq!(d.code().as_str(), "API0003");
+    }
+
+    #[test]
+    fn the_stop_names_the_rule_the_iteration_and_its_count() {
+        let it = |i: u32, v: u64| RepairIter {
+            iteration: i,
+            violations: v,
+            ..RepairIter::default()
+        };
+        let r = RepairReport {
+            iterations: vec![it(0, 90), it(1, 40), it(2, 30)],
+            stop: sc_route::detailed::repair::RepairStop::Rate,
+            stop_iteration: 2,
+            stop_rate: 0.25,
+            ..RepairReport::default()
+        };
+        let s = stop_of(&r);
+        assert_eq!(
+            (s.rule.as_str(), s.iteration, s.violations),
+            ("rate", 2, 30)
+        );
+        assert_eq!(s.removed_per_mpop.to_bits(), 0.25f64.to_bits());
+        assert_eq!(stop_of(&RepairReport::default()).rule, "off");
     }
 }
 

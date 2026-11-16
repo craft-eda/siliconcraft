@@ -58,6 +58,8 @@ pub(crate) struct Options {
     /// `OpenROAD` routes on the guides of our `route.global` (`read_guides` of the file of
     /// `io.write_guides`) instead of its own `global_route`.
     pub our_guides: bool,
+    /// The wall time in seconds that one run of our router may take.
+    pub timeout_s: u64,
     pub out: Option<PathBuf>,
 }
 
@@ -207,13 +209,26 @@ fn reference_iterations(log: &str) -> String {
     out
 }
 
+/// The wall time in seconds that a tool run may take unless the command line says otherwise.
+pub(crate) const TOOL_TIMEOUT_S: u64 = 7200;
+
 pub(crate) fn run_tool(
     work: &Path,
     name: &str,
     argv: &[String],
 ) -> Result<(crate::pulp::proctree::Measured, String)> {
+    run_tool_within(work, name, argv, TOOL_TIMEOUT_S)
+}
+
+/// `run_tool` with a wall limit of `timeout_s` seconds.
+pub(crate) fn run_tool_within(
+    work: &Path,
+    name: &str,
+    argv: &[String],
+    timeout_s: u64,
+) -> Result<(crate::pulp::proctree::Measured, String)> {
     let exe = std::env::current_exe().context("the xtask binary")?;
-    let (m, log) = crate::ref_pnr::measure(&exe, work, work, name, 7200, 64, argv)?;
+    let (m, log) = crate::ref_pnr::measure(&exe, work, work, name, timeout_s, 64, argv)?;
     if m.exit_code != Some(0) {
         bail!("{name} failed ({m:?}):\n{}", crate::ref_pnr::tail(&log, 40));
     }
@@ -386,7 +401,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
                 argv.push(s.clone());
             }
             let load = crate::pulp::load_average();
-            let (m, _) = run_tool(&work, &format!("sc-{t}"), &argv)?;
+            let (m, _) = run_tool_within(&work, &format!("sc-{t}"), &argv, o.timeout_s)?;
             let bytes = std::fs::read(work.join(&routed))?;
             let d = sha256_hex(&bytes);
             if let Some(first) = &digest
@@ -550,6 +565,7 @@ mod tests {
             no_reference_route: false,
             no_our_route: true,
             our_guides: false,
+            timeout_s: TOOL_TIMEOUT_S,
             out: None,
         }
     }

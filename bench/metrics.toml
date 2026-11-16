@@ -222,6 +222,18 @@ key = "droute.crossings"
 ignore = true
 
 [[metric]]
+key = "droute.stop.iteration"
+ignore = true
+
+[[metric]]
+key = "droute.stop.violations"
+ignore = true
+
+[[metric]]
+key = "droute.stop.removed_per_mpop"
+ignore = true
+
+[[metric]]
 key = "droute.max_nodes"
 ignore = true
 

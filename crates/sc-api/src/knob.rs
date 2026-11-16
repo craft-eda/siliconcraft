@@ -279,9 +279,22 @@ fn describe(v: &KnobValue) -> String {
     }
 }
 
-/// Resolved knob values by name.
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Default)]
-pub struct KnobValues(BTreeMap<String, KnobValue>);
+/// Resolved knob values by name, and the names that a flow table, a step table or `--set`
+/// gave (the others hold their default). The names given are no part of the values: equality,
+/// the text form and the schema leave them out.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Default)]
+#[serde(transparent)]
+pub struct KnobValues {
+    values: BTreeMap<String, KnobValue>,
+    #[serde(skip)]
+    given: std::collections::BTreeSet<String>,
+}
+
+impl PartialEq for KnobValues {
+    fn eq(&self, other: &Self) -> bool {
+        self.values == other.values
+    }
+}
 
 impl KnobValues {
     /// An empty set.
@@ -293,17 +306,29 @@ impl KnobValues {
     /// The value of `name`, if set.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&KnobValue> {
-        self.0.get(name)
+        self.values.get(name)
     }
 
     /// Sets `name` to `v`.
     pub fn insert(&mut self, name: String, v: KnobValue) {
-        self.0.insert(name, v);
+        self.values.insert(name, v);
+    }
+
+    /// Records that `name` was given a value (by a flow table, a step table or `--set`), even
+    /// one equal to its default.
+    pub fn mark_given(&mut self, name: &str) {
+        self.given.insert(name.to_owned());
+    }
+
+    /// True if `name` was given a value, not only left at its default.
+    #[must_use]
+    pub fn is_given(&self, name: &str) -> bool {
+        self.given.contains(name)
     }
 
     /// All values in name order.
     pub fn iter(&self) -> impl Iterator<Item = (&String, &KnobValue)> {
-        self.0.iter()
+        self.values.iter()
     }
 }
 

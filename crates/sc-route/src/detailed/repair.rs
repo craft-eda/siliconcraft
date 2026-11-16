@@ -75,8 +75,8 @@
 //! `patience` iterations (`stalled`). With the end game on, these rules and the switch rule only
 //! change the phase (`next_step`, decided after each iteration); the end game stops when its
 //! fewest violations fell by less than `endgame_fade` of themselves over `endgame_rounds`
-//! iterations, or none of those was a new fewest. The state with the fewest violations is kept
-//! and restored at the end.
+//! iterations, or none of those was a new fewest, or it removed fewer violations per million search
+//! pops than `endgame_floor` over its last two iterations (`removed_per_mpop`). The state with the fewest violations is kept and restored at the end.
 //!
 //! **Parallel.** Plans and routes per window of a colour, the check per region, the polygons of
 //! an edit per run, the sorts (the changed violations, the markers) and the age and the price of
@@ -193,6 +193,7 @@ pub struct RepairIter {
     pub moved: u64,
     /// The iteration ran the end game (clash clips) and not the search.
     pub clash: bool,
+
     /// End game: the violations the clips held after the first sweep of their queues, summed.
     pub clip_first: u64,
     /// End game: the nets that started empty, summed over the clips.
@@ -221,6 +222,25 @@ pub enum RepairStop {
     /// The end game's count faded: no new fewest over `endgame_rounds` iterations, or a fall
     /// under `endgame_fade` over them.
     Faded,
+    /// The end game removed fewer violations per million search pops than `endgame_floor` over
+    /// its last two iterations.
+    Rate,
+}
+
+impl RepairStop {
+    /// The name of the rule, as the output and the note spell it.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Clean => "clean",
+            Self::Iterations => "iterations",
+            Self::Patience => "patience",
+            Self::Stalled => "stall",
+            Self::Faded => "endgame_fade",
+            Self::Rate => "rate",
+        }
+    }
 }
 
 /// The report of the repair.
@@ -232,6 +252,18 @@ pub struct RepairReport {
     pub best: u32,
     /// Why it stopped.
     pub stop: RepairStop,
+    /// The states the searches of each iteration expanded, indexed like `iterations`, 0 for the
+    /// first pass: the unit of work of the end-game stop.
+    pub pops: Vec<u64>,
+    /// The busy time of the windows of each iteration in nanoseconds, summed over the threads
+    /// (the time inside the window routing; the serial phases are not in it), indexed like
+    /// `iterations`. It comes from a clock, is only a metric and is no part of a result.
+    pub busy_ns: Vec<u64>,
+    /// The last iteration that ran.
+    pub stop_iteration: u32,
+    /// The fewest violations removed per million pops over the last two iterations at the stop;
+    /// 0 when fewer than two iterations of the end game ran.
+    pub stop_rate: f64,
     /// The counters of the search iterations.
     pub search: Counters,
     /// The counters of the end game.
@@ -1232,6 +1264,32 @@ fn switches(o: &DetailedOptions, phase: &Phase, totals: &[i128], phase_at: usize
         && stalled(&totals[phase_at..], o.endgame_patience, o.endgame_fraction)
 }
 
+/// The fewest violations removed per million pops over the last two iterations of the phase
+/// that began at `phase_at`: the fall of the fewest count over them, over the states the
+/// searches of both expanded (`pops` is indexed by iteration like `totals`). A count of work,
+/// so the same at any thread count and on any host. The state at `phase_at` (the last of the
+/// search) is no part of the phase's own count: the end game starts from prices reset to
+/// their base and may rise first. `None` before the phase has a state of its own before the
+/// last two iterations, when they expanded no state, and when they removed nothing: a
+/// stretch without gain is the fade rule's.
+fn removed_per_mpop(totals: &[i128], pops: &[u64], phase_at: usize) -> Option<f64> {
+    let n = totals.len();
+    if n < phase_at + 4 || pops.len() != n {
+        return None;
+    }
+    let work: u64 = pops[n - 2..].iter().sum();
+    if work == 0 {
+        return None;
+    }
+    let least = |t: &[i128]| t[phase_at + 1..].iter().copied().min().unwrap_or(0);
+    let removed = least(&totals[..n - 2]) - least(totals);
+    if removed <= 0 {
+        return None;
+    }
+    #[allow(clippy::cast_precision_loss, reason = "a rate for a comparison")]
+    Some(removed as f64 / (work as f64 * 1e-6))
+}
+
 /// What the repair does after an iteration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Next {
@@ -1248,11 +1306,18 @@ enum Next {
 /// iteration the phase began after). In the search the first stall (of the switch or of the stop
 /// rules) switches to the end game when it is on, and ends the repair when it is off. The end
 /// game ends when its count faded: the fewest violations fell by less than `endgame_fade` of
-/// themselves over `endgame_rounds` iterations, or none was a new fewest over that many.
+/// themselves over `endgame_rounds` iterations, or none was a new fewest over that many, or it
+/// removed fewer violations per million pops (`pops`, the states expanded per iteration) than
+/// `endgame_floor` over its last two iterations.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the count and work traces and the iteration marks of one decision"
+)]
 fn next_step(
     o: &DetailedOptions,
     phase: &Phase,
     totals: &[i128],
+    pops: &[u64],
     phase_at: usize,
     best_k: u32,
     phase_k: u32,
@@ -1273,6 +1338,11 @@ fn next_step(
         return Next::Go;
     }
     let rounds = o.endgame_rounds.max(1);
+    if o.endgame_floor > 0.0
+        && removed_per_mpop(totals, pops, phase_at).is_some_and(|r| r < o.endgame_floor)
+    {
+        return Next::Stop(RepairStop::Rate);
+    }
     // The end game starts from the last state of the search, which can lie above the best the
     // search saw: only its own states count for its stop.
     if k - phase_best(totals, phase_at) >= rounds
@@ -3364,12 +3434,17 @@ impl Repair<'_> {
         let halo = kit.tech.max_halo();
         let nx = kit.xs.len() - 1;
         let mut totals: Vec<i128> = vec![i128::from(best.0)];
+        // The states the searches expanded per iteration, indexed like `totals` (0 for the first
+        // pass).
+        let mut pops: Vec<u64> = vec![0];
         // The phase and where in the trace it began: the stop rules count from there.
         let mut phase = Phase::search(o);
         let mut refused_seen: std::collections::BTreeMap<(i32, i32, i32, i32), u64> =
             std::collections::BTreeMap::new();
         let (mut phase_at, mut phase_k) = (0usize, 0u32);
         report.stop = RepairStop::Iterations;
+        report.pops.push(0);
+        report.busy_ns.push(0);
         for k in 1..=o.iterations {
             let clash = phase.centred;
             // The iteration the prices come from: an end game starts them again from the base.
@@ -3403,6 +3478,7 @@ impl Repair<'_> {
             };
             let colours = colour_windows(kit, &mut wins, g);
             let prices = prices_at(o, pk, clash);
+            let (mut busy_it, mut pops_it) = (0u64, 0u64);
             let mut stat = RepairIter {
                 windows: wins.len() as u64,
                 colours: u64::from(colours),
@@ -3565,6 +3641,8 @@ impl Repair<'_> {
                         plans.iter().zip(&outs).enumerate()
                     {
                         if let Some(c) = &clip.ctr {
+                            busy_it += c.busy_ns;
+                            pops_it += c.pops;
                             let mut c = (**c).clone();
                             if *kept {
                                 let r = wins[mine[wi] as usize].rect;
@@ -3727,6 +3805,10 @@ impl Repair<'_> {
             let total = it.violations;
             report.iterations.push(it);
             totals.push(i128::from(total));
+            pops.push(pops_it);
+            report.pops.push(pops_it);
+            report.busy_ns.push(busy_it);
+            report.stop_iteration = k;
             if total < best.0 {
                 best = (total, k);
                 phases.serial("best", || {
@@ -3743,7 +3825,7 @@ impl Repair<'_> {
                 report.stop = RepairStop::Clean;
                 break;
             }
-            match next_step(o, &phase, &totals, phase_at, best.1, phase_k, k) {
+            match next_step(o, &phase, &totals, &pops, phase_at, best.1, phase_k, k) {
                 Next::Go => {}
                 Next::Switch => {
                     let (rss, hwm) = super::counters::resident_kib();
@@ -3753,6 +3835,7 @@ impl Repair<'_> {
                 }
                 Next::Stop(why) => {
                     report.stop = why;
+                    report.stop_rate = removed_per_mpop(&totals, &pops, phase_at).unwrap_or(0.0);
                     break;
                 }
             }
@@ -5074,6 +5157,7 @@ mod tests {
                 .unwrap(),
             endgame_rounds: 4,
             endgame_fade: 0.02,
+            endgame_floor: 0.0,
             marker_decay: 0.95,
         }
     }
@@ -5496,6 +5580,7 @@ mod endgame_tests {
                 .unwrap(),
             endgame_rounds: 4,
             endgame_fade: 0.02,
+            endgame_floor: 0.0,
             marker_decay: 0.5,
             repair_window: 7,
             inner: 4,
@@ -5538,7 +5623,7 @@ mod endgame_tests {
             if trace[k] < best.0 {
                 best = (trace[k], k as u32);
             }
-            match next_step(o, &phase, &trace[..=k], at, best.1, phase_k, k as u32) {
+            match next_step(o, &phase, &trace[..=k], &[], at, best.1, phase_k, k as u32) {
                 Next::Go => {}
                 Next::Switch => {
                     phase = Phase::clash(o);
@@ -5665,18 +5750,102 @@ mod endgame_tests {
         // game falls 120, 110, 101 and is not stale although it is above 100.
         let t = [200, 100, 130, 130, 120, 110, 101];
         assert_eq!(phase_best(&t, 3), 6);
-        assert_eq!(next_step(&o, &c, &t, 3, 1, 3, 6), Next::Go);
+        assert_eq!(next_step(&o, &c, &t, &[], 3, 1, 3, 6), Next::Go);
         // Its stale count (iterations since its own fewest) starts again at every new fewest.
         assert_eq!(6u32.saturating_sub(phase_best(&t, 3)), 0);
         let flat = [200, 100, 130, 130, 120, 120, 120, 120, 120];
         assert_eq!(phase_best(&flat, 3), 4);
         assert_eq!(
-            next_step(&o, &c, &flat, 3, 1, 3, 8),
+            next_step(&o, &c, &flat, &[], 3, 1, 3, 8),
             Next::Stop(RepairStop::Faded)
         );
-        assert_eq!(next_step(&o, &c, &flat[..8], 3, 1, 3, 7), Next::Go);
+        assert_eq!(next_step(&o, &c, &flat[..8], &[], 3, 1, 3, 7), Next::Go);
         // The first of equal counts, and never a state before the phase.
         assert_eq!(phase_best(&[5, 9, 9, 9], 1), 1);
+    }
+
+    #[test]
+    fn the_rate_is_the_fall_of_the_fewest_over_the_pops_of_the_last_two_iterations() {
+        // The end game began at index 2 (800, the last state of the search). Over the last two
+        // iterations the fewest of the end game itself fell from 710 to 640 in 10 + 20 million
+        // pops.
+        let t = [900, 850, 800, 710, 700, 640];
+        let b = [0, 5_000_000, 5_000_000, 10_000_000, 10_000_000, 20_000_000];
+        let r = removed_per_mpop(&t, &b, 2).unwrap();
+        assert!((r - 70.0 / 30.0).abs() < 1e-9, "{r}");
+        // The phase needs a state of its own before the last two iterations.
+        assert_eq!(removed_per_mpop(&t[..5], &b[..5], 2), None);
+        // A rise is no gain: no rate, the fade rule decides.
+        assert_eq!(
+            removed_per_mpop(&[900, 800, 700, 750, 760, 770], &b, 1),
+            None
+        );
+        // No pops, no rate.
+        assert_eq!(removed_per_mpop(&t, &[0; 6], 2), None);
+        // A trace and a pops list of different lengths give none.
+        assert_eq!(removed_per_mpop(&t, &b[..5], 2), None);
+    }
+
+    #[test]
+    fn the_state_the_search_ended_at_is_no_gain_of_the_end_game() {
+        // The search ended at 130; the end game, with its prices at their base, goes 140, 135,
+        // 134. Against the 130 it removed nothing; against its own first state it removed 6.
+        let t = [200, 130, 140, 135, 134];
+        let b = [0, 9_000_000, 9_000_000, 9_000_000, 9_000_000];
+        let r = removed_per_mpop(&t, &b, 1).unwrap();
+        assert!((r - 6.0 / 18.0).abs() < 1e-9, "{r}");
+        // Two iterations in: no state of the end game before them, no rate.
+        assert_eq!(removed_per_mpop(&t[..4], &b[..4], 1), None);
+    }
+
+    #[test]
+    fn a_stretch_without_gain_is_the_fades_and_not_the_floors() {
+        let mut o = options(true);
+        o.endgame_rounds = 4;
+        o.endgame_fade = 0.02;
+        o.endgame_floor = 1.0;
+        let c = Phase::clash(&o);
+        // The search ended at 130, the end game goes 140 then 135: the fade rule has not waited
+        // its rounds, and the floor has nothing removed to rate.
+        let t = [200, 130, 140, 135];
+        let b = [0, 9_000_000, 9_000_000, 9_000_000];
+        assert_eq!(next_step(&o, &c, &t, &b, 1, 1, 1, 3), Next::Go);
+        // Four iterations that never fall below the first state of the search: the fade ends
+        // it, not the floor.
+        let t = [200, 130, 140, 141, 142, 143];
+        let b = [0, 9_000_000, 9_000_000, 9_000_000, 9_000_000, 9_000_000];
+        assert_eq!(
+            next_step(&o, &c, &t, &b, 1, 1, 1, 5),
+            Next::Stop(RepairStop::Faded)
+        );
+    }
+
+    #[test]
+    fn the_end_game_stops_by_rate_below_the_floor_and_only_there() {
+        let mut o = options(true);
+        o.endgame_rounds = 100;
+        o.endgame_fade = 0.0;
+        let c = Phase::clash(&o);
+        // 710 to 640 in 30 million pops: 2.33 per million.
+        let t = [900, 850, 800, 710, 700, 640];
+        let b = [0, 5_000_000, 5_000_000, 10_000_000, 10_000_000, 20_000_000];
+        o.endgame_floor = 2.0;
+        assert_eq!(next_step(&o, &c, &t, &b, 2, 5, 2, 5), Next::Go);
+        o.endgame_floor = 2.5;
+        assert_eq!(
+            next_step(&o, &c, &t, &b, 2, 5, 2, 5),
+            Next::Stop(RepairStop::Rate)
+        );
+        // Off at 0.
+        o.endgame_floor = 0.0;
+        assert_eq!(next_step(&o, &c, &t, &b, 2, 5, 2, 5), Next::Go);
+        // The search never stops by rate.
+        o.endgame_floor = 1e9;
+        let ph = Phase::search(&o);
+        let steep = [1000, 800, 600, 400, 200, 100];
+        assert_eq!(next_step(&o, &ph, &steep, &b, 0, 5, 0, 5), Next::Go);
+        // Too few iterations of the end game: no rate yet.
+        assert_eq!(next_step(&o, &c, &t[..5], &b[..5], 2, 4, 2, 4), Next::Go);
     }
 
     #[test]
@@ -5687,18 +5856,21 @@ mod endgame_tests {
         o.endgame_fraction = 0.0;
         let ph = Phase::search(&o);
         let t = [100, 100, 100, 100];
-        assert_eq!(next_step(&o, &ph, &t, 0, 0, 0, 3), Next::Switch);
+        assert_eq!(next_step(&o, &ph, &t, &[], 0, 0, 0, 3), Next::Switch);
         o.endgame = false;
         assert_eq!(
-            next_step(&o, &ph, &t, 0, 0, 0, 3),
+            next_step(&o, &ph, &t, &[], 0, 0, 0, 3),
             Next::Stop(RepairStop::Patience)
         );
         // In the end game the same trace stops by its own rounds, not by `patience`.
         let o = options(true);
         let c = Phase::clash(&o);
-        assert_eq!(next_step(&o, &c, &[100, 90, 80, 70], 0, 3, 0, 3), Next::Go);
         assert_eq!(
-            next_step(&o, &c, &[100, 90, 80, 80, 80, 80, 80], 0, 2, 0, 6),
+            next_step(&o, &c, &[100, 90, 80, 70], &[], 0, 3, 0, 3),
+            Next::Go
+        );
+        assert_eq!(
+            next_step(&o, &c, &[100, 90, 80, 80, 80, 80, 80], &[], 0, 2, 0, 6),
             Next::Stop(RepairStop::Faded)
         );
     }

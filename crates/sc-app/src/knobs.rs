@@ -11,6 +11,12 @@ sc_api::knobs! {
         threads: i64 = 0, range(0, 4096), proposed, stable, non_semantic;
         /// Work units a step may use. 0 means no limit.
         work_budget: i64 = 0, range(0, i64::MAX), proposed, stable, non_semantic;
+        /// How much a step may spend before it stops on its own rules: `low` ends a lost case
+        /// early, `normal` is the default, `high` spends at least as long as `normal`. A step
+        /// with stop rules that depend on it maps the level to its own values (the repair of
+        /// `route.detailed` is the first); a knob of the step that a flow table, a step table or
+        /// `--set` gave a value (also its default value) wins over the level. Proposed: our own choice of levels.
+        effort: String = "normal", one_of("low", "normal", "high"), proposed, experimental, semantic;
     }
 }
 
