@@ -159,7 +159,7 @@ pub const CORE_TOO_SMALL: Code = Code::error("FLP0075");
 pub const PAD_IN_CORE: Code = Code::error("FLP0076");
 /// The design has pad instances that the plan leaves outside the core.
 pub const PADS: Code = Code::note("FLP0077");
-/// A trial placement places the pad instances as movable objects.
+/// A trial placement places the pad instances as movable points of zero area.
 pub const PADS_TRIAL: Code = Code::note("FLP0078");
 /// A placed pad instance is not inside the die.
 pub const PAD_OUTSIDE_DIE: Code = Code::error("FLP0079");
@@ -347,8 +347,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: PADS_TRIAL,
-        summary: "a trial placement places the pad instances as movable objects",
-        explanation: "The trial floorplan of `place.trial` and the wire model `trial` has no pad ring: the pad instances of the design are movable objects of the trial placement, like the blocks, so their pins are in the nets and have a location for the wire model. Their area is no part of the core area, and the trial positions are not kept: `floorplan.place_pads` places the pads. The message gives the number. Severity: note.",
+        summary: "a trial placement places the pad instances as movable points of zero area",
+        explanation: "The trial floorplan of `place.trial` and the wire model `trial` has no pad ring: the pad instances of the design are movable points of zero area of the trial placement: they are no macro of the legaliser and add no density, however large the pad is, and their pins are in the nets and have the location of the point for the wire model. Their area is no part of the core area, and the trial positions are not kept: `floorplan.place_pads` places the pads. The message gives the number. Severity: note.",
     },
     CodeInfo {
         code: PAD_OUTSIDE_DIE,

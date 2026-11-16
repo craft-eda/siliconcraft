@@ -509,6 +509,8 @@ impl PlaceModel {
         // Objects: leaf instances of the modules below the top.
         let mut objs = ObjTable::default();
         let mut obj_of_inst = vec![NONE; d.insts.len() as usize];
+        // The instances that are points of the trial: the pins are at the point.
+        let mut point_obj = vec![false; d.insts.len() as usize];
         let mut unplaced: Option<(String, u32)> = None;
         for i in 0..d.insts.len() {
             let id = InstId::new(i);
@@ -524,7 +526,9 @@ impl PlaceModel {
             let Some(libs) = libs else { continue };
             let m = libs.master(cell);
             // A trial on an overlay has no pad ring: a pad, cover or ring instance is a movable
-            // object like any other (below), so its pins are in the nets and have a place.
+            // point of zero area (below), so its pins are in the nets and have a place, and it
+            // is no macro of the legaliser and adds no density.
+            let point = overlay.is_some() && fixed_class(m.class);
             let status = *d.insts.status.get(i);
             let local = d.names.get(d.insts.name.get(i).raw());
             let name: Arc<str> = if base.is_empty() {
@@ -558,12 +562,14 @@ impl PlaceModel {
                     status != PlaceStatus::Fixed && !fixed_class(m.class),
                 ),
             };
-            let height = if sideways(o) { m.size.x } else { m.size.y };
+            let (w, h) = if point { (0, 0) } else { (m.size.x, m.size.y) };
+            let height = if sideways(o) { w } else { h };
             obj_of_inst[i as usize] = to_u32(objs.len());
+            point_obj[i as usize] = point;
             objs.src.push(ObjSrc::Inst(id));
             objs.name.push(name);
-            objs.w.push(m.size.x);
-            objs.h.push(m.size.y);
+            objs.w.push(w);
+            objs.h.push(h);
             objs.movable.push(movable);
             objs.multi_row.push(movable && height > rows.height);
             objs.at.push(at);
@@ -694,7 +700,7 @@ impl PlaceModel {
                 ));
             };
             let slot = to_u32(pin_c2.len());
-            pin_c2.push(c2);
+            pin_c2.push(if point_obj[inst.index()] { [0, 0] } else { c2 });
             pin_origin.push(PinOrigin::Inst(PinId::new(p)));
             net_pairs.push((classes.find(net.raw()), PinRef { obj, slot }));
             obj_pairs.push((obj, slot));

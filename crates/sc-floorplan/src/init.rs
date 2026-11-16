@@ -299,7 +299,7 @@ fn plan_scope(snap: &Snapshot, p: &InitParams, scope: Scope) -> Result<Plan, Dia
         notes.push(Diagnostic::new(
             codes::PADS_TRIAL,
             format!(
-                "{} pad instances are placed as movable objects in the trial placement, which has no pad ring",
+                "{} pad instances are placed as movable points of zero area in the trial placement, which has no pad ring",
                 areas.pads
             ),
         ));

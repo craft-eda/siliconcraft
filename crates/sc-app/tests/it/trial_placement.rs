@@ -228,8 +228,8 @@ fn the_trial_taps_go_in_after_the_macros_are_placed() {
 
 /// A block in a module that the top does not reach is no macro of the trial: the taps still go in
 /// (before the solver), and the count is not lost.
-/// A library of sky130 hd and a signal pad `tpad` of 40 by 40 um with the pin `PAD`.
-fn sclib_with_pad(reg: &Registry, dir: &std::path::Path) -> String {
+/// A library of sky130 hd and a signal pad `tpad` of `size` by `size` um with the pin `PAD`.
+fn sclib_with_pad(reg: &Registry, dir: &std::path::Path, size: u32) -> String {
     let hd = sc_io::testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
@@ -241,9 +241,11 @@ fn sclib_with_pad(reg: &Registry, dir: &std::path::Path) -> String {
     let lef = dir.join("tpad.lef");
     std::fs::write(
         &lef,
-        "VERSION 5.8 ;\nMACRO tpad\n  CLASS PAD INPUT ;\n  ORIGIN 0 0 ;\n  SIZE 40 BY 40 ;\n  \
-         PIN PAD\n    DIRECTION INPUT ;\n    PORT\n      LAYER met2 ;\n        \
-         RECT 0 10 0.28 10.28 ;\n    END\n  END PAD\nEND tpad\nEND LIBRARY\n",
+        format!(
+            "VERSION 5.8 ;\nMACRO tpad\n  CLASS PAD INPUT ;\n  ORIGIN 0 0 ;\n  SIZE {size} BY {size} ;\n  \
+             PIN PAD\n    DIRECTION INPUT ;\n    PORT\n      LAYER met2 ;\n        \
+             RECT 0 10 0.28 10.28 ;\n    END\n  END PAD\nEND tpad\nEND LIBRARY\n"
+        ),
     )
     .unwrap();
     cells.push(lef.display().to_string());
@@ -263,13 +265,13 @@ fn sclib_with_pad(reg: &Registry, dir: &std::path::Path) -> String {
     out
 }
 
-/// Unplaced pad instances do not stop the trial: they are movable objects of its model, so the
+/// Unplaced pad instances do not stop the trial: they are movable points of its model, so the
 /// overlay places them, and one note gives their count.
 #[test]
 fn the_trial_places_pads_as_movable_objects_with_a_note() {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
-    let lib = sclib_with_pad(&reg, dir.path());
+    let lib = sclib_with_pad(&reg, dir.path(), 40);
     let mut ctx = session_in(
         &reg,
         dir.path(),
@@ -301,8 +303,48 @@ fn the_trial_places_pads_as_movable_objects_with_a_note() {
     assert_eq!(found.len(), 1, "{notes:?}");
     assert_eq!(
         found[0].2.message,
-        "2 pad instances are placed as movable objects in the trial placement, which has no pad ring"
+        "2 pad instances are placed as movable points of zero area in the trial placement, which has no pad ring"
     );
+}
+
+/// A pad larger than the trial core is no macro of the legaliser and adds no density: the trial
+/// runs (no `PLC0502`, no `PLC0503`), the pad is a point, and its pin has the location of the
+/// point.
+#[test]
+fn a_pad_larger_than_the_core_is_a_point_of_the_trial() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    // 4000 um is far above the side of the trial core of 1200 cells.
+    let lib = sclib_with_pad(&reg, dir.path(), 4000);
+    let mut ctx = session_in(
+        &reg,
+        dir.path(),
+        1200,
+        &lib,
+        "  tpad pad0 (.PAD(in0));\n  tpad pad1 (.PAD(in1));\n",
+    );
+    let snap = ctx.db.snapshot();
+    let k = WireTrialKnobs::from_values(&ctx.env.knobs).unwrap();
+    let t = trial_placement(&snap, &k, &mut ctx.env).expect("no PLC0502 or PLC0503");
+    let core = t.overlay.core();
+    let d = &snap.design;
+    let libs = d.libs.clone().unwrap();
+    let mut pads = 0;
+    for i in 0..d.insts.len() {
+        let is_pad = matches!(*d.insts.master.get(i), MasterRef::LibCell(c) if libs.master(c).name == "tpad");
+        if *d.insts.alive.get(i) && is_pad {
+            pads += 1;
+            let at = t.overlay.inst_place(InstId::new(i)).unwrap().at;
+            assert!(
+                at.x >= core.lo.x && at.x <= core.hi.x && at.y >= core.lo.y && at.y <= core.hi.y,
+                "the pad point {at:?} is in the core {core:?}"
+            );
+        }
+    }
+    assert_eq!(pads, 2);
+    let mut trial = provider(&mut ctx, true, 0.1);
+    let (worst, _) = slacks(&mut trial);
+    assert!(worst.is_finite(), "worst slack {worst}");
 }
 
 /// The pin of a pad has a location in the trial, so the timer of the trial wire model does not
@@ -311,7 +353,7 @@ fn the_trial_places_pads_as_movable_objects_with_a_note() {
 fn a_pad_pin_has_a_location_in_the_trial_and_the_timer_does_not_stop() {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
-    let lib = sclib_with_pad(&reg, dir.path());
+    let lib = sclib_with_pad(&reg, dir.path(), 40);
     let mut ctx = session_in(
         &reg,
         dir.path(),
