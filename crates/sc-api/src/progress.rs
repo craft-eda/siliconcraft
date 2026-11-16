@@ -45,6 +45,13 @@ pub struct Field {
     pub decimals: u8,
     /// How the end of the loop shows the change of this field.
     pub change: Change,
+    /// Consecutive fields with the same group are shown as one text cell headed by the group
+    /// name: `<field name> <value>` joined by ` · `, zero values left out (`resize 301 · buffer
+    /// 104`). The fields of a group are neighbours; the rows keep one number per field.
+    pub group: Option<&'static str>,
+    /// Whether the final table has this field. A field that only the live table shows has
+    /// `false`.
+    pub final_table: bool,
 }
 
 /// How a loop stopped.
@@ -189,6 +196,8 @@ mod tests {
         bad_if_above: None,
         decimals: 1,
         change: Change::Absolute,
+        group: None,
+        final_table: true,
     };
 
     const STOP_DONE: Stop = Stop {
@@ -302,6 +311,49 @@ mod tests {
             first_duplicate_stop(&[DUP_STOP_KIND]),
             Some(("dup_stop", "T0001"))
         );
+    }
+
+    const RESIZE: Field = Field {
+        name: "resize",
+        group: Some("moves"),
+        ..WNS
+    };
+    const BUFFER: Field = Field {
+        name: "buffer",
+        group: Some("moves"),
+        ..WNS
+    };
+    const SPLIT_KIND: Kind = Kind {
+        name: "split_group",
+        fields: &[RESIZE, WNS, BUFFER],
+        ..TEST_KIND
+    };
+    const GROUPED_KIND: Kind = Kind {
+        name: "grouped",
+        fields: &[WNS, RESIZE, BUFFER],
+        ..TEST_KIND
+    };
+
+    /// The kind and the group that comes back after another field in it.
+    fn first_split_group(kinds: &[Kind]) -> Option<(&'static str, &'static str)> {
+        kinds.iter().find_map(|k| {
+            k.fields.iter().enumerate().find_map(|(i, f)| {
+                let g = f.group?;
+                let last_same = k.fields[..i].iter().rposition(|o| o.group == Some(g))?;
+                (last_same + 1 != i).then_some((k.name, g))
+            })
+        })
+    }
+
+    #[test]
+    fn a_group_is_a_run_of_neighbours() {
+        assert_eq!(first_split_group(KINDS), None);
+        assert_eq!(first_split_group(&[GROUPED_KIND]), None);
+        assert_eq!(
+            first_split_group(&[SPLIT_KIND]),
+            Some(("split_group", "moves"))
+        );
+        assert_eq!((WNS.group, WNS.final_table), (None, true));
     }
 
     #[test]

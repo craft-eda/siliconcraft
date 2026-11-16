@@ -61,6 +61,9 @@ pub enum EventBody {
         limit: Option<u32>,
         /// One value per field of the kind.
         values: Vec<f64>,
+        /// How many loops of the step were open when this loop got its first row or stop
+        /// (0 is the outermost).
+        depth: u8,
     },
     /// How a loop of the step stopped (`Live::stop`). It follows the last row of its loop.
     Stop {
@@ -69,6 +72,8 @@ pub enum EventBody {
         kind: String,
         /// The stop reason, one of the stops of the kind.
         code: String,
+        /// The depth of the loop, as on its rows.
+        depth: u8,
     },
     /// A step ends.
     StepEnd {
@@ -412,12 +417,13 @@ mod tests {
                 iter: 3,
                 limit: Some(10),
                 values: vec![1.5, -2.0],
+                depth: 1,
             },
         };
         let s = serde_json::to_string(&e).unwrap();
         assert_eq!(
             s,
-            r#"{"step":"a","kind":"row","row_kind":"k.iter","iter":3,"limit":10,"values":[1.5,-2.0]}"#
+            r#"{"step":"a","kind":"row","row_kind":"k.iter","iter":3,"limit":10,"values":[1.5,-2.0],"depth":1}"#
         );
         assert_eq!(serde_json::from_str::<Event>(&s).unwrap(), e);
         let e = Event {
@@ -425,12 +431,13 @@ mod tests {
             body: EventBody::Stop {
                 kind: "k.iter".into(),
                 code: "converged".into(),
+                depth: 0,
             },
         };
         let s = serde_json::to_string(&e).unwrap();
         assert_eq!(
             s,
-            r#"{"step":"a","kind":"stop","row_kind":"k.iter","code":"converged"}"#
+            r#"{"step":"a","kind":"stop","row_kind":"k.iter","code":"converged","depth":0}"#
         );
         assert_eq!(serde_json::from_str::<Event>(&s).unwrap(), e);
     }

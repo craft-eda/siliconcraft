@@ -33,6 +33,12 @@
 //! does not depend on the thread count only under this rule. A stop takes the loop number and
 //! the largest iteration of its loop, so it sorts after the rows of that loop, and the next
 //! loop of the kind starts a new number.
+//!
+//! Depth: a loop gets its depth when its first row (or its stop) arrives: the number of other
+//! loops of the step that are open then (0 is the outermost). Its rows and its stop carry it
+//! (`EventBody::Row`, `EventBody::Stop`, `StreamEvent::Row`, `StreamEvent::Stop`). An inner loop
+//! that ends before the outer loop has its first row has depth 0, like the outer loop; the
+//! readers of the record take that into account (the loop that stopped last wins a tie).
 
 pub mod file;
 
@@ -135,6 +141,9 @@ pub enum StreamEvent {
         limit: Option<u32>,
         /// One value per field of the kind.
         values: Vec<f64>,
+        /// The loops of the step that were open when the loop got its first row or stop (0 is
+        /// the outermost).
+        depth: u8,
     },
     /// How a loop stopped.
     Stop {
@@ -145,6 +154,8 @@ pub enum StreamEvent {
         kind: String,
         /// The stop reason.
         code: String,
+        /// The depth of the loop, as on its rows.
+        depth: u8,
     },
     /// The detail of a loop at one iteration (bars or bins).
     Detail {
@@ -197,8 +208,8 @@ struct StepRows {
     rows: Vec<RowRecord>,
     /// The number the next loop gets.
     next_loop: u32,
-    /// The open loop of each kind: its number and its largest iteration so far.
-    open: BTreeMap<String, (u32, u32)>,
+    /// The open loop of each kind: its number, its largest iteration so far and its depth.
+    open: BTreeMap<String, (u32, u32, u8)>,
 }
 
 /// A listener and the lock its calls take.
@@ -237,26 +248,35 @@ impl Run {
         }
     }
 
-    fn store(&self, step: &str, iter: Option<u32>, kind: &str, body: EventBody) {
+    /// Keeps a row or a stop for the record and returns the depth of its loop: the number of
+    /// loops of the step open when the loop got its first row or stop (the body gets it).
+    fn store(&self, step: &str, iter: Option<u32>, kind: &str, mut body: EventBody) -> u8 {
         let mut steps = self.steps();
-        let Some(s) = steps.get_mut(step) else { return };
-        let (loop_no, iter) = if let Some(open) = s.open.get_mut(kind) {
-            let (no, last) = *open;
+        let Some(s) = steps.get_mut(step) else {
+            return 0;
+        };
+        let (loop_no, iter, depth) = if let Some(open) = s.open.get_mut(kind) {
+            let (no, last, depth) = *open;
             if let Some(i) = iter {
                 open.1 = last.max(i);
-                (no, i)
+                (no, i, depth)
             } else {
                 s.open.remove(kind);
-                (no, last)
+                (no, last, depth)
             }
         } else {
             let no = s.next_loop;
             s.next_loop = s.next_loop.saturating_add(1);
+            let depth = u8::try_from(s.open.len()).unwrap_or(u8::MAX);
             if let Some(i) = iter {
-                s.open.insert(kind.to_owned(), (no, i));
+                s.open.insert(kind.to_owned(), (no, i, depth));
             }
-            (no, iter.unwrap_or(0))
+            (no, iter.unwrap_or(0), depth)
         };
+        match &mut body {
+            EventBody::Row { depth: d, .. } | EventBody::Stop { depth: d, .. } => *d = depth,
+            _ => {}
+        }
         let seq = s.next;
         s.next = s.next.saturating_add(1);
         s.rows.push(RowRecord {
@@ -265,6 +285,7 @@ impl Run {
             seq,
             body,
         });
+        depth
     }
 }
 
@@ -627,21 +648,24 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for RunLayer {
             return;
         }
         let step = &*tag.step;
+        let mut depth = 0;
         if target == "sc::row" {
             let body = match &f.stop {
                 Some(code) => EventBody::Stop {
                     kind: f.kind.clone(),
                     code: code.clone(),
+                    depth: 0,
                 },
                 None => EventBody::Row {
                     kind: f.kind.clone(),
                     iter: f.iter32(),
                     limit: f.limit32(),
                     values: f.values(),
+                    depth: 0,
                 },
             };
             let iter = f.stop.is_none().then(|| f.iter32());
-            run.store(step, iter, &f.kind, body);
+            depth = run.store(step, iter, &f.kind, body);
         }
         if !run.listening() {
             return;
@@ -659,6 +683,7 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for RunLayer {
                     step,
                     kind: f.kind,
                     code,
+                    depth,
                 },
                 None => StreamEvent::Row {
                     step,
@@ -666,6 +691,7 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for RunLayer {
                     limit: f.limit32(),
                     values: f.values(),
                     kind: f.kind,
+                    depth,
                 },
             },
             "sc::detail" => StreamEvent::Detail {

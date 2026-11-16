@@ -605,6 +605,8 @@ mod tests {
         bad_if_above: None,
         decimals: 1,
         change: Change::Absolute,
+        group: None,
+        final_table: true,
     };
     const STOP: Stop = Stop {
         code: "T0001",

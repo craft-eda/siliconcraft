@@ -78,6 +78,8 @@ const F: Field = Field {
     bad_if_above: None,
     decimals: 0,
     change: Change::Absolute,
+    group: None,
+    final_table: true,
 };
 
 /// The kind of the rows of `t.rows`.
@@ -605,7 +607,7 @@ fn rows_reach_the_record_sorted_at_step_end() {
     assert_eq!(
         row,
         "{\"step\":\"s2\",\"kind\":\"row\",\"row_kind\":\"test.rows\",\"iter\":0,\"limit\":32,\
-         \"values\":[0.0,0.0]}",
+         \"values\":[0.0,0.0],\"depth\":0}",
         "-0.0 is written as 0.0"
     );
     assert_eq!(
@@ -869,6 +871,83 @@ fn nested_loops_are_grouped_by_loop_in_the_record() {
             "test.inner row 0",
             "test.inner row 1",
             "test.inner stop",
+        ]
+    );
+}
+
+/// The depth of each row and stop of `t.nested`, in the order given: `(kind, row or stop,
+/// depth)`.
+fn depths_of_stream(events: &[StreamEvent]) -> Vec<(String, &'static str, u8)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            StreamEvent::Row { kind, depth, .. } => Some((kind.clone(), "row", *depth)),
+            StreamEvent::Stop { kind, depth, .. } => Some((kind.clone(), "stop", *depth)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_loop_has_the_number_of_loops_open_when_it_started_as_its_depth() {
+    let live = Arc::new(Collect::default());
+    let mut s = Session::new(registry(), build(), &sc_worker::Workers::default())
+        .unwrap()
+        .with_live(live.clone());
+    let sink = Shared::default();
+    let r = s
+        .run_flow(
+            &flow(&flow_of(&[("s1", "t.nested", "")])),
+            &opts(),
+            &mut [Box::new(sink.clone())],
+        )
+        .unwrap();
+    assert!(r.ok);
+    let d = |k: &str, w: &'static str, n: u8| (k.to_owned(), w, n);
+    // The first inner loop starts before the outer one has a row (depth 0); the second runs
+    // inside an open outer loop (depth 1).
+    assert_eq!(
+        depths_of_stream(&live.events()),
+        [
+            d("test.inner", "row", 0),
+            d("test.inner", "row", 0),
+            d("test.inner", "stop", 0),
+            d("test.rows", "row", 0),
+            d("test.inner", "row", 1),
+            d("test.inner", "row", 1),
+            d("test.inner", "stop", 1),
+            d("test.rows", "row", 0),
+            d("test.rows", "stop", 0),
+        ]
+    );
+    // The record is in loop order: the second inner loop comes last.
+    let recorded: Vec<(String, &'static str, u8)> = sink
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|e| match &e.body {
+            sc_api::event::EventBody::Row { kind, depth, .. } => {
+                Some((kind.clone(), "row", *depth))
+            }
+            sc_api::event::EventBody::Stop { kind, depth, .. } => {
+                Some((kind.clone(), "stop", *depth))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        recorded,
+        [
+            d("test.inner", "row", 0),
+            d("test.inner", "row", 0),
+            d("test.inner", "stop", 0),
+            d("test.rows", "row", 0),
+            d("test.rows", "row", 0),
+            d("test.rows", "stop", 0),
+            d("test.inner", "row", 1),
+            d("test.inner", "row", 1),
+            d("test.inner", "stop", 1),
         ]
     );
 }
