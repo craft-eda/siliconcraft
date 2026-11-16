@@ -33,12 +33,19 @@
 //
 // Inputs that this module has no signal for, tied as the sky130_fd_io user guide gives them for a
 // pad in normal operation, with no analog function and no power sequencing:
-//   ENABLE_H, ENABLE_VDDA_H, ENABLE_VDDIO, ENABLE_INP_H, HLD_H_N: 1, from the TIE_HI_ESD pin of
-//     the pad. The guide ties ENABLE_INP_H to the tie pins of the I/O cell, which are in the I/O
-//     supply domain; the other enables are tied the same way (our choice). The enables are on and
-//     the pad is not held.
-//   ENABLE_VSWITCH_H: 0, from TIE_LO_ESD (the pumped supply VSWITCH is not used).
-//   HLD_OVR: 0, ANALOG_EN: 0, ANALOG_SEL: 0, ANALOG_POL: 0 (the analog multiplexer is off).
+//   ENABLE_H, ENABLE_VDDA_H, ENABLE_INP_H, HLD_H_N: 1, from the TIE_HI_ESD pin of the pad. These
+//     inputs are in the I/O supply domain in the Liberty file (`input_voltage`
+//     GENERAL_IO_VDDIO_VOLTAGE, related power pin VDDIO or VDDA), as the tie pins are, so the
+//     tie is a connection inside one domain. The guide ties ENABLE_INP_H to the tie pins of the
+//     I/O cell [Table 107]; the other three are tied the same way (our choice). The enables are
+//     on and the pad is not held.
+//   ENABLE_VDDIO: 1, a constant of the core domain: the Liberty file puts it in the core
+//     domain (GENERAL_CORE_VOLTAGE, related power pin VCCHIB), so a tie pin of the I/O domain
+//     would cross domains.
+//   ENABLE_VSWITCH_H: 0, from TIE_LO_ESD (I/O domain, as the pin: GENERAL_IO_VDDIO_VOLTAGE; the
+//     pumped supply VSWITCH is not used).
+//   HLD_OVR: 0, ANALOG_EN: 0, ANALOG_SEL: 0, ANALOG_POL: 0 (the analog multiplexer is off; core
+//     domain constants).
 //   IB_MODE_SEL: 0 (input thresholds of the I/O supply), VTRIP_SEL: 0 (CMOS thresholds).
 //   SLOW: 0 (the default edge rate).
 //
@@ -121,7 +128,7 @@ module prim_pad_wrapper
       .INP_DIS          ( ~ie       ),
       .ENABLE_H         ( tie_hi    ),
       .ENABLE_VDDA_H    ( tie_hi    ),
-      .ENABLE_VDDIO     ( tie_hi    ),
+      .ENABLE_VDDIO     ( 1'b1      ),
       .ENABLE_INP_H     ( tie_hi    ),
       .HLD_H_N          ( tie_hi    ),
       .ENABLE_VSWITCH_H ( tie_lo    ),

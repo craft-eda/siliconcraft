@@ -34,11 +34,19 @@ The driver is on when `oe_i` is set after the virtual open drain, as in the gene
 
 ## Inputs that are tied
 
-The wrapper has no signal for these inputs, so they take the value of a pad in normal operation with no analog function and no power sequencing. The enables and the hold pin are tied to the `TIE_HI_ESD` pin of the pad, as the guide does for `ENABLE_INP_H` [@sky130-fd-io-guide, Table 107]:
+The wrapper has no signal for these inputs, so they take the value of a pad in normal operation with no analog function and no power sequencing. Each tie stays inside the supply domain that the Liberty file gives the input (`input_voltage` and related power pin of the pin):
 
-- `ENABLE_H`, `ENABLE_VDDA_H`, `ENABLE_VDDIO`, `ENABLE_INP_H` and `HLD_H_N` are 1: the pad is on and not held. `ENABLE_VSWITCH_H` is 0 (from `TIE_LO_ESD`): the pumped supply is unused.
-- `HLD_OVR`, `ANALOG_EN`, `ANALOG_SEL` and `ANALOG_POL` are 0: the analog multiplexer is off [@sky130-fd-io-guide, Table 106].
-- `IB_MODE_SEL` and `VTRIP_SEL` are 0: the CMOS thresholds of the I/O supply [@sky130-fd-io-guide, Table 109]. `SLOW` is 0, the default edge rate.
+| Input | Value | Domain in the Liberty file | Source of the value |
+|---|---|---|---|
+| `ENABLE_H`, `ENABLE_INP_H`, `HLD_H_N` | 1 | I/O (`VDDIO`) | `TIE_HI_ESD` of the pad, as the guide does for `ENABLE_INP_H` [@sky130-fd-io-guide, Table 107] |
+| `ENABLE_VDDA_H` | 1 | I/O (`VDDA`, a 3.3 V level) | `TIE_HI_ESD` of the pad |
+| `ENABLE_VSWITCH_H` | 0 | I/O (`VSWITCH`) | `TIE_LO_ESD` of the pad: the pumped supply is unused |
+| `ENABLE_VDDIO` | 1 | core (`VCCHIB`) | the constant 1 of the core domain; a tie pin of the I/O domain would cross domains |
+| `HLD_OVR`, `ANALOG_EN`, `ANALOG_SEL`, `ANALOG_POL` | 0 | core (`VCCD`) | constants of the core domain: the analog multiplexer is off [@sky130-fd-io-guide, Table 106] |
+| `IB_MODE_SEL`, `VTRIP_SEL` | 0 | core (`VCCD`) | constants: the CMOS thresholds of the I/O supply [@sky130-fd-io-guide, Table 109] |
+| `SLOW` | 0 | core (`VCCD`) | constant: the default edge rate |
+
+The pad is on and not held.
 
 The pad cannot honour `slew_rate`, `schmitt_en`, `keep_en`, `od_en` and `drive_strength[3:1]`, so the adapter does not read them; a comment in the adapter lists them. `virt_od_en` is honoured in logic, as in the generic model. The scan inputs and the power sequencing inputs are unused, as in the generic model.
 
