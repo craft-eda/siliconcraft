@@ -67,7 +67,7 @@ pub enum Action {
     },
     /// Start the next attempt of the benchmark, or report that the attempts are used up.
     Retry {
-        /// The attempt that just failed.
+        /// The attempt that failed.
         #[arg(long)]
         attempt: u32,
         #[arg(long, value_enum)]

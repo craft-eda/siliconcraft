@@ -9,7 +9,7 @@ A compiled library has two hashes. They have different jobs.
 - The **input hash** is the build cache key. It is the blake3 of the format version, the input files with their roles, the lib-build knobs and the tool build id. The cell LEF files are sorted by their own digest first, so the order they are given in does not matter. Paths are not hashed. A build is reused only when the input hash matches.
 - The **body digest** is the identity of the library. It is the blake3 of the body bytes, stored in the file header as `body_blake3` and returned by `Library::digest`. Designs and checkpoint hashes name a library by this digest and never by the input hash.
 
-The tool build id is part of the input hash and is not part of the body digest. The format version is 1 and the format is not yet stable, so there is no manual algorithm version: any change to the tool gives a new input hash and a rebuild.
+The tool build id is part of the input hash and is not part of the body digest. The format version is 1 and the format is not stable, so there is no manual algorithm version: any change to the tool gives a new input hash and a rebuild.
 
 ## Wire RC of the layers
 

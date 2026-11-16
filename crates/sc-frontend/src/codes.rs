@@ -675,7 +675,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RTL0212,
         summary: "array above the size warning",
-        explanation: "A variable of an unpacked array type has more storage than `frontend.array_warn_bits` bits (default 4096). An array is stored as registers, latches or wires, one per element, with a mux tree for every read with a computed index, so a large memory gives a very large netlist. The message names the variable, its bits and the knob. Raise the knob if the size is meant, or use a memory macro. Severity: warning.",
+        explanation: "A variable of an unpacked array type has more storage than `frontend.array_warn_bits` bits (default 4096). An array is stored as registers, latches or wires, one per element, with a mux tree for every read with a computed index, so a large memory gives a large netlist. The message names the variable, its bits and the knob. Raise the knob if the size is meant, or use a memory macro. Severity: warning.",
     },
     CodeInfo {
         code: RTL0213,
@@ -1024,7 +1024,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: INCLUDE_OUTSIDE,
         summary: "include of a file that cannot be in the request",
-        explanation: "An `include` names an absolute path, or a path that leaves the request through `..`. The worker reads only the files of the request, so such a file is never read. The message names the path. An include of a name that is simply not in the request is the slang error `RTL0401`. Fix the path, or give the file to the request. Severity: error.",
+        explanation: "An `include` names an absolute path, or a path that leaves the request through `..`. The worker reads only the files of the request, so such a file is never read. The message names the path. An include of a name that is not in the request is the slang error `RTL0401`. Fix the path, or give the file to the request. Severity: error.",
     },
     CodeInfo {
         code: CELL_NO_PINS,

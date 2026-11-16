@@ -98,7 +98,7 @@ A failure to publish the socket or the record is `APP1404`, a stop on an I/O err
 
 **Observations.** The session sends its live events to a ring that keeps the last 4096 of them with numbers that only grow. The ring is bounded by its count; a slow reader loses the oldest events and sees it in `gap` and `first`.
 
-**Cancel.** A command that is cancellable (its meta says so) ends early when `POST /v1/cancel` arrives; the session rolls the command back as it does for any failed command. The answer says that a cancel was requested while a job was claimed; it is best effort for a job that has just been accepted or has just ended.
+**Cancel.** A command that is cancellable (its meta says so) ends early when `POST /v1/cancel` arrives; the session rolls the command back as it does for any failed command. The answer says that a cancel was requested while a job was claimed; it is best effort for a job that has been accepted or has ended.
 
 **Failures.** A failed rebuild keeps the old view and the status shows `build_error` (`code`, `message`, the `epoch` of the view that stayed) until a rebuild succeeds; the build notes and errors are also printed as they happen. A panic of the session thread answers that job with 500 `session_panicked`, frees the slot, shows the reason in `failed` of the status and makes every later job 503 `session_failed`; a panic of a build is a `build_error`. Neither leaves `activity` or `building` set. The previous view and its file are dropped when its time has run out, checked on the next request or status, not by a timer; the files of views that share a content id are shared and removed with the last of them.
 

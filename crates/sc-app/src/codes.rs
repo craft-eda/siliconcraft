@@ -232,7 +232,7 @@ pub const SERVE_PYRAMID: Code = Code::error("APP1405");
 pub const SERVE_PYRAMID_REBUILT: Code = Code::note("APP1406");
 /// The server stopped on an I/O error while serving.
 pub const SERVE_STOPPED: Code = Code::error("APP1407");
-/// A connection could not be accepted for now; the server goes on.
+/// A connection could not be accepted this time; the server goes on.
 pub const SERVE_ACCEPT_RETRY: Code = Code::note("APP1408");
 /// A live rebuild of the tile pyramid failed; the old view stays.
 pub const SERVE_REBUILD: Code = Code::error("APP1409");
@@ -928,7 +928,7 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: SERVE_ACCEPT_RETRY,
-        summary: "a connection could not be accepted for now",
+        summary: "a connection could not be accepted this time",
         explanation: "Accepting a connection failed with an error that can pass, such as too many open files or an aborted connection. The server waits a moment and goes on; the note comes once for a run of such errors. If it repeats, raise the limit of open files or lower the number of clients. Severity: note.",
     },
     CodeInfo {

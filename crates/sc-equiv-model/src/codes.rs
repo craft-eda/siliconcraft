@@ -352,7 +352,7 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The asynchronous reset of a register is computed from the output of \
                       the same register, or of registers whose resets depend on each other, \
                       through combinational logic only. The output of a register with an \
-                      asynchronous reset shows the reset value as soon as the reset is \
+                      asynchronous reset shows the reset value while the reset is \
                       active, so such a path is a combinational loop that the verifier does \
                       not see (it takes a register as a cut). The message names the \
                       registers and the number of nodes in the loop. Break the loop with a \

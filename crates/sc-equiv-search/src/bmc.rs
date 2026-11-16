@@ -58,7 +58,7 @@ use crate::{SearchBudget, SearchStop};
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum BmcResult {
     /// The target holds at the last step of this trace, which starts at the initial state. The
-    /// trace is the shortest: the target holds in no earlier frame. Not yet confirmed.
+    /// trace is the shortest: the target holds in no earlier frame. Unconfirmed.
     Trace(Trace),
     /// The target holds in none of the frames 0 up to and including this depth.
     NoneUpTo(u32),

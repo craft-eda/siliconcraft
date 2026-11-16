@@ -4110,7 +4110,7 @@ note = "Expected impact: medium. Published source: CircuitNet (dataset)."
 [[capability]]
 area = "Machine learning"
 name = "Legalisability-aware move filtering"
-need = "Predict whether a move will legalise and filter moves."
+need = "Predict whether a move legalises and filter moves."
 reference = "none"
 status = "planned"
 issues = [472]

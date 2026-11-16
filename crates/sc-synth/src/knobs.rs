@@ -173,7 +173,7 @@ sc_api::knobs! {
         /// The target stage gain `h_t` of the delay of a match, `p + g*h_t` (fanout of 4).
         gain: f64 = 4.0, range(1.5, 16.0), literature("Sutherland, Sproull and Harris, Logical Effort, 1999, the fanout-of-4 point"), experimental, semantic;
         /// Whether a node whose load exceeds `map.gain` times the input capacitance of its cell
-        /// pays for the ideal buffer tree that buffering will build.
+        /// pays for the ideal buffer tree that buffering builds.
         fanout_term: bool = true, any, literature("Sutherland, Sproull and Harris, Logical Effort, 1999; Rezvani and Pedram, 2003"), experimental, semantic;
         /// The rounds of the load estimate of the delay map. 0 prices every arc at the target
         /// gain `map.gain`. With n above 0 the map covers each module at the gain, then n times
@@ -240,9 +240,9 @@ sc_api::knobs! {
         /// The target estimated cost of a window, in units where a window of 1000 gates costs
         /// 1000. Read when `logic_opt.windows` is on.
         window_cost: i64 = 20_000, range(100, 1_000_000_000), proposed, experimental, semantic;
-        /// The most rounds of windows: a cost cap, not a target. The rounds stop as soon as a round
-        /// gains less than `logic_opt.round_gain`; `SYN0214` says when the cap ended them while
-        /// they were still gaining. Read when `logic_opt.windows` is on.
+        /// The most rounds of windows: a cost cap, not a target. The rounds stop at the first
+        /// round that gains less than `logic_opt.round_gain`; `SYN0214` says when the cap
+        /// ended them while they were still gaining. Read when `logic_opt.windows` is on.
         rounds: i64 = 2, range(1, 8), proposed, experimental, semantic;
         /// A round that gains less than this share of the area before it ends the rounds. Read
         /// when `logic_opt.windows` is on.

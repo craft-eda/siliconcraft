@@ -278,7 +278,7 @@ fn of_owner(
 
 /// `design.find` of kind `hier_node`: one kind, no `under`. Without a name the nodes in tree order,
 /// with a glob the matches (the instance name or the module) in tree order, each with the
-/// ancestors not yet in the page, flagged `matched` false; `limit` counts matches. `after` is the
+/// ancestors missing from the page, flagged `matched` false; `limit` counts matches. `after` is the
 /// reference of the last match of the previous page; `count` counts the matches.
 ///
 /// # Errors
@@ -472,7 +472,7 @@ pub(super) fn find(
             cut: false,
         });
     }
-    // The first matches of every parent in tree order, each with the ancestors not yet in the page;
+    // The first matches of every parent in tree order, each with the ancestors missing from the page;
     // the last of a parent that has more says how many.
     let seq = &m.eligible;
     let start = after.map_or(Ok(0), |a| from(seq, a))?;

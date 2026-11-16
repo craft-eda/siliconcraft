@@ -199,8 +199,8 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: TIL0122,
         summary: "via enclosures are not on the layers next to the cut",
-        explanation: "These via rectangles lie on a layer that is not the layer just below or \
-                      just above the cut layer of their via. They are kept as an enclosure \
+        explanation: "These via rectangles lie on a layer that is not the layer directly below or \
+                      directly above the cut layer of their via. They are kept as an enclosure \
                       below or above, by the side of the cut they lie on. The message gives \
                       their number. Severity: note.",
     },

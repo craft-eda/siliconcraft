@@ -69,7 +69,7 @@ pub const CODES: &[CodeInfo] = &[
         summary: "hang guard reached",
         explanation: "The worker ran longer than the `worker.hang_guard` knob allows, so it \
                       was killed and the step failed. The guard measures wall-clock time and \
-                      never changes a result. Raise the knob if the job is just slow. The job \
+                      never changes a result. Raise the knob if the job is slow. The job \
                       directory is kept. Severity: error.",
     },
     CodeInfo {

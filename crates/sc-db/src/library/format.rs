@@ -16,7 +16,7 @@ use super::model::{
     MasterPin, Nldm, PinDirection, PinThresholds, SeqKind, Sequential, Shape, Table, Thresholds,
 };
 
-/// The format version. The format is not yet stable and stays at 1.
+/// The format version. The format is not stable and stays at 1.
 pub const FORMAT_VERSION: u32 = 1;
 
 /// The file magic.

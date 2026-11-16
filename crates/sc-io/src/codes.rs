@@ -1268,7 +1268,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEF0215,
         summary: "DEF 6.0 pin keeps the absolute shape only",
-        explanation: "In DEF 6.0 a placed pin is given by its absolute shape, with no point and no orientation. The pin has an orientation other than N or a shape that does not start at (0, 0), so the reader will split it differently: the absolute shape is kept, the point, the orientation and the relative shape are not. One note, with a count. Severity: note.",
+        explanation: "In DEF 6.0 a placed pin is given by its absolute shape, with no point and no orientation. The pin has an orientation other than N or a shape that does not start at (0, 0), so the reader splits it differently: the absolute shape is kept, the point, the orientation and the relative shape are not. One note, with a count. Severity: note.",
     },
     CodeInfo {
         code: DEF0216,

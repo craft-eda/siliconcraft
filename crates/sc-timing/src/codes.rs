@@ -247,7 +247,7 @@ pub const UNCONSTRAINED: Code = Code::note("TIM0501");
 pub const CHECK_KIND_MISSING: Code = Code::note("TIM0503");
 /// An input delay is dropped because its driving cell has no table for the edge.
 pub const INPUT_DELAY_DROPPED: Code = Code::warning("TIM0504");
-/// Two clocks have a very long common period, so their edges meet at a very small spacing.
+/// Two clocks have a long common period, so their edges meet at a small spacing.
 pub const COMMON_PERIOD_LONG: Code = Code::note("TIM0506");
 /// Endpoints with a capture clock that no launch reaches have no slack.
 pub const NO_LAUNCH: Code = Code::note("TIM0505");
@@ -1189,7 +1189,7 @@ pub const CODES: &[CodeInfo] = &[
         summary: "clock pair relation cannot be exact",
         explanation: "The setup and hold relation of two clocks is computed on the finest \
                       fraction of a femtosecond that either clock is held in. For this pair \
-                      the times on that fraction do not fit 128 bits, for example a very long \
+                      the times on that fraction do not fit 128 bits, for example a long \
                       period against a clock multiplied many times, so the relation cannot \
                       be exact and the timer stops. The message names the two clocks. \
                       Severity: error.",
@@ -1214,10 +1214,10 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: COMMON_PERIOD_LONG,
-        summary: "clocks with a very long common period",
+        summary: "clocks with a long common period",
         explanation: "The least common period of these two clocks is more than 1000 times the \
                       larger of their periods (a factor that is ours and proposed), so the \
-                      closest launch and capture edges of the pair are very near and every \
+                      closest launch and capture edges of the pair are near and every \
                       path between the clocks is checked against that small spacing. The \
                       message names the clocks, the common period and the spacing. Check that \
                       the periods are meant, or declare the clocks asynchronous. Severity: \

@@ -18,7 +18,7 @@ Every colour and fill pattern of the layout canvas comes from one token set, `vi
 
 Colour method: OKLCH from the Oklab space [@oklab] with the gamut reduction of CSS Color 4 [@css-color-4]. Colour-vision deficiency is simulated with the matrices of [@machado-cvd-2009] at full severity, on linear RGB; distances are Euclidean in OKLab.
 
-Smallest OKLab distance between neighbouring metals of the generated ramp, both themes (a difference of about 0.02 is just noticeable; a test asserts at least 0.04 for 6, 10 and 16 metals, under both deficiencies and for normal vision):
+Smallest OKLab distance between neighbouring metals of the generated ramp, both themes (a difference of about 0.02 is barely visible; a test asserts at least 0.04 for 6, 10 and 16 metals, under both deficiencies and for normal vision):
 
 | Metals | Normal vision | Protanopia | Deuteranopia |
 | --- | --- | --- | --- |

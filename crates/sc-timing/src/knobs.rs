@@ -147,7 +147,7 @@ sc_api::knobs! {
         /// the technology file, both included, the way a physical flow names the routing
         /// layers of signal nets. None uses every routing layer. The unit resistance and
         /// capacitance are the mean over the layers in use. Proposed; the correlation against
-        /// the reference timer cannot tell which layers the routes will use, see the design
+        /// the reference timer cannot tell which layers the routes use, see the design
         /// page.
         signal_layer_range: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
         /// The same for the nets of the clock network that have a wire model (the analogue of

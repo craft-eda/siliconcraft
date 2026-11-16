@@ -263,7 +263,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BIT0401,
         summary: "returned job shape does not match",
-        explanation: "A job is spliced back only when the returned AIG has as many inputs and outputs as the job lists, no latch, bad state, constraint, justice or fairness item, no cycle among its ANDs and every literal it uses defined, and when it returns, for an output literal that is a cut point, that very literal, because the splice connects its inputs and outputs to the job's by position and never rewires a cut point. Severity: error.",
+        explanation: "A job is spliced back only when the returned AIG has as many inputs and outputs as the job lists, no latch, bad state, constraint, justice or fairness item, no cycle among its ANDs and every literal it uses defined, and when it returns, for an output literal that is a cut point, that same literal, because the splice connects its inputs and outputs to the job's by position and never rewires a cut point. Severity: error.",
     },
     CodeInfo {
         code: BIT0402,

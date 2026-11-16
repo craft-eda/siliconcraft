@@ -11,7 +11,7 @@ The search finds traces; the trace check decides. A trace that the search return
 
 | Result | Meaning |
 |---|---|
-| `Trace` | The target holds in the last step of the trace. Not yet confirmed. |
+| `Trace` | The target holds in the last step of the trace. Unconfirmed. |
 | `NoneUpTo(n)` | The target holds in none of the frames 0 to `n`. This proves nothing about deeper frames. |
 | `Stopped(reason)` | The conflict limit, the work limit or the wall-clock hang guard was used, or the job was cancelled. |
 

@@ -1316,7 +1316,7 @@ pub fn check_node_reads_async_reset_output(rules: &Rules) -> Res {
 }
 
 /// The verifier takes a register as a cut. A reset that is computed from the output of its own
-/// register is a loop: the output shows the reset value as soon as the reset is active.
+/// register is a loop: the output shows the reset value while the reset is active.
 pub fn check_async_reset_loop_is_eqv0322(rules: &Rules) -> Res {
     let mut b = B::new("top");
     let clk = b.input("clk", 1);

@@ -184,7 +184,7 @@ pub fn build(inputs: &LibInputs, tool_version: &str) -> Result<Built, Vec<Diagno
 ///
 /// The input hash is the build cache key. It covers the input bytes in the order Liberty,
 /// technology LEF, cell LEFs sorted by digest, then the fit knobs and `tool_version`. The
-/// format version is 1 and the format is not yet stable, so there is no manual algorithm
+/// format version is 1 and the format is not stable, so there is no manual algorithm
 /// version: callers pass a build id (crate version, git commit and whether the tree is dirty)
 /// and any code change gives a new hash. Paths only go to the metadata block.
 ///

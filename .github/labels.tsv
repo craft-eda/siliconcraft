@@ -53,7 +53,7 @@ S-waiting-on-review	d3dddd	Status: waiting on review
 S-waiting-on-author	d3dddd	Status: pull request waiting on its author
 S-ready-for-agent	d3dddd	Status: fully specified, ready for an agent
 S-ready-for-human	d3dddd	Status: needs human implementation
-S-wontfix	d3dddd	Status: will not be actioned
+S-wontfix	d3dddd	Status: not to be actioned
 needs-triage	f28907	Needs evaluation by a maintainer
 needs-info	f28907	Waiting on the reporter for more information
 regression	e4008a	Result or performance got worse than before

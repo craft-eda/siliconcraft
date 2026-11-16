@@ -32,7 +32,7 @@ bytes), the lib-build knob bytes (length, bytes) and the tool build id (length, 
 inputs are the Liberty file, the technology LEF and the cell LEF files; the cell LEF files are
 sorted by their blake3 digest, so their order does not matter. Paths are never hashed. The
 caller supplies the build id: the crate version, the git commit and a dirty flag. The format
-version is 1 and the format is not yet stable, so there is no manual algorithm version; any
+version is 1 and the format is not stable, so there is no manual algorithm version; any
 change to the tool gives a new input hash.
 
 The identity of a library is its body digest: the blake3 of the body bytes, stored in the
@@ -43,7 +43,7 @@ identity and caching" gives the reasons.
 
 # Format version
 
-The format version is 1; the format is not yet stable. `FORMAT_VERSION` stays at 1 and a
+The format version is 1; the format is not stable. `FORMAT_VERSION` stays at 1 and a
 format change updates the golden files. A file written in another layout still passes the
 version check; its body matches its hash but does not decode, which is `SCL0011` (rebuild it
 with `sc lib build`).
