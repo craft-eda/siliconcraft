@@ -48,8 +48,8 @@
 //! them are written again here in reduced form, because `synth.rs` keeps them private to its
 //! own module. The step list itself (paths and commands) is the one piece that must read the
 //! same as `synth.rs`'s `BACK_STEPS` in full buffering mode, since the whole point is to continue
-//! the same synthesis flow into placement; `synth.inline` is in both, so `hier.mode` (flat by default; `--set hier.mode=keep` for the
-//! modules) decides in either flow, and `synth.check` reads a flat golden of a flat netlist.
+//! the same synthesis flow into placement; `synth.inline` is in both (`hier.mode` is flat), and `synth.check` reads a flat golden of a
+//! flat netlist.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;

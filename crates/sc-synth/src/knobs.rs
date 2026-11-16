@@ -76,7 +76,8 @@ sc_api::knobs! {
     pub struct HierKnobs in "hier" {
         /// What happens to the module hierarchy: `flat` (the default) makes one body of the
         /// design (`synth.inline`) before the logic optimisation, which then runs with
-        /// `logic_opt.windows` on; `keep` leaves every module as it is.
+        /// `logic_opt.windows` on; `keep` leaves every module as it is and is not supported at
+        /// present: use `flat`.
         mode: String = "flat", one_of("keep", "flat"), proposed, experimental, semantic;
     }
 }

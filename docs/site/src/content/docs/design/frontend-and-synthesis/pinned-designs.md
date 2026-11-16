@@ -56,21 +56,21 @@ On the FIFO both timers read the full SDC, so no path between the two asynchrono
 
 ### Our synthesis flow
 
-`cargo xtask bench synth-area --design ibex-small --design cdc-fifo-gray` (`nix develop .#synth`) runs our own flow on the `frontend` entry of each design: `lib.load`, `rtl.read`, `synth.elaborate`, `synth.lower`, `synth.logic_opt`, `io.read_sdc`, `synth.map`, `synth.insert_ties`, `design.uniquify`, `timing.drc`, `opt.buffer`, `timing.drc`, `synth.check`, `io.write_verilog`, `design.flatten`, `timing.report` (`timing.wire = none`, both delay modes), `floorplan.init`, `place.global`, `place.legalize`, `place.detailed` and `place.check` (`require = legal`), from `bench/flows/synth-area.toml`. The flow sets `hier.mode = keep` itself (a flow-wide knob), because it has no `synth.inline` step: the netlist keeps its modules, so `synth.check` and `opt.buffer` work per module, and `sc run` of the file does the same by hand. `synth.dont_use` is the `dont_use` list of the library entry of `bench/reference/synth.toml`, and `opt.buffers`, `synth.wire.site`, `synth.wire.io_layers_horizontal` and `synth.wire.io_layers_vertical` are its `buffers`, `site`, `io_layers_horizontal` and `io_layers_vertical`. The flow runs twice and the netlists must be byte-identical (they are). The netlist is then checked against the RTL by the sign-off (rIC3, [Equivalence](/design/frontend-and-synthesis/equivalence/)), and the command exits non-zero unless the placement is legal and every output is proved. Area has no gate and the flow has no delay target.
+`cargo xtask bench synth-area --design ibex-small --design cdc-fifo-gray` (`nix develop .#synth`) runs our own flow on the `frontend` entry of each design: `lib.load`, `rtl.read`, `synth.elaborate`, `synth.lower`, `synth.remove_unread`, `synth.inline`, `synth.remove_unread` (`flat_only`), `synth.logic_opt`, `io.read_sdc`, `synth.map`, `synth.insert_ties`, `design.uniquify`, `timing.drc`, `opt.buffer`, `timing.drc`, `synth.check`, `io.write_verilog`, `design.flatten`, `timing.report` (`timing.wire = none`, both delay modes), `floorplan.init`, `place.global`, `place.legalize`, `place.detailed` and `place.check` (`require = legal`), from `bench/flows/synth-area.toml`. The flow is flat: `synth.inline` and the flat `synth.remove_unread` (`sweep_flat`) follow the first sweep, so `opt.buffer`, `synth.check` and the placement see one module, as in the corpus flow. `synth.dont_use` is the `dont_use` list of the library entry of `bench/reference/synth.toml`, and `opt.buffers`, `synth.wire.site`, `synth.wire.io_layers_horizontal` and `synth.wire.io_layers_vertical` are its `buffers`, `site`, `io_layers_horizontal` and `io_layers_vertical`. The flow runs twice and the netlists must be byte-identical (they are). The netlist is then checked against the RTL by the sign-off (rIC3, [Equivalence](/design/frontend-and-synthesis/equivalence/)), and the command exits non-zero unless the placement is legal and every output is proved. Area has no gate and the flow has no delay target.
 
 | Design | Cells | Flip-flops | Clock gates | Area (um^2) | Reference area (um^2) | Flow time (s) |
 | --- | --- | --- | --- | --- | --- | --- |
 | `ibex-small` | 17357 | 2093 | 1 | 134871.852800 | 123990.166400 | 78 |
-| `cdc-fifo-gray` | 444 | 106 | 0 | 4539.353600 | 4638.198400 | 0.5 |
+| `cdc-fifo-gray` | 444 | 106 | 0 | 4399.219200 | 4638.198400 | 0.5 |
 
-Cells, flip-flops, clock gates and area are those of the design with every module instance counted (a module instantiated twice counts twice; the netlist keeps its modules, and the reference netlist is flat); the reference columns are `bench/reference/synth-area.toml`. The flow time is that of `lower` to the timing report. Timing of our netlist, no wires, same columns as the table above (`sc` only):
+Cells, flip-flops, clock gates and area are those of the design with every module instance counted (a module instantiated twice counts twice; the reference netlist is flat); the reference columns are `bench/reference/synth-area.toml`. The flow time is that of `lower` to the timing report. Timing of our netlist, no wires, same columns as the table above (`sc` only):
 
 | Design | Mode | Setup worst | Setup TNS | Violators | Hold worst | Endpoints | Timed setup / hold |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `ibex-small` | `sc` correlate | -13.9821 | -19181.7912 | 1992 | 0.3096 | 2522 | 2353 / 2353 |
 | `ibex-small` | `sc` estimate | 5.0063 | 0.0000 | 0 | 0.3126 | 2522 | 2353 / 2353 |
-| `cdc-fifo-gray` | `sc` correlate | -1.1485 | -22.8862 | 77 | 0.3312 | 116 | 108 / 108 |
-| `cdc-fifo-gray` | `sc` estimate | 0.2395 | 0.0000 | 0 | 0.3337 | 116 | 108 / 108 |
+| `cdc-fifo-gray` | `sc` correlate | -1.5513 | -30.8705 | 77 | 0.3312 | 116 | 108 / 108 |
+| `cdc-fifo-gray` | `sc` estimate | 0.0854 | 0.0000 | 0 | 0.3337 | 116 | 108 / 108 |
 
 The clock reaches the flops through the library clock gate of Ibex (2353 timed setup endpoints, not 102), and the FIFO times both clocks (108 timed endpoints, the 8 first synchroniser flops are reached only by the other clock). The Ibex netlist has 142 flip-flops more than the reference and 129 fewer timed setup endpoints than its 2482; 169 endpoints are reached only from constant nets (the reference netlist has 171).
 

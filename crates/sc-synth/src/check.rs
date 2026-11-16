@@ -421,7 +421,7 @@ fn check_golden_mode(
                 SYN1117,
                 format!(
                     "synth.check: hier.mode = flat compares one module, but the netlist has {live} \
-                     modules: run `synth.inline` before the check or set `hier.mode = \"keep\"`"
+                     modules: run `synth.inline` before the check"
                 ),
             )]);
         }

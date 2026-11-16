@@ -1291,6 +1291,6 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1117,
         summary: "the netlist under flat synthesis has more than one module at the check",
-        explanation: "With `hier.mode = flat` `synth.check` copies the golden side into one module and compares it with the netlist. The netlist still has several modules (the flow has no `synth.inline` step before the check), so the modules cannot be paired and the comparison would report lost registers. The message names the module count. Run `synth.inline` before the check or set `hier.mode = \"keep\"`. Severity: error.",
+        explanation: "With `hier.mode = flat` `synth.check` copies the golden side into one module and compares it with the netlist. The netlist still has several modules (the flow has no `synth.inline` step before the check; keeping modules is not supported at present), so the modules cannot be paired and the comparison would report lost registers. The message names the module count. Run `synth.inline` before the check. Severity: error.",
     },
 ];

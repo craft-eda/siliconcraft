@@ -467,6 +467,12 @@ impl Ours {
             ),
             ("lower", "synth.lower", serde_json::json!({})),
             ("sweep", "synth.remove_unread", serde_json::json!({})),
+            ("inline", "synth.inline", serde_json::json!({})),
+            (
+                "sweep_flat",
+                "synth.remove_unread",
+                serde_json::json!({"flat_only": true}),
+            ),
             ("opt", "synth.logic_opt", serde_json::json!({})),
             ("map", "synth.map", serde_json::json!({})),
             ("ties", "synth.insert_ties", serde_json::json!({})),
@@ -477,8 +483,7 @@ impl Ours {
                 serde_json::json!({"out": "netlist.v", "hierarchy": "stored"}),
             ),
         ];
-        // No `synth.inline` step: the netlist keeps its modules, so the check pairs them.
-        let mut text = String::from("[knobs]\n\"hier.mode\" = \"keep\"\n\n");
+        let mut text = String::new();
         for (path, command, params) in steps {
             text += &step_text(path, command, &params)?;
             text.push('\n');
