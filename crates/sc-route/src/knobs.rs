@@ -217,89 +217,10 @@ sc_api::knobs! {
         /// of the iteration. It keeps two extra search states on a node and costs search time (1.1 to 1.3 times the CPU).
         /// Proposed: our own choice.
         gap_hops: bool = true, any, proposed, experimental, semantic;
-        /// The most iterations of the repair after the first pass; 0 runs the first pass only.
-        /// The repair stops earlier on a clean state or when its count stops falling.
-        iterations: i64 = 64, range(0, 10_000), literature("the reference detailed router runs up to 64 iterations by default"), experimental, semantic;
-        /// The iterations without fewer violations than the best state before the search stops
-        /// (with `endgame` on, before it switches to the end game), also the span of the stall
-        /// test. Proposed: our own value.
-        patience: i64 = 3, range(1, 10_000), proposed, experimental, semantic;
-        /// The search stops (with `endgame` on, switches to the end game) when the fewest
-        /// violations fell by less than this share of themselves over the last `patience`
-        /// iterations. Proposed: our own value.
-        stall_fraction: f64 = 0.05, range(0.0, 1.0), proposed, experimental, semantic;
-        /// The side of a repair window in GCells.
-        repair_window: i64 = 7, range(1, 1000), literature("Kahng, Wang and Xu, IEEE TCAD 2021: clips of 7 by 7 GCells"), experimental, semantic;
-        /// The GCells a repair search may go beyond the box of its terminals, inside its window,
-        /// plus the level of the window. Proposed: our own value.
-        repair_margin: i64 = 1, range(0, 1000), proposed, experimental, semantic;
-        /// The most times a net of a repair window is ripped up and routed again. The published value
-        /// is used in every iteration; the published first iteration uses 1.
-        inner: i64 = 4, range(1, 1000), literature("tritonroute21, p. 9: maxIter 4 per net from the second outer iteration"), experimental, semantic;
-        /// The most times a piece of a first-pass window is ripped up and routed again after the
-        /// window's check (the limit of the loop, apart from `inner`); 0 leaves the first pass
-        /// without a check. The published first iteration uses 1; the default is 0 because the
-        /// loop costs several times the first pass (see the design page).
-        first_inner: i64 = 0, range(0, 1000), proposed, experimental, semantic;
-        /// The iterations a violation stays before its window grows by half a side and rips the
-        /// nets next to the violation too. Proposed: our own value.
-        stuck: i64 = 3, range(1, 10_000), proposed, experimental, semantic;
-        /// The start price of a short over its place, in pitches. Proposed: our own value.
-        marker_short: i64 = 32, range(0, 100_000), proposed, experimental, semantic;
-        /// The start price of a spacing violation over its place. Proposed: our own value.
-        marker_spacing: i64 = 16, range(0, 100_000), proposed, experimental, semantic;
-        /// The start price of a line-end or corner violation over its place. Proposed: our own
-        /// value.
-        marker_end: i64 = 16, range(0, 100_000), proposed, experimental, semantic;
-        /// The start price of a violation of one shape (area, step, width, enclosure) over its
-        /// place. Proposed: our own value.
-        marker_shape: i64 = 8, range(0, 100_000), proposed, experimental, semantic;
-        /// The factor per iteration of the short prices: the marker and `short_cost`. Proposed:
-        /// our own value.
-        growth_short: f64 = 1.25, range(1.0, 16.0), proposed, experimental, semantic;
-        /// The factor per iteration of the spacing prices: the marker and `spacing_cost`.
-        /// Proposed: our own value.
-        growth_spacing: f64 = 1.25, range(1.0, 16.0), proposed, experimental, semantic;
-        /// The factor per iteration of the line-end and corner marker price. Proposed: our own
-        /// value.
-        growth_end: f64 = 1.25, range(1.0, 16.0), proposed, experimental, semantic;
-        /// The factor per iteration of the one-shape marker price. Proposed: our own value.
-        growth_shape: f64 = 1.25, range(1.0, 16.0), proposed, experimental, semantic;
-        /// The history a violation adds to its place every iteration it is there, in pitches
-        /// (the history term of PathFinder; it never decays). Proposed: our own value.
-        history_step: i64 = 8, range(0, 100_000), proposed, experimental, semantic;
-        /// Switch the repair to its end game when the count stalls: clips of
-        /// `endgame_window` GCells centred on the clusters of violations, every net with metal
-        /// in a clip ripped with the access points of its pins free, every reroute kept up to
-        /// `endgame_inner` tries per net, the marker prices decaying by `marker_decay`, and the
-        /// clip's best state returned. The first stall switches, only the fade of the end game stops.
-        endgame: bool = true, any, literature("Kahng, Wang and Xu, IEEE TCAD 2022, Alg. 11 and 12: every reroute kept, marker cost decay"), experimental, semantic;
-        /// The iterations the count is compared over for the switch to the end game.
-        /// Proposed: our own value.
-        endgame_patience: i64 = 2, range(1, 10_000), proposed, experimental, semantic;
-        /// The switch to the end game comes when the fewest violations fell by less than this
-        /// share of themselves over the last `endgame_patience` iterations. Proposed: our own
-        /// value.
-        endgame_fraction: f64 = 0.10, range(0.0, 1.0), proposed, experimental, semantic;
-        /// The side of an end-game clip in GCells: a cluster of violations wider than this is cut into
-        /// clips. Proposed: our own value.
-        endgame_window: i64 = 5, range(1, 1000), proposed, experimental, semantic;
-        /// The most times a net of an end-game clip is ripped up and routed again. Proposed: our own value.
-        endgame_inner: i64 = 8, range(1, 1000), proposed, experimental, semantic;
-        /// The cost of a conflict with a shape that is no net in an end-game clip (an obstruction, a
-        /// blockage, a pin no net owns), as a multiple of the cost of a conflict with a net
-        /// (`ggFixedShapeCost_` against `ggDRCCost_` in the reference, 10 in the first of its rounds
-        /// that rip the nets near a marker, up to 100 later). The metal of a net outside the clip
-        /// costs the price of a net. 1 prices them alike. Default: the first round's value.
-        endgame_fixed: i64 = 10, range(1, 1000), literature("openroad-drt-dr"), stable, semantic;
-        /// The end game stops when its fewest violations fell by less than `endgame_fade` of
-        /// themselves over the last `endgame_rounds` iterations (the gradient has faded). Proposed:
-        /// our own value.
-        endgame_rounds: i64 = 4, range(1, 10_000), proposed, experimental, semantic;
-        /// The share the end game's fewest violations must fall by over `endgame_rounds`
-        /// iterations. Proposed: our own value.
-        endgame_fade: f64 = 0.02, range(0.0, 1.0), proposed, experimental, semantic;
-        /// The factor the marker prices of an end-game clip take after every reroute.
-        marker_decay: f64 = 0.95, range(0.0, 1.0), literature("Kahng, Wang and Xu, IEEE TCAD 2022, Alg. 12"), experimental, semantic;
+        /// The last row of the table of the repair that runs (the repair after the first pass
+        /// reads rows 1 to 64, one per iteration); 0 runs the first pass only. The repair stops
+        /// earlier on a clean state. The level `run.effort` sets the last row unless this knob was
+        /// given a value.
+        iterations: i64 = 64, range(0, 64), literature("openroad-drt-dr"), experimental, semantic;
     }
 }

@@ -45,7 +45,7 @@ pub(super) const MANY: u32 = u32::MAX - 1;
 /// every net and is priced with the fixed factor. Merged with anything it stays `FIXED`.
 pub(super) const FIXED: u32 = u32::MAX - 3;
 
-/// A mark for the metal of a net that is no member of an end-game clip: it costs the routed
+/// A mark for the metal of a net that is no member of a repair clip: it costs the routed
 /// price, like the metal of a member, but no violation names it and it is never routed again
 /// there. Two nets that meet in a mark make it `MANY`.
 pub(super) const HELD: u32 = u32::MAX - 2;

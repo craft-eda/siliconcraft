@@ -347,14 +347,13 @@ const DROUTE_PHASES: &[&str] = &[
     "swap_access",
     "repair_build",
     "check",
+    "clips",
     "claim",
+    "cut",
     "rip",
     "edit",
     "repair",
     "best",
-    "compact",
-    "rebuild",
-    "clips",
     "tidy",
 ];
 
@@ -402,7 +401,14 @@ fn detailed_route_records_its_phases() {
         let _s = ctx.env.live.step_span().entered();
         crate::timing_driven::run(&reg, "route.detailed", &mut ctx, serde_json::json!({})).unwrap();
     });
-    let paths: Vec<&str> = r.phases.iter().map(|p| p.path.as_str()).collect();
+    // `compact` and `rebuild` open when the edits of the repair leave enough dead shapes; whether
+    // they do depends on the routes, so they are not compared.
+    let paths: Vec<&str> = r
+        .phases
+        .iter()
+        .map(|p| p.path.as_str())
+        .filter(|p| !["compact", "rebuild"].contains(p))
+        .collect();
     assert_eq!(paths, DROUTE_PHASES, "{:?}", r.phases);
     for p in &r.phases {
         assert_eq!(p.step, "droute");

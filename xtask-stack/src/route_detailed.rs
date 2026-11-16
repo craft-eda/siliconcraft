@@ -158,13 +158,16 @@ fn our_iterations(mx: &[crate::place::ispd::Row]) -> String {
         "vias",
         "windows",
         "colours",
-        "escalated",
         "ripped",
-        "failed",
-        "kept",
+        "failed_searches",
+        "refused_work",
+        "clips_run",
+        "refused",
+        "pops",
+        "busy_ns",
     ];
     let mut out = String::from(
-        "side\titeration\tviolations\twire_um\tvias\twindows\tcolours\tescalated\tripped\tfailed\tkept\trules\n",
+        "side\titeration\tviolations\twire_um\tvias\twindows\tcolours\tripped\tfailed\trefused\tpops\trules\n",
     );
     for (i, m) in by {
         let get = |k: &str| m.get(k).copied().unwrap_or(0.0);
@@ -181,10 +184,10 @@ fn our_iterations(mx: &[crate::place::ispd::Row]) -> String {
             get("vias"),
             get("windows"),
             get("colours"),
-            get("escalated"),
             get("ripped"),
-            get("failed"),
-            get("kept"),
+            get("failed_searches"),
+            get("refused"),
+            get("pops"),
             rules.join(" "),
         );
     }

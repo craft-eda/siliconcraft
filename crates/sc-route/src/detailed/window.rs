@@ -53,6 +53,10 @@ const SOURCE_SLACK: u64 = 8;
 /// grows with this count.
 const FULL_AIMS: usize = 8;
 
+/// The units of `Prices::fixed`: a conflict with a shape that is no net costs `fixed / FIXED_ONE`
+/// times the price of a conflict with the metal of a net.
+pub(super) const FIXED_ONE: u64 = 64;
+
 /// The prices of a search, in cost units.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Prices {
@@ -61,8 +65,8 @@ pub(super) struct Prices {
     pub space: u64,
     pub gap: u64,
     /// The factor of every conflict with an owner that is no net (`FIXED`: an obstruction, a
-    /// blockage, a pin no net owns; connected pins and supply wiring belong to a net): 1 outside the end game (`ggFixedShapeCost_` against
-    /// `ggDRCCost_` in the reference).
+    /// blockage, a pin no net owns; connected pins and supply wiring belong to a net), in
+    /// units of `FIXED_ONE` (`ggFixedShapeCost_` against `ggDRCCost_` in the reference).
     pub fixed: u64,
     /// The price of a notch inside a path (`gap_hops`): twice the price of a spacing violation,
     /// as an edge that breaks a forbidden length costs twice the rule price.
@@ -74,6 +78,18 @@ pub(super) struct Prices {
     pub across: u64,
     /// The price of ending a pin at a point other than the preferred one.
     pub access: u64,
+    /// The cost form of the reference router: a step costs its length times one plus the
+    /// multiples below for the flags it meets (`drc`: the metal of a net, `fixed_mult`: a shape
+    /// that is no net, `marker`: a marker), and `short`, `space` and `fixed` stay for the pads
+    /// of access points. False: the first pass, whose conflicts cost a flat price per step and
+    /// whose marker costs `marker` flat.
+    pub per_length: bool,
+    /// With `per_length`: the multiple of the length for a conflict with the metal of a net.
+    pub drc: u64,
+    /// With `per_length`: the multiple of the length for a marker; else its flat price.
+    pub marker: u64,
+    /// With `per_length`: the multiple of the length for a conflict with a shape that is no net.
+    pub fixed_mult: u64,
 }
 
 impl Prices {
@@ -92,12 +108,16 @@ impl Prices {
             short: u64::from(o.short_cost) * 16,
             space: u64::from(o.spacing_cost) * 16,
             gap: u64::from(o.gap_cost) * 16,
-            fixed: 1,
+            fixed: FIXED_ONE,
             hop: Prices::hop_of(u64::from(o.spacing_cost) * 16),
             min_area: u64::from(o.min_area_cost) * 16,
             outside: u64::from(o.outside_guide),
             across: u64::from(o.wrong_way_factor),
             access: u64::from(o.access_cost) * 16,
+            per_length: false,
+            drc: 0,
+            marker: 0,
+            fixed_mult: 0,
         }
     }
 }
@@ -135,7 +155,7 @@ pub(super) struct WindowOut {
     pub queue_changed: u64,
     /// The most times one piece was routed in the loop.
     pub queue_most_tries: u32,
-    /// The pins that ended at a point other than the preferred one, in piece order.
+    /// The pins that ended at a point other than the preferred one, in the order the pieces were routed.
     pub chosen: Vec<Pick>,
     /// Alternative points offered, and left out.
     pub alt_points: u64,
@@ -941,6 +961,31 @@ impl NetView<'_> {
         fixed_cost(m, self.me, price, self.prices.fixed)
     }
 
+    /// What the marks and the markers at a site add to a step of base cost `base` (its length, or
+    /// the price of a via): in the cost form of the reference, `base` times the multiples of the
+    /// flags (the metal of a net, a shape that is no net, a marker); in the first pass the flat
+    /// prices of the short and the spacing mark and of the marker.
+    #[inline]
+    fn site(&self, base: u64, short: u32, space: u32, marker: u64) -> u64 {
+        let p = &self.prices;
+        if !p.per_length {
+            let m = if marker > 0 { p.marker } else { 0 };
+            return self.conflict(short, p.short) + self.conflict(space, p.space) + m;
+        }
+        let routed = |m: u32| m != EMPTY && m != self.me && m != FIXED;
+        let mut mult = 0;
+        if routed(short) || routed(space) {
+            mult += p.drc;
+        }
+        if short == FIXED || space == FIXED {
+            mult += p.fixed_mult;
+        }
+        if marker > 0 {
+            mult += p.marker;
+        }
+        base * mult
+    }
+
     /// The price of a via site that is forbidden (a planar access point off the tracks): a short,
     /// at the routed price, as it is no conflict with a shape.
     #[inline]
@@ -1156,15 +1201,19 @@ impl SearchGraph for NetView<'_> {
                     let len = (g.coords[to_c as usize] - g.coords[c as usize]).abs();
                     let pc = g.pos_coord[to_c as usize];
                     let mut cost = (pc - p).unsigned_abs();
+                    let base = cost;
                     if g.off_track[i as usize] {
                         cost += cost * self.prices.across;
                     }
                     if !self.guide[gbase + usize::from(g.cell_coord[to_c as usize]) * gstride] {
                         cost += cost * self.prices.outside;
                     }
-                    cost += self.conflict(marks.wire_short[mark], self.prices.short);
-                    cost += self.conflict(marks.wire_space[mark], self.prices.space);
-                    cost += self.extra.wire(mark);
+                    cost += self.site(
+                        base,
+                        marks.wire_short[mark],
+                        marks.wire_space[mark],
+                        self.extra.wire(mark),
+                    );
                     // A via arrived here and the wire leaves: the pad ends the metal behind.
                     cost += self.pad_end(node, cls, Leave::Wire($up));
                     // A layer without a minimum-area state has none to count.
@@ -1208,14 +1257,17 @@ impl SearchGraph for NetView<'_> {
                     if !self.g.via_ok(node) {
                         cost += self.blocked_via();
                     }
-                    cost += self.conflict(marks.via_short[node], self.prices.short);
-                    cost += self.conflict(marks.via_space[node], self.prices.space);
+                    cost += self.site(
+                        self.prices.via,
+                        marks.via_short[node],
+                        marks.via_space[node],
+                        self.extra.via(node),
+                    );
                     cost += self.gap(marks.via_gap[node]);
                     cost += self.cut_pair(marks.cut_at(node));
                     cost += run
                         .as_ref()
                         .map_or(0, |r| self.hop(l, r, Some(Second::Via(l + 1))));
-                    cost += self.extra.via(node);
                     cost += self.pad_end(node, cls, Leave::Via(true));
                     if !self.in_guide(l + 1, j, d) {
                         cost += self.prices.via;
@@ -1242,14 +1294,17 @@ impl SearchGraph for NetView<'_> {
                     if !self.g.via_ok(site) {
                         cost += self.blocked_via();
                     }
-                    cost += self.conflict(marks.via_short[site], self.prices.short);
-                    cost += self.conflict(marks.via_space[site], self.prices.space);
+                    cost += self.site(
+                        self.prices.via,
+                        marks.via_short[site],
+                        marks.via_space[site],
+                        self.extra.via(site),
+                    );
                     cost += self.gap(marks.via_gap[site]);
                     cost += self.cut_pair(marks.cut_at(site));
                     cost += run
                         .as_ref()
                         .map_or(0, |r| self.hop(l, r, Some(Second::Via(l - 1))));
-                    cost += self.extra.via(site);
                     cost += self.pad_end(node, cls, Leave::Via(false));
                     if !self.in_guide(l - 1, j, d) {
                         cost += self.prices.via;
@@ -1282,10 +1337,13 @@ impl SearchGraph for NetView<'_> {
                 if !self.in_guide(l, j, c) {
                     cost += cost * self.prices.outside;
                 }
-                cost += self.conflict(wm.short[site], self.prices.short);
-                cost += self.conflict(wm.space[site], self.prices.space);
+                cost += self.site(
+                    len,
+                    wm.short[site],
+                    wm.space[site],
+                    self.extra.across(l, site),
+                );
                 cost += self.gap(wm.gap[site]);
-                cost += self.extra.across(l, site);
                 // A jog after a via or a pad ends the first pad against the wire it makes: the
                 // notch is priced here, and not again at the via that follows.
                 if let Some(r) = &run
@@ -1424,18 +1482,19 @@ pub(super) fn touches(a: Rect, b: Rect) -> bool {
 }
 
 /// Whether the same-net gap mark `m` may be metal of net `me`: its own, or a mark of several
-/// owners (`MANY`, `FIXED`). The metal of a net outside an end-game clip (`HELD`) is another net's.
+/// owners (`MANY`, `FIXED`). The metal of a net outside a repair clip (`HELD`) is another net's.
 fn reads_as_own(m: u32, me: u32) -> bool {
     m == me || m == MANY || m == FIXED
 }
 
 /// The price of a conflict with the mark `m` for net `me`: none for the net's own metal, `fixed`
-/// times `price` for a shape that is no net (`FIXED`), and `price` once for several nets (`MANY`).
+/// times `price` (in units of `FIXED_ONE`) for a shape that is no net (`FIXED`), and `price` once
+/// for several nets (`MANY`).
 fn fixed_cost(m: u32, me: u32, price: u64, fixed: u64) -> u64 {
     if m == EMPTY || m == me {
         0
     } else if m == FIXED {
-        price.saturating_mul(fixed)
+        price.saturating_mul(fixed) / FIXED_ONE
     } else {
         price
     }
@@ -1452,7 +1511,7 @@ fn owner_mark(o: Owner) -> u32 {
 /// Marks what the polygons of `engine` within `q` do to the graph: every maximal rectangle of a
 /// routing layer and of the cut layer above it, with its owner.
 ///
-/// With `movable` (net ids, sorted) a net that is not in it is `HELD`: the nets of an end-game
+/// With `movable` (net ids, sorted) a net that is not in it is `HELD`: the nets of a repair
 /// clip that cannot be routed again there cost the routed price and are never named. Owners that
 /// are no net (obstructions, blockages, pins no net owns) are `FIXED`. Connected pins and supply
 /// wiring are owned by a net, so they are that net's mark (`HELD` outside the movable nets).
@@ -1483,6 +1542,9 @@ pub(super) fn mark_engine(
 
 /// What a window reads besides its own pieces.
 pub(super) struct Context<'a> {
+    /// The shapes of the preferred vias that earlier windows released (sorted), which the engine
+    /// of the window and the queue of its pieces leave out.
+    pub released: &'a [Shape],
     /// The fixed shapes and the access vias.
     pub store: &'a Store,
     /// The local engine of the polygons around the window (`Store::local_engine(reach)`).
@@ -1582,7 +1644,6 @@ pub(super) fn route_window(
             }
         }
     }
-    let queue_on = options.first_inner > 0;
     let mut graph = WindowGraph::build(kit, w.rect, w.lo, size, &uses);
     if graph.too_large {
         // The split ended above the bound of a window: every net of it is reported as open.
@@ -1621,9 +1682,6 @@ pub(super) fn route_window(
                     price: vec![0],
                     ..Term::default()
                 };
-                if queue_on {
-                    fx.push((t.layer, t.at, Some(term_index), term.clone()));
-                }
                 // The other points of the pin: the route ends at the best of the set.
                 let alts = &cands[k][pi];
                 if !alts.is_empty() {
@@ -1651,6 +1709,7 @@ pub(super) fn route_window(
                 if !on_tracks(kit, t) && term.nodes.len() > 1 {
                     off_grid_alt += 1;
                 }
+                fx.push((t.layer, t.at, Some(term_index), term.clone()));
                 v.push(term);
             }
         }
@@ -1664,9 +1723,7 @@ pub(super) fn route_window(
                         price: vec![0],
                         ..Term::default()
                     };
-                    if queue_on {
-                        fx.push((l, at, None, term.clone()));
-                    }
+                    fx.push((l, at, None, term.clone()));
                     v.push(term);
                 }
                 continue;
@@ -1795,8 +1852,8 @@ pub(super) fn route_window(
     let states = out.states as usize;
     let mut search = Search::new(nodes, states, nl, size, options.margin as u16);
     let pops0 = search.work.pops;
-    let base = queue_on.then(|| graph.marks.clone());
-    let base_bytes = base.as_ref().map_or(0, super::graph::Marks::bytes);
+    let base = graph.marks.clone();
+    let base_bytes = base.bytes();
     let mut router = Router {
         kit,
         input,
@@ -1804,7 +1861,7 @@ pub(super) fn route_window(
         prices: Prices::of(options),
         rect: w.rect,
     };
-    let mut routes: Vec<PieceRoute> = Vec::with_capacity(pieces.len());
+    let mut routes: Vec<PieceRoute> = (0..pieces.len()).map(|_| PieceRoute::default()).collect();
     let none = Extra::default();
     // The access vias other pins took at points other than their preferred ones: this window's
     // and those of the earlier windows within reach.
@@ -1812,7 +1869,9 @@ pub(super) fn route_window(
     for c in cx.earlier.iter().flat_map(|e| e.chosen.iter()) {
         taken.push(input.nets[c.net as usize].id, c.at);
     }
-    for (k, p) in pieces.iter().enumerate() {
+    let mut first = super::repair::FirstPass::new(kit, input, w, pieces, &fixed_terms, cx);
+    for k in route_order(input, pieces, &terms) {
+        let p = &pieces[k];
         // The box of the piece and the window.
         let m = search.margin;
         let bx = Rect {
@@ -1825,7 +1884,7 @@ pub(super) fn route_window(
                 y: kit.ys[usize::from(p.hi.1.saturating_add(m).min(w.hi.1)) + 1],
             },
         };
-        routes.push(grow_tree(
+        routes[k] = grow_tree(
             &mut router,
             w.lo,
             p.net,
@@ -1839,28 +1898,21 @@ pub(super) fn route_window(
                 via_clean(cx, kit, input, net.id, &net.terminals[pin as usize], alt)
                     && !clashes(cx, kit, input, net.id, &taken, alt)
             },
-        ));
+        );
         let id = input.nets[p.net as usize].id;
-        if let Some(r) = routes.last() {
-            out.alt_rejected += r.rejected;
-            for &(pin, at) in &r.picked {
-                taken.push(id, at);
-                out.chosen.push(Pick {
-                    net: p.net,
-                    pin,
-                    at,
-                });
-            }
+        let r = &routes[k];
+        out.alt_rejected += r.rejected;
+        for &(pin, at) in &r.picked {
+            taken.push(id, at);
+            out.chosen.push(Pick {
+                net: p.net,
+                pin,
+                at,
+            });
         }
-    }
-    // The minimum area, then the output in the order of the pieces.
-    for (k, p) in pieces.iter().enumerate() {
+        // The minimum area, then the first route is checked among the others.
         let net = &input.nets[p.net as usize];
         let r = &mut routes[k];
-        if r.failed {
-            out.failed.push(p.net);
-        }
-        out.searches += r.searches;
         let mut fixed: Vec<(u8, Point)> = Vec::new();
         for &c in &p.crosses {
             if let Some(x) =
@@ -1878,6 +1930,23 @@ pub(super) fn route_window(
             &mut r.wires,
             &r.vias,
         );
+        if let Some(f) = first.as_mut() {
+            let mut vias = r.vias.clone();
+            for (_, t) in super::repair::piece_access(input, p.net, &terms[k], &r.picked) {
+                if let Some(v) = t.via {
+                    vias.push(RoutedVia { via: v, at: t.at });
+                }
+            }
+            f.routed(kit, input, k, &r.wires, &vias);
+        }
+    }
+    // The output in the order of the pieces.
+    for (k, p) in pieces.iter().enumerate() {
+        let r = &routes[k];
+        if r.failed {
+            out.failed.push(p.net);
+        }
+        out.searches += r.searches;
         out.cross.extend(r.cross.iter().copied());
         out.wires.extend_from_slice(&r.wires);
         out.vias.extend_from_slice(&r.vias);
@@ -1887,21 +1956,19 @@ pub(super) fn route_window(
     }
     out.cross.sort_unstable_by_key(|x| x.0);
     out.cross.dedup_by_key(|x| x.0);
-    if let Some(base) = base {
-        let failed: Vec<bool> = routes.iter().map(|r| r.failed).collect();
-        super::repair::first_pass_queue(
-            options,
-            w,
-            pieces,
-            &fixed_terms,
-            &failed,
-            cx,
-            &mut router,
-            &mut search,
-            &base,
-            &mut out,
-        );
-    }
+    let failed: Vec<bool> = routes.iter().map(|r| r.failed).collect();
+    super::repair::first_pass_queue(
+        options,
+        w,
+        pieces,
+        &fixed_terms,
+        &failed,
+        &mut router,
+        &mut search,
+        &base,
+        &mut out,
+        first,
+    );
     out.pops = search.work.pops - pops0;
     let (track, line) = router.graph.node_split();
     out.ctr = std::mem::take(&mut search.ctr);
@@ -1911,6 +1978,37 @@ pub(super) fn route_window(
     out.ctr.tables_bytes.add(search.table_bytes());
     out.ctr.record_bytes.add(search.work.record_bytes());
     out
+}
+
+/// The order in which a window routes its pieces the first time: the order of the first iteration
+/// of the reference, which routes every net of a clip from nothing, by the number of terminals
+/// in the clip, then the area of the box of its pins, then the net id (`mazeIterInit_sortRerouteNets`
+/// at its first iteration; the priorities it reads first are all equal there). A piece that only
+/// passes through has no pin, so a box of area 0. The result holds piece indexes.
+fn route_order(input: &DetailedInput, pieces: &[Piece], terms: &[Vec<Term>]) -> Vec<usize> {
+    let key = |k: usize| {
+        let p = &pieces[k];
+        let net = &input.nets[p.net as usize];
+        let mut at = p.pins.iter().map(|&t| net.terminals[t as usize].at);
+        let area = at.next().map_or(0, |a| {
+            let (mut lo, mut hi) = (a, a);
+            for b in at {
+                lo = Point {
+                    x: lo.x.min(b.x),
+                    y: lo.y.min(b.y),
+                };
+                hi = Point {
+                    x: hi.x.max(b.x),
+                    y: hi.y.max(b.y),
+                };
+            }
+            i64::from(hi.x - lo.x) * i64::from(hi.y - lo.y)
+        });
+        (terms[k].len(), area, net.id)
+    };
+    let mut order: Vec<usize> = (0..pieces.len()).collect();
+    order.sort_by_key(|&k| (key(k), k));
+    order
 }
 
 /// Keeps the tracks the guide `cells` (layer, column, row) of a net needs in the window of
@@ -3410,11 +3508,77 @@ pub(super) fn via_pad(input: &DetailedInput, via: u32, lib: u16, at: Point) -> O
 #[cfg(test)]
 mod tests {
     #[test]
+    fn the_pieces_are_routed_by_terminals_then_the_area_of_their_pins_then_the_net_id() {
+        use super::{DetailedInput, Piece, Term, Terminal, route_order};
+        use crate::detailed::DetailedNet;
+        use sc_core::geom::Point;
+        let t = |x, y| Terminal {
+            at: Point { x, y },
+            layer: 0,
+            via: None,
+        };
+        // Nets 0 to 4 with ids 50, 40, 30, 20, 10: each piece lists the terminals it has.
+        let input = DetailedInput {
+            nets: vec![
+                DetailedNet {
+                    id: 50,
+                    terminals: vec![t(0, 0), t(100, 100), t(50, 50)],
+                    ..DetailedNet::default()
+                },
+                DetailedNet {
+                    id: 40,
+                    terminals: vec![t(0, 0), t(1000, 1000)],
+                    ..DetailedNet::default()
+                },
+                DetailedNet {
+                    id: 30,
+                    terminals: vec![t(0, 0), t(100, 100)],
+                    ..DetailedNet::default()
+                },
+                DetailedNet {
+                    id: 20,
+                    terminals: vec![t(0, 0), t(100, 100)],
+                    ..DetailedNet::default()
+                },
+                DetailedNet {
+                    id: 10,
+                    terminals: Vec::new(),
+                    ..DetailedNet::default()
+                },
+            ],
+            ..DetailedInput::default()
+        };
+        let piece = |net: u32, pins: &[u32]| Piece {
+            net,
+            window: 0,
+            pins: pins.to_vec(),
+            crosses: Vec::new(),
+            cells: Vec::new(),
+            lo: (0, 0),
+            hi: (0, 0),
+            wish: Point { x: 0, y: 0 },
+        };
+        let pieces = [
+            piece(0, &[0, 1, 2]),
+            piece(1, &[0, 1]),
+            piece(2, &[0, 1]),
+            piece(3, &[0, 1]),
+            piece(4, &[]),
+        ];
+        let n = |k: usize| vec![Term::default(); k];
+        // The pass-through piece has two crossings and no pin.
+        let terms = [n(3), n(2), n(2), n(2), n(2)];
+        // Two terminals first: the piece with no pin (area 0), then the small boxes (net id 20
+        // before 30), then the large one; the piece of three terminals is last.
+        assert_eq!(route_order(&input, &pieces, &terms), [4, 3, 2, 1, 0]);
+    }
+
+    #[test]
     fn a_conflict_with_a_shape_that_blocks_every_net_costs_the_fixed_factor_and_one_with_a_net_once()
      {
         use super::{
             super::graph::{FIXED, HELD, MANY},
-            fixed_cost, reads_as_own,
+            FIXED_ONE, fixed_cost, reads_as_own,
         };
         assert!(reads_as_own(5, 5) && reads_as_own(MANY, 5) && reads_as_own(FIXED, 5));
         assert!(
@@ -3422,14 +3586,24 @@ mod tests {
             "a net outside the clip is not my gap"
         );
         assert!(!reads_as_own(7, 5));
-        assert_eq!(fixed_cost(HELD, 5, 64, 10), 64, "the routed price");
-        assert_eq!(fixed_cost(EMPTY, 5, 64, 10), 0);
-        assert_eq!(fixed_cost(5, 5, 64, 10), 0, "its own metal is free");
-        assert_eq!(fixed_cost(7, 5, 64, 10), 64, "another net");
-        assert_eq!(fixed_cost(FIXED, 5, 64, 10), 640, "a fixed shape");
-        assert_eq!(fixed_cost(FIXED, 5, 64, 1), 64, "the search");
+        let (one, ten) = (FIXED_ONE, 10 * FIXED_ONE);
+        assert_eq!(fixed_cost(HELD, 5, 64, ten), 64, "the routed price");
+        assert_eq!(fixed_cost(EMPTY, 5, 64, ten), 0);
+        assert_eq!(fixed_cost(5, 5, 64, ten), 0, "its own metal is free");
+        assert_eq!(fixed_cost(7, 5, 64, ten), 64, "another net");
+        assert_eq!(fixed_cost(FIXED, 5, 64, ten), 640, "a fixed shape");
+        assert_eq!(fixed_cost(FIXED, 5, 64, one), 64, "the search");
+        assert_eq!(
+            fixed_cost(FIXED, 5, 64, 3 * FIXED_ONE / 2),
+            96,
+            "a ratio of the table that is no whole number"
+        );
         for f in [1, 10, 100] {
-            assert_eq!(fixed_cost(MANY, 5, 64, f), 64, "two nets cost once at {f}");
+            assert_eq!(
+                fixed_cost(MANY, 5, 64, f * FIXED_ONE),
+                64,
+                "two nets cost once at {f}"
+            );
         }
     }
 
@@ -3798,6 +3972,7 @@ mod tests {
         tracks: Option<u64>,
         f: impl FnOnce(&NetView<'_>) -> T,
     ) -> T {
+        let costs = COSTS.with(std::cell::Cell::get);
         let target = terms[0].0;
         let nodes = g.n_nodes as usize;
         let mut price = vec![0u32; nodes];
@@ -3846,7 +4021,7 @@ mod tests {
             prices: Prices {
                 via: tracks.unwrap_or(16),
                 short: 64,
-                fixed: 1,
+                fixed: super::FIXED_ONE,
                 space: SPACE,
                 gap: 16,
                 hop: 2 * SPACE,
@@ -3854,6 +4029,10 @@ mod tests {
                 outside: 1,
                 across: 3,
                 access: 0,
+                per_length: costs.is_some(),
+                drc: costs.map_or(0, |c| c.0),
+                marker: costs.map_or(40, |c| c.1),
+                fixed_mult: costs.map_or(0, |c| c.2),
             },
             more,
             aim,
@@ -4620,6 +4799,12 @@ mod tests {
         g
     }
 
+    thread_local! {
+        /// The multiples of the cost form of the reference (conflict, marker, shape that is no
+        /// net) that the views of a test price with; none: the flat prices of the first pass.
+        static COSTS: std::cell::Cell<Option<(u64, u64, u64)>> = const { std::cell::Cell::new(None) };
+    }
+
     /// The cost of the edge from `a` to `b` of the view, or `None` when there is none.
     fn edge_cost(view: &NetView<'_>, a: u32, b: u32) -> Option<u64> {
         let (l, i, c, ..) = view.decode_cls(view.state_of_node(a, 0));
@@ -4631,6 +4816,53 @@ mod tests {
             }
         });
         out
+    }
+
+    #[test]
+    fn a_step_costs_its_length_times_one_plus_the_multiples_of_its_flags_in_the_cost_form_of_the_reference()
+     {
+        use super::super::graph::FIXED;
+        let fix = wrong_way_fix();
+        let kit = wrong_way_kit(&fix);
+        let mut g = wrong_way_graph(&kit);
+        let a = node(&g, &kit, 0, 700, 500);
+        let b = node(&g, &kit, 0, 900, 500);
+        let site = g.grids[0].node(
+            g.grids[0].lines.binary_search(&500).unwrap() as u32,
+            g.grids[0].coords.binary_search(&700).unwrap() as u32,
+        ) as usize;
+        COSTS.with(|c| c.set(Some((8, 32, 16))));
+        let cost = |g: &WindowGraph, extra: &Extra| {
+            with_view_extra(&kit, g, b, extra, |v| edge_cost(v, a, b)).unwrap()
+        };
+        // A step of one pitch is 16 units.
+        let free = cost(&g, &Extra::default());
+        assert_eq!(free, 16);
+        // The metal of another net (a short mark or a spacing mark, or both: one flag), a shape
+        // that is no net, and both kinds of flag add the multiples of the length.
+        g.marks.wire_short[site] = OTHER;
+        assert_eq!(cost(&g, &Extra::default()), 16 + 16 * 8);
+        g.marks.wire_space[site] = OTHER;
+        assert_eq!(cost(&g, &Extra::default()), 16 + 16 * 8);
+        g.marks.wire_short[site] = FIXED;
+        assert_eq!(cost(&g, &Extra::default()), 16 + 16 * (8 + 16));
+        g.marks.wire_space[site] = EMPTY;
+        assert_eq!(cost(&g, &Extra::default()), 16 + 16 * 16);
+        // Its own metal costs nothing.
+        g.marks.wire_short[site] = ME;
+        assert_eq!(cost(&g, &Extra::default()), 16);
+        // A marker count above zero, whatever its size, is one flag.
+        let mut extra = Extra {
+            wire: vec![0; g.n_nodes as usize],
+            ..Extra::default()
+        };
+        extra.wire[site] = 10;
+        assert_eq!(cost(&g, &extra), 16 + 16 * 32);
+        extra.wire[site] = 255;
+        assert_eq!(cost(&g, &extra), 16 + 16 * 32);
+        g.marks.wire_short[site] = OTHER;
+        assert_eq!(cost(&g, &extra), 16 + 16 * (8 + 32));
+        COSTS.with(|c| c.set(None));
     }
 
     #[test]
@@ -4783,11 +5015,11 @@ mod tests {
             across: vec![vec![0; g.marks.ww[0].short.len()], Vec::new()],
             ..Extra::default()
         };
-        extra.across[0][site] = 40;
+        extra.across[0][site] = 10;
         assert_eq!(priced(&g, &extra), 48 + 40);
         // The price of the site one coordinate over does not price this step.
         extra.across[0][site] = 0;
-        extra.across[0][site + 1] = 40;
+        extra.across[0][site + 1] = 10;
         assert_eq!(priced(&g, &extra), 48);
     }
 
@@ -5241,7 +5473,7 @@ mod tests {
             prices: Prices {
                 via: 4,
                 short: 64,
-                fixed: 1,
+                fixed: super::FIXED_ONE,
                 space: 16,
                 gap: 16,
                 hop: 2 * SPACE,
@@ -5249,6 +5481,10 @@ mod tests {
                 outside: 1,
                 across: 3,
                 access: 0,
+                per_length: false,
+                drc: 0,
+                marker: 0,
+                fixed_mult: 0,
             },
             rect: rect(0, 0, 2000, 2000),
         };

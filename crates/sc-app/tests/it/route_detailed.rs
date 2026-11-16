@@ -222,6 +222,8 @@ fn without_the_repair_pass_one_has_the_final_count() {
         "route.detailed.iterations".to_owned(),
         sc_api::knob::KnobValue::Int(0),
     );
+    // A value given by a flow wins over the level of effort.
+    ctx.env.knobs.mark_given("route.detailed.iterations");
     run(
         &reg,
         "route.global",

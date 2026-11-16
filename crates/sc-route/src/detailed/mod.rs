@@ -25,9 +25,11 @@
 )]
 
 pub mod counters;
+pub(crate) mod flows;
 pub(crate) mod graph;
 pub(crate) mod prep;
 pub mod repair;
+pub mod strategy;
 pub(crate) mod window;
 
 use sc_api::diag::Diagnostic;
@@ -149,83 +151,20 @@ pub struct DetailedOptions {
     pub line_ends: bool,
     /// Price the vias at the ends of a short run inside a path.
     pub gap_hops: bool,
-    /// The most iterations of the repair; 0 runs the first pass only.
+    /// The last row of the table of the repair that runs (`strategy::TABLE`); 0 runs the first
+    /// pass only.
     pub iterations: u32,
-    /// The iterations without a better state before the repair stops.
-    pub patience: u32,
-    /// The least share the fewest violations must fall by over `patience` iterations.
-    pub stall_fraction: f64,
-    /// The side of a repair window, in `GCell`s.
-    pub repair_window: u32,
-    /// The `GCell`s a repair search may go beyond the box of its terminals, inside the window.
-    pub repair_margin: u32,
-    /// The most times a net of a repair window is routed again.
-    pub inner: u32,
-    /// The most times a net of a first-pass window is routed again after the check of the
-    /// window; 0 leaves the first pass without one.
-    pub first_inner: u32,
-    /// The iterations a violation stays before its window rises a level.
-    pub stuck: u32,
-    /// The start price of a violation per rule group (see [`repair::GROUPS`]), in pitches.
-    pub marker: [u32; 4],
-    /// The growth per iteration of the price of each rule group; the groups `short` and
-    /// `spacing` also grow `short_cost` and `spacing_cost`.
-    pub growth: [f64; 4],
-    /// The history a violation adds to its place per iteration, in pitches.
-    pub history_step: u32,
-    /// Switch the repair to its end game (joint clash repair on small clips) when the count
-    /// stalls.
-    pub endgame: bool,
-    /// The iterations the count is compared over for the switch.
-    pub endgame_patience: u32,
-    /// The least share the fewest violations must fall by over `endgame_patience` iterations.
-    pub endgame_fraction: f64,
-    /// The side of an end-game clip, in `GCell`s.
-    pub endgame_window: u32,
-    /// The most times a net of an end-game clip is routed again.
-    pub endgame_inner: u32,
-    /// The cost of a conflict with a shape that is no net in an end-game clip, as a multiple of
-    /// that with a net.
-    pub endgame_fixed: u32,
-    /// The iterations the end game's count is compared over for its stop.
-    pub endgame_rounds: u32,
-    /// The least share the end game's fewest violations must fall by over `endgame_rounds`.
-    pub endgame_fade: f64,
-    /// The end game stops when the fewest violations fell by less than this many per million
-    /// search pops over its last two iterations; 0 is off.
-    pub endgame_floor: f64,
-    /// The factor the marker prices of a clip take after every reroute of the end game.
-    pub marker_decay: f64,
 }
 
 /// How much the repair spends before it stops.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effort {
-    /// Ends a lost case early.
+    /// Ends the repair after the first block of rows that rip the nets with a violation.
     Low,
-    /// The default.
+    /// The whole table. The default.
     Normal,
-    /// Spends at least as long as `Normal`.
+    /// The whole table.
     High,
-}
-
-/// The stop values of one level of effort.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Stops {
-    /// `DetailedOptions::patience`.
-    pub patience: u32,
-    /// `DetailedOptions::stall_fraction`.
-    pub stall_fraction: f64,
-    /// `DetailedOptions::endgame_patience`.
-    pub endgame_patience: u32,
-    /// `DetailedOptions::endgame_fraction`.
-    pub endgame_fraction: f64,
-    /// `DetailedOptions::endgame_rounds`.
-    pub endgame_rounds: u32,
-    /// `DetailedOptions::endgame_fade`.
-    pub endgame_fade: f64,
-    /// `DetailedOptions::endgame_floor`.
-    pub endgame_floor: f64,
 }
 
 impl Effort {
@@ -239,36 +178,13 @@ impl Effort {
         }
     }
 
-    /// The stop values of the level. The values that decide the switch to the end game are the
-    /// same at every level, so the search runs the same iterations at any of them and the levels
-    /// differ in where the end game stops. `High` is the stop of the end game without a floor
-    /// (the fade over `endgame_rounds` iterations ends it); `Normal` adds a floor of violations
-    /// per million pops that ends a case that falls too slowly for the work it costs; `Low`
-    /// shortens the fade and raises the floor. The floors are our own and `proposed`; the design
-    /// page has the measurement.
+    /// The last row of the table of the repair that the level runs: the end of the first block
+    /// of rows that rip the nets with a violation for `Low`, the last row for the others.
     #[must_use]
-    pub fn stops(self) -> Stops {
-        let base = Stops {
-            patience: 3,
-            stall_fraction: 0.05,
-            endgame_patience: 2,
-            endgame_fraction: 0.10,
-            endgame_rounds: 4,
-            endgame_fade: 0.02,
-            endgame_floor: 0.0,
-        };
+    pub fn last_row(self) -> u32 {
         match self {
-            Self::Low => Stops {
-                endgame_rounds: 3,
-                endgame_fade: 0.05,
-                endgame_floor: 0.05,
-                ..base
-            },
-            Self::Normal => Stops {
-                endgame_floor: 0.005,
-                ..base
-            },
-            Self::High => base,
+            Self::Low => 16,
+            Self::Normal | Self::High => 64,
         }
     }
 }
@@ -332,7 +248,7 @@ pub struct DetailedStats {
     pub queue_searches: u64,
     /// Pieces whose metal the loop replaced.
     pub queue_changed: u64,
-    /// The most times one piece was routed in the loop (at most `first_inner`).
+    /// The most times one piece was routed in the loop (at most the reroutes of the first row less one).
     pub queue_most_tries: u32,
     /// Alternative access points offered to the searches (valid against the fixed shapes).
     pub alt_points: u64,
@@ -623,18 +539,6 @@ pub fn route(
     job: &Job,
     live: &Live,
 ) -> Result<DetailedResult, Diagnostic> {
-    if options.access_points
-        && options.first_inner > 0
-        && input
-            .nets
-            .iter()
-            .any(|n| n.alts.iter().any(|a| !a.is_empty()))
-    {
-        return Err(Diagnostic::new(
-            crate::codes::ACCESS_QUEUE,
-            "`route.detailed.first_inner` above 0 needs `route.detailed.access_points` off: the check and reroute of the first pass keeps one point per pin",
-        ));
-    }
     // The search memories of the windows are freed when the step ends, however it ends.
     let _release = window::release_at_end();
     let tech_arc = store.tech().clone();
@@ -774,6 +678,7 @@ pub fn route(
                 let released = released_vias(input, &earlier);
                 let local = store.local_engine_without(reach, &released)?;
                 let cx = Context {
+                    released: &released,
                     store: &store,
                     local: &local,
                     reach,

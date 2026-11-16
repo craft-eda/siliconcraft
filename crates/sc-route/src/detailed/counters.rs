@@ -128,7 +128,7 @@ impl Stat {
     }
 }
 
-/// The counters of one phase (first pass, repair, end game), summed over its windows.
+/// The counters of one phase (first pass, repair), summed over its windows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Counters {
     /// The path searches.

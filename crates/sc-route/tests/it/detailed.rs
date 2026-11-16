@@ -15,6 +15,7 @@ use sc_drc::{Class, Engine, Owner, Partition, Rule, Scope, Shape, Store, Tech};
 use sc_kernel::Job;
 use sc_route::access::{AccessVia, Piece};
 use sc_route::detailed::repair::RepairStop;
+use sc_route::detailed::strategy::{RipUp, TABLE};
 use sc_route::detailed::{
     DetailedInput, DetailedLayer, DetailedNet, DetailedOptions, DetailedResult, RoutedNet,
     RoutedWire, Terminal, route, window_plan,
@@ -104,27 +105,6 @@ fn options() -> DetailedOptions {
         line_ends: true,
         gap_hops: true,
         iterations: 0,
-        patience: 8,
-        stall_fraction: 0.0,
-        repair_window: 7,
-        repair_margin: 2,
-        inner: 3,
-        first_inner: 0,
-        stuck: 3,
-        marker: [32, 16, 16, 8],
-        growth: [1.25; 4],
-        history_step: 8,
-        endgame: false,
-        endgame_patience: 2,
-        endgame_fraction: 0.10,
-        endgame_window: 3,
-        endgame_inner: 8,
-        endgame_fixed: u32::try_from(sc_route::knobs::RouteDetailedKnobs::default().endgame_fixed)
-            .unwrap(),
-        endgame_rounds: 4,
-        endgame_fade: 0.02,
-        endgame_floor: 0.0,
-        marker_decay: 0.95,
     }
 }
 
@@ -246,8 +226,11 @@ fn two_pins_on_crossing_tracks_turn_through_a_via() {
 }
 
 #[test]
-fn a_later_net_goes_around_a_routed_one() {
-    // The short net goes first (smaller box) and takes the track, so the long net must leave it.
+fn two_nets_on_one_track_end_without_a_short_one_of_them_around_the_other() {
+    // The long net takes the track first (the order of the reference is by the terminals, then
+    // the area of the pin box, then the id), the short one must leave it: either its first route
+    // goes around, or the check of the long net's route makes the queue move the one routed
+    // first.
     let i = input(
         1,
         vec![
@@ -261,8 +244,12 @@ fn a_later_net_goes_around_a_routed_one() {
     assert_eq!(r.opens, Vec::<u32>::new());
     let bad = rules_of(&t, &i, &r);
     assert_eq!(bad, []);
-    assert_eq!(length(&r.routes[1]), 600);
-    assert!(!r.routes[0].vias.is_empty(), "{:?}", r.routes[0]);
+    assert!(
+        r.routes.iter().any(|n| !n.vias.is_empty()),
+        "{:?}",
+        r.routes
+    );
+    assert!(r.routes.iter().all(|n| length(n) >= 600));
 }
 
 #[test]
@@ -672,48 +659,52 @@ fn cheap(iterations: u32) -> DetailedOptions {
         spacing_cost: 1,
         gap_cost: 1,
         iterations,
-        patience: 4,
-        growth: [8.0; 4],
         ..options()
     }
 }
 
 #[test]
-fn the_repair_clears_a_short_the_first_pass_left() {
-    let i = input(
-        1,
-        vec![
-            net(1, vec![term(100, 500, 0), term(1900, 500, 0)]),
-            net(2, vec![term(700, 500, 0), term(1300, 500, 0)]),
-        ],
-    );
-    let t = tech(|_| {});
+fn the_repair_lowers_the_violations_the_first_pass_left_and_counts_what_an_engine_counts() {
+    let (i, t) = scatter();
     let e = store_of(t.clone(), Vec::new());
-    let first = pass(&i, &e, &cheap(0));
+    let o = |n| DetailedOptions {
+        window_cost: 30,
+        window_min: 1,
+        ..cheap(n)
+    };
+    let first = pass(&i, &e, &o(0));
     let left = rules_of(&t, &i, &first);
-    assert!(left.iter().any(|x| x.0 == Rule::Short), "{left:?}");
+    assert!(left.iter().any(|x| x.0 == Rule::Short), "{}", left.len());
     assert_eq!(first.repair.stop, RepairStop::Off);
-    let r = pass(&i, &e, &cheap(8));
+    let r = pass(&i, &e, &o(8));
     assert_eq!(r.opens, Vec::<u32>::new());
-    assert_eq!(rules_of(&t, &i, &r), []);
+    let after = rules_of(&t, &i, &r);
+    assert!(
+        after.len() * 2 < left.len(),
+        "{} of {}",
+        after.len(),
+        left.len()
+    );
     let rep = &r.repair;
-    assert_eq!(rep.stop, RepairStop::Clean);
-    // The repair counts what an engine of the routes alone counts.
+    // The repair counts what an engine of the routes alone counts, at its start and at the state
+    // it keeps.
     assert_eq!(rep.iterations[0].violations, left.len() as u64);
     assert!(
         rep.iterations[0].rules.iter().any(|x| x.0 == Rule::Short),
         "{rep:?}"
     );
-    let last = rep.iterations.last().unwrap();
-    assert_eq!(last.violations, 0);
-    assert_eq!(rep.best, last.iteration);
+    let best = rep
+        .iterations
+        .iter()
+        .find(|x| x.iteration == rep.best)
+        .unwrap();
+    assert_eq!(best.violations, after.len() as u64);
     assert!(rep.iterations[1].ripped >= 1, "{rep:?}");
-    assert_eq!(rep.iterations[1].failed_searches, 0);
     // Wire and vias as the routes have them.
     let wire: i32 = r.routes.iter().map(length).sum();
     let vias: usize = r.routes.iter().map(|x| x.vias.len()).sum();
-    assert_eq!(last.wire_dbu, wire as u64);
-    assert_eq!(last.vias, vias as u64);
+    assert_eq!(best.wire_dbu, wire as u64);
+    assert_eq!(best.vias, vias as u64);
 }
 
 #[test]
@@ -736,7 +727,12 @@ fn a_violation_no_route_can_clear_stops_the_repair_on_the_best_state() {
     let e = store_of(t.clone(), vec![block]);
     let r = pass(&i, &e, &cheap(30));
     let rep = &r.repair;
-    assert_eq!(rep.stop, RepairStop::Patience, "{rep:?}");
+    assert_eq!(rep.stop, RepairStop::Iterations, "{rep:?}");
+    assert_eq!(
+        rep.iterations.len(),
+        31,
+        "one iteration per row up to row 30"
+    );
     let least = rep.iterations.iter().map(|x| x.violations).min().unwrap();
     assert!(least > 0);
     let best = &rep.iterations[rep.best as usize];
@@ -747,11 +743,6 @@ fn a_violation_no_route_can_clear_stops_the_repair_on_the_best_state() {
     );
     // The routes returned are those of the best state.
     assert_eq!(rules_with(&t, &i, &r, vec![block]).len() as u64, least);
-    assert_eq!(
-        rep.iterations.len() as u32,
-        rep.best + 1 + 4,
-        "patience 4 after the best: {rep:?}"
-    );
 }
 
 /// 120 random two-pin nets on eight layers, with a spacing rule on the first.
@@ -792,7 +783,6 @@ fn the_repair_is_the_same_at_any_thread_count() {
     let o = DetailedOptions {
         window_cost: 30,
         window_min: 1,
-        repair_window: 2,
         wrong_way_factor: 3,
         ..cheap(6)
     };
@@ -806,7 +796,7 @@ fn the_repair_is_the_same_at_any_thread_count() {
     let one = at(1);
     assert!(one.2.len() > 2, "{:?}", one.2);
     assert!(
-        one.2[1].colours > 1 && one.2[1].windows > 4,
+        one.2[1].colours > 1 && one.2[1].windows >= 4,
         "{:?}",
         one.2[1]
     );
@@ -824,7 +814,6 @@ fn one_engine_edit_per_colour_gives_the_routes_and_violations_of_one_edit_per_wi
     let o = DetailedOptions {
         window_cost: 30,
         window_min: 1,
-        repair_window: 2,
         wrong_way_factor: 3,
         ..cheap(6)
     };
@@ -837,7 +826,7 @@ fn one_engine_edit_per_colour_gives_the_routes_and_violations_of_one_edit_per_wi
     let per_window = run();
     sc_route::detailed::repair::EDIT_PER_WINDOW.store(false, Ordering::Relaxed);
     let per_colour = run();
-    assert!(per_colour.2.len() > 2 && per_colour.2[1].colours > 1 && per_colour.2[1].windows > 4);
+    assert!(per_colour.2.len() > 2 && per_colour.2[1].colours > 1 && per_colour.2[1].windows >= 4);
     assert_eq!(per_window, per_colour);
 }
 
@@ -845,22 +834,15 @@ fn one_engine_edit_per_colour_gives_the_routes_and_violations_of_one_edit_per_wi
 fn the_routes_returned_are_those_of_the_best_round_when_later_rounds_changed_more_nets() {
     let (i, t) = scatter();
     let e = store_of(t.clone(), Vec::new());
-    // Patience stops the repair rounds after the best one, which changed nets since: the best
-    // routes are the first pass with the nets that changed up to the best round replaced.
+    // The rows run to the end of the table: the best routes are the first pass with the nets that
+    // changed up to the best round replaced.
     let o = DetailedOptions {
         window_cost: 30,
         window_min: 1,
-        repair_window: 2,
-        patience: 2,
-        stall_fraction: 0.0,
-        ..cheap(40)
+        ..cheap(20)
     };
     let r = pass(&i, &e, &o);
     let rep = &r.repair;
-    assert!(
-        (rep.best as usize) + 1 < rep.iterations.len(),
-        "the best round is before the last: {rep:?}"
-    );
     assert!(rep.best > 0, "a repair round gave the best state: {rep:?}");
     // The routes are checked by an engine of their own, not by the count of the repair.
     assert_eq!(
@@ -871,50 +853,49 @@ fn the_routes_returned_are_those_of_the_best_round_when_later_rounds_changed_mor
 }
 
 #[test]
-fn a_net_is_routed_again_up_to_inner_times_and_the_best_state_is_never_worse_than_the_first_pass() {
+fn a_net_is_routed_again_up_to_the_limit_of_its_row_and_the_best_state_is_never_worse_than_the_first_pass()
+ {
     let (i, t) = scatter();
     let e = store_of(t.clone(), Vec::new());
     for gap_hops in [false, true] {
-        let base = |inner, iterations| DetailedOptions {
+        let base = |iterations| DetailedOptions {
             window_cost: 30,
             window_min: 1,
-            repair_window: 2,
-            inner,
             gap_hops,
             ..cheap(iterations)
         };
-        let at = |inner| {
-            let r = pass(&i, &e, &base(inner, 6));
-            // The counts the repair reports are those of an engine of its routes.
-            assert_eq!(
-                r.repair.iterations[r.repair.best as usize].violations,
-                rules_of(&t, &i, &r).len() as u64,
-                "gap_hops {gap_hops}"
-            );
-            // No net is routed more than `inner` times in a window.
-            let most = r
-                .repair
-                .iterations
-                .iter()
-                .map(|x| x.most_tries)
-                .max()
-                .unwrap();
+        let r = pass(&i, &e, &base(8));
+        // The counts the repair reports are those of an engine of its routes.
+        assert_eq!(
+            r.repair.iterations[r.repair.best as usize].violations,
+            rules_of(&t, &i, &r).len() as u64,
+            "gap_hops {gap_hops}"
+        );
+        // No net is routed more often in a clip than the row allows.
+        for it in &r.repair.iterations[1..] {
+            let limit = TABLE[it.iteration as usize].maze_end_iter;
             assert!(
-                most <= inner,
-                "gap_hops {gap_hops}, inner {inner}: a net was routed {most} times"
+                it.most_tries <= limit,
+                "gap_hops {gap_hops}, row {}: a net was routed {} times of {limit}",
+                it.iteration,
+                it.most_tries
             );
-            (r.repair.iterations[r.repair.best as usize].violations, most)
-        };
-        let ((one, most_one), (four, most_four)) = (at(1), at(4));
-        assert_eq!(most_one, 1, "gap_hops {gap_hops}");
+        }
+        let most = r
+            .repair
+            .iterations
+            .iter()
+            .map(|x| x.most_tries)
+            .max()
+            .unwrap();
         assert!(
-            most_four > 1,
-            "gap_hops {gap_hops}: the queue routes a net again: {most_four}"
+            most > 1,
+            "gap_hops {gap_hops}: the queue routes a net again: {most}"
         );
         // The repair keeps its best state, which is at most the first pass.
-        let first = rules_of(&t, &i, &pass(&i, &e, &base(1, 0))).len() as u64;
-        assert!(one <= first, "gap_hops {gap_hops}: one {one} of {first}");
-        assert!(four <= first, "gap_hops {gap_hops}: four {four} of {first}");
+        let first = rules_of(&t, &i, &pass(&i, &e, &base(0))).len() as u64;
+        let best = r.repair.iterations[r.repair.best as usize].violations;
+        assert!(best <= first, "gap_hops {gap_hops}: {best} of {first}");
     }
 }
 
@@ -1044,14 +1025,13 @@ fn a_jog_to_the_neighbouring_track_leaves_no_gap_under_the_spacing_with_the_defa
     assert_eq!(length(route), 1400, "{route:?}");
 }
 
-/// The first pass of `scatter()` in small windows, with `first_inner` reroutes per net.
-fn first_pass(first_inner: u32) -> (DetailedResult, usize) {
+/// The first pass of `scatter()` in small windows.
+fn first_pass() -> (DetailedResult, usize) {
     let (i, t) = scatter();
     let e = store_of(t.clone(), Vec::new());
     let o = DetailedOptions {
         window_cost: 30,
         window_min: 1,
-        first_inner,
         ..cheap(0)
     };
     let r = pass(&i, &e, &o);
@@ -1060,39 +1040,27 @@ fn first_pass(first_inner: u32) -> (DetailedResult, usize) {
 }
 
 #[test]
-fn the_check_and_reroute_in_the_first_pass_leaves_fewer_violations_and_no_open() {
-    let (off, n_off) = first_pass(0);
-    let (one, n_one) = first_pass(1);
-    let (two, n_two) = first_pass(2);
-    assert!(n_off > 20, "the scatter has violations to clear: {n_off}");
-    assert!(n_one < n_off, "one reroute: {n_one} of {n_off}");
-    assert!(n_two <= n_one, "two reroutes {n_two}, one {n_one}");
-    for r in [&off, &one, &two] {
-        assert_eq!(r.opens, Vec::<u32>::new());
-    }
-    // The queue searches: more with more tries, none with the loop off.
-    assert!(one.stats.searches > off.stats.searches);
-    assert!(two.stats.searches >= one.stats.searches);
-    // The same windows and colours.
-    assert_eq!(off.stats.windows, one.stats.windows);
+fn the_check_and_reroute_in_the_first_pass_leaves_few_violations_and_no_open() {
+    let (r, n) = first_pass();
+    assert_eq!(r.opens, Vec::<u32>::new());
+    // The first routes of the scatter leave 750 violations; the queue of the first row clears a
+    // part of them.
+    assert!(n < 700, "the first pass leaves {n} violations");
+    assert!(
+        r.stats.queue_searches > 0 && r.stats.queue_changed > 0,
+        "{:?}",
+        r.stats
+    );
+    // The searches of the queue are among those of the pass.
+    assert!(r.stats.searches > r.stats.queue_searches);
 }
 
 #[test]
-fn a_piece_of_the_first_pass_is_routed_again_up_to_first_inner_times_and_not_more() {
-    // `inner` of `cheap` is 3: the cap of the first pass is `first_inner`, not `inner`.
-    let tries = |n| first_pass(n).0.stats;
-    let (off, one, two, three) = (tries(0), tries(1), tries(2), tries(3));
-    assert_eq!(off.queue_most_tries, 0);
-    assert_eq!(off.queue_searches, 0);
-    assert_eq!(one.queue_most_tries, 1);
-    assert_eq!(two.queue_most_tries, 2);
-    assert!(three.queue_most_tries <= 3);
-    assert!(
-        two.queue_searches > one.queue_searches,
-        "a second try helps on the scatter: {} against {}",
-        two.queue_searches,
-        one.queue_searches
-    );
+fn a_piece_of_the_first_pass_is_routed_at_most_as_often_as_the_first_row_allows() {
+    // The first row of the table allows 3 routes per net, the first one included, and the count
+    // of the queue holds the first route; `inner` of `cheap` is 3 and does not decide it.
+    let stats = first_pass().0.stats;
+    assert_eq!(stats.queue_most_tries, 3, "{stats:?}");
 }
 
 #[test]
@@ -1102,7 +1070,6 @@ fn the_first_pass_with_the_queue_is_the_same_at_any_thread_count() {
     let o = DetailedOptions {
         window_cost: 30,
         window_min: 1,
-        first_inner: 2,
         wrong_way_factor: 3,
         ..cheap(0)
     };
@@ -1799,7 +1766,6 @@ fn the_points_chosen_are_the_same_at_any_thread_count() {
     let o = DetailedOptions {
         window_cost: 30,
         window_min: 1,
-        repair_window: 2,
         ..cheap(3)
     };
     let at = |threads| {
@@ -1905,7 +1871,7 @@ fn an_off_grid_point_is_a_crossing_of_its_own_lines_and_the_route_ends_at_it() {
 }
 
 #[test]
-fn the_first_pass_queue_refuses_a_set_of_points() {
+fn the_first_pass_queue_runs_over_a_set_of_points_and_leaves_one_access_via_per_pin() {
     let nets = vec![pin_net(
         7,
         vec![
@@ -1916,25 +1882,19 @@ fn the_first_pass_queue_refuses_a_set_of_points() {
     let i = input7(1, nets);
     let t = tech7(|_| {});
     let e = access_store(&t, &i);
-    let o = DetailedOptions {
-        first_inner: 1,
-        ..options()
-    };
-    let err = route(&i, e.clone(), &o, &Job::default(), &Live::none()).unwrap_err();
-    assert_eq!(err.code().as_str(), "RTE0039");
+    let r = pass(&i, &e, &options());
+    assert_eq!(r.opens, Vec::<u32>::new());
+    // The access vias of the pins are in the route once each: the queue held them as metal of
+    // the piece and the result took them out again before the steps after the windows put the
+    // chosen ones in.
+    let acc = access_vias(&r.routes[0]);
+    assert_eq!(acc.len(), 2, "{:?}", r.routes);
+    assert!(acc.contains(&at(1500, 700)), "{acc:?}");
     assert!(
-        err.message.contains("`route.detailed.first_inner` above 0")
-            && err.message.contains("`route.detailed.access_points` off")
-            && err.message.contains("one point per pin"),
-        "{}",
-        err.message
+        acc.contains(&at(300, 500)) || acc.contains(&at(300, 700)),
+        "{acc:?}"
     );
-    // With one point per pin the queue runs.
-    let one = DetailedOptions {
-        access_points: false,
-        ..o
-    };
-    assert!(route(&i, e, &one, &Job::default(), &Live::none()).is_ok());
+    assert_eq!(rules_of(&t, &i, &r).len(), 0, "{:?}", r.routes);
 }
 
 #[test]
@@ -1981,7 +1941,6 @@ fn the_repair_keeps_the_chosen_point_and_the_via_of_the_preferred_one_is_gone() 
         &e,
         &DetailedOptions {
             iterations: 1,
-            patience: 4,
             ..free
         },
     );
@@ -2014,12 +1973,11 @@ fn repairing(access: bool, iterations: u32) -> DetailedOptions {
         short_cost: 0,
         spacing_cost: 0,
         gap_cost: 0,
-        // A point other than the preferred one costs 100 pitches, so the first pass keeps the
+        // A point other than the preferred one costs 10 pitches, so the first pass keeps the
         // preferred points and the repair moves a pin only when the price of the violation at
         // its via has grown past that.
-        access_cost: 100,
+        access_cost: 10,
         repair_access: access,
-        patience: 10,
         ..cheap(iterations)
     }
 }
@@ -2030,9 +1988,10 @@ fn moved_pins(r: &DetailedResult) -> u64 {
 
 #[test]
 fn a_ripped_net_moves_its_pin_to_another_point_when_the_old_one_is_blocked() {
-    // A blockage lies over the preferred point of the pin of net 7. The first pass keeps that
-    // point (no mark is priced), so the pad shorts with the blockage; the repair rips the net and
-    // offers the pin's set again: it ends at the point on row 900 and the old via is gone.
+    // A blockage lies over the preferred point of the pin of net 7. The first search keeps that
+    // point (no mark is priced in it), so the pad shorts with the blockage; the queue of the first
+    // pass rips the net and offers the pin's set again: it ends at the point on row 900 and the
+    // old via is gone.
     let nets = vec![pin_net(
         7,
         vec![
@@ -2043,22 +2002,27 @@ fn a_ripped_net_moves_its_pin_to_another_point_when_the_old_one_is_blocked() {
     let i = input7(1, nets);
     let t = tech7(|_| {});
     let e = access_store_with(&t, &i, vec![pad_block(300, 500)]);
-    let first = pass(&i, &e, &repairing(true, 0));
-    assert_eq!(access_vias(&first.routes[0]), [at(300, 500), at(1500, 500)]);
-    // One point per pin in the repair: the short stays.
-    let fixed = pass(&i, &e, &repairing(false, 8));
+    // One point per pin: the short stays, in the first pass and in the repair.
+    let one = |n| DetailedOptions {
+        access_points: false,
+        ..repairing(false, n)
+    };
+    let fixed = pass(&i, &e, &one(8));
     let last = fixed.repair.iterations.last().unwrap();
     assert!(last.violations > 0, "{:?}", fixed.repair);
     assert_eq!(access_vias(&fixed.routes[0]), [at(300, 500), at(1500, 500)]);
     assert_eq!(moved_pins(&fixed), 0);
-    // The set offered again: the pin moves, the engine of the repair holds no via at the old
-    // point (a short with the blockage would be left), and the net is joined.
+    // The set offered: the queue of the first pass moves the pin (the net owns the short, the
+    // search ends at the other point), the engine of the queue holds no via at the old point (a
+    // short with the blockage would be left), and the net is joined. There is nothing left for
+    // the repair.
+    let first = pass(&i, &e, &repairing(true, 0));
+    assert_eq!(first.opens, Vec::<u32>::new());
+    assert_eq!(access_vias(&first.routes[0]), [at(300, 900), at(1500, 500)]);
+    assert_eq!(rules_with(&t, &i, &first, vec![pad_block(300, 500)]), []);
     let r = pass(&i, &e, &repairing(true, 8));
     assert_eq!(r.opens, Vec::<u32>::new());
-    let last = r.repair.iterations.last().unwrap();
-    assert_eq!(last.violations, 0, "{:?}", r.repair);
     assert_eq!(access_vias(&r.routes[0]), [at(300, 900), at(1500, 500)]);
-    assert!(moved_pins(&r) >= 1);
     assert_eq!(rules_with(&t, &i, &r, vec![pad_block(300, 500)]), []);
 }
 
@@ -2113,7 +2077,9 @@ fn a_pin_that_is_not_ripped_keeps_its_point() {
     assert_eq!(access_vias(&r.routes[0]), [at(300, 900), at(1500, 500)]);
     assert_eq!(access_vias(&r.routes[1]), access_vias(&first.routes[1]));
     assert_eq!(r.routes[1], first.routes[1]);
-    assert_eq!(moved_pins(&r), 1);
+    // The pin of net 7 moved in the first pass; the repair moves none.
+    assert_eq!(access_vias(&first.routes[0]), [at(300, 900), at(1500, 500)]);
+    assert_eq!(moved_pins(&r), 0);
 }
 
 /// 100 nets as in `scatter_points`, with a blockage over the first pin of each.
@@ -2134,7 +2100,6 @@ fn the_pins_the_repair_moves_are_the_same_at_any_thread_count() {
     let o = DetailedOptions {
         window_cost: 30,
         window_min: 1,
-        repair_window: 2,
         ..repairing(true, 6)
     };
     let at = |threads| {
@@ -2206,29 +2171,16 @@ fn a_point_whose_via_breaks_a_rule_is_not_taken_by_the_repair() {
     assert_eq!(access_vias(&r.routes[0]), [at(300, 500), at(1500, 500)]);
 }
 
-/// Options that switch to the end game as soon as the trace is long enough to compare.
-fn endgame(o: DetailedOptions) -> DetailedOptions {
-    DetailedOptions {
-        endgame: true,
-        endgame_patience: 1,
-        endgame_fraction: 1.0,
-        endgame_window: 2,
-        endgame_inner: 2,
-        ..o
-    }
-}
-
 #[test]
-fn the_end_game_is_the_same_at_any_thread_count() {
+fn the_rows_that_rip_every_net_are_the_same_at_any_thread_count() {
     let (i, t) = scatter();
     let e = store_of(t.clone(), Vec::new());
-    let o = endgame(DetailedOptions {
+    let o = DetailedOptions {
         window_cost: 30,
         window_min: 1,
-        repair_window: 3,
         wrong_way_factor: 3,
         ..cheap(4)
-    });
+    };
     let at = |threads| {
         sc_kernel::run_at(threads, || {
             let x = pass(&i, &e, &o);
@@ -2237,23 +2189,22 @@ fn the_end_game_is_the_same_at_any_thread_count() {
         .unwrap()
     };
     let one = at(1);
-    let clash: Vec<_> = one.2.iter().filter(|x| x.clash).collect();
-    assert!(clash.len() >= 2, "{:?}", one.2);
-    assert!(
-        clash.iter().any(|x| x.windows > 1 && x.ripped > 0),
-        "{clash:?}"
+    // Rows 1 and 2 rip every net of every clip, the next two the nets with a violation.
+    let modes: Vec<_> = one.2.iter().map(|x| x.mode).collect();
+    assert_eq!(
+        modes,
+        [
+            None,
+            Some(RipUp::All),
+            Some(RipUp::All),
+            Some(RipUp::Drc),
+            Some(RipUp::Drc)
+        ]
     );
-    assert!(!one.2[0].clash && !one.2[1].clash, "{:?}", one.2);
-    // The clips that ran are windows of the end game, and the work given back is part of the work
-    // done; the search runs no clip.
-    for x in &clash {
-        assert!(x.clips_run >= 1 && x.clips_run <= x.windows, "{x:?}");
-        assert!(x.refused_work <= x.ripped, "{x:?}");
-    }
     assert!(
-        one.2.iter().filter(|x| !x.clash).all(|x| x.clips_run == 0),
+        one.2[1].windows > 1 && one.2[1].ripped > 0,
         "{:?}",
-        one.2
+        one.2[1]
     );
     assert_eq!(one.1, Vec::<u32>::new());
     assert_eq!(one, at(2));
@@ -2261,9 +2212,9 @@ fn the_end_game_is_the_same_at_any_thread_count() {
 }
 
 #[test]
-fn the_end_game_returns_the_best_state_and_the_routes_have_what_it_counts() {
-    // The pin of net 1 lies under a blockage: no route clears it, so the end game keeps
-    // rerouting. What it returns is the best state of the run, never a later and worse one.
+fn the_repair_returns_the_best_state_and_the_routes_have_what_it_counts() {
+    // The pin of net 1 lies under a blockage: no route clears it, so the rows keep rerouting.
+    // What the repair returns is the best state of the run, never a later and worse one.
     let block = Shape {
         layer: 0,
         owner: Owner::Blockage(0),
@@ -2279,59 +2230,36 @@ fn the_end_game_returns_the_best_state_and_the_routes_have_what_it_counts() {
     );
     let t = tech(|_| {});
     let e = store_of(t.clone(), vec![block]);
-    let r = pass(&i, &e, &endgame(cheap(30)));
+    let r = pass(&i, &e, &cheap(30));
     let rep = &r.repair;
-    assert!(rep.iterations.iter().any(|x| x.clash), "{rep:?}");
     let least = rep.iterations.iter().map(|x| x.violations).min().unwrap();
     assert!(least > 0);
     assert_eq!(rep.iterations[rep.best as usize].violations, least);
     assert_eq!(rules_with(&t, &i, &r, vec![block]).len() as u64, least);
     assert_eq!(r.opens, Vec::<u32>::new());
-    // The end game never ends above the search alone.
-    let base = pass(&i, &e, &cheap(30)).repair;
-    let base_least = base.iterations.iter().map(|x| x.violations).min().unwrap();
-    assert!(least <= base_least, "{least} {base_least}");
 }
 
 #[test]
-fn the_end_game_clears_a_short_the_first_pass_left() {
-    let i = input(
-        1,
-        vec![
-            net(1, vec![term(100, 500, 0), term(1900, 500, 0)]),
-            net(2, vec![term(700, 500, 0), term(1300, 500, 0)]),
-        ],
-    );
-    let t = tech(|_| {});
-    let e = store_of(t.clone(), Vec::new());
-    let r = pass(&i, &e, &endgame(cheap(8)));
-    assert_eq!(r.opens, Vec::<u32>::new());
-    assert_eq!(rules_of(&t, &i, &r), []);
-    assert_eq!(r.repair.stop, RepairStop::Clean);
-}
-
-#[test]
-fn the_end_game_queue_gives_no_open_and_is_the_same_at_any_thread_count() {
+fn the_clips_of_the_rows_give_no_open_and_are_the_same_at_any_thread_count() {
     // Most nets of a clip keep their metal in the engine and are ripped only when a route of them
     // is written back: ripping them all (`rip_edit` selecting every deferred plan) drops the metal
     // of the nets nothing named and opens them.
     let (i, t) = scatter();
     let e = store_of(t.clone(), Vec::new());
-    let base = endgame(DetailedOptions {
+    let base = DetailedOptions {
         window_cost: 30,
         window_min: 1,
-        repair_window: 3,
         wrong_way_factor: 3,
-        ..cheap(4)
-    });
+        ..cheap(6)
+    };
     let ran: u64 = pass(&i, &e, &base)
         .repair
         .iterations
         .iter()
-        .filter(|x| x.clash)
+        .filter(|x| x.mode == Some(RipUp::Drc))
         .map(|x| x.ripped)
         .sum();
-    assert!(ran > 0, "the end game ran");
+    assert!(ran > 0, "a row that rips the owners ran");
     let at = |threads| {
         sc_kernel::run_at(threads, || {
             let x = pass(&i, &e, &base);
@@ -2346,9 +2274,9 @@ fn the_end_game_queue_gives_no_open_and_is_the_same_at_any_thread_count() {
 }
 
 #[test]
-fn the_end_game_that_finds_nothing_new_stops_after_its_rounds_with_the_faded_reason() {
-    // The pin of net 1 lies under a blockage: no route clears it, so the count is flat. The
-    // end game runs `endgame_rounds` iterations and the repair stops with `Faded`.
+fn the_repair_ends_after_the_last_row_it_is_given_and_a_clean_state_ends_it_earlier() {
+    // The pin of net 1 lies under a blockage: no route clears it, the repair goes on to the last
+    // row of the table that runs.
     let block = Shape {
         layer: 0,
         owner: Owner::Blockage(0),
@@ -2364,18 +2292,27 @@ fn the_end_game_that_finds_nothing_new_stops_after_its_rounds_with_the_faded_rea
     );
     let t = tech(|_| {});
     let e = store_of(t.clone(), vec![block]);
-    for rounds in [2, 3] {
-        let o = DetailedOptions {
-            endgame_rounds: rounds,
-            patience: 100,
-            stall_fraction: 0.0,
-            ..endgame(cheap(30))
-        };
-        let rep = pass(&i, &e, &o).repair;
-        let clash = rep.iterations.iter().filter(|x| x.clash).count();
-        assert_eq!(rep.stop, RepairStop::Faded, "{rep:?}");
-        assert_eq!(clash, rounds as usize, "{rep:?}");
+    for last in [4u32, 17] {
+        let rep = pass(&i, &e, &cheap(last)).repair;
+        assert_eq!(rep.stop, RepairStop::Iterations, "{rep:?}");
+        assert_eq!(rep.stop_iteration, last, "{rep:?}");
+        assert_eq!(rep.iterations.len() as u32, last + 1, "{rep:?}");
+        assert_eq!(
+            rep.iterations[last as usize].mode,
+            Some(TABLE[last as usize].mode)
+        );
     }
+    // Row 17 is the first row after the first block that rips every net.
+    assert_eq!(TABLE[17].mode, RipUp::All);
+    // A repair with no violation to start with runs no row.
+    let clean = pass(
+        &input(1, vec![net(1, vec![term(100, 500, 0), term(1900, 500, 0)])]),
+        &store_of(tech(|_| {}), Vec::new()),
+        &cheap(30),
+    )
+    .repair;
+    assert_eq!(clean.stop, RepairStop::Clean);
+    assert_eq!(clean.iterations.len(), 1);
 }
 
 #[test]
@@ -2443,7 +2380,7 @@ fn a_pin_off_the_tracks_adds_nodes_on_a_line_made_for_it() {
 }
 
 #[test]
-fn the_repair_counts_its_windows_and_the_ones_it_refused() {
+fn the_repair_counts_its_clips_and_the_ones_it_refused() {
     let block = Shape {
         layer: 0,
         owner: Owner::Blockage(0),
@@ -2460,15 +2397,93 @@ fn the_repair_counts_its_windows_and_the_ones_it_refused() {
     let e = store_of(tech(|_| {}), vec![block]);
     let r = pass(&i, &e, &cheap(30));
     let rep = &r.repair;
-    let kept: u64 = rep.iterations.iter().map(|x| x.kept).sum();
+    let kept: u64 = rep.iterations.iter().map(|x| x.refused).sum();
     let c = &rep.search;
-    assert_eq!(c.refused + rep.endgame.refused, kept);
-    // Five windows with a net to route, the first of them accepted; each refusal after the
-    // first meets the same area, the same shapes around it and the same metal of its nets.
+    assert_eq!(c.refused, kept);
+    // One violation is left that no route clears (the shape blocks the pin), so from row 3 on the
+    // flows of a few violations run: the guides, then the stubborn clips (the five boxes of the
+    // marker with nine pairs of costs each), then nothing until the costs of the row change.
+    let flows: Vec<(&str, u64)> = rep.iterations[..12]
+        .iter()
+        .map(|x| (x.flow, x.windows))
+        .collect();
     assert_eq!(
-        (c.windows, c.searches, c.refused, c.refused_same),
-        (5, 7, 4, 3)
+        flows,
+        [
+            ("", 0),
+            ("optimization", 1),
+            ("optimization", 1),
+            ("guides tiles", 0),
+            ("stubborn tiles", 45),
+            ("skip", 0),
+            ("skip", 0),
+            ("skip", 0),
+            ("skip", 0),
+            ("skip", 0),
+            ("guides tiles", 0),
+            ("stubborn tiles", 45),
+        ]
     );
-    assert_eq!(kept, 4);
+    // Only one of the 45 clips of a worker is written back, each ends no worse than it started.
+    assert_eq!((c.refused, c.refused_same), (0, 0));
+    assert!(c.windows >= 30, "{}", c.windows);
+    assert!(
+        c.searches >= c.windows,
+        "a net is searched in each clip: {}",
+        c.searches
+    );
+    assert_eq!(kept, 0);
     assert!(c.refused_pops <= c.pops && c.refused_busy_ns <= c.busy_ns);
+}
+
+#[test]
+fn the_flows_of_few_violations_run_clips_and_are_the_same_at_any_thread_count() {
+    let (i, t) = scatter();
+    let e = store_of(t.clone(), Vec::new());
+    let o = DetailedOptions {
+        window_cost: 30,
+        window_min: 1,
+        wrong_way_factor: 3,
+        ..cheap(12)
+    };
+    let at = |threads| {
+        sc_kernel::run_at(threads, || {
+            let x = pass(&i, &e, &o);
+            (x.routes, x.opens, x.repair.iterations)
+        })
+        .unwrap()
+    };
+    let one = at(1);
+    let flows: Vec<(&str, u64)> = one.2.iter().map(|x| (x.flow, x.windows)).collect();
+    // Under 100 violations: the guides run, then the stubborn clips (up to five boxes with nine
+    // pairs of costs per cluster); both run clips.
+    let names: Vec<&str> = flows.iter().map(|f| f.0).collect();
+    let guides = names
+        .iter()
+        .position(|&n| n == "guides tiles")
+        .expect("a guides flow");
+    let stubborn = names
+        .iter()
+        .position(|&n| n == "stubborn tiles")
+        .expect("a stubborn flow");
+    assert!(guides < stubborn, "{names:?}");
+    assert!(flows[guides].1 > 0 && flows[stubborn].1 > 0, "{flows:?}");
+    // The state machine of the reference: the flows of few violations run only at 100 violations or
+    // fewer, a flow that runs clips has windows, a skipped iteration has none, and the guides flow
+    // finds a clip for every violation of a net that has a guide, so while a violation is left it
+    // never ends with no clip.
+    for (k, it) in one.2.iter().enumerate().skip(1) {
+        let before = one.2[k - 1].violations;
+        match it.flow {
+            "guides tiles" | "stubborn tiles" => {
+                assert!(before <= 100, "iteration {k} ran {} at {before}", it.flow);
+                assert!(it.windows > 0, "iteration {k} ran {} with no clip", it.flow);
+            }
+            "skip" => assert_eq!((before <= 100, it.windows), (true, 0), "iteration {k}"),
+            "optimization" => assert!(it.windows > 0 || before == 0, "iteration {k}"),
+            other => panic!("iteration {k}: unknown flow {other:?}"),
+        }
+    }
+    assert_eq!(one, at(2));
+    assert_eq!(one, at(8));
 }

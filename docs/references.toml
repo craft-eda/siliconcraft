@@ -1854,7 +1854,7 @@ note = "At commit 6556255d82c707820dd400e9b8cf331b378b735e (the pin of nix/openr
 authors = ["The OpenROAD Project"]
 title = "OpenROAD: detailed router rounds, src/drt/src/dr/FlexDR.cpp, FlexDR_init.cpp, FlexDR_maze.cpp and FlexDR_end.cpp"
 url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/drt/src/dr/FlexDR.cpp"
-note = "At commit 6556255d82c707820dd400e9b8cf331b378b735e (the pin of nix/openroad-rev.nix): the table of 65 iteration strategies (clip size, shape cost, marker cost, fixed-shape cost, rip-up mode), the NEARDRC and ALL rounds that empty the clip and reserve the preferred access vias first, the marker nets routed first, and the write-back of a clip that is no worse."
+note = "At commit 6556255d82c707820dd400e9b8cf331b378b735e (the pin of nix/openroad-rev.nix): the table of 65 iteration strategies (clip size, shape cost, marker cost, fixed-shape cost, rip-up mode), the NEARDRC and ALL rounds that empty the clip and reserve the preferred access vias first, the marker nets routed first, and the write-back of a clip that is no worse; the marker byte of a grid node (10 per marker, decay by truncation) and the tiling of the clips in FlexDR.cpp, FlexDR_init.cpp and FlexDR_end.cpp."
 
 [openroad-drt-prep]
 authors = ["The OpenROAD Project"]
@@ -1866,7 +1866,7 @@ note = "At commit 6556255d82c707820dd400e9b8cf331b378b735e (the pin of nix/openr
 authors = ["The OpenROAD Project"]
 title = "OpenROAD: detailed router grid graph search, src/drt/src/dr/FlexGridGraph_maze.cpp"
 url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/drt/src/dr/FlexGridGraph_maze.cpp"
-note = "At commit 6556255d82c707820dd400e9b8cf331b378b735e (the pin of nix/openroad-rev.nix): the cost of a via that ends a run whose length is in a forbidden range."
+note = "At commit 6556255d82c707820dd400e9b8cf331b378b735e (the pin of nix/openroad-rev.nix): the cost of an edge (its length times one plus the costs of the grid, route-shape, marker, fixed-shape and guide flags it meets) and the cost of a via that ends a run whose length is in a forbidden range."
 
 [openroad-drt-grid]
 authors = ["The OpenROAD Project"]

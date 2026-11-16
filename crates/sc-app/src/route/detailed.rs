@@ -26,8 +26,8 @@ use sc_route::codes::REPAIR_STOP;
 use sc_route::codes::{NO_GUIDES, NO_TRACKS, OPEN_NETS, WIRED_ALREADY};
 use sc_route::detailed::repair::{RepairReport, RepairStop};
 use sc_route::detailed::{
-    DetailedInput, DetailedLayer, DetailedNet, DetailedOptions, DetailedResult, Effort, Stops,
-    Terminal, route,
+    DetailedInput, DetailedLayer, DetailedNet, DetailedOptions, DetailedResult, Effort, Terminal,
+    route,
 };
 use sc_route::{RouteDetailedKnobs, RoutePinAccessKnobs};
 use schemars::JsonSchema;
@@ -74,46 +74,27 @@ fn effort_of(v: &KnobValues) -> Result<Effort, Diagnostic> {
     }
 }
 
-/// The stop values the repair runs with: the level's, except for a knob that was given a value
-/// (by a flow table, a step table or `--set`, also one equal to its default), which wins.
-fn stops_of(level: Effort, k: &RouteDetailedKnobs, v: &KnobValues) -> Stops {
-    let given = |name: &str| v.is_given(&format!("route.detailed.{name}"));
-    let count = |x: i64| u32::try_from(x).unwrap_or(u32::MAX);
-    let mut s = level.stops();
-    if given("patience") {
-        s.patience = count(k.patience);
+/// The last row of the table the repair runs: the level's, unless `route.detailed.iterations` was
+/// given a value (by a flow table, a step table or `--set`, also one equal to its default), which
+/// wins.
+fn last_row_of(level: Effort, k: &RouteDetailedKnobs, v: &KnobValues) -> u32 {
+    if v.is_given("route.detailed.iterations") {
+        u32::try_from(k.iterations).unwrap_or(u32::MAX)
+    } else {
+        level.last_row()
     }
-    if given("stall_fraction") {
-        s.stall_fraction = k.stall_fraction;
-    }
-    if given("endgame_patience") {
-        s.endgame_patience = count(k.endgame_patience);
-    }
-    if given("endgame_fraction") {
-        s.endgame_fraction = k.endgame_fraction;
-    }
-    if given("endgame_rounds") {
-        s.endgame_rounds = count(k.endgame_rounds);
-    }
-    if given("endgame_fade") {
-        s.endgame_fade = k.endgame_fade;
-    }
-    s
 }
 
 /// Why the repair stopped.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct StopOut {
-    /// The rule: `off` (no repair), `clean`, `iterations`, `patience`, `stall`, `endgame_fade`
-    /// or `rate`.
+    /// The rule: `off` (no repair), `clean` or `iterations` (the last row of the table that
+    /// runs is done).
     pub rule: String,
     /// The last iteration that ran; 0 is the first pass.
     pub iteration: u32,
     /// The violations after that iteration.
     pub violations: u64,
-    /// The fewest violations removed per million search pops over its last two iterations; 0
-    /// when the end game had not run two iterations.
-    pub removed_per_mpop: f64,
 }
 
 /// The stop of a repair.
@@ -126,7 +107,6 @@ fn stop_of(r: &RepairReport) -> StopOut {
         rule: r.stop.name().to_owned(),
         iteration: r.stop_iteration,
         violations,
-        removed_per_mpop: r.stop_rate,
     }
 }
 
@@ -662,6 +642,8 @@ const OPTIONAL_PHASES: &[&str] = &[
     "check",
     "clips",
     "claim",
+    "congest",
+    "cut",
     "rip",
     "edit",
     "repair",
@@ -687,7 +669,7 @@ impl Command<Ctx> for RouteDetailedCmd {
         .with_phases(PHASES)
         .with_optional_phases(OPTIONAL_PHASES)
         .with_description(
-            "Routes every net with a pin between its access points (from the analysis of `route.pin_access`, run here) along its stored global route, and stores the wires and vias as regular wiring. The layers and the grid are those of `route.global`. The design is cut into windows of GCells by estimated cost (`route.detailed.window_cost`, `route.detailed.window_min`), and each window routes the part of each net inside it on one sparse graph of its used tracks, with a price for what would short or come too close to another owner, for wire outside the guide and for a segment below the minimum area. Where a wire of the guide crosses a window edge the window of the earlier colour chooses the track and the other window ends at that point. The windows of one colour run in parallel, one colour after the other, and the output is the same at any thread count. Then, for at most `route.detailed.iterations` iterations, the violations of `sc-drc` choose windows on a shifted grid; the nets that own a violation are ripped up inside a window and routed again with a price on the places of the violations and their history, and a window keeps its best try or its old metal. The state with the fewest violations is stored. `sc-drc` counts what is left. The knob `run.effort` (`low`, `normal` or `high`; `normal` by default) sets how long the repair goes on: it sets the stop values of the repair and a floor of violations removed per million search pops for its end game, and a `route.detailed` knob of those that was given a value (a flow table, a step table or `--set`) wins over the level. The note `RTE0041` names the rule that stopped the repair and the output field `stop` carries it.\n\n\
+            "Routes every net with a pin between its access points (from the analysis of `route.pin_access`, run here) along its stored global route, and stores the wires and vias as regular wiring. The layers and the grid are those of `route.global`. The design is cut into windows of GCells by estimated cost (`route.detailed.window_cost`, `route.detailed.window_min`), and each window routes the part of each net inside it on one sparse graph of its used tracks, with a price for what would short or come too close to another owner, for wire outside the guide and for a segment below the minimum area. Where a wire of the guide crosses a window edge the window of the earlier colour chooses the track and the other window ends at that point. The windows of one colour run in parallel, one colour after the other, and the output is the same at any thread count. Then the repair runs the rows of a table, one per iteration, up to the last row set by `route.detailed.iterations`: each row gives the side and the offset of the clips of a grid, the nets a clip rips up first (the owners of a violation, the nets near one, or every net), the most times a net is routed in a clip and the costs of the search; a clip with a violation near it routes its nets one at a time among the others, keeps every reroute and its final state when it holds no more violations than at its start, else its old metal. The state with the fewest violations is stored. `sc-drc` counts what is left. The knob `run.effort` (`low`, `normal` or `high`; `normal` by default) sets the last row: `low` ends after row 16, the others run all rows; `route.detailed.iterations`, when given a value (a flow table, a step table or `--set`), wins over the level. The note `RTE0041` names the rule that stopped the repair and the output field `stop` carries it.\n\n\
             With no stored global route the step fails with `RTE0022`. A design with regular wiring is `RTE0025`; a pair of layers without a via `RTE0020`, layers in one direction `RTE0021`, a layer without tracks `RTE0024`. Nets left open give the warning `RTE0023`. The metrics, each under `route.detailed.`, are the fields of the output.",
         )
         .with_examples(const { &[Example::flow(
@@ -717,7 +699,7 @@ params = { }
         .with_diagnostics(&[
             "GRD0001", "GRD0002", "GRD0014", "GRD0017", "RTE0012", "RTE0013", "RTE0014",
             "RTE0015", "RTE0016", "RTE0017", "RTE0018", "RTE0020", "RTE0021",
-            "RTE0022", "RTE0023", "RTE0024", "RTE0025", "RTE0039", "RTE0041", "PLC0001", "IO0002", "KRN0002", "KRN0003",
+            "RTE0022", "RTE0023", "RTE0024", "RTE0025", "RTE0041", "PLC0001", "IO0002", "KRN0002", "KRN0003",
             "DRC0020", "DRC0090", "DRC0101", "DRC0102", "DRC0103", "DRC0104", "DRC0105", "DRC0106",
         ])
         .with_summary(&[
@@ -828,7 +810,7 @@ params = { }
         let store = Store::build(tech, shapes, Scope::Routed)?;
         let clamp = |v: i64| u32::try_from(v).unwrap_or(u32::MAX);
         let effort = effort_of(&ctx.env.knobs)?;
-        let stops = stops_of(effort, &knobs, &ctx.env.knobs);
+        let last_row = last_row_of(effort, &knobs, &ctx.env.knobs);
         let o = DetailedOptions {
             window_cost: clamp(knobs.window_cost),
             window_min: clamp(knobs.window_min),
@@ -847,37 +829,7 @@ params = { }
             repair_access: knobs.repair_access,
             line_ends: knobs.line_ends,
             gap_hops: knobs.gap_hops,
-            iterations: clamp(knobs.iterations),
-            patience: stops.patience,
-            stall_fraction: stops.stall_fraction,
-            repair_window: clamp(knobs.repair_window),
-            repair_margin: clamp(knobs.repair_margin),
-            inner: clamp(knobs.inner),
-            first_inner: clamp(knobs.first_inner),
-            stuck: clamp(knobs.stuck),
-            marker: [
-                clamp(knobs.marker_short),
-                clamp(knobs.marker_spacing),
-                clamp(knobs.marker_end),
-                clamp(knobs.marker_shape),
-            ],
-            growth: [
-                knobs.growth_short,
-                knobs.growth_spacing,
-                knobs.growth_end,
-                knobs.growth_shape,
-            ],
-            history_step: clamp(knobs.history_step),
-            endgame: knobs.endgame,
-            endgame_patience: stops.endgame_patience,
-            endgame_fraction: stops.endgame_fraction,
-            endgame_window: clamp(knobs.endgame_window),
-            endgame_inner: clamp(knobs.endgame_inner),
-            endgame_fixed: clamp(knobs.endgame_fixed),
-            endgame_rounds: stops.endgame_rounds,
-            endgame_fade: stops.endgame_fade,
-            endgame_floor: stops.endgame_floor,
-            marker_decay: knobs.marker_decay,
+            iterations: last_row,
         };
         let r = route(&input, store, &o, &ctx.env.job, &ctx.env.live)?;
         for n in &r.notes {
@@ -888,12 +840,11 @@ params = { }
             ctx.env.emit(Diagnostic::new(
                 REPAIR_STOP,
                 format!(
-                    "the repair stopped at iteration {} by the rule `{}` at effort `{}` with {} violations, {:.4} removed per million pops over the last two iterations",
+                    "the repair stopped at iteration {} by the rule `{}` at effort `{}` with {} violations",
                     stop.iteration,
                     stop.rule,
                     effort.name(),
-                    stop.violations,
-                    stop.removed_per_mpop
+                    stop.violations
                 ),
             ));
         }
@@ -1008,16 +959,13 @@ params = { }
                     ("route.detailed.repair.violations", it.violations),
                     ("route.detailed.repair.windows", it.windows),
                     ("route.detailed.repair.colours", it.colours),
-                    ("route.detailed.repair.escalated", it.escalated),
                     ("route.detailed.repair.ripped", it.ripped),
                     ("route.detailed.repair.refused_work", it.refused_work),
                     ("route.detailed.repair.failed_searches", it.failed_searches),
                     ("route.detailed.repair.clips_run", it.clips_run),
-                    ("route.detailed.repair.kept", it.kept),
-                    ("route.detailed.repair.clip_first", it.clip_first),
-                    ("route.detailed.repair.clip_empty", it.clip_empty),
-                    ("route.detailed.repair.clip_searched", it.clip_searched),
-                    ("route.detailed.repair.clip_named", it.clip_named),
+                    ("route.detailed.repair.failed_searches", it.failed_searches),
+                    ("route.detailed.repair.clips_run", it.clips_run),
+                    ("route.detailed.repair.refused", it.refused),
                     (
                         "route.detailed.repair.pops",
                         r.repair
@@ -1052,11 +1000,9 @@ params = { }
         {
             let mut all = r.first.clone();
             all.merge(&r.repair.search);
-            all.merge(&r.repair.endgame);
             for (phase, c) in [
                 ("first", &r.first),
                 ("repair", &r.repair.search),
-                ("endgame", &r.repair.endgame),
                 ("all", &all),
             ] {
                 emit_counters(&mut ctx.env.events, phase, c);
@@ -1127,59 +1073,42 @@ mod effort_tests {
         (RouteDetailedKnobs::from_values(&v).unwrap(), v)
     }
 
-    fn at(level: Effort, given: &[(&str, KnobValue)]) -> Stops {
+    fn at(level: Effort, given: &[(&str, KnobValue)]) -> u32 {
         let (k, v) = values("normal", given);
-        stops_of(level, &k, &v)
+        last_row_of(level, &k, &v)
     }
 
     #[test]
-    fn a_level_sets_the_stop_values_and_normal_and_high_take_the_knob_defaults() {
+    fn a_level_sets_the_last_row_and_normal_and_high_run_the_whole_table() {
         let k = RouteDetailedKnobs::default();
-        let n = at(Effort::Normal, &[]);
-        assert_eq!(i64::from(n.endgame_rounds), k.endgame_rounds);
-        assert_eq!(n.endgame_fade.to_bits(), k.endgame_fade.to_bits());
-        assert_eq!(i64::from(n.patience), k.patience);
-        assert_eq!(n.stall_fraction.to_bits(), k.stall_fraction.to_bits());
-        assert_eq!(i64::from(n.endgame_patience), k.endgame_patience);
-        assert_eq!(n.endgame_fraction.to_bits(), k.endgame_fraction.to_bits());
-        let (l, h) = (at(Effort::Low, &[]), at(Effort::High, &[]));
-        assert_eq!(i64::from(h.endgame_rounds), k.endgame_rounds);
-        // High is the fade alone, normal adds a floor, low stops sooner on both.
-        assert!(l.endgame_rounds < n.endgame_rounds && n.endgame_rounds == h.endgame_rounds);
-        assert!(
-            l.endgame_fade > n.endgame_fade && n.endgame_fade.to_bits() == h.endgame_fade.to_bits()
+        assert_eq!(i64::from(at(Effort::Normal, &[])), k.iterations);
+        assert_eq!(i64::from(at(Effort::High, &[])), k.iterations);
+        assert_eq!(at(Effort::Normal, &[]), 64);
+        // Low ends with the first block of rows that rip the owners of the violations.
+        assert_eq!(at(Effort::Low, &[]), 16);
+        assert_eq!(
+            sc_route::detailed::strategy::TABLE[17].mode,
+            sc_route::detailed::strategy::RipUp::All
         );
-        assert!(l.endgame_floor > n.endgame_floor && n.endgame_floor > h.endgame_floor);
-        assert_eq!(h.endgame_floor.to_bits(), 0.0f64.to_bits());
     }
 
     #[test]
-    fn a_knob_that_was_given_wins_over_the_level_also_at_its_default_value() {
+    fn the_knob_that_was_given_wins_over_the_level_also_at_its_default_value() {
         let k = RouteDetailedKnobs::default();
-        let given = [
-            ("endgame_rounds", KnobValue::Int(9)),
-            ("endgame_fade", KnobValue::Float(0.5)),
-            ("patience", KnobValue::Int(7)),
-        ];
         for level in [Effort::Low, Effort::Normal, Effort::High] {
-            let s = at(level, &given);
-            assert_eq!((s.endgame_rounds, s.patience), (9, 7), "{level:?}");
-            assert_eq!(s.endgame_fade.to_bits(), 0.5f64.to_bits(), "{level:?}");
-            // The floor has no knob.
             assert_eq!(
-                s.endgame_floor.to_bits(),
-                level.stops().endgame_floor.to_bits()
+                at(level, &[("iterations", KnobValue::Int(9))]),
+                9,
+                "{level:?}"
             );
         }
-        // A knob given its own default value still wins: low would take 3 rounds.
-        let s = at(
-            Effort::Low,
-            &[("endgame_rounds", KnobValue::Int(k.endgame_rounds))],
-        );
-        assert_eq!(i64::from(s.endgame_rounds), k.endgame_rounds);
+        // A knob given its own default value still wins: low would end at row 16.
         assert_eq!(
-            s.endgame_fade.to_bits(),
-            Effort::Low.stops().endgame_fade.to_bits()
+            i64::from(at(
+                Effort::Low,
+                &[("iterations", KnobValue::Int(k.iterations))]
+            )),
+            k.iterations
         );
     }
 
@@ -1208,17 +1137,15 @@ mod effort_tests {
         };
         let r = RepairReport {
             iterations: vec![it(0, 90), it(1, 40), it(2, 30)],
-            stop: sc_route::detailed::repair::RepairStop::Rate,
+            stop: sc_route::detailed::repair::RepairStop::Iterations,
             stop_iteration: 2,
-            stop_rate: 0.25,
             ..RepairReport::default()
         };
         let s = stop_of(&r);
         assert_eq!(
             (s.rule.as_str(), s.iteration, s.violations),
-            ("rate", 2, 30)
+            ("iterations", 2, 30)
         );
-        assert_eq!(s.removed_per_mpop.to_bits(), 0.25f64.to_bits());
         assert_eq!(stop_of(&RepairReport::default()).rule, "off");
     }
 }
