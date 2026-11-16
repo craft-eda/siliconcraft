@@ -686,9 +686,10 @@ pub mod tracy {
             .with_filter(filter.and(filter_fn(super::text_wants)));
         let (zones, rest) = layers();
         let phases = PhaseLayer::global().with_filter(filter_fn(crate::phases::wants));
+        // The text layer comes first: its reload handle is typed by the registry below it.
         let registry = tracing_subscriber::registry()
-            .with(crate::stream::RunLayer.with_filter(filter_fn(crate::stream::RunLayer::wants)))
             .with(text)
+            .with(crate::stream::RunLayer.with_filter(filter_fn(crate::stream::RunLayer::wants)))
             .with(phases)
             .with(zones.and_then(rest));
         if tracing::subscriber::set_global_default(registry).is_err() {
