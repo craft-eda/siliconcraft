@@ -27381,6 +27381,7 @@
     }
   ],
   "issues": {
-    "buffer/timeout": 926
+    "buffer/timeout": 926,
+    "elaborate/WRD0104": 1380
   }
 }
