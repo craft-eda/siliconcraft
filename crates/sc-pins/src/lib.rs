@@ -30,7 +30,7 @@ pub use check::{Report, check, check_except};
 pub use codes::CODES;
 pub use io::{IoRules, SupplyRole};
 pub use ports::{Bound, Interval, PinAt, PortRules, bind};
-pub use record::{MadeKind, MadePad, PIN_RULES, PinRecord, record_of};
+pub use record::{MadeKind, MadePad, PIN_RULES, PinRecord, RingPin, RingRun, record_of};
 pub use rules::{
     DEFAULT_CORNER_KEEPOUT_MAX_UM, DEFAULT_CORNER_KEEPOUT_TRACKS, DEFAULT_MIN_SPACING_TRACKS,
     PinBoundary, PinRequest, PinRules, PinTech, resolve,

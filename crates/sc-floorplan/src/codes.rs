@@ -217,12 +217,6 @@ pub const IO_GAP_UNFILLED: Code = Code::error("FLP0104");
 pub const IO_OVERLAP: Code = Code::error("FLP0105");
 /// The name of a cell the finish makes is taken.
 pub const IO_FINISH_NAME_TAKEN: Code = Code::error("FLP0106");
-/// The supply pin of a role cannot be told.
-pub const IO_PIN_UNDECIDED: Code = Code::error("FLP0107");
-/// A supply pin of the ring is on another net.
-pub const IO_PIN_OTHER_NET: Code = Code::error("FLP0108");
-/// A supply net did not exist and is made.
-pub const IO_NET_MADE: Code = Code::note("FLP0109");
 /// A guide that is filled has a gap.
 pub const IO_GAP: Code = Code::error("FLP0110");
 /// Two cells of a run touch but do not abut.
@@ -247,6 +241,24 @@ pub const IO_NO_BOND_CELL: Code = Code::note("FLP0119");
 pub const IO_CHECK_REPORT: Code = Code::note("FLP0120");
 /// A setting of `floorplan.finish_io` was not given and takes its default.
 pub const IO_FINISH_DEFAULT: Code = Code::note("FLP0121");
+/// A supply pad of an `io_supply` row is not made.
+pub const IO_SUPPLY_NOT_MADE: Code = Code::error("FLP0122");
+/// A pad is not at a step of the position grid of its guide.
+pub const IO_PAD_OFF_GRID: Code = Code::error("FLP0123");
+/// A filler is on no guide.
+pub const IO_FILLER_OFF_GUIDE: Code = Code::error("FLP0124");
+/// A corner is not on a corner square.
+pub const IO_CORNER_OFF_SQUARE: Code = Code::error("FLP0125");
+/// The bond pad cell has no single pin with shapes.
+pub const IO_BOND_PINS: Code = Code::error("FLP0126");
+/// The side of a filler that faces the die edge cannot be told.
+pub const IO_FILLER_SIDE: Code = Code::error("FLP0127");
+/// Ring rails that no `io_ring_nets` entry names are on ring nets of their run.
+pub const IO_RING_NET_DEFAULT: Code = Code::note("FLP0128");
+/// The stored ring nets name an instance the design does not have.
+pub const IO_RING_STALE: Code = Code::error("FLP0129");
+/// A ring net has a power pin and a ground pin.
+pub const IO_RING_USE: Code = Code::error("FLP0130");
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -722,12 +734,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: IO_NOT_PLACED,
         summary: "a pad of the ring is not placed",
-        explanation: "`floorplan.finish_io` completes the ring from the pads as they are, so every signal pad of a pad port and every supply pad of an `io_supply` row must exist and be placed. The message names the pad. Run `floorplan.place_pads` first. Severity: error.",
+        explanation: "`floorplan.finish_io` completes the ring from the pads as they are, so every signal pad of a pad port and every supply pad of an `io_supply` row must be placed. The message names the pad. Run `floorplan.place_pads` first. A supply pad that does not exist is `FLP0122`. Severity: error.",
     },
     CodeInfo {
         code: IO_OFF_GUIDE,
-        summary: "an I/O cell is off its guide or off the grid",
-        explanation: "A pad, a corner or a filler does not sit on the strip of its guide: its outer edge is not at the offset inside the die edge, it is not inside the guide along the die side, or (for a pad) its position along the guide is not a step of the position grid from the first step. The message names the cell, the guide, its box and what is wrong. Severity: error.",
+        summary: "a pad is not on the strip of its guide",
+        explanation: "A pad does not sit on the strip of its guide: its outer edge is not at the offset inside the die edge, or it is not inside the guide along the die side (before its start or past its end). The message names the pad, the guide, its box and what is wrong. A pad off the position grid is `FLP0123`. Severity: error.",
     },
     CodeInfo {
         code: PAD_IN_CORNER,
@@ -752,7 +764,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: IO_GAP_UNFILLED,
         summary: "a gap does not fill exactly",
-        explanation: "Fill puts the largest filler that fits first, then the next, until the gap is closed. The gap left at the position given is shorter than the narrowest filler, so it cannot be closed. The message gives the guide, the position of the gap along the guide, its length and the narrowest filler. Move a pad by a multiple of the grid, or add a filler. Severity: error.",
+        explanation: "Fill closes each gap of a guide with the fewest fillers, the widest first, and finds an exact fill whenever the filler widths have one. No combination of the fillers closes the gap given: it is not a whole number of steps of their common divisor, or the widths do not add up to it. The message gives the guide, the position of the gap along the guide, its length and each filler with its length along the guide. Move a pad by a multiple of the grid, or add a filler. Severity: error.",
     },
     CodeInfo {
         code: IO_OVERLAP,
@@ -763,21 +775,6 @@ pub const CODES: &[CodeInfo] = &[
         code: IO_FINISH_NAME_TAKEN,
         summary: "the name of a cell the finish makes is taken",
         explanation: "`floorplan.finish_io` names the cells it makes by position (`io_corner_<corner>`, `io_fill_<guide>_<position>`, `io_bond_<pad>`). An instance of the top module has such a name and is not one the finish made, so it is neither replaced nor deleted. Rename that instance. Severity: error.",
-    },
-    CodeInfo {
-        code: IO_PIN_UNDECIDED,
-        summary: "the supply pin of a role is not decided",
-        explanation: "The supply pin that a supply pad of a role feeds is its Liberty pad pin of the polarity of the role, or, when Liberty marks none, its only LEF pin of that use. The pad cell of the role has none or several, or two roles name one pin. The message names the role, the cell and the candidates. Nothing is guessed from the pin name. Severity: error.",
-    },
-    CodeInfo {
-        code: IO_PIN_OTHER_NET,
-        summary: "a supply pin is on another net than its role",
-        explanation: "`floorplan.finish_io` connects the supply pins of the ring to the net of their role (`io_supply_nets`), and never replaces a connection. The pin is on another net. The message names the cell, the pin and both nets. Severity: error.",
-    },
-    CodeInfo {
-        code: IO_NET_MADE,
-        summary: "a supply net is made",
-        explanation: "A net named in `io_supply_nets` is not a net of the top module, and `floorplan.finish_io` makes it to connect the supply pins of the ring. The message names the net. Severity: note.",
     },
     CodeInfo {
         code: IO_GAP,
@@ -791,13 +788,13 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: IO_PIN_NOT_ON_NET,
-        summary: "a supply pin of a run is not on its net",
-        explanation: "A supply pin of a cell of the ring (the pin of a role, see `FLP0107`) is not connected, or is on another net than the net of its role in `io_supply_nets`. The message names the cell, the pin and the net it should be on. Severity: error.",
+        summary: "a supply pin of a ring cell is not on the ring net the rules give",
+        explanation: "A power or ground pin of a cell of the ring, or a pin that `io_ring_nets` lists, is not a rail of its run in the stored ring nets (`floorplan.finish_io` with `connect`), or is on another net than `io_ring_nets` gives for its name, or the cell is in no stored run or in another run than the boxes give it. The message names the cell, the pin and the net it should be on. Run `floorplan.finish_io` again. Severity: error.",
     },
     CodeInfo {
         code: IO_RUN_NO_SUPPLY,
-        summary: "a run has no supply pad of a role it needs",
-        explanation: "A run is a maximal chain of abutting I/O cells. The supply pins of its cells name the roles it needs; each needs a supply pad of the role in the same run, or the rails are not fed. The message names the run by its first and last cell and the missing roles. Severity: error.",
+        summary: "a run has no supply pad of a net it needs",
+        explanation: "A run is a maximal chain of abutting I/O cells. A rail of its cells that `io_ring_nets` puts on a net that `io_supply_nets` gives to a role needs a supply pad of that role in the same run, or the rail is not fed. The message names the run by its first and last cell and the missing nets. Severity: error.",
     },
     CodeInfo {
         code: IO_GROUP,
@@ -821,8 +818,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: IO_NO_PIN_SHAPE,
-        summary: "a pad has no terminal shape",
-        explanation: "The terminal of a pad port is the shape of its outer pin, or of the one pin of the bond pad on it. The cell has no shape for that pin, or the bond pad cell has no pin or several. The message names the cell. Severity: error.",
+        summary: "a pad pin has no terminal shape",
+        explanation: "The terminal of a pad port is the shape of its outer pin, or of the pin of the bond pad on it. The pad pin, or the pin of the bond pad cell, has no shape. The message names the cell. A bond pad cell with no single pin with shapes is `FLP0126`. Severity: error.",
     },
     CodeInfo {
         code: IO_NO_BOND_CELL,
@@ -832,11 +829,56 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: IO_CHECK_REPORT,
         summary: "the I/O checks found violations",
-        explanation: "With `require = \"report\"`, `floorplan.pin_check` reports the findings of the I/O cells in one note with the count of each kind of violation, the codes `FLP0080`, `FLP0099`, `FLP0105` and `FLP0110` to `FLP0116`. Severity: note.",
+        explanation: "With `require = \"report\"`, `floorplan.pin_check` reports the findings of the I/O cells in one note with the count of each kind of violation, the codes `FLP0080`, `FLP0081`, `FLP0098`, `FLP0099`, `FLP0105`, `FLP0110` to `FLP0117`, `FLP0122` to `FLP0125`. Severity: note.",
     },
     CodeInfo {
         code: IO_FINISH_DEFAULT,
         summary: "a setting of floorplan.finish_io takes its default",
         explanation: "A setting of `fill`, `corners`, `bond_pads` or `connect` was not given and is true. The message names the settings. Severity: note.",
+    },
+    CodeInfo {
+        code: IO_SUPPLY_NOT_MADE,
+        summary: "a supply pad of an io_supply row is not made",
+        explanation: "Every `io_supply` row has a pad instance that `floorplan.place_pads` makes. The instance of the row does not exist. The message names the supply pad. Run `floorplan.place_pads` first. Severity: error.",
+    },
+    CodeInfo {
+        code: IO_PAD_OFF_GRID,
+        summary: "a pad is off the position grid of its guide",
+        explanation: "The position of a pad along its guide, counted from the inner edge of its start corner (`sc_pins::io::guide_ends`), is not a whole number of steps of the position grid. The message names the pad, its position and the grid. Severity: error.",
+    },
+    CodeInfo {
+        code: IO_FILLER_OFF_GUIDE,
+        summary: "a filler is on no guide",
+        explanation: "A filler made by `floorplan.finish_io` does not sit on the strip of any guide: its outer edge is not at the offset inside the die edge, or it is not inside the die side. The message names the filler and its box. Severity: error.",
+    },
+    CodeInfo {
+        code: IO_CORNER_OFF_SQUARE,
+        summary: "a corner is not on a corner square",
+        explanation: "A corner made by `floorplan.finish_io` is not at one of the four corner squares of the ring, as its size gives them. The message names the corner and its box. Severity: error.",
+    },
+    CodeInfo {
+        code: IO_BOND_PINS,
+        summary: "the bond pad cell has no single pin with shapes",
+        explanation: "A bond pad carries the terminal of its pad port on its one pin. The bond pad cell named in `io_cells bond_pad` has no pin with shapes or several. The message names the cell and the count. Severity: error.",
+    },
+    CodeInfo {
+        code: IO_FILLER_SIDE,
+        summary: "the side of a filler that faces the die edge cannot be told",
+        explanation: "A filler is turned like a pad so that the side of the drawn cell that holds its bond pad faces the die edge. The side comes from the pad pins Liberty marks, else `io_cells bond_side`, else the shapes of all its pins. None gives a side, and the rails of the cell are not the same when it is turned, so its orientation would be a guess. The message names the cell. Name the side in `io_cells bond_side`. Severity: error.",
+    },
+    CodeInfo {
+        code: IO_RING_NET_DEFAULT,
+        summary: "ring rails that no io_ring_nets entry names are on ring nets",
+        explanation: "A power or ground pin of the ring cells is in no entry of `io_ring_nets`. Its cells of one run are joined by abutment into the ring net `<first cell>.<pin>_RING` of the run, as the reference pad tool names the nets of pins it joins by abutment, and it is on no chip net. The message counts the pins and names them. Severity: note.",
+    },
+    CodeInfo {
+        code: IO_RING_STALE,
+        summary: "the stored ring nets name an instance the design does not have",
+        explanation: "The ring nets that `floorplan.finish_io` stored name the cells of each run. A cell is no longer an instance of the top module, so the rule describes a ring that is gone. The message names the cell. Run `floorplan.finish_io` again. Severity: error.",
+    },
+    CodeInfo {
+        code: IO_RING_USE,
+        summary: "a ring net has a power pin and a ground pin",
+        explanation: "A ring net joins pins by name, and `+ USE` of the net in `SPECIALNETS` names one use. A net with a power pin and a ground pin has none (a pin drawn as a signal, as a corner draws its ring pins, takes the use of the other pins). A chip net of `io_ring_nets` that a power pin and a ground pin are on, or a pin name that two cells draw with different uses, is this error. The message names the net and the two pins. Severity: error.",
     },
 ];

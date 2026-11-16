@@ -18,6 +18,10 @@ core_ground = "sg13g2_IOPadVss"
 core_power = "VDD"
 core_ground = "VSS"
 
+[io_ring_nets]
+vdd = "VDD"
+vss = "VSS"
+
 [[io_group]]
 name = "inputs"
 guide = "bottom"

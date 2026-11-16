@@ -247,9 +247,14 @@ impl Writer<'_> {
     }
 
     /// The `SPECIALNETS` entries: nets with special wiring, in net ID order.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the wires and vias of a net, then the ring nets"
+    )]
     pub(super) fn special_nets(&self, rows: &NetRows) -> R<Vec<String>> {
         let d = self.d;
         let mut out = Vec::new();
+        let mut matched: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
         for n in (0..d.nets.len()).filter(|&n| d.nets.is_alive(NetId::new(n))) {
             let id = NetId::new(n);
             let special_seg = rows.segs[id.index()]
@@ -259,18 +264,35 @@ impl Writer<'_> {
                 .iter()
                 .any(|&v| *d.vias.kind.get(v.raw()) == RouteKind::Special);
             let supply = self.supplies.get(&n).copied();
-            if !special_seg && !special_via && supply.is_none() {
+            let net = d.name(*d.nets.name.get(n));
+            let ring = self.rings.get(net).copied();
+            if ring.is_some() {
+                matched.insert(net);
+            }
+            if !special_seg && !special_via && supply.is_none() && ring.is_none() {
                 continue;
             }
-            let net = d.name(*d.nets.name.get(n));
             let mut line = format!(" - {}", self.net_name(id)?);
             if let Some(s) = supply {
                 for p in &s.pins {
                     let _ = write!(line, " ( * {} )", escape(p, "pin", Pos::Plain)?);
                 }
-                line.push_str(match s.use_ {
+            }
+            if let Some(r) = ring {
+                for (c, p) in &r.conns {
+                    let _ = write!(
+                        line,
+                        " ( {} {} )",
+                        escape(c, "component", Pos::Comp)?,
+                        escape(p, "pin", Pos::Plain)?
+                    );
+                }
+            }
+            if let Some(u) = supply.map(|s| s.use_).or_else(|| ring.map(|r| r.use_)) {
+                line.push_str(match u {
                     super::SupplyUse::Power => " + USE POWER",
                     super::SupplyUse::Ground => " + USE GROUND",
+                    super::SupplyUse::Signal => " + USE SIGNAL",
                 });
             }
             // The status of the path that a `NEW` continues, while the last item is a path.
@@ -330,6 +352,29 @@ impl Writer<'_> {
                 }
                 open_path = self.special_via(&mut line, &r, open_path)?;
             }
+            line.push_str(" ;");
+            out.push(line);
+        }
+        // The ring nets that are no net of the design.
+        for r in self
+            .rings
+            .values()
+            .filter(|r| !matched.contains(r.name.as_str()))
+        {
+            let mut line = format!(" - {}", escape(&r.name, "net", Pos::Plain)?);
+            for (c, p) in &r.conns {
+                let _ = write!(
+                    line,
+                    " ( {} {} )",
+                    escape(c, "component", Pos::Comp)?,
+                    escape(p, "pin", Pos::Plain)?
+                );
+            }
+            line.push_str(match r.use_ {
+                super::SupplyUse::Power => " + USE POWER",
+                super::SupplyUse::Ground => " + USE GROUND",
+                super::SupplyUse::Signal => " + USE SIGNAL",
+            });
             line.push_str(" ;");
             out.push(line);
         }

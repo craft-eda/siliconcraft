@@ -496,7 +496,8 @@ fn io_tables_are_stored_and_survive_a_checkpoint_and_a_later_init() {
         ),
         (&json!(true), &json!(1), &json!(1), &json!(0))
     );
-    assert_eq!(codes(&mut ctx), Vec::<String>::new());
+    // Two guides with rules meet and the file names no corner: the note, the grid has no corner.
+    assert_eq!(codes(&mut ctx), ["PIN0067"]);
     let r = record(&ctx);
     let io = r.io.as_ref().unwrap();
     assert_eq!((io.offset, io.slot), (2000, Some(1000)));

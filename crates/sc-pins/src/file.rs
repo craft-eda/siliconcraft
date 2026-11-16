@@ -137,6 +137,9 @@ pub struct RuleFile {
     /// The `io_supply_nets` table: the net of each supply role.
     #[serde(default)]
     pub io_supply_nets: Option<FileSupplyNets>,
+    /// The `io_ring_nets` table: the chip net of the ring rails by pin name.
+    #[serde(default)]
+    pub io_ring_nets: Option<BTreeMap<String, String>>,
     /// The pad port groups of the guides.
     #[serde(default, rename = "io_group")]
     pub io_groups: Vec<FileIoGroup>,

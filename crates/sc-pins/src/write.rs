@@ -260,6 +260,13 @@ pub fn write(
             }
             s.push('\n');
         }
+        if !io.ring_nets.is_empty() {
+            s.push_str("[io_ring_nets]\n");
+            for r in &io.ring_nets {
+                let _ = writeln!(s, "{} = {}", quote(&r.pin), quote(&r.net));
+            }
+            s.push('\n');
+        }
         for p in pads {
             let _ = writeln!(
                 s,

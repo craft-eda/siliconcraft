@@ -27,6 +27,12 @@ core_ground = "VSS"
 io_power = "VDDIO"
 io_ground = "VSSIO"
 
+[io_ring_nets]
+VCCD = "VDD"
+VSSD = "VSS"
+VDDIO = "VDDIO"
+VSSIO = "VSSIO"
+
 [[io_group]]
 name = "left_bus"
 guide = "left"

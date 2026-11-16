@@ -44,6 +44,14 @@ const EXTRA_LEF: &str = "MACRO tpadp
         RECT 0 12 30 17 ;
     END
   END VSS
+  PIN VCCX
+    DIRECTION INOUT ;
+    USE POWER ;
+    PORT
+      LAYER met2 ;
+        RECT 0 20 30 25 ;
+    END
+  END VCCX
 END tpadp
 MACRO tcorner
   CLASS ENDCAP BOTTOMLEFT ;
@@ -111,6 +119,37 @@ MACRO tfill1
       RECT 0 0 1 60 ;
   END
 END tfill1
+MACRO tfill3
+  CLASS PAD SPACER ;
+  ORIGIN 0 0 ;
+  SIZE 3 BY 60 ;
+  OBS
+    LAYER met2 ;
+      RECT 0 0 3 60 ;
+  END
+END tfill3
+MACRO tfill4
+  CLASS PAD SPACER ;
+  ORIGIN 0 0 ;
+  SIZE 4 BY 60 ;
+  OBS
+    LAYER met2 ;
+      RECT 0 0 4 60 ;
+  END
+END tfill4
+MACRO tfillr
+  CLASS PAD SPACER ;
+  ORIGIN 0 0 ;
+  SIZE 20 BY 60 ;
+  PIN VDD
+    DIRECTION INOUT ;
+    USE POWER ;
+    PORT
+      LAYER met2 ;
+        RECT 10 30 12 36 ;
+    END
+  END VDD
+END tfillr
 MACRO tbond
   CLASS COVER ;
   ORIGIN 0 0 ;
@@ -217,6 +256,10 @@ core_ground = "tsup"
 [io_supply_nets]
 core_power = "VDD"
 core_ground = "VSS"
+
+[io_ring_nets]
+VDD = "VDD"
+VSS = "VSS"
 "#
     )
 }
@@ -466,6 +509,8 @@ fn undo_takes_the_whole_finish_back() {
     assert!(ctx.db.undo().is_ok());
     assert_eq!(names_with(&ctx, "io_").len(), 0);
     assert_eq!(net_of(&ctx, "vdd0", "VDD"), None);
+    // The ring nets of the record are back to none as well.
+    assert_eq!(ring_of(&ctx), []);
 }
 
 #[test]
@@ -520,9 +565,10 @@ fillers = ["tfill20", "tfill5", "tfill1"]"#;
         "FLP0104",
         &[
             "guide right",
-            "399.5 um",
-            "0.5 um",
-            "narrowest filler is 1 um",
+            "at 230.5 um along the guide",
+            "169.5 um long",
+            "no combination of the fillers fills it exactly",
+            "tfill1 1 um",
         ],
     );
     // A pad that is not on the grid from the corner is refused when the rules are read.
@@ -541,35 +587,50 @@ fillers = ["tfill20", "tfill5", "tfill1"]"#;
 }
 
 #[test]
-fn several_decided_corners_need_a_name_and_none_is_flp0101() {
+fn several_decided_corners_need_a_name_at_the_grid_and_none_is_flp0101() {
     let (mut ctx, reg, dir) = design();
-    // The library decides two corner cells (`tcorner` and `tcorner2`), so the file names one.
+    // The library decides three corner cells (`tcorner`, `tcornerh` and `tcorner2`), so the file
+    // names one: the grid of the right guide starts at the inner edge of its corner, so reading
+    // the rules is where the corner is needed (`PIN0068`).
     let cells = r#"fillers = ["tfill20", "tfill5", "tfill1"]"#;
-    rules(
-        &mut ctx,
-        &reg,
-        dir.path(),
-        &format!("{}{RING}", head(cells)),
-    );
-    fails(
-        &mut ctx,
-        &reg,
-        json!({"fill": true, "corners": true, "bond_pads": false, "connect": false}),
-        "FLP0101",
-        &[
-            "several corner cells",
-            "tcorner",
-            "tcorner2",
-            "io_cells corner",
-        ],
-    );
-    // Without corners nothing is needed.
-    finish(
+    let p = dir.path().join("rules.toml");
+    std::fs::write(&p, format!("{}{RING}", head(cells))).unwrap();
+    let e = run(&reg, "floorplan.pin_rules", &mut ctx, json!({"file": p})).unwrap_err();
+    assert_eq!(e.code().as_str(), "PIN0068", "{}", e.message);
+    for w in [
+        "several corner cells",
+        "tcorner",
+        "tcorner2",
+        "io_cells corner",
+    ] {
+        assert!(e.message.contains(w), "{w}: {}", e.message);
+    }
+    // Two guides with rules that do not meet need no corner, and a ring with the corner named
+    // finishes; `corners = false` leaves it out.
+    let (mut ctx, reg, dir) = placed(CELLS);
+    let out = finish(
         &mut ctx,
         &reg,
         json!({"fill": true, "corners": false, "bond_pads": false, "connect": false}),
     )
     .unwrap();
+    assert_eq!(out["corners"], 0);
+    // The corner of the stored rules is no longer a library corner: named wrongly it is `PIN0051`.
+    let bad = format!(
+        "{}{RING}",
+        head("corner = \"sky130_fd_sc_hd__buf_1\"\nfillers = [\"tfill20\"]")
+    );
+    let p = dir.path().join("core.toml");
+    std::fs::write(&p, bad).unwrap();
+    let e = run(&reg, "floorplan.pin_rules", &mut ctx, json!({"file": p})).unwrap_err();
+    assert_eq!(e.code().as_str(), "PIN0051", "{}", e.message);
+    assert!(
+        e.message
+            .contains("io_cells corner names sky130_fd_sc_hd__buf_1")
+            && e.message.contains("cell of the core rows"),
+        "{}",
+        e.message
+    );
 }
 
 #[test]
@@ -603,11 +664,31 @@ fn a_pad_that_is_not_placed_is_flp0098() {
         &reg,
         json!({"fill": true, "corners": true, "bond_pads": false, "connect": false}),
         "FLP0098",
-        &[
-            "pa0 is not placed",
-            "supply pad vdd0 is not made",
-            "place_pads",
-        ],
+        &["pa0 is not placed", "place_pads"],
+    );
+    // A supply pad that is not made is its own code.
+    let (mut ctx, reg, dir) = design();
+    let text = format!("{}{RING}", head(CELLS));
+    let p = dir.path().join("rules.toml");
+    std::fs::write(&p, text).unwrap();
+    run(&reg, "floorplan.pin_rules", &mut ctx, json!({"file": p})).unwrap();
+    run(
+        &reg,
+        "floorplan.place_pads",
+        &mut ctx,
+        json!({"require": "clean"}),
+    )
+    .unwrap();
+    let id = sc_core::id::InstId::new(find(&ctx, "vdd0").unwrap());
+    let mut tx = ctx.db.begin();
+    tx.delete_inst(id).unwrap();
+    let _ = tx.commit("test delete");
+    fails(
+        &mut ctx,
+        &reg,
+        json!({"fill": true, "corners": true, "bond_pads": false, "connect": false}),
+        "FLP0122",
+        &["supply pad vdd0 is not made", "place_pads"],
     );
 }
 
@@ -710,11 +791,14 @@ fn bond_pads_sit_on_the_pad_pins_and_carry_the_terminals() {
         at(&ctx, "io_bond_pa0"),
         ((50_000, 7_500), Orient::S, PlaceStatus::Fixed)
     );
-    // The bond pad is on the net of the port, and the terminal is its pin.
+    // A bond pad is physical only: it gets no pin row on the net of the port, so the timer and
+    // the router see the port net as it was, and the terminal is its pin shape.
     assert!(net_of(&ctx, "pa0", "PAD").is_some());
-    assert_eq!(
-        net_of(&ctx, "io_bond_pa0", "PAD"),
-        net_of(&ctx, "pa0", "PAD")
+    assert_eq!(net_of(&ctx, "io_bond_pa0", "PAD"), None);
+    assert!(
+        ring_of(&ctx)
+            .iter()
+            .all(|r| r.cells.iter().all(|c| !c.starts_with("io_bond_")))
     );
     let snap = ctx.db.snapshot();
     let d = &snap.design;
@@ -749,79 +833,248 @@ fn bond_pads_sit_on_the_pad_pins_and_carry_the_terminals() {
     assert!(codes(&mut ctx2).contains(&"FLP0119".to_owned()));
 }
 
-#[test]
-fn the_supply_pins_of_the_ring_are_connected_by_role() {
-    let (mut ctx, reg, _dir) = placed(CELLS);
-    let out = all(&mut ctx, &reg);
-    // The nets VDD and VSS are made: the netlist has none.
-    assert_eq!(out["nets_made"], 2);
-    let notes = codes(&mut ctx);
-    assert_eq!(
-        notes.iter().filter(|c| *c == "FLP0109").count(),
-        2,
-        "{notes:?}"
-    );
-    // The supply pads, the ring pins of the signal pad pc and the pin of the corner.
-    assert_eq!(net_of(&ctx, "vdd0", "VDD").as_deref(), Some("VDD"));
-    assert_eq!(net_of(&ctx, "vss0", "VSS").as_deref(), Some("VSS"));
-    assert_eq!(net_of(&ctx, "pc", "VDD").as_deref(), Some("VDD"));
-    assert_eq!(net_of(&ctx, "pc", "VSS").as_deref(), Some("VSS"));
-    assert_eq!(
-        net_of(&ctx, "io_corner_bottom_right", "VDD").as_deref(),
-        Some("VDD")
-    );
-    // `connect = false` leaves them.
-    let (mut ctx2, reg2, _d2) = placed(CELLS);
-    let out = finish(
-        &mut ctx2,
-        &reg2,
-        json!({"fill": true, "corners": true, "bond_pads": false, "connect": false}),
-    )
-    .unwrap();
-    assert_eq!(out["connected"], 0);
-    assert_eq!(net_of(&ctx2, "vdd0", "VDD"), None);
-    // A second run finds them connected and does it again without a note for the nets.
-    let out = all(&mut ctx, &reg);
-    assert_eq!(out["nets_made"], 0);
+/// The ring nets stored in the record.
+pub(crate) fn ring_of(ctx: &Ctx) -> Vec<sc_pins::RingRun> {
+    let snap = ctx.db.snapshot();
+    sc_pins::record_of(&snap.design).unwrap().ring.clone()
+}
+
+/// The number of pin rows and of nets of the design.
+fn pins_and_nets(ctx: &Ctx) -> (usize, usize) {
+    let snap = ctx.db.snapshot();
+    let d = &snap.design;
+    let pins = (0..d.insts.len())
+        .filter(|&i| *d.insts.alive.get(i))
+        .map(|i| d.pins_of(sc_core::id::InstId::new(i)).len())
+        .sum();
+    let nets = (0..d.nets.len()).filter(|&i| *d.nets.alive.get(i)).count();
+    (pins, nets)
 }
 
 #[test]
-fn a_supply_pin_on_another_net_is_flp0108() {
+fn the_ring_nets_are_a_rule_of_the_record_and_make_no_pin_row_and_no_net() {
     let (mut ctx, reg, _dir) = placed(CELLS);
-    // Put the ring pin VDD of pc on the net of port `a[1]`.
-    {
-        let snap = ctx.db.snapshot();
-        let d = &snap.design;
-        let pc = sc_core::id::InstId::new(find(&ctx, "pc").unwrap());
-        let pa1 = sc_core::id::InstId::new(find(&ctx, "pa1").unwrap());
-        let net = d
-            .pins_of(pa1)
-            .into_iter()
-            .find_map(|p| *d.pins.net.get(p.raw()))
-            .unwrap()
-            .raw();
-        // The netlist reader made the pin, unconnected.
-        let pin = d
-            .pins_of(pc)
-            .into_iter()
-            .find(|p| d.name(*d.pins.port.get(p.raw())) == "VDD")
-            .unwrap();
-        drop(snap);
-        let mut tx = ctx.db.begin();
-        tx.connect(pin, Some(sc_core::id::NetId::new(net))).unwrap();
-        let _ = tx.commit("test connect");
+    let before = pins_and_nets(&ctx);
+    let out = all(&mut ctx, &reg);
+    // Nothing the netlist, the router, the timer or the writers see: no pin row, no net.
+    assert_eq!(pins_and_nets(&ctx), before);
+    assert_eq!(net_of(&ctx, "vdd0", "VDD"), None);
+    assert_eq!(net_of(&ctx, "pc", "VDD"), None);
+    assert_eq!(net_of(&ctx, "io_corner_bottom_right", "VDD"), None);
+    // One run (the corner joins the guides), named by its lowest then leftmost cell.
+    let ring = ring_of(&ctx);
+    assert_eq!(ring.len(), 1);
+    assert_eq!(out["runs"], 1);
+    assert_eq!(ring[0].name, "io_fill_bottom_0");
+    // The cells: the four pads, the two supply pads, the corner and the 29 fillers.
+    assert_eq!(ring[0].cells.len(), 36);
+    for c in [
+        "pa0",
+        "pa1",
+        "pb",
+        "pc",
+        "vdd0",
+        "vss0",
+        "io_corner_bottom_right",
+    ] {
+        assert!(ring[0].cells.iter().any(|x| x == c), "{c}");
     }
+    // The rails are the power and ground pins by name: the two listed ones are on the chip nets
+    // of `io_ring_nets`, the unlisted `VCCX` of `tpadp` is on the ring net of the run.
+    let pins: Vec<(&str, &str)> = ring[0]
+        .pins
+        .iter()
+        .map(|p| (p.pin.as_str(), p.net.as_str()))
+        .collect();
+    assert_eq!(
+        pins,
+        [
+            ("VCCX", "io_fill_bottom_0.VCCX_RING"),
+            ("VDD", "VDD"),
+            ("VSS", "VSS")
+        ]
+    );
+    assert_eq!(out["rails"], 3);
+    let notes = codes(&mut ctx);
+    assert_eq!(
+        notes.iter().filter(|c| *c == "FLP0128").count(),
+        1,
+        "{notes:?}"
+    );
+    // A second run gives the same rule.
+    all(&mut ctx, &reg);
+    assert_eq!(ring_of(&ctx), ring);
+    // `connect = false` stores none, and forgets the earlier ones.
+    finish(
+        &mut ctx,
+        &reg,
+        json!({"fill": true, "corners": true, "bond_pads": false, "connect": false}),
+    )
+    .unwrap();
+    assert_eq!(ring_of(&ctx), []);
+}
+
+#[test]
+fn io_write_def_states_the_ring_nets_in_specialnets_only() {
+    let (mut ctx, reg, dir) = placed(CELLS);
+    all(&mut ctx, &reg);
+    let out = dir.path().join("ring.def");
+    run(
+        &reg,
+        "io.write_def",
+        &mut ctx,
+        json!({"out": out.display().to_string(), "def_version": "5.8"}),
+    )
+    .unwrap();
+    let text = std::fs::read_to_string(&out).unwrap();
+    let special = &text[text.find("SPECIALNETS").unwrap()..text.find("END SPECIALNETS").unwrap()];
+    // The listed rails are the chip nets, with the pins of the cells that have them, power and
+    // ground by the LEF use; `vdd0`, `pc` and the corner have VDD.
+    let vdd = special.lines().find(|l| l.contains(" - VDD ")).unwrap();
+    for c in [
+        "( vdd0 VDD )",
+        "( pc VDD )",
+        "( io_corner_bottom_right VDD )",
+    ] {
+        assert!(vdd.contains(c), "{c}: {vdd}");
+    }
+    assert!(vdd.ends_with("+ USE POWER ;"), "{vdd}");
+    let vss = special.lines().find(|l| l.contains(" - VSS ")).unwrap();
     assert!(
-        net_of(&ctx, "pc", "VDD").is_some(),
-        "the test connection is there"
+        vss.contains("( vss0 VSS )") && vss.ends_with("+ USE GROUND ;"),
+        "{vss}"
+    );
+    assert!(
+        special.contains(" - io_fill_bottom_0.VCCX_RING ( pc VCCX ) + USE POWER ;"),
+        "{special}"
+    );
+    // Not in NETS: the nets are no nets of the design.
+    let nets = &text[text.find("\nNETS ").unwrap()..text.find("END NETS").unwrap()];
+    assert!(!nets.contains("VDD") && !nets.contains("_RING"), "{nets}");
+    // Without the ring nets the section is gone.
+    finish(
+        &mut ctx,
+        &reg,
+        json!({"fill": true, "corners": true, "bond_pads": false, "connect": false}),
+    )
+    .unwrap();
+    run(
+        &reg,
+        "io.write_def",
+        &mut ctx,
+        json!({"out": out.display().to_string(), "def_version": "5.8"}),
+    )
+    .unwrap();
+    assert!(
+        !std::fs::read_to_string(&out)
+            .unwrap()
+            .contains("SPECIALNETS")
+    );
+}
+
+#[test]
+fn a_stored_ring_with_a_cell_that_is_gone_is_flp0129_when_the_def_is_written() {
+    let (mut ctx, reg, dir) = placed(CELLS);
+    all(&mut ctx, &reg);
+    let id = sc_core::id::InstId::new(find(&ctx, "io_fill_bottom_0").unwrap());
+    let mut tx = ctx.db.begin();
+    tx.delete_inst(id).unwrap();
+    let _ = tx.commit("test delete");
+    let out = dir.path().join("stale.def");
+    let e = run(
+        &reg,
+        "io.write_def",
+        &mut ctx,
+        json!({"out": out.display().to_string(), "def_version": "5.8"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "FLP0129", "{}", e.message);
+    assert!(e.message.contains("io_fill_bottom_0"), "{}", e.message);
+}
+
+#[test]
+fn a_filler_is_turned_by_its_bond_side() {
+    // As drawn with the pad side north (the default of cells with no pad pin and no side), the
+    // fillers take the orientation of the pads: `S` on the bottom guide, `E` on the right.
+    let (mut ctx, reg, _dir) = placed(CELLS);
+    all(&mut ctx, &reg);
+    assert_eq!(at(&ctx, "io_fill_bottom_0").1, Orient::S);
+    assert_eq!(at(&ctx, "io_fill_right_60000").1, Orient::E);
+    // Drawn the other way (the bond pad side south, as the IHP cells are): `N` and `W`.
+    let (mut ctx, reg, dir) = design();
+    rules(
+        &mut ctx,
+        &reg,
+        dir.path(),
+        &format!("{}{RING}", head(&format!("{CELLS}\nbond_side = \"south\""))),
+    );
+    all(&mut ctx, &reg);
+    assert_eq!(at(&ctx, "io_fill_bottom_0").1, Orient::N);
+    assert_eq!(at(&ctx, "io_fill_right_60000").1, Orient::W);
+}
+
+#[test]
+fn a_filler_whose_side_cannot_be_told_and_whose_rails_are_not_symmetric_is_flp0127() {
+    let (mut ctx, reg, dir) = design();
+    // `tfillr` has one rail shape off the middle in x and in y, in the same proportion: no side
+    // is clear, and the cell turned is not the cell as drawn.
+    let cells = "corner = \"tcorner\"\nfillers = [\"tfillr\", \"tfill5\", \"tfill1\"]";
+    rules(
+        &mut ctx,
+        &reg,
+        dir.path(),
+        &format!("{}{RING}", head(cells)),
     );
     fails(
         &mut ctx,
         &reg,
-        json!({"fill": true, "corners": true, "bond_pads": false, "connect": true}),
-        "FLP0108",
-        &["pin VDD of pc", "not on VDD", "core_power"],
+        json!({"fill": true, "corners": true, "bond_pads": false, "connect": false}),
+        "FLP0127",
+        &["filler tfillr", "io_cells bond_side"],
     );
+    // Named, the side is known and the finish runs.
+    let (mut ctx, reg, dir) = design();
+    let cells = "corner = \"tcorner\"\nfillers = [\"tfillr\", \"tfill5\", \"tfill1\"]\nbond_side = \"north\"";
+    rules(
+        &mut ctx,
+        &reg,
+        dir.path(),
+        &format!("{}{RING}", head(cells)),
+    );
+    let out = all(&mut ctx, &reg);
+    assert!(out["fillers"].as_u64().unwrap() > 0);
+}
+
+#[test]
+fn fill_uses_the_fewest_fillers() {
+    // Fillers of 4, 3 and 1 um: the gap of 70 um between the pads of the right guide takes
+    // sixteen of 4 and two of 3 (18 cells), where the widest first takes seventeen of 4 and two
+    // of 1 (19).
+    let (mut ctx, reg, dir) = design();
+    let cells = "corner = \"tcorner\"\nfillers = [\"tfill4\", \"tfill3\", \"tfill1\"]";
+    rules(
+        &mut ctx,
+        &reg,
+        dir.path(),
+        &format!("{}{RING}", head(cells)),
+    );
+    all(&mut ctx, &reg);
+    let snap = ctx.db.snapshot();
+    let made = &sc_pins::record_of(&snap.design).unwrap().made;
+    let cell_of = |n: &str| made.iter().find(|m| m.name == n).unwrap().cell.clone();
+    assert_eq!(cell_of("io_fill_right_130000"), "tfill4");
+    assert_eq!(cell_of("io_fill_right_190000"), "tfill4");
+    assert_eq!(cell_of("io_fill_right_194000"), "tfill3");
+    assert_eq!(cell_of("io_fill_right_197000"), "tfill3");
+    let gap: usize = made
+        .iter()
+        .filter(|m| m.kind == sc_pins::MadeKind::Filler && m.name.starts_with("io_fill_right_"))
+        .filter(|m| {
+            let p: i64 = m.name["io_fill_right_".len()..].parse().unwrap();
+            (130_000..200_000).contains(&p)
+        })
+        .count();
+    assert_eq!(gap, 18);
 }
 
 #[test]
@@ -974,6 +1227,21 @@ ports = ["b", "c"]
         assert_eq!(at(&ctx, "pa1").0, (30_000, 0), "{spacing}");
         assert_eq!(at(&ctx, "pb").0, (340_000, want_b), "{spacing}");
         assert_eq!(at(&ctx, "pc").0, (340_000, want_c), "{spacing}");
+        // The pad check counts from the same corner: no pad is off its guide or its grid.
+        let out = run(
+            &reg,
+            "floorplan.pin_check",
+            &mut ctx,
+            json!({"require": "report"}),
+        )
+        .unwrap();
+        let bad: Vec<&Value> = out["violations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| ["FLP0098", "FLP0099", "FLP0123"].contains(&v["code"].as_str().unwrap()))
+            .collect();
+        assert!(bad.is_empty(), "{spacing}: {bad:?}");
     }
 }
 

@@ -408,7 +408,7 @@ fn root(p: &mut [usize], mut i: usize) -> usize {
 /// missing, a pad that is not placed, or a name that is taken.
 ///
 /// # Errors
-/// `FLP0080`, `FLP0081`, `FLP0098` and `FLP0106`.
+/// `FLP0080`, `FLP0081`, `FLP0098`, `FLP0122` and `FLP0106`.
 pub fn complete(ring: &Ring) -> Result<(), Diagnostic> {
     let list = |v: &[String]| {
         let more = if v.len() > 5 { " and more" } else { "" };
@@ -436,21 +436,30 @@ pub fn complete(ring: &Ring) -> Result<(), Diagnostic> {
             ),
         ));
     }
-    if !ring.unplaced.is_empty() || !ring.missing.is_empty() {
+    if !ring.unplaced.is_empty() {
         let what: Vec<String> = ring
             .unplaced
             .iter()
             .map(|n| format!("{n} is not placed"))
-            .chain(
-                ring.missing
-                    .iter()
-                    .map(|n| format!("supply pad {n} is not made")),
-            )
             .collect();
         return Err(Diagnostic::new(
             codes::IO_NOT_PLACED,
             format!(
                 "the ring has pads that floorplan.place_pads has not placed: {}; run it first",
+                list(&what)
+            ),
+        ));
+    }
+    if !ring.missing.is_empty() {
+        let what: Vec<String> = ring
+            .missing
+            .iter()
+            .map(|n| format!("supply pad {n} is not made"))
+            .collect();
+        return Err(Diagnostic::new(
+            codes::IO_SUPPLY_NOT_MADE,
+            format!(
+                "the ring has supply pads that floorplan.place_pads has not made: {}; run it first",
                 list(&what)
             ),
         ));
@@ -464,4 +473,178 @@ pub fn complete(ring: &Ring) -> Result<(), Diagnostic> {
         ));
     }
     Ok(())
+}
+
+/// A ring net as a writer states it: the name, its use and the component pins.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RingNetConns {
+    /// The net: a chip net of `io_ring_nets` or the ring net of a run.
+    pub name: String,
+    /// The use of its pins.
+    pub use_: sc_db::library::PinUse,
+    /// The instance name and pin name of each pin, in run order.
+    pub conns: Vec<(String, String)>,
+}
+
+/// The ring nets the record stores (`floorplan.finish_io` with `connect`), with the component pins
+/// of each, for writers that state them (`SPECIALNETS` in DEF). Nets of the same name in several
+/// runs (a chip net) are one. Empty when the record has no ring. One pass over the instance table
+/// finds the cells by name, then the work is the cells of the ring times their pins.
+///
+/// # Errors
+/// `FLP0129` for a cell that is no instance of the top module, `FLP0130` for a power and a ground
+/// pin on one net.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "the design, the cell master, the row index and the net entry"
+)]
+pub fn ring_net_conns(d: &Design) -> Result<Vec<RingNetConns>, Diagnostic> {
+    let Some(record) = sc_pins::record_of(d).filter(|r| !r.ring.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let (Some(libs), Some(top)) = (d.libs.as_deref(), d.top) else {
+        return Ok(Vec::new());
+    };
+    let wanted: HashSet<&str> = record
+        .ring
+        .iter()
+        .flat_map(|r| r.cells.iter().map(String::as_str))
+        .collect();
+    let found: Vec<(&str, InstId)> = (0..d.insts.len())
+        .into_par_iter()
+        .filter(|&i| *d.insts.alive.get(i) && *d.insts.parent.get(i) == top)
+        .filter_map(|i| {
+            let n = d.name(*d.insts.name.get(i));
+            wanted.contains(n).then_some((n, InstId::new(i)))
+        })
+        .collect();
+    let inst: BTreeMap<&str, InstId> = found.into_iter().collect();
+    let Some(io) = record.io.as_ref() else {
+        return Ok(Vec::new());
+    };
+    let corners: HashSet<&str> = record
+        .made
+        .iter()
+        .filter(|m| m.kind == MadeKind::Corner)
+        .map(|m| m.name.as_str())
+        .collect();
+    let mut nets: BTreeMap<String, RingNetConns> = BTreeMap::new();
+    for run in &record.ring {
+        for cell in &run.cells {
+            let Some(&i) = inst.get(cell.as_str()) else {
+                return Err(Diagnostic::new(
+                    codes::IO_RING_STALE,
+                    format!(
+                        "the stored ring nets of run {} name the cell {cell}, which is not an instance of the top module; run floorplan.finish_io again",
+                        run.name
+                    ),
+                ));
+            };
+            let MasterRef::LibCell(c) = *d.insts.master.get(i.raw()) else {
+                continue;
+            };
+            for (pin, _) in rails(io, libs.master(c), corners.contains(cell.as_str())) {
+                let Ok(k) = run.pins.binary_search_by(|p| p.pin.as_str().cmp(pin)) else {
+                    continue;
+                };
+                let net = &run.pins[k].net;
+                let use_ = libs
+                    .master(c)
+                    .pins
+                    .iter()
+                    .find(|p| p.name == pin)
+                    .map_or(sc_db::library::PinUse::Signal, |p| p.use_);
+                let e = nets.entry(net.clone()).or_insert_with(|| RingNetConns {
+                    name: net.clone(),
+                    use_,
+                    conns: Vec::new(),
+                });
+                // A corner draws its ring pins as signals: a power or ground pin of the net gives
+                // the net its use, and only a power and a ground pin disagree.
+                let supply = |u| {
+                    matches!(
+                        u,
+                        sc_db::library::PinUse::Power | sc_db::library::PinUse::Ground
+                    )
+                };
+                if !supply(e.use_) && supply(use_) {
+                    e.use_ = use_;
+                } else if supply(e.use_) && supply(use_) && e.use_ != use_ {
+                    return Err(Diagnostic::new(
+                        codes::IO_RING_USE,
+                        format!(
+                            "the ring net {net} has pins of different uses: {pin} of {cell} is {use_:?} and an earlier pin is {:?}",
+                            e.use_
+                        ),
+                    ));
+                }
+                e.conns.push((cell.clone(), pin.to_owned()));
+            }
+        }
+    }
+    Ok(nets.into_values().collect())
+}
+
+/// The sides of the drawn cell `m` on which it abuts its neighbours in the ring.
+///
+/// A corner abuts on the two sides its LEF subclass or its pin shapes give (`abut_sides`). Any
+/// other cell lies along the guide, so it abuts on the two sides across the ring: the east and
+/// west sides when its bond side is north or south, the north and south sides when the bond side
+/// is east or west. A cell whose bond side cannot be told abuts on every side (the rails are then
+/// every pin that reaches an edge).
+fn abutting_sides(
+    io: &IoRules,
+    m: &sc_db::library::Master,
+    corner: bool,
+) -> Vec<crate::pads::Side> {
+    use crate::pads::Side;
+    if corner && let Ok(s) = crate::finish::abut_sides(m) {
+        return s.to_vec();
+    }
+    match crate::pads::cell_side(io, m).0 {
+        Some(Side::North | Side::South) if !corner => vec![Side::East, Side::West],
+        Some(Side::East | Side::West) if !corner => vec![Side::North, Side::South],
+        _ => vec![Side::North, Side::South, Side::East, Side::West],
+    }
+}
+
+/// The rails of the cells of one cell master in the ring, as pin names with the chip net
+/// `io_ring_nets` gives them (`None`: no entry names the pin, so the rail is on the ring net of
+/// its run).
+///
+/// A rail is a pin that abuts: one of its shapes reaches a side on which the cell abuts its
+/// neighbours ([`abutting_sides`]), so the rails of neighbours meet; a power or ground pin inside
+/// the cell (the body of a pad, say) is no rail. A pin is a rail when its LEF use is power or
+/// ground or when `io_ring_nets` lists its name (a corner draws its ring pins as signals).
+#[must_use]
+pub fn rails<'a>(
+    io: &'a IoRules,
+    m: &'a sc_db::library::Master,
+    corner: bool,
+) -> Vec<(&'a str, Option<&'a str>)> {
+    use crate::pads::Side;
+    let sides = abutting_sides(io, m, corner);
+    let (w, h) = (m.size.x, m.size.y);
+    m.pins
+        .iter()
+        .filter_map(|p| {
+            let listed = io.ring_net(&p.name);
+            let supply = matches!(
+                p.use_,
+                sc_db::library::PinUse::Power | sc_db::library::PinUse::Ground
+            );
+            if !supply && listed.is_none() {
+                return None;
+            }
+            let reaches = p.shapes.iter().any(|s| {
+                sides.iter().any(|side| match side {
+                    Side::West => s.rect.lo.x <= 0,
+                    Side::East => s.rect.hi.x >= w,
+                    Side::South => s.rect.lo.y <= 0,
+                    Side::North => s.rect.hi.y >= h,
+                })
+            });
+            reaches.then_some((p.name.as_str(), listed))
+        })
+        .collect()
 }

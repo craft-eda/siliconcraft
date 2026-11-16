@@ -7,7 +7,7 @@
 //! sorting the box edges. The findings of each kind are in ring order (pads in rule order, then
 //! the cells the finish made by position), at any thread count.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use sc_api::diag::{Code, Diagnostic};
 use sc_core::geom::{Orient, Point, Rect, place_rect};
@@ -18,15 +18,19 @@ use sc_pins::check::{Findings, LISTED};
 use sc_pins::io::{GUIDES, SupplyRole};
 
 use crate::codes;
-use crate::finish::role_pins;
 use crate::pads::{Box4, guide_len, signal_pad_insts, size_of, um};
 use crate::ring::{Kind, Ring, RingCell, collect, outer_ok, overlap, pairs, pos_len, runs};
 
 /// The kinds of the I/O check, in the order of the report.
-pub const KINDS: [Code; 12] = [
+pub const KINDS: [Code; 17] = [
     codes::PAD_NO_PAD,
     codes::PAD_NO_RULE,
+    codes::IO_NOT_PLACED,
+    codes::IO_SUPPLY_NOT_MADE,
     codes::IO_OFF_GUIDE,
+    codes::IO_PAD_OFF_GRID,
+    codes::IO_FILLER_OFF_GUIDE,
+    codes::IO_CORNER_OFF_SQUARE,
     codes::IO_OVERLAP,
     codes::IO_GAP,
     codes::IO_NOT_ABUTTING,
@@ -39,15 +43,20 @@ pub const KINDS: [Code; 12] = [
 ];
 
 /// What one kind is called in a message.
-const WHAT: [&str; 12] = [
+const WHAT: [&str; 17] = [
     "ports with an I/O rule have no pad",
     "pad ports have no I/O rule",
-    "I/O cells are off their guide or off the grid",
+    "pads are not placed",
+    "supply pads are not made",
+    "pads are off the strip of their guide",
+    "pads are off the position grid",
+    "fillers are on no guide",
+    "corners are on no corner square",
     "pairs of I/O cells overlap",
     "gaps on filled guides",
     "pairs of cells of a run touch but do not abut",
-    "supply pins are not on the net of their role",
-    "runs have no supply pad of a role they need",
+    "supply pins are not on the ring net the rules give",
+    "runs have no supply pad of a net they need",
     "I/O groups are out of order or outside their interval",
     "pad terminals are not on their pad",
     "signal pads have no port",
@@ -161,8 +170,9 @@ fn guide_of_box(die: Rect, offset: i64, b: Box4) -> Option<&'static str> {
 /// Checks the I/O ring of the design. `None` when the design has no I/O rules.
 ///
 /// # Errors
-/// The errors of [`collect`], `PIN0051`, `PIN0052`, `PIN0054`, `PIN0063`, `FLP0107` for supply
-/// pads that cannot be resolved, and the grid errors of `sc_pins::io::position_grid`.
+/// The errors of [`collect`], `PIN0051`, `PIN0052`, `PIN0054`, `PIN0063` for supply pads that
+/// cannot be resolved, `PIN0067` for a corner that anchors a grid and is not decided, and the grid
+/// errors of `sc_pins::io::position_grid`.
 #[allow(clippy::too_many_lines, reason = "one block for each kind, in order")]
 pub fn check(d: &Design, libs: &LibSet, top: ModuleId) -> Result<Option<IoReport>, Diagnostic> {
     let record = sc_pins::record_of(d);
@@ -179,12 +189,23 @@ pub fn check(d: &Design, libs: &LibSet, top: ModuleId) -> Result<Option<IoReport
     let units = i64::from(libs.dbu_per_micron());
     let lib_refs: Vec<&sc_db::library::Library> = libs.libs.iter().map(|l| &*l.library).collect();
     let (grid, _) = sc_pins::io::position_grid(io, &lib_refs, libs.dbu_per_micron())?;
+    // The grid of a guide starts at the inner edge of its start corner: the one anchor of
+    // `place_pads` and the read-time grid check.
+    let mut grid_from = [0_i64; 4];
+    for (k, g) in GUIDES.iter().enumerate() {
+        grid_from[k] = sc_pins::io::guide_ends(io, &lib_refs, g)?.0;
+    }
     let ring = collect(d, libs, top, io, made_in, &[])?;
     let mut bags: Vec<Bag> = KINDS.iter().map(|_| Bag::new()).collect();
     let [
         no_pad,
         no_rule,
+        not_placed,
+        no_supply,
         off_guide,
+        off_grid,
+        filler_off,
+        corner_off,
         overl,
         gap,
         abut,
@@ -219,16 +240,16 @@ pub fn check(d: &Design, libs: &LibSet, top: ModuleId) -> Result<Option<IoReport
 
     // On the guide, on the grid.
     for n in &ring.unplaced {
-        off_guide.push(|| format!("{n} is not placed"));
+        not_placed.push(|| format!("{n} is not placed"));
     }
     for n in &ring.missing {
-        off_guide.push(|| format!("supply pad {n} is not made"));
+        no_supply.push(|| format!("supply pad {n} is not made"));
     }
     let corner_boxes = |i: usize, c: &RingCell| {
         let size = size_of(libs.master(c.cell));
         crate::finish::corner_box(die, io.offset, i, size)
     };
-    for (k, c) in cells.iter().enumerate() {
+    for c in &cells {
         match c.kind {
             Kind::Signal | Kind::Supply(_) => {
                 let guide = c.guide.unwrap_or("bottom");
@@ -249,8 +270,11 @@ pub fn check(d: &Design, libs: &LibSet, top: ModuleId) -> Result<Option<IoReport
                             at_of(c.b)
                         )
                     });
-                } else if pos % grid != 0 {
-                    off_guide.push(|| {
+                } else if (pos - grid_from[GUIDES.iter().position(|x| *x == guide).unwrap_or(0)])
+                    % grid
+                    != 0
+                {
+                    off_grid.push(|| {
                         format!(
                             "pad {} is at {} along guide {guide}, off the position grid of {}",
                             c.name,
@@ -262,18 +286,18 @@ pub fn check(d: &Design, libs: &LibSet, top: ModuleId) -> Result<Option<IoReport
             }
             Kind::Filler => {
                 if guide_of_box(die, io.offset, c.b).is_none() {
-                    off_guide.push(|| format!("filler {} is on no guide ({})", c.name, at_of(c.b)));
+                    filler_off
+                        .push(|| format!("filler {} is on no guide ({})", c.name, at_of(c.b)));
                 }
             }
             Kind::Corner => {
                 if !(0..4).any(|i| corner_boxes(i, c) == c.b) {
-                    off_guide.push(|| {
+                    corner_off.push(|| {
                         format!("corner {} is on no corner square ({})", c.name, at_of(c.b))
                     });
                 }
             }
         }
-        let _ = k;
     }
 
     // Overlaps: sweep by x.
@@ -315,7 +339,7 @@ pub fn check(d: &Design, libs: &LibSet, top: ModuleId) -> Result<Option<IoReport
             .unwrap_or(0)
     };
     for (gi, &guide) in GUIDES.iter().enumerate() {
-        let on_guide: Vec<(i64, i64, &str)> = cells
+        let on_guide: Vec<(i64, i64, bool)> = cells
             .iter()
             .filter(|c| match c.kind {
                 Kind::Filler => guide_of_box(die, io.offset, c.b) == Some(guide),
@@ -324,14 +348,10 @@ pub fn check(d: &Design, libs: &LibSet, top: ModuleId) -> Result<Option<IoReport
             })
             .map(|c| {
                 let (p, l) = pos_len(guide, die, c.b);
-                (p, l, c.name.as_str())
+                (p, l, c.kind == Kind::Filler)
             })
             .collect();
-        if !on_guide.iter().any(|c| {
-            cells
-                .iter()
-                .any(|x| x.name == c.2 && x.kind == Kind::Filler)
-        }) {
+        if !on_guide.iter().any(|c| c.2) {
             continue;
         }
         let mut v = on_guide;
@@ -379,64 +399,88 @@ pub fn check(d: &Design, libs: &LibSet, top: ModuleId) -> Result<Option<IoReport
         }
     }
 
-    // Supply pins on their nets; runs with the supply pads they need.
-    let pins = role_pins(io, &lib_refs)?;
-    if !pins.is_empty() {
-        let wanted: BTreeSet<&str> = pins.values().filter_map(|r| io.net(*r)).collect();
-        let nets = crate::finish::find_nets(d, top, &wanted);
-        for c in &cells {
-            let m = libs.master(c.cell);
-            for mp in &m.pins {
-                let Some(role) = pins.get(&mp.name) else {
-                    continue;
-                };
-                let Some(want) = io.net(*role) else {
-                    continue;
-                };
-                let have = d.pins_of(c.inst).into_iter().find_map(|p| {
-                    (d.name(*d.pins.port.get(p.raw())) == mp.name)
-                        .then(|| *d.pins.net.get(p.raw()))
-                        .flatten()
+    // The ring nets: every rail of every cell is on the net the rules give, in the run the boxes
+    // give. A ring that was never finished with `connect` has no stored nets and nothing to check.
+    let labels = runs(&boxes);
+    let inst_name = |c: &RingCell| d.name(*d.insts.name.get(c.inst.raw())).to_owned();
+    let stored: &[sc_pins::RingRun] = record.map_or(&[][..], |r| &r.ring[..]);
+    if !stored.is_empty() {
+        let run_of: HashMap<&str, usize> = stored
+            .iter()
+            .enumerate()
+            .flat_map(|(k, r)| r.cells.iter().map(move |c| (c.as_str(), k)))
+            .collect();
+        let mut first_of: BTreeMap<usize, (usize, String)> = BTreeMap::new();
+        for (i, c) in cells.iter().enumerate() {
+            let name = inst_name(c);
+            let Some(&k) = run_of.get(name.as_str()) else {
+                on_net.push(|| format!("{name} is in no run of the stored ring nets"));
+                continue;
+            };
+            let (k0, who) = first_of
+                .entry(labels[i])
+                .or_insert_with(|| (k, name.clone()))
+                .clone();
+            if k0 != k {
+                on_net.push(|| {
+                    format!(
+                        "{who} and {name} abut in one run and the stored ring nets have them in two"
+                    )
                 });
-                let ok = match (have, nets.get(want)) {
-                    (Some(h), Some(w)) => h == *w,
-                    _ => false,
+            }
+            for (pin, want) in crate::ring::rails(io, libs.master(c.cell), c.kind == Kind::Corner) {
+                let have = stored[k]
+                    .pins
+                    .binary_search_by(|p| p.pin.as_str().cmp(pin))
+                    .ok()
+                    .map(|j| stored[k].pins[j].net.as_str());
+                let ok = match (have, want) {
+                    (Some(h), Some(w)) => h == w,
+                    (Some(_), None) => true,
+                    (None, _) => false,
                 };
                 if !ok {
                     on_net.push(|| {
                         let on = have.map_or_else(
-                            || "no net".to_owned(),
-                            |n| format!("net {}", d.name(*d.nets.name.get(n.raw()))),
+                            || "no ring net".to_owned(),
+                            |n| format!("the ring net {n}"),
                         );
                         format!(
-                            "pin {} of {} is on {on}, not on {want}",
-                            mp.name,
-                            d.name(*d.insts.name.get(c.inst.raw()))
+                            "pin {pin} of {name} is on {on}{}",
+                            want.map_or_else(String::new, |w| format!(", not on {w}"))
                         )
                     });
                 }
             }
         }
-        let labels = runs(&boxes);
+    }
+    // Runs with the supply pads they need: a rail on the net of a role needs a pad of the role.
+    let role_nets: BTreeSet<&str> = SupplyRole::ALL.iter().filter_map(|r| io.net(*r)).collect();
+    if !role_nets.is_empty() {
         let mut by_run: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for (i, l) in labels.iter().enumerate() {
             by_run.entry(*l).or_default().push(i);
         }
         for members in by_run.values() {
-            let mut need: BTreeSet<SupplyRole> = BTreeSet::new();
-            let mut have: BTreeSet<SupplyRole> = BTreeSet::new();
+            let mut need: BTreeSet<&str> = BTreeSet::new();
+            let mut have: BTreeSet<&str> = BTreeSet::new();
             for &i in members {
                 let c = cells[i];
-                if let Kind::Supply(r) = c.kind {
-                    have.insert(r);
+                if let Kind::Supply(r) = c.kind
+                    && let Some(n) = io.net(r)
+                {
+                    have.insert(n);
                 }
-                for mp in &libs.master(c.cell).pins {
-                    if let Some(r) = pins.get(&mp.name) {
-                        need.insert(*r);
+                for (_, net) in crate::ring::rails(io, libs.master(c.cell), c.kind == Kind::Corner)
+                {
+                    if let Some(n) = net
+                        && role_nets.contains(n)
+                    {
+                        need.insert(n);
                     }
                 }
             }
-            let missing: Vec<&str> = need.difference(&have).map(|r| r.key()).collect();
+            let missing: Vec<&str> = need.difference(&have).copied().collect();
             if !missing.is_empty() {
                 let first = cells[members[0]].name.as_str();
                 let last = cells[members[members.len() - 1]].name.as_str();
@@ -452,10 +496,14 @@ pub fn check(d: &Design, libs: &LibSet, top: ModuleId) -> Result<Option<IoReport
     }
 
     // Groups: order along the guide and the interval.
+    let pad_at: HashMap<&str, &RingCell> = ring.pads[..pad_count]
+        .iter()
+        .map(|c| (c.name.as_str(), c))
+        .collect();
     for g in &io.groups {
         let mut last: Option<(i64, &str)> = None;
         for p in &g.ports {
-            let Some(c) = ring.pads[..pad_count].iter().find(|c| c.name == *p) else {
+            let Some(c) = pad_at.get(p.as_str()) else {
                 continue;
             };
             let (pos, len) = pos_len(&g.guide, die, c.b);
@@ -493,7 +541,7 @@ pub fn check(d: &Design, libs: &LibSet, top: ModuleId) -> Result<Option<IoReport
         if pins_of.is_empty() {
             continue;
         }
-        let Some(pad) = ring.pads.iter().find(|c| c.name == p.name) else {
+        let Some(pad) = pad_at.get(p.name.as_str()) else {
             continue;
         };
         let at = Point {

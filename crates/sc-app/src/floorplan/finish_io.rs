@@ -1,9 +1,11 @@
-//! `floorplan.finish_io`: the corners, fillers, bond pads, supply connection and pad port
+//! `floorplan.finish_io`: the corners, fillers, bond pads, ring nets and pad port
 //! terminals of the I/O ring, from the pads as they are.
 //!
 //! The plan is `sc_floorplan::finish::plan`; this command reads the design, calls it and applies
 //! the plan in one transaction: what an earlier run made is deleted, then the cells are made and
-//! placed, the supply pins connected, and the terminals added. A failed step changes nothing.
+//! placed, the terminals added, and the ring nets stored as a rule of the pin rule record. No pin
+//! row and no net is made: the router, the placer, the timer and the netlist writers see nothing
+//! of the ring nets. A failed step changes nothing.
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
@@ -11,7 +13,7 @@ use sc_api::fact::Fact;
 use sc_core::geom::Orient;
 use sc_db::{MasterRef, PlaceStatus};
 use sc_floorplan::codes;
-use sc_floorplan::finish::{NetRef, Options, Target};
+use sc_floorplan::finish::Options;
 use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -38,8 +40,8 @@ pub struct FinishIoParams {
     /// `FLP0121`).
     #[serde(default)]
     pub bond_pads: Option<bool>,
-    /// Connect the supply pins of the ring to the nets of `io_supply_nets`. Not given: true
-    /// (note `FLP0121`).
+    /// Store the ring nets of each run (the rails of its cells by pin name, on the chip nets of
+    /// `io_ring_nets` or on ring nets of the run). Not given: true (note `FLP0121`).
     #[serde(default)]
     pub connect: Option<bool>,
 }
@@ -55,10 +57,8 @@ pub struct FinishIoOut {
     pub bond_pads: u32,
     /// The terminals made (one for each pad port).
     pub terminals: u32,
-    /// The supply pins connected.
-    pub connected: u32,
-    /// The supply nets made because the top module did not have them.
-    pub nets_made: u32,
+    /// The rails stored: the pairs of a run and a pin name that have a ring net.
+    pub rails: u32,
     /// The cells an earlier run made that are deleted.
     pub deleted: u32,
     /// The runs of the ring (maximal chains of abutting cells) after the finish.
@@ -80,7 +80,7 @@ impl Command<Ctx> for FinishIoCmd {
     fn meta(&self) -> CommandMeta {
         CommandMeta::new(
             "floorplan.finish_io",
-            "Finish the I/O ring: corners, fillers, bond pads, supply connection and terminals",
+            "Finish the I/O ring: corners, fillers, bond pads, terminals and ring nets",
             CommandKind::Mutation,
             Stability::Experimental,
             &[],
@@ -88,8 +88,8 @@ impl Command<Ctx> for FinishIoCmd {
         )
         .with_description(
             "Completes the I/O ring from the pads as `floorplan.place_pads` placed them, and can be run again after any pad change: it first deletes what an earlier run made (the corners, fillers and bond pads listed in the pin rule record, and the pins of the pad ports), then builds again. A run is a maximal chain of abutting I/O cells; the supply connection is by pin name along the ring and the checks of `floorplan.pin_check` are per run.\n\n\
-            `corners`: a corner cell where two guides with pads meet (`io_cells corner`, else the one corner the library decides: `FLP0101`). Its square is reserved: a pad that overlaps it is `FLP0100`. The corner is turned so that the two sides on which it abuts its neighbours face the two guides; those sides come from its LEF corner subclass or, without one, from the two sides whose edges carry pin shapes (`FLP0102`), and the cell keeps its size. `fill`: each guide that has pads is filled from its start to its end (between the corners where there are some) with the fillers of `io_cells fillers`, else those the library decides (`FLP0103`), the largest filler first; a gap that does not fill exactly is `FLP0104` with its position and length. `bond_pads`: one bond pad of `io_cells bond_pad` on each signal pad, centred on its pad pin, turned like the pad and connected to the net of the pad pin (note `FLP0119` when none is named). `connect`: the supply pins of the ring (the pad pin of each supply role: its Liberty pad pin of the polarity, else its only LEF pin of that use, `FLP0107`) are connected to the nets of `io_supply_nets`; a net the top module does not have is made (note `FLP0109`), and a pin on another net is `FLP0108`. The terminal of a pad port is the largest shape of its pad pin (or of its bond pad) as a fixed I/O pin, and the pins of the pad port on the die edge are deleted (`FLP0118` without a shape).\n\n\
-            Every cell comes from `io_cells` or the library roles, and nothing is assumed. The cells are named `io_corner_<corner>`, `io_fill_<guide>_<position>` and `io_bond_<pad>` (`FLP0106` when another instance has the name). A pad that is not placed is `FLP0098`, one that is off its guide `FLP0099`, two that overlap `FLP0105`. One transaction, undoable; a failed step changes nothing.",
+            `corners`: a corner cell where two guides with pads meet (`io_cells corner`, else the one corner the library decides: `FLP0101`). Its square is reserved: a pad that overlaps it is `FLP0100`. The corner is turned so that the two sides on which it abuts its neighbours face the two guides; those sides come from its LEF corner subclass or, without one, from the two sides whose edges carry pin shapes (`FLP0102`), and the cell keeps its size. `fill`: each guide that has pads is filled from its start to its end (between the corners where there are some) with the fillers of `io_cells fillers`, else those the library decides (`FLP0103`), the fewest fillers, the widest first; a gap that no combination of the fillers fills exactly is `FLP0104` with its position and length. `bond_pads`: one bond pad of `io_cells bond_pad` on each signal pad, centred on its pad pin and turned like the pad (note `FLP0119` when none is named); a bond pad cell with no single pin with shapes is `FLP0126`. Each filler is turned by its bond side (`FLP0127` when it cannot be told). `connect`: the rails of each run are stored as ring nets in the pin rule record, never as pin rows or nets of the netlist: every power or ground pin name of the cells of a run, and every pin name `io_ring_nets` lists, is one rail, on the chip net of its `io_ring_nets` entry or on the ring net `<first cell>.<pin>_RING` of the run (note `FLP0128`). `io.write_def` states them in `SPECIALNETS`. The terminal of a pad port is the largest shape of its pad pin (or of its bond pad) as a fixed I/O pin, and the pins of the pad port on the die edge are deleted (`FLP0118` without a shape).\n\n\
+            Every cell comes from `io_cells` or the library roles, and nothing is assumed. The cells are named `io_corner_<corner>`, `io_fill_<guide>_<position>` and `io_bond_<pad>` (`FLP0106` when another instance has the name). A pad that is not placed is `FLP0098`, a supply pad that is not made `FLP0122`, one that is off its guide `FLP0099`, two that overlap `FLP0105`. One transaction, undoable; a failed step changes nothing.",
         )
         .with_examples(const { &[Example::flow(
             "Finish the pad ring of the IHP I/O library",
@@ -128,7 +128,7 @@ params = { fill = true, corners = true, bond_pads = false, connect = true }
             ),
         )]})
         .with_see_also(&["floorplan.place_pads", "floorplan.pin_rules", "floorplan.pin_check", "floorplan.write_pin_rules"])
-        .with_diagnostics(&["FLP0080", "FLP0081", "FLP0090", "FLP0092", "FLP0098", "FLP0099", "FLP0100", "FLP0101", "FLP0102", "FLP0103", "FLP0104", "FLP0105", "FLP0106", "FLP0107", "FLP0108", "FLP0109", "FLP0118", "FLP0119", "FLP0121", "PIN0009", "PIN0050", "PIN0051", "PIN0052", "PIN0054", "PIN0055", "PIN0063", "FLP0009", "FLP0010"])
+        .with_diagnostics(&["FLP0080", "FLP0081", "FLP0090", "FLP0092", "FLP0098", "FLP0099", "FLP0100", "FLP0101", "FLP0102", "FLP0103", "FLP0104", "FLP0105", "FLP0106", "FLP0118", "FLP0119", "FLP0121", "FLP0122", "FLP0126", "FLP0127", "FLP0128", "PIN0068", "PIN0009", "PIN0050", "PIN0051", "PIN0052", "PIN0054", "PIN0055", "PIN0063", "FLP0009", "FLP0010"])
         .with_undoable(true)
         .with_facts(
             &[Fact::Library, Fact::Netlist, Fact::Floorplan],
@@ -174,30 +174,9 @@ params = { fill = true, corners = true, bond_pads = false, connect = true }
             for pin in &plan.remove_pins {
                 tx.delete_io_pin(*pin)?;
             }
-            let mut nets = Vec::new();
-            for name in &plan.new_nets {
-                nets.push(tx.add_net(name, top)?);
-            }
-            let mut insts = Vec::new();
             for c in &plan.cells {
                 let id = tx.add_inst(&c.name, top, MasterRef::LibCell(c.cell))?;
                 tx.place(id, c.at, c.orient, PlaceStatus::Fixed)?;
-                insts.push(id);
-            }
-            for c in &plan.connects {
-                let inst = match c.target {
-                    Target::Inst(i) => i,
-                    Target::Cell(k) => insts[k],
-                };
-                let pin = match c.existing {
-                    Some(p) => p,
-                    None => tx.add_pin(inst, &c.pin)?,
-                };
-                let net = match c.net {
-                    NetRef::Existing(n) => n,
-                    NetRef::New(k) => nets[k],
-                };
-                tx.connect(pin, Some(net))?;
             }
             for t in &plan.terminals {
                 let pin = tx.add_io_pin(t.port)?;
@@ -205,9 +184,10 @@ params = { fill = true, corners = true, bond_pads = false, connect = true }
                 tx.place_io_pin(pin, t.at, Orient::N, PlaceStatus::Fixed)?;
             }
             if let Some(mut rec) = record
-                && rec.made != plan.made
+                && (rec.made != plan.made || rec.ring != plan.ring)
             {
                 rec.made.clone_from(&plan.made);
+                rec.ring.clone_from(&plan.ring);
                 tx.set_extension(std::sync::Arc::new(rec))?;
             }
             Ok::<(), sc_db::DbError>(())
@@ -226,8 +206,7 @@ params = { fill = true, corners = true, bond_pads = false, connect = true }
             fillers: count(of(sc_pins::MadeKind::Filler)),
             bond_pads: count(of(sc_pins::MadeKind::BondPad)),
             terminals: count(plan.terminals.len()),
-            connected: count(plan.connects.len()),
-            nets_made: count(plan.new_nets.len()),
+            rails: count(plan.ring.iter().map(|r| r.pins.len()).sum()),
             deleted: count(plan.deletes.len()),
             runs: count(plan.runs),
             guides: plan.guides.iter().map(|g| (*g).to_owned()).collect(),

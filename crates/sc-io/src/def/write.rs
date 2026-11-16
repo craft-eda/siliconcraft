@@ -16,7 +16,7 @@ use sc_db::{BlockageKind, Design, LibSet, MasterRef, PlaceStatus, PortDir, Regio
 
 use crate::codes::{
     DEF0201, DEF0202, DEF0203, DEF0204, DEF0205, DEF0206, DEF0207, DEF0208, DEF0210, DEF0211,
-    DEF0212, DEF0215, DEF0216, DEF0220, DEF0221,
+    DEF0212, DEF0215, DEF0216, DEF0220, DEF0221, DEF0222,
 };
 use crate::def::{Version, constructs};
 
@@ -263,6 +263,8 @@ struct Writer<'a> {
     notes: Notes,
     /// The supply nets by net ID.
     supplies: BTreeMap<u32, &'a SupplyNet>,
+    /// The ring nets by name.
+    rings: BTreeMap<&'a str, &'a RingNet>,
     special_via_form: SpecialViaForm,
 }
 
@@ -293,6 +295,8 @@ pub enum SupplyUse {
     Power,
     /// `GROUND`.
     Ground,
+    /// `SIGNAL`: a rail of the ring that is neither (a bus that the cells join by abutment).
+    Signal,
 }
 
 /// A supply net for [`write_with`]: the net, its use and the pin names it connects on every
@@ -306,6 +310,21 @@ pub struct SupplyNet {
     pub use_: SupplyUse,
     /// The pin names, written as `( * pin )` in this order.
     pub pins: Vec<String>,
+}
+
+/// A ring net for [`write_ring`]: a net of the I/O ring that joins pins of components by name,
+/// written in `SPECIALNETS` with `( component pin )` for each pin and `+ USE POWER` or
+/// `+ USE GROUND`. It is not a net of the design: the caller's record holds it, and it is
+/// written after the nets of the design. When a live net of the design has the name, the pins
+/// are added to the entry of that net.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RingNet {
+    /// The name of the net.
+    pub name: String,
+    /// Power or ground.
+    pub use_: SupplyUse,
+    /// The component and pin name of each pin, written in this order.
+    pub conns: Vec<(String, String)>,
 }
 
 /// Writes `d` as DEF text with no supply nets: [`write_with`] with none.
@@ -386,6 +405,20 @@ pub fn write_opts(
     supplies: &[SupplyNet],
     opts: WriteOptions,
 ) -> Result<Written, Diagnostic> {
+    write_ring(d, version, supplies, &[], opts)
+}
+
+/// [`write_opts`] with ring nets: each is a `SPECIALNETS` entry with its component pins.
+///
+/// # Errors
+/// As [`write_with`], and `DEF0222` for a ring net given twice.
+pub fn write_ring(
+    d: &Design,
+    version: Version,
+    supplies: &[SupplyNet],
+    rings: &[RingNet],
+    opts: WriteOptions,
+) -> Result<Written, Diagnostic> {
     if version == Version::V5_7 {
         return fail(
             DEF0204,
@@ -424,6 +457,15 @@ pub fn write_opts(
             );
         }
     }
+    let mut by_name: BTreeMap<&str, &RingNet> = BTreeMap::new();
+    for (i, r) in rings.iter().enumerate() {
+        if by_name.insert(r.name.as_str(), r).is_some() {
+            return fail(
+                DEF0222,
+                format!("ring net {i} gives the net {} a second time", r.name),
+            );
+        }
+    }
     let mut w = Writer {
         d,
         libs,
@@ -431,6 +473,7 @@ pub fn write_opts(
         top,
         notes: Notes::default(),
         supplies: by_net,
+        rings: by_name,
         special_via_form: opts.special_via_form,
     };
     let buses = (0..d.buses.len())
@@ -851,7 +894,8 @@ impl Writer<'_> {
                 );
             }
             let wiring = self.regular_wiring(id, rows)?;
-            if self.supplies.contains_key(&n)
+            if (self.supplies.contains_key(&n)
+                || self.rings.contains_key(d.name(*d.nets.name.get(n))))
                 && conns.is_empty()
                 && ports[n as usize].is_empty()
                 && wiring.is_empty()
@@ -1905,6 +1949,87 @@ END DESIGN
         let e = write(&d, Version::V6_0).unwrap_err();
         assert_eq!(e.code(), DEF0210);
         assert!(e.message.contains("which is not live"), "{}", e.message);
+    }
+
+    #[test]
+    fn ring_nets_are_written_with_component_pins_and_join_a_net_of_the_design() {
+        let db = build(RICH);
+        let ring = |name: &str, use_, conns: &[(&str, &str)]| RingNet {
+            name: name.into(),
+            use_,
+            conns: conns
+                .iter()
+                .map(|(c, p)| ((*c).to_owned(), (*p).to_owned()))
+                .collect(),
+        };
+        let rings = [
+            // A net of the design: the pins join its entry.
+            ring("n3", SupplyUse::Ground, &[("u1", "VGND"), ("u2", "VGND")]),
+            ring(
+                "io_fill_0.VDD_RING",
+                SupplyUse::Power,
+                &[("o0", "VDD"), ("o1", "VDD")],
+            ),
+            ring("bus", SupplyUse::Signal, &[("o2", "AM")]),
+        ];
+        for v in [Version::V5_8, Version::V6_0] {
+            let text = write_ring(&design(&db), v, &[], &rings, WriteOptions::default())
+                .unwrap()
+                .text;
+            let a = text.find("SPECIALNETS").unwrap();
+            let b = text.find("END SPECIALNETS").unwrap();
+            let section = &text[a..b];
+            assert!(section.starts_with("SPECIALNETS 4 ;\n"), "{section}");
+            assert!(
+                section.contains("\n - n3 ( u1 VGND ) ( u2 VGND ) + USE GROUND ;\n"),
+                "{section}"
+            );
+            assert!(
+                section.contains("\n - bus ( o2 AM ) + USE SIGNAL ;\n"),
+                "{section}"
+            );
+            assert!(
+                section.contains("\n - io_fill_0.VDD_RING ( o0 VDD ) ( o1 VDD ) + USE POWER ;\n"),
+                "{section}"
+            );
+            assert!(
+                section.find(" - bus ").unwrap() < section.find(" - io_fill").unwrap(),
+                "the nets that are not nets of the design come in name order: {section}"
+            );
+            // A net of the design with connections stays in NETS, and the text reads back.
+            let nets = &text[text.find("\nNETS ").unwrap()..text.find("END NETS").unwrap()];
+            assert!(nets.contains("\n - n3 ( PIN c )"), "{nets}");
+            let (res, _) = read::read_with(text.as_bytes(), "w.def");
+            res.unwrap_or_else(|d| panic!("{d:#?}\n{text}"));
+        }
+        // Without ring nets `write_ring` is `write_opts`.
+        let plain = write_ring(
+            &design(&db),
+            Version::V5_8,
+            &[],
+            &[],
+            WriteOptions::default(),
+        )
+        .unwrap()
+        .text;
+        assert_eq!(plain, written(&db, Version::V5_8));
+        // One name twice is an error; a name DEF cannot hold is `DEF0203`.
+        let twice = [rings[1].clone(), rings[1].clone()];
+        let e = write_ring(
+            &design(&db),
+            Version::V5_8,
+            &[],
+            &twice,
+            WriteOptions::default(),
+        )
+        .unwrap_err();
+        assert_eq!(e.code(), crate::codes::DEF0222);
+        assert!(
+            e.message
+                .contains("ring net 1 gives the net io_fill_0.VDD_RING"),
+            "{}",
+            e.message
+        );
     }
 
     #[test]

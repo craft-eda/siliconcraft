@@ -292,8 +292,15 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
             tracks: tracks::to_rules(p.tracks.as_deref()),
         };
         let plan = init(&snap, &params)?;
-        let (rules, io, made) = sc_pins::record_of(&snap.design)
-            .map(|r| (r.rules.clone(), r.io.clone(), r.made.clone()))
+        let (rules, io, made, ring) = sc_pins::record_of(&snap.design)
+            .map(|r| {
+                (
+                    r.rules.clone(),
+                    r.io.clone(),
+                    r.made.clone(),
+                    r.ring.clone(),
+                )
+            })
             .unwrap_or_default();
         let mut t = ctx.db.begin();
         let applied = (|| {
@@ -318,6 +325,7 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
                 rules: rules.clone(),
                 io: io.clone(),
                 made: made.clone(),
+                ring: ring.clone(),
             }))?;
             Ok::<(), sc_db::DbError>(())
         })();

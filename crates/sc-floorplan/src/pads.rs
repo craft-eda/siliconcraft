@@ -141,6 +141,29 @@ pub(crate) fn marked_pins(m: &Master) -> Vec<&str> {
         .collect()
 }
 
+/// The side of the drawn cell `m` that holds its bond pad, with the number of pins the shapes
+/// came from: the shapes of the pins Liberty marks as the pad; for a cell with no marker the side
+/// `io_cells bond_side` names, else the shapes of all its pins. `None` when no side is clear.
+pub(crate) fn cell_side(io: &IoRules, m: &Master) -> (Option<Side>, usize) {
+    let marked = marked_pins(m);
+    let named = io.cells.bond_side.as_deref().and_then(|s| match s {
+        "north" => Some(Side::North),
+        "south" => Some(Side::South),
+        "east" => Some(Side::East),
+        "west" => Some(Side::West),
+        _ => None,
+    });
+    if marked.is_empty() && named.is_some() {
+        return (named, 0);
+    }
+    let pins: Vec<&str> = if marked.is_empty() {
+        m.pins.iter().map(|p| p.name.as_str()).collect()
+    } else {
+        marked
+    };
+    (bond_side(m, &pins), pins.len())
+}
+
 /// The drawn size of a master in DBU.
 pub(crate) fn size_of(m: &Master) -> (i64, i64) {
     (i64::from(m.size.x), i64::from(m.size.y))
@@ -1217,32 +1240,13 @@ pub fn plan(
                     .sum();
                 let id = LibCellId::new(u32::try_from(base + master).unwrap_or(u32::MAX));
                 let m = libs.master(id);
-                // The pins Liberty marks as the pad; a cell without a marker has the shapes of
-                // all its pins taken (the bond side of a supply pad is then where its pins are).
-                let mut pins = marked_pins(m);
-                let named = io.cells.bond_side.as_deref().and_then(|s| match s {
-                    "north" => Some(Side::North),
-                    "south" => Some(Side::South),
-                    "east" => Some(Side::East),
-                    "west" => Some(Side::West),
-                    _ => None,
-                });
-                let side = if pins.is_empty() && named.is_some() {
-                    // Liberty marks no pad pin: the file says on which side the cell is drawn.
-                    named
-                } else {
-                    if pins.is_empty() {
-                        pins = m.pins.iter().map(|p| p.name.as_str()).collect();
-                    }
-                    bond_side(m, &pins)
-                }
-                .ok_or_else(|| {
+                let (side, npins) = cell_side(io, m);
+                let side = side.ok_or_else(|| {
                     Diagnostic::new(
                         codes::PAD_NO_SIDE,
                         format!(
-                            "supply pad cell {} has no bond pad side that can be told: the shapes of its {} pad pins do not lie on one side of the cell; name the side of the drawn cell that holds the bond pad in io_cells bond_side",
-                            m.name,
-                            pins.len()
+                            "supply pad cell {} has no bond pad side that can be told: the shapes of its {npins} pad pins do not lie on one side of the cell; name the side of the drawn cell that holds the bond pad in io_cells bond_side",
+                            m.name
                         ),
                     )
                 })?;
@@ -1283,7 +1287,7 @@ pub fn plan(
     let laid: Vec<Result<Laid, Diagnostic>> = selected
         .par_iter()
         .map(|&guide| {
-            let (lo, hi) = sc_pins::io::guide_ends(io, &lib_refs, guide);
+            let (lo, hi) = sc_pins::io::guide_ends(io, &lib_refs, guide)?;
             lay_out(&GuideIn {
                 io,
                 guide,
@@ -1617,6 +1621,7 @@ mod tests {
             groups: Vec::new(),
             pads: Vec::new(),
             supplies,
+            ring_nets: Vec::new(),
         }
     }
 

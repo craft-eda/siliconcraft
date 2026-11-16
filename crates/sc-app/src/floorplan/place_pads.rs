@@ -107,7 +107,7 @@ params = { require = "clean" }
             ),
         )]})
         .with_see_also(&["floorplan.init", "floorplan.pin_rules", "floorplan.pin_check", "floorplan.place_pins", "floorplan.finish_io"])
-        .with_diagnostics(&["FLP0080", "FLP0081", "FLP0082", "FLP0083", "FLP0084", "FLP0085", "FLP0086", "FLP0087", "FLP0088", "FLP0089", "FLP0090", "FLP0091", "FLP0092", "FLP0093", "FLP0094", "FLP0095", "FLP0096", "FLP0097", "PIN0009", "PIN0050", "PIN0051", "PIN0052", "PIN0054", "PIN0057", "PIN0059", "PIN0063", "FLP0009", "FLP0010"])
+        .with_diagnostics(&["FLP0080", "FLP0081", "FLP0082", "FLP0083", "FLP0084", "FLP0085", "FLP0086", "FLP0087", "FLP0088", "FLP0089", "FLP0090", "FLP0091", "FLP0092", "FLP0093", "FLP0094", "FLP0095", "FLP0096", "FLP0097", "PIN0009", "PIN0050", "PIN0051", "PIN0052", "PIN0054", "PIN0057", "PIN0059", "PIN0063", "PIN0068", "FLP0009", "FLP0010"])
         .with_undoable(true)
         .with_facts(
             &[Fact::Library, Fact::Netlist, Fact::Floorplan],

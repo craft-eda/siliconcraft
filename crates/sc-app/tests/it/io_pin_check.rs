@@ -11,7 +11,7 @@ use sc_kernel::Ctx;
 use serde_json::{Value, json};
 
 use crate::finish_io::{
-    CELLS, RING, all, at, design, find, finish, head, move_to, names_with, net_of, placed, rules,
+    CELLS, RING, all, at, design, find, finish, head, move_to, names_with, placed, rules,
 };
 use crate::timing_driven::run;
 
@@ -136,7 +136,7 @@ fn flp0080_and_flp0081_a_rule_without_a_pad_and_a_pad_without_a_rule() {
 }
 
 #[test]
-fn flp0099_a_pad_off_its_guide_off_the_grid_or_not_placed() {
+fn flp0099_a_pad_off_the_strip_of_its_guide() {
     let (mut ctx, reg, _dir) = placed(CELLS);
     all(&mut ctx, &reg);
     // pa0 moves 10 um up: its outer edge is no longer at the die edge.
@@ -150,16 +150,87 @@ fn flp0099_a_pad_off_its_guide_off_the_grid_or_not_placed() {
             && x.1.contains("outer edge")),
         "{e:?}"
     );
-    // On the guide and off the grid: 40.5 um with a grid of 1 um.
-    move_to(&mut ctx, "pa0", 40_500, 0);
+    // On the edge and past the end of the guide: pb at 380 um is 30 um long on a guide of 400.
+    move_to(&mut ctx, "pa0", 40_000, 0);
+    move_to(&mut ctx, "pb", 340_000, 380_000);
     let e = clean(&mut ctx, &reg);
     assert!(
-        e.iter().any(|x| x.0 == "FLP0099"
+        e.iter()
+            .any(|x| x.0 == "FLP0099" && x.1.contains("pad b is not inside its guide right")),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn flp0123_a_pad_off_the_position_grid() {
+    let (mut ctx, reg, _dir) = placed(CELLS);
+    all(&mut ctx, &reg);
+    // On the guide and off the grid: 40.5 um with a grid of 1 um.
+    move_to(&mut ctx, "pa0", 40_500, 0);
+    let (v, _) = check(&mut ctx, &reg);
+    assert_eq!(
+        (count(&v, "FLP0123"), count(&v, "FLP0099")),
+        (1, 0),
+        "{v:?}"
+    );
+    let e = clean(&mut ctx, &reg);
+    assert!(
+        e.iter().any(|x| x.0 == "FLP0123"
             && x.1.contains(
                 "pad a[0] is at 40.5 um along guide bottom, off the position grid of 1 um"
             )),
         "{e:?}"
     );
+}
+
+#[test]
+fn the_grid_of_a_guide_is_counted_from_the_inner_edge_of_its_corner() {
+    // The corner is 60.5 um high, so the right guide starts at 60.5 um and its pads at 100.5 um
+    // and 200.5 um are on the grid, as `place_pads` and the read-time check have them. The
+    // finished ring passes `pin_check` with `require = "clean"`, and a pad on the grid of the
+    // die corner (100 um) is the one that is off.
+    let cells = r#"corner = "tcornerh"
+fillers = ["tfill20", "tfill5", "tfill1"]"#;
+    let (mut ctx, reg, dir) = design();
+    let ring = RING
+        .replace("at_um = 100.0", "at_um = 100.5")
+        .replace("at_um = 200.0", "at_um = 200.5");
+    rules(
+        &mut ctx,
+        &reg,
+        dir.path(),
+        &format!("{}{ring}", head(cells)),
+    );
+    // The finish here makes the corners only (the end gap of the right guide leaves half a
+    // micron that no filler closes).
+    finish(
+        &mut ctx,
+        &reg,
+        json!({"fill": false, "corners": true, "bond_pads": false, "connect": false}),
+    )
+    .unwrap();
+    let (r, _) = check(&mut ctx, &reg);
+    assert_eq!(
+        (count(&r, "FLP0123"), count(&r, "FLP0099")),
+        (0, 0),
+        "{r:?}"
+    );
+    // pb moved to 100 um, a step of the grid of the die corner: off the grid of its guide.
+    move_to(&mut ctx, "pb", 340_000, 100_000);
+    let (r, _) = check(&mut ctx, &reg);
+    assert_eq!(count(&r, "FLP0123"), 1, "{r:?}");
+    let e = clean(&mut ctx, &reg);
+    assert!(
+        e.iter()
+            .any(|x| x.0 == "FLP0123" && x.1.contains("pad b is at 100 um along guide right")),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn flp0098_and_flp0122_a_pad_not_placed_and_a_supply_pad_not_made() {
+    let (mut ctx, reg, _dir) = placed(CELLS);
+    all(&mut ctx, &reg);
     // Not placed: the status goes back.
     {
         let i = find(&ctx, "pa1").unwrap();
@@ -173,10 +244,30 @@ fn flp0099_a_pad_off_its_guide_off_the_grid_or_not_placed() {
         .unwrap();
         let _ = tx.commit("test unplace");
     }
+    let (v, _) = check(&mut ctx, &reg);
+    assert_eq!(
+        (count(&v, "FLP0098"), count(&v, "FLP0099")),
+        (1, 0),
+        "{v:?}"
+    );
     let e = clean(&mut ctx, &reg);
     assert!(
         e.iter()
-            .any(|x| x.0 == "FLP0099" && x.1.contains("pa1 is not placed")),
+            .any(|x| x.0 == "FLP0098" && x.1.contains("pa1 is not placed")),
+        "{e:?}"
+    );
+    // A supply pad that was deleted is not made.
+    delete(&mut ctx, "vss0");
+    let (v, _) = check(&mut ctx, &reg);
+    assert_eq!(
+        (count(&v, "FLP0122"), count(&v, "FLP0098")),
+        (1, 1),
+        "{v:?}"
+    );
+    let e = clean(&mut ctx, &reg);
+    assert!(
+        e.iter()
+            .any(|x| x.0 == "FLP0122" && x.1.contains("supply pad vss0 is not made")),
         "{e:?}"
     );
 }
@@ -260,44 +351,98 @@ fn flp0111_two_cells_touch_and_do_not_abut() {
             .contains("share 50 um and the shorter one is 60 um deep"),
         "{e:?}"
     );
-    // The same filler is off its guide too.
+    // The same filler is on no guide too.
     assert!(
         e.iter()
-            .any(|x| x.0 == "FLP0099" && x.1.contains("filler io_fill_bottom_20000"))
+            .any(|x| x.0 == "FLP0124" && x.1.contains("filler io_fill_bottom_20000 is on no guide"))
     );
 }
 
+/// Changes the stored ring nets of the design.
+fn edit_ring(ctx: &mut Ctx, edit: impl FnOnce(&mut Vec<sc_pins::RingRun>)) {
+    let mut rec = {
+        let snap = ctx.db.snapshot();
+        sc_pins::record_of(&snap.design).unwrap().clone()
+    };
+    edit(&mut rec.ring);
+    let mut tx = ctx.db.begin();
+    tx.set_extension(std::sync::Arc::new(rec)).unwrap();
+    let _ = tx.commit("test ring");
+}
+
 #[test]
-fn flp0112_a_supply_pin_not_on_the_net_of_its_role() {
+fn flp0112_a_rail_of_a_ring_cell_not_on_the_ring_net_the_rules_give() {
     let (mut ctx, reg, _dir) = placed(CELLS);
     all(&mut ctx, &reg);
     let _ = ctx.env.events.take_sorted();
     assert!(clean(&mut ctx, &reg).iter().all(|x| x.0 != "FLP0112"));
-    // Disconnect the pin VDD of vdd0.
-    {
-        let i = find(&ctx, "vdd0").unwrap();
-        let snap = ctx.db.snapshot();
-        let d = &snap.design;
-        let pin = d
-            .pins_of(sc_core::id::InstId::new(i))
-            .into_iter()
-            .find(|p| sc_core::names::NameLookup::name(d, *d.pins.port.get(p.raw())) == "VDD")
-            .unwrap();
-        drop(snap);
-        let mut tx = ctx.db.begin();
-        tx.connect(pin, None).unwrap();
-        let _ = tx.commit("test disconnect");
-    }
+    // The rail VDD is gone from the run: vdd0, vss0 (the same cell), pc and the corner have a
+    // VDD pin.
+    edit_ring(&mut ctx, |r| r[0].pins.retain(|p| p.pin != "VDD"));
+    let (v, _) = check(&mut ctx, &reg);
+    assert_eq!(count(&v, "FLP0112"), 4, "{v:?}");
     let e = clean(&mut ctx, &reg);
     let hit: Vec<_> = e.iter().filter(|x| x.0 == "FLP0112").collect();
     assert_eq!(hit.len(), 1, "{e:?}");
     assert!(
         hit[0]
             .1
-            .contains("pin VDD of vdd0 is on no net, not on VDD"),
+            .contains("pin VDD of vdd0 is on no ring net, not on VDD"),
         "{e:?}"
     );
-    assert_eq!(net_of(&ctx, "vss0", "VSS").as_deref(), Some("VSS"));
+    // The rail is on another net than `io_ring_nets` gives.
+    let (mut ctx, reg, _dir) = placed(CELLS);
+    all(&mut ctx, &reg);
+    edit_ring(&mut ctx, |r| {
+        for p in &mut r[0].pins {
+            if p.pin == "VSS" {
+                p.net = "OTHER".into();
+            }
+        }
+    });
+    let e = clean(&mut ctx, &reg);
+    assert!(
+        e.iter().any(|x| x.0 == "FLP0112"
+            && x.1
+                .contains("pin VSS of vss0 is on the ring net OTHER, not on VSS")),
+        "{e:?}"
+    );
+    // A cell that is in no stored run, and two cells of one run that are in two stored runs.
+    let (mut ctx, reg, _dir) = placed(CELLS);
+    all(&mut ctx, &reg);
+    edit_ring(&mut ctx, |r| r[0].cells.retain(|c| c != "pa0"));
+    let e = clean(&mut ctx, &reg);
+    assert!(
+        e.iter()
+            .any(|x| x.0 == "FLP0112" && x.1.contains("pa0 is in no run of the stored ring nets")),
+        "{e:?}"
+    );
+    let (mut ctx, reg, _dir) = placed(CELLS);
+    all(&mut ctx, &reg);
+    edit_ring(&mut ctx, |r| {
+        let mut second = r[0].clone();
+        second.name = "zz".into();
+        second.cells = vec!["pb".into()];
+        r[0].cells.retain(|c| c != "pb");
+        r.push(second);
+    });
+    let e = clean(&mut ctx, &reg);
+    assert!(
+        e.iter().any(|x| x.0 == "FLP0112"
+            && x.1
+                .contains("abut in one run and the stored ring nets have them in two")),
+        "{e:?}"
+    );
+    // A ring finished without `connect` has no stored nets and nothing to check.
+    let (mut ctx, reg, _dir) = placed(CELLS);
+    finish(
+        &mut ctx,
+        &reg,
+        json!({"fill": true, "corners": true, "bond_pads": false, "connect": false}),
+    )
+    .unwrap();
+    let _ = ctx.env.events.take_sorted();
+    assert!(clean(&mut ctx, &reg).iter().all(|x| x.0 != "FLP0112"));
 }
 
 #[test]
@@ -316,12 +461,7 @@ fn flp0113_a_run_without_the_supply_pad_of_a_role_it_needs() {
     let e = clean(&mut ctx, &reg);
     let hit: Vec<_> = e.iter().filter(|x| x.0 == "FLP0113").collect();
     assert_eq!(hit.len(), 1, "{e:?}");
-    assert!(
-        hit[0]
-            .1
-            .contains("no supply pad for core_power, core_ground"),
-        "{e:?}"
-    );
+    assert!(hit[0].1.contains("no supply pad for VDD, VSS"), "{e:?}");
     // The bottom run has its own supply pads: it is not named.
     assert!(
         hit[0].1.contains("1 runs") || hit[0].1.contains("run of"),

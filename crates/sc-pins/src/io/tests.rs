@@ -163,6 +163,7 @@ fn library(k: Kit) -> Library {
         ),
         master("cover", MasterClass::Cover, None, 70_000, None, vec![]),
         master("inv", MasterClass::Core, None, 1000, None, vec![]),
+        master("slice", MasterClass::Block, None, 1000, None, vec![]),
     ];
     if k.grounds {
         ms.push(master(
@@ -271,6 +272,12 @@ core_power = "VDD"
 core_ground = "VSS"
 io_power = "VDDIO"
 io_ground = "VSS"
+
+[io_ring_nets]
+VDD = "VDD"
+VSS = "VSS"
+VDDIO = "VDDIO"
+VSSIO = "VSS"
 
 [[io_group]]
 name = "bus"
@@ -452,7 +459,7 @@ fn supply(name: &str, guide: &str, place: &str) -> String {
 
 fn with_supplies(groups: &str, supplies: &[String]) -> String {
     format!(
-        "[io]\noffset_um = 0.0\n[io_supply_nets]\ncore_power = \"VDD\"\n{groups}{}",
+        "[io]\noffset_um = 0.0\n[io_supply_nets]\ncore_power = \"VDD\"\n[io_ring_nets]\nVDD = \"VDD\"\nVDDIO = \"VDD\"\n{groups}{}",
         supplies.concat()
     )
 }
@@ -621,7 +628,7 @@ fn a_cell_that_is_no_io_cell_is_refused() {
         (
             "core_power",
             "core_power = \"inv\"",
-            "which is a cell of the library but not an I/O cell",
+            "which is a cell of the core rows (LEF class CORE)",
         ),
     ] {
         let (code, msg) = fail(&cells(body));
@@ -631,12 +638,26 @@ fn a_cell_that_is_no_io_cell_is_refused() {
             "{msg}"
         );
     }
+    // A cell of the core rows is never a corner, filler or bond pad.
+    for (key, body) in [
+        ("corner", "corner = \"inv\""),
+        ("fillers", "fillers = [\"inv\"]"),
+        ("bond_pad", "bond_pad = \"inv\""),
+    ] {
+        let (code, msg) = fail(&cells(body));
+        assert_eq!(code, "PIN0051", "{msg}");
+        assert!(
+            msg.contains(&format!("io_cells {key} names inv"))
+                && msg.contains("cell of the core rows (LEF class CORE)"),
+            "{msg}"
+        );
+    }
     // A cell with no I/O marker at all may be named for the corner, the fillers or the bond
     // pad: the file decides its role (a filler slice drawn as a block has no marker).
     for body in [
-        "corner = \"inv\"",
-        "fillers = [\"inv\"]",
-        "bond_pad = \"inv\"",
+        "corner = \"slice\"",
+        "fillers = [\"slice\"]",
+        "bond_pad = \"slice\"",
     ] {
         run(&cells(body)).unwrap();
     }
@@ -856,7 +877,7 @@ fn positions_are_on_the_grid() {
             "io_group g has from_um = 0.5 um",
         ),
         (
-            "[io_supply_nets]\ncore_power = \"V\"\n[[io_supply]]\nname = \"s\"\nrole = \"core_power\"\nguide = \"top\"\nat_um = 0.25\n",
+            "[io_supply_nets]\ncore_power = \"V\"\n[io_ring_nets]\nVDD = \"V\"\n[[io_supply]]\nname = \"s\"\nrole = \"core_power\"\nguide = \"top\"\nat_um = 0.25\n",
             "io_supply s has at_um = 0.25 um",
         ),
     ];
@@ -1088,5 +1109,149 @@ fn the_bond_side_of_the_drawn_cells_is_one_of_four_sides() {
     assert!(
         msg.contains("io_cells bond_side is up; it is one of north, south, east, west"),
         "{msg}"
+    );
+}
+
+/// A file with one core power supply pad and the given `io_ring_nets` body.
+fn ring(body: &str) -> String {
+    format!(
+        "[io]\noffset_um = 0.0\n[io_supply_nets]\ncore_power = \"VDD\"\n[io_ring_nets]\n{body}\n[[io_supply]]\nname = \"s\"\nrole = \"core_power\"\nguide = \"top\"\nat_um = 0.0\n"
+    )
+}
+
+#[test]
+fn ring_nets_are_matched_by_name_then_by_pattern() {
+    let io = run(&ring("VDD = \"VDD\"\n\"V*\" = \"OTHER\""))
+        .unwrap()
+        .rules
+        .unwrap();
+    assert_eq!(io.ring_net("VDD"), Some("VDD"), "the exact name wins");
+    assert_eq!(io.ring_net("VSS"), Some("OTHER"), "a pattern matches");
+    assert_eq!(io.ring_net("X"), None);
+    let pins: Vec<&str> = io.ring_nets.iter().map(|r| r.pin.as_str()).collect();
+    assert_eq!(pins, ["V*", "VDD"], "sorted by pin");
+}
+
+#[test]
+fn bad_ring_nets_are_refused() {
+    for (body, code, want) in [
+        (
+            "VDD = \"\"",
+            "PIN0046",
+            "io_ring_nets VDD is an empty net name",
+        ),
+        ("\"a/b\" = \"X\"", "PIN0046", "has the pin name \"a/b\""),
+        ("\"\" = \"X\"", "PIN0046", "has the pin name \"\""),
+    ] {
+        let (c, msg) = fail(&ring(body));
+        assert_eq!((c.as_str(), msg.contains(want)), (code, true), "{msg}");
+    }
+    let text = format!(
+        "{}[[io_pad]]\nport = \"p0\"\nguide = \"bottom\"\nat_um = 100.0\n",
+        ring("VDD = \"p0\"")
+    );
+    let (c, msg) = fail(&text);
+    assert_eq!(c, "PIN0056", "{msg}");
+    assert!(msg.contains("io_ring_nets VDD is the net p0"), "{msg}");
+}
+
+#[test]
+fn a_role_net_that_no_ring_pin_reaches_is_pin0066() {
+    // `VSS` is a ground pin of another pad: the cell of core_power has VDD only.
+    let (code, msg) = fail(&ring("VSS = \"VDD\""));
+    assert_eq!(code, "PIN0066");
+    assert!(
+        msg.contains("io_supply s has the role core_power on the net VDD")
+            && msg.contains("the power pins of the cell are VDD")
+            && msg.contains("add the pin that carries the supply to io_ring_nets"),
+        "{msg}"
+    );
+    // No io_ring_nets table at all is the same.
+    let text = "[io]\noffset_um = 0.0\n[io_supply_nets]\ncore_power = \"VDD\"\n[[io_supply]]\nname = \"s\"\nrole = \"core_power\"\nguide = \"top\"\nat_um = 0.0\n";
+    assert_eq!(fail(text).0, "PIN0066");
+    // The pin of the right polarity on the right net is reached.
+    run(&ring("VDD = \"VDD\"")).unwrap();
+}
+
+#[test]
+fn snap_nearest_takes_the_nearest_step_and_ties_go_to_the_higher_coordinate() {
+    // A grid of 1 um, no corner: the guides start at 0. On the bottom guide the higher position
+    // is the higher coordinate, on the top guide the lower position (positions run
+    // counter-clockwise).
+    let text = "[io]\noffset_um = 0.0\nsnap = \"nearest\"\n[[io_pad]]\nport = \"p0\"\nguide = \"bottom\"\nat_um = 4.5\n[[io_pad]]\nport = \"p1\"\nguide = \"top\"\nat_um = 4.5\n[[io_pad]]\nport = \"p2\"\nguide = \"top\"\nat_um = 8.4\n[[io_pad]]\nport = \"p3\"\nguide = \"top\"\nat_um = 20.0\n";
+    let b = run(text).unwrap();
+    let io = b.rules.clone().unwrap();
+    let at: Vec<i64> = io.pads.iter().map(|p| p.at).collect();
+    assert_eq!(at, [5000, 4000, 8000, 20_000]);
+    let n = notes(&b);
+    assert_eq!(n.len(), 1, "{n:?}");
+    assert_eq!(n[0].0, "PIN0065");
+    assert!(
+        n[0].1.contains("3 absolute positions")
+            && n[0].1.contains("the first io_pad 1 from 4.5 to 5 um"),
+        "{}",
+        n[0].1
+    );
+    // Without snap the same file is PIN0060.
+    let (code, _) = fail(&text.replace("snap = \"nearest\"\n", ""));
+    assert_eq!(code, "PIN0060");
+}
+
+#[test]
+fn the_grid_anchor_is_a_decided_corner_where_two_guides_with_rules_meet() {
+    let text = "[io]\noffset_um = 0.0\n[[io_pad]]\nport = \"p0\"\nguide = \"top\"\nat_um = 50.0\n[[io_pad]]\nport = \"p1\"\nguide = \"right\"\nat_um = 0.0\n";
+    // One corner cell in the library: the ends are its size along each guide.
+    let lib = library(KIT);
+    let io = run_with(text, &lib, &[]).unwrap().rules.unwrap();
+    // `top` has `right` before it (the order is bottom, right, top, left): the start corner.
+    assert_eq!(guide_ends(&io, &[&lib], "top").unwrap(), (50_000, 0));
+    assert_eq!(guide_ends(&io, &[&lib], "right").unwrap(), (0, 2000));
+    assert_eq!(guide_ends(&io, &[&lib], "bottom").unwrap(), (0, 0));
+    assert_eq!(guide_ends(&io, &[&lib], "left").unwrap(), (0, 0));
+    // No corner cell: the note `PIN0067` and no corner extent, the default of the format.
+    let mut none = library(KIT);
+    none.masters.retain(|m| m.name != "corner");
+    let b = run_with(text, &none, &[]).unwrap();
+    let n = notes(&b);
+    assert_eq!(n.len(), 1, "{n:?}");
+    assert_eq!(n[0].0, "PIN0067");
+    assert!(
+        n[0].1
+            .contains("no corner cell is named in io_cells corner or decided by the library")
+            && n[0].1.contains("with no corner extent"),
+        "{}",
+        n[0].1
+    );
+    let io0 = b.rules.unwrap();
+    assert_eq!(guide_ends(&io0, &[&none], "top").unwrap(), (0, 0));
+    // Guides with no neighbour that has rules need no corner.
+    let lone = "[io]\noffset_um = 0.0\n[[io_pad]]\nport = \"p0\"\nguide = \"top\"\nat_um = 50.0\n";
+    let io = run_with(lone, &none, &[]).unwrap().rules.unwrap();
+    assert_eq!(guide_ends(&io, &[&none], "top").unwrap(), (0, 0));
+    // Several decided corners.
+    let mut two = library(KIT);
+    let mut c = two
+        .masters
+        .iter()
+        .find(|m| m.name == "corner")
+        .unwrap()
+        .clone();
+    c.name = "corner2".to_owned();
+    two.masters.push(c);
+    two.masters.sort_by(|a, b| a.name.cmp(&b.name));
+    let e = run_with(text, &two, &[]).unwrap_err();
+    assert_eq!(e.code().as_str(), "PIN0068");
+    assert!(
+        e.message
+            .contains("decides several corner cells (corner, corner2)"),
+        "{}",
+        e.message
+    );
+    assert_eq!(
+        guide_ends(&io0, &[&two], "top")
+            .unwrap_err()
+            .code()
+            .as_str(),
+        "PIN0068"
     );
 }

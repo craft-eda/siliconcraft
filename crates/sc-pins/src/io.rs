@@ -100,6 +100,19 @@ pub struct FileIo {
     /// filler (note `PIN0058`).
     #[serde(default)]
     pub slot_um: Option<f64>,
+    /// How an absolute position (`io_pad at_um`, `io_supply at_um`) that is not a step of the
+    /// position grid is treated. Not given: it is `PIN0060`. `nearest`: it takes the nearest
+    /// step of its guide, a tie going to the higher coordinate of the die (note `PIN0065`).
+    #[serde(default)]
+    pub snap: Option<SnapKind>,
+}
+
+/// What an off-grid absolute position becomes.
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SnapKind {
+    /// The nearest step of the grid of the guide.
+    Nearest,
 }
 
 /// The `io_cells` table: names of cells for roles.
@@ -269,6 +282,15 @@ pub struct IoSupply {
     pub place: SupplyPlace,
 }
 
+/// A stored `io_ring_nets` entry: the chip net of the ring rails with a pin name.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct RingNetRule {
+    /// The pin name of the ring cells, or a path-free pattern with `*` and `?`.
+    pub pin: String,
+    /// The chip supply net the rail is on.
+    pub net: String,
+}
+
 /// The cells the file names for roles.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
 pub struct IoCellNames {
@@ -302,9 +324,27 @@ pub struct IoRules {
     pub pads: Vec<IoPad>,
     /// The supply pads.
     pub supplies: Vec<IoSupply>,
+    /// The chip net of each ring rail by pin name, sorted by pin, each pin once.
+    pub ring_nets: Vec<RingNetRule>,
 }
 
 impl IoRules {
+    /// The chip net of the ring rails named `pin`: the entry with exactly that name, else the
+    /// first entry (in the order of the list) whose pattern matches. `None` when no entry names
+    /// the pin.
+    #[must_use]
+    pub fn ring_net(&self, pin: &str) -> Option<&str> {
+        self.ring_nets
+            .iter()
+            .find(|r| r.pin == pin)
+            .or_else(|| {
+                self.ring_nets
+                    .iter()
+                    .find(|r| r.pin.contains(['*', '?']) && sc_core::names::glob(&r.pin, pin))
+            })
+            .map(|r| r.net.as_str())
+    }
+
     /// The net of `role`.
     #[must_use]
     pub fn net(&self, role: SupplyRole) -> Option<&str> {
@@ -332,6 +372,17 @@ impl IoRules {
             .is_some_and(|s| !BOND_SIDES.contains(&s.as_str()))
         {
             return Err("has a bond side that is not north, south, east or west".to_owned());
+        }
+        if self.ring_nets.windows(2).any(|w| w[0].pin >= w[1].pin)
+            || self
+                .ring_nets
+                .iter()
+                .any(|r| r.pin.is_empty() || r.pin.contains('/') || r.net.is_empty())
+        {
+            return Err(
+                "has io_ring_nets entries that are not sorted by pin, repeat a pin, or have an empty or path pin or an empty net"
+                    .to_owned(),
+            );
         }
         let guide_ok = |g: &str| GUIDES.contains(&g);
         let mut names = BTreeSet::new();
@@ -366,6 +417,16 @@ impl IoRules {
         // The checks that `build` makes on the tables alone.
         let rules = |e: Diagnostic| format!("has bad I/O rules: {}", e.message);
         let owner = pad_owners(&self.groups, &self.pads).map_err(rules)?;
+        if let Some(r) = self
+            .ring_nets
+            .iter()
+            .find(|r| owner.contains_key(r.net.as_str()))
+        {
+            return Err(format!(
+                "has an io_ring_nets entry {} on the net {}, which is the name of a pad port",
+                r.pin, r.net
+            ));
+        }
         check_supply_names(&owner, &self.supplies).map_err(rules)?;
         check_after(&self.groups, &self.pads, &self.supplies).map_err(rules)?;
         check_fillers(&self.cells.fillers).map_err(rules)?;
@@ -498,14 +559,32 @@ fn check_cell(
     want: Want,
 ) -> Result<Option<Diagnostic>, Diagnostic> {
     let Some((lib, cell)) = cells.find(name) else {
-        let known = libs.iter().any(|l| {
+        let master = libs.iter().find_map(|l| {
             l.masters
                 .binary_search_by(|m| m.name.as_str().cmp(name))
-                .is_ok()
+                .ok()
+                .map(|i| &l.masters[i])
         });
+        let known = master.is_some();
         // A cell with no I/O marker (a filler slice drawn as a block, say) is named by the file
-        // for a corner, filler or bond pad role: nothing in the library contradicts the file.
+        // for a corner, filler or bond pad role: nothing in the library contradicts the file,
+        // unless it is a logic cell of the core rows.
+        let core = master.is_some_and(|m| {
+            use sc_db::library::MasterClass::{
+                Core, CoreAntenna, CoreFeedthru, CoreSpacer, CoreTieHigh, CoreTieLow, CoreWelltap,
+            };
+            matches!(
+                m.class,
+                Core | CoreSpacer
+                    | CoreWelltap
+                    | CoreAntenna
+                    | CoreTieHigh
+                    | CoreTieLow
+                    | CoreFeedthru
+            )
+        });
         if known
+            && !core
             && matches!(
                 want,
                 Want::Role(IoRole::Corner | IoRole::Filler | IoRole::BondPad)
@@ -515,7 +594,11 @@ fn check_cell(
         }
         return Err(Diagnostic::new(
             codes::IO_UNKNOWN_CELL,
-            if known {
+            if core {
+                format!(
+                    "io_cells {key} names {name}, which is a cell of the core rows (LEF class CORE); a corner, filler or bond pad is a pad, block, endcap, cover or ring cell"
+                )
+            } else if known {
                 format!(
                     "io_cells {key} names {name}, which is a cell of the library but not an I/O cell; name a pad, corner, filler or bond pad cell"
                 )
@@ -953,6 +1036,7 @@ pub fn build(
     let any = file.io.is_some()
         || file.io_cells.is_some()
         || file.io_supply_nets.is_some()
+        || file.io_ring_nets.is_some()
         || !file.io_groups.is_empty()
         || !file.io_pads.is_empty()
         || !file.io_supplies.is_empty();
@@ -965,7 +1049,7 @@ pub fn build(
     let Some(io) = &file.io else {
         return Err(Diagnostic::new(
             codes::IO_NO_TABLE,
-            "the file has I/O tables (io_cells, io_supply_nets, io_group, io_pad or io_supply) and no io table; add [io] with offset_um",
+            "the file has I/O tables (io_cells, io_supply_nets, io_ring_nets, io_group, io_pad or io_supply) and no io table; add [io] with offset_um",
         ));
     };
     let units = DbuPerMicron::new(dbu_per_micron)
@@ -1247,6 +1331,31 @@ pub fn build(
     }
     check_nets(&nets, &owner, &supplies)?;
 
+    // io_ring_nets
+    let mut ring_nets: Vec<RingNetRule> = Vec::new();
+    for (pin, net) in file.io_ring_nets.iter().flatten() {
+        if pin.is_empty() || pin.contains('/') {
+            return Err(bad(format!(
+                "io_ring_nets has the pin name {pin:?}; a pin name is not empty and has no path"
+            )));
+        }
+        if net.is_empty() {
+            return Err(bad(format!("io_ring_nets {pin} is an empty net name")));
+        }
+        if let Some(o) = owner.get(net.as_str()) {
+            return Err(Diagnostic::new(
+                codes::IO_SUPPLY_CLASH,
+                format!(
+                    "io_ring_nets {pin} is the net {net}, which is also the name of a pad port ({o}); a supply net is not a signal port"
+                ),
+            ));
+        }
+        ring_nets.push(RingNetRule {
+            pin: pin.clone(),
+            net: net.clone(),
+        });
+    }
+
     // A role used by a supply pad needs a cell: named, or at least one the library offers.
     let cells = Cells::new(libs);
     // The pads taken without a name: the one decided pad of a role.
@@ -1269,11 +1378,22 @@ pub fn build(
         groups,
         pads,
         supplies,
+        ring_nets,
     };
+    let mut out = out;
     // The grid, when positions are used.
     if !(out.groups.is_empty() && out.pads.is_empty() && out.supplies.is_empty()) {
         let (grid, note) = position_grid(&out, libs, dbu_per_micron)?;
         notes.extend(note);
+        if corner_needed(&out) && corner_cell(&out, libs)?.is_none() {
+            notes.push(Diagnostic::new(
+                codes::IO_CORNER_UNDECIDED,
+                "two guides with rules meet and no corner cell is named in io_cells corner or decided by the library: the grid of each guide starts at its start, with no corner extent",
+            ));
+        }
+        if io.snap.is_some() {
+            notes.extend(snap_positions(&mut out, grid, libs, units)?);
+        }
         check_cell_widths(&out, &cells, &taken, grid, units)?;
         check_on_grid(&out, grid, units, libs)?;
     } else if let Some(s) = out.slot {
@@ -1288,10 +1408,58 @@ pub fn build(
         )
         .map(|_| ())?;
     }
+    check_roles_reached(&out, &cells, &taken)?;
     Ok(IoBuilt {
         rules: Some(out),
         notes,
     })
+}
+
+/// The guides that have at least one I/O rule (a group, a pad or a supply pad), in the order of
+/// [`GUIDES`]. This is the one test of whether a guide has pads: the corners of the grid
+/// (`guide_ends`) and the corners of the finish both ask it.
+#[must_use]
+pub fn ruled_guides(io: &IoRules) -> [bool; 4] {
+    GUIDES.map(|g| {
+        io.groups.iter().any(|x| x.guide == g)
+            || io.pads.iter().any(|x| x.guide == g)
+            || io.supplies.iter().any(|x| x.guide == g)
+    })
+}
+
+/// Whether two guides with rules meet anywhere, so the ring has a corner.
+#[must_use]
+pub fn corner_needed(io: &IoRules) -> bool {
+    let ruled = ruled_guides(io);
+    (0..4).any(|i| ruled[i] && ruled[(i + 1) % 4])
+}
+
+/// The corner cell the rules and the libraries give: the one `io_cells corner` names, else the
+/// one the library decides, as the index of the library and of the master. `None` when none is
+/// named or decided.
+///
+/// # Errors
+/// `PIN0068` when the library decides several corner cells and none is named, `PIN0051` and
+/// `PIN0052` for a named cell the libraries do not give.
+pub fn corner_cell(io: &IoRules, libs: &[&Library]) -> Result<Option<(usize, usize)>, Diagnostic> {
+    let cells = role_cells(io, libs, IoRole::Corner)?;
+    match cells[..] {
+        [] => Ok(None),
+        [one] => Ok(Some(one)),
+        _ => {
+            let names: Vec<String> = cells
+                .iter()
+                .map(|&(l, m)| libs[l].masters[m].name.clone())
+                .collect();
+            Err(Diagnostic::new(
+                codes::IO_CORNER_SEVERAL,
+                format!(
+                    "two guides with rules meet and the library decides several corner cells ({}); name one in io_cells corner",
+                    list_names(&names)
+                ),
+            ))
+        }
+    }
 }
 
 /// The extents of the corner cells at the start and at the end of `guide`, in DBU: the position
@@ -1299,25 +1467,28 @@ pub fn build(
 /// between its corners.
 ///
 /// A corner is there when the guide and its neighbour (the guide before for the start, the guide
-/// after for the end) both have a rule, and one corner cell is named in `io_cells` or decided by
-/// the library. The extent is the size of the corner cell along the guide (its width on the
-/// bottom and top guides, its height on the left and right guides): the corner keeps its size
-/// at every corner of the die. Where there is no corner the extent is 0.
-#[must_use]
-pub fn guide_ends(io: &IoRules, libs: &[&Library], guide: &str) -> (i64, i64) {
+/// after for the end) both have a rule ([`ruled_guides`]). Its cell is the one `io_cells` names
+/// or the one the library decides ([`corner_cell`]), and its extent is its size along the guide
+/// (its width on the bottom and top guides, its height on the left and right guides): the corner
+/// keeps its size at every corner of the die. Where there is no corner, or no corner cell is
+/// named or decided (the note `PIN0067` of [`build`], the published default), the extent is 0.
+///
+/// # Errors
+/// `PIN0068` when the library decides several corner cells, `PIN0051` and `PIN0052` for a named
+/// cell the libraries do not give, `PIN0045` for a guide that is not one of [`GUIDES`].
+pub fn guide_ends(io: &IoRules, libs: &[&Library], guide: &str) -> Result<(i64, i64), Diagnostic> {
+    check_guide("guide_ends", guide)?;
     let Some(i) = GUIDES.iter().position(|g| *g == guide) else {
-        return (0, 0);
+        return Ok((0, 0));
     };
-    let ruled = |g: &str| {
-        io.groups.iter().any(|x| x.guide == g)
-            || io.pads.iter().any(|x| x.guide == g)
-            || io.supplies.iter().any(|x| x.guide == g)
-    };
-    let Ok(cells) = role_cells(io, libs, IoRole::Corner) else {
-        return (0, 0);
-    };
-    let [(lib, master)] = cells[..] else {
-        return (0, 0);
+    let ruled = ruled_guides(io);
+    let has_start = ruled[i] && ruled[(i + 3) % 4];
+    let has_end = ruled[i] && ruled[(i + 1) % 4];
+    if !has_start && !has_end {
+        return Ok((0, 0));
+    }
+    let Some((lib, master)) = corner_cell(io, libs)? else {
+        return Ok((0, 0));
     };
     let size = libs[lib].masters[master].size;
     let ext = i64::from(if guide == "bottom" || guide == "top" {
@@ -1325,18 +1496,132 @@ pub fn guide_ends(io: &IoRules, libs: &[&Library], guide: &str) -> (i64, i64) {
     } else {
         size.y
     });
-    let here = ruled(guide);
-    let start = if here && ruled(GUIDES[(i + 3) % 4]) {
-        ext
-    } else {
-        0
+    Ok((
+        if has_start { ext } else { 0 },
+        if has_end { ext } else { 0 },
+    ))
+}
+
+/// Gives each absolute position (`io_pad`, `io_supply at_um`) the nearest step of the grid of its
+/// guide, counted from the inner edge of the start corner. A position that is half way between
+/// two steps takes the one with the higher coordinate of the die, which is the higher position
+/// on the bottom and right guides and the lower position on the top and left guides (positions
+/// run counter-clockwise), as the reference rounds its `-location`. Returns the note that counts
+/// the positions that moved.
+fn snap_positions(
+    io: &mut IoRules,
+    grid: i64,
+    libs: &[&Library],
+    units: DbuPerMicron,
+) -> Result<Option<Diagnostic>, Diagnostic> {
+    let mut lo = [0_i64; 4];
+    for (k, g) in GUIDES.iter().enumerate() {
+        lo[k] = guide_ends(io, libs, g)?.0;
+    }
+    let snap = |guide: &str, v: i64| -> i64 {
+        let k = GUIDES.iter().position(|g| *g == guide).unwrap_or(0);
+        let rel = v - lo[k];
+        let (q, r) = (rel.div_euclid(grid), rel.rem_euclid(grid));
+        let up_on_tie = k < 2;
+        let step = if r * 2 > grid || (r * 2 == grid && up_on_tie) {
+            q + 1
+        } else {
+            q
+        };
+        (lo[k] + step * grid).max(lo[k])
     };
-    let end = if here && ruled(GUIDES[(i + 1) % 4]) {
-        ext
-    } else {
-        0
-    };
-    (start, end)
+    let mut moved = 0_u32;
+    let mut first: Option<String> = None;
+    let um_of = |v: i64| f64::from(i32::try_from(v).unwrap_or(i32::MAX)) / f64::from(units.get());
+    for (i, p) in io.pads.iter_mut().enumerate() {
+        let to = snap(&p.guide, p.at);
+        if to != p.at {
+            moved += 1;
+            first.get_or_insert_with(|| {
+                format!("io_pad {} from {} to {} um", i + 1, um_of(p.at), um_of(to))
+            });
+            p.at = to;
+        }
+    }
+    for s in &mut io.supplies {
+        if let SupplyPlace::At(a) = s.place {
+            let to = snap(&s.guide, a);
+            if to != a {
+                moved += 1;
+                first.get_or_insert_with(|| {
+                    format!("io_supply {} from {} to {} um", s.name, um_of(a), um_of(to))
+                });
+                s.place = SupplyPlace::At(to);
+            }
+        }
+    }
+    Ok(first.map(|f| {
+        Diagnostic::new(
+            codes::IO_SNAPPED,
+            format!(
+                "snap = \"nearest\": {moved} absolute positions are not steps of the position grid of {} um and take the nearest step, the first {f}",
+                um_of(grid)
+            ),
+        )
+    }))
+}
+
+/// Checks that each role a supply pad uses has a ring rail on its net: the cell of the role has
+/// a power or ground pin of the polarity of the role whose name `io_ring_nets` puts on the net
+/// of the role.
+fn check_roles_reached(
+    io: &IoRules,
+    cells: &Cells<'_>,
+    taken: &[(SupplyRole, String)],
+) -> Result<(), Diagnostic> {
+    for r in SupplyRole::ALL {
+        let Some(s) = io.supplies.iter().find(|s| s.role == r) else {
+            continue;
+        };
+        let Some(net) = io.net(r) else { continue };
+        let Some(name) = io
+            .supply_cell(r)
+            .map(str::to_owned)
+            .or_else(|| taken.iter().find(|t| t.0 == r).map(|t| t.1.clone()))
+        else {
+            continue;
+        };
+        let Some((lib, cell)) = cells.find(&name) else {
+            continue;
+        };
+        let m = &lib.masters[cell.master];
+        let use_ = use_of(r.polarity());
+        let reached = m
+            .pins
+            .iter()
+            .any(|p| p.use_ == use_ && io.ring_net(&p.name) == Some(net));
+        if !reached {
+            let pins: Vec<String> = m
+                .pins
+                .iter()
+                .filter(|p| p.use_ == use_)
+                .map(|p| p.name.clone())
+                .collect();
+            return Err(Diagnostic::new(
+                codes::IO_ROLE_NOT_REACHED,
+                format!(
+                    "io_supply {} has the role {} on the net {net}, and no pin of its cell {name} reaches that net through io_ring_nets; the {} pins of the cell are {}; add the pin that carries the supply to io_ring_nets, for example VDD = \"{net}\"",
+                    s.name,
+                    r.key(),
+                    match r.polarity() {
+                        Polarity::Power => "power",
+                        Polarity::Ground => "ground",
+                    },
+                    if pins.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        list_names(&pins)
+                    }
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn check_on_grid(
@@ -1346,7 +1631,7 @@ fn check_on_grid(
     libs: &[&Library],
 ) -> Result<(), Diagnostic> {
     let um_of = |v: i64| f64::from(i32::try_from(v).unwrap_or(i32::MAX)) / f64::from(units.get());
-    let start_of = |guide: &str| guide_ends(io, libs, guide).0;
+    let start_of = |guide: &str| guide_ends(io, libs, guide).map(|e| e.0);
     let off = |rule: String, key: &str, v: i64, start: i64| {
         Diagnostic::new(
             codes::IO_OFF_GRID,
@@ -1363,7 +1648,7 @@ fn check_on_grid(
         )
     };
     for g in &io.groups {
-        let start = start_of(&g.guide);
+        let start = start_of(&g.guide)?;
         if let Spacing::Pitch(p) = g.spacing
             && p % grid != 0
         {
@@ -1381,13 +1666,13 @@ fn check_on_grid(
         }
     }
     for (i, p) in io.pads.iter().enumerate() {
-        let start = start_of(&p.guide);
+        let start = start_of(&p.guide)?;
         if (p.at - start) % grid != 0 {
             return Err(off(format!("io_pad {}", i + 1), "at_um", p.at, start));
         }
     }
     for s in &io.supplies {
-        let start = start_of(&s.guide);
+        let start = start_of(&s.guide)?;
         if let SupplyPlace::At(a) = s.place
             && (a - start) % grid != 0
         {

@@ -155,6 +155,8 @@ pub const DEF0220: Code = Code::error("DEF0220");
 
 /// Two supply nets given to the DEF writer name the same net.
 pub const DEF0221: Code = Code::error("DEF0221");
+/// Two ring nets for the DEF writer have one name.
+pub const DEF0222: Code = Code::error("DEF0222");
 
 /// A DEF component whose master is not a cell of the library set.
 pub const DEF0101: Code = Code::error("DEF0101");
@@ -1254,6 +1256,11 @@ pub const CODES: &[CodeInfo] = &[
         code: DEF0221,
         summary: "two supply nets for the DEF writer name one net",
         explanation: "The caller of the DEF writer gives the supply nets to write in `SPECIALNETS`. Two of them name the same net, so its use and pins would be written twice. The message gives the position of the second in the list and the net number. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0222,
+        summary: "two ring nets for the DEF writer have one name",
+        explanation: "The caller of the DEF writer gives the ring nets of the I/O ring to write in `SPECIALNETS` with their component pins. Two of them have the same name, so one net would be written twice. The message gives the position of the second in the list and the name. Severity: error.",
     },
     CodeInfo {
         code: DEF0211,

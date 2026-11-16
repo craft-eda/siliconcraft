@@ -252,6 +252,7 @@ impl Command<Ctx> for WriteDefCmd {
             "Writes the flat design as DEF 5.8 or 6.0: die, rows, tracks, components with their placement, I/O pins, nets, blockages, regions, groups, via definitions and the special and regular wiring.\n\n\
             With DEF 5.8, reading the file with the same libraries gives an equal design. For DEF 6.0 and for unplaced objects the guarantee is narrower; see the design page on DEF import. Content that the text cannot carry is reported as notes.\n\n\
             The supply nets of the power grid (`floorplan.supply_nets`) are written in `SPECIALNETS` with `( * pin )` for each PG pin name of the cells that connects to them and `+ USE POWER` or `+ USE GROUND`; a supply net that is not a net of the top module is `FLP0040`.\n\n\
+            The ring nets of the I/O ring (`floorplan.finish_io`, stored in the pin rule record) are written in `SPECIALNETS` as well, with `( component pin )` for each pin of the cells of the ring and `+ USE` of the pins; a chip net of `io_ring_nets` that is a net of the top module has its pins added to its entry. A cell of the stored ring that is no instance is `FLP0129`, pins of one net with different uses `FLP0130`.\n\n\
             It changes no design state. A design that is not flat, has no die, or has a name DEF cannot hold is an error.",
         )
         .with_examples(const { &[
@@ -275,7 +276,7 @@ params = { out = "out/help/flat.def", def_version = "5.8" }
             ),
         ]})
         .with_see_also(&["io.read_def", "io.write_verilog"])
-        .with_diagnostics(&["DEF0201", "DEF0202", "DEF0203", "DEF0204", "DEF0212", "FLP0040"])
+        .with_diagnostics(&["DEF0201", "DEF0202", "DEF0203", "DEF0204", "DEF0212", "DEF0222", "FLP0040", "FLP0129", "FLP0130"])
         .with_outputs(&["out"])
         .with_facts(&[Fact::Netlist, Fact::Floorplan], &[], &[])
     }
@@ -302,8 +303,8 @@ params = { out = "out/help/flat.def", def_version = "5.8" }
 /// and the trial placement file of `opt.buffer`.
 ///
 /// # Errors
-/// The errors of `sc_floorplan::pdn::supply::supply_pins` and `def::write_opts`, and `IO0002`
-/// when the file cannot be written.
+/// The errors of `sc_floorplan::pdn::supply::supply_pins`, `sc_floorplan::ring::ring_net_conns`
+/// (`FLP0129`, `FLP0130`) and `def::write_ring`, and `IO0002` when the file cannot be written.
 pub(crate) fn write_def_file(
     design: &sc_db::Design,
     version: Version,
@@ -321,8 +322,20 @@ pub(crate) fn write_def_file(
             pins: s.pins,
         })
         .collect();
+    let rings: Vec<def::RingNet> = sc_floorplan::ring::ring_net_conns(design)?
+        .into_iter()
+        .map(|r| def::RingNet {
+            name: r.name,
+            use_: match r.use_ {
+                sc_db::library::PinUse::Power => def::SupplyUse::Power,
+                sc_db::library::PinUse::Ground => def::SupplyUse::Ground,
+                _ => def::SupplyUse::Signal,
+            },
+            conns: r.conns,
+        })
+        .collect();
     let opts = def::WriteOptions { special_via_form };
-    let written = def::write_opts(design, version, &supplies, opts)?;
+    let written = def::write_ring(design, version, &supplies, &rings, opts)?;
     std::fs::write(out, &written.text)
         .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {out}: {e}")))?;
     Ok(written.notes)

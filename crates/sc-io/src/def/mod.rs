@@ -22,7 +22,8 @@ pub use model::{
 };
 pub use read::read;
 pub use write::{
-    SpecialViaForm, SupplyNet, SupplyUse, WriteOptions, Written, write, write_opts, write_with,
+    RingNet, SpecialViaForm, SupplyNet, SupplyUse, WriteOptions, Written, write, write_opts,
+    write_ring, write_with,
 };
 
 /// The inventory of the DEF references: one line per construct (see the file header).

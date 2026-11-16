@@ -131,6 +131,15 @@ pub const IO_AMBIGUOUS_CELL: Code = Code::error("PIN0063");
 /// A named I/O cell is not a whole number of grid steps wide.
 pub const IO_CELL_OFF_GRID: Code = Code::error("PIN0064");
 
+/// An absolute pad position was not a step of the grid and took the nearest step.
+pub const IO_SNAPPED: Code = Code::note("PIN0065");
+/// A supply role has no ring rail on its net.
+pub const IO_ROLE_NOT_REACHED: Code = Code::error("PIN0066");
+/// Two guides with rules meet and no corner cell is named or decided: the grid has no corner.
+pub const IO_CORNER_UNDECIDED: Code = Code::note("PIN0067");
+/// Two guides with rules meet and the library decides several corner cells.
+pub const IO_CORNER_SEVERAL: Code = Code::error("PIN0068");
+
 /// Every code of this crate, for the registry.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -380,8 +389,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: IO_UNKNOWN_CELL,
-        summary: "`io_cells` names a cell that is no I/O cell",
-        explanation: "A cell named in `io_cells` is not in any library of the design, or is in one and is not an I/O cell (a cell with no pad, bond pad or corner marker) while the name is for a supply pad. A cell with no I/O marker at all may be named for the corner, the fillers or the bond pad: the file decides its role. The message says which. Severity: error.",
+        summary: "`io_cells` names a cell that is no I/O cell or is a core cell",
+        explanation: "A cell named in `io_cells` is not in any library of the design, or is in one and is not an I/O cell (a cell with no pad, bond pad or corner marker) while the name is for a supply pad. A cell with no I/O marker at all may be named for the corner, the fillers or the bond pad (the file decides its role) when its LEF class is `PAD`, `BLOCK`, `ENDCAP`, `COVER` or `RING`; a cell of class `CORE` (logic, spacer, tap, antenna, tie or feed-through) is never a corner, filler or bond pad. The message says which. Severity: error.",
     },
     CodeInfo {
         code: IO_ROLE_MISMATCH,
@@ -448,6 +457,26 @@ pub const CODES: &[CodeInfo] = &[
         summary: "a named I/O cell is not a multiple of the position grid wide",
         explanation: "A corner, filler or supply pad named in `io_cells` has a width that is not a multiple of the position grid, so the fill and the abutment along a guide could not close the gaps. The message names the cell, its width and the grid. Severity: error.",
     },
+    CodeInfo {
+        code: IO_CORNER_SEVERAL,
+        summary: "the library decides several corner cells",
+        explanation: "Two guides with rules meet, so the grid of each starts at the inner edge of the corner between them, and the library decides several corner cells while `io_cells corner` names none. The message lists them. Name the cell in `io_cells corner`. Severity: error.",
+    },
+    CodeInfo {
+        code: IO_SNAPPED,
+        summary: "absolute pad positions took the nearest step of the grid",
+        explanation: "The `io` table has `snap = \"nearest\"`, and some `at_um` of an `io_pad` or `io_supply` is not a step of the position grid of its guide (counted from the inner edge of its start corner). Each takes the nearest step; a position half way between two steps takes the step with the higher coordinate of the die, as the reference rounds its `-location`. The stored rules hold the steps. The message counts the positions and names the first. Without `snap` the same position is `PIN0060`. Severity: note.",
+    },
+    CodeInfo {
+        code: IO_ROLE_NOT_REACHED,
+        summary: "a supply role has no ring rail on its net",
+        explanation: "An `io_supply` has a role with a net in `io_supply_nets`, and no power or ground pin of the polarity of the role on its pad cell has a name that `io_ring_nets` puts on that net. The pad then feeds no ring rail. The message names the pad, the role, the net and the pins of the cell. Add the pin that carries the supply to `io_ring_nets`. Severity: error.",
+    },
+    CodeInfo {
+        code: IO_CORNER_UNDECIDED,
+        summary: "no corner cell anchors the grid of the guides that meet",
+        explanation: "Two guides with rules meet, so the grid of each starts at the inner edge of the corner between them, and `io_cells corner` names no corner cell and the library decides none. The grid of each guide then starts at its start, with no corner extent (the default of this format); `floorplan.finish_io` with `corners = true` is `FLP0101`. The message says so. Severity: note.",
+    },
 ];
 
 #[cfg(test)]
@@ -471,6 +500,8 @@ mod tests {
                 NO_NET_PINS,
                 NO_REGISTERS,
                 IO_GRID_FILLER,
+                IO_SNAPPED,
+                IO_CORNER_UNDECIDED,
             ]
             .contains(&c.code)
             {
@@ -482,6 +513,6 @@ mod tests {
             };
             assert!(c.explanation.ends_with(want), "{}", c.code.as_str());
         }
-        assert_eq!(CODES.len(), 63);
+        assert_eq!(CODES.len(), 67);
     }
 }

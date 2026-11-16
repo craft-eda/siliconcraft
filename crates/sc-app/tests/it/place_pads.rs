@@ -38,7 +38,7 @@ MACRO tsup
     USE POWER ;
     PORT
       LAYER met2 ;
-        RECT 2 5 8 20 ;
+        RECT 0 5 8 20 ;
     END
   END VDD
   PIN VSS
@@ -46,7 +46,7 @@ MACRO tsup
     USE GROUND ;
     PORT
       LAYER met2 ;
-        RECT 12 5 18 20 ;
+        RECT 12 5 20 20 ;
     END
   END VSS
 END tsup
@@ -59,7 +59,7 @@ MACRO tsup2
     USE POWER ;
     PORT
       LAYER met2 ;
-        RECT 2 5 8 20 ;
+        RECT 0 5 8 20 ;
     END
   END VDD
   PIN VSS
@@ -67,7 +67,7 @@ MACRO tsup2
     USE GROUND ;
     PORT
       LAYER met2 ;
-        RECT 12 5 18 20 ;
+        RECT 12 5 20 20 ;
     END
   END VSS
 END tsup2
@@ -201,6 +201,10 @@ core_ground = "tsup"
 [io_supply_nets]
 core_power = "VDD"
 core_ground = "VSS"
+
+[io_ring_nets]
+VDD = "VDD"
+VSS = "VSS"
 "#;
 
 fn rules(ctx: &mut Ctx, reg: &sc_app::Registry, dir: &Path, body: &str) {
@@ -995,6 +999,12 @@ core_power = "VDD"
 core_ground = "VSS"
 io_power = "VDDIO"
 io_ground = "VSSIO"
+
+[io_ring_nets]
+VCCD = "VDD"
+VSSD = "VSS"
+VDDIO = "VDDIO"
+VSSIO = "VSSIO"
 
 [[io_group]]
 name = "bottom"
