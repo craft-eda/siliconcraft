@@ -16,6 +16,8 @@ use std::collections::VecDeque;
 
 use sc_api::progress::{Field, Good, Kind, MAX_FIELDS, Stop};
 
+use crate::plain::fmt_fixed;
+
 /// The most buckets of a chart series. Buckets merge in pairs when full.
 pub const CHART_BUCKETS: usize = 256;
 /// The most newest rows a loop keeps, besides its first row.
@@ -328,28 +330,36 @@ pub fn value_tone(field: &Field, v: f64) -> Tone {
     }
 }
 
-/// The rows of the final table, picked from `all` (the rows the view holds): the first, the last,
-/// every `cadence.every`-th iteration, and a row where a headline field moved by
-/// `headline_change` since the last chosen row. The live view holds only the first row and the
-/// newest window; the scrollback and the plain output pass the full row list from the record. More than [`FINAL_ROWS`] are thinned evenly,
-/// keeping the first and the last.
+/// True when `r` is a row of the final table by its own merits: on the cadence of the kind, or a
+/// headline field moved by `headline_change` since `last`, the last row chosen before it. The
+/// first and the last row of a loop are chosen besides; the caller knows them.
 #[must_use]
-pub fn final_rows<'a>(kind: &Kind, all: &'a [Row]) -> Vec<&'a Row> {
-    let heads: Vec<usize> = kind
-        .headline
-        .iter()
-        .filter_map(|h| kind.fields.iter().position(|f| f.name == *h))
-        .collect();
+pub fn picked(kind: &Kind, r: &Row, last: Option<&Row>) -> bool {
     let every = kind.cadence.every;
-    let mut chosen: Vec<&Row> = Vec::new();
-    for (i, r) in all.iter().enumerate() {
-        let moved = match (kind.cadence.headline_change, chosen.last()) {
-            (Some(c), Some(last)) => heads.iter().any(|&h| {
+    if every > 0 && r.iter.is_multiple_of(every) {
+        return true;
+    }
+    match (kind.cadence.headline_change, last) {
+        (Some(c), Some(last)) => kind
+            .headline
+            .iter()
+            .filter_map(|h| kind.fields.iter().position(|f| f.name == *h))
+            .any(|h| {
                 matches!((r.values.get(h), last.values.get(h)), (Some(a), Some(b)) if (a - b).abs() >= c)
             }),
-            _ => false,
-        };
-        if i == 0 || i + 1 == all.len() || (every > 0 && r.iter % every == 0) || moved {
+        _ => false,
+    }
+}
+
+/// The rows of the final table, picked from `all`: the first, the last, and the rows that
+/// [`picked`] names. The live view holds only the first row and the newest window; the
+/// scrollback and the plain output pass the full row list of the record (see `endview.rs`).
+/// More than [`FINAL_ROWS`] are thinned evenly, keeping the first and the last.
+#[must_use]
+pub fn final_rows<'a>(kind: &Kind, all: &'a [Row]) -> Vec<&'a Row> {
+    let mut chosen: Vec<&Row> = Vec::new();
+    for (i, r) in all.iter().enumerate() {
+        if i == 0 || i + 1 == all.len() || picked(kind, r, chosen.last().copied()) {
             chosen.push(r);
         }
     }
@@ -360,6 +370,40 @@ pub fn final_rows<'a>(kind: &Kind, all: &'a [Row]) -> Vec<&'a Row> {
     (0..FINAL_ROWS)
         .map(|j| chosen[j * (n - 1) / (FINAL_ROWS - 1)])
         .collect()
+}
+
+/// `v` in the shown unit of `field`; `\u{2014}` for a value that is not finite.
+#[must_use]
+pub fn shown(field: &Field, v: f64) -> String {
+    if v.is_finite() {
+        fmt_fixed(v * field.scale, usize::from(field.decimals))
+    } else {
+        "\u{2014}".to_owned()
+    }
+}
+
+/// The column name of `field`: the label and its unit.
+#[must_use]
+pub fn head_of(field: &Field) -> String {
+    if field.shown_unit.is_empty() {
+        field.label.to_owned()
+    } else {
+        format!("{} {}", field.label, field.shown_unit)
+    }
+}
+
+/// The fields of the headline: those the kind names, else the first field.
+#[must_use]
+pub fn headline_fields(kind: &Kind) -> Vec<usize> {
+    let mut out: Vec<usize> = kind
+        .headline
+        .iter()
+        .filter_map(|h| kind.fields.iter().position(|f| f.name == *h))
+        .collect();
+    if out.is_empty() && !kind.fields.is_empty() {
+        out.push(0);
+    }
+    out
 }
 
 /// The height of the live frame: the content height, at most a third of the screen, at most 24
@@ -373,7 +417,7 @@ pub fn frame_height(content: u16, screen_rows: u16) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sc_api::progress::{Cadence, Detail, MAX_FIELDS, StopClass};
+    use sc_api::progress::{Cadence, Change, Detail, MAX_FIELDS, StopClass};
 
     const fn field(name: &'static str, good: Good, below: Option<f64>) -> Field {
         Field {
@@ -386,6 +430,7 @@ mod tests {
             bad_if_below: below,
             bad_if_above: None,
             decimals: 1,
+            change: Change::Absolute,
         }
     }
 

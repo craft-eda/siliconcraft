@@ -19,7 +19,7 @@ use common::{build, flow_of, opts, registry_with};
 use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::event::{EventBuf, TaskKey};
-use sc_api::progress::{Cadence, Detail, Field, Good, Kind, Stop, StopClass};
+use sc_api::progress::{Cadence, Change, Detail, Field, Good, Kind, Stop, StopClass};
 use sc_app::flow::Flow;
 use sc_app::run::{Invocation, open_execution};
 use sc_app::session::{CancelHandle, Session};
@@ -77,6 +77,7 @@ const F: Field = Field {
     bad_if_below: None,
     bad_if_above: None,
     decimals: 0,
+    change: Change::Absolute,
 };
 
 /// The kind of the rows of `t.rows`.

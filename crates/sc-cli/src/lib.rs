@@ -5,6 +5,7 @@
 //! all of them.
 
 pub mod args;
+pub mod endview;
 mod fold;
 mod highlight;
 pub mod loopview;

@@ -19,8 +19,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use crate::endview::{End, LoopRecord, Outcome};
 use crate::fold::Fold;
-use crate::loopview::{Loops, Row, StopReason};
+use crate::loopview::{Loops, MAX_LOOPS, Row, StopReason};
 use sc_api::diag::{Diagnostic, Severity};
 use sc_api::event::{Event, EventBody, StepStatus};
 use sc_api::progress::Kind;
@@ -71,7 +72,13 @@ pub enum HistoryItem {
         /// The summary metrics of the command that have a value, in the order of the meta,
         /// newest value each.
         summary: Vec<(String, f64)>,
+        /// The first loop of the step with its rows from the record, if it ran one. The line
+        /// shows its figures and stop reason in place of the summary.
+        outcome: Option<Box<Outcome>>,
     },
+    /// The final table of a loop of the step, from the rows of the record. It follows the
+    /// [`HistoryItem::StepResult`] and comes before the diagnostics.
+    FinalTable(Box<Outcome>),
     /// A diagnostic of the record.
     Diag(Box<Diagnostic>),
     /// Diagnostics of one kind that were not drawn (see `fold.rs`); the record has them.
@@ -209,6 +216,8 @@ struct StepState {
     command: String,
     began_ms: Option<u64>,
     metrics: BTreeMap<String, f64>,
+    /// The loops of the step as the record has them, in the order they opened.
+    loops: Vec<LoopRecord>,
 }
 
 /// The view model. See the module documentation.
@@ -356,8 +365,64 @@ impl View {
                 }
             }
             EventBody::StepEnd { status, .. } => self.end(&e.step, *status, t_ms, timed),
-            // Rows and stops are drawn later; the view only accepts them.
-            EventBody::Row { .. } | EventBody::Stop { .. } => {}
+            EventBody::Row {
+                kind, iter, values, ..
+            } => self.record_row(&e.step, kind, *iter, values),
+            EventBody::Stop { kind, code } => self.record_stop(&e.step, kind, code),
+        }
+    }
+
+    /// A row of the record for a loop of the step. A kind the view does not know, a row without
+    /// one value per field and a row of another step are ignored.
+    fn record_row(&mut self, step: &str, kind: &str, iter: u32, values: &[f64]) {
+        let Some(kind) = self.kind_of(kind) else {
+            return;
+        };
+        if values.len() != kind.fields.len() {
+            return;
+        }
+        let step = clip(step);
+        let Some((_, st)) = self.cur.as_mut().filter(|(s, _)| *s == step) else {
+            return;
+        };
+        let row = Row {
+            iter,
+            values: values.to_vec(),
+        };
+        if let Some(l) = st
+            .loops
+            .iter_mut()
+            .rev()
+            .find(|l| l.is_open() && l.kind().name == kind.name)
+        {
+            l.push(row);
+        } else if st.loops.len() < MAX_LOOPS {
+            st.loops.push(LoopRecord::new(kind, row));
+        }
+    }
+
+    /// The stop of the open loop of this kind in the record. A code the kind does not list
+    /// still closes the loop.
+    fn record_stop(&mut self, step: &str, kind: &str, code: &str) {
+        let Some(kind) = self.kind_of(kind) else {
+            return;
+        };
+        let step = clip(step);
+        let Some((_, st)) = self.cur.as_mut().filter(|(s, _)| *s == step) else {
+            return;
+        };
+        let reason = kind
+            .stops
+            .iter()
+            .find(|s| s.code == code)
+            .map_or_else(|| StopReason::unknown(code), StopReason::Known);
+        if let Some(l) = st
+            .loops
+            .iter_mut()
+            .rev()
+            .find(|l| l.is_open() && l.kind().name == kind.name)
+        {
+            l.stop(reason);
         }
     }
 
@@ -718,6 +783,7 @@ impl View {
                 command: command.clone(),
                 began_ms: timed.then_some(t_ms),
                 metrics: BTreeMap::new(),
+                loops: Vec::new(),
             },
         ));
         self.running = Some(RunningStep {
@@ -786,6 +852,24 @@ impl View {
         }
     }
 
+    /// How a loop of `step` that recorded no stop ended: cancelled or failed with the code of the
+    /// first error of the step when the step failed, else open.
+    fn loop_fallback(&self, step: &str, status: StepStatus) -> End {
+        if status != StepStatus::Failed {
+            return End::Open;
+        }
+        let first = self
+            .held
+            .iter()
+            .find(|(s, d)| s == step && d.severity() == Severity::Error)
+            .map(|(_, d)| d.code().as_str());
+        match first {
+            Some(code) if code == sc_kernel::codes::CANCELLED.as_str() => End::Cancelled,
+            Some(code) => End::Failed(Some(code.to_owned())),
+            None => End::Failed(None),
+        }
+    }
+
     fn end(&mut self, step: &str, status: StepStatus, t_ms: u64, timed: bool) {
         let step = clip(step);
         if self.ended.contains(&step) {
@@ -812,13 +896,27 @@ impl View {
         let summary = summary.unwrap_or_default();
         let elapsed_ms = began_ms.filter(|_| timed).map(|b| t_ms.saturating_sub(b));
         let status_command = command.clone();
+        let loops = self
+            .cur
+            .as_mut()
+            .map(|(_, st)| std::mem::take(&mut st.loops))
+            .unwrap_or_default();
+        let fallback = self.loop_fallback(&step, status);
+        let outcomes: Vec<Outcome> = loops
+            .into_iter()
+            .map(|l| l.finish(fallback.clone()))
+            .collect();
         self.push_row(HistoryItem::StepResult {
             step: step.clone(),
             command,
             status,
             elapsed_ms,
             summary: summary.clone(),
+            outcome: outcomes.first().cloned().map(Box::new),
         });
+        for o in outcomes {
+            self.push_row(HistoryItem::FinalTable(Box::new(o)));
+        }
         for (s, d) in std::mem::take(&mut self.held) {
             if s != step {
                 self.held.push((s, d));
@@ -1250,6 +1348,7 @@ mod tests {
                 status: StepStatus::Ok,
                 elapsed_ms: Some(1500),
                 summary: vec![],
+                outcome: None,
             }]
         );
         assert!(v.take_history().is_empty(), "history is taken once");
@@ -1569,6 +1668,7 @@ mod tests {
         bad_if_below: Some(0.0),
         bad_if_above: None,
         decimals: 1,
+        change: sc_api::progress::Change::Absolute,
     };
     const STOPS: [sc_api::progress::Stop; 1] = [sc_api::progress::Stop {
         code: "met",
@@ -1752,5 +1852,87 @@ mod tests {
         assert_eq!(v.threads(), None, "sc watch has no header");
         v.header("b", "dir", 6);
         assert_eq!(v.threads(), Some(6));
+    }
+
+    #[test]
+    fn the_end_of_a_loop_uses_the_rows_of_the_record_not_those_of_the_live_view() {
+        use crate::endview::End;
+        static KIND: Kind = Kind {
+            cadence: sc_api::progress::Cadence {
+                every: 100,
+                headline_change: None,
+            },
+            ..kind("test.rec")
+        };
+        let mut v = view().with_kinds(&[&KIND]);
+        v.record(&begin("s1"), 0);
+        for i in 1..=300 {
+            // The live view sees the same rows, only the newest window of them.
+            v.live(&lrow("test.rec", i, f64::from(i)), 0);
+            v.record(
+                &Event {
+                    step: "s1".into(),
+                    body: EventBody::Row {
+                        kind: "test.rec".into(),
+                        iter: i,
+                        limit: None,
+                        values: vec![f64::from(i)],
+                    },
+                },
+                0,
+            );
+        }
+        v.record(
+            &Event {
+                step: "s1".into(),
+                body: EventBody::Stop {
+                    kind: "test.rec".into(),
+                    code: "met".into(),
+                },
+            },
+            0,
+        );
+        v.record(&end("s1"), 0);
+        let h = v.take_history();
+        let [
+            HistoryItem::StepResult { outcome, .. },
+            HistoryItem::FinalTable(table),
+        ] = &h[..]
+        else {
+            panic!("{h:?}");
+        };
+        assert_eq!(outcome.as_deref(), Some(&**table));
+        assert_eq!(
+            table.total, 300,
+            "all rows, not the window of the live view"
+        );
+        assert_eq!(table.first.iter, 1);
+        assert_eq!(table.last.iter, 300);
+        let iters: Vec<u32> = table.rows.iter().map(|r| r.iter).collect();
+        assert_eq!(iters, [1, 100, 200, 300]);
+        assert!(matches!(&table.end, End::Stop(_)));
+    }
+
+    #[test]
+    fn rows_of_an_unknown_kind_or_of_the_wrong_length_leave_no_table() {
+        let mut v = view().with_kinds(&[&OUTER]);
+        v.record(&begin("s1"), 0);
+        let row = |kind: &str, values: Vec<f64>| Event {
+            step: "s1".into(),
+            body: EventBody::Row {
+                kind: kind.into(),
+                iter: 1,
+                limit: None,
+                values,
+            },
+        };
+        v.record(&row("nope", vec![1.0]), 0);
+        v.record(&row("test.outer", vec![1.0, 2.0]), 0);
+        v.record(&end("s1"), 0);
+        let h = v.take_history();
+        assert!(
+            matches!(&h[..], [HistoryItem::StepResult { outcome: None, .. }]),
+            "{h:?}"
+        );
     }
 }

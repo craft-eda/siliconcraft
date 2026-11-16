@@ -12,6 +12,7 @@ use sc_api::event::StepStatus;
 
 use super::runframe::{RunView, draw_frame, frame_rows, look};
 use super::terminal::Frame;
+use crate::endview::{Role, Seg, result_segs};
 use crate::plain::{SEP, clean, clock_text, duration_text, history_text, metric_text};
 use crate::snippet::Snippets;
 use crate::view::{HistoryItem, View};
@@ -248,11 +249,27 @@ pub fn history_lines_with(
             fg(Color::Cyan).add_modifier(Modifier::BOLD),
         )],
         HistoryItem::StepResult {
+            step,
+            command,
+            status,
+            elapsed_ms,
+            outcome: Some(o),
+            ..
+        } => vec![loop_result_line(
+            &result_segs(step, command, *status, o),
+            *status,
+            *elapsed_ms,
+        )],
+        HistoryItem::StepResult {
             status, elapsed_ms, ..
         } => history_text(item, true)
             .first()
             .map(|t| result_line(t, *status, *elapsed_ms))
             .into_iter()
+            .collect(),
+        HistoryItem::FinalTable(_) => history_text(item, true)
+            .into_iter()
+            .map(|t| Line::styled(t, dim()))
             .collect(),
         HistoryItem::Diag(d) => {
             let (sev_style, word) = match d.severity() {
@@ -298,6 +315,38 @@ pub fn history_lines_with(
             })
             .collect(),
     }
+}
+
+/// The result line of a step that ran a loop (the mockup, section 2): bold green glyph, bold
+/// step, dim command and time, the figures with their tones, dim iterations and the stop reason
+/// in the colour of its class. The time follows the command.
+fn loop_result_line(segs: &[Seg], status: StepStatus, elapsed_ms: Option<u64>) -> Line<'static> {
+    let mut spans = Vec::new();
+    for s in segs {
+        let style = match s.role {
+            Role::Glyph => match status {
+                StepStatus::Ok => fg(Color::Green),
+                StepStatus::Failed => fg(Color::Red),
+                StepStatus::Disabled => dim(),
+            }
+            .add_modifier(Modifier::BOLD),
+            Role::Name => bold(),
+            Role::Command | Role::Dim => dim(),
+            Role::Plain => Style::default(),
+            Role::Good => fg(Color::Green),
+            Role::Bad => fg(Color::Red),
+            Role::Warn => fg(Color::Yellow),
+        };
+        let mut text = s.text.clone();
+        if s.role == Role::Command
+            && let Some(ms) = elapsed_ms
+        {
+            text.push_str(" \u{b7} ");
+            text.push_str(&clock_text(ms));
+        }
+        spans.push(Span::styled(text, style));
+    }
+    Line::from(spans)
 }
 
 fn result_line(text: &str, status: StepStatus, elapsed_ms: Option<u64>) -> Line<'static> {
@@ -596,6 +645,7 @@ mod tests {
                 ("cells".into(), 17148.0),
                 ("timing.wns.setup".into(), -13.98),
             ],
+            outcome: None,
         };
         let lines = history_lines(&item, 80);
         assert_eq!(lines.len(), 1);
@@ -610,6 +660,7 @@ mod tests {
             status: StepStatus::Failed,
             elapsed_ms: None,
             summary: vec![],
+            outcome: None,
         };
         let lines = history_lines(&failed, 80);
         assert_eq!(row_text(&lines[0]), "\u{2717} s  failed");
@@ -891,5 +942,111 @@ mod tests {
             assert!(shown.contains("step[31m"), "{shown}");
             assert!(shown.contains("solve"), "{shown}");
         }
+    }
+
+    // ---- the end of a loop ------------------------------------------------------------
+
+    use crate::endview::End;
+    use crate::endview::fixtures::{STOPS, outcome};
+    use crate::loopview::StopReason;
+
+    fn loop_item(end: End, status: StepStatus, elapsed_ms: Option<u64>) -> HistoryItem {
+        let o = outcome(end);
+        HistoryItem::StepResult {
+            step: "repair".into(),
+            command: "opt.timing_repair".into(),
+            status,
+            elapsed_ms,
+            summary: vec![("cells".into(), 1.0)],
+            outcome: Some(Box::new(o)),
+        }
+    }
+
+    fn style_of<'a>(line: &'a Line, text: &str) -> &'a Style {
+        &line
+            .spans
+            .iter()
+            .find(|s| s.content == text)
+            .unwrap_or_else(|| panic!("no span {text:?} in {}", row_text(line)))
+            .style
+    }
+
+    #[test]
+    fn the_live_result_line_adds_the_time_after_the_command() {
+        let item = loop_item(
+            End::Stop(StopReason::Known(&STOPS[0])),
+            StepStatus::Ok,
+            Some(161_000),
+        );
+        let lines = history_lines(&item, 80);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(
+            row_text(&lines[0]),
+            "\u{2713} repair  opt.timing_repair \u{b7} 2:41   WNS \u{2212}0.214 \u{2192} \u{2212}0.036 ns   TNS \u{2212}38.20 \u{2192} \u{2212}0.94 ns   violators 1 204 \u{2192} 49   area +0.34 %   18 iterations \u{b7} stopped: no accepted move in 3 iterations"
+        );
+        let no_time = history_lines(&loop_item(End::Open, StepStatus::Ok, None), 80);
+        assert!(
+            row_text(&no_time[0]).starts_with("\u{2713} repair  opt.timing_repair   WNS"),
+            "{}",
+            row_text(&no_time[0])
+        );
+    }
+
+    #[test]
+    fn the_result_line_follows_the_mockup_styles() {
+        let item = loop_item(
+            End::Stop(StopReason::Known(&STOPS[0])),
+            StepStatus::Ok,
+            Some(161_000),
+        );
+        let l = &history_lines(&item, 80)[0];
+        let glyph = style_of(l, "\u{2713}");
+        assert_eq!(glyph.fg, Some(Color::Green));
+        assert!(glyph.add_modifier.contains(Modifier::BOLD));
+        let name = style_of(l, "repair");
+        assert!(name.add_modifier.contains(Modifier::BOLD));
+        assert_eq!(name.fg, None);
+        let cmd = style_of(l, "opt.timing_repair \u{b7} 2:41");
+        assert!(cmd.add_modifier.contains(Modifier::DIM));
+        assert_eq!(
+            style_of(l, "\u{2212}0.214").fg,
+            Some(Color::Red),
+            "bad value"
+        );
+        assert_eq!(style_of(l, "\u{2212}0.036").fg, Some(Color::Red));
+        assert_eq!(style_of(l, "1 204").fg, None, "no bound");
+        assert!(style_of(l, "+0.34 %").add_modifier.contains(Modifier::DIM));
+        assert!(
+            style_of(l, "18 iterations \u{b7}")
+                .add_modifier
+                .contains(Modifier::DIM)
+        );
+        let stop = style_of(l, "stopped: no accepted move in 3 iterations");
+        assert_eq!(stop.fg, Some(Color::Yellow), "gave up");
+        for (i, color) in [(1, Color::Green), (2, Color::Red)] {
+            let l = &history_lines(
+                &loop_item(
+                    End::Stop(StopReason::Known(&STOPS[i])),
+                    StepStatus::Ok,
+                    None,
+                ),
+                80,
+            )[0];
+            let text = format!("stopped: {}", STOPS[i].text);
+            assert_eq!(style_of(l, &text).fg, Some(color), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_final_table_is_dim_and_equals_plain_text() {
+        let item = HistoryItem::FinalTable(Box::new(outcome(End::Open)));
+        let lines = history_lines(&item, 80);
+        let plain = history_text(&item, false);
+        assert_eq!(lines.len(), 5);
+        for (l, p) in lines.iter().zip(&plain) {
+            assert_eq!(&row_text(l), p);
+            assert!(l.style.add_modifier.contains(Modifier::DIM), "{p}");
+        }
+        assert!(plain[0].starts_with("    iter"));
     }
 }

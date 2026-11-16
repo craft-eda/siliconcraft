@@ -484,7 +484,7 @@ pub struct UnitGuard {
 mod tests {
     use super::*;
     use crate::event::{EventBuf, TaskKey};
-    use crate::progress::{Cadence, Field, Good, Stop, StopClass};
+    use crate::progress::{Cadence, Change, Field, Good, Stop, StopClass};
     use tracing::field::{Field as TField, Visit};
     use tracing::span::{Attributes, Id};
     use tracing::{Event, Subscriber};
@@ -604,6 +604,7 @@ mod tests {
         bad_if_below: None,
         bad_if_above: None,
         decimals: 1,
+        change: Change::Absolute,
     };
     const STOP: Stop = Stop {
         code: "T0001",

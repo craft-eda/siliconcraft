@@ -28,7 +28,9 @@ use unicode_width::UnicodeWidthStr;
 use super::draw::{Motion, bold, clip_line, dim, fg};
 use super::shimmer::{blink_dot, shimmer_spans, truecolor_from};
 use super::terminal::Frame;
-use crate::loopview::{LoopView, Row, Tone, delta, frame_height, value_tone};
+use crate::loopview::{
+    LoopView, Row, Tone, delta, frame_height, head_of, headline_fields, shown, value_tone,
+};
 use crate::plain::{clean, clock_text, duration_text, fmt_fixed, fmt_value};
 use crate::view::{NamedProgress, PhaseRow, PhaseState, RunningStep, View};
 
@@ -199,37 +201,6 @@ fn delta_style(t: Tone) -> Style {
         Tone::Neutral => dim(),
         t => tone_style(t),
     }
-}
-
-/// `v` in the shown unit of `field`; `—` for a value that is not finite.
-fn shown(field: &Field, v: f64) -> String {
-    if v.is_finite() {
-        fmt_fixed(v * field.scale, usize::from(field.decimals))
-    } else {
-        "\u{2014}".to_owned()
-    }
-}
-
-/// The column name of `field`: the label and its unit.
-fn head_of(field: &Field) -> String {
-    if field.shown_unit.is_empty() {
-        field.label.to_owned()
-    } else {
-        format!("{} {}", field.label, field.shown_unit)
-    }
-}
-
-/// The field a chart and the sparklines start with: the first headline that names a field.
-fn headline_fields(kind: &Kind) -> Vec<usize> {
-    let mut out: Vec<usize> = kind
-        .headline
-        .iter()
-        .filter_map(|h| kind.fields.iter().position(|f| f.name == *h))
-        .collect();
-    if out.is_empty() && !kind.fields.is_empty() {
-        out.push(0);
-    }
-    out
 }
 
 // ---- the work column -------------------------------------------------------------------
@@ -1620,7 +1591,7 @@ fn plan_right(lv: &LoopView, right: Rect) -> Plan {
 mod tests {
     use ratatui::buffer::Buffer;
     use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
-    use sc_api::progress::{Cadence, Stop, StopClass};
+    use sc_api::progress::{Cadence, Change, Stop, StopClass};
     use sc_app::stream::{SpanKind, StreamEvent};
     use sc_kernel::Ctx;
 
@@ -1645,6 +1616,7 @@ mod tests {
             bad_if_below: below,
             bad_if_above: None,
             decimals,
+            change: Change::Absolute,
         }
     }
 

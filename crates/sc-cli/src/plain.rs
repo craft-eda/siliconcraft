@@ -11,6 +11,7 @@ use sc_api::event::{Event, EventBody, Metric, StepStatus};
 use sc_app::sink::Sink;
 use sc_app::stream::StreamEvent;
 
+use crate::endview::{Role, Seg, result_segs, segs_text, table_lines};
 use crate::snippet::Snippets;
 use crate::view::{HistoryItem, View};
 
@@ -290,8 +291,12 @@ pub fn history_text(item: &HistoryItem, _color: bool) -> Vec<String> {
             command,
             status,
             summary,
+            outcome,
             ..
         } => {
+            if let Some(o) = outcome {
+                return vec![segs_text(&result_segs(step, command, *status, o))];
+            }
             let mut parts = vec![format!("{} {}", status_glyph(*status), clean(step))];
             match status {
                 StepStatus::Ok => {}
@@ -305,6 +310,7 @@ pub fn history_text(item: &HistoryItem, _color: bool) -> Vec<String> {
             );
             vec![parts.join(SEP)]
         }
+        HistoryItem::FinalTable(o) => table_lines(o),
         HistoryItem::Diag(d) => vec![format!(
             "{}[{}]: {}",
             severity_word(d.severity()),
@@ -328,6 +334,33 @@ pub fn history_text(item: &HistoryItem, _color: bool) -> Vec<String> {
 
 const RESET: &str = "\x1b[0m";
 const BOLD: &str = "\x1b[1m";
+const DIM: &str = "\x1b[2m";
+
+/// The escape of a part of a line; the glyph follows the status.
+fn role_style(role: Role, status: StepStatus) -> &'static str {
+    match role {
+        Role::Glyph => status_style(status),
+        Role::Name => BOLD,
+        Role::Command | Role::Dim => DIM,
+        Role::Plain => "",
+        Role::Good => "\x1b[32m",
+        Role::Bad => "\x1b[31m",
+        Role::Warn => "\x1b[33m",
+    }
+}
+
+fn ansi_segs(segs: &[Seg], status: StepStatus) -> String {
+    let mut out = String::new();
+    for s in segs {
+        match role_style(s.role, status) {
+            "" => out.push_str(&s.text),
+            style => {
+                let _ = write!(out, "{style}{}{RESET}", s.text);
+            }
+        }
+    }
+    out
+}
 
 fn severity_style(s: Severity) -> &'static str {
     match s {
@@ -355,6 +388,27 @@ fn write_error(e: &std::io::Error) -> Diagnostic {
 #[must_use]
 pub fn item_text(item: &HistoryItem, color: bool, snippets: &mut Snippets) -> String {
     let mut out = String::new();
+    if color {
+        match item {
+            HistoryItem::StepResult {
+                step,
+                command,
+                status,
+                outcome: Some(o),
+                ..
+            } => {
+                let segs = result_segs(step, command, *status, o);
+                return format!("{}\n", ansi_segs(&segs, *status));
+            }
+            HistoryItem::FinalTable(_) => {
+                for line in history_text(item, color) {
+                    let _ = writeln!(out, "{DIM}{line}{RESET}");
+                }
+                return out;
+            }
+            _ => {}
+        }
+    }
     for line in history_text(item, color) {
         match item {
             HistoryItem::StepResult { status, .. } if color => {
@@ -889,10 +943,319 @@ mod tests {
             status: StepStatus::Ok,
             elapsed_ms: Some(11_700),
             summary: vec![("cells".into(), 17148.0)],
+            outcome: None,
         };
         assert_eq!(
             history_text(&item, false),
             ["\u{2713} synth.map  cells 17 148"]
         );
+    }
+
+    // ---- the end of a loop ------------------------------------------------------------
+
+    use sc_api::progress::{Cadence, Change, Detail, Field, Good, Kind, Stop as KStop, StopClass};
+
+    const fn fld(
+        name: &'static str,
+        label: &'static str,
+        shown_unit: &'static str,
+        good: Good,
+        below: Option<f64>,
+        decimals: u8,
+        change: Change,
+    ) -> Field {
+        Field {
+            name,
+            label,
+            unit: shown_unit,
+            shown_unit,
+            scale: 1.0,
+            good,
+            bad_if_below: below,
+            bad_if_above: None,
+            decimals,
+            change,
+        }
+    }
+
+    static REPAIR_FIELDS: [Field; 4] = [
+        fld("wns", "WNS", "ns", Good::Up, Some(0.0), 3, Change::Absolute),
+        fld("tns", "TNS", "ns", Good::Up, Some(0.0), 2, Change::Absolute),
+        fld(
+            "violators",
+            "violators",
+            "",
+            Good::Down,
+            None,
+            0,
+            Change::Absolute,
+        ),
+        fld(
+            "area",
+            "area",
+            "\u{b5}m\u{b2}",
+            Good::Neutral,
+            None,
+            0,
+            Change::Relative,
+        ),
+    ];
+    static REPAIR_STOPS: [KStop; 1] = [KStop {
+        code: "stalled",
+        text: "no accepted move in 3 iterations",
+        class: StopClass::GaveUp,
+    }];
+    static REPAIR: Kind = Kind {
+        name: "repair",
+        fields: &REPAIR_FIELDS,
+        headline: &["wns", "tns", "violators", "area"],
+        cadence: Cadence {
+            every: 5,
+            headline_change: None,
+        },
+        stops: &REPAIR_STOPS,
+        detail: Detail::None,
+        target: None,
+    };
+    static LONG: Kind = Kind {
+        name: "repair.long",
+        cadence: Cadence {
+            every: 120,
+            headline_change: None,
+        },
+        ..REPAIR
+    };
+
+    fn at(step: &str, body: EventBody) -> Event {
+        Event {
+            step: step.into(),
+            body,
+        }
+    }
+
+    fn row(step: &str, kind: &str, iter: u32, v: [f64; 4]) -> Event {
+        at(
+            step,
+            EventBody::Row {
+                kind: kind.into(),
+                iter,
+                limit: None,
+                values: v.to_vec(),
+            },
+        )
+    }
+
+    fn stop(step: &str, kind: &str, code: &str) -> Event {
+        at(
+            step,
+            EventBody::Stop {
+                kind: kind.into(),
+                code: code.into(),
+            },
+        )
+    }
+
+    fn repair_rows() -> Vec<Event> {
+        vec![
+            row("repair", "repair", 1, [-0.214, -38.20, 1204.0, 1_912_004.0]),
+            row("repair", "repair", 5, [-0.098, -6.41, 310.0, 1_916_115.0]),
+            row("repair", "repair", 10, [-0.061, -2.77, 122.0, 1_917_640.0]),
+            row("repair", "repair", 18, [-0.036, -0.94, 49.0, 1_918_512.0]),
+        ]
+    }
+
+    fn loop_step(status: StepStatus, extra: Vec<Event>) -> Vec<Event> {
+        let mut v = vec![at(
+            "repair",
+            EventBody::StepBegin {
+                command: "opt.timing_repair".into(),
+            },
+        )];
+        v.extend(extra);
+        v.push(at(
+            "repair",
+            EventBody::StepEnd {
+                status,
+                backends: BTreeMap::new(),
+            },
+        ));
+        v
+    }
+
+    fn loop_plain(color: bool) -> (PlainOut<Buf>, Buf) {
+        let b = Buf::default();
+        let view = View::new(&sc_app::Registry::new()).with_kinds(&[&REPAIR, &LONG]);
+        (PlainOut::new(b.clone(), color, view), b)
+    }
+
+    fn print(color: bool, events: &[Event]) -> String {
+        let (mut p, b) = loop_plain(color);
+        p.events(events).unwrap();
+        p.finish().unwrap();
+        b.text()
+    }
+
+    const RESULT: &str = "\u{2713} repair  opt.timing_repair   WNS \u{2212}0.214 \u{2192} \u{2212}0.036 ns   TNS \u{2212}38.20 \u{2192} \u{2212}0.94 ns   violators 1 204 \u{2192} 49   area +0.34 %   18 iterations \u{b7} stopped: no accepted move in 3 iterations";
+
+    fn stopped() -> Vec<Event> {
+        let mut rows = repair_rows();
+        rows.push(stop("repair", "repair", "stalled"));
+        rows
+    }
+
+    #[test]
+    fn result_line_has_before_after_and_stop_reason() {
+        let text = print(false, &loop_step(StepStatus::Ok, stopped()));
+        assert_eq!(text.lines().next().unwrap(), RESULT);
+    }
+
+    #[test]
+    fn final_table_is_aligned_and_has_no_deltas() {
+        let text = print(false, &loop_step(StepStatus::Ok, stopped()));
+        let want = [
+            RESULT,
+            "    iter  WNS ns  TNS ns  violators   area \u{b5}m\u{b2}",
+            "       1  \u{2212}0.214  \u{2212}38.20      1 204  1 912 004",
+            "       5  \u{2212}0.098   \u{2212}6.41        310  1 916 115",
+            "      10  \u{2212}0.061   \u{2212}2.77        122  1 917 640",
+            "      18  \u{2212}0.036   \u{2212}0.94         49  1 918 512",
+        ];
+        assert_eq!(text, format!("{}\n", want.join("\n")));
+    }
+
+    #[test]
+    fn final_table_has_first_last_and_the_note() {
+        let mut ev: Vec<Event> = (1..=612)
+            .map(|i| {
+                row(
+                    "repair",
+                    "repair.long",
+                    i,
+                    [-1.0 + f64::from(i) / 1000.0, -1.0, 1.0, 100.0],
+                )
+            })
+            .collect();
+        ev.push(stop("repair", "repair.long", "stalled"));
+        let text = print(false, &loop_step(StepStatus::Ok, ev));
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines[0].contains("612 iterations"), "{}", lines[0]);
+        // The result, the header, the first row, five on the cadence, the last and the note.
+        assert_eq!(lines.len(), 1 + 1 + 7 + 1, "{text}");
+        let iters: Vec<&str> = lines[2..9]
+            .iter()
+            .map(|l| l.split_whitespace().next().unwrap())
+            .collect();
+        assert_eq!(iters, ["1", "120", "240", "360", "480", "600", "612"]);
+        assert_eq!(
+            lines[9],
+            "    7 of 612 rows; all of them are in the run record"
+        );
+    }
+
+    #[test]
+    fn no_note_when_every_row_is_shown() {
+        let text = print(false, &loop_step(StepStatus::Ok, stopped()));
+        assert!(!text.contains("rows;"), "{text}");
+    }
+
+    #[test]
+    fn cancelled_loop_shows_last_row_and_cancelled() {
+        let cancelled = at(
+            "repair",
+            EventBody::Diagnostic {
+                task: None,
+                seq: 0,
+                diagnostic: Box::new(Diagnostic::new(sc_kernel::codes::CANCELLED, "cancelled")),
+            },
+        );
+        let mut ev = vec![cancelled];
+        ev.extend(repair_rows().into_iter().take(2));
+        let text = print(false, &loop_step(StepStatus::Failed, ev));
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines[0],
+            "\u{2717} repair  opt.timing_repair   WNS \u{2212}0.214 \u{2192} \u{2212}0.098 ns   TNS \u{2212}38.20 \u{2192} \u{2212}6.41 ns   violators 1 204 \u{2192} 310   area +0.22 %   5 iterations \u{b7} stopped: cancelled"
+        );
+        assert!(
+            lines[1].starts_with("    iter"),
+            "the table is still printed"
+        );
+        assert!(lines[3].trim_start().starts_with("5 "), "{text}");
+        assert!(lines[4].starts_with("error[KRN0003]"), "{text}");
+    }
+
+    #[test]
+    fn failed_loop_names_the_failing_code() {
+        let bad = at(
+            "repair",
+            EventBody::Diagnostic {
+                task: None,
+                seq: 0,
+                diagnostic: Box::new(Diagnostic::new(
+                    sc_api::diag::Code::error("OPT0042"),
+                    "no legal move",
+                )),
+            },
+        );
+        let mut ev = vec![bad];
+        ev.extend(repair_rows());
+        let text = print(false, &loop_step(StepStatus::Failed, ev));
+        let first = text.lines().next().unwrap();
+        assert!(
+            first.starts_with("\u{2717} repair  opt.timing_repair   WNS"),
+            "{first}"
+        );
+        assert!(
+            first.ends_with("18 iterations \u{b7} stopped: OPT0042"),
+            "{first}"
+        );
+        assert!(text.contains("    iter"), "{text}");
+    }
+
+    #[test]
+    fn an_unknown_stop_code_is_shown_as_it_is() {
+        let mut ev = repair_rows();
+        ev.push(stop("repair", "repair", "mystery"));
+        let text = print(false, &loop_step(StepStatus::Ok, ev));
+        assert!(
+            text.lines()
+                .next()
+                .unwrap()
+                .ends_with("18 iterations \u{b7} stopped: mystery")
+        );
+    }
+
+    #[test]
+    fn plain_block_has_no_escape_byte() {
+        let text = print(false, &loop_step(StepStatus::Ok, stopped()));
+        assert!(!text.contains('\x1b'), "{text:?}");
+    }
+
+    #[test]
+    fn plain_block_is_the_same_twice() {
+        let a = print(false, &loop_step(StepStatus::Ok, stopped()));
+        let b = print(false, &loop_step(StepStatus::Ok, stopped()));
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn coloured_block_has_the_same_text() {
+        let strip = |s: &str| {
+            let mut out = String::new();
+            let mut esc = false;
+            for c in s.chars() {
+                match (esc, c) {
+                    (false, '\x1b') => esc = true,
+                    (true, 'm') => esc = false,
+                    (false, c) => out.push(c),
+                    _ => {}
+                }
+            }
+            out
+        };
+        let plain = print(false, &loop_step(StepStatus::Ok, stopped()));
+        let colour = print(true, &loop_step(StepStatus::Ok, stopped()));
+        assert!(colour.contains('\x1b'));
+        assert_eq!(strip(&colour), plain);
     }
 }

@@ -12,6 +12,16 @@ pub enum Good {
     Neutral,
 }
 
+/// How the end of a loop shows the change of a field from its first to its last value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    /// `before → after`, both values in the shown unit.
+    Absolute,
+    /// The change in percent of the first value (`+0.34 %`), for a value whose size is only
+    /// meaningful against its start, such as an area.
+    Relative,
+}
+
 /// One value of a row.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Field {
@@ -33,6 +43,8 @@ pub struct Field {
     pub bad_if_above: Option<f64>,
     /// Decimal places shown.
     pub decimals: u8,
+    /// How the end of the loop shows the change of this field.
+    pub change: Change,
 }
 
 /// How a loop stopped.
@@ -176,6 +188,7 @@ mod tests {
         bad_if_below: None,
         bad_if_above: None,
         decimals: 1,
+        change: Change::Absolute,
     };
 
     const STOP_DONE: Stop = Stop {
