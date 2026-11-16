@@ -3,7 +3,7 @@ title: Platform and database
 description: The design tables, names, extensions and worker processes under every other group.
 ---
 
-This group covers the parts of the design database that every engine uses: how names and buses are stored, how instances own their pins, how route segments are kept, how higher layers add their own data to a design, and how solvers and front ends run outside the tool process, and how the flat view keeps the logical hierarchy.
+This group covers the parts of the design database that every engine uses: how names and buses are stored, how instances own their pins, how route segments are kept, how higher layers add their own data to a design, and how solvers and front ends run outside the tool process, how the flat view keeps the logical hierarchy, and how a flow script runs commands in one process.
 
 ```mermaid
 flowchart LR
@@ -33,6 +33,7 @@ The tables hold netlist and placement data. Extensions hold the data of the laye
 8. [Flat netlist and recorded hierarchy](/design/platform/hierarchy-record/): the flat view for floorplan, placement and timing, and the hierarchy kept in the design.
 9. [Scheduled benchmark runs](/design/platform/scheduled-benchmarks/): the corpus benchmark on a spot VM, merged through pull requests.
 10. [Phase recording](/design/platform/phase-recording/): the time of every step phase from the span layer.
+11. [Flow scripts](/design/platform/flow-scripts/): a flow as a script that runs commands in one process, and the core its front ends share.
 
 ## Allocator
 

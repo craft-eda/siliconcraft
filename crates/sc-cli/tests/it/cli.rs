@@ -388,6 +388,33 @@ fn a_flow_without_steps_is_app0419() {
     assert!(!d.path().join(".sc").exists());
 }
 
+/// `sc run` with a `.tcl` script and no Tcl front end in the build is `APP1301`, naming the
+/// extension and the feature; a run option of TOML flows with it is `APP1302` first. No run
+/// directory is claimed.
+#[test]
+fn a_flow_script_without_its_front_end_is_app1301() {
+    let d = tempfile::tempdir().unwrap();
+    let script = write(d.path(), "flow.tcl", "place.global\n");
+    let run = d.path().join("run");
+    let run = run.to_str().unwrap();
+    let (code, out, err) = go(&["--run-dir", run, "run", &script]);
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(out, "");
+    assert!(
+        err.contains("APP1301") && err.contains("`.tcl`") && err.contains("`tcl`"),
+        "{err}"
+    );
+    for option in [["--from", "a"], ["--to", "a"], ["--input-run", "x"]] {
+        let (code, _, err) = go(&["--run-dir", run, "run", &script, option[0], option[1]]);
+        assert_eq!(code, 1, "{err}");
+        assert!(
+            err.contains("APP1302") && err.contains(&format!("`{}`", option[0])),
+            "{err}"
+        );
+    }
+    assert!(!Path::new(run).exists());
+}
+
 /// `--trace` with `sc <command>` needs `--run-dir`; a bad filter is `APP0415` first.
 #[test]
 fn trace_needs_a_run_dir_and_a_good_filter() {

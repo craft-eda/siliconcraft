@@ -109,6 +109,7 @@ export default defineConfig({
                 "design/platform/worker-processes",
                 "design/platform/sat-solving",
                 "design/platform/phase-recording",
+                "design/platform/flow-scripts",
                 "design/platform/scheduled-benchmarks",
               ],
             },

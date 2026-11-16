@@ -1784,6 +1784,15 @@ issues = [214]
 note = "Step and run knobs exist; no preset layers found. Expected impact: medium. Own design.. Expected impact: high. Own design.. Expected impact: high. Own design.. Expected impact: medium. Own design."
 
 [[capability]]
+area = "Scripting, flow engine, knobs, metrics, benchmarks"
+name = "Flow scripts (language-neutral core)"
+need = "A flow written as a script that runs commands in one process, reads their outputs and decides what to run next"
+reference = "Tcl flow scripts"
+status = "done"
+issues = [1375]
+note = "sc-app `script/`: a call table of every registry command with its parameters and `label`, values from the command outputs, step paths from the enclosing procedures, one run per script with no checkpoint between calls, `checkpoint.save` and `checkpoint.load`, knobs, sourcing under allowed folders, a call limit and `script.json`; `sc run` picks the front end by the file extension, and no front end is built in"
+
+[[capability]]
 guide = "working/commands-and-flows#python-and-mcp"
 name = "Python and MCP automation"
 need = "Scripting API"

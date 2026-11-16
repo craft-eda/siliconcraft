@@ -194,6 +194,30 @@ pub(crate) fn run_plain(
     i32::from(!report.ok)
 }
 
+/// Why `sc run` does not run the flow script `file` of `lang`: a run option of TOML flows
+/// (`APP1302`), else no front end for its extension in this build (`APP1301`). No front end
+/// is built into `sc` yet; a front end feature replaces the second case with the run.
+fn script_refusal(
+    m: &ArgMatches,
+    file: &str,
+    lang: &sc_app::script::Language,
+    interactive: bool,
+) -> Diagnostic {
+    for (id, option) in [
+        ("from", "--from"),
+        ("to", "--to"),
+        ("input_run", "--input-run"),
+    ] {
+        if text(m, id).is_some() {
+            return sc_app::script::flow_option(option);
+        }
+    }
+    if interactive {
+        return sc_app::script::flow_option("-i");
+    }
+    sc_app::script::missing_front_end(Path::new(file), lang)
+}
+
 /// The `--set` values of `m`.
 pub(crate) fn sets(m: &ArgMatches) -> Result<Vec<(String, sc_api::knob::KnobValue)>, Diagnostic> {
     m.get_many::<String>("set")
@@ -222,6 +246,11 @@ pub(crate) fn run(
             .unwrap_or(false)
     };
     let interactive = file.is_none() || flag("interactive");
+    if let Some(f) = &file
+        && let Some(lang) = sc_app::script::language_of(Path::new(f))
+    {
+        return io.fail(script_refusal(m, f, lang, flag("interactive")));
+    }
     if interactive && !host.interactive {
         return io.fail(Diagnostic::new(
             NO_TERMINAL,
