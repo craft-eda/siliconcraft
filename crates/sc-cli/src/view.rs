@@ -20,7 +20,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::endview::{End, LoopRecord, Outcome, headline_index};
-use crate::fold::Fold;
+use crate::fold::{Fold, Seen};
 use crate::loopview::{Loops, MAX_LOOPS, Row, StopReason};
 use sc_api::diag::{Diagnostic, Severity};
 use sc_api::event::{Event, EventBody, StepStatus};
@@ -86,6 +86,9 @@ pub enum HistoryItem {
     MoreLoops(u64),
     /// A diagnostic of the record.
     Diag(Box<Diagnostic>),
+    /// Diagnostics of the run that repeat one drawn in an earlier step and were not drawn
+    /// (see `fold.rs`); the record has them. It ends the run.
+    Repeated(u64),
     /// Diagnostics of one kind that were not drawn (see `fold.rs`); the record has them.
     Folded {
         /// The code.
@@ -241,6 +244,8 @@ pub struct View {
     held: Vec<(String, Box<Diagnostic>)>,
     /// The fold of the diagnostics of each step that has not ended.
     folds: BTreeMap<String, Fold>,
+    /// The diagnostics already drawn in the run.
+    seen: Seen,
     diags_dropped: u64,
     running: Option<RunningStep>,
     status: StatusLine,
@@ -288,6 +293,7 @@ impl View {
             ended_order: VecDeque::new(),
             held: Vec::new(),
             folds: BTreeMap::new(),
+            seen: Seen::default(),
             diags_dropped: 0,
             running: None,
             status: StatusLine::default(),
@@ -361,6 +367,9 @@ impl View {
                     Severity::Note => {}
                 }
                 let step = clip(&e.step);
+                if self.seen.repeats(&step, diagnostic) {
+                    return;
+                }
                 if !self
                     .folds
                     .entry(step.clone())
@@ -719,6 +728,15 @@ impl View {
         }
         for (_, fold) in std::mem::take(&mut self.folds) {
             self.push_folded(&fold);
+        }
+    }
+
+    /// Ends the run: adds the row that counts the diagnostics not drawn because an earlier
+    /// step drew them, if there are any. Call it once, after [`flush_held`](Self::flush_held).
+    pub fn end_run(&mut self) {
+        let n = self.seen.take_repeated();
+        if n > 0 {
+            self.push_row(HistoryItem::Repeated(n));
         }
     }
 

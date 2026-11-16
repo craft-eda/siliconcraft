@@ -3,6 +3,7 @@
 //! terminal code here.
 
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use sc_api::diag::{Diagnostic, Severity};
 
@@ -57,6 +58,96 @@ impl Fold {
     }
 }
 
+/// The most keys the run remembers. Past it a diagnostic is drawn as without the memory.
+const MAX_SEEN: usize = 4_096;
+
+/// The diagnostics already drawn in the run, by key: a diagnostic whose key a step before it
+/// drew (or counted in its fold) is not drawn again. The record keeps it.
+#[derive(Debug, Default)]
+pub(crate) struct Seen {
+    /// The hash of the key and the hash of the step that first had it.
+    keys: HashMap<u64, u64>,
+    /// How many diagnostics were not drawn because of it.
+    repeated: u64,
+}
+
+/// `text` with every run of digits, with the `.`, `,`, `-`, `\u{2212}` and spaces between its
+/// digits and a sign in front, replaced by one `#`.
+fn normalise(text: &str) -> String {
+    let c: Vec<char> = text.chars().collect();
+    let digit = |i: usize| c.get(i).is_some_and(char::is_ascii_digit);
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < c.len() {
+        let sign = matches!(c[i], '-' | '\u{2212}') && digit(i + 1);
+        if digit(i) || sign {
+            i += 1;
+            loop {
+                while digit(i) {
+                    i += 1;
+                }
+                if matches!(c.get(i), Some('.' | ',' | '-' | '\u{2212}' | ' ')) && digit(i + 1) {
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            out.push('#');
+        } else {
+            out.push(c[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn hash_of(parts: impl FnOnce(&mut DefaultHasher)) -> u64 {
+    let mut h = DefaultHasher::new();
+    parts(&mut h);
+    h.finish()
+}
+
+impl Seen {
+    /// Whether `d`, raised in `step`, repeats one of an earlier step of the run. A warning or
+    /// note is the same problem with the same code, the same places and the same text (a
+    /// note: the same text with its numbers replaced). An error never repeats. Remembers `d`.
+    pub(crate) fn repeats(&mut self, step: &str, d: &Diagnostic) -> bool {
+        if d.severity() == Severity::Error {
+            return false;
+        }
+        let key = hash_of(|h| {
+            d.code().as_str().hash(h);
+            serde_json::to_string(&d.locations)
+                .unwrap_or_default()
+                .hash(h);
+            if d.severity() == Severity::Note {
+                normalise(&d.message).hash(h);
+            } else {
+                d.message.hash(h);
+            }
+        });
+        let step = hash_of(|h| step.hash(h));
+        match self.keys.get(&key) {
+            Some(&first) if first != step => {
+                self.repeated += 1;
+                true
+            }
+            Some(_) => false,
+            None => {
+                if self.keys.len() < MAX_SEEN {
+                    self.keys.insert(key, step);
+                }
+                false
+            }
+        }
+    }
+
+    /// How many diagnostics were not drawn, once. Zero afterwards.
+    pub(crate) fn take_repeated(&mut self) -> u64 {
+        std::mem::take(&mut self.repeated)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,5 +193,30 @@ mod tests {
             f.folded(),
             [("RTL0402".to_owned(), Some("A".to_owned()), 2)]
         );
+    }
+
+    #[test]
+    fn numbers_with_their_separators_become_one_placeholder() {
+        assert_eq!(normalise("a 1.5 ns, 12 345 pins"), "a # ns, # pins");
+        assert_eq!(normalise("x -3 and \u{2212}4,5 e"), "x # and # e");
+        assert_eq!(normalise("TIM0304 at 7."), "TIM# at #.");
+        assert_eq!(normalise("a - b, c"), "a - b, c");
+    }
+
+    #[test]
+    fn seen_keeps_a_bounded_number_of_keys_and_counts_repeats() {
+        let note = |m: &str| Diagnostic::new(Code::note("TIM0207"), m);
+        let warn_text = |m: &str| Diagnostic::new(Code::warning("TIM0110"), m);
+        let mut s = Seen::default();
+        assert!(!s.repeats("a", &note("x")));
+        assert!(!s.repeats("a", &note("x")), "the same step is the fold's");
+        assert!(s.repeats("b", &note("x")));
+        for i in 0..2 * MAX_SEEN {
+            // A warning keeps its digits in the key.
+            s.repeats("a", &warn_text(&format!("m{i}")));
+        }
+        assert_eq!(s.keys.len(), MAX_SEEN);
+        assert_eq!(s.take_repeated(), 1);
+        assert_eq!(s.take_repeated(), 0);
     }
 }

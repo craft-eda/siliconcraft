@@ -267,10 +267,12 @@ pub fn history_lines_with(
             .map(|t| result_line(t, *status, *elapsed_ms))
             .into_iter()
             .collect(),
-        HistoryItem::FinalTable(_) | HistoryItem::MoreLoops(_) => history_text(item, true)
-            .into_iter()
-            .map(|t| Line::styled(t, dim()))
-            .collect(),
+        HistoryItem::FinalTable(_) | HistoryItem::MoreLoops(_) | HistoryItem::Repeated(_) => {
+            history_text(item, true)
+                .into_iter()
+                .map(|t| Line::styled(t, dim()))
+                .collect()
+        }
         HistoryItem::Diag(d) => {
             let (sev_style, word) = match d.severity() {
                 Severity::Error => (fg(Color::LightRed), "error"),

@@ -332,6 +332,13 @@ pub fn history_text(item: &HistoryItem, _color: bool) -> Vec<String> {
                 .collect::<Vec<_>>()
                 .join("\n")
         )],
+        HistoryItem::Repeated(1) => {
+            vec!["1 repeated diagnostic not shown; it is in the run record".to_owned()]
+        }
+        HistoryItem::Repeated(n) => vec![format!(
+            "{} repeated diagnostics not shown; all are in the run record",
+            fmt_fixed(more_loops(*n), 0)
+        )],
         HistoryItem::Folded { code, slang, count } => vec![format!(
             "note: {count} more {}{} in the run record",
             clean(code),
@@ -411,7 +418,7 @@ pub fn item_text(item: &HistoryItem, color: bool, snippets: &mut Snippets) -> St
                 let segs = result_segs(step, command, *status, o);
                 return format!("{}\n", ansi_segs(&segs, *status));
             }
-            HistoryItem::FinalTable(_) | HistoryItem::MoreLoops(_) => {
+            HistoryItem::FinalTable(_) | HistoryItem::MoreLoops(_) | HistoryItem::Repeated(_) => {
                 for line in history_text(item, color) {
                     let _ = writeln!(out, "{DIM}{line}{RESET}");
                 }
@@ -567,6 +574,7 @@ impl<W: Write> Sink for PlainOut<W> {
     fn finish(&mut self) -> Result<(), Diagnostic> {
         self.flush_pending(&[])?;
         self.view.flush_held();
+        self.view.end_run();
         self.drain()
     }
 }
@@ -754,6 +762,95 @@ mod tests {
              error[RTL0001]: e2\n\
              note: 2 more RTL0402 (UnnamedGenerate) in the run record\n"
         );
+    }
+
+    /// Runs `steps` (name, diagnostics) through a plain sink, one step each, and returns the text.
+    fn run_steps(steps: Vec<(&str, Vec<Diagnostic>)>) -> String {
+        let (mut sink, buf) = plain(false);
+        for (name, diags) in steps {
+            let mut events = step(StepStatus::Ok, diags.into_iter().map(diag).collect());
+            for e in &mut events {
+                e.step = name.into();
+            }
+            sink.events(&events).unwrap();
+            sink.metrics(&[]).unwrap();
+        }
+        sink.finish().unwrap();
+        buf.text()
+    }
+
+    fn note_at(msg: &str, file: Option<&str>) -> Diagnostic {
+        let d = Diagnostic::new(sc_api::diag::Code::note("TIM0207"), msg);
+        match file {
+            Some(f) => d.at(sc_api::diag::Location::Span {
+                file: f.into(),
+                start: 0,
+                end: 1,
+            }),
+            None => d,
+        }
+    }
+
+    #[test]
+    fn a_note_of_an_earlier_step_with_other_numbers_is_not_printed_again() {
+        let t = run_steps(vec![
+            ("a", vec![note_at("clock 1.5 ns, 12 pins", None)]),
+            ("b", vec![note_at("clock 2.25 ns, 130 pins", None)]),
+        ]);
+        assert_eq!(
+            t,
+            "\u{2713} a\nnote[TIM0207]: clock 1.5 ns, 12 pins\n\u{2713} b\n\
+             1 repeated diagnostic not shown; it is in the run record\n"
+        );
+    }
+
+    #[test]
+    fn the_end_line_counts_and_names_the_plural() {
+        let t = run_steps(vec![
+            ("a", vec![note_at("n 1", None)]),
+            ("b", vec![note_at("n 2", None)]),
+            ("c", vec![note_at("n 3", None)]),
+        ]);
+        assert!(
+            t.ends_with("2 repeated diagnostics not shown; all are in the run record\n"),
+            "{t}"
+        );
+        assert_eq!(t.matches("note[").count(), 1, "{t}");
+    }
+
+    #[test]
+    fn a_warning_repeats_only_with_exactly_the_same_text() {
+        let w = |m: &str| Diagnostic::new(sc_api::diag::Code::warning("TIM0110"), m);
+        let t = run_steps(vec![
+            ("a", vec![w("same"), w("n 1")]),
+            ("b", vec![w("same"), w("n 2")]),
+        ]);
+        assert_eq!(t.matches("warning[TIM0110]: same").count(), 1, "{t}");
+        assert!(t.contains("warning[TIM0110]: n 1\n"), "{t}");
+        assert!(t.contains("warning[TIM0110]: n 2\n"), "{t}");
+        assert!(
+            t.ends_with("1 repeated diagnostic not shown; it is in the run record\n"),
+            "{t}"
+        );
+    }
+
+    #[test]
+    fn an_error_is_printed_every_time() {
+        let e = || Diagnostic::new(sc_api::diag::Code::error("RTL0001"), "bad");
+        let t = run_steps(vec![("a", vec![e()]), ("b", vec![e()])]);
+        assert_eq!(t.matches("error[RTL0001]: bad").count(), 2, "{t}");
+        assert!(!t.contains("repeated"), "{t}");
+    }
+
+    #[test]
+    fn a_note_at_another_place_is_printed() {
+        let t = run_steps(vec![
+            ("a", vec![note_at("same 1", Some("x.sdc"))]),
+            ("b", vec![note_at("same 2", Some("y.sdc"))]),
+            ("c", vec![note_at("same 3", None)]),
+        ]);
+        assert_eq!(t.matches("note[TIM0207]").count(), 3, "{t}");
+        assert!(!t.contains("repeated"), "{t}");
     }
 
     #[test]

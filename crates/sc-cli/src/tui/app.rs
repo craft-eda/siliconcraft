@@ -926,6 +926,7 @@ pub(crate) fn main_loop(
     signals: &dyn Signals,
 ) -> Exit {
     let exit = turns(app, rx, surface, signals);
+    app.view.end_run();
     // Whatever way the loop ends, the rows it has taken reach the scrollback.
     let lines = app.take_lines();
     let _ = surface.insert(&lines);
@@ -2262,6 +2263,60 @@ mod tests {
         assert_eq!(ended, Exit::Code(0));
         let text = surface.inserted();
         assert!(text.contains("\u{2713} s1"), "{text}");
+    }
+
+    #[test]
+    fn the_end_of_the_loop_counts_the_diagnostics_not_drawn_again() {
+        let reg = registry(&Arc::new(AtomicBool::new(false)));
+        let (etx, _erx) = mpsc::channel();
+        let mut app = App::new(
+            &reg,
+            None,
+            None,
+            CancelHandle::default(),
+            etx,
+            true,
+            String::new(),
+        );
+        let (tx, rx) = mpsc::sync_channel::<UiMsg>(UI_CHANNEL);
+        for (step, n) in [("s1", 1), ("s2", 2)] {
+            let ev = |body| {
+                UiMsg::Record(Event {
+                    step: step.into(),
+                    body,
+                })
+            };
+            tx.send(ev(sc_api::event::EventBody::StepBegin {
+                command: "t.quick".into(),
+            }))
+            .unwrap();
+            tx.send(ev(sc_api::event::EventBody::Diagnostic {
+                task: None,
+                seq: 0,
+                diagnostic: Box::new(Diagnostic::new(
+                    sc_api::diag::Code::note("TIM0207"),
+                    format!("clock {n}.5 ns"),
+                )),
+            }))
+            .unwrap();
+            tx.send(ev(sc_api::event::EventBody::StepEnd {
+                status: sc_api::event::StepStatus::Ok,
+                backends: std::collections::BTreeMap::new(),
+            }))
+            .unwrap();
+        }
+        tx.send(UiMsg::Done(0)).unwrap();
+        let mut surface = Script::new(&Arc::new(AtomicBool::new(true)), Vec::new());
+        assert_eq!(
+            main_loop(&mut app, &rx, &mut surface, &NoSignals),
+            Exit::Code(0)
+        );
+        let text = surface.inserted();
+        assert_eq!(text.matches("note[TIM0207]").count(), 1, "{text}");
+        assert!(
+            text.ends_with("1 repeated diagnostic not shown; it is in the run record"),
+            "{text}"
+        );
     }
 
     /// A sink whose events panic: a panic of the session thread outside a command.
