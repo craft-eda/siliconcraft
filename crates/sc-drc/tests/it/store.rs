@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use sc_core::geom::Rect;
 use sc_db::library::{CutSpacing, Enclosure, EnclosureSide, Spacing, SpacingRule, SpacingTable};
 use sc_drc::shape::rect;
-use sc_drc::{Class, Engine, Owner, Partition, Scope, Shape, Store, Violation};
+use sc_drc::{Class, Engine, Owner, Partition, Rule, Scope, Shape, Store, Violation};
 use sc_kernel::Job;
 
 use crate::common::{tech, wire};
@@ -328,4 +328,20 @@ fn a_local_engine_without_a_shape_does_not_see_it_and_sees_every_other() {
     };
     let held = s.local_engine_without(q, &[other]).unwrap();
     assert_ne!(held.check_region(q).len(), 0);
+}
+
+#[test]
+fn the_short_only_check_is_the_shorts_of_the_full_check() {
+    let shapes = layout(6000);
+    let want: Vec<Violation> = tiled(&shapes, 64)
+        .into_iter()
+        .filter(|v| v.rule == Rule::Short)
+        .collect();
+    assert!(want.len() > 20, "{}", want.len());
+    let got = sc_kernel::determinism_check(|| {
+        sc_drc::check_tiled_shorts(rules(), shapes.clone(), Scope::Routed, &Job::default())
+            .unwrap()
+            .violations
+    });
+    same(&got, &want, "shorts only");
 }

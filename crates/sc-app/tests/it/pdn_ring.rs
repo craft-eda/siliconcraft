@@ -208,6 +208,42 @@ fn sclib_split(reg: &sc_app::Registry) -> String {
     .clone()
 }
 
+/// The library with a macro `tmacro` (CLASS BLOCK, 10 by 10 um) with an obstruction on `met4`.
+fn sclib_macro(reg: &sc_app::Registry) -> String {
+    static LIB: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    LIB.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let hd = sc_io::testdata::sky130_hd();
+        let io = sc_io::testdata::sky130_io();
+        let mut lefs = files(&hd.join("cells"), "", ".lef");
+        lefs.extend(files(&io, "sky130_ef_io__", ".lef"));
+        let m = dir.path().join("tmacro.lef");
+        std::fs::write(
+            &m,
+            "VERSION 5.8 ;\nMACRO tmacro\n  CLASS BLOCK ;\n  ORIGIN 0 0 ;\n  SIZE 10 BY 10 ;\n  OBS\n    LAYER met4 ;\n      RECT 0 0 10 10 ;\n  END\nEND tmacro\nEND LIBRARY\n",
+        )
+        .unwrap();
+        lefs.push(m.display().to_string());
+        let out = dir.path().join("macro.sclib").display().to_string();
+        run(
+            reg,
+            "lib.build",
+            &mut new_ctx(),
+            json!({
+                "liberty": hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
+                "extra_liberty": files(&io, "sky130_ef_io__", ".lib"),
+                "tech_lef": hd.join("sky130_fd_sc_hd__nom.tlef"),
+                "cell_lefs": lefs,
+                "out": out,
+            }),
+        )
+        .unwrap();
+        std::mem::forget(dir);
+        out
+    })
+    .clone()
+}
+
 /// The library, the netlist and a die of 1000 um with a core of 493 by 490 um (sites 0.46 by
 /// 2.72 um), `pins = "none"`, and the I/O rules.
 fn world(rules: &str) -> (Ctx, sc_app::Registry, tempfile::TempDir) {
@@ -222,12 +258,26 @@ fn world_with(rules: Option<&str>) -> (Ctx, sc_app::Registry, tempfile::TempDir)
 /// [`world_with`] on the library in which the pin `VCCD` of the core power pad has its `met3`
 /// shapes drawn in two pieces each (`split`), or on the library of the pinned cells.
 fn world_lib(rules: Option<&str>, split: bool) -> (Ctx, sc_app::Registry, tempfile::TempDir) {
+    world_variant(rules, if split { Lib::Split } else { Lib::Base })
+}
+
+/// The library of a test.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lib {
+    Base,
+    /// The pin `VCCD` drawn in pieces.
+    Split,
+    /// A macro `tmacro` of 10 by 10 um with an obstruction on `met4`, and an instance `m0`.
+    Macro,
+}
+
+fn world_variant(rules: Option<&str>, lib: Lib) -> (Ctx, sc_app::Registry, tempfile::TempDir) {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
-    let out = if split {
-        sclib_split(&reg)
-    } else {
-        sclib(&reg)
+    let out = match lib {
+        Lib::Base => sclib(&reg),
+        Lib::Split => sclib_split(&reg),
+        Lib::Macro => sclib_macro(&reg),
     };
     let mut ctx = new_ctx();
     run(
@@ -238,21 +288,24 @@ fn world_lib(rules: Option<&str>, split: bool) -> (Ctx, sc_app::Registry, tempfi
     )
     .unwrap();
     let v = dir.path().join("top.v");
-    std::fs::write(&v, NETLIST).unwrap();
+    let netlist = if lib == Lib::Macro {
+        NETLIST.replace("endmodule", "  tmacro m0 ();\nendmodule")
+    } else {
+        NETLIST.to_owned()
+    };
+    std::fs::write(&v, netlist).unwrap();
     run(&reg, "io.read_verilog", &mut ctx, json!({"files": [v]})).unwrap();
-    run(
-        &reg,
-        "floorplan.init",
-        &mut ctx,
-        json!({
-            "die_um": [1000.0, 1000.0],
-            "core_um": [253.0, 255.68, 746.12, 745.28],
-            "site": "unithd",
-            "io_layers_horizontal": ["met3"], "io_layers_vertical": ["met2"],
-            "pins": "none",
-        }),
-    )
-    .unwrap();
+    let mut init = json!({
+        "die_um": [1000.0, 1000.0],
+        "core_um": [253.0, 255.68, 746.12, 745.28],
+        "site": "unithd",
+        "io_layers_horizontal": ["met3"], "io_layers_vertical": ["met2"],
+        "pins": "none",
+    });
+    if lib == Lib::Macro {
+        init["macros"] = json!("movable");
+    }
+    run(&reg, "floorplan.init", &mut ctx, init).unwrap();
     if let Some(rules) = rules {
         let p = dir.path().join("rules.toml");
         std::fs::write(&p, rules).unwrap();
@@ -779,7 +832,7 @@ fn the_check_finds_an_open_ring_and_straps_that_are_off_the_ring() {
     )
     .unwrap();
     let c = check_clean_codes(&mut ctx, &reg);
-    // A side is missing (FLP0142), and the straps have no band to be one piece with (FLP0149),
+    // A side is missing (FLP0142), and the straps have no band to be one piece with (FLP0148),
     // while each still touches its pad pin, so FLP0141 is not raised.
     assert!(c.contains(&"FLP0142".to_owned()), "{c:?}");
     assert!(c.contains(&"FLP0148".to_owned()), "{c:?}");
@@ -991,7 +1044,14 @@ fn a_pad_that_moved_leaves_its_straps_touching_no_pin() {
         .into_iter()
         .map(|(_, _, d)| (d.code().as_str().to_owned(), d.message))
         .collect();
-    assert_eq!(got.len(), 2, "{got:?}");
+    // The moved pad also lies on a strap of VSS (a short with its obstruction), FLP0146.
+    assert_eq!(got.len(), 3, "{got:?}");
+    assert_eq!(got[0].0, "FLP0146");
+    assert!(
+        got[0].1.contains("VSS and an obstruction of vdd_b, met3 ("),
+        "{got:?}"
+    );
+    let got: Vec<(String, String)> = got.into_iter().skip(1).collect();
     assert_eq!(got[0].0, "FLP0141");
     assert!(
         got[0]
@@ -1011,6 +1071,26 @@ fn a_pad_that_moved_leaves_its_straps_touching_no_pin() {
 /// Places the instance `name` at `(x, y)`, orientation `N`.
 #[allow(clippy::many_single_char_names, reason = "table row, coordinates")]
 fn place_inst(ctx: &mut Ctx, name: &str, x: i32, y: i32) {
+    place_inst_as(
+        ctx,
+        name,
+        x,
+        y,
+        sc_core::geom::Orient::N,
+        sc_db::PlaceStatus::Placed,
+    );
+}
+
+/// Places the instance `name` at `(x, y)` with an orientation and a status.
+#[allow(clippy::many_single_char_names, reason = "table row, coordinates")]
+fn place_inst_as(
+    ctx: &mut Ctx,
+    name: &str,
+    x: i32,
+    y: i32,
+    o: sc_core::geom::Orient,
+    st: sc_db::PlaceStatus,
+) {
     use sc_core::names::NameLookup as _;
     let snap = ctx.db.snapshot();
     let d = &snap.design;
@@ -1021,8 +1101,8 @@ fn place_inst(ctx: &mut Ctx, name: &str, x: i32, y: i32) {
     t.place(
         sc_core::id::InstId::new(i),
         sc_core::geom::Point { x, y },
-        sc_core::geom::Orient::N,
-        sc_db::PlaceStatus::Placed,
+        o,
+        st,
     )
     .unwrap();
     let _ = t.commit("place");
@@ -1118,34 +1198,82 @@ fn pads_on_the_left_and_right_guides_are_strapped_and_reached_too() {
     assert_eq!((along_x, along_y), (8, 8));
 }
 
-/// The x of the first pad strap of the net `net`, in DBU.
-fn pad_strap_x(ctx: &Ctx, net: &str) -> i32 {
+/// The strap xs of the pad straps of `net`, sorted.
+fn pad_strap_xs(ctx: &Ctx, net: &str) -> Vec<i32> {
     use sc_core::names::NameLookup as _;
     let snap = ctx.db.snapshot();
     let d = &snap.design;
-    (0..d.segs.len())
-        .find(|&i| {
+    let mut v: Vec<i32> = (0..d.segs.len())
+        .filter(|&i| {
             *d.segs.alive.get(i)
                 && *d.segs.shape.get(i) == sc_db::RouteShape::IoWire
                 && d.name(*d.nets.name.get(d.segs.net.get(i).raw())) == net
         })
         .map(|i| d.segs.a.get(i).x)
-        .unwrap()
+        .collect();
+    v.sort_unstable();
+    v
 }
 
-#[test]
-fn a_pad_pin_under_a_strap_of_the_other_net_is_a_stack_on_that_net_flp0145() {
-    // The first run gives the place of a pad strap of VDD, the inner net.
-    let (mut ctx, reg, _dir) = all();
-    built(&mut ctx, &reg);
-    let x = f64::from(pad_strap_x(&ctx, "VDD")) / 1000.0;
-    // Vertical straps in groups of 100 um, VSS 11.6 um after VDD, with the strap of VSS centred
-    // on that place: the stack of the pad strap, met3 to met5 at the band of VDD, passes met4
-    // where that strap runs (it runs on to the band of VSS, the outer net).
-    let o = Opts {
+/// The options with one group of vertical straps (VDD, then VSS 11.6 um on) whose strap of VSS is
+/// centred on `x` um: it runs over a pad strap of VDD there, through the band of VDD to the band
+/// of VSS, the outer net.
+fn strap_of_vss_over(x: f64) -> Opts {
+    Opts {
         pitch: [100.0, 27.2],
         strap_spacing: [Some(10.0), None],
         strap_offset: [x - 253.0 - 11.6, 13.6],
+        ..Opts::base()
+    }
+}
+
+#[test]
+fn a_pad_strap_slides_off_a_strap_of_the_other_net() {
+    // The first run gives the places of the pad straps of VDD, the inner net.
+    let (mut ctx, reg, _dir) = all();
+    built(&mut ctx, &reg);
+    let before = pad_strap_xs(&ctx, "VDD");
+    let x = f64::from(before[0]) / 1000.0;
+    // The stack of that strap, met3 to met5 at the band of VDD, would pass met4 where a strap of
+    // VSS runs: the strap slides inside its pin shape to a place where the stack is free.
+    let (mut ctx, reg, _dir) = world(RULES);
+    prepare(&mut ctx, &reg, &plan_json(&strap_of_vss_over(x), &ORDER));
+    let out = built(&mut ctx, &reg);
+    let pad = out["built"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["name"] == "pad_straps")
+        .unwrap();
+    assert_eq!(pad["segments"], 8, "every pin shape keeps a strap: {out}");
+    assert_eq!(codes(&mut ctx), Vec::<String>::new());
+    let after = pad_strap_xs(&ctx, "VDD");
+    assert_eq!(after.len(), before.len());
+    assert_ne!(after[0], before[0], "the strap moved");
+    // Inside its pin shape (24 um wide): it moved by less than that.
+    assert!(
+        (after[0] - before[0]).abs() < 24_000,
+        "{after:?} {before:?}"
+    );
+    let check = step(
+        &mut ctx,
+        &reg,
+        "floorplan.pdn_check",
+        json!({"require": "clean"}),
+    )
+    .unwrap();
+    assert_eq!(codes(&mut ctx), Vec::<String>::new());
+    assert_eq!(check["shorts"], 0);
+    assert_eq!(check["unreached_pads"], 0);
+}
+
+#[test]
+fn a_pad_with_no_free_strap_is_flp0145_and_a_shape_with_none_is_a_note() {
+    // Dense vertical straps of VSS (a gap of 1.8 um between them, a strap of 2 um): no place
+    // inside any pin shape.
+    let o = Opts {
+        pitch: [3.4, 27.2],
+        strap_spacing: [Some(0.1), None],
         ..Opts::base()
     };
     let (mut ctx, reg, _dir) = world(RULES);
@@ -1157,11 +1285,145 @@ fn a_pad_pin_under_a_strap_of_the_other_net_is_a_stack_on_that_net_flp0145() {
         json!({}),
         "FLP0145",
         &[
-            "pad_straps",
-            "via stack of net `VDD`",
-            "passes `met4`",
-            "net `VSS` has a shape",
+            "strategy `pad_straps`",
+            "the pad ",
+            "has no strap of 2000 DBU on `met3` that touches nothing of another net",
+            "each of its 2 pin shapes",
         ],
+    );
+    // The dense straps over one pin shape only: that shape gets no strap and the pad keeps the
+    // other.
+    let (mut ctx, reg, _dir) = all();
+    built(&mut ctx, &reg);
+    let xs = pad_strap_xs(&ctx, "VDD");
+    let x = f64::from(xs[0]) / 1000.0;
+    let (mut ctx, reg, _dir) = world(RULES);
+    let mut plan = plan_json(&Opts::base(), &ORDER);
+    plan["patterns"][1]["pitch_um"] = json!(3.4);
+    plan["patterns"][1]["spacing_um"] = json!(0.1);
+    plan["patterns"][1]["offset_um"] = json!(1.7);
+    // The region is wider than the pin shape (24 um), so that no strap is left out at its end.
+    plan["strategies"][3]["region_um"] = json!([x - 16.0, 240.0, x + 16.0, 760.0]);
+    prepare(&mut ctx, &reg, &plan);
+    let out = built(&mut ctx, &reg);
+    let pad = out["built"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["name"] == "pad_straps")
+        .unwrap();
+    assert_eq!(pad["segments"], 7, "{out}");
+    let (d, _) = ctx.env.events.take_sorted();
+    let notes: Vec<String> = d
+        .into_iter()
+        .filter(|(_, _, d)| d.code().as_str() == "FLP0152")
+        .map(|(_, _, d)| d.message)
+        .collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].contains("strategy `pad_straps`: the pin shape of the pad ")
+            && notes[0].contains("on `met3` has no place for a strap of 2000 DBU that touches nothing of another net, so it gets none"),
+        "{notes:?}"
+    );
+    let check = step(
+        &mut ctx,
+        &reg,
+        "floorplan.pdn_check",
+        json!({"require": "clean"}),
+    )
+    .unwrap();
+    assert_eq!(codes(&mut ctx), Vec::<String>::new());
+    assert_eq!(
+        (check["pads"].as_u64(), check["unreached_pads"].as_u64()),
+        (Some(4), Some(0))
+    );
+    assert_eq!(check["pad_straps"], 7);
+}
+
+#[test]
+fn a_strap_of_the_grid_over_the_stack_of_a_pad_strap_is_refused_whatever_the_order() {
+    // The pad straps are built before the straps of the grid; the strap of VSS lies over the
+    // met4 landing of the stack of a pad strap of VDD, which is via metal in the design.
+    let (mut ctx, reg, _dir) = all();
+    built(&mut ctx, &reg);
+    let x = f64::from(pad_strap_xs(&ctx, "VDD")[0]) / 1000.0;
+    let order = [
+        "rails",
+        "ring_v",
+        "ring_h",
+        "pad_straps",
+        "straps_v",
+        "straps_h",
+    ];
+    let (mut ctx, reg, _dir) = world(RULES);
+    prepare(&mut ctx, &reg, &plan_json(&strap_of_vss_over(x), &order));
+    fails(
+        &mut ctx,
+        &reg,
+        "floorplan.pdn",
+        json!({}),
+        "FLP0144",
+        &[
+            "strategy `straps_v`",
+            "a shape of net `VSS` on `met4` touches via metal of net `VDD`",
+        ],
+    );
+}
+
+#[test]
+fn a_horizontal_strap_over_the_landings_of_the_rail_stacks_of_the_other_net_is_refused() {
+    // Rails of VDD at 258.40 um (the second row edge), stacks to the vertical straps on met4
+    // with landings on met2 and met3, and a strap of VSS on met3 along that rail.
+    let (mut ctx, reg, _dir) = world(RULES);
+    let mut plan = plan_json(&Opts::base(), &["rails", "straps_v", "h3"]);
+    plan["patterns"].as_array_mut().unwrap().push(json!({
+        "name": "h3", "kind": "straps", "layer": "met3", "direction": "horizontal",
+        "width_um": 1.6, "spacing_um": 0.5, "pitch_um": 200.0, "offset_um": 2.72,
+    }));
+    plan["strategies"][2]["nets"] = json!(["VSS"]);
+    prepare(&mut ctx, &reg, &plan);
+    fails(
+        &mut ctx,
+        &reg,
+        "floorplan.pdn",
+        json!({}),
+        "FLP0144",
+        &[
+            "strategy `h3`",
+            "a shape of net `VSS` on `met3` touches via metal of net `VDD`",
+        ],
+    );
+}
+
+#[test]
+fn a_gap_of_zero_between_nets_is_refused_when_the_plan_is_stored() {
+    let (mut ctx, reg, _dir) = world(RULES);
+    step(
+        &mut ctx,
+        &reg,
+        "floorplan.supply_nets",
+        supplies("power", "ground", false),
+    )
+    .unwrap();
+    let mut p = plan_params(3.0, "met3", 2.0, &["rails", "straps_v"]);
+    p["patterns"][1]["spacing_um"] = json!(0.0);
+    fails(
+        &mut ctx,
+        &reg,
+        "floorplan.pdn_plan",
+        p,
+        "FLP0151",
+        &["strategy `straps_v` has 2 nets and pattern `straps_v` has a spacing of 0"],
+    );
+    let mut p = plan_params(3.0, "met3", 2.0, &["rails", "ring_v", "ring_h"]);
+    p["patterns"][3]["spacing_um"] = json!(0.0);
+    fails(
+        &mut ctx,
+        &reg,
+        "floorplan.pdn_plan",
+        p,
+        "FLP0151",
+        &["strategy `ring_v` has 2 nets and pattern `ring_v` has a spacing of 0"],
     );
 }
 
@@ -1184,13 +1446,13 @@ fn straps_that_run_to_a_ring_band_of_another_net_on_their_layer_are_flp0144() {
         "FLP0144",
         &[
             "straps_v",
-            "a shape of net `VSS` on `met4` overlaps a shape of net `VDD`",
+            "a shape of net `VSS` on `met4` touches a shape of net `VDD`",
         ],
     );
 }
 
 #[test]
-fn a_pad_strap_that_crosses_a_band_of_another_net_on_its_layer_is_flp0144() {
+fn a_pad_strap_that_crosses_a_band_of_another_net_on_its_layer_has_no_free_place_flp0145() {
     // The sides along x on met3, the layer of the straps: the strap of VDD, the inner net,
     // crosses the band of VSS.
     let o = Opts {
@@ -1205,10 +1467,10 @@ fn a_pad_strap_that_crosses_a_band_of_another_net_on_its_layer_is_flp0144() {
         &reg,
         "floorplan.pdn",
         json!({}),
-        "FLP0144",
+        "FLP0145",
         &[
-            "pad_straps",
-            "net `VDD` on `met3` overlaps a shape of net `VSS`",
+            "strategy `pad_straps`",
+            "has no strap of 2000 DBU on `met3` that touches nothing of another net",
         ],
     );
 }
@@ -1389,10 +1651,6 @@ fn the_two_patterns_of_a_ring_must_agree_flp0150() {
 struct Chip {
     /// Per guide (bottom, right, top, left) the bits of the two pad pair slots.
     pairs: [u8; 4],
-    ring_layers: usize,
-    /// 0 and 1: the straps on the layers of the sides they run to, 2: on the layers of the
-    /// other sides, 3: both on `met4`.
-    straps_mode: usize,
     ring_w: usize,
     spacing: usize,
     offset: usize,
@@ -1406,12 +1664,12 @@ struct Chip {
 fn chips() -> impl Strategy<Value = Chip> {
     (
         proptest::array::uniform4(0u8..4),
-        (0usize..4, 0usize..4, 0usize..4),
+        (0usize..4,),
         (
             0usize..3,
             0usize..3,
-            0usize..3,
-            0usize..3,
+            0usize..4,
+            0usize..4,
             0usize..3,
             0usize..3,
             0usize..2,
@@ -1420,15 +1678,13 @@ fn chips() -> impl Strategy<Value = Chip> {
         .prop_map(
             |(
                 mut pairs,
-                (ring_layers, straps_mode, ring_w),
+                (ring_w,),
                 (spacing, offset, pitch_v, pitch_h, off_v, off_h, pad_width),
             )| {
                 // At least one pair, on the bottom guide.
                 pairs[0] |= 1;
                 Chip {
                     pairs,
-                    ring_layers,
-                    straps_mode,
                     ring_w,
                     spacing,
                     offset,
@@ -1497,19 +1753,15 @@ after = "vddio_r"
 }
 
 fn chip_opts(c: &Chip) -> Opts {
-    let layers = [
-        ("met4", "met5"),
-        ("met5", "met4"),
-        ("met4", "met4"),
-        ("met5", "met5"),
-    ];
     let widths = [[1.6, 1.6], [2.0, 3.2], [3.2, 2.0], [4.0, 4.0]];
-    let (rv, rh) = layers[c.ring_layers];
-    let (straps_v, straps_h) = match c.straps_mode {
-        0 | 1 => (rv, rh),
-        2 => (rh, rv),
-        _ => ("met4", "met4"),
-    };
+    // The layers of the sky130 grid: sides and straps along y on met4, along x on met5. A ring
+    // on the other order, or a strap on the layer of the opposite sides, is refused by the build
+    // (`layer_orders_that_cannot_work_are_refused_with_their_code`), and straps of met5 along y
+    // cannot reach the rails of met1 with the vias of the library.
+    let (rv, rh) = ("met4", "met5");
+    // The straps run on the layers of the sides they run to; other orders are refused by the
+    // build (`layer_orders_that_cannot_work_are_refused_with_their_code`).
+    let (straps_v, straps_h) = (rv, rh);
     Opts {
         ring_v: rv,
         ring_h: rh,
@@ -1521,8 +1773,8 @@ fn chip_opts(c: &Chip) -> Opts {
         spacing: [0.5, 1.0, 2.0][c.spacing],
         offset: [2.0, 3.0, 6.0][c.offset],
         pitch: [
-            [20.0, 27.14, 40.0][c.pitch_v],
-            [20.2, 27.2, 40.4][c.pitch_h],
+            [20.0, 27.14, 40.0, 6.0][c.pitch_v],
+            [20.2, 27.2, 40.4, 6.0][c.pitch_h],
         ],
         strap_offset: [[5.0, 13.57, 20.0][c.off_v], [5.0, 13.6, 20.0][c.off_h]],
         strap_spacing: [None, None],
@@ -1581,21 +1833,27 @@ fn random_chips_build_without_a_short_and_every_core_supply_pad_is_reached() {
                 }
                 Ok(_) => {
                     built_n.set(built_n.get() + 1);
+                    let _ = codes(&mut ctx);
                     let out = step(
                         &mut ctx,
                         &reg,
                         "floorplan.pdn_check",
-                        json!({"require": "report"}),
+                        json!({"require": "clean"}),
                     )
                     .map_err(|e| fail(format!("pdn_check: {}", e.message)))?;
-                    if out["shorts"] != 0 {
-                        return Err(fail(format!("shorts: {}", out["short_list"])));
-                    }
-                    if out["unreached_pads"] != 0 {
-                        return Err(fail(format!(
-                            "pads not reached: {}",
-                            out["unreached_pad_list"]
-                        )));
+                    // A successful build is clean in every kind the check has: no short, every
+                    // core supply pad reached, closed rings, straps on pins and rings, no
+                    // floating shape, no crossing without a via.
+                    let found: Vec<(String, String)> = ctx
+                        .env
+                        .events
+                        .take_sorted()
+                        .0
+                        .into_iter()
+                        .map(|(_, _, d)| (d.code().as_str().to_owned(), d.message))
+                        .collect();
+                    if !found.is_empty() {
+                        return Err(fail(format!("pdn_check: {found:?} {out}")));
                     }
                 }
             }
@@ -1609,8 +1867,14 @@ fn random_chips_build_without_a_short_and_every_core_supply_pad_is_reached() {
         refused_n.get(),
         refusals.borrow()
     );
-    assert!(built_n.get() >= 5, "built {}", built_n.get());
-    assert!(refused_n.get() >= 5, "refused {}", refused_n.get());
+    // Measured with the fixed seed: all 150 chips build. At least 90 in 100 must, so that a
+    // change that makes the builder refuse chips it can build fails here.
+    assert!(
+        built_n.get() * 10 >= 9 * 150,
+        "built {} refused {}",
+        built_n.get(),
+        refused_n.get()
+    );
 }
 
 #[test]
@@ -1679,4 +1943,189 @@ fn a_shape_of_one_net_on_a_shape_of_another_is_a_short_flp0146() {
     );
     let c = check_clean_codes(&mut ctx, &reg);
     assert!(c.contains(&"FLP0146".to_owned()), "{c:?}");
+}
+
+/// The instances `a` and `b` exchange their places.
+fn swap_insts(ctx: &mut Ctx, a: &str, b: &str) {
+    use sc_core::names::NameLookup as _;
+    let snap = ctx.db.snapshot();
+    let d = &snap.design;
+    let find = |n: &str| {
+        (0..d.insts.len())
+            .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == n)
+            .unwrap()
+    };
+    let at = |i: u32| {
+        (
+            sc_core::geom::Point {
+                x: *d.insts.x.get(i),
+                y: *d.insts.y.get(i),
+            },
+            *d.insts.orient.get(i),
+            *d.insts.status.get(i),
+        )
+    };
+    let (ia, ib) = (find(a), find(b));
+    let (pa, pb) = (at(ia), at(ib));
+    let mut t = ctx.db.begin();
+    t.place(sc_core::id::InstId::new(ia), pb.0, pb.1, pb.2)
+        .unwrap();
+    t.place(sc_core::id::InstId::new(ib), pa.0, pa.1, pa.2)
+        .unwrap();
+    let _ = t.commit("swap");
+}
+
+fn short_names(out: &Value) -> Vec<String> {
+    out["short_list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_pad_of_the_other_net_under_a_strap_is_a_short_flp0146() {
+    let (mut ctx, reg, _dir) = all();
+    built(&mut ctx, &reg);
+    // The core ground pad takes the place of the core power pad: the strap of VDD on met3 now
+    // lies on the pin of VSS, a fixed shape of a pad cell, and the strap of VSS on that of VDD.
+    swap_insts(&mut ctx, "vdd_b", "vss_b");
+    let out = step(
+        &mut ctx,
+        &reg,
+        "floorplan.pdn_check",
+        json!({"require": "report"}),
+    )
+    .unwrap();
+    assert!(out["shorts"].as_u64().unwrap() >= 1, "{out}");
+    let list = short_names(&out);
+    assert!(
+        list.iter()
+            .any(|l| l.starts_with("VDD and VSS, met3 (") || l.starts_with("VSS and VDD, met3 (")),
+        "{list:?}"
+    );
+    let c = check_clean_codes(&mut ctx, &reg);
+    assert!(c.contains(&"FLP0146".to_owned()), "{c:?}");
+}
+
+#[test]
+fn a_rail_over_the_power_pins_of_a_flipped_cell_is_a_short_flp0146() {
+    let (mut ctx, reg, _dir) = all();
+    built(&mut ctx, &reg);
+    let clean = step(
+        &mut ctx,
+        &reg,
+        "floorplan.pdn_check",
+        json!({"require": "report"}),
+    )
+    .unwrap();
+    assert_eq!(clean["shorts"], 0);
+    // A cell in the first row (N) turned over: its VPWR pin lies on the rail of VSS.
+    place_inst_as(
+        &mut ctx,
+        "g0",
+        300_000,
+        255_680,
+        sc_core::geom::Orient::FS,
+        sc_db::PlaceStatus::Placed,
+    );
+    let out = step(
+        &mut ctx,
+        &reg,
+        "floorplan.pdn_check",
+        json!({"require": "report"}),
+    )
+    .unwrap();
+    assert!(out["shorts"].as_u64().unwrap() >= 1, "{out}");
+    let list = short_names(&out);
+    assert!(
+        list.iter()
+            .any(|l| l.starts_with("VDD and VSS, met1 (") || l.starts_with("VSS and VDD, met1 (")),
+        "{list:?}"
+    );
+}
+
+#[test]
+fn a_ring_band_over_a_macro_with_an_obstruction_on_its_layer_is_flp0134() {
+    let (mut ctx, reg, _dir) = world_variant(Some(RULES), Lib::Macro);
+    // The macro on the left band of the ring (x 248 to 250 um), fixed.
+    place_inst_as(
+        &mut ctx,
+        "m0",
+        243_000,
+        400_000,
+        sc_core::geom::Orient::N,
+        sc_db::PlaceStatus::Fixed,
+    );
+    prepare(&mut ctx, &reg, &plan_params(3.0, "met3", 2.0, &ORDER));
+    fails(
+        &mut ctx,
+        &reg,
+        "floorplan.pdn",
+        json!({"strategies": ["ring_v"]}),
+        "FLP0134",
+        &[
+            "strategy `ring_v`",
+            "net `VDD`",
+            "`met4`",
+            "meets a blockage or a macro shape at (243000, 400000)",
+        ],
+    );
+    // The same ring on a layer the macro does not draw on: the macro is no obstacle.
+    let o = Opts {
+        ring_v: "met5",
+        ring_h: "met4",
+        ..Opts::base()
+    };
+    let (mut ctx, reg, _dir) = world_variant(Some(RULES), Lib::Macro);
+    place_inst_as(
+        &mut ctx,
+        "m0",
+        243_000,
+        400_000,
+        sc_core::geom::Orient::N,
+        sc_db::PlaceStatus::Fixed,
+    );
+    prepare(&mut ctx, &reg, &plan_json(&o, &ORDER));
+    step(
+        &mut ctx,
+        &reg,
+        "floorplan.pdn",
+        json!({"strategies": ["ring_v"]}),
+    )
+    .unwrap();
+}
+
+#[test]
+fn layer_orders_that_cannot_work_are_refused_with_their_code() {
+    // Both axes of the ring on met4, and straps on met4 that run to the band of the other net
+    // across the band of the first.
+    let o = Opts {
+        ring_h: "met4",
+        ..Opts::base()
+    };
+    let (mut ctx, reg, _dir) = world(RULES);
+    prepare(&mut ctx, &reg, &plan_json(&o, &ORDER));
+    fails(
+        &mut ctx,
+        &reg,
+        "floorplan.pdn",
+        json!({}),
+        "FLP0144",
+        &["strategy `straps_v`", "a shape of net `VSS` on `met4`"],
+    );
+    // Pad straps on met4 and met5: the pins of the pad have no shape on the core side there.
+    for l in ["met4", "met5"] {
+        let (mut ctx, reg, _dir) = world(RULES);
+        prepare(&mut ctx, &reg, &plan_params(3.0, l, 2.0, &ORDER));
+        fails(
+            &mut ctx,
+            &reg,
+            "floorplan.pdn",
+            json!({}),
+            "FLP0137",
+            &["strategy `pad_straps`", &format!("on `{l}`")],
+        );
+    }
 }
