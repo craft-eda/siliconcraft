@@ -181,10 +181,14 @@ params = { out = "out/help/ihp_pads_now.toml" }
                     seen.remove(&port);
                     continue;
                 };
-                let origin = if edge.along_x() { boundary.lo.x } else { boundary.lo.y };
-                let layer = t.layer_of(sc_core::id::IoPinId::new(i)).map(|l| {
-                    libs.layers()[l.index()].name.clone()
-                });
+                let origin = if edge.along_x() {
+                    boundary.lo.x
+                } else {
+                    boundary.lo.y
+                };
+                let layer = t
+                    .layer_of(sc_core::id::IoPinId::new(i))
+                    .map(|l| libs.layers()[l.index()].name.clone());
                 let listed = layer
                     .as_ref()
                     .filter(|n| req.horizontal.contains(n) || req.vertical.contains(n))

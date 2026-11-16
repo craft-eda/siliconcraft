@@ -137,10 +137,7 @@ fn sclib(reg: &sc_app::Registry, dir: &Path) -> String {
     cells.sort();
     let lef = dir.join("pads.lef");
     let base = crate::place_pads::PAD_LEF;
-    let text = format!(
-        "{}{EXTRA_LEF}",
-        base.strip_suffix("END LIBRARY\n").unwrap()
-    );
+    let text = format!("{}{EXTRA_LEF}", base.strip_suffix("END LIBRARY\n").unwrap());
     std::fs::write(&lef, text).unwrap();
     cells.push(lef.display().to_string());
     let out = dir.join("hdp.sclib").display().to_string();
@@ -264,7 +261,13 @@ pub(crate) fn rules(ctx: &mut Ctx, reg: &sc_app::Registry, dir: &Path, text: &st
     let p = dir.join("rules.toml");
     std::fs::write(&p, text).unwrap();
     run(reg, "floorplan.pin_rules", ctx, json!({"file": p})).unwrap();
-    run(reg, "floorplan.place_pads", ctx, json!({"require": "clean"})).unwrap();
+    run(
+        reg,
+        "floorplan.place_pads",
+        ctx,
+        json!({"require": "clean"}),
+    )
+    .unwrap();
     let _ = ctx.env.events.take_sorted();
 }
 
@@ -280,7 +283,11 @@ pub(crate) fn placed(cells: &str) -> (Ctx, sc_app::Registry, tempfile::TempDir) 
     (ctx, reg, dir)
 }
 
-pub(crate) fn finish(ctx: &mut Ctx, reg: &sc_app::Registry, p: Value) -> Result<Value, sc_api::diag::Diagnostic> {
+pub(crate) fn finish(
+    ctx: &mut Ctx,
+    reg: &sc_app::Registry,
+    p: Value,
+) -> Result<Value, sc_api::diag::Diagnostic> {
     run(reg, "floorplan.finish_io", ctx, p)
 }
 
@@ -345,11 +352,18 @@ pub(crate) fn net_of(ctx: &Ctx, inst: &str, pin: &str) -> Option<String> {
     let i = find(ctx, inst).unwrap();
     let snap = ctx.db.snapshot();
     let d = &snap.design;
-    d.pins_of(sc_core::id::InstId::new(i)).into_iter().find_map(|p| {
-        (d.name(*d.pins.port.get(p.raw())) == pin)
-            .then(|| d.pins.net.get(p.raw()).map(|n| d.name(*d.nets.name.get(n.raw())).to_owned()))
-            .flatten()
-    })
+    d.pins_of(sc_core::id::InstId::new(i))
+        .into_iter()
+        .find_map(|p| {
+            (d.name(*d.pins.port.get(p.raw())) == pin)
+                .then(|| {
+                    d.pins
+                        .net
+                        .get(p.raw())
+                        .map(|n| d.name(*d.nets.name.get(n.raw())).to_owned())
+                })
+                .flatten()
+        })
 }
 
 #[test]
@@ -417,11 +431,21 @@ fn a_second_run_removes_what_the_first_made_and_gives_the_same_ring() {
     let p = dir.path().join("rules2.toml");
     std::fs::write(
         &p,
-        format!("{}{}", head(CELLS), RING.replace("at_um = 100.0", "at_um = 105.0")),
+        format!(
+            "{}{}",
+            head(CELLS),
+            RING.replace("at_um = 100.0", "at_um = 105.0")
+        ),
     )
     .unwrap();
     run(&reg, "floorplan.pin_rules", &mut ctx, json!({"file": p})).unwrap();
-    run(&reg, "floorplan.place_pads", &mut ctx, json!({"require": "clean"})).unwrap();
+    run(
+        &reg,
+        "floorplan.place_pads",
+        &mut ctx,
+        json!({"require": "clean"}),
+    )
+    .unwrap();
     // place_pads leaves the cells of the finish alone (they are stale until the finish runs).
     assert_eq!(names_with(&ctx, "io_fill_right_").len(), 17);
     let out = all(&mut ctx, &reg);
@@ -447,7 +471,11 @@ fn undo_takes_the_whole_finish_back() {
 #[test]
 fn a_pad_in_the_corner_square_is_flp0100_and_changes_nothing() {
     let (mut ctx, reg, dir) = design();
-    let text = format!("{}{}", head(CELLS), RING.replace("at_um = 100.0", "at_um = 30.0"));
+    let text = format!(
+        "{}{}",
+        head(CELLS),
+        RING.replace("at_um = 100.0", "at_um = 30.0")
+    );
     rules(&mut ctx, &reg, dir.path(), &text);
     fails(
         &mut ctx,
@@ -479,13 +507,23 @@ fillers = ["tfill20", "tfill5", "tfill1"]"#;
     let ring = RING
         .replace("at_um = 100.0", "at_um = 100.5")
         .replace("at_um = 200.0", "at_um = 200.5");
-    rules(&mut ctx, &reg, dir.path(), &format!("{}{ring}", head(cells)));
+    rules(
+        &mut ctx,
+        &reg,
+        dir.path(),
+        &format!("{}{ring}", head(cells)),
+    );
     fails(
         &mut ctx,
         &reg,
         json!({"fill": true, "corners": true, "bond_pads": false, "connect": false}),
         "FLP0104",
-        &["guide right", "399.5 um", "0.5 um", "narrowest filler is 1 um"],
+        &[
+            "guide right",
+            "399.5 um",
+            "0.5 um",
+            "narrowest filler is 1 um",
+        ],
     );
     // A pad that is not on the grid from the corner is refused when the rules are read.
     let (mut ctx2, reg2, dir2) = design();
@@ -494,7 +532,9 @@ fillers = ["tfill20", "tfill5", "tfill1"]"#;
     let e = run(&reg2, "floorplan.pin_rules", &mut ctx2, json!({"file": p})).unwrap_err();
     assert_eq!(e.code().as_str(), "PIN0060", "{}", e.message);
     assert!(
-        e.message.contains("at_um = 100 um") && e.message.contains("from the inner edge of the corner at 60.5 um"),
+        e.message.contains("at_um = 100 um")
+            && e.message
+                .contains("from the inner edge of the corner at 60.5 um"),
         "{}",
         e.message
     );
@@ -505,13 +545,23 @@ fn several_decided_corners_need_a_name_and_none_is_flp0101() {
     let (mut ctx, reg, dir) = design();
     // The library decides two corner cells (`tcorner` and `tcorner2`), so the file names one.
     let cells = r#"fillers = ["tfill20", "tfill5", "tfill1"]"#;
-    rules(&mut ctx, &reg, dir.path(), &format!("{}{RING}", head(cells)));
+    rules(
+        &mut ctx,
+        &reg,
+        dir.path(),
+        &format!("{}{RING}", head(cells)),
+    );
     fails(
         &mut ctx,
         &reg,
         json!({"fill": true, "corners": true, "bond_pads": false, "connect": false}),
         "FLP0101",
-        &["several corner cells", "tcorner", "tcorner2", "io_cells corner"],
+        &[
+            "several corner cells",
+            "tcorner",
+            "tcorner2",
+            "io_cells corner",
+        ],
     );
     // Without corners nothing is needed.
     finish(
@@ -526,7 +576,12 @@ fn several_decided_corners_need_a_name_and_none_is_flp0101() {
 fn no_fillers_is_flp0103() {
     let (mut ctx, reg, dir) = design();
     let cells = r#"corner = "tcorner""#;
-    rules(&mut ctx, &reg, dir.path(), &format!("{}{RING}", head(cells)));
+    rules(
+        &mut ctx,
+        &reg,
+        dir.path(),
+        &format!("{}{RING}", head(cells)),
+    );
     fails(
         &mut ctx,
         &reg,
@@ -548,7 +603,11 @@ fn a_pad_that_is_not_placed_is_flp0098() {
         &reg,
         json!({"fill": true, "corners": true, "bond_pads": false, "connect": false}),
         "FLP0098",
-        &["pa0 is not placed", "supply pad vdd0 is not made", "place_pads"],
+        &[
+            "pa0 is not placed",
+            "supply pad vdd0 is not made",
+            "place_pads",
+        ],
     );
 }
 
@@ -616,9 +675,18 @@ fn the_terminal_of_a_pad_port_is_on_its_pad_and_the_edge_pin_is_gone() {
     let pins = pin_of("a[0]");
     assert_eq!(pins.len(), 1, "the old pin is gone, one terminal is there");
     let i = pins[0].raw();
-    assert_eq!(*d.io_pins.at.get(i), sc_core::geom::Point { x: 55_000, y: 12_500 });
+    assert_eq!(
+        *d.io_pins.at.get(i),
+        sc_core::geom::Point {
+            x: 55_000,
+            y: 12_500
+        }
+    );
     let s = *d.io_pins.shape.get(i);
-    assert_eq!((s.lo.x, s.lo.y, s.hi.x, s.hi.y), (-10_000, -7_500, 10_000, 7_500));
+    assert_eq!(
+        (s.lo.x, s.lo.y, s.hi.x, s.hi.y),
+        (-10_000, -7_500, 10_000, 7_500)
+    );
     assert_eq!(*d.io_pins.status.get(i), PlaceStatus::Fixed);
     // The port without a pad has none.
     assert_eq!(pin_of("y").len(), 0);
@@ -644,7 +712,10 @@ fn bond_pads_sit_on_the_pad_pins_and_carry_the_terminals() {
     );
     // The bond pad is on the net of the port, and the terminal is its pin.
     assert!(net_of(&ctx, "pa0", "PAD").is_some());
-    assert_eq!(net_of(&ctx, "io_bond_pa0", "PAD"), net_of(&ctx, "pa0", "PAD"));
+    assert_eq!(
+        net_of(&ctx, "io_bond_pa0", "PAD"),
+        net_of(&ctx, "pa0", "PAD")
+    );
     let snap = ctx.db.snapshot();
     let d = &snap.design;
     let port = d
@@ -653,9 +724,18 @@ fn bond_pads_sit_on_the_pad_pins_and_carry_the_terminals() {
         .find(|&p| d.port_names(p).0 == "a[0]")
         .unwrap();
     let pins = d.io_pins_of(sc_core::id::PortId::new(port));
-    assert_eq!(*d.io_pins.at.get(pins[0].raw()), sc_core::geom::Point { x: 55_000, y: 12_500 });
+    assert_eq!(
+        *d.io_pins.at.get(pins[0].raw()),
+        sc_core::geom::Point {
+            x: 55_000,
+            y: 12_500
+        }
+    );
     let s = *d.io_pins.shape.get(pins[0].raw());
-    assert_eq!((s.lo.x, s.hi.x, s.lo.y, s.hi.y), (-5_000, 5_000, -5_000, 5_000));
+    assert_eq!(
+        (s.lo.x, s.hi.x, s.lo.y, s.hi.y),
+        (-5_000, 5_000, -5_000, 5_000)
+    );
     drop(snap);
     // No bond pad cell named: a note, no bond pad.
     let (mut ctx2, reg2, _d2) = placed(CELLS);
@@ -676,13 +756,20 @@ fn the_supply_pins_of_the_ring_are_connected_by_role() {
     // The nets VDD and VSS are made: the netlist has none.
     assert_eq!(out["nets_made"], 2);
     let notes = codes(&mut ctx);
-    assert_eq!(notes.iter().filter(|c| *c == "FLP0109").count(), 2, "{notes:?}");
+    assert_eq!(
+        notes.iter().filter(|c| *c == "FLP0109").count(),
+        2,
+        "{notes:?}"
+    );
     // The supply pads, the ring pins of the signal pad pc and the pin of the corner.
     assert_eq!(net_of(&ctx, "vdd0", "VDD").as_deref(), Some("VDD"));
     assert_eq!(net_of(&ctx, "vss0", "VSS").as_deref(), Some("VSS"));
     assert_eq!(net_of(&ctx, "pc", "VDD").as_deref(), Some("VDD"));
     assert_eq!(net_of(&ctx, "pc", "VSS").as_deref(), Some("VSS"));
-    assert_eq!(net_of(&ctx, "io_corner_bottom_right", "VDD").as_deref(), Some("VDD"));
+    assert_eq!(
+        net_of(&ctx, "io_corner_bottom_right", "VDD").as_deref(),
+        Some("VDD")
+    );
     // `connect = false` leaves them.
     let (mut ctx2, reg2, _d2) = placed(CELLS);
     let out = finish(
@@ -724,7 +811,10 @@ fn a_supply_pin_on_another_net_is_flp0108() {
         tx.connect(pin, Some(sc_core::id::NetId::new(net))).unwrap();
         let _ = tx.commit("test connect");
     }
-    assert!(net_of(&ctx, "pc", "VDD").is_some(), "the test connection is there");
+    assert!(
+        net_of(&ctx, "pc", "VDD").is_some(),
+        "the test connection is there"
+    );
     fails(
         &mut ctx,
         &reg,
@@ -738,7 +828,13 @@ fn a_supply_pin_on_another_net_is_flp0108() {
 fn place_pads_after_the_finish_keeps_the_cells_of_the_finish() {
     let (mut ctx, reg, _dir) = placed(CELLS);
     all(&mut ctx, &reg);
-    run(&reg, "floorplan.place_pads", &mut ctx, json!({"require": "clean"})).unwrap();
+    run(
+        &reg,
+        "floorplan.place_pads",
+        &mut ctx,
+        json!({"require": "clean"}),
+    )
+    .unwrap();
     assert!(find(&ctx, "io_corner_bottom_right").is_some());
     assert_eq!(names_with(&ctx, "io_fill_").len(), 29);
     let snap = ctx.db.snapshot();
@@ -758,11 +854,20 @@ fn an_instance_with_the_name_of_a_cell_the_finish_makes_is_flp0106() {
     let top = ctx.db.snapshot().design.top.unwrap();
     let lib_cell = {
         let snap = ctx.db.snapshot();
-        snap.design.libs.as_deref().unwrap().cell("sky130_fd_sc_hd__buf_1").unwrap()
+        snap.design
+            .libs
+            .as_deref()
+            .unwrap()
+            .cell("sky130_fd_sc_hd__buf_1")
+            .unwrap()
     };
     let mut tx = ctx.db.begin();
-    tx.add_inst("io_corner_bottom_right", top, sc_db::MasterRef::LibCell(lib_cell))
-        .unwrap();
+    tx.add_inst(
+        "io_corner_bottom_right",
+        top,
+        sc_db::MasterRef::LibCell(lib_cell),
+    )
+    .unwrap();
     let _ = tx.commit("test inst");
     fails(
         &mut ctx,
@@ -778,11 +883,19 @@ pub(crate) fn move_to(ctx: &mut Ctx, name: &str, px: i32, py: i32) {
     let idx = find(ctx, name).unwrap();
     let (orient, status) = {
         let snap = ctx.db.snapshot();
-        (*snap.design.insts.orient.get(idx), *snap.design.insts.status.get(idx))
+        (
+            *snap.design.insts.orient.get(idx),
+            *snap.design.insts.status.get(idx),
+        )
     };
     let mut tx = ctx.db.begin();
-    tx.place(sc_core::id::InstId::new(idx), sc_core::geom::Point { x: px, y: py }, orient, status)
-        .unwrap();
+    tx.place(
+        sc_core::id::InstId::new(idx),
+        sc_core::geom::Point { x: px, y: py },
+        orient,
+        status,
+    )
+    .unwrap();
     let _ = tx.commit("test move");
 }
 
@@ -850,10 +963,34 @@ ports = ["b", "c"]
         let p = dir.path().join("grid.toml");
         std::fs::write(&p, text).unwrap();
         run(&reg, "floorplan.pin_rules", &mut ctx, json!({"file": p})).unwrap();
-        run(&reg, "floorplan.place_pads", &mut ctx, json!({"require": "clean"})).unwrap();
+        run(
+            &reg,
+            "floorplan.place_pads",
+            &mut ctx,
+            json!({"require": "clean"}),
+        )
+        .unwrap();
         assert_eq!(at(&ctx, "pa0").0, (0, 0), "{spacing}");
         assert_eq!(at(&ctx, "pa1").0, (30_000, 0), "{spacing}");
         assert_eq!(at(&ctx, "pb").0, (340_000, want_b), "{spacing}");
         assert_eq!(at(&ctx, "pc").0, (340_000, want_c), "{spacing}");
     }
+}
+
+#[test]
+fn bond_side_names_the_side_of_a_supply_pad_that_has_no_pad_pin() {
+    // `tsup` has its pins in the south half and no Liberty pad pin, so its bond side is south
+    // by its shapes (N on the bottom guide); `bond_side = "north"` overrides the shapes.
+    let (ctx, _reg, _dir) = placed(CELLS);
+    assert_eq!(at(&ctx, "vdd0").1, Orient::N);
+    let (mut ctx, reg, dir) = design();
+    rules(
+        &mut ctx,
+        &reg,
+        dir.path(),
+        &format!("{}{RING}", head(&format!("{CELLS}\nbond_side = \"north\""))),
+    );
+    assert_eq!(at(&ctx, "vdd0").1, Orient::S);
+    // A signal pad is not changed: its Liberty-less pad pin is the outer pin.
+    assert_eq!(at(&ctx, "pa0").1, Orient::S);
 }

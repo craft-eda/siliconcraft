@@ -16,17 +16,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::registry::Registry;
 
+pub mod finish_io;
 pub mod halo;
 pub mod macro_place;
 pub mod pdn;
 pub mod pins;
 pub mod place_macros;
-pub mod finish_io;
 pub mod place_pads;
-pub mod write_pin_rules;
 pub mod place_pins;
 pub mod tap;
 pub mod tracks;
+pub mod write_pin_rules;
 
 use tracks::TrackRuleParam;
 

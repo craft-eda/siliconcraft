@@ -236,6 +236,7 @@ mod tests {
                 corner: Some("corner".into()),
                 fillers: vec!["fill20".into(), "fill1".into()],
                 bond_pad: None,
+                bond_side: Some("north".into()),
                 supply: [Some("vdd_pad".into()), None, None, None],
             },
             supply_nets: [
@@ -480,6 +481,10 @@ mod tests {
         refuse(
             &|io| io.cells.fillers = vec!["f".into(), "f".into()],
             "fillers names f twice",
+        );
+        refuse(
+            &|io| io.cells.bond_side = Some("up".into()),
+            "bond side that is not north, south, east or west",
         );
     }
 

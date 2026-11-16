@@ -87,12 +87,19 @@ pub const PREFIXES: [&str; 3] = ["io_corner_", "io_fill_", "io_bond_"];
 
 /// The guide of the static list that is called `name`.
 fn guide_static(name: &str) -> &'static str {
-    GUIDES.iter().copied().find(|g| *g == name).unwrap_or(GUIDES[0])
+    GUIDES
+        .iter()
+        .copied()
+        .find(|g| *g == name)
+        .unwrap_or(GUIDES[0])
 }
 
 /// The box, orientation and cell of a placed instance; `None` while it is unplaced or not a
 /// library cell.
-#[allow(clippy::many_single_char_names, reason = "the table row, the cell, the box corner")]
+#[allow(
+    clippy::many_single_char_names,
+    reason = "the table row, the cell, the box corner"
+)]
 pub(crate) fn placed(d: &Design, libs: &LibSet, inst: InstId) -> Option<(Box4, Orient, LibCellId)> {
     let i = inst.raw();
     if *d.insts.status.get(i) == PlaceStatus::Unplaced {
@@ -120,7 +127,10 @@ pub(crate) fn placed(d: &Design, libs: &LibSet, inst: InstId) -> Option<(Box4, O
 /// # Errors
 /// `PIN0009` for a port of the rules that the top module no longer has, `PIN0050` for a supply
 /// pad name that another instance has, and the errors of [`pad_ports`].
-#[allow(clippy::too_many_lines, reason = "one scan, then each kind of cell in order")]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one scan, then each kind of cell in order"
+)]
 pub fn collect(
     d: &Design,
     libs: &LibSet,
@@ -150,7 +160,8 @@ pub fn collect(
         ring.rule_guide.insert((*p).to_owned(), guide_static(guide));
     }
     for s in &io.supplies {
-        ring.rule_guide.insert(s.name.clone(), guide_static(&s.guide));
+        ring.rule_guide
+            .insert(s.name.clone(), guide_static(&s.guide));
     }
     ring.pad_list = pad_ports(d, libs, top)?;
     let by_name: BTreeSet<&str> = ring.pad_list.iter().map(|p| p.name.as_str()).collect();
@@ -168,7 +179,8 @@ pub fn collect(
         .collect();
 
     // One scan: the supply rows by name, the finish cells of the record, the generated names.
-    let finish_kinds = |k: MadeKind| matches!(k, MadeKind::Corner | MadeKind::Filler | MadeKind::BondPad);
+    let finish_kinds =
+        |k: MadeKind| matches!(k, MadeKind::Corner | MadeKind::Filler | MadeKind::BondPad);
     let supply_made: BTreeMap<&str, &str> = made
         .iter()
         .filter(|m| m.kind == MadeKind::SupplyPad)
@@ -429,7 +441,11 @@ pub fn complete(ring: &Ring) -> Result<(), Diagnostic> {
             .unplaced
             .iter()
             .map(|n| format!("{n} is not placed"))
-            .chain(ring.missing.iter().map(|n| format!("supply pad {n} is not made")))
+            .chain(
+                ring.missing
+                    .iter()
+                    .map(|n| format!("supply pad {n} is not made")),
+            )
             .collect();
         return Err(Diagnostic::new(
             codes::IO_NOT_PLACED,

@@ -243,7 +243,11 @@ pub fn check(d: &Design, libs: &LibSet, top: ModuleId) -> Result<Option<IoReport
                     });
                 } else if pos < 0 || pos + len > guide_len(guide, die) {
                     off_guide.push(|| {
-                        format!("pad {} is not inside its guide {guide} ({})", c.name, at_of(c.b))
+                        format!(
+                            "pad {} is not inside its guide {guide} ({})",
+                            c.name,
+                            at_of(c.b)
+                        )
                     });
                 } else if pos % grid != 0 {
                     off_guide.push(|| {
@@ -263,7 +267,9 @@ pub fn check(d: &Design, libs: &LibSet, top: ModuleId) -> Result<Option<IoReport
             }
             Kind::Corner => {
                 if !(0..4).any(|i| corner_boxes(i, c) == c.b) {
-                    off_guide.push(|| format!("corner {} is on no corner square ({})", c.name, at_of(c.b)));
+                    off_guide.push(|| {
+                        format!("corner {} is on no corner square ({})", c.name, at_of(c.b))
+                    });
                 }
             }
         }
@@ -299,7 +305,11 @@ pub fn check(d: &Design, libs: &LibSet, top: ModuleId) -> Result<Option<IoReport
             .filter(|c| c.kind == Kind::Corner && corner_boxes(i, c) == c.b)
             .map(|c| {
                 let s = size_of(libs.master(c.cell));
-                if guide == "bottom" || guide == "top" { s.0 } else { s.1 }
+                if guide == "bottom" || guide == "top" {
+                    s.0
+                } else {
+                    s.1
+                }
             })
             .next()
             .unwrap_or(0)
@@ -491,10 +501,7 @@ pub fn check(d: &Design, libs: &LibSet, top: ModuleId) -> Result<Option<IoReport
             y: i32::try_from(pad.b.1).unwrap_or(0),
         };
         let mut allowed = shapes(libs, pad.cell, &p.outer, at, pad.orient);
-        let bond = format!(
-            "io_bond_{}",
-            d.name(*d.insts.name.get(p.inst.raw()))
-        );
+        let bond = format!("io_bond_{}", d.name(*d.insts.name.get(p.inst.raw())));
         if let Some((_, inst, cell)) = ring.bonds.iter().find(|b| b.0 == bond)
             && let Some((b, o, _)) = crate::ring::placed(d, libs, *inst)
         {
@@ -510,8 +517,14 @@ pub fn check(d: &Design, libs: &LibSet, top: ModuleId) -> Result<Option<IoReport
         for pin in pins_of {
             let i = pin.raw();
             let (at, s) = (*d.io_pins.at.get(i), *d.io_pins.shape.get(i));
-            let (x0, y0) = (i64::from(at.x) + i64::from(s.lo.x), i64::from(at.y) + i64::from(s.lo.y));
-            let (x1, y1) = (i64::from(at.x) + i64::from(s.hi.x), i64::from(at.y) + i64::from(s.hi.y));
+            let (x0, y0) = (
+                i64::from(at.x) + i64::from(s.lo.x),
+                i64::from(at.y) + i64::from(s.lo.y),
+            );
+            let (x1, y1) = (
+                i64::from(at.x) + i64::from(s.hi.x),
+                i64::from(at.y) + i64::from(s.hi.y),
+            );
             let inside = allowed.iter().any(|r| {
                 i64::from(r.lo.x) <= x0
                     && i64::from(r.lo.y) <= y0
@@ -579,5 +592,13 @@ pub fn ring_of(d: &Design, libs: &LibSet, top: ModuleId) -> Result<Option<Ring>,
     let Some(io) = record.and_then(|r| r.io.as_ref()) else {
         return Ok(None);
     };
-    collect(d, libs, top, io, record.map_or(&[][..], |r| &r.made[..]), &[]).map(Some)
+    collect(
+        d,
+        libs,
+        top,
+        io,
+        record.map_or(&[][..], |r| &r.made[..]),
+        &[],
+    )
+    .map(Some)
 }

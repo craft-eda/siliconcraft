@@ -24,6 +24,9 @@ use crate::codes;
 use crate::file::{RuleFile, expand};
 use crate::ports::PortRules;
 
+/// The sides of a drawn cell that `io_cells bond_side` may name.
+pub const BOND_SIDES: [&str; 4] = ["north", "south", "east", "west"];
+
 /// The names of the default guides: the four sides of the die, each a full side at the offset.
 pub const GUIDES: [&str; 4] = ["bottom", "right", "top", "left"];
 
@@ -112,6 +115,10 @@ pub struct FileIoCells {
     /// The bond pad.
     #[serde(default)]
     pub bond_pad: Option<String>,
+    /// The side of the drawn pad cell that holds the bond pad, for the supply pads whose
+    /// Liberty file marks no pad pin: `north`, `south`, `east` or `west`.
+    #[serde(default)]
+    pub bond_side: Option<String>,
     /// The pad of core power.
     #[serde(default)]
     pub core_power: Option<String>,
@@ -271,6 +278,9 @@ pub struct IoCellNames {
     pub fillers: Vec<String>,
     /// The bond pad.
     pub bond_pad: Option<String>,
+    /// The side of the drawn pad cell that holds the bond pad, for the supply pads whose
+    /// Liberty file marks no pad pin (one of [`BOND_SIDES`]).
+    pub bond_side: Option<String>,
     /// The pad of each supply role, in the order of [`SupplyRole::ALL`].
     pub supply: [Option<String>; 4],
 }
@@ -314,6 +324,14 @@ impl IoRules {
     pub fn validate(&self) -> Result<(), String> {
         if self.offset < 0 || self.slot.is_some_and(|s| s <= 0) {
             return Err("has a negative I/O offset or a slot grid of 0 or less".to_owned());
+        }
+        if self
+            .cells
+            .bond_side
+            .as_ref()
+            .is_some_and(|s| !BOND_SIDES.contains(&s.as_str()))
+        {
+            return Err("has a bond side that is not north, south, east or west".to_owned());
         }
         let guide_ok = |g: &str| GUIDES.contains(&g);
         let mut names = BTreeSet::new();
@@ -646,9 +664,18 @@ pub fn role_cells(
 ) -> Result<Vec<(usize, usize)>, Diagnostic> {
     let cells = Cells::new(libs);
     let (key, names): (&str, Vec<&str>) = match role {
-        IoRole::Corner => ("corner", io.cells.corner.iter().map(String::as_str).collect()),
-        IoRole::Filler => ("fillers", io.cells.fillers.iter().map(String::as_str).collect()),
-        IoRole::BondPad => ("bond_pad", io.cells.bond_pad.iter().map(String::as_str).collect()),
+        IoRole::Corner => (
+            "corner",
+            io.cells.corner.iter().map(String::as_str).collect(),
+        ),
+        IoRole::Filler => (
+            "fillers",
+            io.cells.fillers.iter().map(String::as_str).collect(),
+        ),
+        IoRole::BondPad => (
+            "bond_pad",
+            io.cells.bond_pad.iter().map(String::as_str).collect(),
+        ),
         _ => return Ok(Vec::new()),
     };
     let mut out = Vec::new();
@@ -1186,10 +1213,19 @@ pub fn build(
                 )?);
             }
         }
+        if let Some(s) = &c.bond_side
+            && !BOND_SIDES.contains(&s.as_str())
+        {
+            return Err(bad(format!(
+                "io_cells bond_side is {s}; it is one of {}",
+                BOND_SIDES.join(", ")
+            )));
+        }
         cell_names = IoCellNames {
             corner: c.corner.clone(),
             fillers: c.fillers.clone().unwrap_or_default(),
             bond_pad: c.bond_pad.clone(),
+            bond_side: c.bond_side.clone(),
             supply: [
                 c.core_power.clone(),
                 c.core_ground.clone(),
@@ -1290,8 +1326,16 @@ pub fn guide_ends(io: &IoRules, libs: &[&Library], guide: &str) -> (i64, i64) {
         size.y
     });
     let here = ruled(guide);
-    let start = if here && ruled(GUIDES[(i + 3) % 4]) { ext } else { 0 };
-    let end = if here && ruled(GUIDES[(i + 1) % 4]) { ext } else { 0 };
+    let start = if here && ruled(GUIDES[(i + 3) % 4]) {
+        ext
+    } else {
+        0
+    };
+    let end = if here && ruled(GUIDES[(i + 1) % 4]) {
+        ext
+    } else {
+        0
+    };
     (start, end)
 }
 

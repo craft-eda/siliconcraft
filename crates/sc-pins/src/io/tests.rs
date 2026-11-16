@@ -1075,3 +1075,18 @@ fn a_long_chain_and_many_fillers_are_checked_without_a_square_cost() {
     let fillers: Vec<String> = (0..n).map(|i| format!("f{i}")).collect();
     check_fillers(&fillers).unwrap();
 }
+
+#[test]
+fn the_bond_side_of_the_drawn_cells_is_one_of_four_sides() {
+    let built = run(&cells("bond_side = \"east\"")).unwrap();
+    assert_eq!(
+        built.rules.unwrap().cells.bond_side.as_deref(),
+        Some("east")
+    );
+    let (code, msg) = fail(&cells("bond_side = \"up\""));
+    assert_eq!(code, "PIN0046", "{msg}");
+    assert!(
+        msg.contains("io_cells bond_side is up; it is one of north, south, east, west"),
+        "{msg}"
+    );
+}

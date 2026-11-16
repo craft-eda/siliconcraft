@@ -260,7 +260,11 @@ pub(crate) fn signal_pad_masters(libs: &LibSet) -> HashMap<u32, Result<String, S
 
 /// The signal pad instances of the top module (instances of a cell the libraries decide as a
 /// signal pad), in instance order. The scan is one parallel pass over the instance table.
-pub(crate) fn signal_pad_insts(d: &Design, libs: &LibSet, top: ModuleId) -> Vec<(InstId, LibCellId)> {
+pub(crate) fn signal_pad_insts(
+    d: &Design,
+    libs: &LibSet,
+    top: ModuleId,
+) -> Vec<(InstId, LibCellId)> {
     let masters = signal_pad_masters(libs);
     if masters.is_empty() {
         return Vec::new();
@@ -524,7 +528,13 @@ pub(crate) fn um(units: i64, v: i64) -> String {
 }
 
 /// The lower-left corner of a pad on a guide, from its length along the guide and its depth.
-pub(crate) fn place_of(guide: &str, die: Rect, offset: i64, pos: i64, size: (i64, i64)) -> (i64, i64) {
+pub(crate) fn place_of(
+    guide: &str,
+    die: Rect,
+    offset: i64,
+    pos: i64,
+    size: (i64, i64),
+) -> (i64, i64) {
     let (w, depth) = size;
     let (lo_x, lo_y) = (i64::from(die.lo.x), i64::from(die.lo.y));
     let (hi_x, hi_y) = (i64::from(die.hi.x), i64::from(die.hi.y));
@@ -749,7 +759,11 @@ fn lay_out(g: &GuideIn<'_>) -> Result<Laid, Diagnostic> {
                         .map(|c| c.len)
                         .sum();
                     let share = i128::from(free) * i128::from(k + 1) / i128::from(n + 1);
-                    floor_from(from + i64::try_from(share).unwrap_or(0) + before, g.grid, g.lo)
+                    floor_from(
+                        from + i64::try_from(share).unwrap_or(0) + before,
+                        g.grid,
+                        g.lo,
+                    )
                 }
                 Spacing::Packed => from,
                 Spacing::Pitch(p) => from + k * p,
@@ -1205,14 +1219,27 @@ pub fn plan(
                 // The pins Liberty marks as the pad; a cell without a marker has the shapes of
                 // all its pins taken (the bond side of a supply pad is then where its pins are).
                 let mut pins = marked_pins(m);
-                if pins.is_empty() {
-                    pins = m.pins.iter().map(|p| p.name.as_str()).collect();
+                let named = io.cells.bond_side.as_deref().and_then(|s| match s {
+                    "north" => Some(Side::North),
+                    "south" => Some(Side::South),
+                    "east" => Some(Side::East),
+                    "west" => Some(Side::West),
+                    _ => None,
+                });
+                let side = if pins.is_empty() && named.is_some() {
+                    // Liberty marks no pad pin: the file says on which side the cell is drawn.
+                    named
+                } else {
+                    if pins.is_empty() {
+                        pins = m.pins.iter().map(|p| p.name.as_str()).collect();
+                    }
+                    bond_side(m, &pins)
                 }
-                let side = bond_side(m, &pins).ok_or_else(|| {
+                .ok_or_else(|| {
                     Diagnostic::new(
                         codes::PAD_NO_SIDE,
                         format!(
-                            "supply pad cell {} has no bond pad side that can be told: the shapes of its {} pad pins do not lie on one side of the cell",
+                            "supply pad cell {} has no bond pad side that can be told: the shapes of its {} pad pins do not lie on one side of the cell; name the side of the drawn cell that holds the bond pad in io_cells bond_side",
                             m.name,
                             pins.len()
                         ),
@@ -1469,7 +1496,8 @@ pub fn plan(
         kind: MadeKind::SupplyPad,
     });
     plan.made = supplies.chain(others).collect();
-    plan.made.sort_by(|a, b| (a.kind, &a.name).cmp(&(b.kind, &b.name)));
+    plan.made
+        .sort_by(|a, b| (a.kind, &a.name).cmp(&(b.kind, &b.name)));
     Ok(plan)
 }
 

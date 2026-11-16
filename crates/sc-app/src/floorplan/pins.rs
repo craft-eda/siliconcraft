@@ -715,10 +715,15 @@ pub struct PinCheckOut {
     pub ports: u64,
     /// The placed and fixed pins.
     pub pins: u64,
-    /// The I/O cells checked (pads, corners and fillers); 0 without I/O rules.
+    /// The I/O cells checked (pads, corners and fillers); not given without I/O rules.
+    #[serde(skip_serializing_if = "is_zero")]
     pub io_cells: u64,
     /// The kinds with violations: the pin kinds in code order, then the I/O kinds.
     pub violations: Vec<PinViolations>,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 struct PinCheckCmd;
@@ -804,7 +809,10 @@ params = { require = "report" }
                 for e in report.iter().flat_map(sc_pins::Report::errors) {
                     ctx.env.emit(e);
                 }
-                for e in io_report.iter().flat_map(sc_floorplan::io_check::IoReport::diagnostics) {
+                for e in io_report
+                    .iter()
+                    .flat_map(sc_floorplan::io_check::IoReport::diagnostics)
+                {
                     ctx.env.emit(e);
                 }
             }
@@ -812,7 +820,10 @@ params = { require = "report" }
                 if let Some(n) = report.as_ref().and_then(sc_pins::Report::summary) {
                     ctx.env.emit(n);
                 }
-                if let Some(n) = io_report.as_ref().and_then(sc_floorplan::io_check::IoReport::summary) {
+                if let Some(n) = io_report
+                    .as_ref()
+                    .and_then(sc_floorplan::io_check::IoReport::summary)
+                {
                     ctx.env.emit(n);
                 }
             }

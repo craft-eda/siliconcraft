@@ -5,12 +5,12 @@
 //! ([`pdn`]) and [`tap::tapcells`] work the same way.
 
 pub mod codes;
+pub mod finish;
 pub mod halo;
 pub mod init;
 pub mod io_check;
 pub mod macro_place;
 pub mod pads;
-pub mod finish;
 pub mod pdn;
 pub mod ring;
 pub mod tap;

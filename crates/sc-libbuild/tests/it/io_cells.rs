@@ -168,8 +168,16 @@ fn sky130_roles_come_from_markers_that_decide_alone() {
         count(&|r| *r == Role::Ambiguous(vec![IoRole::Corner, IoRole::Filler, IoRole::Break])),
         8
     );
+    // The three analog pads: no pad pin is marked, so any cell of the ring.
     assert_eq!(
-        count(&|r| *r == Role::Ambiguous(vec![IoRole::SignalPad, IoRole::SupplyPad])),
+        count(&|r| *r
+            == Role::Ambiguous(vec![
+                IoRole::SignalPad,
+                IoRole::SupplyPad,
+                IoRole::Corner,
+                IoRole::Filler,
+                IoRole::Break,
+            ])),
         3
     );
     let (m, c) = cell(b, "sky130_ef_io__corner_pad");
@@ -191,7 +199,13 @@ fn sky130_roles_come_from_markers_that_decide_alone() {
     let (_, c) = cell(b, "sky130_ef_io__analog_pad");
     assert_eq!(
         c.role,
-        Role::Ambiguous(vec![IoRole::SignalPad, IoRole::SupplyPad])
+        Role::Ambiguous(vec![
+            IoRole::SignalPad,
+            IoRole::SupplyPad,
+            IoRole::Corner,
+            IoRole::Filler,
+            IoRole::Break,
+        ])
     );
     assert!(
         {

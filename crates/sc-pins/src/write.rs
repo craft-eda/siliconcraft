@@ -76,7 +76,10 @@ fn list(v: &[String]) -> String {
 /// point (an integer is `100.0`).
 #[must_use]
 pub fn microns(v: i64, units: i64) -> String {
-    #[allow(clippy::cast_precision_loss, reason = "positions are far below 2^53 DBU")]
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "positions are far below 2^53 DBU"
+    )]
     let x = v as f64 / units as f64;
     let text = format!("{x}");
     if text.contains('.') || text.contains('e') {
@@ -100,7 +103,10 @@ fn edge_text(e: Edge) -> &'static str {
 /// `units` is the database units per micron, `edge_len` the length of each edge of the pin
 /// boundary in DBU in the order bottom, right, top, left.
 #[must_use]
-#[allow(clippy::too_many_lines, reason = "one block for each table, in the order of the page")]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one block for each table, in the order of the page"
+)]
 pub fn write(
     rec: &PinRecord,
     units: i64,
@@ -123,7 +129,11 @@ pub fn write(
         }
         if let Some(k) = g.corner_keepout_um {
             let t = format!("{k}");
-            let _ = writeln!(s, "io_corner_keepout_um = {}", if t.contains('.') { t } else { format!("{t}.0") });
+            let _ = writeln!(
+                s,
+                "io_corner_keepout_um = {}",
+                if t.contains('.') { t } else { format!("{t}.0") }
+            );
         }
         s.push('\n');
     }
@@ -163,7 +173,11 @@ pub fn write(
             continue;
         }
         let len = edge_len[p.edge as usize];
-        let (from, to) = if p.at < len { (p.at, p.at + 1) } else { (p.at - 1, p.at) };
+        let (from, to) = if p.at < len {
+            (p.at, p.at + 1)
+        } else {
+            (p.at - 1, p.at)
+        };
         let _ = writeln!(
             s,
             "[[region]]\nports = [{}]\nedge = {}\nfrom_um = {}\nto_um = {}\n",
@@ -174,7 +188,11 @@ pub fn write(
         );
     }
     for m in &rec.rules.mirrors {
-        let _ = writeln!(s, "[[mirror]]\nports = {}\n", list(&[m.a.clone(), m.b.clone()]));
+        let _ = writeln!(
+            s,
+            "[[mirror]]\nports = {}\n",
+            list(&[m.a.clone(), m.b.clone()])
+        );
     }
     for e in &rec.rules.excluded {
         let _ = writeln!(
@@ -214,7 +232,12 @@ pub fn write(
         }
         s.push('\n');
         let c = &io.cells;
-        if c.corner.is_some() || !c.fillers.is_empty() || c.bond_pad.is_some() || c.supply.iter().any(Option::is_some) {
+        if c.corner.is_some()
+            || !c.fillers.is_empty()
+            || c.bond_pad.is_some()
+            || c.bond_side.is_some()
+            || c.supply.iter().any(Option::is_some)
+        {
             s.push_str("[io_cells]\n");
             if let Some(n) = &c.corner {
                 let _ = writeln!(s, "corner = {}", quote(n));
@@ -224,6 +247,9 @@ pub fn write(
             }
             if let Some(n) = &c.bond_pad {
                 let _ = writeln!(s, "bond_pad = {}", quote(n));
+            }
+            if let Some(n) = &c.bond_side {
+                let _ = writeln!(s, "bond_side = {}", quote(n));
             }
             for (r, n) in SupplyRole::ALL.iter().zip(&c.supply) {
                 if let Some(n) = n {
@@ -279,6 +305,9 @@ mod tests {
     #[test]
     fn strings_are_escaped() {
         assert_eq!(quote("a\"b\\c"), "\"a\\\"b\\\\c\"");
-        assert_eq!(list(&["x[0]".to_owned(), "y".to_owned()]), "[\"x[0]\", \"y\"]");
+        assert_eq!(
+            list(&["x[0]".to_owned(), "y".to_owned()]),
+            "[\"x[0]\", \"y\"]"
+        );
     }
 }

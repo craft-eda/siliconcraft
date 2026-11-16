@@ -344,6 +344,9 @@ pub const LB0105: Code = Code::note("LB0105");
 /// A `FOREIGN` orientation that is not one of the eight: north is used.
 pub const LB0106: Code = Code::error("LB0106");
 
+/// A Liberty `pg_pin` of a pad cell that the LEF macro does not draw (warning).
+pub const LB0107: Code = Code::warning("LB0107");
+
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -1208,6 +1211,16 @@ pub const CODES: &[CodeInfo] = &[
                       FW. The macro keeps its structure with north as the orientation, so the \
                       structure would be placed wrongly. Fix the LEF file. Severity: error.",
     },
+    CodeInfo {
+        code: LB0107,
+        summary: "pg_pin of a pad cell without a LEF pin",
+        explanation: "A cell with `pad_cell : true` has a `pg_pin` and the LEF macro has no \
+                      pin of that name with `USE POWER` or `USE GROUND`. The Liberty files of \
+                      pad cells list the supplies of the whole ring, and the LEF macro draws \
+                      only some of them; the file is read as it is and the `pg_pin` has no \
+                      shape. The message names the pin and the cell. For any other cell it is \
+                      `LB0042`. Severity: warning.",
+    },
 ];
 
 #[cfg(test)]
@@ -1223,9 +1236,9 @@ mod tests {
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        // LB0001 to LB0106 with no gap.
-        assert_eq!(CODES.len(), 106);
-        for n in 1..=106 {
+        // LB0001 to LB0107 with no gap.
+        assert_eq!(CODES.len(), 107);
+        for n in 1..=107 {
             assert!(
                 seen.contains(&format!("LB{n:04}")),
                 "LB{n:04} not registered"

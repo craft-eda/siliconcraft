@@ -1,0 +1,37 @@
+[io]
+offset_um = 0.0
+
+[io_cells]
+corner = "sg13g2_Corner"
+fillers = ["sg13g2_Filler10000", "sg13g2_Filler4000", "sg13g2_Filler2000", "sg13g2_Filler1000", "sg13g2_Filler400", "sg13g2_Filler200"]
+core_power = "sg13g2_IOPadVdd"
+core_ground = "sg13g2_IOPadVss"
+
+[io_supply_nets]
+core_power = "VDD"
+core_ground = "VSS"
+
+[[io_group]]
+name = "inputs"
+guide = "bottom"
+ports = ["clk", "d"]
+ordered = true
+spacing = "packed"
+from_um = 100.0
+
+[[io_pad]]
+port = "q"
+guide = "right"
+at_um = 200.0
+
+[[io_supply]]
+name = "vdd0"
+role = "core_power"
+guide = "bottom"
+after = "d"
+
+[[io_supply]]
+name = "vss0"
+role = "core_ground"
+guide = "bottom"
+after = "vdd0"

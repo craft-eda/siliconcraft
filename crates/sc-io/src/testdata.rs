@@ -51,6 +51,19 @@ pub fn sky130_io() -> PathBuf {
     }
 }
 
+/// The directory of the `OpenROAD` pad test `skywater130_coyote_tc` (`nix/openroad-pad-test.nix`):
+/// `coyote_tc.tcl`, the golden `coyote_tc.defok`, `coyote_tc.v`, `lef/*.lef`, `lib/*.lib` and
+/// `sky130hs.tlef`.
+///
+/// Panics when `SC_OPENROAD_PAD_TEST` is not set.
+#[must_use]
+pub fn openroad_pad_test() -> PathBuf {
+    match std::env::var_os("SC_OPENROAD_PAD_TEST") {
+        Some(p) => PathBuf::from(p),
+        None => panic!("SC_OPENROAD_PAD_TEST is not set; run inside nix develop"),
+    }
+}
+
 /// The directory of the IHP sg13g2 I/O cells (`nix/ihp-io.nix`): the technology LEF,
 /// `sg13g2_io.lef`, `bondpad_70x70.lef` and the six `sg13g2_io_*.lib` files.
 ///

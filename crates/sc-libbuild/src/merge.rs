@@ -6,7 +6,7 @@ use sc_api::diag::Diagnostic;
 use sc_io::lef::{Lef, Macro};
 use sc_io::liberty::{Cell, Library};
 
-use crate::codes::{LB0003, LB0004, LB0005, LB0012, LB0038, LB0042};
+use crate::codes::{LB0003, LB0004, LB0005, LB0012, LB0038, LB0042, LB0107};
 use crate::ctx::Ctx;
 
 fn is_power(use_: Option<&str>) -> bool {
@@ -31,8 +31,8 @@ fn lef_direction(p: &sc_io::lef::Pin) -> Option<&'static str> {
 ///
 /// Reports `LB0003` (cell without macro), `LB0004` (signal pin on one side only), `LB0005`
 /// (duplicate Liberty cell), `LB0012` (LEF-only macros, folded), `LB0038` (the LEF
-/// `DIRECTION` and the Liberty `direction` of a pin disagree) and `LB0042` (a `pg_pin` without
-/// a LEF `POWER` or `GROUND` pin). Liberty pins with `direction : internal` are left out.
+/// `DIRECTION` and the Liberty `direction` of a pin disagree), `LB0042` (a `pg_pin` without
+/// a LEF `POWER` or `GROUND` pin) and `LB0107` (the same for a `pad_cell`, a warning). Liberty pins with `direction : internal` are left out.
 /// `libs` are the Liberty files of one build in order: a cell in two of them is `LB0005`, and a
 /// macro is LEF-only when no file has its cell.
 pub(crate) fn check(libs: &[(&str, &Library)], lefs: &[(&str, &Lef)], ctx: &mut Ctx) {
@@ -160,7 +160,7 @@ fn pins(cell: &Cell, lib_file: &str, m: &Macro, lef_file: &str, ctx: &mut Ctx) {
         if !lef_power.contains(g.name.as_str()) {
             ctx.push(
                 Diagnostic::new(
-                    LB0042,
+                    if cell.pad_cell { LB0107 } else { LB0042 },
                     format!(
                         "pg_pin `{}` of `{}` has no LEF POWER or GROUND pin",
                         g.name, cell.name
@@ -307,6 +307,20 @@ mod tests {
             BUF_LEF,
         );
         assert_eq!(codes(&d), ["LB0042"]);
+    }
+
+    #[test]
+    fn pg_pin_of_a_pad_cell_without_lef_pin_is_a_warning() {
+        let d = run(
+            "cell (buf) { pad_cell : true; pg_pin (VGND) { pg_type : primary_ground; } pin (A) { direction : input; } pin (X) { direction : output; } }",
+            BUF_LEF,
+        );
+        assert_eq!(codes(&d), ["LB0107"]);
+        assert!(
+            d[0].message.contains("pg_pin `VGND` of `buf`"),
+            "{}",
+            d[0].message
+        );
     }
 
     #[test]

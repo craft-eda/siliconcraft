@@ -34,7 +34,10 @@ use crate::ring::{Kind, PREFIXES, Ring, collect, complete, outer_ok, overlap, po
 
 /// What `floorplan.finish_io` is asked to do.
 #[derive(Debug, Clone, Copy)]
-#[allow(clippy::struct_excessive_bools, reason = "the four switches of the command")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the four switches of the command"
+)]
 pub struct Options {
     /// Fill each guide that has pads, from corner to corner.
     pub fill: bool,
@@ -172,7 +175,10 @@ fn turned(side: Side, o: Orient) -> Side {
 
 /// The two sides on which a drawn corner cell abuts: from its LEF corner subclass (a corner at
 /// the lower left abuts east and north), else the sides whose edges carry pin shapes.
-#[allow(clippy::many_single_char_names, reason = "the cell size and the side bits")]
+#[allow(
+    clippy::many_single_char_names,
+    reason = "the cell size and the side bits"
+)]
 fn abut_sides(m: &Master) -> Result<[Side; 2], String> {
     use sc_db::library::io::ClassSub::{
         EndcapBottomLeft, EndcapBottomRight, EndcapTopLeft, EndcapTopRight,
@@ -184,36 +190,34 @@ fn abut_sides(m: &Master) -> Result<[Side; 2], String> {
         Some(EndcapTopRight) => return Ok([Side::West, Side::South]),
         _ => {}
     }
+    // The two sides whose edges carry the most pin shapes: a ring pin runs along the edge on
+    // which the corner abuts its neighbour, and a few shapes of the turn reach the others.
     let (w, h) = (m.size.x, m.size.y);
-    let mut found: BTreeSet<u8> = BTreeSet::new();
+    let mut count = [0_u32; 4];
     for s in m.pins.iter().flat_map(|p| &p.shapes) {
         let r = s.rect;
-        if r.lo.x == 0 {
-            found.insert(0);
-        }
-        if r.hi.x == w {
-            found.insert(1);
-        }
-        if r.lo.y == 0 {
-            found.insert(2);
-        }
-        if r.hi.y == h {
-            found.insert(3);
+        for (k, touches) in [r.lo.x == 0, r.hi.x == w, r.lo.y == 0, r.hi.y == h]
+            .into_iter()
+            .enumerate()
+        {
+            count[k] += u32::from(touches);
         }
     }
-    let sides = |v: &BTreeSet<u8>| -> Vec<&'static str> {
-        v.iter()
-            .map(|b| ["west", "east", "south", "north"][usize::from(*b)])
-            .collect()
-    };
-    let as_side = |b: u8| [Side::West, Side::East, Side::South, Side::North][usize::from(b)];
-    let v: Vec<u8> = found.iter().copied().collect();
-    match v[..] {
-        [a, b] if (a < 2) != (b < 2) => Ok([as_side(a), as_side(b)]),
-        _ => Err(format!(
-            "it has no corner subclass and its pin shapes touch the {} edges",
-            sides(&found).join(", ")
-        )),
+    let name = ["west", "east", "south", "north"];
+    let as_side = |k: usize| [Side::West, Side::East, Side::South, Side::North][k];
+    let mut order: Vec<usize> = (0..4).collect();
+    order.sort_by_key(|&k| (std::cmp::Reverse(count[k]), k));
+    let (a, b, c) = (order[0], order[1], order[2]);
+    if (a < 2) != (b < 2) && count[b] > count[c] {
+        Ok([as_side(a), as_side(b)])
+    } else {
+        Err(format!(
+            "it has no corner subclass and the pin shapes on its edges ({}) do not single out two adjacent sides",
+            (0..4)
+                .map(|k| format!("{} {}", name[k], count[k]))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
     }
 }
 
@@ -354,7 +358,11 @@ pub fn role_pins(
 }
 
 /// The nets of the top module with the given names, in one parallel pass.
-pub(crate) fn find_nets(d: &Design, top: ModuleId, wanted: &BTreeSet<&str>) -> BTreeMap<String, NetId> {
+pub(crate) fn find_nets(
+    d: &Design,
+    top: ModuleId,
+    wanted: &BTreeSet<&str>,
+) -> BTreeMap<String, NetId> {
     let hits: Vec<(String, NetId)> = (0..d.nets.len())
         .into_par_iter()
         .filter(|&i| *d.nets.alive.get(i) && *d.nets.parent.get(i) == top)
@@ -417,7 +425,10 @@ fn fill_lane(lane: &Lane<'_>, widths: &[i64]) -> Filled {
     clippy::too_many_lines,
     reason = "the steps in order: forget, check, corners, fill, bond pads, terminals, connect"
 )]
-#[allow(clippy::many_single_char_names, reason = "box corners and loop indexes")]
+#[allow(
+    clippy::many_single_char_names,
+    reason = "box corners and loop indexes"
+)]
 pub fn plan(
     d: &Design,
     libs: &LibSet,
@@ -478,7 +489,10 @@ pub fn plan(
             let sides = abut_sides(m).map_err(|why| {
                 Diagnostic::new(
                     codes::IO_CORNER_SIDES,
-                    format!("the sides on which the corner cell {} abuts cannot be told: {why}", m.name),
+                    format!(
+                        "the sides on which the corner cell {} abuts cannot be told: {why}",
+                        m.name
+                    ),
                 )
             })?;
             let id = cell_id(libs, lib, master);
@@ -567,7 +581,10 @@ pub fn plan(
             ));
         }
         for &(lib, master) in &found {
-            filler_cells.push((cell_id(libs, lib, master), size_of(&lib_refs[lib].masters[master])));
+            filler_cells.push((
+                cell_id(libs, lib, master),
+                size_of(&lib_refs[lib].masters[master]),
+            ));
         }
         let results: Vec<Filled> = lanes
             .par_iter()
@@ -664,7 +681,10 @@ pub fn plan(
             )
         };
         let (pad_layer, pad_rect) = pin_shape(m, &pp.outer, at, c.orient).ok_or_else(|| {
-            no_shape(&format!("the pad pin {} of cell {} has no shape", pp.outer, m.name))
+            no_shape(&format!(
+                "the pad pin {} of cell {} has no shape",
+                pp.outer, m.name
+            ))
         })?;
         let (layer, rect, cell_name) = if let Some((id, lib, master)) = bond {
             let bm = &lib_refs[lib].masters[master];
@@ -737,7 +757,10 @@ pub fn plan(
     // The nets of the bond pads' pins: the net of the outer pin of the pad.
     let mut connects: Vec<Connect> = Vec::new();
     for c in ring.pads.iter().filter(|c| c.kind == Kind::Signal) {
-        let name = format!("io_bond_{}", d.name(*d.insts.name.get(by_port[c.name.as_str()].inst.raw())));
+        let name = format!(
+            "io_bond_{}",
+            d.name(*d.insts.name.get(by_port[c.name.as_str()].inst.raw()))
+        );
         if let Some((idx, pin)) = bond_of.get(&name) {
             let pp = by_port[c.name.as_str()];
             let net = d.pins_of(pp.inst).into_iter().find_map(|p| {
@@ -791,7 +814,13 @@ pub fn plan(
     for &(guide, pos, i) in &fills {
         let (_, size) = filler_cells[i];
         let (_, sw) = orient_for(Side::North, guide);
-        boxes.push(box_of(guide, die, io.offset, pos, along_depth(guide, size, sw)));
+        boxes.push(box_of(
+            guide,
+            die,
+            io.offset,
+            pos,
+            along_depth(guide, size, sw),
+        ));
     }
     let labels = crate::ring::runs(&boxes);
     plan.runs = labels.iter().enumerate().filter(|(i, l)| *i == **l).count();
@@ -875,7 +904,10 @@ fn supply_connections(
         let Some(n) = io.net(*role) else {
             return Err(Diagnostic::new(
                 sc_pins::codes::IO_NO_SUPPLY_NET,
-                format!("the supply role {} has a pad and io_supply_nets gives it no net", role.key()),
+                format!(
+                    "the supply role {} has a pad and io_supply_nets gives it no net",
+                    role.key()
+                ),
             ));
         };
         net_names.insert(*role, n);
