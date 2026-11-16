@@ -582,3 +582,28 @@ pulp = "snitch_cluster.minimal"
 top = "snitch_cluster_wrapper"
 target_ps = 43000
 blackbox = ["tc_sram_blackbox$*"]
+
+[design."cvfpu.fp32_fma"]
+library = "sky130_hd"
+pulp = "cvfpu.fp32_fma"
+top = "cvfpu_fp32_fma_synth"
+target_ps = 28000
+
+[design."serial_link.default"]
+library = "sky130_hd"
+pulp = "serial_link.default"
+top = "serial_link_synth"
+target_ps = 4800
+
+[design."spi_host.default"]
+library = "sky130_hd"
+pulp = "spi_host.default"
+top = "spi_host_synth"
+target_ps = 11000
+
+[design."cva6.default"]
+library = "sky130_hd"
+pulp = "cva6.default"
+top = "cva6"
+target_ps = 31000
+blackbox = ["tc_sram_blackbox$*"]
