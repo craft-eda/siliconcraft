@@ -24,6 +24,7 @@ mod popup;
 mod probe;
 #[cfg(test)]
 mod props;
+mod runframe;
 mod sgr;
 mod shimmer;
 mod terminal;

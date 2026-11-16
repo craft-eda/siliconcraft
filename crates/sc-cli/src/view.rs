@@ -36,10 +36,6 @@ pub const MAX_TEXT: usize = 400;
 pub const MAX_PHASES: usize = 200;
 /// The most metric names remembered for one step.
 pub const MAX_METRICS: usize = 1_000;
-/// The iteration rows kept in the live area.
-pub const MAX_ITERS: usize = 8;
-/// The most metrics in one iteration row.
-pub const MAX_ITER_VALUES: usize = 64;
 /// The deepest phase path kept; deeper paths are cut to this depth.
 pub const MAX_PHASE_DEPTH: usize = 8;
 /// The most ended steps remembered, so a late live event cannot restart one.
@@ -115,15 +111,6 @@ pub struct PhaseRow {
     pub elapsed_ms: Option<u64>,
 }
 
-/// The metrics of one iteration.
-#[derive(Debug, Clone, PartialEq)]
-pub struct IterRow {
-    /// The iteration.
-    pub iter: u32,
-    /// The metrics recorded for it, in the order they came.
-    pub values: Vec<(String, f64)>,
-}
-
 /// Progress in a named unit (`12 / 40 modules`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NamedProgress {
@@ -157,8 +144,6 @@ pub struct RunningStep {
     pub began_ms: u64,
     /// The phases: those of the meta first (pending), others as they open.
     pub phases: Vec<PhaseRow>,
-    /// The last [`MAX_ITERS`] iterations.
-    pub iterations: VecDeque<IterRow>,
     /// The progress of the running phase in the unit its command names, if it reported any.
     /// Work units of the job are never shown.
     pub progress: Option<NamedProgress>,
@@ -247,6 +232,8 @@ pub struct View {
     open_phases: Vec<u64>,
     /// Kinds of loop rows beyond `sc_api::progress::KINDS`.
     kinds: Vec<&'static Kind>,
+    /// The threads of the run, once the header said.
+    threads: Option<u32>,
 }
 
 fn clip(s: &str) -> String {
@@ -289,6 +276,7 @@ impl View {
             spans: BTreeMap::new(),
             open_phases: Vec::new(),
             kinds: Vec::new(),
+            threads: None,
         }
     }
 
@@ -311,11 +299,18 @@ impl View {
 
     /// Adds the header row.
     pub fn header(&mut self, build: &str, run_dir: &str, threads: u32) {
+        self.threads = Some(threads);
         self.push_row(HistoryItem::Header {
             build: clip(build),
             run_dir: clip(run_dir),
             threads,
         });
+    }
+
+    /// The threads of the run, when the header gave them (`sc watch` has no header).
+    #[must_use]
+    pub fn threads(&self) -> Option<u32> {
+        self.threads
     }
 
     /// Sets the number of steps expected, for `k/n`.
@@ -442,26 +437,6 @@ impl View {
                     .is_some_and(|mt| mt.summary.contains(&name));
                 if st.metrics.len() < MAX_METRICS || listed || st.metrics.contains_key(&name) {
                     st.metrics.insert(name.clone(), m.value);
-                }
-                if let (Some(iter), Some(r)) = (m.iter, &mut self.running) {
-                    match r.iterations.back_mut() {
-                        Some(row) if row.iter == iter => {
-                            if let Some(v) = row.values.iter_mut().find(|(n, _)| *n == name) {
-                                v.1 = m.value;
-                            } else if row.values.len() < MAX_ITER_VALUES {
-                                row.values.push((name, m.value));
-                            }
-                        }
-                        _ => {
-                            if r.iterations.len() == MAX_ITERS {
-                                r.iterations.pop_front();
-                            }
-                            r.iterations.push_back(IterRow {
-                                iter,
-                                values: vec![(name, m.value)],
-                            });
-                        }
-                    }
                 }
                 self.refresh_status(t_ms);
             }
@@ -750,7 +725,6 @@ impl View {
             command,
             began_ms: t_ms,
             phases,
-            iterations: VecDeque::new(),
             progress: None,
             phases_dropped: 0,
             units: Vec::new(),
@@ -1340,25 +1314,6 @@ mod tests {
     }
 
     #[test]
-    fn iterations_keep_the_last_eight() {
-        let mut v = view();
-        v.live(&lbegin("s1"), 0);
-        for i in 0..20 {
-            v.live(&metric("s1", Some(i), "hpwl", f64::from(i)), 1);
-            v.live(&metric("s1", Some(i), "overflow", 0.5), 1);
-        }
-        let it = &v.running().unwrap().iterations;
-        assert_eq!(it.len(), MAX_ITERS);
-        assert_eq!(it.front().unwrap().iter, 12);
-        assert_eq!(it.back().unwrap().iter, 19);
-        assert_eq!(
-            it.back().unwrap().values.len(),
-            2,
-            "metrics group by iteration"
-        );
-    }
-
-    #[test]
     fn record_only_input_still_builds_results() {
         let mut v = view();
         v.record(&begin("s1"), 0);
@@ -1502,14 +1457,12 @@ mod tests {
     }
 
     #[test]
-    fn iteration_rows_and_metric_names_are_capped() {
+    fn metric_names_are_capped() {
         let mut v = view();
         v.live(&lbegin("s1"), 0);
         for i in 0..(MAX_METRICS + 500) {
             v.live(&metric("s1", Some(0), &format!("n{i}"), 1.0), 1);
         }
-        let row = v.running().unwrap().iterations.back().unwrap();
-        assert_eq!(row.values.len(), MAX_ITER_VALUES);
         // A listed summary metric is accepted after the cap.
         v.live(&metric("s1", None, "hpwl", 5.0), 2);
         assert_eq!(v.status().values, [("hpwl".to_owned(), 5.0)]);
@@ -1791,5 +1744,13 @@ mod tests {
         v.record(&end("s1"), 3);
         v.live(&lbegin("s2"), 4);
         assert_eq!(v.running().unwrap().loops.all().len(), 0);
+    }
+
+    #[test]
+    fn the_threads_come_from_the_header() {
+        let mut v = view();
+        assert_eq!(v.threads(), None, "sc watch has no header");
+        v.header("b", "dir", 6);
+        assert_eq!(v.threads(), Some(6));
     }
 }

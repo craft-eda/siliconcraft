@@ -317,7 +317,7 @@ fn event_loop(
         if !items.is_empty() {
             term.insert_history(&lines_of(&items, width, &mut snippets))?;
         }
-        term.set_viewport_height(live_height(&f.view) + 1);
+        term.set_viewport_height(live_height(&f.view, width) + 1);
         let now = f.view_time(clock.elapsed_ms());
         let view = &f.view;
         term.draw(|frame| {

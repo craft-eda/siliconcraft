@@ -1,5 +1,49 @@
 //! A tiny terminal emulator for the tests: cursor moves, clears, scroll regions, reverse
-//! index and a scrollback. It knows only the sequences the inline terminal writes.
+//! index and a scrollback. It knows only the sequences the inline terminal writes. Also the
+//! helpers of the drawing tests: render into a buffer, read its text, compare a snapshot.
+
+use std::path::PathBuf;
+
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+
+use super::terminal::Frame;
+
+/// Draws into an empty buffer of `area`.
+pub(super) fn render(area: Rect, draw: impl FnOnce(&mut Frame)) -> Buffer {
+    let mut buf = Buffer::empty(area);
+    draw(&mut Frame::new(area, &mut buf));
+    buf
+}
+
+/// The text of `buf`, one line per row, trailing spaces cut.
+pub(super) fn text(buf: &Buffer) -> String {
+    let a = buf.area;
+    (0..a.height)
+        .map(|y| {
+            let row: String = (0..a.width)
+                .map(|x| buf[(a.x + x, a.y + y)].symbol().to_owned())
+                .collect();
+            row.trim_end().to_owned()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n"
+}
+
+/// Compares `got` with `snapshots/NAME.txt`. `SC_BLESS=1` writes the file.
+pub(super) fn snap(name: &str, got: &str) {
+    let path = PathBuf::from(crate::manifest_dir())
+        .join("src/tui/snapshots")
+        .join(format!("{name}.txt"));
+    if std::env::var("SC_BLESS").is_ok_and(|v| v == "1") {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, got).unwrap();
+    }
+    let want = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("no snapshot {}: {e}", path.display()));
+    assert_eq!(got, want, "snapshot {name}");
+}
 
 pub(super) struct Screen {
     w: usize,

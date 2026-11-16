@@ -457,7 +457,7 @@ fn note(app: &App) -> Option<String> {
 
 /// The rows the pinned area wants at `width`.
 pub(crate) fn app_height(app: &App, width: u16) -> u16 {
-    let mut h = live_height(&app.view);
+    let mut h = live_height(&app.view, width);
     if app.show_trace && app.trace.is_some() {
         h += TRACE_ROWS;
     }
@@ -489,7 +489,7 @@ pub(crate) fn draw_app(f: &mut Frame, app: &App, now_ms: u64) {
     let status = composer.is_none().then(|| take(1));
     let notice = note(app).map(|t| (t, take(1)));
     let trace = (app.show_trace && app.trace.is_some()).then(|| take(TRACE_ROWS));
-    let live = take(live_height(&app.view));
+    let live = take(live_height(&app.view, area.width));
     draw_live(f, live, &app.view, now_ms, app.motion);
     if let (Some(t), Some(r)) = (&app.trace, trace) {
         t.draw(f, r);

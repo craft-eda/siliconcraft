@@ -28,7 +28,14 @@ tracy-alloc = ["tracy"]
 # Syntax colours for the source row of RTL snippets, from tree-sitter and its grammar of
 # SystemVerilog (C code). Not a default feature: it adds a C grammar to the build.
 highlight = ["dep:streaming-iterator", "dep:tree-sitter", "dep:tree-sitter-systemverilog"]
-tui = ["dep:crossterm", "dep:ratatui", "dep:ratatui-textarea", "dep:rustix", "dep:tempfile"]
+tui = [
+  "dep:crossterm",
+  "dep:ratatui",
+  "dep:ratatui-textarea",
+  "dep:rustix",
+  "dep:sc-core",
+  "dep:tempfile",
+]
 
 [dependencies]
 annotate-snippets = "0.12.18"
@@ -45,6 +52,7 @@ ratatui-textarea = { version = "0.9.3", default-features = false, features = [
 ], optional = true }
 sc-api = { path = "../sc-api", features = ["command_line"] }
 sc-app = { path = "../sc-app" }
+sc-core = { path = "../sc-core", optional = true }
 sc-db = { path = "../sc-db" }
 sc-mmap = { path = "../sc-mmap" }
 sc-server = { path = "../sc-server" }

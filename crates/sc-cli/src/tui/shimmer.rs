@@ -14,7 +14,7 @@
 //
 // Modified for SiliconCraft.
 
-//! The shimmer of the running phase and the animated dot, adapted from Codex `shimmer.rs`
+//! The shimmer of the running phase and the blinking dot, adapted from Codex `shimmer.rs`
 //! and `motion.rs`. The time comes in as milliseconds, so the output is a pure function of
 //! its arguments. The terminal colours are not queried: the band moves from a mid grey to
 //! white with true colour, else it is a dim, plain and bold step.
@@ -26,7 +26,7 @@ use ratatui::text::Span;
 const SWEEP_MS: u64 = 2_000;
 const PADDING: usize = 10;
 const BAND_HALF_WIDTH: f32 = 5.0;
-/// The period of the blink without true colour, in milliseconds.
+/// The period of the blink, in milliseconds.
 const BLINK_MS: u64 = 600;
 
 /// Whether the environment advertises true colour (`COLORTERM`).
@@ -94,26 +94,15 @@ pub fn shimmer_spans(text: &str, now_ms: u64, truecolor: bool) -> Vec<Span<'stat
         .collect()
 }
 
-/// The dot of the running phase: shimmering with true colour, else blinking between `•` and
-/// a dim `◦`.
+/// The dot of the running phase when the screen may move: a yellow `•` that blinks to a dim
+/// `◦`.
 #[must_use]
-pub fn animated_dot(now_ms: u64, truecolor: bool) -> Span<'static> {
-    if truecolor {
-        shimmer_spans("\u{2022}", now_ms, true)
-            .into_iter()
-            .next()
-            .unwrap_or_else(|| Span::raw("\u{2022}"))
-    } else if (now_ms / BLINK_MS).is_multiple_of(2) {
-        Span::raw("\u{2022}")
+pub fn blink_dot(now_ms: u64) -> Span<'static> {
+    if (now_ms / BLINK_MS).is_multiple_of(2) {
+        Span::styled("\u{2022}", Style::default().fg(Color::Yellow))
     } else {
         Span::styled("\u{25e6}", Style::default().add_modifier(Modifier::DIM))
     }
-}
-
-/// The dot when motion is reduced.
-#[must_use]
-pub fn static_dot() -> Span<'static> {
-    Span::styled("\u{2022}", Style::default().add_modifier(Modifier::DIM))
 }
 
 #[cfg(test)]
@@ -134,10 +123,11 @@ mod tests {
     }
 
     #[test]
-    fn dot_blinks_without_true_colour() {
-        assert_eq!(animated_dot(0, false).content, "\u{2022}");
-        assert_eq!(animated_dot(700, false).content, "\u{25e6}");
-        assert_eq!(animated_dot(1_300, false).content, "\u{2022}");
+    fn dot_blinks_between_yellow_and_dim() {
+        assert_eq!(blink_dot(0).content, "\u{2022}");
+        assert_eq!(blink_dot(0).style.fg, Some(Color::Yellow));
+        assert_eq!(blink_dot(700).content, "\u{25e6}");
+        assert_eq!(blink_dot(1_300).content, "\u{2022}");
     }
 
     #[test]
