@@ -590,8 +590,9 @@ fn docs_changed(wt: &Git, base: &str, docs: DocsInputs<'_>) -> Result<bool> {
 }
 
 /// Amends the head commit with `[skip ci]` (or, when `skip_ci` is false, with the `Local-CI`
-/// trailer for `head_tree`: the GitHub run then only publishes the docs) and pushes it. CI passed on exactly this tree and the
-/// push fast-forwards an unchanged main, so the message may say so; the amend keeps the tree.
+/// trailer for `head_tree`: the GitHub run then only publishes the docs) and pushes it. CI
+/// passed on exactly this tree and the push fast-forwards an unchanged main, so the message may
+/// say so; the amend keeps the tree.
 /// Returns `false` when `origin/main` moved (the caller rebuilds the stack).
 fn publish(wt: &Git, base: &str, head_tree: &str, skip_ci: bool) -> Result<bool> {
     wt.out(&["fetch", "-q", "origin"])?;
@@ -902,6 +903,9 @@ mod tests {
             log.starts_with("feat: three [skip ci]\nfeat: two\nfeat: one\nbase"),
             "{log}"
         );
+        // The `[skip ci]` path writes no trailer.
+        let body = git(&f.remote, &["log", "-1", "--format=%B", "main"]);
+        assert!(!body.contains("Local-CI"), "{body}");
         // The clean main checkout followed.
         let head = git(&f.remote, &["rev-parse", "main"]);
         assert_eq!(git(&f.work, &["rev-parse", "HEAD"]), head);
@@ -952,6 +956,24 @@ mod tests {
         assert!(r.skip_ci);
         let log = f.remote_log();
         assert!(log.contains("feat: one") && log.contains("feat: two") && !log.contains("bad"));
+    }
+
+    #[test]
+    fn a_failed_ci_run_leaves_no_trailer_and_pushes_nothing() {
+        let f = fixture();
+        f.branch("page", "docs/page.md", "text\n");
+        let r = merge(
+            &f.opts(&["page"], false),
+            &mut |_| Ok(false),
+            &mut |_, files| Ok(files.iter().any(|p| p.starts_with("docs/"))),
+        )
+        .unwrap();
+        assert!(r.landed.is_empty() && r.pushed.is_none());
+        assert_eq!(f.remote_log(), "base");
+        let wt = f.root.join("mwt");
+        let body = git(&wt, &["log", "-1", "--format=%B"]);
+        assert!(!body.contains("Local-CI"), "{body}");
+        assert!(local_ci::run(&f.remote, "main").is_err());
     }
 
     #[test]

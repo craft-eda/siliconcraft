@@ -171,15 +171,28 @@ mod tests {
                 .contains("no Local-CI")
         );
         // In the subject paragraph or in the middle of the text: not a trailer.
-        assert!(verify(&format!("{KEY}: {T}\n"), T).is_err());
-        assert!(verify(&format!("fix: x\n\n{KEY}: {T}\n\nmore text\n"), T).is_err());
-        assert!(verify(&format!("fix: x\n\ntext {KEY}: {T}\n"), T).is_err());
+        let none = |m: String| verify(&m, T).unwrap_err();
+        assert!(none(format!("{KEY}: {T}\n")).contains("no Local-CI"));
+        assert!(none(format!("fix: x\n\n{KEY}: {T}\n\nmore text\n")).contains("no Local-CI"));
+        assert!(none(format!("fix: x\n\ntext {KEY}: {T}\n")).contains("no Local-CI"));
         // Malformed values.
         for bad in ["", "abc", "XYZ", &T.to_uppercase(), &format!("{T}0")] {
             let m = format!("fix: x\n\n{KEY}: {bad}\n");
-            assert!(verify(&m, T).is_err(), "{bad:?}");
+            let e = verify(&m, T).unwrap_err();
+            assert!(
+                e.contains("is not a tree hash") || e.contains("no Local-CI"),
+                "{bad:?}: {e}"
+            );
         }
-        assert!(verify(&format!("fix: x\n\n{KEY}:{T}\n"), T).is_err());
+        for bad in ["abc", "XYZ", T.to_uppercase().as_str()] {
+            let m = format!("fix: x\n\n{KEY}: {bad}\n");
+            assert!(
+                verify(&m, T).unwrap_err().contains("is not a tree hash"),
+                "{bad:?}"
+            );
+        }
+        let e = verify(&format!("fix: x\n\n{KEY}:{T}\n"), T).unwrap_err();
+        assert!(e.contains("no Local-CI"), "{e}");
         // Two trailers.
         let two = format!("fix: x\n\n{KEY}: {T}\n{KEY}: {T}\n");
         assert!(verify(&two, T).unwrap_err().contains("more than one"));

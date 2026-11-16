@@ -45,10 +45,11 @@ jobs:
       # A push to main whose head commit carries `Local-CI: <tree>` for its own tree was checked
       # by `cargo xtask merge` on exactly this tree (`cargo xtask local-ci`). Anything else (a
       # direct push, a cherry-pick, a hand edit, a pull request, a manual run) is checked here.
-      # A failure of this step, also of building xtask, means "not checked".
+      # A failure of the command, also of building xtask, means "not checked"; the step itself
+      # does not fail.
       - id: local
         if: github.event_name == 'push'
-        run: if nix develop -c cargo xtask local-ci; then echo checked=true; else echo checked=false; fi >> "$GITHUB_OUTPUT"
+        run: if nix develop -c cargo xtask local-ci; then echo checked=true >> "$GITHUB_OUTPUT"; else echo checked=false >> "$GITHUB_OUTPUT"; fi
       # The base is the previous main commit (push) or the pull request base. Without one
       # (a manual run, a new branch with an all-zero `before`), the base is the merge base
       # with origin/main, and a missing base gives the full run.
