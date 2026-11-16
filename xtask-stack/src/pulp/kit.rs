@@ -303,7 +303,7 @@ impl TapKit {
         };
         let cells: Result<Vec<String>, String> = cells.iter().map(file).collect();
         Ok(serde_json::json!({
-            "out": "out/design.gds.gz",
+            "out": format!("out/{}", super::pnr::KEPT_GDS),
             "layer_map": file(map)?,
             "cells": cells?,
         }))

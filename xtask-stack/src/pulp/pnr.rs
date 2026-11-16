@@ -607,6 +607,18 @@ pub(crate) const KEPT_ROUTE_MAP: &str = "groute-map.tsv";
 pub(crate) const KEPT_ROUTED_DEF: &str = "routed.def";
 /// The floorplan settings the run used ([`FloorplanRecord`] as JSON), kept beside the netlist.
 pub(crate) const KEPT_FLOORPLAN: &str = "floorplan.json";
+/// The stream the flow wrote (`io.write_gds`, the last step of a routed flow), kept beside the
+/// routed DEF so that `bench upload` carries it.
+pub(crate) const KEPT_GDS: &str = "design.gds.gz";
+/// The files of `<kept run>/out/` copied to the variant folder before `clean_kept` deletes `out/`.
+pub(crate) const KEPT_OUTPUTS: [&str; 6] = [
+    KEPT_NETLIST,
+    KEPT_DEF,
+    KEPT_GUIDES,
+    KEPT_ROUTE_MAP,
+    KEPT_ROUTED_DEF,
+    KEPT_GDS,
+];
 
 /// The utilisation of `floorplan.init`. There is no published default for utilisation, aspect
 /// ratio or core margin (`crates/sc-app/src/floorplan.rs`); this is the value already used for
@@ -2504,13 +2516,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         .flatten();
     let kept = outcomes.len() - 1;
     let kept_step = outcomes[kept].last_ok.clone();
-    for name in [
-        KEPT_NETLIST,
-        KEPT_DEF,
-        KEPT_GUIDES,
-        KEPT_ROUTE_MAP,
-        KEPT_ROUTED_DEF,
-    ] {
+    for name in KEPT_OUTPUTS {
         if let Err(e) = keep_output(&dirs[kept].1, &work, name) {
             println!("{}: cannot keep {name}: {e}", v.id);
         }
@@ -5290,6 +5296,21 @@ mod tests {
             checkpoint_mismatch(&steps(true, true), &a, &b),
             Some("detailed".to_owned())
         );
+    }
+
+    #[test]
+    fn the_stream_survives_the_clean_of_the_kept_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (run, work) = (tmp.path().join("run"), tmp.path().join("work"));
+        std::fs::create_dir_all(run.join("out")).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(run.join("out").join(KEPT_GDS), "gds").unwrap();
+        for name in KEPT_OUTPUTS {
+            keep_output(&run, &work, name).unwrap();
+        }
+        clean_kept(&run, &[]);
+        assert!(!run.join("out").exists());
+        assert_eq!(std::fs::read_to_string(work.join(KEPT_GDS)).unwrap(), "gds");
     }
 
     #[test]
