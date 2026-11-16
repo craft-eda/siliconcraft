@@ -318,22 +318,36 @@ pub(crate) fn design_totals(netlist: &str, cells: &LibCells) -> Result<Totals> {
     let [top] = tops[..] else {
         bail!("the netlist has {} top modules: {tops:?}", tops.len());
     };
-    // Instances of the top, then of the modules below it, each module once with its count.
+    // The modules below the top in topological order (callers before callees, by an explicit
+    // depth-first walk and its reverse post-order), so that the count of a module is complete
+    // before its callees are counted from it.
+    let mut state: BTreeMap<&str, u8> = BTreeMap::new();
+    let mut post: Vec<&str> = Vec::new();
+    let mut stack: Vec<(&str, Vec<&str>)> = vec![(top, children[top].keys().copied().collect())];
+    state.insert(top, 1);
+    while let Some((m, kids)) = stack.last_mut() {
+        if let Some(kid) = kids.pop() {
+            match state.get(kid) {
+                None => {
+                    state.insert(kid, 1);
+                    let next: Vec<&str> = children[kid].keys().copied().collect();
+                    stack.push((kid, next));
+                }
+                Some(1) => bail!("the netlist hierarchy has a loop at {kid}"),
+                Some(_) => {}
+            }
+        } else {
+            let m = *m;
+            state.insert(m, 2);
+            post.push(m);
+            stack.pop();
+        }
+    }
     let mut times: BTreeMap<&str, u64> = BTreeMap::from([(top, 1)]);
-    let mut order = vec![top];
-    let mut next = 0;
-    while next < order.len() {
-        let m = order[next];
-        next += 1;
-        let n = times[m];
+    for m in post.iter().rev() {
+        let n = times.get(m).copied().unwrap_or(0);
         for (kid, count) in &children[m] {
-            if !times.contains_key(kid) {
-                order.push(kid);
-            }
             *times.entry(kid).or_default() += n * count;
-            if order.len() > names.len() * names.len() + 1 {
-                bail!("the netlist hierarchy has a loop at {kid}");
-            }
         }
     }
     let mut total = Totals::default();
@@ -888,6 +902,22 @@ mod tests {
         let mut c = LibCells::new();
         liberty_cells(lib, &mut c);
         c
+    }
+
+    #[test]
+    fn design_totals_count_a_module_reached_at_two_depths_once_per_instance() {
+        let lib = "cell (\"sky130_fd_sc_hd__inv_1\") {\n  area : 4;\n}\n";
+        let areas = cells_of(lib);
+        // `top` instantiates `a` and `c`; `a` instantiates `b`, which instantiates `c`; `c`
+        // instantiates `d` (one inverter): `c` is reached at depth 1 and at depth 3, so it exists
+        // twice and so does `d`.
+        let nl = "module d (a);\n  sky130_fd_sc_hd__inv_1 g (.A(a));\nendmodule\n\
+                  module c (a);\n  d u (.a(a));\nendmodule\n\
+                  module b (a);\n  c u (.a(a));\nendmodule\n\
+                  module a (a);\n  b u (.a(a));\nendmodule\n\
+                  module top (a);\n  a ua (.a(a));\n  c uc (.a(a));\nendmodule\n";
+        let t = design_totals(nl, &areas).unwrap();
+        assert_eq!((t.cells, t.area), (2, 8.0));
     }
 
     #[test]
