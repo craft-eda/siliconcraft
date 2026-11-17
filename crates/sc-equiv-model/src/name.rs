@@ -489,8 +489,10 @@ impl RegName {
         if i >= width {
             return None;
         }
-        if let [item] = self.0.as_slice() {
-            return item.packed_flat_bit(i);
+        if let [item] = self.0.as_slice()
+            && let Some(name) = item.packed_flat_bit(i)
+        {
+            return Some(name);
         }
         let head = self.0.first()?.pieces.first()?;
         let same = |d: &DeclName| {

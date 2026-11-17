@@ -172,6 +172,9 @@ fn flat_bit_of_a_packed_struct_register() {
     let up = struct_reg("s", (0, 2), &[("a", None), ("b", Some((1, 0)))]);
     assert_eq!(up.flat_bit(0).as_deref(), Some("s[2]"));
     assert_eq!(up.flat_bit(2).as_deref(), Some("s[0]"));
+    // A struct of one member is one item and still takes the struct path.
+    let one = struct_reg("t", (3, 0), &[("a", Some((3, 0)))]);
+    assert_eq!(one.flat_bit(1).as_deref(), Some("t[1]"));
     // A head range that is not the whole register, a plain vector, members under an element.
     assert_eq!(struct_reg("s", (2, 0), &[("a", None)]).flat_bit(0), None);
     assert_eq!(rn("q[3:0]").flat_bit(1), None);
