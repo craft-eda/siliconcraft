@@ -7661,7 +7661,8 @@ mod queue_tests {
             obs(Some(on(3, rect(300, 500, 700, 600), Class::Fixed))),
             None,
         );
-        assert!(m.contains(&pin_mark(3)) && !m.contains(&OBSTRUCT) && !m.contains(&BLOCKED));
+        assert!(m.contains(&FIXED) && !m.contains(&pin_mark(3)));
+        assert!(!m.contains(&OBSTRUCT) && !m.contains(&BLOCKED));
         let m = marks_of(
             obs(Some(on(3, rect(300, 500, 700, 600), Class::Routed))),
             None,

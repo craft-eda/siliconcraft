@@ -393,7 +393,7 @@ impl Marks {
 pub(super) const BLOCKED: u32 = u32::MAX - 4;
 
 /// A mark for an obstruction or a routing blockage: blocked and fixed. A pin that meets it
-/// unblocks it (the planar edges over a pin are free again in the reference).
+/// unblocks it and leaves the fixed mark, for every net, the net of the pin included.
 pub(super) const OBSTRUCT: u32 = u32::MAX - 5;
 
 /// Flag on a net id: the mark is a pin of that net, a fixed shape for every other net.
@@ -454,10 +454,10 @@ fn add(m: &mut u32, owner: u32) {
         owner
     } else if is_net_mark(*m) && is_net_mark(owner) && net_of(*m) == net_of(owner) {
         *m | owner
-    } else if *m == OBSTRUCT && pin_or_fixed(owner) {
-        owner
-    } else if owner == OBSTRUCT && pin_or_fixed(*m) {
-        *m
+    } else if (*m == OBSTRUCT && pin_or_fixed(owner)) || (owner == OBSTRUCT && pin_or_fixed(*m)) {
+        // A pin or fixed shape only unblocks the obstruction: the fixed price stays, for the
+        // net of the pin too.
+        FIXED
     } else if is_block(*m) || is_block(owner) {
         BLOCKED
     } else if *m == FIXED || owner == FIXED {

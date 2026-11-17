@@ -3674,9 +3674,15 @@ mod tests {
                 64 + 500,
                 "an obstruction"
             );
-            // A pin unblocks an obstruction, a net's metal under it does not.
-            assert_eq!(add_for_test(&[OBSTRUCT, pin]), pin);
-            assert_eq!(add_for_test(&[pin, OBSTRUCT]), pin);
+            // A pin unblocks an obstruction but the fixed price stays, also for the net of the
+            // pin; a net's metal under it does not unblock.
+            assert_eq!(add_for_test(&[OBSTRUCT, pin]), FIXED);
+            assert_eq!(add_for_test(&[pin, OBSTRUCT]), FIXED);
+            assert_eq!(
+                fixed_cost(FIXED, 3, 64, one, 0),
+                64,
+                "own pin under an obstruction"
+            );
             assert_eq!(add_for_test(&[OBSTRUCT, FIXED]), FIXED);
             assert_eq!(add_for_test(&[OBSTRUCT, 5]), BLOCKED);
             assert_eq!(add_for_test(&[rail, 5]), BLOCKED);
