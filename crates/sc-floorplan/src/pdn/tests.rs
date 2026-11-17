@@ -159,6 +159,15 @@ fn libset(extra: Vec<Master>) -> LibSet {
 }
 
 fn libset_rules(extra: Vec<Master>, via_rules: Vec<ViaRule>) -> LibSet {
+    libset_full(extra, via_rules, Vec::new())
+}
+
+/// As `libset_rules`, with the rules of the layers (one entry per layer, or none).
+fn libset_full(
+    extra: Vec<Master>,
+    via_rules: Vec<ViaRule>,
+    layers: Vec<sc_db::library::LayerRules>,
+) -> LibSet {
     let mut masters = vec![
         master("c", MasterClass::Core, 200),
         master("tap", MasterClass::CoreWelltap, 100),
@@ -174,7 +183,7 @@ fn libset_rules(extra: Vec<Master>, via_rules: Vec<ViaRule>) -> LibSet {
         route: RouteRules {
             vias: Vec::new(),
             via_rules,
-            layers: Vec::new(),
+            layers,
             ..Default::default()
         },
         name: "t".into(),
@@ -718,6 +727,67 @@ fn a_strategy_blockage_and_a_macro_cut_the_rails() {
     assert_eq!(pieces(1000), [(0, 3000), (4000, 5000)]);
     assert_eq!(pieces(0), [(0, 3000), (4000, 5000)]);
     assert_eq!(pieces(2000), [(0, 5000)]);
+}
+
+/// The rails of the macro test with the spacing the layer `m1` asks for, as a table of the width
+/// of the wire: 100 DBU for narrow wires and `wide` for wires of 150 DBU and more.
+fn rails_around_the_macro_with(wide: i32, tables: bool) -> Vec<(i32, i32)> {
+    use sc_db::library::{LayerRules, Spacing, SpacingRule, SpacingTable};
+    let mut rules = vec![LayerRules::default(); 5];
+    if tables {
+        rules[0].spacing_tables = vec![SpacingTable::ParallelRunLength {
+            lengths: vec![0],
+            widths: vec![0, 150],
+            spacing: vec![100, wide],
+        }];
+    } else {
+        rules[0].spacing = vec![Spacing {
+            min: 100,
+            rule: SpacingRule::Plain,
+        }];
+    }
+    let libs = libset_full(
+        Vec::new(),
+        vec![rule("V12", 0, 1, 2), rule("V23", 2, 3, 4)],
+        rules,
+    );
+    let mut db = design_on(0, libs);
+    let libs = db.snapshot().design.libs.clone().unwrap();
+    let blk = libs.cell("blk").unwrap();
+    let top = db.snapshot().design.top.unwrap();
+    let mut t = db.begin();
+    let m = t.add_inst("m0", top, MasterRef::LibCell(blk)).unwrap();
+    t.place(m, p(3000, 0), Orient::N, PlaceStatus::Fixed)
+        .unwrap();
+    let _ = t.commit("macro");
+    apply_supply(&mut db, &supplies());
+    apply_plan(&mut db, &[rails_pattern()], &[strategy("rails", "rails")]);
+    let b = build(&db.snapshot(), &[]).unwrap();
+    apply_build(&mut db, &b);
+    let mut v: Vec<_> = segs(&db)
+        .into_iter()
+        .filter(|s| s.2.y == 1000)
+        .map(|s| (s.2.x, s.3.x))
+        .collect();
+    v.sort_unstable();
+    v
+}
+
+#[test]
+fn a_rail_stops_the_spacing_for_its_width_from_a_macro_pin() {
+    // The macro pin and the rail are 200 wide: the row of the wide wires of the table applies.
+    assert_eq!(
+        rails_around_the_macro_with(100, true),
+        [(0, 2900), (4100, 5000)]
+    );
+    assert_eq!(
+        rails_around_the_macro_with(400, true),
+        [(0, 2600), (4400, 5000)]
+    );
+    assert_eq!(
+        rails_around_the_macro_with(0, false),
+        [(0, 2900), (4100, 5000)]
+    );
 }
 
 #[test]

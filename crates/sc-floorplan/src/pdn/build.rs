@@ -312,25 +312,75 @@ enum StackVia<'a> {
 /// The net of the obstacle that is a pin of a macro with no supply net: no shape has it.
 const SIGNAL_PIN: NetId = NetId::new(u32::MAX);
 
-/// The smallest spacing a layer asks for, from its `SPACING` statements and its `SPACINGTABLE`s
-/// (the smallest value of a table, the one of the narrowest wires and the shortest run); 0 when
-/// the rules give none.
-fn min_spacing(libs: &LibSet, layer: usize) -> Dbu {
-    use sc_db::library::SpacingTable;
+/// The spacing a layer asks for between a wire of width `w` and a shape of width `other`, over
+/// the longest parallel run: the largest value of its `SPACING` statements that apply to the
+/// widths, of its tables at the row of the wider wire and the last column, and of its
+/// end-of-line rules (a wire end points at the shape in the worst case); 0 when the rules give
+/// none.
+fn spacing_for(libs: &LibSet, layer: usize, w: Dbu, other: Dbu) -> Dbu {
+    use sc_db::library::{SpacingRule, SpacingTable};
     let Some(r) = libs.layer_rules().get(layer) else {
         return 0;
     };
-    let plain = r.spacing.iter().map(|s| s.min);
-    let tables = r.spacing_tables.iter().filter_map(|t| match t {
-        SpacingTable::ParallelRunLength { spacing, .. } => spacing.iter().copied().min(),
+    let wide = w.max(other);
+    let plain = r.spacing.iter().map(|s| match &s.rule {
+        SpacingRule::Range { lo, hi, .. } if wide < *lo || wide > *hi => 0,
+        SpacingRule::SameNet { .. } | SpacingRule::NotchLength(_) | SpacingRule::Cut { .. } => 0,
+        _ => s.min,
+    });
+    let tables = r.spacing_tables.iter().map(|t| match t {
+        SpacingTable::ParallelRunLength {
+            lengths,
+            widths,
+            spacing,
+        } => {
+            let cols = lengths.len().max(1);
+            let row = widths.iter().rposition(|&x| x <= wide).unwrap_or(0);
+            spacing
+                .get(row * cols..(row + 1) * cols)
+                .and_then(|r| r.iter().copied().max())
+                .unwrap_or(0)
+        }
         SpacingTable::TwoWidths { rows } => rows
             .iter()
-            .filter_map(|w| w.spacing.iter().copied().min())
-            .min(),
-        SpacingTable::Influence { rows } => rows.iter().map(|x| x.2).min(),
-        SpacingTable::Orthogonal { .. } => None,
+            .filter(|x| x.width <= wide)
+            .next_back()
+            .or(rows.first())
+            .and_then(|x| x.spacing.iter().copied().max())
+            .unwrap_or(0),
+        SpacingTable::Influence { rows } => rows
+            .iter()
+            .filter(|x| x.0 <= wide)
+            .map(|x| x.2)
+            .max()
+            .unwrap_or(0),
+        SpacingTable::Orthogonal { .. } => 0,
     });
-    plain.chain(tables).min().unwrap_or(0)
+    plain.chain(tables).max().unwrap_or(0)
+}
+
+/// The width of the widest wire a pattern puts on `layer`; 0 when it has no width of its own.
+fn pattern_width(kind: &PatternKind, layer: u32) -> Dbu {
+    match *kind {
+        PatternKind::Straps {
+            layer: l, width, ..
+        }
+        | PatternKind::PadStraps {
+            layer: l, width, ..
+        } if l == layer => width,
+        PatternKind::Ring {
+            layer_h,
+            layer_v,
+            width_h,
+            width_v,
+            ..
+        } => {
+            let h = if layer_h == layer { width_h } else { 0 };
+            let v = if layer_v == layer { width_v } else { 0 };
+            h.max(v)
+        }
+        _ => 0,
+    }
 }
 
 /// A shape that the shapes of other nets keep clear of: a special shape or the metal of a via.
@@ -1392,19 +1442,24 @@ pub fn build_replace(
         let empty: Vec<Rect> = Vec::new();
         let blockers_of = |l: usize| blockers.get(l).unwrap_or(&empty);
         // Where a shape is cut: the blockages and macro obstructions of the design and the pins
-        // of the macros, each grown by the minimum spacing of its layer, so that a shape stops a
-        // spacing away from a macro; the blockages of the strategy as they are.
+        // of the macros, each grown by the spacing of its layer for the widths of the wire and of the
+        // shape, so that a shape stops a spacing away from a macro; the blockages of the strategy as they are.
         let cut_blockers: Vec<Vec<Rect>> = (0..libs.layers().len())
             .map(|l| {
-                let sp = min_spacing(libs, l);
                 let layer = u32::try_from(l).unwrap_or(u32::MAX);
+                let w = pattern_width(&pattern.kind, layer);
+                // The spacing of the width of the wire and of the blocker.
+                let grown = |r: Rect| {
+                    let other = Dbu::try_from(r.width().min(r.height())).unwrap_or(Dbu::MAX);
+                    grow(r, spacing_for(libs, l, w, other))
+                };
                 base_blockers
                     .get(l)
                     .into_iter()
                     .flatten()
                     .copied()
                     .chain(pins.iter().filter(|p| p.layer == layer).map(|p| p.rect))
-                    .map(|r| grow(r, sp))
+                    .map(grown)
                     .chain(s.blockages.iter().copied())
                     .collect()
             })
