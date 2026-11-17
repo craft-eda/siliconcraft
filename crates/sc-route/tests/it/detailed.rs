@@ -18,7 +18,7 @@ use sc_route::detailed::repair::{RepairIter, RepairStop};
 use sc_route::detailed::strategy::{RipUp, TABLE};
 use sc_route::detailed::{
     DetailedInput, DetailedLayer, DetailedNet, DetailedOptions, DetailedResult, RoutedNet,
-    RoutedWire, Terminal, route, route_with, window_plan,
+    RoutedWire, Terminal, route, route_rows, route_with, saved::RowIo, window_plan,
 };
 
 /// `m1` (horizontal), `m2` (vertical) and `m3` (horizontal) with cuts between, width 100, 1000 DBU
@@ -2551,4 +2551,202 @@ fn the_flows_of_few_violations_run_clips_and_are_the_same_at_any_thread_count() 
     }
     assert_eq!(one, at(2));
     assert_eq!(one, at(8));
+}
+
+/// What a run gives that a run resumed at a row must give again: the routes, the opens, the stop,
+/// the best row and the counts of every iteration.
+type Outcome = (Vec<RoutedNet>, Vec<u32>, RepairStop, u32, Vec<RepairIter>);
+
+fn outcome(r: DetailedResult) -> Outcome {
+    (
+        r.routes,
+        r.opens,
+        r.repair.stop,
+        r.repair.best,
+        r.repair.iterations,
+    )
+}
+
+/// A run that saves the state after every row: its outcome and the file of each row.
+fn saving(
+    i: &DetailedInput,
+    e: &Store,
+    o: &DetailedOptions,
+    threads: usize,
+) -> (Outcome, Vec<(u32, Vec<u8>)>) {
+    sc_kernel::run_at(threads, || {
+        let mut files: Vec<(u32, Vec<u8>)> = Vec::new();
+        let mut save = |row: u32, bytes: &[u8]| {
+            files.push((row, bytes.to_vec()));
+            Ok(())
+        };
+        let mut io = RowIo {
+            save: Some(&mut save),
+            ..RowIo::default()
+        };
+        let r = route_rows(
+            i,
+            e.clone(),
+            o,
+            &Job::default(),
+            &Live::none(),
+            &crate::common::units(3),
+            &mut |_| {},
+            &mut io,
+        )
+        .unwrap();
+        (outcome(r), files)
+    })
+    .unwrap()
+}
+
+/// A run that goes on at `start_row` from `file`, with the rows it reports.
+fn resumed(
+    i: &DetailedInput,
+    e: &Store,
+    o: &DetailedOptions,
+    file: &[u8],
+    start_row: u32,
+    threads: usize,
+) -> Result<(Outcome, Vec<u32>), sc_api::diag::Diagnostic> {
+    sc_kernel::run_at(threads, || {
+        let mut rows: Vec<u32> = Vec::new();
+        let mut io = RowIo {
+            resume: Some(file),
+            start_row,
+            ..RowIo::default()
+        };
+        let r = route_rows(
+            i,
+            e.clone(),
+            o,
+            &Job::default(),
+            &Live::none(),
+            &crate::common::units(3),
+            &mut |d| rows.push(d.row),
+            &mut io,
+        )?;
+        Ok((outcome(r), rows))
+    })
+    .unwrap()
+}
+
+/// A run resumed after each row in `after` equals the run that saved the file: the routes, the
+/// stop, and the counts of every row after it, at one and at sixteen threads.
+fn resume_equals(i: &DetailedInput, e: &Store, o: &DetailedOptions, after: &[u32]) {
+    let (full, files) = saving(i, e, o, 1);
+    let rows = full.4.len() as u32 - 1;
+    assert!(rows >= 3, "rows: {rows}");
+    assert_eq!(
+        files.iter().map(|f| f.0).collect::<Vec<_>>(),
+        (1..=rows).collect::<Vec<_>>(),
+        "a file after every row"
+    );
+    assert_eq!(saving(i, e, o, 16).0, full, "saving at 16 threads");
+    for &k in after {
+        let file = &files[k as usize - 1].1;
+        for threads in [1, 16] {
+            let (got, seen) = resumed(i, e, o, file, k + 1, threads).unwrap();
+            assert_eq!(seen[0], k, "the state at the start is row {k}");
+            assert_eq!(
+                seen[1..].to_vec(),
+                (k + 1..=rows).collect::<Vec<_>>(),
+                "rows run after {k}"
+            );
+            assert_eq!(
+                got.0, full.0,
+                "routes, resumed after {k} at {threads} threads"
+            );
+            assert_eq!(got.1, full.1, "opens, after {k}");
+            assert_eq!((got.2, got.3), (full.2, full.3), "stop and best, after {k}");
+            let violations = |x: &Outcome| x.4.iter().map(|r| r.violations).collect::<Vec<_>>();
+            assert_eq!(violations(&got), violations(&full), "violations, after {k}");
+            assert_eq!(
+                got.4[k as usize + 1..],
+                full.4[k as usize + 1..],
+                "counts of the rows after {k} at {threads} threads"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_run_resumed_at_a_row_equals_the_run_that_saved_it() {
+    let (i, t) = scatter();
+    let e = store_of(t, Vec::new());
+    let o = DetailedOptions {
+        window_cost: 30,
+        window_min: 1,
+        wrong_way_factor: 3,
+        ..cheap(8)
+    };
+    resume_equals(&i, &e, &o, &[2, 6]);
+}
+
+#[test]
+fn a_run_resumed_after_the_repair_moved_pins_equals_the_run_that_saved_it() {
+    let (i, e) = scatter_blocked();
+    let o = DetailedOptions {
+        window_cost: 30,
+        window_min: 1,
+        ..repairing(true, 6)
+    };
+    assert!(moved_pins(&pass(&i, &e, &o)) > 0);
+    resume_equals(&i, &e, &o, &[1, 2]);
+}
+
+#[test]
+fn a_run_resumed_in_the_flows_of_few_violations_equals_the_run_that_saved_it() {
+    let block = Shape {
+        layer: 0,
+        owner: Owner::Blockage(0),
+        rect: rect(1750, 450, 1950, 550),
+        class: Class::Fixed,
+    };
+    let i = input(
+        1,
+        vec![
+            net(1, vec![term(100, 500, 0), term(1900, 500, 0)]),
+            net(2, vec![term(700, 500, 0), term(1300, 500, 0)]),
+        ],
+    );
+    let e = store_of(tech(|_| {}), vec![block]);
+    resume_equals(&i, &e, &cheap(30), &[2, 3, 4, 6, 10]);
+}
+
+#[test]
+fn saved_rows_that_do_not_fit_are_refused_with_their_cause() {
+    let (i, t) = scatter();
+    let e = store_of(t, Vec::new());
+    let o = DetailedOptions {
+        window_cost: 30,
+        window_min: 1,
+        ..cheap(6)
+    };
+    let (_, files) = saving(&i, &e, &o, 1);
+    let file = &files[2].1;
+    let refused = |bytes: &[u8], start: u32| {
+        let err = resumed(&i, &e, &o, bytes, start, 1).unwrap_err();
+        assert_eq!(err.code().as_str(), "RTE0043");
+        err.message.clone()
+    };
+    // Another row than the one before the start.
+    assert!(refused(file, 5).contains("holds row 3"));
+    assert!(refused(file, 0).contains("start at row 0"));
+    // Not a file of saved rows, cut off, damaged, another version.
+    assert!(refused(b"nothing", 4).contains("no file of saved rows"));
+    assert!(refused(&file[..5], 4).contains("damaged"));
+    assert!(refused(&file[..file.len() / 2], 4).contains("damaged"));
+    let mut other = file.clone();
+    other[4] = 9;
+    assert!(refused(&other, 4).contains("version 9"));
+    // Another design.
+    let j = input(1, vec![net(7, vec![term(300, 500, 0), term(900, 500, 0)])]);
+    let err = resumed(&j, &e, &o, file, 4, 1).unwrap_err();
+    assert_eq!(err.code().as_str(), "RTE0043");
+    assert!(err.message.contains("nets"), "{}", err.message);
+    // With the repair off there is nothing to resume.
+    let off = DetailedOptions { iterations: 0, ..o };
+    let err = resumed(&i, &e, &off, file, 4, 1).unwrap_err();
+    assert!(err.message.contains("repair is off"), "{}", err.message);
 }

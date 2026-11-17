@@ -1,7 +1,7 @@
 //! The diagnostic codes of this crate. Range: `RTE0001` to `RTE0008` the routing estimate
 //! (`RTE0006` is retired and never reused), `RTE0009` to `RTE0011` rip-up and reroute,
 //! `RTE0012` to `RTE0018` pin access (`RTE0019` is retired and never reused), `RTE0020` to
-//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0037` and `RTE0038` wrong-way wiring, `RTE0039` is retired and never reused, `RTE0040` a window too large, `RTE0041` the stop of the repair, `RTE0042` the layers of the row detail.
+//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0037` and `RTE0038` wrong-way wiring, `RTE0039` is retired and never reused, `RTE0040` a window too large, `RTE0041` the stop of the repair, `RTE0042` the layers of the row detail, `RTE0043` saved rows of the repair.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -87,6 +87,9 @@ pub const REPAIR_STOP: Code = Code::note("RTE0041");
 /// The layer detail of the rows of routing shows the lowest layers only.
 pub const LAYERS_CUT: Code = Code::note("RTE0042");
 
+/// The saved rows of the repair cannot be used.
+pub const SAVED_ROWS: Code = Code::error("RTE0043");
+
 /// Every code of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -153,6 +156,11 @@ pub const CODES: &[CodeInfo] = &[
         code: LAYERS_CUT,
         summary: "the layer detail of the routing rows shows the lowest layers",
         explanation: "The loop rows of global and detailed routing carry one bar per routing layer (the use of its tracks in global routing, its wire length in detailed routing), and a row has room for 12 of them. The design has more routing layers, so the bars show the lowest 12. The message gives the layer count. The rows and the routes are not changed. Severity: note.",
+    },
+    CodeInfo {
+        code: SAVED_ROWS,
+        summary: "the saved rows of the repair cannot be used",
+        explanation: "The detailed repair was asked to save its state after each row (`route.detailed.save_rows`) or to go on at a row (`route.detailed.start_row`), and the request cannot be met: a file is missing for it, the file is no file of saved rows, it is damaged, it belongs to another design, or it holds another row than the one before `start_row`. The message names the cause. The routing is not run. Severity: error.",
     },
     CodeInfo {
         code: LAYER_NO_R,

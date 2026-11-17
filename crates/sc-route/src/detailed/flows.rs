@@ -170,6 +170,37 @@ impl FlowState {
         self.current
     }
 
+    /// The state as plain values for a saved row: the flow code and whether the last iteration
+    /// was effective. The row the state was last asked for is not in it; the loader gives it.
+    #[must_use]
+    pub fn parts(&self) -> (u8, bool) {
+        let code = match self.current {
+            Flow::Optimization => 0,
+            Flow::Guides => 1,
+            Flow::Stubborn => 2,
+            Flow::Skip => 3,
+        };
+        (code, self.effective)
+    }
+
+    /// The state after the iteration of `last` (`None` before the first), from [`Self::parts`].
+    /// `None` for a flow code that is none.
+    #[must_use]
+    pub fn from_parts((code, effective): (u8, bool), last: Option<&Row>) -> Option<FlowState> {
+        let current = match code {
+            0 => Flow::Optimization,
+            1 => Flow::Guides,
+            2 => Flow::Stubborn,
+            3 => Flow::Skip,
+            _ => return None,
+        };
+        Some(FlowState {
+            current,
+            effective,
+            last: last.map(key_of),
+        })
+    }
+
     /// Records whether the last iteration of the guides or the stubborn flow changed the count
     /// of a clip it wrote back (`setLastIterationEffective`). The other flows leave it as it was.
     pub fn set_effective(&mut self, effective: bool) {
@@ -187,6 +218,21 @@ pub struct ClipGrowth {
 }
 
 impl ClipGrowth {
+    /// The state as plain values for a saved row: the bits of the increment and the flag.
+    #[must_use]
+    pub fn parts(self) -> (u32, bool) {
+        (self.inc.to_bits(), self.increase)
+    }
+
+    /// The state of [`Self::parts`].
+    #[must_use]
+    pub fn from_parts((inc, increase): (u32, bool)) -> ClipGrowth {
+        ClipGrowth {
+            inc: f32::from_bits(inc),
+            increase,
+        }
+    }
+
     /// The size of the clips of the iteration of `row`. Call it once per iteration, before the
     /// clips run.
     pub fn size(&mut self, row: &Row) -> u32 {

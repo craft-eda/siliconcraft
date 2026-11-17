@@ -22,13 +22,13 @@ use sc_drc::{Class, Owner, Scope, Shape, Store, Tech};
 use sc_io::IO0002;
 use sc_kernel::Ctx;
 use sc_route::access::{AccessOptions, AccessResult, NO_VIA, Selection, analyse};
-use sc_route::codes::REPAIR_STOP;
 use sc_route::codes::{NO_GUIDES, NO_TRACKS, OPEN_NETS, WIRED_ALREADY};
+use sc_route::codes::{REPAIR_STOP, SAVED_ROWS};
 use sc_route::detailed::repair::{IterDone, RepairReport, RepairStop};
 use sc_route::detailed::strategy::RipUp;
 use sc_route::detailed::{
     DetailedInput, DetailedLayer, DetailedNet, DetailedOptions, DetailedResult, Effort, Terminal,
-    route_with,
+    route_rows, saved::RowIo,
 };
 use sc_route::{RouteDetailedKnobs, RoutePinAccessKnobs};
 use schemars::JsonSchema;
@@ -51,6 +51,58 @@ pub struct RouteDetailedParams {
     /// A file for every violation after the pass, as `route.check` writes it.
     #[serde(default)]
     pub violations_out: Option<String>,
+    /// A file that takes the state of the repair after each finished row, replaced each time
+    /// (`route.detailed.save_rows`).
+    #[serde(default)]
+    pub rows_out: Option<String>,
+    /// A file written by `rows_out` of an earlier run of this step: the repair goes on from its
+    /// state at `route.detailed.start_row`.
+    #[serde(default)]
+    pub rows_in: Option<String>,
+}
+
+/// The saved rows a run asks for, checked against its knobs, and the bytes to start from.
+///
+/// # Errors
+/// `RTE0043` when the knobs and the files do not go together, `IO0002` for a file that cannot be
+/// read.
+fn rows_request(
+    knobs: &RouteDetailedKnobs,
+    p: &RouteDetailedParams,
+) -> Result<Option<Vec<u8>>, Diagnostic> {
+    let ask = |what: String| {
+        Diagnostic::new(SAVED_ROWS, format!("the saved rows cannot be used: {what}"))
+    };
+    if knobs.save_rows && p.rows_out.is_none() {
+        return Err(ask(
+            "`route.detailed.save_rows` is on and no `rows_out` file is given".to_owned(),
+        ));
+    }
+    if !knobs.save_rows && p.rows_out.is_some() {
+        return Err(ask(
+            "a `rows_out` file is given and `route.detailed.save_rows` is off".to_owned(),
+        ));
+    }
+    match (&p.rows_in, knobs.start_row) {
+        (None, 0) => Ok(None),
+        (None, k) => Err(ask(format!(
+            "`route.detailed.start_row` is {k} and no `rows_in` file is given"
+        ))),
+        (Some(_), 0) => Err(ask(
+            "a `rows_in` file is given and `route.detailed.start_row` is 0".to_owned(),
+        )),
+        (Some(path), _) => std::fs::read(path)
+            .map(Some)
+            .map_err(|e| Diagnostic::new(IO0002, format!("cannot read {path}: {e}"))),
+    }
+}
+
+/// Replaces `path` by `bytes`: written beside it and renamed, so a reader sees a whole file.
+fn replace_file(path: &str, bytes: &[u8]) -> Result<(), Diagnostic> {
+    let tmp = format!("{path}.partial");
+    std::fs::write(&tmp, bytes)
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {path}: {e}")))
 }
 
 /// The level of effort of the flow (`run.effort`).
@@ -707,9 +759,9 @@ impl Command<Ctx> for RouteDetailedCmd {
             CommandKind::Mutation,
             Stability::Experimental,
             &["route.detailed", "route.pin_access", "run.effort"],
-            &[],
+            &["rows_in"],
         )
-        .with_outputs(&["violations_out"])
+        .with_outputs(&["violations_out", "rows_out"])
         .with_phases(PHASES)
         .with_optional_phases(OPTIONAL_PHASES)
         .with_progress(&[("route", "windows")])
@@ -744,7 +796,7 @@ params = { }
         .with_diagnostics(&[
             "GRD0001", "GRD0002", "GRD0014", "GRD0017", "RTE0012", "RTE0013", "RTE0014",
             "RTE0015", "RTE0016", "RTE0017", "RTE0018", "RTE0020", "RTE0021",
-            "RTE0022", "RTE0023", "RTE0024", "RTE0025", "RTE0041", "RTE0042", "PLC0001", "IO0002", "KRN0002", "KRN0003",
+            "RTE0022", "RTE0023", "RTE0024", "RTE0025", "RTE0041", "RTE0042", "RTE0043", "PLC0001", "IO0002", "KRN0002", "KRN0003",
             "DRC0020", "DRC0090", "DRC0101", "DRC0102", "DRC0103", "DRC0104", "DRC0105", "DRC0106",
         ])
         .with_summary(&[
@@ -772,6 +824,7 @@ params = { }
     )]
     fn run(&self, ctx: &mut Ctx, p: RouteDetailedParams) -> Result<RouteDetailedOut, Diagnostic> {
         let knobs = RouteDetailedKnobs::from_values(&ctx.env.knobs)?;
+        let resume_bytes = rows_request(&knobs, &p)?;
         let k_access = RoutePinAccessKnobs::from_values(&ctx.env.knobs)?;
         let snap = ctx.db.snapshot();
         let d = &snap.design;
@@ -886,7 +939,22 @@ params = { }
             ctx.env.emit(n);
         }
         let events = &mut ctx.env.events;
-        let mut r = route_with(
+        let mut save = |_: u32, bytes: &[u8]| -> Result<(), Diagnostic> {
+            match &p.rows_out {
+                Some(path) => replace_file(path, bytes),
+                None => Ok(()),
+            }
+        };
+        let mut io = RowIo {
+            resume: resume_bytes.as_deref(),
+            start_row: clamp(knobs.start_row),
+            save: if knobs.save_rows {
+                Some(&mut save)
+            } else {
+                None
+            },
+        };
+        let mut r = route_rows(
             &input,
             store,
             &o,
@@ -896,6 +964,7 @@ params = { }
             &mut |d| {
                 emit_iteration(events, d);
             },
+            &mut io,
         )?;
         // From here an error ends the loop of the rows with `failed`; `finish` ends it well.
         let mut end = sc_route::rows::EndGuard::new(&ctx.env.live, r.repair.row_end.take());

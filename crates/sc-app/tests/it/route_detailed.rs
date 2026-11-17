@@ -537,3 +537,100 @@ fn the_first_pass_reports_its_windows_as_units_and_counts() {
         assert_eq!(um, "\u{b5}m", "{k}");
     }
 }
+
+/// The DEF text and the output of a `route.detailed` run on the global route of the 20-cell
+/// design, with `knobs` set and `params` given.
+fn detailed_with(
+    knobs: &[(&str, sc_api::knob::KnobValue)],
+    params: serde_json::Value,
+) -> Result<(String, serde_json::Value), sc_api::diag::Diagnostic> {
+    let reg = standard();
+    let mut ctx = placed();
+    run(
+        &reg,
+        "route.global",
+        &mut ctx,
+        json!({"tile_um": 6.9, "min_layer": "met1", "max_layer": "met5"}),
+    )
+    .unwrap();
+    // Free shorts and gaps leave violations after the first pass, so the repair has rows to run.
+    for name in [
+        "route.detailed.short_cost",
+        "route.detailed.spacing_cost",
+        "route.detailed.gap_cost",
+    ] {
+        ctx.env
+            .knobs
+            .insert(name.to_owned(), sc_api::knob::KnobValue::Int(0));
+        ctx.env.knobs.mark_given(name);
+    }
+    for (name, v) in knobs {
+        ctx.env.knobs.insert((*name).to_owned(), v.clone());
+        ctx.env.knobs.mark_given(name);
+    }
+    let out = run(&reg, "route.detailed", &mut ctx, params)?;
+    let dir = tempfile::tempdir().unwrap();
+    let def = dir.path().join("routed.def");
+    run(
+        &reg,
+        "io.write_def",
+        &mut ctx,
+        json!({"out": def.display().to_string(), "def_version": "5.8"}),
+    )
+    .unwrap();
+    Ok((std::fs::read_to_string(&def).unwrap(), out))
+}
+
+#[test]
+fn a_run_resumed_at_a_row_writes_the_def_of_the_run_that_saved_the_rows() {
+    use sc_api::knob::KnobValue::{Bool, Int};
+    let dir = tempfile::tempdir().unwrap();
+    let rows = dir.path().join("rows.bin").display().to_string();
+    // The whole run, the run cut after row 1 that saves its rows, and the run that goes on.
+    let (whole, whole_out) = detailed_with(&[], json!({})).unwrap();
+    let (_, cut) = detailed_with(
+        &[
+            ("route.detailed.iterations", Int(1)),
+            ("route.detailed.save_rows", Bool(true)),
+        ],
+        json!({"rows_out": rows}),
+    )
+    .unwrap();
+    assert_eq!(cut["stop"]["iteration"], 1, "{cut}");
+    assert!(
+        whole_out["stop"]["iteration"].as_u64().unwrap() > 1,
+        "{whole_out}"
+    );
+    assert!(std::path::Path::new(&rows).exists());
+    for threads in [1, 16] {
+        let (def, out) = sc_kernel::run_at(threads, || {
+            detailed_with(
+                &[("route.detailed.start_row", Int(2))],
+                json!({"rows_in": rows}),
+            )
+            .unwrap()
+        })
+        .unwrap();
+        assert_eq!(def, whole, "the DEF at {threads} threads");
+        for key in ["violations", "vias", "stop", "violations_per_pass"] {
+            assert_eq!(
+                out[key], whole_out[key],
+                "{key} at {threads} threads: {out}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_saved_rows_knobs_and_files_must_go_together() {
+    use sc_api::knob::KnobValue::{Bool, Int};
+    let refused = |knobs: &[(&str, sc_api::knob::KnobValue)], params: serde_json::Value| {
+        let e = detailed_with(knobs, params).unwrap_err();
+        assert_eq!(e.code().as_str(), "RTE0043", "{}", e.message);
+        e.message
+    };
+    assert!(refused(&[("route.detailed.save_rows", Bool(true))], json!({})).contains("rows_out"));
+    assert!(refused(&[], json!({"rows_out": "x.bin"})).contains("save_rows"));
+    assert!(refused(&[("route.detailed.start_row", Int(3))], json!({})).contains("rows_in"));
+    assert!(refused(&[], json!({"rows_in": "x.bin"})).contains("start_row"));
+}

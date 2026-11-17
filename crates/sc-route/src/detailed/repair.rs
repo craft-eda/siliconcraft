@@ -103,6 +103,7 @@ use super::counters::Counters;
 use super::flows::{self, ClipGrowth, Crossing, Flow, FlowState, GBox, GuideMarker};
 use super::graph::{Kit, LayerUse, Marks, WindowGraph};
 use super::prep::{NetGuide, Piece, Window as PrepWindow, cell_of, gap};
+use super::saved::{self, Carried, Saved};
 use super::strategy::{self, RipUp, Row};
 use super::window::{
     Context, Extra, FIXED_ONE, FixedTerm, Own, Pick, PieceRoute, Prices, Router, Search, Term,
@@ -3668,6 +3669,15 @@ fn send_row(
     live.detail(kind, it.iteration, Some(&labels), &by);
 }
 
+/// What the repair takes from and gives to saved rows: the state to go on from, and the call that
+/// takes the state after each finished row.
+#[derive(Default)]
+pub(super) struct Carry<'a> {
+    pub resume: Option<Carried>,
+    #[allow(clippy::type_complexity, reason = "one callback")]
+    pub save: Option<&'a mut dyn FnMut(&Carried) -> Result<(), Diagnostic>>,
+}
+
 /// The state the repair works on.
 pub(super) struct Repair<'a> {
     pub live: &'a Live,
@@ -3689,6 +3699,10 @@ impl Repair<'_> {
     ///
     /// # Errors
     /// `KRN0003` when `job` is cancelled; the errors of the engine build.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the inputs of the repair, its two callbacks and the saved rows"
+    )]
     pub(super) fn run(
         &self,
         tech: &Arc<Tech>,
@@ -3697,9 +3711,10 @@ impl Repair<'_> {
         job: &Job,
         phases: &Phased,
         on_iter: &mut dyn FnMut(&IterDone<'_>),
+        carry: &mut Carry<'_>,
     ) -> Result<Repaired, Diagnostic> {
         let track = Track::default();
-        let r = self.run_rows(tech, fixed, routes, job, phases, &track, on_iter);
+        let r = self.run_rows(tech, fixed, routes, job, phases, &track, on_iter, carry);
         if r.is_err() {
             track.stop(self.live, route_detailed_iter(), "failed");
         }
@@ -3723,18 +3738,75 @@ impl Repair<'_> {
         phases: &Phased,
         track: &Track,
         on_iter: &mut dyn FnMut(&IterDone<'_>),
+        carry: &mut Carry<'_>,
     ) -> Result<Repaired, Diagnostic> {
         let (kit, input, o) = (self.kit, self.input, self.options);
+        let resumed = carry.resume.take();
         let on = o.access_points && o.repair_access;
         // The terminals of the nets whose pins moved, now and in the best state.
-        let mut cur_terms: Vec<Vec<Terminal>> = vec![Vec::new(); input.nets.len()];
-        let mut best_terms: Vec<Vec<Terminal>> = vec![Vec::new(); input.nets.len()];
+        let terms_of = |l: &[Vec<saved::T>]| -> Vec<Vec<Terminal>> {
+            l.iter()
+                .map(|ts| ts.iter().map(saved::terminal).collect())
+                .collect()
+        };
+        let mut cur_terms: Vec<Vec<Terminal>> = match &resumed {
+            Some(c) => terms_of(&c.terms),
+            None => vec![Vec::new(); input.nets.len()],
+        };
+        let mut best_terms: Vec<Vec<Terminal>> = match &resumed {
+            Some(c) => terms_of(&c.best_terms),
+            None => vec![Vec::new(); input.nets.len()],
+        };
         let mut report = RepairReport::default();
         // The engine of the fixed shapes and the routes.
         let mut shapes: Vec<Shape> = fixed;
+        let fixed_len = shapes.len() as u64;
         let mut store: Vec<NetGeom> = Vec::with_capacity(routes.len());
         let (mut wire_dbu, mut n_vias) = (WireBy(vec![0; input.layers.len()]), 0u64);
-        for (k, r) in routes.iter().enumerate() {
+        if let Some(c) = &resumed {
+            if c.fixed != fixed_len {
+                return Err(Diagnostic::new(
+                    crate::codes::SAVED_ROWS,
+                    format!(
+                        "the saved rows cannot be used: they were made over {} fixed shapes and the design has {fixed_len}",
+                        c.fixed
+                    ),
+                ));
+            }
+            store = vec![NetGeom::default(); input.nets.len()];
+            // The metal in the order of its shapes, as the engine held it.
+            for (net, piece) in &c.metal {
+                let id = input.nets[*net as usize].id;
+                let g = &mut store[*net as usize];
+                match piece {
+                    Saved::Wire((layer, a, b)) => {
+                        let w = RoutedWire {
+                            layer: *layer,
+                            a: saved::point(*a),
+                            b: saved::point(*b),
+                        };
+                        g.wires.push((w, shapes.len() as u32));
+                        shapes.push(wire_shape(kit, &w, id));
+                        wire_dbu.add(&w);
+                    }
+                    Saved::Via((via, at)) => {
+                        let v = RoutedVia {
+                            via: *via,
+                            at: saved::point(*at),
+                        };
+                        g.vias.push((v, shapes.len() as u32));
+                        via_shapes(input, &v, id, &mut shapes);
+                        n_vias += 1;
+                    }
+                }
+            }
+        }
+        let first_pass = if resumed.is_some() {
+            &[][..]
+        } else {
+            &routes[..]
+        };
+        for (k, r) in first_pass.iter().enumerate() {
             let id = input.nets[k].id;
             let mut g = NetGeom::default();
             for w in &r.wires {
@@ -3757,7 +3829,10 @@ impl Repair<'_> {
         let engine = &mut built;
         let (rss, hwm) = super::counters::resident_kib();
         report.rss.push(("repair_built", rss, hwm));
-        let tiles = check_tiles(engine, Partition::Adaptive)?;
+        let tiles = match &resumed {
+            Some(c) => c.tiles.iter().map(saved::rect).collect(),
+            None => check_tiles(engine, Partition::Adaptive)?,
+        };
         let mut by_tile: Vec<Vec<Violation>> = {
             let e: &Engine = engine;
             phases.map("check", &tiles, |_, t| {
@@ -3791,25 +3866,68 @@ impl Repair<'_> {
             ..RepairIter::default()
         };
         let mut cur = Violations::new(&by_tile);
+        // The row the state is at: 0 after the first pass, else the row of the saved file.
+        let done = resumed.as_ref().map_or(0, |c| c.row);
+        if let Some(c) = &resumed {
+            // The earlier rows keep their violation counts, so the report indexes like a run
+            // from the start.
+            report
+                .iterations
+                .extend(c.history.iter().enumerate().map(|(i, &v)| RepairIter {
+                    iteration: i as u32,
+                    violations: v,
+                    ..RepairIter::default()
+                }));
+            report.iterations.pop();
+        }
         report
             .iterations
-            .push(count(cur.per_rule, 0, wire_dbu.total(), n_vias));
+            .push(count(cur.per_rule, done, wire_dbu.total(), n_vias));
         let env = (self.live, self.rows, track);
-        send_row(env, o.iterations, &report.iterations[0], &wire_dbu.0);
+        let at = done as usize;
+        send_row(env, o.iterations, &report.iterations[at], &wire_dbu.0);
         on_iter(&IterDone {
-            iter: &report.iterations[0],
-            row: 0,
+            iter: &report.iterations[at],
+            row: done,
             clip_size: 0,
             pops: 0,
             busy_ns: 0,
             wall_ns: 0,
         });
-        let mut best = (report.iterations[0].violations, 0u32);
+        let mut best = match &resumed {
+            Some(c) => c.best,
+            None => (report.iterations[0].violations, 0u32),
+        };
         // The routes of the best state; the first pass to begin with.
-        let mut best_routes: Vec<RoutedNet> = routes;
+        let mut best_routes: Vec<RoutedNet> = match &resumed {
+            Some(c) => c
+                .best_routes
+                .iter()
+                .map(|(w, v)| RoutedNet {
+                    wires: w
+                        .iter()
+                        .map(|&(layer, a, b)| RoutedWire {
+                            layer,
+                            a: saved::point(a),
+                            b: saved::point(b),
+                        })
+                        .collect(),
+                    vias: v
+                        .iter()
+                        .map(|&(via, at)| RoutedVia {
+                            via,
+                            at: saved::point(at),
+                        })
+                        .collect(),
+                })
+                .collect(),
+            None => routes,
+        };
         let tile_index = TileIndex::new(&tiles);
         // The nets whose metal changed since the best state was copied, sorted and once each.
-        let mut changed: Vec<u32> = Vec::new();
+        let mut changed: Vec<u32> = resumed
+            .as_ref()
+            .map_or_else(Vec::new, |c| c.changed.clone());
         let halo = kit.tech.max_halo();
         let nx = kit.xs.len() - 1;
         let mut refused_seen: std::collections::BTreeMap<(i32, i32, i32, i32), u64> =
@@ -3817,10 +3935,24 @@ impl Repair<'_> {
         report.stop = RepairStop::Iterations;
         let mut flow_state = FlowState::new();
         let mut growth = ClipGrowth::default();
-        report.pops.push(0);
-        report.busy_ns.push(0);
+        if let Some(c) = &resumed {
+            refused_seen.extend(c.refused.iter().copied());
+            growth = ClipGrowth::from_parts(c.growth);
+            let last_row = strategy::row_of(c.row).filter(|_| c.row > 0);
+            let Some(f) = FlowState::from_parts(c.flow, last_row) else {
+                return Err(Diagnostic::new(
+                    crate::codes::SAVED_ROWS,
+                    "the saved rows cannot be used: the flow state is damaged",
+                ));
+            };
+            flow_state = f;
+            report.stop_iteration = c.row;
+            report.best = c.best.1;
+        }
+        report.pops.resize(done as usize + 1, 0);
+        report.busy_ns.resize(done as usize + 1, 0);
         let last = o.iterations.min(strategy::ROWS as u32 - 1);
-        for k in 1..=last {
+        for k in done + 1..=last {
             let Some(row) = strategy::row_of(k) else {
                 break;
             };
@@ -4274,6 +4406,54 @@ impl Repair<'_> {
                         &mut best_terms,
                     );
                 });
+            }
+            if let Some(save) = carry.save.as_mut() {
+                let mut by_id: Vec<(u32, u32, Saved)> = Vec::new();
+                for (n, g) in store.iter().enumerate() {
+                    by_id.extend(g.wires.iter().map(|(w, id)| {
+                        let p = Saved::Wire((w.layer, (w.a.x, w.a.y), (w.b.x, w.b.y)));
+                        (*id, n as u32, p)
+                    }));
+                    by_id.extend(
+                        g.vias
+                            .iter()
+                            .map(|(v, id)| (*id, n as u32, Saved::Via((v.via, (v.at.x, v.at.y))))),
+                    );
+                }
+                by_id.sort_unstable_by_key(|x| x.0);
+                let terms = |l: &[Vec<Terminal>]| -> Vec<Vec<saved::T>> {
+                    l.iter()
+                        .map(|ts| ts.iter().map(saved::term_of).collect())
+                        .collect()
+                };
+                let carried = Carried {
+                    row: k,
+                    nets: input.nets.len() as u32,
+                    fixed: fixed_len,
+                    history: report.iterations.iter().map(|i| i.violations).collect(),
+                    tiles: tiles.iter().map(saved::rect_of).collect(),
+                    metal: by_id.into_iter().map(|x| (x.1, x.2)).collect(),
+                    terms: terms(&cur_terms),
+                    best,
+                    best_routes: best_routes
+                        .iter()
+                        .map(|r| {
+                            (
+                                r.wires
+                                    .iter()
+                                    .map(|w| (w.layer, (w.a.x, w.a.y), (w.b.x, w.b.y)))
+                                    .collect(),
+                                r.vias.iter().map(|v| (v.via, (v.at.x, v.at.y))).collect(),
+                            )
+                        })
+                        .collect(),
+                    best_terms: terms(&best_terms),
+                    changed: changed.clone(),
+                    refused: refused_seen.iter().map(|(k, v)| (*k, *v)).collect(),
+                    flow: flow_state.parts(),
+                    growth: growth.parts(),
+                };
+                save(&carried)?;
             }
             if total == 0 {
                 report.stop = RepairStop::Clean;

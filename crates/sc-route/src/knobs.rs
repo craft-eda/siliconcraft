@@ -222,5 +222,16 @@ sc_api::knobs! {
         /// earlier on a clean state. The level `run.effort` sets the last row unless this knob was
         /// given a value.
         iterations: i64 = 64, range(0, 64), literature("openroad-drt-dr"), experimental, semantic;
+        /// Save the state the repair carries from row to row (the routed metal, the points of
+        /// the pins, the best state, the flow state and the growth of the clips) to the file
+        /// `rows_out` after each finished row, so a run can go on at a later row
+        /// (`start_row`). Only the latest row is kept, so the file does not grow with the rows.
+        /// Off by default; it changes no result.
+        save_rows: bool = false, any, proposed, experimental, non_semantic;
+        /// The row at which the repair starts, from the state in the file `rows_in` that
+        /// `save_rows` wrote after the row before it. The first pass and the earlier rows do not
+        /// run again, and the rows from here on give the routes and the counts of the run that
+        /// saved the file, at any thread count. 0 runs from the first pass.
+        start_row: i64 = 0, range(0, 64), proposed, experimental, semantic;
     }
 }

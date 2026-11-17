@@ -29,6 +29,7 @@ pub(crate) mod flows;
 pub(crate) mod graph;
 pub(crate) mod prep;
 pub mod repair;
+pub mod saved;
 pub mod strategy;
 pub(crate) mod window;
 
@@ -548,7 +549,6 @@ pub fn route(
 ///
 /// # Errors
 /// As [`route`].
-#[allow(clippy::too_many_lines, reason = "the phases of a pass in order")]
 pub fn route_with(
     input: &DetailedInput,
     store: Store,
@@ -558,11 +558,69 @@ pub fn route_with(
     rows: &RowUnits,
     on_iter: &mut dyn FnMut(&repair::IterDone<'_>),
 ) -> Result<DetailedResult, Diagnostic> {
+    route_rows(
+        input,
+        store,
+        options,
+        job,
+        live,
+        rows,
+        on_iter,
+        &mut saved::RowIo::default(),
+    )
+}
+
+/// [`route_with`] with saved rows: `io.save` is called with the file of the state after each
+/// finished row of the repair, and with `io.resume` the pass does not run the windows but loads
+/// the picks and the state of the row before `io.start_row` and goes on at that row. The result
+/// equals that of the run that saved the file, at any thread count, when the input, the store and
+/// the options are those of that run.
+///
+/// # Errors
+/// As [`route`]; `RTE0043` when the file cannot be used or holds another row than the one before
+/// `io.start_row`.
+#[allow(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    reason = "the phases of a pass in order; the inputs and the two callbacks"
+)]
+pub fn route_rows(
+    input: &DetailedInput,
+    store: Store,
+    options: &DetailedOptions,
+    job: &Job,
+    live: &Live,
+    rows: &RowUnits,
+    on_iter: &mut dyn FnMut(&repair::IterDone<'_>),
+    io: &mut saved::RowIo<'_>,
+) -> Result<DetailedResult, Diagnostic> {
     // The search memories of the windows are freed when the step ends, however it ends.
     let _release = window::release_at_end();
     let tech_arc = store.tech().clone();
     let tech: &Tech = &tech_arc;
     let phases = Phased(live);
+    let resumed = match io.resume {
+        Some(bytes) => {
+            let (picks, carried) = saved::decode(bytes, input)?;
+            if io.start_row == 0 || carried.row + 1 != io.start_row {
+                return Err(Diagnostic::new(
+                    crate::codes::SAVED_ROWS,
+                    format!(
+                        "the saved rows cannot be used: the file holds row {} and the repair was asked to start at row {}",
+                        carried.row, io.start_row
+                    ),
+                ));
+            }
+            if options.iterations == 0 {
+                return Err(Diagnostic::new(
+                    crate::codes::SAVED_ROWS,
+                    "the saved rows cannot be used: the repair is off",
+                ));
+            }
+            Some((picks, carried))
+        }
+        None => None,
+    };
     let pairs = choose_vias(input, tech)?;
     let mut notes = Vec::new();
     let kit = kit_of(input, pairs, tech, options, &mut notes)?;
@@ -578,201 +636,213 @@ pub fn route_with(
     })?;
     let guides: Vec<NetGuide> = guides.into_iter().flatten().collect();
     let cost = prep::cost_grid(&kit, &guides, &store)?;
-    let (mut windows, of) = phases.serial("windows", || {
-        prep::split_windows(
-            &kit,
-            &cost,
-            u64::from(options.window_cost),
-            options.window_min,
+    let (mut routes, picks, stats, first) = if let Some((picks, _)) = &resumed {
+        // The windows do not run: the picks come from the file and the repair builds the routes.
+        (
+            vec![RoutedNet::default(); input.nets.len()],
+            picks.clone(),
+            DetailedStats::default(),
+            counters::Counters::default(),
         )
-    });
-    drop(cost);
-    let (neighbours, colours) = prep::colour(&kit, &mut windows, &of)?;
-    // The pieces and the crossings of each net.
-    let parts = phases.map("pieces", &ids, |_, &(s, e)| {
-        job.check()?;
-        Ok((s..e)
-            .map(|k| prep::pieces_of(&kit, k as u32, &guides[k], &of))
-            .collect::<Vec<_>>())
-    })?;
+    } else {
+        let (mut windows, of) = phases.serial("windows", || {
+            prep::split_windows(
+                &kit,
+                &cost,
+                u64::from(options.window_cost),
+                options.window_min,
+            )
+        });
+        drop(cost);
+        let (neighbours, colours) = prep::colour(&kit, &mut windows, &of)?;
+        // The pieces and the crossings of each net.
+        let parts = phases.map("pieces", &ids, |_, &(s, e)| {
+            job.check()?;
+            Ok((s..e)
+                .map(|k| prep::pieces_of(&kit, k as u32, &guides[k], &of))
+                .collect::<Vec<_>>())
+        })?;
+        let mut crossings: Vec<Crossing> = Vec::new();
+        let mut flat: Vec<Piece> = Vec::new();
+        for part in parts {
+            for mut np in part {
+                let first = crossings.len() as u32;
+                for p in &mut np.pieces {
+                    for c in &mut p.crosses {
+                        *c += first;
+                    }
+                }
+                crossings.append(&mut np.crossings);
+                flat.append(&mut np.pieces);
+            }
+        }
+        // The pieces per window, smallest first (Dr. CU, batch with small nets first).
+        sort_by_key(&mut flat, |p| {
+            let net = &input.nets[p.net as usize];
+            let points = p.pins.iter().map(|&t| net.terminals[t as usize].at).chain(
+                p.crosses
+                    .iter()
+                    .map(|&c| prep::cross_centre(&kit, crossings[c as usize])),
+            );
+            let (mut lo, mut hi) = (
+                Point {
+                    x: i32::MAX,
+                    y: i32::MAX,
+                },
+                Point {
+                    x: i32::MIN,
+                    y: i32::MIN,
+                },
+            );
+            for q in points {
+                lo = Point {
+                    x: lo.x.min(q.x),
+                    y: lo.y.min(q.y),
+                };
+                hi = Point {
+                    x: hi.x.max(q.x),
+                    y: hi.y.max(q.y),
+                };
+            }
+            let half_perimeter =
+                i64::from(hi.x) - i64::from(lo.x) + i64::from(hi.y) - i64::from(lo.y);
+            // Pieces that only pass through keep their track when they go first: they cannot move
+            // their ends, and a straight wire is no obstacle the short nets cannot route around.
+            (
+                p.window,
+                !p.pins.is_empty(),
+                half_perimeter,
+                p.net,
+                p.lo,
+                p.hi,
+            )
+        });
+        let mut range = vec![(0u32, 0u32); windows.len()];
+        let mut s = 0usize;
+        while s < flat.len() {
+            let w = flat[s].window;
+            let mut e = s;
+            while e < flat.len() && flat[e].window == w {
+                e += 1;
+            }
+            range[w as usize] = (s as u32, e as u32);
+            s = e;
+        }
+        // A window starts when every neighbour of a lower colour is done: the colour order of
+        // the windows with no barrier, and the same values at any thread count.
+        let prices_options = *options;
+        job.charge(windows.len() as u64)?;
+        let preds: Vec<Vec<u32>> = (0..windows.len())
+            .map(|k| {
+                neighbours[k]
+                    .iter()
+                    .copied()
+                    .filter(|&o| windows[o as usize].colour < windows[k].colour)
+                    .collect()
+            })
+            .collect();
+        let results: Vec<WindowOut> = {
+            // One unit per window, named by its lower left corner in um, opened in the worker: O(1)
+            // per window. The count of the closed windows goes out from the worker that closes one;
+            // `Live::progress` thins it and keeps the last.
+            let total = windows.len() as u64;
+            let _p = live.phase_total("route", total);
+            let closed = std::sync::atomic::AtomicU64::new(0);
+            sc_kernel::try_map_deps(
+                &preds,
+                |k| u64::from(range[k].1 - range[k].0),
+                |k, earlier: &[&WindowOut]| {
+                    job.check()?;
+                    let w = windows[k];
+                    let _unit = live.unit(&format!(
+                        "{},{} \u{b5}m",
+                        rows.um(f64::from(w.rect.lo.x)).round(),
+                        rows.um(f64::from(w.rect.lo.y)).round()
+                    ));
+                    let (s, e) = range[k];
+                    let earlier: Vec<&WindowOut> = earlier.to_vec();
+                    // The shapes around the window, whole polygons, in an engine of their own: the
+                    // marks equal those of one engine of every shape. Memory: the polygons that meet
+                    // the window and its halo, held while the window is routed.
+                    // The polygons a via at a point of the window can meet: the halo past the via.
+                    let reach = window::grown(w.rect, tech.max_halo().saturating_add(kit.extent));
+                    let released = released_vias(input, &earlier);
+                    let local = store.local_engine_without(reach, &released)?;
+                    let cx = Context {
+                        released: &released,
+                        store: &store,
+                        local: &local,
+                        reach,
+                        earlier,
+                        crossings: &crossings,
+                    };
+                    let out = route_window(
+                        &kit,
+                        input,
+                        &prices_options,
+                        &w,
+                        &flat[s as usize..e as usize],
+                        &cx,
+                    );
+                    let n = closed.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    live.progress(n, total);
+                    Ok(out)
+                },
+            )?
+        };
+        // The routes per net: window order, then the order inside a window, then sorted.
+        let mut stats = DetailedStats {
+            windows: windows.len() as u64,
+            colours: u64::from(colours),
+            pieces: flat.len() as u64,
+            crossings: crossings.len() as u64,
+            ..DetailedStats::default()
+        };
+        let mut routes: Vec<RoutedNet> = vec![RoutedNet::default(); input.nets.len()];
+        let mut picks: Vec<window::Pick> = Vec::new();
+        let mut first = counters::Counters::default();
+        for r in &results {
+            first.merge(&r.ctr);
+            stats.searches += r.searches;
+            stats.pops += r.pops;
+            stats.max_nodes = stats.max_nodes.max(r.nodes);
+            stats.max_states = stats.max_states.max(r.states);
+            stats.failed_pieces += r.failed.len() as u64;
+            stats.too_large_windows += u64::from(r.too_large);
+            stats.extended += r.extended;
+            stats.queue_searches += r.queue_searches;
+            stats.queue_changed += r.queue_changed;
+            stats.queue_most_tries = stats.queue_most_tries.max(r.queue_most_tries);
+            stats.alt_points += r.alt_points;
+            stats.alt_rejected += r.alt_rejected;
+            stats.alt_taken += r.chosen.len() as u64;
+            stats.off_grid_pins += r.off_grid.len() as u64;
+            stats.off_grid_alt += r.off_grid_alt;
+            stats.off_grid_moved += r
+                .chosen
+                .iter()
+                .filter(|c| r.off_grid.binary_search(&(c.net, c.pin)).is_ok())
+                .count() as u64;
+            picks.extend_from_slice(&r.chosen);
+            let (mut wf, mut vf) = (0usize, 0usize);
+            for (k, &net) in r.nets.iter().enumerate() {
+                let (we, ve) = r.ends[k];
+                let o = &mut routes[net as usize];
+                o.wires.extend_from_slice(&r.wires[wf..we as usize]);
+                o.vias.extend_from_slice(&r.vias[vf..ve as usize]);
+                wf = we as usize;
+                vf = ve as usize;
+            }
+        }
+        drop(results);
+        (routes, picks, stats, first)
+    };
     let guides = if options.iterations > 0 {
         guides
     } else {
         drop(guides);
         Vec::new()
     };
-    let mut crossings: Vec<Crossing> = Vec::new();
-    let mut flat: Vec<Piece> = Vec::new();
-    for part in parts {
-        for mut np in part {
-            let first = crossings.len() as u32;
-            for p in &mut np.pieces {
-                for c in &mut p.crosses {
-                    *c += first;
-                }
-            }
-            crossings.append(&mut np.crossings);
-            flat.append(&mut np.pieces);
-        }
-    }
-    // The pieces per window, smallest first (Dr. CU, batch with small nets first).
-    sort_by_key(&mut flat, |p| {
-        let net = &input.nets[p.net as usize];
-        let points = p.pins.iter().map(|&t| net.terminals[t as usize].at).chain(
-            p.crosses
-                .iter()
-                .map(|&c| prep::cross_centre(&kit, crossings[c as usize])),
-        );
-        let (mut lo, mut hi) = (
-            Point {
-                x: i32::MAX,
-                y: i32::MAX,
-            },
-            Point {
-                x: i32::MIN,
-                y: i32::MIN,
-            },
-        );
-        for q in points {
-            lo = Point {
-                x: lo.x.min(q.x),
-                y: lo.y.min(q.y),
-            };
-            hi = Point {
-                x: hi.x.max(q.x),
-                y: hi.y.max(q.y),
-            };
-        }
-        let half_perimeter = i64::from(hi.x) - i64::from(lo.x) + i64::from(hi.y) - i64::from(lo.y);
-        // Pieces that only pass through keep their track when they go first: they cannot move
-        // their ends, and a straight wire is no obstacle the short nets cannot route around.
-        (
-            p.window,
-            !p.pins.is_empty(),
-            half_perimeter,
-            p.net,
-            p.lo,
-            p.hi,
-        )
-    });
-    let mut range = vec![(0u32, 0u32); windows.len()];
-    let mut s = 0usize;
-    while s < flat.len() {
-        let w = flat[s].window;
-        let mut e = s;
-        while e < flat.len() && flat[e].window == w {
-            e += 1;
-        }
-        range[w as usize] = (s as u32, e as u32);
-        s = e;
-    }
-    // A window starts when every neighbour of a lower colour is done: the colour order of
-    // the windows with no barrier, and the same values at any thread count.
-    let prices_options = *options;
-    job.charge(windows.len() as u64)?;
-    let preds: Vec<Vec<u32>> = (0..windows.len())
-        .map(|k| {
-            neighbours[k]
-                .iter()
-                .copied()
-                .filter(|&o| windows[o as usize].colour < windows[k].colour)
-                .collect()
-        })
-        .collect();
-    let results: Vec<WindowOut> = {
-        // One unit per window, named by its lower left corner in um, opened in the worker: O(1)
-        // per window. The count of the closed windows goes out from the worker that closes one;
-        // `Live::progress` thins it and keeps the last.
-        let total = windows.len() as u64;
-        let _p = live.phase_total("route", total);
-        let closed = std::sync::atomic::AtomicU64::new(0);
-        sc_kernel::try_map_deps(
-            &preds,
-            |k| u64::from(range[k].1 - range[k].0),
-            |k, earlier: &[&WindowOut]| {
-                job.check()?;
-                let w = windows[k];
-                let _unit = live.unit(&format!(
-                    "{},{} \u{b5}m",
-                    rows.um(f64::from(w.rect.lo.x)).round(),
-                    rows.um(f64::from(w.rect.lo.y)).round()
-                ));
-                let (s, e) = range[k];
-                let earlier: Vec<&WindowOut> = earlier.to_vec();
-                // The shapes around the window, whole polygons, in an engine of their own: the
-                // marks equal those of one engine of every shape. Memory: the polygons that meet
-                // the window and its halo, held while the window is routed.
-                // The polygons a via at a point of the window can meet: the halo past the via.
-                let reach = window::grown(w.rect, tech.max_halo().saturating_add(kit.extent));
-                let released = released_vias(input, &earlier);
-                let local = store.local_engine_without(reach, &released)?;
-                let cx = Context {
-                    released: &released,
-                    store: &store,
-                    local: &local,
-                    reach,
-                    earlier,
-                    crossings: &crossings,
-                };
-                let out = route_window(
-                    &kit,
-                    input,
-                    &prices_options,
-                    &w,
-                    &flat[s as usize..e as usize],
-                    &cx,
-                );
-                let n = closed.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                live.progress(n, total);
-                Ok(out)
-            },
-        )?
-    };
-    // The routes per net: window order, then the order inside a window, then sorted.
-    let mut stats = DetailedStats {
-        windows: windows.len() as u64,
-        colours: u64::from(colours),
-        pieces: flat.len() as u64,
-        crossings: crossings.len() as u64,
-        ..DetailedStats::default()
-    };
-    let mut routes: Vec<RoutedNet> = vec![RoutedNet::default(); input.nets.len()];
-    let mut picks: Vec<window::Pick> = Vec::new();
-    let mut first = counters::Counters::default();
-    for r in &results {
-        first.merge(&r.ctr);
-        stats.searches += r.searches;
-        stats.pops += r.pops;
-        stats.max_nodes = stats.max_nodes.max(r.nodes);
-        stats.max_states = stats.max_states.max(r.states);
-        stats.failed_pieces += r.failed.len() as u64;
-        stats.too_large_windows += u64::from(r.too_large);
-        stats.extended += r.extended;
-        stats.queue_searches += r.queue_searches;
-        stats.queue_changed += r.queue_changed;
-        stats.queue_most_tries = stats.queue_most_tries.max(r.queue_most_tries);
-        stats.alt_points += r.alt_points;
-        stats.alt_rejected += r.alt_rejected;
-        stats.alt_taken += r.chosen.len() as u64;
-        stats.off_grid_pins += r.off_grid.len() as u64;
-        stats.off_grid_alt += r.off_grid_alt;
-        stats.off_grid_moved += r
-            .chosen
-            .iter()
-            .filter(|c| r.off_grid.binary_search(&(c.net, c.pin)).is_ok())
-            .count() as u64;
-        picks.extend_from_slice(&r.chosen);
-        let (mut wf, mut vf) = (0usize, 0usize);
-        for (k, &net) in r.nets.iter().enumerate() {
-            let (we, ve) = r.ends[k];
-            let o = &mut routes[net as usize];
-            o.wires.extend_from_slice(&r.wires[wf..we as usize]);
-            o.vias.extend_from_slice(&r.vias[vf..ve as usize]);
-            wf = we as usize;
-            vf = ve as usize;
-        }
-    }
-    drop(results);
     // The pins that ended at another point: from here on their terminal is that point, and the
     // store holds its via instead of the preferred one.
     let chosen_input = if picks.is_empty() {
@@ -804,13 +874,34 @@ pub fn route_with(
             options,
         };
         // The repair checks on one engine of the fixed shapes and the routes.
+        let carry_resumes = resumed.is_some();
         let mut fixed = store.into_shapes();
         if sets {
-            access_into_routes(&mut fixed, orig, input, &mut routes, &phases);
+            // A resumed run holds the access vias in the saved metal.
+            if carry_resumes {
+                phases.serial("swap_access", || drop_preferred_vias(&mut fixed, orig));
+            } else {
+                access_into_routes(&mut fixed, orig, input, &mut routes, &phases);
+            }
         } else {
             swap_access_vias(&mut fixed, orig, &picks, &phases);
         }
-        let (kept, terms, rep) = r.run(&tech_arc, fixed, routes, job, &phases, on_iter)?;
+        let mut carry = repair::Carry::default();
+        if let Some((_, c)) = resumed {
+            carry.resume = Some(c);
+        }
+        let has_save = io.save.is_some();
+        let mut write = |c: &saved::Carried| -> Result<(), Diagnostic> {
+            match io.save.as_mut() {
+                Some(save) => save(c.row, &saved::encode(&picks, c)),
+                None => Ok(()),
+            }
+        };
+        if has_save {
+            carry.save = Some(&mut write);
+        }
+        let (kept, terms, rep) =
+            r.run(&tech_arc, fixed, routes, job, &phases, on_iter, &mut carry)?;
         routes = kept;
         final_terms = terms;
         report = rep;
@@ -1113,6 +1204,18 @@ fn set_keys(orig: &DetailedInput) -> Vec<Key> {
 /// to keep are found by `compact` and gathered by `map_range`, the vias are added per chunk of
 /// nets. Memory: the gathered copy of `fixed` exists next to the old one while it is made (two
 /// times the shapes, 40 bytes each), then the old one is dropped.
+/// The shapes of the preferred vias of the pins that have a set of points leave `fixed`.
+fn drop_preferred_vias(fixed: &mut Vec<sc_drc::Shape>, orig: &DetailedInput) {
+    let mut out = set_keys(orig);
+    sc_kernel::sort_by_key(&mut out, |k| *k);
+    let keep = sc_kernel::compact(fixed.len(), |i| {
+        let s = &fixed[i];
+        out.binary_search(&(s.layer, s.owner, s.rect)).is_err()
+    });
+    let kept = sc_kernel::map_range(keep.len(), |k| fixed[keep[k] as usize]);
+    *fixed = kept;
+}
+
 fn access_into_routes(
     fixed: &mut Vec<sc_drc::Shape>,
     orig: &DetailedInput,
@@ -1121,14 +1224,7 @@ fn access_into_routes(
     phases: &crate::access::Phased,
 ) {
     phases.serial("swap_access", || {
-        let mut out = set_keys(orig);
-        sc_kernel::sort_by_key(&mut out, |k| *k);
-        let keep = sc_kernel::compact(fixed.len(), |i| {
-            let s = &fixed[i];
-            out.binary_search(&(s.layer, s.owner, s.rect)).is_err()
-        });
-        let kept = sc_kernel::map_range(keep.len(), |k| fixed[keep[k] as usize]);
-        *fixed = kept;
+        drop_preferred_vias(fixed, orig);
         sc_kernel::for_chunks_mut(routes, 1 << 10, |start, chunk| {
             for (j, r) in chunk.iter_mut().enumerate() {
                 let k = start + j;
