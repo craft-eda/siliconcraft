@@ -793,6 +793,10 @@ fn split_plan(kit: &Kit<'_>, input: &DetailedInput, p: &RipPlan) -> Vec<RipPlan>
 /// guide in the clip, every one starting empty, its terminals the pins in the part and the points
 /// of the clip edge. The access vias of its pins with a set that are in the store are the metal
 /// it loses (they come back with the route).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the inputs of one net in one clip"
+)]
 fn row0_plans(
     kit: &Kit<'_>,
     input: &DetailedInput,
@@ -4090,8 +4094,8 @@ impl Repair<'_> {
         let done = resumed.as_ref().map_or(0, |c| c.row);
         // Row 0 is the first pass of the reference, run by this loop from nothing; without it
         // the windows made the first routes and the loop starts at row 1.
-        let row0 = !o.window_first_pass;
-        let fresh0 = row0 && resumed.is_none();
+        let clip_first = !o.window_first_pass;
+        let fresh0 = clip_first && resumed.is_none();
         if let Some(c) = &resumed {
             // The earlier rows keep their violation counts, so the report indexes like a run
             // from the start.
@@ -4184,8 +4188,8 @@ impl Repair<'_> {
         report.pops.resize(rows_done, 0);
         report.busy_ns.resize(rows_done, 0);
         let last = o.iterations.min(strategy::ROWS as u32 - 1);
-        let start = if fresh0 { 0 } else { done + 1 };
-        for k in start..=last {
+        let first_k = if fresh0 { 0 } else { done + 1 };
+        for k in first_k..=last {
             let Some(row) = strategy::row_of(k) else {
                 break;
             };
@@ -4195,13 +4199,13 @@ impl Repair<'_> {
             )]
             let started = std::time::Instant::now();
             let viols: &[Violation] = &cur.list;
-            let first_row = row0 && k == 0;
+            let first_row = clip_first && k == 0;
             if viols.is_empty() && !first_row {
                 report.stop = RepairStop::Clean;
                 break;
             }
             // The clips without a marker run in the first row only.
-            let every = if row0 { k == 0 } else { k <= 1 };
+            let every = if clip_first { k == 0 } else { k <= 1 };
             // The markers: the violations now, read again at the start of each colour.
             let flow = flow_state.next(viols.len(), row);
             let size = growth.size(row);
@@ -7186,14 +7190,14 @@ mod queue_tests {
         empties: &[bool],
         price: (u64, u64),
     ) -> Clip {
-        clip_first(
+        row0(
             tech, specs, fixed, row, area, win_rect, empties, price, false,
         )
     }
 
     /// The same, as the first iteration (`first`) or not.
     #[allow(clippy::too_many_arguments, reason = "the inputs of a test clip")]
-    fn clip_first(
+    fn row0(
         tech: Tech,
         specs: &[Spec],
         fixed: &[Shape],
@@ -8374,7 +8378,7 @@ mod queue_tests {
         };
         let area = rect(0, 0, 4000, 1200);
         let run = |first| {
-            clip_first(
+            row0(
                 tech(),
                 &specs,
                 &fixed,

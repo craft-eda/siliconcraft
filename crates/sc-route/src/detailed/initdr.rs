@@ -21,6 +21,15 @@
 //! are made per clip of a colour. Memory: the pairs of the clips and nets that meet, the size
 //! of the guides, and per clip the cells of its members.
 
+#![allow(
+    clippy::many_single_char_names,
+    clippy::too_many_lines,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    reason = "the notation of the guide: layers, columns, rows; cell indexes are 16 bits"
+)]
+
 use sc_core::geom::Point;
 
 use super::graph::Kit;
@@ -517,7 +526,7 @@ mod tests {
                 (0, Point { x: 28000, y: 7100 }, None)
             ]
         );
-        assert!(s[0].frees.is_empty());
+        assert_eq!(s[0].frees.len(), 0);
     }
 
     #[test]
@@ -559,6 +568,6 @@ mod tests {
         assert_eq!(m[clip(0, 0)], [0, 2]);
         assert_eq!(m[clip(7, 0)], [0, 2]);
         assert_eq!(m[clip(14, 14)], [1]);
-        assert!(m[clip(14, 0)].is_empty());
+        assert_eq!(m[clip(14, 0)].len(), 0);
     }
 }

@@ -34,8 +34,8 @@ fn run(i: &DetailedInput, o: &DetailedOptions, threads: usize) -> DetailedResult
 /// A net along row `y` of the die from the cell `x0` to the cell `x1` of layer 0, a pin at each
 /// end.
 fn along(id: u32, y: u16, x0: u16, x1: u16) -> sc_route::detailed::DetailedNet {
-    let at = |x: u16| i32::from(x) * 2000 + 100 + ((id as i32) % 5) * 200;
-    let ypos = i32::from(y) * 2000 + 100 + ((id as i32) % 5) * 200;
+    let at = |x: u16| i32::from(x) * 2000 + 100 + (i32::try_from(id % 5).unwrap()) * 200;
+    let ypos = i32::from(y) * 2000 + 100 + (i32::try_from(id % 5).unwrap()) * 200;
     let mut n = net(id, vec![term(at(x0), ypos, 0), term(at(x1), ypos, 0)]);
     n.wires = vec![(0, y, x0, x1)];
     n
@@ -69,9 +69,9 @@ fn a_net_with_one_pin_is_not_routed_and_two_nets_in_one_clip_both_are() {
     let i = input(7, vec![lone, along(2, 2, 0, 3), along(3, 4, 1, 5)]);
     let r = run(&i, &row0(0), 1);
     assert_eq!(r.opens, Vec::<u32>::new());
-    assert!(r.routes[0].wires.is_empty());
-    assert!(!r.routes[1].wires.is_empty());
-    assert!(!r.routes[2].wires.is_empty());
+    assert_eq!(r.routes[0].wires.len(), 0);
+    assert_ne!(r.routes[1].wires.len(), 0);
+    assert_ne!(r.routes[2].wires.len(), 0);
 }
 
 #[test]
@@ -87,7 +87,7 @@ fn row_zero_is_written_back_and_a_clean_state_ends_the_repair() {
         (4, 2, 0)
     );
     assert_eq!(it.len(), 1, "{it:?}");
-    assert!(!r.routes[0].wires.is_empty());
+    assert_ne!(r.routes[0].wires.len(), 0);
 }
 
 #[test]
