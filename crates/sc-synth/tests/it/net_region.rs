@@ -847,3 +847,28 @@ fn a_splice_keeps_the_datapath_region_of_the_gates_it_replaces() {
     }
 }
 
+
+/// `y1 = a & b` and `y2 = !(a & b)`: two outputs on the two phases of one node.
+fn both_phases() -> Db {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let y = ir.and(m, a, b, None).unwrap();
+    ir.add_output(m, "y1", 0, y).unwrap();
+    ir.add_output(m, "y2", 0, y.not()).unwrap();
+    mapped(&ir, MapOpts::default())
+}
+
+#[test]
+fn a_region_with_both_phases_of_a_node_as_outputs_is_covered_and_spliced() {
+    let mut db = both_phases();
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let gates = region_gates(d, top(d), &none()).unwrap();
+    let all: Vec<InstId> = gates.iter().map(|g| g.inst).collect();
+    let r = import_region(d, &NetView::new(d), top(d), &all).unwrap();
+    let (created, after) = remap(&mut db, &r, true);
+    assert_ne!(created.len(), 0);
+    check_region(&r, &after.unwrap(), &opts()).unwrap_or_else(|e| panic!("{e:#?}"));
+}
