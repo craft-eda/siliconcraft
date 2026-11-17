@@ -337,17 +337,13 @@ fn codes_end_with_their_severity() {
 
 // ----- the reference flow file -----
 
+/// The rules file of the sky130hd platform of ORFS, unmodified (`data/README.md`).
+pub const SKY130HD: &[u8] = include_bytes!("../../data/sky130hd-rcx_patterns.rules");
+
 #[test]
 fn reads_sky130hd_rules() {
-    // `SC_ORFS` is set by `nix develop .#synth` and `.#ref`; the default shell does not have the
-    // reference flow files, so the test needs one of them.
-    let Ok(root) = std::env::var("SC_ORFS") else {
-        eprintln!("SC_ORFS is not set: reads_sky130hd_rules skipped (use `nix develop .#synth`)");
-        return;
-    };
-    let path = std::path::Path::new(&root).join("flow/platforms/sky130hd/rcx_patterns.rules");
-    let data = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    let (r, notes) = read(&data, "rcx_patterns.rules").unwrap_or_else(|d| panic!("{d:#?}"));
+    let data = SKY130HD;
+    let (r, notes) = read(data, "rcx_patterns.rules").unwrap_or_else(|d| panic!("{d:#?}"));
     assert_eq!(r.layer_count, 6);
     assert!(r.diag_model);
     assert_eq!(r.sections.res_over, 27);

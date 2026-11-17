@@ -1,8 +1,10 @@
 //! The model of an `OpenRCX` rules file.
 
+use std::collections::BTreeMap;
+
 /// The neighbourhood a table describes. A metal is a routing layer number from 1 (the lowest
 /// routing layer); a layer below the lowest one is `0`, the substrate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Context {
     /// `RESOVER`: a resistance table keyed by two widths (see [`Row`]); the extractor does not
     /// use it for lookups.
@@ -40,7 +42,12 @@ pub enum Context {
 /// `res` is the file value (the file's ohm/nm times 1000 is ohm/um, and ohm/um over 1000 is
 /// kOhm/um, so the value is the same). The source does not state these units; they follow from
 /// the rule above and from the values of the sky130hd file (0.068 for a 0.17 um local
-/// interconnect of 12.8 ohm per square, which is 75 ohm/um).
+/// interconnect of 12.8 ohm per square, which is 75 ohm/um). All of this assumes 1000 database
+/// units per um (`dbFactor` 1 in `OpenRCX` terms).
+///
+/// In a `RESOVER` row the fields hold other things: `coupling` is the first width in um (not a
+/// capacitance, not converted), `dist_um` is the second width in um, `fringe` and `res` as in
+/// the other rows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Row {
     /// The spacing to the neighbour in um (`DIST` row column 1; in a `RESOVER` row column 2).
@@ -84,6 +91,9 @@ pub struct SectionCounts {
 }
 
 /// The tables of model 0 of a rules file.
+///
+/// Build one with [`read`](fn@crate::read) or [`Rules::from_tables`], which builds the index
+/// that [`Rules::lookup`] uses; the tables are not changed afterwards.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rules {
     /// The number of routing layers (`LayerCount`).
@@ -94,4 +104,35 @@ pub struct Rules {
     pub sections: SectionCounts,
     /// The tables in the order of the file.
     pub tables: Vec<Table>,
+    /// For each metal and context, the indices of its tables in `tables` by increasing width;
+    /// of equal widths only the first in the file. Built by [`Rules::from_tables`].
+    pub(crate) index: BTreeMap<(u8, Context), Vec<usize>>,
+}
+
+impl Rules {
+    /// Rules with the index of the lookup built from `tables`.
+    #[must_use]
+    pub fn from_tables(
+        layer_count: u8,
+        diag_model: bool,
+        sections: SectionCounts,
+        tables: Vec<Table>,
+    ) -> Self {
+        let mut index: BTreeMap<(u8, Context), Vec<usize>> = BTreeMap::new();
+        for (i, t) in tables.iter().enumerate() {
+            index.entry((t.metal, t.context)).or_default().push(i);
+        }
+        for ids in index.values_mut() {
+            // Stable: equal widths stay in file order, and the first of them is kept.
+            ids.sort_by(|&a, &b| tables[a].width_um.total_cmp(&tables[b].width_um));
+            ids.dedup_by(|b, a| tables[*a].width_um.total_cmp(&tables[*b].width_um).is_eq());
+        }
+        Self {
+            layer_count,
+            diag_model,
+            sections,
+            tables,
+            index,
+        }
+    }
 }

@@ -1,6 +1,6 @@
 //! The table lookup.
 
-use crate::model::{Context, Row, Rules, Table};
+use crate::model::{Context, Row, Rules};
 
 /// `lineSegment` of `extRCmodel.cpp`: the value at `x` of the line through `(x1, y1)` and
 /// `(x2, y2)`, computed from the second point.
@@ -44,7 +44,9 @@ impl Rules {
     /// `extDistRC::interpolate`). Two differences: `OpenRCX` evaluates the lines on a 4 nm
     /// grid and truncates the spacing to it, this lookup uses the spacing as given; and rows of
     /// a spacing of 100 and 99 um, which `OpenRCX` treats as the infinite and an extrapolated
-    /// distance, are plain rows here (the sky130hd file has none).
+    /// distance, are plain rows here (the sky130hd file has none). `OpenRCX` also returns the last
+    /// row once the spacing is within one grid unit (4 nm) below the last row, where this lookup
+    /// still interpolates. The values assume 1000 database units per um (see [`Row`]).
     ///
     /// `None` when the metal and context have no table, the table has no rows (the reader
     /// notes it, `RCX0121`), a value is not finite, or the context is [`Context::ResOver`],
@@ -54,22 +56,11 @@ impl Rules {
         if ctx == Context::ResOver || !width_um.is_finite() || !dist_um.is_finite() {
             return None;
         }
-        // The largest width not above `width_um`, else the narrowest. The tables of a metal and
-        // context are in the order of the file; of equal widths the first wins.
-        let mut best: Option<&Table> = None;
-        let mut narrowest: Option<&Table> = None;
-        for t in self
-            .tables
-            .iter()
-            .filter(|t| t.metal == metal && t.context == ctx)
-        {
-            if t.width_um <= width_um && best.is_none_or(|b| b.width_um < t.width_um) {
-                best = Some(t);
-            }
-            if narrowest.is_none_or(|n| t.width_um < n.width_um) {
-                narrowest = Some(t);
-            }
-        }
-        row_at(&best.or(narrowest)?.rows, dist_um)
+        // The largest width not above `width_um`, else the narrowest: a binary search in the
+        // widths of the metal and context.
+        let ids = self.index.get(&(metal, ctx))?;
+        let above = ids.partition_point(|&i| self.tables[i].width_um <= width_um);
+        let id = *ids.get(above.saturating_sub(1))?;
+        row_at(&self.tables.get(id)?.rows, dist_um)
     }
 }

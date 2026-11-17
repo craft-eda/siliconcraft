@@ -428,7 +428,7 @@ impl Reader<'_> {
 
     fn line(&mut self, t: &[&str], l: Line) {
         if self.block.is_some() {
-            let first = t[0].as_bytes()[0];
+            let first = t[0].as_bytes().first().copied().unwrap_or(b' ');
             if first.is_ascii_digit() || matches!(first, b'-' | b'+' | b'.') {
                 self.row(t, l);
                 return;
@@ -597,11 +597,11 @@ pub fn read(data: &[u8], file: &str) -> Result<(Rules, Vec<Diagnostic>), Vec<Dia
         notes.push((first, d));
     }
     notes.sort_by_key(|(line, _)| *line);
-    let rules = Rules {
-        layer_count: r.layer_count.unwrap_or(0),
-        diag_model: r.diag_model,
-        sections: r.sections,
-        tables: r.tables,
-    };
+    let rules = Rules::from_tables(
+        r.layer_count.unwrap_or(0),
+        r.diag_model,
+        r.sections,
+        r.tables,
+    );
     Ok((rules, notes.into_iter().map(|(_, d)| d).collect()))
 }

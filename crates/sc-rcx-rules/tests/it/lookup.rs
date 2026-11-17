@@ -6,7 +6,7 @@
 
 use sc_rcx_rules::{Context, Rules};
 
-use super::reader::{HEAD, SMALL, ok};
+use super::reader::{HEAD, SKY130HD, SMALL, ok};
 
 fn rules() -> Rules {
     // Metal 2 over the substrate: width 0.14, rows at 0.14, 0.28, 0.56; width 0.28 table with
@@ -96,4 +96,73 @@ fn lookup_without_a_table_or_with_bad_input_is_none() {
     );
     // The resistance tables are keyed by two widths; no lookup.
     assert_eq!(r.lookup(2, Context::ResOver, 0.14, 0.3), None);
+}
+
+/// The lookup by scanning all tables and rows, as the definition says.
+fn brute(r: &Rules, metal: u8, ctx: Context, w: f64, d: f64) -> Option<sc_rcx_rules::Row> {
+    if ctx == Context::ResOver || !w.is_finite() || !d.is_finite() {
+        return None;
+    }
+    let mine: Vec<_> = r
+        .tables
+        .iter()
+        .filter(|t| t.metal == metal && t.context == ctx)
+        .collect();
+    let mut best: Option<&sc_rcx_rules::Table> = None;
+    let mut narrow: Option<&sc_rcx_rules::Table> = None;
+    for t in &mine {
+        if t.width_um <= w && best.is_none_or(|b| b.width_um < t.width_um) {
+            best = Some(t);
+        }
+        if narrow.is_none_or(|n| t.width_um < n.width_um) {
+            narrow = Some(t);
+        }
+    }
+    let rows = &best.or(narrow)?.rows;
+    let (first, last) = (rows.first()?, rows.last()?);
+    if d <= first.dist_um {
+        return Some(*first);
+    }
+    if d >= last.dist_um {
+        return Some(*last);
+    }
+    for p in rows.windows(2) {
+        if p[0].dist_um < d && d <= p[1].dist_um {
+            let line = |y1: f64, y2: f64| {
+                y2 - (y2 - y1) / (p[1].dist_um - p[0].dist_um) * (p[1].dist_um - d)
+            };
+            return Some(sc_rcx_rules::Row {
+                dist_um: d,
+                coupling: line(p[0].coupling, p[1].coupling),
+                fringe: line(p[0].fringe, p[1].fringe),
+                res: line(p[0].res, p[1].res),
+            });
+        }
+    }
+    None
+}
+
+#[test]
+fn indexed_lookup_equals_the_scan_on_the_sky130hd_file() {
+    let (r, _) = sc_rcx_rules::read(SKY130HD, "rcx_patterns.rules").unwrap();
+    let mut contexts: Vec<(u8, Context)> = r.tables.iter().map(|t| (t.metal, t.context)).collect();
+    contexts.sort_by_key(|c| format!("{c:?}"));
+    contexts.dedup();
+    contexts.push((9, OVER0));
+    contexts.push((1, Context::Over { below: 9 }));
+    let widths = [0.0, 0.05, 0.14, 0.17, 0.2, 0.3, 0.5, 1.0, 1.6, 2.0, 10.0];
+    let dists = [
+        0.0, 0.1, 0.17, 0.2, 0.34, 0.5, 0.7, 1.0, 1.9, 3.0, 8.0, 19.2, 30.0,
+    ];
+    let mut some = 0;
+    for &(m, c) in &contexts {
+        for &w in &widths {
+            for &d in &dists {
+                let (got, want) = (r.lookup(m, c, w, d), brute(&r, m, c, w, d));
+                assert_eq!(got, want, "{m} {c:?} {w} {d}");
+                some += usize::from(got.is_some());
+            }
+        }
+    }
+    assert!(some > 1000, "{some}");
 }
