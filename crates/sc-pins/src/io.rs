@@ -599,6 +599,10 @@ impl<'a> Cells<'a> {
 
 /// Checks an `io_pad_cell` entry against the libraries: the cell is an I/O cell that may be a
 /// signal pad, and the pins it names are pins of the cell.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the checks of one entry against its cell, in order"
+)]
 fn check_pad_cell(cells: &Cells<'_>, r: &FileIoPadCell) -> Result<IoPadCell, Diagnostic> {
     let rule = format!("io_pad_cell {}", r.cell);
     let Some((lib, cell)) = cells.find(&r.cell) else {

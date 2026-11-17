@@ -94,6 +94,7 @@ pub struct MacroPin {
 
 /// The pin shapes of the placed macros on routing layers, in instance, pin and shape order.
 #[must_use]
+#[allow(clippy::many_single_char_names, reason = "table and row names")]
 pub fn macro_pins(d: &Design, libs: &LibSet) -> Vec<MacroPin> {
     let mut out = Vec::new();
     let t = &d.insts;

@@ -1607,18 +1607,17 @@ pub fn build_replace(
                 );
                 crossing.extend(lines.into_iter().filter(|(n, _)| nets.contains(n)));
             }
-            made = match strap_axis {
-                Some(axis) => fit_strap_ends(made, &crossing, axis),
+            made = if let Some(axis) = strap_axis {
+                fit_strap_ends(made, &crossing, axis)
+            } else {
                 // The shapes of the pins of macros: the tall ones as vertical straps, the others
                 // as horizontal ones.
-                None => {
-                    let (tall, wide): (Vec<_>, Vec<_>) = made
-                        .into_iter()
-                        .partition(|(_, g)| seg_rect(g).is_some_and(|r| r.width() < r.height()));
-                    let mut v = fit_strap_ends(tall, &crossing, Axis::Vertical);
-                    v.extend(fit_strap_ends(wide, &crossing, Axis::Horizontal));
-                    v
-                }
+                let (tall, wide): (Vec<_>, Vec<_>) = made
+                    .into_iter()
+                    .partition(|(_, g)| seg_rect(g).is_some_and(|r| r.width() < r.height()));
+                let mut v = fit_strap_ends(tall, &crossing, Axis::Vertical);
+                v.extend(fit_strap_ends(wide, &crossing, Axis::Horizontal));
+                v
             };
         }
         if made.is_empty() {
@@ -1681,10 +1680,9 @@ pub fn build_replace(
         let vias_before = plan.vias.len();
         let use_ = match pattern.kind {
             PatternKind::Rails { .. } => RouteShape::FollowPin,
-            PatternKind::Straps { .. } => RouteShape::Stripe,
+            PatternKind::Straps { .. } | PatternKind::MacroPins => RouteShape::Stripe,
             PatternKind::Ring { .. } => RouteShape::Ring,
             PatternKind::PadStraps { .. } => RouteShape::IoWire,
-            PatternKind::MacroPins => RouteShape::Stripe,
         };
         let mut built = Built::default();
         let mut def_index: HashMap<String, u32> = HashMap::new();

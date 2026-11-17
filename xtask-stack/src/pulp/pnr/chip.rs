@@ -192,9 +192,10 @@ pub(super) fn params(
             p
         }
         (_, "floorplan.pin_rules") => json!({"file": c.pin_rules}),
-        (_, "floorplan.place_pads" | "floorplan.pin_check") => json!({"require": "clean"}),
+        (_, "floorplan.place_pads" | "floorplan.pdn_check" | "floorplan.pin_check") => {
+            json!({"require": "clean"})
+        }
         (_, "floorplan.pdn_plan") => grid_plan(c, fp.macros.is_some())?,
-        (_, "floorplan.pdn_check") => json!({"require": "clean"}),
         (_, "floorplan.tapcells") => tap.params(),
         (_, "floorplan.supply_nets") => json!({
             "nets": fp.pdn.as_ref().map(|k| k.supply_nets.clone())
