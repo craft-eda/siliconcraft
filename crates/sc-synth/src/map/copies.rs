@@ -98,16 +98,6 @@ pub fn copy_origins(d: &Design) -> BTreeMap<u32, ModuleId> {
     out
 }
 
-/// The copies of each origin, by origin, ascending by copy.
-#[must_use]
-pub fn copies_by_origin(origins: &BTreeMap<u32, ModuleId>) -> BTreeMap<u32, Vec<ModuleId>> {
-    let mut out: BTreeMap<u32, Vec<ModuleId>> = BTreeMap::new();
-    for (&c, o) in origins {
-        out.entry(o.raw()).or_default().push(ModuleId::new(c));
-    }
-    out
-}
-
 /// A one-to-one pairing of the nets of two modules, built as connections are compared.
 #[derive(Default)]
 struct NetPairs {
@@ -222,52 +212,10 @@ pub fn same_structure(
     Ok(())
 }
 
-/// The literal table of copy `c` of module `e.module`: each net and gate of `e` read by name
-/// (and bit) in `c`.
-///
-/// # Errors
-/// The first net or gate that `c` lacks, as text.
-pub fn copy_nets(
-    d: &Design,
-    ix: &ModIndex,
-    e: &ModuleNets,
-    c: ModuleId,
-) -> Result<ModuleNets, String> {
-    let key = |n: NetId| (d.name(*d.nets.name.get(n.raw())), d.nets.bit_of(n));
-    let nets_of_c: BTreeMap<_, NetId> = ix.nets(c).iter().map(|&n| (key(n), n)).collect();
-    let insts_of_c: BTreeMap<&str, InstId> = ix
-        .insts(c)
-        .iter()
-        .map(|&i| (d.name(*d.insts.name.get(i.raw())), i))
-        .collect();
-    let mut nets = Vec::with_capacity(e.nets.len());
-    for &(l, n) in &e.nets {
-        let k = key(n);
-        let net = nets_of_c
-            .get(&k)
-            .ok_or_else(|| format!("net {} of literal {} is not in the copy", k.0, l.raw()))?;
-        nets.push((l, *net));
-    }
-    let mut gates = Vec::with_capacity(e.gates.len());
-    for &(l, i) in &e.gates {
-        let name = d.name(*d.insts.name.get(i.raw()));
-        let gate = insts_of_c
-            .get(name)
-            .ok_or_else(|| format!("gate {name} of literal {} is not in the copy", l.raw()))?;
-        gates.push((l, *gate));
-    }
-    Ok(ModuleNets {
-        bit: e.bit,
-        module: c,
-        nets,
-        gates,
-    })
-}
-
 /// The nets of `e` that copy `c` has by name (and bit), each with its net in `c`, in the order
 /// of `e`; a net that `c` lacks is left out. A copy that a later step changed apart from its
 /// origin (`opt.buffer`) keeps most names, and a name that now carries another signal only
-/// makes a wrong guess. For hints, never for edits: [`copy_nets`] is the strict form.
+/// makes a wrong guess. For hints, never for edits.
 #[must_use]
 pub fn copy_nets_by_name(
     d: &Design,

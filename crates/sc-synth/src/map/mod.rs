@@ -29,7 +29,7 @@ pub mod seq;
 pub mod units;
 
 pub use copies::{
-    ModIndex, copies_by_origin, copy_nets, copy_nets_by_name, copy_origins, same_structure,
+    ModIndex, copy_nets_by_name, copy_origins, same_structure,
 };
 pub use cost::{CostKind, CostModel, MinArea, Site};
 pub use cover::{
@@ -541,24 +541,10 @@ fn area_cuts<C: CostModel>(
 
 /// `SYN0410` for module `m` when its cover relaxed outputs: their count and the missed output
 /// whose delay-optimal arrival is latest, with its required time.
-/// The working copy of `ir` that the cover of every module reads: `ir` with the logic of the
-/// sequential mapping added, as [`map_design_timed`] makes it. The literal table of a map
-/// names literals of this copy.
-///
-/// # Errors
-/// The errors of the sequential mapping.
-pub fn seq_work(ir: &BitIr, lib: &MatchLib, opts: &MapOpts) -> Result<BitIr, Vec<Diagnostic>> {
-    let stage = seq_stage(ir, &ir.modules(), lib, *opts, &|_, _| {}, 1, &Live::none())?;
-    match stage.early {
-        Some(e) => Err(e),
-        None => Ok(stage.work),
-    }
-}
-
 /// What the passes before the cover make: the working copy of the Bit IR, the notes of the clock
 /// gates, the sequential map of each module (in module order) and the error that ended the
-/// sequential mapping, if any. The one place that runs this prefix: [`map_design_timed`],
-/// [`seq_work`] and [`dump::cut_dump`] call it, so they cover the same literals.
+/// sequential mapping, if any. The one place that runs this prefix: [`map_design_timed`]
+/// and [`dump::cut_dump`] call it, so they cover the same literals.
 pub(crate) struct SeqStage {
     pub(crate) work: BitIr,
     pub(crate) notes: Vec<Diagnostic>,

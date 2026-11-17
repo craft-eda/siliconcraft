@@ -64,13 +64,13 @@ pub use map::{
     FS_INF, Fs, GATE_NODES, Gate, LoadRounds, Loads, MapOpts, Mapped, MatchDelay, MinArea,
     ModIndex, ModuleTimes, NetlistStats, PinBind, Priced, Region, RegionCover, RegionRun, Relax,
     RoundStats, SeqBinding, SeqMap, SeqPending, Site, Spliced, Timed, carriers, check_netlist,
-    check_netlist_units, check_netlist_with, copies_by_origin, copy_nets, copy_nets_by_name,
+    check_netlist_units, check_netlist_with, copy_nets_by_name,
     copy_origins, cover, cover_copy_loads, cover_demands, cover_groups, cover_loads, cover_passes,
     cover_region, cover_timed, cover_timed_groups, cut_aig, cut_dump, cut_matches, distinct,
     enumerate, enumerate_priced, enumerate_slot_nodes, enumerate_timed, enumerate_timed_slots,
     fs_of_ps, import, is_buffer, map_design, map_design_live, map_design_timed, map_design_with,
     map_seq, map_seq_build, map_seq_cuts, map_seq_priced, map_seq_within, next_names, reg_name,
-    same_structure, scalar_ports, seq_work, splice, take_clock_gates, uninstantiated,
+    same_structure, scalar_ports, splice, take_clock_gates, uninstantiated,
     write,
 };
 pub use matchlib::{

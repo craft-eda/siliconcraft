@@ -2204,55 +2204,6 @@ fn a_splice_can_place_a_cell_with_two_outputs() {
     verify(&db, &ir, &SeqMap::default());
 }
 
-#[test]
-fn the_table_of_a_copy_maps_both_rows_of_a_cell_with_two_outputs() {
-    let (ir, m, cover, [_, _, c, s]) = half_adder();
-    let mut db = new_db();
-    let mut t = db.begin();
-    let stats = write(&ir, &[(m, cover)], &SeqMap::default(), libs(), &mut t).unwrap();
-    // A copy with the same instance and net names.
-    let copy = t.add_module("top_copy");
-    let origin = stats.lit_nets.module(m).unwrap().clone();
-    let d0 = t.design();
-    let names: Vec<(String, Option<i32>)> = origin
-        .nets
-        .iter()
-        .map(|(_, n)| {
-            (
-                d0.name(*d0.nets.name.get(n.raw())).to_owned(),
-                d0.nets.bit_of(*n),
-            )
-        })
-        .collect();
-    let inst_master = *d0.insts.master.get(origin.gates[0].1.raw());
-    let inst_name = d0
-        .name(*d0.insts.name.get(origin.gates[0].1.raw()))
-        .to_owned();
-    for (name, bit) in &names {
-        t.add_net_bit(name, *bit, copy).unwrap();
-    }
-    t.add_inst(&inst_name, copy, inst_master).unwrap();
-    let _ = t.commit("map");
-    let snap = db.snapshot();
-    let d = &snap.design;
-    let ix = sc_synth::ModIndex::new(d);
-    let copy_id = (0..d.modules.len())
-        .find(|&i| d.name(*d.modules.name.get(i)) == "top_copy")
-        .map(sc_core::id::ModuleId::new)
-        .unwrap();
-    let got = sc_synth::copy_nets(d, &ix, &origin, copy_id).unwrap();
-    assert_eq!(got.gates.len(), 2);
-    assert_eq!(
-        got.gates[0].1, got.gates[1].1,
-        "both roots on the copy's cell"
-    );
-    assert_ne!(got.gates[0].1, origin.gates[0].1);
-    assert_eq!(
-        got.gates.iter().map(|g| g.0).collect::<Vec<_>>(),
-        vec![c, s]
-    );
-}
-
 // ---- copies of a gate ----------------------------------------------------------------------------
 
 /// The adder cover with a second copy of the full adder; the AND gate reads the sum of copy 1,
