@@ -61,6 +61,9 @@ pub struct NetlistSource {
     /// The flat nets of the pins of module instances by name, built on the first lookup of
     /// one and dropped by every topology edit.
     hier: OnceLock<BTreeMap<String, Vec<HierRow>>>,
+    /// The pins that a flatten removed, from the record of the hierarchy, built on the first
+    /// lookup of a name with a `/`.
+    hier_rec: OnceLock<BTreeMap<String, Vec<HierRow>>>,
     /// The adjacency of the hierarchy that the far side of a hierarchy pin is read from, built
     /// on the first one and dropped by every topology edit.
     hier_adj: OnceLock<HierAdj>,
@@ -165,6 +168,7 @@ impl NetlistSource {
             literal: Default::default(),
             members: OnceLock::new(),
             hier: OnceLock::new(),
+            hier_rec: OnceLock::new(),
             hier_adj: OnceLock::new(),
             boundary: None,
         })
@@ -184,6 +188,7 @@ impl NetlistSource {
             literal: Default::default(),
             members: OnceLock::new(),
             hier: OnceLock::new(),
+            hier_rec: OnceLock::new(),
             hier_adj: OnceLock::new(),
             boundary: None,
         })
@@ -329,6 +334,7 @@ impl NetlistSource {
         let (added, removed) = (&topo.added, &topo.removed);
         let new = &snap.design;
         self.hier = OnceLock::new();
+        self.hier_rec = OnceLock::new();
         self.hier_adj = OnceLock::new();
         // The names that go, read before the rows go.
         let mut gone: Vec<(QueryKind, ObjRef, String)> =
@@ -796,8 +802,8 @@ impl NetlistSource {
     }
 
     /// The boundary pins of the module instances that `design.flatten` removed, from the record
-    /// of the hierarchy: one row per port of an instance below the top, named by the path of
-    /// the instance and the port, on the flat net that the net of the port inside the module
+    /// of the hierarchy: one row per pin of an instance below the top, named by the path of
+    /// the instance and the port, on the flat net that the net of the pin in the parent
     /// is part of. A row has no pin of the design (`pin` is `NONE`): its far side is read from
     /// the path ([`NetlistSource::recorded_far`]).
     fn recorded_pins(&self, rec: &sc_db::HierRecord, m: &mut BTreeMap<String, Vec<HierRow>>) {
@@ -814,12 +820,22 @@ impl NetlistSource {
             .enumerate()
             .map(|(row, n)| ((n.inst, n.name, n.bit), row))
             .collect();
-        for p in rec.ports() {
-            if p.inst == 0 {
+        let dirs: std::collections::HashMap<(u32, u32, Option<i32>), u8> = rec
+            .ports()
+            .iter()
+            .map(|p| ((p.inst, p.name, p.bit), p.dir))
+            .collect();
+        // One row for each pin of an instance below the top, as the hierarchical design had: a
+        // port that the parent leaves unconnected has none.
+        for p in rec.pins() {
+            let Some(inst) = rec.insts().get(p.inst as usize) else {
+                continue;
+            };
+            if p.inst == 0 || inst.parent == sc_db::hierarchy::NONE {
                 continue;
             }
             let Some(local) = p.local else { continue };
-            let Some(&row) = nets.get(&(p.inst, local.0, local.1)) else {
+            let Some(&row) = nets.get(&(inst.parent, local.0, local.1)) else {
                 continue;
             };
             let (name, bit) = rec.flat_key(row);
@@ -827,15 +843,14 @@ impl NetlistSource {
             let Some(&flat) = by_name.get(&key) else {
                 continue;
             };
-            let inst = &rec.insts()[p.inst as usize];
             let mut pin = format!("{}/{}", rec.str(inst.path), rec.str(p.name));
             if let Some(b) = p.bit {
                 pin = format!("{pin}[{b}]");
             }
-            let dir = match p.dir {
-                0 => HierDir::Input,
-                1 => HierDir::Output,
-                _ => HierDir::Inout,
+            let dir = match dirs.get(&(p.inst, p.name, p.bit)) {
+                Some(0) | None => HierDir::Input,
+                Some(1) => HierDir::Output,
+                Some(_) => HierDir::Inout,
             };
             m.entry(pin).or_default().push(HierRow {
                 flat,
@@ -1161,14 +1176,6 @@ impl ObjectIndex for NetlistSource {
                         .push(HierRow { flat, pin: p, dir });
                 }
             }
-            // The pins of a flatten that removed them, from the record of the hierarchy.
-            if let Some(rec) = self
-                .d
-                .ext::<sc_db::HierRecord>(&sc_db::HIER)
-                .filter(|r| r.is_flat())
-            {
-                self.recorded_pins(rec, &mut m);
-            }
             m
         });
         let mut hits: Vec<HierPin> = Vec::new();
@@ -1178,28 +1185,47 @@ impl ObjectIndex for NetlistSource {
             pin: r.pin,
             dir: r.dir,
         };
-        if let Some(lit) = pattern.literal() {
-            *budget = budget.checked_sub(1).ok_or_else(out_of_steps)?;
-            if let Some((name, nets)) = map.get_key_value(&lit) {
-                hits.extend(nets.iter().map(|&n| pin(name, n)));
-            }
-        } else {
-            let prefix = pattern.literal_prefix();
-            let names: Box<dyn Iterator<Item = HierEntry<'_>> + '_> = if prefix.is_empty() {
-                Box::new(map.iter())
+        let mut scan = |map: &BTreeMap<String, Vec<HierRow>>| -> Result<(), Diagnostic> {
+            if let Some(lit) = pattern.literal() {
+                *budget = budget.checked_sub(1).ok_or_else(out_of_steps)?;
+                if let Some((name, nets)) = map.get_key_value(&lit) {
+                    hits.extend(nets.iter().map(|&n| pin(name, n)));
+                }
             } else {
-                Box::new(
-                    map.range(prefix.clone()..)
-                        .take_while(|(k, _)| k.starts_with(&prefix)),
-                )
-            };
-            for (name, nets) in names {
-                match pattern.matches(name, budget) {
-                    Some(true) => hits.extend(nets.iter().map(|&n| pin(name, n))),
-                    Some(false) => {}
-                    None => return Err(out_of_steps()),
+                let prefix = pattern.literal_prefix();
+                let names: Box<dyn Iterator<Item = HierEntry<'_>> + '_> = if prefix.is_empty() {
+                    Box::new(map.iter())
+                } else {
+                    Box::new(
+                        map.range(prefix.clone()..)
+                            .take_while(|(k, _)| k.starts_with(&prefix)),
+                    )
+                };
+                for (name, nets) in names {
+                    match pattern.matches(name, budget) {
+                        Some(true) => hits.extend(nets.iter().map(|&n| pin(name, n))),
+                        Some(false) => {}
+                        None => return Err(out_of_steps()),
+                    }
                 }
             }
+            Ok(())
+        };
+        scan(map)?;
+        // The pins of a flatten that removed them, from the record of the hierarchy. They are
+        // as many as the pins of all the instances, so a name without a `/` that starts with a
+        // wildcard does not scan them: a pin of an instance has a path.
+        if let Some(rec) = self
+            .d
+            .ext::<sc_db::HierRecord>(&sc_db::HIER)
+            .filter(|r| r.is_flat())
+            && pattern.as_str().contains('/')
+        {
+            scan(self.hier_rec.get_or_init(|| {
+                let mut m = BTreeMap::new();
+                self.recorded_pins(rec, &mut m);
+                m
+            }))?;
         }
         hits.sort_unstable();
         hits.dedup();
