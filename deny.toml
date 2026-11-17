@@ -27,6 +27,11 @@ allow = ["OFL-1.1", "Ubuntu-font-1.0"]
 [bans]
 multiple-versions = "warn"
 
+# Git sources: the fork of the Tcl interpreter, pinned by rev in Cargo.toml. The other source
+# rules keep their defaults.
+[sources]
+allow-git = ["https://github.com/silicon-org/molt-forked"]
+
 [advisories]
 yanked = "deny"
 # chrono is unmaintained (not a vulnerability) and comes only through parquet, the writer of the

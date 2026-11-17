@@ -349,9 +349,21 @@ fn flow_text(sclib: &Path, netlist: &Path, sdc: &Path, report: &Path) -> String 
     )
 }
 
+/// The cargo arguments of the release `sc`: release builds have the Tcl flow scripts (feature
+/// `tcl`), which the default build leaves out.
+pub const SC_RELEASE_BUILD: &[&str] = &[
+    "build",
+    "--release",
+    "-p",
+    "sc-cli",
+    "--features",
+    "tcl",
+    "--locked",
+];
+
 /// The release `sc` binary, built now.
 pub fn sc_binary(root: &Path) -> Result<PathBuf> {
-    crate::cmd::run("cargo", &["build", "--release", "-p", "sc-cli", "--locked"])?;
+    crate::cmd::run("cargo", SC_RELEASE_BUILD)?;
     let target =
         std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), |d| root.join(d));
     let bin = target.join("release").join("sc");

@@ -194,28 +194,158 @@ pub(crate) fn run_plain(
     i32::from(!report.ok)
 }
 
-/// Why `sc run` does not run the flow script `file` of `lang`: a run option of TOML flows
-/// (`APP1302`), else no front end for its extension in this build (`APP1301`). No front end
-/// is built into `sc` yet; a front end feature replaces the second case with the run.
-fn script_refusal(
-    m: &ArgMatches,
-    file: &str,
-    lang: &sc_app::script::Language,
-    interactive: bool,
-) -> Diagnostic {
+/// The run option of TOML flows given with a flow script, if any (`APP1302`).
+fn script_option(m: &ArgMatches, interactive: bool) -> Option<Diagnostic> {
     for (id, option) in [
         ("from", "--from"),
         ("to", "--to"),
         ("input_run", "--input-run"),
     ] {
         if text(m, id).is_some() {
-            return sc_app::script::flow_option(option);
+            return Some(sc_app::script::flow_option(option));
         }
     }
-    if interactive {
-        return sc_app::script::flow_option("-i");
+    interactive.then(|| sc_app::script::flow_option("-i"))
+}
+
+/// `sc run SCRIPT`: a run option of TOML flows is `APP1302`; a script of a language whose
+/// front end this build has runs, else `APP1301`.
+#[allow(
+    clippy::too_many_arguments,
+    clippy::needless_pass_by_value,
+    reason = "the parts of `sc run`, as for a flow"
+)]
+fn run_script(
+    reg: Registry,
+    build: BuildId,
+    workers: Result<Workers, Diagnostic>,
+    m: &ArgMatches,
+    host: &Host,
+    notes: Vec<Diagnostic>,
+    file: &str,
+    lang: &sc_app::script::Language,
+    io: &mut Io,
+) -> i32 {
+    let interactive = m
+        .try_get_one::<bool>("interactive")
+        .ok()
+        .flatten()
+        .copied()
+        .unwrap_or(false);
+    if let Some(d) = script_option(m, interactive) {
+        return io.fail(d);
     }
-    sc_app::script::missing_front_end(Path::new(file), lang)
+    #[cfg(feature = "tcl")]
+    if lang.extension == sc_tcl::NAME {
+        return run_tcl(reg, build, workers, m, host, notes, file, io);
+    }
+    #[cfg(not(feature = "tcl"))]
+    let _ = (reg, build, workers, host, notes);
+    io.fail(sc_app::script::missing_front_end(Path::new(file), lang))
+}
+
+/// Runs the Tcl flow script `file` with plain output, like [`run_plain`]: the run directory,
+/// the trace and `phases.json`. The exit code is 1 if an error ended the script, else 0: a
+/// failed call that the script caught does not fail the run.
+#[cfg(feature = "tcl")]
+#[allow(
+    clippy::too_many_arguments,
+    clippy::needless_pass_by_value,
+    reason = "the parts of `sc run`, as for a flow"
+)]
+fn run_tcl(
+    reg: Registry,
+    build: BuildId,
+    workers: Result<Workers, Diagnostic>,
+    m: &ArgMatches,
+    host: &Host,
+    notes: Vec<Diagnostic>,
+    file: &str,
+    io: &mut Io,
+) -> i32 {
+    let workers = match workers {
+        Ok(w) => w,
+        Err(d) => return io.fail(d),
+    };
+    let no_phases = m
+        .try_get_one::<bool>("no_phases")
+        .ok()
+        .flatten()
+        .copied()
+        .unwrap_or(false);
+    sc_app::phases::set_enabled(!no_phases);
+    let set = match sets(m) {
+        Ok(s) => s,
+        Err(d) => return io.fail(d),
+    };
+    let has_run_dir = text(m, "run_dir").is_some() || host.runs.is_some();
+    let trace = match trace_filter(m, has_run_dir) {
+        Ok(t) => t,
+        Err(d) => return io.fail(d),
+    };
+    let (run_dir, claimed) = match (text(m, "run_dir"), &host.runs) {
+        (Some(d), _) => (Some(PathBuf::from(d)), false),
+        (None, Some(base)) => match claim_next(base) {
+            Ok(d) => (Some(d), true),
+            Err(d) => return io.fail(d),
+        },
+        (None, None) => (None, false),
+    };
+    let installed = match (trace.as_deref(), &run_dir) {
+        (Some(filter), Some(root)) => {
+            sc_app::trace::init_subscriber(Some(filter), Some(&root.join("trace.log")), false)
+        }
+        (None, Some(_)) => sc_app::trace::init_subscriber(None, None, false),
+        _ => Ok(()),
+    };
+    if let Err(d) = installed {
+        return io.fail(d);
+    }
+    if run_dir.is_some() {
+        sc_app::phases::begin_run();
+    }
+    let inv = sc_app::script::ScriptInvocation {
+        script: PathBuf::from(file),
+        libraries: Vec::new(),
+        opts: RunOptions {
+            from: None,
+            to: None,
+            set,
+            hermetic: m.get_flag("hermetic"),
+            python: false,
+            build,
+            workers,
+        },
+        run_dir: run_dir.clone(),
+        sarif: text(m, "sarif").map(PathBuf::from),
+        notes,
+        limits: sc_app::script::ScriptLimits::default(),
+    };
+    let reg = Arc::new(reg);
+    let (err, color, view_reg) = (io.err.clone(), io.color, Arc::clone(&reg));
+    let plain = move || {
+        vec![Box::new(PlainOut::new(err, color, View::new(&view_reg)))
+            as Box<dyn sc_app::sink::Sink>]
+    };
+    let done = sc_tcl::execute(
+        reg,
+        inv,
+        plain,
+        Vec::new(),
+        CancelHandle::default(),
+        sc_tcl::TclLimits::default(),
+    );
+    if let Err(w) = sc_app::phases::write_run(run_dir.as_deref()) {
+        io.print(w);
+    }
+    let code = match done {
+        Ok((report, _)) => i32::from(report.error.is_some()),
+        Err(d) => io.fail(d),
+    };
+    if claimed && let Some(d) = &run_dir {
+        remove_if_empty(d);
+    }
+    code
 }
 
 /// The `--set` values of `m`.
@@ -249,7 +379,7 @@ pub(crate) fn run(
     if let Some(f) = &file
         && let Some(lang) = sc_app::script::language_of(Path::new(f))
     {
-        return io.fail(script_refusal(m, f, lang, flag("interactive")));
+        return run_script(reg, build, workers, m, host, notes, f, lang, io);
     }
     if interactive && !host.interactive {
         return io.fail(Diagnostic::new(

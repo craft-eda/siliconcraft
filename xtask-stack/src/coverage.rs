@@ -156,6 +156,18 @@ pub const FORMATS: &[Format] = &[
         edition: "IEEE 1800-2023",
     },
     Format {
+        name: "Tcl flow scripts",
+        table: sc_tcl::CONSTRUCTS,
+        inventory: sc_tcl::INVENTORY,
+        page: "tcl.md",
+        title: "Tcl flow scripts coverage",
+        source: "sc_tcl::CONSTRUCTS",
+        versions: sc_tcl::VERSIONS,
+        writes: &[],
+        reference: "The Tcl 8.6 manual, Tcl commands (TclCmd): one row per command page, the commands of the library page each on their own. A supported command comes from the command table of the interpreter (molt-forked, profile `full`) or from flow scripts; an error row gives APP1318 naming the command.",
+        edition: "Tcl 8.6",
+    },
+    Format {
         name: "AIGER",
         table: sc_aiger::CONSTRUCTS,
         inventory: sc_aiger::INVENTORY,

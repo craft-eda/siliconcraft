@@ -147,7 +147,11 @@ fn build_tracy_sc(root: &Path, alloc: bool) -> Result<PathBuf> {
             "-p",
             "sc-cli",
             "--features",
-            if alloc { "tracy-alloc" } else { "tracy" },
+            if alloc {
+                "tracy-alloc,tcl"
+            } else {
+                "tracy,tcl"
+            },
             "--locked",
         ])
         .env("CARGO_TARGET_DIR", &target)

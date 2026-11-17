@@ -198,7 +198,7 @@ fn steps(root: &Path) -> Result<Vec<String>> {
 
 /// The release `sc` binary, built now.
 fn sc_binary(root: &Path) -> Result<PathBuf> {
-    crate::cmd::run("cargo", &["build", "--release", "-p", "sc-cli", "--locked"])?;
+    crate::cmd::run("cargo", crate::ref_designs::SC_RELEASE_BUILD)?;
     let target =
         std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), |d| root.join(d));
     let bin = target.join("release").join("sc");

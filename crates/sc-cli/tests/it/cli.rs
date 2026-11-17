@@ -392,18 +392,21 @@ fn a_flow_without_steps_is_app0419() {
 /// extension and the feature; a run option of TOML flows with it is `APP1302` first. No run
 /// directory is claimed.
 #[test]
-fn a_flow_script_without_its_front_end_is_app1301() {
+fn a_flow_script_with_a_flow_option_is_app1302() {
     let d = tempfile::tempdir().unwrap();
     let script = write(d.path(), "flow.tcl", "place.global\n");
     let run = d.path().join("run");
     let run = run.to_str().unwrap();
-    let (code, out, err) = go(&["--run-dir", run, "run", &script]);
-    assert_eq!(code, 1, "{err}");
-    assert_eq!(out, "");
-    assert!(
-        err.contains("APP1301") && err.contains("`.tcl`") && err.contains("`tcl`"),
-        "{err}"
-    );
+    #[cfg(not(feature = "tcl"))]
+    {
+        let (code, out, err) = go(&["--run-dir", run, "run", &script]);
+        assert_eq!(code, 1, "{err}");
+        assert_eq!(out, "");
+        assert!(
+            err.contains("APP1301") && err.contains("`.tcl`") && err.contains("`tcl`"),
+            "{err}"
+        );
+    }
     for option in [["--from", "a"], ["--to", "a"], ["--input-run", "x"]] {
         let (code, _, err) = go(&["--run-dir", run, "run", &script, option[0], option[1]]);
         assert_eq!(code, 1, "{err}");
@@ -413,6 +416,51 @@ fn a_flow_script_without_its_front_end_is_app1301() {
         );
     }
     assert!(!Path::new(run).exists());
+}
+
+/// With the feature `tcl`, `sc run flow.tcl` runs the script: the steps of its calls, `puts`
+/// in the run log, `script.json` with the front end. The exit status comes from the error
+/// that ended the script, not from a failed call it caught.
+#[cfg(feature = "tcl")]
+#[test]
+fn sc_run_runs_a_tcl_flow_script() {
+    let d = tempfile::tempdir().unwrap();
+    let script = write(
+        d.path(),
+        "flow.tcl",
+        "set s [db.stats -label first]\nputs \"insts [dict get $s insts]\"\n\
+         catch {db.stats -x 1}\ndb.stats\n",
+    );
+    let run = d.path().join("run");
+    let (code, _, err) = go(&["--run-dir", run.to_str().unwrap(), "run", &script]);
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("insts 0"), "{err}");
+    let rec = std::fs::read_to_string(run.join("script.json")).unwrap();
+    assert!(
+        rec.contains("\"name\": \"tcl\"") || rec.contains("\"name\":\"tcl\""),
+        "{rec}"
+    );
+    let lock = std::fs::read_to_string(run.join("config.lock")).unwrap();
+    assert!(
+        lock.contains("\"first\"") && lock.contains("\"db.stats\""),
+        "{lock}"
+    );
+    // An uncaught error ends the script and the run with exit 1.
+    let script = write(d.path(), "bad.tcl", "db.stats\nopen x\ndb.stats\n");
+    let run = d.path().join("bad");
+    let (code, _, err) = go(&["--run-dir", run.to_str().unwrap(), "run", &script]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("APP1318") && err.contains("`open`"), "{err}");
+}
+
+/// A build without the feature `tcl` has no symbol of the interpreter; with it, it has.
+#[test]
+fn the_sc_binary_has_the_interpreter_only_with_the_feature() {
+    let bin = std::fs::read(env!("CARGO_BIN_EXE_sc")).unwrap();
+    let has = bin
+        .windows(b"molt_forked".len())
+        .any(|w| w == b"molt_forked");
+    assert_eq!(has, cfg!(feature = "tcl"));
 }
 
 /// `--trace` with `sc <command>` needs `--run-dir`; a bad filter is `APP0415` first.

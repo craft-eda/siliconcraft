@@ -1,0 +1,19 @@
+# sc-tcl
+
+## Purpose
+
+Layer 5, see `xtask/layers.toml`. The Tcl front end of flow scripts: `sc run flow.tcl` with the cargo feature `tcl` of `sc-cli`. It binds the interpreter `molt-forked` (pinned by rev in the workspace `Cargo.toml`, profile `full`) to the language-neutral core `sc_app::script`. Design page: `design/platform/flow-scripts.md`; coverage page: `coverage/tcl.md` (generated from `CONSTRUCTS`).
+
+## Invariants
+
+- Every command of a script goes through `dispatch::execute`. It refuses every command while a fatal error is pending and returns that error after each command (also after `catch` and `try`), so no script catches a fatal error (`ScriptError::fatal`, and `APP1319`).
+- The dispatch reads `coverage::CONSTRUCTS`: an `Error` row is `APP1318`. A new command of the interpreter needs a row (`the_table_is_the_command_table_of_the_interpreter`).
+- `while` and `for` are ours so a loop that calls no command still stops at a cancel. No host service (files, processes, clock, environment, event loop) is reachable; the interpreter starts with an empty `env`.
+- A failed call is a Tcl error with `-errorcode {SC <code> <step path>}` and the message of the diagnostic only; the Tcl stack goes into the payload of `APP1320`. An error the script raises again is matched to the kept `ScriptError`, so the record holds it once.
+- Values: maps are dicts in key order, floats the shortest text that reads back to the same bits (`convert.rs`). Text becomes a value by the parameter type; an integer outside i64 is `APP1321`.
+- The interpreter runs on a thread of its own with `STACK_BYTES` of stack (`execute`).
+
+## Recurring mistakes
+
+- Do not use `molt_forked::Interp::eval` at the top level for a nested evaluation; inside a command use `eval_value` so `break`, `continue` and `return` keep their codes.
+- Tests: `nix develop -c cargo nextest run -p sc-tcl`. The integration tests include the test commands of `sc-app` by path (`tests/it/main.rs`).

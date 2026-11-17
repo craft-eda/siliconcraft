@@ -47,6 +47,7 @@ default-members = [
   "crates/sc-steiner",
   "crates/sc-server",
   "crates/sc-tiles",
+  "crates/sc-tcl",
   "crates/sc-synth",
   "crates/sc-timing",
   "crates/sc-word",
@@ -64,6 +65,12 @@ flussab-aiger = "0.1.1"
 flussab = "0.3.1"
 # VCD writer for the equivalence checker waveforms (MIT, no dependencies).
 vcd = "0.7.0"
+# The Tcl interpreter of the flow script front end `sc-tcl` (BSD-3-Clause), our fork pinned to a
+# rev: upstream 0.6.0 with a stable order of arrays and the licence field fixed. `full` holds
+# `try`, `switch` and the list commands. See design/platform/flow-scripts.
+molt-forked = { git = "https://github.com/silicon-org/molt-forked", rev = "4bab925780017e98adc7045cc555c4b53267bf11", default-features = false, features = [
+  "full",
+] }
 
 # Native workstation shares the pinned Craft dependency family.
 egui = { version = "0.37", features = ["default_fonts", "serde"] }

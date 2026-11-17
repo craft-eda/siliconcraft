@@ -3090,6 +3090,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "molt-forked"
+version = "0.6.0"
+source = "git+https://github.com/silicon-org/molt-forked?rev=4bab925780017e98adc7045cc555c4b53267bf11#4bab925780017e98adc7045cc555c4b53267bf11"
+dependencies = [
+ "indexmap 2.14.2",
+ "molt-macro",
+ "molt-syntax",
+ "num-bigint",
+ "num-traits",
+]
+
+[[package]]
+name = "molt-macro"
+version = "0.6.0"
+source = "git+https://github.com/silicon-org/molt-forked?rev=4bab925780017e98adc7045cc555c4b53267bf11#4bab925780017e98adc7045cc555c4b53267bf11"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+ "unicode-width",
+]
+
+[[package]]
+name = "molt-syntax"
+version = "0.6.0"
+source = "git+https://github.com/silicon-org/molt-forked?rev=4bab925780017e98adc7045cc555c4b53267bf11#4bab925780017e98adc7045cc555c4b53267bf11"
+
+[[package]]
 name = "moxcms"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4908,6 +4936,7 @@ dependencies = [
  "sc-kernel",
  "sc-mmap",
  "sc-server",
+ "sc-tcl",
  "sc-tiles",
  "sc-worker",
  "schemars 1.2.3",
@@ -5367,6 +5396,27 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "sc-tcl"
+version = "0.0.0"
+dependencies = [
+ "molt-forked",
+ "rayon",
+ "sc-api",
+ "sc-app",
+ "sc-bit",
+ "sc-core",
+ "sc-db",
+ "sc-io",
+ "sc-kernel",
+ "sc-word",
+ "sc-worker",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -7716,6 +7766,7 @@ dependencies = [
  "sc-sat",
  "sc-steiner",
  "sc-synth",
+ "sc-tcl",
  "sc-tiles",
  "sc-timing",
  "sc-word",

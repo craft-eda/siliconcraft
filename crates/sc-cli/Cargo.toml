@@ -28,6 +28,9 @@ tracy-alloc = ["tracy"]
 # Syntax colours for the source row of RTL snippets, from tree-sitter and its grammar of
 # SystemVerilog (C code). Not a default feature: it adds a C grammar to the build.
 highlight = ["dep:streaming-iterator", "dep:tree-sitter", "dep:tree-sitter-systemverilog"]
+# Tcl flow scripts (`sc run flow.tcl`), on the interpreter molt-forked (`sc-tcl`). Off by
+# default; release builds turn it on.
+tcl = ["dep:sc-tcl"]
 tui = [
   "dep:crossterm",
   "dep:ratatui",
@@ -57,6 +60,7 @@ sc-core = { path = "../sc-core", optional = true }
 sc-db = { path = "../sc-db" }
 sc-mmap = { path = "../sc-mmap" }
 sc-server = { path = "../sc-server" }
+sc-tcl = { path = "../sc-tcl", optional = true }
 sc-tiles = { path = "../sc-tiles" }
 rayon = "1.12.0"
 sc-io = { path = "../sc-io" }
