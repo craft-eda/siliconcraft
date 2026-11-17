@@ -134,4 +134,4 @@ loadavg = "27.47/38.39"
 design = "opentitan.earlgrey"
 measured_cpu_s = 3730.4
 margin = 1.25
-note = "the synthesis of 1.16M cells is 3296 s of it; the stages of the variant sum to more than 2,200 s, which the owner of the benchmarks has to approve"
+note = "the synthesis of 1.16M cells is 3296 s of it; the stages of the variant sum to more than 2,200 s, approved by the owner of the benchmarks on 2026-11-17"
