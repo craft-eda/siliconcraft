@@ -80,26 +80,39 @@ impl Periods {
             match (e.sky130_min_ps, &e.min_source) {
                 (Some(0), _) => bail!("pulp-periods.toml: variant {} has min period 0", e.variant),
                 (Some(_), None) => {
-                    bail!("pulp-periods.toml: variant {} has a min period and no min_source", e.variant)
+                    bail!(
+                        "pulp-periods.toml: variant {} has a min period and no min_source",
+                        e.variant
+                    )
                 }
                 (None, Some(_)) => {
-                    bail!("pulp-periods.toml: variant {} has a min_source and no min period", e.variant)
+                    bail!(
+                        "pulp-periods.toml: variant {} has a min_source and no min period",
+                        e.variant
+                    )
                 }
                 (Some(m), Some(s)) => {
                     if s.trim().is_empty() {
-                        bail!("pulp-periods.toml: variant {} has an empty min_source", e.variant);
+                        bail!(
+                            "pulp-periods.toml: variant {} has an empty min_source",
+                            e.variant
+                        );
                     }
                     if m > e.sky130_period_ps {
                         bail!(
                             "pulp-periods.toml: variant {}: sky130_min_ps {m} is above sky130_period_ps {}",
-                            e.variant, e.sky130_period_ps
+                            e.variant,
+                            e.sky130_period_ps
                         );
                     }
                 }
                 (None, None) => {}
             }
             match (e.orfs_min_ps, &e.orfs_min_source) {
-                (Some(0), _) => bail!("pulp-periods.toml: variant {} has ORFS min period 0", e.variant),
+                (Some(0), _) => bail!(
+                    "pulp-periods.toml: variant {} has ORFS min period 0",
+                    e.variant
+                ),
                 (Some(_), Some(s)) if !s.trim().is_empty() => {}
                 (None, None) => {}
                 _ => bail!(
@@ -574,6 +587,10 @@ fn subdirs(dir: &Path) -> Result<Vec<String>> {
 }
 
 /// The manifest of the package at `pkg`.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one pass over the variants of the package"
+)]
 pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
     let periods = Periods::builtin()?;
     let views = super::macros::MacroData::builtin()?;
@@ -1078,8 +1095,16 @@ mod tests {
         assert_eq!(ps, [13000, 12000, 11000, 10000, 9000]);
         let idx: Vec<u8> = t.iter().map(|t| t.index).collect();
         assert_eq!(idx, [0, 1, 2, 3, 4]);
-        assert!(t[0].period.source.contains("v0: relaxed"), "{}", t[0].period.source);
-        assert!(t[3].period.source.contains("search of run 1"), "{}", t[3].period.source);
+        assert!(
+            t[0].period.source.contains("v0: relaxed"),
+            "{}",
+            t[0].period.source
+        );
+        assert!(
+            t[3].period.source.contains("search of run 1"),
+            "{}",
+            t[3].period.source
+        );
         assert!(t.iter().all(|t| t.period.in_sdc));
         front_targets_complete(&v, Kit::Sky130).unwrap();
         // Spaced targets round toward the relaxed end.
@@ -1099,7 +1124,9 @@ mod tests {
         v.sky130_period_source = Some("v0".into());
         let t = front_targets(&v, Kit::Sky130).unwrap();
         assert_eq!(t.len(), 1);
-        let e = front_targets_complete(&v, Kit::Sky130).unwrap_err().to_string();
+        let e = front_targets_complete(&v, Kit::Sky130)
+            .unwrap_err()
+            .to_string();
         assert!(e.starts_with("a.x has no sky130_min_ps"), "{e}");
         assert!(front_targets(&variant("a.x"), Kit::Sky130).is_err());
     }
@@ -1110,14 +1137,29 @@ mod tests {
         v.sky130_period_ps = Some(13000);
         v.sky130_period_source = Some("v0".into());
         v.sky130_min_ps = Some(10000);
-        let e = Manifest::parse(&Manifest { variant: vec![v.clone()] }.text().unwrap())
-            .unwrap_err();
+        let e = Manifest::parse(
+            &Manifest {
+                variant: vec![v.clone()],
+            }
+            .text()
+            .unwrap(),
+        )
+        .unwrap_err();
         assert_eq!(e.to_string(), "variant a.x: sky130_min_ps has no source");
         v.sky130_min_ps = None;
         v.sky130_min_source = Some("x".into());
-        let e = Manifest::parse(&Manifest { variant: vec![v.clone()] }.text().unwrap())
-            .unwrap_err();
-        assert_eq!(e.to_string(), "variant a.x: sky130_min_source has no period");
+        let e = Manifest::parse(
+            &Manifest {
+                variant: vec![v.clone()],
+            }
+            .text()
+            .unwrap(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "variant a.x: sky130_min_source has no period"
+        );
         v.sky130_min_ps = Some(10000);
         let m = Manifest { variant: vec![v] };
         assert_eq!(Manifest::parse(&m.text().unwrap()).unwrap(), m);
@@ -1130,8 +1172,14 @@ mod tests {
         v.sky130_period_source = Some("v0".into());
         v.sky130_min_ps = Some(13001);
         v.sky130_min_source = Some("x".into());
-        let e = Manifest::parse(&Manifest { variant: vec![v.clone()] }.text().unwrap())
-            .unwrap_err();
+        let e = Manifest::parse(
+            &Manifest {
+                variant: vec![v.clone()],
+            }
+            .text()
+            .unwrap(),
+        )
+        .unwrap_err();
         assert_eq!(
             e.to_string(),
             "variant a.x: sky130_min_ps 13001 is above sky130_period_ps 13000"

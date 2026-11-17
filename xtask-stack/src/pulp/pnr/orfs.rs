@@ -19,9 +19,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-use super::front_run::{self, Done, Item, SearchDone, SearchRun, FrontCtx};
+use super::front_run::{self, Done, FrontCtx, Item, SearchDone, SearchRun};
 use super::{
-    Flow, Manifest, MANIFEST, Options, Row, Status, Sweep, ThreadRun, Variant, WALL_FACTOR,
+    Flow, MANIFEST, Manifest, Options, Row, Status, Sweep, ThreadRun, Variant, WALL_FACTOR,
     generate, git, load_average, machine, read, select_pnr, sha256_hex, source_state, utc_stamp,
 };
 use crate::pulp::kit::{BufferingKit, Kit};
@@ -99,10 +99,9 @@ fn step_row(s: &crate::ref_pnr::StageRun) -> StepRow {
 /// The job of ORFS for variant `v`: its RTL and the constraint file `sdc`, stopped at the stage
 /// `4_1_cts`.
 fn job_of(env: &OrfsEnv, v: &Variant, sdc: &Path) -> Result<FullJob> {
-    let (family, name) = v
-        .id
-        .split_once('.')
-        .context("the variant id is not design.variant")?;
+    let (family, name) =
+        v.id.split_once('.')
+            .context("the variant id is not design.variant")?;
     let vdir = env.pkg.join(family).join("variants").join(name);
     let list = crate::pulp::filelist::parse(&read(&vdir.join("filelist.f"))?, &vdir)?;
     let mut slang_args: Vec<String> = crate::pulp::slang_args::PACKAGE_ARGS
@@ -130,7 +129,10 @@ fn job_of(env: &OrfsEnv, v: &Variant, sdc: &Path) -> Result<FullJob> {
         threads: env.o.threads,
         out: PathBuf::new(),
         timeout_s: env.o.cpu_limit_s.unwrap_or(STAGE_TIMEOUT_S),
-        mem_cap_gib: env.o.mem_cap_mib.map_or(STAGE_CAP_GIB, |m| m.div_ceil(1024)),
+        mem_cap_gib: env
+            .o
+            .mem_cap_mib
+            .map_or(STAGE_CAP_GIB, |m| m.div_ceil(1024)),
         stop_after: Some(CTS_STAGE),
     })
 }
@@ -238,19 +240,22 @@ fn run_one(env: &OrfsEnv, v: &Variant, period: Option<&Period>, tag: Option<&str
     row
 }
 
+/// The row of a variant whose period cannot be found: it did not run, and says why.
+fn setup_error_row(o: &Options, v: &Variant, e: &anyhow::Error) -> Row {
+    let mut row = Row::blank(&o.corpus.design_id(&v.id), v.cells);
+    row.status = Status::Error;
+    row.failed_step = Some("setup".to_owned());
+    row.first_error = Some(format!("{e:#}"));
+    row
+}
+
 /// One job of the sweep for ORFS.
 fn run_item(env: &OrfsEnv, item: &Item) -> Done {
     match item {
         Item::Plain(v) => {
             let row = match v.period_ps(env.o.kit, env.o.period_ps) {
                 Ok(period) => run_one(env, v, period.as_ref(), None),
-                Err(e) => {
-                    let mut row = Row::blank(&env.o.corpus.design_id(&v.id), v.cells);
-                    row.status = Status::Error;
-                    row.failed_step = Some("setup".to_owned());
-                    row.first_error = Some(format!("{e:#}"));
-                    row
-                }
+                Err(e) => setup_error_row(env.o, v, &e),
             };
             Done {
                 rows: vec![row],
@@ -304,6 +309,10 @@ fn search(env: &OrfsEnv, v: &Variant, start: &Period) -> front_run::Search {
 #[allow(
     clippy::too_many_lines,
     reason = "the set-up, the jobs and the result file in one place, as `run`"
+)]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the stamp of a result file names when it ran; no result reads it"
 )]
 pub(super) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     front_run::check_options(o)?;
@@ -454,6 +463,27 @@ mod tests {
     }
 
     #[test]
+    fn a_variant_without_a_period_is_a_setup_error_row_not_a_run_without_period() {
+        let o = super::super::front_run::tests::options(crate::pulp::pnr::FrontMode::Off);
+        let mut v = super::super::front_run::tests::variant("a.x", 13000, None);
+        v.sky130_period_ps = None;
+        v.sky130_period_source = None;
+        let e = v.period_ps(o.kit, None).unwrap_err();
+        let row = setup_error_row(&o, &v, &e);
+        assert_eq!(row.status, Status::Error);
+        assert_eq!(row.failed_step.as_deref(), Some("setup"));
+        assert!(
+            row.first_error
+                .as_deref()
+                .unwrap_or("")
+                .contains("a.x has no sky130_period_ps"),
+            "{:?}",
+            row.first_error
+        );
+        assert_eq!(row.design_id, "pulp/a.x");
+    }
+
+    #[test]
     fn the_stages_of_orfs_belong_to_the_pages_of_their_step() {
         use crate::pulp::pnr::stage_of;
         assert_eq!(stage_of("1_synth"), Some("synth"));
@@ -490,5 +520,4 @@ mod tests {
         );
         assert_eq!(STAGE_DEF, "4_1_cts.def");
     }
-
 }

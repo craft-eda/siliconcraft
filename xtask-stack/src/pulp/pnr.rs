@@ -3010,7 +3010,9 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         let config = std::fs::read_to_string(root.join(crate::ref_synth::CONFIG))
             .with_context(|| crate::ref_synth::CONFIG.to_owned())?;
         if super::kit::route_kit(&config, o.kit)?.is_none() {
-            bail!("--front and --min-search route the measuring point: the kit has no routing data");
+            bail!(
+                "--front and --min-search route the measuring point: the kit has no routing data"
+            );
         }
         Some(front_run::context(o.kit, &kit.libertys)?)
     } else {
@@ -5251,6 +5253,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines, reason = "one flow file and its checks")]
     fn the_flow_sdc_of_a_sky130_variant_has_its_period_and_the_ratios_of_its_clocks() {
         let tmp = tempfile::tempdir().unwrap();
         let pkg = tmp.path().join("pkg");
@@ -5399,8 +5402,17 @@ mod tests {
             ]
         );
         // No clock tree and no later repair.
-        assert!(steps.iter().all(|s| !s.starts_with("cts")
-            && !["io_latency", "timing_cts", "timing_hold", "repair_last", "def"].contains(s)));
+        assert!(steps.iter().all(|s| {
+            !s.starts_with("cts")
+                && ![
+                    "io_latency",
+                    "timing_cts",
+                    "timing_hold",
+                    "repair_last",
+                    "def",
+                ]
+                .contains(s)
+        }));
         assert!(steps.contains(&"timing_gp"));
         // The same steps as text: the DEF has its own file, and the route runs on the kit grid.
         let mut fp = FloorplanRecord::new(
@@ -5430,7 +5442,7 @@ mod tests {
         assert!(KEPT_OUTPUTS.contains(&KEPT_FRONT_DEF));
     }
 
-    fn sweep() -> Sweep {
+    pub(super) fn sweep() -> Sweep {
         Sweep {
             schema_version: SCHEMA_VERSION,
             id: "20261030T120000Z-sc-pnr-sky130".into(),

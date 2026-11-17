@@ -47,13 +47,17 @@ pub(super) fn check_options(o: &Options) -> Result<()> {
         return Ok(());
     }
     if o.period_ps.is_some() {
-        bail!("--front and --min-search take their periods from the table of the variant: --period-ps is refused");
+        bail!(
+            "--front and --min-search take their periods from the table of the variant: --period-ps is refused"
+        );
     }
     if o.compare {
         bail!("--front and --min-search do not combine with the thread-count check");
     }
     if o.kit != Kit::Sky130 {
-        bail!("--front and --min-search run on sky130: the periods of the table are sky130 periods");
+        bail!(
+            "--front and --min-search run on sky130: the periods of the table are sky130 periods"
+        );
     }
     if o.corpus != super::Corpus::Pulp {
         bail!("--front and --min-search run on the PULP corpus");
@@ -70,11 +74,7 @@ pub(super) fn check_options(o: &Options) -> Result<()> {
 /// # Errors
 /// An option that does not combine with a front, or a variant without its periods (no minimum
 /// period: run `--min-search` first).
-pub(crate) fn front_runs(
-    variants: &[Variant],
-    kit: Kit,
-    o: &Options,
-) -> Result<Vec<FrontRun>> {
+pub(crate) fn front_runs(variants: &[Variant], kit: Kit, o: &Options) -> Result<Vec<FrontRun>> {
     check_options(o)?;
     let mut out = Vec::new();
     for v in variants {
@@ -148,8 +148,7 @@ pub(super) fn judge_value(
     match achieved {
         Some(x) => o["achieved_ps"] = serde_json::json!(x),
         None => {
-            o["note"] =
-                serde_json::json!("no constrained endpoint: the achieved period is absent");
+            o["note"] = serde_json::json!("no constrained endpoint: the achieved period is absent");
         }
     }
     if let Some(x) = overflow {
@@ -244,7 +243,17 @@ impl Search {
 /// [`front::next_search_target`]. A run that gives no point, a repeated target or more than
 /// [`front::MAX_SEARCH_RUNS`] runs end the search with its `error`, and the rows of the runs so
 /// far are kept; a target is never guessed.
-pub(super) fn search_min(start: u64, mut run: impl FnMut(u64) -> SearchRun) -> Search {
+pub(super) fn search_min(start: u64, run: impl FnMut(u64) -> SearchRun) -> Search {
+    search_min_capped(start, front::MAX_SEARCH_RUNS, run)
+}
+
+/// [`search_min`] with `cap` runs at most: the search that converges on its last run is done, one
+/// that needs another run is an error.
+pub(super) fn search_min_capped(
+    start: u64,
+    cap: usize,
+    mut run: impl FnMut(u64) -> SearchRun,
+) -> Search {
     let mut s = Search {
         rows: Vec::new(),
         history: Vec::new(),
@@ -271,26 +280,29 @@ pub(super) fn search_min(start: u64, mut run: impl FnMut(u64) -> SearchRun) -> S
         let met = x <= target as f64 + 1e-6;
         s.history.push((target, met));
         s.points.push(point);
-        if s.history.len() >= front::MAX_SEARCH_RUNS {
-            s.error = Some(format!(
-                "no convergence within {} runs",
-                front::MAX_SEARCH_RUNS
-            ));
-            return s;
-        }
         match front::next_search_target(&s.history) {
-            Some(t) if !s.history.iter().any(|h| h.0 == t) => target = t,
-            Some(t) => {
+            None => return s,
+            Some(_) if s.history.len() >= cap => {
+                s.error = Some(format!("no convergence within {cap} runs"));
+                return s;
+            }
+            Some(t) if s.history.iter().any(|h| h.0 == t) => {
                 s.error = Some(format!("target {t} ps was run already"));
                 return s;
             }
-            None => return s,
+            Some(t) => target = t,
         }
     }
 }
 
 /// The source text of a minimum period: when, what and how it was found.
-pub(super) fn search_source(commit: &str, stamp: &str, start: u64, s: &Search, flow: &str) -> String {
+pub(super) fn search_source(
+    commit: &str,
+    stamp: &str,
+    start: u64,
+    s: &Search,
+    flow: &str,
+) -> String {
     let runs: Vec<String> = s
         .history
         .iter()
@@ -454,6 +466,10 @@ const PERIODS: &str = "bench/corpus/pulp-periods.toml";
 ///
 /// # Errors
 /// A search that stopped without a result.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the stamp of a result file names when it ran; no result reads it"
+)]
 pub(super) fn finish_searches(
     root: &std::path::Path,
     o: &Options,
@@ -477,6 +493,7 @@ pub(super) fn finish_searches(
     let mut table = std::fs::read_to_string(root.join(PERIODS))
         .with_context(|| format!("cannot read {PERIODS}"))?;
     let mut failed = Vec::new();
+    let mut recorded = 0;
     for d in searches {
         match &d.result {
             Ok(s) => {
@@ -484,9 +501,25 @@ pub(super) fn finish_searches(
                 if let Some(e) = &s.error {
                     failed.push(format!("{}: {e}", d.variant));
                 } else if let Some(min) = s.min() {
-                    let flow = if o.flow == super::Flow::Orfs { "ORFS" } else { "our-flow" };
+                    let flow = if o.flow == super::Flow::Orfs {
+                        "ORFS"
+                    } else {
+                        "our-flow"
+                    };
                     let src = search_source(commit, &stamp, d.start, s, flow);
-                    table = front::set_min_period(&table, &d.variant, key, min, &src)?;
+                    // A minimum above the relaxed period (the search went upward) is not a table
+                    // the manifest accepts: the relaxed period is raised first, by hand. That
+                    // variant is named, and the others are still recorded.
+                    match front::set_min_period(&table, &d.variant, key, min, &src).and_then(|t| {
+                        crate::pulp::manifest::Periods::parse(&t)?;
+                        Ok(t)
+                    }) {
+                        Ok(t) => {
+                            table = t;
+                            recorded += 1;
+                        }
+                        Err(e) => failed.push(format!("{}: not recorded: {e:#}", d.variant)),
+                    }
                 } else {
                     failed.push(format!("{}: no target was met", d.variant));
                 }
@@ -494,13 +527,11 @@ pub(super) fn finish_searches(
             Err(e) => failed.push(format!("{}: {e}", d.variant)),
         }
     }
-    if o.record && failed.is_empty() {
-        // A minimum above the relaxed period (the search went upward) is not a table the
-        // manifest accepts: the relaxed period is raised first, by hand.
-        crate::pulp::manifest::Periods::parse(&table)
-            .context("the minimum periods found do not make a valid periods table; nothing was written")?;
+    if o.record && recorded > 0 {
         std::fs::write(root.join(PERIODS), table)?;
-        println!("wrote the minimum periods to {PERIODS}; run `cargo xtask bench corpus manifest` and rebuild before `--front`");
+        println!(
+            "wrote the minimum periods to {PERIODS}; run `cargo xtask bench corpus manifest` and rebuild before `--front`"
+        );
     } else if !o.record {
         println!("not recorded: the minimum periods are written to {PERIODS} with --record");
     }
@@ -510,29 +541,34 @@ pub(super) fn finish_searches(
     Ok(())
 }
 
-/// The newest result file of `target` below `dir`.
-fn newest(dir: &std::path::Path, target: &str) -> Option<PathBuf> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir.join(target))
-        .ok()?
-        .flatten()
-        .map(|e| e.path())
+/// The newest result file of `target` below any of `dirs`: by the stamp the file name starts
+/// with, whichever folder holds it.
+fn newest_across(dirs: &[PathBuf], target: &str) -> Option<PathBuf> {
+    dirs.iter()
+        .filter_map(|d| std::fs::read_dir(d.join(target)).ok())
+        .flat_map(|rd| rd.flatten().map(|e| e.path()))
         .filter(|p| p.extension().is_some_and(|x| x == "json"))
-        .collect();
-    files.sort();
-    files.pop()
+        .max_by(|a, b| a.file_name().cmp(&b.file_name()))
 }
 
-/// The front points of the newest sweep of `target`, by design, in index order. The folder of
-/// the recorded results is read first, then the scratch folder.
-fn newest_points(
-    root: &std::path::Path,
-    o: &Options,
-    target: &str,
-) -> Result<(String, bool, std::collections::BTreeMap<String, Vec<(u8, FrontPoint)>>)> {
-    let file = [o.corpus.results_dir(), o.corpus.scratch_dir()]
-        .iter()
-        .find_map(|d| newest(&root.join(d), target))
-        .with_context(|| format!("no result file of {target}: run `bench corpus pnr --front` first"))?;
+/// The front points of the newest sweep of a target.
+struct Points {
+    file: PathBuf,
+    commit: String,
+    dirty: bool,
+    by_design: std::collections::BTreeMap<String, Vec<(u8, FrontPoint)>>,
+}
+
+/// The front points of the newest sweep of `target`, by design, in index order. The newest file
+/// of the recorded results and of the scratch folder counts, by its stamp.
+fn newest_points(root: &std::path::Path, o: &Options, target: &str) -> Result<Points> {
+    let dirs = [
+        root.join(o.corpus.results_dir()),
+        root.join(o.corpus.scratch_dir()),
+    ];
+    let file = newest_across(&dirs, target).with_context(|| {
+        format!("no result file of {target}: run `bench corpus pnr --front` first")
+    })?;
     let sweep = super::Sweep::parse(&read(&file)?)
         .with_context(|| format!("reading {}", file.display()))?;
     let mut out: std::collections::BTreeMap<String, Vec<(u8, FrontPoint)>> =
@@ -558,9 +594,17 @@ fn newest_points(
         v.sort_by_key(|x| x.0);
     }
     if out.is_empty() {
-        bail!("{} has no front rows: it is not a sweep of `--front`", file.display());
+        bail!(
+            "{} has no front rows: it is not a sweep of `--front`",
+            file.display()
+        );
     }
-    Ok((sweep.siliconcraft_commit, sweep.siliconcraft_dirty, out))
+    Ok(Points {
+        file,
+        commit: sweep.siliconcraft_commit,
+        dirty: sweep.siliconcraft_dirty,
+        by_design: out,
+    })
 }
 
 /// The newest stored front of `design` in `dir`, if there is one that reads.
@@ -587,27 +631,35 @@ fn newest_stored(dir: &std::path::Path, design: &str) -> Option<front::StoredFro
 ///
 /// # Errors
 /// A design with a missing point on either side, or no sweep of a flow.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the stamp of a result file names when it ran; no result reads it"
+)]
 pub(crate) fn summary(root: &std::path::Path, o: &Options) -> Result<()> {
     let kit = o.kit.id();
     let front_mode = FrontMode::Front;
-    let (ours_commit, ours_dirty, ours) = newest_points(
+    let ours_pts = newest_points(
         root,
         o,
         super::target_for(super::Flow::Ours, o.kit, front_mode),
     )?;
-    let (orfs_commit, orfs_dirty, orfs) = newest_points(
+    let orfs_pts = newest_points(
         root,
         o,
         super::target_for(super::Flow::Orfs, o.kit, front_mode),
     )?;
-    if o.record && (ours_dirty || orfs_dirty) {
+    for (name, p) in [("ours", &ours_pts), ("orfs", &orfs_pts)] {
+        println!("{name}: {} (commit {})", p.file.display(), p.commit);
+    }
+    if o.record && (ours_pts.dirty || orfs_pts.dirty) {
         bail!("a front is stored only from sweeps of a clean tree");
     }
-    let commit = if ours_commit == orfs_commit {
-        ours_commit
+    let commit = if ours_pts.commit == orfs_pts.commit {
+        ours_pts.commit.clone()
     } else {
-        format!("ours {ours_commit}, orfs {orfs_commit}")
+        format!("ours {}, orfs {}", ours_pts.commit, orfs_pts.commit)
     };
+    let (ours, orfs) = (ours_pts.by_design, orfs_pts.by_design);
     let periods = crate::pulp::manifest::Periods::builtin()?;
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -632,7 +684,10 @@ pub(crate) fn summary(root: &std::path::Path, o: &Options) -> Result<()> {
             Ok(f) => {
                 print!(
                     "{}",
-                    f.summary(entry.and_then(|e| e.sky130_min_ps), entry.and_then(|e| e.orfs_min_ps))
+                    f.summary(
+                        entry.and_then(|e| e.sky130_min_ps),
+                        entry.and_then(|e| e.orfs_min_ps)
+                    )
                 );
                 let dir = root
                     .join(o.corpus.results_dir())
@@ -651,11 +706,17 @@ pub(crate) fn summary(root: &std::path::Path, o: &Options) -> Result<()> {
                     std::fs::create_dir_all(&dir)?;
                     let path = dir.join(f.file_name(&stamp));
                     std::fs::write(&path, serde_json::to_string_pretty(&f)? + "\n")?;
-                    println!("wrote {}", path.strip_prefix(root).unwrap_or(&path).display());
+                    println!(
+                        "wrote {}",
+                        path.strip_prefix(root).unwrap_or(&path).display()
+                    );
                 }
             }
             Err(e) => failed.push(format!("{e:#}")),
         }
+    }
+    for design in orfs.keys().filter(|d| !ours.contains_key(*d)) {
+        failed.push(format!("{design}: no front of our flow"));
     }
     if !failed.is_empty() {
         bail!("{}", failed.join("\n"));
@@ -664,13 +725,13 @@ pub(crate) fn summary(root: &std::path::Path, o: &Options) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::pulp::manifest::Variant;
     use crate::pulp::pnr::{Flow, Options};
     use crate::pulp::set::Corpus;
 
-    pub(super) fn options(front: FrontMode) -> Options {
+    pub(in crate::pulp::pnr) fn options(front: FrontMode) -> Options {
         Options {
             corpus: Corpus::Pulp,
             variants: vec![],
@@ -697,7 +758,7 @@ mod tests {
         }
     }
 
-    pub(super) fn variant(id: &str, relaxed: u64, min: Option<u64>) -> Variant {
+    pub(in crate::pulp::pnr) fn variant(id: &str, relaxed: u64, min: Option<u64>) -> Variant {
         Variant {
             id: id.into(),
             base: None,
@@ -816,8 +877,180 @@ mod tests {
         // A flow that never meets a target stops at the cap, with no minimum.
         let s = search_min(9000, |t| fake(&v, t, u64::MAX));
         assert_eq!(s.min(), None);
-        assert!(s.error.as_deref().unwrap_or("").contains("no convergence"), "{:?}", s.error);
+        assert!(
+            s.error.as_deref().unwrap_or("").contains("no convergence"),
+            "{:?}",
+            s.error
+        );
         assert_eq!(s.history.len(), front::MAX_SEARCH_RUNS);
+    }
+
+    #[test]
+    fn a_search_that_converges_on_its_last_run_is_done_and_one_that_needs_more_is_an_error() {
+        let v = variant("a.x", 13000, None);
+        // The sequence of the step function for a flow that meets from 10600 on has 7 runs.
+        let s = search_min_capped(13000, 7, |t| fake(&v, t, 10600));
+        assert_eq!(
+            (s.error.clone(), s.history.len(), s.min()),
+            (None, 7, Some(10603))
+        );
+        let s = search_min_capped(13000, 6, |t| fake(&v, t, 10600));
+        assert_eq!(s.history.len(), 6);
+        assert_eq!(s.error.as_deref(), Some("no convergence within 6 runs"));
+    }
+
+    #[test]
+    fn the_newest_file_counts_whichever_folder_holds_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (rec, scr) = (tmp.path().join("rec"), tmp.path().join("scr"));
+        for (d, name) in [
+            (&rec, "20261101T000000Z-sc-front-sky130.json"),
+            (&scr, "20261102T000000Z-sc-front-sky130.json"),
+            (&rec, "20261031T000000Z-sc-front-sky130.json"),
+        ] {
+            std::fs::create_dir_all(d.join("sc-front-sky130")).unwrap();
+            std::fs::write(d.join("sc-front-sky130").join(name), "{}").unwrap();
+        }
+        let dirs = [rec.clone(), scr.clone()];
+        let got = newest_across(&dirs, "sc-front-sky130").unwrap();
+        assert_eq!(
+            got,
+            scr.join("sc-front-sky130/20261102T000000Z-sc-front-sky130.json")
+        );
+        // Without the newer unrecorded file the recorded one is newest.
+        let got = newest_across(std::slice::from_ref(&rec), "sc-front-sky130").unwrap();
+        assert!(got.ends_with("20261101T000000Z-sc-front-sky130.json"));
+        assert_eq!(newest_across(&dirs, "orfs-front-sky130"), None);
+    }
+
+    fn write_sweep(root: &std::path::Path, rows: Vec<Row>) -> Options {
+        let mut s = crate::pulp::pnr::tests::sweep();
+        s.target_id = "sc-front-sky130".into();
+        s.id = "20261117T000000Z-sc-front-sky130".into();
+        s.rows = rows;
+        let dir = root.join("target/bench/corpus/pulp/sc-front-sky130");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(format!("{}.json", s.id)), s.text().unwrap()).unwrap();
+        options(FrontMode::Front)
+    }
+
+    fn front_row(index: u8, achieved: Option<f64>) -> Row {
+        let mut r = crate::pulp::pnr::tests::empty_row();
+        r.front_index = Some(index);
+        if let Some(x) = achieved {
+            r.outputs.insert(
+                "front".into(),
+                serde_json::json!({"period_ps": 13000, "area_um2": 5.0, "achieved_ps": x}),
+            );
+        }
+        r
+    }
+
+    #[test]
+    fn a_front_with_a_failed_run_or_no_front_rows_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let t = "sc-front-sky130";
+        let o = write_sweep(
+            tmp.path(),
+            vec![front_row(0, Some(1.0)), front_row(1, None)],
+        );
+        let e = newest_points(tmp.path(), &o, t)
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(e.contains("front point 1 has no result"), "{e}");
+        let o = write_sweep(tmp.path(), vec![crate::pulp::pnr::tests::empty_row()]);
+        let e = newest_points(tmp.path(), &o, t)
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(e.contains("has no front rows"), "{e}");
+        let o = write_sweep(
+            tmp.path(),
+            vec![front_row(1, Some(2.0)), front_row(0, Some(1.0))],
+        );
+        let p = newest_points(tmp.path(), &o, t).unwrap();
+        assert_eq!(
+            p.by_design["ibex.minimal"]
+                .iter()
+                .map(|x| x.0)
+                .collect::<Vec<_>>(),
+            [0, 1]
+        );
+        assert_eq!(p.commit, "abc");
+    }
+
+    #[test]
+    fn front_and_search_runs_have_targets_of_their_own() {
+        use crate::pulp::pnr::{Flow, target_for};
+        let k = Kit::Sky130;
+        assert_eq!(target_for(Flow::Ours, k, FrontMode::Off), "sc-pnr-sky130");
+        assert_eq!(
+            target_for(Flow::Ours, k, FrontMode::Front),
+            "sc-front-sky130"
+        );
+        assert_eq!(
+            target_for(Flow::Ours, k, FrontMode::MinSearch),
+            "sc-front-sky130"
+        );
+        assert_eq!(target_for(Flow::Orfs, k, FrontMode::Off), "orfs-pnr-sky130");
+        assert_eq!(
+            target_for(Flow::Orfs, k, FrontMode::Front),
+            "orfs-front-sky130"
+        );
+        assert_eq!(
+            target_for(Flow::Orfs, Kit::Asap7, FrontMode::MinSearch),
+            "orfs-front-asap7"
+        );
+    }
+
+    fn done(variant: &str, min: Option<u64>, error: Option<&str>) -> SearchDone {
+        SearchDone {
+            variant: variant.into(),
+            start: 13000,
+            result: Ok(Search {
+                rows: vec![],
+                history: min.map(|m| vec![(m, true)]).unwrap_or_default(),
+                points: vec![],
+                error: error.map(str::to_owned),
+            }),
+        }
+    }
+
+    #[test]
+    fn one_failed_search_does_not_stop_the_other_minima_and_a_minimum_above_the_relaxed_period_is_refused()
+     {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("bench/corpus")).unwrap();
+        let entry = |v: &str, ps: u64| {
+            format!("[[period]]\nvariant = \"{v}\"\nsky130_period_ps = {ps}\nsource = \"s\"\n\n")
+        };
+        let table = format!(
+            "{}{}{}",
+            entry("a.x", 13000),
+            entry("b.y", 9000),
+            entry("c.z", 8000)
+        );
+        std::fs::write(tmp.path().join(PERIODS), &table).unwrap();
+        let mut o = options(FrontMode::MinSearch);
+        o.record = true;
+        o.dry = false;
+        let searches = [
+            done("a.x", Some(10000), None),
+            done("b.y", Some(12000), None),
+            done("c.z", None, Some("target 8000 ps gave no point")),
+        ];
+        let e = finish_searches(tmp.path(), &o, &searches, "abc")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("b.y: not recorded"), "{e}");
+        assert!(e.contains("c.z: target 8000 ps gave no point"), "{e}");
+        assert!(!e.contains("a.x"), "{e}");
+        let after = std::fs::read_to_string(tmp.path().join(PERIODS)).unwrap();
+        let p = crate::pulp::manifest::Periods::parse(&after).unwrap();
+        assert_eq!(p.period[0].sky130_min_ps, Some(10000));
+        assert_eq!(p.period[1].sky130_min_ps, None);
+        assert_eq!(p.period[2].sky130_min_ps, None);
     }
 
     #[test]
@@ -846,7 +1079,11 @@ mod tests {
             }
         });
         assert_eq!(s.rows.len(), 2);
-        assert!(s.error.as_deref().unwrap_or("").contains("gave no point"), "{:?}", s.error);
+        assert!(
+            s.error.as_deref().unwrap_or("").contains("gave no point"),
+            "{:?}",
+            s.error
+        );
     }
 
     #[test]

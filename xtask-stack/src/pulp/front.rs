@@ -306,9 +306,19 @@ impl Judge {
                    break\n    }\n  }\n}\n",
         );
         let _ = writeln!(t, "puts \"{MARK_BEGIN}\"");
+        // One query per (launch clock, launch edge, capture clock, capture edge): the worst
+        // path per endpoint of that pair, so no count of paths of another pair can push it out.
         t.push_str(
-            "report_checks -path_delay max -group_path_count 100000000 -endpoint_path_count 16 \
-             -format full -digits 3\n",
+            r"foreach launch [all_clocks] {
+  foreach capture [all_clocks] {
+    foreach le {rise fall} {
+      foreach ce {rise fall} {
+        report_checks -path_delay max -${le}_from $launch -${ce}_to $capture -group_path_count 100000000 -endpoint_path_count 1 -format full -digits 3
+      }
+    }
+  }
+}
+",
         );
         let _ = writeln!(t, "puts \"{MARK_END}\"");
         t
@@ -450,6 +460,10 @@ fn staircase(front: &[(f64, f64)]) -> Vec<(f64, f64)> {
 
 /// The area of the front at `period`, by linear interpolation between its non-dominated points;
 /// `None` outside the periods the front reaches.
+#[allow(
+    clippy::float_cmp,
+    reason = "equal periods are the same stored number, not a computed one"
+)]
 pub(crate) fn area_at_period(front: &[(f64, f64)], period: f64) -> Option<f64> {
     let s = staircase(front);
     let (first, last) = (s.first()?, s.last()?);
@@ -507,9 +521,9 @@ const STEP: f64 = 0.9;
 /// `(target ps, met)` in order: start at the relaxed period and step down by 0.9 until the first
 /// miss, then bisect between the smallest met target and the largest missed target below it
 /// until they are within 1 % of the met one. A relaxed period that is missed is searched
-/// upward by 1 / 0.9. `None`: done, or [`MAX_SEARCH_RUNS`] runs spent.
+/// upward by 1 / 0.9. `None`: done. The cap of runs is the caller's ([`MAX_SEARCH_RUNS`]).
 pub(crate) fn next_search_target(history: &[(u64, bool)]) -> Option<u64> {
-    if history.is_empty() || history.len() >= MAX_SEARCH_RUNS {
+    if history.is_empty() {
         return None;
     }
     let met = history.iter().filter(|h| h.1).map(|h| h.0).min();
@@ -538,7 +552,7 @@ pub(crate) fn next_search_target(history: &[(u64, bool)]) -> Option<u64> {
     match missed {
         None => Some((met as f64 * STEP).round() as u64),
         Some(m) if (met - m) as f64 <= 0.01 * met as f64 => None,
-        Some(m) => Some((met + m) / 2),
+        Some(m) => Some(u64::midpoint(met, m)),
     }
 }
 
@@ -800,10 +814,7 @@ mod tests {
 
     #[test]
     fn one_endpoint_with_a_half_and_a_full_cycle_path_takes_the_larger() {
-        let x = achieved_period_ps(
-            10000.0,
-            &[p("e", -100.0, 5000.0), p("e", -150.0, 10000.0)],
-        );
+        let x = achieved_period_ps(10000.0, &[p("e", -100.0, 5000.0), p("e", -150.0, 10000.0)]);
         assert_eq!(x, Some(10200.0));
     }
 
@@ -970,6 +981,77 @@ Path Type: max
         assert!(parse_judge_output("SC_FRONT_PATHS_BEGIN\n", &libs).is_err());
     }
 
+    /// The report text of one path of `slack` with its clock edges; `launch` and `capture` are
+    /// the times of the two edge lines.
+    fn path_text(end: &str, launch: (&str, f64), capture: (&str, f64), slack: f64) -> String {
+        format!(
+            "Startpoint: s (rising edge-triggered flip-flop)\nEndpoint: {end} (latch)\nPath Type: max\n\n\
+             {:.3} {:.3}   clock clk ({} edge)\n  500.000  500.000 ^ s/Q (dfxtp_1)\n          500.000   data arrival time\n\n\
+             {:.3} {:.3}   clock clk ({} edge)\n -100.000  {:.3}   library setup time\n\
+             ---------------------------------------------------------\n          {slack:.3}   slack ({})\n\n",
+            launch.1,
+            launch.1,
+            launch.0,
+            capture.1,
+            capture.1,
+            capture.0,
+            capture.1 - 100.0,
+            if slack < 0.0 { "VIOLATED" } else { "MET" },
+        )
+    }
+
+    #[test]
+    fn a_half_cycle_path_is_found_behind_twenty_worse_full_cycle_paths_of_another_pair() {
+        // One report per pair, as the judge asks for them: the pair of a full-cycle path and
+        // the pair of a half-cycle path hold their own worst path whatever the other has.
+        let mut full = String::new();
+        for k in 0..20 {
+            full += &path_text(
+                "l1",
+                ("rise", 0.0),
+                ("rise", 10000.0),
+                -150.0 + f64::from(k),
+            );
+        }
+        let half = path_text("l1", ("fall", 0.0), ("rise", 5000.0), -100.0);
+        let paths = parse_paths(&format!("{full}{half}")).unwrap();
+        assert_eq!(paths.len(), 2, "{paths:?}");
+        // The full-cycle pair is -150 / 10000: x 10150. The half-cycle pair is -100 / 5000: x 10200.
+        assert_eq!(achieved_period_ps(10000.0, &paths), Some(10200.0));
+    }
+
+    #[test]
+    fn a_slow_clock_path_with_positive_slack_still_sets_the_period_it_needs() {
+        // A path of a 16x slower clock: window 160000 ps, slack +50000 ps, so it needs
+        // T x (1 - 50000 / 160000) = 6875 ps at T 10000; the full-cycle path needs 9500.
+        let slow = path_text("q", ("rise", 0.0), ("rise", 160_000.0), 50000.0);
+        let full = path_text("r", ("rise", 0.0), ("rise", 10000.0), 500.0);
+        let paths = parse_paths(&format!("{slow}{full}")).unwrap();
+        assert_eq!(achieved_period_ps(10000.0, &paths), Some(9500.0));
+        assert_eq!(achieved_period_ps(10000.0, &paths[..1]), Some(6875.0));
+    }
+
+    #[test]
+    fn the_judge_asks_for_the_worst_path_of_every_clock_edge_pair_exactly() {
+        let j = Judge {
+            openroad: PathBuf::from("/x/openroad"),
+            files: crate::cts_compare::OrFiles {
+                lefs: vec![],
+                libertys: vec![],
+                set_rc: PathBuf::from("/x/setRC.tcl"),
+                time_unit_ns: 1.0,
+            },
+        };
+        let s = j.script(Path::new("/x/a.def"), Path::new("/x/a.sdc"));
+        // One query per (launch clock, launch edge, capture clock, capture edge), each with the
+        // worst path per endpoint: no count that another pair could exhaust.
+        assert!(s.contains("foreach launch [all_clocks]"), "{s}");
+        assert!(s.contains("foreach capture [all_clocks]"), "{s}");
+        assert!(s.contains("-${le}_from $launch -${ce}_to $capture"), "{s}");
+        assert!(s.contains("-endpoint_path_count 1"), "{s}");
+        assert!(!s.contains("-endpoint_path_count 16"), "{s}");
+    }
+
     #[test]
     fn hypervolume_of_one_point() {
         assert_eq!(hypervolume(&[(8.0, 2.0)], (10.0, 4.0)).unwrap(), 4.0);
@@ -1003,18 +1085,17 @@ Path Type: max
 
     #[test]
     fn a_front_with_a_missing_point_is_refused() {
-        let e = front_hypervolume(
-            &[fp(10, Some(8.0), 2.0), fp(9, None, 3.0)],
-            (10.0, 4.0),
-        )
-        .unwrap_err()
-        .to_string();
+        let e = front_hypervolume(&[fp(10, Some(8.0), 2.0), fp(9, None, 3.0)], (10.0, 4.0))
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("front point 1 (target 9 ps)"), "{e}");
     }
 
     #[test]
     fn a_point_beyond_the_reference_is_refused() {
-        let e = hypervolume(&[(11.0, 2.0)], (10.0, 4.0)).unwrap_err().to_string();
+        let e = hypervolume(&[(11.0, 2.0)], (10.0, 4.0))
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("front point 0"), "{e}");
         assert!(hypervolume(&[(8.0, 4.0)], (10.0, 4.0)).is_err());
     }
@@ -1061,9 +1142,19 @@ Path Type: max
         assert_eq!(next_search_target(&[(11200, true), (11100, false)]), None);
         assert_eq!(next_search_target(&[(13000, false)]), Some(14445));
         assert_eq!(next_search_target(&[]), None);
-        let long: Vec<(u64, bool)> = (0..MAX_SEARCH_RUNS as u64).map(|i| (1000 + i, true)).collect();
-        assert_eq!(next_search_target(&long), None);
-        assert_eq!(min_met(&[(13000, true), (11700, true), (10530, false)]), Some(11700));
+        // The cap is not a convergence: a history of MAX_SEARCH_RUNS runs that has not converged
+        // still has a next target, and the caller decides.
+        let long: Vec<(u64, bool)> = (0..MAX_SEARCH_RUNS as u64)
+            .map(|i| (20000 - i, true))
+            .collect();
+        assert!(next_search_target(&long).is_some());
+        let mut done = vec![(13000, true), (11700, true), (10530, false), (11115, true)];
+        done.extend([(10822, true), (10676, true), (10603, true)]);
+        assert_eq!(next_search_target(&done), None);
+        assert_eq!(
+            min_met(&[(13000, true), (11700, true), (10530, false)]),
+            Some(11700)
+        );
         assert_eq!(min_met(&[(13000, false)]), None);
     }
 
@@ -1071,7 +1162,10 @@ Path Type: max
     fn a_met_target_below_a_missed_one_is_reported_as_non_monotone() {
         let h = [(13000, true), (11700, false), (10530, true)];
         assert_eq!(non_monotone(&h), [(10530, 11700)]);
-        assert!(non_monotone(&[(13000, true), (11700, false)]).is_empty());
+        assert_eq!(
+            non_monotone(&[(13000, true), (11700, false)]),
+            Vec::<(u64, u64)>::new()
+        );
         // The search goes on from the smallest met target.
         assert_eq!(min_met(&h), Some(10530));
     }
@@ -1108,11 +1202,17 @@ Path Type: max
                 "abc",
                 13000,
                 ours,
-                vec![fp(13000, Some(12500.0), 100.0), fp(10000, Some(11000.0), 110.0)],
+                vec![
+                    fp(13000, Some(12500.0), 100.0),
+                    fp(10000, Some(11000.0), 110.0),
+                ],
             )
             .unwrap()
         };
-        let control = mk(vec![fp(13000, Some(12000.0), 90.0), fp(10000, Some(10400.0), 100.0)]);
+        let control = mk(vec![
+            fp(13000, Some(12000.0), 90.0),
+            fp(10000, Some(10400.0), 100.0),
+        ]);
         let mut worse = fp(10000, Some(10300.0), 99.0);
         worse.overflow = Some(5.0);
         // The first point is the control's own (not dominated, equal overflow); the second beats
@@ -1120,19 +1220,28 @@ Path Type: max
         let new = mk(vec![fp(13000, Some(12000.0), 90.0), worse]);
         assert_eq!(new.counting(&control), [true, false]);
         // A dominated point does not count.
-        let dom = mk(vec![fp(13000, Some(12100.0), 95.0), fp(10000, Some(10400.0), 100.0)]);
+        let dom = mk(vec![
+            fp(13000, Some(12100.0), 95.0),
+            fp(10000, Some(10400.0), 100.0),
+        ]);
         assert_eq!(dom.counting(&control), [false, true]);
     }
 
     #[test]
     fn a_stored_front_is_checked_and_summarised() {
-        let ours = vec![fp(13000, Some(12000.0), 90.0), fp(10000, Some(10400.0), 100.0)];
-        let orfs = vec![fp(13000, Some(12500.0), 100.0), fp(10000, Some(11000.0), 110.0)];
+        let ours = vec![
+            fp(13000, Some(12000.0), 90.0),
+            fp(10000, Some(10400.0), 100.0),
+        ];
+        let orfs = vec![
+            fp(13000, Some(12500.0), 100.0),
+            fp(10000, Some(11000.0), 110.0),
+        ];
         let s = StoredFront::new("a.x", "sky130", "abc", 13000, ours, orfs).unwrap();
         assert!((s.reference.0 - 14300.0).abs() < 1e-6);
         assert!(s.ours_hypervolume > s.orfs_hypervolume);
         let text = serde_json::to_string(&s).unwrap();
-        let name = format!("{}", s.file_name("20261117T000000Z"));
+        let name = s.file_name("20261117T000000Z");
         validate(Path::new(&format!("front-sky130/{name}")), &text).unwrap();
         assert!(validate(Path::new(&format!("front-asap7/{name}")), &text).is_err());
         assert!(validate(Path::new("front-sky130/x-a.x.json"), &text).is_err());
