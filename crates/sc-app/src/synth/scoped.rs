@@ -213,6 +213,13 @@ fn run_wave(
         report.replaced += u32::try_from(s.deleted.len()).unwrap_or(u32::MAX);
         report.created += u32::try_from(s.created.len()).unwrap_or(u32::MAX);
         report.relaxed += c.timing.as_ref().map_or(0, |x| x.relaxed);
+        if super::scoped_hook::armed()
+            && let Some(first) = s.created.first()
+        {
+            for pin in t.design().pins_of(first.0) {
+                t.connect(pin, None).map_err(|e| one(Diagnostic::from(e)))?;
+            }
+        }
         drop(splice_phase);
         if w.checks.is_some() {
             let _check = w.live.phase("check");
@@ -457,4 +464,25 @@ pub(super) fn plan(
         return Ok(Planned::Noop(note, report));
     }
     Ok(Planned::Spliced(report))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fixed_names;
+    use sc_bit::BitIr;
+    use sc_core::id::LibCellId;
+
+    #[test]
+    fn an_rtl_cell_named_like_a_gate_is_a_fixed_name_by_its_leaf() {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("top");
+        ir.fixed_cell(m, LibCellId::new(0), "g7", &[], &[], None)
+            .unwrap();
+        ir.fixed_cell(m, LibCellId::new(0), "u/sub/g12", &[], &[], None)
+            .unwrap();
+        ir.fixed_cell(m, LibCellId::new(0), "keep", &[], &[], None)
+            .unwrap();
+        let names: Vec<String> = fixed_names(&ir).into_iter().collect();
+        assert_eq!(names, ["g12", "g7", "keep"]);
+    }
 }

@@ -14,6 +14,8 @@ pub mod provider;
 mod remove_unread;
 mod rtl;
 mod scoped;
+#[doc(hidden)]
+pub mod scoped_hook;
 pub mod stats;
 pub(crate) mod tie;
 
