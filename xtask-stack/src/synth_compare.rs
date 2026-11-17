@@ -297,6 +297,7 @@ fn ours_options(
         period_ps,
         signoff: true,
         delay_map: o.delay_map,
+        map_scope: None,
     })
 }
 

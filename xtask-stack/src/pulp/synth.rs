@@ -145,6 +145,29 @@ pub(crate) enum Buffering {
 pub(crate) const DRC_KNOBS: &str =
     "knobs = { \"timing.delay_calc\" = \"correlate\", \"timing.wire\" = \"none\" }\n";
 
+/// The scope of a scoped `map_delay` (`--map-scope`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum MapScope {
+    /// The critical gates and their halo, for delay.
+    Critical,
+    /// The other gates, for area.
+    Noncritical,
+}
+
+impl MapScope {
+    /// The step knobs of the scoped map, selected by the worst slack (`wns_range`).
+    fn knobs(self) -> &'static str {
+        match self {
+            MapScope::Critical => {
+                "knobs = { \"map.objective\" = \"delay\", \"synth.provider.delay\" = \"gain\", \"map.scope\" = \"critical\", \"map.critical\" = \"wns_range\" }\n"
+            }
+            MapScope::Noncritical => {
+                "knobs = { \"synth.provider.delay\" = \"gain\", \"map.scope\" = \"noncritical\", \"map.critical\" = \"wns_range\" }\n"
+            }
+        }
+    }
+}
+
 /// The step knobs of `map_delay`, the second `synth.map`: it maps again for delay over the
 /// uniquified area netlist, with the required times of the provider in `gain` mode (decision
 /// X8 of the page "Mapping with timing"); `map.gain` and `map.relax` keep their defaults. Step
@@ -308,12 +331,14 @@ pub(crate) struct Options {
     /// copies: `--delay-map` of `bench synth-compare`. Without it the flow maps once, for area.
     /// The mode `--buffering delay-map` runs it as well.
     pub delay_map: bool,
+    /// Run `map_delay` as a scoped map (`--map-scope`, an experiment: not recorded).
+    pub map_scope: Option<MapScope>,
 }
 
 impl Options {
     /// True when the flow runs the `map_delay` step.
     pub(crate) fn runs_delay_map(&self) -> bool {
-        self.delay_map || self.buffering == Buffering::DelayMap
+        self.delay_map || self.buffering == Buffering::DelayMap || self.map_scope.is_some()
     }
 
     /// The steps of a variant in order.
@@ -1973,13 +1998,19 @@ fn prepare(
     let flow = flow_text_with(
         &job,
         &libs.sclibs,
-        &back_steps_with(
-            &cons,
-            equiv,
-            env.o.buffering,
-            env.o.signoff,
-            env.o.runs_delay_map(),
-        )?,
+        &{
+            let steps = back_steps_with(
+                &cons,
+                equiv,
+                env.o.buffering,
+                env.o.signoff,
+                env.o.runs_delay_map(),
+            )?;
+            match env.o.map_scope {
+                Some(s) => steps.replace(DELAY_MAP_KNOBS, s.knobs()),
+                None => steps,
+            }
+        },
         libs.black_boxes.as_ref(),
     )?;
     std::fs::write(work.join("flow.toml"), flow)?;
@@ -2346,6 +2377,9 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     }
     if o.record && !o.extra_sets.is_empty() {
         bail!("--record does not take --set: a recorded run uses the default knobs");
+    }
+    if o.record && o.map_scope.is_some() {
+        bail!("--record does not take --map-scope: a recorded run maps once, for area");
     }
     if o.record && o.period_ps.is_some() {
         bail!("--record does not take --period-ps: a recorded run uses the period of the manifest");
@@ -3037,6 +3071,7 @@ mod tests {
             period_ps: None,
             signoff: false,
             delay_map: false,
+            map_scope: None,
         };
         let areas = BTreeMap::new();
         let env = Env {
@@ -3141,6 +3176,7 @@ mod tests {
             period_ps,
             signoff: false,
             delay_map: false,
+            map_scope: None,
         };
         let (o, o2) = (mk(None), mk(Some(9000)));
         let areas = BTreeMap::new();
@@ -3238,6 +3274,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             period_ps: None,
             signoff: false,
             delay_map: false,
+            map_scope: None,
         };
         let areas = BTreeMap::new();
         let env = Env {
@@ -3365,6 +3402,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             period_ps: None,
             signoff: false,
             delay_map: false,
+            map_scope: None,
         };
         let err = run(tmp.path(), &o).unwrap_err();
         let text = format!("{err:#}");
@@ -3395,6 +3433,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             period_ps: None,
             signoff: true,
             delay_map: false,
+            map_scope: None,
         };
         let text = format!("{:#}", run(tmp.path(), &o).unwrap_err());
         assert!(
@@ -3492,6 +3531,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             period_ps: Some(9000),
             signoff: false,
             delay_map: false,
+            map_scope: None,
         };
         let text = format!("{:#}", run(tmp.path(), &o).unwrap_err());
         assert!(
@@ -3524,6 +3564,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             period_ps: None,
             signoff: false,
             delay_map: false,
+            map_scope: None,
         };
         let text = format!("{:#}", run(tmp.path(), &o).unwrap_err());
         assert!(text.contains("--set run.threads is refused"), "{text}");
@@ -3630,6 +3671,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             period_ps: None,
             signoff: false,
             delay_map: false,
+            map_scope: None,
         };
         // The default flow has exactly one `synth.map`, for area.
         let v = o.steps();
@@ -4201,6 +4243,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             period_ps: None,
             signoff: false,
             delay_map: false,
+            map_scope: None,
         };
         let areas = BTreeMap::new();
         let env = Env {

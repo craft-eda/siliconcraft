@@ -193,6 +193,12 @@ pub enum Action {
         /// is written inside the measured buffer step.
         #[arg(long)]
         signoff: bool,
+        /// Run the `map_delay` step as a scoped map (`map.scope`) over the area netlist, for
+        /// an experiment: `critical` remaps the critical gates for delay, `noncritical` the
+        /// others for area. The step runs without `--buffering delay-map` too. Refused with
+        /// `--record`.
+        #[arg(long, value_enum, value_name = "SCOPE")]
+        map_scope: Option<synth::MapScope>,
     },
     /// Names the targets whose newest result is out of date: no result, a dirty one, a commit
     /// that is not on `--main`, or a change to the inputs of the sweeps since that commit.
@@ -537,6 +543,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             set,
             period_ps,
             signoff,
+            map_scope,
         } => synth::run(
             root,
             &synth::Options {
@@ -570,6 +577,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 period_ps: *period_ps,
                 signoff: *signoff,
                 delay_map: false,
+                map_scope: *map_scope,
             },
         )
         .map(|_| ()),
