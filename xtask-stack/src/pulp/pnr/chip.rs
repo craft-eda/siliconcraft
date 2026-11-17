@@ -196,7 +196,17 @@ pub(super) fn params(
         (_, "floorplan.place_pads" | "floorplan.pdn_check" | "floorplan.pin_check") => {
             json!({"require": "clean"})
         }
-        (_, "floorplan.pdn_plan") => grid_plan(c, fp.macros.is_some())?,
+        (_, "floorplan.pdn_plan") => {
+            // The chip plan builds on the `pdn` knobs: a kit plan of its own is not read.
+            if let Some(plan) = fp.pdn.as_ref().map(|k| &k.plan)
+                && plan.as_object().is_none_or(|o| !o.is_empty())
+            {
+                bail!(
+                    "the chip plan is built from the `pdn` knobs: the plan of the kit must be empty"
+                );
+            }
+            grid_plan(c, fp.macros.is_some(), &fp.extra_sets)?
+        }
         (_, "floorplan.tapcells") => tap.params(),
         (_, "floorplan.supply_nets") => json!({
             "nets": fp.pdn.as_ref().map(|k| k.supply_nets.clone())
@@ -219,22 +229,31 @@ pub(super) fn params(
     }))
 }
 
-/// The `pdn` knobs at their defaults, the plan of the open sky130 reference flow.
-fn pdn_knobs() -> Result<PdnKnobs> {
+/// The `pdn` knobs of the run: the defaults (the plan of the open sky130 reference flow) and the
+/// `pdn.*` values among the `--set` arguments `sets`.
+fn pdn_knobs(sets: &[String]) -> Result<PdnKnobs> {
     let mut kv = KnobValues::new();
     for d in PdnKnobs::defs() {
         kv.insert(d.name.clone(), d.default.clone());
     }
+    for arg in sets.iter().filter(|a| a.trim_start().starts_with("pdn.")) {
+        let (name, value) =
+            sc_app::resolve::parse_set(arg).map_err(|d| anyhow::anyhow!("{}", d.message))?;
+        if !PdnKnobs::defs().iter().any(|d| d.name == name) {
+            bail!("`--set {arg}`: `{name}` is not a `pdn` knob");
+        }
+        kv.insert(name, value);
+    }
     PdnKnobs::from_values(&kv).map_err(|d| anyhow::anyhow!("{}", d.message))
 }
 
-/// The plan of the grid of a chip: the default plan of the `pdn` knobs (follow pins, straps on
+/// The plan of the grid of a chip: the plan of the `pdn` knobs of the run (follow pins, straps on
 /// two layers; [`pdn_knobs`]), the core ring on the layers of the straps, the straps from the
 /// core supply pads to the ring and, for a chip with macros, the pins of the macros. The
 /// strategies come in the order that lets the straps of the grid run to the ring, the pad straps
 /// land on it and the pins of the macros meet the straps.
-fn grid_plan(c: &ChipRecord, macros: bool) -> Result<Value> {
-    let k = pdn_knobs()?;
+fn grid_plan(c: &ChipRecord, macros: bool, sets: &[String]) -> Result<Value> {
+    let k = pdn_knobs(sets)?;
     let layer = |i: usize| -> Result<&String> {
         k.layers
             .get(i)
@@ -485,7 +504,7 @@ mod tests {
             pad_strap_layer: "met3".into(),
             pad_strap_width_um: 2.0,
         };
-        let p = grid_plan(&c, true).unwrap();
+        let p = grid_plan(&c, true, &[]).unwrap();
         let ring = &p["patterns"][3];
         assert_eq!(ring["kind"], "ring");
         assert_eq!(
@@ -514,10 +533,17 @@ mod tests {
             ]
         );
         // The pitches are the knob defaults, and a chip without macros has no macro pattern.
-        let k = pdn_knobs().unwrap();
+        let k = pdn_knobs(&[]).unwrap();
         assert_eq!(p["patterns"][1]["pitch_um"], json!(k.v_pitch_um));
         assert_eq!(p["patterns"][2]["offset_um"], json!(k.h_offset_um));
-        let none = grid_plan(&c, false).unwrap();
+        let none = grid_plan(&c, false, &[]).unwrap();
         assert_eq!(none["strategies"].as_array().unwrap().len(), 5);
+        // A value of the run reaches the plan.
+        let set = ["pdn.v_pitch_um=123.5".to_owned(), "synth.x=1".to_owned()];
+        let p = grid_plan(&c, false, &set).unwrap();
+        assert_eq!(p["patterns"][1]["pitch_um"], json!(123.5));
+        assert_eq!(p["patterns"][2]["pitch_um"], json!(k.h_pitch_um));
+        let e = grid_plan(&c, false, &["pdn.nope=1".to_owned()]).unwrap_err();
+        assert!(e.to_string().contains("nope"), "{e}");
     }
 }

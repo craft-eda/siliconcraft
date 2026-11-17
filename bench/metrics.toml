@@ -3249,6 +3249,15 @@ better = "lower"
 change = { pct = 5 }
 
 [[metric]]
+key = "pdn_check.left_out_stacks"
+stage = "placement"
+label = "pdn_check: stacks left out at macro pins"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
 key = "pdn_check.blocked_crossings"
 stage = "placement"
 label = "pdn_check: blocked crossings"
@@ -10935,7 +10944,6 @@ ignore = true
 key = "place_pads.skipped"
 ignore = true
 
-# Recorded results from before the macro pins were checked have it: no longer printed.
 [[metric]]
 key = "pdn_check.macro_pins"
 ignore = true

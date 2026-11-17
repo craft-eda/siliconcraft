@@ -192,6 +192,14 @@ impl StubSpec {
 }
 
 /// An integer as slang prints a parameter value: `256`, `32'd256`, `8'h1f`.
+/// The width of a supply strip in pitches of the vertical pin layer.
+const SUPPLY_STRIP_PITCHES: i64 = 2;
+
+/// The geometry choices of the view that the parameters do not hold, in the content hash: a
+/// change of one of them changes the hash of every view. Version 2: the supply strips are two
+/// pitches wide.
+const GEOMETRY: &str = "geometry-v2 supply-strip-pitches=2 supply-strip-x=quarter,three-quarters";
+
 fn parse_int(text: &str) -> Result<u64> {
     let t = text.trim();
     if let Some((_, rest)) = t.split_once('\'') {
@@ -385,7 +393,7 @@ pub fn generate_stub(
     let area = format!("{}.{:06}", (w * h) / 1_000_000, (w * h) % 1_000_000);
     let area = area.trim_end_matches('0').trim_end_matches('.').to_owned();
     let mut h256 = Sha256::new();
-    h256.update(format!("{spec:?}{ports:?}{params:?}{}", p.text()));
+    h256.update(format!("{spec:?}{ports:?}{params:?}{GEOMETRY}{}", p.text()));
     let hash: String = h256
         .finalize()
         .iter()
@@ -473,7 +481,7 @@ fn lef_text(
     // the corner; the strips sit at a quarter and three quarters of the width). A strip is two
     // track pitches wide (our choice), wide enough for the cut and the enclosures of the via to
     // the layer above: a strip of half a pitch is narrower than the cut and no strap can join it.
-    let strip = (tech.vertical.0 * 2).max(2);
+    let strip = (tech.vertical.0 * SUPPLY_STRIP_PITCHES).max(2);
     for (name, usage, x) in [(supply.0, "POWER", w / 4), (supply.1, "GROUND", 3 * w / 4)] {
         let _ = writeln!(
             s,
