@@ -381,7 +381,8 @@ fn detailed_route_records_its_phases() {
     )
     .unwrap();
     // The end game runs only when the repair leaves violations; the price inside a path leaves
-    // none on this design, so it is off here, and free shorts and spacings leave some.
+    // none on this design, so it is off here, and free shorts and spacings without wrong-way steps
+    // leave some.
     ctx.env.knobs.insert(
         "route.detailed.gap_hops".to_owned(),
         sc_api::knob::KnobValue::Bool(false),
@@ -392,6 +393,10 @@ fn detailed_route_records_its_phases() {
     );
     ctx.env.knobs.insert(
         "route.detailed.spacing_cost".to_owned(),
+        sc_api::knob::KnobValue::Int(0),
+    );
+    ctx.env.knobs.insert(
+        "route.detailed.wrong_way_factor".to_owned(),
         sc_api::knob::KnobValue::Int(0),
     );
     let rec = Recorder::new(None);
