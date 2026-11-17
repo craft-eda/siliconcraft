@@ -1,0 +1,72 @@
+# SPEF inventory: the tokens and sections of the SPEF reader of OpenSTA, one per line, tab separated.
+# name: a keyword, or the name the construct table gives a form of the grammar.
+# context: the enclosing section: header, top (between the sections), a section keyword, `*P` or `*I` for the attributes of a connection, name, value or lexical (sc_spef::CONSTRUCTS).
+# version: opensta, the grammar of parallaxsw/OpenSTA at the commit pinned in nix/opensta.nix.
+# reference: file and rule or function. Files are parasitics/SpefLex.ll (lexer), parasitics/SpefParse.yy (grammar) and parasitics/SpefReader.cc (actions); a token is the name the lexer returns.
+# note: empty.
+name	context	version	reference	note
+*SPEF	header	opensta	SpefLex.ll token SPEF; SpefParse.yy spef_version	
+*DESIGN	header	opensta	SpefLex.ll token DESIGN; SpefParse.yy design_name	
+*DATE	header	opensta	SpefLex.ll token DATE; SpefParse.yy date	
+*VENDOR	header	opensta	SpefLex.ll token VENDOR; SpefParse.yy vendor	
+*PROGRAM	header	opensta	SpefLex.ll token PROGRAM; SpefParse.yy program_name	
+*VERSION	header	opensta	SpefLex.ll token PVERSION; SpefParse.yy program_version	
+*DESIGN_FLOW	header	opensta	SpefLex.ll token DESIGN_FLOW; SpefParse.yy design_flow; SpefReader.cc SpefReader::setDesignFlow	
+*DIVIDER	header	opensta	SpefLex.ll token DIVIDER; SpefParse.yy hierarchy_div_def; SpefReader.cc SpefReader::setDivider	
+*DELIMITER	header	opensta	SpefLex.ll token DELIMITER; SpefParse.yy pin_delim_def; SpefReader.cc SpefReader::setDelimiter	
+*BUS_DELIMITER	header	opensta	SpefLex.ll token BUS_DELIMITER; SpefParse.yy bus_delim_def; SpefReader.cc SpefReader::setBusBrackets	
+*T_UNIT	header	opensta	SpefLex.ll token T_UNIT; SpefParse.yy time_scale; SpefReader.cc SpefReader::setTimeScale	
+*C_UNIT	header	opensta	SpefLex.ll token C_UNIT; SpefParse.yy cap_scale; SpefReader.cc SpefReader::setCapScale	
+*R_UNIT	header	opensta	SpefLex.ll token R_UNIT; SpefParse.yy res_scale; SpefReader.cc SpefReader::setResScale	
+*L_UNIT	header	opensta	SpefLex.ll token L_UNIT; SpefParse.yy induc_scale; SpefReader.cc SpefReader::setInductScale	
+*NAME_MAP	top	opensta	SpefLex.ll token NAME_MAP; SpefParse.yy name_map	
+*PORTS	top	opensta	SpefLex.ll token PORTS; SpefParse.yy port_def	
+*POWER_NETS	top	opensta	SpefLex.ll token POWER_NETS; SpefParse.yy power_net_def	
+*GROUND_NETS	top	opensta	SpefLex.ll token GROUND_NETS; SpefParse.yy ground_net_def	
+*PHYSICAL_PORTS	top	opensta	SpefLex.ll token PHYSICAL_PORTS; SpefParse.yy physical_port_def	
+*DEFINE	top	opensta	SpefLex.ll token DEFINE; SpefParse.yy define_entry	
+*PDEFINE	top	opensta	SpefLex.ll token PDEFINE; SpefParse.yy define_entry	
+*D_NET	top	opensta	SpefLex.ll token D_NET; SpefParse.yy d_net; SpefReader.cc SpefReader::dspfBegin	
+*R_NET	top	opensta	SpefLex.ll token R_NET; SpefParse.yy r_net; SpefReader.cc SpefReader::rspfBegin	
+*D_PNET	top	opensta	SpefLex.ll token D_PNET; SpefParse.yy d_pnet	
+*R_PNET	top	opensta	SpefLex.ll token R_PNET; SpefParse.yy r_pnet	
+name map entry	*NAME_MAP	opensta	SpefParse.yy name_map_entry; SpefReader.cc SpefReader::makeNameMapEntry	
+name map reference	name	opensta	SpefLex.ll rule INDEX; SpefReader.cc SpefReader::nameMapLookup	
+port entry	*PORTS	opensta	SpefParse.yy port_entry, direction; SpefReader.cc SpefReader::portDirection	
+*C	*PORTS	opensta	SpefLex.ll token KW_C; SpefParse.yy coordinates (conn_attr of port_entry)	
+*L	*PORTS	opensta	SpefLex.ll token KW_L; SpefParse.yy cap_load (conn_attr of port_entry)	
+*S	*PORTS	opensta	SpefLex.ll token KW_S; SpefParse.yy slews (conn_attr of port_entry)	
+*D	*PORTS	opensta	SpefLex.ll token KW_D; SpefParse.yy driving_cell (conn_attr of port_entry)	
+*C	*P	opensta	SpefLex.ll token KW_C; SpefParse.yy coordinates (conn_attr of conn_def)	
+*L	*P	opensta	SpefLex.ll token KW_L; SpefParse.yy cap_load (conn_attr of conn_def)	
+*S	*P	opensta	SpefLex.ll token KW_S; SpefParse.yy slews (conn_attr of conn_def)	
+*D	*P	opensta	SpefLex.ll token KW_D; SpefParse.yy driving_cell (conn_attr of conn_def)	
+*C	*I	opensta	SpefLex.ll token KW_C; SpefParse.yy coordinates (conn_attr of conn_def)	
+*L	*I	opensta	SpefLex.ll token KW_L; SpefParse.yy cap_load (conn_attr of conn_def)	
+*S	*I	opensta	SpefLex.ll token KW_S; SpefParse.yy slews (conn_attr of conn_def)	
+*D	*I	opensta	SpefLex.ll token KW_D; SpefParse.yy driving_cell (conn_attr of conn_def)	
+*P	*CONN	opensta	SpefLex.ll token KW_P; SpefParse.yy conn_def	
+*I	*CONN	opensta	SpefLex.ll token KW_I; SpefParse.yy conn_def; SpefReader.cc SpefReader::findPin	
+*N	*CONN	opensta	SpefLex.ll token KW_N; SpefParse.yy internal_node_coord	
+*V	*D_NET	opensta	SpefLex.ll token KW_V; SpefParse.yy routing_conf	
+*CONN	*D_NET	opensta	SpefLex.ll token CONN; SpefParse.yy conn_sec	
+*CAP	*D_NET	opensta	SpefLex.ll token CAP; SpefParse.yy cap_sec	
+*RES	*D_NET	opensta	SpefLex.ll token RES; SpefParse.yy res_sec	
+*INDUC	*D_NET	opensta	SpefLex.ll token INDUC; SpefParse.yy induc_sec, induc_elem	
+*END	*D_NET	opensta	SpefLex.ll token END; SpefParse.yy d_net	
+total capacitance	*D_NET	opensta	SpefParse.yy total_cap; SpefReader.cc SpefReader::dspfBegin	
+ground capacitor	*CAP	opensta	SpefParse.yy cap_elem (one node); SpefReader.cc SpefReader::makeCapacitor	
+coupling capacitor	*CAP	opensta	SpefParse.yy cap_elem (two nodes); SpefReader.cc SpefReader::makeCapacitor	
+resistor	*RES	opensta	SpefParse.yy res_elem; SpefReader.cc SpefReader::makeResistor	
+*DRIVER	*R_NET	opensta	SpefLex.ll token DRIVER; SpefParse.yy driver_pair	
+*CELL	*R_NET	opensta	SpefLex.ll token CELL; SpefParse.yy driver_cell	
+*C2_R1_C1	*R_NET	opensta	SpefLex.ll token C2_R1_C1; SpefParse.yy pi_model; SpefReader.cc SpefReader::rspfDrvrBegin	
+*LOADS	*R_NET	opensta	SpefLex.ll token LOADS; SpefParse.yy load_desc	
+*RC	*R_NET	opensta	SpefLex.ll token RC; SpefParse.yy rc_desc; SpefReader.cc SpefReader::rspfLoad	
+*Q	*R_NET	opensta	SpefLex.ll token KW_Q; SpefParse.yy pole_desc	
+*K	*R_NET	opensta	SpefLex.ll token KW_K; SpefParse.yy residue_desc	
+triple value	value	opensta	SpefParse.yy par_value; SpefReader.cc SpefTriple	
+line comment	lexical	opensta	SpefLex.ll rule "//".*\n	
+block comment	lexical	opensta	SpefLex.ll start condition COMMENT	
+quoted string	lexical	opensta	SpefLex.ll start condition QUOTE, token QSTRING	
+escaped character	lexical	opensta	SpefLex.ll ESCAPED_CHAR; SpefReader.cc SpefReader::translated	

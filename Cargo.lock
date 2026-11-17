@@ -5369,6 +5369,7 @@ dependencies = [
 name = "sc-spef"
 version = "0.0.0"
 dependencies = [
+ "proptest",
  "sc-api",
 ]
 

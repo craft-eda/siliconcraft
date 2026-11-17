@@ -1,0 +1,24 @@
+//! The fuzz entry of the SPEF reader.
+
+use crate::{read, write_spef_string};
+
+/// Reads `data`; when it reads, writes the result and reads that back, which must give the
+/// same model. A model the writer refuses (a name it cannot write) ends the check, as does a
+/// file the reader rejects.
+///
+/// # Panics
+///
+/// Panics when the model read back differs from the model written, or the written text does
+/// not read.
+pub fn spef(data: &[u8]) {
+    let Ok((spef, _)) = read(data, "fuzz.spef") else {
+        return;
+    };
+    let Ok(text) = write_spef_string(&spef.header, &spef.nets) else {
+        return;
+    };
+    match read(text.as_bytes(), "written.spef") {
+        Ok((again, _)) => assert_eq!(again, spef, "the written text reads as another model"),
+        Err(d) => panic!("the written text does not read: {d:?}\n{text}"),
+    }
+}

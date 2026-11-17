@@ -23,11 +23,11 @@
 //!   the parasitics.
 //!
 //! Names are escaped like `addEscChar`: every character that is not an ASCII letter, digit,
-//! `_`, `\` or `/` gets a backslash before it, unless the previous character is a backslash.
+//! `_` or `/` gets a backslash before it, so a backslash of a name is written as two.
 //! `[` and `]` are escaped in instance and net names only; the bit of a bus bit net is
 //! written as an unescaped `[bit]` after the escaped bus name, so a bit of a bus whose name has
 //! brackets reads back as that bit (our rule). A name that is empty, has a control character
-//! or a character outside ASCII, or ends in a backslash cannot be written (`SPF0001`). A value
+//! or a character outside ASCII cannot be written (`SPF0001`). A value
 //! that is not finite is `SPF0002`. The total of `*D_NET` is the sum of all capacitors, ground
 //! and coupling. Nothing is written when any check fails.
 
@@ -103,39 +103,17 @@ pub(crate) fn escape(what: &str, name: &str, esc_brackets: bool) -> Result<Strin
             "has a control character or a character outside ASCII",
         ));
     }
-    if name.ends_with('\\') {
-        return Err(bad_name(what, name, "ends in a backslash"));
-    }
     let is_plain = |c: char| {
         c.is_ascii_alphanumeric()
             || matches!(c, '_' | '/')
             || (!esc_brackets && matches!(c, '[' | ']'))
     };
     let mut out = String::with_capacity(name.len() + 2);
-    let mut chars = name.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            // A backslash the caller wrote must escape a character that needs it, so the
-            // output decodes to the name: `a\b` and `ab` would otherwise be the same name.
-            match chars.next() {
-                Some(n) if n != '\\' && !is_plain(n) => {
-                    out.push('\\');
-                    out.push(n);
-                }
-                _ => {
-                    return Err(bad_name(
-                        what,
-                        name,
-                        "has a backslash that is not followed by a character that needs one",
-                    ));
-                }
-            }
-        } else {
-            if !is_plain(c) {
-                out.push('\\');
-            }
-            out.push(c);
+    for c in name.chars() {
+        if !is_plain(c) {
+            out.push('\\');
         }
+        out.push(c);
     }
     Ok(out)
 }
@@ -258,6 +236,20 @@ fn instance_names(nets: &[SpefNet]) -> BTreeSet<&str> {
     names
 }
 
+fn as_pin(n: &SpefNode) -> Option<(&str, &str)> {
+    match n {
+        SpefNode::Pin { inst, pin } => Some((inst, pin)),
+        _ => None,
+    }
+}
+
+fn partner_pin(p: Option<&SpefPartner>) -> Option<(&str, &str)> {
+    match p {
+        Some(SpefPartner::Pin { inst, pin }) => Some((inst, pin)),
+        _ => None,
+    }
+}
+
 /// Checks the nets before anything is written.
 fn validate(nets: &[SpefNet], name_map: bool) -> Result<(), Diagnostic> {
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
@@ -317,6 +309,30 @@ fn validate(nets: &[SpefNet], name_map: bool) -> Result<(), Diagnostic> {
                         net.name
                     ),
                 ));
+            }
+        }
+        // The same holds for a pin in a capacitor or resistor, which is read by its text and
+        // not by its place in `*CONN`: its text must not be an internal node of any net.
+        if !name_map {
+            let pins = net
+                .caps
+                .iter()
+                .flat_map(|c| [as_pin(&c.a), partner_pin(c.b.as_ref())])
+                .chain(net.res.iter().flat_map(|(a, b, _)| [as_pin(a), as_pin(b)]))
+                .flatten();
+            for (inst, pin) in pins {
+                if !pin.is_empty()
+                    && pin.bytes().all(|b| b.is_ascii_digit())
+                    && seen.contains_key(&escape("instance", inst, true)?)
+                {
+                    return Err(Diagnostic::new(
+                        SPF0005,
+                        format!(
+                            "the pin {inst:?}/{pin:?} in a capacitor or resistor of the net {:?} has the text of an internal node of a net",
+                            net.name
+                        ),
+                    ));
+                }
             }
         }
         // Without the name map `<instance>:<pin>` and `<net>:<n>` must not be the same text.

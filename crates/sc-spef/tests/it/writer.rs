@@ -262,3 +262,32 @@ fn the_model_holds_header_and_nets() {
         write_spef_string(&header(false), &[two_pin_net()]).unwrap()
     );
 }
+
+#[test]
+fn a_backslash_in_a_name_is_written_as_two() {
+    let mut n = two_pin_net();
+    n.name = "a\\b[".to_owned();
+    n.caps = vec![ground(SpefNode::Internal(1), 1.0)];
+    n.res = vec![];
+    let text = write_spef_string(&header(false), &[n]).unwrap();
+    assert!(text.contains("\n*D_NET a\\\\b\\[ 1\n"), "{text}");
+}
+
+#[test]
+fn a_pin_in_a_capacitor_with_the_text_of_a_net_node_is_spf0005() {
+    // `n2:4` in a capacitor of `n1` would read as a node of the net `n2`.
+    let mut n = two_pin_net();
+    n.caps.push(SpefCap {
+        a: pin("u0", "A"),
+        b: Some(SpefPartner::Pin {
+            inst: "n2".to_owned(),
+            pin: "4".to_owned(),
+        }),
+        ff: 1.0,
+    });
+    let nets = [n, other_net()];
+    let d = write_spef_string(&header(false), &nets).unwrap_err();
+    assert_eq!(d.code().as_str(), "SPF0005");
+    // With the name map the instance has an id of its own.
+    write_spef_string(&header(true), &nets).unwrap();
+}
