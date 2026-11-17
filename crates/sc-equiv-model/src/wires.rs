@@ -58,7 +58,7 @@ impl LeafRole {
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
 pub struct Leaf {
     /// The names of the instances from the top to the cell instance (empty for a port of the
-    /// top), each a name of its own, so a `/` inside a name cannot make two paths one.
+    /// top), each a name of its own (a flat cell name is split at `/`, see `inst_parts`).
     pub path: Vec<String>,
     /// The pin or port.
     pub pin: String,
@@ -273,7 +273,7 @@ pub fn flat_wires(m: &Model) -> Result<Vec<Vec<Leaf>>, Diagnostic> {
                     InstTarget::Cell(_) => {
                         let n = f.node((p, format!("{}\0{pin}\0{role:?}", i.name), bit));
                         let mut path = f.path(p);
-                        path.push(i.name.clone());
+                        path.extend(crate::seq::inst_parts(&i.name));
                         f.leaf[n] = Some(Leaf {
                             path,
                             pin: pin.clone(),

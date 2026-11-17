@@ -1003,9 +1003,9 @@ fn two_instances_with_one_name_are_eqv0332() {
 }
 
 #[test]
-fn a_path_and_a_name_with_a_slash_are_two_instances() {
-    // Gold: cell `b` inside the module instance `a`. Impl: a top cell named `a/b`. The rendered
-    // names agree, the structured paths do not.
+fn a_flat_cell_name_is_the_path_of_the_instance() {
+    // Gold: cell `b` inside the module instance `a`. Impl: a top cell named `a/b`, the name a
+    // flat design gives it (the path joined with `/`). The parts of the name are the path.
     let cell = |b: &mut B| {
         let ci = b.konst(Bits4::from_u64(1, 0));
         let co = b.sig(1);
@@ -1044,11 +1044,30 @@ fn a_path_and_a_name_with_a_slash_are_two_instances() {
         conns,
     });
     let imp = model(vec![imp.0]);
-    let d = refused(build(&gold, &imp, &nospec(), &Rules::exact()));
-    assert_eq!(d.len(), 2, "{d:?}");
-    assert!(d.iter().all(|x| x.0 == "EQV0325"), "{d:?}");
-    assert!(d[0].1.contains("`a/b` is in gold"), "{d:?}");
-    assert!(d[1].1.contains("`a/b` is in impl"), "{d:?}");
+    mk(&gold, &imp, &nospec());
+    // A cell `b` in `a` and a top cell `a/b` on one side have one name: refused, not paired.
+    let mut both = B::new("top");
+    let conns = cell(&mut both);
+    both.0.insts.push(Inst {
+        name: "a/b".to_owned(),
+        target: InstTarget::Cell(CellTarget::new("BUF")),
+        conns,
+    });
+    both.0.insts.push(Inst {
+        name: "a".to_owned(),
+        target: InstTarget::Module(ModuleId(1)),
+        conns: vec![],
+    });
+    let mut sub = B::new("sub");
+    let conns = cell(&mut sub);
+    sub.0.insts.push(Inst {
+        name: "b".to_owned(),
+        target: InstTarget::Cell(CellTarget::new("BUF")),
+        conns,
+    });
+    let both = model(vec![both.0, sub.0]);
+    let d = refused(build(&both, &gold, &nospec(), &Rules::exact()));
+    assert!(d.iter().any(|x| x.0 == "EQV0328"), "{d:?}");
     // The same structure on both sides pairs.
     mk(&gold, &gold, &nospec());
 }

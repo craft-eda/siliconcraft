@@ -149,3 +149,30 @@ fn a_load_with_logic_on_the_wire_is_refused() {
     );
     assert!(r.diagnostics.iter().any(|d| *d.code() == EQV0005));
 }
+
+/// The netlist of `wires_pads` after a flat synthesis: one module whose cells carry the path
+/// of the instance they came from, joined with `/` (an escaped identifier), as
+/// `io.write_verilog` writes a flat design.
+const PADS_FLAT: &str = "module wires_pads (i, y, p, spare);
+  input i;
+  output [1:0] y;
+  inout [1:0] p;
+  inout spare;
+  PADC \\r/pad0 (.PAD(p[0]), .I(i));
+  PADC \\r/pad1 (.PAD(p[1]), .I(i));
+  DRVC \\r/drv (.O(p[0]));
+  LOADC \\r/ld0 (.A(p[0]), .Y(y[0]));
+  LOADC \\r/ld1 (.A(p[1]), .Y(y[1]));
+endmodule
+";
+
+#[test]
+fn flat_cell_names_pair_with_the_instance_path_of_gold() {
+    let r = run(PADS_FLAT);
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Equivalent,
+        "{:?}",
+        r.diagnostics
+    );
+}

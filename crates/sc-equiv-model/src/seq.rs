@@ -194,7 +194,7 @@ impl Flat {
     /// instance.
     pub(crate) fn inst_key(&self, path: u32, inst: &str) -> Vec<String> {
         let mut k = self.path_names[path as usize].clone();
-        k.push(inst.to_owned());
+        k.extend(inst_parts(inst));
         k
     }
 
@@ -1309,6 +1309,13 @@ impl Shared {
             ))),
         }
     }
+}
+
+/// The names along a cell instance name: a flat design names a cell by the path of instance
+/// names joined with `/` and the local name, so the name is the path of its parts. The names of
+/// the instances of a hierarchical design hold no `/`, so they are one part.
+pub(crate) fn inst_parts(inst: &str) -> impl Iterator<Item = String> + '_ {
+    inst.split('/').map(str::to_owned)
 }
 
 /// The name of bit `i` of a top input or a cell pin of `width` bits: `base` for one bit,
