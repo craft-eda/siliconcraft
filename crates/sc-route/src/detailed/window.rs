@@ -2124,7 +2124,7 @@ pub(super) fn use_cells(
 /// panel and the lines `own` of the net's own terminals, no other line, each with the distance of
 /// its line from `wish` as its price. A line made for the access point of another net's pin is
 /// that pin's, and a crossing that ended on it would hand the line to the next window.
-fn crossing_stops(
+pub(super) fn crossing_stops(
     kit: &Kit<'_>,
     graph: &WindowGraph,
     l: usize,
@@ -5185,6 +5185,7 @@ mod tests {
             line_ends: true,
             gap_hops: false,
             iterations: 7,
+            window_first_pass: true,
         }
     }
 

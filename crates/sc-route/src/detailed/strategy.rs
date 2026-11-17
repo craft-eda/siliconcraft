@@ -10,8 +10,8 @@
 //! multiples of the shape cost (8) and the marker cost (32) that the implementation takes by
 //! default.
 //!
-//! Row 0 is the first pass of `route.detailed`, which is not run from this table. Iteration `k`
-//! of the repair reads row `k`.
+//! Row 0 is the first pass of `route.detailed`: the repair runs it from nothing (`initdr.rs`).
+//! Iteration `k` of the repair reads row `k`.
 
 use sc_core::geom::Rect;
 

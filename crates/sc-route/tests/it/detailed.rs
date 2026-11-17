@@ -85,7 +85,7 @@ pub(crate) fn input(side: i32, nets: Vec<DetailedNet>) -> DetailedInput {
     }
 }
 
-fn options() -> DetailedOptions {
+pub(crate) fn options() -> DetailedOptions {
     DetailedOptions {
         window_cost: 1_000_000,
         window_min: 1,
@@ -105,6 +105,7 @@ fn options() -> DetailedOptions {
         line_ends: true,
         gap_hops: true,
         iterations: 0,
+        window_first_pass: true,
     }
 }
 

@@ -27,6 +27,7 @@
 pub mod counters;
 pub(crate) mod flows;
 pub(crate) mod graph;
+pub(crate) mod initdr;
 pub(crate) mod prep;
 pub mod repair;
 pub mod saved;
@@ -156,6 +157,10 @@ pub struct DetailedOptions {
     /// The last row of the table of the repair that runs (`strategy::TABLE`); 0 runs the first
     /// pass only.
     pub iterations: u32,
+    /// Transition only: make the first routes in windows by cost (the earlier first pass) and
+    /// start the repair at row 1, instead of routing row 0 of the table in clips. Off by
+    /// default; removed with the windows.
+    pub window_first_pass: bool,
 }
 
 /// How much the repair spends before it stops.
@@ -635,7 +640,6 @@ pub fn route_rows(
             .collect())
     })?;
     let guides: Vec<NetGuide> = guides.into_iter().flatten().collect();
-    let cost = prep::cost_grid(&kit, &guides, &store)?;
     let (mut routes, picks, stats, first) = if let Some((picks, _)) = &resumed {
         // The windows do not run: the picks come from the file and the repair builds the routes.
         (
@@ -644,7 +648,16 @@ pub fn route_rows(
             DetailedStats::default(),
             counters::Counters::default(),
         )
+    } else if !options.window_first_pass {
+        // Row 0 of the repair makes the first routes: the store holds the access vias only.
+        (
+            vec![RoutedNet::default(); input.nets.len()],
+            Vec::new(),
+            DetailedStats::default(),
+            counters::Counters::default(),
+        )
     } else {
+        let cost = prep::cost_grid(&kit, &guides, &store)?;
         let (mut windows, of) = phases.serial("windows", || {
             prep::split_windows(
                 &kit,
@@ -837,7 +850,8 @@ pub fn route_rows(
         drop(results);
         (routes, picks, stats, first)
     };
-    let guides = if options.iterations > 0 {
+    let repairs = options.iterations > 0 || !options.window_first_pass;
+    let guides = if repairs {
         guides
     } else {
         drop(guides);
@@ -856,7 +870,7 @@ pub fn route_rows(
     let mut report = repair::RepairReport::default();
     // The terminals the repair ended at, per net; empty where the input's stand.
     let mut final_terms: Vec<Vec<Terminal>> = Vec::new();
-    if options.iterations > 0 {
+    if repairs {
         let sets = options.access_points && options.repair_access;
         // The steps against the direction of a layer lie on every track in the repair, as in the
         // reference; the first pass keeps them sparse.

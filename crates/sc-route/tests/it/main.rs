@@ -11,6 +11,7 @@
 mod access;
 mod common;
 mod detailed;
+mod row0;
 mod edges;
 mod maze;
 mod pattern;

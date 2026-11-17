@@ -942,6 +942,7 @@ params = { }
             line_ends: knobs.line_ends,
             gap_hops: knobs.gap_hops,
             iterations: last_row,
+            window_first_pass: false,
         };
         let units = sc_route::RowUnits {
             dbu_per_um: libs.dbu_per_micron(),

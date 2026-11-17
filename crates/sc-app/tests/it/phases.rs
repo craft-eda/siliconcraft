@@ -328,7 +328,7 @@ fn a_foreign_step_span_does_not_set_the_step() {
 }
 
 /// The phases of `route.detailed` (with the pin access it runs) opens, in first-open order. The
-/// first pass on the small routed fixture of the route tests leaves violations, so a repair round runs.
+/// first pass is row 0 of the repair: its clips open the phases of every row.
 const DROUTE_PHASES: &[&str] = &[
     "unique",
     "group",
@@ -340,20 +340,16 @@ const DROUTE_PHASES: &[&str] = &[
     "select",
     "result",
     "guides",
-    "windows",
-    "pieces",
-    "route",
-    "picks",
     "swap_access",
     "repair_build",
     "check",
     "clips",
-    "claim",
-    "cut",
     "rip",
     "edit",
     "repair",
     "best",
+    "claim",
+    "cut",
     "tidy",
 ];
 
