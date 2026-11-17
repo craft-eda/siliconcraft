@@ -525,6 +525,6 @@ fn a_loop_in_a_module_through_a_cell_with_no_timing_data_comes_with_the_note_of_
     assert_eq!(notes, [NOTE_0]);
 }
 
-const NOTE_0: &str = "the library cell #0 of a fixed cell has an output that reads every input \
-in the loop checks, because its library view has no function and no clock-edge-only timing for \
-it (fixed cells of it in the modules of the tree: 1)";
+const NOTE_0: &str = "the library cell #0 of a fixed cell has outputs that read every input \
+in the loop checks: the library set has no data for the cell (fixed cells of it in the modules \
+of the tree: 1)";

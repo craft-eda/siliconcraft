@@ -174,15 +174,79 @@ struct Verifier<'a> {
     comb: Comb,
 }
 
-/// For each library cell of a fixed cell, for each master pin, the master input pins that it
-/// reads without a clock, or `None` for every input ([`comb_inputs`]).
-pub(crate) type Comb = BTreeMap<u32, Vec<Option<Vec<u16>>>>;
+/// Why an output of a fixed cell reads every input in the loop checks.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ReadsAll {
+    /// The library set has no data for the cell (no set, or a cell it does not have).
+    NoData,
+    /// The view of the cell has no Liberty data.
+    NoLiberty,
+    /// The output has no function and no timing arcs.
+    NoArcs,
+    /// The cell has buses or no function, and the output has a function or timing that is not
+    /// clock edges only.
+    NotClockOnly,
+    /// The output has no function in a cell that has functions.
+    NoFunction,
+    /// The function reads the state of a latch or clock gate, read as transparent.
+    Transparent,
+    /// The function or an arc names a pin or state that is no input, output or bidirectional pin
+    /// of the cell.
+    OtherPin,
+}
+
+impl ReadsAll {
+    /// The reason as text, for the note of the step.
+    #[must_use]
+    pub fn reason(self) -> &'static str {
+        match self {
+            ReadsAll::NoData => "the library set has no data for the cell",
+            ReadsAll::NoLiberty => "its view has no Liberty data",
+            ReadsAll::NoArcs => "the output has no function and no timing arcs",
+            ReadsAll::NotClockOnly => {
+                "the cell has buses or no function, and the output has a function or timing that is not clock edges only"
+            }
+            ReadsAll::NoFunction => "the output has no function",
+            ReadsAll::Transparent => {
+                "its function reads the state of a latch or clock gate, which is read as transparent"
+            }
+            ReadsAll::OtherPin => {
+                "its function or an arc names a pin or state that is no input, output or bidirectional pin of the cell"
+            }
+        }
+    }
+}
+
+/// What one pin of a library cell reads without a clock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Reads {
+    /// These master input pins, sorted.
+    Pins(Vec<u16>),
+    /// Every input.
+    All(ReadsAll),
+}
+
+/// For each library cell of a fixed cell, for each master pin, what it reads without a clock
+/// ([`comb_inputs`]).
+pub(crate) type Comb = BTreeMap<u32, Vec<Reads>>;
 
 /// The master input pins that the output pin `to` of library cell `libcell` reads without a
-/// clock. `None` for a cell or a pin that `comb` does not have: the output then reads every
-/// input.
+/// clock. `None` for a cell or a pin that `comb` does not have, or one that reads every input.
 pub(crate) fn comb_from(comb: &Comb, libcell: u32, to: u16) -> Option<&[u16]> {
-    comb.get(&libcell)?.get(usize::from(to))?.as_deref()
+    match comb.get(&libcell)?.get(usize::from(to))? {
+        Reads::Pins(p) => Some(p),
+        Reads::All(_) => None,
+    }
+}
+
+/// Why the output pin `to` of library cell `libcell` reads every input, or `None` when
+/// [`comb_from`] lists its pins.
+pub(crate) fn comb_why(comb: &Comb, libcell: u32, to: u16) -> Option<ReadsAll> {
+    match comb.get(&libcell).and_then(|v| v.get(usize::from(to))) {
+        None => Some(ReadsAll::NoData),
+        Some(Reads::Pins(_)) => None,
+        Some(Reads::All(w)) => Some(*w),
+    }
 }
 
 /// Which inputs of the fixed cell `c` its output `out` reads without a clock, by input
@@ -198,6 +262,68 @@ pub(crate) fn comb_mask(ir: &BitIr, comb: &Comb, c: CellId, out: u32) -> Option<
     let from = comb_from(comb, ir.cell_libcell(c).raw(), to)?;
     (ins.len() == ir.cells.pins.get(c.raw())[1] as usize)
         .then(|| ins.iter().map(|p| from.binary_search(p).is_ok()).collect())
+}
+
+/// The kind of a node as text, for messages.
+pub(crate) fn node_kind_name(k: NodeKind) -> &'static str {
+    match k {
+        NodeKind::Const0 => "constant",
+        NodeKind::Input => "input",
+        NodeKind::And => "and",
+        NodeKind::Xor => "xor",
+        NodeKind::Dff => "flop",
+        NodeKind::Latch => "latch",
+        NodeKind::ClockGate => "clock gate",
+        NodeKind::CellOut => "cell output",
+        NodeKind::InstOut => "instance output",
+    }
+}
+
+/// The kind of a cell as text, for messages.
+pub(crate) fn cell_kind_name(k: CellKind) -> &'static str {
+    match k {
+        CellKind::FullAdder => "full adder",
+        CellKind::HalfAdder => "half adder",
+        CellKind::Compressor42 => "4:2 compressor",
+        CellKind::Fixed => "fixed",
+    }
+}
+
+/// The most nodes of a loop that a message lists.
+const LOOP_SHOWN: usize = 8;
+
+/// The nodes of `ring` as text, the first again at the end, with the middle left out past
+/// [`LOOP_SHOWN`] nodes.
+pub(crate) fn loop_path(ring: &[u32], text: impl Fn(u32) -> String) -> Vec<String> {
+    let mut out: Vec<String> = ring.iter().take(LOOP_SHOWN).map(|&r| text(r)).collect();
+    if ring.len() > LOOP_SHOWN {
+        out.push(format!("... {} more", ring.len() - LOOP_SHOWN));
+    }
+    if let Some(&first) = ring.first() {
+        out.push(text(first));
+    }
+    out
+}
+
+/// A node of a loop as text: a gate by id and kind, a source by its name.
+fn describe(ir: &BitIr, n: u32) -> String {
+    let id = NodeId::new(n);
+    let kind = ir.node_kind(id);
+    match (kind, ir.leaf_label(id)) {
+        (NodeKind::CellOut, Some((name, pin))) => {
+            let cell = CellId::new(ir.nodes.fanin.get(n)[0]);
+            format!(
+                "{name} output {pin} ({} cell)",
+                cell_kind_name(ir.cell_kind(cell))
+            )
+        }
+        (NodeKind::InstOut, Some((name, pin))) => format!("instance {name} output {pin}"),
+        (NodeKind::Input, Some((name, _))) => format!("input {name}"),
+        (NodeKind::Dff | NodeKind::Latch | NodeKind::ClockGate, Some((name, _))) => {
+            format!("{} {name}", node_kind_name(kind))
+        }
+        _ => format!("{id} ({})", node_kind_name(kind)),
+    }
 }
 
 /// The pins and the state variables of a function.
@@ -238,83 +364,88 @@ fn state_pins(seq: &Sequential) -> BTreeSet<u16> {
     fs.into_iter().flat_map(function_pins).collect()
 }
 
-/// What each pin of `master` reads without a clock, for the loop checks: the master input pins
-/// (sorted), or `None` for a pin that reads every input. `None` for a master without Liberty
-/// data, whose outputs read every input.
+/// What each pin of `master` reads without a clock, for the loop checks.
 ///
 /// The rule is that of the equivalence check (`sc-equiv-net`, `deps.rs`), or more conservative:
+/// - A master without Liberty data: every output reads every input.
 /// - A cell with buses, or with no function and no sequential group (a memory view): an output
 ///   reads no input when it has no function and its timing groups are all clock edges (and, for
 ///   a bus member, every member of the bus is such); every other output reads every input,
 ///   whatever combinational arcs it has.
-/// - Any other cell: an output with no function reads every input. An output with a function
-///   reads the input pins of its function and of its three-state function; a state variable of
-///   a flop is a registered value (the pins of its asynchronous clear and preset, which act at
-///   once, and the `from` pin of every arc to the output that acts without a clock edge are read
-///   too, a superset of the equivalence check); a state variable of a latch or clock gate, a pin
-///   internal pin and an arc from a pin that is no input or output read every input. A function
-///   pin that is bidirectional is a wire of the cell and reads no input; an output pin in a
-///   function or an arc makes the pin read what that output reads, transitively.
-fn master_comb(master: &Master) -> Option<Vec<Option<Vec<u16>>>> {
-    if !master.has_liberty {
-        return None;
-    }
+/// - Any other cell: an output with no function reads every input. A pin that is an output or
+///   bidirectional reads the input pins of its function and three-state function (a
+///   bidirectional pin with none reads nothing: its drive is not described), and the `from` pin
+///   of every arc to it that acts without a clock edge (a superset of the equivalence check). A
+///   flop state variable is a registered value; the pins of its asynchronous clear and preset,
+///   which act at once, are read. An output or bidirectional pin in a function or an arc makes
+///   the pin read what that pin reads, transitively. A latch or clock-gate state variable and a
+///   pin that is none of those read every input.
+fn master_comb(master: &Master) -> Vec<Reads> {
     let n = master.pins.len();
+    if !master.has_liberty {
+        return vec![Reads::All(ReadsAll::NoLiberty); n];
+    }
     let dir = |p: u16| master.pins.get(usize::from(p)).map(|x| x.direction);
-    // The arcs to pin `k` and whether all of them are clock edges (there is one at least).
+    let arcs_to = |k: usize| master.arcs.iter().filter(move |a| usize::from(a.to) == k);
+    // The arcs to pin `k` are all clock edges (and there is one at least).
     let edge_only = |k: usize| {
-        let mut any = false;
-        for a in master.arcs.iter().filter(|a| usize::from(a.to) == k) {
-            if !matches!(a.kind, ArcKind::RisingEdge | ArcKind::FallingEdge) {
-                return false;
-            }
-            any = true;
-        }
-        any
+        arcs_to(k).next().is_some()
+            && arcs_to(k).all(|a| matches!(a.kind, ArcKind::RisingEdge | ArcKind::FallingEdge))
     };
     let registered = |k: usize| master.pins[k].function.is_none() && edge_only(k);
     let functional = master.buses.is_empty()
         && (master.seq.is_some() || master.pins.iter().any(|p| p.function.is_some()));
     let flop = master.seq.as_ref().is_some_and(|s| s.kind == SeqKind::Flop);
     let through_state = master.seq.as_ref().map(state_pins).unwrap_or_default();
-    let mut reads: Vec<Option<BTreeSet<u16>>> = vec![Some(BTreeSet::new()); n];
+    let mut reads: Vec<Result<BTreeSet<u16>, ReadsAll>> = vec![Ok(BTreeSet::new()); n];
     let mut via: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n];
     for (k, pin) in master.pins.iter().enumerate() {
-        if pin.direction != PinDirection::Output {
+        let out = pin.direction == PinDirection::Output;
+        if !out && pin.direction != PinDirection::Inout {
             continue;
         }
         if !functional {
-            let bus_ok = master
-                .buses
-                .iter()
-                .filter(|b| b.pins.iter().any(|&m| usize::from(m) == k))
-                .all(|b| b.pins.iter().all(|&m| registered(usize::from(m))));
-            reads[k] = (registered(k) && bus_ok).then(BTreeSet::new);
+            if out {
+                let bus_ok = master
+                    .buses
+                    .iter()
+                    .filter(|b| b.pins.iter().any(|&m| usize::from(m) == k))
+                    .all(|b| b.pins.iter().all(|&m| registered(usize::from(m))));
+                reads[k] = if registered(k) && bus_ok {
+                    Ok(BTreeSet::new())
+                } else if pin.function.is_none() && arcs_to(k).next().is_none() {
+                    Err(ReadsAll::NoArcs)
+                } else {
+                    Err(ReadsAll::NotClockOnly)
+                };
+            }
             continue;
         }
-        let Some(f) = &pin.function else {
-            reads[k] = None;
+        if out && pin.function.is_none() {
+            reads[k] = Err(ReadsAll::NoFunction);
             continue;
-        };
+        }
         let mut set = BTreeSet::new();
-        let mut known = true;
-        for f in std::iter::once(f).chain(&pin.three_state) {
+        let mut why = None;
+        for f in pin.function.iter().chain(&pin.three_state) {
             for v in function_vars(f) {
                 match v {
-                    FnVar::Pin(p) if dir(*p) == Some(PinDirection::Input) => {
-                        set.insert(*p);
-                    }
-                    // A bidirectional pin is a wire of the cell, not an input of its row.
-                    FnVar::Pin(p) if dir(*p) == Some(PinDirection::Inout) => {}
-                    FnVar::Pin(p) if dir(*p) == Some(PinDirection::Output) => {
-                        via[k].insert(usize::from(*p));
-                    }
+                    FnVar::Pin(p) => match dir(*p) {
+                        Some(PinDirection::Input) => {
+                            set.insert(*p);
+                        }
+                        Some(PinDirection::Output | PinDirection::Inout) => {
+                            via[k].insert(usize::from(*p));
+                        }
+                        _ => why = Some(ReadsAll::OtherPin),
+                    },
                     FnVar::State(_) if flop => set.extend(&through_state),
-                    FnVar::Pin(_) | FnVar::State(_) => known = false,
+                    FnVar::State(_) if master.seq.is_some() => why = Some(ReadsAll::Transparent),
+                    FnVar::State(_) => why = Some(ReadsAll::OtherPin),
                 }
             }
         }
-        for a in master.arcs.iter().filter(|a| usize::from(a.to) == k) {
+        for a in arcs_to(k) {
             let unclocked = matches!(
                 a.kind,
                 ArcKind::Combinational
@@ -330,33 +461,31 @@ fn master_comb(master: &Master) -> Option<Vec<Option<Vec<u16>>>> {
                 Some(PinDirection::Input) => {
                     set.insert(a.from);
                 }
-                Some(PinDirection::Output) => {
+                Some(PinDirection::Output | PinDirection::Inout) => {
                     via[k].insert(usize::from(a.from));
                 }
-                _ => known = false,
+                _ => why = Some(ReadsAll::OtherPin),
             }
         }
-        reads[k] = known.then_some(set);
+        reads[k] = why.map_or(Ok(set), Err);
     }
-    // The outputs that an arc names: close the sets over them, until nothing changes. The sets
-    // only grow, so it ends.
+    // The pins that a function or an arc names: close the sets over them, until nothing
+    // changes. The sets only grow, so it ends.
     loop {
         let mut changed = false;
         for k in 0..n {
             for &d in &via[k] {
-                let add = match (&reads[k], &reads[d]) {
-                    (Some(_), None) => {
-                        reads[k] = None;
+                let add: Vec<u16> = match (&reads[k], &reads[d]) {
+                    (Err(_), _) => continue,
+                    (Ok(_), Err(w)) => {
+                        reads[k] = Err(*w);
                         changed = true;
                         continue;
                     }
-                    (Some(have), Some(from)) => {
-                        from.difference(have).copied().collect::<Vec<u16>>()
-                    }
-                    (None, _) => continue,
+                    (Ok(have), Ok(from)) => from.difference(have).copied().collect(),
                 };
                 if !add.is_empty() {
-                    if let Some(have) = &mut reads[k] {
+                    if let Ok(have) = &mut reads[k] {
                         have.extend(add);
                     }
                     changed = true;
@@ -367,12 +496,13 @@ fn master_comb(master: &Master) -> Option<Vec<Option<Vec<u16>>>> {
             break;
         }
     }
-    Some(
-        reads
-            .into_iter()
-            .map(|r| r.map(|s| s.into_iter().collect()))
-            .collect(),
-    )
+    reads
+        .into_iter()
+        .map(|r| match r {
+            Ok(s) => Reads::Pins(s.into_iter().collect()),
+            Err(w) => Reads::All(w),
+        })
+        .collect()
 }
 
 /// [`master_comb`] of the library cell of every fixed cell row that `libs` has.
@@ -386,9 +516,7 @@ pub(crate) fn comb_inputs(ir: &BitIr, libs: &LibSet) -> Comb {
         if out.contains_key(&id) || id >= libs.cell_count() {
             continue;
         }
-        if let Some(comb) = master_comb(libs.master(LibCellId::new(id))) {
-            out.insert(id, comb);
-        }
+        out.insert(id, master_comb(libs.master(LibCellId::new(id))));
     }
     out
 }
@@ -1578,14 +1706,23 @@ impl Loops {
                             self.deps(v, d, &mut arena);
                             stack.push((d, lo, arena.len(), 0));
                         }
-                        1 if reported.insert(d) => self.found.push((
-                            Obj::Node,
-                            d,
-                            Diagnostic::new(
-                                BIT0103,
-                                format!("{}: it is on a loop through logic", NodeId::new(d)),
-                            ),
-                        )),
+                        1 if reported.insert(d) => {
+                            let at = stack.iter().position(|f| f.0 == d).unwrap_or(0);
+                            let ring: Vec<u32> = stack[at..].iter().map(|f| f.0).collect();
+                            let path = loop_path(&ring, |r| describe(v.ir, r)).join(" -> ");
+                            self.found.push((
+                                Obj::Node,
+                                d,
+                                Diagnostic::new(
+                                    BIT0103,
+                                    format!(
+                                        "{}: it is on a loop through logic in module {}: {path}",
+                                        NodeId::new(d),
+                                        v.ir.module_name(BModuleId::new(m)),
+                                    ),
+                                ),
+                            ));
+                        }
                         _ => {}
                     }
                 } else {

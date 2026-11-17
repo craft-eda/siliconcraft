@@ -9,10 +9,11 @@ use sc_core::geom::Point;
 use sc_core::id::{FootprintId, LibCellId};
 use sc_db::library::{
     ArcKind, DelayKind, FnVar, Footprint, Function, Library, Master, MasterClass, MasterPin,
-    PinDirection, PinThresholds, PinUse, Sense, Symmetry, TimingArc,
+    PinDirection, PinThresholds, PinUse, Sense, SeqKind, Sequential, Symmetry, TimingArc,
 };
 use sc_db::{LibSet, LoadedLib};
 
+use crate::ReadsAll;
 use crate::flat::{FlatError, FlatPlan, FlatRefusal, Serial, cells_without_arcs};
 use crate::*;
 
@@ -99,14 +100,17 @@ fn master(name: &str, has_liberty: bool, q: Option<Function>, arcs: Vec<TimingAr
 /// The cells of the test library, by name:
 /// - `COMB`: `Q` has the function of `A`.
 /// - `RAM`: `Q` has a clocked arc only.
+/// - `LATCH`: pins `D`, `Q` (the state of a latch).
 /// - `STUB`: no Liberty data.
 /// - `NOARCS`: Liberty data, no function and no arc.
 /// - `MULTI`: pins `A`, `B`, `CLK`, `Q0`, `Q1`; `Q0` has a clocked arc, `Q1` a combinational one.
-/// - `PADLIKE`: pins `A`, `B`, `IN` (function of `PAD` and `A`), `PAD` (bidirectional).
+/// - `PADLIKE`: pins `A`, `B`, `IN` (function of `PAD`), `PAD` (bidirectional, function of `A`).
+/// - `PADREAL`: pins `IN` (function of `PAD` and `INP_DIS`), `INP_DIS`, `OUT`, `PAD` (bidirectional,
+///   no function).
 /// - `OUTARC`: pins `A`, `B`, `CON` (function `!A`), `SN` (function of `B`, and an arc from
 ///   `CON`, an output pin).
-const NAMES: [&str; 7] = [
-    "COMB", "MULTI", "NOARCS", "OUTARC", "PADLIKE", "RAM", "STUB",
+const NAMES: [&str; 9] = [
+    "COMB", "LATCH", "MULTI", "NOARCS", "OUTARC", "PADLIKE", "PADREAL", "RAM", "STUB",
 ];
 
 fn libs() -> LibSet {
@@ -117,6 +121,35 @@ fn libs() -> LibSet {
             Some(func(&[0], 0b10)),
             vec![arc(0, 2, ArcKind::Combinational)],
         ),
+        // A latch: `Q` is its state, read as transparent.
+        {
+            let mut m = master_of(
+                "LATCH",
+                true,
+                vec![
+                    pin("D", PinDirection::Input, None),
+                    pin(
+                        "Q",
+                        PinDirection::Output,
+                        Some(Function::TruthTable {
+                            vars: vec![FnVar::State(0)],
+                            bits: 0b10,
+                        }),
+                    ),
+                ],
+                Vec::new(),
+            );
+            m.seq = Some(Sequential {
+                kind: SeqKind::Latch,
+                clocked_on: Some(func(&[0], 0b10)),
+                next_state: Some(func(&[0], 0b10)),
+                clear: None,
+                preset: None,
+                clocked_on_also: None,
+                clock_gate: None,
+            });
+            m
+        },
         master_of(
             "MULTI",
             true,
@@ -144,13 +177,26 @@ fn libs() -> LibSet {
             ],
             vec![arc(2, 3, ArcKind::Combinational)],
         ),
+        // `IN` is `PAD`, which the cell drives from `A`.
         master_of(
             "PADLIKE",
             true,
             vec![
                 pin("A", PinDirection::Input, None),
                 pin("B", PinDirection::Input, None),
-                pin("IN", PinDirection::Output, Some(func(&[3, 0], 0b1000))),
+                pin("IN", PinDirection::Output, Some(func(&[3], 0b10))),
+                pin("PAD", PinDirection::Inout, Some(func(&[0], 0b10))),
+            ],
+            Vec::new(),
+        ),
+        // The pad of the sky130 I/O ring: `IN` is `PAD & !INP_DIS`, `PAD` has no function.
+        master_of(
+            "PADREAL",
+            true,
+            vec![
+                pin("IN", PinDirection::Output, Some(func(&[3, 1], 0b0010))),
+                pin("INP_DIS", PinDirection::Input, None),
+                pin("OUT", PinDirection::Input, None),
                 pin("PAD", PinDirection::Inout, None),
             ],
             Vec::new(),
@@ -353,16 +399,68 @@ fn an_arc_from_an_output_pin_reads_what_that_output_reads() {
 }
 
 #[test]
-fn a_function_over_a_bidirectional_pin_reads_the_input_pins_of_the_function_only() {
+fn a_bidirectional_pin_reads_through_its_function_like_an_output() {
     let set = libs();
     let cell = id(&set, "PADLIKE");
-    // `IN` is `PAD & A`: a loop through `A` is one, a loop through `B` is none.
+    // `IN` is `PAD` and the cell drives `PAD` from `A`: A -> PAD -> IN is a path, B is none.
     let (ir, top) = in_module(cell, &[0, 1], &[2], 0, 0);
-    refused(plan(&ir, top, Some(&set)));
+    let m = refused(plan(&ir, top, Some(&set)));
+    assert!(m.contains("output 0 of the fixed cell ram"), "{m}");
     let (ir, top) = in_module(cell, &[0, 1], &[2], 1, 0);
     plan(&ir, top, Some(&set)).unwrap();
-    let (ir, top) = plain(cell, &[0, 1], &[2]);
+}
+
+#[test]
+fn the_pad_of_the_io_ring_is_no_false_loop_when_pad_has_no_path_back() {
+    let set = libs();
+    let cell = id(&set, "PADREAL");
+    // `IN = PAD & !INP_DIS`: a loop through `INP_DIS` is one, a loop through `OUT` is none.
+    let (ir, top) = in_module(cell, &[1, 2], &[0], 1, 0);
+    refused(plan(&ir, top, Some(&set)));
+    let (ir, top) = in_module(cell, &[1, 2], &[0], 2, 0);
+    plan(&ir, top, Some(&set)).unwrap();
+    let (ir, top) = plain(cell, &[1, 2], &[0]);
     assert!(cells_without_arcs(&ir, top, Some(&set)).is_empty());
+}
+
+fn loop_reports(ir: &BitIr, set: &LibSet) -> Vec<String> {
+    crate::verify::verify_with(ir, &sc_db::DpRegionTable::default(), Some(set))
+        .diags
+        .into_iter()
+        .filter(|d| d.code().as_str() == "BIT0103")
+        .map(|d| d.message)
+        .collect()
+}
+
+#[test]
+fn a_loop_through_a_cell_in_a_module_is_named_with_its_nodes() {
+    let set = libs();
+    let (ir, top) = in_module(id(&set, "COMB"), &[0, 1], &[2], 0, 0);
+    let _ = top;
+    let msgs = loop_reports(&ir, &set);
+    assert!(!msgs.is_empty());
+    for m in &msgs {
+        assert!(
+            m.contains("it is on a loop through logic in module top: "),
+            "{m}"
+        );
+        assert!(m.contains("ram output 0 (fixed cell)"), "{m}");
+        assert!(m.contains("(and)"), "{m}");
+        assert!(m.contains(" -> "), "{m}");
+    }
+}
+
+#[test]
+fn a_loop_through_an_instance_is_named_with_the_instance() {
+    let set = libs();
+    let (ir, _) = across_ports(id(&set, "COMB"));
+    let msgs = loop_reports(&ir, &set);
+    assert!(!msgs.is_empty());
+    for m in &msgs {
+        assert!(m.contains("in module top: "), "{m}");
+        assert!(m.contains("instance u1 output 0"), "{m}");
+        assert!(m.contains("(and)"), "{m}");
+    }
 }
 
 /// One fixed cell of `cell` with no feedback.
@@ -381,22 +479,25 @@ fn plain(cell: LibCellId, ins: &[u16], outs: &[u16]) -> (BitIr, BModuleId) {
 }
 
 #[test]
-fn the_cells_that_fall_back_to_every_input_are_listed_with_their_count() {
+fn the_cells_that_fall_back_to_every_input_are_listed_with_their_count_and_reasons() {
     let set = libs();
-    let cases: [(&str, &[u16], &[u16], bool); 6] = [
-        ("COMB", &[0, 1], &[2], false),
-        ("RAM", &[0, 1], &[2], false),
-        ("OUTARC", &[0, 1], &[2, 3], false),
-        ("STUB", &[0, 1], &[2], true),
-        ("NOARCS", &[0, 1], &[2], true),
-        // One output of the cell is enough.
-        ("MULTI", &[0, 1, 2], &[3, 4], true),
+    let cases: [(&str, &[u16], &[u16], Option<ReadsAll>); 9] = [
+        ("COMB", &[0, 1], &[2], None),
+        ("RAM", &[0, 1], &[2], None),
+        ("OUTARC", &[0, 1], &[2, 3], None),
+        ("LATCH", &[0], &[1], Some(ReadsAll::Transparent)),
+        ("STUB", &[0, 1], &[2], Some(ReadsAll::NoLiberty)),
+        ("NOARCS", &[0, 1], &[2], Some(ReadsAll::NoArcs)),
+        // One output of the cell is enough, and `Q1` has a combinational arc and no function.
+        ("MULTI", &[0, 1, 2], &[3, 4], Some(ReadsAll::NotClockOnly)),
+        ("PADLIKE", &[0, 1], &[2], None),
+        ("PADREAL", &[1, 2], &[0], None),
     ];
-    for (name, ins, outs, listed) in cases {
+    for (name, ins, outs, why) in cases {
         let cell = id(&set, name);
         let (ir, top) = plain(cell, ins, outs);
         let p = FlatPlan::new_with(&ir, top, &Serial, Some(&set)).unwrap();
-        let want = if listed { vec![(cell, 1)] } else { Vec::new() };
+        let want: Vec<_> = why.into_iter().map(|w| (cell, 1, vec![w])).collect();
         assert_eq!(p.cells_without_arcs(), want, "{name}");
         assert_eq!(cells_without_arcs(&ir, top, Some(&set)), want, "{name}");
     }
@@ -408,5 +509,25 @@ fn the_cells_that_fall_back_to_every_input_are_listed_with_their_count() {
     let ram = id(&set, "RAM");
     let (ir, top) = plain(ram, &[0, 1], &[2]);
     let p = FlatPlan::new_with(&ir, top, &Serial, None).unwrap();
-    assert_eq!(p.cells_without_arcs(), vec![(ram, 1)]);
+    assert_eq!(
+        p.cells_without_arcs(),
+        vec![(ram, 1, vec![ReadsAll::NoData])]
+    );
+}
+
+#[test]
+fn the_reason_of_a_latch_is_not_that_it_has_no_function() {
+    let set = libs();
+    let (ir, top) = plain(id(&set, "LATCH"), &[0], &[1]);
+    let l = cells_without_arcs(&ir, top, Some(&set));
+    assert_eq!(l.len(), 1);
+    let text: Vec<&str> = l[0].2.iter().map(|w| w.reason()).collect();
+    assert_eq!(
+        text,
+        ["its function reads the state of a latch or clock gate, which is read as transparent"]
+    );
+    let (ir, top) = plain(id(&set, "NOARCS"), &[0, 1], &[2]);
+    let l = cells_without_arcs(&ir, top, Some(&set));
+    let text: Vec<&str> = l[0].2.iter().map(|w| w.reason()).collect();
+    assert_eq!(text, ["the output has no function and no timing arcs"]);
 }

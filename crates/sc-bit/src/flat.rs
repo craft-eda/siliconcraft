@@ -116,7 +116,10 @@ use crate::ids::{BInstId, BModuleId, BStrId, CellId, MAX_NODES, NONE, NodeId, Se
 use crate::ir::{BitIr, CellTable, InstTable, ModTable, NodeTable, PortTable, SeqTable, TriTable};
 use crate::kind::{BitPortDir, CellKind, NodeKind};
 use crate::lit::Lit;
-use crate::verify::{Comb, comb_from, comb_inputs, comb_mask};
+use crate::verify::{
+    Comb, ReadsAll, cell_kind_name, comb_from, comb_inputs, comb_mask, comb_why, loop_path,
+    node_kind_name,
+};
 use crate::wires::{Wire, WireMember};
 
 /// What a flat copy holds besides the value.
@@ -667,53 +670,14 @@ fn find_loop(src: &BitIr, l: &ModLayout, comb: &Comb) -> Option<(String, Vec<Str
     None
 }
 
-fn node_kind_name(k: NodeKind) -> &'static str {
-    match k {
-        NodeKind::Const0 => "constant",
-        NodeKind::Input => "input",
-        NodeKind::And => "and",
-        NodeKind::Xor => "xor",
-        NodeKind::Dff => "flop",
-        NodeKind::Latch => "latch",
-        NodeKind::ClockGate => "clock gate",
-        NodeKind::CellOut => "cell output",
-        NodeKind::InstOut => "instance output",
-    }
-}
-
-fn cell_kind_name(k: CellKind) -> &'static str {
-    match k {
-        CellKind::FullAdder => "full adder",
-        CellKind::HalfAdder => "half adder",
-        CellKind::Compressor42 => "4:2 compressor",
-        CellKind::Fixed => "fixed",
-    }
-}
-
-/// The most nodes of a loop that a message lists.
-const LOOP_SHOWN: usize = 8;
-
-/// The nodes of `ring` as text, the first again at the end, with the middle left out past
-/// [`LOOP_SHOWN`] nodes.
-fn loop_path(ring: &[u32], text: impl Fn(u32) -> String) -> Vec<String> {
-    let mut out: Vec<String> = ring.iter().take(LOOP_SHOWN).map(|&r| text(r)).collect();
-    if ring.len() > LOOP_SHOWN {
-        out.push(format!("... {} more", ring.len() - LOOP_SHOWN));
-    }
-    if let Some(&first) = ring.first() {
-        out.push(text(first));
-    }
-    out
-}
+/// What [`fallbacks`] lists for one library cell: the cell, the number of cell rows of it, and
+/// the reasons that its outputs read every input, sorted.
+pub type Fallback = (LibCellId, u32, Vec<ReadsAll>);
 
 /// [`FlatPlan::cells_without_arcs`] of the tree of `top`, with no plan: for a design whose plan
 /// is refused. `libs` is the library set of [`FlatPlan::new_with`].
 #[must_use]
-pub fn cells_without_arcs(
-    src: &BitIr,
-    top: BModuleId,
-    libs: Option<&LibSet>,
-) -> Vec<(LibCellId, u32)> {
+pub fn cells_without_arcs(src: &BitIr, top: BModuleId, libs: Option<&LibSet>) -> Vec<Fallback> {
     let comb = libs.map(|l| comb_inputs(src, l)).unwrap_or_default();
     let mut seen: BTreeSet<u32> = BTreeSet::new();
     seen.insert(top.raw());
@@ -732,9 +696,9 @@ pub fn cells_without_arcs(
 }
 
 /// The library cells of the fixed cells `cells` that have an output whose inputs `comb` does not
-/// list, with the number of cells of each, in library cell order.
-fn fallbacks(src: &BitIr, comb: &Comb, cells: impl Iterator<Item = u32>) -> Vec<(LibCellId, u32)> {
-    let mut by: BTreeMap<u32, u32> = BTreeMap::new();
+/// list, with the number of cells of each and the reasons, in library cell order.
+fn fallbacks(src: &BitIr, comb: &Comb, cells: impl Iterator<Item = u32>) -> Vec<Fallback> {
+    let mut by: BTreeMap<u32, (u32, BTreeSet<ReadsAll>)> = BTreeMap::new();
     for c in cells {
         let c = CellId::new(c);
         if src.cell_kind(c) != CellKind::Fixed {
@@ -742,12 +706,18 @@ fn fallbacks(src: &BitIr, comb: &Comb, cells: impl Iterator<Item = u32>) -> Vec<
         }
         let id = src.cell_libcell(c).raw();
         let (_, outs) = src.cell_master_pins(c);
-        if outs.iter().any(|&to| comb_from(comb, id, to).is_none()) {
-            *by.entry(id).or_default() += 1;
+        let whys: Vec<ReadsAll> = outs
+            .iter()
+            .filter_map(|&to| comb_why(comb, id, to))
+            .collect();
+        if !whys.is_empty() {
+            let e = by.entry(id).or_default();
+            e.0 += 1;
+            e.1.extend(whys);
         }
     }
     by.into_iter()
-        .map(|(id, n)| (LibCellId::new(id), n))
+        .map(|(id, (n, w))| (LibCellId::new(id), n, w.into_iter().collect()))
         .collect()
 }
 
@@ -981,9 +951,9 @@ impl<'a> FlatPlan<'a> {
     /// output, because the library set gives no data for it (no library set, a cell the set
     /// does not have, a master without Liberty data, or an output with no function that is not
     /// clocked only, or a pin the data does not have): the library cell and the number of cell
-    /// rows in the modules of the tree, in library cell order.
+    /// rows in the modules of the tree and the reasons, in library cell order.
     #[must_use]
-    pub fn cells_without_arcs(&self) -> Vec<(LibCellId, u32)> {
+    pub fn cells_without_arcs(&self) -> Vec<Fallback> {
         fallbacks(
             self.src,
             &self.comb,

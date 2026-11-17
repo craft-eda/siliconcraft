@@ -119,20 +119,24 @@ pub fn plan_flat<'a>(
 }
 
 /// One note `SYN1012` for each library cell of the fixed cells in the tree of `top` that has an
-/// output the loop checks of the copy take as reading every input, in library cell order. It
-/// looks at the tree, not at a plan, so a refused plan has its notes too.
+/// output the loop checks of the copy take as reading every input, in library cell order, with
+/// the reasons. It looks at the tree, not at a plan, so a refused plan has its notes too.
 #[must_use]
 pub fn arc_notes(ir: &BitIr, top: BModuleId, libs: Option<&LibSet>) -> Vec<Diagnostic> {
     sc_bit::flat::cells_without_arcs(ir, top, libs)
         .into_iter()
-        .map(|(id, n)| {
+        .map(|(id, n, whys)| {
             let what = match libs {
                 Some(l) if id.raw() < l.cell_count() => format!("`{}`", l.master(id).name),
                 _ => format!("#{}", id.raw()),
             };
+            let why: Vec<&str> = whys.iter().map(|w| w.reason()).collect();
             Diagnostic::new(
                 SYN1012,
-                format!("the library cell {what} of a fixed cell has an output that reads every input in the loop checks, because its library view has no function and no clock-edge-only timing for it (fixed cells of it in the modules of the tree: {n})"),
+                format!(
+                    "the library cell {what} of a fixed cell has outputs that read every input in the loop checks: {} (fixed cells of it in the modules of the tree: {n})",
+                    why.join("; ")
+                ),
             )
         })
         .collect()
@@ -206,7 +210,7 @@ mod tests {
         assert_eq!(notes[0].severity(), Severity::Note);
         assert_eq!(
             notes[0].message,
-            "the library cell #7 of a fixed cell has an output that reads every input in the loop checks, because its library view has no function and no clock-edge-only timing for it (fixed cells of it in the modules of the tree: 1)"
+            "the library cell #7 of a fixed cell has outputs that read every input in the loop checks: the library set has no data for the cell (fixed cells of it in the modules of the tree: 1)"
         );
     }
 

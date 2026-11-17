@@ -1244,7 +1244,9 @@ fn assert_loop_reported(r: &sc_bit::Report, nodes: &[sc_bit::NodeId]) {
         .map(|n| format!("{n}: it is on a loop through logic"))
         .collect::<Vec<_>>();
     assert!(
-        got.len() == 1 && got[0].0 == "BIT0103" && named.iter().any(|m| m == got[0].1),
+        got.len() == 1
+            && got[0].0 == "BIT0103"
+            && named.iter().any(|m| got[0].1.starts_with(m.as_str())),
         "{got:?}, expected one of {named:?}"
     );
 }

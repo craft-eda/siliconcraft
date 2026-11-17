@@ -60,5 +60,5 @@ pub use kind::{ASYNC_SETS, BitPortDir, CellKind, NodeKind, SYNC_SETS};
 pub use lit::Lit;
 pub use names::{name_key, name_key_in};
 pub use origin::{FlatScopes, ModuleScopes, ParentRows, ScopeTree, lca, pick_origin};
-pub use verify::{Report, verify, verify_with};
+pub use verify::{ReadsAll, Report, verify, verify_with};
 pub use wires::{Wire, WireMember};

@@ -150,7 +150,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BIT0103,
         summary: "loop through logic",
-        explanation: "Every cycle must pass through a flop, a latch, or the enable or test enable of a clock gate. A cell reads all its inputs into all its outputs. An instance reads by the summary of its callee: an output reads the inputs it reaches through logic. Severity: error.",
+        explanation: "Every cycle must pass through a flop, a latch, or the enable or test enable of a clock gate. A cell reads all its inputs into all its outputs, except a fixed cell checked with its library view (`verify_with`), whose output reads the inputs that the view gives it. An instance reads by the summary of its callee: an output reads the inputs it reaches through logic. The message names the node, the module and the nodes of the loop in order, each reading the next and the first again at the end (at most eight are listed): a gate by id and kind, a source by its name, as a cell output, an instance output, a register or an input. Severity: error.",
     },
     CodeInfo {
         code: BIT0104,
