@@ -4,7 +4,7 @@ use sc_api::diag::{Code, Diagnostic};
 
 use crate::codes::{
     LIB0001, LIB0004, LIB0005, LIB0006, LIB0007, LIB0009, LIB0010, LIB0011, LIB0012, LIB0013,
-    LIB0014,
+    LIB0014, LIB0015, LIB0016,
 };
 use crate::constructs;
 use crate::model::{
@@ -451,8 +451,8 @@ fn wire_load_selection_attr(w: &mut WireLoadSelection, name: &str, stmt: &Stmt<'
 
 fn template_attr(t: &mut Template, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
     match name {
-        "variable_1" | "variable_2" => t.variables.push(text(simple(stmt)?)?),
-        "index_1" | "index_2" => t.index.push(nums(complex(stmt)?)?),
+        "variable_1" | "variable_2" | "variable_3" => t.variables.push(text(simple(stmt)?)?),
+        "index_1" | "index_2" | "index_3" => t.index.push(nums(complex(stmt)?)?),
         _ => return Err(Problem::bad("unexpected statement shape")),
     }
     Ok(())
@@ -615,7 +615,7 @@ fn table_attr(t: &mut Table, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
     let args = complex(stmt)?;
     match name {
         "values" => t.values.extend(nums(args)?),
-        "index_1" | "index_2" => t.index.push(nums(args)?),
+        "index_1" | "index_2" | "index_3" => t.index.push(nums(args)?),
         _ => return Err(Problem::bad("unexpected statement shape")),
     }
     Ok(())
@@ -1091,7 +1091,7 @@ impl<'f> Reader<'f> {
                     related_pg_pin: g.related_pg_pin,
                 }),
                 None => self.error(
-                    LIB0007,
+                    LIB0015,
                     "a `leakage_power` group needs a `value`".to_owned(),
                     g.span,
                 ),
@@ -1105,7 +1105,7 @@ impl<'f> Reader<'f> {
                 if slot.is_some() {
                     let at = tb.span;
                     self.error(
-                        LIB0007,
+                        LIB0016,
                         format!("`{kind}` is given twice in one `internal_power` group"),
                         at,
                     );

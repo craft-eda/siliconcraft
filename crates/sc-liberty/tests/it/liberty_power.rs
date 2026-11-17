@@ -161,26 +161,72 @@ fn internal_power_without_related_pin_is_kept() {
 }
 
 #[test]
-fn bad_power_values_are_lib0007() {
-    for body in [
-        "leakage_power_unit : \"nW\";",
-        "leakage_power_unit : \"1 nW\";",
-        "nom_voltage : high;",
-        "cell (c) { cell_leakage_power : x; }",
-        "cell (c) { leakage_power () { when : \"A\"; } }",
-        "cell (c) { pin (Y) { internal_power () { rise_power (t) { values (\"1\"); } \
-         rise_power (t) { values (\"2\"); } } } }",
-        "cell (c) { pin (Y) { internal_power () { power (t) { index_1 (\"1, 2\"); \
-         values (\"1\"); } } } }",
+fn bad_power_values_have_their_own_codes() {
+    for (body, code) in [
+        ("leakage_power_unit : \"nW\";", "LIB0007"),
+        ("leakage_power_unit : \"1 nW\";", "LIB0007"),
+        ("nom_voltage : high;", "LIB0007"),
+        ("cell (c) { cell_leakage_power : x; }", "LIB0007"),
+        ("cell (c) { leakage_power () { when : \"A\"; } }", "LIB0015"),
+        (
+            "cell (c) { pin (Y) { internal_power () { rise_power (t) { values (\"1\"); } \
+             rise_power (t) { values (\"2\"); } } } }",
+            "LIB0016",
+        ),
+        (
+            "cell (c) { pin (Y) { internal_power () { power (t) { index_1 (\"1, 2\"); \
+             values (\"1\"); } } } }",
+            "LIB0009",
+        ),
     ] {
         let src = format!("library (p) {{ {body} }}");
         let d = liberty::read(src.as_bytes(), "t.lib").unwrap_err();
-        assert!(
-            d.iter()
-                .any(|d| matches!(d.code().as_str(), "LIB0007" | "LIB0009")),
-            "{body}: {d:?}"
-        );
+        let codes: Vec<&str> = d
+            .iter()
+            .filter(|d| d.severity() == sc_api::diag::Severity::Error)
+            .map(|d| d.code().as_str())
+            .collect();
+        assert_eq!(codes, [code], "{body}: {d:?}");
     }
+}
+
+#[test]
+fn a_three_dimensional_power_table_is_kept() {
+    let (lib, diags) = read(
+        r#"library (p) {
+  power_lut_template (t3) {
+    variable_1 : input_transition_time;
+    variable_2 : total_output_net_capacitance;
+    variable_3 : input_transition_time;
+    index_1 ("1, 2"); index_2 ("3, 4"); index_3 ("5, 6");
+  }
+  cell (c) { pin (Y) { internal_power () {
+    rise_power (t3) {
+      index_1 ("1, 2"); index_2 ("3, 4"); index_3 ("5, 6");
+      values ("1, 2", "3, 4", "5, 6", "7, 8");
+    } } } } }"#,
+    );
+    assert_eq!(lib.templates[0].variables.len(), 3);
+    assert_eq!(lib.templates[0].index.len(), 3);
+    let t = lib.cells[0].pins[0].internal_power[0]
+        .rise
+        .as_ref()
+        .unwrap();
+    assert_eq!(t.index.len(), 3);
+    assert_eq!(t.index[2][1].text.as_ref(), "6");
+    assert_eq!(t.values.len(), 8);
+    assert_eq!(t.values[7].value, 8.0);
+    assert!(
+        diags.iter().all(|d| d.code().as_str() != "LIB0009"),
+        "{diags:?}"
+    );
+    let bad = liberty::read(
+        br#"library (p) { cell (c) { pin (Y) { internal_power () { power (t) {
+            index_1 ("1, 2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2"); } } } } }"#,
+        "t.lib",
+    )
+    .unwrap_err();
+    assert_eq!(bad[0].code().as_str(), "LIB0009");
 }
 
 #[test]
@@ -205,6 +251,11 @@ fn power_constructs_are_supported() {
         ("internal_power", "fall_power"),
         ("internal_power", "power"),
         ("rise_power", "values"),
+        ("rise_power", "index_3"),
+        ("power", "index_3"),
+        ("fall_power", "index_3"),
+        ("power_lut_template", "index_3"),
+        ("power_lut_template", "variable_3"),
         ("fall_power", "index_1"),
         ("power", "index_2"),
     ] {

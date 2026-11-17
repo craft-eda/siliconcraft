@@ -1265,7 +1265,7 @@ fn table_vars_allowed(
     t: &LibTable,
     ctx: &mut Ctx,
 ) -> bool {
-    let Some(tpl) = env.lib.templates.iter().find(|x| x.name == t.template) else {
+    let Some(tpl) = timing_template(env, &t.template) else {
         return true;
     };
     let (class, allowed) = allowed_vars(kind);
@@ -1286,9 +1286,18 @@ fn table_vars_allowed(
     ok
 }
 
+/// The `lu_table_template` of this name. A `power_lut_template` is a separate namespace in
+/// Liberty and never serves a timing table.
+fn timing_template<'a>(env: &Env<'a>, name: &str) -> Option<&'a sc_io::liberty::Template> {
+    env.lib
+        .templates
+        .iter()
+        .find(|x| !x.power && x.name == name)
+}
+
 /// A table of the built-in `scalar` template: one value, no axes.
 fn is_scalar(env: &Env<'_>, t: &LibTable) -> bool {
-    t.template == "scalar" && !env.lib.templates.iter().any(|x| x.name == "scalar")
+    t.template == "scalar" && timing_template(env, "scalar").is_none()
 }
 
 /// A constant table: the one value of a `scalar` table.
@@ -1344,7 +1353,7 @@ fn table(env: &Env<'_>, t: &LibTable, ctx: &mut Ctx) -> Option<Table> {
     if is_scalar(env, t) {
         return constant(env, t, ctx);
     }
-    let Some(tpl) = env.lib.templates.iter().find(|x| x.name == t.template) else {
+    let Some(tpl) = timing_template(env, &t.template) else {
         ctx.emit(
             LB0023,
             format!("unknown table template `{}`", t.template),
@@ -2005,6 +2014,21 @@ pub(crate) mod tests {
         );
         assert!(d.is_empty(), "{d:?}");
         assert_eq!(m[0].arcs.len(), 1);
+    }
+
+    #[test]
+    fn a_power_template_of_the_same_name_is_not_a_timing_template() {
+        let power = "power_lut_template (del) { variable_1 : input_transition_time; index_1 (\"1, 2, 3\"); }";
+        let body = format!(
+            "{power}\n{}",
+            one_timing(
+                "timing_type : combinational; timing_sense : non_unate;",
+                OK_TABLE
+            )
+        );
+        let (m, d) = run(NS_PF, &body, INV_LEF);
+        assert!(d.is_empty(), "{d:?}");
+        assert!(m[0].arcs[0].tables.cell_rise.is_some());
     }
 
     #[test]

@@ -49,6 +49,14 @@ library (tiny) {
     index_1 ("0.01, 0.1");
     index_2 ("0.001, 0.01");
   }
+  power_lut_template (pw_3) {
+    variable_1 : input_transition_time;
+    variable_2 : total_output_net_capacitance;
+    variable_3 : input_transition_time;
+    index_1 ("0.01, 0.1");
+    index_2 ("0.001, 0.01");
+    index_3 ("1, 2");
+  }
   lu_table_template (tmpl_2x2) {
     variable_1 : input_net_transition;
     variable_2 : total_output_net_capacitance;
@@ -103,6 +111,14 @@ library (tiny) {
         }
         power (pw_1) {
           values ("0.1, 0.2", "0.3, 0.4");
+        }
+      }
+      internal_power () {
+        power (pw_3) {
+          index_1 ("0.01, 0.1");
+          index_2 ("0.001, 0.01");
+          index_3 ("1, 2");
+          values ("1, 2", "3, 4", "5, 6", "7, 8");
         }
       }
       timing () {

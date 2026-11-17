@@ -95,7 +95,7 @@ fn sky130_diagnostics() {
         ("LEF0003", Note, 7),
         ("LEF0011", Note, 1),
         ("LEF0012", Note, 1),
-        ("LIB0005", Note, 47),
+        ("LIB0005", Note, 41),
     ]
     .map(|(c, s, n)| (c.to_owned(), s, n))
     .to_vec();

@@ -30,6 +30,10 @@ pub const LIB0012: Code = Code::error("LIB0012");
 pub const LIB0013: Code = Code::error("LIB0013");
 /// A Liberty `default_wire_load_mode` that is not `top`, `segmented` or `enclosed` (error).
 pub const LIB0014: Code = Code::error("LIB0014");
+/// A Liberty `leakage_power` group without a `value` (error).
+pub const LIB0015: Code = Code::error("LIB0015");
+/// A Liberty `internal_power` group that gives the same power table twice (error).
+pub const LIB0016: Code = Code::error("LIB0016");
 
 /// The codes of this crate, with their explanations.
 pub const CODES: &[CodeInfo] = &[
@@ -139,6 +143,21 @@ pub const CODES: &[CodeInfo] = &[
                       for the nets of a hierarchy, so an unknown value has no meaning. The \
                       message names the value. Severity: error.",
     },
+    CodeInfo {
+        code: LIB0015,
+        summary: "Liberty leakage_power group without a value",
+        explanation: "A `leakage_power` group of a cell has no `value` attribute. The group \
+                      gives the leakage while its `when` condition holds, so without the value \
+                      it says nothing, and the reader does not invent one. Severity: error.",
+    },
+    CodeInfo {
+        code: LIB0016,
+        summary: "Liberty internal_power table given twice",
+        explanation: "An `internal_power` group has two `rise_power`, two `fall_power` or two \
+                      `power` tables. The group holds one table of each kind, and the reader \
+                      does not choose between two. The message names the table. Severity: \
+                      error.",
+    },
 ];
 
 #[cfg(test)]
@@ -156,6 +175,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 14);
+        assert_eq!(CODES.len(), 16);
     }
 }
