@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "sweep_id": "20261117T080316Z-synth-compare-sky130",
+  "target_id": "synth-compare-sky130",
+  "kit": "sky130",
+  "timer": "OpenSTA",
+  "constraints": "the corpus constraint file of the variant, clock periods 10 us, io delays 0, set_driving_cell and set_load as in the constraint file of abc in the reference script (library.sky130_hd.driving_cell and load_ff of bench/reference/synth.toml), no wires, OpenSTA on both netlists; the critical path is the longest setup path by delay (launch edge to endpoint) over the 20000 least-slack paths of each path group, so a half-cycle path of a clock gate latch does not stand for the design",
+  "threads": 8,
+  "siliconcraft_commit": "8072647ffdb489ebb246915aba394f3307d69e20",
+  "siliconcraft_dirty": false,
+  "flake_lock_sha256": "187d63f65b46f5cfa3ac830a5d0c182693cd0ca7ab8e486c3876fcf4b4f6d4f4",
+  "yosys": "/nix/store/cfry5mn7l5qk6cy730gspaa51fahc108-yosys-0.70/bin/yosys",
+  "opensta": "/nix/store/wsi8ms4sj24whfxpayi9k4grpzys3w3w-opensta-3.1.0-b3e1b39/bin/sta",
+  "machine": {
+    "host_id": "19e0dc15f27c736a",
+    "cpu_model": "AMD Ryzen 7 7700 8-Core Processor",
+    "cores": 16,
+    "mem_total_mib": 63413,
+    "kernel": "6.12.113+deb13-amd64"
+  },
+  "loadavg_start": "1.45 1.62 4.45",
+  "loadavg_end": "2.01 1.74 4.45",
+  "caveats": [
+    "Ours synthesises under the corpus constraint copy (reference inverter as driving cell, fanout-of-4 load) and the reference script under its own constraint file (driving cell and load of the library entry); both netlists are timed under the second, with io delays 0.",
+    "Ours includes the buffer trees of opt.buffer and the copies of modules; the reference has no buffering. The area of both counts every module instance.",
+    "Wall time: ours is the sum of the synthesis steps at the thread count of the run (the equivalence check and the timing steps are not in it); the reference is the wall time of one Yosys process (single threaded apart from ABC)."
+  ],
+  "rows": [
+    {
+      "design_id": "pulp/ibex.minimal",
+      "top": "ibex_minimal_synth",
+      "period_ps": 13000,
+      "period_source": "v0, 2026-11-07, main 361458f47: 0.9 x 14.216 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 22 ns, a second at the target 13 ns gave the same achieved period; rounded to 2 significant digits; not from the package",
+      "ours": {
+        "area_um2": 120425.49759996307,
+        "cells": 14053,
+        "flops": 1967,
+        "critical_path_ns": 3.355187,
+        "startpoint": "irq_fast_i[5]",
+        "endpoint": "i_ibex/i_ibex_top/core_busy_q_reg[0]/D",
+        "wall_s": 9.600000000000001
+      },
+      "reference": {
+        "area_um2": 128095.3535999943,
+        "cells": 14528,
+        "flops": 1965,
+        "map_netlist": {
+          "area_um2": 123314.51839999942,
+          "cells": 13264,
+          "flops": 1965
+        },
+        "critical_path_ns": 18.408304,
+        "startpoint": "_26114_",
+        "endpoint": "_26736_/D",
+        "wall_s": 8.586814044,
+        "wall_cached": true
+      },
+      "ratios": {
+        "area": 0.9401238547341692,
+        "critical_path": 0.1822648626402519,
+        "cells": 0.9673045154185022,
+        "wall": 1.1179932336729663
+      },
+      "ours_status": "ok",
+      "loadavg_start": "1.45 1.62 4.45",
+      "loadavg_end": "2.01 1.74 4.45"
+    }
+  ]
+}
