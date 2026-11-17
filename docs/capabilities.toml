@@ -1805,7 +1805,7 @@ guide = "working/tcl-flow-scripts#write-a-flow-script"
 name = "Tcl flow scripts"
 need = "Tcl scripting"
 reference = "Tcl"
-status = "done"
+status = "in-progress"
 issues = [1376]
 note = "sc-tcl on the Tcl interpreter molt-forked, behind the cargo feature `tcl` of sc-cli, which release builds turn on: every command is a Tcl command with `-name value` options, outputs are dicts and lists, a failed command is a Tcl error with the error code `SC <code> <step path>`, fatal errors pass through `catch` and `try`, step paths come from the procedures, and every Tcl 8.6 command is supported or refused on the coverage page"
 
