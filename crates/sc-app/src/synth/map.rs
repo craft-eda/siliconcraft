@@ -23,9 +23,8 @@ use sc_synth::net_region::design_gates;
 use sc_synth::timing::{BufferedWire, wire_model};
 use sc_synth::{
     CellLine, CostKind, CutRank, DelayMode, DelayRun, DontUse, HierKnobs, LIT_NETS, LoadRounds,
-    MapKnobs, MapOpts, MatchLib, ModuleTimes, ProviderKnobs, Relax,
-    StoredLitNets, SynthKnobs, TimingProvider, WireModel, check_netlist_with, map_design_live,
-    map_design_timed,
+    MapKnobs, MapOpts, MatchLib, ModuleTimes, ProviderKnobs, Relax, StoredLitNets, SynthKnobs,
+    TimingProvider, WireModel, check_netlist_with, map_design_live, map_design_timed,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

@@ -2646,10 +2646,7 @@ mod tests {
         let mut t = db.begin();
         t.set_master(inst, M(second)).unwrap();
         let _ = t.commit("set");
-        assert_eq!(
-            db.snapshot().design.insts.dp_region_of(inst),
-            Some(region)
-        );
+        assert_eq!(db.snapshot().design.insts.dp_region_of(inst), Some(region));
     }
 
     #[test]

@@ -28,9 +28,7 @@ pub mod scope;
 pub mod seq;
 pub mod units;
 
-pub use copies::{
-    ModIndex, copy_nets_by_name, copy_origins, same_structure,
-};
+pub use copies::{ModIndex, copy_nets_by_name, copy_origins, same_structure};
 pub use cost::{CostKind, CostModel, MinArea, Site};
 pub use cover::{
     Cover, CoverTiming, FlopComplement, Gate, Relax, Timed, cover, cover_demands, cover_groups,

@@ -1676,23 +1676,11 @@ pub(super) fn fold_and(
     ir.and(m, a, b, dp)
 }
 
-fn fold_or(
-    ir: &mut BitIr,
-    m: BModuleId,
-    dp: Option<DpRegionId>,
-    a: Lit,
-    b: Lit,
-) -> Res<Lit> {
+fn fold_or(ir: &mut BitIr, m: BModuleId, dp: Option<DpRegionId>, a: Lit, b: Lit) -> Res<Lit> {
     Ok(fold_and(ir, m, dp, a.not(), b.not())?.not())
 }
 
-fn fold_xor(
-    ir: &mut BitIr,
-    m: BModuleId,
-    dp: Option<DpRegionId>,
-    a: Lit,
-    b: Lit,
-) -> Res<Lit> {
+fn fold_xor(ir: &mut BitIr, m: BModuleId, dp: Option<DpRegionId>, a: Lit, b: Lit) -> Res<Lit> {
     if a == b {
         return Ok(Lit::FALSE);
     }

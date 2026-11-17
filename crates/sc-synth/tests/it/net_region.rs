@@ -265,7 +265,10 @@ fn growth_takes_halo_levels_of_fanin_gates() {
     assert_eq!(got, want);
     assert!(r1[0].windows(2).all(|w| w[0] < w[1]));
     for i in &r1[0] {
-        assert!(inst_name(d, *i).starts_with("u1/"), "the other leaf is not reached");
+        assert!(
+            inst_name(d, *i).starts_with("u1/"),
+            "the other leaf is not reached"
+        );
     }
 }
 
@@ -329,7 +332,10 @@ fn disjoint_seeds_give_separate_regions_in_instance_order() {
     assert!(r[0][0] < r[1][0], "ordered by the smallest instance");
     assert!(r[0].contains(&s1) && r[1].contains(&s2));
     // The cut by cost: a bound above the region keeps it, a bound of one gate cuts it.
-    assert_eq!(split_by_cost(d, &gates, &r[0], 1_000_000), vec![r[0].clone()]);
+    assert_eq!(
+        split_by_cost(d, &gates, &r[0], 1_000_000),
+        vec![r[0].clone()]
+    );
     let parts = split_by_cost(d, &gates, &r[0], 1);
     assert_eq!(parts.len(), r[0].len());
     let all: BTreeSet<u32> = parts.iter().flatten().map(|i| i.raw()).collect();
@@ -462,7 +468,10 @@ fn a_gate_resized_to_another_function_is_read_as_it_is() {
     let snap = db.snapshot();
     let d = &snap.design;
     let after = import_region(d, &NetView::new(d), top(d), &[g]).unwrap();
-    assert_eq!(after.nets.gates[0].1, before.nets.gates[0].1, "the same instance");
+    assert_eq!(
+        after.nets.gates[0].1, before.nets.gates[0].1,
+        "the same instance"
+    );
     let f = |r: &NetRegion, va: bool, vb: bool| {
         let env: BTreeMap<u32, bool> = r
             .region
@@ -647,14 +656,7 @@ fn remap(db: &mut Db, r: &NetRegion, read_again: bool) -> (Vec<InstId>, Option<N
     let mut next = names.get(&r.nets.module.raw()).copied().unwrap_or(0);
     let mut t = db.begin();
     let sp = splice(
-        &r.ir,
-        &mut t,
-        libs,
-        &r.nets,
-        &r.region,
-        &r.outputs,
-        &cover,
-        &mut next,
+        &r.ir, &mut t, libs, &r.nets, &r.region, &r.outputs, &cover, &mut next,
     )
     .unwrap_or_else(|e| panic!("{e:#?}"));
     let created: Vec<InstId> = sp.created.iter().map(|c| c.0).collect();
@@ -846,7 +848,6 @@ fn a_splice_keeps_the_datapath_region_of_the_gates_it_replaces() {
         assert_eq!(d.insts.dp_region_of(*i), Some(dp), "{}", inst_name(d, *i));
     }
 }
-
 
 /// `y1 = a & b` and `y2 = !(a & b)`: two outputs on the two phases of one node.
 fn both_phases() -> Db {

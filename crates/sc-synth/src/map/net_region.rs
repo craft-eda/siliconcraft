@@ -127,10 +127,7 @@ fn pin_nets(d: &Design, m: &Master, i: InstId) -> Res<Vec<Option<NetId>>> {
 ///
 /// # Errors
 /// `SYN0507` without a library set; `SYN0521` for a pin that a master lacks.
-pub fn design_gates(
-    d: &Design,
-    fixed: &BTreeSet<String>,
-) -> Res<Vec<(ModuleId, Vec<GateInst>)>> {
+pub fn design_gates(d: &Design, fixed: &BTreeSet<String>) -> Res<Vec<(ModuleId, Vec<GateInst>)>> {
     let libs = libs_of(d)?;
     let mut cache = BTreeMap::new();
     let mut out: BTreeMap<u32, Vec<GateInst>> = BTreeMap::new();
@@ -162,11 +159,7 @@ pub fn design_gates(
 ///
 /// # Errors
 /// As [`design_gates`].
-pub fn region_gates(
-    d: &Design,
-    module: ModuleId,
-    fixed: &BTreeSet<String>,
-) -> Res<Vec<GateInst>> {
+pub fn region_gates(d: &Design, module: ModuleId, fixed: &BTreeSet<String>) -> Res<Vec<GateInst>> {
     Ok(design_gates(d, fixed)?
         .into_iter()
         .find(|(m, _)| *m == module)
@@ -236,7 +229,13 @@ pub fn grow(d: &Design, gates: &[GateInst], seeds: &[InstId], halo: u32) -> Vec<
         }
         frontier = next;
     }
-    components(d, libs, gates, &driver, &inside.into_iter().collect::<Vec<_>>())
+    components(
+        d,
+        libs,
+        gates,
+        &driver,
+        &inside.into_iter().collect::<Vec<_>>(),
+    )
 }
 
 fn find(p: &mut [usize], mut x: usize) -> usize {
@@ -501,7 +500,10 @@ pub fn import_after(
         } else {
             Diagnostic::new(
                 SYN0429,
-                format!("the remap of the region cannot be read again: {}", e.message),
+                format!(
+                    "the remap of the region cannot be read again: {}",
+                    e.message
+                ),
             )
         }
     })
@@ -558,8 +560,7 @@ fn import_inner(
         let m = libs.master(c);
         let nets = pin_nets(d, m, i)?;
         for (k, p) in m.pins.iter().enumerate() {
-            if p.direction == PinDirection::Input && p.use_ == PinUse::Signal && nets[k].is_none()
-            {
+            if p.direction == PinDirection::Input && p.use_ == PinUse::Signal && nets[k].is_none() {
                 return Err(Diagnostic::new(
                     SYN0515,
                     format!(
@@ -673,7 +674,9 @@ fn import_inner(
             return Err(unread("is a constant"));
         }
         if nets_rows.insert(l.raw(), NetId::new(n)).is_some() {
-            return Err(unread("carries a literal that another net of the region carries"));
+            return Err(unread(
+                "carries a literal that another net of the region carries",
+            ));
         }
         root_rows.push((l, gs[gi].0, NetId::new(n)));
     }
@@ -757,12 +760,9 @@ pub fn check_region(before: &NetRegion, after: &NetRegion, opts: &CheckOpts) -> 
         CutPoint::Port { name, .. } => Some(ir.str(*name).to_owned()),
         _ => None,
     };
-    let pairs = pair(
-        &ca,
-        &cb,
-        &|p| name_of(&before.ir, p),
-        &|p| name_of(&after.ir, p),
-    )
+    let pairs = pair(&ca, &cb, &|p| name_of(&before.ir, p), &|p| {
+        name_of(&after.ir, p)
+    })
     .map_err(|e| {
         Diagnostic::new(
             SYN0429,

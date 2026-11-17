@@ -63,4 +63,3 @@ fn the_map_record_keeps_the_last_row_of_an_instance_and_edits() {
         ]
     );
 }
-

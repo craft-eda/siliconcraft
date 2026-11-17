@@ -115,7 +115,10 @@ fn gate_slacks(
     gates: &[GateInst],
     job: &sc_kernel::Job,
 ) -> Result<Vec<f64>, Diagnostic> {
-    let nets: Vec<NetId> = gates.iter().flat_map(|g| g.outputs.iter().copied()).collect();
+    let nets: Vec<NetId> = gates
+        .iter()
+        .flat_map(|g| g.outputs.iter().copied())
+        .collect();
     let slack = prov.net_slack(&nets, job)?;
     let mut at = 0;
     let mut out = Vec::with_capacity(gates.len());
