@@ -76,6 +76,8 @@ pub(super) struct Prices {
     pub outside: u64,
     /// The length factor of a wrong-way step.
     pub across: u64,
+    /// The length factor of a step along a line that is no track of its layer.
+    pub off_track: u64,
     /// The price of a via whose far end is outside the guide of the net.
     pub off_guide_via: u64,
     /// The price of ending a pin at a point other than the preferred one.
@@ -115,6 +117,7 @@ impl Prices {
             min_area: u64::from(o.min_area_cost) * 16,
             outside: u64::from(o.outside_guide),
             across: u64::from(o.wrong_way_factor),
+            off_track: 1 + u64::from(o.wrong_way_factor),
             off_guide_via: u64::from(o.via_cost) * 16,
             access: u64::from(o.access_cost) * 16,
             per_length: false,
@@ -1206,7 +1209,7 @@ impl SearchGraph for NetView<'_> {
                     let mut cost = (pc - p).unsigned_abs();
                     let base = cost;
                     if g.off_track[i as usize] {
-                        cost += cost * self.prices.across;
+                        cost *= self.prices.off_track;
                     }
                     if !self.guide[gbase + usize::from(g.cell_coord[to_c as usize]) * gstride] {
                         cost += cost * self.prices.outside;
@@ -3982,6 +3985,8 @@ mod tests {
     ) -> T {
         let costs = COSTS.with(std::cell::Cell::get);
         let off_guide = OFF_GUIDE.with(std::cell::Cell::get);
+        let grid = GRID_PRICES.with(std::cell::Cell::get);
+        let (across, off_track) = grid.map_or((3, 4), |g| (g.0, g.1));
         let target = terms[0].0;
         let nodes = g.n_nodes as usize;
         let mut price = vec![0u32; nodes];
@@ -4028,7 +4033,7 @@ mod tests {
             g,
             me: ME,
             prices: Prices {
-                via: tracks.unwrap_or(16),
+                via: grid.map_or(tracks.unwrap_or(16), |g| g.2),
                 short: 64,
                 fixed: super::FIXED_ONE,
                 space: SPACE,
@@ -4036,7 +4041,8 @@ mod tests {
                 hop: 2 * SPACE,
                 min_area: 128,
                 outside: 1,
-                across: 3,
+                across,
+                off_track,
                 off_guide_via: off_guide.unwrap_or(tracks.unwrap_or(16)),
                 access: 0,
                 per_length: costs.is_some(),
@@ -4840,6 +4846,9 @@ mod tests {
         /// The multiples of the cost form of the reference (conflict, marker, shape that is no
         /// net) that the views of a test price with; none: the flat prices of the first pass.
         static COSTS: std::cell::Cell<Option<(u64, u64, u64)>> = const { std::cell::Cell::new(None) };
+        /// The prices of the steps off the grid (wrong-way, off-track) and of a via that the
+        /// views of a test take, in place of the fixed ones.
+        static GRID_PRICES: std::cell::Cell<Option<(u64, u64, u64)>> = const { std::cell::Cell::new(None) };
     }
 
     /// The cost of the edge from `a` to `b` of the view, or `None` when there is none.
@@ -5058,6 +5067,86 @@ mod tests {
         extra.across[0][site] = 0;
         extra.across[0][site + 1] = 10;
         assert_eq!(priced(&g, &extra), 48);
+    }
+
+    /// The options of the reference prices: only the wrong-way factor matters.
+    fn options_with_factor(factor: u32) -> crate::detailed::DetailedOptions {
+        crate::detailed::DetailedOptions {
+            window_cost: 1,
+            window_min: 1,
+            margin: 0,
+            via_cost: 4,
+            short_cost: 4,
+            spacing_cost: 4,
+            gap_cost: 1,
+            outside_guide: 1,
+            min_area_cost: 0,
+            wrong_way_factor: factor,
+            wrong_way_every: 5,
+            wrong_way_near: 4,
+            access_points: true,
+            access_cost: 0,
+            repair_access: false,
+            line_ends: true,
+            gap_hops: false,
+            iterations: 7,
+        }
+    }
+
+    #[test]
+    fn a_one_track_jog_is_cheaper_than_keeping_a_short_with_the_prices_of_the_repair() {
+        use super::super::repair::prices_of;
+        use super::super::strategy::TABLE;
+        let fix = wrong_way_fix();
+        let kit = wrong_way_kit(&fix);
+        let mut g = wrong_way_graph(&kit);
+        let a = node(&g, &kit, 0, 700, 500);
+        let b = node(&g, &kit, 0, 900, 500);
+        // The line above and the line below are the same jog away.
+        let jogs = [
+            (node(&g, &kit, 0, 700, 700), node(&g, &kit, 0, 900, 700)),
+            (node(&g, &kit, 0, 700, 300), node(&g, &kit, 0, 900, 300)),
+        ];
+        let site = g.grids[0].node(
+            g.grids[0].lines.binary_search(&500).unwrap() as u32,
+            g.grids[0].coords.binary_search(&700).unwrap() as u32,
+        ) as usize;
+        // The step along the line of `a` runs into the metal of another net.
+        g.marks.wire_short[site] = OTHER;
+        COSTS.with(|c| c.set(Some((8, 32, 16))));
+        let route = |g: &WindowGraph, prices: (u64, u64)| {
+            // A via is dear, so that no path goes round the short over the layer above.
+            GRID_PRICES.with(|c| c.set(Some((prices.0, prices.1, 64))));
+            let found = with_view(&kit, g, b, |view| {
+                let s = view.state_of_node(a, 0);
+                let mut w = SearchWork::default();
+                let found = w.run(view, [(s, 0)]).unwrap();
+                let mut seen = Vec::new();
+                let mut v = found.node;
+                seen.push(view.node_of_state(v));
+                while let Some(q) = w.parent(v) {
+                    v = q;
+                    seen.push(view.node_of_state(v));
+                }
+                (
+                    found.cost,
+                    jogs.iter()
+                        .any(|j| seen.contains(&j.0) && seen.contains(&j.1)),
+                )
+            });
+            GRID_PRICES.with(|c| c.set(None));
+            found
+        };
+        // The prices of a row of the repair: a jog step is 3 times a step along a track and a
+        // short is 9 times, so two jogs and the run beside (3 + 3 + 1 pitches) cost less than
+        // the short (9 pitches).
+        let p = prices_of(&options_with_factor(12), &TABLE[3]);
+        assert_eq!((p.across, p.off_track), (3, 3));
+        assert_eq!(route(&g, (p.across, p.off_track)), (7 * 16, true));
+        // The first-pass factor of 12 keeps the short: it costs less than two jogs.
+        let first = Prices::of(&options_with_factor(12));
+        assert_eq!(route(&g, (first.across, first.off_track)), (9 * 16, false));
+        COSTS.with(|c| c.set(None));
     }
 
     #[test]
@@ -5517,6 +5606,7 @@ mod tests {
                 min_area: 8,
                 outside: 1,
                 across: 3,
+                off_track: 4,
                 off_guide_via: 4,
                 access: 0,
                 per_length: false,

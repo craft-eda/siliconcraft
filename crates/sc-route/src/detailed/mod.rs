@@ -772,8 +772,14 @@ pub fn route_with(
     let mut final_terms: Vec<Vec<Terminal>> = Vec::new();
     if options.iterations > 0 {
         let sets = options.access_points && options.repair_access;
+        // The steps against the direction of a layer lie on every track in the repair, as in the
+        // reference; the first pass keeps them sparse.
+        let repair_kit = graph::Kit {
+            ww: graph::WrongWay { every: 1, ..kit.ww },
+            ..kit.clone()
+        };
         let r = repair::Repair {
-            kit: &kit,
+            kit: &repair_kit,
             input,
             sets: orig,
             guides: &guides,

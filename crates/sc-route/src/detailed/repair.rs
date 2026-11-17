@@ -49,7 +49,7 @@
 //! times one plus the multiples of the row for the flags it meets, `drc_cost` for the metal of
 //! a net (a short or a spacing mark: one flag, whatever the rule), `fixed_cost` for a shape that
 //! is no net and `marker_cost` for a marker count above zero; a via is `VIA_PITCHES` pitches
-//! long and pays the same multiples of that. A marker is not a place: it raises the count of the
+//! long and pays the same multiples of that. A step against the direction of a layer or off the tracks costs three times its length (`GRID_COST`), and the steps lie on every track; outside the rows that follow guides no edge pays for the guide. A marker is not a place: it raises the count of the
 //! step and via sites that the route objects under it (the wire and via shapes of the clip's
 //! members that meet it) stand on, by 10 up to 255; the count falls to its integer part times
 //! the decay of the row after every reroute, so a marker lasts ten reroutes. The first routes of
@@ -114,6 +114,9 @@ use crate::access::Phased;
 const UNIT: u64 = 16;
 /// The length of a via in track pitches (`VIACOST` of the reference).
 const VIA_PITCHES: u64 = 4;
+/// The multiple of its length that an edge off the grid pays on top of its length (`GRIDCOST` of
+/// the reference): a step against the direction of a layer, or along a line that is no track.
+const GRID_COST: u64 = 2;
 
 /// The counts after one iteration (iteration 0 is the first pass).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1243,7 +1246,7 @@ fn tracks_in(kit: &Kit<'_>, rect: Rect) -> Vec<Option<u32>> {
 /// of a conflict with the metal of a net is the row's cost, whatever the rule (`ggDRCCost_` of
 /// the reference: one cost for a short and a spacing), and the factor of a conflict with a shape
 /// that is no net is the ratio of the two costs of the row (`ggFixedShapeCost_`).
-fn prices_of(o: &DetailedOptions, row: &Row) -> Prices {
+pub(super) fn prices_of(o: &DetailedOptions, row: &Row) -> Prices {
     let mut p = Prices::of(o);
     p.short = u64::from(row.drc_cost) * UNIT;
     p.space = p.short;
@@ -1256,6 +1259,14 @@ fn prices_of(o: &DetailedOptions, row: &Row) -> Prices {
     p.marker = u64::from(row.marker_cost);
     p.fixed_mult = u64::from(row.fixed_cost);
     p.via = VIA_PITCHES * UNIT;
+    // A step against the direction of a layer and a step along a line that is no track cost
+    // their length times one plus the grid cost, three times a step along a track, and a
+    // conflict with the metal of a net costs one plus `drc_cost` (9 in row 3), so a jog is a
+    // third of a short for its length. The wrong-way factor only switches the steps on.
+    if o.wrong_way_factor > 0 {
+        p.across = 1 + GRID_COST;
+        p.off_track = 1 + GRID_COST;
+    }
     // Only the first rows keep to the guides; the later ones search the whole graph freely.
     if !row.follow_guide {
         p.outside = 0;
@@ -5492,6 +5503,17 @@ mod tests {
         let last = prices_of(&o, &TABLE[64]);
         assert_eq!((last.short, last.fixed), (512 * 16, 100));
         assert_eq!((last.drc, last.fixed_mult, last.marker), (512, 800, 512));
+        // A step against the direction of a layer or off the tracks costs one plus the grid cost
+        // (3) times its length, whatever the first-pass factor; the factor 0 keeps them off.
+        assert_eq!((p.across, p.off_track), (0, 1));
+        let off = DetailedOptions {
+            wrong_way_factor: 12,
+            ..o
+        };
+        assert_eq!(prices_of(&off, &TABLE[3]).across, 3);
+        assert_eq!(prices_of(&off, &TABLE[64]).off_track, 3);
+        assert_eq!(Prices::of(&off).across, 12);
+        assert_eq!(Prices::of(&off).off_track, 13);
         // The prices the table has no column for stay those of the first pass.
         assert_eq!(
             (p.gap, p.min_area),
@@ -5786,6 +5808,7 @@ mod tests {
                         min_area: 0,
                         outside: 0,
                         across: 0,
+                        off_track: 1,
                         off_guide_via: 0,
                         access: 0,
                         per_length: false,
@@ -6683,6 +6706,7 @@ mod queue_tests {
                 min_area: 128,
                 outside: 1,
                 across: 0,
+                off_track: 1,
                 off_guide_via: 64,
                 access: 0,
                 // The flat prices of the first pass, a marker at the price of its multiple of a
