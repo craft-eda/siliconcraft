@@ -49,8 +49,6 @@ pub const SPF0113: Code = Code::error("SPF0113");
 pub const SPF0114: Code = Code::error("SPF0114");
 /// A capacitor or resistor node that is an internal node of another net.
 pub const SPF0115: Code = Code::error("SPF0115");
-/// An instance pin without a `*D` cell.
-pub const SPF0116: Code = Code::error("SPF0116");
 /// The reader stopped after too many errors.
 pub const SPF0117: Code = Code::error("SPF0117");
 /// A net section kind that the reader does not support.
@@ -100,8 +98,9 @@ pub const CODES: &[CodeInfo] = &[
         summary: "SPEF pin text equals an internal node",
         explanation: "Without a name map an internal node is written `<net>:<n>` and a pin \
                       `<instance>:<pin>`. An instance named like the net with a pin named by \
-                      digits gives the same text for both. Rename the instance or the pin, or \
-                      write the name map. Nothing is written. Severity: error.",
+                      digits gives the same text for both. The same holds for such a pin in a \
+                      capacitor or resistor and any net named like its instance. Rename the \
+                      instance or the pin, or write the name map. Nothing is written. Severity: error.",
     },
     CodeInfo {
         code: SPF0006,
@@ -233,13 +232,6 @@ pub const CODES: &[CodeInfo] = &[
                       Severity: error.",
     },
     CodeInfo {
-        code: SPF0116,
-        summary: "SPEF pin without cell",
-        explanation: "An `*I` connection has no `*D <cell>`. The reader has no default for the \
-                      cell of an instance and the model needs it. Add the cell. \
-                      Severity: error.",
-    },
-    CodeInfo {
         code: SPF0117,
         summary: "SPEF reader stopped after too many errors",
         explanation: "The reader found 100 errors and stopped, so that a bad file does not fill \
@@ -300,8 +292,8 @@ mod tests {
         let declared = [
             SPF0001, SPF0002, SPF0003, SPF0004, SPF0005, SPF0006, SPF0007, SPF0008, SPF0101,
             SPF0102, SPF0103, SPF0104, SPF0105, SPF0106, SPF0107, SPF0108, SPF0109, SPF0110,
-            SPF0111, SPF0112, SPF0113, SPF0114, SPF0115, SPF0116, SPF0117, SPF0118, SPF0119,
-            SPF0120, SPF0121,
+            SPF0111, SPF0112, SPF0113, SPF0114, SPF0115, SPF0117, SPF0118, SPF0119, SPF0120,
+            SPF0121,
         ];
         for d in &declared {
             assert_eq!(

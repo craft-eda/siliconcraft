@@ -41,7 +41,7 @@ fn two_pin_net() -> SpefNet {
                 pin: "A".to_owned(),
                 dir: SpefDir::Input,
                 xy: None,
-                cell: "sky130_fd_sc_hd__buf_1".to_owned(),
+                cell: Some("sky130_fd_sc_hd__buf_1".to_owned()),
             },
         ],
         caps: vec![
@@ -94,7 +94,7 @@ fn pin_coordinates_both_direction_and_escaped_names() {
             pin: "A[0]".to_owned(),
             dir: SpefDir::Both,
             xy: Some((0.1, 2.0)),
-            cell: "c-1".to_owned(),
+            cell: Some("c-1".to_owned()),
         }],
         caps: vec![ground(SpefNode::Internal(7), 1.0)],
         res: vec![],
@@ -197,7 +197,7 @@ fn errors_have_their_codes_and_write_nothing() {
         pin: "1".to_owned(),
         dir: SpefDir::Input,
         xy: None,
-        cell: "c".to_owned(),
+        cell: Some("c".to_owned()),
     };
     n.caps[1].a = pin("u0", "1");
     let (c, m) = err(&[n]);

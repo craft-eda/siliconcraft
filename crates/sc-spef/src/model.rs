@@ -60,7 +60,7 @@ pub enum SpefConn {
         /// The coordinates in micrometres.
         xy: Option<(f64, f64)>,
     },
-    /// `*I <inst>:<pin> <dir> [*C x y] *D <cell>`.
+    /// `*I <inst>:<pin> <dir> [*C x y] [*D <cell>]`.
     Pin {
         /// The instance name.
         inst: String,
@@ -70,8 +70,8 @@ pub enum SpefConn {
         dir: SpefDir,
         /// The coordinates in micrometres.
         xy: Option<(f64, f64)>,
-        /// The name of the cell of the instance.
-        cell: String,
+        /// The name of the cell of the instance; `*D` is optional.
+        cell: Option<String>,
     },
 }
 

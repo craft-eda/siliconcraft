@@ -53,7 +53,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "*C");
     Ignored("*P", "a load, slew or driving cell of a port connection is not kept";
         "*L", "*S", "*D");
-    Supported("*I", "the coordinates and the cell of an instance pin; a pin without a cell is an error (SPF0116)";
+    Supported("*I", "the coordinates and the cell of an instance pin; the cell is optional";
         "*C", "*D");
     Ignored("*I", "a load or slew of an instance pin is not kept";
         "*L", "*S");

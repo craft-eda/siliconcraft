@@ -66,7 +66,7 @@ fn model() -> Spef {
         pin: p.to_owned(),
         dir: SpefDir::Both,
         xy: Some((0.5, -2.0)),
-        cell: "sky130_fd_sc_hd__buf_1".to_owned(),
+        cell: Some("sky130_fd_sc_hd__buf_1".to_owned()),
     };
     let n1 = SpefNet {
         name: "n1".to_owned(),
@@ -170,7 +170,7 @@ fn name_map_and_escapes_resolve() {
             pin: "A[1]".to_owned(),
             dir: SpefDir::Input,
             xy: None,
-            cell: "cell.x".to_owned(),
+            cell: Some("cell.x".to_owned()),
         }
     );
     // `*1:5` is a node of this net, `*4:2` a node of the other net.
@@ -460,12 +460,45 @@ fn spf0115_node_of_another_net() {
 }
 
 #[test]
-fn spf0116_pin_without_cell() {
-    fails(
-        &with_head("*D_NET n 1\n*CONN\n*I u:A I\n*END\n"),
-        "SPF0116",
-        17,
-    );
+fn a_pin_without_cell_reads_and_round_trips() {
+    let text = with_head("*D_NET n 1\n*CONN\n*I u1:A I\n*I u2:B O *D c\n*END\n");
+    let (s, notes) = ok(&text);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert!(matches!(
+        &s.nets[0].conns[0],
+        SpefConn::Pin { cell: None, .. }
+    ));
+    assert!(matches!(&s.nets[0].conns[1], SpefConn::Pin { cell: Some(c), .. } if c == "c"));
+    let out = write_spef_string(&s.header, &s.nets).unwrap();
+    assert!(out.contains("*I u1:A I\n*I u2:B O *D c\n"), "{out}");
+    assert_eq!(ok(&out).0, s);
+}
+
+#[test]
+fn names_that_start_like_a_comment_round_trip() {
+    for name_map in [false, true] {
+        for inst in ["//x", "/*x", "/x"] {
+            let mut want = model();
+            want.header.name_map = name_map;
+            want.nets[0].name = format!("{inst}n");
+            want.nets[0].conns[1] = SpefConn::Pin {
+                inst: inst.to_owned(),
+                pin: "A".to_owned(),
+                dir: SpefDir::Input,
+                xy: None,
+                cell: None,
+            };
+            want.nets[0].caps[1].a = pin(inst, "A");
+            want.nets[1].caps[0].b = Some(SpefPartner::Node {
+                net: format!("{inst}n"),
+                bit: None,
+                n: 1,
+            });
+            let text = write_spef_string(&want.header, &want.nets).unwrap();
+            let (got, _) = ok(&text);
+            assert_eq!(got, want, "{inst} {name_map}\n{text}");
+        }
+    }
 }
 
 #[test]

@@ -115,6 +115,10 @@ pub(crate) fn escape(what: &str, name: &str, esc_brackets: bool) -> Result<Strin
         }
         out.push(c);
     }
+    // A token that starts with `//` or `/*` would read as a comment: escape its first `/`.
+    if name.starts_with("//") || name.starts_with("/*") {
+        out.insert(0, '\\');
+    }
     Ok(out)
 }
 
@@ -466,13 +470,16 @@ fn write_net(
                 xy,
                 cell,
             } => {
+                let cell = match cell {
+                    Some(c) => format!(" *D {}", escape("cell", c, false)?),
+                    None => String::new(),
+                };
                 let _ = writeln!(
                     s,
-                    "*I {} {}{} *D {}",
+                    "*I {} {}{}{cell}",
                     namer.pin(inst, pin)?,
                     dir.letter(),
                     coords(*xy)?,
-                    escape("cell", cell, false)?
                 );
             }
         }

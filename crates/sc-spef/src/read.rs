@@ -24,8 +24,7 @@ use sc_api::diag::{Code, Diagnostic, Location};
 
 use crate::codes::{
     SPF0101, SPF0102, SPF0103, SPF0104, SPF0105, SPF0106, SPF0107, SPF0108, SPF0109, SPF0110,
-    SPF0111, SPF0112, SPF0113, SPF0114, SPF0115, SPF0116, SPF0117, SPF0118, SPF0119, SPF0120,
-    SPF0121,
+    SPF0111, SPF0112, SPF0113, SPF0114, SPF0115, SPF0117, SPF0118, SPF0119, SPF0120, SPF0121,
 };
 use crate::constructs::{known, lookup};
 use crate::model::{Spef, SpefCap, SpefConn, SpefDir, SpefHeader, SpefNet, SpefNode, SpefPartner};
@@ -285,7 +284,7 @@ enum RawConn<'a> {
         node: &'a str,
         dir: SpefDir,
         xy: Option<(f64, f64)>,
-        cell: &'a str,
+        cell: Option<&'a str>,
         pos: Pos,
     },
 }
@@ -1105,19 +1104,11 @@ impl<'a> Parser<'a> {
                     let node = self.name("an instance pin")?;
                     let dir = self.direction()?;
                     let a = self.attrs("*I")?;
-                    let Some(cell) = a.cell else {
-                        self.error(
-                            SPF0116,
-                            t.pos,
-                            &format!("the pin {} has no *D cell", node.text),
-                        );
-                        continue;
-                    };
                     net.conns.push(RawConn::Pin {
                         node: node.text,
                         dir,
                         xy: a.xy,
-                        cell,
+                        cell: a.cell,
                         pos: t.pos,
                     });
                 }
@@ -1385,13 +1376,19 @@ impl<'a> Parser<'a> {
                     return None;
                 }
                 let pre = self.mapped(pre, *pos)?;
-                let cell = self.mapped(cell, *pos)?;
+                let cell = match cell {
+                    Some(c) => {
+                        let c = self.mapped(c, *pos)?;
+                        Some(self.unescape(c, *pos)?)
+                    }
+                    None => None,
+                };
                 Some(SpefConn::Pin {
                     inst: self.unescape(pre, *pos)?,
                     pin: self.unescape(suf, *pos)?,
                     dir: *dir,
                     xy: *xy,
-                    cell: self.unescape(cell, *pos)?,
+                    cell,
                 })
             }
         }
