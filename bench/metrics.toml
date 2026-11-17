@@ -10939,3 +10939,73 @@ ignore = true
 [[metric]]
 key = "pdn_check.macro_pins"
 ignore = true
+
+# The design rules of the timing step after the floorplan of a chip: not metrics, `drc_after` has them.
+
+[[metric]]
+key = "timing_flat.assumed_fanout_loads"
+ignore = true
+
+[[metric]]
+key = "timing_flat.capacitance.checked"
+ignore = true
+
+[[metric]]
+key = "timing_flat.capacitance.left_out"
+ignore = true
+
+[[metric]]
+key = "timing_flat.capacitance.violations"
+ignore = true
+
+[[metric]]
+key = "timing_flat.clock_nets"
+ignore = true
+
+[[metric]]
+key = "timing_flat.constant_nets"
+ignore = true
+
+[[metric]]
+key = "timing_flat.fanout.checked"
+ignore = true
+
+[[metric]]
+key = "timing_flat.fanout.left_out"
+ignore = true
+
+[[metric]]
+key = "timing_flat.fanout.violations"
+ignore = true
+
+[[metric]]
+key = "timing_flat.ideal_nets"
+ignore = true
+
+[[metric]]
+key = "timing_flat.no_fanout_limit"
+ignore = true
+
+[[metric]]
+key = "timing_flat.no_slew"
+ignore = true
+
+[[metric]]
+key = "timing_flat.transition.checked"
+ignore = true
+
+[[metric]]
+key = "timing_flat.transition.left_out"
+ignore = true
+
+[[metric]]
+key = "timing_flat.transition.violations"
+ignore = true
+
+[[metric]]
+key = "timing_flat.untimed_slew"
+ignore = true
+
+[[metric]]
+key = "timing_flat.violations"
+ignore = true

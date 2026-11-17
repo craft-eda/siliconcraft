@@ -126,7 +126,7 @@ pub(crate) struct ChipRecord {
 
 /// The floorplan steps after the synthesis steps. `place_macros` and `halos` are only in a flow
 /// of a variant with macros ([`steps`]).
-const CHIP_STEPS: [(&str, &str); 14] = [
+const CHIP_STEPS: [(&str, &str); 15] = [
     ("flatten", "design.flatten"),
     ("floorplan", "floorplan.init"),
     ("pin_rules", "floorplan.pin_rules"),
@@ -140,6 +140,7 @@ const CHIP_STEPS: [(&str, &str); 14] = [
     ("pdn", "floorplan.pdn"),
     ("pdn_check", "floorplan.pdn_check"),
     ("pin_check", "floorplan.pin_check"),
+    ("timing_flat", "timing.drc"),
     ("def", "io.write_def"),
 ];
 
@@ -208,6 +209,9 @@ pub(super) fn params(
         (_, "floorplan.macro_halos") => json!({
             "halo_um": fp.macros.as_ref().map(|m| m.halo_um)
         }),
+        // The constraints are read and resolved again on the flat design: the timer is built and
+        // the design rules are counted without wires, as the synthesis steps do.
+        (_, "timing.drc") => json!({"nets": "all"}),
         (_, "io.write_def") => {
             json!({"out": "out/placed.def", "def_version": "5.8", "special_via_form": "path"})
         }

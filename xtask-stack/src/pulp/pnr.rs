@@ -1634,6 +1634,9 @@ fn back_steps_with(
             _ => serde_json::json!({}),
         };
         let mut one = crate::corpus::step_text(path, command, &params)?;
+        if path == "timing_flat" {
+            one += DRC_NO_WIRE_KNOBS;
+        }
         if TIMED_STEPS.contains(&path) {
             // Recovery in the first repair only: the later ones add few buffers, and its tries
             // are the larger part of their cost.
@@ -2208,11 +2211,27 @@ fn run_thread(
         let output = step_output(status, &log);
         // The constraints of an rtl-bench variant are read and resolved by the synthesis steps:
         // the diagnostics of the timer on them are a result of the variant.
-        if env.o.corpus == Corpus::RtlBench && *step == "drc_after" && status == Status::Ok {
-            outputs.insert(
-                "constraint_codes".to_owned(),
-                serde_json::json!(code_counts(&log, "TIM")),
-            );
+        let mut flat_err = None;
+        if env.o.corpus == Corpus::RtlBench
+            && matches!(*step, "drc_after" | "timing_flat")
+            && status == Status::Ok
+        {
+            let counts = code_counts(&log, "TIM");
+            // The constraints are accepted on the flat design: no object of them is missing, so
+            // `TIM0103` (a clock that no source reaches) does not occur.
+            if *step == "timing_flat" && counts.get("TIM0103").is_some_and(|n| *n > 0) {
+                status = Status::Error;
+                flat_err = Some(format!(
+                    "{} messages TIM0103 on the flat design",
+                    counts["TIM0103"]
+                ));
+            }
+            let key = if *step == "drc_after" {
+                "constraint_codes"
+            } else {
+                "constraint_codes_flat"
+            };
+            outputs.insert(key.to_owned(), serde_json::json!(counts));
         }
         let (step_overflow, step_hpwl) = read_output(step, output.as_ref());
         overflow = overflow.or(step_overflow);
@@ -2223,7 +2242,7 @@ fn run_thread(
         }
         // The clock tree figures are part of the result: a report that cannot give them fails
         // the step.
-        let mut read_err = None;
+        let mut read_err = flat_err;
         if status == Status::Ok && *step == "cts_report" {
             match timing::first_json(&log).and_then(cts_row) {
                 Ok(r) => cts = Some(r),
@@ -3701,7 +3720,7 @@ mod tests {
             .collect();
         let at = |c: &str| {
             cmds.iter()
-                .position(|x| *x == c)
+                .rposition(|x| *x == c)
                 .unwrap_or_else(|| panic!("{c}"))
         };
         for w in [
@@ -3718,6 +3737,7 @@ mod tests {
             "floorplan.pdn",
             "floorplan.pdn_check",
             "floorplan.pin_check",
+            "timing.drc",
             "io.write_def",
         ]
         .windows(2)
@@ -3727,6 +3747,7 @@ mod tests {
         assert!(at("synth.check") < at("design.flatten"));
         assert!(!cmds.contains(&"place.global"), "{cmds:?}");
         assert_eq!(cmds.last(), Some(&"io.write_def"));
+        assert!(t.contains("[[step]]\npath = \"timing_flat\""), "{t}");
         assert!(t.contains("die_um = [1100.0, 1000.0]"), "{t}");
         assert!(t.contains("core_um = [100.0, 100.0, 900.0, 900.0]"), "{t}");
         assert!(t.contains(r#"file = "/x/pads.toml""#), "{t}");
