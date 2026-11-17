@@ -2,7 +2,8 @@
 
 use rayon::prelude::*;
 use sc_core::geom::{Dbu, Point, Rect};
-use sc_db::library::MasterClass;
+use sc_core::id::{InstId, LibCellId};
+use sc_db::library::{LayerKind, MasterClass};
 use sc_db::{BlockageKind, Design, LibSet, MasterRef, PlaceStatus};
 
 /// The overlap of two rectangles with a positive area.
@@ -63,11 +64,8 @@ pub fn layer_blockers(d: &Design, libs: &LibSet) -> Vec<Vec<Rect>> {
             y: *t.y.get(i),
         };
         let o = *t.orient.get(i);
-        let shapes = m
-            .obstructions
-            .iter()
-            .chain(m.pins.iter().flat_map(|p| p.shapes.iter()));
-        for s in shapes {
+        // The pins of a macro are no blockers: they have a net, see [`macro_pins`].
+        for s in &m.obstructions {
             if let (Some(v), Some(r)) = (
                 out.get_mut(s.layer.index()),
                 place_rect(s.rect, m.size, o, at),
@@ -77,6 +75,77 @@ pub fn layer_blockers(d: &Design, libs: &LibSet) -> Vec<Vec<Rect>> {
         }
     }
     out
+}
+
+/// A pin shape of a placed macro on a routing layer.
+#[derive(Clone, Copy, Debug)]
+pub struct MacroPin {
+    /// The layer index.
+    pub layer: u32,
+    /// The shape, placed.
+    pub rect: Rect,
+    /// The instance.
+    pub inst: InstId,
+    /// The master of the instance.
+    pub cell: LibCellId,
+    /// The index of the pin in the master.
+    pub pin: usize,
+}
+
+/// The pin shapes of the placed macros on routing layers, in instance, pin and shape order.
+#[must_use]
+pub fn macro_pins(d: &Design, libs: &LibSet) -> Vec<MacroPin> {
+    let mut out = Vec::new();
+    let t = &d.insts;
+    for i in 0..t.len() {
+        if !*t.alive.get(i) || *t.status.get(i) == PlaceStatus::Unplaced {
+            continue;
+        }
+        let MasterRef::LibCell(c) = *t.master.get(i) else {
+            continue;
+        };
+        let m = libs.master(c);
+        if m.class != MasterClass::Block {
+            continue;
+        }
+        let at = Point {
+            x: *t.x.get(i),
+            y: *t.y.get(i),
+        };
+        let o = *t.orient.get(i);
+        for (k, p) in m.pins.iter().enumerate() {
+            for s in &p.shapes {
+                if libs.layers().get(s.layer.index()).map(|l| l.kind) != Some(LayerKind::Routing) {
+                    continue;
+                }
+                if let Some(r) = place_rect(s.rect, m.size, o, at) {
+                    out.push(MacroPin {
+                        layer: s.layer.raw(),
+                        rect: r,
+                        inst: InstId::new(i),
+                        cell: c,
+                        pin: k,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `r` grown by `by` on every side.
+#[must_use]
+pub fn grow(r: Rect, by: Dbu) -> Rect {
+    Rect {
+        lo: Point {
+            x: r.lo.x.saturating_sub(by),
+            y: r.lo.y.saturating_sub(by),
+        },
+        hi: Point {
+            x: r.hi.x.saturating_add(by),
+            y: r.hi.y.saturating_add(by),
+        },
+    }
 }
 
 /// Rectangles with an ID, for overlap queries. Wide shapes are sorted by their lower edge and

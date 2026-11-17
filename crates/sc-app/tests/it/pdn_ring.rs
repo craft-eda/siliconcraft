@@ -244,6 +244,54 @@ fn sclib_macro(reg: &sc_app::Registry) -> String {
     .clone()
 }
 
+/// The library with a macro `pmacro` (CLASS BLOCK, 60 by 40 um) that has a power pin, a ground
+/// pin and a signal pin, each a vertical `met4` shape of 0.46 um by 30 um, and no obstruction.
+fn sclib_pin_macro(reg: &sc_app::Registry) -> String {
+    static LIB: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    LIB.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let hd = sc_io::testdata::sky130_hd();
+        let io = sc_io::testdata::sky130_io();
+        let mut lefs = files(&hd.join("cells"), "", ".lef");
+        lefs.extend(files(&io, "sky130_ef_io__", ".lef"));
+        let pin = |n: &str, u: &str, x: f64| {
+            format!(
+                "  PIN {n}\n    DIRECTION INOUT ;\n{u}    PORT\n      LAYER met4 ;\n        RECT {x} 5 {} 35 ;\n    END\n  END {n}\n",
+                x + 0.46
+            )
+        };
+        let m = dir.path().join("pmacro.lef");
+        std::fs::write(
+            &m,
+            format!(
+                "VERSION 5.8 ;\nMACRO pmacro\n  CLASS BLOCK ;\n  ORIGIN 0 0 ;\n  SIZE 60 BY 40 ;\n{}{}{}END pmacro\nEND LIBRARY\n",
+                pin("VPWR", "    USE POWER ;\n", 10.0),
+                pin("VGND", "    USE GROUND ;\n", 30.0),
+                pin("A", "", 50.0),
+            ),
+        )
+        .unwrap();
+        lefs.push(m.display().to_string());
+        let out = dir.path().join("pinmacro.sclib").display().to_string();
+        run(
+            reg,
+            "lib.build",
+            &mut new_ctx(),
+            json!({
+                "liberty": hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
+                "extra_liberty": files(&io, "sky130_ef_io__", ".lib"),
+                "tech_lef": hd.join("sky130_fd_sc_hd__nom.tlef"),
+                "cell_lefs": lefs,
+                "out": out,
+            }),
+        )
+        .unwrap();
+        std::mem::forget(dir);
+        out
+    })
+    .clone()
+}
+
 /// The library, the netlist and a die of 1000 um with a core of 493 by 490 um (sites 0.46 by
 /// 2.72 um), `pins = "none"`, and the I/O rules.
 fn world(rules: &str) -> (Ctx, sc_app::Registry, tempfile::TempDir) {
@@ -269,6 +317,8 @@ enum Lib {
     Split,
     /// A macro `tmacro` of 10 by 10 um with an obstruction on `met4`, and an instance `m0`.
     Macro,
+    /// Two macros `pmacro` with power, ground and signal pins on `met4`, instances `m0` and `m1`.
+    PinMacros,
 }
 
 fn world_variant(rules: Option<&str>, lib: Lib) -> (Ctx, sc_app::Registry, tempfile::TempDir) {
@@ -278,6 +328,7 @@ fn world_variant(rules: Option<&str>, lib: Lib) -> (Ctx, sc_app::Registry, tempf
         Lib::Base => sclib(&reg),
         Lib::Split => sclib_split(&reg),
         Lib::Macro => sclib_macro(&reg),
+        Lib::PinMacros => sclib_pin_macro(&reg),
     };
     let mut ctx = new_ctx();
     run(
@@ -288,10 +339,12 @@ fn world_variant(rules: Option<&str>, lib: Lib) -> (Ctx, sc_app::Registry, tempf
     )
     .unwrap();
     let v = dir.path().join("top.v");
-    let netlist = if lib == Lib::Macro {
-        NETLIST.replace("endmodule", "  tmacro m0 ();\nendmodule")
-    } else {
-        NETLIST.to_owned()
+    let netlist = match lib {
+        Lib::Macro => NETLIST.replace("endmodule", "  tmacro m0 ();\nendmodule"),
+        Lib::PinMacros => {
+            NETLIST.replace("endmodule", "  pmacro m0 ();\n  pmacro m1 ();\nendmodule")
+        }
+        _ => NETLIST.to_owned(),
     };
     std::fs::write(&v, netlist).unwrap();
     run(&reg, "io.read_verilog", &mut ctx, json!({"files": [v]})).unwrap();
@@ -302,7 +355,7 @@ fn world_variant(rules: Option<&str>, lib: Lib) -> (Ctx, sc_app::Registry, tempf
         "io_layers_horizontal": ["met3"], "io_layers_vertical": ["met2"],
         "pins": "none",
     });
-    if lib == Lib::Macro {
+    if matches!(lib, Lib::Macro | Lib::PinMacros) {
         init["macros"] = json!("movable");
     }
     run(&reg, "floorplan.init", &mut ctx, init).unwrap();
@@ -1633,6 +1686,16 @@ struct Chip {
     off_v: usize,
     off_h: usize,
     pad_width: usize,
+    /// The places of the two macros: the first in the left part of the core, the second in the
+    /// right part, so that they never overlap.
+    macros: [(usize, usize); 2],
+}
+
+/// The lower left corners of the macros in microns by chip choice.
+fn macro_at(c: &Chip) -> [(i32, i32); 2] {
+    let xs = [[270, 330, 390, 450], [520, 580, 640, 680]];
+    let ys = [300, 380, 460, 540, 620, 690];
+    [0, 1].map(|k| (xs[k][c.macros[k].0], ys[c.macros[k].1]))
 }
 
 fn chips() -> impl Strategy<Value = Chip> {
@@ -1648,12 +1711,14 @@ fn chips() -> impl Strategy<Value = Chip> {
             0usize..3,
             0usize..2,
         ),
+        ((0usize..4, 0usize..6), (0usize..4, 0usize..6)),
     )
         .prop_map(
             |(
                 mut pairs,
                 (ring_w,),
                 (spacing, offset, pitch_v, pitch_h, off_v, off_h, pad_width),
+                (m0, m1),
             )| {
                 // At least one pair, on the bottom guide.
                 pairs[0] |= 1;
@@ -1667,6 +1732,7 @@ fn chips() -> impl Strategy<Value = Chip> {
                     off_v,
                     off_h,
                     pad_width,
+                    macros: [m0, m1],
                 }
             },
         )
@@ -1776,7 +1842,17 @@ fn random_chips_build_without_a_short_and_every_core_supply_pad_is_reached() {
     runner
         .run(&chips(), |c| {
             let fail = |m: String| TestCaseError::fail(format!("{c:?}: {m}"));
-            let (mut ctx, reg, _dir) = world(&chip_rules(&c));
+            let (mut ctx, reg, _dir) = world_variant(Some(&chip_rules(&c)), Lib::PinMacros);
+            for (k, (x, y)) in macro_at(&c).into_iter().enumerate() {
+                place_inst_as(
+                    &mut ctx,
+                    &format!("m{k}"),
+                    x * 1000,
+                    y * 1000,
+                    sc_core::geom::Orient::N,
+                    sc_db::PlaceStatus::Fixed,
+                );
+            }
             let plan = plan_json(&chip_opts(&c), &ORDER);
             step(
                 &mut ctx,

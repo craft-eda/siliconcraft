@@ -27,10 +27,12 @@ use sc_db::{Design, LibSet, RouteKind, RouteShape, RouteStatus, Seg, SegForm, Sn
 
 use super::core_ring::{Meets, RingNumbers, pad_paths, ring_paths};
 use super::data::{Axis, Built, PatternKind, PdnData, SegRec, Strategy, ViaArray, ViaRec};
-use super::geom::{Index, blocked, cut_interval, layer_blockers, overlap, seg_rect, touch};
+use super::geom::{
+    Index, blocked, cut_interval, grow, layer_blockers, macro_pins, overlap, seg_rect, touch,
+};
 use super::plan::{generate_rules, next_routing};
 use super::remove::{RemovePlan, remove};
-use super::supply::{top_cells, top_net};
+use super::supply::{PinSupplies, top_cells, top_net};
 use crate::codes;
 
 /// The most strap groups one strategy makes.
@@ -305,6 +307,30 @@ enum StackVia<'a> {
     Rule(ViaParams, LayerId, LayerId, LayerId),
     /// A via array of the plan.
     Array(&'a ViaArray),
+}
+
+/// The net of the obstacle that is a pin of a macro with no supply net: no shape has it.
+const SIGNAL_PIN: NetId = NetId::new(u32::MAX);
+
+/// The smallest spacing a layer asks for, from its `SPACING` statements and its `SPACINGTABLE`s
+/// (the smallest value of a table, the one of the narrowest wires and the shortest run); 0 when
+/// the rules give none.
+fn min_spacing(libs: &LibSet, layer: usize) -> Dbu {
+    use sc_db::library::SpacingTable;
+    let Some(r) = libs.layer_rules().get(layer) else {
+        return 0;
+    };
+    let plain = r.spacing.iter().map(|s| s.min);
+    let tables = r.spacing_tables.iter().filter_map(|t| match t {
+        SpacingTable::ParallelRunLength { spacing, .. } => spacing.iter().copied().min(),
+        SpacingTable::TwoWidths { rows } => rows
+            .iter()
+            .filter_map(|w| w.spacing.iter().copied().min())
+            .min(),
+        SpacingTable::Influence { rows } => rows.iter().map(|x| x.2).min(),
+        SpacingTable::Orthogonal { .. } => None,
+    });
+    plain.chain(tables).min().unwrap_or(0)
 }
 
 /// A shape that the shapes of other nets keep clear of: a special shape or the metal of a via.
@@ -717,7 +743,7 @@ fn rails(
             };
             let cuts: Vec<_> = blockers
                 .iter()
-                .filter_map(|b| overlap(b, &rect))
+                .filter(|b| touch(b, &rect))
                 .map(|b| (b.lo.x, b.hi.x))
                 .collect();
             for (a, b) in cut_interval(x0, x1, cuts) {
@@ -815,7 +841,7 @@ fn straps(
             };
             let cuts: Vec<_> = blockers
                 .iter()
-                .filter_map(|b| overlap(b, &rect))
+                .filter(|b| touch(b, &rect))
                 .map(|b| match axis {
                     Axis::Vertical => (b.lo.y, b.hi.y),
                     Axis::Horizontal => (b.lo.x, b.hi.x),
@@ -832,6 +858,138 @@ fn straps(
         }
     }
     Ok(out)
+}
+
+/// The lines of the straps of one pattern, one rectangle per strap over the whole region, with its
+/// net (the positions of `straps`, without the cuts).
+fn strap_lines(
+    nets: &[NetId],
+    (axis, width, spacing, pitch, offset): (Axis, Dbu, Dbu, Dbu, Dbu),
+    region: Rect,
+) -> Vec<(NetId, Rect)> {
+    let (a_lo, a_hi) = match axis {
+        Axis::Vertical => (region.lo.x, region.hi.x),
+        Axis::Horizontal => (region.lo.y, region.hi.y),
+    };
+    let span = i64::from(a_hi) - i64::from(a_lo);
+    if i64::from(offset) > span || pitch <= 0 {
+        return Vec::new();
+    }
+    let groups = ((span - i64::from(offset)) / i64::from(pitch) + 1).min(MAX_GROUPS);
+    let half = i64::from(width) / 2;
+    let mut out = Vec::new();
+    for k in 0..groups {
+        let base = i64::from(a_lo) + i64::from(offset) + k * i64::from(pitch);
+        for (i, &net) in nets.iter().enumerate() {
+            let i = i64::try_from(i).unwrap_or(i64::MAX);
+            let c = base + i * (i64::from(width) + i64::from(spacing));
+            if c - half < i64::from(a_lo) || c + half > i64::from(a_hi) {
+                continue;
+            }
+            let (Ok(lo), Ok(hi)) = (Dbu::try_from(c - half), Dbu::try_from(c + half)) else {
+                continue;
+            };
+            out.push((
+                net,
+                match axis {
+                    Axis::Vertical => Rect {
+                        lo: Point {
+                            x: lo,
+                            y: region.lo.y,
+                        },
+                        hi: Point {
+                            x: hi,
+                            y: region.hi.y,
+                        },
+                    },
+                    Axis::Horizontal => Rect {
+                        lo: Point {
+                            x: region.lo.x,
+                            y: lo,
+                        },
+                        hi: Point {
+                            x: region.hi.x,
+                            y: hi,
+                        },
+                    },
+                },
+            ));
+        }
+    }
+    out
+}
+
+/// The straps `made` along `axis` with each end that lies inside a crossing shape of the net
+/// moved out of it: the far end back to the near edge of the shape, the near end on to its far
+/// edge. A strap that nothing is left of is dropped.
+fn fit_strap_ends(
+    made: Vec<(usize, Seg)>,
+    crossing: &[(NetId, Rect)],
+    axis: Axis,
+) -> Vec<(usize, Seg)> {
+    // Along the strap: the lo and hi ends; across it: the span that must overlap.
+    let along = |r: &Rect| match axis {
+        Axis::Vertical => (r.lo.y, r.hi.y),
+        Axis::Horizontal => (r.lo.x, r.hi.x),
+    };
+    let across = |r: &Rect| match axis {
+        Axis::Vertical => (r.lo.x, r.hi.x),
+        Axis::Horizontal => (r.lo.y, r.hi.y),
+    };
+    made.into_iter()
+        .filter_map(|(i, mut seg)| {
+            let Some(r) = seg_rect(&seg) else {
+                return Some((i, seg));
+            };
+            let (mut lo, mut hi) = along(&r);
+            let (c0, c1) = across(&r);
+            let near: Vec<(Dbu, Dbu)> = crossing
+                .iter()
+                .filter(|(n, q)| {
+                    let (q0, q1) = across(q);
+                    let perpendicular = match axis {
+                        Axis::Vertical => q.width() >= q.height(),
+                        Axis::Horizontal => q.width() < q.height(),
+                    };
+                    *n == seg.net && perpendicular && q0 < c1 && c0 < q1
+                })
+                .map(|(_, q)| along(q))
+                .collect();
+            // Moving one end out of a shape can put it in the next one: until nothing moves.
+            loop {
+                let mut moved = false;
+                for &(q0, q1) in &near {
+                    if q0 < hi && hi < q1 {
+                        hi = q0;
+                        moved = true;
+                    }
+                    if q0 < lo && lo < q1 {
+                        lo = q1;
+                        moved = true;
+                    }
+                }
+                if !moved || lo >= hi {
+                    break;
+                }
+            }
+            if lo >= hi {
+                return None;
+            }
+            match axis {
+                Axis::Vertical => {
+                    let x = seg.a.x;
+                    seg.a = Point { x, y: lo };
+                    seg.b = Point { x, y: hi };
+                }
+                Axis::Horizontal => {
+                    let y = seg.a.y;
+                    seg.a = Point { x: lo, y };
+                    seg.b = Point { x: hi, y };
+                }
+            }
+            Some((i, seg))
+        })
+        .collect()
 }
 
 /// The key of a segment record: net, layer, ends and width.
@@ -1082,6 +1240,27 @@ pub fn build_replace(
             }
         }
     }
+    // The pins of the placed macros are obstacles of their net: a pin of a supply net has the net,
+    // any other pin has none (`SIGNAL_PIN`), so a shape of any net that touches it is refused.
+    let pins = macro_pins(d, libs);
+    {
+        let mut rule = PinSupplies::new(&data);
+        for p in &pins {
+            let net = rule
+                .of(libs, p.cell)
+                .get(p.pin)
+                .copied()
+                .flatten()
+                .and_then(|k| top_net(d, top, &data.supplies[k].net))
+                .unwrap_or(SIGNAL_PIN);
+            obst.push(Obst {
+                net,
+                layer: p.layer,
+                rect: p.rect,
+                via: false,
+            });
+        }
+    }
     // The vias of the design by net, origin and layer pair, with the definition name when a
     // built strategy records the via: a later stack that needs it records it too, so it stays
     // until the last strategy that needs it is removed. A via no strategy records (read from a
@@ -1188,6 +1367,25 @@ pub fn build_replace(
             .collect();
         let empty: Vec<Rect> = Vec::new();
         let blockers_of = |l: usize| blockers.get(l).unwrap_or(&empty);
+        // Where a shape is cut: the blockages and macro obstructions of the design and the pins
+        // of the macros, each grown by the minimum spacing of its layer, so that a shape stops a
+        // spacing away from a macro; the blockages of the strategy as they are.
+        let cut_blockers: Vec<Vec<Rect>> = (0..libs.layers().len())
+            .map(|l| {
+                let sp = min_spacing(libs, l);
+                let layer = u32::try_from(l).unwrap_or(u32::MAX);
+                base_blockers
+                    .get(l)
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .chain(pins.iter().filter(|p| p.layer == layer).map(|p| p.rect))
+                    .map(|r| grow(r, sp))
+                    .chain(s.blockages.iter().copied())
+                    .collect()
+            })
+            .collect();
+        let cuts_of = |l: usize| cut_blockers.get(l).unwrap_or(&empty);
         // The obstacles by layer: a new shape must not touch one of another net on its layer, and
         // a stack must not have metal on one on a layer it passes.
         let mut by_layer: BTreeMap<u32, Vec<(Rect, usize)>> = BTreeMap::new();
@@ -1198,7 +1396,13 @@ pub fn build_replace(
             .into_iter()
             .map(|(k, v)| (k, Index::new(v)))
             .collect();
-        let net_name = |n: NetId| d.name(*d.nets.name.get(n.raw())).to_owned();
+        let net_name = |n: NetId| {
+            if n == SIGNAL_PIN {
+                "a pin that is no supply".to_owned()
+            } else {
+                d.name(*d.nets.name.get(n.raw())).to_owned()
+            }
+        };
         // The first obstacle of another net than `net` that touches `r` on `l`.
         let hit = |l: u32, r: &Rect, net: NetId| -> Option<Obst> {
             all_ix
@@ -1209,7 +1413,7 @@ pub fn build_replace(
                 .min()
                 .map(|k| obst[k])
         };
-        let made = match pattern.kind {
+        let mut made = match pattern.kind {
             PatternKind::Rails { layer, pin_layer } => rails(
                 d,
                 libs,
@@ -1219,7 +1423,7 @@ pub fn build_replace(
                 pin_layer.unwrap_or(layer),
                 region,
                 &nets,
-                blockers_of(layer as usize),
+                cuts_of(layer as usize),
             )?,
             PatternKind::Straps {
                 layer,
@@ -1239,7 +1443,7 @@ pub fn build_replace(
                 region,
                 &extents,
                 &nets,
-                blockers_of(layer as usize),
+                cuts_of(layer as usize),
             )?,
             PatternKind::Ring {
                 layer_h,
@@ -1330,6 +1534,44 @@ pub fn build_replace(
                 paths
             }
         };
+        if let PatternKind::Straps { axis, .. } = pattern.kind {
+            // A strap that ends inside a shape of its net that crosses it, a rail or a strap of
+            // the other direction (built already, or of a strategy still to come), overlaps it
+            // too little for a via: its end moves out of the shape, to the edge of it.
+            let mut crossing: Vec<(NetId, Rect)> = store
+                .iter()
+                .filter(|sh| sh.rail && nets.contains(&sh.net))
+                .map(|sh| (sh.net, sh.rect))
+                .collect();
+            for (sj, other) in data.strategies.iter().enumerate() {
+                let Some(PatternKind::Straps {
+                    axis: oaxis,
+                    width,
+                    spacing,
+                    pitch,
+                    offset,
+                    ..
+                }) = data.pattern_of(other).map(|p| p.kind.clone())
+                else {
+                    continue;
+                };
+                if sj == si || oaxis == axis {
+                    continue;
+                }
+                let onets: Vec<NetId> = other
+                    .nets
+                    .iter()
+                    .filter_map(|n| top_net(d, top, n))
+                    .collect();
+                let lines = strap_lines(
+                    &onets,
+                    (oaxis, width, spacing, pitch, offset),
+                    other.region.unwrap_or(core),
+                );
+                crossing.extend(lines.into_iter().filter(|(n, _)| nets.contains(n)));
+            }
+            made = fit_strap_ends(made, &crossing, axis);
+        }
         if made.is_empty() {
             return Err(strategy_error(format!(
                 "strategy `{}` makes no shape in its region",
