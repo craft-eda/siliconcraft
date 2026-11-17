@@ -1217,9 +1217,13 @@ impl<'a> FlatPlan<'a> {
             masters: &masters,
         };
         let explain = |ring: &[u32]| self.explain_loop(&raw_nodes, ring);
-        let order = Order::new(
-            par, &raw_nodes, &raw_cells, &raw_pins, &arcs, total, b, level, &explain,
-        )?;
+        let raw = RawTables {
+            nodes: &raw_nodes,
+            cells: &raw_cells,
+            pins: &raw_pins,
+            arcs: &arcs,
+        };
+        let order = Order::new(par, &raw, total, b, level, &explain)?;
         let fix = |l: u32| -> u32 {
             if l == NONE {
                 return NONE;
@@ -1984,6 +1988,15 @@ fn deps(
     }
 }
 
+/// The raw tables that the order reads: the nodes, the cells, their pin lists and the arcs of
+/// the masters.
+struct RawTables<'a> {
+    nodes: &'a Blocks<RawNodes>,
+    cells: &'a Blocks<CellBlock>,
+    pins: &'a Blocks<Vec<u32>>,
+    arcs: &'a Arcs<'a>,
+}
+
 /// The polarity of the XOR nodes of the flat body, and the check that no loop runs through the
 /// ports of instances.
 ///
@@ -2003,15 +2016,18 @@ impl Order {
     #[allow(clippy::too_many_lines, reason = "the passes in order")]
     fn new<P: Par>(
         par: &P,
-        nodes: &Blocks<RawNodes>,
-        cells: &Blocks<CellBlock>,
-        pins: &Blocks<Vec<u32>>,
-        arcs: &Arcs<'_>,
+        raw: &RawTables<'_>,
         total: u32,
         b: u32,
         by_level: bool,
         explain: &dyn Fn(&[u32]) -> String,
     ) -> Result<Order, FlatError> {
+        let RawTables {
+            nodes,
+            cells,
+            pins,
+            arcs,
+        } = *raw;
         let n = total as usize;
         let nb = nblocks(total, b);
         let atomic = |n: usize| -> Vec<AtomicU32> { (0..n).map(|_| AtomicU32::new(0)).collect() };

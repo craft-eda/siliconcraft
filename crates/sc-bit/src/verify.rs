@@ -12,7 +12,9 @@ use sc_core::id::DpRegionId;
 use sc_core::id::LibCellId;
 use sc_db::DpRegionTable;
 use sc_db::LibSet;
-use sc_db::library::{ArcKind, FnVar, Function, Master, PinDirection, SeqKind, Sequential};
+use sc_db::library::{
+    ArcKind, FnVar, Function, Master, PinDirection, SeqKind, Sequential, TimingArc,
+};
 
 use crate::codes::{
     BIT0101, BIT0102, BIT0103, BIT0104, BIT0105, BIT0106, BIT0107, BIT0108, BIT0109, BIT0110,
@@ -385,14 +387,6 @@ fn master_comb(master: &Master) -> Vec<Reads> {
     if !master.has_liberty {
         return vec![Reads::All(ReadsAll::NoLiberty); n];
     }
-    let dir = |p: u16| master.pins.get(usize::from(p)).map(|x| x.direction);
-    let arcs_to = |k: usize| master.arcs.iter().filter(move |a| usize::from(a.to) == k);
-    // The arcs to pin `k` are all clock edges (and there is one at least).
-    let edge_only = |k: usize| {
-        arcs_to(k).next().is_some()
-            && arcs_to(k).all(|a| matches!(a.kind, ArcKind::RisingEdge | ArcKind::FallingEdge))
-    };
-    let registered = |k: usize| master.pins[k].function.is_none() && edge_only(k);
     let functional = master.buses.is_empty()
         && (master.seq.is_some() || master.pins.iter().any(|p| p.function.is_some()));
     let flop = master.seq.as_ref().is_some_and(|s| s.kind == SeqKind::Flop);
@@ -406,18 +400,7 @@ fn master_comb(master: &Master) -> Vec<Reads> {
         }
         if !functional {
             if out {
-                let bus_ok = master
-                    .buses
-                    .iter()
-                    .filter(|b| b.pins.iter().any(|&m| usize::from(m) == k))
-                    .all(|b| b.pins.iter().all(|&m| registered(usize::from(m))));
-                reads[k] = if registered(k) && bus_ok {
-                    Ok(BTreeSet::new())
-                } else if pin.function.is_none() && arcs_to(k).next().is_none() {
-                    Err(ReadsAll::NoArcs)
-                } else {
-                    Err(ReadsAll::NotClockOnly)
-                };
+                reads[k] = view_reads(master, k);
             }
             continue;
         }
@@ -425,55 +408,125 @@ fn master_comb(master: &Master) -> Vec<Reads> {
             reads[k] = Err(ReadsAll::NoFunction);
             continue;
         }
-        let mut set = BTreeSet::new();
-        let mut why = None;
-        for f in pin.function.iter().chain(&pin.three_state) {
-            for v in function_vars(f) {
-                match v {
-                    FnVar::Pin(p) => match dir(*p) {
-                        Some(PinDirection::Input) => {
-                            set.insert(*p);
-                        }
-                        Some(PinDirection::Output | PinDirection::Inout) => {
-                            via[k].insert(usize::from(*p));
-                        }
-                        _ => why = Some(ReadsAll::OtherPin),
-                    },
-                    FnVar::State(_) if flop => set.extend(&through_state),
-                    FnVar::State(_) if master.seq.is_some() => why = Some(ReadsAll::Transparent),
-                    FnVar::State(_) => why = Some(ReadsAll::OtherPin),
-                }
-            }
-        }
-        for a in arcs_to(k) {
-            let unclocked = matches!(
-                a.kind,
-                ArcKind::Combinational
-                    | ArcKind::Clear
-                    | ArcKind::Preset
-                    | ArcKind::ThreeStateEnable
-                    | ArcKind::ThreeStateDisable
-            );
-            if !unclocked {
-                continue;
-            }
-            match dir(a.from) {
-                Some(PinDirection::Input) => {
-                    set.insert(a.from);
-                }
-                Some(PinDirection::Output | PinDirection::Inout) => {
-                    via[k].insert(usize::from(a.from));
-                }
-                _ => why = Some(ReadsAll::OtherPin),
-            }
-        }
-        reads[k] = why.map_or(Ok(set), Err);
+        let state = StateReads {
+            flop,
+            through: &through_state,
+        };
+        reads[k] = direct_reads(master, k, &state, &mut via[k]);
     }
-    // The pins that a function or an arc names: close the sets over them, until nothing
-    // changes. The sets only grow, so it ends.
+    close_reads(&mut reads, &via);
+    reads
+        .into_iter()
+        .map(|r| match r {
+            Ok(s) => Reads::Pins(s.into_iter().collect()),
+            Err(w) => Reads::All(w),
+        })
+        .collect()
+}
+
+/// The arcs of `master` to pin `k`.
+fn arcs_to(master: &Master, k: usize) -> impl Iterator<Item = &TimingArc> {
+    master.arcs.iter().filter(move |a| usize::from(a.to) == k)
+}
+
+/// The arcs to pin `k` are all clock edges (and there is one at least).
+fn edge_only(master: &Master, k: usize) -> bool {
+    arcs_to(master, k).next().is_some()
+        && arcs_to(master, k).all(|a| matches!(a.kind, ArcKind::RisingEdge | ArcKind::FallingEdge))
+}
+
+/// The pin `k` has no function and only clock-edge arcs: its value is a registered one.
+fn registered(master: &Master, k: usize) -> bool {
+    master.pins[k].function.is_none() && edge_only(master, k)
+}
+
+/// What output pin `k` of a cell with buses or without a function reads (a memory view).
+fn view_reads(master: &Master, k: usize) -> Result<BTreeSet<u16>, ReadsAll> {
+    let bus_ok = master
+        .buses
+        .iter()
+        .filter(|b| b.pins.iter().any(|&m| usize::from(m) == k))
+        .all(|b| b.pins.iter().all(|&m| registered(master, usize::from(m))));
+    if registered(master, k) && bus_ok {
+        Ok(BTreeSet::new())
+    } else if master.pins[k].function.is_none() && arcs_to(master, k).next().is_none() {
+        Err(ReadsAll::NoArcs)
+    } else {
+        Err(ReadsAll::NotClockOnly)
+    }
+}
+
+/// How the state variables of a master read: a flop state reads the pins that act at once,
+/// `through`.
+struct StateReads<'a> {
+    flop: bool,
+    through: &'a BTreeSet<u16>,
+}
+
+/// The input pins that pin `k` reads directly through its function, three-state function and
+/// unclocked arcs; the output and bidirectional pins it names go to `via`.
+fn direct_reads(
+    master: &Master,
+    k: usize,
+    state: &StateReads<'_>,
+    via: &mut BTreeSet<usize>,
+) -> Result<BTreeSet<u16>, ReadsAll> {
+    let dir = |p: u16| master.pins.get(usize::from(p)).map(|x| x.direction);
+    let mut set = BTreeSet::new();
+    let mut why = None;
+    for f in master.pins[k]
+        .function
+        .iter()
+        .chain(&master.pins[k].three_state)
+    {
+        for v in function_vars(f) {
+            match v {
+                FnVar::Pin(p) => match dir(*p) {
+                    Some(PinDirection::Input) => {
+                        set.insert(*p);
+                    }
+                    Some(PinDirection::Output | PinDirection::Inout) => {
+                        via.insert(usize::from(*p));
+                    }
+                    _ => why = Some(ReadsAll::OtherPin),
+                },
+                FnVar::State(_) if state.flop => set.extend(state.through),
+                FnVar::State(_) if master.seq.is_some() => why = Some(ReadsAll::Transparent),
+                FnVar::State(_) => why = Some(ReadsAll::OtherPin),
+            }
+        }
+    }
+    for a in arcs_to(master, k) {
+        let unclocked = matches!(
+            a.kind,
+            ArcKind::Combinational
+                | ArcKind::Clear
+                | ArcKind::Preset
+                | ArcKind::ThreeStateEnable
+                | ArcKind::ThreeStateDisable
+        );
+        if !unclocked {
+            continue;
+        }
+        match dir(a.from) {
+            Some(PinDirection::Input) => {
+                set.insert(a.from);
+            }
+            Some(PinDirection::Output | PinDirection::Inout) => {
+                via.insert(usize::from(a.from));
+            }
+            _ => why = Some(ReadsAll::OtherPin),
+        }
+    }
+    why.map_or(Ok(set), Err)
+}
+
+/// The pins that a function or an arc names: close the sets over them, until nothing changes.
+/// The sets only grow, so it ends.
+fn close_reads(reads: &mut [Result<BTreeSet<u16>, ReadsAll>], via: &[BTreeSet<usize>]) {
     loop {
         let mut changed = false;
-        for k in 0..n {
+        for k in 0..reads.len() {
             for &d in &via[k] {
                 let add: Vec<u16> = match (&reads[k], &reads[d]) {
                     (Err(_), _) => continue,
@@ -496,13 +549,6 @@ fn master_comb(master: &Master) -> Vec<Reads> {
             break;
         }
     }
-    reads
-        .into_iter()
-        .map(|r| match r {
-            Ok(s) => Reads::Pins(s.into_iter().collect()),
-            Err(w) => Reads::All(w),
-        })
-        .collect()
 }
 
 /// [`master_comb`] of the library cell of every fixed cell row that `libs` has.

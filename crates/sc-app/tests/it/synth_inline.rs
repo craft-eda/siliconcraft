@@ -455,17 +455,17 @@ fn the_flat_sweep_removes_what_one_instance_does_not_read_and_the_sweep_before_t
 fn loop_through_a_cell() -> BitIr {
     let mut ir = BitIr::new();
     let leaf = ir.add_module("leaf");
-    let i = ir.add_input(leaf, "i", 0).unwrap();
+    let din = ir.add_input(leaf, "i", 0).unwrap();
     let (_, q) = ir
-        .fixed_cell(leaf, LibCellId::new(0), "ram", &[(0, i)], &[1], None)
+        .fixed_cell(leaf, LibCellId::new(0), "ram", &[(0, din)], &[1], None)
         .unwrap();
     ir.add_output(leaf, "o", 0, q[0]).unwrap();
     let top = ir.add_module("top");
-    let a = ir.add_input(top, "a", 0).unwrap();
-    let (u1, o) = ir.inst(top, leaf, "u1", &[Lit::TRUE]).unwrap();
-    let g = ir.and(top, a, o[0], None).unwrap();
-    ir.set_inst_input(u1, 0, g).unwrap();
-    ir.add_output(top, "y", 0, o[0]).unwrap();
+    let port = ir.add_input(top, "a", 0).unwrap();
+    let (u1, outs) = ir.inst(top, leaf, "u1", &[Lit::TRUE]).unwrap();
+    let gate = ir.and(top, port, outs[0], None).unwrap();
+    ir.set_inst_input(u1, 0, gate).unwrap();
+    ir.add_output(top, "y", 0, outs[0]).unwrap();
     ir
 }
 

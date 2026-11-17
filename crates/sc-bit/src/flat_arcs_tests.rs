@@ -113,6 +113,66 @@ const NAMES: [&str; 9] = [
     "COMB", "LATCH", "MULTI", "NOARCS", "OUTARC", "PADLIKE", "PADREAL", "RAM", "STUB",
 ];
 
+/// A latch: `Q` is its state, read as transparent.
+fn latch_master() -> Master {
+    let mut m = master_of(
+        "LATCH",
+        true,
+        vec![
+            pin("D", PinDirection::Input, None),
+            pin(
+                "Q",
+                PinDirection::Output,
+                Some(Function::TruthTable {
+                    vars: vec![FnVar::State(0)],
+                    bits: 0b10,
+                }),
+            ),
+        ],
+        Vec::new(),
+    );
+    m.seq = Some(Sequential {
+        kind: SeqKind::Latch,
+        clocked_on: Some(func(&[0], 0b10)),
+        next_state: Some(func(&[0], 0b10)),
+        clear: None,
+        preset: None,
+        clocked_on_also: None,
+        clock_gate: None,
+    });
+    m
+}
+
+/// `IN` is `PAD`, which the cell drives from `A`.
+fn pad_like() -> Master {
+    master_of(
+        "PADLIKE",
+        true,
+        vec![
+            pin("A", PinDirection::Input, None),
+            pin("B", PinDirection::Input, None),
+            pin("IN", PinDirection::Output, Some(func(&[3], 0b10))),
+            pin("PAD", PinDirection::Inout, Some(func(&[0], 0b10))),
+        ],
+        Vec::new(),
+    )
+}
+
+/// The pad of the sky130 I/O ring: `IN` is `PAD & !INP_DIS`, `PAD` has no function.
+fn pad_real() -> Master {
+    master_of(
+        "PADREAL",
+        true,
+        vec![
+            pin("IN", PinDirection::Output, Some(func(&[3, 1], 0b0010))),
+            pin("INP_DIS", PinDirection::Input, None),
+            pin("OUT", PinDirection::Input, None),
+            pin("PAD", PinDirection::Inout, None),
+        ],
+        Vec::new(),
+    )
+}
+
 fn libs() -> LibSet {
     let masters = vec![
         master(
@@ -121,35 +181,7 @@ fn libs() -> LibSet {
             Some(func(&[0], 0b10)),
             vec![arc(0, 2, ArcKind::Combinational)],
         ),
-        // A latch: `Q` is its state, read as transparent.
-        {
-            let mut m = master_of(
-                "LATCH",
-                true,
-                vec![
-                    pin("D", PinDirection::Input, None),
-                    pin(
-                        "Q",
-                        PinDirection::Output,
-                        Some(Function::TruthTable {
-                            vars: vec![FnVar::State(0)],
-                            bits: 0b10,
-                        }),
-                    ),
-                ],
-                Vec::new(),
-            );
-            m.seq = Some(Sequential {
-                kind: SeqKind::Latch,
-                clocked_on: Some(func(&[0], 0b10)),
-                next_state: Some(func(&[0], 0b10)),
-                clear: None,
-                preset: None,
-                clocked_on_also: None,
-                clock_gate: None,
-            });
-            m
-        },
+        latch_master(),
         master_of(
             "MULTI",
             true,
@@ -177,30 +209,8 @@ fn libs() -> LibSet {
             ],
             vec![arc(2, 3, ArcKind::Combinational)],
         ),
-        // `IN` is `PAD`, which the cell drives from `A`.
-        master_of(
-            "PADLIKE",
-            true,
-            vec![
-                pin("A", PinDirection::Input, None),
-                pin("B", PinDirection::Input, None),
-                pin("IN", PinDirection::Output, Some(func(&[3], 0b10))),
-                pin("PAD", PinDirection::Inout, Some(func(&[0], 0b10))),
-            ],
-            Vec::new(),
-        ),
-        // The pad of the sky130 I/O ring: `IN` is `PAD & !INP_DIS`, `PAD` has no function.
-        master_of(
-            "PADREAL",
-            true,
-            vec![
-                pin("IN", PinDirection::Output, Some(func(&[3, 1], 0b0010))),
-                pin("INP_DIS", PinDirection::Input, None),
-                pin("OUT", PinDirection::Input, None),
-                pin("PAD", PinDirection::Inout, None),
-            ],
-            Vec::new(),
-        ),
+        pad_like(),
+        pad_real(),
         master("RAM", true, None, vec![arc(1, 2, ArcKind::RisingEdge)]),
         master("STUB", false, None, Vec::new()),
     ];
@@ -221,7 +231,9 @@ fn libs() -> LibSet {
         masters,
         families: Vec::new(),
         footprints: vec![Footprint {
-            members: (0..NAMES.len() as u32).map(LibCellId::new).collect(),
+            members: (0..u32::try_from(NAMES.len()).unwrap())
+                .map(LibCellId::new)
+                .collect(),
         }],
     };
     LibSet::from_libraries(
@@ -244,19 +256,19 @@ fn id(set: &LibSet, name: &str) -> LibCellId {
 fn across_ports(cell: LibCellId) -> (BitIr, BModuleId) {
     let mut ir = BitIr::new();
     let leaf = ir.add_module("leaf");
-    let i = ir.add_input(leaf, "i", 0).unwrap();
+    let din = ir.add_input(leaf, "i", 0).unwrap();
     let clk = ir.add_input(leaf, "clk", 0).unwrap();
     let (_, q) = ir
-        .fixed_cell(leaf, cell, "ram", &[(0, i), (1, clk)], &[2], None)
+        .fixed_cell(leaf, cell, "ram", &[(0, din), (1, clk)], &[2], None)
         .unwrap();
     ir.add_output(leaf, "o", 0, q[0]).unwrap();
     let top = ir.add_module("top");
-    let a = ir.add_input(top, "a", 0).unwrap();
-    let c = ir.add_input(top, "c", 0).unwrap();
-    let (u1, o) = ir.inst(top, leaf, "u1", &[Lit::TRUE, c]).unwrap();
-    let g = ir.and(top, a, o[0], None).unwrap();
-    ir.set_inst_input(u1, 0, g).unwrap();
-    ir.add_output(top, "y", 0, o[0]).unwrap();
+    let port_a = ir.add_input(top, "a", 0).unwrap();
+    let port_c = ir.add_input(top, "c", 0).unwrap();
+    let (u1, outs) = ir.inst(top, leaf, "u1", &[Lit::TRUE, port_c]).unwrap();
+    let gate = ir.and(top, port_a, outs[0], None).unwrap();
+    ir.set_inst_input(u1, 0, gate).unwrap();
+    ir.add_output(top, "y", 0, outs[0]).unwrap();
     (ir, top)
 }
 
@@ -279,7 +291,7 @@ fn in_module(
         .collect();
     let (c, q) = ir.fixed_cell(top, cell, "ram", &pins, outs, None).unwrap();
     let g = ir.and(top, a, q[out], None).unwrap();
-    let at = ins.iter().position(|&p| p == fb).unwrap() as u32;
+    let at = u32::try_from(ins.iter().position(|&p| p == fb).unwrap()).unwrap();
     let start = ir.cells.pins.get(c.raw())[0];
     ir.cells.pin_lit.set(start + at, g.raw());
     for (k, l) in q.iter().enumerate() {
@@ -420,7 +432,11 @@ fn the_pad_of_the_io_ring_is_no_false_loop_when_pad_has_no_path_back() {
     let (ir, top) = in_module(cell, &[1, 2], &[0], 2, 0);
     plan(&ir, top, Some(&set)).unwrap();
     let (ir, top) = plain(cell, &[1, 2], &[0]);
-    assert!(cells_without_arcs(&ir, top, Some(&set)).is_empty());
+    assert_eq!(
+        cells_without_arcs(&ir, top, Some(&set)).len(),
+        0,
+        "MULTI with Q0 alone"
+    );
 }
 
 fn loop_reports(ir: &BitIr, set: &LibSet) -> Vec<String> {
@@ -438,7 +454,7 @@ fn a_loop_through_a_cell_in_a_module_is_named_with_its_nodes() {
     let (ir, top) = in_module(id(&set, "COMB"), &[0, 1], &[2], 0, 0);
     let _ = top;
     let msgs = loop_reports(&ir, &set);
-    assert!(!msgs.is_empty());
+    assert_ne!(msgs.len(), 0, "no loop was reported");
     for m in &msgs {
         assert!(
             m.contains("it is on a loop through logic in module top: "),
@@ -455,7 +471,7 @@ fn a_loop_through_an_instance_is_named_with_the_instance() {
     let set = libs();
     let (ir, _) = across_ports(id(&set, "COMB"));
     let msgs = loop_reports(&ir, &set);
-    assert!(!msgs.is_empty());
+    assert_ne!(msgs.len(), 0, "no loop was reported");
     for m in &msgs {
         assert!(m.contains("in module top: "), "{m}");
         assert!(m.contains("instance u1 output 0"), "{m}");
@@ -478,10 +494,13 @@ fn plain(cell: LibCellId, ins: &[u16], outs: &[u16]) -> (BitIr, BModuleId) {
     (ir, top)
 }
 
+/// A cell name, its input pins, its output pins and the reason it reads every input.
+type Case<'a> = (&'a str, &'a [u16], &'a [u16], Option<ReadsAll>);
+
 #[test]
 fn the_cells_that_fall_back_to_every_input_are_listed_with_their_count_and_reasons() {
     let set = libs();
-    let cases: [(&str, &[u16], &[u16], Option<ReadsAll>); 9] = [
+    let cases: [Case; 9] = [
         ("COMB", &[0, 1], &[2], None),
         ("RAM", &[0, 1], &[2], None),
         ("OUTARC", &[0, 1], &[2, 3], None),
@@ -504,7 +523,11 @@ fn the_cells_that_fall_back_to_every_input_are_listed_with_their_count_and_reaso
     // Only the output that the design uses counts: `MULTI` with `Q0` alone is known.
     let multi = id(&set, "MULTI");
     let (ir, top) = plain(multi, &[0, 1, 2], &[3]);
-    assert!(cells_without_arcs(&ir, top, Some(&set)).is_empty());
+    assert_eq!(
+        cells_without_arcs(&ir, top, Some(&set)).len(),
+        0,
+        "MULTI with Q0 alone"
+    );
     // Without a library set every fixed cell is listed.
     let ram = id(&set, "RAM");
     let (ir, top) = plain(ram, &[0, 1], &[2]);
