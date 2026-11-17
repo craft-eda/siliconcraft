@@ -166,6 +166,7 @@ struct Wave<'a> {
     opts: &'a MapOpts,
     run: &'a RegionRun<'a>,
     checks: Option<&'a CheckOpts>,
+    live: &'a sc_api::live::Live,
 }
 
 /// Covers, splices and checks the regions of `wave` (in this order of regions) into `t`.
@@ -177,6 +178,7 @@ fn run_wave(
     report: &mut ScopeReport,
 ) -> Result<(), Vec<Diagnostic>> {
     let one = |d: Diagnostic| vec![d];
+    let cover_phase = w.live.phase("cover");
     let covers: Vec<RegionCover> = sc_kernel::try_map(wave, |_, p| {
         cover_region(
             &p.region.ir,
@@ -191,8 +193,10 @@ fn run_wave(
         )
     })
     .map_err(one)?;
+    drop(cover_phase);
     let mut afters: Vec<NetRegion> = Vec::new();
     for (p, c) in wave.iter().zip(&covers) {
+        let splice_phase = w.live.phase("splice");
         let next = names.entry(p.module.raw()).or_insert(0);
         let s = splice(
             &p.region.ir,
@@ -209,7 +213,9 @@ fn run_wave(
         report.replaced += u32::try_from(s.deleted.len()).unwrap_or(u32::MAX);
         report.created += u32::try_from(s.created.len()).unwrap_or(u32::MAX);
         report.relaxed += c.timing.as_ref().map_or(0, |x| x.relaxed);
+        drop(splice_phase);
         if w.checks.is_some() {
+            let _check = w.live.phase("check");
             // The new gates, read from the netlist as the transaction now has it, by the
             // instances the splice made, never by a name (the names of an open transaction
             // are not those of the database).
@@ -218,6 +224,7 @@ fn run_wave(
         }
     }
     if let Some(o) = w.checks {
+        let _check = w.live.phase("check");
         // Each region on patterns of its own, fixed by the run seed and the region number.
         let results = sc_kernel::try_map(wave, |k, _| {
             let seed = o.seed.wrapping_add(wave[k].index as u64);
@@ -245,7 +252,6 @@ pub(super) fn plan(
     checks: Option<&CheckOpts>,
 ) -> Result<Planned, Vec<Diagnostic>> {
     let one = |d: Diagnostic| vec![d];
-    let bounds = env.live.phase("bounds");
     let design = &snap.design;
     let Some(lib_set) = design.libs.as_deref() else {
         return Err(one(Diagnostic::new(
@@ -265,7 +271,10 @@ pub(super) fn plan(
     )
     .expect("a selector of the knob");
     let fixed = fixed_names(bit);
+    let gates_phase = env.live.phase("region_gates");
     let by_module = design_gates(design, &fixed).map_err(one)?;
+    drop(gates_phase);
+    let bounds_phase = env.live.phase("bounds");
     let mut prov = provider(env, snap).map_err(one)?;
     let job = &env.job;
     // The slack of every gate over the design, in module order and then instance order.
@@ -276,6 +285,7 @@ pub(super) fn plan(
         ids.extend(gates.iter().map(|g| g.inst.raw()));
     }
     let picked = critical.pick(&slack, &ids);
+    drop(bounds_phase);
     let worst = slack
         .iter()
         .copied()
@@ -292,6 +302,7 @@ pub(super) fn plan(
         map.region_cost as u64,
     );
     // The regions, in module order: the components of the grown seeds, cut by cost.
+    let grow_phase = env.live.phase("grow");
     let mut regions: Vec<(ModuleId, Vec<InstId>)> = Vec::new();
     let mut at = 0;
     for (m, gates) in &by_module {
@@ -308,6 +319,7 @@ pub(super) fn plan(
             }
         }
     }
+    drop(grow_phase);
     if regions.is_empty() {
         let note = Diagnostic::new(
             SYN0414,
@@ -356,6 +368,7 @@ pub(super) fn plan(
         opts: &opts,
         run: &run,
         checks,
+        live: &env.live,
     };
     let mut names = next_names(design);
     let mut report = ScopeReport {
@@ -370,6 +383,7 @@ pub(super) fn plan(
         // touches no gate of another) and timed by the provider, which needs `&mut`.
         let mut wave: Vec<Prepared> = Vec::with_capacity(end - done);
         for (at, (m, g)) in regions[done..end].iter().enumerate() {
+            let import_phase = env.live.phase("import");
             let region = match import_region(design, &view, *m, g) {
                 Ok(r) => r,
                 // A region whose nets cannot be told apart is left as it is, and says so.
@@ -380,6 +394,8 @@ pub(super) fn plan(
                 Err(d) => return Err(one(d)),
             };
             let gate_ids: Vec<InstId> = region.region.gates.iter().map(|x| x.1).collect();
+            drop(import_phase);
+            let bounds_phase = env.live.phase("bounds");
             let b = prov
                 .times_in(
                     &region.nets,
@@ -389,6 +405,7 @@ pub(super) fn plan(
                     job,
                 )
                 .map_err(one)?;
+            drop(bounds_phase);
             let times = ModuleTimes::from_bounds(&b);
             if times.missing > 0 {
                 report.notes.push(
@@ -429,7 +446,6 @@ pub(super) fn plan(
         }
         done = end;
     }
-    drop(bounds);
     if report.regions == 0 {
         let note = Diagnostic::new(
             SYN0414,
