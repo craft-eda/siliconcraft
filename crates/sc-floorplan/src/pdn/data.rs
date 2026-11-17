@@ -91,6 +91,10 @@ pub enum PatternKind {
         /// From the region edge to the inner edge of the first band.
         offset: i32,
     },
+    /// The supply pins of the placed macros: each pin shape on a routing layer, whose pin is a pin
+    /// of a net of the strategy, is made as special wiring of that net, so the straps of the net
+    /// on the layers above and below meet it and get a via stack where they overlap.
+    MacroPins,
     /// Straps from the core side supply pins of the core supply pads to the ring band of their
     /// net on the side of the pad, one per pad pin shape on `layer`.
     PadStraps {
@@ -441,7 +445,7 @@ impl PdnData {
                         || offset < 0
                 }
                 PatternKind::PadStraps { width, .. } => width <= 0 || width % 2 != 0,
-                PatternKind::Rails { .. } => false,
+                PatternKind::Rails { .. } | PatternKind::MacroPins => false,
             };
             if bad {
                 return Err(format!(
@@ -540,6 +544,7 @@ impl PdnData {
             PatternKind::Ring {
                 layer_h, layer_v, ..
             } => vec![layer_v, layer_h],
+            PatternKind::MacroPins => Vec::new(),
         }
     }
 

@@ -245,7 +245,7 @@ fn sclib_macro(reg: &sc_app::Registry) -> String {
 }
 
 /// The library with a macro `pmacro` (CLASS BLOCK, 60 by 40 um) that has a power pin, a ground
-/// pin and a signal pin, each a vertical `met4` shape of 0.46 um by 30 um, and no obstruction.
+/// pin and a signal pin, each a vertical `met4` shape of 2 um by 30 um, and no obstruction.
 fn sclib_pin_macro(reg: &sc_app::Registry) -> String {
     static LIB: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     LIB.get_or_init(|| {
@@ -257,7 +257,7 @@ fn sclib_pin_macro(reg: &sc_app::Registry) -> String {
         let pin = |n: &str, u: &str, x: f64| {
             format!(
                 "  PIN {n}\n    DIRECTION INOUT ;\n{u}    PORT\n      LAYER met4 ;\n        RECT {x} 5 {} 35 ;\n    END\n  END {n}\n",
-                x + 0.46
+                x + 2.0
             )
         };
         let m = dir.path().join("pmacro.lef");
@@ -426,6 +426,7 @@ fn plan_json(o: &Opts, order: &[&str]) -> Value {
          "spacing_um": o.spacing, "offset_um": o.offset},
         {"name": "pad_straps", "kind": "pad_straps", "layer": o.pad_layer,
          "width_um": o.pad_width},
+        {"name": "macro_pins", "kind": "macro_pins"},
     ]);
     let strategies: Vec<Value> = order
         .iter()
@@ -1853,7 +1854,9 @@ fn random_chips_build_without_a_short_and_every_core_supply_pad_is_reached() {
                     sc_db::PlaceStatus::Fixed,
                 );
             }
-            let plan = plan_json(&chip_opts(&c), &ORDER);
+            let mut order = ORDER.to_vec();
+            order.push("macro_pins");
+            let plan = plan_json(&chip_opts(&c), &order);
             step(
                 &mut ctx,
                 &reg,
@@ -1904,6 +1907,10 @@ fn random_chips_build_without_a_short_and_every_core_supply_pad_is_reached() {
                         .collect();
                     if !found.is_empty() {
                         return Err(fail(format!("pdn_check: {found:?} {out}")));
+                    }
+                    // The four supply pins of the two macros are checked pins and are reached.
+                    if out["pins"] != 4 || out["unreached_pins"] != 0 {
+                        return Err(fail(format!("macro pins not reached: {out}")));
                     }
                 }
             }

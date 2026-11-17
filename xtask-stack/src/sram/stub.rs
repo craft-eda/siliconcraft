@@ -470,8 +470,10 @@ fn lef_text(
     }
     // One strip each for power and ground on the vertical pin layer, along the middle of the
     // macro, where no signal pin of a bottom or top edge is (the first pin is a margin from
-    // the corner; the strips sit at a quarter and three quarters of the width).
-    let strip = (tech.vertical.0 / 2).max(2);
+    // the corner; the strips sit at a quarter and three quarters of the width). A strip is two
+    // track pitches wide (our choice), wide enough for the cut and the enclosures of the via to
+    // the layer above: a strip of half a pitch is narrower than the cut and no strap can join it.
+    let strip = (tech.vertical.0 * 2).max(2);
     for (name, usage, x) in [(supply.0, "POWER", w / 4), (supply.1, "GROUND", 3 * w / 4)] {
         let _ = writeln!(
             s,

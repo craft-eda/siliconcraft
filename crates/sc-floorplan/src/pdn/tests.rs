@@ -1072,7 +1072,7 @@ fn a_supply_net_missing_from_the_netlist_is_flp0040() {
 }
 
 #[test]
-fn the_check_skips_macro_pins() {
+fn a_macro_pin_the_grid_does_not_reach_is_an_unreached_pin() {
     let mut db = built(1);
     let libs = db.snapshot().design.libs.clone().unwrap();
     let top = db.snapshot().design.top.unwrap();
@@ -1084,7 +1084,8 @@ fn the_check_skips_macro_pins() {
         .unwrap();
     let _ = t.commit("macro");
     let rep = check(&db.snapshot()).unwrap();
-    assert_eq!((rep.macro_pins, rep.unreached), (3, 0));
+    // Two of the three supply pins of the macro have no shape of their net under them.
+    assert_eq!(rep.unreached, 2);
 }
 
 #[test]

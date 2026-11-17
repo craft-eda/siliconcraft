@@ -51,6 +51,8 @@ pub enum PatternSpec {
         /// From the region edge to the inner edge of the first band.
         offset_um: f64,
     },
+    /// The supply pins of the placed macros.
+    MacroPins,
     /// Straps from the core supply pads to the ring.
     PadStraps {
         /// The layer name.
@@ -474,6 +476,7 @@ pub fn plan(
                 }
                 PatternKind::PadStraps { layer, width }
             }
+            PatternSpec::MacroPins => PatternKind::MacroPins,
         };
         out_patterns.push(Pattern {
             name: p.name.clone(),

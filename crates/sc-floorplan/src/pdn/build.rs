@@ -660,6 +660,23 @@ fn rail_pins(
     Ok(out)
 }
 
+/// A rectangle of special wiring.
+fn rect_seg(net: NetId, layer: u32, r: Rect, shape: RouteShape) -> Seg {
+    Seg {
+        net,
+        layer: LayerId::new(layer),
+        a: r.lo,
+        b: r.hi,
+        width: 0,
+        ext_a: None,
+        ext_b: None,
+        kind: RouteKind::Special,
+        status: RouteStatus::Fixed,
+        shape,
+        form: SegForm::Rect,
+    }
+}
+
 pub(super) fn path(
     net: NetId,
     layer: u32,
@@ -977,14 +994,12 @@ fn fit_strap_ends(
             }
             match axis {
                 Axis::Vertical => {
-                    let x = seg.a.x;
-                    seg.a = Point { x, y: lo };
-                    seg.b = Point { x, y: hi };
+                    seg.a.y = lo;
+                    seg.b.y = hi;
                 }
                 Axis::Horizontal => {
-                    let y = seg.a.y;
-                    seg.a = Point { x: lo, y };
-                    seg.b = Point { x: hi, y };
+                    seg.a.x = lo;
+                    seg.b.x = hi;
                 }
             }
             Some((i, seg))
@@ -1468,6 +1483,23 @@ pub fn build_replace(
                 &nets,
                 (blockers_of(layer_v as usize), blockers_of(layer_h as usize)),
             )?,
+            PatternKind::MacroPins => {
+                let mut rule = PinSupplies::new(&data);
+                let mut out = Vec::new();
+                for p in &pins {
+                    let Some(k) = rule.of(libs, p.cell).get(p.pin).copied().flatten() else {
+                        continue;
+                    };
+                    let Some(i) = s.nets.iter().position(|n| *n == data.supplies[k].net) else {
+                        continue;
+                    };
+                    if overlap(&p.rect, &region).is_none() {
+                        continue;
+                    }
+                    out.push((i, rect_seg(nets[i], p.layer, p.rect, RouteShape::Stripe)));
+                }
+                out
+            }
             PatternKind::PadStraps { layer, width } => {
                 let rings: Vec<(NetId, u32, Rect)> = store
                     .iter()
@@ -1534,7 +1566,12 @@ pub fn build_replace(
                 paths
             }
         };
-        if let PatternKind::Straps { axis, .. } = pattern.kind {
+        let strap_axis = match pattern.kind {
+            PatternKind::Straps { axis, .. } => Some(Some(axis)),
+            PatternKind::MacroPins => Some(None),
+            _ => None,
+        };
+        if let Some(strap_axis) = strap_axis {
             // A strap that ends inside a shape of its net that crosses it, a rail or a strap of
             // the other direction (built already, or of a strategy still to come), overlaps it
             // too little for a via: its end moves out of the shape, to the edge of it.
@@ -1555,7 +1592,7 @@ pub fn build_replace(
                 else {
                     continue;
                 };
-                if sj == si || oaxis == axis {
+                if sj == si || strap_axis == Some(oaxis) {
                     continue;
                 }
                 let onets: Vec<NetId> = other
@@ -1570,7 +1607,19 @@ pub fn build_replace(
                 );
                 crossing.extend(lines.into_iter().filter(|(n, _)| nets.contains(n)));
             }
-            made = fit_strap_ends(made, &crossing, axis);
+            made = match strap_axis {
+                Some(axis) => fit_strap_ends(made, &crossing, axis),
+                // The shapes of the pins of macros: the tall ones as vertical straps, the others
+                // as horizontal ones.
+                None => {
+                    let (tall, wide): (Vec<_>, Vec<_>) = made
+                        .into_iter()
+                        .partition(|(_, g)| seg_rect(g).is_some_and(|r| r.width() < r.height()));
+                    let mut v = fit_strap_ends(tall, &crossing, Axis::Vertical);
+                    v.extend(fit_strap_ends(wide, &crossing, Axis::Horizontal));
+                    v
+                }
+            };
         }
         if made.is_empty() {
             return Err(strategy_error(format!(
@@ -1635,6 +1684,7 @@ pub fn build_replace(
             PatternKind::Straps { .. } => RouteShape::Stripe,
             PatternKind::Ring { .. } => RouteShape::Ring,
             PatternKind::PadStraps { .. } => RouteShape::IoWire,
+            PatternKind::MacroPins => RouteShape::Stripe,
         };
         let mut built = Built::default();
         let mut def_index: HashMap<String, u32> = HashMap::new();

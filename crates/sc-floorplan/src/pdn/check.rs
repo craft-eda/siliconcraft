@@ -73,9 +73,6 @@ pub struct CheckReport {
     pub unreached: u64,
     /// The first unreached pins as `instance/pin`.
     pub unreached_list: Vec<String>,
-    /// PG pins of placed macros (block masters), not checked: the grid has no macro
-    /// connection pattern.
-    pub macro_pins: u64,
     /// Crossings checked.
     pub crossings: u64,
     /// Of them, those that lack a via of some layer pair.
@@ -429,7 +426,6 @@ struct GridVia {
 #[derive(Default)]
 struct PinCounts {
     pins: u64,
-    macro_pins: u64,
     unreached: u64,
     first: Vec<String>,
 }
@@ -564,14 +560,6 @@ pub fn check_with(snap: &Snapshot, job: &sc_kernel::Job) -> Result<CheckReport, 
                     continue;
                 }
                 let m = libs.master(c);
-                if m.class == MasterClass::Block {
-                    o.macro_pins += m
-                        .pins
-                        .iter()
-                        .filter(|p| matches!(p.use_, PinUse::Power | PinUse::Ground))
-                        .count() as u64;
-                    continue;
-                }
                 if io_rules && (m.class == MasterClass::Pad || m.io.is_some()) {
                     continue;
                 }
@@ -623,7 +611,6 @@ pub fn check_with(snap: &Snapshot, job: &sc_kernel::Job) -> Result<CheckReport, 
         .collect();
     for o in pin_counts {
         rep.pins += o.pins;
-        rep.macro_pins += o.macro_pins;
         rep.unreached += o.unreached;
         let room = LISTED - rep.unreached_list.len();
         rep.unreached_list.extend(o.first.into_iter().take(room));
