@@ -432,6 +432,14 @@ lef = ["sky130_ef_io__gpiov2_pad_wrapped.lef", "sky130_ef_io__analog_pad.lef", "
 cells = ["sky130_ef_io__gpiov2_pad_wrapped", "sky130_ef_io__analog_pad"]
 reason = "the pad cells of sky130_ef_io in place of the generic pad model: the GPIO pad for the input and bidirectional pad types and the analog pad for the analog ones; the pad ring of the chip gets real pad cells with their Liberty arcs"
 
+[[variant.replace.also]]
+path = "designs/opentitan/src/hw/ip/prim_generic/rtl/prim_generic_pad_wrapper.sv"
+sha256 = "091e2485edcfd6643b159d114fa25ef77a5f2cd259dd79ef8aadb273fda565f5"
+
+[[variant.replace.also]]
+path = "designs/opentitan/src/hw/ip/prim/rtl/prim_pad_wrapper_pkg.sv"
+sha256 = "af14a8b1331d9c7d46a7d4b3784768868c113407179a6e4db0db5245e2301de6"
+
 [[variant]]
 id = "vortex.default"
 design = "vortex"

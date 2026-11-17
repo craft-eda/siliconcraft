@@ -268,6 +268,9 @@ pub(crate) fn rtl_bench_job(
         .join(Corpus::RtlBench.logs_dir())
         .join("views")
         .join(id);
+    for r in &replaced {
+        r.check_also(&v.id, &pkg)?;
+    }
     let skip: Vec<&str> = replaced.iter().map(|r| r.module.as_str()).collect();
     let mut views = data.views(runner, v, &job, Kit::Sky130, &dir, &skip)?;
     eprintln!("{} macro views in {}", views.sclibs.len(), dir.display());

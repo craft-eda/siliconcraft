@@ -274,6 +274,10 @@ kit = "sky130"
 module = "prim_pad_wrapper"
 upstream = "designs/opentitan/src/generated/lowrisc_prim_abstract_pad_wrapper_0/prim_pad_wrapper.sv"
 upstream_sha256 = "ce0001a0daefb3fe4640adaaab777d6432a7b46c3374ef6fd25d6da1cdc2e9f9"
+also = [
+  { path = "designs/opentitan/src/hw/ip/prim_generic/rtl/prim_generic_pad_wrapper.sv", sha256 = "091e2485edcfd6643b159d114fa25ef77a5f2cd259dd79ef8aadb273fda565f5" },
+  { path = "designs/opentitan/src/hw/ip/prim/rtl/prim_pad_wrapper_pkg.sv", sha256 = "af14a8b1331d9c7d46a7d4b3784768868c113407179a6e4db0db5245e2301de6" },
+]
 adapter = "adapters/sky130/prim_pad_wrapper.sv"
 liberty = "sky130_ef_io__gpiov2_pad_wrapped_tt_tt_025C_1v80_3v30.lib"
 lef = [

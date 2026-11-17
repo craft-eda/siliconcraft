@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+use sha2::Digest as _;
 
 use super::filelist::{self, FileList};
 
@@ -60,6 +61,10 @@ pub(crate) struct OverlayReplace {
     pub upstream: String,
     /// The SHA-256 of the upstream source the adapter was written against, in hex.
     pub upstream_sha256: String,
+    /// The other sources of the package the adapter copies behaviour or types from, each with the
+    /// SHA-256 it was written against.
+    #[serde(default)]
+    pub also: Vec<SourceHash>,
     /// The adapter, relative to `bench/corpus`.
     pub adapter: String,
     /// The Liberty file of the cells the adapter instantiates, a file name in the I/O cell
@@ -75,6 +80,16 @@ pub(crate) struct OverlayReplace {
     pub reason: String,
 }
 
+/// A source of the package with the SHA-256 that a file of the corpus was written against.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SourceHash {
+    /// The source, relative to the package root.
+    pub path: String,
+    /// Its SHA-256 in hex.
+    pub sha256: String,
+}
+
 /// A replaced module of a variant, as the manifest keeps it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -83,6 +98,9 @@ pub(crate) struct Replace {
     pub module: String,
     pub upstream: String,
     pub upstream_sha256: String,
+    /// The other sources the adapter copies from.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<SourceHash>,
     pub adapter: String,
     pub liberty: String,
     pub lef: Vec<String>,
@@ -91,6 +109,29 @@ pub(crate) struct Replace {
 }
 
 impl Replace {
+    /// Checks the SHA-256 of every source in `also` in the package `pkg`, as the one of the
+    /// upstream source is checked.
+    ///
+    /// # Errors
+    /// A source that cannot be read, or has another hash than the row.
+    pub(crate) fn check_also(&self, variant: &str, pkg: &Path) -> Result<()> {
+        for s in &self.also {
+            let from = filelist::join_clean(pkg, &s.path);
+            let bytes = std::fs::read(&from)
+                .with_context(|| format!("{OVERLAY}: cannot read {}", from.display()))?;
+            let got = filelist::hex(&sha2::Sha256::digest(&bytes));
+            if got != s.sha256 {
+                bail!(
+                    "{OVERLAY}: {variant}: {} has the SHA-256 {got}, the adapter {} was made from {}; compare the adapter with the new source",
+                    s.path,
+                    self.adapter,
+                    s.sha256
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// The row as a replaced source of the file list of the variant `variant`.
     pub(crate) fn source_of(&self, variant: &str) -> filelist::Replace {
         filelist::Replace {
@@ -422,6 +463,25 @@ impl Overlay {
                     "rtl-bench-overlay.toml: {what}: the SHA-256 is not 64 lower case hex digits"
                 );
             }
+            for a in &r.also {
+                if !inside(&a.path) {
+                    bail!(
+                        "rtl-bench-overlay.toml: {what}: the source {} is not a relative path inside the package",
+                        a.path
+                    );
+                }
+                if a.sha256.len() != 64
+                    || !a
+                        .sha256
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                {
+                    bail!(
+                        "rtl-bench-overlay.toml: {what}: the SHA-256 of {} is not 64 lower case hex digits",
+                        a.path
+                    );
+                }
+            }
             if r.lef.is_empty() {
                 bail!("rtl-bench-overlay.toml: {what} lists no LEF file");
             }
@@ -565,6 +625,7 @@ impl Overlay {
                 module: r.module.clone(),
                 upstream: r.upstream.clone(),
                 upstream_sha256: r.upstream_sha256.clone(),
+                also: r.also.clone(),
                 adapter: r.adapter.clone(),
                 liberty: r.liberty.clone(),
                 lef: r.lef.clone(),
@@ -1373,6 +1434,51 @@ mod tests {
          upstream_sha256 = \"ce0001a0daefb3fe4640adaaab777d6432a7b46c3374ef6fd25d6da1cdc2e9f9\"\n\
          adapter = \"adapters/sky130/m.sv\"\nliberty = \"pad.lib\"\nlef = [\"pad.lef\"]\n\
          cells = [\"pad\"]\nreason = \"the pad cells\"\n";
+
+    #[test]
+    fn the_other_sources_of_a_replace_row_are_hashed_like_the_upstream_source() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("pkg.sv"), "package p; endpackage\n").unwrap();
+        let good = hex_of(b"package p; endpackage\n");
+        // The key goes in the row: an inline array of tables.
+        let text = REPLACE_ROW.replace(
+            "cells = [\"pad\"]",
+            &format!("also = [{{ path = \"pkg.sv\", sha256 = \"{good}\" }}]\ncells = [\"pad\"]"),
+        );
+        let o = Overlay::parse(&text).unwrap();
+        let mut vs = vec![variant("a.v")];
+        o.apply(&mut vs).unwrap();
+        let r = vs[0].replacements_for("sky130")[0];
+        assert_eq!(r.also.len(), 1);
+        r.check_also("a.v", dir.path()).unwrap();
+        // Another source: the drift message names the file, both hashes and the adapter.
+        std::fs::write(dir.path().join("pkg.sv"), "package p; // new\n").unwrap();
+        let e = r.check_also("a.v", dir.path()).unwrap_err().to_string();
+        assert!(
+            e.contains("rtl-bench-overlay.toml: a.v: pkg.sv has the SHA-256 ")
+                && e.contains(&format!(
+                    "the adapter adapters/sky130/m.sv was made from {good}; compare the adapter with the new source"
+                )),
+            "{e}"
+        );
+        // A hash that is no hex, and a path outside the package.
+        let bad = text.replace(&good, "xyz");
+        let e = Overlay::parse(&bad).unwrap_err().to_string();
+        assert!(
+            e.contains("the SHA-256 of pkg.sv is not 64 lower case hex digits"),
+            "{e}"
+        );
+        let out = text.replace("path = \"pkg.sv\"", "path = \"../pkg.sv\"");
+        let e = Overlay::parse(&out).unwrap_err().to_string();
+        assert!(
+            e.contains("the source ../pkg.sv is not a relative path inside the package"),
+            "{e}"
+        );
+    }
+
+    fn hex_of(b: &[u8]) -> String {
+        filelist::hex(&sha2::Sha256::digest(b))
+    }
 
     #[test]
     fn a_replace_row_is_applied_for_its_kit_only() {
