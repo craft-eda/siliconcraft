@@ -218,11 +218,13 @@ export default defineConfig({
                 "design/floorplan",
                 "design/floorplan/floorplan-init",
                 "design/floorplan/pin-rules",
+                "design/floorplan/pad-adapters",
                 "design/floorplan/pin-assignment",
                 "design/floorplan/routing-tracks",
                 "design/floorplan/power-grid",
                 "design/floorplan/macro-placement",
                 "design/floorplan/automatic-macro-placement",
+                "design/floorplan/chip-floorplan",
               ],
             },
             {
