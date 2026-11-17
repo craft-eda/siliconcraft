@@ -7160,7 +7160,7 @@ mod queue_tests {
 
     #[test]
     fn a_net_that_is_no_member_blocks_every_net_and_a_member_does_not() {
-        use super::super::graph::{FIXED, HELD, MANY};
+        use super::super::graph::{BLOCKED, FIXED, HELD, MANY, OBSTRUCT};
         let tech = Arc::new(tech());
         let xs = [0, 2000, 4000];
         let ys = [0, 1200];
@@ -7223,7 +7223,7 @@ mod queue_tests {
         let some = marks(Some(&[1]));
         assert!(some.contains(&1) && some.contains(&HELD) && !some.contains(&2));
         assert!(!some.contains(&MANY) && !some.contains(&FIXED));
-        // A blockage is no net: it is FIXED whether or not a movable list is given.
+        // A blockage is no net: it is OBSTRUCT whether or not a movable list is given.
         let block = Shape {
             layer: 0,
             owner: Owner::Blockage(0),
@@ -7234,10 +7234,10 @@ mod queue_tests {
         with.push(block);
         for movable in [None, Some(&[1u32][..])] {
             let m = marks_of(with.clone(), movable);
-            assert!(m.contains(&FIXED), "{movable:?}");
+            assert!(m.contains(&OBSTRUCT), "{movable:?}");
             assert!(!m.contains(&MANY), "{movable:?}");
         }
-        // A blockage on the metal of a net: the site is FIXED, not that net and not MANY.
+        // A blockage on the metal of a net: the site is BLOCKED, not that net and not MANY.
         let over = vec![
             on(1, rect(300, 500, 700, 600)),
             Shape {
@@ -7249,7 +7249,7 @@ mod queue_tests {
         ];
         for movable in [None, Some(&[1u32][..])] {
             let m = marks_of(over.clone(), movable);
-            assert!(m.contains(&FIXED), "{movable:?}");
+            assert!(m.contains(&BLOCKED), "{movable:?}");
             assert!(!m.contains(&1) && !m.contains(&MANY), "{movable:?}");
         }
     }
@@ -7285,6 +7285,9 @@ mod queue_tests {
         // Supply wiring of net 9: blocked, whatever the other prices say.
         let supply = across_block(Owner::Net(9), Class::Special);
         assert!(!crosses_block(&supply), "{:?}", supply.after[0]);
+        // An obstruction is blocked as well, and no price of a short opens it.
+        let wall = across_block(Owner::Blockage(0), Class::Fixed);
+        assert!(!crosses_block(&wall), "{:?}", wall.after[0]);
         assert!(
             supply.after[0].1.len() >= 2,
             "the way over the rail is by vias on the next layer"
@@ -7293,7 +7296,7 @@ mod queue_tests {
 
     #[test]
     fn a_pin_of_a_net_is_marked_as_a_pin_and_supply_wiring_as_supply() {
-        use super::super::graph::{BLOCKED, FIXED, pin_mark, supply_mark};
+        use super::super::graph::{BLOCKED, FIXED, OBSTRUCT, pin_mark, supply_mark};
         let tech = Arc::new(tech());
         let xs = [0, 2000, 4000];
         let ys = [0, 1200];
@@ -7356,6 +7359,37 @@ mod queue_tests {
         // A pin of a net that is not a member is a fixed shape for the members.
         let m = marks_of(shapes.clone(), Some(&[1]));
         assert!(m.contains(&FIXED) && !m.contains(&pin_mark(3)));
+        // A supply via only costs the fixed price: no block, free for its own net.
+        let via = vec![on(9, rect(300, 500, 700, 600), Class::SpecialVia)];
+        let m = marks_of(via, None);
+        assert!(m.contains(&pin_mark(9)) && !m.contains(&supply_mark(9)));
+        // An obstruction blocks; a pin over it unblocks it, and metal of a net does not.
+        let obs = |net| {
+            let mut v = vec![Shape {
+                layer: 0,
+                owner: Owner::Obstruction(0),
+                rect: rect(300, 500, 700, 600),
+                class: Class::Fixed,
+            }];
+            v.extend(net);
+            v
+        };
+        assert!(marks_of(obs(None), None).contains(&OBSTRUCT));
+        let m = marks_of(
+            obs(Some(on(3, rect(300, 500, 700, 600), Class::Fixed))),
+            None,
+        );
+        assert!(m.contains(&pin_mark(3)) && !m.contains(&OBSTRUCT) && !m.contains(&BLOCKED));
+        let m = marks_of(
+            obs(Some(on(3, rect(300, 500, 700, 600), Class::Routed))),
+            None,
+        );
+        assert!(m.contains(&BLOCKED));
+        // The blocked cost of the reference: 32 x width x 20 once, in units of 1/16 pitch.
+        assert_eq!(
+            super::super::window::block_cost(&kit, 0),
+            32 * 20 * 100 * 16 / 200
+        );
         // A rail over a signal pin is blocked.
         let over = vec![
             on(3, rect(300, 500, 700, 600), Class::Fixed),
@@ -7605,7 +7639,7 @@ mod queue_tests {
         };
         let low = Shape {
             layer: 0,
-            owner: Owner::Blockage(1),
+            owner: Owner::Pin(0, 0),
             rect: rect(1900, 0, 2100, 800),
             class: Class::Fixed,
         };

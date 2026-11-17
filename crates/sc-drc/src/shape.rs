@@ -39,8 +39,11 @@ impl Owner {
 pub enum Class {
     /// Regular wiring: segments and vias of `NETS`.
     Routed,
-    /// Special wiring: segments and vias of `SPECIALNETS`.
+    /// Special wiring: segments of `SPECIALNETS`.
     Special,
+    /// The vias of `SPECIALNETS`: checked as special wiring, and told apart for the router, which
+    /// blocks other nets from a supply segment and only prices a supply via.
+    SpecialVia,
     /// Shapes of cells and the floorplan: pins, I/O pins, obstructions and routing blockages.
     Fixed,
 }

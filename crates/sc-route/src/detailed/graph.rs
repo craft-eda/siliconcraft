@@ -389,8 +389,12 @@ impl Marks {
 }
 
 /// A mark for what no net may cross: supply wiring of another net that meets other metal, or
-/// anything that is blocked and fixed at once.
+/// an obstruction that meets metal of a net.
 pub(super) const BLOCKED: u32 = u32::MAX - 4;
+
+/// A mark for an obstruction or a routing blockage: blocked and fixed. A pin that meets it
+/// unblocks it (the planar edges over a pin are free again in the reference).
+pub(super) const OBSTRUCT: u32 = u32::MAX - 5;
 
 /// Flag on a net id: the mark is a pin of that net, a fixed shape for every other net.
 pub(super) const PIN_FLAG: u32 = 1 << 30;
@@ -402,7 +406,7 @@ const NET_MASK: u32 = SUPPLY_FLAG - 1;
 /// True for a mark of a net, with or without flags (no special value).
 #[inline]
 pub(super) fn is_net_mark(m: u32) -> bool {
-    m < BLOCKED
+    m < OBSTRUCT
 }
 
 /// The net of a net mark: its flags removed.
@@ -429,13 +433,15 @@ pub(super) fn supply_mark(net: u32) -> u32 {
     net | SUPPLY_FLAG
 }
 
-/// True when `m` blocks every net but its own: supply wiring of a net, or `BLOCKED`.
+/// True when `m` blocks every net but its own: supply wiring of a net, an obstruction or
+/// `BLOCKED`.
 #[inline]
 pub(super) fn is_block(m: u32) -> bool {
-    m == BLOCKED || (is_net_mark(m) && m & SUPPLY_FLAG != 0)
+    m == BLOCKED || m == OBSTRUCT || (is_net_mark(m) && m & SUPPLY_FLAG != 0)
 }
 
-/// True when `m` is a fixed shape for every net but its own: `FIXED` or a pin of a net.
+/// True when `m` is a fixed shape that does not block, for every net but its own: `FIXED` or a
+/// pin of a net.
 #[inline]
 pub(super) fn is_fixed(m: u32) -> bool {
     m == FIXED || (is_net_mark(m) && m & PIN_FLAG != 0 && m & SUPPLY_FLAG == 0)
@@ -443,10 +449,15 @@ pub(super) fn is_fixed(m: u32) -> bool {
 
 #[inline]
 fn add(m: &mut u32, owner: u32) {
+    let pin_or_fixed = |x: u32| is_fixed(x);
     *m = if *m == EMPTY || *m == owner {
         owner
     } else if is_net_mark(*m) && is_net_mark(owner) && net_of(*m) == net_of(owner) {
         *m | owner
+    } else if *m == OBSTRUCT && pin_or_fixed(owner) {
+        owner
+    } else if owner == OBSTRUCT && pin_or_fixed(*m) {
+        *m
     } else if is_block(*m) || is_block(owner) {
         BLOCKED
     } else if *m == FIXED || owner == FIXED {
@@ -454,6 +465,16 @@ fn add(m: &mut u32, owner: u32) {
     } else {
         MANY
     };
+}
+
+/// The mark of the owners `owners` added in order, for the tests.
+#[cfg(test)]
+pub(super) fn add_for_test(owners: &[u32]) -> u32 {
+    let mut m = EMPTY;
+    for &o in owners {
+        add(&mut m, o);
+    }
+    m
 }
 
 /// The graph of one window, the same for all its nets.

@@ -202,7 +202,7 @@ pub fn shapes_where(
         let Some(list) = shapes_of(r) else { return };
         let (at, o) = (*w.at.get(r), *w.orient.get(r));
         let class = if *w.kind.get(r) == RouteKind::Special {
-            Class::Special
+            Class::SpecialVia
         } else {
             Class::Routed
         };

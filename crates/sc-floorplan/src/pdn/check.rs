@@ -860,7 +860,7 @@ pub fn check_with(snap: &Snapshot, job: &sc_kernel::Job) -> Result<CheckReport, 
     let keep = |x: &sc_drc::Shape| -> bool {
         use sc_drc::{Class, Owner};
         match (x.class, x.owner) {
-            (Class::Special, Owner::Net(n)) => is_supply(NetId::new(n)),
+            (Class::Special | Class::SpecialVia, Owner::Net(n)) => is_supply(NetId::new(n)),
             (Class::Fixed, Owner::Net(n)) => routing(x.layer) && is_supply(NetId::new(n)),
             (
                 Class::Fixed,

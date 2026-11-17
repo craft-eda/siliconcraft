@@ -38,8 +38,8 @@ use sc_drc::{Class, Engine, Owner, Rule, Scope, Shape, Store};
 use super::counters::Counters;
 use super::graph::{
     CLS_DOWN, CLS_HI, CLS_LO, CLS_START, CLS_UP, EMPTY, END_DOWN, END_UP, END_WIRE, FIXED, HELD,
-    Kit, LayerUse, MANY, NONE, WindowGraph, gap_strip, gap_violates, is_block, is_fixed, is_own,
-    pin_mark, supply_mark,
+    Kit, LayerUse, MANY, NONE, OBSTRUCT, WindowGraph, gap_strip, gap_violates, is_block, is_fixed,
+    is_own, pin_mark, supply_mark,
 };
 use super::prep::{Crossing, Piece, Window};
 use super::{DetailedInput, DetailedOptions, RoutedVia, RoutedWire, Terminal};
@@ -58,10 +58,17 @@ const FULL_AIMS: usize = 8;
 /// times the price of a conflict with the metal of a net.
 pub(super) const FIXED_ONE: u64 = 64;
 
-/// The factor of a conflict with supply wiring of another net on the routed price: the blocked
-/// cost of the reference, 32 times 20 (`BLOCKCOST`), so that no path crosses it while another
-/// exists.
-pub(super) const BLOCK_FACTOR: u64 = 32 * 20;
+/// The blocked cost of the reference: `BLOCKCOST` (32) times the minimum width of the layer
+/// times 20, once for an edge that is blocked, whatever its length (`drt-global.h`,
+/// `FlexGridGraph_maze.cpp`).
+pub(super) const BLOCK_COST: u64 = 32 * 20;
+
+/// The cost of a blocked edge on layer `l`, in cost units (16 to a pitch).
+pub(super) fn block_cost(kit: &Kit<'_>, l: usize) -> u64 {
+    let w = u64::try_from(kit.layers[l].width).unwrap_or(0);
+    let pitch = u64::try_from(kit.pitch.max(1)).unwrap_or(1);
+    BLOCK_COST * w * 16 / pitch
+}
 
 /// The prices of a search, in cost units.
 #[derive(Clone, Copy, Debug)]
@@ -973,8 +980,8 @@ impl NetView<'_> {
     }
 
     #[inline]
-    fn conflict(&self, m: u32, price: u64) -> u64 {
-        fixed_cost(m, self.me, price, self.prices.fixed)
+    fn conflict(&self, m: u32, price: u64, block: u64) -> u64 {
+        fixed_cost(m, self.me, price, self.prices.fixed, block)
     }
 
     /// What the marks and the markers at a site add to a step of base cost `base` (its length, or
@@ -982,28 +989,34 @@ impl NetView<'_> {
     /// flags (the metal of a net, a shape that is no net, a marker); in the first pass the flat
     /// prices of the short and the spacing mark and of the marker.
     #[inline]
-    fn site(&self, base: u64, short: u32, space: u32, marker: u64) -> u64 {
+    fn site(&self, l: usize, base: u64, short: u32, space: u32, marker: u64) -> u64 {
         let p = &self.prices;
         if !p.per_length {
             let m = if marker > 0 { p.marker } else { 0 };
-            return self.conflict(short, p.short) + self.conflict(space, p.space) + m;
+            return self.conflict(short, p.short, block_cost(self.kit, l))
+                + self.conflict(space, p.space, 0)
+                + m;
         }
-        let routed = |m: u32| m != EMPTY && !is_own(m, self.me) && !is_fixed(m) && !is_block(m);
         let own = |m: u32| is_own(m, self.me);
+        let routed = |m: u32| m != EMPTY && !own(m) && !is_fixed(m) && !is_block(m);
+        let shape = |m: u32| !own(m) && (is_fixed(m) || is_block(m));
         let mut mult = 0;
         if routed(short) || routed(space) {
             mult += p.drc;
         }
-        if (is_fixed(short) && !own(short)) || (is_fixed(space) && !own(space)) {
+        if shape(short) || shape(space) {
             mult += p.fixed_mult;
         }
-        if (is_block(short) && !own(short)) || (is_block(space) && !own(space)) {
-            mult += p.drc * BLOCK_FACTOR;
-        }
+        // A blocked edge pays the blocked cost once, whatever its length.
+        let block = if is_block(short) && !own(short) {
+            block_cost(self.kit, l)
+        } else {
+            0
+        };
         if marker > 0 {
             mult += p.marker;
         }
-        base * mult
+        base * mult + block
     }
 
     /// The price of a via site that is forbidden (a planar access point off the tracks): a short,
@@ -1229,6 +1242,7 @@ impl SearchGraph for NetView<'_> {
                         cost += cost * self.prices.outside;
                     }
                     cost += self.site(
+                        l,
                         base,
                         marks.wire_short[mark],
                         marks.wire_space[mark],
@@ -1278,6 +1292,7 @@ impl SearchGraph for NetView<'_> {
                         cost += self.blocked_via();
                     }
                     cost += self.site(
+                        l,
                         self.prices.via,
                         marks.via_short[node],
                         marks.via_space[node],
@@ -1315,6 +1330,7 @@ impl SearchGraph for NetView<'_> {
                         cost += self.blocked_via();
                     }
                     cost += self.site(
+                        l,
                         self.prices.via,
                         marks.via_short[site],
                         marks.via_space[site],
@@ -1358,6 +1374,7 @@ impl SearchGraph for NetView<'_> {
                     cost += cost * self.prices.outside;
                 }
                 cost += self.site(
+                    l,
                     len,
                     wm.short[site],
                     wm.space[site],
@@ -1508,13 +1525,14 @@ fn reads_as_own(m: u32, me: u32) -> bool {
 }
 
 /// The price of a conflict with the mark `m` for net `me`: none for the net's own metal, `fixed`
-/// times `price` (in units of `FIXED_ONE`) for a shape that is no net (`FIXED`), and `price` once
-/// for several nets (`MANY`).
-fn fixed_cost(m: u32, me: u32, price: u64, fixed: u64) -> u64 {
+/// times `price` (in units of `FIXED_ONE`) for a shape that is no net (a pin of another net, an
+/// obstruction), `price` once for the metal of a net or of several nets, and `block` more for a
+/// mark that blocks (supply wiring of another net, an obstruction) when it is a short mark.
+fn fixed_cost(m: u32, me: u32, price: u64, fixed: u64, block: u64) -> u64 {
     if m == EMPTY || is_own(m, me) {
         0
     } else if is_block(m) {
-        price.max(FIXED_ONE).saturating_mul(BLOCK_FACTOR)
+        price.saturating_mul(fixed) / FIXED_ONE + block
     } else if is_fixed(m) {
         price.saturating_mul(fixed) / FIXED_ONE
     } else {
@@ -1543,8 +1561,10 @@ pub(super) fn mark_engine(
     let mut mark = |p: u32| -> u32 {
         *kinds.entry(p).or_insert_with(|| {
             let poly = &engine.polys[p as usize];
-            let Owner::Net(n) = poly.owner else {
-                return FIXED;
+            let n = match poly.owner {
+                Owner::Net(n) => n,
+                Owner::Obstruction(_) | Owner::Blockage(_) => return OBSTRUCT,
+                _ => return FIXED,
             };
             let class = |c: Class| {
                 poly.shapes
@@ -1553,8 +1573,10 @@ pub(super) fn mark_engine(
             };
             let member = movable.is_none_or(|m| m.binary_search(&n).is_ok());
             if class(Class::Special) {
+                // A supply segment is blocked for every other net.
                 supply_mark(n)
-            } else if class(Class::Fixed) {
+            } else if class(Class::SpecialVia) || class(Class::Fixed) {
+                // A supply via and a pin only cost the fixed shape price.
                 if member { pin_mark(n) } else { FIXED }
             } else if member {
                 n
@@ -3139,11 +3161,12 @@ fn pad_marks(router: &Router<'_>, me: u32, n: u32, own_gap: bool) -> u64 {
     let node = grid.node(i, c) as usize;
     let marks = &g.marks;
     let mut worst = 0;
+    let blk = block_cost(router.kit, l);
     let mut one = |at: usize| {
-        let cost = |m: u32, price: u64| fixed_cost(m, me, price, router.prices.fixed);
+        let cost = |m: u32, price: u64, b: u64| fixed_cost(m, me, price, router.prices.fixed, b);
         worst = worst.max(
-            cost(marks.wire_short[at], router.prices.short)
-                + cost(marks.wire_space[at], router.prices.space),
+            cost(marks.wire_short[at], router.prices.short, blk)
+                + cost(marks.wire_space[at], router.prices.space, 0),
         );
     };
     one(node);
@@ -3151,10 +3174,10 @@ fn pad_marks(router: &Router<'_>, me: u32, n: u32, own_gap: bool) -> u64 {
         one(node - 1);
     }
     // The pad is a via pad at the node: its short, spacing and same-net gap marks.
-    let cost = |m: u32, price: u64| fixed_cost(m, me, price, router.prices.fixed);
+    let cost = |m: u32, price: u64, b: u64| fixed_cost(m, me, price, router.prices.fixed, b);
     worst
-        + cost(marks.via_short[node], router.prices.short)
-        + cost(marks.via_space[node], router.prices.space)
+        + cost(marks.via_short[node], router.prices.short, blk)
+        + cost(marks.via_space[node], router.prices.space, 0)
         + if own_gap && reads_as_own(marks.via_gap[node], me) {
             router.prices.gap
         } else {
@@ -3625,36 +3648,54 @@ mod tests {
         assert!(!reads_as_own(7, 5));
         let (one, ten) = (FIXED_ONE, 10 * FIXED_ONE);
         {
-            use super::{
-                super::graph::{is_block, is_fixed, is_own, pin_mark, supply_mark},
-                BLOCK_FACTOR,
+            use super::super::graph::{
+                BLOCKED, OBSTRUCT, add_for_test, is_block, is_fixed, is_own, pin_mark, supply_mark,
             };
             let (pin, rail) = (pin_mark(3), supply_mark(9));
             assert!(is_fixed(pin) && !is_block(pin) && is_own(pin, 3) && !is_own(pin, 4));
             assert!(is_block(rail) && !is_fixed(rail) && is_own(rail, 9));
-            assert_eq!(fixed_cost(pin, 3, 64, ten), 0, "its own pin");
-            assert_eq!(fixed_cost(pin, 4, 64, ten), 640, "a pin of another net");
-            assert_eq!(fixed_cost(rail, 9, 64, ten), 0, "its own supply");
+            assert!(is_block(OBSTRUCT) && is_block(BLOCKED) && !is_fixed(OBSTRUCT));
+            assert_eq!(fixed_cost(pin, 3, 64, ten, 0), 0, "its own pin");
+            assert_eq!(fixed_cost(pin, 4, 64, ten, 7), 640, "a pin of another net");
+            assert_eq!(fixed_cost(rail, 9, 64, ten, 500), 0, "its own supply");
+            // A blocking mark pays the fixed price and the blocked cost once, as a short mark.
             assert_eq!(
-                fixed_cost(rail, 4, 64, ten),
-                64 * BLOCK_FACTOR,
+                fixed_cost(rail, 4, 64, ten, 500),
+                640 + 500,
                 "the blocked cost"
             );
+            assert_eq!(
+                fixed_cost(rail, 4, 64, ten, 0),
+                640,
+                "a spacing mark of a rail"
+            );
+            assert_eq!(
+                fixed_cost(OBSTRUCT, 4, 64, one, 500),
+                64 + 500,
+                "an obstruction"
+            );
+            // A pin unblocks an obstruction, a net's metal under it does not.
+            assert_eq!(add_for_test(&[OBSTRUCT, pin]), pin);
+            assert_eq!(add_for_test(&[pin, OBSTRUCT]), pin);
+            assert_eq!(add_for_test(&[OBSTRUCT, FIXED]), FIXED);
+            assert_eq!(add_for_test(&[OBSTRUCT, 5]), BLOCKED);
+            assert_eq!(add_for_test(&[rail, 5]), BLOCKED);
+            assert_eq!(add_for_test(&[OBSTRUCT, pin, rail]), BLOCKED);
         }
-        assert_eq!(fixed_cost(HELD, 5, 64, ten), 64, "the routed price");
-        assert_eq!(fixed_cost(EMPTY, 5, 64, ten), 0);
-        assert_eq!(fixed_cost(5, 5, 64, ten), 0, "its own metal is free");
-        assert_eq!(fixed_cost(7, 5, 64, ten), 64, "another net");
-        assert_eq!(fixed_cost(FIXED, 5, 64, ten), 640, "a fixed shape");
-        assert_eq!(fixed_cost(FIXED, 5, 64, one), 64, "the search");
+        assert_eq!(fixed_cost(HELD, 5, 64, ten, 0), 64, "the routed price");
+        assert_eq!(fixed_cost(EMPTY, 5, 64, ten, 0), 0);
+        assert_eq!(fixed_cost(5, 5, 64, ten, 0), 0, "its own metal is free");
+        assert_eq!(fixed_cost(7, 5, 64, ten, 0), 64, "another net");
+        assert_eq!(fixed_cost(FIXED, 5, 64, ten, 0), 640, "a fixed shape");
+        assert_eq!(fixed_cost(FIXED, 5, 64, one, 0), 64, "the search");
         assert_eq!(
-            fixed_cost(FIXED, 5, 64, 3 * FIXED_ONE / 2),
+            fixed_cost(FIXED, 5, 64, 3 * FIXED_ONE / 2, 0),
             96,
             "a ratio of the table that is no whole number"
         );
         for f in [1, 10, 100] {
             assert_eq!(
-                fixed_cost(MANY, 5, 64, f * FIXED_ONE),
+                fixed_cost(MANY, 5, 64, f * FIXED_ONE, 0),
                 64,
                 "two nets cost once at {f}"
             );
