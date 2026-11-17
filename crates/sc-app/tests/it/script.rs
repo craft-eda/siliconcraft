@@ -40,13 +40,14 @@ impl<F: FnMut(&mut Script<'_>) -> Result<(), ScriptError>> FrontEnd for Rust<F> 
         }
     }
 
-    fn run(&mut self, run: &mut ScriptRun) -> Result<(), ScriptError> {
+    fn run(&mut self, mut run: ScriptRun) -> (ScriptRun, Result<(), ScriptError>) {
         let mut s = Script {
-            run,
+            run: &mut run,
             procs: Vec::new(),
             next: 0,
         };
-        (self.0)(&mut s)
+        let result = (self.0)(&mut s);
+        (run, result)
     }
 }
 
@@ -746,6 +747,38 @@ fn a_cancel_stops_a_script_that_catches_every_error() {
     assert_eq!(span(&e), Some(("flow.test".to_owned(), 40, 45)));
     assert_eq!(caught, 0);
     assert_eq!(r.report.steps.len(), 3);
+}
+
+#[test]
+fn check_cancel_sees_a_cancel_without_a_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let cancel = CancelHandle::default();
+    let mut spins = 0u32;
+    let r = execute_script(
+        registry(),
+        invocation(dir.path(), None),
+        &mut Rust(|s: &mut Script<'_>| {
+            // A loop of the language that calls no command.
+            loop {
+                let at = s.at();
+                s.run.check_cancel(Some(&at))?;
+                spins += 1;
+                if spins == 5 {
+                    cancel.request();
+                }
+            }
+        }),
+        Vec::new(),
+        Vec::new(),
+        cancel.clone(),
+    )
+    .unwrap();
+    let e = r.error.unwrap();
+    assert_eq!(e.code(), "APP1317");
+    assert!(e.fatal());
+    assert_eq!(span(&e), Some(("flow.test".to_owned(), 60, 65)));
+    assert_eq!(spins, 5);
+    assert!(r.report.steps.is_empty());
 }
 
 #[test]

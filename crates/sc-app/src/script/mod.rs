@@ -262,11 +262,10 @@ pub trait FrontEnd {
     /// The name and the version of the front end.
     fn info(&self) -> FrontEndInfo;
 
-    /// Evaluates the script of `run` ([`ScriptRun::text`]).
-    ///
-    /// # Errors
-    /// The error that ended the script.
-    fn run(&mut self, run: &mut ScriptRun) -> Result<(), ScriptError>;
+    /// Evaluates the script of `run` ([`ScriptRun::text`]) and gives the run back with the
+    /// error that ended the script, if one did. The run is passed by value, so an interpreter
+    /// that owns its context (such as the Tcl one) can hold it while the script runs.
+    fn run(&mut self, run: ScriptRun) -> (ScriptRun, Result<(), ScriptError>);
 }
 
 /// One file of `script.json`.
@@ -512,9 +511,8 @@ impl ScriptRun {
         }
     }
 
-    /// Refuses a call after a cancel (`APP1317`), and counts one call against the call
-    /// limit.
-    fn count(&mut self, at: Option<&Location>) -> Result<(), ScriptError> {
+    /// The cancel error `APP1317` at `at` if the run was cancelled.
+    fn cancel_error(&self, at: Option<&Location>) -> Result<(), ScriptError> {
         if self.cancel.requested() {
             return Err(ScriptError::new(
                 Diagnostic::new(
@@ -524,6 +522,22 @@ impl ScriptRun {
                 at,
             ));
         }
+        Ok(())
+    }
+
+    /// Checks whether the run was cancelled, for a front end that evaluates the script
+    /// between calls (a loop that calls no command). Counts no call.
+    ///
+    /// # Errors
+    /// `APP1317` if the run was cancelled. The error is fatal.
+    pub fn check_cancel(&self, at: Option<&Position>) -> Result<(), ScriptError> {
+        self.cancel_error(at.map(Position::location).as_ref())
+    }
+
+    /// Refuses a call after a cancel (`APP1317`), and counts one call against the call
+    /// limit.
+    fn count(&mut self, at: Option<&Location>) -> Result<(), ScriptError> {
+        self.cancel_error(at)?;
         self.calls = self.calls.saturating_add(1);
         if self.calls > self.limits.max_calls {
             return Err(ScriptError::new(
@@ -839,7 +853,7 @@ pub fn execute_script(
     live: Vec<Arc<dyn StreamListener>>,
     cancel: CancelHandle,
 ) -> Result<ScriptReport, Diagnostic> {
-    let (mut run, _writer) = ScriptRun::open(reg, inv, front_end.info(), extra, live, cancel)?;
-    let result = front_end.run(&mut run);
+    let (run, _writer) = ScriptRun::open(reg, inv, front_end.info(), extra, live, cancel)?;
+    let (run, result) = front_end.run(run);
     run.finish(result)
 }

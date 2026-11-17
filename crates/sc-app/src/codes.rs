@@ -303,6 +303,16 @@ pub const SCRIPT_CHECKPOINT_NAME: Code = Code::error("APP1315");
 pub const SCRIPT_PRINT: Code = Code::note("APP1316");
 /// A script call after the run was cancelled.
 pub const SCRIPT_CANCELLED: Code = Code::error("APP1317");
+/// A Tcl flow script uses a Tcl command that flow scripts do not support.
+pub const SCRIPT_TCL_UNSUPPORTED: Code = Code::error("APP1318");
+/// A Tcl flow script nests commands deeper than the recursion limit.
+pub const SCRIPT_TCL_DEPTH: Code = Code::error("APP1319");
+/// A Tcl flow script ended with a Tcl error that is not the error of a call.
+pub const SCRIPT_TCL_ERROR: Code = Code::error("APP1320");
+/// A script call passes an integer outside the range of a script integer.
+pub const SCRIPT_ARG_RANGE: Code = Code::error("APP1321");
+/// A word of a command call in a Tcl flow script is not an option.
+pub const SCRIPT_TCL_WORD: Code = Code::error("APP1322");
 
 /// The run directory is in use.
 pub(crate) const RUN_DIR_IN_USE: Code = Code::error("APP0501");
@@ -1259,6 +1269,31 @@ pub const CODES: &[CodeInfo] = &[
         code: SCRIPT_CANCELLED,
         summary: "a script call after the run was cancelled",
         explanation: "The run of a flow script was cancelled (for example with Ctrl-C), so the core refuses every later call with this error. It ends the script: the error is fatal (`ScriptError::fatal`), and a front end does not let the script catch it. Severity: error.",
+    },
+    CodeInfo {
+        code: SCRIPT_TCL_UNSUPPORTED,
+        summary: "a Tcl command that flow scripts do not support",
+        explanation: "A Tcl flow script used a command of the Tcl 8.6 command list that flow scripts leave out: a host service (files, processes, sockets, channels, the clock, the event loop, loading, packages, child interpreters) or a command the interpreter does not have. The message names the command; the Tcl coverage page lists every command. Severity: error.",
+    },
+    CodeInfo {
+        code: SCRIPT_TCL_DEPTH,
+        summary: "a Tcl flow script nests too deep",
+        explanation: "A Tcl flow script nested commands (procedure calls, bodies and command substitutions) deeper than the recursion limit of the Tcl front end, which the message names. The error ends the script: `catch` and `try` do not stop it. Severity: error.",
+    },
+    CodeInfo {
+        code: SCRIPT_TCL_ERROR,
+        summary: "a Tcl flow script ended with a Tcl error",
+        explanation: "A Tcl flow script ended with a Tcl error that no call raised: `error` or `throw` in the script, a syntax error, a wrong number of arguments or a bad value of a Tcl command. The message is the Tcl message; the payload holds the Tcl stack (`errorInfo`) and the error code. Severity: error.",
+    },
+    CodeInfo {
+        code: SCRIPT_ARG_RANGE,
+        summary: "a script integer argument out of range",
+        explanation: "A script call passes an integer to a parameter, and the integer is outside -2^63 to 2^63 - 1, the range of a script integer. The message names the parameter and the command. Severity: error.",
+    },
+    CodeInfo {
+        code: SCRIPT_TCL_WORD,
+        summary: "a word of a Tcl command call is not an option",
+        explanation: "A call of a registry command in a Tcl flow script takes only options: `-name value`, or a bare `-name` for a bool that is true. The message names the word that is not an option and the command. Severity: error.",
     },
     CodeInfo {
         code: SCRIPT_PRINT,
