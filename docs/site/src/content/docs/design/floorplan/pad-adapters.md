@@ -17,7 +17,7 @@ The adapter is `bench/corpus/adapters/sky130/prim_pad_wrapper.sv`, for the `prim
 | `InputStd` | 5 | `sky130_ef_io__gpiov2_pad_wrapped`, output never enabled |
 | `AnalogIn0`, `AnalogIn1` | 1 and 1 | `sky130_ef_io__analog_pad` |
 
-The library has one digital pad, so the voltage tolerant and open drain pad types use it too. The analog pad has no data pin: the analog consumer is wired to the pad net by the chip, as upstream, and the digital outputs of the adapter are 0. Any other pad type is an elaboration error. The supplies are no ports of the adapter; the I/O ring connects them by abutment.
+The library has one digital pad, so the voltage tolerant pad types use it too; the open drain types use its open drain drive mode. The analog pad has no data pin: the analog consumer is wired to the pad net by the chip, as upstream, and the digital outputs of the adapter are 0. Any other pad type is an elaboration error. The supplies are no ports of the adapter; the I/O ring connects them by abutment.
 
 ## Control of the digital pad
 
@@ -25,6 +25,7 @@ The pad has three drive mode bits and separate input disable and output enable p
 
 | State | `OE_N` | `OUT` | `DM` |
 |---|---|---|---|
+| driving, `od_en` | 0 | output data | 100, open drain |
 | driving, `drive_strength[0]` 1 | 0 | output data | 110, push-pull |
 | driving, `drive_strength[0]` 0 | 0 | output data | 111, the two 5 kOhm drivers |
 | not driving, `pull_en` | 0 | `pull_select` | 111 |
@@ -48,7 +49,7 @@ The wrapper has no signal for these inputs, so they take the value of a pad in n
 
 The pad is on and not held.
 
-The pad cannot honour `slew_rate`, `schmitt_en`, `keep_en`, `od_en` and `drive_strength[3:1]`, so the adapter does not read them; a comment in the adapter lists them. `virt_od_en` is honoured in logic, as in the generic model. The scan inputs and the power sequencing inputs are unused, as in the generic model.
+The pad cannot honour `slew_rate`, `schmitt_en`, `keep_en` and `drive_strength[3:1]`, so the adapter does not read them; a comment in the adapter lists them. `od_en` of a driving pad selects the open drain mode of the cell. `virt_od_en` is honoured in logic, as in the generic model. The scan inputs and the power sequencing inputs are unused, as in the generic model.
 
 ## Binding the cells
 
@@ -66,4 +67,4 @@ Unit tests of the table (every error, every unknown or missing key, the kit that
 
 ## What would change it
 
-A kit with a pad that has a pull, a tolerant or an open drain mode of its own would use it for the pad types that share the one digital pad here. An equivalence check of an adapter against the generic wrapper would need a model of the pad in the checker. A cell that the frontend can instantiate with bus and bidirectional pins directly would make the declarations of the cells unnecessary.
+A kit with a pad that has a pull or a tolerant mode of its own would use it for the pad types that share the one digital pad here. An equivalence check of an adapter against the generic wrapper would need a model of the pad in the checker. A cell that the frontend can instantiate with bus and bidirectional pins directly would make the declarations of the cells unnecessary.

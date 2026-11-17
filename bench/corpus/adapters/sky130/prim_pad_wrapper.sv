@@ -21,8 +21,9 @@
 //
 // Control of the digital pad (SkyWater sky130_fd_io user guide, Table 102, drive modes DM):
 //   driving (the output enable of the pad, after the virtual open drain):
-//     OE_N = 0, OUT = data, DM = 110 (strong push-pull) for `drive_strength[0]` = 1,
-//     DM = 111 (the 5 kOhm drivers, the weak one) for `drive_strength[0]` = 0.
+//     OE_N = 0, OUT = data, DM = 100 (open drain) for `od_en` = 1, else DM = 110 (strong
+//     push-pull) for `drive_strength[0]` = 1, DM = 111 (the 5 kOhm drivers, the weak one) for
+//     `drive_strength[0]` = 0.
 //   not driving, `pull_en` = 1:
 //     OE_N = 0, OUT = `pull_select`, DM = 111: the 5 kOhm driver of the pull direction. The pad
 //     has no pull while its output is tri-stated, so a pull is a resistive drive.
@@ -53,11 +54,12 @@
 //   slew_rate   (the cell has one edge rate bit, SLOW, which stays at its default),
 //   schmitt_en  (the cell has no switchable hysteresis, only the two threshold sets),
 //   keep_en     (the cell has no bus keeper),
-//   od_en       (the open drain modes of the cell are not selected: `virt_od_en` gives the open
-//                drain behaviour of the generic pad in logic, and so does this module),
+//   od_en with the output off or on an input pad (the open drain mode applies to a driver; `od_en` of
+//                a driving pad is DM = 100 above, and `virt_od_en` gives the open drain behaviour
+//                of the generic pad in logic, as in this module too),
 //   drive_strength[3:1] (as in the generic pad; the cell has two usable strengths).
 // The pad types BidirTol, BidirOd and DualBidirTol are the same cell as BidirStd: the library has
-// no voltage tolerant or dedicated open drain pad.
+// no voltage tolerant pad; the open drain mode of the cell serves the open drain pad types.
 //
 // `scanmode_i`, `clk_scan_i`, `pok_i` and `ScanRole` are not used, as in the generic pad.
 
@@ -110,7 +112,7 @@ module prim_pad_wrapper
     assign pad_oe_n = ~(oe | attr_i.pull_en);
     always_comb begin
       if (oe) begin
-        pad_dm = attr_i.drive_strength[0] ? 3'b110 : 3'b111;
+        pad_dm = attr_i.od_en ? 3'b100 : (attr_i.drive_strength[0] ? 3'b110 : 3'b111);
       end else begin
         pad_dm = attr_i.pull_en ? 3'b111 : 3'b001;
       end
