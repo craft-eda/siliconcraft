@@ -29,6 +29,9 @@ pub const RCX0121: Code = Code::note("RCX0121");
 /// The tables of a density model other than 0 are skipped.
 pub const RCX0122: Code = Code::note("RCX0122");
 
+/// A table with the metal, context and width of an earlier table.
+pub const RCX0123: Code = Code::note("RCX0123");
+
 /// The codes of this crate, with their explanations.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -124,5 +127,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The file has tables for a density model other than 0. OpenRCX reads \
                       one model per corner and the extractor uses model 0 only, so the \
                       tables of the other models are checked and dropped. Severity: note.",
+    },
+    CodeInfo {
+        code: RCX0123,
+        summary: "rules table repeated",
+        explanation: "A table has the same metal, context and width as an earlier one. The \
+                      table is read, but the lookup uses the first. Severity: note.",
     },
 ];

@@ -20,14 +20,14 @@
 //! [`Row`]). A row count or an entry count is a hint: the reader takes the rows and widths it
 //! finds and allocates by what it has read, never by a count of the file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::coverage::{Support, times};
 use sc_api::diag::{Code, Diagnostic, Location};
 
 use crate::codes::{
     RCX0101, RCX0102, RCX0103, RCX0104, RCX0105, RCX0106, RCX0107, RCX0108, RCX0109, RCX0110,
-    RCX0120, RCX0121, RCX0122,
+    RCX0120, RCX0121, RCX0122, RCX0123,
 };
 use crate::constructs::find;
 use crate::model::{Context, Row, Rules, SectionCounts, Table};
@@ -87,6 +87,7 @@ struct Reader<'a> {
     section: Option<Section>,
     sub: Option<(u8, Context)>,
     block: Option<Block>,
+    seen: BTreeSet<(u8, Context, u64)>,
 }
 
 /// One line: its number and byte span.
@@ -171,6 +172,17 @@ impl Reader<'_> {
                 &format!(
                     "the table of metal {metal} {} has no rows",
                     context_name(ctx)
+                ),
+            );
+        }
+        if !self.skip && !self.seen.insert((metal, ctx, (b.width + 0.0).to_bits())) {
+            self.note(
+                RCX0123,
+                l,
+                &format!(
+                    "the table of metal {metal} {} of width {} repeats an earlier one; the lookup uses the first",
+                    context_name(ctx),
+                    b.width
                 ),
             );
         }
@@ -536,6 +548,7 @@ pub fn read(data: &[u8], file: &str) -> Result<(Rules, Vec<Diagnostic>), Vec<Dia
         section: None,
         sub: None,
         block: None,
+        seen: BTreeSet::new(),
     };
     let mut offset = 0usize;
     let mut last = Line {

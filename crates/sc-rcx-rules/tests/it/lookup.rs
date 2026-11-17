@@ -166,3 +166,32 @@ fn indexed_lookup_equals_the_scan_on_the_sky130hd_file() {
     }
     assert!(some > 1000, "{some}");
 }
+
+#[test]
+fn equal_widths_take_the_first_table_and_note() {
+    let text = format!(
+        "{HEAD}Metal 2 OVER\nWIDTH Table 2 entries: 0.14 0.14\n\nMetal 2 OVER 0\n\
+         DIST count 1 width 0.14\n0.14 1e-4 2e-5 0.5\nEND DIST\n\
+         DIST count 1 width 0.14\n0.14 9e-4 2e-5 0.5\nEND DIST\nEND DensityModel 0\n"
+    );
+    let (r, notes) = ok(&text);
+    assert_eq!(r.tables.len(), 2);
+    assert_eq!(
+        r.lookup(2, OVER0, 0.14, 0.14).unwrap().coupling,
+        1e-4 * 1000.0
+    );
+    assert_eq!(
+        r.lookup(2, OVER0, 1.0, 0.14).unwrap().coupling,
+        1e-4 * 1000.0
+    );
+    let n = notes
+        .iter()
+        .find(|n| n.code().as_str() == "RCX0123")
+        .unwrap();
+    assert!(n.message.starts_with("line 19:"), "{}", n.message);
+    assert!(
+        n.message.contains("metal 2 OVER 0 of width 0.14"),
+        "{}",
+        n.message
+    );
+}
