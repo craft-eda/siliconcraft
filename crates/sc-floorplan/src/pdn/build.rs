@@ -343,8 +343,7 @@ fn spacing_for(libs: &LibSet, layer: usize, w: Dbu, other: Dbu) -> Dbu {
         }
         SpacingTable::TwoWidths { rows } => rows
             .iter()
-            .filter(|x| x.width <= wide)
-            .next_back()
+            .rfind(|x| x.width <= wide)
             .or(rows.first())
             .and_then(|x| x.spacing.iter().copied().max())
             .unwrap_or(0),
