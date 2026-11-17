@@ -22,18 +22,14 @@
 //! - Units are fixed: time `PS`, capacitance `FF`, resistance `KOHM`. Time is not used by
 //!   the parasitics.
 //!
-//! There is no SPEF reader because the standard is not held. The round-trip guarantee is
-//! checked against `OpenSTA` (`cargo xtask bench spef-roundtrip`), not against a reader here.
-//!
 //! Names are escaped like `addEscChar`: every character that is not an ASCII letter, digit,
 //! `_`, `\` or `/` gets a backslash before it, unless the previous character is a backslash.
 //! `[` and `]` are escaped in instance and net names only; the bit of a bus bit net is
 //! written as an unescaped `[bit]` after the escaped bus name, so a bit of a bus whose name has
-//! brackets reads back as that bit (our rule, checked by the `OpenSTA` round trip). A name
-//! that is empty, has a control
-//! character or a character outside ASCII, or ends in a backslash cannot be written
-//! (`SPF0001`). A value that is not finite is `SPF0002`. The total of `*D_NET` is the sum of all capacitors, ground and coupling. Nothing is written when either
-//! occurs.
+//! brackets reads back as that bit (our rule). A name that is empty, has a control character
+//! or a character outside ASCII, or ends in a backslash cannot be written (`SPF0001`). A value
+//! that is not finite is `SPF0002`. The total of `*D_NET` is the sum of all capacitors, ground
+//! and coupling. Nothing is written when any check fails.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -41,9 +37,8 @@ use std::io::Write;
 
 use sc_api::diag::Diagnostic;
 
-use crate::codes::{SPF0001, SPF0002, SPF0003, SPF0004, SPF0005, SPF0006, SPF0007};
-pub use crate::model::{SpefCap, SpefDir, SpefHeader};
-use crate::model::{SpefConn, SpefNet, SpefNode};
+use crate::codes::{SPF0001, SPF0002, SPF0003, SPF0004, SPF0005, SPF0006, SPF0007, SPF0008};
+use crate::model::{SpefConn, SpefHeader, SpefNet, SpefNode, SpefPartner};
 
 /// The constructs the writer emits, as (kind, keyword).
 pub const WRITTEN: &[(&str, &str)] = &[
@@ -84,8 +79,13 @@ fn bad_name(what: &str, name: &str, why: &str) -> Diagnostic {
 /// The written text of the name of `net`: the escaped name, with its brackets escaped, and the
 /// bit of a bus bit as an unescaped `[bit]`.
 fn net_text(net: &SpefNet) -> Result<String, Diagnostic> {
-    let base = escape("net", &net.name, true)?;
-    Ok(match net.bit {
+    net_text_of(&net.name, net.bit)
+}
+
+/// [`net_text`] of a net given by its name and bit.
+fn net_text_of(name: &str, bit: Option<i32>) -> Result<String, Diagnostic> {
+    let base = escape("net", name, true)?;
+    Ok(match bit {
         Some(b) => format!("{base}[{b}]"),
         None => base,
     })
@@ -166,8 +166,8 @@ pub(crate) fn number(what: &str, v: f64, non_negative: bool) -> Result<String, D
     Ok(format!("{}", if v == 0.0 { 0.0 } else { v }))
 }
 
-/// The smallest and largest magnitude of a nonzero value that is written. Our own range, proposed:
-/// no held source gives one; `bench spef-roundtrip` shows `OpenSTA` reads 1e-9 fF and 1e6 kOhm back.
+/// The smallest and largest magnitude of a nonzero value that is written. Our own range: no
+/// held source gives one.
 const MIN_VALUE: f64 = 1e-12;
 const MAX_VALUE: f64 = 1e12;
 
@@ -175,6 +175,8 @@ const MAX_VALUE: f64 = 1e12;
 struct Namer<'a> {
     map: bool,
     insts: BTreeMap<&'a str, usize>,
+    /// The written text of each net name, with the id of the net (counted from 1).
+    nets: BTreeMap<String, usize>,
 }
 
 impl Namer<'_> {
@@ -185,6 +187,22 @@ impl Namer<'_> {
         } else {
             format!("{}:{pin}", escape("instance", inst, true)?)
         })
+    }
+
+    /// The text of a coupling partner. `validate` has checked that its net and instance exist.
+    fn partner(&self, p: &SpefPartner) -> Result<String, Diagnostic> {
+        match p {
+            SpefPartner::Port(p) => escape("port", p, false),
+            SpefPartner::Pin { inst, pin } => self.pin(inst, pin),
+            SpefPartner::Node { net, bit, n } => {
+                let text = net_text_of(net, *bit)?;
+                Ok(if self.map {
+                    format!("*{}:{n}", self.nets[&text])
+                } else {
+                    format!("{text}:{n}")
+                })
+            }
+        }
     }
 
     fn node(&self, net: &SpefNet, net_id: usize, n: &SpefNode) -> Result<String, Diagnostic> {
@@ -228,7 +246,9 @@ fn instance_names(nets: &[SpefNet]) -> BTreeSet<&str> {
         }
         for c in &net.caps {
             names.extend(node_inst(&c.a));
-            names.extend(c.b.as_ref().and_then(node_inst));
+            if let Some(SpefPartner::Pin { inst, .. }) = &c.b {
+                names.insert(inst.as_str());
+            }
         }
         for (a, b, _) in &net.res {
             names.extend(node_inst(a));
@@ -253,6 +273,24 @@ fn validate(nets: &[SpefNet], name_map: bool) -> Result<(), Diagnostic> {
                     i + 1
                 ),
             ));
+        }
+    }
+    for net in nets {
+        for c in &net.caps {
+            if let Some(SpefPartner::Node {
+                net: other, bit, ..
+            }) = &c.b
+                && !seen.contains_key(&net_text_of(other, *bit)?)
+            {
+                return Err(Diagnostic::new(
+                    SPF0008,
+                    format!(
+                        "the coupling partner of a capacitor of the net {:?} is a node of the net \
+                         {other:?}, which is not one of the nets written",
+                        net.name
+                    ),
+                ));
+            }
         }
         let listed = |n: &SpefNode| match n {
             SpefNode::Internal(_) => true,
@@ -320,7 +358,8 @@ const HEADER_REST: &str = "*DATE \"1970-01-01 00:00:00\"\n\
 ///
 /// # Errors
 ///
-/// `SPF0001` to `SPF0006`: a name or a value that cannot be written, a duplicate net name, a node outside the net.
+/// `SPF0001` to `SPF0006` or `SPF0008`: a name or a value that cannot be written, a duplicate
+/// net name, a node outside the net, a coupling partner in an unknown net.
 pub fn write_spef_string(h: &SpefHeader, nets: &[SpefNet]) -> Result<String, Diagnostic> {
     let design = h.design.as_str();
     if design.is_empty()
@@ -353,9 +392,14 @@ pub fn write_spef_string(h: &SpefHeader, nets: &[SpefNet]) -> Result<String, Dia
             let _ = writeln!(s, "*{id} {}", escape("instance", name, true)?);
         }
     }
+    let mut net_ids = BTreeMap::new();
+    for (i, net) in nets.iter().enumerate() {
+        net_ids.insert(net_text(net)?, i + 1);
+    }
     let namer = Namer {
         map: h.name_map,
         insts,
+        nets: net_ids,
     };
 
     if !h.ports.is_empty() {
@@ -421,7 +465,7 @@ fn write_net(
         s.push_str("*CAP\n");
         for (k, c) in net.caps.iter().enumerate() {
             let partner = match &c.b {
-                Some(b) => format!(" {}", namer.node(net, id, b)?),
+                Some(b) => format!(" {}", namer.partner(b)?),
                 None => String::new(),
             };
             let _ = writeln!(
@@ -454,7 +498,7 @@ fn write_net(
 ///
 /// # Errors
 ///
-/// `SPF0001` to `SPF0006` (nothing is written), or `SPF0007` when `out` fails.
+/// `SPF0001` to `SPF0006`, `SPF0008` (nothing is written), or `SPF0007` when `out` fails.
 pub fn write_spef(h: &SpefHeader, nets: &[SpefNet], out: &mut dyn Write) -> Result<(), Diagnostic> {
     let text = write_spef_string(h, nets)?;
     out.write_all(text.as_bytes())

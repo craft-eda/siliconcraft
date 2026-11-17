@@ -75,17 +75,36 @@ pub enum SpefConn {
     },
 }
 
+/// The coupling partner of a capacitor: a node of another net.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SpefPartner {
+    /// A port of the design.
+    Port(String),
+    /// A pin of an instance.
+    Pin {
+        /// The instance name.
+        inst: String,
+        /// The pin name.
+        pin: String,
+    },
+    /// An internal node of another net, `<net>:<n>`.
+    Node {
+        /// The name of the other net; for a bus bit, the name of the bus.
+        net: String,
+        /// The bit of a bus bit net.
+        bit: Option<i32>,
+        /// The number of the internal node.
+        n: u32,
+    },
+}
+
 /// A capacitor of a net in fF.
-///
-/// A coupling partner `b` is a node of another net: a port, or a pin of an instance. An
-/// internal node (`SpefNode::Internal`) has no net to belong to there, so it is written as an
-/// internal node of this net.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpefCap {
     /// The node of this net.
     pub a: SpefNode,
-    /// The coupling partner node; `None` is a capacitor to ground.
-    pub b: Option<SpefNode>,
+    /// The coupling partner; `None` is a capacitor to ground.
+    pub b: Option<SpefPartner>,
     /// The capacitance in fF.
     pub ff: f64,
 }

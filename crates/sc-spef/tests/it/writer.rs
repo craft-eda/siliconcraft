@@ -1,5 +1,6 @@
 use sc_spef::{
-    Spef, SpefCap, SpefConn, SpefDir, SpefHeader, SpefNet, SpefNode, write_spef, write_spef_string,
+    Spef, SpefCap, SpefConn, SpefDir, SpefHeader, SpefNet, SpefNode, SpefPartner, write_spef,
+    write_spef_string,
 };
 
 fn header(name_map: bool) -> SpefHeader {
@@ -115,7 +116,10 @@ fn coupling_cap_is_written_in_cap_section() {
     let mut net = two_pin_net();
     net.caps.push(SpefCap {
         a: pin("u0", "A"),
-        b: Some(pin("u1", "Z")),
+        b: Some(SpefPartner::Pin {
+            inst: "u1".to_owned(),
+            pin: "Z".to_owned(),
+        }),
         ff: 0.75,
     });
     let text = write_spef_string(&header(false), std::slice::from_ref(&net)).unwrap();
@@ -131,27 +135,104 @@ fn coupling_cap_is_written_in_cap_section() {
     assert!(text.contains("\n3 *2:A *3:Z 0.75\n"), "{text}");
 }
 
+fn other_net() -> SpefNet {
+    SpefNet {
+        name: "n2".to_owned(),
+        bit: None,
+        conns: vec![],
+        caps: vec![ground(SpefNode::Internal(4), 1.0)],
+        res: vec![],
+    }
+}
+
+#[test]
+fn coupling_cap_to_an_internal_node_of_another_net() {
+    let mut net = two_pin_net();
+    net.caps.push(SpefCap {
+        a: SpefNode::Internal(1),
+        b: Some(SpefPartner::Node {
+            net: "n2".to_owned(),
+            bit: None,
+            n: 4,
+        }),
+        ff: 0.5,
+    });
+    let nets = [net, other_net()];
+    let text = write_spef_string(&header(false), &nets).unwrap();
+    assert!(text.contains("\n3 n1:1 n2:4 0.5\n"), "{text}");
+    let text = write_spef_string(&header(true), &nets).unwrap();
+    assert!(text.contains("\n3 *1:1 *2:4 0.5\n"), "{text}");
+}
+
 #[test]
 fn errors_have_their_codes_and_write_nothing() {
-    let code = |nets: &[SpefNet]| {
+    let err = |nets: &[SpefNet]| {
         let mut out = Vec::new();
         let d = write_spef(&header(false), nets, &mut out).unwrap_err();
         assert_eq!(out.len(), 0);
-        d.code().as_str().to_owned()
+        (d.code().as_str().to_owned(), d.message)
     };
     let mut n = two_pin_net();
     n.name = String::new();
-    assert_eq!(code(&[n]), "SPF0001");
+    assert_eq!(err(&[n]).0, "SPF0001");
     let mut n = two_pin_net();
     n.caps[0].ff = f64::NAN;
-    assert_eq!(code(&[n]), "SPF0002");
-    assert_eq!(code(&[two_pin_net(), two_pin_net()]), "SPF0003");
+    assert_eq!(err(&[n]).0, "SPF0002");
+    let (c, m) = err(&[two_pin_net(), two_pin_net()]);
+    assert_eq!(c, "SPF0003");
+    assert_eq!(
+        m,
+        "the net name \"n1\" is used by the nets 1 and 2 (counted from 1)"
+    );
     let mut n = two_pin_net();
     n.caps[0].a = pin("zz", "A");
-    assert_eq!(code(&[n]), "SPF0004");
+    let (c, m) = err(&[n]);
+    assert_eq!(c, "SPF0004");
+    assert!(m.contains("\"zz\"") && m.contains("\"n1\""), "{m}");
+    // `u0` with a pin named by digits has the text of the internal node `n1:1`.
     let mut n = two_pin_net();
-    n.caps[0].ff = -1.0;
-    assert_eq!(code(&[n]), "SPF0006");
+    n.name = "u0".to_owned();
+    n.conns[1] = SpefConn::Pin {
+        inst: "u0".to_owned(),
+        pin: "1".to_owned(),
+        dir: SpefDir::Input,
+        xy: None,
+        cell: "c".to_owned(),
+    };
+    n.caps[1].a = pin("u0", "1");
+    let (c, m) = err(&[n]);
+    assert_eq!(c, "SPF0005");
+    assert!(m.contains("\"u0\"") && m.contains("\"1\""), "{m}");
+    for (v, why) in [
+        (-1.0, "-1"),
+        (2e12, "2000000000000"),
+        (1e-13, "0.0000000000001"),
+    ] {
+        let mut n = two_pin_net();
+        n.caps = vec![ground(SpefNode::Internal(1), v)];
+        let (c, m) = err(&[n]);
+        assert_eq!(c, "SPF0006", "{v}");
+        assert!(m.contains("capacitance") && m.contains(why), "{m}");
+    }
+}
+
+#[test]
+fn an_unknown_partner_net_is_spf0008() {
+    let mut net = two_pin_net();
+    net.caps.push(SpefCap {
+        a: SpefNode::Internal(1),
+        b: Some(SpefPartner::Node {
+            net: "ghost".to_owned(),
+            bit: None,
+            n: 1,
+        }),
+        ff: 0.5,
+    });
+    let mut out = Vec::new();
+    let d = write_spef(&header(true), &[net], &mut out).unwrap_err();
+    assert_eq!(out.len(), 0);
+    assert_eq!(d.code().as_str(), "SPF0008");
+    assert!(d.message.contains("\"ghost\""), "{}", d.message);
 }
 
 #[test]

@@ -16,6 +16,8 @@ pub const SPF0005: Code = Code::error("SPF0005");
 pub const SPF0006: Code = Code::error("SPF0006");
 /// The output of the SPEF writer could not be written.
 pub const SPF0007: Code = Code::error("SPF0007");
+/// The partner of a coupling capacitor is a node of a net that is not written.
+pub const SPF0008: Code = Code::error("SPF0008");
 
 /// The codes of this crate, with their explanations.
 pub const CODES: &[CodeInfo] = &[
@@ -73,6 +75,14 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The sink given to the SPEF writer refused the text. The message names the \
                       cause. Check the path and the permissions. Severity: error.",
     },
+    CodeInfo {
+        code: SPF0008,
+        summary: "SPEF coupling partner is in an unknown net",
+        explanation: "The partner of a coupling capacitor is an internal node of a net that is \
+                      not among the nets given to the SPEF writer, so the file would name a net \
+                      it does not describe. Add the net or fix the partner. Nothing is written. \
+                      Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -89,6 +99,17 @@ mod tests {
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             assert!(c.explanation.ends_with("Severity: error."), "{s}");
         }
-        assert_eq!(CODES.len(), 7);
+        let declared = [
+            SPF0001, SPF0002, SPF0003, SPF0004, SPF0005, SPF0006, SPF0007, SPF0008,
+        ];
+        for d in &declared {
+            assert_eq!(
+                CODES.iter().filter(|c| c.code == *d).count(),
+                1,
+                "{}",
+                d.as_str()
+            );
+        }
+        assert_eq!(CODES.len(), declared.len());
     }
 }

@@ -8,5 +8,5 @@ pub mod codes;
 pub mod model;
 pub mod write;
 
-pub use model::{Spef, SpefCap, SpefConn, SpefDir, SpefHeader, SpefNet, SpefNode};
+pub use model::{Spef, SpefCap, SpefConn, SpefDir, SpefHeader, SpefNet, SpefNode, SpefPartner};
 pub use write::{WRITTEN, write_spef, write_spef_string};
