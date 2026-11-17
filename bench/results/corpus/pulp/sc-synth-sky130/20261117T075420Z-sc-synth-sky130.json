@@ -29219,6 +29219,7 @@
     }
   ],
   "issues": {
-    "buffer/timeout": 926
+    "buffer/timeout": 926,
+    "timing/estimate/timeout": 926
   }
 }
