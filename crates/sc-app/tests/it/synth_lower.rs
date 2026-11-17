@@ -232,7 +232,7 @@ fn lower_commits_the_bit_ir() {
 #[test]
 fn the_rtl_path_creates_no_datapath_region() {
     let reg = registry();
-    let mut c = ctx(&reg, true, Some(word_design(true)));
+    let mut c = ctx(&reg, true, Some(word_design(false)));
     call(&reg, &mut c, json!({})).unwrap();
     let snap = c.db.snapshot();
     assert_eq!(snap.design.dp_regions.len(), 0);
