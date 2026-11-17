@@ -158,11 +158,6 @@ pub(crate) struct ResultFile {
     pub rows: Vec<Row>,
 }
 
-/// The `[knobs]` table with which `cts.adopt` and `cts.report` read a tree of the kit `cts`.
-pub(crate) fn adopt_knobs(cts: &CtsKit) -> Result<String> {
-    knobs_text(cts, &[])
-}
-
 /// The `[knobs]` table of our flows: the clock tree data of the kit, the wire of the kit and
 /// `set`. A `--set cts.max_slew_ps` takes the place of the slew limit of the kit.
 fn knobs_text(cts: &CtsKit, set: &[String]) -> Result<String> {

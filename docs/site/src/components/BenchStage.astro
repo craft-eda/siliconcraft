@@ -1,26 +1,25 @@
 ---
-// One section of a flow stage page, or with `compare` of the comparison of our flow with ORFS: the
+// One section of a flow stage page: the
 // heading is in the MDX of the page (so the table of contents has it) and `BenchKitTabs` draws the
 // section for every kit in the data, so a new kit appears without a new page. The sections are in
 // `bench-sections.ts`.
-import BenchCompare from "./BenchCompare.astro";
 import BenchKitTabs from "./BenchKitTabs.astro";
 import BenchTarget from "./BenchTarget.astro";
-import { COMPARE_TARGET, type Stage, getStage, kitTargets, stageTargets } from "../lib/benchmarks.ts";
-import { COMPARE_SECTIONS, STAGE_SECTIONS } from "../lib/bench-sections.ts";
+import { type Stage, getStage, stageTargets } from "../lib/benchmarks.ts";
+import { STAGE_SECTIONS } from "../lib/bench-sections.ts";
 
-type Props = { stage: Stage["id"]; section: string; compare?: undefined } | { compare: true; section: string; stage?: undefined };
+type Props = { stage: Stage["id"]; section: string };
 const { section } = Astro.props;
-const stage = Astro.props.stage === undefined ? undefined : getStage(Astro.props.stage);
-const known = (stage ? STAGE_SECTIONS.filter((s) => !s.headingOnly) : COMPARE_SECTIONS).map((s) => s.id);
+const stage = getStage(Astro.props.stage);
+const known = STAGE_SECTIONS.filter((s) => !s.headingOnly).map((s) => s.id);
 if (!known.includes(section)) throw new Error(`unknown section "${section}"; known: ${known.join(", ")}`);
-const entries = stage ? stageTargets(stage) : kitTargets(COMPARE_TARGET);
+const entries = stageTargets(stage);
 ---
 
-{entries.length === 0 && section === "status" ? <p>No run {stage ? "of this stage " : ""}is recorded yet.</p> : null}
+{entries.length === 0 && section === "status" ? <p>No run of this stage is recorded yet.</p> : null}
 <BenchKitTabs
   entries={entries}
-  component={stage ? BenchTarget : BenchCompare}
-  props={stage ? { stage, section } : { section }}
+  component={BenchTarget}
+  props={{ stage, section }}
   anchor={section === "status"}
 />

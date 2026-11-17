@@ -1087,17 +1087,6 @@ impl Row {
     }
 }
 
-#[cfg(test)]
-impl Row {
-    /// A row of a flow that failed at `step`, with nothing measured.
-    pub(crate) fn failed_for_test(step: &str) -> Row {
-        let mut r = Row::blank("pulp/x.y", 1);
-        r.status = Status::Error;
-        r.failed_step = Some(step.to_owned());
-        r
-    }
-}
-
 /// The first routing pass of a variant, from the output of `route.detailed` and the measurement
 /// of its step.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

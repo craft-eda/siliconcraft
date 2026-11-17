@@ -1600,11 +1600,6 @@ pub(crate) fn orfs_version(root: &Path) -> String {
     orfs_rev(root)
 }
 
-/// The commit of the `OpenROAD` pin.
-pub(crate) fn openroad_version(root: &Path) -> String {
-    openroad_rev(root)
-}
-
 /// Runs the flow and prints the tools, the settings, a row per stage and the wirelength of
 /// both placements.
 ///

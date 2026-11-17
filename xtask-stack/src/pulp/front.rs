@@ -722,6 +722,23 @@ impl StoredFront {
         s
     }
 
+    /// Which of our points count against `control`, the front stored before (the landing rule):
+    /// a point counts when its overflow is known and no more than that of the point of the same
+    /// target in the control, and it is not dominated by a point of the control front.
+    pub(crate) fn counting(&self, control: &StoredFront) -> Vec<bool> {
+        let front = Self::xy(&control.ours);
+        self.ours
+            .iter()
+            .map(|p| {
+                let same = control.ours.iter().find(|c| c.period_ps == p.period_ps);
+                let not_dominated = p
+                    .achieved_ps
+                    .is_some_and(|x| !dominated((x, p.area_um2), &front));
+                not_dominated && same.is_some_and(|c| overflow_ok(p, c))
+            })
+            .collect()
+    }
+
     /// The file name below the store: `<stamp>-<design>.json`.
     pub(crate) fn file_name(&self, stamp: &str) -> String {
         format!("{stamp}-{}.json", self.design)
@@ -1080,6 +1097,31 @@ Path Type: max
         assert!(n3.ends_with("orfs_min_source = \"run 3\"\n"), "{n3}");
         crate::pulp::manifest::Periods::parse(&n3).unwrap();
         assert!(set_min_period(t, "c.z", "sky130_min_ps", 1, "x").is_err());
+    }
+
+    #[test]
+    fn points_count_against_the_control_front_only_with_no_more_overflow() {
+        let mk = |ours: Vec<FrontPoint>| {
+            StoredFront::new(
+                "a.x",
+                "sky130",
+                "abc",
+                13000,
+                ours,
+                vec![fp(13000, Some(12500.0), 100.0), fp(10000, Some(11000.0), 110.0)],
+            )
+            .unwrap()
+        };
+        let control = mk(vec![fp(13000, Some(12000.0), 90.0), fp(10000, Some(10400.0), 100.0)]);
+        let mut worse = fp(10000, Some(10300.0), 99.0);
+        worse.overflow = Some(5.0);
+        // The first point is the control's own (not dominated, equal overflow); the second beats
+        // its control but has more overflow.
+        let new = mk(vec![fp(13000, Some(12000.0), 90.0), worse]);
+        assert_eq!(new.counting(&control), [true, false]);
+        // A dominated point does not count.
+        let dom = mk(vec![fp(13000, Some(12100.0), 95.0), fp(10000, Some(10400.0), 100.0)]);
+        assert_eq!(dom.counting(&control), [false, true]);
     }
 
     #[test]

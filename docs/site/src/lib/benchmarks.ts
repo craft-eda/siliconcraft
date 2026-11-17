@@ -4,7 +4,6 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { CompareColumns } from "./bench-compare.ts";
 
 /** One phase of a flow step (`phases.json` of the step; `design/platform/phase-recording`). */
 export interface StepPhase {
@@ -81,8 +80,6 @@ export interface Row {
   cpu_s?: number;
   max_rss_mib: number;
   equiv?: string;
-  /** Both flows of a flow-compare row (`bench-compare.ts`). */
-  compare?: CompareColumns;
   /** The numbers of the steps, by the key of the registry (`Benchmarks.metrics`); absent when the
    *  row has none (old files have the `cost.*` keys only). */
   metrics?: Record<string, number>;
@@ -142,7 +139,7 @@ export interface Change {
 }
 
 export interface Target {
-  kind: "elaborate" | "synth" | "pnr" | "compare";
+  kind: "elaborate" | "synth" | "pnr";
   host_id: string;
   runs: Run[];
   changed: { from?: string; to?: string; items: Change[] };
@@ -455,15 +452,15 @@ export function mergeTargets(a: Target, b: Target): Target {
 /** The targets of a stage in tab order. */
 export const stageTargets = (stage: Stage): StageTarget[] => kitTargets(stage.target);
 
-/** The targets of the comparison with ORFS (`bench-compare.ts`), one per kit. */
-export const COMPARE_TARGET = "flow-compare";
+/** Recorded targets that no stage page draws: the sweeps of ORFS (`bench corpus pnr --flow orfs`),
+ *  which `--front-summary` reads next to ours. */
+const UNDRAWN_TARGETS = ["orfs-pnr"];
 
-/** Throws on a recorded target that belongs to no stage and is no comparison: it would be on no
- *  page. */
+/** Throws on a recorded target that belongs to no stage: it would be on no page. */
 export function checkTargetsHaveStage(): void {
   for (const [suite, s] of Object.entries(loadBenchmarks().suites)) {
     for (const name of Object.keys(s.targets)) {
-      const pages = [...STAGES.map((st) => st.target), COMPARE_TARGET];
+      const pages = [...STAGES.map((st) => st.target), ...UNDRAWN_TARGETS];
       if (!pages.some((p) => name === p || name.startsWith(`${p}-`))) {
         throw new Error(`benchmark target ${suite}/${name} belongs to no stage: add it to STAGES in benchmarks.ts`);
       }

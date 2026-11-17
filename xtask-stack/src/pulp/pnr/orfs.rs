@@ -36,7 +36,7 @@ pub(crate) const STAGE_DEF: &str = "4_1_cts.def";
 /// The Slang options of ORFS that the package passes and ORFS sets itself.
 const ORFS_SLANG_ARGS: [&str; 2] = ["--compat=vcs", "--compat-mode"];
 
-/// The wall time limit of one ORFS stage and its memory cap, as `flow-compare` ran them.
+/// The wall time limit of one ORFS stage and its memory cap, as the earlier comparison of the two flows ran them.
 const STAGE_TIMEOUT_S: u64 = 7200;
 const STAGE_CAP_GIB: u64 = 32;
 

@@ -1,7 +1,6 @@
 // The sections of the benchmark result pages. The MDX of a page holds the headings (so Starlight's
 // "On this page" list has them); under each heading a component renders that section for every kit
 // in tabs. The ids are the slugs of the titles, so they are stable and readable.
-import { COMPARE_GROUPS } from "./bench-compare.ts";
 
 export interface Section {
   id: string;
@@ -35,14 +34,6 @@ export const STAGE_SECTIONS: Section[] = [
 /** The sections of the page of one stage: elaboration has no timing. */
 export const stageSections = (stage: string): Section[] =>
   STAGE_SECTIONS.filter((s) => s.id !== "timing" || stage !== "elaborate");
-
-/** The sections of the comparison page: status, one per part of the flow, the cost, the rest. */
-export const COMPARE_SECTIONS: (Section & { group?: string })[] = [
-  section("Status"),
-  ...COMPARE_GROUPS.map((g) => ({ ...section(g.title), group: g.id })),
-  section("Cost per stage"),
-  section("Changes and the rest"),
-];
 
 /** The two groups of the run-time page and the sections under each. */
 export const RUNTIME_GROUPS = [

@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
-  COMPARE_SECTIONS,
   RUNTIME_GROUPS,
   RUNTIME_SECTIONS,
   STAGE_SECTIONS,
@@ -12,7 +11,6 @@ import {
   stepId,
   withStepEntries,
 } from "../src/lib/bench-sections.ts";
-import { COMPARE_GROUPS } from "../src/lib/bench-compare.ts";
 
 const page = (name: string) => readFileSync(new URL(`../src/content/docs/benchmarks/${name}.mdx`, import.meta.url), "utf8");
 const component = (name: string) => readFileSync(new URL(`../src/components/${name}`, import.meta.url), "utf8");
@@ -37,7 +35,7 @@ test("the ids of the sections are the slugs of their titles, readable and stable
     RUNTIME_SECTIONS.map((s) => s.id),
     ["heatmap", "wall-time-against-efficiency", "table"],
   );
-  for (const s of [...STAGE_SECTIONS, ...RUNTIME_SECTIONS, ...COMPARE_SECTIONS]) assert.equal(s.id, slug(s.title));
+  for (const s of [...STAGE_SECTIONS, ...RUNTIME_SECTIONS]) assert.equal(s.id, slug(s.title));
   assert.equal(slug("Wall time & efficiency (s)"), "wall-time-efficiency-s");
 });
 
@@ -52,14 +50,6 @@ test("every stage page has the stage sections as headings, each with its compone
     assert.deepEqual(o.map((h) => h.sections), want.map((s) => (s.headingOnly ? [] : [s.id])), name);
     assert.equal(mdx.split(`<BenchStage stage="${stage}"`).length - 1, want.filter((s) => !s.headingOnly).length, name);
   }
-});
-
-test("the comparison page has a heading for each section, in order", () => {
-  const o = outline(page("flow-compare"));
-  assert.deepEqual(o.map((h) => h.text), COMPARE_SECTIONS.map((s) => s.title));
-  assert.deepEqual(o.map((h) => h.sections), COMPARE_SECTIONS.map((s) => [s.id]));
-  // One section per part of the flow, so a new part needs a heading.
-  assert.deepEqual(COMPARE_SECTIONS.filter((s) => s.group).map((s) => s.group), COMPARE_GROUPS.map((g) => g.id));
 });
 
 test("the run-time page has the two groups as h2 and the four sections as h3 under each", () => {
@@ -89,12 +79,11 @@ test("every section is drawn for every kit, in tabs that share their selection",
 });
 
 test("the changed lists are collapsed by default and show their count", () => {
-  for (const c of ["BenchTarget.astro", "BenchCompare.astro"]) {
+  for (const c of ["BenchTarget.astro"]) {
     const src = component(c);
     assert.doesNotMatch(src, /<details[^>]*\bopen\b/, c);
   }
   assert.match(component("BenchTarget.astro"), /Changed between .*\{t\.changed\.items\.length\}/);
-  assert.match(component("BenchCompare.astro"), /Changes of the flow \(\{listed\.length\}\)/);
 });
 
 test("stepId is readable and has one id per kit and step", () => {

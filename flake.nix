@@ -175,7 +175,7 @@
           SC_PULP_BENCH = self.packages.${pkgs.stdenv.hostPlatform.system}.pulp-bench;
           SC_RTL_BENCH = self.packages.${pkgs.stdenv.hostPlatform.system}.rtl-bench;
           SC_EQUIV_TOOLS = "${self.packages.${pkgs.stdenv.hostPlatform.system}.equiv-tools}/equiv-tools.json";
-          # The pinned workers: `cargo xtask bench flow-compare` runs our flow from RTL too.
+          # The pinned workers: `cargo xtask bench corpus pnr` runs our flow from RTL.
           SC_WORKERS = "${self.packages.${pkgs.stdenv.hostPlatform.system}.sc-workers}/workers.json";
         });
         # The default shell plus `rclone` (the S3 client of `cargo xtask bench upload`) and

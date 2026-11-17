@@ -296,39 +296,6 @@ pub enum Suite {
         #[arg(long, value_name = "N")]
         openroad_iterations: Option<u32>,
     },
-    /// The same `OpenSTA` script on placed DEFs of both flows, one table per DEF: setup WNS, TNS,
-    /// violators, HPWL, clock latency, and the worst paths split into cell delay, wire delay,
-    /// buffers and long nets, with their clock skew. Needs `nix develop .#ref`.
-    StageTiming {
-        /// A placed DEF, `NAME=FILE`; repeatable.
-        #[arg(long = "def", value_name = "NAME=FILE")]
-        defs: Vec<String>,
-        /// The constraint file (`flow.sdc` of the flow).
-        #[arg(long, value_name = "FILE")]
-        sdc: PathBuf,
-        /// The technology kit of the DEFs.
-        #[arg(long, value_enum)]
-        kit: crate::pulp::kit::Kit,
-        /// Propagated clocks with the I/O latency of the flow comparison; else ideal clocks.
-        #[arg(long)]
-        propagated: bool,
-        /// The worst paths to split. Default 50.
-        #[arg(long, value_name = "N")]
-        paths: Option<u32>,
-        /// The folder of the scripts, logs and DEFs.
-        #[arg(long, value_name = "DIR")]
-        out: PathBuf,
-        /// The variant folder of our flow run (`out/corpus/pulp/<sweep>/<variant>`).
-        #[arg(long, value_name = "DIR")]
-        ours_dir: Option<PathBuf>,
-        /// The kept steps of `--ours-dir` to write as DEFs, comma separated.
-        #[arg(long, value_name = "STEPS", value_delimiter = ',')]
-        ours_steps: Vec<String>,
-        /// The `t<N>` folder of the kept checkpoints and `run.threads` of `sc` for the DEF writes;
-        /// without it the checkpoint must be in exactly one folder.
-        #[arg(long, value_name = "N")]
-        threads: Option<u32>,
-    },
     /// Our `route.detailed` against the first iteration of `OpenROAD`'s `detailed_route` on the
     /// same placed DEF, back to back, both counted by `OpenROAD`'s checker, with the time, peak
     /// memory and load of each side. Needs `nix develop .#ref` unless `--ours-only`.
@@ -390,41 +357,6 @@ pub enum Suite {
         /// Leave out `OpenSTA`.
         #[arg(long)]
         no_opensta: bool,
-    },
-    /// Our whole flow against OpenROAD-flow-scripts, side by side, each from the same RTL and
-    /// constraints at the same clock period and on the same kit: synthesis, placement, clock
-    /// tree, global and detailed route and final timing, with the cost of each stage. Every row
-    /// states how far it is like for like, a step a tool does not have is shown as absent.
-    /// Writes one record. Needs `nix develop .#ref`.
-    FlowCompare {
-        /// The corpus variant, `ibex.minimal`.
-        #[arg(long, value_name = "ID")]
-        variant: String,
-        /// The technology kit of both flows.
-        #[arg(long, value_enum)]
-        kit: crate::pulp::kit::Kit,
-        /// `run.threads` of `sc` and `NUM_CORES` of ORFS.
-        #[arg(long, value_name = "N")]
-        threads: u32,
-        /// Wall time limit of each ORFS stage, in seconds. Default 7200.
-        #[arg(long, value_name = "SECONDS")]
-        timeout: Option<u64>,
-        /// Memory cap of each ORFS stage, in GiB. Default 32.
-        #[arg(long, value_name = "GIB")]
-        mem_cap_gib: Option<u64>,
-        /// CPU limit of our whole flow, in seconds. Default 20000.
-        #[arg(long, value_name = "SECONDS")]
-        cpu_limit: Option<u64>,
-        /// Run ORFS again even if a kept run has the same tools, configuration and constraints.
-        #[arg(long)]
-        fresh: bool,
-        /// Write the record to `bench/results/flow-compare/` (a tree without changes and a HEAD
-        /// reachable from `origin/main`); else to `target/bench/flow-compare/`.
-        #[arg(long)]
-        record: bool,
-        /// Steps of our flow whose checkpoints stay, comma separated (for `bench stage-timing`).
-        #[arg(long, value_name = "STEPS", value_delimiter = ',')]
-        keep_steps: Vec<String>,
     },
     /// Our synthesis against the Yosys and ABC reference script (`bench/reference/synth.ys`) on
     /// the designs of issue 1205 (`ibex.minimal`, `cv32e40p.default`, `cvfpu.full`, `ibex.full`,
@@ -1327,63 +1259,6 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     sets: set.clone(),
                     fresh: *fresh,
                     delay_map: *delay_map,
-                },
-            );
-        }
-        Suite::FlowCompare {
-            variant,
-            kit,
-            threads,
-            timeout,
-            mem_cap_gib,
-            cpu_limit,
-            fresh,
-            record,
-            keep_steps,
-        } => {
-            return crate::flow_compare::run(
-                root,
-                &crate::flow_compare::Options {
-                    variant: variant.clone(),
-                    kit: *kit,
-                    threads: *threads,
-                    timeout_s: *timeout,
-                    mem_cap_gib: *mem_cap_gib,
-                    cpu_limit_s: *cpu_limit,
-                    fresh: *fresh,
-                    record: *record,
-                    keep_steps: keep_steps.clone(),
-                },
-            )
-            .map(|_| ());
-        }
-        Suite::StageTiming {
-            defs,
-            sdc,
-            kit,
-            propagated,
-            paths,
-            out,
-            ours_dir,
-            ours_steps,
-            threads,
-        } => {
-            let defs = defs
-                .iter()
-                .map(|d| crate::stage_timing::parse_def_arg(d))
-                .collect::<Result<Vec<_>>>()?;
-            return crate::stage_timing::run(
-                root,
-                &crate::stage_timing::Options {
-                    defs,
-                    sdc: sdc.clone(),
-                    kit: *kit,
-                    propagated: *propagated,
-                    paths: paths.unwrap_or(50),
-                    out: out.clone(),
-                    ours_dir: ours_dir.clone(),
-                    ours_steps: ours_steps.clone(),
-                    threads: *threads,
                 },
             );
         }

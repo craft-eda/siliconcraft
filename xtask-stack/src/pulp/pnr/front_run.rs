@@ -534,6 +534,23 @@ fn newest_points(
     Ok((sweep.id, out))
 }
 
+/// The newest stored front of `design` in `dir`, if there is one that reads.
+fn newest_stored(dir: &std::path::Path, design: &str) -> Option<front::StoredFront> {
+    let suffix = format!("-{design}.json");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(&suffix))
+        })
+        .collect();
+    files.sort();
+    serde_json::from_str(&std::fs::read_to_string(files.pop()?).ok()?).ok()
+}
+
 /// `--front-summary`: per design, the points of both flows from their newest sweeps, the
 /// hypervolume ratio, the area at the ORFS period, the period at the ORFS area and the minimum
 /// periods of both flows from the stored searches. With `--record` each front is stored as
@@ -572,10 +589,20 @@ pub(crate) fn summary(root: &std::path::Path, o: &Options) -> Result<()> {
                     "{}",
                     f.summary(entry.and_then(|e| e.sky130_min_ps), entry.and_then(|e| e.orfs_min_ps))
                 );
+                let dir = root
+                    .join(o.corpus.results_dir())
+                    .join(format!("{}{kit}", front::STORE_PREFIX));
+                // The newest stored front of the design is the control of the landing rule.
+                if let Some(control) = newest_stored(&dir, design) {
+                    let c = f.counting(&control);
+                    println!(
+                        "  against the stored front of {}: {} of {} points count (overflow no worse, not dominated)",
+                        control.commit,
+                        c.iter().filter(|x| **x).count(),
+                        c.len()
+                    );
+                }
                 if o.record {
-                    let dir = root
-                        .join(o.corpus.results_dir())
-                        .join(format!("{}{kit}", front::STORE_PREFIX));
                     std::fs::create_dir_all(&dir)?;
                     let path = dir.join(f.file_name(&stamp));
                     std::fs::write(&path, serde_json::to_string_pretty(&f)? + "\n")?;
