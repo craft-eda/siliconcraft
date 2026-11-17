@@ -2176,6 +2176,60 @@ fn crossing_with(reader: bool) -> Fixture {
     fx
 }
 
+/// [`crossing`] after `design.flatten`: the module instance and its pins are gone.
+fn crossing_flat() -> Fixture {
+    let mut fx = crossing();
+    fx.edit(|t| {
+        sc_db::flatten::flatten(t).unwrap();
+    });
+    fx
+}
+
+/// The boundary pins of a flattened design resolve through the record of the hierarchy to what
+/// they resolved to before: through a pin, a clock at a pin and the net of a pin.
+#[test]
+fn the_boundary_pins_of_a_flattened_design_give_the_same_timing() {
+    for (what, fx) in [("hierarchical", crossing()), ("flattened", crossing_flat())] {
+        let through = |text: &str| {
+            let (r, _) = ok(run(&fx, &format!("{U}{text}")));
+            r.exceptions[0].through[0].pins.clone()
+        };
+        // Into the instance: the sink inside; out of it: the sink outside.
+        assert_eq!(
+            through("set_false_path -through [get_pins u_x/in]\n"),
+            [vertex(&fx, "u_x/c/A")],
+            "{what}"
+        );
+        assert_eq!(
+            through("set_false_path -through [get_pins u_x/out]\n"),
+            [vertex(&fx, "o2")],
+            "{what}"
+        );
+        // A clock at the pins enters across the border.
+        for (pin, sink) in [("u_x/in", "u_x/c/A"), ("u_x/out", "o2")] {
+            let (r, _) = ok(run(
+                &fx,
+                &format!("{U}create_clock -name c -period 10 [get_pins {pin}]\n"),
+            ));
+            assert_eq!(sources_of(&r), [vertex(&fx, sink)], "{what} {pin}");
+        }
+        // The net of a pin is the net on both sides of the border.
+        let pins = through("set_false_path -through [get_nets -of_objects [get_pins u_x/in]]\n");
+        for p in ["ga/Y", "gb/A", "u_x/c/A"] {
+            assert!(pins.contains(&vertex(&fx, p)), "{what} {p} in {pins:?}");
+        }
+        // A name that matches nothing is the same error.
+        let d = err(run(
+            &fx,
+            &format!("{U}set_false_path -through [get_pins u_x/nothing]\n"),
+        ));
+        assert!(
+            d.iter().any(|d| d.code().as_str() == "TIM0201"),
+            "{what}: {d:?}"
+        );
+    }
+}
+
 #[test]
 fn through_lists_and_edges_of_different_number_are_an_error() {
     let fx = crossing();

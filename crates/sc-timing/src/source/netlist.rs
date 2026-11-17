@@ -795,6 +795,99 @@ impl NetlistSource {
         self.d.ports.net_of(PortId::new(q)).map(NetId::raw)
     }
 
+    /// The boundary pins of the module instances that `design.flatten` removed, from the record
+    /// of the hierarchy: one row per port of an instance below the top, named by the path of
+    /// the instance and the port, on the flat net that the net of the port inside the module
+    /// is part of. A row has no pin of the design (`pin` is `NONE`): its far side is read from
+    /// the path ([`NetlistSource::recorded_far`]).
+    fn recorded_pins(&self, rec: &sc_db::HierRecord, m: &mut BTreeMap<String, Vec<HierRow>>) {
+        let mut by_name: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
+        for n in 0..self.d.nets.len() {
+            let f = self.flat.flat_net[n as usize];
+            if f != NONE {
+                by_name.entry(Names::net(self, n)).or_insert(f);
+            }
+        }
+        let nets: std::collections::HashMap<(u32, u32, Option<i32>), usize> = rec
+            .nets()
+            .iter()
+            .enumerate()
+            .map(|(row, n)| ((n.inst, n.name, n.bit), row))
+            .collect();
+        for p in rec.ports() {
+            if p.inst == 0 {
+                continue;
+            }
+            let Some(local) = p.local else { continue };
+            let Some(&row) = nets.get(&(p.inst, local.0, local.1)) else {
+                continue;
+            };
+            let (name, bit) = rec.flat_key(row);
+            let key = bit.map_or_else(|| name.clone(), |b| format!("{name}[{b}]"));
+            let Some(&flat) = by_name.get(&key) else {
+                continue;
+            };
+            let inst = &rec.insts()[p.inst as usize];
+            let mut pin = format!("{}/{}", rec.str(inst.path), rec.str(p.name));
+            if let Some(b) = p.bit {
+                pin = format!("{pin}[{b}]");
+            }
+            let dir = match p.dir {
+                0 => HierDir::Input,
+                1 => HierDir::Output,
+                _ => HierDir::Inout,
+            };
+            m.entry(pin).or_default().push(HierRow {
+                flat,
+                pin: NONE,
+                dir,
+            });
+        }
+    }
+
+    /// The far side of a recorded boundary pin ([`NetlistSource::recorded_pins`]): the pins on
+    /// its flat net inside the instance for an input, outside it for an output, and for an
+    /// inout all of them. The instance is the path of the name of the pin; a cell is inside when
+    /// its name starts with that path. The ports of the top module on the net count as outside.
+    fn recorded_far(&self, h: &HierPin) -> Vec<SrcPin> {
+        let Some((scope, _)) = h.name.rsplit_once('/') else {
+            return Vec::new();
+        };
+        let prefix = format!("{scope}/");
+        let adj = self.adj();
+        let mut out: Vec<SrcPin> = Vec::new();
+        let members = self.members_table();
+        for &net in members.get(h.net as usize).into_iter().flatten() {
+            for q in adj.pins.row(net as usize) {
+                let q = q.raw();
+                if self.leaf_pin(q).is_none() {
+                    continue;
+                }
+                let inside = self
+                    .inst_name(self.d.pins.inst.get(q).raw())
+                    .starts_with(&prefix);
+                let keep = match h.dir {
+                    HierDir::Input => inside,
+                    HierDir::Output => !inside,
+                    HierDir::Inout => true,
+                };
+                if keep {
+                    out.push(SrcPin(q));
+                }
+            }
+            if h.dir != HierDir::Input {
+                for &port in adj.ports_of_net.get(&net).into_iter().flatten() {
+                    if *self.d.ports.dir.get(port) != PortDir::Input {
+                        out.push(SrcPin(self.flat.pin_base + port));
+                    }
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
     /// What net `net` reaches inside its module: its cell pins, and into the instances on it
     /// by their input pins; not out by a port of the module.
     fn down(
@@ -1068,6 +1161,14 @@ impl ObjectIndex for NetlistSource {
                         .push(HierRow { flat, pin: p, dir });
                 }
             }
+            // The pins of a flatten that removed them, from the record of the hierarchy.
+            if let Some(rec) = self
+                .d
+                .ext::<sc_db::HierRecord>(&sc_db::HIER)
+                .filter(|r| r.is_flat())
+            {
+                self.recorded_pins(rec, &mut m);
+            }
             m
         });
         let mut hits: Vec<HierPin> = Vec::new();
@@ -1106,6 +1207,9 @@ impl ObjectIndex for NetlistSource {
     }
 
     fn hier_far(&self, h: &HierPin) -> Vec<SrcPin> {
+        if h.pin == NONE {
+            return self.recorded_far(h);
+        }
         let adj = self.adj();
         let mut seen = std::collections::HashSet::new();
         let mut out: Vec<SrcPin> = Vec::new();
