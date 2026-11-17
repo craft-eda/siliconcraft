@@ -252,8 +252,9 @@ fn state_pins(seq: &Sequential) -> BTreeSet<u16> {
 ///   a flop is a registered value (the pins of its asynchronous clear and preset, which act at
 ///   once, and the `from` pin of every arc to the output that acts without a clock edge are read
 ///   too, a superset of the equivalence check); a state variable of a latch or clock gate, a pin
-///   that is not an input and an arc from a pin that is no input or output read every input. An
-///   arc from an output pin makes the pin read what that output reads, transitively.
+///   internal pin and an arc from a pin that is no input or output read every input. A function
+///   pin that is bidirectional is a wire of the cell and reads no input; an output pin in a
+///   function or an arc makes the pin read what that output reads, transitively.
 fn master_comb(master: &Master) -> Option<Vec<Option<Vec<u16>>>> {
     if !master.has_liberty {
         return None;
@@ -302,6 +303,11 @@ fn master_comb(master: &Master) -> Option<Vec<Option<Vec<u16>>>> {
                 match v {
                     FnVar::Pin(p) if dir(*p) == Some(PinDirection::Input) => {
                         set.insert(*p);
+                    }
+                    // A bidirectional pin is a wire of the cell, not an input of its row.
+                    FnVar::Pin(p) if dir(*p) == Some(PinDirection::Inout) => {}
+                    FnVar::Pin(p) if dir(*p) == Some(PinDirection::Output) => {
+                        via[k].insert(usize::from(*p));
                     }
                     FnVar::State(_) if flop => set.extend(&through_state),
                     FnVar::Pin(_) | FnVar::State(_) => known = false,

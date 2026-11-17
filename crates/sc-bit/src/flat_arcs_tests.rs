@@ -102,9 +102,12 @@ fn master(name: &str, has_liberty: bool, q: Option<Function>, arcs: Vec<TimingAr
 /// - `STUB`: no Liberty data.
 /// - `NOARCS`: Liberty data, no function and no arc.
 /// - `MULTI`: pins `A`, `B`, `CLK`, `Q0`, `Q1`; `Q0` has a clocked arc, `Q1` a combinational one.
+/// - `PADLIKE`: pins `A`, `B`, `IN` (function of `PAD` and `A`), `PAD` (bidirectional).
 /// - `OUTARC`: pins `A`, `B`, `CON` (function `!A`), `SN` (function of `B`, and an arc from
 ///   `CON`, an output pin).
-const NAMES: [&str; 6] = ["COMB", "MULTI", "NOARCS", "OUTARC", "RAM", "STUB"];
+const NAMES: [&str; 7] = [
+    "COMB", "MULTI", "NOARCS", "OUTARC", "PADLIKE", "RAM", "STUB",
+];
 
 fn libs() -> LibSet {
     let masters = vec![
@@ -140,6 +143,17 @@ fn libs() -> LibSet {
                 pin("SN", PinDirection::Output, Some(func(&[1], 0b10))),
             ],
             vec![arc(2, 3, ArcKind::Combinational)],
+        ),
+        master_of(
+            "PADLIKE",
+            true,
+            vec![
+                pin("A", PinDirection::Input, None),
+                pin("B", PinDirection::Input, None),
+                pin("IN", PinDirection::Output, Some(func(&[3, 0], 0b1000))),
+                pin("PAD", PinDirection::Inout, None),
+            ],
+            Vec::new(),
         ),
         master("RAM", true, None, vec![arc(1, 2, ArcKind::RisingEdge)]),
         master("STUB", false, None, Vec::new()),
@@ -336,6 +350,19 @@ fn an_arc_from_an_output_pin_reads_what_that_output_reads() {
     // `CON` alone reads `A` only: a loop from `CON` back to `B` is none.
     let (ir, top) = in_module(cell, &[0, 1], &[2, 3], 1, 0);
     plan(&ir, top, Some(&set)).unwrap();
+}
+
+#[test]
+fn a_function_over_a_bidirectional_pin_reads_the_input_pins_of_the_function_only() {
+    let set = libs();
+    let cell = id(&set, "PADLIKE");
+    // `IN` is `PAD & A`: a loop through `A` is one, a loop through `B` is none.
+    let (ir, top) = in_module(cell, &[0, 1], &[2], 0, 0);
+    refused(plan(&ir, top, Some(&set)));
+    let (ir, top) = in_module(cell, &[0, 1], &[2], 1, 0);
+    plan(&ir, top, Some(&set)).unwrap();
+    let (ir, top) = plain(cell, &[0, 1], &[2]);
+    assert!(cells_without_arcs(&ir, top, Some(&set)).is_empty());
 }
 
 /// One fixed cell of `cell` with no feedback.
