@@ -615,8 +615,8 @@ fn succ(src: &BitIr, l: &ModLayout, comb: &Comb, rank: u32) -> Vec<u32> {
 }
 
 /// A description of a node on a loop through gates and cells of the module, and the nodes of
-/// the loop in order (the first again at the end, at most [`LOOP_SHOWN`] of them), if there is
-/// one. An iterative search with the size of the module.
+/// the loop in order (the first again at the end, at most [`crate::verify::LOOP_SHOWN`] of
+/// them), if there is one. An iterative search with the size of the module.
 fn find_loop(src: &BitIr, l: &ModLayout, comb: &Comb) -> Option<(String, Vec<String>)> {
     let total = l.n_nodes() as usize;
     let g = l.gates.len() as u32;
@@ -670,8 +670,8 @@ fn find_loop(src: &BitIr, l: &ModLayout, comb: &Comb) -> Option<(String, Vec<Str
     None
 }
 
-/// What [`fallbacks`] lists for one library cell: the cell, the number of cell rows of it, and
-/// the reasons that its outputs read every input, sorted.
+/// What the fallback list of a plan holds for one library cell: the cell, the number of cell
+/// rows of it, and the reasons that its outputs read every input, sorted.
 pub type Fallback = (LibCellId, u32, Vec<ReadsAll>);
 
 /// [`FlatPlan::cells_without_arcs`] of the tree of `top`, with no plan: for a design whose plan

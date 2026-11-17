@@ -292,7 +292,7 @@ pub(crate) fn cell_kind_name(k: CellKind) -> &'static str {
 }
 
 /// The most nodes of a loop that a message lists.
-const LOOP_SHOWN: usize = 8;
+pub const LOOP_SHOWN: usize = 8;
 
 /// The nodes of `ring` as text, the first again at the end, with the middle left out past
 /// [`LOOP_SHOWN`] nodes.
