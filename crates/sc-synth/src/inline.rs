@@ -118,22 +118,21 @@ pub fn plan_flat<'a>(
     FlatPlan::new_with(ir, top, &KernelPar, libs).map_err(diag)
 }
 
-/// One note `SYN1012` for each library cell of the fixed cells of the plan that has no
-/// combinational timing data, in library cell order.
+/// One note `SYN1012` for each library cell of the fixed cells in the tree of `top` that has an
+/// output the loop checks of the copy take as reading every input, in library cell order. It
+/// looks at the tree, not at a plan, so a refused plan has its notes too.
 #[must_use]
-pub fn arc_notes(plan: &FlatPlan<'_>, libs: Option<&LibSet>) -> Vec<Diagnostic> {
-    plan.cells_without_arcs()
+pub fn arc_notes(ir: &BitIr, top: BModuleId, libs: Option<&LibSet>) -> Vec<Diagnostic> {
+    sc_bit::flat::cells_without_arcs(ir, top, libs)
         .into_iter()
         .map(|(id, n)| {
             let what = match libs {
-                Some(l) if id.raw() < l.cell_count() => l.master(id).name.clone(),
-                _ => format!("library cell {}", id.raw()),
+                Some(l) if id.raw() < l.cell_count() => format!("`{}`", l.master(id).name),
+                _ => format!("#{}", id.raw()),
             };
             Diagnostic::new(
                 SYN1012,
-                format!(
-                    "the fixed cell {what} has no combinational timing data ({n} in the modules                      of the tree): its outputs read every input in the loop checks"
-                ),
+                format!("the library cell {what} of a fixed cell has an output that reads every input in the loop checks, because its library view has no function and no clock-edge-only timing for it (fixed cells of it in the modules of the tree: {n})"),
             )
         })
         .collect()
@@ -201,15 +200,13 @@ mod tests {
             .fixed_cell(top, cell, "f", &[(0, a)], &[1], None)
             .unwrap();
         ir.add_output(top, "y", 0, q[0]).unwrap();
-        let plan = plan_flat(&ir, top, &[], None).unwrap();
-        let notes = arc_notes(&plan, None);
+        let notes = arc_notes(&ir, top, None);
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert_eq!(notes[0].code().as_str(), "SYN1012");
         assert_eq!(notes[0].severity(), Severity::Note);
-        assert!(
-            notes[0].message.contains("library cell 7") && notes[0].message.contains("(1 in "),
-            "{}",
-            notes[0].message
+        assert_eq!(
+            notes[0].message,
+            "the library cell #7 of a fixed cell has an output that reads every input in the loop checks, because its library view has no function and no clock-edge-only timing for it (fixed cells of it in the modules of the tree: 1)"
         );
     }
 

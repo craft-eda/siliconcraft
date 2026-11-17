@@ -449,3 +449,82 @@ fn the_flat_sweep_removes_what_one_instance_does_not_read_and_the_sweep_before_t
         .collect();
     assert_eq!(names, ["u1/q"]);
 }
+
+/// `leaf` has a fixed cell (library cell 0, master pin 0 to 1) that the top feeds back to its own
+/// input through an AND gate: the loop runs across the ports of the instance.
+fn loop_through_a_cell() -> BitIr {
+    let mut ir = BitIr::new();
+    let leaf = ir.add_module("leaf");
+    let i = ir.add_input(leaf, "i", 0).unwrap();
+    let (_, q) = ir
+        .fixed_cell(leaf, LibCellId::new(0), "ram", &[(0, i)], &[1], None)
+        .unwrap();
+    ir.add_output(leaf, "o", 0, q[0]).unwrap();
+    let top = ir.add_module("top");
+    let a = ir.add_input(top, "a", 0).unwrap();
+    let (u1, o) = ir.inst(top, leaf, "u1", &[Lit::TRUE]).unwrap();
+    let g = ir.and(top, a, o[0], None).unwrap();
+    ir.set_inst_input(u1, 0, g).unwrap();
+    ir.add_output(top, "y", 0, o[0]).unwrap();
+    ir
+}
+
+#[test]
+fn a_loop_through_a_cell_with_no_timing_data_comes_with_the_note_of_that_cell() {
+    let mut c = ctx(Some(loop_through_a_cell()), &["top"], true, true);
+    let e = inline(&mut c).unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN1009");
+    assert!(
+        e.message.contains("through the cell u1/ram"),
+        "{}",
+        e.message
+    );
+    let (diags, _) = c.env.events.take_sorted();
+    let notes: Vec<&str> = diags
+        .iter()
+        .map(|d| &d.2)
+        .filter(|d| d.code().as_str() == "SYN1012")
+        .map(|d| d.message.as_str())
+        .collect();
+    assert_eq!(notes, [NOTE_0]);
+}
+
+/// The top has a fixed cell (library cell 0) that reads an AND gate of its own output: the loop
+/// is inside one module, found by the plan.
+fn loop_in_a_module() -> BitIr {
+    let mut ir = BitIr::new();
+    let top = ir.add_module("top");
+    let a = ir.add_input(top, "a", 0).unwrap();
+    let holder = ir.and(top, Lit::TRUE, Lit::TRUE, None).unwrap();
+    let (_, q) = ir
+        .fixed_cell(top, LibCellId::new(0), "ram", &[(0, holder)], &[1], None)
+        .unwrap();
+    let g = ir.and(top, a, q[0], None).unwrap();
+    ir.resolve_placeholders(&[(holder.node(), g)]).unwrap();
+    ir.add_output(top, "y", 0, q[0]).unwrap();
+    ir
+}
+
+#[test]
+fn a_loop_in_a_module_through_a_cell_with_no_timing_data_comes_with_the_note_of_that_cell() {
+    let mut c = ctx(Some(loop_in_a_module()), &["top"], true, true);
+    let e = inline(&mut c).unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN1009");
+    assert!(
+        e.message.contains("output 0 of the fixed cell ram"),
+        "{}",
+        e.message
+    );
+    let (diags, _) = c.env.events.take_sorted();
+    let notes: Vec<&str> = diags
+        .iter()
+        .map(|d| &d.2)
+        .filter(|d| d.code().as_str() == "SYN1012")
+        .map(|d| d.message.as_str())
+        .collect();
+    assert_eq!(notes, [NOTE_0]);
+}
+
+const NOTE_0: &str = "the library cell #0 of a fixed cell has an output that reads every input \
+in the loop checks, because its library view has no function and no clock-edge-only timing for \
+it (fixed cells of it in the modules of the tree: 1)";

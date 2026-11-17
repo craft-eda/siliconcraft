@@ -622,14 +622,14 @@ fn find_loop(src: &BitIr, l: &ModLayout, comb: &Comb) -> Option<(String, Vec<Str
     let what = |rank: u32| -> String {
         if rank < g {
             let n = NodeId::new(l.gates[rank as usize]);
-            format!("{n} ({:?})", src.node_kind(n))
+            format!("{n} ({})", node_kind_name(src.node_kind(n)))
         } else {
             let ci = l.cell_out.partition_point(|&p| p <= rank - g) - 1;
             let c = CellId::new(l.cells[ci]);
             format!(
-                "output {} of the {:?} cell {}",
+                "output {} of the {} cell {}",
                 rank - g - l.cell_out[ci],
-                src.cell_kind(c),
+                cell_kind_name(src.cell_kind(c)),
                 src.str(src.cell_name(c))
             )
         }
@@ -667,6 +667,29 @@ fn find_loop(src: &BitIr, l: &ModLayout, comb: &Comb) -> Option<(String, Vec<Str
     None
 }
 
+fn node_kind_name(k: NodeKind) -> &'static str {
+    match k {
+        NodeKind::Const0 => "constant",
+        NodeKind::Input => "input",
+        NodeKind::And => "and",
+        NodeKind::Xor => "xor",
+        NodeKind::Dff => "flop",
+        NodeKind::Latch => "latch",
+        NodeKind::ClockGate => "clock gate",
+        NodeKind::CellOut => "cell output",
+        NodeKind::InstOut => "instance output",
+    }
+}
+
+fn cell_kind_name(k: CellKind) -> &'static str {
+    match k {
+        CellKind::FullAdder => "full adder",
+        CellKind::HalfAdder => "half adder",
+        CellKind::Compressor42 => "4:2 compressor",
+        CellKind::Fixed => "fixed",
+    }
+}
+
 /// The most nodes of a loop that a message lists.
 const LOOP_SHOWN: usize = 8;
 
@@ -681,6 +704,51 @@ fn loop_path(ring: &[u32], text: impl Fn(u32) -> String) -> Vec<String> {
         out.push(text(first));
     }
     out
+}
+
+/// [`FlatPlan::cells_without_arcs`] of the tree of `top`, with no plan: for a design whose plan
+/// is refused. `libs` is the library set of [`FlatPlan::new_with`].
+#[must_use]
+pub fn cells_without_arcs(
+    src: &BitIr,
+    top: BModuleId,
+    libs: Option<&LibSet>,
+) -> Vec<(LibCellId, u32)> {
+    let comb = libs.map(|l| comb_inputs(src, l)).unwrap_or_default();
+    let mut seen: BTreeSet<u32> = BTreeSet::new();
+    seen.insert(top.raw());
+    let mut stack = vec![top];
+    let mut cells = Vec::new();
+    while let Some(m) = stack.pop() {
+        cells.extend(src.cells_of(m).into_iter().map(CellId::raw));
+        for i in src.insts_of(m) {
+            let c = src.inst_callee(i);
+            if seen.insert(c.raw()) {
+                stack.push(c);
+            }
+        }
+    }
+    fallbacks(src, &comb, cells.into_iter())
+}
+
+/// The library cells of the fixed cells `cells` that have an output whose inputs `comb` does not
+/// list, with the number of cells of each, in library cell order.
+fn fallbacks(src: &BitIr, comb: &Comb, cells: impl Iterator<Item = u32>) -> Vec<(LibCellId, u32)> {
+    let mut by: BTreeMap<u32, u32> = BTreeMap::new();
+    for c in cells {
+        let c = CellId::new(c);
+        if src.cell_kind(c) != CellKind::Fixed {
+            continue;
+        }
+        let id = src.cell_libcell(c).raw();
+        let (_, outs) = src.cell_master_pins(c);
+        if outs.iter().any(|&to| comb_from(comb, id, to).is_none()) {
+            *by.entry(id).or_default() += 1;
+        }
+    }
+    by.into_iter()
+        .map(|(id, n)| (LibCellId::new(id), n))
+        .collect()
 }
 
 /// One occurrence in the tree of the top.
@@ -909,27 +977,18 @@ impl<'a> FlatPlan<'a> {
         })
     }
 
-    /// The fixed cells of the tree that the loop checks take as reading every input at every
-    /// output, because the library set has no combinational arc data for them (no library
-    /// set, a cell the set does not have, a master without Liberty data): the library cell and
-    /// the number of cell rows in the modules of the tree, in library cell order.
+    /// The fixed cells of the tree that the loop checks take as reading every input at some
+    /// output, because the library set gives no data for it (no library set, a cell the set
+    /// does not have, a master without Liberty data, or an output with no function that is not
+    /// clocked only, or a pin the data does not have): the library cell and the number of cell
+    /// rows in the modules of the tree, in library cell order.
     #[must_use]
     pub fn cells_without_arcs(&self) -> Vec<(LibCellId, u32)> {
-        let mut by: BTreeMap<u32, u32> = BTreeMap::new();
-        for l in &self.layouts {
-            for &c in &l.cells {
-                let c = CellId::new(c);
-                if self.src.cell_kind(c) == CellKind::Fixed {
-                    let id = self.src.cell_libcell(c).raw();
-                    if !self.comb.contains_key(&id) {
-                        *by.entry(id).or_default() += 1;
-                    }
-                }
-            }
-        }
-        by.into_iter()
-            .map(|(id, n)| (LibCellId::new(id), n))
-            .collect()
+        fallbacks(
+            self.src,
+            &self.comb,
+            self.layouts.iter().flat_map(|l| l.cells.iter().copied()),
+        )
     }
 
     /// The number of occurrences, the top included.
@@ -999,17 +1058,17 @@ impl<'a> FlatPlan<'a> {
             let g = l.gates.len() as u32;
             if rank < g {
                 let n = NodeId::new(l.gates[rank as usize]);
-                format!("{} {n} ({:?})", top(o), src.node_kind(n))
+                format!("{} {n} ({})", top(o), node_kind_name(src.node_kind(n)))
             } else {
                 let k = rank - g;
                 let ci = l.cell_out.partition_point(|&p| p <= k) - 1;
                 let c = CellId::new(l.cells[ci]);
                 format!(
-                    "{}/{} output {} ({:?} cell)",
+                    "{}/{} output {} ({} cell)",
                     top(o),
                     src.str(src.cell_name(c)),
                     k - l.cell_out[ci],
-                    src.cell_kind(c)
+                    cell_kind_name(src.cell_kind(c))
                 )
             }
         };
@@ -1946,7 +2005,7 @@ fn deps(
                 comb_from(arcs.comb, cb.libcell[ci], *arcs.masters.at(ms + n_in + out))
             };
             for i in 0..n_in {
-                if from.is_none_or(|fr| fr.contains(arcs.masters.at(ms + i))) {
+                if from.is_none_or(|fr| fr.binary_search(arcs.masters.at(ms + i)).is_ok()) {
                     f(*pins.at(start + i) >> 1);
                 }
             }

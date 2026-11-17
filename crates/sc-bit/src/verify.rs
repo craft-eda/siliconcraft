@@ -12,7 +12,7 @@ use sc_core::id::DpRegionId;
 use sc_core::id::LibCellId;
 use sc_db::DpRegionTable;
 use sc_db::LibSet;
-use sc_db::library::{ArcKind, FnVar, Function, Master, SeqKind, Sequential};
+use sc_db::library::{ArcKind, FnVar, Function, Master, PinDirection, SeqKind, Sequential};
 
 use crate::codes::{
     BIT0101, BIT0102, BIT0103, BIT0104, BIT0105, BIT0106, BIT0107, BIT0108, BIT0109, BIT0110,
@@ -174,15 +174,15 @@ struct Verifier<'a> {
     comb: Comb,
 }
 
-/// For each library cell of a fixed cell, for each master pin, the master input pins that reach
-/// it through a combinational arc ([`comb_inputs`]).
-pub(crate) type Comb = BTreeMap<u32, Vec<Vec<u16>>>;
+/// For each library cell of a fixed cell, for each master pin, the master input pins that it
+/// reads without a clock, or `None` for every input ([`comb_inputs`]).
+pub(crate) type Comb = BTreeMap<u32, Vec<Option<Vec<u16>>>>;
 
 /// The master input pins that the output pin `to` of library cell `libcell` reads without a
 /// clock. `None` for a cell or a pin that `comb` does not have: the output then reads every
 /// input.
 pub(crate) fn comb_from(comb: &Comb, libcell: u32, to: u16) -> Option<&[u16]> {
-    comb.get(&libcell)?.get(usize::from(to)).map(Vec::as_slice)
+    comb.get(&libcell)?.get(usize::from(to))?.as_deref()
 }
 
 /// Which inputs of the fixed cell `c` its output `out` reads without a clock, by input
@@ -197,7 +197,7 @@ pub(crate) fn comb_mask(ir: &BitIr, comb: &Comb, c: CellId, out: u32) -> Option<
     let to = *outs.get(out as usize)?;
     let from = comb_from(comb, ir.cell_libcell(c).raw(), to)?;
     (ins.len() == ir.cells.pins.get(c.raw())[1] as usize)
-        .then(|| ins.iter().map(|p| from.contains(p)).collect())
+        .then(|| ins.iter().map(|p| from.binary_search(p).is_ok()).collect())
 }
 
 /// The pins and the state variables of a function.
@@ -238,44 +238,135 @@ fn state_pins(seq: &Sequential) -> BTreeSet<u16> {
     fs.into_iter().flat_map(function_pins).collect()
 }
 
-/// The pins that each pin of `master` reads without a clock: the pins of its `function` and of
-/// its `three_state` function, through a state variable of the function the pins of
-/// [`state_pins`], and the `from` pin of every arc to it that acts without a clock edge
-/// (combinational, clear, preset, three-state enable and disable), whether or not that pin
-/// also feeds the storage. An output with no function reads the pins of those arcs only, so a
-/// memory whose outputs have clocked arcs only reads none. `None` for a master without Liberty
-/// data, whose outputs then read every input.
-fn master_comb(master: &Master) -> Option<Vec<Vec<u16>>> {
+/// What each pin of `master` reads without a clock, for the loop checks: the master input pins
+/// (sorted), or `None` for a pin that reads every input. `None` for a master without Liberty
+/// data, whose outputs read every input.
+///
+/// The rule is that of the equivalence check (`sc-equiv-net`, `deps.rs`), or more conservative:
+/// - A cell with buses, or with no function and no sequential group (a memory view): an output
+///   reads no input when it has no function and its timing groups are all clock edges (and, for
+///   a bus member, every member of the bus is such); every other output reads every input,
+///   whatever combinational arcs it has.
+/// - Any other cell: an output with no function reads every input. An output with a function
+///   reads the input pins of its function and of its three-state function; a state variable of
+///   a flop is a registered value (the pins of its asynchronous clear and preset, which act at
+///   once, and the `from` pin of every arc to the output that acts without a clock edge are read
+///   too, a superset of the equivalence check); a state variable of a latch or clock gate, a pin
+///   that is not an input and an arc from a pin that is no input or output read every input. An
+///   arc from an output pin makes the pin read what that output reads, transitively.
+fn master_comb(master: &Master) -> Option<Vec<Option<Vec<u16>>>> {
     if !master.has_liberty {
         return None;
     }
+    let n = master.pins.len();
+    let dir = |p: u16| master.pins.get(usize::from(p)).map(|x| x.direction);
+    // The arcs to pin `k` and whether all of them are clock edges (there is one at least).
+    let edge_only = |k: usize| {
+        let mut any = false;
+        for a in master.arcs.iter().filter(|a| usize::from(a.to) == k) {
+            if !matches!(a.kind, ArcKind::RisingEdge | ArcKind::FallingEdge) {
+                return false;
+            }
+            any = true;
+        }
+        any
+    };
+    let registered = |k: usize| master.pins[k].function.is_none() && edge_only(k);
+    let functional = master.buses.is_empty()
+        && (master.seq.is_some() || master.pins.iter().any(|p| p.function.is_some()));
+    let flop = master.seq.as_ref().is_some_and(|s| s.kind == SeqKind::Flop);
     let through_state = master.seq.as_ref().map(state_pins).unwrap_or_default();
-    let mut out: Vec<BTreeSet<u16>> = vec![BTreeSet::new(); master.pins.len()];
+    let mut reads: Vec<Option<BTreeSet<u16>>> = vec![Some(BTreeSet::new()); n];
+    let mut via: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n];
     for (k, pin) in master.pins.iter().enumerate() {
-        for f in pin.function.iter().chain(&pin.three_state) {
-            out[k].extend(function_pins(f));
-            if function_vars(f)
+        if pin.direction != PinDirection::Output {
+            continue;
+        }
+        if !functional {
+            let bus_ok = master
+                .buses
                 .iter()
-                .any(|v| matches!(v, FnVar::State(_)))
-            {
-                out[k].extend(&through_state);
+                .filter(|b| b.pins.iter().any(|&m| usize::from(m) == k))
+                .all(|b| b.pins.iter().all(|&m| registered(usize::from(m))));
+            reads[k] = (registered(k) && bus_ok).then(BTreeSet::new);
+            continue;
+        }
+        let Some(f) = &pin.function else {
+            reads[k] = None;
+            continue;
+        };
+        let mut set = BTreeSet::new();
+        let mut known = true;
+        for f in std::iter::once(f).chain(&pin.three_state) {
+            for v in function_vars(f) {
+                match v {
+                    FnVar::Pin(p) if dir(*p) == Some(PinDirection::Input) => {
+                        set.insert(*p);
+                    }
+                    FnVar::State(_) if flop => set.extend(&through_state),
+                    FnVar::Pin(_) | FnVar::State(_) => known = false,
+                }
             }
         }
+        for a in master.arcs.iter().filter(|a| usize::from(a.to) == k) {
+            let unclocked = matches!(
+                a.kind,
+                ArcKind::Combinational
+                    | ArcKind::Clear
+                    | ArcKind::Preset
+                    | ArcKind::ThreeStateEnable
+                    | ArcKind::ThreeStateDisable
+            );
+            if !unclocked {
+                continue;
+            }
+            match dir(a.from) {
+                Some(PinDirection::Input) => {
+                    set.insert(a.from);
+                }
+                Some(PinDirection::Output) => {
+                    via[k].insert(usize::from(a.from));
+                }
+                _ => known = false,
+            }
+        }
+        reads[k] = known.then_some(set);
     }
-    for a in &master.arcs {
-        let unclocked = matches!(
-            a.kind,
-            ArcKind::Combinational
-                | ArcKind::Clear
-                | ArcKind::Preset
-                | ArcKind::ThreeStateEnable
-                | ArcKind::ThreeStateDisable
-        );
-        if unclocked && let Some(set) = out.get_mut(usize::from(a.to)) {
-            set.insert(a.from);
+    // The outputs that an arc names: close the sets over them, until nothing changes. The sets
+    // only grow, so it ends.
+    loop {
+        let mut changed = false;
+        for k in 0..n {
+            for &d in &via[k] {
+                let add = match (&reads[k], &reads[d]) {
+                    (Some(_), None) => {
+                        reads[k] = None;
+                        changed = true;
+                        continue;
+                    }
+                    (Some(have), Some(from)) => {
+                        from.difference(have).copied().collect::<Vec<u16>>()
+                    }
+                    (None, _) => continue,
+                };
+                if !add.is_empty() {
+                    if let Some(have) = &mut reads[k] {
+                        have.extend(add);
+                    }
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
         }
     }
-    Some(out.into_iter().map(|s| s.into_iter().collect()).collect())
+    Some(
+        reads
+            .into_iter()
+            .map(|r| r.map(|s| s.into_iter().collect()))
+            .collect(),
+    )
 }
 
 /// [`master_comb`] of the library cell of every fixed cell row that `libs` has.

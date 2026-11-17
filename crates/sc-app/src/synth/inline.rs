@@ -193,10 +193,11 @@ command = "synth.inline"
         let top = single_top(&top_ids)?;
         let kept = word.map(|w| applied_in(bit, w, tops)).unwrap_or_default();
         let phase = ctx.env.live.phase("plan");
-        let plan = plan_flat(bit, top, &kept, design.libs.as_deref())?;
-        for note in arc_notes(&plan, design.libs.as_deref()) {
+        // The notes come first: a plan that is refused for a loop through such a cell has them too.
+        for note in arc_notes(bit, top, design.libs.as_deref()) {
             ctx.env.emit(note);
         }
+        let plan = plan_flat(bit, top, &kept, design.libs.as_deref())?;
         drop(phase);
         let phase = ctx.env.live.phase("build");
         let mut t = ctx.db.begin();

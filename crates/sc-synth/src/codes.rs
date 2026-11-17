@@ -346,8 +346,7 @@ pub const SYN1009: Code = Code::error("SYN1009");
 // view sets the windows itself.
 /// The flat copy cannot keep a wire.
 pub const SYN1011: Code = Code::error("SYN1011");
-/// A fixed cell has no combinational timing data, so the loop checks of the flat copy read every
-/// input at every output of it.
+/// A fixed cell has an output that the loop checks of the flat copy take as reading every input.
 pub const SYN1012: Code = Code::note("SYN1012");
 /// Register bits replaced by a constant or merged into another register.
 pub const SYN1101: Code = Code::note("SYN1101");
@@ -1218,8 +1217,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: SYN1012,
-        summary: "a fixed cell has no combinational timing data",
-        explanation: "The loop checks of the flat copy take what an output of a fixed cell reads from the combinational arcs of its library view: an output reads exactly the inputs that have a combinational arc to it, and a cell with arcs of clocked kinds only (a memory with a registered read) reads none. This library cell has no such data (the library set does not have it, or its view has no Liberty data), so every output of it reads every input, and a loop that runs through it may be reported although the cell breaks it. The message names the library cell and the number of cells of it in the modules of the tree. The copy goes on. Severity: note.",
+        summary: "a fixed cell has an output that reads every input in the loop checks",
+        explanation: "The loop checks of the flat copy take what an output of a fixed cell reads from its library view, by the rule of the equivalence check or a stricter one: an output with a function reads the input pins of the function, an output of a memory view (a cell with no function) whose timing groups are all clock edges reads none, and every other output reads every input. This library cell has an output of the last kind: the library set does not have the cell, its view has no Liberty data, or the output has no function and is not clocked only. A loop that runs through it may be reported although the cell breaks it. The message names the library cell and the number of cells of it in the modules of the tree. The copy goes on. Severity: note.",
     },
     CodeInfo {
         code: SYN1101,
