@@ -42,6 +42,28 @@ const NAMES: &[&str] = &[
     "source",
 ];
 
+/// The commands this dispatch handles itself: a procedure may not take their names, since it
+/// would never run.
+const HANDLED: &[&str] = &[
+    "checkpoint.load",
+    "checkpoint.save",
+    "for",
+    "info",
+    "knob",
+    "parray",
+    "print",
+    "proc",
+    "puts",
+    "rename",
+    "source",
+    "while",
+];
+
+/// The interpreter's own recursion limit, per nested command of ours: it counts nested
+/// evaluations, command substitutions and expression operators, of which a nested command
+/// takes up to three in common code (a procedure body, an `if` body, a substitution).
+const LEVELS_PER_COMMAND: usize = 4;
+
 /// What the commands of a script share: the run and the state of the dispatch.
 pub(crate) struct Ctx {
     run: ScriptRun,
@@ -138,12 +160,13 @@ pub(crate) fn evaluate(
         deepest: 0,
     };
     let commands = CommandSet::new(execute, kind, NAMES, &[]);
-    // The interpreter's own limit counts nested evaluations, which are never more than the
-    // nested commands plus one; it stays above ours as a backstop.
+    // Ours bounds the nesting of commands (fatal); the interpreter's own limit bounds what
+    // nests without a command (substitutions, expression operators), above ours so that ours
+    // ends a plain recursion first.
     let mut interp = InterpBuilder::new(cx, commands)
         .name("sc")
         .standard_library(StandardLibrary::Full)
-        .recursion_limit(limits.max_depth.saturating_add(8))
+        .recursion_limit(limits.max_depth.saturating_mul(LEVELS_PER_COMMAND))
         .build();
     let result = interp.eval(&text);
     let mut cx = interp.into_context();
@@ -165,6 +188,15 @@ fn ending(cx: &mut Ctx, result: MoltResult) -> Result<(), ScriptError> {
         // `return` at the top of the script ends it.
         Err(ex) if !ex.is_error() => return Ok(()),
         Err(ex) => ex,
+    };
+    let ex = match limit_code(&ex) {
+        Some(code) => {
+            return Err(ScriptError::front_end(Diagnostic::new(
+                code,
+                ex.value().as_str().to_owned(),
+            )));
+        }
+        None => ex,
     };
     let message = ex.value().as_str().to_owned();
     let error_code = ex.error_code();
@@ -188,6 +220,24 @@ fn ending(cx: &mut Ctx, result: MoltResult) -> Result<(), ScriptError> {
         "tcl_stack": ex.error_info().as_str(),
     });
     Err(ScriptError::front_end(d))
+}
+
+/// The code of a limit of the interpreter (`MOLT LIMIT NESTING` or `MOLT LIMIT SIZE`), if
+/// `ex` is one.
+fn limit_code(ex: &Exception) -> Option<sc_api::diag::Code> {
+    if !ex.is_error() {
+        return None;
+    }
+    match ex.error_code().as_str() {
+        molt_forked::limits::NESTING => Some(codes::SCRIPT_TCL_NESTING),
+        molt_forked::limits::SIZE => Some(codes::SCRIPT_TCL_SIZE),
+        _ => None,
+    }
+}
+
+/// True if a procedure may not take the name `name`: a command flow scripts provide.
+fn reserved(interp: &I, name: &str) -> bool {
+    HANDLED.contains(&name) || interp.context().run.table().get(name).is_some()
 }
 
 /// The kind of the command `name`, for `info cmdtype`.
@@ -230,6 +280,14 @@ fn execute(name: &str, interp: &mut I, argv: &[Tcl]) -> MoltResult {
     let result = command(name, interp, argv);
     let cx = interp.context_mut();
     cx.depth -= 1;
+    // A limit of the interpreter becomes an error of ours, so `catch` sees its code.
+    let result = match result {
+        Err(ex) => match limit_code(&ex) {
+            Some(code) => Err(cx.fail_with(Diagnostic::new(code, ex.value().as_str().to_owned()))),
+            None => Err(ex),
+        },
+        ok => ok,
+    };
     match cx.pending() {
         Some(ex) => Err(ex),
         None => result,
@@ -237,6 +295,26 @@ fn execute(name: &str, interp: &mut I, argv: &[Tcl]) -> MoltResult {
 }
 
 fn command(name: &str, interp: &mut I, argv: &[Tcl]) -> MoltResult {
+    let target = match name {
+        "proc" => argv.get(1),
+        "rename" => argv.get(2),
+        _ => None,
+    };
+    if let Some(t) = target
+        && reserved(interp, t.as_str())
+    {
+        let d = Diagnostic::new(
+            codes::SCRIPT_TCL_RESERVED,
+            format!(
+                "`{}` is a command of flow scripts, so a procedure cannot take its name",
+                t.as_str()
+            ),
+        );
+        return Err(interp.context_mut().fail_with(d));
+    }
+    if name == "info" && argv.get(1).is_some_and(|a| a.as_str() == "commands") {
+        return cmd_info_commands(interp, argv);
+    }
     match name {
         "puts" => return cmd_puts(interp, argv),
         "print" => return cmd_print(interp, argv),
@@ -380,6 +458,45 @@ fn cmd_puts(interp: &mut I, argv: &[Tcl]) -> MoltResult {
     }
     cx.run.print(text.as_str()).map_err(|e| cx.fail(e))?;
     Ok(Tcl::empty())
+}
+
+/// `info commands ?pattern?`: the commands a script can run: the Tcl commands of flow scripts,
+/// the functions of the core, the procedures and the registry commands.
+fn cmd_info_commands(interp: &mut I, argv: &[Tcl]) -> MoltResult {
+    check_args(2, argv, 2, 3, "?pattern?")?;
+    let mut names: Vec<String> = Vec::new();
+    for v in &interp.command_names() {
+        let n = v.as_str();
+        let runnable = interp.has_proc(n) || !refused(n);
+        if runnable && !names.iter().any(|x| x == n) {
+            names.push(n.to_owned());
+        }
+    }
+    names.extend(
+        interp
+            .context()
+            .run
+            .table()
+            .entries()
+            .map(|e| e.name.clone()),
+    );
+    if let Some(pattern) = argv.get(2) {
+        let all = std::mem::take(&mut names);
+        for n in all {
+            let m = interp.eval_value(&Tcl::from(vec![
+                Tcl::from("string"),
+                Tcl::from("match"),
+                pattern.clone(),
+                Tcl::from(n.as_str()),
+            ]))?;
+            if m.as_bool()? {
+                names.push(n);
+            }
+        }
+    }
+    Ok(Tcl::from(
+        names.into_iter().map(Tcl::from).collect::<Vec<_>>(),
+    ))
 }
 
 /// `print text`: a line of the run log.

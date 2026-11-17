@@ -66,9 +66,10 @@ flussab = "0.3.1"
 # VCD writer for the equivalence checker waveforms (MIT, no dependencies).
 vcd = "0.7.0"
 # The Tcl interpreter of the flow script front end `sc-tcl` (BSD-3-Clause), our fork pinned to a
-# rev: upstream 0.6.0 with a stable order of arrays and the licence field fixed. `full` holds
+# rev: upstream 0.6.0 with a stable order of arrays, the licence field fixed and limits on
+# nesting and sizes. `full` holds
 # `try`, `switch` and the list commands. See design/platform/flow-scripts.
-molt-forked = { git = "https://github.com/silicon-org/molt-forked", rev = "4bab925780017e98adc7045cc555c4b53267bf11", default-features = false, features = [
+molt-forked = { git = "https://github.com/silicon-org/molt-forked", rev = "0c960aebc56218744cb3ba2986bf2fe083050ebc", default-features = false, features = [
   "full",
 ] }
 

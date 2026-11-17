@@ -11,7 +11,8 @@ Layer 5, see `xtask/layers.toml`. The Tcl front end of flow scripts: `sc run flo
 - `while` and `for` are ours so a loop that calls no command still stops at a cancel. No host service (files, processes, clock, environment, event loop) is reachable; the interpreter starts with an empty `env`.
 - A failed call is a Tcl error with `-errorcode {SC <code> <step path>}` and the message of the diagnostic only; the Tcl stack goes into the payload of `APP1320`. An error the script raises again is matched to the kept `ScriptError`, so the record holds it once.
 - Values: maps are dicts in key order, floats the shortest text that reads back to the same bits (`convert.rs`). Text becomes a value by the parameter type; an integer outside i64 is `APP1321`.
-- The interpreter runs on a thread of its own with `STACK_BYTES` of stack (`execute`).
+- The interpreter runs on a thread of its own with `STACK_BYTES` of stack (`execute`). Our limit bounds nested commands (`APP1319`, fatal); the interpreter's recursion limit (`LEVELS_PER_COMMAND` times ours) bounds substitutions and expression operators and its parser bounds nested brackets per text (`MOLT LIMIT NESTING`, mapped to `APP1323`); its size checks (`MOLT LIMIT SIZE`) map to `APP1324`. The dispatch maps both where a command returns them, so `catch` sees the `SC` code.
+- A procedure cannot take a name the dispatch handles or a registry command (`APP1325`); `info commands` is ours and lists only runnable commands.
 
 ## Recurring mistakes
 

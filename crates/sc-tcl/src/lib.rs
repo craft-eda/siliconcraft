@@ -33,14 +33,16 @@ pub const NAME: &str = "tcl";
 pub const MOLT_VERSION: &str = "0.6.0";
 
 /// The git rev of molt-forked in `Cargo.lock`.
-pub const MOLT_REV: &str = "4bab925780017e98adc7045cc555c4b53267bf11";
+pub const MOLT_REV: &str = "0c960aebc56218744cb3ba2986bf2fe083050ebc";
 
 /// The default of [`TclLimits::max_depth`]: Tcl's own default recursion limit
 /// (`interp recursionlimit`).
 pub const DEFAULT_MAX_DEPTH: usize = 1000;
 
-/// The stack of the thread that runs the interpreter. The measured stack per nested command
-/// times [`DEFAULT_MAX_DEPTH`], with room to spare; see the design page.
+/// The stack of the thread that runs the interpreter: room for [`DEFAULT_MAX_DEPTH`] nested
+/// commands (about 4 KB each, measured) and the interpreter's own recursion limit of four
+/// levels per command (about 1 KB each), with more than three times that to spare; see the
+/// design page.
 pub const STACK_BYTES: usize = 32 << 20;
 
 /// The limits of the Tcl front end, besides the core's call limit.

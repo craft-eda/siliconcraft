@@ -313,6 +313,12 @@ pub const SCRIPT_TCL_ERROR: Code = Code::error("APP1320");
 pub const SCRIPT_ARG_RANGE: Code = Code::error("APP1321");
 /// A word of a command call in a Tcl flow script is not an option.
 pub const SCRIPT_TCL_WORD: Code = Code::error("APP1322");
+/// A Tcl flow script nests substitutions or expression operators too deep for the interpreter.
+pub const SCRIPT_TCL_NESTING: Code = Code::error("APP1323");
+/// A Tcl command of a flow script would make a string, list or integer that is too large.
+pub const SCRIPT_TCL_SIZE: Code = Code::error("APP1324");
+/// A Tcl flow script names a procedure like a command flow scripts provide.
+pub const SCRIPT_TCL_RESERVED: Code = Code::error("APP1325");
 
 /// The run directory is in use.
 pub(crate) const RUN_DIR_IN_USE: Code = Code::error("APP0501");
@@ -1294,6 +1300,21 @@ pub const CODES: &[CodeInfo] = &[
         code: SCRIPT_TCL_WORD,
         summary: "a word of a Tcl command call is not an option",
         explanation: "A call of a registry command in a Tcl flow script takes only options: `-name value`, or a bare `-name` for a bool that is true. The message names the word that is not an option and the command. Severity: error.",
+    },
+    CodeInfo {
+        code: SCRIPT_TCL_NESTING,
+        summary: "a Tcl flow script nests too deep for the interpreter",
+        explanation: "A Tcl flow script nested more than the interpreter allows: more than 1000 command substitutions in one text, or more nested evaluations, substitutions and expression operators than its recursion limit. The interpreter stops before its stack runs out; the script can catch the error. The message names the limit. Severity: error.",
+    },
+    CodeInfo {
+        code: SCRIPT_TCL_SIZE,
+        summary: "a Tcl command of a flow script makes a value too large",
+        explanation: "A Tcl command of a flow script would make a string longer than 2^31 - 1 bytes, a list longer than 2^28 - 1 elements or an integer longer than 8 · (2^31 - 1) bits (the limits of Tcl 8.6), for example `string repeat` or `lrepeat` with a huge count. The interpreter refuses before it allocates; the script can catch the error. The message names the command. Severity: error.",
+    },
+    CodeInfo {
+        code: SCRIPT_TCL_RESERVED,
+        summary: "a Tcl procedure takes the name of a command of flow scripts",
+        explanation: "A Tcl flow script defines (`proc`) or renames (`rename`) a procedure to the name of a command that flow scripts provide: a registry command, a function of the core (`checkpoint.save`, `checkpoint.load`, `knob`, `source`, `print`) or a Tcl command the front end implements (`puts`, `parray`, `while`, `for`, `info`, `proc`, `rename`). The procedure would never run, so it is refused. The message names the command. Severity: error.",
     },
     CodeInfo {
         code: SCRIPT_PRINT,
