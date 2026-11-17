@@ -56,6 +56,7 @@ pub(super) struct ScopeReport {
 }
 
 /// The outcome of [`plan`]: the transaction to commit, or nothing to do.
+#[allow(clippy::large_enum_variant, reason = "one value per command run")]
 pub(super) enum Planned {
     /// Nothing to remap: the note says why, and the report what was looked at.
     Noop(Diagnostic, ScopeReport),
@@ -96,7 +97,7 @@ fn buffered_wire(
 
 /// The leaf names of the cells the RTL instantiates, in any module of `bit`: such a cell stays
 /// whatever its name. Over-excluding by leaf name is safe: a gate is left out of a region.
-fn fixed_names(bit: &BitIr) -> BTreeSet<String> {
+pub(super) fn fixed_names(bit: &BitIr) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for m in bit.modules() {
         for c in bit.cells_of(m) {
@@ -149,13 +150,10 @@ pub(super) fn worst_gate_slack(
     Ok(worst)
 }
 
-/// The names of the cells the RTL instantiates, for [`worst_gate_slack`] after the map.
-pub(super) fn rtl_cells(bit: &BitIr) -> BTreeSet<String> {
-    fixed_names(bit)
-}
-
 /// One region of a module, read and timed, ready to cover.
 struct Prepared {
+    /// The place of the region in the plan, for its patterns.
+    index: usize,
     module: ModuleId,
     region: NetRegion,
     times: ModuleTimes,
@@ -176,7 +174,6 @@ fn run_wave(
     w: &Wave<'_>,
     wave: &[Prepared],
     names: &mut BTreeMap<u32, u32>,
-    first: usize,
     report: &mut ScopeReport,
 ) -> Result<(), Vec<Diagnostic>> {
     let one = |d: Diagnostic| vec![d];
@@ -222,9 +219,9 @@ fn run_wave(
     }
     if let Some(o) = w.checks {
         // Each region on patterns of its own, fixed by the run seed and the region number.
-        let results = sc_kernel::try_map(wave, |k, p| {
-            let seed = o.seed.wrapping_add((first + k) as u64);
-            check_region(&p.region, &afters[k], &CheckOpts { seed, ..o.clone() })
+        let results = sc_kernel::try_map(wave, |k, _| {
+            let seed = o.seed.wrapping_add(wave[k].index as u64);
+            check_region(&wave[k].region, &afters[k], &CheckOpts { seed, ..*o })
         });
         results.map_err(one)?;
     }
@@ -234,6 +231,7 @@ fn run_wave(
 /// Picks the regions, covers them and splices them into `t`.
 #[allow(
     clippy::too_many_lines,
+    clippy::too_many_arguments,
     reason = "the steps of one scoped map, in order"
 )]
 pub(super) fn plan(
@@ -368,10 +366,10 @@ pub(super) fn plan(
     let mut done = 0usize;
     while done < regions.len() {
         let end = (done + size).min(regions.len());
-        // Serial: the regions are read from the netlist as it was before any splice (a region
+        // Serial (the provider needs `&mut`; the reads are small against the covers): the regions are read from the netlist as it was before any splice (a region
         // touches no gate of another) and timed by the provider, which needs `&mut`.
         let mut wave: Vec<Prepared> = Vec::with_capacity(end - done);
-        for (m, g) in &regions[done..end] {
+        for (at, (m, g)) in regions[done..end].iter().enumerate() {
             let region = match import_region(design, &view, *m, g) {
                 Ok(r) => r,
                 // A region whose nets cannot be told apart is left as it is, and says so.
@@ -410,6 +408,7 @@ pub(super) fn plan(
                 );
             }
             wave.push(Prepared {
+                index: done + at,
                 module: *m,
                 region,
                 times,
@@ -426,7 +425,7 @@ pub(super) fn plan(
                     .charge(nodes.max(1).saturating_mul(words))
                     .map_err(one)?;
             }
-            run_wave(t, &w, &wave, &mut names, done, &mut report)?;
+            run_wave(t, &w, &wave, &mut names, &mut report)?;
         }
         done = end;
     }

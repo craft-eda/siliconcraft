@@ -775,17 +775,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0428,
         summary: "an instance given to a region is not a gate of its module",
-        explanation: "A region of a scoped map is a set of gates of one module: library cells whose instance name is `g<k>` (after the last `/` of a flattened name), whose Liberty function is a truth table of one to six inputs, that are neither a buffer nor a tie cell, and that are not cells the RTL instantiated. The region holds an instance that is none of these, or one of another module. The message names the instance and the reason. Severity: error.",
+        explanation: "A region of a scoped map is a set of gates of one module: library cells whose instance name is `g<k>` (after the last `/` of a flattened name), whose Liberty function is a truth table of one to six inputs, that are neither a buffer nor a tie cell, and, for the caller that lists them, that are not cells the RTL instantiated. The region holds an instance that is none of these, or one of another module. The message names the instance and the reason. Severity: error.",
     },
     CodeInfo {
         code: SYN0429,
         summary: "a region and its remap differ",
-        explanation: "After a scoped map has spliced the cells of a region into the netlist, the region is read again from the netlist (the new cells, with the same leaf nets and the same output nets) and compared with the region before the splice on random patterns, the first two all zeros and all ones. The two compute different values on an output net, or the nets of the two do not pair. The netlist is not changed. The message names the output net and the pattern. Severity: error.",
+        explanation: "After a scoped map has spliced the cells of a region into the netlist, the region is read again from the netlist (the new cells, with the same leaf nets and the same output nets) and compared with the region before the splice on random patterns, the first two all zeros and all ones. The two compute different values on an output net, or the nets of the two do not pair. The netlist is not changed. The message names the output net. Severity: error.",
     },
     CodeInfo {
         code: SYN0430,
         summary: "a region that cannot be read as separate nets is left as it is",
-        explanation: "A scoped map reads each gate of a region from its Liberty function. Two nets of the region would carry the same literal, or the function of a gate is a constant or the value of a leaf net, so a net would have no logic of its own to replace. The region is not remapped and its gates stay. The message names the gates. Severity: warning.",
+        explanation: "A scoped map reads each gate of a region from its Liberty function. Two nets of the region would carry the same literal, or the function of a gate is a constant or the value of a leaf net, so a net would have no logic of its own to replace. The region is not remapped and its gates stay. The message names the net and the instance. Severity: warning.",
     },
     CodeInfo {
         code: SYN0419,

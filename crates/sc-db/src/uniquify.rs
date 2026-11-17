@@ -363,8 +363,8 @@ mod tests {
             .count()
     }
 
-    /// The original keeps the datapath region of its cell and a copy has none. P0 changes
-    /// this: the copy should keep the region. Mutation: a `set_inst_dp_region` in
+    /// The original keeps the datapath region of its cell and a copy has none. A later change
+    /// should let the copy keep the region. Mutation: a `set_inst_dp_region` in
     /// `copy_module` makes this test fail.
     #[test]
     fn uniquify_copies_have_no_datapath_region() {

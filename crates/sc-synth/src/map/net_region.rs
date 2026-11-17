@@ -12,6 +12,12 @@
 //! parts are one pass over the instances ([`design_gates`], [`NetView::new`]) and the growth
 //! of the seeds, which is linear in the gates it reaches.
 
+#![allow(
+    clippy::many_single_char_names,
+    clippy::similar_names,
+    reason = "gates, nets and literals are named as in the formulas"
+)]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -233,6 +239,14 @@ pub fn grow(d: &Design, gates: &[GateInst], seeds: &[InstId], halo: u32) -> Vec<
     components(d, libs, gates, &driver, &inside.into_iter().collect::<Vec<_>>())
 }
 
+fn find(p: &mut [usize], mut x: usize) -> usize {
+    while p[x] != x {
+        p[x] = p[p[x]];
+        x = p[x];
+    }
+    x
+}
+
 /// The connected components of `members` (indices of `gates`, ascending) by gate to gate nets,
 /// as instance lists, ordered by the smallest instance ID.
 fn components(
@@ -244,13 +258,6 @@ fn components(
 ) -> Vec<Vec<InstId>> {
     let pos: BTreeMap<usize, usize> = members.iter().enumerate().map(|(p, &k)| (k, p)).collect();
     let mut parent: Vec<usize> = (0..members.len()).collect();
-    fn find(p: &mut [usize], mut x: usize) -> usize {
-        while p[x] != x {
-            p[x] = p[p[x]];
-            x = p[x];
-        }
-        x
-    }
     for (p, &k) in members.iter().enumerate() {
         for n in input_nets(d, libs, gates[k].inst) {
             if let Some(q) = driver.get(&n.raw()).and_then(|j| pos.get(j)) {
@@ -471,7 +478,7 @@ pub fn import_region(
 /// the outputs of `before`, whatever the new gates read, and no reader table.
 ///
 /// # Errors
-/// As [`import_region`]; `SYN0429` for an output net of `before` that no gate drives.
+/// `SYN0429` for any error of the read and for an output net of `before` that no gate drives.
 pub fn import_after(
     d: &Design,
     before: &NetRegion,
@@ -488,6 +495,16 @@ pub fn import_after(
             outputs: Some(&before.output_nets),
         },
     )
+    .map_err(|e| {
+        if e.code().as_str() == SYN0429.as_str() {
+            e
+        } else {
+            Diagnostic::new(
+                SYN0429,
+                format!("the remap of the region cannot be read again: {}", e.message),
+            )
+        }
+    })
 }
 
 #[allow(

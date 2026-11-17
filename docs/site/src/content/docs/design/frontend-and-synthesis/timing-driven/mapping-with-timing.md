@@ -159,7 +159,7 @@ The slack of a gate is the provider's slack at its cover root; the WNS is the wo
 - **Gates.** A gate is a library cell whose name is `g<k>` (the part after the last `/` of a flattened name), whose Liberty function is a truth table of one to six inputs (a cell with several outputs counts once), that is neither a buffer nor a tie cell and is not a cell the RTL instantiated. Every other cell, a buffer included, is a leaf. A gate that was resized or swapped is read with its master as it is now.
 - **`critical`.** The seeds are the gates the selector picks. The region is the seeds plus `map.scope_halo` levels of the gates that drive their inputs (default 1), so the cover can restructure: the epsilon-critical network of [@singh88]. The region is split into the components connected by gate to gate nets.
 - **`noncritical`.** The seeds are the gates the selector leaves; no halo. Buffers are leaves, so the remap does not undo buffering. After the splice the provider is refreshed and the worst slack before and after is reported.
-- **Balanced regions.** A component above `map.region_cost` (the cost of a gate is one plus its pins) is cut by logic level into parts of about that cost. A net between two parts is a leaf of one and an output of the other, with times from the provider. Many small parts keep the threads busy. The default is provisional and is set from a measurement on a flat netlist.
+- **Balanced regions.** A component above `map.region_cost` (the cost of a gate is one plus its pins) is cut by logic level into parts of about that cost. A net between two parts is a leaf of one and an output of the other, with times from the provider. Many small parts keep the threads busy. The default is not measured.
 - **Region read.** One scratch Bit IR per region: an input per leaf net (a tie cell output is a leaf, a constant net is a constant), the logic of each gate from its Liberty function, tagged with the datapath region of the instance, and an output per root net that a pin outside the region or a port reads. The region has its own literal table, sized by the region. A region whose nets cannot be told apart (two nets with one literal, a gate that is a constant) is left as it is, with the warning `SYN0430`.
 - **Region cover.** The scratch Bit IR is covered for delay and then for area under the arrival at the leaves and the required time at the outputs from the provider.
 - **Splice.** One transaction: the region's instances are deleted, the new gates written with the master pins of the writer and the datapath region of the gate they replace, output nets keep their IDs, the nets of the other replaced roots carry new internal signals before new nets are made, new gates and nets continue the module's names `g<k>` and `n<k>`. Every other instance keeps its ID and name.
@@ -205,7 +205,7 @@ One task per module, results in module order. Pass D, the backward pass and reco
 | `map.critical_range` | 0.1 | proposed; X5 measures |
 | `map.critical_percent` | 10 | proposed; X5 measures |
 | `map.scope_halo` | 1 | [@singh88]; measured |
-| `map.region_cost` | 20000 | provisional; set from a measurement on a flat netlist |
+| `map.region_cost` | 20000 | not measured |
 | `map.covers` | 1 | [@chaudhary95]; measured |
 | `map.weights` | measured | [@kudva02] |
 | `map.tie_tolerance` | 0 fs | |

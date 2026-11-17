@@ -11,7 +11,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
 use sc_bit::{BitIr, Lit, NodeKind};
 use sc_check::CheckOpts;
 use sc_core::id::{InstId, ModuleId, NetId};
@@ -60,17 +59,17 @@ fn two_leaves() -> BitIr {
     ir
 }
 
-fn mapped(ir: &BitIr, opts: &MapOpts) -> Db {
+fn mapped(ir: &BitIr, opts: MapOpts) -> Db {
     let mut db = new_db();
     let mut t = db.begin();
-    map_design(ir, match_lib(), libs(), opts, &mut t).unwrap_or_else(|d| panic!("{d:#?}"));
+    map_design(ir, match_lib(), libs(), &opts, &mut t).unwrap_or_else(|d| panic!("{d:#?}"));
     let _ = t.commit("map");
     db
 }
 
 /// The mapped `two_leaves`, flattened into `top`.
 fn flat() -> Db {
-    let mut db = mapped(&two_leaves(), &MapOpts::default());
+    let mut db = mapped(&two_leaves(), MapOpts::default());
     let mut t = db.begin();
     sc_db::flatten(&mut t).unwrap();
     let _ = t.commit("flatten");
@@ -125,7 +124,7 @@ fn opts() -> CheckOpts {
 
 #[test]
 fn region_gates_of_a_flat_netlist_are_the_mapper_cells_by_leaf_name() {
-    let before = mapped(&two_leaves(), &MapOpts::default());
+    let before = mapped(&two_leaves(), MapOpts::default());
     let bd = before.snapshot();
     let leaf = (0..bd.design.modules.len())
         .map(ModuleId::new)
@@ -144,7 +143,7 @@ fn region_gates_of_a_flat_netlist_are_the_mapper_cells_by_leaf_name() {
             n.starts_with("u1/g") || n.starts_with("u2/g"),
             "{n} is named by its path and `g<k>`"
         );
-        assert!(!g.outputs.is_empty());
+        assert_ne!(g.outputs.len(), 0);
     }
     assert!(gates.windows(2).all(|w| w[0].inst < w[1].inst), "ascending");
     // The same gates through the one pass over all modules.
@@ -288,7 +287,7 @@ fn adder_design() -> Db {
     let z = ir.and(m, s, e, None).unwrap();
     ir.add_output(m, "z", 0, z).unwrap();
     ir.add_output(m, "co", 0, co).unwrap();
-    mapped(&ir, &MapOpts::default())
+    mapped(&ir, MapOpts::default())
 }
 
 #[test]
@@ -445,7 +444,7 @@ fn one_and() -> Db {
     let b = ir.add_input(m, "b", 0).unwrap();
     let y = ir.and(m, a, b, None).unwrap();
     ir.add_output(m, "y", 0, y).unwrap();
-    mapped(&ir, &MapOpts::default())
+    mapped(&ir, MapOpts::default())
 }
 
 #[test]
@@ -682,7 +681,7 @@ fn a_flat_region_is_covered_and_spliced_and_reads_back() {
     let r = import_region(d, &NetView::new(d), top(d), &reg).unwrap();
     let out_nets = r.output_nets.clone();
     let (created, after) = remap(&mut db, &r, true);
-    assert!(!created.is_empty());
+    assert_ne!(created.len(), 0);
     let after = after.unwrap();
     check_region(&r, &after, &opts()).unwrap_or_else(|e| panic!("{e:#?}"));
     let snap = db.snapshot();
@@ -728,9 +727,7 @@ fn check_region_finds_a_wrong_splice() {
     // Cells with the same pin names: `X` for and, or and xor, `Y` for nand, nor and xnor.
     let other = if name.contains("xnor2") {
         "nor2_1"
-    } else if name.contains("xor2") {
-        "or2_1"
-    } else if name.contains("and2") {
+    } else if name.contains("xor2") || name.contains("and2") {
         "or2_1"
     } else if name.contains("nand2") {
         "nor2_1"
@@ -844,11 +841,9 @@ fn a_splice_keeps_the_datapath_region_of_the_gates_it_replaces() {
     let (created, _) = remap(&mut db, &r, false);
     let snap = db.snapshot();
     let d = &snap.design;
-    assert!(!created.is_empty());
+    assert_ne!(created.len(), 0);
     for i in &created {
         assert_eq!(d.insts.dp_region_of(*i), Some(dp), "{}", inst_name(d, *i));
     }
 }
 
-#[allow(dead_code)]
-fn unused(_: Diagnostic, _: ModuleId) {}

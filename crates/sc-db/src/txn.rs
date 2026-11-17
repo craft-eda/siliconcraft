@@ -2637,16 +2637,19 @@ mod tests {
     fn set_master_keeps_the_datapath_region() {
         let mut db = Db::new();
         let mut t = db.begin();
-        let a = t.add_module("a");
-        let b = t.add_module("b");
-        let u = t.add_inst("u", a, M(a)).unwrap();
-        let r = t.add_dp_region("mul");
-        t.set_inst_dp_region(u, Some(r)).unwrap();
+        let first = t.add_module("first");
+        let second = t.add_module("second");
+        let inst = t.add_inst("inst", first, M(first)).unwrap();
+        let region = t.add_dp_region("mul");
+        t.set_inst_dp_region(inst, Some(region)).unwrap();
         let _ = t.commit("setup");
         let mut t = db.begin();
-        t.set_master(u, M(b)).unwrap();
+        t.set_master(inst, M(second)).unwrap();
         let _ = t.commit("set");
-        assert_eq!(db.snapshot().design.insts.dp_region_of(u), Some(r));
+        assert_eq!(
+            db.snapshot().design.insts.dp_region_of(inst),
+            Some(region)
+        );
     }
 
     #[test]

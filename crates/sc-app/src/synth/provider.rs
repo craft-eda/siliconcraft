@@ -965,15 +965,22 @@ impl NetlistTiming {
     }
 
     /// The slack of the driver pin of each net of `nets`, in ps: `+inf` for a net without a
-    /// driver. Needs no literal table.
+    /// driver, NaN for a net the timer does not know. Needs no literal table.
     ///
     /// # Errors
-    /// `SYN0704` for a net the timed netlist lacks; the errors of the timer.
+    /// The errors of the timer.
     pub fn net_slack(&mut self, nets: &[NetId], job: &Job) -> Result<Vec<f64>, Diagnostic> {
         let mut out = Vec::with_capacity(nets.len());
         for &n in nets {
             job.check()?;
-            out.push(self.driver_slack(n)?);
+            let known = n.raw() < self.tables.d.nets.len()
+                && self.tables.d.nets.is_alive(n)
+                && self.timer.graph_net(n).is_some();
+            out.push(if known {
+                self.driver_slack(n)?
+            } else {
+                f64::NAN
+            });
         }
         Ok(out)
     }
