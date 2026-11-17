@@ -41,7 +41,7 @@ use sc_check::{
     CHK0001, CHK0002, CHK0101, CheckOpts, CheckReport, Cut, CutPoint, Hint, PairIndex, Pairs,
     SeqPin, check_comb_outputs, comb_cut,
 };
-use sc_core::id::{InstId, LibCellId, ModuleId, NetId};
+use sc_core::id::{DpRegionId, InstId, LibCellId, ModuleId, NetId};
 use sc_core::names::NameLookup;
 use sc_db::library::{Function, Master, PinDirection, PinUse, SeqKind};
 use sc_db::{Design, LibSet, MasterRef, PortDir};
@@ -69,8 +69,8 @@ type Res<T> = Result<T, Diagnostic>;
 
 /// The function of a combinational cell: for each output, its pin, the pins of its variables
 /// and its truth table.
-struct CombFn {
-    outs: Vec<CombOut>,
+pub(super) struct CombFn {
+    pub(super) outs: Vec<CombOut>,
 }
 
 /// Reads a cell as a gate: with one output exactly when `matchlib::comb_function` does (one
@@ -78,7 +78,7 @@ struct CombFn {
 /// a variable, no signal inout pin); with several outputs when each is a signal that is not
 /// three-state with a truth table of 1 to 6 variables over signal input pins
 /// (`matchlib::comb_outputs`). Nothing here asks whether the mapper may choose the cell.
-fn comb_fn(m: &Master) -> Result<CombFn, String> {
+pub(super) fn comb_fn(m: &Master) -> Result<CombFn, String> {
     let n_out = m
         .pins
         .iter()
@@ -148,7 +148,7 @@ fn not_a_gate(m: &Master) -> String {
 /// The constant outputs of a tie cell as pin index and value: a cell without signal or clock
 /// input, not sequential, with at least one signal output, every one of them a constant truth
 /// table without variables and not three-state (the cells `synth.insert_ties` places).
-fn tie_outputs(m: &Master) -> Option<Vec<(usize, bool)>> {
+pub(super) fn tie_outputs(m: &Master) -> Option<Vec<(usize, bool)>> {
     let has_input = m.pins.iter().any(|p| {
         matches!(p.direction, PinDirection::Input | PinDirection::Inout)
             && matches!(p.use_, PinUse::Signal | PinUse::Clock)
@@ -212,7 +212,7 @@ fn element_name(inst: &str) -> Option<String> {
 }
 
 /// Whether `name` is `g<k>`, with `_` after it for a name clash.
-fn is_gate_name(name: &str) -> bool {
+pub(super) fn is_gate_name(name: &str) -> bool {
     name.strip_prefix('g')
         .map(|r| r.trim_end_matches('_'))
         .is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit()))
@@ -1647,88 +1647,124 @@ impl Imp<'_> {
     }
 
     fn and(&mut self, m: BModuleId, a: Lit, b: Lit) -> Res<Lit> {
-        if a == Lit::FALSE || b == Lit::FALSE || a == b.not() {
-            return Ok(Lit::FALSE);
-        }
-        if a == Lit::TRUE || a == b {
-            return Ok(b);
-        }
-        if b == Lit::TRUE {
-            return Ok(a);
-        }
-        self.ir.and(m, a, b, None)
-    }
-
-    fn or(&mut self, m: BModuleId, a: Lit, b: Lit) -> Res<Lit> {
-        Ok(self.and(m, a.not(), b.not())?.not())
-    }
-
-    fn xor(&mut self, m: BModuleId, a: Lit, b: Lit) -> Res<Lit> {
-        if a == b {
-            return Ok(Lit::FALSE);
-        }
-        if a == b.not() {
-            return Ok(Lit::TRUE);
-        }
-        if a == Lit::FALSE {
-            return Ok(b);
-        }
-        if a == Lit::TRUE {
-            return Ok(b.not());
-        }
-        if b == Lit::FALSE {
-            return Ok(a);
-        }
-        if b == Lit::TRUE {
-            return Ok(a.not());
-        }
-        self.ir.xor(m, a, b, None)
+        fold_and(&mut self.ir, m, None, a, b)
     }
 
     /// A truth table of `n` variables, split on the highest variable.
     fn table(&mut self, m: BModuleId, bits: u64, n: usize, lits: &[Lit]) -> Res<Lit> {
-        let rows = 1_u32 << n;
-        let mask = if rows == 64 {
-            u64::MAX
-        } else {
-            (1_u64 << rows) - 1
-        };
-        let bits = bits & mask;
-        if bits == 0 {
-            return Ok(Lit::FALSE);
-        }
-        if bits == mask {
-            return Ok(Lit::TRUE);
-        }
-        let v = n - 1;
-        let half = 1_u32 << v;
-        let lo = bits & ((1_u64 << half) - 1);
-        let hi = bits >> half;
-        let l = self.table(m, lo, v, lits)?;
-        let h = self.table(m, hi, v, lits)?;
-        if l == h {
-            return Ok(l);
-        }
-        let s = lits[v];
-        if l == Lit::FALSE {
-            return self.and(m, s, h);
-        }
-        if h == Lit::FALSE {
-            return self.and(m, s.not(), l);
-        }
-        if l == Lit::TRUE {
-            return self.or(m, s.not(), h);
-        }
-        if h == Lit::TRUE {
-            return self.or(m, s, l);
-        }
-        if h == l.not() {
-            return self.xor(m, s, l);
-        }
-        let a = self.and(m, s, h)?;
-        let b = self.and(m, s.not(), l)?;
-        self.or(m, a, b)
+        table_lit(&mut self.ir, m, None, bits, n, lits)
     }
+}
+
+/// `a & b` with the constants and equal operands folded; a new node takes the region tag `dp`.
+pub(super) fn fold_and(
+    ir: &mut BitIr,
+    m: BModuleId,
+    dp: Option<DpRegionId>,
+    a: Lit,
+    b: Lit,
+) -> Res<Lit> {
+    if a == Lit::FALSE || b == Lit::FALSE || a == b.not() {
+        return Ok(Lit::FALSE);
+    }
+    if a == Lit::TRUE || a == b {
+        return Ok(b);
+    }
+    if b == Lit::TRUE {
+        return Ok(a);
+    }
+    ir.and(m, a, b, dp)
+}
+
+fn fold_or(
+    ir: &mut BitIr,
+    m: BModuleId,
+    dp: Option<DpRegionId>,
+    a: Lit,
+    b: Lit,
+) -> Res<Lit> {
+    Ok(fold_and(ir, m, dp, a.not(), b.not())?.not())
+}
+
+fn fold_xor(
+    ir: &mut BitIr,
+    m: BModuleId,
+    dp: Option<DpRegionId>,
+    a: Lit,
+    b: Lit,
+) -> Res<Lit> {
+    if a == b {
+        return Ok(Lit::FALSE);
+    }
+    if a == b.not() {
+        return Ok(Lit::TRUE);
+    }
+    if a == Lit::FALSE {
+        return Ok(b);
+    }
+    if a == Lit::TRUE {
+        return Ok(b.not());
+    }
+    if b == Lit::FALSE {
+        return Ok(a);
+    }
+    if b == Lit::TRUE {
+        return Ok(a.not());
+    }
+    ir.xor(m, a, b, dp)
+}
+
+/// The logic of a truth table of `n` variables over `lits`, split on the highest variable; the
+/// nodes it makes take the region tag `dp`.
+pub(super) fn table_lit(
+    ir: &mut BitIr,
+    m: BModuleId,
+    dp: Option<DpRegionId>,
+    bits: u64,
+    n: usize,
+    lits: &[Lit],
+) -> Res<Lit> {
+    let rows = 1_u32 << n;
+    let mask = if rows == 64 {
+        u64::MAX
+    } else {
+        (1_u64 << rows) - 1
+    };
+    let bits = bits & mask;
+    if bits == 0 {
+        return Ok(Lit::FALSE);
+    }
+    if bits == mask {
+        return Ok(Lit::TRUE);
+    }
+    let v = n - 1;
+    let half = 1_u32 << v;
+    let lo = bits & ((1_u64 << half) - 1);
+    let hi = bits >> half;
+    let l = table_lit(ir, m, dp, lo, v, lits)?;
+    let h = table_lit(ir, m, dp, hi, v, lits)?;
+    if l == h {
+        return Ok(l);
+    }
+    let s = lits[v];
+    if l == Lit::FALSE {
+        return fold_and(ir, m, dp, s, h);
+    }
+    if h == Lit::FALSE {
+        return fold_and(ir, m, dp, s.not(), l);
+    }
+    if l == Lit::TRUE {
+        return fold_or(ir, m, dp, s.not(), h);
+    }
+    if h == Lit::TRUE {
+        return fold_or(ir, m, dp, s, l);
+    }
+    if h == l.not() {
+        return fold_xor(ir, m, dp, s, l);
+    }
+    let a = fold_and(ir, m, dp, s, h)?;
+    let b = fold_and(ir, m, dp, s.not(), l)?;
+    fold_or(ir, m, dp, a, b)
 }
 
 fn pin_text(key: &(String, Option<i32>)) -> String {

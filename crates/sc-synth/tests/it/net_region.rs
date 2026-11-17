@@ -1,0 +1,854 @@
+//! Regions read from the netlist as it is now: the gates of a flattened module, their growth,
+//! the read of a region from Liberty functions, the remap of a region and its self-check.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    clippy::similar_names,
+    reason = "tests; the fixtures are long and the literals are named as in the formulas"
+)]
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use sc_api::diag::Diagnostic;
+use sc_bit::{BitIr, Lit, NodeKind};
+use sc_check::CheckOpts;
+use sc_core::id::{InstId, ModuleId, NetId};
+use sc_core::names::NameLookup;
+use sc_db::{Db, Design, MasterRef};
+use sc_sat::Budget;
+use sc_synth::codes::{SYN0428, SYN0429, SYN0430};
+use sc_synth::fs_of_ps;
+use sc_synth::net_region::{
+    NetRegion, NetView, check_region, design_gates, grow, import_after, import_region,
+    region_gates, split_by_cost,
+};
+use sc_synth::{
+    CellLine, CutRank, MapOpts, ModuleTimes, RegionRun, Relax, cover_region, map_design,
+    next_names, splice,
+};
+
+use crate::common::fixture::{cell, libs, match_lib, new_db};
+
+fn none() -> BTreeSet<String> {
+    BTreeSet::new()
+}
+
+/// `leaf`: `y = !(a & b) ^ c`; `top` instantiates it twice, on its own inputs.
+fn two_leaves() -> BitIr {
+    let mut ir = BitIr::new();
+    let leaf = ir.add_module("leaf");
+    let a = ir.add_input(leaf, "a", 0).unwrap();
+    let b = ir.add_input(leaf, "b", 0).unwrap();
+    let c = ir.add_input(leaf, "c", 0).unwrap();
+    let ab = ir.and(leaf, a, b, None).unwrap();
+    let y = ir.xor(leaf, ab.not(), c, None).unwrap();
+    ir.add_output(leaf, "y", 0, y).unwrap();
+    let top = ir.add_module("top");
+    let mut outs = Vec::new();
+    for (k, name) in ["u1", "u2"].into_iter().enumerate() {
+        let ins: Vec<Lit> = ["a", "b", "c"]
+            .iter()
+            .map(|p| ir.add_input(top, &format!("{p}{}", k + 1), 0).unwrap())
+            .collect();
+        let (_, o) = ir.inst(top, leaf, name, &ins).unwrap();
+        outs.push(o[0]);
+    }
+    ir.add_output(top, "o1", 0, outs[0]).unwrap();
+    ir.add_output(top, "o2", 0, outs[1]).unwrap();
+    ir
+}
+
+fn mapped(ir: &BitIr, opts: &MapOpts) -> Db {
+    let mut db = new_db();
+    let mut t = db.begin();
+    map_design(ir, match_lib(), libs(), opts, &mut t).unwrap_or_else(|d| panic!("{d:#?}"));
+    let _ = t.commit("map");
+    db
+}
+
+/// The mapped `two_leaves`, flattened into `top`.
+fn flat() -> Db {
+    let mut db = mapped(&two_leaves(), &MapOpts::default());
+    let mut t = db.begin();
+    sc_db::flatten(&mut t).unwrap();
+    let _ = t.commit("flatten");
+    db
+}
+
+fn top(d: &Design) -> ModuleId {
+    d.top.unwrap()
+}
+
+fn inst_name(d: &Design, i: InstId) -> String {
+    d.name(*d.insts.name.get(i.raw())).to_owned()
+}
+
+fn master_name(d: &Design, i: InstId) -> String {
+    let MasterRef::LibCell(c) = *d.insts.master.get(i.raw()) else {
+        panic!("not a cell")
+    };
+    d.libs.as_deref().unwrap().master(c).name.clone()
+}
+
+fn net_name(d: &Design, n: NetId) -> String {
+    d.name(*d.nets.name.get(n.raw())).to_owned()
+}
+
+/// The gate that drives the net read by the output port `port`.
+fn driver_of_port(d: &Design, port: &str) -> InstId {
+    let p = (0..d.ports.len())
+        .find(|&p| d.name(*d.ports.name.get(p)) == port)
+        .unwrap();
+    let net = d.ports.net_of(sc_core::id::PortId::new(p)).unwrap();
+    let gates = region_gates(d, top(d), &none()).unwrap();
+    gates
+        .iter()
+        .find(|g| g.outputs.contains(&net))
+        .unwrap_or_else(|| panic!("no gate drives {port}"))
+        .inst
+}
+
+fn opts() -> CheckOpts {
+    CheckOpts {
+        sim_words: 4,
+        budget: Budget::conflicts(1000),
+        escalation: 0,
+        members: 1,
+        local: false,
+        seed: 11,
+    }
+}
+
+// ---- B1: the gates and their growth -------------------------------------------------------
+
+#[test]
+fn region_gates_of_a_flat_netlist_are_the_mapper_cells_by_leaf_name() {
+    let before = mapped(&two_leaves(), &MapOpts::default());
+    let bd = before.snapshot();
+    let leaf = (0..bd.design.modules.len())
+        .map(ModuleId::new)
+        .find(|&m| d_name(&bd.design, m) == "leaf")
+        .unwrap();
+    let per_leaf = region_gates(&bd.design, leaf, &none()).unwrap().len();
+    assert!(per_leaf >= 2, "the leaf is mapped to gates");
+    let db = flat();
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let gates = region_gates(d, top(d), &none()).unwrap();
+    assert_eq!(gates.len(), 2 * per_leaf);
+    for g in &gates {
+        let n = inst_name(d, g.inst);
+        assert!(
+            n.starts_with("u1/g") || n.starts_with("u2/g"),
+            "{n} is named by its path and `g<k>`"
+        );
+        assert!(!g.outputs.is_empty());
+    }
+    assert!(gates.windows(2).all(|w| w[0].inst < w[1].inst), "ascending");
+    // The same gates through the one pass over all modules.
+    let all = design_gates(d, &none()).unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].0, top(d));
+    assert_eq!(all[0].1, gates);
+}
+
+fn d_name(d: &Design, m: ModuleId) -> String {
+    d.name(*d.modules.name.get(m.raw())).to_owned()
+}
+
+/// Adds a buffer on the output net of `g` (its readers stay on the old net) and a cell that the
+/// RTL instantiates, named `u_keep`, and a cell the RTL instantiates under the name `g99`.
+fn add_non_gates(db: &mut Db, g: InstId) -> (InstId, InstId, InstId) {
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let net = region_gates(d, top(d), &none())
+        .unwrap()
+        .iter()
+        .find(|x| x.inst == g)
+        .unwrap()
+        .outputs[0];
+    let mut t = db.begin();
+    let m = top(d);
+    let out = t.add_net("buf_out", m).unwrap();
+    let buf = t
+        .add_inst("buf0", m, MasterRef::LibCell(cell("buf_1")))
+        .unwrap();
+    for (pin, n) in [("A", net), ("X", out)] {
+        let p = t.add_pin(buf, pin).unwrap();
+        t.connect(p, Some(n)).unwrap();
+    }
+    let mut keep = Vec::new();
+    for name in ["u_keep", "g99"] {
+        let o = t.add_net(&format!("{name}_o"), m).unwrap();
+        let i = t
+            .add_inst(name, m, MasterRef::LibCell(cell("and2_1")))
+            .unwrap();
+        for (pin, n) in [("A", net), ("B", net), ("X", o)] {
+            let p = t.add_pin(i, pin).unwrap();
+            t.connect(p, Some(n)).unwrap();
+        }
+        keep.push(i);
+    }
+    let _ = t.commit("extras");
+    (buf, keep[0], keep[1])
+}
+
+#[test]
+fn a_buffer_and_a_cell_not_named_as_a_gate_are_not_region_gates() {
+    let mut db = flat();
+    let snap = db.snapshot();
+    let g = driver_of_port(&snap.design, "o1");
+    let (buf, keep, g99) = add_non_gates(&mut db, g);
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let insts: BTreeSet<u32> = region_gates(d, top(d), &none())
+        .unwrap()
+        .iter()
+        .map(|x| x.inst.raw())
+        .collect();
+    assert!(!insts.contains(&buf.raw()), "a buffer is a leaf");
+    assert!(!insts.contains(&keep.raw()), "u_keep is not named g<k>");
+    // `g99` looks like a gate by its name; the RTL instantiated it, so the caller says so.
+    assert!(insts.contains(&g99.raw()), "by its name alone it is a gate");
+    let fixed: BTreeSet<String> = ["g99".to_owned()].into();
+    let insts: BTreeSet<u32> = region_gates(d, top(d), &fixed)
+        .unwrap()
+        .iter()
+        .map(|x| x.inst.raw())
+        .collect();
+    assert!(
+        !insts.contains(&g99.raw()),
+        "an RTL cell named g<k> is not a region gate"
+    );
+}
+
+/// The gates that drive the input nets of `g`, by an independent walk of the pins.
+fn fanin_gates(d: &Design, g: InstId) -> BTreeSet<u32> {
+    let all = region_gates(d, top(d), &none()).unwrap();
+    let MasterRef::LibCell(c) = *d.insts.master.get(g.raw()) else {
+        panic!()
+    };
+    let m = d.libs.as_deref().unwrap().master(c);
+    let mut out = BTreeSet::new();
+    for p in d.pins_of(g) {
+        let name = d.name(*d.pins.port.get(p.raw()));
+        let dir = m.pins.iter().find(|q| q.name == name).unwrap().direction;
+        if dir != sc_db::library::PinDirection::Input {
+            continue;
+        }
+        let n = d.pins.net.get(p.raw()).unwrap();
+        for x in &all {
+            if x.outputs.contains(&n) {
+                out.insert(x.inst.raw());
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn growth_takes_halo_levels_of_fanin_gates() {
+    let db = flat();
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let gates = region_gates(d, top(d), &none()).unwrap();
+    let seed = driver_of_port(d, "o1");
+    let r0 = grow(d, &gates, &[seed], 0);
+    assert_eq!(r0, vec![vec![seed]]);
+    let r1 = grow(d, &gates, &[seed], 1);
+    let mut want = fanin_gates(d, seed);
+    assert!(!want.is_empty(), "the xor reads a gate");
+    want.insert(seed.raw());
+    assert_eq!(r1.len(), 1);
+    let got: BTreeSet<u32> = r1[0].iter().map(|i| i.raw()).collect();
+    assert_eq!(got, want);
+    assert!(r1[0].windows(2).all(|w| w[0] < w[1]));
+    for i in &r1[0] {
+        assert!(inst_name(d, *i).starts_with("u1/"), "the other leaf is not reached");
+    }
+}
+
+/// One full adder, `s = a ^ b ^ c` and `co = maj(a, b, c)`, and a gate that reads `s`.
+fn adder_design() -> Db {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let c = ir.add_input(m, "c", 0).unwrap();
+    let e = ir.add_input(m, "e", 0).unwrap();
+    let x = ir.xor(m, a, b, None).unwrap();
+    let s = ir.xor(m, x, c, None).unwrap();
+    let ab = ir.and(m, a, b, None).unwrap();
+    let ac = ir.and(m, a, c, None).unwrap();
+    let bc = ir.and(m, b, c, None).unwrap();
+    let t = ir.and(m, ab.not(), ac.not(), None).unwrap();
+    let co = ir.and(m, t, bc.not(), None).unwrap().not();
+    let z = ir.and(m, s, e, None).unwrap();
+    ir.add_output(m, "z", 0, z).unwrap();
+    ir.add_output(m, "co", 0, co).unwrap();
+    mapped(&ir, &MapOpts::default())
+}
+
+#[test]
+fn growth_takes_a_cell_with_two_outputs_whole() {
+    let db = adder_design();
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let gates = region_gates(d, top(d), &none()).unwrap();
+    let adder = gates
+        .iter()
+        .find(|g| g.outputs.len() == 2)
+        .expect("a cell with two outputs");
+    let z = driver_of_port(d, "z");
+    assert_ne!(z, adder.inst);
+    // Seeded at the gate that reads one output, one level takes the whole cell once.
+    let r = grow(d, &gates, &[z], 1);
+    assert_eq!(r.len(), 1);
+    assert_eq!(r[0].iter().filter(|i| **i == adder.inst).count(), 1);
+    // Both output nets of the cell are roots of the region; the one the port reads is an output.
+    let view = NetView::new(d);
+    let nr = import_region(d, &view, top(d), &r[0]).unwrap();
+    let rows: Vec<_> = nr.nets.gates.iter().filter(|g| g.1 == adder.inst).collect();
+    assert_eq!(rows.len(), 2, "a row for each root of the cell");
+    assert!(
+        nr.output_nets.iter().any(|n| adder.outputs.contains(n)),
+        "the carry is read by a port"
+    );
+}
+
+#[test]
+fn disjoint_seeds_give_separate_regions_in_instance_order() {
+    let db = flat();
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let gates = region_gates(d, top(d), &none()).unwrap();
+    let (s1, s2) = (driver_of_port(d, "o1"), driver_of_port(d, "o2"));
+    let r = grow(d, &gates, &[s2, s1], 1);
+    assert_eq!(r.len(), 2, "{r:?}");
+    assert!(r[0][0] < r[1][0], "ordered by the smallest instance");
+    assert!(r[0].contains(&s1) && r[1].contains(&s2));
+    // The cut by cost: a bound above the region keeps it, a bound of one gate cuts it.
+    assert_eq!(split_by_cost(d, &gates, &r[0], 1_000_000), vec![r[0].clone()]);
+    let parts = split_by_cost(d, &gates, &r[0], 1);
+    assert_eq!(parts.len(), r[0].len());
+    let all: BTreeSet<u32> = parts.iter().flatten().map(|i| i.raw()).collect();
+    assert_eq!(all, r[0].iter().map(|i| i.raw()).collect::<BTreeSet<_>>());
+}
+
+// ---- B2: the read of one region -----------------------------------------------------------
+
+/// The value of `l` of `ir` under the values of its input nodes.
+fn eval(ir: &BitIr, l: Lit, env: &BTreeMap<u32, bool>) -> bool {
+    let n = l.node();
+    let v = if n.raw() == 0 {
+        false
+    } else {
+        match ir.node_kind(n) {
+            NodeKind::And => {
+                let [a, b] = ir.fanins(n);
+                eval(ir, a, env) & eval(ir, b, env)
+            }
+            NodeKind::Xor => {
+                let [a, b] = ir.fanins(n);
+                eval(ir, a, env) ^ eval(ir, b, env)
+            }
+            _ => env[&n.raw()],
+        }
+    };
+    v ^ l.is_compl()
+}
+
+/// The leaf of `r` whose net name contains `what`.
+fn leaf_by_name(d: &Design, r: &NetRegion, what: &str) -> Lit {
+    let k = r
+        .leaf_nets
+        .iter()
+        .position(|n| net_name(d, *n).contains(what))
+        .unwrap_or_else(|| {
+            panic!(
+                "no leaf {what} in {:?}",
+                r.leaf_nets
+                    .iter()
+                    .map(|n| net_name(d, *n))
+                    .collect::<Vec<_>>()
+            )
+        });
+    r.region.leaves[k]
+}
+
+#[test]
+fn a_flat_region_computes_the_liberty_functions_of_its_gates() {
+    let db = flat();
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let gates = region_gates(d, top(d), &none()).unwrap();
+    let seed = driver_of_port(d, "o1");
+    let reg = &grow(d, &gates, &[seed], 8)[0];
+    let view = NetView::new(d);
+    let r = import_region(d, &view, top(d), reg).unwrap();
+    assert_eq!(r.outputs.len(), 1, "only y is read outside");
+    assert_eq!(net_name(d, r.output_nets[0]), "o1");
+    assert_eq!(r.leaf_nets.len(), 3);
+    let (a, b, c) = (
+        leaf_by_name(d, &r, "a1"),
+        leaf_by_name(d, &r, "b1"),
+        leaf_by_name(d, &r, "c1"),
+    );
+    for row in 0..8u32 {
+        let (va, vb, vc) = (row & 1 == 1, row & 2 == 2, row & 4 == 4);
+        let env: BTreeMap<u32, bool> = [
+            (a.node().raw(), va),
+            (b.node().raw(), vb),
+            (c.node().raw(), vc),
+        ]
+        .into();
+        assert_eq!(
+            eval(&r.ir, r.outputs[0], &env),
+            !(va & vb) ^ vc,
+            "row {row}"
+        );
+    }
+    // The table of the region: a net for each leaf and each root, a gate for each root.
+    assert_eq!(r.nets.gates.len(), reg.len());
+    assert!(r.nets.nets.windows(2).all(|w| w[0].0.raw() < w[1].0.raw()));
+    for (l, i) in &r.region.gates {
+        assert!(r.nets.net(*l).is_some(), "{} {i:?}", l.raw());
+    }
+}
+
+#[test]
+fn a_net_read_only_inside_the_region_is_no_output() {
+    let db = flat();
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let gates = region_gates(d, top(d), &none()).unwrap();
+    let seed = driver_of_port(d, "o1");
+    let reg = &grow(d, &gates, &[seed], 8)[0];
+    assert!(reg.len() >= 2);
+    let view = NetView::new(d);
+    let r = import_region(d, &view, top(d), reg).unwrap();
+    let internal = r.region.gates.len() - r.outputs.len();
+    assert!(internal >= 1, "a net between two gates is internal");
+    // The seed alone: its fanin gates are outside, and a leaf.
+    let one = import_region(d, &view, top(d), &[seed]).unwrap();
+    assert_eq!(one.outputs.len(), 1);
+    assert_eq!(one.region.gates.len(), 1);
+}
+
+/// A module with `y = a & b`, mapped to one `and2`.
+fn one_and() -> Db {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let y = ir.and(m, a, b, None).unwrap();
+    ir.add_output(m, "y", 0, y).unwrap();
+    mapped(&ir, &MapOpts::default())
+}
+
+#[test]
+fn a_gate_resized_to_another_function_is_read_as_it_is() {
+    let mut db = one_and();
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let g = region_gates(d, top(d), &none()).unwrap()[0].inst;
+    assert!(master_name(d, g).contains("and2"), "{}", master_name(d, g));
+    let view = NetView::new(d);
+    let before = import_region(d, &view, top(d), &[g]).unwrap();
+    let mut t = db.begin();
+    t.set_master(g, MasterRef::LibCell(cell("or2_1"))).unwrap();
+    let _ = t.commit("swap");
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let after = import_region(d, &NetView::new(d), top(d), &[g]).unwrap();
+    assert_eq!(after.nets.gates[0].1, before.nets.gates[0].1, "the same instance");
+    let f = |r: &NetRegion, va: bool, vb: bool| {
+        let env: BTreeMap<u32, bool> = r
+            .region
+            .leaves
+            .iter()
+            .zip([va, vb])
+            .map(|(l, v)| (l.node().raw(), v))
+            .collect();
+        eval(&r.ir, r.outputs[0], &env)
+    };
+    for (va, vb) in [(false, false), (false, true), (true, false), (true, true)] {
+        assert_eq!(f(&before, va, vb), va & vb);
+        assert_eq!(f(&after, va, vb), va | vb, "the netlist is the truth");
+    }
+}
+
+#[test]
+fn a_resized_gate_is_read_by_its_new_master() {
+    let mut db = one_and();
+    let snap = db.snapshot();
+    let g = region_gates(&snap.design, top(&snap.design), &none()).unwrap()[0].inst;
+    let mut t = db.begin();
+    t.set_master(g, MasterRef::LibCell(cell("and2_4"))).unwrap();
+    let _ = t.commit("resize");
+    let snap = db.snapshot();
+    let d = &snap.design;
+    assert!(master_name(d, g).ends_with("and2_4"));
+    let r = import_region(d, &NetView::new(d), top(d), &[g]).unwrap();
+    let env = |va, vb| -> BTreeMap<u32, bool> {
+        r.region
+            .leaves
+            .iter()
+            .zip([va, vb])
+            .map(|(l, v)| (l.node().raw(), v))
+            .collect()
+    };
+    assert!(eval(&r.ir, r.outputs[0], &env(true, true)));
+    assert!(!eval(&r.ir, r.outputs[0], &env(true, false)));
+    assert_eq!(r.nets.gates[0].1, g);
+}
+
+#[test]
+fn a_constant_net_and_a_tie_cell_read_as_constants_and_leaves() {
+    let mut db = one_and();
+    let snap = db.snapshot();
+    let m = top(&snap.design);
+    let mut t = db.begin();
+    let one = t.add_const_net(m, true).unwrap();
+    // `nand2(1, b)`: an inverter of `b`, on a constant net.
+    let out = t.add_net("inv_o", m).unwrap();
+    let b = {
+        let d = t.design();
+        (0..d.nets.len())
+            .map(NetId::new)
+            .find(|n| d.nets.is_alive(*n) && net_name(d, *n) == "b")
+            .unwrap()
+    };
+    let g1 = t
+        .add_inst("g500", m, MasterRef::LibCell(cell("nand2_1")))
+        .unwrap();
+    for (pin, n) in [("A", one), ("B", b), ("Y", out)] {
+        let p = t.add_pin(g1, pin).unwrap();
+        t.connect(p, Some(n)).unwrap();
+    }
+    // A tie cell and an `and2` that reads it: the tie output is a leaf, never a constant.
+    let hi = t.add_net("tie_hi", m).unwrap();
+    let tie = t
+        .add_inst("tie0", m, MasterRef::LibCell(cell("conb_1")))
+        .unwrap();
+    let p = t.add_pin(tie, "HI").unwrap();
+    t.connect(p, Some(hi)).unwrap();
+    let out2 = t.add_net("and_o", m).unwrap();
+    let g2 = t
+        .add_inst("g501", m, MasterRef::LibCell(cell("and2_1")))
+        .unwrap();
+    for (pin, n) in [("A", hi), ("B", b), ("X", out2)] {
+        let p = t.add_pin(g2, pin).unwrap();
+        t.connect(p, Some(n)).unwrap();
+    }
+    let _ = t.commit("constants");
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let gates = region_gates(d, m, &none()).unwrap();
+    let tie_name = inst_name(d, tie);
+    assert!(
+        gates.iter().all(|g| inst_name(d, g.inst) != tie_name),
+        "a tie cell is no gate"
+    );
+    let view = NetView::new(d);
+    let inv = import_region(d, &view, m, &[g1]).unwrap();
+    assert_eq!(inv.leaf_nets, vec![b], "the constant net is no leaf");
+    assert_eq!(
+        inv.region.gates[0].0,
+        inv.region.leaves[0].not(),
+        "an inverter of b"
+    );
+    let and = import_region(d, &view, m, &[g2]).unwrap();
+    assert_eq!(and.leaf_nets.len(), 2, "the tie output and b");
+    assert!(and.leaf_nets.contains(&hi));
+}
+
+#[test]
+fn an_instance_that_is_no_region_gate_is_syn0428() {
+    let mut db = flat();
+    let snap = db.snapshot();
+    let g = driver_of_port(&snap.design, "o1");
+    let (buf, _, _) = add_non_gates(&mut db, g);
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let e = import_region(d, &NetView::new(d), top(d), &[g, buf])
+        .err()
+        .unwrap();
+    assert_eq!(e.code().as_str(), SYN0428.as_str());
+    assert!(e.message.contains("buf0"), "{}", e.message);
+    assert!(e.message.contains("g<k>"), "{}", e.message);
+}
+
+#[test]
+fn a_gate_with_a_constant_function_is_syn0430_and_the_region_is_not_read() {
+    let mut db = one_and();
+    let snap = db.snapshot();
+    let m = top(&snap.design);
+    let mut t = db.begin();
+    let zero = t.add_const_net(m, false).unwrap();
+    let out = t.add_net("z_o", m).unwrap();
+    let g = t
+        .add_inst("g600", m, MasterRef::LibCell(cell("and2_1")))
+        .unwrap();
+    for (pin, n) in [("A", zero), ("B", zero), ("X", out)] {
+        let p = t.add_pin(g, pin).unwrap();
+        t.connect(p, Some(n)).unwrap();
+    }
+    let _ = t.commit("const gate");
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let e = import_region(d, &NetView::new(d), m, &[g]).err().unwrap();
+    assert_eq!(e.code().as_str(), SYN0430.as_str());
+}
+
+// ---- B3: the remap of a flat region ---------------------------------------------------------
+
+fn times(r: &NetRegion) -> ModuleTimes {
+    let mut t = ModuleTimes::default();
+    for l in &r.region.leaves {
+        t.inputs.push((*l, 0));
+    }
+    let req = fs_of_ps(200.0).unwrap();
+    for l in &r.outputs {
+        t.outputs.push((*l, req));
+    }
+    t
+}
+
+/// Covers `r`, splices it into a transaction of `db` and returns the new gates and, when asked,
+/// the region read again before the commit.
+fn remap(db: &mut Db, r: &NetRegion, read_again: bool) -> (Vec<InstId>, Option<NetRegion>) {
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let libs = d.libs.as_deref().unwrap();
+    let lib = match_lib();
+    let model = CellLine::new(libs, lib, 4.0, true);
+    let wire = sc_synth::timing::NoWire;
+    let run = RegionRun {
+        model: &model,
+        wire: &wire,
+        rank: CutRank::Arrival { area_slot: true },
+        relax: Relax::PerOutput,
+    };
+    let cover = cover_region(
+        &r.ir,
+        r.module,
+        &r.nets,
+        &r.region,
+        &r.outputs,
+        &times(r),
+        lib,
+        &MapOpts::default(),
+        &run,
+    )
+    .unwrap_or_else(|e| panic!("{e:#?}"));
+    let names = next_names(d);
+    let mut next = names.get(&r.nets.module.raw()).copied().unwrap_or(0);
+    let mut t = db.begin();
+    let sp = splice(
+        &r.ir,
+        &mut t,
+        libs,
+        &r.nets,
+        &r.region,
+        &r.outputs,
+        &cover,
+        &mut next,
+    )
+    .unwrap_or_else(|e| panic!("{e:#?}"));
+    let created: Vec<InstId> = sp.created.iter().map(|c| c.0).collect();
+    let after = read_again.then(|| {
+        import_after(t.design(), r, r.nets.module, &created).unwrap_or_else(|e| panic!("{e:#?}"))
+    });
+    let _ = t.commit("remap");
+    (created, after)
+}
+
+#[test]
+fn a_flat_region_is_covered_and_spliced_and_reads_back() {
+    let mut db = flat();
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let gates = region_gates(d, top(d), &none()).unwrap();
+    let seed = driver_of_port(d, "o1");
+    let reg = grow(d, &gates, &[seed], 8)[0].clone();
+    let outside: BTreeMap<u32, String> = gates
+        .iter()
+        .filter(|g| !reg.contains(&g.inst))
+        .map(|g| (g.inst.raw(), inst_name(d, g.inst)))
+        .collect();
+    let r = import_region(d, &NetView::new(d), top(d), &reg).unwrap();
+    let out_nets = r.output_nets.clone();
+    let (created, after) = remap(&mut db, &r, true);
+    assert!(!created.is_empty());
+    let after = after.unwrap();
+    check_region(&r, &after, &opts()).unwrap_or_else(|e| panic!("{e:#?}"));
+    let snap = db.snapshot();
+    let d = &snap.design;
+    // The instances outside the region keep their IDs and names; the output nets keep theirs.
+    for (i, n) in &outside {
+        assert_eq!(&inst_name(d, InstId::new(*i)), n);
+        assert!(*d.insts.alive.get(*i));
+    }
+    for n in &out_nets {
+        assert!(d.nets.is_alive(*n));
+        assert_eq!(net_name(d, *n), "o1");
+    }
+    for i in &reg {
+        assert!(
+            !*d.insts.alive.get(i.raw()) || created.contains(i),
+            "replaced"
+        );
+    }
+}
+
+#[test]
+fn check_region_finds_a_wrong_splice() {
+    let mut db = flat();
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let gates = region_gates(d, top(d), &none()).unwrap();
+    let seed = driver_of_port(d, "o1");
+    let reg = grow(d, &gates, &[seed], 8)[0].clone();
+    let r = import_region(d, &NetView::new(d), top(d), &reg).unwrap();
+    let (created, _) = remap(&mut db, &r, false);
+    // Swap the cell that drives the output for one of another function with the same pins.
+    let out = r.output_nets[0];
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let driver = region_gates(d, top(d), &none())
+        .unwrap()
+        .iter()
+        .find(|g| created.contains(&g.inst) && g.outputs.contains(&out))
+        .unwrap()
+        .inst;
+    let name = master_name(d, driver);
+    // Cells with the same pin names: `X` for and, or and xor, `Y` for nand, nor and xnor.
+    let other = if name.contains("xnor2") {
+        "nor2_1"
+    } else if name.contains("xor2") {
+        "or2_1"
+    } else if name.contains("and2") {
+        "or2_1"
+    } else if name.contains("nand2") {
+        "nor2_1"
+    } else {
+        panic!("a cell to swap: {name}")
+    };
+    let mut t = db.begin();
+    t.set_master(driver, MasterRef::LibCell(cell(other)))
+        .unwrap();
+    let _ = t.commit("wrong");
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let after = import_after(d, &r, top(d), &created).unwrap();
+    let e = check_region(&r, &after, &opts()).err().unwrap();
+    assert_eq!(e.code().as_str(), SYN0429.as_str());
+    assert!(
+        e.message.contains(&format!("n{}", out.raw())),
+        "{}",
+        e.message
+    );
+}
+
+#[test]
+fn the_remap_is_the_same_at_any_thread_count() {
+    let db = flat();
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let gates = region_gates(d, top(d), &none()).unwrap();
+    let seeds = [driver_of_port(d, "o1"), driver_of_port(d, "o2")];
+    let regions = grow(d, &gates, &seeds, 8);
+    assert_eq!(regions.len(), 2);
+    let view = NetView::new(d);
+    let rs: Vec<NetRegion> = regions
+        .iter()
+        .map(|g| import_region(d, &view, top(d), g).unwrap())
+        .collect();
+    let libs = d.libs.as_deref().unwrap();
+    let cover_all = |threads: usize| -> Vec<Vec<(u32, u32, Vec<u32>)>> {
+        let run_all = || {
+            let model = CellLine::new(libs, match_lib(), 4.0, true);
+            let wire = sc_synth::timing::NoWire;
+            let run = RegionRun {
+                model: &model,
+                wire: &wire,
+                rank: CutRank::Arrival { area_slot: true },
+                relax: Relax::PerOutput,
+            };
+            sc_kernel::try_map(&rs, |_, r| {
+                cover_region(
+                    &r.ir,
+                    r.module,
+                    &r.nets,
+                    &r.region,
+                    &r.outputs,
+                    &times(r),
+                    match_lib(),
+                    &MapOpts::default(),
+                    &run,
+                )
+            })
+            .unwrap()
+            .into_iter()
+            .map(|c| {
+                c.gates
+                    .iter()
+                    .map(|g| {
+                        (
+                            g.root.raw(),
+                            g.cell.raw(),
+                            g.inputs.iter().map(|l| l.raw()).collect(),
+                        )
+                    })
+                    .collect()
+            })
+            .collect()
+        };
+        sc_kernel::pool(threads).unwrap().install(run_all)
+    };
+    assert_eq!(cover_all(1), cover_all(4));
+}
+
+#[test]
+fn a_splice_keeps_the_datapath_region_of_the_gates_it_replaces() {
+    let mut db = flat();
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let gates = region_gates(d, top(d), &none()).unwrap();
+    let seed = driver_of_port(d, "o1");
+    let reg = grow(d, &gates, &[seed], 8)[0].clone();
+    // Tag the gates of the region with one datapath region.
+    let mut t = db.begin();
+    let dp = t.add_dp_region("mul");
+    for i in &reg {
+        t.set_inst_dp_region(*i, Some(dp)).unwrap();
+    }
+    let _ = t.commit("tag");
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let r = import_region(d, &NetView::new(d), top(d), &reg).unwrap();
+    let tagged = r
+        .region
+        .nodes
+        .iter()
+        .filter(|n| r.ir.node_dp_region(**n) == Some(dp))
+        .count();
+    assert_eq!(
+        tagged,
+        r.region.nodes.len(),
+        "every node of the region is tagged"
+    );
+    let (created, _) = remap(&mut db, &r, false);
+    let snap = db.snapshot();
+    let d = &snap.design;
+    assert!(!created.is_empty());
+    for i in &created {
+        assert_eq!(d.insts.dp_region_of(*i), Some(dp), "{}", inst_name(d, *i));
+    }
+}
+
+#[allow(dead_code)]
+fn unused(_: Diagnostic, _: ModuleId) {}

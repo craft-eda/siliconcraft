@@ -142,14 +142,19 @@ pub const SYN0412: Code = Code::error("SYN0412");
 pub const SYN0413: Code = Code::error("SYN0413");
 /// A scoped map whose regions are all empty changes nothing.
 pub const SYN0414: Code = Code::note("SYN0414");
-/// A scoped map without the netlist, literal table or map record of an earlier map.
-pub const SYN0415: Code = Code::error("SYN0415");
+// `SYN0415` (a scoped map without an earlier map) and `SYN0417` (a copy that lacks a name of
+// its origin's literal table) are retired and never reused: a scoped map reads its regions from
+// the netlist as it is now.
 /// The cover of a region does not fit the netlist around it.
 pub const SYN0416: Code = Code::error("SYN0416");
-/// A copy of a module lacks a net or gate of the literal table of its origin.
-pub const SYN0417: Code = Code::error("SYN0417");
 /// Leaves of a region without an arrival time, taken at time zero.
 pub const SYN0418: Code = Code::note("SYN0418");
+/// An instance given to a region is not a gate of its module.
+pub const SYN0428: Code = Code::error("SYN0428");
+/// A region and its remap compute different functions on a random pattern.
+pub const SYN0429: Code = Code::error("SYN0429");
+/// A region that cannot be read as separate nets, and is left as it is.
+pub const SYN0430: Code = Code::warning("SYN0430");
 /// A latch in clock-gate form stays a latch: its output is also read elsewhere.
 pub const SYN0419: Code = Code::note("SYN0419");
 /// A latch in clock-gate form stays a latch: no usable clock-gate cell.
@@ -240,8 +245,8 @@ pub const SYN0534: Code = Code::error("SYN0534");
 pub const SYN0535: Code = Code::error("SYN0535");
 /// `synth.check` proved registers that the netlist lacks to hold their reset value.
 pub const SYN0536: Code = Code::note("SYN0536");
-/// A scoped map reads a netlist that has copies of a gate.
-pub const SYN0537: Code = Code::error("SYN0537");
+// `SYN0537` (a scoped map on a netlist with copies of a gate) is retired and never reused: a
+// region is read from the netlist, and a gate it does not take stays as it is.
 /// The copies of a gate in a cover are not valid.
 pub const SYN0538: Code = Code::error("SYN0538");
 /// A net that an inout port or pin is on is also read or driven by logic.
@@ -758,24 +763,29 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "With `map.scope = critical` or `noncritical`, the selector `map.critical` picked no gate for the scope in any module (for `critical`: no gate has a slack the selector takes; for `noncritical`: every gate is critical or excluded). The command changes nothing and keeps the database epoch. The message names the scope and the selector; the payload counts the gates. Severity: note.",
     },
     CodeInfo {
-        code: SYN0415,
-        summary: "a scoped map without an earlier map",
-        explanation: "`synth.map` with `map.scope = critical` or `noncritical` remaps part of the netlist of an earlier `synth.map` in place. It reads the literal table (`lit_nets`) and the map record (`map_record`) that map stored, and the design holds no netlist or lacks one of them. Run `synth.map` with `map.scope = all` first. Severity: error.",
-    },
-    CodeInfo {
         code: SYN0416,
         summary: "a region cover that does not fit its netlist",
         explanation: "A scoped map covers a region of a module apart and splices the cells into the netlist: each literal a new cell reads must have a net (a leaf of the region or a new cell), and each region output read from outside must be driven by a cell of its own. One of them is not. This is a fault of the mapper, not of the design; the netlist is not changed. The message names the module and the literal. Severity: error.",
     },
     CodeInfo {
-        code: SYN0417,
-        summary: "a copy of a module lacks a net or gate of its origin",
-        explanation: "A scoped map times, remaps and splices every copy that `design.uniquify` made of a module with the one literal table of the module, read in each copy by the names of the nets and gates of the origin (the module the first instance kept). A copy has no net or gate of one of those names, so another step changed it apart from its origin. The netlist is not changed. The message names the copy, the origin and the missing name. Severity: error.",
-    },
-    CodeInfo {
         code: SYN0418,
         summary: "leaves of a region without an arrival time",
         explanation: "A scoped map covers a region under the times of the timer: the arrival time of each leaf and the required time of each output. The timer gives no arrival time for some leaves (their net has no driver in the timing graph, or no path reaches it), and the cover takes them at time zero. The message names the module and the number of such leaves. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0428,
+        summary: "an instance given to a region is not a gate of its module",
+        explanation: "A region of a scoped map is a set of gates of one module: library cells whose instance name is `g<k>` (after the last `/` of a flattened name), whose Liberty function is a truth table of one to six inputs, that are neither a buffer nor a tie cell, and that are not cells the RTL instantiated. The region holds an instance that is none of these, or one of another module. The message names the instance and the reason. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0429,
+        summary: "a region and its remap differ",
+        explanation: "After a scoped map has spliced the cells of a region into the netlist, the region is read again from the netlist (the new cells, with the same leaf nets and the same output nets) and compared with the region before the splice on random patterns, the first two all zeros and all ones. The two compute different values on an output net, or the nets of the two do not pair. The netlist is not changed. The message names the output net and the pattern. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0430,
+        summary: "a region that cannot be read as separate nets is left as it is",
+        explanation: "A scoped map reads each gate of a region from its Liberty function. Two nets of the region would carry the same literal, or the function of a gate is a constant or the value of a leaf net, so a net would have no logic of its own to replace. The region is not remapped and its gates stay. The message names the gates. Severity: warning.",
     },
     CodeInfo {
         code: SYN0419,
@@ -986,11 +996,6 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0536,
         summary: "synth.check proved registers that the netlist lacks to hold their reset value",
         explanation: "`synth.check` with `equiv.resets` set found registers of the frozen Word IR that the netlist lacks and that pass the base of the prover (a listed reset port at its active level, for a synchronous reset the top clock and a step-0 cone that step 0 overrides; the claimed value is the reset value). They were proved to hold that value with the shared prover of `synth.hold_constants` (SAT within `sat.inproc_conflicts` conflicts a query, Houdini rounds), replaced by their constant on the Word IR side and the constants propagated across the modules with the checked propagation; the comparison then runs as before. The message names the module, the number of register bits and the Houdini rounds of the run; the payload has the same. One note for each module with such registers. A register that is not proved stays `SYN0530`. Severity: note.",
-    },
-    CodeInfo {
-        code: SYN0537,
-        summary: "a scoped map reads a netlist that has copies of a gate",
-        explanation: "The literal table of the netlist has more than one gate for a literal (the mapper duplicated a gate, each copy with its own readers). A scoped map picks, covers and splices the gates of a region by their root literal, so it cannot tell the copies apart and does not run on such a netlist. The message names the module and the literal. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN0538,

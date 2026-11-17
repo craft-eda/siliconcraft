@@ -28,6 +28,7 @@ mod matchlib_multi;
 mod multi_cover;
 mod multi_delay;
 mod multi_pairs;
+mod net_region;
 mod narrow;
 mod regcorr;
 mod repeater;

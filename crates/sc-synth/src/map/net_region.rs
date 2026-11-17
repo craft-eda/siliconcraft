@@ -1,0 +1,780 @@
+//! Regions read from the netlist as it is now.
+//!
+//! A scoped map does not need the literal table of an earlier map. The gates of a module are
+//! the library cells named `g<k>` (after the last `/` of a flattened name) whose Liberty
+//! function is a truth table; a region is a set of them; [`import_region`] reads it from
+//! those functions into a scratch Bit IR (one input per leaf net, the logic of the gates, an
+//! output per net read outside), with a fresh literal table of its own. The netlist is the
+//! truth: a gate that was resized or swapped is read as it is, and a buffer or any other cell
+//! is a leaf.
+//!
+//! Every table here is sized by the region, never by the module or the design. The module-wide
+//! parts are one pass over the instances ([`design_gates`], [`NetView::new`]) and the growth
+//! of the seeds, which is linear in the gates it reaches.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use sc_api::diag::Diagnostic;
+use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
+use sc_check::{CheckOpts, CutPoint, OutStatus, check_simulated, comb_cut, pair};
+use sc_core::id::{InstId, ModuleId, NetId};
+use sc_core::names::NameLookup;
+use sc_db::library::{Master, PinDirection, PinUse};
+use sc_db::{Csr, Design, LibSet, MasterRef};
+
+use super::import::{CombFn, comb_fn, is_gate_name, table_lit, tie_outputs};
+use super::scope::{Region, is_buffer};
+use crate::codes::{SYN0428, SYN0429, SYN0430, SYN0507, SYN0515, SYN0517, SYN0521};
+use crate::timing::ModuleNets;
+
+type Res<T> = Result<T, Diagnostic>;
+
+/// A gate of a netlist module that a region may take: a library cell whose leaf name (after
+/// the last '/') is `g<k>`, whose function the import reads from Liberty, that is not a buffer
+/// and not a tie cell, and that the RTL did not instantiate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GateInst {
+    /// The instance.
+    pub inst: InstId,
+    /// The nets of its connected outputs, in master pin order.
+    pub outputs: Vec<NetId>,
+}
+
+/// The part of an instance name after the last `/`.
+fn leaf_name(name: &str) -> &str {
+    name.rsplit('/').next().unwrap_or(name)
+}
+
+fn libs_of(d: &Design) -> Res<&LibSet> {
+    d.libs.as_deref().ok_or_else(|| {
+        Diagnostic::new(
+            SYN0507,
+            "the design holds no library set: run `lib.load` first",
+        )
+    })
+}
+
+/// Why instance `i` is no gate, or its function. `fixed` holds the names of the cells the RTL
+/// instantiates (leaf names): such a cell stays whatever it is called.
+fn read_gate(
+    d: &Design,
+    libs: &LibSet,
+    i: InstId,
+    fixed: &BTreeSet<String>,
+    cache: &mut BTreeMap<u32, Result<Arc<CombFn>, String>>,
+) -> Result<Arc<CombFn>, String> {
+    if !*d.insts.alive.get(i.raw()) {
+        return Err("it is deleted".to_owned());
+    }
+    let MasterRef::LibCell(c) = *d.insts.master.get(i.raw()) else {
+        return Err("it is a module instance".to_owned());
+    };
+    let name = d.name(*d.insts.name.get(i.raw()));
+    let leaf = leaf_name(name);
+    if !is_gate_name(leaf) {
+        return Err(format!("its name `{name}` is not `g<k>`"));
+    }
+    if fixed.contains(leaf) {
+        return Err("the RTL instantiates a cell of this name".to_owned());
+    }
+    let m = libs.master(c);
+    if m.seq.is_some() {
+        return Err("it is sequential".to_owned());
+    }
+    if is_buffer(m) {
+        return Err("it is a buffer".to_owned());
+    }
+    if tie_outputs(m).is_some() {
+        return Err("it is a tie cell".to_owned());
+    }
+    cache
+        .entry(c.raw())
+        .or_insert_with(|| comb_fn(m).map(Arc::new))
+        .clone()
+}
+
+/// The nets of the pins of `i`, by pin index of the master. A pin name the master lacks is
+/// `SYN0521`.
+fn pin_nets(d: &Design, m: &Master, i: InstId) -> Res<Vec<Option<NetId>>> {
+    let mut nets = vec![None; m.pins.len()];
+    for p in d.pins_of(i) {
+        let name = d.name(*d.pins.port.get(p.raw()));
+        let Some(k) = m.pins.iter().position(|q| q.name == name) else {
+            return Err(Diagnostic::new(
+                SYN0521,
+                format!(
+                    "instance {} has a pin {name}, which cell {} lacks",
+                    d.name(*d.insts.name.get(i.raw())),
+                    m.name
+                ),
+            ));
+        };
+        nets[k] = *d.pins.net.get(p.raw());
+    }
+    Ok(nets)
+}
+
+/// The gates of every module of `d`, grouped by module, ascending by module and then by
+/// instance ID. One pass over the instances. `fixed` is the set of leaf names of the cells
+/// the RTL instantiates.
+///
+/// # Errors
+/// `SYN0507` without a library set; `SYN0521` for a pin that a master lacks.
+pub fn design_gates(
+    d: &Design,
+    fixed: &BTreeSet<String>,
+) -> Res<Vec<(ModuleId, Vec<GateInst>)>> {
+    let libs = libs_of(d)?;
+    let mut cache = BTreeMap::new();
+    let mut out: BTreeMap<u32, Vec<GateInst>> = BTreeMap::new();
+    for k in 0..d.insts.len() {
+        let i = InstId::new(k);
+        let Ok(f) = read_gate(d, libs, i, fixed, &mut cache) else {
+            continue;
+        };
+        let MasterRef::LibCell(c) = *d.insts.master.get(k) else {
+            continue;
+        };
+        let nets = pin_nets(d, libs.master(c), i)?;
+        let outputs = f
+            .outs
+            .iter()
+            .filter_map(|o| nets[usize::from(o.pin)])
+            .collect();
+        out.entry(d.insts.parent.get(k).raw())
+            .or_default()
+            .push(GateInst { inst: i, outputs });
+    }
+    Ok(out
+        .into_iter()
+        .map(|(m, g)| (ModuleId::new(m), g))
+        .collect())
+}
+
+/// The gates of `module`, ascending by instance ID. One pass over the instances of the design.
+///
+/// # Errors
+/// As [`design_gates`].
+pub fn region_gates(
+    d: &Design,
+    module: ModuleId,
+    fixed: &BTreeSet<String>,
+) -> Res<Vec<GateInst>> {
+    Ok(design_gates(d, fixed)?
+        .into_iter()
+        .find(|(m, _)| *m == module)
+        .map(|(_, g)| g)
+        .unwrap_or_default())
+}
+
+/// The connected signal input nets of instance `i` (constant nets left out), in master pin
+/// order.
+fn input_nets(d: &Design, libs: &LibSet, i: InstId) -> Vec<NetId> {
+    let MasterRef::LibCell(c) = *d.insts.master.get(i.raw()) else {
+        return Vec::new();
+    };
+    let m = libs.master(c);
+    let mut out: Vec<(usize, NetId)> = Vec::new();
+    for p in d.pins_of(i) {
+        let name = d.name(*d.pins.port.get(p.raw()));
+        let Some(k) = m.pins.iter().position(|q| q.name == name) else {
+            continue;
+        };
+        let q = &m.pins[k];
+        if q.direction == PinDirection::Input
+            && q.use_ == PinUse::Signal
+            && let Some(n) = *d.pins.net.get(p.raw())
+            && d.nets.constant_of(n).is_none()
+        {
+            out.push((k, n));
+        }
+    }
+    out.sort_unstable();
+    out.into_iter().map(|e| e.1).collect()
+}
+
+/// The regions of `seeds` grown by `halo` levels of fan-in gates (each level adds the gates
+/// that drive the inputs of the gates so far; a cell with several outputs is one gate, so it
+/// is taken whole), split into the components connected by gate to gate nets. Each region is
+/// ascending by instance ID; the regions are ordered by their smallest instance ID. A seed
+/// that is not in `gates` is ignored. The work is linear in the gates of the module (one table
+/// of drivers) and in the pins of the gates reached.
+#[must_use]
+pub fn grow(d: &Design, gates: &[GateInst], seeds: &[InstId], halo: u32) -> Vec<Vec<InstId>> {
+    let Some(libs) = d.libs.as_deref() else {
+        return Vec::new();
+    };
+    let at = |i: InstId| gates.binary_search_by_key(&i.raw(), |g| g.inst.raw()).ok();
+    let mut driver: BTreeMap<u32, usize> = BTreeMap::new();
+    for (k, g) in gates.iter().enumerate() {
+        for n in &g.outputs {
+            driver.insert(n.raw(), k);
+        }
+    }
+    let mut inside: BTreeSet<usize> = seeds.iter().filter_map(|&i| at(i)).collect();
+    let mut frontier: Vec<usize> = inside.iter().copied().collect();
+    for _ in 0..halo {
+        let mut next = Vec::new();
+        for &k in &frontier {
+            for n in input_nets(d, libs, gates[k].inst) {
+                if let Some(&j) = driver.get(&n.raw())
+                    && inside.insert(j)
+                {
+                    next.push(j);
+                }
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        frontier = next;
+    }
+    components(d, libs, gates, &driver, &inside.into_iter().collect::<Vec<_>>())
+}
+
+/// The connected components of `members` (indices of `gates`, ascending) by gate to gate nets,
+/// as instance lists, ordered by the smallest instance ID.
+fn components(
+    d: &Design,
+    libs: &LibSet,
+    gates: &[GateInst],
+    driver: &BTreeMap<u32, usize>,
+    members: &[usize],
+) -> Vec<Vec<InstId>> {
+    let pos: BTreeMap<usize, usize> = members.iter().enumerate().map(|(p, &k)| (k, p)).collect();
+    let mut parent: Vec<usize> = (0..members.len()).collect();
+    fn find(p: &mut [usize], mut x: usize) -> usize {
+        while p[x] != x {
+            p[x] = p[p[x]];
+            x = p[x];
+        }
+        x
+    }
+    for (p, &k) in members.iter().enumerate() {
+        for n in input_nets(d, libs, gates[k].inst) {
+            if let Some(q) = driver.get(&n.raw()).and_then(|j| pos.get(j)) {
+                let (a, b) = (find(&mut parent, p), find(&mut parent, *q));
+                if a != b {
+                    // The smaller position stays the root, so the order is the input order.
+                    parent[a.max(b)] = a.min(b);
+                }
+            }
+        }
+    }
+    let mut by_root: BTreeMap<usize, Vec<InstId>> = BTreeMap::new();
+    for (p, &k) in members.iter().enumerate() {
+        let r = find(&mut parent, p);
+        by_root.entry(r).or_default().push(gates[k].inst);
+    }
+    // Members ascend, so each list ascends and the smallest position of a root is its own.
+    by_root.into_values().collect()
+}
+
+/// `region` (a list of gates of `gates`, ascending) cut into parts of at most `bound` cost,
+/// where the cost of a gate is one plus its pins. A region within the bound is returned as it
+/// is. A larger one is ordered by logic level (the longest path from a leaf of the region,
+/// then instance ID) and cut into consecutive parts of about `bound` cost, so that parts are
+/// many and small (work stealing) and each net between two parts is a leaf of one and an
+/// output of the other. Each part ascends by instance ID; the parts are ordered by the level of
+/// their first gate. The work is linear in the region.
+#[must_use]
+pub fn split_by_cost(
+    d: &Design,
+    gates: &[GateInst],
+    region: &[InstId],
+    bound: u64,
+) -> Vec<Vec<InstId>> {
+    let Some(libs) = d.libs.as_deref() else {
+        return vec![region.to_vec()];
+    };
+    let cost = |i: InstId| -> u64 {
+        match *d.insts.master.get(i.raw()) {
+            MasterRef::LibCell(c) => 1 + u64::try_from(libs.master(c).pins.len()).unwrap_or(1),
+            MasterRef::Module(_) => 1,
+        }
+    };
+    let total: u64 = region.iter().map(|&i| cost(i)).sum();
+    if total <= bound.max(1) {
+        return vec![region.to_vec()];
+    }
+    let mut driver: BTreeMap<u32, usize> = BTreeMap::new();
+    for (k, i) in region.iter().enumerate() {
+        if let Ok(p) = gates.binary_search_by_key(&i.raw(), |g| g.inst.raw()) {
+            for n in &gates[p].outputs {
+                driver.insert(n.raw(), k);
+            }
+        }
+    }
+    // Kahn's algorithm: the level of a gate is one more than the largest level it reads.
+    let ins: Vec<Vec<usize>> = region
+        .iter()
+        .map(|&i| {
+            input_nets(d, libs, i)
+                .iter()
+                .filter_map(|n| driver.get(&n.raw()).copied())
+                .collect()
+        })
+        .collect();
+    let mut readers: Vec<Vec<usize>> = vec![Vec::new(); region.len()];
+    let mut left: Vec<usize> = vec![0; region.len()];
+    for (k, f) in ins.iter().enumerate() {
+        for &j in f {
+            readers[j].push(k);
+            left[k] += 1;
+        }
+    }
+    let mut level = vec![0u32; region.len()];
+    let mut ready: Vec<usize> = (0..region.len()).filter(|&k| left[k] == 0).collect();
+    while let Some(k) = ready.pop() {
+        for &r in &readers[k] {
+            level[r] = level[r].max(level[k] + 1);
+            left[r] -= 1;
+            if left[r] == 0 {
+                ready.push(r);
+            }
+        }
+    }
+    // A loop leaves gates with a count above 0; they keep level 0 and `import_region` reports
+    // the loop (`SYN0517`).
+    let mut order: Vec<usize> = (0..region.len()).collect();
+    order.sort_by_key(|&k| (level[k], region[k].raw()));
+    let mut parts: Vec<Vec<InstId>> = Vec::new();
+    let (mut cur, mut used) = (Vec::new(), 0u64);
+    for k in order {
+        cur.push(region[k]);
+        used += cost(region[k]);
+        if used >= bound.max(1) {
+            parts.push(std::mem::take(&mut cur));
+            used = 0;
+        }
+    }
+    if !cur.is_empty() {
+        parts.push(cur);
+    }
+    for p in &mut parts {
+        p.sort_unstable();
+    }
+    parts
+}
+
+/// The readers of the nets of a design: the pins on each net and the nets of ports. Built once
+/// per design (one pass over the pins and ports), read by every [`import_region`].
+pub struct NetView {
+    pins: Csr,
+    port_nets: BTreeSet<u32>,
+}
+
+impl NetView {
+    /// The view of `d`.
+    #[must_use]
+    pub fn new(d: &Design) -> NetView {
+        let mut port_nets = BTreeSet::new();
+        for p in 0..d.ports.len() {
+            let id = sc_core::id::PortId::new(p);
+            if d.ports.is_alive(id)
+                && let Some(n) = d.ports.net_of(id)
+            {
+                port_nets.insert(n.raw());
+            }
+        }
+        NetView {
+            pins: d.net_pins(),
+            port_nets,
+        }
+    }
+
+    /// Whether net `n` is read by a port or by an instance outside `inside`.
+    fn read_outside(&self, d: &Design, n: NetId, inside: &BTreeSet<u32>) -> bool {
+        self.port_nets.contains(&n.raw())
+            || (n.index() < self.pins.rows()
+                && self
+                    .pins
+                    .row(n.index())
+                    .iter()
+                    .any(|p| !inside.contains(&d.pins.inst.get(p.raw()).raw())))
+    }
+}
+
+/// One region read from the netlist as it is now.
+pub struct NetRegion {
+    /// One scratch Bit IR module: an input per leaf net, the logic of the gates (Liberty
+    /// functions), an output per region root net read outside the region. Inputs and outputs
+    /// are named `n<net>`.
+    pub ir: BitIr,
+    /// The module of `ir`.
+    pub module: BModuleId,
+    /// The fresh literal table of the region: the net of every leaf and every root, the gate
+    /// (instance) of every root. Sized by the region.
+    pub nets: ModuleNets,
+    /// All gates, all nodes, the leaves (as `scope::Region`).
+    pub region: Region,
+    /// The root literals read outside the region (pins outside, ports), ascending.
+    pub outputs: Vec<Lit>,
+    /// The net of each of `region.leaves`.
+    pub leaf_nets: Vec<NetId>,
+    /// The net of each of `outputs`.
+    pub output_nets: Vec<NetId>,
+}
+
+/// The leaf inputs of a region in creation order.
+#[derive(Default)]
+struct Leaves {
+    nets: Vec<NetId>,
+    lits: Vec<Lit>,
+}
+
+impl Leaves {
+    /// A new input for net `n`.
+    fn make(
+        &mut self,
+        ir: &mut BitIr,
+        bm: BModuleId,
+        lit: &mut BTreeMap<u32, Lit>,
+        n: NetId,
+    ) -> Res<Lit> {
+        let l = ir.add_input(bm, &format!("n{}", n.raw()), 0)?;
+        lit.insert(n.raw(), l);
+        self.nets.push(n);
+        self.lits.push(l);
+        Ok(l)
+    }
+}
+
+/// What to read besides the gates: extra leaf nets that stay inputs although nothing reads
+/// them, and the output nets, when they are given and not found from the readers.
+#[derive(Default)]
+struct Want<'a> {
+    leaves: &'a [NetId],
+    outputs: Option<&'a [NetId]>,
+}
+
+/// Reads the gates `gates` of `module` into a [`NetRegion`]. A net on a constant net reads
+/// `Lit::FALSE` or `Lit::TRUE`; every other net that a region gate reads and no region gate
+/// drives, a tie cell output included, is a leaf. `view` says which nets are read outside the
+/// region.
+///
+/// # Errors
+/// `SYN0428` for an instance in `gates` that is not a gate of `module`; `SYN0515` for an input
+/// pin of a gate that is not connected; `SYN0517` for a loop among the gates; `SYN0521` for a
+/// pin a master lacks; `SYN0430` (a warning) for a region whose nets cannot be told apart.
+pub fn import_region(
+    d: &Design,
+    view: &NetView,
+    module: ModuleId,
+    gates: &[InstId],
+) -> Res<NetRegion> {
+    import_inner(d, Some(view), module, gates, &Want::default())
+}
+
+/// The region of `gates` read again after a splice, to compare with `before`: the leaves and
+/// the outputs of `before`, whatever the new gates read, and no reader table.
+///
+/// # Errors
+/// As [`import_region`]; `SYN0429` for an output net of `before` that no gate drives.
+pub fn import_after(
+    d: &Design,
+    before: &NetRegion,
+    module: ModuleId,
+    gates: &[InstId],
+) -> Res<NetRegion> {
+    import_inner(
+        d,
+        None,
+        module,
+        gates,
+        &Want {
+            leaves: &before.leaf_nets,
+            outputs: Some(&before.output_nets),
+        },
+    )
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "the steps of one region read, in order"
+)]
+fn import_inner(
+    d: &Design,
+    view: Option<&NetView>,
+    module: ModuleId,
+    gates: &[InstId],
+    want: &Want<'_>,
+) -> Res<NetRegion> {
+    let libs = libs_of(d)?;
+    let mut ids: Vec<InstId> = gates.to_vec();
+    ids.sort_unstable();
+    ids.dedup();
+    let inside: BTreeSet<u32> = ids.iter().map(|i| i.raw()).collect();
+    let mname = d.name(*d.modules.name.get(module.raw())).to_owned();
+    // Every instance is a gate of the module. The names of the RTL cells are the caller's:
+    // a region never holds one, and this check is by name and function only.
+    let mut cache = BTreeMap::new();
+    let none = BTreeSet::new();
+    let mut gs: Vec<(InstId, Arc<CombFn>, Vec<Option<NetId>>)> = Vec::with_capacity(ids.len());
+    for &i in &ids {
+        let why = if i.raw() >= d.insts.len() {
+            Some("no such instance".to_owned())
+        } else if *d.insts.parent.get(i.raw()) != module {
+            Some(format!("it is not in module {mname}"))
+        } else {
+            None
+        };
+        let f = match why {
+            Some(w) => Err(w),
+            None => read_gate(d, libs, i, &none, &mut cache),
+        };
+        let f = f.map_err(|why| {
+            let name = if i.raw() < d.insts.len() {
+                d.name(*d.insts.name.get(i.raw())).to_owned()
+            } else {
+                format!("#{}", i.raw())
+            };
+            Diagnostic::new(
+                SYN0428,
+                format!("module {mname}: instance {name} is no gate of a region: {why}"),
+            )
+        })?;
+        let MasterRef::LibCell(c) = *d.insts.master.get(i.raw()) else {
+            continue;
+        };
+        let m = libs.master(c);
+        let nets = pin_nets(d, m, i)?;
+        for (k, p) in m.pins.iter().enumerate() {
+            if p.direction == PinDirection::Input && p.use_ == PinUse::Signal && nets[k].is_none()
+            {
+                return Err(Diagnostic::new(
+                    SYN0515,
+                    format!(
+                        "module {mname}: pin {} of instance {} (cell {}) is not connected",
+                        p.name,
+                        d.name(*d.insts.name.get(i.raw())),
+                        m.name
+                    ),
+                ));
+            }
+        }
+        gs.push((i, f, nets));
+    }
+    // The net of each gate output, with its gate and position.
+    let mut driven: BTreeMap<u32, (usize, usize)> = BTreeMap::new();
+    for (gi, (_, f, nets)) in gs.iter().enumerate() {
+        for (oi, o) in f.outs.iter().enumerate() {
+            if let Some(n) = nets[usize::from(o.pin)] {
+                driven.insert(n.raw(), (gi, oi));
+            }
+        }
+    }
+    let mut ir = BitIr::new();
+    let bm = ir.add_module("region");
+    let mut lit: BTreeMap<u32, Lit> = BTreeMap::new();
+    let mut leaves = Leaves::default();
+    for &n in want.leaves {
+        if !lit.contains_key(&n.raw()) && !driven.contains_key(&n.raw()) {
+            leaves.make(&mut ir, bm, &mut lit, n)?;
+        }
+    }
+    // Fanins first, with an explicit stack; `open` holds the nets on it.
+    let roots_in_order: Vec<u32> = driven.keys().copied().collect();
+    for r in roots_in_order {
+        let mut stack = vec![NetId::new(r)];
+        let mut open: BTreeSet<u32> = BTreeSet::from([r]);
+        while let Some(&n) = stack.last() {
+            if lit.contains_key(&n.raw()) {
+                stack.pop();
+                open.remove(&n.raw());
+                continue;
+            }
+            let (gi, oi) = driven[&n.raw()];
+            let (inst, f, nets) = &gs[gi];
+            let out = &f.outs[oi];
+            let mut ls = Vec::with_capacity(out.vars.len());
+            let mut waiting = None;
+            for &v in &out.vars {
+                let Some(inet) = nets[usize::from(v)] else {
+                    continue;
+                };
+                if let Some(c) = d.nets.constant_of(inet) {
+                    ls.push(if c { Lit::TRUE } else { Lit::FALSE });
+                } else if let Some(&l) = lit.get(&inet.raw()) {
+                    ls.push(l);
+                } else if driven.contains_key(&inet.raw()) {
+                    waiting = Some(inet);
+                    break;
+                } else {
+                    ls.push(leaves.make(&mut ir, bm, &mut lit, inet)?);
+                }
+            }
+            if let Some(w) = waiting {
+                if open.contains(&w.raw()) {
+                    return Err(Diagnostic::new(
+                        SYN0517,
+                        format!(
+                            "module {mname}: net {} is read by the logic that drives it",
+                            d.name(*d.nets.name.get(w.raw()))
+                        ),
+                    ));
+                }
+                stack.push(w);
+                open.insert(w.raw());
+                continue;
+            }
+            // A new input made while the variables were read stays; the variables of this
+            // gate that were read before `waiting` are read again on the next visit.
+            let l = table_lit(
+                &mut ir,
+                bm,
+                d.insts.dp_region_of(*inst),
+                out.bits,
+                ls.len(),
+                &ls,
+            )?;
+            lit.insert(n.raw(), l);
+            stack.pop();
+            open.remove(&n.raw());
+        }
+    }
+    // The roots: the literal of each net a region gate drives.
+    let mut nets_rows: BTreeMap<u32, NetId> = BTreeMap::new();
+    for (l, n) in leaves.lits.iter().zip(&leaves.nets) {
+        nets_rows.insert(l.raw(), *n);
+    }
+    let mut root_rows: Vec<(Lit, InstId, NetId)> = Vec::new();
+    for (&n, &(gi, _)) in &driven {
+        let l = lit[&n];
+        let unread = |why: &str| {
+            Diagnostic::new(
+                SYN0430,
+                format!(
+                    "module {mname}: net {} of instance {} {why}; the region is left as it is",
+                    d.name(*d.nets.name.get(n)),
+                    d.name(*d.insts.name.get(gs[gi].0.raw())),
+                ),
+            )
+        };
+        if l.node().raw() == 0 {
+            return Err(unread("is a constant"));
+        }
+        if nets_rows.insert(l.raw(), NetId::new(n)).is_some() {
+            return Err(unread("carries a literal that another net of the region carries"));
+        }
+        root_rows.push((l, gs[gi].0, NetId::new(n)));
+    }
+    root_rows.sort_by_key(|r| r.0.raw());
+    let mut nets_sorted: Vec<(Lit, NetId)> = nets_rows
+        .into_iter()
+        .map(|(l, n)| (Lit::from_raw(l), n))
+        .collect();
+    nets_sorted.sort_by_key(|r| r.0.raw());
+    // The outputs: the roots read outside the region, or the nets that are asked for.
+    let root_of_net: BTreeMap<u32, Lit> = root_rows.iter().map(|r| (r.2.raw(), r.0)).collect();
+    let mut outs: Vec<(Lit, NetId)> = Vec::new();
+    match (want.outputs, view) {
+        (Some(asked), _) => {
+            for &n in asked {
+                let Some(&l) = root_of_net.get(&n.raw()) else {
+                    return Err(Diagnostic::new(
+                        SYN0429,
+                        format!(
+                            "module {mname}: output net {} is driven by no gate of the region",
+                            d.name(*d.nets.name.get(n.raw()))
+                        ),
+                    ));
+                };
+                outs.push((l, n));
+            }
+        }
+        (None, Some(v)) => {
+            for r in &root_rows {
+                if v.read_outside(d, r.2, &inside) {
+                    outs.push((r.0, r.2));
+                }
+            }
+        }
+        (None, None) => {}
+    }
+    outs.sort_by_key(|o| o.0.raw());
+    for &(l, n) in &outs {
+        ir.add_output(bm, &format!("n{}", n.raw()), 0, l)?;
+    }
+    let nodes: Vec<NodeId> = ir
+        .nodes_of(bm)
+        .into_iter()
+        .filter(|&n| matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor))
+        .collect();
+    let mut leaf_pairs: Vec<(Lit, NetId)> = leaves.lits.into_iter().zip(leaves.nets).collect();
+    leaf_pairs.sort_by_key(|p| p.0.raw());
+    let region = Region {
+        gates: root_rows.iter().map(|r| (r.0, r.1)).collect(),
+        nodes,
+        leaves: leaf_pairs.iter().map(|p| p.0).collect(),
+    };
+    Ok(NetRegion {
+        nets: ModuleNets {
+            bit: bm,
+            module,
+            nets: nets_sorted,
+            gates: root_rows.iter().map(|r| (r.0, r.1)).collect(),
+        },
+        region,
+        outputs: outs.iter().map(|o| o.0).collect(),
+        output_nets: outs.iter().map(|o| o.1).collect(),
+        leaf_nets: leaf_pairs.iter().map(|p| p.1).collect(),
+        ir,
+        module: bm,
+    })
+}
+
+/// The region self-check: `before` and the region read again after the splice (the same leaf
+/// nets and output nets, [`import_after`]) compared on random patterns from `opts.seed`,
+/// the first two all zeros and all ones, paired by net. No solver runs.
+///
+/// # Errors
+/// `SYN0429` for a net on which they differ, or for nets that do not pair.
+pub fn check_region(before: &NetRegion, after: &NetRegion, opts: &CheckOpts) -> Res<()> {
+    let (ca, cb) = (
+        comb_cut(&before.ir, before.module),
+        comb_cut(&after.ir, after.module),
+    );
+    let name_of = |ir: &BitIr, p: &CutPoint| match p {
+        CutPoint::Port { name, .. } => Some(ir.str(*name).to_owned()),
+        _ => None,
+    };
+    let pairs = pair(
+        &ca,
+        &cb,
+        &|p| name_of(&before.ir, p),
+        &|p| name_of(&after.ir, p),
+    )
+    .map_err(|e| {
+        Diagnostic::new(
+            SYN0429,
+            format!("the region and its remap do not pair: {}", e.message),
+        )
+    })?;
+    let rep = check_simulated(
+        (&before.ir, before.module),
+        (&after.ir, after.module),
+        &pairs,
+        opts,
+    )
+    .map_err(|e| {
+        Diagnostic::new(
+            SYN0429,
+            format!("the region and its remap cannot be compared: {}", e.message),
+        )
+    })?;
+    for (pt, st) in &rep.outputs {
+        if let OutStatus::Differs(_) = st {
+            let name = match pt {
+                CutPoint::Port { name, .. } => before.ir.str(*name).to_owned(),
+                _ => "?".to_owned(),
+            };
+            return Err(Diagnostic::new(
+                SYN0429,
+                format!("the remap of the region differs from the region on output net {name}"),
+            ));
+        }
+    }
+    Ok(())
+}

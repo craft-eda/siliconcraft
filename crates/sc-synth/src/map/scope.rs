@@ -1,12 +1,12 @@
 //! Scoped maps (`map.scope`): the critical-set selector, the region of a scope, the cover of
 //! a region and its splice into the netlist.
 //!
-//! A region is a set of gates of one module of an earlier map, taken from the literal table
-//! (`ModuleNets`). Its nodes are the Bit IR nodes those gates cover: from each root down to the
-//! first node that has a net (a leaf: a cut point or the root or wire of a gate outside). The
-//! region is copied into a scratch Bit IR of its own (one input per leaf, one output per root
-//! read from outside), covered there by `cover_timed` and written back in place of its gates.
-//! Every table of a region is sized by the region, never by the module or the design.
+//! A region is a set of gates of one module, read from the netlist as it is now
+//! (`net_region::import_region`): its nodes are the logic of those gates, its leaves the nets
+//! they read that no region gate drives, its outputs the roots read from outside. The region is
+//! copied into a scratch Bit IR of its own (one input per leaf, one output per root read from
+//! outside), covered there by `cover_timed` and written back in place of its gates. Every
+//! table of a region is sized by the region, never by the module or the design.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -118,140 +118,6 @@ pub struct Region {
     /// The leaves: per node outside the region that a region node reads, the literal of it
     /// that has a net (the positive one when both have), ascending.
     pub leaves: Vec<Lit>,
-}
-
-/// Whether node `n` has a net in `e` (either literal), and the literal that has it.
-fn net_lit(e: &ModuleNets, n: NodeId) -> Option<Lit> {
-    let p = Lit::new(n, false);
-    if e.net(p).is_some() {
-        return Some(p);
-    }
-    let c = p.not();
-    e.net(c).map(|_| c)
-}
-
-/// The gates of `e` rooted at node `n` (both literals).
-fn gates_at(e: &ModuleNets, n: NodeId) -> impl Iterator<Item = (Lit, InstId)> + '_ {
-    [false, true].into_iter().filter_map(move |c| {
-        let l = Lit::new(n, c);
-        e.gates
-            .binary_search_by_key(&l.raw(), |g| g.0.raw())
-            .ok()
-            .map(|i| e.gates[i])
-    })
-}
-
-/// The region of `roots` (gates of `e`, module `m` of `ir`), grown by `halo` levels of fan-in
-/// gates: each level adds the gates rooted at the leaves of the region so far. A gate for
-/// which `excluded` holds is never added; the caller leaves excluded gates out of `roots`.
-#[must_use]
-pub fn region(
-    ir: &BitIr,
-    m: BModuleId,
-    e: &ModuleNets,
-    roots: &[(Lit, InstId)],
-    halo: u32,
-    excluded: &dyn Fn(InstId) -> bool,
-) -> Region {
-    // A cell with several outputs has a row for each root: a region that reaches one root
-    // takes them all, so no cell is cut in two. `by_inst` lists the rows by instance.
-    let mut by_inst: Vec<(u32, u32)> = e.gates.iter().map(|(l, i)| (i.raw(), l.raw())).collect();
-    by_inst.sort_unstable();
-    let mut gates: BTreeMap<u32, InstId> = BTreeMap::new();
-    add_group(&mut gates, &by_inst, roots.iter().copied());
-    let mut level = 0;
-    loop {
-        let (nodes, leaves) = walk(ir, m, e, &gates);
-        if level == halo {
-            return Region {
-                gates: gates.iter().map(|(&l, &i)| (Lit::from_raw(l), i)).collect(),
-                nodes: nodes.into_iter().map(NodeId::new).collect(),
-                leaves: leaves.into_iter().map(Lit::from_raw).collect(),
-            };
-        }
-        let before = gates.len();
-        for &l in &leaves {
-            for (g, i) in gates_at(e, Lit::from_raw(l).node()) {
-                if !excluded(i) {
-                    add_group(&mut gates, &by_inst, std::iter::once((g, i)));
-                }
-            }
-        }
-        level += 1;
-        if gates.len() == before {
-            level = halo;
-        }
-    }
-}
-
-/// Adds the rows `rows` to `gates`, and every other row of the same instances (`by_inst`
-/// ascending by (instance, literal)).
-fn add_group(
-    gates: &mut BTreeMap<u32, InstId>,
-    by_inst: &[(u32, u32)],
-    rows: impl Iterator<Item = (Lit, InstId)>,
-) {
-    for (l, i) in rows {
-        gates.insert(l.raw(), i);
-        let at = by_inst.partition_point(|r| r.0 < i.raw());
-        for &(inst, lit) in &by_inst[at..] {
-            if inst != i.raw() {
-                break;
-            }
-            gates.insert(lit, i);
-        }
-    }
-}
-
-/// The nodes and leaves of the region of `gates` (by root literal).
-fn walk(
-    ir: &BitIr,
-    m: BModuleId,
-    e: &ModuleNets,
-    gates: &BTreeMap<u32, InstId>,
-) -> (BTreeSet<u32>, BTreeSet<u32>) {
-    let is_logic = |c: NodeId| {
-        matches!(ir.node_kind(c), NodeKind::And | NodeKind::Xor) && ir.node_module(c) == Some(m)
-    };
-    let mut leaves: BTreeSet<u32> = BTreeSet::new();
-    // A gate rooted at a cut point is an inverter on it: the cut point is a leaf.
-    let mut roots: BTreeSet<u32> = BTreeSet::new();
-    for &l in gates.keys() {
-        let n = Lit::from_raw(l).node();
-        if is_logic(n) {
-            roots.insert(n.raw());
-        } else {
-            leaves.insert(net_lit(e, n).unwrap_or(Lit::new(n, false)).raw());
-        }
-    }
-    let mut nodes: BTreeSet<u32> = BTreeSet::new();
-    let mut stack: Vec<NodeId> = roots.iter().map(|&n| NodeId::new(n)).collect();
-    for &n in &roots {
-        nodes.insert(n);
-    }
-    while let Some(n) = stack.pop() {
-        for f in ir.fanins(n) {
-            let c = f.node();
-            if c.raw() == 0 || nodes.contains(&c.raw()) {
-                continue;
-            }
-            let logic = is_logic(c);
-            match net_lit(e, c) {
-                Some(l) if !roots.contains(&c.raw()) => {
-                    leaves.insert(l.raw());
-                }
-                _ if !logic => {
-                    // A cut point without a net: the splice reports it.
-                    leaves.insert(Lit::new(c, false).raw());
-                }
-                _ => {
-                    nodes.insert(c.raw());
-                    stack.push(c);
-                }
-            }
-        }
-    }
-    (nodes, leaves)
 }
 
 /// What [`cover_region`] reads besides the region and the library.

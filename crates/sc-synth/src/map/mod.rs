@@ -21,6 +21,7 @@ pub mod engine;
 pub mod gates;
 pub mod import;
 pub mod multi;
+pub mod net_region;
 pub mod netlist;
 mod objective;
 pub mod scope;
@@ -52,8 +53,7 @@ pub use netlist::{
     uninstantiated, write,
 };
 pub use scope::{
-    Critical, Region, RegionCover, RegionRun, Spliced, cover_region, is_buffer, next_names, region,
-    splice,
+    Critical, Region, RegionCover, RegionRun, Spliced, cover_region, is_buffer, next_names, splice,
 };
 pub use seq::{
     BuildCounts, DFF_NODES, DemandSink, GATE_NODES, PinBind, Priced, SeqBinding, SeqMap,

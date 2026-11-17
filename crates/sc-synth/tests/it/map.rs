@@ -2088,6 +2088,17 @@ fn a_multi_output_netlist_reads_back_and_a_wrong_wiring_is_caught() {
     assert!(errs.iter().any(|d| *d.code() == CHK0001), "{errs:#?}");
 }
 
+/// The region of both gates of `e`: the nodes of the roots `c` and `s` over the leaves.
+fn hand_region(e: &sc_synth::ModuleNets, c: Lit, s: Lit, leaves: [Lit; 2]) -> sc_synth::Region {
+    let mut nodes = vec![c.node(), s.node()];
+    nodes.sort();
+    sc_synth::Region {
+        gates: e.gates.clone(),
+        nodes,
+        leaves: leaves.to_vec(),
+    }
+}
+
 /// `s = a ^ b`, `c = a & b` as one `ha_1`, both read by ports.
 fn half_adder() -> (BitIr, BModuleId, Cover, [Lit; 4]) {
     let mut ir = BitIr::new();
@@ -2119,7 +2130,7 @@ fn a_splice_deletes_a_cell_with_two_outputs_once_and_keeps_the_table_right() {
     let e = stats.lit_nets.module(m).unwrap().clone();
     assert_eq!(e.gates.len(), 2, "one row for each root");
     // The region of the sum alone is the whole cell: two rows, one instance.
-    let region = sc_synth::region(&ir, m, &e, &[e.gates[1]], 0, &|_| false);
+    let region = hand_region(&e, c, s, [a, b]);
     assert_eq!(region.gates.len(), 2);
     // Replace it by an XOR and an AND.
     let rc = sc_synth::RegionCover {
@@ -2176,7 +2187,7 @@ fn a_splice_can_place_a_cell_with_two_outputs() {
     let stats = write(&ir, &[(m, single)], &SeqMap::default(), libs(), &mut t).unwrap();
     let _ = t.commit("map");
     let e = stats.lit_nets.module(m).unwrap().clone();
-    let region = sc_synth::region(&ir, m, &e, &e.gates.clone(), 0, &|_| false);
+    let region = hand_region(&e, c, s, [a, b]);
     let rc = sc_synth::RegionCover {
         gates: cover.gates.clone(),
         wires: Vec::new(),
@@ -2353,7 +2364,7 @@ fn a_cover_with_a_copy_is_refused_by_a_splice() {
     let stats = write(&ir, &[(m, single)], &SeqMap::default(), libs(), &mut t).unwrap();
     let _ = t.commit("map");
     let e = stats.lit_nets.module(m).unwrap().clone();
-    let region = sc_synth::region(&ir, m, &e, &e.gates.clone(), 0, &|_| false);
+    let region = hand_region(&e, c, s, [a, b]);
     let mut copy = sc_synth::Gate::single(c, cell("and2_1"), vec![a, b]);
     copy.copy = 1;
     let rc = sc_synth::RegionCover {

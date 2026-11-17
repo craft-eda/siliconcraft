@@ -193,9 +193,9 @@ sc_api::knobs! {
         /// least the worst best arrival of the module when one output misses.
         relax: String = "per_output", one_of("per_output", "worst"), proposed, experimental, semantic;
         /// What the map covers: `all` the whole Bit IR, written as a new netlist; `critical`
-        /// the gates of an earlier map that `map.critical` picks, plus `map.scope_halo` levels
-        /// of their fan-in gates; `noncritical` the other gates, without those that another
-        /// step changed. A scoped map covers its region under the provider's times and splices
+        /// the gates of the netlist that `map.critical` picks, plus `map.scope_halo` levels
+        /// of their fan-in gates; `noncritical` the other gates. A gate is a library cell named
+        /// `g<k>` with a Liberty function, never a buffer or a cell of the RTL. A scoped map covers its region under the provider's times and splices
         /// it into the netlist.
         scope: String = "all", one_of("all", "critical", "noncritical"), proposed, experimental, semantic;
         /// The critical-set selector: `slack` takes the gates whose slack is below
@@ -212,6 +212,11 @@ sc_api::knobs! {
         critical_percent: f64 = 10.0, range(0.0, 100.0), proposed, experimental, semantic;
         /// The levels of fan-in gates added to the critical gates of `map.scope = critical`.
         scope_halo: i64 = 1, range(0, 8), literature("Singh, Wang, Brayton and Sangiovanni-Vincentelli, 1988, the epsilon-critical network"), experimental, semantic;
+        /// The most cost of one region of a scoped map: a connected region above it is cut into
+        /// parts of about this cost along nets that become leaves and outputs. The cost of a
+        /// gate is one plus its pins. Small parts balance the threads; the value is set from a
+        /// measurement on a flat netlist.
+        region_cost: i64 = 20000, range(100, 100_000_000), proposed, experimental, semantic;
     }
 }
 
