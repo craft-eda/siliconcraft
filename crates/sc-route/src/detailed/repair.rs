@@ -1379,9 +1379,9 @@ type Metal = (Vec<RoutedWire>, Vec<RoutedVia>);
 /// the marker. A wire that meets the marker (its shape does) raises the step counts of the grid
 /// points of its line within the marker grown by the width of the wire (grown again, up to four
 /// times, until two grid points are in it); a via that meets it raises the count of its site, one
-/// via per net per marker and none where a count is already above zero. Objects with an end
-/// outside `area` (the route box of the clip) carry nothing. Steps against the direction of a
-/// layer carry nothing.
+/// via per net per marker and none where a count is already above zero. A wrong-way wire raises
+/// the count of its steps in the same way, whatever its direction. Objects with an end outside
+/// `area` (the route box of the clip) carry nothing.
 #[allow(
     clippy::too_many_arguments,
     reason = "the graph, the markers and the metal of one clip"
@@ -1413,6 +1413,57 @@ fn mark_objects(
                 let along = |p: Point| if info.horizontal { p.x } else { p.y };
                 let across = |p: Point| if info.horizontal { p.y } else { p.x };
                 if across(w.a) != across(w.b) {
+                    // A wire against the direction of the layer: its wrong-way steps carry the
+                    // marker, as the reference marks the grid points of any path segment.
+                    let grid = &g.grids[l];
+                    if along(w.a) != along(w.b) || grid.ww.is_empty() {
+                        continue;
+                    }
+                    let Ok(c) = grid.coords.binary_search(&along(w.a)) else {
+                        continue;
+                    };
+                    let k = grid.ww_at[c];
+                    if k == super::graph::NONE {
+                        continue;
+                    }
+                    let (lo, hi) = (across(w.a).min(across(w.b)), across(w.a).max(across(w.b)));
+                    let range = |bloat: Rect| {
+                        let (b0, b1) = if info.horizontal {
+                            (bloat.lo.y, bloat.hi.y)
+                        } else {
+                            (bloat.lo.x, bloat.hi.x)
+                        };
+                        let (x0, x1) = (lo.max(b0), hi.min(b1));
+                        (
+                            grid.lines.partition_point(|&v| v < x0),
+                            grid.lines.partition_point(|&v| v <= x1),
+                        )
+                    };
+                    let mut bloat = grown(r, info.width);
+                    for _ in 0..5 {
+                        let (i0, i1) = range(bloat);
+                        if i1 >= i0 + 2 {
+                            break;
+                        }
+                        bloat = grown(bloat, info.width);
+                    }
+                    let (i0, i1) = range(bloat);
+                    let nww = grid.ww.len();
+                    // The steps of the wire that join two of the points in the range, and the
+                    // step on either side of a single point.
+                    let first = i0.saturating_sub(usize::from(i1 <= i0 + 1));
+                    for i in first..i1 {
+                        if i + 1 >= grid.lines.len() || grid.lines[i] < lo || grid.lines[i + 1] > hi
+                        {
+                            continue;
+                        }
+                        let site = i * nww + k as usize;
+                        if grid.ww_has(site)
+                            && let Some(v) = e.across.get_mut(l).and_then(|a| a.get_mut(site))
+                        {
+                            bump(v);
+                        }
+                    }
                     continue;
                 }
                 let grid = &g.grids[l];
@@ -5938,6 +5989,53 @@ mod tests {
                 seen.push(counts(&d).first().copied().unwrap_or(0));
             }
             assert_eq!(seen, [9, 8, 7, 6, 5, 4, 3, 2, 1, 0]);
+        });
+    }
+
+    #[test]
+    fn a_marker_sits_on_the_wrong_way_steps_of_the_wire_under_it() {
+        use super::{mark_objects, zero_extra};
+        with_kit(|kit| {
+            let mut kit = kit.clone();
+            kit.layers[0].wrong_way = true;
+            kit.ww = crate::detailed::graph::WrongWay { every: 1, near: 0 };
+            let kit = &kit;
+            let i = input();
+            let mut g = graph_of(kit);
+            g.finish(kit);
+            let area = rect(0, 0, 2000, 2000);
+            // A wire across the rows of the layer along the track 900, from row 500 to 1100.
+            let metal = vec![(vec![wire(0, at(900, 500), at(900, 1100))], Vec::new())];
+            let counts = |e: &super::Extra| -> Vec<u32> {
+                e.across
+                    .iter()
+                    .flatten()
+                    .copied()
+                    .filter(|&v| v > 0)
+                    .collect()
+            };
+            let mut e = zero_extra(&g);
+            // The marker grown by the width holds one row, so it grows again to hold the rows 500,
+            // 700 and 900: the step up from each of the three rows carries the marker.
+            let m = [(0u16, rect(850, 650, 950, 750))];
+            mark_objects(kit, &i, &g, &mut e, &m, &metal, &[0], area);
+            assert_eq!(counts(&e), [10, 10, 10]);
+            // A marker beside the wire, and a wire with an end outside the route box, carry none.
+            let mut off = zero_extra(&g);
+            let far = [(0u16, rect(1250, 650, 1350, 750))];
+            mark_objects(kit, &i, &g, &mut off, &far, &metal, &[0], area);
+            assert_eq!(counts(&off), Vec::<u32>::new());
+            mark_objects(
+                kit,
+                &i,
+                &g,
+                &mut off,
+                &m,
+                &metal,
+                &[0],
+                rect(0, 0, 2000, 800),
+            );
+            assert_eq!(counts(&off), Vec::<u32>::new());
         });
     }
 
