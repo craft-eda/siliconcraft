@@ -509,8 +509,13 @@ leakage_mw = 0.0
     }
 
     #[test]
-    #[ignore = "needs SC_SKY130_IO and SC_ORFS (nix develop .#synth)"]
     fn the_io_library_has_the_pad_cells_and_the_liberty_next_to_it() {
+        for var in ["SC_SKY130_IO", "SC_ORFS"] {
+            if std::env::var_os(var).is_none() {
+                eprintln!("skipped: {var} is not set (nix develop .#synth)");
+                return;
+            }
+        }
         let data = RtlMacroData::builtin().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let row = earl_grey_row();

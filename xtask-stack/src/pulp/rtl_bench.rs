@@ -1681,8 +1681,11 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs the package (SC_RTL_BENCH, nix develop .#synth)"]
     fn the_adapter_has_the_ports_and_parameters_of_the_upstream_module_it_replaces() {
+        let Some(pkg) = std::env::var_os("SC_RTL_BENCH") else {
+            eprintln!("skipped: SC_RTL_BENCH is not set (nix develop .#synth)");
+            return;
+        };
         let root = crate::xtask_dir().join("..");
         let m = Manifest::parse(
             &std::fs::read_to_string(root.join("bench/corpus/rtl-bench.toml")).unwrap(),
@@ -1694,7 +1697,7 @@ mod tests {
             .find(|v| v.id == "opentitan.earlgrey")
             .unwrap();
         let r = &ot.replacements_for("sky130")[0];
-        let pkg = std::path::PathBuf::from(std::env::var_os("SC_RTL_BENCH").unwrap());
+        let pkg = std::path::PathBuf::from(pkg);
         let upstream = std::fs::read(pkg.join(&r.upstream)).unwrap();
         assert_eq!(
             super::super::elaborate::sha256_hex(&upstream),
