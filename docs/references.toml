@@ -2823,4 +2823,3 @@ authors = ["The SkyWater PDK Authors"]
 title = "SkyWater SKY130 PDK documentation: sky130_fd_io user guide"
 url = "https://skywater-pdk.readthedocs.io/en/main/contents/libraries/sky130_fd_io/docs/user_guide.html"
 note = "The GPIO section: Table 102 (the eight drive modes dm<2:0> with inp_dis and oe_n: 000 analog, 001 input only, 010 and 011 one strong and one 5 kOhm driver, 100 and 101 open drain, 110 push-pull, 111 two 5 kOhm drivers; out selects the driven value, oe_n high tri-states the output), the hold control hld_h_n (the control signals are latched while it is low), enable_h (0 forces the output to high impedance), the analog multiplexer controls analog_en, analog_sel and analog_pol (Table 106), Table 107 (the supplies and qualifiers: enable_vdda_h, enable_vswitch_h, enable_vddio, hld_ovr), enable_inp_h (tied to the tie_hi_esd or tie_lo_esd pin of the I/O cell) and Table 109 (ib_mode_sel and vtrip_sel pick the input thresholds)."
-

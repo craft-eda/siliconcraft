@@ -21,8 +21,12 @@ offset_um = 0.0
 [io_cells]
 corner = "sky130_ef_io__corner_pad"
 bond_side = "north"
-fillers = ["sky130_ef_io__com_bus_slice_20um", "sky130_ef_io__com_bus_slice_10um",
-           "sky130_ef_io__com_bus_slice_5um", "sky130_ef_io__com_bus_slice_1um"]
+fillers = [
+  "sky130_ef_io__com_bus_slice_20um",
+  "sky130_ef_io__com_bus_slice_10um",
+  "sky130_ef_io__com_bus_slice_5um",
+  "sky130_ef_io__com_bus_slice_1um",
+]
 core_power = "sky130_ef_io__vccd_lvc_clamped_pad"
 core_ground = "sky130_ef_io__vssd_lvc_clamped_pad"
 io_power = "sky130_ef_io__vddio_hvc_clamped_pad"
@@ -51,28 +55,102 @@ ground_pins = ["VSSA", "VSSD", "VSSIO", "VSSIO_Q"]
 [[io_group]]
 name = "bottom"
 guide = "bottom"
-ports = ["POR_N", "USB_P", "USB_N", "CC1", "CC2", "FLASH_TEST_VOLT", "FLASH_TEST_MODE0", "FLASH_TEST_MODE1", "OTP_EXT_VOLT", "SPI_HOST_D0", "SPI_HOST_D1", "SPI_HOST_D2", "SPI_HOST_D3", "SPI_HOST_CLK", "SPI_HOST_CS_L", "SPI_DEV_D0", "SPI_DEV_D1", "SPI_DEV_D2"]
+ports = [
+  "POR_N",
+  "USB_P",
+  "USB_N",
+  "CC1",
+  "CC2",
+  "FLASH_TEST_VOLT",
+  "FLASH_TEST_MODE0",
+  "FLASH_TEST_MODE1",
+  "OTP_EXT_VOLT",
+  "SPI_HOST_D0",
+  "SPI_HOST_D1",
+  "SPI_HOST_D2",
+  "SPI_HOST_D3",
+  "SPI_HOST_CLK",
+  "SPI_HOST_CS_L",
+  "SPI_DEV_D0",
+  "SPI_DEV_D1",
+  "SPI_DEV_D2",
+]
 ordered = true
 spacing = "even"
 
 [[io_group]]
 name = "right"
 guide = "right"
-ports = ["SPI_DEV_D3", "SPI_DEV_CLK", "SPI_DEV_CS_L", "IOR8", "IOR9", "IOA0", "IOA1", "IOA2", "IOA3", "IOA4", "IOA5", "IOA6", "IOA7", "IOA8", "IOB0", "IOB1", "IOB2", "IOB3"]
+ports = [
+  "SPI_DEV_D3",
+  "SPI_DEV_CLK",
+  "SPI_DEV_CS_L",
+  "IOR8",
+  "IOR9",
+  "IOA0",
+  "IOA1",
+  "IOA2",
+  "IOA3",
+  "IOA4",
+  "IOA5",
+  "IOA6",
+  "IOA7",
+  "IOA8",
+  "IOB0",
+  "IOB1",
+  "IOB2",
+  "IOB3",
+]
 ordered = true
 spacing = "even"
 
 [[io_group]]
 name = "top"
 guide = "top"
-ports = ["IOB4", "IOB5", "IOB6", "IOB7", "IOB8", "IOB9", "IOB10", "IOB11", "IOB12", "IOC0", "IOC1", "IOC2", "IOC3", "IOC4", "IOC5", "IOC6", "IOC7"]
+ports = [
+  "IOB4",
+  "IOB5",
+  "IOB6",
+  "IOB7",
+  "IOB8",
+  "IOB9",
+  "IOB10",
+  "IOB11",
+  "IOB12",
+  "IOC0",
+  "IOC1",
+  "IOC2",
+  "IOC3",
+  "IOC4",
+  "IOC5",
+  "IOC6",
+  "IOC7",
+]
 ordered = true
 spacing = "even"
 
 [[io_group]]
 name = "left"
 guide = "left"
-ports = ["IOC8", "IOC9", "IOC10", "IOC11", "IOC12", "IOR0", "IOR1", "IOR2", "IOR3", "IOR4", "IOR5", "IOR6", "IOR7", "IOR10", "IOR11", "IOR12", "IOR13"]
+ports = [
+  "IOC8",
+  "IOC9",
+  "IOC10",
+  "IOC11",
+  "IOC12",
+  "IOR0",
+  "IOR1",
+  "IOR2",
+  "IOR3",
+  "IOR4",
+  "IOR5",
+  "IOR6",
+  "IOR7",
+  "IOR10",
+  "IOR11",
+  "IOR12",
+  "IOR13",
+]
 ordered = true
 spacing = "even"
 
