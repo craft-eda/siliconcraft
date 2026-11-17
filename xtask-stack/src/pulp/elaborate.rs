@@ -1075,6 +1075,8 @@ mod tests {
             asap7_period_ps: None,
             sky130_period_ps: None,
             sky130_period_source: None,
+            sky130_min_ps: None,
+            sky130_min_source: None,
             technologies: vec![],
             slang_args: vec![],
             macros: vec![],

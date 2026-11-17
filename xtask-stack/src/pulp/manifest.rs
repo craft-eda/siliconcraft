@@ -44,6 +44,12 @@ pub(crate) struct PeriodEntry {
     pub variant: String,
     pub sky130_period_ps: u64,
     pub source: String,
+    /// The smallest period the flow of `sky130_period_ps` meets (the search of
+    /// `bench corpus pnr --min-search`), and where it comes from.
+    #[serde(default)]
+    pub sky130_min_ps: Option<u64>,
+    #[serde(default)]
+    pub min_source: Option<String>,
 }
 
 impl Periods {
@@ -65,6 +71,27 @@ impl Periods {
             }
             if e.source.trim().is_empty() {
                 bail!("pulp-periods.toml: variant {} has no source", e.variant);
+            }
+            match (e.sky130_min_ps, &e.min_source) {
+                (Some(0), _) => bail!("pulp-periods.toml: variant {} has min period 0", e.variant),
+                (Some(_), None) => {
+                    bail!("pulp-periods.toml: variant {} has a min period and no min_source", e.variant)
+                }
+                (None, Some(_)) => {
+                    bail!("pulp-periods.toml: variant {} has a min_source and no min period", e.variant)
+                }
+                (Some(m), Some(s)) => {
+                    if s.trim().is_empty() {
+                        bail!("pulp-periods.toml: variant {} has an empty min_source", e.variant);
+                    }
+                    if m > e.sky130_period_ps {
+                        bail!(
+                            "pulp-periods.toml: variant {}: sky130_min_ps {m} is above sky130_period_ps {}",
+                            e.variant, e.sky130_period_ps
+                        );
+                    }
+                }
+                (None, None) => {}
             }
         }
         Ok(p)
@@ -111,6 +138,13 @@ pub(crate) struct Variant {
     /// Where `sky130_period_ps` comes from; present exactly when the period is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sky130_period_source: Option<String>,
+    /// The smallest sky130 period the flow meets, in ps (`bench/corpus/pulp-periods.toml`, found
+    /// by `bench corpus pnr --min-search`). Absent: not searched yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sky130_min_ps: Option<u64>,
+    /// Where `sky130_min_ps` comes from; present exactly when the period is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sky130_min_source: Option<String>,
     /// The technologies that have an SDC for this variant.
     pub technologies: Vec<String>,
     /// The Slang options of `yosys-slang.args`.
@@ -169,6 +203,77 @@ impl Variant {
     }
 }
 
+/// One target of a front: its index (`front<index>` is its run folder) and its period.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FrontTarget {
+    pub index: u8,
+    pub period: Period,
+}
+
+/// The front targets of `v` on `kit`: the relaxed period (the stored corpus period), two
+/// periods evenly spaced between it and the minimum period, the minimum period and 0.9 times
+/// it (over-constrained). Spaced values are rounded to whole ps toward the relaxed end. A
+/// variant without a minimum period has the relaxed period only (see
+/// [`front_targets_complete`]). Only sky130 has a stored front; the periods of other kits are
+/// refused.
+///
+/// # Errors
+/// No relaxed period, another kit, or a minimum above the relaxed period.
+pub(crate) fn front_targets(v: &Variant, kit: Kit) -> Result<Vec<FrontTarget>> {
+    if kit != Kit::Sky130 {
+        bail!("{}: the front targets are stored for sky130 only", v.id);
+    }
+    let relaxed = v
+        .period_ps(kit, None)?
+        .with_context(|| format!("{} has no relaxed period", v.id))?;
+    let mut out = vec![FrontTarget {
+        index: 0,
+        period: relaxed.clone(),
+    }];
+    let (Some(min), Some(src)) = (v.sky130_min_ps, &v.sky130_min_source) else {
+        return Ok(out);
+    };
+    if min > relaxed.ps {
+        bail!(
+            "{}: sky130_min_ps {min} is above sky130_period_ps {}",
+            v.id,
+            relaxed.ps
+        );
+    }
+    let span = relaxed.ps - min;
+    let mk = |index: u8, ps: u64, what: &str| FrontTarget {
+        index,
+        period: Period {
+            ps,
+            source: format!("{what} of {}: {src}", v.id),
+            in_sdc: true,
+        },
+    };
+    // Rounded toward the relaxed end: the minimum plus the ceiling of the share.
+    let third = |k: u64| min + (span * k).div_ceil(3);
+    out[0].period.source = format!("relaxed period: {}", relaxed.source);
+    out.push(mk(1, third(2), "two thirds toward the minimum period"));
+    out.push(mk(2, third(1), "one third toward the minimum period"));
+    out.push(mk(3, min, "minimum period"));
+    out.push(mk(4, (min * 9).div_ceil(10), "0.9 x the minimum period"));
+    Ok(out)
+}
+
+/// Fails unless `v` has the minimum period of its front.
+///
+/// # Errors
+/// The variant has no `sky130_min_ps`.
+pub(crate) fn front_targets_complete(v: &Variant, kit: Kit) -> Result<()> {
+    front_targets(v, kit)?;
+    if v.sky130_min_ps.is_none() {
+        bail!(
+            "{} has no sky130_min_ps in bench/corpus/pulp-periods.toml; run `bench corpus pnr --min-search` first",
+            v.id
+        );
+    }
+    Ok(())
+}
+
 /// A clock period of a run and its source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Period {
@@ -204,6 +309,27 @@ impl Manifest {
                     bail!("variant {}: sky130_period_source is empty", v.id)
                 }
                 _ => {}
+            }
+            match (&v.sky130_min_ps, &v.sky130_min_source) {
+                (Some(_), None) => bail!("variant {}: sky130_min_ps has no source", v.id),
+                (None, Some(_)) => bail!("variant {}: sky130_min_source has no period", v.id),
+                (Some(m), Some(src)) => {
+                    if *m == 0 {
+                        bail!("variant {}: sky130_min_ps is 0", v.id);
+                    }
+                    if src.trim().is_empty() {
+                        bail!("variant {}: sky130_min_source is empty", v.id);
+                    }
+                    if let Some(r) = v.sky130_period_ps
+                        && *m > r
+                    {
+                        bail!(
+                            "variant {}: sky130_min_ps {m} is above sky130_period_ps {r}",
+                            v.id
+                        );
+                    }
+                }
+                (None, None) => {}
             }
             if parse_cells(&v.size)? != v.cells {
                 bail!("variant {}: cells {} is not size {}", v.id, v.cells, v.size);
@@ -506,6 +632,16 @@ pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
                 .iter()
                 .find(|e| e.variant == id)
                 .map(|e| e.source.clone()),
+            sky130_min_ps: periods
+                .period
+                .iter()
+                .find(|e| e.variant == id)
+                .and_then(|e| e.sky130_min_ps),
+            sky130_min_source: periods
+                .period
+                .iter()
+                .find(|e| e.variant == id)
+                .and_then(|e| e.min_source.clone()),
             technologies,
             slang_args,
             macros,
@@ -566,6 +702,8 @@ fn add_derived(
         let p = periods.period.iter().find(|e| e.variant == d.id);
         v.sky130_period_ps = p.map(|e| e.sky130_period_ps);
         v.sky130_period_source = p.map(|e| e.source.clone());
+        v.sky130_min_ps = p.and_then(|e| e.sky130_min_ps);
+        v.sky130_min_source = p.and_then(|e| e.min_source.clone());
         variants.push(v);
     }
     Ok(())
@@ -733,6 +871,8 @@ mod tests {
             asap7_period_ps: Some(1000),
             sky130_period_ps: None,
             sky130_period_source: None,
+            sky130_min_ps: None,
+            sky130_min_source: None,
             technologies: vec!["asap7".into()],
             slang_args: vec!["--ignore-assertions".into()],
             macros: vec![],
@@ -910,6 +1050,81 @@ mod tests {
         );
         assert!(Periods::parse(&t.replace("source", "src")).is_err());
         assert!(Periods::builtin().is_ok());
+    }
+
+    #[test]
+    fn front_targets_are_relaxed_two_spaced_min_and_one_over_constrained() {
+        let mut v = variant("a.x");
+        v.sky130_period_ps = Some(13000);
+        v.sky130_period_source = Some("v0: relaxed".into());
+        v.sky130_min_ps = Some(10000);
+        v.sky130_min_source = Some("search of run 1".into());
+        let t = front_targets(&v, Kit::Sky130).unwrap();
+        let ps: Vec<u64> = t.iter().map(|t| t.period.ps).collect();
+        assert_eq!(ps, [13000, 12000, 11000, 10000, 9000]);
+        let idx: Vec<u8> = t.iter().map(|t| t.index).collect();
+        assert_eq!(idx, [0, 1, 2, 3, 4]);
+        assert!(t[0].period.source.contains("v0: relaxed"), "{}", t[0].period.source);
+        assert!(t[3].period.source.contains("search of run 1"), "{}", t[3].period.source);
+        assert!(t.iter().all(|t| t.period.in_sdc));
+        front_targets_complete(&v, Kit::Sky130).unwrap();
+        // Spaced targets round toward the relaxed end.
+        v.sky130_min_ps = Some(10001);
+        let ps: Vec<u64> = front_targets(&v, Kit::Sky130)
+            .unwrap()
+            .iter()
+            .map(|t| t.period.ps)
+            .collect();
+        assert_eq!(ps, [13000, 12001, 11001, 10001, 9001]);
+    }
+
+    #[test]
+    fn front_targets_without_a_min_period_are_incomplete() {
+        let mut v = variant("a.x");
+        v.sky130_period_ps = Some(13000);
+        v.sky130_period_source = Some("v0".into());
+        let t = front_targets(&v, Kit::Sky130).unwrap();
+        assert_eq!(t.len(), 1);
+        let e = front_targets_complete(&v, Kit::Sky130).unwrap_err().to_string();
+        assert!(e.starts_with("a.x has no sky130_min_ps"), "{e}");
+        assert!(front_targets(&variant("a.x"), Kit::Sky130).is_err());
+    }
+
+    #[test]
+    fn a_min_period_needs_its_source() {
+        let mut v = variant("a.x");
+        v.sky130_period_ps = Some(13000);
+        v.sky130_period_source = Some("v0".into());
+        v.sky130_min_ps = Some(10000);
+        let e = Manifest::parse(&Manifest { variant: vec![v.clone()] }.text().unwrap())
+            .unwrap_err();
+        assert_eq!(e.to_string(), "variant a.x: sky130_min_ps has no source");
+        v.sky130_min_ps = None;
+        v.sky130_min_source = Some("x".into());
+        let e = Manifest::parse(&Manifest { variant: vec![v.clone()] }.text().unwrap())
+            .unwrap_err();
+        assert_eq!(e.to_string(), "variant a.x: sky130_min_source has no period");
+        v.sky130_min_ps = Some(10000);
+        let m = Manifest { variant: vec![v] };
+        assert_eq!(Manifest::parse(&m.text().unwrap()).unwrap(), m);
+    }
+
+    #[test]
+    fn a_min_period_above_the_relaxed_period_is_refused() {
+        let mut v = variant("a.x");
+        v.sky130_period_ps = Some(13000);
+        v.sky130_period_source = Some("v0".into());
+        v.sky130_min_ps = Some(13001);
+        v.sky130_min_source = Some("x".into());
+        let e = Manifest::parse(&Manifest { variant: vec![v.clone()] }.text().unwrap())
+            .unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "variant a.x: sky130_min_ps 13001 is above sky130_period_ps 13000"
+        );
+        assert!(front_targets(&v, Kit::Sky130).is_err());
+        let t = "[[period]]\nvariant = \"a.x\"\nsky130_period_ps = 8000\nsource = \"v0\"\nsky130_min_ps = 9000\nmin_source = \"m\"\n";
+        assert!(Periods::parse(t).unwrap_err().to_string().contains("above"));
     }
 
     #[test]
