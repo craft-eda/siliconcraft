@@ -1090,6 +1090,12 @@ fn macro_names_shown(macro_names: bool, mask: &[bool; crate::tiles::gpu::SLOTS])
     macro_names && crate::tiles::slot_of(Kind::Macros).is_some_and(|s| mask[s])
 }
 
+/// True when the names of I/O cells are drawn: the Instance names switch is on and so is the I/O
+/// cells row (a name over nothing is not drawn).
+fn io_names_shown(instance_names: bool, mask: &[bool; crate::tiles::gpu::SLOTS]) -> bool {
+    instance_names && crate::tiles::slot_of(Kind::IoCells).is_some_and(|s| mask[s])
+}
+
 /// What to draw in an instance cell.
 #[derive(Clone, Debug, PartialEq)]
 struct LabelFit {
@@ -1316,6 +1322,7 @@ fn labels(
 ) {
     let zmax = c.core.world().zmax;
     let mut cands = Vec::new();
+    let io_names = io_names_shown(instances, &c.proj.mask);
     // A macro is named in every tile it touches: one name per object, in the visible part.
     let mut seen = std::collections::BTreeSet::new();
     for d in &plan.draws {
@@ -1334,6 +1341,7 @@ fn labels(
             rect,
             &c.cam,
             [macros, instances && exact],
+            io_names && exact,
             &mut seen,
             &mut cands,
         );
@@ -1355,14 +1363,16 @@ fn collect_names(
     rect: Rect,
     cam: &Camera,
     on: [bool; 2],
+    io_names: bool,
     seen: &mut std::collections::BTreeSet<(u8, u64)>,
     out: &mut Vec<Candidate>,
 ) {
     for (layer, rank, on) in [
         (Layer::MACROS, 0u8, on[0]),
         (Layer::INSTANCES, 1, on[1]),
-        // The names of the pads go with the names of the instances, as before they had a layer.
-        (Layer::IO_CELLS, 1, on[1]),
+        // The names of the pads go with the names of the instances, and only while the I/O cells
+        // row is on (`io_names`).
+        (Layer::IO_CELLS, 1, on[1] && io_names),
     ] {
         if !on {
             continue;
@@ -2404,6 +2414,19 @@ mod tests {
     }
 
     #[test]
+    fn the_io_cells_row_hides_the_io_cell_names() {
+        let mut mask = [true; crate::tiles::gpu::SLOTS];
+        assert!(io_names_shown(true, &mask));
+        assert!(!io_names_shown(false, &mask));
+        mask[crate::tiles::slot_of(Kind::IoCells).unwrap()] = false;
+        assert!(!io_names_shown(true, &mask));
+        // The other rows do not matter.
+        let mut other = [true; crate::tiles::gpu::SLOTS];
+        other[crate::tiles::slot_of(Kind::Instances).unwrap()] = false;
+        assert!(io_names_shown(true, &other));
+    }
+
+    #[test]
     fn middle_drag_pans_while_a_ruler_is_live() {
         let rect = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(800.0, 600.0));
         let first = Camera {
@@ -2504,7 +2527,15 @@ mod tests {
             let mut seen = std::collections::BTreeSet::new();
             let mut cands = Vec::new();
             for i in &planned {
-                collect_names(&tiles[*i], rect, &cam, [true, false], &mut seen, &mut cands);
+                collect_names(
+                    &tiles[*i],
+                    rect,
+                    &cam,
+                    [true, false],
+                    false,
+                    &mut seen,
+                    &mut cands,
+                );
             }
             // Which macros have a cell on the canvas where their name fits: every macro that
             // touches a drawn tile and whose visible part is big enough.
@@ -2536,7 +2567,15 @@ mod tests {
         };
         let mut seen = std::collections::BTreeSet::new();
         let mut cands = Vec::new();
-        collect_names(&tiles[1], rect, &cam, [true, false], &mut seen, &mut cands);
+        collect_names(
+            &tiles[1],
+            rect,
+            &cam,
+            [true, false],
+            false,
+            &mut seen,
+            &mut cands,
+        );
         assert!(cands.iter().any(|c| c.object == 1));
         // With the Macros names off, nothing.
         let mut none = Vec::new();
@@ -2545,6 +2584,7 @@ mod tests {
             rect,
             &cam,
             [false, false],
+            false,
             &mut std::collections::BTreeSet::new(),
             &mut none,
         );
@@ -2619,6 +2659,7 @@ mod tests {
             rect,
             &cam,
             [true, false],
+            false,
             &mut std::collections::BTreeSet::new(),
             &mut cands,
         );
@@ -2644,6 +2685,7 @@ mod tests {
             rect,
             &cam,
             [true, false],
+            false,
             &mut std::collections::BTreeSet::new(),
             &mut cands2,
         );

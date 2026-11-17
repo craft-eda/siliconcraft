@@ -496,9 +496,9 @@ fn apply_macro_style(result: &mut RenderStyle, dark: bool) {
 
 /// The style of an I/O cell: the style of a macro (opaque canvas fill, dense dots, a 1.5 point
 /// outline of each cell) in a colour of its own, so that a pad ring and the macros inside it stay
-/// apart. The colour is the signature colour turned half way round the hue circle (the
-/// complement: the accent is red-orange, so the pads are blue-green), with its lightness and
-/// chroma, moved only as far as it takes to keep it apart from the macro colour and from the
+/// apart. The colour is the accent of the app (not the macro colour after its adjustment)
+/// turned half way round the hue circle (the complement: the accent is red-orange, so the pads
+/// are blue-green), with its lightness and chroma, moved only as far as it takes to keep it apart from the macro colour and from the
 /// colours the macro is kept apart from, for normal vision and the two deficiencies, at a
 /// contrast of at least 3 on the canvas.
 fn apply_io_style(result: &mut RenderStyle, dark: bool) {
@@ -521,6 +521,9 @@ fn apply_io_style(result: &mut RenderStyle, dark: bool) {
         result.object(ObjectRole::Cell).stroke.color,
         result.object(ObjectRole::Row).stroke.color,
         result.object(ObjectRole::Ruler).stroke.color,
+        // The I/O pins and the cell pins of the placement group are drawn over and beside the pads.
+        result.object(ObjectRole::Timing).stroke.color,
+        result.object(ObjectRole::Macro).stroke.color,
     ];
     others.extend(result.technologies.iter().map(|(_, g)| g.stroke.color));
     let color = signature_color(complement, &others, result.background, 3.0);
@@ -1374,6 +1377,20 @@ mod tests {
                         ("cell".into(), style.object(ObjectRole::Cell).stroke.color),
                         ("row".into(), style.object(ObjectRole::Row).stroke.color),
                         ("ruler".into(), style.object(ObjectRole::Ruler).stroke.color),
+                        (
+                            "I/O pins".into(),
+                            style
+                                .object(placement_role(sc_tiles::Kind::IoPins))
+                                .stroke
+                                .color,
+                        ),
+                        (
+                            "pins".into(),
+                            style
+                                .object(placement_role(sc_tiles::Kind::Pins))
+                                .stroke
+                                .color,
+                        ),
                     ];
                     others.extend(
                         style

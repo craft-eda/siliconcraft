@@ -152,3 +152,37 @@ pub fn build_by_content(
         notes: report.diagnostics(),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A sidecar of another builder version is not reused: the file name carries the version, so
+    /// a pyramid built before a change of the builder (pads in the instance layer, say) is built
+    /// again, and one of this version is reused.
+    #[test]
+    fn a_sidecar_of_another_builder_version_is_built_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let design = sc_db::Db::new().snapshot().design;
+        let hash = [7u8; 32];
+        let name = sidecar_name(&hash);
+        assert!(name.ends_with(&format!("-{}.sctiles", sc_tiles::BUILDER_VERSION)));
+        let first = ensure(dir.path(), &hash, &design, 1).unwrap();
+        assert!(!first.reused);
+        let again = ensure(dir.path(), &hash, &design, 1).unwrap();
+        assert!(again.reused);
+        // The same bytes under the name of the version before: they are not looked at.
+        let old = dir.path().join("tiles").join(format!(
+            "{}-{}.sctiles",
+            sc_tiles::hex(&hash),
+            sc_tiles::BUILDER_VERSION - 1
+        ));
+        fs::rename(&first.path, &old).unwrap();
+        let rebuilt = ensure(dir.path(), &hash, &design, 1).unwrap();
+        assert!(
+            !rebuilt.reused,
+            "the sidecar of the older version is not reused"
+        );
+        assert_ne!(rebuilt.path, old);
+    }
+}

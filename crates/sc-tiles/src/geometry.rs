@@ -48,7 +48,7 @@ pub(crate) struct Notes {
     pub via_enclosures_off_the_cut: u64,
     /// Instances of a block master, drawn as macros.
     pub macro_instances: u64,
-    /// Instances of pad, ring and cover masters, which stay instances.
+    /// Instances of pad masters (any subclass), drawn as I/O cells.
     pub pad_instances: u64,
     /// Corner cells of the I/O ring that are not pad masters (end caps with a corner subclass).
     pub io_corner_instances: u64,

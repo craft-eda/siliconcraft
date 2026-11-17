@@ -33,7 +33,7 @@ pub use stats::{LayerCount, stats};
 
 /// The version of the builder: it changes whenever the same checkpoint would give other bytes, so a
 /// stored archive of another version is built again.
-pub const BUILDER_VERSION: u32 = 8;
+pub const BUILDER_VERSION: u32 = 9;
 
 /// Tile edge in screen pixels at every level.
 pub const TILE_PX: i64 = 512;
