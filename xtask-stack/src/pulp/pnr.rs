@@ -774,11 +774,18 @@ pub(crate) fn run_flow(root: &Path, o: &Options) -> Result<PathBuf> {
 }
 
 /// The target of a sweep of `flow` on `kit`: `sc-pnr-<kit>` for ours, `orfs-pnr-<kit>` for ORFS.
-pub(crate) fn target_for(flow: Flow, kit: Kit) -> &'static str {
-    match (flow, kit) {
-        (Flow::Ours, k) => target(k),
-        (Flow::Orfs, Kit::Sky130) => "orfs-pnr-sky130",
-        (Flow::Orfs, Kit::Asap7) => "orfs-pnr-asap7",
+/// The runs of `--front` and `--min-search` go to `sc-front-<kit>` and `orfs-front-<kit>`: their
+/// rows stop before the clock tree and several rows of one design share a period table, so they
+/// never mix with the whole-flow rows of the pages.
+pub(crate) fn target_for(flow: Flow, kit: Kit, front: FrontMode) -> &'static str {
+    match (flow, kit, front.measures()) {
+        (Flow::Ours, k, false) => target(k),
+        (Flow::Ours, Kit::Sky130, true) => "sc-front-sky130",
+        (Flow::Ours, Kit::Asap7, true) => "sc-front-asap7",
+        (Flow::Orfs, Kit::Sky130, false) => "orfs-pnr-sky130",
+        (Flow::Orfs, Kit::Asap7, false) => "orfs-pnr-asap7",
+        (Flow::Orfs, Kit::Sky130, true) => "orfs-front-sky130",
+        (Flow::Orfs, Kit::Asap7, true) => "orfs-front-asap7",
     }
 }
 
@@ -3038,7 +3045,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let target_id = target_for(o.flow, o.kit);
+    let target_id = target_for(o.flow, o.kit, o.front);
     let sweep_id = format!("{}-{target_id}", utc_stamp(secs));
     let logs = root.join(o.corpus.logs_dir()).join(&sweep_id);
     std::fs::create_dir_all(&logs)?;

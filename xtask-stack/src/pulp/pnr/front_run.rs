@@ -190,7 +190,9 @@ pub(super) fn judge_row(env: &Env, v: &Variant, row: &mut Row, period_ps: u64) {
 /// One run of a search: its row and the point it judged.
 pub(super) struct SearchRun {
     pub row: Row,
-    pub point: FrontPoint,
+    /// None: the run gave no point (it failed before the measuring point, or no endpoint is
+    /// constrained); the row says why.
+    pub point: Option<FrontPoint>,
 }
 
 /// A finished search of the minimum period of one variant.
@@ -199,6 +201,9 @@ pub(crate) struct Search {
     /// `(target ps, met)` in run order.
     pub history: Vec<(u64, bool)>,
     pub points: Vec<FrontPoint>,
+    /// Why the search did not end on its own rule: a run without a point, or more than
+    /// [`front::MAX_SEARCH_RUNS`] runs. A search with an error has no recorded minimum.
+    pub error: Option<String>,
 }
 
 impl Search {
@@ -226,43 +231,60 @@ impl Search {
                 "  non-monotone: {m} ps was met and {x} ps was missed (both runs are kept)"
             );
         }
-        let _ = match self.min() {
-            Some(m) => writeln!(s, "  minimum period: {m} ps"),
-            None => writeln!(s, "  minimum period: none met"),
+        let _ = match (self.min(), &self.error) {
+            (_, Some(e)) => writeln!(s, "  stopped without a result: {e}"),
+            (Some(m), None) => writeln!(s, "  minimum period: {m} ps"),
+            (None, None) => writeln!(s, "  minimum period: none met"),
         };
         s
     }
 }
 
 /// Searches the minimum period: runs `run(target)` from `start`, stepping and bisecting by
-/// [`front::next_search_target`], and stops when it says so or a target repeats.
-///
-/// # Errors
-/// A run that gives no point (the flow failed before the measuring point, or no endpoint is
-/// constrained): the search stops with the reason; a target is never guessed.
-pub(super) fn search_min(
-    start: u64,
-    mut run: impl FnMut(u64) -> Result<SearchRun>,
-) -> Result<Search> {
+/// [`front::next_search_target`]. A run that gives no point, a repeated target or more than
+/// [`front::MAX_SEARCH_RUNS`] runs end the search with its `error`, and the rows of the runs so
+/// far are kept; a target is never guessed.
+pub(super) fn search_min(start: u64, mut run: impl FnMut(u64) -> SearchRun) -> Search {
     let mut s = Search {
         rows: Vec::new(),
         history: Vec::new(),
         points: Vec::new(),
+        error: None,
     };
     let mut target = start;
     loop {
-        let r = run(target)?;
-        let x = r.point.achieved_ps.with_context(|| {
-            format!("target {target} ps: no constrained endpoint, the minimum period is undefined")
-        })?;
+        let r = run(target);
+        s.rows.push(r.row);
+        let Some(point) = r.point else {
+            s.error = Some(format!(
+                "target {target} ps gave no point (the row of the run says why)"
+            ));
+            return s;
+        };
+        let Some(x) = point.achieved_ps else {
+            s.error = Some(format!(
+                "target {target} ps: no constrained endpoint, the minimum period is undefined"
+            ));
+            return s;
+        };
         #[allow(clippy::cast_precision_loss, reason = "a period in ps")]
         let met = x <= target as f64 + 1e-6;
         s.history.push((target, met));
-        s.points.push(r.point);
-        s.rows.push(r.row);
+        s.points.push(point);
+        if s.history.len() >= front::MAX_SEARCH_RUNS {
+            s.error = Some(format!(
+                "no convergence within {} runs",
+                front::MAX_SEARCH_RUNS
+            ));
+            return s;
+        }
         match front::next_search_target(&s.history) {
             Some(t) if !s.history.iter().any(|h| h.0 == t) => target = t,
-            _ => return Ok(s),
+            Some(t) => {
+                s.error = Some(format!("target {t} ps was run already"));
+                return s;
+            }
+            None => return s,
         }
     }
 }
@@ -282,7 +304,7 @@ pub(super) fn search_source(commit: &str, stamp: &str, start: u64, s: &Search, f
 
 /// Runs one search of the variant `v` of our flow: each target is one run to the measuring
 /// point in the folder `search<target>`.
-pub(super) fn search_ours(env: &Env, v: &Variant, start: &Period) -> Result<Search> {
+pub(super) fn search_ours(env: &Env, v: &Variant, start: &Period) -> Search {
     search_min(start.ps, |t| {
         let tag = format!("search{t}");
         let e = Env {
@@ -297,15 +319,8 @@ pub(super) fn search_ours(env: &Env, v: &Variant, start: &Period) -> Result<Sear
         let v = at_period(v, &period);
         let mut row = super::run_variant(&e, &v);
         judge_row(&e, &v, &mut row, t);
-        let Some(point) = point_of(&row) else {
-            bail!(
-                "target {t} ps: {} at the step `{}`: {}",
-                row.status.as_str(),
-                row.failed_step.as_deref().unwrap_or("-"),
-                row.first_error.as_deref().unwrap_or("-")
-            );
-        };
-        Ok(SearchRun { row, point })
+        let point = point_of(&row);
+        SearchRun { row, point }
     })
 }
 
@@ -380,17 +395,13 @@ pub(super) fn run_item(env: &Env, item: &Item) -> Done {
             }
         }
         Item::Search(v, start) => {
-            let result = search_ours(env, v, start).map_err(|e| format!("{e:#}"));
-            let (rows, result) = match result {
-                Ok(mut s) => (std::mem::take(&mut s.rows), Ok(s)),
-                Err(e) => (Vec::new(), Err(e)),
-            };
+            let mut s = search_ours(env, v, start);
             Done {
-                rows,
+                rows: std::mem::take(&mut s.rows),
                 search: Some(SearchDone {
                     variant: v.id.clone(),
                     start: start.ps,
-                    result,
+                    result: Ok(s),
                 }),
             }
         }
@@ -470,7 +481,9 @@ pub(super) fn finish_searches(
         match &d.result {
             Ok(s) => {
                 print!("{}", s.report(&d.variant));
-                if let Some(min) = s.min() {
+                if let Some(e) = &s.error {
+                    failed.push(format!("{}: {e}", d.variant));
+                } else if let Some(min) = s.min() {
                     let flow = if o.flow == super::Flow::Orfs { "ORFS" } else { "our-flow" };
                     let src = search_source(commit, &stamp, d.start, s, flow);
                     table = front::set_min_period(&table, &d.variant, key, min, &src)?;
@@ -482,6 +495,10 @@ pub(super) fn finish_searches(
         }
     }
     if o.record && failed.is_empty() {
+        // A minimum above the relaxed period (the search went upward) is not a table the
+        // manifest accepts: the relaxed period is raised first, by hand.
+        crate::pulp::manifest::Periods::parse(&table)
+            .context("the minimum periods found do not make a valid periods table; nothing was written")?;
         std::fs::write(root.join(PERIODS), table)?;
         println!("wrote the minimum periods to {PERIODS}; run `cargo xtask bench corpus manifest` and rebuild before `--front`");
     } else if !o.record {
@@ -511,7 +528,7 @@ fn newest_points(
     root: &std::path::Path,
     o: &Options,
     target: &str,
-) -> Result<(String, std::collections::BTreeMap<String, Vec<(u8, FrontPoint)>>)> {
+) -> Result<(String, bool, std::collections::BTreeMap<String, Vec<(u8, FrontPoint)>>)> {
     let file = [o.corpus.results_dir(), o.corpus.scratch_dir()]
         .iter()
         .find_map(|d| newest(&root.join(d), target))
@@ -521,8 +538,17 @@ fn newest_points(
     let mut out: std::collections::BTreeMap<String, Vec<(u8, FrontPoint)>> =
         std::collections::BTreeMap::new();
     for r in &sweep.rows {
-        let (Some(i), Some(p)) = (r.front_index, point_of(r)) else {
+        let Some(i) = r.front_index else {
             continue;
+        };
+        let Some(p) = point_of(r) else {
+            bail!(
+                "{}: front point {i} has no result ({} at `{}`: {}); the front is refused, not computed without it",
+                r.design_id,
+                r.status.as_str(),
+                r.failed_step.as_deref().unwrap_or("-"),
+                r.first_error.as_deref().unwrap_or("-")
+            );
         };
         out.entry(r.design_id.trim_start_matches("pulp/").to_owned())
             .or_default()
@@ -531,7 +557,10 @@ fn newest_points(
     for v in out.values_mut() {
         v.sort_by_key(|x| x.0);
     }
-    Ok((sweep.id, out))
+    if out.is_empty() {
+        bail!("{} has no front rows: it is not a sweep of `--front`", file.display());
+    }
+    Ok((sweep.siliconcraft_commit, sweep.siliconcraft_dirty, out))
 }
 
 /// The newest stored front of `design` in `dir`, if there is one that reads.
@@ -560,10 +589,26 @@ fn newest_stored(dir: &std::path::Path, design: &str) -> Option<front::StoredFro
 /// A design with a missing point on either side, or no sweep of a flow.
 pub(crate) fn summary(root: &std::path::Path, o: &Options) -> Result<()> {
     let kit = o.kit.id();
-    let (_, ours) = newest_points(root, o, super::target_for(super::Flow::Ours, o.kit))?;
-    let (_, orfs) = newest_points(root, o, super::target_for(super::Flow::Orfs, o.kit))?;
+    let front_mode = FrontMode::Front;
+    let (ours_commit, ours_dirty, ours) = newest_points(
+        root,
+        o,
+        super::target_for(super::Flow::Ours, o.kit, front_mode),
+    )?;
+    let (orfs_commit, orfs_dirty, orfs) = newest_points(
+        root,
+        o,
+        super::target_for(super::Flow::Orfs, o.kit, front_mode),
+    )?;
+    if o.record && (ours_dirty || orfs_dirty) {
+        bail!("a front is stored only from sweeps of a clean tree");
+    }
+    let commit = if ours_commit == orfs_commit {
+        ours_commit
+    } else {
+        format!("ours {ours_commit}, orfs {orfs_commit}")
+    };
     let periods = crate::pulp::manifest::Periods::builtin()?;
-    let (commit, _) = super::source_state(|a| super::git(root, a));
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -729,11 +774,7 @@ mod tests {
         );
     }
 
-    fn fake(
-        v: &Variant,
-        t: u64,
-        meets_from: u64,
-    ) -> Result<SearchRun> {
+    fn fake(v: &Variant, t: u64, meets_from: u64) -> SearchRun {
         let _ = v;
         // A flow that meets every target from `meets_from` on and misses the ones below.
         #[allow(clippy::cast_precision_loss, reason = "test periods")]
@@ -742,15 +783,15 @@ mod tests {
         } else {
             t as f64 + 200.0
         };
-        Ok(SearchRun {
+        SearchRun {
             row: crate::pulp::pnr::tests::empty_row(),
-            point: FrontPoint {
+            point: Some(FrontPoint {
                 period_ps: t,
                 achieved_ps: Some(achieved),
                 area_um2: 1.0,
                 overflow: Some(0.0),
-            },
-        })
+            }),
+        }
     }
 
     #[test]
@@ -760,8 +801,8 @@ mod tests {
         let s = search_min(13000, |t| {
             seen.push(t);
             fake(&v, t, 10600)
-        })
-        .unwrap();
+        });
+        assert_eq!(s.error, None);
         assert_eq!(seen, [13000, 11700, 10530, 11115, 10822, 10676, 10603]);
         assert_eq!(s.min(), Some(10603));
         assert_eq!(s.rows.len(), 7);
@@ -769,32 +810,43 @@ mod tests {
         assert!(text.contains("target 10530 ps: missed"), "{text}");
         assert!(text.contains("minimum period: 10603 ps"), "{text}");
         // A search from a missed relaxed period goes upward.
-        let s = search_min(9000, |t| fake(&v, t, 10000)).unwrap();
+        let s = search_min(9000, |t| fake(&v, t, 10000));
         assert_eq!(s.history[0], (9000, false));
         assert!(s.min().is_some_and(|m| m >= 10000));
         // A flow that never meets a target stops at the cap, with no minimum.
-        let s = search_min(9000, |t| fake(&v, t, u64::MAX)).unwrap();
+        let s = search_min(9000, |t| fake(&v, t, u64::MAX));
         assert_eq!(s.min(), None);
+        assert!(s.error.as_deref().unwrap_or("").contains("no convergence"), "{:?}", s.error);
         assert_eq!(s.history.len(), front::MAX_SEARCH_RUNS);
     }
 
     #[test]
-    fn a_search_run_without_a_period_stops_the_search() {
-        let e = search_min(13000, |t| {
-            Ok(SearchRun {
-                row: crate::pulp::pnr::tests::empty_row(),
-                point: FrontPoint {
-                    period_ps: t,
-                    achieved_ps: None,
-                    area_um2: 1.0,
-                    overflow: None,
-                },
-            })
-        })
-        .err()
-        .map(|e| e.to_string())
-        .unwrap_or_default();
+    fn a_search_run_without_a_period_stops_the_search_and_keeps_its_rows() {
+        let s = search_min(13000, |t| SearchRun {
+            row: crate::pulp::pnr::tests::empty_row(),
+            point: Some(FrontPoint {
+                period_ps: t,
+                achieved_ps: None,
+                area_um2: 1.0,
+                overflow: None,
+            }),
+        });
+        let e = s.error.clone().unwrap_or_default();
         assert!(e.contains("no constrained endpoint"), "{e}");
+        assert_eq!(s.rows.len(), 1);
+        // A run that gave no point at all is a stop too, and its row is kept.
+        let s = search_min(13000, |t| {
+            if t == 13000 {
+                fake(&variant("a.x", 13000, None), t, 0)
+            } else {
+                SearchRun {
+                    row: crate::pulp::pnr::tests::empty_row(),
+                    point: None,
+                }
+            }
+        });
+        assert_eq!(s.rows.len(), 2);
+        assert!(s.error.as_deref().unwrap_or("").contains("gave no point"), "{:?}", s.error);
     }
 
     #[test]
@@ -803,6 +855,7 @@ mod tests {
             rows: vec![],
             history: vec![(13000, true), (11700, false)],
             points: vec![],
+            error: None,
         };
         let t = search_source("abc", "2026-11-17", 13000, &s, "ours");
         assert!(t.contains("13000+ 11700-"), "{t}");

@@ -452,9 +452,9 @@ export function mergeTargets(a: Target, b: Target): Target {
 /** The targets of a stage in tab order. */
 export const stageTargets = (stage: Stage): StageTarget[] => kitTargets(stage.target);
 
-/** Recorded targets that no stage page draws: the sweeps of ORFS (`bench corpus pnr --flow orfs`),
- *  which `--front-summary` reads next to ours. */
-const UNDRAWN_TARGETS = ["orfs-pnr"];
+/** Recorded targets that no stage page draws: the sweeps of ORFS (`bench corpus pnr --flow orfs`)
+ *  and the runs of `--front` and `--min-search`, which `--front-summary` reads. */
+const UNDRAWN_TARGETS = ["orfs-pnr", "sc-front", "orfs-front"];
 
 /** Throws on a recorded target that belongs to no stage: it would be on no page. */
 export function checkTargetsHaveStage(): void {

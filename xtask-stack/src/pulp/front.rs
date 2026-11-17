@@ -307,7 +307,7 @@ impl Judge {
         );
         let _ = writeln!(t, "puts \"{MARK_BEGIN}\"");
         t.push_str(
-            "report_checks -path_delay max -group_path_count 100000000 -endpoint_path_count 4 \
+            "report_checks -path_delay max -group_path_count 100000000 -endpoint_path_count 16 \
              -format full -digits 3\n",
         );
         let _ = writeln!(t, "puts \"{MARK_END}\"");

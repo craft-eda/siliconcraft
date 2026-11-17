@@ -36,8 +36,11 @@ pub(crate) const STAGE_DEF: &str = "4_1_cts.def";
 /// The Slang options of ORFS that the package passes and ORFS sets itself.
 const ORFS_SLANG_ARGS: [&str; 2] = ["--compat=vcs", "--compat-mode"];
 
-/// The wall time limit of one ORFS stage and its memory cap, as the earlier comparison of the two flows ran them.
+/// The wall time limit of one ORFS stage in seconds (`--cpu-limit` sets it for a measurement).
+/// The CPU budgets of `bench/corpus/pnr-budgets.toml` apply to our flow only until the first
+/// measurement of ORFS writes its own.
 const STAGE_TIMEOUT_S: u64 = 7200;
+/// The memory cap of one ORFS stage in GiB.
 const STAGE_CAP_GIB: u64 = 32;
 
 /// The path of the DEF of the stage `4_1_cts` in a run folder.
@@ -183,11 +186,19 @@ fn run_one(env: &OrfsEnv, v: &Variant, period: Option<&Period>, tag: Option<&str
             (Some(ctx), Some(p)) => {
                 let mut o = front_run::judge_value(ctx, env.areas, &work, &def, &sdc, p.ps, None)?;
                 // What its own logs say, beside what the judge found in the DEF.
-                let log = std::fs::read_to_string(run.orfs_logs.join("4_1_cts.log")).unwrap_or_default();
-                o["hold_buffers_logged"] =
-                    serde_json::json!(crate::ref_pnr::sum_counts(&log, "Inserted", "hold buffers"));
-                o["clock_buffers_logged"] =
-                    serde_json::json!(crate::ref_pnr::sum_counts(&log, "Created", "clock buffers"));
+                // A log that cannot be read leaves the two figures out; it never counts as zero.
+                if let Ok(log) = std::fs::read_to_string(run.orfs_logs.join("4_1_cts.log")) {
+                    o["hold_buffers_logged"] = serde_json::json!(crate::ref_pnr::sum_counts(
+                        &log,
+                        "Inserted",
+                        "hold buffers"
+                    ));
+                    o["clock_buffers_logged"] = serde_json::json!(crate::ref_pnr::sum_counts(
+                        &log,
+                        "Created",
+                        "clock buffers"
+                    ));
+                }
                 Some(o)
             }
             _ => None,
@@ -231,9 +242,18 @@ fn run_one(env: &OrfsEnv, v: &Variant, period: Option<&Period>, tag: Option<&str
 fn run_item(env: &OrfsEnv, item: &Item) -> Done {
     match item {
         Item::Plain(v) => {
-            let period = v.period_ps(env.o.kit, env.o.period_ps).ok().flatten();
+            let row = match v.period_ps(env.o.kit, env.o.period_ps) {
+                Ok(period) => run_one(env, v, period.as_ref(), None),
+                Err(e) => {
+                    let mut row = Row::blank(&env.o.corpus.design_id(&v.id), v.cells);
+                    row.status = Status::Error;
+                    row.failed_step = Some("setup".to_owned());
+                    row.first_error = Some(format!("{e:#}"));
+                    row
+                }
+            };
             Done {
-                rows: vec![run_one(env, v, period.as_ref(), None)],
+                rows: vec![row],
                 search: None,
             }
         }
@@ -247,17 +267,13 @@ fn run_item(env: &OrfsEnv, item: &Item) -> Done {
             }
         }
         Item::Search(v, start) => {
-            let result = search(env, v, start).map_err(|e| format!("{e:#}"));
-            let (rows, result) = match result {
-                Ok(mut s) => (std::mem::take(&mut s.rows), Ok(s)),
-                Err(e) => (Vec::new(), Err(e)),
-            };
+            let mut s = search(env, v, start);
             Done {
-                rows,
+                rows: std::mem::take(&mut s.rows),
                 search: Some(SearchDone {
                     variant: v.id.clone(),
                     start: start.ps,
-                    result,
+                    result: Ok(s),
                 }),
             }
         }
@@ -265,7 +281,7 @@ fn run_item(env: &OrfsEnv, item: &Item) -> Done {
 }
 
 /// The search of the minimum period of ORFS: each target is one run in `search<target>`.
-fn search(env: &OrfsEnv, v: &Variant, start: &Period) -> Result<front_run::Search> {
+fn search(env: &OrfsEnv, v: &Variant, start: &Period) -> front_run::Search {
     front_run::search_min(start.ps, |t| {
         let tag = format!("search{t}");
         let period = Period {
@@ -275,15 +291,8 @@ fn search(env: &OrfsEnv, v: &Variant, start: &Period) -> Result<front_run::Searc
         };
         let v = front_run::at_period(v, &period);
         let row = run_one(env, &v, Some(&period), Some(&tag));
-        let Some(point) = front_run::point_of(&row) else {
-            bail!(
-                "target {t} ps: {} at `{}`: {}",
-                row.status.as_str(),
-                row.failed_step.as_deref().unwrap_or("-"),
-                row.first_error.as_deref().unwrap_or("-")
-            );
-        };
-        Ok(SearchRun { row, point })
+        let point = front_run::point_of(&row);
+        SearchRun { row, point }
     })
 }
 
@@ -334,7 +343,7 @@ pub(super) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let target_id = super::target_for(Flow::Orfs, o.kit);
+    let target_id = super::target_for(Flow::Orfs, o.kit, o.front);
     let sweep_id = format!("{}-{target_id}", utc_stamp(secs));
     let logs = root.join(o.corpus.logs_dir()).join(&sweep_id);
     std::fs::create_dir_all(&logs)?;

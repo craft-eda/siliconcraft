@@ -1067,7 +1067,10 @@ fn parse_file(rel: &Path, text: &str, registry: &Registry) -> Result<Parsed> {
     }
     let value: serde_json::Value = serde_json::from_str(text).context("not JSON")?;
     // The pnr sweeps have their own type, chosen by the target: they carry `cpu_limit_s` too.
-    let (kind, h, rows) = if target.starts_with("sc-pnr-") || target.starts_with("orfs-pnr-") {
+    let is_pnr = ["sc-pnr-", "orfs-pnr-", "sc-front-", "orfs-front-"]
+        .iter()
+        .any(|p| target.starts_with(p));
+    let (kind, h, rows) = if is_pnr {
         let s: pnr::Sweep = serde_json::from_value(value).context("not a pnr sweep")?;
         let h = Header {
             id: s.id,
