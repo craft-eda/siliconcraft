@@ -2631,6 +2631,24 @@ mod tests {
         assert_eq!(*db.snapshot().design.insts.master.get(u.raw()), M(a));
     }
 
+    /// A resize is the same instance: it keeps the datapath region. Mutation: clearing the
+    /// region in `set_master` fails it.
+    #[test]
+    fn set_master_keeps_the_datapath_region() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let a = t.add_module("a");
+        let b = t.add_module("b");
+        let u = t.add_inst("u", a, M(a)).unwrap();
+        let r = t.add_dp_region("mul");
+        t.set_inst_dp_region(u, Some(r)).unwrap();
+        let _ = t.commit("setup");
+        let mut t = db.begin();
+        t.set_master(u, M(b)).unwrap();
+        let _ = t.commit("set");
+        assert_eq!(db.snapshot().design.insts.dp_region_of(u), Some(r));
+    }
+
     #[test]
     fn set_master_rejects_a_library_cell_that_does_not_exist() {
         let mut db = Db::new();

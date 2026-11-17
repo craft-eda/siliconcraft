@@ -1692,6 +1692,33 @@ mod tests {
         assert_eq!(marked, ["m0/l0/g", "m1/l0/g"]);
     }
 
+    /// The datapath region of a cell in a leaf scope is the region of each flat copy. Mutation:
+    /// deleting the `set_inst_dp_region` call of the copy loop fails it.
+    #[test]
+    fn flatten_keeps_the_datapath_region_of_each_cell() {
+        let mut db = build();
+        let d = db.snapshot().design;
+        let g = (0..d.insts.len())
+            .find(|&i| d.name(*d.insts.name.get(i)) == "g")
+            .map(InstId::new)
+            .unwrap();
+        let mut t = db.begin();
+        let r = t.add_dp_region("mul");
+        t.set_inst_dp_region(g, Some(r)).unwrap();
+        let _ = t.commit("tag");
+        flatten_db(&mut db).unwrap();
+        let d = db.snapshot().design;
+        let mut tagged = Vec::new();
+        for i in 0..d.insts.len() {
+            let id = InstId::new(i);
+            if d.insts.is_alive(id) && d.insts.dp_region_of(id) == Some(r) {
+                tagged.push(d.name(*d.insts.name.get(i)).to_owned());
+            }
+        }
+        tagged.sort();
+        assert_eq!(tagged, ["m0/l0/g", "m1/l0/g"]);
+    }
+
     /// A flatten is a bulk transaction: one counted operation for its netlist calls, the
     /// whole netlist dirty, and undo gives the hierarchical design back.
     #[test]

@@ -363,6 +363,41 @@ mod tests {
             .count()
     }
 
+    /// The original keeps the datapath region of its cell and a copy has none. P0 changes
+    /// this: the copy should keep the region. Mutation: a `set_inst_dp_region` in
+    /// `copy_module` makes this test fail.
+    #[test]
+    fn uniquify_copies_have_no_datapath_region() {
+        let mut db = Db::new();
+        build(&mut db);
+        let d = db.snapshot().design;
+        let g = (0..d.insts.len())
+            .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == "g")
+            .map(InstId::new)
+            .unwrap();
+        let mut t = db.begin();
+        let r = t.add_dp_region("mul");
+        t.set_inst_dp_region(g, Some(r)).unwrap();
+        let _ = t.commit("tag");
+        let mut t = db.begin();
+        assert!(uniquify(&mut t).unwrap() > 0);
+        let _ = t.commit("uniquify");
+        let d = db.snapshot().design;
+        let tagged: Vec<InstId> = (0..d.insts.len())
+            .map(InstId::new)
+            .filter(|&i| d.insts.is_alive(i) && d.name(*d.insts.name.get(i.raw())) == "g")
+            .collect();
+        assert!(tagged.len() > 1, "the leaf is copied");
+        assert_eq!(
+            tagged
+                .iter()
+                .filter(|&&i| d.insts.dp_region_of(i) == Some(r))
+                .count(),
+            1,
+            "only the original keeps the region"
+        );
+    }
+
     #[test]
     fn uniquify_copies_keep_the_origin() {
         let mut db = Db::new();

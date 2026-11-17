@@ -226,6 +226,24 @@ fn lower_commits_the_bit_ir() {
     assert!(bit_of(&c).is_none());
 }
 
+/// Pins today's behaviour: no producer on the RTL path makes a datapath region, so a lowered
+/// design has none (the frontend passes `None` to every `add_op`). The datapath work changes
+/// this on purpose.
+#[test]
+fn the_rtl_path_creates_no_datapath_region() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(word_design(true)));
+    call(&reg, &mut c, json!({})).unwrap();
+    let snap = c.db.snapshot();
+    assert_eq!(snap.design.dp_regions.len(), 0);
+    let bit = bit_of(&c).unwrap();
+    for m in bit.modules() {
+        for n in bit.nodes_of(m) {
+            assert_eq!(bit.node_dp_region(n), None);
+        }
+    }
+}
+
 #[test]
 fn missing_inputs_are_syn0109_and_syn0110() {
     let reg = registry();
