@@ -76,6 +76,8 @@ pub(super) struct Prices {
     pub outside: u64,
     /// The length factor of a wrong-way step.
     pub across: u64,
+    /// The price of a via whose far end is outside the guide of the net.
+    pub off_guide_via: u64,
     /// The price of ending a pin at a point other than the preferred one.
     pub access: u64,
     /// The cost form of the reference router: a step costs its length times one plus the
@@ -113,6 +115,7 @@ impl Prices {
             min_area: u64::from(o.min_area_cost) * 16,
             outside: u64::from(o.outside_guide),
             across: u64::from(o.wrong_way_factor),
+            off_guide_via: u64::from(o.via_cost) * 16,
             access: u64::from(o.access_cost) * 16,
             per_length: false,
             drc: 0,
@@ -1270,7 +1273,7 @@ impl SearchGraph for NetView<'_> {
                         .map_or(0, |r| self.hop(l, r, Some(Second::Via(l + 1))));
                     cost += self.pad_end(node, cls, Leave::Via(true));
                     if !self.in_guide(l + 1, j, d) {
-                        cost += self.prices.via;
+                        cost += self.prices.off_guide_via;
                     }
                     let up = &self.g.grids[l + 1];
                     let h = self.h_at(l + 1, up.pos_line[j as usize], up.pos_coord[d as usize]);
@@ -1307,7 +1310,7 @@ impl SearchGraph for NetView<'_> {
                         .map_or(0, |r| self.hop(l, r, Some(Second::Via(l - 1))));
                     cost += self.pad_end(node, cls, Leave::Via(false));
                     if !self.in_guide(l - 1, j, d) {
-                        cost += self.prices.via;
+                        cost += self.prices.off_guide_via;
                     }
                     let h = self.h_at(
                         l - 1,
@@ -3908,6 +3911,11 @@ mod tests {
         g.marks.end[n as usize * 6 + kind * 2 + usize::from(hi)] = OTHER;
     }
 
+    thread_local! {
+        /// Set: no node of the views is inside the guide, and a via off the guide costs this.
+        static OFF_GUIDE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    }
+
     /// Runs `f` on a view over the graph, targeting `target` (a node).
     fn with_view<T>(
         kit: &Kit<'_>,
@@ -3973,6 +3981,7 @@ mod tests {
         f: impl FnOnce(&NetView<'_>) -> T,
     ) -> T {
         let costs = COSTS.with(std::cell::Cell::get);
+        let off_guide = OFF_GUIDE.with(std::cell::Cell::get);
         let target = terms[0].0;
         let nodes = g.n_nodes as usize;
         let mut price = vec![0u32; nodes];
@@ -4028,6 +4037,7 @@ mod tests {
                 min_area: 128,
                 outside: 1,
                 across: 3,
+                off_guide_via: off_guide.unwrap_or(tracks.unwrap_or(16)),
                 access: 0,
                 per_length: costs.is_some(),
                 drc: costs.map_or(0, |c| c.0),
@@ -4037,7 +4047,7 @@ mod tests {
             more,
             aim,
             region: &region,
-            guide: &[true; 2],
+            guide: &[off_guide.is_none(); 2],
             target: &targets,
             epoch: 1,
             pad: &vec![false; nodes],
@@ -4210,6 +4220,33 @@ mod tests {
             });
             out.unwrap()
         })
+    }
+
+    #[test]
+    fn a_via_off_the_guide_pays_the_price_of_the_search_and_none_in_a_row_without_guides() {
+        let fix = Fix::spaced(0);
+        let kit = hop_kit(&fix, 70);
+        let g = graph(&kit);
+        let top = node(&g, &kit, 1, 700, 500);
+        let up = || {
+            with_view(&kit, &g, top, |view| {
+                let v = at_state(view, &g, &kit, 0, 700, 500, 0);
+                let mut out = None;
+                view.edges(v, &[], |u, cost, _| {
+                    if view.node_of_state(u) == top {
+                        out = Some(cost);
+                    }
+                });
+                out.unwrap()
+            })
+        };
+        let inside = up();
+        OFF_GUIDE.with(|c| c.set(Some(0)));
+        let free = up();
+        OFF_GUIDE.with(|c| c.set(Some(16)));
+        let priced = up();
+        OFF_GUIDE.with(|c| c.set(None));
+        assert_eq!((free, priced), (inside, inside + 16));
     }
 
     /// The via up costs 16; each notch of the run before it is `2 * SPACE` more.
@@ -5480,6 +5517,7 @@ mod tests {
                 min_area: 8,
                 outside: 1,
                 across: 3,
+                off_guide_via: 4,
                 access: 0,
                 per_length: false,
                 drc: 0,

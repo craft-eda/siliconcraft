@@ -1260,6 +1260,9 @@ fn prices_of(o: &DetailedOptions, row: &Row) -> Prices {
     if !row.follow_guide {
         p.outside = 0;
     }
+    // A via is as long as `VIA_PITCHES` pitches, and pays the guide factor of that length like a
+    // step does: in the rows that keep to the guides one more via price, in the others none.
+    p.off_guide_via = p.via * p.outside;
     p
 }
 
@@ -5504,6 +5507,18 @@ mod tests {
         for k in [3, 17, 64] {
             assert_eq!(prices_of(&guided, &TABLE[k]).outside, 0, "row {k}");
         }
+        // A via off the guide pays the guide factor of its length in those rows, and nothing in
+        // the others.
+        for k in 0..3 {
+            assert_eq!(
+                prices_of(&guided, &TABLE[k]).off_guide_via,
+                4 * 4 * 16,
+                "row {k}"
+            );
+        }
+        for k in [3, 17, 64] {
+            assert_eq!(prices_of(&guided, &TABLE[k]).off_guide_via, 0, "row {k}");
+        }
     }
 
     #[test]
@@ -5771,6 +5786,7 @@ mod tests {
                         min_area: 0,
                         outside: 0,
                         across: 0,
+                        off_guide_via: 0,
                         access: 0,
                         per_length: false,
                         drc: 0,
@@ -6667,6 +6683,7 @@ mod queue_tests {
                 min_area: 128,
                 outside: 1,
                 across: 0,
+                off_guide_via: 64,
                 access: 0,
                 // The flat prices of the first pass, a marker at the price of its multiple of a
                 // pitch: the worlds of these tests are small and their conflicts are not priced by
