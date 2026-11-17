@@ -50,6 +50,11 @@ pub(crate) struct PeriodEntry {
     pub sky130_min_ps: Option<u64>,
     #[serde(default)]
     pub min_source: Option<String>,
+    /// The smallest period the competitor flow meets on this design, and its source.
+    #[serde(default)]
+    pub orfs_min_ps: Option<u64>,
+    #[serde(default)]
+    pub orfs_min_source: Option<String>,
 }
 
 impl Periods {
@@ -92,6 +97,15 @@ impl Periods {
                     }
                 }
                 (None, None) => {}
+            }
+            match (e.orfs_min_ps, &e.orfs_min_source) {
+                (Some(0), _) => bail!("pulp-periods.toml: variant {} has ORFS min period 0", e.variant),
+                (Some(_), Some(s)) if !s.trim().is_empty() => {}
+                (None, None) => {}
+                _ => bail!(
+                    "pulp-periods.toml: variant {}: orfs_min_ps and orfs_min_source go together",
+                    e.variant
+                ),
             }
         }
         Ok(p)

@@ -78,6 +78,8 @@ pub(crate) fn run_flow_to(root: &Path, f: &FlowRun, design: &str) -> Result<Path
             extra_sets: f.sets.to_vec(),
             period_ps: None,
             stop_after: Some(f.stop.to_owned()),
+            front: crate::pulp::pnr::FrontMode::Off,
+            flow: crate::pulp::pnr::Flow::Ours,
             keep_steps: f.keep.iter().map(|s| (*s).to_owned()).collect(),
             macro_def: None,
             macro_placer: None,

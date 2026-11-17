@@ -668,8 +668,8 @@ impl DesignConfig {
 /// One stage as this command runs it: the `make` targets of one `make` call in a flow variant.
 /// The `do-` targets of ORFS run a stage without checking its dependencies; the copy targets
 /// (`do-2_floorplan`, `do-3_place`) run with the stage before them.
-struct Stage {
-    name: &'static str,
+pub(crate) struct Stage {
+    pub(crate) name: &'static str,
     targets: &'static [&'static str],
     variant: &'static str,
 }
@@ -1418,7 +1418,17 @@ pub(crate) struct FullJob {
     pub out: PathBuf,
     pub timeout_s: u64,
     pub mem_cap_gib: u64,
+    /// The last stage to run (`4_1_cts` for the corpus: the stage that carries the setup repair
+    /// before the clock tree is final); none: every stage.
+    pub stop_after: Option<&'static str>,
 }
+
+/// The stage of ORFS that carries its clock tree and its setup repair; the corpus flow stops
+/// here.
+pub(crate) const CTS_STAGE: &str = "4_1_cts";
+
+/// The database the stage `4_1_cts` writes, in the results folder.
+pub(crate) const CTS_ODB: &str = "4_1_cts.odb";
 
 /// A run of the whole ORFS flow, up to the stage that failed.
 pub(crate) struct FullRun {
@@ -1433,6 +1443,27 @@ pub(crate) struct FullRun {
 }
 
 impl FullJob {
+    /// The stages of the run in order, up to [`FullJob::stop_after`].
+    pub(crate) fn stages(&self) -> Vec<&'static Stage> {
+        let mut v = Vec::new();
+        for s in STAGES.iter().chain(&LATE_STAGES) {
+            v.push(s);
+            if self.stop_after == Some(s.name) {
+                break;
+            }
+        }
+        v
+    }
+
+    /// The folder of the databases of the stages of the run (`results/<platform>/<top>/base`).
+    pub(crate) fn results_dir(&self) -> PathBuf {
+        self.out
+            .join("results")
+            .join(self.kit.platform())
+            .join(&self.top)
+            .join(BASE)
+    }
+
     /// The text of `config.mk`: what a cache key of the run reads.
     pub(crate) fn config_text(&self, root: &Path) -> Result<String> {
         Ok(self.config(root)?.0.text())
@@ -1499,13 +1530,13 @@ impl FullJob {
         let sub = |d: &str| self.out.join(d).join(platform).join(&self.top).join(BASE);
         let mut out = FullRun {
             openroad,
-            results: sub("results"),
+            results: self.results_dir(),
             orfs_logs: sub("logs"),
             run,
             stages: Vec::new(),
             failed: None,
         };
-        for s in STAGES.iter().chain(&LATE_STAGES) {
+        for s in self.stages() {
             if let Some(done) = out.run.finished(s) {
                 println!("orfs: {} [kept]", stage_row(s.name, &done.measured));
                 out.stages.push(StageRun {
@@ -1531,6 +1562,37 @@ impl FullJob {
         }
         Ok(out)
     }
+}
+
+/// The sum of the numbers before `tail` on the lines of `log` that hold `tail` (`Inserted 5 hold
+/// buffers`: `before` is `Inserted`, `tail` is `hold buffers`).
+pub(crate) fn sum_counts(log: &str, before: &str, tail: &str) -> f64 {
+    log.lines()
+        .filter_map(|l| {
+            let at = l.find(tail)?;
+            let w: Vec<&str> = l[..at].split_whitespace().collect();
+            match w.as_slice() {
+                [.., b, n] if *b == before => n.parse::<f64>().ok(),
+                _ => None,
+            }
+        })
+        .sum()
+}
+
+/// The key of a run of ORFS: the pinned flow scripts (`SC_ORFS`, whose path holds their hash),
+/// the configuration (with the paths of the pinned tools and sources, which hold theirs) without
+/// the folders of this run, and the constraint text.
+pub(crate) fn orfs_key(orfs: &Path, config_text: &str, sdc_text: &str) -> String {
+    let mut t = format!("{}\n", orfs.display());
+    for l in config_text.lines() {
+        if l.starts_with("export WORK_HOME") || l.starts_with("export SDC_FILE") {
+            continue;
+        }
+        t.push_str(l);
+        t.push('\n');
+    }
+    t.push_str(sdc_text);
+    crate::place_eval::sha256_hex(t.as_bytes())[..16].to_owned()
 }
 
 /// The version of the ORFS pin, as `bench ref-pnr` prints it.

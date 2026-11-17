@@ -1177,7 +1177,7 @@ fn parse_file(rel: &Path, text: &str, registry: &Registry) -> Result<Parsed> {
             load: load1(&r.loadavg_start),
         };
         ("compare", h, vec![compare_row(&r)])
-    } else if target.starts_with("sc-pnr-") {
+    } else if target.starts_with("sc-pnr-") || target.starts_with("orfs-pnr-") {
         let s: pnr::Sweep = serde_json::from_value(value).context("not a pnr sweep")?;
         let h = Header {
             id: s.id,
@@ -1309,6 +1309,19 @@ pub(crate) fn build(
 ) -> Result<Output> {
     let mut parsed = Vec::new();
     for (rel, text) in files {
+        // The stored fronts of `bench corpus pnr --front-summary` are checked here; no page draws
+        // them.
+        if let Ok(inside) = rel.strip_prefix("corpus/pulp")
+            && inside
+                .iter()
+                .next()
+                .and_then(|c| c.to_str())
+                .is_some_and(|c| c.starts_with(crate::pulp::front::STORE_PREFIX))
+        {
+            crate::pulp::front::validate(inside, text)
+                .with_context(|| format!("{RESULTS_ROOT}/{}", rel.display()))?;
+            continue;
+        }
         // The records of `bench synth-compare` are read and checked here; no page draws them.
         if let Ok(inside) = rel.strip_prefix(synth_compare::SUITE) {
             synth_compare::validate(inside, text)

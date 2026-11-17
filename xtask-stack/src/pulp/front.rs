@@ -1,0 +1,1104 @@
+//! The front of the corpus: achieved period, front area, one judge for both flows, the
+//! hypervolume of a front, the search of the minimum period and the stored front.
+//!
+//! The judge reads a DEF with `OpenROAD`, estimates the placement parasitics with the platform
+//! RC and times it with `OpenSTA` under the constraint text of the run (ideal clocks), so both
+//! flows are timed by the same tool on the same text. The achieved period of a design at a
+//! target period T is `T x max over setup paths p of (1 - slack_p / window_p)`, where
+//! `window_p` is the launch-to-capture separation of the path: for one clock and full-cycle
+//! paths it is `T - WNS`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+
+use crate::synth_area::LibCells;
+
+/// The stored fronts live in a folder of this prefix (plus the kit) below `bench/results/corpus/pulp`.
+pub(crate) const STORE_PREFIX: &str = "front-";
+
+/// The reference point factor of the hypervolume: 1.1 times the relaxed period and 1.1 times the
+/// area of the control flow at the relaxed period.
+pub(crate) const REFERENCE_FACTOR: f64 = 1.1;
+
+/// The most runs of one search of a minimum period.
+pub(crate) const MAX_SEARCH_RUNS: usize = 12;
+
+// ---------------------------------------------------------------------------------------
+// Achieved period
+
+/// One setup path: its endpoint, its launch and capture edge, its slack and its window, in ps.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PathSlack {
+    pub endpoint: String,
+    /// Launch and capture edge, each `<clock> <rise|fall>`.
+    pub launch_capture: (String, String),
+    pub slack_ps: f64,
+    pub window_ps: f64,
+}
+
+/// The achieved period of a design timed at `period_ps`: the largest over the paths of
+/// `T - slack x T / window`. A path with a window that is not above 0 or a slack that is not
+/// finite is not a constrained path. `None` when no path is constrained: the design has no
+/// constrained endpoint (never 0 and never T).
+pub(crate) fn achieved_period_ps(period_ps: f64, paths: &[PathSlack]) -> Option<f64> {
+    paths
+        .iter()
+        .filter(|p| p.window_ps > 0.0 && p.slack_ps.is_finite() && p.window_ps.is_finite())
+        .map(|p| period_ps - p.slack_ps * period_ps / p.window_ps)
+        .reduce(f64::max)
+}
+
+/// The setup paths of the text of `report_checks -path_delay max -format full` (times in ps,
+/// `set_cmd_units -time ps`): the worst path per endpoint and edge pair. A recovery or removal
+/// check is not an endpoint and is dropped. The window of a path is the time of the first clock
+/// edge line after `data arrival time` minus the time of the first clock edge line of the
+/// path.
+///
+/// # Errors
+/// A path block that has an endpoint and no slack, or no launch or capture edge.
+pub(crate) fn parse_paths(report: &str) -> Result<Vec<PathSlack>> {
+    let mut worst: BTreeMap<(String, String, String), PathSlack> = BTreeMap::new();
+    for block in report.split("Startpoint:").skip(1) {
+        let Some(endpoint) = block.lines().find_map(|l| {
+            l.trim()
+                .strip_prefix("Endpoint:")
+                .and_then(|r| r.split_whitespace().next())
+        }) else {
+            continue;
+        };
+        if block.contains("recovery time") || block.contains("removal time") {
+            continue;
+        }
+        let mut launch: Option<(String, f64)> = None;
+        let mut capture: Option<(String, f64)> = None;
+        let mut slack = None;
+        let mut after_arrival = false;
+        for l in block.lines() {
+            let t = l.trim();
+            if t.contains("data arrival time") {
+                after_arrival = true;
+            }
+            if let Some(e) = edge_line(t) {
+                if after_arrival {
+                    capture.get_or_insert(e);
+                } else {
+                    launch.get_or_insert(e);
+                }
+            }
+            if let Some(s) = slack_line(t) {
+                slack = Some(s);
+            }
+        }
+        let slack = slack.with_context(|| format!("the path to {endpoint} has no slack line"))?;
+        let launch =
+            launch.with_context(|| format!("the path to {endpoint} has no launch clock edge"))?;
+        let capture =
+            capture.with_context(|| format!("the path to {endpoint} has no capture clock edge"))?;
+        let p = PathSlack {
+            endpoint: endpoint.to_owned(),
+            launch_capture: (launch.0.clone(), capture.0.clone()),
+            slack_ps: slack,
+            window_ps: capture.1 - launch.1,
+        };
+        let key = (endpoint.to_owned(), launch.0, capture.0);
+        match worst.get(&key) {
+            Some(q) if q.slack_ps <= p.slack_ps => {}
+            _ => {
+                worst.insert(key, p);
+            }
+        }
+    }
+    Ok(worst.into_values().collect())
+}
+
+/// `   10.00   10.00   clock clk (rise edge)`: the edge (`clk rise`) and its time.
+fn edge_line(t: &str) -> Option<(String, f64)> {
+    let w: Vec<&str> = t.split_whitespace().collect();
+    let [_, time, "clock", clk, edge, ..] = w.as_slice() else {
+        return None;
+    };
+    let edge = edge.strip_prefix('(')?;
+    if w.get(5).copied() != Some("edge)") {
+        return None;
+    }
+    Some((format!("{clk} {edge}"), time.parse().ok()?))
+}
+
+/// `   -0.30   slack (VIOLATED)`.
+fn slack_line(t: &str) -> Option<f64> {
+    let w: Vec<&str> = t.split_whitespace().collect();
+    let [v, "slack", s] = w.as_slice() else {
+        return None;
+    };
+    (s.starts_with('(')).then_some(())?;
+    v.parse().ok()
+}
+
+// ---------------------------------------------------------------------------------------
+// Area
+
+/// One instance of a DEF with the Liberty area of its cell.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct InstArea {
+    pub name: String,
+    pub area_um2: f64,
+    /// The cell has at least one output pin; taps, fillers and decoupling cells have none.
+    pub has_output: bool,
+}
+
+/// The cells of a Liberty text that have an output pin (a pin group with `direction : output`).
+pub(crate) fn liberty_output_cells(lib: &str, out: &mut BTreeSet<String>) {
+    let mut current: Option<String> = None;
+    for l in lib.lines() {
+        let t = l.trim();
+        if t.strip_prefix("cell")
+            .is_some_and(|r| r.trim_start().starts_with('('))
+        {
+            current = t
+                .split_once('(')
+                .and_then(|(_, r)| r.split(')').next())
+                .map(|n| n.trim().trim_matches('"').to_owned());
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("direction")
+            && let Some(v) = rest.trim_start().strip_prefix(':')
+            && v.trim().trim_end_matches(';').trim().trim_matches('"') == "output"
+            && let Some(c) = &current
+        {
+            out.insert(c.clone());
+        }
+    }
+}
+
+/// The cells with an output pin of the Liberty files.
+pub(crate) fn liberty_files_outputs(files: &[PathBuf]) -> Result<BTreeSet<String>> {
+    let mut out = BTreeSet::new();
+    for f in files {
+        let text =
+            std::fs::read_to_string(f).with_context(|| format!("cannot read {}", f.display()))?;
+        liberty_output_cells(&text, &mut out);
+    }
+    Ok(out)
+}
+
+/// The instances of the `COMPONENTS` section of a DEF text with the area of their cell. A master
+/// without a Liberty cell has no area and no output.
+///
+/// # Errors
+/// No `COMPONENTS` section, or a statement that is not `- name master ...`.
+pub(crate) fn def_instances(
+    def: &str,
+    libs: &LibCells,
+    outputs: &BTreeSet<String>,
+) -> Result<Vec<InstArea>> {
+    let start = def
+        .lines()
+        .position(|l| l.trim_start().starts_with("COMPONENTS "))
+        .context("the DEF has no COMPONENTS")?;
+    let mut text = String::new();
+    let mut ended = false;
+    for l in def.lines().skip(start + 1) {
+        if l.trim_start().starts_with("END COMPONENTS") {
+            ended = true;
+            break;
+        }
+        text += l;
+        text.push('\n');
+    }
+    if !ended {
+        bail!("the DEF has no END COMPONENTS");
+    }
+    let mut out = Vec::new();
+    for stmt in text.split(';') {
+        let w: Vec<&str> = stmt.split_whitespace().collect();
+        if w.is_empty() {
+            continue;
+        }
+        let ["-", name, master, ..] = w.as_slice() else {
+            bail!(
+                "a COMPONENTS statement that is not `- name master`: {}",
+                w.join(" ")
+            );
+        };
+        out.push(InstArea {
+            name: (*name).to_owned(),
+            area_um2: libs.get(*master).map_or(0.0, |c| c.area),
+            has_output: outputs.contains(*master),
+        });
+    }
+    Ok(out)
+}
+
+/// The front area: the Liberty area of the instances with an output pin, without the `excluded`
+/// names (clock-tree cells and, on the ORFS side, the hold buffers of its CTS stage).
+pub(crate) fn front_area_um2(insts: &[InstArea], excluded: &BTreeSet<String>) -> f64 {
+    insts
+        .iter()
+        .filter(|i| i.has_output && !excluded.contains(&i.name))
+        .map(|i| i.area_um2)
+        .sum()
+}
+
+// ---------------------------------------------------------------------------------------
+// The judge
+
+/// One point of a front: a flow at one target period.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FrontPoint {
+    /// The target period of the run, in ps.
+    pub period_ps: u64,
+    /// The achieved period in ps; absent when no endpoint is constrained.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub achieved_ps: Option<f64>,
+    pub area_um2: f64,
+    /// The overflow of the global route at the measuring point, in um of demand over capacity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overflow: Option<f64>,
+}
+
+/// What the judge read from one DEF.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Judged {
+    pub paths: Vec<PathSlack>,
+    /// The instances that drive a net of the clock network and are combinational cells.
+    pub clock_cells: BTreeSet<String>,
+    /// The hold buffers (`hold<N>` instances) of the CTS stage repair of the other flow.
+    pub hold_buffers: BTreeSet<String>,
+}
+
+/// The files the judge reads.
+pub(crate) struct Judge {
+    pub openroad: PathBuf,
+    pub files: crate::cts_compare::OrFiles,
+}
+
+const MARK_CLK: &str = "SC_FRONT_CLK ";
+const MARK_HOLD: &str = "SC_FRONT_HOLD ";
+const MARK_BEGIN: &str = "SC_FRONT_PATHS_BEGIN";
+const MARK_END: &str = "SC_FRONT_PATHS_END";
+
+impl Judge {
+    /// The Tcl of the judge: the files, the constraint text `sdc` at its own period, ideal
+    /// clocks, the placement parasitics, the clock-network cells, the hold buffers and the setup
+    /// paths. Recovery and removal checks are off: they are not endpoints.
+    pub(crate) fn script(&self, def: &Path, sdc: &Path) -> String {
+        let mut t = crate::cts_compare::or_read_io(&self.files, def, sdc, false);
+        t.push_str(
+            "set sta_recovery_removal_checks_enabled 0\n\
+             set_cmd_units -time ps\n\
+             estimate_parasitics -placement\n\
+             proc sc_key {n} { return [string map [list \"\\\\\" \"\"] $n] }\n\
+             set clknets [dict create]\n\
+             foreach n [sta::find_all_clk_nets] { dict set clknets [sc_key [$n getName]] 1 }\n\
+             foreach inst [[ord::get_db_block] getInsts] {\n  \
+               set name [$inst getName]\n  \
+               if {[regexp {^hold[0-9]+$} $name]} { puts \"SC_FRONT_HOLD $name\" }\n  \
+               foreach it [$inst getITerms] {\n    \
+                 if {![$it isOutputSignal]} { continue }\n    \
+                 set n [$it getNet]\n    \
+                 if {$n ne \"NULL\" && [dict exists $clknets [sc_key [$n getName]]]} {\n      \
+                   puts \"SC_FRONT_CLK $name [[$inst getMaster] getName]\"\n      \
+                   break\n    }\n  }\n}\n",
+        );
+        let _ = writeln!(t, "puts \"{MARK_BEGIN}\"");
+        t.push_str(
+            "report_checks -path_delay max -group_path_count 100000000 -endpoint_path_count 4 \
+             -format full -digits 3\n",
+        );
+        let _ = writeln!(t, "puts \"{MARK_END}\"");
+        t
+    }
+
+    /// Judges `def` under `sdc` in `work`.
+    ///
+    /// # Errors
+    /// The tool fails, or its report cannot be read.
+    pub(crate) fn run(
+        &self,
+        work: &Path,
+        def: &Path,
+        sdc: &Path,
+        libs: &LibCells,
+    ) -> Result<Judged> {
+        let (_, log) = crate::route_detailed::openroad(
+            &self.openroad,
+            work,
+            "front-judge",
+            &self.script(def, sdc),
+        )?;
+        parse_judge_output(&log, libs)
+    }
+}
+
+/// The judge's output: the markers and the path text between them.
+pub(crate) fn parse_judge_output(log: &str, libs: &LibCells) -> Result<Judged> {
+    let mut j = Judged::default();
+    let mut inside = false;
+    let mut paths = String::new();
+    let mut ended = false;
+    for l in log.lines() {
+        if l == MARK_BEGIN {
+            inside = true;
+        } else if l == MARK_END {
+            inside = false;
+            ended = true;
+        } else if inside {
+            paths += l;
+            paths.push('\n');
+        } else if let Some(r) = l.strip_prefix(MARK_CLK) {
+            let mut w = r.split_whitespace();
+            let (Some(name), Some(master)) = (w.next(), w.next()) else {
+                bail!("the judge printed `{l}`");
+            };
+            // A flop, latch or clock gate of the design is not a clock-tree cell.
+            if libs
+                .get(master)
+                .is_some_and(|c| c.kind == crate::synth_area::CellKind::Other)
+            {
+                j.clock_cells.insert(name.to_owned());
+            }
+        } else if let Some(r) = l.strip_prefix(MARK_HOLD) {
+            j.hold_buffers.insert(r.trim().to_owned());
+        }
+    }
+    if !ended {
+        bail!("the judge's output has no path report (the tool stopped early)");
+    }
+    j.paths = parse_paths(&paths)?;
+    Ok(j)
+}
+
+// ---------------------------------------------------------------------------------------
+// Dominance and hypervolume (both axes are minimised: period, area)
+
+/// The hypervolume of `points` (period, area) against `reference`: the area of the union of
+/// the boxes from each point to the reference. A dominated point adds nothing.
+///
+/// # Errors
+/// A point that is not below the reference on both axes, or not finite.
+pub(crate) fn hypervolume(points: &[(f64, f64)], reference: (f64, f64)) -> Result<f64> {
+    for (i, p) in points.iter().enumerate() {
+        if !(p.0.is_finite() && p.1.is_finite()) {
+            bail!("front point {i} is not finite");
+        }
+        if p.0 >= reference.0 || p.1 >= reference.1 {
+            bail!(
+                "front point {i} ({}, {}) is not below the reference point ({}, {})",
+                p.0,
+                p.1,
+                reference.0,
+                reference.1
+            );
+        }
+    }
+    let mut sorted = points.to_vec();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let mut top = reference.1;
+    let mut v = 0.0;
+    for (x, y) in sorted {
+        if y < top {
+            v += (reference.0 - x) * (top - y);
+            top = y;
+        }
+    }
+    Ok(v)
+}
+
+/// The hypervolume of a front of [`FrontPoint`]s.
+///
+/// # Errors
+/// A point without an achieved period (named by its index and target), or a point beyond the
+/// reference.
+pub(crate) fn front_hypervolume(points: &[FrontPoint], reference: (f64, f64)) -> Result<f64> {
+    let mut xy = Vec::new();
+    for (i, p) in points.iter().enumerate() {
+        let Some(x) = p.achieved_ps else {
+            bail!(
+                "front point {i} (target {} ps) has no achieved period: the front is refused, not computed without it",
+                p.period_ps
+            );
+        };
+        xy.push((x, p.area_um2));
+    }
+    hypervolume(&xy, reference)
+}
+
+/// Whether `p` (period, area) is dominated by a point of `front`: not above it on either axis
+/// and below it on one.
+pub(crate) fn dominated(p: (f64, f64), front: &[(f64, f64)]) -> bool {
+    front
+        .iter()
+        .any(|q| q.0 <= p.0 && q.1 <= p.1 && (q.0 < p.0 || q.1 < p.1))
+}
+
+/// The non-dominated points of `front`, by period.
+fn staircase(front: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let mut s: Vec<(f64, f64)> = front
+        .iter()
+        .copied()
+        .filter(|p| !dominated(*p, front))
+        .collect();
+    s.sort_by(|a, b| a.0.total_cmp(&b.0));
+    s.dedup();
+    s
+}
+
+/// The area of the front at `period`, by linear interpolation between its non-dominated points;
+/// `None` outside the periods the front reaches.
+pub(crate) fn area_at_period(front: &[(f64, f64)], period: f64) -> Option<f64> {
+    let s = staircase(front);
+    let (first, last) = (s.first()?, s.last()?);
+    if period < first.0 || period > last.0 {
+        return None;
+    }
+    s.windows(2)
+        .find(|w| period >= w[0].0 && period <= w[1].0)
+        .map(|w| {
+            if w[1].0 == w[0].0 {
+                w[0].1.min(w[1].1)
+            } else {
+                w[0].1 + (w[1].1 - w[0].1) * (period - w[0].0) / (w[1].0 - w[0].0)
+            }
+        })
+        .or_else(|| (s.len() == 1).then_some(s[0].1))
+}
+
+/// The smallest period at which the front reaches `area`, by linear interpolation; `None`
+/// outside the areas the front reaches.
+pub(crate) fn period_at_area(front: &[(f64, f64)], area: f64) -> Option<f64> {
+    let s = staircase(front);
+    let lo = s.iter().map(|p| p.1).reduce(f64::min)?;
+    let hi = s.iter().map(|p| p.1).reduce(f64::max)?;
+    if area < lo || area > hi {
+        return None;
+    }
+    if let Some(p) = s.iter().find(|p| p.1 <= area) {
+        let at = s.iter().position(|q| q == p)?;
+        if at == 0 {
+            return Some(p.0);
+        }
+        let (a, b) = (s[at - 1], s[at]);
+        return Some(a.0 + (a.1 - area) / (a.1 - b.1) * (b.0 - a.0));
+    }
+    None
+}
+
+/// The overflow guard: a point counts only when its overflow is known and no more than the
+/// control's. A point or a control without an overflow does not count.
+pub(crate) fn overflow_ok(point: &FrontPoint, control: &FrontPoint) -> bool {
+    match (point.overflow, control.overflow) {
+        (Some(p), Some(c)) => p <= c + 1e-9,
+        _ => false,
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// The search of the minimum period
+
+/// The factor of one step of the search.
+const STEP: f64 = 0.9;
+
+/// The next target of the search of the minimum period, from the runs so far as
+/// `(target ps, met)` in order: start at the relaxed period and step down by 0.9 until the first
+/// miss, then bisect between the smallest met target and the largest missed target below it
+/// until they are within 1 % of the met one. A relaxed period that is missed is searched
+/// upward by 1 / 0.9. `None`: done, or [`MAX_SEARCH_RUNS`] runs spent.
+pub(crate) fn next_search_target(history: &[(u64, bool)]) -> Option<u64> {
+    if history.is_empty() || history.len() >= MAX_SEARCH_RUNS {
+        return None;
+    }
+    let met = history.iter().filter(|h| h.1).map(|h| h.0).min();
+    let Some(met) = met else {
+        let top = history.iter().map(|h| h.0).max()?;
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss,
+            reason = "a period in ps is far below 2^52"
+        )]
+        let next = (top as f64 / STEP).ceil() as u64;
+        return Some(next);
+    };
+    let missed = history
+        .iter()
+        .filter(|h| !h.1 && h.0 < met)
+        .map(|h| h.0)
+        .max();
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss,
+        reason = "a period in ps is far below 2^52"
+    )]
+    match missed {
+        None => Some((met as f64 * STEP).round() as u64),
+        Some(m) if (met - m) as f64 <= 0.01 * met as f64 => None,
+        Some(m) => Some((met + m) / 2),
+    }
+}
+
+/// The smallest target the flow met in `history`.
+pub(crate) fn min_met(history: &[(u64, bool)]) -> Option<u64> {
+    history.iter().filter(|h| h.1).map(|h| h.0).min()
+}
+
+/// The pairs (met target, missed target) where a target below a missed one was met: the flow
+/// is not monotone there.
+pub(crate) fn non_monotone(history: &[(u64, bool)]) -> Vec<(u64, u64)> {
+    let mut out = Vec::new();
+    for m in history.iter().filter(|h| h.1) {
+        for x in history.iter().filter(|h| !h.1 && h.0 > m.0) {
+            out.push((m.0, x.0));
+        }
+    }
+    out
+}
+
+/// The text of the periods table with the minimum period of `variant` set: `key` is
+/// `sky130_min_ps` or `orfs_min_ps`, its source `key_source`. Replaces an existing pair.
+///
+/// # Errors
+/// The variant has no entry, or the source has a quote or a line break.
+pub(crate) fn set_min_period(
+    text: &str,
+    variant: &str,
+    key: &str,
+    ps: u64,
+    source: &str,
+) -> Result<String> {
+    if source.contains(['"', '\n', '\\']) {
+        bail!("a source of a minimum period has no quote, backslash or line break");
+    }
+    let source_key = if key == "sky130_min_ps" {
+        "min_source"
+    } else {
+        "orfs_min_source"
+    };
+    let mut kept: Vec<String> = Vec::new();
+    let mut in_entry = false;
+    let mut found = false;
+    let mut last = None;
+    for l in text.lines() {
+        let t = l.trim();
+        if t == "[[period]]" {
+            in_entry = false;
+        }
+        if t == format!("variant = \"{variant}\"") {
+            in_entry = true;
+            found = true;
+        }
+        if in_entry
+            && (t.starts_with(&format!("{key} ")) || t.starts_with(&format!("{source_key} ")))
+        {
+            continue;
+        }
+        kept.push(l.to_owned());
+        if in_entry && !t.is_empty() {
+            last = Some(kept.len() - 1);
+        }
+    }
+    let Some(at) = last.filter(|_| found) else {
+        bail!("pulp-periods.toml has no entry for {variant}");
+    };
+    kept.insert(at + 1, format!("{key} = {ps}\n{source_key} = \"{source}\""));
+    Ok(kept.join("\n") + "\n")
+}
+
+// ---------------------------------------------------------------------------------------
+// The stored front
+
+/// One stored front of a design: the points of both flows, the reference point and the
+/// hypervolumes. Written below `bench/results/corpus/pulp/front-<kit>/`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StoredFront {
+    pub design: String,
+    pub kit: String,
+    pub commit: String,
+    pub reference: (f64, f64),
+    pub ours: Vec<FrontPoint>,
+    pub orfs: Vec<FrontPoint>,
+    pub ours_hypervolume: f64,
+    pub orfs_hypervolume: f64,
+}
+
+impl StoredFront {
+    /// Builds the record: the reference point is 1.1 times the relaxed period and 1.1 times the
+    /// ORFS area at it.
+    ///
+    /// # Errors
+    /// A front with a missing point, or no ORFS point at the relaxed period.
+    pub(crate) fn new(
+        design: &str,
+        kit: &str,
+        commit: &str,
+        relaxed_ps: u64,
+        ours: Vec<FrontPoint>,
+        orfs: Vec<FrontPoint>,
+    ) -> Result<StoredFront> {
+        let at = orfs
+            .iter()
+            .find(|p| p.period_ps == relaxed_ps)
+            .with_context(|| format!("{design}: the ORFS front has no point at {relaxed_ps} ps"))?;
+        #[allow(clippy::cast_precision_loss, reason = "a period in ps")]
+        let reference = (
+            REFERENCE_FACTOR * relaxed_ps as f64,
+            REFERENCE_FACTOR * at.area_um2,
+        );
+        Ok(StoredFront {
+            design: design.to_owned(),
+            kit: kit.to_owned(),
+            commit: commit.to_owned(),
+            reference,
+            ours_hypervolume: front_hypervolume(&ours, reference)
+                .with_context(|| format!("{design}: our front"))?,
+            orfs_hypervolume: front_hypervolume(&orfs, reference)
+                .with_context(|| format!("{design}: the ORFS front"))?,
+            ours,
+            orfs,
+        })
+    }
+
+    /// The points as (achieved period, area).
+    fn xy(points: &[FrontPoint]) -> Vec<(f64, f64)> {
+        points
+            .iter()
+            .filter_map(|p| Some((p.achieved_ps?, p.area_um2)))
+            .collect()
+    }
+
+    /// The text of `--front-summary` for this design, with the minimum periods of both flows
+    /// from the stored searches.
+    pub(crate) fn summary(&self, ours_min: Option<u64>, orfs_min: Option<u64>) -> String {
+        let mut s = format!("{} ({})\n", self.design, self.kit);
+        for (name, pts) in [("ours", &self.ours), ("orfs", &self.orfs)] {
+            for p in pts {
+                let _ = writeln!(
+                    s,
+                    "  {name} target {} ps: achieved {} ps, area {:.1} um2, overflow {}",
+                    p.period_ps,
+                    p.achieved_ps.map_or("-".to_owned(), |x| format!("{x:.1}")),
+                    p.area_um2,
+                    p.overflow.map_or("-".to_owned(), |x| format!("{x:.1}")),
+                );
+            }
+        }
+        let ratio = if self.orfs_hypervolume > 0.0 {
+            self.ours_hypervolume / self.orfs_hypervolume
+        } else {
+            f64::NAN
+        };
+        let _ = writeln!(s, "  hypervolume ours / orfs: {ratio:.4}");
+        let (o, r) = (Self::xy(&self.ours), Self::xy(&self.orfs));
+        let at = |p: Option<f64>| p.map_or("-".to_owned(), |x| format!("{x:.1}"));
+        // The areas and periods at the best point of the ORFS front on the other axis.
+        if let Some(rp) = r.iter().map(|p| p.0).reduce(f64::max) {
+            let _ = writeln!(
+                s,
+                "  area at the ORFS period {rp:.1} ps: ours {} orfs {}",
+                at(area_at_period(&o, rp)),
+                at(area_at_period(&r, rp))
+            );
+        }
+        if let Some(ra) = r.iter().map(|p| p.1).reduce(f64::min) {
+            let _ = writeln!(
+                s,
+                "  period at the ORFS area {ra:.1} um2: ours {} orfs {}",
+                at(period_at_area(&o, ra)),
+                at(period_at_area(&r, ra))
+            );
+        }
+        let _ = writeln!(
+            s,
+            "  minimum period from the stored searches: ours {} ps, orfs {} ps",
+            ours_min.map_or("-".to_owned(), |x| x.to_string()),
+            orfs_min.map_or("-".to_owned(), |x| x.to_string()),
+        );
+        s
+    }
+
+    /// The file name below the store: `<stamp>-<design>.json`.
+    pub(crate) fn file_name(&self, stamp: &str) -> String {
+        format!("{stamp}-{}.json", self.design)
+    }
+}
+
+/// Checks a stored front file (`corpus/pulp/front-<kit>/<stamp>-<design>.json`, the part of the
+/// path inside `corpus/pulp`): it parses, its name is its stamp and design, and its kit is the
+/// folder's.
+///
+/// # Errors
+/// The file does not read or does not match its name.
+pub(crate) fn validate(inside: &Path, text: &str) -> Result<()> {
+    let parts: Vec<&str> = inside.iter().filter_map(|p| p.to_str()).collect();
+    let [folder, name] = parts.as_slice() else {
+        bail!("a stored front lives in {STORE_PREFIX}<kit>/<stamp>-<design>.json");
+    };
+    let kit = folder
+        .strip_prefix(STORE_PREFIX)
+        .context("not a front folder")?;
+    let f: StoredFront = serde_json::from_str(text).context("not a stored front")?;
+    if f.kit != kit {
+        bail!("the kit {} is not the folder's {kit}", f.kit);
+    }
+    if name.get(17..) != Some(&format!("{}.json", f.design)[..]) {
+        bail!("the file name is not <stamp>-{}.json", f.design);
+    }
+    front_hypervolume(&f.ours, f.reference)?;
+    front_hypervolume(&f.orfs, f.reference)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(endpoint: &str, slack: f64, window: f64) -> PathSlack {
+        PathSlack {
+            endpoint: endpoint.to_owned(),
+            launch_capture: ("clk rise".into(), "clk rise".into()),
+            slack_ps: slack,
+            window_ps: window,
+        }
+    }
+
+    #[test]
+    fn full_cycle_paths_give_period_minus_worst_slack() {
+        let x = achieved_period_ps(10000.0, &[p("a", 500.0, 10000.0), p("b", -300.0, 10000.0)]);
+        assert_eq!(x, Some(10300.0));
+    }
+
+    #[test]
+    fn a_half_cycle_path_counts_twice() {
+        assert_eq!(
+            achieved_period_ps(10000.0, &[p("a", -100.0, 5000.0)]),
+            Some(10200.0)
+        );
+    }
+
+    #[test]
+    fn one_endpoint_with_a_half_and_a_full_cycle_path_takes_the_larger() {
+        let x = achieved_period_ps(
+            10000.0,
+            &[p("e", -100.0, 5000.0), p("e", -150.0, 10000.0)],
+        );
+        assert_eq!(x, Some(10200.0));
+    }
+
+    #[test]
+    fn a_slow_clock_path_uses_its_own_window() {
+        assert_eq!(
+            achieved_period_ps(500.0, &[p("a", 4000.0, 8000.0)]),
+            Some(250.0)
+        );
+        assert_eq!(
+            achieved_period_ps(500.0, &[p("a", -100.0, 8000.0)]),
+            Some(506.25)
+        );
+    }
+
+    #[test]
+    fn no_constrained_path_gives_no_period() {
+        assert_eq!(achieved_period_ps(10000.0, &[]), None);
+        // A path with no window is not constrained either.
+        assert_eq!(achieved_period_ps(10000.0, &[p("a", 1.0, 0.0)]), None);
+    }
+
+    const REPORT: &str = "\
+Startpoint: r1 (rising edge-triggered flip-flop clocked by clk)
+Endpoint: r2 (rising edge-triggered flip-flop clocked by clk)
+Path Group: clk
+Path Type: max
+
+   Delay    Time   Description
+---------------------------------------------------------
+   0.000    0.000   clock clk (rise edge)
+   0.000    0.000   clock network delay (ideal)
+ 800.000  800.000 ^ r1/Q (dfxtp_1)
+          800.000   data arrival time
+
+ 10000.000 10000.000   clock clk (rise edge)
+   0.000  10000.000   clock network delay (ideal)
+ -100.000  9900.000   library setup time
+          9900.000   data required time
+---------------------------------------------------------
+          9900.000   data required time
+         -800.000   data arrival time
+---------------------------------------------------------
+          9100.000   slack (MET)
+
+
+Startpoint: r1 (rising edge-triggered flip-flop clocked by clk)
+Endpoint: r2 (rising edge-triggered flip-flop clocked by clk)
+Path Group: clk
+Path Type: max
+
+   0.000    0.000   clock clk (rise edge)
+ 1900.000 1900.000 v r1/Q (dfxtp_1)
+          1900.000   data arrival time
+
+ 10000.000 10000.000   clock clk (rise edge)
+ -100.000  9900.000   library setup time
+          9900.000   data required time
+---------------------------------------------------------
+          8000.000   slack (MET)
+
+
+Startpoint: g (latch)
+Endpoint: l1 (latch)
+Path Group: clk
+Path Type: max
+
+   0.000    0.000   clock clk (fall edge)
+ 700.000  700.000 ^ g/Q (dlxtp_1)
+          700.000   data arrival time
+
+ 5000.000 5000.000   clock clk (rise edge)
+ -100.000  4900.000   library setup time
+          4900.000   data required time
+---------------------------------------------------------
+          -150.000   slack (VIOLATED)
+
+
+Startpoint: rst (input port clocked by clk)
+Endpoint: r2 (recovery check against rising-edge clock clk)
+Path Group: **async_default**
+Path Type: max
+
+   0.000    0.000   clock clk (rise edge)
+          100.000   data arrival time
+
+ 10000.000 10000.000   clock clk (rise edge)
+ -100.000  9900.000   library recovery time
+          9900.000   data required time
+---------------------------------------------------------
+          9000.000   slack (MET)
+";
+
+    #[test]
+    fn parse_paths_keeps_the_worst_path_per_endpoint_and_edge_pair_and_drops_recovery_checks() {
+        let paths = parse_paths(REPORT).unwrap();
+        // r2: the worst of two paths of one edge pair (8000 not 9100); l1: a fall to rise pair;
+        // the recovery check is not an endpoint.
+        assert_eq!(paths.len(), 2, "{paths:?}");
+        let l1 = paths.iter().find(|p| p.endpoint == "l1").unwrap();
+        assert_eq!(
+            l1.launch_capture,
+            ("clk fall".to_owned(), "clk rise".to_owned())
+        );
+        assert_eq!((l1.slack_ps, l1.window_ps), (-150.0, 5000.0));
+        let r2 = paths.iter().find(|p| p.endpoint == "r2").unwrap();
+        assert_eq!((r2.slack_ps, r2.window_ps), (8000.0, 10000.0));
+        // x = T - WNS-like: the latch path decides.
+        assert_eq!(achieved_period_ps(10000.0, &paths), Some(10300.0));
+        // A block with no slack is an error, not a dropped path.
+        let e = parse_paths("Startpoint: a\nEndpoint: b\n").unwrap_err();
+        assert!(e.to_string().contains("has no slack line"), "{e}");
+    }
+
+    fn lib_cell(area: f64) -> crate::synth_area::LibCell {
+        crate::synth_area::LibCell {
+            area,
+            kind: crate::synth_area::CellKind::Other,
+        }
+    }
+
+    #[test]
+    fn cells_without_an_output_and_excluded_names_have_no_area() {
+        let mut libs = LibCells::new();
+        libs.insert("buf".into(), lib_cell(4.0));
+        libs.insert("tap".into(), lib_cell(1.0));
+        let mut outs = BTreeSet::new();
+        liberty_output_cells(
+            "cell (\"buf\") {\n area : 4;\n pin (X) {\n direction : \"output\";\n }\n}\n\
+             cell (\"tap\") {\n area : 1;\n}\n",
+            &mut outs,
+        );
+        assert_eq!(outs.iter().collect::<Vec<_>>(), ["buf"]);
+        let def = "COMPONENTS 4 ;\n - u1 buf + PLACED ( 0 0 ) N ;\n - u2 buf + PLACED ( 0 0 ) N ;\n \
+                   - t1 tap + FIXED ( 0 0 ) N ;\n - x1 unknown + PLACED ( 0 0 ) N ;\nEND COMPONENTS\n";
+        let insts = def_instances(def, &libs, &outs).unwrap();
+        assert_eq!(insts.len(), 4);
+        assert_eq!(front_area_um2(&insts, &BTreeSet::new()), 8.0);
+        let ex: BTreeSet<String> = ["u2".to_owned()].into();
+        assert_eq!(front_area_um2(&insts, &ex), 4.0);
+        assert!(def_instances("COMPONENTS 1 ;\n - u1 buf ;\n", &libs, &outs).is_err());
+    }
+
+    #[test]
+    fn the_judge_output_gives_clock_cells_hold_buffers_and_paths() {
+        let mut libs = LibCells::new();
+        libs.insert("clkbuf".into(), lib_cell(4.0));
+        libs.insert(
+            "dff".into(),
+            crate::synth_area::LibCell {
+                area: 20.0,
+                kind: crate::synth_area::CellKind::Flop,
+            },
+        );
+        let log = format!(
+            "noise\nSC_FRONT_CLK clkbuf_0 clkbuf\nSC_FRONT_CLK r1 dff\nSC_FRONT_HOLD hold3\n\
+             SC_FRONT_PATHS_BEGIN\n{REPORT}SC_FRONT_PATHS_END\n"
+        );
+        let j = parse_judge_output(&log, &libs).unwrap();
+        assert_eq!(j.clock_cells.iter().collect::<Vec<_>>(), ["clkbuf_0"]);
+        assert_eq!(j.hold_buffers.iter().collect::<Vec<_>>(), ["hold3"]);
+        assert_eq!(j.paths.len(), 2);
+        // A tool that stopped before the report is an error, not an empty front.
+        assert!(parse_judge_output("SC_FRONT_PATHS_BEGIN\n", &libs).is_err());
+    }
+
+    #[test]
+    fn hypervolume_of_one_point() {
+        assert_eq!(hypervolume(&[(8.0, 2.0)], (10.0, 4.0)).unwrap(), 4.0);
+    }
+
+    #[test]
+    fn hypervolume_of_a_staircase_counts_each_area_once() {
+        assert_eq!(
+            hypervolume(&[(6.0, 3.0), (8.0, 2.0)], (10.0, 4.0)).unwrap(),
+            6.0
+        );
+    }
+
+    #[test]
+    fn dominated_points_add_nothing() {
+        assert_eq!(
+            hypervolume(&[(6.0, 3.0), (8.0, 2.0), (9.0, 3.0)], (10.0, 4.0)).unwrap(),
+            6.0
+        );
+        assert!(dominated((9.0, 3.0), &[(6.0, 3.0), (8.0, 2.0)]));
+    }
+
+    fn fp(period: u64, achieved: Option<f64>, area: f64) -> FrontPoint {
+        FrontPoint {
+            period_ps: period,
+            achieved_ps: achieved,
+            area_um2: area,
+            overflow: Some(0.0),
+        }
+    }
+
+    #[test]
+    fn a_front_with_a_missing_point_is_refused() {
+        let e = front_hypervolume(
+            &[fp(10, Some(8.0), 2.0), fp(9, None, 3.0)],
+            (10.0, 4.0),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("front point 1 (target 9 ps)"), "{e}");
+    }
+
+    #[test]
+    fn a_point_beyond_the_reference_is_refused() {
+        let e = hypervolume(&[(11.0, 2.0)], (10.0, 4.0)).unwrap_err().to_string();
+        assert!(e.contains("front point 0"), "{e}");
+        assert!(hypervolume(&[(8.0, 4.0)], (10.0, 4.0)).is_err());
+    }
+
+    #[test]
+    fn dominance_is_strict_in_one_axis() {
+        assert!(!dominated((6.0, 3.0), &[(6.0, 3.0)]));
+        assert!(dominated((6.0, 3.0), &[(6.0, 2.0)]));
+        assert!(dominated((6.0, 3.0), &[(5.0, 3.0)]));
+        assert!(!dominated((6.0, 3.0), &[(5.0, 4.0)]));
+    }
+
+    #[test]
+    fn area_at_period_interpolates_and_is_none_outside() {
+        let f = [(6.0, 3.0), (8.0, 2.0)];
+        assert_eq!(area_at_period(&f, 7.0), Some(2.5));
+        assert_eq!(area_at_period(&f, 5.0), None);
+        assert_eq!(area_at_period(&f, 9.0), None);
+        assert_eq!(period_at_area(&f, 2.5), Some(7.0));
+        assert_eq!(period_at_area(&f, 1.0), None);
+        assert_eq!(period_at_area(&f, 3.5), None);
+        assert_eq!(period_at_area(&f, 3.0), Some(6.0));
+    }
+
+    #[test]
+    fn a_point_with_more_overflow_than_the_control_does_not_count() {
+        let mut a = fp(10, Some(8.0), 2.0);
+        let b = fp(10, Some(8.0), 2.0);
+        a.overflow = Some(1.0);
+        assert!(!overflow_ok(&a, &b));
+        a.overflow = Some(0.0);
+        assert!(overflow_ok(&a, &b));
+        a.overflow = None;
+        assert!(!overflow_ok(&a, &b));
+    }
+
+    #[test]
+    fn the_min_period_search_steps_down_then_bisects() {
+        assert_eq!(next_search_target(&[(13000, true)]), Some(11700));
+        assert_eq!(
+            next_search_target(&[(13000, true), (11700, true), (10530, false)]),
+            Some(11115)
+        );
+        assert_eq!(next_search_target(&[(11200, true), (11100, false)]), None);
+        assert_eq!(next_search_target(&[(13000, false)]), Some(14445));
+        assert_eq!(next_search_target(&[]), None);
+        let long: Vec<(u64, bool)> = (0..MAX_SEARCH_RUNS as u64).map(|i| (1000 + i, true)).collect();
+        assert_eq!(next_search_target(&long), None);
+        assert_eq!(min_met(&[(13000, true), (11700, true), (10530, false)]), Some(11700));
+        assert_eq!(min_met(&[(13000, false)]), None);
+    }
+
+    #[test]
+    fn a_met_target_below_a_missed_one_is_reported_as_non_monotone() {
+        let h = [(13000, true), (11700, false), (10530, true)];
+        assert_eq!(non_monotone(&h), [(10530, 11700)]);
+        assert!(non_monotone(&[(13000, true), (11700, false)]).is_empty());
+        // The search goes on from the smallest met target.
+        assert_eq!(min_met(&h), Some(10530));
+    }
+
+    #[test]
+    fn the_min_period_is_written_into_the_periods_table() {
+        let t = "[[period]]\nvariant = \"a.x\"\nsky130_period_ps = 8000\nsource = \"v0\"\n\n\
+                 [[period]]\nvariant = \"b.y\"\nsky130_period_ps = 9000\nsource = \"v1\"\n";
+        let n = set_min_period(t, "a.x", "sky130_min_ps", 7000, "run 1").unwrap();
+        assert!(
+            n.contains("source = \"v0\"\nsky130_min_ps = 7000\nmin_source = \"run 1\"\n\n"),
+            "{n}"
+        );
+        let p = crate::pulp::manifest::Periods::parse(&n).unwrap();
+        assert_eq!(p.period[0].sky130_min_ps, Some(7000));
+        assert_eq!(p.period[1].sky130_min_ps, None);
+        // A second search replaces the pair.
+        let n2 = set_min_period(&n, "a.x", "sky130_min_ps", 6500, "run 2").unwrap();
+        assert_eq!(n2.matches("sky130_min_ps").count(), 1, "{n2}");
+        assert!(n2.contains("sky130_min_ps = 6500"));
+        // The last entry of the file takes it too.
+        let n3 = set_min_period(&n2, "b.y", "orfs_min_ps", 8000, "run 3").unwrap();
+        assert!(n3.ends_with("orfs_min_source = \"run 3\"\n"), "{n3}");
+        crate::pulp::manifest::Periods::parse(&n3).unwrap();
+        assert!(set_min_period(t, "c.z", "sky130_min_ps", 1, "x").is_err());
+    }
+
+    #[test]
+    fn a_stored_front_is_checked_and_summarised() {
+        let ours = vec![fp(13000, Some(12000.0), 90.0), fp(10000, Some(10400.0), 100.0)];
+        let orfs = vec![fp(13000, Some(12500.0), 100.0), fp(10000, Some(11000.0), 110.0)];
+        let s = StoredFront::new("a.x", "sky130", "abc", 13000, ours, orfs).unwrap();
+        assert!((s.reference.0 - 14300.0).abs() < 1e-6);
+        assert!(s.ours_hypervolume > s.orfs_hypervolume);
+        let text = serde_json::to_string(&s).unwrap();
+        let name = format!("{}", s.file_name("20261117T000000Z"));
+        validate(Path::new(&format!("front-sky130/{name}")), &text).unwrap();
+        assert!(validate(Path::new(&format!("front-asap7/{name}")), &text).is_err());
+        assert!(validate(Path::new("front-sky130/x-a.x.json"), &text).is_err());
+        let sum = s.summary(Some(10000), None);
+        assert!(sum.contains("hypervolume ours / orfs"), "{sum}");
+        assert!(sum.contains("ours 10000 ps, orfs - ps"), "{sum}");
+        // A front with a missing point is refused.
+        let bad = vec![fp(13000, None, 90.0)];
+        assert!(StoredFront::new("a.x", "sky130", "abc", 13000, bad, s.orfs.clone()).is_err());
+    }
+}

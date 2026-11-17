@@ -380,6 +380,8 @@ fn run_flow(root: &Path, o: &Opts, design: &str, stop: &str) -> Result<PathBuf> 
             extra_sets: Vec::new(),
             period_ps: None,
             stop_after: Some(stop.to_owned()),
+            front: crate::pulp::pnr::FrontMode::Off,
+            flow: crate::pulp::pnr::Flow::Ours,
             keep_steps: keep,
             macro_def: None,
             macro_placer: None,

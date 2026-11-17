@@ -60,6 +60,10 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 mod chip;
+mod front_run;
+mod orfs;
+
+use front_run::FrontCtx;
 
 use super::budget::{self, Plan, StageRow};
 use super::elaborate::{git, load_average, machine, read, select, sha256_hex};
@@ -83,6 +87,44 @@ use crate::synth_area::{LibCells, design_totals, flow_text_with, liberty_files_c
 
 /// The version of the row layout of a pnr sweep.
 pub(crate) const SCHEMA_VERSION: u32 = 1;
+
+/// The flow a run of `bench corpus pnr` measures: ours, or ORFS from the RTL (`orfs.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum Flow {
+    /// Our flow, from the RTL through the steps below.
+    Ours,
+    /// ORFS from the RTL, through its CTS stage `4_1_cts`.
+    Orfs,
+}
+
+/// How a run takes its periods.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FrontMode {
+    /// The period of the manifest, the whole flow.
+    Off,
+    /// One run per front target of the variant, each to the measuring point (`--front`).
+    Front,
+    /// The search of the minimum period (`--min-search`), each run to the measuring point.
+    MinSearch,
+}
+
+impl FrontMode {
+    /// A run that stops at the measuring point of the front.
+    pub(crate) fn measures(self) -> bool {
+        self != FrontMode::Off
+    }
+}
+
+/// The step that writes the DEF of the measuring point: after the last setup repair before the
+/// clock tree.
+const FRONT_DEF: (&str, &str) = ("front_def", "io.write_def");
+/// The step that routes that DEF globally, for the overflow guard.
+const FRONT_GRT: (&str, &str) = ("front_grt", "route.global");
+/// The last step of the placement part of a front run before the DEF: the legalisation that
+/// follows the last timing repair before the clock tree.
+const FRONT_AFTER: &str = "legalize_new";
+/// The DEF the measuring point writes, kept beside the placed DEF.
+pub(crate) const KEPT_FRONT_DEF: &str = "front.def";
 
 /// The synthesis steps, as `bench corpus synth` runs them in full buffering mode (`synth.rs`,
 /// `BACK_STEPS`). Duplicated here: see the module doc for why.
@@ -480,6 +522,15 @@ const FRONT_STEPS: [&str; 3] = ["load", "read", "elaborate"];
 /// The stage of the benchmark pages a step of the flow belongs to (`synth`, `placement`, `cts` or
 /// `routing`; `bench/metrics.toml`), or `None` for a step the flow does not have.
 pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
+    // The stages of the flow of ORFS (`orfs.rs`) are named by their number: `1_synth`,
+    // `3_3_place_gp`, `4_1_cts`.
+    match step.get(..2) {
+        Some("1_") => return Some("synth"),
+        Some("2_" | "3_") => return Some("placement"),
+        Some("4_") => return Some("cts"),
+        Some("5_" | "6_") => return Some("routing"),
+        _ => {}
+    }
     let named = |l: &[(&str, &str)]| l.iter().any(|(p, _)| *p == step);
     if named(&ROUTE_STEPS) || named(&FILL_STEPS) || step == GDS_STEP.0 {
         Some("routing")
@@ -506,6 +557,8 @@ pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
         || named(&MANUAL_MACRO_STEPS)
         || named(&AUTO_MACRO_STEPS)
         || chip::is_step(step)
+        || step == FRONT_DEF.0
+        || step == FRONT_GRT.0
         || step == "timing_gp"
         || step == "timing_legal"
     {
@@ -562,6 +615,38 @@ pub(crate) fn steps_timed(
         .collect()
 }
 
+/// The placement steps of a front run: those of the flow up to [`FRONT_AFTER`] (no clock tree),
+/// then the DEF of the measuring point and its global route.
+fn front_place_steps(
+    macros: MacroFlow,
+    grid: bool,
+    timing: &[&str],
+) -> Vec<(&'static str, &'static str)> {
+    let mut v = place_steps(false, false, macros, grid, timing);
+    let end = v
+        .iter()
+        .position(|(p, _)| *p == FRONT_AFTER)
+        .map_or(v.len(), |k| k + 1);
+    v.truncate(end);
+    v.push(FRONT_DEF);
+    v.push(FRONT_GRT);
+    v
+}
+
+/// The steps of a front run: the synthesis steps and [`front_place_steps`].
+pub(crate) fn front_steps(macros: MacroFlow, grid: bool, timing: &[&str]) -> Vec<&'static str> {
+    FRONT_STEPS
+        .iter()
+        .copied()
+        .chain(SYNTH_STEPS.iter().map(|(p, _)| *p))
+        .chain(
+            front_place_steps(macros, grid, timing)
+                .into_iter()
+                .map(|(p, _)| p),
+        )
+        .collect()
+}
+
 /// The steps of the flow of a run: the synthesis steps and the floorplan steps of a chip (the
 /// rtl-bench corpus), or the steps of [`steps_timed`].
 fn flow_steps(env: &Env, macros: MacroFlow) -> Vec<&'static str> {
@@ -576,6 +661,9 @@ fn flow_steps(env: &Env, macros: MacroFlow) -> Vec<&'static str> {
                     .map(|(p, _)| p),
             )
             .collect();
+    }
+    if env.o.front.measures() {
+        return front_steps(macros, env.pdn.is_some(), &env.o.timing());
     }
     steps_timed(
         env.cts.is_some(),
@@ -609,6 +697,7 @@ pub(crate) fn all_step_commands() -> Vec<(&'static str, &'static str)> {
             v.extend(place_steps(cts, route, macros, grid, &TIMING_STEPS));
         }
     }
+    v.extend([FRONT_DEF, FRONT_GRT]);
     v.extend(chip::all_steps());
     v.sort_unstable();
     v.dedup();
@@ -638,9 +727,10 @@ pub(crate) const KEPT_FLOORPLAN: &str = "floorplan.json";
 /// routed DEF so that `bench upload` carries it.
 pub(crate) const KEPT_GDS: &str = "design.gds.gz";
 /// The files of `<kept run>/out/` copied to the variant folder before `clean_kept` deletes `out/`.
-pub(crate) const KEPT_OUTPUTS: [&str; 6] = [
+pub(crate) const KEPT_OUTPUTS: [&str; 7] = [
     KEPT_NETLIST,
     KEPT_DEF,
+    KEPT_FRONT_DEF,
     KEPT_GUIDES,
     KEPT_ROUTE_MAP,
     KEPT_ROUTED_DEF,
@@ -673,6 +763,25 @@ pub(crate) fn target(kit: Kit) -> &'static str {
     }
 }
 
+pub(crate) use front_run::summary as front_summary;
+
+/// Runs the sweep of the flow of `o`: ours through [`run`].
+pub(crate) fn run_flow(root: &Path, o: &Options) -> Result<PathBuf> {
+    match o.flow {
+        Flow::Ours => run(root, o),
+        Flow::Orfs => orfs::run(root, o),
+    }
+}
+
+/// The target of a sweep of `flow` on `kit`: `sc-pnr-<kit>` for ours, `orfs-pnr-<kit>` for ORFS.
+pub(crate) fn target_for(flow: Flow, kit: Kit) -> &'static str {
+    match (flow, kit) {
+        (Flow::Ours, k) => target(k),
+        (Flow::Orfs, Kit::Sky130) => "orfs-pnr-sky130",
+        (Flow::Orfs, Kit::Asap7) => "orfs-pnr-asap7",
+    }
+}
+
 /// The options of a sweep.
 pub(crate) struct Options {
     /// The corpus of the variants.
@@ -698,6 +807,10 @@ pub(crate) struct Options {
     /// Stop after this step (`bench buffered-model` takes its checkpoints this way); the row
     /// then describes a partial flow. None: the whole flow.
     pub stop_after: Option<String>,
+    /// Whether the runs stop at the measuring point of the front (`--front`, `--min-search`).
+    pub front: FrontMode,
+    /// The flow measured.
+    pub flow: Flow,
     /// Steps whose run folder, with its checkpoint, is kept besides the last one that finished.
     pub keep_steps: Vec<String>,
     /// The clock period in ps of every variant (`--period-ps`), instead of the one of the
@@ -941,15 +1054,14 @@ fn route_row(json: &str, wall_s: f64, cpu_s: f64, max_rss_mib: u64) -> Result<Ro
     })
 }
 
-#[cfg(test)]
 impl Row {
-    /// A row of a flow that failed at `step`, with nothing measured.
-    pub(crate) fn failed_for_test(step: &str) -> Row {
+    /// A row of a run that has measured nothing yet: status `ok`, no step run.
+    pub(crate) fn blank(design_id: &str, cells_estimate: u64) -> Row {
         Row {
-            design_id: "pulp/x.y".to_owned(),
-            cells_estimate: 1,
-            status: Status::Error,
-            failed_step: Some(step.to_owned()),
+            design_id: design_id.to_owned(),
+            cells_estimate,
+            status: Status::Ok,
+            failed_step: None,
             first_error: None,
             error_code: None,
             cells: None,
@@ -970,7 +1082,19 @@ impl Row {
             log_dir: String::new(),
             clock_period_ps: None,
             period_source: None,
+            front_index: None,
         }
+    }
+}
+
+#[cfg(test)]
+impl Row {
+    /// A row of a flow that failed at `step`, with nothing measured.
+    pub(crate) fn failed_for_test(step: &str) -> Row {
+        let mut r = Row::blank("pulp/x.y", 1);
+        r.status = Status::Error;
+        r.failed_step = Some(step.to_owned());
+        r
     }
 }
 
@@ -1142,6 +1266,10 @@ pub(crate) struct Row {
     pub clock_period_ps: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub period_source: Option<String>,
+    /// The index of the front target of the run (`--front`; the folder `front<index>`). Absent:
+    /// not a front run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub front_index: Option<u8>,
 }
 
 /// One sweep of the pnr flow over the corpus.
@@ -1367,6 +1495,10 @@ pub(crate) struct FloorplanRecord {
     /// The chip floorplan of a variant of the rtl-bench corpus; none for the PULP corpus.
     #[serde(default)]
     pub chip: Option<chip::ChipRecord>,
+    /// The run stops at the measuring point of the front: no clock tree, then the DEF and its
+    /// global route.
+    #[serde(default)]
+    pub front: bool,
 }
 
 /// The memory macros of a run, kept in the floorplan record.
@@ -1425,6 +1557,7 @@ impl FloorplanRecord {
             macros: None,
             pdn: None,
             chip: None,
+            front: false,
         }
     }
 }
@@ -1496,6 +1629,8 @@ fn back_steps_with(
     }
     let steps_of_flow = if fp.chip.is_some() {
         chip::steps(fp.macros.is_some())
+    } else if fp.front {
+        front_place_steps(fp.macro_flow(), fp.pdn.is_some(), timing)
     } else {
         place_steps(
             cts.is_some(),
@@ -1613,6 +1748,8 @@ fn back_steps_with(
             "io.write_def" => {
                 let out = if path == "routed_def" {
                     "out/routed.def"
+                } else if path == FRONT_DEF.0 {
+                    "out/front.def"
                 } else {
                     "out/placed.def"
                 };
@@ -1713,7 +1850,7 @@ fn back_steps_with(
             }
             let _ = writeln!(one, "knobs = {knobs}");
         }
-        if path == "groute"
+        if (path == "groute" || path == FRONT_GRT.0)
             && let Some(r) = route.and_then(|g| g.reserve.as_ref())
         {
             let knobs = toml::Value::try_from(r.knobs())?;
@@ -1884,7 +2021,13 @@ fn failed_step(step: &str, status: Status, why: String) -> (StepRow, Failure) {
 }
 
 /// Everything a variant needs from the sweep.
+#[derive(Clone, Copy)]
 struct Env<'a> {
+    /// What the judge of a front run needs; none: the run is not a front run.
+    front: Option<&'a FrontCtx>,
+    /// A folder below the variant's folder for this run (`front<index>`); none: the variant's
+    /// folder itself.
+    tag: Option<&'a str>,
     root: &'a Path,
     exe: &'a Path,
     sc: &'a Path,
@@ -1924,6 +2067,15 @@ struct Prepared {
     macros: MacroFlow,
 }
 
+/// The folder of a run of variant `id`: the variant's folder, with the tag of the run below it.
+fn work_dir(env: &Env, id: &str) -> PathBuf {
+    let d = env.logs.join(id);
+    match env.tag {
+        Some(t) => d.join(t),
+        None => d,
+    }
+}
+
 /// Builds the flow file and the knobs of a variant, shared by both thread runs.
 ///
 /// `sdc_period_ps` is the clock period the copy of the constraint file takes, when it differs
@@ -1945,7 +2097,7 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
     if replaced {
         job.roots.push(format!("CORPUS={}", corpus.display()));
     }
-    let work = env.logs.join(&v.id);
+    let work = work_dir(env, &v.id);
     std::fs::create_dir_all(&work)?;
     let sdc = dir.join("asap7/default.sdc");
     if !sdc.is_file() {
@@ -1969,6 +2121,7 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
         env.tracks,
     );
     fp.pdn = env.pdn.cloned();
+    fp.front = env.o.front.measures();
     let mut sclibs = env.sclibs.to_vec();
     let mut black_boxes = None;
     if !v.macros.is_empty() {
@@ -2251,7 +2404,7 @@ fn run_thread(
                 }
             }
         }
-        if status == Status::Ok && *step == "groute" {
+        if status == Status::Ok && (*step == "groute" || *step == FRONT_GRT.0) {
             match timing::first_json(&log).and_then(|j| {
                 route_row(
                     j,
@@ -2535,7 +2688,7 @@ fn run_dirs(work: &Path, threads: u32, compare: bool) -> Vec<(u32, PathBuf)> {
 fn run_variant(env: &Env, v: &Variant) -> Row {
     println!("{}: run ({} cells)", v.id, v.size);
     let load_start = load_average();
-    let work = env.logs.join(&v.id);
+    let work = work_dir(env, &v.id);
     // The rtl-bench corpus takes its clocks from the constraint files of the package.
     let period = match env.o.corpus {
         Corpus::Pulp => v.period_ps(env.o.kit, env.o.period_ps),
@@ -2597,6 +2750,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
                     .into_owned(),
                 clock_period_ps: period.as_ref().map(|p| p.ps),
                 period_source: period.map(|p| p.source),
+                front_index: None,
             };
         }
         Ok(p) => p,
@@ -2702,6 +2856,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
             .into_owned(),
         clock_period_ps: period.as_ref().map(|p| p.ps),
         period_source: period.map(|p| p.source),
+        front_index: None,
     }
 }
 
@@ -2811,6 +2966,10 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             budget::BUDGETS
         );
     }
+    front_run::check_options(o)?;
+    if o.flow != Flow::Ours {
+        bail!("`run` is the flow of ours; `run_flow` dispatches the other flows");
+    }
     if o.record && o.macro_def.is_some() {
         bail!("--record does not take --macro-def: a recorded run places its own macros");
     }
@@ -2851,6 +3010,16 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let (commit, dirty) = source_state(|args| git(root, args));
     let plain_sc = crate::ref_designs::sc_binary(root)?;
     let kit = super::kit::prepare(root, o.kit, &plain_sc)?;
+    let front_ctx = if o.front.measures() {
+        let config = std::fs::read_to_string(root.join(crate::ref_synth::CONFIG))
+            .with_context(|| crate::ref_synth::CONFIG.to_owned())?;
+        if super::kit::route_kit(&config, o.kit)?.is_none() {
+            bail!("--front and --min-search route the measuring point: the kit has no routing data");
+        }
+        Some(front_run::context(o.kit, &kit.libertys)?)
+    } else {
+        None
+    };
     let tracks = super::kit::track_rules(root, o.kit)?;
     let sc = plain_sc;
     let tap = super::kit::tap_kit(
@@ -2880,7 +3049,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let target_id = target(o.kit);
+    let target_id = target_for(o.flow, o.kit);
     let sweep_id = format!("{}-{target_id}", utc_stamp(secs));
     let logs = root.join(o.corpus.logs_dir()).join(&sweep_id);
     std::fs::create_dir_all(&logs)?;
@@ -2893,6 +3062,8 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         _ => BTreeMap::new(),
     };
     let env = Env {
+        tag: None,
+        front: front_ctx.as_ref(),
         mem_cap_mib,
         equiv: &equiv,
         root,
@@ -2915,23 +3086,28 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         budgets: &budgets,
     };
     let partial = logs.join("rows.jsonl");
-    let rows = run_parallel(
-        variants.len(),
+    let items = front_run::items(&variants, o)?;
+    let done = run_parallel(
+        items.len(),
         o.jobs,
-        |i| run_variant(&env, &variants[i]),
-        |row| {
+        |i| front_run::run_item(&env, &items[i]),
+        |d| {
             use std::io::Write as _;
-            if let (Ok(line), Ok(mut f)) = (
-                serde_json::to_string(row),
-                std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&partial),
-            ) {
-                let _ = writeln!(f, "{line}");
+            for row in &d.rows {
+                if let (Ok(line), Ok(mut f)) = (
+                    serde_json::to_string(row),
+                    std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(&partial),
+                ) {
+                    let _ = writeln!(f, "{line}");
+                }
             }
         },
     );
+    let (rows, searches) = front_run::split(done);
+    let source_commit = commit.clone();
     let mut sweep = Sweep {
         schema_version: SCHEMA_VERSION,
         id: sweep_id,
@@ -2974,6 +3150,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             )?;
         }
     }
+    front_run::finish_searches(root, o, &searches, &source_commit)?;
     if o.compare {
         if let Some(r) = sweep.rows.iter().find(|r| r.status.as_str() != "ok") {
             bail!(
@@ -3966,6 +4143,8 @@ mod tests {
             extra_sets: Vec::new(),
             corpus: Corpus::Pulp,
             stop_after: None,
+            front: FrontMode::Off,
+            flow: Flow::Ours,
             keep_steps: Vec::new(),
             period_ps: None,
             macro_def: None,
@@ -4996,6 +5175,8 @@ mod tests {
             extra_sets: Vec::new(),
             corpus: Corpus::Pulp,
             stop_after: None,
+            front: FrontMode::Off,
+            flow: Flow::Ours,
             keep_steps: Vec::new(),
             period_ps: None,
             macro_def: None,
@@ -5054,6 +5235,8 @@ mod tests {
             extra_sets: Vec::new(),
             corpus: Corpus::Pulp,
             stop_after: None,
+            front: FrontMode::Off,
+            flow: Flow::Ours,
             keep_steps: Vec::new(),
             period_ps: Some(9000),
             macro_def: None,
@@ -5119,6 +5302,8 @@ mod tests {
             extra_sets: Vec::new(),
             corpus: Corpus::Pulp,
             stop_after: None,
+            front: FrontMode::Off,
+            flow: Flow::Ours,
             keep_steps: Vec::new(),
             period_ps: None,
             macro_def: None,
@@ -5127,6 +5312,8 @@ mod tests {
             summary: None,
         };
         let env = Env {
+            tag: None,
+            front: None,
             root: tmp.path(),
             exe: Path::new("/nonexistent/xtask"),
             sc: Path::new("/nonexistent/sc"),
@@ -5196,6 +5383,57 @@ mod tests {
         }
     }
 
+    /// A finished row, for the tests of the front runs.
+    pub(super) fn empty_row() -> Row {
+        sweep().rows.remove(0)
+    }
+
+    #[test]
+    fn the_front_flow_ends_with_the_measuring_point_def_and_a_global_route() {
+        let steps = front_steps(MacroFlow::None, true, &TIMING_STEPS);
+        let n = steps.len();
+        assert_eq!(
+            steps[n - 5..],
+            [
+                "repair_legal",
+                "timing_legal",
+                "legalize_new",
+                "front_def",
+                "front_grt"
+            ]
+        );
+        // No clock tree and no later repair.
+        assert!(steps.iter().all(|s| !s.starts_with("cts")
+            && !["io_latency", "timing_cts", "timing_hold", "repair_last", "def"].contains(s)));
+        assert!(steps.contains(&"timing_gp"));
+        // The same steps as text: the DEF has its own file, and the route runs on the kit grid.
+        let mut fp = FloorplanRecord::new(
+            "unithd",
+            0.6,
+            &crate::pulp::kit::IoLayers {
+                horizontal: vec!["met3".into()],
+                vertical: vec!["met2".into()],
+            },
+            &[],
+            &[],
+        );
+        fp.front = true;
+        let text = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), Some(&cts_data()), None).unwrap();
+        let t: toml::Value = toml::from_str(&text).unwrap();
+        let all = t["step"].as_array().unwrap();
+        let last = &all[all.len() - 2..];
+        assert_eq!(last[0]["path"].as_str(), Some("front_def"));
+        assert_eq!(last[0]["command"].as_str(), Some("io.write_def"));
+        assert_eq!(last[0]["params"]["out"].as_str(), Some("out/front.def"));
+        assert_eq!(last[1]["path"].as_str(), Some("front_grt"));
+        assert_eq!(last[1]["command"].as_str(), Some("route.global"));
+        // Both steps belong to the placement stage and are registered.
+        assert_eq!(stage_of("front_def"), Some("placement"));
+        assert_eq!(stage_of("front_grt"), Some("placement"));
+        assert!(all_step_commands().contains(&("front_grt", "route.global")));
+        assert!(KEPT_OUTPUTS.contains(&KEPT_FRONT_DEF));
+    }
+
     fn sweep() -> Sweep {
         Sweep {
             schema_version: SCHEMA_VERSION,
@@ -5237,6 +5475,7 @@ mod tests {
                 outputs: BTreeMap::new(),
                 clock_period_ps: Some(8000),
                 period_source: Some("v0: test".into()),
+                front_index: None,
                 route: Some(route_row(ROUTE_OUT, 4.5, 20.0, 310).unwrap()),
                 detailed: Some(detailed_row(DETAILED_OUT, 4.5, 20.0, 310).unwrap()),
                 antenna: Some(antenna_row(ANTENNA_OUT, 1.5, 6.0, 120).unwrap()),
@@ -5762,6 +6001,8 @@ mod tests {
             extra_sets: Vec::new(),
             corpus: Corpus::Pulp,
             stop_after: None,
+            front: FrontMode::Off,
+            flow: Flow::Ours,
             keep_steps: Vec::new(),
             period_ps: None,
             macro_def: None,

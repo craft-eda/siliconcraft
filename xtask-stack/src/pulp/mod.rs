@@ -11,6 +11,7 @@ pub(crate) use elaborate::{load_average, physical_cores};
 pub(crate) mod buffering;
 pub(crate) mod endpoints;
 pub(crate) mod filelist;
+pub(crate) mod front;
 pub(crate) mod kit;
 pub(crate) mod macros;
 pub(crate) mod manifest;
@@ -291,6 +292,28 @@ pub enum Action {
         /// longer ok) against the previous run to this file.
         #[arg(long, value_name = "FILE")]
         summary: Option<PathBuf>,
+        /// The flow measured: `ours` (target `sc-pnr-<kit>`) or `orfs`, ORFS from the RTL
+        /// through its CTS stage (target `orfs-pnr-<kit>`).
+        #[arg(long, value_enum, default_value_t = pnr::Flow::Ours)]
+        flow: pnr::Flow,
+        /// Run each variant once per front target of its periods (the relaxed period, two
+        /// periods spaced toward the minimum period, the minimum period and 0.9 times it), each
+        /// run to the measuring point and judged there (`front.*` in the outputs of the row).
+        /// The variant needs its minimum period (`--min-search`). sky130 only.
+        #[arg(long, conflicts_with_all = ["min_search", "front_summary", "period_ps"])]
+        front: bool,
+        /// Search the smallest period the flow meets: from the relaxed period step down by 0.9
+        /// to the first miss, then bisect to 1 %. With `--record` the result goes to
+        /// `bench/corpus/pulp-periods.toml` (`sky130_min_ps`, or `orfs_min_ps` with
+        /// `--flow orfs`); run `bench corpus manifest` and rebuild before `--front`.
+        #[arg(long, conflicts_with_all = ["front_summary", "period_ps"])]
+        min_search: bool,
+        /// Print per design the points of both flows from their newest `--front` sweeps, the
+        /// hypervolume ratio, the area at the ORFS period, the period at the ORFS area and the
+        /// minimum periods of both flows; with `--record` store each front below
+        /// `bench/results/corpus/pulp/front-<kit>/`. Runs no flow.
+        #[arg(long)]
+        front_summary: bool,
     },
     /// The thread-count check of `pnr`: runs each variant through the same flow at 1 thread and
     /// at `--threads N` and fails unless the cells, the HPWL, the SHA-256 of every step's
@@ -555,9 +578,12 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             macro_placer,
             summary,
             timing_steps,
-        } => pnr::run(
-            root,
-            &pnr::Options {
+            flow,
+            front,
+            min_search,
+            front_summary,
+        } => {
+            let options = pnr::Options {
                 corpus: *corpus,
                 variants: nightly::pnr_variants(root, variants, *nightly)?,
                 max_cells: manifest::parse_cells(max_size)?,
@@ -572,6 +598,14 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 compare: false,
                 extra_sets: set.clone(),
                 stop_after: None,
+                front: if *front {
+                    pnr::FrontMode::Front
+                } else if *min_search {
+                    pnr::FrontMode::MinSearch
+                } else {
+                    pnr::FrontMode::Off
+                },
+                flow: *flow,
                 keep_steps: Vec::new(),
                 period_ps: *period_ps,
                 macro_def: macro_def
@@ -584,9 +618,13 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 macro_placer: macro_placer.clone(),
                 timing_steps: parse_timing_steps(timing_steps, *record)?,
                 summary: summary.clone(),
-            },
-        )
-        .map(|_| ()),
+            };
+            if *front_summary {
+                pnr::front_summary(root, &options)
+            } else {
+                pnr::run_flow(root, &options).map(|_| ())
+            }
+        }
         Action::PnrDeterminism {
             variants,
             kit,
@@ -612,6 +650,8 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 compare: true,
                 extra_sets: set.clone(),
                 stop_after: None,
+                front: pnr::FrontMode::Off,
+                flow: pnr::Flow::Ours,
                 keep_steps: Vec::new(),
                 period_ps: *period_ps,
                 macro_def: None,

@@ -11097,3 +11097,311 @@ ignore = true
 [[metric]]
 key = "timing_flat.violations"
 ignore = true
+
+[[metric]]
+key = "front_grt.gcell_dbu"
+ignore = true
+
+[[metric]]
+key = "front_grt.columns"
+ignore = true
+
+[[metric]]
+key = "front_grt.rows"
+ignore = true
+
+[[metric]]
+key = "front_grt.peak_utilisation_tile.column"
+ignore = true
+
+[[metric]]
+key = "front_grt.peak_utilisation_tile.row"
+ignore = true
+
+[[metric]]
+key = "front_grt.peak_utilisation_tile.x_um"
+ignore = true
+
+[[metric]]
+key = "front_grt.peak_utilisation_tile.y_um"
+ignore = true
+
+[[metric]]
+key = "front_grt.nets_routed"
+stage = "placement"
+label = "front_grt: nets routed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "front_grt.tree_edges"
+stage = "placement"
+label = "front_grt: tree edges"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "front_grt.nets_ripped"
+stage = "placement"
+label = "front_grt: nets ripped"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "front_grt.wirelength_um"
+stage = "placement"
+label = "front_grt: wirelength"
+unit = "um"
+digits = 1
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "front_grt.grid_wirelength_um"
+stage = "placement"
+label = "front_grt: grid wirelength"
+unit = "um"
+digits = 1
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "front_grt.runs"
+stage = "placement"
+label = "front_grt: runs"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "front_grt.run_wirelength_um"
+stage = "placement"
+label = "front_grt: run wirelength"
+unit = "um"
+digits = 1
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "front_grt.vias"
+stage = "placement"
+label = "front_grt: vias"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "front_grt.demand_um"
+stage = "placement"
+label = "front_grt: demand"
+unit = "um"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "front_grt.capacity_um"
+stage = "placement"
+label = "front_grt: capacity"
+unit = "um"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "front_grt.overflow_um"
+stage = "placement"
+label = "front_grt: overflow"
+unit = "um"
+digits = 1
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "front_grt.overflow_gcell_layers"
+stage = "placement"
+label = "front_grt: overflow gcell layers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "front_grt.overflow_2d_um"
+stage = "placement"
+label = "front_grt: overflow 2d"
+unit = "um"
+digits = 1
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "front_grt.overflow_2d_gcells"
+stage = "placement"
+label = "front_grt: overflow 2d gcells"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "front_grt.peak_utilisation"
+stage = "placement"
+label = "front_grt: peak utilisation"
+unit = ""
+digits = 3
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "front_grt.kept_iteration"
+stage = "placement"
+label = "front_grt: kept iteration"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "front_grt.nets_maze"
+stage = "placement"
+label = "front_grt: nets maze"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "front_grt.layers.*.wirelength_um"
+stage = "placement"
+label = "front_grt: layer wirelength"
+unit = "um"
+digits = 1
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "front_grt.layers.*.vias"
+stage = "placement"
+label = "front_grt: layer vias"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "front_grt.layers.*.demand_um"
+stage = "placement"
+label = "front_grt: layer demand"
+unit = "um"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "front_grt.layers.*.capacity_um"
+stage = "placement"
+label = "front_grt: layer capacity"
+unit = "um"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "front_grt.layers.*.overflow_um"
+stage = "placement"
+label = "front_grt: layer overflow"
+unit = "um"
+digits = 1
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "front_grt.layers.*.overflow_gcells"
+stage = "placement"
+label = "front_grt: layer overflow gcells"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "front_grt.iterations"
+ignore = true
+
+[[metric]]
+key = "front_grt.layers"
+ignore = true
+
+[[metric]]
+key = "front_grt.top"
+ignore = true
+
+[[metric]]
+key = "front.period_ps"
+ignore = true
+
+[[metric]]
+key = "front.achieved_ps"
+stage = "placement"
+label = "front: achieved period"
+unit = "ps"
+digits = 1
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "front.area_um2"
+stage = "placement"
+label = "front: area at the measuring point"
+unit = "um2"
+digits = 0
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "front.overflow"
+stage = "placement"
+label = "front: global route overflow"
+unit = "um"
+digits = 1
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "front.clock_cells"
+stage = "placement"
+label = "front: clock network cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "front.hold_buffers"
+stage = "placement"
+label = "front: hold buffers left out of the area"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "front.paths"
+stage = "placement"
+label = "front: setup paths judged"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "front.hold_buffers_logged"
+stage = "placement"
+label = "front: hold buffers its log reports"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "front.clock_buffers_logged"
+stage = "placement"
+label = "front: clock buffers its log reports"
+unit = ""
+digits = 0
+better = "none"

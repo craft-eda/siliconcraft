@@ -1,0 +1,485 @@
+//! The corpus flow of ORFS from the RTL (`bench corpus pnr --flow orfs`): the pinned
+//! OpenROAD-flow-scripts (`ref_pnr::FullJob`) from the same RTL and the same constraint text as
+//! our flow, through floorplan, global placement, `repair_design`, detailed placement and the
+//! stage `4_1_cts`, which carries its setup repair. The stage database is exported as a DEF and
+//! judged by the judge of `front.rs`, so both flows are timed by one tool on one text.
+//!
+//! The pinned scripts give ABC no clock period: `synth_preamble.tcl` calls `abc` with `-script`
+//! `abc_speed.script` and the constraint file of the driving cell and load, and that script has
+//! no `{D}` term, so the synthesis of ORFS does not depend on the target period. The target
+//! reaches ORFS through the constraint file, which every later stage reads. The scripts are read
+//! unmodified.
+//!
+//! The DEF of the stage is kept at `<run folder>/4_1_cts.def` (the run folder is
+//! `out/corpus/pulp/<sweep>/<variant>`, with `front<index>` or `search<target>` below it for a
+//! front or a search run), for both kits.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+
+use super::front_run::{self, Done, Item, SearchDone, SearchRun, FrontCtx};
+use super::{
+    Flow, Manifest, MANIFEST, Options, Row, Status, Sweep, ThreadRun, Variant, WALL_FACTOR,
+    generate, git, load_average, machine, read, select_pnr, sha256_hex, source_state, utc_stamp,
+};
+use crate::pulp::kit::{BufferingKit, Kit};
+use crate::pulp::manifest::Period;
+use crate::pulp::results::Skipped;
+use crate::pulp::synth::StepRow;
+use crate::ref_pnr::{CTS_ODB, CTS_STAGE, FullJob, FullRun, RtlSources};
+
+/// The name of the DEF of the stage `4_1_cts` in the run folder.
+pub(crate) const STAGE_DEF: &str = "4_1_cts.def";
+
+/// The Slang options of ORFS that the package passes and ORFS sets itself.
+const ORFS_SLANG_ARGS: [&str; 2] = ["--compat=vcs", "--compat-mode"];
+
+/// The wall time limit of one ORFS stage and its memory cap, as `flow-compare` ran them.
+const STAGE_TIMEOUT_S: u64 = 7200;
+const STAGE_CAP_GIB: u64 = 32;
+
+/// The path of the DEF of the stage `4_1_cts` in a run folder.
+pub(crate) fn stage_def_path(run_folder: &Path) -> PathBuf {
+    run_folder.join(STAGE_DEF)
+}
+
+/// What the runs of ORFS share.
+struct OrfsEnv<'a> {
+    root: &'a Path,
+    o: &'a Options,
+    pkg: &'a Path,
+    logs: &'a Path,
+    orfs: &'a Path,
+    buffering: &'a BufferingKit,
+    areas: &'a crate::synth_area::LibCells,
+    ctx: Option<&'a FrontCtx>,
+}
+
+/// The folder of a run of variant `id`: the variant's folder, with the tag of the run below it.
+fn run_folder(logs: &Path, id: &str, tag: Option<&str>) -> PathBuf {
+    let d = logs.join(id);
+    match tag {
+        Some(t) => d.join(t),
+        None => d,
+    }
+}
+
+/// The step row of a finished stage of ORFS.
+fn step_row(s: &crate::ref_pnr::StageRun) -> StepRow {
+    use crate::pulp::proctree::Killed;
+    let m = &s.measured;
+    let status = match (m.killed, m.signal, m.exit_code) {
+        (Some(Killed::Timeout | Killed::CpuLimit), _, _) => Status::Timeout,
+        (Some(Killed::MemoryCap), _, _) => Status::MemoryCap,
+        (None, Some(_), _) => Status::Crash,
+        (None, None, Some(0)) => Status::Ok,
+        _ => Status::Error,
+    };
+    StepRow {
+        step: s.name.to_owned(),
+        status,
+        wall_s: super::round1(m.wall_s),
+        cpu_s: super::round1(m.cpu_s),
+        max_rss_mib: m.max_rss_kib / 1024,
+        sampled_peak_mib: m.sampled_peak_kib / 1024,
+        exit_code: m.exit_code,
+        signal: m.signal,
+        first_error: None,
+        loadavg: Some(s.load.clone()),
+        phases: Vec::new(),
+        output_bytes: None,
+    }
+}
+
+/// The job of ORFS for variant `v`: its RTL and the constraint file `sdc`, stopped at the stage
+/// `4_1_cts`.
+fn job_of(env: &OrfsEnv, v: &Variant, sdc: &Path) -> Result<FullJob> {
+    let (family, name) = v
+        .id
+        .split_once('.')
+        .context("the variant id is not design.variant")?;
+    let vdir = env.pkg.join(family).join("variants").join(name);
+    let list = crate::pulp::filelist::parse(&read(&vdir.join("filelist.f"))?, &vdir)?;
+    let mut slang_args: Vec<String> = crate::pulp::slang_args::PACKAGE_ARGS
+        .iter()
+        .filter(|s| !ORFS_SLANG_ARGS.contains(s))
+        .map(|s| (*s).to_owned())
+        .collect();
+    slang_args.extend(v.slang_args.iter().cloned());
+    Ok(FullJob {
+        kit: match env.o.kit {
+            Kit::Sky130 => crate::ref_pnr::Kit::Sky130,
+            Kit::Asap7 => crate::ref_pnr::Kit::Asap7,
+        },
+        top: v.top.clone(),
+        rtl: RtlSources {
+            files: list.sources.clone(),
+            include_dirs: list.include_dirs.clone(),
+            defines: list.defines.clone(),
+            slang_args,
+        },
+        sdc: sdc.to_path_buf(),
+        utilisation: super::FLOORPLAN_UTILISATION,
+        aspect_ratio: super::FLOORPLAN_ASPECT_RATIO,
+        core_margin_um: super::FLOORPLAN_CORE_MARGIN_UM,
+        threads: env.o.threads,
+        out: PathBuf::new(),
+        timeout_s: env.o.cpu_limit_s.unwrap_or(STAGE_TIMEOUT_S),
+        mem_cap_gib: env.o.mem_cap_mib.map_or(STAGE_CAP_GIB, |m| m.div_ceil(1024)),
+        stop_after: Some(CTS_STAGE),
+    })
+}
+
+/// One run of ORFS for `v` at `period` (none: the period of the constraint file of the
+/// package), judged when the sweep has a judge. The row says why when a stage fails.
+fn run_one(env: &OrfsEnv, v: &Variant, period: Option<&Period>, tag: Option<&str>) -> Row {
+    println!("{}: ORFS run ({} cells)", v.id, v.size);
+    let load_start = load_average();
+    let work = run_folder(env.logs, &v.id, tag);
+    let mut row = Row::blank(&env.o.corpus.design_id(&v.id), v.cells);
+    row.clock_period_ps = period.map(|p| p.ps);
+    row.period_source = period.map(|p| p.source.clone());
+    row.loadavg_start = load_start;
+    row.log_dir = work
+        .strip_prefix(env.root)
+        .unwrap_or(&work)
+        .to_string_lossy()
+        .into_owned();
+    let res = (|| -> Result<(Option<FullRun>, Option<serde_json::Value>)> {
+        std::fs::create_dir_all(&work)?;
+        let dir = v.package_dir(env.pkg)?;
+        let text = crate::pulp::timing::kit_sdc(
+            &read(&dir.join("asap7/default.sdc"))?,
+            &env.buffering.sdc_units(env.o.kit),
+            period.filter(|p| p.in_sdc).map(|p| p.ps),
+        )?;
+        let sdc = work.join(super::KEPT_SDC);
+        std::fs::write(&sdc, &text)?;
+        let mut job = job_of(env, v, &sdc)?;
+        let key = crate::ref_pnr::orfs_key(env.orfs, &job.config_text(env.root)?, &text);
+        job.out = std::path::absolute(
+            env.root
+                .join("out/orfs")
+                .join(&v.id)
+                .join(env.o.kit.id())
+                .join(&key),
+        )?;
+        std::fs::create_dir_all(&job.out)?;
+        // The constraint text of the key is the one ORFS reads.
+        let kept_sdc = job.out.join("flow.sdc");
+        std::fs::write(&kept_sdc, &text)?;
+        job.sdc = kept_sdc;
+        let run = job.run(env.root, false)?;
+        if run.failed.is_some() {
+            return Ok((Some(run), None));
+        }
+        let def = stage_def_path(&work);
+        let _ = std::fs::remove_file(&def);
+        run.run
+            .export(&run.openroad, &run.results.join(CTS_ODB), &def, "stage_cts")?;
+        let point = match (env.ctx, period) {
+            (Some(ctx), Some(p)) => {
+                let mut o = front_run::judge_value(ctx, env.areas, &work, &def, &sdc, p.ps, None)?;
+                // What its own logs say, beside what the judge found in the DEF.
+                let log = std::fs::read_to_string(run.orfs_logs.join("4_1_cts.log")).unwrap_or_default();
+                o["hold_buffers_logged"] =
+                    serde_json::json!(crate::ref_pnr::sum_counts(&log, "Inserted", "hold buffers"));
+                o["clock_buffers_logged"] =
+                    serde_json::json!(crate::ref_pnr::sum_counts(&log, "Created", "clock buffers"));
+                Some(o)
+            }
+            _ => None,
+        };
+        Ok((Some(run), point))
+    })();
+    match res {
+        Ok((run, point)) => {
+            if let Some(run) = &run {
+                let steps: Vec<StepRow> = run.stages.iter().map(step_row).collect();
+                row.runs = vec![ThreadRun {
+                    threads: env.o.threads,
+                    wall_s: super::round1(steps.iter().map(|s| s.wall_s).sum()),
+                    cpu_s: super::round1(steps.iter().map(|s| s.cpu_s).sum()),
+                    max_rss_mib: steps.iter().map(|s| s.max_rss_mib).max().unwrap_or(0),
+                    sampled_peak_mib: steps.iter().map(|s| s.sampled_peak_mib).max().unwrap_or(0),
+                    steps,
+                }];
+                row.kept_step = run.stages.last().map(|s| s.name.to_owned());
+                if let Some((stage, why)) = &run.failed {
+                    row.status = Status::Error;
+                    row.failed_step = Some((*stage).to_owned());
+                    row.first_error = Some(why.clone());
+                }
+            }
+            if let Some(p) = point {
+                row.outputs.insert("front".to_owned(), p);
+            }
+        }
+        Err(e) => {
+            row.status = Status::Error;
+            row.failed_step = Some("front_judge".to_owned());
+            row.first_error = Some(format!("{e:#}"));
+        }
+    }
+    row.loadavg_end = load_average();
+    row
+}
+
+/// One job of the sweep for ORFS.
+fn run_item(env: &OrfsEnv, item: &Item) -> Done {
+    match item {
+        Item::Plain(v) => {
+            let period = v.period_ps(env.o.kit, env.o.period_ps).ok().flatten();
+            Done {
+                rows: vec![run_one(env, v, period.as_ref(), None)],
+                search: None,
+            }
+        }
+        Item::Front(v, r) => {
+            let tag = front_run::front_tag(r.index);
+            let mut row = run_one(env, v, Some(&r.period), Some(&tag));
+            row.front_index = Some(r.index);
+            Done {
+                rows: vec![row],
+                search: None,
+            }
+        }
+        Item::Search(v, start) => {
+            let result = search(env, v, start).map_err(|e| format!("{e:#}"));
+            let (rows, result) = match result {
+                Ok(mut s) => (std::mem::take(&mut s.rows), Ok(s)),
+                Err(e) => (Vec::new(), Err(e)),
+            };
+            Done {
+                rows,
+                search: Some(SearchDone {
+                    variant: v.id.clone(),
+                    start: start.ps,
+                    result,
+                }),
+            }
+        }
+    }
+}
+
+/// The search of the minimum period of ORFS: each target is one run in `search<target>`.
+fn search(env: &OrfsEnv, v: &Variant, start: &Period) -> Result<front_run::Search> {
+    front_run::search_min(start.ps, |t| {
+        let tag = format!("search{t}");
+        let period = Period {
+            ps: t,
+            source: format!("the search of the minimum period, target {t} ps"),
+            in_sdc: true,
+        };
+        let v = front_run::at_period(v, &period);
+        let row = run_one(env, &v, Some(&period), Some(&tag));
+        let Some(point) = front_run::point_of(&row) else {
+            bail!(
+                "target {t} ps: {} at `{}`: {}",
+                row.status.as_str(),
+                row.failed_step.as_deref().unwrap_or("-"),
+                row.first_error.as_deref().unwrap_or("-")
+            );
+        };
+        Ok(SearchRun { row, point })
+    })
+}
+
+/// Runs the sweep of ORFS and returns the folder of its logs. The same options as the sweep of our
+/// flow, but no `--set`, macro option, thread-count check or timing steps.
+///
+/// # Errors
+/// A missing tool or input, or an option that has no meaning for ORFS.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the set-up, the jobs and the result file in one place, as `run`"
+)]
+pub(super) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
+    front_run::check_options(o)?;
+    if o.compare || !o.extra_sets.is_empty() || o.macro_def.is_some() || o.macro_placer.is_some() {
+        bail!(
+            "--flow orfs takes no --set, --macro-def or --macro-placer and no thread-count check"
+        );
+    }
+    if o.record && (o.cpu_limit_s.is_some() || o.period_ps.is_some()) {
+        bail!("--record does not take --cpu-limit or --period-ps");
+    }
+    if o.corpus != crate::pulp::set::Corpus::Pulp {
+        bail!("--flow orfs runs the PULP corpus");
+    }
+    let pkg = o.corpus.package()?;
+    let m = Manifest::parse(&read(&root.join(MANIFEST))?)?;
+    if generate(&pkg)? != m {
+        bail!("{MANIFEST} differs from the package; run `cargo xtask bench corpus manifest`");
+    }
+    let (run_vs, skipped): (Vec<&Variant>, Vec<Skipped>) =
+        select_pnr(&m, &o.variants, o.max_cells, &o.max_size)?;
+    let variants: Vec<Variant> = run_vs.into_iter().cloned().collect();
+    let out_dir = crate::pulp::results::output_dir_of(root, o.corpus, o.dry, o.record)?;
+    for s in &skipped {
+        println!("skip {}: {}", s.design_id, s.reason);
+    }
+    let orfs = std::env::var_os("SC_ORFS")
+        .map(PathBuf::from)
+        .context("SC_ORFS is not set (run inside `nix develop .#ref`)")?;
+    crate::reference::binary("Yosys", "SC_YOSYS", "bin/yosys")?;
+    let (commit, dirty) = source_state(|args| git(root, args));
+    let sc = crate::ref_designs::sc_binary(root)?;
+    let kit = crate::pulp::kit::prepare(root, o.kit, &sc)?;
+    let areas = crate::synth_area::liberty_files_cells(&kit.libertys)?;
+    // A plain run is judged too: its stage DEF and its point at the period of the manifest.
+    let ctx = front_run::context(o.kit, &kit.libertys)?;
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let target_id = super::target_for(Flow::Orfs, o.kit);
+    let sweep_id = format!("{}-{target_id}", utc_stamp(secs));
+    let logs = root.join(o.corpus.logs_dir()).join(&sweep_id);
+    std::fs::create_dir_all(&logs)?;
+    let env = OrfsEnv {
+        root,
+        o,
+        pkg: &pkg,
+        logs: &logs,
+        orfs: &orfs,
+        buffering: &kit.buffering,
+        areas: &areas,
+        ctx: Some(&ctx),
+    };
+    let items = front_run::items(&variants, o)?;
+    let partial = logs.join("rows.jsonl");
+    let done = super::run_parallel(
+        items.len(),
+        o.jobs,
+        |i| run_item(&env, &items[i]),
+        |d: &Done| {
+            use std::io::Write as _;
+            for row in &d.rows {
+                if let (Ok(line), Ok(mut f)) = (
+                    serde_json::to_string(row),
+                    std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(&partial),
+                ) {
+                    let _ = writeln!(f, "{line}");
+                }
+            }
+        },
+    );
+    let (rows, searches) = front_run::split(done);
+    let mut sweep = Sweep {
+        schema_version: super::SCHEMA_VERSION,
+        id: sweep_id,
+        target_id: target_id.to_owned(),
+        corpus_version: read(&pkg.join("VERSION"))?.trim().to_owned(),
+        corpus_commit: read(&pkg.join("SOURCE_COMMIT"))?.trim().to_owned(),
+        corpus_path: pkg.to_string_lossy().into_owned(),
+        siliconcraft_commit: commit.clone(),
+        siliconcraft_dirty: dirty,
+        flake_lock_sha256: sha256_hex(&std::fs::read(root.join("flake.lock")).unwrap_or_default()),
+        tool_version: format!("ORFS {}", crate::ref_pnr::orfs_version(root)),
+        library: kit.library.clone(),
+        dont_use: kit.dont_use.clone(),
+        cpu_limit_s: o.cpu_limit_s,
+        wall_limit_s: o.cpu_limit_s.map(|c| c * WALL_FACTOR),
+        mem_cap_mib: o.mem_cap_mib.unwrap_or(STAGE_CAP_GIB * 1024),
+        threads: o.threads,
+        machine: machine(),
+        rows,
+        skipped,
+        issues: BTreeMap::new(),
+    };
+    print!("\n{}", sweep.summary());
+    if let Some(dir) = out_dir {
+        sweep.carry_issues(&dir);
+        let path = sweep.write(&dir)?;
+        println!(
+            "wrote {}",
+            path.strip_prefix(root).unwrap_or(&path).display()
+        );
+    }
+    front_run::finish_searches(root, o, &searches, &commit)?;
+    Ok(logs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn job(kit: crate::ref_pnr::Kit, stop: Option<&'static str>) -> FullJob {
+        FullJob {
+            kit,
+            top: "ibex_top".into(),
+            rtl: RtlSources {
+                files: vec![],
+                include_dirs: vec![],
+                defines: vec![],
+                slang_args: vec![],
+            },
+            sdc: PathBuf::from("/x/flow.sdc"),
+            utilisation: 0.5,
+            aspect_ratio: 1.0,
+            core_margin_um: 5.0,
+            threads: 1,
+            out: PathBuf::from("/o"),
+            timeout_s: 1,
+            mem_cap_gib: 1,
+            stop_after: stop,
+        }
+    }
+
+    #[test]
+    fn stop_after_cts_ends_the_stage_list_at_4_1_cts() {
+        let j = job(crate::ref_pnr::Kit::Sky130, Some(CTS_STAGE));
+        let names: Vec<&str> = j.stages().iter().map(|s| s.name).collect();
+        assert_eq!(names.last().copied(), Some("4_1_cts"));
+        assert!(names.contains(&"3_5_place_dp"));
+        assert!(!names.contains(&"5_1_grt"));
+        assert_eq!(names.len(), 11);
+        // Without a stop every stage runs.
+        let all = job(crate::ref_pnr::Kit::Sky130, None);
+        assert_eq!(all.stages().last().map(|s| s.name), Some("6_finish"));
+    }
+
+    #[test]
+    fn the_stages_of_orfs_belong_to_the_pages_of_their_step() {
+        use crate::pulp::pnr::stage_of;
+        assert_eq!(stage_of("1_synth"), Some("synth"));
+        assert_eq!(stage_of("2_1_floorplan"), Some("placement"));
+        assert_eq!(stage_of("3_5_place_dp"), Some("placement"));
+        assert_eq!(stage_of(CTS_STAGE), Some("cts"));
+        assert_eq!(stage_of("6_finish"), Some("routing"));
+        // The steps of our flow keep theirs.
+        assert_eq!(stage_of("elaborate"), Some("synth"));
+        assert_eq!(stage_of("front_grt"), Some("placement"));
+    }
+
+    #[test]
+    fn the_4_1_cts_database_and_def_are_at_stable_paths_for_both_kits() {
+        for (kit, platform) in [
+            (crate::ref_pnr::Kit::Sky130, "sky130hd"),
+            (crate::ref_pnr::Kit::Asap7, "asap7"),
+        ] {
+            let j = job(kit, Some(CTS_STAGE));
+            assert_eq!(
+                j.results_dir().join(CTS_ODB),
+                PathBuf::from(format!("/o/results/{platform}/ibex_top/base/4_1_cts.odb"))
+            );
+        }
+        // The DEF is in the run folder of the variant, below `front<index>` for a front run.
+        let logs = Path::new("/r/out/corpus/pulp/20261117T000000Z-orfs-pnr-sky130");
+        assert_eq!(
+            stage_def_path(&run_folder(logs, "ibex.minimal", None)),
+            logs.join("ibex.minimal/4_1_cts.def")
+        );
+        assert_eq!(
+            stage_def_path(&run_folder(logs, "ibex.minimal", Some("front2"))),
+            logs.join("ibex.minimal/front2/4_1_cts.def")
+        );
+        assert_eq!(STAGE_DEF, "4_1_cts.def");
+    }
+
+}

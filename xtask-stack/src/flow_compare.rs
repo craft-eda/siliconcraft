@@ -1595,6 +1595,8 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             compare: false,
             extra_sets: Vec::new(),
             stop_after: None,
+            front: pnr::FrontMode::Off,
+            flow: pnr::Flow::Ours,
             keep_steps: o.keep_steps.clone(),
             period_ps: None,
             macro_def: None,
@@ -1745,6 +1747,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         out: PathBuf::new(),
         timeout_s: o.timeout_s.unwrap_or(DEFAULT_STAGE_TIMEOUT_S),
         mem_cap_gib: o.mem_cap_gib.unwrap_or(DEFAULT_STAGE_CAP_GIB),
+        stop_after: None,
     };
     let key = orfs_key(&orfs, &job.config_text(root)?, &sdc_text);
     job.out = std::path::absolute(

@@ -1,0 +1,784 @@
+//! The runs of `bench corpus pnr --front` and `--min-search`: one run per front target (or per
+//! step of the search), each to the measuring point (`front_def` and `front_grt`, see
+//! `pnr::front_steps`), judged by `front::Judge`.
+//!
+//! The runs of a variant keep their folders `front<index>` (a search: `search<target>`) below
+//! the variant's folder, never `t<threads>`, which are the thread folders of a flow run.
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+use anyhow::{Context, Result, bail};
+
+use super::super::front::{self, FrontPoint};
+use super::super::manifest::{FrontTarget, Period, Variant, front_targets_complete};
+use super::{Env, FrontMode, KEPT_FRONT_DEF, KEPT_SDC, Options, Row, Status, read, work_dir};
+use crate::pulp::kit::Kit;
+
+/// What the judge of a front run needs.
+pub(super) struct FrontCtx {
+    pub judge: front::Judge,
+    /// The cells of the libraries that have an output pin.
+    pub outputs: BTreeSet<String>,
+}
+
+/// One run of a front: a variant at one of its targets.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct FrontRun {
+    pub variant: String,
+    pub index: u8,
+    pub period: Period,
+    /// The folder of the run below the sweep folder: `<design>/front<index>`.
+    pub dir: PathBuf,
+}
+
+/// The tag of the folder of run `index`.
+pub(super) fn front_tag(index: u8) -> String {
+    format!("front{index}")
+}
+
+/// Refuses the combinations that have no meaning for a front or a search.
+///
+/// # Errors
+/// `--front` or `--min-search` with `--period-ps` (the periods are the targets), with
+/// `--compare`, on another kit than sky130 or with another corpus.
+pub(super) fn check_options(o: &Options) -> Result<()> {
+    if !o.front.measures() {
+        return Ok(());
+    }
+    if o.period_ps.is_some() {
+        bail!("--front and --min-search take their periods from the table of the variant: --period-ps is refused");
+    }
+    if o.compare {
+        bail!("--front and --min-search do not combine with the thread-count check");
+    }
+    if o.kit != Kit::Sky130 {
+        bail!("--front and --min-search run on sky130: the periods of the table are sky130 periods");
+    }
+    if o.corpus != super::Corpus::Pulp {
+        bail!("--front and --min-search run on the PULP corpus");
+    }
+    if o.stop_after.is_some() {
+        bail!("--front and --min-search stop at the measuring point themselves");
+    }
+    Ok(())
+}
+
+/// The runs of the front of `variants` on `kit`: one per target, all of a variant after one
+/// another by index.
+///
+/// # Errors
+/// An option that does not combine with a front, or a variant without its periods (no minimum
+/// period: run `--min-search` first).
+pub(crate) fn front_runs(
+    variants: &[Variant],
+    kit: Kit,
+    o: &Options,
+) -> Result<Vec<FrontRun>> {
+    check_options(o)?;
+    let mut out = Vec::new();
+    for v in variants {
+        front_targets_complete(v, kit)?;
+        for FrontTarget { index, period } in crate::pulp::manifest::front_targets(v, kit)? {
+            out.push(FrontRun {
+                variant: v.id.clone(),
+                index,
+                period,
+                dir: PathBuf::from(&v.id).join(front_tag(index)),
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// `v` with the sky130 period of `period` (the clock period every later function reads).
+pub(super) fn at_period(v: &Variant, period: &Period) -> Variant {
+    let mut v = v.clone();
+    v.sky130_period_ps = Some(period.ps);
+    v.sky130_period_source = Some(period.source.clone());
+    v
+}
+
+/// The front point a judged row carries (`outputs.front`), if it has one.
+pub(crate) fn point_of(row: &Row) -> Option<FrontPoint> {
+    let f = row.outputs.get("front")?;
+    Some(FrontPoint {
+        period_ps: f.get("period_ps")?.as_u64()?,
+        achieved_ps: f.get("achieved_ps").and_then(serde_json::Value::as_f64),
+        area_um2: f.get("area_um2")?.as_f64()?,
+        overflow: f.get("overflow").and_then(serde_json::Value::as_f64),
+    })
+}
+
+/// Judges `def` under `sdc` at the target `period_ps` and gives the `front` output of a row:
+/// the target, the achieved period (absent, with a note, when no endpoint is constrained), the
+/// area without the clock-network cells and the hold buffers, their counts and the number of
+/// paths read. Both flows are judged by this one function.
+///
+/// # Errors
+/// The tool fails or its report or the DEF cannot be read.
+pub(super) fn judge_value(
+    ctx: &FrontCtx,
+    areas: &crate::synth_area::LibCells,
+    work: &std::path::Path,
+    def: &std::path::Path,
+    sdc: &std::path::Path,
+    period_ps: u64,
+    overflow: Option<f64>,
+) -> Result<serde_json::Value> {
+    let work = std::path::absolute(work)?;
+    let (def, sdc) = (std::path::absolute(def)?, std::path::absolute(sdc)?);
+    let judged = ctx.judge.run(&work, &def, &sdc, areas)?;
+    let insts = front::def_instances(&read(&def)?, areas, &ctx.outputs)?;
+    let excluded: BTreeSet<String> = judged
+        .clock_cells
+        .iter()
+        .chain(&judged.hold_buffers)
+        .cloned()
+        .collect();
+    #[allow(clippy::cast_precision_loss, reason = "a period in ps")]
+    let achieved = front::achieved_period_ps(period_ps as f64, &judged.paths);
+    let mut o = serde_json::json!({
+        "period_ps": period_ps,
+        "area_um2": front::front_area_um2(&insts, &excluded),
+        "clock_cells": judged.clock_cells.len(),
+        "hold_buffers": judged.hold_buffers.len(),
+        "paths": judged.paths.len(),
+    });
+    match achieved {
+        Some(x) => o["achieved_ps"] = serde_json::json!(x),
+        None => {
+            o["note"] =
+                serde_json::json!("no constrained endpoint: the achieved period is absent");
+        }
+    }
+    if let Some(x) = overflow {
+        o["overflow"] = serde_json::json!(x);
+    }
+    Ok(o)
+}
+
+/// Judges the measuring-point DEF of a finished run of `v` at `period_ps` and puts the point in
+/// `row.outputs["front"]`. A row that did not finish keeps its failure and gets no point; a DEF
+/// that cannot be judged fails the row at the step `front_judge`, with the reason.
+pub(super) fn judge_row(env: &Env, v: &Variant, row: &mut Row, period_ps: u64) {
+    let (Some(ctx), true) = (env.front, row.status == Status::Ok) else {
+        return;
+    };
+    let work = work_dir(env, &v.id);
+    let res = judge_value(
+        ctx,
+        env.areas,
+        &work,
+        &work.join(KEPT_FRONT_DEF),
+        &work.join(KEPT_SDC),
+        period_ps,
+        row.route.as_ref().map(|r| r.overflow_um),
+    );
+    match res {
+        Ok(o) => {
+            row.outputs.insert("front".to_owned(), o);
+        }
+        Err(e) => {
+            row.status = Status::Error;
+            row.failed_step = Some("front_judge".to_owned());
+            row.first_error = Some(format!("{e:#}"));
+        }
+    }
+}
+
+/// One run of a search: its row and the point it judged.
+pub(super) struct SearchRun {
+    pub row: Row,
+    pub point: FrontPoint,
+}
+
+/// A finished search of the minimum period of one variant.
+pub(crate) struct Search {
+    pub rows: Vec<Row>,
+    /// `(target ps, met)` in run order.
+    pub history: Vec<(u64, bool)>,
+    pub points: Vec<FrontPoint>,
+}
+
+impl Search {
+    /// The minimum period: the smallest target met.
+    pub(crate) fn min(&self) -> Option<u64> {
+        front::min_met(&self.history)
+    }
+
+    /// The text of the search: each run, the minimum and the non-monotone pairs.
+    pub(crate) fn report(&self, variant: &str) -> String {
+        use std::fmt::Write as _;
+        let mut s = format!("{variant}: search of the minimum period\n");
+        for (p, (t, met)) in self.points.iter().zip(&self.history) {
+            let _ = writeln!(
+                s,
+                "  target {t} ps: {} (achieved {} ps, area {:.1} um2)",
+                if *met { "met" } else { "missed" },
+                p.achieved_ps.map_or("-".to_owned(), |x| format!("{x:.1}")),
+                p.area_um2
+            );
+        }
+        for (m, x) in front::non_monotone(&self.history) {
+            let _ = writeln!(
+                s,
+                "  non-monotone: {m} ps was met and {x} ps was missed (both runs are kept)"
+            );
+        }
+        let _ = match self.min() {
+            Some(m) => writeln!(s, "  minimum period: {m} ps"),
+            None => writeln!(s, "  minimum period: none met"),
+        };
+        s
+    }
+}
+
+/// Searches the minimum period: runs `run(target)` from `start`, stepping and bisecting by
+/// [`front::next_search_target`], and stops when it says so or a target repeats.
+///
+/// # Errors
+/// A run that gives no point (the flow failed before the measuring point, or no endpoint is
+/// constrained): the search stops with the reason; a target is never guessed.
+pub(super) fn search_min(
+    start: u64,
+    mut run: impl FnMut(u64) -> Result<SearchRun>,
+) -> Result<Search> {
+    let mut s = Search {
+        rows: Vec::new(),
+        history: Vec::new(),
+        points: Vec::new(),
+    };
+    let mut target = start;
+    loop {
+        let r = run(target)?;
+        let x = r.point.achieved_ps.with_context(|| {
+            format!("target {target} ps: no constrained endpoint, the minimum period is undefined")
+        })?;
+        #[allow(clippy::cast_precision_loss, reason = "a period in ps")]
+        let met = x <= target as f64 + 1e-6;
+        s.history.push((target, met));
+        s.points.push(r.point);
+        s.rows.push(r.row);
+        match front::next_search_target(&s.history) {
+            Some(t) if !s.history.iter().any(|h| h.0 == t) => target = t,
+            _ => return Ok(s),
+        }
+    }
+}
+
+/// The source text of a minimum period: when, what and how it was found.
+pub(super) fn search_source(commit: &str, stamp: &str, start: u64, s: &Search, flow: &str) -> String {
+    let runs: Vec<String> = s
+        .history
+        .iter()
+        .map(|(t, m)| format!("{t}{}", if *m { "+" } else { "-" }))
+        .collect();
+    format!(
+        "{stamp}, {commit}: smallest met target of the {flow} search from {start} ps (runs {}; + met, - missed), the judge reads our SDC at each target with ideal clocks",
+        runs.join(" ")
+    )
+}
+
+/// Runs one search of the variant `v` of our flow: each target is one run to the measuring
+/// point in the folder `search<target>`.
+pub(super) fn search_ours(env: &Env, v: &Variant, start: &Period) -> Result<Search> {
+    search_min(start.ps, |t| {
+        let tag = format!("search{t}");
+        let e = Env {
+            tag: Some(&tag),
+            ..*env
+        };
+        let period = Period {
+            ps: t,
+            source: format!("the search of the minimum period, target {t} ps"),
+            in_sdc: true,
+        };
+        let v = at_period(v, &period);
+        let mut row = super::run_variant(&e, &v);
+        judge_row(&e, &v, &mut row, t);
+        let Some(point) = point_of(&row) else {
+            bail!(
+                "target {t} ps: {} at the step `{}`: {}",
+                row.status.as_str(),
+                row.failed_step.as_deref().unwrap_or("-"),
+                row.first_error.as_deref().unwrap_or("-")
+            );
+        };
+        Ok(SearchRun { row, point })
+    })
+}
+
+/// What one job of a sweep runs.
+pub(super) enum Item {
+    /// A variant at its manifest period, the whole flow.
+    Plain(Variant),
+    /// A variant at one front target.
+    Front(Variant, FrontRun),
+    /// The search of the minimum period of a variant, from its relaxed period.
+    Search(Variant, Period),
+}
+
+/// What one job of a sweep gave.
+pub(super) struct Done {
+    pub rows: Vec<Row>,
+    pub search: Option<SearchDone>,
+}
+
+/// A search of one variant, or the reason it stopped.
+pub(crate) struct SearchDone {
+    pub variant: String,
+    pub start: u64,
+    pub result: std::result::Result<Search, String>,
+}
+
+/// The jobs of a sweep of `variants`.
+///
+/// # Errors
+/// A front without its periods, or a search of a variant without its relaxed period.
+pub(super) fn items(variants: &[Variant], o: &Options) -> Result<Vec<Item>> {
+    match o.front {
+        FrontMode::Off => Ok(variants.iter().cloned().map(Item::Plain).collect()),
+        FrontMode::Front => Ok(front_runs(variants, o.kit, o)?
+            .into_iter()
+            .filter_map(|r| {
+                let v = variants.iter().find(|v| v.id == r.variant)?;
+                Some(Item::Front(at_period(v, &r.period), r))
+            })
+            .collect()),
+        FrontMode::MinSearch => variants
+            .iter()
+            .map(|v| {
+                let start = v
+                    .period_ps(o.kit, None)?
+                    .with_context(|| format!("{} has no relaxed period", v.id))?;
+                Ok(Item::Search(v.clone(), start))
+            })
+            .collect(),
+    }
+}
+
+/// Runs one job of a sweep.
+pub(super) fn run_item(env: &Env, item: &Item) -> Done {
+    match item {
+        Item::Plain(v) => Done {
+            rows: vec![super::run_variant(env, v)],
+            search: None,
+        },
+        Item::Front(v, r) => {
+            let tag = front_tag(r.index);
+            let e = Env {
+                tag: Some(&tag),
+                ..*env
+            };
+            let mut row = super::run_variant(&e, v);
+            row.front_index = Some(r.index);
+            judge_row(&e, v, &mut row, r.period.ps);
+            Done {
+                rows: vec![row],
+                search: None,
+            }
+        }
+        Item::Search(v, start) => {
+            let result = search_ours(env, v, start).map_err(|e| format!("{e:#}"));
+            let (rows, result) = match result {
+                Ok(mut s) => (std::mem::take(&mut s.rows), Ok(s)),
+                Err(e) => (Vec::new(), Err(e)),
+            };
+            Done {
+                rows,
+                search: Some(SearchDone {
+                    variant: v.id.clone(),
+                    start: start.ps,
+                    result,
+                }),
+            }
+        }
+    }
+}
+
+/// The rows of the jobs, in job order, and their searches.
+pub(super) fn split(done: Vec<Done>) -> (Vec<Row>, Vec<SearchDone>) {
+    let mut rows = Vec::new();
+    let mut searches = Vec::new();
+    for d in done {
+        rows.extend(d.rows);
+        searches.extend(d.search);
+    }
+    (rows, searches)
+}
+
+/// The judge of a front run: `OpenROAD` and the files of the kit.
+///
+/// # Errors
+/// `SC_ORFS` or `SC_OPENROAD` is not set (run inside `nix develop .#ref`), or a Liberty file does
+/// not read.
+pub(super) fn context(kit: Kit, libertys: &[PathBuf]) -> Result<FrontCtx> {
+    let openroad = crate::reference::binary("OpenROAD", "SC_OPENROAD", "bin/openroad")?;
+    let orfs = std::env::var_os("SC_ORFS")
+        .map(PathBuf::from)
+        .context("SC_ORFS is not set (run inside `nix develop .#ref`)")?;
+    let (platform, lefs) = crate::place_eval::platform_files(kit);
+    let pdir = orfs.join("flow/platforms").join(platform);
+    Ok(FrontCtx {
+        judge: front::Judge {
+            openroad,
+            files: crate::cts_compare::OrFiles {
+                lefs: lefs.iter().map(|l| pdir.join(l)).collect(),
+                libertys: libertys.to_vec(),
+                set_rc: pdir.join("setRC.tcl"),
+                time_unit_ns: kit.time_unit_ns(),
+            },
+        },
+        outputs: front::liberty_files_outputs(libertys)?,
+    })
+}
+
+/// The periods table, relative to the workspace root.
+const PERIODS: &str = "bench/corpus/pulp-periods.toml";
+
+/// Prints the searches and, with `--record`, writes their minimum periods into the periods
+/// table (`sky130_min_ps` for our flow, `orfs_min_ps` for ORFS), each with its source. The
+/// manifest (`bench corpus manifest`) takes them from there.
+///
+/// # Errors
+/// A search that stopped without a result.
+pub(super) fn finish_searches(
+    root: &std::path::Path,
+    o: &Options,
+    searches: &[SearchDone],
+    commit: &str,
+) -> Result<()> {
+    if searches.is_empty() {
+        return Ok(());
+    }
+    let key = if o.flow == super::Flow::Orfs {
+        "orfs_min_ps"
+    } else {
+        "sky130_min_ps"
+    };
+    let stamp = {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        super::utc_stamp(secs)
+    };
+    let mut table = std::fs::read_to_string(root.join(PERIODS))
+        .with_context(|| format!("cannot read {PERIODS}"))?;
+    let mut failed = Vec::new();
+    for d in searches {
+        match &d.result {
+            Ok(s) => {
+                print!("{}", s.report(&d.variant));
+                if let Some(min) = s.min() {
+                    let flow = if o.flow == super::Flow::Orfs { "ORFS" } else { "our-flow" };
+                    let src = search_source(commit, &stamp, d.start, s, flow);
+                    table = front::set_min_period(&table, &d.variant, key, min, &src)?;
+                } else {
+                    failed.push(format!("{}: no target was met", d.variant));
+                }
+            }
+            Err(e) => failed.push(format!("{}: {e}", d.variant)),
+        }
+    }
+    if o.record && failed.is_empty() {
+        std::fs::write(root.join(PERIODS), table)?;
+        println!("wrote the minimum periods to {PERIODS}; run `cargo xtask bench corpus manifest` and rebuild before `--front`");
+    } else if !o.record {
+        println!("not recorded: the minimum periods are written to {PERIODS} with --record");
+    }
+    if !failed.is_empty() {
+        bail!("the search failed: {}", failed.join("; "));
+    }
+    Ok(())
+}
+
+/// The newest result file of `target` below `dir`.
+fn newest(dir: &std::path::Path, target: &str) -> Option<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir.join(target))
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect();
+    files.sort();
+    files.pop()
+}
+
+/// The front points of the newest sweep of `target`, by design, in index order. The folder of
+/// the recorded results is read first, then the scratch folder.
+fn newest_points(
+    root: &std::path::Path,
+    o: &Options,
+    target: &str,
+) -> Result<(String, std::collections::BTreeMap<String, Vec<(u8, FrontPoint)>>)> {
+    let file = [o.corpus.results_dir(), o.corpus.scratch_dir()]
+        .iter()
+        .find_map(|d| newest(&root.join(d), target))
+        .with_context(|| format!("no result file of {target}: run `bench corpus pnr --front` first"))?;
+    let sweep = super::Sweep::parse(&read(&file)?)
+        .with_context(|| format!("reading {}", file.display()))?;
+    let mut out: std::collections::BTreeMap<String, Vec<(u8, FrontPoint)>> =
+        std::collections::BTreeMap::new();
+    for r in &sweep.rows {
+        let (Some(i), Some(p)) = (r.front_index, point_of(r)) else {
+            continue;
+        };
+        out.entry(r.design_id.trim_start_matches("pulp/").to_owned())
+            .or_default()
+            .push((i, p));
+    }
+    for v in out.values_mut() {
+        v.sort_by_key(|x| x.0);
+    }
+    Ok((sweep.id, out))
+}
+
+/// `--front-summary`: per design, the points of both flows from their newest sweeps, the
+/// hypervolume ratio, the area at the ORFS period, the period at the ORFS area and the minimum
+/// periods of both flows from the stored searches. With `--record` each front is stored as
+/// `bench/results/corpus/pulp/front-<kit>/<stamp>-<design>.json`.
+///
+/// # Errors
+/// A design with a missing point on either side, or no sweep of a flow.
+pub(crate) fn summary(root: &std::path::Path, o: &Options) -> Result<()> {
+    let kit = o.kit.id();
+    let (_, ours) = newest_points(root, o, super::target_for(super::Flow::Ours, o.kit))?;
+    let (_, orfs) = newest_points(root, o, super::target_for(super::Flow::Orfs, o.kit))?;
+    let periods = crate::pulp::manifest::Periods::builtin()?;
+    let (commit, _) = super::source_state(|a| super::git(root, a));
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let stamp = super::utc_stamp(secs);
+    if o.record {
+        crate::benchmarks::require_recordable(root)?;
+    }
+    let mut failed = Vec::new();
+    for (design, a) in &ours {
+        let Some(b) = orfs.get(design) else {
+            failed.push(format!("{design}: no ORFS front"));
+            continue;
+        };
+        let entry = periods.period.iter().find(|e| &e.variant == design);
+        let Some(relaxed) = entry.map(|e| e.sky130_period_ps) else {
+            failed.push(format!("{design}: no period in the periods table"));
+            continue;
+        };
+        let pts = |v: &Vec<(u8, FrontPoint)>| v.iter().map(|x| x.1.clone()).collect::<Vec<_>>();
+        match front::StoredFront::new(design, kit, &commit, relaxed, pts(a), pts(b)) {
+            Ok(f) => {
+                print!(
+                    "{}",
+                    f.summary(entry.and_then(|e| e.sky130_min_ps), entry.and_then(|e| e.orfs_min_ps))
+                );
+                if o.record {
+                    let dir = root
+                        .join(o.corpus.results_dir())
+                        .join(format!("{}{kit}", front::STORE_PREFIX));
+                    std::fs::create_dir_all(&dir)?;
+                    let path = dir.join(f.file_name(&stamp));
+                    std::fs::write(&path, serde_json::to_string_pretty(&f)? + "\n")?;
+                    println!("wrote {}", path.strip_prefix(root).unwrap_or(&path).display());
+                }
+            }
+            Err(e) => failed.push(format!("{e:#}")),
+        }
+    }
+    if !failed.is_empty() {
+        bail!("{}", failed.join("\n"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pulp::manifest::Variant;
+    use crate::pulp::pnr::{Flow, Options};
+    use crate::pulp::set::Corpus;
+
+    pub(super) fn options(front: FrontMode) -> Options {
+        Options {
+            corpus: Corpus::Pulp,
+            variants: vec![],
+            max_cells: 0,
+            max_size: String::new(),
+            cpu_limit_s: None,
+            mem_cap_mib: None,
+            jobs: 1,
+            dry: true,
+            record: false,
+            kit: Kit::Sky130,
+            threads: 1,
+            compare: false,
+            extra_sets: Vec::new(),
+            stop_after: None,
+            front,
+            flow: Flow::Ours,
+            keep_steps: Vec::new(),
+            period_ps: None,
+            macro_def: None,
+            macro_placer: None,
+            timing_steps: Vec::new(),
+            summary: None,
+        }
+    }
+
+    pub(super) fn variant(id: &str, relaxed: u64, min: Option<u64>) -> Variant {
+        Variant {
+            id: id.into(),
+            base: None,
+            design: "D".into(),
+            description: "d".into(),
+            top: "t".into(),
+            size: "20k".into(),
+            cells: 20_000,
+            period: "1.0 ns".into(),
+            asap7_period_ps: Some(1000),
+            sky130_period_ps: Some(relaxed),
+            sky130_period_source: Some("v0: test".into()),
+            sky130_min_ps: min,
+            sky130_min_source: min.map(|_| "search".to_owned()),
+            technologies: vec!["asap7".into()],
+            slang_args: vec![],
+            macros: vec![],
+            targets: vec!["pnr".into()],
+        }
+    }
+
+    #[test]
+    fn front_runs_one_run_per_target_with_its_index_and_folder() {
+        let o = options(FrontMode::Front);
+        let runs = front_runs(&[variant("a.x", 13000, Some(10000))], Kit::Sky130, &o).unwrap();
+        let ps: Vec<u64> = runs.iter().map(|r| r.period.ps).collect();
+        assert_eq!(ps, [13000, 12000, 11000, 10000, 9000]);
+        let idx: Vec<u8> = runs.iter().map(|r| r.index).collect();
+        assert_eq!(idx, [0, 1, 2, 3, 4]);
+        let dirs: Vec<String> = runs.iter().map(|r| r.dir.display().to_string()).collect();
+        assert_eq!(
+            dirs,
+            [
+                "a.x/front0",
+                "a.x/front1",
+                "a.x/front2",
+                "a.x/front3",
+                "a.x/front4"
+            ]
+        );
+        // Never a thread folder.
+        assert!(dirs.iter().all(|d| !d.contains("/t")));
+        // A variant without a minimum period has no front.
+        let e = front_runs(&[variant("a.x", 13000, None)], Kit::Sky130, &o)
+            .unwrap_err()
+            .to_string();
+        assert!(e.starts_with("a.x has no sky130_min_ps"), "{e}");
+    }
+
+    #[test]
+    fn front_with_period_ps_is_refused() {
+        let mut o = options(FrontMode::Front);
+        o.period_ps = Some(9000);
+        let e = front_runs(&[variant("a.x", 13000, Some(10000))], Kit::Sky130, &o)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("--period-ps is refused"), "{e}");
+        o.front = FrontMode::MinSearch;
+        assert!(check_options(&o).is_err());
+        o.front = FrontMode::Off;
+        assert!(check_options(&o).is_ok());
+    }
+
+    #[test]
+    fn front_is_allowed_with_record() {
+        let mut o = options(FrontMode::Front);
+        o.record = true;
+        o.dry = false;
+        assert_eq!(
+            front_runs(&[variant("a.x", 13000, Some(10000))], Kit::Sky130, &o)
+                .unwrap()
+                .len(),
+            5
+        );
+    }
+
+    fn fake(
+        v: &Variant,
+        t: u64,
+        meets_from: u64,
+    ) -> Result<SearchRun> {
+        let _ = v;
+        // A flow that meets every target from `meets_from` on and misses the ones below.
+        #[allow(clippy::cast_precision_loss, reason = "test periods")]
+        let achieved = if t >= meets_from {
+            t as f64 - 50.0
+        } else {
+            t as f64 + 200.0
+        };
+        Ok(SearchRun {
+            row: crate::pulp::pnr::tests::empty_row(),
+            point: FrontPoint {
+                period_ps: t,
+                achieved_ps: Some(achieved),
+                area_um2: 1.0,
+                overflow: Some(0.0),
+            },
+        })
+    }
+
+    #[test]
+    fn the_min_period_search_runs_until_the_step_function_says_done() {
+        let v = variant("a.x", 13000, None);
+        let mut seen = Vec::new();
+        let s = search_min(13000, |t| {
+            seen.push(t);
+            fake(&v, t, 10600)
+        })
+        .unwrap();
+        assert_eq!(seen, [13000, 11700, 10530, 11115, 10822, 10676, 10603]);
+        assert_eq!(s.min(), Some(10603));
+        assert_eq!(s.rows.len(), 7);
+        let text = s.report("a.x");
+        assert!(text.contains("target 10530 ps: missed"), "{text}");
+        assert!(text.contains("minimum period: 10603 ps"), "{text}");
+        // A search from a missed relaxed period goes upward.
+        let s = search_min(9000, |t| fake(&v, t, 10000)).unwrap();
+        assert_eq!(s.history[0], (9000, false));
+        assert!(s.min().is_some_and(|m| m >= 10000));
+        // A flow that never meets a target stops at the cap, with no minimum.
+        let s = search_min(9000, |t| fake(&v, t, u64::MAX)).unwrap();
+        assert_eq!(s.min(), None);
+        assert_eq!(s.history.len(), front::MAX_SEARCH_RUNS);
+    }
+
+    #[test]
+    fn a_search_run_without_a_period_stops_the_search() {
+        let e = search_min(13000, |t| {
+            Ok(SearchRun {
+                row: crate::pulp::pnr::tests::empty_row(),
+                point: FrontPoint {
+                    period_ps: t,
+                    achieved_ps: None,
+                    area_um2: 1.0,
+                    overflow: None,
+                },
+            })
+        })
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_default();
+        assert!(e.contains("no constrained endpoint"), "{e}");
+    }
+
+    #[test]
+    fn the_search_source_names_the_runs() {
+        let s = Search {
+            rows: vec![],
+            history: vec![(13000, true), (11700, false)],
+            points: vec![],
+        };
+        let t = search_source("abc", "2026-11-17", 13000, &s, "ours");
+        assert!(t.contains("13000+ 11700-"), "{t}");
+        assert!(!t.contains('"'));
+    }
+}
