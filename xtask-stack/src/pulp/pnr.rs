@@ -3735,14 +3735,9 @@ mod tests {
             t.contains(r#"kind = "ring""#) && t.contains("[[step]]"),
             "{t}"
         );
-        // With macros the grid check reports (no pattern connects the macro pins yet).
         let checks = t.matches(r#"require = "clean""#).count();
-        assert_eq!(checks, 2, "place_pads and pin_check: {t}");
-        assert_eq!(
-            t.matches(r#"require = "report""#).count(),
-            1,
-            "pdn_check: {t}"
-        );
+        assert_eq!(checks, 3, "place_pads, pdn_check and pin_check: {t}");
+        assert!(t.contains(r#"kind = "macro_pins""#), "{t}");
         // Without macros the macro steps are left out.
         fp.macros = None;
         let t = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), None, None).unwrap();

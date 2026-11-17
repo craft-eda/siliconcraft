@@ -13,6 +13,8 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use sc_api::knob::{KnobValues, Knobs as _};
+use sc_app::PdnKnobs;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -191,14 +193,8 @@ pub(super) fn params(
         }
         (_, "floorplan.pin_rules") => json!({"file": c.pin_rules}),
         (_, "floorplan.place_pads" | "floorplan.pin_check") => json!({"require": "clean"}),
-        (_, "floorplan.pdn_plan") => grid_plan(c),
-        // The grid of a chip with macros has no connection to the macro pins (no pattern builds
-        // it yet): the strap ends that touch a pin of the other net and the crossings that
-        // overlap too little for a via beside a macro are reported, not refused, as for the
-        // PULP variants with macros.
-        (_, "floorplan.pdn_check") => json!({
-            "require": if fp.macros.is_some() { "report" } else { "clean" }
-        }),
+        (_, "floorplan.pdn_plan") => grid_plan(c, fp.macros.is_some())?,
+        (_, "floorplan.pdn_check") => json!({"require": "clean"}),
         (_, "floorplan.tapcells") => tap.params(),
         (_, "floorplan.supply_nets") => json!({
             "nets": fp.pdn.as_ref().map(|k| k.supply_nets.clone())
@@ -218,34 +214,53 @@ pub(super) fn params(
     }))
 }
 
-/// The plan of the grid of a chip: the default sky130 plan (follow pins on `met1`, straps on `met4`
-/// and `met5` at the knob defaults of the reference flow), the core ring on `met4` and `met5`,
-/// and the straps from the core supply pads to the ring. The strategies come in the order that
-/// lets the straps of the grid run to the ring and the pad straps land on it.
-fn grid_plan(c: &ChipRecord) -> Value {
-    let (pv, ph) = ([27.14, 13.57], [27.2, 13.6]);
-    json!({
-        "patterns": [
-            {"name": "rails", "kind": "rails", "layer": "met1"},
-            {"name": "straps_v", "kind": "straps", "layer": "met4", "direction": "vertical",
-             "width_um": 1.6, "spacing_um": pv[0] / 2.0 - 1.6, "pitch_um": pv[0], "offset_um": pv[1]},
-            {"name": "straps_h", "kind": "straps", "layer": "met5", "direction": "horizontal",
-             "width_um": 1.6, "spacing_um": ph[0] / 2.0 - 1.6, "pitch_um": ph[0], "offset_um": ph[1]},
-            {"name": "core_ring", "kind": "ring",
-             "layers": {"horizontal": "met5", "vertical": "met4"},
-             "widths_um": {"horizontal": c.ring_width_um, "vertical": c.ring_width_um},
-             "spacing_um": c.ring_spacing_um, "offset_um": c.ring_offset_um},
-            {"name": "pad_straps", "kind": "pad_straps", "layer": c.pad_strap_layer,
-             "width_um": c.pad_strap_width_um},
-        ],
-        "strategies": [
-            {"name": "rails", "pattern": "rails"},
-            {"name": "core_ring", "pattern": "core_ring"},
-            {"name": "straps_v", "pattern": "straps_v"},
-            {"name": "straps_h", "pattern": "straps_h"},
-            {"name": "pad_straps", "pattern": "pad_straps"},
-        ],
-    })
+/// The `pdn` knobs at their defaults, the plan of the open sky130 reference flow.
+fn pdn_knobs() -> Result<PdnKnobs> {
+    let mut kv = KnobValues::new();
+    for d in PdnKnobs::defs() {
+        kv.insert(d.name.clone(), d.default.clone());
+    }
+    PdnKnobs::from_values(&kv).map_err(|d| anyhow::anyhow!("{}", d.message))
+}
+
+/// The plan of the grid of a chip: the default plan of the `pdn` knobs (follow pins, straps on
+/// two layers; [`pdn_knobs`]), the core ring on the layers of the straps, the straps from the
+/// core supply pads to the ring and, for a chip with macros, the pins of the macros. The
+/// strategies come in the order that lets the straps of the grid run to the ring, the pad straps
+/// land on it and the pins of the macros meet the straps.
+fn grid_plan(c: &ChipRecord, macros: bool) -> Result<Value> {
+    let k = pdn_knobs()?;
+    let layer = |i: usize| -> Result<&String> {
+        k.layers
+            .get(i)
+            .with_context(|| format!("the knob pdn.layers has no layer {i}"))
+    };
+    let (rail, v_layer, h_layer) = (layer(0)?, layer(1)?, layer(2)?);
+    let mut patterns = vec![
+        json!({"name": "rails", "kind": "rails", "layer": rail}),
+        json!({"name": "straps_v", "kind": "straps", "layer": v_layer, "direction": "vertical",
+               "width_um": k.v_width_um, "spacing_um": k.v_spacing_um, "pitch_um": k.v_pitch_um,
+               "offset_um": k.v_offset_um}),
+        json!({"name": "straps_h", "kind": "straps", "layer": h_layer, "direction": "horizontal",
+               "width_um": k.h_width_um, "spacing_um": k.h_spacing_um, "pitch_um": k.h_pitch_um,
+               "offset_um": k.h_offset_um}),
+        json!({"name": "core_ring", "kind": "ring",
+               "layers": {"horizontal": h_layer, "vertical": v_layer},
+               "widths_um": {"horizontal": c.ring_width_um, "vertical": c.ring_width_um},
+               "spacing_um": c.ring_spacing_um, "offset_um": c.ring_offset_um}),
+        json!({"name": "pad_straps", "kind": "pad_straps", "layer": c.pad_strap_layer,
+               "width_um": c.pad_strap_width_um}),
+    ];
+    let mut order = vec!["rails", "core_ring", "straps_v", "straps_h", "pad_straps"];
+    if macros {
+        patterns.push(json!({"name": "macro_pins", "kind": "macro_pins"}));
+        order.push("macro_pins");
+    }
+    let strategies: Vec<Value> = order
+        .iter()
+        .map(|n| json!({"name": n, "pattern": n}))
+        .collect();
+    Ok(json!({"patterns": patterns, "strategies": strategies}))
 }
 
 /// The variants of the rtl-bench manifest to run, in the shape of the sweep, and the ones skipped
@@ -465,7 +480,7 @@ mod tests {
             pad_strap_layer: "met3".into(),
             pad_strap_width_um: 2.0,
         };
-        let p = grid_plan(&c);
+        let p = grid_plan(&c, true).unwrap();
         let ring = &p["patterns"][3];
         assert_eq!(ring["kind"], "ring");
         assert_eq!(
@@ -484,7 +499,20 @@ mod tests {
             .collect();
         assert_eq!(
             order,
-            ["rails", "core_ring", "straps_v", "straps_h", "pad_straps"]
+            [
+                "rails",
+                "core_ring",
+                "straps_v",
+                "straps_h",
+                "pad_straps",
+                "macro_pins"
+            ]
         );
+        // The pitches are the knob defaults, and a chip without macros has no macro pattern.
+        let k = pdn_knobs().unwrap();
+        assert_eq!(p["patterns"][1]["pitch_um"], json!(k.v_pitch_um));
+        assert_eq!(p["patterns"][2]["offset_um"], json!(k.h_offset_um));
+        let none = grid_plan(&c, false).unwrap();
+        assert_eq!(none["strategies"].as_array().unwrap().len(), 5);
     }
 }

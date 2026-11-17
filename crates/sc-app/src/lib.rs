@@ -13,6 +13,7 @@ pub mod config;
 pub mod contract;
 pub(crate) mod cts;
 pub use cts::tiles as ctree_tiles;
+pub use floorplan::pdn::PdnKnobs;
 pub(crate) mod equiv;
 pub(crate) mod finish;
 pub(crate) mod floorplan;
