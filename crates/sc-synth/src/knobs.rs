@@ -214,7 +214,7 @@ sc_api::knobs! {
         scope_halo: i64 = 1, range(0, 8), literature("Singh, Wang, Brayton and Sangiovanni-Vincentelli, 1988, the epsilon-critical network"), experimental, semantic;
         /// The most cost of one region of a scoped map: a connected region above it is cut into
         /// parts of about this cost along nets that become leaves and outputs. The cost of a
-        /// gate is one plus its pins. Small parts balance the threads; large parts raise the peak memory. The default is not yet measured.
+        /// gate is one plus its pins. Small parts balance the threads; large parts raise the peak memory. The default is not measured.
         region_cost: i64 = 20000, range(1, 100_000_000), proposed, experimental, semantic;
     }
 }
