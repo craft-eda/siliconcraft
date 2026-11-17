@@ -109,8 +109,8 @@ use super::saved::{self, Carried, Saved};
 use super::strategy::{self, RipUp, Row};
 use super::window::{
     Context, Extra, FIXED_ONE, FixedTerm, Own, Pick, PieceRoute, Prices, Router, Search, Term,
-    WindowOut, crossing_stops, fix_min_area, forbid_planar, force_point, grow_tree, grown, mark_engine, mark_route,
-    moved, touches, via_clean_in, via_pad, via_shapes as terminal_shapes,
+    WindowOut, crossing_stops, fix_min_area, forbid_planar, force_point, grow_tree, grown,
+    mark_engine, mark_route, moved, touches, via_clean_in, via_pad, via_shapes as terminal_shapes,
 };
 use super::{DetailedInput, DetailedOptions, RoutedNet, RoutedVia, RoutedWire, Terminal};
 use crate::access::Phased;
@@ -2181,8 +2181,7 @@ fn route_plans_in(
                 .filter(|t| usize::from(t.layer) == l)
                 .map(|t| if horizontal { t.at.y } else { t.at.x })
                 .collect();
-            let (nodes, price) =
-                crossing_stops(kit, &graph, l, (f.edge, f.lo, f.hi), wish, &own);
+            let (nodes, price) = crossing_stops(kit, &graph, l, (f.edge, f.lo, f.hi), wish, &own);
             v.push(Term {
                 nodes,
                 pad: false,

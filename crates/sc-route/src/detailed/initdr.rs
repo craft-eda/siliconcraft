@@ -272,7 +272,8 @@ pub(super) fn sub_nets(
     let mut out = Vec::new();
     for mut s in subs {
         // The pins by index, then the fixed points of the edge by layer and place.
-        s.terms.sort_by_key(|t| (t.2.is_none(), t.2, t.0, t.1.x, t.1.y));
+        s.terms
+            .sort_by_key(|t| (t.2.is_none(), t.2, t.0, t.1.x, t.1.y));
         s.terms.dedup();
         s.frees.sort_by_key(|f| (f.layer, f.edge, f.lo));
         s.frees.dedup();

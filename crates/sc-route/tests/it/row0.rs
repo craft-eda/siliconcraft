@@ -48,11 +48,18 @@ fn a_net_through_three_clips_is_routed_by_row_zero_and_ends_at_one_point_on_each
     let r = run(&i, &row0(0), 1);
     assert_eq!(r.opens, Vec::<u32>::new());
     let n = &r.routes[0];
-    let reach = |x: i32| n.wires.iter().any(|w| w.a.x.min(w.b.x) <= x && w.a.x.max(w.b.x) >= x);
+    let reach = |x: i32| {
+        n.wires
+            .iter()
+            .any(|w| w.a.x.min(w.b.x) <= x && w.a.x.max(w.b.x) >= x)
+    };
     assert!(reach(14000) && reach(28000), "{n:?}");
     assert_eq!(r.repair.iterations.len(), 1, "row 0 is iteration 0");
     assert_eq!(r.repair.iterations[0].windows, 9);
-    assert_eq!(r.repair.iterations[0].mode, Some(sc_route::detailed::strategy::RipUp::All));
+    assert_eq!(
+        r.repair.iterations[0].mode,
+        Some(sc_route::detailed::strategy::RipUp::All)
+    );
 }
 
 #[test]
@@ -75,7 +82,10 @@ fn row_zero_is_written_back_and_a_clean_state_ends_the_repair() {
     let it = &r.repair.iterations;
     // A clean state ends the repair after row 0.
     // Every clip is a window, the two with a net run, and the clean state ends the repair.
-    assert_eq!((it[0].windows, it[0].clips_run, it[0].violations), (4, 2, 0));
+    assert_eq!(
+        (it[0].windows, it[0].clips_run, it[0].violations),
+        (4, 2, 0)
+    );
     assert_eq!(it.len(), 1, "{it:?}");
     assert!(!r.routes[0].wires.is_empty());
 }
