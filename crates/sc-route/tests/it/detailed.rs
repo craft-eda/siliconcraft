@@ -2110,13 +2110,18 @@ fn a_pin_that_is_not_ripped_keeps_its_point() {
     assert_eq!(moved_pins(&r), 0);
 }
 
-/// 100 nets as in `scatter_points`, with a blockage over the first pin of each.
+/// 100 nets as in `scatter_points`, with a fixed shape over the first pin of each.
 fn scatter_blocked() -> (DetailedInput, Store) {
     let (i, t) = scatter_points();
     let block: Vec<Shape> = i
         .nets
         .iter()
-        .map(|n| pad_block(n.terminals[0].at.x, n.terminals[0].at.y))
+        .map(|n| Shape {
+            // A fixed shape of an unconnected pin: the first pass prices it as a short, a
+            // blockage would be blocked there and the first pass would keep off it.
+            owner: Owner::Pin(0, 0),
+            ..pad_block(n.terminals[0].at.x, n.terminals[0].at.y)
+        })
         .collect();
     let e = access_store_with(&t, &i, block);
     (i, e)
