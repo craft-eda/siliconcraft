@@ -1418,3 +1418,34 @@ fn a_stored_io_pad_cell_that_breaks_its_rules_is_refused() {
     io.pad_cells[0].power_pins = vec!["P_PAD".into()];
     assert!(io.validate().unwrap_err().contains("io_pad_cell"));
 }
+
+#[test]
+fn an_io_pad_cell_cannot_override_what_the_library_decides_pin0072_and_pin0073() {
+    // Liberty marks PAD of `sig` as the pad pin: another pin is refused, PAD itself is fine.
+    let other = "[io]\noffset_um = 2.0\n[[io_pad_cell]]\ncell = \"sig\"\npad_pin = \"VDDIO\"\n";
+    let (code, msg) = analog_error(other);
+    assert_eq!(code, "PIN0072", "{msg}");
+    assert!(
+        msg.contains("io_pad_cell sig: pad_pin is VDDIO, and Liberty marks PAD as the pad pin"),
+        "{msg}"
+    );
+    // The LEF says VSSIO of `sig` is ground: it cannot be a power pin of the entry, and the
+    // power pin VDDIO cannot be a ground pin.
+    for (key, pin, use_) in [
+        ("power_pins", "VSSIO", "ground"),
+        ("ground_pins", "VDDIO", "power"),
+    ] {
+        let text = format!(
+            "[io]\noffset_um = 2.0\n[[io_pad_cell]]\ncell = \"sig\"\npad_pin = \"PAD\"\n{key} = [\"{pin}\"]\n"
+        );
+        let (code, msg) = analog_error(&text);
+        assert_eq!(code, "PIN0073", "{msg}");
+        assert!(
+            msg.contains(&format!("io_pad_cell sig: {key} names {pin}, whose LEF use is {use_}")),
+            "{msg}"
+        );
+    }
+    // The same use as the LEF gives is no conflict.
+    let same = "[io]\noffset_um = 2.0\n[[io_pad_cell]]\ncell = \"sig\"\npad_pin = \"PAD\"\npower_pins = [\"VDDIO\"]\nground_pins = [\"VSSIO\"]\n";
+    run_with(same, &library_with_analog(), &[]).unwrap();
+}

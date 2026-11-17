@@ -625,6 +625,42 @@ fn check_pad_cell(cells: &Cells<'_>, r: &FileIoPadCell) -> Result<IoPadCell, Dia
     let m = &lib.masters[cell.master];
     let pin_err = |msg: String| Diagnostic::new(codes::IO_PAD_CELL_PIN, format!("{rule}: {msg}"));
     let has = |n: &str| m.pins.iter().any(|p| p.name == n);
+    // The entry fills what the library leaves open: Liberty names the pad pin of a cell that
+    // marks one, and the LEF gives a pin its supply use.
+    let marked: Vec<&str> = m
+        .pins
+        .iter()
+        .filter(|p| !matches!(p.use_, PinUse::Power | PinUse::Ground))
+        .filter(|p| p.pad.as_ref().is_some_and(|d| d.is_pad))
+        .map(|p| p.name.as_str())
+        .collect();
+    if has(&r.pad_pin) && !marked.is_empty() && !marked.contains(&r.pad_pin.as_str()) {
+        return Err(Diagnostic::new(
+            codes::IO_PAD_CELL_MARKED,
+            format!(
+                "{rule}: pad_pin is {}, and Liberty marks {} as the pad pin",
+                r.pad_pin,
+                marked.join(", ")
+            ),
+        ));
+    }
+    for (key, list, other) in [
+        ("power_pins", &r.power_pins, PinUse::Ground),
+        ("ground_pins", &r.ground_pins, PinUse::Power),
+    ] {
+        if let Some(n) = list
+            .iter()
+            .find(|n| m.pins.iter().any(|p| p.name == **n && p.use_ == other))
+        {
+            return Err(Diagnostic::new(
+                codes::IO_PAD_CELL_USE,
+                format!(
+                    "{rule}: {key} names {n}, whose LEF use is {}",
+                    if other == PinUse::Ground { "ground" } else { "power" }
+                ),
+            ));
+        }
+    }
     if !has(&r.pad_pin) {
         return Err(pin_err(format!(
             "pad_pin {} is not a pin of the cell",

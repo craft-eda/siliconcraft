@@ -707,7 +707,11 @@ fn pin_use(
     lef: sc_db::library::PinUse,
 ) -> sc_db::library::PinUse {
     use sc_db::library::PinUse;
-    let Some(entry) = io.and_then(|io| io.pad_cell(cell)) else {
+    // The LEF decides a pin that has a supply use; the entry fills the rest.
+    let Some(entry) = io
+        .and_then(|io| io.pad_cell(cell))
+        .filter(|_| !matches!(lef, PinUse::Power | PinUse::Ground))
+    else {
         return lef;
     };
     if entry.power_pins.iter().any(|n| n == pin) {

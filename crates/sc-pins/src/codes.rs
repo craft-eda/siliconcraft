@@ -147,6 +147,11 @@ pub const IO_PAD_CELL_PIN: Code = Code::error("PIN0070");
 /// A cell is in two `io_pad_cell` entries.
 pub const IO_PAD_CELL_TWICE: Code = Code::error("PIN0071");
 
+/// An `io_pad_cell` names a pad pin that Liberty does not mark.
+pub const IO_PAD_CELL_MARKED: Code = Code::error("PIN0072");
+/// An `io_pad_cell` gives a pin the opposite supply use of its LEF.
+pub const IO_PAD_CELL_USE: Code = Code::error("PIN0073");
+
 /// Every code of this crate, for the registry.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -485,6 +490,16 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "One `io_pad_cell` entry gives the outer pin and the supply pins of a cell; a second one for the same cell would say them twice. Merge the two. The message names the cell. Severity: error.",
     },
     CodeInfo {
+        code: IO_PAD_CELL_MARKED,
+        summary: "an `io_pad_cell` names a pad pin that Liberty does not mark",
+        explanation: "The entry of an `io_pad_cell` fills only what the library leaves open. A cell whose Liberty file marks a pin as the pad (`is_pad`) has that pin as its outer pin, and `pad_pin` must be one of the marked pins. The message names the entry, the pin and the marked pins. Severity: error.",
+    },
+    CodeInfo {
+        code: IO_PAD_CELL_USE,
+        summary: "an `io_pad_cell` gives a pin the opposite supply use of its LEF",
+        explanation: "The entry of an `io_pad_cell` fills only what the library leaves open. A pin whose LEF `USE` is ground cannot be in `power_pins`, and one whose `USE` is power cannot be in `ground_pins`; a pin with no supply use takes the use of the entry. The message names the entry, the key, the pin and its LEF use. Severity: error.",
+    },
+    CodeInfo {
         code: IO_SNAPPED,
         summary: "absolute pad positions took the nearest step of the grid",
         explanation: "The `io` table has `snap = \"nearest\"`, and some `at_um` of an `io_pad` or `io_supply` is not a step of the position grid of its guide (counted from the inner edge of its start corner). Each takes the nearest step; a position half way between two steps takes the step with the higher coordinate of the die, as the reference rounds its `-location`. The stored rules hold the steps. The tie rule is that of the reference only where the length of the guide between its corners is a multiple of the grid (the reference counts in the coordinates of the die, ours count from the far end on the top and left guides). The message counts the positions and names the first. Without `snap` the same position is `PIN0060`. Severity: note.",
@@ -535,6 +550,6 @@ mod tests {
             };
             assert!(c.explanation.ends_with(want), "{}", c.code.as_str());
         }
-        assert_eq!(CODES.len(), 70);
+        assert_eq!(CODES.len(), 72);
     }
 }
