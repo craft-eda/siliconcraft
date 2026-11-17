@@ -37,10 +37,11 @@ pub const ORDER: [Kind; SLOTS] = [
     Kind::SpecialViaBelow,
     Kind::ViaAbove,
     Kind::SpecialViaAbove,
+    Kind::IoCells,
 ];
 
 /// The number of drawn kinds.
-pub const SLOTS: usize = 15;
+pub const SLOTS: usize = 16;
 
 /// The slots in paint order. The obstructions of a layer are painted before its pins, so a pin is
 /// never under the hatch of an obstruction of its own layer. The enclosures of a via are painted
@@ -48,7 +49,7 @@ pub const SLOTS: usize = 15;
 /// top of the metal patch it sits in. They are in the blob of the cut layer, so they are painted
 /// with that group (between the metal below and the metal above, `group_rank`), not with the
 /// draws of the metal they are coloured like.
-pub const PAINT: [usize; SLOTS] = [0, 1, 2, 3, 6, 4, 5, 7, 8, 11, 12, 13, 14, 9, 10];
+pub const PAINT: [usize; SLOTS] = [0, 1, 2, 15, 3, 6, 4, 5, 7, 8, 11, 12, 13, 14, 9, 10];
 
 /// The vectors and the raster of one kind in a tile, the technology layers of the kind merged.
 fn of_kind(tile: &Tile, rasters: &[(Layer, Raster)], kind: Kind) -> (Vec<Feature>, Option<Raster>) {
@@ -253,6 +254,8 @@ pub fn placement_styles(style: &sc_render::RenderStyle) -> [LayerStyle; SLOTS] {
     );
     // A macro is opaque: its fill is the canvas colour at full alpha, so nothing below shows.
     let macros = layer(&style.object(role(sc_tiles::Kind::Macros)), 1.0);
+    // An I/O cell is drawn as a macro, in the colour of its own role.
+    let io_cells = layer(&style.object(role(sc_tiles::Kind::IoCells)), 1.0);
     let pins = solid(&style.object(role(sc_tiles::Kind::Pins)), 4.0);
     let io = solid(&style.object(role(sc_tiles::Kind::IoPins)), 4.0);
     let unused = layer(&style.unknown, 1.0);
@@ -272,6 +275,7 @@ pub fn placement_styles(style: &sc_render::RenderStyle) -> [LayerStyle; SLOTS] {
         unused,
         unused,
         unused,
+        io_cells,
     ]
 }
 
@@ -2433,6 +2437,16 @@ mod tests {
             rgba(style.object(sc_render::ObjectRole::Cell).stroke.color)
         );
         assert_eq!(ORDER[2], Kind::Macros);
+        // The I/O cells have the macro look (opaque canvas fill, dots, outline) in the colour of
+        // the role of their own.
+        let io = s[ORDER.iter().position(|k| *k == Kind::IoCells).unwrap()];
+        let io_role = style.object(sc_render::ObjectRole::Io);
+        assert_eq!(io.stroke, rgba(io_role.stroke.color));
+        assert_eq!(io.pattern, pattern_number(FillPattern::DotsDense));
+        assert_eq!(io.pattern, s[2].pattern);
+        assert_ne!(io.stroke, s[2].stroke);
+        assert!((io.fill[3] - 1.0).abs() < 1e-6);
+        assert!((io.outline_px(1.0) - 1.5).abs() < 1e-6);
     }
 
     /// The colour of one pixel of a rectangle of `st`, as the shader makes it: the fill over the

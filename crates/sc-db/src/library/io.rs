@@ -289,6 +289,15 @@ fn role_of(m: &Master) -> Option<Role> {
     })
 }
 
+impl Master {
+    /// The role of the master when it is an I/O cell, as [`Library::io_cells`] decides it: `None`
+    /// for a master that is not one.
+    #[must_use]
+    pub fn io_role(&self) -> Option<Role> {
+        role_of(self)
+    }
+}
+
 impl Library {
     /// The I/O cells of the library, in master order, with their roles: every cell of class
     /// `PAD`, every `COVER` cell and every `ENDCAP` cell with a corner subclass.

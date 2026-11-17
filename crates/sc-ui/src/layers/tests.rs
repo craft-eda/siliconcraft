@@ -47,8 +47,73 @@ pub(super) fn sky130() -> Inputs {
             (Kind::Rows, Some(10)),
             (Kind::Instances, Some(20)),
             (Kind::Macros, Some(132)),
+            (Kind::IoCells, Some(64)),
         ],
     }
+}
+
+/// The row of the I/O cells: after the macros, with its count from the manifest, on and
+/// selectable like the other placement rows, in the presets where the macros are, and its kind
+/// drawn and picked through the one slot of the kind.
+#[test]
+fn the_io_cells_row_is_in_the_placement_group_with_its_count_and_switches() {
+    let mut s = st();
+    let ids: Vec<&str> = s
+        .group(GroupId::Placement)
+        .items
+        .iter()
+        .map(|i| i.id.as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "pl.rows",
+            "pl.blk",
+            "pl.mac",
+            "pl.iocell",
+            "pl.inst",
+            "pl.io",
+            "pl.pins",
+            "pl.lbl"
+        ]
+    );
+    let row = s.item("pl.iocell").unwrap();
+    assert_eq!(row.name, "I/O cells");
+    assert_eq!(row.count, Count::N(64));
+    assert!(row.v && row.s);
+    let slot = crate::tiles::slot_of(Kind::IoCells).unwrap();
+    assert!(s.project().mask[slot] && s.project().pick_mask[slot]);
+    // The eye hides the kind, the pick switch keeps it drawn and not selectable, and the other
+    // rows do not follow.
+    s.click("pl.iocell", Col::Selectable, M);
+    let p = s.project();
+    assert!(p.mask[slot] && !p.pick_mask[slot]);
+    assert!(p.pick_mask[crate::tiles::slot_of(Kind::Macros).unwrap()]);
+    s.click("pl.iocell", Col::Visible, M);
+    let p = s.project();
+    assert!(!p.mask[slot]);
+    assert!(p.mask[crate::tiles::slot_of(Kind::Macros).unwrap()]);
+    // The row is on in the presets that have the macros, and in no other.
+    for (preset, on) in [
+        ("All", true),
+        ("Placement", true),
+        ("Routing", true),
+        ("Power grid", true),
+        ("None", false),
+    ] {
+        s.apply_preset(preset, &sv()).unwrap();
+        assert_eq!(v(&s, "pl.iocell"), on, "{preset}");
+        assert_eq!(v(&s, "pl.iocell"), v(&s, "pl.mac"), "{preset}");
+    }
+}
+
+/// A manifest without I/O cells gives the row a count of none, as the macros.
+#[test]
+fn the_io_cells_row_has_no_count_without_the_kind_in_the_manifest() {
+    let mut inputs = sky130();
+    inputs.place.retain(|(k, _)| *k != Kind::IoCells);
+    let s = LayerState::new(&inputs);
+    assert_eq!(s.item("pl.iocell").unwrap().count, Count::None);
 }
 
 fn st() -> LayerState {
@@ -271,7 +336,7 @@ fn filter_matches_layers_kinds_and_rules_and_groups() {
     assert!(!sh.iter().any(|x| x.id == "pl.rows"));
     // A group title shows all its rows.
     s.q = "placement".into();
-    assert_eq!(s.order().len(), 7);
+    assert_eq!(s.order().len(), 8);
     // A filter overrides collapse.
     s.q = "via".into();
     assert!(s.order().contains(&"t.via2".to_string()));
@@ -286,7 +351,7 @@ fn filter_terms_are_alternatives_and_empty_text_shows_all() {
     assert!(!o.contains(&"t.met2".to_string()));
     s.q = "  ".into();
     assert!(!s.filtering());
-    assert_eq!(s.order().len(), 7 + 11 + 4);
+    assert_eq!(s.order().len(), 8 + 11 + 4);
 }
 
 #[test]
@@ -331,7 +396,7 @@ fn the_layers_filter_is_the_shared_fuzzy_matcher() {
     for q in ["place", "ment", "Placement"] {
         s.q = q.into();
         let pl = s.order().iter().filter(|id| id.starts_with("pl.")).count();
-        assert_eq!(pl, 7, "{q}: the whole group");
+        assert_eq!(pl, 8, "{q}: the whole group");
     }
 }
 
@@ -1117,6 +1182,7 @@ fn the_panel_lays_out_every_part_at_dock_width_and_wide_on_the_real_stacks() {
                 "Rows",
                 "Blockages",
                 "Macros",
+                "I/O cells",
                 "Instances",
                 "I/O pins",
                 "Pins",
@@ -1160,9 +1226,9 @@ fn the_panel_lays_out_every_part_at_dock_width_and_wide_on_the_real_stacks() {
                 assert!(find(&texts, k).is_some(), "key {k} {at}");
             }
             assert!(find(&texts, "not run").is_some(), "{at}");
-            // The group counts: Placement 3 of 7 on in Routing, Technology 11 of 11.
+            // The group counts: Placement 4 of 8 on in Routing, Technology 11 of 11.
             assert!(find(&texts, "11 of 11").is_some(), "{at}");
-            assert!(find(&texts, "3 of 7").is_some(), "{at}");
+            assert!(find(&texts, "4 of 8").is_some(), "{at}");
             if wide {
                 for t in ["Fill", "Opacity", "Key", "Shapes", "Tiles"] {
                     assert!(find(&texts, t).is_some(), "column {t} {at}");
@@ -1224,7 +1290,7 @@ fn the_filter_and_the_solo_banner_lay_out_at_dock_width() {
     c.layers.click("t.met3", Col::Visible, ALT);
     let texts = panel_texts(&mut c, &mut presets, 340.0, 900.0);
     assert_inside_and_apart(&texts, 340.0, 900.0, "filtered and solo at 340");
-    assert!(find(&texts, "5 of 22 match").is_some(), "{texts:?}");
+    assert!(find(&texts, "5 of 23 match").is_some(), "{texts:?}");
     assert!(find(&texts, "Show 5").is_some() && find(&texts, "Hide 5").is_some());
     assert!(find(&texts, "Solo ").is_some() && find(&texts, "met3").is_some());
     assert!(find(&texts, "Esc or Alt-click to restore").is_some());

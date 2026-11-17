@@ -369,11 +369,11 @@ fn rasterize(feats: &[Feature], b: [i64; 4], ts: i64) -> Box<[u8; RASTER_LEN]> {
     out
 }
 
-/// What stays a vector on top of a raster level, whatever the level: blockages and macros
+/// What stays a vector on top of a raster level, whatever the level: blockages, macros and I/O cells
 /// (an instance more than four rows high; the row height is the median instance height).
 fn keep_overlay(c: &Ctx<'_>, f: &Feature) -> bool {
     match f.layer.kind {
-        Kind::Blockages | Kind::Macros => true,
+        Kind::Blockages | Kind::Macros | Kind::IoCells => true,
         Kind::Instances => i64::from(f.rect[3]) - i64::from(f.rect[1]) > c.macro_h,
         _ => false,
     }
@@ -913,9 +913,9 @@ fn expanded_len(w: &World, leaf: &Leaf) -> usize {
     }
 }
 
-/// True for the layers whose objects carry a name for a label: instances and macros.
+/// True for the layers whose objects carry a name for a label: instances, macros and I/O cells.
 fn is_named(layer: Layer) -> bool {
-    layer == Layer::INSTANCES || layer == Layer::MACROS
+    layer == Layer::INSTANCES || layer == Layer::MACROS || layer == Layer::IO_CELLS
 }
 
 /// The object ids of the macros in `items`, ascending and unique.

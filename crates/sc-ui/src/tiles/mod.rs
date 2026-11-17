@@ -1667,6 +1667,7 @@ pub fn pick(tile: &Tile, p: [f64; 2], tol: f64, shows: &dyn Fn(Kind) -> bool) ->
         Kind::SpecialWires,
         Kind::Wires,
         Kind::Instances,
+        Kind::IoCells,
         Kind::Macros,
         Kind::Blockages,
         Kind::Rows,

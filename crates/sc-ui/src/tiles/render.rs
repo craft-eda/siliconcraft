@@ -1672,3 +1672,241 @@ fn a_raster_texture_holds_half_a_byte_a_sample() {
     // One raster and no vectors in every tile.
     assert_eq!(bytes, (resident * sc_tiles::RASTER_LEN / 2) as u64);
 }
+
+/// The tiles of a placement scene of vectors: every tile has the features that meet it.
+struct SceneSrc {
+    world: World,
+    features: Vec<(Layer, u64, [i32; 4])>,
+}
+
+impl TileSource for SceneSrc {
+    fn get(&self, _: &str, _: u16, id: TileId) -> Result<Option<Vec<u8>>, String> {
+        let b = id.bounds(&self.world);
+        let mut vectors: Vec<(Layer, Vec<Feature>)> = Vec::new();
+        for (layer, object, rect) in &self.features {
+            let meets = i64::from(rect[0]) < b[2]
+                && i64::from(rect[2]) > b[0]
+                && i64::from(rect[1]) < b[3]
+                && i64::from(rect[3]) > b[1];
+            if !meets {
+                continue;
+            }
+            let f = Feature {
+                layer: *layer,
+                object: *object,
+                rect: *rect,
+            };
+            match vectors.iter_mut().find(|v| v.0 == *layer) {
+                Some(v) => v.1.push(f),
+                None => vectors.push((*layer, vec![f])),
+            }
+        }
+        vectors.sort_by_key(|v| v.0);
+        Ok((!vectors.is_empty()).then(|| {
+            sc_tiles::encode(&Tile {
+                id,
+                vectors,
+                rasters: vec![],
+                labels: vec![],
+            })
+        }))
+    }
+}
+
+/// The scene of the I/O cells test: a macro, a row of three pads and a cell, one pixel for 1000
+/// DBU. The rectangles, by layer.
+const IO_SCENE: [(Kind, [i32; 4]); 5] = [
+    (Kind::Macros, [400_000, 420_000, 470_000, 520_000]),
+    (Kind::IoCells, [500_000, 420_000, 530_000, 520_000]),
+    (Kind::IoCells, [540_000, 420_000, 570_000, 520_000]),
+    (Kind::IoCells, [580_000, 420_000, 610_000, 520_000]),
+    (Kind::Instances, [400_000, 560_000, 440_000, 580_000]),
+];
+
+/// Draws [`IO_SCENE`] with the styles of the scheme (`dark` theme) through the real pipeline.
+fn render_io_cells(dark: bool) -> Option<(Vec<u8>, sc_render::RenderStyle)> {
+    let (device, queue) = device_or_skip()?;
+    let world = World {
+        origin: [0, 0],
+        log2_side: 20,
+        zmax: 6,
+    };
+    let features = IO_SCENE
+        .iter()
+        .enumerate()
+        .map(|(i, (kind, rect))| {
+            (
+                Layer::placement(*kind),
+                (2u64 << 56) | (i as u64 + 1),
+                *rect,
+            )
+        })
+        .collect();
+    let meta = ClientMeta {
+        dbu_per_micron: None,
+        cid: CID.into(),
+        world,
+        die: None,
+        groups: vec![sc_tiles::PLACEMENT],
+        tech: Vec::new(),
+        tech_cut: Vec::new(),
+        tech_dir: Vec::new(),
+        tech_routing: Vec::new(),
+        tech_kinds: Vec::new(),
+        sizes: Vec::new(),
+        counts: Vec::new(),
+        group_bytes: Vec::new(),
+    };
+    let mut core = Core::new(
+        Arc::new(SceneSrc { world, features }),
+        meta,
+        2,
+        1 << 26,
+        Arc::new(|| {}),
+    );
+    let cam = super::Camera {
+        center: [512_000.0, 512_000.0],
+        scale: 0.001,
+    };
+    let view = [f64::from(SIZE); 2];
+    let mut plan = core.plan(&cam, view, 1.0, 0.0);
+    for t in 1..2000 {
+        core.poll(f64::from(t));
+        plan = core.plan(&cam, view, 1.0, f64::from(t));
+        if plan.sharp && !plan.draws.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(plan.sharp && !plan.draws.is_empty(), "the tiles are loaded");
+    let style = crate::view_style::resolve(&[], dark, crate::view_style::LayerScheme::Generated);
+    let cb = TileCallback {
+        world,
+        die: None,
+        work: core.take_gpu_work(),
+        draws: plan.draws.clone(),
+        scale: cam.scale as f32,
+        ppp: 1.0,
+        hatch: 0.3,
+        view: [SIZE as f32; 2],
+        vis: Visibility {
+            mask: [true; SLOTS],
+            tech_on: std::collections::BTreeSet::default(),
+            tech_off: std::collections::BTreeSet::default(),
+            signal: true,
+            power: true,
+            obstructions: false,
+            pick_mask: [true; SLOTS],
+            unpick: std::collections::BTreeSet::default(),
+            unpick_kinds: std::collections::BTreeSet::default(),
+        },
+        placement: super::gpu::placement_styles(&style),
+        tech: Vec::new(),
+        unknown: sc_render::GeometryStyle::outline(egui::Color32::WHITE),
+        routing: Vec::new(),
+        sizes: Vec::new(),
+        ctree: None,
+        drc: None,
+        hier: None,
+        center: cam.center,
+        origin_px: [0.0, 0.0],
+    };
+    Some((paint(&device, &queue, &cb, 1.0), style))
+}
+
+/// The stored image of the I/O cells picture.
+fn io_cells_image_path(dark: bool) -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("run by cargo"))
+        .join("src/tiles/testdata")
+        .join(if dark {
+            "io-cells-dark.png"
+        } else {
+            "io-cells-light.png"
+        })
+}
+
+/// The I/O cells layer through the real pipeline on the software adapter: a pad is drawn as a
+/// macro is (an outline of its own, the canvas colour inside, dots in the outline colour) in the
+/// colour of the I/O cell role, not in the colour of a macro, and not as an instance. The pixels
+/// are those of the stored image of the theme (`SC_UI_BLESS_RENDER=1` writes them).
+#[test]
+fn io_cells_are_drawn_as_dotted_cells_in_a_colour_of_their_own() {
+    use sc_render::ObjectRole;
+    for dark in [true, false] {
+        let Some((px, style)) = render_io_cells(dark) else {
+            eprintln!("no adapter: skipped");
+            return;
+        };
+        // The screen position of the left edge of a rectangle: x = 128 + (X - 512000) / 1000, the
+        // middle row of its height.
+        let cam = super::Camera {
+            center: [512_000.0, 512_000.0],
+            scale: 0.001,
+        };
+        let edge = |r: [i32; 4]| {
+            let (x, _) = centre_px([r[0], r[1], r[0], r[1]], &cam, 1.0);
+            let (_, y) = centre_px(r, &cam, 1.0);
+            (x, y)
+        };
+        let outline = |kind: usize| {
+            let (x, y) = edge(IO_SCENE[kind].1);
+            // The outline is 1.5 pixels: the pixel on the border and the next one.
+            [pixel(&px, x, y), pixel(&px, x + 1, y)]
+        };
+        let block = style.object(ObjectRole::Block).stroke.color;
+        let io = style.object(ObjectRole::Io).stroke.color;
+        assert_ne!(block, io);
+        for pad in 1..=3 {
+            assert!(
+                outline(pad).iter().any(|p| near(*p, io)),
+                "dark {dark}: pad {pad} has the outline of the I/O cell colour: {:?} for {io:?}",
+                outline(pad)
+            );
+            assert!(
+                !outline(pad).iter().any(|p| near(*p, block)),
+                "dark {dark}: pad {pad} is not drawn in the macro colour"
+            );
+        }
+        assert!(
+            outline(0).iter().any(|p| near(*p, block)),
+            "dark {dark}: the macro keeps its colour: {:?} for {block:?}",
+            outline(0)
+        );
+        // Inside a pad is the canvas colour with the dots of the pattern; the canvas colour shows
+        // between the dots, so the rows and cells below do not.
+        let (cx, cy) = centre_px(IO_SCENE[1].1, &cam, 1.0);
+        let inside: Vec<[u8; 4]> = (0..40)
+            .flat_map(|dy| (0..20).map(move |dx| (dx, dy)))
+            .map(|(dx, dy)| pixel(&px, cx - 10 + dx, cy - 20 + dy))
+            .collect();
+        assert!(
+            inside.iter().any(|p| near(*p, style.background)),
+            "dark {dark}: the fill of a pad is the canvas colour"
+        );
+        // A dot is a pixel that is not the canvas colour and lies nearer to the colour of the
+        // cell than to the canvas.
+        let nearer = |p: &[u8; 4]| {
+            let d = |c: egui::Color32| {
+                (0..3)
+                    .map(|i| (f64::from(p[i]) - f64::from([c.r(), c.g(), c.b()][i])).powi(2))
+                    .sum::<f64>()
+            };
+            d(io) < d(style.background)
+        };
+        assert!(
+            inside.iter().any(nearer),
+            "dark {dark}: the dots of a pad are in its colour"
+        );
+        let path = io_cells_image_path(dark);
+        if std::env::var_os("SC_UI_BLESS_RENDER").is_some() {
+            write_png(&path, &px);
+            continue;
+        }
+        let want = read_png(&path);
+        let differ = px.iter().zip(&want).filter(|(a, b)| a != b).count();
+        assert_eq!(
+            differ, 0,
+            "dark {dark}: {differ} channels differ from the stored image"
+        );
+    }
+}

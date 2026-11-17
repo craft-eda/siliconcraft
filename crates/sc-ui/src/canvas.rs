@@ -1358,7 +1358,12 @@ fn collect_names(
     seen: &mut std::collections::BTreeSet<(u8, u64)>,
     out: &mut Vec<Candidate>,
 ) {
-    for (layer, rank, on) in [(Layer::MACROS, 0u8, on[0]), (Layer::INSTANCES, 1, on[1])] {
+    for (layer, rank, on) in [
+        (Layer::MACROS, 0u8, on[0]),
+        (Layer::INSTANCES, 1, on[1]),
+        // The names of the pads go with the names of the instances, as before they had a layer.
+        (Layer::IO_CELLS, 1, on[1]),
+    ] {
         if !on {
             continue;
         }

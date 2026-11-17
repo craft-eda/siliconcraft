@@ -268,10 +268,11 @@ pub struct Mods2 {
     pub alt: bool,
 }
 
-const PLACE: [(&str, &str, Kind); 6] = [
+const PLACE: [(&str, &str, Kind); 7] = [
     ("pl.rows", "Rows", Kind::Rows),
     ("pl.blk", "Blockages", Kind::Blockages),
     ("pl.mac", "Macros", Kind::Macros),
+    ("pl.iocell", "I/O cells", Kind::IoCells),
     ("pl.inst", "Instances", Kind::Instances),
     ("pl.io", "I/O pins", Kind::IoPins),
     ("pl.pins", "Pins", Kind::Pins),
@@ -825,6 +826,7 @@ impl Inputs {
             Kind::Rows,
             Kind::Blockages,
             Kind::Macros,
+            Kind::IoCells,
             Kind::Instances,
             Kind::IoPins,
             Kind::Pins,

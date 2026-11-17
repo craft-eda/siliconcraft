@@ -93,10 +93,12 @@ pub enum ObjectRole {
     Ruler,
     /// A macro: a block master, drawn opaque with the signature colour.
     Block,
+    /// An I/O cell (a pad or a corner of the I/O ring): the macro style in a colour of its own.
+    Io,
 }
 
 /// The number of object roles.
-pub const ROLES: usize = 20;
+pub const ROLES: usize = 21;
 
 #[derive(Clone, Debug)]
 pub struct RenderStyle {

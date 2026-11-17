@@ -56,7 +56,10 @@ impl LayerState {
                     for i in &mut g.items {
                         match g.id {
                             GroupId::Placement => {
-                                i.v = matches!(i.id.as_str(), "pl.inst" | "pl.pins" | "pl.mac");
+                                i.v = matches!(
+                                    i.id.as_str(),
+                                    "pl.inst" | "pl.pins" | "pl.mac" | "pl.iocell"
+                                );
                                 i.s = false;
                             }
                             GroupId::Technology => {
@@ -79,7 +82,7 @@ impl LayerState {
                     for i in &mut g.items {
                         match g.id {
                             GroupId::Placement => {
-                                i.v = matches!(i.id.as_str(), "pl.rows" | "pl.mac");
+                                i.v = matches!(i.id.as_str(), "pl.rows" | "pl.mac" | "pl.iocell");
                             }
                             GroupId::Technology => i.v = names.contains(&i.id),
                             _ => {}

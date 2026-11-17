@@ -11,7 +11,7 @@ use rayon::prelude::*;
 use sc_core::geom::{Point, Rect, place_rect, sideways, turn_rect};
 use sc_core::id::LayerId;
 use sc_db::library::Master;
-use sc_db::library::MasterClass;
+use sc_db::library::{IoRole, MasterClass, Role};
 use sc_db::route_tables::{RouteKind, Seg, SegForm, ViaRef, seg_rect};
 use sc_db::{Design, LibSet, MasterRef, PlaceStatus};
 
@@ -50,6 +50,8 @@ pub(crate) struct Notes {
     pub macro_instances: u64,
     /// Instances of pad, ring and cover masters, which stay instances.
     pub pad_instances: u64,
+    /// Corner cells of the I/O ring that are not pad masters (end caps with a corner subclass).
+    pub io_corner_instances: u64,
     pub ring_instances: u64,
     pub cover_instances: u64,
 }
@@ -73,6 +75,7 @@ impl Notes {
         self.via_enclosures_off_the_cut += o.via_enclosures_off_the_cut;
         self.macro_instances += o.macro_instances;
         self.pad_instances += o.pad_instances;
+        self.io_corner_instances += o.io_corner_instances;
         self.ring_instances += o.ring_instances;
         self.cover_instances += o.cover_instances;
         self
@@ -102,6 +105,7 @@ impl Notes {
             ),
             ("macro_instances", self.macro_instances),
             ("pad_instances", self.pad_instances),
+            ("io_corner_instances", self.io_corner_instances),
             ("ring_instances", self.ring_instances),
             ("cover_instances", self.cover_instances),
         ]
@@ -348,8 +352,11 @@ fn instance(c: &Ctx<'_>, id: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
     };
     let (x, y) = (i64::from(*d.insts.x.get(id)), i64::from(*d.insts.y.get(id)));
     let rect = rect64([x, y, x + i64::from(size.x), y + i64::from(size.y)]);
-    // A block master (LEF CLASS BLOCK with any subclass) is a macro. Pads, rings and covers stay
-    // instances and are counted.
+    // A block master (LEF CLASS BLOCK with any subclass) is a macro. An I/O cell is an instance of
+    // a pad master (LEF CLASS PAD with any subclass: input, output, inout, power, spacer, area
+    // I/O) or a corner cell of the I/O ring (the library's I/O role decides it: an end cap with a
+    // corner subclass). Rings and covers stay instances (the I/O roles name a cover only as a
+    // bump or a bond pad, which are not cells of the ring); all are counted.
     let layer = match master.class {
         MasterClass::Block => {
             notes.macro_instances += 1;
@@ -357,7 +364,11 @@ fn instance(c: &Ctx<'_>, id: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
         }
         MasterClass::Pad => {
             notes.pad_instances += 1;
-            Layer::INSTANCES
+            Layer::IO_CELLS
+        }
+        _ if master.io_role() == Some(Role::Decided(IoRole::Corner)) => {
+            notes.io_corner_instances += 1;
+            Layer::IO_CELLS
         }
         MasterClass::Ring => {
             notes.ring_instances += 1;

@@ -88,7 +88,7 @@ fn row_swatch(it: &Item, look: &Look) -> Sw {
             match k {
                 sc_tiles::Kind::Rows => Pattern::Row,
                 sc_tiles::Kind::Blockages => Pattern::HatchBackward,
-                sc_tiles::Kind::Macros => Pattern::Dots,
+                sc_tiles::Kind::Macros | sc_tiles::Kind::IoCells => Pattern::Dots,
                 sc_tiles::Kind::Instances => Pattern::Cell,
                 _ => Pattern::Solid,
             },

@@ -132,6 +132,7 @@ pub fn placement_role(kind: sc_tiles::Kind) -> sc_render::ObjectRole {
         Kind::Rows => ObjectRole::Row,
         Kind::Blockages => ObjectRole::Bound,
         Kind::Macros => ObjectRole::Block,
+        Kind::IoCells => ObjectRole::Io,
         Kind::Instances => ObjectRole::Cell,
         Kind::Pins => ObjectRole::Macro,
         _ => ObjectRole::Timing,
@@ -454,6 +455,7 @@ pub fn resolve(catalog: &[TechnologyLayer], dark: bool, scheme: LayerScheme) -> 
     );
     result.objects[sc_render::ObjectRole::Ruler as usize] = GeometryStyle::outline(ruler);
     apply_macro_style(&mut result, dark);
+    apply_io_style(&mut result, dark);
     result.obstruction_alpha = if dark {
         OBSTRUCTION_HATCH_ALPHA_DARK
     } else {
@@ -489,6 +491,45 @@ fn apply_macro_style(result: &mut RenderStyle, dark: bool) {
         pattern: FillPattern::DotsDense,
         pattern_color: signature,
         ..GeometryStyle::outline(signature)
+    };
+}
+
+/// The style of an I/O cell: the style of a macro (opaque canvas fill, dense dots, a 1.5 point
+/// outline of each cell) in a colour of its own, so that a pad ring and the macros inside it stay
+/// apart. The colour is the signature colour turned half way round the hue circle (the
+/// complement: the accent is red-orange, so the pads are blue-green), with its lightness and
+/// chroma, moved only as far as it takes to keep it apart from the macro colour and from the
+/// colours the macro is kept apart from, for normal vision and the two deficiencies, at a
+/// contrast of at least 3 on the canvas.
+fn apply_io_style(result: &mut RenderStyle, dark: bool) {
+    use sc_render::ObjectRole;
+    let accent = sc_craft_adapter::theme::tokens(if dark {
+        sc_craft_adapter::theme::Brightness::Dark
+    } else {
+        sc_craft_adapter::theme::Brightness::Light
+    })
+    .accent;
+    let lch = Oklch::from_color_unclamped(Srgb::new(
+        f32::from(accent.r()) / 255.0,
+        f32::from(accent.g()) / 255.0,
+        f32::from(accent.b()) / 255.0,
+    ));
+    let complement = oklch_color(lch.l, lch.chroma, lch.hue.into_degrees() + 180.0);
+    let mut others = vec![
+        result.background,
+        result.object(ObjectRole::Block).stroke.color,
+        result.object(ObjectRole::Cell).stroke.color,
+        result.object(ObjectRole::Row).stroke.color,
+        result.object(ObjectRole::Ruler).stroke.color,
+    ];
+    others.extend(result.technologies.iter().map(|(_, g)| g.stroke.color));
+    let color = signature_color(complement, &others, result.background, 3.0);
+    result.objects[ObjectRole::Io as usize] = GeometryStyle {
+        stroke: egui::Stroke::new(1.5, color),
+        fill: result.background,
+        pattern: FillPattern::DotsDense,
+        pattern_color: color,
+        ..GeometryStyle::outline(color)
     };
 }
 
@@ -1310,6 +1351,55 @@ mod tests {
                     let g = style.object(ObjectRole::Block);
                     assert_eq!(g.fill, style.background);
                     assert_eq!(g.fill.a(), 255);
+                }
+            }
+        }
+    }
+
+    /// The I/O cell colour is the macro style in a colour of its own: apart from the macro
+    /// colour (so a pad ring and the macros inside it differ), the cell, the row, the ruler and
+    /// every technology layer colour, for normal vision and the two deficiencies, at a contrast
+    /// of at least 3 on the canvas; the fill is the canvas colour at full alpha, with the dense
+    /// dots of a macro and its 1.5 point outline.
+    #[test]
+    fn io_cell_colour_is_apart_from_macros_cells_rows_the_ruler_and_layers() {
+        use sc_render::ObjectRole;
+        for count in [6, 10, 16, 32] {
+            for dark in [true, false] {
+                for scheme in [LayerScheme::Generated, LayerScheme::Classic] {
+                    let style = resolve(&catalog(count), dark, scheme);
+                    let io = style.object(ObjectRole::Io);
+                    let mut others: Vec<(String, Color32)> = vec![
+                        ("macro".into(), style.object(ObjectRole::Block).stroke.color),
+                        ("cell".into(), style.object(ObjectRole::Cell).stroke.color),
+                        ("row".into(), style.object(ObjectRole::Row).stroke.color),
+                        ("ruler".into(), style.object(ObjectRole::Ruler).stroke.color),
+                    ];
+                    others.extend(
+                        style
+                            .technologies
+                            .iter()
+                            .map(|(i, g)| (format!("layer {i}"), g.stroke.color)),
+                    );
+                    for (name, matrix) in VISION {
+                        for (what, other) in &others {
+                            let d = seen_distance(io.stroke.color, *other, matrix);
+                            assert!(
+                                d >= 0.04,
+                                "I/O cell vs {what}: {count} metals, dark {dark}, {scheme:?}, {name}: {d:.3}"
+                            );
+                        }
+                        assert!(
+                            seen_contrast(io.stroke.color, style.background, matrix) >= 3.0,
+                            "I/O cell on the canvas: {count} metals, dark {dark}, {scheme:?}, {name}"
+                        );
+                    }
+                    let block = style.object(ObjectRole::Block);
+                    assert_eq!(io.fill, style.background);
+                    assert_eq!(io.fill.a(), 255);
+                    assert_eq!(io.pattern, block.pattern);
+                    assert_eq!(io.stroke.width, block.stroke.width);
+                    assert_ne!(io.stroke.color, block.stroke.color);
                 }
             }
         }

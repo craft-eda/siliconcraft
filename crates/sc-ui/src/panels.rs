@@ -820,6 +820,44 @@ mod tests {
         assert_eq!(hit(&none), None);
     }
 
+    /// A pad is picked from the I/O cells layer and selects the instance (object kind 2), as a
+    /// macro does: it is hit while the layer is drawn and selectable, and not when either switch
+    /// of the row is off.
+    #[test]
+    fn picking_an_io_cell_selects_the_instance_and_follows_its_switches() {
+        let layer = sc_tiles::Layer::IO_CELLS;
+        let tile = sc_tiles::Tile {
+            id: sc_tiles::TileId { z: 0, x: 0, y: 0 },
+            vectors: vec![(
+                layer,
+                vec![sc_tiles::Feature {
+                    layer,
+                    object: (2 << 56) | 9,
+                    rect: [0, 0, 100, 100],
+                }],
+            )],
+            rasters: vec![],
+            labels: vec![],
+        };
+        let slot = crate::tiles::slot_of(Kind::IoCells).unwrap();
+        let hit = |v: &Visibility| {
+            crate::tiles::pick(&tile, [50.0, 50.0], 0.0, &|k| {
+                v.pickable(sc_tiles::PLACEMENT, k)
+            })
+        };
+        let mut v = vis(&[], &[]);
+        let f = hit(&v).expect("a pad is picked");
+        assert_eq!(
+            (f.object >> 56, f.object & 0xff, f.layer.kind),
+            (2, 9, Kind::IoCells)
+        );
+        v.pick_mask[slot] = false;
+        assert!(hit(&v).is_none(), "drawn and not selectable");
+        v.pick_mask[slot] = true;
+        v.mask[slot] = false;
+        assert!(hit(&v).is_none(), "not drawn");
+    }
+
     #[test]
     fn picking_a_via_enclosure_selects_its_net() {
         use crate::tiles::net_of;
@@ -912,6 +950,8 @@ mod tests {
         };
         for (a, b, group) in [
             (Kind::Macros, Kind::Instances, sc_tiles::PLACEMENT),
+            (Kind::Macros, Kind::IoCells, sc_tiles::PLACEMENT),
+            (Kind::IoCells, Kind::Instances, sc_tiles::PLACEMENT),
             (Kind::Wires, Kind::SpecialWires, 0),
             (Kind::Wires, Kind::Vias, 0),
             (Kind::SpecialWires, Kind::SpecialVias, 0),

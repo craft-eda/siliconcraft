@@ -101,11 +101,14 @@ pub enum Kind {
     SpecialViaBelow = 15,
     /// The enclosures above the cut of a via of special wiring, in the group of the cut.
     SpecialViaAbove = 16,
+    /// I/O cell boxes (instances of a pad master and the corner cells of the I/O ring), in the
+    /// placement group.
+    IoCells = 17,
 }
 
 impl Kind {
     /// Every kind, in tag order.
-    pub const ALL: [Kind; 16] = [
+    pub const ALL: [Kind; 17] = [
         Kind::Rows,
         Kind::Blockages,
         Kind::Instances,
@@ -122,6 +125,7 @@ impl Kind {
         Kind::SpecialVias,
         Kind::SpecialViaBelow,
         Kind::SpecialViaAbove,
+        Kind::IoCells,
     ];
 
     /// The kind with tag `tag`.
@@ -204,6 +208,7 @@ impl Kind {
             Kind::SpecialVias => "special_vias",
             Kind::SpecialViaBelow => "special_via_below",
             Kind::SpecialViaAbove => "special_via_above",
+            Kind::IoCells => "io_cells",
         }
     }
 }
@@ -253,6 +258,8 @@ impl Layer {
     pub const INSTANCES: Layer = Layer::placement(Kind::Instances);
     /// Macro boxes.
     pub const MACROS: Layer = Layer::placement(Kind::Macros);
+    /// I/O cell boxes.
+    pub const IO_CELLS: Layer = Layer::placement(Kind::IoCells);
     /// Instance names.
     pub const LABELS: Layer = Layer::placement(Kind::Labels);
 

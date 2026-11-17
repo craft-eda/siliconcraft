@@ -5,8 +5,9 @@ use std::sync::Arc;
 use sc_core::geom::{Orient, Point, Rect};
 use sc_core::id::{FootprintId, LayerId, LibCellId, NetId};
 use sc_db::library::{
-    DelayKind, Direction, Footprint, Layer as LibLayer, LayerKind, Library, Master, MasterClass,
-    MasterPin, PinDirection, PinThresholds, PinUse, Shape, Site, SiteClass, Symmetry, ViaDef,
+    ClassSub, DelayKind, Direction, Footprint, Layer as LibLayer, LayerKind, Library, Master,
+    MasterClass, MasterIo, MasterPin, PinDirection, PinThresholds, PinUse, Shape, Site, SiteClass,
+    Symmetry, ViaDef,
 };
 use sc_db::route_tables::{RouteKind, RouteShape, RouteStatus, Seg, SegForm, Via, ViaRef};
 use sc_db::txn::Txn;
@@ -56,6 +57,17 @@ fn libset() -> LibSet {
 /// The test library with `dbu` database units per micron, and with a second master `ZBLK` of
 /// class block when `block` is set.
 fn libset_with(dbu: u32, block: bool) -> LibSet {
+    libset_full(dbu, block, false)
+}
+
+/// The test library with the block master and the masters of an I/O ring, after the cell (0) and
+/// the block (1): `ZCORNER` (end cap, top left, 2), `ZCOVER` (3), `ZFILL` (pad spacer, 4),
+/// `ZPADIN` (pad input, 5), `ZRING` (6) and `ZTAP` (plain end cap, 7).
+fn io_libset() -> LibSet {
+    libset_full(1000, true, true)
+}
+
+fn libset_full(dbu: u32, block: bool, io: bool) -> LibSet {
     let pin = |name: &str, shapes: Vec<Shape>| MasterPin {
         name: name.into(),
         direction: PinDirection::Input,
@@ -125,6 +137,38 @@ fn libset_with(dbu: u32, block: bool) -> LibSet {
         footprints.push(Footprint {
             members: vec![LibCellId::new(1)],
         });
+    }
+    if io {
+        let kinds = [
+            (
+                "ZCORNER",
+                MasterClass::Endcap,
+                Some(ClassSub::EndcapTopLeft),
+            ),
+            ("ZCOVER", MasterClass::Cover, None),
+            ("ZFILL", MasterClass::Pad, Some(ClassSub::PadSpacer)),
+            ("ZPADIN", MasterClass::Pad, Some(ClassSub::PadInput)),
+            ("ZRING", MasterClass::Ring, None),
+            ("ZTAP", MasterClass::Endcap, None),
+        ];
+        for (i, (name, class, sub)) in kinds.into_iter().enumerate() {
+            masters.push(Master {
+                name: name.into(),
+                class,
+                size: Point { x: 600, y: 1000 },
+                pins: Vec::new(),
+                obstructions: Vec::new(),
+                footprint: FootprintId::new(i as u32 + 2),
+                io: sub.map(|sub| MasterIo {
+                    sub: Some(sub),
+                    ..MasterIo::default()
+                }),
+                ..cell.clone()
+            });
+            footprints.push(Footprint {
+                members: vec![LibCellId::new(i as u32 + 2)],
+            });
+        }
     }
     let mut route = sc_db::library::RouteRules::default();
     route.vias.push(ViaDef {
@@ -1441,6 +1485,54 @@ fn block_masters_build_as_macros_and_stay_out_of_instances() {
     assert_eq!(note(&report, "pad_instances"), 0);
     // The object stays an instance, so picking and properties work as before.
     let f = finest(&a, Layer::MACROS);
+    assert_eq!(f[0].1.object >> 56, kind::INSTANCE);
+}
+
+#[test]
+fn io_cells_build_as_a_layer_of_their_own() {
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.set_libs(io_libset()).unwrap();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    // The core cell, the block, then a pad, a corner, a filler slice, a plain end cap, a ring
+    // and a cover, each at its own x.
+    for (i, name) in ["u0", "m0", "corner", "cover", "fill", "pad", "ring", "tap"]
+        .into_iter()
+        .enumerate()
+    {
+        let inst = t
+            .add_inst(name, top, MasterRef::LibCell(LibCellId::new(i as u32)))
+            .unwrap();
+        let x = 1000 + 5000 * i as i32;
+        t.place(inst, Point { x, y: 2000 }, Orient::N, PlaceStatus::Placed)
+            .unwrap();
+    }
+    t.set_die(Some(rect(0, 0, 60_000, 20_000))).unwrap();
+    let _ = t.commit("d");
+    let d = db.snapshot().design;
+    let (a, report) = build_archive(&d, &BuildOptions::default());
+    let x = |i: i32| 1000 + 5000 * i;
+    // The corner (2), the filler (4) and the pad (5) are I/O cells; the block stays a macro; the
+    // cover, the ring, the plain end cap and the core cell stay instances.
+    assert_eq!(
+        rects(&a, Layer::IO_CELLS),
+        [
+            [x(2), 2000, x(2) + 600, 3000],
+            [x(4), 2000, x(4) + 600, 3000],
+            [x(5), 2000, x(5) + 600, 3000]
+        ]
+    );
+    assert_eq!(rects(&a, Layer::MACROS), [[x(1), 2000, x(1) + 4000, 5000]]);
+    assert_eq!(rects(&a, Layer::INSTANCES).len(), 4);
+    assert!(a.meta().layers.contains(&Layer::IO_CELLS));
+    // The counting notes: pad masters count as before, a corner has a note of its own.
+    assert_eq!(note(&report, "pad_instances"), 2);
+    assert_eq!(note(&report, "io_corner_instances"), 1);
+    assert_eq!(note(&report, "ring_instances"), 1);
+    assert_eq!(note(&report, "cover_instances"), 1);
+    // The object stays an instance, so picking and properties work as before.
+    let f = finest(&a, Layer::IO_CELLS);
     assert_eq!(f[0].1.object >> 56, kind::INSTANCE);
 }
 

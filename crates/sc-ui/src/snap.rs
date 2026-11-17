@@ -44,13 +44,14 @@ pub struct Snap {
     pub kind: SnapKind,
 }
 
-/// The kinds a ruler snaps to: outlines of instances and macros, pins, wires, vias and
+/// The kinds a ruler snaps to: outlines of instances, macros and I/O cells, pins, wires, vias and
 /// blockages. Rows and obstructions are not targets.
 fn snaps(kind: Kind) -> bool {
     matches!(
         kind,
         Kind::Instances
             | Kind::Macros
+            | Kind::IoCells
             | Kind::Blockages
             | Kind::Pins
             | Kind::IoPins
@@ -127,9 +128,9 @@ pub fn snap(
                 continue;
             }
             // A layer that is a raster here has only part of its rectangles as vectors, except
-            // the kinds that are kept whole over a raster (blockages and macros): no snap there.
+            // the kinds that are kept whole over a raster (blockages, macros and I/O cells): no snap there.
             if raster_layers.contains(layer)
-                && !matches!(layer.kind, Kind::Blockages | Kind::Macros)
+                && !matches!(layer.kind, Kind::Blockages | Kind::Macros | Kind::IoCells)
             {
                 continue;
             }
