@@ -64,7 +64,7 @@ The load average of the host was 27 at the start and 38 at the end; the times ar
 - **Macros.** `hier` places the 18 macros (14 clusters, 16 macro tiles).
 - **Grid.** 3144 rail segments, the core ring (8 bands and 8 corner vias, two nets on two layers), 773 vertical and 628 horizontal straps, 32 pad straps with 48 vias, 3 168 568 vias in all. `pdn_check` reports 1 046 376 pins and none unreached, 1 189 706 crossings with 36 without a via, 138 blocked, no floating shape, 16 of 16 core supply pads reached, 32 of 32 pad straps on a pad pin and on the ring, 2 rings closed and in one piece, and 6 shorts. The 36 crossings are the rails beside macros: they overlap a strap by 1.6 um, too little for a cut (note `FLP0042` of `floorplan.pdn`). The 6 shorts are ends of a strap on `met4` that touch a macro pin of the other net, where no pattern connects the macro pins; the 36 macro pins are not checked.
 - **Constraints.** The diagnostics of the timer on the constraint files of the package, in the row (`outputs.constraint_codes`): `TIM0103` none, `TIM0505` 263 endpoints, `TIM0253` 246, `TIM0256` 3, `TIM0240` 103.
-- **Scale.** `floorplan.pdn_check` took more than 36 000 CPU s before the batch of shapes added to the engine of the short check was visited before it was indexed (`Engine::edit_rects`: the visit of each of the millions of shapes of the net looked at all the shapes added before it); it takes 325 CPU s now.
+- **Scale.** `floorplan.pdn_check` takes 325 CPU s on 1 046 376 pins and 3 168 568 vias, peak 7.4 GiB; its short check adds the shapes of a window to the engine in one batch (`Engine::edit_rects`).
 
 ## What would change it
 

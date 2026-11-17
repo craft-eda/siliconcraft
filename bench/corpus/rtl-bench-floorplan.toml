@@ -20,4 +20,9 @@ ring_spacing_um = 1.0
 ring_offset_um = 3.0
 pad_strap_layer = "met3"
 pad_strap_width_um = 2.0
-reason = "provisional"
+reason = """Our choices; no published source gives them for this chip.
+Core: the cells (9.98 mm2) and the 18 macro stubs (33.88 mm2) at a utilisation of 0.6 are 73.1 mm2, 8550 by 8549 um; the largest macro stub is 4.77 mm square and the placer needs the channels of 80 um beside it, so 0.6 leaves room; 0.6 is also the target density of the global placements of the kit.
+Core offset: the deepest pad of the ring is the GPIO pad of 210.965 um; 20 um more leave 12 um between the outer band of the ring (3 + 2 + 1 + 2 = 8 um from the core) and the pad edge; the result is rounded up to whole sites (0.46 um, 503 sites, 231.38 um) and rows (2.72 um, 85 rows, 231.20 um).
+Die: whole microns, because the guides are filled with slices of 1 um (FLP0104 otherwise).
+Ring: bands of 2 um are a little wider than the straps of the grid (1.6 um), as a ring carries the current of all straps; 1 um between the two nets is more than three times the minimum spacing of met4 (0.3 um); the first band 3 um from the core keeps it clear of the halo of the macros (2 um) at the core edge.
+Pad straps: the core supply pads of sky130_ef_io draw their core side pins on met3 (power-grid page), 2 um is narrower than the pin shapes and as wide as a band of the ring."""
