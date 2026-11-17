@@ -245,7 +245,8 @@ fn sclib_macro(reg: &sc_app::Registry) -> String {
 }
 
 /// The library with a macro `pmacro` (CLASS BLOCK, 60 by 40 um) that has a power pin, a ground
-/// pin and a signal pin, each a vertical `met4` shape of 2 um by 30 um, and no obstruction.
+/// pin, a signal pin on `met4` and one on `met3`, each a vertical shape of 2 um by 30 um, and no
+/// obstruction.
 fn sclib_pin_macro(reg: &sc_app::Registry) -> String {
     static LIB: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     LIB.get_or_init(|| {
@@ -254,9 +255,9 @@ fn sclib_pin_macro(reg: &sc_app::Registry) -> String {
         let io = sc_io::testdata::sky130_io();
         let mut lefs = files(&hd.join("cells"), "", ".lef");
         lefs.extend(files(&io, "sky130_ef_io__", ".lef"));
-        let pin = |n: &str, u: &str, x: f64| {
+        let pin = |n: &str, u: &str, x: f64, layer: &str| {
             format!(
-                "  PIN {n}\n    DIRECTION INOUT ;\n{u}    PORT\n      LAYER met4 ;\n        RECT {x} 5 {} 35 ;\n    END\n  END {n}\n",
+                "  PIN {n}\n    DIRECTION INOUT ;\n{u}    PORT\n      LAYER {layer} ;\n        RECT {x} 5 {} 35 ;\n    END\n  END {n}\n",
                 x + 2.0
             )
         };
@@ -264,10 +265,12 @@ fn sclib_pin_macro(reg: &sc_app::Registry) -> String {
         std::fs::write(
             &m,
             format!(
-                "VERSION 5.8 ;\nMACRO pmacro\n  CLASS BLOCK ;\n  ORIGIN 0 0 ;\n  SIZE 60 BY 40 ;\n{}{}{}END pmacro\nEND LIBRARY\n",
-                pin("VPWR", "    USE POWER ;\n", 10.0),
-                pin("VGND", "    USE GROUND ;\n", 30.0),
-                pin("A", "", 50.0),
+                "VERSION 5.8 ;\nMACRO pmacro\n  CLASS BLOCK ;\n  ORIGIN 0 0 ;\n  SIZE 60 BY 40 ;\n{}{}{}{}END pmacro\nEND LIBRARY\n",
+                pin("VPWR", "    USE POWER ;\n", 10.0, "met4"),
+                pin("VGND", "    USE GROUND ;\n", 30.0, "met4"),
+                pin("A", "", 50.0, "met4"),
+                // A signal pin on `met3`, under the stacks of vias from the rails to the straps.
+                pin("B", "", 20.0, "met3"),
             ),
         )
         .unwrap();

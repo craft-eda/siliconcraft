@@ -341,6 +341,8 @@ struct Obst {
     rect: Rect,
     /// The metal of a via, not a wire.
     via: bool,
+    /// A pin of a macro: a stack of vias that would touch it is left out, as at a blockage.
+    pin: bool,
 }
 
 impl Obst {
@@ -1230,6 +1232,7 @@ pub fn build_replace(
             layer: sh.layer,
             rect: sh.rect,
             via: false,
+            pin: false,
         })
         .collect();
     for i in 0..d.vias.len() {
@@ -1251,6 +1254,7 @@ pub fn build_replace(
                     layer: l,
                     rect: q,
                     via: true,
+                    pin: false,
                 });
             }
         }
@@ -1273,6 +1277,7 @@ pub fn build_replace(
                 layer: p.layer,
                 rect: p.rect,
                 via: false,
+                pin: true,
             });
         }
     }
@@ -1790,6 +1795,15 @@ pub fn build_replace(
                         )?;
                         // The metal of the stack on every layer it uses touches nothing of
                         // another net.
+                        if stack.failed.is_none()
+                            && stack.misfit.is_none()
+                            && stack_metal(&stack.vias, at)
+                                .into_iter()
+                                .any(|(l, m)| hit(l, &m, seg.net).is_some_and(|o| o.pin))
+                        {
+                            out.push(Met::Blocked);
+                            continue;
+                        }
                         if stack.failed.is_none() && stack.misfit.is_none() {
                             for (l, m) in stack_metal(&stack.vias, at) {
                                 if let Some(o) = hit(l, &m, seg.net) {
@@ -1941,6 +1955,7 @@ pub fn build_replace(
                     layer: seg.layer.raw(),
                     rect,
                     via: false,
+                    pin: false,
                 });
             }
         }
@@ -1951,6 +1966,7 @@ pub fn build_replace(
                     layer: l,
                     rect,
                     via: true,
+                    pin: false,
                 });
             }
         }
