@@ -171,7 +171,33 @@ struct Verifier<'a> {
     in_index: Vec<u32>,
     /// Per library cell of a fixed cell, per master pin: the master input pins that reach it
     /// through a combinational arc (`verify_with`); empty without a library set.
-    comb: BTreeMap<u32, Vec<Vec<u16>>>,
+    comb: Comb,
+}
+
+/// For each library cell of a fixed cell, for each master pin, the master input pins that reach
+/// it through a combinational arc ([`comb_inputs`]).
+pub(crate) type Comb = BTreeMap<u32, Vec<Vec<u16>>>;
+
+/// The master input pins that the output pin `to` of library cell `libcell` reads without a
+/// clock. `None` for a cell or a pin that `comb` does not have: the output then reads every
+/// input.
+pub(crate) fn comb_from(comb: &Comb, libcell: u32, to: u16) -> Option<&[u16]> {
+    comb.get(&libcell)?.get(usize::from(to)).map(Vec::as_slice)
+}
+
+/// Which inputs of the fixed cell `c` its output `out` reads without a clock, by input
+/// position: `None` when `comb` has no data for the cell or the pin, or the pins of the cell do
+/// not fit its inputs; the output then reads every input. The one rule of the verifier and of
+/// the loop checks of the flat copy.
+pub(crate) fn comb_mask(ir: &BitIr, comb: &Comb, c: CellId, out: u32) -> Option<Vec<bool>> {
+    if comb.is_empty() || ir.cell_kind(c) != CellKind::Fixed {
+        return None;
+    }
+    let (ins, outs) = ir.cell_master_pins(c);
+    let to = *outs.get(out as usize)?;
+    let from = comb_from(comb, ir.cell_libcell(c).raw(), to)?;
+    (ins.len() == ir.cells.pins.get(c.raw())[1] as usize)
+        .then(|| ins.iter().map(|p| from.contains(p)).collect())
 }
 
 /// The pins and the state variables of a function.
@@ -253,7 +279,7 @@ fn master_comb(master: &Master) -> Option<Vec<Vec<u16>>> {
 }
 
 /// [`master_comb`] of the library cell of every fixed cell row that `libs` has.
-fn comb_inputs(ir: &BitIr, libs: &LibSet) -> BTreeMap<u32, Vec<Vec<u16>>> {
+pub(crate) fn comb_inputs(ir: &BitIr, libs: &LibSet) -> Comb {
     let mut out = BTreeMap::new();
     for i in 0..ir.cells.libcell.len() {
         if *ir.cells.kind.get(i) != CellKind::Fixed {
@@ -1395,13 +1421,7 @@ impl Loops {
                 {
                     // With the library set, the inputs of the combinational arcs to this
                     // output only; the master pins of the inputs follow them in order.
-                    let reads = v.comb.get(ir.cells.libcell.get(f0)).and_then(|comb| {
-                        let (ins, outs) = ir.cell_master_pins(CellId::new(f0));
-                        let to = *outs.get(f1 as usize)?;
-                        let from = comb.get(usize::from(to))?;
-                        (ins.len() == range.len())
-                            .then(|| ins.iter().map(|p| from.contains(p)).collect::<Vec<bool>>())
-                    });
+                    let reads = comb_mask(ir, &v.comb, CellId::new(f0), f1);
                     for (k, i) in range.enumerate() {
                         if reads.as_ref().is_none_or(|r| r[k]) {
                             Self::dep(v, module, *ir.cells.pin_lit.get(i), out);

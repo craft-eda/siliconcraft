@@ -26,6 +26,8 @@ pub mod wires;
 #[cfg(test)]
 mod ext_tests;
 #[cfg(test)]
+mod flat_arcs_tests;
+#[cfg(test)]
 mod flat_par_tests;
 #[cfg(test)]
 mod flat_refusal_tests;

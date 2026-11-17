@@ -16,6 +16,7 @@ use std::collections::BTreeSet;
 use sc_api::diag::{Code, Diagnostic};
 use sc_bit::flat::{FlatError, FlatPlan, FlatRefusal, FlatStats, Par};
 use sc_bit::{BModuleId, BitIr};
+use sc_db::LibSet;
 
 /// The parallel map of the flat copy: the one of the kernel, on the pool the caller runs in.
 #[derive(Copy, Clone, Debug, Default)]
@@ -28,7 +29,7 @@ impl Par for KernelPar {
 }
 
 use crate::codes::{
-    SYN1002, SYN1003, SYN1004, SYN1005, SYN1006, SYN1007, SYN1008, SYN1009, SYN1011,
+    SYN1002, SYN1003, SYN1004, SYN1005, SYN1006, SYN1007, SYN1008, SYN1009, SYN1011, SYN1012,
 };
 
 /// The code of a refusal of the copy.
@@ -88,6 +89,9 @@ fn diag(e: FlatError) -> Diagnostic {
 ///
 /// `kept` are the keep boundaries (`applied_in`); one that is instantiated below `top` is
 /// refused, because the copy cannot leave it as an instance. A kept top is copied as any top.
+/// `libs` gives the combinational arcs of the fixed cells to every loop check of the copy (an
+/// output reads the inputs that have an arc to it; without data it reads every input, see
+/// [`arc_notes`]).
 ///
 /// # Errors
 /// `SYN1003` for a kept module below the top; `SYN1004` to `SYN1009` for what the copy refuses;
@@ -96,6 +100,7 @@ pub fn plan_flat<'a>(
     ir: &'a BitIr,
     top: BModuleId,
     kept: &[BModuleId],
+    libs: Option<&LibSet>,
 ) -> Result<FlatPlan<'a>, Diagnostic> {
     let tree = below(ir, top);
     for &k in kept {
@@ -110,7 +115,28 @@ pub fn plan_flat<'a>(
             ));
         }
     }
-    FlatPlan::new(ir, top, &KernelPar).map_err(diag)
+    FlatPlan::new_with(ir, top, &KernelPar, libs).map_err(diag)
+}
+
+/// One note `SYN1012` for each library cell of the fixed cells of the plan that has no
+/// combinational timing data, in library cell order.
+#[must_use]
+pub fn arc_notes(plan: &FlatPlan<'_>, libs: Option<&LibSet>) -> Vec<Diagnostic> {
+    plan.cells_without_arcs()
+        .into_iter()
+        .map(|(id, n)| {
+            let what = match libs {
+                Some(l) if id.raw() < l.cell_count() => l.master(id).name.clone(),
+                _ => format!("library cell {}", id.raw()),
+            };
+            Diagnostic::new(
+                SYN1012,
+                format!(
+                    "the fixed cell {what} has no combinational timing data ({n} in the modules                      of the tree): its outputs read every input in the loop checks"
+                ),
+            )
+        })
+        .collect()
 }
 
 /// The flat body of a plan, with the region tags carried as the regions from `region_base` on,
@@ -132,7 +158,7 @@ pub fn inline_flat(
     top: BModuleId,
     kept: &[BModuleId],
 ) -> Result<(BitIr, FlatStats), Diagnostic> {
-    let plan = plan_flat(ir, top, kept)?;
+    let plan = plan_flat(ir, top, kept, None)?;
     let flat = build_flat(&plan, None)?;
     Ok((
         flat,
@@ -163,6 +189,28 @@ mod tests {
             assert_eq!(c.as_str(), code, "{r:?}");
             assert_eq!(Diagnostic::new(c, "x").severity(), Severity::Error);
         }
+    }
+
+    #[test]
+    fn a_fixed_cell_with_no_library_data_is_a_note_with_its_count() {
+        let mut ir = BitIr::new();
+        let top = ir.add_module("top");
+        let a = ir.add_input(top, "a", 0).unwrap();
+        let cell = sc_core::id::LibCellId::new(7);
+        let (_, q) = ir
+            .fixed_cell(top, cell, "f", &[(0, a)], &[1], None)
+            .unwrap();
+        ir.add_output(top, "y", 0, q[0]).unwrap();
+        let plan = plan_flat(&ir, top, &[], None).unwrap();
+        let notes = arc_notes(&plan, None);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert_eq!(notes[0].code().as_str(), "SYN1012");
+        assert_eq!(notes[0].severity(), Severity::Note);
+        assert!(
+            notes[0].message.contains("library cell 7") && notes[0].message.contains("(1 in "),
+            "{}",
+            notes[0].message
+        );
     }
 
     #[test]

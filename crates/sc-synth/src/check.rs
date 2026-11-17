@@ -369,7 +369,8 @@ pub fn golden_bit(
     let mut occurrences: Option<crate::regcorr::check::Occurrences> = None;
     let (tops, kept) = if flat {
         let top = crate::inline::single_top(&tops).map_err(|d| vec![d])?;
-        let plan = crate::inline::plan_flat(&lowered.bit, top, &kept).map_err(|d| vec![d])?;
+        let plan =
+            crate::inline::plan_flat(&lowered.bit, top, &kept, Some(libs)).map_err(|d| vec![d])?;
         let one = crate::inline::build_flat(&plan, None).map_err(|d| vec![d])?;
         // The paths of the occurrences, by the rule that built the flat names (`plan.path`).
         occurrences = Some(crate::regcorr::check::occurrences_of(&plan, &lowered.bit));

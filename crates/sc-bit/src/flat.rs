@@ -108,14 +108,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 
 use sc_api::diag::Diagnostic;
-use sc_core::id::DpRegionId;
-use sc_db::Column;
+use sc_core::id::{DpRegionId, LibCellId};
+use sc_db::{Column, LibSet};
 
 use crate::codes::{BIT0002, BIT0105};
 use crate::ids::{BInstId, BModuleId, BStrId, CellId, MAX_NODES, NONE, NodeId, SeqId};
 use crate::ir::{BitIr, CellTable, InstTable, ModTable, NodeTable, PortTable, SeqTable, TriTable};
 use crate::kind::{BitPortDir, CellKind, NodeKind};
 use crate::lit::Lit;
+use crate::verify::{Comb, comb_from, comb_inputs, comb_mask};
 use crate::wires::{Wire, WireMember};
 
 /// What a flat copy holds besides the value.
@@ -407,7 +408,12 @@ fn count(n: usize) -> Result<u32, FlatError> {
     clippy::too_many_lines,
     reason = "one pass over the rows of the module"
 )]
-fn layout(src: &BitIr, m: BModuleId, outs_of: &dyn Fn(u32) -> u32) -> Result<ModLayout, FlatError> {
+fn layout(
+    src: &BitIr,
+    m: BModuleId,
+    outs_of: &dyn Fn(u32) -> u32,
+    comb: &Comb,
+) -> Result<ModLayout, FlatError> {
     let mname = src.module_name(m);
     // The cells that a wire names as a pin or a load: a pad cell has no output, and is kept
     // when a wire names it.
@@ -553,10 +559,13 @@ fn layout(src: &BitIr, m: BModuleId, outs_of: &dyn Fn(u32) -> u32) -> Result<Mod
         wires: wire_refs,
         regions: regions.into_iter().collect(),
     };
-    if let Some(what) = find_loop(src, &l) {
+    if let Some((what, path)) = find_loop(src, &l, comb) {
         return refuse(
             FlatRefusal::Loop,
-            format!("loop through {what} in module {mname} without an instance"),
+            format!(
+                "loop through {what} in module {mname} without an instance: {}",
+                path.join(" -> ")
+            ),
         );
     }
     Ok(l)
@@ -565,7 +574,7 @@ fn layout(src: &BitIr, m: BModuleId, outs_of: &dyn Fn(u32) -> u32) -> Result<Mod
 /// The nodes a gate or cell output of the module reads, as ranks, for the loop search. Sources
 /// (inputs, instance outputs, elements, the constant) have no edges: an instance or an element
 /// breaks a loop.
-fn succ(src: &BitIr, l: &ModLayout, rank: u32) -> Vec<u32> {
+fn succ(src: &BitIr, l: &ModLayout, comb: &Comb, rank: u32) -> Vec<u32> {
     let g = l.gates.len() as u32;
     let rank_of = |lit: Lit| -> Option<u32> {
         let n = lit.node();
@@ -592,13 +601,20 @@ fn succ(src: &BitIr, l: &ModLayout, rank: u32) -> Vec<u32> {
         let k = rank - g;
         let ci = l.cell_out.partition_point(|&p| p <= k) - 1;
         let c = CellId::new(l.cells[ci]);
-        src.cell_inputs(c).into_iter().filter_map(rank_of).collect()
+        let reads = comb_mask(src, comb, c, k - l.cell_out[ci]);
+        src.cell_inputs(c)
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| reads.as_ref().is_none_or(|r| r[*i]))
+            .filter_map(|(_, x)| rank_of(x))
+            .collect()
     }
 }
 
-/// A description of a node on a loop through gates and cells of the module, if there is one.
-/// An iterative search with the size of the module.
-fn find_loop(src: &BitIr, l: &ModLayout) -> Option<String> {
+/// A description of a node on a loop through gates and cells of the module, and the nodes of
+/// the loop in order (the first again at the end, at most [`LOOP_SHOWN`] of them), if there is
+/// one. An iterative search with the size of the module.
+fn find_loop(src: &BitIr, l: &ModLayout, comb: &Comb) -> Option<(String, Vec<String>)> {
     let total = l.n_nodes() as usize;
     let g = l.gates.len() as u32;
     // 0 not seen, 1 on the stack, 2 done.
@@ -609,7 +625,13 @@ fn find_loop(src: &BitIr, l: &ModLayout) -> Option<String> {
             format!("{n} ({:?})", src.node_kind(n))
         } else {
             let ci = l.cell_out.partition_point(|&p| p <= rank - g) - 1;
-            format!("{} (a cell)", CellId::new(l.cells[ci]))
+            let c = CellId::new(l.cells[ci]);
+            format!(
+                "output {} of the {:?} cell {}",
+                rank - g - l.cell_out[ci],
+                src.cell_kind(c),
+                src.str(src.cell_name(c))
+            )
         }
     };
     for start in 0..total {
@@ -618,7 +640,7 @@ fn find_loop(src: &BitIr, l: &ModLayout) -> Option<String> {
         }
         let mut stack: Vec<(u32, Vec<u32>, usize)> = Vec::new();
         color[start] = 1;
-        stack.push((start as u32, succ(src, l, start as u32), 0));
+        stack.push((start as u32, succ(src, l, comb, start as u32), 0));
         while let Some(top) = stack.last_mut() {
             if top.2 < top.1.len() {
                 let next = top.1[top.2];
@@ -626,10 +648,14 @@ fn find_loop(src: &BitIr, l: &ModLayout) -> Option<String> {
                 match color[next as usize] {
                     0 => {
                         color[next as usize] = 1;
-                        let s = succ(src, l, next);
+                        let s = succ(src, l, comb, next);
                         stack.push((next, s, 0));
                     }
-                    1 => return Some(what(next)),
+                    1 => {
+                        let at = stack.iter().position(|e| e.0 == next).unwrap_or(0);
+                        let ring: Vec<u32> = stack[at..].iter().map(|e| e.0).collect();
+                        return Some((what(next), loop_path(&ring, what)));
+                    }
                     _ => {}
                 }
             } else {
@@ -639,6 +665,22 @@ fn find_loop(src: &BitIr, l: &ModLayout) -> Option<String> {
         }
     }
     None
+}
+
+/// The most nodes of a loop that a message lists.
+const LOOP_SHOWN: usize = 8;
+
+/// The nodes of `ring` as text, the first again at the end, with the middle left out past
+/// [`LOOP_SHOWN`] nodes.
+fn loop_path(ring: &[u32], text: impl Fn(u32) -> String) -> Vec<String> {
+    let mut out: Vec<String> = ring.iter().take(LOOP_SHOWN).map(|&r| text(r)).collect();
+    if ring.len() > LOOP_SHOWN {
+        out.push(format!("... {} more", ring.len() - LOOP_SHOWN));
+    }
+    if let Some(&first) = ring.first() {
+        out.push(text(first));
+    }
+    out
 }
 
 /// One occurrence in the tree of the top.
@@ -688,6 +730,8 @@ pub struct FlatPlan<'a> {
     /// The most bindings a literal can pass before it is a loop: the number of ports of all
     /// occurrences.
     max_chain: u32,
+    /// What the outputs of the fixed cells read ([`comb_inputs`]); empty without a library set.
+    comb: Comb,
 }
 
 fn prefix(sizes: impl Iterator<Item = u32>, what: &str) -> Result<Vec<u32>, FlatError> {
@@ -713,6 +757,30 @@ impl<'a> FlatPlan<'a> {
         reason = "the steps of the layout in their order"
     )]
     pub fn new<P: Par>(src: &'a BitIr, top: BModuleId, par: &P) -> Result<FlatPlan<'a>, FlatError> {
+        Self::new_with(src, top, par, None)
+    }
+
+    /// [`FlatPlan::new`] with the library set of the fixed cells. An output of a fixed cell
+    /// reads the inputs that [`crate::verify::verify_with`] gives it (the pins of its function
+    /// and the `from` pins of its combinational arcs); a cell with no arc from an input to an
+    /// output, such as a memory with a registered read, breaks every path through it. For a cell
+    /// that the set does not have, or a master without Liberty data, and without a set, an
+    /// output reads every input ([`FlatPlan::cells_without_arcs`] lists them). The checks of the
+    /// modules and of the flat body use this one rule.
+    ///
+    /// # Errors
+    /// As [`FlatPlan::new`].
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the steps of the layout in their order"
+    )]
+    pub fn new_with<P: Par>(
+        src: &'a BitIr,
+        top: BModuleId,
+        par: &P,
+        libs: Option<&LibSet>,
+    ) -> Result<FlatPlan<'a>, FlatError> {
+        let comb = libs.map(|l| comb_inputs(src, l)).unwrap_or_default();
         // The modules below the top, with the top, by id.
         let mut seen: BTreeSet<u32> = BTreeSet::new();
         seen.insert(top.raw());
@@ -739,7 +807,7 @@ impl<'a> FlatPlan<'a> {
             .collect();
         let outs_of = |m: u32| n_outs.get(&m).copied().unwrap_or(0);
         let layouts = run(par, modules.len(), |k| {
-            layout(src, BModuleId::new(modules[k]), &outs_of)
+            layout(src, BModuleId::new(modules[k]), &outs_of, &comb)
         })?;
         let lidx =
             |m: BModuleId| -> u32 { modules.binary_search(&m.raw()).map_or(NONE, |k| k as u32) };
@@ -837,7 +905,31 @@ impl<'a> FlatPlan<'a> {
             reg_base,
             top_inputs,
             max_chain,
+            comb,
         })
+    }
+
+    /// The fixed cells of the tree that the loop checks take as reading every input at every
+    /// output, because the library set has no combinational arc data for them (no library
+    /// set, a cell the set does not have, a master without Liberty data): the library cell and
+    /// the number of cell rows in the modules of the tree, in library cell order.
+    #[must_use]
+    pub fn cells_without_arcs(&self) -> Vec<(LibCellId, u32)> {
+        let mut by: BTreeMap<u32, u32> = BTreeMap::new();
+        for l in &self.layouts {
+            for &c in &l.cells {
+                let c = CellId::new(c);
+                if self.src.cell_kind(c) == CellKind::Fixed {
+                    let id = self.src.cell_libcell(c).raw();
+                    if !self.comb.contains_key(&id) {
+                        *by.entry(id).or_default() += 1;
+                    }
+                }
+            }
+        }
+        by.into_iter()
+            .map(|(id, n)| (LibCellId::new(id), n))
+            .collect()
     }
 
     /// The number of occurrences, the top included.
@@ -885,6 +977,57 @@ impl<'a> FlatPlan<'a> {
     #[must_use]
     pub fn top(&self) -> BModuleId {
         self.top
+    }
+
+    /// The text of a loop through the flat body, given as raw nodes in order, each reading the
+    /// next and the last reading the first: the first cell on it with its occurrence path, and
+    /// a path of nodes, each as the occurrence and the node or cell output.
+    fn explain_loop(&self, nodes: &Blocks<RawNodes>, ring: &[u32]) -> String {
+        let src = self.src;
+        let top = |o: u32| -> String {
+            let p = self.path(o);
+            if p.is_empty() { "<top>".to_owned() } else { p }
+        };
+        let text = |v: u32| -> String {
+            let head = 1 + self.top_inputs;
+            if v < head {
+                return format!("input {v} of the top");
+            }
+            let o = Self::occ_of(&self.node_base, v);
+            let l = self.layout_of(o);
+            let rank = v - self.node_base[o as usize];
+            let g = l.gates.len() as u32;
+            if rank < g {
+                let n = NodeId::new(l.gates[rank as usize]);
+                format!("{} {n} ({:?})", top(o), src.node_kind(n))
+            } else {
+                let k = rank - g;
+                let ci = l.cell_out.partition_point(|&p| p <= k) - 1;
+                let c = CellId::new(l.cells[ci]);
+                format!(
+                    "{}/{} output {} ({:?} cell)",
+                    top(o),
+                    src.str(src.cell_name(c)),
+                    k - l.cell_out[ci],
+                    src.cell_kind(c)
+                )
+            }
+        };
+        let cell = ring.iter().find(|&&v| nodes.get(v).0 == NodeKind::CellOut);
+        let lead = cell.map_or(String::new(), |&v| {
+            let o = Self::occ_of(&self.node_base, v);
+            let l = self.layout_of(o);
+            let k = v - self.node_base[o as usize] - l.gates.len() as u32;
+            let ci = l.cell_out.partition_point(|&p| p <= k) - 1;
+            let c = CellId::new(l.cells[ci]);
+            let p = self.path(o);
+            let sep = if p.is_empty() { "" } else { "/" };
+            format!(" through the cell {p}{sep}{}", src.str(src.cell_name(c)))
+        });
+        format!(
+            "loop through logic across the ports of the instances{lead}: {}",
+            loop_path(ring, text).join(" -> ")
+        )
     }
 
     fn layout_of(&self, o: u32) -> &ModLayout {
@@ -1032,12 +1175,22 @@ impl<'a> FlatPlan<'a> {
             })?,
         );
         let total_masters = *self.master_base.last().unwrap_or(&0);
-        let masters = run(par, nblocks(total_masters, b), |j| {
-            Ok(self.master_block(span(j, total_masters, b)))
-        })?;
+        let masters = Blocks::new(
+            b,
+            run(par, nblocks(total_masters, b), |j| {
+                Ok(self.master_block(span(j, total_masters, b)))
+            })?,
+        );
 
         // Stage 3: the order and the polarity of the XOR nodes.
-        let order = Order::new(par, &raw_nodes, &raw_cells, &raw_pins, total, b, level)?;
+        let arcs = Arcs {
+            comb: &self.comb,
+            masters: &masters,
+        };
+        let explain = |ring: &[u32]| self.explain_loop(&raw_nodes, ring);
+        let order = Order::new(
+            par, &raw_nodes, &raw_cells, &raw_pins, &arcs, total, b, level, &explain,
+        )?;
         let fix = |l: u32| -> u32 {
             if l == NONE {
                 return NONE;
@@ -1132,7 +1285,7 @@ impl<'a> FlatPlan<'a> {
             dp_region: col(c.dp, b)?,
             origin: col(c.origin, b)?,
             pin_lit: col(pin_blocks, b)?,
-            master_pin: col(masters, b)?,
+            master_pin: col(masters.v, b)?,
             master_start: col(c.master_start, b)?,
         };
         let mut modules = ModTable::default();
@@ -1757,12 +1910,20 @@ impl Blocks<RawNodes> {
     }
 }
 
-/// A raw node is a gate with two fanins, a cell output with the inputs of its cell, or a
-/// source.
+/// What the outputs of the fixed cells read: the library data and the master pins of the cells
+/// of the raw tables.
+struct Arcs<'a> {
+    comb: &'a Comb,
+    masters: &'a Blocks<Vec<u16>>,
+}
+
+/// A raw node is a gate with two fanins, a cell output with the inputs of its cell (a fixed
+/// cell with library data: the inputs of the combinational arcs to the output), or a source.
 fn deps(
     nodes: &Blocks<RawNodes>,
     cells: &Blocks<CellBlock>,
     pins: &Blocks<Vec<u32>>,
+    arcs: &Arcs<'_>,
     v: u32,
     mut f: impl FnMut(u32),
 ) {
@@ -1774,11 +1935,20 @@ fn deps(
             f(blk.fanin[k][1] >> 1);
         }
         NodeKind::CellOut => {
-            let c = blk.fanin[k][0];
+            let [c, out] = blk.fanin[k];
             let cb = &cells.v[(c / cells.b) as usize];
-            let [start, n_in] = cb.pins[(c % cells.b) as usize];
+            let ci = (c % cells.b) as usize;
+            let [start, n_in] = cb.pins[ci];
+            let ms = cb.master_start[ci];
+            let from = if arcs.comb.is_empty() || cb.kind[ci] != CellKind::Fixed || ms == NONE {
+                None
+            } else {
+                comb_from(arcs.comb, cb.libcell[ci], *arcs.masters.at(ms + n_in + out))
+            };
             for i in 0..n_in {
-                f(*pins.at(start + i) >> 1);
+                if from.is_none_or(|fr| fr.contains(arcs.masters.at(ms + i))) {
+                    f(*pins.at(start + i) >> 1);
+                }
             }
         }
         _ => {}
@@ -1807,9 +1977,11 @@ impl Order {
         nodes: &Blocks<RawNodes>,
         cells: &Blocks<CellBlock>,
         pins: &Blocks<Vec<u32>>,
+        arcs: &Arcs<'_>,
         total: u32,
         b: u32,
         by_level: bool,
+        explain: &dyn Fn(&[u32]) -> String,
     ) -> Result<Order, FlatError> {
         let n = total as usize;
         let nb = nblocks(total, b);
@@ -1819,7 +1991,7 @@ impl Order {
         // Degrees.
         par.map(nb, |j| {
             for v in span(j, total, b) {
-                deps(nodes, cells, pins, v, |t| {
+                deps(nodes, cells, pins, arcs, v, |t| {
                     indeg[v as usize].fetch_add(1, Ordering::Relaxed);
                     outdeg[t as usize].fetch_add(1, Ordering::Relaxed);
                 });
@@ -1854,7 +2026,7 @@ impl Order {
         let succ = atomic(edges);
         par.map(nb, |j| {
             for v in span(j, total, b) {
-                deps(nodes, cells, pins, v, |t| {
+                deps(nodes, cells, pins, arcs, v, |t| {
                     let k = outdeg[t as usize].fetch_add(1, Ordering::Relaxed);
                     succ[(start[t as usize].load(Ordering::Relaxed) + k) as usize]
                         .store(v, Ordering::Relaxed);
@@ -1903,10 +2075,26 @@ impl Order {
             round += 1;
         }
         if done != n {
-            return refuse(
-                FlatRefusal::Loop,
-                "loop through logic across the ports of the instances".to_owned(),
-            );
+            // Every node left reads a node that is left: follow one such read from the first
+            // until a node repeats. Serial, and only on the way to an error.
+            let left = |v: u32| indeg[v as usize].load(Ordering::Relaxed) > 0;
+            let mut at: BTreeMap<u32, usize> = BTreeMap::new();
+            let mut walk: Vec<u32> = Vec::new();
+            let mut v = (0..total).find(|&v| left(v)).unwrap_or(0);
+            while !at.contains_key(&v) {
+                at.insert(v, walk.len());
+                walk.push(v);
+                let mut next = None;
+                deps(nodes, cells, pins, arcs, v, |t| {
+                    if next.is_none() && left(t) {
+                        next = Some(t);
+                    }
+                });
+                let Some(t) = next else { break };
+                v = t;
+            }
+            let ring = at.get(&v).map_or(&walk[..], |&i| &walk[i..]);
+            return refuse(FlatRefusal::Loop, explain(ring));
         }
         if !by_level {
             return Ok(Order {

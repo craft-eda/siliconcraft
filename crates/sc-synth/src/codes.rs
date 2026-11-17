@@ -346,6 +346,9 @@ pub const SYN1009: Code = Code::error("SYN1009");
 // view sets the windows itself.
 /// The flat copy cannot keep a wire.
 pub const SYN1011: Code = Code::error("SYN1011");
+/// A fixed cell has no combinational timing data, so the loop checks of the flat copy read every
+/// input at every output of it.
+pub const SYN1012: Code = Code::note("SYN1012");
 /// Register bits replaced by a constant or merged into another register.
 pub const SYN1101: Code = Code::note("SYN1101");
 /// Register correspondence candidates dropped on the conflict budget or the round cap.
@@ -1206,12 +1209,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1009,
         summary: "a loop through logic that no instance breaks",
-        explanation: "The copy of a module found a loop through gates and cells that does not pass an instance, so no order of the copy exists. The message names the node and the module. The design is as it was. Severity: error.",
+        explanation: "The copy found a loop through gates and cells that no instance breaks, so no order of the copy exists. An output of a fixed cell reads the inputs that have a combinational arc to it in the library view of the cell, and all inputs when the view has no arc data (`SYN1012`). The message of a loop inside one module names the node, the module and the nodes of the loop in order, each reading the next. The message of a loop across the ports of instances names the first cell on it with its instance path, and the nodes of the loop in order, each as an instance path and a node or a cell output. At most eight nodes are listed. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1011,
         summary: "the flat copy cannot keep a wire",
         explanation: "A module of the tree has a wire that the copy cannot keep: the output of an instance of a module drives it (the driver would be the logic of the callee, not a cell), or a member of it has no copy. The copy keeps the wires of the tree as the wires of the one module, merged through the `inout` ports of the modules between. The message names the module and the wire. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1012,
+        summary: "a fixed cell has no combinational timing data",
+        explanation: "The loop checks of the flat copy take what an output of a fixed cell reads from the combinational arcs of its library view: an output reads exactly the inputs that have a combinational arc to it, and a cell with arcs of clocked kinds only (a memory with a registered read) reads none. This library cell has no such data (the library set does not have it, or its view has no Liberty data), so every output of it reads every input, and a loop that runs through it may be reported although the cell breaks it. The message names the library cell and the number of cells of it in the modules of the tree. The copy goes on. Severity: note.",
     },
     CodeInfo {
         code: SYN1101,
