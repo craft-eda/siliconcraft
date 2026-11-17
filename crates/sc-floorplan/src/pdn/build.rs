@@ -26,7 +26,7 @@ use sc_db::library::{LayerKind, ViaParams, ViaRule};
 use sc_db::{Design, LibSet, RouteKind, RouteShape, RouteStatus, Seg, SegForm, Snapshot, ViaRef};
 
 use super::core_ring::{Meets, RingNumbers, pad_paths, ring_paths};
-use super::data::{Axis, Built, PatternKind, PdnData, SegRec, Strategy, ViaArray, ViaRec};
+use super::data::{Axis, Built, LeftOut, PatternKind, PdnData, SegRec, Strategy, ViaArray, ViaRec};
 use super::geom::{
     Index, blocked, cut_interval, grow, layer_blockers, macro_pins, overlap, seg_rect, touch,
 };
@@ -564,6 +564,9 @@ enum Met<'a> {
     },
     /// A blocker covers the stack.
     Blocked,
+    /// The metal of the stack would touch a pin of a macro of another net: the stack is left out
+    /// and recorded, the crossing at `at` between the layers `bottom` and `top`.
+    OnPin { at: Point, bottom: u32, top: u32 },
     /// No via of a rule fits: the first message.
     Skipped(String),
     /// A via array of the plan does not fit: the message.
@@ -1323,6 +1326,7 @@ pub fn build_replace(
         plan.notes.push(n);
     }
     let mut blocked_count = 0u64;
+    let mut pin_count = 0u64;
     let mut skipped_count = 0u64;
     let mut skipped: Option<String> = None;
     let mut misfit_count = 0u64;
@@ -1801,7 +1805,11 @@ pub fn build_replace(
                                 .into_iter()
                                 .any(|(l, m)| hit(l, &m, seg.net).is_some_and(|o| o.pin))
                         {
-                            out.push(Met::Blocked);
+                            out.push(Met::OnPin {
+                                at,
+                                bottom: lo,
+                                top: hi,
+                            });
                             continue;
                         }
                         if stack.failed.is_none() && stack.misfit.is_none() {
@@ -1851,6 +1859,16 @@ pub fn build_replace(
                 let (at, other, vias) = match met {
                     Met::Blocked => {
                         blocked_count += 1;
+                        continue;
+                    }
+                    Met::OnPin { at, bottom, top } => {
+                        pin_count += 1;
+                        built.left_out.push(LeftOut {
+                            net: u32::try_from(*net_ix).unwrap_or(u32::MAX),
+                            at,
+                            bottom,
+                            top,
+                        });
                         continue;
                     }
                     Met::Skipped(m) => {
@@ -1976,6 +1994,12 @@ pub fn build_replace(
             u32::try_from(built.vias.len()).unwrap_or(u32::MAX),
         ));
         data.built[si] = Some(built);
+    }
+    if pin_count > 0 {
+        plan.notes.push(Diagnostic::new(
+            codes::PIN_STACKS,
+            format!("{pin_count} crossings get no stack of vias because its metal would touch a pin of a macro of another net"),
+        ));
     }
     if blocked_count > 0 {
         plan.notes.push(Diagnostic::new(

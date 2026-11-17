@@ -884,7 +884,7 @@ command = "floorplan.pdn"
 params = { strategies = ["core_ring"], replace = true }
 "#)]})
         .with_see_also(&["floorplan.pdn_plan", "floorplan.pdn_check", "floorplan.pdn_remove"])
-        .with_diagnostics(&["FLP0025", "FLP0026", "FLP0027", "FLP0036", "FLP0037", "FLP0039", "FLP0040", "FLP0042", "FLP0055", "FLP0133", "FLP0134", "FLP0135", "FLP0137", "FLP0138", "FLP0139", "FLP0144", "FLP0145", "FLP0147", "FLP0152"])
+        .with_diagnostics(&["FLP0025", "FLP0026", "FLP0027", "FLP0036", "FLP0037", "FLP0039", "FLP0153", "FLP0040", "FLP0042", "FLP0055", "FLP0133", "FLP0134", "FLP0135", "FLP0137", "FLP0138", "FLP0139", "FLP0144", "FLP0145", "FLP0147", "FLP0152"])
         .with_phases(&["plan", "straps", "vias", "commit"])
         .with_undoable(true)
         .with_plain_strings(&["strategies"])
@@ -1016,6 +1016,9 @@ pub struct PdnCheckOut {
     pub missing_vias: u64,
     /// Crossings a blockage covers, not checked.
     pub blocked_crossings: u64,
+    /// Crossings without a via because the build left the stack out at a pin of a macro of
+    /// another net (note `FLP0153`), as the strategies record them.
+    pub left_out_stacks: u64,
     /// Floating shapes, all nets.
     pub floating_shapes: u64,
     /// Vias of the supply nets, checked.
@@ -1179,6 +1182,7 @@ params = { require = "report" }
             crossings: rep.crossings,
             missing_vias: rep.missing,
             blocked_crossings: rep.blocked,
+            left_out_stacks: rep.left_out,
             floating_shapes: floating,
             vias: rep.vias,
             unconnected_vias: rep.unconnected_vias,

@@ -41,9 +41,7 @@ use sc_db::library::{LayerKind, MasterClass, PinUse};
 use sc_db::{Design, LibSet, MasterRef, PlaceStatus, RouteKind, Snapshot, ViaRef};
 
 use super::build::via_layers;
-use super::geom::{
-    Bins, Index, blocked, grow, layer_blockers, macro_pins, overlap, place_rect, seg_rect, touch,
-};
+use super::geom::{Bins, Index, blocked, layer_blockers, overlap, place_rect, seg_rect, touch};
 use super::plan::next_routing;
 use super::supply::{LISTED, PinSupplies, top_cells, top_net};
 use crate::codes;
@@ -83,6 +81,9 @@ pub struct CheckReport {
     pub missing_list: Vec<String>,
     /// Crossings that a blockage covers, not checked.
     pub blocked: u64,
+    /// Crossings whose stack of vias the build left out at a pin of a macro of another net, as
+    /// its strategy records them: not checked, and no other crossing is exempt for a pin.
+    pub left_out: u64,
     /// Floating segments of each supply net, by net name.
     pub floating: BTreeMap<String, u64>,
     /// The first floating segments as `net layer (x, y)`.
@@ -424,10 +425,6 @@ struct GridVia {
     special: bool,
 }
 
-/// How far the metal of a stack of vias reaches from the centre of the crossing, in DBU: a crossing
-/// that a pin of another net is this close to may have no via.
-const VIA_REACH: sc_core::geom::Dbu = 500;
-
 /// The counts of the pin check of one chunk of instances.
 #[derive(Default)]
 struct PinCounts {
@@ -442,6 +439,7 @@ struct CrossCounts {
     crossings: u64,
     missing: u64,
     blocked: u64,
+    left_out: u64,
     first: Vec<String>,
 }
 
@@ -484,25 +482,20 @@ pub fn check_with(snap: &Snapshot, job: &sc_kernel::Job) -> Result<CheckReport, 
     // they cut the strategy's own shapes when it is built, so no crossing of its shapes lies
     // in them, and they say nothing about the shapes of other strategies.
     let blockers = layer_blockers(d, libs);
-    // The pins of the placed macros with their net (none for a pin that is no supply): a stack of
-    // vias that the build leaves out because its metal would touch a pin of another net is no
-    // missing via.
-    let pin_obst: Vec<(u32, Rect, Option<NetId>)> = {
-        let mut rule = PinSupplies::new(data);
-        macro_pins(d, libs)
-            .into_iter()
-            .map(|p| {
-                let net = rule
-                    .of(libs, p.cell)
-                    .get(p.pin)
-                    .copied()
-                    .flatten()
-                    .and_then(|k| nets.iter().find(|(n, _)| *n == data.supplies[k].net))
-                    .map(|(_, x)| *x);
-                (p.layer, p.rect, net)
+    // The crossings whose stack of vias the build left out at a pin of a macro, by net, centre and
+    // layers: exactly these need no via.
+    let left_out: std::collections::HashSet<(u32, Point, u32, u32)> = data
+        .strategies
+        .iter()
+        .zip(&data.built)
+        .filter_map(|(s, b)| Some((s, b.as_ref()?)))
+        .flat_map(|(s, b)| {
+            b.left_out.iter().filter_map(|l| {
+                let net = top_net(d, top, s.nets.get(l.net as usize)?)?;
+                Some((net.raw(), l.at, l.bottom, l.top))
             })
-            .collect()
-    };
+        })
+        .collect();
 
     // The special segments of the supply nets.
     let mut shapes: Vec<(SegId, NetId, u32, Rect)> = Vec::new();
@@ -667,14 +660,17 @@ pub fn check_with(snap: &Snapshot, job: &sc_kernel::Job) -> Result<CheckReport, 
                     let Some(x) = overlap(&r, &other) else {
                         continue;
                     };
-                    let near = grow(x, VIA_REACH);
-                    if (lo..=hi).any(|l| {
-                        blockers.get(l as usize).is_some_and(|b| blocked(&x, b))
-                            || pin_obst
-                                .iter()
-                                .any(|(pl, r, pn)| *pl == l && *pn != Some(net) && touch(r, &near))
-                    }) {
+                    if (lo..=hi).any(|l| blockers.get(l as usize).is_some_and(|b| blocked(&x, b))) {
                         o.blocked += 1;
+                        continue;
+                    }
+                    // The stack the build left out at a pin of a macro of another net.
+                    let at = Point {
+                        x: x.lo.x + sc_core::geom::Dbu::try_from(x.width() / 2).unwrap_or(0),
+                        y: x.lo.y + sc_core::geom::Dbu::try_from(x.height() / 2).unwrap_or(0),
+                    };
+                    if left_out.contains(&(net.raw(), at, lo, hi)) {
+                        o.left_out += 1;
                         continue;
                     }
                     o.crossings += 1;
@@ -716,6 +712,7 @@ pub fn check_with(snap: &Snapshot, job: &sc_kernel::Job) -> Result<CheckReport, 
         rep.crossings += o.crossings;
         rep.missing += o.missing;
         rep.blocked += o.blocked;
+        rep.left_out += o.left_out;
         let room = LISTED - rep.missing_list.len();
         rep.missing_list.extend(o.first.into_iter().take(room));
     }

@@ -293,9 +293,25 @@ pub struct ViaRec {
     pub other: Option<u32>,
 }
 
+/// A crossing whose stack of vias the build left out because its metal would touch a pin of a
+/// macro that is not of the net.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LeftOut {
+    /// The index of the net in the strategy's nets.
+    pub net: u32,
+    /// The centre of the crossing, where the stack would stand.
+    pub at: Point,
+    /// The lowest routing layer of the stack.
+    pub bottom: u32,
+    /// The highest routing layer of the stack.
+    pub top: u32,
+}
+
 /// The shapes one strategy built.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
 pub struct Built {
+    /// The stacks of vias that the build left out at a pin of a macro, in creation order.
+    pub left_out: Vec<LeftOut>,
     /// The names of the design via definitions the vias use.
     pub via_defs: Vec<String>,
     /// The segments, in creation order.
@@ -490,6 +506,9 @@ impl PdnData {
             let nets = s.nets.len();
             if b.segs.iter().any(|r| r.net as usize >= nets)
                 || b.vias.iter().any(|r| r.net as usize >= nets)
+                || b.left_out
+                    .iter()
+                    .any(|r| r.net as usize >= nets || r.bottom >= r.top)
             {
                 return Err(format!(
                     "strategy `{}` has a net index out of range",
@@ -678,6 +697,12 @@ mod tests {
                 enc_top: Point { x: 0, y: 0 },
             }],
             built: vec![Some(Built {
+                left_out: vec![LeftOut {
+                    net: 0,
+                    at: Point { x: 3, y: 4 },
+                    bottom: 1,
+                    top: 3,
+                }],
                 via_defs: vec!["v".into()],
                 segs: vec![SegRec {
                     net: 0,
@@ -804,6 +829,13 @@ mod tests {
         v.built[0].as_mut().unwrap().vias[0].def = 1;
         let e = PdnData::from_bytes(&v.to_bytes().unwrap()).unwrap_err();
         assert!(e.contains("via definition index out of range"), "{e}");
+        let mut v = sample();
+        v.built[0].as_mut().unwrap().left_out[0].net = 5;
+        let e = PdnData::from_bytes(&v.to_bytes().unwrap()).unwrap_err();
+        assert!(e.contains("net index out of range"), "{e}");
+        let mut v = sample();
+        v.built[0].as_mut().unwrap().left_out[0].bottom = 3;
+        assert!(PdnData::from_bytes(&v.to_bytes().unwrap()).is_err());
         let mut v = sample();
         v.strategies[0].nets = vec!["VGND".into()];
         let e = PdnData::from_bytes(&v.to_bytes().unwrap()).unwrap_err();

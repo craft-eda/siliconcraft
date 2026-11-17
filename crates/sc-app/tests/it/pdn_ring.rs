@@ -2445,3 +2445,84 @@ fn the_supply_pins_an_io_pad_cell_names_are_ring_rails() {
     let power = net_of(&with, "VDDA").unwrap();
     assert!(!power.contains("( p_ana VSSA )"), "{power}");
 }
+
+// ------------------------------------------------------------------------------------------
+// The stacks of vias that the build leaves out at a macro pin.
+
+/// The chip with a macro whose `met3` signal pin lies under the strap of the grid at 293.71 um:
+/// the stacks from the rails to that strap would touch the pin.
+fn pin_world() -> (Ctx, sc_app::Registry, tempfile::TempDir) {
+    let (mut ctx, reg, dir) = world_variant(Some(&chip_rules_for_pins()), Lib::PinMacros);
+    for (name, x, y) in [("m0", 272_710, 300_000), ("m1", 600_000, 600_000)] {
+        place_inst_as(
+            &mut ctx,
+            name,
+            x,
+            y,
+            sc_core::geom::Orient::N,
+            sc_db::PlaceStatus::Fixed,
+        );
+    }
+    let mut order = ORDER.to_vec();
+    order.push("macro_pins");
+    prepare(&mut ctx, &reg, &plan_json(&Opts::base(), &order));
+    (ctx, reg, dir)
+}
+
+fn chip_rules_for_pins() -> String {
+    chip_rules(&Chip {
+        pairs: [1, 0, 0, 0],
+        ring_w: 0,
+        spacing: 0,
+        offset: 0,
+        pitch_v: 1,
+        pitch_h: 1,
+        off_v: 0,
+        off_h: 0,
+        pad_width: 0,
+        macros: [(0, 0), (0, 0)],
+    })
+}
+
+#[test]
+fn a_stack_the_build_left_out_at_a_macro_pin_is_counted_and_nothing_else_is_exempt() {
+    let (mut ctx, reg, _dir) = pin_world();
+    let out = built(&mut ctx, &reg);
+    let _ = codes(&mut ctx);
+    // The build left stacks out and says so (FLP0153 is a note of the step).
+    let check = step(
+        &mut ctx,
+        &reg,
+        "floorplan.pdn_check",
+        json!({"require": "clean"}),
+    )
+    .unwrap();
+    let left = check["left_out_stacks"].as_u64().unwrap();
+    assert!(left > 0, "{check} {out}");
+    assert_eq!(check["missing_vias"], 0, "{check}");
+    // A via removed beside the pin at a crossing whose stack fits is a missing via, and the
+    // count of the stacks left out does not change.
+    let snap = ctx.db.snapshot();
+    let d = &snap.design;
+    let near = |p: sc_core::geom::Point| {
+        // The area of the pin `B` of `m0` (292.71 to 294.71 um by 305 to 335 um), 4 um around.
+        (288_000..=299_000).contains(&p.x) && (301_000..=339_000).contains(&p.y)
+    };
+    let victim = (0..d.vias.len()).find(|&i| *d.vias.alive.get(i) && near(*d.vias.at.get(i)));
+    let victim = victim.expect("a via near the pin");
+    let at = *d.vias.at.get(victim);
+    drop(snap);
+    assert!(delete_vias_at(&mut ctx, &[(at.x, at.y)]) >= 1);
+    let _ = codes(&mut ctx);
+    let check = step(
+        &mut ctx,
+        &reg,
+        "floorplan.pdn_check",
+        json!({"require": "report"}),
+    )
+    .unwrap();
+    assert!(check["missing_vias"].as_u64().unwrap() >= 1, "{check}");
+    assert_eq!(check["left_out_stacks"].as_u64().unwrap(), left);
+    let c = check_clean_codes(&mut ctx, &reg);
+    assert!(c.contains(&"FLP0029".to_owned()), "{c:?}");
+}

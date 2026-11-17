@@ -303,6 +303,8 @@ pub const RING_PIECES: Code = Code::error("FLP0149");
 pub const SPACING_ZERO: Code = Code::error("FLP0151");
 /// A pin shape of a core supply pad gets no strap.
 pub const PAD_STRAP_DROPPED: Code = Code::note("FLP0152");
+/// Crossings without a stack of vias because its metal would touch a macro pin of another net.
+pub const PIN_STACKS: Code = Code::note("FLP0153");
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -604,6 +606,11 @@ pub const CODES: &[CodeInfo] = &[
         code: NO_ROWS,
         summary: "the design has no rows",
         explanation: "Rails, the default region and tap cells need placement rows. Run `floorplan.init` first. Severity: error.",
+    },
+    CodeInfo {
+        code: PIN_STACKS,
+        summary: "crossings without a stack of vias because it would touch a macro pin of another net",
+        explanation: "The metal of the stack of vias of a crossing of two shapes of one net, on a layer it passes, would touch a pin of a placed macro that is not of the net, so the build left the stack out and recorded the crossing in the strategy. `floorplan.pdn_check` does not ask for a via at the recorded crossings, counts them in `left_out_stacks` and still reports every other crossing without a via. The message gives the number. Severity: note.",
     },
     CodeInfo {
         code: BLOCKED,
