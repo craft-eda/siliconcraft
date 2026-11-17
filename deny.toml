@@ -29,3 +29,6 @@ multiple-versions = "warn"
 
 [advisories]
 yanked = "deny"
+# chrono is unmaintained (not a vulnerability) and comes only through parquet, the writer of the
+# metrics file, which needs it with default features off. Remove when parquet drops chrono.
+ignore = [{ id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, only through parquet" }]
