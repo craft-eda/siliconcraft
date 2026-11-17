@@ -54,9 +54,9 @@ source = { kind = "flow", design = "ibex-small" }
 [design.gates]
 g1_build_wall_s = 30.0
 g1_peak_rss_gib = 4.0
-# One raster sample per tile pixel makes the archive larger: 0.273 measured (0.188 with a sample
-# per two pixels).
-g2_size_ratio = 0.30
+# The flat netlist of the flow makes a small checkpoint (7,743,695 bytes) and the archive holds
+# placement geometry (3,182,100 bytes): 0.411 measured, limit 10 percent above.
+g2_size_ratio = 0.45
 # The bytes and requests of the whole route with the placement group on: about 0.19 MB in 111
 # requests measured. The route with every group on has its own limits (`--all-groups`).
 route_bytes = 900000
