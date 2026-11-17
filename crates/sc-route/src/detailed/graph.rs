@@ -388,10 +388,67 @@ impl Marks {
     }
 }
 
+/// A mark for what no net may cross: supply wiring of another net that meets other metal, or
+/// anything that is blocked and fixed at once.
+pub(super) const BLOCKED: u32 = u32::MAX - 4;
+
+/// Flag on a net id: the mark is a pin of that net, a fixed shape for every other net.
+pub(super) const PIN_FLAG: u32 = 1 << 30;
+/// Flag on a net id: the mark is supply wiring of that net, blocked for every other net.
+pub(super) const SUPPLY_FLAG: u32 = 1 << 29;
+/// The net of a flagged mark.
+const NET_MASK: u32 = SUPPLY_FLAG - 1;
+
+/// True for a mark of a net, with or without flags (no special value).
+#[inline]
+pub(super) fn is_net_mark(m: u32) -> bool {
+    m < BLOCKED
+}
+
+/// The net of a net mark: its flags removed.
+#[inline]
+pub(super) fn net_of(m: u32) -> u32 {
+    m & NET_MASK
+}
+
+/// True when the mark `m` is metal of net `me`: the net's own wiring, pin or supply wiring.
+#[inline]
+pub(super) fn is_own(m: u32, me: u32) -> bool {
+    m == me || (is_net_mark(m) && net_of(m) == me)
+}
+
+/// The mark of a pin of `net`.
+#[inline]
+pub(super) fn pin_mark(net: u32) -> u32 {
+    net | PIN_FLAG
+}
+
+/// The mark of supply wiring of `net`.
+#[inline]
+pub(super) fn supply_mark(net: u32) -> u32 {
+    net | SUPPLY_FLAG
+}
+
+/// True when `m` blocks every net but its own: supply wiring of a net, or `BLOCKED`.
+#[inline]
+pub(super) fn is_block(m: u32) -> bool {
+    m == BLOCKED || (is_net_mark(m) && m & SUPPLY_FLAG != 0)
+}
+
+/// True when `m` is a fixed shape for every net but its own: `FIXED` or a pin of a net.
+#[inline]
+pub(super) fn is_fixed(m: u32) -> bool {
+    m == FIXED || (is_net_mark(m) && m & PIN_FLAG != 0 && m & SUPPLY_FLAG == 0)
+}
+
 #[inline]
 fn add(m: &mut u32, owner: u32) {
     *m = if *m == EMPTY || *m == owner {
         owner
+    } else if is_net_mark(*m) && is_net_mark(owner) && net_of(*m) == net_of(owner) {
+        *m | owner
+    } else if is_block(*m) || is_block(owner) {
+        BLOCKED
     } else if *m == FIXED || owner == FIXED {
         FIXED
     } else {

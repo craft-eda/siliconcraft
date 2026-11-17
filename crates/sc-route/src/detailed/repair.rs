@@ -7254,6 +7254,116 @@ mod queue_tests {
         }
     }
 
+    /// A victim whose terminals lie on both sides of a block of another net on its layer.
+    fn across_block(owner: Owner, class: Class) -> Clip {
+        let a = Spec {
+            net: 1,
+            terms: vec![t(1100, 100, 0), t(1100, 1100, 0)],
+            wires: vec![v(0, 1100, 100, 1100)],
+            vias: Vec::new(),
+            blind: false,
+        };
+        let z = Shape {
+            layer: 0,
+            owner,
+            rect: rect(0, 500, 4000, 700),
+            class,
+        };
+        // A crossing costs a short at the price 0 and a fixed shape one factor of it.
+        clip_priced(&[a], &[z], &row_of(RipUp::All), &[true], (0, 1))
+    }
+
+    fn crosses_block(c: &Clip) -> bool {
+        c.after[0]
+            .0
+            .iter()
+            .any(|w| w.layer == 0 && w.a.y.min(w.b.y) <= 700 && w.a.y.max(w.b.y) >= 500)
+    }
+
+    #[test]
+    fn a_net_never_crosses_the_supply_wiring_of_another_net_on_its_layer() {
+        // Supply wiring of net 9: blocked, whatever the other prices say.
+        let supply = across_block(Owner::Net(9), Class::Special);
+        assert!(!crosses_block(&supply), "{:?}", supply.after[0]);
+        assert!(
+            supply.after[0].1.len() >= 2,
+            "the way over the rail is by vias on the next layer"
+        );
+    }
+
+    #[test]
+    fn a_pin_of_a_net_is_marked_as_a_pin_and_supply_wiring_as_supply() {
+        use super::super::graph::{BLOCKED, FIXED, pin_mark, supply_mark};
+        let tech = Arc::new(tech());
+        let xs = [0, 2000, 4000];
+        let ys = [0, 1200];
+        let layer = |lib, horizontal| LayerInfo {
+            lib,
+            horizontal,
+            width: 100,
+            tracks: (0..100).map(|k| 100 + 200 * k).collect(),
+            need: 0,
+            along_pitch: 200,
+            wrong_way: false,
+        };
+        let kit = Kit {
+            layers: vec![layer(0, true), layer(2, false)],
+            pairs: vec![PairVia {
+                via: 0,
+                cut_lib: 1,
+                bottom: rect(-50, -50, 50, 50),
+                cut: rect(-30, -30, 30, 30),
+                top: rect(-50, -50, 50, 50),
+            }],
+            xs: &xs,
+            ys: &ys,
+            pitch: 200,
+            tech: &tech,
+            ends: false,
+            hops: false,
+            ww: super::super::graph::WrongWay::default(),
+            extent: 0,
+        };
+        let on = |net, r, class| Shape {
+            layer: 0,
+            owner: Owner::Net(net),
+            rect: r,
+            class,
+        };
+        let marks_of = |shapes: Vec<Shape>, movable: Option<&[u32]>| {
+            let (e, _) = Engine::build(Arc::clone(&tech), shapes, Scope::All).unwrap();
+            let uses: Vec<LayerUse> = [true, false]
+                .iter()
+                .map(|&h| LayerUse {
+                    used: vec![true; if h { 1 } else { 2 }],
+                    forced: Vec::new(),
+                    coords: Vec::new(),
+                })
+                .collect();
+            let mut g = WindowGraph::build(&kit, rect(0, 0, 4000, 1200), (0, 0), (2, 1), &uses);
+            mark_engine(&mut g, &kit, &e, rect(0, 0, 4000, 1200), movable);
+            g.marks.wire_short.clone()
+        };
+        let shapes = vec![
+            on(3, rect(300, 500, 700, 600), Class::Fixed),
+            on(9, rect(2300, 500, 2700, 600), Class::Special),
+        ];
+        for movable in [None, Some(&[3u32][..])] {
+            let m = marks_of(shapes.clone(), movable);
+            assert!(m.contains(&pin_mark(3)), "{movable:?}");
+            assert!(m.contains(&supply_mark(9)), "{movable:?}");
+        }
+        // A pin of a net that is not a member is a fixed shape for the members.
+        let m = marks_of(shapes.clone(), Some(&[1]));
+        assert!(m.contains(&FIXED) && !m.contains(&pin_mark(3)));
+        // A rail over a signal pin is blocked.
+        let over = vec![
+            on(3, rect(300, 500, 700, 600), Class::Fixed),
+            on(9, rect(300, 500, 700, 600), Class::Special),
+        ];
+        assert!(marks_of(over, None).contains(&BLOCKED));
+    }
+
     #[test]
     fn the_rip_set_of_each_mode_holds_every_net_of_the_clip_and_starts_empty_the_nets_of_the_mode()
     {

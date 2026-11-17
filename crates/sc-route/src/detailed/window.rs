@@ -38,7 +38,8 @@ use sc_drc::{Class, Engine, Owner, Rule, Scope, Shape, Store};
 use super::counters::Counters;
 use super::graph::{
     CLS_DOWN, CLS_HI, CLS_LO, CLS_START, CLS_UP, EMPTY, END_DOWN, END_UP, END_WIRE, FIXED, HELD,
-    Kit, LayerUse, MANY, NONE, WindowGraph, gap_strip, gap_violates,
+    Kit, LayerUse, MANY, NONE, WindowGraph, gap_strip, gap_violates, is_block, is_fixed, is_own,
+    pin_mark, supply_mark,
 };
 use super::prep::{Crossing, Piece, Window};
 use super::{DetailedInput, DetailedOptions, RoutedVia, RoutedWire, Terminal};
@@ -56,6 +57,11 @@ const FULL_AIMS: usize = 8;
 /// The units of `Prices::fixed`: a conflict with a shape that is no net costs `fixed / FIXED_ONE`
 /// times the price of a conflict with the metal of a net.
 pub(super) const FIXED_ONE: u64 = 64;
+
+/// The factor of a conflict with supply wiring of another net on the routed price: the blocked
+/// cost of the reference, 32 times 20 (`BLOCKCOST`), so that no path crosses it while another
+/// exists.
+pub(super) const BLOCK_FACTOR: u64 = 32 * 20;
 
 /// The prices of a search, in cost units.
 #[derive(Clone, Copy, Debug)]
@@ -701,7 +707,11 @@ impl NetView<'_> {
     /// of a net, or a piece and the tree.
     #[inline]
     fn cut_pair(&self, m: u32) -> u64 {
-        if m == self.me { self.prices.hop } else { 0 }
+        if is_own(m, self.me) {
+            self.prices.hop
+        } else {
+            0
+        }
     }
 
     /// True when metal of another owner lies in an end region of the `END_*` shape `kind` at
@@ -712,7 +722,7 @@ impl NetView<'_> {
             return false;
         }
         let m = self.g.marks.end_at(node, kind, hi);
-        m != EMPTY && m != self.me
+        m != EMPTY && !is_own(m, self.me)
     }
 
     /// The price of the metal ends a path makes at `node` when it came with class `arrival` and
@@ -978,13 +988,17 @@ impl NetView<'_> {
             let m = if marker > 0 { p.marker } else { 0 };
             return self.conflict(short, p.short) + self.conflict(space, p.space) + m;
         }
-        let routed = |m: u32| m != EMPTY && m != self.me && m != FIXED;
+        let routed = |m: u32| m != EMPTY && !is_own(m, self.me) && !is_fixed(m) && !is_block(m);
+        let own = |m: u32| is_own(m, self.me);
         let mut mult = 0;
         if routed(short) || routed(space) {
             mult += p.drc;
         }
-        if short == FIXED || space == FIXED {
+        if (is_fixed(short) && !own(short)) || (is_fixed(space) && !own(space)) {
             mult += p.fixed_mult;
+        }
+        if (is_block(short) && !own(short)) || (is_block(space) && !own(space)) {
+            mult += p.drc * BLOCK_FACTOR;
         }
         if marker > 0 {
             mult += p.marker;
@@ -1034,7 +1048,7 @@ impl NetView<'_> {
         let missing = g.need - (k as i32) * g.q;
         let n = g.node(i, c) as usize;
         let marks = &self.g.marks;
-        let free = |m: usize| marks.wire_space[m] == EMPTY || marks.wire_space[m] == self.me;
+        let free = |m: usize| marks.wire_space[m] == EMPTY || is_own(marks.wire_space[m], self.me);
         let room_up = (c as usize + 1) < g.coords.len() && free(n);
         let room_dn = c > 0 && free(n - 1);
         if !(room_up || room_dn) {
@@ -1490,27 +1504,21 @@ pub(super) fn touches(a: Rect, b: Rect) -> bool {
 /// Whether the same-net gap mark `m` may be metal of net `me`: its own, or a mark of several
 /// owners (`MANY`, `FIXED`). The metal of a net outside a repair clip (`HELD`) is another net's.
 fn reads_as_own(m: u32, me: u32) -> bool {
-    m == me || m == MANY || m == FIXED
+    is_own(m, me) || m == MANY || m == FIXED
 }
 
 /// The price of a conflict with the mark `m` for net `me`: none for the net's own metal, `fixed`
 /// times `price` (in units of `FIXED_ONE`) for a shape that is no net (`FIXED`), and `price` once
 /// for several nets (`MANY`).
 fn fixed_cost(m: u32, me: u32, price: u64, fixed: u64) -> u64 {
-    if m == EMPTY || m == me {
+    if m == EMPTY || is_own(m, me) {
         0
-    } else if m == FIXED {
+    } else if is_block(m) {
+        price.max(FIXED_ONE).saturating_mul(BLOCK_FACTOR)
+    } else if is_fixed(m) {
         price.saturating_mul(fixed) / FIXED_ONE
     } else {
         price
-    }
-}
-
-/// The net of a shape, or `FIXED` for an owner that is no net.
-fn owner_mark(o: Owner) -> u32 {
-    match o {
-        Owner::Net(n) => n,
-        _ => FIXED,
     }
 }
 
@@ -1528,18 +1536,41 @@ pub(super) fn mark_engine(
     q: Rect,
     movable: Option<&[u32]>,
 ) {
-    let mark = |o: Owner| match (o, movable) {
-        (Owner::Net(n), Some(m)) if m.binary_search(&n).is_err() => HELD,
-        _ => owner_mark(o),
+    // What a polygon is to a net other than its own: supply wiring is blocked (as in the
+    // reference), a pin (a fixed shape of a net) is priced as a fixed shape, other metal as the
+    // metal of a net. Cached per polygon.
+    let mut kinds: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+    let mut mark = |p: u32| -> u32 {
+        *kinds.entry(p).or_insert_with(|| {
+            let poly = &engine.polys[p as usize];
+            let Owner::Net(n) = poly.owner else {
+                return FIXED;
+            };
+            let class = |c: Class| {
+                poly.shapes
+                    .iter()
+                    .any(|&s| engine.shapes[s as usize].class == c)
+            };
+            let member = movable.is_none_or(|m| m.binary_search(&n).is_ok());
+            if class(Class::Special) {
+                supply_mark(n)
+            } else if class(Class::Fixed) {
+                if member { pin_mark(n) } else { FIXED }
+            } else if member {
+                n
+            } else {
+                HELD
+            }
+        })
     };
     for (l, info) in kit.layers.iter().enumerate() {
         for (p, _, piece) in engine.maxrects(info.lib, q) {
-            let owner = mark(engine.polys[p as usize].owner);
+            let owner = mark(p);
             graph.mark_metal(kit, l, piece.rect, owner);
         }
         if let Some(pair) = kit.pairs.get(l) {
             for (p, _, piece) in engine.maxrects(pair.cut_lib, q) {
-                let owner = mark(engine.polys[p as usize].owner);
+                let owner = mark(p);
                 graph.mark_cut(kit, l, piece.rect, owner);
             }
         }
@@ -3129,7 +3160,7 @@ fn pad_marks(router: &Router<'_>, me: u32, n: u32, own_gap: bool) -> u64 {
         } else {
             0
         }
-        + if own_gap && marks.cut_at(node) == me {
+        + if own_gap && is_own(marks.cut_at(node), me) {
             router.prices.hop
         } else {
             0
@@ -3469,7 +3500,7 @@ pub(super) fn tip_free(
     let m = graph
         .marks
         .end_at(g.node(i as u32, c as u32) as usize, END_WIRE, up);
-    m == EMPTY || m == me
+    m == EMPTY || is_own(m, me)
 }
 
 /// True when the track at `across` has no mark of another owner on `from..to`.
@@ -3487,7 +3518,7 @@ fn side_free(r: &Router<'_>, l: usize, across: i32, from: i32, to: i32, me: u32)
     let row = g.base as usize + i * nc;
     (c0..c1).all(|c| {
         let m = r.graph.marks.wire_space[row + c];
-        m == EMPTY || m == me
+        m == EMPTY || is_own(m, me)
     })
 }
 
@@ -3593,6 +3624,23 @@ mod tests {
         );
         assert!(!reads_as_own(7, 5));
         let (one, ten) = (FIXED_ONE, 10 * FIXED_ONE);
+        {
+            use super::{
+                super::graph::{is_block, is_fixed, is_own, pin_mark, supply_mark},
+                BLOCK_FACTOR,
+            };
+            let (pin, rail) = (pin_mark(3), supply_mark(9));
+            assert!(is_fixed(pin) && !is_block(pin) && is_own(pin, 3) && !is_own(pin, 4));
+            assert!(is_block(rail) && !is_fixed(rail) && is_own(rail, 9));
+            assert_eq!(fixed_cost(pin, 3, 64, ten), 0, "its own pin");
+            assert_eq!(fixed_cost(pin, 4, 64, ten), 640, "a pin of another net");
+            assert_eq!(fixed_cost(rail, 9, 64, ten), 0, "its own supply");
+            assert_eq!(
+                fixed_cost(rail, 4, 64, ten),
+                64 * BLOCK_FACTOR,
+                "the blocked cost"
+            );
+        }
         assert_eq!(fixed_cost(HELD, 5, 64, ten), 64, "the routed price");
         assert_eq!(fixed_cost(EMPTY, 5, 64, ten), 0);
         assert_eq!(fixed_cost(5, 5, 64, ten), 0, "its own metal is free");
