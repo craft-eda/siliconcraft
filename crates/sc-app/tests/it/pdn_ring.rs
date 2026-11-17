@@ -2409,10 +2409,11 @@ fn an_analog_pad_is_placed_when_the_rules_name_its_outer_pin() {
 #[test]
 fn the_supply_pins_an_io_pad_cell_names_are_ring_rails() {
     // The LEF gives the analog pad no use on its pins, so without `power_pins` and `ground_pins`
-    // none of them is a rail of the ring; with them the rails of its supplies run through it.
-    let rails = |cell: &str| -> u64 {
+    // none of them is a rail of the ring; with them the rails of its supplies run through it, on
+    // the same ring nets as the rails of the GPIO pad next to it.
+    let ring = |cell: &str| -> String {
         let rules = format!("{ANALOG_RULES}{cell}");
-        let (mut ctx, reg, _dir) = analog_world(&rules);
+        let (mut ctx, reg, dir) = analog_world(&rules);
         step(
             &mut ctx,
             &reg,
@@ -2420,12 +2421,24 @@ fn the_supply_pins_an_io_pad_cell_names_are_ring_rails() {
             json!({"require": "clean"}),
         )
         .unwrap();
-        step(&mut ctx, &reg, "floorplan.finish_io", json!({})).unwrap()["rails"]
-            .as_u64()
-            .unwrap()
+        step(&mut ctx, &reg, "floorplan.finish_io", json!({})).unwrap();
+        write_def(&mut ctx, &reg, dir.path(), "ring.def")
+    };
+    let net_of = |text: &str, pin: &str| -> Option<String> {
+        text.lines()
+            .find(|l| l.contains(&format!("( p_ana {pin} )")))
+            .map(str::to_owned)
     };
     let without =
-        rails("\n[[io_pad_cell]]\ncell = \"sky130_ef_io__analog_pad\"\npad_pin = \"P_PAD\"\n");
-    let with = rails(ANALOG_CELL);
-    assert_ne!(with, without, "with {with}, without {without}");
+        ring("\n[[io_pad_cell]]\ncell = \"sky130_ef_io__analog_pad\"\npad_pin = \"P_PAD\"\n");
+    let with = ring(ANALOG_CELL);
+    for pin in ["VDDA", "VCCD", "VDDIO", "VSSA", "VSSD", "VSSIO"] {
+        assert_eq!(net_of(&without, pin), None, "{pin} without the supply pins");
+        let line = net_of(&with, pin).unwrap_or_else(|| panic!("{pin} is on no ring net"));
+        // The rail is the one net of the pin along the ring: the GPIO pad has it too.
+        assert!(line.contains(&format!("( p_clk {pin} )")), "{pin}: {line}");
+    }
+    // The power rail and the ground rail of the analog pad are two nets.
+    let power = net_of(&with, "VDDA").unwrap();
+    assert!(!power.contains("( p_ana VSSA )"), "{power}");
 }

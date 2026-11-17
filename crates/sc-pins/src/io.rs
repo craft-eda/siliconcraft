@@ -656,7 +656,11 @@ fn check_pad_cell(cells: &Cells<'_>, r: &FileIoPadCell) -> Result<IoPadCell, Dia
                 codes::IO_PAD_CELL_USE,
                 format!(
                     "{rule}: {key} names {n}, whose LEF use is {}",
-                    if other == PinUse::Ground { "ground" } else { "power" }
+                    if other == PinUse::Ground {
+                        "ground"
+                    } else {
+                        "power"
+                    }
                 ),
             ));
         }

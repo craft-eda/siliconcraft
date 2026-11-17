@@ -342,6 +342,25 @@ fn a_pad_larger_than_the_core_is_a_point_of_the_trial() {
         }
     }
     assert_eq!(pads, 2);
+    // In the model of the trial the pad has no size, and its pin is at the point.
+    let job = sc_kernel::Job::new(None);
+    let (model, _) = sc_place::model::PlaceModel::build_overlay(&snap, &t.overlay, &job).unwrap();
+    let mut found = 0;
+    for (k, name) in model.objs.name.iter().enumerate() {
+        if !name.starts_with("pad") {
+            continue;
+        }
+        found += 1;
+        assert_eq!((model.objs.w[k], model.objs.h[k]), (0, 0), "{name}");
+        assert!(model.objs.movable[k] && !model.objs.multi_row[k], "{name}");
+        let slots: Vec<u32> = model.obj_pins.row(k).to_vec();
+        assert!(!slots.is_empty(), "{name} has no pin");
+        for slot in slots {
+            let off = model.pin_off2(k, slot as usize, sc_core::geom::Orient::N);
+            assert_eq!(off, [0, 0], "the pin of {name} is at the point");
+        }
+    }
+    assert_eq!(found, 2);
     let mut trial = provider(&mut ctx, true, 0.1);
     let (worst, _) = slacks(&mut trial);
     assert!(worst.is_finite(), "worst slack {worst}");

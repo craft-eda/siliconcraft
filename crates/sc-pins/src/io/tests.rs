@@ -1441,7 +1441,9 @@ fn an_io_pad_cell_cannot_override_what_the_library_decides_pin0072_and_pin0073()
         let (code, msg) = analog_error(&text);
         assert_eq!(code, "PIN0073", "{msg}");
         assert!(
-            msg.contains(&format!("io_pad_cell sig: {key} names {pin}, whose LEF use is {use_}")),
+            msg.contains(&format!(
+                "io_pad_cell sig: {key} names {pin}, whose LEF use is {use_}"
+            )),
             "{msg}"
         );
     }
