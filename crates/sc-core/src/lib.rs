@@ -9,6 +9,7 @@ pub mod fit_name;
 #[cfg(feature = "fuzzy")]
 pub mod fuzzy;
 pub mod geom;
+pub mod hier_name;
 pub mod id;
 pub mod names;
 pub mod units;

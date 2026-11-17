@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Layer 0, see `xtask/layers.toml`. Owns the types every crate shares: typed IDs (`id.rs`), integer geometry (`geom.rs`, with the orientation maths of pin offsets), physical units and micron to DBU conversion (`units.rs`), interned names and paths (`names.rs`), and the one shortening of hierarchical names for a width (`fit_name.rs`).
+Layer 0, see `xtask/layers.toml`. Owns the types every crate shares: typed IDs (`id.rs`), integer geometry (`geom.rs`, with the orientation maths of pin offsets), physical units and micron to DBU conversion (`units.rs`), interned names and paths (`names.rs`), hierarchical names (`hier_name.rs`), and the one shortening of hierarchical names for a width (`fit_name.rs`).
 
 - No runtime dependencies. `serde` and `schemars` are optional features that add `Serialize`, `Deserialize` and `JsonSchema`. The optional `fuzzy` feature adds `fuzzy.rs`, the one fuzzy matcher of names (`nucleo-matcher`): `design.find` with `fuzzy`, the hierarchy filter and the Layers filter of the viewer all call it, and no other crate scores names on its own.
 - The `work-count` feature and `units::work` are test support: a step counter that only sc-io's tests enable, as a dev-dependency. Product builds never enable them.
@@ -12,3 +12,4 @@ Layer 0, see `xtask/layers.toml`. Owns the types every crate shares: typed IDs (
 - IDs are plain `u32` newtypes made by `define_id!`.
 - Stored coordinates are integer DBU. Floating point lives only in `units.rs`.
 - The serde and schemars impls and the fuzzy matcher stay behind their features, so a plain build has no dependencies.
+- Instance paths are built and parsed only through `hier_name`; other crates are being moved to it (#1406). `HierPath` is the only key type for an instance path and has no constructor from a raw string except `HierPath::parse`.
