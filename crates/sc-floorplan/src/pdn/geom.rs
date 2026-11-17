@@ -289,10 +289,10 @@ impl Bins {
     }
 }
 
-/// Whether `r` overlaps one of `blockers` with a positive area.
+/// Whether `r` touches or overlaps one of `blockers`: shapes of other nets at no spacing.
 #[must_use]
 pub fn blocked(r: &Rect, blockers: &[Rect]) -> bool {
-    blockers.iter().any(|b| overlap(r, b).is_some())
+    blockers.iter().any(|b| touch(r, b))
 }
 
 /// The pieces of the interval `[lo, hi]` that the intervals `cuts` leave.

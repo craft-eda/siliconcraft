@@ -22,7 +22,7 @@ use sc_pins::io::SupplyRole;
 
 use super::build::path;
 use super::data::{Axis, Strategy};
-use super::geom::{Index, overlap, place_rect};
+use super::geom::{Index, overlap, place_rect, touch};
 use crate::codes;
 use crate::pads::Box4;
 use crate::ring::Kind;
@@ -207,16 +207,12 @@ fn side_paths(
     // found by an index over the rectangles, so the cost follows the bands and what is near them.
     let blocked = Index::new(blockers.iter().enumerate().map(|(k, r)| (*r, k)));
     for &(i, r) in &rects {
-        if let Some(&k) = blocked
-            .query(&r, |a, b| overlap(a, b).is_some())
-            .iter()
-            .min()
-        {
+        if let Some(&k) = blocked.query(&r, touch).iter().min() {
             let b = blockers[k];
             return Err(Diagnostic::new(
                 codes::RING_BLOCKED,
                 format!(
-                    "strategy `{}`: the ring band of net `{}` on `{lname}` at ({}, {}) meets a blockage or a macro shape at ({}, {}), so the ring would not close",
+                    "strategy `{}`: the ring band of net `{}` on `{lname}` at ({}, {}) meets a blockage or a macro shape with its spacing at ({}, {}), so the ring would not close",
                     s.name, s.nets[i], r.lo.x, r.lo.y, b.lo.x, b.lo.y
                 ),
             ));
@@ -646,7 +642,7 @@ pub(super) fn pad_paths(
                     let Some(rect) = sc_db::seg_rect(&seg) else {
                         return Err(range("rectangle"));
                     };
-                    if meets.blockers.iter().any(|x| overlap(x, &rect).is_some()) {
+                    if meets.blockers.iter().any(|x| touch(x, &rect)) {
                         blocked_at.get_or_insert(c);
                         shape_blocked = true;
                         continue;

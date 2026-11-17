@@ -1545,7 +1545,7 @@ pub fn build_replace(
                 },
                 region,
                 &nets,
-                (blockers_of(layer_v as usize), blockers_of(layer_h as usize)),
+                (cuts_of(layer_v as usize), cuts_of(layer_h as usize)),
             )?,
             PatternKind::MacroPins => {
                 let mut rule = PinSupplies::new(&data);
@@ -1621,7 +1621,7 @@ pub fn build_replace(
                     region,
                     &nets,
                     &Meets {
-                        blockers: blockers_of(layer as usize),
+                        blockers: cuts_of(layer as usize),
                         rings: &rings,
                         free: &free,
                     },

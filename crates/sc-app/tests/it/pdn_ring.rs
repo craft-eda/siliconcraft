@@ -2107,6 +2107,29 @@ fn a_rail_over_the_power_pins_of_a_flipped_cell_is_a_short_flp0146() {
 }
 
 #[test]
+fn a_ring_band_that_abuts_a_macro_obstruction_is_flp0134() {
+    let (mut ctx, reg, _dir) = world_variant(Some(RULES), Lib::Macro);
+    // The macro ends at x 248 um, where the left band of the ring starts: no overlap, no spacing.
+    place_inst_as(
+        &mut ctx,
+        "m0",
+        238_000,
+        400_000,
+        sc_core::geom::Orient::N,
+        sc_db::PlaceStatus::Fixed,
+    );
+    prepare(&mut ctx, &reg, &plan_params(3.0, "met3", 2.0, &ORDER));
+    fails(
+        &mut ctx,
+        &reg,
+        "floorplan.pdn",
+        json!({"strategies": ["core_ring"]}),
+        "FLP0134",
+        &["net `VDD`", "`met4`", "meets a blockage or a macro shape"],
+    );
+}
+
+#[test]
 fn a_ring_band_over_a_macro_with_an_obstruction_on_its_layer_is_flp0134() {
     let (mut ctx, reg, _dir) = world_variant(Some(RULES), Lib::Macro);
     // The macro on the left band of the ring (x 248 to 250 um), fixed.
@@ -2129,7 +2152,7 @@ fn a_ring_band_over_a_macro_with_an_obstruction_on_its_layer_is_flp0134() {
             "strategy `core_ring`",
             "net `VDD`",
             "`met4`",
-            "meets a blockage or a macro shape at (243000, 400000)",
+            "meets a blockage or a macro shape with its spacing at (242600, 399600)",
         ],
     );
     // The same ring on a layer the macro does not draw on: the macro is no obstacle.
