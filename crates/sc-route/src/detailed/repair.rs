@@ -5531,12 +5531,8 @@ mod tests {
         }
         // A via off the guide pays the guide factor of its length in those rows, and nothing in
         // the others.
-        for k in 0..3 {
-            assert_eq!(
-                prices_of(&guided, &TABLE[k]).off_guide_via,
-                4 * 4 * 16,
-                "row {k}"
-            );
+        for (k, row) in TABLE.iter().enumerate().take(3) {
+            assert_eq!(prices_of(&guided, row).off_guide_via, 4 * 4 * 16, "row {k}");
         }
         for k in [3, 17, 64] {
             assert_eq!(prices_of(&guided, &TABLE[k]).off_guide_via, 0, "row {k}");
