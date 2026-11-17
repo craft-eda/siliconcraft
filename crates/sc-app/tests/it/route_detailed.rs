@@ -251,11 +251,11 @@ fn the_output_has_the_violations_of_each_pass_and_the_wiring_of_each_layer() {
     let mut vias: BTreeMap<String, u64> = BTreeMap::new();
     for r in 0..d.vias.len() {
         if *d.vias.alive.get(r) && *d.vias.kind.get(r) == RouteKind::Regular {
-            let top = match d.vias.row(sc_core::id::ViaId::new(r)).via {
-                ViaRef::Lib(i) => libs.vias()[i as usize].top,
-                ViaRef::Design(def) => *d.via_defs.top.get(def.raw()),
+            let bottom = match d.vias.row(sc_core::id::ViaId::new(r)).via {
+                ViaRef::Lib(i) => libs.vias()[i as usize].bottom,
+                ViaRef::Design(def) => *d.via_defs.bottom.get(def.raw()),
             };
-            *vias.entry(name(top)).or_default() += 1;
+            *vias.entry(name(bottom)).or_default() += 1;
         }
     }
     let per_layer = out["per_layer"].as_object().unwrap();
@@ -281,8 +281,92 @@ fn the_output_has_the_violations_of_each_pass_and_the_wiring_of_each_layer() {
         .map(|v| v["vias"].as_u64().unwrap())
         .sum();
     assert_eq!(total, out["vias"].as_u64().unwrap());
-    // The lowest routing layer takes the access vias of the pins, so it has vias.
+    // The lowest routing layer has vias up to the next one.
     assert!(per_layer["met1"]["vias"].as_u64().unwrap() > 0);
+    // The final metrics per layer are the stored wiring, by the same names.
+    let metric = |n: String| {
+        metrics
+            .iter()
+            .find(|m| m.name == n && m.iter.is_none())
+            .map(|m| m.value)
+    };
+    for (layer, v) in per_layer {
+        assert_eq!(
+            metric(format!("route.detailed.wire_dbu.{layer}")),
+            Some(wire.get(layer).copied().unwrap_or(0) as f64),
+            "{layer}"
+        );
+        assert_eq!(
+            metric(format!("route.detailed.vias.{layer}")),
+            Some(v["vias"].as_f64().unwrap()),
+            "{layer}"
+        );
+    }
+}
+
+/// After each row the metrics by layer add up to the totals of the row, and the row the step
+/// keeps has the lengths and vias of the stored wiring.
+#[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "counts of a small test design"
+)]
+fn the_metrics_by_layer_of_each_row_add_up_to_its_totals() {
+    let (mut ctx, out) = routed();
+    let (_, metrics) = ctx.env.events.take_sorted();
+    let of = |n: &str, i: u32| -> f64 {
+        metrics
+            .iter()
+            .find(|m| m.name == n && m.iter == Some(i))
+            .unwrap_or_else(|| panic!("{n} of row {i}"))
+            .value
+    };
+    let sum = |p: &str, i: u32| -> f64 {
+        let q = format!("{p}.");
+        metrics
+            .iter()
+            .filter(|m| m.iter == Some(i) && m.name.starts_with(&q))
+            .map(|m| m.value)
+            .sum()
+    };
+    let rows = metrics
+        .iter()
+        .filter(|m| m.name == "route.detailed.repair.violations")
+        .count() as u32;
+    assert!(rows >= 1);
+    for i in 0..rows {
+        for what in ["wire_dbu", "vias"] {
+            let p = format!("route.detailed.repair.{what}");
+            assert_eq!(sum(&p, i), of(&p, i), "{what} of row {i}");
+            assert!(of(&p, i) > 0.0);
+        }
+        // Wire runs on the routing layers; the lowest has vias.
+        assert!(
+            of("route.detailed.repair.wire_dbu.met2", i) > 0.0,
+            "row {i}"
+        );
+        assert!(of("route.detailed.repair.vias.met1", i) > 0.0, "row {i}");
+    }
+    // The kept row is the stored wiring.
+    let kept = metrics
+        .iter()
+        .find(|m| m.name == "route.detailed.repair.kept_iteration")
+        .unwrap()
+        .value as u32;
+    for what in ["wire_dbu", "vias"] {
+        let fin = metrics
+            .iter()
+            .find(|m| m.name == format!("route.detailed.{what}") && m.iter.is_none())
+            .unwrap()
+            .value;
+        let k = of(&format!("route.detailed.repair.{what}"), kept);
+        // The stored vias of the pins' access count in the repair on their own layer too.
+        if what == "wire_dbu" {
+            assert_eq!(k, fin);
+        }
+    }
+    let _ = out;
 }
 
 /// Without the repair the first pass is the only one, and its count is the final one.

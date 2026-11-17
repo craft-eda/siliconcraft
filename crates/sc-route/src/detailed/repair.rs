@@ -170,6 +170,10 @@ pub struct IterDone<'a> {
     pub iter: &'a RepairIter,
     /// The row of the strategy table the iteration ran (0 for the first pass).
     pub row: u32,
+    /// The wire length in DBU by routing layer, lowest first.
+    pub wire_by: &'a [u64],
+    /// The vias by the routing layer below their cut, lowest first.
+    pub vias_by: &'a [u64],
     /// The side of a clip in `GCell`s (0 for the first pass).
     pub clip_size: u32,
     /// The states the searches of the iteration expanded.
@@ -3694,6 +3698,45 @@ impl WireBy {
     }
 }
 
+/// The vias of the routes by the routing layer below their cut, kept with the store.
+struct ViaBy {
+    by: Vec<u64>,
+    /// The routing layer below the cut, per via of the input.
+    bottom: Vec<usize>,
+}
+
+impl ViaBy {
+    fn new(input: &DetailedInput) -> Self {
+        let bottom = input
+            .vias
+            .iter()
+            .map(|v| {
+                input
+                    .layers
+                    .iter()
+                    .position(|l| l.lib == v.bottom)
+                    .unwrap_or(0)
+            })
+            .collect();
+        Self {
+            by: vec![0; input.layers.len()],
+            bottom,
+        }
+    }
+
+    fn add(&mut self, v: &RoutedVia) {
+        self.by[self.bottom[v.via as usize]] += 1;
+    }
+
+    fn sub(&mut self, v: &RoutedVia) {
+        self.by[self.bottom[v.via as usize]] -= 1;
+    }
+
+    fn total(&self) -> u64 {
+        self.by.iter().sum()
+    }
+}
+
 /// The row of an iteration and the layer detail, from the counts it has.
 #[allow(
     clippy::cast_precision_loss,
@@ -3813,7 +3856,7 @@ impl Repair<'_> {
         let mut shapes: Vec<Shape> = fixed;
         let fixed_len = shapes.len() as u64;
         let mut store: Vec<NetGeom> = Vec::with_capacity(routes.len());
-        let (mut wire_dbu, mut n_vias) = (WireBy(vec![0; input.layers.len()]), 0u64);
+        let (mut wire_dbu, mut n_vias) = (WireBy(vec![0; input.layers.len()]), ViaBy::new(input));
         if let Some(c) = &resumed {
             if c.fixed != fixed_len {
                 return Err(Diagnostic::new(
@@ -3847,7 +3890,7 @@ impl Repair<'_> {
                         };
                         g.vias.push((v, shapes.len() as u32));
                         via_shapes(input, &v, id, &mut shapes);
-                        n_vias += 1;
+                        n_vias.add(&v);
                     }
                 }
             }
@@ -3868,7 +3911,7 @@ impl Repair<'_> {
             for v in &r.vias {
                 g.vias.push((*v, shapes.len() as u32));
                 via_shapes(input, v, id, &mut shapes);
-                n_vias += 1;
+                n_vias.add(v);
             }
             store.push(g);
         }
@@ -3933,13 +3976,15 @@ impl Repair<'_> {
         }
         report
             .iterations
-            .push(count(cur.per_rule, done, wire_dbu.total(), n_vias));
+            .push(count(cur.per_rule, done, wire_dbu.total(), n_vias.total()));
         let env = (self.live, self.rows, track);
         let at = done as usize;
         send_row(env, o.iterations, &report.iterations[at], &wire_dbu.0);
         on_iter(&IterDone {
             iter: &report.iterations[at],
             row: done,
+            wire_by: &wire_dbu.0,
+            vias_by: &n_vias.by,
             clip_size: 0,
             pops: 0,
             busy_ns: 0,
@@ -4370,7 +4415,7 @@ impl Repair<'_> {
                                 it.next();
                             }
                             if let Some(s) = first {
-                                n_vias += 1;
+                                n_vias.add(&v);
                                 g.vias.push((v, s));
                             }
                         }
@@ -4415,7 +4460,7 @@ impl Repair<'_> {
             }
             changed.sort_unstable();
             changed.dedup();
-            let mut it = count(cur.per_rule, k, wire_dbu.total(), n_vias);
+            let mut it = count(cur.per_rule, k, wire_dbu.total(), n_vias.total());
             it.mode = stat.mode;
             it.flow = stat.flow;
             if small {
@@ -4440,6 +4485,8 @@ impl Repair<'_> {
                 on_iter(&IterDone {
                     iter: it,
                     row: k,
+                    wire_by: &wire_dbu.0,
+                    vias_by: &n_vias.by,
                     clip_size: size,
                     pops: pops_it,
                     busy_ns: busy_it,
@@ -4756,7 +4803,7 @@ fn rip_edit(
     input: &DetailedInput,
     engine: &mut Engine,
     store: &mut [NetGeom],
-    (wire_dbu, n_vias): (&mut WireBy, &mut u64),
+    (wire_dbu, n_vias): (&mut WireBy, &mut ViaBy),
     (changed, dirty): (&mut Vec<u32>, &mut Vec<Rect>),
     plans: &mut [Vec<RipPlan>],
     rects: &[Rect],
@@ -4788,7 +4835,7 @@ fn rip_edit(
                 wire_dbu.sub(&w.0);
             });
             take_ids(&mut g.vias, &p.remove_vias, |v| {
-                *n_vias -= 1;
+                n_vias.sub(&v.0);
                 let n = input.vias[v.0.via as usize].pieces.len() as u32;
                 remove.extend(v.1..v.1 + n);
             });

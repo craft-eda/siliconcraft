@@ -168,9 +168,9 @@ fn stop_of(r: &RepairReport) -> StopOut {
 pub struct DetailedLayerOut {
     /// The length of the wires on the layer in um, centre lines.
     pub wire_um: f64,
-    /// The vias that reach the layer from below: the top layer of the via is this layer (the
-    /// access vias from the pin layer count on the lowest routing layer). The sum over the
-    /// layers is `vias` of the output.
+    /// The vias that leave the layer upwards: the bottom layer of the via is this layer (the
+    /// access vias from the pin layer count on the pin layer). The sum over the layers is
+    /// `vias` of the output.
     pub vias: u64,
 }
 
@@ -486,9 +486,11 @@ fn grid_patterns(v: &[i32]) -> Vec<(i32, u32, i32)> {
 /// iteration, recorded when the iteration ends so the stream shows them while the step runs.
 /// `row` is the row of the strategy table, `rip_mode` the mode of the row (0 `drc`, 1 `neardrc`,
 /// 2 `all`; 0 for the first pass), `clip_size` the side of a clip in `GCell`s, `busy_ns` the CPU
-/// time of the clips summed over the threads and `wall_ns` the wall time of the iteration.
+/// time of the clips summed over the threads and `wall_ns` the wall time of the iteration. The
+/// metrics `wire_dbu.<layer>` and `vias.<layer>` split the totals by routing layer (the vias by
+/// the layer below their cut).
 #[allow(clippy::cast_precision_loss, reason = "counts")]
-fn emit_iteration(ev: &mut sc_api::event::EventBuf, d: &IterDone<'_>) {
+fn emit_iteration(ev: &mut sc_api::event::EventBuf, d: &IterDone<'_>, layers: &[String]) {
     let it = d.iter;
     let tag = Some(it.iteration);
     let mode = match it.mode {
@@ -515,6 +517,18 @@ fn emit_iteration(ev: &mut sc_api::event::EventBuf, d: &IterDone<'_>) {
         ("route.detailed.repair.vias", it.vias),
     ] {
         ev.metric(tag, n, v as f64);
+    }
+    // Per routing layer: the wire length, and the vias by the layer below their cut.
+    for (k, name) in layers.iter().enumerate() {
+        for (what, by) in [("wire_dbu", d.wire_by), ("vias", d.vias_by)] {
+            if let Some(&v) = by.get(k) {
+                ev.metric(
+                    tag,
+                    &format!("route.detailed.repair.{what}.{name}"),
+                    v as f64,
+                );
+            }
+        }
     }
     for (rule, n) in &it.rules {
         ev.metric(
@@ -599,7 +613,7 @@ struct Committed {
     vias: u64,
     /// The length of the wires in DBU.
     length: u64,
-    /// Per library layer index: the wire length in DBU and the vias that end on it.
+    /// Per library layer index: the wire length in DBU and the vias whose lower layer it is.
     layers: BTreeMap<u32, (u64, u64)>,
 }
 
@@ -688,7 +702,7 @@ fn commit(
             })
             .map_err(Diagnostic::from)?;
             n_vias += 1;
-            layers.entry(u32::from(input.vias[k].top)).or_default().1 += 1;
+            layers.entry(u32::from(input.vias[k].bottom)).or_default().1 += 1;
         }
     }
     // The grid of the route, which a reader of the wiring needs, when the design has none.
@@ -962,7 +976,7 @@ params = { }
             &ctx.env.live,
             &units,
             &mut |d| {
-                emit_iteration(events, d);
+                emit_iteration(events, d, &units.layers);
             },
             &mut io,
         )?;
@@ -1105,6 +1119,14 @@ params = { }
                 ),
             ] {
                 ev.metric(None, n, v as f64);
+            }
+            for (name, l) in &per_layer {
+                ev.metric(
+                    None,
+                    &format!("route.detailed.wire_dbu.{name}"),
+                    l.wire_um * dbu_per_um,
+                );
+                ev.metric(None, &format!("route.detailed.vias.{name}"), l.vias as f64);
             }
         }
         #[allow(clippy::cast_precision_loss, reason = "KiB counts")]
