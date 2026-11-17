@@ -259,12 +259,13 @@ impl Extension for StoredLitNets {
     }
 }
 
-/// The map record: the cell `synth.map` placed for each gate instance it created, stored in
-/// the design under the extension `map_record`.
+/// The map record of older checkpoints (the cell `synth.map` placed for each gate instance it
+/// created), stored under the extension `map_record`. No command writes or reads it any more;
+/// the section stays registered so that older checkpoints load.
 pub static MAP_RECORD: ExtensionDef = ExtensionDef {
     name: "map_record",
-    about: "The map record: for each gate instance that `synth.map` created, the library cell \
-            it placed. A scoped map reads it to tell the gates that another step changed.",
+    about: "The map record of older checkpoints, no longer written: for each gate instance that \
+            `synth.map` created, the library cell it placed. Checkpoints that hold it still load.",
     sections: &[
         sd(
             "map_record.cell",

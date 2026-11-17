@@ -214,8 +214,8 @@ sc_api::knobs! {
         scope_halo: i64 = 1, range(0, 8), literature("Singh, Wang, Brayton and Sangiovanni-Vincentelli, 1988, the epsilon-critical network"), experimental, semantic;
         /// The most cost of one region of a scoped map: a connected region above it is cut into
         /// parts of about this cost along nets that become leaves and outputs. The cost of a
-        /// gate is one plus its pins. Small parts balance the threads; large parts raise the peak memory. The default is measured (see the design page "Mapping with timing").
-        region_cost: i64 = 20000, range(1, 100_000_000), measured("cvfpu.full noncritical at 8 and 1 threads, docs/design/frontend-and-synthesis/timing-driven/mapping-with-timing"), experimental, semantic;
+        /// gate is one plus its pins. Small parts balance the threads; large parts raise the peak memory. The default is not yet measured.
+        region_cost: i64 = 20000, range(1, 100_000_000), proposed, experimental, semantic;
     }
 }
 
