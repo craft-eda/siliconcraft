@@ -178,6 +178,50 @@ fn flat_bit_of_a_packed_struct_register() {
     assert_eq!(rn("ents[0].valid,ents[0].tag[3:0]").flat_bit(0), None);
 }
 
+/// A register of two or more packed ranges: synthesis names its flops by the one flat bit of
+/// the vector (`mem_q_reg[822]`), the golden model by one index per range (`mem_q[1][381]`).
+#[test]
+fn flat_bit_of_a_register_of_packed_ranges() {
+    let n = rn("mem_q[7:0][440:0]");
+    assert_eq!(n.width(), Some(8 * 441));
+    // The rightmost range is the least significant: bit 822 is element 1, bit 381 of it.
+    assert_eq!(n.bit(822), "mem_q[1][381]");
+    assert_eq!(n.flat_bit(822).as_deref(), Some("mem_q[822]"));
+    assert_eq!(n.bit(0), "mem_q[0][0]");
+    assert_eq!(n.flat_bit(0).as_deref(), Some("mem_q[0]"));
+    assert_eq!(n.bit(8 * 441 - 1), "mem_q[7][440]");
+    assert_eq!(n.flat_bit(8 * 441 - 1).as_deref(), Some("mem_q[3527]"));
+    assert_eq!(n.flat_bit(8 * 441), None);
+    // A leading `[0:0]` range.
+    let n = rn("issue_q[0:0][471:0]");
+    assert_eq!(n.bit(300), "issue_q[0][300]");
+    assert_eq!(n.flat_bit(300).as_deref(), Some("issue_q[300]"));
+    // Ascending ranges: bit 0 is the last position of each range, the flop index still counts
+    // from the least significant end.
+    let n = rn("a[0:3][0:4]");
+    assert_eq!(n.bit(0), "a[3][4]");
+    assert_eq!(n.flat_bit(0).as_deref(), Some("a[0]"));
+    assert_eq!(n.bit(7), "a[2][2]");
+    assert_eq!(n.flat_bit(7).as_deref(), Some("a[7]"));
+    // Mixed directions.
+    let n = rn("a[3:0][0:4]");
+    assert_eq!(n.bit(6), "a[1][3]");
+    assert_eq!(n.flat_bit(6).as_deref(), Some("a[6]"));
+    // Leading unpacked element indexes stay.
+    let n = rn("btb_q[3][1][33:0][1:0]");
+    assert_eq!(n.flat_bit(5).as_deref(), Some("btb_q[3][1][5]"));
+    // A path in front of the last piece stays.
+    assert_eq!(
+        rn("u.mem_q[1:0][3:0]").flat_bit(5).as_deref(),
+        Some("u.mem_q[5]")
+    );
+    // Not an alias: one range, an index in the last place, a range before an index, a list.
+    assert_eq!(rn("q[7:0]").flat_bit(1), None);
+    assert_eq!(rn("btb_q[3][1][33]").flat_bit(0), None);
+    assert_eq!(rn("a[1:0][3]").flat_bit(0), None);
+    assert_eq!(rn("a[1:0][3:0],b[1:0][3:0]").flat_bit(0), None);
+}
+
 #[test]
 fn decl_name_escaped_round_trip() {
     // `a\,b[3:0]` is one item with the identifier `a\,b` and one selector.

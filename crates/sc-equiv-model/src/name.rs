@@ -369,6 +369,40 @@ impl DeclName {
     }
 }
 
+impl DeclName {
+    /// The name of value bit `i` in the packed vector of an item whose last piece ends in two
+    /// or more range selectors (`mem_q[7:0][440:0]`): the leading index selectors stay and the
+    /// ranges give way to the one flat index `i` (`mem_q[822]`), which is how synthesis names the
+    /// flops of the vector. The rightmost range is the least significant, so the flat index is
+    /// the value bit itself. `None` for any other item, or when `i` is not below the width.
+    fn packed_flat_bit(&self, i: u64) -> Option<String> {
+        if i >= self.width()? {
+            return None;
+        }
+        let last = self.pieces.last()?;
+        let ranges = last
+            .selectors
+            .iter()
+            .rev()
+            .take_while(|s| matches!(s, Selector::Range { .. }))
+            .count();
+        let (outer, _) = last.selectors.split_at(last.selectors.len() - ranges);
+        if ranges < 2 || !outer.iter().all(|s| matches!(s, Selector::Index(_))) {
+            return None;
+        }
+        let mut out = String::new();
+        for p in &self.pieces[..self.pieces.len() - 1] {
+            let _ = write!(out, "{p}.");
+        }
+        out.push_str(&last.prefix);
+        for s in outer {
+            let _ = write!(out, "{s}");
+        }
+        let _ = write!(out, "[{i}]");
+        Some(out)
+    }
+}
+
 impl fmt::Display for DeclName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for (k, p) in self.pieces.iter().enumerate() {
@@ -443,7 +477,9 @@ impl RegName {
     }
 
     /// The name of value bit `i` in the packed vector of a register whose items are the members
-    /// of a packed struct: `dcsr_q[6]` for the bit `dcsr_q[31:0].cause[6]`. `None` unless every
+    /// of a packed struct: `dcsr_q[6]` for the bit `dcsr_q[31:0].cause[6]`. A single item that ends
+    /// in two or more packed ranges has the flat index of its trailing ranges (`mem_q[822]` for
+    /// `mem_q[1][381]` of `mem_q[7:0][440:0]`). `None` unless every
     /// item has more than one piece and the same first piece, and the last selector of that
     /// piece is a range of [`RegName::width`] indexes; bit `i` takes its index at position `i`
     /// from the least significant end of the range. The other selectors of the piece stay.
@@ -452,6 +488,9 @@ impl RegName {
         let width = self.width()?;
         if i >= width {
             return None;
+        }
+        if let [item] = self.0.as_slice() {
+            return item.packed_flat_bit(i);
         }
         let head = self.0.first()?.pieces.first()?;
         let same = |d: &DeclName| {

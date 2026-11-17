@@ -117,7 +117,8 @@ fn flop_keys((stem, idx): &Key) -> impl Iterator<Item = Key> + '_ {
 }
 
 /// The keys of a gold bit: its declared name, then the name of the bit in the packed vector
-/// of its register when it has one (`NameTable::flat`, a register of a packed struct type,
+/// of its register when it has one (`NameTable::flat`, a register of a packed struct type or of two
+/// or more packed ranges (`mem_q[1][381]` is `mem_q[822]`),
 /// whose flops synthesis names by vector bit: `s_q_reg[6]` for `s_q[31:0].cause[6]`).
 fn gold_keys(names: &NameTable, id: LatchId, name: &str) -> Vec<Key> {
     let mut keys: Vec<Key> = split(name).into_iter().collect();
@@ -777,6 +778,32 @@ mod tests {
         let r = register_pairs(&d.aig, &t, &plain);
         assert_eq!(r.candidates, vec![eq(&d, 0, 1), eq(&d, 2, 3), eq(&d, 4, 5)]);
         assert_eq!(r.stats.paired, 3);
+        assert_eq!((r.stats.unmatched_gold, r.stats.unmatched_impl), (0, 0));
+    }
+
+    /// A register of two packed ranges (`mem_q[7:0][440:0]`): gold names a bit by one index per
+    /// range, synthesis by the flat vector bit (`mem_q_reg[822]`). The flat name pairs them; the
+    /// leading unpacked indexes of `btb_q[3][1][33]` pair by the name itself.
+    #[test]
+    fn packed_range_registers_pair_by_their_flat_bit() {
+        let d = design(&[false; 6]);
+        let names = [
+            (0, G, "u.mem_q[1][381]"),
+            (1, I, "u.mem_q_reg[822]"),
+            (2, G, "u.issue_q[0][7]"),
+            (3, I, "u.issue_q_reg[7]"),
+            (4, G, "btb_q[3][1][33]"),
+            (5, I, "btb_q_reg[3][1][33]"),
+        ];
+        let mut t = table(&d, &names);
+        let r = register_pairs(&d.aig, &t, &plain);
+        assert_eq!(r.candidates, vec![eq(&d, 4, 5)]);
+        assert_eq!((r.stats.unmatched_gold, r.stats.unmatched_impl), (2, 2));
+
+        t.insert_flat(d.ids[0], "u.mem_q[822]");
+        t.insert_flat(d.ids[2], "u.issue_q[7]");
+        let r = register_pairs(&d.aig, &t, &plain);
+        assert_eq!(r.candidates, vec![eq(&d, 0, 1), eq(&d, 2, 3), eq(&d, 4, 5)]);
         assert_eq!((r.stats.unmatched_gold, r.stats.unmatched_impl), (0, 0));
     }
 
