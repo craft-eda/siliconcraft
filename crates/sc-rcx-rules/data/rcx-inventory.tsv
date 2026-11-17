@@ -1,0 +1,40 @@
+# OpenRCX rules inventory: the keywords and forms of the rules reader of OpenRCX, one per line, tab separated.
+# name: a keyword, or the name the construct table gives a form of the format.
+# context: top (between the sections), Metal (section header and width line), sub-table (header of one table), DIST (block header and end) or row <kind> (sc_rcx_rules::CONSTRUCTS).
+# version: openrcx, src/rcx/src of The-OpenROAD-Project/OpenROAD at the commit pinned in nix/openroad-rev.nix.
+# reference: file:function. All files are src/rcx/src/extRCmodel.cpp.
+# note: column meaning, unit or rule.
+name	context	version	reference	note
+Extraction	top	openrcx	extRCmodel.cpp:extRCModel::readRules_v1	title line; the keyword loop skips lines it does not match
+DIAGMODEL ON	top	openrcx	extRCmodel.cpp:extRCModel::readRules_v1	sets _diagModel 1: DIAGUNDER tables of rows like UNDER (extRCModel::readRules, extDistWidthRCTable::readRulesDiagUnder 5-argument overload)
+DIAGMODEL TRUE	top	openrcx	extRCmodel.cpp:extRCModel::readRules_v1	sets _diagModel 2: DIAG_WIDTH and DIAG_DIST tables (extDistWidthRCTable::readRulesDiagUnder 7-argument overload)
+OUREVERSEORDER	top	openrcx	extRCmodel.cpp:extRCModel::readRules_v1	ON sets OUReverseOrder_; extDistWidthRCTable::readRulesOverUnder then takes mOver from the header
+rcStats	top	openrcx	extRCmodel.cpp:extRCModel::readRules_v1	the statistics form: extMetRCTable::readRCstats
+Layer	top	openrcx	extRCmodel.cpp:extRCModel::readRules_v1	_layerCnt = getInt(2)
+LayerCount	top	openrcx	extRCmodel.cpp:extRCModel::readRules_v1	_layerCnt = getInt(1) + 1; the file value is the number of routing layers, OpenRCX counts the substrate as layer 0
+DensityRate	top	openrcx	extRCmodel.cpp:extRCModel::readRules_v1	number of models then one data rate per model
+DensityModel	top	openrcx	extRCmodel.cpp:extRCModel::readRules_v1	getInt(1) is the model; without corners a model other than 0 is read with skipModel
+END DensityModel	top	openrcx	extRCmodel.cpp:extRCModel::readRules_v1	the line after the tables of a model, consumed by parser.parseNextLine at the end of the model loop
+Metal OVER	Metal	openrcx	extRCmodel.cpp:extRCModel::readRules; extDistWidthRCTable::readMetalHeader	header, then the WIDTH line (readHeaderAndWidth); one OVER sub-table per layer below, 0 to metal-1 (readRulesOver)
+Metal RESOVER	Metal	openrcx	extRCmodel.cpp:extRCModel::readRules; extDistWidthRCTable::readMetalHeader	like OVER, for the resistance tables _resOver
+Metal UNDER	Metal	openrcx	extRCmodel.cpp:extRCModel::readRules; extDistWidthRCTable::readMetalHeader	one UNDER sub-table per layer above, metal+1 to layer count (readRulesUnder)
+Metal DIAGUNDER	Metal	openrcx	extRCmodel.cpp:extRCModel::readRules; extDistWidthRCTable::readMetalHeader	one DIAGUNDER sub-table per layer above (readRulesDiagUnder)
+Metal OVERUNDER	Metal	openrcx	extRCmodel.cpp:extRCModel::readRules; extDistWidthRCTable::readMetalHeader	only for metals 2 to layer count - 1; sub-tables Metal OVER a UNDER b (readRulesOverUnder)
+WIDTH	Metal	openrcx	extRCmodel.cpp:extRCModel::readHeaderAndWidth; Parser::readDoubleArray	WIDTH Table n entries: w1 ... wn, widths in um (read as floats, kept in nm by lround(1000 w)); n is not used, the values are
+DIAG_WIDTH	Metal	openrcx	extRCmodel.cpp:extRCModel::readRules; extDistWidthRCTable::readRulesDiagUnder	DIAGMODEL TRUE only
+DIAG_DIST	Metal	openrcx	extRCmodel.cpp:extRCModel::readRules; extDistWidthRCTable::readRulesDiagUnder	DIAGMODEL TRUE only
+Metal OVER k	sub-table	openrcx	extRCmodel.cpp:extDistWidthRCTable::readRulesOver	k (getInt(3)) is the layer below; OpenRCX takes it from the loop position, 0 first
+Metal RESOVER k	sub-table	openrcx	extRCmodel.cpp:extDistWidthRCTable::readRulesOver	RESOVER branch: readRules_res2
+Metal UNDER k	sub-table	openrcx	extRCmodel.cpp:extDistWidthRCTable::readRulesUnder	k is the layer above; OpenRCX takes it from the loop position, metal+1 first
+Metal DIAGUNDER k	sub-table	openrcx	extRCmodel.cpp:extDistWidthRCTable::readRulesDiagUnder	k is the layer above
+Metal OVER a UNDER b	sub-table	openrcx	extRCmodel.cpp:extDistWidthRCTable::readRulesOverUnder	a (getInt(3)) is the layer below, b (getInt(5)) the layer above
+DIST count n width w	DIST	openrcx	extRCmodel.cpp:extDistRCTable::readRules; extDistRCTable::readRules_res2	n (getInt(2)) is only a capacity hint, max(n, 32); one block per width of the WIDTH line, in order; w is informational
+DIST diag_width	DIST	openrcx	extRCmodel.cpp:extDistRCTable::writeDiagRules	DIST count n width w diag_width a diag_dist b, the DIAGMODEL TRUE form
+END DIST	DIST	openrcx	extRCmodel.cpp:extDistRCTable::readRules	the loop ends at a line whose first word is END
+OVER row	row OVER	openrcx	extRCmodel.cpp:extDistRC::readRC	4 columns: spacing in um (sep_ = lround(1000 dbFactor x)), coupling, fringe, resistance; the last three divided by dbFactor; per nm, see Row
+UNDER row	row UNDER	openrcx	extRCmodel.cpp:extDistRC::readRC	as OVER row
+DIAGUNDER row	row DIAGUNDER	openrcx	extRCmodel.cpp:extDistRC::readRC	as OVER row
+OVERUNDER row	row OVERUNDER	openrcx	extRCmodel.cpp:extDistRC::readRC	as OVER row
+RESOVER row	row RESOVER	openrcx	extRCmodel.cpp:extDistRC::readRC_res2	4 columns: first width in um (coupling_), second width in um (sep_), fringe, resistance
+width index	lookup	openrcx	extRCmodel.cpp:extDistWidthRCTable::getWidthIndex, createWidthMap	the table whose width is the largest not above the wire width; below the first width the first, from the last width the last
+spacing interpolation	lookup	openrcx	extRCmodel.cpp:extDistRCTable::getComputeRC, interpolate, mapInterpolate, extDistRC::interpolate, lineSegment	at or below the first spacing the first row; from the last spacing the last row; between two rows y2 - (y2 - y1) / (x2 - x1) * (x2 - X) for coupling, fringe and resistance

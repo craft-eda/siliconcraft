@@ -5295,6 +5295,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-rcx-rules"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "sc-api",
+]
+
+[[package]]
 name = "sc-render"
 version = "0.0.0"
 dependencies = [
