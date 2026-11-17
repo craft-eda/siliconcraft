@@ -39,9 +39,9 @@ pub const MAX_CLIP_GROWTH: u32 = 18;
 /// `drt-global.h`).
 pub const CONGESTION_THRESHOLD: f32 = 0.4;
 /// The lowest routing layer (0 is the lowest) whose crossings count for the congestion of a clip
-/// (`if (z < 4) continue;` in `identifyCongestionLevel`). The index counts from the lowest layer
-/// of the global route, which `route.global` takes from the kit (`min_layer`), as the reference
-/// counts from its bottom routing layer.
+/// (`if (z < 4) continue;` in `identifyCongestionLevel`). The index counts every routing layer of
+/// the technology from its lowest one, as the grid of the reference does whatever its routing
+/// range is: the layers of the range count from the number of technology routing layers below it.
 pub const CONGESTION_MIN_LAYER: usize = 4;
 /// The iterations whose clips measure their congestion (`getDRIter() >= 7 && <= 30`).
 pub const CONGESTION_ITERATIONS: std::ops::RangeInclusive<u32> = 7..=30;
@@ -233,14 +233,15 @@ pub struct Crossing {
 }
 
 /// Whether a clip is congested: the nets that cross both of its edges count their crossings per
-/// layer (the layers from [`CONGESTION_MIN_LAYER`] up) and a layer is congested when the share of
+/// layer (the layers from [`CONGESTION_MIN_LAYER`] up, `below` routing layers of the technology
+/// lying under the range of `tracks`) and a layer is congested when the share of
 /// its tracks that the crossings of one edge take is [`CONGESTION_THRESHOLD`] or more.
 /// `tracks[l]` is the number of tracks the clip holds across the wires of layer `l` (the width of
 /// the clip over the pitch, rounded down), `None` for a layer without tracks. A layer with no
 /// tracks and crossings is congested (the share is infinite), one with none is not (the share is
 /// not a number), as the division of the reference does.
 #[must_use]
-pub fn congested(crossings: &[Crossing], tracks: &[Option<u32>]) -> bool {
+pub fn congested(crossings: &[Crossing], tracks: &[Option<u32>], below: usize) -> bool {
     let mut low: BTreeSet<u32> = BTreeSet::new();
     let mut high: BTreeSet<u32> = BTreeSet::new();
     for c in crossings {
@@ -250,7 +251,10 @@ pub fn congested(crossings: &[Crossing], tracks: &[Option<u32>]) -> bool {
     let mut at_low = vec![0u32; tracks.len()];
     let mut at_high = vec![0u32; tracks.len()];
     for c in crossings {
-        if c.layer < CONGESTION_MIN_LAYER || c.layer >= tracks.len() || !both.contains(&c.net) {
+        if c.layer + below < CONGESTION_MIN_LAYER
+            || c.layer >= tracks.len()
+            || !both.contains(&c.net)
+        {
             continue;
         }
         if c.high {
@@ -791,22 +795,22 @@ mod tests {
             v.push(x(n, 5, false));
             v.push(x(n, 5, true));
         }
-        assert!(congested(&v, &tracks));
+        assert!(congested(&v, &tracks, 0));
         // Three: 0.3.
         v.retain(|c| c.net < 3);
-        assert!(!congested(&v, &tracks));
+        assert!(!congested(&v, &tracks, 0));
         // A net that crosses one edge only does not count.
         for n in 10..20 {
             v.push(x(n, 5, false));
         }
-        assert!(!congested(&v, &tracks));
+        assert!(!congested(&v, &tracks, 0));
         // Layers below the fifth do not count.
         let mut low = Vec::new();
         for n in 0..10 {
             low.push(x(n, 3, false));
             low.push(x(n, 3, true));
         }
-        assert!(!congested(&low, &tracks));
+        assert!(!congested(&low, &tracks, 0));
         // One edge is enough once the net crosses both, on any layer: the net crosses both edges
         // of layer 2 and the layer 6 edge counts, four of them.
         let mut mixed = Vec::new();
@@ -815,10 +819,32 @@ mod tests {
             mixed.push(x(n, 2, true));
             mixed.push(x(n, 6, false));
         }
-        assert!(congested(&mixed, &tracks));
+        assert!(congested(&mixed, &tracks, 0));
         // A layer without tracks is skipped.
         let none = vec![None; 8];
-        assert!(!congested(&v, &none));
+        assert!(!congested(&v, &none, 0));
+    }
+
+    #[test]
+    fn the_layers_below_the_range_count_for_the_lowest_congested_layer() {
+        let x = |net, layer, high| Crossing { net, layer, high };
+        let tracks = vec![Some(10); 6];
+        let on = |layer| {
+            let mut v = Vec::new();
+            for n in 0..4 {
+                v.push(x(n, layer, false));
+                v.push(x(n, layer, true));
+            }
+            v
+        };
+        // Four nets cross both edges of a layer: 0.4 of its tracks. With the range at the bottom
+        // of the technology the fifth layer counts and the fourth does not.
+        assert!(congested(&on(4), &tracks, 0));
+        assert!(!congested(&on(3), &tracks, 0));
+        // With one routing layer below the range the fourth layer of the range is the fifth of
+        // the technology, and the third is not.
+        assert!(congested(&on(3), &tracks, 1));
+        assert!(!congested(&on(2), &tracks, 1));
     }
 
     #[test]
@@ -835,11 +861,11 @@ mod tests {
             high: true,
         };
         // 0 / 0 is not a number: not congested.
-        assert!(!congested(&[c(0), h(0)], &tracks));
+        assert!(!congested(&[c(0), h(0)], &tracks, 0));
         // 1 / 0 is infinite.
-        assert!(congested(&[c(5), h(0)], &tracks));
-        assert!(!congested(&[c(5)], &tracks));
-        assert!(congested(&[c(5), h(5)], &tracks));
+        assert!(congested(&[c(5), h(0)], &tracks, 0));
+        assert!(!congested(&[c(5)], &tracks, 0));
+        assert!(congested(&[c(5), h(5)], &tracks, 0));
     }
 
     #[test]

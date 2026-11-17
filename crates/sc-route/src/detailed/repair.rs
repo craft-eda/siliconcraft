@@ -1224,6 +1224,18 @@ fn crossings_of(kit: &Kit<'_>, g: &NetGeom, net: u32, rect: Rect, out: &mut Vec<
     }
 }
 
+/// The routing layers of the technology under the lowest layer of the range: the reference counts
+/// the layers of its grid from the lowest routing layer of the technology.
+fn routing_below(kit: &Kit<'_>) -> usize {
+    let first = kit.layers.first().map_or(0, |l| usize::from(l.lib));
+    kit.tech
+        .layers
+        .iter()
+        .take(first)
+        .filter(|t| t.kind == LayerKind::Routing)
+        .count()
+}
+
 /// The tracks a clip holds across the wires of each layer: its extent across the wires over the
 /// track spacing, rounded down; `None` for a layer with fewer than two tracks.
 fn tracks_in(kit: &Kit<'_>, rect: Rect) -> Vec<Option<u32>> {
@@ -3838,13 +3850,14 @@ impl Repair<'_> {
                     // A clip is congested when the nets that cross both of its edges take a
                     // share of the tracks of a layer.
                     let (st, want): (&[NetGeom], &[Vec<Wanted>]) = (&store, &wanted);
+                    let below = routing_below(kit);
                     let flags = phases.map("congest", &mine, |i, &w| {
                         let rect = wins[w as usize].rect;
                         let mut c = Vec::new();
                         for x in &want[i] {
                             crossings_of(kit, &st[x.0 as usize], x.0, rect, &mut c);
                         }
-                        Ok(flows::congested(&c, &tracks_in(kit, rect)))
+                        Ok(flows::congested(&c, &tracks_in(kit, rect), below))
                     })?;
                     for f in flags {
                         growth.note(f);

@@ -1,0 +1,4 @@
+subject = "fix(route): the repair counts the layers of its congestion test from the lowest routing layer of the technology"
+date = "2026-11-17"
+text = "route.detailed's repair measures the congestion of a clip from the layers that are the fifth and above counted from the lowest routing layer of the technology, as the reference detailed router does, not from the lowest layer of the routing range; on a stack routed from the second layer up the test keeps one layer more, so clips are flagged congested, and grow, in more iterations; the routes and violations of the repair change."
+stages = ["routing"]
