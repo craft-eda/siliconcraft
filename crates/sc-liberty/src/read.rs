@@ -8,9 +8,9 @@ use crate::codes::{
 };
 use crate::constructs;
 use crate::model::{
-    Bus, BusKind, BusType, Cell, CellAreaDef, InputVoltage, Library, OutputVoltage, PadSlots,
-    PgPin, Pin, PinThresholds, Seq, SeqKind, Table, TableKind, Template, Thresholds, Timing,
-    VoltageMap, WireLoad, WireLoadRange, WireLoadSelection,
+    Bus, BusKind, BusType, Cell, CellAreaDef, InputVoltage, InternalPower, LeakageGroup, Library,
+    OutputVoltage, PadSlots, PgPin, Pin, PinThresholds, Seq, SeqKind, Table, TableKind, Template,
+    Thresholds, Timing, VoltageMap, WireLoad, WireLoadRange, WireLoadSelection,
 };
 use crate::scan::{Event, Scanner, Value, ValueKind};
 use sc_format::coverage::{Support, Tally};
@@ -19,6 +19,15 @@ use sc_text::num::Num;
 
 /// The index product when it overflows `usize`; it never equals a value count.
 const NO_PRODUCT: usize = usize::MAX;
+
+/// A `leakage_power` group under construction: the `value` is required, so it is checked when
+/// the group ends.
+struct LeakageBuild {
+    when: Option<String>,
+    value: Option<Num>,
+    related_pg_pin: Option<String>,
+    span: Span,
+}
 
 /// A group under construction.
 #[allow(
@@ -36,6 +45,10 @@ enum Frame {
     Seq(Seq),
     Timing(Timing),
     Table(TableKind, Table),
+    /// A `rise_power`, `fall_power` or `power` table: the group name and the table.
+    PowerTable(&'static str, Table),
+    Leakage(LeakageBuild),
+    InternalPower(InternalPower),
     WireLoad(WireLoad),
     WireLoadSelection(WireLoadSelection),
     InputVoltage(InputVoltage),
@@ -47,6 +60,7 @@ impl Frame {
     fn context(&self) -> &'static str {
         match self {
             Frame::Library(_) => "library",
+            Frame::Template(t) if t.power => "power_lut_template",
             Frame::Template(_) => "lu_table_template",
             Frame::Cell(_) => "cell",
             Frame::Pin(_) => "pin",
@@ -62,6 +76,9 @@ impl Frame {
             },
             Frame::Timing(_) => "timing",
             Frame::Table(..) => "table",
+            Frame::PowerTable(name, _) => name,
+            Frame::Leakage(_) => "leakage_power",
+            Frame::InternalPower(_) => "internal_power",
             Frame::WireLoad(_) => "wire_load",
             Frame::WireLoadSelection(_) => "wire_load_selection",
             Frame::InputVoltage(_) => "input_voltage",
@@ -80,7 +97,9 @@ impl Frame {
             Frame::PgPin(x) => &mut x.span,
             Frame::Seq(x) => &mut x.span,
             Frame::Timing(x) => &mut x.span,
-            Frame::Table(_, x) => &mut x.span,
+            Frame::Table(_, x) | Frame::PowerTable(_, x) => &mut x.span,
+            Frame::Leakage(x) => &mut x.span,
+            Frame::InternalPower(x) => &mut x.span,
             Frame::WireLoad(x) => &mut x.span,
             Frame::WireLoadSelection(x) => &mut x.span,
             Frame::InputVoltage(x) => &mut x.span,
@@ -304,6 +323,28 @@ fn library_attr(l: &mut Library, name: &str, stmt: &Stmt<'_, '_>, span: Span) ->
         "define_cell_area" => define_cell_area(l, stmt, span)?,
         "voltage_unit" => l.voltage_unit = Some(spanned(simple(stmt)?)?),
         "current_unit" => l.current_unit = Some(spanned(simple(stmt)?)?),
+        "nom_voltage" => l.nom_voltage = Some(num_at(stmt, span)?),
+        "leakage_power_unit" => {
+            let u = spanned(simple(stmt)?)?;
+            let t = u.value.trim();
+            let split = t
+                .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+                .unwrap_or(t.len());
+            let (value, unit) = t.split_at(split);
+            let (Some(value), true) = (
+                Num::parse(value),
+                unit.chars().all(|c| c.is_ascii_alphabetic()) && !unit.is_empty(),
+            ) else {
+                return Err(Problem::bad(format!(
+                    "`{}` is not a number followed by a unit, such as `1nW`",
+                    u.value
+                )));
+            };
+            l.leakage_power_unit = Some(Spanned {
+                value: (value, unit.to_owned()),
+                span,
+            });
+        }
         "voltage_map" => {
             let [n, v] = complex(stmt)? else {
                 return Err(Problem::bad("expected `(name, value)`"));
@@ -437,6 +478,31 @@ fn cell_attr(c: &mut Cell, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
         "retention_cell" => c.retention_cell = Some(text(simple(stmt)?)?),
         "switch_cell_type" => c.switch_cell_type = Some(text(simple(stmt)?)?),
         "bus_naming_style" => c.bus_naming_style = Some(spanned(simple(stmt)?)?),
+        "cell_leakage_power" => c.cell_leakage_power = Some(num(simple(stmt)?)?),
+        _ => return Err(Problem::bad("unexpected statement shape")),
+    }
+    Ok(())
+}
+
+fn leakage_attr(g: &mut LeakageBuild, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
+    let v = simple(stmt)?;
+    match name {
+        "value" => g.value = Some(num(v)?),
+        "when" => g.when = Some(text(v)?),
+        "related_pg_pin" => g.related_pg_pin = Some(text(v)?),
+        _ => return Err(Problem::bad("unexpected statement shape")),
+    }
+    Ok(())
+}
+
+fn internal_power_attr(g: &mut InternalPower, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
+    let v = simple(stmt)?;
+    match name {
+        "related_pin" => g
+            .related_pin
+            .extend(text(v)?.split_whitespace().map(str::to_owned)),
+        "when" => g.when = Some(text(v)?),
+        "related_pg_pin" => g.related_pg_pin = Some(text(v)?),
         _ => return Err(Problem::bad("unexpected statement shape")),
     }
     Ok(())
@@ -565,7 +631,9 @@ fn attr(f: &mut Frame, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()> {
         Frame::Type(x) => type_attr(x, name, stmt),
         Frame::Seq(x) => seq_attr(x, name, stmt),
         Frame::Timing(x) => timing_attr(x, name, stmt),
-        Frame::Table(_, x) => table_attr(x, name, stmt),
+        Frame::Table(_, x) | Frame::PowerTable(_, x) => table_attr(x, name, stmt),
+        Frame::Leakage(x) => leakage_attr(x, name, stmt),
+        Frame::InternalPower(x) => internal_power_attr(x, name, stmt),
         Frame::WireLoad(x) => wire_load_attr(x, name, stmt),
         Frame::WireLoadSelection(x) => wire_load_selection_attr(x, name, stmt),
         Frame::PgPin(x) => match name {
@@ -649,6 +717,7 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
         output_voltage: None,
         thresholds: PinThresholds::default(),
         timing: Vec::new(),
+        internal_power: Vec::new(),
         span,
     };
     Ok(match (context, name) {
@@ -675,11 +744,47 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
             span,
         }),
         ("library", "lu_table_template") => Frame::Template(Template {
+            power: false,
             name: one_arg(args)?,
             variables: Vec::new(),
             index: Vec::new(),
             span,
         }),
+        ("library", "power_lut_template") => Frame::Template(Template {
+            power: true,
+            name: one_arg(args)?,
+            variables: Vec::new(),
+            index: Vec::new(),
+            span,
+        }),
+        ("cell", "leakage_power") => Frame::Leakage(LeakageBuild {
+            when: None,
+            value: None,
+            related_pg_pin: None,
+            span,
+        }),
+        ("pin", "internal_power") => Frame::InternalPower(InternalPower {
+            related_pin: Vec::new(),
+            when: None,
+            related_pg_pin: None,
+            rise: None,
+            fall: None,
+            power: None,
+            span,
+        }),
+        ("internal_power", "rise_power" | "fall_power" | "power") => Frame::PowerTable(
+            match name {
+                "rise_power" => "rise_power",
+                "fall_power" => "fall_power",
+                _ => "power",
+            },
+            Table {
+                template: one_arg(args)?,
+                index: Vec::new(),
+                values: Vec::new(),
+                span,
+            },
+        ),
         ("library", "wire_load") => Frame::WireLoad(WireLoad {
             name: one_arg(args)?,
             area: None,
@@ -728,6 +833,8 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
             is_filler_cell: false,
             dont_touch: false,
             pad_slots: Vec::new(),
+            cell_leakage_power: None,
+            leakage: Vec::new(),
             pins: Vec::new(),
             bus_naming_style: None,
             types: Vec::new(),
@@ -864,6 +971,8 @@ impl<'f> Reader<'f> {
                         pulling_resistance_unit: None,
                         voltage_unit: None,
                         current_unit: None,
+                        nom_voltage: None,
+                        leakage_power_unit: None,
                         cell_areas: Vec::new(),
                         voltage_maps: Vec::new(),
                         input_voltages: Vec::new(),
@@ -925,7 +1034,7 @@ impl<'f> Reader<'f> {
             return;
         };
         frame.set_end(span.end);
-        if let Frame::Table(_, t) = &frame {
+        if let Frame::Table(_, t) | Frame::PowerTable(_, t) = &frame {
             self.check_table(t);
         }
         let Some(parent) = self.stack.last_mut() else {
@@ -974,6 +1083,36 @@ impl<'f> Reader<'f> {
             }
             (Frame::Pin(p), Frame::Timing(t)) => p.timing.push(t),
             (Frame::Timing(t), Frame::Table(k, tb)) => t.tables.push((k, tb)),
+            (Frame::Pin(p), Frame::InternalPower(g)) => p.internal_power.push(g),
+            (Frame::Cell(c), Frame::Leakage(g)) => match g.value {
+                Some(value) => c.leakage.push(LeakageGroup {
+                    when: g.when,
+                    value,
+                    related_pg_pin: g.related_pg_pin,
+                }),
+                None => self.error(
+                    LIB0007,
+                    "a `leakage_power` group needs a `value`".to_owned(),
+                    g.span,
+                ),
+            },
+            (Frame::InternalPower(g), Frame::PowerTable(kind, tb)) => {
+                let slot = match kind {
+                    "rise_power" => &mut g.rise,
+                    "fall_power" => &mut g.fall,
+                    _ => &mut g.power,
+                };
+                if slot.is_some() {
+                    let at = tb.span;
+                    self.error(
+                        LIB0007,
+                        format!("`{kind}` is given twice in one `internal_power` group"),
+                        at,
+                    );
+                } else {
+                    *slot = Some(tb);
+                }
+            }
             _ => {}
         }
     }
@@ -1350,7 +1489,7 @@ library (tiny) {
 
     #[test]
     fn ignored_group_is_skipped_and_statetable_recorded() {
-        let src = "library (l) { delay_model : table_lookup; default_foo : 1; cell (c) { statetable (\"a\", \"b\") { table : \"x\"; } leakage_power () { value : 1; } } }";
+        let src = "library (l) { delay_model : table_lookup; default_foo : 1; cell (c) { statetable (\"a\", \"b\") { table : \"x\"; } leakage_current () { value : 1; } } }";
         let (lib, d) = read(src.as_bytes(), "t.lib").unwrap();
         assert!(lib.cells[0].has_statetable);
         assert!(d.iter().all(|d| d.code() == LIB0005), "{d:?}");

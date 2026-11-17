@@ -46,6 +46,12 @@ pub struct Library {
     pub voltage_unit: Option<Spanned<String>>,
     /// `current_unit`, as written (`1uA`, `10uA`, `100uA`, `1mA`, `10mA`, `100mA` or `1A`).
     pub current_unit: Option<Spanned<String>>,
+    /// `nom_voltage`: the supply voltage of the operating point, in the voltage unit of the
+    /// file (Reference Manual R-2020.09, p20).
+    pub nom_voltage: Option<Spanned<Num>>,
+    /// `leakage_power_unit` as a pair `(value, unit)`, such as `(1, "nW")`: the unit of every
+    /// leakage and internal power value of the file (Reference Manual R-2020.09, p17).
+    pub leakage_power_unit: Option<Spanned<(Num, String)>>,
     /// The `define_cell_area` attributes, in file order.
     pub cell_areas: Vec<CellAreaDef>,
     /// The `voltage_map` attributes, in file order.
@@ -216,9 +222,11 @@ pub struct PinThresholds {
     pub slew_upper_fall: Option<Spanned<Num>>,
 }
 
-/// A `lu_table_template` group.
+/// A `lu_table_template` or `power_lut_template` group.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Template {
+    /// True for a `power_lut_template` group, false for a `lu_table_template` group.
+    pub power: bool,
     /// The template name.
     pub name: String,
     /// `variable_1`, `variable_2`, in order.
@@ -272,6 +280,11 @@ pub struct Cell {
     /// (Reference Manual R-2020.09, p35): the attribute `name : value` of a cell. Only the
     /// resource type `pad_slots` is read (the bond pads of User Guide Volume 1, p743).
     pub pad_slots: Vec<PadSlots>,
+    /// `cell_leakage_power`: the leakage of the cell when no `leakage_power` group applies, in
+    /// the leakage power unit of the file. `None` when the cell does not give it.
+    pub cell_leakage_power: Option<Num>,
+    /// The `leakage_power` groups, in file order.
+    pub leakage: Vec<LeakageGroup>,
     /// The pins.
     pub pins: Vec<Pin>,
     /// `bus_naming_style` of the cell, which overrides the library's.
@@ -288,6 +301,18 @@ pub struct Cell {
     pub has_statetable: bool,
     /// The cell group.
     pub span: Span,
+}
+
+/// A `leakage_power` group of a cell (Reference Manual R-2020.09, p141): the leakage while the
+/// `when` condition holds, in the leakage power unit of the file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LeakageGroup {
+    /// `when`: the condition on the input pins, as written. `None` when the group has none.
+    pub when: Option<String>,
+    /// `value`: the leakage power.
+    pub value: Num,
+    /// `related_pg_pin`: the supply pin the leakage is drawn from.
+    pub related_pg_pin: Option<String>,
 }
 
 /// A `type` group: the shape of a bus (Reference Manual R-2020.09, p91).
@@ -445,6 +470,8 @@ pub struct Pin {
     pub thresholds: PinThresholds,
     /// The timing groups.
     pub timing: Vec<Timing>,
+    /// The `internal_power` groups, in file order.
+    pub internal_power: Vec<InternalPower>,
     /// The pin group.
     pub span: Span,
 }
@@ -480,6 +507,27 @@ pub struct Timing {
     /// The tables, in file order.
     pub tables: Vec<(TableKind, Table)>,
     /// The timing group.
+    pub span: Span,
+}
+
+/// An `internal_power` group of a pin (Reference Manual R-2020.09, p296). The tables hold the file's
+/// numbers as written; the unit is not converted here. A table the group does not have is
+/// `None`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InternalPower {
+    /// `related_pin`, split at white space. Empty when the group has none; the group is kept.
+    pub related_pin: Vec<String>,
+    /// `when`: the condition, as written.
+    pub when: Option<String>,
+    /// `related_pg_pin`: the supply pin the power is drawn from.
+    pub related_pg_pin: Option<String>,
+    /// `rise_power`: the energy of a rising output.
+    pub rise: Option<Table>,
+    /// `fall_power`: the energy of a falling output.
+    pub fall: Option<Table>,
+    /// `power`: the table that holds for both edges.
+    pub power: Option<Table>,
+    /// The group.
     pub span: Span,
 }
 

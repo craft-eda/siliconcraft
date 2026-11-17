@@ -1,6 +1,7 @@
 //! The integration tests of `sc-liberty`: one binary, one module per former test file.
 
 mod keywords;
+mod liberty_power;
 mod sram_macros;
 
 /// The folder of this crate, read at run time: `env!` keeps the path of the worktree whose build

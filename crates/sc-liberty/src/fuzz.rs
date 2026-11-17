@@ -41,6 +41,14 @@ library (tiny) {
   default_wire_load : "small";
   default_wire_load_mode : top;
   pulling_resistance_unit : "1kohm";
+  nom_voltage : 1.8;
+  leakage_power_unit : "1nW";
+  power_lut_template (pw_1) {
+    variable_1 : input_transition_time;
+    variable_2 : total_output_net_capacitance;
+    index_1 ("0.01, 0.1");
+    index_2 ("0.001, 0.01");
+  }
   lu_table_template (tmpl_2x2) {
     variable_1 : input_net_transition;
     variable_2 : total_output_net_capacitance;
@@ -51,6 +59,12 @@ library (tiny) {
     area : 3.75;
     cell_footprint : "inv";
     dont_use : false;
+    cell_leakage_power : 0.0053;
+    leakage_power () {
+      value : 0.0104;
+      when : "A";
+      related_pg_pin : VDD;
+    }
     pg_pin (VDD) {
       pg_type : primary_power;
     }
@@ -75,6 +89,22 @@ library (tiny) {
       three_state : "!A";
       max_capacitance : 0.1;
       max_fanout : 4;
+      internal_power () {
+        related_pin : "A";
+        when : "B";
+        related_pg_pin : VDD;
+        rise_power (pw_1) {
+          index_1 ("0.01, 0.1");
+          index_2 ("0.001, 0.01");
+          values ("0.1, 0.2", "0.3, 0.4");
+        }
+        fall_power (pw_1) {
+          values ("0.1, 0.2", "0.3, 0.4");
+        }
+        power (pw_1) {
+          values ("0.1, 0.2", "0.3, 0.4");
+        }
+      }
       timing () {
         related_pin : "A";
         timing_type : combinational;

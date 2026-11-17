@@ -75,14 +75,17 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "k_volt_rise_propagation", "k_volt_rise_transition", "timing",
         "define_group");
     Ignored("library", "operating point data lost"; "operating_conditions",
-        "default_operating_conditions", "nom_process", "nom_temperature", "nom_voltage",
+        "default_operating_conditions", "nom_process", "nom_temperature",
         "voltage_state_range_list",
         "k_process_cell_fall", "k_process_cell_rise", "k_process_fall_propagation",
         "k_process_fall_transition", "k_process_pin_cap", "k_process_rise_propagation",
         "k_process_rise_transition");
     Ignored("library", "current model lost"; "output_current_template");
-    Ignored("library", "power data lost"; "leakage_power_unit", "switching_power_split_model",
-        "power_lut_template", "pg_current_template", "power_model");
+    Ignored("library", "power data lost"; "switching_power_split_model",
+        "pg_current_template", "power_model");
+    Supported("library", "the power data reaches the library build as read, in the units of the file";
+        "nom_voltage", "leakage_power_unit", "power_lut_template");
+    Supported("power_lut_template", ""; "variable_1", "variable_2", "index_1", "index_2");
     Supported("library", ""; "wire_load", "wire_load_selection", "default_wire_load",
         "default_wire_load_mode", "pulling_resistance_unit");
     Supported("wire_load", ""; "area", "capacitance", "resistance", "slope", "fanout_length");
@@ -106,14 +109,15 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "intrinsic_parasitic", "lut", "mode_definition", "preset_condition", "retention_condition");
     Ignored("cell", "test data lost"; "test_cell");
     Ignored("cell", "soft error rate data lost"; "soft_error_rate");
-    Ignored("cell", "power data lost"; "leakage_power", "cell_leakage_power", "power_cell_type",
+    Supported("cell", ""; "leakage_power", "cell_leakage_power");
+    Ignored("cell", "power data lost"; "power_cell_type",
         "power_gating_cell", "dynamic_current", "leakage_current", "pg_setting_definition");
     Ignored("cell", "operating point data lost"; "input_voltage_range", "output_voltage_range",
         "ground_input_voltage_range", "ground_output_voltage_range");
     Ignored("pg_pin", "power and ground connections lost"; "physical_connection", "direction",
         "related_bias_pin");
-    Ignored("pin", "power data lost"; "internal_power",
-        "power_down_function", "alive_during_power_up", "antenna_diode_related_power_pins",
+    Supported("pin", ""; "internal_power");
+    Ignored("pin", "power data lost"; "power_down_function", "alive_during_power_up", "antenna_diode_related_power_pins",
         "permit_power_down", "alive_during_partial_power_down", "pg_function",
         "power_gating_pin");
     Ignored("pin", "pin attribute lost"; "related_bias_pin", "signal_type",
@@ -231,8 +235,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("speed_grade", "data of a dropped group lost"; "fpga_isd", "step_level");
     Ignored("pg_current_template", "data of a dropped group lost"; "variable_1", "variable_2",
         "variable_3", "variable_4", "index_1", "index_2", "index_3", "index_4");
-    Ignored("power_lut_template", "data of a dropped group lost"; "variable_1", "variable_2",
-        "variable_3", "index_1", "index_2", "index_3", "domain");
+    Ignored("power_lut_template", "template attribute lost"; "variable_3", "index_3", "domain");
     Ignored("rise_net_delay", "data of a dropped group lost"; "index_1");
     Ignored("rise_transition_degradation", "data of a dropped group lost"; "index_1", "index_2",
         "values");
@@ -285,8 +288,9 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("leakage_current", "power data lost"; "pg_current", "gate_leakage");
     Ignored("gate_leakage", "data of a dropped group lost"; "input_low_value",
         "input_high_value");
-    Ignored("leakage_power", "power data lost"; "power_level", "related_pg_pin");
-    Ignored("leakage_power", "data of a dropped group lost"; "when", "value", "mode");
+    Supported("leakage_power", ""; "value", "when", "related_pg_pin");
+    Ignored("leakage_power", "power data lost"; "power_level");
+    Ignored("leakage_power", "data of a dropped group lost"; "mode");
     Ignored("lut", "data of a dropped group lost"; "input_pins");
     Ignored("mode_definition", "data of a dropped group lost"; "mode_value");
     Ignored("mode_value", "data of a dropped group lost"; "when", "sdf_cond", "sdf");
@@ -337,16 +341,21 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("em_max_toggle_rate", "data of a dropped group lost"; "index_1");
     Ignored("input_ccb", "data of a dropped group lost"; "related_ccb_node");
     Ignored("internal_power", "physical data lost"; "equal_or_opposite_output");
+    Supported("internal_power", ""; "related_pin", "when", "related_pg_pin", "rise_power",
+        "fall_power", "power");
     Ignored("internal_power", "data of a dropped group lost"; "falling_together_group",
-        "related_pin", "rising_together_group", "when", "mode", "domain");
-    Ignored("internal_power", "power data lost"; "power_level", "related_pg_pin",
-        "switching_interval", "switching_together_group", "fall_power", "power", "rise_power");
-    Ignored("fall_power", "data of a dropped group lost"; "index_1", "index_2", "index_3",
-        "values", "float");
-    Ignored("power", "data of a dropped group lost"; "index_1", "index_2", "index_3", "values",
-        "float");
-    Ignored("rise_power", "data of a dropped group lost"; "index_1", "index_2", "index_3",
-        "values", "float");
+        "rising_together_group", "mode", "domain");
+    Ignored("internal_power", "power data lost"; "power_level", "switching_interval",
+        "switching_together_group");
+    Supported("fall_power", ""; "index_1", "index_2", "values");
+    Supported("power", ""; "index_1", "index_2", "values");
+    Supported("rise_power", ""; "index_1", "index_2", "values");
+    Error("fall_power", "three-dimensional tables are not supported"; "index_3");
+    Error("power", "three-dimensional tables are not supported"; "index_3");
+    Error("rise_power", "three-dimensional tables are not supported"; "index_3");
+    Ignored("fall_power", "table attribute lost"; "float");
+    Ignored("power", "table attribute lost"; "float");
+    Ignored("rise_power", "table attribute lost"; "float");
     Ignored("min_pulse_width", "data of a dropped group lost"; "constraint_high",
         "constraint_low", "when", "sdf_cond", "mode");
     Ignored("minimum_period", "data of a dropped group lost"; "constraint", "when", "sdf_cond",
