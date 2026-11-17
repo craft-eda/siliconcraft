@@ -2455,7 +2455,7 @@ reference = "none"
 status = "planned"
 issues = [300]
 own = true
-note = "`synth.map` with `map.scope = critical` remaps the gates that `map.critical` picks by provider slack (`slack`, `wns_range`, `percent_cells`) plus `map.scope_halo` levels of fan-in gates; `noncritical` remaps the rest without the gates another step changed (map record, buffers, buffer nets). Each region is covered apart under provider times and spliced in one transaction; instances outside keep IDs and names; a scope without gates keeps the epoch with a note. Every copy that `design.uniquify` made of a module gets the same cover: times collapsed over copies, the critical set the union, the splice into each copy; the read-back proves the origin and compares each copy with it by structure, or proves a copy that differs on its own. Read-back stamps are not built."
+note = "`synth.map` with `map.scope = critical` remaps the gates that `map.critical` picks by provider slack (`slack`, `wns_range`, `percent_cells`) plus `map.scope_halo` levels of fan-in gates; `noncritical` remaps the rest. Regions are read from the netlist as it is now (gates are cells named `g<k>` with a Liberty function; buffers and RTL cells are leaves), so a scoped map works after flatten, resize and buffering. A region above `map.region_cost` is cut into parts balanced by cost. Each region is covered apart under provider times and spliced in one transaction, keeping the datapath region tag; instances outside keep IDs and names; each region is read again and checked by simulation before the commit; a scope without gates keeps the epoch with a note."
 
 [[capability]]
 guide = "synthesis/mapping#relaxing-constraints"

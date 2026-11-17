@@ -956,19 +956,37 @@ impl NetlistTiming {
             let rows = e.nets_of(l);
             let net = rows.get(*k).or(rows.last()).map(|r| r.1);
             *k += 1;
-            let Some(net) = net else {
-                out.push(f64::NAN);
-                continue;
-            };
-            let f = self.flat(net)? as usize;
-            let driver = self.timer.graph().nets.driver[f];
-            out.push(if driver == NONE {
-                f64::INFINITY
-            } else {
-                self.pin_slack(driver)?
+            out.push(match net {
+                Some(net) => self.driver_slack(net)?,
+                None => f64::NAN,
             });
         }
         Ok(out)
+    }
+
+    /// The slack of the driver pin of each net of `nets`, in ps: `+inf` for a net without a
+    /// driver. Needs no literal table.
+    ///
+    /// # Errors
+    /// `SYN0704` for a net the timed netlist lacks; the errors of the timer.
+    pub fn net_slack(&mut self, nets: &[NetId], job: &Job) -> Result<Vec<f64>, Diagnostic> {
+        let mut out = Vec::with_capacity(nets.len());
+        for &n in nets {
+            job.check()?;
+            out.push(self.driver_slack(n)?);
+        }
+        Ok(out)
+    }
+
+    /// The slack of the driver of design net `net`.
+    fn driver_slack(&mut self, net: NetId) -> Result<f64, Diagnostic> {
+        let f = self.flat(net)? as usize;
+        let driver = self.timer.graph().nets.driver[f];
+        if driver == NONE {
+            Ok(f64::INFINITY)
+        } else {
+            self.pin_slack(driver)
+        }
     }
 
     /// [`TimingProvider::times`] of a region of `e`, which may be a copy of the module the

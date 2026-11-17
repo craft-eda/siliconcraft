@@ -154,28 +154,22 @@ The slack of a gate is the provider's slack at its cover root; the WNS is the wo
 
 ### Scope and splice
 
-`map.scope = all | critical | noncritical`.
+`map.scope = all | critical | noncritical`. A scoped map reads its regions from the netlist as it is now, never from a table of an earlier map, so it works after `design.flatten`, a resize or a buffer step.
 
-- **`critical`.** The region is the gates the selector picks plus `map.scope_halo` levels of their fan-in gates (default 1), so the cover can restructure: the epsilon-critical network of [@singh88]. The region is the Bit IR nodes those gates cover. Its leaves are cut points or roots of gates outside it (fixed, arrival from the provider); its roots read from outside are demanded (required time from the provider). The provider gives arrival and required time per literal at its driver pin.
-- **`noncritical`.** The rest, mapped for area under the required times of the critical part. Gates that buffering or sizing touched are excluded: a gate whose master differs from its map record, a gate without a map record, every buffer, and every gate that drives or reads a buffer net. The region's boundary then sits at those gates, so the remap does not undo sizing or buffering. After the splice the provider is refreshed and the worst slack before and after is reported.
-- **Region cover.** The region is copied into a scratch Bit IR of its own: one input per leaf, one output per region root whose net is read outside the region (a pin of another instance or a port). A leaf on the net of a region root (a wire of the earlier cover) reads that root. A gate rooted at a cut point (an inverter on it) makes the cut point a leaf. The copy is covered by the delay passes and the area passes under required times, with leaf arrivals, output required times and the load of the sinks outside the region from the provider (`times`). Every table is sized by the region. Both scopes cover this way; `map.objective` does not change a scoped map.
-- **Splice.** One transaction: the region's instances are deleted, the new gates written with the master pins of the writer, output nets keep their IDs, the nets of the other replaced roots carry new internal signals before new nets are made, new gates and nets continue the module's names `g<k>` and `n<k>`, and the literal table is updated. Instances outside the scope keep their IDs, names and positions. Covers run one task per region; splices run in module order, so the netlist is the same at any thread count.
-- **Map record.** Every map records for each gate instance it creates "placed by map as cell X" in the design extension `map_record`; the splice updates it. The noncritical exclusions read it, and candidates can be (class, size) pairs on the same table.
-- **No-op.** A scope without gates in any module changes nothing, keeps the database epoch and says so in the note `SYN0414`.
+- **Gates.** A gate is a library cell whose name is `g<k>` (the part after the last `/` of a flattened name), whose Liberty function is a truth table of one to six inputs (a cell with several outputs counts once), that is neither a buffer nor a tie cell and is not a cell the RTL instantiated. Every other cell, a buffer included, is a leaf. A gate that was resized or swapped is read with its master as it is now.
+- **`critical`.** The seeds are the gates the selector picks. The region is the seeds plus `map.scope_halo` levels of the gates that drive their inputs (default 1), so the cover can restructure: the epsilon-critical network of [@singh88]. The region is split into the components connected by gate to gate nets.
+- **`noncritical`.** The seeds are the gates the selector leaves; no halo. Buffers are leaves, so the remap does not undo buffering. After the splice the provider is refreshed and the worst slack before and after is reported.
+- **Balanced regions.** A component above `map.region_cost` (the cost of a gate is one plus its pins) is cut by logic level into parts of about that cost. A net between two parts is a leaf of one and an output of the other, with times from the provider. Many small parts keep the threads busy. The default is provisional and is set from a measurement on a flat netlist.
+- **Region read.** One scratch Bit IR per region: an input per leaf net (a tie cell output is a leaf, a constant net is a constant), the logic of each gate from its Liberty function, tagged with the datapath region of the instance, and an output per root net that a pin outside the region or a port reads. The region has its own literal table, sized by the region. A region whose nets cannot be told apart (two nets with one literal, a gate that is a constant) is left as it is, with the warning `SYN0430`.
+- **Region cover.** The scratch Bit IR is covered for delay and then for area under the arrival at the leaves and the required time at the outputs from the provider.
+- **Splice.** One transaction: the region's instances are deleted, the new gates written with the master pins of the writer and the datapath region of the gate they replace, output nets keep their IDs, the nets of the other replaced roots carry new internal signals before new nets are made, new gates and nets continue the module's names `g<k>` and `n<k>`. Every other instance keeps its ID and name.
+- **No-op.** A scope without gates changes nothing, keeps the database epoch and says so in the note `SYN0414`.
 
 `map.scope` serves this order: map critical logic for delay, then buffer and size, then remap the non-critical logic for area. The default flow does not run it (see "The default flows map once, for area"). Remapping under required times of only the logic that needs it follows [@mishchenko07b].
 
 ### Shared modules
 
-The netlist keeps the modules of the Bit IR, and a module instantiated several times stays shared until `design.uniquify` makes one netlist copy per instance before the provider runs. The copy links of the hierarchy record name the origin of each copy (the module the first instance kept, which the literal table names). Each Bit IR module gets one cover for all its copies:
-
-- copy lists: the literal table of a copy is the origin's, read by the names of the nets and gates in the copy (a copy has the names of its origin); a name the copy lacks is `SYN0417`;
-- times: the provider gives the times of the region in every copy; per cut point the maximum arrival, the minimum required time and the maximum load over copies, as over scenarios; leaves without an arrival are taken at time 0 with the note `SYN0418`;
-- critical set: the least slack over copies, so the union over copies;
-- outputs: a region root read outside the region in any copy;
-- splice: the same cover into every copy, in copy order; the literal table and the map record follow the origin;
-- noncritical exclusions: a gate touched in any copy (master other than the origin's map record row, a buffer, a signal pin on a buffer net) is excluded in all;
-- self-check: the read-back pairs each module of the Bit IR with its namesake, and the instance of a copy counts as an instance of its origin. A copy with the structure of its origin (same ports, same instances by name with the same masters, a copy master counting as its origin, the same connections pin by pin under one one-to-one pairing of the nets; linear) is not read back again; any other copy is read back on its own against the Bit IR module of its origin. `synth.check` treats copies the same way.
+A module that several instances share is timed and remapped once, with the times of its first instance in the timer. Run `design.uniquify` first, or `design.flatten`, to give each instance its own region.
 
 ### Boundaries
 
@@ -191,7 +185,7 @@ Each node and phase keeps up to K non-dominated (arrival, area flow) candidates 
 
 ### Self-check
 
-The read-back runs on every module whose netlist or Bit IR changed since its last passing read-back. A stamp per netlist module (a hash of its instances, masters and connections, and a hash of its Bit IR module) is stored when the read-back passes; a module whose hashes equal the stamp is not checked again. The scoped map built today has no stamp and reads back the whole netlist. The verdict stays external: the equivalence oracle and OpenSTA.
+The read-back runs on every module whose netlist or Bit IR changed since its last passing read-back. A stamp per netlist module (a hash of its instances, masters and connections, and a hash of its Bit IR module) is stored when the read-back passes; a module whose hashes equal the stamp is not checked again. A scoped map reads each region back from the netlist after its splice and compares it with the region before it by simulation on random patterns, before the commit (`SYN0429`). The verdict stays external: the equivalence oracle and OpenSTA.
 
 ### Scale
 
@@ -211,6 +205,7 @@ One task per module, results in module order. Pass D, the backward pass and reco
 | `map.critical_range` | 0.1 | proposed; X5 measures |
 | `map.critical_percent` | 10 | proposed; X5 measures |
 | `map.scope_halo` | 1 | [@singh88]; measured |
+| `map.region_cost` | 20000 | provisional; set from a measurement on a flat netlist |
 | `map.covers` | 1 | [@chaudhary95]; measured |
 | `map.weights` | measured | [@kudva02] |
 | `map.tie_tolerance` | 0 fs | |

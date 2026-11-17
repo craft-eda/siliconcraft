@@ -1788,7 +1788,7 @@ mod tests {
             ("groute", "The global route of `route.global`"),
             ("hier", "The recorded hierarchy"),
             ("lit_nets", "The literal table of the mapping"),
-            ("map_record", "The map record"),
+            ("map_record", "The map record of older checkpoints, no longer written"),
             ("pdn", "The power grid: supply nets, patterns"),
             ("pin_rules", "The I/O pin geometry and the port rules"),
             ("rtl", "The RTL sources"),

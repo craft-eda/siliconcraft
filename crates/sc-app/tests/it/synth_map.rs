@@ -631,16 +631,12 @@ fn insts(c: &Ctx) -> Vec<(u32, String, String)> {
         .collect()
 }
 
-/// The gates of the stored literal table: (root literal, instance).
+/// The gates of the netlist as a region may take them: (0, instance), ascending.
 fn gates(c: &Ctx) -> Vec<(u32, u32)> {
-    c.db.snapshot()
-        .design
-        .ext::<sc_synth::StoredLitNets>(&sc_synth::LIT_NETS)
+    sc_synth::net_region::design_gates(&c.db.snapshot().design, &std::collections::BTreeSet::new())
         .unwrap()
-        .lit_nets()
-        .modules
-        .iter()
-        .flat_map(|m| m.gates.iter().map(|(l, i)| (l.raw(), i.raw())))
+        .into_iter()
+        .flat_map(|(_, g)| g.into_iter().map(|x| (0, x.inst.raw())))
         .collect()
 }
 
@@ -664,18 +660,46 @@ fn scoped(c: &mut Ctx, reg: &Registry, scope: &str, critical: &str) -> Result<Va
 }
 
 #[test]
-fn a_scoped_map_without_an_earlier_map_is_syn0415_and_changes_nothing() {
+fn a_scoped_map_needs_no_earlier_literal_table() {
     let reg = registry();
     let mut c = timed_ctx(&reg, 10);
-    let before = c.db.snapshot().epoch;
-    let err = scoped(&mut c, &reg, "critical", "slack").unwrap_err();
-    assert_eq!(err.code().as_str(), "SYN0415");
+    call(&reg, &mut c).unwrap();
+    let mut t = c.db.begin();
+    t.remove_extension(&sc_synth::LIT_NETS);
+    let _ = t.commit("no table");
+    knob(&mut c, "map.critical_slack", KnobValue::Float(1e9));
+    let out = scoped(&mut c, &reg, "critical", "slack").unwrap();
+    assert!(out["scope"]["replaced"].as_u64().unwrap() > 0, "{out}");
+}
+
+#[test]
+fn a_critical_remap_after_flatten_remaps_by_the_netlist() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(shared_design()));
+    let sdc = "set_units -time ps -capacitance fF\ncreate_clock -name clk -period 10 [get_ports clk]\nset_input_delay 0 -clock clk [get_ports a*]\nset_input_delay 300 -clock clk [get_ports b*]\nset_output_delay 0 -clock clk [get_ports y*]\n";
+    let (cmds, _) = sc_io::sdc::read(sdc.as_bytes(), "t.sdc").unwrap();
+    let mut t = c.db.begin();
+    t.add_constraints("t.sdc", cmds).unwrap();
+    let _ = t.commit("sdc");
+    call(&reg, &mut c).unwrap();
+    reg.command("design.flatten")
+        .unwrap()
+        .run_json(&mut c, json!({}))
+        .unwrap_or_else(|d| panic!("{d:?}"));
+    // After the flatten every gate is named by its path: the stored table names instances that
+    // the flatten replaced, and the remap reads the netlist as it is.
     assert!(
-        err.message.contains("map.scope = critical"),
-        "{}",
-        err.message
+        gates(&c).len() >= 2
+            && insts(&c)
+                .iter()
+                .any(|i| i.1.starts_with("u0/g") || i.1.starts_with("u1/g")),
+        "{:?}",
+        insts(&c)
     );
-    assert_eq!(c.db.snapshot().epoch, before);
+    knob(&mut c, "map.critical_slack", KnobValue::Float(1e9));
+    let out = scoped(&mut c, &reg, "critical", "slack").unwrap();
+    assert!(out["scope"]["replaced"].as_u64().unwrap() > 0, "{out}");
+    assert_eq!(out["outputs_different"], 0, "{out}");
 }
 
 #[test]
@@ -744,18 +768,6 @@ fn a_critical_splice_keeps_the_instances_outside_and_reads_back() {
             assert!(a.1.starts_with('g') && !old_names.contains(&&a.1), "{a:?}");
         }
     }
-    // The map record names every gate of the literal table.
-    let snap = c.db.snapshot();
-    let rec = snap
-        .design
-        .ext::<sc_synth::MapRecord>(&sc_synth::MAP_RECORD)
-        .unwrap();
-    for (_, i) in &after_gates {
-        assert!(
-            rec.cell(sc_core::id::InstId::new(*i)).is_some(),
-            "gate {i} has no record row"
-        );
-    }
     c.db.undo().unwrap();
     assert_eq!(insts(&c), before_insts, "undo brings the area netlist back");
 }
@@ -801,11 +813,62 @@ fn critical_then_noncritical_reads_back_and_a_resized_gate_stays() {
     let _ = t.commit("size");
     let sized = insts(&c).into_iter().find(|i| i.0 == inst).unwrap();
     objective(&mut c, "area");
-    let out = scoped(&mut c, &reg, "noncritical", "percent_cells:30").unwrap();
-    assert!(out["scope"]["excluded"].as_u64().unwrap() >= 1, "{out}");
+    // No gate is critical, so the remap takes every gate, the resized one as it is now.
+    let out = scoped(&mut c, &reg, "noncritical", "percent_cells:0").unwrap();
+    assert!(out["scope"]["replaced"].as_u64().unwrap() >= 1, "{out}");
     assert!(
-        insts(&c).contains(&sized),
-        "the resized gate {sized:?} was remapped"
+        !insts(&c).contains(&sized),
+        "the resized gate {sized:?} is remapped from its new master"
+    );
+    assert_eq!(out["outputs_different"], 0, "{out}");
+}
+
+#[test]
+fn a_buffer_stays_a_leaf_of_the_remap() {
+    let reg = registry();
+    let mut c = timed_ctx(&reg, 10);
+    call(&reg, &mut c).unwrap();
+    // A buffer on the output net of the first gate; its output net is read by nothing.
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    let libs = d.libs.as_deref().unwrap();
+    let buf = (0..libs.cell_count())
+        .map(sc_core::id::LibCellId::new)
+        .find(|&l| libs.master(l).name == "sky130_fd_sc_hd__buf_1")
+        .unwrap();
+    let g = sc_core::id::InstId::new(gates(&c)[0].1);
+    let out_pin = d
+        .pins_of(g)
+        .into_iter()
+        .find(|p| {
+            let n = c.db.name(*d.pins.port.get(p.raw()));
+            libs.master(match *d.insts.master.get(g.raw()) {
+                sc_db::MasterRef::LibCell(l) => l,
+                sc_db::MasterRef::Module(_) => unreachable!(),
+            })
+            .pins
+            .iter()
+            .any(|q| q.name == n && q.direction == sc_db::library::PinDirection::Output)
+        })
+        .unwrap();
+    let net = d.pins.net.get(out_pin.raw()).unwrap();
+    let top = *d.insts.parent.get(g.raw());
+    let mut t = c.db.begin();
+    let o = t.add_net("buf_out", top).unwrap();
+    let b = t
+        .add_inst("buf0", top, sc_db::MasterRef::LibCell(buf))
+        .unwrap();
+    for (pin, n) in [("A", net), ("X", o)] {
+        let p = t.add_pin(b, pin).unwrap();
+        t.connect(p, Some(n)).unwrap();
+    }
+    let _ = t.commit("buffer");
+    let out = scoped(&mut c, &reg, "noncritical", "percent_cells:0").unwrap();
+    assert!(out["scope"]["replaced"].as_u64().unwrap() >= 1, "{out}");
+    let after = insts(&c);
+    assert!(
+        after.iter().any(|i| i.0 == b.raw() && i.1 == "buf0"),
+        "the buffer keeps its ID and name"
     );
 }
 
@@ -919,36 +982,6 @@ fn module_insts(c: &Ctx, m: sc_core::id::ModuleId) -> Vec<(String, String)> {
     out
 }
 
-#[test]
-fn a_scoped_map_splices_every_copy_alike_and_reads_back() {
-    let reg = registry();
-    let mut c = uniquified_ctx(&reg);
-    let (leaf, copy) = (module_named(&c, "leaf"), module_named(&c, "leaf_1"));
-    let before = module_insts(&c, copy);
-    objective(&mut c, "delay");
-    knob(&mut c, "map.scope_halo", KnobValue::Int(0));
-    // The self-check is on: the read-back proves `leaf` against the Bit IR and compares the
-    // copy with it by structure.
-    let out = scoped(&mut c, &reg, "critical", "percent_cells:30").unwrap();
-    assert_eq!(out["scope"]["copies"], 1, "{out}");
-    let replaced = out["scope"]["replaced"].as_u64().unwrap();
-    assert!(replaced >= 2 && replaced.is_multiple_of(2), "{out}");
-    // The copy changed, and it is the same as its origin.
-    assert_ne!(module_insts(&c, copy), before);
-    assert_eq!(module_insts(&c, copy), module_insts(&c, leaf));
-    let snap = c.db.snapshot();
-    let d = &snap.design;
-    let origins = sc_synth::copy_origins(d);
-    assert_eq!(origins.get(&copy.raw()), Some(&leaf));
-    let ix = sc_synth::ModIndex::new(d);
-    sc_synth::same_structure(d, &ix, &origins, copy, leaf).unwrap();
-    // Then the noncritical rest, also into both copies.
-    objective(&mut c, "area");
-    let out = scoped(&mut c, &reg, "noncritical", "percent_cells:30").unwrap();
-    assert_eq!(out["scope"]["copies"], 1, "{out}");
-    assert_eq!(module_insts(&c, copy), module_insts(&c, leaf));
-}
-
 /// The number of live instances of each live module, by module name.
 fn module_uses(c: &Ctx) -> Vec<(String, usize)> {
     let snap = c.db.snapshot();
@@ -1021,94 +1054,6 @@ fn a_delay_map_keeps_every_copy_of_a_uniquified_netlist() {
     assert_ne!(delay_text, area_text);
     c.db.undo().unwrap();
     assert_eq!(text(&c), area_text);
-}
-
-#[test]
-fn a_copy_changed_apart_is_read_back_on_its_own() {
-    let reg = registry();
-    let mut c = uniquified_ctx(&reg);
-    let copy = module_named(&c, "leaf_1");
-    // Swap the two inputs of an XNOR gate of the copy: the same function, another structure.
-    let snap = c.db.snapshot();
-    let d = &snap.design;
-    let libs = d.libs.as_deref().unwrap();
-    let gate = (0..d.insts.len())
-        .find(|&i| {
-            *d.insts.alive.get(i)
-                && *d.insts.parent.get(i) == copy
-                && matches!(*d.insts.master.get(i), sc_db::MasterRef::LibCell(l)
-                    if libs.master(l).name.starts_with("sky130_fd_sc_hd__xnor2"))
-        })
-        .map(sc_core::id::InstId::new);
-    let Some(gate) = gate else {
-        panic!("no xnor2 in the copy: {:?}", module_insts(&c, copy));
-    };
-    let pins = d.pins_of(gate);
-    let net = |p: sc_core::id::PinId| *d.pins.net.get(p.raw());
-    let ins: Vec<_> = pins
-        .iter()
-        .copied()
-        .filter(|&p| matches!(c.db.name(*d.pins.port.get(p.raw())), "A" | "B"))
-        .collect();
-    let (na, nb) = (net(ins[0]), net(ins[1]));
-    let mut t = c.db.begin();
-    t.connect(ins[0], nb).unwrap();
-    t.connect(ins[1], na).unwrap();
-    let _ = t.commit("swap");
-    let snap = c.db.snapshot();
-    let d = &snap.design;
-    let origins = sc_synth::copy_origins(d);
-    let ix = sc_synth::ModIndex::new(d);
-    let why =
-        sc_synth::same_structure(d, &ix, &origins, copy, module_named(&c, "leaf")).unwrap_err();
-    assert!(why.contains("has other connections"), "{why}");
-    // The scoped map still reads back: the copy is proved on its own.
-    objective(&mut c, "delay");
-    knob(&mut c, "map.scope_halo", KnobValue::Int(0));
-    scoped(&mut c, &reg, "critical", "percent_cells:30").unwrap();
-}
-
-#[test]
-fn a_wrong_copy_fails_the_read_back() {
-    let reg = registry();
-    let mut c = uniquified_ctx(&reg);
-    let copy = module_named(&c, "leaf_1");
-    // Turn an XNOR gate of the copy into a NAND: the copy is wrong, its origin is not.
-    let snap = c.db.snapshot();
-    let d = &snap.design;
-    let libs = d.libs.as_deref().unwrap();
-    let cell = |n: &str| {
-        (0..libs.cell_count())
-            .map(sc_core::id::LibCellId::new)
-            .find(|&l| libs.master(l).name == n)
-            .unwrap()
-    };
-    let (xnor, nand) = (
-        cell("sky130_fd_sc_hd__xnor2_1"),
-        cell("sky130_fd_sc_hd__nand2_1"),
-    );
-    let gate = (0..d.insts.len())
-        .find(|&i| {
-            *d.insts.alive.get(i)
-                && *d.insts.parent.get(i) == copy
-                && *d.insts.master.get(i) == sc_db::MasterRef::LibCell(xnor)
-        })
-        .map(sc_core::id::InstId::new)
-        .unwrap();
-    let mut t = c.db.begin();
-    t.set_master(gate, sc_db::MasterRef::LibCell(nand)).unwrap();
-    let _ = t.commit("wrong");
-    let before = c.db.snapshot().epoch;
-    objective(&mut c, "delay");
-    knob(&mut c, "map.scope_halo", KnobValue::Int(0));
-    let err = scoped(&mut c, &reg, "critical", "percent_cells:30").unwrap_err();
-    assert_eq!(err.code().as_str(), "CHK0001", "{}", err.message);
-    assert!(
-        err.message.starts_with("synth.map: module leaf_1: output"),
-        "{}",
-        err.message
-    );
-    assert_eq!(c.db.snapshot().epoch, before);
 }
 
 #[test]
