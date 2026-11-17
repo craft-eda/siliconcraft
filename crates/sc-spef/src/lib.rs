@@ -1,0 +1,12 @@
+//! The SPEF model and writer, without the database.
+//!
+//! [`Spef`] holds a header and the parasitics of the nets in fF, kOhm and um;
+//! [`write_spef_string`] and [`write_spef`] write them as SPEF. See [`mod@write`] for the
+//! provenance of the syntax and the rules for names and numbers.
+
+pub mod codes;
+pub mod model;
+pub mod write;
+
+pub use model::{Spef, SpefCap, SpefConn, SpefDir, SpefHeader, SpefNet, SpefNode};
+pub use write::{WRITTEN, write_spef, write_spef_string};

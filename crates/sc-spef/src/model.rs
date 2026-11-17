@@ -1,0 +1,116 @@
+//! The SPEF model: units are fF, kOhm and um.
+
+/// The direction of a port or pin (`I`, `O`, `B`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpefDir {
+    /// `I`.
+    Input,
+    /// `O`.
+    Output,
+    /// `B`, input and output.
+    Both,
+}
+
+impl SpefDir {
+    pub(crate) fn letter(self) -> char {
+        match self {
+            Self::Input => 'I',
+            Self::Output => 'O',
+            Self::Both => 'B',
+        }
+    }
+}
+
+/// The header and the sections that precede the nets.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpefHeader {
+    /// The design name, written in quotes.
+    pub design: String,
+    /// Write `*NAME_MAP` and refer to nets and instances by number.
+    pub name_map: bool,
+    /// The ports of the design, written in `*PORTS`. None gives no `*PORTS`.
+    pub ports: Vec<(String, SpefDir)>,
+}
+
+/// A node of a net.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SpefNode {
+    /// A port of the design.
+    Port(String),
+    /// A pin of an instance.
+    Pin {
+        /// The instance name.
+        inst: String,
+        /// The pin name.
+        pin: String,
+    },
+    /// An internal node of the net, `<net>:<n>`.
+    Internal(u32),
+}
+
+/// One entry of `*CONN`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SpefConn {
+    /// `*P <port> <dir> [*C x y]`.
+    Port {
+        /// The port name.
+        name: String,
+        /// The direction.
+        dir: SpefDir,
+        /// The coordinates in micrometres.
+        xy: Option<(f64, f64)>,
+    },
+    /// `*I <inst>:<pin> <dir> [*C x y] *D <cell>`.
+    Pin {
+        /// The instance name.
+        inst: String,
+        /// The pin name.
+        pin: String,
+        /// The direction.
+        dir: SpefDir,
+        /// The coordinates in micrometres.
+        xy: Option<(f64, f64)>,
+        /// The name of the cell of the instance.
+        cell: String,
+    },
+}
+
+/// A capacitor of a net in fF.
+///
+/// A coupling partner `b` is a node of another net: a port, or a pin of an instance. An
+/// internal node (`SpefNode::Internal`) has no net to belong to there, so it is written as an
+/// internal node of this net.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpefCap {
+    /// The node of this net.
+    pub a: SpefNode,
+    /// The coupling partner node; `None` is a capacitor to ground.
+    pub b: Option<SpefNode>,
+    /// The capacitance in fF.
+    pub ff: f64,
+}
+
+/// The parasitics of one net. The total capacitance in `*D_NET` is the sum of `caps`, in order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpefNet {
+    /// The net name; for a bus bit, the name of the bus.
+    pub name: String,
+    /// The bit of a bus bit, written as `[bit]` after the name. Brackets in `name` are
+    /// escaped, so the bit of a bus whose name has brackets reads back as that bit.
+    pub bit: Option<i32>,
+    /// The connections.
+    pub conns: Vec<SpefConn>,
+    /// The capacitors, ground and coupling, in fF.
+    pub caps: Vec<SpefCap>,
+    /// The resistors in kOhm.
+    pub res: Vec<(SpefNode, SpefNode, f64)>,
+}
+
+/// A parsed or built SPEF file: the header and the nets.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Spef {
+    /// The header.
+    pub header: SpefHeader,
+    /// The nets, in file order.
+    pub nets: Vec<SpefNet>,
+}

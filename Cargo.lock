@@ -5366,6 +5366,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-spef"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+]
+
+[[package]]
 name = "sc-steiner"
 version = "0.0.0"
 dependencies = [
