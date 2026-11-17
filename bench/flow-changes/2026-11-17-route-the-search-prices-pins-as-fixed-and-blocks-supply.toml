@@ -1,0 +1,4 @@
+subject = "feat(route): the detailed search prices other nets' pins as fixed shapes and blocks their supply wiring"
+date = "2026-11-17"
+text = "route.detailed's search prices other nets' pins at the fixed-shape cost, blocks their supply wiring and obstructions with the block cost of the reference detailed router and prices supply vias as fixed shapes, where all of them were another net's metal at the short price; the routes, violations, wire and vias of the first pass and the repair change."
+stages = ["routing"]

@@ -1,0 +1,4 @@
+subject = "feat(route): the repair has wrong-way steps on every track at the grid cost of the reference"
+date = "2026-11-17"
+text = "route.detailed's repair search has wrong-way steps on every track and prices them and steps along off-track lines at the grid cost of the reference detailed router (three times a right-way step), so a jog is cheaper than keeping a short; the routes, violations, wire and vias of the repair change."
+stages = ["routing"]
