@@ -1790,7 +1790,7 @@ need = "A flow written as a script that runs commands in one process, reads thei
 reference = "Tcl flow scripts"
 status = "done"
 issues = [1375]
-note = "sc-app `script/`: a call table of every registry command with its parameters and `label`, values from the command outputs, step paths from the enclosing procedures, one run per script with no checkpoint between calls, `checkpoint.save` and `checkpoint.load`, knobs, sourcing under allowed folders, a call limit and `script.json`; `sc run` picks the front end by the file extension, and no front end is built in"
+note = "sc-app `script/`: a call table of every registry command with its parameters and `label`, values from the command outputs, step paths from the enclosing procedures, one run per script with no checkpoint between calls, `checkpoint.save` and `checkpoint.load`, knobs, sourcing under allowed folders, a call limit and `script.json`; `sc run` picks the front end by the file extension"
 
 [[capability]]
 guide = "working/commands-and-flows#python-and-mcp"
@@ -1801,13 +1801,13 @@ status = "planned"
 issues = [62]
 
 [[capability]]
-guide = "working/commands-and-flows#tcl-scripts"
-name = "Tcl compatibility layer"
+guide = "working/tcl-flow-scripts#write-a-flow-script"
+name = "Tcl flow scripts"
 need = "Tcl scripting"
 reference = "Tcl"
-status = "planned"
-issues = [141]
-note = "No Tcl interpreter"
+status = "done"
+issues = [1376]
+note = "sc-tcl on the Tcl interpreter molt-forked, behind the cargo feature `tcl` of sc-cli, which release builds turn on: every command is a Tcl command with `-name value` options, outputs are dicts and lists, a failed command is a Tcl error with the error code `SC <code> <step path>`, fatal errors pass through `catch` and `try`, step paths come from the procedures, and every Tcl 8.6 command is supported or refused on the coverage page"
 
 [[capability]]
 guide = "working/diagnostics-and-logs#diagnostics-and-codes"

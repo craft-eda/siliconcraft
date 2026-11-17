@@ -24,7 +24,7 @@ The core is the module `script` of `sc-app`. It needs the private step entry poi
 
 ### One script is one run
 
-`sc run <file>` picks the front end by the file extension (`.tcl` for Tcl); any other file is a TOML flow. A build without the front end of the extension gives `APP1301`, naming the extension and the cargo feature that enables it. No front end is built in yet.
+`sc run <file>` picks the front end by the file extension (`.tcl` for Tcl); any other file is a TOML flow. A build without the front end of the extension gives `APP1301`, naming the extension and the cargo feature that enables it.
 
 A script is one run: one run id, one session, one run directory, no child process, no journal and no step cache. `--from`, `--to`, `--input-run` and `-i` select or resume the steps of a TOML flow and are `APP1302` with a script.
 
@@ -80,9 +80,57 @@ The core counts calls: commands, `checkpoint.save` and `checkpoint.load`. More t
 
 The same script, inputs, knobs and build give the same calls in the same order: the core has no clock, random source or host query, and nothing it returns depends on hash order. A front end removes these from its language.
 
-### The Tcl front end
+## The Tcl front end
 
-Tcl is the first front end: the crate `sc-tcl` on the Tcl interpreter `molt-forked`, behind the cargo feature `tcl` of `sc-cli`.
+Tcl is the first front end: the crate `sc-tcl`, behind the cargo feature `tcl` of `sc-cli`. The feature is off by default. The release builds of `sc` that the `cargo xtask` commands make turn it on, and `cargo xtask ci` tests `sc-cli` with it besides the default build. A build without it gives `APP1301` for a `.tcl` file and has no symbol of the interpreter; a test of `sc-cli` reads the `sc` binary of the build and checks both ways.
+
+### The interpreter
+
+The interpreter is `molt-forked`, a Tcl interpreter in Rust: no C library and no Tcl install, `#![forbid(unsafe_code)]`, an embedding API with an application context (`Interp<Ctx>`) and a static command table. It targets the portable language of Tcl 8.6.18 and leaves out the host services (files, processes, sockets, channels, event loop, loading), which is the sandbox flow scripts need. Other crates checked: `molt`, which it forks, has had no release since 2020; `tcl` and `tcl-sys` bind the C library, which the `sc` binary would then have to carry; `tclrs` compiles Tcl to another virtual machine and has few users.
+
+The workspace pins our fork `silicon-org/molt-forked` at rev `4bab925780017e98adc7045cc555c4b53267bf11`: upstream 0.6.0 with two fixes, both offered upstream. The licence field of the crate is `BSD-3-Clause`, the licence of its `LICENSE.txt` (upstream metadata said MIT). Arrays, variables and procedures keep a stable order: upstream keeps arrays in a `HashMap` with a random seed, so `array names`, `array get` and `parray` gave another order in every process. With the fix the order is the order of creation, and `unset` moves the last element into the place it frees; a test runs the same script in two processes and compares the order. `deny.toml` allows this one git source by name. The pin moves to the crates.io release once upstream has released both fixes.
+
+The interpreter has two profiles, slim and `full`. At this rev the slim profile has no `try`, `switch`, `eval`, `subst`, `apply`, `upvar`, `uplevel`, `lassign`, `lrange`, `linsert`, `lreplace`, `lrepeat`, `lreverse`, `lmap`, `split` or `concat`, although the compatibility document of the fork lists most of them under slim. Flow scripts need `try` and the list commands, so `sc-tcl` uses `full`. `full` adds the crates `num-bigint` and `num-traits` and makes the integers of `expr` arbitrary precision; an integer outside the 64-bit range that goes to a call is `APP1321`, naming the parameter.
+
+`sc-tcl` dispatches every command itself (below). For that it uses `CommandSet::new`, `__private::execute_builtin`, `Interp::has_proc` and `Interp::try_execute_proc`, which the crate exports but hides from its documentation. The pin keeps them as they are; a new rev needs a check that they did not change.
+
+### Commands and values
+
+Each entry of the call table is a Tcl command of the same name: `place.global -init center -label place`. Every parameter is `-name value`, and a bool parameter also takes a bare `-name` for true. A word that is not an option, or an option with no value, is `APP1322`. The text of a value becomes a script value by the type of the parameter: an integer, a number (an integer if it reads as one, else a float), a bool, a string, a Tcl list of the item type, or JSON text for a parameter the command reads as JSON. Text that does not read as the type stays a string, so the call table gives `APP1305` with the type it wants. The core functions `checkpoint.save`, `checkpoint.load`, `knob`, `source` and `print` are Tcl commands too; `puts` writes its line to the run log as `print` does, and takes only the channels `stdout` and `stderr`.
+
+A result goes back as Tcl text: a map is a dict in the order of its fields, a list is a list, a bool is `1` or `0`, null is the empty string, an integer is its decimal text and a float is the shortest text that reads back to the same bits, with a `.0` or an exponent so it stays a float (the `Debug` form of a Rust float).
+
+### Errors
+
+A failed call is a Tcl error with `-errorcode {SC <code> <step path>}` (an empty path for a refused call) and the message of the diagnostic, so `catch` and `try ... trap {SC TIM0708}` work as Tcl users expect. The Tcl stack is not in the message. A Tcl error that no call raised (`error`, `throw`, a syntax error, a wrong number of arguments) ends the script as `APP1320` with the Tcl message; its payload holds the Tcl stack (`errorInfo`) and the error code. An unknown command is `APP1303`.
+
+The front end keeps the newest 32 errors it raised to the script. When an error with the error code `SC` ends the script, the front end finds the error it raised with the same code, step path and message and passes that `ScriptError` to the core, so an error that the script caught and raised again is recorded once. A script raises an error again right after it caught it, so 32 are enough, and the memory stays bounded however many errors a loop catches.
+
+Fatal errors (the core's `ScriptError::fatal`: cancel `APP1317`, the call limit `APP1309`, a lost design `APP1314`; and the recursion limit `APP1319` of the front end) cannot be caught. `catch` catches every result code of the interpreter, a custom one too, so a special return code would not get through. Instead every command of the script goes through the dispatch of `sc-tcl`, which keeps a fatal error once it is raised: while it is pending the dispatch refuses every command with it, and every command that returns, `catch` and `try` among them, returns it in place of its own result. The error so passes through every enclosing command to the end of the script. `finally` bodies do not run when a fatal error passes through, as with Tcl's `interp cancel -unwind`, because the core writes the run record itself.
+
+### Step paths
+
+The interpreter has no `info level`, so the dispatch keeps its own stack of the procedures being called: it pushes the name when it calls a procedure and pops it when the procedure returns. A call takes the stack as its procedures. A procedure name that is not one step path segment (upper case, `::`) is the core's `APP1308` at the first call inside it. Code run with `uplevel` keeps the path of the procedure it runs in.
+
+### Coverage
+
+Every command of the Tcl 8.6 manual (the TclCmd pages, the commands of the library page each on their own, and the two namespaces of expression functions and operators) has a row in `sc_tcl::CONSTRUCTS`, and the [coverage page](/coverage/tcl/) is generated from it. A row is supported or an error: 46 commands are supported and 86 are errors, `APP1318` naming the command. The dispatch reads the same table, so the page and the behaviour cannot differ. A test checks the table against the command table of the interpreter: every command of the interpreter has a row, and a supported row is a command of the interpreter or one that flow scripts implement (`puts`, `source`, `parray`, `while`, `for`). A procedure of the script may take the name of an error row.
+
+The errors are the host services (files and channels, processes and `exit`, the clock with `clock` and `time`, the event loop, loading and packages, child interpreters), the packages, and the commands the interpreter does not have, among them `format`, `scan`, `lsort`, `lsearch`, `lset`, `regexp`, `regsub`, `namespace`, `variable` and `trace`. `info` lacks `level`, `frame` and `script`.
+
+### Sandbox and limits
+
+The interpreter starts with no environment (`env` is not imported) and without `exit`. `source` is the core's: a file under the folder of the script or a library folder, relative to the file that sources it.
+
+The recursion limit is 1000 nested commands, the default of Tcl's `interp recursionlimit`; a procedure call, a body and a command substitution each add one, and more is `APP1319`. The interpreter's own limit (nested evaluations, never more than the nested commands plus one) is 8 above it, as a backstop. The interpreter runs on a thread of its own with a stack of 32 MiB, so the limit holds on every platform and in the test threads. Nine ways to nest (procedure calls, `if`, `expr`, `eval`, `catch` in `try`, `foreach` in `while`, `switch`, `uplevel`, `lmap`), each run to the limit, took 3180 to 4107 bytes of stack per level in the test profile, at most 4.1 MB at the limit, so the stack has about eight times that.
+
+There is no count of Tcl commands. The core's call limit counts calls; a plain Tcl loop is stopped by a cancel (Ctrl-C) and by the CPU and wall limits of the run. `while` and `for` are the front end's own, because a loop with an empty body runs no command and would never reach the dispatch: they check for a cancel on every iteration, and so does every command.
+
+The parser of the interpreter recurses on nesting in the text of a script, so text nested tens of thousands of levels deep (brackets of command substitution, in our measurement between 10 000 and 30 000 levels) overflows the stack of the thread and ends the process. No real script nests that deep.
+
+### Determinism
+
+The run records the front end `tcl` with the version and rev of the interpreter (`molt-forked 0.6.0 rev 4bab925...`) in `script.json`; a test checks them against `Cargo.lock`. Dicts and arrays keep their order of creation, the clock is off, and `rand()` of `expr` starts from the same seed in every run.
 
 ## Evidence
 
@@ -98,8 +146,24 @@ The tests of the core (`crates/sc-app/tests/it/script.rs`) drive it with a front
 - An error caught and raised again is in `events.jsonl` once.
 - A step whose events a sink refuses is in the report and in `config.lock`.
 
+The tests of the Tcl front end (`crates/sc-tcl/tests/it/`) run Tcl scripts on the same test commands:
+
+- A Tcl script and the TOML flow with the same steps give the same report and the same `config.lock`; the same script twice gives the same `events.jsonl`; `script.json` names the interpreter with the version and rev of `Cargo.lock`.
+- Default paths, labels, a loop and nested procedures get the paths above.
+- `catch` sees `SC <code> <step path>`, `try ... trap {SC <code>}` traps it, and an error caught and raised again is in `events.jsonl` once.
+- A cancel, the call limit and the recursion limit pass through `catch` and `try` (with `on error` and `finally`) and end the script with their codes; `while 1 {}` and `for {} 1 {} {}` stop at a cancel.
+- `open`, `exec`, `clock`, `time` and `exit` give `APP1318`; `source` outside the folders gives `APP1311`; there is no `env`.
+- A nested output goes through Tcl and back into a call as the same JSON, floats to the bit, fields in their order; an integer outside the 64-bit range is `APP1321`.
+- `array names` gives the same order in two processes.
+
+Build of `sc-cli` with the release profile, one run each, on the build host (28 threads, `-j 8`, load average 16 to 18): without the feature the `sc` binary is 98.9 MB (72.2 MB stripped), with it 100.0 MB (73.0 MB stripped), 1.1 MB more. The build without the feature took 167 s with the dependencies in the compiler cache (sccache); the feature on top of it took 12 s more, for the three crates of the interpreter, `sc-tcl` and the link of `sc`.
+
 ## What would change it
 
 - A front end that needs per-call state the session holds (an undo history, as the interactive session has): the call would then record undo state.
 - Step paths that must show procedure names outside the step path grammar (upper case, namespaces): the grammar of step paths would change for flows and scripts together.
 - Calls whose run time is small next to the cost of a one-step preparation (knob resolution, input digests): the preparation would be cached across calls.
+- An upstream release of `molt-forked` with the licence and order fixes: the pin moves to it. A slim profile with `try` and the list commands: `sc-tcl` drops `full` and its arbitrary-precision integers.
+- Scripts that need many of the commands the interpreter lacks (`format`, `lsort`, `regexp`): those commands would be added to the fork, or the C Tcl library built into the binary, which the core would not notice.
+- A source position for each command from the interpreter: calls would carry the position of the call, which they do not have now.
+- Scripts written by others and run unseen: the parser would need a nesting limit of its own, so that nested text could not overflow the stack.

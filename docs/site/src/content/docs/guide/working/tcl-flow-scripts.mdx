@@ -1,0 +1,110 @@
+---
+title: Tcl flow scripts
+description: Write a flow as a Tcl script that runs commands, reads their results and decides what to run next.
+sidebar:
+  order: 1
+---
+
+import GuideSection from "../../../../components/GuideSection.astro";
+
+A TOML flow is a fixed list of steps. A Tcl flow script runs the same commands in one process, reads the result of each one and decides what to run next. Examples are a repair loop that stops when setup is met, a sweep over a parameter or a choice per design. Use a script when a TOML flow cannot express the order of the steps.
+
+## Write a flow script
+
+<GuideSection id="write-a-flow-script" written>
+Every command of the tool is a Tcl command of the same name. Each parameter is an option, `-name value`; a parameter of type bool also takes a bare `-name` for true, and a list is a Tcl list. The parameters and their types are the ones on the reference page of the command.
+
+This script loads the library, reads a small design with a clock, makes a floorplan and places it. Then it repairs setup in at most three rounds, builds the clock tree, routes the design and saves a checkpoint:
+
+```tcl title="out/flow.tcl"
+# Load the library and the design.
+lib.load -corner tt -sclib out/hd.sclib -label load
+io.read_verilog -files crates/sc-app/help/data/clock_tree.v -label netlist
+io.read_sdc -files crates/sc-app/help/data/clock_tree.sdc -label constraints
+floorplan.init -utilisation 0.3 -aspect_ratio 1.0 -core_margin_um 2.0 -site unithd \
+    -io_layers_horizontal met3 -io_layers_vertical met2 -label floorplan
+place.global -init center -label global
+place.legalize -scope all -label legalize
+
+# The setup worst slack of the design, in ps.
+proc setup_wns {} {
+    set summary [timing.summary -label summary]
+    foreach check [dict get $summary checks] {
+        if {[dict get $check check] eq "setup"} {
+            return [dict get $check total wns]
+        }
+    }
+}
+
+# Repair setup until it is met, in at most three rounds.
+proc repair {} {
+    for {set round 1} {$round <= 3} {incr round} {
+        set wns [setup_wns]
+        puts "round $round: setup WNS $wns ps"
+        if {$wns >= 0} {
+            return
+        }
+        opt.repair_timing -label resize
+    }
+}
+
+repair
+cts.build -label cts
+route.global -min_layer met1 -max_layer met5 -tile_um 5 -label route
+checkpoint.save routed
+```
+
+Run it with `sc run`, as a TOML flow. Knobs come from `--set`, as for a flow; here the clock buffers that clock tree synthesis may use:
+
+```sh
+sc run out/flow.tcl --run-dir out/tclrun \
+  --set 'cts.cells=["sky130_fd_sc_hd__clkbuf_4","sky130_fd_sc_hd__clkbuf_8"]'
+```
+
+The examples on this page are not run when the docs are built, because the `sc` of the docs build has no Tcl. A release build of `sc` runs Tcl scripts; a build from source needs the cargo feature `tcl` (`cargo build --release -p sc-cli --features tcl`).
+
+The script is a run like a flow, with one run directory that holds the record of every step and `config.lock`. Its `script.json` holds the script with its digest, the files it sourced and the version of the Tcl interpreter. `puts` writes its line to the run log, next to the results of the steps.
+</GuideSection>
+
+## Read the results of a command
+
+<GuideSection id="read-the-results-of-a-command" written>
+A command returns its output, the same data that `--print-output` prints. A map is a Tcl dict in the order of the output fields, a list is a Tcl list, and a number is its exact text: a float reads back to the same value. Read a field with `dict get`, as `setup_wns` above does with `timing.summary`.
+
+`knob name` gives the value of a knob in this run, so a script can pass it on to a command or print it.
+</GuideSection>
+
+## Handle a failed command
+
+<GuideSection id="handle-a-failed-command" written>
+A failed command is a Tcl error. Its error code is the list `SC`, the diagnostic code and the step path, so `catch` and `try ... trap` work as in any Tcl program. The design goes back to what it was before the failed command, so the script can try something else:
+
+```tcl
+try {
+    opt.repair_timing -label resize
+} trap {SC} {message options} {
+    puts "resize failed: $message"
+    place.detailed -label detailed
+}
+```
+
+An error that the script does not catch ends the script, and `sc run` exits with status 1. A cancel (Ctrl-C) and the limits of the run end the script even inside `catch` or `try`.
+</GuideSection>
+
+## Name the steps
+
+<GuideSection id="name-the-steps" written>
+Every command call is a step, with a step path that is unique in the run. The path is the names of the procedures the call is in, then the command. The call of `timing.summary` above is the step `repair.setup_wns.summary`. `-label` replaces the command in the path. A path that is already taken gets `_2`, `_3` and so on, so the loop gives `repair.resize`, `repair.resize_2` and `repair.resize_3`.
+
+A procedure name and a label are one segment of a step path: lower-case letters, digits and underscores, starting with a letter. Set `-label` on the calls whose numbers you compare between runs.
+</GuideSection>
+
+## Reuse procedures and save the design
+
+<GuideSection id="reuse-procedures-and-save-the-design" written>
+`source file` reads another Tcl file, relative to the file that sources it. A script reads files only in its own folder.
+
+`checkpoint.save name` writes the design to the checkpoints of the run and returns the path of the file. A later run goes on from it with `checkpoint.load path`.
+
+Flow scripts have the portable Tcl language and no host services: no files, processes, sockets, clock or environment. The [Tcl coverage page](/coverage/tcl/) lists every Tcl command and whether a script can use it.
+</GuideSection>
