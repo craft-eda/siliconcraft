@@ -394,3 +394,20 @@ fn without_the_self_check_the_phase_does_not_open() {
         ]
     );
 }
+
+#[test]
+fn lower_and_self_check_name_the_module_they_work_on() {
+    let events = live_events(two_modules(), true);
+    let mut units = events.units();
+    units.sort();
+    let of = |phase: &str, key: &str| (phase.to_owned(), key.to_owned());
+    assert_eq!(
+        units,
+        [
+            of("lower", "aux"),
+            of("lower", "top"),
+            of("self_check", "aux"),
+            of("self_check", "top"),
+        ]
+    );
+}

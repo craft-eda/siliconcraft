@@ -902,6 +902,7 @@ fn view_dump(t: &mut Timer) -> (Vec<u64>, String) {
             sc_timing::path::TNS_SCALE.to_f64(ftns).to_bits(),
             tns.to_bits()
         );
+        assert_eq!(v.timed_endpoints(el), v.endpoint_slacks(el).len());
         let all = v.endpoints_below(el, f64::MAX);
         assert_eq!(all.len(), slacks.len());
         assert!(all.windows(2).all(|p| p[0].1 <= p[1].1));

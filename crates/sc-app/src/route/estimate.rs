@@ -445,7 +445,8 @@ pub(super) fn prepare(
     let base =
         LogisticCost::new(knobs.congestion_weight, knobs.slope, via_dbu).with_layer_extra(extra);
     let (gk, mk) = full.unwrap_or_default();
-    let negotiation = Negotiation::from_knobs(&gk, &mk, base.clone(), via_dbu);
+    let negotiation =
+        Negotiation::from_knobs(&gk, &mk, base.clone(), via_dbu, row_units(&layers, dbu));
     let router = PatternRouter::new(RouterParts {
         grid,
         cost: Box::new(base),
@@ -465,6 +466,14 @@ pub(super) fn prepare(
         layers,
         dbu,
     })
+}
+
+/// The units of the loop rows of routing: the DBU per um and the layer names, lowest first.
+fn row_units(layers: &[RoutingLayer], dbu: u32) -> sc_route::RowUnits {
+    sc_route::RowUnits {
+        dbu_per_um: dbu,
+        layers: layers.iter().map(|l| l.name.clone()).collect(),
+    }
 }
 
 /// Takes the capacity pins and local wiring will use out of `cap` (the soft capacity of

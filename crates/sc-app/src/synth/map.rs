@@ -17,6 +17,7 @@ use sc_core::id::ModuleId;
 use sc_db::{Snapshot, Txn};
 use sc_kernel::{Ctx, TaskKey};
 use sc_sat::{Budget, SatKnobs};
+use sc_synth::LiveProgress;
 use sc_synth::codes::{SYN0005, SYN0412, SYN0424, SYN0425, SYN0506, SYN0507};
 use sc_synth::timing::{BufferedWire, wire_model};
 use sc_synth::{
@@ -562,6 +563,10 @@ fn netlist_counts(d: &sc_db::Design, record: &MapRecord) -> Mapping {
 }
 
 /// `synth.map` with `map.scope = critical | noncritical`.
+#[allow(
+    clippy::too_many_lines,
+    reason = "plan, check, store and report in order"
+)]
 fn run_scoped(
     ctx: &mut Ctx,
     snap: &sc_db::Snapshot,
@@ -621,9 +626,14 @@ fn run_scoped(
             drop(t);
             return Err(e);
         }
-        match check_netlist_with(bit, t.design(), Some(&nets), o, &ctx.env.job, &|d, n| {
-            ctx.env.live.progress(d, n);
-        }) {
+        match check_netlist_with(
+            bit,
+            t.design(),
+            Some(&nets),
+            o,
+            &ctx.env.job,
+            &LiveProgress(&ctx.env.live),
+        ) {
             Ok(c) => {
                 for note in c.notes {
                     ctx.env.emit(note);
@@ -1003,9 +1013,7 @@ command = "synth.map"
                 Some(&mapped.stats.lit_nets),
                 &opts,
                 &ctx.env.job,
-                &|d, n| {
-                    ctx.env.live.progress(d, n);
-                },
+                &LiveProgress(&ctx.env.live),
             ) {
                 Ok(c) => {
                     for note in c.notes {

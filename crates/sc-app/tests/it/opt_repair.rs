@@ -25,7 +25,7 @@ use super::synth_check::{call, emitted};
 const INV4: &str = "sky130_fd_sc_hd__inv_4";
 
 /// `n` sinks of `inv_4` on net `w`.
-fn heavy(w: &str, tag: &str, n: usize) -> String {
+pub(super) fn heavy(w: &str, tag: &str, n: usize) -> String {
     let mut s = String::new();
     for i in 0..n {
         writeln!(s, "  wire o{tag}{i};").unwrap();
@@ -35,7 +35,7 @@ fn heavy(w: &str, tag: &str, n: usize) -> String {
 }
 
 /// `inv_1` `d` drives 20 sinks of `inv_4`: over its capacitance and transition limits.
-fn overloaded() -> String {
+pub(super) fn overloaded() -> String {
     format!(
         "module top (input clk, input a);\n  wire w;\n  {INV} d (.A(a), .Y(w));\n{}endmodule\n",
         heavy("w", "", 20)
@@ -43,7 +43,7 @@ fn overloaded() -> String {
 }
 
 /// The library cell of the instance `name` of the top module.
-fn cell_of(c: &Ctx, name: &str) -> String {
+pub(super) fn cell_of(c: &Ctx, name: &str) -> String {
     let snap = c.db.snapshot();
     let d = &snap.design;
     let i = (0..d.insts.len())
@@ -55,13 +55,13 @@ fn cell_of(c: &Ctx, name: &str) -> String {
     }
 }
 
-fn area_of(c: &Ctx, cell: &str) -> f64 {
+pub(super) fn area_of(c: &Ctx, cell: &str) -> f64 {
     let snap = c.db.snapshot();
     let libs = snap.design.libs.as_deref().unwrap();
     libs.master(libs.cell(cell).unwrap()).area_um2.unwrap()
 }
 
-fn knob(c: &mut Ctx, k: &str, v: KnobValue) {
+pub(super) fn knob(c: &mut Ctx, k: &str, v: KnobValue) {
     c.env.knobs.insert(k.to_owned(), v);
 }
 
@@ -148,7 +148,7 @@ fn an_upsize_that_breaks_the_input_net_is_fixed_in_round_two() {
 
 /// Three nets that no move can fix: a limit of 0.1 fF on a sink pin, 1 ps of transition on a
 /// sink pin and a fanout limit of 0.5 on a sink pin.
-fn hopeless() -> (String, &'static str) {
+pub(super) fn hopeless() -> (String, &'static str) {
     let mut v = String::from(
         "module top (input clk, input a);\n  wire wa, wt, wf;\n  wire oa0, oa1, ot0, ot1, of0, of1, of2;\n",
     );
@@ -543,14 +543,14 @@ fn a_driver_left_above_its_gain_range_is_opt0033() {
 /// Input port `rst` (no input delay, so no launch reaches it) drives 5 sinks of `inv_4`,
 /// about 45 fF: above the capacitance limit of the output pin of its driving cell `nor4_1`
 /// (36.6 fF), within one stage of the largest buffer.
-fn port_overloaded() -> String {
+pub(super) fn port_overloaded() -> String {
     format!(
         "module top (input clk, input a, input rst);\n{}endmodule\n",
         heavy("rst", "", 5)
     )
 }
 
-const NOR4: &str = "sky130_fd_sc_hd__nor4_1";
+pub(super) const NOR4: &str = "sky130_fd_sc_hd__nor4_1";
 
 #[test]
 fn a_port_with_a_driving_cell_and_a_load_above_its_limit_is_buffered_clean() {

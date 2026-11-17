@@ -34,7 +34,7 @@ use sc_io::ispd08::{Problem, RouteNet, Segment};
 use sc_kernel::Job;
 use sc_route::{
     LogisticCost, Negotiation, PatternDp, PatternRouter, PlacedView, RouteEstimateKnobs,
-    RouteGlobalKnobs, RouteGrid, RouteMazeKnobs, RouterParts, SteinerTopology,
+    RouteGlobalKnobs, RouteGrid, RouteMazeKnobs, RouterParts, RowUnits, SteinerTopology,
 };
 use sc_steiner::SteinerKnobs;
 use serde::Deserialize;
@@ -298,7 +298,12 @@ pub fn route<'a>(p: &'a Problem<'a>, iterations: Option<i64>) -> Result<Routed<'
     // The contest counts one tile of wire per via, so a via costs one tile side.
     let side = u64::from(p.tile.0.min(p.tile.1));
     let base = LogisticCost::new(ek.congestion_weight, ek.slope, side);
-    let negotiation = Negotiation::from_knobs(&gk, &mk, base.clone(), side);
+    // The contest has no units or layer names: the rows count in tiles on layers M1, M2, ...
+    let rows = RowUnits {
+        dbu_per_um: 1,
+        layers: (1..=p.layers()).map(|i| format!("M{i}")).collect(),
+    };
+    let negotiation = Negotiation::from_knobs(&gk, &mk, base.clone(), side, rows);
     let mut router = PatternRouter::new(RouterParts {
         grid,
         cost: Box::new(base),

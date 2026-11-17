@@ -16,7 +16,7 @@ use std::collections::VecDeque;
 
 use sc_api::progress::{Field, Good, Kind, MAX_FIELDS, Stop};
 
-use crate::plain::fmt_fixed;
+use crate::plain::{fmt_fixed, fmt_sci};
 
 /// The most buckets of a chart series. Buckets merge in pairs when full.
 pub const CHART_BUCKETS: usize = 256;
@@ -177,6 +177,9 @@ pub struct LoopView {
     pub series: Vec<Buckets>,
     /// The most iterations, as the newest row says.
     pub limit: Option<u32>,
+    /// The value of the target of this run, as the newest row says; the value of the kind
+    /// holds when no row carried one.
+    pub run_target: Option<f64>,
     /// How the loop stopped, `None` while it is open.
     pub stop: Option<StopReason>,
     /// The newest detail.
@@ -193,13 +196,29 @@ impl LoopView {
             newest: VecDeque::new(),
             series: vec![Buckets::default(); kind.fields.len()],
             limit: None,
+            run_target: None,
             stop: None,
             detail: None,
         }
     }
 
-    /// Adds a row. The caller checks that it has one value per field.
+    /// The target of the loop: its name and the value of this run, else the value of the kind.
+    #[must_use]
+    pub fn target(&self) -> Option<(&'static str, f64)> {
+        self.kind
+            .target
+            .map(|(name, value)| (name, self.run_target.unwrap_or(value)))
+    }
+
+    /// Adds a row with no target of its own. The caller checks that it has one value per
+    /// field.
     pub fn push(&mut self, row: Row, limit: Option<u32>) {
+        self.push_target(row, limit, None);
+    }
+
+    /// Adds a row that carries the `target` of its run. The caller checks that it has one
+    /// value per field.
+    pub fn push_target(&mut self, row: Row, limit: Option<u32>, target: Option<f64>) {
         for (s, v) in self.series.iter_mut().zip(&row.values) {
             s.push(row.iter, *v);
         }
@@ -211,6 +230,7 @@ impl LoopView {
         }
         self.newest.push_back(row);
         self.limit = limit;
+        self.run_target = target;
     }
 
     /// Keeps this detail in place of the older one.
@@ -269,6 +289,17 @@ impl Loops {
     /// A row of `kind`. It starts a loop when none of the kind is open. A row without one value
     /// per field is ignored.
     pub fn row(&mut self, kind: &'static Kind, row: Row, limit: Option<u32>) {
+        self.row_target(kind, row, limit, None);
+    }
+
+    /// Like [`Loops::row`], for a row that carries the `target` of its run.
+    pub fn row_target(
+        &mut self,
+        kind: &'static Kind,
+        row: Row,
+        limit: Option<u32>,
+        target: Option<f64>,
+    ) {
         if row.values.len() != kind.fields.len() {
             return;
         }
@@ -276,7 +307,7 @@ impl Loops {
             return;
         }
         if let Some(l) = self.open_mut(kind) {
-            l.push(row, limit);
+            l.push_target(row, limit, target);
         }
     }
 
@@ -320,6 +351,23 @@ pub fn delta(field: &Field, prev: f64, now: f64) -> (char, Tone) {
     (arrow, tone)
 }
 
+/// The tone of `v` of `field` against the target of the loop (the name of its field and the
+/// value of this run): bad on the wrong side of it (above it when smaller is better, below
+/// it when larger is), else good. `None` when `field` is not the field of the target, has no
+/// direction or `v` is not finite; the caller then reads the bounds of the field.
+#[must_use]
+pub fn target_tone(field: &Field, target: Option<(&str, f64)>, v: f64) -> Option<Tone> {
+    let (name, goal) = target?;
+    if name != field.name || !v.is_finite() {
+        return None;
+    }
+    match field.good {
+        Good::Down => Some(if v > goal { Tone::Bad } else { Tone::Good }),
+        Good::Up => Some(if v < goal { Tone::Bad } else { Tone::Good }),
+        Good::Neutral => None,
+    }
+}
+
 /// The tone of a value: bad past a bound of the field, good inside the bounds of a field that
 /// has one, else neutral.
 #[must_use]
@@ -359,11 +407,19 @@ pub fn picked(kind: &Kind, r: &Row, last: Option<&Row>) -> bool {
 /// The rows of the final table, picked from `all`: the first, the last, and the rows that
 /// [`picked`] names. The live view holds only the first row and the newest window; the
 /// scrollback and the plain output pass the full row list of the record (see `endview.rs`).
-/// More than [`FINAL_ROWS`] are thinned evenly, keeping the first and the last.
+/// More than [`FINAL_ROWS`] are thinned evenly, keeping the first and the last. Of rows with the
+/// same iteration only the last is taken (the final figures after the last round).
 #[must_use]
 pub fn final_rows<'a>(kind: &Kind, all: &'a [Row]) -> Vec<&'a Row> {
+    // A row with the iteration of the next one is replaced by it.
+    let all: Vec<&Row> = all
+        .iter()
+        .enumerate()
+        .filter(|(i, r)| all.get(i + 1).is_none_or(|n| n.iter != r.iter))
+        .map(|(_, r)| r)
+        .collect();
     let mut chosen: Vec<&Row> = Vec::new();
-    for (i, r) in all.iter().enumerate() {
+    for (i, r) in all.iter().copied().enumerate() {
         if i == 0 || i + 1 == all.len() || picked(kind, r, chosen.last().copied()) {
             chosen.push(r);
         }
@@ -377,11 +433,22 @@ pub fn final_rows<'a>(kind: &Kind, all: &'a [Row]) -> Vec<&'a Row> {
         .collect()
 }
 
+/// `v`, already in the shown unit of `field`, as the field writes it: fixed with its decimals,
+/// or scientific (`3.4e\u{2212}4`) when the field is.
+#[must_use]
+pub fn fmt_field(field: &Field, v: f64) -> String {
+    if field.sci {
+        fmt_sci(v, usize::from(field.decimals))
+    } else {
+        fmt_fixed(v, usize::from(field.decimals))
+    }
+}
+
 /// `v` in the shown unit of `field`; `\u{2014}` for a value that is not finite.
 #[must_use]
 pub fn shown(field: &Field, v: f64) -> String {
     if v.is_finite() {
-        fmt_fixed(v * field.scale, usize::from(field.decimals))
+        fmt_field(field, v * field.scale)
     } else {
         "\u{2014}".to_owned()
     }
@@ -489,6 +556,7 @@ mod tests {
             change: Change::Absolute,
             group: None,
             final_table: true,
+            sci: false,
         }
     }
 
@@ -631,6 +699,49 @@ mod tests {
     }
 
     #[test]
+    fn a_loop_reads_the_target_of_its_newest_row_else_the_kind() {
+        static GOAL: Kind = Kind {
+            name: "test.goal",
+            fields: &FIELDS,
+            headline: &["wns"],
+            cadence: Cadence {
+                every: 5,
+                headline_change: None,
+            },
+            stops: &STOPS,
+            detail: Detail::None,
+            target: Some(("wns", 0.0)),
+        };
+        let mut l = LoopView::new(&GOAL);
+        assert_eq!(l.target(), GOAL.target);
+        l.push_target(row(0), Some(10), Some(0.25));
+        assert_eq!(l.target(), Some(("wns", 0.25)));
+        l.push(row(1), Some(10));
+        assert_eq!(
+            l.target(),
+            GOAL.target,
+            "a row with none goes back to the kind's"
+        );
+        let mut none = LoopView::new(&TIMING);
+        none.push_target(row(0), None, Some(0.25));
+        assert_eq!(none.target(), None, "a kind with no target has none");
+    }
+
+    #[test]
+    fn global_placement_values_read_as_the_mockup_table() {
+        let k = sc_api::progress::place_global_iter();
+        let by = |n: &str| k.fields.iter().find(|f| f.name == n).unwrap();
+        assert_eq!(shown(by("overflow"), 0.1844), "0.184");
+        // The wirelength is stored in um and shown in mm with two decimals.
+        assert_eq!(shown(by("hpwl"), 1_234_567.0), "1 234.57");
+        assert_eq!(head_of(by("hpwl")), "HPWL mm");
+        assert_eq!(shown(by("density_penalty"), 3.4e-4), "3.4e\u{2212}4");
+        assert_eq!(shown(by("density_penalty"), 2.5e3), "2.5e3");
+        assert_eq!(shown(by("step"), 0.0123), "0.012");
+        assert_eq!(head_of(by("density_penalty")), "density pen.");
+    }
+
+    #[test]
     fn neighbours_of_a_group_make_one_column_and_a_live_only_field_leaves_the_final_table() {
         let fields: &'static [Field] = Box::leak(Box::new([
             grouped("a", None, true),
@@ -727,6 +838,22 @@ mod tests {
         let picked: Vec<u32> = final_rows(&kind, &few).iter().map(|r| r.iter).collect();
         assert_eq!(picked, [0, 5, 6], "first, every 5th, last");
         assert_eq!(final_rows(&kind, &[]).len(), 0);
+    }
+
+    #[test]
+    fn final_rows_take_the_last_row_of_an_iteration() {
+        let mut all: Vec<Row> = (0..4).map(row).collect();
+        let mut last = row(3);
+        last.values[0] = 99.0;
+        all.push(last.clone());
+        let picked = final_rows(&TIMING, &all);
+        let iters: Vec<u32> = picked.iter().map(|r| r.iter).collect();
+        assert_eq!(
+            iters,
+            [0, 3],
+            "the first row and the last row of iteration 3, once"
+        );
+        assert_eq!(picked.last().copied(), Some(&last));
     }
 
     #[test]

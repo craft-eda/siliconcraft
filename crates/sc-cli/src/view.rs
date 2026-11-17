@@ -410,17 +410,25 @@ impl View {
             EventBody::Row {
                 kind,
                 iter,
+                target,
                 values,
                 depth,
                 ..
-            } => self.record_row(&e.step, kind, *iter, values, *depth),
+            } => self.record_row(&e.step, kind, (*iter, *target), values, *depth),
             EventBody::Stop { kind, code, .. } => self.record_stop(&e.step, kind, code),
         }
     }
 
     /// A row of the record for a loop of the step. A kind the view does not know, a row without
     /// one value per field and a row of another step are ignored.
-    fn record_row(&mut self, step: &str, kind: &str, iter: u32, values: &[f64], depth: u8) {
+    fn record_row(
+        &mut self,
+        step: &str,
+        kind: &str,
+        (iter, target): (u32, Option<f64>),
+        values: &[f64],
+        depth: u8,
+    ) {
         let Some(kind) = self.kind_of(kind) else {
             return;
         };
@@ -442,8 +450,11 @@ impl View {
             .find(|l| l.is_open() && l.kind().name == kind.name)
         {
             l.push(row);
+            l.set_target(target);
         } else if st.loops.len() < MAX_LOOPS {
-            st.loops.push(LoopRecord::new(kind, row, depth));
+            let mut l = LoopRecord::new(kind, row, depth);
+            l.set_target(target);
+            st.loops.push(l);
         } else if !st.dropped_open.contains(&kind.name) {
             st.dropped_open.push(kind.name);
             st.loops_dropped += 1;
@@ -569,6 +580,7 @@ impl View {
                 kind,
                 iter,
                 limit,
+                target,
                 values,
                 ..
             } => {
@@ -580,7 +592,7 @@ impl View {
                         iter: *iter,
                         values: values.clone(),
                     };
-                    r.loops.row(kind, row, *limit);
+                    r.loops.row_target(kind, row, *limit, *target);
                 }
             }
             StreamEvent::Stop {
@@ -1392,6 +1404,7 @@ mod tests {
                 kind: "k".into(),
                 iter: 0,
                 limit: None,
+                target: None,
                 values: vec![1.0],
                 depth: 0,
             },
@@ -1757,6 +1770,7 @@ mod tests {
         change: sc_api::progress::Change::Absolute,
         group: None,
         final_table: true,
+        sci: false,
     };
     const STOPS: [sc_api::progress::Stop; 1] = [sc_api::progress::Stop {
         code: "met",
@@ -1786,6 +1800,7 @@ mod tests {
             kind: kind.into(),
             iter,
             limit: Some(9),
+            target: None,
             values: vec![v],
             depth: 0,
         }
@@ -1966,6 +1981,7 @@ mod tests {
                         kind: "test.rec".into(),
                         iter: i,
                         limit: None,
+                        target: None,
                         values: vec![f64::from(i)],
                         depth: 0,
                     },
@@ -2015,6 +2031,7 @@ mod tests {
                 kind: kind.into(),
                 iter: 1,
                 limit: None,
+                target: None,
                 values,
                 depth: 0,
             },
@@ -2036,6 +2053,7 @@ mod tests {
                 kind: kind.into(),
                 iter,
                 limit: None,
+                target: None,
                 values: vec![f64::from(iter)],
                 depth,
             },

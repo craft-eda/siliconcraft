@@ -246,7 +246,8 @@ pub fn map_design_timed(
 /// The errors of [`map_design_timed`].
 #[allow(
     clippy::too_many_arguments,
-    reason = "map_design_timed and the live handle"
+    clippy::too_many_lines,
+    reason = "map_design_timed and the live handle; the stages of one pass"
 )]
 pub fn map_design_live(
     ir: &BitIr,
@@ -285,6 +286,7 @@ pub fn map_design_live(
     let cover_live = single.then_some(live);
     let task = |k: usize, chunk_cost: u64| {
         let (m, map) = items[k];
+        let _unit = live.unit(work_ref.module_name(m)); // ends with the task
         let demands = {
             let _p = cover_live.map(|l| l.phase("demands"));
             netlist::demands(work_ref, m, map, libs)?

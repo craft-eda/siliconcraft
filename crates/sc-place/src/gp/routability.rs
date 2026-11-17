@@ -83,6 +83,7 @@ use sc_kernel::{Env, GRAIN, for_chunks_mut, tree_reduce};
 
 use crate::codes::{ROUTABILITY_ROUNDS, RUDY_SCALE_NOTE};
 use crate::gp::nesterov::{Descent, Phase, Solver, descend, descend_with};
+use crate::gp::rows::Figures;
 use crate::knobs::{GlobalKnobs, RoutabilityKnobs};
 use crate::model::PlaceModel;
 use crate::rudy::{DEMAND_FRAC_BITS, rudy};
@@ -455,6 +456,8 @@ pub(crate) fn run(
         prefix: base.prefix,
         per_iter: base.per_iter,
         iter_base: used,
+        // The rounds go on from the iteration the run was at; only the first run starts.
+        rows: base.rows.map(|r| r.rebased(used, used == 0)),
     };
     let mut tally = Tally {
         iters: 0,
@@ -519,7 +522,7 @@ pub(crate) fn run(
         summary.rcs.push(rc0);
         summary.stop = Stop::MaxRounds;
         let mut prev = vec![1.0; n];
-        let mut best: Option<(Saved, f64)> = None;
+        let mut best: Option<(Saved, f64, f64)> = None;
         let mut best_rc = f64::INFINITY;
         let mut stall = 0;
         if rc0 <= k.target_rc {
@@ -565,7 +568,7 @@ pub(crate) fn run(
                         0
                     };
                     best_rc = rc;
-                    best = Some((Saved::take(s, d.lambda), d.tau));
+                    best = Some((Saved::take(s, d.lambda), d.tau, d.step));
                     result = (d.tau, d.lambda);
                     summary.kept = round;
                     summary.rc_kept = rc;
@@ -588,10 +591,23 @@ pub(crate) fn run(
                 }
             }
         }
-        if let Some((b, tau)) = best {
+        if let Some((b, tau, step)) = best {
             // The best round's placement at the stop overflow.
             b.restore(s);
             result.0 = tau;
+            // A later round that was not kept sent the last row: the figures of the
+            // placement that stays follow it, at the same iteration.
+            if summary.kept != summary.rounds
+                && let Some(rows) = base.rows
+            {
+                let kept = Figures {
+                    overflow: tau,
+                    hpwl_dbu: s.hpwl(),
+                    lambda: b.lambda,
+                    step,
+                };
+                rows.repeat(&env.live, m.dbu_per_um, &kept);
+            }
         } else {
             // No round ran, or none reached the stop: the plain sizes come back and the paused
             // run goes on to the stop as a plain run would, bit for bit.
@@ -601,15 +617,12 @@ pub(crate) fn run(
             }
             snap.restore(s);
             let _p = env.live.phase("global");
-            let (d, _) = descend_with(
-                s,
-                &phase(knobs.overflow_stop, None, 0),
-                None,
-                Some(resume),
-                weigher,
-                knobs,
-                env,
-            )?;
+            // The resumed rows go on after those of the rounds.
+            let mut resumed = phase(knobs.overflow_stop, None, 0);
+            resumed.rows = base
+                .rows
+                .map(|r| r.rebased(tally.iters.saturating_sub(check.iters), false));
+            let (d, _) = descend_with(s, &resumed, None, Some(resume), weigher, knobs, env)?;
             tally.add_resumed(&d);
             result = (d.tau, d.lambda);
         }
@@ -650,6 +663,7 @@ pub(crate) fn run(
         lambda: result.1,
         hits: tally.hit_count,
         first_hit: tally.first_hit,
+        step: check.step,
     };
     Ok((out, summary.rounds))
 }

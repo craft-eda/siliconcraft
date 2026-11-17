@@ -178,6 +178,352 @@ fn f(v: &Value) -> f64 {
     v.as_f64().unwrap()
 }
 
+/// The rows of a repair run: the stream log of the step and the output.
+fn run_rows(
+    reg: &std::sync::Arc<sc_app::Registry>,
+    c: &mut Ctx,
+    params: Value,
+) -> (Value, std::sync::Arc<crate::common::StreamLog>) {
+    let log = std::sync::Arc::new(crate::common::StreamLog::default());
+    c.env.live = crate::common::live_to(reg, "s", "opt.repair_timing", &log);
+    let _s = c.env.live.step_span().entered();
+    let out = run(reg, c, 1, params);
+    (out, log)
+}
+
+/// Checks the rows of `kind` against the kind and the detail of each row against its bins;
+/// returns the rows and the stop codes.
+fn check_loop(
+    log: &crate::common::StreamLog,
+    kind: &'static sc_api::progress::Kind,
+) -> (Vec<(u32, Vec<f64>)>, Vec<String>) {
+    let (rows, stops, details) = log.loop_events(kind.name);
+    assert!(!rows.is_empty(), "{}: no rows", kind.name);
+    // The start is iteration 0, the rounds follow in order; only the last row may repeat the
+    // iteration of the row before it (the figures after the placement).
+    assert_eq!(rows[0].0, 0, "the first row is the start");
+    for (i, w) in rows.windows(2).enumerate() {
+        let repeat = w[1].0 == w[0].0;
+        assert!(
+            w[1].0 == w[0].0 + 1 || (repeat && i + 2 == rows.len()),
+            "{rows:?}"
+        );
+    }
+    for (_, values) in &rows {
+        assert!(sc_api::progress::check_row(kind, values), "{values:?}");
+    }
+    let sc_api::progress::Detail::Histogram { labels, .. } = kind.detail else {
+        panic!("the kind has a histogram");
+    };
+    // One detail per round and for the start; the repeated last row has none.
+    let n = rows.len()
+        - usize::from(
+            rows[rows.len() - 1].0 == rows[rows.len().saturating_sub(2)].0 && rows.len() > 1,
+        );
+    assert_eq!(details.len(), n, "one detail per iteration");
+    for ((di, dv), (ri, rv)) in details.iter().zip(&rows) {
+        assert_eq!(di, ri);
+        assert_eq!(dv.len(), labels.len());
+        // Every endpoint is in a bin: the bins add up to the violators and the rest.
+        let violators = rv[kind
+            .fields
+            .iter()
+            .position(|f| f.name == "violators")
+            .unwrap()];
+        assert!(dv.iter().sum::<f64>() >= violators, "{dv:?} {violators}");
+    }
+    (rows, stops)
+}
+
+/// The rows of the loop are of the kind of the pass, pass `check_row`, and the loop ends with one
+/// stop whose code names how it ended: met, no move or undone round, round limit; the hold
+/// repair has its own kind.
+#[test]
+fn repair_rows_match_their_kind_and_stop_is_named() {
+    use sc_api::progress::{
+        timing_repair_hold_iter as hold_kind, timing_repair_iter as setup_kind,
+    };
+    let field =
+        |k: &sc_api::progress::Kind, n: &str| k.fields.iter().position(|f| f.name == n).unwrap();
+    let sk = setup_kind();
+    // A run that ends with an undone round.
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start(dir.path(), 60, 1.0, "");
+    knob(&mut c, "timing.wire", KnobValue::Str("none".into()));
+    let (out, log) = run_rows(&reg, &mut c, json!({}));
+    let (rows, stops) = check_loop(&log, sk);
+    assert_eq!(stops, ["undone"], "{out}");
+    assert_eq!(rows.len(), out["rounds"].as_array().unwrap().len() + 1);
+    // Row 0 is the start of the output.
+    let base = &rows[0].1;
+    assert_eq!(
+        base[field(sk, "wns")],
+        out["start"]["setup_wns_ps"].as_f64().unwrap()
+    );
+    assert_eq!(
+        base[field(sk, "tns")],
+        out["start"]["setup_tns_ps"].as_f64().unwrap()
+    );
+    assert_eq!(
+        base[field(sk, "violators")],
+        out["start"]["violating"].as_f64().unwrap()
+    );
+    assert_eq!(base[field(sk, "accepted")], 0.0);
+    assert_ne!(
+        base[field(sk, "wns")],
+        rows[1].1[field(sk, "wns")],
+        "the first round gained"
+    );
+    let first = &rows[1].1;
+    assert!(first[field(sk, "accepted")] >= 1.0, "{first:?}");
+    assert!(first[field(sk, "upsize")] >= 1.0, "{first:?}");
+    assert_eq!(first[field(sk, "rejected")], 0.0);
+    let last = &rows.last().unwrap().1;
+    assert!(last[field(sk, "rejected")] >= 1.0, "{last:?}");
+    assert_eq!(last[field(sk, "accepted")], 0.0);
+    // The row shows the state after the round: ns, and the area of the design.
+    let end = &out["end"];
+    assert_eq!(
+        last[field(sk, "wns")],
+        end["setup_wns_ps"].as_f64().unwrap()
+    );
+    assert_eq!(
+        last[field(sk, "violators")],
+        end["violating"].as_f64().unwrap()
+    );
+    assert!(last[field(sk, "area")] > 0.0);
+    let (a0, a1) = (base[field(sk, "area")], last[field(sk, "area")]);
+    // The area is the design's, and grows by at most what the kept rounds added.
+    let added = out["area_delta_um2"].as_f64().unwrap();
+    assert!(
+        a0 > 0.0 && a1 >= a0 && a1 - a0 <= added + 1e-6,
+        "{a0} {a1} {added}"
+    );
+
+    // A run that meets timing.
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start(dir.path(), 60, 1.3, "");
+    knob(&mut c, "timing.wire", KnobValue::Str("none".into()));
+    let (out, log) = run_rows(&reg, &mut c, json!({}));
+    let (rows, stops) = check_loop(&log, sk);
+    assert_eq!(stops, ["met"], "{out}");
+    assert_eq!(rows.last().unwrap().1[field(sk, "violators")], 0.0, "{out}");
+
+    // A run that ends at the round limit.
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start(dir.path(), 60, 1.0, "");
+    knob(&mut c, "opt.repair_timing.rounds", KnobValue::Int(1));
+    let (out, log) = run_rows(&reg, &mut c, json!({}));
+    let (rows, stops) = check_loop(&log, sk);
+    assert_eq!(stops, ["limit"], "{out}");
+    assert_eq!(rows.len(), 2, "the start and the round");
+    assert_ne!(rows[0].1, rows[1].1, "the round changed the figures");
+    let end = &out["end"];
+    assert_eq!(
+        rows[1].1[field(sk, "wns")],
+        end["setup_wns_ps"].as_f64().unwrap()
+    );
+    assert_eq!(
+        rows[0].1[field(sk, "wns")],
+        out["start"]["setup_wns_ps"].as_f64().unwrap()
+    );
+    assert_eq!(log.loop_events(hold_kind().name).0.len(), 0);
+
+    // A hold run: its own kind, and none of the setup kind.
+    let dir = tempfile::tempdir().unwrap();
+    let hold_sdc = "create_clock -name clk -period 10 [get_ports clk]\n\
+         set_input_transition 0.02 [get_ports a]\n\
+         set_input_delay -max 0.1 -clock clk [get_ports a]\n\
+         set_input_delay -min -0.3 -clock clk [get_ports a]\n\
+         set_output_delay 0.1 -clock clk [get_ports z]\n";
+    let mut v = String::from("module top (input clk, input a, output z);\n  wire w;\n");
+    v.push_str("  assign z = 1'b0;\n");
+    writeln!(v, "  {BUF} d (.A(a), .X(w));").unwrap();
+    for i in 0..2 {
+        writeln!(
+            v,
+            "  wire q{i};\n  {DFF} f{i} (.CLK(clk), .D(w), .Q(q{i}));"
+        )
+        .unwrap();
+    }
+    v.push_str("endmodule\n");
+    let (reg, mut c) = start_v(dir.path(), &v, hold_sdc, true);
+    let (out, log) = run_rows(&reg, &mut c, json!({"mode": "hold"}));
+    let hk = hold_kind();
+    let (rows, stops) = check_loop(&log, hk);
+    assert_eq!(stops, ["met"], "{out}");
+    assert_eq!(log.loop_events(sk.name).0.len(), 0);
+    assert!(rows[1].1[field(hk, "buffer")] >= 1.0, "{rows:?}");
+    assert_eq!(
+        rows[1].1[field(hk, "accepted")],
+        rows[1].1[field(hk, "buffer")]
+            + rows[1].1[field(hk, "sized")]
+            + rows[1].1[field(hk, "register")]
+    );
+    // Row 0 is the hold start and the last row the hold end of the output.
+    assert_eq!(
+        rows[0].1[field(hk, "wns")],
+        out["start"]["hold_wns_ps"].as_f64().unwrap()
+    );
+    assert_eq!(
+        rows[0].1[field(hk, "tns")],
+        out["start"]["hold_tns_ps"].as_f64().unwrap()
+    );
+    assert!(rows[0].1[field(hk, "wns")] < 0.0 && rows[0].1[field(hk, "violators")] >= 1.0);
+    let last = &rows.last().unwrap().1;
+    assert_eq!(
+        last[field(hk, "wns")],
+        out["end"]["hold_wns_ps"].as_f64().unwrap()
+    );
+    assert_eq!(
+        last[field(hk, "tns")],
+        out["end"]["hold_tns_ps"].as_f64().unwrap()
+    );
+    assert_eq!(last[field(hk, "violators")], 0.0, "{out}");
+}
+
+/// A run of `v` as `stopped` does it, with the stream of its rows.
+fn stopped_rows(
+    v: &str,
+    kn: &[(&str, KnobValue)],
+) -> (Value, std::sync::Arc<crate::common::StreamLog>) {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start_v(dir.path(), v, &sdc(0.5, ""), true);
+    knob(&mut c, "opt.repair_timing.window", KnobValue::Float(1.0e6));
+    for (k, val) in kn {
+        knob(&mut c, k, val.clone());
+    }
+    run_rows(&reg, &mut c, json!({}))
+}
+
+/// The stop of the setup loop when no stage has a candidate in the total phase. `stalled` is
+/// not reached by a test design: it needs a kept round in the total phase that improves the worst
+/// slack but not the total, and a kept round of that phase always improves the total (the
+/// worst-slack phase ends by patience instead and the total phase goes on: `no_move` here).
+#[test]
+fn repair_rows_name_no_move() {
+    let sk = sc_api::progress::timing_repair_iter();
+    let (out, log) = stopped_rows(
+        &stuck(120, 12),
+        &[("opt.repair_timing.patience", KnobValue::Int(1))],
+    );
+    let (rows, stops) = check_loop(&log, sk);
+    assert_eq!(stops, ["no_move"], "{out}");
+    assert_eq!(rows.len(), out["rounds"].as_array().unwrap().len() + 1);
+    let (out, log) = stopped_rows(&stuck(120, 0), &[]);
+    let (rows, stops) = check_loop(&log, sk);
+    assert_eq!(stops, ["no_move"], "{out}");
+    // The start and one row for each of the two phases, none of which moved anything.
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert!(
+        rows.iter()
+            .all(|r| r.1[..2] == [0.0, 0.0] && r.1[6..] == [0.0, 0.0])
+    );
+}
+
+/// The placement of the changed cells takes the newest rounds back: the last row repeats the
+/// iteration of the last round with the figures and the area of the end, and the stop follows it.
+#[test]
+fn a_placement_that_takes_rounds_back_ends_with_a_row_of_the_final_figures() {
+    let sk = sc_api::progress::timing_repair_iter();
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start_u(dir.path(), &chains(6), &sdc(0.4, ""), true, 0.85);
+    knob(&mut c, "wire.signal_r_kohm_per_um", KnobValue::Float(0.3));
+    knob(&mut c, "wire.signal_c_ff_per_um", KnobValue::Float(0.3));
+    let (out, log) = run_rows(&reg, &mut c, json!({"legalize_changed": true}));
+    assert_eq!(out["undone_rounds"], 4, "{out}");
+    let (rows, stops) = check_loop(&log, sk);
+    assert_eq!(stops.len(), 1, "{out}");
+    let n = rows.len();
+    assert_eq!(rows[n - 1].0, rows[n - 2].0, "{rows:?}");
+    let last = &rows[n - 1].1;
+    let field = |nm: &str| sk.fields.iter().position(|f| f.name == nm).unwrap();
+    assert_eq!(
+        last[field("wns")],
+        out["end"]["setup_wns_ps"].as_f64().unwrap()
+    );
+    assert_eq!(
+        last[field("tns")],
+        out["end"]["setup_tns_ps"].as_f64().unwrap()
+    );
+    assert_eq!(
+        last[field("violators")],
+        out["end"]["violating"].as_f64().unwrap()
+    );
+    assert_ne!(
+        last[..6],
+        rows[n - 2].1[..6],
+        "the final figures differ from the last round"
+    );
+    let added = last[field("area")] - rows[0].1[field("area")];
+    assert!(
+        (added - out["area_delta_um2"].as_f64().unwrap()).abs() < 1e-6,
+        "{added}"
+    );
+}
+
+/// A hold run: with `max_rounds` 1 and a deficit of more than one round it stops at the round
+/// limit, and with no setup room to pay for a buffer it stops for want of a move.
+#[test]
+fn hold_rows_name_limit_and_no_move() {
+    let hk = sc_api::progress::timing_repair_hold_iter();
+    let mut v = String::from("module top (input clk, input a, output z);\n  wire w;\n");
+    v.push_str("  assign z = 1'b0;\n");
+    writeln!(v, "  {BUF} d (.A(a), .X(w));").unwrap();
+    for i in 0..2 {
+        writeln!(
+            v,
+            "  wire q{i};\n  {DFF} f{i} (.CLK(clk), .D(w), .Q(q{i}));"
+        )
+        .unwrap();
+    }
+    v.push_str("endmodule\n");
+    let hold_sdc = |period: f64, max: f64, min: f64| {
+        format!(
+            "create_clock -name clk -period {period} [get_ports clk]\n\
+             set_input_transition 0.02 [get_ports a]\n\
+             set_input_delay -max {max} -clock clk [get_ports a]\n\
+             set_input_delay -min {min} -clock clk [get_ports a]\n\
+             set_output_delay 0.1 -clock clk [get_ports z]\n"
+        )
+    };
+    // A deficit of 900 ps with only small buffers: more than one round.
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start_v(dir.path(), &v, &hold_sdc(10.0, 0.1, -0.9), true);
+    knob(
+        &mut c,
+        "synth.dont_use",
+        KnobValue::List(
+            [
+                "*dly*",
+                "*clkbuf*",
+                "*buf_8",
+                "*buf_16",
+                "*clkdlybuf*",
+                "*lpflow*",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+        ),
+    );
+    let (out, log) = run_rows(&reg, &mut c, json!({"mode": "hold", "max_rounds": 1}));
+    let (rows, stops) = check_loop(&log, hk);
+    assert_eq!(stops, ["limit"], "{out}");
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    // No room in the setup slack: no buffer fits and no move is left.
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start_v(dir.path(), &v, &hold_sdc(1.0, 0.8, -0.3), true);
+    let (out, log) = run_rows(&reg, &mut c, json!({"mode": "hold"}));
+    let (rows, stops) = check_loop(&log, hk);
+    assert_eq!(stops, ["no_move"], "{out}");
+    assert_eq!(
+        rows.len(),
+        2,
+        "the start and the round with no move: {rows:?}"
+    );
+    assert_eq!(rows[0].1, rows[1].1, "nothing changed");
+}
+
 #[test]
 fn the_worst_slack_improves_by_resizing_the_weak_driver() {
     let dir = tempfile::tempdir().unwrap();
@@ -1037,4 +1383,53 @@ fn the_placement_keeps_the_largest_prefix_of_the_rounds_that_does_no_harm() {
 #[test]
 fn the_search_over_the_prefixes_is_the_same_at_1_and_8_threads() {
     assert_eq!(prefix_run(0, 1), prefix_run(0, 8));
+}
+
+/// The placement of the changed cells does harm with the one kept round, and every commit is
+/// taken back: the design is as it was, so the output, the last row and the result line show the
+/// start figures and no area.
+#[test]
+fn a_placement_that_takes_every_round_back_leaves_no_area_in_output_or_rows() {
+    let sk = sc_api::progress::timing_repair_iter();
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start_u(dir.path(), &chains(6), &sdc(0.4, ""), true, 0.85);
+    knob(&mut c, "wire.signal_r_kohm_per_um", KnobValue::Float(0.4));
+    knob(&mut c, "wire.signal_c_ff_per_um", KnobValue::Float(0.4));
+    let (out, log) = run_rows(&reg, &mut c, json!({"legalize_changed": true}));
+    assert_eq!(out["undone"], true, "{out}");
+    assert_eq!(
+        out["kept_rounds"], 1,
+        "the round was kept by its figures: {out}"
+    );
+    assert_eq!(out["end"], out["start"], "{out}");
+    assert_eq!(out["area_delta_um2"], 0.0, "{out}");
+    assert_eq!(
+        (out["upsized"].as_u64(), out["downsized"].as_u64()),
+        (Some(0), Some(0)),
+        "{out}"
+    );
+    let (rows, _) = check_loop(&log, sk);
+    let n = rows.len();
+    assert_eq!(
+        rows[n - 1].0,
+        rows[n - 2].0,
+        "an end row repeats the last iteration"
+    );
+    let field = |nm: &str| sk.fields.iter().position(|f| f.name == nm).unwrap();
+    assert_ne!(
+        rows[n - 2].1[field("area")],
+        rows[0].1[field("area")],
+        "the round added area"
+    );
+    assert_eq!(
+        rows[n - 1].1[2..6],
+        rows[0].1[2..6],
+        "the end row has the figures of the start"
+    );
+    assert_ne!(rows[n - 2].1[1], 0.0, "the last round rejected moves");
+    assert_eq!(
+        (&rows[n - 1].1[..2], &rows[n - 1].1[6..]),
+        (&rows[n - 2].1[..2], &rows[n - 2].1[6..]),
+        "the end row keeps the counts of the round it replaces"
+    );
 }

@@ -32,10 +32,12 @@ use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _,
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
+use sc_api::live::Live;
+use sc_api::progress::Kind;
 use sc_buffer::Sizes;
 use sc_core::id::{Epoch, InstId, LibCellId};
 use sc_db::{DesignPlacement, InstOrigin, MasterRef, PlaceStatus, Snapshot};
-use sc_kernel::{CommitKey, Ctx, commit_round, try_map};
+use sc_kernel::{CommitKey, Ctx, commit_round, map_range, try_map};
 use sc_opt::codes::{
     PLACEMENT_COST, PLACEMENT_HOLD_ENDPOINTS, PLACEMENT_LOST, PLACEMENT_PREFIX, RESIZES_REVERTED,
     ROUND_HOLD_ENDPOINTS, ROUND_NO_GAIN, TIMING_NO_MOVE, TIMING_PATIENCE, TIMING_ROUND_LIMIT,
@@ -511,6 +513,194 @@ fn check_ripple(v: f64) -> Result<f64, Diagnostic> {
         ));
     }
     Ok(v)
+}
+
+/// The bins of the slack histogram of a repair row, from the kept figures of the timer: `below`
+/// are the endpoints with a slack below 100 ps (the cost follows their number) and `timed` is the
+/// number of timed endpoints. The edges in ps are -200, -100, 0 and 100 (the labels of the kind in
+/// ns); a slack on an edge goes to the bin above it, so the last bin is every endpoint of 100 ps
+/// and more.
+fn slack_bins(below: &[(usize, f64)], timed: usize) -> [f64; 5] {
+    let mut bins = [0.0; 5];
+    for &(_, s) in below {
+        let i = if s < -200.0 {
+            0
+        } else if s < -100.0 {
+            1
+        } else if s < 0.0 {
+            2
+        } else {
+            3
+        };
+        bins[i] += 1.0;
+    }
+    #[allow(clippy::cast_precision_loss, reason = "a count")]
+    {
+        bins[4] = timed.saturating_sub(below.len()) as f64;
+    }
+    bins
+}
+
+/// The bins of the slack of the committed design for the check `el`, without a sweep of the
+/// endpoints.
+fn bins_of(tr: TimingReady<'_>, el: El) -> [f64; 5] {
+    slack_bins(&tr.endpoints_below(el, 100.0), tr.timed_endpoints(el))
+}
+
+/// The values of one row of a repair loop.
+#[derive(Clone, Copy)]
+struct Round<'a> {
+    /// The moves kept by the round.
+    accepted: usize,
+    /// The moves of the round that was undone.
+    rejected: usize,
+    /// The worst slack in ps after the round.
+    wns_ps: Option<f64>,
+    /// The total slack in ps after the round.
+    tns_ps: f64,
+    /// The endpoints below the goal after the round.
+    violators: u64,
+    /// The cell area added by the kept moves so far in um^2.
+    area_added_um2: f64,
+    /// The moves of the round by kind (the group of the kind).
+    moves: &'a [usize],
+}
+
+/// The rows of a repair loop (`timing_repair.iter`, `timing_repair.hold_iter`), from the serial
+/// round loop of the command in program order: the start as iteration 0, one row and one
+/// histogram per round, and the stop. A row shows the figures after the round (the figures
+/// before it when the round was undone or made no move). The cost of a row is the bin edges
+/// (`bins_of`), not the endpoints. The stop comes after the placement of the changed cells; when
+/// that changed the figures, one more row with the final figures and the iteration of the last
+/// round comes before it (no detail: the histogram is that of the round).
+struct Rows {
+    kind: &'static Kind,
+    /// The iteration limit shown with the row.
+    limit: u32,
+    /// The cell area of the design at the start in um^2, read when the first round is made.
+    area0: f64,
+    /// The bins of the slack of the committed design.
+    bins: [f64; 5],
+    /// The last row sent: the figures after its round and the counts of its round.
+    shown: Option<Shown>,
+}
+
+/// The last row of a loop: the figures (worst slack, total, violators, area), the iteration
+/// and the counts of the round of that iteration.
+struct Shown {
+    figures: [f64; 4],
+    iter: u32,
+    accepted: usize,
+    rejected: usize,
+    moves: Vec<usize>,
+}
+
+impl Rows {
+    fn new(kind: &'static Kind, limit: u32) -> Self {
+        Self {
+            kind,
+            limit,
+            area0: 0.0,
+            bins: [0.0; 5],
+            shown: None,
+        }
+    }
+
+    /// Emits the values of `r` as the row of `iter`, with the histogram when `detail`.
+    fn put(&mut self, live: &Live, iter: u32, r: &Round<'_>, detail: bool) {
+        #[allow(clippy::cast_precision_loss, reason = "counts of a row")]
+        let n = |v: usize| v as f64;
+        #[allow(clippy::cast_precision_loss, reason = "a count")]
+        let violators = r.violators as f64;
+        let area = self.area0 + r.area_added_um2;
+        let wns = r.wns_ps.unwrap_or(0.0) + 0.0;
+        let tns = r.tns_ps + 0.0;
+        let mut values = vec![n(r.accepted), n(r.rejected), wns, tns, violators, area];
+        values.extend(r.moves.iter().map(|&m| n(m)));
+        live.row(self.kind, iter, Some(self.limit), &values);
+        if detail {
+            live.detail(self.kind, iter, None, &self.bins);
+        }
+        self.shown = Some(Shown {
+            figures: [wns, tns, violators, area],
+            iter,
+            accepted: r.accepted,
+            rejected: r.rejected,
+            moves: r.moves.to_vec(),
+        });
+    }
+
+    /// Emits the row of round `iter` (0 is the start) and its histogram.
+    fn row(&mut self, live: &Live, iter: u32, r: &Round<'_>) {
+        self.put(live, iter, r, true);
+    }
+
+    /// Says how the loop stopped (`code` is a stop of the kind), after the figures of the end:
+    /// `end` has the figures and the area of the command at its end. One more row of the last
+    /// iteration comes first when they are not those of the last row; it keeps the counts of
+    /// the round it replaces and has the figures of the end. A loop that sent no row sends no
+    /// stop.
+    fn finish(&mut self, live: &Live, code: &'static str, end: &Round<'_>) {
+        if let Some(Shown {
+            figures: shown,
+            iter,
+            accepted,
+            rejected,
+            moves,
+        }) = self.shown.take()
+        {
+            let last = Round {
+                accepted,
+                rejected,
+                moves: &moves,
+                ..*end
+            };
+            let now = [
+                last.wns_ps.unwrap_or(0.0) + 0.0,
+                last.tns_ps + 0.0,
+                #[allow(clippy::cast_precision_loss, reason = "a count")]
+                {
+                    last.violators as f64
+                },
+                self.area0 + last.area_added_um2,
+            ];
+            let same = now[..3] == shown[..3] && (now[3] - shown[3]).abs() <= 1e-6;
+            if !same {
+                self.put(live, iter, &last, false);
+            }
+            live.stop(self.kind, code);
+        }
+    }
+}
+
+/// The instances per partial sum of `design_area`.
+const CHUNK: u32 = 4096;
+
+/// The cell area of the design in um^2: a fixed-tree sum over the live leaf cells, in parallel
+/// by chunks of instances (one partial sum per chunk, added in order), the same at any thread
+/// count. Read once, when the first round is made.
+pub(super) fn design_area(snap: &Snapshot) -> Result<f64, Diagnostic> {
+    let design = &snap.design;
+    let Some(libs) = design.libs.as_deref() else {
+        return Err(Diagnostic::new(
+            sc_timing::codes::NO_LIBRARY,
+            "the design has no library set",
+        ));
+    };
+    let n = design.insts.len();
+    let chunks = n.div_ceil(CHUNK) as usize;
+    let parts = map_range(chunks, |c| {
+        let lo = u32::try_from(c).unwrap_or(u32::MAX).saturating_mul(CHUNK);
+        (lo..n.min(lo.saturating_add(CHUNK)))
+            .map(InstId::new)
+            .filter(|&i| design.insts.is_alive(i))
+            .map(|i| match *design.insts.master.get(i.raw()) {
+                MasterRef::LibCell(m) => libs.master(m).area_um2.unwrap_or(0.0),
+                MasterRef::Module(_) => 0.0,
+            })
+            .sum::<f64>()
+    });
+    Ok(parts.into_iter().sum())
 }
 
 /// The knobs and tables a round reads, fixed over the rounds.
@@ -1302,6 +1492,8 @@ fn body(
     let mut start: Option<Fp> = None;
     // The hold slack of each endpoint at the start of the command.
     let mut hold0: Vec<(usize, f64)> = Vec::new();
+    let mut rows = Rows::new(sc_api::progress::timing_repair_iter(), rounds);
+    let stop_code: &'static str;
     let mut round = 0_u32;
     loop {
         round += 1;
@@ -1325,14 +1517,17 @@ fn body(
             start = Some(f0);
             hold0 = hold_base(&tr.violating_endpoints(El::Early));
             out.start = f0.out();
+            rows.bins = bins_of(tr, El::Late);
         }
         out.end = f0.out();
         if below.is_empty() {
             out.stop = Stop::Clean;
+            stop_code = "met";
             break;
         }
         if round > rounds {
             out.stop = Stop::RoundLimit;
+            stop_code = "limit";
             ctx.env.emit(Diagnostic::new(
                 TIMING_ROUND_LIMIT,
                 format!(
@@ -1344,6 +1539,23 @@ fn body(
                 ),
             ));
             break;
+        }
+        if round == 1 {
+            rows.area0 = design_area(&snap)?;
+            let g = f0.out();
+            rows.row(
+                &ctx.env.live,
+                0,
+                &Round {
+                    accepted: 0,
+                    rejected: 0,
+                    wns_ps: g.setup_wns_ps,
+                    tns_ps: g.setup_tns_ps,
+                    violators: g.violating,
+                    area_added_um2: 0.0,
+                    moves: &[0, 0],
+                },
+            );
         }
         let round_state = RoundState {
             phase,
@@ -1392,12 +1604,27 @@ fn body(
                 ),
             ));
             out.rounds.push(ro);
+            let g = f0.out();
+            rows.row(
+                &ctx.env.live,
+                round,
+                &Round {
+                    accepted: 0,
+                    rejected: 0,
+                    wns_ps: g.setup_wns_ps,
+                    tns_ps: g.setup_tns_ps,
+                    violators: g.violating,
+                    area_added_um2: out.area_delta_um2,
+                    moves: &[0, 0],
+                },
+            );
             if phase == Phase::Wns {
                 phase = Phase::Tns;
                 stale = 0;
                 continue;
             }
             out.stop = Stop::NoGain;
+            stop_code = "no_move";
             break;
         }
         // The edit and the judgement.
@@ -1415,10 +1642,13 @@ fn body(
         drop(update);
         let (f1, _) = read_figures(tr1, inp.margin)?;
         let harm = hold_harm(&hold0, &tr1.violating_endpoints(El::Early), ripple);
+        let bins1 = bins_of(tr1, El::Late);
         drop(sync);
         timers.record(ctx, "opt.repair_timing.sync", round);
         ro.after = f1.out();
         let setup_ok = better(phase, &f1, &f0);
+        let up = prop.moves.iter().filter(|m| matches!(m.1, Dir::Up)).count();
+        let by_kind = [up, prop.moves.len() - up];
         if setup_ok && harm.endpoints == 0 {
             ro.kept = true;
             out.kept_rounds += 1;
@@ -1439,6 +1669,21 @@ fn body(
             }
             out.end = f1.out();
             out.rounds.push(ro);
+            rows.bins = bins1;
+            let g = f1.out();
+            rows.row(
+                &ctx.env.live,
+                round,
+                &Round {
+                    accepted: prop.moves.len(),
+                    rejected: 0,
+                    wns_ps: g.setup_wns_ps,
+                    tns_ps: g.setup_tns_ps,
+                    violators: g.violating,
+                    area_added_um2: out.area_delta_um2,
+                    moves: &by_kind,
+                },
+            );
             if gained(phase, &f1, &f0) {
                 stale = 0;
             } else {
@@ -1457,6 +1702,7 @@ fn body(
                         stale = 0;
                     } else {
                         out.stop = Stop::Patience;
+                        stop_code = "stalled";
                         drop(live);
                         break;
                     }
@@ -1500,11 +1746,26 @@ fn body(
                 ),
             ));
             out.rounds.push(ro);
+            let g = f0.out();
+            rows.row(
+                &ctx.env.live,
+                round,
+                &Round {
+                    accepted: 0,
+                    rejected: prop.moves.len(),
+                    wns_ps: g.setup_wns_ps,
+                    tns_ps: g.setup_tns_ps,
+                    violators: g.violating,
+                    area_added_um2: out.area_delta_um2,
+                    moves: &[0, 0],
+                },
+            );
             if phase == Phase::Wns {
                 phase = Phase::Tns;
                 stale = 0;
             } else {
                 out.stop = Stop::NoGain;
+                stop_code = "undone";
                 drop(live);
                 break;
             }
@@ -1512,6 +1773,7 @@ fn body(
         drop(live);
     }
     let Some(start) = start else {
+        // No baseline row was sent, so there is no loop to stop.
         return Ok(out);
     };
     if p.legalize_changed && !changed.is_empty() {
@@ -1690,8 +1952,26 @@ fn body(
             roll_to(ctx, &mut hs, commits, 0)?;
             out.undone = true;
             out.end = start.out();
+            // The design is as it was: nothing was resized and no area was added.
+            out.upsized = 0;
+            out.downsized = 0;
+            out.area_delta_um2 = 0.0;
         }
     }
+    let g = out.end;
+    rows.finish(
+        &ctx.env.live,
+        stop_code,
+        &Round {
+            accepted: 0,
+            rejected: 0,
+            wns_ps: g.setup_wns_ps,
+            tns_ps: g.setup_tns_ps,
+            violators: g.violating,
+            area_added_um2: out.area_delta_um2,
+            moves: &[],
+        },
+    );
     #[allow(clippy::cast_precision_loss, reason = "counts for metrics")]
     {
         let ev = &mut ctx.env.events;
@@ -1748,6 +2028,20 @@ mod tests {
             hold_wns: Some(hw),
             hold_tns: ht,
         }
+    }
+
+    #[test]
+    fn slack_bins_put_an_edge_in_the_bin_above() {
+        let at = |v: &[f64], timed: usize| {
+            let s: Vec<(usize, f64)> = v.iter().map(|&x| (0, x)).collect();
+            slack_bins(&s, timed)
+        };
+        assert_eq!(at(&[-500.0, -200.1], 2), [2.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(at(&[-200.0, -100.1], 2), [0.0, 2.0, 0.0, 0.0, 0.0]);
+        assert_eq!(at(&[-100.0, -0.1], 2), [0.0, 0.0, 2.0, 0.0, 0.0]);
+        assert_eq!(at(&[0.0, 99.9], 2), [0.0, 0.0, 0.0, 2.0, 0.0]);
+        // The endpoints of 100 ps and more are the timed ones that are not below.
+        assert_eq!(at(&[-1.0], 5), [0.0, 0.0, 1.0, 0.0, 4.0]);
     }
 
     #[test]

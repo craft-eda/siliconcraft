@@ -44,6 +44,7 @@ use sc_timing::{Timer, TimingKnobs, WireKnobs};
 use schemars::JsonSchema;
 use serde::Serialize;
 
+use super::buffer_rows::Rows;
 use super::drc_view::{DrcCounts, Ready, TimerCfg, Timers};
 use super::remove::Commit;
 use super::source::{Buf, NetJob, Source};
@@ -164,6 +165,8 @@ pub(super) struct RepairState {
     pub place: bool,
     /// The hierarchy index of the command.
     pub hier: HierState,
+    /// The rows of the loop (`buffer.iter`).
+    pub rows: Rows,
 }
 
 /// The hierarchy index of a command: built once, patched by every commit.
@@ -1040,6 +1043,20 @@ pub(super) fn repair(
             out.start = counts;
         }
         out.left = counts;
+        // The row of the last kept round (its violations are these) or, in round 1, the start.
+        let drv = counts.transition + counts.capacitance + counts.fanout;
+        if !st.rows.started() {
+            // `drc` mode: no tree phase, so the first check is the start.
+            st.rows.start(&ctx.env.live, drv);
+        }
+        if st.rows.waits() {
+            let left: BTreeSet<sc_core::id::NetId> = rep
+                .records
+                .iter()
+                .flat_map(|r| tm.design_nets(r.net))
+                .collect();
+            st.rows.settle(&ctx.env.live, drv, &left);
+        }
         if rep.records.is_empty() {
             out.stop = Stop::Clean;
             if let Some(n) = no_fanout_limit_note(&tm, &rep) {
@@ -1233,12 +1250,17 @@ pub(super) fn repair(
             buffers: 0,
         };
         let mut notes: Vec<Diagnostic> = Vec::new();
+        let (mut ports, mut area_added) = (0_u64, 0.0_f64);
+        let mut moved: Vec<Vec<sc_core::id::NetId>> = Vec::new();
         for p in won {
+            moved.push(tm.design_nets(p.flat));
             if let (Some(k), Move::Buffer { .. } | Move::PortBuffer { .. }) = (p.drv, &p.mv) {
                 st.buffered.insert(k);
             }
             match p.mv {
                 Move::Resize(r) => {
+                    area_added += libs.master(r.to).area_um2.unwrap_or(0.0)
+                        - libs.master(r.from).area_um2.unwrap_or(0.0);
                     r_out.upsized += 1;
                     resizes.push(r);
                 }
@@ -1254,6 +1276,7 @@ pub(super) fn repair(
                         if let Some(b) = bufs.iter().find(|b| b.cell == nb.cell) {
                             *out.by_cell.entry(b.name.clone()).or_default() += 1;
                             out.buffer_area_um2 += b.area;
+                            area_added += b.area;
                         }
                     }
                     touched.extend(plan.nets.iter().copied());
@@ -1271,12 +1294,14 @@ pub(super) fn repair(
                 }
                 Move::PortBuffer { plan, port, note } => {
                     st.port_buffered.insert(port);
+                    ports += 1;
                     r_out.buffered_nets += 1;
                     r_out.buffers += plan.buffers.len() as u64;
                     for nb in &plan.buffers {
                         if let Some(b) = bufs.iter().find(|b| b.cell == nb.cell) {
                             *out.by_cell.entry(b.name.clone()).or_default() += 1;
                             out.buffer_area_um2 += b.area;
+                            area_added += b.area;
                         }
                     }
                     touched.extend(plan.nets.iter().copied());
@@ -1323,6 +1348,13 @@ pub(super) fn repair(
                 o.place(inst, at, Orient::N);
             }
         }
+        st.rows.kept(
+            round,
+            [r_out.upsized, r_out.buffered_nets - ports, ports],
+            r_out.buffers,
+            area_added,
+            moved,
+        );
         out.upsized += r_out.upsized;
         out.buffered_nets += r_out.buffered_nets;
         out.buffers += r_out.buffers;

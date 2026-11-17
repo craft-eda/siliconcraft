@@ -843,3 +843,113 @@ fn the_result_is_the_round_with_the_lowest_rc() {
     assert_eq!(at.rc(&map), best, "{rcs:?}");
     let _ = congestion;
 }
+
+/// The rows and the stops of `global_routable` on `m`: the log items and the result.
+fn rows_of_run(
+    m: &PlaceModel,
+    map: &RouteMap,
+    k: &GlobalKnobs,
+) -> (Vec<sc_api::live::testing::Logged>, sc_place::GpResult) {
+    rows_of_run_as(m, map, &GlobalKnobs { rows: true, ..*k })
+}
+
+/// [`rows_of_run`] with the knobs as given, the `rows` switch included.
+fn rows_of_run_as(
+    m: &PlaceModel,
+    map: &RouteMap,
+    k: &GlobalKnobs,
+) -> (Vec<sc_api::live::testing::Logged>, sc_place::GpResult) {
+    use sc_api::live::Live;
+    use sc_api::live::testing::RowLog;
+    let log = RowLog::default();
+    let r = log.record(|| {
+        let mut env = Env {
+            step: "gp".into(),
+            seed: 3,
+            ..Env::default()
+        };
+        env.live = Live::for_step(
+            0,
+            "gp".into(),
+            "place.global",
+            &["density", "global"],
+            &[],
+            &[("global", "iterations")],
+        );
+        global_routable(m, Init::Center, k, None, map, &mut env).unwrap()
+    });
+    (log.items(), r)
+}
+
+/// The iterations, overflows and wirelengths (um) of the rows, and the stops.
+fn split(items: &[sc_api::live::testing::Logged]) -> (Vec<(u64, f64, f64)>, Vec<String>) {
+    use sc_api::live::testing::Logged;
+    let (mut rows, mut stops) = (Vec::new(), Vec::new());
+    for i in items {
+        match i {
+            Logged::Row { iter, values, .. } => rows.push((*iter, values[0], values[1])),
+            Logged::Stop(c) => stops.push(c.clone()),
+            Logged::Detail { .. } => {}
+        }
+    }
+    (rows, stops)
+}
+
+#[test]
+fn rows_after_rounds_that_reach_no_stop_keep_counting_up() {
+    let m = synth(3000);
+    let map = calibrated(&m, 12, 0.8);
+    let k = rounds_knobs();
+    let to_check = global(
+        &m,
+        Init::Center,
+        &GlobalKnobs {
+            overflow_stop: k.routability.check_overflow,
+            routability: RoutabilityKnobs::default(),
+            ..k
+        },
+        None,
+        &mut Env::default(),
+    )
+    .unwrap()
+    .iters;
+    // The limit falls inside the first round, so the paused run resumes after it.
+    let limited = GlobalKnobs {
+        max_iters: to_check + 5,
+        ..k
+    };
+    let (items, r) = rows_of_run(&m, &map, &limited);
+    let (rows, stops) = split(&items);
+    assert_eq!(stops, ["limit"]);
+    let iters: Vec<u64> = rows.iter().map(|r| r.0).collect();
+    assert!(
+        iters.windows(2).all(|w| w[1] > w[0]),
+        "iterations go back: {iters:?}"
+    );
+    // The last row is the result.
+    assert_eq!(rows.last().unwrap().1, r.tau);
+}
+
+#[test]
+fn the_last_row_is_the_kept_round_when_a_later_round_is_worse() {
+    let m = synth(3000);
+    let map = calibrated(&m, 12, 1.6);
+    let mut k = rounds_knobs();
+    k.routability.max_rounds = 4;
+    k.routability.stall_rounds = 4;
+    let (items, r) = rows_of_run(&m, &map, &k);
+    let (rows, stops) = split(&items);
+    assert_eq!(stops, ["overflow"]);
+    let last = rows.last().unwrap();
+    assert_eq!(last.1, r.tau);
+    let at = sc_place::hpwl::hpwl_f64(&m, &r.x, &r.y, &m.objs.orient) / f64::from(m.dbu_per_um);
+    assert!((last.2 - at).abs() <= 1e-9 * at, "{} against {at}", last.2);
+}
+
+#[test]
+fn a_run_with_the_default_knobs_sends_no_rows_and_no_stop() {
+    let m = synth(3000);
+    let map = calibrated(&m, 12, 0.8);
+    let (items, _) = rows_of_run_as(&m, &map, &rounds_knobs());
+    assert!(items.is_empty(), "rows without the knob: {items:?}");
+}

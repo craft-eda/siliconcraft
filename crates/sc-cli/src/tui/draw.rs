@@ -1078,6 +1078,7 @@ mod tests {
                     kind: "repair".into(),
                     iter,
                     limit: None,
+                    target: None,
                     values: values_at(iter),
                     depth: 0,
                 }),

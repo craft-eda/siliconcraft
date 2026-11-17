@@ -712,6 +712,7 @@ impl Command<Ctx> for RouteDetailedCmd {
         .with_outputs(&["violations_out"])
         .with_phases(PHASES)
         .with_optional_phases(OPTIONAL_PHASES)
+        .with_progress(&[("route", "windows")])
         .with_description(
             "Routes every net with a pin between its access points (from the analysis of `route.pin_access`, run here) along its stored global route, and stores the wires and vias as regular wiring. The layers and the grid are those of `route.global`. The design is cut into windows of GCells by estimated cost (`route.detailed.window_cost`, `route.detailed.window_min`), and each window routes the part of each net inside it on one sparse graph of its used tracks, with a price for what would short or come too close to another owner, for wire outside the guide and for a segment below the minimum area. Where a wire of the guide crosses a window edge the window of the earlier colour chooses the track and the other window ends at that point. The windows of one colour run in parallel, one colour after the other, and the output is the same at any thread count. Then the repair runs the rows of a table, one per iteration, up to the last row set by `route.detailed.iterations`: each row gives the side and the offset of the clips of a grid, the nets a clip rips up first (the owners of a violation, the nets near one, or every net), the most times a net is routed in a clip and the costs of the search; a clip with a violation near it routes its nets one at a time among the others, keeps every reroute and its final state when it holds no more violations than at its start, else its old metal. The state with the fewest violations is stored. `sc-drc` counts what is left. The knob `run.effort` (`low`, `normal` or `high`; `normal` by default) sets the last row: `low` ends after row 16, the others run all rows; `route.detailed.iterations`, when given a value (a flow table, a step table or `--set`), wins over the level. The note `RTE0041` names the rule that stopped the repair and the output field `stop` carries it.\n\n\
             With no stored global route the step fails with `RTE0022`. A design with regular wiring is `RTE0025`; a pair of layers without a via `RTE0020`, layers in one direction `RTE0021`, a layer without tracks `RTE0024`. Nets left open give the warning `RTE0023`. The metrics, each under `route.detailed.`, are the fields of the output.",
@@ -743,7 +744,7 @@ params = { }
         .with_diagnostics(&[
             "GRD0001", "GRD0002", "GRD0014", "GRD0017", "RTE0012", "RTE0013", "RTE0014",
             "RTE0015", "RTE0016", "RTE0017", "RTE0018", "RTE0020", "RTE0021",
-            "RTE0022", "RTE0023", "RTE0024", "RTE0025", "RTE0041", "PLC0001", "IO0002", "KRN0002", "KRN0003",
+            "RTE0022", "RTE0023", "RTE0024", "RTE0025", "RTE0041", "RTE0042", "PLC0001", "IO0002", "KRN0002", "KRN0003",
             "DRC0020", "DRC0090", "DRC0101", "DRC0102", "DRC0103", "DRC0104", "DRC0105", "DRC0106",
         ])
         .with_summary(&[
@@ -875,10 +876,29 @@ params = { }
             gap_hops: knobs.gap_hops,
             iterations: last_row,
         };
+        let units = sc_route::RowUnits {
+            dbu_per_um: libs.dbu_per_micron(),
+            layers: g.grid.layers.iter().map(|l| l.name.clone()).collect(),
+        };
+        if o.iterations > 0
+            && let Some(n) = sc_route::rows::layers_note(units.layers.len())
+        {
+            ctx.env.emit(n);
+        }
         let events = &mut ctx.env.events;
-        let r = route_with(&input, store, &o, &ctx.env.job, &ctx.env.live, &mut |d| {
-            emit_iteration(events, d);
-        })?;
+        let mut r = route_with(
+            &input,
+            store,
+            &o,
+            &ctx.env.job,
+            &ctx.env.live,
+            &units,
+            &mut |d| {
+                emit_iteration(events, d);
+            },
+        )?;
+        // From here an error ends the loop of the rows with `failed`; `finish` ends it well.
+        let mut end = sc_route::rows::EndGuard::new(&ctx.env.live, r.repair.row_end.take());
         for n in &r.notes {
             ctx.env.emit(n.clone());
         }
@@ -945,6 +965,23 @@ params = { }
                 ),
             ));
         }
+        let mut kinds = [0_u64; sc_route::rows::CLASSES];
+        for v in &violations {
+            kinds[sc_route::rows::class_of(v.rule)] += 1;
+        }
+        end.finish(
+            &units,
+            &sc_route::rows::FinalFigures {
+                kinds,
+                wire_dbu: length,
+                vias: n_vias,
+                wire_by_layer: input
+                    .layers
+                    .iter()
+                    .map(|l| layer_totals.get(&u32::from(l.lib)).map_or(0, |t| t.0))
+                    .collect(),
+            },
+        );
         let violations_per_pass = per_pass(&r.repair.iterations, violations.len() as u64);
         let dbu_per_um = f64::from(libs.dbu_per_micron());
         #[allow(clippy::cast_precision_loss, reason = "a length for reporting")]

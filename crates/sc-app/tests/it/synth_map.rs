@@ -1617,3 +1617,19 @@ fn several_modules_report_the_stages_and_not_the_phases_inside_their_tasks() {
         );
     }
 }
+
+#[test]
+fn map_names_the_modules_it_covers() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(two_roots()));
+    c.env
+        .knobs
+        .insert("synth.self_check".to_owned(), KnobValue::Bool(false));
+    let log = Arc::new(crate::common::StreamLog::default());
+    c.env.live = crate::common::live_to(&reg, "map", "synth.map", &log);
+    call(&reg, &mut c).unwrap();
+    let mut units = log.units();
+    units.sort();
+    let of = |key: &str| ("modules".to_owned(), key.to_owned());
+    assert_eq!(units, [of("alpha"), of("beta")]);
+}

@@ -4,13 +4,15 @@
 //! the committed placement for `opt.repair_design`), `source.rs` reads a flat net from the timer
 //! and the hierarchy index into the input of the tree builder of `sc-opt`, `drc_view.rs` is the
 //! design-rule check of a design with the one estimator and timer of the command, `repair.rs`
-//! the repair rounds, `remove.rs` the removal of inserted buffer trees (and
-//! `opt.remove_buffers`) and `recover.rs` the recovery of `opt.repair_design`, and
-//! `trial_def.rs` writes the trial placement the command ends on as DEF (`def_out`).
+//! the repair rounds, `buffer_rows.rs` the rows of the buffering, `remove.rs` the removal of
+//! inserted buffer trees (and `opt.remove_buffers`) and `recover.rs` the recovery of
+//! `opt.repair_design`, and `trial_def.rs` writes the trial placement the command ends on as
+//! DEF (`def_out`).
 
 use crate::registry::Registry;
 
 mod buffer;
+mod buffer_rows;
 
 pub(crate) use buffer::{buffer_trial, undo_commits};
 

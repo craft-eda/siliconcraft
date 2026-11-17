@@ -10,6 +10,7 @@ use sc_bit::{BIT, BitIr};
 use sc_check::{CheckKnobs, CheckOpts, MEMBER_TRIES};
 use sc_kernel::{Ctx, TaskKey};
 use sc_sat::{Budget, SatKnobs};
+use sc_synth::LiveProgress;
 use sc_synth::codes::{SYN0006, SYN0110, SYN0532};
 use sc_synth::map::units::UNIT_COST;
 use sc_synth::{
@@ -236,7 +237,7 @@ command = "synth.check"
             (&limits, UNIT_COST, hold.as_ref()),
             &ctx.env.job,
         );
-        let progress = |d: u64, n: u64| ctx.env.live.progress(d, n);
+        let progress = LiveProgress(&ctx.env.live);
         let result = if flat {
             check_golden_inlined(
                 args.0, args.1, args.2, args.3, args.4, args.5, args.6, &progress,

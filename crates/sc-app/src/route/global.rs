@@ -167,7 +167,7 @@ params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
             "GRD0001", "GRD0002", "GRD0003", "GRD0004", "GRD0005", "GRD0006", "GRD0011",
             "GRD0012", "GRD0013", "GRD0014", "GRD0015", "GRD0016", "GRD0017", "RTE0001",
             "RTE0002", "RTE0003", "RTE0004", "RTE0005", "RTE0007", "RTE0009", "RTE0010",
-            "RTE0011", "PLC0001", "IO0002",
+            "RTE0011", "RTE0042", "PLC0001", "IO0002",
         ])
         .with_optional_phases(&["iteration", "rip_up", "maze"])
         .with_undoable(true)
@@ -186,6 +186,11 @@ params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
         let mut prep = prepare(ctx, &snap, &p, Some((gk, mk)))?;
         let note = prep.router.negotiation_settings().note();
         ctx.env.emit(note);
+        // The rows carry the lowest layers only when there are more than a row holds.
+        let layers = prep.router.negotiation_settings().rows.layers.len();
+        if let Some(n) = sc_route::rows::layers_note(layers) {
+            ctx.env.emit(n);
+        }
         let rep = {
             let view = model_view(&prep.model);
             prep.router.route_with(&view, &ctx.env.job, &ctx.env.live)?

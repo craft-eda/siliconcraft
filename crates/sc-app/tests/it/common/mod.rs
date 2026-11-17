@@ -456,6 +456,9 @@ pub fn flow_of(steps: &[(&str, &str, &str)]) -> String {
         .collect()
 }
 
+/// The `(iter, values)` of the rows or details of a loop.
+pub type LoopValues = Vec<(u32, Vec<f64>)>;
+
 /// Collects the stream of a run, for the tests that call commands on a context.
 #[derive(Default)]
 pub struct StreamLog(std::sync::Mutex<Vec<sc_app::stream::StreamEvent>>);
@@ -506,6 +509,61 @@ impl StreamLog {
             }
         }
         out
+    }
+
+    /// The units that opened, in arrival order, each as `(name of the phase it is under, key)`.
+    /// A unit whose parent is no open phase has the phase name `?`.
+    pub fn units(&self) -> Vec<(String, String)> {
+        use sc_app::stream::{SpanKind, StreamEvent};
+        let mut phases = std::collections::BTreeMap::<u64, String>::default();
+        let mut out = Vec::new();
+        for e in self.events() {
+            match e {
+                StreamEvent::Open {
+                    id,
+                    span: SpanKind::Phase { name, .. },
+                    ..
+                } => {
+                    phases.insert(id, name);
+                }
+                StreamEvent::Open {
+                    parent,
+                    span: SpanKind::Unit { key },
+                    ..
+                } => {
+                    let phase = parent.and_then(|p| phases.get(&p)).cloned();
+                    out.push((phase.unwrap_or_else(|| "?".to_owned()), key));
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// The rows, stops and details of the loops of `kind` in arrival order: `(iter, values)`
+    /// of each row, the stop codes, and `(iter, values)` of each detail.
+    pub fn loop_events(&self, kind: &str) -> (LoopValues, Vec<String>, LoopValues) {
+        use sc_app::stream::StreamEvent;
+        let (mut rows, mut stops, mut details) = (Vec::new(), Vec::new(), Vec::new());
+        for e in self.events() {
+            match e {
+                StreamEvent::Row {
+                    kind: k,
+                    iter,
+                    values,
+                    ..
+                } if k == kind => rows.push((iter, values)),
+                StreamEvent::Stop { kind: k, code, .. } if k == kind => stops.push(code),
+                StreamEvent::Detail {
+                    kind: k,
+                    iter,
+                    values,
+                    ..
+                } if k == kind => details.push((iter, values)),
+                _ => {}
+            }
+        }
+        (rows, stops, details)
     }
 
     /// The phases step `step` opened, as paths, in order.

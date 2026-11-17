@@ -14,10 +14,10 @@ use sc_check::{CheckKnobs, CheckOpts, MEMBER_TRIES};
 use sc_kernel::{Ctx, TaskKey};
 use sc_sat::{Budget, SatKnobs};
 use sc_synth::codes::{SYN0001, SYN0005, SYN0006, SYN0109, SYN0110};
-use sc_synth::lower::check::self_check_with;
+use sc_synth::lower::check::self_check_live;
 use sc_synth::{
     DatapathKnobs, DontUse, LowerOpts, MatchLib, SynthKnobs, TOPS, Tops, check_propagation,
-    kept_in, lower_with, propagate_port_constants, tops_in, word_ids_of,
+    kept_in, lower_live, propagate_port_constants, tops_in, word_ids_of,
 };
 use sc_word::{VerifyOptions, WORD, WordIr, verify};
 use schemars::JsonSchema;
@@ -296,7 +296,7 @@ command = "synth.lower"
             Ok(l) => l,
             Err(diags) => return Err(fail(ctx, diags, "reading the usable library")),
         };
-        let mut lowered = match lower_with(
+        let mut lowered = match lower_live(
             word,
             libs,
             &lib,
@@ -305,6 +305,7 @@ command = "synth.lower"
                 carriers: None,
             },
             &|d, n| ctx.env.live.progress(d, n),
+            &ctx.env.live,
         ) {
             Ok(l) => l,
             Err(diags) => return Err(fail(ctx, diags, "lowering")),
@@ -324,18 +325,7 @@ command = "synth.lower"
             .sum();
         ctx.env.job.charge(ops.max(1))?;
         if synth.self_check {
-            let words = u32::try_from(check.sim_words).unwrap_or(u32::MAX);
-            ctx.env
-                .job
-                .charge(ops.max(1).saturating_mul(u64::from(words) * 64))?;
-            let seed = ctx.env.rng(TaskKey(0)).next_u64();
-            let _check = ctx.env.live.phase("self_check");
-            let found = self_check_with(word, &lowered, words, seed, &|d, n| {
-                ctx.env.live.progress(d, n);
-            })?;
-            if !found.is_empty() {
-                return Err(fail(ctx, found, "checking the lowering"));
-            }
+            self_check_step(ctx, word, &lowered, &check, ops)?;
         } else {
             ctx.env.emit(Diagnostic::new(
                 SYN0005,
@@ -362,5 +352,35 @@ command = "synth.lower"
         }
         commit(ctx, lowered.bit, tops_rec)?;
         Ok(out)
+    }
+}
+
+/// The `self_check` phase: charges the job, compares every module of `lowered` with `word`
+/// and fails with the differences.
+fn self_check_step(
+    ctx: &mut Ctx,
+    word: &WordIr,
+    lowered: &sc_synth::Lowered,
+    check: &CheckKnobs,
+    ops: u64,
+) -> Result<(), Diagnostic> {
+    let words = u32::try_from(check.sim_words).unwrap_or(u32::MAX);
+    ctx.env
+        .job
+        .charge(ops.max(1).saturating_mul(u64::from(words) * 64))?;
+    let seed = ctx.env.rng(TaskKey(0)).next_u64();
+    let _check = ctx.env.live.phase("self_check");
+    let found = self_check_live(
+        word,
+        lowered,
+        words,
+        seed,
+        &|d, n| ctx.env.live.progress(d, n),
+        &ctx.env.live,
+    )?;
+    if found.is_empty() {
+        Ok(())
+    } else {
+        Err(fail(ctx, found, "checking the lowering"))
     }
 }

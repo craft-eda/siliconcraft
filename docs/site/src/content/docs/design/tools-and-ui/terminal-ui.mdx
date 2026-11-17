@@ -5,17 +5,119 @@ description: Run reporting on three channels, and the terminal view of a run for
 
 ## Decision
 
-A run reports on three channels. The person at the terminal reads the screen; scripts and CI read the files of the run directory and the exit code, never the terminal text.
+A run reports on three channels. The person at the terminal reads the screen; scripts and CI read the files of the run directory and the exit code, never the terminal text. Everything the screen shows about a running step comes from one event stream that a pass writes once, and every consumer is a listener of that stream.
 
 | Channel | Carries | Deterministic | Persisted |
 | --- | --- | --- | --- |
-| Record | step begin and end, coded diagnostics, metrics | yes | `events.jsonl`, `metrics.parquet`, SARIF on request |
-| Live | steps, phases, optional phases, units of work, named progress units, loop rows, stops and details, a copy of each recorded metric | no | `<run>/stream.jsonl`, in no hash and no comparison |
+| Record | step begin and end, coded diagnostics, loop rows and stops, metrics | yes | `events.jsonl`, `metrics.parquet`, SARIF on request |
+| Live | steps, phases, units of work, named progress units, loop rows, stops and details, a copy of each recorded metric | no | `<run>/stream.jsonl`, in no hash and no comparison |
 | Trace | `tracing` events and spans of steps and phases | no | `<run>/trace.log` with `--trace FILTER` or `SC_LOG`; Tracy with the `tracy` feature |
 
-- **Record.** Passes record counters and per-iteration values as metrics. A command lists the metrics its result line shows as its summary (`with_summary`). Metrics reach the sinks at the end of the step, sorted, so the files are the same for any thread count.
-- **Live.** A command lists its phases (`with_phases`), its optional phases (`with_optional_phases`, shown only once opened) and the unit of the work of each phase (`modules`, `nets`, ...). The `Live` handle of a step (`sc-api/src/live.rs`) opens the `step` span and `phase` and `unit` spans, sends progress thinned in time, loop rows and stops, and forwards each recorded metric at once, all as `tracing` spans and events. The handle returns nothing a pass can read, and phases open and close at serial points only, so a pass cannot depend on whether anyone listens. Without a subscriber a call is a branch. The stream layer (`sc-app/src/stream/mod.rs`, always installed) routes them to the run of their step and sends them, in arrival order, to the listeners that `Session::with_live` adds; the rows and stops of a step also go into the record at its end, sorted by iteration. Diagnostics come only from the record. The writer of `stream.jsonl` (`sc-app/src/stream/file.rs`) coalesces `work` lines to 10 per second per step and flushes at a step end and every 100 ms.
-- **Trace.** `--trace FILTER` or `SC_LOG`, in `EnvFilter` syntax (`synth.logic_opt=debug`). `--trace` wins over `SC_LOG`. A bad filter is `APP0415` and is checked before the run directory is claimed; a second text layer is `APP0416`. Trace lines have no codes and no stability promise. `Ctrl-T` shows the newest 200 lines in a pane of the interactive view.
+- **Record.** Passes record counters and per-iteration values as metrics. A command lists the metrics its result line shows as its summary (`with_summary`). Metrics reach the sinks at the end of the step, sorted, so the files are the same for any thread count. The rows and stops of the loops of a step are part of the record: they follow the diagnostics of the step in `events.jsonl`, grouped by loop and sorted by iteration (see [Events](/reference/events/)).
+- **Live.** One mechanism, `tracing`: a pass calls the `Live` handle of its step (`sc-api/src/live.rs`) and the handle makes spans and events. The handle returns nothing a pass can read, so a pass cannot depend on whether anyone listens. Without a listener a call is a branch.
+- **Trace.** `--trace FILTER` or `SC_LOG`, in `EnvFilter` syntax (`synth.logic_opt=debug`). `--trace` wins over `SC_LOG`. A bad filter is `APP0415` and is checked before the run directory is claimed; a second text layer is `APP0416`. Trace lines have no codes and no stability promise. The text layers leave out the run stream (the targets `sc::count`, `sc::row`, `sc::detail`, `sc::metric` and the `unit` spans). `Ctrl-T` shows the newest 200 lines in a pane of the interactive view.
+
+## The run stream
+
+A command lists its phases (`with_phases`), its optional phases (`with_optional_phases`, shown only once opened) and the unit of the work of each phase (`modules`, `nets`, ...). `Live::for_step` opens the `step` span; a phase is a child of the innermost open phase, else of the step, and a unit or a row belongs to the innermost open phase. Phases, rows and stops are sent at serial points only. A unit is the one thing a worker thread sends.
+
+| Span or event | Target | Fields |
+| --- | --- | --- |
+| span `step` | `sc::run` | `run`, `path`, `command` |
+| span `phase` | `sc::run` | `name`, `unit`, `total` (0 when unknown) |
+| span `unit` | `sc::run` | `key` |
+| event count | `sc::count` | `done`, `total` |
+| event row or stop | `sc::row` | `kind`, `iter`, `limit`, `goal` (the target of the run), `n`, `v0` to `v11`; or `kind`, `stop` |
+| event detail | `sc::detail` | `kind`, `iter`, `labels`, `n`, `v0` to `v11` |
+| event metric | `sc::metric` | `seq`, `task`, `iter`, `name`, `value` |
+
+`RunLayer` (`sc-app/src/stream/mod.rs`) is one layer of the `tracing` registry that the session always installs, with or without `--trace`. It sends each span and event of target `sc::*` to the run of its nearest `step` span as a `StreamEvent`, in arrival order, to the listeners that `Session::with_live` adds. A step span that the layer never sees (no subscriber of ours) gives one warning, `APP0423`, per session. The listeners:
+
+- `stream.jsonl` (`StreamWriter`, `sc-app/src/stream/file.rs`): one line per event with `t_ms`, the time since the file was created. `work` lines (a sample of the work units of the job) are coalesced to 10 per second per step; the buffer flushes at a step end and every 100 ms. The file carries times, so it is in no hash and no comparison; a missing or cut-off file is not an error for a reader.
+- The terminal view (`UiLive` in `sc-cli/src/tui/app.rs`) and the observation ring of `sc-server`.
+
+A stream line has the tag `kind`: `step_begin`, `open` (a phase or a unit, with its id, its parent and what it is), `close`, `count`, `work`, `row`, `stop`, `detail`, `metric` and `step_end`. The kind of the loop of a row, stop or detail is written `row_kind`, since `kind` names the line.
+
+**Order.** The live order is the arrival order and may differ between listeners; an open comes before the spans and events inside it. The record is the one place that orders. `RunLayer` keeps the rows and stops of each open step and gives them to the session at the step end (`take_rows`), sorted by loop number, iteration and arrival; they go into `events.jsonl` between the diagnostics and the step end. A loop gets its number when its first row or its stop arrives, and a stop ends it, so the next loop of the same kind starts a new number. Serial loops may nest (an inner loop runs inside an iteration of the outer one); every row and stop is sent from a serial point in program order, and only under that rule does the record not depend on the thread count. A loop also gets a depth at that point, the number of other loops of the step that are open (0 is the outermost). Loops of one step run one after the other or nested, never side by side; a step that needs loops side by side needs a loop key on its rows.
+
+**Listeners change nothing.** `events.jsonl` and `metrics.parquet` of a run with listeners are byte for byte those of a run without.
+
+## Event kinds
+
+A loop that runs many iterations names a kind in the table `KINDS` (`sc-api/src/progress.rs`). The kind is the schema of its rows: each field has a name, a label, a stored and a shown unit with the factor between them, the direction in which it improves, thresholds below or above which it is bad, decimals, whether the end of the loop shows its change as before and after or in percent, an optional group (neighbouring fields of one group are one text cell such as `resize 301 · buffer 104`) and whether the final table has it. The kind also has the headline fields, the cadence of the final table, the ways to stop with a class of each (reached, gave up, failed), an optional detail (a histogram or bars with a title, a subtitle and a legend) and an optional target (a field and its default value). The [event kinds](/reference/event-kinds/) page is generated from the table and lists every kind with these parts.
+
+The table is checked: a kind has a unique name, at most 12 fields, a headline that names fields and is not empty, finite non-zero scales, `bad_if_below` below `bad_if_above`, unique stop codes and groups that are runs of neighbours. A row that does not fit its kind (one value per field, all finite) or a stop that is not in the kind panics in debug builds; in release builds it is dropped, an event with `bad = true` is sent and the count appears in the status line. A kind the view does not know is ignored.
+
+## Loop rows
+
+A pass reports a loop from the serial point of each iteration, in program order, with the iteration number and the iteration limit if it has one. A row never changes a result.
+
+- **Baseline.** Iteration 0 is the start: the figures before the first move, so the first row of the table reads as the before.
+- **Rows.** One row per round or step, after the step. A loop that ends with figures that differ from its last round (a placement that took rounds back, a recovery after the rounds) sends one more row with the iteration of the last round, the end row. The end row copies the per-round fields of the row it replaces (moves accepted and rejected, moves by kind, nets fixed, buffers, nets rerouted) and has only the figures of the end (slack, violations, area, wire, vias), so the last line of the final table keeps the moves of the last round. The record and the final table keep the last row of an iteration, so the iteration count stays the round count and the result line does not claim a gain that was taken back.
+- **Target.** A row carries the value of the target of its run when it differs from the default of the kind (`Live::row_target`, the stop overflow of global placement is a knob), so the chart and the status line show the value the run stops at.
+- **Stop.** One stop per loop, from the entry point that owns the loop, with a code of the kind. A loop that never reached its first row sends none.
+- **Detail.** At the same point a loop may send the bars or bins of its detail (the endpoint slack, the wire per layer); the view keeps the newest.
+- **Final table rows.** Every row goes to the record. The final table shows the first and the last row, every `every`-th row and a row where the headline moves by `headline_change`, at most ten, thinned evenly.
+
+The kinds today are the setup and hold repair, buffering, global placement and global and detailed routing.
+
+## Units of work
+
+A step that works on many parts in parallel names the part each worker has: `Live::unit(key)` returns a guard that ends the unit when it drops. The call is made inside the closure of the worker, the guard lives as long as the task, and the key is the name the user sees elsewhere (a module, a job). A unit costs a few operations: no allocation beyond the key, no lock the other workers wait on and no phase per item. A phase for each of thousands of items would flood the stream and make the tree flicker; a unit does not.
+
+A unit never blocks a worker. The listener of the terminal sends the open of a unit and a count with `try_send` and drops them, counted, when the channel is full. The close of an open that was delivered is never dropped; it waits in a short list and goes before the next event, and while closes wait a unit open is dropped, since `tracing` reuses span ids and an open must not overtake a close of the same id. Both lists have at most 4096 entries. Units stay out of the replay ring of `sc-server`. A unit whose phase the view never saw (a reader that joined mid-run) is ignored.
+
+## The live frame
+
+`runframe.rs` draws the running step in a rounded box. The view model (`view.rs`, `loopview.rs`) knows no terminal code.
+
+- **Wide.** From 100 columns, with an open loop, there are two columns. The work column on the left (35 %) holds the phase tree, the gauge and the running units. On the right are the table of the loop, the chart of its headline and the detail widget.
+- **Narrow.** Below 100 columns, or with no loop, there is one column: the work rows, the table with its first and newest rows, and one row of sparklines. When room is short the detail widget goes first, then the chart (it becomes the sparklines). The height is what the content needs, at most a third of the screen, between 8 and 24 rows.
+- **Phase tree.** One line for each phase seen, in the order of the first open, until the step ends. A phase opened again switches its mark in place and shows `×N` with the summed time, so a phase that opens in every round does not flicker and the frame of a step does not get lower while it runs. Lines are capped.
+- **Running units.** The keys of the units that are open, in the order they opened, cut by the shared name function (`fit_name`: the leaf whole, with as much of the start as fits), at most 32, and `+N` for the rest.
+- **Gauge.** The progress of the innermost phase in its unit (units closed of the total), or the iterations of the loop of the limit. A bar is drawn from progress only, never from job work units.
+- **Table.** The first row (the baseline) dim, then the newest rows that fit, the newest bold, and `···` for the rows left out. The header is pinned. The columns, units and widths come from the kind. A cell shows the change from the row before as an arrow (`▲`, `▼`) and the colour says whether the change is good, from the direction and the thresholds of the field.
+- **Chart.** The headline field over the iterations, with the target as a dashed line and a label. The series has at most 256 buckets of the minimum and the maximum of their values; when it is full the buckets merge in pairs, so memory is fixed, the whole run is shown and a spike stays. The chart uses braille dots, or half blocks when a probe at start finds that the terminal draws a braille pattern wider than one cell (the terminal name `linux` or `dumb` decides when it does not answer).
+- **Detail widget.** The title is bold, the subtitle dim, then the bars and the legend. It is drawn only with all its bars.
+- **Nested loops.** The innermost open loop owns the table, the chart and the detail; an outer open loop is one line in the work column. When the inner loop stops, the frame goes back to the outer one.
+- **Names.** A name that does not fit is cut by one function that the terminal and the GUI share.
+
+The view keeps bounds for a hostile or long run: the first row and the newest 64 rows of a loop, at most 16 loops in a step, labels of at most 32 characters, and a count for each cut.
+
+## Status line and result line
+
+The status line shows `k/n step`, the elapsed time, the headline of the open loop with its value and the target (`WNS −0.036 ns`), the warning and error counts, and, when there are any, the events of the stream that were dropped or did not fit their kind. The headline is left out when the line is too narrow.
+
+When a step that ran a loop ends, the live area collapses into one result line and a short final table, in the scrollback and in plain output alike:
+
+```text
+✓ repair  opt.timing_repair · 2:41   WNS −0.214 → −0.036 ns   TNS −38.20 → −0.94 ns   violators 1 204 → 49   area +0.34 %   18 iterations · stopped: no accepted move in 3 iterations
+    iter   accepted   WNS ns    TNS ns   violators     area µm²   moves
+       ...
+      18         12   −0.036     −0.94          49    1 918 512   resize 9 · buffer 3
+    5 of 18 rows; all of them are in the run record
+```
+
+- The figures are the headline fields of the kind from the first row (the baseline) to the last row, in the shown unit; a field with a relative change shows the percent. The count of iterations is the iteration of the last row, so the baseline does not count.
+- The stop reason has the colour of its class: reached is green, gave up is yellow, failed is red. A loop with no stop shows only the count; a cancelled step says `cancelled`, a failed step the code of its first error.
+- The loop of the line is the outermost one, and of those the one that stopped last. Only that loop has a table; the others are counted in a dim row, `N more loops in the run record`.
+- The rows of the table come from the record, never from the rows the live view holds, so the scrollback and the plain output show the same block. Plain output has no time, so its bytes are the same for every run. A loop keeps at most 4096 picked rows; when the list is full every second row goes and the stride of later picks doubles, so memory is bounded and the rows stay spread over the loop, and the last row is always kept.
+
+## Repeated diagnostics
+
+The display draws the first three warnings or notes of each kind in a step (the code, and the slang name when the payload has one) with their snippets and counts the later ones in one row after the step's diagnostics: `note: 171 more RTL0402 (UnnamedGenerate) in the run record`. Errors are never folded. Only the display folds: `events.jsonl`, the status line counts and the diagnostics themselves keep every one. Plain output, the live history, the interactive session and `sc watch` use the same rule (`fold.rs`).
+
+A warning or note is also not drawn when an earlier step of the run drew the same problem (one that the per-step fold only counted was never drawn, so it is not remembered): the same code, the same places and, for a warning, the same text, for a note the same text with each number that stands alone replaced by one placeholder. A digit glued to a name (`reg[0]`, `n12`, `u_core1`, `foo-1`, `12ns`) stays, so notes about different objects stay different. The run remembers at most 4096 such keys, as hashes; past that a diagnostic is drawn. At the end of the run one dim line counts them: `N repeated diagnostics not shown; all are in the run record`. Plain output and the frame print it; `sc watch` draws no end line.
+
+## Cost and bounds
+
+- **No listener.** A `Live` call checks whether a subscriber enables its target and returns when none does. `RunLayer` returns before it builds an event when a run has no listener. A bad row still counts.
+- **Per event.** Rows, stops and details come at the iteration rate of a loop, not at the rate of its work. A unit comes at the rate of the tasks and its event is small (a key and an id).
+- **Locks.** Each listener has its own lock, held for one event, and the call runs on the emitting thread. The listener of the terminal never waits on a full channel when the caller is a worker.
+- **Memory.** A run keeps the rows of its open steps only. The view keeps the capped lists above; the stream file writer buffers at most 100 ms of lines.
+- **Parallelism.** The record does not depend on the thread count, because rows come from serial points. Units and counts, which come from workers, are in the live stream only.
+
+## Terminal view
 
 Entry points:
 
@@ -46,13 +148,11 @@ flowchart TD
 
 - **Threads.** The main thread is the UI loop: it waits on one channel for a key, a session message or the next frame deadline, feeds the `View` and draws. The session runs on one scoped thread and builds its sinks there; it sends the record and the live events over a bounded channel, so a session that sends faster than the screen draws waits, and gets lines and cancel requests back. An input thread polls crossterm every 50 ms and stops on a flag. A line typed while a step runs is queued and the hint row says so.
 - **Clock and thread rule.** The ban on `Instant::now`, `SystemTime::now` and `std::thread` exists so that wall-clock time and scheduling never reach a result. The UI is not a result, so the allow is local and carries that reason: in `crates/sc-cli/src/tui/` (`app.rs`, `frame.rs`, `guard.rs`, `probe.rs`) and in the monotonic clock of `StreamWriter::create_now`. The engine and the passes keep the ban and use `sc_kernel` for parallel work.
-- **View model.** `view.rs` knows no terminal code. It builds the live area (the running step with its phase tree, pending phases from the command meta, the bar of the innermost phase, the running units, and for the innermost open loop its first row, newest rows, chart buckets and detail from `loopview.rs`), the status line (step k of n, elapsed time, the headline of the open loop with its target, warning and error counts, as the mockup has them) and the finished rows. Diagnostics come from the record only, so each prints once. Every list and text is capped and the cuts are counted.
-- **Repeated diagnostics.** The display draws the first warning or note of each kind in a step (the code, and the slang name when the payload has one) with its snippet, and counts the later ones in one row after the step's diagnostics: `note: 171 more RTL0402 (UnnamedGenerate) in the run record`. Errors are never folded. Only the display folds: `events.jsonl`, the status line counts and the diagnostics themselves keep every one. Plain output, the live history, the interactive session and `sc watch` use the same rule (`fold.rs`). A warning or note is also not drawn when an earlier step of the run drew the same problem (one the per-step fold only counted was never drawn, so it is not remembered): the same code, the same places and, for a warning, the same text, for a note the same text with each number that stands alone replaced by one placeholder. A digit glued to a name (`reg[0]`, `n12`, `u_core1`, `foo-1`, `12ns`) stays, so notes about different objects stay different. The run remembers at most 4096 such keys, as hashes; past that a diagnostic is drawn. At the end of the run one dim line counts them: `N repeated diagnostics not shown; all are in the run record`. Plain output and the frame print it; `sc watch` draws no end line.
+- **View model.** `view.rs` and `loopview.rs` know no terminal code. They build the live area, the status line and the finished rows from the record and the stream; diagnostics come from the record only, so each prints once. Every list and text is capped and the cuts are counted.
 - **Inline viewport.** The pinned area (live area, composer, hint row, status line) always ends on the bottom row of the terminal. Finished rows (header, result lines `✓ name  time  summary`, diagnostics with code, message and a source snippet from `snippet.rs`, typed lines; the text of an RTL path comes from the RTL that the design holds, whatever the host file system has, and any other file is read from disk) are written above it into the real scrollback with a scroll region (`insert_history.rs`). A taller live area grows upward and the composer keeps its row; a resize moves the area by the rows the terminal moved the cursor. Control characters in history text are dropped, so a diagnostic or a file cannot steer the terminal. When a step ends, its live area collapses into the result line.
 - **Composer and footer.** A tinted box blended from the terminal background, a dim `›`, a placeholder when empty, growth with `Shift-Enter`, a completion popup, up and down markers on overflow, history with `Up`, `Down` and `Ctrl-R`, and paste inserted without submitting (capped). The hint row shows what the session does on the left and counts or values on the right; the right side drops first on a narrow screen. `Esc` or `Ctrl-C` cancels the running step (`CancelHandle`); `Ctrl-D` on an empty line quits.
 - **Help.** `help`, `help <topic>`, `commands` and `knobs` are wrapped at words at the width of the terminal at the time they run. In the drawn session titles are bold, names cyan and descriptions dim (`sgr.rs` turns the engine's escapes into styles); plain output has none.
 - **Plain mode.** Without a terminal, or with `--color never`, `plain.rs` prints the same history strings the UI styles, in the same order, with no live area, no box and no escape codes. Plain output of the same run is the same text twice.
-- **Live frame.** `runframe.rs` draws the running step in a rounded box. From 100 columns, with an open loop, it has a work column (35 %: phase tree, bar, running units) beside a table, a chart and a detail widget; narrower, or without a loop, it has one column with the table and a row of sparklines. The detail widget goes first when room is short, then the chart. The chart uses braille dots, or half blocks when a probe at start finds that the terminal draws a braille pattern wider than one cell (the terminal name `linux` or `dumb` decides when it does not answer). A detail widget has a title, a subtitle and a legend from its kind, and is drawn only with all its bars. Its height is the content, at most a third of the screen, between 8 and 24 rows. The phase tree of a step keeps a line for each phase it has seen, in the order of the first open, until the step ends: a phase opened again switches its mark in place and shows `×N` with the summed time, and the frame of a step does not get lower while it runs.
 - **Reduced motion.** `SC_REDUCED_MOTION=1` replaces the shimmer and the blinking dot by a static dot. Redraws run at most 60 per second while something animates and once a second otherwise (`FrameClock`, requests coalesce to the earliest deadline).
 - **Guard, signals, panics.** `tui/guard.rs` restores the terminal on SIGTERM and SIGHUP (exit 128 plus the signal) and on a panic of the loop (exit 101, reset bytes first, then the message), with no join, so a step that never checks its job cannot hold the process. The first `Esc`, `Ctrl-C` or SIGINT asks the step to cancel (`KRN0003` if it checks its job); a second one exits 130. A panic in a command is caught by the session (`KRN0004`) and leaves the terminal alone; a panic of the session thread outside a command is `APP0421` and the run exits 101.
 - **`sc watch`.** Follows `events.jsonl` and `stream.jsonl` of a run directory, read-only, with bounded reads (1 MiB per line, 4 MiB per file per poll, a replaced or shortened file read again, a FIFO refused). A missing or damaged `stream.jsonl` takes the live area away and nothing else; times come from `stream.jsonl`, so a record without it shows no elapsed time. If the scroll region probe fails, it prints the history read so far as plain lines.
@@ -81,6 +181,13 @@ Studied 2026-10-30 on crates.io and in OpenAI Codex `codex-rs/tui`. `cargo deny 
 
 ## Evidence
 
+- Why one stream: the record orders, the live view does not. A pass that emits each fact once through `tracing` has no second channel to keep in step, a layer decides who gets it, and the record of a run does not change with a listener. The bounds above are set in code and tested.
+- Cost, measured once (2026-11-17, NAS, release builds, plain output, `run.threads = 28`): the corpus flow of `ibex.minimal` (sky130, 14k cells, 58 steps) on the build `4d0997b9c` (with the stream) and on the build `9ab9cff14` (without it), back to back. `4d0997b9c`: wall 8:24, CPU 2809 s, peak RSS 4.39 GB, load 52 to 78. `9ab9cff14`: wall 7:11, CPU 2505 s, peak RSS 4.46 GB, load 25 to 48. 62 s of the 73 s are in `route.detailed` (461 s against 399 s), which opens 62 units in this run, one per window; every other step is within 2 s. The newer build `9ab9cff14` contains the routing change `d9232fcb9` (the layer count of the congestion test of the repair) that `4d0997b9c` lacks, and the load was higher during the first run, so the comparison bounds the cost of the stream from above and does not measure it; peak memory is the same.
+- Event kinds (`sc-api` `progress.rs`): `kind_names_are_unique`, `fields_fit_max_fields`, `headline_names_a_field`, `stop_codes_are_unique_per_kind`, `a_group_is_a_run_of_neighbours`, `the_kinds_table_is_well_formed` (one check over every kind, and mutations of it), `check_row_refuses_wrong_length_and_nan`. The generated page has a test in `xtask-stack` (`event_kinds_page_lists_every_kind_with_its_fields_and_stops`).
+- Stream and record (`sc-app` `tests/it/stream.rs`): `stream_events_follow_the_step_order`, `every_listener_gets_every_event`, `record_is_byte_identical_with_a_listener`, `rows_reach_the_record_sorted_at_step_end`, `a_record_without_a_stream_file_still_has_rows`, `two_runs_in_one_process_do_not_mix`, `stream_file_has_every_event_in_arrival_order`, `two_loops_of_one_kind_keep_their_rows_and_stops_apart`, `nested_loops_are_grouped_by_loop_in_the_record`, `progress_goes_live_in_its_unit_and_never_reaches_the_record`.
+- Units: `unit_events_never_wait_for_a_lagging_loop`, `a_count_on_a_full_channel_does_not_hold_up_a_unit` and `a_pending_close_does_not_close_a_span_that_reuses_its_id` (`tui/app.rs`), `the_first_pass_reports_its_windows_as_units_and_counts` (`tests/it/route_detailed.rs`), `units_of_another_step_are_ignored` (`view.rs`).
+- Loop views: `thousands_of_rows_keep_first_and_newest_window`, `buckets_keep_a_spike`, `buckets_never_exceed_the_bound`, `inner_loop_owns_the_frame`, `a_bad_row_is_ignored_and_loops_are_bounded` (`loopview.rs`); `the_result_line_is_the_mockup_line`, `the_final_table_is_the_mockup_table`, `the_iterations_are_the_number_of_the_last_row_and_the_baseline_does_not_count`, `a_row_that_repeats_an_iteration_replaces_the_one_before_it`, `a_stop_is_coloured_by_its_class`, `the_collector_is_bounded_and_keeps_the_last_row`, `the_headline_is_the_outermost_loop` (`endview.rs`).
+- Fold: `the_first_three_of_each_kind_are_drawn_and_the_rest_counted_in_order`, `five_of_a_kind_fold_two_and_two_of_a_kind_fold_none`, `numbers_standing_alone_become_one_placeholder`, `digits_glued_to_a_name_stay`, `seen_remembers_only_what_is_asked_and_is_bounded` (`fold.rs`).
 - Channels (`sc-api` `live.rs`, `sc-app` `tests/it/live.rs`, `sink/live.rs`, `trace.rs`): `none_handle_does_nothing`, `unlistened_handle_sends_nothing_and_nests`, `phase_guards_nest_and_end_on_drop`, `metric_is_sent_live_and_still_recorded`, `progress_is_sent_in_the_unit_of_the_phase_and_thinned`, `progress_goes_live_in_its_unit_and_never_reaches_the_record`, `work_samples_are_coalesced`, `lines_wait_in_the_buffer_until_a_step_end_or_100_ms`, `a_trace_filter_wins_over_sc_log`, `bad_trace_filter_is_app0415`, `trace_log_gets_debug_lines_of_the_filtered_target`.
 - Byte identity of the record: `record_is_byte_identical_with_a_listener` (`tests/it/live.rs`) and `record_is_byte_identical_with_the_ui_sink` (`tui/app.rs`): `events.jsonl` and `metrics.parquet` equal those of a plain run.
 - View and plain mode: the tests of `view.rs` (`step_collapses_into_result_line_on_end`, `phase_tree_lists_pending_phases_from_meta`, `thousands_of_diagnostics_are_capped_but_counted`, `late_live_events_do_not_restart_an_ended_step`) and `plain.rs` (`result_line_has_summary_and_no_time`, `diagnostics_follow_the_result_with_snippets`), and in `tests/it/cli.rs` `flow_without_terminal_prints_plain_lines`, `stdout_to_file_has_no_escape_codes`, `plain_output_is_the_same_twice`.
@@ -93,6 +200,9 @@ Studied 2026-10-30 on crates.io and in OpenAI Codex `codex-rs/tui`. `cargo deny 
 
 ## Revisit when
 
+- A loop must run side by side with another loop of its step: rows need a loop key, and the record order rule changes.
+- A parallel loop kind needs per-unit rows: the rows would carry a unit key and the record would sort by it.
+- A measurement of a corpus flow shows a cost of the stream with a listener or without: the bounds, the thinning of `work` lines or the channel would change.
 - The terminal's own scrollback stops being enough: an in-app scrolling view with a fixed composer.
 - Scroll regions fail in a terminal or multiplexer we need: another way to write history, or plain mode by default there.
 - A live-attach protocol exists: `sc watch` and the session could take live events from a running process instead of files.

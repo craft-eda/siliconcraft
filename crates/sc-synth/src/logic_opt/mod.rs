@@ -36,6 +36,7 @@ use sc_api::diag::Diagnostic;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use sc_api::live::Live;
 use sc_bit::aiger::{
     Aig, Format, JobSpec, Prepared, SpliceStats, export_job, prepare_splice, splice_prepared,
     tracked_nodes, write,
@@ -397,7 +398,43 @@ pub fn logic_opt_planned(
     windows: Option<&WindowSettings>,
     progress: &dyn Fn(u64, u64),
 ) -> Result<OptReport, Vec<Diagnostic>> {
-    logic_opt_cached(ir, env, lib, opts, windows, progress, &ResultCache::new())
+    logic_opt_run(
+        ir,
+        env,
+        lib,
+        opts,
+        windows,
+        progress,
+        &ResultCache::new(),
+        &Live::none(),
+    )
+}
+
+/// [`logic_opt_planned`] that opens a unit of `live` named after each job while the job runs
+/// (on the worker thread, in the innermost open phase of `live`), so a view can say which jobs
+/// are running. The result is the one of [`logic_opt_planned`].
+///
+/// # Errors
+/// The errors of [`logic_opt`].
+pub fn logic_opt_live(
+    ir: &mut BitIr,
+    env: &WorkerEnv<'_>,
+    lib: &MatchLib,
+    opts: &LogicOptOpts,
+    windows: Option<&WindowSettings>,
+    progress: &dyn Fn(u64, u64),
+    live: &Live,
+) -> Result<OptReport, Vec<Diagnostic>> {
+    logic_opt_run(
+        ir,
+        env,
+        lib,
+        opts,
+        windows,
+        progress,
+        &ResultCache::new(),
+        live,
+    )
 }
 
 /// [`logic_opt_planned`] with the result cache of the call given by the caller (a test passes
@@ -416,6 +453,23 @@ pub fn logic_opt_cached(
     progress: &dyn Fn(u64, u64),
     cache: &ResultCache,
 ) -> Result<OptReport, Vec<Diagnostic>> {
+    logic_opt_run(ir, env, lib, opts, windows, progress, cache, &Live::none())
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the state of one run, as for `run_round`"
+)]
+fn logic_opt_run(
+    ir: &mut BitIr,
+    env: &WorkerEnv<'_>,
+    lib: &MatchLib,
+    opts: &LogicOptOpts,
+    windows: Option<&WindowSettings>,
+    progress: &dyn Fn(u64, u64),
+    cache: &ResultCache,
+    live: &Live,
+) -> Result<OptReport, Vec<Diagnostic>> {
     let prices = Prices::of(lib).map_err(|d| vec![d])?;
     if opts.recipes == 0 {
         return Ok(OptReport::default());
@@ -430,7 +484,7 @@ pub fn logic_opt_cached(
     let _top = top.enter();
     let Some(base) = windows else {
         let round = run_round(
-            ir, env, prices, opts, &exchange, None, progress, &top, cache, lib,
+            ir, env, prices, opts, &exchange, None, progress, &top, cache, lib, live,
         )?;
         let mut report = round.report;
         report.rounds = 1;
@@ -441,8 +495,9 @@ pub fn logic_opt_cached(
     let mut total = OptReport::default();
     let mut seams: Vec<u32> = Vec::new();
     if base.whole_first {
-        let (rep, refused) =
-            whole_pass(ir, env, prices, opts, &exchange, progress, &top, cache, lib)?;
+        let (rep, refused) = whole_pass(
+            ir, env, prices, opts, &exchange, progress, &top, cache, lib, live,
+        )?;
         if refused == 0 {
             top.record("and_before", rep.before.ands);
             top.record("and_after", rep.after.ands);
@@ -465,6 +520,7 @@ pub fn logic_opt_cached(
             &top,
             cache,
             lib,
+            live,
         )?;
         let rep = round.report;
         let gain = if rep.area_before > 0.0 {
@@ -534,9 +590,10 @@ fn whole_pass(
     top: &tracing::Span,
     cache: &ResultCache,
     lib: &MatchLib,
+    live: &Live,
 ) -> Result<(OptReport, usize), Vec<Diagnostic>> {
     let round = match run_round(
-        ir, env, prices, opts, exchange, None, progress, top, cache, lib,
+        ir, env, prices, opts, exchange, None, progress, top, cache, lib, live,
     ) {
         Ok(r) => r,
         Err(d) if d.iter().any(|x| x.code().as_str() == "SYN0201") => {
@@ -627,6 +684,7 @@ fn run_round(
     top: &tracing::Span,
     cache: &ResultCache,
     lib: &MatchLib,
+    live: &Live,
 ) -> Result<Round, Vec<Diagnostic>> {
     let runs_before = cache.runs();
     // The name, the job, the gates it holds and its seams, in splice order.
@@ -681,6 +739,8 @@ fn run_round(
         for part in order.chunks(chunk) {
             let got = try_map(part, |_, &i| {
                 let (name, spec, _, _) = &list[i];
+                // On the worker thread, in the phase of `live`; ends when the job does.
+                let _unit = live.unit(name);
                 Ok(run_job(
                     shared,
                     env,

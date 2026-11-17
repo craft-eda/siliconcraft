@@ -81,6 +81,7 @@ use crate::codes::{
 use crate::gp::density::Density;
 use crate::gp::init::{Init, bounds, start};
 use crate::gp::routability::RouteMap;
+use crate::gp::rows::{Figures, RowPlan, RowTrack};
 use crate::gp::schedule::{buffered_mu, gamma, lambda0, scaled_change};
 use crate::gp::{GpState, filler, wa};
 use crate::hpwl::hpwl_f64;
@@ -209,6 +210,8 @@ pub fn global_routable(
     inner(m, init, knobs, weigher, None, route, env)
 }
 
+/// The run of [`global_with`] and [`global_routable`]; a run that failed after its first row
+/// ends its loop with the stop `diverged` or `failed`.
 fn inner(
     m: &PlaceModel,
     init: Init,
@@ -216,6 +219,28 @@ fn inner(
     weigher: Option<&mut dyn NetWeigher>,
     after_macros: Option<AfterMacros<'_>>,
     route: Option<&RouteMap>,
+    env: &mut Env,
+) -> Result<GpResult, Diagnostic> {
+    let track = RowTrack::new(knobs.rows);
+    let r = inner_tracked(m, init, knobs, weigher, after_macros, route, &track, env);
+    if let Err(e) = &r {
+        track.fail(&env.live, e);
+    }
+    r
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the arguments of `inner` and the row track"
+)]
+fn inner_tracked(
+    m: &PlaceModel,
+    init: Init,
+    knobs: &GlobalKnobs,
+    weigher: Option<&mut dyn NetWeigher>,
+    after_macros: Option<AfterMacros<'_>>,
+    route: Option<&RouteMap>,
+    track: &RowTrack,
     env: &mut Env,
 ) -> Result<GpResult, Diagnostic> {
     knobs.check_solver()?;
@@ -242,7 +267,7 @@ fn inner(
         }
     }
     if (0..n).any(|i| m.objs.movable[i] && m.objs.multi_row[i]) {
-        return crate::mixed::run(m, init, knobs, weigher, after_macros, env);
+        return crate::mixed::run_with(m, init, knobs, weigher, after_macros, track, env);
     }
     let job = env.job.clone();
     job.check()?;
@@ -272,6 +297,7 @@ fn inner(
         prefix: "place.global",
         per_iter,
         iter_base: 0,
+        rows: Some(track.plan(0, true)),
     };
     let mut weigher = weigher;
     let d = if let Some(route) = route {
@@ -280,6 +306,7 @@ fn inner(
         let _p = env.live.phase("global");
         descend(&mut s, &phase, &mut weigher, knobs, env)?
     };
+    track.finish(&env.live, d.tau, knobs.overflow_stop, cap < knobs.max_iters);
     let mut hits = Hits::default();
     hits.add(&d, 0);
     hits.emit(knobs, env);
@@ -342,6 +369,8 @@ pub(crate) struct Phase<'p> {
     /// The iterations of the run before this phase, added to the iteration number of its
     /// metrics (routability rounds run several descents in one phase).
     pub(crate) iter_base: usize,
+    /// The rows of the descent (`place.global.iter`); `None` sends none.
+    pub(crate) rows: Option<RowPlan<'p>>,
 }
 
 /// What a [`Phase`] did.
@@ -354,6 +383,8 @@ pub(crate) struct Descent {
     /// The iterations that hit the backtracking limit, and the first of them (from 1).
     pub(crate) hits: usize,
     pub(crate) first_hit: usize,
+    /// The accepted steplength of the last iteration (`z_step` before the first).
+    pub(crate) step: f64,
 }
 
 /// The backtracking limit hits of a run, for the one warning `PLC0402`.
@@ -460,6 +491,7 @@ pub(crate) fn descend_with(
         lambda: 0.0,
         hits: 0,
         first_hit: 0,
+        step: knobs.z_step,
     };
     let (mut v, mut v_prev, mut g_v, mut g_prev, mut u, mut a);
     let (mut tau, mut gam, mut lambda, mut hpwl_prev, mut iters);
@@ -492,6 +524,22 @@ pub(crate) fn descend_with(
         hpwl_prev = s.hpwl();
         out.tau = tau;
         out.lambda = lambda;
+        if let Some(rows) = phase.rows.filter(RowPlan::starts) {
+            let start = Figures {
+                overflow: tau,
+                hpwl_dbu: hpwl_prev,
+                lambda,
+                step: knobs.z_step,
+            };
+            rows.row(
+                &env.live,
+                0,
+                phase.max_iters,
+                phase.stop,
+                s.m.dbu_per_um,
+                &start,
+            );
+        }
         if tau <= phase.stop || phase.max_iters == 0 {
             s.put(&v);
             return Ok((out, None));
@@ -558,6 +606,7 @@ pub(crate) fn descend_with(
         lambda *= buffered_mu(p, k, phase.buffer, knobs);
         finite(lambda, iters, "the penalty factor")?;
         gam = gamma(tau, w_b);
+        out.step = alpha;
         let it = u32::try_from(phase.iter_base + iters).unwrap_or(u32::MAX);
         env.events.metric(Some(it), &names[0], hpwl);
         env.events.metric(Some(it), &names[1], tau);
@@ -567,6 +616,22 @@ pub(crate) fn descend_with(
             u64::from(it),
             u64::try_from(phase.max_iters).unwrap_or(u64::MAX),
         );
+        if let Some(rows) = phase.rows {
+            let now = Figures {
+                overflow: tau,
+                hpwl_dbu: hpwl,
+                lambda,
+                step: alpha,
+            };
+            rows.row(
+                &env.live,
+                iters,
+                phase.max_iters,
+                phase.stop,
+                s.m.dbu_per_um,
+                &now,
+            );
+        }
         if tau <= phase.stop {
             break;
         }
@@ -1009,7 +1074,7 @@ impl<'a> Solver<'a> {
     }
 
     /// The HPWL of the positions of the last [`Solver::charge`], in DBU.
-    fn hpwl(&self) -> f64 {
+    pub(crate) fn hpwl(&self) -> f64 {
         hpwl_f64(self.m, &self.st.x, &self.st.y, &self.m.objs.orient)
     }
 

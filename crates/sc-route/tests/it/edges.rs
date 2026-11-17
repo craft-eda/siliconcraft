@@ -90,6 +90,7 @@ fn overflow_sits_on_the_edges_a_net_crosses_and_nowhere_else() {
             &RouteMazeKnobs::default(),
             LogisticCost::new(4.0, 1.0, 20),
             20,
+            crate::common::units(32),
         ),
     });
     // Two nets from near the left of GCell 1 to near the right of GCell 3: they cross the

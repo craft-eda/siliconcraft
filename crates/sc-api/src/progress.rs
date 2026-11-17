@@ -52,6 +52,9 @@ pub struct Field {
     /// Whether the final table has this field. A field that only the live table shows has
     /// `false`.
     pub final_table: bool,
+    /// Whether the value is shown in scientific notation (`3.4e\u{2212}4`) with `decimals`
+    /// digits after the point, for a value that spans many orders of magnitude.
+    pub sci: bool,
 }
 
 /// How a loop stopped.
@@ -161,8 +164,493 @@ pub struct Kind {
 /// The most fields a row can have.
 pub const MAX_FIELDS: usize = 12;
 
-/// The kinds of loop rows. Later rows are added here.
-pub const KINDS: &[Kind] = &[];
+/// A neutral count: no unit, no decimals.
+const fn count(name: &'static str, group: Option<&'static str>, final_table: bool) -> Field {
+    Field {
+        name,
+        label: name,
+        unit: "",
+        shown_unit: "",
+        scale: 1.0,
+        good: Good::Neutral,
+        bad_if_below: None,
+        bad_if_above: None,
+        decimals: 0,
+        change: Change::Absolute,
+        group,
+        final_table,
+        sci: false,
+    }
+}
+
+/// A slack in ps, shown in ns.
+const fn slack(name: &'static str, label: &'static str, decimals: u8) -> Field {
+    Field {
+        name,
+        label,
+        unit: "ps",
+        shown_unit: "ns",
+        scale: 0.001,
+        good: Good::Up,
+        bad_if_below: Some(0.0),
+        bad_if_above: None,
+        decimals,
+        change: Change::Absolute,
+        group: None,
+        final_table: true,
+        sci: false,
+    }
+}
+
+/// The figures of one round of a timing repair: the moves kept and undone, the worst and the
+/// total slack, the endpoints below the goal and the cell area, then the moves of the round as
+/// a group. The moves of `moves` follow the three fixed fields in the order given.
+macro_rules! repair_fields {
+    ($($move:literal),+) => {
+        &[
+            count("accepted", None, true),
+            count("rejected", None, false),
+            slack("wns", "WNS", 3),
+            slack("tns", "TNS", 2),
+            Field {
+                name: "violators",
+                label: "violators",
+                good: Good::Down,
+                bad_if_below: None,
+                bad_if_above: Some(0.0),
+                ..count("violators", None, true)
+            },
+            Field {
+                name: "area",
+                label: "area",
+                unit: "um2",
+                shown_unit: "\u{b5}m\u{b2}",
+                change: Change::Relative,
+                ..count("area", None, true)
+            },
+            $(count($move, Some("moves"), true)),+
+        ]
+    };
+}
+
+/// The histogram of the endpoint slack of a repair, in ns.
+const SLACK_DETAIL: Detail = Detail::Histogram {
+    title: "endpoint slack",
+    subtitle: "endpoints by slack, ns",
+    legend: "",
+    labels: &[
+        "< \u{2212}0.20",
+        "\u{2212}0.20 \u{2026} \u{2212}0.10",
+        "\u{2212}0.10 \u{2026} 0",
+        "0 \u{2026} 0.10",
+        "> 0.10",
+    ],
+};
+
+const REPAIR_CADENCE: Cadence = Cadence {
+    every: 5,
+    headline_change: Some(0.05),
+};
+
+/// Setup repair, one row per round: the resizes it keeps, up and down.
+const TIMING_REPAIR_ITER: Kind = Kind {
+    name: "timing_repair.iter",
+    fields: repair_fields!("upsize", "downsize"),
+    headline: &["wns", "tns", "violators", "area"],
+    cadence: REPAIR_CADENCE,
+    stops: &[
+        Stop {
+            code: "met",
+            text: "every endpoint meets the setup margin",
+            class: StopClass::Reached,
+        },
+        Stop {
+            code: "no_move",
+            text: "no move is left in the total phase",
+            class: StopClass::GaveUp,
+        },
+        Stop {
+            code: "undone",
+            text: "a round lost slack or hurt hold and was undone",
+            class: StopClass::GaveUp,
+        },
+        Stop {
+            code: "stalled",
+            text: "no gain in the patience count of kept rounds",
+            class: StopClass::GaveUp,
+        },
+        Stop {
+            code: "limit",
+            text: "round limit reached",
+            class: StopClass::GaveUp,
+        },
+    ],
+    detail: SLACK_DETAIL,
+    target: None,
+};
+
+/// Hold repair, one row per round: the buffers it inserts, the buffers it sizes and the
+/// registers it sizes down.
+const TIMING_REPAIR_HOLD_ITER: Kind = Kind {
+    name: "timing_repair.hold_iter",
+    fields: repair_fields!("buffer", "sized", "register"),
+    headline: &["wns", "tns", "violators", "area"],
+    cadence: REPAIR_CADENCE,
+    stops: &[
+        Stop {
+            code: "met",
+            text: "no endpoint violates hold",
+            class: StopClass::Reached,
+        },
+        Stop {
+            code: "no_move",
+            text: "no move is left for the violating endpoints",
+            class: StopClass::GaveUp,
+        },
+        Stop {
+            code: "undone",
+            text: "a round gained nothing or hurt hold or setup and was undone",
+            class: StopClass::GaveUp,
+        },
+        Stop {
+            code: "limit",
+            text: "round limit reached",
+            class: StopClass::GaveUp,
+        },
+    ],
+    detail: SLACK_DETAIL,
+    target: None,
+};
+
+/// Buffering, one row per step of the design rules: iteration 0 is the design as the command
+/// found it, then the stale buffers taken out and the trees of the nets at the threshold (one
+/// row), then one row per repair round. A row has the nets whose move made them clean, the
+/// buffers inserted, the violations and the cell area after the step, then the nets moved by
+/// kind as a group (a driver to a larger cell, a tree on a net, one buffer at a port, a tree of
+/// the tree phase, a stale tree taken out).
+const BUFFER_ITER: Kind = Kind {
+    name: "buffer.iter",
+    fields: &[
+        count("nets_fixed", None, true),
+        count("buffers", None, true),
+        Field {
+            name: "drv",
+            label: "DRV",
+            good: Good::Down,
+            bad_if_above: Some(0.0),
+            ..count("drv", None, true)
+        },
+        Field {
+            name: "area",
+            label: "area",
+            unit: "um2",
+            shown_unit: "\u{b5}m\u{b2}",
+            change: Change::Relative,
+            ..count("area", None, true)
+        },
+        count("resize", Some("moves"), true),
+        count("buffer", Some("moves"), true),
+        count("port", Some("moves"), true),
+        count("tree", Some("moves"), true),
+        count("removed", Some("moves"), true),
+    ],
+    headline: &["drv", "area"],
+    cadence: Cadence {
+        every: 1,
+        headline_change: None,
+    },
+    stops: &[
+        Stop {
+            code: "clean",
+            text: "no design-rule violation is left",
+            class: StopClass::Reached,
+        },
+        Stop {
+            code: "no_move",
+            text: "no move is left for the violations that remain",
+            class: StopClass::GaveUp,
+        },
+        Stop {
+            code: "limit",
+            text: "round limit reached",
+            class: StopClass::GaveUp,
+        },
+        Stop {
+            code: "late_violations",
+            text: "violations are left after the placement or the recovery",
+            class: StopClass::GaveUp,
+        },
+        Stop {
+            code: "failed",
+            text: "the run failed and took its edits back",
+            class: StopClass::Failed,
+        },
+    ],
+    detail: Detail::Bars {
+        title: "moves",
+        subtitle: "nets moved by kind",
+        legend: "resize: larger driver  buffer: tree on a net  port: buffer at an input port  \
+                 tree: tree of the tree phase  removed: stale tree taken out",
+        labels: Some(&["resize", "buffer", "port", "tree", "removed"]),
+    },
+    target: None,
+};
+
+/// The default stop overflow of global placement, the `place.global.overflow_stop` default. A
+/// row carries the value of its run ([`crate::live::Live::row_target`]).
+const GLOBAL_OVERFLOW_STOP: f64 = 0.1;
+
+/// Global placement, one row per iteration of the Nesterov loop: iteration 0 is the start, then
+/// each iteration after its step. The overflow of the density, the wirelength in um (shown in
+/// mm), the penalty factor of the density term and the steplength of the iteration. The target
+/// is the stop overflow of the run, which a row carries.
+const PLACE_GLOBAL_ITER: Kind = Kind {
+    name: "place.global.iter",
+    fields: &[
+        Field {
+            name: "overflow",
+            label: "overflow",
+            good: Good::Down,
+            decimals: 3,
+            ..count("overflow", None, true)
+        },
+        Field {
+            name: "hpwl",
+            label: "HPWL",
+            unit: "um",
+            shown_unit: "mm",
+            scale: 0.001,
+            decimals: 2,
+            ..count("hpwl", None, true)
+        },
+        Field {
+            name: "density_penalty",
+            label: "density pen.",
+            decimals: 1,
+            sci: true,
+            ..count("density_penalty", None, true)
+        },
+        Field {
+            name: "step",
+            label: "step",
+            decimals: 3,
+            ..count("step", None, false)
+        },
+    ],
+    headline: &["overflow", "hpwl"],
+    cadence: Cadence {
+        every: 100,
+        headline_change: None,
+    },
+    stops: &[
+        Stop {
+            code: "overflow",
+            text: "overflow at its target",
+            class: StopClass::Reached,
+        },
+        Stop {
+            code: "limit",
+            text: "iteration limit reached",
+            class: StopClass::GaveUp,
+        },
+        Stop {
+            code: "budget",
+            text: "work budget reached",
+            class: StopClass::GaveUp,
+        },
+        Stop {
+            code: "diverged",
+            text: "the state left the real numbers",
+            class: StopClass::Failed,
+        },
+        Stop {
+            code: "failed",
+            text: "the run failed or was cancelled",
+            class: StopClass::Failed,
+        },
+    ],
+    detail: Detail::None,
+    target: Some(("overflow", GLOBAL_OVERFLOW_STOP)),
+};
+
+/// Global routing, one row per iteration of rip-up and reroute: iteration 0 is the estimate.
+/// The overflow (the demand above the free track length, in um), the demand (one grid cell
+/// length per crossed edge and layer, in um, shown in m; it is the figure of
+/// `route.global.iter.demand_um`, not the wire length of the final routes) and the via levels.
+/// The detail is the use of each routing layer, demand over free track length in percent.
+const ROUTE_GLOBAL_ITER: Kind = Kind {
+    name: "route.global.iter",
+    fields: &[
+        Field {
+            name: "overflow",
+            label: "overflow",
+            unit: "um",
+            shown_unit: "um",
+            good: Good::Down,
+            bad_if_above: Some(0.0),
+            decimals: 1,
+            ..count("overflow", None, true)
+        },
+        Field {
+            name: "demand",
+            label: "demand",
+            unit: "um",
+            shown_unit: "m",
+            scale: 0.000_001,
+            decimals: 3,
+            ..count("demand", None, true)
+        },
+        count("vias", None, true),
+    ],
+    headline: &["overflow", "demand"],
+    cadence: Cadence {
+        every: 5,
+        headline_change: None,
+    },
+    stops: &[
+        Stop {
+            code: "clean",
+            text: "no overflow is left",
+            class: StopClass::Reached,
+        },
+        Stop {
+            code: "limit",
+            text: "iteration limit reached with overflow left",
+            class: StopClass::GaveUp,
+        },
+        Stop {
+            code: "share",
+            text: "overflow is under the share of the main stage and no refinement iteration is set",
+            class: StopClass::GaveUp,
+        },
+        Stop {
+            code: "no_net",
+            text: "no net on the overflow can be rerouted, each is too large for a search",
+            class: StopClass::GaveUp,
+        },
+        Stop {
+            code: "failed",
+            text: "the run failed or was cancelled",
+            class: StopClass::Failed,
+        },
+    ],
+    detail: Detail::Bars {
+        title: "layers",
+        subtitle: "use of the routing layers in percent of their free track length",
+        legend: "",
+        labels: None,
+    },
+    target: None,
+};
+
+/// Detailed routing, one row per iteration of the repair: iteration 0 is the first pass. The
+/// nets ripped up, the violations and their kinds (the rule kinds of the checker in six
+/// classes, shown as the `kinds` group), the wire (um, shown in m) and the vias. The detail is
+/// the wire of each routing layer in um.
+const ROUTE_DETAILED_ITER: Kind = Kind {
+    name: "route.detailed.iter",
+    fields: &[
+        count("rerouted", None, true),
+        Field {
+            name: "violations",
+            label: "violations",
+            good: Good::Down,
+            bad_if_above: Some(0.0),
+            ..count("violations", None, true)
+        },
+        count("short", Some("kinds"), true),
+        count("spacing", Some("kinds"), true),
+        count("min_area", Some("kinds"), true),
+        count("width", Some("kinds"), true),
+        count("enclosure", Some("kinds"), true),
+        count("other", Some("kinds"), true),
+        Field {
+            name: "wire",
+            label: "wire",
+            unit: "um",
+            shown_unit: "m",
+            scale: 0.000_001,
+            decimals: 3,
+            ..count("wire", None, true)
+        },
+        count("vias", None, true),
+    ],
+    headline: &["violations", "wire"],
+    cadence: Cadence {
+        every: 1,
+        headline_change: None,
+    },
+    stops: &[
+        Stop {
+            code: "clean",
+            text: "no violation is left",
+            class: StopClass::Reached,
+        },
+        Stop {
+            code: "iterations",
+            text: "iteration limit reached",
+            class: StopClass::GaveUp,
+        },
+        Stop {
+            code: "failed",
+            text: "the run failed or was cancelled",
+            class: StopClass::Failed,
+        },
+    ],
+    detail: Detail::Bars {
+        title: "layers",
+        subtitle: "wire length by routing layer in um",
+        legend: "",
+        labels: None,
+    },
+    target: None,
+};
+
+/// The kinds of loop rows.
+pub const KINDS: &[Kind] = &[
+    TIMING_REPAIR_ITER,
+    TIMING_REPAIR_HOLD_ITER,
+    BUFFER_ITER,
+    PLACE_GLOBAL_ITER,
+    ROUTE_GLOBAL_ITER,
+    ROUTE_DETAILED_ITER,
+];
+
+/// The kind of the rows of the setup repair.
+#[must_use]
+pub fn timing_repair_iter() -> &'static Kind {
+    &TIMING_REPAIR_ITER
+}
+
+/// The kind of the rows of the hold repair.
+#[must_use]
+pub fn timing_repair_hold_iter() -> &'static Kind {
+    &TIMING_REPAIR_HOLD_ITER
+}
+
+/// The kind of the rows of the buffering.
+#[must_use]
+pub fn buffer_iter() -> &'static Kind {
+    &BUFFER_ITER
+}
+
+/// The kind of the rows of global placement.
+#[must_use]
+pub fn place_global_iter() -> &'static Kind {
+    &PLACE_GLOBAL_ITER
+}
+
+/// The kind of the rows of global routing.
+#[must_use]
+pub fn route_global_iter() -> &'static Kind {
+    &ROUTE_GLOBAL_ITER
+}
+
+/// The kind of the rows of detailed routing.
+#[must_use]
+pub fn route_detailed_iter() -> &'static Kind {
+    &ROUTE_DETAILED_ITER
+}
 
 /// The kind with this name in `KINDS`, if any.
 #[must_use]
@@ -198,6 +686,7 @@ mod tests {
         change: Change::Absolute,
         group: None,
         final_table: true,
+        sci: false,
     };
 
     const STOP_DONE: Stop = Stop {
@@ -354,6 +843,96 @@ mod tests {
             Some(("split_group", "moves"))
         );
         assert_eq!((WNS.group, WNS.final_table), (None, true));
+    }
+
+    /// The first problem of the kinds in a table, as the kind and what is wrong with it: a
+    /// duplicate name, too many fields, an empty headline or one that names no field, a scale
+    /// that is zero or not finite, `bad_if_below` not below `bad_if_above`, a stop code used
+    /// twice, or a group that is not a run of neighbours.
+    fn first_table_error(kinds: &[Kind]) -> Option<(&'static str, &'static str)> {
+        if let Some(n) = duplicate_kind_name(kinds) {
+            return Some((n, "duplicate kind name"));
+        }
+        if let Some(n) = first_wide_kind(kinds) {
+            return Some((n, "more fields than MAX_FIELDS"));
+        }
+        if let Some((n, _)) = first_bad_headline(kinds) {
+            return Some((n, "headline names no field"));
+        }
+        if let Some((n, _)) = first_duplicate_stop(kinds) {
+            return Some((n, "duplicate stop code"));
+        }
+        if let Some((n, _)) = first_split_group(kinds) {
+            return Some((n, "group is not a run of neighbours"));
+        }
+        kinds.iter().find_map(|k| {
+            if k.headline.is_empty() {
+                return Some((k.name, "empty headline"));
+            }
+            k.fields.iter().find_map(|f| {
+                if !f.scale.is_finite() || f.scale == 0.0 {
+                    return Some((k.name, "scale is zero or not finite"));
+                }
+                match (f.bad_if_below, f.bad_if_above) {
+                    (Some(lo), Some(hi))
+                        if lo.partial_cmp(&hi) != Some(std::cmp::Ordering::Less) =>
+                    {
+                        Some((k.name, "bad_if_below is not below bad_if_above"))
+                    }
+                    _ => None,
+                }
+            })
+        })
+    }
+
+    const ZERO_SCALE_KIND: Kind = Kind {
+        name: "zero_scale",
+        fields: &[Field { scale: 0.0, ..WNS }],
+        ..TEST_KIND
+    };
+    const NAN_SCALE_KIND: Kind = Kind {
+        name: "nan_scale",
+        fields: &[Field {
+            scale: f64::NAN,
+            ..WNS
+        }],
+        ..TEST_KIND
+    };
+    const BAD_RANGE_KIND: Kind = Kind {
+        name: "bad_range",
+        fields: &[Field {
+            bad_if_below: Some(1.0),
+            bad_if_above: Some(1.0),
+            ..WNS
+        }],
+        ..TEST_KIND
+    };
+    const NO_HEADLINE_KIND: Kind = Kind {
+        name: "no_headline",
+        headline: &[],
+        ..TEST_KIND
+    };
+
+    #[test]
+    fn the_kinds_table_is_well_formed() {
+        assert_eq!(first_table_error(KINDS), None);
+        assert_eq!(first_table_error(&[TEST_KIND, GROUPED_KIND]), None);
+        let bad = |k: Kind| first_table_error(&[k]).map(|e| e.1);
+        assert_eq!(bad(ZERO_SCALE_KIND), Some("scale is zero or not finite"));
+        assert_eq!(bad(NAN_SCALE_KIND), Some("scale is zero or not finite"));
+        assert_eq!(
+            bad(BAD_RANGE_KIND),
+            Some("bad_if_below is not below bad_if_above")
+        );
+        assert_eq!(bad(NO_HEADLINE_KIND), Some("empty headline"));
+        assert_eq!(bad(BAD_HEADLINE_KIND), Some("headline names no field"));
+        assert_eq!(bad(DUP_STOP_KIND), Some("duplicate stop code"));
+        assert_eq!(bad(WIDE_KIND), Some("more fields than MAX_FIELDS"));
+        assert_eq!(bad(SPLIT_KIND), Some("group is not a run of neighbours"));
+        assert_eq!(
+            first_table_error(&[TEST_KIND, TEST_KIND]),
+            Some(("test_loop", "duplicate kind name"))
+        );
     }
 
     #[test]

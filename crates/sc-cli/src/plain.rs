@@ -101,6 +101,18 @@ pub fn fmt_fixed(value: f64, decimals: usize) -> String {
     sign(value, body)
 }
 
+/// `value` in scientific notation with `decimals` digits after the point and a true minus sign
+/// (U+2212) before the mantissa and the exponent: `3.4e\u{2212}4`. `nan` and `inf` are words.
+#[must_use]
+pub fn fmt_sci(value: f64, decimals: usize) -> String {
+    if let Some(word) = special(value) {
+        return word;
+    }
+    // `-0.0` and values that round to zero print as `0`.
+    let text = format!("{:.decimals$e}", value.abs());
+    sign(value, text.replace('-', "\u{2212}"))
+}
+
 /// A metric value for people: integers without decimals, else two decimals from 1 up, three
 /// below 1 and scientific below 0.001 and from 1e15 up.
 #[must_use]
@@ -984,6 +996,17 @@ mod tests {
     }
 
     #[test]
+    fn scientific_values_have_a_true_minus_and_words_for_the_rest() {
+        assert_eq!(fmt_sci(3.4e-4, 1), "3.4e\u{2212}4");
+        assert_eq!(fmt_sci(-3.4e-4, 1), "\u{2212}3.4e\u{2212}4");
+        assert_eq!(fmt_sci(1234.5, 2), "1.23e3");
+        assert_eq!(fmt_sci(0.0, 1), "0.0e0");
+        assert_eq!(fmt_sci(-0.0, 1), "0.0e0");
+        assert_eq!(fmt_sci(f64::NAN, 1), "nan");
+        assert_eq!(fmt_sci(f64::INFINITY, 1), "inf");
+    }
+
+    #[test]
     fn columns_share_their_decimals() {
         let cells = fmt_column(&[Some(-20.5), Some(-15.0), None, Some(-1234.25)]);
         assert_eq!(
@@ -1135,6 +1158,7 @@ mod tests {
                 kind: kind.into(),
                 iter,
                 limit: None,
+                target: None,
                 values,
                 depth: 0,
             },

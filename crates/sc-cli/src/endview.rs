@@ -17,7 +17,7 @@ use sc_api::progress::{Change, Field, Kind, StopClass};
 
 use crate::loopview::{
     Col, Row, StopReason, Tone, columns, delta, final_rows, group_text, head_of, headline_fields,
-    picked, shown, value_tone,
+    picked, shown, target_tone, value_tone,
 };
 use crate::plain::{SEP, clean, fmt_fixed, status_glyph};
 
@@ -54,10 +54,23 @@ pub struct Outcome {
     pub last: Row,
     /// The rows of the final table, at most `FINAL_ROWS`.
     pub rows: Vec<Row>,
-    /// The rows the record has for the loop: its iterations.
+    /// The rows the record has for the loop. A row with the iteration of the one before it
+    /// replaces it (the figures of the end after the last round).
     pub total: usize,
     /// How it ended.
     pub end: End,
+    /// The value of the target of this run, as the last row says; the kind's holds when none.
+    pub target: Option<f64>,
+}
+
+impl Outcome {
+    /// The target of the loop: its field and the value of this run.
+    #[must_use]
+    pub fn target(&self) -> Option<(&'static str, f64)> {
+        self.kind
+            .target
+            .map(|(name, value)| (name, self.target.unwrap_or(value)))
+    }
 }
 
 /// The rows of one loop of the step, collected from the record as they come.
@@ -68,6 +81,8 @@ pub struct LoopRecord {
     depth: u8,
     first: Row,
     last: Row,
+    /// The target the newest row carried.
+    target: Option<f64>,
     /// The first row and the rows picked by the cadence, in order.
     kept: Vec<Row>,
     /// Whether `last` is the newest row of `kept`.
@@ -92,6 +107,7 @@ impl LoopRecord {
             depth,
             first: row.clone(),
             last: row.clone(),
+            target: None,
             kept: vec![row],
             last_kept: true,
             total: 1,
@@ -120,8 +136,31 @@ impl LoopRecord {
         self.stop.is_none()
     }
 
-    /// Adds a row.
+    /// Says that the newest row carried the `target` of its run.
+    pub fn set_target(&mut self, target: Option<f64>) {
+        self.target = target;
+    }
+
+    /// Adds a row. A row with the iteration of the row before it replaces that row: a loop that
+    /// ends with figures that differ from its last round (a placement that took rounds back)
+    /// sends them as one more row of the same iteration.
     pub fn push(&mut self, row: Row) {
+        if row.iter == self.last.iter {
+            if self.total == 1 {
+                // The baseline stays: the result line is the change from it to this row.
+                *self = LoopRecord {
+                    first: self.first.clone(),
+                    stop: self.stop.take(),
+                    stop_seq: self.stop_seq,
+                    ..LoopRecord::new(self.kind, row, self.depth)
+                };
+                return;
+            }
+            if self.last_kept {
+                self.kept.pop();
+            }
+            self.total -= 1;
+        }
         self.total += 1;
         let mut keep = false;
         if picked(self.kind, &row, self.kept.last()) {
@@ -176,6 +215,7 @@ impl LoopRecord {
             rows,
             total: self.total,
             end: self.stop.map_or(fallback, End::Stop),
+            target: self.target,
         }
     }
 }
@@ -249,8 +289,10 @@ fn tone_role(t: Tone) -> Role {
     }
 }
 
-fn value_role(field: &Field, v: f64) -> Role {
-    if v.is_finite() {
+fn value_role(field: &Field, target: Option<(&str, f64)>, v: f64) -> Role {
+    if let Some(t) = target_tone(field, target, v) {
+        tone_role(t)
+    } else if v.is_finite() {
         tone_role(value_tone(field, v))
     } else {
         Role::Plain
@@ -273,7 +315,7 @@ fn percent(before: f64, after: f64) -> String {
 
 /// The parts of one headline figure: `WNS −0.214 → −0.036 ns`, or `area +0.34 %` for a field
 /// whose change is shown relative.
-fn figure(field: &Field, before: f64, after: f64) -> Vec<Seg> {
+fn figure(field: &Field, target: Option<(&str, f64)>, before: f64, after: f64) -> Vec<Seg> {
     let mut out = vec![seg(Role::Plain, format!("{} ", clean(field.label)))];
     match field.change {
         Change::Relative => {
@@ -284,9 +326,9 @@ fn figure(field: &Field, before: f64, after: f64) -> Vec<Seg> {
             out.push(seg(role, format!("{} %", percent(before, after))));
         }
         Change::Absolute => {
-            out.push(seg(value_role(field, before), shown(field, before)));
+            out.push(seg(value_role(field, target, before), shown(field, before)));
             out.push(seg(Role::Plain, " \u{2192} "));
-            out.push(seg(value_role(field, after), shown(field, after)));
+            out.push(seg(value_role(field, target, after), shown(field, after)));
             if !field.shown_unit.is_empty() {
                 out.push(seg(Role::Plain, format!(" {}", clean(field.shown_unit))));
             }
@@ -297,8 +339,9 @@ fn figure(field: &Field, before: f64, after: f64) -> Vec<Seg> {
 
 /// The end of the line: dim `18 iterations ·` and the stop reason in the colour of its class.
 fn end_segs(o: &Outcome) -> Vec<Seg> {
-    // The iterations are the rows of the loop, not the number of its last row.
-    let n = o.total;
+    // The iterations are the iteration number of the last row: the start is row 0 and does not
+    // count, and a row that repeats an iteration (the figures after the placement) is no new one.
+    let n = o.last.iter as usize;
     let iterations = format!("{} iteration{}", count(n), plural(n));
     let (role, text) = match &o.end {
         End::Stop(StopReason::Known(s)) => (
@@ -350,7 +393,7 @@ pub fn result_segs(step: &str, command: &str, status: StepStatus, o: &Outcome) -
             continue;
         };
         out.push(seg(Role::Plain, GAP));
-        out.extend(figure(field, *b, *a));
+        out.extend(figure(field, o.target(), *b, *a));
     }
     out.push(seg(Role::Plain, GAP));
     out.extend(end_segs(o));
@@ -471,6 +514,7 @@ pub(crate) mod fixtures {
             change,
             group,
             final_table,
+            sci: false,
         }
     }
 
@@ -664,6 +708,44 @@ mod tests {
     use super::*;
     use sc_api::progress::{Cadence, Detail};
 
+    /// The record of a global placement loop from `first` to `last` overflow, with the target
+    /// the last row carries.
+    fn global_outcome(first: f64, last: f64, target: Option<f64>) -> Outcome {
+        let k = sc_api::progress::place_global_iter();
+        let row = |iter: u32, overflow: f64| Row {
+            iter,
+            values: vec![overflow, 100_000.0, 1.0e-4, 0.1],
+        };
+        let mut rec = LoopRecord::new(k, row(0, first), 0);
+        rec.push(row(1, last));
+        rec.set_target(target);
+        rec.finish(End::Open)
+    }
+
+    fn role_of_text(o: &Outcome, text: &str) -> Role {
+        result_segs("global", "place.global", StepStatus::Ok, o)
+            .into_iter()
+            .find(|s| s.text == text)
+            .unwrap_or_else(|| panic!("no segment {text}"))
+            .role
+    }
+
+    #[test]
+    fn the_overflow_is_red_above_the_target_of_the_run_and_green_at_or_below() {
+        // The kind's target is 0.1.
+        let o = global_outcome(0.941, 0.099, None);
+        assert_eq!(role_of_text(&o, "0.941"), Role::Bad);
+        assert_eq!(role_of_text(&o, "0.099"), Role::Good);
+        let o = global_outcome(0.941, 0.100, None);
+        assert_eq!(role_of_text(&o, "0.100"), Role::Good, "at the target");
+        // The row carries 0.25: 0.2 is at the target of its run.
+        let o = global_outcome(0.941, 0.2, Some(0.25));
+        assert_eq!(role_of_text(&o, "0.200"), Role::Good);
+        assert_eq!(role_of_text(&o, "0.941"), Role::Bad);
+        // A field that is not the target field keeps the bounds of the field: neutral here.
+        assert_eq!(role_of_text(&o, "100.00"), Role::Plain);
+    }
+
     fn text(o: &Outcome, status: StepStatus) -> String {
         segs_text(&result_segs("repair", "opt.timing_repair", status, o))
     }
@@ -710,7 +792,7 @@ mod tests {
     }
 
     #[test]
-    fn the_iterations_are_the_rows_of_the_loop_not_the_last_iteration_number() {
+    fn the_iterations_are_the_number_of_the_last_row_and_the_baseline_does_not_count() {
         // Three rows, the last is iteration 18.
         let rows: Vec<Row> = [1, 9, 18]
             .into_iter()
@@ -720,7 +802,68 @@ mod tests {
             })
             .collect();
         let o = record(rows, 0).finish(End::Open);
-        assert!(text(&o, StepStatus::Ok).ends_with("area +0.34 %   3 iterations"));
+        assert!(text(&o, StepStatus::Ok).ends_with("area +0.34 %   18 iterations"));
+    }
+
+    #[test]
+    fn a_row_that_repeats_an_iteration_replaces_the_one_before_it() {
+        let rows: Vec<Row> = [0, 1, 2, 2]
+            .into_iter()
+            .enumerate()
+            .map(|(k, iter)| Row {
+                iter,
+                values: values_at(iter + u32::from(k == 3) * 10),
+            })
+            .collect();
+        let mut rec = LoopRecord::new(&REPAIR, rows[0].clone(), 0);
+        for r in &rows[1..] {
+            rec.push(r.clone());
+        }
+        let o = rec.finish(End::Open);
+        assert_eq!(o.total, 3, "the repeated row is no new row");
+        assert_eq!(o.last, rows[3]);
+        let iters: Vec<u32> = o.rows.iter().map(|r| r.iter).collect();
+        assert_eq!(
+            iters,
+            [0, 2],
+            "the table shows the final figures of iteration 2 once"
+        );
+        assert_eq!(o.rows.last().unwrap(), &rows[3]);
+        assert!(text(&o, StepStatus::Ok).ends_with("2 iterations"));
+        // The same when the first row is replaced.
+        let mut rec = LoopRecord::new(&REPAIR, rows[0].clone(), 0);
+        rec.push(Row {
+            iter: 0,
+            values: values_at(5),
+        });
+        let o = rec.finish(End::Open);
+        assert_eq!((o.total, o.first.values.clone()), (1, values_at(0)));
+        assert_eq!(o.last.values, values_at(5));
+    }
+
+    #[test]
+    fn an_end_row_after_a_lone_baseline_keeps_the_baseline_for_the_change() {
+        // A buffering loop with no round: the baseline row 0, then the end row at iteration
+        // 0 with other figures.
+        let mut rec = LoopRecord::new(
+            &REPAIR,
+            Row {
+                iter: 0,
+                values: values_at(0),
+            },
+            0,
+        );
+        rec.push(Row {
+            iter: 0,
+            values: values_at(5),
+        });
+        let o = rec.finish(End::Open);
+        let t = text(&o, StepStatus::Ok);
+        assert!(
+            t.contains("WNS \u{2212}0.214 \u{2192} \u{2212}0.098 ns"),
+            "{t}"
+        );
+        assert!(t.contains("area +0.22 %"), "{t}");
     }
 
     #[test]

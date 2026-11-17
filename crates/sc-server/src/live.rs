@@ -11,7 +11,7 @@
 //!   session (`sc_app::stream::StreamEvent`) with increasing numbers. It is bounded by its count
 //!   only.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -29,7 +29,7 @@ use sc_app::session::{
     InteractiveReadiness, InteractiveRecovery, ReplayDisposition, Session, SessionHistoryPolicy,
     StateKey,
 };
-use sc_app::stream::{StreamEvent, StreamListener};
+use sc_app::stream::{SpanKind, StreamEvent, StreamListener};
 use sc_db::Snapshot;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -216,7 +216,15 @@ struct RingInner {
     next: u64,
     items: VecDeque<(u64, StreamEvent)>,
     cap: usize,
+    /// The ids of the units that are open: the ring holds rows, stops, phases and diagnostics,
+    /// not units, so a unit's open and its close are left out. At most `MAX_OPEN_UNITS` (an id
+    /// beyond it is not tracked, and its close is then held like any other close; the view
+    /// ignores a close it has no open for).
+    units: HashSet<u64>,
 }
+
+/// The open units the ring tracks to leave their closes out.
+const MAX_OPEN_UNITS: usize = 65_536;
 
 impl Ring {
     pub(crate) fn new(cap: usize) -> Self {
@@ -225,6 +233,7 @@ impl Ring {
                 next: 1,
                 items: VecDeque::new(),
                 cap: cap.max(1),
+                units: HashSet::new(),
             }),
         }
     }
@@ -249,6 +258,20 @@ impl Ring {
 impl StreamListener for Ring {
     fn event(&self, e: &StreamEvent) {
         let mut r = lock(&self.inner);
+        match e {
+            StreamEvent::Open {
+                id,
+                span: SpanKind::Unit { .. },
+                ..
+            } => {
+                if r.units.len() < MAX_OPEN_UNITS {
+                    r.units.insert(*id);
+                }
+                return;
+            }
+            StreamEvent::Close { id, .. } if r.units.remove(id) => return,
+            _ => {}
+        }
         let n = r.next;
         r.next += 1;
         if r.items.len() == r.cap {
@@ -796,5 +819,55 @@ impl Live {
         for t in lock(&self.threads).drain(..) {
             let _ = t.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn open(id: u64, span: SpanKind) -> StreamEvent {
+        StreamEvent::Open {
+            step: "s".into(),
+            id,
+            parent: None,
+            span,
+        }
+    }
+
+    fn close(id: u64) -> StreamEvent {
+        StreamEvent::Close {
+            step: "s".into(),
+            id,
+        }
+    }
+
+    #[test]
+    fn the_ring_holds_no_unit_events() {
+        let ring = Ring::new(16);
+        let phase = SpanKind::Phase {
+            name: "optimise".into(),
+            unit: "jobs".into(),
+            total: 0,
+        };
+        ring.event(&open(1, phase));
+        ring.event(&open(2, SpanKind::Unit { key: "alu".into() }));
+        ring.event(&open(3, SpanKind::Unit { key: "lsu".into() }));
+        ring.event(&close(2));
+        ring.event(&close(3));
+        ring.event(&close(1));
+        let (items, _, _) = ring.page(0, 16);
+        let got: Vec<&StreamEvent> = items.iter().map(|(_, e)| e).collect();
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(matches!(
+            got[0],
+            StreamEvent::Open {
+                id: 1,
+                span: SpanKind::Phase { .. },
+                ..
+            }
+        ));
+        assert!(matches!(got[1], StreamEvent::Close { id: 1, .. }));
+        assert!(lock(&ring.inner).units.is_empty(), "the ids are released");
     }
 }

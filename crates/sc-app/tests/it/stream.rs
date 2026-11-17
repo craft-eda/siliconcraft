@@ -80,6 +80,7 @@ const F: Field = Field {
     change: Change::Absolute,
     group: None,
     final_table: true,
+    sci: false,
 };
 
 /// The kind of the rows of `t.rows`.

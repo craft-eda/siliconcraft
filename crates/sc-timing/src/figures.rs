@@ -225,6 +225,12 @@ impl Timer {
         self.figures.sides[el.idx()].violating()
     }
 
+    /// The number of timed endpoints of `el`; the figures are current.
+    pub(crate) fn figure_timed(&self, el: El) -> usize {
+        debug_assert!(self.figures.current(), "the figures are not current");
+        self.figures.sides[el.idx()].set.len()
+    }
+
     /// The endpoints of `el` with a slack below `limit`; the figures are current.
     pub(crate) fn figure_below(&self, el: El, limit: f64) -> Vec<(usize, f64)> {
         debug_assert!(self.figures.current(), "the figures are not current");

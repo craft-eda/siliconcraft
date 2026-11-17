@@ -73,6 +73,13 @@ impl<'a> TimingReady<'a> {
         self.t.figure_below(el, limit)
     }
 
+    /// The number of endpoints with a slack for `el`; the kept figures hold it, so the cost is
+    /// constant.
+    #[must_use]
+    pub fn timed_endpoints(&self, el: El) -> usize {
+        self.t.figure_timed(el)
+    }
+
     /// The worst slack and the total negative slack for `el` in fixed point at
     /// [`TNS_SCALE`](crate::path::TNS_SCALE): the exact figures that two states compare by.
     ///

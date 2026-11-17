@@ -10,12 +10,12 @@
 //!   the innermost open phase, otherwise `step`.
 //! - span `unit`, target `sc::run`: `key`; child of the innermost open phase (or of `step`).
 //! - event target `sc::count`: `done`, `total`.
-//! - event target `sc::row`: `kind`, `iter`, `limit` (0 for none), `n` (the number of
-//!   values), `v0`..`v11`; or `kind`, `stop`; or `kind`, `bad = true` for a row or a stop that
-//!   did not fit its kind.
+//! - event target `sc::row`: `kind`, `iter`, `limit` (0 for none), `goal` (the target of
+//!   the run, NaN for none), `n` (the number of values), `v0`..`v11`; or `kind`, `stop`; or
+//!   `kind`, `bad = true` for a row or a stop that did not fit its kind.
 //! - event target `sc::detail`: `kind`, `iter`, `labels` (joined with `,`, empty for none; a
-//!   label holds no comma),
-//!   `n`, `v0`..`v11`; or `kind`, `bad = true` for a detail that did not fit its kind.
+//!   label holds no comma), `n`, `v0`..`v11`; or `kind`, `bad = true` for a detail that did
+//!   not fit its kind.
 //! - event target `sc::metric`: `seq`, `task` (-1 for none), `iter` (-1 for none), `name`,
 //!   `value`.
 //!
@@ -156,9 +156,10 @@ impl Live {
     }
 
     /// Reports that `done` of `total` are finished in the innermost open phase, in the unit
-    /// its meta names. Call it at serial points only. Nothing is sent for a `total` of zero,
-    /// and small steps are not sent: only the first call of a phase, every one percent and
-    /// the end.
+    /// its meta names. Call it from the serial points of the step or from workers, with a
+    /// count that only grows (a late worker may report a lower `done`, which the thinning
+    /// drops). Nothing is sent for a `total` of zero, and small steps are not sent: only the
+    /// first call of a phase, every one percent and the end.
     ///
     /// # Panics
     ///
@@ -319,6 +320,24 @@ impl Live {
     /// In debug builds, if `values` does not fit the kind (`check_row`). In release builds
     /// the row is dropped and an event with `bad = true` is emitted.
     pub fn row(&self, kind: &'static Kind, iter: u32, limit: Option<u32>, values: &[f64]) {
+        self.row_target(kind, iter, limit, None, values);
+    }
+
+    /// Like [`Live::row`], with the value of the target of this run (`target`: the value of
+    /// `kind.target`, such as the stop overflow a knob set) when it differs from the default of
+    /// the kind. A value that is not finite counts as none.
+    ///
+    /// # Panics
+    ///
+    /// As [`Live::row`].
+    pub fn row_target(
+        &self,
+        kind: &'static Kind,
+        iter: u32,
+        limit: Option<u32>,
+        target: Option<f64>,
+        values: &[f64],
+    ) {
         let ok = check_row(kind, values);
         let recording = self.recording("sc::row");
         if let (Some(inner), false, true) = (&self.inner, ok, recording) {
@@ -338,6 +357,7 @@ impl Live {
                 kind = kind.name,
                 iter = u64::from(iter),
                 limit = u64::from(limit.unwrap_or(0)),
+                goal = target.filter(|t| t.is_finite()).unwrap_or(f64::NAN),
                 n = values.len() as u64
             ],
             v
@@ -377,10 +397,10 @@ impl Live {
     ///
     /// # Panics
     ///
-    /// In debug builds, if `values` or `labels` are longer than `MAX_FIELDS`, a value is not finite, `labels` is
-    /// given or missing against the kind, or a label holds a comma. In release builds a detail
-    /// of the wrong size or labels is dropped and an event with `bad = true` is emitted (a
-    /// comma splits its label in the stream).
+    /// In debug builds, if `values` or `labels` are longer than `MAX_FIELDS`, a value is not
+    /// finite, `labels` is given or missing against the kind, or a label holds a comma. In
+    /// release builds a detail of the wrong size or labels is dropped and an event with
+    /// `bad = true` is emitted (a comma splits its label in the stream).
     pub fn detail(&self, kind: &'static Kind, iter: u32, labels: Option<&[&str]>, values: &[f64]) {
         let sized = values.len() <= MAX_FIELDS
             && labels.is_none_or(|l| l.len() <= MAX_FIELDS)
@@ -607,6 +627,7 @@ mod tests {
         change: Change::Absolute,
         group: None,
         final_table: true,
+        sci: false,
     };
     const STOP: Stop = Stop {
         code: "T0001",

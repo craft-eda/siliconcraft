@@ -15,7 +15,13 @@ use sc_steiner::SteinerKnobs;
 use crate::common::{grid, pt};
 
 /// Nets as lists of pins.
-struct Nets(Vec<Vec<Point>>);
+pub(crate) struct Nets(Vec<Vec<Point>>);
+
+impl Nets {
+    pub(crate) fn of(nets: Vec<Vec<Point>>) -> Self {
+        Nets(nets)
+    }
+}
 
 impl PlacedView for Nets {
     fn net_count(&self) -> usize {
@@ -42,12 +48,13 @@ fn router(g: &RouteGrid, window: usize) -> PatternRouter {
 }
 
 /// The default schedule over the cost of the router.
-fn negotiation() -> Negotiation {
+pub(crate) fn negotiation() -> Negotiation {
     Negotiation::from_knobs(
         &RouteGlobalKnobs::default(),
         &RouteMazeKnobs::default(),
         LogisticCost::new(4.0, 1.0, 20),
         20,
+        crate::common::units(32),
     )
 }
 
@@ -261,7 +268,7 @@ fn the_errors_name_their_cause() {
 
 /// The router with the bounds of the main stage (`iterations`, ending earlier at `threshold`
 /// overflowed edge and layer pairs) and of the refinement stage.
-fn router_with(
+pub(crate) fn router_with(
     g: &RouteGrid,
     window: usize,
     (iterations, threshold, refine): (u32, f64, u32),
@@ -290,7 +297,7 @@ fn routed(g: &RouteGrid, view: &Nets, window: usize) -> PatternRouter {
 
 /// Three rows of five GCells, one track per GCell on each of two layers, and two nets from
 /// GCell (0, 1) to (4, 1).
-fn one_row_case() -> (RouteGrid, Nets) {
+pub(crate) fn one_row_case() -> (RouteGrid, Nets) {
     let blocked: Vec<Vec<Rect>> = vec![
         (0..3)
             .map(|j| Rect::new(pt(0, 100 * j + 10), pt(500, 100 * j + 100)))
@@ -799,7 +806,7 @@ fn wires_of(r: &PatternRouter, net: usize) -> (Vec<sc_route::GridRun>, Vec<sc_ro
 /// A 16 by 16 grid of four layers with 3 tracks per GCell, and nets of 2 to 4 pins inside a
 /// window of 6 by 6 GCells, the windows drawn closer to the centre: congested in the middle,
 /// free at the rim.
-fn hotspot_case(seed: u64, nets: usize) -> (RouteGrid, Nets) {
+pub(crate) fn hotspot_case(seed: u64, nets: usize) -> (RouteGrid, Nets) {
     let blocked: Vec<Vec<Rect>> = (0..4)
         .map(|l| {
             if l % 2 == 0 {

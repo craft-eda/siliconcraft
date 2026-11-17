@@ -1,7 +1,7 @@
 //! The diagnostic codes of this crate. Range: `RTE0001` to `RTE0008` the routing estimate
 //! (`RTE0006` is retired and never reused), `RTE0009` to `RTE0011` rip-up and reroute,
 //! `RTE0012` to `RTE0018` pin access (`RTE0019` is retired and never reused), `RTE0020` to
-//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0037` and `RTE0038` wrong-way wiring, `RTE0039` is retired and never reused, `RTE0040` a window too large, `RTE0041` the stop of the repair.
+//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0037` and `RTE0038` wrong-way wiring, `RTE0039` is retired and never reused, `RTE0040` a window too large, `RTE0041` the stop of the repair, `RTE0042` the layers of the row detail.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -84,6 +84,8 @@ pub const WRONG_WAY_RULES: Code = Code::note("RTE0038");
 pub const WINDOW_TOO_LARGE: Code = Code::warning("RTE0040");
 /// The repair of the detailed route stopped by one of its rules.
 pub const REPAIR_STOP: Code = Code::note("RTE0041");
+/// The layer detail of the rows of routing shows the lowest layers only.
+pub const LAYERS_CUT: Code = Code::note("RTE0042");
 
 /// Every code of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -146,6 +148,11 @@ pub const CODES: &[CodeInfo] = &[
         code: REPAIR_STOP,
         summary: "the repair of the detailed route stopped",
         explanation: "The repair of `route.detailed` ended before it was clean. The message names the rule that stopped it (`iterations`: the last row of the table of the repair that runs is done), the level of effort, the last iteration and the violations of that iteration. The state with the fewest violations is kept. A higher `effort` runs more rows; a lower one stops sooner. Severity: note.",
+    },
+    CodeInfo {
+        code: LAYERS_CUT,
+        summary: "the layer detail of the routing rows shows the lowest layers",
+        explanation: "The loop rows of global and detailed routing carry one bar per routing layer (the use of its tracks in global routing, its wire length in detailed routing), and a row has room for 12 of them. The design has more routing layers, so the bars show the lowest 12. The message gives the layer count. The rows and the routes are not changed. Severity: note.",
     },
     CodeInfo {
         code: LAYER_NO_R,

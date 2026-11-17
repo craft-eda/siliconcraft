@@ -57,13 +57,13 @@ fn knob(c: &mut Ctx, k: &str, v: KnobValue) {
 }
 
 /// The design read, uniquified, with the threads set.
-fn start(dir: &Path, threads: i64) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
+pub(super) fn start(dir: &Path, threads: i64) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
     let (reg, mut c) = setup_with(dir, &design(400), 50, SDC);
     knob(&mut c, "run.threads", KnobValue::Int(threads));
     (reg, c)
 }
 
-fn place(reg: &sc_app::Registry, c: &mut Ctx) {
+pub(super) fn place(reg: &sc_app::Registry, c: &mut Ctx) {
     call(
         reg,
         c,
@@ -93,7 +93,7 @@ fn text(d: &Design) -> std::collections::BTreeMap<String, Vec<String>> {
     )
 }
 
-fn inst(d: &Design, name: &str) -> InstId {
+pub(super) fn inst(d: &Design, name: &str) -> InstId {
     use sc_core::names::NameLookup;
     (0..d.insts.len())
         .map(InstId::new)

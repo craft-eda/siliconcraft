@@ -44,7 +44,7 @@ fn lib_layers() -> Vec<Layer> {
     ]
 }
 
-fn tech(f: impl FnOnce(&mut [LayerRules])) -> Tech {
+pub(crate) fn tech(f: impl FnOnce(&mut [LayerRules])) -> Tech {
     let mut rules = vec![LayerRules::default(); 5];
     f(&mut rules);
     Tech::new(&lib_layers(), &rules, 1000, 1).0
@@ -67,7 +67,7 @@ fn via(name: &str, bottom: u16, cut: u16, top: u16) -> AccessVia {
 }
 
 /// A die of `side` GCells of 2000 DBU with tracks every 200, from 100.
-fn input(side: i32, nets: Vec<DetailedNet>) -> DetailedInput {
+pub(crate) fn input(side: i32, nets: Vec<DetailedNet>) -> DetailedInput {
     let bounds: Vec<i32> = (0..=side).map(|k| k * 2000).collect();
     let tracks: Vec<i32> = (0..side * 10).map(|k| 100 + k * 200).collect();
     let layer = |lib: u16, horizontal| DetailedLayer {
@@ -108,7 +108,7 @@ fn options() -> DetailedOptions {
     }
 }
 
-fn term(x: i32, y: i32, layer: u8) -> Terminal {
+pub(crate) fn term(x: i32, y: i32, layer: u8) -> Terminal {
     Terminal {
         at: Point { x, y },
         layer,
@@ -116,7 +116,7 @@ fn term(x: i32, y: i32, layer: u8) -> Terminal {
     }
 }
 
-fn net(id: u32, terminals: Vec<Terminal>) -> DetailedNet {
+pub(crate) fn net(id: u32, terminals: Vec<Terminal>) -> DetailedNet {
     DetailedNet {
         id,
         terminals,
@@ -126,12 +126,20 @@ fn net(id: u32, terminals: Vec<Terminal>) -> DetailedNet {
     }
 }
 
-fn store_of(t: Tech, fixed: Vec<Shape>) -> Store {
+pub(crate) fn store_of(t: Tech, fixed: Vec<Shape>) -> Store {
     Store::build(t, fixed, Scope::Routed).unwrap()
 }
 
 fn pass(i: &DetailedInput, e: &Store, o: &DetailedOptions) -> DetailedResult {
-    route(i, e.clone(), o, &Job::default(), &Live::none()).unwrap()
+    route(
+        i,
+        e.clone(),
+        o,
+        &Job::default(),
+        &Live::none(),
+        &crate::common::units(3),
+    )
+    .unwrap()
 }
 
 /// The shapes of a result.
@@ -176,12 +184,12 @@ fn shapes_of(i: &DetailedInput, r: &DetailedResult) -> Vec<Shape> {
     out
 }
 
-fn rules_of(t: &Tech, i: &DetailedInput, r: &DetailedResult) -> Vec<(Rule, u16, Rect)> {
+pub(crate) fn rules_of(t: &Tech, i: &DetailedInput, r: &DetailedResult) -> Vec<(Rule, u16, Rect)> {
     rules_with(t, i, r, Vec::new())
 }
 
 /// The violations of a result over the fixed shapes `fixed`, by an engine of its own.
-fn rules_with(
+pub(crate) fn rules_with(
     t: &Tech,
     i: &DetailedInput,
     r: &DetailedResult,
@@ -636,7 +644,15 @@ fn a_pair_of_layers_without_a_via_is_an_error_that_names_them() {
     let mut i = input(1, vec![net(7, vec![term(100, 500, 0), term(900, 1500, 1)])]);
     i.vias.retain(|v| v.name != "v23");
     let e = store_of(tech(|_| {}), Vec::new());
-    let err = route(&i, e.clone(), &options(), &Job::default(), &Live::none()).unwrap_err();
+    let err = route(
+        &i,
+        e.clone(),
+        &options(),
+        &Job::default(),
+        &Live::none(),
+        &crate::common::units(3),
+    )
+    .unwrap_err();
     assert_eq!(err.code().as_str(), "RTE0020");
     assert!(err.message.contains("layers 2 and 4"), "{}", err.message);
 }
@@ -646,14 +662,22 @@ fn neighbouring_layers_in_one_direction_are_an_error_that_names_them() {
     let mut i = input(1, Vec::new());
     i.layers[1].horizontal = true;
     let e = store_of(tech(|_| {}), Vec::new());
-    let err = route(&i, e.clone(), &options(), &Job::default(), &Live::none()).unwrap_err();
+    let err = route(
+        &i,
+        e.clone(),
+        &options(),
+        &Job::default(),
+        &Live::none(),
+        &crate::common::units(3),
+    )
+    .unwrap_err();
     assert_eq!(err.code().as_str(), "RTE0021");
     assert!(err.message.contains("layers 0 and 2"), "{}", err.message);
 }
 
 /// Options whose first pass prices a short at one pitch, so that it leaves shorts, and a repair
 /// whose prices grow eightfold per iteration.
-fn cheap(iterations: u32) -> DetailedOptions {
+pub(crate) fn cheap(iterations: u32) -> DetailedOptions {
     DetailedOptions {
         short_cost: 1,
         spacing_cost: 1,
@@ -746,7 +770,7 @@ fn a_violation_no_route_can_clear_stops_the_repair_on_the_best_state() {
 }
 
 /// 120 random two-pin nets on eight layers, with a spacing rule on the first.
-fn scatter() -> (DetailedInput, Tech) {
+pub(crate) fn scatter() -> (DetailedInput, Tech) {
     let mut r = stream(5);
     let mut nets = Vec::new();
     for k in 0..120 {
@@ -909,9 +933,17 @@ fn each_iteration_is_handed_over_when_it_ends_with_the_counts_of_the_report() {
         ..cheap(8)
     };
     let mut seen: Vec<(u32, u32, u32, u64, RepairIter)> = Vec::new();
-    let r = route_with(&i, e, &o, &Job::default(), &Live::none(), &mut |d| {
-        seen.push((d.iter.iteration, d.row, d.clip_size, d.pops, d.iter.clone()));
-    })
+    let r = route_with(
+        &i,
+        e,
+        &o,
+        &Job::default(),
+        &Live::none(),
+        &crate::common::units(3),
+        &mut |d| {
+            seen.push((d.iter.iteration, d.row, d.clip_size, d.pops, d.iter.clone()));
+        },
+    )
     .unwrap();
     let rep = &r.repair;
     assert!(rep.iterations.len() > 2, "{rep:?}");

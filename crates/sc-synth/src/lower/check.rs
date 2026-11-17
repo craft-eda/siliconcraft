@@ -26,6 +26,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
+use sc_api::live::Live;
 use sc_bit::{
     BInstId, BModuleId, BPortId, BitPortDir, CellId, Lit, NodeKind, SeqInfo, SetReset, TriId,
 };
@@ -124,6 +125,21 @@ pub fn self_check_with(
     seed: u64,
     progress: &dyn Fn(u64, u64),
 ) -> Result<Vec<Diagnostic>, Diagnostic> {
+    self_check_live(word, lowered, sim_words, seed, progress, &Live::none())
+}
+
+/// [`self_check_with`] that opens a unit of `live` named after the module while it is checked.
+///
+/// # Errors
+/// As [`self_check`].
+pub fn self_check_live(
+    word: &WordIr,
+    lowered: &Lowered,
+    sim_words: u32,
+    seed: u64,
+    progress: &dyn Fn(u64, u64),
+    live: &Live,
+) -> Result<Vec<Diagnostic>, Diagnostic> {
     let _top = tracing::info_span!("self_check", sim_words).entered();
     let mut by_module: BTreeMap<u32, Vec<OpId>> = BTreeMap::new();
     for i in 0..word.op_count() {
@@ -143,6 +159,7 @@ pub fn self_check_with(
             break;
         }
         let ops = by_module.get(&wm.raw()).map_or(&[][..], Vec::as_slice);
+        let _unit = live.unit(word.module_name(wm));
         let _m = tracing::info_span!(
             "check_module",
             module = word.module_name(wm),

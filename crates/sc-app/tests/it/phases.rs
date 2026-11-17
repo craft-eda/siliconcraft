@@ -369,7 +369,7 @@ fn detailed_route_records_its_phases() {
             "route.detailed",
             meta.phases,
             meta.optional_phases,
-            &[],
+            meta.progress,
         )
     };
     ctx.env.live = live();

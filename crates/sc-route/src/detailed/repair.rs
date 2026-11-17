@@ -90,6 +90,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
+use sc_api::live::Live;
+use sc_api::progress::route_detailed_iter;
 use sc_core::geom::{Point, Rect};
 use sc_db::library::LayerKind;
 use sc_drc::partition::{Partition, windows as check_tiles};
@@ -109,6 +111,7 @@ use super::window::{
 };
 use super::{DetailedInput, DetailedOptions, RoutedNet, RoutedVia, RoutedWire, Terminal};
 use crate::access::Phased;
+use crate::rows::{RowEnd, RowUnits, Track, classes};
 
 /// The cost units of one cost of the table: the price of a track pitch of detour.
 const UNIT: u64 = 16;
@@ -222,6 +225,9 @@ pub struct RepairReport {
     pub search: Counters,
     /// The resident set and its peak in KiB at the phase boundaries.
     pub rss: Vec<(&'static str, u64, u64)>,
+    /// The last row sent and the stop, for the command to end the loop with the figures of
+    /// the stored routes ([`crate::rows::RowEnd::finish`]); none when no row was sent.
+    pub row_end: Option<RowEnd>,
 }
 
 /// A net's routed metal with the shape of each piece in the engine: a wire's shape, a via's
@@ -3619,8 +3625,53 @@ fn ripped_of(
         .collect()
 }
 
+/// The wire length of the routes in DBU by layer, kept with the store.
+struct WireBy(Vec<u64>);
+
+impl WireBy {
+    fn add(&mut self, w: &RoutedWire) {
+        self.0[usize::from(w.layer)] += wire_len(w);
+    }
+
+    fn sub(&mut self, w: &RoutedWire) {
+        self.0[usize::from(w.layer)] -= wire_len(w);
+    }
+
+    fn total(&self) -> u64 {
+        self.0.iter().sum()
+    }
+}
+
+/// The row of an iteration and the layer detail, from the counts it has.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "counts and lengths for reporting"
+)]
+fn send_row(
+    (live, units, track): (&Live, &RowUnits, &Track),
+    limit: u32,
+    it: &RepairIter,
+    wire: &[u64],
+) {
+    let kind = route_detailed_iter();
+    let c = classes(&it.rules);
+    let mut v = vec![it.ripped as f64, it.violations as f64];
+    v.extend(c.iter().map(|&n| n as f64));
+    v.push(units.um(it.wire_dbu as f64));
+    v.push(it.vias as f64);
+    track.row(live, kind, (it.iteration, limit), &v);
+    let labels = units.labels(wire.len());
+    let by: Vec<f64> = wire[..labels.len()]
+        .iter()
+        .map(|&d| units.um(d as f64))
+        .collect();
+    live.detail(kind, it.iteration, Some(&labels), &by);
+}
+
 /// The state the repair works on.
 pub(super) struct Repair<'a> {
+    pub live: &'a Live,
+    pub rows: &'a RowUnits,
     pub kit: &'a Kit<'a>,
     /// The input after the windows: the terminals at the points the first pass chose.
     pub input: &'a DetailedInput,
@@ -3647,6 +3698,32 @@ impl Repair<'_> {
         phases: &Phased,
         on_iter: &mut dyn FnMut(&IterDone<'_>),
     ) -> Result<Repaired, Diagnostic> {
+        let track = Track::default();
+        let r = self.run_rows(tech, fixed, routes, job, phases, &track, on_iter);
+        if r.is_err() {
+            track.stop(self.live, route_detailed_iter(), "failed");
+        }
+        r
+    }
+
+    /// [`Self::run`] with the rows of `track`: the first pass is iteration 0, each iteration
+    /// sends its row and the wire by layer from the totals the store keeps, and the way out of
+    /// the loop is the stop. Rows go out from the loop on one thread, in iteration order; the
+    /// per-layer totals cost one add per wire that changes.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the inputs of the repair and its two outputs, the rows and the callback"
+    )]
+    fn run_rows(
+        &self,
+        tech: &Arc<Tech>,
+        fixed: Vec<Shape>,
+        routes: Vec<RoutedNet>,
+        job: &Job,
+        phases: &Phased,
+        track: &Track,
+        on_iter: &mut dyn FnMut(&IterDone<'_>),
+    ) -> Result<Repaired, Diagnostic> {
         let (kit, input, o) = (self.kit, self.input, self.options);
         let on = o.access_points && o.repair_access;
         // The terminals of the nets whose pins moved, now and in the best state.
@@ -3656,14 +3733,14 @@ impl Repair<'_> {
         // The engine of the fixed shapes and the routes.
         let mut shapes: Vec<Shape> = fixed;
         let mut store: Vec<NetGeom> = Vec::with_capacity(routes.len());
-        let (mut wire_dbu, mut n_vias) = (0u64, 0u64);
+        let (mut wire_dbu, mut n_vias) = (WireBy(vec![0; input.layers.len()]), 0u64);
         for (k, r) in routes.iter().enumerate() {
             let id = input.nets[k].id;
             let mut g = NetGeom::default();
             for w in &r.wires {
                 g.wires.push((*w, shapes.len() as u32));
                 shapes.push(wire_shape(kit, w, id));
-                wire_dbu += wire_len(w);
+                wire_dbu.add(w);
             }
             for v in &r.vias {
                 g.vias.push((*v, shapes.len() as u32));
@@ -3716,7 +3793,9 @@ impl Repair<'_> {
         let mut cur = Violations::new(&by_tile);
         report
             .iterations
-            .push(count(cur.per_rule, 0, wire_dbu, n_vias));
+            .push(count(cur.per_rule, 0, wire_dbu.total(), n_vias));
+        let env = (self.live, self.rows, track);
+        send_row(env, o.iterations, &report.iterations[0], &wire_dbu.0);
         on_iter(&IterDone {
             iter: &report.iterations[0],
             row: 0,
@@ -4097,7 +4176,7 @@ impl Repair<'_> {
                         let g = &mut store[net as usize];
                         for w in wires {
                             if let Some(s) = it.next() {
-                                wire_dbu += wire_len(&w);
+                                wire_dbu.add(&w);
                                 g.wires.push((w, s));
                             }
                         }
@@ -4153,7 +4232,7 @@ impl Repair<'_> {
             }
             changed.sort_unstable();
             changed.dedup();
-            let mut it = count(cur.per_rule, k, wire_dbu, n_vias);
+            let mut it = count(cur.per_rule, k, wire_dbu.total(), n_vias);
             it.mode = stat.mode;
             it.flow = stat.flow;
             if small {
@@ -4169,6 +4248,7 @@ impl Repair<'_> {
             it.most_tries = stat.most_tries;
             it.moved = stat.moved;
             let total = it.violations;
+            send_row(env, o.iterations, &it, &wire_dbu.0);
             report.iterations.push(it);
             report.pops.push(pops_it);
             report.busy_ns.push(busy_it);
@@ -4201,6 +4281,15 @@ impl Repair<'_> {
             }
         }
         report.best = best.1;
+        // The state kept is not that of the last row: one more row of its figures at the
+        // iteration of the last row, then the stop.
+        // The command sends the stop after it has stored and counted the routes.
+        report.row_end = track.last().map(|iter| RowEnd {
+            iter,
+            limit: o.iterations,
+            last: track.values(),
+            stop: report.stop.name(),
+        });
         let (rss, hwm) = super::counters::resident_kib();
         report.rss.push(("repair_end", rss, hwm));
         Ok((best_routes, best_terms, report))
@@ -4436,7 +4525,7 @@ fn rip_edit(
     input: &DetailedInput,
     engine: &mut Engine,
     store: &mut [NetGeom],
-    (wire_dbu, n_vias): (&mut u64, &mut u64),
+    (wire_dbu, n_vias): (&mut WireBy, &mut u64),
     (changed, dirty): (&mut Vec<u32>, &mut Vec<Rect>),
     plans: &mut [Vec<RipPlan>],
     rects: &[Rect],
@@ -4465,7 +4554,7 @@ fn rip_edit(
             let g = &mut store[p.net as usize];
             remove.extend_from_slice(&p.remove_wires);
             take_ids(&mut g.wires, &p.remove_wires, |w| {
-                *wire_dbu -= wire_len(&w.0);
+                wire_dbu.sub(&w.0);
             });
             take_ids(&mut g.vias, &p.remove_vias, |v| {
                 *n_vias -= 1;
@@ -4500,7 +4589,7 @@ fn rip_edit(
             for w in &p.keep {
                 if let Some(s) = it.next() {
                     g.wires.push((*w, s));
-                    *wire_dbu += wire_len(w);
+                    wire_dbu.add(w);
                 }
             }
         }

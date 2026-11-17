@@ -102,6 +102,24 @@ fn duplicated() -> BitIr {
     ir
 }
 
+/// Three modules, each as `duplicated`: three jobs.
+fn three_modules() -> BitIr {
+    let mut ir = BitIr::new();
+    for name in ["alu", "fetch", "lsu"] {
+        let m = ir.add_module(name);
+        let a = ir.add_input(m, "a", 0).unwrap();
+        let b = ir.add_input(m, "b", 0).unwrap();
+        let c = ir.add_input(m, "c", 0).unwrap();
+        let x1 = ir.and(m, a, b, None).unwrap();
+        let x2 = ir.and(m, a, b, None).unwrap();
+        let y1 = ir.and(m, x1, c, None).unwrap();
+        let y2 = ir.and(m, x2, c, None).unwrap();
+        ir.add_output(m, "o0", 0, y1).unwrap();
+        ir.add_output(m, "o1", 0, y2).unwrap();
+    }
+    ir
+}
+
 fn gates(ir: &BitIr, m: BModuleId) -> usize {
     ir.nodes_of(m)
         .into_iter()
@@ -381,6 +399,54 @@ fn params_reject_unknown_fields() {
     );
 }
 
+#[test]
+fn logic_opt_running_jobs_are_named() {
+    use sc_app::stream::{SpanKind, StreamEvent};
+    let reg = registry();
+    let r = rig("strash");
+    let mut c = ctx(&reg, true, Some(three_modules()), Some(&r));
+    let log = Arc::new(crate::common::StreamLog::default());
+    c.env.live = crate::common::live_to(&reg, "opt", "synth.logic_opt", &log);
+    assert_eq!(call(&reg, &mut c).unwrap()["jobs"], 3);
+    let events = log.events();
+    let optimise = events
+        .iter()
+        .find_map(|e| match e {
+            StreamEvent::Open {
+                id,
+                span: SpanKind::Phase { name, .. },
+                ..
+            } if name == "optimise" => Some(*id),
+            _ => None,
+        })
+        .unwrap();
+    let mut opened: Vec<(u64, String)> = Vec::new();
+    for e in &events {
+        if let StreamEvent::Open {
+            id,
+            parent,
+            span: SpanKind::Unit { key },
+            ..
+        } = e
+        {
+            assert_eq!(*parent, Some(optimise), "unit {key}");
+            opened.push((*id, key.clone()));
+        }
+    }
+    let mut keys: Vec<&str> = opened.iter().map(|(_, k)| k.as_str()).collect();
+    keys.sort_unstable();
+    // The name of a job, as its diagnostics give it: the module and the part.
+    assert_eq!(keys, ["alu/rest", "fetch/rest", "lsu/rest"]);
+    // Every unit closes.
+    for (id, key) in &opened {
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, StreamEvent::Close { id: i, .. } if i == id)),
+            "unit {key} did not close"
+        );
+    }
+}
 #[test]
 fn the_window_planner_follows_the_hierarchy_mode() {
     // `hier.mode` is `flat` by default: the planner runs although `logic_opt.windows` is off.

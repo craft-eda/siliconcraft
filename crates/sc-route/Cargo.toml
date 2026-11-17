@@ -24,6 +24,9 @@ sc-sat = { path = "../sc-sat" }
 sc-steiner = { path = "../sc-steiner" }
 serde = { version = "1.0.229", features = ["derive"] }
 
+[dev-dependencies]
+sc-api = { path = "../sc-api", features = ["testing"] }
+
 [[test]]
 name = "it"
 path = "tests/it/main.rs"

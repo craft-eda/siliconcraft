@@ -9,6 +9,14 @@ use sc_route::cost::LogisticCost;
 use sc_route::grid::RouteGrid;
 use sc_route::pattern::{DpCtx, NetTree};
 
+/// The units of the loop rows: 1000 DBU per um and the layers `L0`, `L1`, ... (`n` of them).
+pub fn units(n: usize) -> sc_route::RowUnits {
+    sc_route::RowUnits {
+        dbu_per_um: 1000,
+        layers: (0..n).map(|i| format!("L{i}")).collect(),
+    }
+}
+
 pub fn pt(x: i32, y: i32) -> Point {
     Point { x, y }
 }

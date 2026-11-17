@@ -238,6 +238,7 @@ fn generate(root: &Path, cli: &Command) -> Result<()> {
         ("flow-file.md", flow_page()),
         ("config-files.md", config_page()),
         ("events.md", events_page()),
+        ("event-kinds.md", event_kinds_page()),
         ("metrics.md", metrics_page()),
         ("design-fields.md", design_fields_page()),
         ("sarif.md", sarif_page()),
@@ -1035,12 +1036,15 @@ Knob values follow the precedence rule in the knob reference.\n\n",
 fn events_page() -> String {
     let mut out = header("Events", "sc_api::event::Event");
     out.push_str(
-        "`events.jsonl` has one JSON object per line: a step start, a diagnostic or a step end. \
-It has no wall-clock time, progress or host data. The `kind` field of each line is the tag \
-that names the variant: `step_begin`, `diagnostic` or `step_end`.\n\n\
+        "`events.jsonl` has one JSON object per line: a step start, a diagnostic, a loop row or stop, \
+or a step end. It has no wall-clock time, progress or host data. The `kind` field of each \
+line is the tag that names the variant: `step_begin`, `diagnostic`, `row`, `stop` or \
+`step_end`. The kind of the loop of a `row` or `stop` is the field `row_kind`; the kinds and \
+their fields are on the [event kinds](/reference/event-kinds/) page.\n\n\
 ## Order\n\n\
 Events are ordered by step index, task key and sequence number. The order does not depend on \
-the thread count.\n\n\
+the thread count. The rows and stops of a step come after its diagnostics, grouped by loop \
+and sorted by iteration.\n\n\
 ## Run-start notes\n\n\
 A run can write notes before its first step. They belong to no step, so their `step` is the \
 empty string `\"\"`, and they are the first lines of the file. They are `APP0502` (an input run \
@@ -1049,6 +1053,156 @@ policy (`diag.policy`) applies to them like to any other diagnostic.\n\n",
     );
     let schema = schemars::schema_for!(sc_api::event::Event);
     render_schema(&mut out, "Event", schema.as_value());
+    out
+}
+
+/// The rows of the final table of a kind, in words.
+fn cadence_text(c: &sc_api::progress::Cadence) -> String {
+    let every = match c.every {
+        0 => "no fixed cadence".to_owned(),
+        1 => "every iteration".to_owned(),
+        n => format!("every {n} iterations"),
+    };
+    match c.headline_change {
+        Some(change) => format!("{every} and a row where the headline moves by {change}"),
+        None => every,
+    }
+}
+
+/// The loop row kinds: one section per entry of `sc_api::progress::KINDS`, with its fields,
+/// stops, cadence and detail.
+#[allow(clippy::too_many_lines, reason = "one page, one section per kind")]
+fn event_kinds_page() -> String {
+    use sc_api::progress::{Change, Detail, Good, StopClass};
+    let mut out = header("Event kinds", "sc_api::progress::KINDS");
+    out.push_str(
+        "A loop that runs many iterations sends one row per iteration and one stop when it ends. \
+The kind of the loop says what a row holds: one value per field, in the order of the table. \
+The rows and stops go into `events.jsonl` as the `row` and `stop` events (the kind is the \
+field `row_kind`) and into `stream.jsonl`. The terminal view draws the table, the chart and the \
+detail of a kind from this schema.\n\n",
+    );
+    for k in sc_api::progress::KINDS {
+        let _ = writeln!(out, "## `{}`\n", k.name);
+        let headline = k
+            .headline
+            .iter()
+            .map(|h| format!("`{h}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(out, "Headline: {headline}.\n");
+        let _ = writeln!(
+            out,
+            "Final table: {}, with the first and the last row.\n",
+            cadence_text(&k.cadence)
+        );
+        if let Some((name, value)) = k.target {
+            let _ = writeln!(
+                out,
+                "Target: `{name}`, {value} unless a row carries the value of its run.\n"
+            );
+        }
+        out.push_str(
+            "| Field | Label | Stored unit | Shown unit | Scale | Good | Bad | Decimals | Change | Group | Final table |\n\
+|---|---|---|---|---|---|---|---|---|---|---|\n",
+        );
+        for f in k.fields {
+            let good = match f.good {
+                Good::Up => "up",
+                Good::Down => "down",
+                Good::Neutral => "none",
+            };
+            let bad = match (f.bad_if_below, f.bad_if_above) {
+                (Some(b), Some(a)) => format!("below {b}, above {a}"),
+                (Some(b), None) => format!("below {b}"),
+                (None, Some(a)) => format!("above {a}"),
+                (None, None) => String::new(),
+            };
+            let change = match f.change {
+                Change::Absolute => "before and after",
+                Change::Relative => "percent",
+            };
+            let decimals = if f.sci {
+                format!("{} (scientific)", f.decimals)
+            } else {
+                f.decimals.to_string()
+            };
+            let _ = writeln!(
+                out,
+                "| `{}` | {} | {} | {} | {} | {good} | {} | {decimals} | {change} | {} | {} |",
+                f.name,
+                escape(f.label),
+                escape(f.unit),
+                escape(f.shown_unit),
+                f.scale,
+                escape(&bad),
+                f.group.unwrap_or(""),
+                if f.final_table { "yes" } else { "no" }
+            );
+        }
+        out.push_str("\n| Stop | Class | Text |\n|---|---|---|\n");
+        for s in k.stops {
+            let class = match s.class {
+                StopClass::Reached => "reached",
+                StopClass::GaveUp => "gave up",
+                StopClass::Failed => "failed",
+            };
+            let _ = writeln!(out, "| `{}` | {class} | {} |", s.code, escape(s.text));
+        }
+        out.push('\n');
+        match k.detail {
+            Detail::None => {}
+            Detail::Histogram { labels, .. } => {
+                let (title, subtitle, legend) = k.detail.text();
+                let _ = writeln!(
+                    out,
+                    "Detail: a histogram, `{title}`{}{}. Bins: {}.\n",
+                    if subtitle.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({})", escape(subtitle))
+                    },
+                    if legend.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", legend \"{}\"", escape(legend))
+                    },
+                    labels
+                        .iter()
+                        .map(|l| format!("`{l}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
+            Detail::Bars { labels, .. } => {
+                let (title, subtitle, legend) = k.detail.text();
+                let _ = writeln!(
+                    out,
+                    "Detail: bars, `{title}`{}{}. {}\n",
+                    if subtitle.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({})", escape(subtitle))
+                    },
+                    if legend.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", legend \"{}\"", escape(legend))
+                    },
+                    labels.map_or_else(
+                        || "The labels come with each detail event.".to_owned(),
+                        |l| format!(
+                            "Bars: {}.",
+                            l.iter()
+                                .map(|x| format!("`{x}`"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    )
+                );
+            }
+        }
+    }
     out
 }
 
@@ -1708,6 +1862,29 @@ mod tests {
             sc_io::coverage::parse_inventory("x\tlibrary\t6.0\tlef.y, x\tparser only\n").unwrap();
         let page = coverage_page("Demo coverage", "src", &table, &items, &[], "");
         assert!(page.contains("Entries marked parser only cite the Si2 parser grammar"));
+    }
+
+    #[test]
+    fn event_kinds_page_lists_every_kind_with_its_fields_and_stops() {
+        let page = event_kinds_page();
+        assert!(page.starts_with("---\ntitle: Event kinds\n---\n"));
+        for k in sc_api::progress::KINDS {
+            assert!(page.contains(&format!("## `{}`", k.name)), "{}", k.name);
+            for f in k.fields {
+                assert!(page.contains(&format!("| `{}` | ", f.name)), "{}", f.name);
+            }
+            for s in k.stops {
+                assert!(page.contains(&format!("| `{}` | ", s.code)), "{}", s.code);
+            }
+        }
+        assert!(page.contains("| Stop | Class | Text |"));
+        assert!(!page.contains("1th"), "an ordinal of one");
+        assert!(page.contains("Final table: every iteration"));
+        assert!(page.contains("Final table: every 100 iterations"));
+        assert!(
+            page.contains("| `overflow` | "),
+            "a target field of global placement"
+        );
     }
 
     #[test]

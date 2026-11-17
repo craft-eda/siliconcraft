@@ -29,8 +29,8 @@ use super::draw::{Motion, bold, clip_line, dim, fg};
 use super::shimmer::{blink_dot, shimmer_spans, truecolor_from};
 use super::terminal::Frame;
 use crate::loopview::{
-    Col as LvCol, LoopView, Row, Tone, columns, delta, frame_height, group_text, head_of,
-    headline_fields, shown, value_tone,
+    Col as LvCol, LoopView, Row, Tone, columns, delta, fmt_field, frame_height, group_text,
+    head_of, headline_fields, shown, target_tone, value_tone,
 };
 use crate::plain::{clean, clock_text, duration_text, fmt_fixed, fmt_value};
 use crate::view::{NamedProgress, PhaseRow, PhaseState, RunningStep, View};
@@ -115,7 +115,7 @@ impl<'a> RunView<'a> {
         let field = &lv.kind.fields[fi];
         let now = lv.newest.back()?.values.get(fi)?;
         let mut text = format!("{} {}", field.label, shown(field, *now));
-        if let Some((name, target)) = lv.kind.target
+        if let Some((name, target)) = lv.target()
             && name == field.name
         {
             let _ = write!(text, " \u{2192} {}", shown(field, target));
@@ -275,9 +275,10 @@ fn ratio(done: u64, total: u64) -> f64 {
     }
 }
 
-/// The text of the target of a loop: `stops at overflow 0.10`.
-fn stop_text(kind: &Kind) -> Option<String> {
-    let (name, value) = kind.target?;
+/// The text of the target of a loop, with the value of its run: `stops at overflow 0.10`.
+fn stop_text(lv: &LoopView) -> Option<String> {
+    let kind = lv.kind;
+    let (name, value) = lv.target()?;
     Some(match kind.fields.iter().find(|f| f.name == name) {
         Some(f) => format!("stops at {} {}", f.label, shown(f, value)),
         None => format!("stops at {name} {}", fmt_value(value)),
@@ -292,7 +293,7 @@ fn iter_spans(lv: &LoopView, with_stop: bool) -> Vec<Span<'static>> {
     if let Some(l) = lv.limit {
         let _ = write!(rest, " of \u{2264} {}", fmt_fixed(f64::from(l), 0));
     }
-    if with_stop && let Some(t) = stop_text(lv.kind) {
+    if with_stop && let Some(t) = stop_text(lv) {
         rest.push_str(if rest.is_empty() { " " } else { DOT });
         rest.push_str(&t);
     }
@@ -687,10 +688,7 @@ fn cell_of(field: &Field, v: f64, prev: Option<f64>) -> CellText {
             let (arrow, t) = delta(field, p, v);
             (arrow != ' ').then(|| {
                 (
-                    format!(
-                        "{arrow}{}",
-                        fmt_fixed((v - p).abs() * field.scale, usize::from(field.decimals))
-                    ),
+                    format!("{arrow}{}", fmt_field(field, (v - p).abs() * field.scale)),
                     t,
                 )
             })
@@ -757,8 +755,8 @@ fn table_widget(lv: &LoopView, picks: &[Pick<'_>], width: u16) -> Table<'static>
         .iter()
         .map(|p| match p {
             Pick::Dots => None,
-            Pick::First(r) => Some(cells_of(kind, r, None, false)),
-            Pick::Row { row, prev, .. } => Some(cells_of(kind, row, *prev, true)),
+            Pick::First(r) => Some(cells_of(kind, lv.target(), r, None, false)),
+            Pick::Row { row, prev, .. } => Some(cells_of(kind, lv.target(), row, *prev, true)),
         })
         .collect();
     let sources: Vec<Option<&Row>> = picks
@@ -837,7 +835,15 @@ fn table_widget(lv: &LoopView, picks: &[Pick<'_>], width: u16) -> Table<'static>
     Table::new(rows, widths).header(header).column_spacing(2)
 }
 
-fn cells_of(kind: &Kind, row: &Row, prev: Option<&Row>, deltas: bool) -> Vec<CellText> {
+/// The cells of a row. A field that is the target of the loop is bad on the wrong side of the
+/// target of this run (above it when smaller is better, below it when larger is), else good.
+fn cells_of(
+    kind: &Kind,
+    target: Option<(&'static str, f64)>,
+    row: &Row,
+    prev: Option<&Row>,
+    deltas: bool,
+) -> Vec<CellText> {
     kind.fields
         .iter()
         .enumerate()
@@ -846,7 +852,11 @@ fn cells_of(kind: &Kind, row: &Row, prev: Option<&Row>, deltas: bool) -> Vec<Cel
             let p = prev
                 .filter(|_| deltas)
                 .and_then(|p| p.values.get(i).copied());
-            cell_of(f, v, p)
+            let mut cell = cell_of(f, v, p);
+            if let Some(tone) = target_tone(f, target, v) {
+                cell.tone = tone;
+            }
+            cell
         })
         .collect()
 }
@@ -1003,8 +1013,8 @@ fn draw_chart(f: &mut Frame, area: Rect, lv: &LoopView, marker: Marker) {
     let Some(&(xe, _)) = pts.last() else {
         return;
     };
-    let target = kind
-        .target
+    let target = lv
+        .target()
         .filter(|(n, _)| *n == field.name)
         .map(|(_, v)| v * field.scale);
     let y_lo = pts
@@ -1022,8 +1032,7 @@ fn draw_chart(f: &mut Frame, area: Rect, lv: &LoopView, marker: Marker) {
     let x1 = lv.limit.map_or(xe, f64::from).max(xe);
     let (x0, x1) = bounds(x0, x1);
 
-    let dec = usize::from(field.decimals);
-    let label = |v: f64| fmt_fixed(v, dec);
+    let label = |v: f64| fmt_field(field, v);
     let (hi_t, lo_t) = (label(y_hi), label(y_lo));
     let target_t = target.map(label);
     let lw = [Some(&hi_t), Some(&lo_t), target_t.as_ref()]
@@ -1137,7 +1146,7 @@ fn draw_axes(buf: &mut Buffer, a: &Axes<'_>) {
     let (xe, ye) = a.pts.last().copied().unwrap_or((x0, y_lo));
     let ex = g.x + plot_col(xe, x0, x1, g.width);
     let ey = row_y(plot_row(ye, y_lo, y_hi, g.height));
-    let now = fmt_fixed(ye, usize::from(a.field.decimals));
+    let now = fmt_field(a.field, ye);
     let tx = right.saturating_sub(u(TARGET_LABEL.len()) + 1);
     let clear_of_target = target_row != Some(ey) || ex + 1 + u(cells(&now)) < tx;
     if clear_of_target {
@@ -1669,6 +1678,7 @@ mod tests {
             change: Change::Absolute,
             group: None,
             final_table: true,
+            sci: false,
         }
     }
 
@@ -1888,6 +1898,7 @@ mod tests {
                 kind: kind.into(),
                 iter,
                 limit: Some(limit),
+                target: None,
                 values: values.to_vec(),
                 depth: 0,
             },
@@ -2006,6 +2017,7 @@ mod tests {
                     kind: "test.moved".into(),
                     iter,
                     limit: Some(50),
+                    target: None,
                     values: values.to_vec(),
                     depth: 0,
                 },
@@ -2695,6 +2707,89 @@ mod tests {
         phase(&mut plain, "analyse", true, 0);
         let run = RunView::of(&plain).unwrap();
         assert_eq!(frame_rows(&run, 150, 60), 8);
+    }
+
+    /// The repair loop with rows that carry the target of their run, -0.020 in place of the
+    /// 0.000 of the kind.
+    fn repairing_to(goal: f64) -> View {
+        let mut v = base();
+        phase(&mut v, "resize & buffer", true, 4_100);
+        for (i, w) in WNS.iter().enumerate() {
+            let it = u32::try_from(i).unwrap() + 1;
+            let n = f64::from(it);
+            v.live(
+                &StreamEvent::Row {
+                    step: "repair".into(),
+                    kind: "test.repair".into(),
+                    iter: it,
+                    limit: Some(50),
+                    target: Some(goal),
+                    values: vec![
+                        412.0 / n.sqrt(),
+                        *w,
+                        w * 180.0,
+                        1204.0 / n.powi(2).max(1.0) + 49.0,
+                        1_912_004.0 + n * 700.0,
+                    ],
+                    depth: 0,
+                },
+                1_000,
+            );
+        }
+        v
+    }
+
+    #[test]
+    fn the_target_of_the_run_is_in_the_status_the_gauge_and_the_chart() {
+        // The row carries the target in the stored unit of the field (ns here).
+        let v = repairing_to(-0.02);
+        assert_eq!(
+            RunView::of(&v).unwrap().headline().as_deref(),
+            Some("WNS \u{2212}0.036 \u{2192} \u{2212}0.020")
+        );
+        let buf = drawn(&v, 150, 45, Marker::Braille);
+        let t = text(&buf);
+        assert!(
+            t.contains("iter 11 of \u{2264} 50 \u{b7} stops at WNS \u{2212}0.020"),
+            "{t}"
+        );
+        assert!(
+            t.contains("\u{2212}0.020\u{253c}\u{2504}\u{2504}"),
+            "the dashed line is at the target of the run\n{t}"
+        );
+        assert!(!t.contains("0.000\u{253c}"), "{t}");
+        // The same rows with no target read the kind's: 0.000.
+        let t = text(&drawn(&repairing(), 150, 45, Marker::Braille));
+        assert!(t.contains("stops at WNS 0.000"), "{t}");
+    }
+
+    #[test]
+    fn a_value_past_the_target_of_the_run_is_bad_in_the_table() {
+        let mut v = base();
+        phase(&mut v, "resize & buffer", true, 4_100);
+        // `test.repair` has a target on WNS, which is good when it is up: a value below the
+        // target of the run is bad.
+        for (it, w) in [(1_u32, -30.0), (2, -10.0)] {
+            v.live(
+                &StreamEvent::Row {
+                    step: "repair".into(),
+                    kind: "test.repair".into(),
+                    iter: it,
+                    limit: Some(50),
+                    target: Some(-20.0),
+                    values: vec![1.0, w, 0.0, 1.0, 1.0],
+                    depth: 0,
+                },
+                1_000,
+            );
+        }
+        let run = RunView::of(&v).unwrap();
+        let lv = run.frame().unwrap();
+        let k = lv.kind;
+        let cells = cells_of(k, lv.target(), &lv.newest[0], None, false);
+        assert_eq!(cells[1].tone, Tone::Bad, "-30 is below the target -20");
+        let cells = cells_of(k, lv.target(), &lv.newest[1], None, false);
+        assert_eq!(cells[1].tone, Tone::Good, "-10 is above it");
     }
 
     #[test]

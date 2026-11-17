@@ -38,6 +38,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
 
 use sc_api::diag::Diagnostic;
+use sc_api::live::Live;
 use sc_bit::{BModuleId, BitIr, Lit};
 use sc_db::LibSet;
 use sc_word::{OpId, OpKind, StrId, ValueId, WModuleId, WordIr};
@@ -199,6 +200,22 @@ pub fn lower_with(
     opts: &LowerOpts,
     progress: &dyn Fn(u64, u64),
 ) -> Result<Lowered, Vec<Diagnostic>> {
+    lower_live(word, libs, lib, opts, progress, &Live::none())
+}
+
+/// [`lower_with`] that opens a unit of `live` named after the module while it is lowered (one
+/// at a time: the modules are lowered in order).
+///
+/// # Errors
+/// As [`lower`].
+pub fn lower_live(
+    word: &WordIr,
+    libs: &LibSet,
+    lib: &MatchLib,
+    opts: &LowerOpts,
+    progress: &dyn Fn(u64, u64),
+    live: &Live,
+) -> Result<Lowered, Vec<Diagnostic>> {
     let top = tracing::info_span!(
         "lower",
         modules = tracing::field::Empty,
@@ -223,7 +240,10 @@ pub fn lower_with(
     let total = order.len() as u64;
     progress(0, total);
     for (i, m) in order.into_iter().enumerate() {
-        l.lower_module(m);
+        {
+            let _unit = live.unit(word.module_name(m));
+            l.lower_module(m);
+        }
         progress(i as u64 + 1, total);
     }
     top.record("bit_nodes", l.bit.node_count());

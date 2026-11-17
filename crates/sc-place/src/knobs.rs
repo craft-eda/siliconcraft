@@ -31,6 +31,10 @@ pub struct GlobalKnobs {
     pub init_noise: f64,
     /// The most iterations. Default 3000, `k_max` of ePlace15 Algorithm 3, p. A:24.
     pub max_iters: usize,
+    /// Whether the run sends its rows (`place.global.iter`) and its stop. Default off: only
+    /// the `place.global` command turns it on, so that a trial placement inside another step
+    /// leaves the result line of that step alone.
+    pub rows: bool,
     /// The overflow `tau` at which global placement stops, from 0 to 1. Default 0.1: ePlace15
     /// section 7, p. A:25, sets `tau_min = 10%` for all benchmarks.
     pub overflow_stop: f64,
@@ -102,6 +106,7 @@ impl Default for GlobalKnobs {
             filler_trim: 0.1,
             init_noise: 0.001,
             max_iters: 3000,
+            rows: false,
             overflow_stop: 0.1,
             overflow_bin_rows: 10,
             backtrack_eps: 0.95,
@@ -338,6 +343,7 @@ impl PlaceGlobalKnobs {
             filler_trim: self.filler_trim,
             init_noise: self.init_noise,
             max_iters: count(self.max_iters),
+            rows: false,
             overflow_stop: self.overflow_stop,
             overflow_bin_rows: count(self.overflow_bin_rows),
             backtrack_eps: self.backtrack_eps,

@@ -139,6 +139,9 @@ pub enum StreamEvent {
         iter: u32,
         /// The most iterations, if known.
         limit: Option<u32>,
+        /// The target value of this run, if the row carries one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<f64>,
         /// One value per field of the kind.
         values: Vec<f64>,
         /// The loops of the step that were open when the loop got its first row or stop (0 is
@@ -449,6 +452,7 @@ struct Fields {
     total: u64,
     iter: u64,
     limit: u64,
+    goal: f64,
     n: u64,
     seq: u64,
     iter_i: i64,
@@ -479,6 +483,8 @@ impl Visit for Fields {
         let name = f.name();
         if name == "value" {
             self.value = x;
+        } else if name == "goal" {
+            self.goal = x;
         } else if let Some(i) = name.strip_prefix('v').and_then(|i| i.parse::<usize>().ok())
             && let Some(slot) = self.v.get_mut(i)
         {
@@ -526,6 +532,11 @@ impl Fields {
 
     fn iter32(&self) -> u32 {
         u32::try_from(self.iter).unwrap_or(u32::MAX)
+    }
+
+    /// The target of a row; NaN means none.
+    fn target(&self) -> Option<f64> {
+        Some(self.goal).filter(|g| g.is_finite())
     }
 
     /// The limit of a row; 0 means none.
@@ -660,6 +671,7 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for RunLayer {
                     kind: f.kind.clone(),
                     iter: f.iter32(),
                     limit: f.limit32(),
+                    target: f.target(),
                     values: f.values(),
                     depth: 0,
                 },
@@ -689,6 +701,7 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for RunLayer {
                     step,
                     iter: f.iter32(),
                     limit: f.limit32(),
+                    target: f.target(),
                     values: f.values(),
                     kind: f.kind,
                     depth,

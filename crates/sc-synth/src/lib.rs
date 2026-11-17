@@ -27,6 +27,7 @@ pub mod lower;
 pub mod map;
 pub mod matchlib;
 pub mod narrow;
+pub mod progress;
 pub mod regcorr;
 pub mod runner;
 pub mod specialise;
@@ -52,10 +53,10 @@ pub use knobs::{
 };
 pub use logic_opt::{
     AbcExchange, JobStatus, LogicOptOpts, OptReport, PlanStats, RefusalStats, ResultCache,
-    ReuseStats, WindowSettings, jobs, logic_opt, logic_opt_cached, logic_opt_planned,
-    logic_opt_with,
+    ReuseStats, WindowSettings, jobs, logic_opt, logic_opt_cached, logic_opt_live,
+    logic_opt_planned, logic_opt_with,
 };
-pub use lower::{LowerOpts, Lowered, ValueMap, lower, lower_with};
+pub use lower::{LowerOpts, Lowered, ValueMap, lower, lower_live, lower_with};
 pub use map::{
     AreaFlowEngine, BuildCounts, CellLine, CostKind, CostModel, Cover, CoverEngine, CoverInput,
     CoverTiming, Critical, Cut, CutDump, CutMatcher, CutRank, CutTimes, Cuts, DFF_NODES, DelayRun,
@@ -77,6 +78,7 @@ pub use matchlib::{
     tie_cell, tie_output, usable,
 };
 pub use narrow::{NarrowCounts, NarrowDivisions, narrow_divisions};
+pub use progress::{CheckProgress, LiveProgress};
 pub use regcorr::base::GoldBase;
 pub use regcorr::check::{Occurrences, occurrences_of};
 pub use regcorr::{ModuleSweep, RegisterCorrespondence, SeqRefinement};

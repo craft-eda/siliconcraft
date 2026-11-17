@@ -11,7 +11,8 @@ workspace = true
 
 [features]
 command_line = ["dep:clap"]
-# `CommandMeta::with_stub_help` for the fixture commands of tests, and `live::testing::PhaseLog`.
+# `CommandMeta::with_stub_help` for the fixture commands of tests, and `live::testing::PhaseLog`
+# and `RowLog`.
 testing = ["dep:tracing-subscriber"]
 
 [dependencies]

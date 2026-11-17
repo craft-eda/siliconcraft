@@ -117,7 +117,8 @@ pub struct BufferOut {
     pub drc_before: Option<DrcCounts>,
     /// The violations on the trial placement after the trees, before the repair.
     pub drc_trees: Option<DrcCounts>,
-    /// The violations on the trial placement after the repair.
+    /// The violations on the end placement: after the repair, and after the recovery and the
+    /// legalisation when they changed the design.
     pub drc_after: Option<DrcCounts>,
     /// The repair of the violations.
     pub repair: Option<RepairOut>,
@@ -275,7 +276,7 @@ impl Command<Ctx> for RepairDesignCmd {
             "The design-rule repair of `opt.buffer` on the committed placement, as a flow runs it after global placement (remove buffers, place, repair, legalise). It needs a placed, uniquified design and constraints; the timer uses the Steiner wire model of `timing.wire = steiner` with the delay mode and wire RC of the knobs.\n\n\
             First the trees of buffers that an earlier design-rule step inserted (marked `Repair` in the database) are taken out where a net the tree drives violates a design rule (`OPT0039` for a tree that cannot be taken out, `OPT0040` for the independent check of the edit); a tree that meets the rules stays, so a second run on its own output finds nothing to take out when the first left no violation on such a net. Then the nets at `timing.hfn.threshold` terminals get trees and the violations left are repaired in rounds, as in `opt.buffer`: each new buffer is committed `Placed` at the place the tree gave it, which the legaliser makes legal afterwards.\n\n\
             Then the inserted buffers that are no longer needed are taken out again (recovery). A buffer is a candidate when the driver above it, given the buffer's loads, still meets its capacitance, transition and fanout limits by the stage estimate. Candidates are taken in passes: each pass takes, in instance order, those whose input net no other candidate of the pass drives, takes them out in one transaction and keeps the edit when for each of them no class of the net of the driver above, or of a net that a cell of the loads of that net or of the buffer drives, is above its limit by more than before (the late slews, the load and the fanout load by the timer), and the worst late slack at that driver is not below the lesser of its value before and zero; otherwise the edit is undone and tried again without the buffers that got worse, until an edit is kept or none is left. The candidates a wave leaves out (a buffer behind another candidate) are the next wave when it takes nothing out. The passes stop when one takes nothing out, so a second run takes nothing out either (`OPT0043` if an undo fails). A candidate whose driver is a port is not tried.\n\n\
-            With `legalize_changed` the buffers the command inserted and the cells it resized then go to the nearest free sites by Abacus in the scope of named cells, in one transaction: the placement uses the window scope: the cells around a changed cell may move to make room (the output `neighbours_moved` counts them) and the repeaters and gates of a live clock tree are held. When the design is not legal apart from the changed cells, the window result is not legal or the scope fails, the note `OPT0056` says so and the changed cells go to free sites with no other cell moving (they must then not overlap the other cells; the cells it places are checked, `PLC0604`). The note `OPT0044` gives the moves; the output `legalized` the count, the moves and the wirelength after it. The design rules in the output are those before this placement.\n\n\
+            With `legalize_changed` the buffers the command inserted and the cells it resized then go to the nearest free sites by Abacus in the scope of named cells, in one transaction: the placement uses the window scope: the cells around a changed cell may move to make room (the output `neighbours_moved` counts them) and the repeaters and gates of a live clock tree are held. When the design is not legal apart from the changed cells, the window result is not legal or the scope fails, the note `OPT0056` says so and the changed cells go to free sites with no other cell moving (they must then not overlap the other cells; the cells it places are checked, `PLC0604`). The note `OPT0044` gives the moves; the output `legalized` the count, the moves and the wirelength after it. The design rules in the output are those after it (one more check when the recovery or the placement changed the design).\n\n\
             `opt.buffer.topology` is not read (`OPT0042` when it is set). A failed run leaves the design as it was.",
         )
         .with_examples(const { &[Example::flow(
@@ -751,6 +752,13 @@ fn run_inner(
         let v = ok.max_fanout as f64;
         v
     });
+    // The cell area before the first edit, for the rows.
+    let rows = if ex.repair {
+        let rounds = u32::try_from(bk.rounds).unwrap_or(u32::MAX);
+        super::buffer_rows::Rows::new(rounds, super::timing_repair::design_area(&snap)?, !drc_mode)
+    } else {
+        super::buffer_rows::Rows::default()
+    };
     let mut st = RepairState {
         overlay: ov,
         timers: Timers::new(per_round, u32::try_from(hk.threshold).unwrap_or(u32::MAX)),
@@ -763,6 +771,7 @@ fn run_inner(
         commits: 0,
         place: committed,
         hier: HierState::new(per_round),
+        rows,
     };
     let cfg = TimerCfg {
         tk: &tk2,
@@ -775,7 +784,7 @@ fn run_inner(
     let marked = inserted(&snap)?;
     let mut violating = BTreeSet::new();
     if !marked.is_empty() {
-        let (rm, did, viol) = stale(
+        let (rm, did, viol, first) = stale(
             ctx,
             &snap,
             &hier0,
@@ -785,6 +794,15 @@ fn run_inner(
             &mut st,
         )?;
         commits += u32::from(did.is_some());
+        st.rows
+            .before(first.transition + first.capacitance + first.fanout);
+        if st.rows.is_on() && did.is_some() {
+            // The cells of the trees taken out change the area: one more sum.
+            match super::timing_repair::design_area(&ctx.db.snapshot()) {
+                Ok(a) => st.rows.removal(rm.trees, a),
+                Err(e) => return Err(undo_commits(ctx, commits, e)),
+            }
+        }
         out.removal = Some(rm);
         violating = viol;
         st.hier.commit = did;
@@ -825,8 +843,12 @@ fn run_inner(
     if !drc_mode {
         match trees(ctx, &snap1, &hier, &tin, &mut st, &mut out) {
             Ok(did) => commits += u32::from(did),
-            Err(e) => return Err(undo_commits(ctx, commits, e)),
+            Err(e) => {
+                st.rows.fail(&ctx.env.live);
+                return Err(undo_commits(ctx, commits, e));
+            }
         }
+        st.rows.trees_done(out.buffers, out.buffer_area_um2);
     }
     st.hier.keep(hier, snap1.epoch);
     if !ex.repair {
@@ -853,8 +875,14 @@ fn run_inner(
     // A failed run leaves the design as it was: the commits of this command are taken back.
     let rep = match repair(ctx, &rin, &mut st) {
         Ok(r) => r,
-        Err(e) => return Err(undo_commits(ctx, commits + st.commits, e)),
+        Err(e) => {
+            st.rows.fail(&ctx.env.live);
+            return Err(undo_commits(ctx, commits + st.commits, e));
+        }
     };
+    let mut rows = std::mem::take(&mut st.rows);
+    // The recovery or the placement changed the design after the last check of the rounds.
+    let mut changed = false;
     if committed && bk.recover {
         let cin = RecoverIn {
             cfg: &cfg,
@@ -864,11 +892,15 @@ fn run_inner(
         };
         match recover(ctx, &cin, &mut st) {
             Ok(r) => {
+                changed |= r.removed > 0;
                 out.recovery = Some(r);
                 // The tries the recovery undid are no redo of this command.
                 ctx.db.discard_redo();
             }
-            Err(e) => return Err(undo_commits(ctx, commits + st.commits, e)),
+            Err(e) => {
+                rows.fail(&ctx.env.live);
+                return Err(undo_commits(ctx, commits + st.commits, e));
+            }
         }
     }
     if committed && ex.legalize_changed {
@@ -876,11 +908,29 @@ fn run_inner(
         match place_changed(ctx, &st.changed, "opt.repair_design legalize_changed") {
             Ok((placed, did)) => {
                 st.commits += u32::from(did);
+                changed |= did;
                 out.legalized = Some(placed);
             }
-            Err(e) => return Err(undo_commits(ctx, commits + st.commits, e)),
+            Err(e) => {
+                rows.fail(&ctx.env.live);
+                return Err(undo_commits(ctx, commits + st.commits, e));
+            }
         }
     }
+    let all_commits = commits + st.commits;
+    // One check on the end placement when the design changed since the last one (once per
+    // command): the output, the end row and the result line show its violations.
+    let end_drc = if changed {
+        match end_check(ctx, &cfg, &mut st) {
+            Ok(c) => c,
+            Err(e) => {
+                rows.fail(&ctx.env.live);
+                return Err(undo_commits(ctx, all_commits, e));
+            }
+        }
+    } else {
+        rep.left
+    };
     if def_out.is_none()
         && let Some(o) = ex.overlay_out.take()
     {
@@ -899,21 +949,60 @@ fn run_inner(
                         ctx.env.emit(n);
                     }
                 }
-                Err(e) => return Err(undo_commits(ctx, commits, e)),
+                Err(e) => {
+                    rows.fail(&ctx.env.live);
+                    return Err(undo_commits(ctx, commits, e));
+                }
             }
         }
     }
+    // The cells the recovery took out changed the area: one more sum of the design.
+    let end_area = if out.recovery.as_ref().is_some_and(|r| r.removed > 0) {
+        match super::timing_repair::design_area(&ctx.db.snapshot()) {
+            Ok(a) => Some(a),
+            Err(e) => {
+                rows.fail(&ctx.env.live);
+                return Err(undo_commits(ctx, all_commits, e));
+            }
+        }
+    } else {
+        None
+    };
+    rows.finish(
+        &ctx.env.live,
+        rep.stop,
+        end_drc.transition + end_drc.capacitance + end_drc.fanout,
+        end_area,
+    );
     if drc_mode {
         out.drc_before = Some(rep.start);
     }
     out.drc_trees = Some(rep.start);
-    out.drc_after = Some(rep.left);
+    out.drc_after = Some(end_drc);
     out.repair = Some(rep);
     if !committed {
         out.netlist = netlist_stats(&ctx.db);
     }
     record(ctx, &out);
     Ok(out)
+}
+
+/// The design-rule counts of the design on its end placement, by the timer of the command.
+fn end_check(
+    ctx: &mut Ctx,
+    cfg: &TimerCfg<'_>,
+    st: &mut RepairState,
+) -> Result<DrcCounts, Diagnostic> {
+    let snap = ctx.db.snapshot();
+    let committed = sc_db::DesignPlacement::of(ctx.db.id(), &snap);
+    let at: &dyn sc_db::PlacementView = match &st.overlay {
+        Some(o) => o,
+        None => &committed,
+    };
+    // The notes of the timer were given with the first check of the command.
+    let (tm, _) = st.timers.get(&ctx.db, at, cfg, &ctx.env.job)?;
+    let rep = tm.drc_ready()?.design_rules(sc_timing::drc::DrcNets::All);
+    Ok(DrcCounts::of(&rep))
 }
 
 /// Takes out the inserted trees (`marked`, of the latest snapshot `snap`) with a design-rule
@@ -927,7 +1016,15 @@ fn stale(
     cfg: &TimerCfg<'_>,
     trees_only: Option<i64>,
     st: &mut RepairState,
-) -> Result<(RemovalOut, Option<Commit>, BTreeSet<sc_core::id::NetId>), Diagnostic> {
+) -> Result<
+    (
+        RemovalOut,
+        Option<Commit>,
+        BTreeSet<sc_core::id::NetId>,
+        DrcCounts,
+    ),
+    Diagnostic,
+> {
     let committed = sc_db::DesignPlacement::of(ctx.db.id(), snap);
     let at: &dyn sc_db::PlacementView = match &st.overlay {
         Some(o) => o,
@@ -938,6 +1035,7 @@ fn stale(
         ctx.env.emit(n);
     }
     let rep = tm.drc_ready()?.design_rules(sc_timing::drc::DrcNets::All);
+    let first = DrcCounts::of(&rep);
     let viol: BTreeSet<sc_core::id::NetId> = rep
         .records
         .iter()
@@ -961,7 +1059,7 @@ fn stale(
         sinks.saturating_sub(t.insts.len()) >= th
     };
     let (out, did) = remove_trees(ctx, snap, hier, marked, Some(&viol), &restored)?;
-    Ok((out, did, viol))
+    Ok((out, did, viol, first))
 }
 
 /// The inputs of the trees that stay as they are over the command.
@@ -1059,7 +1157,13 @@ fn trees(
     }
     let before = sc_timing::drc::DrcNets::All;
     let rep = tm.drc_ready()?.design_rules(before);
-    out.drc_before = Some(DrcCounts::of(&rep));
+    let first = DrcCounts::of(&rep);
+    out.drc_before = Some(first);
+    // The command's first figures, before the trees are built.
+    st.rows.start(
+        &ctx.env.live,
+        first.transition + first.capacitance + first.fanout,
+    );
     // The required times of the sinks, in mode `full`.
     let slacks = if t.bk.mode == "full" && !logical {
         tm.pin_slack_all(sc_timing::Scenario(0), sc_timing::El::Late)?
@@ -1172,6 +1276,7 @@ fn trees(
                 out.buffer_area_um2 += b.area;
             }
         }
+        st.rows.tree_net(tm.timer().design_nets(job.flat));
         touched.extend(plan.nets.iter().copied());
         touched.extend(plan.buffers.iter().map(|x| x.module));
         ctx.env.emit(Diagnostic::new(

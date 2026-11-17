@@ -27,6 +27,7 @@ use crate::lower::{LowerOpts, lower};
 use crate::map::import::{Pass, compare_netlist};
 use crate::map::units::UNIT_COST;
 use crate::matchlib::MatchLib;
+use crate::progress::CheckProgress;
 use crate::timing::{LitNets, ModuleNets};
 
 /// What the check covered.
@@ -145,7 +146,7 @@ pub fn check_golden_with(
     subject: Option<(&BitIr, &LitNets)>,
     opts: &CheckOpts,
     job: &Job,
-    progress: &(dyn Fn(u64, u64) + Sync),
+    progress: &dyn CheckProgress,
 ) -> Result<Checked, Vec<Diagnostic>> {
     check_golden_units(
         golden,
@@ -177,7 +178,7 @@ pub fn check_golden_units(
     subject: Option<(&BitIr, &LitNets)>,
     (opts, unit_cost): (&CheckOpts, u64),
     job: &Job,
-    progress: &(dyn Fn(u64, u64) + Sync),
+    progress: &dyn CheckProgress,
 ) -> Result<Checked, Vec<Diagnostic>> {
     check_golden_held(
         golden,
@@ -213,7 +214,7 @@ pub fn check_golden_held(
     subject: Option<(&BitIr, &LitNets)>,
     (opts, unit_cost, hold): (&CheckOpts, u64, Option<&HoldInputs>),
     job: &Job,
-    progress: &(dyn Fn(u64, u64) + Sync),
+    progress: &dyn CheckProgress,
 ) -> Result<Checked, Vec<Diagnostic>> {
     check_golden_hooked(
         golden,
@@ -244,7 +245,7 @@ pub fn check_golden_hooked(
     subject: Option<(&BitIr, &LitNets)>,
     args: HoldArgs<'_>,
     job: &Job,
-    progress: &(dyn Fn(u64, u64) + Sync),
+    progress: &dyn CheckProgress,
 ) -> Result<Checked, Vec<Diagnostic>> {
     check_golden_mode(
         golden,
@@ -277,7 +278,7 @@ pub fn check_golden_inlined(
     subject: Option<(&BitIr, &LitNets)>,
     (opts, unit_cost, hold): (&CheckOpts, u64, Option<&HoldInputs>),
     job: &Job,
-    progress: &(dyn Fn(u64, u64) + Sync),
+    progress: &dyn CheckProgress,
 ) -> Result<Checked, Vec<Diagnostic>> {
     check_golden_mode(
         golden,
@@ -410,7 +411,7 @@ fn check_golden_mode(
     subject: Option<(&BitIr, &LitNets)>,
     ((opts, unit_cost, hold, extra), flat): (HoldArgs<'_>, bool),
     job: &Job,
-    progress: &(dyn Fn(u64, u64) + Sync),
+    progress: &dyn CheckProgress,
 ) -> Result<Checked, Vec<Diagnostic>> {
     if flat {
         let live = (0..design.modules.len())

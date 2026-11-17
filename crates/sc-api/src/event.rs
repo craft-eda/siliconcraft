@@ -59,6 +59,10 @@ pub enum EventBody {
         iter: u32,
         /// The most iterations the loop runs, if known.
         limit: Option<u32>,
+        /// The value of the target of this run (`progress::Kind::target`), when the row carries
+        /// one; else the value of the kind holds. Left out of the JSON when none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<f64>,
         /// One value per field of the kind.
         values: Vec<f64>,
         /// How many loops of the step were open when this loop got its first row or stop
@@ -416,6 +420,7 @@ mod tests {
                 kind: "k.iter".into(),
                 iter: 3,
                 limit: Some(10),
+                target: None,
                 values: vec![1.5, -2.0],
                 depth: 1,
             },

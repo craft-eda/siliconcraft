@@ -1207,6 +1207,9 @@ pub(super) fn body(
     let mut start = None;
     let mut hold0: Vec<(usize, f64)> = Vec::new();
     let mut setup0: Vec<(usize, f64)> = Vec::new();
+    let mut rows = Rows::new(sc_api::progress::timing_repair_hold_iter(), rounds);
+    let stop_code: &'static str;
+    let mut area_run = 0.0_f64;
     let mut round = 0_u32;
     loop {
         round += 1;
@@ -1232,14 +1235,17 @@ pub(super) fn body(
             hold0 = hold_base(&violators(tr, El::Early));
             setup0 = hold_base(&violators(tr, El::Late));
             out.start = f0.out();
+            rows.bins = bins_of(tr, El::Early);
         }
         out.end = f0.out();
         if hv.is_empty() {
             out.stop = Stop::Clean;
+            stop_code = "met";
             break;
         }
         if round > rounds {
             out.stop = Stop::RoundLimit;
+            stop_code = "limit";
             ctx.env.emit(Diagnostic::new(
                 HOLD_ROUND_LIMIT,
                 format!(
@@ -1251,6 +1257,23 @@ pub(super) fn body(
                 ),
             ));
             break;
+        }
+        if round == 1 {
+            rows.area0 = design_area(&snap)?;
+            let g = f0.out();
+            rows.row(
+                &ctx.env.live,
+                0,
+                &Round {
+                    accepted: 0,
+                    rejected: 0,
+                    wns_ps: g.hold_wns_ps,
+                    tns_ps: g.hold_tns_ps,
+                    violators: hv.len() as u64,
+                    area_added_um2: 0.0,
+                    moves: &[0, 0, 0],
+                },
+            );
         }
         hv.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
         let eis: Vec<usize> = hv.iter().map(|h| h.0).collect();
@@ -1349,14 +1372,30 @@ pub(super) fn body(
                 ),
             ));
             out.rounds.push(ro);
+            let g = f0.out();
+            rows.row(
+                &ctx.env.live,
+                round,
+                &Round {
+                    accepted: 0,
+                    rejected: 0,
+                    wns_ps: g.hold_wns_ps,
+                    tns_ps: g.hold_tns_ps,
+                    violators: hv.len() as u64,
+                    area_added_um2: area_run,
+                    moves: &[0, 0, 0],
+                },
+            );
             out.stop = Stop::NoGain;
+            stop_code = "no_move";
             drop(live);
             break;
         }
+        let tried = moves.len();
         let mut moves = moves;
         let mut retries = 0_u32;
         let mut exhausted = false;
-        let (made, f1, hold_harm_now, setup_harm) = loop {
+        let (made, f1, hold_harm_now, setup_harm, hn, bins1) = loop {
             let edit_phase = ctx.env.live.phase("edit");
             let made = edit_hold(ctx, &mut hs, &snap, &moves, round)?;
             *commits += 1;
@@ -1372,12 +1411,14 @@ pub(super) fn body(
             let (hold_now, setup_now) = (violators(tr1, El::Early), violators(tr1, El::Late));
             let hold_harm_now = hold_harm(&hold0, &hold_now, ripple);
             let setup_harm = hold_harm(&setup0, &setup_now, ripple);
+            let hn = hold_now.len() as u64;
+            let bins1 = bins_of(tr1, El::Early);
             drop(sync);
             timers.record(ctx, "opt.repair_timing.sync", round);
             if (hold_harm_now.endpoints == 0 && setup_harm.endpoints == 0)
                 || retries >= HARM_RETRIES
             {
-                break (made, f1, hold_harm_now, setup_harm);
+                break (made, f1, hold_harm_now, setup_harm, hn, bins1);
             }
             // A buffer can make its own endpoint worse (the hold time of a flop grows with the
             // slew at its pin) and the load of a new buffer moves the other sinks of the net:
@@ -1395,7 +1436,7 @@ pub(super) fn body(
                 // No move is to blame: the loads of the new buffers together move the sinks of
                 // the shared nets. Half of the moves (in the order of the nets) go in.
                 if moves.inserts.len() < 2 {
-                    break (made, f1, hold_harm_now, setup_harm);
+                    break (made, f1, hold_harm_now, setup_harm, hn, bins1);
                 }
                 trial.inserts.truncate(moves.inserts.len() / 2);
                 dropped = moves.inserts.len() - trial.inserts.len();
@@ -1444,7 +1485,7 @@ pub(super) fn body(
             moves = trial;
             if moves.len() == 0 {
                 exhausted = true;
-                break (made, f1, hold_harm_now, setup_harm);
+                break (made, f1, hold_harm_now, setup_harm, hn, bins1);
             }
         };
         if exhausted {
@@ -1457,7 +1498,22 @@ pub(super) fn body(
                 ),
             ));
             out.rounds.push(ro);
+            let g = f0.out();
+            rows.row(
+                &ctx.env.live,
+                round,
+                &Round {
+                    accepted: 0,
+                    rejected: tried,
+                    wns_ps: g.hold_wns_ps,
+                    tns_ps: g.hold_tns_ps,
+                    violators: hv.len() as u64,
+                    area_added_um2: area_run,
+                    moves: &[0, 0, 0],
+                },
+            );
             out.stop = Stop::NoGain;
+            stop_code = "no_move";
             drop(live);
             break;
         }
@@ -1471,6 +1527,15 @@ pub(super) fn body(
                 done_sizing.insert(s.plan.inst);
             }
             out.end = f1.out();
+            let accepted = moves.len();
+            let buffers_sized = moves.sizes.iter().filter(|z| !z.register).count();
+            let by_kind = [
+                moves.inserts.len(),
+                buffers_sized,
+                moves.sizes.len() - buffers_sized,
+            ];
+            area_run += moves.inserts.iter().map(|i| i.area).sum::<f64>()
+                + moves.sizes.iter().map(|z| z.area).sum::<f64>();
             kept.push(HKept {
                 moves,
                 row: out.rounds.len(),
@@ -1479,6 +1544,21 @@ pub(super) fn body(
                 new: made.insts,
             });
             out.rounds.push(ro);
+            rows.bins = bins1;
+            let g = f1.out();
+            rows.row(
+                &ctx.env.live,
+                round,
+                &Round {
+                    accepted,
+                    rejected: 0,
+                    wns_ps: g.hold_wns_ps,
+                    tns_ps: g.hold_tns_ps,
+                    violators: hn,
+                    area_added_um2: area_run,
+                    moves: &by_kind,
+                },
+            );
         } else {
             let undo = ctx.env.live.phase("undo");
             undo_hold(ctx, &mut hs)?;
@@ -1527,13 +1607,29 @@ pub(super) fn body(
                 ),
             ));
             out.rounds.push(ro);
+            let g = f0.out();
+            rows.row(
+                &ctx.env.live,
+                round,
+                &Round {
+                    accepted: 0,
+                    rejected: moves.len(),
+                    wns_ps: g.hold_wns_ps,
+                    tns_ps: g.hold_tns_ps,
+                    violators: hv.len() as u64,
+                    area_added_um2: area_run,
+                    moves: &[0, 0, 0],
+                },
+            );
             out.stop = Stop::NoGain;
+            stop_code = "undone";
             drop(live);
             break;
         }
         drop(live);
     }
     let Some(start) = start else {
+        // No baseline row was sent, so there is no loop to stop.
         out.hold = Some(extra);
         return Ok(out);
     };
@@ -1696,6 +1792,20 @@ pub(super) fn body(
     out.end = now.fp.out();
     extra.hold_endpoints_left = now.hold.len() as u64;
     out.hold = Some(extra);
+    let g = out.end;
+    rows.finish(
+        &ctx.env.live,
+        stop_code,
+        &Round {
+            accepted: 0,
+            rejected: 0,
+            wns_ps: g.hold_wns_ps,
+            tns_ps: g.hold_tns_ps,
+            violators: now.hold.len() as u64,
+            area_added_um2: out.area_delta_um2,
+            moves: &[],
+        },
+    );
     #[allow(clippy::cast_precision_loss, reason = "counts for metrics")]
     {
         let ev = &mut ctx.env.events;

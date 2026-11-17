@@ -476,3 +476,64 @@ fn a_net_with_one_cell_pin_is_not_routed_with_or_without_the_repair_of_access_po
         assert_eq!(check["violations"], out["violations"], "{check} {out}");
     }
 }
+
+#[test]
+fn the_first_pass_reports_its_windows_as_units_and_counts() {
+    use std::sync::Arc;
+
+    use crate::common::{StreamLog, live_to};
+    use sc_app::stream::{SpanKind, StreamEvent};
+
+    let reg = standard();
+    let mut ctx = placed();
+    run(
+        &reg,
+        "route.global",
+        &mut ctx,
+        json!({"tile_um": 6.9, "min_layer": "met1", "max_layer": "met5"}),
+    )
+    .unwrap();
+    let log = Arc::new(StreamLog::default());
+    ctx.env.live = live_to(&reg, "s", "route.detailed", &log);
+    let _s = ctx.env.live.step_span().entered();
+    let out = run(&reg, "route.detailed", &mut ctx, json!({})).unwrap();
+    assert!(out["violations"].is_u64());
+    // The phase carries its unit word and the total of windows.
+    let total = log
+        .events()
+        .into_iter()
+        .find_map(|e| match e {
+            StreamEvent::Open {
+                span: SpanKind::Phase { name, unit, total },
+                ..
+            } if name == "route" => Some((unit, total)),
+            _ => None,
+        })
+        .expect("the phase `route` opens");
+    assert_eq!(total.0, "windows");
+    assert!(total.1 > 0, "{total:?}");
+    // The counts rise to the total.
+    let counts: Vec<(u64, u64)> = log
+        .counts()
+        .into_iter()
+        .filter(|(unit, _, _)| unit == "windows")
+        .map(|(_, d, t)| (d, t))
+        .collect();
+    assert!(counts.iter().all(|c| c.1 == total.1), "{counts:?}");
+    assert!(counts.windows(2).all(|w| w[0].0 <= w[1].0), "{counts:?}");
+    assert_eq!(counts.last().map(|c| c.0), Some(total.1), "{counts:?}");
+    // One unit per window, named by its corner in um, under the phase.
+    let units: Vec<String> = log
+        .units()
+        .into_iter()
+        .filter(|(p, _)| p == "route")
+        .map(|(_, k)| k)
+        .collect();
+    assert_eq!(units.len() as u64, total.1, "{units:?}");
+    for k in &units {
+        let (xy, um) = k.split_once(' ').expect(k);
+        let (x, y) = xy.split_once(',').expect(k);
+        assert!(x.parse::<f64>().is_ok() && y.parse::<f64>().is_ok(), "{k}");
+        assert_eq!(um, "\u{b5}m", "{k}");
+    }
+}

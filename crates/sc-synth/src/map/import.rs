@@ -60,6 +60,7 @@ use crate::codes::{
 use crate::matchlib::{
     CombOut, SeqCell, comb_function, comb_outputs, comb_pins, q_pin_of, qn_pin_of,
 };
+use crate::progress::CheckProgress;
 use crate::timing::LitNets;
 
 type Res<T> = Result<T, Diagnostic>;
@@ -1978,7 +1979,7 @@ pub fn check_netlist_with(
     cover: Option<&LitNets>,
     opts: &CheckOpts,
     job: &Job,
-    progress: &(dyn Fn(u64, u64) + Sync),
+    progress: &dyn CheckProgress,
 ) -> Result<NetlistChecked, Vec<Diagnostic>> {
     check_netlist_units(gold, design, cover, (opts, units::UNIT_COST), job, progress)
 }
@@ -1995,7 +1996,7 @@ pub fn check_netlist_units(
     cover: Option<&LitNets>,
     (opts, unit_cost): (&CheckOpts, u64),
     job: &Job,
-    progress: &(dyn Fn(u64, u64) + Sync),
+    progress: &dyn CheckProgress,
 ) -> Result<NetlistChecked, Vec<Diagnostic>> {
     compare_netlist(
         gold,
@@ -2729,20 +2730,21 @@ fn check_all(
     gold: &BitIr,
     imp: &BitIr,
     tasks: &[&Prepared],
-    (progress, total): (&(dyn Fn(u64, u64) + Sync), u64),
+    (progress, total): (&dyn CheckProgress, u64),
     unit_cost: u64,
 ) -> Result<(Vec<Result<CheckReport, Diagnostic>>, UnitStats), Diagnostic> {
     let checked = Mutex::new(0u64);
     let tick = || {
         if let Ok(mut n) = checked.lock() {
             *n += 1;
-            progress(*n, total);
+            progress.tick(*n, total);
         }
     };
     if ctx.job.remaining().is_some() {
         let out = tasks
             .iter()
             .map(|p| {
+                let _unit = progress.unit(gold.module_name(p.gm));
                 let all: Vec<usize> = (0..p.pairs.outputs.len()).collect();
                 let hints = hints_of(ctx, gold, p.gm, p.im);
                 let index = PairIndex::new(&p.pairs);
@@ -2782,6 +2784,7 @@ fn check_all(
         .map(|pl| AtomicUsize::new(pl.units.len()))
         .collect();
     let done = try_map(&flat, |_, &(t, u)| {
+        let _unit = progress.unit(gold.module_name(tasks[t].gm));
         let child = ctx.job.child(None);
         let r = check_module(
             ctx,
@@ -2844,7 +2847,7 @@ pub(crate) fn compare_netlist(
     unit_cost: u64,
     job: &Job,
     pass: Pass,
-    progress: &(dyn Fn(u64, u64) + Sync),
+    progress: &dyn CheckProgress,
 ) -> Result<Compared, Vec<Diagnostic>> {
     let pname = pass.name();
     let mut done = Compared::default();
@@ -3017,7 +3020,7 @@ pub(crate) fn compare_netlist(
     // report is the one of the serial order. `Map` stops at the first failing module: no
     // module after a failed preparation is prepared, and the first failure in module order
     // is the error.
-    progress(0, total);
+    progress.tick(0, total);
     let mut prepared: Vec<Result<Prepared, Vec<Diagnostic>>> = Vec::new();
     // The modules of `gold` with their namesakes, then each copy that is not the same as its
     // origin with the module of `gold` it was copied from.
@@ -3071,7 +3074,7 @@ pub(crate) fn compare_netlist(
         }
         failures.extend(errors);
     }
-    progress(total, total);
+    progress.tick(total, total);
     if !failures.is_empty() {
         // The notes first, then the warnings for the undecided outputs, then every failure.
         let mut all = std::mem::take(&mut done.notes);

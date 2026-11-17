@@ -15,4 +15,5 @@ mod edges;
 mod maze;
 mod pattern;
 mod reserve;
+mod route_rows;
 mod router;

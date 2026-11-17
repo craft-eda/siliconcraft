@@ -16,6 +16,7 @@ pub mod filler;
 pub mod init;
 pub mod nesterov;
 pub mod routability;
+pub(crate) mod rows;
 pub mod schedule;
 pub mod spectral;
 pub mod wa;

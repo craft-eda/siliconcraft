@@ -938,8 +938,9 @@ mod tests {
         for width in [50, 80, 120] {
             let t = command(&r, "place.global", text(width)).unwrap();
             for l in t.lines() {
-                // Code blocks and option labels are kept as written.
-                let kept = l.starts_with("        ") && !l.starts_with("         ");
+                // Code blocks (the lines of an example, the rows of its final table are
+                // indented further) and option labels are kept as written.
+                let kept = l.starts_with("        ");
                 let short = l.chars().count() <= width;
                 assert!(
                     short || kept || l.trim_start().starts_with("--"),

@@ -58,6 +58,7 @@ use crate::gp::nesterov::{
     Descent, GpResult, Hits, Phase, budget_iters, descend, max_iters_warning, setup,
     work_budget_note, work_per_iter,
 };
+use crate::gp::rows::RowTrack;
 use crate::knobs::GlobalKnobs;
 use crate::model::PlaceModel;
 use crate::weights::NetWeigher;
@@ -99,16 +100,35 @@ pub fn buffer_iters(mgp_iters: usize, knobs: &GlobalKnobs) -> usize {
 ///   the rows, both before any work.
 /// - `PLC0502` when mLG leaves macros overlapping.
 /// - The errors of [`crate::gp::global`].
-#[allow(
-    clippy::too_many_lines,
-    reason = "the four phases of ePlaceMS15 Fig. 1 in order"
-)]
 pub fn run(
     m: &PlaceModel,
     init: Init,
     knobs: &GlobalKnobs,
     weigher: Option<&mut dyn NetWeigher>,
     after_macros: Option<AfterMacros<'_>>,
+    env: &mut Env,
+) -> Result<GpResult, Diagnostic> {
+    let track = RowTrack::new(knobs.rows);
+    let r = run_with(m, init, knobs, weigher, after_macros, &track, env);
+    if let Err(e) = &r {
+        track.fail(&env.live, e);
+    }
+    r
+}
+
+/// [`run`] that reports its rows through `track`; the caller says how the loop failed.
+#[allow(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    reason = "the four phases of ePlaceMS15 Fig. 1 in order, and the row track"
+)]
+pub(crate) fn run_with(
+    m: &PlaceModel,
+    init: Init,
+    knobs: &GlobalKnobs,
+    weigher: Option<&mut dyn NetWeigher>,
+    after_macros: Option<AfterMacros<'_>>,
+    track: &RowTrack,
     env: &mut Env,
 ) -> Result<GpResult, Diagnostic> {
     let macros = (0..m.objs.len())
@@ -130,12 +150,20 @@ pub fn run(
         cap,
         mgp,
         budget_cut: mgp_budget_cut,
-    } = mgp(m, init, knobs, &mut weigher, env, |per_iter, mgp_max| {
-        let iters = mgp_max.saturating_mul(2).saturating_add(knobs.filler_iters);
-        per_iter
-            .saturating_mul(as_u64(iters))
-            .saturating_add(as_u64(moves))
-    })?;
+    } = mgp(
+        m,
+        init,
+        knobs,
+        &mut weigher,
+        track,
+        env,
+        |per_iter, mgp_max| {
+            let iters = mgp_max.saturating_mul(2).saturating_add(knobs.filler_iters);
+            per_iter
+                .saturating_mul(as_u64(iters))
+                .saturating_add(as_u64(moves))
+        },
+    )?;
     let mut hits = Hits::default();
     hits.add(&mgp, 0);
 
@@ -185,6 +213,7 @@ pub fn run(
                 buffer: 0,
                 prefix: "place.global.filler",
                 per_iter,
+                rows: None,
             },
             &mut None,
             knobs,
@@ -225,6 +254,10 @@ pub fn run(
                 buffer,
                 prefix: "place.global.cgp",
                 per_iter,
+                // The iterations go on from those of mGP and the fillers. The start row is
+                // the state after macro legalisation and the fillers, which differs from the
+                // last row of mGP (and is the only row of a cGP that ends at its start).
+                rows: Some(track.plan(mgp.iters + fill.iters, true)),
             },
             &mut weigher,
             knobs,
@@ -235,6 +268,12 @@ pub fn run(
     };
     drop(phase);
     hits.add(&cgp, mgp.iters + fill.iters);
+    track.finish(
+        &env.live,
+        cgp.tau,
+        knobs.cgp_overflow_stop,
+        mgp_budget_cut || cgp_max < knobs.max_iters,
+    );
     hits.emit(knobs, env);
     if cgp.tau > knobs.cgp_overflow_stop && mgp_budget_cut {
         env.emit(work_budget_note(
@@ -307,6 +346,7 @@ fn mgp<'a>(
     init: Init,
     knobs: &GlobalKnobs,
     weigher: &mut Option<&mut dyn NetWeigher>,
+    track: &RowTrack,
     env: &mut Env,
     total: impl FnOnce(u64, usize) -> u64,
 ) -> Result<Mgp<'a>, Diagnostic> {
@@ -332,6 +372,7 @@ fn mgp<'a>(
             buffer: 0,
             prefix: "place.global",
             per_iter,
+            rows: Some(track.plan(0, true)),
         },
         weigher,
         knobs,
@@ -367,6 +408,21 @@ pub fn prototype(
     knobs: &GlobalKnobs,
     env: &mut Env,
 ) -> Result<GpResult, Diagnostic> {
+    let track = RowTrack::new(knobs.rows);
+    let r = prototype_with(m, init, knobs, &track, env);
+    if let Err(e) = &r {
+        track.fail(&env.live, e);
+    }
+    r
+}
+
+fn prototype_with(
+    m: &PlaceModel,
+    init: Init,
+    knobs: &GlobalKnobs,
+    track: &RowTrack,
+    env: &mut Env,
+) -> Result<GpResult, Diagnostic> {
     let as_u64 = |v: usize| u64::try_from(v).unwrap_or(u64::MAX);
     let Mgp {
         s,
@@ -374,9 +430,16 @@ pub fn prototype(
         mgp,
         budget_cut,
         ..
-    } = mgp(m, init, knobs, &mut None, env, |per_iter, mgp_max| {
-        per_iter.saturating_mul(as_u64(mgp_max))
-    })?;
+    } = mgp(
+        m,
+        init,
+        knobs,
+        &mut None,
+        track,
+        env,
+        |per_iter, mgp_max| per_iter.saturating_mul(as_u64(mgp_max)),
+    )?;
+    track.finish(&env.live, mgp.tau, knobs.overflow_stop, budget_cut);
     let mut hits = Hits::default();
     hits.add(&mgp, 0);
     hits.emit(knobs, env);
@@ -425,5 +488,6 @@ fn idle(tau: f64, lambda: f64) -> Descent {
         lambda,
         hits: 0,
         first_hit: 0,
+        step: 0.0,
     }
 }

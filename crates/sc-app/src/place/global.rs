@@ -204,6 +204,7 @@ params = { init = "center" }
 
     fn run(&self, ctx: &mut Ctx, p: PlaceGlobalParams) -> Result<PlaceGlobalized, Diagnostic> {
         let mut knobs = PlaceGlobalKnobs::from_values(&ctx.env.knobs)?.global_knobs();
+        knobs.rows = true;
         knobs.mlg = PlaceMlgKnobs::from_values(&ctx.env.knobs)?.mlg_knobs();
         knobs.routability = PlaceRoutabilityKnobs::from_values(&ctx.env.knobs)?.routability_knobs();
         knobs.routability.check_if_enabled()?;

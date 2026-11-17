@@ -587,3 +587,22 @@ pub(crate) fn proved(out: Value) -> Value {
 pub(crate) fn proved_result(r: Result<Value, Diagnostic>) -> Result<Value, Diagnostic> {
     r.map(proved)
 }
+
+#[test]
+fn check_names_the_modules_it_compares() {
+    let reg = registry();
+    let r = rig();
+    let live = Arc::new(StreamLog::default());
+    let mut c = flow_live(&reg, &r, Some(live.clone()));
+    c.env.live = crate::common::live_to(&reg, "synth.check", "synth.check", &live);
+    c.env.step = "synth.check".to_owned();
+    call(&reg, &mut c, "synth.check", json!({})).unwrap();
+    let checked: Vec<String> = live
+        .units()
+        .into_iter()
+        .filter(|(phase, _)| phase == "check")
+        .map(|(_, key)| key)
+        .collect();
+    assert!(!checked.is_empty(), "no unit under the check phase");
+    assert!(checked.iter().all(|k| k == "ff_async_reset"), "{checked:?}");
+}

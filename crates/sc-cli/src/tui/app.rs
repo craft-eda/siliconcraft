@@ -19,11 +19,11 @@
 // The threads and the clock of the loop belong to the UI, never to a result.
 #![allow(clippy::disallowed_methods, reason = "the TUI is not a result")]
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, Write};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -38,7 +38,7 @@ use sc_app::run::Invocation;
 use sc_app::session::CancelHandle;
 use sc_app::sink::Sink;
 use sc_app::stream::file::StreamWriter;
-use sc_app::stream::{StreamEvent, StreamListener};
+use sc_app::stream::{SpanKind, StreamEvent, StreamListener};
 use sc_kernel::job::Progress;
 
 use super::catalog::Catalog;
@@ -231,6 +231,10 @@ pub(crate) struct App {
     build: String,
     /// Set when the session thread has ended, by whatever way.
     engine_gone: Arc<AtomicBool>,
+    /// The live events [`UiLive`] dropped; shown with the bad events.
+    live_dropped: Arc<AtomicU64>,
+    /// The bad events the session counted, without the dropped live events.
+    bad_base: u64,
 }
 
 impl App {
@@ -266,7 +270,15 @@ impl App {
             draws,
             build,
             engine_gone: Arc::new(AtomicBool::new(false)),
+            live_dropped: Arc::new(AtomicU64::new(0)),
+            bad_base: 0,
         }
+    }
+
+    /// The bad events of the session and the live events dropped, as one number.
+    fn show_bad_events(&mut self) {
+        let n = self.bad_base + self.live_dropped.load(Ordering::Relaxed);
+        self.view.set_bad_events(n);
     }
 
     /// The step the composer names as running.
@@ -350,8 +362,14 @@ impl App {
             }
             UiMsg::Resize(..) => {}
             UiMsg::Record(e) => self.view.record(&e, t_ms),
-            UiMsg::Live(e) => self.view.live(&e, t_ms),
-            UiMsg::BadEvents(n) => self.view.set_bad_events(n),
+            UiMsg::Live(e) => {
+                self.view.live(&e, t_ms);
+                self.show_bad_events();
+            }
+            UiMsg::BadEvents(n) => {
+                self.bad_base = n;
+                self.show_bad_events();
+            }
             UiMsg::Opened {
                 live,
                 run_dir,
@@ -666,12 +684,113 @@ impl Sink for UiSink {
     }
 }
 
-/// Sends the live events to the main loop; waits while the channel is full.
-struct UiLive(SyncSender<UiMsg>);
+/// Sends the live events to the main loop. A listener call runs under the lock of its slot in
+/// the run, so a call that waits holds up every worker thread that reports a unit or a count.
+/// So the events that workers send never wait: a unit's open and a count go with `try_send`
+/// and are dropped (and counted, `dropped`) when the channel is full; the close of an open that
+/// was delivered is never dropped, it waits in a short list and goes before the next event.
+/// The close of an open that was dropped is dropped. While closes wait, a unit open is dropped
+/// (tracing reuses span ids, so it must not overtake a close of the same id). The other events
+/// (steps, phases, rows, stops) come from the step thread in order, send the waiting closes
+/// first and wait while the channel is full. The slot lock
+/// serialises the calls, so the mutex below is never contended.
+struct UiLive {
+    tx: SyncSender<UiMsg>,
+    /// The events dropped, shown with the bad events of the status line.
+    dropped: Arc<AtomicU64>,
+    state: Mutex<UiLiveState>,
+}
+
+#[derive(Default)]
+struct UiLiveState {
+    /// The open units by id: whether the open was delivered. At most `MAX_OPEN_UNITS`.
+    units: HashMap<u64, bool>,
+    /// The closes of delivered opens that found the channel full. At most `MAX_OPEN_UNITS`.
+    pending: VecDeque<StreamEvent>,
+}
+
+/// The open units, and the pending closes, that [`UiLive`] holds.
+const MAX_OPEN_UNITS: usize = 4_096;
+
+impl UiLive {
+    fn new(tx: SyncSender<UiMsg>, dropped: Arc<AtomicU64>) -> Self {
+        Self {
+            tx,
+            dropped,
+            state: Mutex::new(UiLiveState::default()),
+        }
+    }
+
+    /// Sends without waiting; counts the event when it is dropped.
+    fn try_send(&self, e: &StreamEvent) -> bool {
+        let sent = self.tx.try_send(UiMsg::Live(e.clone())).is_ok();
+        if !sent {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+        sent
+    }
+
+    /// Sends without waiting and without counting: the caller keeps the event.
+    fn try_send_quiet(&self, e: &StreamEvent) -> bool {
+        self.tx.try_send(UiMsg::Live(e.clone())).is_ok()
+    }
+
+    /// Sends the pending closes, in order, while the channel has room.
+    fn flush(&self, st: &mut UiLiveState) {
+        while let Some(e) = st.pending.front() {
+            if self.tx.try_send(UiMsg::Live(e.clone())).is_err() {
+                break;
+            }
+            st.pending.pop_front();
+        }
+    }
+}
 
 impl StreamListener for UiLive {
     fn event(&self, e: &StreamEvent) {
-        let _ = self.0.send(UiMsg::Live(e.clone()));
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        self.flush(&mut st);
+        match e {
+            StreamEvent::Open {
+                id,
+                span: SpanKind::Unit { .. },
+                ..
+            } => {
+                if st.units.len() >= MAX_OPEN_UNITS {
+                    self.dropped.fetch_add(1, Ordering::Relaxed);
+                } else if !st.pending.is_empty() {
+                    // A pending close may carry this id (tracing reuses ids): the open must
+                    // not overtake it. Dropped and counted; its close is dropped too.
+                    self.dropped.fetch_add(1, Ordering::Relaxed);
+                    st.units.insert(*id, false);
+                } else {
+                    let delivered = self.try_send(e);
+                    st.units.insert(*id, delivered);
+                }
+            }
+            StreamEvent::Close { id, .. } if st.units.contains_key(id) => {
+                if st.units.remove(id) == Some(true) && !self.try_send_quiet(e) {
+                    if st.pending.len() < MAX_OPEN_UNITS {
+                        st.pending.push_back(e.clone());
+                    } else {
+                        self.dropped.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
+            StreamEvent::Count { .. } => {
+                self.try_send(e);
+            }
+            _ => {
+                // The step thread may wait: the pending closes go first, so a later span
+                // that reuses an id is never closed by a stale close.
+                let pending = std::mem::take(&mut st.pending);
+                drop(st);
+                for p in pending {
+                    let _ = self.tx.send(UiMsg::Live(p));
+                }
+                let _ = self.tx.send(UiMsg::Live(e.clone()));
+            }
+        }
     }
 }
 
@@ -711,6 +830,8 @@ struct EngineEnv {
     trace: Option<TraceSink>,
     /// Set when the thread ends, also by a panic.
     gone: Arc<AtomicBool>,
+    /// See `App::live_dropped`.
+    live_dropped: Arc<AtomicU64>,
 }
 
 /// Sets its flag when dropped, so the loop learns that the session thread ended even if it
@@ -773,6 +894,7 @@ fn session(req: Request, env: EngineEnv) {
         plain,
         trace,
         gone: _,
+        live_dropped: env_dropped,
     } = env;
     let threads = run_threads(&req.reg, &req.inv);
     let mut out = UiOut(tx.clone(), plain.is_none() && req.color);
@@ -790,7 +912,7 @@ fn session(req: Request, env: EngineEnv) {
         extra.push(Box::new(PlainOut::new(w, req.color, View::new(&req.reg))));
     } else {
         extra.push(Box::new(UiSink(tx.clone())));
-        live.push(Arc::new(UiLive(tx.clone())));
+        live.push(Arc::new(UiLive::new(tx.clone(), Arc::clone(&env_dropped))));
     }
     let opened = match Engine::open(
         Arc::clone(&req.reg),
@@ -1078,6 +1200,7 @@ pub(crate) fn run_app(
         plain: if draws { None } else { plain_err },
         trace: pane.as_ref().map(TracePane::sink),
         gone: Arc::clone(&app.engine_gone),
+        live_dropped: Arc::clone(&app.live_dropped),
     };
     std::thread::scope(|s| {
         s.spawn(move || engine_thread(req, env));
@@ -2086,7 +2209,7 @@ mod tests {
     #[test]
     fn live_events_wait_while_the_loop_lags() {
         let (tx, rx) = mpsc::sync_channel::<UiMsg>(2);
-        let live = UiLive(tx);
+        let live = UiLive::new(tx, Arc::default());
         let sent = AtomicUsize::new(0);
         let event = StreamEvent::StepBegin {
             step: "s1".into(),
@@ -2104,6 +2227,256 @@ mod tests {
             assert!(rx.recv().is_ok());
         });
         assert_eq!(sent.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn unit_events_never_wait_for_a_lagging_loop() {
+        let (tx, rx) = mpsc::sync_channel::<UiMsg>(2);
+        let live = UiLive::new(tx, Arc::default());
+        let unit = |id: u64| StreamEvent::Open {
+            step: "s1".into(),
+            id,
+            parent: Some(1),
+            span: SpanKind::Unit {
+                key: format!("m{id}"),
+            },
+        };
+        let (done_tx, done_rx) = mpsc::channel();
+        // On its own thread, so a send that waits fails the test instead of hanging it.
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                for id in 10..20 {
+                    live.event(&unit(id));
+                    live.event(&StreamEvent::Close {
+                        step: "s1".into(),
+                        id,
+                    });
+                }
+                let _ = done_tx.send(());
+            });
+            assert!(
+                done_rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+                "a unit event waited for the loop"
+            );
+        });
+        // The channel holds two events; the opens that found it full were dropped and counted,
+        // and so were their closes.
+        assert_eq!(live.dropped.load(Ordering::Relaxed), 9);
+        assert!(rx.try_recv().is_ok());
+        assert!(rx.try_recv().is_ok());
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_count_on_a_full_channel_does_not_hold_up_a_unit() {
+        sc_app::trace::ensure_subscriber();
+        let (tx, rx) = mpsc::sync_channel::<UiMsg>(2);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let listener = Arc::new(UiLive::new(tx, Arc::clone(&dropped)));
+        let run = sc_app::stream::RunLayer::register(sc_app::stream::next_run_id(), vec![listener]);
+        let live = sc_api::live::Live::for_step(
+            run.id(),
+            "s1".to_owned(),
+            "t.quick",
+            &["p"],
+            &[],
+            &[("p", "things")],
+        );
+        // The step and the phase fill the channel.
+        let phase = live.phase("p");
+        let mut rx = Some(rx);
+        let (done_tx, done_rx) = mpsc::channel();
+        std::thread::scope(|s| {
+            for i in 0..2u32 {
+                let (live, done) = (&live, done_tx.clone());
+                s.spawn(move || {
+                    live.progress(u64::from(i) + 1, 10);
+                    let _unit = live.unit("m");
+                    let _ = done.send(());
+                });
+            }
+            let ok = (0..2).all(|_| done_rx.recv_timeout(Duration::from_secs(5)).is_ok());
+            // A thread that waits is freed by the closed channel, then the test fails.
+            if !ok {
+                drop(rx.take());
+            }
+            assert!(ok, "a worker waited for the loop");
+        });
+        assert!(dropped.load(Ordering::Relaxed) > 0, "the count was dropped");
+        // The closes of the phase and the step are ordered events and wait for room: end the
+        // loop first.
+        drop(rx.take());
+        drop(phase);
+    }
+
+    #[test]
+    fn dropped_live_events_add_to_the_bad_events_of_the_status_line() {
+        let reg = registry(&Arc::new(AtomicBool::new(false)));
+        let (etx, _erx) = mpsc::channel();
+        let mut app = App::new(
+            &reg,
+            None,
+            None,
+            CancelHandle::default(),
+            etx,
+            false,
+            String::new(),
+        );
+        app.live_dropped.fetch_add(3, Ordering::SeqCst);
+        app.handle(UiMsg::BadEvents(2), 0);
+        assert_eq!(app.view.status().bad_events, 5);
+        app.live_dropped.fetch_add(1, Ordering::SeqCst);
+        let begin = StreamEvent::StepBegin {
+            step: "s1".into(),
+            command: "t.quick".into(),
+        };
+        app.handle(UiMsg::Live(begin), 0);
+        assert_eq!(app.view.status().bad_events, 6);
+    }
+
+    #[test]
+    fn a_close_that_found_the_channel_full_reaches_the_view() {
+        let reg = registry(&Arc::new(AtomicBool::new(false)));
+        let (etx, _erx) = mpsc::channel();
+        let mut app = App::new(
+            &reg,
+            None,
+            None,
+            CancelHandle::default(),
+            etx,
+            false,
+            String::new(),
+        );
+        let (tx, rx) = mpsc::sync_channel::<UiMsg>(2);
+        let live = UiLive::new(tx, Arc::default());
+        let step = || "s1".to_owned();
+        let count = StreamEvent::Count {
+            step: step(),
+            span: Some(1),
+            done: 1,
+            total: 2,
+        };
+        let drain = |app: &mut App| {
+            while let Ok(m) = rx.try_recv() {
+                app.handle(m, 0);
+            }
+        };
+        // The step and the phase are open in the view; the unit open is delivered, the count
+        // fills the channel, so the close finds it full.
+        app.handle(
+            UiMsg::Live(StreamEvent::StepBegin {
+                step: step(),
+                command: "t.quick".into(),
+            }),
+            0,
+        );
+        app.handle(
+            UiMsg::Live(StreamEvent::Open {
+                step: step(),
+                id: 1,
+                parent: None,
+                span: SpanKind::Phase {
+                    name: "p".into(),
+                    unit: "things".into(),
+                    total: 0,
+                },
+            }),
+            0,
+        );
+        live.event(&StreamEvent::Open {
+            step: step(),
+            id: 10,
+            parent: Some(1),
+            span: SpanKind::Unit { key: "alu".into() },
+        });
+        live.event(&count);
+        live.event(&StreamEvent::Close {
+            step: step(),
+            id: 10,
+        });
+        drain(&mut app);
+        let listed = |app: &App| app.view.running().map_or(0, |r| r.units.len());
+        assert_eq!(listed(&app), 1, "the close is still waiting");
+        // The next event of any kind sends the waiting close first.
+        live.event(&count);
+        drain(&mut app);
+        assert_eq!(listed(&app), 0, "a stale unit is left in the view");
+    }
+
+    #[test]
+    fn a_pending_close_does_not_close_a_span_that_reuses_its_id() {
+        let reg = registry(&Arc::new(AtomicBool::new(false)));
+        let (etx, _erx) = mpsc::channel();
+        let mut app = App::new(
+            &reg,
+            None,
+            None,
+            CancelHandle::default(),
+            etx,
+            false,
+            String::new(),
+        );
+        let (tx, rx) = mpsc::sync_channel::<UiMsg>(2);
+        let live = UiLive::new(tx, Arc::default());
+        let step = || "s1".to_owned();
+        let count = StreamEvent::Count {
+            step: step(),
+            span: Some(1),
+            done: 1,
+            total: 2,
+        };
+        let open = |id: u64, span: SpanKind| StreamEvent::Open {
+            step: step(),
+            id,
+            parent: None,
+            span,
+        };
+        app.handle(
+            UiMsg::Live(StreamEvent::StepBegin {
+                step: step(),
+                command: "t.quick".into(),
+            }),
+            0,
+        );
+        // A unit closes while the channel is full: its close is pending.
+        live.event(&open(10, SpanKind::Unit { key: "alu".into() }));
+        live.event(&count);
+        live.event(&StreamEvent::Close {
+            step: step(),
+            id: 10,
+        });
+        // The tracing id 10 is reused by a phase from the step thread, which may wait.
+        let phase = open(
+            10,
+            SpanKind::Phase {
+                name: "q".into(),
+                unit: "things".into(),
+                total: 0,
+            },
+        );
+        std::thread::scope(|s| {
+            s.spawn(|| live.event(&phase));
+            // Let it find the channel full before the loop drains it.
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            while let Ok(m) = rx.recv_timeout(std::time::Duration::from_millis(500)) {
+                app.handle(m, 0);
+            }
+        });
+        live.event(&count);
+        while let Ok(m) = rx.try_recv() {
+            app.handle(m, 0);
+        }
+        let running = app.view.running().expect("the step runs");
+        let q = running
+            .phases
+            .iter()
+            .find(|p| p.path == ["q"])
+            .expect("phase q");
+        assert_eq!(
+            q.state,
+            crate::view::PhaseState::Running,
+            "the stale close ended the new phase"
+        );
     }
 
     #[test]

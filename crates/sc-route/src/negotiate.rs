@@ -55,6 +55,7 @@ use std::sync::Mutex;
 
 use sc_api::diag::Diagnostic;
 use sc_api::live::Live;
+use sc_api::progress::route_global_iter;
 use sc_kernel::{Job, try_map};
 
 use crate::codes::{MAZE_TOO_LARGE, OVERFLOW_LEFT, SCHEDULE};
@@ -64,6 +65,7 @@ use crate::knobs::{RouteGlobalKnobs, RouteMazeKnobs};
 use crate::maze::{GVia, MazeBox, MazeStats, MazeUnits, MazeWork, for_wire_demand, route_net};
 use crate::pattern::{DpCtx, GridRun, LengthWork, NetLengths, for_demand, net_vias};
 use crate::router::{NET_GRAIN, PatternRouter};
+use crate::rows::{RowUnits, Track};
 use crate::schedule::{Phase, PhaseKind, ScheduleParams, schedule};
 
 /// The largest box side the refinement stage routes in regions: above any grid.
@@ -100,6 +102,8 @@ pub struct Negotiation {
     pub schedule: ScheduleParams,
     /// The weight of a via in the order of states, in DBU of wire.
     pub via_weight: u64,
+    /// The units and layer names of the loop rows.
+    pub rows: RowUnits,
 }
 
 /// Why the iterations stopped.
@@ -231,13 +235,14 @@ impl NegotiationReport {
 
 impl Negotiation {
     /// The settings from the knobs, over the base cost `base`, with `via_weight` DBU per via
-    /// in the order of states.
+    /// in the order of states, and the units of the loop rows.
     #[must_use]
     pub fn from_knobs(
         g: &RouteGlobalKnobs,
         m: &RouteMazeKnobs,
         base: LogisticCost,
         via_weight: u64,
+        rows: RowUnits,
     ) -> Negotiation {
         let u32_of = |v: i64| u32::try_from(v.max(0)).unwrap_or(u32::MAX);
         let gidx = |v: i64| GIdx::try_from(v.max(0)).unwrap_or(GIdx::MAX);
@@ -258,6 +263,7 @@ impl Negotiation {
                 bulk_nets: u32_of(g.bulk_nets),
             },
             via_weight,
+            rows,
         }
     }
 
@@ -388,12 +394,51 @@ impl MazeStore {
 }
 
 /// The sums of one scan of the demand.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Scan {
     overflow: i128,
     overflowed: u64,
     max: i64,
     demand: u64,
+    /// The demand in DBU and the free track length in DBU times 256 of each layer.
+    layers: Vec<(u64, i128)>,
+}
+
+/// The use of each layer in percent: demand over free track length.
+#[allow(clippy::cast_precision_loss, reason = "a ratio for reporting")]
+fn use_of(layers: &[(u64, i128)]) -> Vec<f64> {
+    let frac = f64::from(1_u32 << sc_grid::capacity::TRACK_FRAC_BITS);
+    layers
+        .iter()
+        .map(|&(d, c)| 100.0 * d as f64 * frac / c.max(1) as f64)
+        .collect()
+}
+
+/// The figures of a row of the state `s`.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "lengths and counts for reporting"
+)]
+fn figures(u: &RowUnits, s: &IterStat) -> [f64; 3] {
+    let frac = f64::from(1_u32 << sc_grid::capacity::TRACK_FRAC_BITS);
+    [
+        u.um(s.overflow as f64 / frac),
+        u.um(s.demand as f64),
+        s.vias as f64,
+    ]
+}
+
+/// Sends the row of iteration `it` and the detail of the use of the layers.
+fn send_row(
+    (live, track, u): (&Live, &Track, &RowUnits),
+    (it, limit): (u32, u32),
+    s: &IterStat,
+    uses: &[f64],
+) {
+    let kind = route_global_iter();
+    track.row(live, kind, (it, limit), &figures(u, s));
+    let labels = u.labels(uses.len());
+    live.detail(kind, it, Some(&labels), &uses[..labels.len()]);
 }
 
 /// A net to route by maze: the net, its order key, its box, its margin and its pins' `GCell`s.
@@ -472,8 +517,12 @@ impl PatternRouter {
         let nt = grid.tiles().len();
         let total = grid.layers() * nt;
         let ids: Vec<usize> = (0..total.div_ceil(SCAN_GRAIN)).collect();
+        let nl = grid.layers();
         let parts = try_map(&ids, |_, &c| {
-            let mut s = Scan::default();
+            let mut s = Scan {
+                layers: vec![(0, 0); nl],
+                ..Scan::default()
+            };
             let range = c * SCAN_GRAIN..((c + 1) * SCAN_GRAIN).min(total);
             let mut h = hist.map(|h| h[range.clone()].to_vec());
             for i in range.clone() {
@@ -482,7 +531,10 @@ impl PatternRouter {
                 let tile = t as sc_grid::Tile;
                 let d = self.cur.get(l, t);
                 s.demand += u64::from(d);
-                let o = (i64::from(d) << sc_grid::capacity::TRACK_FRAC_BITS) - cap.length(l, tile);
+                let free = cap.length(l, tile);
+                s.layers[l].0 += u64::from(d);
+                s.layers[l].1 += i128::from(free);
+                let o = (i64::from(d) << sc_grid::capacity::TRACK_FRAC_BITS) - free;
                 if o > 0 {
                     s.overflow += i128::from(o);
                     s.overflowed += 1;
@@ -495,9 +547,16 @@ impl PatternRouter {
             }
             Ok((s, h))
         })?;
-        let mut s = Scan::default();
+        let mut s = Scan {
+            layers: vec![(0, 0); nl],
+            ..Scan::default()
+        };
         let mut h = hist.map(|_| Vec::with_capacity(total));
         for (p, ph) in parts {
+            for (a, b) in s.layers.iter_mut().zip(&p.layers) {
+                a.0 += b.0;
+                a.1 += b.1;
+            }
             s.overflow += p.overflow;
             s.overflowed += p.overflowed;
             s.max = s.max.max(p.max);
@@ -795,6 +854,25 @@ impl PatternRouter {
         reason = "the iterations, the batches and the best state in one place"
     )]
     pub(crate) fn negotiate(&mut self, job: &Job, live: &Live) -> Result<(), Diagnostic> {
+        let track = Track::default();
+        let r = self.negotiate_rows(job, live, &track);
+        if r.is_err() {
+            track.stop(live, route_global_iter(), "failed");
+        }
+        r
+    }
+
+    /// [`Self::negotiate`] with the rows of `track`: iteration 0 is the estimate, each
+    /// iteration that reroutes sends its row and the layer detail, and the way out of the loop
+    /// is the stop. The figures are those of the scan the iteration makes anyway.
+    ///
+    /// Serial: rows go out from the loop, one thread, in iteration order; the scan that makes
+    /// the figures is parallel as before and adds one pair per layer to a chunk.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the iterations, the batches, the best state and the rows in one place"
+    )]
+    fn negotiate_rows(&mut self, job: &Job, live: &Live, track: &Track) -> Result<(), Diagnostic> {
         let neg = self.p.negotiation.clone();
         let nl = self.p.grid.layers();
         let nt = self.p.grid.tiles().len();
@@ -825,6 +903,10 @@ impl PatternRouter {
         };
         let (mut last, _) = self.scan(None)?;
         let mut iterations = vec![stat(0, &last, vias)];
+        let limit = neg.iterations.saturating_add(neg.refine_iterations);
+        let env = (live, track, &neg.rows);
+        let mut best_use = use_of(&last.layers);
+        send_row(env, (0, limit), &iterations[0], &best_use);
         // The best state: its score, iteration, demand and maze routes.
         let mut best = (
             score(&last, vias),
@@ -885,12 +967,14 @@ impl PatternRouter {
             let units = MazeUnits::new(&self.p.grid, cost.as_ref());
             if rip.is_empty() {
                 // Nothing to reroute: the iteration is recorded with the nets it had to skip, so
-                // that `RTE0010` reports them.
-                iterations.push(IterStat {
+                // that `RTE0010` reports them, and has its row (the figures do not change).
+                let idle = IterStat {
                     refine,
                     skipped,
                     ..stat(k, &last, vias)
-                });
+                };
+                iterations.push(idle);
+                send_row(env, (k, limit), &idle, &use_of(&last.layers));
                 stop = Stop::NoNet;
                 break;
             }
@@ -959,8 +1043,7 @@ impl PatternRouter {
             }
             self.maze = self.maze.merged(&mut routed);
             let (s, _) = self.scan(None)?;
-            last = s;
-            iterations.push(IterStat {
+            let it_stat = IterStat {
                 refine,
                 rerouted: rip.len() as u64,
                 skipped,
@@ -968,11 +1051,16 @@ impl PatternRouter {
                 span,
                 retries,
                 ..stat(k, &s, vias)
-            });
+            };
+            iterations.push(it_stat);
+            let uses = use_of(&s.layers);
+            send_row(env, (k, limit), &it_stat, &uses);
             let now = score(&s, vias);
             if now < best.0 {
                 best = (now, k, self.cur.copy(), self.maze.clone());
+                best_use = uses;
             }
+            last = s;
         }
         if last.overflowed == 0 {
             stop = Stop::Clean;
@@ -982,6 +1070,29 @@ impl PatternRouter {
             self.cur = cur;
             self.maze = maze;
         }
+        // The state kept is not that of the last row: one more row of its figures at the
+        // iteration of the last row, then the stop.
+        let (shown_of, kept_of) = (
+            track.last().map(|n| iterations[n as usize]),
+            iterations[at as usize],
+        );
+        if let Some(shown) = track.last()
+            && shown != at
+            && shown_of.is_some_and(|w| {
+                (w.overflow, w.demand, w.vias) != (kept_of.overflow, kept_of.demand, kept_of.vias)
+            })
+        {
+            send_row(env, (shown, limit), &iterations[at as usize], &best_use);
+        }
+        let code = match stop {
+            Stop::Clean => "clean",
+            Stop::NoNet => "no_net",
+            Stop::Bound if main_end == Some(MainEnd::Threshold) && neg.refine_iterations == 0 => {
+                "share"
+            }
+            Stop::Bound => "limit",
+        };
+        track.stop(live, route_global_iter(), code);
         self.report = Some(NegotiationReport {
             iterations,
             best: at,

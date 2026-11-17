@@ -15,7 +15,7 @@ use sc_check::CheckKnobs;
 use sc_kernel::{Ctx, TaskKey};
 use sc_synth::codes::{SYN0001, SYN0206, SYN0207};
 use sc_synth::logic_opt::AnswerCheck;
-use sc_synth::{DontUse, LogicOptKnobs, LogicOptOpts, MatchLib, WindowSettings, logic_opt_planned};
+use sc_synth::{DontUse, LogicOptKnobs, LogicOptOpts, MatchLib, WindowSettings, logic_opt_live};
 use sc_worker::WorkerEnv;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -264,9 +264,15 @@ command = "synth.logic_opt"
         let mut work = bit.clone();
         let result = {
             let wenv = WorkerEnv::of(&ctx.env)?;
-            logic_opt_planned(&mut work, &wenv, &lib, &opts, windows.as_ref(), &|d, n| {
-                ctx.env.live.progress(d, n);
-            })
+            logic_opt_live(
+                &mut work,
+                &wenv,
+                &lib,
+                &opts,
+                windows.as_ref(),
+                &|d, n| ctx.env.live.progress(d, n),
+                &ctx.env.live,
+            )
         };
         let report = match result {
             Ok(r) => r,

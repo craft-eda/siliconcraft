@@ -32,6 +32,7 @@ pub mod repair;
 pub mod strategy;
 pub(crate) mod window;
 
+use crate::rows::RowUnits;
 use sc_api::diag::Diagnostic;
 use sc_api::live::Live;
 use sc_core::geom::{Point, Rect};
@@ -537,8 +538,9 @@ pub fn route(
     options: &DetailedOptions,
     job: &Job,
     live: &Live,
+    rows: &RowUnits,
 ) -> Result<DetailedResult, Diagnostic> {
-    route_with(input, store, options, job, live, &mut |_| {})
+    route_with(input, store, options, job, live, rows, &mut |_| {})
 }
 
 /// [`route`] with `on_iter`, called from the serial part of the repair when each iteration ends
@@ -553,6 +555,7 @@ pub fn route_with(
     options: &DetailedOptions,
     job: &Job,
     live: &Live,
+    rows: &RowUnits,
     on_iter: &mut dyn FnMut(&repair::IterDone<'_>),
 ) -> Result<DetailedResult, Diagnostic> {
     // The search memories of the windows are freed when the step ends, however it ends.
@@ -677,13 +680,23 @@ pub fn route_with(
         })
         .collect();
     let results: Vec<WindowOut> = {
-        let _p = live.phase("route");
+        // One unit per window, named by its lower left corner in um, opened in the worker: O(1)
+        // per window. The count of the closed windows goes out from the worker that closes one;
+        // `Live::progress` thins it and keeps the last.
+        let total = windows.len() as u64;
+        let _p = live.phase_total("route", total);
+        let closed = std::sync::atomic::AtomicU64::new(0);
         sc_kernel::try_map_deps(
             &preds,
             |k| u64::from(range[k].1 - range[k].0),
             |k, earlier: &[&WindowOut]| {
                 job.check()?;
                 let w = windows[k];
+                let _unit = live.unit(&format!(
+                    "{},{} \u{b5}m",
+                    rows.um(f64::from(w.rect.lo.x)).round(),
+                    rows.um(f64::from(w.rect.lo.y)).round()
+                ));
                 let (s, e) = range[k];
                 let earlier: Vec<&WindowOut> = earlier.to_vec();
                 // The shapes around the window, whole polygons, in an engine of their own: the
@@ -701,14 +714,17 @@ pub fn route_with(
                     earlier,
                     crossings: &crossings,
                 };
-                Ok(route_window(
+                let out = route_window(
                     &kit,
                     input,
                     &prices_options,
                     &w,
                     &flat[s as usize..e as usize],
                     &cx,
-                ))
+                );
+                let n = closed.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                live.progress(n, total);
+                Ok(out)
             },
         )?
     };
@@ -779,6 +795,8 @@ pub fn route_with(
             ..kit.clone()
         };
         let r = repair::Repair {
+            live,
+            rows,
             kit: &repair_kit,
             input,
             sets: orig,
