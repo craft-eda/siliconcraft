@@ -135,4 +135,24 @@ impl<C: CostModel + ?Sized> Objective for AreaObjective<'_, C> {
     fn tie(&self) -> f64 {
         self.cost.tie()
     }
+
+    type Mark = ();
+
+    fn mark_none(&self) {}
+
+    fn mark_source(&self, _: Site<'_>) {}
+
+    fn mark_cell(&self, _: LibCellId, _: Site<'_>, _: &[()]) {}
+
+    fn mark_group(&self, _: LibCellId, _: usize, _: Site<'_>, _: &[()]) {}
+
+    fn mark_inverted(&self, (): (), _: Site<'_>) {}
+
+    fn admits(&self, _: Site<'_>, (): (), _: Option<Site<'_>>) -> bool {
+        true
+    }
+
+    fn admits_swap(&self, _: Site<'_>, (): (), _: Site<'_>) -> bool {
+        true
+    }
 }

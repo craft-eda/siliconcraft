@@ -35,6 +35,10 @@ use crate::map::cost::Site;
 /// engine hands over the shared values of the leaves and takes a value back; it never builds one
 /// from an own cost. The `own_*` costs are a separate number, the one the exact passes add up
 /// to keep their counts.
+#[allow(
+    dead_code,
+    reason = "the marks are read by the delay objectives, which the next change adds"
+)]
 pub(in crate::map) trait Objective: Sync {
     /// The value of one phase of one node: what a forward pass computes and compares.
     type Value: Copy + Send + Sync;
@@ -84,4 +88,39 @@ pub(in crate::map) trait Objective: Sync {
     fn own_group(&self, cell: LibCellId, at: Site<'_>) -> f64;
     /// The tolerance in the unit of the own costs under which two sums tie.
     fn tie(&self) -> f64;
+
+    // ---- marks ----
+
+    /// The mark of a used (node, phase): what an exact pass keeps for it next to the reference
+    /// counts, and re-derives from the marks of the leaves of its implementation. `()` for the
+    /// area objective, which keeps nothing; the arrival for a delay objective. The exact passes
+    /// that run in rounds are bound to `Mark = ()`.
+    type Mark: Copy + Send + Sync + PartialEq + PartialOrd;
+
+    /// The mark of a phase nothing implements.
+    fn mark_none(&self) -> Self::Mark;
+    /// The mark of a source (a cut point, the constant) at `at`.
+    fn mark_source(&self, at: Site<'_>) -> Self::Mark;
+    /// The mark of `cell` at `at` from the marks of its leaves, in master pin order.
+    fn mark_cell(&self, cell: LibCellId, at: Site<'_>, leaves: &[Self::Mark]) -> Self::Mark;
+    /// The mark of output `out` of a cell with several outputs at `at`, from the marks of its
+    /// inputs in cell input order.
+    fn mark_group(
+        &self,
+        cell: LibCellId,
+        out: usize,
+        at: Site<'_>,
+        leaves: &[Self::Mark],
+    ) -> Self::Mark;
+    /// The mark of the inverter at `at` on the other phase, whose mark is `other`.
+    fn mark_inverted(&self, other: Self::Mark, at: Site<'_>) -> Self::Mark;
+    /// Whether phase `at` may carry `mark`: it is a mark of an implemented phase and meets the
+    /// required time of its own, and, when `inv` is the site of the other phase as a used
+    /// inverter on `at`, that inverter then still fits. The area objective admits everything.
+    fn admits(&self, at: Site<'_>, mark: Self::Mark, inv: Option<Site<'_>>) -> bool;
+    /// Whether phase `at` may carry `mark` when `inv`, the site of the other phase, is to become
+    /// an inverter on it (the swap of the two phases): `at` meets its own required time and the
+    /// inverter meets the required time that the users of its phase other than an inverter on
+    /// it ask.
+    fn admits_swap(&self, at: Site<'_>, mark: Self::Mark, inv: Site<'_>) -> bool;
 }

@@ -653,6 +653,26 @@ macro_rules! toy_objective {
             fn tie(&self) -> f64 {
                 1e-9
             }
+
+            type Mark = ();
+
+            fn mark_none(&self) {}
+
+            fn mark_source(&self, _: Site<'_>) {}
+
+            fn mark_cell(&self, _: LibCellId, _: Site<'_>, _: &[()]) {}
+
+            fn mark_group(&self, _: LibCellId, _: usize, _: Site<'_>, _: &[()]) {}
+
+            fn mark_inverted(&self, (): (), _: Site<'_>) {}
+
+            fn admits(&self, _: Site<'_>, (): (), _: Option<Site<'_>>) -> bool {
+                true
+            }
+
+            fn admits_swap(&self, _: Site<'_>, (): (), _: Site<'_>) -> bool {
+                true
+            }
         }
     };
 }
@@ -1281,4 +1301,49 @@ fn the_default_path_gives_one_cover_at_every_thread_count() {
         );
     }
     assert!(groups_seen > 0, "no multi-output group in the fixtures");
+}
+
+// ---- the area cover is pinned across the change of the objective trait -----------------------
+
+/// A digest of a cover as it compares: its gates, wires, the objective after each pass and the
+/// areas, by their bits.
+fn cover_digest(r: &CoverResult) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    format!("{:?}|{:?}", r.cover.gates, r.cover.wires).hash(&mut h);
+    for p in &r.cover.objective_passes {
+        p.to_bits().hash(&mut h);
+    }
+    r.cell_area.to_bits().hash(&mut h);
+    r.objective.to_bits().hash(&mut h);
+    r.stats.ties.hash(&mut h);
+    h.finish()
+}
+
+/// The area cover of 50 seeded random modules with groups, serially and in rounds, is the one
+/// recorded in `area_golden.txt` (written by `UPDATE_GOLDEN=1`).
+#[test]
+fn the_area_cover_is_bit_for_bit_the_same_with_marks() {
+    let mut lines = Vec::new();
+    for seed in 0..50u64 {
+        let (ir, m, outputs) = random_circuit_outputs(100 + seed, 40 + (seed as usize % 7) * 30);
+        let (cuts, _) = small_cuts(&ir, m, TASK_COST);
+        let (groups, _) = find_in(&ir, &cuts, lib(), TASK_COST);
+        let serial = area_cover_in(&ir, m, &cuts, &outputs, &groups, ExactMode::Serial);
+        let rounds = area_cover_in(&ir, m, &cuts, &outputs, &groups, ExactMode::Rounds(400));
+        lines.push(format!(
+            "{seed} {:016x} {:016x}",
+            cover_digest(&serial),
+            cover_digest(&rounds)
+        ));
+    }
+    let got = lines.join("\n") + "\n";
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/map/engine/tests/area_golden.txt");
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &got).unwrap();
+    }
+    let want = std::fs::read_to_string(&path).expect("area_golden.txt (UPDATE_GOLDEN=1 writes it)");
+    assert_eq!(got, want);
 }
