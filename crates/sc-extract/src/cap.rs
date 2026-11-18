@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rstar::{AABB, RTree, RTreeObject};
 use sc_core::geom::{Dbu, Rect};
 use sc_core::id::NetId;
-use sc_db::{Design, SegsByLayer};
+use sc_db::{Design, RouteKind, SegsByLayer};
 use sc_drc::extract::seg_rect_at;
 use sc_rcx_rules::{Context, Rules};
 
@@ -31,6 +31,8 @@ use crate::{Issue, IssueKind, Tech};
 pub(crate) struct Shape {
     rect: Rect,
     net: NetId,
+    /// Special wiring: the supply grid.
+    supply: bool,
 }
 
 impl RTreeObject for Shape {
@@ -60,6 +62,7 @@ pub(crate) fn shapes_of(d: &Design, by_layer: &SegsByLayer, slot: usize) -> Vec<
             (rect.lo.x < rect.hi.x && rect.lo.y < rect.hi.y).then(|| Shape {
                 rect,
                 net: *d.segs.net.get(s.raw()),
+                supply: *d.segs.kind.get(s.raw()) == RouteKind::Special,
             })
         })
         .collect()
@@ -355,14 +358,61 @@ fn cut_wire(
     // metal turned round, so the smallest key is the nearest layer in both lists.
     let mut below: Vec<(Dbu, Dbu, u8)> = Vec::new();
     let mut above: Vec<(Dbu, Dbu, u8)> = Vec::new();
+    // The context is painted on a grid of the layer (`OpenRCX`, `gs::box`, `addShapeOnGS`): the
+    // pixel of a layer is its pitch across the tracks and its width along them, counted from
+    // the die origin, and a shape paints every pixel from the one of its lower edge to the one
+    // of its upper edge, both included. Only shapes across the wire are painted, and all
+    // supply shapes. A wire is looked up on the rows of pixels from the one of its lower edge
+    // to its width further (`gs::getSeq`).
+    let (wx, wy) = (
+        if horiz { along } else { across },
+        if horiz { across } else { along },
+    );
     let covers = |slot: usize, key: u8, list: &mut Vec<(Dbu, Dbu, u8)>| {
         let Some(Some(tree)) = index.trees.get(slot) else {
             return;
         };
-        for s in tree.locate_in_envelope_intersecting(window(horiz, along, across)) {
+        let (rx, ry) = tech.layers[slot].grid;
+        let q = AABB::from_corners([wx.0 - rx, wy.0 - ry], [wx.1 + rx, wy.1 + ry]);
+        // Along and across the wire: origin and pixel size.
+        let ((o_al, r_al), (o_ac, r_ac)) = if horiz {
+            ((tech.origin.0, rx), (tech.origin.1, ry))
+        } else {
+            ((tech.origin.1, ry), (tech.origin.0, rx))
+        };
+        let row_of = |v: i64| (v - o_ac).div_euclid(r_ac);
+        // The pixel rows of the wire.
+        let k0 = row_of(across.0);
+        let k1 = k0 + (across.1 - across.0) / r_ac;
+        let mut runs: Vec<(i64, i64)> = Vec::new();
+        for s in tree.locate_in_envelope_intersecting(q) {
+            let shape_horiz = s.rect.hi.x - s.rect.lo.x >= s.rect.hi.y - s.rect.lo.y;
+            if !s.supply && shape_horiz == horiz {
+                continue;
+            }
             let ((s0, s1), (c0, c1)) = side_of(horiz, s.rect);
-            let (a0, a1) = (s0.max(reach_lo), s1.min(reach_hi));
-            if a0 < a1 && i64::from(c0) < across.1 && i64::from(c1) > across.0 {
+            if row_of(i64::from(c1)) < k0 || row_of(i64::from(c0)) > k1 {
+                continue;
+            }
+            let lo = o_al + (i64::from(s0) - o_al).div_euclid(r_al) * r_al;
+            let hi = o_al + ((i64::from(s1) - o_al).div_euclid(r_al) + 1) * r_al;
+            runs.push((lo, hi));
+        }
+        // Touching pixels are one run, which ends one database unit before its last pixel
+        // does (`gs::getSeq`: `(end + 1) * resolution + origin - 1`).
+        runs.sort_unstable();
+        let mut merged: Vec<(i64, i64)> = Vec::new();
+        for (lo, hi) in runs {
+            match merged.last_mut() {
+                Some(last) if lo <= last.1 => last.1 = last.1.max(hi),
+                _ => merged.push((lo, hi)),
+            }
+        }
+        for (lo, hi) in merged {
+            let (a0, a1) = (lo.max(along.0), (hi - 1).min(along.1));
+            if let (Ok(a0), Ok(a1)) = (Dbu::try_from(a0), Dbu::try_from(a1))
+                && a0 < a1
+            {
                 list.push((a0, a1, key));
             }
         }

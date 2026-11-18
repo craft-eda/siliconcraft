@@ -283,7 +283,8 @@ fn via_route(w: &mut World, name: &str, via: u32, y: i32) -> NetId {
 fn a_via_adds_the_fringe_of_its_top_pad_to_its_two_nodes() {
     let mut w = World::new();
     let plain = via_route(&mut w, "plain", 0, 0);
-    let padded = via_route(&mut w, "padded", 1, 100_000);
+    // 109.48 um is a multiple of the pixel rows of m1 and m2, so both nets see the same grid.
+    let padded = via_route(&mut w, "padded", 1, 109_480);
     let rules = rules();
     let out = run(&w, &rules, &metal_of);
     // The longer side of the pad on the top metal (m2, metal 2) times the fringe of both
@@ -309,7 +310,7 @@ fn a_via_adds_the_fringe_of_its_top_pad_to_its_two_nodes() {
     // Half on the node of the bottom layer and half on the node of the top layer.
     for layer in [M1, M2] {
         let extra =
-            b.gnd[node_at(b, layer, pt(1_000, 100_000))] - a.gnd[node_at(a, layer, pt(1_000, 0))];
+            b.gnd[node_at(b, layer, pt(1_000, 109_480))] - a.gnd[node_at(a, layer, pt(1_000, 0))];
         assert!(close(extra, want / 2.0), "{extra} {want}");
     }
 }

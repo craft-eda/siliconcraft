@@ -193,7 +193,7 @@ params = { rules = "crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules" }
         .with_diagnostics(&[
             "EXT0001", "EXT0002", "EXT0101", "EXT0102", "EXT0103", "EXT0104", "EXT0105",
             "EXT0106", "EXT0107", "EXT0108", "EXT0109", "EXT0110", "EXT0111", "EXT0112",
-            "EXT0113", "APP1434", "DB0221", "DB0222", "IO0002",
+            "EXT0113", "EXT0114", "EXT0115", "APP1434", "DB0221", "DB0222", "IO0002",
         ])
         .with_plain_strings(&["rc_corner"])
         .with_outputs(&["terms"])

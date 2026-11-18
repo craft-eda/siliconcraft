@@ -67,6 +67,9 @@ pub(crate) struct LayerTech {
     pub r_per_um: Option<f64>,
     pub width: i32,
     pub via_r: Option<f64>,
+    /// The size of a cell of the context grid of the layer along x and along y, in database
+    /// units: the pitch across the tracks and the default width along them.
+    pub grid: (i64, i64),
 }
 
 /// The layers and the largest spacing of the tables.
@@ -78,6 +81,48 @@ pub(crate) struct Tech {
     pub far_dbu: i64,
     /// The narrowest table width in um of each metal and context.
     pub narrowest: BTreeMap<(u8, Context), f64>,
+    /// The lower left corner of the die, the origin of the context grids.
+    pub origin: (i64, i64),
+    /// What the grids could not take from the library: layer, code and text.
+    pub notes: Vec<Diagnostic>,
+}
+
+/// The cell of the context grid of a layer along x and along y: the pitch across the tracks and
+/// the width along them (`initSearchForNets` and `initPlanes` of `OpenRCX`), 1 where the library
+/// gives no value, with a note.
+fn grid_of(l: &sc_db::library::model::Layer, notes: &mut Vec<Diagnostic>) -> (i64, i64) {
+    use sc_db::library::model::Direction;
+    let (px, py) = (i64::from(l.pitch.x), i64::from(l.pitch.y));
+    let width = i64::from(l.width);
+    let across = match l.direction {
+        Some(Direction::Horizontal) => py,
+        Some(Direction::Vertical) => px,
+        _ => {
+            notes.push(Diagnostic::new(
+                codes::EXT0114,
+                format!(
+                    "layer {} has no horizontal or vertical preferred direction, so its context grid takes the smaller pitch across both axes",
+                    l.name
+                ),
+            ));
+            px.min(py)
+        }
+    };
+    if across <= 0 || width <= 0 {
+        notes.push(Diagnostic::new(
+            codes::EXT0115,
+            format!(
+                "layer {} has no pitch or no width in the library, so its metal is taken as it is, not rounded to a grid",
+                l.name
+            ),
+        ));
+        return (1, 1);
+    }
+    match l.direction {
+        Some(Direction::Vertical) => (across, width),
+        Some(Direction::Horizontal) => (width, across),
+        _ => (across, across),
+    }
 }
 
 /// What kind of thing went wrong, for the fold of the diagnostics.
@@ -131,18 +176,27 @@ struct NetOut {
 
 fn tech_of(d: &Design, rules: &Rules, metal_of: &dyn Fn(LayerId) -> Option<u8>) -> Option<Tech> {
     let libs = d.libs.as_ref()?;
+    let mut notes: Vec<Diagnostic> = Vec::new();
     let layers: Vec<LayerTech> = libs
         .layers()
         .iter()
         .enumerate()
-        .map(|(i, l)| LayerTech {
-            name: l.name.clone(),
-            metal: u32::try_from(i)
+        .map(|(i, l)| {
+            let metal = u32::try_from(i)
                 .ok()
-                .and_then(|i| metal_of(LayerId::new(i))),
-            r_per_um: l.r_kohm_per_um,
-            width: l.width,
-            via_r: l.via_r_kohm,
+                .and_then(|i| metal_of(LayerId::new(i)));
+            LayerTech {
+                name: l.name.clone(),
+                metal,
+                r_per_um: l.r_kohm_per_um,
+                width: l.width,
+                via_r: l.via_r_kohm,
+                grid: if metal.is_some() {
+                    grid_of(l, &mut notes)
+                } else {
+                    (1, 1)
+                },
+            }
         })
         .collect();
     let mut metals: Vec<(u8, usize)> = layers
@@ -179,6 +233,10 @@ fn tech_of(d: &Design, rules: &Rules, metal_of: &dyn Fn(LayerId) -> Option<u8>) 
         far_um,
         far_dbu,
         narrowest,
+        origin: d
+            .die
+            .map_or((0, 0), |r| (i64::from(r.lo.x), i64::from(r.lo.y))),
+        notes,
     })
 }
 
@@ -440,6 +498,7 @@ pub fn extract_terms(
         .collect();
     diags.sort_by_key(|(order, _)| *order);
     let mut diags: Vec<Diagnostic> = diags.into_iter().map(|(_, x)| x).collect();
+    diags.extend(tech.notes.iter().cloned());
     diags.push(Diagnostic::new(
         codes::EXT0108,
         "coupling capacitance is added to the capacitance to ground; the networks have no coupling capacitors",
@@ -525,4 +584,68 @@ fn diagnostic(d: &Design, issue: &Issue, net: NetId, count: u32) -> Diagnostic {
         ),
     };
     Diagnostic::new(code, text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sc_core::geom::Point;
+    use sc_db::library::model::{Direction, Layer, LayerKind};
+
+    fn layer(dir: Option<Direction>, pitch: (i32, i32), width: i32) -> Layer {
+        Layer {
+            name: "m".into(),
+            kind: LayerKind::Routing,
+            direction: dir,
+            pitch: Point {
+                x: pitch.0,
+                y: pitch.1,
+            },
+            offset: Point { x: 0, y: 0 },
+            width,
+            r_kohm_per_um: None,
+            c_ff_per_um: None,
+            via_r_kohm: None,
+        }
+    }
+
+    #[test]
+    fn the_grid_is_the_pitch_across_the_tracks_and_the_width_along_them() {
+        let mut notes = Vec::new();
+        // Horizontal wires: along x the width, across (along y) the pitch of the y axis.
+        assert_eq!(
+            grid_of(
+                &layer(Some(Direction::Horizontal), (460, 340), 170),
+                &mut notes
+            ),
+            (170, 340)
+        );
+        assert_eq!(
+            grid_of(
+                &layer(Some(Direction::Vertical), (460, 340), 170),
+                &mut notes
+            ),
+            (460, 170)
+        );
+        assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    #[test]
+    fn a_layer_without_direction_or_pitch_gets_its_own_note() {
+        let mut notes = Vec::new();
+        assert_eq!(
+            grid_of(&layer(None, (460, 340), 170), &mut notes),
+            (340, 340)
+        );
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].code().as_str(), "EXT0114");
+        let mut notes = Vec::new();
+        assert_eq!(
+            grid_of(&layer(Some(Direction::Vertical), (0, 340), 170), &mut notes),
+            (1, 1)
+        );
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].code().as_str(), "EXT0115");
+        assert!(notes[0].message.contains("layer m"), "{}", notes[0].message);
+    }
 }

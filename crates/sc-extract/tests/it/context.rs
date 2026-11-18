@@ -12,7 +12,8 @@ fn metal_above_part_of_a_wire_changes_the_table_over_its_width() {
     let [a, _] = w.route(["a", "b"], |t, [a, b]| {
         t.add_seg(wire(a, M1, pt(0, 0), pt(10_000, 0), 140))
             .unwrap();
-        // An m2 wire crosses over it: 0.14 um wide at x = 4 um.
+        // An m2 wire crosses over it: 0.14 um wide at x = 4 um (3.93 to 4.07), on the pixels of
+        // m2 across its tracks, 0.34 um from the origin: 3.74 to 4.079 um.
         t.add_seg(wire(b, M2, pt(4_000, -2_000), pt(4_000, 2_000), 140))
             .unwrap();
     });
@@ -21,7 +22,7 @@ fn metal_above_part_of_a_wire_changes_the_table_over_its_width() {
     let over = side_c(&rules, 1, Context::Over { below: 0 }, 0.14);
     let under = side_c(&rules, 1, Context::Under { above: 2 }, 0.14);
     assert_ne!(over, under);
-    let want = (10.14 - 0.14) * 2.0 * over + 0.14 * 2.0 * under;
+    let want = (10.14 - 0.339) * 2.0 * over + 0.339 * 2.0 * under;
     assert!(
         close(total(rc_of(&out, a)), want),
         "{} {want}",
@@ -35,7 +36,8 @@ fn metal_below_and_above_give_the_over_under_table_only_where_both_are() {
     let [a, _, _] = w.route(["a", "b", "c"], |t, [a, b, c]| {
         t.add_seg(wire(a, M2, pt(0, 5_000), pt(10_000, 5_000), 140))
             .unwrap();
-        // m1 below and m3 above at x = 3 um; m3 alone at x = 7 um.
+        // m1 below and m3 above at x = 3 um (pixels of 0.14 um along their tracks, across
+        // the wire: 2.8 to 3.08 um); m3 alone at x = 7 um (6.86 to 7.14 um).
         t.add_seg(wire(b, M1, pt(3_000, 4_000), pt(3_000, 6_000), 140))
             .unwrap();
         t.add_seg(wire(c, M3, pt(3_000, 4_000), pt(3_000, 6_000), 140))
@@ -46,9 +48,9 @@ fn metal_below_and_above_give_the_over_under_table_only_where_both_are() {
     let rules = rules();
     let out = run(&w, &rules, &metal_of);
     let side = |ctx| side_c(&rules, 2, ctx, 0.14);
-    let want = (10.14 - 0.28) * 2.0 * side(Context::Over { below: 0 })
-        + 0.14 * 2.0 * side(Context::OverUnder { below: 1, above: 3 })
-        + 0.14 * 2.0 * side(Context::Under { above: 3 });
+    let want = (10.14 - 0.558) * 2.0 * side(Context::Over { below: 0 })
+        + 0.279 * 2.0 * side(Context::OverUnder { below: 1, above: 3 })
+        + 0.279 * 2.0 * side(Context::Under { above: 3 });
     assert!(
         close(total(rc_of(&out, a)), want),
         "{} {want}",
@@ -127,23 +129,113 @@ fn the_nearest_of_two_neighbours_on_one_side_sets_the_spacing() {
 #[test]
 fn the_extension_of_a_crossing_wire_reaches_the_wire_under_it() {
     let mut w = World::new();
-    // The m2 wire ends at y = 0.1 um, 0.03 um short of the m1 wire's edge (0.07 um); its
-    // extension of half the width (0.07 um) reaches 0.03 um into it.
-    let [a, _] = w.route(["a", "b"], |t, [a, b]| {
+    // The wire is at y = 0, its pixel rows (m2 pixels of 0.14 um along its tracks) are -0.14 to
+    // 0.14 um. The m2 wire starts at y = 0.15 um, in the next row, and its extension of
+    // half the width (0.07 um) brings it to 0.08 um, into the row of the wire.
+    let [a, c, _] = w.route(["a", "c", "b"], |t, [a, c, b]| {
         t.add_seg(wire(a, M1, pt(0, 0), pt(10_000, 0), 140))
             .unwrap();
-        t.add_seg(wire(b, M2, pt(4_000, 100), pt(4_000, 2_000), 140))
+        t.add_seg(wire(b, M2, pt(4_000, 150), pt(4_000, 2_000), 140))
             .unwrap();
+        // The same without the extension: no metal above.
+        t.add_seg(wire(c, M1, pt(0, 100_000), pt(10_000, 100_000), 140))
+            .unwrap();
+        t.add_seg(sc_db::Seg {
+            ext_a: Some(0),
+            ext_b: Some(0),
+            ..wire(b, M2, pt(4_000, 100_150), pt(4_000, 102_000), 140)
+        })
+        .unwrap();
     });
     let rules = rules();
     let out = run(&w, &rules, &metal_of);
     let over = side_c(&rules, 1, Context::Over { below: 0 }, 0.14);
     let under = side_c(&rules, 1, Context::Under { above: 2 }, 0.14);
-    let want = (10.14 - 0.14) * 2.0 * over + 0.14 * 2.0 * under;
+    let want = (10.14 - 0.339) * 2.0 * over + 0.339 * 2.0 * under;
     assert!(
         close(total(rc_of(&out, a)), want),
         "{} {want}",
         total(rc_of(&out, a))
+    );
+    assert!(
+        close(total(rc_of(&out, c)), 10.14 * 2.0 * over),
+        "{}",
+        total(rc_of(&out, c))
+    );
+}
+
+#[test]
+fn a_crossing_wire_paints_whole_pixels_including_its_end_pixel() {
+    let mut w = World::new();
+    // The wire is at y = 1 um (box 0.93 to 1.07 um), rows of 0.14 um from 0.84 to 1.12 um. The
+    // m2 wire ends at y = 0.9 um, short of the wire, but in the row of its lower edge
+    // (0.84 to 0.98 um), so it counts. Another ends at y = 0.8 um, in the row before: not.
+    let [a, b, _, _] = w.route(["a", "b", "c", "d"], |t, [a, b, c, d]| {
+        let no_ext = |net, x, y0, y1| sc_db::Seg {
+            ext_a: Some(0),
+            ext_b: Some(0),
+            ..wire(net, M2, pt(x, y0), pt(x, y1), 140)
+        };
+        t.add_seg(wire(a, M1, pt(0, 1_000), pt(10_000, 1_000), 140))
+            .unwrap();
+        t.add_seg(no_ext(c, 4_000, -2_000, 900)).unwrap();
+        t.add_seg(wire(b, M1, pt(0, 51_000), pt(10_000, 51_000), 140))
+            .unwrap();
+        t.add_seg(no_ext(d, 4_000, 49_000, 50_800)).unwrap();
+    });
+    let rules = rules();
+    let out = run(&w, &rules, &metal_of);
+    let over = side_c(&rules, 1, Context::Over { below: 0 }, 0.14);
+    let under = side_c(&rules, 1, Context::Under { above: 2 }, 0.14);
+    let covered = (10.14 - 0.339) * 2.0 * over + 0.339 * 2.0 * under;
+    assert!(
+        close(total(rc_of(&out, a)), covered),
+        "{}",
+        total(rc_of(&out, a))
+    );
+    // 50.8 um is in the row 50.68 to 50.82 um; the wire's rows are 50.96 to 51.24 um.
+    assert!(
+        close(total(rc_of(&out, b)), 10.14 * 2.0 * over),
+        "{}",
+        total(rc_of(&out, b))
+    );
+}
+
+#[test]
+fn only_wires_across_count_as_metal_above_and_below_but_every_supply_shape_does() {
+    let mut w = World::new();
+    let [a, s, _, _] = w.route(["a", "s", "p", "g"], |t, [a, s, p, g]| {
+        t.add_seg(wire(a, M1, pt(0, 0), pt(10_000, 0), 140))
+            .unwrap();
+        // A signal wire of m3 along the m1 wire, over its whole length: not painted.
+        t.add_seg(wire(p, M3, pt(0, 0), pt(10_000, 0), 140))
+            .unwrap();
+        // Another m1 wire, with a supply wire of m3 along it: painted. Special wiring has no
+        // extensions.
+        t.add_seg(wire(s, M1, pt(0, 100_000), pt(10_000, 100_000), 140))
+            .unwrap();
+        t.add_seg(sc_db::Seg {
+            kind: sc_db::RouteKind::Special,
+            ..wire(g, M3, pt(0, 100_000), pt(10_000, 100_000), 140)
+        })
+        .unwrap();
+    });
+    let rules = rules();
+    let out = run(&w, &rules, &metal_of);
+    let over = side_c(&rules, 1, Context::Over { below: 0 }, 0.14);
+    let under = side_c(&rules, 1, Context::Under { above: 3 }, 0.14);
+    assert!(
+        close(total(rc_of(&out, a)), 10.14 * 2.0 * over),
+        "{}",
+        total(rc_of(&out, a))
+    );
+    // The supply wire is 0 to 10 um, on pixels of 0.14 um along its tracks: 0 to 10.08 um,
+    // of which the wire (-0.07 to 10.07 um) has 0 to 10.07 um.
+    let want = 0.07 * 2.0 * over + 10.07 * 2.0 * under;
+    assert!(
+        close(total(rc_of(&out, s)), want),
+        "{} {want}",
+        total(rc_of(&out, s))
     );
 }
 
@@ -189,10 +281,10 @@ fn terms_split_the_capacitance_by_table_group_and_column() {
     let under = rows(Context::Under { above: 2 });
     let (i_over, i_under) = (Group::Over0 as usize, Group::Under as usize);
     assert!(over.1 > 0.0 && under.1 > 0.0 && over.0 > 0.0 && under.0 > 0.0);
-    assert!(close(t.fringe[i_over], 9.86 * over.0), "{t:?}");
-    assert!(close(t.coupling[i_over], 9.86 * over.1), "{t:?}");
-    assert!(close(t.fringe[i_under], 0.14 * under.0), "{t:?}");
-    assert!(close(t.coupling[i_under], 0.14 * under.1), "{t:?}");
+    assert!(close(t.fringe[i_over], 9.661 * over.0), "{t:?}");
+    assert!(close(t.coupling[i_over], 9.661 * over.1), "{t:?}");
+    assert!(close(t.fringe[i_under], 0.339 * under.0), "{t:?}");
+    assert!(close(t.coupling[i_under], 0.339 * under.1), "{t:?}");
     for g in [Group::OverN, Group::OverUnder, Group::Diag] {
         assert_eq!(t.fringe[g as usize], 0.0);
         assert_eq!(t.coupling[g as usize], 0.0);

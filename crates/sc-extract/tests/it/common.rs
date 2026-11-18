@@ -7,8 +7,9 @@ use sc_api::diag::Diagnostic;
 use sc_core::geom::{Point, Rect};
 use sc_core::id::{FootprintId, LayerId, LibCellId, ModuleId, NetId};
 use sc_db::library::{
-    DelayKind, Footprint, Layer, LayerKind, Library, Master, MasterClass, MasterFrame, MasterPin,
-    PinAntenna, PinDirection, PinThresholds, PinUse, RouteRules, Shape, Symmetry, ViaDef,
+    DelayKind, Direction, Footprint, Layer, LayerKind, Library, Master, MasterClass, MasterFrame,
+    MasterPin, PinAntenna, PinDirection, PinThresholds, PinUse, RouteRules, Shape, Symmetry,
+    ViaDef,
 };
 use sc_db::{Db, LibSet, LoadedLib, Seg};
 use sc_extract::extract;
@@ -43,11 +44,12 @@ pub fn metal_of(l: LayerId) -> Option<u8> {
     }
 }
 
-fn layer(name: &str, kind: LayerKind, r: Option<f64>) -> Layer {
+/// A layer with a pitch of 0.34 um and a width of 0.14 um on both axes.
+pub fn layer(name: &str, kind: LayerKind, dir: Option<Direction>, r: Option<f64>) -> Layer {
     Layer {
         name: name.into(),
         kind,
-        direction: None,
+        direction: dir,
         pitch: pt(340, 340),
         offset: pt(0, 0),
         width: 140,
@@ -174,11 +176,26 @@ fn library() -> LibSet {
         source_units: None,
         inputs: Vec::new(),
         layers: vec![
-            layer("m1", LayerKind::Routing, Some(0.125)),
-            layer("via1", LayerKind::Cut, None),
-            layer("m2", LayerKind::Routing, Some(0.0625)),
-            layer("via2", LayerKind::Cut, None),
-            layer("m3", LayerKind::Routing, Some(0.03)),
+            layer(
+                "m1",
+                LayerKind::Routing,
+                Some(Direction::Horizontal),
+                Some(0.125),
+            ),
+            layer("via1", LayerKind::Cut, None, None),
+            layer(
+                "m2",
+                LayerKind::Routing,
+                Some(Direction::Vertical),
+                Some(0.0625),
+            ),
+            layer("via2", LayerKind::Cut, None, None),
+            layer(
+                "m3",
+                LayerKind::Routing,
+                Some(Direction::Horizontal),
+                Some(0.03),
+            ),
         ],
         sites: Vec::new(),
         masters,

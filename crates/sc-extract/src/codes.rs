@@ -30,6 +30,10 @@ pub const EXT0111: Code = Code::note("EXT0111");
 pub const EXT0112: Code = Code::note("EXT0112");
 /// A pin or I/O pin has no shape.
 pub const EXT0113: Code = Code::warning("EXT0113");
+/// A metal layer has no horizontal or vertical preferred direction.
+pub const EXT0114: Code = Code::warning("EXT0114");
+/// A metal layer has no pitch or no width.
+pub const EXT0115: Code = Code::warning("EXT0115");
 /// Coupling capacitance is added to the capacitance to ground.
 pub const EXT0108: Code = Code::note("EXT0108");
 
@@ -104,6 +108,16 @@ pub const CODES: &[CodeInfo] = &[
         code: EXT0111,
         summary: "wire narrower than the narrowest table",
         explanation: "A wire is narrower than the narrowest table of the rules file for its metal and neighbourhood, so that table is used and the capacitance per length is the one of a wider wire. The message names the net (the first one and how many more), the metal, the neighbourhood and the width. Severity: note.",
+    },
+    CodeInfo {
+        code: EXT0114,
+        summary: "layer without a preferred direction",
+        explanation: "The metal above and below a wire is found on a grid whose cell is the pitch across the tracks of the layer and its width along them, and a layer with no horizontal or vertical preferred direction has no across or along. Its grid takes the smaller of its two pitches on both axes. The message names the layer. Severity: warning.",
+    },
+    CodeInfo {
+        code: EXT0115,
+        summary: "layer without a pitch or a width",
+        explanation: "The metal above and below a wire is found on a grid whose cell is the pitch of the layer across the tracks and its width along them, and the library gives the layer no pitch or no width. Its metal is taken as it is, not rounded to a grid, so it counts less metal above and below than the reference extraction would. The message names the layer. Severity: warning.",
     },
     CodeInfo {
         code: EXT0112,
