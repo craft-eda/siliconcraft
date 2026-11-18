@@ -107,7 +107,10 @@ fn last_detailed_row_is_the_output(access_points: bool) {
     let k = route_detailed_iter();
     let (rows, stops, stop_at) = loop_of(&log, k.name);
     assert!(rows.iter().all(|r| check_row(k, &r.1)));
-    assert!(rows.len() >= 2, "{rows:?}");
+    // With sets of points the first pass can end with no violation left, and then no repair row
+    // follows; without them the repair runs at least one row.
+    let min_rows = if access_points { 1 } else { 2 };
+    assert!(rows.len() >= min_rows, "{rows:?}");
     assert_eq!(stops.len(), 1, "{stops:?}");
     // The stop is the last event of the loop, after every row.
     assert!(
