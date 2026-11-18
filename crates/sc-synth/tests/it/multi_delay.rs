@@ -16,7 +16,7 @@ use sc_synth::map::multi::find;
 use sc_synth::timing::NoWire;
 use sc_synth::{
     CellLine, Cover, CutRank, CutTimes, DelayRun, DontUse, Fs, MapOpts, MatchDelay, MatchLib,
-    ModuleTimes, Relax, Timed, cover_timed_groups, enumerate_timed_slots, map_design_timed,
+    ModuleTimes, Relax, DelayInputs, cover_timed_groups, enumerate_timed_slots, map_design_timed,
 };
 
 use super::map::libs;
@@ -142,12 +142,11 @@ fn timed_with(
     );
     let groups = find(ir, &cuts, lib).0;
     assert!(groups.iter().any(|g| g.size == 3), "{groups:?}");
-    let t = Timed {
+    let t = DelayInputs {
         model,
         wire: &NoWire,
         times: &times,
         sink_caps: None,
-        loads: None,
         relax: Relax::PerOutput,
     };
     cover_timed_groups(ir, m, &cuts, lib, 2, &demands, &t, &groups).unwrap()

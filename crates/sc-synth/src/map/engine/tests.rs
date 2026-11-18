@@ -1370,7 +1370,7 @@ fn clock_and_objective(
         groups,
         exact,
         flop_qn: &[],
-        timed: Some(&timed),
+        timed: Some(&d),
         live: None,
         chunk_cost: TASK_COST,
     };

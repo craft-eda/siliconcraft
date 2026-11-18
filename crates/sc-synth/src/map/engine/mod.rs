@@ -3,7 +3,7 @@
 //! An engine reads a [`CoverInput`] (the cuts, the library, the demands, the groups and, for a
 //! delay cover, the timed inputs) and prices through a [`CostModel`]. [`AreaFlowEngine`] is the
 //! area-flow pass with its exact passes, and the same under required times when the input
-//! carries [`Timed`]. The public `cover*` functions of `cover.rs` are thin wrappers over it.
+//! carries [`DelayInputs`]. The public `cover*` functions of `cover.rs` are thin wrappers over it.
 //!
 //! Under it, the engine core that the passes share: `body` is the view of a module (dense local
 //! index, uses, levels, waves, an active set) and `cuts` the cut enumeration over its waves
@@ -30,10 +30,11 @@ use sc_api::live::Live;
 use sc_bit::{BModuleId, BitIr, Lit};
 
 use super::cost::{CostKind, CostModel, MinArea};
-use super::cover::{Cover, Timed};
+use super::cover::Cover;
+use super::timed::{DelayInputs, delay_cover};
 use super::cuts::Cuts;
 use super::multi::Group;
-use super::objective::{area_cover, timed_cover};
+use super::objective::area_cover;
 use crate::matchlib::{FlopTwin, MatchLib};
 
 /// What every engine reads, made once per module.
@@ -59,7 +60,7 @@ pub struct CoverInput<'a> {
     /// complement of a source is an inverter.
     pub flop_qn: &'a [(u32, FlopTwin)],
     /// The timed inputs of a delay cover; `None` for an area cover.
-    pub timed: Option<&'a Timed<'a>>,
+    pub timed: Option<&'a DelayInputs<'a>>,
     /// The step's live handle, when the passes of the cover are timed as phases (see
     /// [`super::map_design_live`]); the caller gives it only when no other cover runs at the
     /// same time, because phases open and close on the thread of the step.
@@ -111,7 +112,7 @@ impl<C: CostModel> CoverEngine for AreaFlowEngine<C> {
     fn cover(&self, input: &CoverInput<'_>) -> Result<CoverResult, Diagnostic> {
         match input.timed {
             None => area_cover(input, &self.cost),
-            Some(t) => timed_cover(input, t, &self.cost),
+            Some(t) => delay_cover(input, t, &self.cost),
         }
     }
 

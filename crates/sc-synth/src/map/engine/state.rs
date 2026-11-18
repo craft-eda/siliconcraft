@@ -38,6 +38,7 @@ use crate::map::cuts::{Cuts, MAX_LEAVES};
 use crate::map::multi::Group;
 use crate::matchlib::{Excluded, FlopTwin, MatchLib, Reason};
 
+#[cfg(test)]
 pub(in crate::map) mod legacy;
 
 /// The phase `name` of the step when the cover is timed (`CoverInput::live`).
@@ -492,8 +493,6 @@ struct GInfo {
     /// The index in `roots` of the root that comes later in the visit order: it decides.
     late: u8,
 }
-
-const INF: f64 = f64::INFINITY;
 
 impl<'a, O: Objective> State<'a, O> {
     #[allow(

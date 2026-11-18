@@ -1546,54 +1546,6 @@ fn delay_map_is_deterministic() {
     }
 }
 
-/// A load round covers again at the loads of the cover before: the arrivals of the cover differ
-/// from those of the map at the gain on a library whose loads are far from the gain.
-#[test]
-fn a_load_round_changes_the_times_of_the_delay_map() {
-    use sc_synth::timing::NoWire;
-    use sc_synth::{CellLine, CutRank, DelayRun, LoadRounds, ModuleTimes, Relax, map_design_timed};
-    let model = CellLine::new(libs(), match_lib(), 4.0, true);
-    let aware = model.clone().load_aware(libs(), match_lib());
-    let mut differs = 0;
-    for ir in [design(), two_ports_one_flop(), vector_instance_design()] {
-        let times: Vec<(BModuleId, ModuleTimes)> = ir
-            .modules()
-            .into_iter()
-            .map(|m| (m, ModuleTimes::default()))
-            .collect();
-        let timing = |rounds: u8| {
-            let mut db = new_db();
-            let mut t = db.begin();
-            let delay = DelayRun {
-                model: &model,
-                wire: &NoWire,
-                times: &times,
-                rank: CutRank::Arrival { area_slot: true },
-                relax: Relax::PerOutput,
-                load: (rounds > 0).then_some(LoadRounds {
-                    model: &aware,
-                    rounds,
-                }),
-            };
-            let out = map_design_timed(
-                &ir,
-                match_lib(),
-                libs(),
-                &MapOpts::default(),
-                &mut t,
-                Some(&delay),
-                &|_, _| {},
-            )
-            .unwrap();
-            format!("{:?}", out.timing)
-        };
-        if timing(0) != timing(1) {
-            differs += 1;
-        }
-    }
-    assert!(differs > 0, "no load round changed any time");
-}
-
 // ---- clock gates in latch form -----------------------------------------------------------------
 
 /// How a latch reads in a fixture of `gated`.

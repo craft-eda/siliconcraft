@@ -46,6 +46,7 @@ use sc_core::id::LibCellId;
 use super::cost::CostKind;
 use super::cuts::Cuts;
 use super::delay::{Fs, Loads, MatchDelay, ModuleTimes};
+use super::timed::DelayInputs;
 use super::engine::CoverInput;
 use super::multi::Group;
 use crate::matchlib::MatchLib;
@@ -366,9 +367,8 @@ pub fn cover_groups_counted(
 /// delay of the model ([`MatchDelay::pin_delay`]), plus the fanout delay of its root cell at
 /// the node load ([`MatchDelay::fanout_delay`]) and the wire delay. The load of a node is
 /// [`MatchDelay::c_ref_ff`] per fanin of a logic node plus the capacitance of the sink of each
-/// of its demands ([`Timed::sink_caps`]), one `C_ref` without sinks, plus the wire
-/// capacitance of the wire model for that shape. With [`Timed::loads`] a phase takes the load
-/// estimated from an earlier cover in place of the pin part of that load. A cell with a pin the
+/// of its demands ([`DelayInputs::sink_caps`]), one `C_ref` without sinks, plus the wire
+/// capacitance of the wire model for that shape. A cell with a pin the
 /// model gives no delay for is no candidate.
 ///
 /// # Errors
@@ -380,7 +380,7 @@ pub fn cover_timed(
     lib: &MatchLib,
     exact: u8,
     demands: &[Lit],
-    timed: &Timed<'_>,
+    timed: &DelayInputs<'_>,
 ) -> Result<Cover, Diagnostic> {
     cover_timed_groups(ir, m, cuts, lib, exact, demands, timed, &[])
 }
@@ -414,7 +414,7 @@ pub fn cover_timed_groups(
     lib: &MatchLib,
     exact: u8,
     demands: &[Lit],
-    timed: &Timed<'_>,
+    timed: &DelayInputs<'_>,
     groups: &[Group],
 ) -> Result<Cover, Diagnostic> {
     let input = CoverInput {

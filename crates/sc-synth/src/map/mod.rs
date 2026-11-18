@@ -413,12 +413,11 @@ fn delay_cover(
     } else {
         (Vec::new(), multi::PairStats::default())
     };
-    let timed = Timed {
+    let timed = DelayInputs {
         model: run.model,
         wire: run.wire,
         times: bounds,
         sink_caps: Some(&caps),
-        loads: None,
         relax: run.relax,
     };
     let input = CoverInput {
@@ -434,24 +433,7 @@ fn delay_cover(
         live: None,
         chunk_cost,
     };
-    let mut cover = mapper.cover(&input)?.cover;
-    if let Some(l) = run.load {
-        // Each round reads the loads of the cover before it. The cuts and groups stay.
-        for _ in 0..l.rounds {
-            let loads =
-                netlist::cover_loads(&cover, libs, demands, Some(&caps), run.model.c_ref_ff());
-            let timed = Timed {
-                model: l.model,
-                loads: Some(&loads),
-                ..timed
-            };
-            let input = CoverInput {
-                timed: Some(&timed),
-                ..input
-            };
-            cover = mapper.cover(&input)?.cover;
-        }
-    }
+    let cover = mapper.cover(&input)?.cover;
     count_taken(&mut stats, &cover, lib);
     Ok((cover, stats, [RoundStats::default(); 2]))
 }

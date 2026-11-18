@@ -19,6 +19,8 @@ use super::super::ledger::Ledger;
 use super::super::objective::Objective;
 use super::super::{CoverInput, CoverResult, EngineStats};
 use super::*;
+
+const INF: f64 = f64::INFINITY;
 use crate::codes::{SYN0411, SYN0413};
 use crate::map::cover::{Cover, CoverTiming, Relax, Timed};
 use crate::map::delay::{FS_INF, Fs, MatchDelay, add, node_load, sink_pins, sinks_of, sub};

@@ -18,7 +18,8 @@ use sc_db::library::{Master, Repeater};
 use sc_db::{Design, LibSet, MasterRef, Txn};
 
 use super::MapOpts;
-use super::cover::{CoverTiming, Gate, Relax, Timed};
+use super::cover::{CoverTiming, Gate, Relax};
+use super::timed::DelayInputs;
 use super::cuts::{CutRank, CutTimes, enumerate_timed_slots_with};
 use super::delay::{FS_INF, Fs, MatchDelay, ModuleTimes};
 use super::engine::CoverInput;
@@ -282,12 +283,11 @@ pub fn cover_region(
         // The region is covered inside a task of a module: its waves run whole on that thread.
         u64::MAX,
     );
-    let timed = Timed {
+    let timed = DelayInputs {
         model: run.model,
         wire: run.wire,
         times: &st,
         sink_caps: Some(&caps),
-        loads: None,
         relax: run.relax,
     };
     let input = CoverInput {
