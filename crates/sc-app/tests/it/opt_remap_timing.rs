@@ -482,6 +482,41 @@ fn the_stops_of_the_loop_say_what_they_mean() {
     assert_eq!(text("no_gate"), "a round made no edit");
 }
 
+#[test]
+fn a_round_reports_the_figures_after_the_remap_alone() {
+    let mut c = mapped(300);
+    knob(&mut c, "opt.remap_timing.rounds", KnobValue::Int(1));
+    knob(
+        &mut c,
+        "opt.remap_timing.area_remap",
+        KnobValue::Bool(false),
+    );
+    let out = remap(&mut c);
+    let round = &out["rounds"][0];
+    assert_eq!(round["kept"], true, "{out}");
+    assert!(round["replaced"].as_u64().unwrap() > 0, "{out}");
+    assert!(round["resized"].as_u64().unwrap() > 0, "{out}");
+    assert_eq!(round["recovered"], 0, "{out}");
+    // The remap alone changes the worst slack and the area, and the sizing changes them again.
+    let (start, remap_only, after) = (&out["start"], &round["after_remap"], &round["after"]);
+    assert_ne!(remap_only["wns_ps"], start["wns_ps"], "{out}");
+    assert_ne!(remap_only["wns_ps"], after["wns_ps"], "{out}");
+    assert_ne!(remap_only["area_um2"], start["area_um2"], "{out}");
+    assert_ne!(remap_only["area_um2"], after["area_um2"], "{out}");
+    // The round is two commits, the remap and the sizing: with the sizing taken back, the
+    // design is the one the figures describe, by a fresh timer and by its cells.
+    c.db.undo().unwrap();
+    assert_eq!(
+        wns(&remap_only["wns_ps"]).to_bits(),
+        m1_wns(&c).to_bits(),
+        "{out}"
+    );
+    assert!(
+        (wns(&remap_only["area_um2"]) - area_of(&c)).abs() < 1e-6,
+        "{out}"
+    );
+}
+
 /// The cell area of the live leaf cells of `c` in um^2.
 fn area_of(c: &Ctx) -> f64 {
     let snap = c.db.snapshot();

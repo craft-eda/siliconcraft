@@ -489,9 +489,6 @@ pub(crate) struct Sized {
     pub resized: u32,
     /// The change of the cell area in um^2, of every cell that changed.
     pub area_delta_um2: f64,
-    /// The part of `area_delta_um2` that is the cells of `created` (their area is already in
-    /// the area of the cells the round made, as the masters are after the sizing).
-    pub created_area_delta_um2: f64,
     /// The cells whose master changed, in the order they were sized.
     pub changed: Vec<InstId>,
 }
@@ -552,9 +549,6 @@ pub(crate) fn size_by_gain(
         out.changed.push(i);
         let delta = area(pick) - area(cur);
         out.area_delta_um2 += delta;
-        if made.contains(&i) {
-            out.created_area_delta_um2 += delta;
-        }
         Ok(())
     };
     for &i in &order {
@@ -700,10 +694,9 @@ pub(crate) mod tests {
         let moved = u32::from(want2 != libs.cell("sky130_fd_sc_hd__inv_1").unwrap())
             + u32::from(want1 != libs.cell("sky130_fd_sc_hd__nand2_1").unwrap());
         assert_eq!(n, moved);
-        // The cells are created ones: the area they changed by is theirs, counted once.
+        // The cells are created ones and the area they changed by is the one figure of the sizing.
         assert!(n > 0);
-        assert!(out.created_area_delta_um2 > 0.0);
-        assert_eq!(out.area_delta_um2, out.created_area_delta_um2);
+        assert!(out.area_delta_um2 > 0.0);
         assert_eq!(out.changed.len(), usize::try_from(n).unwrap());
         assert!(
             want2 != libs.cell("sky130_fd_sc_hd__inv_1").unwrap(),
