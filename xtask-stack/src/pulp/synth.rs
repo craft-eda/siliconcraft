@@ -155,7 +155,7 @@ pub(crate) const DRC_KNOBS: &str =
 /// rules without wires (`timing.wire = none`) and with the Liberty tables
 /// (`timing.delay_calc = correlate`, [`DRC_KNOBS`]); the count on the trial placement is in the
 /// output of `opt.buffer`.
-const BACK_STEPS: [(&str, &str, Buffering); 14] = [
+const BACK_STEPS: [(&str, &str, Buffering); 15] = [
     ("lower", "synth.lower", Buffering::Off),
     ("sweep", "synth.remove_unread", Buffering::Off),
     ("inline", "synth.inline", Buffering::Off),
@@ -164,6 +164,7 @@ const BACK_STEPS: [(&str, &str, Buffering); 14] = [
     ("constraints", "io.read_sdc", Buffering::Off),
     ("map", "synth.map", Buffering::Off),
     ("uniquify", "design.uniquify", Buffering::Full),
+    ("remap", "opt.remap_timing", Buffering::Full),
     ("ties", "synth.insert_ties", Buffering::Off),
     ("drc_before", "timing.drc", Buffering::Full),
     ("buffer", "opt.buffer", Buffering::Full),
@@ -174,7 +175,7 @@ const BACK_STEPS: [(&str, &str, Buffering); 14] = [
 
 /// Every step the flow can have, in order: the full buffering flow. A run takes the steps of
 /// [`steps_of`].
-pub(crate) const STEPS: [&str; 17] = [
+pub(crate) const STEPS: [&str; 18] = [
     "load",
     "read",
     "elaborate",
@@ -186,6 +187,7 @@ pub(crate) const STEPS: [&str; 17] = [
     "constraints",
     "map",
     "uniquify",
+    "remap",
     "ties",
     "drc_before",
     "buffer",
@@ -214,7 +216,7 @@ const LEGACY_STEPS: [&str; 13] = [
 
 /// The steps whose printed output is also kept as `<step>.output.json`, which the buffering
 /// columns read. Every step prints its output (`sc run --print-output`) for the row's `outputs`.
-const OUTPUT_STEPS: [&str; 3] = ["drc_before", "buffer", "drc_after"];
+const OUTPUT_STEPS: [&str; 4] = ["remap", "drc_before", "buffer", "drc_after"];
 
 /// True when the flow in `mode` runs a step whose least mode is `from`.
 fn runs_in(mode: Buffering, from: Buffering) -> bool {
@@ -2844,7 +2846,8 @@ mod tests {
                     // `synth.remove_unread` joined the flow has no `sweep`.
                     let mode = recorded_mode(r.buffering.as_ref().map(|c| c.mode.as_str()));
                     let mut expected = steps_of(mode);
-                    for step in ["sweep", "inline", "sweep_flat"] {
+                    // A file from before the remap step has no `remap`.
+                    for step in ["sweep", "inline", "sweep_flat", "remap"] {
                         if !steps.contains(&step) {
                             expected.retain(|x| *x != step);
                         }
@@ -2912,7 +2915,7 @@ mod tests {
         let mut v: Vec<&'a str> = steps
             .iter()
             .copied()
-            .filter(|s| !matches!(*s, "map_delay" | "ties"))
+            .filter(|s| !matches!(*s, "map_delay" | "ties" | "remap"))
             .collect();
         if let Some(m) = v.iter().position(|s| *s == "map") {
             v.insert(m + 1, "ties");
@@ -3556,6 +3559,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             [
                 "map",
                 "uniquify",
+                "remap",
                 "ties",
                 "drc_before",
                 "buffer",
@@ -3611,6 +3615,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             [
                 "map",
                 "uniquify",
+                "remap",
                 "ties",
                 "drc_before",
                 "buffer",
@@ -3694,7 +3699,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         );
         assert!(!text(Buffering::Off).contains("design.uniquify"));
         // The steps that the row reads print their output.
-        assert_eq!(OUTPUT_STEPS, ["drc_before", "buffer", "drc_after"]);
+        assert_eq!(OUTPUT_STEPS, ["remap", "drc_before", "buffer", "drc_after"]);
         let kit = BufferingKit {
             buffers: vec!["b1".into(), "b2".into()],
             site: "s".into(),
@@ -4214,5 +4219,37 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             }
         }
         assert!(n > 0, "no recorded pnr failure was checked");
+    }
+
+    #[test]
+    fn the_remap_step_follows_uniquify_and_precedes_ties() {
+        let at = |k: &str| BACK_STEPS.iter().position(|(p, _, _)| *p == k).unwrap();
+        assert_eq!(at("remap"), at("uniquify") + 1);
+        assert_eq!(at("ties"), at("remap") + 1);
+        assert_eq!(BACK_STEPS[at("remap")].1, "opt.remap_timing");
+        assert_eq!(BACK_STEPS[at("remap")].2, Buffering::Full);
+        let at = |k: &str| STEPS.iter().position(|p| *p == k).unwrap();
+        assert_eq!(at("remap"), at("uniquify") + 1);
+        // The flow without buffering has no remap, the full flow has it.
+        assert!(!steps_of(Buffering::Off).contains(&"remap"));
+        assert!(steps_of(Buffering::Full).contains(&"remap"));
+    }
+
+    #[test]
+    fn the_remap_output_is_kept() {
+        assert!(OUTPUT_STEPS.contains(&"remap"));
+        let text = include_str!("../../../bench/metrics.toml");
+        for key in [
+            "remap.start.wns_ps",
+            "remap.end.wns_ps",
+            "remap.kept_rounds",
+            "remap.undone_rounds",
+            "remap.end.two_output_cells",
+            "remap.area_remap.area_delta_um2",
+            "remap.table_rebuilds",
+            "remap.timer_rebuilds.*",
+        ] {
+            assert!(text.contains(&format!("key = \"{key}\"")), "{key}");
+        }
     }
 }

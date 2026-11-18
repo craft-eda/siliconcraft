@@ -130,7 +130,7 @@ pub(crate) const KEPT_FRONT_DEF: &str = "front.def";
 
 /// The synthesis steps, as `bench corpus synth` runs them in full buffering mode (`synth.rs`,
 /// `BACK_STEPS`). Duplicated here: see the module doc for why.
-const SYNTH_STEPS: [(&str, &str); 14] = [
+const SYNTH_STEPS: [(&str, &str); 15] = [
     ("lower", "synth.lower"),
     ("sweep", "synth.remove_unread"),
     ("inline", "synth.inline"),
@@ -139,6 +139,7 @@ const SYNTH_STEPS: [(&str, &str); 14] = [
     ("constraints", "io.read_sdc"),
     ("map", "synth.map"),
     ("uniquify", "design.uniquify"),
+    ("remap", "opt.remap_timing"),
     ("ties", "synth.insert_ties"),
     ("drc_before", "timing.drc"),
     ("buffer", "opt.buffer"),
@@ -4552,6 +4553,7 @@ mod tests {
                 "constraints",
                 "map",
                 "uniquify",
+                "remap",
                 "ties",
                 "drc_before",
                 "buffer",
@@ -6086,5 +6088,15 @@ mod tests {
             text.contains("path = \"def\"") && text.contains("out/placed.def"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn the_remap_step_belongs_to_the_synthesis_stage_and_follows_uniquify() {
+        assert_eq!(stage_of("remap"), stage_of("uniquify"));
+        assert_eq!(stage_of("remap"), Some("synth"));
+        let at = |k: &str| SYNTH_STEPS.iter().position(|(p, _)| *p == k).unwrap();
+        assert_eq!(at("remap"), at("uniquify") + 1);
+        assert_eq!(at("ties"), at("remap") + 1);
+        assert_eq!(SYNTH_STEPS[at("remap")].1, "opt.remap_timing");
     }
 }

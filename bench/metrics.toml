@@ -11473,3 +11473,168 @@ label = "front: clock buffers its log reports"
 unit = ""
 digits = 0
 better = "none"
+
+[[metric]]
+key = "remap.start.wns_ps"
+stage = "synth"
+label = "remap: worst slack at the start (model m1)"
+unit = "ps"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "remap.start.tns_ps"
+stage = "synth"
+label = "remap: total negative slack at the start (model m1)"
+unit = "ps"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "remap.start.area_um2"
+stage = "synth"
+label = "remap: area at the start"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "remap.start.two_output_cells"
+stage = "synth"
+label = "remap: cells with two outputs at the start"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "remap.end.wns_ps"
+stage = "synth"
+label = "remap: worst slack at the end (model m1)"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "remap.end.tns_ps"
+stage = "synth"
+label = "remap: total negative slack at the end (model m1)"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "remap.end.area_um2"
+stage = "synth"
+label = "remap: area at the end"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "remap.end.two_output_cells"
+stage = "synth"
+label = "remap: cells with two outputs at the end"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "remap.kept_rounds"
+stage = "synth"
+label = "remap: rounds kept"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "remap.undone_rounds"
+stage = "synth"
+label = "remap: rounds undone"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "remap.area_remap.regions"
+stage = "synth"
+label = "remap: area remap regions"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "remap.area_remap.replaced"
+stage = "synth"
+label = "remap: area remap gates replaced"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "remap.area_remap.created"
+stage = "synth"
+label = "remap: area remap gates made"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "remap.area_remap.area_delta_um2"
+stage = "synth"
+label = "remap: area remap area change"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "remap.table_rebuilds"
+stage = "synth"
+label = "remap: builds of the pin tables after the first"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "remap.timer_rebuilds.*"
+stage = "synth"
+label = "remap: rebuilds of the timer by reason"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "remap.rounds.*"
+stage = "synth"
+label = "remap: per-round counts and figures"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.scope.unchanged"
+stage = "synth"
+label = "synth.map: scope regions left as they are (cover equals cells)"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.scope.constant_left"
+stage = "synth"
+label = "synth.map: scope regions left on a constant net"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.scope.multi_output_replaced"
+stage = "synth"
+label = "synth.map: scope cells with two outputs replaced"
+unit = ""
+digits = 0
+better = "none"
