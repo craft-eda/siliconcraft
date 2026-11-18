@@ -145,20 +145,17 @@ impl Prices {
 ///
 /// **The bound.** For a state `s`, `h(s)` is the sum of
 ///
-/// 1. the distance to the box of the aim along both axes (on an axis with a `wish`: the distance
-///    to the wish line), at least the length of every path;
+/// 1. the distance to the box of the aim along both axes, at least the length of every path;
 /// 2. `via` per layer between the layer of `s` and the layers of the aim;
 /// 3. the track change: on the aim layer, when `s` is on a line that no node of the aim is on,
 ///    `min(2 * via, (across - 1) * d)` with `d` the distance to the nearest line of the aim
 ///    (`2 * via` on a layer without wrong-way steps, 0 when the factor is below 2);
-/// 4. the least price of stopping at a node of the aim (`min_price`), unless a wish line prices
-///    the stop already.
+/// 4. the least price of stopping at a node of the aim (`min_price`).
 ///
 /// **Admissible.** The path ends at a node of the aim, on the aim layer, on one of its lines. The
 /// line of a path changes by wrong-way steps only (cost `across` per unit, one unit of it is in
 /// the distance) or by a via away and a via back (cost at least `2 * via`, the run between them is
-/// in the distance). Stopping costs at least the price of the node it stops at. A wish line `w`
-/// with the price of a node `|p - w|`: `|line - p| + |p - w| >= |line - w|`.
+/// in the distance). Stopping costs at least the price of the node it stops at.
 ///
 /// **Consistent**, `h(u) <= c(u, v) + h(v)` for every edge `u -> v` (the cost `c` is the length
 /// or more, with every price added):
@@ -188,7 +185,7 @@ impl Prices {
 ///
 /// Terminals beyond the `FULL_AIMS` nearest are bounded together by one aim whose box is the box
 /// of all their nodes, whose layers are the span of their layers and whose stop price is the
-/// least of theirs, without a track change or a wish line. Each term of it is at most the term of
+/// least of theirs, without a track change. Each term of it is at most the term of
 /// the full bound of any of its terminals (the distance to a box that holds a node is at most the
 /// distance to the node, the same for the span of layers and for the least price), so it is
 /// admissible for each of them, and consistent by the same terms that make a single bound
@@ -200,10 +197,6 @@ struct Aim {
     /// The box in cost positions: `x` low and high, `y` low and high.
     x: (i64, i64),
     y: (i64, i64),
-    /// The wish line of a free crossing on the across axis of the aim layer, when its stops are
-    /// priced by the distance from it and the nodes are all on one side or at it.
-    wish_x: Option<i64>,
-    wish_y: Option<i64>,
     /// The lowest and the highest layer of the nodes of the aim.
     layers: (i64, i64),
     /// The least price of stopping at a candidate node.
@@ -212,26 +205,6 @@ struct Aim {
     /// its nodes: the track change is counted then.
     line_layer: Option<usize>,
     lines: Vec<i64>,
-    /// The wish line while the aim is built.
-    wish: Option<i64>,
-}
-
-/// The wish line `w` of a free crossing whose candidates are (line position, price) with the
-/// price `|p - w|` for every one of them, when `w` is the only such line.
-fn wish_of(cands: &[(i64, u64)]) -> Option<i64> {
-    let &(p, c) = cands.iter().min_by_key(|x| x.1)?;
-    let fits = |w: i64| {
-        cands
-            .iter()
-            .all(|&(q, price)| (q - w).unsigned_abs() == price)
-    };
-    let (lo, hi) = (p - c as i64, p + c as i64);
-    match (fits(lo), fits(hi)) {
-        (true, false) => Some(lo),
-        (false, true) => Some(hi),
-        (true, true) if lo == hi => Some(lo),
-        _ => None,
-    }
 }
 
 impl Aim {
@@ -247,21 +220,18 @@ impl Aim {
     }
 
     #[inline]
-    fn axis(v: i64, (lo, hi): (i64, i64), wish: Option<i64>) -> u64 {
-        match wish {
-            Some(w) => (v - w).unsigned_abs(),
-            None => (lo - v).max(v - hi).max(0).unsigned_abs(),
-        }
+    fn axis(v: i64, (lo, hi): (i64, i64)) -> u64 {
+        (lo - v).max(v - hi).max(0).unsigned_abs()
     }
 
     #[inline]
     fn dx(&self, v: i64) -> u64 {
-        Aim::axis(v, self.x, self.wish_x)
+        Aim::axis(v, self.x)
     }
 
     #[inline]
     fn dy(&self, v: i64) -> u64 {
-        Aim::axis(v, self.y, self.wish_y)
+        Aim::axis(v, self.y)
     }
 
     /// The distance of the line position `line` to the nearest line of the aim.
@@ -1137,9 +1107,9 @@ impl SearchGraph for NetView<'_> {
         // same for every step, so it is computed once per aim.
         let horizontal = self.kit.layers[l].horizontal;
         let n_aims = 1 + self.more.len();
-        // Per aim: the part of the bound that is the same along the line, and the interval
-        // (or the wish line) of the aim along it.
-        let mut along = [(0u64, 0i64, 0i64, None::<i64>); FULL_AIMS + 1];
+        // Per aim: the part of the bound that is the same along the line, and the interval of
+        // the aim along it.
+        let mut along = [(0u64, 0i64, 0i64); FULL_AIMS + 1];
         for (k, slot) in along.iter_mut().enumerate().take(n_aims) {
             let a = self.aim_k(k);
             let line_pos = g.pos_line[i as usize];
@@ -1151,15 +1121,15 @@ impl SearchGraph for NetView<'_> {
                     a.dx(line_pos)
                 };
             *slot = if horizontal {
-                (base, a.x.0, a.x.1, a.wish_x)
+                (base, a.x.0, a.x.1)
             } else {
-                (base, a.y.0, a.y.1, a.wish_y)
+                (base, a.y.0, a.y.1)
             };
         }
         let h_along = |pc: i64| {
             let mut m = u64::MAX;
-            for &(base, lo, hi, wish) in &along[..n_aims] {
-                m = m.min(base + Aim::axis(pc, (lo, hi), wish));
+            for &(base, lo, hi) in &along[..n_aims] {
+                m = m.min(base + Aim::axis(pc, (lo, hi)));
             }
             m
         };
@@ -1367,17 +1337,14 @@ pub(super) struct Router<'a> {
     pub rect: Rect,
 }
 
-/// A terminal of a piece: the nodes where it is reached (one for a pin or a crossing the other
-/// window fixed, the tracks of a panel for a free crossing).
+/// A terminal of a piece: the nodes where it is reached (one for a pin or a point of the clip
+/// edge, several for the points of a pin or for joined points).
 #[derive(Clone, Debug, Default)]
 pub(super) struct Term {
     pub nodes: Vec<u32>,
     /// Stopping there takes the area price.
     pub pad: bool,
-    /// The crossing it is, when the point is for this window to choose.
-    pub free: Option<u32>,
-    /// What a free crossing costs per node: the distance from where the pins of the net are, so
-    /// that the windows of a long wire choose one track without knowing each other.
+    /// What stopping at a node costs.
     pub price: Vec<u32>,
     /// The pin (an index into the terminals of the net) when the nodes are its access points
     /// and the route ends at one of them; the other fields below are per node.
@@ -1537,34 +1504,6 @@ pub(super) fn mark_engine(
     }
 }
 
-/// The stops of a free crossing at `edge` of layer `l`, for the panel `lo..hi`: the tracks of the
-/// panel and the lines `own` of the net's own terminals, no other line, each with the distance of
-/// its line from `wish` as its price. A line made for the access point of another net's pin is
-/// that pin's, and a crossing that ended on it would hand the line to the next window.
-pub(super) fn crossing_stops(
-    kit: &Kit<'_>,
-    graph: &WindowGraph,
-    l: usize,
-    (edge, lo, hi): (i32, i32, i32),
-    wish: i32,
-    own: &[i32],
-) -> (Vec<u32>, Vec<u32>) {
-    let g = &graph.grids[l];
-    let (mut nodes, mut price) = (Vec::new(), Vec::new());
-    if let Ok(e) = g.coords.binary_search(&edge) {
-        let i0 = g.lines.partition_point(|&t| t < lo);
-        let i1 = g.lines.partition_point(|&t| t < hi);
-        for i in i0..i1 {
-            if kit.layers[l].tracks.binary_search(&g.lines[i]).is_ok() || own.contains(&g.lines[i])
-            {
-                nodes.push(g.node(i as u32, e as u32));
-                price.push((kit.pos(g.lines[i]) - kit.pos(wish)).unsigned_abs() as u32);
-            }
-        }
-    }
-    (nodes, price)
-}
-
 /// Keeps the lines of an access point `at` of layer `l` in the window `rect`, as
 /// `initTrackCoords_pin` does `[@tritonroute21]`: the point's own line across the wires of its
 /// layer (the track or not), its coordinate along them as a line of the layer above, and its
@@ -1606,8 +1545,6 @@ pub(super) struct PieceRoute {
     pub vias: Vec<RoutedVia>,
     /// Some search found no path.
     pub failed: bool,
-    /// The points it chose at free crossings.
-    pub cross: Vec<(u32, u8, Point)>,
     /// The searches.
     pub searches: u64,
     /// The points other than the preferred one the pins ended at: pin, point.
@@ -1815,12 +1752,11 @@ pub(super) fn grow_tree(
         s.epoch += 1;
         let tree_epoch = s.epoch;
         let mut done = vec![false; t.len()];
-        // The root: a pin or a fixed crossing if the piece has one. A free root is a set of start
-        // nodes, and the one the first path leaves from is its point. A terminal that is not free
-        // and has several nodes is a set of points joined already: all of them are the tree.
-        // A pin with several access points is a set like a free crossing: the root starts at all
-        // of them and keeps the one its first path leaves from.
-        let fixed = |x: &Term| x.free.is_none() && x.pin.is_none();
+        // The root: a terminal with one point if the piece has one. A terminal with several
+        // nodes is a set of points joined already: all of them are the tree. A pin with several
+        // access points is a set of start nodes: the root starts at all of them and keeps the one
+        // its first path leaves from.
+        let fixed = |x: &Term| x.pin.is_none();
         let root = t.iter().position(fixed).unwrap_or(0);
         s.tree.clear();
         done[root] = true;
@@ -1837,7 +1773,7 @@ pub(super) fn grow_tree(
                 for (&n, &p) in x.nodes.iter().zip(&x.pads) {
                     s.pad[n as usize] = p;
                 }
-            } else if x.free.is_none() {
+            } else {
                 s.pad[x.nodes[0] as usize] = x.pad;
             }
         }
@@ -1861,21 +1797,12 @@ pub(super) fn grow_tree(
                 if x.pin.is_some() {
                     continue;
                 }
-                if let Some(&n) = x
-                    .nodes
-                    .iter()
-                    .find(|&&n| s.in_tree[n as usize] == tree_epoch)
-                {
+                if x.nodes.iter().any(|&n| s.in_tree[n as usize] == tree_epoch) {
                     done[k] = true;
-                    if let Some(c) = x.free {
-                        let (l, at) = router.graph.point_of(kit, n);
-                        out.cross.push((c, l, at));
-                    } else {
-                        for &m in &x.nodes {
-                            if s.in_tree[m as usize] != tree_epoch {
-                                s.in_tree[m as usize] = tree_epoch;
-                                s.tree.push(m);
-                            }
+                    for &m in &x.nodes {
+                        if s.in_tree[m as usize] != tree_epoch {
+                            s.in_tree[m as usize] = tree_epoch;
+                            s.tree.push(m);
                         }
                     }
                 }
@@ -1931,16 +1858,13 @@ pub(super) fn grow_tree(
                     cands.push((if horizontal { ay } else { ax }, u64::from(c)));
                     nodes.push(n);
                 }
-                // The track change and the wish line of a terminal bound the stops at it only.
+                // The track change of a terminal bounds the stops at it only.
                 if b.layers.0 == b.layers.1 && !cands.is_empty() {
                     let l = b.layers.0 as usize;
                     b.line_layer = Some(l);
                     b.lines = cands.iter().map(|x| x.0).collect();
                     b.lines.sort_unstable();
                     b.lines.dedup();
-                    if x.free.is_some() {
-                        b.wish = wish_of(&cands);
-                    }
                 }
                 let d = |v: i64, lo: i64, hi: i64| (lo - v).max(v - hi).max(0).unsigned_abs();
                 let dist = d(lx, b.x.0, b.x.1) + d(ly, b.y.0, b.y.1);
@@ -1951,40 +1875,13 @@ pub(super) fn grow_tree(
                 break;
             }
             // The prices of the nodes are final now (a node of two terminals has the price of the
-            // later one): the least price of a terminal is over what the search reads, and a wish
-            // line holds only when every node has the price it was made from.
+            // later one): the least price of a terminal is over what the search reads.
             for ((_, b), nodes) in aims.iter_mut().zip(&aim_nodes) {
-                let cands_ok = b.wish.is_none()
-                    || nodes.iter().all(|&n| {
-                        let w = b.wish.unwrap_or(0);
-                        let (ax, ay, al) = point_pos(router, n);
-                        let p = if kit.layers[al as usize].horizontal {
-                            ay
-                        } else {
-                            ax
-                        };
-                        u64::from(s.price[n as usize]) == (p - w).unsigned_abs()
-                    });
-                if !cands_ok {
-                    b.wish = None;
-                }
-                // A wish line prices the stop already: the distance to it is the least price.
-                b.min_price = if b.wish.is_some() {
-                    0
-                } else {
-                    nodes
-                        .iter()
-                        .map(|&n| u64::from(s.price[n as usize]))
-                        .min()
-                        .unwrap_or(0)
-                };
-                if let (Some(w), Some(l)) = (b.wish.take(), b.line_layer) {
-                    if kit.layers[l].horizontal {
-                        b.wish_y = Some(w);
-                    } else {
-                        b.wish_x = Some(w);
-                    }
-                }
+                b.min_price = nodes
+                    .iter()
+                    .map(|&n| u64::from(s.price[n as usize]))
+                    .min()
+                    .unwrap_or(0);
             }
             let (aim_box, more_aims) = combine_aims(aims);
             // The pads the first search starts from: the area counts from them, and the access
@@ -2126,12 +2023,6 @@ pub(super) fn grow_tree(
                 continue;
             }
             if s.tree.is_empty()
-                && let (Some(c), Some(&n)) = (t[root].free, s.path.last())
-            {
-                let (l, at) = router.graph.point_of(kit, n);
-                out.cross.push((c, l, at));
-            }
-            if s.tree.is_empty()
                 && let (Some(pin), Some(&n)) = (t[root].pin, s.path.last())
                 && let Some(q) = t[root].nodes.iter().position(|&m| m == n)
             {
@@ -2180,7 +2071,7 @@ pub(super) fn grow_tree(
                 for &n in &x.nodes {
                     s.pad[n as usize] = false;
                 }
-            } else if x.free.is_none() {
+            } else {
                 s.pad[x.nodes[0] as usize] = false;
             }
         }
@@ -4188,31 +4079,6 @@ mod tests {
         g.marks.wire_short[site] = OTHER;
         assert_eq!(cost(&g, &extra), 16 + 16 * (8 + 32));
         COSTS.with(|c| c.set(None));
-    }
-
-    #[test]
-    fn a_crossing_has_the_tracks_of_the_panel_as_stops_and_no_line_made_for_a_point() {
-        let fix = wrong_way_fix();
-        let kit = wrong_way_kit(&fix);
-        // `m1` rows: the tracks 100, 300, ... and the row 580 made for a point.
-        let uses: Vec<LayerUse> = (0..2)
-            .map(|l| LayerUse {
-                forced: if l == 0 { vec![580] } else { Vec::new() },
-                coords: Vec::new(),
-            })
-            .collect();
-        let g = WindowGraph::build(&kit, rect(0, 0, 2000, 2000), (0, 0), (1, 1), &uses);
-        assert!(g.grids[0].lines.contains(&580));
-        let (nodes, price) = super::crossing_stops(&kit, &g, 0, (2000, 400, 800), 580, &[]);
-        let rows: Vec<i32> = nodes.iter().map(|&n| g.point_of(&kit, n).1.y).collect();
-        assert_eq!(rows, [500, 700]);
-        // The net's own line is a stop.
-        let (nodes, _) = super::crossing_stops(&kit, &g, 0, (2000, 400, 800), 580, &[580]);
-        let rows: Vec<i32> = nodes.iter().map(|&n| g.point_of(&kit, n).1.y).collect();
-        assert_eq!(rows, [500, 580, 700]);
-        // The distance of each row from the wish, in cost positions.
-        let d = |y: i32| kit.pos(y).abs_diff(kit.pos(580)) as u32;
-        assert_eq!(price, [d(500), d(700)]);
     }
 
     #[test]

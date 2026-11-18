@@ -215,8 +215,8 @@ pub struct DetailedResult {
     pub repair: repair::RepairReport,
     /// The notes of the pass, in layer order.
     pub notes: Vec<Diagnostic>,
-    /// The track assignment that ran before the windows: the wires and the counts. The routes
-    /// do not read it.
+    /// The track assignment that ran before the repair: the wires row 0 starts from and the
+    /// counts.
     pub ta: crate::ta::TaResult,
 }
 
@@ -526,7 +526,8 @@ pub fn route_rows(
             .collect())
     })?;
     let guides: Vec<NetGuide> = guides.into_iter().flatten().collect();
-    // Track assignment reads the guides and the fixed shapes and changes nothing the routes read.
+    // Track assignment reads the guides and the fixed shapes; row 0 of the repair starts from its
+    // wires.
     let ta = crate::ta::run(&kit, input, &guides, &store, &[], job, live)?;
     notes.extend(ta.report.notes.iter().cloned());
     // Row 0 of the repair makes the first routes: the store holds the access vias only.
@@ -539,6 +540,7 @@ pub fn route_rows(
         input,
         sets: input,
         guides: &guides,
+        ta: &ta.wires,
         options,
     };
     // The repair checks on one engine of the fixed shapes and the routes.

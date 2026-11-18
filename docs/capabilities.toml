@@ -1396,7 +1396,7 @@ need = "Assign wires to tracks"
 reference = "drt"
 status = "in-progress"
 issues = [84]
-note = "`route.detailed` runs the track assignment of the reference before the repair: strips of 50 GCells in batches of 8, wires of the guides placed by the cost of overlap, direction, pin and alignment, a second iteration over the wires that overlap, the same at any thread count. It reports counts; the repair does not read its wires yet."
+note = "`route.detailed` runs the track assignment of the reference before the repair: strips of 50 GCells in batches of 8, wires of the guides placed by the cost of overlap, direction, pin and alignment, a second iteration over the wires that overlap, the same at any thread count. Row 0 of the repair starts from its wires: the wires outside a clip are the metal of their nets, and the points where they cross a clip edge are the points of the clip edge."
 
 [[capability]]
 guide = "routing/detailed-routing#detailed-routing"

@@ -14,8 +14,6 @@
     reason = "the notation of the graph: layers, lines, coordinates, states; GCell indexes are 16 bits, ranges below 2^31"
 )]
 
-use sc_core::geom::Point;
-
 use super::graph::Kit;
 use super::{DetailedNet, GWire};
 
@@ -28,8 +26,6 @@ pub(crate) struct NetGuide {
     pub cells: Vec<(u8, u16, u16)>,
     /// The `GCell` of each terminal.
     pub term_cell: Vec<(u16, u16)>,
-    /// The mean of the terminals.
-    pub wish: Point,
 }
 
 pub(crate) fn cell_of(bounds: &[i32], v: i32) -> u16 {
@@ -123,22 +119,10 @@ pub(crate) fn guide_of(kit: &Kit<'_>, net: &DetailedNet) -> NetGuide {
     }
     cells.sort_unstable();
     cells.dedup();
-    let n = net.terminals.len().max(1) as i64;
-    let sum = |f: fn(&Point) -> i32| -> i32 {
-        (net.terminals
-            .iter()
-            .map(|t| i64::from(f(&t.at)))
-            .sum::<i64>()
-            / n) as i32
-    };
     NetGuide {
         wires: merged,
         cells,
         term_cell,
-        wish: Point {
-            x: sum(|p| p.x),
-            y: sum(|p| p.y),
-        },
     }
 }
 

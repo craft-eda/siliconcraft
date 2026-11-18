@@ -28,7 +28,8 @@
 //!
 //! **Crates.** No Rust crate does track assignment; the cost store is sorted intervals per track.
 //!
-//! The output is one wire per iroute (`TaResult::wires`); it is not used by the router yet.
+//! The output is one wire per iroute (`TaResult::wires`); row 0 of the repair starts from it
+//! (`detailed/initdr.rs`).
 
 #![allow(
     clippy::cast_possible_truncation,

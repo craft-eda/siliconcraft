@@ -7,14 +7,17 @@
 //! cells above each other), and each part is a sub-net: its terminals are the pins in it and the
 //! points where its guide leaves the clip. A part with fewer than two terminals is not routed.
 //!
-//! **Points on the clip edge.** The reference takes them from track assignment, which this
-//! router does not have yet. Here a guide that crosses the edge gives one point per crossing. The
-//! neighbour of a lower colour has run: where its metal of the net ends on the edge, the point is
-//! fixed, and where it does not, the net has no point there. The neighbour of a higher colour
-//! has not run: the point is free, chosen by the search among the tracks of the guide row at the
-//! edge (priced by the distance from the mean of the pins of the net), and the neighbour reads
-//! its metal as a fixed point. The order of the colours is fixed, so the points are the same at
-//! any thread count.
+//! **Metal at the start.** The reference starts row 0 from the wires of track assignment
+//! (`crate::ta`). A clip has none of them inside it (every net with metal there starts empty),
+//! and the wires outside it are the metal of their nets: fixed shapes of the clip. A wire that a
+//! clip of a lower colour has run is gone, replaced by the routes of that clip, so the clip reads
+//! the wires only in the clips of its own and higher colours (`TaMetal::pieces`).
+//!
+//! **Points on the clip edge.** They come from the wires of track assignment too: a wire that
+//! crosses an edge of the clip (a `GCell` boundary on the edge, after its start and not after its
+//! end) gives the point where the track meets the edge (`TaMetal::edge_points`). Each point is a
+//! terminal of the part of the guide nearest to it, whatever the neighbour has done. The wires
+//! are read only, so the points are the same at any thread count.
 //!
 //! **Parallel.** The members of all clips are found per chunk of nets and then scattered once
 //! into the lists of the clips (one pass over the pairs, in net order). The sub-nets of a clip
@@ -30,12 +33,15 @@
     reason = "the notation of the guide: layers, columns, rows; cell indexes are 16 bits"
 )]
 
-use sc_core::geom::Point;
+use rstar::primitives::{GeomWithData, Rectangle};
+use rstar::{AABB, RTree};
+use sc_core::geom::{Point, Rect};
 
 use super::graph::Kit;
-use super::prep::NetGuide;
+use super::prep::{NetGuide, cell_of};
 use super::repair::RWin;
-use super::{DetailedInput, RoutedVia, RoutedWire, Terminal};
+use super::{RoutedWire, Terminal};
+use crate::ta::TaWire;
 
 /// Nets per task of the pass that finds the members.
 const GRAIN: usize = 1 << 10;
@@ -83,9 +89,11 @@ impl ClipMap {
         }
     }
 
-    /// The colour of the clip that holds `GCell` (`x`, `y`).
-    fn colour_at(&self, x: u16, y: u16) -> Option<u32> {
-        self.clip_at(x, y).map(|i| self.colour[i])
+    /// Whether the wires of track assignment in `GCell` (`x`, `y`) are still there when clip `me`
+    /// runs: it is in no clip, or in another clip of the colour of `me` or a higher one.
+    fn keeps(&self, x: u16, y: u16, me: usize) -> bool {
+        self.clip_at(x, y)
+            .is_none_or(|i| i != me && self.colour[i] >= self.colour[me])
     }
 }
 
@@ -129,26 +137,12 @@ pub(super) fn members(guides: &[NetGuide], map: &ClipMap, clips: usize) -> Vec<V
     out
 }
 
-/// A point on a clip edge that the search of a clip chooses: the tracks of a guide panel at the
-/// edge.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Free {
-    /// The layer.
-    pub layer: u8,
-    /// The coordinate of the edge along the layer.
-    pub edge: i32,
-    /// The panel across the layer, half open.
-    pub lo: i32,
-    pub hi: i32,
-}
-
 /// One part of a net in a clip.
 #[derive(Clone, Debug, Default)]
 pub(super) struct SubNet {
-    /// The terminals with a fixed point: layer, point, the pin when it is one.
+    /// The terminals: layer, point, the pin when it is one. The pins by index come first, then
+    /// the points of the clip edge.
     pub terms: Vec<(u8, Point, Option<u32>)>,
-    /// The points of the edge the search chooses.
-    pub frees: Vec<Free>,
 }
 
 /// What a net brings to a clip.
@@ -156,9 +150,214 @@ pub(super) struct NetIn<'a> {
     pub guide: &'a NetGuide,
     /// The terminals now.
     pub terminals: &'a [Terminal],
-    /// The metal of the net now.
-    pub wires: &'a [RoutedWire],
-    pub vias: &'a [RoutedVia],
+    /// The points of its wires of track assignment on the edge of the clip: layer, point.
+    pub edge: &'a [(u8, Point)],
+}
+
+/// What clip `me` of row 0 reads of track assignment.
+#[derive(Clone, Copy)]
+pub(super) struct Row0<'a> {
+    pub metal: &'a TaMetal,
+    pub map: &'a ClipMap,
+    pub me: usize,
+}
+
+type Tree = RTree<GeomWithData<Rectangle<[i32; 2]>, u32>>;
+
+/// The wires of track assignment, for the clips of row 0 to read.
+pub(super) struct TaMetal {
+    /// The wires the reference keeps (it drops the dummies of one DBU).
+    wires: Vec<TaWire>,
+    tree: Tree,
+}
+
+impl TaMetal {
+    /// The metal of `wires`.
+    pub(super) fn new(kit: &Kit<'_>, wires: &[TaWire]) -> TaMetal {
+        let wires: Vec<TaWire> = wires
+            .iter()
+            .filter(|w| w.hi - w.lo != 1 && w.hi >= w.lo && usize::from(w.layer) < kit.layers.len())
+            .copied()
+            .collect();
+        let items: Vec<_> = wires
+            .iter()
+            .enumerate()
+            .map(|(i, w)| {
+                let (a, b) = corners(kit, w);
+                GeomWithData::new(Rectangle::from_corners([a.x, a.y], [b.x, b.y]), i as u32)
+            })
+            .collect();
+        TaMetal {
+            wires,
+            tree: RTree::bulk_load(items),
+        }
+    }
+
+    /// The wires that meet the closed rectangle `r`, by index.
+    fn near(&self, r: Rect) -> Vec<u32> {
+        let mut v: Vec<u32> = self
+            .tree
+            .locate_in_envelope_intersecting(AABB::from_corners([r.lo.x, r.lo.y], [r.hi.x, r.hi.y]))
+            .map(|g| g.data)
+            .collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// The points of the wires on the edge of the clip `win`: net, layer and point, sorted. A
+    /// wire gives a point at a `GCell` boundary on the edge that lies after its start and not
+    /// after its end, when its track runs through the clip.
+    pub(super) fn edge_points(&self, kit: &Kit<'_>, win: &RWin) -> Vec<(u32, u8, Point)> {
+        let mut out: Vec<(u32, u8, Point)> = Vec::new();
+        for i in self.near(win.rect) {
+            let w = self.wires[i as usize];
+            if w.hi - w.lo <= 1 {
+                continue;
+            }
+            let horizontal = kit.layers[usize::from(w.layer)].horizontal;
+            // The `GCell` row or column of the track must be one of the clip.
+            let (inside, edges): (bool, [i32; 2]) = if horizontal {
+                let r = cell_of(kit.ys, w.track);
+                (
+                    r >= win.lo.1 && r <= win.hi.1,
+                    [
+                        kit.xs[usize::from(win.lo.0)],
+                        kit.xs[usize::from(win.hi.0) + 1],
+                    ],
+                )
+            } else {
+                let c = cell_of(kit.xs, w.track);
+                (
+                    c >= win.lo.0 && c <= win.hi.0,
+                    [
+                        kit.ys[usize::from(win.lo.1)],
+                        kit.ys[usize::from(win.hi.1) + 1],
+                    ],
+                )
+            };
+            if !inside {
+                continue;
+            }
+            for e in edges {
+                if w.lo < e && e <= w.hi {
+                    let at = if horizontal {
+                        Point { x: e, y: w.track }
+                    } else {
+                        Point { x: w.track, y: e }
+                    };
+                    out.push((w.net, w.layer, at));
+                }
+            }
+        }
+        out.sort_unstable_by_key(|&(n, l, p)| (n, l, p.x, p.y));
+        out.dedup();
+        out
+    }
+
+    /// The metal the clip `me` reads inside `q` while it runs: the wires in the clips that have
+    /// not run (its own colour and higher) and in no clip, cut at the `GCell` boundaries and
+    /// joined again where they stay. Net index and wire, in the order of the wires.
+    pub(super) fn pieces(
+        &self,
+        kit: &Kit<'_>,
+        map: &ClipMap,
+        me: usize,
+        q: Rect,
+    ) -> Vec<(u32, RoutedWire)> {
+        let mut out: Vec<(u32, RoutedWire)> = Vec::new();
+        for i in self.near(q) {
+            let w = self.wires[i as usize];
+            let horizontal = kit.layers[usize::from(w.layer)].horizontal;
+            let (along_b, across_b) = if horizontal {
+                (kit.xs, kit.ys)
+            } else {
+                (kit.ys, kit.xs)
+            };
+            let (q0, q1) = if horizontal {
+                (q.lo.x, q.hi.x)
+            } else {
+                (q.lo.y, q.hi.y)
+            };
+            let (a0, a1) = (w.lo.max(q0), w.hi.min(q1));
+            if a0 > a1 {
+                continue;
+            }
+            let across = cell_of(across_b, w.track);
+            // The pieces between the boundaries inside the range.
+            let mut cuts: Vec<i32> = vec![a0];
+            let first = along_b.partition_point(|&b| b <= a0);
+            let last = along_b.partition_point(|&b| b < a1);
+            cuts.extend_from_slice(&along_b[first..last.max(first)]);
+            cuts.push(a1);
+            let at = |v: i32| {
+                if horizontal {
+                    Point { x: v, y: w.track }
+                } else {
+                    Point { x: w.track, y: v }
+                }
+            };
+            let mut run: Option<(i32, i32)> = None;
+            for pair in cuts.windows(2) {
+                let (s, e) = (pair[0], pair[1]);
+                let along = cell_of(along_b, s);
+                let (cx, cy) = if horizontal {
+                    (along, across)
+                } else {
+                    (across, along)
+                };
+                if map.keeps(cx, cy, me) {
+                    run = Some(run.map_or((s, e), |(r, _)| (r, e)));
+                } else if let Some((r, e)) = run.take() {
+                    out.push((
+                        w.net,
+                        RoutedWire {
+                            layer: w.layer,
+                            a: at(r),
+                            b: at(e),
+                        },
+                    ));
+                }
+            }
+            if let Some((r, e)) = run {
+                out.push((
+                    w.net,
+                    RoutedWire {
+                        layer: w.layer,
+                        a: at(r),
+                        b: at(e),
+                    },
+                ));
+            }
+        }
+        out
+    }
+}
+
+/// The end points of a wire of track assignment.
+fn corners(kit: &Kit<'_>, w: &TaWire) -> (Point, Point) {
+    if kit.layers[usize::from(w.layer)].horizontal {
+        (
+            Point {
+                x: w.lo,
+                y: w.track,
+            },
+            Point {
+                x: w.hi,
+                y: w.track,
+            },
+        )
+    } else {
+        (
+            Point {
+                x: w.track,
+                y: w.lo,
+            },
+            Point {
+                x: w.track,
+                y: w.hi,
+            },
+        )
+    }
 }
 
 fn find(p: &mut [u32], mut a: u32) -> u32 {
@@ -171,13 +370,7 @@ fn find(p: &mut [u32], mut a: u32) -> u32 {
 
 /// The sub-nets of a net in the clip `win`: one per connected part of its guide cells in the
 /// clip that has two terminals or more.
-pub(super) fn sub_nets(
-    kit: &Kit<'_>,
-    input: &DetailedInput,
-    n: &NetIn<'_>,
-    win: &RWin,
-    map: &ClipMap,
-) -> Vec<SubNet> {
+pub(super) fn sub_nets(kit: &Kit<'_>, n: &NetIn<'_>, win: &RWin) -> Vec<SubNet> {
     let (lo, hi) = (win.lo, win.hi);
     // The guide cells inside the clip, sorted by layer, column, row. The cells of a layer are
     // sorted by column, so the columns of the clip are one range.
@@ -250,98 +443,33 @@ pub(super) fn sub_nets(
             subs[comp_of(i)].terms.push((t.layer, t.at, Some(k as u32)));
         }
     }
-    // The points on the edge: where a guide cell of the clip has a neighbour on the same layer
-    // outside it, along the direction of the layer.
-    let has = |c: (u8, u16, u16)| all.binary_search(&c).is_ok();
-    for (i, &(l, x, y)) in cells.iter().enumerate() {
-        let horizontal = kit.layers[usize::from(l)].horizontal;
-        // (neighbour column, neighbour row, edge coordinate, panel)
-        let mut crossings: Vec<(u16, u16, i32, (i32, i32))> = Vec::new();
-        if horizontal {
-            let panel = (kit.ys[usize::from(y)], kit.ys[usize::from(y) + 1]);
-            if x == hi.0 && has((l, x + 1, y)) {
-                crossings.push((x + 1, y, kit.xs[usize::from(x) + 1], panel));
-            }
-            if x == lo.0 && x > 0 && has((l, x - 1, y)) {
-                crossings.push((x - 1, y, kit.xs[usize::from(x)], panel));
-            }
-        } else {
-            let panel = (kit.xs[usize::from(x)], kit.xs[usize::from(x) + 1]);
-            if y == hi.1 && has((l, x, y + 1)) {
-                crossings.push((x, y + 1, kit.ys[usize::from(y) + 1], panel));
-            }
-            if y == lo.1 && y > 0 && has((l, x, y - 1)) {
-                crossings.push((x, y - 1, kit.ys[usize::from(y)], panel));
-            }
-        }
-        for (nx, ny, edge, (a, b)) in crossings {
-            let Some(other) = map.colour_at(nx, ny) else {
-                continue;
-            };
-            let sub = &mut subs[comp_of(i)];
-            if other < win.colour {
-                // The neighbour has run: the net is at the edge where its metal ends there.
-                let at = ends_at(kit, input, n, l, horizontal, edge, (a, b));
-                sub.terms.extend(at.into_iter().map(|p| (l, p, None)));
-            } else {
-                sub.frees.push(Free {
-                    layer: l,
-                    edge,
-                    lo: a,
-                    hi: b,
-                });
-            }
+    // The points on the edge: each belongs to the part whose guide cell is nearest to it (the
+    // distance of the cell to the point, plus the layers between), the first on a tie.
+    for &(l, at) in n.edge {
+        let near = |c: &(u8, u16, u16)| {
+            let (x, y) = (usize::from(c.1), usize::from(c.2));
+            let dx = (i64::from(kit.xs[x]) - i64::from(at.x))
+                .max(i64::from(at.x) - i64::from(kit.xs[x + 1]))
+                .max(0);
+            let dy = (i64::from(kit.ys[y]) - i64::from(at.y))
+                .max(i64::from(at.y) - i64::from(kit.ys[y + 1]))
+                .max(0);
+            dx * dx + dy * dy + i64::from(c.0.abs_diff(l))
+        };
+        if let Some(i) = (0..cells.len()).min_by_key(|&i| (near(&cells[i]), i)) {
+            subs[comp_of(i)].terms.push((l, at, None));
         }
     }
     let mut out = Vec::new();
     for mut s in subs {
-        // The pins by index, then the fixed points of the edge by layer and place.
+        // The pins by index, then the points of the edge by layer and place.
         s.terms
             .sort_by_key(|t| (t.2.is_none(), t.2, t.0, t.1.x, t.1.y));
         s.terms.dedup();
-        s.frees.sort_by_key(|f| (f.layer, f.edge, f.lo));
-        s.frees.dedup();
-        if s.terms.len() + s.frees.len() >= 2 {
+        if s.terms.len() >= 2 {
             out.push(s);
         }
     }
-    out
-}
-
-/// The points on the edge `edge` of layer `l`, in the panel `lo..hi`, where metal of the net
-/// ends: the end of a wire on the layer, or the origin of a via that has a pad on it.
-fn ends_at(
-    kit: &Kit<'_>,
-    input: &DetailedInput,
-    n: &NetIn<'_>,
-    l: u8,
-    horizontal: bool,
-    edge: i32,
-    (lo, hi): (i32, i32),
-) -> Vec<Point> {
-    let along = |p: Point| if horizontal { p.x } else { p.y };
-    let across = |p: Point| if horizontal { p.y } else { p.x };
-    let mut out: Vec<Point> = Vec::new();
-    for w in n.wires.iter().filter(|w| w.layer == l && w.a != w.b) {
-        for p in [w.a, w.b] {
-            if along(p) == edge && across(p) >= lo && across(p) < hi {
-                out.push(p);
-            }
-        }
-    }
-    let lib = kit.layers[usize::from(l)].lib;
-    for v in n.vias {
-        let via = &input.vias[v.via as usize];
-        if (via.bottom == lib || via.top == lib)
-            && along(v.at) == edge
-            && across(v.at) >= lo
-            && across(v.at) < hi
-        {
-            out.push(v.at);
-        }
-    }
-    out.sort_unstable_by_key(|p| (p.x, p.y));
-    out.dedup();
     out
 }
 
@@ -353,10 +481,11 @@ mod tests {
 
     use super::super::graph::{Kit, LayerInfo, PairVia};
     use super::super::strategy::{TABLE, clips};
-    use super::{ClipMap, NetIn, SubNet, members, sub_nets};
+    use super::{ClipMap, NetIn, SubNet, TaMetal, members, sub_nets};
+    use crate::detailed::Terminal;
     use crate::detailed::prep::NetGuide;
     use crate::detailed::repair::RWin;
-    use crate::detailed::{DetailedInput, RoutedWire, Terminal};
+    use crate::ta::TaWire;
 
     const SIDE: usize = 21;
 
@@ -490,67 +619,163 @@ mod tests {
         k: &Kit<'_>,
         g: &NetGuide,
         pins: &[Terminal],
-        wires: &[RoutedWire],
+        edge: &[(u8, Point)],
         at: (u16, u16),
     ) -> Vec<SubNet> {
         let w = wins(k);
-        let map = ClipMap::new(&w);
         let n = NetIn {
             guide: g,
             terminals: pins,
-            wires,
-            vias: &[],
+            edge,
         };
         let clip = w.iter().position(|c| c.lo == at).unwrap();
-        sub_nets(k, &DetailedInput::default(), &n, &w[clip], &map)
+        sub_nets(k, &n, &w[clip])
+    }
+
+    fn ta(layer: u8, track: i32, lo: i32, hi: i32) -> TaWire {
+        TaWire {
+            net: 0,
+            layer,
+            track,
+            lo,
+            hi,
+        }
     }
 
     #[test]
-    fn a_pin_and_a_guide_that_leaves_to_a_clip_not_yet_run_give_a_pin_and_a_free_point() {
+    fn a_pin_and_the_edge_point_of_a_wire_are_the_terminals_of_one_sub_net() {
         let (t, xs) = (tech(), bounds());
         let k = kit(&t, &xs);
         let pins = [pin(3100, 7100)];
         let g = guide(&row(3, 0, 13), &pins);
-        // The first clip has the colour 0; its east neighbour has colour 2.
-        let s = subs(&k, &g, &pins, &[], (0, 0));
-        assert_eq!(s.len(), 1);
-        assert_eq!(s[0].terms, [(0, Point { x: 3100, y: 7100 }, Some(0))]);
-        assert_eq!(s[0].frees.len(), 1);
-        let f = &s[0].frees[0];
-        assert_eq!((f.layer, f.edge, f.lo, f.hi), (0, 14000, 6000, 8000));
-    }
-
-    #[test]
-    fn a_net_that_passes_through_a_clip_gets_the_points_where_the_neighbours_ended() {
-        let (t, xs) = (tech(), bounds());
-        let k = kit(&t, &xs);
-        let pins = [pin(3100, 7100), pin(41100, 7100)];
-        let g = guide(&row(3, 0, 20), &pins);
-        let w = wins(&k);
-        let mid = w.iter().find(|c| c.lo == (7, 0)).unwrap();
-        assert_eq!(mid.colour, 2);
-        let wires = [
-            RoutedWire {
-                layer: 0,
-                a: Point { x: 3100, y: 7100 },
-                b: Point { x: 14000, y: 7100 },
-            },
-            RoutedWire {
-                layer: 0,
-                a: Point { x: 28000, y: 7100 },
-                b: Point { x: 41100, y: 7100 },
-            },
-        ];
-        let s = subs(&k, &g, &pins, &wires, (7, 0));
+        let edge = [(0, Point { x: 14000, y: 7100 })];
+        let s = subs(&k, &g, &pins, &edge, (0, 0));
         assert_eq!(s.len(), 1);
         assert_eq!(
             s[0].terms,
             [
-                (0, Point { x: 14000, y: 7100 }, None),
-                (0, Point { x: 28000, y: 7100 }, None)
+                (0, Point { x: 3100, y: 7100 }, Some(0)),
+                (0, Point { x: 14000, y: 7100 }, None)
             ]
         );
-        assert_eq!(s[0].frees.len(), 0);
+    }
+
+    #[test]
+    fn a_net_that_passes_through_a_clip_gets_the_points_of_its_two_edges() {
+        let (t, xs) = (tech(), bounds());
+        let k = kit(&t, &xs);
+        let pins = [pin(3100, 7100), pin(41100, 7100)];
+        let g = guide(&row(3, 0, 20), &pins);
+        let edge = [
+            (0, Point { x: 14000, y: 7100 }),
+            (0, Point { x: 28000, y: 7100 }),
+        ];
+        let s = subs(&k, &g, &pins, &edge, (7, 0));
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].terms.len(), 2);
+        assert_eq!(s[0].terms[0].1, Point { x: 14000, y: 7100 });
+        assert_eq!(s[0].terms[1].1, Point { x: 28000, y: 7100 });
+    }
+
+    #[test]
+    fn an_edge_point_belongs_to_the_part_of_the_guide_nearest_to_it() {
+        let (t, xs) = (tech(), bounds());
+        let k = kit(&t, &xs);
+        let pins = [
+            pin(1100, 3100),
+            pin(5100, 3100),
+            pin(1100, 11100),
+            pin(5100, 11100),
+        ];
+        let mut cells = row(1, 0, 2);
+        cells.extend(row(5, 0, 6));
+        let g = guide(&cells, &pins);
+        // The point is at the east edge of the clip, on the row of the upper part.
+        let edge = [(0, Point { x: 14000, y: 11500 })];
+        let s = subs(&k, &g, &pins, &edge, (0, 0));
+        assert_eq!(s.len(), 2, "{s:?}");
+        assert_eq!(s[0].terms.len(), 2);
+        assert_eq!(s[1].terms.len(), 3);
+        assert_eq!(s[1].terms[2], (0, Point { x: 14000, y: 11500 }, None));
+    }
+
+    fn metal(k: &Kit<'_>, wires: &[TaWire]) -> TaMetal {
+        TaMetal::new(k, wires)
+    }
+
+    #[test]
+    fn a_wire_that_crosses_an_edge_of_a_clip_gives_the_point_on_its_track() {
+        let (t, xs) = (tech(), bounds());
+        let k = kit(&t, &xs);
+        let w = wins(&k);
+        let first = w.iter().find(|c| c.lo == (0, 0)).unwrap();
+        // Clip (0, 0) is columns 0 to 6 and rows 0 to 6: x to 14000, y to 14000.
+        let m = metal(
+            &k,
+            &[
+                // Crosses the east edge on row 3.
+                ta(0, 7100, 3100, 30100),
+                // Ends on the edge: the point is there too.
+                ta(0, 9100, 3100, 14000),
+                // Starts on the edge: no point, it does not cross it into the clip.
+                ta(0, 11100, 14000, 30100),
+                // Inside.
+                ta(0, 5100, 3100, 9100),
+                // The dummy of one DBU.
+                ta(0, 13100, 13999, 14000),
+                // A track of another row.
+                ta(0, 15100, 3100, 30100),
+                // A vertical wire across the north edge.
+                ta(1, 3100, 9100, 20100),
+            ],
+        );
+        let p = m.edge_points(&k, first);
+        assert_eq!(
+            p,
+            [
+                (0, 0, Point { x: 14000, y: 7100 }),
+                (0, 0, Point { x: 14000, y: 9100 }),
+                (0, 1, Point { x: 3100, y: 14000 }),
+            ]
+        );
+        // The clip to the east has the other ends: the first wire enters at its west edge.
+        let east = w.iter().find(|c| c.lo == (7, 0)).unwrap();
+        let q = m.edge_points(&k, east);
+        assert!(q.contains(&(0, 0, Point { x: 14000, y: 7100 })));
+        assert!(q.contains(&(0, 0, Point { x: 28000, y: 7100 })));
+        // The wire that starts on the west edge gives no point there.
+        assert!(!q.contains(&(0, 0, Point { x: 14000, y: 11100 })));
+    }
+
+    #[test]
+    fn a_clip_reads_the_wires_of_the_clips_that_have_not_run_and_cuts_them_at_the_boundary() {
+        let (t, xs) = (tech(), bounds());
+        let k = kit(&t, &xs);
+        let w = wins(&k);
+        let map = ClipMap::new(&w);
+        // One wire from the first clip (colour 0) through the east neighbour (colour 2) and on.
+        let m = metal(&k, &[ta(0, 7100, 3100, 40100)]);
+        let reach = |c: (u16, u16), colour_of_me: usize| {
+            let me = map.clip_at(c.0, c.1).unwrap();
+            assert_eq!(w[me].colour as usize, colour_of_me);
+            let q = Rect {
+                lo: Point { x: 0, y: 0 },
+                hi: Point { x: 50000, y: 50000 },
+            };
+            m.pieces(&k, &map, me, q)
+        };
+        // Clip (0, 0) is colour 0: its own part is gone, the rest stays whole.
+        let a = reach((0, 0), 0);
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].1.a, Point { x: 14000, y: 7100 });
+        assert_eq!(a[0].1.b, Point { x: 40100, y: 7100 });
+        // Clip (7, 0) is colour 2: the clips on both sides have a lower colour and have run.
+        assert_eq!(reach((7, 0), 2), []);
+        // Clip (14, 0) is colour 0: the wire stays in the clips of colour 0 and 2 before it.
+        let c = reach((14, 0), 0);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].1.a, Point { x: 3100, y: 7100 });
+        assert_eq!(c[0].1.b, Point { x: 28000, y: 7100 });
     }
 
     #[test]

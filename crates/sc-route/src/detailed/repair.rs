@@ -8,8 +8,8 @@
 //! (`src/drt/src/dr/FlexDR.cpp`, `FlexDR_init.cpp`, `FlexDR_maze.cpp`, `FlexDR_end.cpp`).
 //!
 //! **Iteration** `k` = 0, 1, 2, ... reads row `k` of the table (`strategy::TABLE`; row 0 is the first
-//! pass, run from nothing with the members and terminals of `initdr.rs`, written back whatever it
-//! ends with):
+//! pass, run from the wires of track assignment outside the clip with the members and terminals
+//! of `initdr.rs`, written back whatever it ends with):
 //! 1. The clips are the squares of `size` `GCell`s of a grid that starts `offset` `GCell`s from
 //!    the die edge (`strategy::clips`). A clip runs when a violation lies within the distance
 //!    `strategy::DRC_SAFE_DIST` of it; in row 0 every clip runs. The violations that
@@ -108,9 +108,9 @@ use super::prep::{NetGuide, cell_of, gap};
 use super::saved::{self, Carried, Saved};
 use super::strategy::{self, RipUp, Row};
 use super::window::{
-    Extra, FIXED_ONE, PieceRoute, Prices, Router, Search, Term, crossing_stops, fix_min_area,
-    forbid_planar, force_point, grow_tree, grown, mark_engine, mark_route, moved, touches,
-    via_clean_in, via_pad, via_shapes as terminal_shapes,
+    Extra, FIXED_ONE, PieceRoute, Prices, Router, Search, Term, fix_min_area, forbid_planar,
+    force_point, grow_tree, grown, mark_engine, mark_route, moved, touches, via_clean_in, via_pad,
+    via_shapes as terminal_shapes,
 };
 use super::{DetailedInput, DetailedOptions, RoutedNet, RoutedVia, RoutedWire, Terminal};
 use crate::access::Phased;
@@ -341,8 +341,6 @@ struct RipPlan {
     parts: Vec<(u32, RoutedWire, Vec<RoutedWire>)>,
     /// Per lost via its first shape and the via.
     via_parts: Vec<(u32, RoutedVia)>,
-    /// The points of the clip edge the search chooses (row 0 only).
-    frees: Vec<initdr::Free>,
 }
 
 /// A net with metal in a clip, before its plan is made: (net, owns a violation, starts empty).
@@ -799,7 +797,7 @@ fn row0_plans(
     input: &DetailedInput,
     pins: &Pins<'_>,
     guides: &[NetGuide],
-    map: &initdr::ClipMap,
+    edge: &[(u32, u8, Point)],
     g: &NetGeom,
     net: u32,
     w: &RWin,
@@ -808,15 +806,18 @@ fn row0_plans(
     if terminals.len() < 2 {
         return Vec::new();
     }
-    let wires: Vec<RoutedWire> = g.wires.iter().map(|x| x.0).collect();
-    let vias: Vec<RoutedVia> = g.vias.iter().map(|x| x.0).collect();
+    // The points of the clip edge of this net: the slice of the sorted list.
+    let (a, b) = (
+        edge.partition_point(|e| e.0 < net),
+        edge.partition_point(|e| e.0 <= net),
+    );
+    let points: Vec<(u8, Point)> = edge[a..b].iter().map(|e| (e.1, e.2)).collect();
     let n = initdr::NetIn {
         guide: &guides[net as usize],
         terminals,
-        wires: &wires,
-        vias: &vias,
+        edge: &points,
     };
-    initdr::sub_nets(kit, input, &n, w, map)
+    initdr::sub_nets(kit, &n, w)
         .into_iter()
         .map(|s| {
             let mut p = RipPlan {
@@ -824,7 +825,6 @@ fn row0_plans(
                 empty: true,
                 groups: (0..s.terms.len() as u32).collect(),
                 kept: vec![false; s.terms.len()],
-                frees: s.frees,
                 ..RipPlan::default()
             };
             for &(_, _, pin) in &s.terms {
@@ -1933,7 +1933,7 @@ fn route_plans(
     markers: &[Marker],
     row: &Row,
     every: bool,
-    first: bool,
+    row0: Option<initdr::Row0<'_>>,
 ) -> Window {
     if plans.is_empty() {
         return route_plans_in(
@@ -1948,7 +1948,7 @@ fn route_plans(
             markers,
             row,
             every,
-            first,
+            row0,
             &mut Probe::default(),
         );
     }
@@ -1959,7 +1959,7 @@ fn route_plans(
     let t0 = std::time::Instant::now();
     let mut probe = Probe::default();
     let mut out = route_plans_in(
-        kit, input, pins, guides, prices, engine, w, plans, markers, row, every, first, &mut probe,
+        kit, input, pins, guides, prices, engine, w, plans, markers, row, every, row0, &mut probe,
     );
     let ns = u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX);
     let mut ctr = probe.ctr;
@@ -2027,9 +2027,10 @@ fn route_plans_in(
     markers: &[Marker],
     row: &Row,
     every: bool,
-    first: bool,
+    row0: Option<initdr::Row0<'_>>,
     probe: &mut Probe,
 ) -> Window {
+    let first = row0.is_some();
     let none: Vec<Routed> = vec![None; plans.len()];
     if plans.is_empty() {
         return (none, 0, false, 0, 0, ClipStat::default());
@@ -2109,7 +2110,6 @@ fn route_plans_in(
                 let mut term = Term {
                     nodes: at_node.into_iter().collect(),
                     pad: on_pad,
-                    free: None,
                     price: vec![0],
                     ..Term::default()
                 };
@@ -2160,37 +2160,6 @@ fn route_plans_in(
                 v.push(term);
             }
         }
-        // The points of the clip edge the search chooses: the tracks of the panel and the lines
-        // of the net's own points on the layer, priced by the distance from the mean of its pins.
-        for (c, f) in p.frees.iter().enumerate() {
-            let l = usize::from(f.layer);
-            let horizontal = kit.layers[l].horizontal;
-            let wish = guides[p.net as usize].wish;
-            let wish = if horizontal { wish.y } else { wish.x };
-            let own: Vec<i32> = p
-                .terms
-                .iter()
-                .filter_map(|&(_, _, pin)| pin)
-                .flat_map(|pin| {
-                    let more = if pins.has_set(p.net, pin) {
-                        pins.others(p.net, pin)
-                    } else {
-                        Vec::new()
-                    };
-                    std::iter::once(now[pin as usize]).chain(more)
-                })
-                .filter(|t| usize::from(t.layer) == l)
-                .map(|t| if horizontal { t.at.y } else { t.at.x })
-                .collect();
-            let (nodes, price) = crossing_stops(kit, &graph, l, (f.edge, f.lo, f.hi), wish, &own);
-            v.push(Term {
-                nodes,
-                pad: false,
-                free: Some(c as u32),
-                price,
-                ..Term::default()
-            });
-        }
         terms.push(v);
     }
     for (p, set) in plans.iter().zip(&sets) {
@@ -2230,6 +2199,14 @@ fn route_plans_in(
             }
         }
     }
+    // Row 0: the wires of track assignment that no clip has replaced yet are metal of their nets.
+    let mut starting = false;
+    if let Some(r) = row0 {
+        for (net, w) in r.metal.pieces(kit, r.map, r.me, q) {
+            context.push(wire_shape(kit, &w, input.nets[net as usize].id));
+            starting = true;
+        }
+    }
     for p in plans.iter().filter(|p| p.defer) {
         let id = input.nets[p.net as usize].id;
         context.extend(p.keep.iter().map(|w| wire_shape(kit, w, id)));
@@ -2246,7 +2223,7 @@ fn route_plans_in(
         v
     };
     let marked = grown(w.rect, kit.tech.max_halo());
-    if skip.is_empty() {
+    if skip.is_empty() && !starting {
         mark_engine(&mut graph, kit, engine, marked, Some(&movable));
     } else {
         let Ok((own, _)) = Engine::build_in(
@@ -2850,8 +2827,6 @@ pub(super) fn run_queue(
         .collect();
     let mut access: Vec<Vec<(u32, Terminal)>> = members.iter().map(|p| p.access.clone()).collect();
     let mut changed = vec![false; members.len()];
-    // Per member the points it chose at the free points of the clip edge: (index, layer, point).
-    let mut crossed: Vec<Vec<(u32, u8, Point)>> = vec![Vec::new(); members.len()];
     // The markers the clip starts with: the violations in its area, on the metal that is there.
     {
         let ms: Vec<(u16, Rect)> = before.iter().map(|x| (x.layer, x.rect)).collect();
@@ -2958,26 +2933,11 @@ pub(super) fn run_queue(
             // The point of a pin now is the one of index 0: an earlier try of this net in the
             // window may have moved it.
             let moved_terms;
-            let terms: &[Term] = if access[i].is_empty() && crossed[i].is_empty() {
+            let terms: &[Term] = if access[i].is_empty() {
                 &p.terms
             } else {
                 let mut t = p.terms.clone();
                 at_current(&mut t, &access[i]);
-                // The points the net took at the clip edge stay for its later routes.
-                for x in &mut t {
-                    let Some(c) = x.free else { continue };
-                    if let Some(&(_, l, at)) = crossed[i].iter().find(|e| e.0 == c)
-                        && let Some(n) = router.graph.grid_node(kit, usize::from(l), at)
-                    {
-                        *x = Term {
-                            nodes: vec![n],
-                            pad: false,
-                            free: None,
-                            price: vec![0],
-                            ..Term::default()
-                        };
-                    }
-                }
                 moved_terms = t;
                 &moved_terms
             };
@@ -3034,19 +2994,13 @@ pub(super) fn run_queue(
             }
             let (mut wires, mut vias) = (r.wires, r.vias);
             vias.extend(access_vias(&now));
-            for &(c, l, at) in &r.cross {
-                if !crossed[i].iter().any(|e| e.0 == c) {
-                    crossed[i].push((c, l, at));
-                }
-            }
             let pins: Vec<u32> = p.points.iter().filter_map(|x| x.2).collect();
-            let mut fixed: Vec<(u8, Point)> = p
+            let fixed: Vec<(u8, Point)> = p
                 .points
                 .iter()
                 .filter(|x| x.2.is_none())
                 .map(|x| (x.0, x.1))
                 .collect();
-            fixed.extend(crossed[i].iter().map(|e| (e.1, e.2)));
             fix_min_area(
                 router,
                 &input.nets[p.net as usize],
@@ -3397,6 +3351,8 @@ pub(super) struct Repair<'a> {
     /// The input with the sets of points per pin (`DetailedNet::alts`).
     pub sets: &'a DetailedInput,
     pub guides: &'a [NetGuide],
+    /// The wires of track assignment: the metal row 0 starts from.
+    pub ta: &'a [crate::ta::TaWire],
     pub options: &'a DetailedOptions,
 }
 
@@ -3723,12 +3679,12 @@ impl Repair<'_> {
                     )
                 }),
             };
-            let (clip_map, row0_members) = if first_row {
+            let (clip_map, row0_members, ta_metal) = if first_row {
                 let m = initdr::ClipMap::new(&wins);
                 let mem = initdr::members(self.guides, &m, wins.len());
-                (m, mem)
+                (m, mem, Some(initdr::TaMetal::new(kit, self.ta)))
             } else {
-                (initdr::ClipMap::new(&[]), Vec::new())
+                (initdr::ClipMap::new(&[]), Vec::new(), None)
             };
             let mut changed_by_flow = false;
             let (mut busy_it, mut pops_it) = (0u64, 0u64);
@@ -3822,10 +3778,12 @@ impl Repair<'_> {
                 // The plans of the nets with metal in the clips, in parallel.
                 let mut plans: Vec<Vec<RipPlan>> = if first_row {
                     let st: &[NetGeom] = &store;
-                    let (mem, cm) = (&row0_members, &clip_map);
+                    let mem = &row0_members;
+                    let metal = ta_metal.as_ref();
                     phases.map("rip", &mine, |_, &w| {
                         job.check()?;
                         let win = &wins[w as usize];
+                        let edge = metal.map_or_else(Vec::new, |m| m.edge_points(kit, win));
                         Ok(mem[w as usize]
                             .iter()
                             .flat_map(|&n| {
@@ -3834,7 +3792,7 @@ impl Repair<'_> {
                                     input,
                                     &pins,
                                     self.guides,
-                                    cm,
+                                    &edge,
                                     &st[n as usize],
                                     n,
                                     win,
@@ -3934,7 +3892,11 @@ impl Repair<'_> {
                             &ms,
                             wr,
                             every,
-                            first_row,
+                            ta_metal.as_ref().map(|metal| initdr::Row0 {
+                                metal,
+                                map: &clip_map,
+                                me: mine[i] as usize,
+                            }),
                         ))
                     })?;
                     let mut slots: Vec<Option<Window>> = (0..mine.len()).map(|_| None).collect();
@@ -4013,10 +3975,7 @@ impl Repair<'_> {
                         stat.failed_searches += failed;
                         stat.most_tries = stat.most_tries.max(*most);
                         for (p, r) in ps.iter().zip(routed) {
-                            if p.terms.is_empty()
-                                && p.frees.is_empty()
-                                && p.inside.is_empty()
-                                && p.inside_vias.is_empty()
+                            if p.terms.is_empty() && p.inside.is_empty() && p.inside_vias.is_empty()
                             {
                                 continue;
                             }

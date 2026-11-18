@@ -99,13 +99,40 @@ fn row_zero_is_the_same_at_one_and_sixteen_threads() {
     let many = run(&i, &row0(3), 16);
     assert_eq!(one.routes, many.routes);
     assert_eq!(one.opens, many.opens);
+    // The metal row 0 starts from and the points it reads from it are the same too.
+    assert_eq!(one.ta.wires, many.ta.wires);
+    assert_ne!(one.ta.wires, []);
+}
+
+#[test]
+fn a_net_that_crosses_a_clip_edge_meets_it_at_the_track_of_its_wire_of_track_assignment() {
+    let i = input(21, vec![along(3, 3, 1, 19)]);
+    let r = run(&i, &row0(0), 1);
+    assert_eq!(r.opens, Vec::<u32>::new());
+    let n = &r.routes[0];
+    for edge in [14000, 28000] {
+        // The wire of track assignment that crosses the edge, and the track it is on.
+        let wire =
+            r.ta.wires
+                .iter()
+                .find(|w| w.net == 0 && w.layer == 0 && w.lo < edge && edge <= w.hi)
+                .unwrap_or_else(|| panic!("no wire crosses {edge}: {:?}", r.ta.wires));
+        let met = n.wires.iter().any(|w| {
+            w.layer == 0
+                && w.a.y == wire.track
+                && w.b.y == wire.track
+                && w.a.x.min(w.b.x) <= edge
+                && w.a.x.max(w.b.x) >= edge
+        });
+        assert!(met, "the route misses ({edge}, {}): {n:?}", wire.track);
+    }
 }
 
 #[test]
 fn a_net_through_a_clip_without_a_pin_that_runs_before_its_neighbours_keeps_its_metal() {
     // Clips of 7 GCells; the columns of the clips are 0 to 3. The middle clip (column 2) has the
     // colour 0 and runs before the clips of both pins (column 1 and 3, colour 2), so its plan has
-    // free points on both edges and no pin.
+    // the points of the wire of track assignment on both edges and no pin.
     let i = input(28, vec![along(3, 3, 10, 24)]);
     let r = run(&i, &row0(0), 1);
     assert_eq!(r.opens, Vec::<u32>::new());
