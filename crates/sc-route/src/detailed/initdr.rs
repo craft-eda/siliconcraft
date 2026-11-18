@@ -194,10 +194,25 @@ pub(super) fn sub_nets(
     }
     let index = |c: (u8, u16, u16)| cells.binary_search(&c).ok();
     let mut parent: Vec<u32> = (0..cells.len() as u32).collect();
-    for (i, &(l, x, y)) in cells.iter().enumerate() {
-        for next in [(l, x + 1, y), (l, x, y + 1), (l + 1, x, y)] {
-            if let Some(j) = index(next) {
-                let (a, b) = (find(&mut parent, i as u32), find(&mut parent, j as u32));
+    // Guide rectangles that meet in the plane, on any layer, along an edge or at a corner, are one
+    // part.
+    let mut flat: Vec<((u16, u16), u32)> = cells
+        .iter()
+        .enumerate()
+        .map(|(i, c)| ((c.1, c.2), i as u32))
+        .collect();
+    flat.sort_unstable();
+    for (i, &(_, x, y)) in cells.iter().enumerate() {
+        for (dx, dy) in [(0i32, 0i32), (0, 1), (1, -1), (1, 0), (1, 1)] {
+            let ny = i32::from(y) + dy;
+            if ny < 0 {
+                continue;
+            }
+            let key = (x + dx as u16, ny as u16);
+            let s0 = flat.partition_point(|e| e.0 < key);
+            let s1 = flat.partition_point(|e| e.0 <= key);
+            for &(_, j) in &flat[s0..s1] {
+                let (a, b) = (find(&mut parent, i as u32), find(&mut parent, j));
                 if a != b {
                     parent[a.max(b) as usize] = a.min(b);
                 }
@@ -361,8 +376,10 @@ mod tests {
             l("m1", LayerKind::Routing, Some(Direction::Horizontal)),
             l("v1", LayerKind::Cut, None),
             l("m2", LayerKind::Routing, Some(Direction::Vertical)),
+            l("v2", LayerKind::Cut, None),
+            l("m3", LayerKind::Routing, Some(Direction::Horizontal)),
         ];
-        Tech::new(&layers, &vec![LayerRules::default(); 3], 1000, 1).0
+        Tech::new(&layers, &vec![LayerRules::default(); 5], 1000, 1).0
     }
 
     fn bounds() -> Vec<i32> {
@@ -385,14 +402,23 @@ mod tests {
             hi: Point { x: 50, y: 50 },
         };
         Kit {
-            layers: vec![info(0, true), info(2, false)],
-            pairs: vec![PairVia {
-                via: 0,
-                cut_lib: 1,
-                bottom: pad,
-                cut: pad,
-                top: pad,
-            }],
+            layers: vec![info(0, true), info(2, false), info(4, true)],
+            pairs: vec![
+                PairVia {
+                    via: 0,
+                    cut_lib: 1,
+                    bottom: pad,
+                    cut: pad,
+                    top: pad,
+                },
+                PairVia {
+                    via: 1,
+                    cut_lib: 3,
+                    bottom: pad,
+                    cut: pad,
+                    top: pad,
+                },
+            ],
             xs,
             ys: xs,
             pitch: 200,
@@ -550,6 +576,43 @@ mod tests {
         // One pin alone in its part, no edge: no sub-net.
         let g = guide(&[], &pins[4..]);
         assert!(subs(&k, &g, &pins[4..], &[], (0, 0)).is_empty());
+    }
+
+    #[test]
+    fn guide_cells_that_skip_a_layer_or_touch_at_a_corner_are_one_sub_net() {
+        let (t, xs) = (tech(), bounds());
+        let k = kit(&t, &xs);
+        let low = pin(3100, 3100);
+        let high = Terminal {
+            layer: 2,
+            ..pin(3500, 3500)
+        };
+        let pins = [low, high];
+        // Layer 0 and layer 2 in one cell, nothing on layer 1 between them.
+        let g = NetGuide {
+            cells: vec![(0, 1, 1), (2, 1, 1)],
+            term_alts: vec![0; 2],
+            term_cell: vec![(1, 1), (1, 1)],
+            ..NetGuide::default()
+        };
+        let s = subs(&k, &g, &pins, &[], (0, 0));
+        assert_eq!(s.len(), 1, "{s:?}");
+        assert_eq!(s[0].terms.len(), 2);
+        // Cells that meet only at a corner, on different layers, are one part as well.
+        let far = Terminal {
+            layer: 2,
+            ..pin(5100, 5100)
+        };
+        let pins = [low, far];
+        let g = NetGuide {
+            cells: vec![(0, 1, 1), (2, 2, 2)],
+            term_alts: vec![0; 2],
+            term_cell: vec![(1, 1), (2, 2)],
+            ..NetGuide::default()
+        };
+        let s = subs(&k, &g, &pins, &[], (0, 0));
+        assert_eq!(s.len(), 1, "{s:?}");
+        assert_eq!(s[0].terms.len(), 2);
     }
 
     #[test]
