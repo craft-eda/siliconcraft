@@ -291,6 +291,13 @@ impl Timer {
         let snap = db.snapshot();
         same_generation(placement, &snap.design)?;
         para.sync(db, placement, job)?;
+        // The stored parasitics of the new snapshot, before any net is asked for again.
+        self.stored = snap
+            .design
+            .parasitics
+            .iter()
+            .find(|p| p.rc_corner == self.rc_corner)
+            .cloned();
         let since = self.bound.filter(|b| b.0 == db.id()).map(|b| b.1);
         let para_now = (para.id(), para.version());
         if since == Some(snap.epoch) && (self.wire.is_none() || self.para_at == Some(para_now)) {
@@ -1178,7 +1185,11 @@ impl Timer {
         let (views, cons) = crate::scenario::Views::of_design(&snap.design)?;
         let (t, _) = Timer::build(
             Box::new(src),
-            Wires { placement, para },
+            Wires {
+                placement,
+                para,
+                design: Some(&snap.design),
+            },
             &libs,
             &cons,
             &views,
@@ -1516,6 +1527,7 @@ impl Timer {
         let lut = Lut::load()?;
         let (built, pieces) = {
             let w = self.wire_in(&ctx, lut, para.placed(placement));
+            let w = crate::prop::wire::WireIn { stored: None, ..w };
             crate::prop::wire::scratch(&w, para, list, &self.bufnets)?
         };
         if let Some(model) = self.wire.as_mut() {
@@ -2015,8 +2027,15 @@ impl Timer {
                 ));
             }
             if let (Some(wa), Some(wb)) = (&self.wire, &full.wire) {
-                let (xa, xb) = (format!("{:?}", wa.nets[n]), format!("{:?}", wb.nets[m]));
-                if xa != xb {
+                // By bits, and not by where the wire came from: a fresh estimator has not seen
+                // the edit that dropped a stored network.
+                let same = match (&wa.nets[n], &wb.nets[m]) {
+                    (None, None) => true,
+                    (Some(x), Some(y)) => x.same_bits(y),
+                    _ => false,
+                };
+                if !same {
+                    let (xa, xb) = (format!("{:?}", wa.nets[n]), format!("{:?}", wb.nets[m]));
                     return both(format!("the wire model of {}", name()), &xa, &xb);
                 }
             }

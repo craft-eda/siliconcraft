@@ -76,6 +76,10 @@ pub struct WireIn<'a> {
     pub lut: &'a Lut,
     /// The buffered-net model and the drive class of the drivers, when it is on.
     pub buffered: Option<(&'a Buffered, &'a DriveClasses)>,
+    /// The stored parasitics of the RC corner of the timer, read before the estimate. `None`
+    /// for a design that has none in that RC corner (and for a scratch model of a move: the
+    /// edit would drop the network of the nets it changes).
+    pub stored: Option<&'a sc_db::Parasitics>,
 }
 
 /// A buffered-net model and how the wire of a selected net reaches it.
@@ -379,6 +383,7 @@ fn spec_any(w: &WireIn<'_>, n: u32) -> NetSpec {
             None
         }
     });
+    let stored = w.stored.and_then(|p| p.get(key_of(g, n)).cloned());
     NetSpec {
         name: w.names.net(g.nets.name_id[n as usize]),
         pins,
@@ -386,6 +391,7 @@ fn spec_any(w: &WireIn<'_>, n: u32) -> NetSpec {
         clock_unit: w.uses_clock_unit(driver),
         buffered_ok: drive.is_some(),
         drive: drive.unwrap_or(0),
+        stored,
     }
 }
 

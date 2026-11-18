@@ -28,7 +28,8 @@ use sc_buffer::buffered::{BufNetIn, BufSink, BufWire, BufferedModel};
 
 use super::buftable::{BufPiece, BufTable, BufWireKind};
 use super::{
-    NetSpec, NetWire, ParaEnv, WireCtx, bounded_wire, net_tree, wire_of_spec, wire_of_tree,
+    NetSpec, NetWire, ParaEnv, RcState, WireCtx, bounded_wire, net_tree, stored_or, wire_of_spec,
+    wire_of_tree,
 };
 use crate::wire::Fallback;
 
@@ -36,6 +37,31 @@ use crate::wire::Fallback;
 /// the log is at most 256 KiB (the bound is by length, never by run time). A reader further
 /// back rebuilds what it derived, which is what `None` tells it.
 pub const DIRTY_LOG_LEN: usize = 1 << 16;
+
+/// How many nets are timed with their stored network and how many with the estimate, and why.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RcSummary {
+    /// Nets timed with their stored RC network.
+    pub extracted: u64,
+    /// Nets timed with the estimate that never had a network.
+    pub never_extracted: u64,
+    /// Nets timed with the estimate because an edit dropped their network.
+    pub dropped_by_edit: u64,
+    /// Nets timed with the estimate because their network is not usable.
+    pub unusable: u64,
+}
+
+impl RcSummary {
+    /// Counts one net of origin `s`.
+    pub fn add(&mut self, s: RcState) {
+        match s {
+            RcState::Stored => self.extracted += 1,
+            RcState::Estimated => self.never_extracted += 1,
+            RcState::Dropped => self.dropped_by_edit += 1,
+            RcState::Unusable => self.unusable += 1,
+        }
+    }
+}
 
 /// The numbers of the estimators of this process.
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
@@ -693,13 +719,21 @@ impl Estimator {
                 return Ok(Answer::Selected { key, kept: false });
             }
         }
-        let (w, fb) = if bounded {
-            bounded_wire(env, spec)?
-        } else if let Some(t) = &tree {
-            wire_of_tree(env, env.unit_of(spec.clock_unit)?, t, &spec.sink_caps)
-        } else {
-            wire_of_spec(env, spec)?
-        };
+        let (mut w, fb) = stored_or(spec, || {
+            if bounded {
+                bounded_wire(env, spec)
+            } else if let Some(t) = &tree {
+                Ok(wire_of_tree(
+                    env,
+                    env.unit_of(spec.clock_unit)?,
+                    t,
+                    &spec.sink_caps,
+                ))
+            } else {
+                wire_of_spec(env, spec)
+            }
+        })?;
+        self.settle(key, &mut w);
         Ok(Answer::Wire {
             key,
             spec: fp,
@@ -756,13 +790,37 @@ impl Estimator {
             let bounded = self
                 .bound
                 .is_some_and(|b| spec.pins.len().saturating_sub(1) >= b as usize);
-            let (w, fb) = if bounded {
-                bounded_wire(&env, &spec)?
-            } else {
-                wire_of_spec(&env, &spec)?
-            };
+            let (mut w, fb) = stored_or(&spec, || {
+                if bounded {
+                    bounded_wire(&env, &spec)
+                } else {
+                    wire_of_spec(&env, &spec)
+                }
+            })?;
+            self.settle(key, &mut w);
             Ok(Some((key, fp, Arc::new(w), fb, true)))
         })
+    }
+
+    /// Marks a wire that is the estimate of a net whose earlier entry had a stored network (or
+    /// was marked as dropped): an edit dropped the network.
+    fn settle(&self, key: NetId, w: &mut NetWire) {
+        if w.rc == RcState::Estimated
+            && let Some(Some(e)) = self.entries.get(key.index())
+            && matches!(e.wire.rc, RcState::Stored | RcState::Dropped)
+        {
+            w.rc = RcState::Dropped;
+        }
+    }
+
+    /// How many entries are of each origin: the summary of the parasitics.
+    #[must_use]
+    pub fn rc_summary(&self) -> RcSummary {
+        let mut s = RcSummary::default();
+        for e in self.entries.iter().flatten() {
+            s.add(e.wire.rc);
+        }
+        s
     }
 
     /// The model of the entry of `key` and the fingerprint of the spec it was built with.
@@ -849,6 +907,26 @@ pub fn fingerprint(spec: &NetSpec) -> Fingerprint {
         spec.clock_unit.hash(&mut h);
         spec.buffered_ok.hash(&mut h);
         spec.drive.hash(&mut h);
+        // The stored network by content: a pointer could be reused by another network.
+        match &spec.stored {
+            None => 0_u8.hash(&mut h),
+            Some(rc) => {
+                1_u8.hash(&mut h);
+                rc.nodes.len().hash(&mut h);
+                for nd in &rc.nodes {
+                    nd.pin.map(sc_core::id::PinId::raw).hash(&mut h);
+                    (nd.at.x, nd.at.y).hash(&mut h);
+                    nd.layer.map(sc_core::id::LayerId::raw).hash(&mut h);
+                }
+                rc.res.len().hash(&mut h);
+                for &(a, b, r) in &rc.res {
+                    (a, b, r.to_bits()).hash(&mut h);
+                }
+                for g in &rc.gnd {
+                    g.to_bits().hash(&mut h);
+                }
+            }
+        }
         h.finish()
     };
     [run(0), run(1)]

@@ -22,7 +22,7 @@ use sc_core::geom::Point;
 
 use crate::codes::{
     CEFF_FALLBACK, CEFF_NO_CONVERGE, CEFF_NO_TABLE, DRIVE_RES, DRIVER_WAVE, PI_FALLBACK,
-    PIN_UNPLACED, SINK_FALLBACK, WIRE_BOUND, WIRE_NOT_PLACED,
+    PIN_UNPLACED, SINK_FALLBACK, STORED_RC_UNUSABLE, WIRE_BOUND, WIRE_NOT_PLACED,
 };
 
 /// Why a simpler model stood in for the one that was asked for. Each reason has its own note
@@ -52,10 +52,13 @@ pub enum Fallback {
     /// No arc of the driver gave a usable driver resistance: the driving point of the sink
     /// waveform is the ramp of the driver slew (`TIM0422`).
     DriveRes = 7,
+    /// A stored RC network of the net is not a tree reaching all its pins: the net is timed
+    /// with the estimate ().
+    StoredRc = 8,
 }
 
 impl Fallback {
-    const ALL: [Fallback; 8] = [
+    const ALL: [Fallback; 9] = [
         Fallback::Pi,
         Fallback::Ceff,
         Fallback::Sink,
@@ -64,6 +67,7 @@ impl Fallback {
         Fallback::Bound,
         Fallback::DriverWave,
         Fallback::DriveRes,
+        Fallback::StoredRc,
     ];
 
     fn idx(self) -> usize {
@@ -76,8 +80,8 @@ impl Fallback {
 /// Record in net order so the first nets named are the same on every run.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FallbackLog {
-    counts: [u64; 8],
-    first: [Vec<String>; 8],
+    counts: [u64; 9],
+    first: [Vec<String>; 9],
 }
 
 /// How many net names a note carries.
@@ -109,7 +113,7 @@ impl FallbackLog {
     }
 
     /// One note per reason that occurred, in the order pi, Ceff, sink, Ceff not converged, Ceff
-    /// no table, strip bound, driving-point waveform, driver resistance.
+    /// no table, strip bound, driving-point waveform, driver resistance, stored network.
     #[must_use]
     pub fn notes(&self) -> Vec<Diagnostic> {
         Fallback::ALL
@@ -144,6 +148,10 @@ impl FallbackLog {
                     Fallback::DriveRes => (
                         DRIVE_RES,
                         "nets have a driver with no usable driver resistance and their sinks see the ramp of the driver slew",
+                    ),
+                    Fallback::StoredRc => (
+                        STORED_RC_UNUSABLE,
+                        "nets have a stored RC network that is not a tree reaching every pin and were timed with the estimate",
                     ),
                     Fallback::Sink => (
                         SINK_FALLBACK,

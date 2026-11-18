@@ -12,7 +12,7 @@ use sc_kernel::Job;
 use sc_steiner::{Lut, SteinerKnobs};
 
 use super::*;
-use crate::para::{Strips, net_tree};
+use crate::para::{RcReject, Strips, net_tree, stored_or, wire_of_rc};
 use crate::wire::NetPin;
 use crate::wire::unit_rc::UnitRc;
 
@@ -83,6 +83,7 @@ fn spec(at: [(i32, i32); 2], cap: f64) -> NetSpec {
         clock_unit: false,
         buffered_ok: false,
         drive: 0,
+        stored: None,
     }
 }
 
@@ -318,6 +319,7 @@ fn wide_spec(n: u32, at: impl Fn(u32) -> (i32, i32)) -> NetSpec {
         clock_unit: false,
         buffered_ok: false,
         drive: 0,
+        stored: None,
     }
 }
 
@@ -480,4 +482,154 @@ fn the_strip_bound_takes_the_larger_unit_rc() {
             }
         }
     }
+}
+
+/// A stored network of three nodes in a line, for the net of `spec`: the driver (pin 0), a node
+/// inside the wire and the sink (pin 1). 0.1 kOhm and 0.2 kOhm, 1, 2 and 3 fF to ground.
+fn line_rc() -> sc_db::RcNet {
+    use sc_core::id::PinId;
+    use sc_db::RcNode;
+    let node = |pin: Option<u32>, x: i32| RcNode {
+        pin: pin.map(PinId::new),
+        at: pt(x, 0),
+        layer: None,
+    };
+    sc_db::RcNet {
+        nodes: vec![node(Some(0), 0), node(None, 50_000), node(Some(1), 100_000)],
+        res: vec![(0, 1, 0.1), (1, 2, 0.2)],
+        gnd: vec![1.0, 2.0, 3.0],
+        couple: Vec::new(),
+    }
+}
+
+fn with_rc(rc: sc_db::RcNet) -> NetSpec {
+    NetSpec {
+        stored: Some(Arc::new(rc)),
+        ..spec([(0, 0), (100_000, 0)], 4.0)
+    }
+}
+
+/// Two segments: node caps 1, 2 and 3 + 4 (the sink); Elmore of the middle node 0.1 * (2 + 7) =
+/// 0.9 ps, of the sink 0.9 + 0.2 * 7 = 2.3 ps; the total capacitance is 10 fF.
+#[test]
+fn stored_network_gives_its_elmore_delay() {
+    let s = with_rc(line_rc());
+    let (w, fb) = wire_of_rc(&s, s.stored.as_ref().unwrap()).unwrap();
+    assert_eq!(fb, Vec::<Fallback>::new());
+    assert_eq!(w.rc, RcState::Stored);
+    for rf in crate::Rf::ALL {
+        assert!((w.elmore(rf)[0] - 2.3).abs() < 1e-12, "{}", w.elmore(rf)[0]);
+        assert!((w.pi[rf.idx()].total() - 10.0).abs() < 1e-12);
+    }
+    // Through the estimator: the stored network wins over the tree, which gives another delay.
+    let c = ctx();
+    let lut = Lut::load().unwrap();
+    let key = NetId::new(0);
+    let mut e = Estimator::new();
+    let m = e
+        .request(&c, lut, &[0], |_| Some((key, s.clone())))
+        .unwrap();
+    assert_eq!(
+        m[0].as_ref().unwrap().0.elmore(crate::Rf::Rise)[0].to_bits(),
+        w.elmore(crate::Rf::Rise)[0].to_bits()
+    );
+    let tree = wire_of_spec(&c.env(lut), &NetSpec { stored: None, ..s })
+        .unwrap()
+        .0;
+    assert!((tree.elmore(crate::Rf::Rise)[0] - 2.3).abs() > 1e-3);
+}
+
+/// Review focus 3: a loop, a split network or a pin without a node is never read as a tree; the
+/// net has the estimate, the state `Unusable`, and a note that names the net.
+#[test]
+fn net_with_a_loop_falls_back_with_a_note() {
+    use crate::codes::STORED_RC_UNUSABLE;
+    let c = ctx();
+    let lut = Lut::load().unwrap();
+    let mut looped = line_rc();
+    looped.res.push((2, 0, 0.3));
+    let mut split = line_rc();
+    split.res.pop();
+    let mut lost = line_rc();
+    lost.nodes[2].pin = None;
+    lost.nodes[2].at = pt(7, 7);
+    let mut neg = line_rc();
+    neg.res[0].2 = -1.0;
+    let cases = [
+        (looped, RcReject::Loop),
+        (split, RcReject::Disconnected),
+        (lost, RcReject::NoPin("p1".to_owned())),
+        (neg, RcReject::Malformed),
+    ];
+    let est = wire_of_spec(&c.env(lut), &spec([(0, 0), (100_000, 0)], 4.0))
+        .unwrap()
+        .0;
+    for (rc, why) in cases {
+        let s = with_rc(rc);
+        assert_eq!(wire_of_rc(&s, s.stored.as_ref().unwrap()).unwrap_err(), why);
+        let (w, fb) = stored_or(&s, || wire_of_spec(&c.env(lut), &s)).unwrap();
+        assert_eq!(fb, vec![Fallback::StoredRc], "{why:?}");
+        assert_eq!(w.rc, RcState::Unusable);
+        assert!(w.same_bits(&est), "{why:?}: the estimate");
+        let mut log = crate::wire::FallbackLog::default();
+        log.record(fb[0], &s.name);
+        let notes = log.notes();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(*notes[0].code(), STORED_RC_UNUSABLE);
+        assert!(
+            notes[0].message.contains("first: n"),
+            "{}",
+            notes[0].message
+        );
+    }
+}
+
+/// A net without a stored network has the wire it always had, bit for bit; the counts follow
+/// the history: extracted, then dropped by an edit, and never extracted for a fresh estimator.
+#[test]
+fn no_parasitics_equals_main_and_the_summary_counts_by_history() {
+    let c = ctx();
+    let lut = Lut::load().unwrap();
+    let key = NetId::new(0);
+    let plain = spec([(0, 0), (100_000, 0)], 4.0);
+    let mut e = Estimator::new();
+    let m = e
+        .request(&c, lut, &[0], |_| Some((key, plain.clone())))
+        .unwrap();
+    let direct = wire_of_spec(&c.env(lut), &plain).unwrap().0;
+    let got = &m[0].as_ref().unwrap().0;
+    assert!(got.same_bits(&direct));
+    assert_eq!(got.rc, RcState::Estimated);
+    let sum = |e: &Estimator| {
+        let s = e.rc_summary();
+        (
+            s.extracted,
+            s.never_extracted,
+            s.dropped_by_edit,
+            s.unusable,
+        )
+    };
+    assert_eq!(sum(&e), (0, 1, 0, 0));
+    let stored = with_rc(line_rc());
+    e.request(&c, lut, &[0], |_| Some((key, stored.clone())))
+        .unwrap();
+    assert_eq!(sum(&e), (1, 0, 0, 0));
+    e.request(&c, lut, &[0], |_| Some((key, plain.clone())))
+        .unwrap();
+    assert_eq!(sum(&e), (0, 0, 1, 0));
+    // The same spec again is shared and stays dropped.
+    e.request(&c, lut, &[0], |_| Some((key, plain.clone())))
+        .unwrap();
+    assert_eq!(sum(&e), (0, 0, 1, 0));
+    let mut loop_rc = line_rc();
+    loop_rc.res.push((2, 0, 0.3));
+    let bad = with_rc(loop_rc);
+    let mut f = Estimator::new();
+    f.request(&c, lut, &[0], |_| Some((key, bad.clone())))
+        .unwrap();
+    assert_eq!(sum(&f), (0, 0, 0, 1));
+    // A changed network is another spec: its content is in the fingerprint.
+    let mut other = line_rc();
+    other.gnd[1] = 9.0;
+    assert_ne!(fingerprint(&stored), fingerprint(&with_rc(other)));
 }

@@ -30,9 +30,9 @@ use crate::wire::unit_rc::UnitRc;
 use crate::wire::{Fallback, NetPin, located_pins};
 
 pub use buftable::{BufMark, BufPiece, BufRef, BufRow, BufTable, BufWireKind, NO_ROW};
-pub use cache::{NetWire, WireModel};
+pub use cache::{NetWire, RcState, WireModel};
 pub use estimator::{
-    BufReq, DIRTY_LOG_LEN, Estimator, Fingerprint, ParaStats, Placed, fingerprint,
+    BufReq, DIRTY_LOG_LEN, Estimator, Fingerprint, ParaStats, Placed, RcSummary, fingerprint,
 };
 pub use hypo::{HypoPin, hypothetical_net, hypothetical_net_of};
 pub use write::{NetParasitics, Parasitics, net_parasitics};
@@ -55,6 +55,9 @@ pub struct NetSpec {
     /// The drive class of the driver for the buffered-net model; 0 when `buffered_ok` is false.
     /// A resize to another class changes the spec, so that one net is built again.
     pub drive: u8,
+    /// The RC network stored for the net in the RC corner of the timer, if any. It is used
+    /// before the estimate ([`wire_of_rc`]).
+    pub stored: Option<std::sync::Arc<sc_db::RcNet>>,
 }
 
 /// What the models of a timer are built with besides the spec of a net: its wire knobs as unit
@@ -205,6 +208,180 @@ pub fn wire_of_spec(
         &tree,
         &spec.sink_caps,
     ))
+}
+
+/// Why a stored network is not used.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RcReject {
+    /// A value is not finite or is negative, an index is out of range, or the tables differ in
+    /// length.
+    Malformed,
+    /// More resistors than nodes minus one: the network has a loop.
+    Loop,
+    /// Not every node is reached from the driver.
+    Disconnected,
+    /// A pin of the net has no node (its name).
+    NoPin(String),
+}
+
+/// The index of the first node with the key `key` in `by` (sorted by key, then node).
+fn first_of<K: Ord + Copy>(by: &[(K, u32)], key: K) -> Option<u32> {
+    let i = by.partition_point(|e| e.0 < key);
+    by.get(i).filter(|e| e.0 == key).map(|e| e.1)
+}
+
+/// The wire model of a net from its stored RC network `net`: the Elmore delays and the pi model
+/// of the network, read as an RC tree from the driver.
+///
+/// Each pin of `spec` needs a node: an instance pin the node with its pin ID, any other pin
+/// (a port) the first node without a pin at its location. The network must be a tree (one
+/// resistor fewer than nodes) that reaches every node from the driver; values must be finite
+/// and not negative. The capacitance of a node is its capacitance to ground plus the pin
+/// capacitances of the pins on it, all lumped. Cost: linear in nodes and resistors, plus a sort.
+///
+/// # Errors
+/// [`RcReject`] for a network that is not usable; the caller then uses the estimate.
+#[allow(
+    clippy::many_single_char_names,
+    clippy::too_many_lines,
+    reason = "n nodes, e edges, r resistance; one pass from the checks to the moments"
+)]
+pub fn wire_of_rc(
+    spec: &NetSpec,
+    net: &sc_db::RcNet,
+) -> Result<(NetWire, Vec<Fallback>), RcReject> {
+    let n = net.nodes.len();
+    let ne = net.res.len();
+    let ok_val = |v: f64| v.is_finite() && v >= 0.0;
+    if n == 0
+        || net.gnd.len() != n
+        || !net.gnd.iter().all(|&v| ok_val(v))
+        || net
+            .res
+            .iter()
+            .any(|&(a, b, r)| a as usize >= n || b as usize >= n || a == b || !ok_val(r))
+    {
+        return Err(RcReject::Malformed);
+    }
+    if ne + 1 > n {
+        return Err(RcReject::Loop);
+    }
+    if ne + 1 < n {
+        return Err(RcReject::Disconnected);
+    }
+    // The node of every pin of the net.
+    let mut by_pin: Vec<(u32, u32)> = Vec::new();
+    let mut by_at: Vec<((i32, i32), u32)> = Vec::new();
+    for (i, nd) in net.nodes.iter().enumerate() {
+        let i = u32::try_from(i).map_err(|_| RcReject::Malformed)?;
+        match nd.pin {
+            Some(p) => by_pin.push((p.raw(), i)),
+            None => by_at.push(((nd.at.x, nd.at.y), i)),
+        }
+    }
+    by_pin.sort_unstable();
+    by_at.sort_unstable();
+    let mut pin_old = Vec::with_capacity(spec.pins.len());
+    for p in &spec.pins {
+        let found =
+            first_of(&by_pin, p.id).or_else(|| p.at.and_then(|a| first_of(&by_at, (a.x, a.y))));
+        pin_old.push(found.ok_or_else(|| RcReject::NoPin(p.name.clone()))?);
+    }
+    // Adjacency in rows (CSR), in the order of the resistors.
+    let mut start = vec![0_u32; n + 1];
+    for &(a, b, _) in &net.res {
+        start[a as usize + 1] += 1;
+        start[b as usize + 1] += 1;
+    }
+    for i in 0..n {
+        start[i + 1] += start[i];
+    }
+    let mut fill = start.clone();
+    let mut adj = vec![(0_u32, 0_u32); 2 * ne];
+    for (k, &(a, b, _)) in net.res.iter().enumerate() {
+        let k = u32::try_from(k).map_err(|_| RcReject::Malformed)?;
+        adj[fill[a as usize] as usize] = (b, k);
+        fill[a as usize] += 1;
+        adj[fill[b as usize] as usize] = (a, k);
+        fill[b as usize] += 1;
+    }
+    // Breadth first from the driver: a parent gets a lower index than its children.
+    let mut new_of = vec![u32::MAX; n];
+    let mut order: Vec<u32> = Vec::with_capacity(n);
+    let mut parent: Vec<u32> = Vec::with_capacity(n);
+    let mut r: Vec<f64> = Vec::with_capacity(n);
+    new_of[pin_old[0] as usize] = 0;
+    order.push(pin_old[0]);
+    parent.push(0);
+    r.push(0.0);
+    let mut head = 0;
+    while head < order.len() {
+        let u = order[head] as usize;
+        for &(v, k) in &adj[start[u] as usize..start[u + 1] as usize] {
+            if new_of[v as usize] == u32::MAX {
+                new_of[v as usize] = u32::try_from(order.len()).map_err(|_| RcReject::Malformed)?;
+                order.push(v);
+                parent.push(u32::try_from(head).map_err(|_| RcReject::Malformed)?);
+                r.push(net.res[k as usize].2);
+            }
+        }
+        head += 1;
+    }
+    if order.len() != n {
+        return Err(RcReject::Disconnected);
+    }
+    let node: Vec<u32> = pin_old.iter().map(|&o| new_of[o as usize]).collect();
+    let mut fallbacks = Vec::new();
+    let mut pi = [Pi::lumped(0.0); 2];
+    let mut el = [Vec::new(), Vec::new()];
+    for rf in Rf::ALL {
+        let mut c: Vec<f64> = order.iter().map(|&o| net.gnd[o as usize]).collect();
+        for (s, &cap) in spec.sink_caps[rf.idx()].iter().enumerate() {
+            c[node[s + 1] as usize] += cap;
+        }
+        let rc = RcTree {
+            parent: parent.clone(),
+            r: r.clone(),
+            edge_c: vec![0.0; n],
+            pin_c: c.clone(),
+            c,
+            node: node.clone(),
+        };
+        let (p, fb) = pi_model(&rc);
+        if let Some(f) = fb {
+            fallbacks.push(f);
+        }
+        pi[rf.idx()] = p;
+        let delays = elmore(&rc);
+        el[rf.idx()] = (0..spec.sink_caps[rf.idx()].len())
+            .map(|s| delays[rc.node[s + 1] as usize])
+            .collect();
+    }
+    let mut w = NetWire::new(pi, el);
+    w.rc = RcState::Stored;
+    Ok((w, fallbacks))
+}
+
+/// The wire of `spec`: its stored network when it has a usable one, else `estimate()`. An
+/// unusable network gives the estimate, marked [`RcState::Unusable`] and with
+/// [`Fallback::StoredRc`].
+///
+/// # Errors
+/// The errors of `estimate`.
+pub fn stored_or(
+    spec: &NetSpec,
+    estimate: impl FnOnce() -> Result<(NetWire, Vec<Fallback>), Diagnostic>,
+) -> Result<(NetWire, Vec<Fallback>), Diagnostic> {
+    let Some(net) = &spec.stored else {
+        return estimate();
+    };
+    if let Ok(r) = wire_of_rc(spec, net) {
+        return Ok(r);
+    }
+    let (mut w, mut fb) = estimate()?;
+    w.rc = RcState::Unusable;
+    fb.push(Fallback::StoredRc);
+    Ok((w, fb))
 }
 
 /// The strip bound of the wire of a net (`TIM0419`): no tree is built, and the cost is linear in

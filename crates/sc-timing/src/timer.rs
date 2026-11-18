@@ -169,6 +169,10 @@ pub struct Timer {
     pub(crate) limit_margin: crate::drc::LimitMargin,
     /// What the wire model needs to build a net again.
     pub(crate) wire_ctx: Option<WireCtx>,
+    /// The RC corner of the corner the timer times: the stored parasitics it reads.
+    pub(crate) rc_corner: String,
+    /// The stored parasitics of that RC corner in the snapshot the timer is of.
+    pub(crate) stored: Option<std::sync::Arc<sc_db::Parasitics>>,
     /// The database (`Db::id`) and the epoch the state is of.
     pub(crate) bound: Option<(u64, Epoch)>,
     /// The estimator (`Estimator::id`) and its version the wire models are of; `None` before
@@ -297,6 +301,8 @@ fn constant_notes(
 pub(crate) struct Wires<'a> {
     pub(crate) placement: &'a dyn PlacementView,
     pub(crate) para: &'a mut Estimator,
+    /// The design, for the stored parasitics; `None` for a source that is not a database.
+    pub(crate) design: Option<&'a sc_db::Design>,
 }
 
 /// The configuration a timer was made with. Every rebuild (a sync that builds again, a
@@ -423,7 +429,11 @@ impl Timer {
         };
         let (t, mut notes) = Timer::build(
             Box::new(src),
-            Wires { placement, para },
+            Wires {
+                placement,
+                para,
+                design: Some(&snap.design),
+            },
             &libs,
             &cons,
             &views,
@@ -490,7 +500,11 @@ impl Timer {
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
         Timer::build(
             src,
-            Wires { placement, para },
+            Wires {
+                placement,
+                para,
+                design: None,
+            },
             libs,
             cons,
             &Views::single(libs),
@@ -828,7 +842,19 @@ impl Timer {
         let mut wire_ctx = None;
         let mut para_at = None;
         // The placement the timer is at, whatever the wire knob.
-        let Wires { placement, para } = wires;
+        let Wires {
+            placement,
+            para,
+            design,
+        } = wires;
+        // The stored parasitics of the RC corner of the corner the timer times.
+        let rc_corner = views.corners[corner0].rc.clone();
+        let stored: Option<std::sync::Arc<sc_db::Parasitics>> = design.and_then(|d| {
+            d.parasitics
+                .iter()
+                .find(|p| p.rc_corner == rc_corner)
+                .cloned()
+        });
         let place_at = Some((placement.id(), placement.version()));
         let wire_model = if knobs.wire == "steiner" {
             require_placed(any_placed(&graph, &*src, &Placed::of(placement)))?;
@@ -846,6 +872,7 @@ impl Timer {
                 ctx: &ctx,
                 lut,
                 buffered: cfg.buffered.as_ref().zip(classes.as_ref()),
+                stored: stored.as_deref(),
             };
             let nets: Vec<u32> = if cfg.clock_only {
                 crate::prop::clock::network_nets(&graph, &clk)?
@@ -857,6 +884,13 @@ impl Timer {
                 bufnets.install(nn, &pieces);
             }
             para_at = Some((para.id(), para.version()));
+            if stored.is_some() {
+                let mut sum = crate::para::estimator::RcSummary::default();
+                for (nw, _) in built.iter().flatten() {
+                    sum.add(nw.rc);
+                }
+                diags.push(parasitics_note(&sum));
+            }
             let mut model = WireModel {
                 nets: vec![None; nn],
                 ..WireModel::default()
@@ -952,6 +986,8 @@ impl Timer {
             fanout_fallback: cfg.fanout_fallback,
             limit_margin: cfg.limit_margin,
             wire_ctx,
+            rc_corner,
+            stored,
             bound: None,
             para_at,
             place_at,
@@ -1881,6 +1917,7 @@ impl Timer {
             ctx,
             lut,
             buffered: self.buffered.as_ref().zip(self.classes.as_ref()),
+            stored: self.stored.as_deref(),
         }
     }
 
@@ -2211,6 +2248,17 @@ pub(crate) fn sinks_load(
         }
     }
     load
+}
+
+/// The note of the counts of nets timed with stored parasitics and with the estimate.
+fn parasitics_note(s: &crate::para::estimator::RcSummary) -> Diagnostic {
+    Diagnostic::new(
+        crate::codes::PARASITICS_USED,
+        format!(
+            "{} nets are timed with stored parasitics; estimated: {} never extracted, {} dropped by an edit, {} with a network that is not usable",
+            s.extracted, s.never_extracted, s.dropped_by_edit, s.unusable
+        ),
+    )
 }
 
 /// The note of the nets the buffered-net model times: the count and the ten with the most sinks,

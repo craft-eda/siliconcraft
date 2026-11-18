@@ -572,6 +572,7 @@ fn estimator_entries_are_compared_by_bits() {
         clock_unit: false,
         buffered_ok: false,
         drive: 0,
+        stored: None,
     };
     let lut = sc_steiner::Lut::load().unwrap();
     let key = sc_core::id::NetId::new(3);
@@ -645,4 +646,71 @@ fn a_constant_net_has_no_wire_model() {
         "the writer leaves the constant net out"
     );
     assert_fresh(&mut t, &db, &o, None);
+}
+
+/// The timer times the stored network of a net before its estimate, and an edit that drops the
+/// network gives the estimate back, bit for bit (needs `SC_SKY130_HD`).
+#[test]
+fn a_stored_network_is_timed_and_its_drop_gives_the_estimate_back() {
+    use crate::para::RcState;
+    use sc_core::id::PinId;
+    use sc_db::{RcNet, RcNode};
+    let (mut db, o, mut p, mut t) = stores(0.125, 1.0);
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let net = (0..d.nets.len())
+        .map(sc_core::id::NetId::new)
+        .find(|&n| &**d.names.get(d.nets.name.get(n.raw()).raw()) == "n2")
+        .unwrap();
+    let flat = t.graph_net(net).unwrap() as usize;
+    let before = t.wire.as_ref().unwrap().nets[flat].clone().unwrap();
+    assert_eq!(before.rc, RcState::Estimated);
+    let rc_corner = d.corners[0].rc.clone();
+    let pins: Vec<PinId> = d.net_pins().row(net.index()).to_vec();
+    assert_eq!(pins.len(), 2, "g2/X drives f1/D");
+    let node = |pin: Option<PinId>, x: i32| RcNode {
+        pin,
+        at: Point { x, y: 0 },
+        layer: None,
+    };
+    let rc = RcNet {
+        nodes: vec![
+            node(Some(pins[0]), 0),
+            node(None, 5),
+            node(Some(pins[1]), 10),
+        ],
+        res: vec![(0, 1, 5.0), (1, 2, 5.0)],
+        gnd: vec![0.0, 1.0, 0.0],
+        couple: Vec::new(),
+    };
+    let mut tx = db.begin();
+    tx.set_parasitics(&rc_corner, vec![(net, rc)]).unwrap();
+    let _ = tx.commit("extract");
+    sync(&mut t, &db, &o, &mut p);
+    t.update(&Job::new(None)).unwrap();
+    let stored = t.wire.as_ref().unwrap().nets[flat].clone().unwrap();
+    assert_eq!(stored.rc, RcState::Stored);
+    // The sink capacitance is the total minus the 1 fF of the middle node.
+    let cap = stored.pi[0].total() - 1.0;
+    assert!((stored.elmore(crate::Rf::Rise)[0] - (5.0 + 10.0 * cap)).abs() < 1e-9);
+    let s = p.rc_summary();
+    assert_eq!((s.extracted, s.dropped_by_edit), (1, 0));
+    // Moving g2 drops the network in the same transaction; the estimate comes back.
+    let g2 = inst(&db, "g2");
+    let mut tx = db.begin();
+    tx.place(
+        g2,
+        Point { x: 0, y: 0 },
+        Orient::N,
+        sc_db::PlaceStatus::Placed,
+    )
+    .unwrap();
+    let _ = tx.commit("move");
+    sync(&mut t, &db, &o, &mut p);
+    t.update(&Job::new(None)).unwrap();
+    let after = t.wire.as_ref().unwrap().nets[flat].clone().unwrap();
+    assert_eq!(after.rc, RcState::Dropped);
+    assert!(after.same_bits(&before));
+    let s = p.rc_summary();
+    assert_eq!((s.extracted, s.dropped_by_edit), (0, 1));
 }

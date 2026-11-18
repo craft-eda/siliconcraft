@@ -7,15 +7,39 @@ use crate::types::Rf;
 use crate::wire::Fallback;
 use crate::wire::pi::Pi;
 
+/// Where the wire of a net came from, for the summary of the parasitics.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RcState {
+    /// The estimate, and the net never had a stored network (as far as the estimator saw).
+    #[default]
+    Estimated,
+    /// The stored RC network of the net.
+    Stored,
+    /// The estimate, because an edit dropped the network the net had.
+    Dropped,
+    /// The estimate, because the stored network is not usable (`TIM0423`).
+    Unusable,
+}
+
 /// The wire model of one net. Memory: 64 bytes and 16 bytes per sink (the Elmore delays of both
 /// edges in one allocation).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct NetWire {
+    /// Where the wire came from.
+    pub rc: RcState,
     /// The pi model of the whole net by the edge at the sinks.
     pub pi: [Pi; 2],
     /// The Elmore delays in ps: the sinks in sink order for a rising edge at the sinks, then
     /// for a falling one.
     elmore: Box<[f64]>,
+}
+
+/// Equal when the values are equal: where the wire came from is history, not a value (a fresh
+/// estimator has not seen the edit that dropped a network).
+impl PartialEq for NetWire {
+    fn eq(&self, other: &Self) -> bool {
+        self.pi == other.pi && self.elmore == other.elmore
+    }
 }
 
 impl NetWire {
@@ -28,6 +52,7 @@ impl NetWire {
         let mut all = r;
         all.extend_from_slice(&f);
         NetWire {
+            rc: RcState::Estimated,
             pi,
             elmore: all.into_boxed_slice(),
         }

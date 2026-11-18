@@ -52,6 +52,10 @@ pub const DRIVER_WAVE: Code = Code::note("TIM0420");
 pub const BUFFERED_NETS: Code = Code::note("TIM0421");
 /// Sinks behind a driver with no usable driver resistance: the driving point is the ramp.
 pub const DRIVE_RES: Code = Code::note("TIM0422");
+/// Nets have a stored RC network that is not a tree reaching all their pins.
+pub const STORED_RC_UNUSABLE: Code = Code::note("TIM0423");
+/// How many nets are timed with stored parasitics and how many with the estimate.
+pub const PARASITICS_USED: Code = Code::note("TIM0424");
 
 /// A module has more than one instance, so the flat netlist is not unique.
 pub const SHARED_MODULE: Code = Code::error("TIM0101");
@@ -971,6 +975,16 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The parasitics estimator was made with a terminal bound (`opt.buffer` makes its estimator with `timing.hfn.threshold`), and these nets have at least that many load terminals. Each one has no Steiner tree: its wire is the strip tree over the bounding box of its pins (lines along the direction that gives the shorter tree, a trunk at the driver and a stub from each sink across to the nearest line), whose length bounds that of a minimum rectilinear Steiner tree from above, priced at the larger unit RC of the two directions. The driver sees the wire and pin capacitance lumped, and every sink the Elmore bound of the longest path of that tree times the whole capacitance. The cost is linear in the pins. The message gives the count and names the first nets. Severity: note.",
     },
     CodeInfo {
+        code: STORED_RC_UNUSABLE,
+        summary: "stored RC network that is not a tree reaching every pin of its net",
+        explanation: "The timer reads the RC network stored for a net in the RC corner of its corner before it estimates the wire. A network is used only when it is a tree (one resistor fewer than nodes, no loop), connected, with finite non-negative values, and a node for every pin of the net (an instance pin by its pin ID, a port by its location). For these nets it is not, so each one is timed with the Steiner estimate as a net without a network, never with a wrong tree. The message gives the count and names the first nets. Re-extract the net or drop its network. Severity: note.",
+    },
+    CodeInfo {
+        code: PARASITICS_USED,
+        summary: "nets timed with stored parasitics and nets timed with the estimate",
+        explanation: "The design has stored parasitics in the RC corner of the corner the timer times. The message gives the number of nets timed with their stored RC network, the nets timed with the estimate because they were never extracted, the nets timed with the estimate because an edit dropped their network, and the nets timed with the estimate because their network is unusable (TIM0423). Nets without a wire model (ideal, constant or buffered-net model nets) are not counted. The dropped count is what this estimator saw: a timer on an estimator that never saw the net with a network counts it as never extracted. Severity: note.",
+    },
+    CodeInfo {
         code: DRIVE_RES,
         summary: "sinks timed without the driver resistance: the driver's tables give none",
         explanation: "On a net whose sink waveform is solved (an Elmore delay of the sink of at least a thousandth of the driver slew), the waveform at a sink is the ramp of the driver model behind its driver resistance, through the driving point and the pole of the sink. The resistance comes from the tail of the table of the driver arcs at the total load of the net. For these nets no arc of the driver gave a finite positive resistance (no table for the edge, or a table extrapolated far beyond its axes), so the waveform at the driving point is the ramp of the driver slew itself, which leaves out the tail that the resistance of the net gives it: the sink slew is lower. The message gives the count and names the first nets. Severity: note.",
@@ -1866,16 +1880,16 @@ mod tests {
                 "TIM0305", "TIM0306", "TIM0307", "TIM0308", "TIM0309", "TIM0401", "TIM0403",
                 "TIM0404", "TIM0405", "TIM0406", "TIM0407", "TIM0408", "TIM0409", "TIM0410",
                 "TIM0411", "TIM0413", "TIM0414", "TIM0415", "TIM0416", "TIM0417", "TIM0418",
-                "TIM0419", "TIM0420", "TIM0421", "TIM0422", "TIM0501", "TIM0503", "TIM0504",
-                "TIM0505", "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510", "TIM0511",
-                "TIM0512", "TIM0513", "TIM0514", "TIM0515", "TIM0516", "TIM0601", "TIM0602",
-                "TIM0603", "TIM0604", "TIM0605", "TIM0606", "TIM0607", "TIM0609", "TIM0610",
-                "TIM0611", "TIM0612", "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705",
-                "TIM0706", "TIM0707", "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712",
-                "TIM0713", "TIM0714", "TIM0715", "TIM0716", "TIM0718", "TIM0719", "TIM0720",
-                "TIM0721", "TIM0722", "TIM0723", "TIM0724", "TIM0725", "TIM0726", "TIM0727",
-                "TIM0728", "TIM0729", "TIM0801", "TIM0802", "TIM0803", "TIM0804", "TIM0805",
-                "TIM0806"
+                "TIM0419", "TIM0420", "TIM0421", "TIM0422", "TIM0423", "TIM0424", "TIM0501",
+                "TIM0503", "TIM0504", "TIM0505", "TIM0506", "TIM0507", "TIM0508", "TIM0509",
+                "TIM0510", "TIM0511", "TIM0512", "TIM0513", "TIM0514", "TIM0515", "TIM0516",
+                "TIM0601", "TIM0602", "TIM0603", "TIM0604", "TIM0605", "TIM0606", "TIM0607",
+                "TIM0609", "TIM0610", "TIM0611", "TIM0612", "TIM0701", "TIM0702", "TIM0703",
+                "TIM0704", "TIM0705", "TIM0706", "TIM0707", "TIM0708", "TIM0709", "TIM0710",
+                "TIM0711", "TIM0712", "TIM0713", "TIM0714", "TIM0715", "TIM0716", "TIM0718",
+                "TIM0719", "TIM0720", "TIM0721", "TIM0722", "TIM0723", "TIM0724", "TIM0725",
+                "TIM0726", "TIM0727", "TIM0728", "TIM0729", "TIM0801", "TIM0802", "TIM0803",
+                "TIM0804", "TIM0805", "TIM0806"
             ]
         );
     }
