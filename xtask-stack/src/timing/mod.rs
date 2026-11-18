@@ -97,9 +97,8 @@ pub struct Limits {
 }
 
 /// The limits of one corner of a run with corners: the largest endpoint difference in ps of
-/// the pre-placement setup and hold slacks between `sc` and `OpenSTA`. They are the 1 ps of
-/// `pre_max_abs_ps`. `OpenSTA` prints the worst slack over the corners, so a run checks the
-/// largest limit of its corners.
+/// the pre-placement setup and hold slacks between `sc` and `OpenSTA`, both read at that corner.
+/// They are the 1 ps of `pre_max_abs_ps`. A run checks each corner against its own limits.
 #[derive(Debug, Deserialize, Clone, Copy)]
 #[serde(deny_unknown_fields)]
 pub struct CornerLimits {
@@ -174,11 +173,14 @@ fn corner_files(
 /// loads each corner (`in/<name>.sclib`), and `timing.scenarios` right after the constraints
 /// declares one scenario per corner (mode `default`, setup and hold), so `sc` and `OpenSTA`
 /// time the same corners. Only the steps before placement stay: the Steiner wire model does not
-/// work with a scenario in a corner other than the first (`TIM0805`).
+/// work with a scenario in a corner other than the first (`TIM0805`). The step `pre` becomes one
+/// step `pre_<corner>` per corner, which reports the scenario of that corner.
+///
+/// Returns the flow and the paths of the steps it leaves out.
 ///
 /// # Errors
-/// A flow without the steps `load` and `constraints`.
-fn corner_flow(text: &str, corners: &[CornerLib]) -> Result<String> {
+/// A flow without the steps `load`, `constraints` and `pre`.
+fn corner_flow(text: &str, corners: &[CornerLib]) -> Result<(String, Vec<String>)> {
     use toml::Value;
     let mut doc: toml::Table = toml::from_str(text).context("bad flow")?;
     let steps = doc
@@ -234,23 +236,108 @@ fn corner_flow(text: &str, corners: &[CornerLib]) -> Result<String> {
     step.insert("params".into(), Value::Table(params));
     let after = at(steps, "constraints")? + 1;
     steps.insert(after, Value::Table(step));
-    // The steps before placement only: the Steiner wire model does not work with a scenario in
-    // a corner other than the first (`TIM0805`).
+    // One report per corner instead of `pre`, for the scenario of that corner.
+    let pre = at(steps, "pre")?;
+    let template = steps.remove(pre);
+    for (k, c) in corners.iter().enumerate() {
+        let mut step = template.clone();
+        let t = step.as_table_mut().context("the step `pre` is no table")?;
+        t.insert("path".into(), Value::String(format!("pre_{}", c.name)));
+        let params = t
+            .get_mut("params")
+            .and_then(Value::as_table_mut)
+            .context("the step `pre` has no params")?;
+        params.insert(
+            "out_dir".into(),
+            Value::String(format!("out/pre_{}", c.name)),
+        );
+        params.insert("scenario".into(), Value::String(c.name.clone()));
+        steps.insert(pre + k, step);
+    }
+    // The steps before placement only.
+    let keep = |p: &str| {
+        [
+            "load",
+            "netlist",
+            "constraints",
+            "scenarios",
+            "verilog",
+            "pre_estimate",
+        ]
+        .contains(&p)
+            || corners.iter().any(|c| p == format!("pre_{}", c.name))
+    };
+    let mut skipped = Vec::new();
     steps.retain(|s| {
-        s.get("path").and_then(Value::as_str).is_some_and(|p| {
-            [
-                "load",
-                "netlist",
-                "constraints",
-                "scenarios",
-                "verilog",
-                "pre",
-                "pre_estimate",
-            ]
-            .contains(&p)
-        })
+        let p = s.get("path").and_then(Value::as_str).unwrap_or_default();
+        if !keep(p) {
+            skipped.push(p.to_owned());
+        }
+        keep(p)
     });
-    toml::to_string(&doc).context("cannot write the flow")
+    Ok((
+        toml::to_string(&doc).context("cannot write the flow")?,
+        skipped,
+    ))
+}
+
+/// The knobs of `set` (`NAME=VALUE`) that only a skipped step uses: the name space of the knob
+/// (`place`, `floorplan`) is that of a skipped command and of no kept command.
+///
+/// # Errors
+/// A flow that is not TOML.
+fn knobs_of_skipped_steps(text: &str, skipped: &[String], set: &[String]) -> Result<Vec<String>> {
+    let doc: toml::Table = toml::from_str(text).context("bad flow")?;
+    let space = |s: &toml::Value| {
+        s.get("command")
+            .and_then(toml::Value::as_str)
+            .and_then(|c| c.split('.').next())
+            .map(str::to_owned)
+    };
+    let (mut gone, mut kept) = (BTreeSet::new(), BTreeSet::new());
+    for s in doc
+        .get("step")
+        .and_then(toml::Value::as_array)
+        .map_or(&[][..], Vec::as_slice)
+    {
+        let path = s
+            .get("path")
+            .and_then(toml::Value::as_str)
+            .unwrap_or_default();
+        let Some(sp) = space(s) else { continue };
+        if skipped.iter().any(|k| k == path) {
+            gone.insert(sp);
+        } else {
+            kept.insert(sp);
+        }
+    }
+    Ok(set
+        .iter()
+        .filter_map(|k| {
+            let name = k.split('=').next().unwrap_or(k);
+            let sp = name.split('.').next().unwrap_or(name);
+            (gone.contains(sp) && !kept.contains(sp)).then(|| name.to_owned())
+        })
+        .collect())
+}
+
+/// The differences of one side (setup or hold) of one corner between `sc` and `OpenSTA`, in ps.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct Side {
+    pub max_abs_ps: f64,
+    pub median_abs_ps: f64,
+    /// The endpoints both tools time.
+    pub endpoints: usize,
+    pub only_sc: usize,
+    pub only_sta: usize,
+}
+
+/// The pre-placement comparison of one corner, read at that corner on both sides.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct CornerResult {
+    pub name: String,
+    pub setup: Side,
+    pub hold: Side,
 }
 
 /// The numbers of one design.
@@ -263,8 +350,8 @@ pub struct Results {
     pub reference_only: Vec<(String, Vec<String>)>,
     pub pre_max_abs_ps: f64,
     pub pre_median_abs_ps: f64,
-    /// With corners: the largest hold slack difference before placement in ps.
-    pub pre_hold_max_abs_ps: Option<f64>,
+    /// With corners: the pre-placement comparison of each corner, in the order of `--corner`.
+    pub corners: Vec<CornerResult>,
     pub pre_estimate_rho: f64,
     pub pre_estimate_median_abs_ps: f64,
     pub spef_rho: f64,
@@ -317,37 +404,31 @@ pub fn check_endpoints(r: &Results, l: &Limits) -> Vec<String> {
     bad
 }
 
-/// The checks of a run with corners: the endpoints, and the largest difference of the setup and
-/// of the hold slack before placement against the limits of each corner in `corners` (the
-/// largest one counts, see [`CornerLimits`]). The later comparisons are measured only.
-pub fn check_corners(r: &Results, l: &Limits, corners: &[String]) -> Vec<String> {
+/// The checks of a run with corners: the endpoints, and for each corner the largest difference
+/// of its setup slack and of its hold slack before placement against the limits of that corner.
+/// The later comparisons are measured only.
+pub fn check_corners(r: &Results, l: &Limits) -> Vec<String> {
     let mut bad = check_endpoints(r, l);
-    let mut setup = f64::NEG_INFINITY;
-    let mut hold = f64::NEG_INFINITY;
-    for c in corners {
-        match l.corners.get(c) {
-            Some(cl) => {
-                setup = setup.max(cl.setup_max_abs_ps);
-                hold = hold.max(cl.hold_max_abs_ps);
+    if r.corners.is_empty() {
+        bad.push("no corner was compared".to_owned());
+    }
+    for c in &r.corners {
+        let Some(cl) = l.corners.get(&c.name) else {
+            bad.push(format!("no limits for corner `{}`", c.name));
+            continue;
+        };
+        for (what, side, limit) in [
+            ("setup", &c.setup, cl.setup_max_abs_ps),
+            ("hold", &c.hold, cl.hold_max_abs_ps),
+        ] {
+            if side.max_abs_ps.is_nan() || side.max_abs_ps > limit {
+                bad.push(format!(
+                    "{what} slack at corner `{}` before placement differs by {:.4} ps, above \
+                     {limit}",
+                    c.name, side.max_abs_ps
+                ));
             }
-            None => bad.push(format!("no limits for corner `{c}`")),
         }
-    }
-    if bad.iter().any(|b| b.starts_with("no limits for corner")) {
-        return bad;
-    }
-    if r.pre_max_abs_ps.is_nan() || r.pre_max_abs_ps > setup {
-        bad.push(format!(
-            "setup slack before placement differs by {:.4} ps, above {setup}",
-            r.pre_max_abs_ps
-        ));
-    }
-    match r.pre_hold_max_abs_ps {
-        Some(v) if v <= hold => {}
-        Some(v) => bad.push(format!(
-            "hold slack before placement differs by {v:.4} ps, above {hold}"
-        )),
-        None => bad.push("no hold slack was compared".to_owned()),
     }
     bad
 }
@@ -644,7 +725,21 @@ fn prepare(t: &Tools, d: &Pinned) -> Result<(PathBuf, PathBuf)> {
         }
         let text = std::fs::read_to_string(&flow)?;
         flow = work.join("flow.toml");
-        std::fs::write(&flow, corner_flow(&text, &t.corners)?)?;
+        let (corner_text, skipped) = corner_flow(&text, &t.corners)?;
+        let ignored = knobs_of_skipped_steps(&text, &skipped, &t.set)?;
+        if !ignored.is_empty() {
+            bail!(
+                "--set {} only changes steps a run with corners skips ({}); drop it",
+                ignored.join(", "),
+                skipped.join(", ")
+            );
+        }
+        println!(
+            "  skipped steps in a run with corners: {} (the Steiner wire model does not work \
+             with a second corner, TIM0805)",
+            skipped.join(", ")
+        );
+        std::fs::write(&flow, corner_text)?;
         println!(
             "  corners: {}",
             t.corners
@@ -670,13 +765,45 @@ fn print_beyond_1ps(m: &Matched) {
     }
 }
 
+/// Fails when the run of `OpenSTA` printed warnings or errors.
+fn no_diagnostics(d: &Pinned, sta: &ToolOut) -> Result<()> {
+    if sta.diagnostics.is_empty() {
+        return Ok(());
+    }
+    bail!(
+        "{}: OpenSTA printed {} warnings or errors:\n{}",
+        d.name,
+        sta.diagnostics.len(),
+        sta.diagnostics
+            .iter()
+            .take(10)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    )
+}
+
+/// The differences of one side of one corner, with the endpoints only one tool times.
+fn side_of(sc: &BTreeMap<String, f64>, sta: &BTreeMap<String, f64>) -> (Side, Matched) {
+    let m = match_by_name(sc, sta);
+    let err = m.abs_errors();
+    let side = Side {
+        max_abs_ps: err.iter().copied().fold(0.0, f64::max),
+        median_abs_ps: median(&err).unwrap_or(f64::NAN),
+        endpoints: m.pairs.len(),
+        only_sc: m.only_a.len(),
+        only_sta: m.only_b.len(),
+    };
+    (side, m)
+}
+
 /// The correlation of one design in a run with corners: before placement, `sc` against
-/// `OpenSTA` with every corner library read, setup and hold. The placed flow is not run: the
+/// `OpenSTA` with every corner library read, setup and hold of each corner by name (the
+/// scenario of `sc` and `report_checks -corner` of `OpenSTA`). The placed flow is not run: the
 /// Steiner wire model does not work with a scenario in a corner other than the first (`TIM0805`).
 fn design_corners(t: &Tools, d: &Pinned) -> Result<Results> {
     let (work, _) = prepare(t, d)?;
     let out = work.join("out");
-    let pre = sc_endpoints(&out.join("pre/paths.json"))?;
     let pre_est = sc_endpoints(&out.join("pre_estimate/paths.json"))?;
     let ours_v = out.join("netlist.v");
     let libs: Vec<(&str, &Path)> = t
@@ -684,6 +811,8 @@ fn design_corners(t: &Tools, d: &Pinned) -> Result<Results> {
         .iter()
         .map(|c| (c.name.as_str(), c.liberty.as_path()))
         .collect();
+    let dir = work.join("sta-corners");
+    std::fs::create_dir_all(&dir)?;
     let sta = parse_tool(&run_tcl(
         &t.sta,
         &work,
@@ -692,6 +821,7 @@ fn design_corners(t: &Tools, d: &Pinned) -> Result<Results> {
             lefs: &[],
             liberty: &t.corners[0].liberty,
             corners: libs,
+            corner_dir: Some(&dir),
             design: &ours_v,
             top: &d.top,
             sdc: &t.root.join(&d.sdc),
@@ -701,71 +831,67 @@ fn design_corners(t: &Tools, d: &Pinned) -> Result<Results> {
             paths_json: None,
         }),
     )?)?;
-    if !sta.diagnostics.is_empty() {
-        bail!(
-            "{}: OpenSTA printed {} warnings or errors:\n{}",
-            d.name,
-            sta.diagnostics.len(),
-            sta.diagnostics
-                .iter()
-                .take(10)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join("\n")
+    no_diagnostics(d, &sta)?;
+    let mut r = Results::default();
+    for c in &t.corners {
+        let name = c.name.as_str();
+        let pre = sc_endpoints(&out.join(format!("pre_{name}/paths.json")))?;
+        let read = |side: &str| -> Result<BTreeMap<String, f64>> {
+            let f = correlate::corner_json(&dir, name, side);
+            correlate::sta_slacks(
+                &std::fs::read_to_string(&f)
+                    .with_context(|| format!("cannot read {}", f.display()))?,
+            )
+        };
+        let (setup, m) = side_of(&pre.slack, &read("setup")?);
+        if !m.only_a.is_empty() {
+            bail!(
+                "{}: {} correlation endpoints of sc have no setup slack in OpenSTA at corner \
+                 {name}; first: {}",
+                d.name,
+                m.only_a.len(),
+                m.only_a
+                    .iter()
+                    .take(5)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+        if r.corners.is_empty() {
+            r.endpoints = pre.slack.len();
+            r.other.clone_from(&pre.other);
+        } else if r.endpoints != pre.slack.len() {
+            bail!("{}: the corners time different endpoints", d.name);
+        }
+        r.reference_only.push((
+            format!("OpenSTA without parasitics, {name}"),
+            m.only_b.clone(),
+        ));
+        println!(
+            "  corner {name}: setup, pre-placement (lumped, no wires): max |delta| {:.4} ps, \
+             median {:.4} ps over {} endpoints; {} only in sc, {} only in OpenSTA",
+            setup.max_abs_ps, setup.median_abs_ps, setup.endpoints, setup.only_sc, setup.only_sta
         );
-    }
-    let mut r = Results {
-        endpoints: pre.slack.len(),
-        other: pre.other.clone(),
-        ..Results::default()
-    };
-    let m = match_by_name(&pre.slack, &sta.slack);
-    if !m.only_a.is_empty() {
-        bail!(
-            "{}: {} correlation endpoints of sc have no slack in OpenSTA; first: {}",
-            d.name,
-            m.only_a.len(),
-            m.only_a
-                .iter()
-                .take(5)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(", ")
+        print_beyond_1ps(&m);
+        let (hold, m) = side_of(&pre.hold, &read("hold")?);
+        println!(
+            "  corner {name}: hold: max |delta| {:.4} ps, median {:.4} ps over {} endpoints; {} \
+             only in sc, {} only in OpenSTA",
+            hold.max_abs_ps, hold.median_abs_ps, hold.endpoints, hold.only_sc, hold.only_sta
         );
+        print_beyond_1ps(&m);
+        r.corners.push(CornerResult {
+            name: c.name.clone(),
+            setup,
+            hold,
+        });
     }
-    r.reference_only
-        .push(("OpenSTA without parasitics".to_owned(), m.only_b.clone()));
-    let err = m.abs_errors();
-    r.pre_max_abs_ps = err.iter().copied().fold(0.0, f64::max);
-    r.pre_median_abs_ps = median(&err).unwrap_or(f64::NAN);
-    println!(
-        "  corners {}: setup (worst over the corners), pre-placement (lumped, no wires): max \
-         |delta| {:.4} ps, median {:.4} ps over {} endpoints",
-        t.corners
-            .iter()
-            .map(|c| c.name.as_str())
-            .collect::<Vec<_>>()
-            .join(", "),
-        r.pre_max_abs_ps,
-        r.pre_median_abs_ps,
-        m.pairs.len()
-    );
-    print_beyond_1ps(&m);
-    let m = match_by_name(&pre.hold, &sta.hold);
-    let err = m.abs_errors();
-    let worst = err.iter().copied().fold(0.0, f64::max);
-    r.pre_hold_max_abs_ps = Some(worst);
-    println!(
-        "  hold (worst over the corners): max |delta| {worst:.4} ps, median {:.4} ps over {} \
-         endpoints; {} only in sc, {} only in OpenSTA",
-        median(&err).unwrap_or(f64::NAN),
-        m.pairs.len(),
-        m.only_a.len(),
-        m.only_b.len()
-    );
-    print_beyond_1ps(&m);
     let m = match_by_name(&pre_est.slack, &sta.slack);
-    let _ = compare("pre-placement, sc estimate vs OpenSTA", &m);
+    let _ = compare(
+        "pre-placement, sc estimate vs OpenSTA (worst over the corners)",
+        &m,
+    );
     Ok(r)
 }
 
@@ -789,6 +915,7 @@ fn design(t: &Tools, d: &Pinned) -> Result<Results> {
         lefs: &[],
         liberty: &liberty,
         corners: Vec::new(),
+        corner_dir: None,
         design: &ours_v,
         top: &d.top,
         sdc: &sdc,
@@ -806,6 +933,7 @@ fn design(t: &Tools, d: &Pinned) -> Result<Results> {
         "sta-spef",
         &script(&Script {
             corners: Vec::new(),
+            corner_dir: None,
             spef: Some(&spef),
             pin_caps: false,
             paths_json: Some(&sta_paths),
@@ -1172,7 +1300,7 @@ pub fn run(root: &Path, names: &[String], set: &[String], corner_names: &[String
             let bad = if corner_names.is_empty() {
                 check(&r, l)
             } else {
-                check_corners(&r, l, corner_names)
+                check_corners(&r, l)
             };
             for b in &bad {
                 println!("  FAIL {b}");
@@ -1227,7 +1355,7 @@ mod tests {
             reference_only: vec![("OpenSTA".to_owned(), vec!["g/GATE".to_owned()])],
             pre_max_abs_ps: 0.5,
             pre_median_abs_ps: 0.1,
-            pre_hold_max_abs_ps: None,
+            corners: Vec::new(),
             pre_estimate_rho: 0.9,
             pre_estimate_median_abs_ps: 30.0,
             spef_rho: 0.99,
@@ -1420,7 +1548,7 @@ mod tests {
             sclib: PathBuf::from(format!("{n}.sclib")),
         });
         let text = include_str!("../../../bench/flows/timing-correlate.toml");
-        let out = corner_flow(text, &corners).unwrap();
+        let (out, skipped) = corner_flow(text, &corners).unwrap();
         let doc: toml::Table = toml::from_str(&out).unwrap();
         let steps = doc["step"].as_array().unwrap();
         let path = |i: usize| steps[i]["path"].as_str().unwrap();
@@ -1435,6 +1563,13 @@ mod tests {
         assert_eq!(list[0]["name"].as_str(), Some("ss"));
         assert_eq!(list[1]["sclib"][0].as_str(), Some("in/ff.sclib"));
         assert_eq!(steps[3]["command"].as_str(), Some("timing.scenarios"));
+        // One report per corner, for the scenario of that corner, instead of `pre`.
+        assert_eq!(path(5), "pre_ss");
+        assert_eq!(steps[5]["params"]["scenario"].as_str(), Some("ss"));
+        assert_eq!(steps[5]["params"]["out_dir"].as_str(), Some("out/pre_ss"));
+        assert_eq!(steps[6]["params"]["scenario"].as_str(), Some("ff"));
+        assert_eq!(steps[6]["params"]["out_dir"].as_str(), Some("out/pre_ff"));
+        assert_eq!(steps[6]["knobs"]["timing.wire"].as_str(), Some("none"));
         let sc = steps[3]["params"]["scenarios"].as_array().unwrap();
         assert_eq!(sc.len(), 2);
         assert_eq!(sc[1]["name"].as_str(), Some("ff"));
@@ -1450,43 +1585,89 @@ mod tests {
                 "constraints",
                 "scenarios",
                 "verilog",
-                "pre",
+                "pre_ss",
+                "pre_ff",
                 "pre_estimate"
             ]
         );
+        // The steps it leaves out are named.
+        assert_eq!(skipped.first().map(String::as_str), Some("floorplan"));
+        assert!(skipped.iter().any(|s| s == "spef"), "{skipped:?}");
+        assert!(!skipped.iter().any(|s| s == "pre"), "{skipped:?}");
+        // A knob that only a skipped step uses is found; one of a kept step is not.
+        let set = |k: &[&str]| k.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            knobs_of_skipped_steps(
+                text,
+                &skipped,
+                &set(&["place.threads=2", "timing.wire=none"])
+            )
+            .unwrap(),
+            ["place.threads"]
+        );
+        assert_eq!(
+            knobs_of_skipped_steps(text, &skipped, &set(&["floorplan.seed=1"])).unwrap(),
+            ["floorplan.seed"]
+        );
     }
 
+    fn side(max: f64) -> Side {
+        Side {
+            max_abs_ps: max,
+            ..Side::default()
+        }
+    }
+
+    fn corner(name: &str, setup: f64, hold: f64) -> CornerResult {
+        CornerResult {
+            name: name.to_owned(),
+            setup: side(setup),
+            hold: side(hold),
+        }
+    }
+
+    /// Each corner is held to its own limits: with ss at 1 ps and ff at 2 ps, 1.5 ps fails at
+    /// ss and passes at ff, for setup and for hold.
     #[test]
-    fn corner_checks_hold_setup_and_hold_to_the_corner_limits() {
+    fn corner_checks_hold_each_corner_to_its_own_limits() {
         let mut l = limits();
-        let cl = CornerLimits {
-            setup_max_abs_ps: 1.0,
-            hold_max_abs_ps: 1.0,
+        let at = |s, h| CornerLimits {
+            setup_max_abs_ps: s,
+            hold_max_abs_ps: h,
         };
-        l.corners = [("ss".to_owned(), cl), ("ff".to_owned(), cl)]
-            .into_iter()
-            .collect();
-        let names = ["ss".to_owned(), "ff".to_owned()];
+        l.corners = [
+            ("ss".to_owned(), at(1.0, 1.0)),
+            ("ff".to_owned(), at(2.0, 2.0)),
+        ]
+        .into_iter()
+        .collect();
         let r = Results {
-            pre_hold_max_abs_ps: Some(0.5),
+            corners: vec![corner("ss", 0.5, 0.5), corner("ff", 1.5, 1.5)],
             ..good()
         };
-        assert_eq!(check_corners(&r, &l, &names), Vec::<String>::new());
+        assert_eq!(check_corners(&r, &l), Vec::<String>::new());
         let r = Results {
-            pre_max_abs_ps: 1.5,
-            pre_hold_max_abs_ps: Some(2.0),
+            corners: vec![corner("ss", 1.5, 2.0), corner("ff", 1.5, 2.5)],
             ..good()
         };
         assert_eq!(
-            check_corners(&r, &l, &names),
+            check_corners(&r, &l),
             [
-                "setup slack before placement differs by 1.5000 ps, above 1",
-                "hold slack before placement differs by 2.0000 ps, above 1"
+                "setup slack at corner `ss` before placement differs by 1.5000 ps, above 1",
+                "hold slack at corner `ss` before placement differs by 2.0000 ps, above 1",
+                "hold slack at corner `ff` before placement differs by 2.5000 ps, above 2"
             ]
         );
-        assert_eq!(
-            check_corners(&good(), &l, &["tt".to_owned()]),
-            ["no limits for corner `tt`"]
-        );
+        let r = Results {
+            corners: vec![corner("tt", 0.0, 0.0)],
+            ..good()
+        };
+        assert_eq!(check_corners(&r, &l), ["no limits for corner `tt`"]);
+        let r = Results {
+            corners: vec![corner("ss", f64::NAN, 0.0)],
+            ..good()
+        };
+        assert_eq!(check_corners(&r, &l).len(), 1);
+        assert_eq!(check_corners(&good(), &l), ["no corner was compared"]);
     }
 }

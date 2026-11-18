@@ -112,9 +112,6 @@ pub fn plain(s: &str) -> String {
 pub struct ToolOut {
     /// Late slack in ps of every endpoint with a finite slack.
     pub slack: BTreeMap<String, f64>,
-    /// Early (hold) slack in ps of every endpoint with a finite hold slack (`HEP` lines, only
-    /// in a run with corners).
-    pub hold: BTreeMap<String, f64>,
     /// The input capacitance in fF of every cell input pin (`PINCAP` lines).
     pub pin_cap: BTreeMap<String, f64>,
     /// The drivers that `report_parasitic_annotation -report_unannotated` lists.
@@ -159,13 +156,6 @@ pub fn parse_tool(text: &str) -> Result<ToolOut> {
                     out.slack.insert(plain(name), v * scale);
                 }
             }
-            ["HEP", name, s] => {
-                let scale = t.context("HEP before UNITS")?;
-                if *s != "INF" && *s != "-INF" {
-                    let v: f64 = s.parse().with_context(|| format!("bad slack {s}"))?;
-                    out.hold.insert(plain(name), v * scale);
-                }
-            }
             ["PINCAP", name, v] => {
                 let scale = c.context("PINCAP before UNITS")?;
                 let v: f64 = v.parse().with_context(|| format!("bad capacitance {v}"))?;
@@ -193,10 +183,12 @@ pub struct Script<'a> {
     /// The Liberty file (used when `corners` is empty).
     pub liberty: &'a Path,
     /// The corners, each with its Liberty file. With any, the script defines them
-    /// (`define_corners`), reads each file for its corner, and prints the hold slack too: the
-    /// late slack of an endpoint is then the worst over the corners (the slowest), the early
-    /// slack the worst over the corners (the fastest).
+    /// (`define_corners`) and reads each file for its corner. The `EP` slack of an endpoint is
+    /// then the worst over the corners.
     pub corners: Vec<(&'a str, &'a Path)>,
+    /// With corners: the folder where the script writes the setup and the hold paths of each
+    /// corner, one path per endpoint, as JSON (`report_checks -corner`, see [`corner_json`]).
+    pub corner_dir: Option<&'a Path>,
     /// The Verilog netlist (`OpenSTA`) or the placed DEF (`OpenROAD`).
     pub design: &'a Path,
     /// The top module (`OpenSTA` only).
@@ -217,17 +209,39 @@ pub struct Script<'a> {
 /// `UNITS <time scale> <capacitance scale>`, then an `EP <pin> <slack>` line per endpoint
 /// (`sta::endpoints`, the late slack, worst of rise and fall): the print loop that
 /// `parse_tool` reads, at the end of [`script`].
-fn endpoint_report_tail(hold: bool) -> &'static str {
-    if hold {
-        "puts \"UNITS [sta::unit_scale time] [sta::unit_scale capacitance]\"\n\
-         foreach p [sta::endpoints] {\n  \
-         puts \"EP [get_full_name $p] [get_property $p slack_max]\"\n  \
-         puts \"HEP [get_full_name $p] [get_property $p slack_min]\"\n}\n"
-    } else {
-        "puts \"UNITS [sta::unit_scale time] [sta::unit_scale capacitance]\"\n\
-         foreach p [sta::endpoints] {\n  \
-         puts \"EP [get_full_name $p] [get_property $p slack_max]\"\n}\n"
+const ENDPOINT_TAIL: &str = "puts \"UNITS [sta::unit_scale time] [sta::unit_scale capacitance]\"\n\
+     foreach p [sta::endpoints] {\n  \
+     puts \"EP [get_full_name $p] [get_property $p slack_max]\"\n}\n";
+
+/// The file where [`script`] writes the paths of `corner` for `side` (`setup` or `hold`).
+pub fn corner_json(dir: &Path, corner: &str, side: &str) -> std::path::PathBuf {
+    dir.join(format!("sta-{corner}-{side}.json"))
+}
+
+/// The slack in ps of every endpoint in the JSON of `report_checks` (seconds). An endpoint in
+/// two path groups takes the worse slack.
+///
+/// # Errors
+/// A text that is not that JSON.
+pub fn sta_slacks(json: &str) -> Result<BTreeMap<String, f64>> {
+    #[derive(Deserialize)]
+    struct File {
+        checks: Vec<Check>,
     }
+    #[derive(Deserialize)]
+    struct Check {
+        endpoint: String,
+        slack: f64,
+    }
+    let f: File = serde_json::from_str(json).context("OpenSTA path JSON")?;
+    let mut out = BTreeMap::new();
+    for c in f.checks {
+        let v = c.slack * 1e12;
+        out.entry(plain(&c.endpoint))
+            .and_modify(|o: &mut f64| *o = o.min(v))
+            .or_insert(v);
+    }
+    Ok(out)
 }
 
 /// The Tcl script of one run. It prints `UNITS` (seconds and farads per library unit), then
@@ -280,7 +294,19 @@ pub fn script(s: &Script<'_>) -> String {
             out.display()
         );
     }
-    t.push_str(endpoint_report_tail(!s.corners.is_empty()));
+    t.push_str(ENDPOINT_TAIL);
+    if let Some(dir) = s.corner_dir {
+        for (name, _) in &s.corners {
+            for (side, delay) in [("setup", "max"), ("hold", "min")] {
+                let _ = writeln!(
+                    t,
+                    "report_checks -corner {name} -path_delay {delay} -group_path_count 1000000 \
+                     -endpoint_path_count 1 -format json -digits 6 > {}",
+                    corner_json(dir, name, side).display()
+                );
+            }
+        }
+    }
     if let Some(p) = s.paths_json {
         let _ = writeln!(
             t,
@@ -347,7 +373,7 @@ mod tests {
     /// `script` ends with the exact print loop that `parse_tool` reads.
     #[test]
     fn endpoint_tail_is_the_one_script_uses() {
-        let tail = endpoint_report_tail(false);
+        let tail = ENDPOINT_TAIL;
         assert!(
             tail.contains("puts \"UNITS [sta::unit_scale time] [sta::unit_scale capacitance]\"\n")
         );
@@ -357,6 +383,7 @@ mod tests {
             lefs: &[],
             liberty: Path::new("hd.lib"),
             corners: Vec::new(),
+            corner_dir: None,
             design: Path::new("n.v"),
             top: "top",
             sdc: Path::new("c.sdc"),
@@ -375,6 +402,7 @@ mod tests {
             lefs: &[],
             liberty: p("hd.lib"),
             corners: Vec::new(),
+            corner_dir: None,
             design: p("n.v"),
             top: "top",
             sdc: p("c.sdc"),
@@ -414,7 +442,7 @@ mod tests {
     }
 
     /// Two corners give `define_corners`, one `read_liberty -corner` per corner instead of the
-    /// plain `read_liberty`, and the hold slack print.
+    /// plain `read_liberty`, and the setup and hold paths of each corner.
     #[test]
     fn two_corners_define_corners_and_read_each_liberty() {
         let p = Path::new;
@@ -422,6 +450,7 @@ mod tests {
             lefs: &[],
             liberty: p("hd.lib"),
             corners: vec![("ss", p("ss.lib")), ("ff", p("ff.lib"))],
+            corner_dir: Some(p("d")),
             design: p("n.v"),
             top: "top",
             sdc: p("c.sdc"),
@@ -438,12 +467,20 @@ mod tests {
             "{t}"
         );
         assert!(!t.contains("read_liberty hd.lib"), "{t}");
-        assert!(t.ends_with(endpoint_report_tail(true)), "{t}");
-        assert!(t.contains("puts \"HEP [get_full_name $p] [get_property $p slack_min]\""));
+        assert!(t.contains(ENDPOINT_TAIL), "{t}");
+        assert!(
+            t.contains(
+                "report_checks -corner ff -path_delay min -group_path_count 1000000 \
+                 -endpoint_path_count 1 -format json -digits 6 > d/sta-ff-hold.json\n"
+            ),
+            "{t}"
+        );
+        assert!(t.contains("-corner ss -path_delay max"), "{t}");
+        assert!(t.contains("> d/sta-ss-setup.json\n"), "{t}");
     }
 
     #[test]
-    fn hold_slacks_are_read_on_both_sides() {
+    fn hold_slacks_are_read_from_sc() {
         let text = r#"{"setup": [], "hold": [
             {"endpoint": "r/D", "slack": 0.25, "capture": {"kind": "flop"}, "points": []},
             {"endpoint": "g/GATE", "slack": 1.0, "capture": {"kind": "clock_gate"}, "points": []}
@@ -453,9 +490,21 @@ mod tests {
             e.hold.into_iter().collect::<Vec<_>>(),
             [("r/D".to_owned(), 0.25)]
         );
-        let o = parse_tool("UNITS 1e-09 1e-12\nHEP a\\[1\\]/D 0.5\nHEP y INF\n").unwrap();
-        assert_eq!(o.hold.len(), 1);
-        assert!((o.hold["a[1]/D"] - 500.0).abs() < 1e-9);
-        assert!(parse_tool("HEP a 1\n").is_err());
+    }
+
+    /// The slacks of `report_checks` JSON are in seconds, names are unescaped, and an endpoint
+    /// in two groups takes the worse slack.
+    #[test]
+    fn opensta_path_slacks_are_scaled_and_the_worse_one_counts() {
+        let j = r#"{"checks": [
+            {"endpoint": "a\\[1\\]/D", "slack": 5.0e-10},
+            {"endpoint": "y", "slack": 1.0e-10},
+            {"endpoint": "y", "slack": -2.0e-10}
+        ]}"#;
+        let m = sta_slacks(j).unwrap();
+        assert_eq!(m.len(), 2);
+        assert!((m["a[1]/D"] - 500.0).abs() < 1e-9);
+        assert!((m["y"] + 200.0).abs() < 1e-9);
+        assert!(sta_slacks("{}").is_err());
     }
 }
