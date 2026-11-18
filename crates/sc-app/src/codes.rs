@@ -284,10 +284,14 @@ pub const SPEF_NODE_UNKNOWN: Code = Code::warning("APP1430");
 pub const SPEF_VALUE: Code = Code::warning("APP1431");
 /// Coupling capacitors of a SPEF file are added to the capacitance to ground.
 pub const SPEF_COUPLING_FOLDED: Code = Code::note("APP1432");
-/// A SPEF file names one net of the design twice.
-pub const SPEF_NET_TWICE: Code = Code::warning("APP1433");
 /// The rules file and the library have different numbers of routing layers.
 pub const EXTRACT_LAYER_COUNT: Code = Code::error("APP1434");
+/// The network of a SPEF net breaks a rule of the database.
+pub const SPEF_NET_REFUSED: Code = Code::warning("APP1435");
+/// Nets of the RC corner keep the network stored before `io.read_spef`.
+pub const SPEF_KEPT: Code = Code::note("APP1436");
+/// `timing.write_spef` writes the estimate for a net whose stored network the timer cannot use.
+pub const SPEF_WRITE_UNUSABLE: Code = Code::note("APP1437");
 
 /// A flow script has an extension whose front end this build does not have.
 pub const SCRIPT_FRONT_END_MISSING: Code = Code::error("APP1301");
@@ -1087,9 +1091,19 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "`route.extract` numbers the routing layers of the library from the bottom (metal 1) and looks up the tables of the rules file by that number. The `LayerCount` of the rules file is not the number of routing layers of the library, so a wire would get the tables of another metal. The message gives both numbers and the routing layers of the library. Use the rules file of the technology of the library. Severity: error.",
     },
     CodeInfo {
-        code: SPEF_NET_TWICE,
-        summary: "SPEF file names a net twice",
-        explanation: "Two nets of the SPEF file (for example a bus bit and a scalar of the same text, or two spellings) name one net of the design, so `io.read_spef` keeps the first and leaves the others out. The message gives the number of such nets and the first. Severity: warning.",
+        code: SPEF_NET_REFUSED,
+        summary: "SPEF net with a network the database refuses",
+        explanation: "The network of a net of the SPEF file breaks a rule of the database that the file can break: it has no node (an empty `*D_NET`), or a resistor joins a node to itself. `io.read_spef` leaves the net out and stores the others. The message gives the number of such nets, and the first with its reason. Severity: warning.",
+    },
+    CodeInfo {
+        code: SPEF_KEPT,
+        summary: "nets of the RC corner keep their stored network",
+        explanation: "`io.read_spef` replaces the network of each net it stores and leaves the other nets of the RC corner as they were, so the nets that the file does not cover (a net left out with a warning, or a net the file does not list) keep the network of `route.extract` or of an earlier read, and the timer uses it. The message gives the number of such nets. Severity: note.",
+    },
+    CodeInfo {
+        code: SPEF_WRITE_UNUSABLE,
+        summary: "SPEF written from the estimate for an unusable stored network",
+        explanation: "`timing.write_spef` writes what the timer uses. The timer ignores a stored network that it cannot use (`TIM0423`: a loop, a network that does not reach every node, a pin or port without a node) and times the net with the estimate, so the file has the estimate for that net. The message gives the number of such nets. Severity: note.",
     },
     CodeInfo {
         code: STEP_ONE_CORNER,

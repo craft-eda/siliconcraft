@@ -872,6 +872,8 @@ fn write_spef_matches_timer_trees() {
     #[allow(clippy::cast_precision_loss, reason = "small counts")]
     for (name, want) in [
         ("timing.spef.nets", 7.0),
+        ("timing.spef.stored", 0.0),
+        ("timing.spef.estimated", 7.0),
         ("timing.spef.resistors", res as f64),
         ("timing.spef.capacitors", caps as f64),
         ("timing.spef.r_kohm_per_um.horizontal", p.unit.h.0),
@@ -881,7 +883,10 @@ fn write_spef_matches_timer_trees() {
     ] {
         assert_eq!(metric(&m, name).to_bits(), want.to_bits(), "{name}");
     }
-    assert_eq!(m.len(), 7, "{m:?}");
+    assert_eq!(m.len(), 9, "{m:?}");
+    assert_eq!(out["stored"], 0);
+    assert_eq!(out["estimated"], 7);
+    assert_eq!(out["unusable"], 0);
     assert_eq!(net("a").conns, ["a", "u1:A"]);
     assert_eq!(net("n1").conns, ["u1:X", "u2:A", "u3:A", "u4:A"]);
     assert_eq!(net("b[1]").conns, ["u4:X", "u5:A"]);

@@ -181,8 +181,10 @@ pub(crate) fn normalise(rc: &mut RcNet) {
 /// ground capacitances).
 ///
 /// # Errors
-/// The first rule that fails, as text.
-pub(crate) fn check_net(d: &Design, net: NetId, rc: &RcNet) -> Result<(), String> {
+/// The first rule that fails, as text. `Txn::set_parasitics` applies the same rules (after it
+/// turns negative zero into zero), so a caller that passes this check is not refused for the
+/// network by that call.
+pub fn check_net(d: &Design, net: NetId, rc: &RcNet) -> Result<(), String> {
     if net.raw() >= d.nets.len() || !d.nets.is_alive(net) {
         return Err("the net is not live".to_owned());
     }

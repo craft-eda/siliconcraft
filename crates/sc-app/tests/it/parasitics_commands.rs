@@ -250,36 +250,515 @@ fn read_spef_then_write_spef_round_trips() {
     assert!(same >= stored, "{same} of {stored} nets are the same");
 }
 
-/// A net, pin or port that the design does not have is left out with a warning of its own,
-/// and the rest is stored.
-#[test]
-fn read_spef_leaves_out_what_does_not_fit() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut ctx = placed(dir.path());
-    let f = dir.path().join("x.spef");
-    let head = "*SPEF \"IEEE 1481-1998\"\n*DESIGN \"top\"\n*DATE \"x\"\n*VENDOR \"x\"\n*PROGRAM \"x\"\n*VERSION \"1\"\n*DESIGN_FLOW \"NAME_SCOPE LOCAL\"\n*DIVIDER /\n*DELIMITER :\n*BUS_DELIMITER [ ]\n*T_UNIT 1 NS\n*C_UNIT 1 FF\n*R_UNIT 1 KOHM\n*L_UNIT 1 HENRY\n\n";
-    std::fs::write(
-        &f,
-        format!("{head}*D_NET ghost 1\n*CAP\n1 ghost:1 1\n*END\n"),
-    )
-    .unwrap();
-    let out = run(
+const HEAD: &str = "*SPEF \"IEEE 1481-1998\"\n*DESIGN \"top\"\n*DATE \"x\"\n*VENDOR \"x\"\n*PROGRAM \"x\"\n*VERSION \"1\"\n*DESIGN_FLOW \"NAME_SCOPE LOCAL\"\n*DIVIDER /\n*DELIMITER :\n*BUS_DELIMITER [ ]\n*T_UNIT 1 NS\n*C_UNIT 1 FF\n*R_UNIT 1 KOHM\n*L_UNIT 1 HENRY\n\n";
+
+/// The codes of the events taken from `ctx`, with their messages, in order.
+fn diags(ctx: &mut Ctx) -> Vec<(String, String)> {
+    let (d, _) = ctx.env.events.take_sorted();
+    d.iter()
+        .map(|(_, _, d)| (d.code().as_str().to_owned(), d.message.clone()))
+        .collect()
+}
+
+/// The messages of `code` in `all`.
+fn of<'a>(all: &'a [(String, String)], code: &str) -> Vec<&'a str> {
+    all.iter()
+        .filter(|(c, _)| c == code)
+        .map(|(_, m)| m.as_str())
+        .collect()
+}
+
+fn read_spef(ctx: &mut Ctx, file: &Path) -> serde_json::Value {
+    run(
         &standard(),
         "io.read_spef",
-        &mut ctx,
-        json!({"file": f.display().to_string()}),
+        ctx,
+        json!({"file": file.display().to_string()}),
     )
-    .unwrap();
+    .unwrap()
+}
+
+/// One file with every way a net is left out and a good net with coupling capacitors in both
+/// node orders: each warning has its code, its count and the first net and reason; the good
+/// net is stored with the coupling folded into its node, the other nets are not stored; the
+/// networks `route.extract` stored for the nets the file does not cover stay, and the output
+/// and a note say how many.
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one file, every warning with its message, then the stored networks"
+)]
+fn read_spef_leaves_out_what_does_not_fit_and_keeps_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = routed(dir.path());
+    extract(&mut ctx);
+    let before = ctx.db.snapshot();
+    let name_of = |d: &sc_db::Design, n: sc_core::id::NetId| {
+        d.names.get(d.nets.name.get(n.raw()).raw()).to_string()
+    };
+    let had: Vec<String> = before
+        .design
+        .parasitics
+        .iter()
+        .find(|p| p.rc_corner == "tt")
+        .unwrap()
+        .iter()
+        .map(|(n, _)| name_of(&before.design, n))
+        .collect();
+    assert!(had.iter().any(|n| n == "r0") && had.iter().any(|n| n == "r1"));
+    let f = dir.path().join("x.spef");
+    let body = "\
+*D_NET m3 1\n*CONN\n*I u_xor:X O\n*RES\n1 m3:1 m3:1 0\n*END\n\
+*D_NET m4 0\n*END\n\
+*D_NET ghost 1\n*CAP\n1 ghost:1 1\n*END\n\
+*D_NET r0 1\n*CONN\n*I b0:X O\n*I f0:D I\n*I u_nor:A I\n*CAP\n\
+1 b0:X 1.5\n2 r0:1 0.5\n3 u_nor:Y r0:1 0.125\n4 q[0] r0:1 0.0625\n5 r0:1 r1:1 0.03125\n\
+*RES\n1 b0:X r0:1 0.5\n2 r0:1 f0:D 0.5\n3 r0:1 u_nor:A 0.5\n*END\n\
+*D_NET r1 1\n*CONN\n*I b1:X O\n*I f1:D I\n*I u_nor:B I\n*CAP\n1 b1:X 1\n*END\n\
+*D_NET r2 1\n*CONN\n*I b2:X O\n*CAP\n1 b3:X 1\n*END\n\
+*D_NET r3 1\n*CONN\n*P nosuch I\n*I b3:X O\n*CAP\n1 b3:X 1\n*END\n\
+*D_NET m1 1\n*CONN\n*I u_and:X O\n*CAP\n1 u_and:X -0.5\n*END\n";
+    std::fs::write(&f, format!("{HEAD}{body}")).unwrap();
+    let _ = ctx.env.events.take_sorted();
+    let out = read_spef(&mut ctx, &f);
+    let all = diags(&mut ctx);
     assert_eq!(
         (
             out["nets"].as_u64(),
             out["stored"].as_u64(),
-            out["skipped"].as_u64()
+            out["skipped"].as_u64(),
+            out["kept"].as_u64()
         ),
-        (Some(1), Some(0), Some(1)),
+        (Some(8), Some(2), Some(6), Some(had.len() as u64 - 2)),
         "{out}"
     );
-    let diags = ctx.env.events.take_sorted();
-    let text = format!("{diags:?}");
-    assert!(text.contains("APP1429") && text.contains("ghost"), "{text}");
+    assert_eq!(
+        of(&all, "APP1429"),
+        ["1 nets of the file are not in the design; the first: `ghost`"],
+        "{all:?}"
+    );
+    assert_eq!(
+        of(&all, "APP1430"),
+        [
+            "2 nets of the file have a pin or port that does not fit the design; the first: \
+             net `r2`: the pin `b3:X` is on another net"
+        ],
+        "{all:?}"
+    );
+    assert_eq!(
+        of(&all, "APP1431"),
+        [
+            "1 nets of the file have a value the database cannot store; the first: net `m1`: \
+             a capacitance -0.5 is not a finite number of at least 0"
+        ],
+        "{all:?}"
+    );
+    assert_eq!(
+        of(&all, "APP1435"),
+        [
+            "2 nets of the file have a network the database refuses; the first: net `m3`: \
+             a resistor joins node 1 to itself"
+        ],
+        "{all:?}"
+    );
+    assert_eq!(
+        of(&all, "APP1432"),
+        ["3 coupling capacitors are added to the capacitance to ground of their node"],
+        "{all:?}"
+    );
+    assert_eq!(
+        of(&all, "APP1436"),
+        [format!(
+            "{} nets of the RC corner `tt` keep the network stored before, because the file \
+             does not cover them",
+            had.len() - 2
+        )
+        .as_str()],
+        "{all:?}"
+    );
+    // The good net: its own capacitors and the three coupling capacitors on its node, whatever
+    // the order of the two nodes.
+    let snap = ctx.db.snapshot();
+    let d = &snap.design;
+    let p = d.parasitics.iter().find(|p| p.rc_corner == "tt").unwrap();
+    assert_eq!(p.len(), had.len(), "no network was added or lost");
+    let net = |name: &str| {
+        p.iter()
+            .find(|(n, _)| name_of(d, *n) == name)
+            .map(|(_, rc)| rc.clone())
+            .unwrap()
+    };
+    let r0 = net("r0");
+    let mut gnd: Vec<(bool, f64)> = r0
+        .nodes
+        .iter()
+        .zip(&r0.gnd)
+        .map(|(n, &g)| (n.pin.is_some(), g))
+        .collect();
+    gnd.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    assert_eq!(
+        gnd,
+        [
+            (false, 0.5 + 0.125 + 0.0625 + 0.03125),
+            (true, 0.0),
+            (true, 0.0),
+            (true, 1.5)
+        ]
+    );
+    assert_eq!(r0.res.len(), 3);
+    // A net the file does not cover keeps the network of `route.extract`.
+    let was = before
+        .design
+        .parasitics
+        .iter()
+        .find(|p| p.rc_corner == "tt")
+        .unwrap()
+        .iter()
+        .find(|(n, _)| name_of(&before.design, *n) == "r2")
+        .map(|(_, rc)| format!("{rc:?}"))
+        .unwrap();
+    assert_eq!(format!("{:?}", net("r2")), was);
+}
+
+/// A read onto a design with no stored networks keeps none and gives no note.
+#[test]
+fn read_spef_into_an_empty_corner_keeps_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = placed(dir.path());
+    let f = dir.path().join("x.spef");
+    std::fs::write(
+        &f,
+        format!("{HEAD}*D_NET ghost 1\n*CAP\n1 ghost:1 1\n*END\n"),
+    )
+    .unwrap();
+    let out = read_spef(&mut ctx, &f);
+    let all = diags(&mut ctx);
+    assert_eq!(
+        (
+            out["nets"].as_u64(),
+            out["stored"].as_u64(),
+            out["skipped"].as_u64(),
+            out["kept"].as_u64()
+        ),
+        (Some(1), Some(0), Some(1), Some(0)),
+        "{out}"
+    );
+    assert!(of(&all, "APP1436").is_empty(), "{all:?}");
+    // Without a corner there is no RC corner to store for.
+    let mut bare = new_ctx();
+    let e = run(
+        &standard(),
+        "io.read_spef",
+        &mut bare,
+        json!({"file": f.display().to_string()}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "APP1428", "{e:?}");
+}
+
+/// A network the timer cannot use (a loop) is written as the Steiner estimate the timer falls
+/// back to, not as the stored network, and the counts and a note say so.
+#[test]
+fn write_spef_writes_the_estimate_for_a_network_the_timer_cannot_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = routed(dir.path());
+    let plain = dir.path().join("plain.spef");
+    let first = write(&mut ctx, &plain);
+    assert_eq!(first["stored"], 0, "{first}");
+    assert_eq!(first["unusable"], 0, "{first}");
+    assert_eq!(first["estimated"], first["nets"], "{first}");
+    extract(&mut ctx);
+    let all = write(&mut ctx, &dir.path().join("a.spef"));
+    assert_eq!(all["unusable"], 0, "{all}");
+    assert!(all["stored"].as_u64().unwrap() > 10, "{all}");
+    let _ = diags(&mut ctx);
+    // Break the network of one net: a resistor more than a tree has is a loop.
+    let name = {
+        let snap = ctx.db.snapshot();
+        let d = &snap.design;
+        let p = d.parasitics.iter().find(|p| p.rc_corner == "tt").unwrap();
+        let (n, rc) = p.iter().find(|(_, rc)| rc.res.len() >= 2).unwrap();
+        let mut broken = (**rc).clone();
+        broken.res.push(broken.res[0]);
+        let mut t = ctx.db.begin();
+        t.set_parasitics("tt", vec![(n, broken)]).unwrap();
+        let _ = t.commit("break");
+        d.names.get(d.nets.name.get(n.raw()).raw()).to_string()
+    };
+    let file = dir.path().join("broken.spef");
+    let out = run(
+        &standard(),
+        "timing.write_spef",
+        &mut ctx,
+        json!({"path": file.display().to_string()}),
+    )
+    .unwrap();
+    let notes = diags(&mut ctx);
+    assert_eq!(out["unusable"], 1, "{out}");
+    assert_eq!(out["stored"], all["stored"].as_u64().unwrap() - 1, "{out}");
+    assert_eq!(
+        out["estimated"],
+        all["estimated"].as_u64().unwrap() + 1,
+        "{out}"
+    );
+    assert_eq!(
+        of(&notes, "APP1437"),
+        [
+            "1 nets have a stored network that the timer cannot use (TIM0423); the file has their estimate"
+        ],
+        "{notes:?}"
+    );
+    // The net has the Steiner tree of the plain file, not the stored network.
+    let (a, b) = (shape(&plain), shape(&file));
+    let key = format!("{name}None");
+    assert_eq!(b.get(&key), a.get(&key), "{name}");
+    assert_eq!(
+        out["nets"].as_u64().unwrap(),
+        out["stored"].as_u64().unwrap() + out["estimated"].as_u64().unwrap()
+    );
+}
+
+/// The reference SPEF of `OpenRCX` for the routed `ibex.minimal` has coupling capacitors that
+/// name a pin or port of the other net first; `io.read_spef` keeps every net of it.
+#[test]
+fn read_spef_stores_every_net_of_the_openrcx_reference() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Path::new(crate::manifest_dir()).join("../../bench/reference/ibex-routed");
+    let plain = |name: &str| {
+        let out = dir.path().join(name);
+        let src = std::fs::File::open(root.join(format!("{name}.zst"))).unwrap();
+        zstd::stream::copy_decode(
+            std::io::BufReader::new(src),
+            std::fs::File::create(&out).unwrap(),
+        )
+        .unwrap();
+        out
+    };
+    let (netlist, def, spef) = (
+        plain("netlist.v"),
+        plain("routed.def"),
+        plain("routed-openrcx.spef"),
+    );
+    let d_nets = std::fs::read(&spef)
+        .unwrap()
+        .split(|&b| b == b'\n')
+        .filter(|l| l.starts_with(b"*D_NET"))
+        .count();
+    assert_eq!(d_nets, 16021);
+    let reg = standard();
+    let mut ctx = new_ctx();
+    run(
+        &reg,
+        "lib.load",
+        &mut ctx,
+        json!({"corner": "tt", "sclib": [sclib(&reg)]}),
+    )
+    .unwrap();
+    run(
+        &reg,
+        "io.read_verilog",
+        &mut ctx,
+        json!({"files": [netlist.display().to_string()]}),
+    )
+    .unwrap();
+    run(
+        &reg,
+        "floorplan.supply_nets",
+        &mut ctx,
+        json!({"nets": [
+            {"name": "VDD", "use": "power", "pins": ["VPWR", "VPB"]},
+            {"name": "VSS", "use": "ground", "pins": ["VGND", "VNB"]},
+        ]}),
+    )
+    .unwrap();
+    run(
+        &reg,
+        "io.read_placed_def",
+        &mut ctx,
+        json!({"def": def.display().to_string()}),
+    )
+    .unwrap();
+    let _ = ctx.env.events.take_sorted();
+    let out = read_spef(&mut ctx, &spef);
+    let all = diags(&mut ctx);
+    assert!(of(&all, "APP1430").is_empty(), "{:?}", of(&all, "APP1430"));
+    assert!(
+        of(&all, "APP1431").is_empty() && of(&all, "APP1435").is_empty(),
+        "{all:?}"
+    );
+    assert_eq!(out["nets"], d_nets, "{out}");
+    // The design names the net of an output port after the port; the DEF and so the SPEF name
+    // it after the net of the DEF (`net10`). Those 134 nets are the only ones left out, with
+    // `APP1429`.
+    assert_eq!(out["skipped"], 134, "{out}");
+    assert_eq!(out["stored"], d_nets - 134, "{out}");
+    assert_eq!(
+        of(&all, "APP1429"),
+        ["134 nets of the file are not in the design; the first: `net10`"]
+    );
+}
+
+/// A SPEF names the flat design, so only the top module is looked up: the net `inner` of the
+/// module below the top is not a net of the design, and a net with the name of a net of both
+/// modules is the one of the top.
+#[test]
+fn read_spef_looks_up_the_top_module_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = standard();
+    let mut ctx = new_ctx();
+    run(
+        &reg,
+        "lib.load",
+        &mut ctx,
+        json!({"corner": "tt", "sclib": [sclib(&reg)]}),
+    )
+    .unwrap();
+    let v = dir.path().join("h.v");
+    std::fs::write(
+        &v,
+        "module sub (input a, output y);\n  wire inner;\n  \
+         sky130_fd_sc_hd__buf_1 b (.A(a), .X(inner));\n  \
+         sky130_fd_sc_hd__buf_1 c (.A(inner), .X(y));\nendmodule\n\
+         module top (input a, output y);\n  sub u (.a(a), .y(y));\nendmodule\n",
+    )
+    .unwrap();
+    run(&reg, "io.read_verilog", &mut ctx, json!({"files": [v]})).unwrap();
+    let f = dir.path().join("x.spef");
+    std::fs::write(
+        &f,
+        format!(
+            "{HEAD}*D_NET inner 1\n*CONN\n*I b:X O\n*CAP\n1 b:X 1\n*END\n\
+             *D_NET a 1\n*CONN\n*P a I\n*CAP\n1 a:1 1\n*END\n"
+        ),
+    )
+    .unwrap();
+    let _ = ctx.env.events.take_sorted();
+    let out = read_spef(&mut ctx, &f);
+    let all = diags(&mut ctx);
+    assert_eq!(
+        (out["stored"].as_u64(), out["skipped"].as_u64()),
+        (Some(1), Some(1)),
+        "{out} {all:?}"
+    );
+    assert_eq!(
+        of(&all, "APP1429"),
+        ["1 nets of the file are not in the design; the first: `inner`"],
+        "{all:?}"
+    );
+    let snap = ctx.db.snapshot();
+    let d = &snap.design;
+    let p = d.parasitics.iter().find(|p| p.rc_corner == "tt").unwrap();
+    let (net, _) = p.iter().next().unwrap();
+    assert_eq!(Some(*d.nets.parent.get(net.raw())), d.top);
+}
+
+/// A port of a stored net that no single node without a pin stands for is in `*CONN` and
+/// names no node; the output counts it. The net of a clock port is not timed (the clock network
+/// is ideal), so the timer does not reject it and the file has the stored network.
+#[test]
+fn write_spef_counts_a_port_without_a_node() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = routed(dir.path());
+    let sdc = dir.path().join("clk.sdc");
+    std::fs::write(&sdc, "create_clock -name clk -period 10 [get_ports clk]\n").unwrap();
+    run(
+        &standard(),
+        "io.read_sdc",
+        &mut ctx,
+        json!({"files": [sdc]}),
+    )
+    .unwrap();
+    extract(&mut ctx);
+    let first = write(&mut ctx, &dir.path().join("a.spef"));
+    assert_eq!(first["ports_without_node"], 0, "{first}");
+    let port_named = |file: &Path| {
+        let (s, _) = sc_spef::read(&std::fs::read(file).unwrap(), "f").unwrap();
+        let n = s.nets.iter().find(|n| n.name == "clk").unwrap();
+        n.caps
+            .iter()
+            .map(|c| &c.a)
+            .chain(n.res.iter().flat_map(|(a, b, _)| [a, b]))
+            .any(|x| matches!(x, sc_spef::SpefNode::Port(p) if p == "clk"))
+    };
+    assert!(port_named(&dir.path().join("a.spef")));
+    let net = {
+        let snap = ctx.db.snapshot();
+        let d = &snap.design;
+        let p = d.parasitics.iter().find(|p| p.rc_corner == "tt").unwrap();
+        let (n, rc) = p
+            .iter()
+            .find(|(n, _)| &**d.names.get(d.nets.name.get(n.raw()).raw()) == "clk")
+            .unwrap();
+        // A second node without a pin at the place of every node without a pin, so that no
+        // port is told from the node next to it.
+        let mut two = (**rc).clone();
+        let copies: Vec<_> = two
+            .nodes
+            .iter()
+            .filter(|x| x.pin.is_none())
+            .copied()
+            .collect();
+        for c in copies {
+            two.nodes.push(c);
+            two.gnd.push(0.0);
+        }
+        (n, two)
+    };
+    let mut t = ctx.db.begin();
+    t.set_parasitics("tt", vec![net]).unwrap();
+    let _ = t.commit("ambiguous port");
+    let out = write(&mut ctx, &dir.path().join("b.spef"));
+    assert_eq!(out["ports_without_node"], 1, "{out}");
+    assert_eq!(out["unusable"], 0, "{out}");
+    assert!(!port_named(&dir.path().join("b.spef")));
+}
+
+/// The SPEF file of `timing.write_spef`, with the estimate and the stored networks mixed, and
+/// the networks `io.read_spef` stores are the same at one thread and at four.
+#[test]
+fn the_spef_commands_give_the_same_result_at_one_and_four_threads() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = routed(dir.path());
+    extract(&mut ctx);
+    // Break one network, so that both sources are in the file.
+    {
+        let snap = ctx.db.snapshot();
+        let p = snap
+            .design
+            .parasitics
+            .iter()
+            .find(|p| p.rc_corner == "tt")
+            .unwrap();
+        let (n, rc) = p.iter().find(|(_, rc)| rc.res.len() >= 2).unwrap();
+        let mut broken = (**rc).clone();
+        broken.res.push(broken.res[0]);
+        let mut t = ctx.db.begin();
+        t.set_parasitics("tt", vec![(n, broken)]).unwrap();
+        let _ = t.commit("break");
+    }
+    let files: Vec<Vec<u8>> = [1, 4]
+        .map(|n| {
+            let f = dir.path().join(format!("t{n}.spef"));
+            sc_kernel::run_at(n, || write(&mut ctx, &f)).unwrap();
+            std::fs::read(&f).unwrap()
+        })
+        .into();
+    assert_eq!(files[0], files[1]);
+    let first = dir.path().join("t1.spef");
+    let stored: Vec<String> = [1, 4]
+        .map(|n| {
+            let other = tempfile::tempdir().unwrap();
+            let mut fresh = placed(other.path());
+            sc_kernel::run_at(n, || read_spef(&mut fresh, &first)).unwrap();
+            let snap = fresh.db.snapshot();
+            let p = snap
+                .design
+                .parasitics
+                .iter()
+                .find(|p| p.rc_corner == "tt")
+                .unwrap();
+            format!("{:?}", p.iter().collect::<Vec<_>>())
+        })
+        .into();
+    assert_eq!(stored[0], stored[1]);
 }

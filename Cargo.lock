@@ -4878,6 +4878,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tracing-tracy",
+ "zstd",
 ]
 
 [[package]]

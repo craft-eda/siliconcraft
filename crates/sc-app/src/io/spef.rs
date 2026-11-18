@@ -10,9 +10,10 @@
 //! otherwise: the timer finds pins by pin and ports by their place, so the origin of an
 //! internal node matters only when a port is also at the origin.
 //!
-//! The nets are converted in parallel, one task per net, and the stored order is the order of
-//! the file. Memory: the name maps (one entry per net, instance and port of the design) and
-//! per task the network of one net.
+//! The nets are converted in parallel, one task per net (largest first, by capacitors and
+//! resistors), and the networks are stored in net order of the database. Memory: the name maps
+//! (one entry per net, instance and port of the top module) and per task the network of one
+//! net.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -24,14 +25,15 @@ use sc_core::id::{InstId, NetId, PinId, PortId};
 use sc_db::library::model::PinDirection;
 use sc_db::{Design, MasterRef, PortDir, RcNet, RcNode};
 use sc_io::IO0002;
-use sc_kernel::{Ctx, try_map};
+use sc_kernel::{Ctx, try_map_costed};
 use sc_spef::{SpefCap, SpefConn, SpefDir, SpefNet, SpefNode, SpefPartner};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::builtin::fail;
 use crate::codes::{
-    SPEF_COUPLING_FOLDED, SPEF_NET_TWICE, SPEF_NET_UNKNOWN, SPEF_NODE_UNKNOWN, SPEF_VALUE,
+    SPEF_COUPLING_FOLDED, SPEF_KEPT, SPEF_NET_REFUSED, SPEF_NET_UNKNOWN, SPEF_NODE_UNKNOWN,
+    SPEF_VALUE,
 };
 use crate::registry::Registry;
 
@@ -61,9 +63,15 @@ pub struct SpefRead {
     pub stored: u64,
     /// The nets of the file left out, each with a warning.
     pub skipped: u64,
+    /// The nets of the RC corner that keep the network stored before this read, because the file
+    /// does not cover them.
+    pub kept: u64,
 }
 
-/// The nets, instances and ports of a design by name, for the lookups of one read.
+/// The nets, instances and ports of the top module of a design by name, for the lookups of one
+/// read. A SPEF names the flat design; a net or instance of a module below the top has a local
+/// name that is not the flat name, so only the top module is looked up (a name of a lower level
+/// is not in the design: `APP1429` or `APP1430`).
 struct Names<'a> {
     d: &'a Design,
     nets: HashMap<(&'a str, Option<i32>), NetId>,
@@ -73,17 +81,18 @@ struct Names<'a> {
 
 impl<'a> Names<'a> {
     fn new(d: &'a Design) -> Self {
+        let in_top = |m: sc_core::id::ModuleId| d.top.is_none_or(|t| t == m);
         let mut nets = HashMap::new();
         for i in 0..d.nets.len() {
             let id = NetId::new(i);
-            if d.nets.is_alive(id) {
+            if d.nets.is_alive(id) && in_top(*d.nets.parent.get(i)) {
                 let name: &str = d.names.get(d.nets.name.get(i).raw());
                 nets.entry((name, d.nets.bit_of(id))).or_insert(id);
             }
         }
         let mut insts = HashMap::new();
         for i in 0..d.insts.len() {
-            if *d.insts.alive.get(i) {
+            if *d.insts.alive.get(i) && in_top(*d.insts.parent.get(i)) {
                 let name: &str = d.names.get(d.insts.name.get(i).raw());
                 insts.entry(name).or_insert(InstId::new(i));
             }
@@ -130,6 +139,7 @@ enum Left {
     Unknown(String),
     Node(String),
     Value(String),
+    Refused(String),
 }
 
 /// The network of one SPEF net and the coupling capacitance it folded.
@@ -179,7 +189,12 @@ fn network(
                 }
                 Key::Internal(_) => (None, at_of(xy)),
             };
-            let i = u32::try_from(nodes.len()).map_err(|_| who("more than 2^32 nodes"))?;
+            let i = u32::try_from(nodes.len()).map_err(|_| {
+                Left::Refused(format!(
+                    "net `{}`: more nodes than the database indexes",
+                    s.name
+                ))
+            })?;
             nodes.push(RcNode {
                 pin,
                 at,
@@ -219,7 +234,8 @@ fn network(
     }
     let value = |v: f64, what: &str| {
         if v.is_finite() && v >= 0.0 {
-            Ok(v)
+            // Negative zero is stored as zero.
+            Ok(if v == 0.0 { 0.0 } else { v })
         } else {
             Err(Left::Value(format!(
                 "net `{}`: {what} {v} is not a finite number of at least 0",
@@ -245,15 +261,16 @@ fn network(
     for (i, v) in ground {
         gnd[i as usize] += v;
     }
-    Ok((
-        RcNet {
-            nodes,
-            res,
-            gnd,
-            couple: Vec::new(),
-        },
-        folded,
-    ))
+    let rc = RcNet {
+        nodes,
+        res,
+        gnd,
+        couple: Vec::new(),
+    };
+    // The rules of the database, so that the store never refuses the list for one net.
+    sc_db::parasitics::check_net(d, net, &rc)
+        .map_err(|rule| Left::Refused(format!("net `{}`: {rule}", s.name)))?;
+    Ok((rc, folded))
 }
 
 /// One folded diagnostic: the number of nets, and the first message.
@@ -290,7 +307,8 @@ impl Command<Ctx> for ReadSpefCmd {
         .with_description(
             "Reads a SPEF file and stores one RC network for each of its nets, for an RC corner. The timer reads a stored network before its estimate, whatever `timing.wire` says, and `timing.write_spef` writes it.\n\n\
             Names are the names of the design: a net is its name and bit, an instance its name, a pin the name of its cell pin and a port the name of a port of the top module. The units of the file are converted to fF and kOhm. Pin capacitances are not in the networks (the timer takes them from the library). Coupling capacitors are added to the capacitance to ground of their node on the net that lists them, because the database stores no coupling (`APP1432` says so).\n\n\
-            A net of the file that the design does not have (`APP1429`), a net with a pin or port that is not on that net of the design (`APP1430`), a value the database cannot store (`APP1431`) or a net listed twice (`APP1433`) is left out with a warning, and the others are stored. A failed read stores nothing.\n\n\
+            A net of the file that the design does not have (`APP1429`), a net with a pin or port that is not on that net of the design (`APP1430`), a value the database cannot store (`APP1431`) or a network the database refuses, an empty `*D_NET` or a resistor from a node to itself (`APP1435`), is left out with a warning that names the net and the reason, and the others are stored. A failed read stores nothing.\n\n\
+            A read replaces the network of each net it stores and leaves the other nets of the RC corner as they are: the nets the file does not cover keep the network of `route.extract` or of an earlier read, and the timer uses it. The output gives their number as `kept`, and `APP1436` says so when it is not 0. Only the top module is looked up by name.\n\n\
             `rc_corner` defaults to the RC corner of the first corner of the design.",
         )
         .with_examples(const { &[
@@ -343,7 +361,7 @@ params = { file = "out/help/extracted.spef" }
             "SPF0101", "SPF0102", "SPF0103", "SPF0104", "SPF0105", "SPF0106", "SPF0107",
             "SPF0108", "SPF0109", "SPF0110", "SPF0111", "SPF0112", "SPF0113", "SPF0114",
             "SPF0115", "SPF0117", "SPF0118", "SPF0119", "SPF0120", "SPF0121", "APP1428",
-            "APP1429", "APP1430", "APP1431", "APP1432", "APP1433", "DB0221", "DB0222", "IO0002",
+            "APP1429", "APP1430", "APP1431", "APP1432", "APP1435", "APP1436", "DB0221", "DB0222", "IO0002",
         ])
         .with_plain_strings(&["rc_corner"])
         .with_undoable(true)
@@ -381,41 +399,41 @@ params = { file = "out/help/extracted.spef" }
         };
         let dbu_per_um = f64::from(d.libs.as_ref().map_or(1000, |l| l.dbu_per_micron()));
         let names = Names::new(d);
-        // One task per net, in the order of the file.
-        let made = try_map(&spef.nets, |_, s| {
-            let Some(&net) = names.nets.get(&(s.name.as_str(), s.bit)) else {
-                let shown = s
-                    .bit
-                    .map_or_else(|| s.name.clone(), |b| format!("{}[{b}]", s.name));
-                return Ok(Err(Left::Unknown(shown)));
-            };
-            Ok(network(&names, net, s, dbu_per_um).map(|(rc, f)| (net, rc, f)))
-        })?;
-        let (mut unknown, mut node, mut value, mut twice) = (
+        // One task per net, the costliest first; the results come back in the order of the file.
+        let made = try_map_costed(
+            &spef.nets,
+            |s| (s.caps.len() + s.res.len() + s.conns.len()) as u64,
+            |_, s| {
+                let Some(&net) = names.nets.get(&(s.name.as_str(), s.bit)) else {
+                    let shown = s
+                        .bit
+                        .map_or_else(|| s.name.clone(), |b| format!("{}[{b}]", s.name));
+                    return Ok(Err(Left::Unknown(shown)));
+                };
+                Ok(network(&names, net, s, dbu_per_um).map(|(rc, f)| (net, rc, f)))
+            },
+        )?;
+        let (mut unknown, mut node, mut value, mut refused) = (
             Fold::default(),
             Fold::default(),
             Fold::default(),
             Fold::default(),
         );
         let mut folded = 0_u64;
-        let mut seen = std::collections::BTreeSet::new();
         let mut stored: Vec<(NetId, RcNet)> = Vec::new();
-        for (s, r) in spef.nets.iter().zip(made) {
+        for r in made {
             match r {
                 Ok((net, rc, f)) => {
-                    if seen.insert(net) {
-                        folded += f;
-                        stored.push((net, rc));
-                    } else {
-                        twice.add(format!("`{}`", s.name));
-                    }
+                    folded += f;
+                    stored.push((net, rc));
                 }
                 Err(Left::Unknown(n)) => unknown.add(format!("`{n}`")),
                 Err(Left::Node(m)) => node.add(m),
                 Err(Left::Value(m)) => value.add(m),
+                Err(Left::Refused(m)) => refused.add(m),
             }
         }
-        let skipped = unknown.count + node.count + value.count + twice.count;
+        let skipped = unknown.count + node.count + value.count + refused.count;
         for (code, f, what) in [
             (
                 SPEF_NET_UNKNOWN,
@@ -433,9 +451,9 @@ params = { file = "out/help/extracted.spef" }
                 "nets of the file have a value the database cannot store",
             ),
             (
-                SPEF_NET_TWICE,
-                &twice,
-                "nets of the file name a net of the design that an earlier net named",
+                SPEF_NET_REFUSED,
+                &refused,
+                "nets of the file have a network the database refuses",
             ),
         ] {
             if f.count > 0 {
@@ -454,11 +472,31 @@ params = { file = "out/help/extracted.spef" }
             ));
         }
         stored.sort_by_key(|(n, _)| *n);
+        // The nets of the corner that this read does not replace keep their network.
+        let kept = d
+            .parasitics
+            .iter()
+            .find(|p| p.rc_corner == rc_corner)
+            .map_or(0, |p| {
+                p.iter()
+                    .filter(|(n, _)| stored.binary_search_by_key(n, |(m, _)| *m).is_err())
+                    .count() as u64
+            });
+        if kept > 0 {
+            ctx.env.emit(Diagnostic::new(
+                SPEF_KEPT,
+                format!(
+                    "{kept} nets of the RC corner `{rc_corner}` keep the network stored before, \
+                     because the file does not cover them"
+                ),
+            ));
+        }
         let out = SpefRead {
             rc_corner: rc_corner.clone(),
             nets: spef.nets.len() as u64,
             stored: stored.len() as u64,
             skipped,
+            kept,
         };
         let mut t = ctx.db.begin();
         match t.set_parasitics(&rc_corner, stored) {
@@ -483,23 +521,65 @@ fn pin_dir(d: PinDirection) -> SpefDir {
     }
 }
 
-/// The SPEF net of the stored network `rc` of `net`, and the ports it holds (name and
-/// direction) for the header.
+/// The SPEF net of a stored network, with what the header and the counts need.
+pub(crate) struct WrittenNet {
+    /// The net.
+    pub net: SpefNet,
+    /// The ports of the net with their direction, for the header.
+    pub ports: Vec<(String, SpefDir)>,
+    /// The ports of the net that no node of the network stands for.
+    pub ports_without_node: u64,
+}
+
+/// The first entry of `by` (sorted by key, then node) with the key `key`.
+fn first_of<K: Ord + Copy>(by: &[(K, u32)], key: K) -> Option<u32> {
+    let i = by.partition_point(|e| e.0 < key);
+    by.get(i).filter(|e| e.0 == key).map(|e| e.1)
+}
+
+/// The node with the key `key` when exactly one node has it, as the timer reads a port: two
+/// nodes at one place (on different layers) do not say which one is the port.
+fn only_of<K: Ord + Copy>(by: &[(K, u32)], key: K) -> Option<u32> {
+    let i = by.partition_point(|e| e.0 < key);
+    let here = by.get(i).filter(|e| e.0 == key)?;
+    by.get(i + 1).is_none_or(|e| e.0 != key).then_some(here.1)
+}
+
+/// The SPEF net of the stored network `rc` of `net`.
 ///
-/// The ports of the net come first in `*CONN`, then its pins in pin order. A pin is one node
-/// (a second node of a pin becomes an internal node); a port is the first node without a pin
-/// at the place of its I/O pin. Every other node is internal, numbered from 1 in node order.
+/// The ports of the net come first in `*CONN`, then its pins in pin order. A pin is the first
+/// node with that pin (a second node of a pin becomes an internal node); a port is the only
+/// node without a pin at the place of its I/O pin, the rule of the timer, and a port with no such
+/// node or with two is in `*CONN` but names no node (`ports_without_node`). Every other node is
+/// internal, numbered from 1 in node order. Cost: the nodes sorted once, then a search for each
+/// port and pin.
+#[allow(
+    clippy::too_many_lines,
+    reason = "ports, pins, internal nodes, capacitors and resistors of one net in order"
+)]
 pub(crate) fn spef_net(
     d: &Design,
     net: NetId,
     rc: &RcNet,
     ports: &[PortId],
-    header_ports: &mut BTreeMap<String, SpefDir>,
     pins_of_net: &[PinId],
-) -> SpefNet {
+) -> WrittenNet {
     let um = f64::from(d.libs.as_ref().map_or(1000, |l| l.dbu_per_micron()));
+    let mut by_pin: Vec<(u32, u32)> = Vec::new();
+    let mut by_at: Vec<((i32, i32), u32)> = Vec::new();
+    for (i, n) in rc.nodes.iter().enumerate() {
+        let i = u32::try_from(i).unwrap_or(u32::MAX);
+        match n.pin {
+            Some(p) => by_pin.push((p.raw(), i)),
+            None => by_at.push(((n.at.x, n.at.y), i)),
+        }
+    }
+    by_pin.sort_unstable();
+    by_at.sort_unstable();
     let mut node: Vec<Option<SpefNode>> = vec![None; rc.nodes.len()];
     let mut conns = Vec::new();
+    let mut header = Vec::with_capacity(ports.len());
+    let mut without = 0_u64;
     for &port in ports {
         let (name, _) = d.port_names(port.raw());
         let dir = match *d.ports.dir.get(port.raw()) {
@@ -508,16 +588,15 @@ pub(crate) fn spef_net(
             PortDir::Inout => SpefDir::Both,
         };
         let at = port_at(d, port);
-        if let Some(at) = at
-            && let Some(i) = rc
-                .nodes
-                .iter()
-                .enumerate()
-                .position(|(i, n)| node[i].is_none() && n.pin.is_none() && n.at == at)
-        {
-            node[i] = Some(SpefNode::Port(name.clone()));
+        let found = at
+            .and_then(|a| only_of(&by_at, (a.x, a.y)))
+            .filter(|&i| node[i as usize].is_none());
+        if let Some(i) = found {
+            node[i as usize] = Some(SpefNode::Port(name.clone()));
+        } else {
+            without += 1;
         }
-        header_ports.insert(name.clone(), dir);
+        header.push((name.clone(), dir));
         conns.push(SpefConn::Port {
             name,
             dir,
@@ -544,14 +623,10 @@ pub(crate) fn spef_net(
             ),
             MasterRef::Module(_) => (None, SpefDir::Both),
         };
-        let first = rc
-            .nodes
-            .iter()
-            .enumerate()
-            .position(|(i, n)| node[i].is_none() && n.pin == Some(pin));
-        let at = first.map(|i| rc.nodes[i].at);
+        let first = first_of(&by_pin, pin.raw());
+        let at = first.map(|i| rc.nodes[i as usize].at);
         if let Some(i) = first {
-            node[i] = Some(SpefNode::Pin {
+            node[i as usize] = Some(SpefNode::Pin {
                 inst: inst_name.clone(),
                 pin: pin_name.clone(),
             });
@@ -589,11 +664,15 @@ pub(crate) fn spef_net(
         .iter()
         .map(|&(a, b, r)| (nodes[a as usize].clone(), nodes[b as usize].clone(), r))
         .collect();
-    SpefNet {
-        name: d.names.get(d.nets.name.get(net.raw()).raw()).to_string(),
-        bit: d.nets.bit_of(net),
-        conns,
-        caps,
-        res,
+    WrittenNet {
+        net: SpefNet {
+            name: d.names.get(d.nets.name.get(net.raw()).raw()).to_string(),
+            bit: d.nets.bit_of(net),
+            conns,
+            caps,
+            res,
+        },
+        ports: header,
+        ports_without_node: without,
     }
 }
