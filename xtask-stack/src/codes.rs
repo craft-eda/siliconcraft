@@ -111,6 +111,7 @@ mod tests {
                 ],
             ),
             ("sc-db", vec!["SCL", "DB"]),
+            ("sc-rcx-rules", vec!["RCX"]),
             ("sc-libbuild", vec!["LB"]),
             ("sc-tiles", vec!["TIL"]),
             ("sc-word", vec!["WRD"]),

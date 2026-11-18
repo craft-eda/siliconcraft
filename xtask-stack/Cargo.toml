@@ -36,8 +36,10 @@ sc-io = { path = "../crates/sc-io" }
 sc-text = { path = "../crates/sc-text" }
 sc-kernel = { path = "../crates/sc-kernel" }
 sc-libbuild = { path = "../crates/sc-libbuild" }
+sc-rcx-rules = { path = "../crates/sc-rcx-rules" }
 sc-route = { path = "../crates/sc-route" }
 sc-sat = { path = "../crates/sc-sat" }
+sc-spef = { path = "../crates/sc-spef" }
 sc-steiner = { path = "../crates/sc-steiner" }
 sc-synth = { path = "../crates/sc-synth" }
 sc-tcl = { path = "../crates/sc-tcl" }
