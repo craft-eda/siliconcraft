@@ -707,7 +707,7 @@ mod tests {
 
     use crate::codes::{
         DEF0102, DEF0103, DEF0104, DEF0112, DEF0115, DEF0116, DEF0117, DEF0118, DEF0122, DEF0123,
-        DEF0128, DEF0129, DEF0130, DEF0143,
+        DEF0126, DEF0128, DEF0129, DEF0130, DEF0143,
     };
     use crate::def::load::tests::{NETLIST, body, codes, db_with_libs, has, opts, parse};
     use crate::def::load::{DefSummary, LoadOptions, Mode, load};
@@ -999,6 +999,23 @@ mod tests {
         let e = annotate_err(&src);
         assert!(e.iter().all(|d| d.code() == DEF0104), "{e:#?}");
         assert_eq!(e[0].payload["net"], "x");
+    }
+
+    /// Two file nets with the connections of one netlist net, and no net of its name: the first
+    /// is matched to it, the second is not (a netlist net takes one file net).
+    #[test]
+    fn annotate_alias_takes_a_netlist_net_once() {
+        let src = body(
+            &NETLIST
+                .replace(" - n3 ( u2 Y ) ;", " - x ( u2 Y ) ;\n - x2 ( u2 Y ) ;")
+                .replace("NETS 3", "NETS 4"),
+        );
+        let e = annotate_err(&src);
+        // The pin on two file nets is its own error; the second net has no netlist net.
+        assert_eq!(has(&e, &DEF0126), 1, "{e:#?}");
+        let lacks: Vec<_> = e.iter().filter(|d| d.code() == DEF0104).collect();
+        assert_eq!(lacks.len(), 1, "{e:#?}");
+        assert_eq!(lacks[0].payload["net"], "x2");
     }
 
     #[test]
