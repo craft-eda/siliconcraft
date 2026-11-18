@@ -3,7 +3,7 @@
 use sc_api::diag::Diagnostic;
 use sc_steiner::Tree;
 
-use super::{NetSpec, ParaEnv, net_tree};
+use super::{NetSpec, ParaEnv, RcState, net_tree, wire_of_rc};
 use crate::types::VertexId;
 use crate::wire::elmore::RcTree;
 use crate::wire::unit_rc::UnitRc;
@@ -21,6 +21,10 @@ pub struct NetParasitics {
     /// The RC tree of `tree` without pin capacitances: `c` is the wire capacitance at each
     /// node, half of each incident edge.
     pub rc: RcTree,
+    /// Where the timer takes the wire of the net from: its stored network, the estimate, or the
+    /// estimate because the stored network is not usable (`TIM0423`). `tree` and `rc` are always
+    /// the estimate.
+    pub source: RcState,
 }
 
 /// The wiring of all nets of a wire model, from [`crate::Timer::net_parasitics`].
@@ -49,10 +53,16 @@ pub fn net_parasitics(
 ) -> Result<NetParasitics, Diagnostic> {
     let tree = net_tree(env, spec)?;
     let rc = RcTree::build(&tree, env.unit_of(spec.clock_unit)?, env.dbu_per_um, &[]);
+    let source = match &spec.stored {
+        None => RcState::Estimated,
+        Some(stored) if wire_of_rc(spec, stored).is_ok() => RcState::Stored,
+        Some(_) => RcState::Unusable,
+    };
     Ok(NetParasitics {
         net,
         pins,
         tree,
         rc,
+        source,
     })
 }
