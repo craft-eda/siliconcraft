@@ -680,6 +680,32 @@ fn name_table_has_declared_bit_names() {
     assert!(got.iter().all(|g| g.0 != 0));
 }
 
+/// A gold register `q[1][1:0]` (one kept element of an unpacked array) gets the alias `q[k]` in
+/// the name table, the name of its flops after synthesis; the bit names stay the declared ones.
+#[test]
+fn name_table_has_the_alias_of_one_kept_element() {
+    let mut gold = reg_top(false, true);
+    gold.modules[0].regs[0].name = RegName::parse("q[1][1:0]").unwrap();
+    let m = mk(
+        &gold,
+        &reg_top(false, true),
+        &spec(clk(), &[("rst", Level::High)]),
+    );
+    let gold_bits: Vec<(String, Option<String>)> = m
+        .names
+        .iter()
+        .filter(|g| g.1 == Side::Gold)
+        .map(|(l, _, n)| (n.to_owned(), m.names.flat(l).map(str::to_owned)))
+        .collect();
+    assert_eq!(
+        gold_bits,
+        vec![
+            ("q[1][0]".to_owned(), Some("q[0]".to_owned())),
+            ("q[1][1]".to_owned(), Some("q[1]".to_owned())),
+        ]
+    );
+}
+
 #[test]
 fn rail_map_covers_every_gold_value_literal() {
     let m = mk(

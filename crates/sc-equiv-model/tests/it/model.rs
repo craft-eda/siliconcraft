@@ -239,6 +239,23 @@ fn flat_bit_of_one_element_of_an_unpacked_array() {
     assert_eq!(rn("u.q[2][1][7:0]").flat_bit(3).as_deref(), Some("u.q[3]"));
     assert_eq!(rn("a[0][0:3]").bit(0), "a[0][3]");
     assert_eq!(rn("a[0][0:3]").flat_bit(0).as_deref(), Some("a[3]"));
+    // A single struct member that ends in an index and a range keeps the struct name.
+    let one = RegName(vec![DeclName {
+        pieces: vec![
+            NamePiece {
+                prefix: "s".to_owned(),
+                selectors: vec![Selector::Range { msb: 3, lsb: 0 }],
+                written: None,
+            },
+            NamePiece {
+                prefix: "a".to_owned(),
+                selectors: vec![Selector::Index(1), Selector::Range { msb: 3, lsb: 0 }],
+                written: None,
+            },
+        ],
+    }]);
+    assert_eq!(one.width(), Some(4));
+    assert_eq!(one.flat_bit(2).as_deref(), Some("s[2]"));
     // No alias: a plain range, a scalar element.
     assert_eq!(rn("q[63:0]").flat_bit(1), None);
     assert_eq!(rn("q[1]").flat_bit(0), None);

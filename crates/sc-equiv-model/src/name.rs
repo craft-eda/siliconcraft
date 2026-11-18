@@ -370,15 +370,10 @@ impl DeclName {
 }
 
 impl DeclName {
-    /// The name of value bit `i` in the packed vector of an item whose last piece ends in one
-    /// range selector after one or more index selectors (`out_q[1][63:0]`): the indexes give
-    /// way and the range index stays (`out_q[63]`), the name of the flop when synthesis leaves
-    /// one element of an unpacked array. It is an alias that only pairs when no other gold bit
-    /// claims it. For an item that ends in two or more range selectors (`mem_q[7:0][440:0]`): the leading index selectors stay and the
-    /// ranges give way to the one flat index `i` (`mem_q[822]`), which is how synthesis names the
-    /// flops of the vector. The rightmost range is the least significant, so the flat index is
-    /// the value bit itself. `None` for any other item, or when `i` is not below the width.
-    fn packed_flat_bit(&self, i: u64) -> Option<String> {
+    /// The last piece, its leading index selectors and the number of range selectors that end
+    /// it; `None` when it has no range selector at the end, a selector before them is not an
+    /// index, or `i` is not below the width.
+    fn index_then_ranges(&self, i: u64) -> Option<(&NamePiece, &[Selector], usize)> {
         if i >= self.width()? {
             return None;
         }
@@ -393,30 +388,52 @@ impl DeclName {
         if ranges == 0 || !outer.iter().all(|s| matches!(s, Selector::Index(_))) {
             return None;
         }
-        if ranges == 1 {
-            // One element of an unpacked array, one packed range: synthesis names the flops of
-            // the one element that is left by the range index alone (`q_reg[63]`).
-            if outer.is_empty() {
-                return None;
-            }
-            let range = last.selectors.last()?;
-            let mut out = String::new();
-            for p in &self.pieces[..self.pieces.len() - 1] {
-                let _ = write!(out, "{p}.");
-            }
-            out.push_str(&last.prefix);
-            let _ = write!(out, "[{}]", range.nth(range.len()? - 1 - i));
-            return Some(out);
-        }
+        Some((last, outer, ranges))
+    }
+
+    /// The name of the item without its last piece, as a path prefix (`u.`).
+    fn path_prefix(&self) -> String {
         let mut out = String::new();
         for p in &self.pieces[..self.pieces.len() - 1] {
             let _ = write!(out, "{p}.");
         }
+        out
+    }
+
+    /// The name of value bit `i` in the packed vector of an item whose last piece ends in two or
+    /// more range selectors (`mem_q[7:0][440:0]`): the leading index selectors stay and the
+    /// ranges give way to the one flat index `i` (`mem_q[822]`), which is how synthesis names
+    /// the flops of the vector. The rightmost range is the least significant, so the flat index
+    /// is the value bit itself. `None` for any other item, or when `i` is not below the width.
+    fn packed_flat_bit(&self, i: u64) -> Option<String> {
+        let (last, outer, ranges) = self.index_then_ranges(i)?;
+        if ranges < 2 {
+            return None;
+        }
+        let mut out = self.path_prefix();
         out.push_str(&last.prefix);
         for s in outer {
             let _ = write!(out, "{s}");
         }
         let _ = write!(out, "[{i}]");
+        Some(out)
+    }
+
+    /// The alias of value bit `i` for an item whose last piece ends in one or more index
+    /// selectors and then one range selector (`out_q[1][63:0]`): the indexes give way and the
+    /// range index stays (`out_q[63]`), the name of the flop when synthesis leaves one element
+    /// of an unpacked array. It is an alias that only pairs when no other gold bit claims it.
+    /// `None` for any other item, also for one range with no index, and when `i` is not below the
+    /// width.
+    fn element_alias(&self, i: u64) -> Option<String> {
+        let (last, outer, ranges) = self.index_then_ranges(i)?;
+        if ranges != 1 || outer.is_empty() {
+            return None;
+        }
+        let range = last.selectors.last()?;
+        let mut out = self.path_prefix();
+        out.push_str(&last.prefix);
+        let _ = write!(out, "[{}]", range.nth(range.len()? - 1 - i));
         Some(out)
     }
 }
@@ -497,7 +514,8 @@ impl RegName {
     /// The name of value bit `i` in the packed vector of a register whose items are the members
     /// of a packed struct: `dcsr_q[6]` for the bit `dcsr_q[31:0].cause[6]`. A single item that ends
     /// in two or more packed ranges has the flat index of its trailing ranges (`mem_q[822]` for
-    /// `mem_q[1][381]` of `mem_q[7:0][440:0]`). `None` unless every
+    /// `mem_q[1][381]` of `mem_q[7:0][440:0]`), and a single item that ends in indexes and one
+    /// range has the range index alone (`q[63]` for `q[1][63:0]`), after the struct form. `None` unless every
     /// item has more than one piece and the same first piece, and the last selector of that
     /// piece is a range of [`RegName::width`] indexes; bit `i` takes its index at position `i`
     /// from the least significant end of the range. The other selectors of the piece stay.
@@ -512,6 +530,19 @@ impl RegName {
         {
             return Some(name);
         }
+        // The struct member form first: a single member may end in an index and a range too, and
+        // keeps the name it had before the element alias.
+        if let Some(name) = self.struct_flat_bit(i, width) {
+            return Some(name);
+        }
+        match self.0.as_slice() {
+            [item] => item.element_alias(i),
+            _ => None,
+        }
+    }
+
+    /// The struct member form of [`RegName::flat_bit`].
+    fn struct_flat_bit(&self, i: u64, width: u64) -> Option<String> {
         let head = self.0.first()?.pieces.first()?;
         let same = |d: &DeclName| {
             d.pieces.len() > 1
