@@ -4530,7 +4530,10 @@ impl Repair<'_> {
                         stat.failed_searches += failed;
                         stat.most_tries = stat.most_tries.max(*most);
                         for (p, r) in ps.iter().zip(routed) {
-                            if p.terms.is_empty() && p.inside.is_empty() && p.inside_vias.is_empty()
+                            if p.terms.is_empty()
+                                && p.frees.is_empty()
+                                && p.inside.is_empty()
+                                && p.inside_vias.is_empty()
                             {
                                 continue;
                             }

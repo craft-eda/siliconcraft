@@ -101,3 +101,20 @@ fn row_zero_is_the_same_at_one_and_sixteen_threads() {
     assert_eq!(one.routes, many.routes);
     assert_eq!(one.opens, many.opens);
 }
+
+#[test]
+fn a_net_through_a_clip_without_a_pin_that_runs_before_its_neighbours_keeps_its_metal() {
+    // Clips of 7 GCells; the columns of the clips are 0 to 3. The middle clip (column 2) has the
+    // colour 0 and runs before the clips of both pins (column 1 and 3, colour 2), so its plan has
+    // free points on both edges and no pin.
+    let i = input(28, vec![along(3, 3, 10, 24)]);
+    let r = run(&i, &row0(0), 1);
+    assert_eq!(r.opens, Vec::<u32>::new());
+    let n = &r.routes[0];
+    let covers = |x0: i32, x1: i32| {
+        n.wires
+            .iter()
+            .any(|w| w.a.x.min(w.b.x) <= x0 && w.a.x.max(w.b.x) >= x1)
+    };
+    assert!(covers(14000, 28000), "{n:?}");
+}
