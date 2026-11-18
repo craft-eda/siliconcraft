@@ -15,17 +15,24 @@ use crate::timing_driven::{new_ctx, run, sclib, standard};
 const GOLDEN: &str = include_str!("golden/io_bytes.toml");
 
 /// The pinned values, checked all at once so that one run lists every missing key.
-#[derive(Default)]
 struct Pins {
+    golden: toml::Table,
     wrong: Vec<String>,
     checked: usize,
 }
 
 impl Pins {
+    fn new() -> Pins {
+        Pins {
+            golden: toml::from_str(GOLDEN).unwrap(),
+            wrong: Vec::new(),
+            checked: 0,
+        }
+    }
+
     fn check(&mut self, key: &str, got: &str) {
-        let golden: toml::Table = toml::from_str(GOLDEN).unwrap();
         self.checked += 1;
-        match golden.get(key).and_then(toml::Value::as_str) {
+        match self.golden.get(key).and_then(toml::Value::as_str) {
             Some(want) if want == got => {}
             Some(want) => self.wrong.push(format!("{key}: pinned {want}, got {got}")),
             None => self
@@ -36,9 +43,8 @@ impl Pins {
 
     fn finish(self) {
         assert!(self.wrong.is_empty(), "{:#?}", self.wrong);
-        let golden: toml::Table = toml::from_str(GOLDEN).unwrap();
         assert_eq!(
-            golden.len(),
+            self.golden.len(),
             self.checked,
             "the file has keys the test does not check"
         );
@@ -79,7 +85,7 @@ fn loaded() -> (sc_app::Registry, sc_kernel::Ctx) {
 
 #[test]
 fn io_bytes_are_pinned() {
-    let mut pins = Pins::default();
+    let mut pins = Pins::new();
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     let write = |name: &str, text: &str| {
@@ -128,6 +134,7 @@ fn io_bytes_are_pinned() {
     let (reg, mut ctx) = loaded();
     let v = write("flat.v", sc_io::testdata::SKY130_FLAT_V);
     run(&reg, "io.read_verilog", &mut ctx, json!({"files": [v]})).unwrap();
+    let verilog_hash = state_hash(&ctx);
     let out = dir.path().join("flat-out.v");
     run(
         &reg,
@@ -137,14 +144,12 @@ fn io_bytes_are_pinned() {
     )
     .unwrap();
     pins.check("verilog.flat.write", &hex(&std::fs::read(&out).unwrap()));
-    let sdc = format!(
-        "{}/../sc-io/testdata/sdc/example.sdc",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    match run(&reg, "io.read_sdc", &mut ctx, json!({"files": [sdc]})) {
-        Ok(_) => pins.check("sdc.example.hash", &state_hash(&ctx)),
-        Err(d) => pins.check("sdc.example.hash", &format!("error {}", d.code().as_str())),
-    }
+    pins.check("verilog.flat.hash", &verilog_hash);
+    // The path of the file is part of the state. Tests run in the folder of the package, so this
+    // relative path is the same in every checkout.
+    let sdc = "../sc-io/testdata/sdc/example.sdc";
+    run(&reg, "io.read_sdc", &mut ctx, json!({"files": [sdc]})).unwrap();
+    pins.check("sdc.example.hash", &state_hash(&ctx));
 
     // The schemas of the types that move.
     pins.check("schema.Cmd", &schema_hash::<sc_db::constraints::Cmd>());
