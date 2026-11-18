@@ -20,6 +20,14 @@ pub const EXT0105: Code = Code::warning("EXT0105");
 pub const EXT0106: Code = Code::warning("EXT0106");
 /// A pin or I/O pin has no point and was left out of the network.
 pub const EXT0107: Code = Code::note("EXT0107");
+/// A pin touches no wire or via pad of its net on its layers.
+pub const EXT0109: Code = Code::warning("EXT0109");
+/// The shapes of a net form more than one piece.
+pub const EXT0110: Code = Code::warning("EXT0110");
+/// A wire is narrower than the narrowest table.
+pub const EXT0111: Code = Code::note("EXT0111");
+/// A power or ground net is not extracted.
+pub const EXT0112: Code = Code::note("EXT0112");
 /// Coupling capacitance is added to the capacitance to ground.
 pub const EXT0108: Code = Code::note("EXT0108");
 
@@ -74,5 +82,25 @@ pub const CODES: &[CodeInfo] = &[
         code: EXT0108,
         summary: "coupling folded into ground capacitance",
         explanation: "The extraction adds the coupling capacitance between wires to the capacitance to ground of the node, so the networks have no coupling capacitors and the total capacitance of a net counts each coupling in full. Severity: note.",
+    },
+    CodeInfo {
+        code: EXT0109,
+        summary: "pin touches no wire of its net",
+        explanation: "An instance pin or an I/O pin touches no wire and no via pad of its net on the layers of its shapes, so it is not a node of the network and its net is not joined to it. The wire may be on another layer, or end short of the pin, or the net may be unrouted. The message names the net (the first one and how many more) and the first pin. Severity: warning.",
+    },
+    CodeInfo {
+        code: EXT0110,
+        summary: "shapes of a net in more than one piece",
+        explanation: "The wires, vias and connections of a net do not touch into one piece: two groups of shapes have no shape of one layer that touches the other and no via between them. The network then has more than one tree, and the timer cannot use it as the wiring of one net. The message names the net (the first one and how many more) and the number of pieces of the first. Severity: warning.",
+    },
+    CodeInfo {
+        code: EXT0111,
+        summary: "wire narrower than the narrowest table",
+        explanation: "A wire is narrower than the narrowest table of the rules file for its metal and neighbourhood, so that table is used and the capacitance per length is the one of a wider wire. The message names the net (the first one and how many more), the metal, the neighbourhood and the width. Severity: note.",
+    },
+    CodeInfo {
+        code: EXT0112,
+        summary: "power or ground net not extracted",
+        explanation: "A net with a power or ground pin of a cell is the supply grid, which is not a signal wire: it is not extracted and has no network. Its shapes still count as neighbours of the wires of other nets. The message names the net (the first one and how many more). Severity: note.",
     },
 ];

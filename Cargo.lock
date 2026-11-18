@@ -5138,6 +5138,7 @@ dependencies = [
  "sc-api",
  "sc-core",
  "sc-db",
+ "sc-drc",
  "sc-kernel",
  "sc-rcx-rules",
 ]

@@ -7,5 +7,7 @@
 )]
 
 mod common;
+mod connect;
+mod context;
 mod diagnostics;
 mod extract;

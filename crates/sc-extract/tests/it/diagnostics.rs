@@ -6,7 +6,7 @@ fn codes(out: &Out) -> Vec<(&str, &str)> {
     out.1
         .iter()
         .map(|d| (d.code().as_str(), d.message.as_str()))
-        .filter(|c| c.0 != "EXT0108")
+        .filter(|c| c.0 != "EXT0108" && c.0 != "EXT0111")
         .collect()
 }
 

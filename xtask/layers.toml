@@ -68,6 +68,7 @@
 "sc-macro" = ["sc-floorplan", "sc-place"]
 "sc-synth" = ["sc-sat", "sc-check"]
 "sc-route" = ["sc-sat", "sc-drc"]
+"sc-extract" = ["sc-drc"]
 "sc-opt" = ["sc-synth"]
 "sc-irtext" = ["sc-db"]
 "sc-worker" = ["sc-kernel"]

@@ -9,6 +9,19 @@
 //! Units are kOhm and fF. Coupling capacitance is added to the capacitance to ground
 //! ([`COUPLING_FOLDED`]), so the networks have no coupling capacitors.
 //!
+//! Connectivity is decided on the shapes (see `network.rs`, with the pieces of `sc-drc` it
+//! reuses): a pin attaches where its shapes touch a wire or via pad of its net on the same
+//! layer, and a net whose shapes form more than one piece is reported. Power and ground nets
+//! (a net with a power or ground pin of a cell) are not extracted; their shapes stay in the
+//! neighbour index.
+//!
+//! Limits, stated so the correlation against the reference extraction can test them: wires of
+//! the same net are not neighbours of each other and do not shield (both sides of a wire use
+//! the row for no neighbour when only wires of its own net are near); via pads are not
+//! neighbours or context of other wires, and coupling through vias is not counted; a wire
+//! narrower than the narrowest table takes that table (`EXT0111`); where two wires touch
+//! without meeting on their centre lines the nearest points are joined by a resistor of 0.
+//!
 //! Nets are extracted in parallel and come back in net order, identical at any thread count.
 //! The serial parts are the grouping of segments, vias, pins and I/O pins by net (one counting
 //! sort over each table) and the fold of the diagnostics, small next to the work per net.
@@ -23,11 +36,11 @@ use std::collections::BTreeMap;
 
 use rstar::RTree;
 use sc_api::diag::Diagnostic;
-use sc_core::geom::Point;
-use sc_core::id::{LayerId, NetId, PinId, SegId, ViaId};
+use sc_core::geom::{Rect, turn_rect};
+use sc_core::id::{IoPinId, LayerId, NetId, PinId, SegId, ViaId};
 use sc_db::{Design, RcNet, Snapshot};
 use sc_kernel::{Job, csr_from_pairs, try_map, try_map_costed};
-use sc_rcx_rules::Rules;
+use sc_rcx_rules::{Context, Rules};
 
 pub use codes::CODES;
 
@@ -51,6 +64,8 @@ pub(crate) struct Tech {
     pub metals: Vec<(u8, usize)>,
     pub far_um: f64,
     pub far_dbu: i64,
+    /// The narrowest table width in um of each metal and context.
+    pub narrowest: BTreeMap<(u8, Context), f64>,
 }
 
 /// What kind of thing went wrong, for the fold of the diagnostics.
@@ -63,6 +78,10 @@ pub(crate) enum IssueKind {
     NoViaR,
     SkippedSeg,
     NoPoint,
+    PinOffWire,
+    Split,
+    Clamped,
+    Supply,
 }
 
 /// A problem found while extracting one net.
@@ -71,11 +90,22 @@ pub(crate) struct Issue {
     kind: IssueKind,
     /// What it is about (layer, context, via); empty when the kind says it all.
     what: String,
+    /// More about the first occurrence (a pin name, a count); not part of the fold key.
+    detail: String,
 }
 
 impl Issue {
     pub(crate) fn new(kind: IssueKind, what: String) -> Self {
-        Self { kind, what }
+        Self {
+            kind,
+            what,
+            detail: String::new(),
+        }
+    }
+
+    pub(crate) fn with_detail(mut self, detail: String) -> Self {
+        self.detail = detail;
+        self
     }
 }
 
@@ -107,11 +137,22 @@ fn tech_of(d: &Design, rules: &Rules, metal_of: &dyn Fn(LayerId) -> Option<u8>) 
         .filter_map(|(i, l)| Some((l.metal?, i)))
         .collect();
     metals.sort_unstable();
+    // The rows of a `RESOVER` table hold widths, not spacings.
     let far_um = rules
         .tables
         .iter()
+        .filter(|t| t.context != Context::ResOver)
         .flat_map(|t| t.rows.iter().map(|r| r.dist_um))
         .fold(0.0_f64, f64::max);
+    let mut narrowest: BTreeMap<(u8, Context), f64> = BTreeMap::new();
+    for t in rules
+        .tables
+        .iter()
+        .filter(|t| t.context != Context::ResOver)
+    {
+        let e = narrowest.entry((t.metal, t.context)).or_insert(t.width_um);
+        *e = e.min(t.width_um);
+    }
     // The window of the neighbour search, rounded up to a database unit.
     #[allow(
         clippy::cast_possible_truncation,
@@ -123,6 +164,7 @@ fn tech_of(d: &Design, rules: &Rules, metal_of: &dyn Fn(LayerId) -> Option<u8>) 
         metals,
         far_um,
         far_dbu,
+        narrowest,
     })
 }
 
@@ -250,6 +292,11 @@ pub fn extract(
     }
     let index = cap::Index { trees };
 
+    let (lib_vias, design_vias) = sc_drc::extract::via_shapes(d, libs);
+    let via_tables = network::ViaTables {
+        lib: lib_vias,
+        design: design_vias,
+    };
     let outs = try_map_costed(
         &nets,
         |n| {
@@ -260,23 +307,43 @@ pub fn extract(
             let i = net.index();
             let cost = (segs.row(i).len() + vias.row(i).len() + 1) as u64;
             job.charge(cost)?;
-            let ports: Vec<Point> = ios
-                .row(i)
-                .iter()
-                .filter_map(|&io| {
-                    let port = *d.io_pins.port.get(io);
-                    d.port_point_in(port, &[io]).ok()
-                })
-                .collect();
+            let mut issues = Vec::new();
+            if network::is_supply(d, pins.row(i)) {
+                issues.push(Issue::new(IssueKind::Supply, String::new()));
+                return Ok(NetOut { rc: None, issues });
+            }
+            let mut ports: Vec<network::PortPin> = Vec::new();
+            for &io in ios.row(i) {
+                let port = *d.io_pins.port.get(io);
+                let name = d.names.get(d.ports.name.get(port.raw()).raw()).to_string();
+                match d.port_point_in(port, &[io]) {
+                    Ok(point) => {
+                        let at = *d.io_pins.at.get(io);
+                        let rect =
+                            turn_rect(*d.io_pins.shape.get(io), *d.io_pins.orient.get(io), at)
+                                .unwrap_or(Rect { lo: at, hi: at });
+                        ports.push(network::PortPin {
+                            name,
+                            point,
+                            layer: d.io_pins.layer_of(IoPinId::new(io)),
+                            rect,
+                        });
+                    }
+                    Err(_) => issues.push(
+                        Issue::new(IssueKind::NoPoint, String::new())
+                            .with_detail(format!("I/O pin of port {name}")),
+                    ),
+                }
+            }
             let shapes = network::NetShapes {
                 design: d,
                 tech: &tech,
+                via_tables: &via_tables,
                 segs: segs.row(i),
                 vias: vias.row(i),
                 pins: pins.row(i),
                 ports: &ports,
             };
-            let mut issues = Vec::new();
             let rc = network::build(&shapes, &mut issues).map(|g| {
                 let gnd = cap::node_caps(&g, net, &tech, rules, &index, &mut issues);
                 RcNet {
@@ -287,16 +354,19 @@ pub fn extract(
                 }
             });
             issues.sort();
-            issues.dedup();
+            issues.dedup_by(|a, b| a.kind == b.kind && a.what == b.what);
             Ok(NetOut { rc, issues })
         },
     )?;
 
     let mut out = Vec::new();
-    let mut folded: BTreeMap<Issue, (usize, NetId, u32)> = BTreeMap::new();
+    let mut folded: BTreeMap<(IssueKind, String), (usize, NetId, u32, String)> = BTreeMap::new();
     for (order, (net, o)) in nets.iter().zip(outs).enumerate() {
         for issue in o.issues {
-            let e = folded.entry(issue).or_insert((order, *net, 0));
+            let e =
+                folded
+                    .entry((issue.kind, issue.what))
+                    .or_insert((order, *net, 0, issue.detail));
             e.2 += 1;
         }
         if let Some(rc) = o.rc {
@@ -305,7 +375,10 @@ pub fn extract(
     }
     let mut diags: Vec<(usize, Diagnostic)> = folded
         .into_iter()
-        .map(|(issue, (order, net, count))| (order, diagnostic(d, &issue, net, count)))
+        .map(|((kind, what), (order, net, count, detail))| {
+            let issue = Issue { kind, what, detail };
+            (order, diagnostic(d, &issue, net, count))
+        })
         .collect();
     diags.sort_by_key(|(order, _)| *order);
     let mut diags: Vec<Diagnostic> = diags.into_iter().map(|(_, x)| x).collect();
@@ -355,7 +428,29 @@ fn diagnostic(d: &Design, issue: &Issue, net: NetId, count: u32) -> Diagnostic {
         ),
         IssueKind::NoPoint => (
             codes::EXT0107,
-            format!("{who}: a pin or I/O pin has no point and is not a node"),
+            format!("{who}: {} has no point and is not a node", issue.detail),
+        ),
+        IssueKind::PinOffWire => (
+            codes::EXT0109,
+            format!(
+                "{who}: {} touches no wire or via pad of its net on its layers and is not a node",
+                issue.detail
+            ),
+        ),
+        IssueKind::Split => (
+            codes::EXT0110,
+            format!(
+                "{who}: its shapes form {}, not joined by any wire, via or pin; the network is not a tree",
+                issue.detail
+            ),
+        ),
+        IssueKind::Clamped => (
+            codes::EXT0111,
+            format!("{who}: {what}; the narrowest table is used"),
+        ),
+        IssueKind::Supply => (
+            codes::EXT0112,
+            format!("{who}: a power or ground net is not extracted"),
         ),
     };
     Diagnostic::new(code, text)

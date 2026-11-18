@@ -18,6 +18,7 @@ use sc_rcx_rules::Rules;
 pub const M1: LayerId = LayerId::new(0);
 pub const V1: LayerId = LayerId::new(1);
 pub const M2: LayerId = LayerId::new(2);
+pub const M3: LayerId = LayerId::new(4);
 
 /// The fringe and coupling of the table `Metal 1 OVER 0` of the sky130hd file, in fF/um:
 /// the row at the spacing 0.34 um and the last row, which stands for no neighbour.
@@ -37,6 +38,7 @@ pub fn metal_of(l: LayerId) -> Option<u8> {
     match l.raw() {
         0 => Some(1),
         2 => Some(2),
+        4 => Some(3),
         _ => None,
     }
 }
@@ -55,11 +57,12 @@ fn layer(name: &str, kind: LayerKind, r: Option<f64>) -> Layer {
     }
 }
 
-fn library() -> LibSet {
+/// A cell of 10 x 10 units with one pin `a` (or the given name) with one shape.
+fn master(name: &str, pin_name: &str, use_: PinUse, rect: Rect, footprint: u32) -> Master {
     let pin = MasterPin {
-        name: "a".into(),
+        name: pin_name.into(),
         direction: PinDirection::Input,
-        use_: PinUse::Signal,
+        use_,
         cap_ff: 1.0,
         rise_cap_ff: None,
         fall_cap_ff: None,
@@ -70,18 +73,12 @@ fn library() -> LibSet {
         function: None,
         three_state: None,
         thresholds: PinThresholds::default(),
-        shapes: vec![Shape {
-            layer: M1,
-            rect: Rect {
-                lo: pt(-100, -100),
-                hi: pt(100, 100),
-            },
-        }],
+        shapes: vec![Shape { layer: M1, rect }],
         pad: None,
         antenna: PinAntenna::default(),
     };
-    let master = Master {
-        name: "BUF".into(),
+    Master {
+        name: name.into(),
         class: MasterClass::Core,
         size: pt(10, 10),
         site: None,
@@ -98,10 +95,31 @@ fn library() -> LibSet {
         seq: None,
         arcs: Vec::new(),
         family: None,
-        footprint: FootprintId::new(0),
+        footprint: FootprintId::new(footprint),
         io: None,
         frame: MasterFrame::default(),
+    }
+}
+
+/// `BUF` (cell 0, the id 0): a square pin on m1. `LONG` (cell 1): a pin of 2 um by 0.2 um on m1.
+/// `TIE` (cell 2): a power pin.
+pub const LONG: LibCellId = LibCellId::new(1);
+pub const TIE: LibCellId = LibCellId::new(2);
+
+fn library() -> LibSet {
+    let square = Rect {
+        lo: pt(-100, -100),
+        hi: pt(100, 100),
     };
+    let long = Rect {
+        lo: pt(-1_000, -100),
+        hi: pt(1_000, 100),
+    };
+    let masters = vec![
+        master("BUF", "a", PinUse::Signal, square, 0),
+        master("LONG", "a", PinUse::Signal, long, 1),
+        master("TIE", "vdd", PinUse::Power, square, 2),
+    ];
     let route = RouteRules {
         vias: vec![ViaDef {
             name: "via1_lib".into(),
@@ -131,13 +149,17 @@ fn library() -> LibSet {
             layer("m1", LayerKind::Routing, Some(0.125)),
             layer("via1", LayerKind::Cut, None),
             layer("m2", LayerKind::Routing, Some(0.0625)),
+            layer("via2", LayerKind::Cut, None),
+            layer("m3", LayerKind::Routing, Some(0.03)),
         ],
         sites: Vec::new(),
-        masters: vec![master],
+        masters,
         families: Vec::new(),
-        footprints: vec![Footprint {
-            members: vec![LibCellId::new(0)],
-        }],
+        footprints: (0..3)
+            .map(|i| Footprint {
+                members: vec![LibCellId::new(i)],
+            })
+            .collect(),
     };
     LibSet::from_libraries(
         "tt",
@@ -162,6 +184,7 @@ impl World {
         let mut t = db.begin();
         t.set_libs(library()).unwrap();
         let top = t.add_module("top");
+        t.set_top(Some(top)).unwrap();
         let _ = t.commit("start");
         World { db, top }
     }
@@ -203,4 +226,56 @@ pub fn node_at(rc: &sc_db::RcNet, layer: LayerId, p: Point) -> usize {
         .iter()
         .position(|n| n.layer == Some(layer) && n.at == p)
         .unwrap()
+}
+
+/// A regular via of the library via (m1 to m2) at `at`.
+pub fn via_at(net: NetId, at: Point) -> sc_db::Via {
+    sc_db::Via {
+        net,
+        via: sc_db::ViaRef::Lib(0),
+        at,
+        orient: sc_core::geom::Orient::N,
+        kind: sc_db::RouteKind::Regular,
+        status: sc_db::RouteStatus::Routed,
+        shape: sc_db::RouteShape::None,
+    }
+}
+
+fn find(p: &mut [usize], mut i: usize) -> usize {
+    while p[i] != i {
+        p[i] = p[p[i]];
+        i = p[i];
+    }
+    i
+}
+
+/// The number of connected pieces of the nodes of a network, by its resistors.
+pub fn pieces(rc: &sc_db::RcNet) -> usize {
+    let mut parent: Vec<usize> = (0..rc.nodes.len()).collect();
+    for r in &rc.res {
+        let (a, b) = (
+            find(&mut parent, r.0 as usize),
+            find(&mut parent, r.1 as usize),
+        );
+        parent[a] = b;
+    }
+    (0..rc.nodes.len())
+        .filter(|&i| find(&mut parent, i) == i)
+        .count()
+}
+
+/// The largest spacing of the tables, as the extraction takes it (`RESOVER` rows hold widths).
+pub fn far_um(rules: &Rules) -> f64 {
+    rules
+        .tables
+        .iter()
+        .filter(|t| t.context != sc_rcx_rules::Context::ResOver)
+        .flat_map(|t| t.rows.iter().map(|r| r.dist_um))
+        .fold(0.0, f64::max)
+}
+
+/// The fringe and coupling of the side of a wire with no neighbour (the last row).
+pub fn side_c(rules: &Rules, metal: u8, ctx: sc_rcx_rules::Context, width_um: f64) -> f64 {
+    let r = rules.lookup(metal, ctx, width_um, far_um(rules)).unwrap();
+    r.fringe + r.coupling
 }

@@ -11,8 +11,10 @@
 //!
 //! The neighbours come from one R-tree per metal layer over all routed segments ([`Index`]),
 //! queried per wire with the envelope of its search window, so the work of a wire is its hits.
-//! The sweep over a wire is `O(h^2)` in its hits `h`, which stays small because a hit must
-//! lie within the largest table spacing.
+//! The sweep over a wire is `O(h log h)` in its hits `h`: spans along the wire with an active
+//! set per kind (neighbour on each side, metal above, metal below).
+
+use std::collections::BTreeMap;
 
 use rstar::{AABB, RTree, RTreeObject};
 use sc_core::geom::{Dbu, Rect};
@@ -60,13 +62,6 @@ pub(crate) fn shapes_of(d: &Design, by_layer: &SegsByLayer, slot: usize) -> Vec<
             })
         })
         .collect()
-}
-
-/// A hit on a layer: the overlap along the wire and the spacing across.
-struct Hit {
-    a0: Dbu,
-    a1: Dbu,
-    spacing: i64,
 }
 
 fn side_of(horiz: bool, r: Rect) -> ((Dbu, Dbu), (Dbu, Dbu)) {
@@ -174,6 +169,17 @@ pub(crate) fn node_caps(
                     ),
                 ));
             }
+            if let Some(&nw) = tech.narrowest.get(&(metal, ctx))
+                && width_um < nw
+            {
+                issues.push(Issue::new(
+                    IssueKind::Clamped,
+                    format!(
+                        "metal {metal}, {}: a wire of {width_um} um is narrower than the narrowest table ({nw} um)",
+                        context_text(ctx)
+                    ),
+                ));
+            }
             let per_um = |spacing: Option<i64>| -> f64 {
                 #[allow(clippy::cast_precision_loss, reason = "a spacing is far below 2^53")]
                 let d_um = spacing.map_or(far_um, |s| (s as f64 / 1000.0).min(far_um));
@@ -204,7 +210,63 @@ struct Cut {
     high: Option<i64>,
 }
 
+/// A sweep along a wire over spans with a key: the smallest key among the spans that cover the
+/// position, for positions that only grow. `O(h log h)` for `h` spans.
+struct Sweep<K: Ord + Copy> {
+    items: Vec<(Dbu, Dbu, K)>,
+    starts: Vec<usize>,
+    ends: Vec<usize>,
+    next_start: usize,
+    next_end: usize,
+    active: BTreeMap<K, u32>,
+}
+
+impl<K: Ord + Copy> Sweep<K> {
+    fn new(items: Vec<(Dbu, Dbu, K)>) -> Self {
+        let mut starts: Vec<usize> = (0..items.len()).collect();
+        starts.sort_by_key(|&i| items[i].0);
+        let mut ends = starts.clone();
+        ends.sort_by_key(|&i| items[i].1);
+        Self {
+            items,
+            starts,
+            ends,
+            next_start: 0,
+            next_end: 0,
+            active: BTreeMap::new(),
+        }
+    }
+
+    /// The smallest key of the spans that cover `t..` up to the next cut: the spans that start
+    /// at or before `t` and end after it.
+    fn at(&mut self, t: Dbu) -> Option<K> {
+        while let Some(&i) = self.starts.get(self.next_start)
+            && self.items[i].0 <= t
+        {
+            *self.active.entry(self.items[i].2).or_insert(0) += 1;
+            self.next_start += 1;
+        }
+        while let Some(&i) = self.ends.get(self.next_end)
+            && self.items[i].1 <= t
+        {
+            let k = self.items[i].2;
+            if let Some(c) = self.active.get_mut(&k) {
+                *c -= 1;
+                if *c == 0 {
+                    self.active.remove(&k);
+                }
+            }
+            self.next_end += 1;
+        }
+        self.active.keys().next().copied()
+    }
+}
+
 /// The cuts of `wire`, also cut at `extra` coordinates (the nodes), covering `lo..hi` in order.
+///
+/// The neighbours and the shapes above and below are spans along the wire; one sweep over the
+/// cut coordinates with an active set per kind finds, for each cut, the nearest neighbour on
+/// each side and the nearest metal above and below, in `O(h log h)` for `h` hits.
 fn cut_wire(
     wire: &Wire,
     net: NetId,
@@ -223,9 +285,9 @@ fn cut_wire(
     let along = (i64::from(wire.lo), i64::from(wire.hi));
     let far = tech.far_dbu;
 
-    // Neighbours on the same layer: other nets, wholly on one side.
-    let mut low: Vec<Hit> = Vec::new();
-    let mut high: Vec<Hit> = Vec::new();
+    // Neighbours on the same layer: other nets, wholly on one side, within the largest spacing.
+    let mut low: Vec<(Dbu, Dbu, i64)> = Vec::new();
+    let mut high: Vec<(Dbu, Dbu, i64)> = Vec::new();
     if let Some(Some(tree)) = index.trees.get(wire.layer.index()) {
         let q = window(horiz, along, (across.0 - far, across.1 + far));
         for s in tree.locate_in_envelope_intersecting(q) {
@@ -238,79 +300,64 @@ fn cut_wire(
                 continue;
             }
             if i64::from(c1) <= across.0 {
-                low.push(Hit {
-                    a0,
-                    a1,
-                    spacing: across.0 - i64::from(c1),
-                });
+                let spacing = across.0 - i64::from(c1);
+                if spacing < far {
+                    low.push((a0, a1, spacing));
+                }
             } else if i64::from(c0) >= across.1 {
-                high.push(Hit {
-                    a0,
-                    a1,
-                    spacing: i64::from(c0) - across.1,
-                });
+                let spacing = i64::from(c0) - across.1;
+                if spacing < far {
+                    high.push((a0, a1, spacing));
+                }
             }
         }
     }
-    // Metal below and above: the shapes that overlap the wire, nearest layer first.
-    let covers = |slot: usize| -> Vec<(Dbu, Dbu)> {
+    // Metal below and above: the shapes that overlap the wire. The key of a span below is the
+    // metal turned round, so the smallest key is the nearest layer in both lists.
+    let mut below: Vec<(Dbu, Dbu, u8)> = Vec::new();
+    let mut above: Vec<(Dbu, Dbu, u8)> = Vec::new();
+    let covers = |slot: usize, key: u8, list: &mut Vec<(Dbu, Dbu, u8)>| {
         let Some(Some(tree)) = index.trees.get(slot) else {
-            return Vec::new();
+            return;
         };
-        let q = window(horiz, along, across);
-        let mut v = Vec::new();
-        for s in tree.locate_in_envelope_intersecting(q) {
+        for s in tree.locate_in_envelope_intersecting(window(horiz, along, across)) {
             let ((s0, s1), (c0, c1)) = side_of(horiz, s.rect);
             let (a0, a1) = (s0.max(wire.lo), s1.min(wire.hi));
             if a0 < a1 && i64::from(c0) < across.1 && i64::from(c1) > across.0 {
-                v.push((a0, a1));
+                list.push((a0, a1, key));
             }
         }
-        v
     };
-    let mut below: Vec<(u8, Vec<(Dbu, Dbu)>)> = Vec::new();
-    let mut above: Vec<(u8, Vec<(Dbu, Dbu)>)> = Vec::new();
-    for &(m, slot) in tech.metals.iter().rev().filter(|(m, _)| *m < metal) {
-        below.push((m, covers(slot)));
+    for &(m, slot) in tech.metals.iter().filter(|(m, _)| *m < metal) {
+        covers(slot, u8::MAX - m, &mut below);
     }
     for &(m, slot) in tech.metals.iter().filter(|(m, _)| *m > metal) {
-        above.push((m, covers(slot)));
+        covers(slot, m, &mut above);
     }
 
     let mut cuts_at: Vec<Dbu> = vec![wire.lo, wire.hi];
     cuts_at.extend(extra);
-    for h in low.iter().chain(&high) {
-        cuts_at.extend([h.a0, h.a1]);
+    for &(a0, a1, _) in low.iter().chain(&high) {
+        cuts_at.extend([a0, a1]);
     }
-    for (_, c) in below.iter().chain(&above) {
-        for &(a0, a1) in c {
-            cuts_at.extend([a0, a1]);
-        }
+    for &(a0, a1, _) in below.iter().chain(&above) {
+        cuts_at.extend([a0, a1]);
     }
     cuts_at.retain(|&c| c >= wire.lo && c <= wire.hi);
     cuts_at.sort_unstable();
     cuts_at.dedup();
 
-    let nearest = |hits: &[Hit], t0: Dbu, t1: Dbu| -> Option<i64> {
-        hits.iter()
-            .filter(|h| h.a0 <= t0 && t1 <= h.a1 && h.spacing < far)
-            .map(|h| h.spacing)
-            .min()
-    };
-    let covered = |list: &[(u8, Vec<(Dbu, Dbu)>)], t0: Dbu, t1: Dbu| -> Option<u8> {
-        list.iter()
-            .find(|(_, c)| c.iter().any(|&(a0, a1)| a0 <= t0 && t1 <= a1))
-            .map(|(m, _)| *m)
-    };
+    let (mut low, mut high) = (Sweep::new(low), Sweep::new(high));
+    let (mut below, mut above) = (Sweep::new(below), Sweep::new(above));
     cuts_at
         .windows(2)
         .map(|w| Cut {
             t0: w[0],
             t1: w[1],
-            below: covered(&below, w[0], w[1]).unwrap_or(0),
-            above: covered(&above, w[0], w[1]),
-            low: nearest(&low, w[0], w[1]),
-            high: nearest(&high, w[0], w[1]),
+            below: below.at(w[0]).map_or(0, |k| u8::MAX - k),
+            above: above.at(w[0]),
+            low: low.at(w[0]),
+            high: high.at(w[0]),
         })
         .collect()
 }

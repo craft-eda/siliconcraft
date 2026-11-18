@@ -105,7 +105,9 @@ fn dangling_stub_is_an_internal_node() {
     });
     let out = run(&w, &rules(), &metal_of);
     assert!(
-        out.1.iter().all(|d| d.code().as_str() == "EXT0108"),
+        out.1
+            .iter()
+            .all(|d| ["EXT0108", "EXT0111"].contains(&d.code().as_str())),
         "{:?}",
         out.1
     );
