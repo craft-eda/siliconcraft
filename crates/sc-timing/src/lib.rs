@@ -40,6 +40,9 @@ pub mod path;
 pub mod prop;
 pub mod ready;
 pub mod report;
+pub mod scenario;
+#[cfg(test)]
+mod scenario_tests;
 pub mod skew;
 pub mod source;
 pub mod stage;

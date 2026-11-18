@@ -24,7 +24,7 @@ use sc_api::diag::Diagnostic;
 use sc_kernel::{map_range, sort_by_key};
 
 use crate::path::TNS_SCALE;
-use crate::timer::{Timer, check_scenario, invariant};
+use crate::timer::{Timer, invariant};
 use crate::types::{El, Scenario};
 
 /// The total order of the bits of a slack: ascending slack (a slack is never `-0.0`: it is normalised with `+ 0.0`).
@@ -256,11 +256,42 @@ impl Timer {
     /// # Errors
     /// As [`Timer::slack`]; `TIM0001` when a slack or the sum does not fit the fixed point.
     pub fn wns_tns(&mut self, sc: Scenario, el: El) -> Result<(Option<f64>, f64), Diagnostic> {
-        check_scenario(sc)?;
-        self.ensure()?;
-        self.flush_figures()?;
-        let s = &self.figures.sides[el.idx()];
-        Ok((s.wns(), TNS_SCALE.to_f64(s.tns)))
+        if sc == Scenario::WORST {
+            return self.wns_tns_full(sc, el);
+        }
+        let s = self.one_scenario(sc)?;
+        self.with_scenario(s, |t| {
+            t.ensure()?;
+            t.flush_figures()?;
+            let s = &t.figures.sides[el.idx()];
+            Ok((s.wns(), TNS_SCALE.to_f64(s.tns)))
+        })
+    }
+
+    /// The slack of every endpoint for `el` that a scenario of `sc` gives, in endpoint order:
+    /// the endpoint's own for one scenario, the minimum over the scenarios of the side for
+    /// [`Scenario::WORST`]. `None` for an endpoint with no slack in any of them.
+    fn scan_of(&mut self, sc: Scenario, el: El) -> Result<Vec<Option<f64>>, Diagnostic> {
+        let list = self.scenario_list(sc, Some(el))?;
+        let mut best: Vec<Option<f64>> = Vec::new();
+        for s in list {
+            let scan = self.with_scenario(s, |t| {
+                t.ensure()?;
+                Ok(t.figure_scan(el))
+            })?;
+            if best.is_empty() {
+                best = scan;
+                continue;
+            }
+            for (b, x) in best.iter_mut().zip(scan) {
+                *b = match (*b, x) {
+                    (Some(a), Some(c)) => Some(a.min(c)),
+                    (a, None) => a,
+                    (None, c) => c,
+                };
+            }
+        }
+        Ok(best)
     }
 
     /// The endpoints with a negative slack for `el` and their slack, worst first, ties by
@@ -274,10 +305,15 @@ impl Timer {
         sc: Scenario,
         el: El,
     ) -> Result<Vec<(usize, f64)>, Diagnostic> {
-        check_scenario(sc)?;
-        self.ensure()?;
-        self.flush_figures()?;
-        Ok(self.figures.sides[el.idx()].violating())
+        if sc == Scenario::WORST {
+            return self.violating_endpoints_full(sc, el);
+        }
+        let s = self.one_scenario(sc)?;
+        self.with_scenario(s, |t| {
+            t.ensure()?;
+            t.flush_figures()?;
+            Ok(t.figures.sides[el.idx()].violating())
+        })
     }
 
     /// [`Timer::wns_tns`] by a full read of every endpoint, in parallel, summed in endpoint
@@ -286,10 +322,8 @@ impl Timer {
     /// # Errors
     /// As [`Timer::wns_tns`].
     pub fn wns_tns_full(&mut self, sc: Scenario, el: El) -> Result<(Option<f64>, f64), Diagnostic> {
-        check_scenario(sc)?;
-        self.ensure()?;
         let mut acc = crate::path::Acc::new(TNS_SCALE);
-        for s in self.figure_scan(el).into_iter().flatten() {
+        for s in self.scan_of(sc, el)?.into_iter().flatten() {
             acc.add(s)?;
         }
         Ok(((acc.wns.is_finite()).then_some(acc.wns), acc.tns_ps()))
@@ -304,10 +338,8 @@ impl Timer {
         sc: Scenario,
         el: El,
     ) -> Result<Vec<(usize, f64)>, Diagnostic> {
-        check_scenario(sc)?;
-        self.ensure()?;
         let mut out: Vec<(usize, f64)> = self
-            .figure_scan(el)
+            .scan_of(sc, el)?
             .into_iter()
             .enumerate()
             .filter_map(|(i, s)| s.filter(|&x| x < 0.0).map(|x| (i, x)))

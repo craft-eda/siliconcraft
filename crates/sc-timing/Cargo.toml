@@ -38,6 +38,11 @@ path = "tests/timer_build_peak.rs"
 
 # Own process: global allocation accounting.
 [[test]]
+name = "scenario_memory"
+path = "tests/scenario_memory.rs"
+
+# Own process: global allocation accounting.
+[[test]]
 name = "graph_index_admission"
 path = "tests/graph_index_admission.rs"
 

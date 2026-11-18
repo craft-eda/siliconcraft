@@ -48,6 +48,7 @@ use crate::prop::wire::{
     rows_without_wire,
 };
 use crate::prop::{Arr, Env, NetHop, NetLoad, VInfo, hop_of};
+use crate::scenario::{Lane, Lanes, Views};
 use crate::source::netlist::NetlistSource;
 use crate::source::{CellModel, ObjRef, PinKind, QueryKind, SrcPin, TimingSource};
 use crate::types::{ArcId, El, Rf, Scenario, TagId, VertexId};
@@ -96,9 +97,22 @@ pub(crate) enum ClockTimesState {
 }
 
 /// A timer for one design and one set of constraints.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent flags of the state"
+)]
 pub struct Timer {
     pub(crate) src: Box<dyn TimingSource>,
-    pub(crate) lib: PackedLib,
+    /// The packed library of the corner of scenario 0 (in the numbering of corner 0).
+    pub(crate) lib: std::sync::Arc<PackedLib>,
+    /// The scenarios, in declaration order.
+    pub(crate) scenarios: Vec<sc_db::ScenarioDef>,
+    /// The values of the scenarios 1 and up, parked (`scenario`).
+    pub(crate) lanes: Lanes,
+    /// The loads and arrays in place are of an older graph (`scenario`).
+    pub(crate) lane_rebuild: bool,
+    /// A scenario other than 0 is in place (`scenario`).
+    pub(crate) lane_in: bool,
     pub(crate) graph: Graph,
     pub(crate) res: Resolved,
     /// The lookups of the resolution of `res` and the objects they returned. Memory: see
@@ -228,17 +242,6 @@ pub struct Timer {
 
 pub(crate) fn invariant(msg: impl Into<String>) -> Diagnostic {
     Diagnostic::new(INVARIANT, msg)
-}
-
-pub(crate) fn check_scenario(sc: Scenario) -> Result<(), Diagnostic> {
-    if sc == Scenario(0) {
-        Ok(())
-    } else {
-        Err(invariant(format!(
-            "scenario {} does not exist; the timer has scenario 0 only",
-            sc.0
-        )))
-    }
 }
 
 /// The estimated masters (abstract cell views) the design instantiates, with the number of
@@ -448,11 +451,13 @@ impl Timer {
             .libs
             .clone()
             .ok_or_else(|| Diagnostic::new(NO_LIBRARY, "the design has no library set"))?;
+        let (views, cons) = Views::of_design(&snap.design)?;
         let (t, mut notes) = Timer::build(
             Box::new(src),
             Wires { placement, para },
             &libs,
-            &snap.design.constraints,
+            &cons,
+            &views,
             &Config {
                 knobs: knobs.clone(),
                 wire: wire.clone(),
@@ -519,6 +524,7 @@ impl Timer {
             Wires { placement, para },
             libs,
             cons,
+            &Views::single(libs),
             &Config {
                 knobs: knobs.clone(),
                 wire: wire.clone(),
@@ -542,13 +548,46 @@ impl Timer {
         wires: Wires<'_>,
         libs: &LibSet,
         cons: &sc_db::constraints::Constraints,
+        views: &Views,
         cfg: &Config,
         job: &Job,
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
         let (knobs, wire) = (&cfg.knobs, &cfg.wire);
         let mode = DelayMode::from_knob(&knobs.delay_calc)
             .ok_or_else(|| invariant(format!("unknown delay mode `{}`", knobs.delay_calc)))?;
-        let (mut lib, mut diags) = PackedLib::build_with_job(libs, job)?;
+        // The library of the corner of scenario 0 is the one the graph is built from; the
+        // other corners are packed in its numbering of cells, pins and arcs.
+        let corner0 = views.corner_of(&views.scenarios[0]);
+        let used: Vec<usize> = {
+            let mut u: Vec<usize> = views.scenarios.iter().map(|s| views.corner_of(s)).collect();
+            u.sort_unstable();
+            u.dedup();
+            u
+        };
+        if used.iter().any(|&c| c != 0) {
+            let option = if knobs.wire == "steiner" {
+                Some("timing.wire = steiner")
+            } else if cfg.buffered.is_some() {
+                Some("the buffered-net model")
+            } else if mode == DelayMode::Gain {
+                Some("the gain delay calculation")
+            } else {
+                None
+            };
+            if let Some(option) = option {
+                return Err(Diagnostic::new(
+                    crate::codes::CORNER_OPTION,
+                    format!(
+                        "{option} does not work with a scenario in a corner other than the first yet"
+                    ),
+                ));
+            }
+        }
+        let (mut lib, mut diags) = if corner0 == 0 {
+            PackedLib::build_with_job(libs, job)?
+        } else {
+            PackedLib::build_corner(libs, &views.corners[corner0], job)?
+        };
         if matches!(mode, DelayMode::Estimate | DelayMode::Gain) {
             diags.extend(lib.estimate_fallback_note());
         }
@@ -557,6 +596,7 @@ impl Timer {
             diags.extend(note);
             lib.gain = Some(gain_model(libs, &lib, knobs.gain_target, buffer));
         }
+        let lib = std::sync::Arc::new(lib);
         let input = src.input(&lib, job)?;
         let (mut graph, gd) = Graph::build_with(
             &input,
@@ -601,6 +641,34 @@ impl Timer {
             }
         });
         let kinds: Vec<PinKind> = sc_kernel::map_range(nv, |v| info[v].kind);
+        // A cell that a corner of a scenario lacks cannot be timed there.
+        for &c in used.iter().filter(|&&c| c != 0) {
+            let corner = &views.corners[c];
+            let lacking = sc_kernel::compact(nv, |v| {
+                info[v].cell.is_some_and(|id| {
+                    corner
+                        .map
+                        .get(id.raw() as usize)
+                        .is_none_or(Option::is_none)
+                })
+            });
+            if let Some(&v) = lacking.first() {
+                let pin = src.names().pin(graph.vertex_src[v as usize]);
+                let inst = pin.rsplit_once('/').map_or(pin.as_str(), |(i, _)| i);
+                let cell = info[v as usize]
+                    .cell
+                    .map_or_else(String::new, |id| libs.master(id).name.clone());
+                return Err(Diagnostic::new(
+                    crate::codes::CELL_NOT_IN_CORNER,
+                    format!(
+                        "instance {inst} is of the cell {cell}, which the corner {} lacks \
+                         ({} instances are of such cells)",
+                        corner.name,
+                        lacking.len()
+                    ),
+                ));
+            }
+        }
         // Constants: case analysis, then the values through the logic. Before the resolution,
         // which reads the disabled arcs.
         let case =
@@ -847,9 +915,38 @@ impl Timer {
         }
 
         let values = Values::new(&graph);
+        // The scenarios after the first: the library of their corner (one per corner) and the
+        // loads it gives. Everything else of them is values, made by the first update.
+        let mut packs: Vec<(usize, std::sync::Arc<PackedLib>)> = vec![(corner0, lib.clone())];
+        let mut parked: Vec<Option<Lane>> = Vec::new();
+        for s in views.scenarios.iter().skip(1) {
+            let c = views.corner_of(s);
+            let lib_k = if let Some(p) = packs.iter().find(|p| p.0 == c) {
+                p.1.clone()
+            } else {
+                let (p, _) = if c == 0 {
+                    PackedLib::build_with_job(libs, job)?
+                } else {
+                    PackedLib::build_corner(libs, &views.corners[c], job)?
+                };
+                let a = std::sync::Arc::new(p);
+                packs.push((c, a.clone()));
+                a
+            };
+            let loads_k = if std::sync::Arc::ptr_eq(&lib_k, &lib) {
+                loads.clone()
+            } else {
+                sc_kernel::map_range(nn, |n| net_load(&graph, &lib_k, &res, &info, n))
+            };
+            parked.push(Some(Lane::new(lib_k, loads_k, &graph)));
+        }
         let timer = Timer {
             src,
             lib,
+            scenarios: views.scenarios.clone(),
+            lanes: Lanes(parked),
+            lane_rebuild: false,
+            lane_in: false,
             graph,
             res,
             qlog,
@@ -1770,17 +1867,30 @@ impl Timer {
     /// The slack of vertex `v` for analysis kind `el` by edge: setup for late, hold for early.
     /// An edge with no constrained path has `INFINITY`; `None` when no edge has.
     ///
+    /// With [`Scenario::WORST`]: the minimum over the scenarios whose checks include the side
+    /// (setup scenarios for late, hold scenarios for early).
+    ///
     /// # Errors
-    /// `TIM0001` for a scenario other than 0; the errors of [`Timer::update_full`].
+    /// `TIM0001` for a scenario the timer does not have; the errors of [`Timer::update_full`].
     pub fn slack(
         &mut self,
         v: VertexId,
         sc: Scenario,
         el: El,
     ) -> Result<Option<[f64; 2]>, Diagnostic> {
-        check_scenario(sc)?;
-        self.backward_to(v)?;
-        Ok(self.slack_of(v, el))
+        let mut best: Option<[f64; 2]> = None;
+        for s in self.scenario_list(sc, Some(el))? {
+            let r = self.with_scenario(s, |t| {
+                t.backward_to(v)?;
+                Ok(t.slack_of(v, el))
+            })?;
+            best = match (best, r) {
+                (Some(a), Some(b)) => Some([a[0].min(b[0]), a[1].min(b[1])]),
+                (a, None) => a,
+                (None, b) => b,
+            };
+        }
+        Ok(best)
     }
 
     fn per_tag(&self, v: VertexId, array: &[f64]) -> PerTag {
@@ -1799,15 +1909,20 @@ impl Timer {
 
     /// The arrival times at `v` per tag, `[el][rf]`; NaN where there is none.
     ///
+    /// The values of the scenario `sc`; [`Scenario::WORST`] is refused (a time has no minimum
+    /// over scenarios).
+    ///
     /// # Errors
     /// As [`Timer::slack`].
     pub fn arrival(&mut self, v: VertexId, sc: Scenario) -> Result<PerTag, Diagnostic> {
-        check_scenario(sc)?;
-        self.forward_to(v)?;
-        if self.clk.is_ideal(v) {
-            return Ok(self.clock_pin_arrival(v));
-        }
-        Ok(self.per_tag(v, &self.vals.arrival))
+        let s = self.one_scenario(sc)?;
+        self.with_scenario(s, |t| {
+            t.forward_to(v)?;
+            if t.clk.is_ideal(v) {
+                return Ok(t.clock_pin_arrival(v));
+            }
+            Ok(t.per_tag(v, &t.vals.arrival))
+        })
     }
 
     /// The ideal arrival of the clocks at a pin of the clock network: edge time plus latency, per launch tag
@@ -1839,9 +1954,11 @@ impl Timer {
     /// # Errors
     /// As [`Timer::slack`].
     pub fn required(&mut self, v: VertexId, sc: Scenario) -> Result<PerTag, Diagnostic> {
-        check_scenario(sc)?;
-        self.backward_to(v)?;
-        Ok(self.per_tag(v, &self.vals.required))
+        let s = self.one_scenario(sc)?;
+        self.with_scenario(s, |t| {
+            t.backward_to(v)?;
+            Ok(t.per_tag(v, &t.vals.required))
+        })
     }
 
     /// The slew at `v`, `[el][rf]`; NaN where there is none.
@@ -1849,15 +1966,17 @@ impl Timer {
     /// # Errors
     /// As [`Timer::slack`].
     pub fn slew(&mut self, v: VertexId, sc: Scenario) -> Result<[[f64; 2]; 2], Diagnostic> {
-        check_scenario(sc)?;
-        self.forward_to(v)?;
-        let mut s = [[f64::NAN; 2]; 2];
-        for el in El::ALL {
-            for rf in Rf::ALL {
-                s[el.idx()][rf.idx()] = self.vals.slew[Values::slew_ix(v.0 as usize, el, rf)];
+        let sn = self.one_scenario(sc)?;
+        self.with_scenario(sn, |t| {
+            t.forward_to(v)?;
+            let mut s = [[f64::NAN; 2]; 2];
+            for el in El::ALL {
+                for rf in Rf::ALL {
+                    s[el.idx()][rf.idx()] = t.vals.slew[Values::slew_ix(v.0 as usize, el, rf)];
+                }
             }
-        }
-        Ok(s)
+            Ok(s)
+        })
     }
 
     /// The stored slews of `v`, for parallel readers: per early/late and rise/fall, as

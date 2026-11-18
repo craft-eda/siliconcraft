@@ -320,6 +320,8 @@ impl Timer {
             _ => Plan::Rebuild(Rebuild::NoLog),
         };
         self.bound = None;
+        // The values of the scenarios after the first are of the graph before this sync.
+        self.invalidate_lanes();
         let why = match plan {
             Plan::Rebuild(why) => Some(why),
             Plan::Local(local) => {
@@ -1113,11 +1115,13 @@ impl Timer {
         let libs = snap.design.libs.clone().ok_or_else(|| {
             Diagnostic::new(crate::codes::NO_LIBRARY, "the design has no library set")
         })?;
+        let (views, cons) = crate::scenario::Views::of_design(&snap.design)?;
         let (t, _) = Timer::build(
             Box::new(src),
             Wires { placement, para },
             &libs,
-            &snap.design.constraints,
+            &cons,
+            &views,
             &self.config(),
             job,
         )?;
@@ -1437,8 +1441,9 @@ impl Timer {
                 format!("{what} of the resolved constraints differs from a global resolution"),
             )
         };
+        let (_, cons) = crate::scenario::Views::of_design(&snap.design)?;
         let (mut r, _) = match crate::cons::resolve(
-            &snap.design.constraints,
+            &cons,
             self.src.objects(),
             &self.graph,
             &self.lib,

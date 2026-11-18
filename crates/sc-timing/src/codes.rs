@@ -357,6 +357,17 @@ pub const QUERY_PINS_LIMIT: Code = Code::error("TIM0728");
 /// The clock of the pins asked for is ideal there.
 pub const QUERY_IDEAL_CLOCK: Code = Code::note("TIM0729");
 
+/// An instance is of a cell that a corner of a scenario lacks.
+pub const CELL_NOT_IN_CORNER: Code = Code::error("TIM0801");
+/// No scenario is declared and the modes of the constraints do not include `default`.
+pub const IMPLICIT_SCENARIO_MODE: Code = Code::error("TIM0802");
+/// The scenarios are in more than one mode.
+pub const SCENARIO_MODES: Code = Code::error("TIM0803");
+/// A cell has its pins or arcs in another order in a corner.
+pub const CORNER_LAYOUT: Code = Code::error("TIM0804");
+/// A timing option does not work with more than one corner.
+pub const CORNER_OPTION: Code = Code::error("TIM0805");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -1781,6 +1792,31 @@ pub const CODES: &[CodeInfo] = &[
                       (`timing.clocks = propagated`, or `set_propagated_clock`). Severity: \
                       note.",
     },
+    CodeInfo {
+        code: CELL_NOT_IN_CORNER,
+        summary: "an instance is of a cell that a corner lacks",
+        explanation: "A scenario times a corner whose libraries do not have a cell that an instance of the design is of, or have it only with other pins or arcs, so the cell is not usable in that corner. The timer is not built. The message names the instance, the cell and the corner. Add the cell to the corner, or use another cell. Severity: error.",
+    },
+    CodeInfo {
+        code: IMPLICIT_SCENARIO_MODE,
+        summary: "no scenario is declared and the constraints have no default mode",
+        explanation: "No scenario is declared, so the timer times one scenario in the mode `default`, but the constraint files are in other modes only. The timer is not built. The message names the modes. Declare the scenarios, or read one constraint file without a mode. Severity: error.",
+    },
+    CodeInfo {
+        code: SCENARIO_MODES,
+        summary: "scenarios in more than one mode",
+        explanation: "The scenarios of the design are in more than one mode. One timer times the scenarios of one mode and any number of corners; case analysis and the constants it gives belong to a mode and the graph is shared. The timer is not built. The message names the scenarios and their modes. Severity: error.",
+    },
+    CodeInfo {
+        code: CORNER_LAYOUT,
+        summary: "a cell has its pins or arcs in another order in a corner",
+        explanation: "A cell of a corner has the same pins or the same arcs as in corner 0, but in another order. The timer numbers pins and arcs by corner 0 and packs the other corners the same way, so it needs the same order. The message names the corner, the cell and whether pins or arcs differ. Severity: error.",
+    },
+    CodeInfo {
+        code: CORNER_OPTION,
+        summary: "a timing option does not work with more than one corner",
+        explanation: "The wire model (`timing.wire = steiner`), the buffered-net model or the gain delay calculation was asked for while the scenarios time more than one corner. Their data is made from one library and is not made for each corner. The timer is not built. The message names the option. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -1831,7 +1867,7 @@ mod tests {
                 "TIM0706", "TIM0707", "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712",
                 "TIM0713", "TIM0714", "TIM0715", "TIM0716", "TIM0718", "TIM0719", "TIM0720",
                 "TIM0721", "TIM0722", "TIM0723", "TIM0724", "TIM0725", "TIM0726", "TIM0727",
-                "TIM0728", "TIM0729"
+                "TIM0728", "TIM0729", "TIM0801", "TIM0802", "TIM0803", "TIM0804", "TIM0805"
             ]
         );
     }

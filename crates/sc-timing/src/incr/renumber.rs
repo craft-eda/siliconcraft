@@ -132,6 +132,7 @@ impl Timer {
             )));
         }
         job.charge((slots + self.graph.arcs.len() + self.graph.nets.driver.len()) as u64)?;
+        self.invalidate_lanes();
         let r = self
             .graph
             .renumber(self.knobs.level_spare)

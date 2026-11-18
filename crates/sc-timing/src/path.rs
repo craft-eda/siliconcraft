@@ -54,7 +54,7 @@ use crate::prop::fwd::port_start;
 use crate::prop::out_edges;
 use crate::prop::tags::{Origin, Tag};
 use crate::timer::PathPoints;
-use crate::timer::{LISTED, Timer, check_scenario, invariant};
+use crate::timer::{LISTED, Timer, invariant};
 use crate::types::{ArcId, ClockId, El, Rf, Scenario, TagId, VertexId};
 
 /// The scale of the fixed-point sums of slacks: 20 fractional bits of a picosecond (about
@@ -479,12 +479,31 @@ impl Timer {
         sc: Scenario,
         el: El,
     ) -> Result<Vec<(usize, f64)>, Diagnostic> {
-        check_scenario(sc)?;
-        self.ensure()?;
-        Ok((0..self.endpoints.len())
-            .filter(|&i| self.constrained[i])
-            .filter_map(|i| self.worst(i, el).map(|c| (i, c.slack + 0.0)))
-            .collect())
+        let mut best: BTreeMap<usize, f64> = BTreeMap::new();
+        let list = self.scenario_list(sc, Some(el))?;
+        let many = list.len() > 1;
+        let mut one = Vec::new();
+        for s in list {
+            let got: Vec<(usize, f64)> = self.with_scenario(s, |t| {
+                t.ensure()?;
+                Ok((0..t.endpoints.len())
+                    .filter(|&i| t.constrained[i])
+                    .filter_map(|i| t.worst(i, el).map(|c| (i, c.slack + 0.0)))
+                    .collect())
+            })?;
+            if many {
+                for (i, x) in got {
+                    let e = best.entry(i).or_insert(x);
+                    *e = e.min(x);
+                }
+            } else {
+                one = got;
+            }
+        }
+        if many {
+            return Ok(best.into_iter().collect());
+        }
+        Ok(one)
     }
 
     /// The slack of every vertex for `el`, indexed by vertex ID: the minimum over its tags and
@@ -498,21 +517,36 @@ impl Timer {
     /// # Errors
     /// As [`Timer::slack`].
     pub fn pin_slack_all(&mut self, sc: Scenario, el: El) -> Result<Vec<f64>, Diagnostic> {
-        check_scenario(sc)?;
-        self.ensure()?;
-        Ok((0..self.graph.vertices())
-            .map(|v| {
-                let mut best = f64::INFINITY;
-                for slot in self.slots(VertexId(u32::try_from(v).unwrap_or(u32::MAX))) {
-                    for rf in Rf::ALL {
-                        if let Some(s) = self.slot_slack(slot, el, rf) {
-                            best = best.min(s + 0.0);
+        let mut out: Vec<f64> = Vec::new();
+        for s in self.scenario_list(sc, Some(el))? {
+            let got: Vec<f64> = self.with_scenario(s, |t| {
+                t.ensure()?;
+                Ok((0..t.graph.vertices())
+                    .map(|v| {
+                        let mut best = f64::INFINITY;
+                        for slot in t.slots(VertexId(u32::try_from(v).unwrap_or(u32::MAX))) {
+                            for rf in Rf::ALL {
+                                if let Some(s) = t.slot_slack(slot, el, rf) {
+                                    best = best.min(s + 0.0);
+                                }
+                            }
                         }
-                    }
+                        best
+                    })
+                    .collect())
+            })?;
+            if out.is_empty() {
+                out = got;
+            } else {
+                for (o, x) in out.iter_mut().zip(got) {
+                    *o = o.min(x);
                 }
-                best
-            })
-            .collect())
+            }
+        }
+        if out.is_empty() {
+            out = vec![f64::INFINITY; self.graph.vertices()];
+        }
+        Ok(out)
     }
 
     /// The vertices reached from `v` along the fan-in arcs (`backward`) or the fan-out arcs,
@@ -1673,42 +1707,31 @@ impl Timer {
     /// `TIM0001` for a slack that the fixed-point sum cannot hold or an endpoint with a slack
     /// and no check.
     pub fn summary(&mut self, sc: Scenario) -> Result<Vec<SummaryRow>, Diagnostic> {
-        check_scenario(sc)?;
-        self.ensure()?;
+        let all = self.scenario_list(sc, None)?;
         let mut acc: BTreeMap<(PathGroup, Check, PathClass), Acc> = BTreeMap::new();
         for check in [Check::Setup, Check::Hold] {
             let el = check.el();
+            // The scenarios of this side: for one scenario that one, for the worst the ones
+            // whose checks include the side.
+            let list = if sc == Scenario::WORST {
+                self.scenario_list(sc, Some(el))?
+            } else {
+                all.clone()
+            };
+            self.ensure_scenarios(&list)?;
             for ei in 0..self.endpoints.len() {
                 if !self.constrained[ei] {
                     continue;
                 }
-                let ep = &self.endpoints[ei];
-                // The worst slack of this endpoint in each row it belongs to.
+                // The worst slack of this endpoint in each row it belongs to, over the
+                // scenarios.
                 let mut rows: BTreeMap<(PathGroup, PathClass), f64> = BTreeMap::new();
-                let mut worst = f64::INFINITY;
-                for c in self.candidates(ei, el) {
-                    let tag = self
-                        .tags
-                        .get(c.tag)
-                        .ok_or_else(|| invariant("a tag slot has no tag"))?;
-                    let class = match (tag.from == Origin::Port, ep.kind == EndKind::Output) {
-                        (false, false) => PathClass::RegToReg,
-                        (true, false) => PathClass::InToReg,
-                        (false, true) => PathClass::RegToOut,
-                        (true, true) => PathClass::InToOut,
-                    };
-                    let group = match self.capture_clock(ei, c.slot, el, c.rf)? {
-                        crate::cons::UNCLOCKED => PathGroup::Unclocked,
-                        clock => PathGroup::Clock(clock),
-                    };
-                    worst = worst.min(c.slack + 0.0);
-                    for class in [class, PathClass::All] {
-                        let s = rows.entry((group, class)).or_insert(f64::INFINITY);
-                        *s = s.min(c.slack + 0.0);
+                for &s in &list {
+                    let one = self.with_scenario(s, |t| t.endpoint_rows(ei, check))?;
+                    for (k, x) in one {
+                        let e = rows.entry(k).or_insert(x);
+                        *e = e.min(x);
                     }
-                }
-                if worst.is_finite() {
-                    rows.insert((PathGroup::Total, PathClass::All), worst);
                 }
                 for ((group, class), slack) in rows {
                     acc.entry((group, check, class))
@@ -1728,6 +1751,44 @@ impl Timer {
                 violators: a.violators,
             })
             .collect())
+    }
+
+    /// The worst slack of endpoint `ei` for `check` in each row of the summary it belongs to,
+    /// in the scenario in place.
+    fn endpoint_rows(
+        &self,
+        ei: usize,
+        check: Check,
+    ) -> Result<BTreeMap<(PathGroup, PathClass), f64>, Diagnostic> {
+        let el = check.el();
+        let ep = &self.endpoints[ei];
+        let mut rows: BTreeMap<(PathGroup, PathClass), f64> = BTreeMap::new();
+        let mut worst = f64::INFINITY;
+        for c in self.candidates(ei, el) {
+            let tag = self
+                .tags
+                .get(c.tag)
+                .ok_or_else(|| invariant("a tag slot has no tag"))?;
+            let class = match (tag.from == Origin::Port, ep.kind == EndKind::Output) {
+                (false, false) => PathClass::RegToReg,
+                (true, false) => PathClass::InToReg,
+                (false, true) => PathClass::RegToOut,
+                (true, true) => PathClass::InToOut,
+            };
+            let group = match self.capture_clock(ei, c.slot, el, c.rf)? {
+                crate::cons::UNCLOCKED => PathGroup::Unclocked,
+                clock => PathGroup::Clock(clock),
+            };
+            worst = worst.min(c.slack + 0.0);
+            for class in [class, PathClass::All] {
+                let s = rows.entry((group, class)).or_insert(f64::INFINITY);
+                *s = s.min(c.slack + 0.0);
+            }
+        }
+        if worst.is_finite() {
+            rows.insert((PathGroup::Total, PathClass::All), worst);
+        }
+        Ok(rows)
     }
 }
 

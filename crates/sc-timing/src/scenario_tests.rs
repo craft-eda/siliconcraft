@@ -1,0 +1,485 @@
+//! Tests of the scenarios of one timer: one graph, a packed library per corner and the values
+//! of each scenario. A scenario equals a timer of its corner alone, bit for bit; the worst
+//! over a check reads the scenarios of that check only.
+
+#![allow(
+    clippy::float_cmp,
+    clippy::cast_possible_truncation,
+    clippy::many_single_char_names,
+    reason = "bits of numbers are compared, short names in tests"
+)]
+
+use std::sync::Arc;
+
+use sc_api::diag::Diagnostic;
+use sc_db::{Db, LibSet, PortDir, ScenarioDef};
+use sc_kernel::Job;
+
+use crate::codes::{
+    CELL_NOT_IN_CORNER, CORNER_LAYOUT, CORNER_OPTION, IMPLICIT_SCENARIO_MODE, SCENARIO_MODES,
+};
+use crate::knobs::{TimingKnobs, WireKnobs};
+use crate::timer::Timer;
+use crate::timer::tests::{HEAD, IO, at, design_db_in, knobs, libs};
+use crate::types::{El, Scenario};
+
+/// The library of the tests with every table value times `k`, as the corner `name`.
+fn scaled(name: &str, k: f64) -> LibSet {
+    let mut s = libs();
+    s.corner = name.to_owned();
+    for l in &mut s.libs {
+        let lib = Arc::make_mut(&mut l.library);
+        for m in &mut lib.masters {
+            for a in &mut m.arcs {
+                let n = Arc::make_mut(&mut a.tables);
+                for t in [
+                    &mut n.cell_rise,
+                    &mut n.cell_fall,
+                    &mut n.rise_transition,
+                    &mut n.fall_transition,
+                    &mut n.rise_constraint,
+                    &mut n.fall_constraint,
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    t.values.iter_mut().for_each(|v| *v *= k);
+                }
+            }
+        }
+    }
+    s
+}
+
+/// `din -> ff1 -> inv -> ff2 -> dout` with the first corner `first`.
+fn design(first: LibSet) -> Db {
+    design_db_in(
+        first,
+        &[
+            (
+                "u_ff1",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_d"), ("Q", "n_q1")],
+            ),
+            ("u_inv", "INV", &[("A", "n_q1"), ("Y", "n_q1b")]),
+            (
+                "u_ff2",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_q1b"), ("Q", "n_o")],
+            ),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n_d"),
+            ("dout", PortDir::Output, "n_o"),
+        ],
+    )
+}
+
+fn sdc() -> String {
+    format!("{HEAD}{IO}")
+}
+
+fn add_sdc(db: &mut Db, mode: &str) {
+    let (cmds, _) = sc_io::sdc::read(sdc().as_bytes(), "t.sdc").unwrap();
+    let mut t = db.begin();
+    t.add_constraints("t.sdc", mode, cmds).unwrap();
+    let _ = t.commit("sdc");
+}
+
+fn add_corner(db: &mut Db, name: &str, k: f64) {
+    let mut t = db.begin();
+    t.add_corner(name, name, scaled(name, k)).unwrap();
+    let _ = t.commit("corner");
+}
+
+fn def(name: &str, corner: &str, setup: bool, hold: bool) -> ScenarioDef {
+    ScenarioDef {
+        name: name.into(),
+        corner: corner.into(),
+        mode: "default".into(),
+        setup,
+        hold,
+    }
+}
+
+fn declare(db: &mut Db, defs: Vec<ScenarioDef>) {
+    let mut t = db.begin();
+    t.set_scenarios(defs).unwrap();
+    let _ = t.commit("scenarios");
+}
+
+fn new_timer(db: &Db, k: &TimingKnobs) -> Result<Timer, Diagnostic> {
+    Timer::from_db_committed(db, k, &WireKnobs::default(), &Job::new(None)).map(|(t, _)| t)
+}
+
+fn bits(v: &[f64]) -> Vec<u64> {
+    v.iter().map(|x| x.to_bits()).collect()
+}
+
+/// Every value array of the scenario in place, as bits.
+fn values(t: &mut Timer, sc: u16) -> Vec<Vec<u64>> {
+    t.with_scenario(sc, |t| {
+        t.ensure()?;
+        let v = &t.vals;
+        let tag_lo: Vec<u64> = v.tag_lo.iter().map(|&x| u64::from(x)).collect();
+        let tag_hi: Vec<u64> = v.tag_hi.iter().map(|&x| u64::from(x)).collect();
+        let slots: Vec<u64> = v.tag_slots.iter().map(|x| u64::from(x.0)).collect();
+        Ok(vec![
+            bits(&v.arrival),
+            bits(&v.required),
+            bits(&v.slew),
+            tag_lo,
+            tag_hi,
+            slots,
+        ])
+    })
+    .unwrap()
+}
+
+fn k() -> TimingKnobs {
+    knobs()
+}
+
+#[test]
+fn one_scenario_equals_main() {
+    // Main: no scenario declared, the timer of `Timer::with_source`.
+    let mut implicit = design(scaled("tt", 1.0));
+    add_sdc(&mut implicit, "default");
+    let mut a = new_timer(&implicit, &k()).unwrap();
+    assert_eq!(a.scenarios().len(), 1);
+    // The same design with its one scenario declared.
+    let mut declared = design(scaled("tt", 1.0));
+    add_sdc(&mut declared, "default");
+    declare(&mut declared, vec![def("only", "tt", true, true)]);
+    let mut b = new_timer(&declared, &k()).unwrap();
+    // The timer of `Timer::with_source`, which has no scenarios of a design at all.
+    let (mut c, _) = crate::timer::tests::timer(&implicit.snapshot(), &sdc());
+    let (va, vb) = (values(&mut a, 0), values(&mut b, 0));
+    assert_eq!(values(&mut c, 0), va);
+    assert!(
+        va[0].iter().any(|&x| x != f64::NAN.to_bits()),
+        "values were computed"
+    );
+    assert_eq!(va, vb);
+    // Also the slacks.
+    for el in El::ALL {
+        let sa = a.endpoint_slacks(Scenario(0), el).unwrap();
+        let sb = b.endpoint_slacks(Scenario(0), el).unwrap();
+        assert_eq!(sa.len(), 3);
+        assert_eq!(
+            sa.iter().map(|x| (x.0, x.1.to_bits())).collect::<Vec<_>>(),
+            sb.iter().map(|x| (x.0, x.1.to_bits())).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn each_scenario_equals_a_one_corner_timer() {
+    // Scenario 0 is in the second corner, scenario 1 in the first.
+    let mut multi = design(scaled("tt", 1.0));
+    add_sdc(&mut multi, "default");
+    add_corner(&mut multi, "ff", 0.5);
+    declare(
+        &mut multi,
+        vec![def("fast", "ff", true, true), def("typ", "tt", true, true)],
+    );
+    let mut m = new_timer(&multi, &k()).unwrap();
+    assert_eq!(m.scenarios().len(), 2);
+    for (i, (corner, factor)) in [("ff", 0.5), ("tt", 1.0)].into_iter().enumerate() {
+        let mut alone = design(scaled(corner, factor));
+        add_sdc(&mut alone, "default");
+        let mut t = new_timer(&alone, &k()).unwrap();
+        let (got, want) = (values(&mut m, i as u16), values(&mut t, 0));
+        assert_eq!(got, want, "scenario {i} ({corner})");
+        for el in El::ALL {
+            let s = m.endpoint_slacks(Scenario(i as u16), el).unwrap();
+            let w = t.endpoint_slacks(Scenario(0), el).unwrap();
+            assert_eq!(
+                s.iter().map(|x| (x.0, x.1.to_bits())).collect::<Vec<_>>(),
+                w.iter().map(|x| (x.0, x.1.to_bits())).collect::<Vec<_>>()
+            );
+        }
+    }
+    // The two corners differ, so the test can fail.
+    assert_ne!(values(&mut m, 0), values(&mut m, 1));
+}
+
+#[test]
+fn worst_is_the_minimum_over_the_check() {
+    let mut db = design(scaled("tt", 1.0));
+    add_sdc(&mut db, "default");
+    add_corner(&mut db, "ff", 0.5);
+    add_corner(&mut db, "ss", 2.0);
+    // Scenario 0 is the slowest corner but covers hold only; scenario 1 is the fastest
+    // corner and covers setup only.
+    declare(
+        &mut db,
+        vec![
+            def("ss_hold", "ss", false, true),
+            def("ff_setup", "ff", true, false),
+            def("tt_both", "tt", true, true),
+        ],
+    );
+    let mut t = new_timer(&db, &k()).unwrap();
+    let one = |t: &mut Timer, s: u16, el| {
+        t.endpoint_slacks(Scenario(s), el)
+            .unwrap()
+            .into_iter()
+            .map(|x| x.1)
+            .collect::<Vec<f64>>()
+    };
+    for (el, side) in [(El::Late, [1_u16, 2]), (El::Early, [0_u16, 2])] {
+        let worst: Vec<u64> = t
+            .endpoint_slacks(Scenario::WORST, el)
+            .unwrap()
+            .into_iter()
+            .map(|x| x.1.to_bits())
+            .collect();
+        let rows: Vec<Vec<f64>> = side.iter().map(|&s| one(&mut t, s, el)).collect();
+        let want: Vec<u64> = (0..rows[0].len())
+            .map(|i| {
+                rows.iter()
+                    .map(|r| r[i])
+                    .fold(f64::INFINITY, f64::min)
+                    .to_bits()
+            })
+            .collect();
+        assert_eq!(worst, want, "{el:?}");
+        // A scenario outside the side would change the answer.
+        let other = u16::from(el != El::Late);
+        let out = one(&mut t, other, el);
+        let with: Vec<u64> = (0..out.len())
+            .map(|i| out[i].min(f64::from_bits(want[i])).to_bits())
+            .collect();
+        assert_ne!(with, want, "{el:?}: the scenario outside the side is worse");
+    }
+    // The figures and the pin slacks read the same scenarios.
+    let (wns, _) = t.wns_tns(Scenario::WORST, El::Late).unwrap();
+    let min = one(&mut t, 1, El::Late)
+        .into_iter()
+        .chain(one(&mut t, 2, El::Late))
+        .fold(f64::INFINITY, f64::min);
+    assert_eq!(wns.unwrap().to_bits(), min.to_bits());
+    let v = at(&mut t, "u_ff2/D");
+    let w = t.slack(v, Scenario::WORST, El::Late).unwrap().unwrap();
+    let a = t.slack(v, Scenario(1), El::Late).unwrap().unwrap();
+    let b = t.slack(v, Scenario(2), El::Late).unwrap().unwrap();
+    for rf in 0..2 {
+        assert_eq!(w[rf].to_bits(), a[rf].min(b[rf]).to_bits());
+    }
+    // A time has no minimum over scenarios.
+    let e = t.arrival(v, Scenario::WORST).unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0001");
+    let e = t.arrival(v, Scenario(3)).unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0001");
+}
+
+#[test]
+fn sync_updates_every_scenario() {
+    let mut db = design(scaled("tt", 1.0));
+    add_sdc(&mut db, "default");
+    add_corner(&mut db, "ff", 0.5);
+    declare(
+        &mut db,
+        vec![def("typ", "tt", true, true), def("fast", "ff", true, true)],
+    );
+    let mut t = new_timer(&db, &k()).unwrap();
+    // Read both scenarios before the edit, so there are values to go stale.
+    let before = (observe(&mut t, 0), observe(&mut t, 1));
+    // The flop `u_ff2` reads the output of `u_ff1` directly: a local edit of the topology.
+    let q1 = crate::incr::edit::tests::net(&db, crate::incr::edit::tests::pin(&db, "u_ff1", "Q"));
+    let ff2_d = crate::incr::edit::tests::pin(&db, "u_ff2", "D");
+    let mut x = db.begin();
+    x.connect(ff2_d, Some(q1)).unwrap();
+    let _ = x.commit("rewire");
+    let rebuilds = t.incr_stats().rebuilds;
+    t.sync_db(&db, &Job::new(None)).unwrap();
+    assert_eq!(
+        t.incr_stats().rebuilds,
+        rebuilds,
+        "the edit is patched, not rebuilt"
+    );
+    // The parked scenario is marked: its values are of the graph before the edit.
+    let lane = t.lanes.0[0].as_ref().unwrap();
+    assert!(
+        lane.stale && lane.rebuild,
+        "the lane of scenario 1 is marked"
+    );
+    let mut fresh = new_timer(&db, &k()).unwrap();
+    // The last scenario first: reading scenario 0 may renumber the graph, which would mark
+    // the others by itself.
+    for s in [1, 0] {
+        let got = observe(&mut t, s);
+        assert_eq!(got, observe(&mut fresh, s), "scenario {s}");
+        assert_ne!(
+            got,
+            if s == 0 {
+                before.0.clone()
+            } else {
+                before.1.clone()
+            }
+        );
+    }
+}
+
+/// What a reader sees of scenario `s` at some pins, as bits: the slews, the slacks and the
+/// endpoint slacks. The slot layout of an incremental update differs from a fresh one, so the
+/// arrays are not compared here.
+fn observe(t: &mut Timer, s: u16) -> Vec<u64> {
+    let mut out = Vec::new();
+    for name in ["u_ff1/Q", "u_ff2/D", "u_inv/A", "u_inv/Y", "u_ff2/Q"] {
+        let v = at(t, name);
+        out.extend(
+            t.slew(v, Scenario(s))
+                .unwrap()
+                .iter()
+                .flatten()
+                .map(|x| x.to_bits()),
+        );
+        for el in El::ALL {
+            if let Some(sl) = t.slack(v, Scenario(s), el).unwrap() {
+                out.extend(sl.iter().map(|x| x.to_bits()));
+            }
+        }
+    }
+    for el in El::ALL {
+        out.extend(
+            t.endpoint_slacks(Scenario(s), el)
+                .unwrap()
+                .iter()
+                .map(|x| x.1.to_bits()),
+        );
+    }
+    out
+}
+
+#[test]
+fn identical_at_1_and_8_threads() {
+    let run = |threads| {
+        sc_kernel::run_at(threads, || {
+            let mut db = design(scaled("tt", 1.0));
+            add_sdc(&mut db, "default");
+            add_corner(&mut db, "ff", 0.5);
+            add_corner(&mut db, "ss", 2.0);
+            declare(
+                &mut db,
+                vec![
+                    def("a", "ss", true, false),
+                    def("b", "ff", false, true),
+                    def("c", "tt", true, true),
+                ],
+            );
+            let kn = TimingKnobs { grain: 1, ..k() };
+            let mut t = new_timer(&db, &kn).unwrap();
+            let mut out: Vec<Vec<Vec<u64>>> = (0..3).map(|s| values(&mut t, s)).collect();
+            let w = t.endpoint_slacks(Scenario::WORST, El::Late).unwrap();
+            out.push(vec![w.iter().map(|x| x.1.to_bits()).collect()]);
+            out
+        })
+        .unwrap()
+    };
+    assert_eq!(run(1), run(8));
+}
+
+fn code(r: Result<Timer, Diagnostic>) -> (String, String) {
+    let Err(e) = r else {
+        panic!("the timer was built")
+    };
+    (e.code().as_str().to_owned(), e.message)
+}
+
+#[test]
+fn a_cell_a_corner_lacks_is_an_error() {
+    let mut db = design(scaled("tt", 1.0));
+    add_sdc(&mut db, "default");
+    let mut ff = scaled("ff", 0.5);
+    Arc::make_mut(&mut ff.libs[0].library)
+        .masters
+        .retain(|m| m.name != "INV");
+    let mut x = db.begin();
+    x.add_corner("ff", "ff", ff).unwrap();
+    let _ = x.commit("corner");
+    declare(&mut db, vec![def("fast", "ff", true, true)]);
+    let (c, m) = code(new_timer(&db, &k()));
+    assert_eq!(c, CELL_NOT_IN_CORNER.as_str());
+    for part in ["u_inv", "INV", "ff"] {
+        assert!(m.contains(part), "{part}: {m}");
+    }
+    // Declared for the first corner only, the missing cell is not used.
+    declare(&mut db, vec![def("typ", "tt", true, true)]);
+    new_timer(&db, &k()).unwrap();
+}
+
+#[test]
+fn another_order_of_pins_is_an_error() {
+    let mut db = design(scaled("tt", 1.0));
+    add_sdc(&mut db, "default");
+    let mut ff = scaled("ff", 0.5);
+    let lib = Arc::make_mut(&mut ff.libs[0].library);
+    let inv = lib.masters.iter_mut().find(|m| m.name == "INV").unwrap();
+    inv.pins.swap(0, 1);
+    for a in &mut inv.arcs {
+        (a.from, a.to) = (a.to, a.from);
+    }
+    let mut x = db.begin();
+    x.add_corner("ff", "ff", ff).unwrap();
+    let _ = x.commit("corner");
+    declare(&mut db, vec![def("fast", "ff", true, true)]);
+    let (c, m) = code(new_timer(&db, &k()));
+    assert_eq!(c, CORNER_LAYOUT.as_str());
+    assert!(
+        m.contains("INV") && m.contains("pins") && m.contains("ff"),
+        "{m}"
+    );
+}
+
+#[test]
+fn modes_need_a_declaration_and_one_timer_has_one_mode() {
+    let mut db = design(scaled("tt", 1.0));
+    add_sdc(&mut db, "func");
+    add_sdc(&mut db, "scan");
+    // Two modes and none is `default`: the implicit scenario has no mode.
+    let (c, m) = code(new_timer(&db, &k()));
+    assert_eq!(c, IMPLICIT_SCENARIO_MODE.as_str());
+    assert!(m.contains("func") && m.contains("scan"), "{m}");
+    // Scenarios in two modes are refused.
+    let mut two = def("b", "tt", true, true);
+    two.mode = "scan".into();
+    let mut one = def("a", "tt", true, true);
+    one.mode = "func".into();
+    declare(&mut db, vec![one.clone(), two]);
+    let (c, m) = code(new_timer(&db, &k()));
+    assert_eq!(c, SCENARIO_MODES.as_str());
+    assert!(m.contains("func") && m.contains("scan"), "{m}");
+    // One mode of two: only the files of that mode are read.
+    declare(&mut db, vec![one]);
+    let mut t = new_timer(&db, &k()).unwrap();
+    assert_eq!(t.scenarios().len(), 1);
+    assert_eq!(t.endpoint_slacks(Scenario(0), El::Late).unwrap().len(), 3);
+}
+
+#[test]
+fn options_made_from_one_library_are_refused_with_other_corners() {
+    let mut db = design(scaled("tt", 1.0));
+    add_sdc(&mut db, "default");
+    add_corner(&mut db, "ff", 0.5);
+    declare(
+        &mut db,
+        vec![def("typ", "tt", true, true), def("fast", "ff", true, true)],
+    );
+    for kn in [
+        TimingKnobs {
+            wire: "steiner".to_owned(),
+            ..k()
+        },
+        TimingKnobs {
+            delay_calc: "gain".to_owned(),
+            ..k()
+        },
+    ] {
+        let (c, m) = code(new_timer(&db, &kn));
+        assert_eq!(c, CORNER_OPTION.as_str());
+        assert!(m.contains("corner"), "{m}");
+    }
+}

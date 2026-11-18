@@ -16,8 +16,8 @@ use sc_api::diag::Diagnostic;
 use sc_core::id::LibCellId;
 use sc_db::LibSet;
 use sc_db::library::{
-    ArcKind, DelayKind, FittedDelay, Line, Master, Nldm, PinThresholds, Sense, SeqKind, Table,
-    TableVar, Thresholds, TimingArc,
+    ArcKind, DelayKind, FittedDelay, Library, Line, Master, Nldm, PinThresholds, Sense, SeqKind,
+    Table, TableVar, Thresholds, TimingArc,
 };
 use sc_kernel::Job;
 
@@ -25,7 +25,7 @@ use super::packed_build::{
     Allocation, BuildFailure, Counts, PackedBuildBounds, PackedPlanError, formatted_len,
 };
 use crate::codes::{
-    ARC_KIND_NOT_TIMED, INVARIANT, NO_FIT, TABLE_VAR_NOT_ALLOWED, TRANSITION_MISSING,
+    ARC_KIND_NOT_TIMED, CORNER_LAYOUT, INVARIANT, NO_FIT, TABLE_VAR_NOT_ALLOWED, TRANSITION_MISSING,
 };
 use crate::types::Rf;
 
@@ -272,6 +272,28 @@ pub struct PackedLib {
 /// `fall_transition`, `rise_constraint`, `fall_constraint`.
 pub(super) type Six = [Option<TableRef>; 6];
 
+/// What of two masters of one cell in two corners is in another order: `pins`, `arcs`, or
+/// `None` when both are in the same order. Pins compare by name, arcs by the names of their
+/// pins, kind and sense.
+fn layout_differs(a: &Master, b: &Master) -> Option<&'static str> {
+    fn name(m: &Master, i: u16) -> Option<&str> {
+        m.pins.get(usize::from(i)).map(|p| p.name.as_str())
+    }
+    let same_pins =
+        a.pins.len() == b.pins.len() && a.pins.iter().zip(&b.pins).all(|(x, y)| x.name == y.name);
+    if !same_pins {
+        return Some("pins");
+    }
+    let same_arcs = a.arcs.len() == b.arcs.len()
+        && a.arcs.iter().zip(&b.arcs).all(|(x, y)| {
+            name(a, x.from) == name(b, y.from)
+                && name(a, x.to) == name(b, y.to)
+                && x.kind == y.kind
+                && x.sense == y.sense
+        });
+    (!same_arcs).then_some("arcs")
+}
+
 /// The kinds that the timer does not time.
 pub(super) const UNTIMED: [ArcKind; 7] = [
     ArcKind::RecoveryRising,
@@ -369,6 +391,51 @@ impl PackedLib {
         Self::build_checked(libs, None)
     }
 
+    /// Packs the timing data of `corner` in the cell, pin and arc order of `base` (corner 0),
+    /// so that a cell, pin or arc number of corner 0 names the same thing in the result. A
+    /// cell that the corner lacks takes the data of `base` (no instance may use it: the timer
+    /// refuses one).
+    ///
+    /// # Errors
+    /// As [`Self::build`]; `TIM0804` for a cell whose pins or arcs are in another order in
+    /// the corner than in `base`.
+    pub fn build_corner(
+        base: &LibSet,
+        corner: &sc_db::Corner,
+        job: &Job,
+    ) -> Result<(PackedLib, Vec<Diagnostic>), Diagnostic> {
+        let mut cells: Vec<(&Library, &Master)> = Vec::new();
+        for i in 0..base.cell_count() {
+            let id = LibCellId::new(i);
+            let a = base.master(id);
+            let Some(Some(cid)) = corner.map.get(i as usize) else {
+                let (l, _) = base.lib_of(id);
+                cells.push((&base.libs[l].library, a));
+                continue;
+            };
+            let (l, _) = corner.libs.lib_of(*cid);
+            let b = corner.libs.master(*cid);
+            if let Some(what) = layout_differs(a, b) {
+                return Err(Diagnostic::new(
+                    CORNER_LAYOUT,
+                    format!(
+                        "corner {}: cell {} has {what} in another order than in corner {}",
+                        corner.name, a.name, base.corner
+                    ),
+                ));
+            }
+            cells.push((&corner.libs.libs[l].library, b));
+        }
+        Self::pack_cells(cells.into_iter(), Some(job), &Allocation { bounds: None }).map_err(|f| {
+            match f {
+                BuildFailure::Diagnostic(d) => d,
+                BuildFailure::Storage(_) => {
+                    Diagnostic::new(INVARIANT, "packed library capacity mismatch")
+                }
+            }
+        })
+    }
+
     /// Packs a library with cancellation checks inside validation and packing traversals.
     /// Table copies, hash growth and allocation are checked at their boundaries.
     ///
@@ -414,6 +481,20 @@ impl PackedLib {
         job: Option<&Job>,
         allocation: &Allocation,
     ) -> Result<(PackedLib, Vec<Diagnostic>), BuildFailure> {
+        let cells = libs
+            .libs
+            .iter()
+            .flat_map(|l| l.library.masters.iter().map(|m| (&*l.library, m)));
+        Self::pack_cells(cells, job, allocation)
+    }
+
+    /// Packs the cells `cells` (each with the library its tables and thresholds come from) in
+    /// the order given.
+    fn pack_cells<'a>(
+        cells: impl Iterator<Item = (&'a Library, &'a Master)>,
+        job: Option<&Job>,
+        allocation: &Allocation,
+    ) -> Result<(PackedLib, Vec<Diagnostic>), BuildFailure> {
         allocation.checkpoint(job, "packed.entry")?;
         let mut p = PackedLib::default();
         let counts = allocation.bounds.map_or(Counts::default(), |b| b.counts);
@@ -427,10 +508,13 @@ impl PackedLib {
         allocation.map(&mut tables, counts.arcs, "table_map")?;
         allocation.map(&mut fits, counts.fits, "fit_map")?;
         let mut untimed = [0u64; UNTIMED.len()];
-        for l in &libs.libs {
-            allocation.checkpoint(job, "packed.library")?;
-            let lib = &*l.library;
-            for m in &lib.masters {
+        {
+            let mut last: *const Library = std::ptr::null();
+            for (lib, m) in cells {
+                if !std::ptr::eq(last, lib) {
+                    allocation.checkpoint(job, "packed.library")?;
+                    last = lib;
+                }
                 allocation.checkpoint(job, "packed.master")?;
                 let pin_start = to_u32(p.pins.len())?;
                 for pin in &m.pins {
