@@ -679,7 +679,7 @@ fn a_critical_remap_after_flatten_remaps_by_the_netlist() {
     let sdc = "set_units -time ps -capacitance fF\ncreate_clock -name clk -period 10 [get_ports clk]\nset_input_delay 0 -clock clk [get_ports a*]\nset_input_delay 300 -clock clk [get_ports b*]\nset_output_delay 0 -clock clk [get_ports y*]\n";
     let (cmds, _) = sc_io::sdc::read(sdc.as_bytes(), "t.sdc").unwrap();
     let mut t = c.db.begin();
-    t.add_constraints("t.sdc", cmds).unwrap();
+    t.add_constraints("t.sdc", "default", cmds).unwrap();
     let _ = t.commit("sdc");
     call(&reg, &mut c).unwrap();
     reg.command("design.flatten")
@@ -798,7 +798,7 @@ fn a_small_region_cost_cuts_regions_along_nets_and_the_remap_still_checks() {
     let sdc = "set_units -time ps -capacitance fF\ncreate_clock -name clk -period 10 [get_ports clk]\nset_input_delay 0 -clock clk [get_ports a*]\nset_input_delay 0 -clock clk [get_ports b*]\nset_output_delay 0 -clock clk [get_ports y*]\n";
     let (cmds, _) = sc_io::sdc::read(sdc.as_bytes(), "t.sdc").unwrap();
     let mut t = c.db.begin();
-    t.add_constraints("t.sdc", cmds).unwrap();
+    t.add_constraints("t.sdc", "default", cmds).unwrap();
     let _ = t.commit("sdc");
     call(&reg, &mut c).unwrap();
     reg.command("design.flatten")
