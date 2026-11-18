@@ -614,7 +614,8 @@ pub(crate) fn build(input: &NetShapes<'_>, issues: &mut Vec<Issue>) -> Option<Gr
             _ => layer_runs.push((wires[i].layer, k, k + 1)),
         }
     }
-    let mut overlap_links: Vec<(LayerId, Point, Point)> = Vec::new();
+    // Joins of 0 ohm between nodes of touching shapes that do not meet on their centre lines.
+    let mut overlap_links: Vec<(Key, Key)> = Vec::new();
     let id = |i: usize| u32::try_from(i).unwrap_or(0);
     for &(layer, run_lo, run_hi) in &layer_runs {
         pairs_within(&rects[run_lo..run_hi], |ia, ib| {
@@ -624,7 +625,7 @@ pub(crate) fn build(input: &NetShapes<'_>, issues: &mut Vec<Issue>) -> Option<Gr
             keys.push(at_layer(layer, pa));
             keys.push(at_layer(layer, pb));
             if pa != pb {
-                overlap_links.push((layer, pa, pb));
+                overlap_links.push((at_layer(layer, pa), at_layer(layer, pb)));
             }
         });
     }
@@ -667,8 +668,9 @@ pub(crate) fn build(input: &NetShapes<'_>, issues: &mut Vec<Issue>) -> Option<Gr
         .flat_map(|(t, p)| p.rects.iter().map(move |&(l, r)| (l.raw(), t, r)))
         .collect();
     shapes.sort_by_key(|s| (s.0, s.1));
-    // The best attach of each target: squared distance from the point, layer, wire, point.
-    let mut best: Vec<Option<(i64, u32, usize, Point)>> = vec![None; targets.len()];
+    // The wires and pads that touch a shape of each target: squared distance from the point,
+    // layer, wire, attach point.
+    let mut cands: Vec<Vec<(i64, u32, usize, Point)>> = vec![Vec::new(); targets.len()];
     let mut s0 = 0;
     while s0 < shapes.len() {
         let layer = shapes[s0].0;
@@ -683,28 +685,40 @@ pub(crate) fn build(input: &NetShapes<'_>, issues: &mut Vec<Issue>) -> Option<Gr
                     i64::from(at.x) - i64::from(targets[t].point.x),
                     i64::from(at.y) - i64::from(targets[t].point.y),
                 );
-                let cand = (dx * dx + dy * dy, run_layer.raw(), wi, at);
-                if best[t].is_none_or(|b| (cand.0, cand.1, cand.2) < (b.0, b.1, b.2)) {
-                    best[t] = Some(cand);
-                }
+                cands[t].push((dx * dx + dy * dy, run_layer.raw(), wi, at));
             });
         }
         s0 = s1;
     }
+    // The pin takes the nearest of them. The metal of the pin also joins the others: where
+    // that joins pieces that are not joined yet, a resistor of 0 is the join (so the network
+    // stays a tree where the wires already join them).
     let mut attached: Vec<(Option<PinId>, Key)> = Vec::new();
-    for (t, b) in targets.iter().zip(&best) {
-        match b {
-            Some((_, layer, _, at)) => {
-                let key = Key {
-                    layer: *layer,
-                    x: at.x,
-                    y: at.y,
-                };
-                keys.push(key);
-                attached.push((t.pin, key));
+    for (t, c) in targets.iter().zip(&mut cands) {
+        c.sort_unstable_by_key(|c| (c.0, c.1, c.2));
+        let key_of = |c: &(i64, u32, usize, Point)| Key {
+            layer: c.1,
+            x: c.3.x,
+            y: c.3.y,
+        };
+        let Some(first) = c.first() else {
+            issues
+                .push(Issue::new(IssueKind::PinOffWire, String::new()).with_detail(t.name.clone()));
+            continue;
+        };
+        let key = key_of(first);
+        keys.push(key);
+        attached.push((t.pin, key));
+        for other in &c[1..] {
+            let (ra, rb) = (
+                find(&mut parent, id(first.2)),
+                find(&mut parent, id(other.2)),
+            );
+            if ra != rb {
+                union(&mut parent, ra, rb);
+                keys.push(key_of(other));
+                overlap_links.push((key, key_of(other)));
             }
-            None => issues
-                .push(Issue::new(IssueKind::PinOffWire, String::new()).with_detail(t.name.clone())),
         }
     }
 
@@ -802,8 +816,11 @@ pub(crate) fn build(input: &NetShapes<'_>, issues: &mut Vec<Issue>) -> Option<Gr
             res.push((a, b, u.r));
         }
     }
-    for &(layer, p, q) in links.iter().chain(&overlap_links) {
-        if let (Some(a), Some(b)) = (index_of(at_layer(layer, p)), index_of(at_layer(layer, q)))
+    let link_keys = links
+        .iter()
+        .map(|&(layer, p, q)| (at_layer(layer, p), at_layer(layer, q)));
+    for (ka, kb) in link_keys.chain(overlap_links.iter().copied()) {
+        if let (Some(a), Some(b)) = (index_of(ka), index_of(kb))
             && a != b
         {
             res.push((a, b, 0.0));

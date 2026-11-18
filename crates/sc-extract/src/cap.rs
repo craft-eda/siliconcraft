@@ -14,7 +14,7 @@
 //! The sweep over a wire is `O(h log h)` in its hits `h`: spans along the wire with an active
 //! set per kind (neighbour on each side, metal above, metal below).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rstar::{AABB, RTree, RTreeObject};
 use sc_core::geom::{Dbu, Rect};
@@ -121,6 +121,9 @@ pub(crate) fn node_caps(
     issues: &mut Vec<Issue>,
 ) -> Vec<f64> {
     let mut gnd = vec![0.0_f64; graph.nodes.len()];
+    // What was reported for this net already: a note once per kind, metal, neighbourhood and
+    // width, not once per piece.
+    let mut reported: BTreeSet<(u8, u8, Context, Dbu)> = BTreeSet::new();
     for (wi, wire) in graph.wires.iter().enumerate() {
         let pieces = &graph.pieces[wi];
         if pieces.is_empty() {
@@ -153,13 +156,15 @@ pub(crate) fn node_caps(
                 .find(|(_, ctx)| rules.lookup(metal, **ctx, width_um, far_um).is_some())
                 .map(|(k, c)| (k, *c))
             else {
-                issues.push(Issue::new(
-                    IssueKind::NoTable,
-                    format!("metal {metal}, {}", context_text(ctx_list[0])),
-                ));
+                if reported.insert((0, metal, ctx_list[0], 0)) {
+                    issues.push(Issue::new(
+                        IssueKind::NoTable,
+                        format!("metal {metal}, {}", context_text(ctx_list[0])),
+                    ));
+                }
                 continue;
             };
-            if k > 0 {
+            if k > 0 && reported.insert((1, metal, ctx_list[0], 0)) {
                 issues.push(Issue::new(
                     IssueKind::Fallback,
                     format!(
@@ -171,6 +176,7 @@ pub(crate) fn node_caps(
             }
             if let Some(&nw) = tech.narrowest.get(&(metal, ctx))
                 && width_um < nw
+                && reported.insert((2, metal, ctx, wire.width))
             {
                 issues.push(Issue::new(
                     IssueKind::Clamped,

@@ -268,6 +268,29 @@ fn a_supply_net_is_not_extracted_and_is_named() {
 }
 
 #[test]
+fn a_net_of_special_wiring_only_is_not_extracted() {
+    let mut w = World::new();
+    let [grid, sig] = w.route(["grid", "sig"], |t, [grid, sig]| {
+        let special = Seg {
+            kind: RouteKind::Special,
+            ..Seg::wire(grid, M1, pt(0, 0), pt(4_000, 0), 140)
+        };
+        t.add_seg(special).unwrap();
+        t.add_seg(wire(sig, M1, pt(0, 480), pt(4_000, 480), 140))
+            .unwrap();
+    });
+    let out = run(&w, &rules(), &metal_of);
+    assert!(out.0.iter().all(|(n, _)| *n != grid));
+    assert!(out.0.iter().any(|(n, _)| *n == sig));
+    let c = codes(&out);
+    assert!(
+        c.iter()
+            .any(|c| c.0 == "EXT0112" && c.1.contains("net grid")),
+        "{c:?}"
+    );
+}
+
+#[test]
 fn a_wire_below_the_narrowest_table_is_noted_once_for_all_nets() {
     let mut w = World::new();
     w.route(["a", "b"], |t, [a, b]| {
@@ -291,4 +314,28 @@ fn a_wire_below_the_narrowest_table_is_noted_once_for_all_nets() {
         "{}",
         n[0]
     );
+}
+
+#[test]
+fn the_metal_of_a_pin_joins_the_wires_that_touch_it() {
+    let mut w = World::new();
+    let top = w.top;
+    let [n] = w.route(["n"], |t, [n]| {
+        // Two wires on m2 with a gap between them, each with a via up to the long m1 pin that
+        // lies between them: the pin metal is the only join.
+        t.add_seg(wire(n, M2, pt(4_000, 5_000), pt(4_300, 5_000), 140))
+            .unwrap();
+        t.add_seg(wire(n, M2, pt(5_700, 5_000), pt(6_000, 5_000), 140))
+            .unwrap();
+        t.add_via(via_at(n, pt(4_300, 0))).unwrap();
+        t.add_via(via_at(n, pt(5_700, 0))).unwrap();
+        t.add_seg(wire(n, M2, pt(4_300, 0), pt(4_300, 5_000), 140))
+            .unwrap();
+        t.add_seg(wire(n, M2, pt(5_700, 0), pt(5_700, 5_000), 140))
+            .unwrap();
+        pin_on(t, top, n, LONG, pt(5_000, 0));
+    });
+    let out = run(&w, &rules(), &metal_of);
+    assert_eq!(codes(&out), []);
+    assert_eq!(pieces(rc_of(&out, n)), 1);
 }

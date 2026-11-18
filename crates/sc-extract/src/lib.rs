@@ -12,7 +12,7 @@
 //! Connectivity is decided on the shapes (see `network.rs`, with the pieces of `sc-drc` it
 //! reuses): a pin attaches where its shapes touch a wire or via pad of its net on the same
 //! layer, and a net whose shapes form more than one piece is reported. Power and ground nets
-//! (a net with a power or ground pin of a cell) are not extracted; their shapes stay in the
+//! (a net with a power or ground pin of a cell, or with special wiring only) are not extracted; their shapes stay in the
 //! neighbour index.
 //!
 //! Limits, stated so the correlation against the reference extraction can test them: wires of
@@ -38,7 +38,7 @@ use rstar::RTree;
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Rect, turn_rect};
 use sc_core::id::{IoPinId, LayerId, NetId, PinId, SegId, ViaId};
-use sc_db::{Design, RcNet, Snapshot};
+use sc_db::{Design, RcNet, RouteKind, Snapshot};
 use sc_kernel::{Job, csr_from_pairs, try_map, try_map_costed};
 use sc_rcx_rules::{Context, Rules};
 
@@ -308,7 +308,7 @@ pub fn extract(
             let cost = (segs.row(i).len() + vias.row(i).len() + 1) as u64;
             job.charge(cost)?;
             let mut issues = Vec::new();
-            if network::is_supply(d, pins.row(i)) {
+            if network::is_supply(d, pins.row(i)) || special_only(d, segs.row(i), vias.row(i)) {
                 issues.push(Issue::new(IssueKind::Supply, String::new()));
                 return Ok(NetOut { rc: None, issues });
             }
@@ -387,6 +387,15 @@ pub fn extract(
         "coupling capacitance is added to the capacitance to ground; the networks have no coupling capacitors",
     ));
     Ok((out, diags))
+}
+
+/// True when every shape of the net is special wiring (DEF `SPECIALNETS`): the supply grid.
+fn special_only(d: &Design, segs: &[SegId], vias: &[ViaId]) -> bool {
+    segs.iter()
+        .all(|s| *d.segs.kind.get(s.raw()) == RouteKind::Special)
+        && vias
+            .iter()
+            .all(|v| *d.vias.kind.get(v.raw()) == RouteKind::Special)
 }
 
 fn diagnostic(d: &Design, issue: &Issue, net: NetId, count: u32) -> Diagnostic {

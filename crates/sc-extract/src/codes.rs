@@ -101,6 +101,6 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EXT0112,
         summary: "power or ground net not extracted",
-        explanation: "A net with a power or ground pin of a cell is the supply grid, which is not a signal wire: it is not extracted and has no network. Its shapes still count as neighbours of the wires of other nets. The message names the net (the first one and how many more). Severity: note.",
+        explanation: "A net with a power or ground pin of a cell, or with special wiring only, is the supply grid, which is not a signal wire: it is not extracted and has no network. Its shapes still count as neighbours of the wires of other nets. The message names the net (the first one and how many more). Severity: note.",
     },
 ];
