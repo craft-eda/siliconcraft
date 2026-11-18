@@ -21,7 +21,7 @@ use crate::synth_area::LibCells;
 pub(crate) const STORE_PREFIX: &str = "front-";
 
 /// The reference point factor of the hypervolume: 1.1 times the largest target of both flows and
-/// 1.1 times the area of the control flow at the relaxed period.
+/// 1.1 times the largest area of both flows.
 pub(crate) const REFERENCE_FACTOR: f64 = 1.1;
 
 /// The most runs of one search of a minimum period.
@@ -640,7 +640,7 @@ pub(crate) struct StoredFront {
 impl StoredFront {
     /// Builds the record: the reference point is 1.1 times the largest target of the points of
     /// both flows (the targets of each flow lie on either side of the relaxed period) and 1.1
-    /// times the ORFS area at the relaxed period. A point beyond it counts 0.
+    /// times the largest area of both flows. A point beyond it counts 0.
     ///
     /// # Errors
     /// A front with a missing point, or no ORFS point at the relaxed period.
@@ -652,10 +652,14 @@ impl StoredFront {
         ours: Vec<FrontPoint>,
         orfs: Vec<FrontPoint>,
     ) -> Result<StoredFront> {
-        let at = orfs
-            .iter()
+        orfs.iter()
             .find(|p| p.period_ps == relaxed_ps)
             .with_context(|| format!("{design}: the ORFS front has no point at {relaxed_ps} ps"))?;
+        let largest_area = ours
+            .iter()
+            .chain(&orfs)
+            .map(|p| p.area_um2)
+            .fold(0.0, f64::max);
         let largest = ours
             .iter()
             .chain(&orfs)
@@ -665,7 +669,7 @@ impl StoredFront {
         #[allow(clippy::cast_precision_loss, reason = "a period in ps")]
         let reference = (
             REFERENCE_FACTOR * largest as f64,
-            REFERENCE_FACTOR * at.area_um2,
+            REFERENCE_FACTOR * largest_area,
         );
         Ok(StoredFront {
             design: design.to_owned(),
@@ -1248,8 +1252,12 @@ Path Type: max
         ];
         let s = StoredFront::new("a.x", "sky130", "abc", 13000, ours, orfs).unwrap();
         assert!((s.reference.0 - 22000.0).abs() < 1e-6, "{:?}", s.reference);
-        // The area axis stays 1.1 x the ORFS area at the relaxed period.
-        assert!((s.reference.1 - 110.0).abs() < 1e-6, "{:?}", s.reference);
+        // The area axis is 1.1 x the largest area of both flows (120 at the ORFS fast point,
+        // above 1.1 x its 100 at the relaxed period); that point still counts.
+        assert!((s.reference.1 - 132.0).abs() < 1e-6, "{:?}", s.reference);
+        let fast = front_hypervolume(&s.orfs, s.reference).unwrap();
+        let slow = front_hypervolume(&s.orfs[..1], s.reference).unwrap();
+        assert!(fast > slow, "{fast} {slow}");
         // The point at 30000 ps is beyond the reference and counts 0.
         let without = front_hypervolume(&s.ours[..2], s.reference).unwrap();
         assert!(s.ours_hypervolume > 0.0);
@@ -1268,7 +1276,7 @@ Path Type: max
         ];
         let s = StoredFront::new("a.x", "sky130", "abc", 13000, ours, orfs).unwrap();
         assert!((s.reference.0 - 14300.0).abs() < 1e-6);
-        assert!((s.reference.1 - 110.0).abs() < 1e-6);
+        assert!((s.reference.1 - 121.0).abs() < 1e-6);
         assert!(s.ours_hypervolume > s.orfs_hypervolume);
         let text = serde_json::to_string(&s).unwrap();
         let name = s.file_name("20261117T000000Z");
