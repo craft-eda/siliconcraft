@@ -109,7 +109,7 @@ use super::saved::{self, Carried, Saved};
 use super::strategy::{self, RipUp, Row};
 use super::window::{
     Extra, FIXED_ONE, PieceRoute, Prices, Router, Search, Term, fix_min_area, forbid_planar,
-    force_point, grow_tree, grown, mark_engine, mark_route, moved, touches, via_pad,
+    force_pin_point, grow_tree, grown, mark_engine, mark_route, moved, touches, via_pad,
 };
 use super::{DetailedInput, DetailedOptions, RoutedNet, RoutedVia, RoutedWire, Terminal};
 use crate::access::Phased;
@@ -1304,6 +1304,12 @@ fn crossings_of(kit: &Kit<'_>, g: &NetGeom, net: u32, rect: Rect, out: &mut Vec<
     }
 }
 
+/// True when access via `via` starts on a layer below the range.
+fn via_below(kit: &Kit<'_>, input: &DetailedInput, via: Option<u32>) -> bool {
+    via.and_then(|v| input.vias.get(v as usize))
+        .is_some_and(|v| kit.layers.iter().all(|x| x.lib != v.bottom))
+}
+
 /// The routing layers of the technology under the lowest layer of the range: the reference counts
 /// the layers of its grid from the lowest routing layer of the technology.
 fn routing_below(kit: &Kit<'_>) -> usize {
@@ -2071,12 +2077,16 @@ fn route_plans_in(
     // The other points of the pins that may move: those inside the window, per plan and terminal.
     let sets: Vec<Vec<Vec<Terminal>>> = plans.iter().map(|p| offered(pins, w.rect, p)).collect();
     for (p, set) in plans.iter().zip(&sets) {
+        let now = pins.terminals(p.net);
         for (k, &(l, at, pin)) in p.terms.iter().enumerate() {
-            force_point(kit, &mut uses, usize::from(l), at);
+            let t = pin.and_then(|q| now.get(q as usize));
+            let low = t.is_some_and(|t| via_below(kit, input, t.via));
+            force_pin_point(kit, &mut uses, usize::from(l), at, low);
             if pin.is_some() {
                 // Every other point of the pin is a grid line of its own, as in the first pass.
                 for a in &set[k] {
-                    force_point(kit, &mut uses, usize::from(a.layer), a.at);
+                    let low = via_below(kit, input, a.via);
+                    force_pin_point(kit, &mut uses, usize::from(a.layer), a.at, low);
                 }
             }
         }

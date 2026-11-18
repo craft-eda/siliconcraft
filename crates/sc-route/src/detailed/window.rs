@@ -1599,7 +1599,9 @@ pub(super) fn mark_engine(
 /// `initTrackCoords_pin` does `[@tritonroute21]`: the point's own line across the wires of its
 /// layer (the track or not), its coordinate along them as a line of the layer above, and its
 /// coordinate on the layer below when it is a track there. The point is then a crossing, and a
-/// wire runs on its own line with every mark and price of a track.
+/// wire runs on its own line with every mark and price of a track. This is the rule of kept metal
+/// and of a pin on a layer of the range; a pin whose via starts below the range uses
+/// [`force_pin_point`].
 pub(super) fn force_point(kit: &Kit<'_>, uses: &mut [LayerUse], l: usize, at: Point) {
     let (a, b) = if kit.layers[l].horizontal {
         (at.y, at.x)
@@ -1627,6 +1629,28 @@ pub(super) fn force_point(kit: &Kit<'_>, uses: &mut [LayerUse], l: usize, at: Po
     {
         uses[o].forced.push(b);
     }
+}
+
+/// A point of a pin whose access via starts below the range (`below`) adds its own line and its
+/// coordinate as a node of the layer it lands on, and no line on the layer above: only a point that
+/// begins on a routing layer adds that line (`initTrackCoords_pin`).
+pub(super) fn force_pin_point(
+    kit: &Kit<'_>,
+    uses: &mut [LayerUse],
+    l: usize,
+    at: Point,
+    below: bool,
+) {
+    if !below {
+        return force_point(kit, uses, l, at);
+    }
+    let (a, b) = if kit.layers[l].horizontal {
+        (at.y, at.x)
+    } else {
+        (at.x, at.y)
+    };
+    uses[l].forced.push(a);
+    uses[l].coords.push(b);
 }
 
 /// The route of one piece in this window.
@@ -3869,6 +3893,29 @@ mod tests {
         let u = uses(&kit);
         assert_eq!(u[1].forced, [350]);
         assert_eq!(u[0].coords, Vec::<i32>::new());
+    }
+
+    #[test]
+    fn a_pin_whose_via_starts_below_the_range_adds_no_line_on_the_layer_above() {
+        let fix = wrong_way_fix();
+        let mut kit = fix.kit();
+        kit.layers[1].wrong_way = true;
+        let at = Point { x: 350, y: 550 };
+        let uses = |below: bool| {
+            let mut u: Vec<LayerUse> = kit.layers.iter().map(|_| LayerUse::default()).collect();
+            super::force_pin_point(&kit, &mut u, 0, at, below);
+            u
+        };
+        // A pin on a layer of the range keeps the line of its coordinate on the layer above.
+        let u = uses(false);
+        assert_eq!(u[0].forced, [550]);
+        assert_eq!(u[1].forced, [350]);
+        // A pin whose via starts below the range has its own line and its coordinate as a node of
+        // the layer it lands on only.
+        let u = uses(true);
+        assert_eq!(u[0].forced, [550]);
+        assert_eq!(u[0].coords, [350]);
+        assert!(u[1].forced.is_empty(), "{:?}", u[1].forced);
     }
 
     #[test]
