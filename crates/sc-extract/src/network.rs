@@ -62,6 +62,18 @@ impl Wire {
         }
     }
 
+    /// The extent of the metal along the wire: the centre line reaches `lo..hi`, the metal
+    /// reaches past it by the extensions of the path (half the width by default), so the
+    /// metal is `width` longer than the centre line.
+    pub(crate) fn reach(&self) -> (Dbu, Dbu) {
+        let (a, b) = if self.horiz {
+            (self.rect.lo.x, self.rect.hi.x)
+        } else {
+            (self.rect.lo.y, self.rect.hi.y)
+        };
+        (a.min(self.lo), b.max(self.hi))
+    }
+
     fn is_point(&self) -> bool {
         self.lo == self.hi
     }
@@ -855,9 +867,19 @@ pub(crate) fn build(input: &NetShapes<'_>, issues: &mut Vec<Issue>) -> Option<Gr
         } else {
             1.0
         };
-        for pair in on.windows(2) {
+        // The end pieces carry the extensions of the wire: its metal is `reach` long.
+        let (reach_lo, reach_hi) = w.reach();
+        let last = on.len().saturating_sub(2);
+        for (k, pair) in on.windows(2).enumerate() {
             let ((c0, a), (c1, b)) = (pair[0], pair[1]);
-            let um = f(c1 - c0) / 1000.0;
+            let mut len = c1 - c0;
+            if k == 0 {
+                len += w.lo - reach_lo;
+            }
+            if k == last {
+                len += reach_hi - w.hi;
+            }
+            let um = f(len) / 1000.0;
             res.push((a, b, um * r_per_um * scale));
             pieces[wi].push(Piece { a, b, c0, c1 });
         }

@@ -19,8 +19,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use rstar::{AABB, RTree, RTreeObject};
 use sc_core::geom::{Dbu, Rect};
 use sc_core::id::NetId;
-use sc_db::route_tables::seg_rect;
 use sc_db::{Design, SegsByLayer};
+use sc_drc::extract::seg_rect_at;
 use sc_rcx_rules::{Context, Rules};
 
 use crate::network::{Graph, Wire};
@@ -56,7 +56,7 @@ pub(crate) fn shapes_of(d: &Design, by_layer: &SegsByLayer, slot: usize) -> Vec<
         .row(slot)
         .iter()
         .filter_map(|&s| {
-            let rect = seg_rect(&d.segs.row(s))?;
+            let rect = seg_rect_at(d, s.raw())?;
             (rect.lo.x < rect.hi.x && rect.lo.y < rect.hi.y).then(|| Shape {
                 rect,
                 net: *d.segs.net.get(s.raw()),
@@ -319,7 +319,9 @@ fn cut_wire(
         i64::from(wire.fixed) - i64::from(half_lo),
         i64::from(wire.fixed) + i64::from(half_hi),
     );
-    let along = (i64::from(wire.lo), i64::from(wire.hi));
+    // The metal of a wire reaches past its centre line by its extensions (DEF semantics).
+    let (reach_lo, reach_hi) = wire.reach();
+    let along = (i64::from(reach_lo), i64::from(reach_hi));
     let far = tech.far_dbu;
 
     // Neighbours on the same layer: other nets, wholly on one side, within the largest spacing.
@@ -332,7 +334,7 @@ fn cut_wire(
                 continue;
             }
             let ((s0, s1), (c0, c1)) = side_of(horiz, s.rect);
-            let (a0, a1) = (s0.max(wire.lo), s1.min(wire.hi));
+            let (a0, a1) = (s0.max(reach_lo), s1.min(reach_hi));
             if a0 >= a1 {
                 continue;
             }
@@ -359,7 +361,7 @@ fn cut_wire(
         };
         for s in tree.locate_in_envelope_intersecting(window(horiz, along, across)) {
             let ((s0, s1), (c0, c1)) = side_of(horiz, s.rect);
-            let (a0, a1) = (s0.max(wire.lo), s1.min(wire.hi));
+            let (a0, a1) = (s0.max(reach_lo), s1.min(reach_hi));
             if a0 < a1 && i64::from(c0) < across.1 && i64::from(c1) > across.0 {
                 list.push((a0, a1, key));
             }
@@ -372,7 +374,7 @@ fn cut_wire(
         covers(slot, m, &mut above);
     }
 
-    let mut cuts_at: Vec<Dbu> = vec![wire.lo, wire.hi];
+    let mut cuts_at: Vec<Dbu> = vec![reach_lo, reach_hi];
     cuts_at.extend(extra);
     for &(a0, a1, _) in low.iter().chain(&high) {
         cuts_at.extend([a0, a1]);
@@ -380,7 +382,7 @@ fn cut_wire(
     for &(a0, a1, _) in below.iter().chain(&above) {
         cuts_at.extend([a0, a1]);
     }
-    cuts_at.retain(|&c| c >= wire.lo && c <= wire.hi);
+    cuts_at.retain(|&c| c >= reach_lo && c <= reach_hi);
     cuts_at.sort_unstable();
     cuts_at.dedup();
 

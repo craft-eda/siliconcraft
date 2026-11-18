@@ -23,10 +23,16 @@ fn straight_wire_r_is_exact() {
     let rc = rc_of(&out, a);
     assert_eq!(rc.nodes.len(), 2);
     assert_eq!(rc.res.len(), 1);
-    assert_eq!(rc.res[0].2, 1.25);
-    assert_eq!(rc_of(&out, b).res[0].2, 0.625);
+    // The metal is the centre line and half the width at both ends: 10.14 um.
+    assert!(close(rc.res[0].2, 10.14 * 0.125), "{}", rc.res[0].2);
+    // 10.28 um at twice the default width: half the resistance per um.
+    assert!(
+        close(rc_of(&out, b).res[0].2, 10.28 * 0.0625),
+        "{}",
+        rc_of(&out, b).res[0].2
+    );
     // No neighbour: the last row of the table on both sides, half to each end.
-    assert!(close(total(rc), 10.0 * 2.0 * FAR), "{}", total(rc));
+    assert!(close(total(rc), 10.14 * 2.0 * FAR), "{}", total(rc));
     assert_eq!(rc.gnd[0], rc.gnd[1]);
     assert_eq!(rc.couple.len(), 0);
 }
@@ -44,7 +50,7 @@ fn wire_with_one_neighbour_at_a_table_distance_has_the_table_c() {
     let out = run(&w, &rules(), &metal_of);
     for n in [a, b] {
         assert!(
-            close(total(rc_of(&out, n)), 10.0 * (NEAR + FAR)),
+            close(total(rc_of(&out, n)), 10.14 * (NEAR + FAR)),
             "{}",
             total(rc_of(&out, n))
         );
@@ -61,7 +67,8 @@ fn a_neighbour_over_part_of_the_wire_cuts_it() {
             .unwrap();
     });
     let out = run(&w, &rules(), &metal_of);
-    let want = 5.0 * (NEAR + FAR) + 5.0 * 2.0 * FAR;
+    // The neighbour's metal is -0.07 to 5.07 um, the wire's -0.07 to 10.07 um.
+    let want = 5.14 * (NEAR + FAR) + 5.0 * 2.0 * FAR;
     assert!(
         close(total(rc_of(&out, a)), want),
         "{}",
@@ -79,7 +86,7 @@ fn wires_of_the_same_net_are_not_neighbours() {
             .unwrap();
     });
     let out = run(&w, &rules(), &metal_of);
-    assert!(close(total(rc_of(&out, a)), 2.0 * 10.0 * 2.0 * FAR));
+    assert!(close(total(rc_of(&out, a)), 2.0 * 10.14 * 2.0 * FAR));
 }
 
 #[test]
@@ -121,9 +128,15 @@ fn dangling_stub_is_an_internal_node() {
         .filter(|r| r.0 as usize == stub || r.1 as usize == stub)
         .map(|r| r.2)
         .collect();
-    assert_eq!(touching, [0.125]);
-    // One micrometre of metal with no neighbour: half of it sits on the free end.
-    assert!(close(rc.gnd[stub], 0.5 * 2.0 * FAR), "{}", rc.gnd[stub]);
+    // 1 um of centre line and half the width at both ends: 1.14 um.
+    assert_eq!(touching.len(), 1);
+    assert!(close(touching[0], 1.14 * 0.125), "{touching:?}");
+    // 1.14 um of metal with no neighbour: half of it sits on the free end.
+    assert!(
+        close(rc.gnd[stub], 0.5 * 1.14 * 2.0 * FAR),
+        "{}",
+        rc.gnd[stub]
+    );
     // The junction splits the wire into two resistors of 2 um.
     let junction = node_at(rc, M1, pt(2_000, 0));
     let to_junction = rc
@@ -164,8 +177,8 @@ fn via_r_from_the_library() {
         .map(|r| r.2)
         .collect();
     assert_eq!(via, [0.015]);
-    // The m2 wire is 2 um at 0.0625 kOhm/um.
-    assert!(rc.res.iter().any(|r| r.2 == 0.125));
+    // The m2 wire is 2.14 um at 0.0625 kOhm/um.
+    assert!(rc.res.iter().any(|r| close(r.2, 2.14 * 0.0625)));
 }
 
 #[test]
@@ -299,4 +312,52 @@ fn a_via_adds_the_fringe_of_its_top_pad_to_its_two_nodes() {
             b.gnd[node_at(b, layer, pt(1_000, 100_000))] - a.gnd[node_at(a, layer, pt(1_000, 0))];
         assert!(close(extra, want / 2.0), "{extra} {want}");
     }
+}
+
+#[test]
+fn a_path_without_extensions_has_the_centre_line_only() {
+    let mut w = World::new();
+    let [a, b] = w.route(["a", "b"], |t, [a, b]| {
+        t.add_seg(wire(a, M1, pt(0, 0), pt(10_000, 0), 140))
+            .unwrap();
+        // The same path with the extensions of the file given as 0.
+        t.add_seg(sc_db::Seg {
+            ext_a: Some(0),
+            ext_b: Some(0),
+            ..wire(b, M1, pt(0, 100_000), pt(10_000, 100_000), 140)
+        })
+        .unwrap();
+    });
+    let out = run(&w, &rules(), &metal_of);
+    let (ra, rb) = (rc_of(&out, a), rc_of(&out, b));
+    assert!(close(ra.res[0].2, 10.14 * 0.125), "{}", ra.res[0].2);
+    assert!(close(rb.res[0].2, 10.0 * 0.125), "{}", rb.res[0].2);
+    assert!(close(total(rb), 10.0 * 2.0 * FAR), "{}", total(rb));
+    // Half of the extension on each end node.
+    assert!(close(ra.gnd[0], 10.14 * FAR), "{}", ra.gnd[0]);
+}
+
+#[test]
+fn the_extension_of_a_neighbour_is_part_of_its_box() {
+    let mut w = World::new();
+    // `a` has no extensions; `b` has the default ones, so its box is 0 to 5.07 um (and
+    // -0.07), 0.34 um from `a`.
+    let [a, _] = w.route(["a", "b"], |t, [a, b]| {
+        t.add_seg(sc_db::Seg {
+            ext_a: Some(0),
+            ext_b: Some(0),
+            ..wire(a, M1, pt(0, 0), pt(10_000, 0), 140)
+        })
+        .unwrap();
+        t.add_seg(wire(b, M1, pt(0, 480), pt(5_000, 480), 140))
+            .unwrap();
+    });
+    let out = run(&w, &rules(), &metal_of);
+    // The neighbour covers 0 to 5.07 um of the wire (its box starts left of it).
+    let want = 5.07 * (NEAR + FAR) + (10.0 - 5.07) * 2.0 * FAR;
+    assert!(
+        close(total(rc_of(&out, a)), want),
+        "{} {want}",
+        total(rc_of(&out, a))
+    );
 }

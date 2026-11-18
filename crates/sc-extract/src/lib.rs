@@ -6,6 +6,11 @@
 //! width of the wire) and of each via, and the capacitance of each wire piece from the
 //! `OpenRCX` pattern tables. See `cap.rs` for how a wire is cut and looked up.
 //!
+//! The metal of a path wire is its centre line widened by half the width on each side and
+//! lengthened by its extensions, half the width at both ends by default (the DEF rule). The
+//! resistance and capacitance of a wire, and the boxes of the neighbours and of the metal
+//! above and below it, use that metal, so a wire is its width longer than its centre line.
+//!
 //! Units are kOhm and fF. Coupling capacitance is added to the capacitance to ground
 //! ([`COUPLING_FOLDED`]), so the networks have no coupling capacitors.
 //!

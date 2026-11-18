@@ -21,7 +21,7 @@ fn metal_above_part_of_a_wire_changes_the_table_over_its_width() {
     let over = side_c(&rules, 1, Context::Over { below: 0 }, 0.14);
     let under = side_c(&rules, 1, Context::Under { above: 2 }, 0.14);
     assert_ne!(over, under);
-    let want = (10.0 - 0.14) * 2.0 * over + 0.14 * 2.0 * under;
+    let want = (10.14 - 0.14) * 2.0 * over + 0.14 * 2.0 * under;
     assert!(
         close(total(rc_of(&out, a)), want),
         "{} {want}",
@@ -46,7 +46,7 @@ fn metal_below_and_above_give_the_over_under_table_only_where_both_are() {
     let rules = rules();
     let out = run(&w, &rules, &metal_of);
     let side = |ctx| side_c(&rules, 2, ctx, 0.14);
-    let want = (10.0 - 0.28) * 2.0 * side(Context::Over { below: 0 })
+    let want = (10.14 - 0.28) * 2.0 * side(Context::Over { below: 0 })
         + 0.14 * 2.0 * side(Context::OverUnder { below: 1, above: 3 })
         + 0.14 * 2.0 * side(Context::Under { above: 3 });
     assert!(
@@ -97,7 +97,7 @@ fn a_missing_table_falls_back_to_a_simpler_one_with_a_note() {
         note[0]
     );
     assert!(
-        close(total(rc_of(&out, a)), 10.0 * 2.0 * 0.05),
+        close(total(rc_of(&out, a)), 10.17 * 2.0 * 0.05),
         "{}",
         total(rc_of(&out, a))
     );
@@ -116,7 +116,30 @@ fn the_nearest_of_two_neighbours_on_one_side_sets_the_spacing() {
             .unwrap();
     });
     let out = run(&w, &rules(), &metal_of);
-    let want = 10.0 * (NEAR + FAR);
+    let want = 10.14 * (NEAR + FAR);
+    assert!(
+        close(total(rc_of(&out, a)), want),
+        "{} {want}",
+        total(rc_of(&out, a))
+    );
+}
+
+#[test]
+fn the_extension_of_a_crossing_wire_reaches_the_wire_under_it() {
+    let mut w = World::new();
+    // The m2 wire ends at y = 0.1 um, 0.03 um short of the m1 wire's edge (0.07 um); its
+    // extension of half the width (0.07 um) reaches 0.03 um into it.
+    let [a, _] = w.route(["a", "b"], |t, [a, b]| {
+        t.add_seg(wire(a, M1, pt(0, 0), pt(10_000, 0), 140))
+            .unwrap();
+        t.add_seg(wire(b, M2, pt(4_000, 100), pt(4_000, 2_000), 140))
+            .unwrap();
+    });
+    let rules = rules();
+    let out = run(&w, &rules, &metal_of);
+    let over = side_c(&rules, 1, Context::Over { below: 0 }, 0.14);
+    let under = side_c(&rules, 1, Context::Under { above: 2 }, 0.14);
+    let want = (10.14 - 0.14) * 2.0 * over + 0.14 * 2.0 * under;
     assert!(
         close(total(rc_of(&out, a)), want),
         "{} {want}",

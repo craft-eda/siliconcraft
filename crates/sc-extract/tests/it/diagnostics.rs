@@ -28,7 +28,7 @@ fn a_layer_without_a_metal_number_is_named_and_folded() {
         c[0].1
     );
     // The resistance is still there.
-    assert_eq!(out.0[0].1.res[0].2, 0.3125);
+    assert!((out.0[0].1.res[0].2 - 5.14 * 0.0625).abs() < 1e-12);
     assert_eq!(out.0[0].1.gnd, [0.0, 0.0]);
 }
 

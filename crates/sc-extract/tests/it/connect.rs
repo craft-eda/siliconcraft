@@ -231,12 +231,13 @@ fn collinear_overlaps_of_one_net_count_once_with_the_widest_width() {
     let out = run(&w, &rules(), &metal_of);
     let ra = rc_of(&out, a);
     let sum: f64 = ra.res.iter().map(|r| r.2).sum();
-    assert!(close(sum, 1.25), "{sum}");
-    assert!(close(total(ra), 10.0 * 2.0 * FAR), "{}", total(ra));
+    assert!(close(sum, 10.14 * 0.125), "{sum}");
+    assert!(close(total(ra), 10.14 * 2.0 * FAR), "{}", total(ra));
     assert_eq!(pieces(ra), 1);
     let rb = rc_of(&out, b);
     let sum: f64 = rb.res.iter().map(|r| r.2).sum();
-    assert!(close(sum, 4.0 * 0.125 + 6.0 * 0.0625), "{sum}");
+    // The ends carry the extensions of their own wires: 0.07 um and 0.14 um.
+    assert!(close(sum, 4.07 * 0.125 + 6.14 * 0.0625), "{sum}");
     assert_eq!(pieces(rb), 1);
 }
 
@@ -265,7 +266,7 @@ fn a_supply_net_is_not_extracted_and_is_named() {
         "{c:?}"
     );
     // It stays a neighbour of the signal wire.
-    assert!(close(total(rc_of(&out, sig)), 4.0 * (NEAR + FAR)));
+    assert!(close(total(rc_of(&out, sig)), 4.14 * (NEAR + FAR)));
 }
 
 #[test]
