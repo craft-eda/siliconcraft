@@ -810,3 +810,76 @@ fn a_coupling_capacitor_may_name_the_other_net_first() {
     let text = with_head("*D_NET n 1\n*CAP\n1 m:1 m:2 1\n*END\n*D_NET m 1\n*END\n");
     fails(&text, "SPF0115", 17);
 }
+
+/// OpenRCX writes each coupling capacitor in both nets with the same node order, so in one of
+/// the two nets a pin, a port or an internal node of the other net comes first. The capacitor
+/// belongs to the net whose `*D_NET` holds it: its node is `a`, the other node is the partner.
+#[test]
+fn a_coupling_capacitor_keeps_the_node_of_its_net_whatever_the_order() {
+    let text = with_head(
+        "*D_NET n 1\n*CONN\n*P q O\n*I u:Y O\n*CAP\n\
+         1 u:Y n:1 0.25\n2 w:A n:1 0.5\n3 outp n:1 0.75\n4 m:1 n:1 1\n\
+         5 w:A u:Y 1.25\n6 outp q 1.5\n7 q outp 1.75\n*END\n\
+         *D_NET m 1\n*END\n",
+    );
+    let (s, notes) = ok(&text);
+    assert!(notes.iter().all(|d| d.severity() != Severity::Error));
+    let node = |n: u32| SpefPartner::Node {
+        net: "n".to_owned(),
+        bit: None,
+        n,
+    };
+    let pin_w = SpefPartner::Pin {
+        inst: "w".to_owned(),
+        pin: "A".to_owned(),
+    };
+    let got: Vec<(SpefNode, Option<SpefPartner>, f64)> = s.nets[0]
+        .caps
+        .iter()
+        .map(|c| (c.a.clone(), c.b.clone(), c.ff))
+        .collect();
+    let want = vec![
+        (
+            SpefNode::Pin {
+                inst: "u".to_owned(),
+                pin: "Y".to_owned(),
+            },
+            Some(node(1)),
+            0.25,
+        ),
+        (SpefNode::Internal(1), Some(pin_w.clone()), 0.5),
+        (
+            SpefNode::Internal(1),
+            Some(SpefPartner::Port("outp".to_owned())),
+            0.75,
+        ),
+        (
+            SpefNode::Internal(1),
+            Some(SpefPartner::Node {
+                net: "m".to_owned(),
+                bit: None,
+                n: 1,
+            }),
+            1.0,
+        ),
+        (
+            SpefNode::Pin {
+                inst: "u".to_owned(),
+                pin: "Y".to_owned(),
+            },
+            Some(pin_w),
+            1.25,
+        ),
+        (
+            SpefNode::Port("q".to_owned()),
+            Some(SpefPartner::Port("outp".to_owned())),
+            1.5,
+        ),
+        (
+            SpefNode::Port("q".to_owned()),
+            Some(SpefPartner::Port("outp".to_owned())),
+            1.75,
+        ),
+    ];
+    assert_eq!(got, want);
+}

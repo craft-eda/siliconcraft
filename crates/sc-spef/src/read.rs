@@ -18,7 +18,7 @@
 //!   support) are collected, at most [`MAX_ERRORS`]; the others stop the read. No loop recurses.
 //! - The result does not depend on the machine: no hash order is used for output.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use sc_api::diag::{Code, Diagnostic, Location};
 
@@ -1437,6 +1437,28 @@ impl<'a> Parser<'a> {
             for c in &n.conns {
                 conns.extend(self.dir_conn(c));
             }
+            // The pins and ports of this net: a coupling capacitor names one of them, and its
+            // other node may belong to another net.
+            let own_pins: HashSet<(&str, &str)> = conns
+                .iter()
+                .filter_map(|c| match c {
+                    SpefConn::Pin { inst, pin, .. } => Some((inst.as_str(), pin.as_str())),
+                    SpefConn::Port { .. } => None,
+                })
+                .collect();
+            let own_ports: HashSet<&str> = conns
+                .iter()
+                .filter_map(|c| match c {
+                    SpefConn::Port { name, .. } => Some(name.as_str()),
+                    SpefConn::Pin { .. } => None,
+                })
+                .collect();
+            let is_own = |x: &Node| match x {
+                Node::Internal(_) => true,
+                Node::Pin { inst, pin } => own_pins.contains(&(inst.as_str(), pin.as_str())),
+                Node::Port(p) => own_ports.contains(p.as_str()),
+                Node::Other { .. } => false,
+            };
             let mut caps = Vec::with_capacity(n.caps.len());
             for c in &n.caps {
                 let (a, b) = match c.b {
@@ -1445,15 +1467,31 @@ impl<'a> Parser<'a> {
                         let na = self.node(c.a, c.pos, &set, &key);
                         let nb = self.node(raw, c.pos, &set, &key);
                         match (na, nb) {
-                            // A coupling capacitor is symmetric: a node of another net first
-                            // and a node of this net second is the same capacitor.
-                            (
-                                Some(Node::Other { net, bit, n }),
-                                Some(own @ (Node::Internal(_) | Node::Pin { .. } | Node::Port(_))),
-                            ) => (
-                                self.own_node(own, raw, c.pos),
-                                Some(Some(SpefPartner::Node { net, bit, n })),
-                            ),
+                            // A coupling capacitor is symmetric: it is written in the section of
+                            // both nets in the same node order, so a node of another net (an
+                            // internal node, or a pin or port that is not on this net) may come
+                            // first and the node of this net second. Both orders are the same
+                            // capacitor.
+                            (Some(first), Some(second))
+                                if !is_own(&first)
+                                    && (is_own(&second)
+                                        || (matches!(first, Node::Other { .. })
+                                            && !matches!(second, Node::Other { .. }))) =>
+                            {
+                                let partner = match first {
+                                    Node::Port(p) => SpefPartner::Port(p),
+                                    Node::Pin { inst, pin } => SpefPartner::Pin { inst, pin },
+                                    Node::Internal(n) => SpefPartner::Node {
+                                        net: key.0.clone(),
+                                        bit: key.1,
+                                        n,
+                                    },
+                                    Node::Other { net, bit, n } => {
+                                        SpefPartner::Node { net, bit, n }
+                                    }
+                                };
+                                (self.own_node(second, raw, c.pos), Some(Some(partner)))
+                            }
                             (na, nb) => (
                                 na.and_then(|x| self.own_node(x, c.a, c.pos)),
                                 nb.map(|x| {

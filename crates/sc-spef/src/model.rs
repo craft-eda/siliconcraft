@@ -101,7 +101,9 @@ pub enum SpefPartner {
 /// A capacitor of a net in fF.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpefCap {
-    /// The node of this net.
+    /// The node of this net. The reader puts the node of this net here for a coupling capacitor
+    /// whatever order the file lists the two nodes in; when neither node is on this net, it is
+    /// the first node.
     pub a: SpefNode,
     /// The coupling partner; `None` is a capacitor to ground.
     pub b: Option<SpefPartner>,
