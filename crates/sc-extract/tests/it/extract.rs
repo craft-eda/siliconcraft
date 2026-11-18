@@ -245,3 +245,58 @@ fn identical_at_1_and_8_threads() {
     });
     assert!(bits.0.len() > 60 * 5);
 }
+
+/// A net of an m1 wire, an m2 wire and the via of the library with the index `via`.
+fn via_route(w: &mut World, name: &str, via: u32, y: i32) -> NetId {
+    let [n] = w.route([name], |t, [n]| {
+        t.add_seg(wire(n, M1, pt(0, y), pt(1_000, y), 140)).unwrap();
+        t.add_seg(wire(n, M2, pt(1_000, y), pt(1_000, y + 2_000), 140))
+            .unwrap();
+        t.add_via(Via {
+            net: n,
+            via: ViaRef::Lib(via),
+            at: pt(1_000, y),
+            orient: Orient::N,
+            kind: sc_db::RouteKind::Regular,
+            status: sc_db::RouteStatus::Routed,
+            shape: sc_db::RouteShape::None,
+        })
+        .unwrap();
+    });
+    n
+}
+
+#[test]
+fn a_via_adds_the_fringe_of_its_top_pad_to_its_two_nodes() {
+    let mut w = World::new();
+    let plain = via_route(&mut w, "plain", 0, 0);
+    let padded = via_route(&mut w, "padded", 1, 100_000);
+    let rules = rules();
+    let out = run(&w, &rules, &metal_of);
+    // The longer side of the pad on the top metal (m2, metal 2) times the fringe of both
+    // sides at the width of the shorter side, the row of the last distance of `OVER 0`.
+    let fringe = rules
+        .lookup(
+            2,
+            sc_rcx_rules::Context::Over { below: 0 },
+            0.23,
+            far_um(&rules),
+        )
+        .unwrap()
+        .fringe;
+    let want = 0.29 * 2.0 * fringe;
+    let (a, b) = (rc_of(&out, plain), rc_of(&out, padded));
+    assert!(want > 0.01, "{want}");
+    assert!(
+        close(total(b) - total(a), want),
+        "{} {}",
+        total(b),
+        total(a)
+    );
+    // Half on the node of the bottom layer and half on the node of the top layer.
+    for layer in [M1, M2] {
+        let extra =
+            b.gnd[node_at(b, layer, pt(1_000, 100_000))] - a.gnd[node_at(a, layer, pt(1_000, 0))];
+        assert!(close(extra, want / 2.0), "{extra} {want}");
+    }
+}

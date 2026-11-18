@@ -145,6 +145,21 @@ pub(crate) struct Graph {
     pub wires: Vec<Wire>,
     /// The pieces of each wire in order along it; none for a point.
     pub pieces: Vec<Vec<Piece>>,
+    /// The vias with a pad on their top layer, for their capacitance.
+    pub vias: Vec<ViaCap>,
+}
+
+/// A via as the capacitance sees it: its two nodes and the pad on its top layer.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ViaCap {
+    /// The node on the bottom layer and on the top layer.
+    pub a: u32,
+    pub b: u32,
+    /// The top layer.
+    pub layer: LayerId,
+    /// The shorter and the longer side of the pad on the top layer.
+    pub width: Dbu,
+    pub len: Dbu,
 }
 
 /// The rectangles of the via definitions, by the index of a `ViaRef`.
@@ -737,6 +752,20 @@ pub(crate) fn build(input: &NetShapes<'_>, issues: &mut Vec<Issue>) -> Option<Gr
         let key = key_of(first);
         keys.push(key);
         attached.push((t.pin, key));
+        // An I/O pin has a node at its own point, which a reader (the timer, a SPEF file) looks
+        // for; where the wire does not reach it, the node is joined to the wire by a resistor
+        // of 0.
+        if t.pin.is_none() {
+            let at = Key {
+                layer: key.layer,
+                x: t.point.x,
+                y: t.point.y,
+            };
+            if at != key {
+                keys.push(at);
+                overlap_links.push((key, at));
+            }
+        }
         for other in &c[1..] {
             let (ra, rb) = (
                 find(&mut parent, id(first.2)),
@@ -833,6 +862,7 @@ pub(crate) fn build(input: &NetShapes<'_>, issues: &mut Vec<Issue>) -> Option<Gr
             pieces[wi].push(Piece { a, b, c0, c1 });
         }
     }
+    let mut via_caps = Vec::new();
     for u in &via_uses {
         let (Some(a), Some(b)) = (
             index_of(at_layer(u.bottom, u.at)),
@@ -842,6 +872,17 @@ pub(crate) fn build(input: &NetShapes<'_>, issues: &mut Vec<Issue>) -> Option<Gr
         };
         if a != b {
             res.push((a, b, u.r));
+            let pad = u.pads[1];
+            let (dx, dy) = (pad.hi.x - pad.lo.x, pad.hi.y - pad.lo.y);
+            if dx.min(dy) > 0 {
+                via_caps.push(ViaCap {
+                    a,
+                    b,
+                    layer: u.top,
+                    width: dx.min(dy),
+                    len: dx.max(dy),
+                });
+            }
         }
     }
     let link_keys = links
@@ -870,5 +911,6 @@ pub(crate) fn build(input: &NetShapes<'_>, issues: &mut Vec<Issue>) -> Option<Gr
         res,
         wires,
         pieces,
+        vias: via_caps,
     })
 }

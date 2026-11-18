@@ -121,16 +121,44 @@ fn library() -> LibSet {
         master("TIE", "vdd", PinUse::Power, square, 2),
     ];
     let route = RouteRules {
-        vias: vec![ViaDef {
-            name: "via1_lib".into(),
-            default: true,
-            bottom: M1,
-            cut: V1,
-            top: M2,
-            shapes: Vec::new(),
-            r_kohm: Some(0.015),
-            generated: None,
-        }],
+        vias: vec![
+            ViaDef {
+                name: "via1_lib".into(),
+                default: true,
+                bottom: M1,
+                cut: V1,
+                top: M2,
+                shapes: Vec::new(),
+                r_kohm: Some(0.015),
+                generated: None,
+            },
+            // The same via with pads: 0.2 um square on m1, 0.29 um by 0.23 um on m2.
+            ViaDef {
+                name: "via1_pad".into(),
+                default: false,
+                bottom: M1,
+                cut: V1,
+                top: M2,
+                shapes: vec![
+                    Shape {
+                        layer: M1,
+                        rect: Rect {
+                            lo: pt(-100, -100),
+                            hi: pt(100, 100),
+                        },
+                    },
+                    Shape {
+                        layer: M2,
+                        rect: Rect {
+                            lo: pt(-145, -115),
+                            hi: pt(145, 115),
+                        },
+                    },
+                ],
+                r_kohm: Some(0.015),
+                generated: None,
+            },
+        ],
         ..RouteRules::default()
     };
     let library = Library {

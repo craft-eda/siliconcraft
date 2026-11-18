@@ -199,6 +199,27 @@ pub(crate) fn node_caps(
             gnd[p.b as usize] += total / 2.0;
         }
     }
+    // A via adds the fringe of its pad on the top layer, as `OpenRCX` does (`getViaCapacitance`):
+    // the longer side of the pad times the fringe of both sides at the width of the shorter
+    // side, the last distance of the table `OVER 0`; half to each node of the via.
+    for v in &graph.vias {
+        let layer = &tech.layers[v.layer.index()];
+        let Some(metal) = layer.metal else {
+            continue;
+        };
+        let width_um = f64::from(v.width) / 1000.0;
+        let ctx = Context::Over { below: 0 };
+        let Some(row) = rules.lookup(metal, ctx, width_um, tech.far_um) else {
+            issues.push(Issue::new(
+                IssueKind::NoTable,
+                format!("metal {metal}, {}", context_text(ctx)),
+            ));
+            continue;
+        };
+        let total = f64::from(v.len) / 1000.0 * 2.0 * row.fringe;
+        gnd[v.a as usize] += total / 2.0;
+        gnd[v.b as usize] += total / 2.0;
+    }
     gnd
 }
 

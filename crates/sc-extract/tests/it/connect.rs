@@ -1,5 +1,5 @@
 use sc_core::geom::{Orient, Rect};
-use sc_core::id::PinId;
+use sc_core::id::{NetId, PinId};
 use sc_db::{MasterRef, PlaceStatus, RouteKind, Seg, SegForm};
 
 use crate::common::*;
@@ -391,4 +391,59 @@ fn an_io_pin_without_a_layer_has_its_own_message() {
         "{c:?}"
     );
     assert!(c.iter().all(|c| c.0 != "EXT0109"), "{c:?}");
+}
+
+/// A net of an m1 wire from 0 to 3 um with a port whose I/O pin is centred at `x`.
+fn port_net(w: &mut World, x: i32) -> NetId {
+    let top = w.top;
+    let [n] = w.route(["n"], |t, [n]| {
+        t.add_seg(wire(n, M1, pt(0, 0), pt(3_000, 0), 140)).unwrap();
+        let port = t.add_port(top, "p", None, sc_db::PortDir::Input).unwrap();
+        t.connect_port(port, Some(n)).unwrap();
+        let io = t.add_io_pin(port).unwrap();
+        t.set_io_pin_shape(
+            io,
+            Some(M1),
+            Rect {
+                lo: pt(-50, -50),
+                hi: pt(50, 50),
+            },
+        )
+        .unwrap();
+        t.place_io_pin(io, pt(x, 0), Orient::N, PlaceStatus::Placed)
+            .unwrap();
+    });
+    n
+}
+
+#[test]
+fn an_io_pin_beside_the_end_of_the_wire_has_a_node_at_its_own_point() {
+    let mut w = World::new();
+    let n = port_net(&mut w, 3_010);
+    let out = run(&w, &rules(), &metal_of);
+    let rc = rc_of(&out, n);
+    // The wire ends at 3000; the I/O pin is centred at 3010: its point is a node of its own,
+    // joined to the end by a resistor of 0, so a reader finds the node at the point.
+    assert_eq!(rc.nodes.len(), 3, "{rc:?}");
+    let port = node_at(rc, M1, pt(3_010, 0));
+    let end = node_at(rc, M1, pt(3_000, 0));
+    assert!(
+        rc.res
+            .iter()
+            .any(|r| (r.0 as usize, r.1 as usize) == (end, port)
+                || (r.0 as usize, r.1 as usize) == (port, end)),
+        "{rc:?}"
+    );
+    assert!(rc.res.iter().any(|r| r.2 == 0.0));
+    assert_eq!(pieces(rc), 1);
+}
+
+#[test]
+fn an_io_pin_centred_on_the_wire_end_adds_no_node() {
+    let mut w = World::new();
+    let n = port_net(&mut w, 3_000);
+    let out = run(&w, &rules(), &metal_of);
+    let rc = rc_of(&out, n);
+    assert_eq!(rc.nodes.len(), 2, "{rc:?}");
+    let _ = node_at(rc, M1, pt(3_000, 0));
 }
