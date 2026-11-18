@@ -3358,8 +3358,8 @@ mod tests {
         assert_eq!(knob("route.detailed.iterations"), Some(KnobValue::Int(0)));
         // Only the repair: the other knobs of the step keep their registered defaults.
         assert_eq!(
-            knob("route.detailed.window_cost"),
-            Some(KnobValue::Int(20000))
+            knob("route.detailed.outside_guide"),
+            Some(KnobValue::Int(1))
         );
     }
 

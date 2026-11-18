@@ -126,8 +126,8 @@ sc_api::knobs! {
         /// classes of higher cost (half-track, shape centre, enclosure boundary on either axis)
         /// until a pin has this many, so the router can end where the published kinds allow. The
         /// larger of `points` and `candidates` is the target; a value of 3 or less is the
-        /// published search alone. Every stored point is a line of the window graph, so the
-        /// nodes of a window grow with the square of the points.
+        /// published search alone. Every stored point is a line of the graph of a clip, so
+        /// the nodes of a clip grow with the square of the points.
         candidates: i64 = 3, range(1, 64), proposed, experimental, semantic;
         /// The access patterns per unique instance.
         patterns: i64 = 3, range(1, 16), literature("Kahng, Wang and Xu, DAC 2020, p. 5, footnote 2: up to three"), experimental, semantic;
@@ -144,24 +144,6 @@ sc_api::knobs! {
     /// Knobs of `route.detailed`. The prices are in cost units of one smallest track pitch of
     /// wire. Proposed: our own values, on the detailed routing page.
     pub struct RouteDetailedKnobs in "route.detailed" {
-        /// The cost a window may hold before it splits: guide cells of nets plus 4 per terminal
-        /// plus one per fixed polygon. Windows are many and small so that work stealing evens out
-        /// the tail; the result depends on it, the thread count does not. Proposed: our own value.
-        window_cost: i64 = 20000, range(1, 1_000_000_000), proposed, experimental, semantic;
-        /// The least side of a window in GCells, so that a search keeps room around a dense spot.
-        /// Proposed: our own value.
-        window_min: i64 = 8, range(1, 1000), proposed, experimental, semantic;
-        /// The GCells a search may go beyond the box of its piece, inside the window. Proposed:
-        /// our own value.
-        margin: i64 = 1, range(0, 1000), proposed, experimental, semantic;
-        /// The price of a via. Proposed: our own value.
-        via_cost: i64 = 32, range(0, 100_000), proposed, experimental, semantic;
-        /// The price of a wire step or via that would short another owner (Dr. CU, section IV-A,
-        /// "short/spacing violation penalty"). Proposed: our own value.
-        short_cost: i64 = 64, range(0, 100_000), proposed, experimental, semantic;
-        /// The price of a wire step or via within spacing of another owner. Proposed: our own
-        /// value.
-        spacing_cost: i64 = 16, range(0, 100_000), proposed, experimental, semantic;
         /// The price of a via whose pad would lie closer to metal of its own net than the
         /// spacing of the layer asks of one owner without joining it (the vias at the two ends
         /// of a short run, and a pad beside the net's earlier shapes), per layer in violation.
@@ -175,25 +157,15 @@ sc_api::knobs! {
         /// The price of a segment that cannot meet the minimum area (Dr. CU, section IV-B,
         /// `w_minArea`). Proposed: our own value.
         min_area_cost: i64 = 8, range(0, 100_000), proposed, experimental, semantic;
-        /// The length factor of wire against the direction of a one-direction layer (wrong-way
-        /// wire, also the stub from an off-track point to a track on a layer with steps): a
-        /// wrong-way step costs its length times this factor. 1 prices it like
-        /// preferred-direction wire; 0 switches the steps off, and the stubs from off-track points
-        /// stay, at their length plus a fixed price, as on a layer without steps. Our own value,
-        /// measured: the violations of the first pass fell with the factor up to 8 and stayed
-        /// level to 12 (Dr. CU, TCAD 2020, p. 9, derives 3).
-        wrong_way_factor: i64 = 12, range(0, 1000), measured("ibex.minimal sky130, docs/design/routing/detailed-routing"), experimental, semantic;
-        /// Wrong-way steps exist at every this many coordinates of a layer that lie on a track
-        /// of the layer above (Dr. CU, TCAD 2020, p. 6: every tenth vertex); a step joins
-        /// neighbouring tracks only. Our own value, measured.
-        wrong_way_every: i64 = 5, range(1, 1_000_000), measured("ibex.minimal sky130, docs/design/routing/detailed-routing"), experimental, semantic;
-        /// Wrong-way steps exist at every coordinate on a track of the layer above within this
-        /// many coordinates and tracks of a terminal (Dr. CU grows the access box by 2 tracks).
-        /// Our own value, measured.
-        wrong_way_near: i64 = 4, range(0, 1000), measured("ibex.minimal sky130, docs/design/routing/detailed-routing"), experimental, semantic;
+        /// Switches wrong-way wire on a one-direction layer on (any value above 0) or off (0):
+        /// the steps against the direction and the stubs from an off-track point to a track on a
+        /// layer with steps. The price of a step is set by the table of the repair; off, the
+        /// stubs from off-track points stay, at their length plus a fixed price, as on a layer
+        /// without steps. Our own value, measured.
+        wrong_way_factor: i64 = 12, range(0, 1000), proposed, experimental, semantic;
         /// Give each pin all the access points the analysis stored, and let the route choose the
         /// point and with it the via; off keeps the one point per pin that the analysis chose.
-        /// The preferred point's via of every pin stays reserved against other nets until all windows are done.
+        /// The preferred point's via of every pin stays reserved against other nets until the net is routed.
         /// A point off the routing graph is offered only to a pin whose chosen point is off it
         /// too. The published form is several points per pin with the choice left to the search
         /// (TritonRoute, TCAD 2021, p. 9); the default is measured.
@@ -201,10 +173,10 @@ sc_api::knobs! {
         /// The price of ending a pin at a point the analysis did not choose, in track pitches.
         /// The published form has no price per point (TritonRoute, TCAD 2021, p. 9, Eq. 2).
         access_cost: i64 = 0, range(0, 1000), literature("Kahng, Wang and Xu, TCAD 2021, p. 9, Eq. 2: no cost per access point"), experimental, semantic;
-        /// Let the repair choose the access point of a pin again when it rips a net in a window:
+        /// Let the repair choose the access point of a pin again when it rips a net in a clip:
         /// the pin's set is offered to the search of each ripped net for its terminals inside the
-        /// window, and the access via of the point is metal of the net, ripped and added with
-        /// it. Needs `access_points`; off keeps the point of the first pass fixed.
+        /// clip, and the access via of the point is metal of the net, ripped and added with
+        /// it. Needs `access_points`; off keeps the point of row 0 fixed.
         repair_access: bool = true, any, measured("ibex.minimal sky130 and ASAP7, docs/design/routing/detailed-routing"), experimental, semantic;
         /// Price wire steps and via pads in the regions beyond the line ends and corners of
         /// another owner's metal (end-of-line, end-of-line keep-out and corner spacing rules) as
@@ -217,8 +189,8 @@ sc_api::knobs! {
         /// of the iteration. It keeps two extra search states on a node and costs search time (1.1 to 1.3 times the CPU).
         /// Proposed: our own choice.
         gap_hops: bool = true, any, proposed, experimental, semantic;
-        /// The last row of the table of the repair that runs (the repair after the first pass
-        /// reads rows 1 to 64, one per iteration); 0 runs the first pass only. The repair stops
+        /// The last row of the table of the repair that runs (rows 0 to 64, one per iteration;
+        /// row 0 makes the first routes); 0 runs row 0 only. The repair stops
         /// earlier on a clean state. The level `run.effort` sets the last row unless this knob was
         /// given a value.
         iterations: i64 = 64, range(0, 64), literature("openroad-drt-dr"), experimental, semantic;
@@ -229,9 +201,8 @@ sc_api::knobs! {
         /// Off by default; it changes no result.
         save_rows: bool = false, any, proposed, experimental, non_semantic;
         /// The row at which the repair starts, from the state in the file `rows_in` that
-        /// `save_rows` wrote after the row before it. The first pass and the earlier rows do not
-        /// run again, and the rows from here on give the routes and the counts of the run that
-        /// saved the file, at any thread count. 0 runs from the first pass.
+        /// `save_rows` wrote after the row before it. The earlier rows do not run again, and the rows from here on give the routes and the counts of the run that
+        /// saved the file, at any thread count. 0 runs from row 0.
         start_row: i64 = 0, range(0, 64), proposed, experimental, semantic;
     }
 }

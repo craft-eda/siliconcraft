@@ -141,10 +141,10 @@ fn last_row_of(level: Effort, k: &RouteDetailedKnobs, v: &KnobValues) -> u32 {
 /// Why the repair stopped.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct StopOut {
-    /// The rule: `off` (no repair), `clean` or `iterations` (the last row of the table that
+    /// The rule: `clean` or `iterations` (the last row of the table that
     /// runs is done).
     pub rule: String,
-    /// The last iteration that ran; 0 is the first pass.
+    /// The last iteration that ran; 0 is row 0, the first routes.
     pub iteration: u32,
     /// The violations after that iteration.
     pub violations: u64,
@@ -179,41 +179,12 @@ pub struct DetailedLayerOut {
 pub struct RouteDetailedOut {
     /// The nets with at least one pin with access.
     pub nets: u64,
-    /// The windows.
-    pub windows: u64,
-    /// The colours of the windows.
-    pub colours: u64,
-    /// The connected parts of nets inside a window.
-    pub pieces: u64,
-    /// The searches.
-    pub searches: u64,
-    /// The crossings of window edges.
-    pub crossings: u64,
-    /// The most nodes of a window graph.
-    pub max_nodes: u64,
-    /// The most search states of a window graph.
-    pub max_states: u64,
     /// The wires stored.
     pub wires: u64,
     /// The vias stored.
     pub vias: u64,
     /// The wire length in DBU, centre lines.
     pub wire_dbu: u64,
-    /// The wire ends extended for the minimum area.
-    pub extended: u64,
-    /// The access points other than the preferred one that the searches were offered.
-    pub alt_points: u64,
-    /// The access points left out because their via breaks a rule.
-    pub alt_rejected: u64,
-    /// The pins that ended at a point other than the preferred one.
-    pub alt_taken: u64,
-    /// The pins whose preferred access point is off the routing graph (not a crossing of a track
-    /// of its layer and of the layer above).
-    pub off_grid_pins: u64,
-    /// The off-grid pins that the route ended at another point.
-    pub off_grid_moved: u64,
-    /// The off-grid pins that have another point on the graph to end at.
-    pub off_grid_alt: u64,
     /// The nets not connected.
     pub opens: u64,
     /// The pins with a net and no access.
@@ -480,12 +451,11 @@ fn grid_patterns(v: &[i32]) -> Vec<(i32, u32, i32)> {
 }
 
 /// The violations after each pass by the 1-based number of the pass: the repair iterations (0 is
-/// the first pass), or the first pass alone with the final count `last` when the repair did not
-/// run.
+/// row 0), or row 0 alone with the final count `last` when the repair did not run.
 /// The metrics `route.detailed.repair.*` of one finished iteration of the repair, tagged with the
 /// iteration, recorded when the iteration ends so the stream shows them while the step runs.
 /// `row` is the row of the strategy table, `rip_mode` the mode of the row (0 `drc`, 1 `neardrc`,
-/// 2 `all`; 0 for the first pass), `clip_size` the side of a clip in `GCell`s, `busy_ns` the CPU
+/// 2 `all`), `clip_size` the side of a clip in `GCell`s, `busy_ns` the CPU
 /// time of the clips summed over the threads and `wall_ns` the wall time of the iteration. The
 /// metrics `wire_dbu.<layer>` and `vias.<layer>` split the totals by routing layer (the vias by
 /// the layer below their cut).
@@ -737,16 +707,12 @@ const PHASES: &[&str] = &[
     "select",
     "result",
     "guides",
-    "windows",
-    "pieces",
-    "route",
     "tidy",
 ];
 
 /// The phases a pass opens only in some runs: the pins that end at another point, and the
 /// repair rounds.
 const OPTIONAL_PHASES: &[&str] = &[
-    "picks",
     "swap_access",
     "repair_build",
     "check",
@@ -778,9 +744,8 @@ impl Command<Ctx> for RouteDetailedCmd {
         .with_outputs(&["violations_out", "rows_out"])
         .with_phases(PHASES)
         .with_optional_phases(OPTIONAL_PHASES)
-        .with_progress(&[("route", "windows")])
         .with_description(
-            "Routes every net with a pin between its access points (from the analysis of `route.pin_access`, run here) along its stored global route, and stores the wires and vias as regular wiring. The layers and the grid are those of `route.global`. The design is cut into windows of GCells by estimated cost (`route.detailed.window_cost`, `route.detailed.window_min`), and each window routes the part of each net inside it on one sparse graph of its used tracks, with a price for what would short or come too close to another owner, for wire outside the guide and for a segment below the minimum area. Where a wire of the guide crosses a window edge the window of the earlier colour chooses the track and the other window ends at that point. The windows of one colour run in parallel, one colour after the other, and the output is the same at any thread count. Then the repair runs the rows of a table, one per iteration, up to the last row set by `route.detailed.iterations`: each row gives the side and the offset of the clips of a grid, the nets a clip rips up first (the owners of a violation, the nets near one, or every net), the most times a net is routed in a clip and the costs of the search; a clip with a violation near it routes its nets one at a time among the others, keeps every reroute and its final state when it holds no more violations than at its start, else its old metal. The state with the fewest violations is stored. `sc-drc` counts what is left. The knob `run.effort` (`low`, `normal` or `high`; `normal` by default) sets the last row: `low` ends after row 16, the others run all rows; `route.detailed.iterations`, when given a value (a flow table, a step table or `--set`), wins over the level. The note `RTE0041` names the rule that stopped the repair and the output field `stop` carries it.\n\n\
+            "Routes every net with a pin between its access points (from the analysis of `route.pin_access`, run here) along its stored global route, and stores the wires and vias as regular wiring. The layers and the grid are those of `route.global`. Row 0 of the table makes the first routes: the design is cut into clips of GCells, and each clip routes every net inside it from nothing, one at a time, on one graph of all its tracks, with a price for what would short or come too close to another owner, for wire outside the guide and for a segment below the minimum area. The clips of one colour run in parallel, one colour after the other, and the output is the same at any thread count. The repair runs the rows of the table, one per iteration, up to the last row set by `route.detailed.iterations`: each row gives the side and the offset of the clips of a grid, the nets a clip rips up first (the owners of a violation, the nets near one, or every net), the most times a net is routed in a clip and the costs of the search; a clip with a violation near it routes its nets one at a time among the others, keeps every reroute and its final state when it holds no more violations than at its start, else its old metal. The state with the fewest violations is stored. `sc-drc` counts what is left. The knob `run.effort` (`low`, `normal` or `high`; `normal` by default) sets the last row: `low` ends after row 16, the others run all rows; `route.detailed.iterations`, when given a value (a flow table, a step table or `--set`), wins over the level. The note `RTE0041` names the rule that stopped the repair and the output field `stop` carries it.\n\n\
             With no stored global route the step fails with `RTE0022`. A design with regular wiring is `RTE0025`; a pair of layers without a via `RTE0020`, layers in one direction `RTE0021`, a layer without tracks `RTE0024`. Nets left open give the warning `RTE0023`. The metrics, each under `route.detailed.`, are the fields of the output.",
         )
         .with_examples(const { &[Example::flow(
@@ -924,25 +889,16 @@ params = { }
         let effort = effort_of(&ctx.env.knobs)?;
         let last_row = last_row_of(effort, &knobs, &ctx.env.knobs);
         let o = DetailedOptions {
-            window_cost: clamp(knobs.window_cost),
-            window_min: clamp(knobs.window_min),
-            margin: clamp(knobs.margin),
-            via_cost: clamp(knobs.via_cost),
-            short_cost: clamp(knobs.short_cost),
-            spacing_cost: clamp(knobs.spacing_cost),
             gap_cost: clamp(knobs.gap_cost),
             outside_guide: clamp(knobs.outside_guide),
             min_area_cost: clamp(knobs.min_area_cost),
             wrong_way_factor: clamp(knobs.wrong_way_factor),
-            wrong_way_every: clamp(knobs.wrong_way_every),
-            wrong_way_near: clamp(knobs.wrong_way_near),
             access_points: knobs.access_points,
             access_cost: clamp(knobs.access_cost),
             repair_access: knobs.repair_access,
             line_ends: knobs.line_ends,
             gap_hops: knobs.gap_hops,
             iterations: last_row,
-            window_first_pass: false,
         };
         let units = sc_route::RowUnits {
             dbu_per_um: libs.dbu_per_micron(),
@@ -987,7 +943,7 @@ params = { }
             ctx.env.emit(n.clone());
         }
         let stop = stop_of(&r.repair);
-        if !matches!(r.repair.stop, RepairStop::Off | RepairStop::Clean) {
+        if r.repair.stop != RepairStop::Clean {
             ctx.env.emit(Diagnostic::new(
                 REPAIR_STOP,
                 format!(
@@ -999,7 +955,6 @@ params = { }
                 ),
             ));
         }
-        let s = r.stats;
         if !r.opens.is_empty() || missing > 0 {
             let first: Vec<String> = r
                 .opens
@@ -1086,30 +1041,9 @@ params = { }
             let ev = &mut ctx.env.events;
             for (n, v) in [
                 ("route.detailed.nets", input.nets.len() as u64),
-                ("route.detailed.windows", s.windows),
-                ("route.detailed.colours", s.colours),
-                ("route.detailed.pieces", s.pieces),
-                ("route.detailed.searches", s.searches),
-                ("route.detailed.queue_searches", s.queue_searches),
-                ("route.detailed.queue_changed", s.queue_changed),
-                (
-                    "route.detailed.queue_most_tries",
-                    u64::from(s.queue_most_tries),
-                ),
-                ("route.detailed.pops", s.pops),
-                ("route.detailed.crossings", s.crossings),
-                ("route.detailed.max_nodes", s.max_nodes),
-                ("route.detailed.max_states", s.max_states),
                 ("route.detailed.wires", n_wires),
                 ("route.detailed.vias", n_vias),
                 ("route.detailed.wire_dbu", length),
-                ("route.detailed.extended", s.extended),
-                ("route.detailed.alt_points", s.alt_points),
-                ("route.detailed.alt_rejected", s.alt_rejected),
-                ("route.detailed.alt_taken", s.alt_taken),
-                ("route.detailed.off_grid_pins", s.off_grid_pins),
-                ("route.detailed.off_grid_moved", s.off_grid_moved),
-                ("route.detailed.off_grid_alt", s.off_grid_alt),
                 ("route.detailed.opens", r.opens.len() as u64),
                 ("route.detailed.pins_without_access", missing),
                 ("route.detailed.access_conflicts", access_conflicts),
@@ -1132,19 +1066,9 @@ params = { }
         }
         #[allow(clippy::cast_precision_loss, reason = "KiB counts")]
         {
-            let mut all = r.first.clone();
-            all.merge(&r.repair.search);
-            for (phase, c) in [
-                ("first", &r.first),
-                ("repair", &r.repair.search),
-                ("all", &all),
-            ] {
-                emit_counters(&mut ctx.env.events, phase, c);
-            }
+            emit_counters(&mut ctx.env.events, "repair", &r.repair.search);
             let ev = &mut ctx.env.events;
-            for (at, rss, hwm) in std::iter::once(&("first_end", r.rss_first.0, r.rss_first.1))
-                .chain(r.repair.rss.iter())
-            {
+            for (at, rss, hwm) in &r.repair.rss {
                 ev.metric(
                     None,
                     &format!("route.detailed.mem.{at}.rss_kib"),
@@ -1159,23 +1083,9 @@ params = { }
         }
         Ok(RouteDetailedOut {
             nets: input.nets.len() as u64,
-            windows: s.windows,
-            colours: s.colours,
-            pieces: s.pieces,
-            searches: s.searches,
-            crossings: s.crossings,
-            max_nodes: s.max_nodes,
-            max_states: s.max_states,
             wires: n_wires,
             vias: n_vias,
             wire_dbu: length,
-            extended: s.extended,
-            alt_points: s.alt_points,
-            alt_rejected: s.alt_rejected,
-            alt_taken: s.alt_taken,
-            off_grid_pins: s.off_grid_pins,
-            off_grid_moved: s.off_grid_moved,
-            off_grid_alt: s.off_grid_alt,
             opens: r.opens.len() as u64,
             pins_without_access: missing,
             access_conflicts,
@@ -1280,7 +1190,7 @@ mod effort_tests {
             (s.rule.as_str(), s.iteration, s.violations),
             ("iterations", 2, 30)
         );
-        assert_eq!(stop_of(&RepairReport::default()).rule, "off");
+        assert_eq!(stop_of(&RepairReport::default()).rule, "iterations");
     }
 }
 
@@ -1314,7 +1224,7 @@ mod pass_tests {
     }
 
     #[test]
-    fn without_the_repair_the_first_pass_has_the_final_count() {
+    fn without_the_repair_row_0_has_the_final_count() {
         assert_eq!(
             per_pass(&[], 7).into_iter().collect::<Vec<_>>(),
             [("1".to_owned(), 7)]

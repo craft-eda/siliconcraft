@@ -1,7 +1,7 @@
 //! The state the repair carries from one row to the next, as a file, so that a run can go on at a
 //! later row (`route.detailed.save_rows`, `route.detailed.start_row`).
 //!
-//! The file holds the picks of the first pass and the carried state after one row: the routed
+//! The file holds the carried state after one row: the routed
 //! metal of every net in the order of its shapes, the terminals the repair moved pins to, the
 //! check regions, the best state, the flow state and the clip growth. The engine, the violation
 //! lists and the totals are built again from the metal. Only the latest row is kept by the
@@ -14,7 +14,6 @@
 use sc_api::diag::Diagnostic;
 use serde::{Deserialize, Serialize};
 
-use super::window::Pick;
 use super::{DetailedInput, Terminal};
 use crate::codes::SAVED_ROWS;
 use sc_core::geom::{Point, Rect};
@@ -68,8 +67,6 @@ pub(super) struct Carried {
 /// The file.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct File {
-    /// The pins that ended at another point in the first pass: net, pin and point.
-    pub picks: Vec<(u32, u32, T)>,
     pub carried: Carried,
 }
 
@@ -105,12 +102,8 @@ fn bad(why: impl std::fmt::Display) -> Diagnostic {
 }
 
 /// The bytes of a file.
-pub(super) fn encode(picks: &[Pick], carried: &Carried) -> Vec<u8> {
+pub(super) fn encode(carried: &Carried) -> Vec<u8> {
     let f = File {
-        picks: picks
-            .iter()
-            .map(|p| (p.net, p.pin, term_of(&p.at)))
-            .collect(),
         carried: carried.clone(),
     };
     let mut out = MAGIC.to_vec();
@@ -123,14 +116,11 @@ pub(super) fn encode(picks: &[Pick], carried: &Carried) -> Vec<u8> {
     out
 }
 
-/// The file of `bytes`, checked against `input` (the input before the picks).
+/// The file of `bytes`, checked against `input` .
 ///
 /// # Errors
 /// `RTE0043` for a file of another form, a damaged one or one of another design.
-pub(super) fn decode(
-    bytes: &[u8],
-    input: &DetailedInput,
-) -> Result<(Vec<Pick>, Carried), Diagnostic> {
+pub(super) fn decode(bytes: &[u8], input: &DetailedInput) -> Result<Carried, Diagnostic> {
     let Some(rest) = bytes.strip_prefix(MAGIC.as_slice()) else {
         return Err(bad("it is no file of saved rows"));
     };
@@ -185,27 +175,13 @@ pub(super) fn decode(
     if !metal_ok || c.changed.iter().any(|&k| k as usize >= n) {
         return Err(bad("its metal does not fit the design"));
     }
-    let mut picks = Vec::with_capacity(f.picks.len());
-    for (net, pin, t) in &f.picks {
-        let ok = (*net as usize) < n
-            && (*pin as usize) < input.nets[*net as usize].terminals.len()
-            && term_ok(t);
-        if !ok {
-            return Err(bad("its picks do not fit the design"));
-        }
-        picks.push(Pick {
-            net: *net,
-            pin: *pin,
-            at: terminal(t),
-        });
-    }
-    Ok((picks, f.carried))
+    Ok(f.carried)
 }
 
 /// What a caller of the repair gives and takes for saved rows.
 #[derive(Default)]
 pub struct RowIo<'a> {
-    /// The bytes of a saved file: the repair goes on after its row, and the first pass does not
+    /// The bytes of a saved file: the repair goes on after its row, and the earlier rows do not
     /// run.
     pub resume: Option<&'a [u8]>,
     /// The first row to run; the file must hold the row before it. Read only with `resume`.

@@ -15,7 +15,7 @@ Routing turns a legal placement into wires and vias. It has two jobs. As an esti
 | Estimate | The GCell grid with its capacity model, Steiner topology and 3D pattern routing; `route.estimate`; the congestion map and per-net layer lengths |
 | Global | Maze rip-up and reroute under negotiated congestion, batch-parallel, best-state restore, guides; `route.global` |
 | Pin access | Access points per unique instance and pattern selection per cell cluster; `route.pin_access` |
-| Detailed | Track assignment, windowed detailed routing, the rule checker; `route.detailed`, `route.check` |
+| Detailed | Track assignment, clipped detailed routing, the rule checker; `route.detailed`, `route.check` |
 | Repair | Antenna check and repair, ECO routing of changed nets, redundant vias |
 
 ```mermaid
@@ -142,4 +142,4 @@ Two reference designs give the sizes. Design S is a large sky130 design: 5 milli
 | Static shape index | about 50 bytes per rectangle | 2.5 GB | about 5 GB |
 | Derived arrays and union-find | 4 bytes per segment or via each, 8 per shape | 0.6 GB | 1.2 GB |
 
-Peak for `route.detailed` is the snapshot, the new route columns, the static shape index and one window per thread. The engine never builds a second full copy of the routes. That is about 7 GB beyond the netlist on design S and about 15 GB on design A; the figures assume a server.
+Peak for `route.detailed` is the snapshot, the new route columns, the static shape index and one clip per thread. The engine never builds a second full copy of the routes. That is about 7 GB beyond the netlist on design S and about 15 GB on design A; the figures assume a server.

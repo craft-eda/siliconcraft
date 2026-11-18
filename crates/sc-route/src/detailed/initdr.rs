@@ -351,7 +351,7 @@ mod tests {
     use sc_db::library::{Direction, Layer, LayerKind, LayerRules};
     use sc_drc::Tech;
 
-    use super::super::graph::{Kit, LayerInfo, PairVia, WrongWay};
+    use super::super::graph::{Kit, LayerInfo, PairVia};
     use super::super::strategy::{TABLE, clips};
     use super::{ClipMap, NetIn, SubNet, members, sub_nets};
     use crate::detailed::prep::NetGuide;
@@ -425,7 +425,6 @@ mod tests {
             tech: t,
             ends: false,
             hops: false,
-            ww: WrongWay::default(),
             extent: 0,
         }
     }
@@ -478,7 +477,6 @@ mod tests {
         cells.dedup();
         NetGuide {
             cells,
-            term_alts: vec![0; pins.len()],
             term_cell,
             ..NetGuide::default()
         }
@@ -591,7 +589,6 @@ mod tests {
         // Layer 0 and layer 2 in one cell, nothing on layer 1 between them.
         let g = NetGuide {
             cells: vec![(0, 1, 1), (2, 1, 1)],
-            term_alts: vec![0; 2],
             term_cell: vec![(1, 1), (1, 1)],
             ..NetGuide::default()
         };
@@ -606,7 +603,6 @@ mod tests {
         let pins = [low, far];
         let g = NetGuide {
             cells: vec![(0, 1, 1), (2, 2, 2)],
-            term_alts: vec![0; 2],
             term_cell: vec![(1, 1), (2, 2)],
             ..NetGuide::default()
         };

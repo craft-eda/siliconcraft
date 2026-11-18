@@ -9,7 +9,6 @@ use crate::detailed::{input, net, options, store_of, tech, term};
 
 fn row0(iterations: u32) -> DetailedOptions {
     DetailedOptions {
-        window_first_pass: false,
         iterations,
         ..options()
     }

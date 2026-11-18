@@ -104,13 +104,13 @@ use super::counters::Counters;
 use super::flows::{self, ClipGrowth, Crossing, Flow, FlowState, GBox, GuideMarker};
 use super::graph::{Kit, LayerUse, Marks, WindowGraph};
 use super::initdr;
-use super::prep::{NetGuide, Piece, Window as PrepWindow, cell_of, gap};
+use super::prep::{NetGuide, cell_of, gap};
 use super::saved::{self, Carried, Saved};
 use super::strategy::{self, RipUp, Row};
 use super::window::{
-    Context, Extra, FIXED_ONE, FixedTerm, Own, Pick, PieceRoute, Prices, Router, Search, Term,
-    WindowOut, crossing_stops, fix_min_area, forbid_planar, force_point, grow_tree, grown,
-    mark_engine, mark_route, moved, touches, via_clean_in, via_pad, via_shapes as terminal_shapes,
+    Extra, FIXED_ONE, PieceRoute, Prices, Router, Search, Term, crossing_stops, fix_min_area,
+    forbid_planar, force_point, grow_tree, grown, mark_engine, mark_route, moved, touches,
+    via_clean_in, via_pad, via_shapes as terminal_shapes,
 };
 use super::{DetailedInput, DetailedOptions, RoutedNet, RoutedVia, RoutedWire, Terminal};
 use crate::access::Phased;
@@ -124,14 +124,14 @@ const VIA_PITCHES: u64 = 4;
 /// the reference): a step against the direction of a layer, or along a line that is no track.
 const GRID_COST: u64 = 2;
 
-/// The counts after one iteration (iteration 0 is the first pass).
+/// The counts after one iteration (iteration 0 is row 0).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RepairIter {
     /// The iteration.
     pub iteration: u32,
-    /// The mode of the row of the iteration; `None` for the first pass.
+    /// The mode of the row of the iteration; `None` for row 0.
     pub mode: Option<RipUp>,
-    /// The flow of the iteration (`flows::Flow::name`); empty for the first pass.
+    /// The flow of the iteration (`flows::Flow::name`); empty for row 0.
     pub flow: &'static str,
     /// The violations per rule kind with any, in the order of [`Rule::ALL`].
     pub rules: Vec<(Rule, u64)>,
@@ -170,31 +170,29 @@ pub struct RepairIter {
 pub struct IterDone<'a> {
     /// The counts of the iteration.
     pub iter: &'a RepairIter,
-    /// The row of the strategy table the iteration ran (0 for the first pass).
+    /// The row of the strategy table the iteration ran (0 for row 0).
     pub row: u32,
     /// The wire length in DBU by routing layer, lowest first.
     pub wire_by: &'a [u64],
     /// The vias by the routing layer below their cut, lowest first.
     pub vias_by: &'a [u64],
-    /// The side of a clip in `GCell`s (0 for the first pass).
+    /// The side of a clip in `GCell`s (0 for row 0).
     pub clip_size: u32,
     /// The states the searches of the iteration expanded.
     pub pops: u64,
     /// The busy time of the clips in nanoseconds, summed over the threads.
     pub busy_ns: u64,
-    /// The wall time of the iteration in nanoseconds (0 for the first pass).
+    /// The wall time of the iteration in nanoseconds (0 for row 0).
     pub wall_ns: u64,
 }
 
 /// Why the repair stopped.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RepairStop {
-    /// No repair ran (`iterations` is 0).
-    #[default]
-    Off,
     /// No violation left.
     Clean,
     /// The last row of the table that runs (`iterations`) is done.
+    #[default]
     Iterations,
 }
 
@@ -203,7 +201,6 @@ impl RepairStop {
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
-            Self::Off => "off",
             Self::Clean => "clean",
             Self::Iterations => "iterations",
         }
@@ -213,7 +210,7 @@ impl RepairStop {
 /// The report of the repair.
 #[derive(Clone, Debug, Default)]
 pub struct RepairReport {
-    /// Per iteration, the first pass first.
+    /// Per iteration, row 0 first.
     pub iterations: Vec<RepairIter>,
     /// The iteration whose state is kept.
     pub best: u32,
@@ -2047,8 +2044,7 @@ fn route_plans_in(
     let mut uses: Vec<LayerUse> = kit
         .layers
         .iter()
-        .map(|i| LayerUse {
-            used: vec![true; if i.horizontal { size.1 } else { size.0 }],
+        .map(|_| LayerUse {
             forced: Vec::new(),
             coords: Vec::new(),
         })
@@ -2068,8 +2064,9 @@ fn route_plans_in(
     }
     let mut graph = WindowGraph::build(kit, w.rect, w.lo, size, &uses);
     if graph.too_large {
-        // The old metal stays and every plan counts as failed in the iteration (`RTE0040` is
-        // raised by the first pass; a repair clip is the size of a row of the table).
+        // The old metal stays and every plan counts as failed in the iteration; the pass says
+        // so in a note (`RTE0040`).
+        probe.ctr.too_large = 1;
         return (none, 0, false, plans.len() as u64, 0, ClipStat::default());
     }
     drop(uses);
@@ -2264,7 +2261,7 @@ fn route_plans_in(
     }
     let nodes = graph.n_nodes as usize;
     let states = graph.n_states as usize;
-    let mut search = Search::new(nodes, states, nl, size, 0);
+    let mut search = Search::new(nodes, states, nl, size);
     let base = graph.marks.clone();
     let mut router = Router {
         kit,
@@ -2301,7 +2298,6 @@ fn route_plans_in(
         every,
         true,
         first,
-        None,
         row.maze_end_iter.max(1),
         row,
         grown(w.rect, strategy::DRC_SAFE_DIST),
@@ -2510,34 +2506,6 @@ fn initial_placed(empty: &[bool], live: &[bool]) -> Vec<bool> {
     empty.iter().zip(live).map(|(&e, &l)| !(e && l)).collect()
 }
 
-/// What a first-pass window hands to its queue: the engine of the shapes around the window and
-/// the first routes (`mine` holds per member the shapes of its route in it), the violations
-/// owned inside the area of the window, the entries the checks after the first routes made (in
-/// the order of the checks), the tries of each member (the first route counts), the version of
-/// the window and the version and the violations of each member at its last check.
-pub(super) struct Pre {
-    /// The engine.
-    pub local: Engine,
-    /// Per member the shapes of its metal in it.
-    pub mine: Vec<Vec<u32>>,
-    /// The violations of the area of the window now.
-    pub viol: Vec<Violation>,
-    /// The queue and the counts.
-    pub loaded: Loaded,
-}
-
-/// The queue and the counts of the window that a first-pass window hands over.
-pub(super) struct Loaded {
-    /// The entries made after the first routes.
-    pub entries: Vec<Entry>,
-    /// Per member the routes it had.
-    pub tries: Vec<u32>,
-    /// Per member the version and the count of violations at its last check.
-    pub seen: Vec<Option<(u32, usize)>>,
-    /// The version of the window.
-    pub version: u32,
-}
-
 /// An entry of the queue of a clip (`RouteQueueEntry` of the reference): the net to route, the
 /// number of times it had been routed when the entry was made (an entry whose stamp is not the
 /// net's count now is stale and skipped) and the net whose check made the entry, if any.
@@ -2719,7 +2687,6 @@ pub(super) fn run_queue(
     every: bool,
     all: bool,
     first: bool,
-    pre: Option<Pre>,
     limit: u32,
     row: &Row,
     area: Rect,
@@ -2738,11 +2705,7 @@ pub(super) fn run_queue(
     // The access vias of a live member that starts empty stay in the engine, where the check of
     // a point a search ends at sees them, until the member is routed.
     let mut kept_acc: Vec<Vec<u32>> = vec![Vec::new(); members.len()];
-    let preloaded = pre.is_some();
     for (k, (p, &id)) in members.iter().zip(&ids).enumerate() {
-        if preloaded {
-            break;
-        }
         let first = shapes.len() as u32;
         if p.empty && live[k] {
             let mut rest = p.vias.clone();
@@ -2764,22 +2727,11 @@ pub(super) fn run_queue(
             mine.push((first..shapes.len() as u32).collect());
         }
     }
-    // The state a first-pass window hands over: its engine holds the context and the first
-    // routes, and the queue holds the owners of the violations the checks after the first routes
-    // found.
-    let mut loaded: Option<Loaded> = None;
-    let (mut local, before) = if let Some(p) = pre {
-        mine = p.mine;
-        loaded = Some(p.loaded);
-        (p.local, p.viol)
-    } else {
-        let Ok((local, _)) = Engine::build_in(tech, shapes, scope, Some(grown(w.rect, reach)))
-        else {
-            return (none, 0, false, 0, 0, ClipStat::default());
-        };
-        let before = local.check_local(area);
-        (local, before)
+    let Ok((mut local, _)) = Engine::build_in(tech, shapes, scope, Some(grown(w.rect, reach)))
+    else {
+        return (none, 0, false, 0, 0, ClipStat::default());
     };
+    let before = local.check_local(area);
     let init = if before.is_empty() && every {
         1
     } else {
@@ -2807,8 +2759,7 @@ pub(super) fn run_queue(
     };
     let order: Vec<usize> = (0..members.len())
         .filter(|&i| {
-            !preloaded
-                && live[i]
+            live[i]
                 && match row.mode {
                     RipUp::Drc => owns(i),
                     RipUp::NearDrc | RipUp::All => members[i].empty,
@@ -2863,7 +2814,7 @@ pub(super) fn run_queue(
         viol = local.check_local(area);
     }
     let mut tries = vec![0u32; members.len()];
-    let mut queue: std::collections::VecDeque<Entry> = if row.mode == RipUp::Drc && !preloaded {
+    let mut queue: std::collections::VecDeque<Entry> = if row.mode == RipUp::Drc {
         // The markers of the clip make its first entries.
         let marks: Vec<Violation> = before
             .iter()
@@ -2886,23 +2837,6 @@ pub(super) fn run_queue(
     // of its violations at its last check.
     let mut version = 1u32;
     let mut seen: Vec<Option<(u32, usize)>> = vec![None; members.len()];
-    if let Some(Loaded {
-        entries,
-        tries: t,
-        seen: sn,
-        version: v,
-    }) = loaded
-    {
-        // The routes of the first pass count as tries, and its entries are those of the nets that
-        // may be routed again.
-        tries = t;
-        seen = sn;
-        version = v;
-        queue = entries
-            .into_iter()
-            .filter(|e| !e.route || (live[e.net] && tries[e.net] < limit))
-            .collect();
-    }
     // The members whose metal is an obstacle of the others: all, unless the clip starts empty.
     let mut placed = initial_placed(&members.iter().map(|m| m.empty).collect::<Vec<_>>(), live);
     let mut current: Vec<(Vec<RoutedWire>, Vec<RoutedVia>)> = members
@@ -3019,7 +2953,7 @@ pub(super) fn run_queue(
                     .filter(|x| x.0 != pin)
                     .flat_map(|x| x.1.iter().copied())
                     .collect();
-                via_clean_in(&local, &rules, kit, input, me, alt, &Own::Ripped(&others))
+                via_clean_in(&local, &rules, kit, input, me, alt, &others)
             };
             // The point of a pin now is the one of index 0: an earlier try of this net in the
             // window may have moved it.
@@ -3280,455 +3214,6 @@ pub(super) fn run_queue(
     (out, searches, false, failed, most(&tries), stat)
 }
 
-/// The first-pass window while its first routes are made: the engine of the shapes around the
-/// window, which takes each first route as it is made and checks the parts around it, as the
-/// reference does after every net it routes (`route_queue_main`), and the entries those checks
-/// make. [`first_pass_queue`] hands the state to the queue.
-pub(super) struct FirstPass {
-    /// The engine: the shapes around the window, then the first routes made so far.
-    local: Engine,
-    /// Per piece its shapes in the engine.
-    mine: Vec<Vec<u32>>,
-    /// The violations of the area of the window now.
-    viol: Vec<Violation>,
-    /// The entries the checks made.
-    entries: Vec<Entry>,
-    /// Per piece the routes it had.
-    tries: Vec<u32>,
-    /// Per piece the version and the count of violations at its last check.
-    seen: Vec<Option<(u32, usize)>>,
-    /// The version of the window: it rises with every route.
-    version: u32,
-    /// Per piece the id of its net.
-    ids: Vec<u32>,
-    /// The area the violations are counted over.
-    area: Rect,
-    /// The least part of an edit that is checked on.
-    floor: i32,
-    /// The shapes the engine was built with, for its compaction.
-    built: usize,
-    /// The technology and scope of the engine, for the queue.
-    tech: Arc<sc_drc::Tech>,
-    scope: sc_drc::Scope,
-    /// The engine failed to compact: the window has no queue.
-    broken: bool,
-}
-
-/// The pins with a set of points of a piece (the terms that carry one) and the point each is at:
-/// the one it took (`picked`) or its preferred point.
-pub(super) fn piece_access(
-    input: &DetailedInput,
-    net: u32,
-    terms: &[Term],
-    picked: &[(u32, Terminal)],
-) -> Vec<(u32, Terminal)> {
-    terms
-        .iter()
-        .filter_map(|t| t.pin)
-        .map(|pin| {
-            let at = picked
-                .iter()
-                .find(|c| c.0 == pin)
-                .map_or(input.nets[net as usize].terminals[pin as usize], |c| c.1);
-            (pin, at)
-        })
-        .collect()
-}
-
-impl FirstPass {
-    /// The engine of the window before its first route: the fixed shapes and the metal of the
-    /// earlier windows around it, without the preferred vias that earlier windows released and
-    /// those of the pins with a set in this window (`left_out`: the access via of the point a
-    /// pin is at is metal of its piece), with the access vias the earlier windows' pins took.
-    /// `fixed` holds per piece its terminals with a fixed point. `None` when the engine cannot be
-    /// built.
-    pub(super) fn new(
-        kit: &Kit<'_>,
-        input: &DetailedInput,
-        w: &PrepWindow,
-        pieces: &[Piece],
-        fixed: &[Vec<FixedTerm>],
-        cx: &Context<'_>,
-    ) -> Option<FirstPass> {
-        // The pins with a set in this window, per net.
-        let mut moving: Vec<(u32, Vec<u32>)> = Vec::new();
-        for (p, fx) in pieces.iter().zip(fixed) {
-            let pins: Vec<u32> = fx.iter().filter_map(|t| t.3.pin).collect();
-            if pins.is_empty() {
-                continue;
-            }
-            match moving.iter_mut().find(|m| m.0 == p.net) {
-                Some(m) => m.1.extend(pins),
-                None => moving.push((p.net, pins)),
-            }
-        }
-        let skip = left_out(input, cx.released, &moving);
-        let q = grown(w.rect, gap(kit) + kit.tech.max_halo());
-        let mut context: Vec<Shape> = cx
-            .store
-            .shapes_in(q)
-            .into_iter()
-            .filter(|s| skip.binary_search(s).is_err())
-            .collect();
-        for e in &cx.earlier {
-            let (mut wf, mut vf) = (0usize, 0usize);
-            for (k, &net) in e.nets.iter().enumerate() {
-                let (we, ve) = (e.ends[k].0 as usize, e.ends[k].1 as usize);
-                let id = input.nets[net as usize].id;
-                context.extend(
-                    shapes_of(kit, input, id, &e.wires[wf..we], &e.vias[vf..ve])
-                        .into_iter()
-                        .filter(|s| touches(q, s.rect)),
-                );
-                wf = we;
-                vf = ve;
-            }
-            // The access vias the pins of the earlier window took to another point.
-            for c in &e.chosen {
-                let id = input.nets[c.net as usize].id;
-                context.extend(
-                    terminal_shapes(input, id, &c.at)
-                        .into_iter()
-                        .filter(|s| touches(q, s.rect)),
-                );
-            }
-        }
-        let reach = gap(kit) + kit.tech.max_halo();
-        let tech = cx.store.tech().clone();
-        let scope = cx.store.scope();
-        let (local, _) = Engine::build_in(
-            Arc::clone(&tech),
-            context,
-            scope,
-            Some(grown(w.rect, reach)),
-        )
-        .ok()?;
-        let ids = pieces
-            .iter()
-            .map(|p| input.nets[p.net as usize].id)
-            .collect();
-        Some(Self::with_engine(
-            local,
-            ids,
-            grown(w.rect, gap(kit)),
-            (kit.xs[1] - kit.xs[0]) / 4,
-            tech,
-            scope,
-        ))
-    }
-
-    /// The state before the first route over an engine of the shapes around the window: `ids`
-    /// are the net ids of the pieces, `area` the area the violations are counted over.
-    fn with_engine(
-        local: Engine,
-        ids: Vec<u32>,
-        area: Rect,
-        floor: i32,
-        tech: Arc<sc_drc::Tech>,
-        scope: sc_drc::Scope,
-    ) -> FirstPass {
-        let viol = local.check_local(area);
-        let built = local.index.all().count();
-        FirstPass {
-            local,
-            mine: vec![Vec::new(); ids.len()],
-            viol,
-            entries: Vec::new(),
-            tries: vec![0; ids.len()],
-            seen: vec![None; ids.len()],
-            version: 1,
-            ids,
-            area,
-            floor,
-            built,
-            tech,
-            scope,
-            broken: false,
-        }
-    }
-
-    /// Puts the first route of piece `k` into the engine, with the access vias of its pins that
-    /// have a set, and checks the parts around it: the violations at the new metal are markers,
-    /// and the pieces that own one, the piece itself too, are entries of the queue, in the order
-    /// of a queue update (`batch`), as the reference pushes them after every net.
-    pub(super) fn routed(
-        &mut self,
-        kit: &Kit<'_>,
-        input: &DetailedInput,
-        k: usize,
-        wires: &[RoutedWire],
-        vias: &[RoutedVia],
-    ) {
-        if self.broken {
-            return;
-        }
-        let me = self.ids[k];
-        let news = shapes_of(kit, input, me, wires, vias);
-        let built = self.built;
-        let compact =
-            |e: &mut Engine| !(e.index.added() > 64.max(built / 8) && e.compact().is_err());
-        let Some(done) = try_edit(
-            &mut self.local,
-            &mut self.mine[k],
-            &news,
-            &[],
-            &mut self.viol,
-            self.floor,
-            self.area,
-            true,
-            &compact,
-        ) else {
-            self.broken = true;
-            return;
-        };
-        let marks: Vec<Violation> = done
-            .now
-            .iter()
-            .filter(|x| x.owners.contains(&Some(Owner::Net(me))))
-            .copied()
-            .collect();
-        self.tries[k] = 1;
-        self.version += 1;
-        self.seen[k] = Some((self.version, marks.len()));
-        // The nets that can move are those routed so far.
-        let routed: Vec<bool> = self.tries.iter().map(|&t| t > 0).collect();
-        let more = update_entries(&marks, Some(k), &self.ids, &routed, &self.tries, Some(k));
-        self.entries.extend(more);
-    }
-}
-
-/// The queue of a first-pass window, the rest of the first iteration of the reference (row 0 of
-/// the table, [`strategy::TABLE`]): the first routes are made, each checked as it was made
-/// (`FirstPass`), and the pieces that own a violation are ripped up and routed again among the
-/// metal of the others, in the order the checks made the entries, until a piece has been routed
-/// `maze_end_iter` times of the row, its first route included. `fixed` holds per piece its
-/// terminals with a fixed point (pins, with the other points of a pin that has a set, and the
-/// crossings the earlier windows fixed), `failed` the pieces whose first search failed (they
-/// stay as they are). The points chosen at free crossings stay, so the windows of later colours
-/// meet them.
-///
-/// A pin with a set of points is at the point it took (`out.chosen`) or at its preferred point,
-/// and the queue may move it. The access via of that point is part of the metal of the member
-/// while the queue runs; the result takes the access vias out of the routes again and puts the
-/// points the pins ended at into `out.chosen`, the form the windows after it and the steps after
-/// the windows read.
-///
-/// `out` holds the pieces in order and is updated in place. Memory per window: the clone of the
-/// base marks held while the loop runs, and the engine of the shapes around the window and the
-/// pieces' metal with the dead shapes of the edits, up to the limit x 2 x the pieces' metal. The
-/// queue is serial in the window, whose parallel unit is the colour.
-#[allow(clippy::too_many_arguments, reason = "the state of one window")]
-pub(super) fn first_pass_queue(
-    o: &DetailedOptions,
-    w: &PrepWindow,
-    pieces: &[Piece],
-    fixed: &[Vec<FixedTerm>],
-    failed: &[bool],
-    router: &mut Router<'_>,
-    search: &mut Search,
-    base: &Marks,
-    out: &mut WindowOut,
-    first: Option<FirstPass>,
-) {
-    let Some(first) = first else { return };
-    if first.broken {
-        return;
-    }
-    let (kit, input) = (router.kit, router.input);
-    // Row 0 rips every net up and routes it from nothing, in the order of `route_order`, and
-    // checks after every net: those are the first routes of the window and the entries that
-    // came with them. A net is routed at most `maze_end_iter` times, the first route included.
-    // The queue then runs as in a `Drc` row, whose entries are those of the checks. The row of
-    // the first iteration is always written back, as in the reference.
-    let row = Row {
-        mode: RipUp::Drc,
-        ..strategy::TABLE[0]
-    };
-    let limit = row.maze_end_iter;
-    let mut members: Vec<Member<'_>> = Vec::with_capacity(pieces.len());
-    let mut live: Vec<bool> = Vec::with_capacity(pieces.len());
-    let (mut w0, mut v0) = (0usize, 0usize);
-    for (k, p) in pieces.iter().enumerate() {
-        let (we, ve) = (out.ends[k].0 as usize, out.ends[k].1 as usize);
-        let net = &input.nets[p.net as usize];
-        let mut terms: Vec<Term> = Vec::new();
-        let mut points: Vec<(u8, Point, Option<u32>)> = Vec::new();
-        let mut access: Vec<(u32, Terminal)> = Vec::new();
-        let mut whole = true;
-        for (l, at, pin, t) in &fixed[k] {
-            points.push((*l, *at, *pin));
-            terms.push(t.clone());
-            if let Some(pin) = t.pin {
-                let at = out
-                    .chosen
-                    .iter()
-                    .find(|c| c.net == p.net && c.pin == pin)
-                    .map_or(net.terminals[pin as usize], |c| c.at);
-                access.push((pin, at));
-            }
-        }
-        // The points the search chose at its free crossings are fixed now.
-        for &c in &p.crosses {
-            if let Ok(i) = out.cross.binary_search_by_key(&c, |x| x.0) {
-                let (_, l, at) = out.cross[i];
-                if let Some(n) = router.graph.grid_node(kit, usize::from(l), at) {
-                    terms.push(Term {
-                        nodes: vec![n],
-                        pad: false,
-                        free: None,
-                        price: vec![0],
-                        ..Term::default()
-                    });
-                    points.push((l, at, None));
-                } else {
-                    // A chosen crossing without a node: the piece cannot be routed again.
-                    whole = false;
-                }
-            }
-        }
-        live.push(whole && !failed[k] && terms.len() >= 2);
-        let mut vias = out.vias[v0..ve].to_vec();
-        for (_, t) in &access {
-            if let Some(v) = t.via {
-                vias.push(RoutedVia { via: v, at: t.at });
-            }
-        }
-        members.push(Member {
-            net: p.net,
-            cells: &p.cells,
-            terms,
-            points,
-            wires: out.wires[w0..we].to_vec(),
-            vias,
-            access,
-            empty: false,
-        });
-        w0 = we;
-        v0 = ve;
-    }
-    let win = RWin {
-        lo: w.lo,
-        hi: w.hi,
-        rect: w.rect,
-        colour: w.colour,
-        viols: Vec::new(),
-    };
-    // The first routes keep the flat prices; the reroutes of the queue have the prices of the
-    // row.
-    router.prices = prices_of(o, &row);
-    let area = first.area;
-    let (tech, scope) = (Arc::clone(&first.tech), first.scope);
-    let pre = Pre {
-        local: first.local,
-        mine: first.mine,
-        viol: first.viol,
-        loaded: Loaded {
-            entries: first.entries,
-            tries: first.tries,
-            seen: first.seen,
-            version: first.version,
-        },
-    };
-    let (news, searches, kept_old, _, most_tries, _) = run_queue(
-        kit,
-        input,
-        &win,
-        router,
-        search,
-        &members,
-        &live,
-        (tech, scope, Vec::new()),
-        base,
-        false,
-        false,
-        true,
-        Some(pre),
-        limit,
-        &row,
-        area,
-    );
-    out.searches += searches;
-    out.queue_searches += searches;
-    out.queue_most_tries = out.queue_most_tries.max(most_tries);
-    if !kept_old {
-        out.queue_changed += news.iter().flatten().count() as u64;
-    }
-    if kept_old || news.iter().all(Option::is_none) {
-        return;
-    }
-    let (mut wires, mut vias) = (Vec::with_capacity(out.wires.len()), Vec::new());
-    let mut ends = Vec::with_capacity(out.ends.len());
-    let mut picks: Vec<Pick> = Vec::new();
-    let mut moved: Vec<(u32, u32)> = Vec::new();
-    let (mut w1, mut v1) = (0usize, 0usize);
-    for (k, r) in news.into_iter().enumerate() {
-        let (we, ve) = (out.ends[k].0 as usize, out.ends[k].1 as usize);
-        if let Some((w, mut v, access)) = r {
-            strip_access(&mut v, &access);
-            let net = &input.nets[members[k].net as usize];
-            for (pin, t) in &access {
-                moved.push((members[k].net, *pin));
-                if *t != net.terminals[*pin as usize] {
-                    picks.push(Pick {
-                        net: members[k].net,
-                        pin: *pin,
-                        at: *t,
-                    });
-                }
-            }
-            wires.extend(w);
-            vias.extend(v);
-        } else {
-            wires.extend_from_slice(&out.wires[w1..we]);
-            vias.extend_from_slice(&out.vias[v1..ve]);
-        }
-        w1 = we;
-        v1 = ve;
-        ends.push((wires.len() as u32, vias.len() as u32));
-    }
-    out.chosen.retain(|c| !moved.contains(&(c.net, c.pin)));
-    out.chosen.extend(picks);
-    out.wires = wires;
-    out.vias = vias;
-    out.ends = ends;
-}
-
-/// The shapes that leave the shapes around a first-pass window while its queue runs, sorted: the
-/// preferred vias that earlier windows released (`released`) and those of the pins with a set in
-/// the window (`moving`: net and pins; the member holds the via of the point the pin is at),
-/// except a shape that another terminal of the net still holds.
-fn left_out(input: &DetailedInput, released: &[Shape], moving: &[(u32, Vec<u32>)]) -> Vec<Shape> {
-    let mut skip: Vec<Shape> = released.to_vec();
-    for (net, pins) in moving {
-        let n = &input.nets[*net as usize];
-        let mut kept: Vec<Shape> = Vec::new();
-        for (pin, t) in n.terminals.iter().enumerate() {
-            if pins.contains(&(pin as u32)) {
-                skip.extend(terminal_shapes(input, n.id, t));
-            } else {
-                kept.extend(terminal_shapes(input, n.id, t));
-            }
-        }
-        kept.sort_unstable();
-        skip.retain(|s| kept.binary_search(s).is_err());
-    }
-    skip.sort_unstable();
-    skip.dedup();
-    skip
-}
-
-/// Takes the access vias of the points `access` (pin, point) out of `vias`, once each: they are the
-/// pins', and the steps after the windows add the via of the point a pin took.
-fn strip_access(vias: &mut Vec<RoutedVia>, access: &[(u32, Terminal)]) {
-    for (_, t) in access {
-        if let Some(x) = t.via
-            && let Some(at) = vias.iter().position(|y| y.via == x && y.at == t.at)
-        {
-            vias.remove(at);
-        }
-    }
-}
-
 /// The widths of the layer of a marker within which a net with a shape on that layer starts
 /// empty in a `NearDrc` row (`getRipUpNetsFromMarker` of the reference: twice the layer width).
 const NEAR_WIDTHS: i32 = 2;
@@ -3945,7 +3430,7 @@ impl Repair<'_> {
         r
     }
 
-    /// [`Self::run`] with the rows of `track`: the first pass is iteration 0, each iteration
+    /// [`Self::run`] with the rows of `track`: row 0 is iteration 0, each iteration
     /// sends its row and the wire by layer from the totals the store keeps, and the way out of
     /// the loop is the stop. Rows go out from the loop on one thread, in iteration order; the
     /// per-layer totals cost one add per wire that changes.
@@ -4025,12 +3510,12 @@ impl Repair<'_> {
                 }
             }
         }
-        let first_pass = if resumed.is_some() {
+        let start_routes = if resumed.is_some() {
             &[][..]
         } else {
             &routes[..]
         };
-        for (k, r) in first_pass.iter().enumerate() {
+        for (k, r) in start_routes.iter().enumerate() {
             let id = input.nets[k].id;
             let mut g = NetGeom::default();
             for w in &r.wires {
@@ -4090,12 +3575,10 @@ impl Repair<'_> {
             ..RepairIter::default()
         };
         let mut cur = Violations::new(&by_tile);
-        // The row the state is at: 0 after the first pass, else the row of the saved file.
+        // The row the state is at: the row of the saved file, else none (row 0 is run by this
+        // loop from nothing).
         let done = resumed.as_ref().map_or(0, |c| c.row);
-        // Row 0 is the first pass of the reference, run by this loop from nothing; without it
-        // the windows made the first routes and the loop starts at row 1.
-        let clip_first = !o.window_first_pass;
-        let fresh0 = clip_first && resumed.is_none();
+        let fresh0 = resumed.is_none();
         if let Some(c) = &resumed {
             // The earlier rows keep their violation counts, so the report indexes like a run
             // from the start.
@@ -4199,13 +3682,13 @@ impl Repair<'_> {
             )]
             let started = std::time::Instant::now();
             let viols: &[Violation] = &cur.list;
-            let first_row = clip_first && k == 0;
+            let first_row = k == 0;
             if viols.is_empty() && !first_row {
                 report.stop = RepairStop::Clean;
                 break;
             }
             // The clips without a marker run in the first row only.
-            let every = if clip_first { k == 0 } else { k <= 1 };
+            let every = k == 0;
             // The markers: the violations now, read again at the start of each colour.
             let flow = flow_state.next(viols.len(), row);
             let size = growth.size(row);
@@ -5263,7 +4746,6 @@ mod tests {
             tech: &tech,
             ends: false,
             hops: true,
-            ww: crate::detailed::graph::WrongWay::default(),
             extent: 0,
         };
         f(&kit)
@@ -6018,25 +5500,16 @@ mod tests {
     /// Options with every price 1.
     pub(super) fn base_options() -> DetailedOptions {
         DetailedOptions {
-            window_cost: 1,
-            window_min: 1,
-            margin: 0,
-            via_cost: 1,
-            short_cost: 1,
-            spacing_cost: 1,
             gap_cost: 1,
             outside_guide: 0,
             min_area_cost: 0,
             wrong_way_factor: 0,
-            wrong_way_every: 10,
-            wrong_way_near: 2,
             access_points: true,
             access_cost: 0,
             repair_access: false,
             line_ends: true,
             gap_hops: false,
             iterations: 7,
-            window_first_pass: true,
         }
     }
 
@@ -6140,7 +5613,6 @@ mod tests {
         use super::super::graph::{LayerUse, WindowGraph};
         let uses: Vec<LayerUse> = (0..2)
             .map(|_| LayerUse {
-                used: vec![true],
                 forced: Vec::new(),
                 coords: Vec::new(),
             })
@@ -6226,7 +5698,6 @@ mod tests {
         with_kit(|kit| {
             let mut kit = kit.clone();
             kit.layers[0].wrong_way = true;
-            kit.ww = crate::detailed::graph::WrongWay { every: 1, near: 0 };
             let kit = &kit;
             let i = input();
             let mut g = graph_of(kit);
@@ -6351,7 +5822,6 @@ mod tests {
                 };
                 let uses: Vec<LayerUse> = (0..2)
                     .map(|_| LayerUse {
-                        used: vec![true],
                         forced: Vec::new(),
                         coords: Vec::new(),
                     })
@@ -6391,7 +5861,6 @@ mod tests {
             with_kit(|kit| {
                 let uses: Vec<LayerUse> = (0..2)
                     .map(|_| LayerUse {
-                        used: vec![true],
                         forced: Vec::new(),
                         coords: Vec::new(),
                     })
@@ -6743,8 +6212,7 @@ mod parity_tests {
 mod order_tests {
     //! The entries of the queue of a clip and their order.
     use super::super::strategy::RipUp;
-    use super::{Entry, batch, empty_order, left_out, skip_clean, strip_access, update_entries};
-    use crate::detailed::{RoutedVia, Terminal};
+    use super::{Entry, batch, empty_order, skip_clean, update_entries};
     use sc_core::geom::{Point, Rect};
 
     fn e(net: usize, stamp: u32, checking: Option<usize>) -> Entry {
@@ -6761,87 +6229,6 @@ mod order_tests {
             lo: Point { x: 0, y: 0 },
             hi: Point { x: w, y: h },
         }
-    }
-
-    #[test]
-    fn the_preferred_vias_of_the_pins_with_a_set_leave_the_shapes_unless_another_pin_holds_them() {
-        use crate::access::{AccessVia, Piece};
-        use crate::detailed::{DetailedInput, DetailedNet};
-        use sc_drc::{Class, Owner, Shape};
-        let p = |x, y| Point { x, y };
-        let t = |at| Terminal {
-            at,
-            layer: 0,
-            via: Some(0),
-        };
-        let input = DetailedInput {
-            vias: vec![AccessVia {
-                name: "v12".to_owned(),
-                default: true,
-                bottom: 0,
-                cut: 1,
-                top: 2,
-                pieces: vec![Piece {
-                    layer: 0,
-                    rect: Rect {
-                        lo: p(-50, -50),
-                        hi: p(50, 50),
-                    },
-                }],
-            }],
-            // Pins 0 and 1 are on one pad, pin 2 is alone.
-            nets: vec![DetailedNet {
-                id: 9,
-                terminals: vec![t(p(100, 100)), t(p(100, 100)), t(p(500, 100))],
-                ..DetailedNet::default()
-            }],
-            ..DetailedInput::default()
-        };
-        let shape = |at: Point| Shape {
-            layer: 0,
-            owner: Owner::Net(9),
-            rect: Rect {
-                lo: p(at.x - 50, at.y - 50),
-                hi: p(at.x + 50, at.y + 50),
-            },
-            class: Class::Routed,
-        };
-        let gone = shape(p(900, 900));
-        // Pin 2 moves: its pad goes, with what earlier windows released. Pin 0 moves: the pad it
-        // shares with pin 1 stays.
-        assert_eq!(
-            left_out(&input, &[gone], &[(0, vec![2])]),
-            [shape(p(500, 100)), gone]
-        );
-        assert_eq!(left_out(&input, &[], &[(0, vec![0])]), []);
-        assert_eq!(
-            left_out(&input, &[], &[(0, vec![0, 1])]),
-            [shape(p(100, 100))]
-        );
-    }
-
-    #[test]
-    fn the_access_vias_of_the_points_leave_the_route_once_each_and_its_own_vias_stay() {
-        let p = |x, y| Point { x, y };
-        let t = |via, at| Terminal { at, layer: 0, via };
-        let v = |via, at| RoutedVia { via, at };
-        // Two access vias of one kind at two points, one more of the route at the first point and
-        // a via of another kind at the second.
-        let mut vias = vec![
-            v(0, p(10, 10)),
-            v(0, p(10, 10)),
-            v(0, p(20, 20)),
-            v(1, p(20, 20)),
-        ];
-        strip_access(
-            &mut vias,
-            &[
-                (3, t(Some(0), p(10, 10))),
-                (4, t(Some(0), p(20, 20))),
-                (5, t(None, p(30, 30))),
-            ],
-        );
-        assert_eq!(vias, [v(0, p(10, 10)), v(1, p(20, 20))]);
     }
 
     #[test]
@@ -7238,7 +6625,6 @@ mod queue_tests {
             tech: &tech,
             ends: false,
             hops: false,
-            ww: super::super::graph::WrongWay::default(),
             extent: 0,
         };
         let nets: Vec<DetailedNet> = specs.iter().map(|s| net(s.net, s.terms.clone())).collect();
@@ -7253,8 +6639,7 @@ mod queue_tests {
         let size = (2, 1);
         let uses: Vec<LayerUse> = [true, false]
             .iter()
-            .map(|&horizontal| LayerUse {
-                used: vec![true; if horizontal { size.1 } else { size.0 }],
+            .map(|_| LayerUse {
                 forced: Vec::new(),
                 coords: Vec::new(),
             })
@@ -7293,7 +6678,7 @@ mod queue_tests {
             grown(win.rect, kit.tech.max_halo()),
             Some(&movable[..]),
         );
-        let mut search = Search::new(graph.n_nodes as usize, graph.n_states as usize, 2, size, 0);
+        let mut search = Search::new(graph.n_nodes as usize, graph.n_states as usize, 2, size);
         let base = graph.marks.clone();
         let mut router = Router {
             kit: &kit,
@@ -7373,7 +6758,6 @@ mod queue_tests {
             false,
             true,
             first,
-            None,
             row.maze_end_iter,
             row,
             area,
@@ -7563,7 +6947,6 @@ mod queue_tests {
             tech: &tech,
             ends: false,
             hops: false,
-            ww: super::super::graph::WrongWay::default(),
             extent: 0,
         };
         let shape = |net, x0, y0, x1, y1| Shape {
@@ -7796,7 +7179,6 @@ mod queue_tests {
             tech: &tech,
             ends: false,
             hops: false,
-            ww: super::super::graph::WrongWay::default(),
             extent: 0,
         };
         let on = |net, r| Shape {
@@ -7813,8 +7195,7 @@ mod queue_tests {
             let (e, _) = Engine::build(Arc::clone(&tech), shapes, Scope::All).unwrap();
             let uses: Vec<LayerUse> = [true, false]
                 .iter()
-                .map(|&h| LayerUse {
-                    used: vec![true; if h { 1 } else { 2 }],
+                .map(|_| LayerUse {
                     forced: Vec::new(),
                     coords: Vec::new(),
                 })
@@ -7932,7 +7313,6 @@ mod queue_tests {
             tech: &tech,
             ends: false,
             hops: false,
-            ww: super::super::graph::WrongWay::default(),
             extent: 0,
         };
         let on = |net, r, class| Shape {
@@ -7945,8 +7325,7 @@ mod queue_tests {
             let (e, _) = Engine::build(Arc::clone(&tech), shapes, Scope::All).unwrap();
             let uses: Vec<LayerUse> = [true, false]
                 .iter()
-                .map(|&h| LayerUse {
-                    used: vec![true; if h { 1 } else { 2 }],
+                .map(|_| LayerUse {
                     forced: Vec::new(),
                     coords: Vec::new(),
                 })
@@ -8037,7 +7416,6 @@ mod queue_tests {
             tech: &tech,
             ends: false,
             hops: false,
-            ww: super::super::graph::WrongWay::default(),
             extent: 0,
         };
         let on = |layer, net, r| Shape {
@@ -8277,73 +7655,6 @@ mod queue_tests {
             "an All clip with two violations from one was refused"
         );
         assert!(all.out.0[0].is_some(), "the detour was not routed again");
-    }
-
-    #[test]
-    fn a_first_route_is_checked_when_it_is_made_and_the_owners_of_its_violations_are_queued() {
-        use super::super::graph::WrongWay;
-        use super::{Entry, FirstPass};
-        let tech = Arc::new(tech());
-        let (xs, ys) = ([0, 2000, 4000], [0, 1200]);
-        let layer = |lib, horizontal| LayerInfo {
-            lib,
-            horizontal,
-            width: 100,
-            tracks: (0..100).map(|k| 100 + 200 * k).collect(),
-            need: 0,
-            along_pitch: 200,
-            wrong_way: false,
-        };
-        let kit = Kit {
-            layers: vec![layer(0, true), layer(2, false)],
-            pairs: Vec::new(),
-            xs: &xs,
-            ys: &ys,
-            pitch: 200,
-            tech: &tech,
-            ends: false,
-            hops: false,
-            ww: WrongWay::default(),
-            extent: 0,
-        };
-        let inp = input(vec![net(7, Vec::new()), net(3, Vec::new())]);
-        let area = rect(0, 0, 4000, 1200);
-        let (local, _) =
-            Engine::build_in(Arc::clone(&tech), Vec::new(), Scope::Routed, Some(area)).unwrap();
-        let mut first = FirstPass::with_engine(
-            local,
-            vec![7, 3],
-            area,
-            50,
-            Arc::clone(&tech),
-            Scope::Routed,
-        );
-        let wire = |x0: i32, x1: i32| RoutedWire {
-            layer: 0,
-            a: at(x0, 500),
-            b: at(x1, 500),
-        };
-        // The piece of net 3 is routed first and is clean; the piece of net 7 then runs into it.
-        first.routed(&kit, &inp, 1, &[wire(100, 1500)], &[]);
-        assert_eq!(first.entries, []);
-        assert_eq!(
-            (first.tries.clone(), first.seen[1]),
-            (vec![0, 1], Some((2, 0)))
-        );
-        first.routed(&kit, &inp, 0, &[wire(1000, 2000)], &[]);
-        // Piece 0 was just routed, so it is the victim of the short and the piece routed before
-        // it the aggressor: the aggressor is routed again and the victim only checked, as the
-        // reference queues after a route.
-        let e = |net, route, stamp| Entry {
-            route,
-            net,
-            stamp,
-            checking: Some(0),
-        };
-        assert_eq!(first.entries, [e(1, true, 1), e(0, false, 0)]);
-        assert_eq!(first.tries, [1, 1]);
-        assert_eq!(first.seen[0], Some((3, 1)));
-        assert_eq!(first.viol.len(), 1, "{:?}", first.viol);
     }
 
     #[test]

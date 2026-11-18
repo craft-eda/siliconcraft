@@ -34,6 +34,8 @@ use sc_drc::Tech;
 /// The most search states of a window: node indexes of a search stay below 2^31, and the arrays
 /// of a window stay small enough to allocate per thread.
 const MAX_STATES: u64 = 1 << 30;
+/// The lines either side of an access point between which its own wrong-way step lies.
+const OWN_NEAR: usize = 4;
 /// No line or coordinate.
 pub(super) const NONE: u32 = u32::MAX;
 /// No owner.
@@ -85,15 +87,6 @@ pub(super) struct LayerInfo {
     pub wrong_way: bool,
 }
 
-/// The wrong-way wiring of a pass ([`Kit::ww`]).
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct WrongWay {
-    /// Steps at every this many coordinates on a track of the layer above.
-    pub every: u32,
-    /// Steps within this many coordinates and tracks of a terminal.
-    pub near: u32,
-}
-
 /// The whole-design tables a window reads.
 #[derive(Clone, Debug)]
 pub(super) struct Kit<'a> {
@@ -113,8 +106,6 @@ pub(super) struct Kit<'a> {
     pub ends: bool,
     /// Price the vias at the ends of a short run inside a path ([`Grid::h`]).
     pub hops: bool,
-    /// Wrong-way wiring.
-    pub ww: WrongWay,
     /// The reach of a via of the input from its origin: the access vias that a window chooses
     /// extend this far beyond its edge.
     pub extent: i32,
@@ -494,8 +485,6 @@ pub(super) struct WindowGraph {
     pub no_via: Vec<u64>,
     /// The conflict marks.
     pub marks: Marks,
-    /// The terminal points made so far, with their layer: where the wrong-way steps are dense.
-    pub points: Vec<(u8, Point)>,
     /// The access points made so far with the id of their net: layer, point, net.
     pub owned: Vec<(u8, Point, u32)>,
     /// More search states than a window may have: nothing else of the graph is usable.
@@ -505,8 +494,6 @@ pub(super) struct WindowGraph {
 /// What the build asks of a layer.
 #[derive(Clone, Debug, Default)]
 pub(super) struct LayerUse {
-    /// One flag per `GCell` row (horizontal layer) or column (vertical layer) of the window.
-    pub used: Vec<bool>,
     /// Tracks that must stay.
     pub forced: Vec<i32>,
     /// Coordinates along the wires that must be coordinates of the layer, without a line of the
@@ -542,22 +529,10 @@ impl WindowGraph {
             } else {
                 (rect.lo.x, rect.hi.x)
             };
-            let (bounds, first) = if info.horizontal {
-                (kit.ys, lo_cell.1)
-            } else {
-                (kit.xs, lo_cell.0)
-            };
             let start = nearest(&info.tracks, lo) as usize;
             let end = nearest(&info.tracks, hi) as usize;
             let u = &uses[l];
-            let mut lines: Vec<i32> = info.tracks[start..end]
-                .iter()
-                .copied()
-                .filter(|&t| {
-                    let c = cell_in(bounds, t).saturating_sub(usize::from(first));
-                    u.used.get(c).copied().unwrap_or(false)
-                })
-                .collect();
+            let mut lines: Vec<i32> = info.tracks[start..end].to_vec();
             lines.extend(u.forced.iter().copied());
             lines.sort_unstable();
             lines.dedup();
@@ -734,7 +709,6 @@ impl WindowGraph {
             no_via: vec![0; nodes / 64 + 1],
             n_nodes: base as u32,
             n_states: state as u32,
-            points: Vec::new(),
             owned: Vec::new(),
             size,
             too_large: false,
@@ -826,7 +800,6 @@ impl WindowGraph {
     /// The node of a point of a terminal: a crossing of its own lines (see
     /// [`super::window::force_point`]); `None` when the layer has no line there.
     pub fn terminal(&mut self, kit: &Kit<'_>, l: usize, at: Point, id: u32) -> Option<u32> {
-        self.points.push((l as u8, at));
         // The line of a terminal is its own, whatever made the terminal (a pin, a point an
         // earlier window chose at a crossing, the end of kept metal): a connection is never
         // lost to the rule on lines.
@@ -874,12 +847,11 @@ impl WindowGraph {
         self.build_ww(kit);
     }
 
-    /// The wrong-way steps of every layer that has them (Dr. CU, section III-C3: densely near
-    /// pins and at every `every`-th vertex elsewhere; the steps lie on the tracks of the layer
-    /// above, as in `TritonRoute`, section V-A). Per layer: every `every`-th coordinate of the
-    /// tracks of the neighbouring layer (the layer above, at the top the one below) between
-    /// every pair of kept lines, and the coordinates within `near` of a terminal between the
-    /// lines within `near` of it.
+    /// The wrong-way steps of every layer that has them: they lie on the tracks of the layer
+    /// above, as in `TritonRoute`, section V-A. Per layer: every coordinate of the tracks of the
+    /// neighbouring layer (the layer above, at the top the one below) between every pair of
+    /// lines, and the coordinate of an access point that is no such track between the lines
+    /// within `OWN_NEAR` of it.
     #[allow(
         clippy::too_many_lines,
         reason = "the layers, the ranks and the ranges in order"
@@ -911,35 +883,7 @@ impl WindowGraph {
                         && above.binary_search(&g.coords[c as usize]).is_ok()
                 })
                 .collect();
-            let near = kit.ww.near as usize;
-            let every = kit.ww.every.max(1) as usize;
-            // The ranks of `elig` with steps on every pair of lines, and the ranges of ranks
-            // and pairs near the terminals.
-            let keep: Vec<bool> = (0..elig.len()).map(|r| r % every == 0).collect();
-            let mut dense: Vec<(usize, usize, usize, usize)> = Vec::new();
-            for &(tl, at) in &self.points {
-                if usize::from(tl) != l {
-                    continue;
-                }
-                let (a, b) = if horizontal {
-                    (at.y, at.x)
-                } else {
-                    (at.x, at.y)
-                };
-                let li = g.lines.partition_point(|&t| t < a);
-                let (p0, p1) = (li.saturating_sub(near), (li + near).min(nl - 1));
-                let pos = elig.partition_point(|&c| g.coords[c as usize] < b);
-                let (r0, r1) = (pos.saturating_sub(near), (pos + near + 1).min(elig.len()));
-                if p0 < p1 && r0 < r1 {
-                    dense.push((r0, r1, p0, p1));
-                }
-            }
-            let mut used = keep.clone();
-            for &(r0, r1, ..) in &dense {
-                for u in &mut used[r0..r1] {
-                    *u = true;
-                }
-            }
+            let near = OWN_NEAR;
             // The coordinate of an access point that is no track of the layer above is a step
             // of its own, between the lines within `near` of the point and for the nets that
             // have a point there only: the wire leaves the pad straight (the published grid has
@@ -967,9 +911,9 @@ impl WindowGraph {
             }
             own.sort_unstable();
             own.dedup();
-            let mut ww: Vec<u32> = (0..elig.len())
-                .filter(|&r| used[r])
-                .map(|r| elig[r])
+            let mut ww: Vec<u32> = elig
+                .iter()
+                .copied()
                 .chain(own.iter().map(|o| o.0))
                 .collect();
             ww.sort_unstable();
@@ -985,18 +929,9 @@ impl WindowGraph {
                 let s = i * nww + k;
                 on[s / 64] |= 1 << (s % 64);
             };
-            for (r, &kp) in keep.iter().enumerate() {
-                if kp {
-                    for i in 0..nl - 1 {
-                        set(i, k_at(elig[r]));
-                    }
-                }
-            }
-            for &(r0, r1, p0, p1) in &dense {
-                for &c in &elig[r0..r1] {
-                    for i in p0..p1 {
-                        set(i, k_at(c));
-                    }
+            for &c in &elig {
+                for i in 0..nl - 1 {
+                    set(i, k_at(c));
                 }
             }
             for &(c, _, p0, p1) in &own {
@@ -1951,12 +1886,10 @@ mod tests {
                 tech: &t,
                 ends,
                 hops: true,
-                ww: super::WrongWay::default(),
                 extent: 0,
             };
             let uses: Vec<LayerUse> = (0..2)
                 .map(|_| LayerUse {
-                    used: vec![true],
                     forced: Vec::new(),
                     coords: Vec::new(),
                 })
@@ -2036,12 +1969,10 @@ mod tests {
             tech: &t,
             ends: false,
             hops: false,
-            ww: super::WrongWay::default(),
             extent: 0,
         };
         let uses: Vec<LayerUse> = (0..2)
             .map(|_| LayerUse {
-                used: vec![true],
                 forced: Vec::new(),
                 coords: Vec::new(),
             })
@@ -2064,19 +1995,12 @@ mod tests {
     /// A graph of `m1` (horizontal, wrong-way steps on) over `m2` with plain spacing 100 on both
     /// and tracks every 200 from 100 in a die of 2000, with the terminals `points` on `m1`; `f`
     /// reads it.
-    fn with_wrong_way<T>(
-        every: u32,
-        near: u32,
-        points: &[(i32, i32)],
-        f: impl FnOnce(&Kit<'_>, WindowGraph) -> T,
-    ) -> T {
-        with_wrong_way_forced(every, near, points, &[], f)
+    fn with_wrong_way<T>(points: &[(i32, i32)], f: impl FnOnce(&Kit<'_>, WindowGraph) -> T) -> T {
+        with_wrong_way_forced(points, &[], f)
     }
 
     /// [`with_wrong_way`] with the lines `forced` on `m2` (the coordinates a point made).
     fn with_wrong_way_forced<T>(
-        every: u32,
-        near: u32,
         points: &[(i32, i32)],
         forced: &[i32],
         f: impl FnOnce(&Kit<'_>, WindowGraph) -> T,
@@ -2116,12 +2040,10 @@ mod tests {
             tech: &t,
             ends: false,
             hops: false,
-            ww: super::WrongWay { every, near },
             extent: 0,
         };
         let uses: Vec<LayerUse> = (0..2)
             .map(|l| LayerUse {
-                used: vec![true],
                 forced: if l == 1 { forced.to_vec() } else { Vec::new() },
                 coords: Vec::new(),
             })
@@ -2165,18 +2087,15 @@ mod tests {
             tech: &t,
             ends: false,
             hops: false,
-            ww: super::WrongWay { every: 1, near: 0 },
             extent: 0,
         };
         // A point at (350, 550) on `m1` (horizontal): its row 550 on `m1` and its column 350 on `m2`.
         let uses = vec![
             LayerUse {
-                used: vec![true],
                 forced: vec![550],
                 coords: Vec::new(),
             },
             LayerUse {
-                used: vec![true],
                 forced: vec![350],
                 coords: Vec::new(),
             },
@@ -2211,48 +2130,19 @@ mod tests {
     }
 
     #[test]
-    fn wrong_way_steps_lie_on_every_nth_track_of_the_layer_above_and_near_terminals() {
-        // The tracks of `m2` are x = 100, 300, ..., 1900: ranks 0 to 9. Every third rank is
-        // x = 100, 700, 1300, 1900; a terminal at (700, 500) with `near` 1 adds the ranks 2 to
-        // 4 (x = 500, 700, 900) on the pairs 300-500 and 500-700.
-        with_wrong_way(3, 1, &[(700, 500)], |_, g| {
-            let gr = &g.grids[0];
-            let xs: Vec<i32> = gr.ww.iter().map(|&c| gr.coords[c as usize]).collect();
-            assert_eq!(xs, [100, 500, 700, 900, 1300, 1900]);
-            let has = |y: i32, x: i32| {
-                let i = gr.lines.binary_search(&y).unwrap();
-                let c = gr.coords.binary_search(&x).unwrap();
-                gr.ww_has(i * gr.ww.len() + gr.ww_at[c] as usize)
-            };
-            for y in [100, 500, 900, 1700] {
-                for x in [100, 700, 1300, 1900] {
-                    assert!(has(y, x), "({x}, {y})");
-                }
-            }
-            // Near the terminal: the pair 300-500 and 500-700; the pairs one track further
-            // have none.
-            for x in [500, 900] {
-                assert!(has(300, x) && has(500, x), "x = {x}");
-                assert!(!has(100, x) && !has(700, x) && !has(1100, x), "x = {x}");
-            }
-        });
-        // `every` 1 puts a step at every track of the layer above on every pair.
-        with_wrong_way(1, 0, &[(700, 500)], |_, g| {
+    fn wrong_way_steps_lie_on_every_track_of_the_layer_above_on_every_pair_of_lines() {
+        // The tracks of `m2` are x = 100, 300, ..., 1900: ten coordinates, a step at each on
+        // every pair of neighbouring lines of `m1`.
+        with_wrong_way(&[(700, 500)], |_, g| {
             assert_eq!(g.grids[0].ww.len(), 10);
             assert!((0..90).all(|s| g.grids[0].ww_has(s)));
-        });
-        // No terminal and `every` above the ranks: the first rank only.
-        with_wrong_way(100, 2, &[], |_, g| {
-            let gr = &g.grids[0];
-            let xs: Vec<i32> = gr.ww.iter().map(|&c| gr.coords[c as usize]).collect();
-            assert_eq!(xs, [100]);
         });
     }
 
     #[test]
     fn a_terminal_off_the_tracks_has_a_wrong_way_step_at_its_own_coordinate_for_its_net_only() {
         // The point lies at x = 750, no track of `m2`; its own line on `m2` is made for it.
-        with_wrong_way_forced(100, 1, &[(750, 500)], &[750], |_, g| {
+        with_wrong_way_forced(&[(750, 500)], &[750], |_, g| {
             let gr = &g.grids[0];
             let c = gr.coords.binary_search(&750).unwrap();
             let k = gr.ww_at[c];
@@ -2263,21 +2153,15 @@ mod tests {
                 let i = gr.lines.binary_search(&y).unwrap();
                 gr.ww_has(i * gr.ww.len() + k as usize)
             };
-            // The pairs next to the row of the point have it, the ones further out do not.
-            assert!(on(300) && on(500));
-            assert!(!on(100) && !on(700));
+            // The pairs within `OWN_NEAR` lines of the row of the point have it, the ones
+            // further out do not.
+            assert!(on(100) && on(300) && on(500) && on(700) && on(1100));
+            assert!(!on(1300));
             // The steps at tracks stay public.
             assert!(!gr.ww_priv[gr.ww_at[gr.coords.binary_search(&100).unwrap()] as usize]);
         });
-        // The private step is no rank of the tracks: `near` and `every` count the tracks as
-        // they do without it, around the coordinate of the point.
-        with_wrong_way_forced(3, 1, &[(750, 500)], &[750], |_, g| {
-            let gr = &g.grids[0];
-            let xs: Vec<i32> = gr.ww.iter().map(|&c| gr.coords[c as usize]).collect();
-            assert_eq!(xs, [100, 700, 750, 900, 1100, 1300, 1900]);
-        });
         // An alternate point far from every terminal has a step of its own near its own row only.
-        with_wrong_way_forced(100, 1, &[(750, 500)], &[750, 1550], |kit, mut g| {
+        with_wrong_way_forced(&[(750, 500)], &[750, 1550], |kit, mut g| {
             g.own_point(kit, 0, Point { x: 1550, y: 900 }, 7);
             g.finish(kit);
             let gr = &g.grids[0];
@@ -2289,11 +2173,11 @@ mod tests {
                 let i = gr.lines.binary_search(&y).unwrap();
                 gr.ww_has(i * gr.ww.len() + k as usize)
             };
-            assert!(on(700) && on(900));
-            assert!(!on(500) && !on(1100));
+            assert!(on(100) && on(700) && on(900) && on(1500));
+            assert!(!on(1700));
         });
         // A point at a track of `m2` makes no private step.
-        with_wrong_way_forced(100, 1, &[(700, 500)], &[], |_, g| {
+        with_wrong_way_forced(&[(700, 500)], &[], |_, g| {
             assert_eq!(g.grids[0].ww_own, Vec::new());
             assert!(g.grids[0].ww_priv.iter().all(|&p| !p));
         });
@@ -2301,7 +2185,7 @@ mod tests {
 
     #[test]
     fn a_wrong_way_step_is_a_short_with_metal_it_meets_and_not_with_metal_one_dbu_apart() {
-        with_wrong_way(1, 0, &[], |kit, mut g| {
+        with_wrong_way(&[], |kit, mut g| {
             // The step from y = 500 to 700 at x = 700 is the metal 650..750 by 450..750. Another
             // owner's shape that touches its right edge shorts it.
             g.mark_metal(kit, 0, rect(750, 560, 900, 640), 5);
@@ -2312,7 +2196,7 @@ mod tests {
             assert_eq!(ww_mark(&g, |m| &m.short, 300, 700), super::EMPTY);
             assert_eq!(ww_mark(&g, |m| &m.space, 300, 700), 5);
         });
-        with_wrong_way(1, 0, &[], |kit, mut g| {
+        with_wrong_way(&[], |kit, mut g| {
             // One DBU further right the shape no longer touches the step.
             g.mark_metal(kit, 0, rect(751, 560, 900, 640), 5);
             assert_eq!(ww_mark(&g, |m| &m.short, 500, 700), super::EMPTY);
@@ -2324,21 +2208,21 @@ mod tests {
     fn a_wrong_way_step_is_marked_for_spacing_inside_the_distance_and_not_at_it() {
         // Plain spacing 100: a shape whose left edge is 100 from the step's right edge (750)
         // is legal, one DBU closer is not.
-        with_wrong_way(1, 0, &[], |kit, mut g| {
+        with_wrong_way(&[], |kit, mut g| {
             g.mark_metal(kit, 0, rect(850, 560, 1000, 640), 5);
             assert_eq!(ww_mark(&g, |m| &m.space, 500, 700), super::EMPTY);
         });
-        with_wrong_way(1, 0, &[], |kit, mut g| {
+        with_wrong_way(&[], |kit, mut g| {
             g.mark_metal(kit, 0, rect(849, 560, 1000, 640), 5);
             assert_eq!(ww_mark(&g, |m| &m.space, 500, 700), 5);
             assert_eq!(ww_mark(&g, |m| &m.space, 500, 500), super::EMPTY);
         });
         // Beyond the end of the step across the tracks: the step 500 to 700 ends at 750.
-        with_wrong_way(1, 0, &[], |kit, mut g| {
+        with_wrong_way(&[], |kit, mut g| {
             g.mark_metal(kit, 0, rect(650, 850, 750, 900), 5);
             assert_eq!(ww_mark(&g, |m| &m.space, 500, 700), super::EMPTY);
         });
-        with_wrong_way(1, 0, &[], |kit, mut g| {
+        with_wrong_way(&[], |kit, mut g| {
             g.mark_metal(kit, 0, rect(650, 849, 750, 900), 5);
             assert_eq!(ww_mark(&g, |m| &m.space, 500, 700), 5);
         });
@@ -2348,15 +2232,15 @@ mod tests {
     fn a_wrong_way_step_beside_metal_of_its_own_net_under_the_spacing_is_a_gap() {
         // The same-owner spacing is 100 too: metal 60 from the step and apart from it is a gap,
         // metal that touches it is one shape, metal 100 away is clear.
-        with_wrong_way(1, 0, &[], |kit, mut g| {
+        with_wrong_way(&[], |kit, mut g| {
             g.mark_metal(kit, 0, rect(810, 560, 900, 640), 5);
             assert_eq!(ww_mark(&g, |m| &m.gap, 500, 700), 5);
         });
-        with_wrong_way(1, 0, &[], |kit, mut g| {
+        with_wrong_way(&[], |kit, mut g| {
             g.mark_metal(kit, 0, rect(750, 560, 900, 640), 5);
             assert_eq!(ww_mark(&g, |m| &m.gap, 500, 700), super::EMPTY);
         });
-        with_wrong_way(1, 0, &[], |kit, mut g| {
+        with_wrong_way(&[], |kit, mut g| {
             g.mark_metal(kit, 0, rect(850, 560, 900, 640), 5);
             assert_eq!(ww_mark(&g, |m| &m.gap, 500, 700), super::EMPTY);
         });
@@ -2447,12 +2331,10 @@ mod tests {
             tech: &t,
             ends: true,
             hops: false,
-            ww: super::WrongWay::default(),
             extent: 0,
         };
         let uses: Vec<LayerUse> = (0..2)
             .map(|_| LayerUse {
-                used: vec![true],
                 forced: Vec::new(),
                 coords: Vec::new(),
             })

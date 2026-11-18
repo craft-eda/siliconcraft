@@ -93,7 +93,7 @@ fn the_kept_iteration_of_the_repair_counts_what_the_step_reports() {
     };
     let kept = get("route.detailed.repair.kept_iteration", None).unwrap();
     let first = get("route.detailed.repair.violations", Some(0)).unwrap();
-    // The repair ran: the first pass is iteration 0 and later iterations have windows.
+    // The repair ran: row 0 is iteration 0 and every iteration has clips.
     let iters: Vec<u32> = metrics
         .iter()
         .filter(|m| m.name == "route.detailed.repair.violations")
@@ -155,7 +155,7 @@ fn each_iteration_of_the_repair_records_one_set_of_metrics_in_order() {
         .filter(|m| m.name == "route.detailed.repair.violations")
         .filter_map(|m| m.iter)
         .collect();
-    // One violations metric per iteration, in order, from the first pass on.
+    // One violations metric per iteration, in order, from row 0 on.
     assert_eq!(iters, (0..iters.len() as u32).collect::<Vec<_>>());
     for &i in &iters {
         for n in names {
@@ -163,7 +163,7 @@ fn each_iteration_of_the_repair_records_one_set_of_metrics_in_order() {
         }
         assert_eq!(of("row", i), [f64::from(i)]);
     }
-    // Row 0 is the first pass: every clip of the first row is a window.
+    // Row 0 routes every clip of the first row.
     assert!(of("windows", 0)[0] > 0.0);
     assert_eq!(of("clip_size", 0), [7.0]);
     // The metrics of an iteration come before the ones of the next, as the iterations end.
@@ -368,7 +368,7 @@ fn the_metrics_by_layer_of_each_row_add_up_to_its_totals() {
     let _ = out;
 }
 
-/// Without the repair the first pass is the only one, and its count is the final one.
+/// Without the repair row 0 is the only one, and its count is the final one.
 #[test]
 fn without_the_repair_pass_one_has_the_final_count() {
     let reg = standard();
@@ -575,12 +575,11 @@ fn detailed_with(
         json!({"tile_um": 6.9, "min_layer": "met1", "max_layer": "met5"}),
     )
     .unwrap();
-    // Free vias, no wrong-way steps and no guide price leave violations after the first pass, so
+    // Free vias, no wrong-way steps and no guide price leave violations after row 0, so
     // the repair has rows to run.
     for (name, v) in [
         ("route.detailed.outside_guide", 0),
         ("route.detailed.wrong_way_factor", 0),
-        ("route.detailed.via_cost", 0),
     ] {
         ctx.env
             .knobs

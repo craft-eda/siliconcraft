@@ -1,7 +1,7 @@
 //! The diagnostic codes of this crate. Range: `RTE0001` to `RTE0008` the routing estimate
 //! (`RTE0006` is retired and never reused), `RTE0009` to `RTE0011` rip-up and reroute,
 //! `RTE0012` to `RTE0018` pin access (`RTE0019` is retired and never reused), `RTE0020` to
-//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0037` and `RTE0038` wrong-way wiring, `RTE0039` is retired and never reused, `RTE0040` a window too large, `RTE0041` the stop of the repair, `RTE0042` the layers of the row detail, `RTE0043` saved rows of the repair.
+//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0037` and `RTE0038` wrong-way wiring, `RTE0039` is retired and never reused, `RTE0040` a clip too large, `RTE0041` the stop of the repair, `RTE0042` the layers of the row detail, `RTE0043` saved rows of the repair.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -80,8 +80,8 @@ pub const RESERVE_ORDER: Code = Code::error("RTE0036");
 pub const WRONG_WAY_OFF: Code = Code::note("RTE0037");
 /// Wrong-way wiring is off on a layer with rules for wires against its direction.
 pub const WRONG_WAY_RULES: Code = Code::note("RTE0038");
-/// A window has more search states than a window may have.
-pub const WINDOW_TOO_LARGE: Code = Code::warning("RTE0040");
+/// A clip has more search states than a clip may have.
+pub const CLIP_TOO_LARGE: Code = Code::warning("RTE0040");
 /// The repair of the detailed route stopped by one of its rules.
 pub const REPAIR_STOP: Code = Code::note("RTE0041");
 /// The layer detail of the rows of routing shows the lowest layers only.
@@ -143,9 +143,9 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "`route.detailed.wrong_way_factor` is above 0 and a routing layer has a `LEF58_WIDTHTABLE` with `WRONGDIRECTION` or a `LEF58_SPACING` with `WRONGDIRECTION`, which set widths and spacings for wires against the direction of the layer. Neither the rule checker nor the marks of the search check them, so a step there could break them unseen. Wires on the layer keep to its direction. The message names the layer. Set `wrong_way_factor` to 0 to silence the note. Severity: note.",
     },
     CodeInfo {
-        code: WINDOW_TOO_LARGE,
-        summary: "window with too many search states",
-        explanation: "A window of the first pass or of the repair needs more search states than one window may hold (2^30), so it was not routed: in the first pass every net of its pieces is reported open (`RTE0023`), in the repair the old metal stays. The nodes of a window grow with its tracks and with the access points of its pins (`route.pin_access.candidates`), and the split of the windows counts the points; a window that cannot be cut further (`route.detailed.window_min`) is the case. The message gives the count of such windows. Lower `route.pin_access.candidates` or `route.detailed.window_min`. Severity: warning.",
+        code: CLIP_TOO_LARGE,
+        summary: "clip with too many search states",
+        explanation: "A clip of the repair (row 0 included) needs more search states than one clip may hold (2^30), so it was not routed and the old metal of its nets stays: the nets of a clip in row 0 stay open (`RTE0023`). The nodes of a clip grow with its tracks and with the access points of its pins (`route.pin_access.candidates`). The message gives the count of such clips. Lower `route.pin_access.candidates`. Severity: warning.",
     },
     CodeInfo {
         code: REPAIR_STOP,
@@ -290,7 +290,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WIRED_ALREADY,
         summary: "the design already has regular wiring",
-        explanation: "The first pass routes a design without regular wiring and removes none. Read the placed DEF without `NETS` wiring. Severity: error.",
+        explanation: "Detailed routing routes a design without regular wiring and removes none. Read the placed DEF without `NETS` wiring. Severity: error.",
     },
 ];
 

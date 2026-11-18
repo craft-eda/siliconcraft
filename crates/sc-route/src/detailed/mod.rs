@@ -1,22 +1,22 @@
-//! The first detailed routing pass, one window at a time.
+//! Detailed routing: the repair of the reference router, whose row 0 makes the first routes.
 //!
 //! The method is the sparse grid graph and the minimum-area-captured search of Dr. CU (G. Chen,
-//! C.-W. Pui, H. Li, E. F. Y. Young, IEEE TCAD 2020, doi 10.1109/TCAD.2019.2927542), on windows
-//! of `GCell`s with colours as in `TritonRoute` (A. B. Kahng, L. Wang, B. Xu, IEEE TCAD 2021, doi
-//! 10.1109/TCAD.2020.3003234): a window routes as soon as the windows within its reach that have
-//! a lower colour are done, and it reads their results.
+//! C.-W. Pui, H. Li, E. F. Y. Young, IEEE TCAD 2020, doi 10.1109/TCAD.2019.2927542), run in clips
+//! of the design with colours as in `TritonRoute` (A. B. Kahng, L. Wang, B. Xu, IEEE TCAD 2021,
+//! doi 10.1109/TCAD.2020.3003234).
 //!
-//! - `prep`: the windows by cost, the colours, the pieces of each net and where they cross a
-//!   window edge.
-//! - `graph`: the graph of one window and its conflict marks.
-//! - `window`: the routing of one window.
+//! - `prep`: the guide of each net and the reach of a clip edge.
+//! - `initdr`: the members of the clips of row 0 and the plan of each net in a clip.
+//! - `graph`: the graph of one clip and its conflict marks.
+//! - `window`: the search of one clip.
+//! - `repair`, `strategy`, `flows`: the rows of the table, the clips of a row and their order.
+//! - `saved`: the state between rows as a file.
 //!
-//! **Parallel.** Per net the guide and the pieces; per window the routing, in a dependency order (`sc_kernel::try_map_deps`: no barrier between
-//! colours, the costliest released window first on the releasing thread); per net the connectivity check. The serial parts are the split and the colours of
-//! the windows and the sort of pieces into windows, small beside the routing. The result does not
-//! depend on the thread count: every unit reads the input and the results of its lower-coloured neighbours, and the
-//! outputs land in slots by index. Peak memory beyond the input is the guides and the pieces,
-//! the routed wires, and threads times the largest window graph.
+//! **Parallel.** Per net the guide; per clip the routing, in a dependency order by colour; per net
+//! the connectivity check. The result does not depend on the thread count: every unit reads the
+//! input and the results of the clips of lower colours, and the outputs land in slots by index.
+//! Peak memory beyond the input is the guides, the routed metal, the engine of every shape, and
+//! threads times the largest clip graph.
 
 #![allow(
     clippy::items_after_statements,
@@ -41,11 +41,10 @@ use sc_core::geom::{Point, Rect};
 use sc_drc::Tech;
 use sc_drc::rules::Side;
 use sc_drc::{Owner, Store};
-use sc_kernel::{Job, sort_by_key};
+use sc_kernel::Job;
 
 use self::graph::{Kit, LayerInfo, PairVia};
-use self::prep::{Crossing, NetGuide, Piece};
-use self::window::{Context, WindowOut, route_window};
+use self::prep::NetGuide;
 use crate::access::{AccessVia, Phased};
 use crate::codes::{NO_LAYER_VIA, NOT_ALTERNATING, WRONG_WAY_OFF, WRONG_WAY_RULES};
 
@@ -118,18 +117,6 @@ pub struct DetailedInput {
 )]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DetailedOptions {
-    /// The cost a window may hold before it is split.
-    pub window_cost: u32,
-    /// The least side of a window, in `GCell`s.
-    pub window_min: u32,
-    /// The `GCell`s a search may go beyond the box of its piece.
-    pub margin: u32,
-    /// The price of a via, in track pitches.
-    pub via_cost: u32,
-    /// The price of a wire step or via into a short.
-    pub short_cost: u32,
-    /// The price of a wire step or via within spacing of another owner.
-    pub spacing_cost: u32,
     /// The price of a via whose pad faces metal of its own net across a gap under the spacing.
     pub gap_cost: u32,
     /// The extra length factor of wire outside the guide.
@@ -139,10 +126,6 @@ pub struct DetailedOptions {
     /// The length factor of wrong-way wire on one-direction layers (steps against the direction
     /// and stubs from off-track points); 0 switches wrong-way wiring off.
     pub wrong_way_factor: u32,
-    /// Wrong-way steps at every this many coordinates on a track of the layer above (at least 1).
-    pub wrong_way_every: u32,
-    /// Wrong-way steps at every coordinate within this many coordinates and tracks of a terminal.
-    pub wrong_way_near: u32,
     /// Let the route end a pin at any of its access points (`DetailedNet::alts`).
     pub access_points: bool,
     /// The price of ending a pin at a point other than the preferred one, in pitches.
@@ -154,13 +137,9 @@ pub struct DetailedOptions {
     pub line_ends: bool,
     /// Price the vias at the ends of a short run inside a path.
     pub gap_hops: bool,
-    /// The last row of the table of the repair that runs (`strategy::TABLE`); 0 runs the first
-    /// pass only.
+    /// The last row of the table of the repair that runs (`strategy::TABLE`); 0 runs row 0
+    /// only.
     pub iterations: u32,
-    /// Transition only: make the first routes in windows by cost (the earlier first pass) and
-    /// start the repair at row 1, instead of routing row 0 of the table in clips. Off by
-    /// default; removed with the windows.
-    pub window_first_pass: bool,
 }
 
 /// How much the repair spends before it stops.
@@ -225,54 +204,6 @@ pub struct RoutedNet {
     pub vias: Vec<RoutedVia>,
 }
 
-/// The counts of a pass.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct DetailedStats {
-    /// The windows.
-    pub windows: u64,
-    /// The colours.
-    pub colours: u64,
-    /// The pieces of nets.
-    pub pieces: u64,
-    /// The searches.
-    pub searches: u64,
-    /// Nodes taken from the queues.
-    pub pops: u64,
-    /// The crossings of window edges.
-    pub crossings: u64,
-    /// The most nodes of a window.
-    pub max_nodes: u64,
-    /// The most search states of a window.
-    pub max_states: u64,
-    /// Pieces whose search found no path.
-    pub failed_pieces: u64,
-    /// The windows of the first pass that needed more search states than a window may hold
-    /// (`RTE0040`); their nets are open.
-    pub too_large_windows: u64,
-    /// Wire ends extended for the minimum area.
-    pub extended: u64,
-    /// Searches of the check and reroute loop of the first pass (also in `searches`).
-    pub queue_searches: u64,
-    /// Pieces whose metal the loop replaced.
-    pub queue_changed: u64,
-    /// The most times one piece was routed in the loop (at most the reroutes of the first row less one).
-    pub queue_most_tries: u32,
-    /// Alternative access points offered to the searches (valid against the fixed shapes).
-    pub alt_points: u64,
-    /// Alternative access points left out: their via breaks a rule against the fixed shapes or
-    /// a via an earlier pin took.
-    pub alt_rejected: u64,
-    /// Pins that ended at a point other than the preferred one.
-    pub alt_taken: u64,
-    /// Pins whose preferred point is off the tracks (not a track of its layer and of a neighbour),
-    /// and of those the pins that ended at another point.
-    pub off_grid_pins: u64,
-    /// See `off_grid_pins`.
-    pub off_grid_moved: u64,
-    /// Of the off-grid pins, those with another point on the graph to end at.
-    pub off_grid_alt: u64,
-}
-
 /// What a pass gives.
 #[derive(Clone, Debug, Default)]
 pub struct DetailedResult {
@@ -280,14 +211,8 @@ pub struct DetailedResult {
     pub routes: Vec<RoutedNet>,
     /// The nets whose terminals the routes leave apart, by index into the input, ascending.
     pub opens: Vec<u32>,
-    /// The counts.
-    pub stats: DetailedStats,
     /// The repair, per iteration.
     pub repair: repair::RepairReport,
-    /// The counters of the first pass.
-    pub first: counters::Counters,
-    /// The resident set and its peak in KiB after the first pass.
-    pub rss_first: (u64, u64),
     /// The notes of the pass, in layer order.
     pub notes: Vec<Diagnostic>,
 }
@@ -484,50 +409,8 @@ fn kit_of<'a>(
         tech,
         ends,
         hops,
-        ww: graph::WrongWay {
-            every: options.wrong_way_every.max(1),
-            near: options.wrong_way_near,
-        },
         extent: via_extent(input),
     })
-}
-
-/// A window of a pass: its rectangle and colour.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PlannedWindow {
-    /// The rectangle.
-    pub rect: Rect,
-    /// The colour: windows of one colour run in parallel.
-    pub colour: u32,
-}
-
-/// The windows a pass would run, in key order.
-///
-/// # Errors
-/// As [`route`], before any routing.
-pub fn window_plan(
-    input: &DetailedInput,
-    store: &Store,
-    options: &DetailedOptions,
-) -> Result<Vec<PlannedWindow>, Diagnostic> {
-    let pairs = choose_vias(input, store.tech())?;
-    let kit = kit_of(input, pairs, store.tech(), options, &mut Vec::new())?;
-    let guides: Vec<NetGuide> = input.nets.iter().map(|n| prep::guide_of(&kit, n)).collect();
-    let cost = prep::cost_grid(&kit, &guides, store)?;
-    let (mut windows, of) = prep::split_windows(
-        &kit,
-        &cost,
-        u64::from(options.window_cost),
-        options.window_min,
-    );
-    prep::colour(&kit, &mut windows, &of)?;
-    Ok(windows
-        .iter()
-        .map(|w| PlannedWindow {
-            rect: w.rect,
-            colour: w.colour,
-        })
-        .collect())
 }
 
 /// Routes `input` around the shapes of `store` (fixed shapes and the access vias), then repairs
@@ -550,7 +433,7 @@ pub fn route(
 }
 
 /// [`route`] with `on_iter`, called from the serial part of the repair when each iteration ends
-/// (the first pass is iteration 0): one call per iteration, in order, at any thread count.
+/// (row 0 is iteration 0): one call per iteration, in order, at any thread count.
 ///
 /// # Errors
 /// As [`route`].
@@ -606,7 +489,7 @@ pub fn route_rows(
     let phases = Phased(live);
     let resumed = match io.resume {
         Some(bytes) => {
-            let (picks, carried) = saved::decode(bytes, input)?;
+            let carried = saved::decode(bytes, input)?;
             if io.start_row == 0 || carried.row + 1 != io.start_row {
                 return Err(Diagnostic::new(
                     crate::codes::SAVED_ROWS,
@@ -622,7 +505,7 @@ pub fn route_rows(
                     "the saved rows cannot be used: the repair is off",
                 ));
             }
-            Some((picks, carried))
+            Some(carried)
         }
         None => None,
     };
@@ -640,286 +523,46 @@ pub fn route_rows(
             .collect())
     })?;
     let guides: Vec<NetGuide> = guides.into_iter().flatten().collect();
-    let (mut routes, picks, stats, first) = if let Some((picks, _)) = &resumed {
-        // The windows do not run: the picks come from the file and the repair builds the routes.
-        (
-            vec![RoutedNet::default(); input.nets.len()],
-            picks.clone(),
-            DetailedStats::default(),
-            counters::Counters::default(),
-        )
-    } else if !options.window_first_pass {
-        // Row 0 of the repair makes the first routes: the store holds the access vias only.
-        (
-            vec![RoutedNet::default(); input.nets.len()],
-            Vec::new(),
-            DetailedStats::default(),
-            counters::Counters::default(),
-        )
-    } else {
-        let cost = prep::cost_grid(&kit, &guides, &store)?;
-        let (mut windows, of) = phases.serial("windows", || {
-            prep::split_windows(
-                &kit,
-                &cost,
-                u64::from(options.window_cost),
-                options.window_min,
-            )
-        });
-        drop(cost);
-        let (neighbours, colours) = prep::colour(&kit, &mut windows, &of)?;
-        // The pieces and the crossings of each net.
-        let parts = phases.map("pieces", &ids, |_, &(s, e)| {
-            job.check()?;
-            Ok((s..e)
-                .map(|k| prep::pieces_of(&kit, k as u32, &guides[k], &of))
-                .collect::<Vec<_>>())
-        })?;
-        let mut crossings: Vec<Crossing> = Vec::new();
-        let mut flat: Vec<Piece> = Vec::new();
-        for part in parts {
-            for mut np in part {
-                let first = crossings.len() as u32;
-                for p in &mut np.pieces {
-                    for c in &mut p.crosses {
-                        *c += first;
-                    }
-                }
-                crossings.append(&mut np.crossings);
-                flat.append(&mut np.pieces);
-            }
-        }
-        // The pieces per window, smallest first (Dr. CU, batch with small nets first).
-        sort_by_key(&mut flat, |p| {
-            let net = &input.nets[p.net as usize];
-            let points = p.pins.iter().map(|&t| net.terminals[t as usize].at).chain(
-                p.crosses
-                    .iter()
-                    .map(|&c| prep::cross_centre(&kit, crossings[c as usize])),
-            );
-            let (mut lo, mut hi) = (
-                Point {
-                    x: i32::MAX,
-                    y: i32::MAX,
-                },
-                Point {
-                    x: i32::MIN,
-                    y: i32::MIN,
-                },
-            );
-            for q in points {
-                lo = Point {
-                    x: lo.x.min(q.x),
-                    y: lo.y.min(q.y),
-                };
-                hi = Point {
-                    x: hi.x.max(q.x),
-                    y: hi.y.max(q.y),
-                };
-            }
-            let half_perimeter =
-                i64::from(hi.x) - i64::from(lo.x) + i64::from(hi.y) - i64::from(lo.y);
-            // Pieces that only pass through keep their track when they go first: they cannot move
-            // their ends, and a straight wire is no obstacle the short nets cannot route around.
-            (
-                p.window,
-                !p.pins.is_empty(),
-                half_perimeter,
-                p.net,
-                p.lo,
-                p.hi,
-            )
-        });
-        let mut range = vec![(0u32, 0u32); windows.len()];
-        let mut s = 0usize;
-        while s < flat.len() {
-            let w = flat[s].window;
-            let mut e = s;
-            while e < flat.len() && flat[e].window == w {
-                e += 1;
-            }
-            range[w as usize] = (s as u32, e as u32);
-            s = e;
-        }
-        // A window starts when every neighbour of a lower colour is done: the colour order of
-        // the windows with no barrier, and the same values at any thread count.
-        let prices_options = *options;
-        job.charge(windows.len() as u64)?;
-        let preds: Vec<Vec<u32>> = (0..windows.len())
-            .map(|k| {
-                neighbours[k]
-                    .iter()
-                    .copied()
-                    .filter(|&o| windows[o as usize].colour < windows[k].colour)
-                    .collect()
-            })
-            .collect();
-        let results: Vec<WindowOut> = {
-            // One unit per window, named by its lower left corner in um, opened in the worker: O(1)
-            // per window. The count of the closed windows goes out from the worker that closes one;
-            // `Live::progress` thins it and keeps the last.
-            let total = windows.len() as u64;
-            let _p = live.phase_total("route", total);
-            let closed = std::sync::atomic::AtomicU64::new(0);
-            sc_kernel::try_map_deps(
-                &preds,
-                |k| u64::from(range[k].1 - range[k].0),
-                |k, earlier: &[&WindowOut]| {
-                    job.check()?;
-                    let w = windows[k];
-                    let _unit = live.unit(&format!(
-                        "{},{} \u{b5}m",
-                        rows.um(f64::from(w.rect.lo.x)).round(),
-                        rows.um(f64::from(w.rect.lo.y)).round()
-                    ));
-                    let (s, e) = range[k];
-                    let earlier: Vec<&WindowOut> = earlier.to_vec();
-                    // The shapes around the window, whole polygons, in an engine of their own: the
-                    // marks equal those of one engine of every shape. Memory: the polygons that meet
-                    // the window and its halo, held while the window is routed.
-                    // The polygons a via at a point of the window can meet: the halo past the via.
-                    let reach = window::grown(w.rect, tech.max_halo().saturating_add(kit.extent));
-                    let released = released_vias(input, &earlier);
-                    let local = store.local_engine_without(reach, &released)?;
-                    let cx = Context {
-                        released: &released,
-                        store: &store,
-                        local: &local,
-                        reach,
-                        earlier,
-                        crossings: &crossings,
-                    };
-                    let out = route_window(
-                        &kit,
-                        input,
-                        &prices_options,
-                        &w,
-                        &flat[s as usize..e as usize],
-                        &cx,
-                    );
-                    let n = closed.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                    live.progress(n, total);
-                    Ok(out)
-                },
-            )?
-        };
-        // The routes per net: window order, then the order inside a window, then sorted.
-        let mut stats = DetailedStats {
-            windows: windows.len() as u64,
-            colours: u64::from(colours),
-            pieces: flat.len() as u64,
-            crossings: crossings.len() as u64,
-            ..DetailedStats::default()
-        };
-        let mut routes: Vec<RoutedNet> = vec![RoutedNet::default(); input.nets.len()];
-        let mut picks: Vec<window::Pick> = Vec::new();
-        let mut first = counters::Counters::default();
-        for r in &results {
-            first.merge(&r.ctr);
-            stats.searches += r.searches;
-            stats.pops += r.pops;
-            stats.max_nodes = stats.max_nodes.max(r.nodes);
-            stats.max_states = stats.max_states.max(r.states);
-            stats.failed_pieces += r.failed.len() as u64;
-            stats.too_large_windows += u64::from(r.too_large);
-            stats.extended += r.extended;
-            stats.queue_searches += r.queue_searches;
-            stats.queue_changed += r.queue_changed;
-            stats.queue_most_tries = stats.queue_most_tries.max(r.queue_most_tries);
-            stats.alt_points += r.alt_points;
-            stats.alt_rejected += r.alt_rejected;
-            stats.alt_taken += r.chosen.len() as u64;
-            stats.off_grid_pins += r.off_grid.len() as u64;
-            stats.off_grid_alt += r.off_grid_alt;
-            stats.off_grid_moved += r
-                .chosen
-                .iter()
-                .filter(|c| r.off_grid.binary_search(&(c.net, c.pin)).is_ok())
-                .count() as u64;
-            picks.extend_from_slice(&r.chosen);
-            let (mut wf, mut vf) = (0usize, 0usize);
-            for (k, &net) in r.nets.iter().enumerate() {
-                let (we, ve) = r.ends[k];
-                let o = &mut routes[net as usize];
-                o.wires.extend_from_slice(&r.wires[wf..we as usize]);
-                o.vias.extend_from_slice(&r.vias[vf..ve as usize]);
-                wf = we as usize;
-                vf = ve as usize;
-            }
-        }
-        drop(results);
-        (routes, picks, stats, first)
+    // Row 0 of the repair makes the first routes: the store holds the access vias only.
+    let mut routes: Vec<RoutedNet> = vec![RoutedNet::default(); input.nets.len()];
+    let sets = options.access_points && options.repair_access;
+    let r = repair::Repair {
+        live,
+        rows,
+        kit: &kit,
+        input,
+        sets: input,
+        guides: &guides,
+        options,
     };
-    let repairs = options.iterations > 0 || !options.window_first_pass;
-    let guides = if repairs {
-        guides
-    } else {
-        drop(guides);
-        Vec::new()
-    };
-    // The pins that ended at another point: from here on their terminal is that point, and the
-    // store holds its via instead of the preferred one.
-    let chosen_input = if picks.is_empty() {
-        None
-    } else {
-        Some(with_picks(input, &picks, &phases)?)
-    };
-    let orig = input;
-    let input = chosen_input.as_ref().unwrap_or(input);
-    let rss_first = counters::resident_kib();
-    let mut report = repair::RepairReport::default();
-    // The terminals the repair ended at, per net; empty where the input's stand.
-    let mut final_terms: Vec<Vec<Terminal>> = Vec::new();
-    if repairs {
-        let sets = options.access_points && options.repair_access;
-        // The steps against the direction of a layer lie on every track in the repair, as in the
-        // reference; the first pass keeps them sparse.
-        let repair_kit = graph::Kit {
-            ww: graph::WrongWay { every: 1, ..kit.ww },
-            ..kit.clone()
-        };
-        let r = repair::Repair {
-            live,
-            rows,
-            kit: &repair_kit,
-            input,
-            sets: orig,
-            guides: &guides,
-            options,
-        };
-        // The repair checks on one engine of the fixed shapes and the routes.
-        let carry_resumes = resumed.is_some();
-        let mut fixed = store.into_shapes();
-        if sets {
-            // A resumed run holds the access vias in the saved metal.
-            if carry_resumes {
-                phases.serial("swap_access", || drop_preferred_vias(&mut fixed, orig));
-            } else {
-                access_into_routes(&mut fixed, orig, input, &mut routes, &phases);
-            }
+    // The repair checks on one engine of the fixed shapes and the routes.
+    let carry_resumes = resumed.is_some();
+    let mut fixed = store.into_shapes();
+    if sets {
+        // A resumed run holds the access vias in the saved metal.
+        if carry_resumes {
+            phases.serial("swap_access", || drop_preferred_vias(&mut fixed, input));
         } else {
-            swap_access_vias(&mut fixed, orig, &picks, &phases);
+            access_into_routes(&mut fixed, input, &mut routes, &phases);
         }
-        let mut carry = repair::Carry::default();
-        if let Some((_, c)) = resumed {
-            carry.resume = Some(c);
-        }
-        let has_save = io.save.is_some();
-        let mut write = |c: &saved::Carried| -> Result<(), Diagnostic> {
-            match io.save.as_mut() {
-                Some(save) => save(c.row, &saved::encode(&picks, c)),
-                None => Ok(()),
-            }
-        };
-        if has_save {
-            carry.save = Some(&mut write);
-        }
-        let (kept, terms, rep) =
-            r.run(&tech_arc, fixed, routes, job, &phases, on_iter, &mut carry)?;
-        routes = kept;
-        final_terms = terms;
-        report = rep;
     }
+    let mut carry = repair::Carry {
+        resume: resumed,
+        ..repair::Carry::default()
+    };
+    let has_save = io.save.is_some();
+    let mut write = |c: &saved::Carried| -> Result<(), Diagnostic> {
+        match io.save.as_mut() {
+            Some(save) => save(c.row, &saved::encode(c)),
+            None => Ok(()),
+        }
+    };
+    if has_save {
+        carry.save = Some(&mut write);
+    }
+    let (kept, final_terms, report) =
+        r.run(&tech_arc, fixed, routes, job, &phases, on_iter, &mut carry)?;
+    let routes = kept;
     drop(guides);
     // Access vias, and the canonical order, per net.
     let net_ids: Vec<u32> = (0..input.nets.len() as u32).collect();
@@ -954,116 +597,21 @@ pub fn route_rows(
             opens.push(k as u32);
         }
     }
-    if stats.too_large_windows > 0 {
+    let mut notes = notes;
+    if report.search.too_large > 0 {
         notes.push(Diagnostic::new(
-            crate::codes::WINDOW_TOO_LARGE,
+            crate::codes::CLIP_TOO_LARGE,
             format!(
-                "{} windows of the first pass need more search states than a window may hold; their nets are open",
-                stats.too_large_windows
+                "{} clips of the repair need more search states than a clip may hold; their nets keep their metal",
+                report.search.too_large
             ),
         ));
     }
     Ok(DetailedResult {
         routes,
         opens,
-        stats,
         repair: report,
-        first,
-        rss_first,
         notes,
-    })
-}
-
-/// The shapes the preferred vias of the pins that the `earlier` windows took to another point
-/// held, sorted: the reservation of a preferred via against other nets ends when its net is
-/// routed `[@tritonroute21, ms p. 8]`, so a later window reads none of them.
-fn released_vias(input: &DetailedInput, earlier: &[&window::WindowOut]) -> Vec<sc_drc::Shape> {
-    let mut released: Vec<sc_drc::Shape> = Vec::new();
-    let mut moved: Vec<(u32, u32)> = Vec::new();
-    for e in earlier {
-        for c in &e.chosen {
-            let net = &input.nets[c.net as usize];
-            let pref = net.terminals[c.pin as usize];
-            if pref != c.at {
-                released.extend(window::via_shapes(input, net.id, &pref));
-                moved.push((c.net, c.pin));
-            }
-        }
-    }
-    // A shape that a pin of the same net that stays still holds (two pins of a net on one pad) is
-    // not released.
-    let mut kept: Vec<sc_drc::Shape> = Vec::new();
-    for net in moved
-        .iter()
-        .map(|m| m.0)
-        .collect::<std::collections::BTreeSet<_>>()
-    {
-        let n = &input.nets[net as usize];
-        for (pin, t) in n.terminals.iter().enumerate() {
-            if !moved.contains(&(net, pin as u32)) {
-                kept.extend(window::via_shapes(input, n.id, t));
-            }
-        }
-    }
-    kept.sort_unstable();
-    released.retain(|s| kept.binary_search(s).is_err());
-    released.sort_unstable();
-    released.dedup();
-    released
-}
-
-/// The input of the steps after the windows: the nets with the terminal of each pin in `picks`
-/// at the point the route chose. The guides are not carried (the repair takes them apart).
-///
-/// Parallel: the picks are sorted by net and pin by the kernel's sort, and the nets are made in
-/// tasks cut by their terminal count (`cost_ranges`), so one large net does not stall a task.
-/// Memory beyond the input: this second copy holds the terminals of every net (their count
-/// times the size of a `Terminal`, 16 bytes each, plus a header per net) until the end of the
-/// pass; the alternative points and the guides are not copied.
-fn with_picks(
-    input: &DetailedInput,
-    picks: &[window::Pick],
-    phases: &crate::access::Phased,
-) -> Result<DetailedInput, Diagnostic> {
-    let mut sorted = picks.to_vec();
-    sc_kernel::sort_by_key(&mut sorted, |p| (p.net, p.pin));
-    // The terminals per net, as the cost of a net; a count that does not fit 32 bits is cut by
-    // net count instead.
-    let offsets = sc_kernel::row_offsets(input.nets.len(), |k| {
-        u32::try_from(input.nets[k].terminals.len()).unwrap_or(u32::MAX)
-    });
-    let ranges = match offsets {
-        Some(o) => sc_kernel::cost_ranges(&o),
-        None => (0..input.nets.len())
-            .step_by(1 << 12)
-            .map(|s| s..(s + (1 << 12)).min(input.nets.len()))
-            .collect(),
-    };
-    let parts = phases.map("picks", &ranges, |_, r| {
-        Ok(r.clone()
-            .map(|k| {
-                let n = &input.nets[k];
-                let mut terminals = n.terminals.clone();
-                let from = sorted.partition_point(|p| (p.net as usize) < k);
-                for p in sorted[from..].iter().take_while(|p| p.net as usize == k) {
-                    terminals[p.pin as usize] = p.at;
-                }
-                DetailedNet {
-                    id: n.id,
-                    terminals,
-                    alts: Vec::new(),
-                    wires: Vec::new(),
-                    vias: Vec::new(),
-                }
-            })
-            .collect::<Vec<_>>())
-    })?;
-    Ok(DetailedInput {
-        xs: input.xs.clone(),
-        ys: input.ys.clone(),
-        layers: input.layers.clone(),
-        vias: input.vias.clone(),
-        nets: parts.into_iter().flatten().collect(),
     })
 }
 
@@ -1078,92 +626,6 @@ fn access_keys(input: &DetailedInput, net: u32, t: &Terminal) -> impl Iterator<I
         .into_iter()
         .flat_map(|v| v.pieces.iter())
         .map(move |p| (p.layer, Owner::Net(id), window::moved(p.rect, t.at)))
-}
-
-/// The rows of the keys of a via per pick: `which` 0 the preferred via of the pin, 1 the via of
-/// the point it ended at.
-fn pick_keys(input: &DetailedInput, picks: &[window::Pick], which: u8) -> Vec<Key> {
-    let of = |p: &window::Pick| {
-        if which == 0 {
-            input.nets[p.net as usize].terminals[p.pin as usize]
-        } else {
-            p.at
-        }
-    };
-    let init = (
-        0,
-        Owner::FloatingPower,
-        Rect {
-            lo: Point { x: 0, y: 0 },
-            hi: Point { x: 0, y: 0 },
-        },
-    );
-    sc_kernel::csr_by_rows(
-        picks.len(),
-        init,
-        |k| {
-            let t = of(&picks[k]);
-            t.via
-                .and_then(|v| input.vias.get(v as usize))
-                .map_or(0, |v| u32::try_from(v.pieces.len()).unwrap_or(0))
-        },
-        |k, row| {
-            for (slot, key) in row
-                .iter_mut()
-                .zip(access_keys(input, picks[k].net, &of(&picks[k])))
-            {
-                *slot = key;
-            }
-        },
-    )
-    .map_or_else(Vec::new, |c| c.items)
-}
-
-/// Takes the shapes of the preferred access via of each pin of `picks` out of `fixed` and puts
-/// the shapes of the via of the point it ended at in. The store holds the preferred vias as
-/// obstacles while the windows route: a reservation of the point against other nets.
-///
-/// Parallel: the keys come from `csr_by_rows`, they are sorted by the kernel's sort, and the
-/// shapes to keep are found by `compact` and gathered by `map_range`. Memory: the gathered
-/// copy of `fixed` exists next to the old one while it is made (two times the shapes, 40 bytes
-/// each), then the old one is dropped.
-fn swap_access_vias(
-    fixed: &mut Vec<sc_drc::Shape>,
-    input: &DetailedInput,
-    picks: &[window::Pick],
-    phases: &crate::access::Phased,
-) {
-    if picks.is_empty() {
-        return;
-    }
-    phases.serial("swap_access", || {
-        let mut out = pick_keys(input, picks, 0);
-        sc_kernel::sort_by_key(&mut out, |k| *k);
-        let firsts = sc_kernel::compact(out.len(), |i| i == 0 || out[i] != out[i - 1]);
-        let mut add = pick_keys(input, picks, 1);
-        sc_kernel::sort_by_key(&mut add, |k| *k);
-        let add_firsts = sc_kernel::compact(add.len(), |i| i == 0 || add[i] != add[i - 1]);
-        let keep = sc_kernel::compact(fixed.len(), |i| {
-            let s = &fixed[i];
-            out.binary_search(&(s.layer, s.owner, s.rect)).is_err()
-        });
-        // Every preferred via of a pin that went elsewhere was in the store.
-        debug_assert!(
-            fixed.len() - keep.len() >= firsts.len(),
-            "the preferred via of a pin that took another point is not in the store"
-        );
-        let mut kept = sc_kernel::map_range(keep.len(), |k| fixed[keep[k] as usize]);
-        kept.extend(add_firsts.iter().map(|&i| {
-            let (layer, owner, rect) = add[i as usize];
-            sc_drc::Shape {
-                layer,
-                owner,
-                rect,
-                class: sc_drc::Class::Routed,
-            }
-        }));
-        *fixed = kept;
-    });
 }
 
 /// True when pin `pin` of net `net` has other points (`DetailedNet::alts`).
@@ -1209,18 +671,9 @@ fn set_keys(orig: &DetailedInput) -> Vec<Key> {
     .map_or_else(Vec::new, |c| c.items)
 }
 
-/// Makes the access via of every pin that has a set of points metal of its net for the repair:
-/// the shapes of the preferred via leave `fixed` (the store holds them as the reservation) and
-/// the via of the point the pin ended at (`input`, the terminals after the windows) joins the
-/// vias of the route, so the repair rips it with the net and adds the one of the next point.
-///
-/// Parallel: the keys come from `csr_by_rows` and are sorted by the kernel's sort, the shapes
-/// to keep are found by `compact` and gathered by `map_range`, the vias are added per chunk of
-/// nets. Memory: the gathered copy of `fixed` exists next to the old one while it is made (two
-/// times the shapes, 40 bytes each), then the old one is dropped.
 /// The shapes of the preferred vias of the pins that have a set of points leave `fixed`.
-fn drop_preferred_vias(fixed: &mut Vec<sc_drc::Shape>, orig: &DetailedInput) {
-    let mut out = set_keys(orig);
+fn drop_preferred_vias(fixed: &mut Vec<sc_drc::Shape>, input: &DetailedInput) {
+    let mut out = set_keys(input);
     sc_kernel::sort_by_key(&mut out, |k| *k);
     let keep = sc_kernel::compact(fixed.len(), |i| {
         let s = &fixed[i];
@@ -1230,20 +683,28 @@ fn drop_preferred_vias(fixed: &mut Vec<sc_drc::Shape>, orig: &DetailedInput) {
     *fixed = kept;
 }
 
+/// Makes the access via of every pin that has a set of points metal of its net for the repair:
+/// the shapes of the preferred via leave `fixed` (the store holds them as the reservation) and
+/// the via of the point the pin ended at (`input`) joins the
+/// vias of the route, so the repair rips it with the net and adds the one of the next point.
+///
+/// Parallel: the keys come from `csr_by_rows` and are sorted by the kernel's sort, the shapes
+/// to keep are found by `compact` and gathered by `map_range`, the vias are added per chunk of
+/// nets. Memory: the gathered copy of `fixed` exists next to the old one while it is made (two
+/// times the shapes, 40 bytes each), then the old one is dropped.
 fn access_into_routes(
     fixed: &mut Vec<sc_drc::Shape>,
-    orig: &DetailedInput,
     input: &DetailedInput,
     routes: &mut [RoutedNet],
     phases: &crate::access::Phased,
 ) {
     phases.serial("swap_access", || {
-        drop_preferred_vias(fixed, orig);
+        drop_preferred_vias(fixed, input);
         sc_kernel::for_chunks_mut(routes, 1 << 10, |start, chunk| {
             for (j, r) in chunk.iter_mut().enumerate() {
                 let k = start + j;
                 for (p, t) in input.nets[k].terminals.iter().enumerate() {
-                    if has_set(orig, k, p)
+                    if has_set(input, k, p)
                         && let Some(v) = t.via
                     {
                         r.vias.push(RoutedVia { via: v, at: t.at });
@@ -1334,106 +795,4 @@ fn connected(kit: &Kit<'_>, input: &DetailedInput, terminals: &[Terminal], r: &R
     }
     let root = find(&mut parent, t0 as u32);
     (t0..items.len()).all(|k| find(&mut parent, k as u32) == root)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::access::Piece;
-
-    fn pad(x: i32, y: i32) -> Terminal {
-        Terminal {
-            at: Point { x, y },
-            layer: 0,
-            via: Some(0),
-        }
-    }
-
-    #[test]
-    fn a_pin_taken_to_another_point_releases_its_preferred_via_and_a_pin_at_it_does_not() {
-        let rect = |x0: i32, y0: i32, x1: i32, y1: i32| sc_core::geom::Rect {
-            lo: Point { x: x0, y: y0 },
-            hi: Point { x: x1, y: y1 },
-        };
-        let net = |id: u32, t: Terminal| DetailedNet {
-            id,
-            terminals: vec![t],
-            alts: vec![Vec::new()],
-            wires: Vec::new(),
-            vias: Vec::new(),
-        };
-        let input = DetailedInput {
-            vias: vec![crate::access::AccessVia {
-                name: "v".to_owned(),
-                default: true,
-                bottom: 0,
-                cut: 1,
-                top: 2,
-                pieces: vec![Piece {
-                    layer: 0,
-                    rect: rect(-50, -50, 50, 50),
-                }],
-            }],
-            nets: vec![net(7, pad(300, 500)), net(9, pad(900, 500))],
-            ..DetailedInput::default()
-        };
-        let out = window::WindowOut {
-            chosen: vec![
-                window::Pick {
-                    net: 0,
-                    pin: 0,
-                    at: pad(300, 700),
-                },
-                window::Pick {
-                    net: 1,
-                    pin: 0,
-                    at: pad(900, 500),
-                },
-            ],
-            ..window::WindowOut::default()
-        };
-        let got = released_vias(&input, &[&out]);
-        assert_eq!(got.len(), 1, "{got:?}");
-        assert_eq!(got[0].owner, sc_drc::Owner::Net(7));
-        assert_eq!(got[0].rect, rect(250, 450, 350, 550));
-    }
-
-    #[test]
-    fn a_pad_that_another_pin_of_the_net_still_holds_is_not_released() {
-        // Two pins of net 7 on one pad (300, 500); the first moves, the second stays: the pad is
-        // still the second's.
-        let input = DetailedInput {
-            vias: vec![crate::access::AccessVia {
-                name: "v".to_owned(),
-                default: true,
-                bottom: 0,
-                cut: 1,
-                top: 2,
-                pieces: vec![Piece {
-                    layer: 0,
-                    rect: sc_core::geom::Rect {
-                        lo: Point { x: -50, y: -50 },
-                        hi: Point { x: 50, y: 50 },
-                    },
-                }],
-            }],
-            nets: vec![DetailedNet {
-                id: 7,
-                terminals: vec![pad(300, 500), pad(300, 500)],
-                alts: vec![Vec::new(), Vec::new()],
-                wires: Vec::new(),
-                vias: Vec::new(),
-            }],
-            ..DetailedInput::default()
-        };
-        let out = window::WindowOut {
-            chosen: vec![window::Pick {
-                net: 0,
-                pin: 0,
-                at: pad(300, 700),
-            }],
-            ..window::WindowOut::default()
-        };
-        assert_eq!(released_vias(&input, &[&out]).len(), 0);
-    }
 }

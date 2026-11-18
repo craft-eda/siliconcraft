@@ -328,7 +328,7 @@ fn a_foreign_step_span_does_not_set_the_step() {
 }
 
 /// The phases of `route.detailed` (with the pin access it runs) opens, in first-open order. The
-/// first pass is row 0 of the repair: its clips open the phases of every row.
+/// clips of row 0 open the phases of every row.
 const DROUTE_PHASES: &[&str] = &[
     "unique",
     "group",
@@ -382,14 +382,6 @@ fn detailed_route_records_its_phases() {
     ctx.env.knobs.insert(
         "route.detailed.gap_hops".to_owned(),
         sc_api::knob::KnobValue::Bool(false),
-    );
-    ctx.env.knobs.insert(
-        "route.detailed.short_cost".to_owned(),
-        sc_api::knob::KnobValue::Int(0),
-    );
-    ctx.env.knobs.insert(
-        "route.detailed.spacing_cost".to_owned(),
-        sc_api::knob::KnobValue::Int(0),
     );
     ctx.env.knobs.insert(
         "route.detailed.wrong_way_factor".to_owned(),

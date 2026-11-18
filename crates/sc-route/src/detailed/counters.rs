@@ -128,7 +128,7 @@ impl Stat {
     }
 }
 
-/// The counters of one phase (first pass, repair), summed over its windows.
+/// The counters of the repair, summed over its clips.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Counters {
     /// The path searches.
@@ -174,6 +174,8 @@ pub struct Counters {
     pub refused_searches: u64,
     /// The states expanded by the refused windows.
     pub refused_pops: u64,
+    /// The clips that needed more search states than a clip may hold and were not routed.
+    pub too_large: u64,
     /// The busy time of all windows, in nanoseconds (not the same at every run).
     pub busy_ns: u64,
     /// The busy time of the refused windows, in nanoseconds.
@@ -206,6 +208,7 @@ impl Counters {
         self.refused_same += o.refused_same;
         self.refused_searches += o.refused_searches;
         self.refused_pops += o.refused_pops;
+        self.too_large += o.too_large;
         self.busy_ns += o.busy_ns;
         self.refused_busy_ns += o.refused_busy_ns;
         self.refused_same_busy_ns += o.refused_same_busy_ns;

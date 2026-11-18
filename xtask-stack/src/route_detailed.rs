@@ -421,13 +421,11 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
             let step_ms = step_wall_ms(&work.join(format!("run-{t}")).join("stream.jsonl"));
             let (rep_eff, rep_one) = repair_phases(&work.join(format!("run-{t}")), t);
             let detail = format!(
-                "detailed_ms={step_ms:.0} opens={} ours={} wire_um={:.0} vias={} windows={} colours={} run_efficiency={:.2} repair_efficiency={:.2} repair_one_busy={:.2}",
+                "detailed_ms={step_ms:.0} opens={} ours={} wire_um={:.0} vias={} run_efficiency={:.2} repair_efficiency={:.2} repair_one_busy={:.2}",
                 get("route.detailed.opens"),
                 get("route.detailed.violations"),
                 get("route.detailed.wire_dbu") / 1000.0,
                 get("route.detailed.vias"),
-                get("route.detailed.windows"),
-                get("route.detailed.colours"),
                 m.cpu_s / (m.wall_s.max(1e-9) * f64::from(t)),
                 rep_eff,
                 rep_one,

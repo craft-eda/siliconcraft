@@ -1,4 +1,4 @@
-//! The first detailed pass on hand-made technologies: connections, costs, windows and threads.
+//! Detailed routing on hand-made technologies: connections, costs, clips and threads.
 
 #![allow(
     clippy::cast_possible_truncation,
@@ -18,7 +18,7 @@ use sc_route::detailed::repair::{RepairIter, RepairStop};
 use sc_route::detailed::strategy::{RipUp, TABLE};
 use sc_route::detailed::{
     DetailedInput, DetailedLayer, DetailedNet, DetailedOptions, DetailedResult, RoutedNet,
-    RoutedWire, Terminal, route, route_rows, route_with, saved::RowIo, window_plan,
+    RoutedWire, Terminal, route, route_rows, route_with, saved::RowIo,
 };
 
 /// `m1` (horizontal), `m2` (vertical) and `m3` (horizontal) with cuts between, width 100, 1000 DBU
@@ -87,25 +87,16 @@ pub(crate) fn input(side: i32, nets: Vec<DetailedNet>) -> DetailedInput {
 
 pub(crate) fn options() -> DetailedOptions {
     DetailedOptions {
-        window_cost: 1_000_000,
-        window_min: 1,
-        margin: 1,
-        via_cost: 4,
-        short_cost: 64,
-        spacing_cost: 16,
         gap_cost: 16,
         outside_guide: 1,
         min_area_cost: 8,
         wrong_way_factor: 0,
-        wrong_way_every: 10,
-        wrong_way_near: 2,
         access_points: true,
         access_cost: 0,
-        repair_access: false,
+        repair_access: true,
         line_ends: true,
         gap_hops: true,
         iterations: 0,
-        window_first_pass: true,
     }
 }
 
@@ -127,7 +118,17 @@ pub(crate) fn net(id: u32, terminals: Vec<Terminal>) -> DetailedNet {
     }
 }
 
-pub(crate) fn store_of(t: Tech, fixed: Vec<Shape>) -> Store {
+/// A store of `fixed` and two small shapes at the corners of an 8 by 8 die, so that the repair
+/// checks the whole die, as the cells of a design make it do.
+pub(crate) fn store_of(t: Tech, mut fixed: Vec<Shape>) -> Store {
+    for (lo, hi) in [(0, 10), (15_990, 16_000)] {
+        fixed.push(Shape {
+            layer: 0,
+            owner: Owner::Blockage(99),
+            rect: rect(lo, lo, hi, hi),
+            class: Class::Fixed,
+        });
+    }
     Store::build(t, fixed, Scope::Routed).unwrap()
 }
 
@@ -383,20 +384,13 @@ fn a_point_between_coordinates_joins_its_line() {
 }
 
 #[test]
-fn pieces_in_two_windows_meet_at_one_point_on_the_edge() {
+fn a_net_along_its_guide_over_four_gcells_is_one_straight_wire() {
     // Two windows, one net along a guide on `m1` over all columns.
     let mut n = net(1, vec![term(100, 500, 0), term(7900, 500, 0)]);
     n.wires.push((0, 0, 0, 3));
     let i = input(4, vec![n]);
     let e = store_of(tech(|_| {}), Vec::new());
-    let o = DetailedOptions {
-        window_cost: 1,
-        window_min: 1,
-        ..options()
-    };
-    let r = pass(&i, &e, &o);
-    assert!(r.stats.windows > 1, "{:?}", r.stats);
-    assert_eq!(r.stats.crossings, r.stats.windows.min(3));
+    let r = pass(&i, &e, &options());
     assert_eq!(r.opens, Vec::<u32>::new());
     assert!(joined(&i, &r, 0), "{:?}", r.routes[0]);
     // The window with the earlier colour chose the track of the pins: one straight line.
@@ -405,27 +399,20 @@ fn pieces_in_two_windows_meet_at_one_point_on_the_edge() {
 }
 
 #[test]
-fn a_net_with_pins_off_the_tracks_is_joined_across_two_windows_without_wrong_way_steps() {
+fn a_net_with_pins_off_the_tracks_is_joined_across_gcells_without_wrong_way_steps() {
     // `m1` has no wrong-way steps (factor 0). Both pins are on the row 520, which is no track; the
     // crossing between the windows is on a track, and each window joins its pin to it.
     let mut n = net(1, vec![term(100, 520, 0), term(7900, 520, 0)]);
     n.wires.push((0, 0, 0, 3));
     let i = input(4, vec![n]);
     let e = store_of(tech(|_| {}), Vec::new());
-    let o = DetailedOptions {
-        window_cost: 1,
-        window_min: 1,
-        ..options()
-    };
-    let r = pass(&i, &e, &o);
-    assert!(r.stats.windows > 1, "{:?}", r.stats);
-    assert!(r.stats.crossings > 0, "{:?}", r.stats);
+    let r = pass(&i, &e, &options());
     assert_eq!(r.opens, Vec::<u32>::new());
     assert!(joined(&i, &r, 0), "{:?}", r.routes[0]);
 }
 
 #[test]
-fn a_net_through_a_window_with_no_pin_in_it_stays_connected() {
+fn a_net_through_gcells_with_no_pin_in_them_stays_connected() {
     // Bends in the middle, and a window of its own for each GCell.
     let mut n = net(1, vec![term(100, 500, 0), term(5900, 5500, 0)]);
     n.wires.push((0, 0, 0, 1));
@@ -435,13 +422,7 @@ fn a_net_through_a_window_with_no_pin_in_it_stays_connected() {
     n.vias.push((0, 1, 2));
     let i = input(3, vec![n]);
     let e = store_of(tech(|_| {}), Vec::new());
-    let o = DetailedOptions {
-        window_cost: 1,
-        window_min: 1,
-        ..options()
-    };
-    let r = pass(&i, &e, &o);
-    assert!(r.stats.crossings >= 3, "{:?}", r.stats);
+    let r = pass(&i, &e, &options());
     assert_eq!(r.opens, Vec::<u32>::new());
     assert!(joined(&i, &r, 0), "{:?}", r.routes[0]);
 }
@@ -458,58 +439,6 @@ fn a_terminal_with_no_track_in_reach_routes_on_the_lines_of_its_own_point() {
     let r = pass(&i, &e, &options());
     assert_eq!(r.opens, Vec::<u32>::new());
     assert!(joined(&i, &r, 0));
-}
-
-#[test]
-fn windows_are_small_where_the_cost_is_and_neighbours_differ_in_colour() {
-    // All pins in the lower left GCells of an 8 by 8 grid.
-    let mut nets = Vec::new();
-    for k in 0..40 {
-        let x = 100 + 200 * (k % 20);
-        let y = 100 + 200 * (k / 2);
-        nets.push(net(k as u32, vec![term(x, y, 0), term(x + 400, y, 0)]));
-    }
-    let i = input(8, nets);
-    let t = tech(|r| {
-        r[0].spacing.push(sc_db::library::Spacing {
-            min: 700,
-            rule: sc_db::library::SpacingRule::Plain,
-        });
-    });
-    // Twice the largest via pad and the reach of a rule.
-    let gap = 2 * 50 + t.max_halo();
-    assert!(gap > 700, "{gap}");
-    let e = store_of(t, Vec::new());
-    let o = DetailedOptions {
-        window_cost: 20,
-        window_min: 1,
-        ..options()
-    };
-    let plan = window_plan(&i, &e, &o).unwrap();
-    assert!(plan.len() > 2, "{plan:?}");
-    let area = |w: &Rect| w.width() * w.height();
-    let at_pins = plan
-        .iter()
-        .find(|w| w.rect.lo == Point { x: 0, y: 0 })
-        .unwrap();
-    let largest = plan.iter().map(|w| area(&w.rect)).max().unwrap();
-    assert!(area(&at_pins.rect) < largest, "{plan:?}");
-    // They tile the die.
-    assert_eq!(
-        plan.iter().map(|w| area(&w.rect)).sum::<i64>(),
-        16_000 * 16_000
-    );
-    // Two windows of one colour are apart by more than a rule reaches.
-    let (a, b): (Vec<_>, Vec<_>) = (plan.clone(), plan.clone());
-    for (k, x) in a.iter().enumerate() {
-        for y in &b[k + 1..] {
-            let dx = (y.rect.lo.x - x.rect.hi.x).max(x.rect.lo.x - y.rect.hi.x);
-            let dy = (y.rect.lo.y - x.rect.hi.y).max(x.rect.lo.y - y.rect.hi.y);
-            if x.colour == y.colour {
-                assert!(dx >= gap || dy >= gap, "{gap} {x:?} {y:?}");
-            }
-        }
-    }
 }
 
 /// A fixed stream (splitmix64).
@@ -551,20 +480,17 @@ fn the_routes_are_the_same_at_any_thread_count() {
     let t = tech(|_| {});
     let e = store_of(t, Vec::new());
     let o = DetailedOptions {
-        window_cost: 30,
-        window_min: 1,
         wrong_way_factor: 3,
         ..options()
     };
     let at = |threads| {
         sc_kernel::run_at(threads, || {
             let x = pass(&i, &e, &o);
-            (x.routes, x.opens, x.stats)
+            (x.routes, x.opens)
         })
         .unwrap()
     };
     let one = at(1);
-    assert!(one.2.windows > 4, "{:?}", one.2);
     assert_eq!(one.1, Vec::<u32>::new());
     assert_eq!(one, at(2));
     assert_eq!(one, at(8));
@@ -582,21 +508,6 @@ fn a_point_past_the_last_coordinate_still_joins_its_line() {
 }
 
 #[test]
-fn a_window_above_the_bound_reports_its_nets_open_without_allocating() {
-    // 2^16 tracks per axis on three layers is above 2^30 states.
-    let mut i = input(1, vec![net(7, vec![term(100, 500, 0), term(900, 500, 0)])]);
-    i.xs = vec![0, 70_000];
-    i.ys = vec![0, 70_000];
-    for l in &mut i.layers {
-        l.tracks = (0..70_000).collect();
-    }
-    let e = store_of(tech(|_| {}), Vec::new());
-    let r = pass(&i, &e, &options());
-    assert_eq!(r.stats.failed_pieces, 1);
-    assert_eq!(r.opens, [0]);
-}
-
-#[test]
 fn a_short_segment_grows_to_the_minimum_area() {
     // Up to `m2` and back: the piece of `m2` is what is left between the two vias.
     let i = input(1, vec![net(1, vec![term(900, 500, 0), term(900, 900, 0)])]);
@@ -605,7 +516,6 @@ fn a_short_segment_grows_to_the_minimum_area() {
     let e = store_of(t.clone(), Vec::new());
     let r = pass(&i, &e, &options());
     assert_eq!(r.opens, Vec::<u32>::new());
-    assert!(r.stats.extended > 0, "{:?}", r.stats);
     let bad = rules_of(&t, &i, &r);
     assert!(
         !bad.iter().any(|v| v.0 == Rule::MinArea),
@@ -676,12 +586,10 @@ fn neighbouring_layers_in_one_direction_are_an_error_that_names_them() {
     assert!(err.message.contains("layers 0 and 2"), "{}", err.message);
 }
 
-/// Options whose first pass prices a short at one pitch, so that it leaves shorts, and a repair
+/// Options whose row 0 prices a short at one pitch, so that it leaves shorts, and a repair
 /// whose prices grow eightfold per iteration.
 pub(crate) fn cheap(iterations: u32) -> DetailedOptions {
     DetailedOptions {
-        short_cost: 1,
-        spacing_cost: 1,
         gap_cost: 1,
         iterations,
         ..options()
@@ -689,23 +597,20 @@ pub(crate) fn cheap(iterations: u32) -> DetailedOptions {
 }
 
 #[test]
-fn the_repair_lowers_the_violations_the_first_pass_left_and_counts_what_an_engine_counts() {
+fn the_repair_lowers_the_violations_row_0_left_and_counts_what_an_engine_counts() {
     let (i, t) = scatter();
     let e = store_of(t.clone(), Vec::new());
-    let o = |n| DetailedOptions {
-        window_cost: 30,
-        window_min: 1,
-        ..cheap(n)
-    };
+    let o = |n| DetailedOptions { ..cheap(n) };
     let first = pass(&i, &e, &o(0));
     let left = rules_of(&t, &i, &first);
     assert!(left.iter().any(|x| x.0 == Rule::Short), "{}", left.len());
-    assert_eq!(first.repair.stop, RepairStop::Off);
-    let r = pass(&i, &e, &o(8));
+    assert_eq!(first.repair.stop, RepairStop::Iterations);
+    assert_eq!(first.repair.iterations.len(), 1);
+    let r = pass(&i, &e, &o(3));
     assert_eq!(r.opens, Vec::<u32>::new());
     let after = rules_of(&t, &i, &r);
     assert!(
-        after.len() * 2 < left.len(),
+        after.len() < left.len(),
         "{} of {}",
         after.len(),
         left.len()
@@ -806,8 +711,6 @@ fn the_repair_is_the_same_at_any_thread_count() {
     let (i, t) = scatter();
     let e = store_of(t.clone(), Vec::new());
     let o = DetailedOptions {
-        window_cost: 30,
-        window_min: 1,
         wrong_way_factor: 3,
         ..cheap(6)
     };
@@ -837,8 +740,6 @@ fn one_engine_edit_per_colour_gives_the_routes_and_violations_of_one_edit_per_wi
     let (i, t) = scatter();
     let e = store_of(t.clone(), Vec::new());
     let o = DetailedOptions {
-        window_cost: 30,
-        window_min: 1,
         wrong_way_factor: 3,
         ..cheap(6)
     };
@@ -859,13 +760,9 @@ fn one_engine_edit_per_colour_gives_the_routes_and_violations_of_one_edit_per_wi
 fn the_routes_returned_are_those_of_the_best_round_when_later_rounds_changed_more_nets() {
     let (i, t) = scatter();
     let e = store_of(t.clone(), Vec::new());
-    // The rows run to the end of the table: the best routes are the first pass with the nets that
+    // The rows run to the end of the table: the best routes are row 0 with the nets that
     // changed up to the best round replaced.
-    let o = DetailedOptions {
-        window_cost: 30,
-        window_min: 1,
-        ..cheap(20)
-    };
+    let o = DetailedOptions { ..cheap(20) };
     let r = pass(&i, &e, &o);
     let rep = &r.repair;
     assert!(rep.best > 0, "a repair round gave the best state: {rep:?}");
@@ -878,14 +775,11 @@ fn the_routes_returned_are_those_of_the_best_round_when_later_rounds_changed_mor
 }
 
 #[test]
-fn a_net_is_routed_again_up_to_the_limit_of_its_row_and_the_best_state_is_never_worse_than_the_first_pass()
- {
+fn a_net_is_routed_again_up_to_the_limit_of_its_row_and_the_best_state_is_never_worse_than_row_0() {
     let (i, t) = scatter();
     let e = store_of(t.clone(), Vec::new());
     for gap_hops in [false, true] {
         let base = |iterations| DetailedOptions {
-            window_cost: 30,
-            window_min: 1,
             gap_hops,
             ..cheap(iterations)
         };
@@ -917,7 +811,7 @@ fn a_net_is_routed_again_up_to_the_limit_of_its_row_and_the_best_state_is_never_
             most > 1,
             "gap_hops {gap_hops}: the queue routes a net again: {most}"
         );
-        // The repair keeps its best state, which is at most the first pass.
+        // The repair keeps its best state, which is at most row 0.
         let first = rules_of(&t, &i, &pass(&i, &e, &base(0))).len() as u64;
         let best = r.repair.iterations[r.repair.best as usize].violations;
         assert!(best <= first, "gap_hops {gap_hops}: {best} of {first}");
@@ -928,11 +822,7 @@ fn a_net_is_routed_again_up_to_the_limit_of_its_row_and_the_best_state_is_never_
 fn each_iteration_is_handed_over_when_it_ends_with_the_counts_of_the_report() {
     let (i, t) = scatter();
     let e = store_of(t, Vec::new());
-    let o = DetailedOptions {
-        window_cost: 30,
-        window_min: 1,
-        ..cheap(8)
-    };
+    let o = DetailedOptions { ..cheap(8) };
     let mut seen: Vec<(u32, u32, u32, u64, RepairIter)> = Vec::new();
     let r = route_with(
         &i,
@@ -1010,15 +900,12 @@ fn pins_with(o: DetailedOptions, pins: [(i32, i32); 2]) -> (Tech, DetailedInput,
 /// 4 around a terminal.
 fn defaults() -> DetailedOptions {
     DetailedOptions {
-        via_cost: 32,
         gap_cost: 128,
         gap_hops: true,
         wrong_way_factor: 12,
-        wrong_way_every: 5,
-        wrong_way_near: 4,
         access_points: true,
         access_cost: 0,
-        repair_access: false,
+        repair_access: true,
         ..options()
     }
 }
@@ -1086,51 +973,21 @@ fn a_jog_to_the_neighbouring_track_leaves_no_gap_under_the_spacing_with_the_defa
     assert_eq!(length(route), 1400, "{route:?}");
 }
 
-/// The first pass of `scatter()` in small windows.
-fn first_pass() -> (DetailedResult, usize) {
+#[test]
+fn row_0_routes_the_scatter_without_an_open_net() {
     let (i, t) = scatter();
     let e = store_of(t.clone(), Vec::new());
-    let o = DetailedOptions {
-        window_cost: 30,
-        window_min: 1,
-        ..cheap(0)
-    };
-    let r = pass(&i, &e, &o);
-    let n = rules_of(&t, &i, &r).len();
-    (r, n)
-}
-
-#[test]
-fn the_check_and_reroute_in_the_first_pass_leaves_few_violations_and_no_open() {
-    let (r, n) = first_pass();
+    let r = pass(&i, &e, &cheap(0));
     assert_eq!(r.opens, Vec::<u32>::new());
-    // The first routes of the scatter leave 750 violations; the queue of the first row clears a
-    // part of them.
-    assert!(n < 700, "the first pass leaves {n} violations");
-    assert!(
-        r.stats.queue_searches > 0 && r.stats.queue_changed > 0,
-        "{:?}",
-        r.stats
-    );
-    // The searches of the queue are among those of the pass.
-    assert!(r.stats.searches > r.stats.queue_searches);
+    let n = rules_of(&t, &i, &r).len();
+    assert!(n < 700, "row 0 leaves {n} violations");
 }
 
 #[test]
-fn a_piece_of_the_first_pass_is_routed_at_most_as_often_as_the_first_row_allows() {
-    // The first row of the table allows 3 routes per net, the first one included, and the count
-    // of the queue holds the first route; `inner` of `cheap` is 3 and does not decide it.
-    let stats = first_pass().0.stats;
-    assert_eq!(stats.queue_most_tries, 3, "{stats:?}");
-}
-
-#[test]
-fn the_first_pass_with_the_queue_is_the_same_at_any_thread_count() {
+fn row_0_is_the_same_at_any_thread_count() {
     let (i, t) = scatter();
     let e = store_of(t, Vec::new());
     let o = DetailedOptions {
-        window_cost: 30,
-        window_min: 1,
         wrong_way_factor: 3,
         ..cheap(0)
     };
@@ -1225,71 +1082,6 @@ fn the_end_of_a_via_pad_keeps_the_end_of_line_spacing_from_the_side_of_a_wide_sh
     assert_ne!(rules_with(&t, &i, &r, fixed), [], "{:?}", r.routes[0]);
 }
 
-/// Two nets that cross window edges in one window, on a die of 8 by 8 `GCell`s with tracks
-/// every 200 from 0 (so the tracks at 4000 and 10000 lie on window edges), spacing 100 and the
-/// registered defaults. The guide of each is an L (as in `scatter`). With `window_cost` the
-/// windows split at x = 4000 and 10000 along the bottom rows.
-fn crossing_pair(window_cost: u32) -> (Tech, DetailedInput, Store, DetailedOptions) {
-    let pins = [(13200, 1400, 3000, 5200), (0, 1200, 15200, 6600)];
-    let mut nets = Vec::new();
-    for (k, &(x0, y0, x1, y1)) in pins.iter().enumerate() {
-        let cell = |v: i32| u16::try_from(v / 2000).unwrap();
-        let mut n = net(k as u32, vec![term(x0, y0, 0), term(x1, y1, 0)]);
-        let (cx0, cx1, cy0, cy1) = (cell(x0), cell(x1), cell(y0), cell(y1));
-        if cx0 != cx1 {
-            n.wires.push((0, cy0, cx0.min(cx1), cx0.max(cx1)));
-        }
-        if cy0 != cy1 {
-            n.wires.push((1, cx1, cy0.min(cy1), cy0.max(cy1)));
-            n.vias.push((0, cx1, cy0));
-        }
-        nets.push(n);
-    }
-    let mut i = input(8, nets);
-    for l in &mut i.layers {
-        l.tracks = (0..80).map(|k| k * 200).collect();
-    }
-    let t = tech(|r| {
-        for l in [0, 2, 4] {
-            r[l].spacing.push(sc_db::library::Spacing {
-                min: 100,
-                rule: sc_db::library::SpacingRule::Plain,
-            });
-        }
-    });
-    let e = store_of(t.clone(), Vec::new());
-    let o = DetailedOptions {
-        window_cost,
-        window_min: 2,
-        ..defaults()
-    };
-    (t, i, e, o)
-}
-
-#[test]
-#[ignore = "diagnosis: a piece routed first takes the only approach to the fixed crossing of a later piece"]
-fn the_first_piece_of_a_window_leaves_the_approach_to_the_fixed_crossing_of_the_next() {
-    // One window: the two nets route clean.
-    let (t, i, e, o) = crossing_pair(1_000_000);
-    let r = pass(&i, &e, &o);
-    assert_eq!(r.stats.windows, 1);
-    assert_eq!(rules_of(&t, &i, &r), []);
-    // Windows of 6000 by 4000 meet at x = 10000: net 1 crosses at (10000, 1800) on `m1` and net 0 at
-    // (10000, 1400), both fixed by the windows of colour 0 before the window between them
-    // routes. The only way to (10000, 1800) in that window is along `m1` from the west, and net 0
-    // (routed first, a pass-through piece with fewer pins) runs along the same row.
-    let (t, i, e, o) = crossing_pair(10);
-    let plan = window_plan(&i, &e, &o).unwrap();
-    assert!(
-        plan.iter()
-            .any(|w| w.rect == rect(4000, 0, 10000, 4000) && w.colour == 1),
-        "{plan:?}"
-    );
-    let r = pass(&i, &e, &o);
-    assert_eq!(r.opens, Vec::<u32>::new());
-    assert_eq!(rules_of(&t, &i, &r), []);
-}
-
 /// The wires of a route against the direction of their layer (the layers alternate from
 /// horizontal).
 fn wrong_way_wires(i: &DetailedInput, r: &RoutedNet) -> usize {
@@ -1324,7 +1116,6 @@ fn a_layer_with_rect_only_has_no_wrong_way_wire() {
     };
     let o = DetailedOptions {
         wrong_way_factor: 3,
-        via_cost: 32,
         ..options()
     };
     let t = rect_only(true);
@@ -1390,7 +1181,6 @@ fn jog_with(
     let i = input(1, vec![n]);
     let o = DetailedOptions {
         wrong_way_factor: 3,
-        via_cost: 32,
         ..options()
     };
     let r = pass(&i, &store_of(tech(f), Vec::new()), &o);
@@ -1586,7 +1376,6 @@ fn a_pin_takes_the_point_on_the_row_of_the_other_pin() {
     );
     assert_eq!(access_vias(route), [at(300, 700), at(1500, 700)]);
     assert_eq!(route.vias.len(), 2, "no routing via: {route:?}");
-    assert_eq!(r.stats.alt_taken, 1);
     assert_eq!(rules_of(&t, &i, &r), []);
     // With one point per pin the same net needs two more vias and a stub of m2.
     let one = pass(
@@ -1598,8 +1387,6 @@ fn a_pin_takes_the_point_on_the_row_of_the_other_pin() {
         },
     );
     assert!(one.routes[0].vias.len() > 2, "{:?}", one.routes[0]);
-    assert_eq!(one.stats.alt_points, 0);
-    assert_eq!(one.stats.alt_taken, 0);
 }
 
 #[test]
@@ -1639,42 +1426,6 @@ fn the_root_pin_keeps_one_point() {
     assert_eq!(vias.len(), 3, "{vias:?}");
     assert_eq!(vias.iter().filter(|p| p.x == 300).count(), 1, "{vias:?}");
     assert_eq!(rules_of(&t, &i, &r), []);
-}
-
-#[test]
-fn the_preferred_via_of_a_pin_is_an_obstacle_for_the_nets_that_pass() {
-    // Net 2 runs straight over the preferred point of net 1's pin on row 500 unless the via is
-    // there; net 1 keeps its point and the pass leaves no short.
-    let nets = vec![
-        pin_net(
-            1,
-            vec![
-                (pad_at(700, 500), vec![pad_at(700, 900)]),
-                (pad_at(700, 1700), Vec::new()),
-            ],
-        ),
-        pin_net(
-            2,
-            vec![
-                (pad_at(100, 500), Vec::new()),
-                (pad_at(1300, 500), Vec::new()),
-            ],
-        ),
-    ];
-    let i = input7(1, nets);
-    let t = tech7(|_| {});
-    let e = access_store(&t, &i);
-    let r = pass(&i, &e, &options());
-    assert_eq!(r.opens, Vec::<u32>::new());
-    assert_eq!(rules_of(&t, &i, &r), []);
-    assert!(
-        r.routes[1].vias.len() > 2,
-        "net 2 goes around the pad of the point net 1 may still take: {:?}",
-        r.routes[1]
-    );
-    // Without that via in the store net 2 runs straight.
-    let bare = pass(&i, &store_of(t.clone(), Vec::new()), &options());
-    assert_eq!(bare.routes[1].wires.len(), 1, "{:?}", bare.routes[1]);
 }
 
 #[test]
@@ -1726,8 +1477,6 @@ fn two_pins_never_take_points_whose_access_vias_clash() {
         "one of them still takes its point: {:?}",
         r.routes
     );
-    assert_eq!(r.stats.alt_taken, 1);
-    assert!(r.stats.alt_rejected >= 1, "{:?}", r.stats);
 }
 
 #[test]
@@ -1773,15 +1522,10 @@ fn a_point_whose_via_breaks_a_rule_with_a_fixed_shape_is_not_taken() {
     let e = store_of(t.clone(), shapes);
     // The marks of the search are free here, so only the check of the via keeps the point out.
     let free = DetailedOptions {
-        short_cost: 0,
-        spacing_cost: 0,
         gap_cost: 0,
         ..options()
     };
     let r = pass(&i, &e, &free);
-    assert_eq!(r.stats.alt_points, 1, "{:?} {:?}", r.stats, r.routes);
-    assert_eq!(r.stats.alt_rejected, 1, "{:?} {:?}", r.stats, r.routes);
-    assert_eq!(r.stats.alt_taken, 0);
     assert_eq!(r.opens, Vec::<u32>::new());
     assert_eq!(access_vias(&r.routes[0]), [at(300, 500), at(1500, 700)]);
 }
@@ -1824,25 +1568,15 @@ fn scatter_points() -> (DetailedInput, Tech) {
 fn the_points_chosen_are_the_same_at_any_thread_count() {
     let (i, t) = scatter_points();
     let e = access_store(&t, &i);
-    let o = DetailedOptions {
-        window_cost: 30,
-        window_min: 1,
-        ..cheap(3)
-    };
+    let o = DetailedOptions { ..cheap(3) };
     let at = |threads| {
         sc_kernel::run_at(threads, || {
             let x = pass(&i, &e, &o);
-            (x.routes, x.opens, x.stats.alt_taken, x.stats.alt_points)
+            (x.routes, x.opens)
         })
         .unwrap()
     };
     let one = at(1);
-    assert!(
-        one.2 > 0 && one.3 > one.2,
-        "points taken: {} of {}",
-        one.2,
-        one.3
-    );
     assert_eq!(one, at(2));
     assert_eq!(one, at(8));
 }
@@ -1889,19 +1623,16 @@ fn a_root_pin_whose_near_point_is_banned_starts_at_its_far_point() {
     }
     let e = store_of(t.clone(), shapes);
     let free = DetailedOptions {
-        short_cost: 0,
-        spacing_cost: 0,
         gap_cost: 0,
         ..options()
     };
     let r = pass(&i, &e, &free);
-    assert_eq!(r.opens, Vec::<u32>::new(), "{:?} {:?}", r.stats, r.routes);
+    assert_eq!(r.opens, Vec::<u32>::new(), "{:?}", r.routes);
     assert!(
         access_vias(&r.routes[0]).contains(&at(300, 2500)),
         "{:?}",
         r.routes
     );
-    assert!(r.stats.alt_rejected >= 1, "{:?}", r.stats);
 }
 
 #[test]
@@ -1921,14 +1652,11 @@ fn an_off_grid_point_is_a_crossing_of_its_own_lines_and_the_route_ends_at_it() {
     let e = access_store(&t, &i);
     let r = pass(&i, &e, &options());
     assert_eq!(r.opens, Vec::<u32>::new());
-    assert_eq!(r.stats.alt_taken, 1, "{:?} {:?}", r.stats, r.routes);
     assert!(
         access_vias(&r.routes[0]).contains(&at(370, 650)),
         "{:?}",
         r.routes
     );
-    assert_eq!(r.stats.off_grid_pins, 1);
-    assert_eq!(r.stats.off_grid_moved, 1);
 }
 
 #[test]
@@ -1989,8 +1717,6 @@ fn the_repair_keeps_the_chosen_point_and_the_via_of_the_preferred_one_is_gone() 
     });
     let e = access_store(&t, &i);
     let free = DetailedOptions {
-        short_cost: 0,
-        spacing_cost: 0,
         gap_cost: 0,
         ..options()
     };
@@ -2027,14 +1753,12 @@ fn pad_block(x: i32, y: i32) -> Shape {
     }
 }
 
-/// Prices that leave the first pass at the preferred point whatever it meets, and a repair that
+/// Prices that leave row 0 at the preferred point whatever it meets, and a repair that
 /// may choose the points again.
 fn repairing(access: bool, iterations: u32) -> DetailedOptions {
     DetailedOptions {
-        short_cost: 0,
-        spacing_cost: 0,
         gap_cost: 0,
-        // A point other than the preferred one costs 10 pitches, so the first pass keeps the
+        // A point other than the preferred one costs 10 pitches, so row 0 keeps the
         // preferred points and the repair moves a pin only when the price of the violation at
         // its via has grown past that.
         access_cost: 10,
@@ -2044,7 +1768,7 @@ fn repairing(access: bool, iterations: u32) -> DetailedOptions {
 }
 
 fn moved_pins(r: &DetailedResult) -> u64 {
-    r.repair.iterations.iter().map(|x| x.moved).sum()
+    r.repair.iterations.iter().skip(1).map(|x| x.moved).sum()
 }
 
 #[test]
@@ -2063,7 +1787,7 @@ fn a_ripped_net_moves_its_pin_to_another_point_when_the_old_one_is_blocked() {
     let i = input7(1, nets);
     let t = tech7(|_| {});
     let e = access_store_with(&t, &i, vec![pad_block(300, 500)]);
-    // One point per pin: the short stays, in the first pass and in the repair.
+    // One point per pin: the short stays, in row 0 and in the repair.
     let one = |n| DetailedOptions {
         access_points: false,
         ..repairing(false, n)
@@ -2073,7 +1797,7 @@ fn a_ripped_net_moves_its_pin_to_another_point_when_the_old_one_is_blocked() {
     assert!(last.violations > 0, "{:?}", fixed.repair);
     assert_eq!(access_vias(&fixed.routes[0]), [at(300, 500), at(1500, 500)]);
     assert_eq!(moved_pins(&fixed), 0);
-    // The set offered: the queue of the first pass moves the pin (the net owns the short, the
+    // The set offered: the queue of row 0 moves the pin (the net owns the short, the
     // search ends at the other point), the engine of the queue holds no via at the old point (a
     // short with the blockage would be left), and the net is joined. There is nothing left for
     // the repair.
@@ -2138,7 +1862,7 @@ fn a_pin_that_is_not_ripped_keeps_its_point() {
     assert_eq!(access_vias(&r.routes[0]), [at(300, 900), at(1500, 500)]);
     assert_eq!(access_vias(&r.routes[1]), access_vias(&first.routes[1]));
     assert_eq!(r.routes[1], first.routes[1]);
-    // The pin of net 7 moved in the first pass; the repair moves none.
+    // The pin of net 7 moved in row 0; the repair moves none.
     assert_eq!(access_vias(&first.routes[0]), [at(300, 900), at(1500, 500)]);
     assert_eq!(moved_pins(&r), 0);
 }
@@ -2150,8 +1874,8 @@ fn scatter_blocked() -> (DetailedInput, Store) {
         .nets
         .iter()
         .map(|n| Shape {
-            // A fixed shape of an unconnected pin: the first pass prices it as a short, a
-            // blockage would be blocked there and the first pass would keep off it.
+            // A fixed shape of an unconnected pin: row 0 prices it as a short, a
+            // blockage would be blocked there and row 0 would keep off it.
             owner: Owner::Pin(0, 0),
             ..pad_block(n.terminals[0].at.x, n.terminals[0].at.y)
         })
@@ -2164,8 +1888,6 @@ fn scatter_blocked() -> (DetailedInput, Store) {
 fn the_pins_the_repair_moves_are_the_same_at_any_thread_count() {
     let (i, e) = scatter_blocked();
     let o = DetailedOptions {
-        window_cost: 30,
-        window_min: 1,
         ..repairing(true, 6)
     };
     let at = |threads| {
@@ -2242,8 +1964,6 @@ fn the_rows_that_rip_every_net_are_the_same_at_any_thread_count() {
     let (i, t) = scatter();
     let e = store_of(t.clone(), Vec::new());
     let o = DetailedOptions {
-        window_cost: 30,
-        window_min: 1,
         wrong_way_factor: 3,
         ..cheap(4)
     };
@@ -2255,12 +1975,12 @@ fn the_rows_that_rip_every_net_are_the_same_at_any_thread_count() {
         .unwrap()
     };
     let one = at(1);
-    // Rows 1 and 2 rip every net of every clip, the next two the nets with a violation.
+    // Rows 0 to 2 rip every net of every clip, the next two the nets with a violation.
     let modes: Vec<_> = one.2.iter().map(|x| x.mode).collect();
     assert_eq!(
         modes,
         [
-            None,
+            Some(RipUp::All),
             Some(RipUp::All),
             Some(RipUp::All),
             Some(RipUp::Drc),
@@ -2313,8 +2033,6 @@ fn the_clips_of_the_rows_give_no_open_and_are_the_same_at_any_thread_count() {
     let (i, t) = scatter();
     let e = store_of(t.clone(), Vec::new());
     let base = DetailedOptions {
-        window_cost: 30,
-        window_min: 1,
         wrong_way_factor: 3,
         ..cheap(6)
     };
@@ -2406,16 +2124,14 @@ fn a_via_dropped_onto_a_small_planar_pin_gets_a_stub_for_the_minimum_area() {
 }
 
 #[test]
-fn the_counters_of_the_first_pass_count_its_searches_and_graph() {
+fn the_counters_of_row_0_count_its_searches_and_graph() {
     // One window of 3 layers, 10 tracks of each by 12 coordinates: the straight route of 9 steps
     // pops 10 states, and its box is the whole window.
     let i = input(1, vec![net(7, vec![term(100, 500, 0), term(1900, 500, 0)])]);
     let e = store_of(tech(|_| {}), Vec::new());
     let r = pass(&i, &e, &options());
-    let c = &r.first;
+    let c = &r.repair.search;
     assert_eq!((c.searches, c.pops, c.pushes), (1, 10, 23));
-    assert_eq!(c.searches, r.stats.searches);
-    assert_eq!(c.pops, r.stats.pops);
     assert_eq!(c.pops_per_search.count(), 1);
     assert_eq!((c.pops_per_search.sum(), c.pops_per_search.max()), (10, 10));
     assert_eq!((c.box_states.sum(), c.box_permille.max()), (360, 1000));
@@ -2429,7 +2145,6 @@ fn the_counters_of_the_first_pass_count_its_searches_and_graph() {
     assert_eq!(c.marks_bytes.max, 360 * 11 * 4);
     assert_eq!(c.record_bytes.max, 360 * 16);
     assert_eq!((c.refused, c.refused_same), (0, 0));
-    assert_eq!(r.repair.search.windows, 0);
 }
 
 #[test]
@@ -2437,7 +2152,7 @@ fn a_pin_off_the_tracks_adds_nodes_on_a_line_made_for_it() {
     let i = input(1, vec![net(7, vec![term(300, 550, 0), term(1500, 500, 0)])]);
     let e = store_of(tech(|_| {}), Vec::new());
     let r = pass(&i, &e, &options());
-    let c = &r.first;
+    let c = &r.repair.search;
     // The row 550 is a line on each layer it crosses: 12 nodes beside the 370 of the tracks.
     assert_eq!(
         (c.nodes.sum, c.track_nodes.sum, c.line_nodes.sum),
@@ -2476,7 +2191,7 @@ fn the_repair_counts_its_clips_and_the_ones_it_refused() {
     assert_eq!(
         flows,
         [
-            ("", 0),
+            ("optimization", 1),
             ("optimization", 1),
             ("optimization", 1),
             ("guides tiles", 0),
@@ -2507,8 +2222,6 @@ fn the_flows_of_few_violations_run_clips_and_are_the_same_at_any_thread_count() 
     let (i, t) = scatter();
     let e = store_of(t.clone(), Vec::new());
     let o = DetailedOptions {
-        window_cost: 30,
-        window_min: 1,
         wrong_way_factor: 3,
         ..cheap(12)
     };
@@ -2640,12 +2353,12 @@ fn resume_equals(i: &DetailedInput, e: &Store, o: &DetailedOptions, after: &[u32
     assert!(rows >= 3, "rows: {rows}");
     assert_eq!(
         files.iter().map(|f| f.0).collect::<Vec<_>>(),
-        (1..=rows).collect::<Vec<_>>(),
+        (0..=rows).collect::<Vec<_>>(),
         "a file after every row"
     );
     assert_eq!(saving(i, e, o, 16).0, full, "saving at 16 threads");
     for &k in after {
-        let file = &files[k as usize - 1].1;
+        let file = &files[k as usize].1;
         for threads in [1, 16] {
             let (got, seen) = resumed(i, e, o, file, k + 1, threads).unwrap();
             assert_eq!(seen[0], k, "the state at the start is row {k}");
@@ -2676,8 +2389,6 @@ fn a_run_resumed_at_a_row_equals_the_run_that_saved_it() {
     let (i, t) = scatter();
     let e = store_of(t, Vec::new());
     let o = DetailedOptions {
-        window_cost: 30,
-        window_min: 1,
         wrong_way_factor: 3,
         ..cheap(8)
     };
@@ -2688,8 +2399,6 @@ fn a_run_resumed_at_a_row_equals_the_run_that_saved_it() {
 fn a_run_resumed_after_the_repair_moved_pins_equals_the_run_that_saved_it() {
     let (i, e) = scatter_blocked();
     let o = DetailedOptions {
-        window_cost: 30,
-        window_min: 1,
         ..repairing(true, 6)
     };
     assert!(moved_pins(&pass(&i, &e, &o)) > 0);
@@ -2719,13 +2428,9 @@ fn a_run_resumed_in_the_flows_of_few_violations_equals_the_run_that_saved_it() {
 fn saved_rows_that_do_not_fit_are_refused_with_their_cause() {
     let (i, t) = scatter();
     let e = store_of(t, Vec::new());
-    let o = DetailedOptions {
-        window_cost: 30,
-        window_min: 1,
-        ..cheap(6)
-    };
+    let o = DetailedOptions { ..cheap(6) };
     let (_, files) = saving(&i, &e, &o, 1);
-    let file = &files[2].1;
+    let file = &files[3].1;
     let refused = |bytes: &[u8], start: u32| {
         let err = resumed(&i, &e, &o, bytes, start, 1).unwrap_err();
         assert_eq!(err.code().as_str(), "RTE0043");

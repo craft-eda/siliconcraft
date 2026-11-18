@@ -411,11 +411,7 @@ fn detailed_figures(it: &sc_route::detailed::repair::RepairIter) -> Vec<f64> {
 
 /// The options of the repair of [`scatter`]: windows of a few nets, `n` rows.
 fn scattered(n: u32) -> sc_route::detailed::DetailedOptions {
-    sc_route::detailed::DetailedOptions {
-        window_cost: 30,
-        window_min: 1,
-        ..cheap(n)
-    }
+    sc_route::detailed::DetailedOptions { ..cheap(n) }
 }
 
 fn shorted() -> sc_route::detailed::DetailedInput {
@@ -464,7 +460,7 @@ fn detailed_route_rows_match_their_kind() {
     assert_eq!(class("iterations"), StopClass::GaveUp);
     assert_eq!(class("failed"), StopClass::Failed);
 
-    // Shorts and spacing violations the first pass left, and the repair.
+    // Shorts and spacing violations row 0 left, and the repair.
     let (i, t) = scatter();
     let e = store_of(t.clone(), Vec::new());
     let (r, s) = run_detailed((&i, &t, &[]), &e, &scattered(8), None, true);
@@ -479,8 +475,8 @@ fn detailed_route_rows_match_their_kind() {
         assert_eq!(row.1, 8);
         assert_eq!(row.2, detailed_figures(it), "row {n}");
     }
-    // The first row is the first pass: nothing ripped, violations left.
-    assert_eq!(s.rows[0].2[0], 0.0);
+    // The first row is row 0: every net routed from nothing, violations left.
+    assert!(s.rows[0].2[0] > 0.0, "{:?}", s.rows[0]);
     assert!(s.rows[0].2[1] > 0.0, "{:?}", s.rows[0]);
     assert!(s.rows[1].2[0] >= 1.0);
     // The last row has the violations of the kept state and the wire of the routes.
@@ -634,8 +630,9 @@ fn detailed_route_without_a_repair_sends_no_row_and_one_that_fails_stops_with_fa
     let (i, t) = scatter();
     let e = store_of(t.clone(), Vec::new());
     let (r, s) = run_detailed((&i, &t, &[]), &e, &scattered(0), None, true);
-    assert_eq!(r.unwrap().repair.stop, RepairStop::Off);
-    assert!(s.order.is_empty(), "{:?}", s.order);
+    assert_eq!(r.unwrap().repair.stop, RepairStop::Iterations);
+    assert_eq!(s.rows.len(), 1, "{:?}", s.order);
+    assert_eq!(s.rows[0].0, 0);
     // A cancel after row `k` ends the loop with `failed`, after the rows so far.
     for k in 0..3_u32 {
         let (r, s) = run_detailed((&i, &t, &[]), &e, &scattered(8), Some(k), true);
