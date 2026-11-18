@@ -116,5 +116,5 @@ fn a_net_through_a_clip_without_a_pin_that_runs_before_its_neighbours_keeps_its_
             .iter()
             .any(|w| w.a.x.min(w.b.x) <= x0 && w.a.x.max(w.b.x) >= x1)
     };
-    assert!(covers(14000, 28000), "{n:?}");
+    assert!(covers(28000, 42000), "{n:?}");
 }
