@@ -507,9 +507,8 @@ pub(super) fn finish_searches(
                         "our-flow"
                     };
                     let src = search_source(commit, &stamp, d.start, s, flow);
-                    // A minimum above the relaxed period (the search went upward) is not a table
-                    // the manifest accepts: the relaxed period is raised first, by hand. That
-                    // variant is named, and the others are still recorded.
+                    // A table the periods parser refuses is not written; that variant is
+                    // named, and the others are still recorded.
                     match front::set_min_period(&table, &d.variant, key, min, &src).and_then(|t| {
                         crate::pulp::manifest::Periods::parse(&t)?;
                         Ok(t)
@@ -1018,7 +1017,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn one_failed_search_does_not_stop_the_other_minima_and_a_minimum_above_the_relaxed_period_is_refused()
+    fn one_failed_search_does_not_stop_the_other_minima_and_a_minimum_above_the_relaxed_period_is_recorded()
      {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("bench/corpus")).unwrap();
@@ -1043,13 +1042,12 @@ pub(super) mod tests {
         let e = finish_searches(tmp.path(), &o, &searches, "abc")
             .unwrap_err()
             .to_string();
-        assert!(e.contains("b.y: not recorded"), "{e}");
         assert!(e.contains("c.z: target 8000 ps gave no point"), "{e}");
-        assert!(!e.contains("a.x"), "{e}");
+        assert!(!e.contains("a.x") && !e.contains("b.y"), "{e}");
         let after = std::fs::read_to_string(tmp.path().join(PERIODS)).unwrap();
         let p = crate::pulp::manifest::Periods::parse(&after).unwrap();
         assert_eq!(p.period[0].sky130_min_ps, Some(10000));
-        assert_eq!(p.period[1].sky130_min_ps, None);
+        assert_eq!(p.period[1].sky130_min_ps, Some(12000));
         assert_eq!(p.period[2].sky130_min_ps, None);
     }
 
