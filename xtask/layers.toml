@@ -32,6 +32,7 @@
 "sc-synth" = 3
 "sc-opt" = 3
 "sc-timing" = 3
+"sc-extract" = 3
 "sc-floorplan" = 3
 "sc-macro" = 3
 "sc-place" = 3

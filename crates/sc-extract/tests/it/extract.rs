@@ -1,0 +1,245 @@
+use sc_core::geom::Orient;
+use sc_core::id::{LibCellId, NetId};
+use sc_db::{MasterRef, PlaceStatus, Via, ViaRef};
+use sc_kernel::determinism_check;
+
+use crate::common::*;
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-9
+}
+
+#[test]
+fn straight_wire_r_is_exact() {
+    let mut w = World::new();
+    let [a, b] = w.route(["a", "b"], |t, [a, b]| {
+        t.add_seg(wire(a, M1, pt(0, 0), pt(10_000, 0), 140))
+            .unwrap();
+        // Twice the default width halves the resistance.
+        t.add_seg(wire(b, M1, pt(0, 100_000), pt(10_000, 100_000), 280))
+            .unwrap();
+    });
+    let out = run(&w, &rules(), &metal_of);
+    let rc = rc_of(&out, a);
+    assert_eq!(rc.nodes.len(), 2);
+    assert_eq!(rc.res.len(), 1);
+    assert_eq!(rc.res[0].2, 1.25);
+    assert_eq!(rc_of(&out, b).res[0].2, 0.625);
+    // No neighbour: the last row of the table on both sides, half to each end.
+    assert!(close(total(rc), 10.0 * 2.0 * FAR), "{}", total(rc));
+    assert_eq!(rc.gnd[0], rc.gnd[1]);
+    assert_eq!(rc.couple.len(), 0);
+}
+
+#[test]
+fn wire_with_one_neighbour_at_a_table_distance_has_the_table_c() {
+    let mut w = World::new();
+    // Edge to edge the wires are 480 - 140 = 340 units, 0.34 um, a row of the table.
+    let [a, b] = w.route(["a", "b"], |t, [a, b]| {
+        t.add_seg(wire(a, M1, pt(0, 0), pt(10_000, 0), 140))
+            .unwrap();
+        t.add_seg(wire(b, M1, pt(0, 480), pt(10_000, 480), 140))
+            .unwrap();
+    });
+    let out = run(&w, &rules(), &metal_of);
+    for n in [a, b] {
+        assert!(
+            close(total(rc_of(&out, n)), 10.0 * (NEAR + FAR)),
+            "{}",
+            total(rc_of(&out, n))
+        );
+    }
+}
+
+#[test]
+fn a_neighbour_over_part_of_the_wire_cuts_it() {
+    let mut w = World::new();
+    let [a, _] = w.route(["a", "b"], |t, [a, b]| {
+        t.add_seg(wire(a, M1, pt(0, 0), pt(10_000, 0), 140))
+            .unwrap();
+        t.add_seg(wire(b, M1, pt(0, 480), pt(5_000, 480), 140))
+            .unwrap();
+    });
+    let out = run(&w, &rules(), &metal_of);
+    let want = 5.0 * (NEAR + FAR) + 5.0 * 2.0 * FAR;
+    assert!(
+        close(total(rc_of(&out, a)), want),
+        "{}",
+        total(rc_of(&out, a))
+    );
+}
+
+#[test]
+fn wires_of_the_same_net_are_not_neighbours() {
+    let mut w = World::new();
+    let [a] = w.route(["a"], |t, [a]| {
+        t.add_seg(wire(a, M1, pt(0, 0), pt(10_000, 0), 140))
+            .unwrap();
+        t.add_seg(wire(a, M1, pt(0, 480), pt(10_000, 480), 140))
+            .unwrap();
+    });
+    let out = run(&w, &rules(), &metal_of);
+    assert!(close(total(rc_of(&out, a)), 2.0 * 10.0 * 2.0 * FAR));
+}
+
+#[test]
+fn dangling_stub_is_an_internal_node() {
+    let mut w = World::new();
+    let [n] = w.route(["n"], |t, [n]| {
+        t.add_seg(wire(n, M1, pt(0, 0), pt(4_000, 0), 140)).unwrap();
+        t.add_seg(wire(n, M2, pt(4_000, 0), pt(4_000, 3_000), 140))
+            .unwrap();
+        // The stub starts on the first wire and ends on nothing.
+        t.add_seg(wire(n, M1, pt(2_000, 0), pt(2_000, 1_000), 140))
+            .unwrap();
+        t.add_via(Via {
+            net: n,
+            via: ViaRef::Lib(0),
+            at: pt(4_000, 0),
+            orient: Orient::N,
+            kind: sc_db::RouteKind::Regular,
+            status: sc_db::RouteStatus::Routed,
+            shape: sc_db::RouteShape::None,
+        })
+        .unwrap();
+    });
+    let out = run(&w, &rules(), &metal_of);
+    assert!(
+        out.1.iter().all(|d| d.code().as_str() == "EXT0108"),
+        "{:?}",
+        out.1
+    );
+    let rc = rc_of(&out, n);
+    // m1: both ends of the wire, the junction and the stub end; m2: the via and the far end.
+    assert_eq!(rc.nodes.len(), 6);
+    let stub = node_at(rc, M1, pt(2_000, 1_000));
+    let touching: Vec<f64> = rc
+        .res
+        .iter()
+        .filter(|r| r.0 as usize == stub || r.1 as usize == stub)
+        .map(|r| r.2)
+        .collect();
+    assert_eq!(touching, [0.125]);
+    // One micrometre of metal with no neighbour: half of it sits on the free end.
+    assert!(close(rc.gnd[stub], 0.5 * 2.0 * FAR), "{}", rc.gnd[stub]);
+    // The junction splits the wire into two resistors of 2 um.
+    let junction = node_at(rc, M1, pt(2_000, 0));
+    let to_junction = rc
+        .res
+        .iter()
+        .filter(|r| r.0 as usize == junction || r.1 as usize == junction)
+        .count();
+    assert_eq!(to_junction, 3);
+}
+
+#[test]
+fn via_r_from_the_library() {
+    let mut w = World::new();
+    let [n] = w.route(["n"], |t, [n]| {
+        t.add_seg(wire(n, M1, pt(0, 0), pt(1_000, 0), 140)).unwrap();
+        t.add_seg(wire(n, M2, pt(1_000, 0), pt(1_000, 2_000), 140))
+            .unwrap();
+        t.add_via(Via {
+            net: n,
+            via: ViaRef::Lib(0),
+            at: pt(1_000, 0),
+            orient: Orient::N,
+            kind: sc_db::RouteKind::Regular,
+            status: sc_db::RouteStatus::Routed,
+            shape: sc_db::RouteShape::None,
+        })
+        .unwrap();
+    });
+    let out = run(&w, &rules(), &metal_of);
+    let rc = rc_of(&out, n);
+    let (lo, hi) = (node_at(rc, M1, pt(1_000, 0)), node_at(rc, M2, pt(1_000, 0)));
+    let via: Vec<f64> = rc
+        .res
+        .iter()
+        .filter(|r| {
+            (r.0 as usize, r.1 as usize) == (lo, hi) || (r.0 as usize, r.1 as usize) == (hi, lo)
+        })
+        .map(|r| r.2)
+        .collect();
+    assert_eq!(via, [0.015]);
+    // The m2 wire is 2 um at 0.0625 kOhm/um.
+    assert!(rc.res.iter().any(|r| r.2 == 0.125));
+}
+
+#[test]
+fn a_pin_is_the_node_at_its_point() {
+    let mut w = World::new();
+    let mut pin = None;
+    let top = w.top;
+    let [n] = w.route(["n"], |t, [n]| {
+        t.add_seg(wire(n, M1, pt(0, 0), pt(3_000, 0), 140)).unwrap();
+        let inst = t
+            .add_inst("u", top, MasterRef::LibCell(LibCellId::new(0)))
+            .unwrap();
+        t.place(inst, pt(3_000, 0), Orient::N, PlaceStatus::Placed)
+            .unwrap();
+        let p = t.add_pin(inst, "a").unwrap();
+        t.connect(p, Some(n)).unwrap();
+        pin = Some(p);
+    });
+    let out = run(&w, &rules(), &metal_of);
+    let rc = rc_of(&out, n);
+    assert_eq!(rc.nodes.len(), 2);
+    assert_eq!(rc.nodes[node_at(rc, M1, pt(3_000, 0))].pin, pin);
+    assert_eq!(rc.nodes[node_at(rc, M1, pt(0, 0))].pin, None);
+}
+
+#[test]
+fn identical_at_1_and_8_threads() {
+    let mut w = World::new();
+    let names: Vec<String> = (0..60).map(|i| format!("n{i}")).collect();
+    let mut t = w.db.begin();
+    let nets: Vec<NetId> = names.iter().map(|n| t.add_net(n, w.top).unwrap()).collect();
+    for (i, &n) in nets.iter().enumerate() {
+        let y = i32::try_from(i).unwrap() * 480;
+        let len = 3_000 + 1_000 * i32::try_from(i % 7).unwrap();
+        t.add_seg(wire(n, M1, pt(0, y), pt(len, y), 140)).unwrap();
+        if i % 3 == 0 {
+            let x = 500 + 100 * i32::try_from(i).unwrap();
+            t.add_seg(wire(n, M2, pt(x, y), pt(x, y + 5_000), 140))
+                .unwrap();
+            t.add_via(Via {
+                net: n,
+                via: ViaRef::Lib(0),
+                at: pt(x, y),
+                orient: Orient::N,
+                kind: sc_db::RouteKind::Regular,
+                status: sc_db::RouteStatus::Routed,
+                shape: sc_db::RouteShape::None,
+            })
+            .unwrap();
+        }
+    }
+    let _ = t.commit("routes");
+    let rules = rules();
+    let snap = w.db.snapshot();
+    let bits = determinism_check(|| {
+        let (nets, diags) =
+            sc_extract::extract(&snap, &rules, &metal_of, &sc_kernel::Job::new(None)).unwrap();
+        let mut v: Vec<u64> = Vec::new();
+        for (n, rc) in &nets {
+            v.push(u64::from(n.raw()));
+            for node in &rc.nodes {
+                v.push(
+                    u64::try_from(node.at.x).unwrap_or(0) ^ u64::try_from(node.at.y).unwrap_or(0),
+                );
+            }
+            v.extend(
+                rc.res
+                    .iter()
+                    .flat_map(|r| [u64::from(r.0), u64::from(r.1), r.2.to_bits()]),
+            );
+            v.extend(rc.gnd.iter().map(|g| g.to_bits()));
+        }
+        (
+            v,
+            diags.iter().map(|d| d.message.clone()).collect::<Vec<_>>(),
+        )
+    });
+    assert!(bits.0.len() > 60 * 5);
+}

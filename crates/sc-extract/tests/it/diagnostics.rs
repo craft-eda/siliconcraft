@@ -1,0 +1,62 @@
+use sc_rcx_rules::{Rules, SectionCounts};
+
+use crate::common::*;
+
+fn codes(out: &Out) -> Vec<(&str, &str)> {
+    out.1
+        .iter()
+        .map(|d| (d.code().as_str(), d.message.as_str()))
+        .filter(|c| c.0 != "EXT0108")
+        .collect()
+}
+
+#[test]
+fn a_layer_without_a_metal_number_is_named_and_folded() {
+    let mut w = World::new();
+    w.route(["a", "b"], |t, [a, b]| {
+        t.add_seg(wire(a, M2, pt(0, 0), pt(0, 5_000), 140)).unwrap();
+        t.add_seg(wire(b, M2, pt(9_000, 0), pt(9_000, 5_000), 140))
+            .unwrap();
+    });
+    let out = run(&w, &rules(), &|l| (l.raw() == 0).then_some(1));
+    let c = codes(&out);
+    assert_eq!(c.len(), 1, "{c:?}");
+    assert_eq!(c[0].0, "EXT0101");
+    assert!(
+        c[0].1.contains("net a and 1 more") && c[0].1.contains("layer m2"),
+        "{}",
+        c[0].1
+    );
+    // The resistance is still there.
+    assert_eq!(out.0[0].1.res[0].2, 0.3125);
+    assert_eq!(out.0[0].1.gnd, [0.0, 0.0]);
+}
+
+#[test]
+fn a_missing_table_is_named_and_gives_no_capacitance() {
+    let mut w = World::new();
+    let [a] = w.route(["a"], |t, [a]| {
+        t.add_seg(wire(a, M1, pt(0, 0), pt(5_000, 0), 140)).unwrap();
+    });
+    let empty = Rules::from_tables(2, false, SectionCounts::default(), Vec::new());
+    let out = run(&w, &empty, &metal_of);
+    let c = codes(&out);
+    assert_eq!(c.len(), 1, "{c:?}");
+    assert_eq!(c[0].0, "EXT0102");
+    assert!(
+        c[0].1.contains("net a") && c[0].1.contains("metal 1, OVER 0"),
+        "{}",
+        c[0].1
+    );
+    assert_eq!(total(rc_of(&out, a)), 0.0);
+}
+
+#[test]
+fn the_run_says_that_coupling_is_folded() {
+    let mut w = World::new();
+    w.route(["a"], |t, [a]| {
+        t.add_seg(wire(a, M1, pt(0, 0), pt(5_000, 0), 140)).unwrap();
+    });
+    let out = run(&w, &rules(), &metal_of);
+    assert_eq!(out.1.last().unwrap().code().as_str(), "EXT0108");
+}

@@ -4848,6 +4848,7 @@ dependencies = [
  "sc-equiv",
  "sc-equiv-model",
  "sc-equiv-rtl",
+ "sc-extract",
  "sc-floorplan",
  "sc-frontend",
  "sc-grid",
@@ -5127,6 +5128,18 @@ dependencies = [
  "sc-api",
  "sc-equiv-model",
  "sc-word",
+]
+
+[[package]]
+name = "sc-extract"
+version = "0.0.0"
+dependencies = [
+ "rstar",
+ "sc-api",
+ "sc-core",
+ "sc-db",
+ "sc-kernel",
+ "sc-rcx-rules",
 ]
 
 [[package]]

@@ -1413,6 +1413,11 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_rcx_rules::codes::CODES],
         },
         CrateCodes {
+            krate: "sc-extract",
+            about: "The extraction of RC networks (`EXT`).",
+            codes: &[sc_extract::CODES],
+        },
+        CrateCodes {
             krate: "sc-db",
             about: "The database (`DB`) and the `.sclib` reader and writer (`SCL`).",
             codes: &[sc_db::CODES, sc_db::library::format::CODES],

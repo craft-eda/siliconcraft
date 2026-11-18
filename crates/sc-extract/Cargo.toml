@@ -1,0 +1,22 @@
+[package]
+autotests = false
+name = "sc-extract"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rstar = "=0.13.0"
+sc-api = { path = "../sc-api" }
+sc-core = { path = "../sc-core" }
+sc-db = { path = "../sc-db" }
+sc-kernel = { path = "../sc-kernel" }
+sc-rcx-rules = { path = "../sc-rcx-rules" }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

@@ -29,6 +29,7 @@ default-members = [
   "crates/sc-equiv-rtl",
   "crates/sc-equiv-search",
   "crates/sc-equiv-word",
+  "crates/sc-extract",
   "crates/sc-floorplan",
   "crates/sc-frontend",
   "crates/sc-io",

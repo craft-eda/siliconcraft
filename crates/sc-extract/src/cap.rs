@@ -1,0 +1,316 @@
+//! The capacitance of the wire pieces of a net from the pattern tables.
+//!
+//! Each wire is cut where its neighbourhood changes: where the nearest wire of another net on
+//! its layer (on either side, within the largest spacing of the tables) changes, or the metal
+//! below or above it. Each cut piece is looked up as
+//! `Rules::lookup(metal, context, width, spacing)` once per side; a side with no neighbour
+//! within the largest spacing uses that spacing, which is the row the tables give for no
+//! neighbour. The capacitance of a piece is its length times the fringe and coupling of both
+//! sides (coupling is folded into ground), and half of it goes to each end node of the
+//! resistor piece it lies in.
+//!
+//! The neighbours come from one R-tree per metal layer over all routed segments ([`Index`]),
+//! queried per wire with the envelope of its search window, so the work of a wire is its hits.
+//! The sweep over a wire is `O(h^2)` in its hits `h`, which stays small because a hit must
+//! lie within the largest table spacing.
+
+use rstar::{AABB, RTree, RTreeObject};
+use sc_core::geom::{Dbu, Rect};
+use sc_core::id::NetId;
+use sc_db::route_tables::seg_rect;
+use sc_db::{Design, SegsByLayer};
+use sc_rcx_rules::{Context, Rules};
+
+use crate::network::{Graph, Wire};
+use crate::{Issue, IssueKind, Tech};
+
+/// One routed shape in the index.
+pub(crate) struct Shape {
+    rect: Rect,
+    net: NetId,
+}
+
+impl RTreeObject for Shape {
+    type Envelope = AABB<[i64; 2]>;
+
+    fn envelope(&self) -> Self::Envelope {
+        AABB::from_corners(
+            [i64::from(self.rect.lo.x), i64::from(self.rect.lo.y)],
+            [i64::from(self.rect.hi.x), i64::from(self.rect.hi.y)],
+        )
+    }
+}
+
+/// The routed shapes of every metal layer, one tree per layer, indexed by layer number.
+pub(crate) struct Index {
+    pub trees: Vec<Option<RTree<Shape>>>,
+}
+
+/// The shapes of the layer with the position `slot` of `by_layer`.
+pub(crate) fn shapes_of(d: &Design, by_layer: &SegsByLayer, slot: usize) -> Vec<Shape> {
+    by_layer
+        .segs
+        .row(slot)
+        .iter()
+        .filter_map(|&s| {
+            let rect = seg_rect(&d.segs.row(s))?;
+            (rect.lo.x < rect.hi.x && rect.lo.y < rect.hi.y).then(|| Shape {
+                rect,
+                net: *d.segs.net.get(s.raw()),
+            })
+        })
+        .collect()
+}
+
+/// A hit on a layer: the overlap along the wire and the spacing across.
+struct Hit {
+    a0: Dbu,
+    a1: Dbu,
+    spacing: i64,
+}
+
+fn side_of(horiz: bool, r: Rect) -> ((Dbu, Dbu), (Dbu, Dbu)) {
+    // (along, across)
+    if horiz {
+        ((r.lo.x, r.hi.x), (r.lo.y, r.hi.y))
+    } else {
+        ((r.lo.y, r.hi.y), (r.lo.x, r.hi.x))
+    }
+}
+
+fn window(horiz: bool, along: (i64, i64), across: (i64, i64)) -> AABB<[i64; 2]> {
+    if horiz {
+        AABB::from_corners([along.0, across.0], [along.1, across.1])
+    } else {
+        AABB::from_corners([across.0, along.0], [across.1, along.1])
+    }
+}
+
+/// The text of a context, as the rules file writes it.
+pub(crate) fn context_text(c: Context) -> String {
+    match c {
+        Context::ResOver => "RESOVER".to_owned(),
+        Context::Over { below } => format!("OVER {below}"),
+        Context::Under { above } => format!("UNDER {above}"),
+        Context::DiagUnder { above } => format!("DIAGUNDER {above}"),
+        Context::OverUnder { below, above } => format!("OVER {below} UNDER {above}"),
+    }
+}
+
+/// The contexts to try for a piece with `below` (0 for the substrate) and `above`, the exact
+/// one first and the simpler ones after it.
+fn candidates(below: u8, above: Option<u8>) -> Vec<Context> {
+    let mut v = Vec::new();
+    match above {
+        Some(a) if below > 0 => {
+            v.push(Context::OverUnder { below, above: a });
+            v.push(Context::Over { below });
+            v.push(Context::Under { above: a });
+        }
+        Some(a) => v.push(Context::Under { above: a }),
+        None => v.push(Context::Over { below }),
+    }
+    v.push(Context::Over { below: 0 });
+    v.dedup();
+    v
+}
+
+/// The coordinates and capacitance contribution: the ground capacitance of every node of
+/// `graph` (fF), one value per node.
+pub(crate) fn node_caps(
+    graph: &Graph,
+    net: NetId,
+    tech: &Tech,
+    rules: &Rules,
+    index: &Index,
+    issues: &mut Vec<Issue>,
+) -> Vec<f64> {
+    let mut gnd = vec![0.0_f64; graph.nodes.len()];
+    for (wi, wire) in graph.wires.iter().enumerate() {
+        let pieces = &graph.pieces[wi];
+        if pieces.is_empty() {
+            continue;
+        }
+        let layer = &tech.layers[wire.layer.index()];
+        let Some(metal) = layer.metal else {
+            issues.push(Issue::new(IssueKind::NoMetal, layer.name.clone()));
+            continue;
+        };
+        let cuts = cut_wire(
+            wire,
+            net,
+            metal,
+            tech,
+            index,
+            pieces.iter().flat_map(|p| [p.c0, p.c1]),
+        );
+        let width_um = f64::from(wire.width) / 1000.0;
+        let mut pi = 0;
+        for c in cuts {
+            while pi + 1 < pieces.len() && pieces[pi].c1 <= c.t0 {
+                pi += 1;
+            }
+            let ctx_list = candidates(c.below, c.above);
+            let far_um = tech.far_um;
+            let Some((k, ctx)) = ctx_list
+                .iter()
+                .enumerate()
+                .find(|(_, ctx)| rules.lookup(metal, **ctx, width_um, far_um).is_some())
+                .map(|(k, c)| (k, *c))
+            else {
+                issues.push(Issue::new(
+                    IssueKind::NoTable,
+                    format!("metal {metal}, {}", context_text(ctx_list[0])),
+                ));
+                continue;
+            };
+            if k > 0 {
+                issues.push(Issue::new(
+                    IssueKind::Fallback,
+                    format!(
+                        "metal {metal}, {} replaced by {}",
+                        context_text(ctx_list[0]),
+                        context_text(ctx)
+                    ),
+                ));
+            }
+            let per_um = |spacing: Option<i64>| -> f64 {
+                #[allow(clippy::cast_precision_loss, reason = "a spacing is far below 2^53")]
+                let d_um = spacing.map_or(far_um, |s| (s as f64 / 1000.0).min(far_um));
+                rules
+                    .lookup(metal, ctx, width_um, d_um)
+                    .map_or(0.0, |r| r.fringe + r.coupling)
+            };
+            let total = f64::from(c.t1 - c.t0) / 1000.0 * (per_um(c.low) + per_um(c.high));
+            let p = pieces[pi];
+            gnd[p.a as usize] += total / 2.0;
+            gnd[p.b as usize] += total / 2.0;
+        }
+    }
+    gnd
+}
+
+/// A piece of a wire with one neighbourhood.
+struct Cut {
+    t0: Dbu,
+    t1: Dbu,
+    /// The metal below, 0 for none.
+    below: u8,
+    /// The metal above.
+    above: Option<u8>,
+    /// The spacing to the nearest neighbour on the low side and on the high side, in database
+    /// units, `None` for none within the largest spacing.
+    low: Option<i64>,
+    high: Option<i64>,
+}
+
+/// The cuts of `wire`, also cut at `extra` coordinates (the nodes), covering `lo..hi` in order.
+fn cut_wire(
+    wire: &Wire,
+    net: NetId,
+    metal: u8,
+    tech: &Tech,
+    index: &Index,
+    extra: impl Iterator<Item = Dbu>,
+) -> Vec<Cut> {
+    let horiz = wire.horiz;
+    let half_lo = wire.width / 2;
+    let half_hi = wire.width - half_lo;
+    let across = (
+        i64::from(wire.fixed) - i64::from(half_lo),
+        i64::from(wire.fixed) + i64::from(half_hi),
+    );
+    let along = (i64::from(wire.lo), i64::from(wire.hi));
+    let far = tech.far_dbu;
+
+    // Neighbours on the same layer: other nets, wholly on one side.
+    let mut low: Vec<Hit> = Vec::new();
+    let mut high: Vec<Hit> = Vec::new();
+    if let Some(Some(tree)) = index.trees.get(wire.layer.index()) {
+        let q = window(horiz, along, (across.0 - far, across.1 + far));
+        for s in tree.locate_in_envelope_intersecting(q) {
+            if s.net == net {
+                continue;
+            }
+            let ((s0, s1), (c0, c1)) = side_of(horiz, s.rect);
+            let (a0, a1) = (s0.max(wire.lo), s1.min(wire.hi));
+            if a0 >= a1 {
+                continue;
+            }
+            if i64::from(c1) <= across.0 {
+                low.push(Hit {
+                    a0,
+                    a1,
+                    spacing: across.0 - i64::from(c1),
+                });
+            } else if i64::from(c0) >= across.1 {
+                high.push(Hit {
+                    a0,
+                    a1,
+                    spacing: i64::from(c0) - across.1,
+                });
+            }
+        }
+    }
+    // Metal below and above: the shapes that overlap the wire, nearest layer first.
+    let covers = |slot: usize| -> Vec<(Dbu, Dbu)> {
+        let Some(Some(tree)) = index.trees.get(slot) else {
+            return Vec::new();
+        };
+        let q = window(horiz, along, across);
+        let mut v = Vec::new();
+        for s in tree.locate_in_envelope_intersecting(q) {
+            let ((s0, s1), (c0, c1)) = side_of(horiz, s.rect);
+            let (a0, a1) = (s0.max(wire.lo), s1.min(wire.hi));
+            if a0 < a1 && i64::from(c0) < across.1 && i64::from(c1) > across.0 {
+                v.push((a0, a1));
+            }
+        }
+        v
+    };
+    let mut below: Vec<(u8, Vec<(Dbu, Dbu)>)> = Vec::new();
+    let mut above: Vec<(u8, Vec<(Dbu, Dbu)>)> = Vec::new();
+    for &(m, slot) in tech.metals.iter().rev().filter(|(m, _)| *m < metal) {
+        below.push((m, covers(slot)));
+    }
+    for &(m, slot) in tech.metals.iter().filter(|(m, _)| *m > metal) {
+        above.push((m, covers(slot)));
+    }
+
+    let mut cuts_at: Vec<Dbu> = vec![wire.lo, wire.hi];
+    cuts_at.extend(extra);
+    for h in low.iter().chain(&high) {
+        cuts_at.extend([h.a0, h.a1]);
+    }
+    for (_, c) in below.iter().chain(&above) {
+        for &(a0, a1) in c {
+            cuts_at.extend([a0, a1]);
+        }
+    }
+    cuts_at.retain(|&c| c >= wire.lo && c <= wire.hi);
+    cuts_at.sort_unstable();
+    cuts_at.dedup();
+
+    let nearest = |hits: &[Hit], t0: Dbu, t1: Dbu| -> Option<i64> {
+        hits.iter()
+            .filter(|h| h.a0 <= t0 && t1 <= h.a1 && h.spacing < far)
+            .map(|h| h.spacing)
+            .min()
+    };
+    let covered = |list: &[(u8, Vec<(Dbu, Dbu)>)], t0: Dbu, t1: Dbu| -> Option<u8> {
+        list.iter()
+            .find(|(_, c)| c.iter().any(|&(a0, a1)| a0 <= t0 && t1 <= a1))
+            .map(|(m, _)| *m)
+    };
+    cuts_at
+        .windows(2)
+        .map(|w| Cut {
+            t0: w[0],
+            t1: w[1],
+            below: covered(&below, w[0], w[1]).unwrap_or(0),
+            above: covered(&above, w[0], w[1]),
+            low: nearest(&low, w[0], w[1]),
+            high: nearest(&high, w[0], w[1]),
+        })
+        .collect()
+}
