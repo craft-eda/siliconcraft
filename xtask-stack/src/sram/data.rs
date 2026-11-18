@@ -97,13 +97,13 @@ pub struct Macro {
     pub supply_v: f64,
 }
 
-fn first(v: &[sc_io::num::Num]) -> Result<f64> {
+fn first(v: &[sc_text::num::Num]) -> Result<f64> {
     v.first()
         .map(|n| n.value)
         .ok_or_else(|| anyhow!("empty table"))
 }
 
-fn three(v: &[sc_io::num::Num]) -> Result<[f64; 3]> {
+fn three(v: &[sc_text::num::Num]) -> Result<[f64; 3]> {
     match v {
         [a, b, c] => Ok([a.value, b.value, c.value]),
         _ => bail!("expected three numbers, found {}", v.len()),
@@ -223,7 +223,7 @@ pub fn read_macro(dir: &Path, name: &str) -> Result<Macro> {
         );
     }
     let dout = pin(cell, "dout0")?;
-    let table = |kind: TableKind| -> Result<(Vec<sc_io::num::Num>, String)> {
+    let table = |kind: TableKind| -> Result<(Vec<sc_text::num::Num>, String)> {
         let t = dout.pins[0]
             .timing
             .first()
@@ -240,7 +240,7 @@ pub fn read_macro(dir: &Path, name: &str) -> Result<Macro> {
         .ok_or_else(|| anyhow!("no template {template}"))?;
     let load_pf = three(&tpl.index[1])?;
     // The tables are flat in the input slew: the three rows are the same.
-    let row = |v: &[sc_io::num::Num]| -> Result<[f64; 3]> {
+    let row = |v: &[sc_text::num::Num]| -> Result<[f64; 3]> {
         let rows: Vec<[f64; 3]> = v.chunks(3).map(three).collect::<Result<_>>()?;
         let first = *rows.first().ok_or_else(|| anyhow!("empty table"))?;
         if rows.len() != 3
@@ -254,8 +254,8 @@ pub fn read_macro(dir: &Path, name: &str) -> Result<Macro> {
     };
     let delay_ns = row(&rise)?;
     let transition_ns = row(&tran)?;
-    let pct = |rise: &Option<sc_io::Spanned<sc_io::num::Num>>,
-               fall: &Option<sc_io::Spanned<sc_io::num::Num>>,
+    let pct = |rise: &Option<sc_io::Spanned<sc_text::num::Num>>,
+               fall: &Option<sc_io::Spanned<sc_text::num::Num>>,
                what: &str|
      -> Result<f64> {
         match (rise, fall) {

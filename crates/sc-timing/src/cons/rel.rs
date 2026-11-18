@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use sc_api::diag::Diagnostic;
 use sc_db::constraints::{ObjSpec, Query, SrcSpan};
-use sc_io::glob::Pattern;
+use sc_text::glob::Pattern;
 
 use super::Cx;
 use super::query::{HierUse, Obj, Want};

@@ -34,6 +34,7 @@ The tables hold netlist and placement data. Extensions hold the data of the laye
 9. [Scheduled benchmark runs](/design/platform/scheduled-benchmarks/): the corpus benchmark on a spot VM, merged through pull requests.
 10. [Phase recording](/design/platform/phase-recording/): the time of every step phase from the span layer.
 11. [Flow scripts](/design/platform/flow-scripts/): a flow as a script that runs commands in one process, and the core its front ends share.
+12. [Crate layering](/design/platform/crate-layering/): which crates read file formats and which may depend on them.
 
 ## Allocator
 

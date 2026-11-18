@@ -3,7 +3,7 @@
 use sc_db::library::{SourceUnits, Thresholds};
 use sc_io::Spanned;
 use sc_io::liberty::Library;
-use sc_io::num::Num;
+use sc_text::num::Num;
 
 use crate::codes::{LB0001, LB0020, LB0050, LB0051, LB0052};
 use crate::ctx::Ctx;

@@ -604,6 +604,10 @@ mod tests {
             assert!(!word.crates.contains(*g), "{g} must not follow sc-word");
         }
         assert!(word.crates.contains("sc-ui"), "sc-ui tests use sc-server");
+        let text = sel(&ws, &["crates/sc-text/src/glob.rs"]);
+        for c in ["sc-text", "sc-timing", "sc-synth", "sc-io"] {
+            assert!(text.crates.contains(c), "{c} follows sc-text");
+        }
         let ui = sel(&ws, &["crates/sc-ui/src/lib.rs"]);
         assert_eq!(names(&ui), ["sc-ui"]);
         let render = sel(&ws, &["crates/sc-render/src/lib.rs"]);

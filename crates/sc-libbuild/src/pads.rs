@@ -13,7 +13,7 @@ use sc_db::library::{
     ClassSub, InputLevels, Master, MasterClass, MasterIo, OutputLevels, PinPad, PinUse,
 };
 use sc_io::liberty::{Cell, Library};
-use sc_io::num::Num;
+use sc_text::num::Num;
 
 use crate::codes::{
     LB0090, LB0091, LB0092, LB0093, LB0094, LB0095, LB0096, LB0097, LB0098, LB0099, LB0101, LB0102,

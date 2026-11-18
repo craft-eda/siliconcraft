@@ -1184,7 +1184,7 @@ fn a_spent_lookup_budget_is_tim0107_with_the_query_span() {
         fn find(
             &self,
             _: crate::source::QueryKind,
-            p: &sc_io::glob::Pattern,
+            p: &sc_text::glob::Pattern,
             _: &mut u64,
         ) -> Result<Vec<ObjRef>, Diagnostic> {
             Err(Diagnostic::new(
@@ -1278,7 +1278,7 @@ impl crate::source::ObjectIndex for NoLibCell<'_> {
     fn find(
         &self,
         kind: crate::source::QueryKind,
-        p: &sc_io::glob::Pattern,
+        p: &sc_text::glob::Pattern,
         budget: &mut u64,
     ) -> Result<Vec<ObjRef>, Diagnostic> {
         self.0.find(kind, p, budget)
@@ -1315,7 +1315,7 @@ impl crate::source::ObjectIndex for NoRegisters<'_> {
     fn find(
         &self,
         kind: crate::source::QueryKind,
-        p: &sc_io::glob::Pattern,
+        p: &sc_text::glob::Pattern,
         budget: &mut u64,
     ) -> Result<Vec<ObjRef>, Diagnostic> {
         self.0.find(kind, p, budget)
@@ -1492,7 +1492,7 @@ impl crate::source::ObjectIndex for Ghost<'_> {
     fn find(
         &self,
         kind: crate::source::QueryKind,
-        p: &sc_io::glob::Pattern,
+        p: &sc_text::glob::Pattern,
         budget: &mut u64,
     ) -> Result<Vec<ObjRef>, Diagnostic> {
         if kind == crate::source::QueryKind::Pin && p.as_str() == "ghost" {

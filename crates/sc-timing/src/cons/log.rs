@@ -29,7 +29,7 @@ use std::sync::Mutex;
 
 use sc_api::diag::Diagnostic;
 use sc_core::id::LibCellId;
-use sc_io::glob::Pattern;
+use sc_text::glob::Pattern;
 
 use crate::source::{HierPin, ObjKinds, ObjRef, ObjectIndex, PinKind, QueryKind, SrcPin};
 

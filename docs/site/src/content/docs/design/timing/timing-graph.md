@@ -304,7 +304,7 @@ Parallel build, measured by the ignored test `timer_build_measure` of `sc-app` (
 
 At one thread the build costs 11 to 31 % more than the serial walk: the two passes of a table, the atomics, and the grouping of pins by net.
 
-No crate gives a levelised CSR with arrays of values (see "Timing engine crate"); `sc_io::glob` is the step-counted matcher of the DEF loader, lifted so both read the same rules.
+No crate gives a levelised CSR with arrays of values (see "Timing engine crate"); `sc_text::glob` is the step-counted matcher of the DEF loader, lifted so both read the same rules.
 
 ## Revisit when
 

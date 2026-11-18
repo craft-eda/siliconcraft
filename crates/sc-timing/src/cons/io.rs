@@ -611,7 +611,7 @@ impl Cx<'_> {
             .src
             .find(
                 QueryKind::Port,
-                &sc_io::glob::Pattern::parse("*"),
+                &sc_text::glob::Pattern::parse("*"),
                 &mut budget,
             )
             .unwrap_or_default();

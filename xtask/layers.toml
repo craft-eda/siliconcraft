@@ -6,6 +6,7 @@
 "sc-api" = 0
 "sc-core" = 0
 "sc-alloc-probe" = 0
+"sc-text" = 0
 "sc-db" = 1
 "sc-mmap" = 1
 "sc-word" = 1
@@ -140,7 +141,7 @@ build-allow = []
 "sc-core" = []
 "sc-mmap" = []
 "sc-db" = ["sc-api", "sc-core", "sc-mmap"]
-"sc-io" = ["sc-api", "sc-core", "sc-db"]
+"sc-io" = ["sc-api", "sc-core", "sc-db", "sc-text"]
 "sc-kernel" = ["sc-api", "sc-core", "sc-db"]
 "sc-worker" = ["sc-api", "sc-kernel"]
 "sc-slang" = ["sc-api", "sc-worker"]
@@ -151,6 +152,7 @@ build-allow = []
 "sc-sat" = ["sc-api", "sc-kernel"]
 "sc-check" = ["sc-api", "sc-bit", "sc-kernel", "sc-sat"]
 "sc-alloc-probe" = []
+"sc-text" = []
 
 # Per crate that a group crate may name (or may not name at all): the only paths of it, after
 # `crate::`, that the sources may use. One scan on the syntax tree of every Rust file: each
@@ -255,3 +257,20 @@ allow = [
   "verilog::read",
 ]
 why = "the checker uses the readers and their parse models only: the Verilog loader joins nets and ties constants, and the checker maps the parse model itself"
+
+# Crates that read or write a file format. A crate that is not listed under `users` (and is not
+# one of `crates`) may depend on them only as a dev-dependency, so an algorithm crate does not
+# rebuild when a format changes.
+[readers]
+crates = ["sc-io"]
+users = [
+  "sc-app",
+  "sc-cli",
+  "sc-tcl",
+  "sc-server",
+  "sc-libbuild",
+  "xtask-stack",
+  "sc-equiv",
+  "sc-equiv-model",
+  "sc-equiv-net",
+]

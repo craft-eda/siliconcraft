@@ -15,8 +15,8 @@ use sc_db::library::{
 };
 use sc_io::liberty::{Cell, Library, Pin, SeqKind as LibSeqKind, TableKind, Timing};
 use sc_io::liberty::{Table as LibTable, Template, expr};
-use sc_io::num::Num;
 use sc_io::{Span, Spanned};
+use sc_text::num::Num;
 
 use crate::codes::{
     LB0007, LB0008, LB0010, LB0015, LB0016, LB0017, LB0018, LB0019, LB0020, LB0021, LB0022, LB0023,

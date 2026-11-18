@@ -165,7 +165,7 @@ enum TypeError {
 /// `bit_width` alone does not say which numbers the members have, so it is an error.
 fn type_members(t: &BusType) -> Result<Vec<i64>, TypeError> {
     let shape = |s: String| Err(TypeError::Shape(s));
-    let int = |v: &Option<sc_io::num::Num>, what: &str| -> Result<Option<i64>, TypeError> {
+    let int = |v: &Option<sc_text::num::Num>, what: &str| -> Result<Option<i64>, TypeError> {
         match v {
             None => Ok(None),
             Some(n) => {

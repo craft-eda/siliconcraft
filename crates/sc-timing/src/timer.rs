@@ -1790,7 +1790,7 @@ impl Timer {
         let names = self.src.names();
         if self.src.as_netlist().is_some() {
             let objects = self.src.objects();
-            let pattern = sc_io::glob::Pattern::parse(&crate::cons::escape(name));
+            let pattern = sc_text::glob::Pattern::parse(&crate::cons::escape(name));
             let mut best: Option<u32> = None;
             for k in [QueryKind::Pin, QueryKind::Port] {
                 let mut budget = u64::MAX;

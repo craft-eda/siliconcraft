@@ -25,8 +25,8 @@ use sc_core::id::{InstId, LibCellId, NetId, PortId};
 use sc_db::hier::{HierarchyStorage, UnboundedStorage};
 use sc_db::library::{Master, PinDirection, SeqKind};
 use sc_db::{Design, MasterRef, PlaceStatus, PortDir, Snapshot};
-use sc_io::glob::Pattern;
 use sc_kernel::Job;
+use sc_text::glob::Pattern;
 
 use super::build::{BuildFailure, FlatNetlist};
 use super::rejoin::{self, Boundary, NetEdit};

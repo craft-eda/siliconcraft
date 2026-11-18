@@ -5,8 +5,8 @@ use sc_core::geom::{Orient, Point, Rect};
 use sc_core::id::ModuleId;
 use sc_core::names::NameLookup;
 use sc_db::{MasterRef, PlaceStatus, PortDir};
-use sc_io::glob::Pattern;
 use sc_kernel::Job;
+use sc_text::glob::Pattern;
 
 use super::netlist::NetlistSource;
 use super::{ObjRef, PinKind, QueryKind, SrcPin, TimingSource};

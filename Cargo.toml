@@ -49,6 +49,7 @@ default-members = [
   "crates/sc-tiles",
   "crates/sc-tcl",
   "crates/sc-synth",
+  "crates/sc-text",
   "crates/sc-timing",
   "crates/sc-word",
   "crates/sc-worker",

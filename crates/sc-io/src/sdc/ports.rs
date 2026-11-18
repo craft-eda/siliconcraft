@@ -64,7 +64,7 @@ impl PortNames {
 
     /// The distinct bits that one of the patterns matches by the name of the bit or by the
     /// name of its vector, as `get_ports` names them: the timer resolves a port query by the
-    /// same names with the same matcher (`sc_io::glob`), so a count here is the number of
+    /// same names with the same matcher (`sc_text::glob`), so a count here is the number of
     /// ports the query gets there.
     ///
     /// # Errors

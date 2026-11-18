@@ -350,7 +350,7 @@ pub(crate) struct Cx<'a> {
     /// is the design in a design-rule command.
     design: Option<String>,
     /// The rows of the flow that declare objects missing: the path-aware pattern and the reason.
-    known: Vec<(sc_io::glob::Pattern, String)>,
+    known: Vec<(sc_text::glob::Pattern, String)>,
     /// An unresolved object of the current query or spec matched a row of the flow.
     declared: bool,
     /// The objects of the current command that a row declared missing: the name and the row.
@@ -527,7 +527,7 @@ fn walk<'a>(
             .iter()
             .filter_map(|k| match &k.cmd {
                 Cmd::KnownMissing { pattern, reason } => {
-                    Some((sc_io::glob::Pattern::parse_path(pattern), reason.clone()))
+                    Some((sc_text::glob::Pattern::parse_path(pattern), reason.clone()))
                 }
                 _ => None,
             })

@@ -1,7 +1,7 @@
 //! Object queries: resolving the stored `ObjSpec` of a command against the clocks defined so
 //! far and the names of the timing source.
 //!
-//! Wildcards are `*` and `?` (SDC 2.2 p12), matched by `sc_io::glob`. Without `-hierarchical` a
+//! Wildcards are `*` and `?` (SDC 2.2 p12), matched by `sc_text::glob`. Without `-hierarchical` a
 //! pattern is matched as text against the full flat name, so `u1*` matches `u1/u2/x`; with it,
 //! the pattern is matched against the last level of the name, at any level. SDC 2.2 lists
 //! `-hierarchical` (Table 4, p16 and p17) without saying how it searches, so this rule is the
@@ -18,7 +18,7 @@ use sc_core::id::LibCellId;
 use sc_db::LibSet;
 use sc_db::constraints::{ObjSpec, Query, QueryKind as Qk, RegisterResult, SrcSpan};
 use sc_db::library::{FnVar, Function, PinDirection};
-use sc_io::glob::Pattern;
+use sc_text::glob::Pattern;
 
 use super::Cx;
 use super::clocks::lib_kind;

@@ -489,7 +489,7 @@ fn connecting_a_loose_submodule_port_equals_a_fresh_timer() {
 #[test]
 fn the_name_caches_of_the_source_follow_the_edit() {
     use crate::source::QueryKind;
-    use sc_io::glob::Pattern;
+    use sc_text::glob::Pattern;
     let (mut db, _) = chain();
     let mut t = timer(&db, &knobs(0.125, 1.0));
     let find = |t: &Timer, kind: QueryKind, name: &str| {
@@ -672,7 +672,7 @@ fn an_endpoint_that_stops_being_tied_rebuilds() {
 #[test]
 fn the_port_cache_follows_a_change_of_the_pin_rows() {
     use crate::source::QueryKind;
-    use sc_io::glob::Pattern;
+    use sc_text::glob::Pattern;
     let (mut db, _) = chain();
     let mut t = timer(&db, &knobs(0.125, 1.0));
     let named = |t: &Timer| {

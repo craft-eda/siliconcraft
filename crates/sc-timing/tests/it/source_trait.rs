@@ -5,8 +5,8 @@
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
-use sc_io::glob::Pattern;
 use sc_kernel::Job;
+use sc_text::glob::Pattern;
 use sc_timing::Graph;
 use sc_timing::delay::{ArcModel, PackedLib};
 use sc_timing::graph::ArcKind;

@@ -4862,6 +4862,7 @@ dependencies = [
  "sc-sat",
  "sc-steiner",
  "sc-synth",
+ "sc-text",
  "sc-tiles",
  "sc-timing",
  "sc-word",
@@ -5184,6 +5185,7 @@ dependencies = [
  "sc-api",
  "sc-core",
  "sc-db",
+ "sc-text",
  "serde_json",
  "winnow",
 ]
@@ -5223,6 +5225,7 @@ dependencies = [
  "sc-core",
  "sc-db",
  "sc-io",
+ "sc-text",
  "serde_json",
 ]
 
@@ -5391,6 +5394,7 @@ dependencies = [
  "sc-kernel",
  "sc-libbuild",
  "sc-sat",
+ "sc-text",
  "sc-word",
  "sc-worker",
  "serde_json",
@@ -5420,6 +5424,10 @@ dependencies = [
  "serde_json",
  "tempfile",
 ]
+
+[[package]]
+name = "sc-text"
+version = "0.0.0"
 
 [[package]]
 name = "sc-tiles"
@@ -5457,6 +5465,7 @@ dependencies = [
  "sc-kernel",
  "sc-libbuild",
  "sc-steiner",
+ "sc-text",
  "tempfile",
 ]
 
@@ -7769,6 +7778,7 @@ dependencies = [
  "sc-steiner",
  "sc-synth",
  "sc-tcl",
+ "sc-text",
  "sc-tiles",
  "sc-timing",
  "sc-word",

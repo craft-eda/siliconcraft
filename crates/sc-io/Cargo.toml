@@ -17,6 +17,7 @@ testing = []
 sc-api = { path = "../sc-api" }
 sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }
+sc-text = { path = "../sc-text" }
 roxmltree = { version = "0.20.0", default-features = false, features = ["std"] }
 serde_json = { workspace = true }
 winnow = "1.0.4"

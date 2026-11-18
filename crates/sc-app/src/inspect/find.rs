@@ -47,7 +47,7 @@ use regex_automata::dfa::dense::{Config, DFA};
 use regex_automata::util::syntax;
 use sc_core::fuzzy::Fuzzy;
 use sc_db::Design;
-use sc_io::glob::{Pattern, push_regex_escaped};
+use sc_text::glob::{Pattern, push_regex_escaped};
 
 use super::ctree;
 use super::model::{KINDS, parse_ref, ref_text};

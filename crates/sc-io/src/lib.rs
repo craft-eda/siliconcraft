@@ -8,13 +8,11 @@ pub mod def;
 #[doc(hidden)]
 pub mod fuzz;
 pub mod gds;
-pub mod glob;
 pub mod guides;
 pub mod ispd08;
 pub mod lef;
 pub mod lefdef;
 pub mod liberty;
-pub mod num;
 pub mod sdc;
 pub mod span;
 pub mod spef;
@@ -22,6 +20,9 @@ pub mod spef;
 #[doc(hidden)]
 pub mod testdata;
 pub mod verilog;
+
+// Crate-private aliases keep the `crate::` paths of the readers valid.
+pub(crate) use sc_text::{glob, num};
 
 pub use codes::{CODES, IO0001, IO0002};
 pub use span::{Span, Spanned};

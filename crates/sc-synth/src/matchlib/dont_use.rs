@@ -2,14 +2,14 @@
 //! `synth.dont_use`.
 //!
 //! A pattern of the knob is a name pattern with `*` for any run of characters, `?` for one
-//! character and `\` to make the next character plain (the matcher of `sc_io::glob`). A
+//! character and `\` to make the next character plain (the matcher of `sc_text::glob`). A
 //! pattern matches the whole cell name. An empty pattern and a pattern that ends in a lone
 //! `\` are not valid.
 
 use sc_api::diag::{API0003, Diagnostic};
 use sc_api::knob::{KnobValue, KnobValues};
 use sc_db::library::Master;
-use sc_io::glob::Pattern;
+use sc_text::glob::Pattern;
 
 use crate::codes::{SYN0302, SYN0303, SYN0305};
 

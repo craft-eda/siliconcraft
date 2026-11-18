@@ -21,6 +21,18 @@ struct Table {
     same_layer: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     isolated: BTreeMap<String, Isolated>,
+    #[serde(default)]
+    readers: Readers,
+}
+
+/// The crates that read or write a file format, and the crates that may use them as a normal
+/// dependency. Any other workspace crate may use them as a dev-dependency only.
+#[derive(Deserialize, Default)]
+struct Readers {
+    #[serde(default)]
+    crates: Vec<String>,
+    #[serde(default)]
+    users: Vec<String>,
 }
 
 /// A group of crates that may depend on workspace crates only as its table allows. Default
@@ -184,6 +196,7 @@ pub fn check(root: &Path) -> Result<()> {
     let meta: Metadata = serde_json::from_str(&json).context("invalid cargo metadata")?;
     let mut violations = violations(&table, &meta);
     violations.extend(isolated_violations(&table, &meta));
+    violations.extend(reader_violations(&table, &meta));
     violations.extend(external_violations(&table, &meta));
     violations.extend(library_names(&meta));
     violations.extend(mutation_feature_violations(&meta));
@@ -234,6 +247,30 @@ fn violations(table: &Table, meta: &Metadata) -> Vec<String> {
                 out.push(format!(
                     "{} (L{layer}) depends on {} (L{dep_layer})",
                     pkg.name, dep.name
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// The reader-edge rule: a normal or build edge to a reader crate (`[readers] crates`) is allowed
+/// only from a reader crate or a crate named in `[readers] users`.
+fn reader_violations(table: &Table, meta: &Metadata) -> Vec<String> {
+    let readers = &table.readers;
+    let mut out = Vec::new();
+    for pkg in &meta.packages {
+        if !meta.workspace_members.contains(&pkg.id)
+            || readers.crates.contains(&pkg.name)
+            || readers.users.contains(&pkg.name)
+        {
+            continue;
+        }
+        for dep in &pkg.dependencies {
+            if dep.kind.as_deref() != Some("dev") && readers.crates.contains(&dep.name) {
+                out.push(format!(
+                    "{} depends on the reader {}; use it as a dev-dependency or add {} to [readers] users",
+                    pkg.name, dep.name, pkg.name
                 ));
             }
         }
@@ -3249,6 +3286,27 @@ mod tests {
         let iso = &exact.isolated["g"];
         assert!(iso.in_group("sc-equiv"));
         assert!(!iso.in_group("sc-equiv-aig"));
+    }
+
+    #[test]
+    fn reader_edges_of_algorithm_crates_are_refused() {
+        let t = table("[readers]\ncrates = [\"sc-io\"]\nusers = [\"sc-app\"]\n");
+        let m = meta(&[("sc-timing", &["sc-io"]), ("sc-io", &[]), ("sc-app", &[])]);
+        let v = reader_violations(&t, &m);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert_eq!(
+            v[0],
+            "sc-timing depends on the reader sc-io; use it as a dev-dependency or add sc-timing to [readers] users"
+        );
+        let m = meta(&[("sc-timing", &["dev:sc-io"]), ("sc-io", &[])]);
+        assert_eq!(reader_violations(&t, &m), Vec::<String>::new());
+        let m = meta(&[("sc-timing", &["build:sc-io"]), ("sc-io", &[])]);
+        assert_eq!(reader_violations(&t, &m).len(), 1);
+        let m = meta(&[("sc-app", &["sc-io"]), ("sc-io", &[])]);
+        assert_eq!(reader_violations(&t, &m), Vec::<String>::new());
+        let t = table("[readers]\ncrates = [\"sc-io\", \"sc-lef\"]\nusers = []\n");
+        let m = meta(&[("sc-io", &["sc-lef"]), ("sc-lef", &[])]);
+        assert_eq!(reader_violations(&t, &m), Vec::<String>::new());
     }
 
     #[test]
