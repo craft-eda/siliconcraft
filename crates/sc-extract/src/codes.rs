@@ -28,6 +28,8 @@ pub const EXT0110: Code = Code::warning("EXT0110");
 pub const EXT0111: Code = Code::note("EXT0111");
 /// A power or ground net is not extracted.
 pub const EXT0112: Code = Code::note("EXT0112");
+/// A pin or I/O pin has no shape.
+pub const EXT0113: Code = Code::warning("EXT0113");
 /// Coupling capacitance is added to the capacitance to ground.
 pub const EXT0108: Code = Code::note("EXT0108");
 
@@ -87,6 +89,11 @@ pub const CODES: &[CodeInfo] = &[
         code: EXT0109,
         summary: "pin touches no wire of its net",
         explanation: "An instance pin or an I/O pin touches no wire and no via pad of its net on the layers of its shapes, so it is not a node of the network and its net is not joined to it. The wire may be on another layer, or end short of the pin, or the net may be unrouted. The message names the net (the first one and how many more) and the first pin. Severity: warning.",
+    },
+    CodeInfo {
+        code: EXT0113,
+        summary: "pin without a shape",
+        explanation: "An instance pin or an I/O pin has no shape (the cell has no geometry for the pin, or the I/O pin has no layer), so there is nothing that can touch a wire and it is not a node of the network. The message names the net (the first one and how many more) and the first pin. Severity: warning.",
     },
     CodeInfo {
         code: EXT0110,

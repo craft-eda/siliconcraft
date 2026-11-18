@@ -259,8 +259,9 @@ fn a_supply_net_is_not_extracted_and_is_named() {
     assert!(out.0.iter().all(|(n, _)| *n != vdd));
     let c = codes(&out);
     assert!(
-        c.iter()
-            .any(|c| c.0 == "EXT0112" && c.1.contains("net vdd")),
+        c.iter().any(|c| c.0 == "EXT0112"
+            && c.1.contains("net vdd")
+            && c.1.contains("power or ground pin")),
         "{c:?}"
     );
     // It stays a neighbour of the signal wire.
@@ -284,8 +285,9 @@ fn a_net_of_special_wiring_only_is_not_extracted() {
     assert!(out.0.iter().any(|(n, _)| *n == sig));
     let c = codes(&out);
     assert!(
-        c.iter()
-            .any(|c| c.0 == "EXT0112" && c.1.contains("net grid")),
+        c.iter().any(|c| c.0 == "EXT0112"
+            && c.1.contains("net grid")
+            && c.1.contains("special wiring only")),
         "{c:?}"
     );
 }
@@ -338,4 +340,55 @@ fn the_metal_of_a_pin_joins_the_wires_that_touch_it() {
     let out = run(&w, &rules(), &metal_of);
     assert_eq!(codes(&out), []);
     assert_eq!(pieces(rc_of(&out, n)), 1);
+}
+
+#[test]
+fn touching_wires_that_other_wiring_already_joins_give_a_tree() {
+    let mut w = World::new();
+    let [n] = w.route(["n"], |t, [n]| {
+        // Two abutting side-by-side wires, also joined by a short wire at their left ends.
+        t.add_seg(wire(n, M1, pt(0, 0), pt(2_000, 0), 140)).unwrap();
+        t.add_seg(wire(n, M1, pt(0, 140), pt(2_000, 140), 140))
+            .unwrap();
+        t.add_seg(wire(n, M1, pt(0, 0), pt(0, 140), 140)).unwrap();
+    });
+    let out = run(&w, &rules(), &metal_of);
+    assert!(out.1.iter().all(|d| d.code().as_str() != "EXT0110"));
+    let rc = rc_of(&out, n);
+    assert_eq!(pieces(rc), 1);
+    // A connected net is a tree: one resistor fewer than nodes.
+    assert_eq!(rc.res.len(), rc.nodes.len() - 1, "{rc:?}");
+}
+
+#[test]
+fn an_io_pin_without_a_layer_has_its_own_message() {
+    let mut w = World::new();
+    let top = w.top;
+    let [n] = w.route(["n"], |t, [n]| {
+        t.add_seg(wire(n, M1, pt(0, 0), pt(3_000, 0), 140)).unwrap();
+        let port = t.add_port(top, "p", None, sc_db::PortDir::Input).unwrap();
+        t.connect_port(port, Some(n)).unwrap();
+        let io = t.add_io_pin(port).unwrap();
+        t.set_io_pin_shape(
+            io,
+            None,
+            Rect {
+                lo: pt(-50, -50),
+                hi: pt(50, 50),
+            },
+        )
+        .unwrap();
+        t.place_io_pin(io, pt(0, 0), Orient::N, PlaceStatus::Placed)
+            .unwrap();
+    });
+    let _ = n;
+    let out = run(&w, &rules(), &metal_of);
+    let c = codes(&out);
+    assert!(
+        c.iter().any(|c| c.0 == "EXT0113"
+            && c.1.contains("net n")
+            && c.1.contains("I/O pin of port p has no shape")),
+        "{c:?}"
+    );
+    assert!(c.iter().all(|c| c.0 != "EXT0109"), "{c:?}");
 }

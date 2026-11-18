@@ -617,24 +617,46 @@ pub(crate) fn build(input: &NetShapes<'_>, issues: &mut Vec<Issue>) -> Option<Gr
     // Joins of 0 ohm between nodes of touching shapes that do not meet on their centre lines.
     let mut overlap_links: Vec<(Key, Key)> = Vec::new();
     let id = |i: usize| u32::try_from(i).unwrap_or(0);
-    for &(layer, run_lo, run_hi) in &layer_runs {
+    // The touching pairs, in a fixed order.
+    let mut touching: Vec<(usize, usize)> = Vec::new();
+    for &(_, run_lo, run_hi) in &layer_runs {
         pairs_within(&rects[run_lo..run_hi], |ia, ib| {
             let (wa, wb) = (order[run_lo + ia], order[run_lo + ib]);
-            union(&mut parent, id(wa), id(wb));
-            let (pa, pb) = closest(&wires[wa], &wires[wb]);
-            keys.push(at_layer(layer, pa));
-            keys.push(at_layer(layer, pb));
-            if pa != pb {
-                overlap_links.push((at_layer(layer, pa), at_layer(layer, pb)));
-            }
+            touching.push((wa.min(wb), wa.max(wb)));
         });
     }
+    touching.sort_unstable();
+    touching.dedup();
+    // Vias and connections join first, so that a touching pair is a link only where the rest
+    // of the wiring does not join the two already (a resistor loop is not a tree).
     for k in 0..via_uses.len() {
         union(&mut parent, id(n_wires + 2 * k), id(n_wires + 2 * k + 1));
     }
     for k in 0..links.len() {
         let base = n_wires + 2 * via_uses.len() + 2 * k;
         union(&mut parent, id(base), id(base + 1));
+    }
+    // First the pairs that share a node (no resistor needed), then the pairs that do not, in
+    // order: a pair is a link only where nothing joined the two before.
+    let mut apart: Vec<(usize, usize, Point, Point)> = Vec::new();
+    for &(wa, wb) in &touching {
+        let layer = wires[wa].layer;
+        let (pa, pb) = closest(&wires[wa], &wires[wb]);
+        keys.push(at_layer(layer, pa));
+        keys.push(at_layer(layer, pb));
+        if pa == pb {
+            union(&mut parent, id(wa), id(wb));
+        } else {
+            apart.push((wa, wb, pa, pb));
+        }
+    }
+    for (wa, wb, pa, pb) in apart {
+        let layer = wires[wa].layer;
+        let (ra, rb) = (find(&mut parent, id(wa)), find(&mut parent, id(wb)));
+        if ra != rb {
+            union(&mut parent, ra, rb);
+            overlap_links.push((at_layer(layer, pa), at_layer(layer, pb)));
+        }
     }
 
     // Pins and ports attach to a wire or pad of the net that touches one of their shapes on its
@@ -702,6 +724,12 @@ pub(crate) fn build(input: &NetShapes<'_>, issues: &mut Vec<Issue>) -> Option<Gr
             y: c.3.y,
         };
         let Some(first) = c.first() else {
+            if t.rects.is_empty() {
+                issues.push(
+                    Issue::new(IssueKind::NoShape, String::new()).with_detail(t.name.clone()),
+                );
+                continue;
+            }
             issues
                 .push(Issue::new(IssueKind::PinOffWire, String::new()).with_detail(t.name.clone()));
             continue;

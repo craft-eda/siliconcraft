@@ -60,3 +60,34 @@ fn the_run_says_that_coupling_is_folded() {
     let out = run(&w, &rules(), &metal_of);
     assert_eq!(out.1.last().unwrap().code().as_str(), "EXT0108");
 }
+
+#[test]
+fn two_pins_of_one_net_without_a_point_are_both_named() {
+    use sc_core::id::PinId;
+    use sc_db::MasterRef;
+    let mut w = World::new();
+    let top = w.top;
+    w.route(["n"], |t, [n]| {
+        t.add_seg(wire(n, M1, pt(0, 0), pt(3_000, 0), 140)).unwrap();
+        let pins: Vec<PinId> = ["u1", "u2"]
+            .iter()
+            .map(|name| {
+                // Not placed: no point.
+                let inst = t.add_inst(name, top, MasterRef::LibCell(LONG)).unwrap();
+                t.add_pin(inst, "a").unwrap()
+            })
+            .collect();
+        for p in pins {
+            t.connect(p, Some(n)).unwrap();
+        }
+    });
+    let out = run(&w, &rules(), &metal_of);
+    let c = codes(&out);
+    assert_eq!(c.len(), 1, "{c:?}");
+    assert_eq!(c[0].0, "EXT0107");
+    assert!(
+        c[0].1.contains("u1/a") && c[0].1.contains("u2/a"),
+        "{}",
+        c[0].1
+    );
+}

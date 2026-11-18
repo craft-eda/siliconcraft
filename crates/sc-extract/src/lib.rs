@@ -15,6 +15,10 @@
 //! (a net with a power or ground pin of a cell, or with special wiring only) are not extracted; their shapes stay in the
 //! neighbour index.
 //!
+//! Wires of one net that lie on exactly the same line are merged and count their capacitance
+//! once. Parallel wires of one net a few database units apart that overlap are not merged
+//! (they are different lines), so over the overlap they are counted twice.
+//!
 //! Limits, stated so the correlation against the reference extraction can test them: wires of
 //! the same net are not neighbours of each other and do not shield (both sides of a wire use
 //! the row for no neighbour when only wires of its own net are near); via pads are not
@@ -79,6 +83,7 @@ pub(crate) enum IssueKind {
     SkippedSeg,
     NoPoint,
     PinOffWire,
+    NoShape,
     Split,
     Clamped,
     Supply,
@@ -308,8 +313,15 @@ pub fn extract(
             let cost = (segs.row(i).len() + vias.row(i).len() + 1) as u64;
             job.charge(cost)?;
             let mut issues = Vec::new();
-            if network::is_supply(d, pins.row(i)) || special_only(d, segs.row(i), vias.row(i)) {
-                issues.push(Issue::new(IssueKind::Supply, String::new()));
+            let supply = if network::is_supply(d, pins.row(i)) {
+                Some("power or ground pin")
+            } else if special_only(d, segs.row(i), vias.row(i)) {
+                Some("special wiring only")
+            } else {
+                None
+            };
+            if let Some(why) = supply {
+                issues.push(Issue::new(IssueKind::Supply, why.to_string()));
                 return Ok(NetOut { rc: None, issues });
             }
             let mut ports: Vec<network::PortPin> = Vec::new();
@@ -354,7 +366,20 @@ pub fn extract(
                 }
             });
             issues.sort();
-            issues.dedup_by(|a, b| a.kind == b.kind && a.what == b.what);
+            // One issue per kind and subject; the details of the others (the names of several
+            // pins) are joined, so no pin is lost from the message.
+            issues.dedup_by(|a, b| {
+                if a.kind != b.kind || a.what != b.what {
+                    return false;
+                }
+                if !a.detail.is_empty() && !b.detail.split(", ").any(|d| d == a.detail) {
+                    if !b.detail.is_empty() {
+                        b.detail.push_str(", ");
+                    }
+                    b.detail.push_str(&a.detail);
+                }
+                true
+            });
             Ok(NetOut { rc, issues })
         },
     )?;
@@ -446,6 +471,10 @@ fn diagnostic(d: &Design, issue: &Issue, net: NetId, count: u32) -> Diagnostic {
                 issue.detail
             ),
         ),
+        IssueKind::NoShape => (
+            codes::EXT0113,
+            format!("{who}: {} has no shape and is not a node", issue.detail),
+        ),
         IssueKind::Split => (
             codes::EXT0110,
             format!(
@@ -459,7 +488,7 @@ fn diagnostic(d: &Design, issue: &Issue, net: NetId, count: u32) -> Diagnostic {
         ),
         IssueKind::Supply => (
             codes::EXT0112,
-            format!("{who}: a power or ground net is not extracted"),
+            format!("{who}: a net with {what} is not extracted"),
         ),
     };
     Diagnostic::new(code, text)
