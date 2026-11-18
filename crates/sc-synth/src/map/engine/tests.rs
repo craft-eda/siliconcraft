@@ -618,7 +618,7 @@ macro_rules! toy_objective {
                 $value
             }
 
-            fn wire(&self, leaf: f64) -> f64 {
+            fn wire(&self, leaf: f64, _: Site<'_>) -> f64 {
                 leaf
             }
 
@@ -697,7 +697,7 @@ toy_objective!(Cubic, own: |at| cube(&at), value: |at, leaves| cube(&at) + leave
 toy_objective!(PerCell, own: |_at| 1.0, value: |_at, leaves| 1.0 + leaves.iter().sum::<f64>(), share: |v, u| v / u);
 toy_objective!(Arrival, own: |_at| 1.0, value: |_at, leaves| 1.0 + leaves.iter().copied().fold(0.0, f64::max), share: |v, _u| v);
 
-fn run_with<O: Objective<Value = f64>>(
+fn run_with<O: Objective<Value = f64, Mark = ()>>(
     ir: &BitIr,
     m: BModuleId,
     out: Lit,
@@ -707,7 +707,7 @@ fn run_with<O: Objective<Value = f64>>(
     run_chunked(ir, m, out, obj, exact, sc_kernel::TASK_COST)
 }
 
-fn run_chunked<O: Objective<Value = f64>>(
+fn run_chunked<O: Objective<Value = f64, Mark = ()>>(
     ir: &BitIr,
     m: BModuleId,
     out: Lit,
@@ -1301,6 +1301,164 @@ fn the_default_path_gives_one_cover_at_every_thread_count() {
         );
     }
     assert!(groups_seen > 0, "no multi-output group in the fixtures");
+}
+
+// ---- the delay objectives against the clock path ----------------------------------------------
+
+/// A delay model with numbers of its own: a pin delay from the cell and the pin, an arc that
+/// also depends on the output pin, and a fanout term from the load.
+struct ToyDelay;
+
+impl crate::map::delay::MatchDelay for ToyDelay {
+    fn name(&self) -> &'static str {
+        "toy"
+    }
+
+    fn pin_delay(&self, cell: LibCellId, pin: u16, load_ff: f64) -> Option<crate::map::Fs> {
+        Some(
+            60_000 + i64::from(cell.raw() % 11) * 9_000 + i64::from(pin) * 4_000
+                + (load_ff * 1_500.0) as i64,
+        )
+    }
+
+    fn arc_delay(&self, cell: LibCellId, from: u16, to: u16, load_ff: f64) -> Option<crate::map::Fs> {
+        self.pin_delay(cell, from, load_ff).map(|d| d + i64::from(to) * 3_000)
+    }
+
+    fn fanout_delay(&self, load_ff: f64, cell: LibCellId) -> crate::map::Fs {
+        (load_ff * 2_000.0) as i64 + i64::from(cell.raw() % 3) * 1_000
+    }
+
+    fn c_ref_ff(&self) -> f64 {
+        2.0
+    }
+}
+
+/// The delay cover under the clock path and under the objectives on the same inputs.
+fn clock_and_objective(
+    (ir, m, cuts, demands, groups): (&BitIr, BModuleId, &Cuts, &[Lit], &[Group]),
+    times: &crate::map::ModuleTimes,
+    relax: crate::map::Relax,
+    exact: u8,
+) -> (
+    Result<CoverResult, String>,
+    Result<CoverResult, String>,
+) {
+    let model = ToyDelay;
+    let wire = crate::timing::NoWire;
+    let timed = crate::map::Timed {
+        model: &model,
+        wire: &wire,
+        times,
+        sink_caps: None,
+        loads: None,
+        relax,
+    };
+    let d = crate::map::DelayInputs {
+        model: &model,
+        wire: &wire,
+        times,
+        sink_caps: None,
+        relax,
+    };
+    let input = CoverInput {
+        ir,
+        module: m,
+        cuts,
+        lib: lib(),
+        demands,
+        groups,
+        exact,
+        flop_qn: &[],
+        timed: Some(&timed),
+        live: None,
+        chunk_cost: TASK_COST,
+    };
+    let cost = MinArea::new(lib());
+    let old = crate::map::objective::timed_cover(&input, &timed, &cost).map_err(|e| format!("{e:?}"));
+    let new = crate::map::timed::delay_cover(&input, &d, &cost).map_err(|e| format!("{e:?}"));
+    (old, new)
+}
+
+/// The delay cover as objectives of the engine is the cover of the clock path: the same gates,
+/// wires, objective of each pass, arrivals, required times and relaxations, on 200 seeded
+/// random modules of 30 to 300 nodes with random arrivals and required times, both relaxations,
+/// with and without groups.
+#[test]
+fn the_objective_delay_cover_equals_the_clock_cover() {
+    let (mut taken_groups, mut relaxed, mut inverters, mut both_phases, mut errors) =
+        (0usize, 0u64, 0usize, 0usize, 0usize);
+    for seed in 0..200u64 {
+        let gates = 30 + (seed as usize * 37) % 271;
+        let (ir, m, outputs) = random_circuit_outputs(1000 + seed, gates);
+        let (cuts, _) = small_cuts(&ir, m, TASK_COST);
+        let (found, _) = find_in(&ir, &cuts, lib(), TASK_COST);
+        let groups: &[Group] = if seed % 2 == 0 { &found } else { &[] };
+        let mut rng = Rng(seed ^ 0xD1FF);
+        // Demands on both phases of some outputs.
+        let mut demands = outputs.clone();
+        for o in &outputs {
+            if rng.below(3) == 0 {
+                demands.push(o.not());
+            }
+        }
+        let mut times = crate::map::ModuleTimes::default();
+        for raw in 1..=8u32 {
+            let l = Lit::new(NodeId::new(raw), false);
+            times.inputs.push((l, rng.below(200_000) as i64));
+        }
+        let mut outs: Vec<Lit> = demands.clone();
+        outs.sort_by_key(|l| l.raw());
+        outs.dedup();
+        for l in outs {
+            // From unreachable to loose.
+            let r = match rng.below(4) {
+                0 => crate::map::FS_INF,
+                1 => 200_000 + rng.below(400_000) as i64,
+                2 => 900_000 + rng.below(900_000) as i64,
+                _ => 3_000_000,
+            };
+            times.outputs.push((l, r));
+        }
+        for relax in [crate::map::Relax::PerOutput, crate::map::Relax::Worst] {
+            let (old, new) = clock_and_objective(
+                (&ir, m, &cuts, &demands, groups),
+                &times,
+                relax,
+                2,
+            );
+            match (old, new) {
+                (Ok(a), Ok(b)) => {
+                    assert_eq!(a.cover, b.cover, "seed {seed}, {relax:?}");
+                    assert_eq!(a.cell_area.to_bits(), b.cell_area.to_bits(), "seed {seed}");
+                    assert_eq!(a.objective.to_bits(), b.objective.to_bits(), "seed {seed}");
+                    assert_eq!(a.stats.ties, b.stats.ties, "seed {seed}");
+                    taken_groups += a.cover.gates.iter().filter(|g| !g.partners.is_empty()).count();
+                    inverters += a
+                        .cover
+                        .gates
+                        .iter()
+                        .filter(|g| g.cell == lib().inverter().0)
+                        .count();
+                    relaxed += u64::from(a.cover.timing.as_ref().map_or(0, |t| t.relaxed));
+                    both_phases += outputs
+                        .iter()
+                        .filter(|o| demands.contains(&o.not()))
+                        .count();
+                }
+                (Err(a), Err(b)) => {
+                    assert_eq!(a, b, "seed {seed}, {relax:?}");
+                    errors += 1;
+                }
+                (a, b) => panic!("seed {seed}, {relax:?}: {:?} against {:?}", a.err(), b.err()),
+            }
+        }
+    }
+    assert!(taken_groups > 0, "no cover took a group");
+    assert!(inverters > 0, "no cover had an inverter");
+    assert!(relaxed > 0, "no output was relaxed");
+    assert!(both_phases > 0, "no demand on both phases");
+    assert_eq!(errors, 0, "a delay cover failed");
 }
 
 // ---- the area cover is pinned across the change of the objective trait -----------------------

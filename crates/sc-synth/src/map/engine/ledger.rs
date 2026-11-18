@@ -54,12 +54,12 @@ pub(super) trait Ledger {
 /// The plain arrays, one entry per node and phase: the ledger of the serial passes. The timed
 /// code reads and writes the fields directly.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct Global {
+pub(in crate::map) struct Global {
     pub(super) imp: Vec<[Imp; 2]>,
     pub(super) refs: Vec<[u32; 2]>,
     pub(super) grefs: Vec<u32>,
     /// The groups of the last exact pass that cost as much as their alternative.
-    pub(super) ties: u64,
+    pub(in crate::map) ties: u64,
 }
 
 impl Ledger for Global {

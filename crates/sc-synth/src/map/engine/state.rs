@@ -31,13 +31,14 @@ use super::ledger::{Global, Imp, Ledger};
 use super::objective::Objective;
 use super::rounds::{self, Config, NodeBody, RoundStats};
 use super::{CoverInput, CoverResult, EngineStats};
-use crate::codes::{SYN0401, SYN0405, SYN0407, SYN0408, SYN0411, SYN0413};
+use crate::codes::{SYN0401, SYN0405, SYN0407, SYN0408};
 use crate::map::cost::Site;
-use crate::map::cover::{Cover, CoverTiming, FlopComplement, Gate, Relax, Timed};
+use crate::map::cover::{Cover, FlopComplement, Gate};
 use crate::map::cuts::{Cuts, MAX_LEAVES};
-use crate::map::delay::{FS_INF, Fs, MatchDelay, add, node_load, sink_pins, sinks_of, sub};
 use crate::map::multi::Group;
 use crate::matchlib::{Excluded, FlopTwin, MatchLib, Reason};
+
+pub(in crate::map) mod legacy;
 
 /// The phase `name` of the step when the cover is timed (`CoverInput::live`).
 pub(in crate::map) fn phase(live: Option<&Live>, name: &'static str) -> Option<PhaseGuard> {
@@ -50,7 +51,7 @@ pub(in crate::map) const EXACT_PHASES: [&str; 2] = ["exact_1", "exact_2"];
 /// The cover of the engine under any objective: the flow pass, the reference counts and the
 /// exact passes of [`State`], which name no unit. `CoverResult::objective` and `Cover::objective_passes` are the sums of the
 /// own costs, `cell_area` the Liberty area.
-pub(in crate::map) fn cover_on<O: Objective<Value = f64>>(
+pub(in crate::map) fn cover_on<O: Objective<Value = f64, Mark = ()>>(
     input: &CoverInput<'_>,
     obj: &O,
 ) -> Result<CoverResult, Diagnostic> {
@@ -82,7 +83,7 @@ pub(in crate::map) enum ExactMode {
 }
 
 /// [`cover_on`] with the mode of the exact passes given.
-pub(in crate::map) fn cover_with<O: Objective<Value = f64>>(
+pub(in crate::map) fn cover_with<O: Objective<Value = f64, Mark = ()>>(
     input: &CoverInput<'_>,
     obj: &O,
     mode: ExactMode,
@@ -167,107 +168,12 @@ pub(in crate::map) fn cover_with<O: Objective<Value = f64>>(
     })
 }
 
-/// The cover under required times: the area-flow and the exact passes under the arrivals of
-/// `timed`, priced by `obj`.
-pub(in crate::map) fn timed_cover<O: Objective<Value = f64>>(
-    input: &CoverInput<'_>,
-    timed: &Timed<'_>,
-    obj: &O,
-) -> Result<CoverResult, Diagnostic> {
-    let CoverInput {
-        ir,
-        module: m,
-        cuts,
-        lib,
-        demands,
-        groups,
-        exact,
-        flop_qn,
-        chunk_cost,
-        ..
-    } = *input;
-    let (mut st, mut led) = State::new(
-        ir,
-        cuts,
-        lib,
-        demands,
-        groups,
-        flop_qn,
-        obj,
-        chunk_cost,
-        DELAY_VISIT,
-    );
-    let mut t = Clock::new(&st, ir, lib, demands, timed);
-    st.flow_timed(&mut led, &mut t, true);
-    if let Some(d) = demands
-        .iter()
-        .find(|d| !st.ok[st.loc(d.node().raw())][usize::from(d.is_compl())])
-    {
-        let d = *d;
-        st.flow(&mut led);
-        if st.ok[st.loc(d.node().raw())][usize::from(d.is_compl())] {
-            return Err(st.no_delay(ir, m, &t, d));
-        }
-        return Err(st.explain(ir, m, cuts, lib, d));
-    }
-    st.select(&mut led, demands);
-    st.forward(&mut led, &mut t);
-    let (required, relaxed, latest_miss) = st.relax(&t, demands, timed);
-    let mut worst = vec![st.worst(&t, demands)];
-    st.backward(&mut led, &mut t, &required);
-    st.flow_timed(&mut led, &mut t, false);
-    st.select(&mut led, demands);
-    let mut passes = vec![st.objective(&led)];
-    st.forward(&mut led, &mut t);
-    st.check(ir, m, &t, &required, "the area-flow pass")?;
-    worst.push(st.worst(&t, demands));
-    for i in 0..exact {
-        st.backward(&mut led, &mut t, &required);
-        st.exact_timed(&mut led, &mut t);
-        passes.push(st.objective(&led));
-        st.forward(&mut led, &mut t);
-        st.check(ir, m, &t, &required, &format!("exact pass {}", i + 1))?;
-        worst.push(st.worst(&t, demands));
-    }
-    let (gates, wires, flop_qn) = st.emit(&led);
-    let arrival = demands
-        .iter()
-        .map(|d| (*d, t.arr[st.loc(d.node().raw())][usize::from(d.is_compl())]))
-        .collect();
-    let cell_area = st.cell_area(&led, lib);
-    let objective = st.objective(&led);
-    let cover = Cover {
-        gates,
-        wires,
-        flop_qn,
-        area: cell_area,
-        objective_passes: passes,
-        timing: Some(CoverTiming {
-            arrival,
-            required,
-            relaxed,
-            latest_miss,
-            worst,
-        }),
-    };
-    Ok(CoverResult {
-        cover,
-        cell_area,
-        objective,
-        stats: EngineStats {
-            ties: led.ties,
-            ..EngineStats::default()
-        },
-        notes: Vec::new(),
-    })
-}
-
 // ---- the state --------------------------------------------------------------------------------
 
 /// Every table is indexed by a dense local index, the position of the node in `ids`, so a module
 /// costs memory in proportion to its own size and not to the size of the design. The local
 /// order is the order of the node IDs. The candidates of all nodes are in one list.
-struct State<'a, O: Objective> {
+pub(in crate::map) struct State<'a, O: Objective> {
     inv_cell: LibCellId,
     /// The values and prices of every cell, inverter and group, and the tie tolerance.
     obj: &'a O,
@@ -296,7 +202,7 @@ struct State<'a, O: Objective> {
 /// The per-node body of the exact area pass as `rounds` runs it.
 struct StateVisit<'s, 'a, O: Objective>(&'s State<'a, O>);
 
-impl<O: Objective<Value = f64>> NodeBody for StateVisit<'_, '_, O> {
+impl<O: Objective<Mark = ()>> NodeBody for StateVisit<'_, '_, O> {
     fn visit(&self, n: usize, l: &mut impl Ledger) {
         self.0.visit(n, l);
     }
@@ -308,7 +214,7 @@ const NO_GROUP: u32 = u32::MAX;
 /// The (node, phase) pairs that one implementation uses: at most `MAX_LEAVES` (a cut or a cell
 /// has at most that many inputs), in a fixed array, so decoding a candidate allocates nothing.
 #[derive(Clone, Copy)]
-struct Kids {
+pub(in crate::map) struct Kids {
     len: u8,
     v: [(usize, usize); MAX_LEAVES],
 }
@@ -327,13 +233,130 @@ impl Kids {
         k
     }
 
-    fn push(&mut self, e: (usize, usize)) {
+    pub(in crate::map) fn push(&mut self, e: (usize, usize)) {
         self.v[usize::from(self.len)] = e;
         self.len += 1;
     }
 
-    fn as_slice(&self) -> &[(usize, usize)] {
+    pub(in crate::map) fn as_slice(&self) -> &[(usize, usize)] {
         &self.v[..usize::from(self.len)]
+    }
+}
+
+/// What a delay objective sizes its tables by (see `State::shape`).
+pub(in crate::map) struct Shape {
+    /// The raw IDs of the nodes the cover knows, ascending.
+    pub ids: Vec<u32>,
+    /// Which of them are logic nodes.
+    pub logic: Vec<bool>,
+    /// The number of logic fanins that read each.
+    pub logic_reads: Vec<u32>,
+    /// The cells of the candidates, with the input count of each.
+    pub cells: Vec<(LibCellId, u8)>,
+    /// The inverter.
+    pub inv_cell: LibCellId,
+    /// The groups: cell, the output position of each root, input count.
+    pub groups: Vec<(LibCellId, [u8; 2], u8)>,
+}
+
+/// What the implementation of a used phase reads, for the required-time walk.
+pub(in crate::map) enum Use {
+    /// A source or nothing: it reads no phase.
+    Leaf,
+    /// An inverter on the other phase of the node.
+    Inverter,
+    /// A wire from phase `q` of local node `x`.
+    Wire { x: usize, q: usize },
+    /// A cell whose inputs read the (node, phase) pairs `leaves`, in master pin order.
+    Cell { cell: LibCellId, leaves: Kids },
+    /// The output at position `out` of a cell with several outputs, read through the (node,
+    /// phase) pairs `ins` in cell input order.
+    Group {
+        cell: LibCellId,
+        out: usize,
+        ins: Kids,
+    },
+}
+
+/// A read-only view of the cover a pass chose: the visit order, which phases are used and what
+/// each implementation reads. The required-time walk of `map/timed.rs` reads the cover through
+/// it and changes nothing.
+pub(in crate::map) struct CoverView<'s, 'a, O: Objective> {
+    st: &'s State<'a, O>,
+    led: &'s Global,
+}
+
+impl<O: Objective> CoverView<'_, '_, O> {
+    /// The number of nodes.
+    pub(in crate::map) fn len(&self) -> usize {
+        self.st.ids.len()
+    }
+
+    /// The local index of the node of `l`.
+    pub(in crate::map) fn local(&self, l: Lit) -> usize {
+        self.st.loc(l.node().raw())
+    }
+
+    /// The nodes in the order of a backward walk: the logic nodes against the visit order, then
+    /// the others ascending.
+    pub(in crate::map) fn backward_order(&self) -> Vec<usize> {
+        let mut v: Vec<usize> = self.st.order.iter().rev().map(|&n| n as usize).collect();
+        v.extend((0..self.len()).filter(|&n| !self.st.is_logic(n)));
+        v
+    }
+
+    /// The two phases of `n`, the inverter first: the order of a backward walk, which sends the
+    /// required time of an inverter phase to the phase it reads before that is read itself.
+    pub(in crate::map) fn phases_backward(&self, n: usize) -> [usize; 2] {
+        if self.led.imp[n][0] == Imp::Inv {
+            [0, 1]
+        } else {
+            [1, 0]
+        }
+    }
+
+    /// Whether (`n`, `p`) has a user.
+    pub(in crate::map) fn used(&self, n: usize, p: usize) -> bool {
+        self.led.refs[n][p] > 0
+    }
+
+    /// What the implementation of (`n`, `p`) reads.
+    pub(in crate::map) fn reads(&self, n: usize, p: usize) -> Use {
+        let st = self.st;
+        match self.led.imp[n][p] {
+            Imp::None | Imp::Source => Use::Leaf,
+            Imp::Inv => Use::Inverter,
+            Imp::Group(g) => {
+                let info = &st.groups[g as usize];
+                match info.roots.iter().position(|r| r.node as usize == n) {
+                    None => Use::Leaf,
+                    Some(ri) => {
+                        let mut ins = Kids::new();
+                        for l in &info.ins[..usize::from(info.len)] {
+                            ins.push((st.loc(l.node().raw()), usize::from(l.is_compl())));
+                        }
+                        Use::Group {
+                            cell: info.cell,
+                            out: usize::from(info.roots[ri].pos),
+                            ins,
+                        }
+                    }
+                }
+            }
+            Imp::Cand(i) => {
+                let c = st.cand(n, i as usize);
+                match c.kind {
+                    Kind::Alias { leaf, flip } => Use::Wire {
+                        x: st.loc(leaf),
+                        q: p ^ usize::from(flip),
+                    },
+                    Kind::Gate { cell, .. } => Use::Cell {
+                        cell,
+                        leaves: st.gate_kids(&c),
+                    },
+                }
+            }
+        }
     }
 }
 
@@ -353,8 +376,8 @@ const _: () = {
 
 /// The visit order of the area cover and of the delay cover. Both entry points and the test
 /// probe read these, so a change of either shows in the tests.
-const AREA_VISIT: Visit = Visit::Level;
-const DELAY_VISIT: Visit = Visit::Depth;
+pub(in crate::map) const AREA_VISIT: Visit = Visit::Level;
+pub(in crate::map) const DELAY_VISIT: Visit = Visit::Depth;
 
 /// Which order [`visit_probe`] takes: the one an entry point uses, or one named.
 #[cfg(test)]
@@ -370,7 +393,7 @@ pub(in crate::map) enum Probe {
 /// phase as bits) in visit order: what a test reads to see which order a cover takes and that
 /// the flow values do not depend on it.
 #[cfg(test)]
-pub(in crate::map) fn visit_probe<O: Objective<Value = f64>>(
+pub(in crate::map) fn visit_probe<O: Objective<Value = f64, Mark = ()>>(
     input: &CoverInput<'_>,
     obj: &O,
     which: Probe,
@@ -388,7 +411,7 @@ pub(in crate::map) fn visit_probe<O: Objective<Value = f64>>(
 
 /// The state of the cover under the order `which`, for the probes.
 #[cfg(test)]
-fn probe_state<'a, O: Objective<Value = f64>>(
+fn probe_state<'a, O: Objective<Value = f64, Mark = ()>>(
     input: &CoverInput<'a>,
     obj: &'a O,
     which: Probe,
@@ -416,7 +439,7 @@ fn probe_state<'a, O: Objective<Value = f64>>(
 /// order of the groups; the later root decides the group. A test reads it to see which root
 /// decides under an order.
 #[cfg(test)]
-pub(in crate::map) fn group_roots<O: Objective<Value = f64>>(
+pub(in crate::map) fn group_roots<O: Objective<Value = f64, Mark = ()>>(
     input: &CoverInput<'_>,
     obj: &O,
     which: Probe,
@@ -438,7 +461,7 @@ pub(in crate::map) fn group_roots<O: Objective<Value = f64>>(
 /// first). The area-flow and the selection passes take any topological order; the exact passes
 /// and the choice of the later root of a group depend on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Visit {
+pub(in crate::map) enum Visit {
     /// Depth-first post-order from the lowest node ID (`topological`): the order of the delay
     /// cover.
     Depth,
@@ -477,7 +500,7 @@ impl<'a, O: Objective> State<'a, O> {
         clippy::too_many_arguments,
         reason = "the module's IR, cuts and library, its demands, groups and twins, the objective and the chunk cost of the candidates"
     )]
-    fn new(
+    pub(in crate::map) fn new(
         ir: &BitIr,
         cuts: &'a Cuts,
         lib: &MatchLib,
@@ -631,7 +654,7 @@ impl<'a, O: Objective> State<'a, O> {
 
     /// The bytes of the tables and the candidates of the cover and the nodes they are sized
     /// by, as the statistics of the engine (`ties` left at 0).
-    fn footprint(&self) -> EngineStats {
+    pub(in crate::map) fn footprint(&self) -> EngineStats {
         let n = self.ids.len();
         let per_node = std::mem::size_of::<u32>() * 3 // ids, order, group_at
             + std::mem::size_of::<f64>() // uses
@@ -753,7 +776,7 @@ impl<'a, O: Objective> State<'a, O> {
     /// which all lie in its fanin cone, so any topological order gives the same values: the pass
     /// runs in the visit order of the cover without changing a value
     /// (`tests::the_flow_values_do_not_depend_on_the_visit_order`).
-    fn flow(&mut self, led: &mut Global) {
+    pub(in crate::map) fn flow(&mut self, led: &mut Global) {
         // A constant is free in both values.
         let free = |me: &Self, n: usize, p: u8| me.obj.source(me.site(n, p, &[]));
         self.settle(
@@ -813,7 +836,8 @@ impl<'a, O: Objective> State<'a, O> {
                         for (p, d) in direct.iter_mut().enumerate() {
                             let lp = p ^ usize::from(flip);
                             if spread(&[(Lit::new(NodeId::new(leaf), false), lp)], &mut shared) {
-                                let v = self.obj.wire(shared[0]);
+                                let lits = [Lit::new(NodeId::new(leaf), false)];
+                                let v = self.obj.wire(shared[0], self.site(n, p as u8, &lits));
                                 if self.obj.better(&v, &d.0) {
                                     *d = (v, Imp::Cand(ci as u32));
                                 }
@@ -861,6 +885,90 @@ impl<'a, O: Objective> State<'a, O> {
             self.obj
                 .group(g.cell, usize::from(me.pos), at, &shared, uses(me), sum),
         ))
+    }
+
+    // ---- what a delay objective reads of the state ----
+
+    /// The same cover tables under another objective (the values `af` start again as that
+    /// objective's `none`, the next flow pass sets them): the tables of the candidates, the
+    /// groups and the uses are the state's, not the objective's, so they are not made again.
+    pub(in crate::map) fn rebind<'b, P: Objective>(self, obj: &'b P) -> State<'b, P>
+    where
+        'a: 'b,
+    {
+        let n = self.ids.len();
+        State {
+            inv_cell: self.inv_cell,
+            obj,
+            uses: self.uses,
+            cuts: self.cuts,
+            ids: self.ids,
+            order: self.order,
+            logic: self.logic,
+            cd: self.cd,
+            ok: self.ok,
+            af: vec![[obj.none(); 2]; n],
+            groups: self.groups,
+            group_at: self.group_at,
+            qn: self.qn,
+        }
+    }
+
+    /// What the delay objectives size their own tables by: the nodes the cover knows, which of
+    /// them are logic, the number of logic fanins that read each, the cells of the candidates
+    /// with their input counts, the inverter and the groups.
+    pub(in crate::map) fn shape(&self, ir: &BitIr) -> Shape {
+        let mut logic_reads = vec![0u32; self.ids.len()];
+        for &x in &self.order {
+            for f in ir.fanins(self.node(x as usize)) {
+                logic_reads[self.loc(f.node().raw())] += 1;
+            }
+        }
+        let mut inputs = vec![0u8; self.cd.cells().len()];
+        let mut seen = vec![false; inputs.len()];
+        for p in self.cd.all() {
+            let e = p.cell as usize;
+            if p.flags & Packed::WIRE == 0 && !seen[e] {
+                seen[e] = true;
+                inputs[e] = p.flags & 0b111;
+            }
+        }
+        Shape {
+            ids: self.ids.clone(),
+            logic: self.logic.clone(),
+            logic_reads,
+            cells: self
+                .cd
+                .cells()
+                .iter()
+                .copied()
+                .zip(inputs)
+                .collect(),
+            inv_cell: self.inv_cell,
+            groups: self
+                .groups
+                .iter()
+                .map(|g| (g.cell, [g.roots[0].pos, g.roots[1].pos], g.len))
+                .collect(),
+        }
+    }
+
+    /// The first demand that no implementation covers, if any.
+    pub(in crate::map) fn unmet(&self, demands: &[Lit]) -> Option<Lit> {
+        demands
+            .iter()
+            .copied()
+            .find(|d| !self.ok[self.loc(d.node().raw())][usize::from(d.is_compl())])
+    }
+
+    /// Whether `d` has an implementation.
+    pub(in crate::map) fn is_met(&self, d: Lit) -> bool {
+        self.ok[self.loc(d.node().raw())][usize::from(d.is_compl())]
+    }
+
+    /// A read-only view of the cover `led` holds.
+    pub(in crate::map) fn view<'s>(&'s self, led: &'s Global) -> CoverView<'s, 'a, O> {
+        CoverView { st: self, led }
     }
 
     // ---- reference counting ----
@@ -945,7 +1053,7 @@ impl<'a, O: Objective> State<'a, O> {
     }
 
     /// Resets the uses and takes one for each demand.
-    fn select(&self, led: &mut Global, demands: &[Lit]) {
+    pub(in crate::map) fn select(&self, led: &mut Global, demands: &[Lit]) {
         led.refs.iter_mut().for_each(|r| *r = [0; 2]);
         led.grefs.iter_mut().for_each(|r| *r = 0);
         for d in demands {
@@ -959,7 +1067,7 @@ impl<'a, O: Objective> State<'a, O> {
     }
 
     /// The objective of the cells in use, summed in node order: the sum of their prices.
-    fn objective(&self, led: &Global) -> f64 {
+    pub(in crate::map) fn objective(&self, led: &Global) -> f64 {
         let mut a = 0.0;
         for n in 0..led.refs.len() {
             for p in 0..2 {
@@ -977,7 +1085,7 @@ impl<'a, O: Objective> State<'a, O> {
     }
 
     /// The Liberty area of the cells in use, summed in the order of [`State::objective`].
-    fn cell_area(&self, led: &Global, lib: &MatchLib) -> f64 {
+    pub(in crate::map) fn cell_area(&self, led: &Global, lib: &MatchLib) -> f64 {
         let area = |cell: LibCellId| {
             let a = lib.cell_area(cell);
             debug_assert!(a.is_some(), "the cover placed a cell without an area");
@@ -1044,49 +1152,9 @@ impl<'a, O: Objective> State<'a, O> {
     }
 }
 
-/// The exact passes. They take an optional [`Clock`], so they read arrivals and required times
-/// as `Fs` through the timed methods, which need a value that is a number: this is the only part
-/// of the state that does (the flow pass, the counts and the emit take any objective).
-impl<O: Objective<Value = f64>> State<'_, O> {
-    /// Relaxes the demands that pass D cannot meet: the time each demand is held to, the number
-    /// of demands whose arrival was later than their required time, and the latest such miss as
-    /// (arrival, required time), `(0, 0)` without one.
-    fn relax(
-        &self,
-        t: &Clock<'_>,
-        demands: &[Lit],
-        timed: &Timed<'_>,
-    ) -> (Vec<(Lit, Fs)>, u32, (Fs, Fs)) {
-        let mut relaxed = 0;
-        let mut latest_miss = (0, 0);
-        let mut required = Vec::with_capacity(demands.len());
-        let arrival = |d: &Lit| t.arr[self.loc(d.node().raw())][usize::from(d.is_compl())];
-        let missed = demands
-            .iter()
-            .any(|d| arrival(d) > timed.times.required(*d));
-        let floor = match timed.relax {
-            Relax::Worst if missed => demands.iter().map(arrival).max().unwrap_or(0),
-            _ => 0,
-        };
-        for d in demands {
-            let a = arrival(d);
-            let r = timed.times.required(*d);
-            if a > r {
-                relaxed += 1;
-                latest_miss = latest_miss.max((a, r));
-            }
-            required.push((*d, r.max(a).max(floor)));
-        }
-        (required, relaxed, latest_miss)
-    }
-
-    fn exact(&self, led: &mut Global) {
-        led.ties = 0;
-        for oi in 0..self.order.len() {
-            self.visit(self.order[oi] as usize, led);
-        }
-    }
-
+/// The exact passes in rounds keep nothing next to the counts: they are bound to `Mark = ()`, so a
+/// delay objective never takes them.
+impl<O: Objective<Mark = ()>> State<'_, O> {
     /// The pass in rounds: the same visits, evaluated speculatively in parallel and committed in
     /// order (see `rounds`). The state equals that of [`State::exact`].
     fn exact_rounds(&self, led: &mut Global, cfg: Config) -> RoundStats {
@@ -1098,6 +1166,21 @@ impl<O: Objective<Value = f64>> State<'_, O> {
             &StateVisit(self),
             cfg,
         )
+    }
+}
+
+/// The marks of the phases of a cover, by local index: what an exact pass keeps next to the
+/// counts (`Objective::Mark`).
+type Marks<'m, O> = &'m mut [[<O as Objective>::Mark; 2]];
+
+/// The exact passes, serial. Under a delay objective they keep a mark for each phase and a
+/// change is taken only when the objective admits the mark it gives.
+impl<O: Objective> State<'_, O> {
+    fn exact(&self, led: &mut Global) {
+        led.ties = 0;
+        for oi in 0..self.order.len() {
+            self.visit(self.order[oi] as usize, led);
+        }
     }
 
     /// The visit of node `n` in the exact area pass: the state it changes is `l` alone.
@@ -1130,67 +1213,6 @@ impl<O: Objective<Value = f64>> State<'_, O> {
         }
     }
 
-    /// The joint move of the two phases of node `n` when one is a cell (or a wire) and the other
-    /// an inverter on it: the pair {direct `q`, inverter on it for `p`} against the pair now,
-    /// {direct `p`, inverter on it for `q`} (`q` is the phase that is the inverter now). The
-    /// single-phase moves cannot make it: `options` gives no inverter for `p` while `q` is an
-    /// inverter, and `q` alone as a cell adds a cell without freeing `p`. Both phases must be
-    /// read by something other than the inverter. Every candidate of `q` is priced with the
-    /// exact reference counts of the pair together (`set_imp` and `undo`, so a shared leaf or a
-    /// leaf phase that is already in use costs nothing again) and the cheapest is taken when it
-    /// saves more than 1e-9 um2. With a clock a state is a candidate only when `q` arrives by
-    /// the earlier of its required time and that of `p` less the inverter, which also holds `p`
-    /// through the inverter to its own (the checks of [`State::req_eff`]).
-    fn swap(&self, l: &mut impl Ledger, n: usize, mut clock: Option<&mut Clock<'_>>) {
-        let q = if l.imp(n, 0) == Imp::Inv {
-            0
-        } else if l.imp(n, 1) == Imp::Inv {
-            1
-        } else {
-            return;
-        };
-        let p = 1 - q;
-        // `p` is read by the inverter of `q` and by something else; `q` by something.
-        if n == 0 || l.le(n, q, 0) || l.le(n, p, 1) {
-            return;
-        }
-        // `p` must still meet what its other users ask of it, through the inverter now.
-        let mut limit = None;
-        if let Some(ck) = clock.as_deref() {
-            let Some(inv) = self.inv_delay(ck, n, p) else {
-                return;
-            };
-            limit = Some(sub(ck.req_own[n][p], inv).min(ck.req[n][q]));
-        }
-        let mut log = Vec::new();
-        let mut best: Option<(f64, Imp)> = None;
-        for opt in self.options(l, n, q) {
-            if matches!(opt, Imp::Inv | Imp::Source) {
-                continue;
-            }
-            if let (Some(ck), Some(limit)) = (clock.as_deref_mut(), limit) {
-                match self.arrival_of(ck, n, q, opt) {
-                    Some(at) if at <= limit => {}
-                    _ => continue,
-                }
-            }
-            let delta =
-                self.set_imp(l, n, q, opt, &mut log) + self.set_imp(l, n, p, Imp::Inv, &mut log);
-            self.undo(l, &mut log, 0);
-            if delta < best.map_or(-self.obj.tie(), |prev| prev.0 - self.obj.tie()) {
-                best = Some((delta, opt));
-            }
-        }
-        let Some((_, opt)) = best else {
-            return;
-        };
-        self.set_imp(l, n, q, opt, &mut log);
-        self.set_imp(l, n, p, Imp::Inv, &mut log);
-        if let Some(ck) = clock {
-            ck.arr[n][q] = self.arrival_of(ck, n, q, opt).unwrap_or(FS_INF);
-            ck.arr[n][p] = self.arrival_of(ck, n, p, Imp::Inv).unwrap_or(FS_INF);
-        }
-    }
 
     /// For node `n`: the phase that is on its group (kept until the later root decides), and the
     /// group when `n` is the later root and decides it.
@@ -1212,17 +1234,260 @@ impl<O: Objective<Value = f64>> State<'_, O> {
         (held, decide)
     }
 
+    /// The exact pass under a delay objective: as [`State::exact`], each used phase choosing
+    /// only among the implementations whose mark the objective admits. The marks are kept
+    /// current in visit order; the objective's required times are fixed for the pass.
+    pub(in crate::map) fn exact_marked(&self, led: &mut Global, m: Marks<'_, O>) {
+        for oi in 0..self.order.len() {
+            let n = self.order[oi] as usize;
+            // The leaves of `n` may have moved earlier in this pass: both phases from them
+            // first, so an inverter option reads the mark of the other phase as it is now.
+            self.refresh(led, m, n);
+            let (held, decide) = self.group_role(led, n);
+            for p in Self::phase_order(led, n) {
+                if led.refs[n][p] == 0 || held == Some(p) {
+                    m[n][p] = self.mark_of(m, n, p, led.imp[n][p]);
+                    continue;
+                }
+                let cur = led.imp[n][p];
+                let inv = self.inverter_user(led, n, p);
+                let mut best = (self.release(led, n, p, cur), cur);
+                for opt in self.options(led, n, p) {
+                    if opt == cur {
+                        continue;
+                    }
+                    let mark = self.mark_of(m, n, p, opt);
+                    if !self.admits_at(n, p, mark, inv) {
+                        continue;
+                    }
+                    let a = self.trial(led, n, p, opt);
+                    if a < best.0 - self.obj.tie() {
+                        best = (a, opt);
+                    }
+                }
+                led.imp[n][p] = best.1;
+                for &(cn, cp) in self.children(n, p, best.1).as_slice() {
+                    self.bump(led, cn, cp, true);
+                }
+                m[n][p] = self.mark_of(m, n, p, best.1);
+            }
+            if let Some(gi) = decide {
+                self.decide(led, gi, Some(&mut *m));
+                self.refresh(led, m, n);
+            }
+            if self.group_at[n] == NO_GROUP {
+                self.swap(led, n, Some(&mut *m));
+            }
+            for p in 0..2 {
+                if led.imp[n][p] == Imp::Inv {
+                    m[n][p] = self.mark_of(m, n, p, Imp::Inv);
+                }
+            }
+        }
+    }
+
+    /// The phases of `n`, the one that is not an inverter first.
+    fn phase_order(l: &mut impl Ledger, n: usize) -> [usize; 2] {
+        if l.imp(n, 0) == Imp::Inv {
+            [1, 0]
+        } else {
+            [0, 1]
+        }
+    }
+
+    /// The mark of phase `p` of node `n` implemented by `imp`, from the marks `m` of what it
+    /// reads; the mark of no implementation when it reads a phase without one.
+    fn mark_of(&self, m: &[[O::Mark; 2]], n: usize, p: usize, imp: Imp) -> O::Mark {
+        let none = self.obj.mark_none();
+        match imp {
+            Imp::None => none,
+            Imp::Group(g) => {
+                let info = &self.groups[g as usize];
+                let Some(ri) = info.roots.iter().position(|r| r.node as usize == n) else {
+                    return none;
+                };
+                if usize::from(info.roots[ri].phase) != p {
+                    return none;
+                }
+                let len = usize::from(info.len);
+                let mut marks = [none; MAX_LEAVES];
+                for (slot, l) in info.ins[..len].iter().enumerate() {
+                    let x = self.loc(l.node().raw());
+                    let q = usize::from(l.is_compl());
+                    if !self.ok[x][q] {
+                        return none;
+                    }
+                    marks[slot] = m[x][q];
+                }
+                let at = self.site(n, p as u8, &info.ins[..len]);
+                self.obj
+                    .mark_group(info.cell, usize::from(info.roots[ri].pos), at, &marks[..len])
+            }
+            Imp::Source => {
+                if p == 0 {
+                    self.obj.mark_source(self.site(n, 0, &[]))
+                } else {
+                    none
+                }
+            }
+            Imp::Inv => {
+                if !self.ok[n][1 - p] {
+                    return none;
+                }
+                let leaf = [Lit::new(self.node(n), p == 0)];
+                self.obj
+                    .mark_inverted(m[n][1 - p], self.site(n, p as u8, &leaf))
+            }
+            Imp::Cand(i) => {
+                let c = self.cand(n, i as usize);
+                match c.kind {
+                    Kind::Alias { leaf, flip } => {
+                        let x = self.loc(leaf);
+                        let q = p ^ usize::from(flip);
+                        if self.ok[x][q] { m[x][q] } else { none }
+                    }
+                    Kind::Gate { cell, out_neg } => {
+                        if usize::from(out_neg) != p {
+                            return none;
+                        }
+                        let mut marks = [none; MAX_LEAVES];
+                        let inputs = c.inputs();
+                        for (slot, l) in inputs.iter().enumerate() {
+                            let x = self.loc(l.node().raw());
+                            let q = usize::from(l.is_compl());
+                            if !self.ok[x][q] {
+                                return none;
+                            }
+                            marks[slot] = m[x][q];
+                        }
+                        self.obj.mark_cell(
+                            cell,
+                            self.site(n, p as u8, inputs),
+                            &marks[..inputs.len()],
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /// Sets the marks of both phases of node `n` from its implementations, the phase that is not
+    /// an inverter first.
+    fn refresh(&self, l: &mut impl Ledger, m: Marks<'_, O>, n: usize) {
+        for p in Self::phase_order(l, n) {
+            let v = self.mark_of(m, n, p, l.imp(n, p));
+            m[n][p] = v;
+        }
+    }
+
+    /// The marks of every node and phase from the chosen implementations, from scratch in visit
+    /// order. The constant carries the mark of a source on both phases.
+    pub(in crate::map) fn forward_marks(&self, led: &mut Global, m: Marks<'_, O>) {
+        let src = self.obj.mark_source(self.site(0, 0, &[]));
+        m[0] = [src, src];
+        let sources: Vec<usize> = (1..self.ids.len()).filter(|&n| !self.is_logic(n)).collect();
+        let logic: Vec<usize> = self.order.iter().map(|&n| n as usize).collect();
+        for n in sources.into_iter().chain(logic) {
+            self.refresh(led, m, n);
+        }
+    }
+
+    /// The marks of a cover before a forward pass: every phase without one.
+    pub(in crate::map) fn blank_marks(&self) -> Vec<[O::Mark; 2]> {
+        vec![[self.obj.mark_none(); 2]; self.ids.len()]
+    }
+
+    /// The mark of the literal `d`.
+    pub(in crate::map) fn mark_at(&self, m: &[[O::Mark; 2]], d: Lit) -> O::Mark {
+        m[self.loc(d.node().raw())][usize::from(d.is_compl())]
+    }
+
+    /// The site of the inverter on phase `p` of node `n` when phase `1 - p` is a used inverter
+    /// on it, as an exact pass holds `p` to the required time of what that inverter feeds.
+    fn inverter_user(&self, l: &mut impl Ledger, n: usize, p: usize) -> Option<usize> {
+        (l.imp(n, 1 - p) == Imp::Inv && !l.le(n, 1 - p, 0)).then_some(1 - p)
+    }
+
+    /// Whether phase `p` of node `n` may carry `mark`, the inverter user `inv` (a phase of `n`)
+    /// included.
+    fn admits_at(&self, n: usize, p: usize, mark: O::Mark, inv: Option<usize>) -> bool {
+        let leaf = inv.map(|q| [Lit::new(self.node(n), q == 0)]);
+        let inv_at = inv.zip(leaf.as_ref()).map(|(q, l)| self.site(n, q as u8, l));
+        self.obj.admits(self.site(n, p as u8, &[]), mark, inv_at)
+    }
+
+    /// The joint move of the two phases of node `n` when one is a cell (or a wire) and the other
+    /// an inverter on it: the pair {direct `q`, inverter on it for `p`} against the pair now,
+    /// {direct `p`, inverter on it for `q`} (`q` is the phase that is the inverter now). The
+    /// single-phase moves cannot make it: `options` gives no inverter for `p` while `q` is an
+    /// inverter, and `q` alone as a cell adds a cell without freeing `p`. Both phases must be
+    /// read by something other than the inverter. Every candidate of `q` is priced with the
+    /// exact reference counts of the pair together (`set_imp` and `undo`, so a shared leaf or a
+    /// leaf phase that is already in use costs nothing again) and the cheapest is taken when it
+    /// saves more than the tie tolerance. With marks a state is a candidate only when the
+    /// objective admits the new mark of `q` with the inverter on it for `p`
+    /// (`Objective::admits_swap`), which also holds `p` through the inverter to its own.
+    fn swap(&self, l: &mut impl Ledger, n: usize, marks: Option<Marks<'_, O>>) {
+        let q = if l.imp(n, 0) == Imp::Inv {
+            0
+        } else if l.imp(n, 1) == Imp::Inv {
+            1
+        } else {
+            return;
+        };
+        let p = 1 - q;
+        // `p` is read by the inverter of `q` and by something else; `q` by something.
+        if n == 0 || l.le(n, q, 0) || l.le(n, p, 1) {
+            return;
+        }
+        let mut log = Vec::new();
+        let mut best: Option<(f64, Imp)> = None;
+        for opt in self.options(l, n, q) {
+            if matches!(opt, Imp::Inv | Imp::Source) {
+                continue;
+            }
+            if let Some(m) = marks.as_deref() {
+                let mark = self.mark_of(m, n, q, opt);
+                let leaf = [Lit::new(self.node(n), p == 0)];
+                if !self.obj.admits_swap(
+                    self.site(n, q as u8, &[]),
+                    mark,
+                    self.site(n, p as u8, &leaf),
+                ) {
+                    continue;
+                }
+            }
+            let delta =
+                self.set_imp(l, n, q, opt, &mut log) + self.set_imp(l, n, p, Imp::Inv, &mut log);
+            self.undo(l, &mut log, 0);
+            if delta < best.map_or(-self.obj.tie(), |prev| prev.0 - self.obj.tie()) {
+                best = Some((delta, opt));
+            }
+        }
+        let Some((_, opt)) = best else {
+            return;
+        };
+        self.set_imp(l, n, q, opt, &mut log);
+        self.set_imp(l, n, p, Imp::Inv, &mut log);
+        if let Some(m) = marks {
+            let at_q = self.mark_of(m, n, q, opt);
+            m[n][q] = at_q;
+            let at_p = self.mark_of(m, n, p, Imp::Inv);
+            m[n][p] = at_p;
+        }
+    }
+
     /// The group `gi` is decided at its later root: keep it as it is, give each used root its
     /// best alternative (priced together), or give each used root to the group. The cheapest
-    /// wins; a change needs to save more than 1e-9 um2.
+    /// wins; a change needs to save more than the tie tolerance.
     ///
     /// A root is used when its group phase has uses. A root whose other phase has uses (and
     /// reads nothing of the group yet) takes the group through an inverter when the group is
     /// taken.
     ///
-    /// With a clock (the exact pass under required times) a state is a candidate only when
+    /// With marks (the exact pass under a delay objective) a state is a candidate only when
     /// [`State::fits`] holds for it.
-    fn decide(&self, l: &mut impl Ledger, gi: usize, mut t: Option<&mut Clock<'_>>) {
+    fn decide(&self, l: &mut impl Ledger, gi: usize, mut t: Option<Marks<'_, O>>) {
         let g = self.groups[gi];
         let roots: Vec<(usize, usize)> = g
             .roots
@@ -1297,18 +1562,18 @@ impl<O: Objective<Value = f64>> State<'_, O> {
         }
     }
 
-    /// Whether the roots of group `g` meet their required times in the current (trial) state of
-    /// the cover: every used phase of both roots arrives by its effective required time, and
-    /// the earlier root, whose readers the pass has visited already, is no later than it was.
-    /// The arrivals are those of the leaves as they are now; `t.arr` of the two roots is left
-    /// as it was. Without a clock every state fits.
-    fn fits(&self, l: &mut impl Ledger, g: &GInfo, t: Option<&mut Clock<'_>>) -> bool {
+    /// Whether the roots of group `g` fit in the current (trial) state of the cover: the
+    /// objective admits the mark of every used phase of both roots, and the earlier root, whose
+    /// readers the pass has visited already, is no later than it was. The marks are those of the
+    /// leaves as they are now; the marks of the two roots are left as they were. Without marks
+    /// every state fits.
+    fn fits(&self, l: &mut impl Ledger, g: &GInfo, t: Option<Marks<'_, O>>) -> bool {
         let Some(t) = t else {
             return true;
         };
         let nodes = [g.roots[0].node as usize, g.roots[1].node as usize];
         let early = 1 - usize::from(g.late);
-        let saved = [t.arr[nodes[0]], t.arr[nodes[1]]];
+        let saved = [t[nodes[0]], t[nodes[1]]];
         for &n in &nodes {
             self.refresh(l, t, n);
         }
@@ -1318,23 +1583,16 @@ impl<O: Objective<Value = f64>> State<'_, O> {
                 if l.le(n, p, 0) {
                     continue;
                 }
-                let a = t.arr[n][p];
-                if a == FS_INF || a > self.req_eff(l, t, n, p) || (i == early && a > old) {
+                let a = t[n][p];
+                let inv = self.inverter_user(l, n, p);
+                if !self.admits_at(n, p, a, inv) || (i == early && a > old) {
                     ok = false;
                 }
             }
         }
-        t.arr[nodes[0]] = saved[0];
-        t.arr[nodes[1]] = saved[1];
+        t[nodes[0]] = saved[0];
+        t[nodes[1]] = saved[1];
         ok
-    }
-
-    /// Sets the arrivals of both phases of node `n` from its implementations, the phase that is
-    /// not an inverter first.
-    fn refresh(&self, l: &mut impl Ledger, t: &mut Clock<'_>, n: usize) {
-        for p in Self::phase_order(l, n) {
-            t.arr[n][p] = self.arrival_of(t, n, p, l.imp(n, p)).unwrap_or(FS_INF);
-        }
     }
 }
 
@@ -1614,7 +1872,7 @@ impl<O: Objective> State<'_, O> {
         Lit::new(self.node(n), p == 1)
     }
 
-    fn emit(&self, led: &Global) -> (Vec<Gate>, Vec<(Lit, Lit)>, Vec<FlopComplement>) {
+    pub(in crate::map) fn emit(&self, led: &Global) -> (Vec<Gate>, Vec<(Lit, Lit)>, Vec<FlopComplement>) {
         let mut gates = Vec::new();
         let mut flop_qn = Vec::new();
         let mut wires = Vec::new();
@@ -1733,7 +1991,7 @@ impl<O: Objective> State<'_, O> {
 
     /// The error for the demanded literal `d`, which no cover implements: the failing node that
     /// the demand reaches, lowest node ID first.
-    fn explain(&self, ir: &BitIr, m: BModuleId, cuts: &Cuts, lib: &MatchLib, d: Lit) -> Diagnostic {
+    pub(in crate::map) fn explain(&self, ir: &BitIr, m: BModuleId, cuts: &Cuts, lib: &MatchLib, d: Lit) -> Diagnostic {
         let failed = |x: usize| !self.ok[x][0] && !self.ok[x][1];
         let mut seen = vec![false; self.ids.len()];
         let mut stack = vec![self.loc(d.node().raw())];
@@ -1820,624 +2078,6 @@ impl<O: Objective> State<'_, O> {
             ),
         )
         .with_payload(serde_json::json!({ "module": module, "node": n, "cells": names }))
-    }
-}
-
-// ---- times ------------------------------------------------------------------------------------
-
-/// The times of a timed cover, by local index, next to the [`State`].
-struct Clock<'a> {
-    model: &'a dyn MatchDelay,
-    /// The master pin of each input slot of each entry of `State::cells`.
-    pins: Vec<[u16; 6]>,
-    inv_pin: u16,
-    /// The load of each phase of each node in fF (the structural load of the node, or the
-    /// estimate of an earlier cover), and the delay the wire of the node adds.
-    load: Vec<[f64; 2]>,
-    wire_d: Vec<Fs>,
-    /// The arrival at each source node.
-    src: Vec<Fs>,
-    arr: Vec<[Fs; 2]>,
-    req: Vec<[Fs; 2]>,
-    /// The required time of each phase from its users other than an inverter on it: `req`
-    /// without the part that comes through the inverter of the other phase.
-    req_own: Vec<[Fs; 2]>,
-    /// The pins of each group of `State::groups`.
-    gt: Vec<GroupPins>,
-}
-
-/// The pins of a group's cell: the master pin of each input slot, the master pin of the output
-/// of each root, and whether the function of that output depends on that input.
-struct GroupPins {
-    ins: [u16; 6],
-    outs: [u16; 2],
-    dep: [[bool; 6]; 2],
-}
-
-/// Whether the table `bits` of `k` variables depends on variable `i`.
-fn depends(bits: u64, k: usize, i: usize) -> bool {
-    (0..1usize << k)
-        .filter(|r| r >> i & 1 == 0)
-        .any(|r| bits >> r & 1 != bits >> (r | 1 << i) & 1)
-}
-
-impl<'a> Clock<'a> {
-    fn new(
-        st: &State<'_, impl Objective<Value = f64>>,
-        ir: &BitIr,
-        lib: &MatchLib,
-        demands: &[Lit],
-        timed: &Timed<'a>,
-    ) -> Clock<'a> {
-        let sorted = |cell: LibCellId| {
-            let mut out = [0u16; 6];
-            if let Some(p) = lib.var_pins(cell) {
-                let mut p = p.to_vec();
-                p.sort_unstable();
-                for (o, x) in out.iter_mut().zip(p) {
-                    *o = x;
-                }
-            }
-            out
-        };
-        let pins = st.cd.cells().iter().map(|&c| sorted(c)).collect();
-        let inv_pin = sorted(st.inv_cell)[0];
-        let c_ref = timed.model.c_ref_ff();
-        let n = st.ids.len();
-        let mut logic = vec![0u32; n];
-        for &x in &st.order {
-            for f in ir.fanins(st.node(x as usize)) {
-                logic[st.loc(f.node().raw())] += 1;
-            }
-        }
-        let sinks = sinks_of(&logic, demands, timed.sink_caps, c_ref, |raw| {
-            Some(st.loc(raw))
-        });
-        let mut load = Vec::with_capacity(n);
-        let mut wire_d = Vec::with_capacity(n);
-        for (x, s) in sinks.into_iter().enumerate() {
-            let (l, d) = node_load(s, c_ref, timed.wire);
-            // A node the buffered-net model selects keeps its structural load: that load is
-            // the driver of a buffered net, not its pins plus a wire.
-            let est = timed
-                .loads
-                .filter(|_| timed.wire.buffered().is_none())
-                .and_then(|e| e.of(st.node(x).raw()));
-            // The wire capacitance of the structural shape: the structural load less the
-            // capacitance of its pins.
-            let wire_cap = l - sink_pins(s, c_ref).1;
-            load.push(match est {
-                Some(e) => e.map(|c| if c > 0.0 { c + wire_cap } else { l }),
-                None => [l, l],
-            });
-            wire_d.push(d);
-        }
-        let src = (0..n)
-            .map(|x| {
-                let node = st.node(x);
-                let a = [false, true]
-                    .into_iter()
-                    .filter_map(|c| timed.times.arrival(Lit::new(node, c)))
-                    .max();
-                if x == 0 { 0 } else { a.unwrap_or(0) }
-            })
-            .collect();
-        let gt = st
-            .groups
-            .iter()
-            .map(|g| {
-                let mut out = GroupPins {
-                    ins: [0; 6],
-                    outs: [0; 2],
-                    dep: [[false; 6]; 2],
-                };
-                if let Some(c) = lib.multi_cells().iter().find(|c| c.cell == g.cell) {
-                    for (o, x) in out.ins.iter_mut().zip(&c.inputs) {
-                        *o = *x;
-                    }
-                    for (i, r) in g.roots.iter().enumerate() {
-                        let Some(o) = c.outputs.get(usize::from(r.pos)) else {
-                            continue;
-                        };
-                        out.outs[i] = o.pin;
-                        for s in 0..usize::from(g.len).min(c.inputs.len()) {
-                            out.dep[i][s] = depends(o.bits, c.inputs.len(), s);
-                        }
-                    }
-                }
-                out
-            })
-            .collect();
-        Clock {
-            model: timed.model,
-            gt,
-            pins,
-            inv_pin,
-            load,
-            wire_d,
-            src,
-            arr: vec![[FS_INF; 2]; n],
-            req: vec![[FS_INF; 2]; n],
-            req_own: vec![[FS_INF; 2]; n],
-        }
-    }
-}
-
-/// A best implementation of a phase found so far: area flow, arrival, the implementation.
-type Best = (f64, Fs, Imp);
-
-impl Clock<'_> {
-    /// The delay of the fanout and the wire of node `n` driven by `cell`.
-    fn fo(&self, n: usize, p: usize, cell: LibCellId) -> Fs {
-        add(
-            self.model.fanout_delay(self.load[n][p], cell),
-            self.wire_d[n],
-        )
-    }
-}
-
-#[allow(
-    clippy::many_single_char_names,
-    reason = "n is a node, p a phase, t the clock, r a required and a an arrival time throughout"
-)]
-impl<O: Objective<Value = f64>> State<'_, O> {
-    /// The delay through the inverter that drives phase `p` of node `n`, fanout included.
-    fn inv_delay(&self, t: &Clock<'_>, n: usize, p: usize) -> Option<Fs> {
-        let d = t.model.pin_delay(self.inv_cell, t.inv_pin, t.load[n][p])?;
-        Some(add(d, t.fo(n, p, self.inv_cell)))
-    }
-
-    /// The arrival of phase `p` of node `n` implemented by `imp`, from the arrivals of what it
-    /// reads; `None` when it reads a phase without an implementation or the model has no delay
-    /// for one of its arcs.
-    fn arrival_of(&self, t: &Clock<'_>, n: usize, p: usize, imp: Imp) -> Option<Fs> {
-        match imp {
-            Imp::None => None,
-            Imp::Group(g) => {
-                let info = &self.groups[g as usize];
-                let ri = info.roots.iter().position(|r| r.node as usize == n)?;
-                if usize::from(info.roots[ri].phase) != p {
-                    return None;
-                }
-                let gt = &t.gt[g as usize];
-                let mut a = Fs::MIN;
-                let mut any = false;
-                for (slot, l) in info.ins[..usize::from(info.len)].iter().enumerate() {
-                    let x = self.loc(l.node().raw());
-                    let q = usize::from(l.is_compl());
-                    if !self.ok[x][q] {
-                        return None;
-                    }
-                    if !gt.dep[ri][slot] {
-                        continue;
-                    }
-                    let d =
-                        t.model
-                            .arc_delay(info.cell, gt.ins[slot], gt.outs[ri], t.load[n][p])?;
-                    a = a.max(add(t.arr[x][q], d));
-                    any = true;
-                }
-                any.then(|| add(a, t.fo(n, p, info.cell)))
-            }
-            Imp::Source => (p == 0).then(|| t.src[n]),
-            Imp::Inv => {
-                if !self.ok[n][1 - p] {
-                    return None;
-                }
-                Some(add(t.arr[n][1 - p], self.inv_delay(t, n, p)?))
-            }
-            Imp::Cand(i) => {
-                let pk = self.cd.packed(n, i as usize);
-                let c = self.cand(n, i as usize);
-                match c.kind {
-                    Kind::Alias { leaf, flip } => {
-                        let x = self.loc(leaf);
-                        let q = p ^ usize::from(flip);
-                        self.ok[x][q].then(|| t.arr[x][q])
-                    }
-                    Kind::Gate { cell, out_neg } => {
-                        if usize::from(out_neg) != p {
-                            return None;
-                        }
-                        let mut a = Fs::MIN;
-                        for (slot, l) in c.inputs().iter().enumerate() {
-                            let x = self.loc(l.node().raw());
-                            let q = usize::from(l.is_compl());
-                            if !self.ok[x][q] {
-                                return None;
-                            }
-                            let pin = t.pins[pk.cell as usize][slot];
-                            let d = t.model.pin_delay(cell, pin, t.load[n][p])?;
-                            a = a.max(add(t.arr[x][q], d));
-                        }
-                        Some(add(a, t.fo(n, p, cell)))
-                    }
-                }
-            }
-        }
-    }
-
-    /// The required time phase `p` of node `n` must meet now: its own, and when the other
-    /// phase is a used inverter on it, that phase's required time less the inverter.
-    fn req_eff(&self, l: &mut impl Ledger, t: &Clock<'_>, n: usize, p: usize) -> Fs {
-        let mut r = t.req[n][p];
-        if l.imp(n, 1 - p) == Imp::Inv && !l.le(n, 1 - p, 0) {
-            let d = self.inv_delay(t, n, 1 - p).unwrap_or(0);
-            r = r.min(sub(t.req[n][1 - p], d));
-        }
-        r
-    }
-
-    /// Chooses the implementation of each phase of `n` among the best direct ones and the
-    /// other phase plus an inverter; sets `af`, `ok`, `imp` and the arrival. By arrival then
-    /// area flow when `by_arrival`, else by area flow among those that meet the required time.
-    fn settle_timed(
-        &mut self,
-        led: &mut Global,
-        t: &mut Clock<'_>,
-        n: usize,
-        direct: [Best; 2],
-        by_arrival: bool,
-    ) {
-        let inv = [self.inv_delay(t, n, 0), self.inv_delay(t, n, 1)];
-        let mut pick: [Best; 2] = [(INF, FS_INF, Imp::None); 2];
-        for p in 0..2 {
-            let o = direct[1 - p];
-            let alt = match inv[p] {
-                Some(d) if o.0.is_finite() && n != 0 => {
-                    let a = add(o.1, d);
-                    (by_arrival || a <= t.req[n][p]).then_some((
-                        o.0 + self.inv_price(n, p),
-                        a,
-                        Imp::Inv,
-                    ))
-                }
-                _ => None,
-            };
-            let dp = direct[p];
-            pick[p] = match alt {
-                None => dp,
-                Some(alt) if !dp.0.is_finite() => alt,
-                Some(alt) => {
-                    let keep = if by_arrival {
-                        (dp.1, dp.0) <= (alt.1, alt.0)
-                    } else {
-                        dp.0 <= alt.0
-                    };
-                    if keep { dp } else { alt }
-                }
-            };
-        }
-        // Each inverter reads the direct implementation of the other phase; never both.
-        if pick[0].2 == Imp::Inv && pick[1].2 == Imp::Inv {
-            let q = usize::from(direct[1].0 < direct[0].0);
-            pick[q] = direct[q];
-        }
-        for (p, best) in pick.iter().enumerate() {
-            self.af[n][p] = best.0;
-            led.imp[n][p] = best.2;
-            self.ok[n][p] = best.0.is_finite();
-        }
-        for p in Self::phase_order(led, n) {
-            t.arr[n][p] = self.arrival_of(t, n, p, led.imp[n][p]).unwrap_or(FS_INF);
-        }
-    }
-
-    /// The phases of `n`, the one that is not an inverter first.
-    fn phase_order(l: &mut impl Ledger, n: usize) -> [usize; 2] {
-        if l.imp(n, 0) == Imp::Inv {
-            [1, 0]
-        } else {
-            [0, 1]
-        }
-    }
-
-    /// The area-flow pass with times: pass D when `by_arrival`, else the area-flow pass under
-    /// the required times of `t`.
-    fn flow_timed(&mut self, led: &mut Global, t: &mut Clock<'_>, by_arrival: bool) {
-        self.settle(led, 0, [(0.0, Imp::Source), (0.0, Imp::Source)]);
-        t.arr[0] = [0, 0];
-        for n in 1..self.ids.len() {
-            if !self.is_logic(n) {
-                self.settle_timed(
-                    led,
-                    t,
-                    n,
-                    [(0.0, t.src[n], Imp::Source), (INF, FS_INF, Imp::None)],
-                    true,
-                );
-            }
-        }
-        for oi in 0..self.order.len() {
-            let n = self.order[oi] as usize;
-            let mut direct: [Best; 2] = [(INF, FS_INF, Imp::None); 2];
-            for ci in 0..self.count(n) {
-                let c = self.cand(n, ci);
-                let spread = |lits: &mut dyn Iterator<Item = (Lit, usize)>| -> Option<f64> {
-                    let mut s = 0.0;
-                    for (l, ph) in lits {
-                        let x = self.loc(l.node().raw());
-                        if !self.ok[x][ph] {
-                            return None;
-                        }
-                        s += self.obj.share(self.af[x][ph], self.uses[x]);
-                    }
-                    Some(s)
-                };
-                let phases: Vec<(usize, f64)> = match c.kind {
-                    Kind::Gate { cell, out_neg } => {
-                        let mut it = c.inputs().iter().map(|l| (*l, usize::from(l.is_compl())));
-                        spread(&mut it)
-                            .map(|s| {
-                                let at = self.site(n, out_neg.into(), c.inputs());
-                                (usize::from(out_neg), self.obj.own_cell(cell, at) + s)
-                            })
-                            .into_iter()
-                            .collect()
-                    }
-                    Kind::Alias { leaf, flip } => (0..2)
-                        .filter_map(|p| {
-                            let lp = p ^ usize::from(flip);
-                            let mut it = std::iter::once((Lit::new(NodeId::new(leaf), false), lp));
-                            spread(&mut it).map(|s| (p, s))
-                        })
-                        .collect(),
-                };
-                for (p, cost) in phases {
-                    let imp = Imp::Cand(ci as u32);
-                    let Some(a) = self.arrival_of(t, n, p, imp) else {
-                        continue;
-                    };
-                    let better = if by_arrival {
-                        (a, cost) < (direct[p].1, direct[p].0)
-                    } else {
-                        a <= t.req[n][p] && cost < direct[p].0
-                    };
-                    if better {
-                        direct[p] = (cost, a, imp);
-                    }
-                }
-            }
-            if let Some((gi, p, cost)) = self.group_flow(n) {
-                let imp = Imp::Group(gi);
-                if let Some(a) = self.arrival_of(t, n, p, imp) {
-                    let better = if by_arrival {
-                        (a, cost) < (direct[p].1, direct[p].0)
-                    } else {
-                        a <= t.req[n][p] && cost < direct[p].0
-                    };
-                    if better {
-                        direct[p] = (cost, a, imp);
-                    }
-                }
-            }
-            self.settle_timed(led, t, n, direct, by_arrival);
-        }
-    }
-
-    /// The exact pass under required times: as [`State::exact`], each used phase choosing only
-    /// among the implementations whose arrival meets its required time. Arrivals are kept
-    /// current in visit order.
-    fn exact_timed(&mut self, led: &mut Global, t: &mut Clock<'_>) {
-        for oi in 0..self.order.len() {
-            let n = self.order[oi] as usize;
-            // The leaves of `n` may have moved earlier in this pass: both phases from them first,
-            // so an inverter option reads the arrival of the other phase as it is now.
-            for p in Self::phase_order(led, n) {
-                t.arr[n][p] = self.arrival_of(t, n, p, led.imp[n][p]).unwrap_or(FS_INF);
-            }
-            let (held, decide) = self.group_role(led, n);
-            for p in Self::phase_order(led, n) {
-                if led.refs[n][p] == 0 || held == Some(p) {
-                    t.arr[n][p] = self.arrival_of(t, n, p, led.imp[n][p]).unwrap_or(FS_INF);
-                    continue;
-                }
-                let r = self.req_eff(led, t, n, p);
-                let cur = led.imp[n][p];
-                let mut best = (self.release(led, n, p, cur), cur);
-                for opt in self.options(led, n, p) {
-                    if opt == cur {
-                        continue;
-                    }
-                    match self.arrival_of(t, n, p, opt) {
-                        Some(a) if a <= r => {}
-                        _ => continue,
-                    }
-                    let a = self.trial(led, n, p, opt);
-                    if a < best.0 - self.obj.tie() {
-                        best = (a, opt);
-                    }
-                }
-                led.imp[n][p] = best.1;
-                for &(cn, cp) in self.children(n, p, best.1).as_slice() {
-                    self.bump(led, cn, cp, true);
-                }
-                t.arr[n][p] = self.arrival_of(t, n, p, best.1).unwrap_or(FS_INF);
-            }
-            if let Some(gi) = decide {
-                self.decide(led, gi, Some(&mut *t));
-                self.refresh(led, t, n);
-            }
-            if self.group_at[n] == NO_GROUP {
-                self.swap(led, n, Some(&mut *t));
-            }
-            for p in 0..2 {
-                if led.imp[n][p] == Imp::Inv {
-                    t.arr[n][p] = self.arrival_of(t, n, p, Imp::Inv).unwrap_or(FS_INF);
-                }
-            }
-        }
-    }
-
-    /// The required times of the used phases: `required` at the demands, then backwards over
-    /// the chosen cover in reverse visit order, `req(leaf) = min over users of (req(user) -
-    /// delay)`, the inverter phase of a node before the phase it reads.
-    fn backward(&mut self, led: &mut Global, t: &mut Clock<'_>, required: &[(Lit, Fs)]) {
-        t.req.iter_mut().for_each(|r| *r = [FS_INF; 2]);
-        t.req_own.iter_mut().for_each(|r| *r = [FS_INF; 2]);
-        for (d, r) in required {
-            let x = self.loc(d.node().raw());
-            let p = usize::from(d.is_compl());
-            t.req[x][p] = t.req[x][p].min(*r);
-            t.req_own[x][p] = t.req_own[x][p].min(*r);
-        }
-        let nodes: Vec<usize> = (0..self.ids.len()).filter(|&n| !self.is_logic(n)).collect();
-        let order: Vec<usize> = self.order.iter().rev().map(|&n| n as usize).collect();
-        for n in order.into_iter().chain(nodes) {
-            let [a, b] = Self::phase_order(led, n);
-            for p in [b, a] {
-                let r = t.req[n][p];
-                if led.refs[n][p] == 0 || r == FS_INF {
-                    continue;
-                }
-                match led.imp[n][p] {
-                    Imp::None | Imp::Source => {}
-                    Imp::Group(g) => {
-                        let info = self.groups[g as usize];
-                        let Some(ri) = info.roots.iter().position(|r| r.node as usize == n) else {
-                            continue;
-                        };
-                        let r = sub(r, t.fo(n, p, info.cell));
-                        for (slot, l) in info.ins[..usize::from(info.len)].iter().enumerate() {
-                            if !t.gt[g as usize].dep[ri][slot] {
-                                continue;
-                            }
-                            let x = self.loc(l.node().raw());
-                            let q = usize::from(l.is_compl());
-                            let (pin, out) =
-                                (t.gt[g as usize].ins[slot], t.gt[g as usize].outs[ri]);
-                            let d = t
-                                .model
-                                .arc_delay(info.cell, pin, out, t.load[n][p])
-                                .unwrap_or(0);
-                            t.req[x][q] = t.req[x][q].min(sub(r, d));
-                            t.req_own[x][q] = t.req_own[x][q].min(sub(r, d));
-                        }
-                    }
-                    Imp::Inv => {
-                        let d = self.inv_delay(t, n, p).unwrap_or(0);
-                        t.req[n][1 - p] = t.req[n][1 - p].min(sub(r, d));
-                    }
-                    Imp::Cand(i) => {
-                        let pk = self.cd.packed(n, i as usize);
-                        let c = self.cand(n, i as usize);
-                        match c.kind {
-                            Kind::Alias { leaf, flip } => {
-                                let x = self.loc(leaf);
-                                let q = p ^ usize::from(flip);
-                                t.req[x][q] = t.req[x][q].min(r);
-                                t.req_own[x][q] = t.req_own[x][q].min(r);
-                            }
-                            Kind::Gate { cell, .. } => {
-                                let r = sub(r, t.fo(n, p, cell));
-                                for (slot, l) in c.inputs().iter().enumerate() {
-                                    let x = self.loc(l.node().raw());
-                                    let q = usize::from(l.is_compl());
-                                    let pin = t.pins[pk.cell as usize][slot];
-                                    let d = t.model.pin_delay(cell, pin, t.load[n][p]).unwrap_or(0);
-                                    t.req[x][q] = t.req[x][q].min(sub(r, d));
-                                    t.req_own[x][q] = t.req_own[x][q].min(sub(r, d));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /// The arrivals of every node and phase from the chosen implementations, from scratch in
-    /// visit order.
-    fn forward(&self, led: &mut Global, t: &mut Clock<'_>) {
-        t.arr[0] = [0, 0];
-        let sources: Vec<usize> = (1..self.ids.len()).filter(|&n| !self.is_logic(n)).collect();
-        let logic: Vec<usize> = self.order.iter().map(|&n| n as usize).collect();
-        for n in sources.into_iter().chain(logic) {
-            for p in Self::phase_order(led, n) {
-                t.arr[n][p] = self.arrival_of(t, n, p, led.imp[n][p]).unwrap_or(FS_INF);
-            }
-        }
-    }
-
-    /// The latest arrival of a demand.
-    fn worst(&self, t: &Clock<'_>, demands: &[Lit]) -> Fs {
-        demands
-            .iter()
-            .map(|d| t.arr[self.loc(d.node().raw())][usize::from(d.is_compl())])
-            .max()
-            .unwrap_or(0)
-    }
-
-    /// `SYN0413` for demand `d`, which the area cover implements and the delay cover cannot:
-    /// the cells the model gives no delay for, by name.
-    fn no_delay(&self, ir: &BitIr, m: BModuleId, t: &Clock<'_>, d: Lit) -> Diagnostic {
-        let mut cells: Vec<LibCellId> = self
-            .cd
-            .cells()
-            .iter()
-            .enumerate()
-            .filter(|(e, c)| {
-                (0..6).any(|slot| {
-                    let pin = t.pins[*e][slot];
-                    slot < usize::from(self.cell_inputs(*e))
-                        && t.model.pin_delay(**c, pin, 0.0).is_none()
-                })
-            })
-            .map(|(_, c)| *c)
-            .collect();
-        if t.model.pin_delay(self.inv_cell, t.inv_pin, 0.0).is_none() {
-            cells.push(self.inv_cell);
-        }
-        cells.sort_unstable();
-        cells.dedup();
-        let module = ir.module_name(m);
-        let ids: Vec<u32> = cells.iter().map(|c| c.raw()).collect();
-        Diagnostic::new(
-            SYN0413,
-            format!(
-                "module `{module}`: the delay cover cannot implement literal {}: the delay model has no delay for an arc of {} of the cells that would",
-                d.raw(),
-                cells.len()
-            ),
-        )
-        .with_payload(serde_json::json!({ "module": module, "literal": d.raw(), "cells": ids }))
-    }
-
-    /// The input count of the cell of entry `e` of `State::cells`: the inputs of a candidate
-    /// that names it.
-    fn cell_inputs(&self, e: usize) -> u8 {
-        self.cd
-            .all()
-            .find(|p| p.flags & Packed::WIRE == 0 && p.cell as usize == e)
-            .map_or(0, |p| p.flags & 0b111)
-    }
-
-    /// `SYN0411` for the first demand whose arrival exceeds the time it is held to.
-    fn check(
-        &self,
-        ir: &BitIr,
-        m: BModuleId,
-        t: &Clock<'_>,
-        required: &[(Lit, Fs)],
-        pass: &str,
-    ) -> Result<(), Diagnostic> {
-        for (d, r) in required {
-            let a = t.arr[self.loc(d.node().raw())][usize::from(d.is_compl())];
-            if a > *r {
-                let module = ir.module_name(m);
-                return Err(Diagnostic::new(
-                    SYN0411,
-                    format!(
-                        "module `{module}`: after {pass} the literal {} arrives at {a} fs, later than its required time {r} fs",
-                        d.raw()
-                    ),
-                )
-                .with_payload(serde_json::json!({
-                    "module": module, "literal": d.raw(), "arrival_fs": a, "required_fs": r, "pass": pass,
-                })));
-            }
-        }
-        Ok(())
     }
 }
 

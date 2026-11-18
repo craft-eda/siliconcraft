@@ -35,10 +35,6 @@ use crate::map::cost::Site;
 /// engine hands over the shared values of the leaves and takes a value back; it never builds one
 /// from an own cost. The `own_*` costs are a separate number, the one the exact passes add up
 /// to keep their counts.
-#[allow(
-    dead_code,
-    reason = "the marks are read by the delay objectives, which the next change adds"
-)]
 pub(in crate::map) trait Objective: Sync {
     /// The value of one phase of one node: what a forward pass computes and compares.
     type Value: Copy + Send + Sync;
@@ -58,8 +54,9 @@ pub(in crate::map) trait Objective: Sync {
     /// The value of the cell `cell` at `at`, read through the shared values `leaves` of its
     /// inputs, in master pin order (the order of `at.leaves`).
     fn cell(&self, cell: LibCellId, at: Site<'_>, leaves: &[Self::Value]) -> Self::Value;
-    /// The value of a wire from a leaf of shared value `leaf`: no cell, the value of the leaf.
-    fn wire(&self, leaf: Self::Value) -> Self::Value;
+    /// The value of a wire at `at` from a leaf of shared value `leaf`: no cell, the value of the
+    /// leaf, except that an objective with a required time may find it too late for `at`.
+    fn wire(&self, leaf: Self::Value, at: Site<'_>) -> Self::Value;
     /// The value of the phase `v` of the node at `at` (whose one leaf is the other phase)
     /// through an inverter. Whether the complement of this node is something else than an
     /// inverter (the second output of the twin cell of a flop) is the objective's to know: it

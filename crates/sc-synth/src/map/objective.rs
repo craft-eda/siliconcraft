@@ -13,7 +13,7 @@ use sc_api::diag::Diagnostic;
 use super::cost::{CostModel, Site};
 use super::cover::Timed;
 use super::engine::objective::Objective;
-use super::engine::state::{cover_on, timed_cover as timed_cover_on};
+use super::engine::state::{cover_on, legacy::timed_cover_c as timed_cover_on};
 use super::engine::{CoverInput, CoverResult};
 use crate::matchlib::FlopTwin;
 
@@ -92,7 +92,7 @@ impl<C: CostModel + ?Sized> Objective for AreaObjective<'_, C> {
         own + s
     }
 
-    fn wire(&self, leaf: f64) -> f64 {
+    fn wire(&self, leaf: f64, _: Site<'_>) -> f64 {
         leaf
     }
 
