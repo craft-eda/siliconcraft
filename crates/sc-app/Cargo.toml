@@ -58,6 +58,7 @@ sc-floorplan = { path = "../sc-floorplan" }
 sc-macro = { path = "../sc-macro" }
 sc-grid = { path = "../sc-grid" }
 sc-place = { path = "../sc-place" }
+sc-rcx-rules = { path = "../sc-rcx-rules" }
 sc-route = { path = "../sc-route" }
 sc-frontend = { path = "../sc-frontend" }
 sc-io = { path = "../sc-io" }

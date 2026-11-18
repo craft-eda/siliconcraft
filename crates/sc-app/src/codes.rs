@@ -1408,6 +1408,11 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_io::CODES],
         },
         CrateCodes {
+            krate: "sc-rcx-rules",
+            about: "The OpenRCX rules reader (`RCX`).",
+            codes: &[sc_rcx_rules::codes::CODES],
+        },
+        CrateCodes {
             krate: "sc-db",
             about: "The database (`DB`) and the `.sclib` reader and writer (`SCL`).",
             codes: &[sc_db::CODES, sc_db::library::format::CODES],

@@ -6,6 +6,7 @@
 
 pub mod codes;
 mod constructs;
+pub mod fuzz;
 mod lookup;
 pub mod model;
 mod read;
