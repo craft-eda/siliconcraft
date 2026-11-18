@@ -209,8 +209,8 @@ pub fn cover_is_current(d: &Design, r: &NetRegion, c: &super::scope::RegionCover
         let MasterRef::LibCell(cell) = *d.insts.master.get(inst.raw()) else {
             return false;
         };
-        let same_family = cell == g.cell
-            || sc_buffer::sizes::compatible(libs.master(cell), libs.master(g.cell));
+        let same_family =
+            cell == g.cell || sc_buffer::sizes::compatible(libs.master(cell), libs.master(g.cell));
         if !same_family || !seen.insert(inst.raw()) {
             return false;
         }

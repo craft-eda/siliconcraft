@@ -4251,5 +4251,8 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         ] {
             assert!(text.contains(&format!("key = \"{key}\"")), "{key}");
         }
+        // The cost of the step is registered under its own name.
+        let reg = crate::bench_metrics::Registry::parse(text).unwrap();
+        assert!(reg.lookup("cost.remap.wall_s").is_some());
     }
 }

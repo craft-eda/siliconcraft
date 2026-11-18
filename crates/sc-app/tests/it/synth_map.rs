@@ -1624,6 +1624,8 @@ fn the_area_remap_leaves_cells_with_two_outputs() {
     let mut c = sdc_ctx(&reg, design(), AREA_SDC);
     call(&reg, &mut c).unwrap();
     let before = insts(&c);
+    // The netlist has a half adder, a cell with two outputs, for the remap to leave.
+    assert!(before.iter().any(|i| i.2.ends_with("__ha_1")), "{before:?}");
     // Nothing is critical, so the area remap takes every gate that is not a two-output cell.
     scoped(&mut c, &reg, "noncritical", "percent_cells:0").unwrap();
     assert_eq!(insts(&c), before);
