@@ -507,7 +507,7 @@ impl DbError {
     /// The diagnostic code of the error.
     #[allow(clippy::too_many_lines, reason = "one arm per error")]
     fn code(&self) -> Code {
-         match *self {
+        match *self {
             DbError::Dead(_) => DB0001,
             DbError::OutOfRange(_) => DB0002,
             DbError::LengthMismatch { .. } => DB0003,
