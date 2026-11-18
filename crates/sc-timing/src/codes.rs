@@ -946,7 +946,8 @@ pub const CODES: &[CodeInfo] = &[
         code: GAIN_BUFFER_CHOSEN,
         summary: "gain mode chose its reference buffer",
         explanation: "The delay mode `gain` puts an ideal tree of a reference buffer on every \
-                      net whose gain exceeds `timing.gain_target`. It takes the buffer of the \
+                      net whose load exceeds `timing.gain_target` times the input capacitance of \
+                      the largest cell of its driver's sizing family. It takes the buffer of the \
                       smallest area that is not marked dont_use, ties by name. The message names \
                       the cell. Severity: note.",
     },

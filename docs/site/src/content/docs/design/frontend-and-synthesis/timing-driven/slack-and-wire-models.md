@@ -22,7 +22,7 @@ The provider reads the timer and never writes constraints. All values come from 
 | Mode | Delay of an arc | Why |
 |---|---|---|
 | `nldm` | The timer as it is | Exact for the netlist as mapped |
-| `gain` | $p + g\,h$ from the fitted line at the actual stage gain, unclamped, plus the delay of an ideal buffer tree on high-fanout nets | Slack that reflects logic depth, as if buffering had already run [@otten98; @kudva02; @hu03] |
+| `gain` | $p + g\,h$ from the fitted line at the actual stage gain, unclamped, plus the delay of an ideal buffer tree on the nets that sizing cannot bring to the target gain | Slack that reflects logic depth, as if buffering had already run [@otten98; @kudva02; @hu03] |
 | `nldm_drc` | The timer after design-rule buffering (`opt.buffer mode=drc`) on a scratch copy | NLDM without the slews of unbuffered nets |
 
 A first netlist has no buffers. In `nldm` mode a select that drives thousands of loads has a slew of nanoseconds and its delay lies outside every table, so slack ranks fanout, not depth, and the slack classes of logic optimisation and datapath choice would be wrong. The `gain` mode follows gain-based synthesis: hold the stage gain at a target so that delay does not depend on load, and let sizing and buffering realise it later [@otten98; @hu03]. The ideal buffer tree has $\lceil \log_h (C / C_{in}) \rceil$ stages of the reference buffer at gain `h` [@sutherland99].

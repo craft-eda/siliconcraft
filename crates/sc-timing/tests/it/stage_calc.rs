@@ -181,8 +181,10 @@ fn digest(bits: &[u64]) -> String {
 
 #[test]
 fn stage_estimates_keep_their_bits() {
-    // Pinned on the commit before `StageCalc` was taken out of the timer: the extraction and
-    // `StageDetail` change no bit of an estimate.
+    // `estimate` and `correlate` are pinned on the commit before `StageCalc` was taken out of the
+    // timer: the extraction and `StageDetail` change no bit of an estimate. `gain` is pinned at
+    // the tree threshold of the largest cell of the sizing family: a net is a tree only above
+    // the target times that cell's gain unit (the one change of its bits).
     let want = [
         (
             "estimate",
@@ -194,7 +196,7 @@ fn stage_estimates_keep_their_bits() {
         ),
         (
             "gain",
-            "0f61b7fdd885f86b13550a9fe105718c193f3b8bd471c78103cfb90514f720ef",
+            "74483a9832c5b7cec8ad180a7aa1140bda7865ad86ff297099bd1ba01184ade0",
         ),
     ];
     let mut got = Vec::new();

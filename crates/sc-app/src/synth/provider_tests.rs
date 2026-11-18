@@ -178,6 +178,12 @@ fn master(name: &str, pins: Vec<MasterPin>, arcs: Vec<TimingArc>) -> Master {
 }
 
 fn libs() -> LibSet {
+    libs_with(false)
+}
+
+/// The library of the module comment; with `inv4` also `INV4`, an inverter with four times the
+/// input capacitance and area of `INV`: the largest cell of the family of `INV`.
+fn libs_with(inv4: bool) -> LibSet {
     use PinDirection::{Input, Output};
     let and2 = master(
         "AND2",
@@ -222,7 +228,17 @@ fn libs() -> LibSet {
         vec![pin("A", Input, None), pin("Y", Output, tt(&[0], 0b01))],
         vec![delay_arc(0, 1, ArcKind::Combinational, Sense::Negative)],
     );
-    let masters = vec![and2, buf, dff, inv];
+    let mut masters = vec![and2, buf, dff, inv];
+    if inv4 {
+        let mut big = master(
+            "INV4",
+            vec![pin("A", Input, None), pin("Y", Output, tt(&[0], 0b01))],
+            vec![delay_arc(0, 1, ArcKind::Combinational, Sense::Negative)],
+        );
+        big.pins[0].cap_ff = 4.0;
+        big.area_um2 = Some(4.0);
+        masters.push(big);
+    }
     let members = (0..masters.len())
         .map(|i| LibCellId::new(u32::try_from(i).unwrap()))
         .collect();
@@ -294,9 +310,14 @@ fn fixture(extra_sdc: &str) -> Fixture {
 /// that is a buffer tree on the source: `u3` reads `nq`, the table lists the net of `q` and the
 /// net `nq` for literal 6 and the gate `bq` as its only gate.
 fn fixture_with(extra_sdc: &str, buffer_q: bool) -> Fixture {
+    fixture_in(extra_sdc, buffer_q, libs())
+}
+
+/// [`fixture_with`] on the library set `set`.
+fn fixture_in(extra_sdc: &str, buffer_q: bool, set: LibSet) -> Fixture {
     let mut db = Db::new();
     let mut t = db.begin();
-    t.set_libs(libs()).unwrap();
+    t.set_libs(set).unwrap();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
     let net = |t: &mut Txn<'_>, name: &str, dir: Option<PortDir>| {
@@ -986,6 +1007,30 @@ fn an_m1_provider_gives_the_hand_computed_gain_arrival() {
     let pin = *snap.design.pins_of(sinks[5]).first().unwrap();
     let v = p.pin_vertex(pin.raw()).unwrap();
     assert_eq!(p.arrival(v).unwrap().to_bits(), want.to_bits());
+}
+
+/// The gain mode prices a net as an ideal buffer tree only when sizing cannot reach the target
+/// gain: the load is above the target times the input capacitance of the largest cell of the
+/// family of the driver. `u3` is an `INV` (1 fF) of a family whose largest cell, `INV4`, has 4 fF,
+/// so with the target 4 a load of 16 fF or less is timed unbuffered at its real gain and a load
+/// above it is a tree of the gain of that cell. By hand with `d = 10 + 2h` and the input arrival
+/// 12 at `u3`: at 12 fF the gain is 12 and the delay 34, so `y` is 46 and its slack 754; at 20 fF
+/// the tree gain is 20 / 4 = 5, one stage of the reference buffer (18 ps) after the driver at
+/// gain 4 (18 ps): 36, `y` 48, slack 752. Without the family the 12 fF net is a tree as well
+/// (the driver at gain 4 and one stage, 36 ps).
+#[test]
+fn a_net_is_a_tree_only_above_the_target_times_the_largest_input_of_the_family() {
+    let m = BModuleId::new(0);
+    let job = Job::new(None);
+    let y_slack = |set: LibSet, load: &str| {
+        let f = fixture_in(&format!("set_load {load} [get_ports y]\n"), false, set);
+        let mut p = provider(&f, DelayMode::Gain).unwrap();
+        p.slack(m, &[lit(7)], &job).unwrap()[0]
+    };
+    assert_eq!(y_slack(libs_with(true), "12").to_bits(), 754.0f64.to_bits());
+    assert_eq!(y_slack(libs_with(true), "20").to_bits(), 752.0f64.to_bits());
+    // No family: the same 12 fF net is a tree at the gain of `INV`: 36 ps, slack 752.
+    assert_eq!(y_slack(libs(), "12").to_bits(), 752.0f64.to_bits());
 }
 
 /// The port rows of a patch are those of a fresh table: the rows of the nets a port was

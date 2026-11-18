@@ -232,6 +232,11 @@ pub struct ArcRec {
     /// fit is defined with (the pin capacitance, or for an output pin the smallest positive
     /// input capacitance of the cell).
     pub from_cap_ff: f64,
+    /// The same gain unit of the same arc of the largest cell of the sizing family of the cell
+    /// (`sc_buffer::Sizes`), at least `from_cap_ff`; `from_cap_ff` for a cell without a family.
+    /// Gain mode takes the stages of an ideal buffer tree from the load over this one: a net
+    /// that sizing alone can still bring to the target gain is no tree.
+    pub family_cap_ff: f64,
     /// The fixed delay of a [`DelayKind::Unit`] library. Such an arc has slew 0 in both modes.
     pub unit_ps: Option<f64>,
 }
@@ -578,7 +583,28 @@ impl PackedLib {
             .libs
             .iter()
             .flat_map(|l| l.library.masters.iter().map(|m| (&*l.library, m)));
-        Self::pack_cells(cells, job, allocation)
+        let (mut p, notes) = Self::pack_cells(cells, job, allocation)?;
+        p.set_family_caps(libs);
+        Ok((p, notes))
+    }
+
+    /// Sets [`ArcRec::family_cap_ff`] of every arc: the gain unit of the same arc of the largest
+    /// cell of the sizing family of its cell. Work: the cells times the cells of their family.
+    fn set_family_caps(&mut self, libs: &LibSet) {
+        let sizes = sc_buffer::Sizes::new(libs, |_| false);
+        for (i, cell) in self.cells.iter().enumerate() {
+            let Ok(raw) = u32::try_from(i) else {
+                break;
+            };
+            let Some(largest) = sizes.larger(LibCellId::new(raw)).last() else {
+                continue;
+            };
+            let m = libs.master(largest);
+            let range = cell.arcs.start as usize..cell.arcs.end as usize;
+            for a in &mut self.arcs[range] {
+                a.family_cap_ff = a.from_cap_ff.max(m.gain_cap_ff(a.from_pin));
+            }
+        }
     }
 
     /// Packs the cells `cells` (each with the library its tables and thresholds come from) in
@@ -721,6 +747,7 @@ impl PackedLib {
             constraint: [kr, kf],
             fit,
             from_cap_ff,
+            family_cap_ff: from_cap_ff,
             unit_ps: match delay {
                 DelayKind::Unit { delay_ps } => Some(*delay_ps),
                 DelayKind::Liberty => None,

@@ -3,9 +3,10 @@
 //! One place names what a step's provider and its region covers read, so the timer that judges
 //! a round and the arc model that the mapper covers with cannot drift apart. [`StepModel::M1`]
 //! is the model of the synthesis step that remaps the critical region: the gain mode of the
-//! timer (the fitted delay of each arc at its actual gain, unclamped; a net whose gain is above
-//! `timing.gain_target` is an ideal tree of the smallest buffer, [Sutherland, Sproull and
-//! Harris 1999]), no wire, no buffered-net model. A region cover prices an arc with
+//! timer (the fitted delay of each arc at its actual gain, unclamped; a net whose load is above
+//! `timing.gain_target` times the input capacitance of the largest cell of its driver's sizing
+//! family is an ideal tree of the smallest buffer, [Sutherland, Sproull and Harris 1999], and
+//! any other net is timed unbuffered at its real gain), no wire, no buffered-net model. A region cover prices an arc with
 //! [`CellLine`] at `timing.gain_target`, with the fanout term.
 //!
 //! The model fixes `map.gain`, `map.fanout_term`, `timing.buffered`, `timing.delay_calc` and
@@ -24,8 +25,9 @@ use crate::codes::STEP_MODEL_FIXES;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StepModel {
     /// Step 2: gain mode (fitted line at the actual gain, unclamped; a net above
-    /// `timing.gain_target` times its driver's input capacitance is an ideal tree of the
-    /// smallest buffer), no wire, no buffered-net model; region covers price arcs with
+    /// `timing.gain_target` times the input capacitance of the largest cell of its driver's
+    /// sizing family is an ideal tree of the smallest buffer, any other net is timed
+    /// unbuffered at its real gain), no wire, no buffered-net model; region covers price arcs with
     /// [`CellLine`] at `timing.gain_target` with the fanout term.
     M1,
 }

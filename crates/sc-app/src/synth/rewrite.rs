@@ -271,32 +271,38 @@ fn family_of(libs: &LibSet, sizes: &Sizes, cell: LibCellId) -> Vec<(LibCellId, f
     out
 }
 
-/// Whether `to` as the drive of `inst` keeps the gain of its output nets (the load over the input
-/// capacitance of `to`) at or below `target`: the bound of the area recovery, since a net above
-/// the target is an ideal tree with no area in the step model and the saving would be false.
+/// Whether a net of `inst` is in the tree regime of the step model: its load is above
+/// `target` times the input capacitance of the largest cell of the sizing family of `inst`, so
+/// sizing alone cannot bring it to the target gain and the timer prices it as an ideal buffer
+/// tree. The regime is a property of the net and the family, not of the drive of `inst`. A cell
+/// without a family uses its own input capacitance. The area recovery leaves such a driver
+/// alone: a smaller drive of it would save area that buffering spends again.
 ///
 /// # Errors
 /// The error of the port load.
-pub(crate) fn gain_within(
+pub(crate) fn in_tree_regime(
     d: &Design,
     view: &RoundView<'_>,
+    sizes: &Sizes,
     inst: InstId,
-    to: LibCellId,
     target: f64,
 ) -> Result<bool, Diagnostic> {
-    let Some(libs) = d.libs.as_deref() else {
+    let (Some(libs), MasterRef::LibCell(cur)) =
+        (d.libs.as_deref(), *d.insts.master.get(inst.raw()))
+    else {
         return Ok(false);
     };
-    let cin = gain_cin(libs, to);
+    let largest = sizes.larger(cur).last().unwrap_or(cur);
+    let cin = gain_cin(libs, cur).max(gain_cin(libs, largest));
     if cin <= 0.0 {
         return Ok(false);
     }
     for n in output_nets(d, libs, inst) {
         if net_load(d, libs, view, n)? / cin > target {
-            return Ok(false);
+            return Ok(true);
         }
     }
-    Ok(true)
+    Ok(false)
 }
 
 /// The nets and loads a round's sizing reads: the pins on each net after the splices and the
@@ -749,34 +755,40 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_gain_bound_of_the_recovery_is_the_load_over_the_input_capacitance() {
+    fn a_net_is_in_the_tree_regime_above_the_target_times_the_family_maximum() {
         let libs = sky130();
-        let cell = |n: &str| libs.cell(&format!("sky130_fd_sc_hd__{n}")).unwrap();
-        let (db, u1, u2) = chain(0);
+        let (db, u1, _u2) = chain(0);
         let snap = db.snapshot();
         let view = NetView::new(&snap.design);
+        let sizes = Sizes::new(libs, |_| false);
+        let cell = |n: &str| libs.cell(&format!("sky130_fd_sc_hd__{n}")).unwrap();
         let cin = |n: &str| gain_cin(libs, cell(n));
-        // `u1` (a nand) drives a net with a load of 100 fF and `u2` (an inverter) one too.
-        let heavy = RoundView {
-            nets: &view,
-            port_load: &|_| Ok(100.0),
-        };
-        let light = RoundView {
-            nets: &view,
-            port_load: &|_| Ok(0.5),
-        };
         let d = &snap.design;
-        // A `nand2_4` on 100 fF is above the gain bound of 4: the recovery may not go to it.
-        assert!(100.0 / cin("nand2_4") > 4.0);
-        assert!(!gain_within(d, &heavy, u1, cell("nand2_4"), 4.0).unwrap());
-        // The bound is the target: the load over the input capacitance, the load of the pins on
-        // the net (`u2`'s input) included.
-        let gain4 = (100.0 + cin("inv_1")) / cin("nand2_4");
-        assert!(gain_within(d, &heavy, u1, cell("nand2_4"), gain4 + 1e-9).unwrap());
-        assert!(!gain_within(d, &heavy, u1, cell("nand2_4"), gain4 - 1e-9).unwrap());
-        assert!(!gain_within(d, &heavy, u2, cell("inv_4"), 4.0).unwrap());
-        // A small load is within the target for the smallest drive.
-        assert!(gain_within(d, &light, u2, cell("inv_1"), 4.0).unwrap());
+        // `u1` is a `nand2_1`; the largest cell of its family is `nand2_8`. The net of `u1` has
+        // the pin of `u2` and the port load.
+        let at = |port_ff: f64, target: f64| {
+            let rv = RoundView {
+                nets: &view,
+                port_load: &move |_| Ok(port_ff),
+            };
+            in_tree_regime(d, &rv, &sizes, u1, target).unwrap()
+        };
+        let max = cin("nand2_8");
+        assert!(max > cin("nand2_1"));
+        // 100 fF is far above 4 times the largest nand: sizing cannot reach the target.
+        assert!(100.0 / max > 4.0);
+        assert!(at(100.0, 4.0));
+        // 20 fF is above 4 times the input capacitance of the `nand2_1` it is now, but below
+        // 4 times that of the largest: sizing reaches the target, so it is no tree.
+        assert!(20.0 / cin("nand2_1") > 4.0);
+        assert!(20.0 / max < 4.0);
+        assert!(!at(20.0, 4.0));
+        // The threshold is the load over the largest input capacitance: exactly at the
+        // target it is no tree.
+        let load = cin("inv_1") + 20.0;
+        let g = load / max;
+        assert!(!at(20.0, g));
+        assert!(at(20.0, g - 1e-9));
     }
 
     #[test]

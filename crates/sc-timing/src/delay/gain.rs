@@ -6,13 +6,16 @@
 //! Performance", DAC 1998; B. Hu, Y. Watanabe, A. Kondratyev, M. Marek-Sadowska, "Gain-Based
 //! Technology Mapping for Discrete-Size Cell Libraries", DAC 2003). An arc whose gain
 //! `H = C_load / C_in` is at most the target `h` has the delay of its fitted plane at `H`,
-//! without the clamp of estimate mode: `p + g*H` at the input slew. Above the target the driver
-//! drives the root of an ideal buffer tree at gain `h`, and the tree adds
-//! `ceil(log_h(H)) - 1` stages of the reference buffer at gain `h`, each at the reference slew
-//! of its library; the output slew is the slew line of the reference buffer at `h`. With
-//! `C_in` the input capacitance of the tree root, which the driver loads at gain `h`, this is
-//! the `ceil(log_h(C / C_in))` stages of logical effort (I. Sutherland, B. Sproull, D. Harris,
-//! *Logical Effort*, Morgan Kaufmann, 1999). An arc without a fit reads its tables, as in
+//! without the clamp of estimate mode: `p + g*H` at the input slew. A net that sizing can still
+//! bring to the target is timed so, unbuffered, at its real gain, also above the target: a net
+//! is an ideal tree only when its load is above `h` times the gain unit `C_max` of the largest
+//! cell of the sizing family of its driver (`ArcRec::family_cap_ff`; the cell's own `C_in`
+//! without a family; the driving cell of a port has no tree). Then the driver drives the root of an ideal buffer tree at
+//! gain `h`, and the tree adds `ceil(log_h(C / C_max)) - 1` stages of the reference buffer at
+//! gain `h`, each at the reference slew of its library; the output slew is the slew line of the
+//! reference buffer at `h`. This is the `ceil(log_h(C / C_in))` stages of logical effort
+//! (I. Sutherland, B. Sproull, D. Harris, *Logical Effort*, Morgan Kaufmann, 1999) with the
+//! root as large as the family allows. An arc without a fit reads its tables, as in
 //! estimate mode, and a fixed-delay library gives its delay.
 
 use sc_api::diag::Diagnostic;
@@ -198,7 +201,14 @@ impl Gain {
             0.0
         };
         if let Some(g) = tree {
-            let n = g.buffer_stages(h_raw);
+            // A net is a tree only when sizing cannot reach the target gain: the load is above
+            // the target times the gain unit of the largest cell of the family of the driver.
+            let h_tree = if a.family_cap_ff > 0.0 {
+                load_ff / a.family_cap_ff
+            } else {
+                h_raw
+            };
+            let n = g.buffer_stages(h_tree);
             if n > 0 {
                 let stage = g.stage[out.idx()];
                 let r = super::finish(ArcOut {

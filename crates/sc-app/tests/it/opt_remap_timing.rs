@@ -380,9 +380,9 @@ fn only_the_larger_drive_meets_the_required_time() {
             .map(|p| p.cap_ff)
             .fold(f64::INFINITY, f64::min)
     };
-    // By hand from the Liberty capacitances: 12 sinks load the net, and the first member of the
+    // By hand from the Liberty capacitances: 4 sinks load the net, and the first member of the
     // family (in area order) whose gain on that load is at most the target 4 is the pick.
-    let load = 12.0 * cap("inv_4");
+    let load = 4.0 * cap("inv_4");
     let family = ["nand2_1", "nand2_2", "nand2_4", "nand2_8"];
     let want = family
         .iter()
@@ -391,13 +391,13 @@ fn only_the_larger_drive_meets_the_required_time() {
     assert_ne!(*want, "nand2_1", "the fixture needs a larger drive");
     // The required time: between the worst slack of the weak driver and of the pick, both at a
     // period of 1000 ps (the same netlist with the master made by hand).
-    let small = m1_wns(&fanout_ctx(12, "nand2_1", 1000.0));
-    let big = m1_wns(&fanout_ctx(12, want, 1000.0));
+    let small = m1_wns(&fanout_ctx(4, "nand2_1", 1000.0));
+    let big = m1_wns(&fanout_ctx(4, want, 1000.0));
     assert!(small < big, "small {small}, big {big}");
     let period = 1000.0 - f64::midpoint(small, big);
-    assert!(m1_wns(&fanout_ctx(12, "nand2_1", period)) < 0.0);
-    assert!(m1_wns(&fanout_ctx(12, want, period)) > 0.0);
-    let mut c = fanout_ctx(12, "nand2_1", period);
+    assert!(m1_wns(&fanout_ctx(4, "nand2_1", period)) < 0.0);
+    assert!(m1_wns(&fanout_ctx(4, want, period)) > 0.0);
+    let mut c = fanout_ctx(4, "nand2_1", period);
     let out = remap(&mut c);
     let g0 = c.db.snapshot().design.insts.master.get(0).to_owned();
     let MasterRef::LibCell(m) = g0 else {
@@ -428,12 +428,12 @@ fn master_of_g0(c: &Ctx) -> String {
 
 #[test]
 fn a_sized_region_is_not_spliced_again_and_keeps_its_instances() {
-    // 12 sinks need the larger drive of the gate; the period leaves the worst slack at -20 ps
+    // 4 sinks need the larger drive of the gate; the period leaves the worst slack at -20 ps
     // with it, so a second round is made.
-    let big = m1_wns(&fanout_ctx(12, "nand2_8", 1000.0));
+    let big = m1_wns(&fanout_ctx(4, "nand2_8", 1000.0));
     let period = 1000.0 - big - 20.0;
     let run = |rounds: i64| {
-        let mut c = fanout_ctx(12, "nand2_1", period);
+        let mut c = fanout_ctx(4, "nand2_1", period);
         knob(&mut c, "opt.remap_timing.rounds", KnobValue::Int(rounds));
         let out = remap(&mut c);
         (out, insts(&c), master_of_g0(&c))
@@ -491,21 +491,24 @@ fn a_round_reports_the_figures_after_the_remap_alone() {
         "opt.remap_timing.area_remap",
         KnobValue::Bool(false),
     );
+    let before = applied(&c);
     let out = remap(&mut c);
     let round = &out["rounds"][0];
     assert_eq!(round["kept"], true, "{out}");
     assert!(round["replaced"].as_u64().unwrap() > 0, "{out}");
     assert!(round["resized"].as_u64().unwrap() > 0, "{out}");
-    assert_eq!(round["recovered"], 0, "{out}");
     // The remap alone changes the worst slack and the area, and the sizing changes them again.
     let (start, remap_only, after) = (&out["start"], &round["after_remap"], &round["after"]);
     assert_ne!(remap_only["wns_ps"], start["wns_ps"], "{out}");
     assert_ne!(remap_only["wns_ps"], after["wns_ps"], "{out}");
     assert_ne!(remap_only["area_um2"], start["area_um2"], "{out}");
     assert_ne!(remap_only["area_um2"], after["area_um2"], "{out}");
-    // The round is two commits, the remap and the sizing: with the sizing taken back, the
-    // design is the one the figures describe, by a fresh timer and by its cells.
-    c.db.undo().unwrap();
+    // The round is the remap, the sizing and the passes of the recovery: with the commits after
+    // the remap taken back, the design is the one the figures describe, by a fresh timer and by
+    // its cells.
+    for _ in 0..applied(&c) - before - 1 {
+        c.db.undo().unwrap();
+    }
     assert_eq!(
         wns(&remap_only["wns_ps"]).to_bits(),
         m1_wns(&c).to_bits(),
@@ -580,9 +583,10 @@ fn the_area_of_the_figures_is_the_area_of_the_design_after_every_round() {
 }
 
 #[test]
-fn an_area_remap_that_spends_slack_of_a_met_design_is_kept() {
-    // The rounds make the design met with slack to spare; the area remap saves area and takes
-    // some of the slack, which a rule of "not worse than before" would undo.
+fn an_area_remap_of_a_met_design_that_stays_met_is_kept() {
+    // The rounds make the design met; the area remap saves area and the design stays met. (The
+    // rule that a met design may spend slack is the unit test of `area_kept`: on this design
+    // the area remap gives slack back.)
     let mut c = mapped(3500);
     let out = remap(&mut c);
     assert_eq!(out["stop"], "met", "{out}");
@@ -592,7 +596,6 @@ fn an_area_remap_that_spends_slack_of_a_met_design_is_kept() {
     let rounds = out["rounds"].as_array().unwrap();
     let round = &rounds.last().unwrap()["after"];
     assert!(wns(&out["end"]["wns_ps"]) >= 0.0, "{out}");
-    assert!(wns(&out["end"]["wns_ps"]) < wns(&round["wns_ps"]), "{out}");
     assert!(
         wns(&out["end"]["area_um2"]) < wns(&round["area_um2"]),
         "{out}"
@@ -604,7 +607,7 @@ fn an_area_remap_that_spends_slack_of_a_met_design_is_kept() {
 /// `g1 = nand2_1(a, c)` drives `g0` and 12 sinks `r<k>` (outputs `z<k>`, plenty of slack);
 /// `g0 = nand2_1(n1, b)` drives 12 sinks `s<k>` (outputs `y<k>`); `b` arrives at 900 ps, so the
 /// path through `g0` is critical and the one through `g1` is not.
-fn two_drivers_ctx(period: f64, leaf: Option<&str>) -> Ctx {
+fn two_drivers_ctx(period: f64, leaf: Option<&str>, r_sinks: usize, s_sinks: usize) -> Ctx {
     let reg = registry();
     let mut c = ctx(&reg, true, None);
     let libs = sky130();
@@ -644,9 +647,11 @@ fn two_drivers_ctx(period: f64, leaf: Option<&str>) -> Ctx {
         a
     };
     put(&mut t, "g1", "nand2_1", &[("A", a1), ("B", cc), ("Y", n1)]);
-    for k in 0..12 {
+    for k in 0..s_sinks {
         let y = net(&mut t, &format!("y{k}"), Some(sc_db::PortDir::Output));
         put(&mut t, &format!("s{k}"), "inv_4", &[("A", m), ("Y", y)]);
+    }
+    for k in 0..r_sinks {
         let z = net(&mut t, &format!("z{k}"), Some(sc_db::PortDir::Output));
         put(&mut t, &format!("r{k}"), "inv_4", &[("A", n1), ("Y", z)]);
     }
@@ -665,11 +670,10 @@ fn two_drivers_ctx(period: f64, leaf: Option<&str>) -> Ctx {
     c
 }
 
-/// The master name of the cell that drives the net `net` of `c` (by its `Y` pin).
-fn driver_of(c: &Ctx, net: &str) -> String {
+/// The cell that drives the net `net` of `c` (by its `Y` pin).
+fn driver_id(c: &Ctx, net: &str) -> InstId {
     let snap = c.db.snapshot();
     let d = &snap.design;
-    let libs = d.libs.as_deref().unwrap();
     for i in 0..d.insts.len() {
         let id = InstId::new(i);
         if !d.insts.is_alive(id) {
@@ -681,50 +685,91 @@ fn driver_of(c: &Ctx, net: &str) -> String {
                     .net
                     .get(p.raw())
                     .is_some_and(|n| c.db.name(*d.nets.name.get(n.raw())) == net)
-                && let MasterRef::LibCell(m) = *d.insts.master.get(i)
             {
-                return libs.master(m).name.clone();
+                return id;
             }
         }
     }
     panic!("no driver of {net}");
 }
 
+/// The master name of the cell that drives the net `net` of `c`.
+fn driver_of(c: &Ctx, net: &str) -> String {
+    let snap = c.db.snapshot();
+    let MasterRef::LibCell(m) = *snap.design.insts.master.get(driver_id(c, net).raw()) else {
+        panic!("a cell")
+    };
+    snap.design.libs.as_deref().unwrap().master(m).name.clone()
+}
+
 #[test]
-fn the_recovery_stops_at_the_gain_bound() {
-    let mut c = two_drivers_ctx(1000.0, None);
+fn the_recovery_takes_back_the_size_of_a_cell_that_has_slack() {
+    let mut c = two_drivers_ctx(1000.0, None, 4, 6);
     assert!(m1_wns(&c) < 0.0);
     knob(&mut c, "opt.remap_timing.rounds", KnobValue::Int(1));
     let out = remap(&mut c);
     let round = &out["rounds"][0];
     assert_eq!(round["kept"], true, "{out}");
-    // The sizing makes both drivers larger (the gain of `n1` and of `m` is high). The driver of
-    // `n1` has slack, and a smaller drive would put the gain of its net above the target, where
-    // the step model makes an ideal tree with no area: the recovery does not take it.
+    // The sizing makes both drivers larger. `g1` has slack and its net is no tree: the
+    // recovery takes its size back, down to the cell it had.
     assert!(round["resized"].as_u64().unwrap() >= 2, "{out}");
-    assert_eq!(round["recovered"], 0, "{out}");
-    assert_eq!(round["recovered_area_um2"], 0.0, "{out}");
-    assert_ne!(driver_of(&c, "n1"), "sky130_fd_sc_hd__nand2_1", "{out}");
-    assert_ne!(driver_of(&c, "m"), "sky130_fd_sc_hd__nand2_1", "{out}");
+    assert!(round["recovered"].as_u64().unwrap() >= 1, "{out}");
+    assert!(round["recovered_area_um2"].as_f64().unwrap() < 0.0, "{out}");
+    assert_eq!(driver_of(&c, "n1"), "sky130_fd_sc_hd__nand2_1", "{out}");
+    assert_eq!(driver_of(&c, "m"), "sky130_fd_sc_hd__nand2_8", "{out}");
     // The figures are the design's: the area of the cells and the worst slack of a fresh timer.
+    let end_wns = m1_wns(&c);
     assert!(
-        (wns(&round["after"]["area_um2"]) - area_of(&c)).abs() < 1e-6,
+        (wns(&out["end"]["area_um2"]) - area_of(&c)).abs() < 1e-6,
         "{out}"
     );
     assert_eq!(
         wns(&out["end"]["wns_ps"]).to_bits(),
-        m1_wns(&c).to_bits(),
+        end_wns.to_bits(),
         "{out}"
     );
+    // The worst slack is that of the design with the larger `g1` the sizing made: put it back
+    // by hand and read a fresh timer.
+    let g1 = driver_id(&c, "n1");
+    let big = {
+        let snap = c.db.snapshot();
+        snap.design
+            .libs
+            .as_deref()
+            .unwrap()
+            .cell("sky130_fd_sc_hd__nand2_8")
+            .unwrap()
+    };
+    let mut t = c.db.begin();
+    t.set_master(g1, MasterRef::LibCell(big)).unwrap();
+    let _ = t.commit("bigger g1");
+    assert_eq!(end_wns.to_bits(), m1_wns(&c).to_bits(), "{out}");
+}
+
+#[test]
+fn a_driver_in_the_tree_regime_does_not_shrink() {
+    // 40 sinks load `n1` above 4 times the input capacitance of the largest `nand2`: sizing
+    // cannot reach the target, the timer prices the net as an ideal tree, and a smaller drive
+    // would save area that buffering spends again. `g1` has slack and keeps its size.
+    let mut c = two_drivers_ctx(1000.0, None, 40, 6);
+    assert!(m1_wns(&c) < 0.0);
+    knob(&mut c, "opt.remap_timing.rounds", KnobValue::Int(1));
+    let out = remap(&mut c);
+    let round = &out["rounds"][0];
+    assert_eq!(round["kept"], true, "{out}");
+    assert!(round["resized"].as_u64().unwrap() >= 2, "{out}");
+    assert_eq!(round["recovered"], 0, "{out}");
+    assert_eq!(round["recovered_area_um2"], 0.0, "{out}");
+    assert_eq!(driver_of(&c, "n1"), "sky130_fd_sc_hd__nand2_8", "{out}");
     assert!(
-        wns(&out["end"]["wns_ps"]) > wns(&out["start"]["wns_ps"]),
+        (wns(&round["after"]["area_um2"]) - area_of(&c)).abs() < 1e-6,
         "{out}"
     );
 }
 
 #[test]
 fn a_leaf_driver_that_grew_is_not_taken_below_the_master_it_had() {
-    let mut c = two_drivers_ctx(1000.0, Some("nand2_2"));
+    let mut c = two_drivers_ctx(1000.0, Some("nand2_2"), 4, 6);
     assert!(m1_wns(&c) < 0.0);
     knob(&mut c, "opt.remap_timing.rounds", KnobValue::Int(1));
     let out = remap(&mut c);

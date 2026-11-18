@@ -11,14 +11,15 @@ sc_api::knobs! {
         /// arc, clamped to the fit range, for placement and optimisation loops; `correlate`
         /// reads the NLDM tables, with linear extrapolation outside them, for correlation and
         /// reports; `gain` uses the fitted plane at the actual gain without the clamp, and an
-        /// ideal tree of the smallest buffer on each net whose gain exceeds
+        /// ideal tree of the smallest buffer on each net that sizing cannot bring to
         /// `timing.gain_target`, for timing a netlist before buffering. Proposed; the design
         /// page reports the error of `estimate` and `correlate` against the reference timer on
         /// the pinned designs.
         delay_calc: String = "estimate", one_of("estimate", "correlate", "gain"), proposed, experimental, semantic;
         /// The target stage gain of `timing.delay_calc = gain`: a net whose load exceeds this
-        /// many times the input capacitance of its driver's arc gets an ideal buffer tree.
-        /// The fanout-of-4 point of logical effort.
+        /// many times the input capacitance of the largest cell of its driver's sizing family
+        /// (the driver's own without a family) gets an ideal buffer tree; below that the net is
+        /// timed unbuffered at its real gain. The fanout-of-4 point of logical effort.
         gain_target: f64 = 4.0, range(1.000_001, 1000.0), literature("Sutherland, Sproull, Harris, Logical Effort, Morgan Kaufmann, 1999 (fanout-of-4)"), experimental, semantic;
         /// Nets with more pins than this get a Prim-Dijkstra tree; smaller nets get a FLUTE tree.
         /// Proposed: placed Ibex and a stand-in placement do not separate 11 from nearby values, see the design page.
