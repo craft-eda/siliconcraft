@@ -820,6 +820,36 @@ impl NetlistTiming {
         Ok(())
     }
 
+    /// Whether design net `n` is a constant of the timer: tied to 0 or 1, or driven by a tie
+    /// cell. A net the timer does not know is not.
+    #[must_use]
+    pub fn net_is_constant(&self, n: NetId) -> bool {
+        self.timer
+            .graph_net(n)
+            .is_some_and(|f| self.timer.graph().nets.tie[f as usize])
+    }
+
+    /// The load in fF of the ports on design net `n`: the `set_load` of the output ports of its
+    /// flat net (the timer's load of the sinks that are no pin of a cell).
+    ///
+    /// # Errors
+    /// The errors of the timer.
+    pub fn port_load_ff(&self, n: NetId) -> Result<f64, Diagnostic> {
+        let Some(f) = self.timer.graph_net(n) else {
+            return Ok(0.0);
+        };
+        let g = self.timer.graph();
+        let ports: Vec<u32> = g
+            .nets
+            .sinks
+            .row(f as usize)
+            .iter()
+            .copied()
+            .filter(|&v| self.tables.pin_of(g.vertex_src[v as usize]).is_none())
+            .collect();
+        self.max_load(&ports)
+    }
+
     /// The builds of the pin tables after the first.
     #[must_use]
     pub fn table_rebuilds(&self) -> u64 {

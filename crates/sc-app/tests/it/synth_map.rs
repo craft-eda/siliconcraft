@@ -1397,3 +1397,213 @@ fn the_default_selector_is_wns_range() {
         KnobValue::Str("wns_range".into())
     );
 }
+
+/// A context with `bit`, the library and the constraints `sdc`.
+fn sdc_ctx(reg: &Registry, bit: BitIr, sdc: &str) -> Ctx {
+    let mut c = ctx(reg, true, Some(bit));
+    let (cmds, _) = sc_io::sdc::read(sdc.as_bytes(), "t.sdc").unwrap();
+    let mut t = c.db.begin();
+    t.add_constraints("t.sdc", "default", cmds).unwrap();
+    let _ = t.commit("sdc");
+    c
+}
+
+/// The M1 delay of one `cell` arc as the region model prices it, in fs, at `load_ff`.
+fn m1_arc(c: &Ctx, cell: &str, from: u16, to: Option<u16>, load_ff: f64) -> i64 {
+    use sc_synth::MatchDelay;
+    let snap = c.db.snapshot();
+    let libs = snap.design.libs.as_deref().unwrap();
+    let lib = sc_synth::MatchLib::new(libs, &sc_synth::DontUse::default()).unwrap();
+    let model = sc_app::StepModel::M1.region_model(libs, &lib, &sc_timing::TimingKnobs::default());
+    let id = libs.cell(&format!("sky130_fd_sc_hd__{cell}")).unwrap();
+    let d = match to {
+        Some(t) => model.arc_delay(id, from, t, load_ff),
+        None => model.pin_delay(id, from, load_ff),
+    };
+    d.unwrap() + model.fanout_delay(load_ff, id)
+}
+
+/// The worst slack of the M1 provider of the committed design, in ps.
+fn m1_wns(c: &Ctx) -> f64 {
+    let mut p = sc_app::NetlistTiming::for_model_in(&c.db, sc_app::StepModel::M1, &c.env).unwrap();
+    p.figures().unwrap().wns_ps.unwrap()
+}
+
+const AREA_SDC: &str = "set_units -time ps -capacitance fF\ncreate_clock -name clk -period 250 [get_ports clk]\nset_input_delay 0 -clock clk [get_ports {a b}]\nset_output_delay 0 -clock clk [get_ports o]\nset_load 5 [get_ports o]\n";
+
+/// `c = a & b` and `s = a ^ b`, both outputs: one half adder.
+#[allow(clippy::many_single_char_names, reason = "test; short names")]
+fn ha_design() -> BitIr {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let c = ir.and(m, a, b, None).unwrap();
+    let s = ir.xor(m, a, b, None).unwrap();
+    ir.add_output(m, "c", 0, c).unwrap();
+    ir.add_output(m, "s", 0, s).unwrap();
+    ir
+}
+
+const HA_SDC: &str = "set_units -time ps -capacitance fF\ncreate_clock -name clk -period 250 -waveform {0 125} [get_ports a]\nset_input_delay 0 -clock clk [get_ports {a b}]\nset_output_delay 0 -clock clk [get_ports {c s}]\nset_load 5 [get_ports s]\nset_load 40 [get_ports c]\n";
+
+#[test]
+fn the_critical_remap_keeps_a_half_adder_when_the_split_is_not_faster() {
+    let reg = registry();
+    let mut c = sdc_ctx(&reg, ha_design(), HA_SDC);
+    // The fixture: the sum output has 5 fF and the carry output 40 fF. By the model the cover
+    // reads, the half adder is then not slower than the split on either output: SUM 349.8 ps
+    // against the xor2 352.6 ps (no fanout term at 5 fF), COUT 250 + 135 ps against the and2
+    // 179 + 270 ps (the and2 needs two buffer stages for 40 fF, the half adder one). Pins:
+    // ha A 0, B 1, COUT 2, SUM 3.
+    let arc = |cell: &str, to: u16, l: f64| {
+        m1_arc(&c, cell, 0, Some(to), l).max(m1_arc(&c, cell, 1, Some(to), l))
+    };
+    let pin = |cell: &str, l: f64| m1_arc(&c, cell, 0, None, l).max(m1_arc(&c, cell, 1, None, l));
+    assert!(
+        arc("ha_1", 3, 5.0) <= pin("xor2_1", 5.0),
+        "sum precondition"
+    );
+    assert!(
+        arc("ha_1", 2, 40.0) <= pin("and2_1", 40.0),
+        "carry precondition"
+    );
+    call(&reg, &mut c).unwrap();
+    assert!(m1_wns(&c) < 0.0, "the output misses");
+    let before = insts(&c);
+    let out = scoped(&mut c, &reg, "critical", "wns_range").unwrap();
+    assert_eq!(out["scope"]["unchanged"], 1, "{out}");
+    assert_eq!(out["scope"]["replaced"], 0, "{out}");
+    assert_eq!(insts(&c), before);
+}
+
+/// `c = a & b`, `s = a ^ b` (a half adder) and `y` the AND of `c` with four more inputs.
+#[allow(clippy::many_single_char_names, reason = "test; short names")]
+fn split_design() -> BitIr {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let d: Vec<_> = (0..4).map(|i| ir.add_input(m, "d", i).unwrap()).collect();
+    let carry = ir.and(m, a, b, None).unwrap();
+    let sum = ir.xor(m, a, b, None).unwrap();
+    let mut y = carry;
+    for x in d {
+        y = ir.and(m, y, x, None).unwrap();
+    }
+    ir.add_output(m, "y", 0, y).unwrap();
+    ir.add_output(m, "s", 0, sum).unwrap();
+    ir.add_output(m, "c", 0, carry).unwrap();
+    ir
+}
+
+const SPLIT_SDC: &str = "set_units -time ps -capacitance fF\ncreate_clock -name clk -period 500 -waveform {0 250} [get_ports d*]\nset_input_delay 0 -clock clk [get_ports {a b d*}]\nset_output_delay 0 -clock clk [get_ports {y s c}]\nset_load 2 [get_ports {y s c}]\n";
+
+#[test]
+fn the_critical_remap_splits_a_half_adder_where_the_split_is_faster() {
+    let reg = registry();
+    let mut c = sdc_ctx(&reg, split_design(), SPLIT_SDC);
+    // The carry arc of the half adder is slower than the and2 beside it (by the model the cover
+    // reads, at a load of one and2 pin), and the sum output has slack, so the cover takes the
+    // split for the critical carry.
+    let ha = m1_arc(&c, "ha_1", 0, Some(2), 1.5).max(m1_arc(&c, "ha_1", 1, Some(2), 1.5));
+    let and = m1_arc(&c, "and2_1", 0, None, 1.5).max(m1_arc(&c, "and2_1", 1, None, 1.5));
+    assert!(and < ha, "precondition: and2 {and} fs, ha {ha} fs");
+    call(&reg, &mut c).unwrap();
+    let ha_cells = |c: &Ctx| {
+        insts(c)
+            .into_iter()
+            .filter(|i| i.2.ends_with("__ha_1"))
+            .count()
+    };
+    assert_eq!(ha_cells(&c), 1, "the area map made a half adder");
+    let wns0 = m1_wns(&c);
+    let out = scoped(&mut c, &reg, "critical", "wns_range").unwrap();
+    assert_eq!(out["scope"]["multi_output_replaced"], 1, "{out}");
+    assert_eq!(ha_cells(&c), 0);
+    assert!(m1_wns(&c) > wns0, "the carry path is faster");
+}
+
+/// A 16-bit ripple adder: `s<i> = a<i> ^ b<i> ^ c<i>`, `c<i+1> = maj(a<i>, b<i>, c<i>)`, the
+/// carry out `c16`.
+fn ripple_design() -> BitIr {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let mut carry = ir.add_input(m, "ci", 0).unwrap();
+    let ins: Vec<_> = (0..16)
+        .map(|i| {
+            (
+                ir.add_input(m, &format!("a{i}"), 0).unwrap(),
+                ir.add_input(m, &format!("b{i}"), 0).unwrap(),
+            )
+        })
+        .collect();
+    let mut sums = Vec::new();
+    for (a, b) in ins {
+        let p = ir.xor(m, a, b, None).unwrap();
+        sums.push(ir.xor(m, p, carry, None).unwrap());
+        let g = ir.and(m, a, b, None).unwrap();
+        let t = ir.and(m, p, carry, None).unwrap();
+        carry = ir.and(m, g.not(), t.not(), None).unwrap().not();
+    }
+    for (i, s) in sums.into_iter().enumerate() {
+        ir.add_output(m, &format!("s{i}"), 0, s).unwrap();
+    }
+    ir.add_output(m, "c16", 0, carry).unwrap();
+    ir
+}
+
+const RIPPLE_SDC: &str = "set_units -time ps -capacitance fF\ncreate_clock -name clk -period 300 -waveform {0 150} [get_ports ci]\nset_input_delay 0 -clock clk [get_ports {ci a* b*}]\nset_output_delay 0 -clock clk [get_ports {s* c16}]\nset_load 2 [get_ports {s* c16}]\n";
+
+#[test]
+fn on_a_16_bit_chain_the_remap_lowers_the_carry_arrival() {
+    let reg = registry();
+    let mut c = sdc_ctx(&reg, ripple_design(), RIPPLE_SDC);
+    call(&reg, &mut c).unwrap();
+    let wns0 = m1_wns(&c);
+    let out = scoped(&mut c, &reg, "critical", "wns_range").unwrap();
+    assert!(
+        out["scope"]["multi_output_replaced"].as_u64().unwrap() > 0,
+        "{out}"
+    );
+    assert!(m1_wns(&c) > wns0, "the carry out is earlier");
+}
+
+#[test]
+fn a_region_cover_with_groups_passes_check_region() {
+    // The remap of the 16-bit chain runs with the self-check on (the default): every region is
+    // read again and compared with the one before it (`SYN0429` otherwise).
+    let reg = registry();
+    let mut c = sdc_ctx(&reg, ripple_design(), RIPPLE_SDC);
+    call(&reg, &mut c).unwrap();
+    let out = scoped(&mut c, &reg, "critical", "wns_range").unwrap();
+    assert!(out["scope"]["regions"].as_u64().unwrap() >= 1, "{out}");
+}
+
+#[test]
+fn a_region_whose_new_cover_equals_its_cells_is_not_spliced() {
+    let reg = registry();
+    let mut c = sdc_ctx(&reg, split_design(), SPLIT_SDC);
+    call(&reg, &mut c).unwrap();
+    scoped(&mut c, &reg, "critical", "percent_cells:100").unwrap();
+    let netlist = insts(&c);
+    let epoch = c.db.snapshot().epoch;
+    let out = scoped(&mut c, &reg, "critical", "percent_cells:100").unwrap();
+    let s = &out["scope"];
+    assert!(s["regions"].as_u64().unwrap() >= 1, "{out}");
+    assert_eq!(s["unchanged"], s["regions"], "{out}");
+    assert_eq!(s["replaced"], 0, "{out}");
+    assert_eq!(insts(&c), netlist);
+    assert_eq!(c.db.snapshot().epoch, epoch);
+}
+
+#[test]
+fn the_area_remap_leaves_cells_with_two_outputs() {
+    let reg = registry();
+    let mut c = sdc_ctx(&reg, design(), AREA_SDC);
+    call(&reg, &mut c).unwrap();
+    let before = insts(&c);
+    // Nothing is critical, so the area remap takes every gate that is not a two-output cell.
+    scoped(&mut c, &reg, "noncritical", "percent_cells:0").unwrap();
+    assert_eq!(insts(&c), before);
+}

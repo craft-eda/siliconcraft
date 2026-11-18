@@ -24,7 +24,7 @@ use std::sync::Arc;
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
 use sc_check::{CheckOpts, CutPoint, OutStatus, check_simulated, comb_cut, pair};
-use sc_core::id::{InstId, ModuleId, NetId};
+use sc_core::id::{InstId, ModuleId, NetId, PinId};
 use sc_core::names::NameLookup;
 use sc_db::library::{Master, PinDirection, PinUse};
 use sc_db::{Csr, Design, LibSet, MasterRef};
@@ -154,6 +154,82 @@ pub fn design_gates(d: &Design, fixed: &BTreeSet<String>) -> Res<Vec<(ModuleId, 
         .into_iter()
         .map(|(m, g)| (ModuleId::new(m), g))
         .collect())
+}
+
+/// The gate that instance `i` is, as [`design_gates`] reads it: `None` when it is no gate (a
+/// buffer, a tie cell, a sequential cell, a module instance, a cell the RTL instantiates, a name
+/// that is not `g<k>`). Work: the pins of the instance.
+///
+/// # Errors
+/// `SYN0507` without a library set; `SYN0521` for a pin that a master lacks.
+pub fn gate_inst(d: &Design, i: InstId, fixed: &BTreeSet<String>) -> Res<Option<GateInst>> {
+    let libs = libs_of(d)?;
+    let mut cache = BTreeMap::new();
+    let Ok(f) = read_gate(d, libs, i, fixed, false, &mut cache) else {
+        return Ok(None);
+    };
+    let MasterRef::LibCell(c) = *d.insts.master.get(i.raw()) else {
+        return Ok(None);
+    };
+    let nets = pin_nets(d, libs.master(c), i)?;
+    let outputs = f
+        .outs
+        .iter()
+        .filter_map(|o| nets[usize::from(o.pin)])
+        .collect();
+    Ok(Some(GateInst { inst: i, outputs }))
+}
+
+/// Whether the cells of `cover` are the cells the region has now: as many cells, and each cover
+/// cell is the same master as the region gate that drives its root and reads the same nets on
+/// its input pins (literals are matched to nets through the literal table of the region). A
+/// cover with an output that needs a buffer, or that reads a constant, is not current. Such a
+/// region is left as it is: a splice would only make the same cells again under new names.
+#[must_use]
+pub fn cover_is_current(d: &Design, r: &NetRegion, c: &super::scope::RegionCover) -> bool {
+    use super::netlist::gate_pins;
+    let Ok(libs) = libs_of(d) else {
+        return false;
+    };
+    let insts: BTreeSet<u32> = r.region.gates.iter().map(|g| g.1.raw()).collect();
+    if !c.feeds.is_empty() || c.gates.len() != insts.len() {
+        return false;
+    }
+    let mut seen: BTreeSet<u32> = BTreeSet::new();
+    for g in &c.gates {
+        let Ok(k) = r
+            .region
+            .gates
+            .binary_search_by_key(&g.root.raw(), |x| x.0.raw())
+        else {
+            return false;
+        };
+        let inst = r.region.gates[k].1;
+        let MasterRef::LibCell(cell) = *d.insts.master.get(inst.raw()) else {
+            return false;
+        };
+        if cell != g.cell || !seen.insert(inst.raw()) {
+            return false;
+        }
+        let m = libs.master(cell);
+        let (Some((ins, _)), Ok(nets)) = (gate_pins(m), pin_nets(d, m, inst)) else {
+            return false;
+        };
+        if ins.len() != g.inputs.len() {
+            return false;
+        }
+        for (pin, lit) in ins.iter().zip(&g.inputs) {
+            let want = if lit.node().raw() == 0 {
+                None
+            } else {
+                r.nets.net(*lit)
+            };
+            if want.is_none() || nets[usize::from(*pin)] != want {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// The gates of `module`, ascending by instance ID. One pass over the instances of the design.
@@ -366,10 +442,14 @@ pub fn split_by_cost(
 }
 
 /// The readers of the nets of a design: the pins on each net and the nets of ports. Built once
-/// per design (one pass over the pins and ports), read by every [`import_region`].
+/// per design (one pass over the pins and ports), read by every [`import_region`]. A commit
+/// that changes the pins of some nets is a layer over the built rows ([`NetView::push_layer`]),
+/// taken off again ([`NetView::pop_layer`]) when the commit is undone, so a loop of rounds
+/// never builds the view again.
 pub struct NetView {
     pins: Csr,
     port_nets: BTreeSet<u32>,
+    layers: Vec<BTreeMap<u32, Vec<PinId>>>,
 }
 
 impl NetView {
@@ -388,18 +468,77 @@ impl NetView {
         NetView {
             pins: d.net_pins(),
             port_nets,
+            layers: Vec::new(),
         }
+    }
+
+    /// The pins on net `n` as of the newest layer, ascending.
+    #[must_use]
+    pub fn pins_on(&self, n: NetId) -> &[PinId] {
+        for l in self.layers.iter().rev() {
+            if let Some(r) = l.get(&n.raw()) {
+                return r;
+            }
+        }
+        if n.index() < self.pins.rows() {
+            self.pins.row(n.index())
+        } else {
+            &[]
+        }
+    }
+
+    /// A layer for the commit that made `created` and touched `nets` (every net a created or
+    /// deleted instance has a pin on): each net's row is its old row less the pins no longer
+    /// on it, plus the pins of the created instances on it. `d` is the design after the commit.
+    /// Work: the touched nets and the length of their old rows.
+    pub fn push_layer(&mut self, d: &Design, created: &[InstId], nets: &[NetId]) {
+        let mut fresh: Vec<PinId> = Vec::new();
+        for &i in created {
+            fresh.extend(d.pins_of(i));
+        }
+        let mut layer: BTreeMap<u32, Vec<PinId>> = BTreeMap::new();
+        for &n in nets {
+            if n.raw() >= d.nets.len() {
+                layer.insert(n.raw(), Vec::new());
+                continue;
+            }
+            let mut row: Vec<PinId> = self
+                .pins_on(n)
+                .iter()
+                .copied()
+                .filter(|p| *d.pins.alive.get(p.raw()) && *d.pins.net.get(p.raw()) == Some(n))
+                .collect();
+            row.extend(
+                fresh
+                    .iter()
+                    .copied()
+                    .filter(|p| *d.pins.net.get(p.raw()) == Some(n)),
+            );
+            row.sort_unstable();
+            row.dedup();
+            layer.insert(n.raw(), row);
+        }
+        self.layers.push(layer);
+    }
+
+    /// Takes the newest layer off: the view is as it was before that commit.
+    pub fn pop_layer(&mut self) {
+        self.layers.pop();
     }
 
     /// Whether net `n` is read by a port or by an instance outside `inside`.
     fn read_outside(&self, d: &Design, n: NetId, inside: &BTreeSet<u32>) -> bool {
         self.port_nets.contains(&n.raw())
-            || (n.index() < self.pins.rows()
-                && self
-                    .pins
-                    .row(n.index())
-                    .iter()
-                    .any(|p| !inside.contains(&d.pins.inst.get(p.raw()).raw())))
+            || self
+                .pins_on(n)
+                .iter()
+                .any(|p| !inside.contains(&d.pins.inst.get(p.raw()).raw()))
+    }
+
+    /// Whether a port reads net `n`.
+    #[must_use]
+    pub fn port_reads(&self, n: NetId) -> bool {
+        self.port_nets.contains(&n.raw())
     }
 }
 

@@ -193,6 +193,15 @@ pub struct RegionRun<'a> {
     pub rank: CutRank,
     /// How missed outputs are relaxed.
     pub relax: Relax,
+    /// Whether the cover may take cells with two outputs (half and full adders): the cuts then
+    /// carry the small-cut slot, the pairs are found on the region ([`multi::find_in`]) and the
+    /// cover chooses per node between a group and single-output cells.
+    ///
+    /// Memory: the slot cuts of a region (up to `2 * priority_cuts + 1` per node) and the pair
+    /// records of its cuts, on top of the cuts of a cover without groups. A wave of regions
+    /// holds that of its largest region per thread, so the peak is the wave size times the
+    /// largest region, which `map.region_cost` bounds.
+    pub groups: bool,
 }
 
 /// The cover of a region, in the literals of its module.
@@ -340,10 +349,15 @@ pub fn cover_region(
             sink_caps: Some(&caps),
             rank: run.rank,
         },
-        false,
+        run.groups,
         // The region is covered inside a task of a module: its waves run whole on that thread.
         u64::MAX,
     );
+    let groups = if run.groups {
+        super::multi::find_in(&sub, &cuts, lib, u64::MAX).0
+    } else {
+        Vec::new()
+    };
     let timed = DelayInputs {
         model: run.model,
         wire: run.wire,
@@ -357,7 +371,7 @@ pub fn cover_region(
         cuts: &cuts,
         lib,
         demands: &demands,
-        groups: &[],
+        groups: &groups,
         exact: 2,
         flop_qn: &[],
         timed: Some(&timed),

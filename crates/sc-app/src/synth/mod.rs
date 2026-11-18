@@ -12,6 +12,8 @@ mod lower;
 mod map;
 pub mod provider;
 mod remove_unread;
+#[allow(dead_code, reason = "used by opt.remap_timing")]
+mod rewrite;
 mod rtl;
 mod scoped;
 #[doc(hidden)]

@@ -660,6 +660,7 @@ fn remap_with(
         wire: &wire,
         rank: CutRank::Arrival { area_slot: true },
         relax: Relax::PerOutput,
+        groups: false,
     };
     let mut cover = cover_region(
         &r.ir,
@@ -805,6 +806,7 @@ fn the_remap_is_the_same_at_any_thread_count() {
                 wire: &wire,
                 rank: CutRank::Arrival { area_slot: true },
                 relax: Relax::PerOutput,
+                groups: false,
             };
             sc_kernel::try_map(&rs, |_, r| {
                 cover_region(

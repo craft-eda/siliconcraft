@@ -16,7 +16,7 @@ use sc_check::{CheckKnobs, CheckOpts, MEMBER_TRIES};
 use sc_kernel::{Ctx, TaskKey};
 use sc_sat::{Budget, SatKnobs};
 use sc_synth::LiveProgress;
-use sc_synth::codes::{SYN0005, SYN0506, SYN0507};
+use sc_synth::codes::{SYN0005, SYN0414, SYN0506, SYN0507};
 use sc_synth::net_region::design_gates;
 use sc_synth::{
     CostKind, DontUse, HierKnobs, LIT_NETS, MapKnobs, MapOpts, MatchLib, ProviderKnobs,
@@ -142,6 +142,12 @@ pub struct ScopeOut {
     pub replaced: u32,
     /// The gates the splices made.
     pub created: u32,
+    /// The regions whose cover is the cells they have: not spliced.
+    pub unchanged: u32,
+    /// The regions left as they are because they touch a constant net.
+    pub constant_left: u32,
+    /// The cells with two outputs the splices took out, net of those they made.
+    pub multi_output_replaced: u32,
     /// The worst slack of a gate before the map, in ps, under the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worst_slack_before_ps: Option<f64>,
@@ -337,18 +343,42 @@ fn run_scoped(
         }
     };
     let report = match planned {
-        scoped::Planned::Noop(note, rep) => {
+        scoped::Planned::Noop(why, rep) => {
             // No change: the transaction is dropped, so the epoch stays.
             drop(t);
-            ctx.env.emit(note);
+            let none = |what: String| {
+                Diagnostic::new(
+                    SYN0414,
+                    format!(
+                        "map.scope = {} with map.critical = {}: {what}; the netlist is unchanged",
+                        map.scope, map.critical,
+                    ),
+                )
+            };
+            match why {
+                scoped::NoopWhy::NoGate(gates) => ctx.env.emit(
+                    none(format!("no gate is in the scope ({gates} gates)")).with_payload(
+                        serde_json::json!({
+                            "scope": map.scope, "critical": map.critical, "gates": gates,
+                        }),
+                    ),
+                ),
+                scoped::NoopWhy::NoRegion => {
+                    ctx.env.emit(none("no region could be read".to_owned()));
+                }
+                scoped::NoopWhy::Unchanged => {}
+            }
             for n in &rep.notes {
                 ctx.env.emit(n.clone());
             }
             let mut out = netlist_counts(&snap.design, &fixed);
             out.scope = Some(ScopeOut {
-                regions: 0,
+                regions: rep.regions,
                 replaced: 0,
                 created: 0,
+                unchanged: rep.unchanged,
+                constant_left: rep.constant_left,
+                multi_output_replaced: 0,
                 worst_slack_before_ps: rep.worst_slack_before_ps,
                 worst_slack_after_ps: rep.worst_slack_before_ps,
             });
@@ -385,6 +415,9 @@ fn run_scoped(
         regions: report.regions,
         replaced: report.replaced,
         created: report.created,
+        unchanged: report.unchanged,
+        constant_left: report.constant_left,
+        multi_output_replaced: report.multi_output_replaced(),
         worst_slack_before_ps: report.worst_slack_before_ps,
         worst_slack_after_ps: worst_after,
     });
@@ -608,12 +641,6 @@ command = "synth.map"
             cost_model: CostKind::parse(&map.cost_model)
                 .expect("the knob registry keeps map.cost_model in its one_of list"),
         };
-        let mut opts = opts;
-        if opts.multi_output && map.scope != "all" {
-            opts.multi_output = false;
-            // A scoped map never takes groups. The knob registry gives a default and a set value
-            // alike, so no note says so: the knob help does.
-        }
         if map.scope != "all" {
             let checks = synth.self_check.then(|| check_opts(ctx, &check, &sat));
             return run_scoped(ctx, &snap, bit, &lib, &map, opts, checks.as_ref());
