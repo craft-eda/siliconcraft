@@ -464,6 +464,26 @@ fn a_region_left_as_it_is_only_grows() {
     assert_eq!(out["stop"], "no_gate", "{out}");
     assert_eq!(out["kept_rounds"], 0, "{out}");
     assert_eq!(master_of_g0(&c), "sky130_fd_sc_hd__nand2_4", "{out}");
+    // The note says the round made no edit.
+    let notes = emitted(&mut c);
+    let n = notes
+        .iter()
+        .find(|d| d.code().as_str() == "OPT0085")
+        .expect("OPT0085");
+    assert!(
+        n.message
+            .starts_with("round 1 of the remap made no edit: every one of 1 regions"),
+        "{}",
+        n.message
+    );
+}
+
+#[test]
+fn the_stops_of_the_loop_say_what_they_mean() {
+    let kind = sc_api::progress::remap_timing_iter();
+    let text = |code: &str| kind.stops.iter().find(|s| s.code == code).unwrap().text;
+    assert_eq!(text("met"), "the worst slack is met");
+    assert_eq!(text("no_gate"), "a round made no edit");
 }
 
 /// The cell area of the live leaf cells of `c` in um^2.
