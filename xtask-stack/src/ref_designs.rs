@@ -399,7 +399,28 @@ pub(crate) fn sc(bin: &Path, args: &[String]) -> Result<String> {
 /// The compiled sky130 library under `out/designs`, always rebuilt with `bin`, so it never
 /// outlives a change of its inputs or of the build id of `sc`.
 pub fn build_sclib(root: &Path, hd: &Path, bin: &Path) -> Result<PathBuf> {
-    let out = root.join("out/designs/sky130_fd_sc_hd.sclib");
+    build_sclib_of(
+        root,
+        hd,
+        bin,
+        "sky130_fd_sc_hd__tt_025C_1v80.lib",
+        "sky130_fd_sc_hd.sclib",
+    )
+}
+
+/// [`build_sclib`] for the Liberty file `liberty` of the kit folder `hd`, written to `out_name`
+/// in `out/designs/`. The corner libraries of a multi-corner run are built this way.
+///
+/// # Errors
+/// `sc lib build` fails or `SC_ORFS` is not set.
+pub fn build_sclib_of(
+    root: &Path,
+    hd: &Path,
+    bin: &Path,
+    liberty: &str,
+    out_name: &str,
+) -> Result<PathBuf> {
+    let out = root.join("out/designs").join(out_name);
     std::fs::create_dir_all(root.join("out/designs"))?;
     if out.exists() {
         std::fs::remove_file(&out)?;
@@ -408,9 +429,7 @@ pub fn build_sclib(root: &Path, hd: &Path, bin: &Path) -> Result<PathBuf> {
     let mut args: Vec<String> = vec!["lib".into(), "build".into()];
     args.extend([
         "--liberty".into(),
-        hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib")
-            .display()
-            .to_string(),
+        hd.join(liberty).display().to_string(),
         "--tech-lef".into(),
         tech.display().to_string(),
         "--cell-lefs".into(),

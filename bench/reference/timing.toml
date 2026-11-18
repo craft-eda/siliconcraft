@@ -12,6 +12,10 @@
 # is the 1 ps of the timing engine design (proposed there). Every other limit is `proposed`:
 # 10 percent above the value a run measured, which is next to it. Errors are in ps; `net_*` and
 # `elmore_*` are relative errors of our wires against the trees of OpenROAD, per net.
+#
+# A run with corners (`--corner ss --corner ff`) checks the endpoints and, per corner, the largest
+# difference of the setup and the hold slack before placement (`setup_max_abs_ps`,
+# `hold_max_abs_ps`; the values of `pre_max_abs_ps`). The other numbers are printed only.
 
 [[design]]
 name = "ibex-small"
@@ -32,6 +36,14 @@ elmore_p99_rel = 2.2783             # proposed; measured 2.0712
 endpoint = "core_clock_gate_i.u_clock_gate/GATE"
 kind = "clock_gate"
 
+[design.corners.ss]
+setup_max_abs_ps = 1.0
+hold_max_abs_ps = 1.0
+
+[design.corners.ff]
+setup_max_abs_ps = 1.0
+hold_max_abs_ps = 1.0
+
 [[design]]
 name = "cdc-fifo-gray"
 endpoints = 108
@@ -46,3 +58,11 @@ net_c_median_rel = 0.0120           # proposed; measured 0.0109
 net_c_p99_rel = 0.1220              # proposed; measured 0.1109
 elmore_median_rel = 0.0321          # proposed; measured 0.0292
 elmore_p99_rel = 0.7477             # proposed; measured 0.6797
+
+[design.corners.ss]
+setup_max_abs_ps = 1.0
+hold_max_abs_ps = 1.0
+
+[design.corners.ff]
+setup_max_abs_ps = 1.0
+hold_max_abs_ps = 1.0

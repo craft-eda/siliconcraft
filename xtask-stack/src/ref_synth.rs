@@ -42,6 +42,10 @@ pub struct Cell {
 #[derive(Debug, Clone, Deserialize)]
 pub struct Library {
     pub liberty: String,
+    /// The Liberty file of each further corner of the library, by corner name (`ss`, `ff`),
+    /// next to `liberty` in the kit folder.
+    #[serde(default)]
+    pub corners: BTreeMap<String, String>,
     pub dont_use: Vec<String>,
     pub tiehi: Cell,
     pub tielo: Cell,

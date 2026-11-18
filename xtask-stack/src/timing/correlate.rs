@@ -20,6 +20,8 @@ use serde::Deserialize;
 #[derive(Debug, Deserialize)]
 struct PathsFile {
     setup: Vec<PathRec>,
+    #[serde(default)]
+    hold: Vec<PathRec>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -61,6 +63,8 @@ pub struct ScEndpoints {
     pub path: BTreeMap<String, Vec<Point>>,
     /// The endpoints of other kinds (latch, clock gate) that are left out, with their kind.
     pub other: BTreeMap<String, String>,
+    /// Early (hold) slack in ps of each flip-flop data pin and output port with a hold check.
+    pub hold: BTreeMap<String, f64>,
 }
 
 /// Reads the worst setup path of every endpoint from `paths.json`.
@@ -87,6 +91,14 @@ fn parse_sc(text: &str) -> Result<ScEndpoints> {
             out.other.insert(p.endpoint, kind);
         }
     }
+    for p in f.hold {
+        let kind = p.capture.map_or_else(|| "none".to_owned(), |c| c.kind);
+        if (kind == "flop" || kind == "output_port")
+            && out.hold.insert(p.endpoint.clone(), p.slack).is_some()
+        {
+            bail!("endpoint {} has two hold paths", p.endpoint);
+        }
+    }
     Ok(out)
 }
 
@@ -100,6 +112,9 @@ pub fn plain(s: &str) -> String {
 pub struct ToolOut {
     /// Late slack in ps of every endpoint with a finite slack.
     pub slack: BTreeMap<String, f64>,
+    /// Early (hold) slack in ps of every endpoint with a finite hold slack (`HEP` lines, only
+    /// in a run with corners).
+    pub hold: BTreeMap<String, f64>,
     /// The input capacitance in fF of every cell input pin (`PINCAP` lines).
     pub pin_cap: BTreeMap<String, f64>,
     /// The drivers that `report_parasitic_annotation -report_unannotated` lists.
@@ -144,6 +159,13 @@ pub fn parse_tool(text: &str) -> Result<ToolOut> {
                     out.slack.insert(plain(name), v * scale);
                 }
             }
+            ["HEP", name, s] => {
+                let scale = t.context("HEP before UNITS")?;
+                if *s != "INF" && *s != "-INF" {
+                    let v: f64 = s.parse().with_context(|| format!("bad slack {s}"))?;
+                    out.hold.insert(plain(name), v * scale);
+                }
+            }
             ["PINCAP", name, v] => {
                 let scale = c.context("PINCAP before UNITS")?;
                 let v: f64 = v.parse().with_context(|| format!("bad capacitance {v}"))?;
@@ -168,8 +190,13 @@ pub fn parse_tool(text: &str) -> Result<ToolOut> {
 pub struct Script<'a> {
     /// The tech LEF and the cell LEF files (`OpenROAD` only).
     pub lefs: &'a [String],
-    /// The Liberty file.
+    /// The Liberty file (used when `corners` is empty).
     pub liberty: &'a Path,
+    /// The corners, each with its Liberty file. With any, the script defines them
+    /// (`define_corners`), reads each file for its corner, and prints the hold slack too: the
+    /// late slack of an endpoint is then the worst over the corners (the slowest), the early
+    /// slack the worst over the corners (the fastest).
+    pub corners: Vec<(&'a str, &'a Path)>,
     /// The Verilog netlist (`OpenSTA`) or the placed DEF (`OpenROAD`).
     pub design: &'a Path,
     /// The top module (`OpenSTA` only).
@@ -190,10 +217,17 @@ pub struct Script<'a> {
 /// `UNITS <time scale> <capacitance scale>`, then an `EP <pin> <slack>` line per endpoint
 /// (`sta::endpoints`, the late slack, worst of rise and fall): the print loop that
 /// `parse_tool` reads, at the end of [`script`].
-fn endpoint_report_tail() -> &'static str {
-    "puts \"UNITS [sta::unit_scale time] [sta::unit_scale capacitance]\"\n\
-     foreach p [sta::endpoints] {\n  \
-     puts \"EP [get_full_name $p] [get_property $p slack_max]\"\n}\n"
+fn endpoint_report_tail(hold: bool) -> &'static str {
+    if hold {
+        "puts \"UNITS [sta::unit_scale time] [sta::unit_scale capacitance]\"\n\
+         foreach p [sta::endpoints] {\n  \
+         puts \"EP [get_full_name $p] [get_property $p slack_max]\"\n  \
+         puts \"HEP [get_full_name $p] [get_property $p slack_min]\"\n}\n"
+    } else {
+        "puts \"UNITS [sta::unit_scale time] [sta::unit_scale capacitance]\"\n\
+         foreach p [sta::endpoints] {\n  \
+         puts \"EP [get_full_name $p] [get_property $p slack_max]\"\n}\n"
+    }
 }
 
 /// The Tcl script of one run. It prints `UNITS` (seconds and farads per library unit), then
@@ -205,7 +239,15 @@ pub fn script(s: &Script<'_>) -> String {
     for l in s.lefs {
         let _ = writeln!(t, "read_lef {l}");
     }
-    let _ = writeln!(t, "read_liberty {}", s.liberty.display());
+    if s.corners.is_empty() {
+        let _ = writeln!(t, "read_liberty {}", s.liberty.display());
+    } else {
+        let names: Vec<&str> = s.corners.iter().map(|(n, _)| *n).collect();
+        let _ = writeln!(t, "define_corners {}", names.join(" "));
+        for (name, lib) in &s.corners {
+            let _ = writeln!(t, "read_liberty -corner {name} {}", lib.display());
+        }
+    }
     if s.lefs.is_empty() {
         let _ = writeln!(
             t,
@@ -238,7 +280,7 @@ pub fn script(s: &Script<'_>) -> String {
             out.display()
         );
     }
-    t.push_str(endpoint_report_tail());
+    t.push_str(endpoint_report_tail(!s.corners.is_empty()));
     if let Some(p) = s.paths_json {
         let _ = writeln!(
             t,
@@ -305,7 +347,7 @@ mod tests {
     /// `script` ends with the exact print loop that `parse_tool` reads.
     #[test]
     fn endpoint_tail_is_the_one_script_uses() {
-        let tail = endpoint_report_tail();
+        let tail = endpoint_report_tail(false);
         assert!(
             tail.contains("puts \"UNITS [sta::unit_scale time] [sta::unit_scale capacitance]\"\n")
         );
@@ -314,6 +356,7 @@ mod tests {
         let base = Script {
             lefs: &[],
             liberty: Path::new("hd.lib"),
+            corners: Vec::new(),
             design: Path::new("n.v"),
             top: "top",
             sdc: Path::new("c.sdc"),
@@ -331,6 +374,7 @@ mod tests {
         let base = Script {
             lefs: &[],
             liberty: p("hd.lib"),
+            corners: Vec::new(),
             design: p("n.v"),
             top: "top",
             sdc: p("c.sdc"),
@@ -367,5 +411,51 @@ mod tests {
             "{or}"
         );
         assert!(!or.contains("PINCAP") && !or.contains("read_spef"));
+    }
+
+    /// Two corners give `define_corners`, one `read_liberty -corner` per corner instead of the
+    /// plain `read_liberty`, and the hold slack print.
+    #[test]
+    fn two_corners_define_corners_and_read_each_liberty() {
+        let p = Path::new;
+        let t = script(&Script {
+            lefs: &[],
+            liberty: p("hd.lib"),
+            corners: vec![("ss", p("ss.lib")), ("ff", p("ff.lib"))],
+            design: p("n.v"),
+            top: "top",
+            sdc: p("c.sdc"),
+            spef: None,
+            estimate: None,
+            pin_caps: false,
+            paths_json: None,
+        });
+        assert!(
+            t.starts_with(
+                "define_corners ss ff\nread_liberty -corner ss ss.lib\n\
+                 read_liberty -corner ff ff.lib\nread_verilog n.v\n"
+            ),
+            "{t}"
+        );
+        assert!(!t.contains("read_liberty hd.lib"), "{t}");
+        assert!(t.ends_with(endpoint_report_tail(true)), "{t}");
+        assert!(t.contains("puts \"HEP [get_full_name $p] [get_property $p slack_min]\""));
+    }
+
+    #[test]
+    fn hold_slacks_are_read_on_both_sides() {
+        let text = r#"{"setup": [], "hold": [
+            {"endpoint": "r/D", "slack": 0.25, "capture": {"kind": "flop"}, "points": []},
+            {"endpoint": "g/GATE", "slack": 1.0, "capture": {"kind": "clock_gate"}, "points": []}
+        ]}"#;
+        let e = parse_sc(text).unwrap();
+        assert_eq!(
+            e.hold.into_iter().collect::<Vec<_>>(),
+            [("r/D".to_owned(), 0.25)]
+        );
+        let o = parse_tool("UNITS 1e-09 1e-12\nHEP a\\[1\\]/D 0.5\nHEP y INF\n").unwrap();
+        assert_eq!(o.hold.len(), 1);
+        assert!((o.hold["a[1]/D"] - 500.0).abs() < 1e-9);
+        assert!(parse_tool("HEP a 1\n").is_err());
     }
 }

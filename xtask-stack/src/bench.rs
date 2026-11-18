@@ -563,6 +563,13 @@ pub enum Suite {
         /// the numbers are printed and the limits are not checked.
         #[arg(long = "set", value_name = "NAME=VALUE")]
         set: Vec<String>,
+        /// A corner of the sky130 library (`corners` of `library.sky130_hd` in
+        /// `bench/reference/synth.toml`, for example `ss` or `ff`); repeatable. With corners
+        /// `sc` declares one scenario per corner and `OpenSTA` reads each corner library; the
+        /// setup and hold slacks before placement are checked per corner against the limits
+        /// of `bench/reference/timing.toml`.
+        #[arg(long = "corner", value_name = "NAME")]
+        corners: Vec<String>,
     },
     /// The buffered-net model of the timer (`timing.buffered`) against the real buffer trees of
     /// `opt.buffer` on corpus designs (sky130): the signed per-sink delay and slew error
@@ -1560,8 +1567,12 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                 },
             );
         }
-        Suite::TimingCorrelate { designs, set } => {
-            return crate::timing::run(root, designs, set);
+        Suite::TimingCorrelate {
+            designs,
+            set,
+            corners,
+        } => {
+            return crate::timing::run(root, designs, set, corners);
         }
     };
     if let Some(name) = contest {
