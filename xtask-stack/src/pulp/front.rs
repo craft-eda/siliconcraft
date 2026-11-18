@@ -20,8 +20,8 @@ use crate::synth_area::LibCells;
 /// The stored fronts live in a folder of this prefix (plus the kit) below `bench/results/corpus/pulp`.
 pub(crate) const STORE_PREFIX: &str = "front-";
 
-/// The reference point factor of the hypervolume: 1.1 times the relaxed period and 1.1 times the
-/// area of the control flow at the relaxed period.
+/// The reference point factor of the hypervolume: 1.1 times the largest target of both flows and
+/// 1.1 times the area of the control flow at the relaxed period.
 pub(crate) const REFERENCE_FACTOR: f64 = 1.1;
 
 /// The most runs of one search of a minimum period.
@@ -387,26 +387,23 @@ pub(crate) fn parse_judge_output(log: &str, libs: &LibCells) -> Result<Judged> {
 // Dominance and hypervolume (both axes are minimised: period, area)
 
 /// The hypervolume of `points` (period, area) against `reference`: the area of the union of
-/// the boxes from each point to the reference. A dominated point adds nothing.
+/// the boxes from each point to the reference. A dominated point adds nothing, and a point at
+/// or beyond the reference on either axis adds nothing (the box is empty), as in the standard
+/// definition.
 ///
 /// # Errors
-/// A point that is not below the reference on both axes, or not finite.
+/// A point that is not finite.
 pub(crate) fn hypervolume(points: &[(f64, f64)], reference: (f64, f64)) -> Result<f64> {
     for (i, p) in points.iter().enumerate() {
         if !(p.0.is_finite() && p.1.is_finite()) {
             bail!("front point {i} is not finite");
         }
-        if p.0 >= reference.0 || p.1 >= reference.1 {
-            bail!(
-                "front point {i} ({}, {}) is not below the reference point ({}, {})",
-                p.0,
-                p.1,
-                reference.0,
-                reference.1
-            );
-        }
     }
-    let mut sorted = points.to_vec();
+    let mut sorted: Vec<(f64, f64)> = points
+        .iter()
+        .copied()
+        .filter(|p| p.0 < reference.0 && p.1 < reference.1)
+        .collect();
     sorted.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
     let mut top = reference.1;
     let mut v = 0.0;
@@ -422,8 +419,7 @@ pub(crate) fn hypervolume(points: &[(f64, f64)], reference: (f64, f64)) -> Resul
 /// The hypervolume of a front of [`FrontPoint`]s.
 ///
 /// # Errors
-/// A point without an achieved period (named by its index and target), or a point beyond the
-/// reference.
+/// A point without an achieved period (named by its index and target).
 pub(crate) fn front_hypervolume(points: &[FrontPoint], reference: (f64, f64)) -> Result<f64> {
     let mut xy = Vec::new();
     for (i, p) in points.iter().enumerate() {
@@ -642,8 +638,9 @@ pub(crate) struct StoredFront {
 }
 
 impl StoredFront {
-    /// Builds the record: the reference point is 1.1 times the relaxed period and 1.1 times the
-    /// ORFS area at it.
+    /// Builds the record: the reference point is 1.1 times the largest target of the points of
+    /// both flows (the targets of each flow lie on either side of the relaxed period) and 1.1
+    /// times the ORFS area at the relaxed period. A point beyond it counts 0.
     ///
     /// # Errors
     /// A front with a missing point, or no ORFS point at the relaxed period.
@@ -659,9 +656,15 @@ impl StoredFront {
             .iter()
             .find(|p| p.period_ps == relaxed_ps)
             .with_context(|| format!("{design}: the ORFS front has no point at {relaxed_ps} ps"))?;
+        let largest = ours
+            .iter()
+            .chain(&orfs)
+            .map(|p| p.period_ps)
+            .max()
+            .unwrap_or(relaxed_ps);
         #[allow(clippy::cast_precision_loss, reason = "a period in ps")]
         let reference = (
-            REFERENCE_FACTOR * relaxed_ps as f64,
+            REFERENCE_FACTOR * largest as f64,
             REFERENCE_FACTOR * at.area_um2,
         );
         Ok(StoredFront {
@@ -1092,12 +1095,16 @@ Path Type: max
     }
 
     #[test]
-    fn a_point_beyond_the_reference_is_refused() {
-        let e = hypervolume(&[(11.0, 2.0)], (10.0, 4.0))
-            .unwrap_err()
-            .to_string();
-        assert!(e.contains("front point 0"), "{e}");
-        assert!(hypervolume(&[(8.0, 4.0)], (10.0, 4.0)).is_err());
+    fn a_point_at_or_beyond_the_reference_counts_zero() {
+        let r = (10.0, 4.0);
+        let inside = hypervolume(&[(6.0, 2.0)], r).unwrap();
+        assert!((inside - 8.0).abs() < 1e-9);
+        // Beyond on the period axis, beyond on the area axis, and on the reference line.
+        for p in [(11.0, 2.0), (6.0, 5.0), (10.0, 2.0), (6.0, 4.0)] {
+            assert_eq!(hypervolume(&[p], r).unwrap(), 0.0, "{p:?}");
+            assert_eq!(hypervolume(&[(6.0, 2.0), p], r).unwrap(), inside, "{p:?}");
+        }
+        assert!(hypervolume(&[(f64::NAN, 2.0)], r).is_err());
     }
 
     #[test]
@@ -1228,6 +1235,28 @@ Path Type: max
     }
 
     #[test]
+    fn the_reference_period_is_above_the_largest_target_of_both_flows() {
+        // Our flow misses its relaxed target: its targets reach above 13000.
+        let ours = vec![
+            fp(13000, Some(14000.0), 90.0),
+            fp(15000, Some(14900.0), 80.0),
+            fp(20000, Some(30000.0), 70.0),
+        ];
+        let orfs = vec![
+            fp(13000, Some(12500.0), 100.0),
+            fp(9000, Some(9500.0), 120.0),
+        ];
+        let s = StoredFront::new("a.x", "sky130", "abc", 13000, ours, orfs).unwrap();
+        assert!((s.reference.0 - 22000.0).abs() < 1e-6, "{:?}", s.reference);
+        // The area axis stays 1.1 x the ORFS area at the relaxed period.
+        assert!((s.reference.1 - 110.0).abs() < 1e-6, "{:?}", s.reference);
+        // The point at 30000 ps is beyond the reference and counts 0.
+        let without = front_hypervolume(&s.ours[..2], s.reference).unwrap();
+        assert!(s.ours_hypervolume > 0.0);
+        assert!((s.ours_hypervolume - without).abs() < 1e-9);
+    }
+
+    #[test]
     fn a_stored_front_is_checked_and_summarised() {
         let ours = vec![
             fp(13000, Some(12000.0), 90.0),
@@ -1239,6 +1268,7 @@ Path Type: max
         ];
         let s = StoredFront::new("a.x", "sky130", "abc", 13000, ours, orfs).unwrap();
         assert!((s.reference.0 - 14300.0).abs() < 1e-6);
+        assert!((s.reference.1 - 110.0).abs() < 1e-6);
         assert!(s.ours_hypervolume > s.orfs_hypervolume);
         let text = serde_json::to_string(&s).unwrap();
         let name = s.file_name("20261117T000000Z");

@@ -78,8 +78,8 @@ pub(crate) fn front_runs(variants: &[Variant], kit: Kit, o: &Options) -> Result<
     check_options(o)?;
     let mut out = Vec::new();
     for v in variants {
-        front_targets_complete(v, kit)?;
-        for FrontTarget { index, period } in crate::pulp::manifest::front_targets(v, kit)? {
+        front_targets_complete(v, kit, o.flow)?;
+        for FrontTarget { index, period } in crate::pulp::manifest::front_targets(v, kit, o.flow)? {
             out.push(FrontRun {
                 variant: v.id.clone(),
                 index,
@@ -772,6 +772,8 @@ pub(super) mod tests {
             sky130_period_source: Some("v0: test".into()),
             sky130_min_ps: min,
             sky130_min_source: min.map(|_| "search".to_owned()),
+            orfs_min_ps: None,
+            orfs_min_source: None,
             technologies: vec!["asap7".into()],
             slang_args: vec![],
             macros: vec![],
@@ -805,6 +807,23 @@ pub(super) mod tests {
             .unwrap_err()
             .to_string();
         assert!(e.starts_with("a.x has no sky130_min_ps"), "{e}");
+    }
+
+    #[test]
+    fn the_orfs_front_runs_at_the_orfs_minimum_and_needs_it() {
+        let mut o = options(FrontMode::Front);
+        o.flow = super::super::Flow::Orfs;
+        let mut v = variant("a.x", 13000, Some(10000));
+        // Our minimum is no stand-in for the ORFS one.
+        let e = front_runs(&[v.clone()], Kit::Sky130, &o)
+            .unwrap_err()
+            .to_string();
+        assert!(e.starts_with("a.x has no orfs_min_ps"), "{e}");
+        v.orfs_min_ps = Some(11000);
+        v.orfs_min_source = Some("orfs search".into());
+        let runs = front_runs(&[v], Kit::Sky130, &o).unwrap();
+        let ps: Vec<u64> = runs.iter().map(|r| r.period.ps).collect();
+        assert_eq!(ps, [13000, 12334, 11667, 11000, 9900]);
     }
 
     #[test]

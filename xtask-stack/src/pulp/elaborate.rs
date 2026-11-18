@@ -1077,6 +1077,8 @@ mod tests {
             sky130_period_source: None,
             sky130_min_ps: None,
             sky130_min_source: None,
+            orfs_min_ps: None,
+            orfs_min_source: None,
             technologies: vec![],
             slang_args: vec![],
             macros: vec![],
