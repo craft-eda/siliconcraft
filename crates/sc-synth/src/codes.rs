@@ -1200,7 +1200,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1007,
         summary: "two inlined elements get the same flat name",
-        explanation: "The name of a register or of a fixed cell in the copy is the instance path, a `/` and its name in its module. Two elements get the same name. A name that holds a `/` is refused before (`SYN1013`). The message names the element and its module. Rename one of them. The design is as it was. Severity: error.",
+        explanation: "The name of a register or of a fixed cell in the copy is the instance path, a `/` and its name in its module. Two elements get the same name, for example a name of the top that holds a `/` that equals a path. The name of an element below the top that holds a `/` is `SYN1013`. The message names the element and its module. Rename one of them. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1008,
@@ -1225,7 +1225,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1013,
         summary: "a name in the flat copy holds the hierarchy separator",
-        explanation: "The name of an instance, a sequential element or a fixed cell holds `/`, for example an escaped RTL identifier `a/b`. The flat copy joins instance names with `/`, so the flat name would read back as two names and could pair with another object. The copy refuses the name even when no other object has the same flat name (`SYN1007` is the case of two objects with one flat name). The message names the object, its name and the module. Rename the object in the source. The design is as it was. Severity: error.",
+        explanation: "The name of an instance, or of a sequential element or a fixed cell in a module below the top, holds `/`, for example an escaped RTL identifier `a/b`. The flat copy joins instance names with `/`, so the flat name would read back as two names and could pair with another object. The copy refuses the name even when no other object has the same flat name (`SYN1007` is the case of two objects with one flat name). The message names the object, its name and the module. Rename the object in the source. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1101,

@@ -167,32 +167,75 @@ fn colliding_flops() -> (BitIr, BModuleId) {
 fn a_slash_in_a_name_that_collides_with_the_path_is_refused() {
     let (ir, top) = colliding_flops();
     let (k, m) = refusal(inline_all(&ir, top));
-    assert_eq!(k, FlatRefusal::Segment);
-    assert!(m.contains("u/q") && m.contains("module top"), "{m}");
+    assert_eq!(k, FlatRefusal::Name);
+    assert!(m.contains("u/q") && m.contains("another element"), "{m}");
 }
 
 #[test]
-fn a_slash_in_a_flop_name_without_a_collision_is_refused_with_its_name() {
+fn a_slash_in_a_flop_name_below_the_top_is_refused_as_a_segment() {
     let mut ir = BitIr::new();
-    let top = ir.add_module("top");
-    let c = ir.add_input(top, "clk", 0).unwrap();
-    let x = ir.add_input(top, "x", 0).unwrap();
+    let leaf = ir.add_module("leaf");
+    let c = ir.add_input(leaf, "clk", 0).unwrap();
+    let d = ir.add_input(leaf, "d", 0).unwrap();
     let spec = DffSpec {
         clk: c,
-        d: x,
+        d,
         en: None,
         async_ctrl: None,
         sync_ctrl: None,
     };
-    let (_, q) = ir.dff(top, spec, "a/b", None).unwrap();
-    ir.add_output(top, "y", 0, q).unwrap();
+    let (_, q) = ir.dff(leaf, spec, "a/b", None).unwrap();
+    ir.add_output(leaf, "y", 0, q).unwrap();
+    let top = ir.add_module("top");
+    let tc = ir.add_input(top, "clk", 0).unwrap();
+    let x = ir.add_input(top, "x", 0).unwrap();
+    let (_, o) = ir.inst(top, leaf, "u", &[tc, x]).unwrap();
+    ir.add_output(top, "y", 0, o[0]).unwrap();
     let (k, m) = refusal(inline_all(&ir, top));
     assert_eq!(k, FlatRefusal::Segment);
-    assert!(m.contains("sequential element a/b"), "{m}");
+    assert!(
+        m.contains("sequential element a/b") && m.contains("module leaf"),
+        "{m}"
+    );
 }
 
 #[test]
-fn a_slash_in_an_instance_name_without_a_collision_is_refused_with_its_name() {
+fn inlining_an_already_flat_body_gives_its_names_back() {
+    let mut ir = BitIr::new();
+    let leaf = ir.add_module("leaf");
+    let c = ir.add_input(leaf, "clk", 0).unwrap();
+    let d = ir.add_input(leaf, "d", 0).unwrap();
+    let spec = DffSpec {
+        clk: c,
+        d,
+        en: None,
+        async_ctrl: None,
+        sync_ctrl: None,
+    };
+    let (_, q) = ir.dff(leaf, spec, "r[0]", None).unwrap();
+    ir.add_output(leaf, "y", 0, q).unwrap();
+    let top = ir.add_module("top");
+    let tc = ir.add_input(top, "clk", 0).unwrap();
+    let x = ir.add_input(top, "x", 0).unwrap();
+    let (_, o) = ir.inst(top, leaf, "u0", &[tc, x]).unwrap();
+    ir.add_output(top, "y", 0, o[0]).unwrap();
+    let (once, _) = inline_all(&ir, top).unwrap();
+    let once_top = once.modules()[0];
+    let names = |b: &BitIr, m: BModuleId| -> Vec<String> {
+        b.nodes_of(m)
+            .into_iter()
+            .filter_map(|n| b.seq_of(n))
+            .map(|s| b.str(b.seq_name(s)).to_owned())
+            .collect()
+    };
+    let before = names(&once, once_top);
+    assert_eq!(before, ["u0/r[0]"]);
+    let (twice, _) = inline_all(&once, once_top).unwrap();
+    assert_eq!(names(&twice, twice.modules()[0]), before);
+}
+
+#[test]
+fn a_slash_in_an_instance_name_is_refused_as_a_segment() {
     let mut ir = BitIr::new();
     let leaf = ir.add_module("leaf");
     let a = ir.add_input(leaf, "a", 0).unwrap();
@@ -226,11 +269,8 @@ fn two_fixed_cells_with_one_flat_name_are_refused() {
         .unwrap();
     ir.add_output(top, "y", 0, p[0]).unwrap();
     let (k, m) = refusal(inline_all(&ir, top));
-    assert_eq!(k, FlatRefusal::Segment);
-    assert!(
-        m.contains("fixed cell u/f") && m.contains("module top"),
-        "{m}"
-    );
+    assert_eq!(k, FlatRefusal::Name);
+    assert!(m.contains("u/f") && m.contains("another cell"), "{m}");
 }
 
 #[test]

@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use sc_core::hier_name::{Form, HierPath};
+use sc_core::hier_name::{self, Form, HierPath};
 
 use crate::cut::{CutPoint, TriPin};
 use crate::ids::NodeId;
@@ -15,12 +15,12 @@ use crate::ids::{BModuleId, NONE};
 use crate::ir::BitIr;
 use crate::kind::{BitPortDir, CellKind, NodeKind};
 
-/// `name` as a flat path (one segment, or several of an already flattened module), `None`
-/// when it has an empty segment.
-fn flat_name(name: &str) -> Option<String> {
-    HierPath::parse(Form::Flat, name)
-        .ok()
-        .map(|p| p.as_flat().to_owned())
+/// `name` when it is a flat path (one segment, or several of an already flattened module),
+/// `None` when it has an empty segment. No allocation.
+fn flat_name(name: &str) -> Option<&str> {
+    hier_name::split(name)
+        .all(|piece| hier_name::seg(piece).is_ok())
+        .then_some(name)
 }
 
 /// The key function of module `m`: the name of the object plus the role of the pin.

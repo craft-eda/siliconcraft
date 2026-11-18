@@ -378,8 +378,7 @@ fn an_error_after_the_regions_were_made_leaves_the_design_as_it_was() {
     let before = cx.db.snapshot();
     let regions = before.design.dp_regions.len();
     let e = inline(&mut cx).unwrap_err();
-    assert_eq!(e.code().as_str(), "SYN1013");
-    assert!(e.message.contains("u/q"), "{}", e.message);
+    assert_eq!(e.code().as_str(), "SYN1007");
     let after = cx.db.snapshot();
     assert_eq!(after.epoch, before.epoch);
     assert_eq!(after.design.dp_regions.len(), regions);

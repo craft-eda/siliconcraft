@@ -80,7 +80,8 @@
 //! - the prefix sums over the occurrences: one add for each occurrence and table;
 //! - the ports of the top and the scope names: one step for each port and occurrence;
 //! - the flat names: one insert into the string table for each register and fixed cell (the
-//!   table is also the name check, `SYN1007`);
+//!   table is also the collision check, `SYN1007`; the check that a name below the top is one
+//!   segment, `SYN1013`, is made with the layout of its module);
 //! - the wires: one entry of an ordered map for each wire member of each occurrence, and the
 //!   union of the entries (the places of the members in each module are made in parallel with
 //!   the layouts);
@@ -183,23 +184,41 @@ fn refuse<T>(kind: FlatRefusal, message: String) -> Result<T, FlatError> {
     Err(FlatError::Refused(kind, message))
 }
 
-/// Refuses `name` of a `what` (instance, sequential element, fixed cell) of module `mname`
-/// when it holds the hierarchy separator. An empty name is left to the verifier.
+/// The refusal of `name`, the name of a `what` (instance, sequential element, fixed cell) of
+/// module `mname`, that is no one segment of a path.
+fn segment_refusal<T>(what: &str, name: &str, e: &SegError, mname: &str) -> Result<T, FlatError> {
+    let why = match e {
+        SegError::Empty => "is empty".to_owned(),
+        SegError::Separator { .. } => "has the hierarchy separator `/` in its name".to_owned(),
+    };
+    refuse(
+        FlatRefusal::Segment,
+        format!("the {what} {name} of module {mname} {why}"),
+    )
+}
+
+/// Refuses `name` of a `what` of module `mname` unless it is one segment of a path.
 fn check_segment(what: &str, name: &str, mname: &str) -> Result<(), FlatError> {
     match hier_name::seg(name) {
-        Err(SegError::Separator { seg }) => refuse(
-            FlatRefusal::Segment,
-            format!(
-                "the {what} {seg} of module {mname} has the hierarchy separator `/` in its name"
-            ),
-        ),
-        Ok(_) | Err(SegError::Empty) => Ok(()),
+        Ok(_) => Ok(()),
+        Err(e) => segment_refusal(what, name, &e, mname),
     }
 }
 
-/// `path` followed by the name `name`. An empty name (a verifier error) adds nothing.
-fn join_name(path: &HierPath, name: &str) -> HierPath {
-    hier_name::seg(name).map_or_else(|_| path.clone(), |s| path.join(s))
+/// The path of the element or fixed cell `name` of a module at the instance path `path`. The
+/// top (the root path) keeps its names as they are: a body that is already flat has names
+/// of several segments (`u0/r[0]`) and the copy of it gives the same names. Below the top the
+/// name is one segment ([`check_segment`] has refused anything else).
+fn leaf_name(path: &HierPath, what: &str, name: &str, mname: &str) -> Result<HierPath, FlatError> {
+    if path.is_root() {
+        HierPath::parse(hier_name::Form::Flat, name)
+            .or_else(|e| segment_refusal(what, name, &e, mname))
+    } else {
+        match hier_name::seg(name) {
+            Ok(s) => Ok(path.join(s)),
+            Err(e) => segment_refusal(what, name, &e, mname),
+        }
+    }
 }
 
 /// A parallel map: the one thing the copy needs from a runtime. `map(n, f)` is `f(0)` to
@@ -437,6 +456,7 @@ fn count(n: usize) -> Result<u32, FlatError> {
 fn layout(
     src: &BitIr,
     m: BModuleId,
+    is_top: bool,
     outs_of: &dyn Fn(u32) -> u32,
     comb: &Comb,
 ) -> Result<ModLayout, FlatError> {
@@ -497,7 +517,9 @@ fn layout(
                         format!("{n} is a sequential node with no element row"),
                     )));
                 };
-                check_segment("sequential element", src.str(src.seq_name(s)), mname)?;
+                if !is_top {
+                    check_segment("sequential element", src.str(src.seq_name(s)), mname)?;
+                }
                 seqs.push((count(gates.len())?, s.raw()));
                 gates.push(n.raw());
                 regions.extend(src.node_dp_region(n).map(DpRegionId::raw));
@@ -542,7 +564,9 @@ fn layout(
         let n_ins = src.cells.pins.get(c.raw())[1];
         let mut masters = 0;
         if src.cell_kind(c) == CellKind::Fixed {
-            check_segment("fixed cell", src.str(src.cell_name(c)), mname)?;
+            if !is_top {
+                check_segment("fixed cell", src.str(src.cell_name(c)), mname)?;
+            }
             let (pi, po) = src.cell_master_pins(c);
             if pi.len() != n_ins as usize {
                 return refuse(
@@ -761,12 +785,15 @@ struct Occ {
 }
 
 /// The instance path of occurrence `o`.
+///
+/// Only for messages: the names of the instances are checked by the plan, so the error text
+/// that stands for a failure cannot occur on a plan.
 fn path_of(src: &BitIr, occs: &[Occ], o: u32) -> String {
-    occs_path(src, occs, o).as_flat().to_owned()
+    occs_path(src, occs, o).map_or_else(|e| format!("<{e}>"), |p| p.as_flat().to_owned())
 }
 
 /// The instance path of occurrence `o`, as a [`HierPath`].
-fn occs_path(src: &BitIr, occs: &[Occ], mut o: u32) -> HierPath {
+fn occs_path(src: &BitIr, occs: &[Occ], mut o: u32) -> Result<HierPath, SegError> {
     let mut parts: Vec<&str> = Vec::new();
     while o != 0 && o != NONE {
         let occ = occs[o as usize];
@@ -774,9 +801,9 @@ fn occs_path(src: &BitIr, occs: &[Occ], mut o: u32) -> HierPath {
         o = occ.parent;
     }
     parts.reverse();
-    parts
-        .into_iter()
-        .fold(HierPath::root(), |p, n| join_name(&p, n))
+    parts.into_iter().try_fold(HierPath::root(), |p, n| {
+        hier_name::seg(n).map(|s| p.join(s))
+    })
 }
 
 /// The flat copy of a module, laid out and checked, before any row of it is made.
@@ -880,7 +907,13 @@ impl<'a> FlatPlan<'a> {
             .collect();
         let outs_of = |m: u32| n_outs.get(&m).copied().unwrap_or(0);
         let layouts = run(par, modules.len(), |k| {
-            layout(src, BModuleId::new(modules[k]), &outs_of, &comb)
+            layout(
+                src,
+                BModuleId::new(modules[k]),
+                modules[k] == top.raw(),
+                &outs_of,
+                &comb,
+            )
         })?;
         let lidx =
             |m: BModuleId| -> u32 { modules.binary_search(&m.raw()).map_or(NONE, |k| k as u32) };
@@ -909,9 +942,11 @@ impl<'a> FlatPlan<'a> {
             let have = src.insts.pins.get(ir)[1];
             let want = n_in_of(&layouts[cl as usize]);
             if have != want {
-                let path = occs_path(src, &occs, o);
-                let path = join_name(&path, src.str(src.inst_name(BInstId::new(ir))));
-                let path = path.as_flat();
+                let path = occs_path(src, &occs, o)
+                    .and_then(|p| {
+                        hier_name::seg(src.str(src.inst_name(BInstId::new(ir)))).map(|s| p.join(s))
+                    })
+                    .map_or_else(|e| format!("<{e}>"), |p| p.as_flat().to_owned());
                 return refuse(
                     FlatRefusal::PortCount,
                     format!(
@@ -1082,8 +1117,14 @@ impl<'a> FlatPlan<'a> {
             let k = v - self.node_base[o as usize] - l.gates.len() as u32;
             let ci = l.cell_out.partition_point(|&p| p <= k) - 1;
             let c = CellId::new(l.cells[ci]);
-            let p = join_name(&occs_path(src, &self.occs, o), src.str(src.cell_name(c)));
-            format!(" through the cell {}", p.as_flat())
+            let p = occs_path(src, &self.occs, o)
+                .map_err(|e| e.to_string())
+                .and_then(|p| {
+                    leaf_name(&p, "fixed cell", src.str(src.cell_name(c)), "")
+                        .map_err(|e| e.to_string())
+                })
+                .map_or_else(|e| format!("<{e}>"), |p| p.as_flat().to_owned());
+            format!(" through the cell {p}")
         });
         format!(
             "loop through logic across the ports of the instances{lead}: {}",
@@ -1534,10 +1575,17 @@ impl<'a> FlatPlan<'a> {
         let mut out = Names::default();
         for o in 0..self.occs.len() as u32 {
             let l = self.layout_of(o);
-            let path = occs_path(src, &self.occs, o);
-            let join = |base: &str| join_name(&path, base);
+            let path = occs_path(src, &self.occs, o).map_err(|e| {
+                FlatError::Refused(FlatRefusal::Segment, format!("an instance path: {e}"))
+            })?;
+            let mname = src.module_name(l.module);
             for &(_, srow) in &l.seqs {
-                let name = join(src.str(src.seq_name(SeqId::new(srow))));
+                let name = leaf_name(
+                    &path,
+                    "sequential element",
+                    src.str(src.seq_name(SeqId::new(srow))),
+                    mname,
+                )?;
                 let (id, fresh) = st.use_name(name.as_flat(), 1);
                 if !fresh {
                     return refuse(
@@ -1554,7 +1602,7 @@ impl<'a> FlatPlan<'a> {
             for &c in &l.cells {
                 let cell = CellId::new(c);
                 if src.cell_kind(cell) == CellKind::Fixed {
-                    let name = join(src.str(src.cell_name(cell)));
+                    let name = leaf_name(&path, "fixed cell", src.str(src.cell_name(cell)), mname)?;
                     let (id, fresh) = st.use_name(name.as_flat(), 2);
                     if !fresh {
                         return refuse(
