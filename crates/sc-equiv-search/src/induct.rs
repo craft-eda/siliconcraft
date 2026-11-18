@@ -901,6 +901,7 @@ fn staged_loops(
         &rest,
         check,
         None,
+        None,
         progress,
     );
     // Each finished fixed point is inductive by itself: keep the one that proves more (the
@@ -944,7 +945,9 @@ fn covered_loop(
 ) -> (Induction, Vec<Induction>) {
     let Some(cover) = cover else {
         return (
-            induct_run(aig, rails, first, cands, budget, check, None, progress),
+            induct_run(
+                aig, rails, first, cands, budget, check, None, None, progress,
+            ),
             Vec::new(),
         );
     };
@@ -980,7 +983,32 @@ fn covered_loop(
         // recorded a CTI: its lemmas are not used, only the CTIs.
         let probe = !final_next && loops.len() + 1 < cover.max_batches;
         rec.borrow_mut().begin(probe);
-        let mut ind = induct_run(aig, rails, first, &all, &rest, check, Some(&rec), progress);
+        // At the end of the round that gives a probe its first CTIs, `settle` computes their
+        // covering clauses. When none is new, the probe would be followed by a loop on the same
+        // candidates, whose rounds repeat the probe's (same model, same order, same recorder
+        // state), so the probe goes on as that loop instead: its round state is exactly the
+        // state the repeated loop reaches after the same round. The clauses are kept for the
+        // code below, so they are computed once.
+        let stash: RefCell<Option<Settled>> = RefCell::new(None);
+        let known: HashSet<Candidate> = all.iter().copied().collect();
+        let from = handled;
+        let settle = |cubes: &[Cube]| -> bool {
+            let s = settle_cover(aig, rails, cover, &known, &cubes[from..], cubes.len());
+            let none = s.new.is_empty();
+            *stash.borrow_mut() = Some(s);
+            none
+        };
+        let mut ind = induct_run(
+            aig,
+            rails,
+            first,
+            &all,
+            &rest,
+            check,
+            Some(&rec),
+            probe.then_some(&settle as SettleFn<'_>),
+            progress,
+        );
         let (early, fresh) = {
             let r = rec.borrow();
             (r.probe_done(), r.fresh)
@@ -1001,18 +1029,18 @@ fn covered_loop(
             break;
         }
         // The clauses of the CTIs this loop recorded.
-        let cubes: Vec<Cube> = rec.borrow().cubes[handled..].to_vec();
-        handled += cubes.len();
-        let clauses = cover::cover_clauses(aig, rails, &cubes, &cover.sim);
-        report.pairs += clauses.pairs.len() as u64;
-        report.triples += clauses.triples.len() as u64;
-        let known: HashSet<Candidate> = all.iter().copied().collect();
-        let new: Vec<Candidate> = clauses
-            .pairs
-            .into_iter()
-            .chain(clauses.triples)
-            .filter(|c| !known.contains(c))
-            .collect();
+        let total = rec.borrow().cubes.len();
+        let settled = match stash.take() {
+            Some(s) if s.cubes == total => s,
+            _ => {
+                let r = rec.borrow();
+                settle_cover(aig, rails, cover, &known, &r.cubes[handled..], total)
+            }
+        };
+        handled = total;
+        report.pairs += settled.pairs;
+        report.triples += settled.triples;
+        let new = settled.new;
         if new.is_empty() && !early {
             break;
         }
@@ -1027,6 +1055,47 @@ fn covered_loop(
     drop(r);
     let result = loops.remove(best.unwrap_or(loops.len().saturating_sub(1)));
     (result, loops)
+}
+
+/// Decides at the end of a probe's round, from all the CTIs recorded so far, whether the probe
+/// goes on as the final loop.
+type SettleFn<'a> = &'a dyn Fn(&[Cube]) -> bool;
+
+/// The covering clauses of the CTIs recorded since a loop began, as [`settle_cover`] counts
+/// them.
+struct Settled {
+    /// The number of CTIs recorded in all when the clauses were made.
+    cubes: usize,
+    pairs: u64,
+    triples: u64,
+    /// The clauses that no earlier loop had.
+    new: Vec<Candidate>,
+}
+
+/// The clauses of `cubes` that are not in `known`; `total` is the number of CTIs recorded so
+/// far.
+fn settle_cover(
+    aig: &Aig,
+    rails: &RailMap,
+    cover: &CoverParams,
+    known: &HashSet<Candidate>,
+    cubes: &[Cube],
+    total: usize,
+) -> Settled {
+    let clauses = cover::cover_clauses(aig, rails, cubes, &cover.sim);
+    let (pairs, triples) = (clauses.pairs.len() as u64, clauses.triples.len() as u64);
+    let new = clauses
+        .pairs
+        .into_iter()
+        .chain(clauses.triples)
+        .filter(|c| !known.contains(c))
+        .collect();
+    Settled {
+        cubes: total,
+        pairs,
+        triples,
+        new,
+    }
 }
 
 /// The CTIs of the x claims of a run: the cubes the covering clauses are made from.
@@ -1212,7 +1281,9 @@ fn induct_rec(
     check: StepCheck,
     rec: Option<&RefCell<Recorder>>,
 ) -> Induction {
-    induct_run(aig, rails, first, candidates, budget, check, rec, None)
+    induct_run(
+        aig, rails, first, candidates, budget, check, rec, None, None,
+    )
 }
 
 /// [`induct_rec`] that reports each round to `progress`.
@@ -1228,6 +1299,7 @@ fn induct_run(
     budget: &SearchBudget,
     check: StepCheck,
     rec: Option<&RefCell<Recorder>>,
+    settle: Option<SettleFn<'_>>,
     progress: Option<&Progress>,
 ) -> Induction {
     let run = Run::new(*budget).report_to(progress);
@@ -1244,7 +1316,7 @@ fn induct_run(
         exhausted_now: Vec::new(),
     };
     match fixed_point(
-        aig, rails, first, candidates, &run, check, true, rec, &mut out,
+        aig, rails, first, candidates, &run, check, true, rec, settle, &mut out,
     ) {
         Ok((lemmas, proves)) => {
             out.lemmas = lemmas.into_iter().map(|i| candidates[i]).collect();
@@ -1275,6 +1347,7 @@ fn fixed_point(
     check: StepCheck,
     reduce: bool,
     rec: Option<&RefCell<Recorder>>,
+    settle: Option<SettleFn<'_>>,
     out: &mut Induction,
 ) -> Result<(Vec<usize>, Vec<u32>), SearchStop> {
     let items = items(aig, rails, first, cands);
@@ -1346,7 +1419,7 @@ fn fixed_point(
         && reduce
         && let Some(cx) = step::Ctx::new(aig, &items, first, rails)
     {
-        reduced_rounds(&cx, run, conflicts, lanes_on, rec, &mut alive, out)?;
+        reduced_rounds(&cx, run, conflicts, lanes_on, rec, settle, &mut alive, out)?;
         return Ok(read_off(&items, &alive));
     }
     // `StepCheck::Any`: one solver, the hypotheses switched by assumptions.
@@ -1472,12 +1545,17 @@ fn fixed_point(
 
 /// The step rounds of [`StepCheck::Each`] on the reduced model of [`step`]: the first round
 /// checks the step from the reset state, then every round the step with `first` at 0.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the inputs of `fixed_point` that the rounds use"
+)]
 fn reduced_rounds(
     cx: &step::Ctx<'_>,
     run: &Run,
     conflicts: u64,
     lanes_on: bool,
     rec: Option<&RefCell<Recorder>>,
+    settle: Option<SettleFn<'_>>,
     alive: &mut [bool],
     out: &mut Induction,
 ) -> Result<(), SearchStop> {
@@ -1539,9 +1617,16 @@ fn reduced_rounds(
         out.log.push(log);
         run.end_round(out.rounds, &log, result.is_err());
         result?;
-        // A probe ends at the first round that gave it a CTI.
-        if rec.is_some_and(|r| r.borrow().probe_done()) {
-            break;
+        // A probe ends at the first round that gave it a CTI, unless the clauses of its CTIs
+        // add nothing: then it goes on as the loop that would repeat it.
+        if let Some(r) = rec
+            && r.borrow().probe_done()
+        {
+            let go_on = settle.is_some_and(|f| f(&r.borrow().cubes));
+            if !go_on {
+                break;
+            }
+            r.borrow_mut().probe = false;
         }
         // Without a latch no call takes a hypothesis, so a drop changes no other answer: one
         // round is the fixed point.
@@ -3514,7 +3599,7 @@ mod tests {
             exhausted_now: Vec::new(),
         };
         match fixed_point(
-            aig, rails, first, candidates, &run, check, false, None, &mut out,
+            aig, rails, first, candidates, &run, check, false, None, None, &mut out,
         ) {
             Ok((lemmas, proves)) => {
                 out.lemmas = lemmas.into_iter().map(|i| candidates[i]).collect();
@@ -4298,6 +4383,58 @@ mod tests {
             p,
             None,
         )
+    }
+
+    /// A probe whose CTIs add no clause goes on as the loop that would repeat it: the result is
+    /// the one of that repeated loop (lemmas, proved bads, rounds, drops, round rows, work), and
+    /// the work of the probe is not spent twice.
+    #[test]
+    fn a_probe_with_nothing_new_goes_on_as_the_final_loop() {
+        let d = covered(false);
+        let p = params();
+        let cands = [d.claim];
+        let run = |probe: bool, settle: Option<SettleFn<'_>>| {
+            let rec = RefCell::new(Recorder::new(&d.rails, d.first, &p));
+            rec.borrow_mut().begin(probe);
+            let mut i = induct_run(
+                &d.aig,
+                &d.rails,
+                d.first,
+                &cands,
+                &budget(),
+                EACH,
+                Some(&rec),
+                settle,
+                None,
+            );
+            let early = rec.borrow().probe_done();
+            i.log.iter_mut().for_each(|l| {
+                l.ms = 0;
+                l.sweep_ms = 0;
+            });
+            (i, early)
+        };
+        let (probe, early) = run(true, None);
+        assert!(early, "the probe stops at its first CTI");
+        let (repeat, early) = run(false, None);
+        assert!(!early);
+        let (go_on, early) = run(true, Some(&|_: &[Cube]| true));
+        assert!(!early, "the probe went on as the final loop");
+        assert!(
+            repeat.rounds > probe.rounds,
+            "the loop has rounds after the probe's"
+        );
+        assert_eq!(
+            go_on, repeat,
+            "same result and same work as the repeated loop"
+        );
+        // The two loops cost the probe's work more than the one that went on.
+        assert_eq!(probe.work + repeat.work - go_on.work, probe.work);
+        assert!(probe.work > 0);
+        // A refusal stops the probe as before.
+        let (stop, early) = run(true, Some(&|_: &[Cube]| false));
+        assert!(early);
+        assert_eq!(stop, probe);
     }
 
     #[test]
