@@ -45,14 +45,15 @@ fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
     .ok()
 }
 
-/// The device, or none where there is no adapter: a skip on a developer machine. Where `CI` is
-/// set (the dev shell of `cargo xtask ci` has a software Vulkan adapter) a missing adapter is a
-/// failure, so the test can never pass without checking anything there.
+/// The device, or none where there is no adapter: a skip on a developer machine. Where
+/// `SC_REQUIRE_ADAPTER` is set (`cargo xtask ci` sets it; its dev shell has a software Vulkan
+/// adapter) a missing adapter is a failure, so the test can never pass without checking anything
+/// there.
 fn device_or_skip() -> Option<(wgpu::Device, wgpu::Queue)> {
     let d = device();
     assert!(
-        d.is_some() || std::env::var_os("CI").is_none(),
-        "no wgpu adapter in CI: the render test would check nothing"
+        d.is_some() || std::env::var_os("SC_REQUIRE_ADAPTER").is_none(),
+        "no wgpu adapter but SC_REQUIRE_ADAPTER is set: the render test would check nothing"
     );
     d
 }
