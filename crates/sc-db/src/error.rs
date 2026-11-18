@@ -467,9 +467,10 @@ pub enum ShapeRule {
     WidthBelowOne,
 }
 
-impl From<DbError> for Diagnostic {
-    fn from(e: DbError) -> Self {
-        let code = match e {
+impl DbError {
+    /// The diagnostic code of the error.
+    fn code(&self) -> Code {
+        match *self {
             DbError::Dead(_) => DB0001,
             DbError::OutOfRange(_) => DB0002,
             DbError::LengthMismatch { .. } => DB0003,
@@ -519,8 +520,13 @@ impl From<DbError> for Diagnostic {
             DbError::NoSuchModule(_) => DB0027,
             DbError::NetInUse { .. } => DB0039,
             DbError::NetRouted { .. } => DB0040,
-        };
-        let d = Diagnostic::new(code, e.to_string());
+        }
+    }
+}
+
+impl From<DbError> for Diagnostic {
+    fn from(e: DbError) -> Self {
+        let d = Diagnostic::new(e.code(), e.to_string());
         match e {
             DbError::Dead(obj) | DbError::OutOfRange(obj) | DbError::WrongModule { obj, .. } => {
                 d.at(Location::Object { obj, at: None })
