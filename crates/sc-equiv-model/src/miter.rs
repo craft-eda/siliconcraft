@@ -77,7 +77,9 @@ use crate::codes::{
     EQV0320, EQV0323, EQV0324, EQV0325, EQV0326, EQV0327, EQV0328, EQV0329, EQV0330, EQV0331,
     EQV0335, EQV0339, EQV0340,
 };
-use crate::ir::{Dir, HierPath, Level, Model, ModuleId, Port};
+use sc_core::hier_name::HierPath;
+
+use crate::ir::{Dir, Level, Model, ModuleId, Port};
 use crate::rules::Rules;
 use crate::seq::SideSignalBits;
 use crate::seq::{

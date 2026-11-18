@@ -299,3 +299,9 @@ fn concat_joins_the_segments_of_both_paths() {
     assert_eq!(HierPath::root().concat(&b), b);
     assert!(HierPath::root().concat(&HierPath::root()).is_root());
 }
+
+#[test]
+fn default_path_is_the_root() {
+    assert_eq!(HierPath::default(), HierPath::root());
+    assert_eq!(HierPath::default().render(Form::Flat).unwrap(), "");
+}

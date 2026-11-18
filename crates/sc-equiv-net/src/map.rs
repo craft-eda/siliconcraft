@@ -776,7 +776,7 @@ impl<'a> Cx<'_, 'a, '_> {
     }
 
     /// The instance name `text` as a path (`/` separates the names), or `EQV0354`.
-    fn inst_path(&mut self, text: &str) -> Option<sc_equiv_model::ir::HierPath> {
+    fn inst_path(&mut self, text: &str) -> Option<sc_core::hier_name::HierPath> {
         match sc_equiv_model::ir::net_inst_name(text) {
             Ok(p) => Some(p),
             Err(mut d) => {

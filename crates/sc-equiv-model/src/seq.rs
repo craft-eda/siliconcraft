@@ -78,6 +78,8 @@ use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 
+use sc_core::hier_name::HierPath;
+
 use crate::aig::{AigBuilder, Init, LatchId, Lit};
 use crate::blast::logic::{self, G};
 use crate::blast::{self, Blasted, Encoding, Refusal, XLit};
@@ -86,8 +88,7 @@ use crate::codes::{
     EQV0308, EQV0311, EQV0315, EQV0319, EQV0320, EQV0322, EQV0340, EQV0345, EQV0346,
 };
 use crate::ir::{
-    Bit4, Bits4, Dir, Edge, HierPath, InstTarget, Level, Model, Module, ModuleId, Node, Op,
-    SelectForm, SigId,
+    Bit4, Bits4, Dir, Edge, InstTarget, Level, Model, Module, ModuleId, Node, Op, SelectForm, SigId,
 };
 use crate::rules::Rules;
 use crate::verify::verify;
@@ -2695,7 +2696,8 @@ mod name_tests {
     #[test]
     fn the_reg_form_of_a_flop_instance_is_read() {
         let n = |p: &str| {
-            let p = HierPath::parse(crate::ir::Form::Flat, p.trim_end_matches('/')).unwrap();
+            let p =
+                HierPath::parse(sc_core::hier_name::Form::Flat, p.trim_end_matches('/')).unwrap();
             reg_instance_name(&p)
         };
         assert_eq!(

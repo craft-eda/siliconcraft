@@ -13,7 +13,7 @@ use std::fmt;
 use std::sync::Arc;
 
 pub use crate::name::{DeclName, NameError, NamePiece, RegName, Selector};
-pub use sc_core::hier_name::{Form, HierPath, SegError, seg};
+use sc_core::hier_name::{Form, HierPath, SegError, seg};
 
 /// A module of a model, by position in [`Model::modules`].
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]

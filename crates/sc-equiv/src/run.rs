@@ -3078,12 +3078,16 @@ mod tests {
         assert_eq!(p, vec![true, true]);
     }
 
+    #[allow(
+        clippy::default_trait_access,
+        reason = "sc-equiv may not name sc-core (`xtask/layers.toml`), so the path type stays unnamed"
+    )]
     fn side(bad: usize, label: &str) -> sc_equiv_model::miter::SideConditionBad {
         sc_equiv_model::miter::SideConditionBad {
             bad,
             side_condition: 0,
             instance: String::new(),
-            path: sc_equiv_model::ir::HierPath::root(),
+            path: Default::default(),
             label: label.to_owned(),
         }
     }

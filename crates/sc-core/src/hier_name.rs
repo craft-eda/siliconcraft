@@ -119,6 +119,13 @@ impl Form {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct HierPath(Arc<str>);
 
+/// The root, [`HierPath::root`].
+impl Default for HierPath {
+    fn default() -> Self {
+        Self::root()
+    }
+}
+
 impl HierPath {
     /// The empty path (the top of the design).
     #[must_use]

@@ -28,7 +28,9 @@ use std::collections::{BTreeMap, HashMap};
 use sc_api::diag::Diagnostic;
 
 use crate::codes::{EQV0350, EQV0351, EQV0352};
-use crate::ir::{HierPath, InstTarget, Model, WireMember};
+use sc_core::hier_name::HierPath;
+
+use crate::ir::{InstTarget, Model, WireMember};
 
 /// What a leaf is on its wire.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
