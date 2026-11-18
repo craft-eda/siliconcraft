@@ -403,11 +403,16 @@ fn only_the_larger_drive_meets_the_required_time() {
     let MasterRef::LibCell(m) = g0 else {
         panic!("a cell")
     };
-    assert_eq!(
-        libs.master(m).name,
-        format!("sky130_fd_sc_hd__{want}"),
-        "{out}"
-    );
+    // The sizing takes the pick; the recovery may give back a size where the slack allows. The
+    // gate is larger than the weak driver, no larger than the pick, and the design is met.
+    let area = |n: &str| {
+        libs.master(libs.cell(&format!("sky130_fd_sc_hd__{n}")).unwrap())
+            .area_um2
+            .unwrap()
+    };
+    assert!(libs.master(m).area_um2.unwrap() > area("nand2_1"), "{out}");
+    assert!(libs.master(m).area_um2.unwrap() <= area(want), "{out}");
+    assert!(wns(&out["end"]["wns_ps"]) > 0.0, "{out}");
     assert!(out["kept_rounds"].as_u64().unwrap() >= 1, "{out}");
     assert!(out["rounds"][0]["resized"].as_u64().unwrap() >= 1, "{out}");
 }
@@ -437,11 +442,15 @@ fn a_sized_region_is_not_spliced_again_and_keeps_its_instances() {
     assert_eq!(one["kept_rounds"], 1, "{one}");
     assert_ne!(master, "sky130_fd_sc_hd__nand2_1", "{one}");
     let (many, insts_many, _) = run(8);
-    // The second round finds the cells it would make already there: no splice, nothing to
-    // size, and the rounds end with `OPT0085` instead of making and undoing a copy.
-    assert_eq!(many["stop"], "no_gate", "{many}");
-    assert_eq!(many["rounds"].as_array().unwrap().len(), 1, "{many}");
-    assert_eq!(many["undone_rounds"], 0, "{many}");
+    // The later rounds find the cells they would make already there: no round splices (the
+    // sizing may still grow the cell again, and a round that does not gain is undone), so
+    // every instance is the one of the first round.
+    for r in many["rounds"].as_array().unwrap() {
+        assert_eq!(r["replaced"], 0, "{many}");
+        assert_eq!(r["created"], 0, "{many}");
+        assert_eq!(r["unchanged"], 1, "{many}");
+    }
+    assert!(many["rounds"].as_array().unwrap().len() >= 2, "{many}");
     assert_eq!(insts_many, insts_one);
 }
 
@@ -496,7 +505,11 @@ fn the_area_of_the_figures_is_the_area_of_the_design_after_every_round() {
     );
     for k in 1..=kept {
         let mut c = mapped(300);
-        knob(&mut c, "opt.remap_timing.rounds", KnobValue::Int(k as i64));
+        knob(
+            &mut c,
+            "opt.remap_timing.rounds",
+            KnobValue::Int(i64::try_from(k).unwrap()),
+        );
         knob(
             &mut c,
             "opt.remap_timing.area_remap",
@@ -504,7 +517,7 @@ fn the_area_of_the_figures_is_the_area_of_the_design_after_every_round() {
         );
         let out = remap(&mut c);
         let want = area_of(&c);
-        let round = wns(&out["rounds"][(k - 1) as usize]["after"]["area_um2"]);
+        let round = wns(&out["rounds"][usize::try_from(k - 1).unwrap()]["after"]["area_um2"]);
         assert!((round - want).abs() < 1e-6, "round {k}: {round} vs {want}");
         assert!((wns(&out["end"]["area_um2"]) - want).abs() < 1e-6, "{out}");
     }
@@ -513,4 +526,137 @@ fn the_area_of_the_figures_is_the_area_of_the_design_after_every_round() {
     let out = remap(&mut c);
     let want = area_of(&c);
     assert!((wns(&out["end"]["area_um2"]) - want).abs() < 1e-6, "{out}");
+}
+
+#[test]
+fn an_area_remap_that_spends_slack_of_a_met_design_is_kept() {
+    // The rounds make the design met with slack to spare; the area remap saves area and takes
+    // some of the slack, which a rule of "not worse than before" would undo.
+    let mut c = mapped(3500);
+    let out = remap(&mut c);
+    assert_eq!(out["stop"], "met", "{out}");
+    let area = &out["area_remap"];
+    assert_eq!(area["kept"], true, "{out}");
+    assert!(area["area_delta_um2"].as_f64().unwrap() < 0.0, "{out}");
+    let rounds = out["rounds"].as_array().unwrap();
+    let round = &rounds.last().unwrap()["after"];
+    assert!(wns(&out["end"]["wns_ps"]) >= 0.0, "{out}");
+    assert!(wns(&out["end"]["wns_ps"]) < wns(&round["wns_ps"]), "{out}");
+    assert!(
+        wns(&out["end"]["area_um2"]) < wns(&round["area_um2"]),
+        "{out}"
+    );
+    assert!((wns(&out["end"]["area_um2"]) - area_of(&c)).abs() < 1e-6);
+    assert!(!codes(&mut c).contains(&"OPT0083".to_owned()));
+}
+
+/// `g1 = nand2_1(a, c)` drives `g0` and 12 sinks `r<k>` (outputs `z<k>`, plenty of slack);
+/// `g0 = nand2_1(n1, b)` drives 12 sinks `s<k>` (outputs `y<k>`); `b` arrives at 900 ps, so the
+/// path through `g0` is critical and the one through `g1` is not.
+fn two_drivers_ctx(period: f64) -> Ctx {
+    let reg = registry();
+    let mut c = ctx(&reg, true, None);
+    let libs = sky130();
+    let cell = |name: &str| libs.cell(&format!("sky130_fd_sc_hd__{name}")).unwrap();
+    let mut t = c.db.begin();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    let net = |t: &mut Txn<'_>, name: &str, port: Option<sc_db::PortDir>| -> NetId {
+        let x = t.add_net(name, top).unwrap();
+        if let Some(d) = port {
+            let p = t.add_port(top, name, None, d).unwrap();
+            t.connect_port(p, Some(x)).unwrap();
+        }
+        x
+    };
+    let a = net(&mut t, "a", Some(sc_db::PortDir::Input));
+    let b = net(&mut t, "b", Some(sc_db::PortDir::Input));
+    let cc = net(&mut t, "c", Some(sc_db::PortDir::Input));
+    let n1 = net(&mut t, "n1", None);
+    let m = net(&mut t, "m", None);
+    let put = |t: &mut Txn<'_>, name: &str, c: &str, pins: &[(&str, NetId)]| {
+        let i = t.add_inst(name, top, MasterRef::LibCell(cell(c))).unwrap();
+        for &(p, x) in pins {
+            let pin = t.add_pin(i, p).unwrap();
+            t.connect(pin, Some(x)).unwrap();
+        }
+        i
+    };
+    put(&mut t, "g0", "nand2_1", &[("A", n1), ("B", b), ("Y", m)]);
+    put(&mut t, "g1", "nand2_1", &[("A", a), ("B", cc), ("Y", n1)]);
+    for k in 0..12 {
+        let y = net(&mut t, &format!("y{k}"), Some(sc_db::PortDir::Output));
+        put(&mut t, &format!("s{k}"), "inv_4", &[("A", m), ("Y", y)]);
+        let z = net(&mut t, &format!("z{k}"), Some(sc_db::PortDir::Output));
+        put(&mut t, &format!("r{k}"), "inv_4", &[("A", n1), ("Y", z)]);
+    }
+    let sdc = format!(
+        "set_units -time ps -capacitance fF\ncreate_clock -name v -period {period}\nset_input_delay 0 -clock v [get_ports {{a c}}]\nset_input_delay 900 -clock v [get_ports b]\nset_output_delay 0 -clock v [get_ports {{y* z*}}]\nset_load 1 [get_ports {{y* z*}}]\n"
+    );
+    let (cmds, _) = sc_io::sdc::read(sdc.as_bytes(), "t.sdc").unwrap();
+    t.add_constraints("t.sdc", "default", cmds).unwrap();
+    let _ = t.commit("two drivers");
+    knob(&mut c, "opt.remap_timing.enabled", KnobValue::Bool(true));
+    knob(
+        &mut c,
+        "opt.remap_timing.area_remap",
+        KnobValue::Bool(false),
+    );
+    c
+}
+
+/// The master name of the cell that drives the net `net` of `c` (by its `Y` pin).
+fn driver_of(c: &Ctx, net: &str) -> String {
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    let libs = d.libs.as_deref().unwrap();
+    for i in 0..d.insts.len() {
+        let id = InstId::new(i);
+        if !d.insts.is_alive(id) {
+            continue;
+        }
+        for p in d.pins_of(id) {
+            if c.db.name(*d.pins.port.get(p.raw())) == "Y"
+                && d.pins
+                    .net
+                    .get(p.raw())
+                    .is_some_and(|n| c.db.name(*d.nets.name.get(n.raw())) == net)
+                && let MasterRef::LibCell(m) = *d.insts.master.get(i)
+            {
+                return libs.master(m).name.clone();
+            }
+        }
+    }
+    panic!("no driver of {net}");
+}
+
+#[test]
+fn the_recovery_takes_back_the_size_of_a_cell_that_has_slack() {
+    let mut c = two_drivers_ctx(1000.0);
+    assert!(m1_wns(&c) < 0.0);
+    knob(&mut c, "opt.remap_timing.rounds", KnobValue::Int(1));
+    let out = remap(&mut c);
+    let round = &out["rounds"][0];
+    assert_eq!(round["kept"], true, "{out}");
+    // The sizing makes both drivers larger (the gain of `n1` is high), the recovery takes the
+    // one that has slack back down.
+    assert!(round["resized"].as_u64().unwrap() >= 2, "{out}");
+    assert!(round["recovered"].as_u64().unwrap() >= 1, "{out}");
+    assert!(round["recovered_area_um2"].as_f64().unwrap() < 0.0, "{out}");
+    assert_eq!(driver_of(&c, "n1"), "sky130_fd_sc_hd__nand2_1", "{out}");
+    assert_ne!(driver_of(&c, "m"), "sky130_fd_sc_hd__nand2_1", "{out}");
+    // The figures are the design's: the area of the cells and the worst slack of a fresh timer.
+    assert!(
+        (wns(&round["after"]["area_um2"]) - area_of(&c)).abs() < 1e-6,
+        "{out}"
+    );
+    assert_eq!(
+        wns(&out["end"]["wns_ps"]).to_bits(),
+        m1_wns(&c).to_bits(),
+        "{out}"
+    );
+    assert!(
+        wns(&out["end"]["wns_ps"]) > wns(&out["start"]["wns_ps"]),
+        "{out}"
+    );
 }

@@ -52,8 +52,6 @@ pub(crate) struct ScopeReport {
     pub multi_before: u32,
     /// Cells with two outputs the splices made.
     pub multi_after: u32,
-    /// The cells whose master the sizing of the round changed.
-    pub resized: u32,
     /// The worst gate slack before the round, in ps.
     pub worst_slack_before_ps: Option<f64>,
     /// The notes of the planning, in region order.
@@ -310,7 +308,10 @@ impl RoundState {
 
     /// The gate list of module `m`, when it has one.
     fn list(&mut self, m: ModuleId) -> Option<&mut Vec<GateInst>> {
-        let k = self.gates.binary_search_by_key(&m.raw(), |x| x.0.raw()).ok()?;
+        let k = self
+            .gates
+            .binary_search_by_key(&m.raw(), |x| x.0.raw())
+            .ok()?;
         Some(&mut self.gates[k].1)
     }
 

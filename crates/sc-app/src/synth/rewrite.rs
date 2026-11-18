@@ -305,12 +305,7 @@ fn pin_info(libs: &LibSet, c: LibCellId, name: &str) -> Option<(PinDirection, f6
 ///
 /// # Errors
 /// The error of the port load.
-fn net_load(
-    d: &Design,
-    libs: &LibSet,
-    view: &RoundView<'_>,
-    n: NetId,
-) -> Result<f64, Diagnostic> {
+fn net_load(d: &Design, libs: &LibSet, view: &RoundView<'_>, n: NetId) -> Result<f64, Diagnostic> {
     let mut load = (view.port_load)(n)?;
     for &p in view.nets.pins_on(n) {
         if !*d.pins.alive.get(p.raw()) {
@@ -379,6 +374,13 @@ pub(crate) fn drivers_of(
 /// its inputs (Kahn's algorithm over the created set; a cell on a cycle, which a netlist the
 /// regions were read from cannot have, keeps level 0). Work: the pins of the created cells.
 fn levels(d: &Design, libs: &LibSet, created: &[InstId]) -> BTreeMap<u32, u32> {
+    let created: Vec<InstId> = created
+        .iter()
+        .copied()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let created = created.as_slice();
     let mut driver: BTreeMap<u32, u32> = BTreeMap::new();
     for &c in created {
         for n in output_nets(d, libs, c) {
@@ -435,8 +437,21 @@ fn levels(d: &Design, libs: &LibSet, created: &[InstId]) -> BTreeMap<u32, u32> {
     level
 }
 
+/// `cells` in topological order (a cell after the cells of the set that drive its inputs), ties
+/// by instance. Work: the pins of `cells`.
+pub(crate) fn topo_order(d: &Design, cells: &[InstId]) -> Vec<InstId> {
+    let Some(libs) = d.libs.as_deref() else {
+        return cells.to_vec();
+    };
+    let level = levels(d, libs, cells);
+    let mut out = cells.to_vec();
+    out.sort_by(|a, b| level.get(&a.raw()).cmp(&level.get(&b.raw())).then(a.cmp(b)));
+    out.dedup();
+    out
+}
+
 /// What [`size_by_gain`] did.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Sized {
     /// The cells whose master changed.
     pub resized: u32,
@@ -445,6 +460,8 @@ pub(crate) struct Sized {
     /// The part of `area_delta_um2` that is the cells of `created` (their area is already in
     /// the area of the cells the round made, as the masters are after the sizing).
     pub created_area_delta_um2: f64,
+    /// The cells whose master changed, in the order they were sized.
+    pub changed: Vec<InstId>,
 }
 
 /// Sizes cells in the open transaction `t`: each cell of `created` takes [`pick_drive`] of its
@@ -499,6 +516,7 @@ pub(crate) fn size_by_gain(
         t.set_master(i, MasterRef::LibCell(pick))
             .map_err(Diagnostic::from)?;
         out.resized += 1;
+        out.changed.push(i);
         let delta = area(pick) - area(cur);
         out.area_delta_um2 += delta;
         if made.contains(&i) {

@@ -1,15 +1,19 @@
 //! The step model M1 and the incremental sync of its provider (needs `SC_SKY130_HD`).
-#![allow(clippy::unwrap_used, reason = "test code")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::many_single_char_names,
+    reason = "test code; short names"
+)]
 
 use sc_api::knob::{KnobValue, KnobValues, Knobs as _};
+use sc_app::ProviderOpts;
 use sc_app::{NetlistTiming, StepModel};
 use sc_core::id::{InstId, NetId};
 use sc_kernel::{Ctx, run_at};
 use sc_synth::net_region::{NetView, design_gates, import_region};
 use sc_synth::{Bounds, CellLine, DelayMode, LitNets, MatchDelay, MatchLib, NoWire};
-use sc_app::ProviderOpts;
-use sc_timing::{El, Scenario, WireKnobs};
 use sc_timing::TimingKnobs;
+use sc_timing::{El, Scenario, WireKnobs};
 
 use super::synth_map::{call, knob, registry, scoped, sky130, timed_ctx};
 
@@ -128,7 +132,10 @@ fn a_given_map_gain_fanout_term_or_buffered_says_so_with_app1428() {
     k.mark_given("map.fanout_term");
     k.insert("timing.buffered".into(), KnobValue::Str("on".into()));
     k.mark_given("timing.buffered");
-    k.insert("timing.delay_calc".into(), KnobValue::Str("correlate".into()));
+    k.insert(
+        "timing.delay_calc".into(),
+        KnobValue::Str("correlate".into()),
+    );
     k.mark_given("timing.delay_calc");
     k.insert("timing.wire".into(), KnobValue::Str("steiner".into()));
     k.mark_given("timing.wire");
@@ -164,7 +171,11 @@ fn a_given_map_gain_fanout_term_or_buffered_says_so_with_app1428() {
         ..TimingKnobs::default()
     };
     let notes = StepModel::M1.notes(&k, &tk6);
-    assert!(notes[0].message.contains("`timing.gain_target` = 6;"), "{}", notes[0].message);
+    assert!(
+        notes[0].message.contains("`timing.gain_target` = 6;"),
+        "{}",
+        notes[0].message
+    );
 }
 
 fn bounds_bits(b: &Bounds) -> Vec<Vec<u64>> {
@@ -278,7 +289,7 @@ fn the_reads_are_the_worst_over_the_scenarios() {
     assert_eq!(bits(&ready), bits(&worst));
     // The slow corner decides: no net is better than in the first scenario, some are worse.
     let tm = p.timer_mut();
-    let mut worse = 0;
+    let mut slower = 0;
     for (&n, r) in nets.iter().zip(&ready) {
         let Some(f) = tm.graph_net(n) else { continue };
         let v = tm.graph().nets.driver[f as usize];
@@ -290,9 +301,9 @@ fn the_reads_are_the_worst_over_the_scenarios() {
             .unwrap()
             .map_or(f64::INFINITY, |[a, b]| a.min(b));
         assert!(*r <= one, "net {}: {r} > {one}", n.raw());
-        worse += usize::from(*r < one);
+        slower += usize::from(*r < one);
     }
-    assert!(worse > 0);
+    assert!(slower > 0);
     let f = p.figures().unwrap();
     let tm = p.timer_mut();
     let (w0, t0) = tm.wns_tns(Scenario(0), El::Late).unwrap();
