@@ -392,7 +392,7 @@ fn timing_report_meta_classifies_strings() {
     assert_eq!(m.kind, CommandKind::Query);
     assert_eq!(m.outputs, ["out_dir"]);
     assert!(m.inputs.is_empty());
-    assert!(m.plain_strings.is_empty());
+    assert_eq!(m.plain_strings, ["scenario"]);
     assert_eq!(
         m.knobs,
         [
@@ -411,11 +411,14 @@ fn timing_report_meta_classifies_strings() {
     assert!(m.provides.is_empty() && m.invalidates.is_empty());
     assert!(!m.undoable);
     let s = reg.command("timing.slack").unwrap().meta();
-    assert_eq!(s.plain_strings, ["pin", "scope"]);
+    assert_eq!(s.plain_strings, ["pin", "scope", "scenario"]);
     assert_eq!(s.kind, CommandKind::Query);
     assert_eq!(s.knobs, m.knobs);
     let p = reg.command("timing.paths").unwrap().meta();
-    assert_eq!(p.plain_strings, ["clock", "endpoint", "through", "from"]);
+    assert_eq!(
+        p.plain_strings,
+        ["clock", "endpoint", "through", "from", "scenario"]
+    );
     assert_eq!(p.kind, CommandKind::Query);
     assert_eq!(p.requires, m.requires);
     // Every timing command is experimental.

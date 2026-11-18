@@ -233,3 +233,228 @@ fn declared_scenarios_are_stored_undoable_and_kept_by_the_checkpoint() {
     ctx.db.undo().unwrap();
     assert_eq!(ctx.db.snapshot().design.scenarios, Vec::new());
 }
+
+/// The knobs of the timing commands.
+fn timing_knobs(ctx: &mut Ctx) {
+    for d in sc_timing::TimingKnobs::defs()
+        .into_iter()
+        .chain(sc_timing::WireKnobs::defs())
+        .chain(sc_timing::HfnKnobs::defs())
+        .chain([sc_kernel::backend_knob("sta")])
+    {
+        ctx.env.knobs.insert(d.name, d.default);
+    }
+}
+
+fn root(rel: &str) -> String {
+    let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+    Path::new(&manifest)
+        .join("..")
+        .join(rel)
+        .display()
+        .to_string()
+}
+
+/// The flat design with its constraints in the mode `default`, and the scenarios `tt_all` and
+/// `ss_all`, which cover setup and hold.
+fn timed() -> (sc_app::Registry, Ctx) {
+    let (reg, mut ctx) = session();
+    timing_knobs(&mut ctx);
+    run(
+        &reg,
+        "io.read_verilog",
+        &mut ctx,
+        json!({ "files": [root("sc-io/testdata/verilog/sky130_flat.v")] }),
+    )
+    .unwrap();
+    run(
+        &reg,
+        "io.read_sdc",
+        &mut ctx,
+        json!({ "files": [root("sc-app/help/data/flat.sdc")] }),
+    )
+    .unwrap();
+    declare(
+        &reg,
+        &mut ctx,
+        json!([
+            { "name": "tt_all", "corner": "tt", "mode": "default", "checks": ["setup", "hold"] },
+            { "name": "ss_all", "corner": "ss", "mode": "default", "checks": ["setup", "hold"] },
+        ]),
+    )
+    .unwrap();
+    (reg, ctx)
+}
+
+fn wns(v: &Value) -> f64 {
+    v["wns"].as_f64().unwrap()
+}
+
+#[test]
+fn timing_summary_lists_each_scenario_and_the_worst() {
+    let (reg, mut ctx) = timed();
+    let out = run(&reg, "timing.summary", &mut ctx, json!({})).unwrap();
+    let list = out["scenarios"].as_array().unwrap();
+    let names: Vec<&str> = list.iter().map(|s| s["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["tt_all", "ss_all"]);
+    assert_eq!(list[1]["corner"], "ss");
+    assert_eq!(list[1]["mode"], "default");
+    for (k, side) in ["setup", "hold"].into_iter().enumerate() {
+        let each = [wns(&list[0][side]), wns(&list[1][side])];
+        // The figures of the design are the worst over the scenarios.
+        assert_eq!(
+            wns(&out["checks"][k]["total"]).to_bits(),
+            each[0].min(each[1]).to_bits(),
+            "{side}"
+        );
+    }
+    // The slow corner has the worse setup slack, so the worst is not the first scenario.
+    assert!(wns(&list[1]["setup"]) < wns(&list[0]["setup"]), "{out}");
+    // A named scenario gives its own figures for the design.
+    for (i, name) in ["tt_all", "ss_all"].into_iter().enumerate() {
+        let one = run(
+            &reg,
+            "timing.summary",
+            &mut ctx,
+            json!({ "scenario": name }),
+        )
+        .unwrap();
+        assert_eq!(
+            wns(&one["checks"][0]["total"]).to_bits(),
+            wns(&list[i]["setup"]).to_bits(),
+            "{name}"
+        );
+        assert_eq!(one["scenarios"].as_array().unwrap().len(), 2);
+    }
+}
+
+#[test]
+fn a_slack_and_the_paths_follow_the_named_scenario() {
+    let (reg, mut ctx) = timed();
+    let setup = |ctx: &mut Ctx, scenario: Option<&str>| -> f64 {
+        let mut p = json!({ "pin": "f0/D" });
+        if let Some(s) = scenario {
+            p["scenario"] = json!(s);
+        }
+        let out = run(&reg, "timing.slack", ctx, p).unwrap();
+        out["setup"]["rise"].as_f64().unwrap()
+    };
+    let (tt, ss) = (
+        setup(&mut ctx, Some("tt_all")),
+        setup(&mut ctx, Some("ss_all")),
+    );
+    assert!(ss < tt, "{ss} {tt}");
+    assert_eq!(setup(&mut ctx, None).to_bits(), ss.to_bits());
+    // Paths: the named scenario, or the one with the worst slack, which the output names.
+    let paths = |ctx: &mut Ctx, scenario: Option<&str>| -> Value {
+        let mut p = json!({ "check": "setup", "count": 1 });
+        if let Some(s) = scenario {
+            p["scenario"] = json!(s);
+        }
+        run(&reg, "timing.paths", ctx, p).unwrap()
+    };
+    let worst = paths(&mut ctx, None);
+    assert_eq!(worst["scenario"], "ss_all");
+    let named = paths(&mut ctx, Some("tt_all"));
+    assert_eq!(named["scenario"], "tt_all");
+    assert!(
+        named["paths"][0]["slack"].as_f64().unwrap() > worst["paths"][0]["slack"].as_f64().unwrap()
+    );
+}
+
+#[test]
+fn unknown_scenario_param_is_an_error() {
+    let (reg, mut ctx) = timed();
+    let dir = tempfile::tempdir().unwrap();
+    let out_dir = dir.path().join("rep").display().to_string();
+    let calls = [
+        ("timing.summary", json!({ "scenario": "nope" })),
+        ("timing.slack", json!({ "pin": "f0/D", "scenario": "nope" })),
+        (
+            "timing.paths",
+            json!({ "check": "setup", "count": 1, "scenario": "nope" }),
+        ),
+        (
+            "timing.report",
+            json!({
+                "out_dir": out_dir, "summary": true, "paths_txt": false, "paths_json": false,
+                "paths": 1, "paths_per_endpoint": 1, "points": true, "digits": 3,
+                "fanout": false, "cap": false, "nets": false, "endpoint_slacks": "none",
+                "slack_bins": [], "scenario": "nope",
+            }),
+        ),
+    ];
+    for (id, p) in calls {
+        let e = run(&reg, id, &mut ctx, p).unwrap_err();
+        assert_eq!(e.code().as_str(), "APP1425", "{id}");
+        assert!(
+            e.message.contains("`nope`") && e.message.contains("tt_all, ss_all"),
+            "{id}: {}",
+            e.message
+        );
+    }
+}
+
+#[test]
+fn set_io_latency_runs_once_per_mode() {
+    let (reg, mut ctx) = session();
+    timing_knobs(&mut ctx);
+    ctx.env.knobs.insert(
+        "timing.clocks".to_owned(),
+        sc_api::knob::KnobValue::Str("propagated".into()),
+    );
+    run(
+        &reg,
+        "io.read_verilog",
+        &mut ctx,
+        json!({ "files": [root("sc-app/help/data/clock_tree.v")] }),
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for (mode, clock, period) in [("func", "fclk", 2), ("scan", "sclk", 4)] {
+        let f = dir.path().join(format!("{mode}.sdc"));
+        std::fs::write(
+            &f,
+            format!(
+                "set_units -time ns -capacitance pF\n\
+                 create_clock -name {clock} -period {period} -waveform {{0 1}} [get_ports clk]\n\
+                 set_input_delay 0.2 -clock {clock} [get_ports {{d[*]}}]\n\
+                 set_output_delay 0.2 -clock {clock} [get_ports {{q[*]}}]\n"
+            ),
+        )
+        .unwrap();
+        run(
+            &reg,
+            "io.read_sdc",
+            &mut ctx,
+            json!({ "files": [f], "mode": mode }),
+        )
+        .unwrap();
+    }
+    declare(
+        &reg,
+        &mut ctx,
+        json!([{ "name": "f", "corner": "tt", "mode": "func", "checks": ["setup", "hold"] }]),
+    )
+    .unwrap();
+    let out = run(&reg, "timing.set_io_latency", &mut ctx, json!({})).unwrap();
+    let rows: Vec<(&str, &str, &str)> = out["clocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["mode"].as_str().unwrap(),
+                r["clock"].as_str().unwrap(),
+                r["corner"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(rows, [("func", "fclk", "tt"), ("scan", "sclk", "tt")]);
+    // Each mode got one generated file of its own, after the file it was read from.
+    let snap = ctx.db.snapshot();
+    let c = &snap.design.constraints;
+    assert_eq!(c.file_modes, ["func", "scan", "func", "scan"]);
+    assert_eq!(c.of_mode("func").files.len(), 2);
+    assert_eq!(c.of_mode("scan").files.len(), 2);
+}

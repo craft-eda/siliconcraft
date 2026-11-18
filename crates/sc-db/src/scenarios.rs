@@ -52,6 +52,21 @@ pub fn effective(
     }]
 }
 
+/// The constraints the timer of the design reads: the files of the mode of its scenarios (the
+/// timer times one mode), or all files when the constraints have at most one mode. The mode is
+/// that of the first scenario, declared or implicit.
+#[must_use]
+pub fn timed_constraints(d: &crate::design::Design) -> std::borrow::Cow<'_, Constraints> {
+    if d.constraints.modes().len() <= 1 {
+        return std::borrow::Cow::Borrowed(&*d.constraints);
+    }
+    let first = effective(&d.scenarios, &d.corners, &d.constraints);
+    match first.first() {
+        Some(s) => std::borrow::Cow::Owned(d.constraints.of_mode(&s.mode)),
+        None => std::borrow::Cow::Borrowed(&*d.constraints),
+    }
+}
+
 /// Checks `defs` against the corners and the constraints: every name is not empty and unique,
 /// every corner is a corner of the design, every mode is a mode of the constraints (or
 /// [`DEFAULT_MODE`] when the constraints have no file) and every scenario covers a check.
@@ -234,6 +249,30 @@ mod tests {
         let _ = t.commit("scenarios");
         let d = db.snapshot().design.clone();
         assert_eq!(effective(&d.scenarios, &d.corners, &d.constraints), list);
+    }
+
+    #[test]
+    fn timed_constraints_are_the_files_of_the_mode_of_the_first_scenario() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut db = db(tmp.path());
+        // Modes func and scan with no scenario: the implicit scenario is in `default`, which
+        // has no file, so nothing is timed.
+        let d = db.snapshot().design.clone();
+        assert_eq!(timed_constraints(&d).files, Vec::<String>::new());
+        // A declared first scenario in `scan`: its file only.
+        let mut t = db.begin();
+        t.set_scenarios(vec![def("a", "ss", "scan", true, true)])
+            .unwrap();
+        let _ = t.commit("scenarios");
+        let d = db.snapshot().design.clone();
+        assert_eq!(timed_constraints(&d).files, ["b.sdc"]);
+        // One mode in all: every file, whatever the mode.
+        let mut only = (*d.constraints).clone();
+        only.files.truncate(1);
+        only.file_modes.truncate(1);
+        let mut one = d.clone();
+        one.constraints = std::sync::Arc::new(only);
+        assert_eq!(timed_constraints(&one).files, ["a.sdc"]);
     }
 
     #[test]

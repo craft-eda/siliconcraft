@@ -1797,7 +1797,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: CELL_NOT_IN_CORNER,
         summary: "an instance is of a cell that a corner lacks",
-        explanation: "A scenario times a corner whose libraries do not have a cell that an instance of the design is of, or have it only with other pins or arcs, so the cell is not usable in that corner. The timer is not built. The message names the instance, the cell and the corner. Add the cell to the corner, or use another cell. Severity: error.",
+        explanation: "A scenario times a corner whose libraries do not have a cell that an instance of the design is of, so the cell is not usable in that corner. The timer is not built. The message names the instance, the cell and the corner. Add the cell to the corner, or use another cell. Severity: error.",
     },
     CodeInfo {
         code: IMPLICIT_SCENARIO_MODE,

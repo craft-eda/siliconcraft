@@ -196,6 +196,8 @@ pub struct Path {
     /// the top of the range). Their delay and slew may be far below what the tables give, so
     /// the slack of the path is not a bound (`TIM0718`). Empty in the other delay modes.
     pub clamped: Vec<VertexId>,
+    /// The name of the scenario the path is of.
+    pub scenario: String,
 }
 
 /// Which paths to return.
@@ -1367,6 +1369,7 @@ impl Timer {
             slack: slack + 0.0,
             estimated,
             clamped,
+            scenario: self.scenarios[self.cur].name.clone(),
         })
     }
 

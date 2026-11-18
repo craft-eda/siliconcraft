@@ -20,10 +20,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::query::{CheckParam, path_out};
-use super::{KNOBS, timer};
+use super::summary::{ScenarioFigures, scenario_figures};
+use super::{KNOBS, one_scenario_of, scenario_of, timer};
 use crate::registry::Registry;
-
-const SC: Scenario = Scenario(0);
 
 /// The most decimals a text report takes.
 const MAX_DIGITS: u32 = 12;
@@ -73,6 +72,11 @@ pub struct ReportParams {
     /// The edges of the slack histogram in ps, ascending. There is one more bin than edges; no
     /// edge gives one bin with every endpoint.
     pub slack_bins: Vec<f64>,
+    /// The name of a scenario (`timing.scenarios`). Without it the figures are the worst over
+    /// the scenarios, and the paths of each check are those of the scenario with the worst
+    /// slack for it.
+    #[serde(default)]
+    pub scenario: Option<String>,
 }
 
 /// The checks of `endpoint_slacks.tsv`.
@@ -123,6 +127,10 @@ pub struct Reported {
     pub hold_tns_ps: f64,
     /// The hold endpoints with a negative slack.
     pub hold_violating: u64,
+    /// With more than one scenario: the figures of each scenario in scenario order. Absent with
+    /// one scenario.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub scenarios: Vec<ScenarioFigures>,
 }
 
 /// A count for a metric. Metrics are `f64`; the counts are far below 2^53.
@@ -203,18 +211,19 @@ struct Clamped {
 
 impl Clamped {
     /// Counts `path`, the next path of the check in slack order.
-    fn see(&mut self, t: &Timer, path: &Path) {
+    ///
+    /// # Errors
+    /// The error of the load of the pin in scenario `sc`.
+    fn see(&mut self, t: &Timer, sc: Scenario, path: &Path) -> Result<(), Diagnostic> {
         self.walked += 1;
         let Some(&v) = path.clamped.first() else {
-            return;
+            return Ok(());
         };
         self.count += 1;
         if self.worst.is_none() {
             self.worst_is_first = self.walked == 1;
             let load = t
-                .driven_load(sc_timing::Scenario(0), v)
-                .ok()
-                .flatten()
+                .driven_load(sc, v)?
                 .map(|l| format!(", load {l} fF"))
                 .unwrap_or_default();
             self.worst = Some(format!(
@@ -225,6 +234,7 @@ impl Clamped {
                 t.cell_name(v).unwrap_or_else(|| "none".to_owned()),
             ));
         }
+        Ok(())
     }
 
     /// The warning of the check, if a walked path passes a clamped pin.
@@ -348,12 +358,13 @@ impl Files {
         check: CheckParam,
         opts: ReportOpts,
         key: &str,
+        sc: Scenario,
         clamped: &mut Clamped,
     ) -> Result<usize, Diagnostic> {
         self.json_put(&format!("  \"{key}\": ["))?;
         let mut first = true;
-        let count = t.critical_paths_each(sc_timing::Scenario(0), n, f, &mut |t, path| {
-            clamped.see(t, &path);
+        let count = t.critical_paths_each(sc, n, f, &mut |t, path| {
+            clamped.see(t, sc, &path)?;
             if self.txt.is_some() {
                 if !first {
                     self.txt_put("\n")?;
@@ -498,7 +509,8 @@ impl Command<Ctx> for ReportCmd {
             `endpoint_slacks` selects `endpoint_slacks.tsv`: `none` writes no file, `setup` the worst setup slack of every endpoint that has one, `setup_hold` also the worst hold slack. It is read from the timed graph without a path walk and does not depend on `paths`. The first line is `endpoint<TAB>setup_slack_ps` (`endpoint<TAB>setup_slack_ps<TAB>hold_slack_ps` for `setup_hold`); each further line is the endpoint pin or port name and the slacks in ps, separated by tabs, in the order of the timer's endpoints (the order of the design, the same in every run). An endpoint with a slack in one check only has an empty field for the other; an endpoint with none has no line. A slack is the shortest decimal text that reads back to the same bits, `-0.0` is written `0`. The setup slack is that of the first setup path of the endpoint. The file is written line by line from the lists the histograms need, so it adds one line of memory.\n\n\
             Endpoints with no slack for a check are not timed for it: no capture clock (`TIM0501`), no launch (`TIM0505`), only the other check (`TIM0503`) or behind a latch whose time borrowing did not settle (`TIM0507`). They are counted in `summary.txt` and raised as notes, and they never enter WNS or TNS. Fewer paths than `paths` is a note (`TIM0706`), and a path whose endpoint has no check of its own for its required time has no capture (`TIM0705`). At most `paths_per_endpoint` paths come from one endpoint; the param replaces the knob `timing.paths_per_endpoint`, which this command does not read.\n\n\
             The metrics are `timing.wns.<check>.<clock>`, `timing.tns.<check>.<clock>` and `timing.violators.<check>.<clock>` for `setup` and `hold` and each capture clock that has a timed endpoint, and `timing.wns.<check>`, `timing.tns.<check>` and `timing.violators.<check>` for the whole design, where every endpoint counts once with its worst slack across the capture clocks. The checks with no capture clock (maximum delays at output ports without an output delay) are the group `timing.wns_unclocked.<check>`, `timing.tns_unclocked.<check>` and `timing.violators_unclocked.<check>`, named `(unclocked)` in `summary.txt`; no clock name gives these metric names. Also `timing.not_timed.<check>` and `timing.slack_hist.<check>.<bin>` (the bins of `slack_bins` from the lowest). A clock name in a metric name has each backslash written as two and each dot as a backslash and a dot, so that the name reads back unambiguously.\n\n\
-            The command reads the knobs `timing.*` and `wire.*` and changes no design state. With `timing.wire = steiner` the design must be placed (`TIM0404`).",
+            With more than one scenario (`timing.scenarios`) the summary, the endpoint slacks and the metrics are the worst over the scenarios, or those of the scenario `scenario` names (an unknown name is `APP1425`); the paths of each check are those of that scenario, or without `scenario` of the scenario with the worst slack for the check, and the header of a path names its scenario. The output lists the figures of each scenario.\n\n\
+The command reads the knobs `timing.*` and `wire.*` and changes no design state. With `timing.wire = steiner` the design must be placed (`TIM0404`).",
         )
         .with_examples(const { &[
             Example::flow(
@@ -530,8 +542,9 @@ params = { out_dir = "out/help/timing", paths = 2, digits = 3, fanout = true, ca
             ),
         ]})
         .with_see_also(&["timing.paths", "timing.slack", "io.read_sdc"])
-        .with_diagnostics(&["TIM0404", "TIM0501", "TIM0503", "TIM0505", "TIM0507", "TIM0701", "TIM0704", "TIM0705", "TIM0706", "TIM0509", "TIM0510", "TIM0718"])
+        .with_diagnostics(&["APP1425", "TIM0404", "TIM0501", "TIM0503", "TIM0505", "TIM0507", "TIM0701", "TIM0704", "TIM0705", "TIM0706", "TIM0509", "TIM0510", "TIM0718"])
         .with_outputs(&["out_dir"])
+        .with_plain_strings(&["scenario"])
         .with_phases(&["build", "update"])
         .with_summary(&["timing.wns.setup", "timing.tns.setup", "timing.violators.setup"])
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Constraints], &[], &[])
@@ -544,6 +557,9 @@ params = { out_dir = "out/help/timing", paths = 2, digits = 3, fanout = true, ca
     fn run(&self, ctx: &mut Ctx, p: ReportParams) -> Result<Reported, Diagnostic> {
         check_params(&p)?;
         let mut t = timer(ctx)?;
+        let sc = scenario_of(&t, p.scenario.as_deref())?;
+        let setup_sc = one_scenario_of(&mut t, p.scenario.as_deref(), El::Late)?;
+        let hold_sc = one_scenario_of(&mut t, p.scenario.as_deref(), El::Early)?;
         t.set_path_points(p.points);
         t.set_paths_per_endpoint(usize::try_from(p.paths_per_endpoint).unwrap_or(usize::MAX));
         let n = usize::try_from(p.paths).unwrap_or(usize::MAX);
@@ -579,6 +595,7 @@ params = { out_dir = "out/help/timing", paths = 2, digits = 3, fanout = true, ca
                 CheckParam::Setup,
                 opts,
                 "setup",
+                setup_sc,
                 &mut clamped[0],
             )?;
             for note in t.path_notes() {
@@ -592,6 +609,7 @@ params = { out_dir = "out/help/timing", paths = 2, digits = 3, fanout = true, ca
                 CheckParam::Hold,
                 opts,
                 "hold",
+                hold_sc,
                 &mut clamped[1],
             )?;
             for note in t.path_notes() {
@@ -599,15 +617,18 @@ params = { out_dir = "out/help/timing", paths = 2, digits = 3, fanout = true, ca
             }
             out.finish()?;
         }
-        if t.overloaded_queries(sc_timing::Scenario(0))? > 0 {
+        if t.overloaded_queries(setup_sc)? + t.overloaded_queries(hold_sc)? > 0 {
             // A check whose paths were not walked (no path file, or `paths` 0): its worst path
             // is walked for the overload only.
-            for (el, c) in [El::Late, El::Early].into_iter().zip(clamped.iter_mut()) {
+            for ((el, one), c) in [(El::Late, setup_sc), (El::Early, hold_sc)]
+                .into_iter()
+                .zip(clamped.iter_mut())
+            {
                 if c.walked > 0 {
                     continue;
                 }
-                for path in t.critical_paths(sc_timing::Scenario(0), 1, &filter(el))? {
-                    c.see(&t, &path);
+                for path in t.critical_paths(one, 1, &filter(el))? {
+                    c.see(&t, one, &path)?;
                 }
             }
         }
@@ -621,7 +642,7 @@ params = { out_dir = "out/help/timing", paths = 2, digits = 3, fanout = true, ca
             .zip(&clamped)
             .filter_map(|(check, c)| c.summary(check))
             .collect();
-        let rows = t.summary(SC)?;
+        let rows = t.summary(sc)?;
         let estimated = {
             let snap = ctx.db.snapshot();
             snap.design
@@ -637,7 +658,7 @@ params = { out_dir = "out/help/timing", paths = 2, digits = 3, fanout = true, ca
         let mut hists: Vec<Histogram> = Vec::new();
         let mut lists: Vec<Vec<(usize, f64)>> = Vec::new();
         for (i, check) in [Check::Setup, Check::Hold].into_iter().enumerate() {
-            let all = t.endpoint_slacks(SC, check.el())?;
+            let all = t.endpoint_slacks(sc, check.el())?;
             let slacks: Vec<f64> = all.iter().map(|s| s.1).collect();
             timed[i] = slacks.len();
             hists.push(histogram(check, &slacks, &p.slack_bins));
@@ -736,6 +757,7 @@ params = { out_dir = "out/help/timing", paths = 2, digits = 3, fanout = true, ca
             hold_wns_ps: hold_total.0,
             hold_tns_ps: hold_total.1,
             hold_violating: u64::from(hold_total.2),
+            scenarios: scenario_figures(&mut t)?,
         })
     }
 }

@@ -656,7 +656,10 @@ fn tree_latency(
     bins: Option<u32>,
 ) -> Result<Option<Latencies>, Diagnostic> {
     let snap = ctx.db.snapshot();
-    if snap.design.constraints.cmds.is_empty() {
+    if sc_db::scenarios::timed_constraints(&snap.design)
+        .cmds
+        .is_empty()
+    {
         ctx.env.emit(Diagnostic::new(
             sc_ctree::codes::NO_LATENCY,
             "the report gives no latency or skew: the design has no constraints",

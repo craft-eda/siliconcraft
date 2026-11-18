@@ -205,7 +205,10 @@ pub fn build(
             "the checkpoint has no library set, so the timer has no timing data",
         )));
     }
-    if snap.design.constraints.cmds.is_empty() {
+    if sc_db::scenarios::timed_constraints(&snap.design)
+        .cmds
+        .is_empty()
+    {
         return Err(BuildError::Unavailable(Diagnostic::new(
             SERVED_TIMING_NO_CLOCK,
             "the checkpoint has no timing constraints, so the design cannot be timed",
@@ -231,8 +234,13 @@ pub fn build(
         .libs
         .as_ref()
         .map_or_else(String::new, |l| l.corner.clone());
-    let summary = crate::timing::summarise(&mut t, wire_model.clone(), corner)
-        .map_err(|d| classify(job, d))?;
+    let summary = crate::timing::summarise(
+        &mut t,
+        wire_model.clone(),
+        corner,
+        sc_timing::Scenario::WORST,
+    )
+    .map_err(|d| classify(job, d))?;
     Ok(TimerModel {
         timer: Mutex::new(Some(t)),
         wire_model,

@@ -16,10 +16,8 @@ use sc_timing::{El, Path, PathFilter, Rf, Scenario, Timer};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{KNOBS, timer};
+use super::{KNOBS, one_scenario_of, scenario_of, timer};
 use crate::registry::Registry;
-
-const SC: Scenario = Scenario(0);
 
 pub(super) fn add(reg: &mut Registry) {
     reg.add(Box::new(SlackCmd));
@@ -390,6 +388,10 @@ pub struct SlackParams {
     /// output. Not with `pin`.
     #[serde(default)]
     pub scope: Option<String>,
+    /// The name of a scenario (`timing.scenarios`). Without it the slack is the worst over the
+    /// scenarios that cover the check.
+    #[serde(default)]
+    pub scenario: Option<String>,
 }
 
 /// The slack of one edge pair.
@@ -487,8 +489,8 @@ params = { pin = "f0/D" }
             ),
         ]})
         .with_see_also(&["timing.paths", "timing.report"])
-        .with_diagnostics(&["TIM0702", "TIM0404", "APP1415", "APP1416", "APP1423", "APP1424"])
-        .with_plain_strings(&["pin", "scope"])
+        .with_diagnostics(&["TIM0702", "TIM0404", "APP1415", "APP1416", "APP1423", "APP1424", "APP1425"])
+        .with_plain_strings(&["pin", "scope", "scenario"])
         .with_phases(&["build", "update"])
         .with_serving(sc_api::command::Serving::WithTimer)
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Constraints], &[], &[])
@@ -496,9 +498,12 @@ params = { pin = "f0/D" }
 
     fn run(&self, ctx: &mut Ctx, p: SlackParams) -> Result<SlackOut, Diagnostic> {
         let mut t = timer(ctx)?;
+        let sc = scenario_of(&t, p.scenario.as_deref())?;
         let pin = match (&p.pin, &p.scope) {
             (Some(pin), None) => pin.clone(),
-            (None, Some(scope)) => return scope_slack(ctx, &mut t, scope),
+            (None, Some(scope)) => {
+                return scope_slack(ctx, &mut t, scope, sc, p.scenario.is_none());
+            }
             _ => {
                 return Err(Diagnostic::new(
                     crate::codes::INSPECT_INVALID,
@@ -508,7 +513,7 @@ params = { pin = "f0/D" }
         };
         let v = pin_of(&t, &pin)?;
         let mut read = |el| -> Result<EdgeSlacks, Diagnostic> {
-            let s = t.slack(v, SC, el)?;
+            let s = t.slack(v, sc, el)?;
             Ok(EdgeSlacks {
                 rise: s.and_then(|s| finite(s[0])),
                 fall: s.and_then(|s| finite(s[1])),
@@ -549,11 +554,15 @@ impl HierTiming {
         clippy::needless_range_loop,
         reason = "a pass over the nodes by row index, two checks side by side"
     )]
-    fn build(h: &crate::hier::HierIndex, t: &mut Timer) -> Result<HierTiming, Diagnostic> {
+    fn build(
+        h: &crate::hier::HierIndex,
+        t: &mut Timer,
+        sc: Scenario,
+    ) -> Result<HierTiming, Diagnostic> {
         let n = h.len() as usize;
         let mut sub = vec![[ScopeCheck::default(); 2]; n];
         for (k, el) in [El::Late, El::Early].into_iter().enumerate() {
-            let slacks = t.endpoint_slacks(SC, el)?;
+            let slacks = t.endpoint_slacks(sc, el)?;
             let timer: &Timer = t;
             let starts: Vec<usize> = (0..slacks.len()).step_by(ENDPOINT_CHUNK).collect();
             let nodes = sc_kernel::try_map(&starts, |_, &lo| {
@@ -586,7 +595,13 @@ impl HierTiming {
 }
 
 /// `timing.slack` with `scope`: the endpoints in the subtree of a hierarchy node.
-fn scope_slack(ctx: &mut Ctx, t: &mut Timer, scope: &str) -> Result<SlackOut, Diagnostic> {
+fn scope_slack(
+    ctx: &mut Ctx,
+    t: &mut Timer,
+    scope: &str,
+    sc: Scenario,
+    cacheable: bool,
+) -> Result<SlackOut, Diagnostic> {
     let bad = |m: &str| Diagnostic::new(crate::codes::INSPECT_INVALID, m.to_owned());
     let (kind, name) = crate::inspect::model::parse_ref(scope).map_err(|e| bad(&e.message))?;
     if kind != crate::inspect::Kind::HierNode {
@@ -596,9 +611,10 @@ fn scope_slack(ctx: &mut Ctx, t: &mut Timer, scope: &str) -> Result<SlackOut, Di
     let view = crate::hier::of(ctx);
     let h = view.index(&snap.design)?;
     let node = crate::inspect::hier_check(h, name)?;
+    // The served cache holds the worst over the scenarios; a named scenario is made on its own.
     let sums = match super::served_model(ctx) {
-        Some(m) => m.cached("hier-timing", || HierTiming::build(h, t))?,
-        None => std::sync::Arc::new(HierTiming::build(h, t)?),
+        Some(m) if cacheable => m.cached("hier-timing", || HierTiming::build(h, t, sc))?,
+        _ => std::sync::Arc::new(HierTiming::build(h, t, sc)?),
     };
     let [setup, hold] = sums.sub[node as usize];
     let no_edges = || EdgeSlacks {
@@ -656,6 +672,10 @@ pub struct PathsParams {
     /// sides is propagated (`propagated`), and the `depth` and `delay` of the path.
     #[serde(default)]
     pub detail: bool,
+    /// The name of the scenario whose paths are returned (`timing.scenarios`). Without it, the
+    /// scenario with the worst slack for the check among those that cover it.
+    #[serde(default)]
+    pub scenario: Option<String>,
 }
 
 fn yes() -> bool {
@@ -674,6 +694,9 @@ const MAX_SCAN: usize = 2000;
 pub struct PathsOut {
     /// `setup` or `hold`.
     pub check: String,
+    /// With more than one scenario: the name of the scenario the paths are of. Absent with one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scenario: Option<String>,
     /// The paths, worst first.
     pub paths: Vec<PathOut>,
     /// With `from` or a slack range: the number of paths walked.
@@ -705,7 +728,8 @@ impl Command<Ctx> for PathsCmd {
             At most `count` paths come back, and at most `timing.paths_per_endpoint` for one endpoint. A path is the worst path of one launch clock, launch edge and data edge at its endpoint; with `through`, it is the worst path through that pin for each launch and edge at the pin (the walk back from the pin and then on to the endpoint that sets its required time). Paths are ordered by slack, then the source ID of the endpoint pin, then the edge (rise first), then the launch tag.\n\n\
             `clock` (the capture clock), `endpoint` and `through` keep only the paths that match; with `through` and `endpoint` it is the worst path from that pin to that endpoint, found by a search of its own. A name that is no pin is `TIM0702`, a name that is no clock `TIM0703`. Endpoints without a capture clock or without a launch have no path and are reported as notes (`TIM0501`, `TIM0505`). Fewer paths than `count` is a note (`TIM0706`). A path whose endpoint has no check of its own for its required time has no capture side (`TIM0705`).\n\n\
             A viewer pages through the paths: `skip` leaves out the first paths of the order, `slack_min` and `slack_max` keep the paths in a slack range, `from` keeps the paths that start at an instance, a port or a clock pin (found among the first `scan` paths, 2000 without it, and `truncated` says when that limit ended the search), `points` false gives rows without points and `detail` adds the place of each pin, the box and the instance of its cell and whether the clock latency is propagated; both give the `depth` (the number of nets) and the `delay` of each path. A page has at most 1000 paths (`TIM0725`), `skip` is at most 1000000 (`TIM0726`), and a server that runs the command bounds `count` and `scan` for every request (`TIM0725`, `TIM0727`).\n\n\
-            The command builds the timer from the committed design and changes nothing.",
+            The paths are those of one scenario (`timing.scenarios`): the one `scenario` names (an unknown name is `APP1425`), or without it the scenario with the worst slack for the check, which the output names when the design has more than one.\n\n\
+The command builds the timer from the committed design and changes nothing.",
         )
         .with_examples(const { &[
             Example::flow(
@@ -737,8 +761,8 @@ params = { check = "setup", count = 1, endpoint = "f0/D" }
             ),
         ]})
         .with_see_also(&["timing.report", "timing.slack"])
-        .with_diagnostics(&["TIM0702", "TIM0703", "TIM0705", "TIM0706", "TIM0501", "TIM0505", "TIM0404", "TIM0725", "TIM0726", "TIM0727"])
-        .with_plain_strings(&["clock", "endpoint", "through", "from"])
+        .with_diagnostics(&["APP1425", "TIM0702", "TIM0703", "TIM0705", "TIM0706", "TIM0501", "TIM0505", "TIM0404", "TIM0725", "TIM0726", "TIM0727"])
+        .with_plain_strings(&["clock", "endpoint", "through", "from", "scenario"])
         .with_phases(&["build", "update"])
         .with_serving(sc_api::command::Serving::WithTimer)
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Constraints], &[], &[])
@@ -780,7 +804,10 @@ params = { check = "setup", count = 1, endpoint = "f0/D" }
         let mut t = timer(ctx)?;
         let snap = ctx.db.snapshot();
         let detail = Detail::new(&snap.design);
-        let walked = walk(&mut t, &p, &|t, path| {
+        let sc = one_scenario_of(&mut t, p.scenario.as_deref(), p.check.el())?;
+        let scenario =
+            (t.scenarios().len() > 1).then(|| t.scenarios()[usize::from(sc.0)].name.clone());
+        let walked = walk(&mut t, &p, sc, &|t, path| {
             let mut out = path_out_with(t, p.check, path, p.detail.then_some(&detail));
             if p.detail || !p.points {
                 out.depth = Some(
@@ -801,6 +828,7 @@ params = { check = "setup", count = 1, endpoint = "f0/D" }
         }
         Ok(PathsOut {
             check: p.check.name().to_owned(),
+            scenario,
             paths: walked.items,
             scanned: walked.scanned,
             truncated: walked.truncated,
@@ -829,6 +857,7 @@ struct Walked {
 fn walk(
     t: &mut Timer,
     p: &PathsParams,
+    sc: Scenario,
     make: &dyn Fn(&Timer, &Path) -> PathOut,
 ) -> Result<Walked, Diagnostic> {
     let clock = p
@@ -887,7 +916,7 @@ fn walk(
         }
         Ok(())
     };
-    let ended = t.critical_paths_each(sc_timing::Scenario(0), fetch, &f, &mut sink);
+    let ended = t.critical_paths_each(sc, fetch, &f, &mut sink);
     if let Err(d) = ended
         && !done
     {

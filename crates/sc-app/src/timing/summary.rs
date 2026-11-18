@@ -8,14 +8,12 @@ use sc_api::knob::Knobs;
 use sc_kernel::Ctx;
 use sc_timing::path::{Check, PathClass, PathGroup};
 use sc_timing::report::summary::auto_histogram;
-use sc_timing::{ClockId, Scenario, Timer};
+use sc_timing::{ClockId, El, Scenario, Timer};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{KNOBS, timer};
+use super::{KNOBS, scenario_of, timer};
 use crate::registry::Registry;
-
-const SC: Scenario = Scenario(0);
 
 pub(super) fn add(reg: &mut Registry) {
     reg.add(Box::new(SummaryCmd));
@@ -32,7 +30,12 @@ fn finite(x: f64) -> Option<f64> {
 /// The parameters of `timing.summary`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct SummaryParams {}
+pub struct SummaryParams {
+    /// The name of a scenario (`timing.scenarios`). Without it the figures are the worst over
+    /// the scenarios; with one scenario the same.
+    #[serde(default)]
+    pub scenario: Option<String>,
+}
 
 /// WNS, TNS and failing endpoints of one check.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -83,6 +86,21 @@ pub struct CheckSummary {
     pub histogram: HistogramOut,
 }
 
+/// The figures of one scenario.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct ScenarioFigures {
+    /// The name of the scenario.
+    pub name: String,
+    /// Its corner.
+    pub corner: String,
+    /// Its mode.
+    pub mode: String,
+    /// The setup figures of the scenario; empty when it does not cover setup.
+    pub setup: Figures,
+    /// The hold figures of the scenario; empty when it does not cover hold.
+    pub hold: Figures,
+}
+
 /// The output of `timing.summary`.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct SummaryOut {
@@ -96,6 +114,10 @@ pub struct SummaryOut {
     pub clocks: Vec<ClockRow>,
     /// Setup, then hold.
     pub checks: Vec<CheckSummary>,
+    /// With more than one scenario: the figures of each scenario in scenario order, whatever
+    /// `scenario` asks for. Absent with one scenario.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub scenarios: Vec<ScenarioFigures>,
 }
 
 fn figures(wns: f64, tns: f64, failing: u32) -> Figures {
@@ -127,14 +149,47 @@ fn check_name(c: Check) -> &'static str {
     }
 }
 
+/// The figures of each scenario, in scenario order: the worst slack, the total negative slack
+/// and the failing endpoints of each side the scenario covers. Empty with one scenario.
+///
+/// # Errors
+/// The errors of the slack figures.
+pub(crate) fn scenario_figures(t: &mut Timer) -> Result<Vec<ScenarioFigures>, Diagnostic> {
+    if t.scenarios().len() < 2 {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for i in 0..t.scenarios().len() {
+        let def = t.scenarios()[i].clone();
+        let sc = Scenario(u16::try_from(i).unwrap_or(u16::MAX));
+        let mut side = |covers: bool, el: El| -> Result<Figures, Diagnostic> {
+            if !covers {
+                return Ok(figures(f64::NAN, 0.0, 0));
+            }
+            let (wns, tns) = t.wns_tns(sc, el)?;
+            let failing = u32::try_from(t.violating_endpoints(sc, el)?.len()).unwrap_or(u32::MAX);
+            Ok(figures(wns.unwrap_or(f64::NAN), tns, failing))
+        };
+        out.push(ScenarioFigures {
+            setup: side(def.setup, El::Late)?,
+            hold: side(def.hold, El::Early)?,
+            name: def.name,
+            corner: def.corner,
+            mode: def.mode,
+        });
+    }
+    Ok(out)
+}
+
 /// The summary of an updated timer: the rows of [`Timer::summary`] (the table of `timing.report`)
 /// and the histogram of the endpoint slacks of each check.
 pub(crate) fn summarise(
     t: &mut Timer,
     wire_model: String,
     corner: String,
+    sc: Scenario,
 ) -> Result<SummaryOut, Diagnostic> {
-    let rows = t.summary(SC)?;
+    let rows = t.summary(sc)?;
     let mut clocks: Vec<ClockRow> = t
         .resolved()
         .clocks
@@ -162,7 +217,7 @@ pub(crate) fn summarise(
     let mut checks = Vec::new();
     for check in [Check::Setup, Check::Hold] {
         let slacks: Vec<f64> = t
-            .endpoint_slacks(SC, check.el())?
+            .endpoint_slacks(sc, check.el())?
             .into_iter()
             .map(|(_, s)| s)
             .collect();
@@ -191,6 +246,7 @@ pub(crate) fn summarise(
         endpoints: t.endpoints().len() as u64,
         clocks,
         checks,
+        scenarios: scenario_figures(t)?,
     })
 }
 
@@ -210,7 +266,7 @@ impl Command<Ctx> for SummaryCmd {
             &[],
         )
         .with_description(
-            "Returns the figures of the summary of `timing.report` as data: for each capture clock and for the whole design the worst slack (WNS), the total negative slack (TNS) and the number of failing endpoints, for setup and hold, and a slack histogram of the timed endpoints of each check. The rows are those of the table of `timing.report` (the rows for all classes), the histogram has the smallest width of 1, 2 or 5 times a power of ten in ps for which at most 64 bins span the slacks, with 0 always on a bin edge. The output also names the wire model (`timing.wire`) and the corner of the library set.\n\n\
+            "Returns the figures of the summary of `timing.report` as data: for each capture clock and for the whole design the worst slack (WNS), the total negative slack (TNS) and the number of failing endpoints, for setup and hold, and a slack histogram of the timed endpoints of each check. The rows are those of the table of `timing.report` (the rows for all classes), the histogram has the smallest width of 1, 2 or 5 times a power of ten in ps for which at most 64 bins span the slacks, with 0 always on a bin edge. The output also names the wire model (`timing.wire`) and the corner of the library set. With more than one scenario (`timing.scenarios`) the figures are the worst over the scenarios, or those of the scenario named by `scenario` (an unknown name is `APP1425`), and `scenarios` lists the figures of each scenario.\n\n\
             The viewer server runs the command on the timer of the served checkpoint. The command builds the timer from the committed design and changes nothing. With `timing.wire = steiner` the design must be placed (`TIM0404`).",
         )
         .with_examples(const { &[
@@ -243,17 +299,29 @@ params = {}
             ),
         ]})
         .with_see_also(&["timing.report", "timing.paths"])
-        .with_diagnostics(&["TIM0404"])
+        .with_diagnostics(&["TIM0404", "APP1425"])
+        .with_plain_strings(&["scenario"])
         .with_phases(&["build", "update"])
         .with_serving(sc_api::command::Serving::WithTimer)
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Constraints], &[], &[])
     }
 
-    fn run(&self, ctx: &mut Ctx, _: SummaryParams) -> Result<SummaryOut, Diagnostic> {
-        // On a served view the summary was made once when the timer was built, by this function,
-        // and the timer never changes after: it is returned without taking the timer.
+    fn run(&self, ctx: &mut Ctx, p: SummaryParams) -> Result<SummaryOut, Diagnostic> {
+        // On a served view the summary of the worst was made once when the timer was built, by
+        // this function, and the timer never changes after: it is returned without taking the
+        // timer. A named scenario is made from the timer.
         if let Some(model) = super::served_model(ctx) {
-            return Ok(model.summary().clone());
+            let Some(name) = p.scenario.as_deref() else {
+                return Ok(model.summary().clone());
+            };
+            let mut t = super::timer(ctx)?;
+            let sc = scenario_of(&t, Some(name))?;
+            return summarise(
+                &mut t,
+                model.summary().wire_model.clone(),
+                model.summary().corner.clone(),
+                sc,
+            );
         }
         let wire = sc_timing::TimingKnobs::from_values(&ctx.env.knobs)?.wire;
         let corner = ctx
@@ -264,6 +332,7 @@ params = {}
             .as_ref()
             .map_or_else(String::new, |l| l.corner.clone());
         let mut t = timer(ctx)?;
-        summarise(&mut t, wire, corner)
+        let sc = scenario_of(&t, p.scenario.as_deref())?;
+        summarise(&mut t, wire, corner, sc)
     }
 }

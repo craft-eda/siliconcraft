@@ -85,7 +85,10 @@ impl TimingSource for PlacedSource {
 
 /// `PLC0801` unless the design has constraints.
 pub(crate) fn require_constraints(snap: &Snapshot) -> Result<(), Diagnostic> {
-    if snap.design.constraints.cmds.is_empty() {
+    if sc_db::scenarios::timed_constraints(&snap.design)
+        .cmds
+        .is_empty()
+    {
         Err(Diagnostic::new(
             TIMING_NO_CONSTRAINTS,
             "`place.timing.enabled` is set and the design has no constraints: read an SDC file with io.read_sdc before place.global",
@@ -204,7 +207,7 @@ impl TimerWeigher {
             &sc_db::DesignPlacement::new(snap),
             &mut para,
             &libs,
-            &snap.design.constraints,
+            &sc_db::scenarios::timed_constraints(&snap.design),
             &timing,
             wire,
             None,
@@ -417,7 +420,7 @@ impl TimerWeigher {
         if self.stats.is_empty() && !self.no_endpoint {
             self.notes.extend(self.timer.notes()?.iter().cloned());
         }
-        let (wns, tns) = self.timer.wns_tns(Scenario(0), El::Late)?;
+        let (wns, tns) = self.timer.wns_tns(Scenario::WORST, El::Late)?;
         let Some(wns) = wns else {
             if !self.no_endpoint {
                 self.no_endpoint = true;
@@ -431,7 +434,7 @@ impl TimerWeigher {
             }
             return Ok(());
         };
-        let pin_slack = self.timer.pin_slack_all(Scenario(0), El::Late)?;
+        let pin_slack = self.timer.pin_slack_all(Scenario::WORST, El::Late)?;
         let net_slack: Vec<f64> = (0..self.weights.len())
             .map(|n| {
                 self.net_vertex[self.net_off[n]..self.net_off[n + 1]]

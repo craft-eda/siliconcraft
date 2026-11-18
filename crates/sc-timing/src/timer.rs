@@ -389,7 +389,14 @@ impl Timer {
         buffered: Option<&Buffered>,
         job: &Job,
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
-        Timer::new_scoped(snap, placement, para, (knobs, wire, buffered), false, job)
+        Timer::new_scoped(
+            snap,
+            placement,
+            para,
+            (knobs, wire, buffered),
+            (false, None),
+            job,
+        )
     }
 
     /// [`Timer::new_placed`], with wire models on the nets of the propagated clock network only
@@ -399,7 +406,7 @@ impl Timer {
         placement: &dyn PlacementView,
         para: &mut Estimator,
         (knobs, wire, buffered): (&TimingKnobs, &WireKnobs, Option<&Buffered>),
-        clock_only: bool,
+        (clock_only, mode): (bool, Option<&str>),
         job: &Job,
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
         crate::build::checkpoint(Some(job), "timer.entry")?;
@@ -410,7 +417,10 @@ impl Timer {
             .libs
             .clone()
             .ok_or_else(|| Diagnostic::new(NO_LIBRARY, "the design has no library set"))?;
-        let (views, cons) = Views::of_design(&snap.design)?;
+        let (views, cons) = match mode {
+            Some(m) => Views::of_mode(&snap.design, m)?,
+            None => Views::of_design(&snap.design)?,
+        };
         let (t, mut notes) = Timer::build(
             Box::new(src),
             Wires { placement, para },

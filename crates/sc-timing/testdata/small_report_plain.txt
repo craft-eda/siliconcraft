@@ -1,6 +1,6 @@
 Startpoint: c (input port clocked by clk)
 Endpoint: u_f2 (rising edge-triggered flip-flop clocked by clk)
-Scenario: 0
+Scenario: default
 Path Group: clk
 Path Type: max
 
@@ -29,7 +29,7 @@ slack (VIOLATED)                                     -122.93
 
 Startpoint: c (input port clocked by clk)
 Endpoint: u_f2 (rising edge-triggered flip-flop clocked by clk)
-Scenario: 0
+Scenario: default
 Path Group: clk
 Path Type: max
 
@@ -58,7 +58,7 @@ slack (VIOLATED)                                     -100.32
 
 Startpoint: u_f3 (rising edge-triggered flip-flop clocked by clk)
 Endpoint: z (output port clocked by clk)
-Scenario: 0
+Scenario: default
 Path Group: clk
 Path Type: max
 
@@ -87,7 +87,7 @@ slack (MET)                                             203.12
 
 Startpoint: b (input port clocked by clk)
 Endpoint: u_f1 (rising edge-triggered flip-flop clocked by clk)
-Scenario: 0
+Scenario: default
 Path Group: clk
 Path Type: min
 
@@ -116,7 +116,7 @@ slack (MET)                                             231.83
 
 Startpoint: b (input port clocked by clk)
 Endpoint: u_f1 (rising edge-triggered flip-flop clocked by clk)
-Scenario: 0
+Scenario: default
 Path Group: clk
 Path Type: min
 
@@ -145,7 +145,7 @@ slack (MET)                                             261.72
 
 Startpoint: u_f2 (rising edge-triggered flip-flop clocked by clk)
 Endpoint: u_f3 (rising edge-triggered flip-flop clocked by clk)
-Scenario: 0
+Scenario: default
 Path Group: clk
 Path Type: min
 

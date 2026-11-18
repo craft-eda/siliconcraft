@@ -231,27 +231,36 @@ fn excess(
     let guard = Ready::guard(tm, job)?;
     let tm = Ready::of(&guard);
     let ix = tm.drc_index();
-    let found = try_map(
-        nets,
-        |_, &n| Ok(net_excess(*tm, &ix, at, n).map(|e| (n, e))),
-    )?;
+    let found = try_map(nets, |_, &n| {
+        net_excess(*tm, &ix, at, n).map(|e| e.map(|e| (n, e)))
+    })?;
     Ok(found.into_iter().flatten().collect())
 }
 
-/// The excess of one net, see [`excess`]; `None` for a net the timer does not check.
+/// The excess of one net, see [`excess`]; `None` for a net the timer does not check. The view
+/// reads the first scenario: the design-rule repair works on one scenario.
+///
+/// # Errors
+/// The errors of the slew and the load of a pin; none is dropped.
 fn net_excess(
     tm: DrcReady<'_>,
     ix: &DrcIndex<'_>,
     at: &dyn PlacementView,
     n: NetId,
-) -> Option<[f64; 3]> {
-    let f = tm.flat_net(n)?;
-    let fo = tm.net_stage(f, at)?.fanout_load;
-    let nl = tm.net_limits(ix, f)?;
+) -> Result<Option<[f64; 3]>, Diagnostic> {
+    let Some(f) = tm.flat_net(n) else {
+        return Ok(None);
+    };
+    let Some(fo) = tm.net_stage(f, at).map(|s| s.fanout_load) else {
+        return Ok(None);
+    };
+    let Some(nl) = tm.net_limits(ix, f) else {
+        return Ok(None);
+    };
     let mut e = [f64::NEG_INFINITY; 3];
     let sinks = nl.sinks.iter().map(|s| (s.vertex, s.transition));
     for (v, lim) in std::iter::once((nl.driver, nl.driver_transition)).chain(sinks) {
-        let slew = tm.slew_ready(v, sc_timing::Scenario(0)).ok()?[El::Late.idx()];
+        let slew = tm.slew_ready(v, sc_timing::Scenario(0))?[El::Late.idx()];
         for rf in Rf::ALL {
             if let Some((l, _)) = lim[rf.idx()]
                 && slew[rf.idx()].is_finite()
@@ -260,18 +269,14 @@ fn net_excess(
             }
         }
     }
-    if let (Some((l, _)), Some(load)) = (
-        nl.cap,
-        tm.driven_load(sc_timing::Scenario(0), nl.driver)
-            .ok()
-            .flatten(),
-    ) {
+    if let (Some((l, _)), Some(load)) = (nl.cap, tm.driven_load(sc_timing::Scenario(0), nl.driver)?)
+    {
         e[1] = load - l;
     }
     if let Some((l, _)) = nl.fanout {
         e[2] = fo - l;
     }
-    Some(e)
+    Ok(Some(e))
 }
 
 /// The worst late slack at the driver of design net `n`; infinite without a constraint or a
@@ -281,7 +286,7 @@ fn driver_slack(tm: &mut Timer, n: NetId) -> Result<f64, Diagnostic> {
         return Ok(f64::INFINITY);
     };
     Ok(tm
-        .slack(v, Scenario(0), El::Late)?
+        .slack(v, Scenario::WORST, El::Late)?
         .map_or(f64::INFINITY, |s| s[0].min(s[1])))
 }
 

@@ -241,17 +241,48 @@ fn original_nets(t: &mut Timer, at: &dyn PlacementView, libs: &LibSet) -> Origin
     (infos, verts, ix)
 }
 
-/// The late arrival per edge at `v`: the largest over the tags.
+/// The scenarios of the timer, each in turn: arrivals and slews have no worst over the
+/// scenarios.
+fn scenarios_of(t: &Timer) -> Vec<Scenario> {
+    (0..t.scenarios().len())
+        .map(|i| Scenario(u16::try_from(i).unwrap_or(u16::MAX)))
+        .collect()
+}
+
+/// The late arrival per edge at `v`: the largest over the tags and the scenarios.
 fn late_arrival(t: &mut Timer, v: VertexId) -> Result<[f64; 2], Diagnostic> {
     let mut best = [f64::NAN; 2];
-    for (_, a) in t.arrival(v, Scenario(0))? {
-        for (b, &x) in best.iter_mut().zip(&a[El::Late.idx()]) {
-            if x.is_finite() && (b.is_nan() || x > *b) {
-                *b = x;
+    for sc in scenarios_of(t) {
+        for (_, a) in t.arrival(v, sc)? {
+            for (b, &x) in best.iter_mut().zip(&a[El::Late.idx()]) {
+                if x.is_finite() && (b.is_nan() || x > *b) {
+                    *b = x;
+                }
             }
         }
     }
     Ok(best)
+}
+
+/// The late slew per edge at `v`: the largest over the scenarios (the one value, with one
+/// scenario).
+fn late_slew(t: &mut Timer, v: VertexId) -> Result<[f64; 2], Diagnostic> {
+    let mut best: Option<[f64; 2]> = None;
+    for sc in scenarios_of(t) {
+        let s = t.slew(v, sc)?[El::Late.idx()];
+        best = Some(match best {
+            None => s,
+            Some(mut b) => {
+                for (b, x) in b.iter_mut().zip(s) {
+                    if b.is_nan() || x > *b {
+                        *b = x;
+                    }
+                }
+                b
+            }
+        });
+    }
+    Ok(best.unwrap_or([f64::NAN; 2]))
 }
 
 /// How a read finds the buffers of a net.
@@ -266,12 +297,12 @@ enum Source<'a> {
 
 /// Reads `verts` from `t`.
 fn read(t: &mut Timer, verts: &[Verts], source: &Source<'_>) -> Result<Read, Diagnostic> {
-    let slack = t.pin_slack_all(Scenario(0), El::Late)?;
+    let slack = t.pin_slack_all(Scenario::WORST, El::Late)?;
     let mut out = Read::default();
     for (i, v) in verts.iter().enumerate() {
         let d = late_arrival(t, v.driver)?;
         let mut nr = NetRead {
-            driver_slew: t.slew(v.driver, Scenario(0))?[El::Late.idx()],
+            driver_slew: late_slew(t, v.driver)?,
             slack: slack
                 .get(v.driver.0 as usize)
                 .copied()
@@ -296,11 +327,11 @@ fn read(t: &mut Timer, verts: &[Verts], source: &Source<'_>) -> Result<Read, Dia
             let a = late_arrival(t, s)?;
             out.sinks.push(SinkRead {
                 delay: [a[0] - d[0], a[1] - d[1]],
-                slew: t.slew(s, Scenario(0))?[El::Late.idx()],
+                slew: late_slew(t, s)?,
             });
         }
     }
-    for (i, s) in t.endpoint_slacks(Scenario(0), El::Late)? {
+    for (i, s) in t.endpoint_slacks(Scenario::WORST, El::Late)? {
         let name = t.name(t.endpoints()[i].vertex);
         out.endpoints.push((name, s));
     }

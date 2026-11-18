@@ -588,46 +588,69 @@ impl NetlistTiming {
         d.name(*d.nets.name.get(n.raw())).to_owned()
     }
 
-    /// The latest late arrival at `v` over its tags and edges; NaN without one, and for a pin
-    /// of the ideal clock network, which carries no data.
+    /// The scenarios of the timer in order: a value that has no worst over the scenarios is
+    /// read in each in turn and combined by the caller.
+    fn each_scenario(&self) -> Vec<Scenario> {
+        (0..self.timer.scenarios().len())
+            .map(|i| Scenario(u16::try_from(i).unwrap_or(u16::MAX)))
+            .collect()
+    }
+
+    /// The largest load of the sinks `vs` over the scenarios, in fF.
+    fn max_load(&self, vs: &[u32]) -> Result<f64, Diagnostic> {
+        let mut best: Option<f64> = None;
+        for sc in self.each_scenario() {
+            let x = self.timer.sinks_load_ff(sc, vs)?;
+            best = Some(best.map_or(x, |b| b.max(x)));
+        }
+        Ok(best.unwrap_or(0.0))
+    }
+
+    /// The latest late arrival at `v` over its tags, edges and scenarios; NaN without one, and
+    /// for a pin of the ideal clock network, which carries no data.
     fn arrival(&mut self, v: u32) -> Result<f64, Diagnostic> {
         if self.timer.clock_net().is_ideal(VertexId(v)) {
             return Ok(f64::NAN);
         }
-        let per = self.timer.arrival(VertexId(v), Scenario(0))?;
         let mut best = f64::NAN;
-        for (_, a) in &per {
-            for rf in Rf::ALL {
-                let x = a[El::Late.idx()][rf.idx()];
-                if x.is_finite() && (best.is_nan() || x > best) {
-                    best = x;
+        for sc in self.each_scenario() {
+            let per = self.timer.arrival(VertexId(v), sc)?;
+            for (_, a) in &per {
+                for rf in Rf::ALL {
+                    let x = a[El::Late.idx()][rf.idx()];
+                    if x.is_finite() && (best.is_nan() || x > best) {
+                        best = x;
+                    }
                 }
             }
         }
         Ok(best)
     }
 
-    /// The earliest late required time at `v` over its tags and edges that have one
+    /// The earliest late required time at `v` over its tags, edges and scenarios that have one
     /// (infinite without one), and whether tags of different exception states give different
     /// required times there (one of them none), so the scalar is pessimistic for some launch.
     fn required(&mut self, v: u32) -> Result<(f64, bool), Diagnostic> {
-        let per = self.timer.required(VertexId(v), Scenario(0))?;
-        let tags = self.timer.tags(sc_timing::Scenario(0))?;
         let mut best = f64::INFINITY;
-        // The required time of each exception state: the earliest over its tags and edges.
+        // The required time of each exception state: the earliest over its tags, edges and
+        // scenarios (the exception states are those of the one mode of the timer).
         let mut by_state: std::collections::BTreeMap<u32, f64> = std::collections::BTreeMap::new();
-        for (tag, r) in &per {
-            let state = tags.get(*tag).map_or(ExcState::NONE, |t| t.exc).0;
-            let mut t_best = f64::INFINITY;
-            for rf in Rf::ALL {
-                let x = r[El::Late.idx()][rf.idx()];
-                if x.is_finite() {
-                    t_best = t_best.min(x);
+        for sc in self.each_scenario() {
+            let per = self.timer.required(VertexId(v), sc)?;
+            let tags = self.timer.tags(sc)?;
+            for (tag, r) in &per {
+                let state = tags.get(*tag).map_or(ExcState::NONE, |t| t.exc).0;
+                let mut t_best = f64::INFINITY;
+                for rf in Rf::ALL {
+                    let x = r[El::Late.idx()][rf.idx()];
+                    if x.is_finite() {
+                        t_best = t_best.min(x);
+                    }
                 }
+                best = best.min(t_best);
+                let e = by_state.entry(state).or_insert(f64::INFINITY);
+                *e = e.min(t_best);
             }
-            best = best.min(t_best);
-            let e = by_state.entry(state).or_insert(f64::INFINITY);
-            *e = e.min(t_best);
         }
         let mut values = by_state.values();
         let first = values.next().copied();
@@ -637,7 +660,7 @@ impl NetlistTiming {
 
     /// The setup slack of `v`, the worse edge; infinite without a constraint.
     fn pin_slack(&mut self, v: u32) -> Result<f64, Diagnostic> {
-        let s = self.timer.slack(VertexId(v), Scenario(0), El::Late)?;
+        let s = self.timer.slack(VertexId(v), Scenario::WORST, El::Late)?;
         Ok(s.map_or(f64::INFINITY, |[r, f]| r.min(f)))
     }
 
@@ -735,7 +758,7 @@ impl TimingProvider for NetlistTiming {
             partial += u64::from(mixed);
             outputs.push(lit);
             required.push(req);
-            load.push(self.timer.sinks_load_ff(sc_timing::Scenario(0), &outside)?);
+            load.push(self.max_load(&outside)?);
         }
         // The copies of a gate are rows of one literal: each keeps the load of its own net, and
         // all take the least required time of the copies, so a literal has one time.
@@ -1004,7 +1027,7 @@ impl NetlistTiming {
                 req = req.min(self.required(v)?.0);
             }
             required.push(req);
-            load.push(self.timer.sinks_load_ff(sc_timing::Scenario(0), &sinks)?);
+            load.push(self.max_load(&sinks)?);
         }
         Ok(Bounds {
             scenarios: 1,

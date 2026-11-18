@@ -1104,16 +1104,34 @@ fn clock_and_path_readers_take_a_scenario() {
         tag: None,
         el: El::Late,
     };
+    // A path names its scenario, which differs between the timers; the rest is compared.
+    let unnamed = |mut v: Vec<crate::path::Path>| {
+        for p in &mut v {
+            p.scenario.clear();
+        }
+        v
+    };
     let paths: Vec<_> = (0..2)
-        .map(|s| t.critical_paths(Scenario(s), 3, &f).unwrap())
+        .map(|s| unnamed(t.critical_paths(Scenario(s), 3, &f).unwrap()))
         .collect();
     assert_ne!(paths[0], paths[1], "the corners time the paths differently");
+    let named: Vec<_> = (0..2)
+        .map(|s| {
+            t.critical_paths(Scenario(s), 1, &f).unwrap()[0]
+                .scenario
+                .clone()
+        })
+        .collect();
+    assert_eq!(
+        named,
+        [t.scenarios()[0].name.clone(), t.scenarios()[1].name.clone()]
+    );
     for (s, corner, factor) in [(0, "tt", 1.0), (1, "ff", 0.5)] {
         let mut alone = design(scaled_z(corner, factor));
         add_sdc(&mut alone, "default");
         let mut a = new_timer(&alone, &k()).unwrap();
         assert_eq!(
-            a.critical_paths(Scenario(0), 3, &f).unwrap(),
+            unnamed(a.critical_paths(Scenario(0), 3, &f).unwrap()),
             paths[s],
             "scenario {s}"
         );

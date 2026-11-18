@@ -70,6 +70,40 @@ impl Views {
         }
     }
 
+    /// The views of one scenario in the first corner and the mode `mode`, with the constraints
+    /// of that mode, whatever scenarios the design declares: for a query that is made once per
+    /// mode.
+    ///
+    /// # Errors
+    /// `TIM0108` without a library set.
+    pub(crate) fn of_mode<'a>(
+        d: &'a Design,
+        mode: &str,
+    ) -> Result<(Views, Cow<'a, Constraints>), Diagnostic> {
+        if d.libs.is_none() || d.corners.is_empty() {
+            return Err(Diagnostic::new(NO_LIBRARY, "the design has no library set"));
+        }
+        let scenarios = vec![ScenarioDef {
+            name: mode.to_owned(),
+            corner: d.corners[0].name.clone(),
+            mode: mode.to_owned(),
+            setup: true,
+            hold: true,
+        }];
+        let cons = if d.constraints.modes().len() <= 1 {
+            Cow::Borrowed(&*d.constraints)
+        } else {
+            Cow::Owned(d.constraints.of_mode(mode))
+        };
+        Ok((
+            Views {
+                corners: d.corners.clone(),
+                scenarios,
+            },
+            cons,
+        ))
+    }
+
     /// The views of the design `d` and the constraints of the one mode its scenarios are in.
     ///
     /// # Errors

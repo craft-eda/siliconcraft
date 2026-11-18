@@ -91,12 +91,37 @@ impl ClockNetworkTimer {
         wire: &crate::knobs::WireKnobs,
         job: &Job,
     ) -> Result<(Self, Vec<Diagnostic>), Diagnostic> {
+        Self::build(snap, knobs, wire, None, job)
+    }
+
+    /// As [`ClockNetworkTimer::new`] for the constraints of the mode `mode` alone, in the first
+    /// corner, whatever scenarios the design declares.
+    ///
+    /// # Errors
+    /// As [`Timer::new`].
+    pub fn new_in_mode(
+        snap: &sc_db::Snapshot,
+        mode: &str,
+        knobs: &crate::knobs::TimingKnobs,
+        wire: &crate::knobs::WireKnobs,
+        job: &Job,
+    ) -> Result<(Self, Vec<Diagnostic>), Diagnostic> {
+        Self::build(snap, knobs, wire, Some(mode), job)
+    }
+
+    fn build(
+        snap: &sc_db::Snapshot,
+        knobs: &crate::knobs::TimingKnobs,
+        wire: &crate::knobs::WireKnobs,
+        mode: Option<&str>,
+        job: &Job,
+    ) -> Result<(Self, Vec<Diagnostic>), Diagnostic> {
         let (t, notes) = Timer::new_scoped(
             snap,
             &sc_db::DesignPlacement::new(snap),
             &mut crate::para::Estimator::new(),
             (knobs, wire, None),
-            true,
+            (true, mode),
             job,
         )?;
         Ok((Self { t }, notes))

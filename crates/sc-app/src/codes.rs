@@ -268,6 +268,8 @@ pub const SERVED_DRC_NOT_RUN: Code = Code::error("APP1422");
 pub const HIER_NONE: Code = Code::error("APP1423");
 /// The recorded hierarchy of a design is not a tree.
 pub const HIER_MALFORMED: Code = Code::error("APP1424");
+/// A timing command names a scenario the design does not have.
+pub const UNKNOWN_SCENARIO: Code = Code::error("APP1425");
 
 /// A flow script has an extension whose front end this build does not have.
 pub const SCRIPT_FRONT_END_MISSING: Code = Code::error("APP1301");
@@ -1025,6 +1027,11 @@ pub const CODES: &[CodeInfo] = &[
         code: HIER_MALFORMED,
         summary: "the recorded hierarchy is not a tree",
         explanation: "The instance tree that `design.flatten` recorded has a node whose parent is not above it or a top that has a parent, so the hierarchy index cannot be built. The design is damaged, not the request. Report it with the design. Severity: error.",
+    },
+    CodeInfo {
+        code: UNKNOWN_SCENARIO,
+        summary: "a timing command names a scenario the design does not have",
+        explanation: "The `scenario` parameter of a timing command names a scenario that the timer does not time. The message names it and lists the scenarios of the design (`timing.scenarios`). Give one of them, or leave `scenario` out for the worst over the scenarios. Severity: error.",
     },
     CodeInfo {
         code: SERVED_NO_FILE,

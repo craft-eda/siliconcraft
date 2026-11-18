@@ -10543,6 +10543,62 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "timing_summary.scenarios"
+ignore = true
+
+[[metric]]
+key = "timing_summary.scenarios.*.setup.wns"
+ignore = true
+
+[[metric]]
+key = "timing_summary.scenarios.*.setup.tns"
+ignore = true
+
+[[metric]]
+key = "timing_summary.scenarios.*.setup.failing"
+ignore = true
+
+[[metric]]
+key = "timing_summary.scenarios.*.hold.wns"
+ignore = true
+
+[[metric]]
+key = "timing_summary.scenarios.*.hold.tns"
+ignore = true
+
+[[metric]]
+key = "timing_summary.scenarios.*.hold.failing"
+ignore = true
+
+[[metric]]
+key = "timing_route.scenarios"
+ignore = true
+
+[[metric]]
+key = "timing_route.scenarios.*.setup.wns"
+ignore = true
+
+[[metric]]
+key = "timing_route.scenarios.*.setup.tns"
+ignore = true
+
+[[metric]]
+key = "timing_route.scenarios.*.setup.failing"
+ignore = true
+
+[[metric]]
+key = "timing_route.scenarios.*.hold.wns"
+ignore = true
+
+[[metric]]
+key = "timing_route.scenarios.*.hold.tns"
+ignore = true
+
+[[metric]]
+key = "timing_route.scenarios.*.hold.failing"
+ignore = true
+
+[[metric]]
 key = "timing_summary.clocks"
 ignore = true
 

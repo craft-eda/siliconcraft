@@ -1175,7 +1175,7 @@ fn trees(
     );
     // The required times of the sinks, in mode `full`.
     let slacks = if t.bk.mode == "full" && !logical {
-        tm.pin_slack_all(sc_timing::Scenario(0), sc_timing::El::Late)?
+        tm.pin_slack_all(sc_timing::Scenario::WORST, sc_timing::El::Late)?
     } else {
         Vec::new()
     };

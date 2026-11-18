@@ -10,7 +10,7 @@ use std::sync::Arc;
 use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs;
 use sc_kernel::{Backend, Ctx};
-use sc_timing::{Buffered, Timer, TimingKnobs, WireKnobs};
+use sc_timing::{Buffered, El, Scenario, Timer, TimingKnobs, WireKnobs};
 
 use crate::registry::Registry;
 
@@ -132,12 +132,29 @@ fn busy(_: crate::served_timing::Busy) -> Diagnostic {
 pub(crate) fn clock_network_timer(
     ctx: &mut Ctx,
 ) -> Result<sc_timing::skew::ClockNetworkTimer, Diagnostic> {
+    clock_network_timer_of(ctx, None)
+}
+
+/// [`clock_network_timer`] for the constraints of one mode (in the first corner), or for the
+/// scenarios of the design when `mode` is `None`.
+///
+/// # Errors
+/// As [`clock_network_timer`].
+pub(crate) fn clock_network_timer_of(
+    ctx: &mut Ctx,
+    mode: Option<&str>,
+) -> Result<sc_timing::skew::ClockNetworkTimer, Diagnostic> {
     ctx.env.backend("sta", &[Backend::Cpu])?;
     let knobs = TimingKnobs::from_values(&ctx.env.knobs)?;
     let wire = WireKnobs::from_values(&ctx.env.knobs)?;
     let snap = ctx.db.snapshot();
     let build = ctx.env.live.phase("build");
-    let (t, notes) = sc_timing::skew::ClockNetworkTimer::new(&snap, &knobs, &wire, &ctx.env.job)?;
+    let (t, notes) = match mode {
+        Some(m) => {
+            sc_timing::skew::ClockNetworkTimer::new_in_mode(&snap, m, &knobs, &wire, &ctx.env.job)?
+        }
+        None => sc_timing::skew::ClockNetworkTimer::new(&snap, &knobs, &wire, &ctx.env.job)?,
+    };
     drop(build);
     for n in notes {
         ctx.env.emit(n);
@@ -177,6 +194,62 @@ fn timer_with(ctx: &mut Ctx, model: Option<&Buffered>) -> Result<Timer, Diagnost
         ctx.env.emit(n.clone());
     }
     Ok(t)
+}
+
+/// The scenario a `scenario` param names, for a figure that can be the worst over the scenarios:
+/// without a name [`Scenario::WORST`].
+///
+/// # Errors
+/// `APP1425` for a name the timer does not have, listing the ones it has.
+pub(crate) fn scenario_of(t: &Timer, name: Option<&str>) -> Result<Scenario, Diagnostic> {
+    let Some(name) = name else {
+        return Ok(Scenario::WORST);
+    };
+    if let Some(i) = t.scenarios().iter().position(|s| s.name == name) {
+        return Ok(Scenario(u16::try_from(i).unwrap_or(u16::MAX)));
+    }
+    let have: Vec<&str> = t.scenarios().iter().map(|s| s.name.as_str()).collect();
+    Err(Diagnostic::new(
+        crate::codes::UNKNOWN_SCENARIO,
+        format!(
+            "the scenario `{name}` does not exist; the design has: {}",
+            have.join(", ")
+        ),
+    ))
+}
+
+/// The scenario for a query of one scenario (a path, a latency): the named one, or without a
+/// name the scenario with the worst slack for the side `el` among those that cover it (the
+/// first on a tie), or the first scenario when none covers it.
+///
+/// # Errors
+/// As [`scenario_of`]; the errors of the slack figures.
+pub(crate) fn one_scenario_of(
+    t: &mut Timer,
+    name: Option<&str>,
+    el: El,
+) -> Result<Scenario, Diagnostic> {
+    let named = scenario_of(t, name)?;
+    if named != Scenario::WORST || t.scenarios().len() == 1 {
+        return Ok(if named == Scenario::WORST {
+            Scenario(0)
+        } else {
+            named
+        });
+    }
+    let mut best: Option<(f64, u16)> = None;
+    for i in 0..t.scenarios().len() {
+        let s = &t.scenarios()[i];
+        if !(if el == El::Late { s.setup } else { s.hold }) {
+            continue;
+        }
+        let i = u16::try_from(i).unwrap_or(u16::MAX);
+        let w = t.wns_tns(Scenario(i), el)?.0.unwrap_or(f64::INFINITY);
+        if best.is_none_or(|(b, _)| w < b) {
+            best = Some((w, i));
+        }
+    }
+    Ok(Scenario(best.map_or(0, |b| b.1)))
 }
 
 #[cfg(test)]
