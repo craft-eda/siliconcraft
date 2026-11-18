@@ -60,9 +60,9 @@ const BUILD_SECONDS: u64 = 30 * 60;
 /// Every refresh to a new `origin/main` adds the artifacts of the changed crates and cargo
 /// removes none, so the folder only grows (432 GB measured). A worktree clone copies every
 /// file, so a big donor makes the clone slower than the 300 s of the worktree hook and fills
-/// the metadata of the file system. A finished build without incremental folders (see
-/// `.cargo/config.toml`) is about 10 GiB; 40 GiB leaves room for the changes of a few days, and
-/// the rebuild after a trim comes from sccache.
+/// the metadata of the file system. A finished build with its incremental folders (see
+/// `.cargo/config.toml`) is about 20 GiB, half of it incremental; 40 GiB leaves room for the
+/// changes of a few days, and the rebuild after a trim takes the dependencies from sccache.
 pub const TARGET_LIMIT_GIB: u64 = 40;
 
 fn refresh(donor: &Path) -> Result<()> {

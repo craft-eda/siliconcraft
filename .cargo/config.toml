@@ -3,7 +3,8 @@ xtask = "run --quiet --package xtask --"
 
 # Cargo turns incremental compilation off by itself when `CI` is set, and the profile hash tells
 # the two apart: the test run of `cargo xtask ci` (`CI=1`) could not reuse a build without it and
-# rebuilt every workspace crate. One setting for all builds shares the units, and the target
-# folders (the donor's included) stay about half the size. See `xtask/src/cmd.rs`.
+# rebuilt every workspace crate. Setting it for all builds shares the units; it stays on so that an
+# edit rebuilds only what changed. The size bound of `xtask/src/targetsize.rs` covers the
+# incremental folders. See `xtask/src/cmd.rs`.
 [build]
-incremental = false
+incremental = true

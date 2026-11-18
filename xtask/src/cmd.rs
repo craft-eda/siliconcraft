@@ -203,12 +203,12 @@ mod tests {
     /// cargo call makes all of them share their units, and leaves no `target/debug/incremental`
     /// folders (half of the donor `target/`), which grow with every commit.
     #[test]
-    fn cargo_config_turns_incremental_off_for_every_build() {
+    fn cargo_config_sets_incremental_for_every_build() {
         let text =
             std::fs::read_to_string(crate::workspace_root().join(".cargo/config.toml")).unwrap();
         let doc: toml::Table = text.parse().unwrap();
         let inc = doc.get("build").and_then(|b| b.get("incremental"));
-        assert_eq!(inc.and_then(toml::Value::as_bool), Some(false));
+        assert_eq!(inc.and_then(toml::Value::as_bool), Some(true));
     }
 
     #[test]
