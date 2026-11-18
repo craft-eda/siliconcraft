@@ -128,6 +128,9 @@ pub(super) struct Loader<'a> {
     pub(super) folds: Folds,
     /// The glob steps left for the group patterns.
     pub(super) group_steps: u64,
+    /// Annotate mode: the nets of the file that match a netlist net of another name (`DEF0143`),
+    /// the file's key (in the netlist's divider) to the netlist's key.
+    pub(super) net_alias: HashMap<NetKey, NetKey>,
 }
 
 impl Loader<'_> {
@@ -796,6 +799,7 @@ fn load_with(
         diags: Vec::new(),
         folds: Folds::default(),
         group_steps,
+        net_alias: HashMap::new(),
     };
     let annotating = txn.design().top.is_some();
     let netlist = annotating.then(|| txn.design());
@@ -1810,6 +1814,7 @@ pub(in crate::def) mod tests {
             diags: Vec::new(),
             folds: Folds::default(),
             group_steps: MAX_GROUP_WORK,
+            net_alias: HashMap::new(),
         };
         let span = Span { start: 3, end: 9 };
         let bad = Rect {
@@ -1879,6 +1884,7 @@ pub(in crate::def) mod tests {
             diags: Vec::new(),
             folds: Folds::default(),
             group_steps: MAX_GROUP_WORK,
+            net_alias: HashMap::new(),
         };
         let pin_ix: HashMap<NetKey, usize> = [(("a".to_owned(), None), 0)].into_iter().collect();
         let ports = [(a, ("a".to_owned(), None)), (z, ("z".to_owned(), None))];

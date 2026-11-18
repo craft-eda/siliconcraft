@@ -132,6 +132,9 @@ pub const DEF0138: Code = Code::error("DEF0138");
 /// A non-default rule without a width on a layer that its wiring uses.
 pub const DEF0142: Code = Code::error("DEF0142");
 
+/// A net of the file that the netlist knows under another name (note, folded).
+pub const DEF0143: Code = Code::note("DEF0143");
+
 /// A DEF `VIAS` entry that the database cannot hold.
 pub const DEF0139: Code = Code::error("DEF0139");
 
@@ -1155,6 +1158,11 @@ pub const CODES: &[CodeInfo] = &[
         code: DEF0142,
         summary: "DEF non-default rule without a width",
         explanation: "Wiring under a rule of the `NONDEFAULTRULES` section runs on a layer for which the rule has no `WIDTH`; the reference asks for a width on every routing layer. The message names the rule and the layer. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0143,
+        summary: "DEF net matched to a netlist net of another name",
+        explanation: "In annotate mode a net of the file has no net of its name in the netlist, and exactly one netlist net has the same connections: the netlist names that net differently, for example a net that a Verilog `assign` joins to a port. The file net is matched to that net, and its wiring is loaded on it. One note, with a count. Severity: note.",
     },
     CodeInfo {
         code: DEF0139,
@@ -2203,6 +2211,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 239);
+        assert_eq!(CODES.len(), 240);
     }
 }

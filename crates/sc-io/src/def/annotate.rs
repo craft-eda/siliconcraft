@@ -16,7 +16,7 @@ use sc_db::{Design, MasterRef, PlaceStatus, PortDir};
 use crate::Span;
 use crate::codes::{
     DEF0102, DEF0103, DEF0104, DEF0115, DEF0116, DEF0117, DEF0118, DEF0122, DEF0123, DEF0128,
-    DEF0129, DEF0130, DEF0131,
+    DEF0129, DEF0130, DEF0131, DEF0143,
 };
 use crate::def::load::{Bail, DefSummary, Loader, Mode, NetKey, Plan, Step, count, key};
 use crate::def::model::{DefDir, NameBit, NetConn, NetUse, Placement};
@@ -504,6 +504,20 @@ impl Loader<'_> {
                         n.name.span,
                         "a net that only ties pins to a netlist constant is skipped",
                     );
+                } else if let Some(id) = Self::net_of_conns(nl, &conns, &want, &in_netlist)
+                    .filter(|id| !seen.contains(id))
+                {
+                    // The netlist names this net otherwise, for example by a Verilog `assign`
+                    // that joins it to a port.
+                    seen.insert(id);
+                    self.net_alias.insert(k, net_key(nl, id));
+                    self.note(
+                        DEF0143,
+                        "NETS",
+                        "alias",
+                        n.name.span,
+                        "a net of the file is matched to the netlist net with the same connections",
+                    );
                 } else {
                     let mut only_def: Vec<String> =
                         want.iter().map(|c| Self::conn_text(nl, c)).collect();
@@ -563,6 +577,24 @@ impl Loader<'_> {
             bad = true;
         }
         if bad { Err(Bail) } else { Ok(()) }
+    }
+
+    /// The netlist net whose connections are exactly `want`, when every connection resolved
+    /// and they all lie on one net.
+    fn net_of_conns(
+        nl: &Design,
+        conns: &[Option<Conn>],
+        want: &HashSet<Conn>,
+        in_netlist: &dyn Fn(NetId) -> Vec<Conn>,
+    ) -> Option<NetId> {
+        let net_of = |c: &Option<Conn>| match c.as_ref()? {
+            Conn::Pin(p) => *nl.pins.net.get(p.raw()),
+            Conn::Port(p) => nl.ports.net_of(*p),
+            Conn::Other(_) => None,
+        };
+        let id = net_of(conns.first()?)?;
+        let have = in_netlist(id);
+        (have.len() == want.len() && have.iter().all(|c| want.contains(c))).then_some(id)
     }
 
     /// True when every connection is a pin that the netlist ties to one constant.
@@ -675,7 +707,7 @@ mod tests {
 
     use crate::codes::{
         DEF0102, DEF0103, DEF0104, DEF0112, DEF0115, DEF0116, DEF0117, DEF0118, DEF0122, DEF0123,
-        DEF0128, DEF0129, DEF0130,
+        DEF0128, DEF0129, DEF0130, DEF0143,
     };
     use crate::def::load::tests::{NETLIST, body, codes, db_with_libs, has, opts, parse};
     use crate::def::load::{DefSummary, LoadOptions, Mode, load};
@@ -936,6 +968,37 @@ mod tests {
         // A signal cell with a supply pin is not physical-only.
         let rest = "COMPONENTS 2 ;\n - u1 BUF ;\n - u3 PWRBUF ;\nEND COMPONENTS\n";
         assert_eq!(codes(&annotate_err(&body(rest))), ["DEF0102"]);
+    }
+
+    /// A file net `x` with the connections of the netlist net `n3` is matched to it, with a
+    /// note, and its wiring is loaded on it. A net without connections stays an error.
+    #[test]
+    fn annotate_matches_a_net_the_netlist_names_otherwise() {
+        let nets = |n3: &str, wiring: &str| {
+            NETLIST.replace(" - n3 ( u2 Y ) ;", &format!(" - {n3} ( u2 Y ) {wiring};"))
+        };
+        let src = body(&nets("x", "+ ROUTED M1 ( 0 0 ) ( 30 0 ) "));
+        let (db, _, diags) = annotate_ok(&src);
+        let n = notes(&diags, &DEF0143);
+        assert_eq!(n.len(), 1, "{diags:#?}");
+        assert_eq!(n[0].payload["count"], 1);
+        assert_eq!(n[0].severity(), Severity::Note);
+        assert!(!diags.iter().any(|d| d.code() == DEF0104), "{diags:#?}");
+        let d = db.snapshot().design;
+        assert_eq!(d.segs.len(), 1);
+        assert_eq!(
+            sc_core::names::NameLookup::name(&d, *d.nets.name.get(d.segs.net.get(0).raw())),
+            "n3"
+        );
+        // Connections that no netlist net has are not an alias.
+        let src = body(
+            &NETLIST
+                .replace(" - n3 ( u2 Y ) ;", " - n3 ( u2 Y ) ;\n - x ;")
+                .replace("NETS 3", "NETS 4"),
+        );
+        let e = annotate_err(&src);
+        assert!(e.iter().all(|d| d.code() == DEF0104), "{e:#?}");
+        assert_eq!(e[0].payload["net"], "x");
     }
 
     #[test]

@@ -363,6 +363,7 @@ impl Loader<'_> {
             } else {
                 key(&name.value)
             };
+            let k = self.net_alias.get(&k).cloned().unwrap_or(k);
             if annotating && !has_net(&k) {
                 // Annotate skipped the entry (DEF0123); its wiring has no net.
                 let section = if special { "SPECIALNETS" } else { "NETS" };

@@ -16,7 +16,7 @@ Two commands read DEF and one writes it:
 The mode of a read follows the design, not a parameter:
 
 - **Build mode.** The design has no netlist. The file makes the top module, the instances, nets and ports, and the die, rows, tracks, I/O pins, blockages, regions, groups and the placement.
-- **Annotate mode.** The design has a netlist, for example from Verilog. The netlist must be flat. The file is checked against it (components, pins, nets) and adds the same physical data. A net of the file that only ties pins to a netlist constant, a supply net, and an entry of `SPECIALNETS` that the netlist lacks are skipped with a note (`DEF0123`). Components that the netlist lacks and that have no signal pin (taps, fillers) are added.
+- **Annotate mode.** The design has a netlist, for example from Verilog. The netlist must be flat. The file is checked against it (components, pins, nets) and adds the same physical data. A net of the file that only ties pins to a netlist constant, a supply net, and an entry of `SPECIALNETS` that the netlist lacks are skipped with a note (`DEF0123`). A net of the file that the netlist names otherwise, as when a Verilog `assign` joins a net to a port, is matched to the netlist net that has exactly its connections, with a note (`DEF0143`), and its wiring is loaded on that net. Components that the netlist lacks and that have no signal pin (taps, fillers) are added.
 
 The loader checks the whole file before its first database call, then builds or annotates:
 
