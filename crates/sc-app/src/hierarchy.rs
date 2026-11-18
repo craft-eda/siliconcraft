@@ -81,7 +81,7 @@ command = "design.flatten"
             ),
         ]})
         .with_see_also(&["design.uniquify", "design.keep", "floorplan.init"])
-        .with_diagnostics(&["DB0013", "DB0023", "DB0024", "DB0029", "DB0030", "DB0032", "DB0033"])
+        .with_diagnostics(&["DB0013", "DB0023", "DB0024", "DB0029", "DB0030", "DB0032", "DB0033", "DB0043"])
         .with_undoable(true)
         .with_facts(
             &[Fact::Netlist],

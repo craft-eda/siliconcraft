@@ -96,6 +96,9 @@ pub const DB0041: Code = Code::warning("DB0041");
 /// Code `DB0042`: an exception has a different number of `-through` lists and edges.
 pub const DB0042: Code = Code::error("DB0042");
 
+/// Code `DB0043`: an instance name is empty or has an empty level.
+pub const DB0043: Code = Code::error("DB0043");
+
 /// Code `DB0201`: cell defined in two libraries.
 pub const DB0201: Code = Code::error("DB0201");
 /// Code `DB0202`: libraries differ in database units.
@@ -359,6 +362,9 @@ pub enum DbError {
     /// Two flat objects would get the same name, or a local name would read as a path.
     #[error("{0}")]
     AmbiguousName(String),
+    /// An instance name is empty or has an empty level (`a//b`, `a/`, `/a`).
+    #[error("{0}")]
+    EmptyInstanceName(String),
     /// The design has no recorded hierarchy to build from.
     #[error("the design has no recorded hierarchy; run design.flatten first")]
     NoHierRecord,
@@ -501,6 +507,7 @@ impl From<DbError> for Diagnostic {
             DbError::ModuleInUse { .. } => DB0022,
             DbError::HierCycle { .. } => DB0023,
             DbError::AmbiguousName(_) => DB0024,
+            DbError::EmptyInstanceName(_) => DB0043,
             DbError::NoHierRecord => DB0025,
             DbError::ScopeNetUnnamed { .. } => DB0026,
             DbError::TopPortNetUnnamed { .. } => DB0034,
@@ -772,6 +779,11 @@ pub const CODES: &[CodeInfo] = &[
         code: DB0041,
         summary: "layer property rule the router does not honour",
         explanation: "A layer of the technology LEF has a stored rule from a `LEF58_*` property (end of line spacing, end of line keep-out, corner spacing, width table, pitch, right way on grid, rectangles only, cut class spacing table, cut class enclosure), a `MINSIZE` or `MINIMUMCUT` statement or an antenna statement, and neither the router nor the rule checker of the routing design uses it yet. `sc_db::library::unhonoured_rule_warnings` returns one warning for each layer and rule, after the `DB0038` warnings of the layer. The message names the layer and the rule. Severity: warning.",
+    },
+    CodeInfo {
+        code: DB0043,
+        summary: "an instance name is empty or has an empty level",
+        explanation: "Flatten reached an instance whose name is empty, or, in a design that was flattened before, whose name has an empty level (`a//b`, `a/`, `/a`), so the name is not a path of instance names. The message names the instance and its module. The call had no effect. Rename the instance in the netlist. Severity: error.",
     },
     CodeInfo {
         code: DB0042,
@@ -1050,6 +1062,7 @@ mod tests {
                 module: "m".into(),
             },
             DbError::AmbiguousName("n".into()),
+            DbError::EmptyInstanceName("n".into()),
             DbError::NoHierRecord,
             DbError::ScopeNetUnnamed {
                 cell: "c".into(),

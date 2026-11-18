@@ -259,6 +259,18 @@ fn reads_as_path(paths: &HashSet<String>, name: &str) -> bool {
     hier_name::scopes(name).any(|(prefix, _)| paths.contains(prefix))
 }
 
+/// True when the pieces, joined, are `full`. No text is built.
+fn parts_eq(parts: &[&str], full: &str) -> bool {
+    let mut rest = full;
+    for part in parts {
+        match rest.strip_prefix(part) {
+            Some(r) => rest = r,
+            None => return false,
+        }
+    }
+    rest.is_empty()
+}
+
 /// True when `name` is refused as a segment because it contains the separator.
 fn has_separator(name: &str) -> bool {
     matches!(hier_name::seg(name), Err(SegError::Separator { .. }))
@@ -406,17 +418,19 @@ pub fn flatten(txn: &mut Txn) -> Result<Flattened, DbError> {
                         return Err(ambiguous_instance(&mod_name(m), name, "the top module"));
                     }
                     // The name of an instance that an earlier flatten kept is itself a path.
-                    let path = HierPath::parse(Form::Flat, name)
-                        .map_err(|_| ambiguous_instance(&mod_name(m), name, "the top module"))?;
+                    let path = kept_path(&mod_name(m), name)?;
                     (path, p.depth + 1, *row, local.clone(), *b, *sq)
                 } else {
-                    let seg = hier_name::seg(name).map_err(|_| {
-                        let scope = if p.path.is_root() {
-                            "the top module".to_owned()
-                        } else {
-                            format!("`{}`", p.path.as_flat())
-                        };
-                        ambiguous_instance(&mod_name(m), name, &scope)
+                    let seg = hier_name::seg(name).map_err(|e| match e {
+                        SegError::Empty => empty_instance(&mod_name(m), name),
+                        SegError::Separator { .. } => {
+                            let scope = if p.path.is_root() {
+                                "the top module".to_owned()
+                            } else {
+                                format!("`{}`", p.path.as_flat())
+                            };
+                            ambiguous_instance(&mod_name(m), name, &scope)
+                        }
                     })?;
                     let row = if reflat {
                         old_insts + parent - 1
@@ -635,7 +649,9 @@ pub fn flatten(txn: &mut Txn) -> Result<Flattened, DbError> {
             let bit = d.nets.bit_of(n0);
             if !seen_nets.insert(name_hash(&sc0.path, local, bit)) {
                 let full = sc0.path.object(local);
-                let same = |p: &HierPath, l: &str, b: Option<i32>| b == bit && p.object(l) == full;
+                let same = |p: &HierPath, l: &str, b: Option<i32>| {
+                    b == bit && parts_eq(&p.object_parts(l), &full)
+                };
                 let twice = top_nets.iter().any(|&n| {
                     same(
                         &top_path,
@@ -673,7 +689,7 @@ pub fn flatten(txn: &mut Txn) -> Result<Flattened, DbError> {
             }
             if !seen_cells.insert(name_hash(&sc.path, local, None)) {
                 let full = sc.path.object(local);
-                let same = |p: &HierPath, l: &str| p.object(l) == full;
+                let same = |p: &HierPath, l: &str| parts_eq(&p.object_parts(l), &full);
                 let twice = insts_of(top).iter().any(|&j| {
                     expands(&mut is_kept, j).is_none()
                         && same(&top_path, d.name(*d.insts.name.get(j.raw())))
@@ -987,6 +1003,21 @@ pub fn flatten(txn: &mut Txn) -> Result<Flattened, DbError> {
     txn.delete_modules(&doomed)?;
     txn.set_extension(Arc::new(rec))?;
     Ok(out)
+}
+
+/// The path of an instance that an earlier flatten kept: its name is the flat path.
+fn kept_path(module: &str, name: &str) -> Result<HierPath, DbError> {
+    HierPath::parse(Form::Flat, name)
+        .ok()
+        .filter(|p| !p.is_root())
+        .ok_or_else(|| empty_instance(module, name))
+}
+
+/// The error for an instance name that is empty or has an empty level.
+fn empty_instance(module: &str, name: &str) -> DbError {
+    DbError::EmptyInstanceName(format!(
+        "instance `{name}` of module `{module}` has an empty name or an empty level in its name"
+    ))
 }
 
 /// The error for an instance name with a `/`.
@@ -3126,6 +3157,48 @@ mod tests {
         assert_eq!(HierRecord::scope_of(&index, "a.b/x"), (2, "x"));
         assert_eq!(HierRecord::scope_of(&index, "a.b/c/x"), (3, "x"));
         assert_eq!(HierRecord::scope_of(&index, "a/x"), (0, "a/x"));
+    }
+
+    #[test]
+    fn parts_eq_compares_the_joined_pieces() {
+        assert!(parts_eq(&["a", "/", "b"], "a/b"));
+        assert!(!parts_eq(&["a", "/", "b"], "a/bc"));
+        assert!(!parts_eq(&["a", "/", "bc"], "a/b"));
+        assert!(parts_eq(&["", "", "x"], "x"));
+    }
+
+    #[test]
+    fn an_empty_instance_name_or_level_has_its_own_code() {
+        let mut db = build();
+        let mut t = db.begin();
+        let top = t.design().top.unwrap();
+        let leaf = {
+            let d = t.design().clone();
+            (0..d.modules.len())
+                .find(|&m| d.name(*d.modules.name.get(m)) == "leaf")
+                .map(ModuleId::new)
+                .unwrap()
+        };
+        t.add_inst("", top, MasterRef::Module(leaf)).unwrap();
+        let _ = t.commit("empty");
+        let dg = Diagnostic::from(flatten_db(&mut db).unwrap_err());
+        assert_eq!(dg.code().as_str(), "DB0043");
+        assert_eq!(
+            dg.message.as_str(),
+            "instance `` of module `leaf` has an empty name or an empty level in its name"
+        );
+        // The name of a kept instance that is expanded in a second flatten is a path.
+        for name in ["", "a//b", "a/", "/a"] {
+            let dg = Diagnostic::from(kept_path("leaf", name).unwrap_err());
+            assert_eq!(dg.code().as_str(), "DB0043", "{name}");
+            assert_eq!(
+                dg.message.as_str(),
+                format!(
+                    "instance `{name}` of module `leaf` has an empty name or an empty level in its name"
+                )
+            );
+        }
+        assert_eq!(kept_path("leaf", "g[0].u/v").unwrap().as_flat(), "g[0].u/v");
     }
 
     #[test]

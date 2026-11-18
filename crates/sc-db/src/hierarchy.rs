@@ -595,7 +595,8 @@ impl HierRecord {
     }
 
     /// An index from the flat text of the instance path to the instance row, for
-    /// [`HierRecord::scope_of`]. The top has no entry.
+    /// [`HierRecord::scope_of`]. The top has no entry. The keys are `HierPath::as_flat` text, so
+    /// a `&str` is looked up without allocating.
     #[must_use]
     pub fn path_index(&self) -> HashMap<String, u32> {
         let t = &*self.tree;

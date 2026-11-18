@@ -264,6 +264,10 @@ pub fn module_prefixes_with_storage<E>(
                     Some(s) => s.count += 1,
                 }
             } else {
+                // The text is the flat name of the scope, for readers of a design that may not be
+                // flattened yet. A name with a `/` is not checked here: it reads as a deeper
+                // prefix, which is the flat name the objects of the scope would have, and
+                // `flatten` refuses such a name (`DB0024`) before it records a hierarchy.
                 prefix[sub.index()] = Some(
                     storage
                         .text(
