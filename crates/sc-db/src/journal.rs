@@ -270,6 +270,8 @@ pub enum Op {
         insts: Box<Vec<InstId>>,
         /// The live nets the call deleted, in ascending order.
         nets: Box<Vec<NetId>>,
+        /// The live ports the call deleted, in ascending order.
+        ports: Box<Vec<PortId>>,
     },
     /// `delete_blockage`.
     DeleteBlockage {
@@ -719,10 +721,13 @@ impl Group {
                     d.dp_regions.extend([*into, *from]);
                     d.insts.extend(insts);
                 }
-                Op::DeleteModules { insts, nets, .. } => {
+                Op::DeleteModules {
+                    insts, nets, ports, ..
+                } => {
                     d.insts.extend(insts.iter());
                     d.nets.extend(nets.iter());
                     d.port_nets.extend(nets.iter());
+                    d.ports.extend(ports.iter());
                 }
                 Op::AddInst { id, .. } => d.insts.push(*id),
                 Op::AddNet { id, .. } => d.nets.push(*id),
@@ -1053,6 +1058,15 @@ pub(crate) mod invalidation_tests {
                 d!(topology: true, names: true),
             ),
             (Op::DeleteBus { bus }, d!(topology: true, names: true)),
+            (
+                Op::DeleteModules {
+                    modules: Box::new(vec![m]),
+                    insts: Box::new(vec![i]),
+                    nets: Box::new(vec![n]),
+                    ports: Box::new(vec![port]),
+                },
+                d!(insts: vec![i], nets: vec![n], port_nets: vec![n], ports: vec![port]),
+            ),
             (
                 Op::DeleteNets { nets: vec![n] },
                 d!(topology: true, names: true, nets: vec![n], port_nets: vec![n]),

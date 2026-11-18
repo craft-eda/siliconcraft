@@ -827,6 +827,7 @@ impl<'a> Txn<'a> {
                 nets.push(NetId::new(i));
             }
         }
+        let mut ports = Vec::new();
         for i in 0..self.design.ports.len() {
             if *self.design.ports.alive.get(i) && is_gone(*self.design.ports.module.get(i)) {
                 let id = PortId::new(i);
@@ -834,6 +835,7 @@ impl<'a> Txn<'a> {
                     self.design.io_pins.kill(pin);
                 }
                 self.design.ports.kill(id);
+                ports.push(id);
             }
         }
         for i in 0..self.design.buses.len() {
@@ -851,6 +853,7 @@ impl<'a> Txn<'a> {
             modules: Box::new(gone),
             insts: Box::new(insts),
             nets: Box::new(nets),
+            ports: Box::new(ports),
         });
         Ok(())
     }

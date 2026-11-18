@@ -155,7 +155,8 @@ pub const REMAP_NO_GAIN: Code = Code::note("OPT0080");
 pub const REMAP_MET: Code = Code::note("OPT0081");
 /// The round limit ended remap rounds that still improved the worst slack.
 pub const REMAP_ROUND_LIMIT: Code = Code::note("OPT0082");
-/// The area remap made the worst slack worse or saved no area; it is undone.
+/// The area remap left the design worse (unmet and slower, or no longer met) or saved no area;
+/// it is undone.
 pub const REMAP_AREA_UNDONE: Code = Code::note("OPT0083");
 /// A remap round or the area remap could not be taken back.
 pub const REMAP_UNDO_FAILED: Code = Code::error("OPT0084");
@@ -163,6 +164,8 @@ pub const REMAP_UNDO_FAILED: Code = Code::error("OPT0084");
 pub const REMAP_NO_GATE: Code = Code::note("OPT0085");
 /// The design has no worst setup slack; nothing is remapped.
 pub const REMAP_NO_SLACK: Code = Code::note("OPT0086");
+/// A pass of the area recovery could not be taken back.
+pub const REMAP_RECOVER_UNDO_FAILED: Code = Code::error("OPT0087");
 
 /// A buffer was left out: the timer has no buffer arc for it.
 pub const SKIP_BUFFER_TIMING: Code = Code::note("OPT0029");
@@ -512,7 +515,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: REMAP_AREA_UNDONE,
         summary: "the area remap of opt.remap_timing is undone",
-        explanation: "The area remap that follows the rounds of `opt.remap_timing` made the worst setup slack worse, or saved no cell area. It is taken back; the cells of the kept rounds stay. The message gives the slack and the area before and after. Severity: note.",
+        explanation: "The area remap that follows the rounds of `opt.remap_timing` is kept when the worst setup slack is not worse than before or is still met, and the cell area is smaller. It was not kept: the worst slack ended below both, or no cell area was saved. It is taken back; the cells of the kept rounds stay. The message gives the slack and the area before and after. Severity: note.",
     },
     CodeInfo {
         code: REMAP_UNDO_FAILED,
@@ -522,12 +525,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: REMAP_NO_GATE,
         summary: "a remap round made no edit",
-        explanation: "A round of `opt.remap_timing` made no edit: no gate was in the scope, every region was constant or unchanged (its cover is its cells, or it touches a constant net), and no cell needed another size. The rounds end. The message gives the counts. Severity: note.",
+        explanation: "A round of `opt.remap_timing` made no edit: no gate was in the scope, every region was constant or unchanged (its cover is its cells, or it touches a constant net), or no cell needed another size. The rounds end. The message gives the counts. Severity: note.",
     },
     CodeInfo {
         code: REMAP_NO_SLACK,
         summary: "no worst setup slack for the remap",
         explanation: "The design has no setup endpoint with a constrained path under the step model of `opt.remap_timing`, so there is no worst slack to improve. Nothing is remapped and the output says `no_slack`. Severity: note.",
+    },
+    CodeInfo {
+        code: REMAP_RECOVER_UNDO_FAILED,
+        summary: "a pass of the area recovery could not be taken back",
+        explanation: "A pass of the area recovery of `opt.remap_timing` made the worst slack, the total negative slack or the number of violating endpoints worse, and the database could not undo its transaction. The command fails and takes back the commits it made. Report it with the design. Severity: error.",
     },
     CodeInfo {
         code: MAX_ROUNDS_MODE,
@@ -611,6 +619,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 78);
+        assert_eq!(CODES.len(), 79);
     }
 }

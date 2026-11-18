@@ -128,7 +128,8 @@ fn flat_ids(gates: &[(ModuleId, Vec<GateInst>)]) -> Vec<u32> {
 
 /// The remap of the critical region: the gates `select` picks grown by `halo`; the delay cover
 /// and then the area cover under the required times, with groups (the cover chooses per node
-/// between a cell with two outputs and single-output cells). The caller sizes what the round touched.
+/// between a cell with two outputs and single-output cells). The caller sizes what the round
+/// touched.
 pub(crate) struct CriticalRemap<'a> {
     pub run: RegionRun<'a>,
     pub select: Selector,
@@ -270,6 +271,34 @@ fn family_of(libs: &LibSet, sizes: &Sizes, cell: LibCellId) -> Vec<(LibCellId, f
     out
 }
 
+/// Whether `to` as the drive of `inst` keeps the gain of its output nets (the load over the input
+/// capacitance of `to`) at or below `target`: the bound of the area recovery, since a net above
+/// the target is an ideal tree with no area in the step model and the saving would be false.
+///
+/// # Errors
+/// The error of the port load.
+pub(crate) fn gain_within(
+    d: &Design,
+    view: &RoundView<'_>,
+    inst: InstId,
+    to: LibCellId,
+    target: f64,
+) -> Result<bool, Diagnostic> {
+    let Some(libs) = d.libs.as_deref() else {
+        return Ok(false);
+    };
+    let cin = gain_cin(libs, to);
+    if cin <= 0.0 {
+        return Ok(false);
+    }
+    for n in output_nets(d, libs, inst) {
+        if net_load(d, libs, view, n)? / cin > target {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// The nets and loads a round's sizing reads: the pins on each net after the splices and the
 /// load of the ports on a net.
 pub(crate) struct RoundView<'a> {
@@ -371,8 +400,11 @@ pub(crate) fn drivers_of(
 }
 
 /// The level of each created cell: one more than the deepest created cell that drives one of
-/// its inputs (Kahn's algorithm over the created set; a cell on a cycle, which a netlist the
-/// regions were read from cannot have, keeps level 0). Work: the pins of the created cells.
+/// its inputs (Kahn's algorithm over the created set). The regions are read from a netlist
+/// without a combinational loop, so every cell is released. A cell on a cycle, which a damaged
+/// netlist could have, is never released: it keeps the level that its released inputs gave
+/// (0 without one), and the cells behind it keep theirs. The result is an order, never a loop.
+/// Work: the pins of the created cells.
 fn levels(d: &Design, libs: &LibSet, created: &[InstId]) -> BTreeMap<u32, u32> {
     let created: Vec<InstId> = created
         .iter()
@@ -470,7 +502,8 @@ pub(crate) struct Sized {
 /// when it is larger than the cell it has: those cells only grow. The load of a net is
 /// the input capacitance of its live pins as the masters are now, plus the load of its ports,
 /// so a pick changes the load its drivers see. The created cells go in reverse topological
-/// order of the cover (deepest first), then the other cells in instance order, each once. Returns the number
+/// order of the cover (deepest first), then the other cells in instance order, each once.
+/// Returns the number
 /// of cells whose master changed and the area they changed by.
 ///
 /// Serial and edit-sized: the cells of one round, the pins on their nets; deterministic.
@@ -633,9 +666,8 @@ pub(crate) mod tests {
             port_load: &|_| Ok(0.0),
         };
         let mut t = db.begin();
-        let n = size_by_gain(&mut t, &rv, &sizes, &[u1, u2], &[], 4.0)
-            .unwrap()
-            .resized;
+        let out = size_by_gain(&mut t, &rv, &sizes, &[u1, u2], &[], 4.0).unwrap();
+        let n = out.resized;
         let master = |t: &Txn<'_>, i: InstId| match *t.design().insts.master.get(i.raw()) {
             MasterRef::LibCell(c) => c,
             MasterRef::Module(_) => unreachable!(),
@@ -668,6 +700,11 @@ pub(crate) mod tests {
         let moved = u32::from(want2 != libs.cell("sky130_fd_sc_hd__inv_1").unwrap())
             + u32::from(want1 != libs.cell("sky130_fd_sc_hd__nand2_1").unwrap());
         assert_eq!(n, moved);
+        // The cells are created ones: the area they changed by is theirs, counted once.
+        assert!(n > 0);
+        assert!(out.created_area_delta_um2 > 0.0);
+        assert_eq!(out.area_delta_um2, out.created_area_delta_um2);
+        assert_eq!(out.changed.len(), usize::try_from(n).unwrap());
         assert!(
             want2 != libs.cell("sky130_fd_sc_hd__inv_1").unwrap(),
             "the load needs a larger inverter"
@@ -716,6 +753,37 @@ pub(crate) mod tests {
         for (k, c) in cells.iter().enumerate() {
             assert_eq!(level[&c.raw()], u32::try_from(k).unwrap(), "cell {k}");
         }
+    }
+
+    #[test]
+    fn the_gain_bound_of_the_recovery_is_the_load_over_the_input_capacitance() {
+        let libs = sky130();
+        let cell = |n: &str| libs.cell(&format!("sky130_fd_sc_hd__{n}")).unwrap();
+        let (db, u1, u2) = chain(0);
+        let snap = db.snapshot();
+        let view = NetView::new(&snap.design);
+        let cin = |n: &str| gain_cin(libs, cell(n));
+        // `u1` (a nand) drives a net with a load of 100 fF and `u2` (an inverter) one too.
+        let heavy = RoundView {
+            nets: &view,
+            port_load: &|_| Ok(100.0),
+        };
+        let light = RoundView {
+            nets: &view,
+            port_load: &|_| Ok(0.5),
+        };
+        let d = &snap.design;
+        // A `nand2_4` on 100 fF is above the gain bound of 4: the recovery may not go to it.
+        assert!(100.0 / cin("nand2_4") > 4.0);
+        assert!(!gain_within(d, &heavy, u1, cell("nand2_4"), 4.0).unwrap());
+        // The bound is the target: the load over the input capacitance, the load of the pins on
+        // the net (`u2`'s input) included.
+        let gain4 = (100.0 + cin("inv_1")) / cin("nand2_4");
+        assert!(gain_within(d, &heavy, u1, cell("nand2_4"), gain4 + 1e-9).unwrap());
+        assert!(!gain_within(d, &heavy, u1, cell("nand2_4"), gain4 - 1e-9).unwrap());
+        assert!(!gain_within(d, &heavy, u2, cell("inv_4"), 4.0).unwrap());
+        // A small load is within the target for the smallest drive.
+        assert!(gain_within(d, &light, u2, cell("inv_1"), 4.0).unwrap());
     }
 
     #[test]

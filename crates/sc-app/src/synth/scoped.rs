@@ -217,18 +217,67 @@ impl<'a> Names<'a> {
     }
 }
 
+/// Takes the gates of `ids` (ascending) out of `list` (ascending by instance) and returns them:
+/// the list is cut at the first of them and the rest is put back in one pass. Work: the part of
+/// the list from the first gate on, and `ids`; no scan of the part before it.
+fn take_out(list: &mut Vec<GateInst>, ids: &[u32]) -> Vec<GateInst> {
+    let Some(&first) = ids.first() else {
+        return Vec::new();
+    };
+    let start = list.partition_point(|g| g.inst.raw() < first);
+    let tail = list.split_off(start);
+    let mut gone = Vec::new();
+    let mut at = 0;
+    for g in tail {
+        while at < ids.len() && ids[at] < g.inst.raw() {
+            at += 1;
+        }
+        if at < ids.len() && ids[at] == g.inst.raw() {
+            gone.push(g);
+        } else {
+            list.push(g);
+        }
+    }
+    gone
+}
+
+/// Merges `items` into `list` (ascending by instance) in one pass over the tail of the list from
+/// the first of them. Work: that tail and `items`.
+fn put_in(list: &mut Vec<GateInst>, mut items: Vec<GateInst>) {
+    items.sort_by_key(|g| g.inst.raw());
+    let Some(first) = items.first().map(|g| g.inst.raw()) else {
+        return;
+    };
+    let start = list.partition_point(|g| g.inst.raw() < first);
+    let tail = list.split_off(start);
+    let mut a = tail.into_iter().peekable();
+    let mut b = items.into_iter().peekable();
+    loop {
+        let take_a = match (a.peek(), b.peek()) {
+            (Some(x), Some(y)) => x.inst.raw() <= y.inst.raw(),
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => break,
+        };
+        if let Some(g) = if take_a { a.next() } else { b.next() } {
+            list.push(g);
+        }
+    }
+}
+
 /// What carries across rounds of a loop: the gates of each module, the net view and the next
 /// names. A round patches each from the instances it created and deleted; the patch of a round
 /// is a layer over the state before it ([`RoundState::undo_round`] takes it off, and
 /// [`RoundState::keep_round`] drops what is needed to take it off), so a loop never reads the
 /// design again.
 ///
-/// Work and memory: a round patches the sorted gate lists in place: the deleted instances are
-/// found by binary search and taken out in one pass over the tail of the list from the first of
-/// them (a move of elements, no clone), the created ones (the highest IDs, found by binary
-/// search too) are put in. The one undo record holds the deleted gates, the created IDs and the
-/// counters of the modules the round named cells in: the edit of the round, never the design,
-/// and it is cleared when the round is kept. The net view takes one layer of the touched nets;
+/// Work and memory: a round patches the sorted gate lists in place: the first changed gate of
+/// each touched module is found by binary search, and the deleted gates are taken out and the
+/// created ones merged in with one pass over the tail of that list from there (`take_out`,
+/// `put_in`), so a round costs its edit and the tail of the lists it touches, never the other
+/// modules. The one undo record holds the deleted gates, the created IDs and the counters of the
+/// modules the round named cells in: the edit of the round, never the design, and it is cleared
+/// when the round is kept; taking the round off is the same two passes. The net view takes one layer of the touched nets;
 /// the names are one counter per module.
 pub(crate) struct RoundState {
     gates: Gates,
@@ -279,18 +328,24 @@ impl RoundState {
         let Some(u) = self.undo.take() else {
             return;
         };
+        // The gates the round made go out and the ones it deleted come back, one pass over the
+        // tail of each touched list from its first changed gate.
+        let mut made: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         for &(m, i) in &u.created {
-            if let Some(g) = self.list(m)
-                && let Ok(k) = g.binary_search_by_key(&i.raw(), |x| x.inst.raw())
-            {
-                g.remove(k);
+            made.entry(m.raw()).or_default().push(i.raw());
+        }
+        for (m, mut ids) in made {
+            ids.sort_unstable();
+            if let Some(list) = self.list(ModuleId::new(m)) {
+                take_out(list, &ids);
             }
         }
+        let mut back: BTreeMap<u32, Vec<GateInst>> = BTreeMap::new();
         for (m, g) in u.removed {
-            let list = self.list_or_new(m);
-            if let Err(k) = list.binary_search_by_key(&g.inst.raw(), |x| x.inst.raw()) {
-                list.insert(k, g);
-            }
+            back.entry(m.raw()).or_default().push(g);
+        }
+        for (m, gates) in back {
+            put_in(self.list_or_new(ModuleId::new(m)), gates);
         }
         self.gates.retain(|(_, g)| !g.is_empty());
         for (m, n) in u.names {
@@ -354,29 +409,18 @@ impl RoundState {
             let Some(list) = self.list(ModuleId::new(m)) else {
                 continue;
             };
-            // One pass from the first deleted gate on: the kept ones move down.
-            let Some(first) = ids
-                .iter()
-                .filter_map(|&i| list.binary_search_by_key(&i, |x| x.inst.raw()).ok())
-                .min()
-            else {
-                continue;
-            };
-            let tail: Vec<GateInst> = list.drain(first..).collect();
-            for g in tail {
-                if ids.binary_search(&g.inst.raw()).is_ok() {
-                    removed.push((ModuleId::new(m), g));
-                } else {
-                    list.push(g);
-                }
-            }
+            removed.extend(
+                take_out(list, &ids)
+                    .into_iter()
+                    .map(|g| (ModuleId::new(m), g)),
+            );
         }
+        let mut by_module: BTreeMap<u32, Vec<GateInst>> = BTreeMap::new();
         for (m, g) in made {
-            let list = self.list_or_new(m);
-            let k = list
-                .binary_search_by_key(&g.inst.raw(), |x| x.inst.raw())
-                .unwrap_or_else(|k| k);
-            list.insert(k, g);
+            by_module.entry(m.raw()).or_default().push(g);
+        }
+        for (m, gates) in by_module {
+            put_in(self.list_or_new(ModuleId::new(m)), gates);
         }
         self.gates.retain(|(_, g)| !g.is_empty());
         let mut touched: BTreeSet<NetId> = BTreeSet::new();
@@ -887,6 +931,33 @@ mod tests {
         st.undo_round();
         assert_eq!(st.gates, first);
         assert_eq!(st.names, sc_synth::next_names(&before));
+    }
+
+    fn gate(i: u32) -> sc_synth::net_region::GateInst {
+        sc_synth::net_region::GateInst {
+            inst: sc_core::id::InstId::new(i),
+            outputs: Vec::new(),
+        }
+    }
+
+    fn ids(list: &[sc_synth::net_region::GateInst]) -> Vec<u32> {
+        list.iter().map(|g| g.inst.raw()).collect()
+    }
+
+    #[test]
+    fn gates_are_taken_out_and_merged_in_with_the_list_in_order() {
+        let mut list: Vec<_> = [2, 3, 5, 8, 9, 13, 21].into_iter().map(gate).collect();
+        // The ones before the first id are not touched; the ones that are not in the list are
+        // not returned.
+        let gone = super::take_out(&mut list, &[3, 4, 9, 21, 30]);
+        assert_eq!(ids(&gone), [3, 9, 21]);
+        assert_eq!(ids(&list), [2, 5, 8, 13]);
+        assert_eq!(super::take_out(&mut list, &[]).len(), 0);
+        // They come back in place, in any order, among the new ones past the end.
+        super::put_in(&mut list, [21, 3, 40, 9, 1].into_iter().map(gate).collect());
+        assert_eq!(ids(&list), [1, 2, 3, 5, 8, 9, 13, 21, 40]);
+        super::put_in(&mut list, Vec::new());
+        assert_eq!(ids(&list), [1, 2, 3, 5, 8, 9, 13, 21, 40]);
     }
 
     #[test]

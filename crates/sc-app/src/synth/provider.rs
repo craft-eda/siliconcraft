@@ -471,6 +471,8 @@ pub struct StepFigures {
     pub wns_ps: Option<f64>,
     /// The total negative slack in ps.
     pub tns_ps: f64,
+    /// The endpoints with a negative setup slack, summed over the scenarios.
+    pub violators: u64,
 }
 
 /// The trial placement of a provider with a placed wire model, and what a rebuild needs.
@@ -1006,16 +1008,18 @@ impl NetlistTiming {
     /// # Errors
     /// The errors of the timer other than those that make a move unjudgeable; `KRN0002` and
     /// `KRN0003` from the job.
+    ///
+    /// Serial: `Timer::evaluate` takes `&mut Timer` (it writes the cone into the timer and
+    /// puts it back), so one timer judges one move at a time, and the budget makes the answer of
+    /// a move depend on the moves accepted before it.
     pub fn downsize_fits(
         &mut self,
-        db: &Db,
+        place: &dyn sc_db::PlacementView,
         inst: InstId,
         to: sc_core::id::LibCellId,
         budget: &mut SlackBudget,
         job: &Job,
     ) -> Result<bool, Diagnostic> {
-        let snap = db.snapshot();
-        let place = sc_db::DesignPlacement::of(db.id(), &snap);
         let mv = sc_timing::Move::Resize { inst, to };
         let mut added: Vec<((u16, u32), [f64; 2])> = Vec::new();
         for sc in self.each_scenario() {
@@ -1023,7 +1027,7 @@ impl NetlistTiming {
                 &mv,
                 sc,
                 CONE_LIMIT,
-                &place,
+                place,
                 &mut sc_timing::Estimator::new(),
                 job,
             ) {
@@ -1069,6 +1073,7 @@ impl NetlistTiming {
             tns_fixed: 0,
             wns_ps: None,
             tns_ps: 0.0,
+            violators: 0,
         };
         for sc in self.each_scenario() {
             let guard = self.timer.timing_ready(sc)?;
@@ -1085,6 +1090,7 @@ impl NetlistTiming {
             };
             out.tns_fixed = out.tns_fixed.saturating_add(tns_fixed);
             out.tns_ps += tns_ps;
+            out.violators += tr.violating_endpoints(El::Late).len() as u64;
         }
         Ok(out)
     }

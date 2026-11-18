@@ -1030,3 +1030,47 @@ fn the_port_rows_of_a_patch_equal_a_fresh_table() {
     assert_eq!(rows(&tables, b), [p.raw()]);
     assert_eq!(rows(&tables, c), [r.raw()]);
 }
+
+/// Deleting modules (not a bulk edit) deletes their nets and ports; undoing it brings them back.
+/// The patch of the tables after each is the fresh table: the ports of the deleted modules are
+/// in `Dirty::ports`.
+#[test]
+fn the_port_rows_follow_a_delete_of_modules_and_its_undo() {
+    let mut db = Db::new();
+    let mut t = db.begin();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    let other = t.add_module("other");
+    let a = t.add_net("a", top).unwrap();
+    let b = t.add_net("b", other).unwrap();
+    let p = t.add_port(top, "p", None, PortDir::Input).unwrap();
+    t.connect_port(p, Some(a)).unwrap();
+    let q = t.add_port(other, "q", None, PortDir::Output).unwrap();
+    t.connect_port(q, Some(b)).unwrap();
+    let _ = t.commit("design");
+    let s0 = db.snapshot();
+    let mut tables = Tables::new(&s0);
+    let rows = |t: &Tables, n: NetId| t.net_ports.get(n.raw()).collect::<Vec<u32>>();
+    assert_eq!(rows(&tables, b), [q.raw()]);
+    let mut t = db.begin();
+    t.delete_modules(&[other]).unwrap();
+    let _ = t.commit("delete");
+    let s1 = db.snapshot();
+    let dirty = db.changes_since(s0.epoch).unwrap();
+    assert_eq!(dirty.ports, [q]);
+    assert!(tables.patch(&s1.design, &dirty));
+    assert_eq!(rows(&tables, b), Vec::<u32>::new());
+    assert_eq!(rows(&tables, a), rows(&Tables::new(&s1), a));
+    // The undo restores the module, its net and its port: the row of `b` has `q` again.
+    db.undo().unwrap();
+    db.discard_redo();
+    let s2 = db.snapshot();
+    let dirty = db.changes_since(s1.epoch).unwrap();
+    assert_eq!(dirty.ports, [q]);
+    assert!(tables.patch(&s2.design, &dirty));
+    let fresh = Tables::new(&s2);
+    for n in [a, b] {
+        assert_eq!(rows(&tables, n), rows(&fresh, n), "net {}", n.raw());
+    }
+    assert_eq!(rows(&tables, b), [q.raw()]);
+}

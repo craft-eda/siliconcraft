@@ -442,15 +442,11 @@ fn a_sized_region_is_not_spliced_again_and_keeps_its_instances() {
     assert_eq!(one["kept_rounds"], 1, "{one}");
     assert_ne!(master, "sky130_fd_sc_hd__nand2_1", "{one}");
     let (many, insts_many, _) = run(8);
-    // The later rounds find the cells they would make already there: no round splices (the
-    // sizing may still grow the cell again, and a round that does not gain is undone), so
-    // every instance is the one of the first round.
-    for r in many["rounds"].as_array().unwrap() {
-        assert_eq!(r["replaced"], 0, "{many}");
-        assert_eq!(r["created"], 0, "{many}");
-        assert_eq!(r["unchanged"], 1, "{many}");
-    }
-    assert!(many["rounds"].as_array().unwrap().len() >= 2, "{many}");
+    // The second round finds the cells it would make already there: no splice, nothing to
+    // size, and the rounds end with `OPT0085` instead of making and undoing a copy.
+    assert_eq!(many["stop"], "no_gate", "{many}");
+    assert_eq!(many["rounds"].as_array().unwrap().len(), 1, "{many}");
+    assert_eq!(many["undone_rounds"], 0, "{many}");
     assert_eq!(insts_many, insts_one);
 }
 
@@ -573,7 +569,7 @@ fn an_area_remap_that_spends_slack_of_a_met_design_is_kept() {
 /// `g1 = nand2_1(a, c)` drives `g0` and 12 sinks `r<k>` (outputs `z<k>`, plenty of slack);
 /// `g0 = nand2_1(n1, b)` drives 12 sinks `s<k>` (outputs `y<k>`); `b` arrives at 900 ps, so the
 /// path through `g0` is critical and the one through `g1` is not.
-fn two_drivers_ctx(period: f64) -> Ctx {
+fn two_drivers_ctx(period: f64, leaf: Option<&str>) -> Ctx {
     let reg = registry();
     let mut c = ctx(&reg, true, None);
     let libs = sky130();
@@ -603,7 +599,16 @@ fn two_drivers_ctx(period: f64) -> Ctx {
         i
     };
     put(&mut t, "g0", "nand2_1", &[("A", n1), ("B", b), ("Y", m)]);
-    put(&mut t, "g1", "nand2_1", &[("A", a), ("B", cc), ("Y", n1)]);
+    // With `leaf`, a gate of that cell outside the region of `g0` (one level of fan-in) drives
+    // `g1`: the driver of a leaf net, which only grows.
+    let a1 = if let Some(cell) = leaf {
+        let n9 = net(&mut t, "n9", None);
+        put(&mut t, "g9", cell, &[("A", a), ("B", cc), ("Y", n9)]);
+        n9
+    } else {
+        a
+    };
+    put(&mut t, "g1", "nand2_1", &[("A", a1), ("B", cc), ("Y", n1)]);
     for k in 0..12 {
         let y = net(&mut t, &format!("y{k}"), Some(sc_db::PortDir::Output));
         put(&mut t, &format!("s{k}"), "inv_4", &[("A", m), ("Y", y)]);
@@ -651,19 +656,20 @@ fn driver_of(c: &Ctx, net: &str) -> String {
 }
 
 #[test]
-fn the_recovery_takes_back_the_size_of_a_cell_that_has_slack() {
-    let mut c = two_drivers_ctx(1000.0);
+fn the_recovery_stops_at_the_gain_bound() {
+    let mut c = two_drivers_ctx(1000.0, None);
     assert!(m1_wns(&c) < 0.0);
     knob(&mut c, "opt.remap_timing.rounds", KnobValue::Int(1));
     let out = remap(&mut c);
     let round = &out["rounds"][0];
     assert_eq!(round["kept"], true, "{out}");
-    // The sizing makes both drivers larger (the gain of `n1` is high), the recovery takes the
-    // one that has slack back down.
+    // The sizing makes both drivers larger (the gain of `n1` and of `m` is high). The driver of
+    // `n1` has slack, and a smaller drive would put the gain of its net above the target, where
+    // the step model makes an ideal tree with no area: the recovery does not take it.
     assert!(round["resized"].as_u64().unwrap() >= 2, "{out}");
-    assert!(round["recovered"].as_u64().unwrap() >= 1, "{out}");
-    assert!(round["recovered_area_um2"].as_f64().unwrap() < 0.0, "{out}");
-    assert_eq!(driver_of(&c, "n1"), "sky130_fd_sc_hd__nand2_1", "{out}");
+    assert_eq!(round["recovered"], 0, "{out}");
+    assert_eq!(round["recovered_area_um2"], 0.0, "{out}");
+    assert_ne!(driver_of(&c, "n1"), "sky130_fd_sc_hd__nand2_1", "{out}");
     assert_ne!(driver_of(&c, "m"), "sky130_fd_sc_hd__nand2_1", "{out}");
     // The figures are the design's: the area of the cells and the worst slack of a fresh timer.
     assert!(
@@ -679,4 +685,20 @@ fn the_recovery_takes_back_the_size_of_a_cell_that_has_slack() {
         wns(&out["end"]["wns_ps"]) > wns(&out["start"]["wns_ps"]),
         "{out}"
     );
+}
+
+#[test]
+fn a_leaf_driver_that_grew_is_not_taken_below_the_master_it_had() {
+    let mut c = two_drivers_ctx(1000.0, Some("nand2_2"));
+    assert!(m1_wns(&c) < 0.0);
+    knob(&mut c, "opt.remap_timing.rounds", KnobValue::Int(1));
+    let out = remap(&mut c);
+    assert_eq!(out["rounds"][0]["kept"], true, "{out}");
+    let area = |n: &str| {
+        let snap = c.db.snapshot();
+        let libs = snap.design.libs.as_deref().unwrap();
+        libs.master(libs.cell(n).unwrap()).area_um2.unwrap()
+    };
+    let g9 = driver_of(&c, "n9");
+    assert!(area(&g9) >= area("sky130_fd_sc_hd__nand2_2"), "{g9}: {out}");
 }

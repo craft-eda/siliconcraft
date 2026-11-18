@@ -311,5 +311,13 @@ fn the_reads_are_the_worst_over_the_scenarios() {
     assert!(w1.unwrap() < w0.unwrap());
     assert_eq!(f.wns_ps.unwrap().to_bits(), w1.unwrap().to_bits());
     assert_eq!(f.tns_ps.to_bits(), (t0 + t1).to_bits());
+    // The violating endpoints are those of both scenarios.
+    let violators = |tm: &mut sc_timing::Timer, s: u16| {
+        let g = tm.timing_ready(Scenario(s)).unwrap();
+        g.ready().violating_endpoints(El::Late).len() as u64
+    };
+    let (v0, v1) = (violators(tm, 0), violators(tm, 1));
+    assert!(v1 > 0);
+    assert_eq!(f.violators, v0 + v1);
     assert!(f.wns_fixed.unwrap() < 0);
 }
