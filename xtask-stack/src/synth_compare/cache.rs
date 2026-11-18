@@ -21,7 +21,7 @@ use super::Side;
 use crate::place_eval::sha256_hex;
 
 /// The version of the entry layout and of the measures that fill it; bump it when either changes.
-pub(crate) const VERSION: u32 = 2;
+pub(crate) const VERSION: u32 = 3;
 /// The folder of the entries under the workspace root.
 pub(crate) const DIR: &str = "out/synth-compare-cache";
 /// An entry above this size is treated as corrupt, and is not read.
@@ -384,8 +384,6 @@ mod tests {
             endpoint: Some("b".into()),
             wall_s: Some(1.0),
             wall_cached: true,
-            map_delay_cpu_s: Some(1.0),
-            map_delay_rss_mib: Some(1),
             opensta_warnings: vec!["w".into()],
             notes: vec!["n".into()],
             failed: vec!["f".into()],
@@ -408,9 +406,9 @@ mod tests {
         assert_eq!(
             (VERSION, keys.join(",")),
             (
-                2,
+                3,
                 "key,netlist,side,side.area_um2,side.cells,side.critical_path_ns,side.endpoint,\
-                 side.failed,side.flops,side.map_delay_cpu_s,side.map_delay_rss_mib,side.map_netlist,side.notes,\
+                 side.failed,side.flops,side.map_netlist,side.notes,\
                  side.opensta_warnings,side.startpoint,side.wall_cached,side.wall_s"
                     .to_owned()
             ),

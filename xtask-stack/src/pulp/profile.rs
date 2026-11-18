@@ -164,9 +164,9 @@ fn build_tracy_sc(root: &Path, alloc: bool) -> Result<PathBuf> {
     Ok(target.join("release/sc"))
 }
 
-/// The steps the profiled flow runs: the full flow without the delay map.
+/// The steps the profiled flow runs: the full flow.
 fn profiled_steps() -> Vec<&'static str> {
-    synth::flow_steps(synth::Buffering::Full, false)
+    synth::steps_of(synth::Buffering::Full)
 }
 
 /// Refuses a `--to` step that the profiled flow does not run.
@@ -210,8 +210,6 @@ pub(crate) fn run(root: &Path, variant: &str, to: &str, cpu_limit: u64, alloc: b
             extra_sets: Vec::new(),
             period_ps: None,
             signoff: false,
-            delay_map: false,
-            map_scope: None,
             profile: Some(Profile {
                 tools: tools.clone(),
                 sc,

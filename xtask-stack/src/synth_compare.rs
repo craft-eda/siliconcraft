@@ -120,13 +120,6 @@ pub(crate) struct Side {
     /// not from this run.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wall_cached: bool,
-    /// CPU seconds of the `map_delay` step of our flow (absent: the step did not run, or the
-    /// reference side).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub map_delay_cpu_s: Option<f64>,
-    /// `ru_maxrss` of the `map_delay` step, MiB.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub map_delay_rss_mib: Option<u64>,
     /// The warnings `OpenSTA` printed on the netlist.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub opensta_warnings: Vec<String>,
@@ -260,15 +253,6 @@ pub(crate) fn synthesis_wall_s(row: &OursRow) -> f64 {
         .sum()
 }
 
-/// CPU seconds and peak resident set (MiB) of the `map_delay` step of a row of the corpus flow;
-/// `None` when the row has no such step.
-pub(crate) fn map_delay_cost(row: &OursRow) -> (Option<f64>, Option<u64>) {
-    row.steps
-        .iter()
-        .find(|s| s.step == "map_delay")
-        .map_or((None, None), |s| (Some(s.cpu_s), Some(s.max_rss_mib)))
-}
-
 /// The options of the corpus flow for our side of design `id`.
 fn ours_options(
     o: &Options,
@@ -296,8 +280,6 @@ fn ours_options(
         extra_sets: o.sets.clone(),
         period_ps,
         signoff: true,
-        delay_map: o.delay_map,
-        map_scope: None,
     })
 }
 
@@ -457,8 +439,6 @@ pub(crate) struct Options {
     pub sets: Vec<String>,
     /// `--fresh`: run the reference again and rewrite its cache entry.
     pub fresh: bool,
-    /// `--delay-map`: our flow runs the `map_delay` step (the second map, for delay) after the copies.
-    pub delay_map: bool,
 }
 
 /// The tools and data every design shares.
@@ -484,12 +464,6 @@ fn period_ns(ps: u64) -> f64 {
     ps as f64 / 1000.0
 }
 
-/// The `map_delay` peak resident set of a side as a number for the tables.
-#[allow(clippy::cast_precision_loss, reason = "MiB are far below 2^52")]
-pub(crate) fn rss(s: &Side) -> Option<f64> {
-    s.map_delay_rss_mib.map(|m| m as f64)
-}
-
 /// Ratios of a design in one line.
 fn fmt_ratio(r: Option<f64>) -> String {
     r.map_or("-".to_owned(), |x| format!("{x:.3}"))
@@ -502,7 +476,7 @@ pub(crate) fn table(rows: &[Row]) -> String {
     let _ = writeln!(
         s,
         "design                  period  area ours   area ref   ratio | path ours  path ref   ratio | \
-         cells ours  cells ref   ratio | wall ours  wall ref   ratio | md cpu s  md rss MiB | ref area before buffering  ref cells before buffering | equiv"
+         cells ours  cells ref   ratio | wall ours  wall ref   ratio | ref area before buffering  ref cells before buffering | equiv"
     );
     let num = |x: Option<f64>, w: usize, d: usize| {
         x.map_or_else(|| format!("{:>w$}", "-"), |v| format!("{v:>w$.d$}"))
@@ -516,7 +490,7 @@ pub(crate) fn table(rows: &[Row]) -> String {
         };
         let _ = writeln!(
             s,
-            "{:<22} {:>6.1}  {} {} {:>7} | {} {} {:>7} | {} {} {:>7} | {} {} {:>7} | {} {} | {:>26} {:>27} | {}",
+            "{:<22} {:>6.1}  {} {} {:>7} | {} {} {:>7} | {} {} {:>7} | {} {} {:>7} | {:>26} {:>27} | {}",
             r.design_id.trim_start_matches("pulp/"),
             period_ns(r.period_ps),
             num(r.ours.area_um2, 10, 0),
@@ -531,8 +505,6 @@ pub(crate) fn table(rows: &[Row]) -> String {
             num(r.ours.wall_s, 9, 1),
             num(r.reference.wall_s, 9, 1),
             fmt_ratio(r.ratios.wall),
-            num(r.ours.map_delay_cpu_s, 8, 1),
-            num(rss(&r.ours), 11, 0),
             num(r.reference.map_netlist.as_ref().map(|m| m.area_um2), 26, 0),
             num(
                 cnt(r.reference.map_netlist.as_ref().map(|m| m.cells)),
@@ -710,11 +682,8 @@ fn ours_side(env: &Env, v: &Variant, period_ps: Option<u64>) -> Result<(Side, Ou
         .context("the corpus flow wrote no row")?;
     let row: OursRow = serde_json::from_str(line).context("the row of the corpus flow")?;
     let netlist = logs.join(&v.id).join(synth::SIGNOFF_DIR).join("netlist.v");
-    let (map_delay_cpu_s, map_delay_rss_mib) = map_delay_cost(&row);
     let mut side = Side {
         wall_s: Some(synthesis_wall_s(&row)),
-        map_delay_cpu_s,
-        map_delay_rss_mib,
         ..Side::default()
     };
     if !netlist.is_file() {
@@ -1132,9 +1101,6 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
     if o.record && !o.sets.is_empty() {
         bail!("--record does not take --set: a recorded run uses the default knobs");
     }
-    if o.record && o.delay_map {
-        bail!("--record does not take --delay-map: a recorded run uses the default flow");
-    }
     if o.record {
         crate::benchmarks::require_recordable(root)?;
     }
@@ -1219,39 +1185,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_map_delay_columns_come_from_a_recorded_row() {
-        let line = include_str!("synth_compare/map_delay-row.jsonl");
-        let r: OursRow = serde_json::from_str(line.lines().next().unwrap()).unwrap();
-        assert_eq!(map_delay_cost(&r), (Some(45.6), Some(1234)));
-        // A flow without the step has no numbers, not zeros.
-        let mut none = r.clone();
-        none.steps.retain(|s| s.step != "map_delay");
-        assert_eq!(map_delay_cost(&none), (None, None));
-        // They reach the tables and the record.
-        let ours = Side {
-            map_delay_cpu_s: Some(45.6),
-            map_delay_rss_mib: Some(1234),
-            ..side(90.0, 8.0, 100, 10.0)
+    fn synth_compare_has_no_delay_map_option() {
+        // The options hold no `delay_map` (this literal would not compile with one), and a row
+        // of the corpus flow that ran no second map reads as before: the record of a side
+        // never holds the columns of that step.
+        let o = Options {
+            designs: Vec::new(),
+            threads: 2,
+            equiv: false,
+            equiv_time: None,
+            cpu_limit_s: 10,
+            record: false,
+            sweep: None,
+            fresh: false,
+            sets: Vec::new(),
         };
-        let mut row = row();
-        row.ours = ours.clone();
-        let t = table(&[row.clone()]);
-        assert!(t.contains("md cpu s"), "{t}");
-        assert!(t.contains("45.6") && t.contains("1234"), "{t}");
-        let json = serde_json::to_string(&row).unwrap();
-        assert!(json.contains("\"map_delay_cpu_s\":45.6"), "{json}");
-        assert!(json.contains("\"map_delay_rss_mib\":1234"), "{json}");
-        let p = sweep::Point {
-            factor: 1.0,
-            period_ps: 13000,
-            ours,
-            reference: side(100.0, 10.0, 200, 5.0),
-        };
-        let st = sweep::table("x", &sweep::summarise(vec![1.0], vec![p], 13000));
-        assert!(
-            st.contains("md rss MiB") && st.contains("45.6") && st.contains("1234"),
-            "{st}"
-        );
+        let f = ours_options(&o, "ibex.minimal", None, None).unwrap();
+        assert!(!f.steps().contains(&"map_delay"));
+        let json = serde_json::to_string(&side(90.0, 8.0, 100, 10.0)).unwrap();
+        assert!(!json.contains("map_delay"), "{json}");
+        let t = table(&[row()]);
+        assert!(!t.contains("md cpu s") && !t.contains("md rss"), "{t}");
     }
 
     #[test]
@@ -1265,7 +1219,6 @@ mod tests {
             record: false,
             sweep: None,
             fresh: false,
-            delay_map: false,
             sets: vec!["synth.dont_use=[\"b\"]".into(), "map.x=1".into()],
         };
         let f = ours_options(&o, "ibex.minimal", Some(9000), None).unwrap();
@@ -1275,24 +1228,6 @@ mod tests {
         let rec = Options { record: true, ..o };
         let e = format!("{:#}", run(Path::new("/nonexistent"), &rec).unwrap_err());
         assert!(e.contains("--record does not take --set"), "{e}");
-    }
-
-    #[test]
-    fn a_record_refuses_delay_map() {
-        let o = Options {
-            designs: Vec::new(),
-            threads: 2,
-            equiv: false,
-            equiv_time: None,
-            cpu_limit_s: 10,
-            record: true,
-            sweep: None,
-            fresh: false,
-            delay_map: true,
-            sets: Vec::new(),
-        };
-        let e = format!("{:#}", run(Path::new("/nonexistent"), &o).unwrap_err());
-        assert!(e.contains("--record does not take --delay-map"), "{e}");
     }
 
     #[test]

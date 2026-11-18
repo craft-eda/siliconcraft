@@ -441,7 +441,7 @@ pub fn run(root: &Path, o: &Opts) -> Result<()> {
     let abc_id = abc_identity(&abc)?;
     println!("yosys-abc: {abc_id}");
     println!(
-        "not implemented: the delay arm (our map_delay against `&nf` in delay mode); this is the area map only"
+        "not implemented: the delay arm (our scoped remap against `&nf` in delay mode); this is the area map only"
     );
     let out_dir = o
         .out
@@ -617,7 +617,7 @@ pub fn run(root: &Path, o: &Opts) -> Result<()> {
             "design": d, "threads": o.threads, "flow_sets": sets,
             "view": "V1: counts at the map output, area map",
             "yosys_abc": abc_id,
-            "not_implemented": "the delay arm (map_delay against &nf in delay mode)",
+            "not_implemented": "the delay arm (the scoped remap against &nf in delay mode)",
             "modules": cuts.len(),
             "instance_counts": weight,
             "cut_outputs": cuts.iter().map(|c| c.aig.outputs.len()).sum::<usize>(),

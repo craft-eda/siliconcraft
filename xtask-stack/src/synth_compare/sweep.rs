@@ -230,7 +230,7 @@ pub(crate) fn table(design: &str, s: &Sweep) -> String {
     };
     let _ = writeln!(
         t,
-        "{design}: period sweep\n  factor  target ns | area ours  path ours  md cpu s  md rss MiB | area ref   path ref"
+        "{design}: period sweep\n  factor  target ns | area ours  path ours | area ref   path ref"
     );
     for p in &s.points {
         #[allow(
@@ -240,12 +240,10 @@ pub(crate) fn table(design: &str, s: &Sweep) -> String {
         let target = p.period_ps as f64 / 1000.0;
         let _ = writeln!(
             t,
-            "  {:>6.2} {target:>9.3} | {} {} {} {} | {} {}",
+            "  {:>6.2} {target:>9.3} | {} {} | {} {}",
             p.factor,
             num(p.ours.area_um2, 9, 0),
             num(p.ours.critical_path_ns, 10, 3),
-            num(p.ours.map_delay_cpu_s, 9, 1),
-            num(super::rss(&p.ours), 11, 0),
             num(p.reference.area_um2, 9, 0),
             num(p.reference.critical_path_ns, 10, 3),
         );

@@ -37,7 +37,7 @@ pub(crate) struct DrcViews {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct BufferingRow {
-    /// `full`, `delay-map` or `off` (the size of the netlist only).
+    /// `full` or `off` (the size of the netlist only); `delay-map` in a stored row.
     pub mode: String,
     pub drc_before: DrcViews,
     pub drc_after: DrcViews,

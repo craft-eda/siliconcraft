@@ -130,10 +130,15 @@ pub(crate) fn equiv_row(text: &str) -> Result<EquivRow> {
 /// What the flow does between the technology map and the check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub(crate) enum Buffering {
-    /// `design.uniquify`, `timing.drc`, `opt.buffer` and `timing.drc` again (the delay map
-    /// only with `delay_map` of the options).
+    /// `design.uniquify`, `timing.drc`, `opt.buffer` and `timing.drc` again.
     Full,
-    /// `design.uniquify` and the delay map without the buffers.
+    /// The mode of the stored rows that ran a second map for delay after `design.uniquify`:
+    /// read from a record, never run.
+    #[value(skip)]
+    #[allow(
+        dead_code,
+        reason = "the mode of stored rows: the tests of the recorded files read it, no command runs it"
+    )]
     DelayMap,
     /// Neither: the flow without buffering, the baseline of the cost.
     Off,
@@ -145,45 +150,12 @@ pub(crate) enum Buffering {
 pub(crate) const DRC_KNOBS: &str =
     "knobs = { \"timing.delay_calc\" = \"correlate\", \"timing.wire\" = \"none\" }\n";
 
-/// The scope of a scoped `map_delay` (`--map-scope`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
-pub(crate) enum MapScope {
-    /// The critical gates and their halo, for delay.
-    Critical,
-    /// The other gates, for area.
-    Noncritical,
-}
-
-impl MapScope {
-    /// The step knobs of the scoped map, selected by the worst slack (`wns_range`).
-    fn knobs(self) -> &'static str {
-        match self {
-            MapScope::Critical => {
-                "knobs = { \"map.objective\" = \"delay\", \"synth.provider.delay\" = \"gain\", \"map.scope\" = \"critical\", \"map.critical\" = \"wns_range\" }\n"
-            }
-            MapScope::Noncritical => {
-                "knobs = { \"synth.provider.delay\" = \"gain\", \"map.scope\" = \"noncritical\", \"map.critical\" = \"wns_range\" }\n"
-            }
-        }
-    }
-}
-
-/// The step knobs of `map_delay`, the second `synth.map`: it maps again for delay over the
-/// uniquified area netlist, with the required times of the provider in `gain` mode (decision
-/// X8 of the page "Mapping with timing"); `map.gain` and `map.relax` keep their defaults. Step
-/// knobs, never a `--set`, which would replace the knob in the area map too.
-pub(crate) const DELAY_MAP_KNOBS: &str =
-    "knobs = { \"map.objective\" = \"delay\", \"synth.provider.delay\" = \"gain\" }\n";
-
 /// The steps after the front steps (`load`, `read`, `elaborate`): path, command, and the least
 /// buffering mode that runs it. `drc_before` and `drc_after` count the violations of the design
 /// rules without wires (`timing.wire = none`) and with the Liberty tables
 /// (`timing.delay_calc = correlate`, [`DRC_KNOBS`]); the count on the trial placement is in the
-/// output of `opt.buffer`. `map_delay` maps again for delay ([`DELAY_MAP_KNOBS`]) over the
-/// area netlist that `uniquify` copied: the timer of its provider refuses a shared module
-/// (`TIM0101`), so it runs only with the copies. It is in no flow unless `delay_map` of the
-/// options (or the mode `delay-map`) asks for it.
-const BACK_STEPS: [(&str, &str, Buffering); 15] = [
+/// output of `opt.buffer`.
+const BACK_STEPS: [(&str, &str, Buffering); 14] = [
     ("lower", "synth.lower", Buffering::Off),
     ("sweep", "synth.remove_unread", Buffering::Off),
     ("inline", "synth.inline", Buffering::Off),
@@ -191,8 +163,7 @@ const BACK_STEPS: [(&str, &str, Buffering); 15] = [
     ("opt", "synth.logic_opt", Buffering::Off),
     ("constraints", "io.read_sdc", Buffering::Off),
     ("map", "synth.map", Buffering::Off),
-    ("uniquify", "design.uniquify", Buffering::DelayMap),
-    ("map_delay", "synth.map", Buffering::DelayMap),
+    ("uniquify", "design.uniquify", Buffering::Full),
     ("ties", "synth.insert_ties", Buffering::Off),
     ("drc_before", "timing.drc", Buffering::Full),
     ("buffer", "opt.buffer", Buffering::Full),
@@ -201,9 +172,9 @@ const BACK_STEPS: [(&str, &str, Buffering); 15] = [
     ("verilog", "io.write_verilog", Buffering::Off),
 ];
 
-/// Every step the flow can have, in order: the full buffering flow with the optional
-/// `map_delay`. A run takes the steps of [`flow_steps`].
-pub(crate) const STEPS: [&str; 18] = [
+/// Every step the flow can have, in order: the full buffering flow. A run takes the steps of
+/// [`steps_of`].
+pub(crate) const STEPS: [&str; 17] = [
     "load",
     "read",
     "elaborate",
@@ -215,7 +186,6 @@ pub(crate) const STEPS: [&str; 18] = [
     "constraints",
     "map",
     "uniquify",
-    "map_delay",
     "ties",
     "drc_before",
     "buffer",
@@ -250,8 +220,8 @@ const OUTPUT_STEPS: [&str; 3] = ["drc_before", "buffer", "drc_after"];
 fn runs_in(mode: Buffering, from: Buffering) -> bool {
     match from {
         Buffering::Off => true,
-        Buffering::DelayMap => mode != Buffering::Off,
         Buffering::Full => mode == Buffering::Full,
+        Buffering::DelayMap => false,
     }
 }
 
@@ -327,23 +297,12 @@ pub(crate) struct Options {
     /// Keep the sign-off files of each variant (`SIGNOFF_DIR`): the trial placement of
     /// `opt.buffer` as DEF, the netlist and the constraint file the flow read.
     pub signoff: bool,
-    /// Run the `map_delay` step (the second `synth.map`, for delay) in a flow that has the
-    /// copies: `--delay-map` of `bench synth-compare`. Without it the flow maps once, for area.
-    /// The mode `--buffering delay-map` runs it as well.
-    pub delay_map: bool,
-    /// Run `map_delay` as a scoped map (`--map-scope`, an experiment: not recorded).
-    pub map_scope: Option<MapScope>,
 }
 
 impl Options {
-    /// True when the flow runs the `map_delay` step.
-    pub(crate) fn runs_delay_map(&self) -> bool {
-        self.delay_map || self.buffering == Buffering::DelayMap || self.map_scope.is_some()
-    }
-
     /// The steps of a variant in order.
     pub(crate) fn steps(&self) -> Vec<&'static str> {
-        let mut v = flow_steps(self.buffering, self.runs_delay_map());
+        let mut v = steps_of(self.buffering);
         if self.equiv.is_some() {
             v.push(EQUIV_STEP);
         }
@@ -371,16 +330,7 @@ fn recorded_mode(mode: Option<&str>) -> Buffering {
     }
 }
 
-/// The steps a flow runs: those of `mode`, with `map_delay` only when `delay_map`.
-pub(crate) fn flow_steps(mode: Buffering, delay_map: bool) -> Vec<&'static str> {
-    let mut v = steps_of(mode);
-    if !delay_map {
-        v.retain(|s| *s != "map_delay");
-    }
-    v
-}
-
-/// The steps of the flow in `mode`, `map_delay` included when the mode has the copies.
+/// The steps of the flow in `mode`.
 pub(crate) fn steps_of(mode: Buffering) -> Vec<&'static str> {
     let back: Vec<&str> = BACK_STEPS
         .iter()
@@ -882,9 +832,8 @@ fn back_steps(
     equiv: Option<EquivStep<'_>>,
     mode: Buffering,
     signoff: bool,
-    delay_map: bool,
 ) -> Result<String> {
-    back_steps_with(&Constraints::one(sdc), equiv, mode, signoff, delay_map)
+    back_steps_with(&Constraints::one(sdc), equiv, mode, signoff)
 }
 
 /// The `[[step]]` texts after the front steps; `cons` are the constraint files of the variant
@@ -895,11 +844,10 @@ fn back_steps_with(
     equiv: Option<EquivStep<'_>>,
     mode: Buffering,
     signoff: bool,
-    delay_map: bool,
 ) -> Result<String> {
     let mut text = String::new();
     for (path, command, from) in BACK_STEPS {
-        if !runs_in(mode, from) || (path == "map_delay" && !delay_map) {
+        if !runs_in(mode, from) {
             continue;
         }
         let params = if path == "sweep_flat" {
@@ -918,9 +866,6 @@ fn back_steps_with(
             // Every design-rule column reads the Liberty tables, as `opt.buffer` does: estimate
             // mode clamps the slew of a driver above the range of its fit.
             text += DRC_KNOBS;
-        }
-        if path == "map_delay" {
-            text += DELAY_MAP_KNOBS;
         }
         text.push('\n');
     }
@@ -1998,19 +1943,7 @@ fn prepare(
     let flow = flow_text_with(
         &job,
         &libs.sclibs,
-        &{
-            let steps = back_steps_with(
-                &cons,
-                equiv,
-                env.o.buffering,
-                env.o.signoff,
-                env.o.runs_delay_map(),
-            )?;
-            match env.o.map_scope {
-                Some(s) => steps.replace(DELAY_MAP_KNOBS, s.knobs()),
-                None => steps,
-            }
-        },
+        &back_steps_with(&cons, equiv, env.o.buffering, env.o.signoff)?,
         libs.black_boxes.as_ref(),
     )?;
     std::fs::write(work.join("flow.toml"), flow)?;
@@ -2377,9 +2310,6 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     }
     if o.record && !o.extra_sets.is_empty() {
         bail!("--record does not take --set: a recorded run uses the default knobs");
-    }
-    if o.record && o.map_scope.is_some() {
-        bail!("--record does not take --map-scope: a recorded run maps once, for area");
     }
     if o.record && o.period_ps.is_some() {
         bail!("--record does not take --period-ps: a recorded run uses the period of the manifest");
@@ -2912,19 +2842,29 @@ mod tests {
                     let steps: Vec<&str> = r.steps.iter().map(|x| x.step.as_str()).collect();
                     // A file from before the buffering steps has the steps without it, and a file from before
                     // `synth.remove_unread` joined the flow has no `sweep`.
-                    let mut expected =
-                        steps_of(recorded_mode(r.buffering.as_ref().map(|c| c.mode.as_str())));
+                    let mode = recorded_mode(r.buffering.as_ref().map(|c| c.mode.as_str()));
+                    let mut expected = steps_of(mode);
                     for step in ["sweep", "inline", "sweep_flat"] {
                         if !steps.contains(&step) {
                             expected.retain(|x| *x != step);
                         }
                     }
-                    if !steps.contains(&"map_delay") {
+                    // A file that ran the second map, for delay, after the copies (the flow no
+                    // longer has the step, the record keeps it).
+                    if steps.contains(&"map_delay") {
+                        if !expected.contains(&"uniquify") {
+                            let at = expected.iter().position(|x| *x == "map").unwrap();
+                            expected.insert(at + 1, "uniquify");
+                        }
+                        let at = expected.iter().position(|x| *x == "uniquify").unwrap();
+                        expected.insert(at + 1, "map_delay");
+                    } else if mode == Buffering::DelayMap {
+                        // A file of the copies without the second map.
+                        let at = expected.iter().position(|x| *x == "map").unwrap();
+                        expected.insert(at + 1, "uniquify");
+                    } else {
                         let at = |k: &str| steps.iter().position(|s| *s == k);
-                        if at("uniquify") < at("ties") && at("uniquify").is_some() {
-                            // A file of the flow that maps once, for area.
-                            expected.retain(|x| *x != "map_delay");
-                        } else {
+                        if !(at("uniquify") < at("ties") && at("uniquify").is_some()) {
                             // A file from before the delay map: the ties before the copies.
                             expected = before_delay_map(&expected);
                         }
@@ -3070,8 +3010,6 @@ mod tests {
             extra_sets: Vec::new(),
             period_ps: None,
             signoff: false,
-            delay_map: false,
-            map_scope: None,
         };
         let areas = BTreeMap::new();
         let env = Env {
@@ -3175,8 +3113,6 @@ mod tests {
             extra_sets: Vec::new(),
             period_ps,
             signoff: false,
-            delay_map: false,
-            map_scope: None,
         };
         let (o, o2) = (mk(None), mk(Some(9000)));
         let areas = BTreeMap::new();
@@ -3273,8 +3209,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             extra_sets: Vec::new(),
             period_ps: None,
             signoff: false,
-            delay_map: false,
-            map_scope: None,
         };
         let areas = BTreeMap::new();
         let env = Env {
@@ -3401,8 +3335,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             extra_sets: vec!["opt.buffer.punch=false".into()],
             period_ps: None,
             signoff: false,
-            delay_map: false,
-            map_scope: None,
         };
         let err = run(tmp.path(), &o).unwrap_err();
         let text = format!("{err:#}");
@@ -3432,8 +3364,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             extra_sets: Vec::new(),
             period_ps: None,
             signoff: true,
-            delay_map: false,
-            map_scope: None,
         };
         let text = format!("{:#}", run(tmp.path(), &o).unwrap_err());
         assert!(
@@ -3492,7 +3422,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
                 "unresolved": [{"pattern": "u/*/SR", "reason": "inside the pad"}],
             })
         );
-        let text = back_steps_with(&cons, None, Buffering::Off, false, true).unwrap();
+        let text = back_steps_with(&cons, None, Buffering::Off, false).unwrap();
         assert!(text.contains("files = [\"/s.tcl\", \"/c.sdc\"]"), "{text}");
         // A timed flow ends with the summary of the timer, before the netlist check.
         assert!(text.contains("path = \"timing_summary\""), "{text}");
@@ -3503,7 +3433,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             Constraints::one(Path::new("/c.sdc")).params(),
             serde_json::json!({"files": ["/c.sdc"]})
         );
-        let plain = back_steps(Path::new("/c.sdc"), None, Buffering::Off, false, true).unwrap();
+        let plain = back_steps(Path::new("/c.sdc"), None, Buffering::Off, false).unwrap();
         assert!(!plain.contains("variables"), "{plain}");
     }
 
@@ -3530,8 +3460,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             extra_sets: Vec::new(),
             period_ps: Some(9000),
             signoff: false,
-            delay_map: false,
-            map_scope: None,
         };
         let text = format!("{:#}", run(tmp.path(), &o).unwrap_err());
         assert!(
@@ -3563,8 +3491,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             extra_sets: vec!["run.threads=2".into()],
             period_ps: None,
             signoff: false,
-            delay_map: false,
-            map_scope: None,
         };
         let text = format!("{:#}", run(tmp.path(), &o).unwrap_err());
         assert!(text.contains("--set run.threads is refused"), "{text}");
@@ -3602,14 +3528,14 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
 
     #[test]
     fn the_flow_removes_the_unread_registers_between_lower_and_opt() {
-        for mode in [Buffering::Off, Buffering::DelayMap, Buffering::Full] {
+        for mode in [Buffering::Off, Buffering::Full] {
             let v = steps_of(mode);
             let at = |k: &str| v.iter().position(|s| *s == k).unwrap();
             assert_eq!(at("sweep"), at("lower") + 1, "{mode:?}");
             assert_eq!(at("inline"), at("sweep") + 1, "{mode:?}");
             assert_eq!(at("sweep_flat"), at("inline") + 1, "{mode:?}");
             assert_eq!(at("opt"), at("sweep_flat") + 1, "{mode:?}");
-            let text = back_steps(Path::new("/c.sdc"), None, mode, false, true).unwrap();
+            let text = back_steps(Path::new("/c.sdc"), None, mode, false).unwrap();
             let sweep = text
                 .find("synth.remove_unread")
                 .expect("the step is written");
@@ -3623,22 +3549,13 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         assert_eq!(steps_of(Buffering::Full), STEPS);
         // Off is the flow without buffering.
         assert_eq!(steps_of(Buffering::Off), LEGACY_STEPS);
-        let u = steps_of(Buffering::DelayMap);
-        assert_eq!(u.len(), LEGACY_STEPS.len() + 2);
         let at = |v: &[&str], k: &str| v.iter().position(|s| *s == k).unwrap();
-        // The copies are made after the area map; the delay map needs them (`TIM0101`) and
-        // keeps them; the ties come after it.
-        assert_eq!(
-            &u[at(&u, "map")..=at(&u, "check")],
-            ["map", "uniquify", "map_delay", "ties", "check"]
-        );
         let f = steps_of(Buffering::Full);
         assert_eq!(
             &f[at(&f, "map")..=at(&f, "check")],
             [
                 "map",
                 "uniquify",
-                "map_delay",
                 "ties",
                 "drc_before",
                 "buffer",
@@ -3649,8 +3566,8 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
     }
 
     #[test]
-    fn the_default_flow_has_one_map_and_the_delay_map_is_an_option() {
-        let mut o = Options {
+    fn the_back_steps_have_one_map_and_no_delay_map() {
+        let o = Options {
             corpus: Corpus::Pulp,
             variants: vec![],
             max_cells: 0,
@@ -3670,8 +3587,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             extra_sets: Vec::new(),
             period_ps: None,
             signoff: false,
-            delay_map: false,
-            map_scope: None,
         };
         // The default flow has exactly one `synth.map`, for area.
         let v = o.steps();
@@ -3686,16 +3601,10 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         };
         assert_eq!(maps(&v), 1, "{v:?}");
         assert!(!v.contains(&"map_delay"), "{v:?}");
-        // The option and the mode `delay-map` add the second map after the copies.
-        o.delay_map = true;
-        let with = o.steps();
-        o.delay_map = false;
-        let pos = |v: &[&str], k: &str| v.iter().position(|s| *s == k).unwrap();
-        assert_eq!(maps(&with), 2, "{with:?}");
-        assert_eq!(pos(&with, "map_delay"), pos(&with, "uniquify") + 1);
-        o.buffering = Buffering::DelayMap;
-        assert!(o.steps().contains(&"map_delay"));
-        o.buffering = Buffering::Full;
+        // The mode `delay-map` of the stored rows is no mode of the command line.
+        assert!(<Buffering as clap::ValueEnum>::from_str("delay-map", true).is_err());
+        assert!(!STEPS.contains(&"map_delay"));
+        assert!(!BACK_STEPS.iter().any(|(p, _, _)| *p == "map_delay"));
         let at = |k: &str| v.iter().position(|s| *s == k).unwrap();
         assert_eq!(
             &v[at("map")..=at("check")],
@@ -3709,7 +3618,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
                 "check"
             ]
         );
-        let text = back_steps(Path::new("/c.sdc"), None, Buffering::Full, false, false).unwrap();
+        let text = back_steps(Path::new("/c.sdc"), None, Buffering::Full, false).unwrap();
         assert!(!text.contains("map.objective"), "{text}");
         assert_eq!(text.matches("command = \"synth.map\"").count(), 1, "{text}");
         for c in [
@@ -3720,36 +3629,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         ] {
             assert!(text.contains(&format!("command = \"{c}\"")), "{c}");
         }
-    }
-
-    #[test]
-    fn the_delay_map_has_its_own_knobs() {
-        let text = |m| back_steps(Path::new("/c.sdc"), None, m, false, true).unwrap();
-        let full = text(Buffering::Full);
-        let parsed: toml::Value = toml::from_str(&full).unwrap();
-        // The second `synth.map` maps for delay, and only it has the delay-map knobs.
-        let maps: Vec<_> = parsed["step"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|s| s["command"].as_str() == Some("synth.map"))
-            .collect();
-        assert_eq!(maps.len(), 2);
-        assert!(maps[0].get("knobs").is_none(), "{}", maps[0]);
-        assert_eq!(maps[1]["path"].as_str(), Some("map_delay"));
-        assert_eq!(
-            maps[1]["knobs"]["map.objective"].as_str(),
-            Some("delay"),
-            "{}",
-            maps[1]
-        );
-        assert_eq!(
-            maps[1]["knobs"]["synth.provider.delay"].as_str(),
-            Some("gain")
-        );
-        assert_eq!(full.matches(DELAY_MAP_KNOBS.trim()).count(), 1);
-        assert_eq!(full.matches("command = \"design.uniquify\"").count(), 1);
-        assert!(!text(Buffering::Off).contains("map.objective"));
     }
 
     #[test]
@@ -3770,7 +3649,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             flow_text(
                 &job,
                 &[PathBuf::from("/l.sclib")],
-                &back_steps(Path::new("/c.sdc"), None, m, false, true).unwrap(),
+                &back_steps(Path::new("/c.sdc"), None, m, false).unwrap(),
             )
             .unwrap()
         };
@@ -3799,14 +3678,12 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
                 "{s}"
             );
         }
-        assert!(!text(Buffering::DelayMap).contains("opt.buffer"));
-        assert!(text(Buffering::DelayMap).contains("design.uniquify"));
         // `--signoff`: `opt.buffer` writes the trial placement into the sign-off folder.
         assert!(!full.contains("def_out"), "{full}");
         let signoff = flow_text(
             &job,
             &[PathBuf::from("/l.sclib")],
-            &back_steps(Path::new("/c.sdc"), None, Buffering::Full, true, true).unwrap(),
+            &back_steps(Path::new("/c.sdc"), None, Buffering::Full, true).unwrap(),
         )
         .unwrap();
         assert!(
@@ -3961,7 +3838,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         let text = flow_text(
             &job,
             &[PathBuf::from("/l.sclib")],
-            &back_steps(Path::new("/c.sdc"), None, Buffering::Full, false, true).unwrap(),
+            &back_steps(Path::new("/c.sdc"), None, Buffering::Full, false).unwrap(),
         )
         .unwrap();
         let paths: Vec<&str> = text
@@ -3982,7 +3859,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             }),
             Buffering::Full,
             false,
-            true,
         )
         .unwrap();
         let text = flow_text(&job, &[PathBuf::from("/l.sclib")], &with).unwrap();
@@ -4242,8 +4118,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             extra_sets: Vec::new(),
             period_ps: None,
             signoff: false,
-            delay_map: false,
-            map_scope: None,
         };
         let areas = BTreeMap::new();
         let env = Env {
