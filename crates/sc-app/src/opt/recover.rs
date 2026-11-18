@@ -175,7 +175,8 @@ fn candidate(
     sinks.extend(so.sinks);
     let lumped = !tm.has_wire_model();
     let place = si.at.unwrap_or(sc_core::geom::Point { x: 0, y: 0 });
-    let est = tm.driver_stage_estimate(cell, out_pin, place, &sinks, lumped)?;
+    let est =
+        tm.driver_stage_estimate(sc_timing::Scenario(0), cell, out_pin, place, &sinks, lumped)?;
     let ok_cap = est.load_ff <= cap_lim;
     let tmax = lim
         .max_transition
@@ -259,7 +260,12 @@ fn net_excess(
             }
         }
     }
-    if let (Some((l, _)), Some(load)) = (nl.cap, tm.driven_load(nl.driver)) {
+    if let (Some((l, _)), Some(load)) = (
+        nl.cap,
+        tm.driven_load(sc_timing::Scenario(0), nl.driver)
+            .ok()
+            .flatten(),
+    ) {
         e[1] = load - l;
     }
     if let Some((l, _)) = nl.fanout {

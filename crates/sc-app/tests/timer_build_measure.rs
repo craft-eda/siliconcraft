@@ -73,8 +73,8 @@ fn digest(t: &mut Timer) -> (u64, u64) {
     let job = Job::new(None);
     t.update_full(&job).unwrap();
     let mut h = HashWriter(DefaultHasher::new());
-    write!(h, "{:?}", t.values().unwrap()).unwrap();
-    write!(h, "{:?}", t.tags().unwrap()).unwrap();
+    write!(h, "{:?}", t.values(sc_timing::Scenario(0)).unwrap()).unwrap();
+    write!(h, "{:?}", t.tags(sc_timing::Scenario(0)).unwrap()).unwrap();
     (built, h.0.finish())
 }
 

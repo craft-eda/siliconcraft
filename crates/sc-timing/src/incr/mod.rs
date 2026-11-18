@@ -495,27 +495,37 @@ impl Timer {
 
     /// Whether some arrival or slew is not up to date in some scenario: the timer is stale or
     /// failed, or the forward frontier, the borrow of latches or the check of the tag IDs is
-    /// pending. The `&self` readers of arrivals and slews assert that this is false.
+    /// pending.
     #[must_use]
     pub fn forward_pending(&self) -> bool {
+        self.failed.is_some() || (0..self.sv.len()).any(|s| self.forward_pending_in(s))
+    }
+
+    /// As [`Timer::forward_pending`] for scenario `s` alone. The `&self` readers of arrivals
+    /// and slews assert that this is false for the scenario of the cursor.
+    #[must_use]
+    pub(crate) fn forward_pending_in(&self, s: usize) -> bool {
+        let st = &self.sv[s];
         self.failed.is_some()
-            || self.sv.iter().any(|st| {
-                st.stale
-                    || !st.pending.fwd.is_empty()
-                    || st.pending.tag_check
-                    || (st.pending.latches && !self.latches.is_empty())
-            })
+            || st.stale
+            || !st.pending.fwd.is_empty()
+            || st.pending.tag_check
+            || (st.pending.latches && !self.latches.is_empty())
     }
 
     /// Whether any value (arrival, slew, endpoint check or required time) is not up to date.
-    /// `Timer::timing_ready` asserts that this is false when it makes the view.
     #[must_use]
     pub fn values_pending(&self) -> bool {
-        self.forward_pending()
-            || self
-                .sv
-                .iter()
-                .any(|st| !st.pending.ends.is_empty() || !st.pending.bwd.is_empty())
+        (0..self.sv.len()).any(|s| self.values_pending_in(s))
+    }
+
+    /// As [`Timer::values_pending`] for scenario `s` alone. `Timer::timing_ready` asserts that
+    /// this is false for the scenario of the view when it makes it.
+    #[must_use]
+    pub(crate) fn values_pending_in(&self, s: usize) -> bool {
+        self.forward_pending_in(s)
+            || !self.sv[s].pending.ends.is_empty()
+            || !self.sv[s].pending.bwd.is_empty()
     }
 
     /// Marks the load, the wire model and every vertex of every net, as a bulk placement

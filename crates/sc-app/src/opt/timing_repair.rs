@@ -830,7 +830,7 @@ fn propose(
     let inputs = drc.driver_inputs();
     let model = tr
         .timer()
-        .stage_calc(StageWire::of(!tr.has_wire_model()))?
+        .stage_calc(sc_timing::Scenario(0), StageWire::of(!tr.has_wire_model()))?
         .with_inputs(&inputs);
     let stages_phase = ctx.env.live.phase("stages");
     let n_nets = design.nets.len() as usize;

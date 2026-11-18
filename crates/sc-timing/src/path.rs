@@ -610,40 +610,57 @@ impl Timer {
     /// Whether a query that computed pin `v` had a gain above the fit range, so estimate mode
     /// clamped it (an overloaded stage; estimate mode only). Gains below the range, slews
     /// clipped to it and the zero-load query of a driving cell do not count.
-    #[must_use]
-    pub fn overloaded_at(&self, v: VertexId) -> bool {
-        self.sv[self.cur]
+    ///
+    /// # Errors
+    /// `TIM0001` for [`Scenario::WORST`] or a scenario the timer does not have.
+    pub fn overloaded_at(&self, sc: Scenario, v: VertexId) -> Result<bool, Diagnostic> {
+        Ok(self.overloaded_in(usize::from(self.one_scenario(sc)?), v))
+    }
+
+    /// As [`Timer::overloaded_at`] for the scenario `s` (an index of `sv`).
+    pub(crate) fn overloaded_in(&self, s: usize, v: VertexId) -> bool {
+        self.sv[s]
             .v_overload
             .get(v.0 as usize)
             .is_some_and(|&c| c > 0)
     }
 
-    /// The number of estimate queries of the last update whose gain lay above the fit range.
-    #[must_use]
-    pub fn overloaded_queries(&self) -> u64 {
-        self.sv[self.cur]
-            .v_overload
-            .iter()
-            .map(|&c| u64::from(c))
-            .sum()
+    /// The number of estimate queries of the last update of scenario `sc` whose gain lay above
+    /// the fit range.
+    ///
+    /// # Errors
+    /// `TIM0001` for [`Scenario::WORST`] or a scenario the timer does not have.
+    pub fn overloaded_queries(&self, sc: Scenario) -> Result<u64, Diagnostic> {
+        let s = usize::from(self.one_scenario(sc)?);
+        Ok(self.sv[s].v_overload.iter().map(|&c| u64::from(c)).sum())
     }
 
-    /// The load in fF on the net that pin `v` drives, the larger edge, late; `None` for a pin
-    /// that drives no net.
-    #[must_use]
-    pub fn driven_load(&self, v: VertexId) -> Option<f64> {
-        let n = *self.drives.get(v.0 as usize)?;
-        (n != NONE).then(|| {
+    /// The load in fF on the net that pin `v` drives in scenario `sc`, the larger edge, late;
+    /// `None` for a pin that drives no net.
+    ///
+    /// # Errors
+    /// `TIM0001` for [`Scenario::WORST`] or a scenario the timer does not have.
+    pub fn driven_load(&self, sc: Scenario, v: VertexId) -> Result<Option<f64>, Diagnostic> {
+        let s = usize::from(self.one_scenario(sc)?);
+        let Some(&n) = self.drives.get(v.0 as usize) else {
+            return Ok(None);
+        };
+        Ok((n != NONE).then(|| {
             Rf::ALL
                 .iter()
-                .map(|&rf| self.net_cap(n as usize, El::Late, rf))
+                .map(|&rf| self.net_cap_in(s, n as usize, El::Late, rf))
                 .fold(0.0, f64::max)
-        })
+        }))
     }
 
     /// The load on the net `n` for analysis kind `el` and edge `rf` at the driver, in fF.
     fn net_cap(&self, n: usize, el: El, rf: Rf) -> f64 {
-        self.net_hop(n).load(&self.sv[self.cur].loads[n], el, rf)
+        self.net_cap_in(self.cur, n, el, rf)
+    }
+
+    /// As [`Timer::net_cap`] for the scenario `s` (an index of `sv`).
+    fn net_cap_in(&self, s: usize, n: usize, el: El, rf: Rf) -> f64 {
+        self.net_hop(n).load(&self.sv[s].loads[n], el, rf)
     }
 
     /// The name of clock `c` for reports: [`UNCLOCKED_NAME`] for a path or check with no clock.
@@ -1331,7 +1348,7 @@ impl Timer {
         let mut clamped: Vec<VertexId> = pins
             .iter()
             .copied()
-            .filter(|v| self.overloaded_at(*v))
+            .filter(|v| self.overloaded_in(self.cur, *v))
             .collect();
         if !keep {
             clamped.reverse();

@@ -1822,7 +1822,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: MOVE_CELL_NOT_IN_CORNER,
         summary: "a move to a cell that a corner lacks",
-        explanation: "A move evaluated by `Timer::evaluate` (a resize, or a buffer cell) names a cell that the library of a corner of one of the scenarios does not have, or has with other pins or arcs. The move is not evaluated in any scenario, because a scenario would answer from a corner that has the cell and a later sync would fail with `TIM0801`. The message names the cell, the corner and the move. Use a cell that every corner has. Severity: error.",
+        explanation: "A move evaluated by `Timer::evaluate` (a resize, or a buffer cell) names a cell that the library of a corner of one of the scenarios does not have. The move is not evaluated in any scenario, because a scenario would answer from a corner that has the cell and a later sync would fail with `TIM0801`. The message names the cell, the corner and the move. Use a cell that every corner has. Severity: error.",
     },
 ];
 

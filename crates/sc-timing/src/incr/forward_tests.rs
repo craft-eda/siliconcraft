@@ -209,7 +209,10 @@ fn the_queries_run_after_forward_ready() {
 fn forward_ready_settles_the_borrow_of_latches() {
     let mut f = crate::checks::latch::tests::pipeline();
     f.update(&Job::new(None)).unwrap();
-    assert!(f.latch_rounds().unwrap() >= 2, "the design borrows");
+    assert!(
+        f.latch_rounds(crate::types::Scenario(0)).unwrap() >= 2,
+        "the design borrows"
+    );
     let mut t = crate::checks::latch::tests::pipeline();
     t.update(&Job::new(None)).unwrap();
     let start = crate::checks::latch::initial(

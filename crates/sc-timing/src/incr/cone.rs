@@ -335,7 +335,10 @@ impl Timer {
         let d = nl.design();
         for s in &self.scenarios {
             let Some(k) = d.corners.iter().find(|c| c.name == s.corner) else {
-                continue;
+                return Err(invariant(format!(
+                    "scenario {} times corner {}, which the design does not have",
+                    s.name, s.corner
+                )));
             };
             if k.map.get(cell.raw() as usize).is_none_or(Option::is_none) {
                 let name = d

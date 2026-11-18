@@ -1306,7 +1306,13 @@ fn the_stage_estimate_of_an_input_port_is_the_slew_the_check_gives_it() {
         let ns = t.net_stage(n, &sc_db::DesignPlacement::new(&snap)).unwrap();
         assert_eq!(ns.sink_ports, vec![None; 4]);
         let e = t
-            .port_stage_estimate(din, ns.at.unwrap_or_default(), &ns.sinks[..sinks], true)
+            .port_stage_estimate(
+                crate::types::Scenario(0),
+                din,
+                ns.at.unwrap_or_default(),
+                &ns.sinks[..sinks],
+                true,
+            )
             .unwrap()
             .unwrap();
         (rec, e)

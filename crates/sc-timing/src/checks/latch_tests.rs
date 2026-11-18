@@ -200,7 +200,7 @@ fn two_phase_pipeline_borrow_hand_value() {
         late(&mut t, "u_l3/Q"),
         [ckq_d(true, 0.0, 4.0), ckq_d(false, 0.0, 4.0)],
     );
-    assert_eq!(t.latch_rounds().unwrap(), 4);
+    assert_eq!(t.latch_rounds(crate::types::Scenario(0)).unwrap(), 4);
     assert!(
         t.notes()
             .unwrap()
@@ -308,7 +308,7 @@ fn no_borrow_when_early() {
     close2(arr[0].1[El::Early.idx()], early);
     // The first round starts from the early departure at the opening edge and finds the end
     // of the window; the second keeps both.
-    assert_eq!(t.latch_rounds().unwrap(), 2);
+    assert_eq!(t.latch_rounds(crate::types::Scenario(0)).unwrap(), 2);
     assert_eq!(
         worst_path(&mut t, "dout").launch.kind,
         StartKind::Register(crate::types::Rf::Rise)
@@ -391,7 +391,7 @@ fn latch_iterations_exhausted_is_tim0507() {
         "latch time borrowing did not settle in 3 rounds: the borrow of 2 latches still \
          changed, so the 4 endpoints behind them are not timed; first: `u_l1`, `u_l2`"
     );
-    assert_eq!(t.latch_rounds().unwrap(), 3);
+    assert_eq!(t.latch_rounds(crate::types::Scenario(0)).unwrap(), 3);
     for d in ["u_l1/D", "u_l2/D", "ta", "tb"] {
         let v = at(&mut t, d);
         for el in El::ALL {
@@ -470,7 +470,7 @@ fn a_long_latch_pipeline_settles_within_its_latch_count() {
     sdc += "set_input_delay 1600 -clock c0 -clock_fall [get_ports din]\n\
             set_input_transition 20 [get_ports din]\n";
     let (mut t, _) = timer(&design(&insts, &ports), &sdc);
-    assert_eq!(t.latch_rounds().unwrap(), 21);
+    assert_eq!(t.latch_rounds(crate::types::Scenario(0)).unwrap(), 21);
     assert!(
         t.notes()
             .unwrap()
@@ -590,7 +590,10 @@ fn a_stopped_latch_iteration_resumes_from_no_borrow() {
     )
     .unwrap();
     assert_eq!(late_bits(&mut t, "u_l2/Q"), late_bits(&mut fresh, "u_l2/Q"));
-    assert_eq!(t.latch_rounds().unwrap(), fresh.latch_rounds().unwrap());
+    assert_eq!(
+        t.latch_rounds(crate::types::Scenario(0)).unwrap(),
+        fresh.latch_rounds(crate::types::Scenario(0)).unwrap()
+    );
 }
 
 /// A latch whose output comes back to its data pin through four inverters, the first of
@@ -613,7 +616,7 @@ fn feedback(load: f64) -> (Timer, Vec<Diagnostic>) {
          set_load {load} [get_ports th]\n"
     );
     let (mut t, d) = timer(&design(insts, ports), &sdc);
-    let _ = t.latch_rounds().unwrap();
+    let _ = t.latch_rounds(crate::types::Scenario(0)).unwrap();
     (t, d)
 }
 
@@ -636,7 +639,7 @@ fn a_feedback_latch_with_slew_feedback_settles() {
         "{:?}",
         t.notes()
     );
-    assert!(t.latch_rounds().unwrap() <= 17);
+    assert!(t.latch_rounds(crate::types::Scenario(0)).unwrap() <= 17);
     let d = at(&mut t, "u_l/D");
     assert!(t.slack(d, SC, El::Late).unwrap().is_some());
     assert!(t.slack(d, SC, El::Early).unwrap().is_some());
@@ -653,7 +656,7 @@ fn the_early_side_rises_from_the_opening_edge() {
         "{:?}",
         t.notes()
     );
-    assert!(t.latch_rounds().unwrap() <= 17);
+    assert!(t.latch_rounds(crate::types::Scenario(0)).unwrap() <= 17);
     let d = at(&mut t, "u_l/D");
     assert!(t.slack(d, SC, El::Early).unwrap().is_some());
 }
@@ -691,7 +694,7 @@ fn a_latch_loop_without_fixed_point_is_clipped() {
 /// Every value as bits: the arrays, the rounds and the notes.
 fn all_bits(t: &mut Timer) -> (Vec<u64>, u32, String) {
     t.update(&Job::new(None)).unwrap();
-    let v = t.values().unwrap();
+    let v = t.values(crate::types::Scenario(0)).unwrap();
     let mut bits: Vec<u64> = v
         .tag_lo
         .iter()
@@ -702,7 +705,7 @@ fn all_bits(t: &mut Timer) -> (Vec<u64>, u32, String) {
     for a in [&v.arrival, &v.required, &v.slew] {
         bits.extend(a.iter().map(|x| x.to_bits()));
     }
-    let rounds = t.latch_rounds().unwrap();
+    let rounds = t.latch_rounds(crate::types::Scenario(0)).unwrap();
     (bits, rounds, format!("{:?}", t.notes().unwrap()))
 }
 
@@ -842,7 +845,10 @@ fn incremental_with_latches_equals_full() {
             late_bits(&mut fresh, "u_l2/Q"),
             "after the move to {x} um"
         );
-        assert_eq!(lazy.latch_rounds().unwrap(), fresh.latch_rounds().unwrap());
+        assert_eq!(
+            lazy.latch_rounds(crate::types::Scenario(0)).unwrap(),
+            fresh.latch_rounds(crate::types::Scenario(0)).unwrap()
+        );
         seen.push(got);
     }
     // The moves changed the borrow, so the test can fail.

@@ -505,7 +505,7 @@ fn state(t: &mut Timer) -> (Vec<u64>, String) {
         .iter()
         .map(|&x| t.graph().vlevel[x as usize])
         .collect();
-    let v = t.values().unwrap();
+    let v = t.values(sc_timing::Scenario(0)).unwrap();
     let mut bits: Vec<u64> = Vec::new();
     for (&x, &l) in order.iter().zip(&levels) {
         let x = x as usize;
@@ -588,10 +588,10 @@ fn reports(t: &mut Timer, bits: &mut Vec<u64>) -> String {
     for r in t.summary(SC).unwrap() {
         bits.extend([r.wns.to_bits(), r.tns.to_bits(), u64::from(r.violators)]);
     }
-    bits.push(u64::from(t.latch_rounds().unwrap()));
+    bits.push(u64::from(t.latch_rounds(sc_timing::Scenario(0)).unwrap()));
     let notes = format!("{:?}", t.notes().unwrap());
     let _ = writeln!(text, "{notes}\n{:?}", t.path_notes());
-    let tags = t.tags().unwrap();
+    let tags = t.tags(sc_timing::Scenario(0)).unwrap();
     for id in 0..tags.len() {
         let _ = writeln!(
             text,
@@ -704,12 +704,12 @@ fn run_edits(
         // The exceptions are there: two records for each false path, one for the rest.
         assert_eq!(t.resolved().exceptions.len(), 8);
         // And they split tags: states other than the empty one exist.
-        assert!(t.tags().unwrap().states().len() > 1);
+        assert!(t.tags(sc_timing::Scenario(0)).unwrap().states().len() > 1);
     }
     let latches = matches!(extra, Extra::Latches | Extra::Exceptions);
     // The latches borrow: the iteration has more than one round and some setup path starts at
     // a latch that borrowed.
-    let rounds = t.latch_rounds().unwrap();
+    let rounds = t.latch_rounds(sc_timing::Scenario(0)).unwrap();
     if extra != Extra::Clocks {
         assert_eq!(latches, rounds > 1, "{rounds} rounds");
     }
@@ -1290,7 +1290,7 @@ fn measure_latch_rounds() {
                 let mut t = fresh(&d.db, &k);
                 println!(
                     "cells {cells} seed {seed} {mode} {wire}: {} rounds",
-                    t.latch_rounds().unwrap()
+                    t.latch_rounds(sc_timing::Scenario(0)).unwrap()
                 );
             }
         }
@@ -1457,7 +1457,7 @@ fn early_stop_limits_work() {
         MasterRef::LibCell(c) => c,
         MasterRef::Module(_) => unreachable!(),
     };
-    let vals = t.values().unwrap().clone();
+    let vals = t.values(sc_timing::Scenario(0)).unwrap().clone();
     let pins = |i: InstId| -> Vec<VertexId> {
         snap.design
             .pins_of(i)
@@ -1738,7 +1738,7 @@ fn stored_values_after_a_lazy_read_are_of_the_new_epoch() {
     let _ = t.arrival(VertexId(0), SC).unwrap();
     let mut f = fresh(&d.db, &k);
     let bits = |t: &mut Timer| -> Vec<u64> {
-        let v = t.values().unwrap();
+        let v = t.values(sc_timing::Scenario(0)).unwrap();
         let mut b: Vec<u64> = v.tag_slots.iter().map(|x| u64::from(x.0)).collect();
         for a in [&v.arrival, &v.required, &v.slew] {
             b.extend(a.iter().map(|x| x.to_bits()));
@@ -2042,7 +2042,7 @@ fn run_topology(
     let mut d = design_with(cells, seed, libs(), Extra::All);
     let (mut t, _) = crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
     t.update(&Job::new(None)).unwrap();
-    assert!(t.tags().unwrap().states().len() > 1);
+    assert!(t.tags(sc_timing::Scenario(0)).unwrap().states().len() > 1);
     let (mut topology_edits, mut patched_after_overflow, mut undos) = (0, false, 0);
     let mut sync_renumbers = 0;
     for (i, &e) in edits.iter().enumerate() {
@@ -2359,7 +2359,10 @@ fn evaluate_in_a_design_with_latches_leaves_the_state() {
     let d = design_with(1500, 63, libs.clone(), Extra::Latches);
     let (mut t, _) = crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
     t.update(&Job::new(None)).unwrap();
-    assert!(t.latch_rounds().unwrap() > 1, "no latch borrows");
+    assert!(
+        t.latch_rounds(sc_timing::Scenario(0)).unwrap() > 1,
+        "no latch borrows"
+    );
     let before = state(&mut t);
     let (mut ok, mut held) = (0, 0);
     for inst in d.insts.iter().step_by(3) {

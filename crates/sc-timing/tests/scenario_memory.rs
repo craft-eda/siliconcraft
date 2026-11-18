@@ -109,7 +109,7 @@ fn kept(db: &Db) -> (usize, usize) {
     }
     let live = ALLOC.live() - base;
     // The arrays of scenario 0, by capacity: what one more scenario holds as values.
-    let v = timer.values().unwrap();
+    let v = timer.values(sc_timing::Scenario(0)).unwrap();
     let values = 8 * (v.arrival.capacity() + v.required.capacity() + v.slew.capacity())
         + 4 * (v.tag_lo.capacity() + v.tag_hi.capacity())
         + 4 * v.tag_slots.capacity();

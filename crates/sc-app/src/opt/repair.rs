@@ -697,12 +697,21 @@ fn port_move(
             at: shift(b.in_off),
             cap_ff: b.timing.in_cap_ff,
         });
-        let Some(pe) = tm.port_stage_estimate(port, port_at, &port_sinks, lumped)? else {
+        let Some(pe) =
+            tm.port_stage_estimate(sc_timing::Scenario(0), port, port_at, &port_sinks, lumped)?
+        else {
             return Ok(Err("the port is not in the timing graph".to_owned()));
         };
         let lin = tm.pin_limits(&job.limits.generic, b.cell, b.timing.in_pin);
         let lout = tm.pin_limits(&job.limits.generic, b.cell, b.timing.out_pin);
-        let be = tm.stage_estimate(b.cell, shift(b.out_off), &moves, pe.worst_slew_ps, lumped)?;
+        let be = tm.stage_estimate(
+            sc_timing::Scenario(0),
+            b.cell,
+            shift(b.out_off),
+            &moves,
+            pe.worst_slew_ps,
+            lumped,
+        )?;
         last = (i, pe.load_ff, be.load_ff);
         let ok_port = pe.load_ff <= port_cap
             && pe.worst_slew_ps <= port_trans.min(stay_trans).min(inf(lin.max_transition));
@@ -948,7 +957,7 @@ pub(super) fn buffer_list(
         ids.iter()
             .map(|&c| {
                 let m = libs.master(c);
-                let timing = tm.buffer_timing(c);
+                let timing = tm.buffer_timing(sc_timing::Scenario(0), c);
                 let off = |p: u16| sc_timing::stage::pin_offset(m, usize::from(p));
                 super::source::Cand {
                     cell: c,
@@ -1100,7 +1109,10 @@ pub(super) fn repair(
         let inputs = tm.driver_inputs();
         let model = tm
             .timer()
-            .stage_calc(StageWire::of(inp.logical || !tm.has_wire_model()))?
+            .stage_calc(
+                sc_timing::Scenario(0),
+                StageWire::of(inp.logical || !tm.has_wire_model()),
+            )?
             .with_inputs(&inputs);
         let mut bknobs = inp.bknobs;
         bknobs.step_dbu = super::buffer::step_dbu(inp.dp_step_um, tm.dbu_per_um());

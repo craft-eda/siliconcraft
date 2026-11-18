@@ -267,7 +267,7 @@ impl Planner<'_> {
         let limit = match self
             .tr
             .vertex_pin(v_drv)
-            .and_then(|p| self.tr.leaf_pin(p, self.at))
+            .and_then(|p| self.tr.leaf_pin(sc_timing::Scenario(0), p, self.at))
         {
             Some(dl) => {
                 let nl = self.drc.net_limits(self.ix, flat)?;
@@ -359,7 +359,7 @@ impl Planner<'_> {
         let Some(sink_pin) = self.tr.vertex_pin(v_end) else {
             return Eval::Left(Left::Port);
         };
-        let Some(sink) = self.tr.leaf_pin(sink_pin, self.at) else {
+        let Some(sink) = self.tr.leaf_pin(sc_timing::Scenario(0), sink_pin, self.at) else {
             return Eval::Left(Left::Port);
         };
         let inst = self.leaf_inst(sink_pin);
@@ -382,7 +382,11 @@ impl Planner<'_> {
         let module = *d.nets.parent.get(net.raw());
         let deficit = -path.slack;
         let drv_pin = self.tr.vertex_pin(v_drv);
-        let drv_leaf = drv_pin.and_then(|p| self.tr.leaf_pin(p, self.at).map(|l| (p, l)));
+        let drv_leaf = drv_pin.and_then(|p| {
+            self.tr
+                .leaf_pin(sc_timing::Scenario(0), p, self.at)
+                .map(|l| (p, l))
+        });
         let drv_at = drv_leaf.and_then(|(_, l)| l.at).unwrap_or(sink_at);
         // The midpoint of a point-to-point net; on a net with other sinks the sink's own place, so
         // the wires to the other sinks stay as they are (a buffer at the midpoint of a long
@@ -501,7 +505,7 @@ impl Planner<'_> {
         let sink_pin = self.tr.vertex_pin(pv[n - 1])?;
         let sink_trans = nl.max_transition([sink_pin.raw()]).unwrap_or(f64::INFINITY);
         let bp = self.tr.vertex_pin(pv[n - 2])?;
-        let at = self.tr.leaf_pin(bp, self.at)?.at?;
+        let at = self.tr.leaf_pin(sc_timing::Scenario(0), bp, self.at)?.at?;
         let in_slew = path
             .points
             .iter()
@@ -553,7 +557,7 @@ impl Planner<'_> {
         let d = self.design;
         let (&v_clk, &v_q) = (pv.first()?, pv.get(1)?);
         let (qp, cp) = (self.tr.vertex_pin(v_q)?, self.tr.vertex_pin(v_clk)?);
-        let q = self.tr.leaf_pin(qp, self.at)?;
+        let q = self.tr.leaf_pin(sc_timing::Scenario(0), qp, self.at)?;
         let inst = self.leaf_inst(qp);
         if inst != self.leaf_inst(cp)
             || self.libs.master(q.cell).seq.is_none()
@@ -967,7 +971,7 @@ fn surplus(
     let inputs = drc.driver_inputs();
     let model = tr
         .timer()
-        .stage_calc(StageWire::of(!tr.has_wire_model()))?
+        .stage_calc(sc_timing::Scenario(0), StageWire::of(!tr.has_wire_model()))?
         .with_inputs(&inputs);
     let picked = try_map(&all, |_, &i| {
         let MasterRef::LibCell(c) = *d.insts.master.get(i.raw()) else {
@@ -983,7 +987,10 @@ fn surplus(
         else {
             return Ok(None);
         };
-        let (Some(v), Some(lp)) = (tr.timer().pin_vertex(zp), tr.leaf_pin(zp, at)) else {
+        let (Some(v), Some(lp)) = (
+            tr.timer().pin_vertex(zp),
+            tr.leaf_pin(sc_timing::Scenario(0), zp, at),
+        ) else {
             return Ok(None);
         };
         let Some(s) = tr.slack(v, El::Early).map(|s| s[0].min(s[1])) else {
@@ -1290,7 +1297,7 @@ pub(super) fn body(
         let inputs = drc.driver_inputs();
         let model = tr
             .timer()
-            .stage_calc(StageWire::of(!tr.has_wire_model()))?
+            .stage_calc(sc_timing::Scenario(0), StageWire::of(!tr.has_wire_model()))?
             .with_inputs(&inputs);
         let Some(libs) = snap.design.libs.as_deref() else {
             return Err(Diagnostic::new(

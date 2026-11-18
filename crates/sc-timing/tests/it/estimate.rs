@@ -1529,7 +1529,7 @@ fn a_path_through_a_clamped_query_names_the_pin() {
         (
             paths.iter().map(|p| p.clamped.clone()).collect::<Vec<_>>(),
             y,
-            t.overloaded_queries(),
+            t.overloaded_queries(sc_timing::Scenario(0)).unwrap(),
         )
     };
     let run = |load: f64, mode: &str, points: bool| run_slew(load, mid_slew, mode, points);

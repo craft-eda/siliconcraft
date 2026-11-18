@@ -222,15 +222,17 @@ impl Source<'_> {
         for seg in &job.segs.segs {
             let mut sinks = Vec::with_capacity(seg.sinks.len());
             for &p in &seg.sinks {
-                let pin = t.leaf_pin(p, self.at).ok_or_else(|| {
-                    Diagnostic::new(
-                        PIN_UNPLACED,
-                        format!(
-                            "sink pin {p} of net {} is not a pin of the timing graph",
-                            job.root
-                        ),
-                    )
-                })?;
+                let pin = t
+                    .leaf_pin(sc_timing::Scenario(0), p, self.at)
+                    .ok_or_else(|| {
+                        Diagnostic::new(
+                            PIN_UNPLACED,
+                            format!(
+                                "sink pin {p} of net {} is not a pin of the timing graph",
+                                job.root
+                            ),
+                        )
+                    })?;
                 sinks.push(Term {
                     src: Src::Pin(p),
                     at: place("a sink pin", pin.at)?,
@@ -262,9 +264,11 @@ impl Source<'_> {
                 }
             }
             let entry_at = match seg.entry {
-                Entry::Driver(p) => {
-                    place("the driver pin", t.leaf_pin(p, self.at).and_then(|l| l.at))?
-                }
+                Entry::Driver(p) => place(
+                    "the driver pin",
+                    t.leaf_pin(sc_timing::Scenario(0), p, self.at)
+                        .and_then(|l| l.at),
+                )?,
                 Entry::TopPort(p) => {
                     place("the input port", t.top_port(p, self.at).and_then(|l| l.0))?
                 }
@@ -286,15 +290,17 @@ impl Source<'_> {
         }
         let driver = match job.segs.driver() {
             Entry::Driver(p) => {
-                let pin = t.leaf_pin(p, self.at).ok_or_else(|| {
-                    Diagnostic::new(
-                        PIN_UNPLACED,
-                        format!(
-                            "driver pin {p} of net {} is not a pin of the timing graph",
-                            job.root
-                        ),
-                    )
-                })?;
+                let pin = t
+                    .leaf_pin(sc_timing::Scenario(0), p, self.at)
+                    .ok_or_else(|| {
+                        Diagnostic::new(
+                            PIN_UNPLACED,
+                            format!(
+                                "driver pin {p} of net {} is not a pin of the timing graph",
+                                job.root
+                            ),
+                        )
+                    })?;
                 Some(DriverIn {
                     cell: pin.cell,
                     out_pin: pin.lib_pin,

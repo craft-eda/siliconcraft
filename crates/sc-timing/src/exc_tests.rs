@@ -486,7 +486,10 @@ fn many_point_to_point_exceptions() {
         close(a[0] - b[0], want);
         close(a[1] - b[1], want);
     }
-    assert_eq!(t.tags().unwrap().states().len(), n + 1);
+    assert_eq!(
+        t.tags(crate::types::Scenario(0)).unwrap().states().len(),
+        n + 1
+    );
     let notes = t.notes().unwrap().to_vec();
     let d = only(&notes, "TIM0513");
     assert_eq!(d.severity(), Severity::Note);

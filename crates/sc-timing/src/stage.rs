@@ -22,7 +22,7 @@ use crate::para::{HypoPin, Placed, WireCtx, hypothetical_net_of};
 use crate::prop::fwd::sink_hop;
 use crate::source::SrcPin;
 use crate::timer::Timer;
-use crate::types::{El, Rf, VertexId};
+use crate::types::{El, Rf, Scenario, VertexId};
 use crate::wire::unit_rc::UnitRc;
 use sc_db::PlacementView;
 
@@ -129,7 +129,7 @@ impl Timer {
     #[must_use]
     pub(crate) fn net_stage(&self, n: u32, placement: &dyn PlacementView) -> Option<NetStage> {
         debug_assert!(
-            !self.forward_pending(),
+            !self.forward_pending_in(self.cur),
             "net_stage: forward work pending, call forward_ready first"
         );
         let placed = Placed::of(placement);
@@ -189,9 +189,12 @@ impl Timer {
 
     /// The input capacitance in fF of pin `pin` of `cell` (the larger edge), as
     /// [`LeafPin::cap_ff`]; `None` for a pin the library does not have.
+    /// The pin is read in the corner of scenario `sc`; `None` also for [`Scenario::WORST`] and a
+    /// scenario the timer does not have (a library lookup has no minimum over scenarios).
     #[must_use]
-    pub fn pin_cap_ff(&self, cell: LibCellId, pin: u16) -> Option<f64> {
-        let p = self.sv[self.cur].lib.pins_of(cell).get(usize::from(pin))?;
+    pub fn pin_cap_ff(&self, sc: Scenario, cell: LibCellId, pin: u16) -> Option<f64> {
+        let s = usize::from(self.one_scenario(sc).ok()?);
+        let p = self.sv[s].lib.pins_of(cell).get(usize::from(pin))?;
         Some(p.cap_ff[0].max(p.cap_ff[1]))
     }
 
@@ -260,24 +263,32 @@ impl Timer {
     /// The pins of `cell` when it is a buffer for the timer: one input, one output and one
     /// positive unate combinational arc. `None` for any other cell. See
     /// [`StageCalc::buffer_timing`].
+    /// The library is that of the corner of scenario `sc`; `None` also for [`Scenario::WORST`]
+    /// and a scenario the timer does not have.
     #[must_use]
-    pub fn buffer_timing(&self, cell: LibCellId) -> Option<BufferTiming> {
-        StageCalc::lumped(&self.sv[self.cur].lib, self.mode).buffer_timing(cell)
+    pub fn buffer_timing(&self, sc: Scenario, cell: LibCellId) -> Option<BufferTiming> {
+        let s = usize::from(self.one_scenario(sc).ok()?);
+        StageCalc::lumped(&self.sv[s].lib, self.mode).buffer_timing(cell)
     }
 
     /// The location (at the positions of `placement`), input capacitance and fanout load of the
     /// pin `pin` of a leaf cell of the design. `None` when the pin is not a vertex of the graph
     /// or has no library pin.
+    /// The library pin is that of the corner of scenario `sc`; `None` also for
+    /// [`Scenario::WORST`] and a scenario the timer does not have.
     #[must_use]
-    pub fn leaf_pin(&self, pin: PinId, placement: &dyn PlacementView) -> Option<LeafPin> {
+    pub fn leaf_pin(
+        &self,
+        sc: Scenario,
+        pin: PinId,
+        placement: &dyn PlacementView,
+    ) -> Option<LeafPin> {
+        let sci = usize::from(self.one_scenario(sc).ok()?);
         let s = SrcPin(pin.raw());
         let v = self.graph.vertex(s)?;
         let i = self.info[v as usize];
         let cell = i.cell?;
-        let rec = self.sv[self.cur]
-            .lib
-            .pins_of(cell)
-            .get(usize::from(i.pin))?;
+        let rec = self.sv[sci].lib.pins_of(cell).get(usize::from(i.pin))?;
         Some(LeafPin {
             cell,
             lib_pin: i.pin,
@@ -345,15 +356,21 @@ impl Timer {
     /// mode and its wire context. Without a wire model every wire is lumped.
     ///
     /// # Errors
-    /// `TIM0403` or `TIM0408` for [`StageWire::Clock`] when the layers of the clock nets cannot
-    /// give a unit RC.
-    pub fn stage_calc(&self, wire: StageWire) -> Result<StageCalc<'_>, Diagnostic> {
-        StageCalc::new(
-            &self.sv[self.cur].lib,
-            self.wire_ctx.as_ref(),
-            wire,
-            self.mode,
-        )
+    /// `TIM0001` for [`Scenario::WORST`] or a scenario the timer does not have; `TIM0403` or
+    /// `TIM0408` for [`StageWire::Clock`] when the layers of the clock nets cannot give a unit
+    /// RC.
+    pub fn stage_calc(&self, sc: Scenario, wire: StageWire) -> Result<StageCalc<'_>, Diagnostic> {
+        let s = usize::from(self.one_scenario(sc)?);
+        self.stage_calc_in(s, wire)
+    }
+
+    /// As [`Timer::stage_calc`] for the scenario `s` (an index of `sv`).
+    pub(crate) fn stage_calc_in(
+        &self,
+        s: usize,
+        wire: StageWire,
+    ) -> Result<StageCalc<'_>, Diagnostic> {
+        StageCalc::new(&self.sv[s].lib, self.wire_ctx.as_ref(), wire, self.mode)
     }
 
     /// The estimate of one stage: the buffer `cell` placed at `at`, driving `sinks`, with an
@@ -364,13 +381,14 @@ impl Timer {
     /// As [`StageCalc::stage_detail`].
     pub fn stage_estimate(
         &self,
+        sc: Scenario,
         cell: LibCellId,
         at: Point,
         sinks: &[StageSink],
         in_slew_ps: f64,
         lumped: bool,
     ) -> Result<StageEst, Diagnostic> {
-        self.stage_calc(StageWire::of(lumped))?
+        self.stage_calc(sc, StageWire::of(lumped))?
             .stage_estimate(cell, at, sinks, in_slew_ps)
     }
 
@@ -391,29 +409,31 @@ impl Timer {
     /// As [`StageCalc::stage_detail`].
     pub fn port_stage_estimate(
         &self,
+        sc: Scenario,
         port: PortId,
         at: Point,
         sinks: &[StageSink],
         lumped: bool,
     ) -> Result<Option<StageEst>, Diagnostic> {
+        let s = usize::from(self.one_scenario(sc)?);
         let Some(v) = self.port_vertex(port) else {
             return Ok(None);
         };
         let thr = self.driving_cell(VertexId(v), Rf::Rise).and_then(|(c, p)| {
-            self.sv[self.cur]
+            self.sv[s]
                 .lib
                 .pins_of(c)
                 .get(usize::from(p))
                 .map(|r| r.thresholds)
         });
-        let env = self.env();
+        let env = self.env_of(s);
         let drive = |rf: Rf, load: f64| -> Vec<(f64, f64)> {
             crate::prop::fwd::port_start_at(&env, v as usize, El::Late, rf, false, || load)
                 .map(|(d, s, _, _)| (d, s))
                 .into_iter()
                 .collect()
         };
-        let calc = self.stage_calc(StageWire::of(lumped))?;
+        let calc = self.stage_calc_in(s, StageWire::of(lumped))?;
         Ok(Some(
             calc.detail_with(thr.as_ref(), at, sinks, drive)?.est(),
         ))
@@ -435,13 +455,14 @@ impl Timer {
     /// As [`StageCalc::driver_stage_detail`].
     pub fn driver_stage_estimate(
         &self,
+        sc: Scenario,
         cell: LibCellId,
         out_pin: u16,
         at: Point,
         sinks: &[StageSink],
         lumped: bool,
     ) -> Result<StageEst, Diagnostic> {
-        self.stage_calc(StageWire::of(lumped))?
+        self.stage_calc(sc, StageWire::of(lumped))?
             .driver_stage_estimate(cell, out_pin, sc_buffer::NO_DRIVER, at, sinks)
     }
 }
@@ -496,7 +517,7 @@ impl Timer {
     #[must_use]
     pub(crate) fn driver_inputs(&self) -> DriverInputs<'_> {
         debug_assert!(
-            !self.forward_pending(),
+            !self.forward_pending_in(self.cur),
             "driver_inputs: forward work pending, call forward_ready first"
         );
         DriverInputs {

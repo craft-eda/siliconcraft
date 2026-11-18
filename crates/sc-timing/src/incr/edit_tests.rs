@@ -449,7 +449,7 @@ fn tag_ids_follow_the_levels_a_topology_edit_moves() {
         .unwrap();
     let _ = x.commit("exceptions");
     let mut t = timer(&db, &knobs(0.125, 1.0));
-    assert!(t.tags().unwrap().states().len() >= 3);
+    assert!(t.tags(crate::types::Scenario(0)).unwrap().states().len() >= 3);
     insert_buffer(&mut db, "b1", &[("g3", "A")]);
     t.sync_db(&db, &Job::new(None)).unwrap();
     insert_buffer(&mut db, "b2", &[("g3", "A")]);

@@ -73,7 +73,7 @@ fn rcell(
     usable: bool,
 ) -> Option<RCell> {
     let m = libs.master(id);
-    let bt = timer.buffer_timing(id)?;
+    let bt = timer.buffer_timing(sc_timing::Scenario(0), id)?;
     Some(RCell {
         buf: BufferCell {
             cell: id,
@@ -170,7 +170,9 @@ fn forests(
                 });
                 (
                     Kind::Root(cell),
-                    timer.leaf_pin(p, place).map(|l| VertexId(l.vertex)),
+                    timer
+                        .leaf_pin(sc_timing::Scenario(0), p, place)
+                        .map(|l| VertexId(l.vertex)),
                 )
             }
             _ => (
@@ -206,7 +208,7 @@ fn forests(
                 .map_err(|_| Diagnostic::new(INTERNAL, "too many nodes"))?;
             let (kind, at, inst, vert) = match obj {
                 Obj::Pin(p) => {
-                    let leaf = timer.leaf_pin(p, place);
+                    let leaf = timer.leaf_pin(sc_timing::Scenario(0), p, place);
                     let vert = leaf.map(|l| VertexId(l.vertex));
                     let at = leaf.and_then(|l| l.at).unwrap_or_else(|| t.at(i));
                     let cap = leaf.map_or(0.0, |l| l.cap_ff);
@@ -525,7 +527,9 @@ impl Moves {
 fn propose(r: &Run, s: &State, p: Option<Pass>) -> Result<(Moves, Option<Figures>), Diagnostic> {
     // Every stage of a clock tree is on the unit RC of the clock nets, as the timer times the
     // nets driven from the clock network.
-    let model = r.timer.stage_calc(StageWire::Clock)?;
+    let model = r
+        .timer
+        .stage_calc(sc_timing::Scenario(0), StageWire::Clock)?;
     let lut = sc_steiner::Lut::load()?;
     let mut sets = Vec::new();
     let mut splits = Vec::new();

@@ -212,7 +212,9 @@ impl Clamped {
         if self.worst.is_none() {
             self.worst_is_first = self.walked == 1;
             let load = t
-                .driven_load(v)
+                .driven_load(sc_timing::Scenario(0), v)
+                .ok()
+                .flatten()
                 .map(|l| format!(", load {l} fF"))
                 .unwrap_or_default();
             self.worst = Some(format!(
@@ -597,7 +599,7 @@ params = { out_dir = "out/help/timing", paths = 2, digits = 3, fanout = true, ca
             }
             out.finish()?;
         }
-        if t.overloaded_queries() > 0 {
+        if t.overloaded_queries(sc_timing::Scenario(0))? > 0 {
             // A check whose paths were not walked (no path file, or `paths` 0): its worst path
             // is walked for the overload only.
             for (el, c) in [El::Late, El::Early].into_iter().zip(clamped.iter_mut()) {

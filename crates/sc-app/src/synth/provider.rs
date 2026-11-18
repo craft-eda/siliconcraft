@@ -612,7 +612,7 @@ impl NetlistTiming {
     /// required times there (one of them none), so the scalar is pessimistic for some launch.
     fn required(&mut self, v: u32) -> Result<(f64, bool), Diagnostic> {
         let per = self.timer.required(VertexId(v), Scenario(0))?;
-        let tags = self.timer.tags()?;
+        let tags = self.timer.tags(sc_timing::Scenario(0))?;
         let mut best = f64::INFINITY;
         // The required time of each exception state: the earliest over its tags and edges.
         let mut by_state: std::collections::BTreeMap<u32, f64> = std::collections::BTreeMap::new();
@@ -735,7 +735,7 @@ impl TimingProvider for NetlistTiming {
             partial += u64::from(mixed);
             outputs.push(lit);
             required.push(req);
-            load.push(self.timer.sinks_load_ff(&outside));
+            load.push(self.timer.sinks_load_ff(sc_timing::Scenario(0), &outside)?);
         }
         // The copies of a gate are rows of one literal: each keeps the load of its own net, and
         // all take the least required time of the copies, so a literal has one time.
@@ -1004,7 +1004,7 @@ impl NetlistTiming {
                 req = req.min(self.required(v)?.0);
             }
             required.push(req);
-            load.push(self.timer.sinks_load_ff(&sinks));
+            load.push(self.timer.sinks_load_ff(sc_timing::Scenario(0), &sinks)?);
         }
         Ok(Bounds {
             scenarios: 1,

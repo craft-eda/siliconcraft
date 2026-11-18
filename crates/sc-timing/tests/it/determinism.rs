@@ -175,7 +175,7 @@ fn everything(snap: &Snapshot, knobs: &TimingKnobs) -> Vec<u64> {
     let (w, tns) = t.wns_tns(SC, El::Late).unwrap();
     bits.push(w.unwrap().to_bits());
     bits.push(tns.to_bits());
-    bits.push(u64::from(t.latch_rounds().unwrap()));
+    bits.push(u64::from(t.latch_rounds(sc_timing::Scenario(0)).unwrap()));
     bits
 }
 
@@ -192,7 +192,7 @@ fn latch_borrowing_bit_identical_1_8_16() {
         };
         // The latches borrow: the iteration takes more than one round.
         let (mut t, _) = Timer::new(&snap, &knobs, &WireKnobs::default(), &Job::new(None)).unwrap();
-        let rounds = t.latch_rounds().unwrap();
+        let rounds = t.latch_rounds(sc_timing::Scenario(0)).unwrap();
         assert!(rounds > 1, "{mode}: {rounds} rounds");
         let one = run_at(1, || everything(&snap, &knobs)).unwrap();
         for threads in [8, 16] {
@@ -439,7 +439,7 @@ fn tag_count(snap: &Snapshot) -> usize {
         &Job::new(None),
     )
     .unwrap();
-    t.tags().unwrap().len()
+    t.tags(sc_timing::Scenario(0)).unwrap().len()
 }
 
 /// The tags of the exception states, their IDs, every value and the paths do not depend on

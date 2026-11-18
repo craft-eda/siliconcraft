@@ -746,7 +746,7 @@ impl Timer {
     #[must_use]
     pub(crate) fn net_limits(&self, ix: &DrcIndex<'_>, n: u32) -> Option<NetLimits> {
         debug_assert!(
-            !self.forward_pending(),
+            !self.forward_pending_in(self.cur),
             "net_limits: forward work pending, call forward_ready first"
         );
         let d = self.graph.nets.driver[n as usize];
@@ -1296,7 +1296,10 @@ impl<'a> DrcReady<'a> {
     /// The queries of a timer whose values are up to date to the end (made from a
     /// `TimingReady`).
     pub(crate) fn of(t: &'a Timer, s: usize) -> Result<DrcReady<'a>, Diagnostic> {
-        debug_assert!(!t.forward_pending(), "DrcReady::of: forward work pending");
+        debug_assert!(
+            !t.forward_pending_in(s),
+            "DrcReady::of: forward work pending"
+        );
         if t.buffered.is_some() {
             return Err(Diagnostic::new(
                 DRC_BUFFERED,

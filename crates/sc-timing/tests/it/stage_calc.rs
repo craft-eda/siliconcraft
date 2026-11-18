@@ -41,7 +41,7 @@ fn timer(mode: &str) -> Timer {
 fn buffers(t: &Timer) -> Vec<LibCellId> {
     (0..with_rc().cell_count())
         .map(LibCellId::new)
-        .filter(|&c| t.buffer_timing(c).is_some())
+        .filter(|&c| t.buffer_timing(sc_timing::Scenario(0), c).is_some())
         .collect()
 }
 
@@ -142,8 +142,12 @@ fn estimate_bits(t: &Timer) -> Vec<u64> {
     for lumped in [false, true] {
         for q in queries(t) {
             let e = match &q {
-                Query::Buffer(b, sinks, slew) => t.stage_estimate(*b, at, sinks, *slew, lumped),
-                Query::Driver(c, p, sinks) => t.driver_stage_estimate(*c, *p, at, sinks, lumped),
+                Query::Buffer(b, sinks, slew) => {
+                    t.stage_estimate(sc_timing::Scenario(0), *b, at, sinks, *slew, lumped)
+                }
+                Query::Driver(c, p, sinks) => {
+                    t.driver_stage_estimate(sc_timing::Scenario(0), *c, *p, at, sinks, lumped)
+                }
             };
             out.extend(est_bits(e.unwrap()));
         }
@@ -212,7 +216,7 @@ fn stage_estimates_keep_their_bits() {
 fn sink_bits(t: &Timer) -> Vec<u64> {
     let mut out = Vec::new();
     for wire in [StageWire::Signal, StageWire::Clock] {
-        let calc = t.stage_calc(wire).unwrap();
+        let calc = t.stage_calc(sc_timing::Scenario(0), wire).unwrap();
         for d in details(t, &calc) {
             out.extend(est_bits(d.est()));
             let mut w = Vec::new();
@@ -275,7 +279,7 @@ fn a_stage_calc_without_a_design_gives_the_bits_of_the_timer() {
         let t = timer(mode);
         for wire in [StageWire::Lumped, StageWire::Signal, StageWire::Clock] {
             let ours = StageCalc::new(&lib, Some(&c), wire, m).unwrap();
-            let theirs = t.stage_calc(wire).unwrap();
+            let theirs = t.stage_calc(sc_timing::Scenario(0), wire).unwrap();
             let a: Vec<Vec<u64>> = details(&t, &ours).iter().map(detail_bits).collect();
             let b: Vec<Vec<u64>> = details(&t, &theirs).iter().map(detail_bits).collect();
             assert_eq!(a, b, "{mode} {wire:?}");
@@ -293,11 +297,17 @@ fn the_estimates_are_the_maxima_of_the_detail() {
     let t = timer("correlate");
     let at = Point { x: 0, y: 0 };
     for lumped in [false, true] {
-        let calc = t.stage_calc(StageWire::of(lumped)).unwrap();
+        let calc = t
+            .stage_calc(sc_timing::Scenario(0), StageWire::of(lumped))
+            .unwrap();
         for (q, d) in queries(&t).iter().zip(details(&t, &calc)) {
             let e = match q {
-                Query::Buffer(b, sinks, slew) => t.stage_estimate(*b, at, sinks, *slew, lumped),
-                Query::Driver(c, p, sinks) => t.driver_stage_estimate(*c, *p, at, sinks, lumped),
+                Query::Buffer(b, sinks, slew) => {
+                    t.stage_estimate(sc_timing::Scenario(0), *b, at, sinks, *slew, lumped)
+                }
+                Query::Driver(c, p, sinks) => {
+                    t.driver_stage_estimate(sc_timing::Scenario(0), *c, *p, at, sinks, lumped)
+                }
             }
             .unwrap();
             assert_eq!(est_bits(e), est_bits(d.est()));
@@ -323,8 +333,12 @@ fn one(calc: &StageCalc<'_>, t: &Timer, sinks: &[StageSink]) -> StageDetail {
 #[test]
 fn the_detail_has_each_edge_and_the_wire_to_each_sink() {
     let t = timer("correlate");
-    let signal = t.stage_calc(StageWire::Signal).unwrap();
-    let lumped = t.stage_calc(StageWire::Lumped).unwrap();
+    let signal = t
+        .stage_calc(sc_timing::Scenario(0), StageWire::Signal)
+        .unwrap();
+    let lumped = t
+        .stage_calc(sc_timing::Scenario(0), StageWire::Lumped)
+        .unwrap();
     let near = [sink(10.0, 0.0, 1.0)];
     let far = [sink(150.0, 0.0, 1.0)];
     let (dn, df) = (one(&signal, &t, &near), one(&signal, &t, &far));
@@ -346,7 +360,9 @@ fn the_detail_has_each_edge_and_the_wire_to_each_sink() {
         assert_eq!(dl.sink[i][0].slew_ps, dl.out_slew_ps[i]);
     }
     // The clock wire has its own unit RC.
-    let clock = t.stage_calc(StageWire::Clock).unwrap();
+    let clock = t
+        .stage_calc(sc_timing::Scenario(0), StageWire::Clock)
+        .unwrap();
     let dc = one(&clock, &t, &far);
     assert_ne!(dc.sink[0][0].delay_ps, df.sink[0][0].delay_ps);
     let per_dbu = |u: (f64, f64)| {
@@ -380,7 +396,7 @@ fn a_stage_of_a_cell_that_is_not_a_buffer_is_tim0606() {
     let t = timer("estimate");
     let inv = with_rc().cell("INVx1_ASAP7_75t_R").unwrap();
     let err = t
-        .stage_calc(StageWire::Signal)
+        .stage_calc(sc_timing::Scenario(0), StageWire::Signal)
         .unwrap()
         .stage_detail(inv, Point { x: 0, y: 0 }, &[sink(5.0, 0.0, 1.0)], 0.0)
         .unwrap_err();

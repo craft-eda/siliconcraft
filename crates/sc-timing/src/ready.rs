@@ -48,7 +48,10 @@ impl Timer {
         let s = self.one_scenario(sc)?;
         self.ensure_scenarios(&[s])?;
         self.with_scenario(s, Timer::flush_figures)?;
-        debug_assert!(!self.values_pending(), "a timing view with a value pending");
+        debug_assert!(
+            !self.values_pending_in(usize::from(s)),
+            "a timing view with a value pending"
+        );
         Ok(TimingGuard(Held::new(self, usize::from(s))))
     }
 }

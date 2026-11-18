@@ -453,7 +453,13 @@ fn async_groups_no_paths() {
     let tags: Vec<_> = req
         .iter()
         .filter(|(_, r)| !r[El::Late.idx()][0].is_nan())
-        .map(|(id, _)| t.tags().unwrap().get(*id).unwrap().clock)
+        .map(|(id, _)| {
+            t.tags(crate::types::Scenario(0))
+                .unwrap()
+                .get(*id)
+                .unwrap()
+                .clock
+        })
         .collect();
     assert_eq!(tags, [ClockId(1)]);
     let s = t.slack(v, SC, El::Late).unwrap().unwrap();
@@ -509,7 +515,12 @@ fn clock_through_icg_is_clock_network() {
     let ck = at(&mut t, "u_ff/CK");
     assert_eq!(t.clock_net().pins_at(ck), [(ck, ClockId(0), Rf::Rise)]);
     // No data arrival on the gated clock; the flop captures `din` at 1000.
-    assert!(t.values().unwrap().slots(gclk.0 as usize).is_empty());
+    assert!(
+        t.values(crate::types::Scenario(0))
+            .unwrap()
+            .slots(gclk.0 as usize)
+            .is_empty()
+    );
     let d = at(&mut t, "u_ff/D");
     let s = t.slack(d, SC, El::Late).unwrap().unwrap();
     close2(
@@ -720,7 +731,11 @@ fn preset_clear_arcs_are_off_by_default_tim0110() {
     // Only the clock launch reaches `Q`.
     let arr = t.arrival(q, SC).unwrap();
     assert_eq!(arr.len(), 1, "{arr:?}");
-    let tag = t.tags().unwrap().get(arr[0].0).unwrap();
+    let tag = t
+        .tags(crate::types::Scenario(0))
+        .unwrap()
+        .get(arr[0].0)
+        .unwrap();
     assert_eq!(tag.from, Origin::Internal);
     close2(
         arr[0].1[El::Late.idx()],
@@ -742,7 +757,14 @@ fn preset_clear_arcs_knob_times_the_reset_path() {
     assert_eq!(arr.len(), 2, "{arr:?}");
     let port = arr
         .iter()
-        .find(|(id, _)| t.tags().unwrap().get(*id).unwrap().from == Origin::Port)
+        .find(|(id, _)| {
+            t.tags(crate::types::Scenario(0))
+                .unwrap()
+                .get(*id)
+                .unwrap()
+                .from
+                == Origin::Port
+        })
         .unwrap();
     // The clear arc is positive unate with the clock-to-output tables, from the port at 100
     // with slew 0 into no load.
@@ -1010,7 +1032,14 @@ fn a_toggle_divider_feedback_is_master_data() {
     let d = at(&mut t, "u_div/D");
     let arr = t.arrival(d, SC).unwrap();
     assert_eq!(arr.len(), 1);
-    assert_eq!(t.tags().unwrap().get(arr[0].0).unwrap().clock, ClockId(0));
+    assert_eq!(
+        t.tags(crate::types::Scenario(0))
+            .unwrap()
+            .get(arr[0].0)
+            .unwrap()
+            .clock,
+        ClockId(0)
+    );
     let s = t.slack(d, SC, El::Late).unwrap().unwrap();
     close2(
         s,
@@ -1420,8 +1449,13 @@ fn a_clock_gate_behind_a_divider_is_an_ordinary_clock_network() {
     let d = at(&mut t, "u_x/D");
     let arr = t.arrival(d, SC).unwrap();
     assert!(
-        arr.iter()
-            .any(|(id, _)| t.tags().unwrap().get(*id).unwrap().clock == ClockId(1)),
+        arr.iter().any(|(id, _)| t
+            .tags(crate::types::Scenario(0))
+            .unwrap()
+            .get(*id)
+            .unwrap()
+            .clock
+            == ClockId(1)),
         "{arr:?}"
     );
 }

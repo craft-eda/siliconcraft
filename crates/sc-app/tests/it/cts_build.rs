@@ -677,7 +677,7 @@ fn the_stage_detail_has_the_wire_of_each_sink() {
         .pins_of(inst)
         .into_iter()
         .find(|&p| p != inp)
-        .and_then(|p| t.leaf_pin(p, &place))
+        .and_then(|p| t.leaf_pin(sc_timing::Scenario(0), p, &place))
         .and_then(|l| l.at)
         .unwrap();
     let sinks: Vec<sc_timing::stage::StageSink> = loads(b)
@@ -686,7 +686,7 @@ fn the_stage_detail_has_the_wire_of_each_sink() {
             let Obj::Pin(p) = tree.obj(c) else {
                 panic!("a sink is a pin")
             };
-            let l = t.leaf_pin(p, &place).unwrap();
+            let l = t.leaf_pin(sc_timing::Scenario(0), p, &place).unwrap();
             sc_timing::stage::StageSink {
                 at: l.at.unwrap(),
                 cap_ff: l.cap_ff,
@@ -696,7 +696,7 @@ fn the_stage_detail_has_the_wire_of_each_sink() {
     // The estimate and the worst wire delay and slew of each sink over the edges.
     let stage = |wire: StageWire| {
         let d = t
-            .stage_calc(wire)
+            .stage_calc(sc_timing::Scenario(0), wire)
             .unwrap()
             .stage_detail(cell, out, &sinks, 80.0)
             .unwrap();
@@ -710,7 +710,11 @@ fn the_stage_detail_has_the_wire_of_each_sink() {
         )
     };
     let (e, per) = stage(StageWire::Signal);
-    assert_eq!(e, t.stage_estimate(cell, out, &sinks, 80.0, false).unwrap());
+    assert_eq!(
+        e,
+        t.stage_estimate(sc_timing::Scenario(0), cell, out, &sinks, 80.0, false)
+            .unwrap()
+    );
     assert_eq!(per.len(), sinks.len());
     let dist = |k: usize| {
         let a = sinks[k].at;
@@ -736,16 +740,23 @@ fn the_stage_detail_has_the_wire_of_each_sink() {
     assert!(c.load_ff > e.load_ff, "{c:?} {e:?}");
     assert!(clock.iter().zip(&per).all(|(a, b)| a.0 > b.0), "{clock:?}");
     let dbu = t.dbu_per_um().unwrap();
-    let rc = |w: StageWire| t.stage_calc(w).unwrap().wire_rc_per_dbu();
+    let rc = |w: StageWire| {
+        t.stage_calc(sc_timing::Scenario(0), w)
+            .unwrap()
+            .wire_rc_per_dbu()
+    };
     let (r, cap) = rc(StageWire::Clock).unwrap();
     assert!((r * dbu - 0.01).abs() < 1e-12 && (cap * dbu - 0.4).abs() < 1e-12);
     let (r, cap) = rc(StageWire::Signal).unwrap();
     assert!((r * dbu - 0.001).abs() < 1e-12 && (cap * dbu - 0.2).abs() < 1e-12);
     assert_eq!(rc(StageWire::Lumped), None);
     // The stage of the cell as a driver has the same wire.
-    let out_pin = t.buffer_timing(cell).unwrap().out_pin;
+    let out_pin = t
+        .buffer_timing(sc_timing::Scenario(0), cell)
+        .unwrap()
+        .out_pin;
     let dd = t
-        .stage_calc(StageWire::Clock)
+        .stage_calc(sc_timing::Scenario(0), StageWire::Clock)
         .unwrap()
         .driver_stage_detail(cell, out_pin, sc_buffer::NO_DRIVER, out, &sinks)
         .unwrap();

@@ -170,7 +170,7 @@ fn cells(
         };
         let m = libs.master(id);
         let rep = m.repeater();
-        let timing = timer.buffer_timing(id);
+        let timing = timer.buffer_timing(sc_timing::Scenario(0), id);
         let (Some(rep), Some(_)) = (rep, timing) else {
             findings.push(Diagnostic::new(
                 NOT_A_BUFFER,
@@ -263,13 +263,16 @@ fn cells(
     let at = Point { x: 0, y: 0 };
     let mut models = Vec::with_capacity(found.len());
     for &(id, input, _, cap, area) in &found {
-        let in_cap = timer.buffer_timing(id).map_or(0.0, |b| b.in_cap_ff);
+        let in_cap = timer
+            .buffer_timing(sc_timing::Scenario(0), id)
+            .map_or(0.0, |b| b.in_cap_ff);
         let mut dl = Vec::new();
         let mut sl = Vec::new();
         for i in 1..=FIT_POINTS {
             let c = cap * f64::from(i) / f64::from(FIT_POINTS);
             let mut s_in = char_slew;
             let mut e = timer.stage_estimate(
+                sc_timing::Scenario(0),
                 id,
                 at,
                 &[sc_timing::stage::StageSink { at, cap_ff: c }],
@@ -279,6 +282,7 @@ fn cells(
             for _ in 1..FIX_ROUNDS {
                 s_in = e.worst_slew_ps;
                 e = timer.stage_estimate(
+                    sc_timing::Scenario(0),
                     id,
                     at,
                     &[sc_timing::stage::StageSink { at, cap_ff: c }],

@@ -1229,7 +1229,10 @@ fn trees(
     let inputs = tm.driver_inputs();
     let model = tm
         .timer()
-        .stage_calc(StageWire::of(logical || !tm.has_wire_model()))?
+        .stage_calc(
+            sc_timing::Scenario(0),
+            StageWire::of(logical || !tm.has_wire_model()),
+        )?
         .with_inputs(&inputs);
     let bknobs = t.knobs(tm.dbu_per_um(), true);
     let trees_phase = ctx.env.live.phase("trees");

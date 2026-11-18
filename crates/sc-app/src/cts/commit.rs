@@ -65,7 +65,9 @@ pub(super) fn jobs(
             }
             let obj = t.obj(n);
             let cap = match obj {
-                Obj::Pin(p) => timer.leaf_pin(p, &placement).map_or(0.0, |l| l.cap_ff),
+                Obj::Pin(p) => timer
+                    .leaf_pin(sc_timing::Scenario(0), p, &placement)
+                    .map_or(0.0, |l| l.cap_ff),
                 Obj::Port(p) => timer.top_port(p, &placement).map_or(0.0, |(_, l)| l),
                 Obj::Point => 0.0,
             };

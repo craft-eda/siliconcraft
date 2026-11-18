@@ -58,7 +58,7 @@ impl Reader<'_> {
     /// direction `dir`.
     fn leaf(&self, v: VertexId, dir: PinDirection) -> Option<(InstId, sc_timing::stage::LeafPin)> {
         let pin = self.tr.vertex_pin(v)?;
-        let lp = self.tr.leaf_pin(pin, self.at)?;
+        let lp = self.tr.leaf_pin(sc_timing::Scenario(0), pin, self.at)?;
         (self.direction(lp.cell, lp.lib_pin) == Some(dir))
             .then(|| (*self.design.pins.inst.get(pin.raw()), lp))
     }
@@ -152,7 +152,7 @@ impl Reader<'_> {
         let mut in_nets: Vec<NetId> = Vec::new();
         let mut in_flats: Vec<u32> = Vec::new();
         for q in d.pins_of(inst) {
-            let Some(lp) = self.tr.leaf_pin(q, self.at) else {
+            let Some(lp) = self.tr.leaf_pin(sc_timing::Scenario(0), q, self.at) else {
                 continue;
             };
             if self.direction(lp.cell, lp.lib_pin) != Some(PinDirection::Input) {
@@ -297,7 +297,9 @@ impl Cells for StageCells<'_> {
         let rd = self.rd;
         let m = rd.libs.master(cell);
         let area_um2 = m.area_um2.filter(|a| a.is_finite())?;
-        let in_cap_ff = rd.tr.pin_cap_ff(cell, stage.in_pin)?;
+        let in_cap_ff = rd
+            .tr
+            .pin_cap_ff(sc_timing::Scenario(0), cell, stage.in_pin)?;
         let in_max_trans_ps = self.extra.fan_generic.as_ref().map_or(f64::INFINITY, |g| {
             rd.drc
                 .pin_limits(g, cell, stage.in_pin)

@@ -899,7 +899,11 @@ fn reg_to_reg_setup_slack_hand_value() {
     // Arrival and required at ff2/D; one launch tag (clk, rise at the source).
     let arr = t.arrival(d2, SC).unwrap();
     assert_eq!(arr.len(), 1);
-    let tag = t.tags().unwrap().get(arr[0].0).unwrap();
+    let tag = t
+        .tags(crate::types::Scenario(0))
+        .unwrap()
+        .get(arr[0].0)
+        .unwrap();
     assert_eq!((tag.clock.0, tag.edge), (0, Rf::Rise));
     close2(arr[0].1[El::Late.idx()], [h.rise, h.fall]);
     let req = t.required(d2, SC).unwrap();
@@ -992,7 +996,11 @@ fn falling_edge_flop_captures_on_fall() {
     // ff2 launches on the falling edge: its Q arrival starts at 500, and the tag says so.
     let q = at(&mut t, "u_ff2/Q");
     let arr = t.arrival(q, SC).unwrap();
-    let tag = t.tags().unwrap().get(arr[0].0).unwrap();
+    let tag = t
+        .tags(crate::types::Scenario(0))
+        .unwrap()
+        .get(arr[0].0)
+        .unwrap();
     assert_eq!(tag.edge, Rf::Fall);
     close2(
         arr[0].1[El::Late.idx()],
@@ -1246,7 +1254,7 @@ fn clock_through_inverter_flips_polarity() {
     // source, at 500, and the falling edge at the pin is the rising edge at 0.
     let arr = t.arrival(y, SC).unwrap();
     assert_eq!(arr.len(), 2);
-    let tags = t.tags().unwrap().clone();
+    let tags = t.tags(crate::types::Scenario(0)).unwrap().clone();
     let edge = |i: usize| tags.get(arr[i].0).unwrap().edge;
     assert_eq!((edge(0), edge(1)), (Rf::Rise, Rf::Fall));
     close(arr[0].1[El::Late.idx()][1], 0.0);
@@ -1255,7 +1263,11 @@ fn clock_through_inverter_flips_polarity() {
     let q = at(&mut t, "u_ff1/Q");
     let arr = t.arrival(q, SC).unwrap();
     assert_eq!(arr.len(), 1);
-    let tag = t.tags().unwrap().get(arr[0].0).unwrap();
+    let tag = t
+        .tags(crate::types::Scenario(0))
+        .unwrap()
+        .get(arr[0].0)
+        .unwrap();
     assert_eq!(tag.edge, Rf::Fall);
     close2(
         arr[0].1[El::Late.idx()],
@@ -1315,7 +1327,7 @@ fn clock_reaching_data_pin_is_tim0274() {
     let edges: Vec<(Rf, f64)> = arr
         .iter()
         .map(|(id, a)| {
-            let tag = t.tags().unwrap().get(*id).unwrap();
+            let tag = t.tags(crate::types::Scenario(0)).unwrap().get(*id).unwrap();
             let rf = tag.edge;
             (rf, a[El::Late.idx()][rf.idx()])
         })
@@ -1366,7 +1378,13 @@ fn clock_through_a_non_unate_arc_has_both_polarities() {
     let arr = t.arrival(q, SC).unwrap();
     let edges: Vec<Rf> = arr
         .iter()
-        .map(|(id, _)| t.tags().unwrap().get(*id).unwrap().edge)
+        .map(|(id, _)| {
+            t.tags(crate::types::Scenario(0))
+                .unwrap()
+                .get(*id)
+                .unwrap()
+                .edge
+        })
         .collect();
     assert_eq!(edges, [Rf::Rise, Rf::Fall]);
 }
@@ -1377,7 +1395,12 @@ fn arrivals_of(t: &mut Timer, pin: &str) -> Vec<(Rf, f64)> {
     let arr = t.arrival(v, SC).unwrap();
     arr.iter()
         .map(|(id, a)| {
-            let rf = t.tags().unwrap().get(*id).unwrap().edge;
+            let rf = t
+                .tags(crate::types::Scenario(0))
+                .unwrap()
+                .get(*id)
+                .unwrap()
+                .edge;
             (rf, a[El::Late.idx()][rf.idx()])
         })
         .collect()
@@ -1554,9 +1577,9 @@ fn tag_ids_of_two_clocks_independent_of_threads() {
         sc_kernel::run_at(threads, || {
             let (mut t, _) = timer(&snap, sdc);
             t.update_full(&Job::new(None)).unwrap();
-            let tags: Vec<Tag> = (0..t.tags().unwrap().len())
+            let tags: Vec<Tag> = (0..t.tags(crate::types::Scenario(0)).unwrap().len())
                 .map(|i| {
-                    t.tags()
+                    t.tags(crate::types::Scenario(0))
                         .unwrap()
                         .get(crate::types::TagId(u32::try_from(i).unwrap()))
                         .unwrap()
@@ -2035,7 +2058,7 @@ fn a_clock_through_a_gate_is_data_behind_it() {
     let y = at(&mut t, "u_and/Y");
     let arr = t.arrival(y, SC).unwrap();
     assert_eq!(arr.len(), 3);
-    let tags = t.tags().unwrap().clone();
+    let tags = t.tags(crate::types::Scenario(0)).unwrap().clone();
     let find = |edge: Rf, from: Origin| {
         arr.iter()
             .find(|(id, _)| {
@@ -2128,7 +2151,12 @@ fn a_clock_through_a_latch_and_gate_reaches_the_flop() {
         [(ck, crate::types::ClockId(0), Rf::Rise)]
     );
     let gclk = at(&mut t, "u_and/Y");
-    assert!(t.values().unwrap().slots(gclk.0 as usize).is_empty());
+    assert!(
+        t.values(crate::types::Scenario(0))
+            .unwrap()
+            .slots(gclk.0 as usize)
+            .is_empty()
+    );
     // The flop captures `din` at 1000 and launches into `dout`.
     let d = at(&mut t, "u_ff/D");
     let s = t.slack(d, SC, El::Late).unwrap().unwrap();
@@ -2240,8 +2268,22 @@ fn a_clock_pin_has_its_ideal_arrival() {
     let arr = t.arrival(ck, SC).unwrap();
     assert_eq!(arr.len(), 2);
     let (rise, fall) = (arr[0].1, arr[1].1);
-    assert_eq!(t.tags().unwrap().get(arr[0].0).unwrap().edge, Rf::Rise);
-    assert_eq!(t.tags().unwrap().get(arr[1].0).unwrap().edge, Rf::Fall);
+    assert_eq!(
+        t.tags(crate::types::Scenario(0))
+            .unwrap()
+            .get(arr[0].0)
+            .unwrap()
+            .edge,
+        Rf::Rise
+    );
+    assert_eq!(
+        t.tags(crate::types::Scenario(0))
+            .unwrap()
+            .get(arr[1].0)
+            .unwrap()
+            .edge,
+        Rf::Fall
+    );
     for el in El::ALL {
         close(rise[el.idx()][0], 20.0);
         assert!(rise[el.idx()][1].is_nan());
@@ -2510,7 +2552,11 @@ fn a_clock_gate_pin_and_its_output_have_the_ideal_clock_arrival() {
         let arr = t.arrival(v, SC).unwrap();
         assert_eq!(arr.len(), 2, "{pin}");
         assert_eq!(
-            t.tags().unwrap().get(arr[0].0).unwrap().edge,
+            t.tags(crate::types::Scenario(0))
+                .unwrap()
+                .get(arr[0].0)
+                .unwrap()
+                .edge,
             Rf::Rise,
             "{pin}"
         );

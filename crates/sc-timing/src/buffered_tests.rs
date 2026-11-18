@@ -213,7 +213,7 @@ fn dump(t: &mut Timer) -> String {
                 let _ = writeln!(s, "{name} slack {} {}", el.idx(), bits(&x));
             }
         }
-        if let Some(l) = t.driven_load(id) {
+        if let Some(l) = t.driven_load(SC, id).unwrap() {
             let _ = writeln!(s, "{name} load {}", bits(&[l]));
         }
     }

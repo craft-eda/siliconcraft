@@ -1660,15 +1660,16 @@ impl Timer {
         Ok(&self.notes_merged)
     }
 
-    /// The rounds of the time borrowing iteration of latches in the last update, once every
-    /// value is up to date: at least 1, and at least 2 when the data of some latch leaves
-    /// later than in the first round (every latch starts at its opening edge).
+    /// The rounds of the time borrowing iteration of latches in the last update of scenario
+    /// `sc`, once its values are up to date: at least 1, and at least 2 when the data of some
+    /// latch leaves later than in the first round (every latch starts at its opening edge).
     ///
     /// # Errors
-    /// The errors of [`Timer::update`].
-    pub fn latch_rounds(&mut self) -> Result<u32, Diagnostic> {
-        self.ensure()?;
-        Ok(self.sv[self.cur].latch_rounds)
+    /// `TIM0001` for [`Scenario::WORST`] or a scenario the timer does not have; the errors of
+    /// [`Timer::update`].
+    pub fn latch_rounds(&mut self, sc: Scenario) -> Result<u32, Diagnostic> {
+        let s = self.ready_scenario(sc)?;
+        Ok(self.sv[s].latch_rounds)
     }
 
     /// The endpoints, in vertex order.
@@ -1695,19 +1696,22 @@ impl Timer {
         &self.res
     }
 
-    /// The late load in fF that the sink vertices `sinks` put on a net: the input capacitances
-    /// of the sink pins for the larger edge plus the late load of the output ports among them,
-    /// as `net_load` sums them.
-    #[must_use]
-    pub fn sinks_load_ff(&self, sinks: &[u32]) -> f64 {
+    /// The late load in fF that the sink vertices `sinks` put on a net in the corner of
+    /// scenario `sc`: the input capacitances of the sink pins for the larger edge plus the late
+    /// load of the output ports among them, as `net_load` sums them.
+    ///
+    /// # Errors
+    /// `TIM0001` for [`Scenario::WORST`] or a scenario the timer does not have.
+    pub fn sinks_load_ff(&self, sc: Scenario, sinks: &[u32]) -> Result<f64, Diagnostic> {
+        let s = usize::from(self.one_scenario(sc)?);
         let l = sinks_load(
-            &self.sv[self.cur].lib,
+            &self.sv[s].lib,
             &self.res,
             &self.info,
             sinks.iter().copied(),
             None,
         );
-        l.pin[0].max(l.pin[1]) + l.port[El::Late.idx()]
+        Ok(l.pin[0].max(l.pin[1]) + l.port[El::Late.idx()])
     }
 
     /// How net `n` is read: the one accessor of the loads and net hops, as `Env::net_hop`.
@@ -1737,22 +1741,32 @@ impl Timer {
         &self.clk
     }
 
-    /// The tags, once every value is up to date.
+    /// The tags of scenario `sc`, once its values are up to date.
     ///
     /// # Errors
-    /// The errors of [`Timer::update`].
-    pub fn tags(&mut self) -> Result<&TagTable, Diagnostic> {
-        self.ensure()?;
-        Ok(&self.sv[self.cur].tags)
+    /// `TIM0001` for [`Scenario::WORST`] or a scenario the timer does not have; the errors of
+    /// [`Timer::update`].
+    pub fn tags(&mut self, sc: Scenario) -> Result<&TagTable, Diagnostic> {
+        let s = self.ready_scenario(sc)?;
+        Ok(&self.sv[s].tags)
     }
 
-    /// The arrays of values, once every value is up to date.
+    /// The arrays of values of scenario `sc`, once they are up to date.
     ///
     /// # Errors
-    /// The errors of [`Timer::update`].
-    pub fn values(&mut self) -> Result<&Values, Diagnostic> {
-        self.ensure()?;
-        Ok(&self.sv[self.cur].vals)
+    /// `TIM0001` for [`Scenario::WORST`] or a scenario the timer does not have; the errors of
+    /// [`Timer::update`].
+    pub fn values(&mut self, sc: Scenario) -> Result<&Values, Diagnostic> {
+        let s = self.ready_scenario(sc)?;
+        Ok(&self.sv[s].vals)
+    }
+
+    /// Checks `sc` (one scenario, not [`Scenario::WORST`]) and brings its values up to date.
+    fn ready_scenario(&mut self, sc: Scenario) -> Result<usize, Diagnostic> {
+        self.assert_home();
+        let s = self.one_scenario(sc)?;
+        self.ensure_scenarios(&[s])?;
+        Ok(usize::from(s))
     }
 
     /// The vertex of the pin or port with this flat name; the lowest vertex when several have

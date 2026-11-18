@@ -272,8 +272,30 @@ pub struct PackedLib {
 /// `fall_transition`, `rise_constraint`, `fall_constraint`.
 pub(super) type Six = [Option<TableRef>; 6];
 
+/// The `when` condition of an arc as a key: no space next to an operator (`&`, `|`, `!`, `*`,
+/// `+`, `^`, `'`, parentheses), any other run of spaces one space. A space between two names
+/// can be an AND, so it does not match no space.
+fn when_key(w: Option<&str>) -> Option<String> {
+    const OPS: &[char] = &['&', '|', '!', '*', '+', '^', '\'', '(', ')'];
+    let w = w?;
+    let mut out = String::with_capacity(w.len());
+    let mut space = false;
+    for c in w.chars() {
+        if c.is_whitespace() {
+            space = true;
+            continue;
+        }
+        if space && !out.is_empty() && !out.ends_with(OPS) && !OPS.contains(&c) {
+            out.push(' ');
+        }
+        space = false;
+        out.push(c);
+    }
+    Some(out)
+}
+
 /// The master `b` of a cell of a corner in the pin and arc order of the master `a` of the same
-/// cell in the base corner. Pins are matched by name, arcs by the names of their pins, kind, sense and `when` condition (equal keys in order). A master already in that order is borrowed.
+/// cell in the base corner. Pins are matched by name, arcs by the names of their pins, kind, sense and `when` condition (equal keys in order; the condition up to spaces, see `when_key`). A master already in that order is borrowed.
 ///
 /// # Errors
 /// `"pins"` or `"arcs"` when the two masters do not have the same pins or arcs.
@@ -307,7 +329,7 @@ fn aligned<'a>(a: &Master, b: &'a Master) -> Result<std::borrow::Cow<'a, Master>
                     && name(a, x.to) == name(b, y.to)
                     && x.kind == y.kind
                     && x.sense == y.sense
-                    && x.when == y.when
+                    && when_key(x.when.as_deref()) == when_key(y.when.as_deref())
             })
             .ok_or("arcs")?;
         used[j] = true;

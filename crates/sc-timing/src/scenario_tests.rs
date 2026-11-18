@@ -401,7 +401,15 @@ fn identical_at_1_and_8_threads() {
             );
             let kn = TimingKnobs { grain: 1, ..k() };
             let mut t = new_timer(&db, &kn).unwrap();
+            // One fused full run of every scenario, before any reader asks for one.
+            t.update(&Job::new(None)).unwrap();
+            assert_eq!(
+                (t.sv[0].runs, t.sv[1].runs, t.sv[2].runs, t.full_runs),
+                (1, 1, 1, 1),
+                "one fused run"
+            );
             let mut out: Vec<Vec<Vec<u64>>> = (0..3).map(|s| values(&mut t, s)).collect();
+            assert_eq!(t.full_runs, 1, "the readers ran nothing more");
             let w = t.endpoint_slacks(Scenario::WORST, El::Late).unwrap();
             out.push(vec![w.iter().map(|x| x.1.to_bits()).collect()]);
             out
@@ -828,6 +836,19 @@ fn the_notes_of_every_scenario_reach_the_timer() {
         all[n0].1,
         format!("scenario fast: {}", t.sv[1].notes[0].message)
     );
+}
+
+/// A view of one scenario of a timer whose other scenarios are still behind (a debug build
+/// asserted on every scenario).
+#[test]
+fn a_view_of_one_scenario_ignores_the_others_pending_work() {
+    use crate::drc::DrcNets;
+    let db = two_scenarios();
+    let mut t = new_timer(&db, &k()).unwrap();
+    assert!(t.sv[1].stale, "scenario 1 is behind");
+    let g = t.timing_ready(Scenario(0)).unwrap();
+    assert!(g.sv[1].stale, "the view brought scenario 0 only");
+    let _ = g.ready().drc().unwrap().design_rules(DrcNets::All);
 }
 
 #[test]
@@ -1461,7 +1482,7 @@ fn latch_rounds_in_lockstep_equal_each_corner_alone() {
         .iter()
         .map(|&(n, f)| {
             let mut alone = new_timer(&latch_pipeline(scaled(n, f)), &k()).unwrap();
-            alone.latch_rounds().unwrap()
+            alone.latch_rounds(crate::types::Scenario(0)).unwrap()
         })
         .collect();
     assert_ne!(
@@ -1469,8 +1490,10 @@ fn latch_rounds_in_lockstep_equal_each_corner_alone() {
         "tt and ff need other rounds: {rounds:?}"
     );
     for order in [[0_usize, 1, 2], [1, 0, 2], [2, 1, 0]] {
+        let mut at_threads: Vec<Vec<Held>> = Vec::new();
         for threads in [1, 8] {
-            run_at(threads, || {
+            let out = run_at(threads, || {
+                let mut out = Vec::new();
                 let first = corners[order[0]];
                 let mut db = latch_pipeline(scaled(first.0, first.1));
                 for &i in &order[1..] {
@@ -1495,10 +1518,141 @@ fn latch_rounds_in_lockstep_equal_each_corner_alone() {
                             .unwrap();
                     let want = held(&mut alone, 0);
                     assert_eq!(got.1, rounds[i], "{order:?} scenario {s}: rounds");
+                    assert_eq!(
+                        t.latch_rounds(Scenario(s as u16)).unwrap(),
+                        rounds[i],
+                        "{order:?} scenario {s}: the reader names its scenario"
+                    );
                     assert_eq!(got, want, "{order:?} at {threads} threads, scenario {s}");
+                    out.push(got);
                 }
+                out
             })
             .unwrap();
+            at_threads.push(out);
         }
+        assert_eq!(
+            at_threads[0], at_threads[1],
+            "{order:?}: 1 thread equals 8 threads"
+        );
     }
+}
+
+// ---- readers name their scenario ----
+
+/// Every reader of one scenario takes the scenario: `WORST` and a scenario the timer does not
+/// have are refused, and the values read are those of the scenario named.
+#[test]
+fn readers_name_their_scenario() {
+    use crate::stage::StageWire;
+    let db = two_scenarios();
+    let mut t = new_timer(&db, &k()).unwrap();
+    let v = at(&mut t, "u_ff2/D");
+    let inv = db
+        .snapshot()
+        .design
+        .libs
+        .clone()
+        .unwrap()
+        .cell("INV")
+        .unwrap();
+    let c = |e: Diagnostic| e.code().as_str().to_owned();
+    for bad in [Scenario::WORST, Scenario(2)] {
+        assert_eq!(c(t.latch_rounds(bad).unwrap_err()), "TIM0001", "{bad:?}");
+        assert_eq!(c(t.tags(bad).err().unwrap()), "TIM0001", "{bad:?}");
+        assert_eq!(c(t.values(bad).err().unwrap()), "TIM0001", "{bad:?}");
+        assert_eq!(c(t.sinks_load_ff(bad, &[v.0]).unwrap_err()), "TIM0001");
+        assert_eq!(c(t.driven_load(bad, v).unwrap_err()), "TIM0001");
+        assert_eq!(c(t.overloaded_at(bad, v).unwrap_err()), "TIM0001");
+        assert_eq!(c(t.overloaded_queries(bad).unwrap_err()), "TIM0001");
+        assert_eq!(
+            c(t.stage_calc(bad, StageWire::Lumped).err().unwrap()),
+            "TIM0001"
+        );
+        assert_eq!(t.pin_cap_ff(bad, inv, 0), None, "{bad:?}");
+        assert_eq!(t.buffer_timing(bad, inv), None, "{bad:?}");
+    }
+    assert!(t.pin_cap_ff(Scenario(1), inv, 0).is_some());
+    // The values are those of the scenario named, each equal to a timer of its corner alone.
+    for (s, corner, factor) in [(0_u16, "tt", 1.0), (1, "ff", 0.5)] {
+        let mut alone_db = design(scaled_z(corner, factor));
+        add_sdc(&mut alone_db, "default");
+        let mut alone = new_timer(&alone_db, &k()).unwrap();
+        let want = alone.values(Scenario(0)).unwrap().arrival.clone();
+        let got = t.values(Scenario(s)).unwrap().arrival.clone();
+        assert_eq!(bits(&got), bits(&want), "scenario {s}");
+        assert_eq!(
+            t.tags(Scenario(s)).unwrap().len(),
+            alone.tags(Scenario(0)).unwrap().len()
+        );
+    }
+    let a0 = t.values(Scenario(0)).unwrap().arrival.clone();
+    let a1 = t.values(Scenario(1)).unwrap().arrival.clone();
+    assert_ne!(bits(&a0), bits(&a1), "the corners have other arrivals");
+    assert_eq!(t.cur, 0);
+}
+
+// ---- the last items of the review ----
+
+/// A scenario whose corner the design does not have is a fault of the timer, not a scenario to
+/// skip: the move is refused with `TIM0001`.
+#[test]
+fn a_scenario_whose_corner_is_gone_is_an_invariant_error() {
+    use crate::incr::cone::Move;
+    let db = zinv_only_in_the_first_corner();
+    let libs = db.snapshot().design.libs.clone().unwrap();
+    let inst = crate::incr::edit::tests::inst(&db, "u_inv");
+    let mut t = new_timer(&db, &k()).unwrap();
+    t.scenarios[1].corner = "gone".into();
+    let mv = Move::Resize {
+        inst,
+        to: libs.cell("ZINV").unwrap(),
+    };
+    let e = t
+        .evaluate_here_in(Scenario(0), &mv, 1000, &Job::new(None))
+        .unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0001");
+    assert!(e.message.contains("gone"), "{}", e.message);
+}
+
+/// `with_when_arcs` with the conditions written as `a` and `b`.
+fn with_when_text(s: LibSet, swapped: bool, a: &str, b: &str) -> LibSet {
+    let mut s = with_when_arcs(s, swapped);
+    let lib = Arc::make_mut(&mut s.libs[0].library);
+    let inv = lib.masters.iter_mut().find(|m| m.name == "INV").unwrap();
+    for arc in &mut inv.arcs {
+        let w = if arc.when.as_deref() == Some("S0") {
+            a
+        } else {
+            b
+        };
+        arc.when = Some(w.into());
+    }
+    s
+}
+
+/// The same `when` condition written with other spaces is the same arc; another condition is
+/// another arc.
+#[test]
+fn a_when_condition_matches_up_to_spaces() {
+    use crate::delay::PackedLib;
+    let job = Job::new(None);
+    let base = with_when_text(scaled("tt", 1.0), false, "S0&!S1", "S1&!S0");
+    let pack = |spaced: bool, swapped: bool| {
+        let (a, b) = if spaced {
+            ("S0 & !S1", " S1  &!S0 ")
+        } else {
+            ("S0&!S1", "S1&!S0")
+        };
+        let libs = with_when_text(scaled("ff", 0.5), swapped, a, b);
+        PackedLib::build_corner(&base, &corner_of(&base, libs, "ff"), &job)
+    };
+    let plain = pack(false, false).unwrap().0;
+    assert_eq!(pack(true, false).unwrap().0, plain);
+    assert_eq!(pack(true, true).unwrap().0, plain);
+    // A space can be the AND of the condition: it does not match no space.
+    let base = with_when_text(scaled("tt", 1.0), false, "S0 S1", "S1 S0");
+    let libs = with_when_text(scaled("ff", 0.5), false, "S0S1", "S1S0");
+    let e = PackedLib::build_corner(&base, &corner_of(&base, libs, "ff"), &job).unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0804");
 }
