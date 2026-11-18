@@ -56,6 +56,12 @@ pub(crate) struct PeriodEntry {
     pub orfs_min_ps: Option<u64>,
     #[serde(default)]
     pub orfs_min_source: Option<String>,
+    /// The relaxed period of the placed fronts and the start of their minimum search, and its
+    /// source. At or above every minimum of the variant.
+    #[serde(default)]
+    pub pnr_relaxed_ps: Option<u64>,
+    #[serde(default)]
+    pub pnr_relaxed_source: Option<String>,
 }
 
 impl Periods {
@@ -114,9 +120,45 @@ impl Periods {
                     e.variant
                 ),
             }
+            check_relaxed(
+                &e.variant,
+                e.pnr_relaxed_ps,
+                e.pnr_relaxed_source.as_deref(),
+                e.sky130_min_ps,
+                e.orfs_min_ps,
+            )?;
         }
         Ok(p)
     }
+}
+
+/// The placed relaxed period is above 0, has a source and is at or above both minima.
+fn check_relaxed(
+    id: &str,
+    relaxed: Option<u64>,
+    source: Option<&str>,
+    ours: Option<u64>,
+    orfs: Option<u64>,
+) -> Result<()> {
+    match (relaxed, source) {
+        (None, None) => return Ok(()),
+        (Some(_), None) => bail!("variant {id}: pnr_relaxed_ps has no pnr_relaxed_source"),
+        (None, Some(_)) => bail!("variant {id}: pnr_relaxed_source has no pnr_relaxed_ps"),
+        (Some(0), _) => bail!("variant {id}: pnr_relaxed_ps is 0"),
+        (Some(_), Some(s)) if s.trim().is_empty() => {
+            bail!("variant {id}: pnr_relaxed_source is empty")
+        }
+        (Some(_), Some(_)) => {}
+    }
+    let r = relaxed.unwrap_or(0);
+    for (field, m) in [("sky130_min_ps", ours), ("orfs_min_ps", orfs)] {
+        if let Some(m) = m
+            && m > r
+        {
+            bail!("variant {id}: pnr_relaxed_ps {r} is below {field} {m}");
+        }
+    }
+    Ok(())
 }
 
 /// The manifest file.
@@ -173,6 +215,14 @@ pub(crate) struct Variant {
     /// Where `orfs_min_ps` comes from; present exactly when the period is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orfs_min_source: Option<String>,
+    /// The relaxed period of the placed fronts and of the start of `--min-search`, in ps
+    /// (`pnr_relaxed_ps` of `bench/corpus/pulp-periods.toml`), at or above the minima of both
+    /// flows. Absent: none set; a front or a search of the variant is then an error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pnr_relaxed_ps: Option<u64>,
+    /// Where `pnr_relaxed_ps` comes from; present exactly when the period is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pnr_relaxed_source: Option<String>,
     /// The technologies that have an SDC for this variant.
     pub technologies: Vec<String>,
     /// The Slang options of `yosys-slang.args`.
@@ -231,6 +281,30 @@ impl Variant {
     }
 }
 
+impl Variant {
+    /// The relaxed period of the placed fronts and the start of `--min-search`, with its source.
+    /// Never `sky130_period_ps`, which is the relaxed period of the synthesis benches.
+    ///
+    /// # Errors
+    /// The variant has no `pnr_relaxed_ps`, or another kit than sky130.
+    pub(crate) fn pnr_relaxed(&self, kit: Kit) -> Result<Period> {
+        if kit != Kit::Sky130 {
+            bail!("{}: pnr_relaxed_ps is a sky130 period", self.id);
+        }
+        match (self.pnr_relaxed_ps, &self.pnr_relaxed_source) {
+            (Some(ps), Some(source)) => Ok(Period {
+                ps,
+                source: source.clone(),
+                in_sdc: true,
+            }),
+            _ => bail!(
+                "{} has no pnr_relaxed_ps in bench/corpus/pulp-periods.toml; a placed front or search starts from it",
+                self.id
+            ),
+        }
+    }
+}
+
 /// One target of a front: its index (`front<index>` is its run folder) and its period.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FrontTarget {
@@ -246,15 +320,11 @@ fn flow_min(v: &Variant, flow: Flow) -> Option<(u64, &String)> {
     }
 }
 
-/// The front targets of `v` on `kit` for `flow`, with `r` the relaxed period (the stored corpus
-/// period) and `m` the minimum period of that flow (`sky130_min_ps` for ours, `orfs_min_ps`
-/// for ORFS; the minimum of one flow never stands in for the other).
-///
-/// - `m < r`: `r`, two periods evenly spaced between `m` and `r` (rounded to whole ps toward
-///   `r`), `m` and 0.9 `m` (rounded up).
-/// - `m >= r` (the flow misses its relaxed period): `r`, `m / 0.9` and `m / 0.81` (the
-///   search's own 0.9 steps above `m`, rounded up, away from `m`), `m` and 0.9 `m` (rounded
-///   up).
+/// The front targets of `v` on `kit` for `flow`, with `r` the placed relaxed period
+/// (`pnr_relaxed_ps`, at or above the minima of both flows) and `m` the minimum period of that
+/// flow (`sky130_min_ps` for ours, `orfs_min_ps` for ORFS; the minimum of one flow never stands
+/// in for the other): `r`, two periods evenly spaced between `m` and `r` (rounded to whole ps
+/// toward `r`), `m` and 0.9 `m` (rounded up).
 ///
 /// Index 0 is the relaxed period, 1 and 2 the spaced points, 3 the minimum and 4 0.9 `m`. A
 /// target that repeats an earlier one is skipped; the others keep their index. A flow without a
@@ -262,14 +332,12 @@ fn flow_min(v: &Variant, flow: Flow) -> Option<(u64, &String)> {
 /// stored front; the periods of other kits are refused.
 ///
 /// # Errors
-/// No relaxed period, or another kit.
+/// No placed relaxed period, a minimum above it, or another kit.
 pub(crate) fn front_targets(v: &Variant, kit: Kit, flow: Flow) -> Result<Vec<FrontTarget>> {
     if kit != Kit::Sky130 {
         bail!("{}: the front targets are stored for sky130 only", v.id);
     }
-    let relaxed = v
-        .period_ps(kit, None)?
-        .with_context(|| format!("{} has no relaxed period", v.id))?;
+    let relaxed = v.pnr_relaxed(kit)?;
     let r = relaxed.ps;
     let mut all = vec![FrontTarget {
         index: 0,
@@ -279,6 +347,12 @@ pub(crate) fn front_targets(v: &Variant, kit: Kit, flow: Flow) -> Result<Vec<Fro
     let Some((m, src)) = flow_min(v, flow) else {
         return Ok(all);
     };
+    if m > r {
+        bail!(
+            "{}: pnr_relaxed_ps {r} is below the minimum {m} of the flow",
+            v.id
+        );
+    }
     let mk = |index: u8, ps: u64, what: &str| FrontTarget {
         index,
         period: Period {
@@ -287,27 +361,18 @@ pub(crate) fn front_targets(v: &Variant, kit: Kit, flow: Flow) -> Result<Vec<Fro
             in_sdc: true,
         },
     };
-    if m < r {
-        let span = r - m;
-        let third = |k: u64| m + (span * k).div_ceil(3);
-        all.push(mk(
-            1,
-            third(2),
-            "one third from the relaxed to the minimum period",
-        ));
-        all.push(mk(
-            2,
-            third(1),
-            "two thirds from the relaxed to the minimum period",
-        ));
-    } else {
-        all.push(mk(1, (m * 10).div_ceil(9), "the minimum period over 0.9"));
-        all.push(mk(
-            2,
-            (m * 100).div_ceil(81),
-            "the minimum period over 0.81",
-        ));
-    }
+    let span = r - m;
+    let third = |k: u64| m + (span * k).div_ceil(3);
+    all.push(mk(
+        1,
+        third(2),
+        "one third from the relaxed to the minimum period",
+    ));
+    all.push(mk(
+        2,
+        third(1),
+        "two thirds from the relaxed to the minimum period",
+    ));
     all.push(mk(3, m, "minimum period"));
     all.push(mk(4, (m * 9).div_ceil(10), "0.9 x the minimum period"));
     let mut seen = std::collections::BTreeSet::new();
@@ -396,6 +461,13 @@ impl Manifest {
                 }
                 _ => {}
             }
+            check_relaxed(
+                &v.id,
+                v.pnr_relaxed_ps,
+                v.pnr_relaxed_source.as_deref(),
+                v.sky130_min_ps,
+                v.orfs_min_ps,
+            )?;
             if parse_cells(&v.size)? != v.cells {
                 bail!("variant {}: cells {} is not size {}", v.id, v.cells, v.size);
             }
@@ -721,6 +793,16 @@ pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
                 .iter()
                 .find(|e| e.variant == id)
                 .and_then(|e| e.orfs_min_source.clone()),
+            pnr_relaxed_ps: periods
+                .period
+                .iter()
+                .find(|e| e.variant == id)
+                .and_then(|e| e.pnr_relaxed_ps),
+            pnr_relaxed_source: periods
+                .period
+                .iter()
+                .find(|e| e.variant == id)
+                .and_then(|e| e.pnr_relaxed_source.clone()),
             technologies,
             slang_args,
             macros,
@@ -785,6 +867,8 @@ fn add_derived(
         v.sky130_min_source = p.and_then(|e| e.min_source.clone());
         v.orfs_min_ps = p.and_then(|e| e.orfs_min_ps);
         v.orfs_min_source = p.and_then(|e| e.orfs_min_source.clone());
+        v.pnr_relaxed_ps = p.and_then(|e| e.pnr_relaxed_ps);
+        v.pnr_relaxed_source = p.and_then(|e| e.pnr_relaxed_source.clone());
         variants.push(v);
     }
     Ok(())
@@ -956,6 +1040,8 @@ mod tests {
             sky130_min_source: None,
             orfs_min_ps: None,
             orfs_min_source: None,
+            pnr_relaxed_ps: None,
+            pnr_relaxed_source: None,
             technologies: vec!["asap7".into()],
             slang_args: vec!["--ignore-assertions".into()],
             macros: vec![],
@@ -1138,8 +1224,11 @@ mod tests {
     #[test]
     fn front_targets_are_relaxed_two_spaced_min_and_one_over_constrained() {
         let mut v = variant("a.x");
-        v.sky130_period_ps = Some(13000);
-        v.sky130_period_source = Some("v0: relaxed".into());
+        // The synthesis period is not the start of the placed front.
+        v.sky130_period_ps = Some(8000);
+        v.sky130_period_source = Some("v0: synthesis".into());
+        v.pnr_relaxed_ps = Some(13000);
+        v.pnr_relaxed_source = Some("v0: relaxed".into());
         v.sky130_min_ps = Some(10000);
         v.sky130_min_source = Some("search of run 1".into());
         let t = front_targets(&v, Kit::Sky130, Flow::Ours).unwrap();
@@ -1172,8 +1261,8 @@ mod tests {
     #[test]
     fn front_targets_without_a_min_period_are_incomplete() {
         let mut v = variant("a.x");
-        v.sky130_period_ps = Some(13000);
-        v.sky130_period_source = Some("v0".into());
+        v.pnr_relaxed_ps = Some(13000);
+        v.pnr_relaxed_source = Some("v0".into());
         let t = front_targets(&v, Kit::Sky130, Flow::Ours).unwrap();
         assert_eq!(t.len(), 1);
         let e = front_targets_complete(&v, Kit::Sky130, Flow::Ours)
@@ -1181,6 +1270,91 @@ mod tests {
             .to_string();
         assert!(e.starts_with("a.x has no sky130_min_ps"), "{e}");
         assert!(front_targets(&variant("a.x"), Kit::Sky130, Flow::Ours).is_err());
+    }
+
+    #[test]
+    fn a_missing_pnr_relaxed_period_is_an_error_naming_the_field_never_the_synthesis_period() {
+        let mut v = variant("a.x");
+        v.sky130_period_ps = Some(13000);
+        v.sky130_period_source = Some("v0".into());
+        v.sky130_min_ps = Some(10000);
+        v.sky130_min_source = Some("search".into());
+        for flow in [Flow::Ours, Flow::Orfs] {
+            let e = front_targets(&v, Kit::Sky130, flow)
+                .unwrap_err()
+                .to_string();
+            assert!(e.starts_with("a.x has no pnr_relaxed_ps"), "{e}");
+        }
+        let e = front_targets_complete(&v, Kit::Sky130, Flow::Ours)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("pnr_relaxed_ps"), "{e}");
+        let e = v.pnr_relaxed(Kit::Sky130).unwrap_err().to_string();
+        assert!(e.contains("pnr_relaxed_ps"), "{e}");
+    }
+
+    #[test]
+    fn a_pnr_relaxed_period_below_a_minimum_is_refused() {
+        let entry = |extra: &str| {
+            format!(
+                "[[period]]\nvariant = \"a.x\"\nsky130_period_ps = 8000\nsource = \"s\"\n{extra}"
+            )
+        };
+        let mins = "sky130_min_ps = 9000\nmin_source = \"m\"\norfs_min_ps = 9500\norfs_min_source = \"o\"\n";
+        let ok = entry(&format!(
+            "{mins}pnr_relaxed_ps = 9500\npnr_relaxed_source = \"p\"\n"
+        ));
+        assert_eq!(
+            Periods::parse(&ok).unwrap().period[0].pnr_relaxed_ps,
+            Some(9500)
+        );
+        let e = Periods::parse(&entry(&format!(
+            "{mins}pnr_relaxed_ps = 9499\npnr_relaxed_source = \"p\"\n"
+        )))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            e.contains("a.x") && e.contains("9499") && e.contains("orfs_min_ps 9500"),
+            "{e}"
+        );
+        let e = Periods::parse(&entry(&format!(
+            "{mins}pnr_relaxed_ps = 8000\npnr_relaxed_source = \"p\"\n"
+        )))
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("sky130_min_ps 9000"), "{e}");
+        // The manifest refuses it too, and a period needs its source.
+        let mut v = variant("a.x");
+        v.sky130_min_ps = Some(9000);
+        v.sky130_min_source = Some("m".into());
+        v.pnr_relaxed_ps = Some(8999);
+        v.pnr_relaxed_source = Some("p".into());
+        let text = |v: &Variant| {
+            Manifest {
+                variant: vec![v.clone()],
+            }
+            .text()
+            .unwrap()
+        };
+        let e = Manifest::parse(&text(&v)).unwrap_err().to_string();
+        assert!(
+            e.contains("pnr_relaxed_ps 8999 is below sky130_min_ps 9000"),
+            "{e}"
+        );
+        v.pnr_relaxed_ps = Some(9000);
+        v.pnr_relaxed_source = None;
+        let e = Manifest::parse(&text(&v)).unwrap_err().to_string();
+        assert!(e.contains("no pnr_relaxed_source"), "{e}");
+        // The targets of a table that was not parsed are refused as well.
+        let mut v = with_mins(8000, Some(9000), None);
+        v.pnr_relaxed_ps = Some(8000);
+        let e = front_targets(&v, Kit::Sky130, Flow::Ours)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("a.x") && e.contains("8000") && e.contains("9000"),
+            "{e}"
+        );
     }
 
     #[test]
@@ -1217,25 +1391,6 @@ mod tests {
         assert_eq!(Manifest::parse(&m.text().unwrap()).unwrap(), m);
     }
 
-    #[test]
-    fn a_min_period_above_the_relaxed_period_is_a_measured_state() {
-        // The flow misses its relaxed target: its minimum is above it.
-        let mut v = variant("a.x");
-        v.sky130_period_ps = Some(13000);
-        v.sky130_period_source = Some("v0".into());
-        v.sky130_min_ps = Some(13001);
-        v.sky130_min_source = Some("x".into());
-        let m = Manifest {
-            variant: vec![v.clone()],
-        };
-        assert_eq!(Manifest::parse(&m.text().unwrap()).unwrap(), m);
-        let t = "[[period]]\nvariant = \"a.x\"\nsky130_period_ps = 8000\nsource = \"v0\"\nsky130_min_ps = 9000\nmin_source = \"m\"\n";
-        assert_eq!(
-            Periods::parse(t).unwrap().period[0].sky130_min_ps,
-            Some(9000)
-        );
-    }
-
     fn with_mins(relaxed: u64, ours: Option<u64>, orfs: Option<u64>) -> Variant {
         let mut v = variant("a.x");
         v.sky130_period_ps = Some(relaxed);
@@ -1244,6 +1399,8 @@ mod tests {
         v.sky130_min_source = ours.map(|_| "our search".into());
         v.orfs_min_ps = orfs;
         v.orfs_min_source = orfs.map(|_| "orfs search".into());
+        v.pnr_relaxed_ps = Some(relaxed);
+        v.pnr_relaxed_source = Some("pnr relaxed".into());
         v
     }
 
@@ -1294,30 +1451,10 @@ mod tests {
     }
 
     #[test]
-    fn a_min_period_above_the_relaxed_period_steps_up_in_ninths() {
-        let v = with_mins(4800, Some(5704), None);
-        // m / 0.9 and m / 0.81 rounded up, the minimum, and 0.9 m rounded up.
-        assert_eq!(
-            targets(&v, Flow::Ours),
-            [(0, 4800), (1, 6338), (2, 7042), (3, 5704), (4, 5134)]
-        );
-        front_targets_complete(&v, Kit::Sky130, Flow::Ours).unwrap();
-    }
-
-    #[test]
     fn a_target_that_repeats_an_earlier_one_is_skipped_and_the_others_keep_their_index() {
         // m == r: the minimum repeats the relaxed period.
         let v = with_mins(5000, Some(5000), None);
-        assert_eq!(
-            targets(&v, Flow::Ours),
-            [(0, 5000), (1, 5556), (2, 6173), (4, 4500)]
-        );
-        // Upward, 0.9 m equals the relaxed period: index 4 is skipped.
-        let v = with_mins(5082, Some(5646), None);
-        assert_eq!(
-            targets(&v, Flow::Ours),
-            [(0, 5082), (1, 6274), (2, 6971), (3, 5646)]
-        );
+        assert_eq!(targets(&v, Flow::Ours), [(0, 5000), (4, 4500)]);
         // Downward with a minimum so close that a spaced point meets the relaxed period.
         let v = with_mins(10002, Some(10000), None);
         assert_eq!(

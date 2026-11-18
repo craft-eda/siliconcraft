@@ -3,6 +3,11 @@
 # (`xtask-stack/src/pulp/manifest.rs` merges them into `pulp.toml` as `sky130_period_ps` and
 # `sky130_period_source`).
 #
+# `pnr_relaxed_ps` (with `pnr_relaxed_source`) is the relaxed period of the placed fronts and the start
+# of `bench corpus pnr --min-search`. It is at or above `sky130_min_ps` and `orfs_min_ps` (the
+# parser refuses it otherwise); `sky130_period_ps` is the relaxed period of the synthesis benches
+# and may be below the placed minimum. A variant without it has no placed front or search.
+#
 # One `
 
 [[period]]
@@ -38,6 +43,8 @@ sky130_min_ps = 39477
 min_source = "20261118T032750Z, 6c44f874d6d6263384993ed9b89c5a579c585ab7: smallest met target of the our-flow search from 28000 ps (runs 28000- 31112- 34569- 38410- 42678+ 40544+ 39477+ 38943- 39210-; + met, - missed), the judge reads our SDC at each target with ideal clocks"
 orfs_min_ps = 22254
 orfs_min_source = "20261118T033816Z, 6c44f874d6d6263384993ed9b89c5a579c585ab7: smallest met target of the ORFS search from 28000 ps (runs 28000+ 25200+ 22680+ 20412- 21546- 22113- 22396+ 22254+; + met, - missed), the judge reads our SDC at each target with ideal clocks"
+pnr_relaxed_ps = 42678
+pnr_relaxed_source = "20261118, 6c44f874d6d6263384993ed9b89c5a579c585ab7: the largest met target of the our-flow search from 28000 ps (42678+, see min_source); the ORFS search met 28000 ps and below, so 42678 is at or above both minima"
 
 [[period]]
 variant = "cvfpu.full"
@@ -57,6 +64,8 @@ sky130_min_ps = 6303
 min_source = "20261118T025926Z, 6c44f874d6d6263384993ed9b89c5a579c585ab7: smallest met target of the our-flow search from 13000 ps (runs 13000+ 11700+ 10530+ 9477+ 8529+ 7676+ 6908+ 6217- 6562+ 6389+ 6303+ 6260-; + met, - missed), the judge reads our SDC at each target with ideal clocks"
 orfs_min_ps = 9062
 orfs_min_source = "20261118T031552Z, 6c44f874d6d6263384993ed9b89c5a579c585ab7: smallest met target of the ORFS search from 13000 ps (runs 13000+ 11700+ 10530+ 9477+ 8529- 9003- 9240+ 9121+ 9062+; + met, - missed), the judge reads our SDC at each target with ideal clocks"
+pnr_relaxed_ps = 13000
+pnr_relaxed_source = "20261118: equal to sky130_period_ps, met by both flows in the 2026-11-18 searches (our-flow and ORFS, runs at 13000 ps in min_source and orfs_min_source)"
 
 [[period]]
 variant = "ita.default"
@@ -106,6 +115,8 @@ sky130_min_ps = 5704
 min_source = "20261118T031853Z, 6c44f874d6d6263384993ed9b89c5a579c585ab7: smallest met target of the our-flow search from 4800 ps (runs 4800- 5334- 5927+ 5630- 5778+ 5704+ 5667-; + met, - missed), the judge reads our SDC at each target with ideal clocks"
 orfs_min_ps = 4077
 orfs_min_source = "20261118T032518Z, 6c44f874d6d6263384993ed9b89c5a579c585ab7: smallest met target of the ORFS search from 4800 ps (runs 4800+ 4320+ 3888- 4104+ 3996- 4050- 4077+; + met, - missed), the judge reads our SDC at each target with ideal clocks"
+pnr_relaxed_ps = 5927
+pnr_relaxed_source = "20261118, 6c44f874d6d6263384993ed9b89c5a579c585ab7: the largest met target of the our-flow search from 4800 ps (5927+, see min_source); the ORFS search met 4800 ps and below, so 5927 is at or above both minima"
 
 [[period]]
 variant = "snitch_cluster.default"

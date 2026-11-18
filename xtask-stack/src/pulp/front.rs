@@ -516,24 +516,14 @@ const STEP: f64 = 0.9;
 /// The next target of the search of the minimum period, from the runs so far as
 /// `(target ps, met)` in order: start at the relaxed period and step down by 0.9 until the first
 /// miss, then bisect between the smallest met target and the largest missed target below it
-/// until they are within 1 % of the met one. A relaxed period that is missed is searched
-/// upward by 1 / 0.9. `None`: done. The cap of runs is the caller's ([`MAX_SEARCH_RUNS`]).
+/// until they are within 1 % of the met one. `None`: done, or the start was missed (the relaxed
+/// period is at or above the minimum of the flow, so a miss at the start has no next target). The cap of runs is the caller's ([`MAX_SEARCH_RUNS`]).
 pub(crate) fn next_search_target(history: &[(u64, bool)]) -> Option<u64> {
     if history.is_empty() {
         return None;
     }
     let met = history.iter().filter(|h| h.1).map(|h| h.0).min();
-    let Some(met) = met else {
-        let top = history.iter().map(|h| h.0).max()?;
-        #[allow(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            clippy::cast_precision_loss,
-            reason = "a period in ps is far below 2^52"
-        )]
-        let next = (top as f64 / STEP).ceil() as u64;
-        return Some(next);
-    };
+    let met = met?;
     let missed = history
         .iter()
         .filter(|h| !h.1 && h.0 < met)
@@ -1151,7 +1141,8 @@ Path Type: max
             Some(11115)
         );
         assert_eq!(next_search_target(&[(11200, true), (11100, false)]), None);
-        assert_eq!(next_search_target(&[(13000, false)]), Some(14445));
+        // A missed start has no next target: the search ends with no minimum.
+        assert_eq!(next_search_target(&[(13000, false)]), None);
         assert_eq!(next_search_target(&[]), None);
         // The cap is not a convergence: a history of MAX_SEARCH_RUNS runs that has not converged
         // still has a next target, and the caller decides.

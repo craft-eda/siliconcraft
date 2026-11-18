@@ -376,9 +376,7 @@ pub(super) fn items(variants: &[Variant], o: &Options) -> Result<Vec<Item>> {
         FrontMode::MinSearch => variants
             .iter()
             .map(|v| {
-                let start = v
-                    .period_ps(o.kit, None)?
-                    .with_context(|| format!("{} has no relaxed period", v.id))?;
+                let start = v.pnr_relaxed(o.kit)?;
                 Ok(Item::Search(v.clone(), start))
             })
             .collect(),
@@ -674,8 +672,8 @@ pub(crate) fn summary(root: &std::path::Path, o: &Options) -> Result<()> {
             continue;
         };
         let entry = periods.period.iter().find(|e| &e.variant == design);
-        let Some(relaxed) = entry.map(|e| e.sky130_period_ps) else {
-            failed.push(format!("{design}: no period in the periods table"));
+        let Some(relaxed) = entry.and_then(|e| e.pnr_relaxed_ps) else {
+            failed.push(format!("{design}: no pnr_relaxed_ps in the periods table"));
             continue;
         };
         let pts = |v: &Vec<(u8, FrontPoint)>| v.iter().map(|x| x.1.clone()).collect::<Vec<_>>();
@@ -774,6 +772,8 @@ pub(super) mod tests {
             sky130_min_source: min.map(|_| "search".to_owned()),
             orfs_min_ps: None,
             orfs_min_source: None,
+            pnr_relaxed_ps: Some(relaxed),
+            pnr_relaxed_source: Some("pnr relaxed: test".to_owned()),
             technologies: vec!["asap7".into()],
             slang_args: vec![],
             macros: vec![],
@@ -888,19 +888,11 @@ pub(super) mod tests {
         let text = s.report("a.x");
         assert!(text.contains("target 10530 ps: missed"), "{text}");
         assert!(text.contains("minimum period: 10603 ps"), "{text}");
-        // A search from a missed relaxed period goes upward.
+        // A missed start ends the search with no minimum and no upward run: the relaxed period
+        // is at or above the minimum of the flow.
         let s = search_min(9000, |t| fake(&v, t, 10000));
-        assert_eq!(s.history[0], (9000, false));
-        assert!(s.min().is_some_and(|m| m >= 10000));
-        // A flow that never meets a target stops at the cap, with no minimum.
-        let s = search_min(9000, |t| fake(&v, t, u64::MAX));
-        assert_eq!(s.min(), None);
-        assert!(
-            s.error.as_deref().unwrap_or("").contains("no convergence"),
-            "{:?}",
-            s.error
-        );
-        assert_eq!(s.history.len(), front::MAX_SEARCH_RUNS);
+        assert_eq!(s.history, [(9000, false)]);
+        assert_eq!((s.min(), s.error.clone()), (None, None));
     }
 
     #[test]
@@ -1036,12 +1028,14 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn one_failed_search_does_not_stop_the_other_minima_and_a_minimum_above_the_relaxed_period_is_recorded()
+    fn one_failed_search_does_not_stop_the_other_minima_and_a_minimum_above_the_relaxed_period_is_refused()
      {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("bench/corpus")).unwrap();
         let entry = |v: &str, ps: u64| {
-            format!("[[period]]\nvariant = \"{v}\"\nsky130_period_ps = {ps}\nsource = \"s\"\n\n")
+            format!(
+                "[[period]]\nvariant = \"{v}\"\nsky130_period_ps = {ps}\nsource = \"s\"\npnr_relaxed_ps = {ps}\npnr_relaxed_source = \"p\"\n\n"
+            )
         };
         let table = format!(
             "{}{}{}",
@@ -1062,11 +1056,16 @@ pub(super) mod tests {
             .unwrap_err()
             .to_string();
         assert!(e.contains("c.z: target 8000 ps gave no point"), "{e}");
-        assert!(!e.contains("a.x") && !e.contains("b.y"), "{e}");
+        assert!(!e.contains("a.x"), "{e}");
+        // A minimum above the placed relaxed period is not recorded, and is named.
+        assert!(
+            e.contains("b.y: not recorded") && e.contains("below sky130_min_ps 12000"),
+            "{e}"
+        );
         let after = std::fs::read_to_string(tmp.path().join(PERIODS)).unwrap();
         let p = crate::pulp::manifest::Periods::parse(&after).unwrap();
         assert_eq!(p.period[0].sky130_min_ps, Some(10000));
-        assert_eq!(p.period[1].sky130_min_ps, Some(12000));
+        assert_eq!(p.period[1].sky130_min_ps, None);
         assert_eq!(p.period[2].sky130_min_ps, None);
     }
 
