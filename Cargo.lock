@@ -5428,6 +5428,9 @@ dependencies = [
 [[package]]
 name = "sc-text"
 version = "0.0.0"
+dependencies = [
+ "sc-core",
+]
 
 [[package]]
 name = "sc-tiles"

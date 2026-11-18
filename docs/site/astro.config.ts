@@ -97,6 +97,7 @@ export default defineConfig({
               collapsed: true,
               items: [
                 "design/platform",
+                "design/platform/crate-layering",
                 "design/platform/names-and-buses",
                 "design/platform/instance-pin-lists",
                 "design/platform/route-segments",
