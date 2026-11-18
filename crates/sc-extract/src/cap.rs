@@ -24,6 +24,7 @@ use sc_db::{Design, SegsByLayer};
 use sc_rcx_rules::{Context, Rules};
 
 use crate::network::{Graph, Wire};
+use crate::terms::{Group, Terms};
 use crate::{Issue, IssueKind, Tech};
 
 /// One routed shape in the index.
@@ -118,6 +119,7 @@ pub(crate) fn node_caps(
     tech: &Tech,
     rules: &Rules,
     index: &Index,
+    terms: &mut Terms,
     issues: &mut Vec<Issue>,
 ) -> Vec<f64> {
     let mut gnd = vec![0.0_f64; graph.nodes.len()];
@@ -186,14 +188,21 @@ pub(crate) fn node_caps(
                     ),
                 ));
             }
-            let per_um = |spacing: Option<i64>| -> f64 {
+            // The fringe and coupling per um of one side.
+            let per_um = |spacing: Option<i64>| -> (f64, f64) {
                 #[allow(clippy::cast_precision_loss, reason = "a spacing is far below 2^53")]
                 let d_um = spacing.map_or(far_um, |s| (s as f64 / 1000.0).min(far_um));
                 rules
                     .lookup(metal, ctx, width_um, d_um)
-                    .map_or(0.0, |r| r.fringe + r.coupling)
+                    .map_or((0.0, 0.0), |r| (r.fringe, r.coupling))
             };
-            let total = f64::from(c.t1 - c.t0) / 1000.0 * (per_um(c.low) + per_um(c.high));
+            let len_um = f64::from(c.t1 - c.t0) / 1000.0;
+            let (lo, hi) = (per_um(c.low), per_um(c.high));
+            let total = len_um * (lo.0 + lo.1 + (hi.0 + hi.1));
+            if let Some(g) = Group::of(ctx) {
+                terms.fringe[g as usize] += len_um * (lo.0 + hi.0);
+                terms.coupling[g as usize] += len_um * (lo.1 + hi.1);
+            }
             let p = pieces[pi];
             gnd[p.a as usize] += total / 2.0;
             gnd[p.b as usize] += total / 2.0;
@@ -217,6 +226,7 @@ pub(crate) fn node_caps(
             continue;
         };
         let total = f64::from(v.len) / 1000.0 * 2.0 * row.fringe;
+        terms.via += total;
         gnd[v.a as usize] += total / 2.0;
         gnd[v.b as usize] += total / 2.0;
     }

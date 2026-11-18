@@ -20,6 +20,7 @@ use serde::Deserialize;
 
 use super::correlate::{Script, parse_tool, sc_endpoints, script};
 use super::stats::{match_by_name, median, quantile, spearman};
+use super::terms;
 use super::{Tools, metric, run_sc, run_tcl};
 
 const DESIGN: &str = "ibex.minimal";
@@ -64,6 +65,12 @@ struct Limits {
     estimated_max: u64,
     /// The partially annotated drivers `OpenSTA` reports with our SPEF, at most.
     partial_ours_max: u64,
+    /// The limits of each term of the capacitance over all nets, by term name.
+    #[serde(default)]
+    terms: BTreeMap<String, terms::TermLimit>,
+    /// The limits of each class of nets, by class name.
+    #[serde(default)]
+    classes: BTreeMap<String, terms::ClassLimit>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -74,9 +81,9 @@ struct LimitsFile {
 
 /// The totals of one net of a SPEF file.
 #[derive(Debug, Clone, Default)]
-struct Tot {
-    c: f64,
-    r: f64,
+pub(super) struct Tot {
+    pub(super) c: f64,
+    pub(super) r: f64,
     nodes: usize,
     /// Pins and ports of `*CONN` that no capacitor or resistor names.
     loose: Vec<String>,
@@ -86,7 +93,7 @@ fn key(name: &str, bit: Option<i32>) -> String {
     bit.map_or_else(|| name.to_owned(), |b| format!("{name}[{b}]"))
 }
 
-fn totals(file: &Path) -> Result<BTreeMap<String, Tot>> {
+pub(super) fn totals(file: &Path) -> Result<BTreeMap<String, Tot>> {
     let bytes = std::fs::read(file).with_context(|| format!("cannot read {}", file.display()))?;
     let (spef, _) = sc_spef::read(&bytes, &file.display().to_string())
         .map_err(|d| anyhow::anyhow!("{}: {}", file.display(), d[0].message))?;
@@ -137,17 +144,19 @@ fn totals(file: &Path) -> Result<BTreeMap<String, Tot>> {
 
 /// The wire of one net: length in um by layer, and vias.
 #[derive(Debug, Default, Clone)]
-struct Wire {
+pub(super) struct Wire {
     by_layer: BTreeMap<String, f64>,
+    /// The vias of the net.
+    pub(super) vias: usize,
 }
 
 impl Wire {
-    fn length(&self) -> f64 {
+    pub(super) fn length(&self) -> f64 {
         self.by_layer.values().sum()
     }
 
     /// The layer with the most wire.
-    fn main_layer(&self) -> String {
+    pub(super) fn main_layer(&self) -> String {
         self.by_layer
             .iter()
             .max_by(|a, b| a.1.total_cmp(b.1))
@@ -178,6 +187,9 @@ fn wires(file: &Path) -> Result<BTreeMap<String, Wire>> {
             };
             let mut last: Option<(i32, i32)> = None;
             for it in items {
+                if matches!(it, WireItem::Via { .. }) {
+                    w.vias += 1;
+                }
                 if let WireItem::Point { at, .. } = it {
                     if let Some((x, y)) = last {
                         let len = f64::from((at.x - x).abs() + (at.y - y).abs()) / 1000.0;
@@ -187,7 +199,7 @@ fn wires(file: &Path) -> Result<BTreeMap<String, Wire>> {
                 }
             }
         }
-        if !w.by_layer.is_empty() {
+        if !w.by_layer.is_empty() || w.vias > 0 {
             out.insert(key(&n.name.value.name, n.name.value.bit), w);
         }
     }
@@ -469,6 +481,29 @@ pub(super) fn run(t: &Tools, names: &[String]) -> Result<()> {
         })
     });
 
+    // The terms of the capacitance of each net against the terms of OpenRCX.
+    let limits: LimitsFile = toml::from_str(
+        &std::fs::read_to_string(t.root.join(LIMITS))
+            .with_context(|| format!("cannot read {LIMITS}"))?,
+    )
+    .with_context(|| format!("bad {LIMITS}"))?;
+    let limit = limits.extracted.iter().find(|l| l.name == DESIGN);
+    let no_terms = BTreeMap::new();
+    let no_classes = BTreeMap::new();
+    let term_bad = terms::report(&terms::Inputs {
+        t,
+        work: &work,
+        def: &plain.join("routed.def"),
+        rules: &t.root.join(RULES),
+        terms_file: &work.join("out/terms.tsv"),
+        ours: &ours,
+        theirs: &theirs,
+        wire: &wire,
+        term_limits: limit.map_or(&no_terms, |l| &l.terms),
+        class_limits: limit.map_or(&no_classes, |l| &l.classes),
+        check: t.set.is_empty() && limit.is_some(),
+    })?;
+
     // Endpoint slack.
     let liberty = t.hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib");
     let netlist = plain.join("netlist.v");
@@ -573,19 +608,14 @@ pub(super) fn run(t: &Tools, names: &[String]) -> Result<()> {
         println!("  limits not checked: knobs set ({})", t.set.join(", "));
         return Ok(());
     }
-    let limits: LimitsFile = toml::from_str(
-        &std::fs::read_to_string(t.root.join(LIMITS))
-            .with_context(|| format!("cannot read {LIMITS}"))?,
-    )
-    .with_context(|| format!("bad {LIMITS}"))?;
-    let Some(l) = limits.extracted.iter().find(|l| l.name == DESIGN) else {
+    let Some(l) = limit else {
         bail!("NOT CHECKED: no [[extracted]] entry for {DESIGN} in {LIMITS}");
     };
     #[allow(clippy::cast_precision_loss, reason = "counts compared with a limit")]
     let count = |v: Option<u64>| v.map_or(f64::NAN, |v| v as f64);
     #[allow(clippy::cast_precision_loss, reason = "counts compared with a limit")]
     let lim = |v: u64| v as f64;
-    let mut bad = Vec::new();
+    let mut bad = term_bad;
     for (what, v, max) in [
         ("net C median relative error", c[0], l.c_median_rel),
         ("net C p99 relative error", c[2], l.c_p99_rel),

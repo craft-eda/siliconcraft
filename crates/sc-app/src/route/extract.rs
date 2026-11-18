@@ -32,6 +32,12 @@ pub struct ExtractParams {
     /// The RC corner to store the networks for. Default: the RC corner of the first corner of
     /// the design.
     pub rc_corner: Option<String>,
+    /// A file to write the capacitance of each extracted net by term to, as tab-separated
+    /// text: the net name, then fringe and coupling in fF for the groups `over0`, `overn`,
+    /// `under`, `ou` (the table groups `OVER 0`, `OVER n`, `UNDER n`, `OVER n UNDER m`), the
+    /// fringe of `diag` (`DIAGUNDER`) and `via`. For the comparison with the reference
+    /// extraction. Default: not written.
+    pub terms: Option<String>,
 }
 
 /// The output of `route.extract`.
@@ -104,6 +110,33 @@ fn number_layers(routing: &[bool], rules: &Rules) -> Result<Vec<Option<u8>>, (us
         .collect())
 }
 
+/// The terms of the nets as tab-separated text: a header, then one line per net.
+fn terms_text(design: &sc_db::Design, terms: &[(sc_core::id::NetId, sc_extract::Terms)]) -> String {
+    use std::fmt::Write as _;
+    let mut text = String::from("net");
+    for g in sc_extract::Group::ALL {
+        let name = g.name();
+        if g == sc_extract::Group::Diag {
+            let _ = write!(text, "\t{name}_fr");
+        } else {
+            let _ = write!(text, "\t{name}_fr\t{name}_cc");
+        }
+    }
+    text.push_str("\tvia\n");
+    for (net, t) in terms {
+        let name = design.names.get(design.nets.name.get(net.raw()).raw());
+        let _ = write!(text, "{name}");
+        for (i, g) in sc_extract::Group::ALL.iter().enumerate() {
+            let _ = write!(text, "\t{}", t.fringe[i]);
+            if *g != sc_extract::Group::Diag {
+                let _ = write!(text, "\t{}", t.coupling[i]);
+            }
+        }
+        let _ = writeln!(text, "\t{}", t.via);
+    }
+    text
+}
+
 struct ExtractCmd;
 
 impl Command<Ctx> for ExtractCmd {
@@ -124,7 +157,7 @@ impl Command<Ctx> for ExtractCmd {
             The resistance of a wire piece comes from the library (`r_kohm_per_um` of the layer, scaled by the default width over the width of the wire) and of a via from its library resistance. The capacitance of a wire piece comes from the pattern tables of the rules file for its metal, width, spacing and the metals around it. Coupling capacitance is added to the capacitance to ground, so a network has no coupling capacitors. The routing layers are numbered from the bottom, and the library must have as many routing layers as the rules have metals (`APP1434`).\n\n\
             Power and ground nets are not extracted (`EXT0112`). A pin that touches no wire of its net (`EXT0109`) or a net whose shapes are in more than one piece (`EXT0110`) is reported. The networks are in net order and the same at any thread count. A later move of a pin of a net, or a change of its wires, drops its network.\n\n\
             The command replaces the network of each net it extracts and leaves the other nets of the RC corner as they are, so a net that is not routed keeps the network of an earlier `route.extract` or `io.read_spef`, and the timer uses it.\n\n\
-            `rc_corner` defaults to the RC corner of the first corner of the design.",
+            `rc_corner` defaults to the RC corner of the first corner of the design. With `terms` the command also writes the capacitance of each net by table group (see the parameter), in net order, for the comparison with the reference extraction.",
         )
         .with_examples(const { &[
             Example::flow(
@@ -163,6 +196,7 @@ params = { rules = "crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules" }
             "EXT0113", "APP1434", "DB0221", "DB0222", "IO0002",
         ])
         .with_plain_strings(&["rc_corner"])
+        .with_outputs(&["terms"])
         .with_undoable(true)
         .with_facts(
             &[Fact::Library, Fact::Netlist],
@@ -201,7 +235,13 @@ params = { rules = "crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules" }
         })?;
         let metals = metals_of(libs, &rules)?;
         let metal_of = |l: LayerId| metals.get(l.index()).copied().flatten();
-        let (nets, diags) = sc_extract::extract(&snap, &rules, &metal_of, &ctx.env.job)?;
+        let ((nets, diags), terms) =
+            sc_extract::extract_terms(&snap, &rules, &metal_of, &ctx.env.job)?;
+        if let Some(path) = &p.terms {
+            let text = terms_text(design, &terms);
+            std::fs::write(path, text)
+                .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {path}: {e}")))?;
+        }
         for d in diags {
             ctx.env.emit(d);
         }

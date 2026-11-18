@@ -36,6 +36,7 @@
 mod cap;
 pub mod codes;
 mod network;
+pub mod terms;
 
 use std::collections::BTreeMap;
 
@@ -48,6 +49,7 @@ use sc_kernel::{Job, csr_from_pairs, try_map, try_map_costed};
 use sc_rcx_rules::{Context, Rules};
 
 pub use codes::CODES;
+pub use terms::{Group, Terms};
 
 /// True: the coupling capacitance between wires is added to the capacitance to ground, and
 /// the networks hold no coupling capacitors.
@@ -118,6 +120,7 @@ impl Issue {
 /// The result of one net.
 struct NetOut {
     rc: Option<RcNet>,
+    terms: Terms,
     issues: Vec<Issue>,
 }
 
@@ -185,6 +188,9 @@ fn group<T: Copy + Send + Sync>(
 /// The networks of an extraction and its diagnostics.
 pub type Extracted = (Vec<(NetId, RcNet)>, Vec<Diagnostic>);
 
+/// The networks of an extraction with the capacitance of each net by term, in net order.
+pub type ExtractedTerms = (Extracted, Vec<(NetId, Terms)>);
+
 /// Extracts the RC networks of all routed nets of `snap`.
 ///
 /// A net is routed when it has a live segment or via. `metal_of` gives the `OpenRCX` metal
@@ -196,16 +202,30 @@ pub type Extracted = (Vec<(NetId, RcNet)>, Vec<Diagnostic>);
 /// # Errors
 /// `EXT0001` without a library set, `EXT0002` when the database unit is not 1000 per micron,
 /// and the diagnostic of the job when it is cancelled or its budget is spent.
-#[allow(
-    clippy::too_many_lines,
-    reason = "grouping, index, parallel map and fold, in order"
-)]
 pub fn extract(
     snap: &Snapshot,
     rules: &Rules,
     metal_of: &dyn Fn(LayerId) -> Option<u8>,
     job: &Job,
 ) -> Result<Extracted, Diagnostic> {
+    extract_terms(snap, rules, metal_of, job).map(|(e, _)| e)
+}
+
+/// [`extract`] with the capacitance of each extracted net by term ([`Terms`]), for the
+/// comparison with the reference extraction; the networks are the same.
+///
+/// # Errors
+/// As [`extract`].
+#[allow(
+    clippy::too_many_lines,
+    reason = "grouping, index, parallel map and fold, in order"
+)]
+pub fn extract_terms(
+    snap: &Snapshot,
+    rules: &Rules,
+    metal_of: &dyn Fn(LayerId) -> Option<u8>,
+    job: &Job,
+) -> Result<ExtractedTerms, Diagnostic> {
     let d = &snap.design;
     let Some(libs) = d.libs.as_ref() else {
         return Err(Diagnostic::new(
@@ -323,7 +343,11 @@ pub fn extract(
             };
             if let Some(why) = supply {
                 issues.push(Issue::new(IssueKind::Supply, why.to_string()));
-                return Ok(NetOut { rc: None, issues });
+                return Ok(NetOut {
+                    rc: None,
+                    terms: Terms::default(),
+                    issues,
+                });
             }
             let mut ports: Vec<network::PortPin> = Vec::new();
             for &io in ios.row(i) {
@@ -357,8 +381,9 @@ pub fn extract(
                 pins: pins.row(i),
                 ports: &ports,
             };
+            let mut terms = Terms::default();
             let rc = network::build(&shapes, &mut issues).map(|g| {
-                let gnd = cap::node_caps(&g, net, &tech, rules, &index, &mut issues);
+                let gnd = cap::node_caps(&g, net, &tech, rules, &index, &mut terms, &mut issues);
                 RcNet {
                     nodes: g.nodes,
                     res: g.res,
@@ -381,11 +406,12 @@ pub fn extract(
                 }
                 true
             });
-            Ok(NetOut { rc, issues })
+            Ok(NetOut { rc, terms, issues })
         },
     )?;
 
     let mut out = Vec::new();
+    let mut all_terms = Vec::new();
     let mut folded: BTreeMap<(IssueKind, String), (usize, NetId, u32, String)> = BTreeMap::new();
     for (order, (net, o)) in nets.iter().zip(outs).enumerate() {
         for issue in o.issues {
@@ -397,6 +423,7 @@ pub fn extract(
         }
         if let Some(rc) = o.rc {
             out.push((*net, rc));
+            all_terms.push((*net, o.terms));
         }
     }
     let mut diags: Vec<(usize, Diagnostic)> = folded
@@ -412,7 +439,7 @@ pub fn extract(
         codes::EXT0108,
         "coupling capacitance is added to the capacitance to ground; the networks have no coupling capacitors",
     ));
-    Ok((out, diags))
+    Ok(((out, diags), all_terms))
 }
 
 /// True when every shape of the net is special wiring (DEF `SPECIALNETS`): the supply grid.

@@ -40,6 +40,7 @@ mod extracted;
 pub mod stages;
 pub mod stats;
 pub mod steiner;
+mod terms;
 pub mod trace;
 
 use std::collections::{BTreeMap, BTreeSet};

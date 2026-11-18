@@ -123,3 +123,59 @@ fn the_nearest_of_two_neighbours_on_one_side_sets_the_spacing() {
         total(rc_of(&out, a))
     );
 }
+
+fn terms_of(w: &World, rules: &Rules, net: sc_core::id::NetId) -> sc_extract::Terms {
+    let (_, terms) = sc_extract::extract_terms(
+        &w.db.snapshot(),
+        rules,
+        &metal_of,
+        &sc_kernel::Job::new(None),
+    )
+    .unwrap();
+    terms.iter().find(|(n, _)| *n == net).unwrap().1
+}
+
+#[test]
+fn terms_split_the_capacitance_by_table_group_and_column() {
+    use sc_extract::Group;
+    let mut w = World::new();
+    // Paths without extensions: 10 um of m1 with a neighbour 0.34 um away on one side, and an
+    // m2 wire across it at x = 4 um.
+    let [a, _, _] = w.route(["a", "b", "c"], |t, [a, b, c]| {
+        t.add_seg(sc_db::Seg {
+            ext_a: Some(0),
+            ext_b: Some(0),
+            ..wire(a, M1, pt(0, 0), pt(10_000, 0), 140)
+        })
+        .unwrap();
+        t.add_seg(wire(b, M2, pt(4_000, -2_000), pt(4_000, 2_000), 140))
+            .unwrap();
+        t.add_seg(wire(c, M1, pt(-100, 480), pt(10_100, 480), 140))
+            .unwrap();
+    });
+    let rules = rules();
+    let t = terms_of(&w, &rules, a);
+    let far = far_um(&rules);
+    // The rows of the two sides: no neighbour (the last row) and 0.34 um.
+    let rows = |ctx| {
+        let f = rules.lookup(1, ctx, 0.14, far).unwrap();
+        let n = rules.lookup(1, ctx, 0.14, 0.34).unwrap();
+        (f.fringe + n.fringe, f.coupling + n.coupling)
+    };
+    let over = rows(Context::Over { below: 0 });
+    let under = rows(Context::Under { above: 2 });
+    let (i_over, i_under) = (Group::Over0 as usize, Group::Under as usize);
+    assert!(over.1 > 0.0 && under.1 > 0.0 && over.0 > 0.0 && under.0 > 0.0);
+    assert!(close(t.fringe[i_over], 9.86 * over.0), "{t:?}");
+    assert!(close(t.coupling[i_over], 9.86 * over.1), "{t:?}");
+    assert!(close(t.fringe[i_under], 0.14 * under.0), "{t:?}");
+    assert!(close(t.coupling[i_under], 0.14 * under.1), "{t:?}");
+    for g in [Group::OverN, Group::OverUnder, Group::Diag] {
+        assert_eq!(t.fringe[g as usize], 0.0);
+        assert_eq!(t.coupling[g as usize], 0.0);
+    }
+    assert_eq!(t.via, 0.0);
+    // The terms are the capacitance of the network.
+    let out = run(&w, &rules, &metal_of);
+    assert!(close(t.total(), total(rc_of(&out, a))), "{}", t.total());
+}
