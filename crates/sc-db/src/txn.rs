@@ -332,10 +332,7 @@ impl<'a> Txn<'a> {
         self.log_netlist(|b| b.edits += 1, || Op::SetMaster { inst, master, prev });
         // The pins of the new master may sit elsewhere, so the networks of the nets on the
         // pins no longer match.
-        for pin in self.design.pins_of(inst) {
-            let net = *self.design.pins.net.get(pin.raw());
-            self.drop_parasitics(net);
-        }
+        self.drop_parasitics_of_inst(inst);
         Ok(())
     }
 
@@ -994,6 +991,7 @@ impl<'a> Txn<'a> {
         let id = self.design.io_pins.push(port);
         self.db.hwm.iopins = id.raw() + 1;
         self.ops.push(Op::AddIoPin { port, id });
+        self.drop_parasitics_of_io_pin(id);
         Ok(id)
     }
 
@@ -1056,6 +1054,7 @@ impl<'a> Txn<'a> {
     /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `pin` is not live.
     pub fn delete_io_pin(&mut self, pin: IoPinId) -> Result<(), DbError> {
         self.check_io_pin(pin)?;
+        self.drop_parasitics_of_io_pin(pin);
         self.design.io_pins.kill(pin);
         self.ops.push(Op::DeleteIoPin { pin });
         Ok(())
@@ -1810,7 +1809,8 @@ impl<'a> Txn<'a> {
     /// # Errors
     /// [`DbError::UnknownRcCorner`] when no corner of the design has the RC corner.
     /// [`DbError::Dead`] or [`DbError::OutOfRange`] when a net is not live.
-    /// [`DbError::BadRcNet`] when a net is listed twice or a network breaks a rule of
+    /// [`DbError::RcNetTwice`] when a net is listed twice. [`DbError::CouplingNotStored`] when
+    /// a network has coupling capacitors. [`DbError::BadRcNet`] when a network breaks a rule of
     /// [`crate::parasitics`]: a pin that is not a live pin of the net, an index out of range,
     /// a value that is not a finite number of at least 0. A failing call changes nothing.
     pub fn set_parasitics(
@@ -1823,16 +1823,16 @@ impl<'a> Txn<'a> {
         }
         for (net, rc) in &mut nets {
             self.check_net(*net)?;
+            if !rc.couple.is_empty() {
+                return Err(DbError::CouplingNotStored { net: *net });
+            }
             crate::parasitics::normalise(rc);
             crate::parasitics::check_net(&self.design, *net, rc)
                 .map_err(|rule| DbError::BadRcNet { net: *net, rule })?;
         }
         nets.sort_by_key(|(n, _)| *n);
         if let Some(w) = nets.windows(2).find(|w| w[0].0 == w[1].0) {
-            return Err(DbError::BadRcNet {
-                net: w[0].0,
-                rule: "the net is listed twice".to_owned(),
-            });
+            return Err(DbError::RcNetTwice { net: w[0].0 });
         }
         if nets.is_empty() {
             return Ok(());

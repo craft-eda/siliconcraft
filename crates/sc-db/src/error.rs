@@ -145,6 +145,10 @@ pub const DB0220: Code = Code::error("DB0220");
 pub const DB0221: Code = Code::error("DB0221");
 /// Code `DB0222`: an RC network breaks a rule.
 pub const DB0222: Code = Code::error("DB0222");
+/// Code `DB0223`: an RC network has coupling capacitors, which are not stored yet.
+pub const DB0223: Code = Code::error("DB0223");
+/// Code `DB0224`: a net is listed twice in one set of RC networks.
+pub const DB0224: Code = Code::error("DB0224");
 
 /// Code `DB0301`: invalid extension definition.
 pub const DB0301: Code = Code::error("DB0301");
@@ -292,6 +296,18 @@ pub enum DbError {
         net: sc_core::id::NetId,
         /// The rule that failed.
         rule: String,
+    },
+    /// An RC network has coupling capacitors.
+    #[error("the RC network of net {net} has coupling capacitors, which are not stored")]
+    CouplingNotStored {
+        /// The net.
+        net: sc_core::id::NetId,
+    },
+    /// A net is listed twice in one set of RC networks.
+    #[error("the net {net} is listed twice in the RC networks")]
+    RcNetTwice {
+        /// The net.
+        net: sc_core::id::NetId,
     },
     /// Adding a constraint file would leave a declared scenario without its mode.
     #[error(
@@ -525,6 +541,8 @@ impl DbError {
             DbError::ScenarioLosesMode { .. } => DB0220,
             DbError::UnknownRcCorner { .. } => DB0221,
             DbError::BadRcNet { .. } => DB0222,
+            DbError::CouplingNotStored { .. } => DB0223,
+            DbError::RcNetTwice { .. } => DB0224,
             DbError::CornerDiff { ref code, .. } => code.clone(),
             DbError::NoTop => DB0013,
             DbError::MibEdit { .. } => DB0021,
@@ -967,7 +985,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DB0222,
         summary: "RC network not valid",
-        explanation: "The RC network given for a net breaks a rule. The message names the net and the rule: the net is not live or is listed twice, the network has no node, a node is on a pin that is not a live pin of the net or on a layer the library set lacks, a resistor names a node that is not there or joins a node to itself, the ground capacitances are not one per node, a coupling capacitor names a node that is not there or a net that is this net or not live, or a resistance or capacitance is not a finite number of at least 0. The call had no effect. Severity: error.",
+        explanation: "The RC network given for a net breaks a rule. The message names the net and the rule: the net is not live, the network has no node, a node is on a pin that is not a live pin of the net or on a layer the library set lacks, a resistor names a node that is not there or joins a node to itself, the ground capacitances are not one per node, or a resistance or capacitance is not a finite number of at least 0. The call had no effect. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0223,
+        summary: "RC network has coupling capacitors",
+        explanation: "An RC network given for a net, or one read from a checkpoint, has coupling capacitors. The database stores the coupling folded into the ground capacitances for now, so the list of coupling capacitors must be empty. The message names the net. The call had no effect. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0224,
+        summary: "net listed twice in the RC networks",
+        explanation: "One set of RC networks gives two networks for the same net. List each net once. The message names the net. The call had no effect. Severity: error.",
     },
     CodeInfo {
         code: DB0301,
@@ -1143,6 +1171,12 @@ mod tests {
             DbError::BadRcNet {
                 net: sc_core::id::NetId::new(0),
                 rule: "r".into(),
+            },
+            DbError::CouplingNotStored {
+                net: sc_core::id::NetId::new(0),
+            },
+            DbError::RcNetTwice {
+                net: sc_core::id::NetId::new(0),
             },
             DbError::ScenarioLosesMode {
                 scenario: "s".into(),

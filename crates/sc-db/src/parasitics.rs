@@ -176,8 +176,9 @@ pub(crate) fn normalise(rc: &mut RcNet) {
 }
 
 /// Checks the network `rc` of `net` against `d`: the net is live, the nodes have live pins of
-/// the net and layers of the library set, the indices are in range, and the values are finite
-/// and not negative.
+/// the net and layers of the library set, the indices are in range, the values are finite
+/// and not negative, and there are no coupling capacitors (coupling is folded into the
+/// ground capacitances).
 ///
 /// # Errors
 /// The first rule that fails, as text.
@@ -228,16 +229,8 @@ pub(crate) fn check_net(d: &Design, net: NetId, rc: &RcNet) -> Result<(), String
     if !rc.gnd.iter().all(|&c| good(c)) {
         return Err("a ground capacitance is not a finite number of at least 0".to_owned());
     }
-    for &(i, other, _, c) in &rc.couple {
-        if i as usize >= n {
-            return Err(format!("a coupling capacitor is on node {i} of {n}"));
-        }
-        if other == net || other.raw() >= d.nets.len() || !d.nets.is_alive(other) {
-            return Err("a coupling capacitor names a net that is this net or not live".to_owned());
-        }
-        if !good(c) {
-            return Err("a coupling capacitance is not a finite number of at least 0".to_owned());
-        }
+    if !rc.couple.is_empty() {
+        return Err("the network has coupling capacitors, which are not stored".to_owned());
     }
     Ok(())
 }
@@ -860,6 +853,38 @@ mod tests {
         assert_eq!(db.snapshot().design.parasitics, before.parasitics);
     }
 
+    #[test]
+    fn adding_and_deleting_an_io_pin_drop_the_net_of_its_port() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut db, f) = fixture(tmp.path());
+        let mut t = db.begin();
+        t.set_top(Some(f.top)).unwrap();
+        let _ = t.commit("top");
+        store(&mut db, &f);
+        let before = db.snapshot().design;
+        let mut t = db.begin();
+        let _ = t.add_io_pin(f.port).unwrap();
+        let _ = t.commit("add");
+        let after = db.snapshot().design;
+        assert!(after.rc_net("tt", f.n[0]).is_none());
+        assert!(after.rc_net("tt", f.n[1]).is_some());
+        db.undo().unwrap();
+        assert_eq!(db.snapshot().design.parasitics, before.parasitics);
+        // Delete: store again on top of the pin, then delete the pin.
+        let mut t = db.begin();
+        let io = t.add_io_pin(f.port).unwrap();
+        let _ = t.commit("add again");
+        store(&mut db, &f);
+        let before = db.snapshot().design;
+        let mut t = db.begin();
+        t.delete_io_pin(io).unwrap();
+        let _ = t.commit("delete");
+        assert!(db.snapshot().design.rc_net("tt", f.n[0]).is_none());
+        assert!(db.snapshot().design.rc_net("tt", f.n[1]).is_some());
+        db.undo().unwrap();
+        assert_eq!(db.snapshot().design.parasitics, before.parasitics);
+    }
+
     /// A drop copies one chunk of the stored networks, whatever their number.
     #[test]
     fn a_drop_copies_one_chunk_whatever_the_stored_count() {
@@ -956,7 +981,10 @@ mod tests {
             g(&mut rc);
             p.insert(f.n[0], Arc::new(rc));
         };
-        let cases: [(&str, &dyn Fn(&mut RcNet)); 7] = [
+        let cases: [(&str, &dyn Fn(&mut RcNet)); 8] = [
+            ("coupling capacitors, which are not stored", &|r| {
+                r.couple.push((0, f.n[1], 0, 1.0));
+            }),
             ("not a live pin of the net", &|r| r.nodes[0].pin = Some(f.c)),
             ("joins nodes 0 and 7 of 2", &|r| r.res[0].1 = 7),
             ("joins node 0 to itself", &|r| r.res[0].1 = 0),
@@ -1004,12 +1032,8 @@ mod tests {
         zero.gnd.clear();
         zero.res.clear();
         let mut coupled = one();
-        coupled.couple.push((0, f.n[1], 0, 1.0));
-        for (rc, part) in [
-            (bad_pin, "pin"),
-            (zero, "no node"),
-            (coupled, "this net or not live"),
-        ] {
+        coupled.couple.push((0, f.n[0], 0, 1.0));
+        for (rc, part) in [(bad_pin, "pin"), (zero, "no node")] {
             let (c, m) = code(
                 t.set_parasitics("tt", vec![(f.n[0], ok()), (f.n[1], rc)])
                     .unwrap_err(),
@@ -1021,7 +1045,14 @@ mod tests {
             t.set_parasitics("tt", vec![(f.n[0], ok()), (f.n[0], ok())])
                 .unwrap_err(),
         );
-        assert_eq!((c.as_str(), m.contains("listed twice")), ("DB0222", true));
+        assert_eq!((c.as_str(), m.contains("listed twice")), ("DB0224", true));
+        assert!(m.contains(&f.n[0].to_string()), "{m}");
+        let (c, m) = code(
+            t.set_parasitics("tt", vec![(f.n[0], ok()), (f.n[1], coupled)])
+                .unwrap_err(),
+        );
+        assert_eq!((c.as_str(), m.contains("coupling")), ("DB0223", true));
+        assert!(m.contains(&f.n[1].to_string()), "{m}");
         assert_eq!(t.design().parasitics, Vec::new());
         t.set_parasitics("tt", Vec::new()).unwrap();
         t.delete_nets(&[f.n[2]]).unwrap();
