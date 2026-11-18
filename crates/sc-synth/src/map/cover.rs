@@ -342,9 +342,9 @@ pub fn cover_groups_counted(
 /// checks every demand against its required time.
 ///
 /// The arrival of a candidate is the latest over its leaves of the leaf arrival plus the pin
-/// delay of the model ([`MatchDelay::pin_delay`]), plus the fanout delay of its root cell at
-/// the node load ([`MatchDelay::fanout_delay`]) and the wire delay. The load of a node is
-/// [`MatchDelay::c_ref_ff`] per fanin of a logic node plus the capacitance of the sink of each
+/// delay of the model ([`MatchDelay::pin_delay`](super::delay::MatchDelay::pin_delay)), plus the fanout delay of its root cell at
+/// the node load ([`MatchDelay::fanout_delay`](super::delay::MatchDelay::fanout_delay)) and the wire delay. The load of a node is
+/// [`MatchDelay::c_ref_ff`](super::delay::MatchDelay::c_ref_ff) per fanin of a logic node plus the capacitance of the sink of each
 /// of its demands ([`DelayInputs::sink_caps`]), one `C_ref` without sinks, plus the wire
 /// capacitance of the wire model for that shape. A cell with a pin the
 /// model gives no delay for is no candidate.
@@ -368,7 +368,7 @@ pub fn cover_timed(
 ///
 /// The arrival of a root on a group is the latest over the inputs the root's function depends on
 /// of the leaf arrival plus the delay of the arc from that input pin to the output pin
-/// ([`MatchDelay::arc_delay`]), plus the fanout delay of the cell at the load of the root. A
+/// ([`MatchDelay::arc_delay`](super::delay::MatchDelay::arc_delay)), plus the fanout delay of the cell at the load of the root. A
 /// root reads the group only through its own output, so the arrival of one root does not depend
 /// on the other root. Pass D gives each root the candidate of least arrival, the group
 /// included, so a root takes the group only when the group arrives no later than its best cell
