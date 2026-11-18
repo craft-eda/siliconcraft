@@ -524,4 +524,144 @@ mod tests {
         assert_eq!(pick_drive(&family, 20.0, 4.0), Some(id(2)));
         assert_eq!(pick_drive(&[], 1.0, 4.0), None);
     }
+
+    use std::sync::{Arc, OnceLock};
+
+    use sc_db::{Db, LoadedLib};
+    use sc_libbuild::{LibInputs, SourceFile, build};
+
+    fn sky130() -> &'static LibSet {
+        static S: OnceLock<LibSet> = OnceLock::new();
+        S.get_or_init(|| {
+            let dir = sc_io::testdata::sky130_hd();
+            let file = |p: &std::path::Path| SourceFile {
+                bytes: std::fs::read(p).unwrap(),
+                path: p.display().to_string(),
+            };
+            let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.extension().is_some_and(|e| e == "lef"))
+                .collect();
+            cells.sort();
+            let inputs = LibInputs {
+                liberty: file(&dir.join("sky130_fd_sc_hd__tt_025C_1v80.lib")),
+                tech_lef: file(&dir.join("sky130_fd_sc_hd__nom.tlef")),
+                cell_lefs: cells.iter().map(|p| file(p)).collect(),
+            };
+            let built = build(&inputs, "test").unwrap();
+            let lib = LoadedLib {
+                path: "sky130".to_owned(),
+                digest: [0; 32],
+                library: Arc::new(built.library),
+            };
+            LibSet::from_libraries("tt", vec![lib]).unwrap()
+        })
+    }
+
+    /// `u1 = nand2_1(a, b)` drives `u2 = inv_1(n1)`, which drives `fanout` inverters `inv_4`.
+    fn chain(fanout: usize) -> (Db, InstId, InstId) {
+        let libs = sky130();
+        let cell = |n: &str| libs.cell(&format!("sky130_fd_sc_hd__{n}")).unwrap();
+        let mut db = Db::new();
+        let mut t = db.begin();
+        t.set_libs(libs.clone()).unwrap();
+        let top = t.add_module("top");
+        t.set_top(Some(top)).unwrap();
+        let a = t.add_net("a", top).unwrap();
+        let b = t.add_net("b", top).unwrap();
+        let n1 = t.add_net("n1", top).unwrap();
+        let n2 = t.add_net("n2", top).unwrap();
+        let put = |t: &mut Txn<'_>, name: &str, c: &str, pins: &[(&str, NetId)]| {
+            let i = t.add_inst(name, top, MasterRef::LibCell(cell(c))).unwrap();
+            for &(p, n) in pins {
+                let pin = t.add_pin(i, p).unwrap();
+                t.connect(pin, Some(n)).unwrap();
+            }
+            i
+        };
+        let u1 = put(&mut t, "g0", "nand2_1", &[("A", a), ("B", b), ("Y", n1)]);
+        let u2 = put(&mut t, "g1", "inv_1", &[("A", n1), ("Y", n2)]);
+        for k in 0..fanout {
+            let o = t.add_net(&format!("o{k}"), top).unwrap();
+            put(&mut t, &format!("s{k}"), "inv_4", &[("A", n2), ("Y", o)]);
+        }
+        let _ = t.commit("chain");
+        (db, u1, u2)
+    }
+
+    #[test]
+    fn sizing_follows_reverse_topological_order_and_updates_loads() {
+        let libs = sky130();
+        let (mut db, u1, u2) = chain(12);
+        let snap = db.snapshot();
+        let view = NetView::new(&snap.design);
+        let sizes = Sizes::new(libs, |_| false);
+        let rv = RoundView {
+            nets: &view,
+            port_load: &|_| 0.0,
+        };
+        let mut t = db.begin();
+        let n = size_by_gain(&mut t, &rv, &sizes, &[u1, u2], &[], 4.0).unwrap();
+        let master = |t: &Txn<'_>, i: InstId| match *t.design().insts.master.get(i.raw()) {
+            MasterRef::LibCell(c) => c,
+            MasterRef::Module(_) => unreachable!(),
+        };
+        // By hand: the 12 sinks load `n2` with 12 times the pin capacitance of `inv_4`; `u2`
+        // takes the smallest inverter whose gain on that load is at most 4 (else the largest).
+        let inv4 = libs.cell("sky130_fd_sc_hd__inv_4").unwrap();
+        let load2 = 12.0
+            * libs
+                .master(inv4)
+                .pins
+                .iter()
+                .find(|p| p.name == "A")
+                .unwrap()
+                .cap_ff;
+        let fam2 = family_of(libs, &sizes, libs.cell("sky130_fd_sc_hd__inv_1").unwrap());
+        let want2 = pick_drive(&fam2, load2, 4.0).unwrap();
+        assert_eq!(master(&t, u2), want2);
+        // `u1` sees the capacitance of the new `u2`, not of the `inv_1` it was made with.
+        let load1 = libs
+            .master(want2)
+            .pins
+            .iter()
+            .find(|p| p.name == "A")
+            .unwrap()
+            .cap_ff;
+        let fam1 = family_of(libs, &sizes, libs.cell("sky130_fd_sc_hd__nand2_1").unwrap());
+        let want1 = pick_drive(&fam1, load1, 4.0).unwrap();
+        assert_eq!(master(&t, u1), want1);
+        let moved = u32::from(want2 != libs.cell("sky130_fd_sc_hd__inv_1").unwrap())
+            + u32::from(want1 != libs.cell("sky130_fd_sc_hd__nand2_1").unwrap());
+        assert_eq!(n, moved);
+        assert!(
+            want2 != libs.cell("sky130_fd_sc_hd__inv_1").unwrap(),
+            "the load needs a larger inverter"
+        );
+    }
+
+    #[test]
+    fn a_driver_outside_the_region_only_grows() {
+        let libs = sky130();
+        // `u1` drives one pin of `inv_1`: its pick would be the smallest nand2, below its size.
+        let (mut db, u1, u2) = chain(0);
+        let snap = db.snapshot();
+        let view = NetView::new(&snap.design);
+        let sizes = Sizes::new(libs, |_| false);
+        let rv = RoundView {
+            nets: &view,
+            port_load: &|_| 0.0,
+        };
+        let mut t = db.begin();
+        let big = libs.cell("sky130_fd_sc_hd__nand2_4").unwrap();
+        t.set_master(u1, MasterRef::LibCell(big)).unwrap();
+        let n = size_by_gain(&mut t, &rv, &sizes, &[u2], &[u1], 4.0).unwrap();
+        assert_eq!(
+            *t.design().insts.master.get(u1.raw()),
+            MasterRef::LibCell(big)
+        );
+        // `u2` has no load, so it is the smallest of its family and is not changed either.
+        assert_eq!(n, 0);
+    }
 }
