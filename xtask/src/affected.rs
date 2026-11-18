@@ -605,6 +605,7 @@ mod tests {
         }
         assert!(word.crates.contains("sc-ui"), "sc-ui tests use sc-server");
         let text = sel(&ws, &["crates/sc-text/src/glob.rs"]);
+        assert!(!text.is_full(), "a change in sc-text is not a full run");
         for c in ["sc-text", "sc-timing", "sc-synth", "sc-io"] {
             assert!(text.crates.contains(c), "{c} follows sc-text");
         }

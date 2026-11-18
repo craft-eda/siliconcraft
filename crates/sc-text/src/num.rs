@@ -46,6 +46,7 @@ fn digits(b: &[u8], i: &mut usize) -> usize {
 /// Parses a lexeme to `f64`, mapping `-0.0` to `0.0`. `None` for a bad lexeme or an
 /// out-of-range value (infinite).
 #[doc(hidden)]
+#[must_use]
 pub fn parse_f64(text: &str) -> Option<f64> {
     if !is_lexeme(text.as_bytes()) {
         return None;

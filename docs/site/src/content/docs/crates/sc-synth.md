@@ -14,7 +14,7 @@ Layer 3. It may use any crate of a lower layer.
 - the knob sets of the synthesis commands,
 - the codes (prefix `SYN`).
 
-It depends on `sc-api`, `sc-bit`, `sc-check`, `sc-core`, `sc-db`, `sc-io`, `sc-kernel`, `sc-sat`, `sc-word` and `sc-worker`. The lowering is on [Bit lowering](/design/frontend-and-synthesis/bit-lowering/) and the logic optimisation on [Logic optimisation](/design/frontend-and-synthesis/logic-optimisation/).
+It depends on `sc-api`, `sc-bit`, `sc-check`, `sc-core`, `sc-db`, `sc-kernel`, `sc-sat`, `sc-text`, `sc-word` and `sc-worker`. The lowering is on [Bit lowering](/design/frontend-and-synthesis/bit-lowering/) and the logic optimisation on [Logic optimisation](/design/frontend-and-synthesis/logic-optimisation/).
 
 ## The pass runner
 

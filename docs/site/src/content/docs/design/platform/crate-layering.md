@@ -19,9 +19,9 @@ Text helpers that a reader and an algorithm crate both need live in a crate that
 
 ## Evidence
 
-Before the rule, the timer and the synthesis crate depended on `sc-io` for one function family: the wildcard matcher (`glob::Pattern`) in their sources. Their other uses of `sc-io` are in tests: `sdc::read`, `sdc::PortNames`, `verilog::{read, load, write}` and `testdata`. The matcher has no dependency, so moving it down removed the normal edge and left the test edges as dev-dependencies. A change of a reader then no longer rebuilds the timer or the synthesis crate for a product build; their tests still run, because a reader change can change a test input.
+The timer and the synthesis crate use one thing from the readers' text code: the wildcard matcher (`glob::Pattern`). It lives in `sc-text`, so neither crate has a normal edge to `sc-io`. Their other uses of `sc-io` are in tests: `sdc::read`, `sdc::PortNames`, `verilog::{read, load, write}` and `testdata`, which are dev-dependencies. A change in `sc-io` no longer reaches the libraries of `sc-timing`, `sc-synth` or `sc-opt` (`sc-opt` reaches `sc-io` only through `sc-synth`). Measured as lines of Rust in `src/` (`find crates/<crate>/src -name '*.rs' | xargs cat | wc -l`): `sc-timing` 79k, `sc-synth` 46k and `sc-opt` 6.5k lines are not rebuilt, and not checked by clippy, for a change in a reader. Their test builds still run, because a reader change can change a test input.
 
-The matcher and the number type are small (two files, no dependencies) and change rarely; `coverage.rs`, which changes often, stays in `sc-io`, so a change to it does not touch `sc-text` or the crates below the readers.
+The matcher and the number type are small (two files, no dependencies) and change rarely. `coverage.rs`, which changes often, stays in `sc-io`, so a change to it does not touch `sc-text`.
 
 ## What would change it
 

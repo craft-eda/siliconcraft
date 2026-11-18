@@ -2,7 +2,7 @@
 
 ## Purpose
 
-The commands of `cargo xtask` that need the platform crates. The driver (`../xtask/AGENTS.md`) runs this package on demand (`cargo run --package xtask-stack -- <command>`), so its own commands do not build the stack. It uses `sc-aiger`, `sc-alloc-probe`, `sc-api`, `sc-app`, `sc-cli`, `sc-core`, `sc-db`, `sc-drc`, `sc-equiv-net`, `sc-equiv-rtl`, `sc-equiv-search`, `sc-io`, `sc-kernel`, `sc-libbuild`, `sc-steiner`, `sc-synth` and `sc-timing` to generate docs, check registries and run the benchmarks, and the library of `xtask` for `cmd`, `labels` and `examples`. It is not a platform crate and `layers.toml` does not check it.
+The commands of `cargo xtask` that need the platform crates. The driver (`../xtask/AGENTS.md`) runs this package on demand (`cargo run --package xtask-stack -- <command>`), so its own commands do not build the stack. It uses `sc-aiger`, `sc-alloc-probe`, `sc-api`, `sc-app`, `sc-cli`, `sc-core`, `sc-db`, `sc-drc`, `sc-equiv-net`, `sc-equiv-rtl`, `sc-equiv-search`, `sc-io`, `sc-kernel`, `sc-libbuild`, `sc-steiner`, `sc-synth`, `sc-text` and `sc-timing` to generate docs, check registries and run the benchmarks, and the library of `xtask` for `cmd`, `labels` and `examples`. It is not a platform crate and the layer table does not check it; the reader rule does (it is under `[readers] users`).
 
 - `src/main.rs` has the command line of the commands that run here. A command added here also needs a forwarding entry (same name, same description) in `xtask/src/lib.rs`; a test checks both lists. The generated command page (`reference/xtask`) is built from the driver's command line with the real arguments of these commands put in (`full_command`).
 

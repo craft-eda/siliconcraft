@@ -14,6 +14,7 @@ use crate::cmd;
 mod scan;
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Table {
     #[serde(default)]
     layers: BTreeMap<String, u8>,
@@ -28,10 +29,9 @@ struct Table {
 /// The crates that read or write a file format, and the crates that may use them as a normal
 /// dependency. Any other workspace crate may use them as a dev-dependency only.
 #[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 struct Readers {
-    #[serde(default)]
     crates: Vec<String>,
-    #[serde(default)]
     users: Vec<String>,
 }
 
@@ -189,6 +189,9 @@ pub fn check(root: &Path) -> Result<()> {
     let text = std::fs::read_to_string(&path)
         .with_context(|| format!("cannot read {}", path.display()))?;
     let table: Table = toml::from_str(&text).context("invalid xtask/layers.toml")?;
+    if table.readers.crates.is_empty() {
+        bail!("xtask/layers.toml has no [readers] table or its `crates` list is empty");
+    }
     let json = cmd::output(
         "cargo",
         &["metadata", "--format-version", "1", "--no-deps", "--locked"],
@@ -3307,6 +3310,45 @@ mod tests {
         let t = table("[readers]\ncrates = [\"sc-io\", \"sc-lef\"]\nusers = []\n");
         let m = meta(&[("sc-io", &["sc-lef"]), ("sc-lef", &[])]);
         assert_eq!(reader_violations(&t, &m), Vec::<String>::new());
+    }
+
+    #[test]
+    fn real_table_refuses_a_reader_edge_from_the_timer() {
+        let t = real();
+        let m = meta(&[("sc-timing", &["sc-io"]), ("sc-io", &[])]);
+        assert_eq!(
+            reader_violations(&t, &m),
+            [
+                "sc-timing depends on the reader sc-io; use it as a dev-dependency or add sc-timing to [readers] users"
+            ]
+        );
+        let m = meta(&[("sc-timing", &["dev:sc-io"]), ("sc-io", &[])]);
+        assert_eq!(reader_violations(&t, &m), Vec::<String>::new());
+        assert!(t.readers.crates.contains(&"sc-io".to_owned()));
+    }
+
+    #[test]
+    fn a_misspelled_readers_table_does_not_parse() {
+        for src in [
+            "[reader]\ncrates = [\"sc-io\"]\nusers = []\n",
+            "[readers]\ncrate = [\"sc-io\"]\nusers = []\n",
+            "[readers]\ncrates = [\"sc-io\"]\nuser = []\n",
+            "[readers]\ncrates = [\"sc-io\"]\n",
+        ] {
+            let e = toml::from_str::<Table>(src)
+                .err()
+                .unwrap_or_else(|| panic!("{src}"));
+            let e = e.to_string();
+            assert!(
+                e.contains("unknown field") || e.contains("missing field"),
+                "{e}"
+            );
+        }
+        let e = toml::from_str::<Table>("[reader]\ncrates = []\n")
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(e.contains("unknown field `reader`"), "{e}");
     }
 
     #[test]
