@@ -311,10 +311,12 @@ fn cargo_checks(root: &Path, sel: &Selection, scope: &Scope, cache: bool) -> Res
 }
 
 /// The terminal UI is the default feature `tui` of sc-cli; without it `sc run FLOW` still
-/// builds and prints plain lines. The scoped runs cover the default. The feature `highlight`
-/// (syntax colours of RTL snippets, a C grammar) is not a default feature, so it is linted and
-/// tested here, once. The feature `tcl` (Tcl flow scripts, on in release builds) is tested
-/// here too; the scoped clippy run lints it with `--all-features`.
+/// builds and prints plain lines. The scoped runs cover the default. The features `highlight`
+/// (syntax colours of RTL snippets, a C grammar) and `tcl` (Tcl flow scripts, on in release
+/// builds) are not default features, so they are tested here in one run with both on: the
+/// scoped run has both off, this one has both on, so every feature is tested in both states.
+/// The scoped clippy run lints their code with `--all-features`. Each variant is a separate
+/// feature set, so it builds the dependency stack again; one run for the two keeps that at one.
 fn sc_cli_without_tui(root: &Path, cache: bool) -> Result<()> {
     cmd::run(
         "cargo",
@@ -330,28 +332,11 @@ fn sc_cli_without_tui(root: &Path, cache: bool) -> Result<()> {
             "warnings",
         ],
     )?;
-    cmd::run(
-        "cargo",
-        &[
-            "clippy",
-            "-p",
-            "sc-cli",
-            "--features",
-            "highlight",
-            "--all-targets",
-            "--locked",
-            "--",
-            "-D",
-            "warnings",
-        ],
-    )?;
     let scope = ["-p".to_owned(), "sc-cli".to_owned()];
     let icd = std::env::var("SC_LVP_ICD").ok();
     let seed = test_env(icd.as_deref());
     testcache::nextest(root, &scope, &["--no-default-features"], &seed, cache)?;
-    testcache::nextest(root, &scope, &["--features", "highlight"], &seed, cache)?;
-    // Release builds have the Tcl flow scripts (feature `tcl`); the default build does not.
-    testcache::nextest(root, &scope, &["--features", "tcl"], &seed, cache)
+    testcache::nextest(root, &scope, &["--features", "highlight,tcl"], &seed, cache)
 }
 
 fn isolated_tests(root: &std::path::Path) -> Result<()> {

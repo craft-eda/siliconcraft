@@ -28,6 +28,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::affected;
 use crate::local_ci;
+use crate::targetsize::{self, GIB};
 
 /// How often the stack is rebuilt because `origin/main` moved before the push.
 const MAX_RETRIES: usize = 3;
@@ -529,40 +530,13 @@ fn merge_locked(repo: &Git, opts: &Options, ci: Ci<'_>, docs: DocsInputs<'_>) ->
 /// from sccache.
 pub const DEFAULT_TARGET_LIMIT_GIB: u64 = 150;
 
-const GIB: u64 = 1 << 30;
-
-/// Whether `target/` of the size `size` is removed: not when kept, only above the limit.
-fn should_trim(size: u64, limit: u64, keep: bool) -> bool {
-    !keep && size > limit
-}
-
-/// Bytes on disk of a folder tree (allocated blocks, links not followed).
-fn disk_size(dir: &Path) -> std::io::Result<u64> {
-    use std::os::unix::fs::MetadataExt as _;
-    let mut total = 0;
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        for e in std::fs::read_dir(&d)? {
-            let path = e?.path();
-            let m = path.symlink_metadata()?;
-            total += m.blocks() * 512;
-            if m.is_dir() {
-                stack.push(path);
-            }
-        }
-    }
-    Ok(total)
-}
-
 /// Removes `target/` of the worktree when it is above the limit; prints one line.
 fn trim_target(wt: &Path, opts: &Options) -> Result<()> {
     let target = wt.join("target");
     if opts.keep_target || !target.is_dir() {
         return Ok(());
     }
-    let size = disk_size(&target)?;
-    if should_trim(size, opts.target_limit, opts.keep_target) {
-        std::fs::remove_dir_all(&target)?;
+    if let Some(size) = targetsize::trim(&target, opts.target_limit, &[])? {
         println!(
             "merge: removed {} ({} GiB, above the limit of {} GiB)",
             target.display(),
@@ -1209,14 +1183,6 @@ mod tests {
         assert_eq!(status(tmp.path()).unwrap(), Status::Free);
     }
 
-    #[test]
-    fn trim_decision_follows_limit_and_keep_flag() {
-        assert!(!should_trim(100, 100, false), "at the limit stays");
-        assert!(should_trim(101, 100, false), "above the limit goes");
-        assert!(!should_trim(1, 100, false));
-        assert!(!should_trim(u64::MAX, 100, true), "keep wins");
-    }
-
     fn opts_with(keep: bool, limit: u64) -> Options {
         Options {
             repo: PathBuf::new(),
@@ -1232,13 +1198,6 @@ mod tests {
         let deep = wt.join("target/debug/deps");
         std::fs::create_dir_all(&deep).unwrap();
         std::fs::write(deep.join("big.rlib"), vec![1u8; 64 * 1024]).unwrap();
-    }
-
-    #[test]
-    fn disk_size_counts_nested_files() {
-        let tmp = tempfile::tempdir().unwrap();
-        fake_target(tmp.path());
-        assert!(disk_size(&tmp.path().join("target")).unwrap() >= 64 * 1024);
     }
 
     #[test]

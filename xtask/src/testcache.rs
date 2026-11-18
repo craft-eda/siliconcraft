@@ -433,7 +433,9 @@ pub fn nextest(
     );
     let refs: Vec<&str> = list.iter().map(String::as_str).collect();
     eprintln!("$ cargo {}", refs.join(" "));
-    let json = cmd::output("cargo", &refs)?;
+    // The list builds the binaries, so it gets the environment of the run: a build that differs
+    // in `CI` has other profile hashes and the run would rebuild every workspace crate.
+    let json = cmd::output_with("cargo", &refs, env)?;
     let (bins, target, bin_dir) = parse_list(&json)?;
     let store_path = target.join(STORE_FILE);
     let mut store = Store::load(&store_path);

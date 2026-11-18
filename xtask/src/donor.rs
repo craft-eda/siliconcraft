@@ -13,6 +13,7 @@ use anyhow::{Context, Result, bail};
 use clap::Subcommand;
 
 use crate::cmd;
+use crate::targetsize::{self, GIB};
 use crate::worktree::{self, Lock, REFRESH_LOCK, git};
 
 const UNIT: &str = "siliconcraft-donor";
@@ -55,8 +56,20 @@ const BUILT_MARKER: &str = ".donor-built";
 /// The seconds the fetch and the build may take.
 const FETCH_SECONDS: u64 = 20;
 const BUILD_SECONDS: u64 = 30 * 60;
+/// The size of the donor `target/` above which `refresh` empties it before the build, in GiB.
+/// Every refresh to a new `origin/main` adds the artifacts of the changed crates and cargo
+/// removes none, so the folder only grows (432 GB measured). A worktree clone copies every
+/// file, so a big donor makes the clone slower than the 300 s of the worktree hook and fills
+/// the metadata of the file system. A finished build without incremental folders (see
+/// `.cargo/config.toml`) is about 10 GiB; 40 GiB leaves room for the changes of a few days, and
+/// the rebuild after a trim comes from sccache.
+pub const TARGET_LIMIT_GIB: u64 = 40;
 
 fn refresh(donor: &Path) -> Result<()> {
+    refresh_with_limit(donor, TARGET_LIMIT_GIB * GIB)
+}
+
+fn refresh_with_limit(donor: &Path, limit: u64) -> Result<()> {
     let target = donor.join("target");
     fs::create_dir_all(&target)?;
     let Some(_lock) = worktree::try_lock(&target.join(REFRESH_LOCK), Lock::Exclusive)? else {
@@ -83,6 +96,14 @@ fn refresh(donor: &Path) -> Result<()> {
             );
         }
         git(donor, &["checkout", "--quiet", "--detach", &want])?;
+    }
+    // The lock file stays: this process holds it, and clones skip while they find it held.
+    if let Some(size) = targetsize::trim(&target, limit, &[REFRESH_LOCK])? {
+        eprintln!(
+            "donor: emptied target/ ({} GiB, above the limit of {} GiB)",
+            size / GIB,
+            limit / GIB
+        );
     }
     // A failed or interrupted build leaves no marker, so the next run builds again.
     let _ = fs::remove_file(&marker);
@@ -217,6 +238,68 @@ mod tests {
         // The edit is still there and no marker was written.
         assert_eq!(fs::read_to_string(donor.join("f")).unwrap(), "local\n");
         assert!(!donor.join("target").join(BUILT_MARKER).exists());
+    }
+
+    #[test]
+    fn refresh_empties_a_target_above_the_limit_but_keeps_the_lock_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (origin, donor) = pair(tmp.path());
+        fs::write(origin.join("f"), "2\n").unwrap();
+        git(
+            &origin,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "-am",
+                "next",
+            ],
+        )
+        .unwrap();
+        fs::write(donor.join(".git/info/exclude"), "target/\n").unwrap();
+        let deps = donor.join("target/debug/deps");
+        fs::create_dir_all(&deps).unwrap();
+        fs::write(deps.join("old.rlib"), vec![1u8; 64 * 1024]).unwrap();
+        // The build cannot succeed here (no flake), which is fine: the trim comes before it.
+        let _ = refresh_with_limit(&donor, 1024);
+        assert!(
+            !donor.join("target/debug").exists(),
+            "old artifacts are gone"
+        );
+        assert!(
+            donor.join("target").join(REFRESH_LOCK).exists(),
+            "lock file stays"
+        );
+    }
+
+    #[test]
+    fn refresh_keeps_a_target_below_the_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (origin, donor) = pair(tmp.path());
+        fs::write(origin.join("f"), "2\n").unwrap();
+        git(
+            &origin,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "-am",
+                "next",
+            ],
+        )
+        .unwrap();
+        fs::write(donor.join(".git/info/exclude"), "target/\n").unwrap();
+        let deps = donor.join("target/debug/deps");
+        fs::create_dir_all(&deps).unwrap();
+        fs::write(deps.join("old.rlib"), vec![1u8; 64 * 1024]).unwrap();
+        let _ = refresh_with_limit(&donor, 10 * GIB);
+        assert!(deps.join("old.rlib").exists());
     }
 
     #[test]

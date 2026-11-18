@@ -20,6 +20,7 @@ mod local_ci;
 mod merge;
 mod runner;
 mod stack;
+mod targetsize;
 mod testcache;
 mod trailers;
 mod worktree;

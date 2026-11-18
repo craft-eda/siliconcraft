@@ -110,7 +110,13 @@ pub fn run_with(
 
 /// Runs `program args…` and returns its standard output.
 pub fn output(program: &str, args: &[&str]) -> Result<String> {
+    output_with(program, args, &[])
+}
+
+/// Like [`output`], with extra environment variables for the child.
+pub fn output_with(program: &str, args: &[&str], env: &[(&str, &str)]) -> Result<String> {
     let out = command(program, args)
+        .envs(env.iter().copied())
         .stderr(Stdio::inherit())
         .output()
         .with_context(|| format!("cannot start `{program}`"))?;
@@ -187,5 +193,31 @@ mod tests {
         assert!(cargo.contains(&"SC_GIT_COMMIT".to_owned()));
         assert!(cargo.contains(&"SC_GIT_DIRTY".to_owned()));
         assert_eq!(names(&command("git", &["status"])).len(), 0);
+    }
+
+    /// Cargo turns incremental compilation off by itself when `CI` is set, and the profile (so
+    /// the hash of every workspace crate) tells the two apart. The test run has `CI=1`, so a
+    /// build without it (`nextest list`, clippy, the feature variants, a build by hand) made
+    /// units that the test run could not reuse: it rebuilt every workspace crate after the list
+    /// had built them (measured in the merge log: 49 crates, 23 minutes). One setting for every
+    /// cargo call makes all of them share their units, and leaves no `target/debug/incremental`
+    /// folders (half of the donor `target/`), which grow with every commit.
+    #[test]
+    fn cargo_config_turns_incremental_off_for_every_build() {
+        let text =
+            std::fs::read_to_string(crate::workspace_root().join(".cargo/config.toml")).unwrap();
+        let doc: toml::Table = text.parse().unwrap();
+        let inc = doc.get("build").and_then(|b| b.get("incremental"));
+        assert_eq!(inc.and_then(toml::Value::as_bool), Some(false));
+    }
+
+    #[test]
+    fn output_with_passes_the_environment() {
+        let out = output_with(
+            "sh",
+            &["-c", "printf %s \"$SC_PROBE\""],
+            &[("SC_PROBE", "7")],
+        );
+        assert_eq!(out.unwrap(), "7");
     }
 }
