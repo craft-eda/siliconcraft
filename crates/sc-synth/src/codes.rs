@@ -132,12 +132,12 @@ pub const SYN0407: Code = Code::error("SYN0407");
 pub const SYN0408: Code = Code::error("SYN0408");
 /// How the registers of a module were built.
 pub const SYN0409: Code = Code::note("SYN0409");
-/// Outputs of a module whose delay cover misses their required time, relaxed (`map.relax`).
-pub const SYN0410: Code = Code::note("SYN0410");
+// `SYN0410` (relaxed outputs of a whole-design delay map), `SYN0412` (a delay map without an area
+// map to time), `SYN0424` and `SYN0425` (`map.load_rounds` and `map.timer_rounds` ignored) are
+// retired and never reused: the delay cover has no whole-design map, no load rounds and no timer
+// rounds.
 /// A demand of a timed cover arrives after the time it is held to.
 pub const SYN0411: Code = Code::error("SYN0411");
-/// `map.objective = delay` without the netlist of an area map to time.
-pub const SYN0412: Code = Code::error("SYN0412");
 /// A delay cover cannot implement a node because the model has no delay for the cells.
 pub const SYN0413: Code = Code::error("SYN0413");
 /// A scoped map whose regions are all empty changes nothing.
@@ -165,10 +165,6 @@ pub const SYN0420: Code = Code::note("SYN0420");
 pub const SYN0421: Code = Code::note("SYN0421");
 /// A latch in clock-gate form stays a latch: its data reads the gated clock.
 pub const SYN0422: Code = Code::note("SYN0422");
-/// `map.load_rounds` is above 0 and the map ignores it: it works on the delay map of the whole design.
-pub const SYN0424: Code = Code::note("SYN0424");
-/// `map.timer_rounds` is above 0 and the map ignores it: it works on the delay map of the whole design.
-pub const SYN0425: Code = Code::note("SYN0425");
 /// The library has no default wire-load model: the wire-load wire model has no wire.
 pub const SYN0426: Code = Code::note("SYN0426");
 /// The default wire-load model of the library lacks a value the wire-load wire model needs.
@@ -740,24 +736,14 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The register mapping chose, for each flop of the module with an enable or a synchronous set or reset, a library flop that has the control on a pin or a plain flop with the control as logic in front of its data pin, by area and by the delay of the data path. The message names the module and counts the flop bits: enables on a pin and in the data, synchronous controls on a pin and in the data, and the bits where the delay and not the area decided. Mapping goes on. Severity: note.",
     },
     CodeInfo {
-        code: SYN0410,
-        summary: "outputs whose delay cover misses their required time",
-        explanation: "With `map.objective = delay`, the delay-optimal pass of the cover could not bring some outputs of the module (ports, register and cell inputs, instance inputs) to their required times from the timing provider under the mapper's delay model. Each such output is held to its delay-optimal arrival instead, and its fan-in cone is mapped for delay. The message names the module, counts the outputs and gives the latest arrival and its required time in femtoseconds. Mapping goes on; buffering, sizing or a looser constraint may still close the timing. Severity: note.",
-    },
-    CodeInfo {
         code: SYN0411,
         summary: "a timed cover misses a required time after a pass",
-        explanation: "With `map.objective = delay`, every area-recovery pass of the cover chooses only implementations that meet the required times of their nodes, and a forward walk over the chosen cells then checks every output of the module against the time it is held to. An output arrived later: the passes broke their own invariant. The message names the module, the literal, the pass, the arrival and the required time in femtoseconds. This is a fault of the mapper, not of the design: report it with the design. Severity: error.",
-    },
-    CodeInfo {
-        code: SYN0412,
-        summary: "a delay map without a netlist to time",
-        explanation: "`synth.map` with `map.objective = delay` reads the boundary times of each module from the timing provider on the netlist of an earlier area map, through the literal table that map stored. The design holds no netlist or no literal table. Run `synth.map` with `map.objective = area` first, then again with `delay`. Severity: error.",
+        explanation: "In a delay cover (a scoped map), every area-recovery pass of the cover chooses only implementations that meet the required times of their nodes, and a forward walk over the chosen cells then checks every output of the module against the time it is held to. An output arrived later: the passes broke their own invariant. The message names the module, the literal, the pass, the arrival and the required time in femtoseconds. This is a fault of the mapper, not of the design: report it with the design. Severity: error.",
     },
     CodeInfo {
         code: SYN0413,
         summary: "a delay cover without a delay for the cells it needs",
-        explanation: "With `map.objective = delay`, a cell is a candidate only when the delay model gives a delay for every arc from its inputs to its output; the default model reads the fitted line or the delay table of the cell at the target gain. The area cover implements an output of the module, but no candidate with a delay does: the cells that would implement it have an input pin without a combinational arc in the library. The message names the module, the literal and the count of such cells; the payload lists them. Load a library whose cells have their timing arcs, or map with `map.objective = area`. Severity: error.",
+        explanation: "In a delay cover (a scoped map), a cell is a candidate only when the delay model gives a delay for every arc from its inputs to its output; the default model reads the fitted line or the delay table of the cell at the target gain. The area cover implements an output of the module, but no candidate with a delay does: the cells that would implement it have an input pin without a combinational arc in the library. The message names the module, the literal and the count of such cells; the payload lists them. Load a library whose cells have their timing arcs, or map with `map.scope = all`. Severity: error.",
     },
     CodeInfo {
         code: SYN0414,
@@ -813,16 +799,6 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0422,
         summary: "a latch in clock-gate form whose data reads the gated clock stays a latch",
         explanation: "The mapping takes a latch whose output gates a clock (the AND of the latch output and a literal `c`, the latch transparent while `c` is 0) as a clock gate and maps it to a clock-gate cell. Here the data of the latch, or a term of its OR, is that AND, so the clock gate would read its own output. The latch and the AND stay and are mapped to a latch cell and a gate. The message names the module and the latch. Severity: note.",
-    },
-    CodeInfo {
-        code: SYN0424,
-        summary: "map.load_rounds is above 0 and ignored by this map",
-        explanation: "The knob `map.load_rounds` makes the delay map cover each module again with the delay of each arc read at the load of its net, estimated from the cells of the cover before. It acts on the delay map of the whole design: with `map.objective = area`, or with `map.scope` other than `all`, the map runs as if the knob were 0. The message names the setting that causes it. Severity: note.",
-    },
-    CodeInfo {
-        code: SYN0425,
-        summary: "map.timer_rounds is above 0 and ignored by this map",
-        explanation: "The knob `map.timer_rounds` makes the delay map time the netlist of each trial map with the NLDM timer and take the error of the model off the required times of the next map. It acts on the delay map of the whole design: with `map.objective = area`, or with `map.scope` other than `all`, the map runs as if the knob were 0. The message names the setting that causes it. Severity: note.",
     },
     CodeInfo {
         code: SYN0426,

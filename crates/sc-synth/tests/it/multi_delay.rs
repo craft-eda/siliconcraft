@@ -15,8 +15,8 @@ use sc_core::id::LibCellId;
 use sc_synth::map::multi::find;
 use sc_synth::timing::NoWire;
 use sc_synth::{
-    CellLine, Cover, CutRank, CutTimes, DelayRun, DontUse, Fs, MapOpts, MatchDelay, MatchLib,
-    ModuleTimes, Relax, DelayInputs, cover_timed_groups, enumerate_timed_slots, map_design_timed,
+    CellLine, Cover, CutRank, CutTimes, DontUse, Fs, MatchDelay, MatchLib,
+    ModuleTimes, Relax, DelayInputs, cover_timed_groups, enumerate_timed_slots,
 };
 
 use super::map::libs;
@@ -256,85 +256,4 @@ fn a_group_whose_partner_misses_is_taken_for_the_root_that_meets() {
     assert_eq!(fa[0].partners, []);
     assert_eq!(arrivals(&c)[0], 100_000);
     assert!(arrivals(&c)[1] <= 500_000);
-}
-
-/// Six modules with a growing number of full adders.
-fn adders_design() -> BitIr {
-    let mut ir = BitIr::new();
-    for k in 0..6u32 {
-        let m = ir.add_module(&format!("m{k}"));
-        let i: Vec<Lit> = (0..3 * (k + 1))
-            .map(|j| ir.add_input(m, "i", j).unwrap())
-            .collect();
-        for (n, w) in i.chunks(3).enumerate() {
-            let x = ir.xor(m, w[0], w[1], None).unwrap();
-            let s = ir.xor(m, x, w[2], None).unwrap();
-            let ab = ir.and(m, w[0], w[1], None).unwrap();
-            let ac = ir.and(m, w[0], w[2], None).unwrap();
-            let bc = ir.and(m, w[1], w[2], None).unwrap();
-            let t = ir.and(m, ab.not(), ac.not(), None).unwrap();
-            let c = ir.and(m, t, bc.not(), None).unwrap().not();
-            ir.add_output(m, "s", n as u32, s).unwrap();
-            ir.add_output(m, "c", n as u32, c).unwrap();
-        }
-    }
-    ir
-}
-
-#[test]
-fn the_delay_map_takes_groups_only_with_the_knob_and_does_not_depend_on_the_thread_count() {
-    let ir = adders_design();
-    let model = CellLine::new(libs(), super::map::match_lib(), 4.0, true);
-    let times: Vec<(BModuleId, ModuleTimes)> = ir
-        .modules()
-        .into_iter()
-        .map(|m| (m, ModuleTimes::default()))
-        .collect();
-    let (ir_r, model_r, times_r) = (&ir, &model, &times);
-    let run = |on: bool| {
-        move || {
-            let mut db = super::map::new_db();
-            let mut t = db.begin();
-            let delay = DelayRun {
-                model: model_r,
-                wire: &NoWire,
-                times: times_r,
-                rank: CutRank::Arrival { area_slot: true },
-                relax: Relax::PerOutput,
-                load: None,
-            };
-            let opts = MapOpts {
-                multi_output: on,
-                ..MapOpts::default()
-            };
-            let out = map_design_timed(
-                ir_r,
-                super::map::match_lib(),
-                libs(),
-                &opts,
-                &mut t,
-                Some(&delay),
-                &|_, _| {},
-            )
-            .unwrap();
-            (out.pairs, out.stats.clone(), format!("{:?}", out.timing))
-        }
-    };
-    let off = run(false)();
-    assert_eq!((off.0.taken, off.0.taken_pairs), (0, 0));
-    let first = sc_kernel::determinism_check(run(true));
-    assert_eq!((first.0.taken, first.0.taken_pairs), (21, 21));
-    assert!(
-        first.1.gates < off.1.gates,
-        "{} {}",
-        first.1.gates,
-        off.1.gates
-    );
-    for threads in [1, 8] {
-        assert_eq!(
-            sc_kernel::pool(threads).unwrap().install(run(true)),
-            first,
-            "{threads}"
-        );
-    }
 }

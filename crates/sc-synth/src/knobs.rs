@@ -167,28 +167,12 @@ sc_api::knobs! {
         /// each cell, with the area flow of the leaves shared among their uses and ties within
         /// 1e-9 um2. A delay map and a scoped map use the `area` engine whatever this says.
         cost_model: String = "area", one_of("area"), proposed, experimental, semantic;
-        /// What the cover minimises: `area` the cell area; `delay` the arrival under the
-        /// timing provider's boundary times of the netlist of an earlier area map, then the
-        /// area under the required times.
-        objective: String = "area", one_of("area", "delay"), proposed, experimental, semantic;
         /// The target stage gain `h_t` of the delay of a match, `p + g*h_t` (fanout of 4).
         gain: f64 = 4.0, range(1.5, 16.0), literature("Sutherland, Sproull and Harris, Logical Effort, 1999, the fanout-of-4 point"), experimental, semantic;
         /// Whether a node whose load exceeds `map.gain` times the input capacitance of its cell
         /// pays for the ideal buffer tree that buffering builds.
         fanout_term: bool = true, any, literature("Sutherland, Sproull and Harris, Logical Effort, 1999; Rezvani and Pedram, 2003"), experimental, semantic;
-        /// The rounds of the load estimate of the delay map. 0 prices every arc at the target
-        /// gain `map.gain`. With n above 0 the map covers each module at the gain, then n times
-        /// again with the delay of each arc read at the load of its net, estimated from the
-        /// input capacitances of the cells that read it in the cover before.
-        load_rounds: i64 = 0, range(0, 4), literature("Sutherland, Sproull and Harris, Logical Effort, 1999 (delay at the gain of the net); Rezvani and Pedram, 2003"), experimental, semantic;
-        /// The rounds of the timer feedback of the delay map. 0 holds each output to the required
-        /// time of the provider. With n above 0 the map is made n times first and the netlist
-        /// of each is buffered as `opt.buffer` does and timed with the NLDM timer, on a scratch copy of the design;
-        /// each output whose arrival in the map plus its slack under the timer is earlier than
-        /// its required time takes that time for the next map, so the area recovery spends only
-        /// slack the timer also sees. A module with several copies is timed in its first copy. The buffering needs the knobs `opt.buffer` needs (the pin layers of `synth.wire.*`).
-        timer_rounds: i64 = 0, range(0, 3), literature("Pedram and Bhat, Layout driven technology mapping, 1991 (a map is judged by the measured netlist and made again)"), experimental, semantic;
-        /// How outputs that miss their required time are relaxed in the delay map:
+        /// How outputs that miss their required time are relaxed in a scoped map:
         /// `per_output` each to its own best arrival; `worst` every output of the module to at
         /// least the worst best arrival of the module when one output misses.
         relax: String = "per_output", one_of("per_output", "worst"), proposed, experimental, semantic;

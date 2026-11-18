@@ -181,7 +181,6 @@ fn mapped(ir: &BitIr) -> (Db, sc_synth::Mapped) {
             stats,
             notes,
             builds: sc_synth::BuildCounts::default(),
-            timing: Vec::new(),
             pairs: sc_synth::map::multi::PairStats::default(),
             exact: Default::default(),
         },
@@ -1481,71 +1480,6 @@ fn the_cuts_of_a_module_are_sized_by_the_module() {
     assert_eq!(cuts.fanout(acc.node()), 1);
 }
 
-/// The delay map (cuts ranked by arrival with and without the area slot, `cover_timed`) gives
-/// the same Verilog, statistics, notes and times in pools of 1, 8 and 16 threads.
-#[test]
-fn delay_map_is_deterministic() {
-    use sc_synth::timing::NoWire;
-    use sc_synth::{CellLine, CutRank, DelayRun, LoadRounds, ModuleTimes, Relax, map_design_timed};
-    let model = CellLine::new(libs(), match_lib(), 4.0, true);
-    let aware = model.clone().load_aware(libs(), match_lib());
-    for ir in [design(), two_ports_one_flop(), vector_instance_design()] {
-        // Every module: inputs at 0 and outputs unconstrained.
-        let times: Vec<(BModuleId, ModuleTimes)> = ir
-            .modules()
-            .into_iter()
-            .map(|m| (m, ModuleTimes::default()))
-            .collect();
-        for (rank, rounds) in [
-            (CutRank::Arrival { area_slot: true }, 0),
-            (CutRank::Arrival { area_slot: false }, 0),
-            (CutRank::Arrival { area_slot: true }, 1),
-            (CutRank::Arrival { area_slot: true }, 2),
-        ] {
-            let run = || {
-                let mut db = new_db();
-                let mut t = db.begin();
-                let delay = DelayRun {
-                    model: &model,
-                    wire: &NoWire,
-                    times: &times,
-                    rank,
-                    relax: Relax::PerOutput,
-                    load: (rounds > 0).then_some(LoadRounds {
-                        model: &aware,
-                        rounds,
-                    }),
-                };
-                let out = map_design_timed(
-                    &ir,
-                    match_lib(),
-                    libs(),
-                    &MapOpts::default(),
-                    &mut t,
-                    Some(&delay),
-                    &|_, _| {},
-                )
-                .unwrap();
-                let _ = t.commit("map");
-                (
-                    verilog_of(&db.snapshot().design),
-                    out.stats.clone(),
-                    out.notes
-                        .iter()
-                        .map(|n| n.message.clone())
-                        .collect::<Vec<_>>(),
-                    format!("{:?}", out.timing),
-                )
-            };
-            let first = sc_kernel::determinism_check(run);
-            for threads in [1, 8, 16] {
-                let again = sc_kernel::pool(threads).unwrap().install(run);
-                assert_eq!(again, first, "{threads} threads, {rank:?}, {rounds} rounds");
-            }
-        }
-    }
-}
-
 // ---- clock gates in latch form -----------------------------------------------------------------
 
 /// How a latch reads in a fixture of `gated`.
@@ -2382,12 +2316,6 @@ fn the_load_of_each_copy_is_its_own_readers() {
     assert_eq!(sum.len(), 1, "{loads:?}");
     assert_eq!(sum[0].1, 1, "only copy 1 of the sum has a reader");
     assert_eq!(sum[0].2, cap);
-    // The node-level view adds the copies.
-    let node = sc_synth::cover_loads(&c, libs(), &[], None, 1.0);
-    assert_eq!(
-        node.of(ad.s.node().raw()).unwrap()[usize::from(ad.s.is_compl())],
-        cap
-    );
 }
 
 #[test]

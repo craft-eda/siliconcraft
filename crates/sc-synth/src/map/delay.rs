@@ -23,7 +23,6 @@ use sc_core::id::LibCellId;
 use sc_db::LibSet;
 use sc_db::library::{PinDirection, PinUse, ideal_tree_stages};
 
-use super::cover::CoverTiming;
 use crate::matchlib::{
     MatchLib,
     delay::{arc_delays_ps, pin_delays_ps},
@@ -50,12 +49,6 @@ pub fn fs_of_ps(ps: f64) -> Option<Fs> {
     let x = (ps * 1000.0).round_ties_even();
     // `as` saturates at the bounds and maps the infinities to them.
     Some(x as i64)
-}
-
-/// `ps` in femtoseconds as a number, rounded half to even like [`fs_of_ps`]; `None` for a value
-/// that is not a number.
-fn fs_f64(ps: f64) -> Option<f64> {
-    (!ps.is_nan()).then(|| (ps * 1000.0).round_ties_even())
 }
 
 /// `a + d`, saturating; an infinite `a` stays infinite.
@@ -106,37 +99,6 @@ pub trait MatchDelay: Send + Sync {
     fn c_ref_ff(&self) -> f64;
 }
 
-/// The delay of one pin or arc between the load 0 and the target gain, in fs: the line that a
-/// load-aware model reads at the load of the net (see [`CellLine::load_aware`]).
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Span {
-    /// The delay at load 0.
-    d0: f64,
-    /// The delay at the target gain.
-    dg: f64,
-    /// The input capacitance of the pin in fF.
-    cap: f64,
-}
-
-impl Span {
-    /// The delay at load `load_ff`: linear between load 0 and the target gain `gain` times the
-    /// pin capacitance, held at the target gain above it (the fanout term prices what lies
-    /// beyond). A pin without capacitance has no gain: its delay is the one at the target
-    /// gain.
-    fn at(self, load_ff: f64, gain: f64) -> Fs {
-        let h = if self.cap > 0.0 {
-            (load_ff / self.cap).clamp(0.0, gain)
-        } else {
-            gain
-        };
-        let d = self.d0 + (self.dg - self.d0) * (h / gain);
-        // `as` saturates; the value is a finite number of femtoseconds.
-        #[allow(clippy::cast_possible_truncation, reason = "saturating, finite")]
-        let out = d.round_ties_even() as Fs;
-        out
-    }
-}
-
 /// The default [`MatchDelay`]: the own-cell line at the target gain. See the module
 /// documentation.
 #[derive(Clone, Debug)]
@@ -151,16 +113,6 @@ pub struct CellLine {
     arcs: BTreeMap<(LibCellId, u16, u16), Fs>,
     /// One stage of the reference buffer at the target gain.
     stage: Fs,
-    /// With [`CellLine::load_aware`]: per cell, the span of each pin by index in
-    /// `Master::pins`, and the span of each arc of a cell with several outputs.
-    spans: Option<Spans>,
-}
-
-/// The spans of a load-aware [`CellLine`].
-#[derive(Clone, Debug, Default)]
-struct Spans {
-    pins: BTreeMap<LibCellId, Vec<Option<Span>>>,
-    arcs: BTreeMap<(LibCellId, u16, u16), Span>,
 }
 
 impl CellLine {
@@ -243,58 +195,7 @@ impl CellLine {
             cells,
             arcs,
             stage,
-            spans: None,
         }
-    }
-
-    /// The same model reading each arc at the load it is asked for instead of at the target
-    /// gain: the delay of a pin is the line between its delay at load 0 and at the target gain
-    /// `h_t` times the pin capacitance (the gain `h = C / C_in` of logical effort, Sutherland,
-    /// Sproull and Harris, 1999), and the delay at a larger load is the one at `h_t`, because
-    /// the fanout term prices the buffer tree above it. At `C = h_t * C_in` it is the delay of
-    /// the model without loads, and below it is smaller. The ends are the values of
-    /// [`pin_delays_ps`] and [`arc_delays_ps`] at gain 0 and at `h_t`, so a table-only arc
-    /// and a fitted arc are read the same way.
-    #[must_use]
-    pub fn load_aware(mut self, libs: &LibSet, lib: &MatchLib) -> CellLine {
-        let mut spans = Spans::default();
-        let (inv, _) = lib.inverter();
-        let comb: Vec<LibCellId> = lib.comb_cells().chain(std::iter::once(inv)).collect();
-        for cell in comb {
-            let m = libs.master(cell);
-            let library = &libs.libs[libs.lib_of(cell).0].library;
-            let at = |g: f64| pin_delays_ps(library, m, g);
-            let (lo, hi) = (at(0.0), at(self.gain));
-            let line = lo
-                .iter()
-                .zip(&hi)
-                .zip(&m.pins)
-                .map(|((a, b), p)| {
-                    Some(Span {
-                        d0: fs_f64((*a)?)?,
-                        dg: fs_f64((*b)?)?,
-                        cap: p.cap_ff,
-                    })
-                })
-                .collect();
-            spans.pins.insert(cell, line);
-        }
-        for mc in lib.multi_cells() {
-            let m = libs.master(mc.cell);
-            let library = &libs.libs[libs.lib_of(mc.cell).0].library;
-            let lo = arc_delays_ps(library, m, 0.0);
-            for hi in arc_delays_ps(library, m, self.gain) {
-                let a = lo.iter().find(|x| (x.from, x.to) == (hi.from, hi.to));
-                let cap = m.pins.get(usize::from(hi.from)).map_or(0.0, |p| p.cap_ff);
-                if let (Some(a), Some(b)) = (a.and_then(|x| fs_f64(x.ps)), fs_f64(hi.ps)) {
-                    spans
-                        .arcs
-                        .insert((mc.cell, hi.from, hi.to), Span { d0: a, dg: b, cap });
-                }
-            }
-        }
-        self.spans = Some(spans);
-        self
     }
 
     /// One stage of the reference buffer at the target gain.
@@ -309,28 +210,14 @@ impl MatchDelay for CellLine {
         "cell_line"
     }
 
-    fn pin_delay(&self, cell: LibCellId, pin: u16, load_ff: f64) -> Option<Fs> {
-        if let Some(sp) = &self.spans {
-            return sp
-                .pins
-                .get(&cell)
-                .and_then(|v| v.get(usize::from(pin)).copied().flatten())
-                .map(|s| s.at(load_ff, self.gain));
-        }
+    fn pin_delay(&self, cell: LibCellId, pin: u16, _load_ff: f64) -> Option<Fs> {
         self.cells
             .get(&cell)
             .and_then(|(d, _)| d.get(usize::from(pin)).copied().flatten())
     }
 
-    fn arc_delay(&self, cell: LibCellId, from: u16, to: u16, load_ff: f64) -> Option<Fs> {
-        // Only a cell with several outputs has arcs; the line does not read the load unless
-        // the model is load aware.
-        if let Some(sp) = &self.spans {
-            return sp
-                .arcs
-                .get(&(cell, from, to))
-                .map(|s| s.at(load_ff, self.gain));
-        }
+    fn arc_delay(&self, cell: LibCellId, from: u16, to: u16, _load_ff: f64) -> Option<Fs> {
+        // Only a cell with several outputs has arcs; the line does not read the load.
         self.arcs.get(&(cell, from, to)).copied()
     }
 
@@ -426,43 +313,6 @@ pub(crate) fn node_load(s: Sinks, c_ref: f64, wire: &dyn WireModel) -> (f64, Fs)
     }
 }
 
-/// The loads of the nets of a module estimated from a cover: for each node, the load in fF on
-/// the net of each phase (the node, its complement), the sum of the input capacitances of the
-/// pins of the cells that read the phase and of the sinks of its demands. A phase that no cell
-/// of the cover reads has no estimate (0). Ascending by node.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Loads {
-    nodes: Vec<(u32, [f64; 2])>,
-}
-
-impl Loads {
-    /// The loads from the sinks `sinks`: (literal, capacitance in fF) in any order; the
-    /// capacitances of one literal add up. A literal of the constant node is left out.
-    #[must_use]
-    pub fn from_sinks(sinks: impl IntoIterator<Item = (Lit, f64)>) -> Loads {
-        let mut by: BTreeMap<u32, [f64; 2]> = BTreeMap::new();
-        for (l, c) in sinks {
-            if l.node().raw() == 0 {
-                continue;
-            }
-            by.entry(l.node().raw()).or_default()[usize::from(l.is_compl())] += c;
-        }
-        Loads {
-            nodes: by.into_iter().collect(),
-        }
-    }
-
-    /// The load of each phase of node `raw`, 0 for a phase without an estimate; `None` for a
-    /// node no cell reads.
-    #[must_use]
-    pub fn of(&self, raw: u32) -> Option<[f64; 2]> {
-        self.nodes
-            .binary_search_by_key(&raw, |e| e.0)
-            .ok()
-            .map(|i| self.nodes[i].1)
-    }
-}
-
 /// The times of the cut points of one module, in femtoseconds, as the provider gave them,
 /// collapsed over scenarios (the latest arrival and the earliest required time per cut point).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -541,61 +391,6 @@ impl ModuleTimes {
             missing,
             loads,
         }
-    }
-
-    /// The times for a new cover of the module, after the timer judged this one. `trial` is
-    /// the arrival of the timer at the inputs of the module (a list by literal, from
-    /// [`ModuleTimes::from_bounds`] of the trial netlist). An input takes the arrival of the
-    /// timer where that is later. An output whose arrival in `timing` plus its slack under
-    /// the timer (`slack`, by literal, in femtoseconds) is earlier than its required time
-    /// takes that time. The timer slack is the slack of the arrival of the model, so the new
-    /// time holds the timer, not the model, to the period. The slack contains the lateness of
-    /// the inputs (the timer sees upstream logic later than the times the cover assumed), and
-    /// that lateness is now in the arrival of the inputs: the output time is moved later by
-    /// the largest of it, so that a path through several modules is charged for each stretch
-    /// once, in the module that has it, and not by every module after it. An output with no
-    /// slack or no arrival keeps its time; a time is never moved later than the one it had, so
-    /// slack that the timer sees is not spent by this step. A module that the netlist has
-    /// several copies of is timed in its first copy, as the times of the provider are.
-    #[must_use]
-    pub fn calibrated(
-        &self,
-        timing: &CoverTiming,
-        slack: &[(Lit, Fs)],
-        trial: &[(Lit, Fs)],
-    ) -> ModuleTimes {
-        // Sorted by literal, so a module costs its demands and outputs, not their product.
-        let sorted = |v: &[(Lit, Fs)]| {
-            let mut v = v.to_vec();
-            v.sort_by_key(|e| e.0.raw());
-            v
-        };
-        let find = |v: &[(Lit, Fs)], l: Lit| {
-            v.binary_search_by_key(&l.raw(), |e| e.0.raw())
-                .ok()
-                .map(|i| v[i].1)
-        };
-        let (arrival, slack, trial) = (sorted(&timing.arrival), sorted(slack), sorted(trial));
-        let mut out = self.clone();
-        let mut drift: Fs = 0;
-        for (l, a) in &mut out.inputs {
-            if let Some(t) = find(&trial, *l)
-                && t != FS_INF
-                && t > *a
-            {
-                drift = drift.max(t - *a);
-                *a = t;
-            }
-        }
-        for (l, req) in &mut out.outputs {
-            let (Some(arr), Some(s)) = (find(&arrival, *l), find(&slack, *l)) else {
-                continue;
-            };
-            if s != FS_INF && arr != FS_INF {
-                *req = (*req).min(add(add(arr, s), drift));
-            }
-        }
-        out
     }
 
     /// The load of the sinks of output literal `l` outside the module, if given.
@@ -689,82 +484,5 @@ mod tests {
         assert_eq!(node_load(sinks(4, 0), 3.0, &NoWire), (12.0, 0));
     }
 
-    #[test]
-    fn the_timer_slack_tightens_an_output_and_never_loosens_it() {
-        let (late, spent, free, unknown) = (
-            Lit::from_raw(2),
-            Lit::from_raw(4),
-            Lit::from_raw(6),
-            Lit::from_raw(8),
-        );
-        let times = ModuleTimes {
-            inputs: vec![(Lit::from_raw(0), 7)],
-            outputs: vec![(late, 1000), (spent, 1000), (free, 1000)],
-            missing: 0,
-            loads: vec![(late, 1.5)],
-        };
-        let timing = CoverTiming {
-            arrival: vec![(late, 990), (spent, 900), (free, 800), (unknown, 100)],
-            required: Vec::new(),
-            relaxed: 0,
-            latest_miss: (0, 0),
-            worst: Vec::new(),
-        };
-        // late: the timer is 30 fs late (slack -30), so the cover may only reach 960;
-        // spent: 150 fs of real slack, the time stays 1000; free: unconstrained; unknown: no required time.
-        let slack = [(late, -30), (spent, 150), (free, FS_INF), (unknown, -5)];
-        let cal = times.calibrated(&timing, &slack, &[]);
-        assert_eq!(cal.outputs, vec![(late, 960), (spent, 1000), (free, 1000)]);
-        assert_eq!(cal.inputs, times.inputs);
-        assert_eq!(cal.loads, times.loads);
-        // Positive slack tightens too when the timer is later than the model: arrival 800 plus
-        // slack 100 is 900, earlier than the required time 1000.
-        let more = [(late, 500), (spent, 150), (free, 100), (unknown, 0)];
-        let cal = times.calibrated(&timing, &more, &[]);
-        assert_eq!(cal.outputs, vec![(late, 1000), (spent, 1000), (free, 900)]);
-        // A literal the cover does not time keeps its time.
-        let none = CoverTiming {
-            arrival: Vec::new(),
-            ..timing
-        };
-        assert_eq!(times.calibrated(&none, &slack, &[]), times);
-    }
 
-    #[test]
-    fn the_drift_of_the_inputs_is_taken_as_an_arrival_and_not_charged_to_the_outputs() {
-        let (i, j, o, p) = (
-            Lit::from_raw(2),
-            Lit::from_raw(4),
-            Lit::from_raw(6),
-            Lit::from_raw(8),
-        );
-        let times = ModuleTimes {
-            inputs: vec![(i, 100), (j, 300)],
-            outputs: vec![(o, 2000), (p, 2000)],
-            missing: 0,
-            loads: Vec::new(),
-        };
-        let timing = CoverTiming {
-            arrival: vec![(o, 1000), (p, 1000)],
-            required: Vec::new(),
-            relaxed: 0,
-            latest_miss: (0, 0),
-            worst: Vec::new(),
-        };
-        // The timer sees input i 500 later than the cover assumed and input j 50 earlier. The
-        // timer slack of o is 300 and that of p 900. Without the drift o would be held to
-        // 1000 + 300; the drift is upstream of the module (it is in the new arrival of i), so
-        // it is not charged to the outputs again: 1000 + 300 + 500. p keeps its time.
-        let slack = [(o, 300), (p, 1500)];
-        let trial = [(i, 600), (j, 250)];
-        let cal = times.calibrated(&timing, &slack, &trial);
-        assert_eq!(cal.outputs, vec![(o, 1800), (p, 2000)]);
-        // An arrival is only moved later: j stays at 300.
-        assert_eq!(cal.inputs, vec![(i, 600), (j, 300)]);
-        // No drift (the timer is earlier everywhere): the outputs are held as without trial.
-        let early = [(i, 50), (j, 250)];
-        let cal = times.calibrated(&timing, &slack, &early);
-        assert_eq!(cal.outputs, vec![(o, 1300), (p, 2000)]);
-        assert_eq!(cal.inputs, times.inputs);
-    }
 }

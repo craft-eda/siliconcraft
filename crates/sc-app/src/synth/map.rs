@@ -13,18 +13,14 @@ use sc_api::knob::Knobs;
 use sc_bit::BModuleId;
 use sc_bit::{BIT, BitIr, MAX_NODES, NodeKind};
 use sc_check::{CheckKnobs, CheckOpts, MEMBER_TRIES};
-use sc_core::id::ModuleId;
-use sc_db::{Snapshot, Txn};
 use sc_kernel::{Ctx, TaskKey};
 use sc_sat::{Budget, SatKnobs};
 use sc_synth::LiveProgress;
-use sc_synth::codes::{SYN0005, SYN0412, SYN0424, SYN0425, SYN0506, SYN0507};
+use sc_synth::codes::{SYN0005, SYN0506, SYN0507};
 use sc_synth::net_region::design_gates;
-use sc_synth::timing::{BufferedWire, wire_model};
 use sc_synth::{
-    CellLine, CostKind, CutRank, DelayMode, DelayRun, DontUse, HierKnobs, LIT_NETS, LoadRounds,
-    MapKnobs, MapOpts, MatchLib, ModuleTimes, ProviderKnobs, Relax, StoredLitNets, SynthKnobs,
-    TimingProvider, WireModel, check_netlist_with, map_design_live, map_design_timed,
+    CostKind, DontUse, HierKnobs, LIT_NETS, MapKnobs, MapOpts, MatchLib, ProviderKnobs,
+    StoredLitNets, SynthKnobs, check_netlist_with, map_design_live,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -102,14 +98,10 @@ pub struct Mapping {
     pub aig_levels: Option<u32>,
     /// The number of instances of each library cell, by cell name.
     pub by_cell: BTreeMap<String, u32>,
-    /// With `map.objective = delay`: the module outputs whose delay-optimal arrival misses
-    /// their required time, held to that arrival (`SYN0410`).
+    /// With `map.scope = critical` or `noncritical`: the module outputs of the region covers
+    /// whose delay-optimal arrival misses their required time, held to that arrival.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub relaxed: Option<u32>,
-    /// With `map.objective = delay`: the latest arrival of a module output in the final cover
-    /// under the mapper's delay model, in ps.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub worst_arrival_ps: Option<f64>,
     /// With `map.scope = critical` or `noncritical`: what the scoped map did. The counts of
     /// sequential, fixed and tri-state cells above are absent then: the splice does not change
     /// them.
@@ -160,16 +152,14 @@ pub struct ScopeOut {
 
 struct MapCmd;
 
-/// The phases only some runs open: the delay and scope paths, the trial placement, and the
+/// The phases only some runs open: the scope path, the trial placement, and the
 /// passes inside `map` (see `sc_synth::map_design_live`).
 const OPTIONAL_PHASES: &[&str] = &[
-    "bounds",
     "region_gates",
     "grow",
     "import",
     "cover",
     "splice",
-    "calibrate",
     "flops",
     "flop_price",
     "demands",
@@ -190,234 +180,6 @@ const OPTIONAL_PHASES: &[&str] = &[
     "filler",
     "cgp",
 ];
-
-/// What a delay map reads: the model, the wire model, the times of each module and the notes
-/// of the provider.
-struct DelayInputs {
-    model: CellLine,
-    /// The load-aware model of `map.load_rounds` above 0.
-    load_model: Option<CellLine>,
-    wire: Box<dyn WireModel>,
-    times: Vec<(BModuleId, ModuleTimes)>,
-    notes: Vec<Diagnostic>,
-}
-
-/// Times the netlist of `snap` with the provider (`synth.provider.*`, the timer knobs) and
-/// reads the boundary times of every module of `bit` that the stored literal table names.
-fn delay_inputs(
-    ctx: &mut Ctx,
-    snap: &Snapshot,
-    bit: &BitIr,
-    libs: &sc_db::LibSet,
-    lib: &MatchLib,
-    map: &MapKnobs,
-) -> Result<DelayInputs, Diagnostic> {
-    let Some(stored) = snap.design.ext::<StoredLitNets>(&LIT_NETS) else {
-        return Err(Diagnostic::new(
-            SYN0412,
-            "map.objective = delay needs the netlist and literal table of an area map: run synth.map with map.objective = area first",
-        ));
-    };
-    let (times, wire_map, notes) = boundary_times(ctx, snap, bit, libs, stored)?;
-    let model = CellLine::new(libs, lib, map.gain, map.fanout_term);
-    let load_model = (map.load_rounds > 0).then(|| model.clone().load_aware(libs, lib));
-    Ok(DelayInputs {
-        model,
-        load_model,
-        wire: wire_map,
-        times,
-        notes,
-    })
-}
-
-/// The boundary times of every module of `bit` that the stored literal table names, read from
-/// the timing provider on the netlist of `snap`; the wire model of the map and the notes of the
-/// provider.
-fn boundary_times(
-    ctx: &mut Ctx,
-    snap: &Snapshot,
-    bit: &BitIr,
-    libs: &sc_db::LibSet,
-    stored: &StoredLitNets,
-) -> Result<BoundaryTimes, Diagnostic> {
-    let pk = ProviderKnobs::from_values(&ctx.env.knobs)?;
-    #[allow(
-        clippy::expect_used,
-        reason = "the knob registry keeps synth.provider.delay and .wire to their values"
-    )]
-    let (delay, wire, mut wire_map) = (
-        DelayMode::from_knob(&pk.delay).expect("a delay mode of the knob"),
-        wire_model(&pk.wire).expect("a wire model of the knob"),
-        wire_model(&pk.wire).expect("a wire model of the knob"),
-    );
-    // The same model in the structural load of the delay pass as in the timer of the provider.
-    let tk = sc_timing::TimingKnobs::from_values(&ctx.env.knobs)?;
-    let wk = sc_timing::WireKnobs::from_values(&ctx.env.knobs)?;
-    if let Some((b, _)) = crate::timing::buffered::of_knobs(&ctx.env, libs, &tk, &wk)? {
-        wire_map = Box::new(BufferedWire::new(wire_map, b.model));
-    }
-    let nets = stored.lit_nets();
-    let modules: Vec<BModuleId> = bit
-        .modules()
-        .into_iter()
-        .filter(|m| nets.module(*m).is_some())
-        .collect();
-    // The mapper's own delay pass costs nets without a wire under a placed model (its wire
-    // model gives none); the boundary times below include the Steiner wires of the trial.
-    let mut prov = super::provider::build_provider(&mut ctx.env, snap, nets, delay, wire)?;
-    let mut times = Vec::with_capacity(modules.len());
-    for m in modules {
-        let b = prov.bounds(m, &ctx.env.job)?;
-        times.push((m, ModuleTimes::from_bounds(&b)));
-    }
-    Ok((times, wire_map, prov.notes().to_vec()))
-}
-
-/// The times of the modules, the wire model of the map and the notes of the provider.
-type BoundaryTimes = (
-    Vec<(BModuleId, ModuleTimes)>,
-    Box<dyn WireModel>,
-    Vec<Diagnostic>,
-);
-
-/// The delay run of `map` over `times`.
-fn delay_run<'a>(
-    i: &'a DelayInputs,
-    times: &'a [(BModuleId, ModuleTimes)],
-    map: &MapKnobs,
-) -> DelayRun<'a> {
-    DelayRun {
-        model: &i.model,
-        wire: &*i.wire,
-        times,
-        rank: CutRank::Arrival { area_slot: true },
-        relax: if map.relax == "worst" {
-            Relax::Worst
-        } else {
-            Relax::PerOutput
-        },
-        load: i.load_model.as_ref().map(|m| LoadRounds {
-            model: m,
-            rounds: u8::try_from(map.load_rounds).unwrap_or(u8::MAX),
-        }),
-    }
-}
-
-/// The trial maps of `map.timer_rounds`: each maps the design on a scratch copy of the
-/// database, buffers the netlist as `opt.buffer` does, times it with the NLDM timer and tightens the required time of every
-/// output to the arrival of the model plus the timer slack where that is earlier ([`ModuleTimes::calibrated`]). Returns the times of the final map. The design is not changed.
-fn calibrate(
-    ctx: &mut Ctx,
-    bit: &BitIr,
-    libs: &sc_db::LibSet,
-    lib: &MatchLib,
-    opts: MapOpts,
-    inputs: &DelayInputs,
-    map: &MapKnobs,
-) -> Result<Vec<(BModuleId, ModuleTimes)>, Diagnostic> {
-    let pk = ProviderKnobs::from_values(&ctx.env.knobs)?;
-    let mut times = inputs.times.clone();
-    for _ in 0..map.timer_rounds {
-        ctx.env.job.check()?;
-        let mut scratch = ctx.db.fork();
-        let mut t = scratch.begin();
-        clear_netlist(&mut t)?;
-        let mapped = {
-            let run = delay_run(inputs, &times, map);
-            match map_design_timed(bit, lib, libs, &opts, &mut t, Some(&run), &|_, _| {}) {
-                Ok(m) => m,
-                Err(diags) => {
-                    drop(t);
-                    return Err(fail(ctx, diags, "mapping the trial"));
-                }
-            }
-        };
-        sc_db::uniquify(&mut t).map_err(Diagnostic::from)?;
-        t.set_extension(Arc::new(StoredLitNets::new(&mapped.stats.lit_nets)))
-            .map_err(Diagnostic::from)?;
-        let _ = t.commit("synth.map");
-        // The trial netlist is buffered as the flow will buffer it (`opt.buffer`, on the scratch
-        // copy: the design, the knobs and the events of the command are not touched), so the
-        // timer sees the netlist the map ends as, not the unbuffered fanout.
-        std::mem::swap(&mut ctx.db, &mut scratch);
-        let events = std::mem::take(&mut ctx.env.events);
-        let live = std::mem::replace(&mut ctx.env.live, sc_api::live::Live::none());
-        let buffered = crate::opt::buffer_trial(ctx);
-        ctx.env.live = live;
-        ctx.env.events = events;
-        std::mem::swap(&mut ctx.db, &mut scratch);
-        buffered?;
-        let snap = scratch.snapshot();
-        #[allow(
-            clippy::expect_used,
-            reason = "the knob registry keeps synth.provider.wire to its values"
-        )]
-        let wire = wire_model(&pk.wire).expect("a wire model of the knob");
-        let mut prov = super::provider::build_provider(
-            &mut ctx.env,
-            &snap,
-            mapped.stats.lit_nets.clone(),
-            DelayMode::Nldm,
-            wire,
-        )?;
-        let s = prov.scenarios().max(1);
-        let mut next = Vec::with_capacity(times.len());
-        let (mut tightened, mut largest) = (0_u64, 0_i64);
-        let (mut moved, mut drift) = (0_u64, 0_i64);
-        for (m, prev) in &times {
-            let Ok(at) = mapped.timing.binary_search_by_key(&m.raw(), |e| e.0.raw()) else {
-                next.push((*m, prev.clone()));
-                continue;
-            };
-            let ct = &mapped.timing[at].1;
-            let demands: Vec<_> = ct.arrival.iter().map(|e| e.0).collect();
-            let raw = prov.slack(*m, &demands, &ctx.env.job)?;
-            let slack: Vec<_> = demands
-                .iter()
-                .zip(raw.chunks(s))
-                .filter_map(|(l, c)| {
-                    let w = c.iter().copied().filter(|v| !v.is_nan()).reduce(f64::min)?;
-                    Some((*l, sc_synth::fs_of_ps(w)?))
-                })
-                .collect();
-            let trial = ModuleTimes::from_bounds(&prov.bounds(*m, &ctx.env.job)?);
-            let cal = prev.calibrated(ct, &slack, &trial.inputs);
-            for (a, b) in prev.inputs.iter().zip(&cal.inputs) {
-                if b.1 > a.1 {
-                    moved += 1;
-                    drift = drift.max(b.1 - a.1);
-                }
-            }
-            for (a, b) in prev.outputs.iter().zip(&cal.outputs) {
-                if b.1 < a.1 {
-                    tightened += 1;
-                    largest = largest.max(a.1 - b.1);
-                }
-            }
-            next.push((*m, cal));
-        }
-        #[allow(
-            clippy::cast_precision_loss,
-            reason = "a count and a time in fs for a metric"
-        )]
-        {
-            ctx.env
-                .events
-                .metric(None, "synth.map.timer_tightened", tightened as f64);
-            ctx.env
-                .events
-                .metric(None, "synth.map.timer_shift_ps", largest as f64 / 1000.0);
-            ctx.env
-                .events
-                .metric(None, "synth.map.timer_inputs_moved", moved as f64);
-            ctx.env
-                .events
-                .metric(None, "synth.map.timer_drift_ps", drift as f64 / 1000.0);
-        }
-        times = next;
-    }
-    Ok(times)
-}
 
 /// The AND levels of the Bit IR, the largest over the modules (see [`Mapping::aig_levels`]):
 /// one task per module on a dense index of its own nodes, an iterative walk with no export, so
@@ -482,18 +244,6 @@ fn module_levels(bit: &BitIr, m: BModuleId) -> u32 {
     deepest
 }
 
-/// Removes the netlist of an earlier map from `t`: no top, no modules.
-fn clear_netlist(t: &mut Txn<'_>) -> Result<(), Diagnostic> {
-    let d = t.design();
-    let live: Vec<ModuleId> = (0..d.modules.len())
-        .filter(|&i| *d.modules.alive.get(i))
-        .map(ModuleId::new)
-        .collect();
-    t.set_top(None).map_err(Diagnostic::from)?;
-    t.delete_modules(&live).map_err(Diagnostic::from)?;
-    Ok(())
-}
-
 /// The options of the read-back.
 fn check_opts(ctx: &Ctx, check: &CheckKnobs, sat: &SatKnobs) -> CheckOpts {
     CheckOpts {
@@ -528,7 +278,6 @@ fn netlist_counts(d: &sc_db::Design, fixed: &BTreeSet<String>) -> Mapping {
         aig_levels: None,
         by_cell: BTreeMap::new(),
         relaxed: None,
-        worst_arrival_ps: None,
         scope: None,
         netlist: None,
         multi: None,
@@ -741,7 +490,6 @@ impl Command<Ctx> for MapCmd {
             Flops, latches and clock gates go to library cells first; the logic a cell lacks (an enable multiplexer, a synchronous set or reset) is added as logic. Then the logic is covered by priority cuts (`map.cut_size`, `map.priority_cuts`): an area-flow pass and two exact-area passes choose a cell, a wire or an inverter for each demanded signal. A constant stays a constant net; `synth.insert_ties` places the tie cells. A cell is usable when its Liberty `dont_use` flag is off, no pattern of `synth.dont_use` matches its name and it has no special purpose. Mapping never chooses another cell.\n\n\
             Names in the netlist: a gate is `g<k>` in cover order; a flop, latch or clock gate is the element name with `_reg` put after it with its trailing selectors cut off, so `q` is `q_reg`, `q[5]` is `q_reg[5]` and `g[1].c[3]` is `g[1].c_reg[3]`; a library cell that the RTL instantiates keeps its name and its pins, which are connected by their index in the master; a tri-state port bit is driven by `<port>_tri`. A net is named after its port, or after its element, or `<instance>_<pin>`, or `n<k>` for gate `k`; port names are never taken by another net. A port with one bit that is bit 0 is a scalar port, unless the RTL declares a range for it (`logic [0:0] q`), which stays the vector bit `q[0]`. The module that no other module instantiates is the top; with several such modules the top stays unset and the warning `SYN0513` names them. The self-check below needs a top, so with several such modules the command fails with `SYN0518` while `synth.self_check` is on, and succeeds with `SYN0513` and no top when it is off.\n\n\
             With `synth.self_check` on, which is the default, the netlist is read back as a Bit IR, from the Liberty function and sequential data of each cell and from the instance names, and compared with the Bit IR it was written from on `check.sim_words` words of 64 random patterns and then by SAT within `sat.inproc_conflicts` conflicts a call, paired by name (`sc_bit::name_key`). An output that this budget leaves undecided is asked again in rounds, with the budget doubled in each round, within `check.escalation_conflicts` conflicts per module. Before SAT, a node of the netlist is matched to a node of the other side by its truth table over points already proved equal (`check.local_match`). A register is compared by its next-state value. A difference is `CHK0001` naming `synth.map`; the netlist is not committed. A netlist that cannot be read back is `SYN0514` to `SYN0525`, `SYN0540` (a net with `inout` pins that logic reads or drives) or `SYN0541`; a cell kept as it is, an instance or the ports of a module that differ from the Bit IR are `SYN0526` to `SYN0528`. An output that is not decided within these budgets is not a failure: it is a `CHK0002` warning, the netlist is committed, the warning `SYN0542` gives the count and the step reports the outputs proved, unproved and different. This is a check of our own work; sign-off is the external checker.\n\n\
-            With `map.objective = delay` the command maps again over the netlist of an earlier area map (`SYN0412` without one). It times that netlist with the timing provider (`synth.provider.delay`, `synth.provider.wire` and the timer knobs) and reads the arrival at the inputs and the required time at the outputs of each module. Each cover then chooses per node the cell of least arrival, with the delay of each pin of a cell as its fitted line at the target gain `map.gain` and, with `map.fanout_term`, the delay of an ideal buffer tree on a node whose structural load exceeds that gain; outputs that miss their required time are held to their delay-optimal arrival (note `SYN0410`), or with `map.relax = worst` every output of the module is held to at least the latest delay-optimal arrival of the module when one output misses. The area-flow pass and the two exact-area passes then choose only cells that keep every node within its required time, checked after each pass (`SYN0411`). The new netlist replaces the old one in one transaction, with the same names for the same signals, and is copied by `design.uniquify` in the same transaction, so a module that the old netlist had copied keeps its copies, each with the cover of its module; the counts of the output are those of the netlist before the copies, one module each. The output adds the relaxed outputs and the latest arrival under the mapper's model.\n\n\
             With `map.scope = critical` or `noncritical` the command remaps part of the netlist in place (read from the netlist as it is now, so it works after `design.flatten`, a resize or a buffer step). It times the netlist with the timing provider and takes the slack of each gate at its output. The selector `map.critical` picks the critical gates: `slack` those below `map.critical_slack` ps, `wns_range` those within `map.critical_range` times the worst slack of it, `percent_cells` the `map.critical_percent` percent with the worst slack. `critical` remaps those gates plus `map.scope_halo` levels of the gates that feed them; `noncritical` remaps the other gates. A gate is a library cell named `g<k>` (after the last `/` of a flattened name) whose Liberty function is a truth table, not a buffer, not a tie cell and not a cell the RTL instantiated; a buffer is a leaf of a region, and a gate that was resized or swapped is read as it is now. A region is a connected set of these gates, cut into parts of at most `map.region_cost` where it is larger; it is the logic those gates compute; it is covered for delay and then for area under the arrival at its inputs and the required time at its outputs from the provider, and spliced in one transaction: its gates are deleted, the nets read outside keep their IDs (an output the cover makes equal to a leaf, to another output, to the complement of one of them or to a constant is driven by a buffer, the smallest usable buffer by area and then name; a region that needs a buffer when the libraries have no usable one is left as it is, warning `SYN0431`), new gates continue the names `g<k>` of the module, and every other instance keeps its ID and name. A scope with no gate changes nothing, keeps the epoch and says so in the note `SYN0414`. With `synth.self_check` each region is read from the netlist again after its splice, before the commit, and compared with the region before it on random patterns (`SYN0429`); no output is proved. The output adds the gates replaced and made and the worst gate slack before and after; the counts of flops, latches, clock gates, fixed and tri-state cells are absent, as the splice does not change them.\n\n\
             The command fails on any error and leaves the design as it was. It does not change the Bit IR. The statistics in the output count every module instance, and `logic_depth` is the largest depth of one module: paths that cross a module boundary are not followed.",
         )
@@ -785,7 +533,7 @@ command = "synth.map"
         .with_see_also(&["synth.logic_opt", "synth.insert_ties", "io.read_sdc"])
         .with_diagnostics(&[
             "SYN0301", "SYN0304", "SYN0401", "SYN0402", "SYN0403", "SYN0404", "SYN0405",
-            "SYN0406", "SYN0407", "SYN0408", "SYN0409", "SYN0410", "SYN0411", "SYN0412", "SYN0414", "SYN0416", "SYN0418", "SYN0501", "SYN0428", "SYN0429", "SYN0430", "SYN0431", "SYN0538", "SYN0502", "SYN0503", "SYN0504", "SYN0505",
+            "SYN0406", "SYN0407", "SYN0408", "SYN0409", "SYN0411", "SYN0414", "SYN0416", "SYN0418", "SYN0501", "SYN0428", "SYN0429", "SYN0430", "SYN0431", "SYN0538", "SYN0502", "SYN0503", "SYN0504", "SYN0505",
             "SYN0005", "SYN0506", "SYN0507", "SYN0508", "SYN0509", "SYN0510", "SYN0511", "SYN0512",
             "SYN0513", "SYN0514", "SYN0515", "SYN0516", "SYN0517", "SYN0518", "SYN0540", "SYN0541",
             "SYN0520", "SYN0521", "SYN0522", "SYN0523", "SYN0524", "SYN0525", "SYN0526",
@@ -865,53 +613,12 @@ command = "synth.map"
             // A scoped map never takes groups. The knob registry gives a default and a set value
             // alike, so no note says so: the knob help does.
         }
-        if map.load_rounds > 0 && (map.scope != "all" || map.objective != "delay") {
-            ctx.env.emit(Diagnostic::new(
-                SYN0424,
-                if map.objective == "delay" {
-                    "`map.load_rounds` is above 0 and ignored: `map.scope` is not `all`; the knob acts on the map of the whole design only"
-                } else {
-                    "`map.load_rounds` is above 0 and ignored: `map.objective` is not `delay`; the knob acts on the delay map"
-                },
-            ));
-        }
-        if map.timer_rounds > 0 && (map.scope != "all" || map.objective != "delay") {
-            ctx.env.emit(Diagnostic::new(
-                SYN0425,
-                if map.objective == "delay" {
-                    "`map.timer_rounds` is above 0 and ignored: `map.scope` is not `all`; the knob acts on the map of the whole design only"
-                } else {
-                    "`map.timer_rounds` is above 0 and ignored: `map.objective` is not `delay`; the knob acts on the delay map"
-                },
-            ));
-        }
         if map.scope != "all" {
             let checks = synth.self_check.then(|| check_opts(ctx, &check, &sat));
             return run_scoped(ctx, &snap, bit, &lib, &map, opts, checks.as_ref());
         }
-        let inputs = if map.objective == "delay" {
-            let _bounds = ctx.env.live.phase("bounds");
-            Some(delay_inputs(ctx, &snap, bit, libs, &lib, &map)?)
-        } else {
-            None
-        };
-        let calibrated = match &inputs {
-            Some(i) if map.timer_rounds > 0 => {
-                let _phase = ctx.env.live.phase("calibrate");
-                Some(calibrate(ctx, bit, libs, &lib, opts, i, &map)?)
-            }
-            _ => None,
-        };
-        let run = inputs
-            .as_ref()
-            .map(|i| delay_run(i, calibrated.as_deref().unwrap_or(&i.times), &map));
-        let remap = run.is_some();
         let aig_levels = Some(aig_levels(bit));
         let mut t = ctx.db.begin();
-        if remap && let Err(e) = clear_netlist(&mut t) {
-            drop(t);
-            return Err(e);
-        }
         let mapping = ctx.env.live.phase("map");
         let progress = |d, n| ctx.env.live.progress(d, n);
         let result = map_design_live(
@@ -920,7 +627,6 @@ command = "synth.map"
             libs,
             &opts,
             &mut t,
-            run.as_ref(),
             &progress,
             &ctx.env.live,
         );
@@ -932,17 +638,6 @@ command = "synth.map"
             }
         };
         drop(mapping);
-        // The netlist is written with one module per Bit IR module. The provider timed a
-        // netlist without a shared module (`TIM0101`), so its copies are made again here, with
-        // the names and copy links of the input (the instance with the lowest ID keeps the
-        // module, as before), and every copy gets the cover of its module.
-        if remap && let Err(e) = sc_db::uniquify(&mut t) {
-            drop(t);
-            for note in mapped.notes {
-                ctx.env.emit(note);
-            }
-            return Err(Diagnostic::from(e));
-        }
         let check_phase = ctx.env.live.phase("check");
         let mut counts: Option<(u64, u64, u64)> = None;
         if synth.self_check {
@@ -1013,22 +708,7 @@ command = "synth.map"
             instances: s.instances,
             aig_levels,
             by_cell: s.by_cell.clone(),
-            relaxed: inputs
-                .as_ref()
-                .map(|_| mapped.timing.iter().map(|(_, t)| t.relaxed).sum()),
-            #[allow(
-                clippy::cast_precision_loss,
-                reason = "an arrival in fs is far below 2^53"
-            )]
-            worst_arrival_ps: inputs.as_ref().map(|_| {
-                mapped
-                    .timing
-                    .iter()
-                    .filter_map(|(_, t)| t.worst.last().copied())
-                    .max()
-                    .unwrap_or(0) as f64
-                    / 1000.0
-            }),
+            relaxed: None,
             scope: None,
             netlist: None,
             multi: opts.multi_output.then_some(MultiOut {
@@ -1051,7 +731,7 @@ command = "synth.map"
         out.netlist = netlist_stats(&ctx.db);
         record(ctx, &out);
         // The bytes of the cuts, the candidates and the tables of the area cover for each node
-        // they are sized by (a delay map reports none).
+        // they are sized by.
         if mapped.pairs.cover_nodes > 0 {
             #[allow(clippy::cast_precision_loss, reason = "a byte count is far below 2^53")]
             ctx.env.events.metric(
@@ -1096,24 +776,9 @@ command = "synth.map"
                 ("cells_multi_pairs", p.taken_pairs),
                 ("group_ties", p.ties),
             ] {
-                // The delay cover keeps no tie count.
-                if name == "group_ties" && map.objective == "delay" {
-                    continue;
-                }
                 ctx.env
                     .events
                     .metric(None, &format!("synth.map.{name}"), v as f64);
-            }
-        }
-        if let Some(i) = inputs {
-            if let (Some(r), Some(w)) = (out.relaxed, out.worst_arrival_ps) {
-                ctx.env
-                    .events
-                    .metric(None, "synth.map.relaxed", f64::from(r));
-                ctx.env.events.metric(None, "synth.map.worst_arrival_ps", w);
-            }
-            for note in i.notes {
-                ctx.env.emit(note);
             }
         }
         for note in mapped.notes {

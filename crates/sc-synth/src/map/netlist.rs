@@ -31,7 +31,7 @@ use sc_db::library::{FnVar, Function, Master, PinDirection, PinUse};
 use sc_db::{BusKind, LibSet, MasterRef, PortDir, Txn};
 
 use super::cover::{Cover, Gate};
-use super::delay::{Loads, ModuleTimes};
+use super::delay::ModuleTimes;
 use super::seq::{DemandSink, SeqMap};
 use crate::codes::{
     SYN0501, SYN0502, SYN0503, SYN0504, SYN0505, SYN0508, SYN0509, SYN0510, SYN0511, SYN0512,
@@ -235,27 +235,6 @@ pub fn demand_caps(
             DemandSink::Point(_) => c_ref,
         })
         .collect()
-}
-
-/// The loads of the nets of `cover` in fF: for each phase of each node, the input capacitances of
-/// the pins of the cells that read it (the master pins of `gate_pins`, at their library
-/// capacitance) plus the capacitance of the sink of each demand (`caps`, as [`demand_caps`], in
-/// the order of `demands`; a demand is read from the signal that drives it; one `c_ref` without
-/// `caps`). The copies of a gate count as one net here: the mapper sees nodes. See
-/// [`cover_copy_loads`] for the load of each copy.
-#[must_use]
-pub fn cover_loads(
-    cover: &Cover,
-    libs: &LibSet,
-    demands: &[Lit],
-    caps: Option<&[f64]>,
-    c_ref: f64,
-) -> Loads {
-    Loads::from_sinks(
-        cover_copy_loads(cover, libs, demands, caps, c_ref)
-            .into_iter()
-            .map(|(l, _, c)| (l, c)),
-    )
 }
 
 /// The load in fF of each net of `cover` by literal and copy, ascending by (literal, copy): the

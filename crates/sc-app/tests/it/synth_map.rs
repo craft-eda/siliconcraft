@@ -482,67 +482,6 @@ fn timed_ctx(reg: &Registry, period_ps: u32) -> Ctx {
     c
 }
 
-fn objective(c: &mut Ctx, v: &str) {
-    c.env
-        .knobs
-        .insert("map.objective".into(), KnobValue::Str(v.into()));
-}
-
-#[test]
-fn a_delay_map_without_an_area_map_is_syn0412_and_changes_nothing() {
-    let reg = registry();
-    let mut c = timed_ctx(&reg, 1000);
-    objective(&mut c, "delay");
-    let before = c.db.snapshot().epoch;
-    let err = call(&reg, &mut c).unwrap_err();
-    assert_eq!(err.code().as_str(), "SYN0412");
-    assert_eq!(c.db.snapshot().epoch, before);
-    assert_eq!(live_modules(&c), 0);
-}
-
-#[test]
-fn a_delay_map_replaces_the_area_netlist() {
-    let reg = registry();
-    let run = |period: u32| {
-        let mut c = timed_ctx(&reg, period);
-        let area = call(&reg, &mut c).unwrap();
-        assert!(area.get("relaxed").is_none(), "{area}");
-        let lit_nets = |c: &Ctx| {
-            c.db.snapshot()
-                .design
-                .ext::<sc_synth::StoredLitNets>(&sc_synth::LIT_NETS)
-                .map(sc_synth::StoredLitNets::lit_nets)
-        };
-        let after_area = c.db.snapshot().epoch;
-        let area_nets = lit_nets(&c);
-        objective(&mut c, "delay");
-        let delay = call(&reg, &mut c).unwrap();
-        // One netlist, read back and compared with the Bit IR (self-check on).
-        assert_eq!(live_modules(&c), 1);
-        assert!(c.db.snapshot().design.top.is_some());
-        assert_ne!(c.db.snapshot().epoch, after_area);
-        c.db.undo().unwrap();
-        assert_eq!(lit_nets(&c), area_nets, "undo brings the area netlist back");
-        assert_eq!(live_modules(&c), 1);
-        (area, delay)
-    };
-    // A loose clock: every candidate meets its required time, so the recovery passes choose
-    // what the area passes chose.
-    let (area, loose) = run(1_000_000);
-    assert_eq!(loose["relaxed"], 0, "{loose}");
-    assert_eq!(loose["area_um2"], area["area_um2"]);
-    assert_eq!(loose["by_cell"], area["by_cell"]);
-    // A clock no cover meets: every output is held to its delay-optimal arrival.
-    let (_, tight) = run(10);
-    assert!(tight["relaxed"].as_u64().unwrap() >= 1, "{tight}");
-    let (t, l) = (
-        tight["worst_arrival_ps"].as_f64().unwrap(),
-        loose["worst_arrival_ps"].as_f64().unwrap(),
-    );
-    assert!(t > 0.0 && t <= l, "tight {t} ps, loose {l} ps");
-    assert!(tight["area_um2"].as_f64().unwrap() >= loose["area_um2"].as_f64().unwrap());
-}
-
 #[test]
 #[allow(
     clippy::many_single_char_names,
@@ -574,31 +513,6 @@ fn a_wire_of_the_area_cover_is_in_the_literal_table_on_its_drivers_net() {
     assert!(e.is_gate(x) && !e.is_gate(o));
     assert!(e.net(o).is_some());
     assert_eq!(e.net(o), e.net(x));
-}
-
-#[test]
-fn map_relax_is_accepted_and_keeps_the_misses() {
-    let reg = registry();
-    let run = |relax: Option<&str>| {
-        let mut c = timed_ctx(&reg, 10);
-        call(&reg, &mut c).unwrap();
-        objective(&mut c, "delay");
-        if let Some(r) = relax {
-            c.env
-                .knobs
-                .insert("map.relax".into(), KnobValue::Str(r.into()));
-        }
-        call(&reg, &mut c).unwrap()
-    };
-    let per = run(None);
-    let worst = run(Some("worst"));
-    assert_eq!(per["relaxed"], worst["relaxed"], "{per} {worst}");
-    assert!(
-        worst["area_um2"].as_f64().unwrap() <= per["area_um2"].as_f64().unwrap(),
-        "{per} {worst}"
-    );
-    // This design has one cone per output, so both variants give the same netlist; the
-    // cover-level tests in sc-synth show the difference.
 }
 
 fn knob(c: &mut Ctx, k: &str, v: KnobValue) {
@@ -709,7 +623,6 @@ fn a_critical_map_with_nothing_critical_keeps_the_epoch_and_says_so() {
     let _ = emitted(&mut c);
     let before = c.db.snapshot().epoch;
     let netlist = insts(&c);
-    objective(&mut c, "delay");
     let out = scoped(&mut c, &reg, "critical", "slack").unwrap();
     assert_eq!(c.db.snapshot().epoch, before);
     assert_eq!(insts(&c), netlist);
@@ -737,7 +650,6 @@ fn a_failing_region_check_is_syn0429_and_leaves_the_design_unchanged() {
     call(&reg, &mut c).unwrap();
     let before_insts = insts(&c);
     let before = c.db.snapshot().epoch;
-    objective(&mut c, "delay");
     knob(&mut c, "map.critical_slack", KnobValue::Float(1e9));
     sc_app::scoped_hook::corrupt_next_splice(true);
     let err = scoped(&mut c, &reg, "critical", "slack").unwrap_err();
@@ -755,7 +667,6 @@ fn a_critical_splice_keeps_the_instances_outside_and_reads_back() {
     let before_insts = insts(&c);
     let before_gates = gates(&c);
     let before = c.db.snapshot().epoch;
-    objective(&mut c, "delay");
     knob(&mut c, "map.scope_halo", KnobValue::Int(0));
     // The worst 30 % of the gates, no halo: some gates stay outside. The self-check (read
     // back and proved against the Bit IR) is on.
@@ -820,7 +731,6 @@ fn critical_then_noncritical_reads_back_and_a_resized_gate_stays() {
     let reg = registry();
     let mut c = timed_ctx(&reg, 10);
     call(&reg, &mut c).unwrap();
-    objective(&mut c, "delay");
     knob(&mut c, "map.scope_halo", KnobValue::Int(0));
     scoped(&mut c, &reg, "critical", "percent_cells:30").unwrap();
     // Resize one gate by hand: another drive strength of the same cell.
@@ -855,7 +765,6 @@ fn critical_then_noncritical_reads_back_and_a_resized_gate_stays() {
     .unwrap();
     let _ = t.commit("size");
     let sized = insts(&c).into_iter().find(|i| i.0 == inst).unwrap();
-    objective(&mut c, "area");
     // No gate is critical, so the remap takes every gate, the resized one as it is now.
     let out = scoped(&mut c, &reg, "noncritical", "percent_cells:0").unwrap();
     assert!(out["scope"]["replaced"].as_u64().unwrap() >= 1, "{out}");
@@ -921,9 +830,7 @@ fn a_scoped_map_is_the_same_at_any_thread_count() {
     let run = || {
         let mut c = timed_ctx(&reg, 10);
         call(&reg, &mut c).unwrap();
-        objective(&mut c, "delay");
         let out = scoped(&mut c, &reg, "critical", "slack").unwrap();
-        objective(&mut c, "area");
         let out2 = scoped(&mut c, &reg, "noncritical", "slack").unwrap();
         (out.to_string(), out2.to_string(), insts(&c), gates(&c))
     };
@@ -981,124 +888,6 @@ fn shared_design() -> BitIr {
     ir
 }
 
-/// The shared design mapped for area and uniquified: `leaf` is `u0`'s, `u1` has a copy. The
-/// inputs `b` come late, so the copy is the more critical one.
-fn uniquified_ctx(reg: &Registry) -> Ctx {
-    let mut c = ctx(reg, true, Some(shared_design()));
-    let sdc = "set_units -time ps -capacitance fF\ncreate_clock -name clk -period 10 [get_ports clk]\nset_input_delay 0 -clock clk [get_ports a*]\nset_input_delay 300 -clock clk [get_ports b*]\nset_output_delay 0 -clock clk [get_ports y*]\n";
-    let (cmds, _) = sc_io::sdc::read(sdc.as_bytes(), "t.sdc").unwrap();
-    let mut t = c.db.begin();
-    t.add_constraints("t.sdc", "default", cmds).unwrap();
-    let _ = t.commit("sdc");
-    call(reg, &mut c).unwrap();
-    let mut t = c.db.begin();
-    assert_eq!(sc_db::uniquify(&mut t).unwrap(), 1);
-    let _ = t.commit("uniquify");
-    c
-}
-
-/// The module of each name.
-fn module_named(c: &Ctx, name: &str) -> sc_core::id::ModuleId {
-    let snap = c.db.snapshot();
-    let d = &snap.design;
-    (0..d.modules.len())
-        .find(|&m| *d.modules.alive.get(m) && c.db.name(*d.modules.name.get(m)) == name)
-        .map(sc_core::id::ModuleId::new)
-        .unwrap()
-}
-
-/// The instances of module `m`: name and master name.
-fn module_insts(c: &Ctx, m: sc_core::id::ModuleId) -> Vec<(String, String)> {
-    let snap = c.db.snapshot();
-    let d = &snap.design;
-    let mut out: Vec<(String, String)> = (0..d.insts.len())
-        .filter(|&i| *d.insts.alive.get(i) && *d.insts.parent.get(i) == m)
-        .map(|i| {
-            let master = match *d.insts.master.get(i) {
-                sc_db::MasterRef::LibCell(l) => d.libs.as_deref().unwrap().master(l).name.clone(),
-                sc_db::MasterRef::Module(m) => format!("module {}", m.raw()),
-            };
-            (c.db.name(*d.insts.name.get(i)).to_owned(), master)
-        })
-        .collect();
-    out.sort();
-    out
-}
-
-/// The number of live instances of each live module, by module name.
-fn module_uses(c: &Ctx) -> Vec<(String, usize)> {
-    let snap = c.db.snapshot();
-    let d = &snap.design;
-    let mut out: Vec<(String, usize)> = (0..d.modules.len())
-        .filter(|&m| *d.modules.alive.get(m))
-        .map(|m| {
-            let uses = (0..d.insts.len())
-                .filter(|&i| {
-                    *d.insts.alive.get(i)
-                        && *d.insts.master.get(i)
-                            == sc_db::MasterRef::Module(sc_core::id::ModuleId::new(m))
-                })
-                .count();
-            (c.db.name(*d.modules.name.get(m)).to_owned(), uses)
-        })
-        .collect();
-    out.sort();
-    out
-}
-
-#[test]
-fn a_delay_map_keeps_every_copy_of_a_uniquified_netlist() {
-    let reg = registry();
-    let mut c = uniquified_ctx(&reg);
-    let before = module_uses(&c);
-    assert_eq!(
-        before,
-        [("leaf".into(), 1), ("leaf_1".into(), 1), ("top".into(), 0)]
-    );
-    let text =
-        |c: &Ctx| sc_db::view::view(&c.db.snapshot().design, sc_db::view::ViewOpts::default());
-    let area_text = text(&c);
-    // `u1` has the copy.
-    assert!(
-        area_text["top"]
-            .iter()
-            .any(|l| l.starts_with("inst u1 leaf_1 ")),
-        "{area_text:?}"
-    );
-    objective(&mut c, "delay");
-    // The self-check is on: the read-back proves `leaf` and compares the copy by structure.
-    let out = call(&reg, &mut c).unwrap_or_else(|d| panic!("{d:?}"));
-    assert!(out["relaxed"].as_u64().is_some(), "{out}");
-    // Every instance still has its own module, under the names of the uniquified netlist.
-    assert_eq!(module_uses(&c), before);
-    let (leaf, copy) = (module_named(&c, "leaf"), module_named(&c, "leaf_1"));
-    assert_eq!(module_insts(&c, copy), module_insts(&c, leaf));
-    let snap = c.db.snapshot();
-    let d = &snap.design;
-    let origins = sc_synth::copy_origins(d);
-    assert_eq!(origins.get(&copy.raw()), Some(&leaf));
-    let ix = sc_synth::ModIndex::new(d);
-    sc_synth::same_structure(d, &ix, &origins, copy, leaf).unwrap();
-    // The timer accepts the netlist (`TIM0101` on a shared module).
-    reg.command("timing.drc")
-        .unwrap()
-        .run_json(&mut c, json!({}))
-        .unwrap_or_else(|d| panic!("{d:?}"));
-    // The copy stays with the same instance.
-    let delay_text = text(&c);
-    assert!(
-        delay_text["top"]
-            .iter()
-            .any(|l| l.starts_with("inst u1 leaf_1 ")),
-        "{delay_text:?}"
-    );
-    // The delay cover is another netlist, and the undo brings the uniquified area netlist
-    // back.
-    assert_ne!(delay_text, area_text);
-    c.db.undo().unwrap();
-    assert_eq!(text(&c), area_text);
-}
-
 #[test]
 fn leaves_without_an_arrival_give_a_note() {
     let reg = registry();
@@ -1111,7 +900,6 @@ fn leaves_without_an_arrival_give_a_note() {
     let _ = t.commit("sdc");
     call(&reg, &mut c).unwrap();
     let _ = emitted(&mut c);
-    objective(&mut c, "delay");
     scoped(&mut c, &reg, "critical", "percent_cells:100").unwrap();
     let notes: Vec<Diagnostic> = emitted(&mut c)
         .into_iter()
@@ -1157,29 +945,9 @@ fn assert_unplaced(c: &Ctx) {
 }
 
 #[test]
-fn a_delay_map_with_the_trial_wire_runs_the_trial_and_commits_no_placement() {
-    let reg = registry();
-    let mut c = timed_ctx(&reg, 1000);
-    call(&reg, &mut c).unwrap();
-    objective(&mut c, "delay");
-    trial_knobs(&mut c);
-    let _ = emitted(&mut c);
-    call(&reg, &mut c).unwrap();
-    assert_unplaced(&c);
-    let (_, metrics) = c.env.events.take_sorted();
-    let hpwl = metrics
-        .iter()
-        .find(|m| m.name == "synth.trial.hpwl.dbu")
-        .expect("the trial reports its wirelength");
-    assert!(hpwl.value > 0.0, "{}", hpwl.value);
-}
-
-#[test]
 fn a_scoped_map_with_the_trial_wire_runs_the_trial_too() {
     let reg = registry();
     let mut c = timed_ctx(&reg, 10);
-    call(&reg, &mut c).unwrap();
-    objective(&mut c, "delay");
     call(&reg, &mut c).unwrap();
     trial_knobs(&mut c);
     knob(&mut c, "map.scope_halo", KnobValue::Int(0));
@@ -1198,15 +966,15 @@ fn the_trial_wire_without_a_layer_is_pin0005_and_changes_nothing() {
     let reg = registry();
     let mut c = timed_ctx(&reg, 1000);
     call(&reg, &mut c).unwrap();
-    objective(&mut c, "delay");
     trial_knobs(&mut c);
     knob(
         &mut c,
         "synth.wire.io_layers_horizontal",
         KnobValue::List(Vec::new()),
     );
+    knob(&mut c, "map.critical_slack", KnobValue::Float(1e9));
     let before = c.db.snapshot().epoch;
-    let err = call(&reg, &mut c).unwrap_err();
+    let err = scoped(&mut c, &reg, "critical", "slack").unwrap_err();
     assert_eq!(err.code().as_str(), "PIN0005");
     assert_eq!(
         err.message,
@@ -1223,24 +991,11 @@ fn multi_notes(c: &mut Ctx) -> Vec<Diagnostic> {
 }
 
 #[test]
-fn multi_output_on_with_a_delay_map_says_nothing() {
-    let reg = registry();
-    let mut c = timed_ctx(&reg, 1000);
-    call(&reg, &mut c).unwrap();
-    let _ = emitted(&mut c);
-    knob(&mut c, "map.multi_output", KnobValue::Str("on".into()));
-    objective(&mut c, "delay");
-    call(&reg, &mut c).unwrap();
-    assert_eq!(multi_notes(&mut c), Vec::<Diagnostic>::new());
-}
-
-#[test]
 fn a_scoped_map_with_the_default_multi_output_says_nothing() {
     let reg = registry();
     let mut c = timed_ctx(&reg, 1_000_000);
     call(&reg, &mut c).unwrap();
     let _ = emitted(&mut c);
-    objective(&mut c, "delay");
     scoped(&mut c, &reg, "critical", "slack").unwrap();
     assert_eq!(multi_notes(&mut c), Vec::<Diagnostic>::new());
     // Set or not, a scoped map takes no group and says nothing.
@@ -1256,139 +1011,10 @@ fn multi_output_on_with_an_area_map_says_nothing_and_off_says_nothing() {
     knob(&mut c, "map.multi_output", KnobValue::Str("on".into()));
     call(&reg, &mut c).unwrap();
     assert_eq!(multi_notes(&mut c).len(), 0);
+    c.db.undo().unwrap();
     knob(&mut c, "map.multi_output", KnobValue::Str("off".into()));
-    objective(&mut c, "delay");
     call(&reg, &mut c).unwrap();
     assert_eq!(multi_notes(&mut c).len(), 0);
-}
-
-fn load_notes(c: &mut Ctx) -> Vec<Diagnostic> {
-    emitted(c)
-        .into_iter()
-        .filter(|d| d.code().as_str() == "SYN0424")
-        .collect()
-}
-
-#[test]
-fn load_rounds_with_a_delay_map_cover_again_and_say_nothing() {
-    let reg = registry();
-    let mut c = timed_ctx(&reg, 1000);
-    call(&reg, &mut c).unwrap();
-    let _ = emitted(&mut c);
-    knob(&mut c, "map.load_rounds", KnobValue::Int(1));
-    objective(&mut c, "delay");
-    call(&reg, &mut c).unwrap();
-    assert_eq!(load_notes(&mut c), Vec::<Diagnostic>::new());
-}
-
-#[test]
-fn load_rounds_with_an_area_map_is_syn0424() {
-    let reg = registry();
-    let mut c = timed_ctx(&reg, 1000);
-    knob(&mut c, "map.load_rounds", KnobValue::Int(1));
-    call(&reg, &mut c).unwrap();
-    let notes = load_notes(&mut c);
-    assert_eq!(notes.len(), 1);
-    assert_eq!(
-        notes[0].message,
-        "`map.load_rounds` is above 0 and ignored: `map.objective` is not `delay`; the knob acts on the delay map"
-    );
-}
-
-#[test]
-fn load_rounds_with_a_scoped_map_is_syn0424() {
-    let reg = registry();
-    let mut c = timed_ctx(&reg, 1_000_000);
-    call(&reg, &mut c).unwrap();
-    let _ = emitted(&mut c);
-    knob(&mut c, "map.load_rounds", KnobValue::Int(2));
-    objective(&mut c, "delay");
-    scoped(&mut c, &reg, "critical", "slack").unwrap();
-    let notes = load_notes(&mut c);
-    assert_eq!(notes.len(), 1);
-    assert_eq!(
-        notes[0].message,
-        "`map.load_rounds` is above 0 and ignored: `map.scope` is not `all`; the knob acts on the map of the whole design only"
-    );
-}
-
-fn timer_notes(c: &mut Ctx) -> Vec<Diagnostic> {
-    emitted(c)
-        .into_iter()
-        .filter(|d| d.code().as_str() == "SYN0425")
-        .collect()
-}
-
-#[test]
-fn timer_rounds_with_a_delay_map_commit_once_and_say_nothing() {
-    let reg = registry();
-    let mut c = timed_ctx(&reg, 1000);
-    call(&reg, &mut c).unwrap();
-    let _ = emitted(&mut c);
-    objective(&mut c, "delay");
-    knob(&mut c, "map.timer_rounds", KnobValue::Int(2));
-    trial_knobs(&mut c);
-    let before = c.db.snapshot().epoch;
-    call(&reg, &mut c).unwrap();
-    // Both rounds ran: the metric of the feedback is there once per round.
-    let metrics = c.env.events.take_sorted().1;
-    let count = |name: &str| metrics.iter().filter(|m| m.name == name).count();
-    assert_eq!(count("synth.map.timer_tightened"), 2);
-    assert_eq!(count("synth.map.timer_inputs_moved"), 2);
-    assert_eq!(count("synth.map.timer_drift_ps"), 2);
-    // The timer sees one input of the fixture 1.598 ps later than the map assumed in the first
-    // round: it takes that arrival (the trial inputs reach `calibrated`).
-    let first = |name: &str| metrics.iter().find(|m| m.name == name).map(|m| m.value);
-    assert_eq!(first("synth.map.timer_inputs_moved"), Some(1.0));
-    assert_eq!(first("synth.map.timer_drift_ps"), Some(1.598));
-    // The trial maps ran on a scratch copy: the design has one new commit.
-    assert_eq!(c.db.snapshot().epoch.0, before.0 + 1);
-}
-
-#[test]
-fn timer_rounds_at_a_loose_period_change_nothing() {
-    let reg = registry();
-    let run = |rounds: i64| {
-        let mut c = timed_ctx(&reg, 1_000_000);
-        call(&reg, &mut c).unwrap();
-        objective(&mut c, "delay");
-        knob(&mut c, "map.timer_rounds", KnobValue::Int(rounds));
-        trial_knobs(&mut c);
-        let out = call(&reg, &mut c).unwrap();
-        (out["area_um2"].clone(), out["by_cell"].clone())
-    };
-    assert_eq!(run(0), run(1));
-}
-
-#[test]
-fn timer_rounds_with_an_area_map_is_syn0425() {
-    let reg = registry();
-    let mut c = timed_ctx(&reg, 1000);
-    knob(&mut c, "map.timer_rounds", KnobValue::Int(1));
-    call(&reg, &mut c).unwrap();
-    let notes = timer_notes(&mut c);
-    assert_eq!(notes.len(), 1);
-    assert_eq!(
-        notes[0].message,
-        "`map.timer_rounds` is above 0 and ignored: `map.objective` is not `delay`; the knob acts on the delay map"
-    );
-}
-
-#[test]
-fn timer_rounds_with_a_scoped_map_is_syn0425() {
-    let reg = registry();
-    let mut c = timed_ctx(&reg, 1_000_000);
-    call(&reg, &mut c).unwrap();
-    let _ = emitted(&mut c);
-    knob(&mut c, "map.timer_rounds", KnobValue::Int(2));
-    objective(&mut c, "delay");
-    scoped(&mut c, &reg, "critical", "slack").unwrap();
-    let notes = timer_notes(&mut c);
-    assert_eq!(notes.len(), 1);
-    assert_eq!(
-        notes[0].message,
-        "`map.timer_rounds` is above 0 and ignored: `map.scope` is not `all`; the knob acts on the map of the whole design only"
-    );
 }
 
 // ---- the removed gain mapper ---------------------------------------------------------------
@@ -1620,4 +1246,30 @@ fn map_names_the_modules_it_covers() {
     units.sort();
     let of = |key: &str| ("modules".to_owned(), key.to_owned());
     assert_eq!(units, [of("alpha"), of("beta")]);
+}
+
+#[test]
+fn a_flow_that_sets_a_removed_delay_map_knob_is_refused() {
+    let reg = registry();
+    for (knob, value) in [
+        ("map.load_rounds", "1"),
+        ("map.timer_rounds", "1"),
+        ("map.objective", "\"delay\""),
+    ] {
+        assert!(reg.knob(knob).is_none(), "{knob} is still registered");
+        let e = resolved(&reg, &format!("\"{knob}\" = {value}")).unwrap_err();
+        assert_eq!(e.code().as_str(), "APP0201", "{knob}");
+        assert!(e.message.contains(knob), "{}", e.message);
+    }
+}
+
+#[test]
+fn the_delay_map_codes_are_gone() {
+    let have: Vec<&str> = sc_synth::codes::CODES
+        .iter()
+        .map(|c| c.code.as_str())
+        .collect();
+    for gone in ["SYN0410", "SYN0412", "SYN0424", "SYN0425"] {
+        assert!(!have.contains(&gone), "{gone} is still registered");
+    }
 }
