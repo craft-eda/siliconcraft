@@ -1,12 +1,35 @@
 ---
-title: SPEF writer
+title: SPEF reader and writer
 ---
 
 import SpefNet from "../../../../components/SpefNet.tsx";
 
 ## Decision
 
-`sc_io::spef::write_spef(header, nets, out)` writes net parasitics as SPEF. The syntax is that of OpenROAD's SPEF writers, because the text of IEEE Std 1481 cannot be obtained. Only constructs that those writers emit are written; the list is `WRITTEN` and a test compares it with the output of a sample that uses every construct.
+`sc-spef` holds the SPEF model, a reader and a writer. It depends on `sc-api` only, so a caller converts its own data to the model. The text of IEEE Std 1481 cannot be obtained, so both sides take their syntax from the open-source tools that read and write the format.
+
+### Source policy
+
+- The reader takes its grammar from the SPEF reader of OpenSTA at the revision pinned in `nix/opensta.nix`: the lexer `parasitics/SpefLex.ll`, the grammar `parasitics/SpefParse.yy` and the actions `parasitics/SpefReader.cc`. The inventory `crates/sc-spef/data/spef-inventory.tsv` has one row for every token and section, each with its file and rule or function.
+- The writer takes its syntax from the SPEF writers of OpenROAD (below).
+- Every inventory row has a class in `sc_spef::CONSTRUCTS`: supported, ignored with a note (`SPF0120`) or an error with its own code. `cargo xtask coverage` checks the table against the inventory, and the [coverage](/coverage/) pages are generated from it.
+- Files are read as they are. A gap of the reader is reader work, never a change of the input.
+
+### The reader
+
+`sc_spef::read(bytes, file)` returns the nets of the file and the notes of the read.
+
+- Units are converted on read: capacitance to fF, resistance to kOhm, with the factors of `*C_UNIT` and `*R_UNIT`. `*T_UNIT` and `*L_UNIT` are checked and no value is read from them.
+- Names are resolved through `*NAME_MAP`, the divider and the bus delimiter of the header. A name is the name of the flat design.
+- A coupling capacitor is kept with its two nodes. The file lists it in the section of both nets, with the same node order, so the reader puts the node of the net that holds it first. When the net has no `*CONN` to tell which node that is, or neither node is on it, the first node stays first.
+- Reduced nets (`*R_NET`) and physical nets (`*D_PNET`, `*R_PNET`) are errors (`SPF0118`): the model holds no such network. The attributes that the model does not keep (loads, slews, driving cells of ports) are ignored with `SPF0120`.
+- A reader never panics on file content and never allocates by a number it reads (`*NAME_MAP` sizes and `DIST` counts are hints only). A fuzz target reads, writes and reads back.
+
+`io.read_spef` maps the nets to the design by name, pin and port, and stores one RC network per net. The database stores no coupling capacitor, so the capacitance of a coupling capacitor goes to the ground capacitance of its node on the net that lists it. A design may name the net of an output port after the port while the file names it after the net it was assigned from; the command then finds the net by the ports in its `*CONN`, if they are all on one net of the design. If two nets of the file reach one net of the design, the second is left out with a warning that names both.
+
+### The writer
+
+`sc_spef::write_spef(header, nets, out)` writes net parasitics as SPEF. The syntax is that of OpenROAD's SPEF writers. Only constructs that those writers emit are written; the list is `WRITTEN` and a test compares it with the output of a sample that uses every construct.
 
 - Header: `*SPEF "ieee 1481-1999"`, `*DESIGN`, `*DATE`, `*VENDOR`, `*PROGRAM`, `*VERSION`, `*DESIGN_FLOW "NAME_SCOPE LOCAL" "PIN_CAP NONE"`, `*DIVIDER /`, `*DELIMITER :`, `*BUS_DELIMITER []`, `*T_UNIT 1 PS`, `*C_UNIT 1 FF`, `*R_UNIT 1 KOHM`, `*L_UNIT 1 HENRY`. The `*DATE` is a fixed text of our own, so the output does not depend on the clock.
 - `*NAME_MAP` (optional): nets get the numbers `1..n` in input order, instances the numbers after them in name order. Nodes are then `*<instance number>:<pin>` and `*<net number>:<n>`; without the map they are `<instance>:<pin>` and `<net>:<n>`.
@@ -14,13 +37,13 @@ import SpefNet from "../../../../components/SpefNet.tsx";
 - Escaping follows `addEscChar`: every character that is not an ASCII letter, digit, `_`, `\` or `/` gets a backslash before it. Brackets are escaped in instance and net names and not in other names. A net that is a bus bit is written as its escaped bus name followed by an unescaped `[bit]`, so bit 1 of a bus named `g[2].q` is `g\[2\]\.q[1]` and OpenSTA finds it as that bit. This rule is ours, checked by the round trip below. A backslash that the caller wrote must be followed by a character that needs an escape (it is kept, and that character is not escaped again); `a\b` would read back as `ab`, so it is rejected. `SPF0001`: a name that is empty, has a control character or a character outside ASCII, or has a backslash of that kind, and a design name with a quote or a backslash.
 - Input is checked before anything is written: `SPF0002` a value that is not finite, `SPF0003` two nets with one name, `SPF0004` a capacitor or resistor node that is neither a connection of its net nor an internal node, `SPF0005` (without the name map) a pin whose text `<instance>:<pin>` equals an internal node `<net>:<n>`, `SPF0006` a negative capacitance or resistance, or a nonzero value of any kind with a magnitude outside 1e-12 to 1e12 (the range a single-precision reader reads back).
 - Numbers are the shortest decimal text that reads back to the same `f64` (the C writers print six digits), and `-0.0` is written as `0`.
-- Coupling capacitors, `*N` node coordinates, several corners and `*I` lines without a cell are not written.
+- Coupling capacitors, `*N` node coordinates, several corners and `*I` lines without a cell are not written. A coupling capacitor in the model is written as a capacitor of its net.
 
-The command `timing.write_spef` feeds the writer from the Steiner wire model of the timer:
+The command `timing.write_spef` feeds the writer from what the timer uses: the stored network of a net when it has one that the timer can use, and the Steiner wire model otherwise.
 
 ```mermaid
 flowchart TD
-  timer["Timer with the Steiner wire model"] --> par["Tree and RC tree of every net"]
+  timer["Timer: stored networks, else the Steiner wire model"] --> par["Network or RC tree of every net"]
   par --> recs["One SpefNet per net: connections, capacitors, resistors"]
   recs --> chk["Check names, values and nodes"]
   chk -->|"SPF0001 to SPF0006"| none["Nothing is written"]
@@ -28,13 +51,17 @@ flowchart TD
   text --> file["SPEF file"]
 ```
 
-The figure writes one net from the Steiner tree of three pins. The command leaves the name map of the writer off; turn it on, or pick the bus bit net, to see the writer options.
+The figure writes one net from the Steiner tree of three pins. The figure shows the Steiner case. The command leaves the name map of the writer off; turn it on, or pick the bus bit net, to see the writer options.
 
 <SpefNet client:visible />
 
 Provenance of the syntax: `src/rcx/src/extSpef.cpp` of OpenROAD (BSD-3-Clause, commit in `nix/openroad-rev.nix`), functions `SpefHeader::string`, `extSpef::writeNetMap`, `writeInstMap`, `writeBlockPorts`, `writeDnet`, `writeITerm`, `writePort`, `writeCapITerm`, `writeCapPort`, `writeNodeCap`, `writeRes`, `writeNode`, `writeITermNode` and `addEscChar`, for the layout, the name map, the node names, the coordinates and the escaping. `src/dbSta/src/SpefWriter.cc`, functions `SpefWriter::writeHeader`, `getIoDirectionText` and `writeNet`, for the direction letter `B` (the rcx writer prints the first letter of the database I/O type, which is `I` for an inout pin) and the upper-case unit words. No code is copied; see `THIRD_PARTY.md`.
 
 ## Evidence
+
+The reader. `sc_spef::read` reads the OpenRCX SPEF of the routed `ibex.minimal` (16021 nets, with coupling capacitors) without an error, and a test of `io.read_spef` stores all 16021 nets in the design read from the netlist and the routed DEF, with none left out; 134 of them are found by the port, because the design names the net of an output port after the port. OpenSTA reads our written SPEF of the same design and its timing agrees with ours (see [Extraction](/design/timing/extraction/)).
+
+The writer.
 
 `cargo xtask bench spef-roundtrip` (OpenSTA 3.1.0 from `nix develop .#ref`, run as a process) writes a hand-built network of ten nets of sky130 `buf_1` cells, once without and once with the name map, and has OpenSTA `read_spef` it. The network has a port-driven net with two loads, a tree with three loads and a dangling branch, nets with port loads, an instance named `v[1]`, a bus bit `bus[3]` and bit 1 of a bus named `g[2].q` (so the escaping is read by OpenSTA), and a net with values far from 1 (1e-9 fF, 1e6 kOhm). OpenSTA ignores the `*D_NET` total, sums the node capacitors, and has no command that lists resistors or node capacitors. The check compares, with an independent RC tree evaluation of the written network (relative tolerance 2e-5, OpenSTA computes in single precision):
 
@@ -47,4 +74,4 @@ Controls: scaling each of the 41 resistors and capacitors of all nets by 1.5 in 
 
 ## Revisit when
 
-IEEE Std 1481 is obtained: check the constructs against it and add a reader. Coupling capacitors or several corners are needed.
+IEEE Std 1481 is obtained: check the inventory and the writer against it. The database stores coupling capacitors, or several corners are needed in one file.

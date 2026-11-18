@@ -247,15 +247,16 @@ need = "Parasitics output"
 reference = "rcx write_spef, est"
 status = "done"
 issues = [7, 85]
-note = "sc-io SPEF writer; `timing.write_spef` writes the timer's wires; OpenSTA reads them back (bench spef-roundtrip, bench timing-correlate)"
+note = "`timing.write_spef` writes the stored network of a net when the timer uses it and the Steiner estimate for the other nets; OpenSTA reads the file back (bench spef-roundtrip, bench timing-correlate)"
 
 [[capability]]
 guide = "timing/extraction#reading-spef"
 name = "SPEF reader"
 need = "Parasitics input for correlation"
 reference = "OpenSTA read_spef"
-status = "planned"
+status = "done"
 issues = [217]
+note = "`io.read_spef` stores one RC network per net; coupling capacitors are added to the ground capacitance; every construct of the OpenSTA grammar is classified"
 
 [[capability]]
 guide = "finishing/layout-output#delay-files"
@@ -1506,8 +1507,9 @@ guide = "timing/extraction#extraction-from-routed-shapes"
 name = "Full extraction from routed shapes with coupling"
 need = "Signoff-grade extraction"
 reference = "rcx"
-status = "planned"
+status = "in-progress"
 issues = [85]
+note = "`route.extract` builds an RC network for each routed net from the pattern tables of an OpenRCX rules file; coupling is added to the capacitance to ground, and the upper metals read low"
 
 [[capability]]
 guide = "timing/extraction#reduction-and-read-back"

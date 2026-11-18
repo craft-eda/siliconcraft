@@ -1458,6 +1458,12 @@ title = "OpenROAD: global routing, src/grt/src/GlobalRouter.cpp, src/grt/src/Glo
 url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/grt/src/GlobalRouter.cpp"
 note = "At commit 6556255d82c707820dd400e9b8cf331b378b735e. FastRouteCore::getRoutes (fastroute/src/FastRoute.cpp) emits per tree edge one segment per GCell step between GCell centres (tile_size * (grid + 0.5) + corner), added once per net. GlobalRouter::mergeSegments joins two consecutive segments of one layer (not vias, at or above the min routing layer) in one row or column when their shared point has exactly two segment ends; pins count at their connection layer. GlobalRouter::computeNetWirelength sums over the segments of length above 0 their length plus grid_->getTileSize(); report_wire_length -net with -global_route writes it per net (reportNetWireLength) and computeWirelength prints the same sum as the total. reportLayerWireLengths (-summary) sums seg.length() per layer without the tile. computeNetPlanarWirelength is the length between GCell centres without the tile; report_net_detours writes it with computeNetInitialSteinerWirelength, the first tree on the GCell centres of the pins. addGuidesForLocalNets gives a net with all pins in one GCell vias only. computePinPositionOnGrid takes the on-grid position that most of the pin's shapes vote for. FastRouteCore::assignEdge (fastroute/src/utility.cpp) costs a GCell step 1 plus the wire cost and a via level 3 (2 at the edge ends), and takes a layer only where the edge's capacity less usage is at least the net's edge cost."
 
+[openroad-rcx-code]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD: parasitic extraction (OpenRCX), src/rcx"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD/tree/6556255d82c707820dd400e9b8cf331b378b735e/src/rcx"
+note = "At commit 6556255d82c707820dd400e9b8cf331b378b735e: the extraction rules reader and the pattern table extraction of OpenRCX, and its SPEF writer."
+
 [openroad-stt-code]
 authors = ["The OpenROAD Project"]
 title = "OpenROAD: Steiner tree builder, src/stt/src/SteinerTreeBuilder.cpp"

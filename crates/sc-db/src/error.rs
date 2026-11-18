@@ -990,7 +990,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DB0223,
         summary: "RC network has coupling capacitors",
-        explanation: "An RC network given for a net has coupling capacitors. The database stores the coupling folded into the ground capacitances for now, so the list of coupling capacitors must be empty. The message names the net. The call had no effect. Severity: error.",
+        explanation: "An RC network given for a net has coupling capacitors. The database stores the coupling folded into the ground capacitances, so the list of coupling capacitors must be empty. The message names the net. The call had no effect. Severity: error.",
     },
     CodeInfo {
         code: DB0224,

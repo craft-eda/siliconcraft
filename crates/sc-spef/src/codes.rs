@@ -251,7 +251,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SPF0119,
         summary: "SPEF header item twice",
-        explanation: "A header keyword occurs twice, and the reader will not choose between \
+        explanation: "A header keyword occurs twice, and the reader does not choose between \
                       the two values. Severity: error.",
     },
     CodeInfo {

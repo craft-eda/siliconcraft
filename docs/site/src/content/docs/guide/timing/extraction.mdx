@@ -59,8 +59,21 @@ Updating the estimator as results arrive, with diagnostics.
 
 ## Extraction from routed shapes
 
-<GuideSection id="extraction-from-routed-shapes">
-Full extraction with coupling.
+<GuideSection id="extraction-from-routed-shapes" written>
+`route.extract` builds an RC network for each routed net from its wires and vias, and stores it for an RC corner. Run it on a routed design with the extraction rules file of the technology:
+
+```toml
+[[step]]
+path = "extract"
+command = "route.extract"
+params = { rules = "crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules" }
+```
+
+The rules file must be the one of the technology of the loaded library: the library needs as many routing layers as the rules have metals. Supply and special wires count as neighbours of the signal wires, so declare the supply nets and read the power grid into the design before you extract.
+
+The output counts the nets, the nodes, the resistors and the capacitance to ground. The result says that coupling is added to the capacitance to ground. Once a net has a stored network, the timer uses it in place of its estimate, whatever `timing.wire` says; a net without one keeps the estimate. An edit that changes the connections or the routed shapes of a net drops its stored network.
+
+For the choices and the accuracy against a reference extractor see [Extraction](/design/timing/extraction/). The command is in the [command reference](/reference/commands/route-extract/).
 </GuideSection>
 
 ### Reduction and read-back
@@ -77,18 +90,38 @@ Partitions that extract in parallel and update.
 
 ## SPEF
 
-<GuideSection id="spef">
-The parasitic exchange format.
+<GuideSection id="spef" written>
+SPEF carries the parasitics of nets between tools. `io.read_spef` stores a file as RC networks and `timing.write_spef` writes the parasitics that the timer uses. The format is described on the [SPEF format page](/formats/spef/).
 </GuideSection>
 
 ### Writing SPEF
 
-<GuideSection id="writing-spef">
-Writing the extracted parasitics.
+<GuideSection id="writing-spef" written>
+`timing.write_spef` writes one file for the design. A net with a stored network is written from it; every other net has its Steiner tree and the unit RC. The output counts the nets of each source, so you see how much of the file comes from extraction:
+
+```toml
+[[step]]
+path = "spef"
+command = "timing.write_spef"
+params = { path = "out/extracted.spef" }
+```
+
+Read the counts first. `stored` are the nets written from a network and `estimated` the nets written from the estimate. `unusable` are the nets whose stored network the timer cannot use; they are written from the estimate too. Hand a file with all nets `stored` to another timer when you compare results.
 </GuideSection>
 
 ### Reading SPEF
 
-<GuideSection id="reading-spef">
-Reading parasitics from a file.
+<GuideSection id="reading-spef" written>
+`io.read_spef` reads a SPEF file of the design, for example one from an external extractor, and stores one network per net:
+
+```toml
+[[step]]
+path = "read"
+command = "io.read_spef"
+params = { file = "out/extracted.spef" }
+```
+
+The names in the file must be the names of the design: the net, the instance and its pin, or a port of the top module. A net that the design names after its port is found by the port. Coupling capacitors are added to the capacitance to ground of their node.
+
+Read the output counts. `nets` is what the file holds and `stored` what went into the database. `skipped` are the nets left out; each has a warning that names the net and the reason. `kept` are the nets of the RC corner that the file does not cover; they keep the network they had.
 </GuideSection>
