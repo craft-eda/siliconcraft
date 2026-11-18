@@ -575,15 +575,16 @@ fn detailed_with(
         json!({"tile_um": 6.9, "min_layer": "met1", "max_layer": "met5"}),
     )
     .unwrap();
-    // Free shorts and gaps leave violations after the first pass, so the repair has rows to run.
-    for name in [
-        "route.detailed.short_cost",
-        "route.detailed.spacing_cost",
-        "route.detailed.gap_cost",
+    // Free vias, no wrong-way steps and no guide price leave violations after the first pass, so
+    // the repair has rows to run.
+    for (name, v) in [
+        ("route.detailed.outside_guide", 0),
+        ("route.detailed.wrong_way_factor", 0),
+        ("route.detailed.via_cost", 0),
     ] {
         ctx.env
             .knobs
-            .insert(name.to_owned(), sc_api::knob::KnobValue::Int(0));
+            .insert(name.to_owned(), sc_api::knob::KnobValue::Int(v));
         ctx.env.knobs.mark_given(name);
     }
     for (name, v) in knobs {
