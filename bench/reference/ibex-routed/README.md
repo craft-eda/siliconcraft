@@ -22,9 +22,12 @@ results, kept for the checks of corners, parasitics and power.
 - Run time on the 28-thread build host (20 OpenROAD threads, load average 41 at the start): about 1 h 56 min wall
   and 8.3 CPU hours, almost all of it detailed routing (1 h 53 min); peak memory 4.9 GiB (detailed routing).
 - Generated: 2026-11-18.
-- Regenerate: `nix develop .#ref -c cargo xtask bench ref-pnr --variant ibex.minimal --route --timeout 10800`, then
-  compress `out/ref-pnr/ibex.minimal-sky130/route/{routed.def,netlist.v,routed-openrcx.spef}` as `.zst` (the command
-  writes the `.zst` files next to them) and copy them and `flow.sdc` here. The default stage limit of 1800 s is too short
-  for detailed routing.
+- Regenerate: first `nix develop .#ref -c cargo xtask bench corpus pnr --variant ibex.minimal --kit sky130`, which keeps
+  the netlist, SDC and floorplan, then `nix develop .#ref -c cargo xtask bench ref-pnr --variant ibex.minimal --route
+  --timeout 10800 --run-dir <run dir of that corpus run>`. The command writes `routed.def.zst`, `netlist.v.zst` and
+  `routed-openrcx.spef.zst` under `out/ref-pnr/ibex.minimal-sky130/route/`; copy the `.zst` files and `flow.sdc` here.
+  The default stage limit of 1800 s is too short for detailed routing. The files do not regenerate byte for byte,
+  because multi-threaded detailed routing may differ between runs.
+- Unrouted nets: the 289 nets of the DEF that are not routed have at most one connection, so there is nothing to route.
 - Check: `ibex_routed_reference_reads` (`xtask-stack/src/pulp/routed_reference.rs`) reads the netlist and the DEF with
   `io.read_verilog` and `io.read_def` and requires no error, 39098 instances and 16021 routed nets.
