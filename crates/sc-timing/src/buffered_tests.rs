@@ -1464,3 +1464,123 @@ fn the_model_leaves_the_latencies_of_the_clock_network_timer() {
         );
     }
 }
+
+/// With `timing.wire = none` and the buffered-net model, a move that touches a net with a
+/// stored network is timed as the edit leaves it: without the network, so the net is offered
+/// to the model again. The answer is that of the same move on a design that never had the
+/// network, and the timer is as before afterwards.
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one scenario: the plain run, the stored run and the checks"
+)]
+fn a_move_of_a_net_with_a_stored_network_is_timed_without_it_under_the_buffered_model() {
+    use sc_db::{RcNet, RcNode};
+    let constrain = |db: &mut Db| {
+        let mut x = db.begin();
+        x.add_constraints(
+            "o.sdc", "default",
+            parse("set_units -time ps -capacitance fF\nset_output_delay 10 -clock clk [get_ports o0]\n").cmds,
+        )
+        .unwrap();
+        let _ = x.commit("output delay");
+    };
+    let k = TimingKnobs {
+        check_full: false,
+        ..mode("none")
+    };
+    // Three sinks of 2 fF are 6 fF: selected only after a sink doubles.
+    let m = Arc::new(Mock {
+        min_cap: 7.0,
+        ..Mock::new(2, 1)
+    });
+    let mv = |db: &Db| Move::Resize {
+        inst: inst(db, "s0"),
+        to: cell(db, "INV2"),
+    };
+    // The same move on a design with no network.
+    let plain = {
+        let mut db = fan(3);
+        constrain(&mut db);
+        let (mut t, mut para, _) = on_db(&db, &k, &m);
+        assert!(t.buffered_nets().is_empty(), "no net is selected");
+        let snap = db.snapshot();
+        let place = DesignPlacement::of(db.id(), &snap);
+        let d = t
+            .evaluate(
+                &mv(&db),
+                crate::types::Scenario(0),
+                u32::MAX,
+                &place,
+                &mut para,
+                &Job::new(None),
+            )
+            .unwrap_or_else(|d| panic!("{d:?}"));
+        let [(v, change)] = d.endpoints[..] else {
+            panic!("{d:?}");
+        };
+        let at = t.slack(v, SC, El::Late).unwrap().unwrap();
+        (v, [at[0] + change[0], at[1] + change[1]])
+    };
+    let mut db = fan(3);
+    constrain(&mut db);
+    let (net, pins, rc_corner) = {
+        let snap = db.snapshot();
+        let d = &snap.design;
+        let net = net_named(&db, "n1");
+        (
+            net,
+            d.net_pins().row(net.index()).to_vec(),
+            d.corners[0].rc.clone(),
+        )
+    };
+    let rc = RcNet {
+        nodes: pins
+            .iter()
+            .enumerate()
+            .map(|(i, &p)| RcNode {
+                pin: Some(p),
+                at: sc_core::geom::Point {
+                    x: i32::try_from(i).unwrap(),
+                    y: 0,
+                },
+                layer: None,
+            })
+            .collect(),
+        res: vec![(0, 1, 1.0), (0, 2, 1.0), (0, 3, 1.0)],
+        gnd: vec![0.5; 4],
+        couple: Vec::new(),
+    };
+    let mut x = db.begin();
+    x.set_parasitics(&rc_corner, vec![(net, rc)]).unwrap();
+    let _ = x.commit("extract");
+    let (mut t, mut para, _) = on_db(&db, &k, &m);
+    assert!(t.buffered_nets().is_empty(), "the network wins");
+    let before = dump(&mut t);
+    let snap = db.snapshot();
+    let place = DesignPlacement::of(db.id(), &snap);
+    let d = t
+        .evaluate(
+            &mv(&db),
+            crate::types::Scenario(0),
+            u32::MAX,
+            &place,
+            &mut para,
+            &Job::new(None),
+        )
+        .unwrap_or_else(|d| panic!("{d:?}"));
+    // The slack after the move: the slack before and the change.
+    let (v, after) = &plain;
+    let [(w, change)] = d.endpoints[..] else {
+        panic!("{d:?}");
+    };
+    assert_eq!(w, *v);
+    let at = t.slack(w, SC, El::Late).unwrap().unwrap();
+    assert_eq!(
+        [at[0] + change[0], at[1] + change[1]],
+        *after,
+        "the scratch rows have no stored network"
+    );
+    assert!(t.buffered_nets().is_empty(), "no net is selected");
+    assert!(before == dump(&mut t), "the values changed");
+}
