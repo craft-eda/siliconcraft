@@ -6,6 +6,7 @@
 //! of each module; [`join_nets`] joins the nets on the two sides of every module boundary.
 //! Placement and timing both read a design this way.
 
+use sc_core::hier_name;
 use sc_core::id::{InstId, ModuleId, PinId, PortId};
 
 use crate::design::Design;
@@ -265,7 +266,10 @@ pub fn module_prefixes_with_storage<E>(
             } else {
                 prefix[sub.index()] = Some(
                     storage
-                        .text(&[&base, name, "/"], "hierarchy.prefix_text")
+                        .text(
+                            &hier_name::scope_prefix_parts(&base, name),
+                            "hierarchy.prefix_text",
+                        )
                         .map_err(PrefixError::Check)?,
                 );
                 storage

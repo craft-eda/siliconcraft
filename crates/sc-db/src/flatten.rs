@@ -44,6 +44,7 @@ use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
+use sc_core::hier_name::{self, Form, HierPath, SegError};
 use sc_core::id::{InstId, ModuleId, NetId, PortId};
 use sc_core::names::NameLookup;
 
@@ -199,8 +200,8 @@ struct Scope {
     module: ModuleId,
     parent: u32,
     inst: Option<InstId>,
-    /// `""` for the top, else the path with a trailing `/`.
-    prefix: String,
+    /// The path of the instance, the root for the top.
+    path: HierPath,
     depth: u32,
     net_base: u32,
     before_cells: u32,
@@ -252,22 +253,31 @@ fn bus_kind(code: u8) -> BusKind {
     }
 }
 
-/// True when a prefix of `name` that ends in `/` is one of `paths`.
+/// True when a scope prefix of `name` (a prefix that ends before a separator) is one of `paths`,
+/// the flat texts of the instance paths.
 fn reads_as_path(paths: &HashSet<String>, name: &str) -> bool {
-    name.match_indices('/')
-        .any(|(i, _)| paths.contains(&name[..=i]))
+    hier_name::scopes(name).any(|(prefix, _)| paths.contains(prefix))
 }
 
-/// A 64-bit FNV-1a hash of the flat name `prefix` + `local` and the bit, the same for any split
+/// True when `name` is refused as a segment because it contains the separator.
+fn has_separator(name: &str) -> bool {
+    matches!(hier_name::seg(name), Err(SegError::Separator { .. }))
+}
+
+/// A 64-bit FNV-1a hash of the flat name of `local` in `scope` and the bit, the same for any split
 /// of the text. It only decides whether the names are compared.
-fn name_hash(prefix: &str, local: &str, bit: Option<i32>) -> u64 {
+fn name_hash(scope: &HierPath, local: &str, bit: Option<i32>) -> u64 {
     const BASIS: u64 = 0xcbf2_9ce4_8422_2325;
     const PRIME: u64 = 0x0100_0000_01b3;
     let mut h = BASIS;
-    let bytes = prefix.bytes().chain(local.bytes()).chain(match bit {
-        Some(b) => [1].into_iter().chain(b.to_le_bytes()),
-        None => [0].into_iter().chain([0; 4]),
-    });
+    let bytes = scope
+        .object_parts(local)
+        .into_iter()
+        .flat_map(str::bytes)
+        .chain(match bit {
+            Some(b) => [1].into_iter().chain(b.to_le_bytes()),
+            None => [0].into_iter().chain([0; 4]),
+        });
     for byte in bytes {
         h = (h ^ u64::from(byte)).wrapping_mul(PRIME);
     }
@@ -386,39 +396,35 @@ pub fn flatten(txn: &mut Txn) -> Result<Flattened, DbError> {
     let old_insts = idx(old.insts().len());
     while let Some((m, parent, inst, before, seq)) = stack.pop() {
         let at = idx(scopes.len());
-        let (prefix, depth, rec_parent, rec_name, before, seq) = match inst {
-            None => (String::new(), 0, NONE, String::new(), 0, 0),
+        let (path, depth, rec_parent, rec_name, before, seq) = match inst {
+            None => (HierPath::root(), 0, NONE, String::new(), 0, 0),
             Some(i) => {
                 let p = &scopes[parent as usize];
                 let name = d.name(*d.insts.name.get(i.raw()));
                 if let Some((row, local, b, sq)) = again.get(&i) {
-                    if local.contains('/') {
+                    if has_separator(local) {
                         return Err(ambiguous_instance(&mod_name(m), name, "the top module"));
                     }
-                    (
-                        format!("{name}/"),
-                        p.depth + 1,
-                        *row,
-                        local.clone(),
-                        *b,
-                        *sq,
-                    )
+                    // The name of an instance that an earlier flatten kept is itself a path.
+                    let path = HierPath::parse(Form::Flat, name)
+                        .map_err(|_| ambiguous_instance(&mod_name(m), name, "the top module"))?;
+                    (path, p.depth + 1, *row, local.clone(), *b, *sq)
                 } else {
-                    if name.contains('/') {
-                        let scope = if p.prefix.is_empty() {
+                    let seg = hier_name::seg(name).map_err(|_| {
+                        let scope = if p.path.is_root() {
                             "the top module".to_owned()
                         } else {
-                            format!("`{}`", p.prefix.trim_end_matches('/'))
+                            format!("`{}`", p.path.as_flat())
                         };
-                        return Err(ambiguous_instance(&mod_name(m), name, &scope));
-                    }
+                        ambiguous_instance(&mod_name(m), name, &scope)
+                    })?;
                     let row = if reflat {
                         old_insts + parent - 1
                     } else {
                         parent
                     };
                     (
-                        format!("{}{name}/", p.prefix),
+                        p.path.join(seg),
                         p.depth + 1,
                         row,
                         name.to_owned(),
@@ -432,7 +438,7 @@ pub fn flatten(txn: &mut Txn) -> Result<Flattened, DbError> {
         while up != NONE {
             if scopes[up as usize].module == m {
                 return Err(DbError::HierCycle {
-                    inst: prefix.trim_end_matches('/').to_owned(),
+                    inst: path.as_flat().to_owned(),
                     module: mod_name(m),
                 });
             }
@@ -446,7 +452,7 @@ pub fn flatten(txn: &mut Txn) -> Result<Flattened, DbError> {
             module: m,
             parent,
             inst,
-            prefix,
+            path,
             depth,
             net_base: next_base,
             before_cells: before,
@@ -475,7 +481,7 @@ pub fn flatten(txn: &mut Txn) -> Result<Flattened, DbError> {
         let s = scopes.partition_point(|sc| sc.net_base <= g) - 1;
         let sc = &scopes[s];
         let n = ix.nets[&sc.module][(g - sc.net_base) as usize];
-        format!("{}{}", sc.prefix, d.name(*d.nets.name.get(n.raw())))
+        sc.path.object(d.name(*d.nets.name.get(n.raw())))
     };
 
     // Net classes.
@@ -554,19 +560,30 @@ pub fn flatten(txn: &mut Txn) -> Result<Flattened, DbError> {
 
     // The plan: the new nets and the cells, with the checks.
     let top_nets = ix.nets.get(&top).unwrap_or(&no_nets);
-    let mut paths: HashSet<String> = scopes.iter().skip(1).map(|s| s.prefix.clone()).collect();
+    let top_path = HierPath::root();
+    let mut paths: HashSet<String> = scopes
+        .iter()
+        .skip(1)
+        .map(|s| s.path.as_flat().to_owned())
+        .collect();
     paths.extend(old_index.keys().cloned());
     // The names the flat design will have, by hash: a copy of each name would make the plan as
     // large as the flat design (a hash that is seen twice is checked against the names).
     let mut seen_nets: HashSet<u64> = top_nets
         .iter()
-        .map(|&n| name_hash("", d.name(*d.nets.name.get(n.raw())), d.nets.bit_of(n)))
+        .map(|&n| {
+            name_hash(
+                &top_path,
+                d.name(*d.nets.name.get(n.raw())),
+                d.nets.bit_of(n),
+            )
+        })
         .collect();
     let mut seen_cells: HashSet<u64> = HashSet::new();
     for &i in insts_of(top) {
         let name = d.name(*d.insts.name.get(i.raw()));
         if expands(&mut is_kept, i).is_none() {
-            seen_cells.insert(name_hash("", name, None));
+            seen_cells.insert(name_hash(&top_path, name, None));
             if !reflat && reads_as_path(&paths, name) {
                 return Err(DbError::AmbiguousName(format!(
                     "cell `{name}` of the top module has a name that reads as a path into the hierarchy"
@@ -609,31 +626,29 @@ pub fn flatten(txn: &mut Txn) -> Result<Flattened, DbError> {
                 continue;
             }
             let local = d.name(*d.nets.name.get(n0.raw()));
-            if local.contains('/') {
+            if has_separator(local) {
                 return Err(DbError::AmbiguousName(format!(
                     "net `{local}` in `{}` has a `/` in its name",
-                    sc0.prefix.trim_end_matches('/')
+                    sc0.path.as_flat()
                 )));
             }
             let bit = d.nets.bit_of(n0);
-            if !seen_nets.insert(name_hash(&sc0.prefix, local, bit)) {
-                let full = format!("{}{local}", sc0.prefix);
-                let same = |p: &str, l: &str, b: Option<i32>| {
-                    b == bit
-                        && p.len() + l.len() == full.len()
-                        && full.starts_with(p)
-                        && full.ends_with(l)
-                };
-                let twice = top_nets
-                    .iter()
-                    .any(|&n| same("", d.name(*d.nets.name.get(n.raw())), d.nets.bit_of(n)))
-                    || new_nets.iter().any(|&(_, s, n)| {
-                        same(
-                            &scopes[s as usize].prefix,
-                            d.name(*d.nets.name.get(n.raw())),
-                            d.nets.bit_of(n),
-                        )
-                    });
+            if !seen_nets.insert(name_hash(&sc0.path, local, bit)) {
+                let full = sc0.path.object(local);
+                let same = |p: &HierPath, l: &str, b: Option<i32>| b == bit && p.object(l) == full;
+                let twice = top_nets.iter().any(|&n| {
+                    same(
+                        &top_path,
+                        d.name(*d.nets.name.get(n.raw())),
+                        d.nets.bit_of(n),
+                    )
+                }) || new_nets.iter().any(|&(_, s, n)| {
+                    same(
+                        &scopes[s as usize].path,
+                        d.name(*d.nets.name.get(n.raw())),
+                        d.nets.bit_of(n),
+                    )
+                });
                 if twice {
                     return Err(DbError::AmbiguousName(format!(
                         "two nets would be named `{full}`"
@@ -650,23 +665,21 @@ pub fn flatten(txn: &mut Txn) -> Result<Flattened, DbError> {
                 continue;
             }
             let local = d.name(*d.insts.name.get(i.raw()));
-            if local.contains('/') {
+            if has_separator(local) {
                 return Err(DbError::AmbiguousName(format!(
                     "cell `{local}` in `{}` has a `/` in its name",
-                    sc.prefix.trim_end_matches('/')
+                    sc.path.as_flat()
                 )));
             }
-            if !seen_cells.insert(name_hash(&sc.prefix, local, None)) {
-                let full = format!("{}{local}", sc.prefix);
-                let same = |p: &str, l: &str| {
-                    p.len() + l.len() == full.len() && full.starts_with(p) && full.ends_with(l)
-                };
+            if !seen_cells.insert(name_hash(&sc.path, local, None)) {
+                let full = sc.path.object(local);
+                let same = |p: &HierPath, l: &str| p.object(l) == full;
                 let twice = insts_of(top).iter().any(|&j| {
                     expands(&mut is_kept, j).is_none()
-                        && same("", d.name(*d.insts.name.get(j.raw())))
+                        && same(&top_path, d.name(*d.insts.name.get(j.raw())))
                 }) || cell_plan
                     .iter()
-                    .any(|&(t, j)| same(&scopes[t].prefix, d.name(*d.insts.name.get(j.raw()))));
+                    .any(|&(t, j)| same(&scopes[t].path, d.name(*d.insts.name.get(j.raw()))));
                 if twice {
                     return Err(DbError::AmbiguousName(format!(
                         "two cells would be named `{full}`"
@@ -760,11 +773,9 @@ pub fn flatten(txn: &mut Txn) -> Result<Flattened, DbError> {
         flat_of[root as usize] = Some(txn.add_const_net(top, v)?);
     }
     for &(root, scope, n0) in &new_nets {
-        let name = format!(
-            "{}{}",
-            scopes[scope as usize].prefix,
-            d.name(*d.nets.name.get(n0.raw()))
-        );
+        let name = scopes[scope as usize]
+            .path
+            .object(d.name(*d.nets.name.get(n0.raw())));
         flat_of[root as usize] = Some(txn.add_net_bit(&name, d.nets.bit_of(n0), top)?);
         out.nets += 1;
     }
@@ -776,7 +787,7 @@ pub fn flatten(txn: &mut Txn) -> Result<Flattened, DbError> {
         if matches!(master, MasterRef::Module(_)) {
             out.kept += 1;
         }
-        let cell = txn.add_inst(&format!("{}{local}", sc.prefix), top, master)?;
+        let cell = txn.add_inst(&sc.path.object(local), top, master)?;
         out.cells += 1;
         let status = *d.insts.status.get(i.raw());
         if status != PlaceStatus::Unplaced {
@@ -873,7 +884,7 @@ pub fn flatten(txn: &mut Txn) -> Result<Flattened, DbError> {
         };
         let mname = mod_name(sc.module);
         let h = HInst {
-            path: b.pool.id(sc.prefix.trim_end_matches('/')),
+            path: b.pool.id(sc.path.as_flat()),
             name: b.pool.id(&sc.rec_name),
             parent: sc.rec_parent,
             module: b.pool.id(&mname),
@@ -3065,6 +3076,59 @@ mod tests {
     }
 
     #[test]
+    fn the_record_bytes_are_the_golden_bytes() {
+        let mut db = build();
+        flatten_db(&mut db).unwrap();
+        let d = db.snapshot().design;
+        let bytes = rec(&d).to_bytes().unwrap();
+        let mut hex = String::new();
+        for b in &bytes {
+            write!(hex, "{b:02x}").unwrap();
+        }
+        assert_eq!(
+            hex,
+            "0100000000110003746f7002696e036f75740178026d30036d69640169016f0174056d302f6c30026c30046c65616601610179026d31056d312f6c30050000ffffffff0f01010000050500060600000a0b010c0c01000f0f0006060001100b030c0c01000a0002000001020000030102010103010201070000010700010801020101080102020d0000010d00020e0001010e0003070000010700030801020101080102040d0000010d00040e0001010e000801070001020001080102010400020d00010700020e000109000307000104000308010201030102040d00010700040e000109000d0002000000000003010200010000040000020001070000000001080102000200010900000500020d00000000020e0000050003070000020003080102000100030900000a00040d00000200040e00000a000201080202000308020200"
+        );
+    }
+
+    #[test]
+    fn a_net_or_cell_name_with_a_divider_in_a_block_is_refused_with_its_scope() {
+        for (what, add) in [("net", true), ("cell", false)] {
+            let mut db = build();
+            let mut t = db.begin();
+            let d = t.design().clone();
+            let mid = (0..d.modules.len())
+                .find(|&m| d.name(*d.modules.name.get(m)) == "mid")
+                .map(ModuleId::new)
+                .unwrap();
+            if add {
+                t.add_net("p/q", mid).unwrap();
+            } else {
+                t.add_inst("p/q", mid, G).unwrap();
+            }
+            let _ = t.commit("slash");
+            let dg = Diagnostic::from(flatten_db(&mut db).unwrap_err());
+            assert_eq!(dg.code().as_str(), "DB0024");
+            assert_eq!(
+                dg.message.as_str(),
+                format!("{what} `p/q` in `m0` has a `/` in its name")
+            );
+        }
+    }
+
+    #[test]
+    fn scope_of_reads_generate_and_dotted_scope_names_as_one_segment() {
+        let mut index = HashMap::new();
+        for (i, p) in ["g[0].u", "a.b", "a.b/c"].into_iter().enumerate() {
+            index.insert(p.to_owned(), 1 + u32::try_from(i).unwrap());
+        }
+        assert_eq!(HierRecord::scope_of(&index, "g[0].u/x"), (1, "x"));
+        assert_eq!(HierRecord::scope_of(&index, "a.b/x"), (2, "x"));
+        assert_eq!(HierRecord::scope_of(&index, "a.b/c/x"), (3, "x"));
+        assert_eq!(HierRecord::scope_of(&index, "a/x"), (0, "a/x"));
+    }
+
+    #[test]
     fn markers_change_without_copying_the_tree() {
         let mut db = build();
         keep(&mut db, "leaf", Some(Keep::Block)).unwrap();
@@ -3212,14 +3276,25 @@ mod tests {
 
     #[test]
     fn name_hash_reads_the_joined_text_and_the_bit() {
-        assert_eq!(name_hash("a/b/", "c", None), name_hash("a/", "b/c", None));
+        let path = |t: &str| HierPath::parse(Form::Flat, t).unwrap();
+        let root = HierPath::root();
         assert_eq!(
-            name_hash("", "a/b/c", Some(3)),
-            name_hash("a/", "b/c", Some(3))
+            name_hash(&path("a/b"), "c", None),
+            name_hash(&path("a"), "b/c", None)
         );
-        assert_ne!(name_hash("", "a/b/c", None), name_hash("", "a/b/d", None));
-        assert_ne!(name_hash("", "n", None), name_hash("", "n", Some(0)));
-        assert_ne!(name_hash("", "n", Some(1)), name_hash("", "n", Some(2)));
+        assert_eq!(
+            name_hash(&root, "a/b/c", Some(3)),
+            name_hash(&path("a"), "b/c", Some(3))
+        );
+        assert_ne!(
+            name_hash(&root, "a/b/c", None),
+            name_hash(&root, "a/b/d", None)
+        );
+        assert_ne!(name_hash(&root, "n", None), name_hash(&root, "n", Some(0)));
+        assert_ne!(
+            name_hash(&root, "n", Some(1)),
+            name_hash(&root, "n", Some(2))
+        );
     }
 
     #[test]

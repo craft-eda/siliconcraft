@@ -4,7 +4,8 @@
 
 use proptest::prelude::*;
 use sc_core::hier_name::{
-    Form, HierPath, Seg, SegError, parse, pin, scopes, seg, split, split_leaf, split_pin,
+    Form, HierPath, Seg, SegError, parse, pin, scope_prefix_parts, scopes, seg, split, split_leaf,
+    split_pin,
 };
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -242,4 +243,20 @@ fn free_helpers_on_bad_text_are_unchecked() {
         scopes("a//b").collect::<Vec<_>>(),
         [("a/", "b"), ("a", "/b")]
     );
+}
+
+#[test]
+fn an_object_name_is_the_path_the_separator_and_the_local_name() {
+    assert_eq!(flat("g[0].u/v").object("x"), "g[0].u/v/x");
+    assert_eq!(HierPath::root().object("x"), "x");
+    assert_eq!(HierPath::root().object("a/b"), "a/b");
+    assert_eq!(flat("u").object_parts("x").concat(), "u/x");
+    assert_eq!(flat("u").object_parts("x"), ["u", "/", "x"]);
+    assert_eq!(HierPath::root().object_parts("x"), ["", "", "x"]);
+}
+
+#[test]
+fn a_scope_prefix_ends_in_the_separator() {
+    assert_eq!(scope_prefix_parts("", "u1").concat(), "u1/");
+    assert_eq!(scope_prefix_parts("u1/", "g[0].u").concat(), "u1/g[0].u/");
 }

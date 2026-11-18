@@ -17,6 +17,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use sc_core::hier_name;
 use sc_core::id::DpRegionId;
 use serde::{Deserialize, Serialize};
 
@@ -465,11 +466,7 @@ impl HierRecord {
         }
         let path = t.str(t.insts[r.inst as usize].path);
         let local = t.str(r.name);
-        if path.is_empty() {
-            (local.to_owned(), r.bit)
-        } else {
-            (format!("{path}/{local}"), r.bit)
-        }
+        (hier_name::object_parts(path, local).concat(), r.bit)
     }
 
     /// The kept definitions with their markers, sorted by name.
@@ -597,7 +594,7 @@ impl HierRecord {
         }
     }
 
-    /// An index from the path with a trailing `/` to the instance row, for
+    /// An index from the flat text of the instance path to the instance row, for
     /// [`HierRecord::scope_of`]. The top has no entry.
     #[must_use]
     pub fn path_index(&self) -> HashMap<String, u32> {
@@ -605,33 +602,31 @@ impl HierRecord {
         let mut m = HashMap::with_capacity(t.insts.len());
         for (i, h) in t.insts.iter().enumerate().skip(1) {
             if let Ok(i) = u32::try_from(i) {
-                m.insert(format!("{}/", t.str(h.path)), i);
+                m.insert(t.str(h.path).to_owned(), i);
             }
         }
         m
     }
 
     /// The scope of the flat object `name` and its local name: the instance whose path is
-    /// the longest prefix of `name` ending in `/`, or the top (row 0) when there is none.
+    /// the longest scope prefix of `name` (see [`hier_name::scopes`]), or the top (row 0) when
+    /// there is none.
     /// `index` comes from [`HierRecord::path_index`].
     #[must_use]
     pub fn scope_of<'a>(index: &HashMap<String, u32>, name: &'a str) -> (u32, &'a str) {
-        let mut end = name.len();
-        while let Some(pos) = name[..end].rfind('/') {
-            if let Some(&i) = index.get(&name[..=pos]) {
-                return (i, &name[pos + 1..]);
-            }
-            end = pos;
-        }
-        (0, name)
+        hier_name::scopes(name)
+            .find_map(|(scope, local)| index.get(scope).map(|&i| (i, local)))
+            .unwrap_or((0, name))
     }
 
     /// The path of the flat object `name`'s scope, `""` for the top.
     #[must_use]
     pub fn path_of<'a>(&self, index: &HashMap<String, u32>, name: &'a str) -> &'a str {
-        let (_, local) = HierRecord::scope_of(index, name);
-        let cut = name.len() - local.len();
-        name[..cut].trim_end_matches('/')
+        match HierRecord::scope_of(index, name) {
+            (0, _) => "",
+            // The scope text ends one separator before the local name.
+            (_, local) => &name[..name.len() - local.len() - 1],
+        }
     }
 
     /// Checks the references of the rows.

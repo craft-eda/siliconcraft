@@ -24,6 +24,8 @@ use std::sync::Arc;
 
 /// The separator of the flat form. Private: every other crate goes through this module.
 const SEP: char = '/';
+/// [`SEP`] as text.
+const SEP_STR: &str = "/";
 
 /// Why a text is not a segment.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -220,6 +222,22 @@ impl HierPath {
         (!pin.is_empty() && !inst.is_root()).then_some((inst, pin))
     }
 
+    /// The flat name of the object `local` of this scope: the path, the separator, `local`.
+    /// The root gives `local` alone.
+    ///
+    /// `local` is unchecked text: an object name may contain `/` (an escaped identifier), which
+    /// is why this is not a path and callers that need one check the name with [`seg`] first.
+    #[must_use]
+    pub fn object(&self, local: &str) -> String {
+        self.object_parts(local).concat()
+    }
+
+    /// The pieces of [`HierPath::object`], for a hash or a comparison without building the text.
+    #[must_use]
+    pub fn object_parts<'a>(&'a self, local: &'a str) -> [&'a str; 3] {
+        object_parts(&self.0, local)
+    }
+
     /// The text of this path in `form`.
     ///
     /// # Errors
@@ -288,6 +306,21 @@ pub fn split_leaf(flat: &str) -> (Option<&str>, &str) {
 pub fn scopes(flat: &str) -> impl Iterator<Item = (&str, &str)> {
     flat.rmatch_indices(SEP)
         .map(|(i, _)| (&flat[..i], &flat[i + 1..]))
+}
+
+/// The pieces of the flat name of `local` in the scope with the flat path `scope` (`""` is the
+/// top): `scope`, the separator unless `scope` is empty, and `local`. Unchecked text.
+#[must_use]
+pub fn object_parts<'a>(scope: &'a str, local: &'a str) -> [&'a str; 3] {
+    [scope, if scope.is_empty() { "" } else { SEP_STR }, local]
+}
+
+/// The pieces of the scope prefix of the instance `name` under the scope with prefix `parent`:
+/// `parent`, `name` and a trailing separator (`""` is the top's prefix, `u1/` the prefix of
+/// the instance `u1` of the top). Unchecked text.
+#[must_use]
+pub fn scope_prefix_parts<'a>(parent: &'a str, name: &'a str) -> [&'a str; 3] {
+    [parent, name, SEP_STR]
 }
 
 /// Appends the flat pin text `inst/pin` to `out`. An empty `inst_flat` (the root) gives the
