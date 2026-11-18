@@ -476,7 +476,7 @@ mod tests {
         let mut t = db.begin();
         let cmd = Cmd::CurrentDesign { name: "top".into() };
         let at = SrcSpan { start: 0, end: 4 };
-        t.add_constraints("a.sdc", vec![Constraint { file: 0, at, cmd }])
+        t.add_constraints("a.sdc", "default", vec![Constraint { file: 0, at, cmd }])
             .unwrap();
         t.delete_inst(b).unwrap();
         let _ = t.commit("sdc");

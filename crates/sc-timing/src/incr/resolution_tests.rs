@@ -12,7 +12,7 @@ use super::tests::{chain, chain_with, common};
 fn add_sdc(db: &mut Db, text: &str) {
     let mut x = db.begin();
     let text = format!("set_units -time ps -capacitance fF\n{text}");
-    x.add_constraints("x.sdc", common::sdc(&text, "x.sdc"))
+    x.add_constraints("x.sdc", "default", common::sdc(&text, "x.sdc"))
         .unwrap();
     let _ = x.commit("constraints");
 }

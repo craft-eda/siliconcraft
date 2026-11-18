@@ -22,6 +22,11 @@ pub struct ReadSdcParams {
     /// The SDC files, read in this order. A Tcl variable that a file sets is there for the files
     /// after it.
     pub files: Vec<String>,
+    /// The mode these files belong to. Without it the files are in the mode `default`; that is
+    /// a note (`DB0214`) when the design already has files in other modes. The timer resolves
+    /// the constraints of each mode on their own. Not empty.
+    #[serde(default)]
+    pub mode: Option<String>,
     /// Variables that are set before the first file: the Tcl variables that the files read and
     /// do not set (the name of the tool in an `if`, for example).
     #[serde(default)]
@@ -200,6 +205,7 @@ impl Command<Ctx> for ReadSdcCmd {
             &["files"],
         )
         .with_plain_strings(&[
+            "mode",
             "variables[].name",
             "variables[].value",
             "skips[].file",
@@ -209,6 +215,7 @@ impl Command<Ctx> for ReadSdcCmd {
         ])
         .with_description(
             "Reads SDC files into the design as typed constraint commands, in the order given. Object queries such as `get_ports` stay unresolved here, except that `sizeof_collection` of a port query counts the ports of the top module (the netlist top, or the Bit IR). The timing commands resolve them against the netlist later.\n\n\
+            `mode` names the mode of the files (default: `default`). The timer resolves the constraints of each mode on their own.\n\n\
             Constructs the reader ignores are notes. A command that the reader skips although that can make timing optimistic is a warning (`SDC0015`).\n\n\
             If any file fails, the design is unchanged. The notes and warnings of the files read before the failure are still reported.",
         )
@@ -233,7 +240,7 @@ params = { files = ["crates/sc-app/help/data/flat.sdc"] }
             ),
         ]})
         .with_see_also(&["timing.report", "io.read_verilog"])
-        .with_diagnostics(&["IO0002", "SDC0001", "SDC0002", "SDC0003", "SDC0004", "SDC0015", "SDC0018", "SDC0019"])
+        .with_diagnostics(&["IO0002", "SDC0001", "SDC0002", "SDC0003", "SDC0004", "SDC0015", "SDC0018", "SDC0019", "DB0213", "DB0214"])
         .with_undoable(true)
         .with_facts(&[], &[Fact::Constraints], &[])
     }
@@ -249,9 +256,20 @@ params = { files = ["crates/sc-app/help/data/flat.sdc"] }
                 "`files` names no SDC file",
             ));
         }
+        if p.mode.as_deref() == Some("") {
+            return Err(Diagnostic::new(
+                sc_api::diag::API0001,
+                "`mode` is empty: name the mode or leave it out",
+            ));
+        }
+        let mode = p
+            .mode
+            .clone()
+            .unwrap_or_else(|| sc_db::constraints::DEFAULT_MODE.to_owned());
         let snap = ctx.db.snapshot();
         let ports = top_ports(&snap.design);
         let libs = snap.design.libs.clone();
+        let default_after_modes = p.mode.is_none() && snap.design.constraints.has_modes();
         drop(snap);
         let mut t = ctx.db.begin();
         let mut commands = 0_u32;
@@ -315,7 +333,16 @@ params = { files = ["crates/sc-app/help/data/flat.sdc"] }
                         };
                         *by_command.entry(kind).or_insert(0) += 1;
                     }
-                    match t.add_constraints(file, cmds) {
+                    if default_after_modes {
+                        notes.push(Diagnostic::new(
+                            sc_db::error::DB0214,
+                            format!(
+                                "{file} is read without a mode and goes to the mode `{mode}`, \
+                                 while other modes exist"
+                            ),
+                        ));
+                    }
+                    match t.add_constraints(file, &mode, cmds) {
                         Ok(_) => commands = commands.saturating_add(n),
                         Err(e) => {
                             failure = Some(vec![Diagnostic::from(e)]);
@@ -362,7 +389,7 @@ params = { files = ["crates/sc-app/help/data/flat.sdc"] }
                     },
                 })
                 .collect();
-            if let Err(e) = t.add_constraints("sdc_unresolved of the flow", rows) {
+            if let Err(e) = t.add_constraints("sdc_unresolved of the flow", &mode, rows) {
                 failure = Some(vec![Diagnostic::from(e)]);
             }
         }
@@ -725,6 +752,103 @@ mod tests {
     #[test]
     fn read_sdc_missing_file_is_io0002() {
         assert_failed_step_changes_nothing(&["/nonexistent/x.sdc".to_owned()], "IO0002");
+    }
+
+    /// The result of a run and the diagnostics it emitted.
+    fn run_with_notes(
+        reg: &Registry,
+        ctx: &mut Ctx,
+        p: serde_json::Value,
+    ) -> (Result<serde_json::Value, Diagnostic>, Vec<Diagnostic>) {
+        let r = run(reg, ctx, p);
+        let (emitted, _) = ctx.env.events.take_sorted();
+        (r, emitted.into_iter().map(|(_, _, d)| d).collect())
+    }
+
+    fn modes_of(ctx: &Ctx) -> Vec<String> {
+        let snap = ctx.db.snapshot();
+        snap.design.constraints.file_modes.clone()
+    }
+
+    #[test]
+    fn sdc_without_mode_is_default() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let a = write_file(dir.path(), "a.sdc", "create_clock -name c1 -period 10\n");
+        let mut ctx = Ctx::new(Db::new());
+        run(&reg, &mut ctx, json!({"files": [a]})).unwrap();
+        assert_eq!(modes_of(&ctx), ["default"]);
+        assert_eq!(ctx.db.snapshot().design.constraints.modes(), ["default"]);
+    }
+
+    #[test]
+    fn two_modes_keep_their_files() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let a = write_file(dir.path(), "a.sdc", "create_clock -name c1 -period 10\n");
+        let b = write_file(dir.path(), "b.sdc", "create_clock -name c2 -period 5\n");
+        let mut ctx = Ctx::new(Db::new());
+        run(
+            &reg,
+            &mut ctx,
+            json!({"files": [a.clone()], "mode": "func"}),
+        )
+        .unwrap();
+        run(
+            &reg,
+            &mut ctx,
+            json!({"files": [b.clone()], "mode": "scan"}),
+        )
+        .unwrap();
+        let c = ctx.db.snapshot().design.constraints.clone();
+        assert_eq!(c.modes(), ["func", "scan"]);
+        assert_eq!(c.of_mode("func").files, [a]);
+        assert_eq!(c.of_mode("scan").files, [b]);
+        // An explicit `default` is the same as no mode, and is no note.
+        let d = write_file(dir.path(), "d.sdc", "create_clock -name c3 -period 2\n");
+        let (_, notes) = run_with_notes(&reg, &mut ctx, json!({"files": [d], "mode": "default"}));
+        assert!(
+            notes.iter().all(|n| n.code().as_str() != "DB0214"),
+            "{notes:?}"
+        );
+        assert_eq!(modes_of(&ctx), ["func", "scan", "default"]);
+    }
+
+    #[test]
+    fn no_mode_after_modes_exist_is_default_with_a_note() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let a = write_file(dir.path(), "a.sdc", "create_clock -name c1 -period 10\n");
+        let b = write_file(dir.path(), "b.sdc", "create_clock -name c2 -period 5\n");
+        let mut ctx = Ctx::new(Db::new());
+        let (_, notes) = run_with_notes(&reg, &mut ctx, json!({"files": [a], "mode": "func"}));
+        assert!(
+            notes.iter().all(|n| n.code().as_str() != "DB0214"),
+            "{notes:?}"
+        );
+        let (r, notes) = run_with_notes(&reg, &mut ctx, json!({"files": [b.clone()]}));
+        r.unwrap();
+        assert_eq!(modes_of(&ctx), ["func", "default"]);
+        let n: Vec<_> = notes
+            .iter()
+            .filter(|n| n.code().as_str() == "DB0214")
+            .collect();
+        assert_eq!(n.len(), 1, "{notes:?}");
+        assert!(n[0].message.contains(&b), "{}", n[0].message);
+        assert!(n[0].message.contains("default"), "{}", n[0].message);
+    }
+
+    #[test]
+    fn an_empty_mode_is_refused_and_changes_nothing() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let a = write_file(dir.path(), "a.sdc", "create_clock -name c1 -period 10\n");
+        let mut ctx = Ctx::new(Db::new());
+        let before = ctx.db.snapshot().epoch;
+        let e = run(&reg, &mut ctx, json!({"files": [a], "mode": ""})).unwrap_err();
+        assert_eq!(e.code().as_str(), "API0001");
+        assert!(e.message.contains("mode"), "{}", e.message);
+        assert_eq!(ctx.db.snapshot().epoch, before);
     }
 
     #[test]

@@ -29,7 +29,7 @@ fn timer() -> Timer {
     let mut t = db.begin();
     t.set_libs(common::sky130().clone()).unwrap();
     sc_io::verilog::load(&[netlist], Some("top"), &mut t).unwrap();
-    t.add_constraints("small.sdc", common::sdc(&sdc, "small.sdc"))
+    t.add_constraints("small.sdc", "default", common::sdc(&sdc, "small.sdc"))
         .unwrap();
     let _ = t.commit("small");
     let snap = db.snapshot();

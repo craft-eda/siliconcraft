@@ -150,7 +150,11 @@ command = "timing.set_io_latency"
             .collect();
         if !cmds.is_empty() {
             let mut txn = ctx.db.begin();
-            if let Err(e) = txn.add_constraints("timing.set_io_latency", cmds) {
+            if let Err(e) = txn.add_constraints(
+                "timing.set_io_latency",
+                sc_db::constraints::DEFAULT_MODE,
+                cmds,
+            ) {
                 drop(txn);
                 return Err(fail(
                     ctx,

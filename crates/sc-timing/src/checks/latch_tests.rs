@@ -769,7 +769,8 @@ fn wired_db() -> Db {
         ],
     );
     let mut t = db.begin();
-    t.add_constraints("t.sdc", parse(WIRED_SDC).cmds).unwrap();
+    t.add_constraints("t.sdc", "default", parse(WIRED_SDC).cmds)
+        .unwrap();
     let _ = t.commit("constraints");
     db
 }
@@ -882,6 +883,7 @@ fn early_output_of_a_sky130_latch_takes_the_data_path() {
     }
     t.add_constraints(
         "t.sdc",
+        "default",
         common::sdc(
             "set_units -time ps -capacitance fF\n\
              create_clock -name clk -period 2000 -waveform {0 1000} [get_ports ck]\n\

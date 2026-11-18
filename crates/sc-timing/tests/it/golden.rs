@@ -77,7 +77,7 @@ fn load() -> sc_db::Snapshot {
     let mut t = db.begin();
     t.set_libs(common::sky130().clone()).unwrap();
     sc_io::verilog::load(&[netlist], Some("top"), &mut t).unwrap();
-    t.add_constraints("small.sdc", common::sdc(&sdc, "small.sdc"))
+    t.add_constraints("small.sdc", "default", common::sdc(&sdc, "small.sdc"))
         .unwrap();
     let _ = t.commit("small");
     // The ports are those of the Verilog.
@@ -199,7 +199,7 @@ fn an_endpoint_slack_by_hand_from_table_values() {
          set_output_delay 100 -clock clk [get_ports y]\n\
          set_load {c:?} [get_ports y]\n"
     );
-    t.add_constraints("h.sdc", common::sdc(&sdc, "h.sdc"))
+    t.add_constraints("h.sdc", "default", common::sdc(&sdc, "h.sdc"))
         .unwrap();
     let _ = t.commit("hand");
     let knobs = TimingKnobs {
@@ -267,7 +267,7 @@ fn estimate_drive_cell_zero_load_is_the_lowest_sampled_gain() {
          set_output_delay 100 -clock clk [get_ports y]\n\
          set_load {load:?} [get_ports y]\n"
     );
-    t.add_constraints("d.sdc", common::sdc(&sdc, "d.sdc"))
+    t.add_constraints("d.sdc", "default", common::sdc(&sdc, "d.sdc"))
         .unwrap();
     let _ = t.commit("drive");
     let knobs = TimingKnobs {

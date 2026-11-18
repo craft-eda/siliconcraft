@@ -537,6 +537,7 @@ fn cone_stats_survive_a_rebuild() {
     let mut x = db.begin();
     x.add_constraints(
         "e.sdc",
+        "default",
         common::sdc(
             "set_units -time ps -capacitance fF\nset_load 12 [get_ports out1]\n",
             "e.sdc",
@@ -555,7 +556,7 @@ fn wns_and_tns_are_the_change_over_the_endpoints_of_the_cone() {
     let (mut db, _) = chain();
     let mut x = db.begin();
     x.add_constraints(
-        "tight.sdc",
+        "tight.sdc", "default",
         common::sdc(
             "set_units -time ps -capacitance fF\nset_output_delay 1900 -clock clk [get_ports out0]\n",
             "tight.sdc",
@@ -676,6 +677,7 @@ fn evaluate_buffer_moves_the_exception_states_of_a_moved_sink() {
     let mut x = db.begin();
     x.add_constraints(
         "mcp.sdc",
+        "default",
         common::sdc(
             "set_units -time ps -capacitance fF\n\
              set_multicycle_path 3 -setup -through [get_pins g3/A]\n",

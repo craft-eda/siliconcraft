@@ -121,6 +121,11 @@ pub const DB0211: Code = Code::error("DB0211");
 /// Code `DB0212`: a corner was added before the library set.
 pub const DB0212: Code = Code::error("DB0212");
 
+/// Code `DB0213`: a constraint file was given an empty mode name.
+pub const DB0213: Code = Code::error("DB0213");
+/// Code `DB0214`: a constraint file was read without a mode after modes exist.
+pub const DB0214: Code = Code::note("DB0214");
+
 /// Code `DB0301`: invalid extension definition.
 pub const DB0301: Code = Code::error("DB0301");
 
@@ -413,6 +418,7 @@ impl From<DbError> for Diagnostic {
             DbError::UnknownLibVia(_) => DB0037,
             DbError::RegionInUse { .. } => DB0012,
             DbError::BadConstraint(ConstraintRule::ThroughEdges { .. }) => DB0042,
+            DbError::BadConstraint(ConstraintRule::EmptyMode { .. }) => DB0213,
             DbError::BadConstraint(_) => DB0014,
             DbError::DpRegionTagged { .. } => DB0015,
             DbError::SameDpRegion(_) => DB0018,
@@ -805,6 +811,16 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A corner was added to a design that has no library set. The first corner is the library set of `lib.load`, so load it first. The message names the corner. Severity: error.",
     },
     CodeInfo {
+        code: DB0213,
+        summary: "constraint file with an empty mode name",
+        explanation: "A constraint file was added with a mode name that is empty. Name the mode, or leave it out to use `default`. The message names the file. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0214,
+        summary: "constraint file read without a mode after modes exist",
+        explanation: "A constraint file was read without a mode while the design already has files in other modes. The file goes to the mode `default`. Give the mode to put it elsewhere. The message names the file. Severity: note.",
+    },
+    CodeInfo {
         code: DB0301,
         summary: "invalid extension definition",
         explanation: "A crate registered an extension definition that breaks a rule of the section registry. The message names the rule: a name that is not lower-case segments joined by '.' (each segment is a lower-case letter followed by lower-case letters, digits and '_'; section names follow the same rule), a name that is already registered or is a core table prefix, a section that does not start with the extension name, sections that are unsorted or repeated, a section that a core table or another extension already owns, a string pool whose `.offsets` and `.bytes` sections do not come in pairs with the same prefix, or no sections at all. The registry is unchanged. This is a bug in the crate that defines the extension. Severity: error.",
@@ -959,6 +975,7 @@ mod tests {
             },
             DbError::NoSuchModule("m".into()),
             DbError::BadConstraint(ConstraintRule::TooMany),
+            DbError::BadConstraint(ConstraintRule::EmptyMode { file: "f".into() }),
             DbError::BadConstraint(ConstraintRule::ThroughEdges {
                 file: "f".into(),
                 at: crate::constraints::SrcSpan { start: 0, end: 1 },
@@ -983,6 +1000,10 @@ mod tests {
         ];
         let notes = [
             Diagnostic::new(DB0210, "corner ff lacks 1 cell of corner tt: X"),
+            Diagnostic::new(
+                DB0214,
+                "constraint file a.sdc has no mode, so it is in default",
+            ),
             crate::dp_region::dissolved_note(&[], DpRegionId::new(0), "r"),
             crate::flatten::merged_note(&["a".to_owned()]),
             crate::dp_region::merged_note(&[], DpRegionId::new(0), "r", DpRegionId::new(1), "s"),

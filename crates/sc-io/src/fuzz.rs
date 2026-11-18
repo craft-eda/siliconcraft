@@ -949,6 +949,7 @@ pub fn sdc(data: &[u8]) {
             // trip checks both.
             let set = sc_db::constraints::Constraints {
                 files: vec!["fuzz.sdc".to_owned()],
+                file_modes: vec!["default".to_owned()],
                 cmds,
             };
             let Ok(bytes) = set.to_bytes() else {

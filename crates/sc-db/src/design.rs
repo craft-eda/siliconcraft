@@ -1025,6 +1025,7 @@ mod tests {
                 Box::new(|d| {
                     d.constraints = Arc::new(Constraints {
                         files: vec!["a.sdc".to_owned()],
+                        file_modes: vec!["default".to_owned()],
                         cmds: Vec::new(),
                     });
                 }),

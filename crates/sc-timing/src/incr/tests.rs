@@ -90,7 +90,7 @@ pub(crate) fn chain_in(libs: sc_db::LibSet, floating: bool) -> ((Db, InstId), Op
             .unwrap();
         g4 = Some(i);
     }
-    t.add_constraints("t.sdc", common::sdc(SDC, "t.sdc"))
+    t.add_constraints("t.sdc", "default", common::sdc(SDC, "t.sdc"))
         .unwrap();
     let _ = t.commit("chain");
     ((db, flop.unwrap()), g4)

@@ -334,7 +334,7 @@ fn renumbered_io_delays_keep_inputs_first() {
     let sdc = "set_units -time ps -capacitance fF\n\
                set_input_delay 50 -clock clk [get_ports {io in1}]\n\
                set_output_delay 60 -clock clk [get_ports io]\n";
-    x.add_constraints("io.sdc", common::sdc(sdc, "io.sdc"))
+    x.add_constraints("io.sdc", "default", common::sdc(sdc, "io.sdc"))
         .unwrap();
     let _ = x.commit("ports");
     let mut t = timer(&db, &knobs(0.0, 0.01));
@@ -423,7 +423,7 @@ fn a_new_pin_in_a_through_list_rebuilds() {
     let mut x = db.begin();
     let sdc = "set_units -time ps -capacitance fF\n\
                set_false_path -through [get_pins */X]\n";
-    x.add_constraints("x.sdc", common::sdc(sdc, "x.sdc"))
+    x.add_constraints("x.sdc", "default", common::sdc(sdc, "x.sdc"))
         .unwrap();
     let _ = x.commit("exception");
     let mut t = timer(&db, &knobs(0.125, 1.0));
@@ -445,7 +445,7 @@ fn tag_ids_follow_the_levels_a_topology_edit_moves() {
     let sdc = "set_units -time ps -capacitance fF\n\
                set_false_path -through [get_pins g2/X]\n\
                set_false_path -through [get_pins g3/A]\n";
-    x.add_constraints("x.sdc", common::sdc(sdc, "x.sdc"))
+    x.add_constraints("x.sdc", "default", common::sdc(sdc, "x.sdc"))
         .unwrap();
     let _ = x.commit("exceptions");
     let mut t = timer(&db, &knobs(0.125, 1.0));
@@ -870,7 +870,7 @@ fn rise_through_equals_a_fresh_timer_after_edits() {
     assert!(before[0].is_finite() && before[1].is_finite(), "{before:?}");
     let mut x = db.begin();
     let text = "set_units -time ps -capacitance fF\nset_false_path -rise_through [get_pins g2/X]\n";
-    x.add_constraints("rt.sdc", common::sdc(text, "rt.sdc"))
+    x.add_constraints("rt.sdc", "default", common::sdc(text, "rt.sdc"))
         .unwrap();
     let _ = x.commit("exception");
     let mut t = timer(&db, &knobs(0.125, 1.0));

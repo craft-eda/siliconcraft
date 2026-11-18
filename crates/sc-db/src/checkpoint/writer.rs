@@ -771,6 +771,7 @@ mod tests {
         use crate::constraints::{Cmd, Constraint, Constraints, SrcSpan};
         Constraints {
             files: vec!["a.sdc".to_owned()],
+            file_modes: vec!["default".to_owned()],
             cmds: vec![Constraint {
                 file: 0,
                 at: SrcSpan { start: 0, end: 20 },

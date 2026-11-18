@@ -231,6 +231,7 @@ fn every_rebuild_path_keeps_the_configuration() {
     let mut x = db.begin();
     x.add_constraints(
         "more.sdc",
+        "default",
         crate::incr::tests::common::sdc("set_load 12 [get_ports out1]\n", "more.sdc"),
     )
     .unwrap();

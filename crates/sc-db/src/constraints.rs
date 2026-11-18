@@ -13,8 +13,60 @@ use serde::{Deserialize, Serialize};
 pub struct Constraints {
     /// The constraint files, in the order they were added.
     pub files: Vec<String>,
+    /// The mode of each file, one per file in the order of [`Constraints::files`]. A file read
+    /// without a mode is in [`DEFAULT_MODE`].
+    pub file_modes: Vec<String>,
     /// The commands of all files, in the order they were added and then in file order.
     pub cmds: Vec<Constraint>,
+}
+
+/// The mode of a constraint file that is read without one.
+pub const DEFAULT_MODE: &str = "default";
+
+impl Constraints {
+    /// The modes that have a file: [`DEFAULT_MODE`] first when a file is in it, then the others
+    /// in the order of their first file.
+    #[must_use]
+    pub fn modes(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for m in &self.file_modes {
+            if m != DEFAULT_MODE && !out.contains(&m.as_str()) {
+                out.push(m);
+            }
+        }
+        if self.file_modes.iter().any(|m| m == DEFAULT_MODE) {
+            out.insert(0, DEFAULT_MODE);
+        }
+        out
+    }
+
+    /// Whether a file is in a mode other than [`DEFAULT_MODE`].
+    #[must_use]
+    pub fn has_modes(&self) -> bool {
+        self.file_modes.iter().any(|m| m != DEFAULT_MODE)
+    }
+
+    /// The constraints of one mode: its files and their commands in the order they were added,
+    /// with the file indices counted again from 0. Empty when the mode has no file.
+    #[must_use]
+    pub fn of_mode(&self, mode: &str) -> Constraints {
+        let mut new_index = vec![None; self.files.len()];
+        let mut out = Constraints::default();
+        for (i, (f, m)) in self.files.iter().zip(&self.file_modes).enumerate() {
+            if m == mode {
+                new_index[i] = u32::try_from(out.files.len()).ok();
+                out.files.push(f.clone());
+                out.file_modes.push(m.clone());
+            }
+        }
+        for c in &self.cmds {
+            let at = usize::try_from(c.file).ok().and_then(|f| new_index.get(f));
+            if let Some(&Some(file)) = at {
+                out.cmds.push(Constraint { file, ..c.clone() });
+            }
+        }
+        out
+    }
 }
 
 /// One command with its place in a file.
@@ -871,8 +923,39 @@ pub(crate) enum Break {
     },
 }
 
-/// The first byte of `constraints.bytes`: the layout of the bytes that follow.
+/// The first byte of `constraints.bytes` when every file is in [`DEFAULT_MODE`]: the layout of
+/// the bytes that follow. The bytes are those of a design before modes.
 pub const FORMAT: u8 = 2;
+
+/// The first byte when a file is in another mode: [`FORMAT`] layout with the mode of each file
+/// after the files.
+pub const FORMAT_MODES: u8 = 3;
+
+#[derive(Serialize)]
+struct WireOut<'a> {
+    files: &'a [String],
+    cmds: &'a [Constraint],
+}
+
+#[derive(Serialize)]
+struct WireModesOut<'a> {
+    files: &'a [String],
+    file_modes: &'a [String],
+    cmds: &'a [Constraint],
+}
+
+#[derive(Deserialize)]
+struct WireIn {
+    files: Vec<String>,
+    cmds: Vec<Constraint>,
+}
+
+#[derive(Deserialize)]
+struct WireModesIn {
+    files: Vec<String>,
+    file_modes: Vec<String>,
+    cmds: Vec<Constraint>,
+}
 
 impl Constraints {
     /// The bytes of the checkpoint section `constraints.bytes`: the format byte
@@ -881,9 +964,21 @@ impl Constraints {
     /// # Errors
     /// The postcard error, which cannot happen for these types.
     pub fn to_bytes(&self) -> Result<Vec<u8>, postcard::Error> {
-        let mut out = vec![FORMAT];
-        out.extend(postcard::to_stdvec(self)?);
-        Ok(out)
+        let (files, cmds) = (&self.files[..], &self.cmds[..]);
+        if self.has_modes() {
+            let file_modes = &self.file_modes[..];
+            let mut out = vec![FORMAT_MODES];
+            out.extend(postcard::to_stdvec(&WireModesOut {
+                files,
+                file_modes,
+                cmds,
+            })?);
+            Ok(out)
+        } else {
+            let mut out = vec![FORMAT];
+            out.extend(postcard::to_stdvec(&WireOut { files, cmds })?);
+            Ok(out)
+        }
     }
 
     /// Decodes [`Constraints::to_bytes`] output. The bytes must be the canonical encoding
@@ -902,13 +997,36 @@ impl Constraints {
         let Some((&format, body)) = bytes.split_first() else {
             return Err("does not decode: it is empty".to_owned());
         };
-        if format != FORMAT {
-            return Err(format!("has an unknown constraints format {format}"));
-        }
-        let (c, _) =
-            postcard::take_from_bytes::<Self>(body).map_err(|e| format!("does not decode: {e}"))?;
-        let again = postcard::to_stdvec(&c).map_err(|e| format!("does not encode: {e}"))?;
-        if again != body {
+        let c = match format {
+            FORMAT => {
+                let (w, _) = postcard::take_from_bytes::<WireIn>(body)
+                    .map_err(|e| format!("does not decode: {e}"))?;
+                let file_modes = vec![DEFAULT_MODE.to_owned(); w.files.len()];
+                Constraints {
+                    files: w.files,
+                    file_modes,
+                    cmds: w.cmds,
+                }
+            }
+            FORMAT_MODES => {
+                let (w, _) = postcard::take_from_bytes::<WireModesIn>(body)
+                    .map_err(|e| format!("does not decode: {e}"))?;
+                if w.file_modes.len() != w.files.len() {
+                    return Err("has a different number of files and file modes".to_owned());
+                }
+                if w.file_modes.iter().any(String::is_empty) {
+                    return Err("has a file with an empty mode name".to_owned());
+                }
+                Constraints {
+                    files: w.files,
+                    file_modes: w.file_modes,
+                    cmds: w.cmds,
+                }
+            }
+            _ => return Err(format!("has an unknown constraints format {format}")),
+        };
+        let again = c.to_bytes().map_err(|e| format!("does not encode: {e}"))?;
+        if again != bytes {
             return Err("is not in canonical form".to_owned());
         }
         let files = c.files.len();
@@ -972,6 +1090,12 @@ pub enum ConstraintRule {
         through: usize,
         /// The number of edges.
         edges: usize,
+    },
+    /// A file was given an empty mode name.
+    #[error("the constraint file {file} has an empty mode name")]
+    EmptyMode {
+        /// The constraint file.
+        file: String,
     },
     /// The files or the commands outnumber what a 32-bit index can count.
     #[error("there are more constraint files or commands than a 32-bit index can count")]
@@ -1213,7 +1337,11 @@ mod tests {
     fn constraints_round_trip_checkpoint() {
         let mut db = Db::new();
         let mut t = db.begin();
-        assert_eq!(t.add_constraints("a.sdc", cmds(every_cmd())).unwrap(), 0);
+        assert_eq!(
+            t.add_constraints("a.sdc", "default", cmds(every_cmd()))
+                .unwrap(),
+            0
+        );
         let _ = t.commit("sdc");
         let tmp = tempfile::tempdir().unwrap();
         let hash = CheckpointHash::root(b"constraints");
@@ -1230,6 +1358,7 @@ mod tests {
     fn golden_sample() -> Constraints {
         Constraints {
             files: vec!["a.sdc".to_owned()],
+            file_modes: vec!["default".to_owned()],
             cmds: vec![
                 Constraint {
                     file: 0,
@@ -1290,14 +1419,14 @@ mod tests {
         let mut db = Db::new();
         let mut t = db.begin();
         assert_eq!(
-            t.add_constraints("a.sdc", cmds(every_cmd()[..2].to_vec()))
+            t.add_constraints("a.sdc", "default", cmds(every_cmd()[..2].to_vec()))
                 .unwrap(),
             0
         );
         let _ = t.commit("a");
         let mut t = db.begin();
         assert_eq!(
-            t.add_constraints("b.sdc", cmds(every_cmd()[2..5].to_vec()))
+            t.add_constraints("b.sdc", "default", cmds(every_cmd()[2..5].to_vec()))
                 .unwrap(),
             1
         );
@@ -1318,7 +1447,7 @@ mod tests {
     fn constraints_mark_dirty() {
         let mut db = Db::new();
         let mut t = db.begin();
-        t.add_constraints("a.sdc", cmds(every_cmd()[..1].to_vec()))
+        t.add_constraints("a.sdc", "default", cmds(every_cmd()[..1].to_vec()))
             .unwrap();
         let _ = t.commit("a");
         let g = db.history().last().unwrap();
@@ -1446,7 +1575,7 @@ mod tests {
             let good = every_cmd()[..1].to_vec();
             let mut list = cmds(good);
             list.extend(cmds(vec![cmd.clone()]));
-            let err = t.add_constraints("a.sdc", list).unwrap_err();
+            let err = t.add_constraints("a.sdc", "default", list).unwrap_err();
             let rule = ConstraintRule::NotFinite {
                 file: "a.sdc".to_owned(),
                 at: at(0, 5),
@@ -1498,6 +1627,7 @@ mod tests {
     fn every_sample() -> Constraints {
         Constraints {
             files: vec!["a.sdc".to_owned()],
+            file_modes: vec!["default".to_owned()],
             cmds: every_cmd()
                 .into_iter()
                 .map(|cmd| Constraint {
@@ -1537,7 +1667,7 @@ mod tests {
     fn unknown_format_rejected() {
         let mut bytes = golden_sample().to_bytes().unwrap();
         // The layout before the clock edge filters of a register query is not read.
-        for format in [1, 3] {
+        for format in [1, 4] {
             bytes[0] = format;
             let e = Constraints::from_bytes(&bytes).unwrap_err();
             assert!(e.contains("unknown constraints format"), "{e}");
@@ -1561,7 +1691,8 @@ mod tests {
     fn negative_zero_normalised_and_rejected() {
         let mut db = Db::new();
         let mut t = db.begin();
-        t.add_constraints("a.sdc", vec![load_cmd(-0.0)]).unwrap();
+        t.add_constraints("a.sdc", "default", vec![load_cmd(-0.0)])
+            .unwrap();
         let _ = t.commit("z");
         let c = db.snapshot().design.constraints.clone();
         let Cmd::SetLoad { value, .. } = &c.cmds[0].cmd else {
@@ -1597,13 +1728,16 @@ mod tests {
         for (c, name) in [(nested, "nested"), (outer, "outer")] {
             let mut db = Db::new();
             let mut t = db.begin();
-            let e = t.add_constraints("a.sdc", vec![c.clone()]).unwrap_err();
+            let e = t
+                .add_constraints("a.sdc", "default", vec![c.clone()])
+                .unwrap_err();
             let DbError::BadConstraint(ConstraintRule::BadSpan { .. }) = &e else {
                 panic!("{name}: {e:?}");
             };
             assert_eq!(Diagnostic::from(e).code().as_str(), "DB0014");
             let set = Constraints {
                 files: vec!["a.sdc".into()],
+                file_modes: vec!["default".to_owned()],
                 cmds: vec![c],
             };
             let e = Constraints::from_bytes(&set.to_bytes().unwrap()).unwrap_err();
@@ -1631,10 +1765,13 @@ mod tests {
         // Equal numbers pass; a list without an edge and an edge without a list do not.
         let mut db = Db::new();
         let mut t = db.begin();
-        t.add_constraints("a.sdc", vec![cmd(path(2, 2))]).unwrap();
+        t.add_constraints("a.sdc", "default", vec![cmd(path(2, 2))])
+            .unwrap();
         for (through, edges) in [(2, 1), (1, 2), (1, 0)] {
             let c = cmd(path(through, edges));
-            let e = t.add_constraints("a.sdc", vec![c.clone()]).unwrap_err();
+            let e = t
+                .add_constraints("a.sdc", "default", vec![c.clone()])
+                .unwrap_err();
             assert_eq!(
                 e,
                 DbError::BadConstraint(ConstraintRule::ThroughEdges {
@@ -1655,6 +1792,7 @@ mod tests {
             );
             let set = Constraints {
                 files: vec!["a.sdc".into()],
+                file_modes: vec!["default".to_owned()],
                 cmds: vec![c],
             };
             let e = Constraints::from_bytes(&set.to_bytes().unwrap()).unwrap_err();
@@ -1959,6 +2097,7 @@ mod tests {
     fn variety_golden_bytes() {
         let set = Constraints {
             files: vec!["a.sdc".to_owned()],
+            file_modes: vec!["default".to_owned()],
             cmds: variety_cmds()
                 .into_iter()
                 .map(|cmd| Constraint {
@@ -1976,6 +2115,164 @@ mod tests {
         });
         assert_eq!(hex, VARIETY_HEX);
         assert_eq!(Constraints::from_bytes(&bytes).unwrap(), set);
+    }
+
+    /// Three files: `a.sdc` in `func`, `b.sdc` in `scan`, `c.sdc` in `func`.
+    fn two_modes_db() -> Db {
+        let mut db = Db::new();
+        for (file, mode, from, to) in [
+            ("a.sdc", "func", 0, 2),
+            ("b.sdc", "scan", 2, 3),
+            ("c.sdc", "func", 3, 5),
+        ] {
+            let mut t = db.begin();
+            t.add_constraints(file, mode, cmds(every_cmd()[from..to].to_vec()))
+                .unwrap();
+            let _ = t.commit(file);
+        }
+        db
+    }
+
+    #[test]
+    fn add_constraints_without_modes_is_default() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        t.add_constraints("a.sdc", DEFAULT_MODE, cmds(every_cmd()[..2].to_vec()))
+            .unwrap();
+        let _ = t.commit("a");
+        let c = db.snapshot().design.constraints.clone();
+        assert_eq!(c.file_modes, ["default"]);
+        assert_eq!(c.modes(), ["default"]);
+        assert!(!c.has_modes());
+        assert_eq!(c.of_mode("default"), *c);
+    }
+
+    #[test]
+    fn two_modes_keep_their_files() {
+        let mut db = two_modes_db();
+        let c = db.snapshot().design.constraints.clone();
+        assert_eq!(c.files, ["a.sdc", "b.sdc", "c.sdc"]);
+        assert_eq!(c.file_modes, ["func", "scan", "func"]);
+        assert_eq!(c.modes(), ["func", "scan"]);
+        let func = c.of_mode("func");
+        assert_eq!(func.files, ["a.sdc", "c.sdc"]);
+        assert_eq!(func.file_modes, ["func", "func"]);
+        assert_eq!(func.cmds.len(), 4);
+        // File indices count again from 0 inside the view, commands keep their order.
+        let files: Vec<u32> = func.cmds.iter().map(|k| k.file).collect();
+        assert_eq!(files, [0, 0, 1, 1]);
+        assert_eq!(func.cmds[2].cmd, c.cmds[3].cmd);
+        let scan = c.of_mode("scan");
+        assert_eq!(scan.files, ["b.sdc"]);
+        assert_eq!(scan.cmds.len(), 1);
+        assert_eq!(scan.cmds[0].file, 0);
+        assert_eq!(scan.cmds[0].cmd, c.cmds[2].cmd);
+        assert_eq!(c.of_mode("other"), Constraints::default());
+        // Undo removes the file and its mode together.
+        db.undo().unwrap();
+        let c = db.snapshot().design.constraints.clone();
+        assert_eq!(c.files.len(), c.file_modes.len());
+        assert_eq!(c.modes(), ["func", "scan"]);
+        db.undo().unwrap();
+        assert_eq!(db.snapshot().design.constraints.modes(), ["func"]);
+    }
+
+    #[test]
+    fn default_mode_comes_first_in_modes() {
+        let mut db = Db::new();
+        for (file, mode) in [("a.sdc", "func"), ("b.sdc", "default"), ("c.sdc", "scan")] {
+            let mut t = db.begin();
+            t.add_constraints(file, mode, cmds(every_cmd()[..1].to_vec()))
+                .unwrap();
+            let _ = t.commit(file);
+        }
+        let c = db.snapshot().design.constraints.clone();
+        assert_eq!(c.modes(), ["default", "func", "scan"]);
+        assert!(c.has_modes());
+    }
+
+    #[test]
+    fn empty_mode_name_is_an_error() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let e = t
+            .add_constraints("a.sdc", "", cmds(every_cmd()[..1].to_vec()))
+            .unwrap_err();
+        let d = Diagnostic::from(e);
+        assert_eq!(d.code().as_str(), "DB0213");
+        assert!(d.message.contains("a.sdc"), "{}", d.message);
+        drop(t);
+        assert_eq!(db.snapshot().design.constraints.files.len(), 0);
+    }
+
+    #[test]
+    fn modes_survive_the_checkpoint_and_one_mode_keeps_format_two() {
+        let c = two_modes_db().snapshot().design.constraints.clone();
+        let bytes = c.to_bytes().unwrap();
+        assert_eq!(bytes[0], FORMAT_MODES);
+        assert_eq!(Constraints::from_bytes(&bytes).unwrap(), *c);
+        // Files in `default` only: the bytes of a design before modes (see GOLDEN_HEX).
+        let one = golden_sample();
+        assert_eq!(one.to_bytes().unwrap()[0], FORMAT);
+        assert_eq!(hex(&one.to_bytes().unwrap()), GOLDEN_HEX);
+        assert_eq!(
+            Constraints::from_bytes(&one.to_bytes().unwrap()).unwrap(),
+            one
+        );
+    }
+
+    #[test]
+    fn crafted_mode_bytes_are_rejected() {
+        let c = two_modes_db().snapshot().design.constraints.clone();
+        // The mode layout with every file in `default` is not canonical: format 2 is.
+        let mut all_default = (*c).clone();
+        all_default.file_modes = vec![DEFAULT_MODE.to_owned(); 3];
+        // Re-encode the body with the mode layout by hand: files, modes, commands.
+        let mut body = vec![FORMAT_MODES];
+        body.extend(
+            postcard::to_stdvec(&WireModesOut {
+                files: &all_default.files,
+                file_modes: &all_default.file_modes,
+                cmds: &all_default.cmds,
+            })
+            .unwrap(),
+        );
+        let e = Constraints::from_bytes(&body).unwrap_err();
+        assert!(e.contains("canonical"), "{e}");
+        // An empty mode name.
+        let mut empty = (*c).clone();
+        empty.file_modes[1] = String::new();
+        let mut body = vec![FORMAT_MODES];
+        body.extend(
+            postcard::to_stdvec(&WireModesOut {
+                files: &empty.files,
+                file_modes: &empty.file_modes,
+                cmds: &empty.cmds,
+            })
+            .unwrap(),
+        );
+        let e = Constraints::from_bytes(&body).unwrap_err();
+        assert!(e.contains("empty mode"), "{e}");
+        // Fewer modes than files.
+        let mut body = vec![FORMAT_MODES];
+        body.extend(
+            postcard::to_stdvec(&WireModesOut {
+                files: &c.files,
+                file_modes: &c.file_modes[..2],
+                cmds: &c.cmds,
+            })
+            .unwrap(),
+        );
+        let e = Constraints::from_bytes(&body).unwrap_err();
+        assert!(e.contains("different number"), "{e}");
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        use std::fmt::Write;
+        bytes.iter().fold(String::new(), |mut out, b| {
+            let _ = write!(out, "{b:02x}");
+            out
+        })
     }
 
     const VARIETY_HEX: &str = "020105612e736463450000010b0000320000000000000000000100000000000000000000000000000000000101000000000000000000000000000000000102000000000000000000000000000000000103000000000000000000000000000000000000000000000000000100000000000000010000000000000000000100000000000000010100000000000000000100000000000000010200000000000000000100000000000000010300000000000000000100000000000000000000000000000000020000000000000001000000000000000000020000000000000001010000000000000000020000000000000001020000000000000000020000000000000001030000000000000000020000000000000000000000000000000003000000000000000100000000000000000003000000000000000101000000000000000003000000000000000102000000000000000003000000000000000103000000000000000003000000000000000000000000000000000400000000000000010000000000000000000400000000000000010100000000000000000400000000000000010200000000000000000400000000000000010300000000000000000400000000000000000000000000000000050000000000000001000000000000000000050000000000000001010000000000000000050000000000000001020000000000000000050000000000000001030000000000000000050000000000000000000000000000000006000000000000000100000000000000000006000000000000000101000000000000000006000000000000000102000000000000000006000000000000000103000000000000000006000000000000000000000000000000000700000000000000010000000000000000000700000000000000010100000000000000000700000000000000010200000000000000000700000000000000010300000000000000000700000000000000000000000000000000080000000000000001000000000000000000080000000000000001010000000000000000080000000000000001020000000000000000080000000000000001030000000000000000080000000000000000000000000000000009000000000000000100000000000000000009000000000000000101000000000000000009000000000000000102000000000000000009000000000000000103000000000000000009000000000000000000000000000000000300000003000102000001040000000000000000000000000000000001040000000000000000000101010000000001040000000000000000000202020000000001050000000000000000000000000000010d00000000000000000000000000000001050000000000000000000000000000010d00000000000000000100000000000001050000000000000000000000000000010d00000000000000000200000000000001050000000000000000010000000000010d00000000000000000000000000000001050000000000000000010000000000010d00000000000000000100000000000001050000000000000000010000000000010d00000000000000000200000000000001050000000000000000020000000000010d00000000000000000000000000000001050000000000000000020000000000010d00000000000000000100000000000001050000000000000000020000000000010d000000000000000002000000000000010c0000000100000000000000010c0000000101000000000000010c00000000000000000000010c0101000100000000000000010c0101010100000000000000010c0101020100000000000000010700000000000000000000000000000000000000000107000000000000000000000000000000000100000001070000000000000000000000000000000002000000010701000000000000000000000000000000000000000107010000000000000000000000000000000100000001070100000000000000000000000000000002000000010e00000000000000000004000101010103636c6b010472636c6b010466636c6b010201144070696e5f646972656374696f6e203d3d20696e01010101036f663101020101026f3201020309000001080000000000000000000000000001080000000000000000000100000001080000000000000000000200000001060000000000000106000100000000010600020000000001010000000000000000010200000000000000f03f0000000000010300000000000000000000000109016300000000000000000000010a00000000000000000202000000010f00000000010f010000000110000000000000000000000000000110000000000000000001000000000110000000000000000002000000000111000000000000000000000000011000000000000000000001000000011000000000000000000101000000011000000000000000000201000000011100000000000000000100000001100000000000000000000200000001100000000000000000010200000001100000000000000000020200000001110000000000000000020000000112000000000000000000000001170a755f7061642f2a2f53521870696e20696e736964652074686520706164206d6163726f00000115000000000100010103752f510101010103636c6b010472636c6b010466636c6b010201144070696e5f646972656374696f6e203d3d20696e01010101036f663101020101026f3201020309000001150101010103636c6b0102010100010103752f510101010103636c6b010472636c6b010466636c6b010201144070696e5f646972656374696f6e203d3d20696e01010101036f663101020101026f320102030900000115020200000100010103752f510101010103636c6b010472636c6b010466636c6b010201144070696e5f646972656374696f6e203d3d20696e01010101036f663101020101026f3201020309000001160100020102752a0101010103636c6b010472636c6b010466636c6b010201144070696e5f646972656374696f6e203d3d20696e01010101036f663101020101026f3201020309000001180a6c69622f63656c6c2f59000000000001180a6c69622f63656c6c2f59010100000001180a6c69622f63656c6c2f59020200";

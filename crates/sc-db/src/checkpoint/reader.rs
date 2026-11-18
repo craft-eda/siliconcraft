@@ -1972,6 +1972,7 @@ mod tests {
         let snap = db.snapshot();
         let ok = Constraints {
             files: vec!["a.sdc".into()],
+            file_modes: vec!["default".to_owned()],
             cmds: vec![clock(1.0, 0)],
         };
         let good = ok.to_bytes().unwrap();
@@ -2003,7 +2004,7 @@ mod tests {
         let mut backwards = ok.clone();
         backwards.cmds[0].at = SrcSpan { start: 4, end: 3 };
         let mut unknown = good.clone();
-        unknown[0] = 3;
+        unknown[0] = 4;
         let cases: Vec<(&str, &str, Vec<RawSection<'_>>)> = vec![
             (
                 "constraints.bytes",

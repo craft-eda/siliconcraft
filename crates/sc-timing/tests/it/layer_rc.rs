@@ -178,6 +178,7 @@ fn toggle(libs: &LibSet, generated: bool) -> Toggle {
     };
     t.add_constraints(
         "t.sdc",
+        "default",
         sc_io::sdc::read(sdc.as_bytes(), "t.sdc").unwrap().0,
     )
     .unwrap();

@@ -217,7 +217,7 @@ fn db(sdc: &str) -> Db {
         t.place(inst, Point { x, y: 10_000 }, Orient::N, PlaceStatus::Placed)
             .unwrap();
     }
-    t.add_constraints("t.sdc", common::sdc(sdc, "t.sdc"))
+    t.add_constraints("t.sdc", "default", common::sdc(sdc, "t.sdc"))
         .unwrap();
     let _ = t.commit("design");
     db

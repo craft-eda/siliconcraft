@@ -460,6 +460,7 @@ fn a_move_in_the_clock_network_equals_a_fresh_timer() {
     let mut cons = db.begin();
     cons.add_constraints(
         "t.sdc",
+        "default",
         crate::timer::tests::parse(&format!(
             "{HEAD}{CLK_SLEW}set_propagated_clock [get_clocks clk]\n"
         ))
@@ -1044,6 +1045,7 @@ fn a_move_on_a_generated_clock_net_equals_a_fresh_timer() {
     let mut cons = db.begin();
     cons.add_constraints(
         "t.sdc",
+        "default",
         crate::timer::tests::parse(&format!(
             "{HEAD}{CLK_SLEW}{DIV_SDC}set_propagated_clock [get_clocks {{clk div}}]\n"
         ))
@@ -1153,6 +1155,7 @@ fn clock_alone_after(edit: impl FnOnce(&mut sc_db::Db)) {
     let mut cons = db.begin();
     cons.add_constraints(
         "t.sdc",
+        "default",
         crate::timer::tests::parse(&format!(
             "{HEAD}{CLK_SLEW}set_propagated_clock [get_clocks clk]\n"
         ))
@@ -1271,7 +1274,7 @@ fn both_latencies(
 ) {
     let mut db = placed_db_of(insts, ports);
     let mut cons = db.begin();
-    cons.add_constraints("t.sdc", crate::timer::tests::parse(sdc).cmds)
+    cons.add_constraints("t.sdc", "default", crate::timer::tests::parse(sdc).cmds)
         .unwrap();
     let _ = cons.commit("sdc");
     let k = TimingKnobs {
@@ -1406,7 +1409,7 @@ fn tree_with_io_pins(placed: &[&str]) -> sc_db::Db {
             .unwrap();
     }
     let sdc = format!("{HEAD}{CLK_SLEW}set_propagated_clock [get_clocks clk]\n");
-    x.add_constraints("t.sdc", crate::timer::tests::parse(&sdc).cmds)
+    x.add_constraints("t.sdc", "default", crate::timer::tests::parse(&sdc).cmds)
         .unwrap();
     let _ = x.commit("ports");
     db

@@ -1768,7 +1768,8 @@ impl<'a> Txn<'a> {
         Ok(())
     }
 
-    /// Adds the commands of one constraint file after the ones already there.
+    /// Adds the commands of one constraint file, which belongs to the mode `mode`, after the
+    /// ones already there.
     ///
     /// Sets the `file` of each command to the index of the new file and returns it.
     /// Negative zero becomes positive zero. Undo removes the file and its commands.
@@ -1776,16 +1777,22 @@ impl<'a> Txn<'a> {
     /// # Errors
     /// [`DbError::BadConstraint`] when a command holds a number that is NaN or infinite
     /// or a span that ends before it starts, or when the files or commands outnumber what
-    /// a 32-bit index can count.
+    /// a 32-bit index can count, or when `mode` is empty.
     pub fn add_constraints(
         &mut self,
         file: &str,
+        mode: &str,
         mut cmds: Vec<Constraint>,
     ) -> Result<u32, DbError> {
         for c in &cmds {
             if let Some(b) = c.cmd.broken_rule(c.at) {
                 return Err(DbError::BadConstraint(b.rule(file.to_owned(), c.at)));
             }
+        }
+        if mode.is_empty() {
+            return Err(DbError::BadConstraint(ConstraintRule::EmptyMode {
+                file: file.to_owned(),
+            }));
         }
         let too_many = |_| DbError::BadConstraint(ConstraintRule::TooMany);
         let old = &self.design.constraints;
@@ -1798,6 +1805,7 @@ impl<'a> Txn<'a> {
         }
         let set = Arc::make_mut(&mut self.design.constraints);
         set.files.push(file.to_owned());
+        set.file_modes.push(mode.to_owned());
         set.cmds.extend(cmds);
         self.ops.push(Op::AddConstraints {
             file: index,
@@ -3423,7 +3431,7 @@ mod tests {
             );
             t.set_libs(crate::libset::LibSet::load("tt", &[lib]).unwrap())
                 .unwrap();
-            t.add_constraints("constraints", vec![]).unwrap();
+            t.add_constraints("constraints", "default", vec![]).unwrap();
             let dp = t.add_dp_region("dp");
             let dp2 = t.add_dp_region("dp2");
             t.set_inst_dp_region(u0, Some(dp2)).unwrap();

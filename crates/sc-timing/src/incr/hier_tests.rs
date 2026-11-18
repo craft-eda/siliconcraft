@@ -123,8 +123,12 @@ fn design_with(child_first: bool, sdc: &str) -> (Db, ModuleId) {
     let h3 = leaf(&mut t, top, "h3", inv, &[("A", p[1]), ("Y", p[5])]);
     place(&mut t, h1, 2300);
     place(&mut t, h3, 2760);
-    t.add_constraints("t.sdc", common::sdc(&format!("{SDC}{sdc}"), "t.sdc"))
-        .unwrap();
+    t.add_constraints(
+        "t.sdc",
+        "default",
+        common::sdc(&format!("{SDC}{sdc}"), "t.sdc"),
+    )
+    .unwrap();
     let _ = t.commit("hierarchy");
     (db, sub)
 }
@@ -542,6 +546,7 @@ fn two_levels() -> Db {
     }
     t.add_constraints(
         "t.sdc",
+        "default",
         common::sdc(
             "set_units -time ps -capacitance fF\nset_load 10 [get_ports out*]\n",
             "t.sdc",

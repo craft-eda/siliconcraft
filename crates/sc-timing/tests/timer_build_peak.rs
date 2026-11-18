@@ -52,7 +52,7 @@ fn chain(n: usize) -> Db {
             .unwrap();
     }
     t.add_constraints(
-        "t.sdc",
+        "t.sdc", "default",
         common::sdc(
             "create_clock -name c -period 1000\nset_input_delay 0 -clock c [get_ports i]\nset_output_delay 0 -clock c [get_ports o]\n",
             "t.sdc",

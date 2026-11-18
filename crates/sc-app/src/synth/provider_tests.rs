@@ -338,7 +338,7 @@ fn fixture_with(extra_sdc: &str, buffer_q: bool) -> Fixture {
     }
     let text = format!("{SDC}{extra_sdc}");
     let (cmds, _) = sc_io::sdc::read(text.as_bytes(), "t.sdc").unwrap();
-    t.add_constraints("t.sdc", cmds).unwrap();
+    t.add_constraints("t.sdc", "default", cmds).unwrap();
     let _ = t.commit("fixture");
     let nets = LitNets {
         modules: vec![ModuleNets {
@@ -630,7 +630,7 @@ fn refresh_times_the_new_netlist() {
         "u.sdc",
     )
     .unwrap();
-    t.add_constraints("u.sdc", cmds).unwrap();
+    t.add_constraints("u.sdc", "default", cmds).unwrap();
     let _ = t.commit("load");
     p.refresh(&db, f.nets.clone(), &job).unwrap();
     let s = p.slack(BModuleId::new(0), &[lit(7)], &job).unwrap();
@@ -703,7 +703,7 @@ set_output_delay 300 -clock clk [get_ports z]
 set_load 20 [get_ports y]
 ";
     let (cmds, _) = sc_io::sdc::read(text.as_bytes(), "t.sdc").unwrap();
-    t.add_constraints("t.sdc", cmds).unwrap();
+    t.add_constraints("t.sdc", "default", cmds).unwrap();
     let _ = t.commit("fixture");
     let nets = LitNets {
         modules: vec![

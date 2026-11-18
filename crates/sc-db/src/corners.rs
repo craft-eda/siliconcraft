@@ -102,7 +102,7 @@ pub fn match_cells(
         let shown = missing.len().min(MISSING_SHOWN);
         let mut names = missing[..shown].join(", ");
         if missing.len() > shown {
-            names.push_str(&format!(" and {} more", missing.len() - shown));
+            names = format!("{names} and {} more", missing.len() - shown);
         }
         diags.push(Diagnostic::new(
             DB0210,

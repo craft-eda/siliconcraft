@@ -1141,8 +1141,12 @@ fn a_buffered_toggle_divider_syncs_like_a_fresh_timer() {
         ..knobs()
     };
     let mut cons = db.begin();
-    cons.add_constraints("t.sdc", crate::timer::tests::parse(TOGGLE_SDC).cmds)
-        .unwrap();
+    cons.add_constraints(
+        "t.sdc",
+        "default",
+        crate::timer::tests::parse(TOGGLE_SDC).cmds,
+    )
+    .unwrap();
     let _ = cons.commit("sdc");
     let (mut t, _) = Timer::from_db_committed(
         &db,
@@ -2016,7 +2020,7 @@ fn ringed_pad() -> sc_db::Db {
         t.connect(q, Some(net)).unwrap();
     }
     t.add_constraints(
-        "t.sdc",
+        "t.sdc", "default",
         crate::timer::tests::parse(
             "set_units -time ps -capacitance fF\ncreate_clock -name v -period 1000\n\
              set_input_delay 10 -clock v [get_ports d]\nset_output_delay 20 -clock v [get_ports io]\n",
@@ -2036,7 +2040,7 @@ fn a_through_inout_hierarchy_pin_covers_the_path_into_the_port_of_a_split_pad() 
         let mut db = ringed_pad();
         if !through.is_empty() {
             let mut t = db.begin();
-            t.add_constraints("x.sdc", crate::timer::tests::parse(through).cmds)
+            t.add_constraints("x.sdc", "default", crate::timer::tests::parse(through).cmds)
                 .unwrap();
             let _ = t.commit("through");
         }
@@ -2110,6 +2114,7 @@ fn pad_db() -> sc_db::Db {
     }
     cons.add_constraints(
         "t.sdc",
+        "default",
         crate::timer::tests::parse(&format!("{HEAD}{PAD_SDC}")).cmds,
     )
     .unwrap();

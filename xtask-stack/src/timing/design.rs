@@ -260,7 +260,7 @@ pub fn synthetic(libs: &LibSet, cells: usize, seed: u64) -> Result<Db> {
          set_load 10 [get_ports out*]\n",
         PERIOD_PS / 2
     );
-    t.add_constraints("bench.sdc", read_sdc(&sdc, "bench.sdc")?)
+    t.add_constraints("bench.sdc", "default", read_sdc(&sdc, "bench.sdc")?)
         .map_err(e)?;
     let _ = t.commit("netlist");
     Ok(db)

@@ -477,7 +477,7 @@ fn timed_ctx(reg: &Registry, period_ps: u32) -> Ctx {
     );
     let (cmds, _) = sc_io::sdc::read(sdc.as_bytes(), "t.sdc").unwrap();
     let mut t = c.db.begin();
-    t.add_constraints("t.sdc", cmds).unwrap();
+    t.add_constraints("t.sdc", "default", cmds).unwrap();
     let _ = t.commit("sdc");
     c
 }
@@ -882,7 +882,7 @@ fn uniquified_ctx(reg: &Registry) -> Ctx {
     let sdc = "set_units -time ps -capacitance fF\ncreate_clock -name clk -period 10 [get_ports clk]\nset_input_delay 0 -clock clk [get_ports a*]\nset_input_delay 300 -clock clk [get_ports b*]\nset_output_delay 0 -clock clk [get_ports y*]\n";
     let (cmds, _) = sc_io::sdc::read(sdc.as_bytes(), "t.sdc").unwrap();
     let mut t = c.db.begin();
-    t.add_constraints("t.sdc", cmds).unwrap();
+    t.add_constraints("t.sdc", "default", cmds).unwrap();
     let _ = t.commit("sdc");
     call(reg, &mut c).unwrap();
     let mut t = c.db.begin();
@@ -1119,7 +1119,7 @@ fn leaves_without_an_arrival_give_a_note() {
     let sdc = "set_units -time ps -capacitance fF\ncreate_clock -name clk -period 10 [get_ports clk]\nset_output_delay 0 -clock clk [get_ports y]\n";
     let (cmds, _) = sc_io::sdc::read(sdc.as_bytes(), "t.sdc").unwrap();
     let mut t = c.db.begin();
-    t.add_constraints("t.sdc", cmds).unwrap();
+    t.add_constraints("t.sdc", "default", cmds).unwrap();
     let _ = t.commit("sdc");
     call(&reg, &mut c).unwrap();
     let _ = emitted(&mut c);
@@ -1531,7 +1531,7 @@ fn a_region_with_a_node_below_its_fanin_in_id_order_is_covered_and_spliced() {
     let sdc = "set_units -time ps -capacitance fF\ncreate_clock -name clk -period 10 [get_ports clk]\nset_input_delay 0 -clock clk [get_ports a*]\nset_output_delay 0 -clock clk [get_ports y]\n";
     let (cmds, _) = sc_io::sdc::read(sdc.as_bytes(), "t.sdc").unwrap();
     let mut t = c.db.begin();
-    t.add_constraints("t.sdc", cmds).unwrap();
+    t.add_constraints("t.sdc", "default", cmds).unwrap();
     let _ = t.commit("sdc");
     call(&reg, &mut c).unwrap();
     knob(&mut c, "map.scope_halo", KnobValue::Int(0));

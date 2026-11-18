@@ -324,18 +324,18 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
             Point { x: SIDE, y },
         ));
     }
-    t.add_constraints("t.sdc", common::sdc(SDC, "t.sdc"))
+    t.add_constraints("t.sdc", "default", common::sdc(SDC, "t.sdc"))
         .unwrap();
     if latches {
-        t.add_constraints("l.sdc", common::sdc(LATCH_SDC, "l.sdc"))
+        t.add_constraints("l.sdc", "default", common::sdc(LATCH_SDC, "l.sdc"))
             .unwrap();
     }
     if clocks {
-        t.add_constraints("c.sdc", common::sdc(CLOCKS_SDC, "c.sdc"))
+        t.add_constraints("c.sdc", "default", common::sdc(CLOCKS_SDC, "c.sdc"))
             .unwrap();
     }
     if matches!(extra, Extra::Exceptions | Extra::All | Extra::Mixed) {
-        t.add_constraints("x.sdc", common::sdc(EXC_SDC, "x.sdc"))
+        t.add_constraints("x.sdc", "default", common::sdc(EXC_SDC, "x.sdc"))
             .unwrap();
     }
     let _ = t.commit("netlist");
@@ -442,7 +442,7 @@ fn apply(d: &mut Design, e: Edit) {
                 50 + e.b % 200,
                 e.a % u64::try_from(INPUTS).unwrap()
             );
-            t.add_constraints("e.sdc", common::sdc(&sdc, "e.sdc"))
+            t.add_constraints("e.sdc", "default", common::sdc(&sdc, "e.sdc"))
                 .unwrap();
         }
     }
@@ -1014,7 +1014,7 @@ fn tighten(d: &mut Design, delay: u32) {
         "set_units -time ps -capacitance fF\nset_output_delay {delay} -clock clk [get_ports out*]\n"
     );
     let mut t = d.db.begin();
-    t.add_constraints("tight.sdc", common::sdc(&sdc, "tight.sdc"))
+    t.add_constraints("tight.sdc", "default", common::sdc(&sdc, "tight.sdc"))
         .unwrap();
     let _ = t.commit("tighten");
 }
@@ -1146,13 +1146,13 @@ fn copies(n: usize) -> (Db, Vec<InstId>) {
             }
         }
     }
-    t.add_constraints("t.sdc", common::sdc(SDC, "t.sdc"))
+    t.add_constraints("t.sdc", "default", common::sdc(SDC, "t.sdc"))
         .unwrap();
     let _ = t.commit("copies");
     let sdc =
         "set_units -time ps -capacitance fF\nset_output_delay 1990 -clock clk [get_ports out*]\n";
     let mut t = db.begin();
-    t.add_constraints("tight.sdc", common::sdc(sdc, "tight.sdc"))
+    t.add_constraints("tight.sdc", "default", common::sdc(sdc, "tight.sdc"))
         .unwrap();
     let _ = t.commit("tight");
     (db, bufs)
@@ -1343,7 +1343,7 @@ fn constraint_change_rebuilds_resolution() {
     let mut x = d.db.begin();
     let sdc = "set_units -time ps -capacitance fF\n\
                set_input_delay 400 -clock clk [get_ports in7]\n";
-    x.add_constraints("e.sdc", common::sdc(sdc, "e.sdc"))
+    x.add_constraints("e.sdc", "default", common::sdc(sdc, "e.sdc"))
         .unwrap();
     let _ = x.commit("delay");
     t.sync_db(&d.db, &Job::new(None)).unwrap();
@@ -2664,10 +2664,10 @@ fn hier_design(seed: u64, child_first: bool, case: bool) -> Db {
         let n = pool[INS + rng.below(pool.len() - INS)];
         io_port(&mut t, &format!("out{o}"), PortDir::Output, n);
     }
-    t.add_constraints("h.sdc", common::sdc(SDC, "h.sdc"))
+    t.add_constraints("h.sdc", "default", common::sdc(SDC, "h.sdc"))
         .unwrap();
     if case {
-        t.add_constraints("case.sdc", common::sdc(CASE_SDC, "case.sdc"))
+        t.add_constraints("case.sdc", "default", common::sdc(CASE_SDC, "case.sdc"))
             .unwrap();
     }
     let _ = t.commit("hierarchy");

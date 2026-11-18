@@ -140,10 +140,10 @@ fn netlist_with(cells: usize, seed: u64, sdc: &str, latches: bool) -> Snapshot {
             .unwrap();
         t.connect_port(p, Some(n)).unwrap();
     }
-    t.add_constraints("t.sdc", common::sdc(sdc, "t.sdc"))
+    t.add_constraints("t.sdc", "default", common::sdc(sdc, "t.sdc"))
         .unwrap();
     if latches {
-        t.add_constraints("l.sdc", common::sdc(LATCH_SDC, "l.sdc"))
+        t.add_constraints("l.sdc", "default", common::sdc(LATCH_SDC, "l.sdc"))
             .unwrap();
     }
     let _ = t.commit("netlist");
@@ -548,7 +548,7 @@ fn big_fanout(sinks: usize) -> Snapshot {
                set_input_transition 30 [get_ports in0]\n\
                set_output_delay 150 -clock vclk [get_ports out*]\n\
                set_load 10 [get_ports out*]\n";
-    t.add_constraints("t.sdc", common::sdc(sdc, "t.sdc"))
+    t.add_constraints("t.sdc", "default", common::sdc(sdc, "t.sdc"))
         .unwrap();
     let _ = t.commit("netlist");
     db.snapshot()

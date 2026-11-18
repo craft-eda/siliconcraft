@@ -94,7 +94,7 @@ fn cased() -> Db {
         x.place(i, Point { x: 0, y: 0 }, Orient::N, PlaceStatus::Placed)
             .unwrap();
     }
-    x.add_constraints("case.sdc", common::sdc(CASE_SDC, "case.sdc"))
+    x.add_constraints("case.sdc", "default", common::sdc(CASE_SDC, "case.sdc"))
         .unwrap();
     let _ = x.commit("constants");
     db
@@ -368,7 +368,7 @@ fn a_case_pin_on_no_net_that_gets_one_rebuilds() {
         );
         let mut x = db.begin();
         let sdc = "set_case_analysis 0 [get_pins cu0/X]\n";
-        x.add_constraints("case2.sdc", common::sdc(sdc, "case2.sdc"))
+        x.add_constraints("case2.sdc", "default", common::sdc(sdc, "case2.sdc"))
             .unwrap();
         let _ = x.commit("case on no net");
         let to = if cell == "cu0" {

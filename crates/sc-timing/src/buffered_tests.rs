@@ -430,7 +430,7 @@ fn fan(n: usize) -> Db {
     let mut db = design_db_in(two_inverters(), &insts, &ports);
     place_all(&mut db);
     let mut x = db.begin();
-    x.add_constraints("t.sdc", parse(&format!("{HEAD}{FAN_SDC}")).cmds)
+    x.add_constraints("t.sdc", "default", parse(&format!("{HEAD}{FAN_SDC}")).cmds)
         .unwrap();
     let _ = x.commit("constraints");
     db
@@ -1219,7 +1219,7 @@ fn evaluate_refuses_a_buffer_and_times_a_flipped_selection() {
             // Endpoints: the output ports of a timed path.
             let mut x = db.begin();
             x.add_constraints(
-                "o.sdc",
+                "o.sdc", "default",
                 parse("set_units -time ps -capacitance fF\nset_output_delay 10 -clock clk [get_ports o0]\n").cmds,
             )
             .unwrap();
@@ -1377,7 +1377,8 @@ fn the_model_leaves_the_latencies_of_the_clock_network_timer() {
         ("generated", generated, gen_sdc, "n_d2"),
     ] {
         let mut x = db.begin();
-        x.add_constraints("t.sdc", parse(&sdc).cmds).unwrap();
+        x.add_constraints("t.sdc", "default", parse(&sdc).cmds)
+            .unwrap();
         let _ = x.commit("sdc");
         let snap = db.snapshot();
         let (mut full, _) =

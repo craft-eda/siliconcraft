@@ -128,7 +128,7 @@ fn an_edit_on_a_member_net_that_leads_to_no_clock_pin_rebuilds() {
     let mut x = db.begin();
     let sdc = "set_units -time ps -capacitance fF\n\
                create_clock -name c2 -period 1000 [get_pins g1/Y]\n";
-    x.add_constraints("x.sdc", common::sdc(sdc, "x.sdc"))
+    x.add_constraints("x.sdc", "default", common::sdc(sdc, "x.sdc"))
         .unwrap();
     let _ = x.commit("clock on data");
     let mut t = timer(&db, &knobs(0.125, 1.0));
@@ -275,6 +275,7 @@ fn lanes(n: usize) -> Db {
     }
     x.add_constraints(
         "t.sdc",
+        "default",
         common::sdc(
             "set_units -time ps -capacitance fF\n\
              create_clock -name clk -period 2000 -waveform {0 1000} [get_ports clk]\n",
@@ -320,7 +321,7 @@ fn tag_counts_follow_the_slots_through_a_sequence_of_edits() {
     let sdc = "set_units -time ps -capacitance fF\n\
                set_false_path -through [get_pins g2/X]\n\
                set_false_path -through [get_pins g3/A]\n";
-    x.add_constraints("x.sdc", common::sdc(sdc, "x.sdc"))
+    x.add_constraints("x.sdc", "default", common::sdc(sdc, "x.sdc"))
         .unwrap();
     let _ = x.commit("exceptions");
     let mut t = timer(&db, &knobs(0.125, 1.0));
@@ -354,7 +355,7 @@ proptest! {
         let sdc = "set_units -time ps -capacitance fF\n\
                    set_false_path -through [get_pins g2/X]\n\
                    set_false_path -through [get_pins g3/A]\n";
-        x.add_constraints("x.sdc", common::sdc(sdc, "x.sdc")).unwrap();
+        x.add_constraints("x.sdc", "default", common::sdc(sdc, "x.sdc")).unwrap();
         let _ = x.commit("exceptions");
         let mut t = timer(&db, &knobs(0.125, 1.0));
         let mut live: Vec<String> = Vec::new();
@@ -426,6 +427,7 @@ fn submodule(loose: bool) -> (Db, sc_core::id::PortId, NetId, NetId) {
     }
     x.add_constraints(
         "t.sdc",
+        "default",
         common::sdc(
             "set_units -time ps -capacitance fF\n\
              create_clock -name clk -period 2000\n\
@@ -604,7 +606,7 @@ fn a_pin_that_leaves_its_net_can_make_its_cell_ideal() {
     let mut x = db.begin();
     let sdc = "set_units -time ps -capacitance fF\n\
                set_ideal_network [get_ports in0]\n";
-    x.add_constraints("x.sdc", common::sdc(sdc, "x.sdc"))
+    x.add_constraints("x.sdc", "default", common::sdc(sdc, "x.sdc"))
         .unwrap();
     let _ = x.commit("ideal");
     let mut t = timer(&db, &knobs(0.125, 1.0));
