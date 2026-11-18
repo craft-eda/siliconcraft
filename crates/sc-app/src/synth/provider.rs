@@ -36,11 +36,13 @@ use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs as _;
 use sc_bit::{BModuleId, Lit};
 use sc_core::geom::{Orient, Point};
-use sc_core::id::{DpRegionId, InstId, ModuleId, NetId, PinId, PortId};
+use sc_core::id::{DpRegionId, Epoch, InstId, ModuleId, NetId, PinId, PortId};
 use sc_core::names::NameLookup;
 use sc_db::library::PinDirection;
 use sc_db::{Db, Design, MasterRef, PlacementOverlay, PortDir, Snapshot};
 use sc_kernel::{Env, Job};
+
+use crate::timing::step_model::StepModel;
 use sc_synth::WireTrialKnobs;
 
 use crate::place::trial::trial_placement;
@@ -62,24 +64,39 @@ pub struct ProviderOpts {
     pub delay: DelayMode,
 }
 
-/// Rows `(key, value)` sorted by key, read by key range.
+/// Rows `(key, value)` sorted by key, read by key range, with an overlay: the rows of the keys
+/// a commit changed replace the built rows of those keys (the pattern of `HierIndex::apply`).
 #[derive(Debug, Default)]
 struct Index {
     rows: Vec<(u32, u32)>,
+    over: BTreeMap<u32, Vec<u32>>,
 }
 
 impl Index {
     fn new(mut rows: Vec<(u32, u32)>) -> Self {
         rows.sort_unstable();
-        Index { rows }
+        Index {
+            rows,
+            over: BTreeMap::new(),
+        }
     }
 
-    fn get(&self, key: u32) -> impl Iterator<Item = u32> + '_ {
+    fn get(&self, key: u32) -> Box<dyn Iterator<Item = u32> + '_> {
+        if let Some(r) = self.over.get(&key) {
+            return Box::new(r.iter().copied());
+        }
         let start = self.rows.partition_point(|r| r.0 < key);
-        self.rows[start..]
-            .iter()
-            .take_while(move |r| r.0 == key)
-            .map(|r| r.1)
+        Box::new(
+            self.rows[start..]
+                .iter()
+                .take_while(move |r| r.0 == key)
+                .map(|r| r.1),
+        )
+    }
+
+    /// Makes `row` (sorted, without duplicates) the row of `key`.
+    fn set(&mut self, key: u32, row: Vec<u32>) {
+        self.over.insert(key, row);
     }
 }
 
@@ -133,6 +150,133 @@ impl Tables {
             inst_pins: Index::new(inst_pins),
             region_insts: Index::new(region_insts),
         }
+    }
+
+    /// Patches the rows by what a commit changed (`dirty`, from `Db::changes_since`) in the
+    /// design `new`: the rows of the changed instances, of the nets they and the commit touched
+    /// and of the datapath regions of the changed instances are made again from the old rows and
+    /// the new design. Returns `false` and changes nothing for a change it cannot take: a bulk
+    /// edit, a library change, a change of datapath regions or of a module instance.
+    ///
+    /// Work: the changed instances and nets, the length of their old rows, and one pass over the
+    /// ports (the interface of the modules, small against the pins) when a net changed.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the four tables, each from the old rows and the new design"
+    )]
+    fn patch(&mut self, new: &Design, dirty: &sc_db::Dirty) -> bool {
+        if dirty.netlist || dirty.library || !dirty.dp_regions.is_empty() {
+            return false;
+        }
+        let old = &self.d;
+        let module = |d: &Design, i: InstId| {
+            i.raw() < d.insts.len() && matches!(*d.insts.master.get(i.raw()), MasterRef::Module(_))
+        };
+        if dirty
+            .insts
+            .iter()
+            .any(|&i| module(old, i) || module(new, i))
+        {
+            return false;
+        }
+        let live = |i: InstId| i.raw() < new.insts.len() && *new.insts.alive.get(i.raw());
+        // The rows of the changed instances.
+        let mut inst_rows: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        for &i in &dirty.insts {
+            let row: Vec<u32> = if live(i) {
+                let mut r: Vec<u32> = new.pins_of(i).iter().map(|p| p.raw()).collect();
+                r.sort_unstable();
+                r
+            } else {
+                Vec::new()
+            };
+            inst_rows.insert(i.raw(), row);
+        }
+        // The datapath regions of the changed instances, before and after.
+        let mut regions: BTreeSet<u32> = BTreeSet::new();
+        for &i in &dirty.insts {
+            if i.raw() < old.insts.len()
+                && *old.insts.alive.get(i.raw())
+                && let Some(r) = *old.insts.dp_region.get(i.raw())
+            {
+                regions.insert(r.raw());
+            }
+            if live(i)
+                && let Some(r) = *new.insts.dp_region.get(i.raw())
+            {
+                regions.insert(r.raw());
+            }
+        }
+        let mut region_rows: Vec<(u32, Vec<u32>)> = Vec::new();
+        for &r in &regions {
+            let mut row: Vec<u32> = self
+                .region_insts
+                .get(r)
+                .filter(|&i| {
+                    live(InstId::new(i)) && *new.insts.dp_region.get(i) == Some(DpRegionId::new(r))
+                })
+                .collect();
+            row.extend(dirty.insts.iter().filter_map(|&i| {
+                (live(i) && *new.insts.dp_region.get(i.raw()) == Some(DpRegionId::new(r)))
+                    .then_some(i.raw())
+            }));
+            row.sort_unstable();
+            row.dedup();
+            region_rows.push((r, row));
+        }
+        // The rows of the changed nets: the old pins still on the net, and the pins of the
+        // changed instances on it.
+        let mut net_rows: Vec<(u32, Vec<u32>)> = Vec::new();
+        let mut port_rows: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        for &n in &dirty.nets {
+            if n.raw() >= new.nets.len() {
+                net_rows.push((n.raw(), Vec::new()));
+                continue;
+            }
+            let mut row: Vec<u32> = self
+                .net_pins
+                .get(n.raw())
+                .filter(|&p| {
+                    p < new.pins.len() && *new.pins.alive.get(p) && *new.pins.net.get(p) == Some(n)
+                })
+                .collect();
+            for pins in inst_rows.values() {
+                row.extend(
+                    pins.iter()
+                        .copied()
+                        .filter(|&p| *new.pins.net.get(p) == Some(n)),
+                );
+            }
+            row.sort_unstable();
+            row.dedup();
+            net_rows.push((n.raw(), row));
+            port_rows.insert(n.raw(), Vec::new());
+        }
+        if !port_rows.is_empty() {
+            for p in 0..new.ports.len() {
+                let id = sc_core::id::PortId::new(p);
+                if new.ports.is_alive(id)
+                    && let Some(n) = new.ports.net_of(id)
+                    && let Some(r) = port_rows.get_mut(&n.raw())
+                {
+                    r.push(p);
+                }
+            }
+        }
+        self.d = new.clone();
+        for (i, row) in inst_rows {
+            self.inst_pins.set(i, row);
+        }
+        for (r, row) in region_rows {
+            self.region_insts.set(r, row);
+        }
+        for (n, row) in net_rows {
+            self.net_pins.set(n, row);
+        }
+        for (n, row) in port_rows {
+            self.net_ports.set(n, row);
+        }
+        true
     }
 
     /// The instance of leaf pin `p`, when it is a pin of a library cell.
@@ -238,6 +382,24 @@ pub struct NetlistTiming {
     noted: BTreeSet<u32>,
     /// The trial placement a placed wire model reads; `None` for a lumped model.
     trial: Option<Trial>,
+    /// The epoch the timer and the tables are at.
+    epoch: Epoch,
+    /// Builds of the tables after the first: syncs whose commit the overlay could not take.
+    table_rebuilds: u64,
+}
+
+/// The figures of the timer at its latest sync: the worst and total negative setup slack of
+/// the first scenario, in fixed point (what two states compare by) and in ps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StepFigures {
+    /// The worst slack at `sc_timing::path::TNS_SCALE`; `None` without a timed endpoint.
+    pub wns_fixed: Option<i64>,
+    /// The total negative slack at the same scale.
+    pub tns_fixed: i64,
+    /// The worst slack in ps.
+    pub wns_ps: Option<f64>,
+    /// The total negative slack in ps.
+    pub tns_ps: f64,
 }
 
 /// The trial placement of a provider with a placed wire model, and what a rebuild needs.
@@ -484,6 +646,29 @@ impl NetlistTiming {
         trial: Option<(Arc<PlacementOverlay>, f64)>,
         job: &Job,
     ) -> Result<NetlistTiming, Diagnostic> {
+        NetlistTiming::build(
+            snap, knobs, wire_knobs, buffered, opts, wire, nets, trial, None, job,
+        )
+    }
+
+    /// [`NetlistTiming::new_placed`] with the timer bound to `bind` (`Timer::from_db`), so that
+    /// [`NetlistTiming::sync`] patches it instead of building it again.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the knob sets of one timer build"
+    )]
+    fn build(
+        snap: &Snapshot,
+        knobs: &TimingKnobs,
+        wire_knobs: &WireKnobs,
+        buffered: Option<&Buffered>,
+        opts: ProviderOpts,
+        wire: Box<dyn WireModel>,
+        nets: LitNets,
+        trial: Option<(Arc<PlacementOverlay>, f64)>,
+        bind: Option<&Db>,
+        job: &Job,
+    ) -> Result<NetlistTiming, Diagnostic> {
         let placed = wire.placed();
         if placed.is_some() && trial.is_none() {
             return Err(Diagnostic::new(
@@ -515,7 +700,18 @@ impl NetlistTiming {
                 buffered,
                 job,
             )?,
-            None => Timer::new_buffered(snap, &k, wire_knobs, buffered, job)?,
+            None => match bind {
+                Some(db) => Timer::from_db_buffered(
+                    db,
+                    &sc_db::DesignPlacement::of(db.id(), snap),
+                    &mut sc_timing::Estimator::new(),
+                    &k,
+                    wire_knobs,
+                    buffered,
+                    job,
+                )?,
+                None => Timer::new_buffered(snap, &k, wire_knobs, buffered, job)?,
+            },
         };
         timer.update_full(job)?;
         notes.extend(timer.notes()?.iter().cloned());
@@ -530,6 +726,168 @@ impl NetlistTiming {
             notes,
             noted: BTreeSet::new(),
             trial,
+            epoch: snap.epoch,
+            table_rebuilds: 0,
+        })
+    }
+
+    /// The provider of `model` on `snap`: delay mode, wire and no buffered-net model from
+    /// `model`, the knobs of the timer from `env`, no literal table.
+    ///
+    /// # Errors
+    /// The errors of [`NetlistTiming::new`] and of reading the knobs.
+    pub fn for_model(
+        snap: &Snapshot,
+        model: StepModel,
+        env: &Env,
+    ) -> Result<NetlistTiming, Diagnostic> {
+        let tk = TimingKnobs::from_values(&env.knobs)?;
+        let wk = WireKnobs::from_values(&env.knobs)?;
+        NetlistTiming::new(
+            snap,
+            &tk,
+            &wk,
+            ProviderOpts {
+                delay: model.delay_mode(),
+            },
+            model.wire(),
+            LitNets::default(),
+            &env.job,
+        )
+    }
+
+    /// [`NetlistTiming::for_model`] on the latest snapshot of `db`, with the timer bound to
+    /// `db`, so that [`NetlistTiming::sync`] patches it with the commits that follow.
+    ///
+    /// # Errors
+    /// As [`NetlistTiming::for_model`].
+    pub fn for_model_in(db: &Db, model: StepModel, env: &Env) -> Result<NetlistTiming, Diagnostic> {
+        let tk = TimingKnobs::from_values(&env.knobs)?;
+        let wk = WireKnobs::from_values(&env.knobs)?;
+        NetlistTiming::build(
+            &db.snapshot(),
+            &tk,
+            &wk,
+            None,
+            ProviderOpts {
+                delay: model.delay_mode(),
+            },
+            model.wire(),
+            LitNets::default(),
+            None,
+            Some(db),
+            &env.job,
+        )
+    }
+
+    /// Brings the timer and the pin tables to the latest snapshot of `db`: `Timer::sync` (the
+    /// design's placement view; a wire model of `none` reads no position), then `Timer::update`,
+    /// never `update_full`. The tables are an overlay of the rows that the commits since the
+    /// last sync changed (read from the change log of `db`), laid over the built rows; a change
+    /// the overlay cannot take builds the tables again, counted in
+    /// [`NetlistTiming::table_rebuilds`]. A provider with a trial placement is refreshed instead.
+    /// Work: the edit.
+    ///
+    /// # Errors
+    /// The errors of the timer.
+    pub fn sync(&mut self, db: &Db, job: &Job) -> Result<(), Diagnostic> {
+        if self.trial.is_some() {
+            let nets = self.nets.clone();
+            return self.refresh(db, nets, job);
+        }
+        let snap = db.snapshot();
+        if snap.epoch == self.epoch {
+            return Ok(());
+        }
+        self.timer.sync(
+            db,
+            &sc_db::DesignPlacement::of(db.id(), &snap),
+            &mut sc_timing::Estimator::new(),
+            job,
+        )?;
+        self.timer.update(job)?;
+        let patched = db
+            .changes_since(self.epoch)
+            .is_some_and(|d| self.tables.patch(&snap.design, &d));
+        if !patched {
+            self.tables = Tables::new(&snap);
+            self.table_rebuilds += 1;
+        }
+        self.epoch = snap.epoch;
+        self.noted.clear();
+        self.notes = self.timer.build_notes().to_vec();
+        self.notes.extend(self.timer.notes()?.iter().cloned());
+        Ok(())
+    }
+
+    /// The builds of the pin tables after the first.
+    #[must_use]
+    pub fn table_rebuilds(&self) -> u64 {
+        self.table_rebuilds
+    }
+
+    /// The timer's rebuilds since the build, by reason; a reason with none is absent.
+    #[must_use]
+    pub fn timer_rebuilds(&self) -> BTreeMap<&'static str, u64> {
+        let s = self.timer.incr_stats();
+        [
+            ("no_log", s.rebuilds_no_log),
+            ("library", s.rebuilds_library),
+            ("constraints", s.rebuilds_constraints),
+            ("topology", s.rebuilds_topology),
+            ("constants", s.rebuilds_constants),
+            ("clock_network", s.rebuilds_clock_network),
+            ("resolution", s.rebuilds_resolution),
+        ]
+        .into_iter()
+        .filter(|(_, n)| *n > 0)
+        .collect()
+    }
+
+    /// The driver-pin slack of each net (as [`NetlistTiming::net_slack`]) of the first scenario
+    /// after one `timing_ready`; the reads run in parallel, results in net order.
+    ///
+    /// # Errors
+    /// The errors of the timer.
+    pub fn net_slack_ready(&mut self, nets: &[NetId], job: &Job) -> Result<Vec<f64>, Diagnostic> {
+        job.check()?;
+        let d = &self.tables.d;
+        // None: the timer does not know the net; Some(NONE): no driver.
+        let drivers: Vec<Option<u32>> = nets
+            .iter()
+            .map(|&n| {
+                let known = n.raw() < d.nets.len() && d.nets.is_alive(n);
+                known
+                    .then(|| self.timer.graph_net(n))
+                    .flatten()
+                    .map(|f| self.timer.graph().nets.driver[f as usize])
+            })
+            .collect();
+        let guard = self.timer.timing_ready(Scenario(0))?;
+        let tr = guard.ready();
+        Ok(sc_kernel::map_range(drivers.len(), |k| match drivers[k] {
+            None => f64::NAN,
+            Some(v) if v == NONE => f64::INFINITY,
+            Some(v) => tr
+                .slack(VertexId(v), El::Late)
+                .map_or(f64::INFINITY, |[r, f]| r.min(f)),
+        }))
+    }
+
+    /// The setup figures of the first scenario after one `timing_ready`.
+    ///
+    /// # Errors
+    /// The errors of the timer and `TIM0001` when a slack does not fit the fixed point.
+    pub fn figures(&mut self) -> Result<StepFigures, Diagnostic> {
+        let guard = self.timer.timing_ready(Scenario(0))?;
+        let tr = guard.ready();
+        let (wns_fixed, tns_fixed) = tr.wns_tns_fixed(El::Late)?;
+        let (wns_ps, tns_ps) = tr.wns_tns(El::Late);
+        Ok(StepFigures {
+            wns_fixed,
+            tns_fixed,
+            wns_ps,
+            tns_ps,
         })
     }
 
@@ -908,6 +1266,7 @@ impl TimingProvider for NetlistTiming {
                 tr.overlay = overlay;
                 tr.extended = since;
             }
+            self.epoch = snap.epoch;
             return Ok(());
         }
         // The committed placement. A provider without a trial has no wire model
@@ -926,6 +1285,7 @@ impl TimingProvider for NetlistTiming {
         self.noted.clear();
         self.notes = self.timer.build_notes().to_vec();
         self.notes.extend(self.timer.notes()?.iter().cloned());
+        self.epoch = snap.epoch;
         Ok(())
     }
 

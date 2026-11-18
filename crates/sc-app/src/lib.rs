@@ -67,6 +67,7 @@ pub use place::trial::{TrialPlacement, trial_budget, trial_placement};
 pub use synth::provider::{NetlistTiming, ProviderOpts};
 #[doc(hidden)]
 pub use synth::scoped_hook;
+pub use timing::step_model::StepModel;
 
 /// The folder of this crate, read at run time: `env!` keeps the path of the worktree whose build
 /// was cloned for a new worktree (`cargo xtask ci` checks that tests do not use it).

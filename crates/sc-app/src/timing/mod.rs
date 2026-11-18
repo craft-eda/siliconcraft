@@ -20,6 +20,7 @@ mod io_latency;
 mod query;
 mod report;
 mod scenarios;
+pub mod step_model;
 mod summary;
 
 pub(crate) use summary::{SummaryOut, summarise};

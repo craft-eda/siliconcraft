@@ -16,7 +16,7 @@ use sc_kernel::Ctx;
 use sc_libbuild::{LibInputs, SourceFile, build};
 use serde_json::{Value, json};
 
-fn registry() -> Arc<Registry> {
+pub(crate) fn registry() -> Arc<Registry> {
     let build = BuildId::from_parts("0.0.0", Some("0123456789abcdef"), false);
     Arc::new(Registry::standard(&build).unwrap())
 }
@@ -28,7 +28,7 @@ fn file(path: &Path) -> SourceFile {
     }
 }
 
-fn sky130() -> &'static LibSet {
+pub(crate) fn sky130() -> &'static LibSet {
     static S: OnceLock<LibSet> = OnceLock::new();
     S.get_or_init(|| {
         let dir = sc_testdata::sky130_hd();
@@ -54,7 +54,7 @@ fn sky130() -> &'static LibSet {
 }
 
 /// `q <= (a & b)` on `clk`, and `o = a ^ b`.
-fn design() -> BitIr {
+pub(crate) fn design() -> BitIr {
     let mut ir = BitIr::new();
     let m = ir.add_module("top");
     let clk = ir.add_input(m, "clk", 0).unwrap();
@@ -122,7 +122,7 @@ fn design_with_chain() -> BitIr {
     enable_and_chain(true)
 }
 
-fn ctx(reg: &Registry, libs: bool, bit: Option<BitIr>) -> Ctx {
+pub(crate) fn ctx(reg: &Registry, libs: bool, bit: Option<BitIr>) -> Ctx {
     let mut c = Ctx::new(Db::new());
     let mut knobs = KnobValues::new();
     for k in reg.knobs() {
@@ -140,7 +140,7 @@ fn ctx(reg: &Registry, libs: bool, bit: Option<BitIr>) -> Ctx {
     c
 }
 
-fn call(reg: &Registry, ctx: &mut Ctx) -> Result<Value, Diagnostic> {
+pub(crate) fn call(reg: &Registry, ctx: &mut Ctx) -> Result<Value, Diagnostic> {
     reg.command("synth.map").unwrap().run_json(ctx, json!({}))
 }
 
@@ -442,7 +442,7 @@ fn without_the_self_check_several_roots_warn_and_leave_the_top_unset() {
 }
 
 /// Eight inputs combined by AND and XOR in a chain into a flop and an output `y`.
-fn chain_design() -> BitIr {
+pub(crate) fn chain_design() -> BitIr {
     let mut ir = BitIr::new();
     let m = ir.add_module("top");
     let clk = ir.add_input(m, "clk", 0).unwrap();
@@ -470,7 +470,7 @@ fn chain_design() -> BitIr {
 
 /// A context with the chain design and a clock of `period_ps` on `clk`, inputs at 0 and `y`
 /// due at the period.
-fn timed_ctx(reg: &Registry, period_ps: u32) -> Ctx {
+pub(crate) fn timed_ctx(reg: &Registry, period_ps: u32) -> Ctx {
     let mut c = ctx(reg, true, Some(chain_design()));
     let sdc = format!(
         "set_units -time ps -capacitance fF\ncreate_clock -name clk -period {period_ps} [get_ports clk]\nset_input_delay 0 -clock clk [get_ports a*]\nset_output_delay 0 -clock clk [get_ports y]\n"
@@ -515,11 +515,11 @@ fn a_wire_of_the_area_cover_is_in_the_literal_table_on_its_drivers_net() {
     assert_eq!(e.net(o), e.net(x));
 }
 
-fn knob(c: &mut Ctx, k: &str, v: KnobValue) {
+pub(crate) fn knob(c: &mut Ctx, k: &str, v: KnobValue) {
     c.env.knobs.insert(k.into(), v);
 }
 
-fn emitted(c: &mut Ctx) -> Vec<Diagnostic> {
+pub(crate) fn emitted(c: &mut Ctx) -> Vec<Diagnostic> {
     c.env
         .events
         .take_sorted()
@@ -530,7 +530,7 @@ fn emitted(c: &mut Ctx) -> Vec<Diagnostic> {
 }
 
 /// The live instances of the design: ID, name and master.
-fn insts(c: &Ctx) -> Vec<(u32, String, String)> {
+pub(crate) fn insts(c: &Ctx) -> Vec<(u32, String, String)> {
     let snap = c.db.snapshot();
     let d = &snap.design;
     (0..d.insts.len())
@@ -546,7 +546,7 @@ fn insts(c: &Ctx) -> Vec<(u32, String, String)> {
 }
 
 /// The gates of the netlist as a region may take them: (0, instance), ascending.
-fn gates(c: &Ctx) -> Vec<(u32, u32)> {
+pub(crate) fn gates(c: &Ctx) -> Vec<(u32, u32)> {
     sc_synth::net_region::design_gates(&c.db.snapshot().design, &std::collections::BTreeSet::new())
         .unwrap()
         .into_iter()
@@ -556,7 +556,12 @@ fn gates(c: &Ctx) -> Vec<(u32, u32)> {
 
 /// `synth.map` with `map.scope` and `map.critical` set; `percent_cells:<p>` sets
 /// `map.critical_percent` too.
-fn scoped(c: &mut Ctx, reg: &Registry, scope: &str, critical: &str) -> Result<Value, Diagnostic> {
+pub(crate) fn scoped(
+    c: &mut Ctx,
+    reg: &Registry,
+    scope: &str,
+    critical: &str,
+) -> Result<Value, Diagnostic> {
     knob(c, "map.scope", KnobValue::Str(scope.into()));
     let mode = match critical.split_once(':') {
         Some((m, p)) => {

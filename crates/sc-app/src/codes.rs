@@ -294,6 +294,8 @@ pub const SPEF_KEPT: Code = Code::note("APP1436");
 pub const SPEF_WRITE_UNUSABLE: Code = Code::note("APP1437");
 /// A second net of a SPEF file reaches a net of the design that an earlier net of the file has.
 pub const SPEF_NET_TWICE: Code = Code::warning("APP1438");
+/// A step is given a knob that its timing model fixes.
+pub const STEP_MODEL_FIXES: Code = Code::note("APP1439");
 
 /// A flow script has an extension whose front end this build does not have.
 pub const SCRIPT_FRONT_END_MISSING: Code = Code::error("APP1301");
@@ -1116,6 +1118,11 @@ pub const CODES: &[CodeInfo] = &[
         code: STEP_ONE_CORNER,
         summary: "a step uses one corner of a design that has more",
         explanation: "The design has more than one corner, and the step works on the first one only: it reads its timing from the first corner. The message names the step and the corner. The result is right for that corner and is not checked against the others. Run `timing.slack` or `timing.summary` for the others. Severity: note.",
+    },
+    CodeInfo {
+        code: STEP_MODEL_FIXES,
+        summary: "a step is given a knob that its timing model fixes",
+        explanation: "The step times with a named model (`m1` for the remap of the critical region), and the model fixes some knobs: `map.gain` at `timing.gain_target`, `map.fanout_term` at true and `timing.buffered` at off. The knob was given another value for the step; the model's value is used and the given value is not. The message names the model, the knob, the value it is fixed at and the given value. Leave the knob out, or set it to the value of the model. Severity: note.",
     },
     CodeInfo {
         code: SERVED_NO_FILE,

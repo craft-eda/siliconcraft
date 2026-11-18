@@ -41,6 +41,7 @@ use sc_synth::{
 use sc_timing::{TimingKnobs, WireKnobs};
 
 use super::{NetlistTiming, ProviderOpts};
+use crate::timing::step_model::StepModel;
 
 fn pin(name: &str, dir: PinDirection, function: Option<Function>) -> MasterPin {
     MasterPin {
@@ -899,4 +900,90 @@ fn a_buffer_tree_on_a_source_keeps_the_source_an_input_and_its_net_internal() {
     let slack = p.slack(m, &[lit(6), lit(6)], &job).unwrap();
     assert_eq!(slack.len(), 2);
     assert!(slack[0].is_finite() && slack[1].is_finite(), "{slack:?}");
+}
+
+/// `u0 = INV(a)` drives `n` inverters `s<k>`; `s0` drives `y`, the others drive a net no cell
+/// reads. Every input pin has 1 fF, so the gain of `u0` is `n`.
+fn fanout_fixture(n: usize) -> (Db, InstId, Vec<InstId>) {
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.set_libs(libs()).unwrap();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    let net = |t: &mut Txn<'_>, name: &str, dir: Option<PortDir>| {
+        let x = t.add_net(name, top).unwrap();
+        if let Some(d) = dir {
+            let p = t.add_port(top, name, None, d).unwrap();
+            t.connect_port(p, Some(x)).unwrap();
+        }
+        x
+    };
+    let a = net(&mut t, "a", Some(PortDir::Input));
+    let _b = net(&mut t, "b", Some(PortDir::Input));
+    let _clk = net(&mut t, "clk", Some(PortDir::Input));
+    let y = net(&mut t, "y", Some(PortDir::Output));
+    let x = net(&mut t, "x", None);
+    let u0 = leaf(&mut t, top, "u0", "INV", &[("A", a), ("Y", x)]);
+    let mut sinks = Vec::new();
+    for k in 0..n {
+        let out = if k == 0 {
+            y
+        } else {
+            net(&mut t, &format!("o{k}"), None)
+        };
+        sinks.push(leaf(
+            &mut t,
+            top,
+            &format!("s{k}"),
+            "INV",
+            &[("A", x), ("Y", out)],
+        ));
+    }
+    let (cmds, _) = sc_io::sdc::read(SDC.as_bytes(), "t.sdc").unwrap();
+    t.add_constraints("t.sdc", "default", cmds).unwrap();
+    let _ = t.commit("fixture");
+    (db, u0, sinks)
+}
+
+fn m1_ctx() -> sc_kernel::Ctx {
+    let build = crate::BuildId::from_parts("0.0.0", None, false);
+    let reg = crate::Registry::standard(&build).unwrap();
+    let mut c = sc_kernel::Ctx::new(Db::new());
+    let mut knobs = sc_api::knob::KnobValues::new();
+    for k in reg.knobs() {
+        knobs.insert(k.name.clone(), k.default.clone());
+    }
+    c.env.knobs = knobs;
+    c
+}
+
+#[test]
+fn an_m1_provider_gives_the_hand_computed_gain_arrival() {
+    let (db, _, sinks) = fanout_fixture(30);
+    let snap = db.snapshot();
+    let c = m1_ctx();
+    let mut p = NetlistTiming::for_model(&snap, StepModel::M1, &c.env).unwrap();
+    assert_eq!(p.delay(), DelayMode::Gain);
+    // By hand, from the library and the fits: the input delay of `a` is 100 ps, the driver arc
+    // is read at the gain target 4 (`10 + 2 * 4`), and the 30 fF of its net are above that
+    // gain, so the ideal tree adds `ideal_tree_stages(30, 4)` stages of the reference buffer,
+    // which has the same fit.
+    let libs = snap.design.libs.as_deref().unwrap();
+    let inv = libs.cell("INV").unwrap();
+    let fit = libs.master(inv).arcs[0]
+        .fit
+        .as_ref()
+        .unwrap()
+        .rise
+        .as_ref()
+        .unwrap()
+        .clone();
+    let stage = fit.delay_ps(4.0, 20.0);
+    assert_eq!(stage.to_bits(), 18.0_f64.to_bits());
+    let stages = sc_db::library::ideal_tree_stages(30.0 / 1.0, 4.0);
+    assert_eq!(stages, 2);
+    let want = 100.0 + stage + f64::from(stages) * stage;
+    let pin = *snap.design.pins_of(sinks[5]).first().unwrap();
+    let v = p.pin_vertex(pin.raw()).unwrap();
+    assert_eq!(p.arrival(v).unwrap().to_bits(), want.to_bits());
 }
