@@ -1604,22 +1604,6 @@ volume = "25(11)"
 pages = "2331-2340"
 url = "https://www.eecg.utoronto.ca/~brown/papers/tcad06-manohararajah.pdf"
 
-[pedram91]
-authors = ["Massoud Pedram", "Narasimha Bhat"]
-title = "Layout driven technology mapping"
-venue = "28th ACM/IEEE Design Automation Conference"
-year = 1991
-pages = "99-105"
-doi = "10.1145/127601.127635"
-
-[nair89]
-authors = ["R. Nair", "C. L. Berman", "P. S. Hauge", "E. J. Yoffa"]
-title = "Generation of Performance Constraints for Layout"
-venue = "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems"
-volume = "8"
-year = 1989
-pages = "860-874"
-
 [rudell89]
 authors = ["Richard L. Rudell"]
 title = "Logic Synthesis for VLSI Design"

@@ -23,18 +23,18 @@ Each stage ends with a gate on the [verification](/design/frontend-and-synthesis
 
 ```mermaid
 flowchart TD
-  bit["Bit IR after logic_opt"] --> m0["synth.map objective=area: first netlist"]
+  bit["Bit IR after logic_opt"] --> m0["synth.map: first netlist"]
   m0 --> prov["TimingProvider: delay mode, wire model"]
   wire["WireModel: none, wlm, table, trial"] --> prov
   prov -->|"region slack"| dp["synth.datapath"]
   dp -->|"choices, lower again"| bit
   prov -->|"slack classes"| lo["Logic moves: ReplaceCone"]
-  prov -->|"boundary times"| md["synth.map objective=delay scope=critical"]
+  prov -->|"boundary times"| md["synth.map scope=critical"]
   lo --> md
   md --> buf["opt.buffer"]
   buf --> size["opt.size"]
   size --> rs["synth.reselect: SwapRegion"]
-  rs --> ma["synth.map objective=area scope=noncritical"]
+  rs --> ma["synth.map scope=noncritical"]
   ma --> ver["Verdict: OpenSTA after OpenROAD place and route"]
   buf -.->|"refresh"| wire
 ```
@@ -57,7 +57,7 @@ No maintained Rust crate does technology mapping, fanout optimisation or gate si
 
 | Command | Kind | Requires | Provides | Invalidates |
 |---|---|---|---|---|
-| `synth.map` (`map.objective = area`) | mutation | bit, library, constraints | netlist | as today |
+| `synth.map` | mutation | bit, library, constraints | netlist | as today |
 | `synth.map` (`delay`, `area_delay`, or a `map.scope`) | mutation, cancellable | same; uses `netlist` when it holds | netlist | placed, legal, parasitics |
 | `synth.logic_opt` (slack mode) | mutation, cancellable | bit; checks `netlist` and `constraints` at start | | netlist |
 | `synth.datapath` | mutation, cancellable | word, library, constraints; reads `netlist` slack | datapath | bit |
@@ -75,15 +75,15 @@ synth.lower
 synth.remove_unread
 synth.logic_opt              (recipe A)
 io.read_sdc
-synth.map    objective=area  (first netlist; provider and wire model read it)
+synth.map                    (first netlist; provider and wire model read it)
 synth.datapath               (optional; then lower, remove_unread, logic_opt, map area again)
 synth.logic_opt              (slack mode: cone replacement moves)
-synth.map    objective=delay scope=critical
+synth.map    scope=critical
 design.uniquify              (before opt.buffer)
 opt.buffer                   (trial placement inside; wire model refreshed after it)
 opt.size
 synth.reselect               (optional: swap moves per region)
-synth.map    objective=area  scope=noncritical
+synth.map    scope=noncritical
 synth.insert_ties
 synth.check
 ```
