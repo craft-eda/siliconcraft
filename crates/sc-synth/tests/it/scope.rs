@@ -100,7 +100,9 @@ fn a_range_knob_off_its_default_overrides_the_measured_error_with_syn0461() {
     assert!(
         note.message.contains("is given as 0.5")
             && note.message.contains("0.5 times the worst slack")
-            && note.message.contains("in place of the measured timer error of 40 ps"),
+            && note
+                .message
+                .contains("in place of the measured timer error of 40 ps"),
         "{}",
         note.message
     );

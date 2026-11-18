@@ -46,9 +46,7 @@ pub use engine::{
 };
 pub use gates::take_clock_gates;
 pub use import::{NetlistChecked, check_netlist, check_netlist_units, check_netlist_with, import};
-pub use netlist::{
-    NetlistStats, demand_caps, reg_name, scalar_ports, uninstantiated, write,
-};
+pub use netlist::{NetlistStats, demand_caps, reg_name, scalar_ports, uninstantiated, write};
 pub use scope::{
     Critical, Region, RegionCover, RegionRun, Spliced, TimerError, cover_region, critical_epsilon,
     is_buffer, next_names, no_buffer, splice,
