@@ -114,11 +114,20 @@ impl Views {
     }
 
     /// The index of the corner of scenario `s`.
-    pub(crate) fn corner_of(&self, s: &ScenarioDef) -> usize {
+    ///
+    /// # Errors
+    /// `TIM0001` when the scenario names a corner the design does not have: the database
+    /// checks that a scenario names a corner, so this is an invariant.
+    pub(crate) fn corner_of(&self, s: &ScenarioDef) -> Result<usize, Diagnostic> {
         self.corners
             .iter()
             .position(|c| c.name == s.corner)
-            .unwrap_or(0)
+            .ok_or_else(|| {
+                invariant(format!(
+                    "scenario {} names the corner {}, which the design does not have",
+                    s.name, s.corner
+                ))
+            })
     }
 }
 

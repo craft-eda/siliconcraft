@@ -363,7 +363,7 @@ pub const CELL_NOT_IN_CORNER: Code = Code::error("TIM0801");
 pub const IMPLICIT_SCENARIO_MODE: Code = Code::error("TIM0802");
 /// The scenarios are in more than one mode.
 pub const SCENARIO_MODES: Code = Code::error("TIM0803");
-/// A cell has its pins or arcs in another order in a corner.
+/// A cell has other pins or arcs in a corner than in the first corner.
 pub const CORNER_LAYOUT: Code = Code::error("TIM0804");
 /// A timing option does not work with more than one corner.
 pub const CORNER_OPTION: Code = Code::error("TIM0805");
@@ -1809,8 +1809,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: CORNER_LAYOUT,
-        summary: "a cell has its pins or arcs in another order in a corner",
-        explanation: "A cell of a corner has the same pins or the same arcs as in corner 0, but in another order. The timer numbers pins and arcs by corner 0 and packs the other corners the same way, so it needs the same order. The message names the corner, the cell and whether pins or arcs differ. Severity: error.",
+        summary: "a cell has other pins or arcs in a corner than in the first corner",
+        explanation: "A cell of a corner has pins (by name) or arcs (by pin names, kind and sense) that the same cell of corner 0 does not have, or the other way round. A different order is fine: the timer numbers pins and arcs by corner 0 and packs the other corners by name in that numbering. The message names the corner, the cell and whether pins or arcs differ. Severity: error.",
     },
     CodeInfo {
         code: CORNER_OPTION,

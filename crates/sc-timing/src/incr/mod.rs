@@ -1190,6 +1190,11 @@ impl Timer {
     ) -> Result<Option<Rebuild>, Diagnostic> {
         let mut verts: BTreeSet<u32> = BTreeSet::new();
         let mut nets: BTreeSet<u32> = BTreeSet::new();
+        // A cell a corner of a scenario lacks cannot be timed there: the rebuild gives the
+        // build's error (`TIM0801`) and no scenario is timed with the tables of another corner.
+        if self.uses_missing_cell(snap, local) {
+            return Ok(Some(Rebuild::Library));
+        }
         if !self.graph.shadows.is_empty()
             && let Some(why) = self.pad_edit(snap, local)
         {
@@ -1274,6 +1279,29 @@ impl Timer {
             self.renumber_in_place(job)?;
         }
         Ok(None)
+    }
+
+    /// Whether the edit gives an instance a cell that the corner of a scenario lacks: a resize
+    /// to such a cell or an added instance of one. Work in the size of the edit.
+    fn uses_missing_cell(&self, snap: &Snapshot, local: &Local) -> bool {
+        use sc_db::MasterRef;
+        let corners: Vec<&sc_db::Corner> = self
+            .scenarios
+            .iter()
+            .filter_map(|s| snap.design.corners.iter().find(|c| c.name == s.corner))
+            .collect();
+        let lacks = |c: sc_core::id::LibCellId| {
+            corners
+                .iter()
+                .any(|k| k.map.get(c.raw() as usize).is_none_or(Option::is_none))
+        };
+        local.resized.iter().any(|&(_, _, new)| lacks(new))
+            || local.topo.as_ref().is_some_and(|t| {
+                t.added.iter().any(|&i| {
+                    matches!(*snap.design.insts.master.get(i.raw()),
+                        MasterRef::LibCell(c) if lacks(c))
+                })
+            })
     }
 
     /// Computes the loads of `nets` (ascending) again, and their wire models from `wires` (the

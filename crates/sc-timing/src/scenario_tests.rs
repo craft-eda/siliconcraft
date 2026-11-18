@@ -411,8 +411,88 @@ fn a_cell_a_corner_lacks_is_an_error() {
     new_timer(&db, &k()).unwrap();
 }
 
+/// `s` with the cell `INVB`, a copy of `INV` (the same shape: a resize between them is local).
+fn with_twin(mut s: LibSet) -> LibSet {
+    let lib = Arc::make_mut(&mut s.libs[0].library);
+    let mut twin = lib
+        .masters
+        .iter()
+        .find(|m| m.name == "INV")
+        .unwrap()
+        .clone();
+    twin.name = "INVB".into();
+    lib.masters.push(twin);
+    lib.masters.sort_by(|a, b| a.name.cmp(&b.name));
+    s
+}
+
+/// A resize in a sync to a cell that a corner of a scenario lacks is refused with `TIM0801`;
+/// without a scenario in that corner the resize is patched.
 #[test]
-fn another_order_of_pins_is_an_error() {
+fn a_sync_to_a_cell_a_corner_lacks_is_an_error() {
+    let mut db = design(with_twin(scaled("tt", 1.0)));
+    add_sdc(&mut db, "default");
+    let mut ff = with_twin(scaled("ff", 0.5));
+    Arc::make_mut(&mut ff.libs[0].library)
+        .masters
+        .retain(|m| m.name != "INVB");
+    let mut x = db.begin();
+    x.add_corner("ff", "ff", ff).unwrap();
+    let _ = x.commit("corner");
+    let resize = |db: &mut Db| {
+        let nu = db
+            .snapshot()
+            .design
+            .libs
+            .as_ref()
+            .unwrap()
+            .cell("INVB")
+            .unwrap();
+        let inst = crate::incr::edit::tests::inst(db, "u_inv");
+        let mut x = db.begin();
+        x.set_master(inst, sc_db::MasterRef::LibCell(nu)).unwrap();
+        let _ = x.commit("resize");
+    };
+    // Both corners: the cell is missing in `ff`.
+    declare(
+        &mut db,
+        vec![def("typ", "tt", true, true), def("fast", "ff", true, true)],
+    );
+    let mut t = new_timer(&db, &k()).unwrap();
+    let _ = observe(&mut t, 1);
+    resize(&mut db);
+    let e = t.sync_db(&db, &Job::new(None)).unwrap_err();
+    assert_eq!(e.code().as_str(), CELL_NOT_IN_CORNER.as_str());
+    for part in ["u_inv", "INVB", "ff"] {
+        assert!(e.message.contains(part), "{part}: {}", e.message);
+    }
+    // Only the first corner: patched, no rebuild.
+    declare(&mut db, vec![def("typ", "tt", true, true)]);
+    let mut t = new_timer(&db, &k()).unwrap();
+    let _ = observe(&mut t, 0);
+    let inv = db
+        .snapshot()
+        .design
+        .libs
+        .as_ref()
+        .unwrap()
+        .cell("INV")
+        .unwrap();
+    let inst = crate::incr::edit::tests::inst(&db, "u_inv");
+    let mut x = db.begin();
+    x.set_master(inst, sc_db::MasterRef::LibCell(inv)).unwrap();
+    let _ = x.commit("back");
+    t.sync_db(&db, &Job::new(None)).unwrap();
+    resize(&mut db);
+    let rebuilds = t.incr_stats().rebuilds;
+    t.sync_db(&db, &Job::new(None)).unwrap();
+    assert_eq!(t.incr_stats().rebuilds, rebuilds);
+}
+
+/// A corner whose cell has its pins and arcs in another order is packed by name: the scenario
+/// equals a timer of that corner alone.
+#[test]
+fn another_order_of_pins_is_packed_by_name() {
     let mut db = design(scaled("tt", 1.0));
     add_sdc(&mut db, "default");
     let mut ff = scaled("ff", 0.5);
@@ -425,12 +505,42 @@ fn another_order_of_pins_is_an_error() {
     let mut x = db.begin();
     x.add_corner("ff", "ff", ff).unwrap();
     let _ = x.commit("corner");
-    declare(&mut db, vec![def("fast", "ff", true, true)]);
-    let (c, m) = code(new_timer(&db, &k()));
-    assert_eq!(c, CORNER_LAYOUT.as_str());
+    declare(
+        &mut db,
+        vec![def("typ", "tt", true, true), def("fast", "ff", true, true)],
+    );
+    let mut t = new_timer(&db, &k()).unwrap();
+    // The same corner with the order of corner 0, alone.
+    let mut plain = design(scaled("tt", 0.5));
+    add_sdc(&mut plain, "default");
+    let mut alone = new_timer(&plain, &k()).unwrap();
+    assert_eq!(observe(&mut t, 1), observe(&mut alone, 0));
+}
+
+/// The database refuses a corner with other pins (`DB0208`); the packer still checks it.
+#[test]
+fn other_pins_in_a_corner_are_an_error() {
+    let base = scaled("tt", 1.0);
+    let mut ff = scaled("ff", 0.5);
+    let lib = Arc::make_mut(&mut ff.libs[0].library);
+    let inv = lib.masters.iter_mut().find(|m| m.name == "INV").unwrap();
+    inv.pins[0].name = "AA".into();
+    let corner = sc_db::Corner {
+        name: "ff".into(),
+        rc: "ff".into(),
+        map: (0..base.cell_count())
+            .map(|i| Some(sc_core::id::LibCellId::new(i)))
+            .collect(),
+        libs: Arc::new(ff),
+    };
+    let Err(e) = crate::delay::PackedLib::build_corner(&base, &corner, &Job::new(None)) else {
+        panic!("packed")
+    };
+    assert_eq!(e.code().as_str(), CORNER_LAYOUT.as_str());
     assert!(
-        m.contains("INV") && m.contains("pins") && m.contains("ff"),
-        "{m}"
+        e.message.contains("INV") && e.message.contains("pins") && e.message.contains("ff"),
+        "{}",
+        e.message
     );
 }
 

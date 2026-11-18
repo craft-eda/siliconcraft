@@ -557,9 +557,13 @@ impl Timer {
             .ok_or_else(|| invariant(format!("unknown delay mode `{}`", knobs.delay_calc)))?;
         // The library of the corner of scenario 0 is the one the graph is built from; the
         // other corners are packed in its numbering of cells, pins and arcs.
-        let corner0 = views.corner_of(&views.scenarios[0]);
+        let corner0 = views.corner_of(&views.scenarios[0])?;
         let used: Vec<usize> = {
-            let mut u: Vec<usize> = views.scenarios.iter().map(|s| views.corner_of(s)).collect();
+            let mut u: Vec<usize> = views
+                .scenarios
+                .iter()
+                .map(|s| views.corner_of(s))
+                .collect::<Result<_, _>>()?;
             u.sort_unstable();
             u.dedup();
             u
@@ -920,7 +924,7 @@ impl Timer {
         let mut packs: Vec<(usize, std::sync::Arc<PackedLib>)> = vec![(corner0, lib.clone())];
         let mut parked: Vec<Option<Lane>> = Vec::new();
         for s in views.scenarios.iter().skip(1) {
-            let c = views.corner_of(s);
+            let c = views.corner_of(s)?;
             let lib_k = if let Some(p) = packs.iter().find(|p| p.0 == c) {
                 p.1.clone()
             } else {

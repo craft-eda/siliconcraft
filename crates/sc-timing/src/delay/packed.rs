@@ -272,26 +272,97 @@ pub struct PackedLib {
 /// `fall_transition`, `rise_constraint`, `fall_constraint`.
 pub(super) type Six = [Option<TableRef>; 6];
 
-/// What of two masters of one cell in two corners is in another order: `pins`, `arcs`, or
-/// `None` when both are in the same order. Pins compare by name, arcs by the names of their
-/// pins, kind and sense.
-fn layout_differs(a: &Master, b: &Master) -> Option<&'static str> {
+/// The master `b` of a cell of a corner in the pin and arc order of the master `a` of the same
+/// cell in the base corner. Pins are matched by name, arcs by the names of their pins, kind and
+/// sense (equal keys in order). A master already in that order is borrowed.
+///
+/// # Errors
+/// `"pins"` or `"arcs"` when the two masters do not have the same pins or arcs.
+fn aligned<'a>(a: &Master, b: &'a Master) -> Result<std::borrow::Cow<'a, Master>, &'static str> {
     fn name(m: &Master, i: u16) -> Option<&str> {
         m.pins.get(usize::from(i)).map(|p| p.name.as_str())
     }
-    let same_pins =
-        a.pins.len() == b.pins.len() && a.pins.iter().zip(&b.pins).all(|(x, y)| x.name == y.name);
-    if !same_pins {
-        return Some("pins");
+    use std::borrow::Cow;
+    if a.pins.len() != b.pins.len() {
+        return Err("pins");
     }
-    let same_arcs = a.arcs.len() == b.arcs.len()
-        && a.arcs.iter().zip(&b.arcs).all(|(x, y)| {
-            name(a, x.from) == name(b, y.from)
-                && name(a, x.to) == name(b, y.to)
-                && x.kind == y.kind
-                && x.sense == y.sense
-        });
-    (!same_arcs).then_some("arcs")
+    // `to_b[i]`: the pin of `b` that is pin `i` of `a`.
+    let mut to_b: Vec<u16> = Vec::with_capacity(a.pins.len());
+    for p in &a.pins {
+        let j = b.pins.iter().position(|q| q.name == p.name).ok_or("pins")?;
+        to_b.push(u16::try_from(j).map_err(|_| "pins")?);
+    }
+    if a.arcs.len() != b.arcs.len() {
+        return Err("arcs");
+    }
+    let mut used = vec![false; b.arcs.len()];
+    let mut order: Vec<usize> = Vec::with_capacity(a.arcs.len());
+    for x in &a.arcs {
+        let j = b
+            .arcs
+            .iter()
+            .enumerate()
+            .position(|(j, y)| {
+                !used[j]
+                    && name(a, x.from) == name(b, y.from)
+                    && name(a, x.to) == name(b, y.to)
+                    && x.kind == y.kind
+                    && x.sense == y.sense
+            })
+            .ok_or("arcs")?;
+        used[j] = true;
+        order.push(j);
+    }
+    let same_pins = to_b.iter().enumerate().all(|(i, &j)| usize::from(j) == i);
+    let same_arcs = order.iter().enumerate().all(|(i, &j)| i == j);
+    if same_pins && same_arcs {
+        return Ok(Cow::Borrowed(b));
+    }
+    let mut m = b.clone();
+    // `to_a[j]`: the pin of `a` that is pin `j` of `b`.
+    let mut to_a = vec![0u16; b.pins.len()];
+    for (i, &j) in to_b.iter().enumerate() {
+        to_a[usize::from(j)] = u16::try_from(i).map_err(|_| "pins")?;
+    }
+    m.pins = to_b
+        .iter()
+        .map(|&j| b.pins[usize::from(j)].clone())
+        .collect();
+    let remap = |f: &mut Option<sc_db::library::Function>| {
+        use sc_db::library::{FnVar, Function};
+        let fix = |vars: &mut Vec<FnVar>| {
+            for v in vars {
+                if let FnVar::Pin(p) = v {
+                    *p = to_a[usize::from(*p)];
+                }
+            }
+        };
+        match f {
+            Some(Function::TruthTable { vars, .. }) => fix(vars),
+            Some(Function::Aig(g)) => fix(&mut g.vars),
+            None => {}
+        }
+    };
+    for p in &mut m.pins {
+        remap(&mut p.function);
+        remap(&mut p.three_state);
+    }
+    for bus in &mut m.buses {
+        for p in &mut bus.pins {
+            *p = to_a[usize::from(*p)];
+        }
+    }
+    m.arcs = a
+        .arcs
+        .iter()
+        .zip(&order)
+        .map(|(x, &j)| {
+            let mut y = b.arcs[j].clone();
+            (y.from, y.to) = (x.from, x.to);
+            y
+        })
+        .collect();
+    Ok(Cow::Owned(m))
 }
 
 /// The kinds that the timer does not time.
@@ -404,34 +475,34 @@ impl PackedLib {
         corner: &sc_db::Corner,
         job: &Job,
     ) -> Result<(PackedLib, Vec<Diagnostic>), Diagnostic> {
-        let mut cells: Vec<(&Library, &Master)> = Vec::new();
+        use std::borrow::Cow;
+        let mut owned: Vec<(&Library, Cow<'_, Master>)> = Vec::new();
         for i in 0..base.cell_count() {
             let id = LibCellId::new(i);
             let a = base.master(id);
             let Some(Some(cid)) = corner.map.get(i as usize) else {
                 let (l, _) = base.lib_of(id);
-                cells.push((&base.libs[l].library, a));
+                owned.push((&base.libs[l].library, Cow::Borrowed(a)));
                 continue;
             };
             let (l, _) = corner.libs.lib_of(*cid);
             let b = corner.libs.master(*cid);
-            if let Some(what) = layout_differs(a, b) {
-                return Err(Diagnostic::new(
+            let m = aligned(a, b).map_err(|what| {
+                Diagnostic::new(
                     CORNER_LAYOUT,
                     format!(
-                        "corner {}: cell {} has {what} in another order than in corner {}",
+                        "corner {}: cell {} has other {what} than in corner {}",
                         corner.name, a.name, base.corner
                     ),
-                ));
-            }
-            cells.push((&corner.libs.libs[l].library, b));
+                )
+            })?;
+            owned.push((&corner.libs.libs[l].library, m));
         }
-        Self::pack_cells(cells.into_iter(), Some(job), &Allocation { bounds: None }).map_err(|f| {
-            match f {
-                BuildFailure::Diagnostic(d) => d,
-                BuildFailure::Storage(_) => {
-                    Diagnostic::new(INVARIANT, "packed library capacity mismatch")
-                }
+        let cells = owned.iter().map(|(l, m)| (*l, &**m));
+        Self::pack_cells(cells, Some(job), &Allocation { bounds: None }).map_err(|f| match f {
+            BuildFailure::Diagnostic(d) => d,
+            BuildFailure::Storage(_) => {
+                Diagnostic::new(INVARIANT, "packed library capacity mismatch")
             }
         })
     }
