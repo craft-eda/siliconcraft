@@ -1384,3 +1384,12 @@ fn mapping_keeps_the_signedness_of_a_predicate() {
             .any(|n| n.op == Op::Lt { signed: true })
     );
 }
+
+#[test]
+fn an_instance_name_with_the_separator_is_eqv0353() {
+    let text = LIB.replace("\"u0\"", "\"a/b\"");
+    assert_ne!(text, LIB);
+    let d = to_model(&parse(&text), "top").unwrap_err();
+    assert_eq!(codes(&d), ["EQV0353"], "{d:#?}");
+    assert!(d[0].message.contains("`a/b`"), "{}", d[0].message);
+}

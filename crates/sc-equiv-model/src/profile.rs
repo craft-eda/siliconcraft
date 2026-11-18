@@ -29,7 +29,7 @@ use sc_api::diag::Diagnostic;
 use crate::aig::aig::Node as AigNode;
 use crate::aig::{Aig, AigBuilder, Lit};
 use crate::blast::{Encoding, XLit};
-use crate::ir::{Base, Bit4, HierPath, Model, Module, Op, SigId};
+use crate::ir::{Base, Bit4, Model, Module, Op, SigId};
 use crate::rules::Rules;
 use crate::seq::{ClockSpec, clock_nets_with};
 
@@ -327,25 +327,25 @@ pub fn profile(
     // Per node.
     let mut node_total = 0u64;
     let mut node_live = 0u64;
-    let path_index: BTreeMap<&HierPath, usize> = flat
+    let path_index: BTreeMap<&str, usize> = flat
         .path_keys
         .iter()
         .enumerate()
-        .map(|(i, p)| (p, i))
+        .map(|(i, p)| (p.as_flat(), i))
         .collect();
     let names = |path: u32| -> (Vec<String>, Vec<String>) {
-        let pn: Vec<String> = flat.path_keys[path as usize]
-            .segments()
-            .map(str::to_owned)
-            .collect();
+        let key = &flat.path_keys[path as usize];
+        let pn: Vec<String> = key.segments().map(str::to_owned).collect();
+        // The path of each prefix, shortest first, then the path itself.
+        let mut prefixes: Vec<&str> = key.scopes().map(|(prefix, _)| prefix).collect();
+        prefixes.reverse();
+        if !key.is_root() {
+            prefixes.push(key.as_flat());
+        }
         let mut mods = Vec::new();
         mods.push(m.modules[m.top.index()].name.clone());
-        let mut prefix = HierPath::root();
-        for name in &pn {
-            if let Ok(s) = crate::ir::seg(name) {
-                prefix = prefix.join(s);
-            }
-            let idx = path_index.get(&prefix).copied();
+        for prefix in prefixes {
+            let idx = path_index.get(prefix).copied();
             mods.push(idx.map_or_else(String::new, |i| {
                 m.modules[flat.path_mod[i].index()].name.clone()
             }));

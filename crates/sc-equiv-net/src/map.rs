@@ -779,8 +779,11 @@ impl<'a> Cx<'_, 'a, '_> {
     fn inst_path(&mut self, text: &str) -> Option<sc_equiv_model::ir::HierPath> {
         match sc_equiv_model::ir::net_inst_name(text) {
             Ok(p) => Some(p),
-            Err(d) => {
-                self.err(sc_equiv_model::codes::EQV0354, &d.message);
+            Err(mut d) => {
+                if !self.quiet {
+                    d.message = format!("module `{}`: {}", self.mname, d.message);
+                    self.errs.0.push(d);
+                }
                 None
             }
         }

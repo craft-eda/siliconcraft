@@ -2592,10 +2592,10 @@ fn report_side_conditions(st: &mut State, gold: &Model, m: &Miter, covered: bool
             continue;
         };
         let mut base = c.refusal.clone();
-        let place = if sc.instance.is_empty() {
+        let place = if sc.path.is_root() {
             "the top module".to_owned()
         } else {
-            format!("instance `{}`", sc.instance.trim_end_matches('/'))
+            format!("instance `{}`", sc.path.as_flat())
         };
         if let Some(hit) = st.side_hits.get(k).and_then(Clone::clone) {
             base.message = format!(
@@ -3083,6 +3083,7 @@ mod tests {
             bad,
             side_condition: 0,
             instance: String::new(),
+            path: sc_equiv_model::ir::HierPath::root(),
             label: label.to_owned(),
         }
     }

@@ -163,6 +163,8 @@ pub struct SideConditionBad {
     pub side_condition: usize,
     /// The instance: the names along its path, each followed by `/`; empty for the top module.
     pub instance: String,
+    /// The path of the instance as a key; the top module is the root.
+    pub path: HierPath,
     /// The label of the bad, `side:<instance path><signal>`.
     pub label: String,
 }
@@ -338,11 +340,11 @@ struct PinData {
     inst: String,
 }
 
-/// An instance as a sequence of names, the pin and the direction.
+/// The instance path, the pin and the direction.
 type PinKey = (HierPath, String, Dir);
 
-/// The pins of one side by (instance, pin, direction). The instance is the structured key of the
-/// flattened path, so a `/` inside a name cannot make two instances one. A key that is met a
+/// The pins of one side by (instance, pin, direction). The instance is the `HierPath` key of the
+/// flattened path, so no raw text can make two instances one. A key that is met a
 /// second time is `EQV0328`: either one pin bound twice in one instance, or two instances (two
 /// ordinals) under one key.
 fn pin_map(
@@ -382,7 +384,7 @@ fn pin_map(
     m
 }
 
-/// The cell and the name for messages of each instance of one side, by structured key.
+/// The cell and the name for messages of each instance of one side, by `HierPath` key.
 fn instances(m: &BTreeMap<PinKey, PinData>) -> BTreeMap<&HierPath, (&Arc<str>, &str)> {
     m.iter()
         .map(|(k, d)| (&k.0, (&d.cell, d.inst.as_str())))
@@ -991,6 +993,7 @@ impl Props {
                 bad: usize::MAX,
                 side_condition: xs.side_condition,
                 instance: xs.instance.clone(),
+                path: xs.path.clone(),
                 label: label.clone(),
             });
             self.model_bads.push((label, any));

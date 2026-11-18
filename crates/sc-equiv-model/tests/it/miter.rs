@@ -1118,7 +1118,68 @@ fn a_module_instance_named_with_a_path_pairs_with_nested_gold_instances() {
     crossed.0.insts.push(inst("u2/u1", 1));
     let crossed = model(vec![crossed.0, leaf()]);
     let d = refused(build(&gold, &crossed, &nospec(), &Rules::exact()));
-    assert!(!d.is_empty(), "{d:?}");
+    assert!(
+        d.iter().all(|x| x.0 == "EQV0325"),
+        "only unpaired instances: {d:?}"
+    );
+    assert!(
+        d.iter().any(|x| x.1.contains("`u1/u2/c` is in gold")),
+        "{d:?}"
+    );
+    assert!(
+        d.iter().any(|x| x.1.contains("`u2/u1/c` is in impl")),
+        "{d:?}"
+    );
+}
+
+/// A top with two cells `r/<first>` and `r/<second>` of one library cell; the first reads the
+/// constant 0, the second the constant 1.
+fn two_cells(first: &str, second: &str) -> Model {
+    let mut b = B::new("top");
+    for (k, (name, v)) in [(first, 0), (second, 1)].into_iter().enumerate() {
+        let ci = b.konst(Bits4::from_u64(1, v));
+        let co = b.sig(1);
+        b.output(&format!("o{k}"), co);
+        b.0.insts.push(Inst {
+            name: net_inst_name(&format!("r/{name}")).unwrap(),
+            target: InstTarget::Cell(CellTarget::new("BUF")),
+            conns: vec![
+                Conn {
+                    port: "I".to_owned(),
+                    dir: Dir::In,
+                    sig: ci,
+                },
+                Conn {
+                    port: "Z".to_owned(),
+                    dir: Dir::Out,
+                    sig: co,
+                },
+            ],
+        });
+    }
+    model(vec![b.0])
+}
+
+#[test]
+fn crossed_cell_names_fire_the_cell_input_bads_of_both_instances() {
+    let gold = two_cells("u0", "u1");
+    // The same cells with their names crossed: `r/u0` reads 1 and `r/u1` reads 0.
+    let crossed = two_cells("u1", "u0");
+    let m = mk(&gold, &crossed, &nospec());
+    let names = bad_names(&m.model);
+    let at = |n: &str| {
+        names
+            .iter()
+            .position(|x| *x == n)
+            .unwrap_or_else(|| panic!("{n} {names:?}"))
+    };
+    let (b0, b1) = (at("inst:r/u0.I"), at("inst:r/u1.I"));
+    let fired = &bads_at(&m.model, &[&[]])[0];
+    assert!(fired[b0] && fired[b1], "{names:?} {fired:?}");
+    // The same names never fire.
+    let same = mk(&gold, &gold, &nospec());
+    let fired = &bads_at(&same.model, &[&[]])[0];
+    assert!(fired.iter().all(|f| !f), "{fired:?}");
 }
 
 // ---- side conditions of gold lowered to bads ----

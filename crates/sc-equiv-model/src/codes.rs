@@ -129,9 +129,9 @@ pub const EQV0350: Code = Code::error("EQV0350");
 pub const EQV0351: Code = Code::error("EQV0351");
 /// A flat wire of a design has more than one driver.
 pub const EQV0352: Code = Code::error("EQV0352");
-/// An instance name of a gold design contains the hierarchy separator `/`.
+/// An instance name of an RTL or Word IR design contains the hierarchy separator `/`.
 pub const EQV0353: Code = Code::error("EQV0353");
-/// An instance name of a netlist is not a path of names.
+/// An instance name is empty or has an empty part.
 pub const EQV0354: Code = Code::error("EQV0354");
 
 /// The codes of this crate.
@@ -644,13 +644,13 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: EQV0353,
-        summary: "instance name of a gold design contains the separator",
-        explanation: "The name of an instance of a gold design (RTL or Word IR) contains `/`. A netlist reads `/` as the separator of an instance path, so the name `a/b` of an instance would pair with the instance `b` inside the instance `a` of the other design. The design is refused instead of paired by accident. The message names the instance. Rename the instance. Severity: error.",
+        summary: "instance name of an RTL or Word IR design contains the separator",
+        explanation: "The name of an instance of an RTL or Word IR design contains `/`. A netlist reads `/` as the separator of an instance path, so the name `a/b` of an instance would pair with the instance `b` inside the instance `a` of the other design. The design is refused instead of paired by accident. The message names the instance. Rename the instance. Severity: error.",
     },
     CodeInfo {
         code: EQV0354,
-        summary: "instance name of a netlist is not a path of names",
-        explanation: "The name of an instance of a netlist is empty or has an empty part (`/a`, `a//b`, `a/`). The name is read as a path of instance names separated by `/`, and an empty part names nothing. The message names the instance. Severity: error.",
+        summary: "instance name has an empty part",
+        explanation: "The name of an instance is empty, or the name of an instance of a netlist has an empty part (`/a`, `a//b`, `a/`). A netlist name is read as a path of instance names separated by `/`, and an empty part names nothing. The message names the instance. Severity: error.",
     },
     CodeInfo {
         code: EQV0349,

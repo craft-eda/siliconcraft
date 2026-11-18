@@ -83,8 +83,9 @@ type Key = (u32, String, u32);
 
 struct Flat<'m> {
     m: &'m Model,
-    /// The occurrences: the parent and the instance name; the top is occurrence 0.
-    parent: Vec<Option<(u32, HierPath)>>,
+    /// The path of each occurrence from the top, built once when the occurrence is made; the
+    /// top is occurrence 0.
+    occ: Vec<HierPath>,
     children: HashMap<(u32, u32), u32>,
     nodes: HashMap<Key, usize>,
     uf: Vec<usize>,
@@ -113,24 +114,18 @@ impl Flat<'_> {
         i
     }
 
-    /// The names of the instances of occurrence `p`, outermost first.
-    fn path(&self, mut p: u32) -> HierPath {
-        let mut v = Vec::new();
-        while let Some((up, name)) = &self.parent[p as usize] {
-            v.push(name);
-            p = *up;
-        }
-        v.iter()
-            .rev()
-            .fold(HierPath::root(), |acc, name| acc.concat(name))
+    /// The path of occurrence `p` from the top.
+    fn path(&self, p: u32) -> &HierPath {
+        &self.occ[p as usize]
     }
 
     fn child(&mut self, p: u32, inst: u32, name: &HierPath) -> u32 {
         if let Some(&c) = self.children.get(&(p, inst)) {
             return c;
         }
-        let c = u32::try_from(self.parent.len()).unwrap_or(u32::MAX);
-        self.parent.push(Some((p, name.clone())));
+        let c = u32::try_from(self.occ.len()).unwrap_or(u32::MAX);
+        let path = self.occ[p as usize].concat(name);
+        self.occ.push(path);
         self.children.insert((p, inst), c);
         c
     }
@@ -208,7 +203,7 @@ fn live_modules(m: &Model) -> Vec<bool> {
 pub fn flat_wires(m: &Model) -> Result<Vec<Vec<Leaf>>, Diagnostic> {
     let mut f = Flat {
         m,
-        parent: vec![None],
+        occ: vec![HierPath::root()],
         children: HashMap::new(),
         nodes: HashMap::new(),
         uf: Vec::new(),

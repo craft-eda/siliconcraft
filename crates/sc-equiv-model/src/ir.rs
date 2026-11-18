@@ -13,7 +13,7 @@ use std::fmt;
 use std::sync::Arc;
 
 pub use crate::name::{DeclName, NameError, NamePiece, RegName, Selector};
-pub use sc_core::hier_name::{Form, HierPath, seg};
+pub use sc_core::hier_name::{Form, HierPath, SegError, seg};
 
 /// A module of a model, by position in [`Model::modules`].
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -810,16 +810,20 @@ impl Module {
     }
 }
 
-/// The name of an instance of a gold design: one name, never a path.
+/// The name of an instance of an RTL or Word IR design: one name, never a path.
 ///
 /// # Errors
-/// `EQV0353` when `text` contains `/` (or is empty).
+/// `EQV0353` when `text` contains `/`; `EQV0354` when it is empty.
 pub fn gold_inst_name(text: &str) -> Result<HierPath, sc_api::diag::Diagnostic> {
     match seg(text) {
         Ok(s) => Ok(HierPath::root().join(s)),
-        Err(e) => Err(sc_api::diag::Diagnostic::new(
+        Err(SegError::Empty) => Err(sc_api::diag::Diagnostic::new(
+            crate::codes::EQV0354,
+            "an instance name is empty".to_owned(),
+        )),
+        Err(e @ SegError::Separator { .. }) => Err(sc_api::diag::Diagnostic::new(
             crate::codes::EQV0353,
-            format!("instance name `{text}` of the gold design is refused: {e}"),
+            format!("the instance name `{text}` of the design is refused: {e}"),
         )),
     }
 }
@@ -831,13 +835,9 @@ pub fn gold_inst_name(text: &str) -> Result<HierPath, sc_api::diag::Diagnostic> 
 pub fn net_inst_name(text: &str) -> Result<HierPath, sc_api::diag::Diagnostic> {
     match HierPath::parse(Form::Flat, text) {
         Ok(p) if !p.is_root() => Ok(p),
-        Ok(_) => Err(sc_api::diag::Diagnostic::new(
+        _ => Err(sc_api::diag::Diagnostic::new(
             crate::codes::EQV0354,
-            format!("instance name `{text}` of the netlist is empty"),
-        )),
-        Err(e) => Err(sc_api::diag::Diagnostic::new(
-            crate::codes::EQV0354,
-            format!("instance name `{text}` of the netlist is not a path of names: {e}"),
+            format!("the instance name `{text}` has an empty part"),
         )),
     }
 }

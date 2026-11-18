@@ -1337,7 +1337,7 @@ pub fn bit_name(base: &str, width: u32, i: u32) -> String {
 pub struct CellPin {
     /// The instance: its path with a `/` after each name, then the instance name.
     pub inst: String,
-    /// The instance as a sequence of names, see [`CellPinInfo::key`].
+    /// The instance path, see [`CellPinInfo::key`].
     pub key: HierPath,
     /// The pin, by the text of its name.
     pub port: String,
@@ -1405,8 +1405,8 @@ pub struct SideSignalBits {
 pub struct CellPinInfo {
     /// The instance for messages: its path with a `/` after each name, then the instance name.
     pub inst: String,
-    /// The instance as a sequence of names (the names of the instances along the path, then the
-    /// instance name): the key of the pairing, which no character of a name can confuse.
+    /// The instance path (the path of the enclosing instances, then the instance name): the key
+    /// of the pairing, which no character of a name can confuse.
     pub key: HierPath,
     /// The ordinal of the instance in the flattened design.
     pub ordinal: u32,
@@ -1585,11 +1585,12 @@ fn encode(
     // The outputs of library cell instances are free values.
     for (path, inst, port, sig) in &flat.cell_out {
         let w = flat.width(*sig);
+        let inst_key = flat.inst_key(*path, inst);
+        let full = format!("{}{}", flat.paths[*path as usize], inst.as_flat());
         let bits = (0..w)
             .map(|i| {
-                let full = format!("{}{}", flat.paths[*path as usize], inst.as_flat());
                 let n = bit_name(&format!("{full}.{port}"), w, i);
-                let key = (flat.inst_key(*path, inst), port.as_str(), i);
+                let key = (inst_key.clone(), port.as_str(), i);
                 XLit::defined(take_cell(&mut shared, aig, key, n))
             })
             .collect();

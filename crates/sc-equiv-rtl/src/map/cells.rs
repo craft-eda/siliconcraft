@@ -49,7 +49,7 @@ type R<T> = Result<T, Vec<Diagnostic>>;
 
 /// The slang kinds this module maps, as `Supported` rows (context: the enum, name: the value).
 pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
-    Supported("SymbolKind", "an instance of a library cell: a module no source defines, with the pin directions of the Liberty library, 23.3"; "UninstantiatedDef");
+    Supported("SymbolKind", "an instance of a library cell: a module no source defines, with the pin directions of the Liberty library, 23.3; a name with `/` is refused with EQV0353"; "UninstantiatedDef");
 };
 
 fn one(d: Diagnostic) -> Vec<Diagnostic> {

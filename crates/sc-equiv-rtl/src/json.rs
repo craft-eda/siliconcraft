@@ -41,7 +41,7 @@ use crate::codes::{EQV0102, EQV0104, EQV0105, EQV0106, EQV0107, EQV0108, EQV0109
 pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
     Supported("SymbolKind", "the root of the design"; "Root");
     Supported("SymbolKind", "a compilation unit, no members are mapped from it"; "CompilationUnit");
-    Supported("SymbolKind", "a top or child instance"; "Instance");
+    Supported("SymbolKind", "a top or child instance; a name with `/` is refused with EQV0353"; "Instance");
     Supported("SymbolKind", "the body of an instance"; "InstanceBody");
     Supported("SymbolKind", "a module definition of the `definitions` array"; "Definition");
 };
