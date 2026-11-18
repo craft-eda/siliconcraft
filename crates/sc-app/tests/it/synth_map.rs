@@ -1302,6 +1302,88 @@ fn the_delay_map_codes_are_gone() {
     }
 }
 
+/// The notes of the code `code` that the last command emitted.
+fn notes_of(c: &mut Ctx, code: &str) -> Vec<Diagnostic> {
+    emitted(c)
+        .into_iter()
+        .filter(|d| d.code().as_str() == code)
+        .collect()
+}
+
+#[test]
+fn a_wns_range_map_without_a_given_range_says_the_registered_range_applies() {
+    let reg = registry();
+    let mut c = timed_ctx(&reg, 10);
+    call(&reg, &mut c).unwrap();
+    let _ = emitted(&mut c);
+    scoped(&mut c, &reg, "critical", "wns_range").unwrap();
+    let all = emitted(&mut c);
+    assert!(
+        all.iter().all(|d| d.code().as_str() != "SYN0461"),
+        "{all:?}"
+    );
+    let notes: Vec<_> = all
+        .iter()
+        .filter(|d| d.code().as_str() == "SYN0465")
+        .collect();
+    assert_eq!(notes.len(), 1, "{all:?}");
+    let m = &notes[0].message;
+    assert!(
+        m.contains("no measured timer error for the model `")
+            && m.contains("the registered `map.critical_range` of 0.1 times the worst slack"),
+        "{m}"
+    );
+}
+
+#[test]
+fn a_given_critical_range_reaches_the_note_even_at_its_default_value() {
+    for value in [0.5, 0.1] {
+        let reg = registry();
+        let mut c = timed_ctx(&reg, 10);
+        call(&reg, &mut c).unwrap();
+        let _ = emitted(&mut c);
+        knob(&mut c, "map.critical_range", KnobValue::Float(value));
+        c.env.knobs.mark_given("map.critical_range");
+        scoped(&mut c, &reg, "critical", "wns_range").unwrap();
+        let all = emitted(&mut c);
+        assert!(
+            all.iter().all(|d| d.code().as_str() != "SYN0465"),
+            "{all:?}"
+        );
+        let notes: Vec<_> = all
+            .iter()
+            .filter(|d| d.code().as_str() == "SYN0461")
+            .collect();
+        assert_eq!(notes.len(), 1, "{value}: {all:?}");
+        let m = &notes[0].message;
+        assert!(
+            m.contains(&format!(
+                "`map.critical_range` is given as {value}: the epsilon of `map.critical = wns_range` is "
+            )) && m.contains(&format!("{value} times the worst slack"))
+                && !m.contains("measured timer error of"),
+            "{m}"
+        );
+    }
+}
+
+#[test]
+fn a_met_worst_slack_has_no_epsilon_and_no_note_about_it() {
+    let reg = registry();
+    for given in [false, true] {
+        let mut c = timed_ctx(&reg, 1_000_000);
+        call(&reg, &mut c).unwrap();
+        let _ = emitted(&mut c);
+        if given {
+            c.env.knobs.mark_given("map.critical_range");
+        }
+        scoped(&mut c, &reg, "critical", "wns_range").unwrap();
+        for code in ["SYN0461", "SYN0465"] {
+            let n = notes_of(&mut c, code);
+            assert!(n.is_empty(), "given {given}: {n:?}");
+        }
+    }
+}
+
 #[test]
 fn the_default_selector_is_wns_range() {
     let reg = registry();

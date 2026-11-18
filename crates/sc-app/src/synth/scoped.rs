@@ -306,10 +306,11 @@ pub(super) fn plan(
         .filter(|s| s.is_finite())
         .min_by(f64::total_cmp);
     // The epsilon of `wns_range` is the measured error of the timer of the model of this step;
-    // no step measures one yet, so the registered range applies (note `SYN0465`).
+    // no step measures one yet, so `map.critical_range` applies (notes `SYN0461`, `SYN0465`).
+    // A worst slack that is met picks no gate and has no epsilon.
     let mut selector_notes = Vec::new();
     let epsilon = match (map.critical.as_str(), worst) {
-        ("wns_range", Some(wns)) => {
+        ("wns_range", Some(wns)) if wns < 0.0 => {
             let model = ProviderKnobs::from_values(&env.knobs).map_err(one)?.delay;
             let (eps, note) = critical_epsilon(
                 wns,

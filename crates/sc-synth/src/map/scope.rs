@@ -136,14 +136,16 @@ pub fn critical_epsilon(
     let range_ps = |r: f64| r * wns_ps.abs();
     if knob_given {
         let eps = range_ps(range_knob);
-        let was = measured.map_or_else(
-            || "no measured timer error".to_owned(),
-            |m| format!("the measured timer error of {} ps ({})", m.ps, m.source),
-        );
+        let instead = measured.map_or_else(String::new, |m| {
+            format!(
+                ", in place of the measured timer error of {} ps ({})",
+                m.ps, m.source
+            )
+        });
         let note = Diagnostic::new(
             SYN0461,
             format!(
-                "`map.critical_range` is {range_knob}, not its default {CRITICAL_RANGE_DEFAULT}: the epsilon of `map.critical = wns_range` is {eps} ps, {range_knob} times the worst slack, and not {was}"
+                "`map.critical_range` is given as {range_knob}: the epsilon of `map.critical = wns_range` is {eps} ps, {range_knob} times the worst slack{instead}"
             ),
         );
         return (eps, Some(note));

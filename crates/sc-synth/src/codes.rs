@@ -140,10 +140,6 @@ pub const SYN0409: Code = Code::note("SYN0409");
 pub const SYN0411: Code = Code::error("SYN0411");
 /// A delay cover cannot implement a node because the model has no delay for the cells.
 pub const SYN0413: Code = Code::error("SYN0413");
-/// The range of `map.critical_range` was given and replaces the measured timer error.
-pub const SYN0461: Code = Code::note("SYN0461");
-/// No measured timer error for the model of a scoped map: the registered range applies.
-pub const SYN0465: Code = Code::note("SYN0465");
 /// A scoped map whose regions are all empty changes nothing.
 pub const SYN0414: Code = Code::note("SYN0414");
 // `SYN0415` (a scoped map without an earlier map) and `SYN0417` (a copy that lacks a name of
@@ -175,6 +171,10 @@ pub const SYN0426: Code = Code::note("SYN0426");
 pub const SYN0427: Code = Code::error("SYN0427");
 /// The library has a wire-load resistance and no `pulling_resistance_unit` to read it in.
 pub const SYN0437: Code = Code::error("SYN0437");
+/// The knob `map.critical_range` was given and replaces the measured timer error.
+pub const SYN0461: Code = Code::note("SYN0461");
+/// No measured timer error for the model of a scoped map: the registered range applies.
+pub const SYN0465: Code = Code::note("SYN0465");
 
 /// A literal that a cell pin or a port reads has no driver in the cover.
 pub const SYN0501: Code = Code::error("SYN0501");
@@ -750,16 +750,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "In a delay cover (a scoped map), a cell is a candidate only when the delay model gives a delay for every arc from its inputs to its output; the default model reads the fitted line or the delay table of the cell at the target gain. The area cover implements an output of the module, but no candidate with a delay does: the cells that would implement it have an input pin without a combinational arc in the library. The message names the module, the literal and the count of such cells; the payload lists them. Load a library whose cells have their timing arcs, or map with `map.scope = all`. Severity: error.",
     },
     CodeInfo {
-        code: SYN0461,
-        summary: "map.critical_range replaces the measured timer error",
-        explanation: "`map.critical = wns_range` takes the gates whose slack is within an epsilon of the worst slack. The epsilon is the measured error of the timer of the step's model (Singh, Wang, Brayton and Sangiovanni-Vincentelli, 1988, the epsilon-critical network; [@singh88]), but the knob `map.critical_range` was given a value, and a given value wins: the epsilon is that multiple of the magnitude of the worst slack. The message names the value, the registered value and the measured error that was not used. Remove the knob to take the measured error. Severity: note.",
-    },
-    CodeInfo {
-        code: SYN0465,
-        summary: "no measured timer error for the model, the registered range applies",
-        explanation: "`map.critical = wns_range` takes the gates whose slack is within an epsilon of the worst slack, and that epsilon is the measured error of the timer of the step's model (Singh, Wang, Brayton and Sangiovanni-Vincentelli, 1988, the epsilon-critical network; [@singh88]). No error is measured for the model the step reads, so the epsilon is the registered `map.critical_range` times the magnitude of the worst slack. The message names the model. Severity: note.",
-    },
-    CodeInfo {
         code: SYN0414,
         summary: "a scoped map with nothing to remap",
         explanation: "With `map.scope = critical` or `noncritical`, the selector `map.critical` picked no gate for the scope in any module (for `critical`: no gate has a slack the selector takes; for `noncritical`: every gate is critical or excluded). The command changes nothing and keeps the database epoch. The message names the scope and the selector; the payload counts the gates. Severity: note.",
@@ -828,6 +818,16 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0437,
         summary: "the wire-load resistance has no unit",
         explanation: "The default wire-load model has a `resistance` and the library gives no usable `pulling_resistance_unit`. The reference gives the `resistance` of a `wire_load` group no unit and states no default for the library unit, so the wire-load wire model reads it in the `pulling_resistance_unit` (our reading) and cannot without one. No unit is assumed. The message names the model. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0461,
+        summary: "map.critical_range replaces the measured timer error",
+        explanation: "`map.critical = wns_range` takes the gates whose slack is within an epsilon of the worst slack. The epsilon is the measured error of the timer of the step's model (Singh, Wang, Brayton and Sangiovanni-Vincentelli, 1988, the epsilon-critical network; [@singh88]), but the knob `map.critical_range` was given a value (also its registered value), and a given value wins: the epsilon is that multiple of the magnitude of the worst slack. The message names the value and, when an error is measured, the error that was not used. Remove the knob to take the measured error. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0465,
+        summary: "no measured timer error for the model, the registered range applies",
+        explanation: "`map.critical = wns_range` takes the gates whose slack is within an epsilon of the worst slack, and that epsilon is the measured error of the timer of the step's model (Singh, Wang, Brayton and Sangiovanni-Vincentelli, 1988, the epsilon-critical network; [@singh88]). No error is measured for the model the step reads, so the epsilon is the registered `map.critical_range` times the magnitude of the worst slack. The message names the model. Severity: note.",
     },
     CodeInfo {
         code: SYN0501,

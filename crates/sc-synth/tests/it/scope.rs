@@ -97,14 +97,26 @@ fn a_range_knob_off_its_default_overrides_the_measured_error_with_syn0461() {
     assert_eq!(eps, 150.0);
     let note = note.unwrap();
     assert_eq!(note.code().as_str(), "SYN0461");
-    for part in ["0.5", "0.1", "40"] {
-        assert!(note.message.contains(part), "{part}: {}", note.message);
-    }
+    assert!(
+        note.message.contains("is given as 0.5")
+            && note.message.contains("0.5 times the worst slack")
+            && note.message.contains("in place of the measured timer error of 40 ps"),
+        "{}",
+        note.message
+    );
     // A knob given at its default value is still the user's.
     let (eps, note) =
         sc_synth::critical_epsilon(-300.0, 0.1, true, Some(&timer_error(40.0)), "gain");
     assert_eq!(eps, 30.0);
     assert_eq!(note.unwrap().code().as_str(), "SYN0461");
+    // With no measured error the message names none.
+    let (_, note) = sc_synth::critical_epsilon(-300.0, 0.5, true, None, "gain");
+    let note = note.unwrap();
+    assert!(
+        note.message.ends_with("0.5 times the worst slack") && !note.message.contains("measured"),
+        "{}",
+        note.message
+    );
 }
 
 #[test]
