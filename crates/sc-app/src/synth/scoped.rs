@@ -29,7 +29,7 @@ use sc_synth::net_region::{
 use sc_synth::timing::{BufferedWire, WireModel, wire_model};
 use sc_synth::{
     CellLine, Critical, CutRank, DelayMode, LitNets, MapKnobs, MapOpts, MatchLib, ModuleTimes,
-    ProviderKnobs, RegionCover, RegionRun, Relax, cover_region, next_names, splice,
+    ProviderKnobs, RegionCover, RegionRun, Relax, cover_region, next_names, no_buffer, splice,
 };
 
 use super::provider::NetlistTiming;
@@ -197,14 +197,30 @@ fn run_wave(
     })
     .map_err(one)?;
     drop(cover_phase);
-    let mut afters: Vec<NetRegion> = Vec::new();
+    // The buffer of the cover's cells is looked up once. A region whose cover needs a buffer
+    // for an output and finds none is left as it is, and says so.
+    let buffer = w.lib.buffer();
+    let mut kept: Vec<(&Prepared, &RegionCover)> = Vec::with_capacity(wave.len());
     for (p, c) in wave.iter().zip(&covers) {
+        if buffer.is_none() && !c.feeds.is_empty() {
+            let name = t
+                .name(*t.design().modules.name.get(p.module.raw()))
+                .to_owned();
+            report.notes.push(no_buffer(&name, c.feeds.len()));
+        } else {
+            kept.push((p, c));
+        }
+    }
+    let wave: Vec<&Prepared> = kept.iter().map(|k| k.0).collect();
+    let mut afters: Vec<NetRegion> = Vec::new();
+    for &(p, c) in &kept {
         let splice_phase = w.live.phase("splice");
         let next = names.entry(p.module.raw()).or_insert(0);
         let s = splice(
             &p.region.ir,
             t,
             w.libs,
+            buffer,
             &p.region.nets,
             &p.region.region,
             &p.region.outputs,
@@ -236,7 +252,7 @@ fn run_wave(
     if let Some(o) = w.checks {
         let _check = w.live.phase("check");
         // Each region on patterns of its own, fixed by the run seed and the region number.
-        let results = sc_kernel::try_map(wave, |k, _| {
+        let results = sc_kernel::try_map(&wave, |k, _| {
             let seed = o.seed.wrapping_add(wave[k].index as u64);
             check_region(&wave[k].region, &afters[k], &CheckOpts { seed, ..*o })
         });

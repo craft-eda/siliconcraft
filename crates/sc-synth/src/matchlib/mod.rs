@@ -27,7 +27,8 @@ use sc_api::diag::Diagnostic;
 use sc_core::id::LibCellId;
 use sc_db::LibSet;
 use sc_db::library::{
-    FnVar, Function, Library, Master, MasterClass, PinDirection, PinUse, SeqKind, Sequential,
+    FnVar, Function, Library, Master, MasterClass, PinDirection, PinUse, Repeater, SeqKind,
+    Sequential,
 };
 
 pub use delay::{ArcDelay, DelayEstimate};
@@ -147,9 +148,22 @@ pub struct AreaEstimate {
     pub xor2_um2: Option<f64>,
 }
 
+/// The buffer that drives a region output with no gate of its own: its cell and the pin
+/// indices (of `Master::pins`) of its input and output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RegionBuffer {
+    /// The cell.
+    pub cell: LibCellId,
+    /// The input pin.
+    pub input: u16,
+    /// The output pin.
+    pub output: u16,
+}
+
 /// The usable cells of a library set. See the module documentation.
 #[derive(Clone, Debug)]
 pub struct MatchLib {
+    buffer: Option<RegionBuffer>,
     classes: BTreeMap<(u8, u64), Vec<Member>>,
     inverter: (LibCellId, f64),
     flops: Vec<SeqCell>,
@@ -579,6 +593,36 @@ impl Found {
     }
 }
 
+/// The smallest usable buffer of the cells that have an area (area, then name).
+fn smallest_buffer(libs: &LibSet, areas: &[f64], d: &DontUse) -> Option<RegionBuffer> {
+    let mut best: Option<(RegionBuffer, f64, &str)> = None;
+    for i in 0..libs.cell_count() {
+        let id = LibCellId::new(i);
+        let m = libs.master(id);
+        let area = areas[id.index()];
+        if area.is_nan() || m.class != MasterClass::Core || !usable(m, d) {
+            continue;
+        }
+        let Some(r) = m.repeater().filter(|r| r.kind == Repeater::Buffer) else {
+            continue;
+        };
+        let better = best.is_none_or(|(_, a, n)| {
+            area.total_cmp(&a)
+                .then_with(|| m.name.as_str().cmp(n))
+                .is_lt()
+        });
+        if better {
+            let b = RegionBuffer {
+                cell: id,
+                input: r.input,
+                output: r.output,
+            };
+            best = Some((b, area, m.name.as_str()));
+        }
+    }
+    best.map(|b| b.0)
+}
+
 impl MatchLib {
     /// Reads the usable cells of `libs`.
     ///
@@ -647,6 +691,7 @@ impl MatchLib {
                 "the libraries have no usable inverter: no cell with one input whose output is the negated input",
             )]);
         };
+        let buffer = smallest_buffer(libs, &areas, d);
         let twins: BTreeMap<LibCellId, FlopTwin> = f
             .flops
             .iter()
@@ -658,6 +703,7 @@ impl MatchLib {
             .map(|&(k, canon)| (k, npn::signature(canon, k)))
             .collect();
         Ok(MatchLib {
+            buffer,
             signatures,
             areas,
             multi: MultiIndex::new(multi),
@@ -858,6 +904,13 @@ impl MatchLib {
             .get(cell.index())
             .copied()
             .filter(|a| !a.is_nan())
+    }
+
+    /// The smallest usable buffer (area, then name): the cell that drives a region output
+    /// with no gate of its own. `None` when no usable cell is a buffer.
+    #[must_use]
+    pub fn buffer(&self) -> Option<RegionBuffer> {
+        self.buffer
     }
 
     /// The smallest inverter (area, then `LibCellId`) and its area.

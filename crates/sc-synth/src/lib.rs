@@ -69,13 +69,13 @@ pub use map::{
     cover_timed, cover_timed_groups, cut_aig, cut_dump, cut_matches, distinct, enumerate,
     enumerate_priced, enumerate_slot_nodes, enumerate_timed, enumerate_timed_slots, fs_of_ps,
     import, is_buffer, map_design, map_design_live, map_design_timed, map_design_with, map_seq,
-    map_seq_build, map_seq_cuts, map_seq_priced, map_seq_within, next_names, reg_name,
+    map_seq_build, map_seq_cuts, map_seq_priced, map_seq_within, next_names, no_buffer, reg_name,
     same_structure, scalar_ports, splice, take_clock_gates, uninstantiated, write,
 };
 pub use matchlib::{
     ArcDelay, AreaEstimate, DelayEstimate, DontUse, Excluded, FlopTwin, Match, MatchLib,
-    MatchedOutput, MultiCell, MultiLeftOut, MultiMatch, MultiOutput, MultiReason, Reason, best_tie,
-    tie_cell, tie_output, usable,
+    MatchedOutput, MultiCell, MultiLeftOut, MultiMatch, MultiOutput, MultiReason, Reason,
+    RegionBuffer, best_tie, tie_cell, tie_output, usable,
 };
 pub use narrow::{NarrowCounts, NarrowDivisions, narrow_divisions};
 pub use progress::{CheckProgress, LiveProgress};

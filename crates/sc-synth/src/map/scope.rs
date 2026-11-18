@@ -23,8 +23,8 @@ use super::cuts::{CutRank, CutTimes, enumerate_timed_slots_with};
 use super::delay::{FS_INF, Fs, MatchDelay, ModuleTimes};
 use super::engine::CoverInput;
 use super::netlist::{check_outputs, gate_pins};
-use crate::codes::{SYN0416, SYN0534};
-use crate::matchlib::MatchLib;
+use crate::codes::{SYN0416, SYN0431, SYN0534};
+use crate::matchlib::{MatchLib, RegionBuffer};
 use crate::timing::{ModuleNets, WireModel};
 
 /// The critical-set selector (`map.critical`).
@@ -141,8 +141,10 @@ pub struct RegionCover {
     /// The wires of the cover inside the region (literal, literal of its driver).
     pub wires: Vec<(Lit, Lit)>,
     /// The outputs the cover drives with no gate of their own (output literal, literal it is
-    /// a wire to): an output equal to a leaf, to the root of another output, or constant. The
-    /// splice drives each with a buffer, so the net of the output stays.
+    /// a wire to): an output equal to a leaf, to the root of another output, to the
+    /// complement of one of them (the source is then the complemented literal, read from the
+    /// inverter of that net), or constant. The splice drives each with the buffer of
+    /// [`MatchLib::buffer`], so the net of the output stays.
     pub feeds: Vec<(Lit, Lit)>,
     /// The area of the cells.
     pub area: f64,
@@ -155,7 +157,8 @@ pub struct RegionCover {
 /// the required time and outside load of each output.
 ///
 /// # Errors
-/// The errors of `CoverEngine::cover`.
+/// The errors of `CoverEngine::cover`; `SYN0416` when the scratch copy of the region cannot
+/// be built, or when an output is a wire to itself (a buffer from a net to the same net).
 #[allow(
     clippy::too_many_arguments,
     clippy::too_many_lines,
@@ -313,7 +316,15 @@ pub fn cover_region(
     let mut feeds = Vec::new();
     for (&o, &x) in outputs.iter().zip(&demands) {
         if cover.driver(x) != x || !cover.gates.iter().any(|g| g.roots().any(|r| r == x)) {
-            feeds.push((o, t(cover.driver(x))));
+            let src = t(cover.driver(x));
+            // A wire from a net to itself has no driver: a fault of the cover.
+            if src == o && src.node().raw() != 0 {
+                return Err(err(format!(
+                    "output literal {} is a wire to itself",
+                    o.raw()
+                )));
+            }
+            feeds.push((o, src));
         }
     }
     Ok(RegionCover {
@@ -463,7 +474,10 @@ pub struct Spliced {
 /// continue the names of the module from `next`, and the literal table is updated. Instances
 /// outside the region are not touched.
 ///
+/// An output the cover drives with no gate of its own is driven by `buffer`.
+///
 /// # Errors
+/// `SYN0431` when the cover has such an output and `buffer` is `None` (nothing is changed);
 /// `SYN0416` when a literal the cover reads has no net; the errors of the transaction.
 #[allow(
     clippy::too_many_arguments,
@@ -475,6 +489,7 @@ pub fn splice(
     ir: &BitIr,
     txn: &mut Txn<'_>,
     libs: &LibSet,
+    buffer: Option<RegionBuffer>,
     e: &ModuleNets,
     region: &Region,
     outputs: &[Lit],
@@ -482,6 +497,12 @@ pub fn splice(
     next: &mut u32,
 ) -> Result<Spliced, Diagnostic> {
     let dm = e.module;
+    if buffer.is_none() && !cover.feeds.is_empty() {
+        return Err(no_buffer(
+            txn.name(*txn.design().modules.name.get(dm.raw())),
+            cover.feeds.len(),
+        ));
+    }
     let mname = txn
         .name(*txn.design().modules.name.get(dm.raw()))
         .to_owned();
@@ -591,40 +612,44 @@ pub fn splice(
     }
     // An output with no gate of its own: a buffer from the net of the literal it is a wire to.
     let mut fed: Vec<(Lit, InstId)> = Vec::with_capacity(cover.feeds.len());
-    for &(out, src) in &cover.feeds {
-        let (buf, ins, outp) = buffer_of(libs).ok_or_else(|| {
-            err("the library set has no buffer for an output that is a wire".to_owned())
-        })?;
-        let onet = e
-            .net(out)
-            .ok_or_else(|| err(format!("output literal {} has no net", out.raw())))?;
-        let snet = if src.node().raw() == 0 {
-            txn.add_const_net(dm, src.is_compl())
-                .map_err(Diagnostic::from)?
-        } else if let Some(n) = new_net.get(&src.raw()) {
-            *n
-        } else {
-            e.net(src)
-                .filter(|n| !freed.contains(&n.raw()))
-                .ok_or_else(|| {
-                    err(format!(
-                        "output literal {} is a wire to literal {}, which has no net",
-                        out.raw(),
-                        src.raw()
-                    ))
-                })?
-        };
-        let master = libs.master(buf);
-        let inst = txn
-            .add_inst(&format!("g{next}"), dm, MasterRef::LibCell(buf))
-            .map_err(Diagnostic::from)?;
-        *next += 1;
-        txn.set_inst_dp_region(inst, ir.node_dp_region(out.node()))
-            .map_err(Diagnostic::from)?;
-        connect(txn, inst, master, ins, snet)?;
-        connect(txn, inst, master, outp, onet)?;
-        created.push((inst, buf));
-        fed.push((out, inst));
+    if let Some(RegionBuffer {
+        cell: buf,
+        input: ins,
+        output: outp,
+    }) = buffer
+    {
+        for &(out, src) in &cover.feeds {
+            let onet = e
+                .net(out)
+                .ok_or_else(|| err(format!("output literal {} has no net", out.raw())))?;
+            let snet = if src.node().raw() == 0 {
+                txn.add_const_net(dm, src.is_compl())
+                    .map_err(Diagnostic::from)?
+            } else if let Some(n) = new_net.get(&src.raw()) {
+                *n
+            } else {
+                e.net(src)
+                    .filter(|n| !freed.contains(&n.raw()))
+                    .ok_or_else(|| {
+                        err(format!(
+                            "output literal {} is a wire to literal {}, which has no net",
+                            out.raw(),
+                            src.raw()
+                        ))
+                    })?
+            };
+            let master = libs.master(buf);
+            let inst = txn
+                .add_inst(&format!("g{next}"), dm, MasterRef::LibCell(buf))
+                .map_err(Diagnostic::from)?;
+            *next += 1;
+            txn.set_inst_dp_region(inst, ir.node_dp_region(out.node()))
+                .map_err(Diagnostic::from)?;
+            connect(txn, inst, master, ins, snet)?;
+            connect(txn, inst, master, outp, onet)?;
+            created.push((inst, buf));
+            fed.push((out, inst));
+        }
     }
     // The literal table: the rows of freed nets and deleted gates go, the new roots and the
     // wires of the region cover come.
@@ -675,31 +700,16 @@ pub fn splice(
     })
 }
 
-/// The buffer of an output that is a wire: the buffer of the smallest area (a cell without an
-/// area after those with one), ties by name, that is not marked `dont_use`; its cell and the
-/// pin indices of its input and output.
-fn buffer_of(libs: &LibSet) -> Option<(LibCellId, u16, u16)> {
-    let mut best: Option<(LibCellId, f64, &str, u16, u16)> = None;
-    for k in 0..libs.cell_count() {
-        let id = LibCellId::new(k);
-        let m = libs.master(id);
-        if m.dont_use {
-            continue;
-        }
-        let Some(r) = m.repeater().filter(|r| r.kind == Repeater::Buffer) else {
-            continue;
-        };
-        let area = m.area_um2.unwrap_or(f64::INFINITY);
-        let better = best.is_none_or(|(_, a, n, _, _)| {
-            area.total_cmp(&a)
-                .then_with(|| m.name.as_str().cmp(n))
-                .is_lt()
-        });
-        if better {
-            best = Some((id, area, m.name.as_str(), r.input, r.output));
-        }
-    }
-    best.map(|(id, _, _, i, o)| (id, i, o))
+/// The diagnostic of a region left as it is because `outputs` of its cover need a buffer and
+/// the mapping has none to choose (`SYN0431`).
+#[must_use]
+pub fn no_buffer(module: &str, outputs: usize) -> Diagnostic {
+    Diagnostic::new(
+        SYN0431,
+        format!(
+            "module {module}: the region is left as it is: {outputs} output(s) of its cover need a buffer and no usable buffer exists"
+        ),
+    )
 }
 
 fn connect(

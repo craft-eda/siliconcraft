@@ -155,6 +155,8 @@ pub const SYN0428: Code = Code::error("SYN0428");
 pub const SYN0429: Code = Code::error("SYN0429");
 /// A region that cannot be read as separate nets, and is left as it is.
 pub const SYN0430: Code = Code::warning("SYN0430");
+/// A region whose cover drives an output with a buffer, and no usable buffer exists.
+pub const SYN0431: Code = Code::warning("SYN0431");
 /// A latch in clock-gate form stays a latch: its output is also read elsewhere.
 pub const SYN0419: Code = Code::note("SYN0419");
 /// A latch in clock-gate form stays a latch: no usable clock-gate cell.
@@ -765,7 +767,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0416,
         summary: "a region cover that does not fit its netlist",
-        explanation: "A scoped map covers a region of a module apart and splices the cells into the netlist: each literal a new cell or a buffer reads must have a net (a leaf of the region or a new cell), and an output that is the complement of a net must have a cell of its own. One of them has not. This is a fault of the mapper, not of the design; the netlist is not changed. The message names the module and the literal. Severity: error.",
+        explanation: "A scoped map covers a region of a module apart and splices the cells into the netlist: each literal a new cell or a buffer reads must have a net (a leaf of the region or a new cell), and an output must be driven by a net other than itself. One of them is not. This is a fault of the mapper, not of the design; the netlist is not changed. The message names the module and the literal. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0431,
+        summary: "a region with an output that needs a buffer is left as it is: no usable buffer",
+        explanation: "A scoped map covers a region and finds an output with no gate of its own: it equals a leaf, another output, the complement of one of them or a constant. The splice drives that output with a buffer, so its net stays. The libraries have no buffer the mapping may choose (a buffer that is not marked `dont_use`, that no pattern of `synth.dont_use` matches and that has no special purpose). The region is not remapped and its gates stay. The message names the module and the number of such outputs. Severity: warning.",
     },
     CodeInfo {
         code: SYN0418,

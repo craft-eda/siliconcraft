@@ -2145,7 +2145,18 @@ fn a_splice_deletes_a_cell_with_two_outputs_once_and_keeps_the_table_right() {
     };
     let mut next = 1;
     let mut t = db.begin();
-    let sp = sc_synth::splice(&ir, &mut t, libs(), &e, &region, &[c, s], &rc, &mut next).unwrap();
+    let sp = sc_synth::splice(
+        &ir,
+        &mut t,
+        libs(),
+        match_lib().buffer(),
+        &e,
+        &region,
+        &[c, s],
+        &rc,
+        &mut next,
+    )
+    .unwrap();
     let _ = t.commit("splice");
     assert_eq!(
         sp.deleted.len(),
@@ -2198,7 +2209,18 @@ fn a_splice_can_place_a_cell_with_two_outputs() {
     };
     let mut next = 5;
     let mut t = db.begin();
-    let sp = sc_synth::splice(&ir, &mut t, libs(), &e, &region, &[c, s], &rc, &mut next).unwrap();
+    let sp = sc_synth::splice(
+        &ir,
+        &mut t,
+        libs(),
+        match_lib().buffer(),
+        &e,
+        &region,
+        &[c, s],
+        &rc,
+        &mut next,
+    )
+    .unwrap();
     let _ = t.commit("splice");
     assert_eq!((sp.deleted.len(), sp.created.len()), (2, 1));
     assert_eq!(sp.nets.gates.len(), 2);
@@ -2329,8 +2351,18 @@ fn a_cover_with_a_copy_is_refused_by_a_splice() {
     };
     let mut next = 5;
     let mut t = db.begin();
-    let err =
-        sc_synth::splice(&ir, &mut t, libs(), &e, &region, &[c, s], &rc, &mut next).unwrap_err();
+    let err = sc_synth::splice(
+        &ir,
+        &mut t,
+        libs(),
+        match_lib().buffer(),
+        &e,
+        &region,
+        &[c, s],
+        &rc,
+        &mut next,
+    )
+    .unwrap_err();
     assert_eq!(*err.code(), sc_synth::codes::SYN0416, "{err:?}");
     assert!(
         err.message.contains("copy of the gate of literal"),

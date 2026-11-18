@@ -51,7 +51,8 @@ pub use netlist::{
     uninstantiated, write,
 };
 pub use scope::{
-    Critical, Region, RegionCover, RegionRun, Spliced, cover_region, is_buffer, next_names, splice,
+    Critical, Region, RegionCover, RegionRun, Spliced, cover_region, is_buffer, next_names,
+    no_buffer, splice,
 };
 pub use seq::{
     BuildCounts, DFF_NODES, DemandSink, GATE_NODES, PinBind, Priced, SeqBinding, SeqMap,

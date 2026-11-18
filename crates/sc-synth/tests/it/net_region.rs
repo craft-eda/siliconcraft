@@ -11,21 +11,22 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use sc_api::diag::Diagnostic;
 use sc_bit::{BitIr, Lit, NodeKind};
 use sc_check::CheckOpts;
 use sc_core::id::{InstId, ModuleId, NetId};
 use sc_core::names::NameLookup;
 use sc_db::{Db, Design, MasterRef};
 use sc_sat::Budget;
-use sc_synth::codes::{SYN0428, SYN0429, SYN0430};
+use sc_synth::codes::{SYN0428, SYN0429, SYN0430, SYN0431};
 use sc_synth::fs_of_ps;
 use sc_synth::net_region::{
     NetRegion, NetView, check_region, design_gates, grow, import_after, import_region,
     region_gates, split_by_cost,
 };
 use sc_synth::{
-    CellLine, CutRank, MapOpts, ModuleTimes, RegionRun, Relax, cover_region, map_design,
-    next_names, splice,
+    CellLine, CutRank, DontUse, MapOpts, MatchLib, ModuleTimes, RegionCover, RegionRun, Relax,
+    cover_region, is_buffer, map_design, next_names, splice,
 };
 
 use crate::common::fixture::{cell, libs, match_lib, new_db};
@@ -628,10 +629,30 @@ fn times(r: &NetRegion) -> ModuleTimes {
 /// Covers `r`, splices it into a transaction of `db` and returns the new gates and, when asked,
 /// the region read again before the commit.
 fn remap(db: &mut Db, r: &NetRegion, read_again: bool) -> (Vec<InstId>, Option<NetRegion>) {
+    remap_in(db, r, read_again, match_lib()).unwrap_or_else(|e| panic!("{e:#?}"))
+}
+
+/// As [`remap`] with the usable cells `lib`; the diagnostic of the splice when it refuses.
+fn remap_in(
+    db: &mut Db,
+    r: &NetRegion,
+    read_again: bool,
+    lib: &MatchLib,
+) -> Result<(Vec<InstId>, Option<NetRegion>), Diagnostic> {
+    remap_with(db, r, read_again, lib, |_| {})
+}
+
+/// As [`remap_in`] with `tweak` applied to the cover before the splice.
+fn remap_with(
+    db: &mut Db,
+    r: &NetRegion,
+    read_again: bool,
+    lib: &MatchLib,
+    tweak: impl FnOnce(&mut RegionCover),
+) -> Result<(Vec<InstId>, Option<NetRegion>), Diagnostic> {
     let snap = db.snapshot();
     let d = &snap.design;
     let libs = d.libs.as_deref().unwrap();
-    let lib = match_lib();
     let model = CellLine::new(libs, lib, 4.0, true);
     let wire = sc_synth::timing::NoWire;
     let run = RegionRun {
@@ -640,7 +661,7 @@ fn remap(db: &mut Db, r: &NetRegion, read_again: bool) -> (Vec<InstId>, Option<N
         rank: CutRank::Arrival { area_slot: true },
         relax: Relax::PerOutput,
     };
-    let cover = cover_region(
+    let mut cover = cover_region(
         &r.ir,
         r.module,
         &r.nets,
@@ -652,19 +673,27 @@ fn remap(db: &mut Db, r: &NetRegion, read_again: bool) -> (Vec<InstId>, Option<N
         &run,
     )
     .unwrap_or_else(|e| panic!("{e:#?}"));
+    tweak(&mut cover);
     let names = next_names(d);
     let mut next = names.get(&r.nets.module.raw()).copied().unwrap_or(0);
     let mut t = db.begin();
     let sp = splice(
-        &r.ir, &mut t, libs, &r.nets, &r.region, &r.outputs, &cover, &mut next,
-    )
-    .unwrap_or_else(|e| panic!("{e:#?}"));
+        &r.ir,
+        &mut t,
+        libs,
+        lib.buffer(),
+        &r.nets,
+        &r.region,
+        &r.outputs,
+        &cover,
+        &mut next,
+    )?;
     let created: Vec<InstId> = sp.created.iter().map(|c| c.0).collect();
     let after = read_again.then(|| {
         import_after(t.design(), r, r.nets.module, &created).unwrap_or_else(|e| panic!("{e:#?}"))
     });
     let _ = t.commit("remap");
-    (created, after)
+    Ok((created, after))
 }
 
 #[test]
@@ -931,11 +960,13 @@ fn a_region_output_equal_to_a_leaf_is_covered_and_spliced_and_reads_back() {
     let d = &snap.design;
     let r = import_region(d, &NetView::new(d), top(d), &gates).unwrap();
     assert!(r.output_nets.contains(&z), "z is read outside the region");
-    let (_, after) = remap(&mut db, &r, true);
+    let (created, after) = remap(&mut db, &r, true);
     check_region(&r, &after.unwrap(), &opts()).unwrap_or_else(|e| panic!("{e:#?}"));
     let snap = db.snapshot();
-    // The net z keeps its identity and a gate drives it.
+    // The net z keeps its identity and a buffer from the net `a` drives it.
     assert!(snap.design.nets.is_alive(z));
+    let a = net_by_name(&snap.design, "a");
+    assert_fed(&snap.design, &created, z, a, false);
 }
 
 /// `one_and` with `z = !a & y` (`and2b`: `z` is constant 0 though no node folds), read by an
@@ -976,8 +1007,17 @@ fn a_constant_region_output_is_covered_and_spliced_and_reads_back() {
     let d = &snap.design;
     let r = import_region(d, &NetView::new(d), top(d), &gates).unwrap();
     assert!(r.output_nets.contains(&z), "z is read outside the region");
-    let (_, after) = remap(&mut db, &r, true);
+    let (created, after) = remap(&mut db, &r, true);
     check_region(&r, &after.unwrap(), &opts()).unwrap_or_else(|e| panic!("{e:#?}"));
+    // A buffer drives z, from a constant net.
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let buf = buffer_driving(d, &created, z);
+    let src = pin_net(d, buf, "A").unwrap();
+    assert!(
+        d.nets.constant_of(src).is_some(),
+        "the buffer reads a constant net"
+    );
 }
 
 #[test]
@@ -987,6 +1027,180 @@ fn a_region_output_equal_to_a_negated_leaf_is_covered_and_spliced_and_reads_back
     let d = &snap.design;
     let r = import_region(d, &NetView::new(d), top(d), &gates).unwrap();
     assert!(r.output_nets.contains(&z), "z is read outside the region");
-    let (_, after) = remap(&mut db, &r, true);
+    let (created, after) = remap(&mut db, &r, true);
     check_region(&r, &after.unwrap(), &opts()).unwrap_or_else(|e| panic!("{e:#?}"));
+    // An inverter reads `a` and feeds the buffer that drives z.
+    let snap = db.snapshot();
+    let a = net_by_name(&snap.design, "a");
+    assert_fed(&snap.design, &created, z, a, true);
+}
+
+/// The net on pin `pin` of `inst`.
+fn pin_net(d: &Design, inst: InstId, pin: &str) -> Option<NetId> {
+    d.pins_of(inst)
+        .into_iter()
+        .find(|p| d.name(*d.pins.port.get(p.raw())) == pin)
+        .and_then(|p| *d.pins.net.get(p.raw()))
+}
+
+fn is_buffer_inst(d: &Design, i: InstId) -> bool {
+    let MasterRef::LibCell(c) = *d.insts.master.get(i.raw()) else {
+        return false;
+    };
+    is_buffer(d.libs.as_deref().unwrap().master(c))
+}
+
+/// The created buffer whose output is the net `z`.
+fn buffer_driving(d: &Design, created: &[InstId], z: NetId) -> InstId {
+    let found: Vec<InstId> = created
+        .iter()
+        .copied()
+        .filter(|&i| is_buffer_inst(d, i) && pin_net(d, i, "X") == Some(z))
+        .collect();
+    assert_eq!(
+        found.len(),
+        1,
+        "one created buffer drives {}",
+        net_name(d, z)
+    );
+    found[0]
+}
+
+/// The net `z` is driven by a created buffer that reads `src`, directly or (`inverted`)
+/// through a created inverter that reads `src`.
+fn assert_fed(d: &Design, created: &[InstId], z: NetId, src: NetId, inverted: bool) {
+    let buf = buffer_driving(d, created, z);
+    let read = pin_net(d, buf, "A").unwrap();
+    if !inverted {
+        assert_eq!(read, src, "the buffer reads {}", net_name(d, src));
+        return;
+    }
+    // The complement of `src` is made by a created cell, not read from `src` itself.
+    assert_ne!(read, src);
+    assert!(
+        created
+            .iter()
+            .any(|&i| !is_buffer_inst(d, i)
+                && pin_net(d, i, "X").or(pin_net(d, i, "Y")) == Some(read)),
+        "a created gate drives {}",
+        net_name(d, read)
+    );
+}
+
+/// `y = a & b` (an output port) and `z = last(y, w)` with `w = a | y`: `last` is `and2` for
+/// `z = y`, `nand2` for `z = !y`. `z` is read by an inverter outside the region. Returns the
+/// region gates and the net `z`.
+fn over_a_root(last: &str, out_pin: &str) -> (Db, Vec<InstId>, NetId) {
+    let mut db = one_and();
+    let snap = db.snapshot();
+    let m = top(&snap.design);
+    let d = &snap.design;
+    let and = region_gates(d, m, &none()).unwrap()[0].inst;
+    let (a, y) = (net_by_name(d, "a"), net_by_name(d, "y"));
+    let mut t = db.begin();
+    let (w, z, o) = (
+        t.add_net("w", m).unwrap(),
+        t.add_net("z", m).unwrap(),
+        t.add_net("o", m).unwrap(),
+    );
+    let mut add = |name: &str, c: &str, pins: &[(&str, NetId)]| {
+        let i = t.add_inst(name, m, MasterRef::LibCell(cell(c))).unwrap();
+        for &(pin, n) in pins {
+            let p = t.add_pin(i, pin).unwrap();
+            t.connect(p, Some(n)).unwrap();
+        }
+        i
+    };
+    let or = add("g700", "or2_1", &[("A", a), ("B", y), ("X", w)]);
+    let g = add("g701", last, &[("A", y), ("B", w), (out_pin, z)]);
+    let _ = add("g702", "inv_1", &[("A", z), ("Y", o)]);
+    let _ = t.commit("over a root");
+    (db, vec![and, or, g], z)
+}
+
+/// The literal of the region output on the net `n`.
+fn output_lit(r: &NetRegion, n: NetId) -> Lit {
+    *r.outputs
+        .iter()
+        .find(|&&l| r.nets.net(l) == Some(n))
+        .unwrap_or_else(|| panic!("no output on the net"))
+}
+
+#[test]
+fn a_region_output_that_is_a_wire_to_another_output_is_driven_by_a_buffer_from_its_net() {
+    // The mapper gives `z = y` a gate of its own; the cover is edited so that `z` is a wire
+    // to the root of `y`, the shape the splice has to drive with a buffer.
+    let (mut db, gates, z) = over_a_root("and2_1", "X");
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let r = import_region(d, &NetView::new(d), top(d), &gates).unwrap();
+    let y = net_by_name(d, "y");
+    let (zl, yl) = (output_lit(&r, z), output_lit(&r, y));
+    let (created, _) = remap_with(&mut db, &r, false, match_lib(), |c| {
+        c.gates.retain(|g| g.roots().all(|x| x != zl));
+        c.feeds.push((zl, yl));
+    })
+    .unwrap_or_else(|e| panic!("{e:#?}"));
+    let snap = db.snapshot();
+    assert_fed(&snap.design, &created, z, y, false);
+}
+
+#[test]
+fn a_region_output_that_complements_another_output_is_driven_by_a_buffer_from_an_inverter() {
+    let (mut db, gates, z) = over_a_root("nand2_1", "Y");
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let r = import_region(d, &NetView::new(d), top(d), &gates).unwrap();
+    assert!(r.output_nets.contains(&z), "z is read outside the region");
+    let (created, after) = remap(&mut db, &r, true);
+    check_region(&r, &after.unwrap(), &opts()).unwrap_or_else(|e| panic!("{e:#?}"));
+    let snap = db.snapshot();
+    let y = net_by_name(&snap.design, "y");
+    assert_fed(&snap.design, &created, z, y, true);
+}
+
+#[test]
+fn a_dont_use_pattern_on_the_smallest_buffer_picks_another_buffer() {
+    let smallest = match_lib().buffer().unwrap().cell;
+    let name = libs().master(smallest).name.clone();
+    let lib = MatchLib::new(libs(), &DontUse::new(&[name]).unwrap()).unwrap();
+    let other = lib.buffer().unwrap();
+    assert_ne!(other.cell, smallest);
+    let (mut db, gates, z) = absorbed();
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let r = import_region(d, &NetView::new(d), top(d), &gates).unwrap();
+    let (created, after) = remap_in(&mut db, &r, true, &lib).unwrap();
+    check_region(&r, &after.unwrap(), &opts()).unwrap_or_else(|e| panic!("{e:#?}"));
+    let snap = db.snapshot();
+    let buf = buffer_driving(&snap.design, &created, z);
+    assert_eq!(
+        *snap.design.insts.master.get(buf.raw()),
+        MasterRef::LibCell(other.cell)
+    );
+}
+
+#[test]
+fn a_splice_without_a_usable_buffer_refuses_a_cover_that_needs_one_and_changes_nothing() {
+    let names: Vec<String> = (0..libs().cell_count())
+        .map(sc_core::id::LibCellId::new)
+        .filter(|&c| is_buffer(libs().master(c)))
+        .map(|c| libs().master(c).name.clone())
+        .collect();
+    assert_ne!(names.len(), 0);
+    let lib = MatchLib::new(libs(), &DontUse::new(&names).unwrap()).unwrap();
+    assert_eq!(lib.buffer(), None);
+    let (mut db, gates, z) = absorbed();
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let r = import_region(d, &NetView::new(d), top(d), &gates).unwrap();
+    let before = db.snapshot().design.insts.len();
+    let e = remap_in(&mut db, &r, false, &lib).err().unwrap();
+    assert_eq!(e.code().as_str(), SYN0431.as_str());
+    assert!(e.message.contains("module top"), "{}", e.message);
+    assert!(e.message.contains("1 output(s)"), "{}", e.message);
+    // The transaction was dropped: no instance was added and z keeps its driver.
+    let snap = db.snapshot();
+    assert_eq!(snap.design.insts.len(), before);
+    assert!(snap.design.nets.is_alive(z));
 }

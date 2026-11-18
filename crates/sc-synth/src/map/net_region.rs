@@ -454,6 +454,9 @@ impl Leaves {
 struct Want<'a> {
     leaves: &'a [NetId],
     outputs: Option<&'a [NetId]>,
+    /// The region is read again after a splice: the buffers of an output that is a wire are
+    /// read as wires, and an output may be constant or carry the literal of another net.
+    after_splice: bool,
 }
 
 /// Reads the gates `gates` of `module` into a [`NetRegion`]. A net on a constant net reads
@@ -493,6 +496,7 @@ pub fn import_after(
         &Want {
             leaves: &before.leaf_nets,
             outputs: Some(&before.output_nets),
+            after_splice: true,
         },
     )
     .map_err(|e| {
@@ -522,10 +526,7 @@ fn import_inner(
     want: &Want<'_>,
 ) -> Res<NetRegion> {
     let libs = libs_of(d)?;
-    // The region read again after a splice: the buffers of an output that is a wire to a leaf,
-    // to another output or to a constant are read as wires, and an output may be constant or
-    // carry the literal of another net.
-    let after = want.outputs.is_some();
+    let after = want.after_splice;
     let mut ids: Vec<InstId> = gates.to_vec();
     ids.sort_unstable();
     ids.dedup();
