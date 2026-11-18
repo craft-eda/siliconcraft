@@ -7,18 +7,229 @@ sidebar:
 
 import GuideSection from "../../../../components/GuideSection.astro";
 
-A corner is a set of library and wire values. A mode is a set of constraints.
+A corner is a set of library and wire values. A mode is a set of constraints. A scenario is one corner, one mode and the checks it covers. The timer analyses all scenarios of a design together and reports each one, and the worst of them. Why it works this way is on the [corners, modes and scenarios](/design/timing/corners-and-modes/) design page.
+
+The examples on this page use the sky130 high-density library in three corners and the small netlist of [Getting started](/guide/getting-started/). Run every command from the repository root.
 
 ## Library sets
 
-<GuideSection id="library-sets">
-Libraries per corner.
+<GuideSection id="library-sets" written>
+Compile one library for each corner. The flake provides the Liberty files of three sky130 corners in `$SC_SKY130_HD`:
+
+```sh run
+mkdir -p out
+```
+
+```sh run
+HD=$SC_SKY130_HD
+target/debug/sc lib build \
+  --liberty $HD/sky130_fd_sc_hd__tt_025C_1v80.lib \
+  --tech-lef $HD/sky130_fd_sc_hd__nom.tlef \
+  --cell-lefs $HD/cells/*.lef \
+  --out out/tt.sclib 2>out/tt.log
+```
+
+```json out
+{
+  "digest": "blake3:ab7791ea44324f380c462f965b9d18c832036d0077691d5841de9a2ac9066df7",
+  "input_hash": "<hash>",
+  "out": "out/tt.sclib"
+}
+```
+
+```sh run
+HD=$SC_SKY130_HD
+target/debug/sc lib build \
+  --liberty $HD/sky130_fd_sc_hd__ss_100C_1v60.lib \
+  --tech-lef $HD/sky130_fd_sc_hd__nom.tlef \
+  --cell-lefs $HD/cells/*.lef \
+  --out out/ss.sclib 2>out/ss.log
+```
+
+```json out
+{
+  "digest": "blake3:412231bdac6ea59d972545d2b1febeef2f529339347f3f596a0d794bb85b4350",
+  "input_hash": "<hash>",
+  "out": "out/ss.sclib"
+}
+```
+
+```sh run
+HD=$SC_SKY130_HD
+target/debug/sc lib build \
+  --liberty $HD/sky130_fd_sc_hd__ff_n40C_1v95.lib \
+  --tech-lef $HD/sky130_fd_sc_hd__nom.tlef \
+  --cell-lefs $HD/cells/*.lef \
+  --out out/ff.sclib 2>out/ff.log
+```
+
+```json out
+{
+  "digest": "blake3:752cc44be787e592fbff1314c0fa40abdd989676ec5f52933210c80a765ed1f9",
+  "input_hash": "<hash>",
+  "out": "out/ff.sclib"
+}
+```
+
+`lib.load` takes the first corner in `corner` and `sclib`, and the others in `corners`, one entry each with a `name` and its own `sclib` files. The first corner is the reference: the cells of the other corners are matched to it by name. The design uses the cells that every corner has. A cell of a library that has the same name in another corner must have the same pins and the same timing arcs; only the table values differ.
+
+A corner can name its RC corner with `rc`. Without it the RC corner has the name of the corner.
+
+```toml write title="out/corners.toml"
+[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/tt.sclib"], corners = [{ name = "ss", sclib = ["out/ss.sclib"] }, { name = "ff", sclib = ["out/ff.sclib"] }] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+```
+
+```sh run
+target/debug/sc run out/corners.toml --run-dir out/corners --print-output
+```
+
+```text out
+✓ load
+✓ netlist
+{
+  "top": "top",
+  "modules": 1,
+  "insts": 20,
+  "nets": 26
+}
+```
+
+The output of the load step lists each added corner with the number of cells it lacks. Wire models that build one library for the whole design (see the limits on the [design page](/design/timing/corners-and-modes/#limits)) cannot be used with more than one corner.
 </GuideSection>
 
 ## Multi-corner multi-mode analysis
 
-<GuideSection id="multi-corner-multi-mode-analysis">
-Several corners and modes in one run.
+<GuideSection id="multi-corner-multi-mode-analysis" written>
+Read the constraints into a named mode with `mode` on `io.read_sdc`. The files of one call belong to that mode; without `mode` they belong to the mode `default`. A mode is a separate set of constraints: the files of another mode do not change it.
+
+Declare the scenarios with `timing.scenarios`. Each has a `name`, a `corner`, a `mode` and the `checks` it covers, `setup`, `hold` or both. The list is the order in which the scenarios are analysed, and it replaces an earlier one. A scenario that names a corner or a mode that the design does not have is an error. Without a declaration the design has one scenario: the first corner, the one mode, setup and hold.
+
+This flow times the netlist in the corners `ss` and `ff`, both with the constraints of the mode `func`:
+
+```toml write title="out/mcmm.toml"
+[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/tt.sclib"], corners = [{ name = "ss", sclib = ["out/ss.sclib"] }, { name = "ff", sclib = ["out/ff.sclib"] }] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+
+[[step]]
+path = "constraints"
+command = "io.read_sdc"
+params = { files = ["crates/sc-app/help/data/flat.sdc"], mode = "func" }
+
+[[step]]
+path = "scenarios"
+command = "timing.scenarios"
+params = { scenarios = [{ name = "func_ss", corner = "ss", mode = "func", checks = ["setup", "hold"] }, { name = "func_ff", corner = "ff", mode = "func", checks = ["setup", "hold"] }] }
+
+[[step]]
+path = "worst"
+command = "timing.report"
+params = { out_dir = "out/mcmm/worst", summary = true, paths_txt = false, paths_json = false, paths = 1, paths_per_endpoint = 1, points = false, digits = 3, fanout = false, cap = false, nets = false, endpoint_slacks = "none", slack_bins = [0.0, 1000.0] }
+
+[[step]]
+path = "ss"
+command = "timing.report"
+params = { scenario = "func_ss", out_dir = "out/mcmm/ss", summary = true, paths_txt = false, paths_json = false, paths = 1, paths_per_endpoint = 1, points = false, digits = 3, fanout = false, cap = false, nets = false, endpoint_slacks = "none", slack_bins = [0.0, 1000.0] }
+```
+
+```sh run
+target/debug/sc run out/mcmm.toml --run-dir out/mcmm-run --print-output
+```
+
+```text out
+✓ load
+✓ netlist
+✓ constraints
+✓ scenarios
+✓ worst  WNS setup 0.153 ns  TNS setup 0 ns  timing.violators.setup 0
+note[TIM0304]: 29 arcs of kind RecoveryRising are not timed
+note[TIM0304]: 15 arcs of kind RecoveryFalling are not timed
+note[TIM0304]: 29 arcs of kind RemovalRising are not timed
+note[TIM0111]: constants disable 11 cell arcs and 3 net arcs: 2 nets became constant through logic or case analysis and 0 sink pins took a case analysis value
+note[TIM0275]: 1 endpoints are reached only from constant nets and are not timed; first: `y`
+note[TIM0509]: 4 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `f0/CLK`, `f1/CLK`, `f2/CLK`, `f3/CLK`
+note[TIM0303]: scenario func_ss: 36 delay queries lay outside the fit range of their arc: the gain was clamped and the slew clipped to the range
+note[TIM0303]: scenario func_ff: 32 delay queries lay outside the fit range of their arc: the gain was clamped and the slew clipped to the range
+warning[TIM0718]: 1 of the 1 setup paths walked pass a stage whose gain lies above the fit range, where estimate mode clamps; their slack is not a bound; worst: endpoint `q[3]`, slack 152.5 ps, first overloaded stage: pin `f3/Q` (cell sky130_fd_sc_hd__dfxtp_1, load 10 fF)
+note: 4 more TIM0304 in the run record
+✓ ss  WNS setup 0.153 ns  TNS setup 0 ns  timing.violators.setup 0
+note[TIM0304]: 15 arcs of kind RemovalFalling are not timed
+note[TIM0304]: 12 arcs of kind NonSeqSetupRising are not timed
+note[TIM0304]: 12 arcs of kind NonSeqHoldRising are not timed
+note: 1 more TIM0304 in the run record
+9 repeated diagnostics not shown; all are in the run record
+{
+  "out_dir": "out/mcmm/ss",
+  "files": [
+    "summary.txt"
+  ],
+  "endpoints": 9,
+  "timed_setup": 8,
+  "timed_hold": 8,
+  "setup_paths": 0,
+  "hold_paths": 0,
+  "points": 0,
+  "walks": 2,
+  "setup_wns_ps": 152.5000294522597,
+  "setup_tns_ps": 0.0,
+  "violating": 0,
+  "hold_wns_ps": 456.0458891695336,
+  "hold_tns_ps": 0.0,
+  "hold_violating": 0,
+  "scenarios": [
+    {
+      "name": "func_ss",
+      "corner": "ss",
+      "mode": "func",
+      "setup": {
+        "wns": 152.5000294522597,
+        "tns": 0.0,
+        "failing": 0
+      },
+      "hold": {
+        "wns": 456.0458891695336,
+        "tns": 0.0,
+        "failing": 0
+      }
+    },
+    {
+      "name": "func_ff",
+      "corner": "ff",
+      "mode": "func",
+      "setup": {
+        "wns": 598.8223233467327,
+        "tns": 0.0,
+        "failing": 0
+      },
+      "hold": {
+        "wns": 276.2085954767771,
+        "tns": 0.0,
+        "failing": 0
+      }
+    }
+  ]
+}
+```
+
+Without `scenario` a command reports the worst over the scenarios that cover the check, and a report adds the figures of each scenario in order. With `scenario` it gives the figures of that scenario alone. The same parameter is on `timing.summary`, `timing.slack`, `timing.paths`, `timing.clock_latency`, `timing.clock_skew` and `timing.drc`; the [command reference](/reference/sc/) has each. The path commands without a name show the path of the scenario that has the worst slack for the check and name it.
+
+The total negative slack of the worst figure adds, for each endpoint, its smallest slack over the scenarios that cover the check. It is not the sum of the totals of the scenarios, which would count an endpoint once for each scenario.
+
+The timer holds one mode (see the limits on the [design page](/design/timing/corners-and-modes/#limits)): all scenarios of a design name the same mode. A mode other than `default` is read with `io.read_sdc` as above; `timing.scenarios` refuses a list that names a mode the files do not have. Some commands use one scenario only and say so in a note: DRC repair, clock tree synthesis and the estimates of optimisation.
 </GuideSection>
 
 ## On-chip variation

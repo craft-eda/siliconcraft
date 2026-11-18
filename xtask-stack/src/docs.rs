@@ -16,7 +16,7 @@ use sc_db::checkpoint::format::{
     ALIGN, CHUNK_ROWS, ElemKind, FieldDoc, HEADER_FIELDS, HEADER_LEN, MANIFEST_FIELDS,
     SCHEMA_VERSION, SECTION_FIELDS,
 };
-use sc_db::checkpoint::sections::SECTIONS;
+use sc_db::checkpoint::sections::{OPTIONAL_GROUPS, SECTIONS};
 use sc_io::coverage::{Construct, Item, report};
 
 use crate::{capabilities, cite, cmd, codelinks, coverage, labels};
@@ -639,6 +639,24 @@ the core sections.\n\n"
 | Name | Element type | Size in bytes | Reason |\n|---|---|---|---|\n",
     );
     for s in SECTIONS {
+        let _ = writeln!(
+            out,
+            "| `{}` | `{}` | {} | {} |",
+            s.name,
+            escape(s.kind.name()),
+            s.kind.size(),
+            escape(s.doc)
+        );
+    }
+    out.push_str(
+        "\n### Optional core sections\n\nThese sections are written only when the design needs them, each group \
+all together or not at all: the corners after the first (written with more than one corner), \
+the modes of the constraint files (written when a file is in a mode other than `default`) and \
+the scenarios (written when the design declares scenarios). A design without them writes the \
+same bytes as one that never had the feature.\n\n\
+| Name | Element type | Size in bytes | Reason |\n|---|---|---|---|\n",
+    );
+    for s in OPTIONAL_GROUPS.iter().flat_map(|g| g.iter()) {
         let _ = writeln!(
             out,
             "| `{}` | `{}` | {} | {} |",
@@ -1730,6 +1748,9 @@ mod tests {
         assert!(page.starts_with("---\ntitle: Checkpoint format\n---\n"));
         assert!(page.contains("Schema version: 1"));
         for s in SECTIONS {
+            assert!(page.contains(&format!("`{}`", s.name)), "{}", s.name);
+        }
+        for s in OPTIONAL_GROUPS.iter().flat_map(|g| g.iter()) {
             assert!(page.contains(&format!("`{}`", s.name)), "{}", s.name);
         }
         for f in HEADER_FIELDS

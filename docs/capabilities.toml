@@ -79,9 +79,9 @@ guide = "timing/corners-and-modes#library-sets"
 name = "Library sets with several corners"
 need = "Several characterisation corners loaded together"
 reference = "OpenSTA corners"
-status = "planned"
+status = "in-progress"
 issues = [33, 41]
-note = "Today one library per set"
+note = "`lib.load` takes more corners after the first; cells are matched by name, pins and arcs must agree; the timer builds one library per corner"
 
 [[capability]]
 guide = "hierarchy/blocks#uniquify-and-flat-view"
@@ -1071,8 +1071,9 @@ guide = "timing/corners-and-modes#multi-corner-multi-mode-analysis"
 name = "Multi-corner multi-mode analysis"
 need = "Several scenarios analysed together"
 reference = "OpenSTA corners (modes limited)"
-status = "planned"
+status = "in-progress"
 issues = [79, 33]
+note = "Scenarios of a corner, a mode and checks are declared and stored; the timer analyses all of them and reports each and the worst; one mode per timer, and the steiner wire model, the buffered net model and gain mode need one corner"
 
 [[capability]]
 guide = "timing/corners-and-modes#on-chip-variation"
