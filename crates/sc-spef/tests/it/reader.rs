@@ -811,6 +811,48 @@ fn a_coupling_capacitor_may_name_the_other_net_first() {
     fails(&text, "SPF0115", 17);
 }
 
+/// Without `*CONN` the reader cannot tell which pin is on the net, so the first node stays `a`
+/// and the second is the partner; with a `*CONN` that lists neither node it is the same; with
+/// both nodes on the net the first is `a` and the second is the partner.
+#[test]
+fn a_coupling_capacitor_without_a_side_on_its_net_keeps_the_file_order() {
+    let pin = |i: &str, p: &str| SpefNode::Pin {
+        inst: i.to_owned(),
+        pin: p.to_owned(),
+    };
+    let partner = |i: &str, p: &str| {
+        Some(SpefPartner::Pin {
+            inst: i.to_owned(),
+            pin: p.to_owned(),
+        })
+    };
+    // No `*CONN`.
+    let (s, _) = ok(&with_head("*D_NET n 1\n*CAP\n1 w:A u:Y 1\n*END\n"));
+    let c = &s.nets[0].caps[0];
+    assert_eq!(
+        (c.a.clone(), c.b.clone()),
+        (pin("w", "A"), partner("u", "Y"))
+    );
+    // A `*CONN` that lists neither node.
+    let (s, _) = ok(&with_head(
+        "*D_NET n 1\n*CONN\n*I v:Z O\n*CAP\n1 w:A u:Y 1\n*END\n",
+    ));
+    let c = &s.nets[0].caps[0];
+    assert_eq!(
+        (c.a.clone(), c.b.clone()),
+        (pin("w", "A"), partner("u", "Y"))
+    );
+    // Both nodes on the net.
+    let (s, _) = ok(&with_head(
+        "*D_NET n 1\n*CONN\n*I w:A I\n*I u:Y O\n*CAP\n1 u:Y w:A 1\n*END\n",
+    ));
+    let c = &s.nets[0].caps[0];
+    assert_eq!(
+        (c.a.clone(), c.b.clone()),
+        (pin("u", "Y"), partner("w", "A"))
+    );
+}
+
 /// `OpenRCX` writes each coupling capacitor in both nets with the same node order, so in one of
 /// the two nets a pin, a port or an internal node of the other net comes first. The capacitor
 /// belongs to the net whose `*D_NET` holds it: its node is `a`, the other node is the partner.

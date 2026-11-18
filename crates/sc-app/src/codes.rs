@@ -292,6 +292,8 @@ pub const SPEF_NET_REFUSED: Code = Code::warning("APP1435");
 pub const SPEF_KEPT: Code = Code::note("APP1436");
 /// `timing.write_spef` writes the estimate for a net whose stored network the timer cannot use.
 pub const SPEF_WRITE_UNUSABLE: Code = Code::note("APP1437");
+/// A second net of a SPEF file reaches a net of the design that an earlier net of the file has.
+pub const SPEF_NET_TWICE: Code = Code::warning("APP1438");
 
 /// A flow script has an extension whose front end this build does not have.
 pub const SCRIPT_FRONT_END_MISSING: Code = Code::error("APP1301");
@@ -1068,7 +1070,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SPEF_NET_UNKNOWN,
         summary: "SPEF net is not in the design",
-        explanation: "A net of the SPEF file has no net of the design with its name and bit, so `io.read_spef` leaves it out. The message gives the number of such nets and the first. A file of another netlist, or of supply nets the design does not hold, gives this. Severity: warning.",
+        explanation: "A net of the SPEF file has no net of the design with its name and bit, and the ports of its `*CONN` do not all lie on one net of the design, so `io.read_spef` leaves it out. The message gives the number of such nets and the first. A file of another netlist, or of supply nets the design does not hold, gives this. Severity: warning.",
     },
     CodeInfo {
         code: SPEF_NODE_UNKNOWN,
@@ -1093,12 +1095,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SPEF_NET_REFUSED,
         summary: "SPEF net with a network the database refuses",
-        explanation: "The network of a net of the SPEF file breaks a rule of the database that the file can break: it has no node (an empty `*D_NET`), or a resistor joins a node to itself. `io.read_spef` leaves the net out and stores the others. The message gives the number of such nets, and the first with its reason. Severity: warning.",
+        explanation: "The network of a net of the SPEF file breaks a rule of the database that the file can break: it has no node (an empty `*D_NET`), a resistor joins a node to itself, or it has more nodes than the database indexes. `io.read_spef` leaves the net out and stores the others. The message gives the number of such nets, and the first with its reason. Severity: warning.",
     },
     CodeInfo {
         code: SPEF_KEPT,
         summary: "nets of the RC corner keep their stored network",
         explanation: "`io.read_spef` replaces the network of each net it stores and leaves the other nets of the RC corner as they were, so the nets that the file does not cover (a net left out with a warning, or a net the file does not list) keep the network of `route.extract` or of an earlier read, and the timer uses it. The message gives the number of such nets. Severity: note.",
+    },
+    CodeInfo {
+        code: SPEF_NET_TWICE,
+        summary: "two SPEF nets reach one net of the design",
+        explanation: "A net of the SPEF file is found in the design by its name, or by the ports of its `*CONN` when the design names that net after its port. A second net of the file reached the same net of the design, so `io.read_spef` keeps the first and leaves the second out. The message gives the number of such nets, and the first with the two names. Severity: warning.",
     },
     CodeInfo {
         code: SPEF_WRITE_UNUSABLE,

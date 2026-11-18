@@ -588,13 +588,72 @@ fn read_spef_stores_every_net_of_the_openrcx_reference() {
     );
     assert_eq!(out["nets"], d_nets, "{out}");
     // The design names the net of an output port after the port; the DEF and so the SPEF name
-    // it after the net of the DEF (`net10`). Those 134 nets are the only ones left out, with
-    // `APP1429`.
-    assert_eq!(out["skipped"], 134, "{out}");
-    assert_eq!(out["stored"], d_nets - 134, "{out}");
+    // it after the net of the DEF (`net10`). The net is found by the port in its `*CONN`.
+    assert_eq!(out["skipped"], 0, "{out}");
+    assert_eq!(out["stored"], 16021, "{out}");
+    assert!(of(&all, "APP1429").is_empty(), "{:?}", of(&all, "APP1429"));
+    assert!(of(&all, "APP1438").is_empty(), "{:?}", of(&all, "APP1438"));
+}
+
+/// A net that the design does not have by name is found by the ports in its `*CONN`; a second
+/// net of the file that reaches the same net of the design is left out and named with the first.
+#[test]
+fn read_spef_finds_a_net_by_its_port_and_leaves_out_a_second_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = routed(dir.path());
+    let f = dir.path().join("x.spef");
+    let body = "*D_NET r0 1
+*CONN
+*I b0:X O
+*I f0:D I
+*I u_nor:A I
+*CAP
+1 b0:X 1.5
+*END
+*D_NET alias0 1
+*CONN
+*P q[0] O
+*CAP
+1 q[0] 1
+*END
+*D_NET alias1 1
+*CONN
+*P q[0] O
+*CAP
+1 q[0] 2
+*END
+*D_NET alias2 1
+*CONN
+*P q[0] O
+*P q[1] O
+*CAP
+1 q[0] 2
+*END
+";
+    std::fs::write(&f, format!("{HEAD}{body}")).unwrap();
+    let _ = ctx.env.events.take_sorted();
+    let out = read_spef(&mut ctx, &f);
+    let all = diags(&mut ctx);
+    assert_eq!(
+        (
+            out["nets"].as_u64(),
+            out["stored"].as_u64(),
+            out["skipped"].as_u64()
+        ),
+        (Some(4), Some(2), Some(2)),
+        "{out}"
+    );
     assert_eq!(
         of(&all, "APP1429"),
-        ["134 nets of the file are not in the design; the first: `net10`"]
+        ["1 nets of the file are not in the design; the first: `alias2`"],
+        "{all:?}"
+    );
+    assert_eq!(
+        of(&all, "APP1438"),
+        [
+            "1 nets of the file reach a net of the design that an earlier net has; the first: `alias1` and `alias0` are one net of the design"
+        ],
+        "{all:?}"
     );
 }
 

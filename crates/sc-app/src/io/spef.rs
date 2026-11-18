@@ -32,8 +32,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::builtin::fail;
 use crate::codes::{
-    SPEF_COUPLING_FOLDED, SPEF_KEPT, SPEF_NET_REFUSED, SPEF_NET_UNKNOWN, SPEF_NODE_UNKNOWN,
-    SPEF_VALUE,
+    SPEF_COUPLING_FOLDED, SPEF_KEPT, SPEF_NET_REFUSED, SPEF_NET_TWICE, SPEF_NET_UNKNOWN,
+    SPEF_NODE_UNKNOWN, SPEF_VALUE,
 };
 use crate::registry::Registry;
 
@@ -109,6 +109,25 @@ impl<'a> Names<'a> {
             insts,
             ports,
         }
+    }
+
+    /// The net of the design for a SPEF net: the net of its name and bit, or else the one net
+    /// that every port of its `*CONN` is on (a net named after its port in the design, and after
+    /// another net in the file). A net with no port, or with ports on different nets, has none.
+    fn net_of(&self, s: &SpefNet) -> Option<NetId> {
+        if let Some(&n) = self.nets.get(&(s.name.as_str(), s.bit)) {
+            return Some(n);
+        }
+        let mut found = None;
+        for c in &s.conns {
+            if let SpefConn::Port { name, .. } = c {
+                let net = self.d.ports.net_of(*self.ports.get(name)?)?;
+                if *found.get_or_insert(net) != net {
+                    return None;
+                }
+            }
+        }
+        found
     }
 
     fn pin(&self, inst: &str, pin: &str) -> Option<PinId> {
@@ -307,7 +326,7 @@ impl Command<Ctx> for ReadSpefCmd {
         .with_description(
             "Reads a SPEF file and stores one RC network for each of its nets, for an RC corner. The timer reads a stored network before its estimate, whatever `timing.wire` says, and `timing.write_spef` writes it.\n\n\
             Names are the names of the design: a net is its name and bit, an instance its name, a pin the name of its cell pin and a port the name of a port of the top module. The units of the file are converted to fF and kOhm. Pin capacitances are not in the networks (the timer takes them from the library). Coupling capacitors are added to the capacitance to ground of their node on the net that lists them, because the database stores no coupling (`APP1432` says so).\n\n\
-            A net of the file that the design does not have (`APP1429`), a net with a pin or port that is not on that net of the design (`APP1430`), a value the database cannot store (`APP1431`) or a network the database refuses, an empty `*D_NET` or a resistor from a node to itself (`APP1435`), is left out with a warning that names the net and the reason, and the others are stored. A failed read stores nothing.\n\n\
+            A net of the file that the design does not have by name or by the ports of its `*CONN` (`APP1429`; a net that the design names after its port is found by the port, if all its ports are on one net), a second net of the file that reaches the same net of the design (`APP1438`), a net with a pin or port that is not on that net of the design (`APP1430`), a value the database cannot store (`APP1431`) or a network the database refuses, an empty `*D_NET` or a resistor from a node to itself (`APP1435`), is left out with a warning that names the net and the reason, and the others are stored. A failed read stores nothing.\n\n\
             A read replaces the network of each net it stores and leaves the other nets of the RC corner as they are: the nets the file does not cover keep the network of `route.extract` or of an earlier read, and the timer uses it. The output gives their number as `kept`, and `APP1436` says so when it is not 0. Only the top module is looked up by name.\n\n\
             `rc_corner` defaults to the RC corner of the first corner of the design.",
         )
@@ -361,7 +380,7 @@ params = { file = "out/help/extracted.spef" }
             "SPF0101", "SPF0102", "SPF0103", "SPF0104", "SPF0105", "SPF0106", "SPF0107",
             "SPF0108", "SPF0109", "SPF0110", "SPF0111", "SPF0112", "SPF0113", "SPF0114",
             "SPF0115", "SPF0117", "SPF0118", "SPF0119", "SPF0120", "SPF0121", "APP1428",
-            "APP1429", "APP1430", "APP1431", "APP1432", "APP1435", "APP1436", "DB0221", "DB0222", "IO0002",
+            "APP1429", "APP1430", "APP1431", "APP1432", "APP1435", "APP1436", "APP1438", "DB0221", "DB0222", "IO0002",
         ])
         .with_plain_strings(&["rc_corner"])
         .with_undoable(true)
@@ -404,7 +423,7 @@ params = { file = "out/help/extracted.spef" }
             &spef.nets,
             |s| (s.caps.len() + s.res.len() + s.conns.len()) as u64,
             |_, s| {
-                let Some(&net) = names.nets.get(&(s.name.as_str(), s.bit)) else {
+                let Some(net) = names.net_of(s) else {
                     let shown = s
                         .bit
                         .map_or_else(|| s.name.clone(), |b| format!("{}[{b}]", s.name));
@@ -413,7 +432,8 @@ params = { file = "out/help/extracted.spef" }
                 Ok(network(&names, net, s, dbu_per_um).map(|(rc, f)| (net, rc, f)))
             },
         )?;
-        let (mut unknown, mut node, mut value, mut refused) = (
+        let (mut unknown, mut node, mut value, mut refused, mut twice) = (
+            Fold::default(),
             Fold::default(),
             Fold::default(),
             Fold::default(),
@@ -421,9 +441,19 @@ params = { file = "out/help/extracted.spef" }
         );
         let mut folded = 0_u64;
         let mut stored: Vec<(NetId, RcNet)> = Vec::new();
-        for r in made {
+        // The first net of the file that reaches a net of the design has it.
+        let mut owner: HashMap<NetId, &str> = HashMap::new();
+        for (r, s) in made.into_iter().zip(&spef.nets) {
             match r {
                 Ok((net, rc, f)) => {
+                    if let Some(first) = owner.get(&net) {
+                        twice.add(format!(
+                            "`{}` and `{first}` are one net of the design",
+                            s.name
+                        ));
+                        continue;
+                    }
+                    owner.insert(net, &s.name);
                     folded += f;
                     stored.push((net, rc));
                 }
@@ -433,7 +463,7 @@ params = { file = "out/help/extracted.spef" }
                 Err(Left::Refused(m)) => refused.add(m),
             }
         }
-        let skipped = unknown.count + node.count + value.count + refused.count;
+        let skipped = unknown.count + node.count + value.count + refused.count + twice.count;
         for (code, f, what) in [
             (
                 SPEF_NET_UNKNOWN,
@@ -454,6 +484,11 @@ params = { file = "out/help/extracted.spef" }
                 SPEF_NET_REFUSED,
                 &refused,
                 "nets of the file have a network the database refuses",
+            ),
+            (
+                SPEF_NET_TWICE,
+                &twice,
+                "nets of the file reach a net of the design that an earlier net has",
             ),
         ] {
             if f.count > 0 {
