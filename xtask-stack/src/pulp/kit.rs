@@ -200,9 +200,9 @@ pub(crate) struct LayerRcRow {
 }
 
 /// A `via_rc` row of `bench/reference/synth.toml`.
-#[derive(Debug, Deserialize, serde::Serialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ViaRcRow {
+pub struct ViaRcRow {
     pub layer: String,
     pub resistance_kohm: f64,
 }

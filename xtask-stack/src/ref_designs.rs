@@ -426,6 +426,8 @@ pub fn build_sclib_of(
         std::fs::remove_file(&out)?;
     }
     let (tech, cells) = sky130_lefs()?;
+    let config = std::fs::read_to_string(root.join(CONFIG))
+        .with_context(|| format!("cannot read {CONFIG}"))?;
     let mut args: Vec<String> = vec!["lib".into(), "build".into()];
     args.extend([
         "--liberty".into(),
@@ -435,9 +437,27 @@ pub fn build_sclib_of(
         "--cell-lefs".into(),
         cells.display().to_string(),
     ]);
+    args.extend(via_rc_args(&config)?);
     args.extend(["--out".into(), out.display().to_string()]);
     sc(bin, &args)?;
     Ok(out)
+}
+
+/// The `--via-rc` argument of the sky130 library from the `via_rc` rows of its entry in the
+/// reference config (none: no argument).
+///
+/// # Errors
+/// The config does not parse or has no library `sky130_hd`.
+pub fn via_rc_args(config_text: &str) -> Result<Vec<String>> {
+    let cfg: Config = toml::from_str(config_text).with_context(|| format!("bad {CONFIG}"))?;
+    let lib = cfg
+        .library
+        .get("sky130_hd")
+        .with_context(|| format!("{CONFIG}: no library `sky130_hd`"))?;
+    if lib.via_rc.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(vec!["--via-rc".into(), serde_json::to_string(&lib.via_rc)?])
 }
 
 /// The technology LEF and the merged cell LEF of the sky130hd platform of the pinned ORFS
@@ -1201,6 +1221,41 @@ pub fn run(root: &Path, names: &[String], sec_limit: u64) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    /// The via rows of the repository are the `set_layer_rc -via` lines of the platform
+    /// `setRC.tcl` they copy (a mutation of a digit in `synth.toml` fails).
+    #[test]
+    fn the_sky130_via_resistance_is_the_platform_one() {
+        let text = std::fs::read_to_string(crate::workspace_root().join(CONFIG)).unwrap();
+        let args = super::via_rc_args(&text).unwrap();
+        assert_eq!(args.len(), 2, "{args:?}");
+        assert_eq!(args[0], "--via-rc");
+        let rows: serde_json::Value = serde_json::from_str(&args[1]).unwrap();
+        let set_rc = "set_layer_rc -via mcon -resistance 9.249146E-3\n\
+            set_layer_rc -via via -resistance 4.5E-3\n\
+            set_layer_rc -via via2 -resistance 3.368786E-3\n\
+            set_layer_rc -via via3 -resistance 0.376635E-3\n\
+            set_layer_rc -via via4 -resistance 0.00580E-3\n";
+        let want: Vec<(String, f64)> = set_rc
+            .lines()
+            .map(|l| {
+                let w: Vec<&str> = l.split_whitespace().collect();
+                (w[2].to_owned(), w[4].parse().unwrap())
+            })
+            .collect();
+        let got: Vec<(String, f64)> = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                (
+                    r["layer"].as_str().unwrap().to_owned(),
+                    r["resistance_kohm"].as_f64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(got, want);
+    }
+
     use super::*;
 
     #[test]

@@ -9,6 +9,17 @@
 [library.sky130_hd]
 liberty = "sky130_fd_sc_hd__tt_025C_1v80.lib"
 corners = { ss = "sky130_fd_sc_hd__ss_100C_1v60.lib", ff = "sky130_fd_sc_hd__ff_n40C_1v95.lib" }
+# The tech LEF has no `RESISTANCE` on its cut layers, so `lib.build` gets the via resistance as
+# a parameter (`via_rc`, kOhm). Each row is a `set_layer_rc -via` line of
+# flow/platforms/sky130hd/setRC.tcl of the platform (`nix/orfs.nix`), in the order of the file;
+# the reference flow stores these values in its database and OpenRCX reads them from there.
+via_rc = [
+  { layer = "mcon", resistance_kohm = 9.249146E-3 },
+  { layer = "via", resistance_kohm = 4.5E-3 },
+  { layer = "via2", resistance_kohm = 3.368786E-3 },
+  { layer = "via3", resistance_kohm = 0.376635E-3 },
+  { layer = "via4", resistance_kohm = 0.00580E-3 },
+]
 # DONT_USE_CELLS of flow/platforms/sky130hd/config.mk in
 # The-OpenROAD-Project/OpenROAD-flow-scripts, commit 64939f3717ad7c694199ba04cb98924b98022868,
 # copied exactly (the probe cells and the multi-power-domain lpflow cells).

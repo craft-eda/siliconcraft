@@ -121,6 +121,10 @@ pub struct Library {
     /// The clock estimate of a timing flow with a wire model (`wire.clock_*` knobs).
     #[serde(default)]
     pub wire_clock: Option<crate::pulp::kit::WireRcRow>,
+    /// The via resistance of the cut layers (`lib.build` `via_rc`), for a technology LEF
+    /// without `RESISTANCE` on its cut layers (the sky130 one).
+    #[serde(default)]
+    pub via_rc: Vec<crate::pulp::kit::ViaRcRow>,
 }
 
 /// The reference inverter of a library: the driving cell of the input ports and, with
