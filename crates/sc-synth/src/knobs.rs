@@ -168,7 +168,8 @@ sc_api::knobs! {
         multi_output: String = "on", one_of("off", "on"), proposed, experimental, semantic;
         /// The cover and its price: `area` the area-flow cover that minimises the Liberty area of
         /// each cell, with the area flow of the leaves shared among their uses and ties within
-        /// 1e-9 um2. A delay map and a scoped map use the `area` engine whatever this says.
+        /// 1e-9 um2. A scoped map covers its regions with the delay objectives of the same
+        /// engine whatever this says.
         cost_model: String = "area", one_of("area"), proposed, experimental, semantic;
         /// The target stage gain `h_t` of the delay of a match, `p + g*h_t` (fanout of 4).
         gain: f64 = 4.0, range(1.5, 16.0), literature("Sutherland, Sproull and Harris, Logical Effort, 1999, the fanout-of-4 point"), experimental, semantic;
@@ -195,7 +196,7 @@ sc_api::knobs! {
         /// The window of `map.critical = wns_range`, as a multiple of the magnitude of the
         /// worst slack. It applies when no measured timer error is known for the model of the
         /// step, or when this knob is given (the user's value wins over the measurement).
-        critical_range: f64 = 0.1, range(0.0, 100.0), proposed, experimental, semantic;
+        critical_range: f64 = CRITICAL_RANGE_DEFAULT, range(0.0, 100.0), proposed, experimental, semantic;
         /// The share in percent of the gates that `map.critical = percent_cells` takes.
         critical_percent: f64 = 10.0, range(0.0, 100.0), proposed, experimental, semantic;
         /// The levels of fan-in gates added to the critical gates of `map.scope = critical`.
@@ -272,6 +273,14 @@ mod tests {
 
     fn by(n: &str) -> KnobDef {
         all().into_iter().find(|d| d.name == n).unwrap()
+    }
+
+    #[test]
+    fn the_critical_range_constant_is_the_registered_default() {
+        assert_eq!(
+            by("map.critical_range").default,
+            KnobValue::Float(CRITICAL_RANGE_DEFAULT)
+        );
     }
 
     #[test]
