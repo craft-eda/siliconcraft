@@ -143,7 +143,7 @@ pub struct CutTimes<'a> {
     /// the sinks of the structural load, as in the cover.
     pub demands: &'a [Lit],
     /// The capacitance in fF of the sink of each demand, by position, as
-    /// [`Timed::sink_caps`](super::cover::Timed::sink_caps).
+    /// [`DelayInputs::sink_caps`](super::timed::DelayInputs::sink_caps).
     pub sink_caps: Option<&'a [f64]>,
     /// The ranking ([`CutRank::Area`] gives the cuts of [`enumerate_priced_nodes`]).
     pub rank: CutRank,

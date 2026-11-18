@@ -32,7 +32,7 @@ pub mod units;
 pub use copies::{ModIndex, copy_nets_by_name, copy_origins, same_structure};
 pub use cost::{CostKind, CostModel, MinArea, Site};
 pub use cover::{
-    Cover, CoverTiming, FlopComplement, Gate, Relax, Timed, cover, cover_demands, cover_groups,
+    Cover, CoverTiming, FlopComplement, Gate, Relax, cover, cover_demands, cover_groups,
     cover_groups_counted, cover_passes, cover_timed, cover_timed_groups,
 };
 use cuts::enumerate_timed_slots_with;

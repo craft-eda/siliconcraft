@@ -63,7 +63,7 @@ pub use map::{
     CoverTiming, Critical, Cut, CutDump, CutMatcher, CutRank, CutTimes, Cuts, DFF_NODES, DelayRun,
     FS_INF, Fs, GATE_NODES, Gate, LoadRounds, Loads, MapOpts, Mapped, MatchDelay, MinArea,
     ModIndex, ModuleTimes, NetlistStats, PinBind, Priced, Region, RegionCover, RegionRun, Relax,
-    RoundStats, SeqBinding, SeqMap, SeqPending, Site, Spliced, Timed, DelayInputs, carriers, check_netlist,
+    RoundStats, SeqBinding, SeqMap, SeqPending, Site, Spliced, DelayInputs, carriers, check_netlist,
     check_netlist_units, check_netlist_with, copy_nets_by_name, copy_origins, cover,
     cover_copy_loads, cover_demands, cover_groups, cover_loads, cover_passes, cover_region,
     cover_timed, cover_timed_groups, cut_aig, cut_dump, cut_matches, distinct, enumerate,

@@ -11,12 +11,8 @@ use sc_core::id::LibCellId;
 use sc_api::diag::Diagnostic;
 
 use super::cost::{CostModel, Site};
-#[cfg(test)]
-use super::cover::Timed;
 use super::engine::objective::Objective;
 use super::engine::state::cover_on;
-#[cfg(test)]
-use super::engine::state::legacy::timed_cover_c as timed_cover_on;
 use super::engine::{CoverInput, CoverResult};
 use crate::matchlib::FlopTwin;
 
@@ -26,17 +22,6 @@ pub(super) fn area_cover<C: CostModel + ?Sized>(
     cost: &C,
 ) -> Result<CoverResult, Diagnostic> {
     cover_on(input, &AreaObjective::new(cost, input.flop_qn))
-}
-
-/// The cover under required times of the engine with the area prices of `cost`: the clock path,
-/// kept for the test that compares it with the delay objectives.
-#[cfg(test)]
-pub(super) fn timed_cover<C: CostModel + ?Sized>(
-    input: &CoverInput<'_>,
-    timed: &Timed<'_>,
-    cost: &C,
-) -> Result<CoverResult, Diagnostic> {
-    timed_cover_on(input, timed, &AreaObjective::new(cost, input.flop_qn))
 }
 
 /// The area-flow objective over the prices of a cost model.

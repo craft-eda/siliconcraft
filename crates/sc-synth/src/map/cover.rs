@@ -45,12 +45,11 @@ use sc_core::id::LibCellId;
 
 use super::cost::CostKind;
 use super::cuts::Cuts;
-use super::delay::{Fs, Loads, MatchDelay, ModuleTimes};
+use super::delay::Fs;
 use super::timed::DelayInputs;
 use super::engine::CoverInput;
 use super::multi::Group;
 use crate::matchlib::MatchLib;
-use crate::timing::WireModel;
 
 /// One cell of the cover.
 ///
@@ -204,27 +203,6 @@ pub struct CoverTiming {
     pub latest_miss: (Fs, Fs),
     /// The latest arrival of a demand after pass D, and after each later pass.
     pub worst: Vec<Fs>,
-}
-
-/// What [`cover_timed`] reads besides the cuts and the library.
-#[derive(Clone, Copy)]
-pub struct Timed<'a> {
-    /// The delay of a match.
-    pub model: &'a dyn MatchDelay,
-    /// The wire model of the structural load.
-    pub wire: &'a dyn WireModel,
-    /// The arrivals at the inputs and the required times of the outputs of the module.
-    pub times: &'a ModuleTimes,
-    /// The capacitance in fF of the sink of each demand, by position (`netlist::demand_caps`);
-    /// `None` prices every demand at [`MatchDelay::c_ref_ff`].
-    pub sink_caps: Option<&'a [f64]>,
-    /// The loads of the nets estimated from an earlier cover of the module (`map.load_rounds`):
-    /// a phase with an estimate takes it in place of the structural load of its node, with the
-    /// wire capacitance of the structural shape added. `None`: every phase has the structural
-    /// load.
-    pub loads: Option<&'a Loads>,
-    /// How the outputs that pass D cannot meet are relaxed.
-    pub relax: Relax,
 }
 
 /// How [`cover_timed`] relaxes the outputs whose pass-D arrival misses their required time.

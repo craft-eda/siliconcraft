@@ -38,9 +38,6 @@ use crate::map::cuts::{Cuts, MAX_LEAVES};
 use crate::map::multi::Group;
 use crate::matchlib::{Excluded, FlopTwin, MatchLib, Reason};
 
-#[cfg(test)]
-pub(in crate::map) mod legacy;
-
 /// The phase `name` of the step when the cover is timed (`CoverInput::live`).
 pub(in crate::map) fn phase(live: Option<&Live>, name: &'static str) -> Option<PhaseGuard> {
     live.map(|l| l.phase(name))
