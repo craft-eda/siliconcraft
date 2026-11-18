@@ -35,8 +35,14 @@ impl Span {
 
 /// Checks one diagnostic location of a reader for a source of `len` bytes read as `file`.
 /// A reader points at source text only, so a database object is a failure too.
-#[cfg(test)]
-pub(crate) fn assert_location_in_bounds(loc: &Location, file: &str, len: usize) {
+///
+/// Only built with the `testing` feature: format crates take it as a dev-dependency.
+///
+/// # Panics
+///
+/// Panics when the location is not a span of `file` inside `len` bytes.
+#[cfg(feature = "testing")]
+pub fn assert_location_in_bounds(loc: &Location, file: &str, len: usize) {
     match loc {
         Location::Span {
             file: f,

@@ -4850,6 +4850,7 @@ dependencies = [
  "sc-equiv-rtl",
  "sc-extract",
  "sc-floorplan",
+ "sc-format",
  "sc-frontend",
  "sc-grid",
  "sc-io",
@@ -4937,6 +4938,7 @@ dependencies = [
  "sc-app",
  "sc-core",
  "sc-db",
+ "sc-format",
  "sc-io",
  "sc-kernel",
  "sc-mmap",
@@ -5089,6 +5091,7 @@ dependencies = [
  "sc-core",
  "sc-equiv-aig",
  "sc-equiv-model",
+ "sc-format",
  "sc-io",
 ]
 
@@ -5162,6 +5165,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-format"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "serde_json",
+]
+
+[[package]]
 name = "sc-frontend"
 version = "0.0.0"
 dependencies = [
@@ -5202,6 +5213,7 @@ dependencies = [
  "sc-api",
  "sc-core",
  "sc-db",
+ "sc-format",
  "sc-text",
  "serde_json",
  "winnow",
@@ -5241,6 +5253,7 @@ dependencies = [
  "sc-api",
  "sc-core",
  "sc-db",
+ "sc-format",
  "sc-io",
  "sc-text",
  "serde_json",
@@ -5449,6 +5462,7 @@ dependencies = [
  "sc-bit",
  "sc-core",
  "sc-db",
+ "sc-format",
  "sc-io",
  "sc-kernel",
  "sc-word",
@@ -7805,6 +7819,7 @@ dependencies = [
  "sc-equiv-net",
  "sc-equiv-rtl",
  "sc-equiv-search",
+ "sc-format",
  "sc-frontend",
  "sc-grid",
  "sc-io",

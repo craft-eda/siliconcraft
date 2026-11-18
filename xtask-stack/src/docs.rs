@@ -17,7 +17,7 @@ use sc_db::checkpoint::format::{
     SCHEMA_VERSION, SECTION_FIELDS,
 };
 use sc_db::checkpoint::sections::{OPTIONAL_GROUPS, SECTIONS};
-use sc_io::coverage::{Construct, Item, report};
+use sc_format::coverage::{Construct, Item, report};
 
 use crate::{capabilities, cite, cmd, codelinks, coverage, labels};
 
@@ -1537,7 +1537,7 @@ fn type_name(p: &serde_json::Value) -> String {
 #[cfg(test)]
 mod tests {
     use clap::{CommandFactory, Parser};
-    use sc_io::coverage::Support;
+    use sc_format::coverage::Support;
 
     use super::*;
 
@@ -1863,11 +1863,11 @@ mod tests {
                 note: "",
             },
         ];
-        let items = sc_io::coverage::parse_inventory(
+        let items = sc_format::coverage::parse_inventory(
             "cell\tlibrary\t5.7\tp1, Cell\t\ncell\tlibrary\t5.7\tdup\t\n",
         );
         assert!(items.is_err());
-        let items = sc_io::coverage::parse_inventory(
+        let items = sc_format::coverage::parse_inventory(
             "cell\tlibrary\t5.7\tp1, Cell\tcontext not in reference\nx\tlibrary\t6.0\tp2, X\t\n",
         )
         .unwrap();
@@ -1883,7 +1883,8 @@ mod tests {
         assert!(page.contains("An ignored construct gives one note with a count."));
         assert!(!page.contains("parser only"));
         let items =
-            sc_io::coverage::parse_inventory("x\tlibrary\t6.0\tlef.y, x\tparser only\n").unwrap();
+            sc_format::coverage::parse_inventory("x\tlibrary\t6.0\tlef.y, x\tparser only\n")
+                .unwrap();
         let page = coverage_page("Demo coverage", "src", &table, &items, &[], "");
         assert!(page.contains("Entries marked parser only cite the Si2 parser grammar"));
     }
@@ -2493,7 +2494,7 @@ mod tests {
 
     #[test]
     fn the_filter_is_plain_text_toggles_with_counts() {
-        let c = sc_io::coverage::Counts {
+        let c = sc_format::coverage::Counts {
             supported: 3,
             ignored: 2,
             warned: 0,

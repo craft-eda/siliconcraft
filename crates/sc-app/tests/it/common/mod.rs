@@ -200,7 +200,7 @@ impl Command<Ctx> for Read {
 
     fn run(&self, _: &mut Ctx, p: ReadParams) -> Result<u64, Diagnostic> {
         let bytes = std::fs::read(&p.path).map_err(|e| {
-            Diagnostic::new(sc_io::IO0002, format!("cannot read `{}`: {e}", p.path))
+            Diagnostic::new(sc_format::IO0002, format!("cannot read `{}`: {e}", p.path))
         })?;
         Ok(u64::try_from(bytes.len()).unwrap())
     }

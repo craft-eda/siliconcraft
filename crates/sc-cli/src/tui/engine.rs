@@ -401,7 +401,7 @@ impl Engine {
         for (name, value) in &self.base.set {
             let v = toml::Value::try_from(value).map_err(|e| {
                 Diagnostic::new(
-                    sc_io::IO0002,
+                    sc_format::IO0002,
                     format!("cannot write the value of knob `{name}`: {e}"),
                 )
             })?;
@@ -447,7 +447,7 @@ impl Engine {
                 ));
             }
             Err(e) => out.diag(Diagnostic::new(
-                sc_io::IO0002,
+                sc_format::IO0002,
                 format!("cannot write `{file}`: {e}"),
             )),
         }

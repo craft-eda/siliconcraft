@@ -103,7 +103,7 @@ impl StepStore for Spy {
         db: &Db,
     ) -> Result<(), Diagnostic> {
         if self.fail_save.lock().unwrap().as_deref() == Some(step.as_str()) {
-            return Err(Diagnostic::new(sc_io::IO0002, "disk full"));
+            return Err(Diagnostic::new(sc_format::IO0002, "disk full"));
         }
         self.saved
             .lock()
@@ -115,7 +115,7 @@ impl StepStore for Spy {
     fn load(&self, step: &StepPath, hash: CheckpointHash) -> Result<Loaded, Diagnostic> {
         self.loads.fetch_add(1, Ordering::SeqCst);
         if self.fail_load.load(Ordering::SeqCst) {
-            return Err(Diagnostic::new(sc_io::IO0002, "cannot read"));
+            return Err(Diagnostic::new(sc_format::IO0002, "cannot read"));
         }
         let mut l = self.inner.load(step, hash)?;
         if self.alter.load(Ordering::SeqCst) {

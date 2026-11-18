@@ -19,9 +19,9 @@ use sc_db::library::{Direction, LayerKind, MasterClass, PinUse, ViaRule};
 use sc_db::tracks::{Tracks, tracks_of};
 use sc_db::{Design, LibSet, MasterRef, PlaceStatus, TrackDir};
 use sc_drc::Tech;
+use sc_format::IO0002;
 use sc_grid::codes::NOT_A_ROUTING_LAYER;
 use sc_grid::layers::{fixed_wiring, routing_layers};
-use sc_io::IO0002;
 use sc_kernel::{Ctx, try_map};
 use sc_route::RoutePinAccessKnobs;
 use sc_route::access::{

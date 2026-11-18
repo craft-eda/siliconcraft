@@ -840,7 +840,7 @@ mod integration_sink_tests {
             assert_ne!(events, &[]);
             self.calls.lock().unwrap().push((self.id, "events"));
             if self.id == 0 {
-                return Err(Diagnostic::new(sc_io::IO0002, "first events"));
+                return Err(Diagnostic::new(sc_format::IO0002, "first events"));
             }
             Ok(())
         }
@@ -850,7 +850,7 @@ mod integration_sink_tests {
             assert_eq!(metrics[0].value.to_bits(), 7.0f64.to_bits());
             self.calls.lock().unwrap().push((self.id, "metrics"));
             if self.id == 0 {
-                return Err(Diagnostic::new(sc_io::IO0002, "first metrics"));
+                return Err(Diagnostic::new(sc_format::IO0002, "first metrics"));
             }
             Ok(())
         }
@@ -878,7 +878,7 @@ mod integration_sink_tests {
             .unwrap();
         assert_eq!(result.disposition, super::InteractiveDisposition::Accepted);
         let error = result.sink_error.unwrap();
-        assert_eq!(error.code(), sc_io::IO0002);
+        assert_eq!(error.code(), sc_format::IO0002);
         assert_eq!(error.message, "first events");
         assert_eq!(
             *calls.lock().unwrap(),

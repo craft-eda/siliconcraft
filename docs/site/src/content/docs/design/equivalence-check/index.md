@@ -35,7 +35,7 @@ flowchart TD
   net --> model
   model --> aig
   search --> aig
-  group["sc-api, sc-core, sc-aiger, sc-io"]
+  group["sc-api, sc-core, sc-aiger, sc-format, sc-io"]
   equiv -.-> group
   model -.-> group
 ```
@@ -51,7 +51,7 @@ The checker owns the meaning of its verdict and shares only plumbing. The rule i
 | Crate | May use outside the group |
 |---|---|
 | `sc-equiv-aig` | `sc-api`, `sc-core`, `sc-aiger`, `sc-io` |
-| `sc-equiv-model` | `sc-api`, `sc-core`, `sc-aiger`, `sc-io` |
+| `sc-equiv-model` | `sc-api`, `sc-core`, `sc-aiger`, `sc-format`, `sc-io` |
 | `sc-equiv-net` | `sc-api`, `sc-core`, `sc-io` |
 | `sc-equiv-word` | `sc-api`, `sc-core`, `sc-aiger`, `sc-io`, `sc-word` |
 | `sc-equiv-rtl` | `sc-api`, `sc-core`, `sc-aiger`, `sc-io`, `sc-slang`, `sc-worker` |
@@ -76,7 +76,8 @@ Some crates are used in part. For these `xtask/layers.toml` (`[isolated.equiv.pa
 - `sc-check`: `Patterns`, `patterns`.
 - `sc-sat`: `BatSolver`, `Budget`, `Lit`, `Model`, `SatKnobs`, `SatResult`, `SatSolver`, `SatStats`, `Var`, `batsat_backend`, `knobs`, `solver`, `types`.
 - `sc-kernel`: `Job`, `Progress`, `Rng`, `TaskKey`, `guard`, `job`, `rng`.
-- `sc-io`: `Span`, `Spanned`, `liberty::Bus`, `liberty::BusKind`, `liberty::BusType`, `liberty::Cell`, `liberty::Library`, `liberty::PgPin`, `liberty::Pin`, `liberty::PinThresholds`, `liberty::Seq`, `liberty::SeqKind`, `liberty::Table`, `liberty::TableKind`, `liberty::Template`, `liberty::Thresholds`, `liberty::Timing`, `liberty::expr`, `liberty::model`, `liberty::read`, `span`, `verilog::Assign`, `verilog::Bit`, `verilog::Conns`, `verilog::Decl`, `verilog::DeclKind`, `verilog::Expr`, `verilog::Instance`, `verilog::Module`, `verilog::Netlist`, `verilog::Sel`, `verilog::model`, `verilog::read`.
+- `sc-format`: `Span`, `Spanned`, `span`.
+- `sc-io`: `liberty::Bus`, `liberty::BusKind`, `liberty::BusType`, `liberty::Cell`, `liberty::Library`, `liberty::PgPin`, `liberty::Pin`, `liberty::PinThresholds`, `liberty::Seq`, `liberty::SeqKind`, `liberty::Table`, `liberty::TableKind`, `liberty::Template`, `liberty::Thresholds`, `liberty::Timing`, `liberty::expr`, `liberty::model`, `liberty::read`, `verilog::Assign`, `verilog::Bit`, `verilog::Conns`, `verilog::Decl`, `verilog::DeclKind`, `verilog::Expr`, `verilog::Instance`, `verilog::Module`, `verilog::Netlist`, `verilog::Sel`, `verilog::model`, `verilog::read`.
 
 Why:
 
@@ -87,9 +88,10 @@ Why:
 - `sc-check`: sc-check may suggest patterns, never decide or rewrite: its comparison is two-valued.
 - `sc-sat`: the search uses the solver interface, its types and the BatSat backend; the benchmark sets and the code table are not part of it.
 - `sc-kernel`: the checker uses the job runner and the random streams; the context (it holds the database), the data-parallel helpers, the commit rounds and the backends belong to the placers.
+- `sc-format`: the checker uses the span of a parse model value, to read a Liberty expression in place.
 - `sc-io`: the checker uses the readers and their parse models only: the Verilog loader joins nets and ties constants, and the checker maps the parse model itself.
 
-Edges are judged where they are reached, per crate, not as one closure of the group: `sc-equiv` to `sc-check` fails, while `sc-equiv` to `sc-equiv-search`, which uses `sc-check`, passes. The shared crates have lists of their own (`[isolated.equiv.shared]`), so `sc-worker` to `sc-frontend`, `sc-io` to `sc-libbuild`, `sc-slang` to `sc-frontend` or `sc-check` to `sc-synth` fails for every crate that reaches them.
+Edges are judged where they are reached, per crate, not as one closure of the group: `sc-equiv` to `sc-check` fails, while `sc-equiv` to `sc-equiv-search`, which uses `sc-check`, passes. The shared crates have lists of their own (`[isolated.equiv.shared]`), and the external crates of each of them (`[isolated.equiv.shared-external]`, default deny like `external`), so `sc-worker` to `sc-frontend`, `sc-io` to `sc-libbuild`, `sc-slang` to `sc-frontend` or `sc-check` to `sc-synth` fails for every crate that reaches them.
 
 ## Three checks
 

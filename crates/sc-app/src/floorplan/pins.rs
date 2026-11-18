@@ -242,7 +242,7 @@ params = { file = "crates/sc-app/help/data/pins.toml" }
 
     fn run(&self, ctx: &mut Ctx, p: PinRulesParams) -> Result<PinRulesOut, Diagnostic> {
         let text = std::fs::read_to_string(&p.file).map_err(|e| {
-            Diagnostic::new(sc_io::IO0002, format!("cannot read `{}`: {e}", p.file))
+            Diagnostic::new(sc_format::IO0002, format!("cannot read `{}`: {e}", p.file))
         })?;
         let file = sc_pins::file::parse(&text, &p.file)?;
         let snap = ctx.db.snapshot();

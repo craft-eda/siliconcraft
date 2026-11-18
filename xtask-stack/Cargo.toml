@@ -32,6 +32,7 @@ sc-equiv-rtl = { path = "../crates/sc-equiv-rtl" }
 sc-equiv-search = { path = "../crates/sc-equiv-search" }
 sc-frontend = { path = "../crates/sc-frontend" }
 sc-grid = { path = "../crates/sc-grid" }
+sc-format = { path = "../crates/sc-format" }
 sc-io = { path = "../crates/sc-io" }
 sc-text = { path = "../crates/sc-text" }
 sc-kernel = { path = "../crates/sc-kernel" }

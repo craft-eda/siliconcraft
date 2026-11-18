@@ -38,7 +38,7 @@ use tail::{Line as TailLine, MAX_PER_POLL, Poll, Tail};
 const POLL_MS: u64 = 200;
 
 fn io_error(what: &str, e: &io::Error) -> Diagnostic {
-    Diagnostic::new(sc_io::IO0002, format!("{what}: {e}"))
+    Diagnostic::new(sc_format::IO0002, format!("{what}: {e}"))
 }
 
 fn key(step: &str) -> String {
@@ -245,7 +245,7 @@ pub fn watch(reg: &Registry, run: &Path, interactive: bool) -> Result<i32, Diagn
     }
     if !run.is_dir() {
         return Err(Diagnostic::new(
-            sc_io::IO0002,
+            sc_format::IO0002,
             format!("`{}` is not a run directory", run.display()),
         ));
     }

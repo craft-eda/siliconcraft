@@ -7,6 +7,7 @@
 "sc-core" = 0
 "sc-alloc-probe" = 0
 "sc-text" = 0
+"sc-format" = 0
 "sc-db" = 1
 "sc-mmap" = 1
 "sc-word" = 1
@@ -60,6 +61,7 @@
 "sc-ui" = ["sc-render", "sc-craft-adapter"]
 "sc-api" = ["sc-core"]
 "sc-text" = ["sc-core"]
+"sc-format" = ["sc-api"]
 "sc-db" = ["sc-mmap"]
 "sc-word" = ["sc-db", "sc-irtext"]
 "sc-bit" = ["sc-aiger", "sc-db", "sc-irtext"]
@@ -122,7 +124,7 @@ build-allow = []
 # crates a crate may use are limited by `same-layer` above.
 [isolated.equiv.allow]
 "sc-equiv-aig" = ["sc-api", "sc-core", "sc-aiger", "sc-io"]
-"sc-equiv-model" = ["sc-api", "sc-core", "sc-aiger", "sc-io"]
+"sc-equiv-model" = ["sc-api", "sc-core", "sc-aiger", "sc-format", "sc-io"]
 "sc-equiv-net" = ["sc-api", "sc-core", "sc-io"]
 "sc-equiv-word" = ["sc-api", "sc-core", "sc-aiger", "sc-io", "sc-word"]
 "sc-equiv-rtl" = ["sc-api", "sc-core", "sc-aiger", "sc-io", "sc-slang", "sc-worker"]
@@ -146,7 +148,7 @@ build-allow = []
 "sc-core" = []
 "sc-mmap" = []
 "sc-db" = ["sc-api", "sc-core", "sc-mmap"]
-"sc-io" = ["sc-api", "sc-core", "sc-db", "sc-text"]
+"sc-io" = ["sc-api", "sc-core", "sc-db", "sc-format", "sc-text"]
 "sc-kernel" = ["sc-api", "sc-core", "sc-db"]
 "sc-worker" = ["sc-api", "sc-kernel"]
 "sc-slang" = ["sc-api", "sc-worker"]
@@ -158,6 +160,37 @@ build-allow = []
 "sc-check" = ["sc-api", "sc-bit", "sc-kernel", "sc-sat"]
 "sc-alloc-probe" = []
 "sc-text" = ["sc-core"]
+"sc-format" = ["sc-api"]
+
+# Per crate outside the group that a group crate reaches (a key of `shared`): the external
+# (non-workspace) crates it may depend on, as normal or build dependencies. Default deny: a
+# dependency that is not listed fails, and so does a listed one that the crate does not have.
+[isolated.equiv.shared-external]
+"sc-api" = ["clap", "schemars", "serde", "serde_json", "tracing", "tracing-subscriber"]
+"sc-core" = ["nucleo-matcher", "schemars", "serde"]
+"sc-mmap" = ["memmap2", "tempfile"]
+"sc-db" = [
+  "blake3",
+  "bytemuck",
+  "hashbrown",
+  "libm",
+  "postcard",
+  "schemars",
+  "serde",
+  "serde_json",
+  "tempfile",
+  "thiserror",
+]
+"sc-io" = ["roxmltree", "serde_json", "winnow"]
+"sc-format" = ["serde_json"]
+"sc-kernel" = ["rayon"]
+"sc-worker" = ["blake3", "rustix", "serde", "serde_json"]
+"sc-slang" = ["schemars", "serde", "serde_json"]
+"sc-irtext" = ["proptest"]
+"sc-word" = ["num-bigint", "serde_json"]
+"sc-bit" = ["serde_json"]
+"sc-sat" = ["batsat"]
+"sc-check" = ["tracing"]
 
 # Per crate that a group crate may name (or may not name at all): the only paths of it, after
 # `crate::`, that the sources may use. One scan on the syntax tree of every Rust file: each
@@ -225,10 +258,12 @@ why = "the search uses the solver interface, its types and the BatSat backend; t
 allow = ["Job", "Progress", "Rng", "TaskKey", "guard", "job", "rng"]
 why = "the checker uses the job runner and the random streams; the context (it holds the database), the data-parallel helpers, the commit rounds and the backends belong to the placers"
 
+[isolated.equiv.paths.sc-format]
+allow = ["Span", "Spanned", "span"]
+why = "the checker uses the span of a parse model value, to read a Liberty expression in place"
+
 [isolated.equiv.paths.sc-io]
 allow = [
-  "Span",
-  "Spanned",
   "liberty::Bus",
   "liberty::BusKind",
   "liberty::BusType",
@@ -247,7 +282,6 @@ allow = [
   "liberty::expr",
   "liberty::model",
   "liberty::read",
-  "span",
   "verilog::Assign",
   "verilog::Bit",
   "verilog::Conns",

@@ -197,8 +197,9 @@ params = { out = "out/help/ihp_pads_now.toml" }
         }
         let text = write(&record, units, &pads, &supplies, &pins);
         drop(snap);
-        std::fs::write(&p.out, text)
-            .map_err(|e| Diagnostic::new(sc_io::IO0002, format!("cannot write {}: {e}", p.out)))?;
+        std::fs::write(&p.out, text).map_err(|e| {
+            Diagnostic::new(sc_format::IO0002, format!("cannot write {}: {e}", p.out))
+        })?;
         Ok(WritePinRulesOut {
             out: p.out,
             pads: count(pads.len()),

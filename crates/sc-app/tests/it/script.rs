@@ -809,7 +809,7 @@ struct Refuse;
 impl sc_app::sink::Sink for Refuse {
     fn events(&mut self, e: &[sc_api::event::Event]) -> Result<(), Diagnostic> {
         if e.iter().any(|x| x.step == "w") {
-            return Err(Diagnostic::new(sc_io::IO0002, "the disk is full"));
+            return Err(Diagnostic::new(sc_format::IO0002, "the disk is full"));
         }
         Ok(())
     }

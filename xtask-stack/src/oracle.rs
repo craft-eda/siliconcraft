@@ -456,10 +456,10 @@ row\t459\t12\t1\t1\t459\t10692\n";
         assert!(bad_dir.to_string().contains("bad direction"));
     }
 
-    fn span<T>(value: T) -> sc_io::Spanned<T> {
-        sc_io::Spanned {
+    fn span<T>(value: T) -> sc_format::Spanned<T> {
+        sc_format::Spanned {
             value,
-            span: sc_io::Span::from_range(0, 0),
+            span: sc_format::Span::from_range(0, 0),
         }
     }
 

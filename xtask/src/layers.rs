@@ -72,6 +72,11 @@ struct Isolated {
     /// edge. Default deny, and a listed crate that the package lacks is a message too.
     #[serde(default)]
     external: BTreeMap<String, Vec<String>>,
+    /// Per crate outside the group that a group crate reaches (a `shared` key): the external
+    /// (non-workspace) crates it may depend on (normal and build edges). Default deny, and a
+    /// listed crate that the package lacks is a message too.
+    #[serde(default, rename = "shared-external")]
+    shared_external: BTreeMap<String, Vec<String>>,
     /// Per crate outside the group: the only paths of it that the sources may name.
     #[serde(default)]
     paths: BTreeMap<String, PathRule>,
@@ -201,6 +206,7 @@ pub fn check(root: &Path) -> Result<()> {
     violations.extend(isolated_violations(&table, &meta));
     violations.extend(reader_violations(&table, &meta));
     violations.extend(external_violations(&table, &meta));
+    violations.extend(shared_external_violations(&table, &meta));
     violations.extend(library_names(&meta));
     violations.extend(mutation_feature_violations(&meta));
     violations.extend(scan_packages(root, &table, &meta));
@@ -534,6 +540,63 @@ fn external_violations(table: &Table, meta: &Metadata) -> Vec<String> {
                         pkg.name
                     ));
                 }
+            }
+        }
+    }
+    out
+}
+
+/// The external dependencies (normal and build edges) of every crate outside the group that a
+/// group crate reaches (a `shared` key) against `[isolated.<group>.shared-external]`: one that is
+/// not listed is a message, and so is a listed one that the crate does not have.
+fn shared_external_violations(table: &Table, meta: &Metadata) -> Vec<String> {
+    let names: BTreeSet<&str> = meta
+        .packages
+        .iter()
+        .filter(|p| meta.workspace_members.contains(&p.id))
+        .map(|p| p.name.as_str())
+        .collect();
+    let mut out = Vec::new();
+    for (group, iso) in &table.isolated {
+        for pkg in meta
+            .packages
+            .iter()
+            .filter(|p| meta.workspace_members.contains(&p.id) && iso.shared.contains_key(&p.name))
+        {
+            let listed: &[String] = iso
+                .shared_external
+                .get(&pkg.name)
+                .map_or(&[], Vec::as_slice);
+            let mut have: BTreeSet<&str> = BTreeSet::new();
+            for dep in &pkg.dependencies {
+                if names.contains(dep.name.as_str()) || dep.kind.as_deref() == Some("dev") {
+                    continue;
+                }
+                have.insert(dep.name.as_str());
+                if !listed.contains(&dep.name) {
+                    out.push(format!(
+                        "[isolated.{group}] {} depends on the external crate {}, which is not on \
+                         its [isolated.{group}.shared-external] list",
+                        pkg.name, dep.name
+                    ));
+                }
+            }
+            for name in listed {
+                if !have.contains(name.as_str()) {
+                    out.push(format!(
+                        "[isolated.{group}.shared-external] lists {name} for {}, which does not \
+                         depend on it",
+                        pkg.name
+                    ));
+                }
+            }
+        }
+        for krate in iso.shared_external.keys() {
+            if !iso.shared.contains_key(krate) {
+                out.push(format!(
+                    "{krate} in [isolated.{group}.shared-external] is not a key of \
+                     [isolated.{group}.shared]"
+                ));
             }
         }
     }
@@ -1930,8 +1993,24 @@ mod tests {
                 "use sc_io::verilog::model::Netlist;",
                 "use sc_io::liberty::expr::Expr;",
                 "use sc_io::liberty::{read, Library};",
-                "use sc_io::{Span, liberty::model};",
+                "use sc_io::{liberty::model};",
+                "use sc_format::{Span, Spanned};",
+                "use sc_format::span::Span;",
                 "let n = sc_io::verilog::read(src);",
+            ],
+        );
+    }
+
+    #[test]
+    fn sc_format_paths_are_the_spans_only() {
+        each_hits(
+            "sc-equiv-model",
+            &[
+                "use sc_format::coverage::Tally;",
+                "use sc_format::ReadResult;",
+                "use sc_format::{Span, check_len};",
+                "use sc_format::codes::IO0002;",
+                "let r = sc_format::check_len(b, \"f\");",
             ],
         );
     }
@@ -3160,6 +3239,79 @@ mod tests {
         // A listed crate the package lacks is reported.
         let v = external_violations(&t, &world(&t, &[]));
         assert_eq!(v.len(), 13, "{v:?}");
+        assert!(
+            v.iter().all(|m| m.contains("does not depend on it")),
+            "{v:?}"
+        );
+    }
+
+    /// The world where every crate outside the group has the workspace dependencies of its
+    /// `shared` list and the external crates of `externals`.
+    fn shared_world(t: &Table, externals: &[(String, Vec<String>)]) -> Metadata {
+        let extra: Vec<(String, Vec<String>)> = equiv(t)
+            .shared
+            .iter()
+            .map(|(name, deps)| {
+                let mut all = deps.clone();
+                if let Some((_, ext)) = externals.iter().find(|(n, _)| n == name) {
+                    all.extend(ext.iter().cloned());
+                }
+                (name.clone(), all)
+            })
+            .collect();
+        world(t, &extra)
+    }
+
+    #[test]
+    fn shared_external_crates_are_default_deny() {
+        let t = real();
+        let exact: Vec<(String, Vec<String>)> = equiv(&t)
+            .shared_external
+            .iter()
+            .map(|(k, l)| (k.clone(), l.clone()))
+            .collect();
+        assert!(
+            exact
+                .iter()
+                .any(|(k, l)| k == "sc-format" && l == &["serde_json"]),
+            "sc-format is on the list"
+        );
+        assert_eq!(
+            shared_external_violations(&t, &shared_world(&t, &exact)),
+            Vec::<String>::new()
+        );
+        // A crate that gains an external crate not on its list.
+        for (krate, kind) in [("sc-format", ""), ("sc-io", "build:"), ("sc-kernel", "")] {
+            let mut ext = exact.clone();
+            ext.retain(|(n, _)| n != krate);
+            let mut list = exact
+                .iter()
+                .find(|(n, _)| n == krate)
+                .map_or_else(Vec::new, |(_, l)| l.clone());
+            list.push(format!("{kind}paste"));
+            ext.push((krate.to_owned(), list));
+            let v = shared_external_violations(&t, &shared_world(&t, &ext));
+            assert_eq!(v.len(), 1, "{krate}: {v:?}");
+            assert!(
+                v[0].contains(&format!("{krate} depends on the external crate paste")),
+                "{v:?}"
+            );
+        }
+        // A dev-dependency is not an edge the group reaches.
+        let mut ext = exact.clone();
+        ext.retain(|(n, _)| n != "sc-format");
+        ext.push((
+            "sc-format".to_owned(),
+            vec!["serde_json".into(), "dev:paste".into()],
+        ));
+        assert_eq!(
+            shared_external_violations(&t, &shared_world(&t, &ext)),
+            Vec::<String>::new()
+        );
+        // A listed crate that the package lacks is reported.
+        let v = shared_external_violations(&t, &shared_world(&t, &[]));
+        let listed: usize = equiv(&t).shared_external.values().map(Vec::len).sum();
+        assert_eq!(v.len(), listed, "{v:?}");
         assert!(
             v.iter().all(|m| m.contains("does not depend on it")),
             "{v:?}"

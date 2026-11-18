@@ -39,7 +39,7 @@ struct BundleParams {
 
 fn size(path: &str) -> Result<u64, Diagnostic> {
     let bytes = std::fs::read(path)
-        .map_err(|e| Diagnostic::new(sc_io::IO0002, format!("cannot read `{path}`: {e}")))?;
+        .map_err(|e| Diagnostic::new(sc_format::IO0002, format!("cannot read `{path}`: {e}")))?;
     Ok(u64::try_from(bytes.len()).unwrap())
 }
 
@@ -110,7 +110,7 @@ impl Command<Ctx> for Make {
     fn run(&self, _: &mut Ctx, p: MakeParams) -> Result<(), Diagnostic> {
         for d in &p.dumps {
             std::fs::write(&d.path, b"made").map_err(|e| {
-                Diagnostic::new(sc_io::IO0002, format!("cannot write `{}`: {e}", d.path))
+                Diagnostic::new(sc_format::IO0002, format!("cannot write `{}`: {e}", d.path))
             })?;
         }
         Ok(())

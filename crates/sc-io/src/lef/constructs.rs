@@ -15,8 +15,9 @@
 //! meaning between 5.7 and 6.0 except `SPACING` and `DESIGNRULEWIDTH` on a pin port layer,
 //! which LEF 6.0 ignores (`LEF0010`).
 
-use crate::coverage::{Construct, construct_table};
+use crate::coverage::Construct;
 use crate::lefdef::{Introduced, Version};
+use sc_api::construct_table;
 
 /// Every construct the reader knows, by (context, name). The context `top` is the file level.
 /// The name is the first keyword of the statement or block. A name ending in `*` matches any

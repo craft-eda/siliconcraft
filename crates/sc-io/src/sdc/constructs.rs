@@ -13,7 +13,8 @@
 //! concerns a limit that is not a timing check is ignored with a note (`SDC0003`). The options
 //! of a command that is skipped or refused carry the class and note of the command.
 
-use crate::coverage::{Construct, construct_table};
+use crate::coverage::Construct;
+use sc_api::construct_table;
 
 /// The commands the reader turns into a constraint, one per `Cmd` variant of the model
 /// (`set_input_delay` and `set_output_delay` share one).

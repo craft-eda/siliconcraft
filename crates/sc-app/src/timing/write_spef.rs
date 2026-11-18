@@ -437,8 +437,9 @@ params = { path = "out/help/flat.spef" }
             },
             &nets,
         )?;
-        std::fs::write(&p.path, text)
-            .map_err(|e| Diagnostic::new(sc_io::IO0002, format!("cannot write {}: {e}", p.path)))?;
+        std::fs::write(&p.path, text).map_err(|e| {
+            Diagnostic::new(sc_format::IO0002, format!("cannot write {}: {e}", p.path))
+        })?;
         #[allow(clippy::cast_precision_loss, reason = "a count for reporting")]
         for (name, v) in [
             ("timing.spef.nets", out.nets as f64),

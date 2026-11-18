@@ -23,8 +23,8 @@ use sc_api::fact::Fact;
 use sc_core::id::NetId;
 use sc_db::Design;
 use sc_db::library::model::LayerKind;
+use sc_format::IO0002;
 use sc_grid::layers::routing_layers;
-use sc_io::IO0002;
 use sc_io::guides::{GDE0003, GuideNet, read};
 use sc_kernel::{Ctx, try_map};
 use sc_route::codes::{

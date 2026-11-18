@@ -13,7 +13,7 @@ use sc_db::library::{
     Direction, Layer, LayerKind, LayerRules, RouteRules, Shape, SpacingTable, ViaDef, ViaParams,
     ViaRule, ViaRuleLayer,
 };
-use sc_io::Span;
+use sc_format::Span;
 use sc_io::lef::{Lef, Via, ViaGen};
 
 use crate::codes::{

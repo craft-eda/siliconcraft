@@ -7,7 +7,7 @@ use sc_api::diag::{Diagnostic, Severity};
 use sc_db::library::ArcInterner;
 use sc_db::library::format::{self, Meta};
 use sc_db::library::model::{DelayKind, InputDigest, InputRole, Library};
-use sc_io::IO0002;
+use sc_format::IO0002;
 
 use crate::ctx::Ctx;
 use crate::fit::{FitKnobs, FitSummary};
@@ -94,7 +94,7 @@ fn hash(
 
 /// Collects the diagnostics of a read into `all` and returns the value when the read
 /// succeeded.
-fn take<T>(r: sc_io::ReadResult<T>, all: &mut Vec<Diagnostic>) -> Option<T> {
+fn take<T>(r: sc_format::ReadResult<T>, all: &mut Vec<Diagnostic>) -> Option<T> {
     let (v, diags) = match r {
         Ok((v, diags)) => (Some(v), diags),
         Err(diags) => (None, diags),
@@ -104,7 +104,7 @@ fn take<T>(r: sc_io::ReadResult<T>, all: &mut Vec<Diagnostic>) -> Option<T> {
 }
 
 /// The identity and count of a reader warning or note, from its payload. Every one has
-/// them (`sc_io::coverage::Tally` writes them).
+/// them (`sc_format::coverage::Tally` writes them).
 fn identity(d: &Diagnostic) -> Option<(String, String, String, u64)> {
     let text = |k: &str| d.payload.get(k)?.as_str().map(str::to_owned);
     Some((
@@ -160,7 +160,7 @@ fn fold_reader(diags: Vec<Diagnostic>) -> Vec<Diagnostic> {
     // without a `note` field, such as `LEF0011`, has its own text).
     for f in folded.into_iter().filter(|f| f.count != f.own) {
         out[f.at].message =
-            sc_io::coverage::ignored_message(&f.construct, &f.context, f.count, &f.note);
+            sc_format::coverage::ignored_message(&f.construct, &f.context, f.count, &f.note);
         out[f.at].payload = serde_json::json!({
             "count": f.count,
             "context": f.context,
@@ -404,7 +404,7 @@ fn import(
                     crate::codes::LB0069,
                     kind,
                     &format!("a {kind} of a cell LEF is not stored; the library takes its vias from the technology LEF"),
-                    Some(sc_io::Span { start: 0, end: 0 }.loc(path)),
+                    Some(sc_format::Span { start: 0, end: 0 }.loc(path)),
                 );
             }
         }

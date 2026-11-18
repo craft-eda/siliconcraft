@@ -316,7 +316,7 @@ pub(crate) fn simulate(f: &Function, vars: &[FnVar]) -> Option<Vec<u64>> {
 
 #[cfg(test)]
 mod tests {
-    use sc_io::Span;
+    use sc_format::Span;
     use sc_io::liberty::expr::parse;
 
     use super::*;

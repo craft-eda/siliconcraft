@@ -1,7 +1,7 @@
 //! Liberty unit scaling: the decimal exponent that turns a Liberty number into ps or fF.
 
 use sc_db::library::{SourceUnits, Thresholds};
-use sc_io::Spanned;
+use sc_format::Spanned;
 use sc_io::liberty::Library;
 use sc_text::num::Num;
 

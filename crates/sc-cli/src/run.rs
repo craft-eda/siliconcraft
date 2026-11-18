@@ -39,7 +39,7 @@ pub const RUNS: &str = ".sc/runs";
 pub fn claim_next(base: &Path) -> Result<PathBuf, Diagnostic> {
     let io = |what: &str, p: &Path, e: &std::io::Error| {
         Diagnostic::new(
-            sc_io::IO0002,
+            sc_format::IO0002,
             format!("cannot {what} `{}`: {e}", p.display()),
         )
     };
@@ -52,7 +52,7 @@ pub fn claim_next(base: &Path) -> Result<PathBuf, Diagnostic> {
     loop {
         n = n.checked_add(1).ok_or_else(|| {
             Diagnostic::new(
-                sc_io::IO0002,
+                sc_format::IO0002,
                 format!("no free run number in `{}`", base.display()),
             )
         })?;
@@ -408,7 +408,7 @@ pub(crate) fn run(
                 Ok(t) => t,
                 Err(e) => {
                     return io.fail(Diagnostic::new(
-                        sc_io::IO0002,
+                        sc_format::IO0002,
                         format!("cannot read flow file `{f}`: {e}"),
                     ));
                 }
@@ -507,7 +507,7 @@ fn start(
     let guard = |sink: crate::tui::Sink, cancel: &CancelHandle| -> Result<Guard, Diagnostic> {
         let err = |e: std::io::Error| {
             Diagnostic::new(
-                sc_io::IO0002,
+                sc_format::IO0002,
                 format!("cannot install the signal handlers: {e}"),
             )
         };
@@ -560,7 +560,7 @@ fn start(
             Err(e) => {
                 let _ = crossterm::terminal::disable_raw_mode();
                 return io.fail(Diagnostic::new(
-                    sc_io::IO0002,
+                    sc_format::IO0002,
                     format!("cannot set up the terminal: {e}"),
                 ));
             }

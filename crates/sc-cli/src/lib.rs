@@ -98,7 +98,7 @@ impl Io {
             .and_then(|()| self.out.flush())
             .map_err(|e| {
                 self.fail(Diagnostic::new(
-                    sc_io::IO0002,
+                    sc_format::IO0002,
                     format!("cannot write to standard output: {e}"),
                 ))
             })

@@ -63,7 +63,7 @@ impl Command<Ctx> for WriteQuery {
     }
     fn run(&self, _: &mut Ctx, params: Self::Params) -> Result<(), Diagnostic> {
         std::fs::write(params.path, b"query")
-            .map_err(|e| Diagnostic::new(sc_io::IO0002, e.to_string()))
+            .map_err(|e| Diagnostic::new(sc_format::IO0002, e.to_string()))
     }
 }
 
@@ -526,7 +526,7 @@ fn sink_failure_preserves_saved_acceptance_and_namespace() {
     struct FailSink;
     impl sc_app::sink::Sink for FailSink {
         fn events(&mut self, _: &[sc_api::event::Event]) -> Result<(), Diagnostic> {
-            Err(Diagnostic::new(sc_io::IO0002, "sink fault"))
+            Err(Diagnostic::new(sc_format::IO0002, "sink fault"))
         }
     }
     let mut session = setup_config(3, test_registry());
@@ -938,7 +938,7 @@ impl StepStore for FaultStore {
         db: &Db,
     ) -> Result<(), Diagnostic> {
         if self.faults.lock().unwrap().fail_save {
-            return Err(Diagnostic::new(sc_io::IO0002, "save fault"));
+            return Err(Diagnostic::new(sc_format::IO0002, "save fault"));
         }
         self.inner.save(path, hash, facts, db)
     }
@@ -965,7 +965,7 @@ impl StepStore for FaultStore {
         faults.baselines.push((path.as_str().into(), hash));
         self.inner.save_recovery_baseline(path, hash, facts, db)?;
         if faults.partial_baseline {
-            return Err(Diagnostic::new(sc_io::IO0002, "partial baseline fault"));
+            return Err(Diagnostic::new(sc_format::IO0002, "partial baseline fault"));
         }
         Ok(())
     }
@@ -977,7 +977,7 @@ impl StepStore for FaultStore {
         let mut faults = self.faults.lock().unwrap();
         faults.cleanups += 1;
         if faults.fail_cleanup {
-            return Err(Diagnostic::new(sc_io::IO0002, "cleanup fault"));
+            return Err(Diagnostic::new(sc_format::IO0002, "cleanup fault"));
         }
         self.inner.discard_recovery_baseline(path, hash)
     }

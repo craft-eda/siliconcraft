@@ -11,7 +11,8 @@
 //! 1800-2023. It lists all 248 reserved keywords of Annex B and all compiler directives of
 //! clause 22, so no reserved word is unknown. The syntax forms are the ones the reader names.
 
-use crate::coverage::{Construct, construct_table};
+use crate::coverage::Construct;
+use sc_api::construct_table;
 
 /// Every construct the reader knows, by (context, name). Anything not listed is not a
 /// reserved word the reader recognises; it reads as a module name or a syntax error.

@@ -11,9 +11,12 @@ Crates that read or write a file format are readers (`[readers] crates` in `xtas
 
 Text helpers that a reader and an algorithm crate both need live in a crate that is not a reader. `sc-text` (layer 0, depends only on `sc-core` for the hierarchy separator) holds the step-counted wildcard matcher (`sc_text::glob`) and numbers that keep their source lexeme (`sc_text::num`). `sc-io` uses them through crate-private aliases and does not re-export them.
 
+What every reader shares lives in `sc-format` (layer 0, depends on `sc-api`): byte spans (`Span`, `Spanned`), `ReadResult`, `check_len`, `MAX_DEPTH`, the construct table helpers with the inventory parser, coverage report and `Tally`, and the file access codes `IO0001` to `IO0003`. A crate that needs one of these takes `sc-format` instead of `sc-io`, and a format crate that is split out of `sc-io` needs no other shared code. The folded-diagnostic tally of the LEF and DEF readers (`Folds`) stays in `sc-io` until those formats move. Because the equivalence crates reach `sc-format`, its external crate (`serde_json`) is on `[isolated.equiv.shared-external]` with those of every other crate they reach.
+
 | Crate | Layer | Role |
 |---|---|---|
 | `sc-text` | 0 | wildcard matcher, `Num` |
+| `sc-format` | 0 | spans, read result, coverage helpers, `IO` codes |
 | `sc-io` | 2 | readers, loaders and writers of the file formats; reader |
 | `sc-timing`, `sc-synth` | 3 | algorithms; `sc-io` only as a dev-dependency |
 
@@ -21,7 +24,7 @@ Text helpers that a reader and an algorithm crate both need live in a crate that
 
 The timer and the synthesis crate use one thing from the readers' text code: the wildcard matcher (`glob::Pattern`). It lives in `sc-text`, so neither crate has a normal edge to `sc-io`. Their other uses of `sc-io` are in tests: `sdc::read`, `sdc::PortNames`, `verilog::{read, load, write}` and `testdata`, which are dev-dependencies. A change in `sc-io` no longer reaches the libraries of `sc-timing`, `sc-synth` or `sc-opt` (`sc-opt` reaches `sc-io` only through `sc-synth`). Measured as lines of Rust in `src/` (`find crates/<crate>/src -name '*.rs' | xargs cat | wc -l`): `sc-timing` 79k, `sc-synth` 46k and `sc-opt` 6.5k lines are not rebuilt, and not checked by clippy, for a change in a reader. Their test builds still run, because a reader change can change a test input.
 
-The matcher and the number type are small (two files, whose only dependency is `sc-core`) and change rarely. `coverage.rs`, which changes often, stays in `sc-io`, so a change to it does not touch `sc-text`.
+The matcher and the number type are small (two files, whose only dependency is `sc-core`) and change rarely. `coverage.rs`, which changes often, is in `sc-format`, so a change to it does not touch `sc-text`.
 
 ## What would change it
 

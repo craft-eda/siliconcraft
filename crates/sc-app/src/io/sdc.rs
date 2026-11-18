@@ -290,7 +290,7 @@ params = { files = ["crates/sc-app/help/data/flat.sdc"] }
                 Ok(s) => s,
                 Err(e) => {
                     failure = Some(vec![Diagnostic::new(
-                        sc_io::IO0002,
+                        sc_format::IO0002,
                         format!("cannot read `{file}`: {e}"),
                     )]);
                     break;

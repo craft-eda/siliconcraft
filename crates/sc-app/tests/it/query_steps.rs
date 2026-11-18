@@ -134,10 +134,10 @@ impl Command<Ctx> for InternName {
 
     fn run(&self, ctx: &mut Ctx, p: PathParams) -> Result<u32, Diagnostic> {
         let libs = LibSet::load("tt", &[p.path])
-            .map_err(|e| Diagnostic::new(sc_io::IO0002, e.to_string()))?;
+            .map_err(|e| Diagnostic::new(sc_format::IO0002, e.to_string()))?;
         let mut t = ctx.db.begin();
         t.set_libs(libs)
-            .map_err(|e| Diagnostic::new(sc_io::IO0002, e.to_string()))?;
+            .map_err(|e| Diagnostic::new(sc_format::IO0002, e.to_string()))?;
         drop(t);
         Ok(0)
     }

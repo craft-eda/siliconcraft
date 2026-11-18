@@ -764,7 +764,7 @@ mod tests {
     fn fail_without_an_error_is_app0801() {
         let mut ctx = lib_ctx();
         let warn =
-            Diagnostic::new(sc_io::IO0002, "w").with_severity(sc_api::diag::Severity::Warning);
+            Diagnostic::new(sc_format::IO0002, "w").with_severity(sc_api::diag::Severity::Warning);
         let e = super::fail(&mut ctx, vec![warn.clone()], "doing x");
         assert_eq!(e.code().as_str(), "APP0801");
         assert!(e.message.contains("doing x"), "{}", e.message);

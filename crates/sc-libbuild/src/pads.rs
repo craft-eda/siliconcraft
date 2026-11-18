@@ -231,7 +231,7 @@ fn lef_class(m: &Master) -> String {
 }
 
 /// The pins and `pg_pin`s of a cell with `is_pad`: name and span.
-fn pad_pin_names(cell: &Cell) -> impl Iterator<Item = (&str, sc_io::Span)> {
+fn pad_pin_names(cell: &Cell) -> impl Iterator<Item = (&str, sc_format::Span)> {
     cell.pins
         .iter()
         .filter(|p| p.is_pad)

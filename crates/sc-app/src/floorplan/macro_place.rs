@@ -13,7 +13,7 @@ use sc_db::library::MasterClass;
 use sc_db::{LibSet, MasterRef, PlaceStatus};
 use sc_floorplan::codes;
 use sc_floorplan::macro_place::{MacroAt, place_macros};
-use sc_io::IO0002;
+use sc_format::IO0002;
 use sc_io::def::{self, DefOrient, Placement};
 use sc_kernel::Ctx;
 use schemars::JsonSchema;

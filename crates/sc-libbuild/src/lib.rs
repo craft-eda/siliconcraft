@@ -27,7 +27,7 @@ pub use build::{
 };
 pub use fit::{FitKnobs, FitSummary};
 pub use knobs::{LibFitKnobs, LibSyntheticKnobs};
-pub use sc_io::IO0002;
+pub use sc_format::IO0002;
 pub use synthetic::{
     SyntheticKind, SyntheticKnobs, SyntheticMaster, SyntheticPin, SyntheticSource, build_synthetic,
 };

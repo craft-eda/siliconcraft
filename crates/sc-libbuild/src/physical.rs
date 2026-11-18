@@ -15,7 +15,7 @@ use sc_db::library::{
     ClassSub, Direction, Foreign, Layer, LayerKind, Master, MasterClass, MasterFrame, MasterIo,
     MasterPin, PinDirection, PinUse, Shape, Site, SiteClass, Symmetry,
 };
-use sc_io::Span;
+use sc_format::Span;
 use sc_io::lef::{Lef, Macro, Pin, Stmts};
 
 use crate::codes::{

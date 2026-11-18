@@ -8,7 +8,7 @@ use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _,
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_drc::antenna::{self, Kind, Ratio, Row};
-use sc_io::IO0002;
+use sc_format::IO0002;
 use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

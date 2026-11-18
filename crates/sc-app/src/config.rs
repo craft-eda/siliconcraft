@@ -230,7 +230,7 @@ fn file_digest(path: &str, step: &str, param: &str) -> Result<String, Diagnostic
 }
 
 fn read_error(path: &str, e: &std::io::Error) -> Diagnostic {
-    Diagnostic::new(sc_io::IO0002, format!("cannot read `{path}`: {e}"))
+    Diagnostic::new(sc_format::IO0002, format!("cannot read `{path}`: {e}"))
 }
 
 /// Where the content of an input path comes from.

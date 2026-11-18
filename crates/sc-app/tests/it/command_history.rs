@@ -346,7 +346,7 @@ impl sc_app::store::StepStore for FaultStore {
     ) -> Result<(), Diagnostic> {
         if self.faults.lock().unwrap().command_save {
             return Err(Diagnostic::new(
-                sc_io::IO0002,
+                sc_format::IO0002,
                 "injected ordinary save failure",
             ));
         }
@@ -385,7 +385,7 @@ impl sc_app::store::StepStore for FaultStore {
         assert!(!panic, "injected action save panic");
         if fail {
             return Err(Diagnostic::new(
-                sc_io::IO0002,
+                sc_format::IO0002,
                 "injected action baseline failure",
             ));
         }
@@ -397,7 +397,10 @@ impl sc_app::store::StepStore for FaultStore {
         h: sc_db::checkpoint::CheckpointHash,
     ) -> Result<(), Diagnostic> {
         if self.faults.lock().unwrap().cleanup {
-            return Err(Diagnostic::new(sc_io::IO0002, "injected cleanup failure"));
+            return Err(Diagnostic::new(
+                sc_format::IO0002,
+                "injected cleanup failure",
+            ));
         }
         self.inner.discard_recovery_baseline(p, h)
     }
@@ -647,7 +650,7 @@ impl Command<Ctx> for GeometrySetup {
     }
     fn run(&self, ctx: &mut Ctx, p: Self::Params) -> Result<(), Diagnostic> {
         let libs = sc_db::LibSet::load("unit", &[p.library])
-            .map_err(|e| Diagnostic::new(sc_io::IO0002, e.to_string()))?;
+            .map_err(|e| Diagnostic::new(sc_format::IO0002, e.to_string()))?;
         let mut tx = ctx.db.begin();
         tx.set_libs(libs)?;
         let top = tx.add_module("top");

@@ -16,7 +16,7 @@ use std::io::Write as _;
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
-use sc_io::IO0002;
+use sc_format::IO0002;
 use sc_io::gds::{CellFile, CellLib, ChunkStats, Stream, used_masters, used_vias};
 use sc_kernel::Ctx;
 use schemars::JsonSchema;

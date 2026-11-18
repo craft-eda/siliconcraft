@@ -18,11 +18,11 @@ use proptest::prelude::*;
 use sc_core::geom::{Orient, Point, Rect};
 use sc_db::library::model::{MasterClass, Shape};
 use sc_db::{Db, Design, LibSet, LoadedLib, MasterRef, PlaceStatus};
+use sc_format::coverage::Support;
 use sc_io::bookshelf::{
     Bookshelf, CONSTRUCTS, FileNames, Masters, WRITTEN, Written, load, masters, read_nets,
     read_nodes, read_pl, read_scl, site_size, write,
 };
-use sc_io::coverage::Support;
 use sc_libbuild::{SyntheticKnobs, build_synthetic, source};
 
 const NODES: &str = "UCLA nodes 1.0\nNumNodes : 4\nNumTerminals : 2\n\
@@ -741,7 +741,7 @@ fn writer_emits_written_rows() {
     assert!(!w.aux.contains(".wts") && !w.pl.contains("/PLACED"));
     // Every row listed is Supported in the table.
     for (ctx, name) in WRITTEN {
-        let c = sc_io::coverage::lookup(CONSTRUCTS, ctx, name).unwrap();
+        let c = sc_format::coverage::lookup(CONSTRUCTS, ctx, name).unwrap();
         assert_eq!(c.support, Support::Supported, "{ctx} {name}");
     }
 }

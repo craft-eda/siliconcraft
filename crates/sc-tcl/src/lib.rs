@@ -127,7 +127,7 @@ pub fn execute(
         })
         .map_err(|e| {
             Diagnostic::new(
-                sc_io::IO0002,
+                sc_format::IO0002,
                 format!("cannot start the thread of the Tcl interpreter: {e}"),
             )
         })?;

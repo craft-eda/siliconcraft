@@ -3,7 +3,8 @@
 //! The inventory in `data/guides-inventory.tsv` lists the constructs of the ISPD 2018 contest
 //! paper; `tests/it/keywords.rs` checks it against this table both ways.
 
-use crate::coverage::{Construct, construct_table};
+use crate::coverage::Construct;
+use sc_api::construct_table;
 
 /// Every line form the reader knows. Any other line is `GDE0001`.
 pub const CONSTRUCTS: &[Construct] = construct_table! {

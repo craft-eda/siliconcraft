@@ -19,7 +19,7 @@ use sc_core::id::{InstId, LayerId, NetId};
 use sc_db::library::PinUse;
 use sc_db::{Design, LibSet, RouteKind, RouteShape, RouteStatus, Seg, TrackDir, Via, ViaRef};
 use sc_drc::{Class, Owner, Scope, Shape, Store, Tech};
-use sc_io::IO0002;
+use sc_format::IO0002;
 use sc_kernel::Ctx;
 use sc_route::access::{AccessOptions, AccessResult, NO_VIA, Selection, analyse};
 use sc_route::codes::{NO_GUIDES, NO_TRACKS, OPEN_NETS, WIRED_ALREADY};

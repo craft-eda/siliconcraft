@@ -13,9 +13,9 @@ use sc_db::library::{
     PinDirection, PinThresholds, PinUse, Sense, SeqKind, Sequential, SpecialRole, Table, TableVar,
     Thresholds, TimingArc, WireLoad, WireLoadRange, WireLoadSelection, WireLoads,
 };
+use sc_format::{Span, Spanned};
 use sc_io::liberty::{Cell, Library, Pin, SeqKind as LibSeqKind, TableKind, Timing};
 use sc_io::liberty::{Table as LibTable, Template, expr};
-use sc_io::{Span, Spanned};
 use sc_text::num::Num;
 
 use crate::codes::{

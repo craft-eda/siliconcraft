@@ -409,7 +409,10 @@ fn status_style(s: StepStatus) -> &'static str {
 }
 
 fn write_error(e: &std::io::Error) -> Diagnostic {
-    Diagnostic::new(sc_io::IO0002, format!("cannot write to the terminal: {e}"))
+    Diagnostic::new(
+        sc_format::IO0002,
+        format!("cannot write to the terminal: {e}"),
+    )
 }
 
 /// The text of one history row with its snippets, lines ending in a newline. With `color`

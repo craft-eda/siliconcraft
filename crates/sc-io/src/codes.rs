@@ -2,6 +2,8 @@
 
 use sc_api::diag::{Code, CodeInfo};
 
+pub(crate) use sc_format::codes::IO0002;
+
 /// Bookshelf syntax error.
 pub const BKS0001: Code = Code::error("BKS0001");
 /// A Bookshelf construct the reader rejects (error).
@@ -255,13 +257,6 @@ pub const DEF0212: Code = Code::note("DEF0212");
 pub const DEF0215: Code = Code::note("DEF0215");
 /// The shape of an unplaced I/O pin is not written in DEF 6.0 (note, folded).
 pub const DEF0216: Code = Code::note("DEF0216");
-
-/// The input is longer than `u32::MAX` bytes, so spans cannot address it.
-pub const IO0001: Code = Code::error("IO0001");
-/// A file could not be read or written.
-pub const IO0002: Code = Code::error("IO0002");
-/// A reader coverage tally past its cap of distinct constructs (warning, once per file).
-pub const IO0003: Code = Code::warning("IO0003");
 
 /// LEF syntax error, including a block opener in the wrong context.
 pub const LEF0001: Code = Code::error("LEF0001");
@@ -1278,27 +1273,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "In DEF 6.0 the shape of a pin is absolute, and an unplaced pin has no location, so the writer leaves its layer shape out. One note, with a count. Severity: note.",
     },
     CodeInfo {
-        code: IO0001,
-        summary: "input longer than u32::MAX bytes",
-        explanation: "Spans store byte offsets as `u32`, so a reader cannot address an input \
-                      longer than `u32::MAX` bytes. Split the input. Severity: error.",
-    },
-    CodeInfo {
-        code: IO0002,
-        summary: "file could not be read or written",
-        explanation: "The operating system refused to read or write a file. The message names the \
-                      path and the cause. Check the path and the permissions. Severity: error.",
-    },
-    CodeInfo {
-        code: IO0003,
-        summary: "reader coverage tally full",
-        explanation: "A reader lists each distinct ignored or unknown construct once, with a \
-                      count, up to a fixed cap per file. Constructs past the cap are not \
-                      listed; this one warning counts their occurrences and keeps the \
-                      location of the first. Remove the unknown constructs the earlier \
-                      diagnostics name. Severity: warning.",
-    },
-    CodeInfo {
         code: LEF0001,
         summary: "LEF syntax error",
         explanation: "The LEF text breaks the syntax: an unclosed string, a missing `;`, a \
@@ -2138,7 +2112,6 @@ mod tests {
                     || s.starts_with("GDE")
                     || s.starts_with("GDS")
                     || s.starts_with("IGR")
-                    || s.starts_with("IO")
                     || s.starts_with("LEF")
                     || s.starts_with("LIB")
                     || s.starts_with("SDC")
@@ -2149,6 +2122,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 234);
+        assert_eq!(CODES.len(), 231);
     }
 }

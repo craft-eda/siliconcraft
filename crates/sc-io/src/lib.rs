@@ -2,8 +2,8 @@
 
 pub mod bookshelf;
 pub mod codes;
-pub mod coverage;
 pub mod def;
+pub(crate) mod folds;
 #[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
 pub mod fuzz;
@@ -14,43 +14,18 @@ pub mod lef;
 pub mod lefdef;
 pub mod liberty;
 pub mod sdc;
-pub mod span;
 #[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
 pub mod testdata;
 pub mod verilog;
 
 // Crate-private aliases keep the `crate::` paths of the readers valid.
+#[cfg(test)]
+pub(crate) use sc_format::span;
+pub(crate) use sc_format::{MAX_DEPTH, ReadResult, Span, Spanned, check_len, coverage};
 pub(crate) use sc_text::{glob, num};
 
-pub use codes::{CODES, IO0001, IO0002};
-pub use span::{Span, Spanned};
-
-use sc_api::diag::Diagnostic;
-
-/// Warnings and notes on success; at least one error on failure.
-pub type ReadResult<T> = Result<(T, Vec<Diagnostic>), Vec<Diagnostic>>;
-
-/// The deepest Liberty group nesting the scanner accepts.
-pub const MAX_DEPTH: usize = 64;
-
-/// Checks that every byte offset of `src` fits a [`Span`].
-///
-/// # Errors
-///
-/// Returns `IO0001` when `src.len() > u32::MAX`.
-pub fn check_len(src: &[u8], file: &str) -> Result<(), Diagnostic> {
-    if u32::try_from(src.len()).is_ok() {
-        return Ok(());
-    }
-    Err(
-        Diagnostic::new(IO0001, format!("input is longer than {} bytes", u32::MAX)).at(Span {
-            start: 0,
-            end: u32::MAX,
-        }
-        .loc(file)),
-    )
-}
+pub use codes::CODES;
 
 /// The folder of this crate, read at run time: `env!` keeps the path of the worktree whose build
 /// was cloned for a new worktree (`cargo xtask ci` checks that tests do not use it).

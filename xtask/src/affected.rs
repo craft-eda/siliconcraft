@@ -609,6 +609,11 @@ mod tests {
         for c in ["sc-text", "sc-timing", "sc-synth", "sc-io"] {
             assert!(text.crates.contains(c), "{c} follows sc-text");
         }
+        let format = sel(&ws, &["crates/sc-format/src/coverage.rs"]);
+        assert!(!format.is_full(), "a change in sc-format is not a full run");
+        for c in ["sc-format", "sc-io", "sc-libbuild", "sc-equiv-model"] {
+            assert!(format.crates.contains(c), "{c} follows sc-format");
+        }
         let ui = sel(&ws, &["crates/sc-ui/src/lib.rs"]);
         assert_eq!(names(&ui), ["sc-ui"]);
         let render = sel(&ws, &["crates/sc-render/src/lib.rs"]);

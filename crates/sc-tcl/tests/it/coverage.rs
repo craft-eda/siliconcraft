@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use molt_forked::{CommandSet, InterpBuilder, StandardLibrary};
 use sc_api::coverage::Support;
-use sc_io::coverage::{parse_inventory, report};
+use sc_format::coverage::{parse_inventory, report};
 use sc_tcl::{CONSTRUCTS, OURS, refused, row};
 
 /// The commands of the interpreter with the profile flow scripts use.

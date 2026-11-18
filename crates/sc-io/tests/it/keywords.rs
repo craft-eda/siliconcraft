@@ -3,7 +3,7 @@
 //! A row kept on purpose without a source is an entry with version `extra`.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_io::coverage::{Construct, EXTRA, parse_inventory, report};
+use sc_format::coverage::{Construct, EXTRA, parse_inventory, report};
 
 /// A format with a reader: its name, construct table, inventory, the least number of inventory
 /// entries and the versions that entries may cite. A new reader adds one entry here.
@@ -253,7 +253,7 @@ fn physical_library_has_only_its_top_rows() {
             .iter()
             .find(|c| c.context == context && c.name == name)
             .unwrap();
-        assert_eq!(row.support, sc_io::coverage::Support::Error);
+        assert_eq!(row.support, sc_format::coverage::Support::Error);
     }
 }
 

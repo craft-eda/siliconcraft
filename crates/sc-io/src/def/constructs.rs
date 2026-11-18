@@ -15,9 +15,10 @@
 //! between which a file may use them. The reader warns (`DEF0008`) about a construct outside
 //! that range, and still reads or skips it as the table says.
 
-use crate::coverage::{Construct, construct_table};
+use crate::coverage::Construct;
 use crate::lefdef::Introduced;
 pub use crate::lefdef::Version;
+use sc_api::construct_table;
 
 /// Every construct the reader knows, by (context, name). The context `top` is the file level.
 /// The name is the first keyword of the statement or section, or the keyword of the clause. A

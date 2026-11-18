@@ -31,7 +31,7 @@ pub(super) fn add(reg: &mut Registry, build: &BuildId) {
 }
 
 fn io_error(what: &str, path: &str, e: &std::io::Error) -> Diagnostic {
-    Diagnostic::new(sc_io::IO0002, format!("cannot {what} `{path}`: {e}"))
+    Diagnostic::new(sc_format::IO0002, format!("cannot {what} `{path}`: {e}"))
 }
 
 /// The parameters of `io.read_bookshelf`.

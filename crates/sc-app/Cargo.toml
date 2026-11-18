@@ -62,6 +62,7 @@ sc-extract = { path = "../sc-extract" }
 sc-rcx-rules = { path = "../sc-rcx-rules" }
 sc-route = { path = "../sc-route" }
 sc-frontend = { path = "../sc-frontend" }
+sc-format = { path = "../sc-format" }
 sc-io = { path = "../sc-io" }
 sc-kernel = { path = "../sc-kernel" }
 sc-libbuild = { path = "../sc-libbuild" }

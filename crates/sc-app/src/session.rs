@@ -962,7 +962,7 @@ impl Session {
         // the events.
         let fail = |what: &str, e: &std::io::Error| {
             Diagnostic::new(
-                sc_io::IO0002,
+                sc_format::IO0002,
                 format!("cannot {what} the scratch folder `{path}`: {e}"),
             )
         };

@@ -13,6 +13,7 @@ workspace = true
 sc-api = { path = "../sc-api" }
 sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }
+sc-format = { path = "../sc-format" }
 sc-io = { path = "../sc-io" }
 sc-text = { path = "../sc-text" }
 blake3 = "1.8.7"

@@ -601,7 +601,7 @@ struct Failing;
 
 impl Sink for Failing {
     fn events(&mut self, _: &[sc_api::event::Event]) -> Result<(), Diagnostic> {
-        Err(Diagnostic::new(sc_io::IO0002, "disk full"))
+        Err(Diagnostic::new(sc_format::IO0002, "disk full"))
     }
 }
 

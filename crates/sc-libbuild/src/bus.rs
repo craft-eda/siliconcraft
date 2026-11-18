@@ -15,8 +15,8 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use sc_db::library::{Master, MasterBus};
+use sc_format::{Span, Spanned};
 use sc_io::liberty::{Bus, BusKind, BusType, Cell, Library, Pin};
-use sc_io::{Span, Spanned};
 
 use crate::codes::{LB0054, LB0055, LB0056, LB0057, LB0058, LB0059, LB0061, LB0062};
 use crate::ctx::Ctx;

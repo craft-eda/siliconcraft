@@ -14,7 +14,6 @@ use crate::codes::{
     DEF0001, DEF0002, DEF0003, DEF0004, DEF0005, DEF0007, DEF0008, DEF0009, DEF0010, DEF0011,
     DEF0012, DEF0013, DEF0014,
 };
-pub(crate) use crate::coverage::Folds;
 use crate::coverage::{Support, Tally};
 use crate::def::constructs::{self, Version, introduced};
 use crate::def::model::{
@@ -22,6 +21,7 @@ use crate::def::model::{
     Group, NameBit, Net, NetConn, NetUse, Pin, PinPort, Placement, Pt, Region, Row, Tracks,
 };
 use crate::def::scan::{Kind, Scanner, Tok};
+pub(crate) use crate::folds::Folds;
 use crate::{ReadResult, Span, Spanned, check_len, num};
 
 #[path = "wiring.rs"]

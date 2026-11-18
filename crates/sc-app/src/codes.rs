@@ -1473,8 +1473,13 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_kernel::CODES],
         },
         CrateCodes {
+            krate: "sc-format",
+            about: "File access (`IO`).",
+            codes: &[sc_format::CODES],
+        },
+        CrateCodes {
             krate: "sc-io",
-            about: "File access (`IO`) and the LEF (`LEF`) and Liberty (`LIB`) readers.",
+            about: "The LEF (`LEF`) and Liberty (`LIB`) readers and the other file formats.",
             codes: &[sc_io::CODES],
         },
         CrateCodes {

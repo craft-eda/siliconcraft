@@ -17,12 +17,14 @@ testing = []
 sc-api = { path = "../sc-api" }
 sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }
+sc-format = { path = "../sc-format" }
 sc-text = { path = "../sc-text" }
 roxmltree = { version = "0.20.0", default-features = false, features = ["std"] }
 serde_json = { workspace = true }
 winnow = "1.0.4"
 
 [dev-dependencies]
+sc-format = { path = "../sc-format", features = ["testing"] }
 proptest = "1.12.0"
 sc-core = { path = "../sc-core", features = ["work-count"] }
 

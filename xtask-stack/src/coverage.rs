@@ -5,7 +5,9 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use anyhow::{Context, Result, bail};
-use sc_io::coverage::{Construct, Counts, Item, Report, Support, lookup, parse_inventory, report};
+use sc_format::coverage::{
+    Construct, Counts, Item, Report, Support, lookup, parse_inventory, report,
+};
 
 /// A format with a construct table and an inventory of its published reference.
 pub struct Format {
@@ -242,7 +244,7 @@ fn check(formats: &[Format]) -> Result<()> {
 fn version_problems(f: &Format, items: &[Item<'_>]) -> Vec<String> {
     items
         .iter()
-        .filter(|i| i.version != sc_io::coverage::EXTRA && !f.versions.contains(&i.version))
+        .filter(|i| i.version != sc_format::coverage::EXTRA && !f.versions.contains(&i.version))
         .map(|i| {
             format!(
                 "{}: {}: {} cites version {}",
@@ -563,7 +565,7 @@ mod tests {
         const TABLE: &[Construct] = &[Construct {
             context: "top",
             name: "A",
-            support: sc_io::coverage::Support::Supported,
+            support: sc_format::coverage::Support::Supported,
             note: "",
         }];
         let fixture = |inventory| Format {
@@ -631,7 +633,7 @@ mod tests {
         let table = [Construct {
             context: "c",
             name: "x*",
-            support: sc_io::coverage::Support::Ignored,
+            support: sc_format::coverage::Support::Ignored,
             note: "",
         }];
         let text = "x1\tc\t5.7\tp1\t\nx2\tc\t6.0\tp2\t\nx3\tc\t5.7\tp3\t\n";
@@ -650,7 +652,7 @@ mod tests {
                     .iter()
                     .find(|r| r.context == *ctx && r.name == *name);
                 assert!(
-                    row.is_some_and(|r| r.support == sc_io::coverage::Support::Supported),
+                    row.is_some_and(|r| r.support == sc_format::coverage::Support::Supported),
                     "{}: {ctx} {name} is not a Supported row",
                     f.name
                 );
@@ -664,13 +666,13 @@ mod tests {
             Construct {
                 context: "top",
                 name: "A",
-                support: sc_io::coverage::Support::Supported,
+                support: sc_format::coverage::Support::Supported,
                 note: "",
             },
             Construct {
                 context: "top",
                 name: "B",
-                support: sc_io::coverage::Support::Supported,
+                support: sc_format::coverage::Support::Supported,
                 note: "",
             },
         ];

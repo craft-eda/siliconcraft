@@ -11,7 +11,8 @@ use sc_api::diag::{Code, Diagnostic};
 use crate::codes::{
     LEF0001, LEF0002, LEF0003, LEF0004, LEF0005, LEF0006, LEF0007, LEF0008, LEF0009, LEF0010,
 };
-use crate::coverage::{Folds, Support, Tally};
+use crate::coverage::{Support, Tally};
+use crate::folds::Folds;
 use crate::lef::constructs;
 use crate::lef::model::{
     Layer, Lef, Macro, NonDefault, Pin, PolygonShape, Shape, Site, Stmts, Via, ViaRule,

@@ -254,8 +254,8 @@ pub fn read_macro(dir: &Path, name: &str) -> Result<Macro> {
     };
     let delay_ns = row(&rise)?;
     let transition_ns = row(&tran)?;
-    let pct = |rise: &Option<sc_io::Spanned<sc_text::num::Num>>,
-               fall: &Option<sc_io::Spanned<sc_text::num::Num>>,
+    let pct = |rise: &Option<sc_format::Spanned<sc_text::num::Num>>,
+               fall: &Option<sc_format::Spanned<sc_text::num::Num>>,
                what: &str|
      -> Result<f64> {
         match (rise, fall) {

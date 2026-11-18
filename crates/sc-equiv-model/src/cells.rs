@@ -533,12 +533,12 @@ pub fn bus_shape(lib: &Library, cell: &Cell, name: &str) -> Result<PinShape, Str
 }
 
 /// Parses an expression, with the reason as text when it does not parse.
-fn parse_expr(what: &str, text: &sc_io::Spanned<String>) -> Result<Expr, String> {
+fn parse_expr(what: &str, text: &sc_format::Spanned<String>) -> Result<Expr, String> {
     sc_io::liberty::expr::parse(&text.value, text.span, "liberty")
         .map_err(|d| format!("{what}: {}", d.message))
 }
 
-fn opt_expr(what: &str, text: Option<&sc_io::Spanned<String>>) -> Result<Option<Expr>, String> {
+fn opt_expr(what: &str, text: Option<&sc_format::Spanned<String>>) -> Result<Option<Expr>, String> {
     text.map(|t| parse_expr(what, t)).transpose()
 }
 
@@ -597,7 +597,7 @@ fn fill_logic(cell: &Cell, pins: &[PinRow<'_>], out: &mut CellLogic) -> Result<(
         });
     }
     if let Some(s) = &cell.seq {
-        let e = |what: &str, t: Option<&sc_io::Spanned<String>>| opt_expr(what, t);
+        let e = |what: &str, t: Option<&sc_format::Spanned<String>>| opt_expr(what, t);
         out.seq = Some(SeqFn {
             latch: s.kind == SeqKind::Latch,
             state: s.state.clone(),
