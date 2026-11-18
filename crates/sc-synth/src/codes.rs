@@ -765,7 +765,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0416,
         summary: "a region cover that does not fit its netlist",
-        explanation: "A scoped map covers a region of a module apart and splices the cells into the netlist: each literal a new cell reads must have a net (a leaf of the region or a new cell), and each region output read from outside must be driven by a cell of its own. One of them is not. This is a fault of the mapper, not of the design; the netlist is not changed. The message names the module and the literal. Severity: error.",
+        explanation: "A scoped map covers a region of a module apart and splices the cells into the netlist: each literal a new cell or a buffer reads must have a net (a leaf of the region or a new cell), and an output that is the complement of a net must have a cell of its own. One of them has not. This is a fault of the mapper, not of the design; the netlist is not changed. The message names the module and the literal. Severity: error.",
     },
     CodeInfo {
         code: SYN0418,

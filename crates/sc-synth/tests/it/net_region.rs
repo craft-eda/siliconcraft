@@ -873,3 +873,100 @@ fn a_region_with_both_phases_of_a_node_as_outputs_is_covered_and_spliced() {
     assert_ne!(created.len(), 0);
     check_region(&r, &after.unwrap(), &opts()).unwrap_or_else(|e| panic!("{e:#?}"));
 }
+
+// ---- B4: a region output that the cover does not drive with a gate -----------------------------
+
+fn net_by_name(d: &Design, name: &str) -> NetId {
+    (0..d.nets.len())
+        .map(NetId::new)
+        .find(|n| d.nets.is_alive(*n) && net_name(d, *n) == name)
+        .unwrap_or_else(|| panic!("no net {name}"))
+}
+
+/// `one_and` (`y = a & b`, `and2` gate) with `z = a | y` (an `or2` gate: `z` equals `a`) read
+/// by an inverter outside the region. Returns the region gates and the net `z`.
+fn absorbed() -> (Db, Vec<InstId>, NetId) {
+    let mut db = one_and();
+    let snap = db.snapshot();
+    let m = top(&snap.design);
+    let d = &snap.design;
+    let gates = region_gates(d, m, &none()).unwrap();
+    assert_eq!(gates.len(), 1);
+    let and = gates[0].inst;
+    let (a, y) = (net_by_name(d, "a"), net_by_name(d, "y"));
+    let mut t = db.begin();
+    let z = t.add_net("z", m).unwrap();
+    let or = t
+        .add_inst("g700", m, MasterRef::LibCell(cell("or2_1")))
+        .unwrap();
+    for (pin, n) in [("A", a), ("B", y), ("X", z)] {
+        let p = t.add_pin(or, pin).unwrap();
+        t.connect(p, Some(n)).unwrap();
+    }
+    let w = t.add_net("w", m).unwrap();
+    let inv = t
+        .add_inst("g701", m, MasterRef::LibCell(cell("inv_1")))
+        .unwrap();
+    for (pin, n) in [("A", z), ("Y", w)] {
+        let p = t.add_pin(inv, pin).unwrap();
+        t.connect(p, Some(n)).unwrap();
+    }
+    let _ = t.commit("absorbed");
+    (db, vec![and, or], z)
+}
+
+#[test]
+fn a_region_output_equal_to_a_leaf_is_covered_and_spliced_and_reads_back() {
+    let (mut db, gates, z) = absorbed();
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let r = import_region(d, &NetView::new(d), top(d), &gates).unwrap();
+    assert!(r.output_nets.contains(&z), "z is read outside the region");
+    let (_, after) = remap(&mut db, &r, true);
+    check_region(&r, &after.unwrap(), &opts()).unwrap_or_else(|e| panic!("{e:#?}"));
+    let snap = db.snapshot();
+    // The net z keeps its identity and a gate drives it.
+    assert!(snap.design.nets.is_alive(z));
+}
+
+/// `one_and` with `z = !a & y` (`and2b`: `z` is constant 0 though no node folds), read by an
+/// inverter outside the region. Returns the region gates and the net `z`.
+fn contradiction() -> (Db, Vec<InstId>, NetId) {
+    let mut db = one_and();
+    let snap = db.snapshot();
+    let m = top(&snap.design);
+    let d = &snap.design;
+    let gates = region_gates(d, m, &none()).unwrap();
+    let and = gates[0].inst;
+    let (a, y) = (net_by_name(d, "a"), net_by_name(d, "y"));
+    let mut t = db.begin();
+    let z = t.add_net("z", m).unwrap();
+    let g = t
+        .add_inst("g700", m, MasterRef::LibCell(cell("and2b_1")))
+        .unwrap();
+    for (pin, n) in [("A_N", a), ("B", y), ("X", z)] {
+        let p = t.add_pin(g, pin).unwrap();
+        t.connect(p, Some(n)).unwrap();
+    }
+    let w = t.add_net("w", m).unwrap();
+    let inv = t
+        .add_inst("g701", m, MasterRef::LibCell(cell("inv_1")))
+        .unwrap();
+    for (pin, n) in [("A", z), ("Y", w)] {
+        let p = t.add_pin(inv, pin).unwrap();
+        t.connect(p, Some(n)).unwrap();
+    }
+    let _ = t.commit("contradiction");
+    (db, vec![and, g], z)
+}
+
+#[test]
+fn a_constant_region_output_is_covered_and_spliced_and_reads_back() {
+    let (mut db, gates, z) = contradiction();
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let r = import_region(d, &NetView::new(d), top(d), &gates).unwrap();
+    assert!(r.output_nets.contains(&z), "z is read outside the region");
+    let (_, after) = remap(&mut db, &r, true);
+    check_region(&r, &after.unwrap(), &opts()).unwrap_or_else(|e| panic!("{e:#?}"));
+}

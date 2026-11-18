@@ -2139,6 +2139,7 @@ fn a_splice_deletes_a_cell_with_two_outputs_once_and_keeps_the_table_right() {
             sc_synth::Gate::single(s, cell("xor2_1"), vec![a, b]),
         ],
         wires: Vec::new(),
+        feeds: Vec::new(),
         area: 0.0,
         timing: None,
     };
@@ -2191,6 +2192,7 @@ fn a_splice_can_place_a_cell_with_two_outputs() {
     let rc = sc_synth::RegionCover {
         gates: cover.gates.clone(),
         wires: Vec::new(),
+        feeds: Vec::new(),
         area: 0.0,
         timing: None,
     };
@@ -2321,6 +2323,7 @@ fn a_cover_with_a_copy_is_refused_by_a_splice() {
     let rc = sc_synth::RegionCover {
         gates: vec![copy, sc_synth::Gate::single(s, cell("xor2_1"), vec![a, b])],
         wires: Vec::new(),
+        feeds: Vec::new(),
         area: 0.0,
         timing: None,
     };

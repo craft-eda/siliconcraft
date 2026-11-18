@@ -68,6 +68,7 @@ fn read_gate(
     libs: &LibSet,
     i: InstId,
     fixed: &BTreeSet<String>,
+    buffers: bool,
     cache: &mut BTreeMap<u32, Result<Arc<CombFn>, String>>,
 ) -> Result<Arc<CombFn>, String> {
     if !*d.insts.alive.get(i.raw()) {
@@ -88,7 +89,7 @@ fn read_gate(
     if m.seq.is_some() {
         return Err("it is sequential".to_owned());
     }
-    if is_buffer(m) {
+    if is_buffer(m) && !buffers {
         return Err("it is a buffer".to_owned());
     }
     if tie_outputs(m).is_some() {
@@ -133,7 +134,7 @@ pub fn design_gates(d: &Design, fixed: &BTreeSet<String>) -> Res<Vec<(ModuleId, 
     let mut out: BTreeMap<u32, Vec<GateInst>> = BTreeMap::new();
     for k in 0..d.insts.len() {
         let i = InstId::new(k);
-        let Ok(f) = read_gate(d, libs, i, fixed, &mut cache) else {
+        let Ok(f) = read_gate(d, libs, i, fixed, false, &mut cache) else {
             continue;
         };
         let MasterRef::LibCell(c) = *d.insts.master.get(k) else {
@@ -521,6 +522,10 @@ fn import_inner(
     want: &Want<'_>,
 ) -> Res<NetRegion> {
     let libs = libs_of(d)?;
+    // The region read again after a splice: the buffers of an output that is a wire to a leaf,
+    // to another output or to a constant are read as wires, and an output may be constant or
+    // carry the literal of another net.
+    let after = want.outputs.is_some();
     let mut ids: Vec<InstId> = gates.to_vec();
     ids.sort_unstable();
     ids.dedup();
@@ -541,7 +546,7 @@ fn import_inner(
         };
         let f = match why {
             Some(w) => Err(w),
-            None => read_gate(d, libs, i, &none, &mut cache),
+            None => read_gate(d, libs, i, &none, after, &mut cache),
         };
         let f = f.map_err(|why| {
             let name = if i.raw() < d.insts.len() {
@@ -671,9 +676,10 @@ fn import_inner(
             )
         };
         if l.node().raw() == 0 {
-            return Err(unread("is a constant"));
-        }
-        if nets_rows.insert(l.raw(), NetId::new(n)).is_some() {
+            if !after {
+                return Err(unread("is a constant"));
+            }
+        } else if nets_rows.insert(l.raw(), NetId::new(n)).is_some() && !after {
             return Err(unread(
                 "carries a literal that another net of the region carries",
             ));

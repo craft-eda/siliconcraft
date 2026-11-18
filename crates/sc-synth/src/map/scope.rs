@@ -140,6 +140,10 @@ pub struct RegionCover {
     pub gates: Vec<Gate>,
     /// The wires of the cover inside the region (literal, literal of its driver).
     pub wires: Vec<(Lit, Lit)>,
+    /// The outputs the cover drives with no gate of their own (output literal, literal it is
+    /// a wire to): an output equal to a leaf, to the root of another output, or constant. The
+    /// splice drives each with a buffer, so the net of the output stays.
+    pub feeds: Vec<(Lit, Lit)>,
     /// The area of the cells.
     pub area: f64,
     /// The times of the cover.
@@ -151,8 +155,7 @@ pub struct RegionCover {
 /// the required time and outside load of each output.
 ///
 /// # Errors
-/// The errors of `CoverEngine::cover`; `SYN0416` when an output is a wire or a constant of the
-/// region cover, so no new gate drives its net.
+/// The errors of `CoverEngine::cover`.
 #[allow(
     clippy::too_many_arguments,
     clippy::too_many_lines,
@@ -305,15 +308,12 @@ pub fn cover_region(
         let b = back[x.node().index()];
         if x.is_compl() { b.not() } else { b }
     };
+    // An output with no gate of its own (a wire to a leaf or to another root, or a constant)
+    // is driven by a buffer of the splice from the literal it is a wire to.
+    let mut feeds = Vec::new();
     for (&o, &x) in outputs.iter().zip(&demands) {
         if cover.driver(x) != x || !cover.gates.iter().any(|g| g.roots().any(|r| r == x)) {
-            return Err(err(format!(
-                "output literal {} of the region has no gate of its own in the region cover (scratch literal {}, driver {}, input {})",
-                o.raw(),
-                x.raw(),
-                cover.driver(x).raw(),
-                sub.node_kind(x.node()) == NodeKind::Input
-            )));
+            feeds.push((o, t(cover.driver(x))));
         }
     }
     Ok(RegionCover {
@@ -331,6 +331,7 @@ pub fn cover_region(
             })
             .collect(),
         wires: cover.wires.iter().map(|&(x, y)| (t(x), t(y))).collect(),
+        feeds,
         area: cover.area,
         timing: cover.timing,
     })
@@ -588,6 +589,49 @@ pub fn splice(
         }
         created.push((inst, g.cell));
     }
+    // An output with no gate of its own: a buffer from the net of the literal it is a wire to.
+    let mut fed: Vec<(Lit, InstId)> = Vec::with_capacity(cover.feeds.len());
+    for &(out, src) in &cover.feeds {
+        let (buf, ins, outp) = buffer_of(libs).ok_or_else(|| {
+            err("the library set has no buffer for an output that is a wire".to_owned())
+        })?;
+        let onet = e
+            .net(out)
+            .ok_or_else(|| err(format!("output literal {} has no net", out.raw())))?;
+        let snet = if src.node().raw() == 0 {
+            txn.add_const_net(dm, src.is_compl())
+                .map_err(Diagnostic::from)?
+        } else if src.is_compl() {
+            return Err(err(format!(
+                "output literal {} is the complement of literal {}, which no gate drives",
+                out.raw(),
+                src.not().raw()
+            )));
+        } else if let Some(n) = new_net.get(&src.raw()) {
+            *n
+        } else {
+            e.net(src)
+                .filter(|n| !freed.contains(&n.raw()))
+                .ok_or_else(|| {
+                    err(format!(
+                        "output literal {} is a wire to literal {}, which has no net",
+                        out.raw(),
+                        src.raw()
+                    ))
+                })?
+        };
+        let master = libs.master(buf);
+        let inst = txn
+            .add_inst(&format!("g{next}"), dm, MasterRef::LibCell(buf))
+            .map_err(Diagnostic::from)?;
+        *next += 1;
+        txn.set_inst_dp_region(inst, ir.node_dp_region(out.node()))
+            .map_err(Diagnostic::from)?;
+        connect(txn, inst, master, ins, snet)?;
+        connect(txn, inst, master, outp, onet)?;
+        created.push((inst, buf));
+        fed.push((out, inst));
+    }
     // The literal table: the rows of freed nets and deleted gates go, the new roots and the
     // wires of the region cover come.
     let mut nets: BTreeMap<u32, NetId> = e
@@ -616,6 +660,9 @@ pub fn splice(
             gates.entry(root.raw()).or_insert(*inst);
         }
     }
+    for &(out, inst) in &fed {
+        gates.entry(out.raw()).or_insert(inst);
+    }
     Ok(Spliced {
         nets: ModuleNets {
             bit: e.bit,
@@ -632,6 +679,33 @@ pub fn splice(
         created,
         deleted,
     })
+}
+
+/// The buffer of an output that is a wire: the buffer of the smallest area (a cell without an
+/// area after those with one), ties by name, that is not marked `dont_use`; its cell and the
+/// pin indices of its input and output.
+fn buffer_of(libs: &LibSet) -> Option<(LibCellId, u16, u16)> {
+    let mut best: Option<(LibCellId, f64, &str, u16, u16)> = None;
+    for k in 0..libs.cell_count() {
+        let id = LibCellId::new(k);
+        let m = libs.master(id);
+        if m.dont_use {
+            continue;
+        }
+        let Some(r) = m.repeater().filter(|r| r.kind == Repeater::Buffer) else {
+            continue;
+        };
+        let area = m.area_um2.unwrap_or(f64::INFINITY);
+        let better = best.is_none_or(|(_, a, n, _, _)| {
+            area.total_cmp(&a)
+                .then_with(|| m.name.as_str().cmp(n))
+                .is_lt()
+        });
+        if better {
+            best = Some((id, area, m.name.as_str(), r.input, r.output));
+        }
+    }
+    best.map(|(id, _, _, i, o)| (id, i, o))
 }
 
 fn connect(
