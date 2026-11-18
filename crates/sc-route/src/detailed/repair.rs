@@ -2709,6 +2709,19 @@ pub(super) fn run_queue(
         return (none, 0, false, 0, 0, ClipStat::default());
     };
     let before = local.check_local(area);
+    // A marker is in the queue of the clip when its rectangle meets the route box, or a shape of
+    // one of its owners that meets the marker does (`route_queue_update_from_marker` of the
+    // reference: the aggressors and victims of a marker count as the marker does).
+    let in_box: Vec<bool> = before
+        .iter()
+        .map(|v| {
+            touches(w.rect, v.rect)
+                || local.shapes_in(v.layer, v.rect).into_iter().any(|id| {
+                    let sh = &local.shapes[id as usize];
+                    v.owners.contains(&Some(sh.owner)) && touches(w.rect, sh.rect)
+                })
+        })
+        .collect();
     let init = if before.is_empty() && every {
         1
     } else {
@@ -2730,9 +2743,10 @@ pub(super) fn run_queue(
     // clip (a violation that meets its rectangle, with `all`) in `Drc`, the members that start
     // empty in the others; the other members come when a violation names them.
     let owns = |i: usize| -> bool {
-        before.iter().any(|v| {
-            v.owners.contains(&Some(Owner::Net(ids[i]))) && (!all || touches(w.rect, v.rect))
-        })
+        before
+            .iter()
+            .zip(&in_box)
+            .any(|(v, &near)| v.owners.contains(&Some(Owner::Net(ids[i]))) && (!all || near))
     };
     let order: Vec<usize> = (0..members.len())
         .filter(|&i| {
@@ -2761,7 +2775,7 @@ pub(super) fn run_queue(
                 .collect();
             let mut marked: Vec<usize> = Vec::new();
             if row.mode == RipUp::NearDrc {
-                for v in before.iter().filter(|v| touches(w.rect, v.rect)) {
+                for v in before.iter().zip(&in_box).filter(|x| *x.1).map(|x| x.0) {
                     for (j, &id) in ids.iter().enumerate() {
                         if v.owners.contains(&Some(Owner::Net(id))) && !marked.contains(&j) {
                             marked.push(j);
@@ -2795,8 +2809,9 @@ pub(super) fn run_queue(
         // The markers of the clip make its first entries.
         let marks: Vec<Violation> = before
             .iter()
-            .filter(|v| !all || touches(w.rect, v.rect))
-            .copied()
+            .zip(&in_box)
+            .filter(|x| !all || *x.1)
+            .map(|x| *x.0)
             .collect();
         update_entries(&marks, None, &ids, live, &vec![0; members.len()], None).into()
     } else {
@@ -6883,6 +6898,55 @@ mod queue_tests {
         // The wire reaches one unit past the start of the other shape: 3601 with the half width.
         let end = wires.iter().map(|w| w.a.x.max(w.b.x)).max().unwrap();
         assert_eq!(end, 3601 - 50, "{wires:?}");
+    }
+
+    #[test]
+    fn a_violation_beside_the_clip_whose_shape_meets_the_clip_starts_the_queue() {
+        // The wire of `A` runs across the clip and ends at 3550, past it; the fixed shape of
+        // another net starts at 3600, one track above: a corner violation under the spacing of
+        // 100, in the part of the wire outside the clip. The marker is outside the route box, a
+        // shape of its owner meets it.
+        let a = Spec {
+            net: 1,
+            terms: vec![t(500, 500, 0), t(3500, 500, 0)],
+            wires: vec![h(0, 500, 3500, 500)],
+            vias: Vec::new(),
+            blind: false,
+        };
+        let z = Shape {
+            layer: 0,
+            owner: Owner::Net(7),
+            rect: rect(3600, 600, 3800, 700),
+            class: Class::Fixed,
+        };
+        let area = rect(0, 0, 4000, 1200);
+        let phase = row_of(RipUp::Drc);
+        let near = rect(0, 0, 2000, 1200);
+        let run = |a: Spec| {
+            clip_with(
+                tech_corner(),
+                &[a],
+                &[z],
+                &phase,
+                area,
+                near,
+                &[],
+                (1024, 1),
+            )
+        };
+        let c = run(a.clone());
+        assert_eq!(c.before, 1, "the corner violation is there to start with");
+        assert_eq!(
+            c.out.4, 1,
+            "the wire that meets the clip is not routed again"
+        );
+        // A shape of its owner that does not meet the clip starts nothing.
+        let far = run(Spec {
+            wires: vec![h(0, 2500, 3500, 500)],
+            ..a
+        });
+        assert_eq!(far.before, 1);
+        assert_eq!(far.out.4, 0);
     }
 
     #[test]
