@@ -116,7 +116,9 @@ fn worst_path(t: &mut Timer, end: &str) -> crate::path::Path {
         tag: None,
         el: El::Late,
     };
-    t.critical_paths(1, &f).unwrap().remove(0)
+    t.critical_paths(crate::types::Scenario(0), 1, &f)
+        .unwrap()
+        .remove(0)
 }
 
 /// The slew of `name` by analysis kind.

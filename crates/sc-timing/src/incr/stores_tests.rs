@@ -137,7 +137,10 @@ fn readout(t: &mut Timer) -> (Vec<u64>, String) {
         out.extend([w.map_or(u64::MAX, f64::to_bits), tns.to_bits()]);
     }
     // The design rules by name: a renumbered graph has other vertex and net IDs.
-    let rep = t.drc_ready().unwrap().design_rules(DrcNets::All);
+    let rep = t
+        .drc_ready(crate::types::Scenario(0))
+        .unwrap()
+        .design_rules(DrcNets::All);
     let mut drc: Vec<String> = rep
         .records
         .iter()
@@ -398,12 +401,26 @@ fn evaluate_at_another_placement_is_tim0610() {
         Orient::N,
     );
     let e = t
-        .evaluate(&mv, u32::MAX, &o, &mut p, &Job::new(None))
+        .evaluate(
+            &mv,
+            crate::types::Scenario(0),
+            u32::MAX,
+            &o,
+            &mut p,
+            &Job::new(None),
+        )
         .unwrap_err();
     assert_eq!(e.code().as_str(), "TIM0610", "{}", e.message);
     sync(&mut t, &db, &o, &mut p);
-    t.evaluate(&mv, u32::MAX, &o, &mut p, &Job::new(None))
-        .unwrap_or_else(|d| panic!("{d:?}"));
+    t.evaluate(
+        &mv,
+        crate::types::Scenario(0),
+        u32::MAX,
+        &o,
+        &mut p,
+        &Job::new(None),
+    )
+    .unwrap_or_else(|d| panic!("{d:?}"));
 }
 
 /// After a failed sync, `update_full` returns the error: a renumbering does not clear it.
@@ -461,16 +478,30 @@ fn a_timer_without_wires_evaluates_at_the_placement_it_was_given() {
         Orient::N,
     );
     sync(&mut t, &db, &o, &mut p);
-    t.evaluate(&mv, u32::MAX, &o, &mut p, &job)
+    t.evaluate(&mv, crate::types::Scenario(0), u32::MAX, &o, &mut p, &job)
         .unwrap_or_else(|d| panic!("from_db: {d:?}"));
     let snap = db.snapshot();
     let (mut f, _) =
         Timer::new_placed(&snap, &o, &mut Estimator::new(), &k, &wire(), None, &job).unwrap();
-    f.evaluate(&mv, u32::MAX, &o, &mut Estimator::new(), &job)
-        .unwrap_or_else(|d| panic!("new_placed: {d:?}"));
+    f.evaluate(
+        &mv,
+        crate::types::Scenario(0),
+        u32::MAX,
+        &o,
+        &mut Estimator::new(),
+        &job,
+    )
+    .unwrap_or_else(|d| panic!("new_placed: {d:?}"));
     let (mut h, _) = Timer::new_buffered(&snap, &k, &wire(), None, &job).unwrap();
-    h.evaluate(&mv, u32::MAX, &o, &mut Estimator::new(), &job)
-        .unwrap_or_else(|d| panic!("new_buffered: {d:?}"));
+    h.evaluate(
+        &mv,
+        crate::types::Scenario(0),
+        u32::MAX,
+        &o,
+        &mut Estimator::new(),
+        &job,
+    )
+    .unwrap_or_else(|d| panic!("new_buffered: {d:?}"));
 }
 
 /// A move of an instance with no connected pin marks no net, so the sync returns at once; it
@@ -499,8 +530,15 @@ fn a_move_that_marks_no_net_keeps_the_timer_at_the_placement() {
     o.place(lone, Point { x: 7_000, y: 7_000 }, Orient::N);
     sync(&mut t, &db, &o, &mut p);
     assert_eq!(p.version(), v, "the move marked no net");
-    t.evaluate(&resize_g1(&db), u32::MAX, &o, &mut p, &job)
-        .unwrap_or_else(|d| panic!("{d:?}"));
+    t.evaluate(
+        &resize_g1(&db),
+        crate::types::Scenario(0),
+        u32::MAX,
+        &o,
+        &mut p,
+        &job,
+    )
+    .unwrap_or_else(|d| panic!("{d:?}"));
 }
 
 /// The comparison of estimator entries in `timing.check_full` is on bits: `-0.0` is not

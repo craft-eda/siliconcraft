@@ -1575,11 +1575,19 @@ impl Timer {
     /// time, and `TIM0706` when fewer than `n` paths are found; see
     /// [`Timer::path_notes`].
     ///
+    /// The paths are those of scenario `sc`; [`Scenario::WORST`] is refused (a path is made of
+    /// the times of one scenario; ask each scenario for its own).
+    ///
     /// # Errors
-    /// As [`Timer::slack`]; `TIM0001` when a walk finds no arc.
-    pub fn critical_paths(&mut self, n: usize, f: &PathFilter) -> Result<Vec<Path>, Diagnostic> {
+    /// As [`Timer::slack`]; `TIM0001` for [`Scenario::WORST`] or when a walk finds no arc.
+    pub fn critical_paths(
+        &mut self,
+        sc: Scenario,
+        n: usize,
+        f: &PathFilter,
+    ) -> Result<Vec<Path>, Diagnostic> {
         let mut out = Vec::new();
-        self.critical_paths_each(n, f, &mut |_, p| {
+        self.critical_paths_each(sc, n, f, &mut |_, p| {
             out.push(p);
             Ok(())
         })?;
@@ -1602,6 +1610,18 @@ impl Timer {
     /// As [`Timer::critical_paths`]; the first error of `sink` stops the walk. The notes of
     /// [`Timer::path_notes`] are then empty.
     pub fn critical_paths_each(
+        &mut self,
+        sc: Scenario,
+        n: usize,
+        f: &PathFilter,
+        sink: &mut dyn FnMut(&Timer, Path) -> Result<(), Diagnostic>,
+    ) -> Result<usize, Diagnostic> {
+        let s = self.one_scenario(sc)?;
+        self.with_scenario(s, |t| t.critical_paths_in(n, f, sink))
+    }
+
+    /// [`Timer::critical_paths_each`] for the scenario in place (`cur`).
+    fn critical_paths_in(
         &mut self,
         n: usize,
         f: &PathFilter,

@@ -18,7 +18,7 @@
 //! of an endpoint vertex must call `mark_end`, and the comparison with the full read in the
 //! tests (`tests/it/incremental.rs`) finds a writer that does not.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
 use sc_kernel::{map_range, sort_by_key};
@@ -142,6 +142,9 @@ impl Figures {
         self.valid && self.dirty.is_empty()
     }
 }
+
+/// The worst slack and the violating endpoints of a side over scenarios (see `Timer::kept_worst`).
+type WorstFigures = (Option<f64>, Vec<(usize, f64)>);
 
 impl Timer {
     /// The slack of endpoint `i` for `el` as `wns_tns` counts it: the worst edge of a
@@ -268,11 +271,20 @@ impl Timer {
     /// is that of the endpoints the update wrote, not of all endpoints (the first call after a
     /// full update reads them all).
     ///
+    /// With [`Scenario::WORST`]: the worst slack of the scenarios whose checks include the side,
+    /// and the total of the smallest slack of each endpoint that violates in one of them, from
+    /// their kept figures (the cost follows the violators, not the endpoints).
+    ///
     /// # Errors
     /// As [`Timer::slack`]; `TIM0001` when a slack or the sum does not fit the fixed point.
     pub fn wns_tns(&mut self, sc: Scenario, el: El) -> Result<(Option<f64>, f64), Diagnostic> {
         if sc == Scenario::WORST {
-            return self.wns_tns_full(sc, el);
+            let (wns, violating) = self.kept_worst(el)?;
+            let mut acc = crate::path::Acc::new(TNS_SCALE);
+            for &(_, slack) in &violating {
+                acc.add(slack)?;
+            }
+            return Ok((wns, acc.tns_ps()));
         }
         let s = self.one_scenario(sc)?;
         self.with_scenario(s, |t| {
@@ -281,6 +293,38 @@ impl Timer {
             let s = &t.sv[t.cur].figures.sides[el.idx()];
             Ok((s.wns(), TNS_SCALE.to_f64(s.tns)))
         })
+    }
+
+    /// The worst over the scenarios whose checks include `el`, from their kept figures: the
+    /// smallest worst slack, and the endpoints with a negative slack in any of them, each with
+    /// its smallest slack, worst first (ties by endpoint index). The cost is that of the
+    /// updates and of the violators of each scenario, never a pass over the endpoints. The
+    /// total negative slack of the result is the sum over these endpoints: that of the
+    /// smallest slack of each endpoint, as [`Timer::wns_tns_full`] sums it.
+    fn kept_worst(&mut self, el: El) -> Result<WorstFigures, Diagnostic> {
+        let list = self.scenario_list(Scenario::WORST, Some(el))?;
+        self.ensure_scenarios(&list)?;
+        let mut wns: Option<f64> = None;
+        let mut by_endpoint: BTreeMap<usize, f64> = BTreeMap::new();
+        for s in list {
+            let (w, violating) = self.with_scenario(s, |t| {
+                t.flush_figures()?;
+                let side = &t.sv[t.cur].figures.sides[el.idx()];
+                Ok((side.wns(), side.violating()))
+            })?;
+            wns = match (wns, w) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, None) => a,
+                (None, b) => b,
+            };
+            for (e, x) in violating {
+                let m = by_endpoint.entry(e).or_insert(x);
+                *m = m.min(x);
+            }
+        }
+        let mut out: Vec<(usize, f64)> = by_endpoint.into_iter().collect();
+        out.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+        Ok((wns, out))
     }
 
     /// The slack of every endpoint for `el` that a scenario of `sc` gives, in endpoint order:
@@ -321,7 +365,7 @@ impl Timer {
         el: El,
     ) -> Result<Vec<(usize, f64)>, Diagnostic> {
         if sc == Scenario::WORST {
-            return self.violating_endpoints_full(sc, el);
+            return Ok(self.kept_worst(el)?.1);
         }
         let s = self.one_scenario(sc)?;
         self.with_scenario(s, |t| {

@@ -70,6 +70,7 @@ fn a_setup_path_has_the_hand_values_at_every_point() {
     let d2 = at(&mut t, "u_ff2/D");
     let paths = t
         .critical_paths(
+            crate::types::Scenario(0),
             1,
             &PathFilter {
                 endpoint: Some(d2),
@@ -166,6 +167,7 @@ fn a_hold_path_is_the_early_one_and_its_slack_is_arrival_minus_required() {
     let d2 = at(&mut t, "u_ff2/D");
     let p = t
         .critical_paths(
+            crate::types::Scenario(0),
             1,
             &PathFilter {
                 endpoint: Some(d2),
@@ -203,6 +205,7 @@ fn a_path_from_an_input_port_starts_at_the_port_with_its_input_delay() {
     let d1 = at(&mut t, "u_ff1/D");
     let p = t
         .critical_paths(
+            crate::types::Scenario(0),
             1,
             &PathFilter {
                 endpoint: Some(d1),
@@ -232,6 +235,7 @@ fn a_path_to_an_output_port_is_captured_by_its_output_delay() {
     let dout = at(&mut t, "dout");
     let p = t
         .critical_paths(
+            crate::types::Scenario(0),
             1,
             &PathFilter {
                 endpoint: Some(dout),
@@ -319,7 +323,9 @@ fn equal_slacks_are_ordered_by_endpoint_then_edge() {
         ..knobs()
     };
     let (mut t, _) = timer_with(&snap, &sdc, &k).unwrap();
-    let paths = t.critical_paths(10, &LATE).unwrap();
+    let paths = t
+        .critical_paths(crate::types::Scenario(0), 10, &LATE)
+        .unwrap();
     let got: Vec<(String, Rf)> = paths.iter().map(|p| (t.name(p.endpoint), p.rf)).collect();
     let worst = if setup(false, 20.0, 0.0) > setup(true, 20.0, 0.0) {
         Rf::Fall
@@ -347,7 +353,9 @@ fn paths_per_endpoint_limits() {
     let sdc = format!("{HEAD}{IO}");
     // One per endpoint: ff1/D, ff2/D and dout.
     let (mut t, _) = timer(&snap, &sdc);
-    let one = t.critical_paths(100, &LATE).unwrap();
+    let one = t
+        .critical_paths(crate::types::Scenario(0), 100, &LATE)
+        .unwrap();
     let eps: Vec<String> = one.iter().map(|p| t.name(p.endpoint)).collect();
     let mut sorted = eps.clone();
     sorted.sort();
@@ -359,7 +367,9 @@ fn paths_per_endpoint_limits() {
         ..knobs()
     };
     let (mut t, _) = timer_with(&snap, &sdc, &k).unwrap();
-    let two = t.critical_paths(100, &LATE).unwrap();
+    let two = t
+        .critical_paths(crate::types::Scenario(0), 100, &LATE)
+        .unwrap();
     assert_eq!(two.len(), 6);
     for e in ["dout", "u_ff1/D", "u_ff2/D"] {
         let rfs: Vec<Rf> = two
@@ -371,10 +381,22 @@ fn paths_per_endpoint_limits() {
         assert_ne!(rfs[0], rfs[1], "{e}");
     }
     // A bound of `n` counts paths.
-    assert_eq!(t.critical_paths(4, &LATE).unwrap().len(), 4);
-    assert_eq!(t.critical_paths(0, &LATE).unwrap().len(), 0);
+    assert_eq!(
+        t.critical_paths(crate::types::Scenario(0), 4, &LATE)
+            .unwrap()
+            .len(),
+        4
+    );
+    assert_eq!(
+        t.critical_paths(crate::types::Scenario(0), 0, &LATE)
+            .unwrap()
+            .len(),
+        0
+    );
     // And the first four are the first four of the six.
-    let four = t.critical_paths(4, &LATE).unwrap();
+    let four = t
+        .critical_paths(crate::types::Scenario(0), 4, &LATE)
+        .unwrap();
     assert_eq!(four, two[..4]);
 }
 
@@ -402,11 +424,13 @@ fn critical_paths_each_gives_the_same_paths_and_stops_at_a_sink_error() {
          set_input_transition 20 [get_ports din]\n"
     );
     let (mut t, _) = timer(&snap, &sdc);
-    let whole = t.critical_paths(10, &LATE).unwrap();
+    let whole = t
+        .critical_paths(crate::types::Scenario(0), 10, &LATE)
+        .unwrap();
     assert_eq!(whole.len(), 2);
     let mut got = Vec::new();
     let n = t
-        .critical_paths_each(10, &LATE, &mut |_, p| {
+        .critical_paths_each(crate::types::Scenario(0), 10, &LATE, &mut |_, p| {
             got.push(p);
             Ok(())
         })
@@ -416,7 +440,7 @@ fn critical_paths_each_gives_the_same_paths_and_stops_at_a_sink_error() {
     // `n` limits the paths given, the same as for the whole list.
     let mut first = 0;
     let n = t
-        .critical_paths_each(1, &LATE, &mut |_, _| {
+        .critical_paths_each(crate::types::Scenario(0), 1, &LATE, &mut |_, _| {
             first += 1;
             Ok(())
         })
@@ -424,11 +448,12 @@ fn critical_paths_each_gives_the_same_paths_and_stops_at_a_sink_error() {
     assert_eq!((n, first), (1, 1));
     // The first error of the sink stops the walk and is the error of the query; the notes of
     // the query before are gone.
-    t.critical_paths(10, &LATE).unwrap();
+    t.critical_paths(crate::types::Scenario(0), 10, &LATE)
+        .unwrap();
     assert!(!t.path_notes().is_empty(), "TIM0706: 10 asked for, 2 found");
     let mut calls = 0;
     let e = t
-        .critical_paths_each(10, &LATE, &mut |_, _| {
+        .critical_paths_each(crate::types::Scenario(0), 10, &LATE, &mut |_, _| {
             calls += 1;
             Err(Diagnostic::new(crate::codes::INVARIANT, "stop"))
         })
@@ -446,7 +471,9 @@ fn through_filter() {
          set_input_transition 20 [get_ports din]\n"
     );
     let (mut t, _) = timer(&snap, &sdc);
-    let all = t.critical_paths(10, &LATE).unwrap();
+    let all = t
+        .critical_paths(crate::types::Scenario(0), 10, &LATE)
+        .unwrap();
     assert_eq!(all.len(), 2);
     // Through the inverter in front of u_b only: just the path to u_b.
     let u2a = at(&mut t, "u2/A");
@@ -454,7 +481,7 @@ fn through_filter() {
         through: Some(u2a),
         ..LATE
     };
-    let got = t.critical_paths(10, &f).unwrap();
+    let got = t.critical_paths(crate::types::Scenario(0), 10, &f).unwrap();
     assert_eq!(got.len(), 1);
     assert_eq!(t.name(got[0].endpoint), "u_b/D");
     assert!(got[0].points.iter().any(|x| x.vertex == u2a));
@@ -466,7 +493,7 @@ fn through_filter() {
         through: Some(u1y),
         ..LATE
     };
-    let got = t.critical_paths(10, &f).unwrap();
+    let got = t.critical_paths(crate::types::Scenario(0), 10, &f).unwrap();
     assert_eq!(got.len(), 1);
     assert_eq!(got[0], all[0]);
     let k = TimingKnobs {
@@ -474,7 +501,9 @@ fn through_filter() {
         ..knobs()
     };
     let (mut t2, _) = timer_with(&snap, &sdc, &k).unwrap();
-    let got = t2.critical_paths(10, &f).unwrap();
+    let got = t2
+        .critical_paths(crate::types::Scenario(0), 10, &f)
+        .unwrap();
     assert_eq!(got.len(), 2);
     for p in &got {
         assert!(p.points.iter().any(|x| x.vertex == u1y));
@@ -486,7 +515,11 @@ fn through_filter() {
         through: Some(qa),
         ..LATE
     };
-    assert!(t.critical_paths(10, &f).unwrap().is_empty());
+    assert!(
+        t.critical_paths(crate::types::Scenario(0), 10, &f)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -500,6 +533,7 @@ fn endpoint_clock_and_tag_filters() {
     let ub = at(&mut t, "u_b/D");
     let only_b = t
         .critical_paths(
+            crate::types::Scenario(0),
             10,
             &PathFilter {
                 endpoint: Some(ub),
@@ -512,6 +546,7 @@ fn endpoint_clock_and_tag_filters() {
     let clk = ClockId(0);
     let by_clock = t
         .critical_paths(
+            crate::types::Scenario(0),
             10,
             &PathFilter {
                 clock: Some(clk),
@@ -522,6 +557,7 @@ fn endpoint_clock_and_tag_filters() {
     assert_eq!(by_clock.len(), 2);
     let missing = t
         .critical_paths(
+            crate::types::Scenario(0),
             10,
             &PathFilter {
                 clock: Some(ClockId(7)),
@@ -533,6 +569,7 @@ fn endpoint_clock_and_tag_filters() {
     let tag = only_b[0].tag;
     let by_tag = t
         .critical_paths(
+            crate::types::Scenario(0),
             10,
             &PathFilter {
                 tag: Some(tag),
@@ -543,6 +580,7 @@ fn endpoint_clock_and_tag_filters() {
     assert_eq!(by_tag.len(), 2);
     let none = t
         .critical_paths(
+            crate::types::Scenario(0),
             10,
             &PathFilter {
                 tag: Some(TagId(99)),
@@ -590,7 +628,9 @@ fn unconstrained_endpoints_not_in_wns() {
     assert_eq!(slacks.len(), 1);
     assert_eq!(t.endpoints()[slacks[0].0].vertex, d1);
     close(slacks[0].1, want);
-    let paths = t.critical_paths(10, &LATE).unwrap();
+    let paths = t
+        .critical_paths(crate::types::Scenario(0), 10, &LATE)
+        .unwrap();
     assert_eq!(paths.len(), 1);
     assert_eq!(paths[0].endpoint, d1);
     // The summary counts that one endpoint and no other.
@@ -897,6 +937,7 @@ fn through_gives_the_worst_path_through_the_pin() {
     let through = |t: &mut Timer, pin: &str| {
         let v = at(t, pin);
         t.critical_paths(
+            crate::types::Scenario(0),
             10,
             &PathFilter {
                 through: Some(v),
@@ -905,7 +946,9 @@ fn through_gives_the_worst_path_through_the_pin() {
         )
         .unwrap()
     };
-    let all = t.critical_paths(10, &LATE).unwrap();
+    let all = t
+        .critical_paths(crate::types::Scenario(0), 10, &LATE)
+        .unwrap();
     // The slow branch carries the worst path.
     let slow = through(&mut t, "u_b2/Y");
     assert_eq!(slow[0], all[0]);
@@ -986,7 +1029,7 @@ fn slack_from(t: &mut Timer, kind: fn(&StartKind) -> bool) -> f64 {
         endpoint: Some(d2),
         ..LATE
     };
-    let paths = t.critical_paths(10, &k).unwrap();
+    let paths = t.critical_paths(crate::types::Scenario(0), 10, &k).unwrap();
     paths
         .iter()
         .filter(|p| kind(&p.launch.kind))
@@ -1086,6 +1129,7 @@ fn an_input_port_start_with_latency_has_no_delay_of_its_own() {
     let d1 = at(&mut t, "u_ff1/D");
     let p = t
         .critical_paths(
+            crate::types::Scenario(0),
             1,
             &PathFilter {
                 endpoint: Some(d1),
@@ -1114,13 +1158,16 @@ fn a_required_time_that_no_check_gives_leaves_the_capture_out_and_is_noted() {
     };
     let (mut t, _) = timer_with(&snap, &format!("{HEAD}{IO}"), &k).unwrap();
     let d1 = at(&mut t, "u_ff1/D");
-    t.critical_paths(1, &LATE).unwrap();
+    t.critical_paths(crate::types::Scenario(0), 1, &LATE)
+        .unwrap();
     // The logic behind the pin sets a tighter time: here, by hand.
     let slot = t.slots(d1).start;
     for rf in Rf::ALL {
         t.sv[0].vals.required[Values::time_ix(slot, El::Late, rf)] -= 3.0;
     }
-    let paths = t.critical_paths(10, &LATE).unwrap();
+    let paths = t
+        .critical_paths(crate::types::Scenario(0), 10, &LATE)
+        .unwrap();
     assert_eq!(paths.len(), 6);
     let own_all: Vec<&Path> = paths.iter().filter(|p| p.endpoint == d1).collect();
     assert_eq!(own_all.len(), 2);
@@ -1153,9 +1200,19 @@ fn a_required_time_that_no_check_gives_leaves_the_capture_out_and_is_noted() {
 fn fewer_paths_than_asked_for_are_noted_with_both_numbers() {
     let snap = reg_to_reg("DFF");
     let (mut t, _) = timer(&snap, &format!("{HEAD}{IO}"));
-    assert_eq!(t.critical_paths(3, &LATE).unwrap().len(), 3);
+    assert_eq!(
+        t.critical_paths(crate::types::Scenario(0), 3, &LATE)
+            .unwrap()
+            .len(),
+        3
+    );
     assert!(t.path_notes().is_empty());
-    assert_eq!(t.critical_paths(10, &LATE).unwrap().len(), 3);
+    assert_eq!(
+        t.critical_paths(crate::types::Scenario(0), 10, &LATE)
+            .unwrap()
+            .len(),
+        3
+    );
     let n = only(t.path_notes(), "TIM0706");
     assert_eq!(
         n.message,
@@ -1164,7 +1221,8 @@ fn fewer_paths_than_asked_for_are_noted_with_both_numbers() {
     );
     assert_eq!(n.severity(), Severity::Note);
     // The notes are those of the last call.
-    t.critical_paths(2, &LATE).unwrap();
+    t.critical_paths(crate::types::Scenario(0), 2, &LATE)
+        .unwrap();
     assert!(t.path_notes().is_empty());
 }
 
@@ -1179,18 +1237,30 @@ fn only_as_many_walks_are_made_as_paths_are_returned() {
     // Three endpoints with two edges each: six candidates.
     let mut last = t.walks();
     for n in [0, 1, 2, 4, 6] {
-        let paths = t.critical_paths(n, &LATE).unwrap();
+        let paths = t
+            .critical_paths(crate::types::Scenario(0), n, &LATE)
+            .unwrap();
         assert_eq!(paths.len(), n);
         assert_eq!(t.walks() - last, n as u64, "n = {n}");
         last = t.walks();
     }
     // Asking for more walks all six, and no more.
-    assert_eq!(t.critical_paths(100, &LATE).unwrap().len(), 6);
+    assert_eq!(
+        t.critical_paths(crate::types::Scenario(0), 100, &LATE)
+            .unwrap()
+            .len(),
+        6
+    );
     assert_eq!(t.walks() - last, 6);
     // A path that the limit per endpoint refuses is not walked.
     let (mut t, _) = timer(&snap, &format!("{HEAD}{IO}"));
     let before = t.walks();
-    assert_eq!(t.critical_paths(100, &LATE).unwrap().len(), 3);
+    assert_eq!(
+        t.critical_paths(crate::types::Scenario(0), 100, &LATE)
+            .unwrap()
+            .len(),
+        3
+    );
     assert_eq!(t.walks() - before, 3);
 }
 
@@ -1208,6 +1278,7 @@ fn through_and_endpoint_give_the_worst_path_through_the_pin_to_that_endpoint() {
     // The worst path through u1/Y ends at u_b, the longer branch.
     let any = t
         .critical_paths(
+            crate::types::Scenario(0),
             10,
             &PathFilter {
                 through: Some(u1y),
@@ -1219,6 +1290,7 @@ fn through_and_endpoint_give_the_worst_path_through_the_pin_to_that_endpoint() {
     // Asked for u_a, the worst path through u1/Y that ends there.
     let to_a = t
         .critical_paths(
+            crate::types::Scenario(0),
             10,
             &PathFilter {
                 through: Some(u1y),
@@ -1240,6 +1312,7 @@ fn through_and_endpoint_give_the_worst_path_through_the_pin_to_that_endpoint() {
     // The same path as the plain query of that endpoint gives.
     let plain = t
         .critical_paths(
+            crate::types::Scenario(0),
             10,
             &PathFilter {
                 endpoint: Some(ua),
@@ -1263,6 +1336,7 @@ fn through_a_pin_before_a_reconvergence_takes_the_longest_or_the_shortest_branch
     for el in El::ALL {
         let through = t
             .critical_paths(
+                crate::types::Scenario(0),
                 10,
                 &PathFilter {
                     through: Some(din),
@@ -1274,6 +1348,7 @@ fn through_a_pin_before_a_reconvergence_takes_the_longest_or_the_shortest_branch
             .unwrap();
         let plain = t
             .critical_paths(
+                crate::types::Scenario(0),
                 10,
                 &PathFilter {
                     endpoint: Some(u_ff),
@@ -1298,6 +1373,7 @@ fn through_a_pin_before_a_reconvergence_takes_the_longest_or_the_shortest_branch
     let u_b2 = at(&mut t, "u_b2/Y");
     let hold = t
         .critical_paths(
+            crate::types::Scenario(0),
             10,
             &PathFilter {
                 through: Some(u_b2),
@@ -1309,6 +1385,7 @@ fn through_a_pin_before_a_reconvergence_takes_the_longest_or_the_shortest_branch
         .unwrap();
     let any = t
         .critical_paths(
+            crate::types::Scenario(0),
             10,
             &PathFilter {
                 through: Some(u_b2),
@@ -1320,6 +1397,7 @@ fn through_a_pin_before_a_reconvergence_takes_the_longest_or_the_shortest_branch
     assert_eq!(hold, any);
     let plain = t
         .critical_paths(
+            crate::types::Scenario(0),
             10,
             &PathFilter {
                 endpoint: Some(u_ff),
@@ -1333,6 +1411,7 @@ fn through_a_pin_before_a_reconvergence_takes_the_longest_or_the_shortest_branch
     let u_a = at(&mut t, "u_a/Y");
     let p = t
         .critical_paths(
+            crate::types::Scenario(0),
             10,
             &PathFilter {
                 through: Some(u_a),
@@ -1453,7 +1532,9 @@ fn a_path_through_an_estimated_cell_lists_it_and_the_timer_notes_it() {
         "timing through estimated macro views: 1 instances of INV; their timing is a model estimate"
     );
     let (mut t, _) = timer(&snap, &format!("{HEAD}{IO}"));
-    let paths = t.critical_paths(10, &LATE).unwrap();
+    let paths = t
+        .critical_paths(crate::types::Scenario(0), 10, &LATE)
+        .unwrap();
     let through: Vec<&Path> = paths
         .iter()
         .filter(|p| p.points.iter().any(|x| x.cell.as_deref() == Some("INV")))
@@ -1487,7 +1568,9 @@ fn without_an_estimated_cell_there_is_no_note_and_no_line() {
     .unwrap();
     assert!(notes.iter().all(|d| d.code().as_str() != "TIM0707"));
     let (mut t, _) = timer(&snap, &format!("{HEAD}{IO}"));
-    let paths = t.critical_paths(10, &LATE).unwrap();
+    let paths = t
+        .critical_paths(crate::types::Scenario(0), 10, &LATE)
+        .unwrap();
     assert!(paths.iter().all(|p| p.estimated.is_empty()));
     let text = crate::report::text::paths_text(&paths, &crate::report::ReportOpts::default());
     assert!(!text.contains("Estimated macro views"), "{text}");

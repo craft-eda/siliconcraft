@@ -446,7 +446,7 @@ fn measure(ctx: &mut Ctx, r: &mut Run) -> Result<State, Diagnostic> {
         .collect();
     let mut all_times = r
         .timer
-        .clock_pin_times_alone(&all, &ctx.env.job)?
+        .clock_pin_times_alone(sc_timing::Scenario(0), &all, &ctx.env.job)?
         .into_iter();
     for f in &forests {
         let verts: Vec<VertexId> = f

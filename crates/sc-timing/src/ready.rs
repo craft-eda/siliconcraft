@@ -14,7 +14,7 @@ use sc_kernel::map_range;
 
 use crate::path::Path;
 use crate::timer::Timer;
-use crate::types::{El, VertexId};
+use crate::types::{El, Scenario, VertexId};
 
 /// The timer, up to date to the end and borrowed shared ([`Timer::timing_ready`]).
 #[derive(Clone, Copy)]
@@ -34,11 +34,18 @@ impl Timer {
     /// `&self` queries of slacks and worst paths that run in parallel. The view borrows the
     /// timer, so no sync or edit can run while it lives.
     ///
+    /// The view reads scenario `sc`. The cursor of the timer stays at it until the next call of
+    /// `timing_ready` or [`Timer::drc_ready`]. A view has no minimum over scenarios, so
+    /// [`Scenario::WORST`] is refused.
+    ///
     /// # Errors
-    /// The errors of [`Timer::update`]; `TIM0001` when a slack does not fit the fixed-point sum.
-    pub fn timing_ready(&mut self) -> Result<TimingReady<'_>, Diagnostic> {
-        self.ensure()?;
-        self.flush_figures()?;
+    /// `TIM0001` for [`Scenario::WORST`] or a scenario the timer does not have; the errors of
+    /// [`Timer::update`]; `TIM0001` when a slack does not fit the fixed-point sum.
+    pub fn timing_ready(&mut self, sc: Scenario) -> Result<TimingReady<'_>, Diagnostic> {
+        let s = self.one_scenario(sc)?;
+        self.ensure_scenarios(&[s])?;
+        self.with_scenario(s, Timer::flush_figures)?;
+        self.cur = usize::from(s);
         debug_assert!(!self.values_pending(), "a timing view with a value pending");
         Ok(TimingReady { t: self })
     }

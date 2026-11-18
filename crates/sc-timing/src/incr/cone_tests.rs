@@ -952,11 +952,11 @@ fn last_evaluations_are_kept_once_per_move() {
     assert_eq!(t.last_eval.len(), 3);
     // The kept answer of the first is the last one asked for.
     let _ = t.evaluate_here(&g1, 1, &NOJOB()).unwrap();
-    let cut = t.last_eval.get(&g1).unwrap();
+    let cut = t.last_eval.get(&(0, g1.clone())).unwrap();
     assert!(cut.truncated && cut.reached.is_empty());
     let whole = t.evaluate_here(&g1, BIG, &NOJOB()).unwrap();
     assert!(!whole.truncated);
-    let kept = t.last_eval.get(&g1).unwrap();
+    let kept = t.last_eval.get(&(0, g1.clone())).unwrap();
     assert!(!kept.truncated && kept.reached.len() == 2);
 }
 

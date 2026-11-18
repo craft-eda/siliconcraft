@@ -87,7 +87,7 @@ impl Committed for sc_timing::Timer {
         let snap = db.snapshot();
         let at = sc_db::DesignPlacement::of(db.id(), &snap);
         let mut p = take_para(self);
-        let r = self.evaluate(mv, limit, &at, &mut p, job);
+        let r = self.evaluate(mv, sc_timing::Scenario(0), limit, &at, &mut p, job);
         put_para(p);
         r
     }

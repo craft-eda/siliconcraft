@@ -355,7 +355,7 @@ fn measure_clock_network() {
         if mode != "clock" {
             let (f, a) = best_of(reps, n, || {
                 let (mut t, _) = Timer::new(&snap, &knobs, &wire, &job).unwrap();
-                latency_bits(&t.clock_latency(&job).unwrap())
+                latency_bits(&t.clock_latency(sc_timing::Scenario(0), &job).unwrap())
             });
             row("full", n, &f);
             got.push(a);

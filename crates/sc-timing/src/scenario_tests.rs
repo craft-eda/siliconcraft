@@ -860,3 +860,260 @@ fn incremental_updates_are_identical_at_1_and_8_threads() {
     };
     assert_eq!(run(1), run(8));
 }
+
+/// The SDC of `design` with a clock of `period` ps and the usual port constraints.
+fn add_tight_sdc(db: &mut Db, period: u32, extra: &str) {
+    let text = format!(
+        "set_units -time ps -capacitance fF\n\
+         create_clock -name clk -period {period} -waveform {{0 {}}} [get_ports clk]\n{IO}{extra}",
+        period / 2
+    );
+    let (cmds, _) = sc_io::sdc::read(text.as_bytes(), "t.sdc").unwrap();
+    let mut t = db.begin();
+    t.add_constraints("t.sdc", "default", cmds).unwrap();
+    let _ = t.commit("sdc");
+}
+
+fn add_corner_z(db: &mut Db, name: &str, k: f64) {
+    let mut t = db.begin();
+    t.add_corner(name, name, scaled_z(name, k)).unwrap();
+    let _ = t.commit("corner");
+}
+
+/// Three scenarios: `ss_hold` (slow, hold only), `ff_setup` (fast, setup only), `tt_both`;
+/// the clock is tight, so setup violates.
+fn three_scenarios(period: u32) -> Db {
+    let mut db = design(scaled_z("tt", 1.0));
+    add_tight_sdc(&mut db, period, "");
+    add_corner_z(&mut db, "ff", 0.5);
+    add_corner_z(&mut db, "ss", 2.0);
+    declare(
+        &mut db,
+        vec![
+            def("ss_hold", "ss", false, true),
+            def("ff_setup", "ff", true, false),
+            def("tt_both", "tt", true, true),
+        ],
+    );
+    db
+}
+
+/// The kept figures of scenario `s` for `el`, and the full scan of the endpoints it replaces.
+fn figures(t: &mut Timer, sc: Scenario, el: El) -> (Option<u64>, u64, Vec<(usize, u64)>) {
+    let (w, n) = t.wns_tns(sc, el).unwrap();
+    let v = t
+        .violating_endpoints(sc, el)
+        .unwrap()
+        .into_iter()
+        .map(|(e, x)| (e, x.to_bits()))
+        .collect();
+    (w.map(f64::to_bits), n.to_bits(), v)
+}
+
+fn full_figures(t: &mut Timer, sc: Scenario, el: El) -> (Option<u64>, u64, Vec<(usize, u64)>) {
+    let (w, n) = t.wns_tns_full(sc, el).unwrap();
+    let v = t
+        .violating_endpoints_full(sc, el)
+        .unwrap()
+        .into_iter()
+        .map(|(e, x)| (e, x.to_bits()))
+        .collect();
+    (w.map(f64::to_bits), n.to_bits(), v)
+}
+
+#[test]
+fn worst_figures_are_the_minimum_of_the_kept_figures() {
+    let mut db = three_scenarios(60);
+    let mut t = new_timer(&db, &k()).unwrap();
+    let check = |t: &mut Timer, when: &str| {
+        for el in El::ALL {
+            let got = figures(t, Scenario::WORST, el);
+            assert_eq!(got, full_figures(t, Scenario::WORST, el), "{when} {el:?}");
+            let side: &[u16] = if el == El::Late { &[1, 2] } else { &[0, 2] };
+            // The worst slack is the smallest of the scenarios of the side.
+            let per: Vec<_> = side.iter().map(|&s| figures(t, Scenario(s), el)).collect();
+            let min = per
+                .iter()
+                .filter_map(|p| p.0)
+                .map(f64::from_bits)
+                .fold(f64::INFINITY, f64::min);
+            assert_eq!(f64::from_bits(got.0.unwrap()), min, "{when} {el:?}");
+            // An endpoint violates when it does in one of them.
+            let mut want: Vec<usize> = per.iter().flat_map(|p| p.2.iter().map(|x| x.0)).collect();
+            want.sort_unstable();
+            want.dedup();
+            let mut have: Vec<usize> = got.2.iter().map(|x| x.0).collect();
+            have.sort_unstable();
+            assert_eq!(have, want, "{when} {el:?}");
+        }
+    };
+    check(&mut t, "built");
+    let late = figures(&mut t, Scenario::WORST, El::Late);
+    assert!(!late.2.is_empty(), "the clock is tight: setup violates");
+    // A scenario outside the side does not count: the fast setup-only scenario has the worst
+    // hold slack of the three, so counting it would change the answer.
+    let hold = figures(&mut t, Scenario::WORST, El::Early);
+    let outside = figures(&mut t, Scenario(1), El::Early);
+    assert!(
+        f64::from_bits(outside.0.unwrap()) < f64::from_bits(hold.0.unwrap()),
+        "the setup-only scenario is worse for hold"
+    );
+    // After an incremental sync the kept figures follow it.
+    resize_inv(&mut db);
+    t.sync_db(&db, &Job::new(None)).unwrap();
+    check(&mut t, "synced");
+    let mut fresh = new_timer(&db, &k()).unwrap();
+    for el in El::ALL {
+        assert_eq!(
+            figures(&mut t, Scenario::WORST, el),
+            figures(&mut fresh, Scenario::WORST, el),
+            "{el:?}"
+        );
+    }
+    assert_ne!(
+        figures(&mut t, Scenario::WORST, El::Late),
+        late,
+        "the resize moved the figures"
+    );
+}
+
+#[test]
+fn evaluate_reads_the_scenario_asked() {
+    let mut db = two_scenarios();
+    let to = db
+        .snapshot()
+        .design
+        .libs
+        .as_ref()
+        .unwrap()
+        .cell("ZINV")
+        .unwrap();
+    let mv = crate::incr::cone::Move::Resize {
+        inst: crate::incr::edit::tests::inst(&db, "u_inv"),
+        to,
+    };
+    let mut t = new_timer(&db, &k()).unwrap();
+    let job = Job::new(None);
+    let d0 = t
+        .evaluate_here_in(Scenario(0), &mv, u32::MAX, &job)
+        .unwrap();
+    let d1 = t
+        .evaluate_here_in(Scenario(1), &mv, u32::MAX, &job)
+        .unwrap();
+    assert_ne!(d0, d1, "the corners give other changes");
+    // Each is the answer of a timer of that corner alone.
+    for (s, got, corner, factor) in [(0, &d0, "tt", 1.0), (1, &d1, "ff", 0.5)] {
+        let mut alone = design(scaled_z(corner, factor));
+        add_sdc(&mut alone, "default");
+        let mut a = new_timer(&alone, &k()).unwrap();
+        let want = a
+            .evaluate_here_in(Scenario(0), &mv, u32::MAX, &job)
+            .unwrap();
+        assert_eq!(*got, want, "scenario {s}");
+    }
+    for bad in [Scenario::WORST, Scenario(2)] {
+        let e = t.evaluate_here_in(bad, &mv, u32::MAX, &job).unwrap_err();
+        assert_eq!(e.code().as_str(), "TIM0001");
+    }
+    // The comparison with the commit is made once for each scenario the move was evaluated
+    // in (the two above), each against its own answer.
+    resize_inv(&mut db);
+    t.sync_db(&db, &job).unwrap();
+    t.update(&job).unwrap();
+    let stats = t.cone_stats();
+    assert_eq!((stats.evaluated, stats.disagreed), (2, 0), "{stats:?}");
+}
+
+#[test]
+fn drc_and_slews_read_the_scenario_asked() {
+    use crate::drc::DrcNets;
+    let mut db = design(scaled_z("tt", 1.0));
+    add_tight_sdc(&mut db, 1000, "set_max_transition 1 [current_design]\n");
+    add_corner_z(&mut db, "ff", 0.5);
+    declare(
+        &mut db,
+        vec![def("typ", "tt", true, true), def("fast", "ff", true, true)],
+    );
+    let mut t = new_timer(&db, &k()).unwrap();
+    let reps: Vec<_> = (0..2)
+        .map(|s| t.drc_ready(Scenario(s)).unwrap().design_rules(DrcNets::All))
+        .collect();
+    assert!(!reps[0].records.is_empty(), "the limit is tight");
+    assert_ne!(reps[0], reps[1], "the corners have other slews");
+    for (s, corner, factor) in [(0, "tt", 1.0), (1, "ff", 0.5)] {
+        let mut alone = design(scaled_z(corner, factor));
+        add_tight_sdc(&mut alone, 1000, "set_max_transition 1 [current_design]\n");
+        let mut a = new_timer(&alone, &k()).unwrap();
+        let want = a.drc_ready(Scenario(0)).unwrap().design_rules(DrcNets::All);
+        assert_eq!(reps[s], want, "scenario {s}");
+    }
+    for bad in [Scenario::WORST, Scenario(2)] {
+        let e = t.drc_ready(bad).err().unwrap();
+        assert_eq!(e.code().as_str(), "TIM0001");
+    }
+    // The slews of the ready view are those of the scenario.
+    let v = at(&mut t, "u_ff2/D");
+    t.forward_ready(&Job::new(None)).unwrap();
+    for s in 0..2 {
+        let want = t.slew(v, Scenario(s)).unwrap();
+        let got = t.slew_ready(v, Scenario(s)).unwrap();
+        assert_eq!(bits(&got.concat()), bits(&want.concat()), "scenario {s}");
+    }
+    assert_ne!(
+        bits(&t.slew_ready(v, Scenario(0)).unwrap().concat()),
+        bits(&t.slew_ready(v, Scenario(1)).unwrap().concat())
+    );
+    let e = t.slew_ready(v, Scenario::WORST).unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0001");
+}
+
+#[test]
+fn clock_and_path_readers_take_a_scenario() {
+    use crate::path::PathFilter;
+    let db = two_scenarios();
+    let mut t = new_timer(&db, &k()).unwrap();
+    let job = Job::new(None);
+    let f = PathFilter {
+        clock: None,
+        endpoint: None,
+        through: None,
+        tag: None,
+        el: El::Late,
+    };
+    let paths: Vec<_> = (0..2)
+        .map(|s| t.critical_paths(Scenario(s), 3, &f).unwrap())
+        .collect();
+    assert_ne!(paths[0], paths[1], "the corners time the paths differently");
+    for (s, corner, factor) in [(0, "tt", 1.0), (1, "ff", 0.5)] {
+        let mut alone = design(scaled_z(corner, factor));
+        add_sdc(&mut alone, "default");
+        let mut a = new_timer(&alone, &k()).unwrap();
+        assert_eq!(
+            a.critical_paths(Scenario(0), 3, &f).unwrap(),
+            paths[s],
+            "scenario {s}"
+        );
+    }
+    let lat: Vec<_> = (0..2)
+        .map(|s| t.clock_latency(Scenario(s), &job).unwrap())
+        .collect();
+    assert_eq!(lat[0].len(), lat[1].len());
+    for bad in [Scenario::WORST, Scenario(2)] {
+        assert_eq!(
+            t.critical_paths(bad, 3, &f).unwrap_err().code().as_str(),
+            "TIM0001"
+        );
+        assert_eq!(
+            t.clock_latency(bad, &job).unwrap_err().code().as_str(),
+            "TIM0001"
+        );
+        assert_eq!(
+            t.clock_skew(bad, &job).unwrap_err().code().as_str(),
+            "TIM0001"
+        );
+        assert_eq!(
+            t.timing_ready(bad).err().unwrap().code().as_str(),
+            "TIM0001"
+        );
+    }
+}

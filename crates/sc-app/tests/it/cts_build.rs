@@ -811,7 +811,7 @@ fn senses(s: &Session) -> Vec<(String, sc_timing::types::Rf, f64)> {
     let mut para = sc_timing::Estimator::new();
     let job = sc_kernel::Job::new(None);
     let (mut t, _) = sc_timing::Timer::from_db(s.db(), &place, &mut para, &tk, &wk, &job).unwrap();
-    let sinks = t.clock_latency(&job).unwrap();
+    let sinks = t.clock_latency(sc_timing::Scenario(0), &job).unwrap();
     let mut out: Vec<_> = sinks
         .iter()
         .map(|x| (t.name(x.pin), x.pol, x.network[1][0]))

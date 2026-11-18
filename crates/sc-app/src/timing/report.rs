@@ -350,7 +350,7 @@ impl Files {
     ) -> Result<usize, Diagnostic> {
         self.json_put(&format!("  \"{key}\": ["))?;
         let mut first = true;
-        let count = t.critical_paths_each(n, f, &mut |t, path| {
+        let count = t.critical_paths_each(sc_timing::Scenario(0), n, f, &mut |t, path| {
             clamped.see(t, &path);
             if self.txt.is_some() {
                 if !first {
@@ -604,7 +604,7 @@ params = { out_dir = "out/help/timing", paths = 2, digits = 3, fanout = true, ca
                 if c.walked > 0 {
                     continue;
                 }
-                for path in t.critical_paths(1, &filter(el))? {
+                for path in t.critical_paths(sc_timing::Scenario(0), 1, &filter(el))? {
                     c.see(&t, &path);
                 }
             }

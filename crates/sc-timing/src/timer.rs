@@ -194,7 +194,7 @@ pub struct Timer {
     /// scenario is `ScenarioState::runs`), so that an incremental update sees one run inside it.
     pub(crate) full_runs: u64,
     /// The moves evaluated since the last sync, with their answers (`incr::cone`).
-    pub(crate) last_eval: BTreeMap<crate::incr::cone::Move, crate::incr::cone::Evaluated>,
+    pub(crate) last_eval: BTreeMap<(usize, crate::incr::cone::Move), crate::incr::cone::Evaluated>,
     /// How the evaluated moves compared with their commits.
     pub(crate) cone_stats: crate::incr::cone::ConeStats,
 }
@@ -2048,17 +2048,21 @@ impl Timer {
     }
 
     /// The stored slews of `v`, for parallel readers: per early/late and rise/fall, as
-    /// [`Timer::slew`] gives them after [`Timer::forward_ready`], which the caller has run.
-    #[must_use]
-    pub fn slew_ready(&self, v: VertexId) -> [[f64; 2]; 2] {
+    /// [`Timer::slew`] gives them after [`Timer::forward_ready`], which the caller has run. They
+    /// are those of scenario `sc`, read from its state alone.
+    ///
+    /// # Errors
+    /// `TIM0001` for [`Scenario::WORST`] or a scenario the timer does not have.
+    pub fn slew_ready(&self, v: VertexId, sc: Scenario) -> Result<[[f64; 2]; 2], Diagnostic> {
+        let sn = usize::from(self.one_scenario(sc)?);
         let mut s = [[f64::NAN; 2]; 2];
         for el in El::ALL {
             for rf in Rf::ALL {
                 s[el.idx()][rf.idx()] =
-                    self.sv[self.cur].vals.slew[Values::slew_ix(v.0 as usize, el, rf)];
+                    self.sv[sn].vals.slew[Values::slew_ix(v.0 as usize, el, rf)];
             }
         }
-        s
+        Ok(s)
     }
 }
 

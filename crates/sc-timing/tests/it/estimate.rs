@@ -1029,7 +1029,7 @@ fn the_load_includes_the_wire_capacitance_once_placed() {
             tag: None,
             el: El::Late,
         };
-        let paths = t.critical_paths(2, &f).unwrap();
+        let paths = t.critical_paths(sc_timing::Scenario(0), 2, &f).unwrap();
         let path = paths
             .iter()
             .find(|p| p.points.iter().any(|x| x.name == "u0/X" && x.rf == rf))
@@ -1521,7 +1521,9 @@ fn a_path_through_a_clamped_query_names_the_pin() {
             tag: None,
             el: El::Late,
         };
-        let paths = t.critical_paths(4, &filter).unwrap();
+        let paths = t
+            .critical_paths(sc_timing::Scenario(0), 4, &filter)
+            .unwrap();
         assert_ne!(paths.len(), 0);
         let y = vertex(&t, "u0/Y");
         (

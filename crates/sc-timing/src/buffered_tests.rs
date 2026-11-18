@@ -859,7 +859,7 @@ fn drc_ready_refuses_a_timer_with_the_model() {
     let db = fan(3);
     let m = Arc::new(Mock::new(2, 1));
     let (mut t, _, _) = on_db(&db, &mode("none"), &m);
-    let Err(e) = t.drc_ready() else {
+    let Err(e) = t.drc_ready(crate::types::Scenario(0)) else {
         panic!("the query was not refused");
     };
     assert_eq!(e.code().as_str(), "TIM0721");
@@ -1242,6 +1242,7 @@ fn evaluate_refuses_a_buffer_and_times_a_flipped_selection() {
                         sinks: vec![sink],
                         at: Point { x: 10, y: 10 },
                     },
+                    crate::types::Scenario(0),
                     u32::MAX,
                     &place,
                     &mut para,
@@ -1256,6 +1257,7 @@ fn evaluate_refuses_a_buffer_and_times_a_flipped_selection() {
                     inst: inst(&db, "s0"),
                     to: cell(&db, to),
                 },
+                crate::types::Scenario(0),
                 u32::MAX,
                 &place,
                 &mut para,
@@ -1271,6 +1273,7 @@ fn evaluate_refuses_a_buffer_and_times_a_flipped_selection() {
                     inst: inst(&db, "s0"),
                     to: cell(&db, to),
                 },
+                crate::types::Scenario(0),
                 u32::MAX,
                 &place,
                 &mut para,
@@ -1390,7 +1393,7 @@ fn the_model_leaves_the_latencies_of_the_clock_network_timer() {
             .map(|&n| full.net_name(n))
             .collect();
         assert!(names.iter().any(|x| x == selected), "{name}: {names:?}");
-        let with_model = full.clock_latency(&job).unwrap();
+        let with_model = full.clock_latency(crate::types::Scenario(0), &job).unwrap();
         assert!(!with_model.is_empty(), "{name}");
         let (mut only, _) =
             crate::skew::ClockNetworkTimer::new(&snap, &k, &wire_knobs(), &job).unwrap();

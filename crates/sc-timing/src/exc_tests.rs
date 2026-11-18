@@ -124,7 +124,7 @@ fn through_slack(t: &mut Timer, through: &str) -> f64 {
         tag: None,
         el: El::Late,
     };
-    let paths = t.critical_paths(1, &f).unwrap();
+    let paths = t.critical_paths(crate::types::Scenario(0), 1, &f).unwrap();
     paths[0].slack
 }
 
@@ -158,7 +158,12 @@ fn false_path_through_only_matching_branch() {
         tag: None,
         el: El::Late,
     };
-    assert_eq!(t.critical_paths(1, &f).unwrap().len(), 0);
+    assert_eq!(
+        t.critical_paths(crate::types::Scenario(0), 1, &f)
+            .unwrap()
+            .len(),
+        0
+    );
     // The hold side keeps the fast branch too.
     assert!(slack(&mut t, "u_ff2/D", El::Early).is_some());
 }
@@ -198,7 +203,7 @@ fn through_order_matters() {
         tag: None,
         el: El::Late,
     };
-    let paths = m.critical_paths(1, &p).unwrap();
+    let paths = m.critical_paths(crate::types::Scenario(0), 1, &p).unwrap();
     assert_eq!(paths[0].endpoint_name, "u_ff2/D");
     close(paths[0].slack, a[0].min(a[1]));
 }
@@ -584,7 +589,10 @@ fn unclocked_max_delay_port_to_port() {
         tag: None,
         el: El::Late,
     };
-    let p = t.critical_paths(1, &f).unwrap().remove(0);
+    let p = t
+        .critical_paths(crate::types::Scenario(0), 1, &f)
+        .unwrap()
+        .remove(0);
     close(p.slack, s[0].min(s[1]));
     assert_eq!(p.launch.kind, crate::path::StartKind::InputPort);
     assert_eq!(p.launch.name, "din");
@@ -611,7 +619,7 @@ fn capture_edge(t: &mut Timer, el: El) -> f64 {
         tag: None,
         el,
     };
-    t.critical_paths(1, &f).unwrap()[0]
+    t.critical_paths(crate::types::Scenario(0), 1, &f).unwrap()[0]
         .capture
         .as_ref()
         .unwrap()
@@ -715,7 +723,10 @@ fn latch_max_delay_bounds_the_borrow_window() {
         tag: None,
         el: El::Late,
     };
-    let p = t.critical_paths(1, &f).unwrap().remove(0);
+    let p = t
+        .critical_paths(crate::types::Scenario(0), 1, &f)
+        .unwrap()
+        .remove(0);
     let c = p.capture.unwrap().capture;
     assert_eq!(c.label, crate::checks::flop::CheckLabel::LibSetup);
 }
@@ -935,12 +946,12 @@ fn a_clock_named_unclocked_is_not_the_unclocked_group() {
         tag: None,
         el: El::Late,
     };
-    let paths = t.critical_paths(10, &f).unwrap();
+    let paths = t.critical_paths(crate::types::Scenario(0), 10, &f).unwrap();
     assert_eq!(paths.len(), 1);
     assert_eq!(paths[0].endpoint_name, "dout2");
     let f = PathFilter { clock: None, ..f };
     let names: Vec<String> = t
-        .critical_paths(10, &f)
+        .critical_paths(crate::types::Scenario(0), 10, &f)
         .unwrap()
         .iter()
         .map(|p| p.endpoint_name.clone())
@@ -1107,7 +1118,8 @@ fn many_through_states_meet_at_one_vertex() {
         };
         let a = filter(t);
         let b = filter(f);
-        t.critical_paths(1, &a).unwrap()[0].slack - f.critical_paths(1, &b).unwrap()[0].slack
+        t.critical_paths(crate::types::Scenario(0), 1, &a).unwrap()[0].slack
+            - f.critical_paths(crate::types::Scenario(0), 1, &b).unwrap()[0].slack
     };
     close(through(&mut o, &mut f, "s7/Q"), 2000.0);
     close(through(&mut o, &mut f, "s8/Q"), 0.0);
@@ -1329,7 +1341,7 @@ fn rise_through_and_fall_through_split_the_paths_by_the_edge_at_the_pin() {
         tag: None,
         el: El::Late,
     };
-    let paths = t.critical_paths(1, &f).unwrap();
+    let paths = t.critical_paths(crate::types::Scenario(0), 1, &f).unwrap();
     assert_eq!(paths.len(), 1);
     assert_eq!(paths[0].endpoint_name, "u_ff2/D");
     // The check of a multicycle path of one edge moves by the cycle and the other edge stays.

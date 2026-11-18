@@ -55,8 +55,10 @@ fn filter(el: El) -> PathFilter {
 
 fn all_paths(t: &mut Timer) -> (Vec<Path>, Vec<Path>) {
     (
-        t.critical_paths(100, &filter(El::Late)).unwrap(),
-        t.critical_paths(100, &filter(El::Early)).unwrap(),
+        t.critical_paths(sc_timing::Scenario(0), 100, &filter(El::Late))
+            .unwrap(),
+        t.critical_paths(sc_timing::Scenario(0), 100, &filter(El::Early))
+            .unwrap(),
     )
 }
 

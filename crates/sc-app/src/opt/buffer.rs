@@ -1001,7 +1001,9 @@ fn end_check(
     };
     // The notes of the timer were given with the first check of the command.
     let (tm, _) = st.timers.get(&ctx.db, at, cfg, &ctx.env.job)?;
-    let rep = tm.drc_ready()?.design_rules(sc_timing::drc::DrcNets::All);
+    let rep = tm
+        .drc_ready(sc_timing::Scenario(0))?
+        .design_rules(sc_timing::drc::DrcNets::All);
     Ok(DrcCounts::of(&rep))
 }
 
@@ -1034,7 +1036,9 @@ fn stale(
     for n in notes {
         ctx.env.emit(n);
     }
-    let rep = tm.drc_ready()?.design_rules(sc_timing::drc::DrcNets::All);
+    let rep = tm
+        .drc_ready(sc_timing::Scenario(0))?
+        .design_rules(sc_timing::drc::DrcNets::All);
     let first = DrcCounts::of(&rep);
     let viol: BTreeSet<sc_core::id::NetId> = rep
         .records
@@ -1156,7 +1160,7 @@ fn trees(
         ctx.env.emit(n);
     }
     let before = sc_timing::drc::DrcNets::All;
-    let rep = tm.drc_ready()?.design_rules(before);
+    let rep = tm.drc_ready(sc_timing::Scenario(0))?.design_rules(before);
     let first = DrcCounts::of(&rep);
     out.drc_before = Some(first);
     // The command's first figures, before the trees are built.

@@ -901,7 +901,7 @@ impl HoldRun<'_, '_> {
         let snap = ctx.db.snapshot();
         let committed = DesignPlacement::of(ctx.db.id(), &snap);
         let (tm, _) = timers.get(&ctx.db, &committed, self.cfg, &ctx.env.job)?;
-        let tr = tm.timing_ready()?;
+        let tr = tm.timing_ready(sc_timing::Scenario(0))?;
         let (figures, _) = read_figures(tr, 0.0)?;
         let hold = hold_harm(self.hold0, &violators(tr, El::Early), self.ripple);
         let setup = hold_harm(self.setup0, &violators(tr, El::Late), self.ripple);
@@ -1017,7 +1017,7 @@ fn read_now(
     let snap = ctx.db.snapshot();
     let committed = DesignPlacement::of(ctx.db.id(), &snap);
     let (tm, _) = timers.get(&ctx.db, &committed, cfg, &ctx.env.job)?;
-    let tr = tm.timing_ready()?;
+    let tr = tm.timing_ready(sc_timing::Scenario(0))?;
     let (fp, _) = read_figures(tr, 0.0)?;
     Ok((
         Now {
@@ -1046,7 +1046,7 @@ fn remove_surplus(
     let snap = ctx.db.snapshot();
     let committed = DesignPlacement::of(ctx.db.id(), &snap);
     let (tm, _) = timers.get(&ctx.db, &committed, cfg, &ctx.env.job)?;
-    let tr = tm.timing_ready()?;
+    let tr = tm.timing_ready(sc_timing::Scenario(0))?;
     let before_hold = hold_base(&violators(tr, El::Early));
     let before_setup = hold_base(&violators(tr, El::Late));
     let set = surplus(ctx, tr, &snap, &committed)?;
@@ -1222,7 +1222,7 @@ pub(super) fn body(
         let timing = ctx.env.live.phase("timing");
         let update = ctx.env.live.phase("update");
         let (tm, notes) = timers.get(&ctx.db, &committed, &cfg, &ctx.env.job)?;
-        let tr = tm.timing_ready()?;
+        let tr = tm.timing_ready(sc_timing::Scenario(0))?;
         drop(update);
         let (f0, _) = read_figures(tr, 0.0)?;
         let mut hv = tr.violating_endpoints(El::Early);
@@ -1405,7 +1405,7 @@ pub(super) fn body(
             let committed1 = DesignPlacement::of(ctx.db.id(), &snap1);
             let update = ctx.env.live.phase("update");
             let (tm, _) = timers.get(&ctx.db, &committed1, &cfg, &ctx.env.job)?;
-            let tr1 = tm.timing_ready()?;
+            let tr1 = tm.timing_ready(sc_timing::Scenario(0))?;
             drop(update);
             let (f1, _) = read_figures(tr1, 0.0)?;
             let (hold_now, setup_now) = (violators(tr1, El::Early), violators(tr1, El::Late));

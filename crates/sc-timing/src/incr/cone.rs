@@ -67,7 +67,7 @@ use crate::prop::{ArcDelay, Arr, NAN_ARR, NetLoad, VInfo, VOut, exc, merge_into,
 use crate::source::netlist::NetlistSource;
 use crate::source::{PinKind, SrcPin};
 use crate::timer::{Timer, invariant, net_load, sinks_load};
-use crate::types::{El, Rf, VertexId};
+use crate::types::{El, Rf, Scenario, VertexId};
 use crate::wire::Fallback;
 use crate::wire::ceff::arc_resistance;
 use sc_db::PlacementView;
@@ -288,8 +288,13 @@ impl Timer {
     ///
     /// Charges `job` one unit per vertex of the cone, before the vertex is computed.
     ///
+    /// The cone is timed in scenario `sc`: its corner's tables and its values. A slack change
+    /// has no minimum over scenarios (the minimum of the changes is not the change of the
+    /// minimum), so [`Scenario::WORST`] is refused. The answer is kept per scenario for
+    /// [`Timer::cone_stats`].
+    ///
     /// # Errors
-    /// `TIM0604` for [`Move::SwapCandidate`]; `TIM0612` for a [`Move::Buffer`] on a timer with
+    /// `TIM0001` for [`Scenario::WORST`] or a scenario the timer does not have; `TIM0604` for [`Move::SwapCandidate`]; `TIM0612` for a [`Move::Buffer`] on a timer with
     /// the buffered-net model; `TIM0605` for a resize to a cell of another
     /// shape; `TIM0606` for a move that names an instance, net, pin or cell it cannot use;
     /// `TIM0607` when the move changes the tags of a vertex; `TIM0610` with a wire model for a
@@ -297,6 +302,20 @@ impl Timer {
     /// net without a location under `timing.wire = steiner`; the errors of [`Timer::update`];
     /// `KRN0002` or `KRN0003` from the job.
     pub fn evaluate(
+        &mut self,
+        mv: &Move,
+        sc: Scenario,
+        cone_limit: u32,
+        placement: &dyn PlacementView,
+        para: &mut Estimator,
+        job: &Job,
+    ) -> Result<Delta, Diagnostic> {
+        let s = self.one_scenario(sc)?;
+        self.with_scenario(s, |t| t.evaluate_in(mv, cone_limit, placement, para, job))
+    }
+
+    /// [`Timer::evaluate`] for the scenario in place (`cur`).
+    fn evaluate_in(
         &mut self,
         mv: &Move,
         cone_limit: u32,
@@ -397,7 +416,7 @@ impl Timer {
             .is_some_and(|nl| holds(mv, nl.design()));
         if !held {
             self.last_eval.insert(
-                mv.clone(),
+                (self.cur, mv.clone()),
                 Evaluated {
                     reached,
                     truncated: delta.truncated,
@@ -1160,30 +1179,48 @@ impl Timer {
     }
 
     /// Notes which of the moves evaluated since the last sync the changes `dirty` commit,
-    /// before the sync patches anything: when it is exactly one, the change set touches
-    /// nothing but the objects of that move, and the values are up to date, the endpoints its
-    /// cone reached are kept for the comparison at the end of the next update. The evaluated
-    /// moves are then forgotten. Costs one pass over the evaluated moves.
+    /// before the sync patches anything: when it is exactly one move, the change set touches
+    /// nothing but the objects of that move, and the values of a scenario are up to date,
+    /// the endpoints its cone reached in that scenario are kept for the comparison at the end
+    /// of the next update, one comparison per scenario the move was evaluated in. The
+    /// evaluated moves are then forgotten. Costs one pass over the evaluated moves.
     pub(crate) fn take_cone_check(
         &mut self,
         snap: &sc_db::Snapshot,
         dirty: Option<&sc_db::Dirty>,
-    ) -> Option<ConeCheck> {
+    ) -> Vec<(usize, ConeCheck)> {
         let evaluated = std::mem::take(&mut self.last_eval);
-        let up_to_date = !self.sv[self.cur].stale
-            && self.failed.is_none()
-            && self.sv[self.cur].pending == crate::incr::Pending::default();
-        let dirty = dirty?;
+        let Some(dirty) = dirty else {
+            return Vec::new();
+        };
         let mut matched = evaluated
             .iter()
-            .filter(|(mv, _)| committed(mv, &snap.design, dirty));
-        let (Some((_, e)), None) = (matched.next(), matched.next()) else {
-            return None;
+            .filter(|((_, mv), _)| committed(mv, &snap.design, dirty))
+            .peekable();
+        let Some(((_, first), _)) = matched.peek() else {
+            return Vec::new();
         };
-        up_to_date.then(|| ConeCheck {
-            reached: e.reached.clone(),
-            truncated: e.truncated,
-        })
+        let first = first.clone();
+        let mut out = Vec::new();
+        for ((s, mv), e) in matched {
+            if *mv != first {
+                // More than one move commits: no comparison is made.
+                return Vec::new();
+            }
+            let up_to_date = self.failed.is_none()
+                && !self.sv[*s].stale
+                && self.sv[*s].pending == crate::incr::Pending::default();
+            if up_to_date {
+                out.push((
+                    *s,
+                    ConeCheck {
+                        reached: e.reached.clone(),
+                        truncated: e.truncated,
+                    },
+                ));
+            }
+        }
+        out
     }
 
     /// Compares the committed change of the setup slack of the endpoints the cone reached

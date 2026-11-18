@@ -752,7 +752,7 @@ pub fn measure(
                 let snap = db.snapshot();
                 let at = sc_db::DesignPlacement::of(db.id(), &snap);
                 let e0 = now();
-                let r = t.evaluate(&mv, limit, &at, &mut para, &job);
+                let r = t.evaluate(&mv, sc_timing::Scenario(0), limit, &at, &mut para, &job);
                 let dt = us(e0);
                 match r {
                     Ok(d) => {

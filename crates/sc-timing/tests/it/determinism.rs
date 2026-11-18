@@ -311,7 +311,7 @@ fn paths_and_summary_bit_identical_1_8_16() {
                     tag: None,
                     el,
                 };
-                let paths = t.critical_paths(200, &f).unwrap();
+                let paths = t.critical_paths(sc_timing::Scenario(0), 200, &f).unwrap();
                 assert_eq!(paths.len(), 200);
                 for p in &paths {
                     bits.push(u64::from(p.tag.0));
@@ -409,7 +409,12 @@ fn a_query_for_ten_paths_walks_ten_times() {
         el: El::Late,
     };
     let before = t.walks();
-    assert_eq!(t.critical_paths(10, &f).unwrap().len(), 10);
+    assert_eq!(
+        t.critical_paths(sc_timing::Scenario(0), 10, &f)
+            .unwrap()
+            .len(),
+        10
+    );
     assert_eq!(t.walks() - before, 10);
     // There were thousands of candidates.
     assert!(t.endpoints().len() > 1_000);
@@ -461,7 +466,7 @@ fn exception_tags_deterministic_1_8_16() {
                     tag: None,
                     el,
                 };
-                for p in t.critical_paths(300, &f).unwrap() {
+                for p in t.critical_paths(sc_timing::Scenario(0), 300, &f).unwrap() {
                     bits.push(u64::from(p.tag.0));
                     bits.push(p.slack.to_bits());
                     bits.extend(p.points.iter().map(|x| x.at.to_bits()));

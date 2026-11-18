@@ -1834,7 +1834,8 @@ fn all_paths(t: &mut Timer) -> Vec<crate::path::Path> {
         tag: None,
         el: El::Late,
     };
-    t.critical_paths(100, &f).unwrap()
+    t.critical_paths(crate::types::Scenario(0), 100, &f)
+        .unwrap()
 }
 
 /// A pad with a loopback through the chip logic has no loop: what the cell drives into the
@@ -1866,7 +1867,9 @@ fn a_pad_with_a_loopback_has_no_loop_and_its_port_is_an_endpoint_and_a_startpoin
         tag: None,
         el: El::Late,
     };
-    let from_flop = t.critical_paths(10, &through).unwrap();
+    let from_flop = t
+        .critical_paths(crate::types::Scenario(0), 10, &through)
+        .unwrap();
     assert_eq!(from_flop.len(), 1, "{from_flop:?}");
     let out = &from_flop[0];
     assert_eq!(out.endpoint_name, "io");

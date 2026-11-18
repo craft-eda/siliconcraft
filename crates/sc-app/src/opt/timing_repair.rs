@@ -1363,7 +1363,7 @@ impl PlaceRun<'_, '_> {
         let snap = ctx.db.snapshot();
         let committed = DesignPlacement::of(ctx.db.id(), &snap);
         let (tm, _) = timers.get(&ctx.db, &committed, self.cfg, &ctx.env.job)?;
-        let tr = tm.timing_ready()?;
+        let tr = tm.timing_ready(sc_timing::Scenario(0))?;
         let (figures, _) = read_figures(tr, self.margin)?;
         let hold = hold_harm(self.hold0, &tr.violating_endpoints(El::Early), self.ripple);
         let setup_bad = setup_worse(&figures, &self.start);
@@ -1506,7 +1506,7 @@ fn body(
         let timing = ctx.env.live.phase("timing");
         let update = ctx.env.live.phase("update");
         let (tm, notes) = timers.get(&ctx.db, &committed, &cfg, &ctx.env.job)?;
-        let tr = tm.timing_ready()?;
+        let tr = tm.timing_ready(sc_timing::Scenario(0))?;
         drop(update);
         let (f0, below) = read_figures(tr, inp.margin)?;
         drop(timing);
@@ -1638,7 +1638,7 @@ fn body(
         let committed1 = DesignPlacement::of(ctx.db.id(), &snap1);
         let update = ctx.env.live.phase("update");
         let (tm, _) = timers.get(&ctx.db, &committed1, &cfg, &ctx.env.job)?;
-        let tr1 = tm.timing_ready()?;
+        let tr1 = tm.timing_ready(sc_timing::Scenario(0))?;
         drop(update);
         let (f1, _) = read_figures(tr1, inp.margin)?;
         let harm = hold_harm(&hold0, &tr1.violating_endpoints(El::Early), ripple);

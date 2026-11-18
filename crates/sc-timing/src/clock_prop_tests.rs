@@ -252,7 +252,7 @@ fn a_propagated_pin_counts_the_delay_from_the_source() {
     // The part before the pin stays ideal.
     close(clock_at(&mut t, "u_i1/Y", Rf::Fall, El::Late), 0.0);
     let job = sc_kernel::Job::new(None);
-    let sinks = t.clock_latency(&job).unwrap();
+    let sinks = t.clock_latency(crate::types::Scenario(0), &job).unwrap();
     assert!(sinks.iter().all(|s| s.propagated));
 }
 
@@ -602,7 +602,7 @@ fn latency_and_skew_queries_give_the_hand_values() {
         inv_d(false, S0, 2.0) + inv_d(true, s1f, 1.0),
         inv_d(true, S0, 2.0) + inv_d(false, s1r, 1.0),
     ];
-    let sinks = t.clock_latency(&job).unwrap();
+    let sinks = t.clock_latency(crate::types::Scenario(0), &job).unwrap();
     assert_eq!(sinks.len(), 2);
     let ff1 = at(&mut t, "u_ff1/CK");
     let ff2 = at(&mut t, "u_ff2/CK");
@@ -618,7 +618,7 @@ fn latency_and_skew_queries_give_the_hand_values() {
     let s2 = sinks.iter().find(|s| s.pin == ff2).unwrap();
     close(s2.latency(El::Late, Rf::Rise), 0.0);
     close(s2.slew[El::Late.idx()][Rf::Rise.idx()], S0);
-    let sk = t.clock_skew(&job).unwrap();
+    let sk = t.clock_skew(crate::types::Scenario(0), &job).unwrap();
     assert_eq!(sk.len(), 1);
     let g = sk[0].global[Rf::Rise.idx()].unwrap();
     assert_eq!((g.min.pin, g.max.pin), (ff2, ff1));
@@ -652,7 +652,9 @@ fn the_clock_at_a_pin_of_the_network_gives_the_hand_values() {
         at(&mut t, "u_ff1/CK"),
         at(&mut t, "u_ff1/Q"),
     ];
-    let got = t.clock_pin_times(&pins, &job).unwrap();
+    let got = t
+        .clock_pin_times(crate::types::Scenario(0), &pins, &job)
+        .unwrap();
     let inner = got[0].unwrap();
     let (late, early) = (El::Late.idx(), El::Early.idx());
     close(inner.latency[late][Rf::Fall.idx()], inv_d(false, S0, 2.0));
@@ -664,7 +666,7 @@ fn the_clock_at_a_pin_of_the_network_gives_the_hand_values() {
     close2(ck.latency[early], lat);
     close2(ck.slew[late], slew);
     assert_eq!(ck.active, [true, false]);
-    let sinks = t.clock_latency(&job).unwrap();
+    let sinks = t.clock_latency(crate::types::Scenario(0), &job).unwrap();
     let s1 = sinks.iter().find(|s| s.pin == pins[1]).unwrap();
     close(
         s1.latency(El::Late, Rf::Rise),
@@ -733,11 +735,14 @@ fn the_clock_at_a_pin_of_two_clocks_counts_both_from_the_master_source() {
         &format!("{HEAD}{CLK_SLEW}{div}set_propagated_clock [get_clocks {{clk div}}]\n"),
     );
     let ff = at(&mut t, "u_ff/CK");
-    let sinks = t.clock_latency(&job).unwrap();
+    let sinks = t.clock_latency(crate::types::Scenario(0), &job).unwrap();
     let both = sinks.iter().filter(|s| s.pin == ff).count();
     assert!(both >= 2, "{sinks:?}");
     let want = merged_latency(&sinks, ff, |s| s.propagated);
-    let got = t.clock_pin_times(&[ff], &job).unwrap()[0].unwrap();
+    let got = t
+        .clock_pin_times(crate::types::Scenario(0), &[ff], &job)
+        .unwrap()[0]
+        .unwrap();
     close2(got.latency[El::Late.idx()], want[El::Late.idx()]);
     close2(got.latency[El::Early.idx()], want[El::Early.idx()]);
     // The divided clock is the later entry and the master the earlier one, so the merge reads
@@ -754,14 +759,21 @@ fn the_clock_at_a_pin_of_two_clocks_counts_both_from_the_master_source() {
         &format!("{HEAD}{CLK_SLEW}{div}set_propagated_clock [get_clocks clk]\n"),
     );
     let ff = at(&mut i, "u_ff/CK");
-    let sinks = i.clock_latency(&job).unwrap();
+    let sinks = i.clock_latency(crate::types::Scenario(0), &job).unwrap();
     let want = merged_latency(&sinks, ff, |s| s.propagated);
-    let got = i.clock_pin_times(&[ff], &job).unwrap()[0].unwrap();
+    let got = i
+        .clock_pin_times(crate::types::Scenario(0), &[ff], &job)
+        .unwrap()[0]
+        .unwrap();
     close2(got.latency[El::Late.idx()], want[El::Late.idx()]);
     close2(got.latency[El::Early.idx()], want[El::Early.idx()]);
     // The source pin of the divided clock carries only its ideal entry: no propagated clock.
     let q = at(&mut i, "u_div/Q");
-    assert_eq!(i.clock_pin_times(&[q], &job).unwrap()[0], None);
+    assert_eq!(
+        i.clock_pin_times(crate::types::Scenario(0), &[q], &job)
+            .unwrap()[0],
+        None
+    );
 }
 
 /// The skew query of an ideal clock reads the latencies of the constraints.
@@ -772,7 +784,7 @@ fn the_skew_of_an_ideal_clock_reads_the_constraints() {
         &format!("{HEAD}set_clock_latency 40 [get_pins u_ff1/CK]\n"),
     );
     let job = sc_kernel::Job::new(None);
-    let sk = t.clock_skew(&job).unwrap();
+    let sk = t.clock_skew(crate::types::Scenario(0), &job).unwrap();
     close(sk[0].global[Rf::Rise.idx()].unwrap().skew(), 40.0);
     // Both pairs have a skew of magnitude 40; the tie goes to the pair first by key: the
     // launch `u_ff2/CK`, on the port net, is at a lower level than `u_ff1/CK`.
@@ -780,7 +792,7 @@ fn the_skew_of_an_ideal_clock_reads_the_constraints() {
     let (ff1, ff2) = (at(&mut t, "u_ff1/CK"), at(&mut t, "u_ff2/CK"));
     assert_eq!((w.launch.0, w.capture.0), (ff2, ff1));
     close(w.skew, -40.0);
-    let sinks = t.clock_latency(&job).unwrap();
+    let sinks = t.clock_latency(crate::types::Scenario(0), &job).unwrap();
     assert!(sinks.iter().all(|s| !s.propagated));
 }
 
@@ -913,7 +925,7 @@ fn a_network_latency_behind_a_propagated_pin_is_tim0286() {
     let v = at(&mut t, "u_ffx/CK");
     close2(t.slew(v, SC).unwrap()[El::Late.idx()], [0.0, 0.0]);
     let job = sc_kernel::Job::new(None);
-    let sinks = t.clock_latency(&job).unwrap();
+    let sinks = t.clock_latency(crate::types::Scenario(0), &job).unwrap();
     let x = sinks.iter().find(|s| s.pin == v).unwrap();
     assert!(!x.propagated);
     close(x.slew[El::Late.idx()][Rf::Fall.idx()], 0.0);
@@ -1168,11 +1180,15 @@ fn clock_alone_after(edit: impl FnOnce(&mut sc_db::Db)) {
         Timer::from_db_committed(&db, &k, &crate::knobs::WireKnobs::default(), &job).unwrap();
     t.update(&job).unwrap();
     let pins: Vec<crate::VertexId> = ALONE_PINS.iter().map(|p| at(&mut t, p)).collect();
-    let before = t.clock_pin_times(&pins, &job).unwrap();
+    let before = t
+        .clock_pin_times(crate::types::Scenario(0), &pins, &job)
+        .unwrap();
     edit(&mut db);
     t.sync_db(&db, &job).unwrap();
     let (runs, passes) = (t.full_runs, t.incr_stats().clock_passes);
-    let alone = t.clock_pin_times_alone(&pins, &job).unwrap();
+    let alone = t
+        .clock_pin_times_alone(crate::types::Scenario(0), &pins, &job)
+        .unwrap();
     assert_eq!(t.full_runs, runs, "a full update ran");
     assert_eq!(t.incr_stats().clock_passes, passes + 1);
     assert_eq!(alone.iter().filter(|x| x.is_some()).count(), 3);
@@ -1186,10 +1202,14 @@ fn clock_alone_after(edit: impl FnOnce(&mut sc_db::Db)) {
     let (mut f, _) =
         Timer::from_db_committed(&db, &k, &crate::knobs::WireKnobs::default(), &job).unwrap();
     let fpins: Vec<crate::VertexId> = ALONE_PINS.iter().map(|p| at(&mut f, p)).collect();
-    let full = f.clock_pin_times(&fpins, &job).unwrap();
+    let full = f
+        .clock_pin_times(crate::types::Scenario(0), &fpins, &job)
+        .unwrap();
     assert_eq!(times_bits(&alone), times_bits(&full));
     // Again while the data are stale: the clock times are current, nothing runs.
-    let again = t.clock_pin_times_alone(&pins, &job).unwrap();
+    let again = t
+        .clock_pin_times_alone(crate::types::Scenario(0), &pins, &job)
+        .unwrap();
     assert_eq!(t.incr_stats().clock_passes, passes + 1);
     assert_eq!(times_bits(&again), times_bits(&full));
     // The data path is still to be updated: a slack query runs the full update.
@@ -1286,7 +1306,7 @@ fn both_latencies(
         sc_kernel::Job::new(None),
     );
     let (mut f, _) = Timer::from_db_committed(&db, &k, &w, &job).unwrap();
-    let full = f.clock_latency(&job).unwrap();
+    let full = f.clock_latency(crate::types::Scenario(0), &job).unwrap();
     let (mut c, _) = crate::skew::ClockNetworkTimer::new(&db.snapshot(), &k, &w, &job).unwrap();
     let only = c.latency(&job).unwrap();
     (full, only, c)
@@ -1352,7 +1372,9 @@ fn the_clock_network_alone_gives_the_latencies_of_the_full_timer() {
         // The wires count: the same design with no wire has other latencies.
         let snap = placed_db_of(insts, ports).snapshot();
         let (mut bare, _) = timer(&snap, &sdc);
-        let none = bare.clock_latency(&sc_kernel::Job::new(None)).unwrap();
+        let none = bare
+            .clock_latency(crate::types::Scenario(0), &sc_kernel::Job::new(None))
+            .unwrap();
         assert_ne!(latency_bits(&none), latency_bits(&full), "{name}");
     }
 }

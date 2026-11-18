@@ -1380,8 +1380,12 @@ fn timing_report_streamed_files_equal_the_whole_texts() {
 
         let mut t = super::timer(&mut ctx).unwrap();
         let n = paths as usize;
-        let setup = t.critical_paths(n, &filter(El::Late)).unwrap();
-        let hold = t.critical_paths(n, &filter(El::Early)).unwrap();
+        let setup = t
+            .critical_paths(sc_timing::Scenario(0), n, &filter(El::Late))
+            .unwrap();
+        let hold = t
+            .critical_paths(sc_timing::Scenario(0), n, &filter(El::Early))
+            .unwrap();
         assert_eq!(reported["setup_paths"], setup.len());
         assert_eq!(reported["hold_paths"], hold.len());
         let opts = ReportOpts {
@@ -1496,6 +1500,7 @@ fn timing_report_endpoint_slacks_equal_the_first_path_of_each_endpoint() {
     let mut t = super::timer(&mut ctx).unwrap();
     let reference = |t: &mut sc_timing::Timer, el| -> std::collections::HashMap<String, f64> {
         t.critical_paths(
+            sc_timing::Scenario(0),
             usize::MAX,
             &PathFilter {
                 clock: None,

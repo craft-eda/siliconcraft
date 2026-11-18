@@ -888,7 +888,7 @@ pub(crate) fn build_agg(
     })?;
     let nodes: Vec<(u32, VertexId)> = found.concat();
     let verts: Vec<VertexId> = nodes.iter().map(|x| x.1).collect();
-    let times = t.clock_pin_times(&verts, job)?;
+    let times = t.clock_pin_times(sc_timing::Scenario(0), &verts, job)?;
     for (&(node, _), x) in nodes.iter().zip(times) {
         if let Some(x) = x {
             let mut a = [f32::NAN; 4];
@@ -1042,7 +1042,7 @@ pub(super) fn run(
         .map(|&o| super::ClockQuery::obj_vertex(&*t, o))
         .collect();
     let asked: Vec<VertexId> = verts.iter().flatten().copied().collect();
-    let got = t.clock_pin_times(&asked, &ctx.env.job)?;
+    let got = t.clock_pin_times(sc_timing::Scenario(0), &asked, &ctx.env.job)?;
     let mut got = got.into_iter();
     let times: Vec<Option<PinClockTimes>> = verts
         .iter()
@@ -1064,7 +1064,7 @@ pub(super) fn run(
         .map(|o| o.and_then(|o| super::ClockQuery::obj_vertex(&*t, o)))
         .collect();
     let out_asked: Vec<VertexId> = out_verts.iter().flatten().copied().collect();
-    let out_got = t.clock_pin_times(&out_asked, &ctx.env.job)?;
+    let out_got = t.clock_pin_times(sc_timing::Scenario(0), &out_asked, &ctx.env.job)?;
     let mut out_got = out_got.into_iter();
     let out_times: Vec<Option<PinClockTimes>> = out_verts
         .iter()

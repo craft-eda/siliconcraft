@@ -887,7 +887,7 @@ fn walk(
         }
         Ok(())
     };
-    let ended = t.critical_paths_each(fetch, &f, &mut sink);
+    let ended = t.critical_paths_each(sc_timing::Scenario(0), fetch, &f, &mut sink);
     if let Err(d) = ended
         && !done
     {

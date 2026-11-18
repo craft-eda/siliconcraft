@@ -91,6 +91,7 @@ fn the_path(el: El) -> crate::path::Path {
     let (mut t, _) = timer(&snap, &format!("{HEAD}{IO}"));
     let d2 = at(&mut t, "u_ff2/D");
     t.critical_paths(
+        crate::types::Scenario(0),
         1,
         &PathFilter {
             clock: None,
@@ -253,6 +254,7 @@ fn report_text_digits_and_the_footer_of_a_violated_path() {
     let d2 = at(&mut t, "u_ff2/D");
     let p = t
         .critical_paths(
+            crate::types::Scenario(0),
             1,
             &PathFilter {
                 clock: None,
@@ -295,6 +297,7 @@ fn report_text_of_a_hold_path_and_of_ports() {
     let (mut t, _) = timer(&snap, &format!("{HEAD}{IO}"));
     let all = t
         .critical_paths(
+            crate::types::Scenario(0),
             10,
             &PathFilter {
                 clock: None,

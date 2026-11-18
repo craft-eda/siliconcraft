@@ -249,7 +249,7 @@ fn net_excess(
     let mut e = [f64::NEG_INFINITY; 3];
     let sinks = nl.sinks.iter().map(|s| (s.vertex, s.transition));
     for (v, lim) in std::iter::once((nl.driver, nl.driver_transition)).chain(sinks) {
-        let slew = tm.slew_ready(v)[El::Late.idx()];
+        let slew = tm.slew_ready(v, sc_timing::Scenario(0)).ok()?[El::Late.idx()];
         for rf in Rf::ALL {
             if let Some((l, _)) = lim[rf.idx()]
                 && slew[rf.idx()].is_finite()

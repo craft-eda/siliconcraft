@@ -76,7 +76,10 @@ fn design_rules_after_a_sync_visits_no_backward_vertex() {
     let (_db, _o, _p, mut t) = moved();
     assert!(t.forward_pending());
     let before = t.incr_stats();
-    let _ = t.drc_ready().unwrap().design_rules(DrcNets::All);
+    let _ = t
+        .drc_ready(crate::types::Scenario(0))
+        .unwrap()
+        .design_rules(DrcNets::All);
     let after = t.incr_stats();
     assert!(after.forward > before.forward, "forward work ran");
     assert_eq!(after.backward, before.backward, "no backward vertex");
@@ -98,8 +101,14 @@ fn design_rules_after_a_sync_visits_no_backward_vertex() {
 fn design_rules_after_a_sync_equals_a_fresh_timer() {
     let (db, o, _p, mut t) = moved();
     let mut f = fresh(&db, &o, None);
-    let a = t.drc_ready().unwrap().design_rules(DrcNets::All);
-    let b = f.drc_ready().unwrap().design_rules(DrcNets::All);
+    let a = t
+        .drc_ready(crate::types::Scenario(0))
+        .unwrap()
+        .design_rules(DrcNets::All);
+    let b = f
+        .drc_ready(crate::types::Scenario(0))
+        .unwrap()
+        .design_rules(DrcNets::All);
     assert_eq!(text(&t, &a), text(&f, &b));
     let eps: Vec<_> = t.endpoints().iter().map(|e| e.vertex).collect();
     for v in eps {
@@ -116,7 +125,10 @@ fn design_rules_after_a_sync_equals_a_fresh_timer() {
 fn forward_ready_is_identical_at_any_thread_count() {
     let run = || {
         let (_db, _o, _p, mut t) = moved();
-        let rep = t.drc_ready().unwrap().design_rules(DrcNets::All);
+        let rep = t
+            .drc_ready(crate::types::Scenario(0))
+            .unwrap()
+            .design_rules(DrcNets::All);
         (text(&t, &rep), t.incr_stats().backward)
     };
     let one = sc_kernel::run_at(1, run).unwrap();
@@ -179,7 +191,9 @@ fn the_queries_run_after_forward_ready() {
     for v in drivers {
         let want = f.slew(v, Scenario(0)).unwrap();
         assert_eq!(
-            t.slew_ready(v).map(|e| e.map(f64::to_bits)),
+            t.slew_ready(v, crate::types::Scenario(0))
+                .unwrap()
+                .map(|e| e.map(f64::to_bits)),
             want.map(|e| e.map(f64::to_bits))
         );
     }

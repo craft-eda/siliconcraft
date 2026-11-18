@@ -350,7 +350,11 @@ impl Timer {
         }
         // A rebuild made the timer again: the statistic and the pending comparison go on.
         self.cone_stats = cone_stats;
-        self.sv[0].cone_check = check;
+        for (s, c) in check {
+            if let Some(st) = self.sv.get_mut(s) {
+                st.cone_check = Some(c);
+            }
+        }
         self.bound = Some((db.id(), snap.epoch));
         self.para_at = Some((para.id(), para.version()));
         self.place_at = Some((placement.id(), placement.version()));
@@ -2163,6 +2167,17 @@ impl Timer {
         cone_limit: u32,
         job: &Job,
     ) -> Result<crate::incr::cone::Delta, Diagnostic> {
+        self.evaluate_here_in(crate::types::Scenario(0), mv, cone_limit, job)
+    }
+
+    /// [`Timer::evaluate_here`] in scenario `sc`.
+    pub(crate) fn evaluate_here_in(
+        &mut self,
+        sc: crate::types::Scenario,
+        mv: &crate::incr::cone::Move,
+        cone_limit: u32,
+        job: &Job,
+    ) -> Result<crate::incr::cone::Delta, Diagnostic> {
         let (id, version) = self
             .place_at
             .ok_or_else(|| invariant("a timer at no placement"))?;
@@ -2176,7 +2191,7 @@ impl Timer {
         };
         let at = sc_db::DesignPlacement::of(id & !(1 << 63), &snap);
         let mut p = self.take_para();
-        let r = self.evaluate(mv, cone_limit, &at, &mut p, job);
+        let r = self.evaluate(mv, sc, cone_limit, &at, &mut p, job);
         Self::put_para(p);
         r
     }

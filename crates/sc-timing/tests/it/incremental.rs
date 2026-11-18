@@ -566,7 +566,7 @@ fn reports(t: &mut Timer, bits: &mut Vec<u64>) -> String {
             cap: true,
             nets: true,
         };
-        let paths = t.critical_paths(20, &f).unwrap();
+        let paths = t.critical_paths(sc_timing::Scenario(0), 20, &f).unwrap();
         text += &sc_timing::report::text::paths_text(&paths, &opts);
         // The search through a pin of the worst path in the middle, to its endpoint, and the
         // walk through that pin to any endpoint.
@@ -580,7 +580,7 @@ fn reports(t: &mut Timer, bits: &mut Vec<u64>) -> String {
                     endpoint,
                     ..f
                 };
-                let more = t.critical_paths(5, &g).unwrap();
+                let more = t.critical_paths(sc_timing::Scenario(0), 5, &g).unwrap();
                 text += &sc_timing::report::text::paths_text(&more, &opts);
             }
         }
@@ -721,7 +721,7 @@ fn run_edits(
         el: El::Late,
     };
     let borrowed = t
-        .critical_paths(1_000, &f)
+        .critical_paths(sc_timing::Scenario(0), 1_000, &f)
         .unwrap()
         .iter()
         .any(|p| p.launch.kind == sc_timing::path::StartKind::LatchBorrow);
@@ -875,7 +875,7 @@ fn view_dump(t: &mut Timer) -> (Vec<u64>, String) {
         cap: true,
         nets: true,
     };
-    let v = t.timing_ready().unwrap();
+    let v = t.timing_ready(sc_timing::Scenario(0)).unwrap();
     let mut bits = Vec::new();
     let mut text = String::new();
     for el in El::ALL {
@@ -964,7 +964,7 @@ fn lazy_dump(t: &mut Timer) -> (Vec<u64>, String) {
                 tag: None,
                 el,
             };
-            paths.extend(t.critical_paths(1, &f).unwrap());
+            paths.extend(t.critical_paths(sc_timing::Scenario(0), 1, &f).unwrap());
         }
         text += &sc_timing::report::text::paths_text(&paths, &opts);
     }

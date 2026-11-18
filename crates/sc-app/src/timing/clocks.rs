@@ -215,8 +215,8 @@ pub(crate) fn latency_at(
     job: &sc_kernel::Job,
 ) -> Result<Latencies, Diagnostic> {
     let sinks = match pins {
-        None => t.clock_latency(job)?,
-        Some(p) => t.clock_latency_at(p, job)?.concat(),
+        None => t.clock_latency(sc_timing::Scenario(0), job)?,
+        Some(p) => t.clock_latency_at(sc_timing::Scenario(0), p, job)?.concat(),
     };
     let nets = if network {
         let all = if pins.is_none() {
@@ -225,7 +225,7 @@ pub(crate) fn latency_at(
             Vec::new()
         };
         let at = pins.unwrap_or(&all);
-        let times = t.clock_pin_times(at, job)?;
+        let times = t.clock_pin_times(sc_timing::Scenario(0), at, job)?;
         at.iter()
             .zip(times)
             .filter_map(|(&v, x)| x.map(|x| (v, x)))
@@ -528,7 +528,7 @@ params = {}
     fn run(&self, ctx: &mut Ctx, p: SkewParams) -> Result<SkewOut, Diagnostic> {
         let mut t = timer(ctx)?;
         let clock = p.clock.as_deref().map(|n| clock_of(&t, n)).transpose()?;
-        let all = t.clock_skew(&ctx.env.job)?;
+        let all = t.clock_skew(sc_timing::Scenario(0), &ctx.env.job)?;
         let picked: Vec<&ClockSkew> = all
             .iter()
             .filter(|c| clock.is_none_or(|k| k == c.clock))

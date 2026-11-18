@@ -471,7 +471,7 @@ fn through_text(t: &mut Timer, through: &str, end: &str) -> String {
             tag: None,
             el,
         };
-        let paths = t.critical_paths(5, &f).unwrap();
+        let paths = t.critical_paths(crate::types::Scenario(0), 5, &f).unwrap();
         text += &crate::report::text::paths_text(
             &paths,
             &crate::report::ReportOpts {

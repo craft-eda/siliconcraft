@@ -193,7 +193,9 @@ impl Timers {
         )?;
         drop(timing);
         let rules = ctx.env.live.phase("rules");
-        let rep = tm.drc_ready()?.design_rules(DrcNets::All);
+        let rep = tm
+            .drc_ready(sc_timing::Scenario(0))?
+            .design_rules(DrcNets::All);
         drop(rules);
         let now = (tm.incr_stats(), self.para.stats());
         record_rows(ctx, "opt.buffer.repair.timer", round, &self.seen, &now);
@@ -287,7 +289,7 @@ impl<'a> Ready<'a> {
     /// The errors of `Timer::forward_ready` and `Timer::drc_ready`.
     pub(super) fn of(tm: &'a mut Timer, job: &Job) -> Result<Ready<'a>, Diagnostic> {
         tm.forward_ready(job)?;
-        Ok(Ready(tm.drc_ready()?))
+        Ok(Ready(tm.drc_ready(sc_timing::Scenario(0))?))
     }
 
     /// The timer, for as long as it is lent.

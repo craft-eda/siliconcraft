@@ -35,7 +35,7 @@ use crate::graph::NONE;
 use crate::prop::NetHop;
 use crate::prop::untimed::{Untimed, untimed_slews};
 use crate::timer::Timer;
-use crate::types::{ClockId, El, Rf, VertexId};
+use crate::types::{ClockId, El, Rf, Scenario, VertexId};
 use crate::wire::{Fallback, FallbackLog};
 use sc_core::id::LibCellId;
 
@@ -990,10 +990,18 @@ impl Timer {
     /// ([`Timer::forward_ready`]), leaves the backward one pending and borrows the timer shared.
     /// There is no other way to these queries, so none reads the buffered-net model.
     ///
+    /// The queries of the token read scenario `sc`: its corner's limits and tables, its
+    /// slews. The cursor of the timer stays at `sc` (the readers of the token and
+    /// [`Timer::driven_load`] and [`Timer::overloaded_at`] read it) until the next call
+    /// of `drc_ready`. A design-rule check has no minimum over scenarios, so
+    /// [`Scenario::WORST`] is refused.
+    ///
     /// # Errors
-    /// `TIM0721` for a timer with the buffered-net model; the errors of the update
+    /// `TIM0001` for [`Scenario::WORST`] or a scenario the timer does not have; `TIM0721` for a
+    /// timer with the buffered-net model; the errors of the update
     /// ([`Timer::forward_ready`]).
-    pub fn drc_ready(&mut self) -> Result<DrcReady<'_>, Diagnostic> {
+    pub fn drc_ready(&mut self, sc: Scenario) -> Result<DrcReady<'_>, Diagnostic> {
+        let s = self.one_scenario(sc)?;
         if self.buffered.is_some() {
             return Err(Diagnostic::new(
                 DRC_BUFFERED,
@@ -1002,6 +1010,7 @@ impl Timer {
             ));
         }
         self.forward_ready(&Job::new(None))?;
+        self.cur = usize::from(s);
         Ok(DrcReady { t: self })
     }
 

@@ -89,7 +89,10 @@ fn timer_of(snap: &Snapshot, sdc: &str) -> Timer {
 
 fn check(snap: &Snapshot, sdc: &str) -> (Timer, DrcReport) {
     let mut t = timer_of(snap, sdc);
-    let r = t.drc_ready().unwrap().design_rules(DrcNets::All);
+    let r = t
+        .drc_ready(crate::types::Scenario(0))
+        .unwrap()
+        .design_rules(DrcNets::All);
     (t, r)
 }
 
@@ -380,7 +383,10 @@ fn a_clock_limit_covers_the_clock_path_or_the_data_path() {
     let base = "set_input_delay 0 -clock clk [get_ports din]\n";
     let limit = "set_max_capacitance -clock_path 1 [get_clocks clk]\n";
     let mut t = timer_of(&snap, &format!("{base}{limit}"));
-    let r = t.drc_ready().unwrap().design_rules(DrcNets::Clock);
+    let r = t
+        .drc_ready(crate::types::Scenario(0))
+        .unwrap()
+        .design_rules(DrcNets::Clock);
     let c = of(&r, DrcClass::Capacitance);
     assert_eq!(names(&t, &c), ["clk"]);
     assert_eq!(c[0].source, LimitSource::SdcClock);
@@ -390,7 +396,10 @@ fn a_clock_limit_covers_the_clock_path_or_the_data_path() {
         &snap,
         &format!("{base}set_max_capacitance -data_path 1 [get_clocks clk]\n"),
     );
-    let r = t.drc_ready().unwrap().design_rules(DrcNets::All);
+    let r = t
+        .drc_ready(crate::types::Scenario(0))
+        .unwrap()
+        .design_rules(DrcNets::All);
     let c = of(&r, DrcClass::Capacitance);
     let n = names(&t, &c);
     assert!(!n.contains(&"clk".to_owned()), "{n:?}");
@@ -401,13 +410,19 @@ fn a_clock_limit_covers_the_clock_path_or_the_data_path() {
         &snap,
         &format!("{base}set_max_capacitance 1 [get_clocks clk]\n"),
     );
-    let r = t.drc_ready().unwrap().design_rules(DrcNets::All);
+    let r = t
+        .drc_ready(crate::types::Scenario(0))
+        .unwrap()
+        .design_rules(DrcNets::All);
     let n = names(&t, &of(&r, DrcClass::Capacitance));
     assert!(
         n.contains(&"u_ff1/Q".to_owned()) && !n.contains(&"clk".to_owned()),
         "{n:?}"
     );
-    let r = t.drc_ready().unwrap().design_rules(DrcNets::Clock);
+    let r = t
+        .drc_ready(crate::types::Scenario(0))
+        .unwrap()
+        .design_rules(DrcNets::Clock);
     assert_eq!(names(&t, &of(&r, DrcClass::Capacitance)), ["clk"]);
 }
 
@@ -417,8 +432,14 @@ fn clock_nets_only_leaves_the_data_nets_out() {
     let sdc =
         "set_input_delay 0 -clock clk [get_ports din]\nset_max_capacitance 1 [current_design]\n";
     let mut t = timer_of(&snap, sdc);
-    let all = t.drc_ready().unwrap().design_rules(DrcNets::All);
-    let clk = t.drc_ready().unwrap().design_rules(DrcNets::Clock);
+    let all = t
+        .drc_ready(crate::types::Scenario(0))
+        .unwrap()
+        .design_rules(DrcNets::All);
+    let clk = t
+        .drc_ready(crate::types::Scenario(0))
+        .unwrap()
+        .design_rules(DrcNets::Clock);
     assert!(all.records.len() > 1);
     assert!(!names(&t, &all.records.iter().collect::<Vec<_>>()).contains(&"clk".to_owned()));
     assert_eq!(all.clock_nets, 1);
@@ -451,7 +472,9 @@ fn records_are_in_net_order_and_do_not_depend_on_the_grain() {
         .unwrap()
         .0;
         assert_eq!(
-            t.drc_ready().unwrap().design_rules(DrcNets::All),
+            t.drc_ready(crate::types::Scenario(0))
+                .unwrap()
+                .design_rules(DrcNets::All),
             a,
             "grain {grain}"
         );
@@ -545,7 +568,9 @@ fn the_report_is_bit_identical_at_1_8_16_threads() {
                 )
                 .unwrap()
                 .0;
-                t.drc_ready().unwrap().design_rules(DrcNets::All)
+                t.drc_ready(crate::types::Scenario(0))
+                    .unwrap()
+                    .design_rules(DrcNets::All)
             })
             .unwrap()
         };
@@ -638,7 +663,10 @@ fn a_pin_no_launch_reaches_is_checked_with_the_slew_of_its_source() {
     )
     .unwrap()
     .0;
-    let r = t.drc_ready().unwrap().design_rules(DrcNets::All);
+    let r = t
+        .drc_ready(crate::types::Scenario(0))
+        .unwrap()
+        .design_rules(DrcNets::All);
     // din, g0/A, g0/Y, s0/A, s1/A, s0/Y and s1/Y.
     assert_eq!(r.checked[0], 7);
     assert_eq!(r.no_slew, 0);
@@ -667,7 +695,10 @@ fn net_limits_are_the_limits_design_rules_reports() {
     let snap = fanout(libs, 3);
     let sdc = "set_max_capacitance 3 [get_pins g0/Y]\nset_max_transition 7 [get_pins s1/A]\n";
     let mut t = timer_of(&snap, sdc);
-    let r = t.drc_ready().unwrap().design_rules(DrcNets::All);
+    let r = t
+        .drc_ready(crate::types::Scenario(0))
+        .unwrap()
+        .design_rules(DrcNets::All);
     let ix = t.drc_index();
     let dv = t.vertex("g0/Y").unwrap();
     let n = (0..t.graph.nets.driver.len())
@@ -732,7 +763,10 @@ fn a_port_without_an_input_delay_is_a_slew_source_for_the_check() {
     let snap = fanout(libs_edit(|_| {}), 3);
     let lim = "set_max_transition 1 [current_design]\n";
     let mut t = timer_raw(&snap, &format!("{DRIVE}{lim}"));
-    let r = t.drc_ready().unwrap().design_rules(DrcNets::All);
+    let r = t
+        .drc_ready(crate::types::Scenario(0))
+        .unwrap()
+        .design_rules(DrcNets::All);
     assert_eq!(r.no_slew, 0);
     let tr = of(&r, DrcClass::Transition);
     let pins = [
@@ -787,7 +821,10 @@ fn the_check_leaves_the_timing_of_the_design_unchanged() {
                set_max_transition 0.5 [current_design]\n";
     let mut t = timer_raw(&snap, sdc);
     let mut f = timer_raw(&snap, sdc);
-    let r = t.drc_ready().unwrap().design_rules(DrcNets::All);
+    let r = t
+        .drc_ready(crate::types::Scenario(0))
+        .unwrap()
+        .design_rules(DrcNets::All);
     t.update(&Job::new(None)).unwrap();
     f.update(&Job::new(None)).unwrap();
     let bits = |x: &[f64]| x.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
@@ -839,7 +876,10 @@ fn a_pin_with_no_slew_source_is_still_counted() {
         ],
     );
     let mut t = timer_raw(&snap, "set_max_transition 1 [current_design]\n");
-    let r = t.drc_ready().unwrap().design_rules(DrcNets::All);
+    let r = t
+        .drc_ready(crate::types::Scenario(0))
+        .unwrap()
+        .design_rules(DrcNets::All);
     // u0/Y, u1/A and u1/Y; `nx` has no driver and is not checked.
     assert_eq!(r.no_slew, 3);
     let d = t.drc_diagnostics(&r);
@@ -871,7 +911,10 @@ fn an_input_port_is_checked_against_the_limits_of_its_driving_cell() {
         ],
     );
     let mut t = timer_raw(&snap, DRIVE);
-    let r = t.drc_ready().unwrap().design_rules(DrcNets::All);
+    let r = t
+        .drc_ready(crate::types::Scenario(0))
+        .unwrap()
+        .design_rules(DrcNets::All);
     let c = of(&r, DrcClass::Capacitance);
     assert_eq!(names(&t, &c), ["din"]);
     assert_eq!(
@@ -895,7 +938,10 @@ fn an_input_port_is_checked_against_the_limits_of_its_driving_cell() {
     );
     // Without a driving cell the port has no limit of a cell.
     let mut t = timer_raw(&snap, "set_input_transition 20 [get_ports din]\n");
-    let r = t.drc_ready().unwrap().design_rules(DrcNets::All);
+    let r = t
+        .drc_ready(crate::types::Scenario(0))
+        .unwrap()
+        .design_rules(DrcNets::All);
     assert!(of(&r, DrcClass::Capacitance).is_empty());
     assert!(
         of(&r, DrcClass::Transition)
@@ -907,7 +953,10 @@ fn an_input_port_is_checked_against_the_limits_of_its_driving_cell() {
         &snap,
         &format!("{DRIVE}set_max_capacitance 4 [get_ports din]\n"),
     );
-    let r = t.drc_ready().unwrap().design_rules(DrcNets::All);
+    let r = t
+        .drc_ready(crate::types::Scenario(0))
+        .unwrap()
+        .design_rules(DrcNets::All);
     let c = of(&r, DrcClass::Capacitance);
     assert_eq!((c[0].limit, c[0].source), (4.0, LimitSource::SdcPin));
 }
@@ -936,7 +985,10 @@ fn a_register_without_a_clock_is_a_slew_source_for_the_check() {
         &snap,
         "set_input_transition 20 [get_ports tck]\nset_max_transition 0.5 [current_design]\n",
     );
-    let r = t.drc_ready().unwrap().design_rules(DrcNets::All);
+    let r = t
+        .drc_ready(crate::types::Scenario(0))
+        .unwrap()
+        .design_rules(DrcNets::All);
     assert_eq!(r.no_slew, 0);
     let tr = of(&r, DrcClass::Transition);
     for p in ["u_ff/Q", "u_q/A", "u_q/Y", "dout"] {
@@ -1010,7 +1062,10 @@ fn an_edge_without_an_input_delay_and_a_wire_give_the_slews_of_the_timer() {
         };
         let mut t = make("set_input_delay 100 -rise -clock clk [get_ports din]\n");
         let mut both = make("set_input_delay 100 -clock clk [get_ports din]\n");
-        let r = t.drc_ready().unwrap().design_rules(DrcNets::All);
+        let r = t
+            .drc_ready(crate::types::Scenario(0))
+            .unwrap()
+            .design_rules(DrcNets::All);
         assert_eq!(r.no_slew, 0, "{wire}");
         assert_eq!(r.checked[0], 9, "{wire}");
         let tr = of(&r, DrcClass::Transition);
@@ -1056,7 +1111,10 @@ fn a_clock_pin_with_a_data_slew_is_a_slew_source_for_the_check() {
          set_input_transition 20 [get_ports {din tck}]\n\
          set_max_transition 0.5 [current_design]\n",
     );
-    let r = t.drc_ready().unwrap().design_rules(DrcNets::All);
+    let r = t
+        .drc_ready(crate::types::Scenario(0))
+        .unwrap()
+        .design_rules(DrcNets::All);
     assert_eq!(r.no_slew, 0);
     let tr = of(&r, DrcClass::Transition);
     for p in ["u_a/Q", "u_r2/Q", "u_r3/CK", "u_r3/Q", "u_o/Y"] {
@@ -1093,7 +1151,10 @@ fn a_ring_of_latches_without_a_clock_settles() {
         &snap,
         "set_input_transition 50 [get_ports en]\nset_max_transition 0.5 [current_design]\n",
     );
-    let r = t.drc_ready().unwrap().design_rules(DrcNets::All);
+    let r = t
+        .drc_ready(crate::types::Scenario(0))
+        .unwrap()
+        .design_rules(DrcNets::All);
     assert_eq!((r.no_slew, r.untimed_unsettled), (0, 0));
     let tr = of(&r, DrcClass::Transition);
     let at = |p: &str| tr.iter().find(|x| t.name(x.vertex) == p).unwrap().value;
@@ -1196,7 +1257,9 @@ fn the_untimed_sweeps_are_bit_identical_at_1_8_16_threads() {
             )
             .unwrap()
             .0;
-            t.drc_ready().unwrap().design_rules(DrcNets::All)
+            t.drc_ready(crate::types::Scenario(0))
+                .unwrap()
+                .design_rules(DrcNets::All)
         })
         .unwrap()
     };
@@ -1229,7 +1292,10 @@ fn the_stage_estimate_of_an_input_port_is_the_slew_the_check_gives_it() {
             &snap,
             &format!("{sdc}set_max_transition 0.000001 [current_design]\n"),
         );
-        let r = t.drc_ready().unwrap().design_rules(DrcNets::All);
+        let r = t
+            .drc_ready(crate::types::Scenario(0))
+            .unwrap()
+            .design_rules(DrcNets::All);
         let rec = of(&r, DrcClass::Transition)
             .into_iter()
             .find(|x| t.name(x.vertex) == "din")

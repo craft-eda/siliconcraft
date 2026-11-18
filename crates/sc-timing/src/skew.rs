@@ -51,7 +51,7 @@ use crate::checks::uncertainty;
 use crate::delay::ArcModel;
 use crate::graph::{ArcKind, Graph, NONE};
 use crate::timer::Timer;
-use crate::types::{ClockId, El, Rf, VertexId};
+use crate::types::{ClockId, El, Rf, Scenario, VertexId};
 
 /// What a clock pin is, for the latency queries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,6 +103,7 @@ impl ClockNetworkTimer {
     }
 
     /// The result of [`Timer::clock_latency`]: runs the clock pre-pass and reads the sinks.
+    /// This timer times scenario 0, the first scenario of the design.
     ///
     /// # Errors
     /// `KRN0002` or `KRN0003` from the job.
@@ -455,11 +456,22 @@ impl Timer {
     /// of a parallel map. The timer is brought up to date as far as arrivals go
     /// (`Timer::forward_ready`).
     ///
+    /// The values are those of scenario `sc`; [`Scenario::WORST`] is refused (a time has no
+    /// minimum over scenarios).
+    ///
     /// # Errors
-    /// The errors of the update; `KRN0002` or `KRN0003` from the job.
-    pub fn clock_latency(&mut self, job: &Job) -> Result<Vec<SinkLatency>, Diagnostic> {
-        self.forward_ready(job)?;
-        self.sink_latencies(job)
+    /// `TIM0001` for [`Scenario::WORST`] or a scenario the timer does not have; the errors of
+    /// the update; `KRN0002` or `KRN0003` from the job.
+    pub fn clock_latency(
+        &mut self,
+        sc: Scenario,
+        job: &Job,
+    ) -> Result<Vec<SinkLatency>, Diagnostic> {
+        let s = self.one_scenario(sc)?;
+        self.with_scenario(s, |t| {
+            t.forward_ready(job)?;
+            t.sink_latencies(job)
+        })
     }
 
     /// The latency of every clock at its clock pins from the clock values as they are.
@@ -509,24 +521,30 @@ impl Timer {
     /// not a pin of the clock network gives none. Cost: a binary search per pin and the entries
     /// found, in parallel per pin; the timer is brought up to date as far as arrivals go.
     ///
+    /// As [`Timer::clock_latency`] for the scenario.
+    ///
     /// # Errors
-    /// The errors of the update; `KRN0002` or `KRN0003` from the job.
+    /// As [`Timer::clock_latency`].
     pub fn clock_latency_at(
         &mut self,
+        sc: Scenario,
         pins: &[VertexId],
         job: &Job,
     ) -> Result<Vec<Vec<SinkLatency>>, Diagnostic> {
-        self.forward_ready(job)?;
-        job.charge(pins.len() as u64)?;
-        let cv = self.clocks();
-        let all = &self.clk.pins;
-        try_map(pins, |_, &v| {
-            let lo = all.partition_point(|e| e.0 < v);
-            let hi = all.partition_point(|e| e.0 <= v);
-            Ok(all[lo..hi]
-                .iter()
-                .map(|&e| self.sink_latency_of(&cv, e))
-                .collect())
+        let s = self.one_scenario(sc)?;
+        self.with_scenario(s, |t| {
+            t.forward_ready(job)?;
+            job.charge(pins.len() as u64)?;
+            let cv = t.clocks();
+            let all = &t.clk.pins;
+            try_map(pins, |_, &v| {
+                let lo = all.partition_point(|e| e.0 < v);
+                let hi = all.partition_point(|e| e.0 <= v);
+                Ok(all[lo..hi]
+                    .iter()
+                    .map(|&e| t.sink_latency_of(&cv, e))
+                    .collect())
+            })
         })
     }
 
@@ -565,15 +583,22 @@ impl Timer {
     /// brought up to date as far as arrivals go (`Timer::forward_ready`); the pins are read in
     /// parallel, one binary search each.
     ///
+    /// The times are those of scenario `sc`; [`Scenario::WORST`] is refused.
+    ///
     /// # Errors
-    /// The errors of the update; `KRN0002` or `KRN0003` from the job.
+    /// `TIM0001` for [`Scenario::WORST`] or a scenario the timer does not have; the errors of
+    /// the update; `KRN0002` or `KRN0003` from the job.
     pub fn clock_pin_times(
         &mut self,
+        sc: Scenario,
         pins: &[VertexId],
         job: &Job,
     ) -> Result<Vec<Option<PinClockTimes>>, Diagnostic> {
-        self.forward_ready(job)?;
-        self.pin_times_now(pins, job)
+        let s = self.one_scenario(sc)?;
+        self.with_scenario(s, |t| {
+            t.forward_ready(job)?;
+            t.pin_times_now(pins, job)
+        })
     }
 
     /// [`Timer::clock_pin_times`] with the clock network brought up to date alone: when an edit
@@ -584,19 +609,26 @@ impl Timer {
     /// values are those of `clock_pin_times` bit for bit. For a caller that edits the clock
     /// network and reads only its times between the edits (`cts.refine`).
     ///
+    /// Only the clock times of scenario `sc` are brought up to date.
+    ///
     /// # Errors
-    /// The error of the last sync when it failed; `KRN0002` or `KRN0003` from the job.
+    /// `TIM0001` for [`Scenario::WORST`] or a scenario the timer does not have; the error of
+    /// the last sync when it failed; `KRN0002` or `KRN0003` from the job.
     pub fn clock_pin_times_alone(
         &mut self,
+        sc: Scenario,
         pins: &[VertexId],
         job: &Job,
     ) -> Result<Vec<Option<PinClockTimes>>, Diagnostic> {
+        let s = self.one_scenario(sc)?;
         self.usable()?;
-        if self.sv[self.cur].clock_times != crate::timer::ClockTimesState::Current {
-            self.clock_pre_pass(job)?;
-            self.stats.clock_passes += 1;
-        }
-        self.pin_times_now(pins, job)
+        self.with_scenario(s, |t| {
+            if t.sv[t.cur].clock_times != crate::timer::ClockTimesState::Current {
+                t.clock_pre_pass(job)?;
+                t.stats.clock_passes += 1;
+            }
+            t.pin_times_now(pins, job)
+        })
     }
 
     /// The propagated clock at each pin of `pins` from the clock times as they are.
@@ -655,27 +687,34 @@ impl Timer {
     /// The global skew and the worst launch and capture pair of every clock, in clock order
     /// (see the module comment).
     ///
+    /// The skew of scenario `sc`; [`Scenario::WORST`] is refused (a skew is of the latencies
+    /// of one corner).
+    ///
     /// # Errors
-    /// The errors of the update; `KRN0002` or `KRN0003` from the job.
-    pub fn clock_skew(&mut self, job: &Job) -> Result<Vec<ClockSkew>, Diagnostic> {
-        let sinks = self.clock_latency(job)?;
-        let regs: Vec<&SinkLatency> = sinks
-            .iter()
-            .filter(|s| s.kind == SinkKind::Register)
-            .collect();
-        let globals = self.globals(&regs);
-        let worst = self.worst_pairs(job)?;
-        let nc = self.res.clocks.len();
-        Ok((0..nc)
-            .map(|c| {
-                let clock = ClockId(u32::try_from(c).unwrap_or(NONE));
-                ClockSkew {
-                    clock,
-                    global: globals.get(&clock).copied().unwrap_or([None, None]),
-                    worst: worst.get(&clock).copied().unwrap_or([None, None]),
-                }
-            })
-            .collect())
+    /// `TIM0001` for [`Scenario::WORST`] or a scenario the timer does not have; the errors of
+    /// the update; `KRN0002` or `KRN0003` from the job.
+    pub fn clock_skew(&mut self, sc: Scenario, job: &Job) -> Result<Vec<ClockSkew>, Diagnostic> {
+        let s = self.one_scenario(sc)?;
+        let sinks = self.clock_latency(sc, job)?;
+        self.with_scenario(s, |t| {
+            let regs: Vec<&SinkLatency> = sinks
+                .iter()
+                .filter(|s| s.kind == SinkKind::Register)
+                .collect();
+            let globals = t.globals(&regs);
+            let worst = t.worst_pairs(job)?;
+            let nc = t.res.clocks.len();
+            Ok((0..nc)
+                .map(|c| {
+                    let clock = ClockId(u32::try_from(c).unwrap_or(NONE));
+                    ClockSkew {
+                        clock,
+                        global: globals.get(&clock).copied().unwrap_or([None, None]),
+                        worst: worst.get(&clock).copied().unwrap_or([None, None]),
+                    }
+                })
+                .collect())
+        })
     }
 
     /// The global skew of each clock over `sinks` (latencies of `Timer::clock_latency`), per
