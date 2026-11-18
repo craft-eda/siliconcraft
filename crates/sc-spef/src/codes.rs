@@ -66,9 +66,10 @@ pub const CODES: &[CodeInfo] = &[
         code: SPF0001,
         summary: "name cannot be written in SPEF",
         explanation: "A design, net, instance, pin, port or cell name given to the SPEF writer is \
-                      empty, has a control character or a character outside ASCII. The writer \
-                      escapes other special characters with a backslash, but it cannot write \
-                      these. Rename the object. Nothing is written. \
+                      empty, has a control character or a character outside ASCII; the design name \
+                      also cannot have a quote or a backslash, which the header text cannot \
+                      hold. The writer escapes other special characters of the other names with \
+                      a backslash, but it cannot write these. Rename the object. Nothing is written. \
                       Severity: error.",
     },
     CodeInfo {

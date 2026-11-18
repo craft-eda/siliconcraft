@@ -448,3 +448,182 @@ fn written_list_matches_output() {
     let plain = write_spef_string(&header(false), &[two_pin_net()]).unwrap();
     assert!(keywords(&plain).is_subset(&want));
 }
+
+fn failure(h: &SpefHeader, nets: &[SpefNet]) -> (String, String) {
+    let mut out = Vec::new();
+    let d = write_spef(h, nets, &mut out).unwrap_err();
+    assert_eq!(out.len(), 0, "nothing is written");
+    (d.code().as_str().to_owned(), d.message)
+}
+
+/// A name that is empty, has a control character or a character outside ASCII is `SPF0001`, in
+/// every place a name is written and with and without the name map.
+#[test]
+fn unwritable_names_are_spf0001() {
+    let empty = "is empty";
+    let bad = "has a control character or a character outside ASCII";
+    let mut cases = Vec::new();
+    for (name, why) in [
+        ("", empty),
+        ("a\nb", bad),
+        ("a\tb", bad),
+        ("a\u{7f}", bad),
+        ("caf\u{e9}", bad),
+        ("\u{3b1}", bad),
+    ] {
+        let mut n = two_pin_net();
+        n.name = name.to_owned();
+        cases.push((n, "net", name, why));
+        let mut n = two_pin_net();
+        n.conns[1] = SpefConn::Pin {
+            inst: name.to_owned(),
+            pin: "A".to_owned(),
+            dir: SpefDir::Input,
+            xy: None,
+            cell: Some("c".to_owned()),
+        };
+        n.caps.truncate(1);
+        cases.push((n, "instance", name, why));
+        let mut n = two_pin_net();
+        n.conns[1] = SpefConn::Pin {
+            inst: "u0".to_owned(),
+            pin: name.to_owned(),
+            dir: SpefDir::Input,
+            xy: None,
+            cell: Some("c".to_owned()),
+        };
+        n.caps.truncate(1);
+        cases.push((n, "pin", name, why));
+        let mut n = two_pin_net();
+        n.conns[0] = SpefConn::Port {
+            name: name.to_owned(),
+            dir: SpefDir::Input,
+            xy: None,
+        };
+        n.res.clear();
+        cases.push((n, "port", name, why));
+        let mut n = two_pin_net();
+        n.conns[1] = SpefConn::Pin {
+            inst: "u0".to_owned(),
+            pin: "A".to_owned(),
+            dir: SpefDir::Input,
+            xy: None,
+            cell: Some(name.to_owned()),
+        };
+        cases.push((n, "cell", name, why));
+    }
+    for (net, what, name, why) in cases {
+        for map in [false, true] {
+            let (code, msg) = failure(&header(map), std::slice::from_ref(&net));
+            assert_eq!(code, "SPF0001", "{what} {name:?}");
+            assert_eq!(
+                msg,
+                format!("the {what} name {name:?} {why} and cannot be written"),
+                "{what} {name:?} map {map}"
+            );
+        }
+    }
+    // The design name also cannot have a quote or a backslash, which sits in the header text.
+    for design in ["", "a\"b", "a\\b", "a\nb", "caf\u{e9}"] {
+        let (code, msg) = failure(
+            &SpefHeader {
+                design: design.to_owned(),
+                ..header(false)
+            },
+            &[],
+        );
+        assert_eq!(code, "SPF0001", "{design:?}");
+        assert_eq!(
+            msg,
+            format!(
+                "the design name {design:?} is empty or has a quote, a backslash, a control \
+                 character or a character outside ASCII and cannot be written"
+            )
+        );
+    }
+}
+
+/// A backslash in a net or instance name is written as two, so it reads back as the same name.
+#[test]
+fn a_backslash_in_a_name_is_escaped_not_refused() {
+    for name in ["x\\", "a\\b", "a\\\\.b"] {
+        let mut n = two_pin_net();
+        n.name = name.to_owned();
+        let text = write_spef_string(&header(false), &[n]).unwrap();
+        let escaped: String = name
+            .chars()
+            .flat_map(|c| {
+                if c == '\\' || c == '.' {
+                    vec!['\\', c]
+                } else {
+                    vec![c]
+                }
+            })
+            .collect();
+        assert!(
+            text.contains(&format!("\n*D_NET {escaped} 3.5\n")),
+            "{name:?}: {text}"
+        );
+    }
+}
+
+/// A value that is not finite is `SPF0002`, for a capacitance (also in the total), a resistance
+/// and each coordinate, with the value in the message.
+#[test]
+fn nonfinite_is_spf0002() {
+    for (what, edit) in [
+        ("total capacitance", 0u8),
+        ("total capacitance", 1),
+        ("resistance", 2),
+        ("x coordinate", 3),
+        ("y coordinate", 4),
+    ] {
+        for v in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut n = two_pin_net();
+            match edit {
+                0 => n.caps[1].ff = v,
+                1 => n.caps[0].ff = v,
+                2 => n.res[0].2 = v,
+                3 => {
+                    n.conns[0] = SpefConn::Port {
+                        name: "a".to_owned(),
+                        dir: SpefDir::Input,
+                        xy: Some((v, 0.0)),
+                    }
+                }
+                _ => {
+                    n.conns[0] = SpefConn::Port {
+                        name: "a".to_owned(),
+                        dir: SpefDir::Input,
+                        xy: Some((0.0, v)),
+                    }
+                }
+            }
+            let (code, msg) = failure(&header(false), &[n]);
+            assert_eq!(code, "SPF0002", "{what} {v}");
+            assert_eq!(
+                msg,
+                format!("the {what} {v} is not a finite number"),
+                "{what} {v}"
+            );
+        }
+    }
+    // A coupling capacitor is one of the capacitors that count.
+    let mut n = two_pin_net();
+    n.caps.push(SpefCap {
+        a: SpefNode::Internal(1),
+        b: Some(SpefPartner::Pin {
+            inst: "u9".to_owned(),
+            pin: "Y".to_owned(),
+        }),
+        ff: f64::NAN,
+    });
+    let (code, msg) = failure(&header(false), &[n]);
+    assert_eq!(
+        (code.as_str(), msg.as_str()),
+        (
+            "SPF0002",
+            "the total capacitance NaN is not a finite number"
+        )
+    );
+}
