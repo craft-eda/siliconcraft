@@ -116,6 +116,7 @@ pub(crate) fn hop_of<'a>(
 }
 
 /// What both passes read. Everything is shared and read-only.
+#[derive(Clone, Copy)]
 pub struct Env<'a> {
     /// The graph.
     pub graph: &'a Graph,

@@ -2,20 +2,24 @@
 //! mode, and the values of each scenario.
 //!
 //! The timer holds one `ScenarioState` per scenario in `Timer::sv`, scenario 0 at index 0.
-//! The code of one scenario reads index 0. A reader of scenario `i` exchanges the states `0`
-//! and `i` for the time of the read (`Timer::with_scenario`): the exchange moves pointers
-//! only, and the passes and the checks are the ones of one scenario, so a scenario gives what
-//! a timer of its corner alone gives, bit for bit.
+//! The code of one scenario works on `sv[Timer::cur]`; `Timer::with_scenario` sets `cur` for
+//! the time of a read. No state moves. A scenario gives what a timer of its corner alone
+//! gives, bit for bit.
 //!
 //! Memory: the graph, the levels, the constraint structure and the packed library of a
 //! corner are held once. A state holds the values of one scenario: arrays by vertex and slot,
-//! the arc delays, the net loads, the tags and the small tables of the update. Peak memory of
-//! an update is that of one scenario's scratch (the passes run one scenario at a time), so it
-//! is bounded by threads times the largest level, as for one scenario, plus the states.
+//! the arc delays, the net loads, the tags and the small tables of the update. A full run
+//! does the scenarios in one pass over the levels (`prop::fwd::forward_many`,
+//! `prop::bwd::backward_many`): a piece of a level holds as many vertex records as for one
+//! scenario, so the peak scratch is bounded by threads times the largest piece, plus the
+//! per-level buffers of each scenario and the states.
 //!
-//! Parallelism: each pass is parallel over the vertices of a level, as before; the
-//! scenarios of a read or an update run one after the other, in scenario order, so the result
-//! is identical at any thread count and the notes come in scenario order.
+//! Parallelism: the level tasks of a full run loop over the scenarios inside each task, the
+//! placement and the barrier of a level run the scenarios in parallel, and every scenario's
+//! result is the one of a run on its own, so the result is identical at any thread count.
+//! A sync patches the graph once and the state of every scenario, and an incremental update
+//! runs the frontier of each scenario in scenario order; the notes of the scenarios are merged
+//! in scenario order.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -24,6 +28,7 @@ use std::sync::Arc;
 use sc_api::diag::Diagnostic;
 use sc_db::constraints::{Constraints, DEFAULT_MODE};
 use sc_db::{Corner, Design, ScenarioDef};
+use sc_kernel::Job;
 
 use crate::checks::latch::Seeds;
 use crate::codes::{IMPLICIT_SCENARIO_MODE, NO_LIBRARY, SCENARIO_MODES};
@@ -160,8 +165,11 @@ pub(crate) struct ScenarioState {
     pub(crate) notes: Vec<Diagnostic>,
     pub(crate) path_notes: Vec<Diagnostic>,
     pub(crate) stale: bool,
-    /// The loads and the value arrays are of an older graph: make them again before use.
-    pub(crate) rebuild: bool,
+    /// The full runs of this scenario so far.
+    pub(crate) runs: u64,
+    /// The comparison of the one move a sync saw committed, made when the update ends: of
+    /// this scenario's values only.
+    pub(crate) cone_check: Option<crate::incr::cone::ConeCheck>,
 }
 
 impl ScenarioState {
@@ -192,7 +200,8 @@ impl ScenarioState {
             notes: Vec::new(),
             path_notes: Vec::new(),
             stale: true,
-            rebuild: false,
+            runs: 0,
+            cone_check: None,
         }
     }
 }
@@ -259,68 +268,76 @@ impl Timer {
         self.scenario_list(sc, None).map(|l| l[0])
     }
 
-    /// Runs `f` with the values of scenario `sc` in place of those of scenario 0, and puts
-    /// them back after, also when `f` fails. The arrays are exchanged, not copied.
+    /// The notes `pick` takes from each scenario, in scenario order. With more than one scenario
+    /// each message starts with the name of its scenario.
+    pub(crate) fn merged(&self, pick: impl Fn(&ScenarioState) -> &[Diagnostic]) -> Vec<Diagnostic> {
+        if self.sv.len() == 1 {
+            return pick(&self.sv[0]).to_vec();
+        }
+        self.sv
+            .iter()
+            .zip(&self.scenarios)
+            .flat_map(|(st, def)| {
+                pick(st).iter().map(move |d| {
+                    let mut d = d.clone();
+                    d.message = format!("scenario {}: {}", def.name, d.message);
+                    d
+                })
+            })
+            .collect()
+    }
+
+    /// Runs `f` with scenario `sc` as the one the code of one scenario works on. Nothing moves.
     pub(crate) fn with_scenario<R>(
         &mut self,
         sc: u16,
         f: impl FnOnce(&mut Timer) -> Result<R, Diagnostic>,
     ) -> Result<R, Diagnostic> {
-        if sc == 0 {
-            return f(self);
-        }
-        if self.lane_in {
-            return Err(invariant(
-                "a scenario was read while another one was in place",
-            ));
-        }
         let i = usize::from(sc);
         if i >= self.sv.len() {
             return Err(invariant(format!("scenario {sc} has no values")));
         }
-        self.sv.swap(0, i);
-        self.lane_in = true;
-        self.refresh_lane();
+        self.at(i, f)
+    }
+
+    /// Runs `f` with scenario `s` (an index of `sv`) in place and puts the one before back,
+    /// also when `f` fails.
+    pub(crate) fn at<R>(
+        &mut self,
+        s: usize,
+        f: impl FnOnce(&mut Timer) -> Result<R, Diagnostic>,
+    ) -> Result<R, Diagnostic> {
+        let old = std::mem::replace(&mut self.cur, s);
         let r = f(self);
-        self.lane_in = false;
-        self.sv.swap(0, i);
+        self.cur = old;
         r
     }
 
-    /// Makes the loads and the arrays of the scenario in place again when a sync, a renumbering
-    /// or an edit of the graph left them of an older graph.
-    fn refresh_lane(&mut self) {
-        if !self.sv[0].rebuild {
-            return;
-        }
-        let nn = self.graph.nets.driver.len();
-        let (graph, lib, res, info) = (&self.graph, &self.sv[0].lib, &self.res, &self.info);
-        self.sv[0].loads =
-            sc_kernel::map_range(nn, |n| crate::timer::net_load(graph, lib, res, info, n));
-        let st = &mut self.sv[0];
-        st.vals = Values::new(&self.graph);
-        st.v_clamped.clear();
-        st.v_clamped_ideal.clear();
-        st.v_overload.clear();
-        st.v_dropped.clear();
-        st.v_fallbacks.clear();
-        st.stale = true;
-        st.rebuild = false;
-    }
-
-    /// Marks the values of every scenario but 0 as of an older graph: the next read makes
-    /// them again.
-    pub(crate) fn invalidate_lanes(&mut self) {
-        for l in self.sv.iter_mut().skip(1) {
-            l.rebuild = true;
-            l.stale = true;
-        }
-    }
-
-    /// Brings the values of the scenarios `list` up to date.
+    /// Brings the values of the scenarios `list` up to date: the stale ones in one full run
+    /// (one pass over the levels), the others by the propagation a sync left pending.
     pub(crate) fn ensure_scenarios(&mut self, list: &[u16]) -> Result<(), Diagnostic> {
+        let idx: Vec<usize> = list.iter().map(|&s| usize::from(s)).collect();
+        self.update_scenarios(&idx, &Job::new(None))
+    }
+
+    /// As [`Timer::ensure_scenarios`] for every scenario, with `job`.
+    pub(crate) fn update_scenarios(&mut self, list: &[usize], job: &Job) -> Result<(), Diagnostic> {
+        self.usable()?;
+        if let Some(&s) = list.iter().find(|&&s| s >= self.sv.len()) {
+            return Err(invariant(format!("scenario {s} has no values")));
+        }
+        let stale: Vec<usize> = list.iter().copied().filter(|&s| self.sv[s].stale).collect();
+        if !stale.is_empty() {
+            self.update_values_of(&stale, job)?;
+        }
         for &s in list {
-            self.with_scenario(s, Timer::ensure)?;
+            let was_stale = stale.contains(&s);
+            self.at(s, |t| {
+                if !was_stale {
+                    t.update_pending(job)?;
+                }
+                t.settle_cone_check(job)
+            })?;
         }
         Ok(())
     }

@@ -300,7 +300,9 @@ impl Timer {
             return Ok(());
         }
         // A comparison pending from an earlier sync is of values this sync is about to move.
-        self.cone_check = None;
+        for st in &mut self.sv {
+            st.cone_check = None;
+        }
         let changes = since.and_then(|e| db.changes_since(e));
         // The moves evaluated so far are compared with this sync, before it patches anything.
         let check = self.take_cone_check(&snap, changes.as_ref());
@@ -312,7 +314,7 @@ impl Timer {
                     nl.design(),
                     &snap.design,
                     &d,
-                    &self.sv[0].lib,
+                    &self.sv[self.cur].lib,
                     &self.port_nets,
                     &reached,
                 )
@@ -320,8 +322,6 @@ impl Timer {
             _ => Plan::Rebuild(Rebuild::NoLog),
         };
         self.bound = None;
-        // The values of the scenarios after the first are of the graph before this sync.
-        self.invalidate_lanes();
         let why = match plan {
             Plan::Rebuild(why) => Some(why),
             Plan::Local(local) => {
@@ -350,7 +350,7 @@ impl Timer {
         }
         // A rebuild made the timer again: the statistic and the pending comparison go on.
         self.cone_stats = cone_stats;
-        self.cone_check = check;
+        self.sv[0].cone_check = check;
         self.bound = Some((db.id(), snap.epoch));
         self.para_at = Some((para.id(), para.version()));
         self.place_at = Some((placement.id(), placement.version()));
@@ -388,7 +388,7 @@ impl Timer {
             return self.mark_nets(
                 &list,
                 BTreeSet::new(),
-                BTreeSet::new(),
+                &BTreeSet::new(),
                 Some((placement, para)),
             );
         }
@@ -435,7 +435,7 @@ impl Timer {
         if self.buffered.is_some() {
             self.bufnets.install(all.len(), &pieces);
         }
-        self.mark_nets(&changed, BTreeSet::new(), BTreeSet::new(), None)
+        self.mark_nets(&changed, BTreeSet::new(), &BTreeSet::new(), None)
     }
 
     /// Brings every value up to date: a full update when the state is stale, otherwise the
@@ -446,19 +446,21 @@ impl Timer {
     /// `KRN0002` or `KRN0003` from the job; the errors of [`Timer::update_full`]; the error of
     /// the last sync when it failed.
     pub fn update(&mut self, job: &Job) -> Result<(), Diagnostic> {
-        self.usable()?;
-        if self.sv[0].stale {
-            self.update_values(job)?;
-            return self.settle_cone_check(job);
-        }
+        let all: Vec<usize> = (0..self.sv.len()).collect();
+        self.update_scenarios(&all, job)
+    }
+
+    /// The propagation a sync left pending in the scenario in place: the forward frontier,
+    /// the endpoints, the backward frontier and the notes.
+    pub(crate) fn update_pending(&mut self, job: &Job) -> Result<(), Diagnostic> {
         self.forward_all(job)?;
         self.refresh_endpoints(job)?;
         self.backward_down_to(0, job)?;
-        if self.sv[0].pending.notes {
+        if self.sv[self.cur].pending.notes {
             self.make_notes();
-            self.sv[0].pending.notes = false;
+            self.sv[self.cur].pending.notes = false;
         }
-        self.settle_cone_check(job)
+        Ok(())
     }
 
     /// Brings the arrivals and slews to the end of the forward frontier and the time borrowing
@@ -475,22 +477,30 @@ impl Timer {
     /// the last sync when it failed.
     pub fn forward_ready(&mut self, job: &Job) -> Result<(), Diagnostic> {
         self.usable()?;
-        if self.sv[0].stale {
-            return self.update_values(job);
+        let stale: Vec<usize> = (0..self.sv.len()).filter(|&s| self.sv[s].stale).collect();
+        if !stale.is_empty() {
+            self.update_values_of(&stale, job)?;
         }
-        self.forward_all(job)
+        for s in 0..self.sv.len() {
+            if !stale.contains(&s) {
+                self.at(s, |t| t.forward_all(job))?;
+            }
+        }
+        Ok(())
     }
 
-    /// Whether some arrival or slew is not up to date: the timer is stale or failed, or the
-    /// forward frontier, the borrow of latches or the check of the tag IDs is pending. The
-    /// `&self` readers of arrivals and slews assert that this is false.
+    /// Whether some arrival or slew is not up to date in some scenario: the timer is stale or
+    /// failed, or the forward frontier, the borrow of latches or the check of the tag IDs is
+    /// pending. The `&self` readers of arrivals and slews assert that this is false.
     #[must_use]
     pub fn forward_pending(&self) -> bool {
-        self.sv[0].stale
-            || self.failed.is_some()
-            || !self.sv[0].pending.fwd.is_empty()
-            || self.sv[0].pending.tag_check
-            || (self.sv[0].pending.latches && !self.latches.is_empty())
+        self.failed.is_some()
+            || self.sv.iter().any(|st| {
+                st.stale
+                    || !st.pending.fwd.is_empty()
+                    || st.pending.tag_check
+                    || (st.pending.latches && !self.latches.is_empty())
+            })
     }
 
     /// Whether any value (arrival, slew, endpoint check or required time) is not up to date.
@@ -498,8 +508,10 @@ impl Timer {
     #[must_use]
     pub fn values_pending(&self) -> bool {
         self.forward_pending()
-            || !self.sv[0].pending.ends.is_empty()
-            || !self.sv[0].pending.bwd.is_empty()
+            || self
+                .sv
+                .iter()
+                .any(|st| !st.pending.ends.is_empty() || !st.pending.bwd.is_empty())
     }
 
     /// Marks the load, the wire model and every vertex of every net, as a bulk placement
@@ -518,7 +530,7 @@ impl Timer {
         self.mark_nets(
             &all,
             BTreeSet::new(),
-            BTreeSet::new(),
+            &BTreeSet::new(),
             Some((placement, para)),
         )
     }
@@ -529,21 +541,31 @@ impl Timer {
         self.stats
     }
 
-    /// Marks vertex `v` for the forward propagation.
+    /// Marks vertex `v` for the forward propagation of the scenario in place.
     pub(crate) fn mark_fwd(&mut self, v: u32) {
+        self.mark_fwd_at(self.cur, v);
+    }
+
+    /// Marks vertex `v` for the forward propagation of scenario `s`.
+    pub(crate) fn mark_fwd_at(&mut self, s: usize, v: u32) {
         if let Some(&l) = self.graph.vlevel.get(v as usize)
             && l != NONE
         {
-            self.sv[0].pending.fwd.insert((l, v));
+            self.sv[s].pending.fwd.insert((l, v));
         }
     }
 
-    /// Marks vertex `v` for the backward propagation.
+    /// Marks vertex `v` for the backward propagation of the scenario in place.
     pub(crate) fn mark_bwd(&mut self, v: u32) {
+        self.mark_bwd_at(self.cur, v);
+    }
+
+    /// Marks vertex `v` for the backward propagation of scenario `s`.
+    pub(crate) fn mark_bwd_at(&mut self, s: usize, v: u32) {
         if let Some(&l) = self.graph.vlevel.get(v as usize)
             && l != NONE
         {
-            self.sv[0].pending.bwd.insert((l, v));
+            self.sv[s].pending.bwd.insert((l, v));
         }
     }
 
@@ -555,7 +577,7 @@ impl Timer {
     /// Brings the arrivals and slews up to the level of `v`.
     pub(crate) fn forward_to(&mut self, v: VertexId) -> Result<(), Diagnostic> {
         self.usable()?;
-        if self.sv[0].stale {
+        if self.sv[self.cur].stale {
             return self.update_values(&Job::new(None));
         }
         if !self.graph.is_live(v.0) {
@@ -563,7 +585,8 @@ impl Timer {
         }
         // The borrow of a latch reads arrivals at any level and sets outputs at level 0, and
         // the tag IDs after a topology edit are known only at the end.
-        if (self.sv[0].pending.latches && !self.latches.is_empty()) || self.sv[0].pending.tag_check
+        if (self.sv[self.cur].pending.latches && !self.latches.is_empty())
+            || self.sv[self.cur].pending.tag_check
         {
             return self.forward_all(&Job::new(None));
         }
@@ -575,7 +598,7 @@ impl Timer {
     pub(crate) fn backward_to(&mut self, v: VertexId) -> Result<(), Diagnostic> {
         self.usable()?;
         let job = Job::new(None);
-        if self.sv[0].stale {
+        if self.sv[self.cur].stale {
             return self.update_values(&job);
         }
         self.forward_all(&job)?;
@@ -591,20 +614,20 @@ impl Timer {
     /// After a topology edit the tag IDs are then checked: when they are not in the order a
     /// full update gives them, a full update of the values runs.
     fn forward_all(&mut self, job: &Job) -> Result<(), Diagnostic> {
-        if self.sv[0].pending.latches && !self.latches.is_empty() {
+        if self.sv[self.cur].pending.latches && !self.latches.is_empty() {
             self.settle_latches(job)?;
         } else {
-            self.sv[0].pending.latches = false;
+            self.sv[self.cur].pending.latches = false;
             self.forward_until(u32::MAX, job)?;
         }
-        if self.sv[0].pending.tag_check && !self.sv[0].stale {
+        if self.sv[self.cur].pending.tag_check && !self.sv[self.cur].stale {
             // A walk over the tags (`TagLevels`), not over their slots.
-            job.charge(self.sv[0].tags.len() as u64)?;
+            job.charge(self.sv[self.cur].tags.len() as u64)?;
             if !self.tags_in_order() {
                 self.stats.tag_changes += 1;
                 return self.update_values(job);
             }
-            self.sv[0].pending.tag_check = false;
+            self.sv[self.cur].pending.tag_check = false;
         }
         Ok(())
     }
@@ -623,12 +646,12 @@ impl Timer {
             self.tag_counts_match_scan(),
             "the counts of the tag levels differ from a scan"
         );
-        let nt = self.sv[0].tags.len();
-        let first: Vec<u32> = self.sv[0].tag_levels.firsts(nt);
+        let nt = self.sv[self.cur].tags.len();
+        let first: Vec<u32> = self.sv[self.cur].tag_levels.firsts(nt);
         let clock_tags = 2 * self.res.clocks.len();
         let mut prev: Option<(u32, crate::prop::tags::Tag)> = None;
         for (id, &fl) in first.iter().enumerate().skip(clock_tags) {
-            let Some(tag) = self.sv[0]
+            let Some(tag) = self.sv[self.cur]
                 .tags
                 .get(TagId(u32::try_from(id).unwrap_or(NONE)))
             else {
@@ -639,10 +662,10 @@ impl Timer {
             }
             prev = Some((fl, tag));
         }
-        let states = self.sv[0].tags.states();
+        let states = self.sv[self.cur].tags.states();
         let mut sfirst = vec![NONE; states.len()];
         for (id, &fl) in first.iter().enumerate() {
-            if let Some(tag) = self.sv[0]
+            if let Some(tag) = self.sv[self.cur]
                 .tags
                 .get(TagId(u32::try_from(id).unwrap_or(NONE)))
                 && let Some(x) = sfirst.get_mut(tag.exc.0 as usize)
@@ -669,14 +692,14 @@ impl Timer {
     /// must give.
     #[cfg(test)]
     pub(crate) fn first_levels_scan(&self) -> Vec<u32> {
-        let mut first = vec![NONE; self.sv[0].tags.len()];
+        let mut first = vec![NONE; self.sv[self.cur].tags.len()];
         for v in 0..self.graph.vertices() {
             let l = self.graph.vlevel[v];
             if l == NONE {
                 continue;
             }
-            for s in self.sv[0].vals.slots(v) {
-                let id = self.sv[0].vals.tag_slots[s].0 as usize;
+            for s in self.sv[self.cur].vals.slots(v) {
+                let id = self.sv[self.cur].vals.tag_slots[s].0 as usize;
                 if id < first.len() {
                     first[id] = first[id].min(l);
                 }
@@ -688,12 +711,15 @@ impl Timer {
     /// Whether the counts of `TagLevels` equal a fresh count from the slots.
     #[cfg(test)]
     pub(crate) fn tag_counts_match_scan(&self) -> bool {
-        self.sv[0].tag_levels.firsts(self.sv[0].tags.len()) == self.first_levels_scan()
-            && self.sv[0].tag_levels
+        self.sv[self.cur]
+            .tag_levels
+            .firsts(self.sv[self.cur].tags.len())
+            == self.first_levels_scan()
+            && self.sv[self.cur].tag_levels
                 == tag_levels::TagLevels::from_slots(
                     &self.graph,
-                    &self.sv[0].vals,
-                    self.sv[0].tags.len(),
+                    &self.sv[self.cur].vals,
+                    self.sv[self.cur].tags.len(),
                 )
     }
 
@@ -710,13 +736,13 @@ impl Timer {
     fn settle_latches(&mut self, job: &Job) -> Result<(), Diagnostic> {
         let fulls = self.full_runs;
         let start = initial(
-            &self.check_env_of(&self.sv[0].tags, &self.sv[0].vals),
+            &self.check_env_of(&self.sv[self.cur].tags, &self.sv[self.cur].vals),
             &self.latches,
             &self.endpoints,
         );
         self.reseed(start);
-        self.sv[0].unsettled.clear();
-        self.sv[0].clipped.clear();
+        self.sv[self.cur].unsettled.clear();
+        self.sv[self.cur].clipped.clear();
         let mut untimed = Vec::new();
         let mut round = 0;
         loop {
@@ -726,7 +752,7 @@ impl Timer {
                 // The tags changed and a full update ran the iteration itself.
                 return Ok(());
             }
-            match self.latch_step(&self.sv[0].tags, &self.sv[0].vals, round) {
+            match self.latch_step(&self.sv[self.cur].tags, &self.sv[self.cur].vals, round) {
                 Step::Settled => break,
                 Step::Round(next, clipped) => {
                     self.reseed(next);
@@ -734,7 +760,7 @@ impl Timer {
                 }
                 Step::Stop(unsettled) => {
                     untimed = behind(&self.graph, &self.latches, &unsettled, &self.ep_of);
-                    self.sv[0].unsettled = unsettled;
+                    self.sv[self.cur].unsettled = unsettled;
                     break;
                 }
             }
@@ -742,22 +768,22 @@ impl Timer {
         // The endpoints that become or stop being not timed get their check again.
         let flipped: Vec<u32> = {
             let (a, b): (BTreeSet<u32>, BTreeSet<u32>) = (
-                self.sv[0].untimed.iter().copied().collect(),
+                self.sv[self.cur].untimed.iter().copied().collect(),
                 untimed.iter().copied().collect(),
             );
             a.symmetric_difference(&b).copied().collect()
         };
-        self.sv[0].pending.ends.extend(flipped);
-        self.sv[0].untimed = untimed;
-        self.sv[0].latch_rounds = round;
-        self.sv[0].pending.notes = true;
-        self.sv[0].pending.latches = false;
+        self.sv[self.cur].pending.ends.extend(flipped);
+        self.sv[self.cur].untimed = untimed;
+        self.sv[self.cur].latch_rounds = round;
+        self.sv[self.cur].pending.notes = true;
+        self.sv[self.cur].pending.latches = false;
         Ok(())
     }
 
     /// Takes the borrows `next` and marks the outputs of the latches whose borrow changed.
     fn reseed(&mut self, next: Seeds) {
-        let moved = changed(&self.sv[0].seeds, &next);
+        let moved = changed(&self.sv[self.cur].seeds, &next);
         let mut outs = Vec::new();
         for l in &self.latches {
             if moved.binary_search(&l.d.0).is_ok() {
@@ -767,16 +793,16 @@ impl Timer {
         for q in outs {
             self.mark_fwd(q);
         }
-        self.sv[0].seeds = next;
+        self.sv[self.cur].seeds = next;
     }
 
     /// Computes the forward frontier below level `end`, a level at a time.
     fn forward_until(&mut self, end: u32, job: &Job) -> Result<(), Diagnostic> {
-        while let Some(&(level, _)) = self.sv[0].pending.fwd.first() {
+        while let Some(&(level, _)) = self.sv[self.cur].pending.fwd.first() {
             if level >= end {
                 break;
             }
-            let verts: Vec<u32> = self.sv[0]
+            let verts: Vec<u32> = self.sv[self.cur]
                 .pending
                 .fwd
                 .range((level, 0)..=(level, NONE))
@@ -785,26 +811,32 @@ impl Timer {
             // Charge before taking the vertices, so a spent budget loses no work.
             job.charge(verts.len() as u64)?;
             for &v in &verts {
-                self.sv[0].pending.fwd.remove(&(level, v));
+                self.sv[self.cur].pending.fwd.remove(&(level, v));
             }
             self.stats.forward += verts.len() as u64;
             let outs = {
                 let env = self.env();
-                eval(&env, &self.sv[0].vals, &self.sv[0].tags, &verts, self.grain)
+                eval(
+                    &env,
+                    &self.sv[self.cur].vals,
+                    &self.sv[self.cur].tags,
+                    &verts,
+                    self.grain,
+                )
             };
             // The slots of a vertex stay where they are only when its tags do; a vertex with
             // no slots gets its run in the append area.
             let mut rows = Vec::with_capacity(outs.len());
             for (&v, o) in verts.iter().zip(&outs) {
                 let slots = self.slots(VertexId(v));
-                match id_row(&self.sv[0].tags, o) {
+                match id_row(&self.sv[self.cur].tags, o) {
                     Some(row)
                         if (slots.is_empty() && !row.is_empty())
                             || (row.len() == slots.len()
                                 && row
                                     .iter()
                                     .zip(slots)
-                                    .all(|(r, s)| r.0 == self.sv[0].vals.tag_slots[s])) =>
+                                    .all(|(r, s)| r.0 == self.sv[self.cur].vals.tag_slots[s])) =>
                     {
                         rows.push(row);
                     }
@@ -825,18 +857,18 @@ impl Timer {
     fn place_forward(&mut self, v: u32, o: VOut, row: &[(TagId, Arr)]) {
         let vi = v as usize;
         let mut changed = false;
-        if self.sv[0].vals.slots(vi).is_empty() && !row.is_empty() {
+        if self.sv[self.cur].vals.slots(vi).is_empty() && !row.is_empty() {
             self.append_slots(v, row);
             changed = true;
         }
-        let lo = self.sv[0].vals.tag_lo[vi] as usize;
+        let lo = self.sv[self.cur].vals.tag_lo[vi] as usize;
         for (k, (_, arr)) in row.iter().enumerate() {
             for el in El::ALL {
                 for rf in Rf::ALL {
                     let ix = Values::time_ix(lo + k, el, rf);
                     let x = arr[el.idx()][rf.idx()];
-                    if self.sv[0].vals.arrival[ix].to_bits() != x.to_bits() {
-                        self.sv[0].vals.arrival[ix] = x;
+                    if self.sv[self.cur].vals.arrival[ix].to_bits() != x.to_bits() {
+                        self.sv[self.cur].vals.arrival[ix] = x;
                         changed = true;
                     }
                 }
@@ -846,35 +878,35 @@ impl Timer {
             for rf in Rf::ALL {
                 let ix = Values::slew_ix(vi, el, rf);
                 let x = o.slew[el.idx()][rf.idx()];
-                if self.sv[0].vals.slew[ix].to_bits() != x.to_bits() {
-                    self.sv[0].vals.slew[ix] = x;
+                if self.sv[self.cur].vals.slew[ix].to_bits() != x.to_bits() {
+                    self.sv[self.cur].vals.slew[ix] = x;
                     changed = true;
                 }
             }
         }
         for &(a, d) in &o.arcs {
             let ai = a as usize;
-            if self.sv[0]
+            if self.sv[self.cur]
                 .arc_delay
                 .get(ai)
                 .map(|x| x.map(|y| y.map(f64::to_bits)))
                 != d.map(|x| x.map(|y| y.map(f64::to_bits)))
             {
-                self.sv[0].arc_delay.set(ai, d);
+                self.sv[self.cur].arc_delay.set(ai, d);
                 // The required times of the start of the arc read its delay.
                 if carries_required(&self.graph, ai) {
                     self.mark_bwd(self.graph.arcs.from[ai]);
                 }
             }
         }
-        self.sv[0].v_clamped[vi] = o.clamped;
-        self.sv[0].v_clamped_ideal[vi] = o.clamped_ideal;
-        self.sv[0].v_overload[vi] = o.overload;
-        self.sv[0].v_dropped[vi] = o.dropped_input;
+        self.sv[self.cur].v_clamped[vi] = o.clamped;
+        self.sv[self.cur].v_clamped_ideal[vi] = o.clamped_ideal;
+        self.sv[self.cur].v_overload[vi] = o.overload;
+        self.sv[self.cur].v_dropped[vi] = o.dropped_input;
         if o.fallbacks.is_empty() {
-            self.sv[0].v_fallbacks.remove(&v);
+            self.sv[self.cur].v_fallbacks.remove(&v);
         } else {
-            self.sv[0].v_fallbacks.insert(v, o.fallbacks);
+            self.sv[self.cur].v_fallbacks.insert(v, o.fallbacks);
         }
         if !changed {
             self.stats.stopped += 1;
@@ -896,7 +928,7 @@ impl Timer {
             self.mark_fwd(t);
         }
         if self.ep_of[vi] != NONE {
-            self.sv[0].pending.ends.insert(self.ep_of[vi]);
+            self.sv[self.cur].pending.ends.insert(self.ep_of[vi]);
             self.mark_end(self.ep_of[vi]);
         }
     }
@@ -906,19 +938,19 @@ impl Timer {
     /// fan-in read the new slots, so they are marked; so is its check.
     fn append_slots(&mut self, v: u32, row: &[(TagId, Arr)]) {
         let vi = v as usize;
-        let lo = self.sv[0].vals.tag_slots.len();
+        let lo = self.sv[self.cur].vals.tag_slots.len();
         let level = self.graph.vlevel[vi];
         for &(id, _) in row {
-            self.sv[0].vals.tag_slots.push(id);
-            self.sv[0].tag_levels.add(id.0 as usize, level);
+            self.sv[self.cur].vals.tag_slots.push(id);
+            self.sv[self.cur].tag_levels.add(id.0 as usize, level);
         }
-        let n = self.sv[0].vals.tag_slots.len();
-        self.sv[0].vals.arrival.resize(n * 4, f64::NAN);
-        self.sv[0].vals.required.resize(n * 4, f64::NAN);
-        self.sv[0].vals.tag_lo[vi] = u32::try_from(lo).unwrap_or(NONE);
-        self.sv[0].vals.tag_hi[vi] = u32::try_from(n).unwrap_or(NONE);
+        let n = self.sv[self.cur].vals.tag_slots.len();
+        self.sv[self.cur].vals.arrival.resize(n * 4, f64::NAN);
+        self.sv[self.cur].vals.required.resize(n * 4, f64::NAN);
+        self.sv[self.cur].vals.tag_lo[vi] = u32::try_from(lo).unwrap_or(NONE);
+        self.sv[self.cur].vals.tag_hi[vi] = u32::try_from(n).unwrap_or(NONE);
         self.stats.appended += 1;
-        self.sv[0].pending.tag_check = true;
+        self.sv[self.cur].pending.tag_check = true;
         self.mark_bwd(v);
         let starts: Vec<u32> = self
             .graph
@@ -937,25 +969,25 @@ impl Timer {
     /// Computes the checks of the marked endpoints again; a changed one marks its vertex for
     /// the backward propagation.
     fn refresh_endpoints(&mut self, job: &Job) -> Result<(), Diagnostic> {
-        if self.sv[0].pending.ends.is_empty() {
+        if self.sv[self.cur].pending.ends.is_empty() {
             return Ok(());
         }
-        job.charge(self.sv[0].pending.ends.len() as u64)?;
-        let ends: Vec<u32> = std::mem::take(&mut self.sv[0].pending.ends)
+        job.charge(self.sv[self.cur].pending.ends.len() as u64)?;
+        let ends: Vec<u32> = std::mem::take(&mut self.sv[self.cur].pending.ends)
             .into_iter()
             .collect();
         self.stats.endpoints += ends.len() as u64;
         let rows: Vec<Vec<(usize, Arr)>> = {
             let ce = CheckEnv {
                 graph: &self.graph,
-                lib: &self.sv[0].lib,
+                lib: &self.sv[self.cur].lib,
                 calc: calc(self.mode) as &dyn DelayCalc,
                 res: &self.res,
                 clk: &self.clk,
-                ct: &self.sv[0].ct,
+                ct: &self.sv[self.cur].ct,
                 rel: &self.rel,
-                tags: &self.sv[0].tags,
-                vals: &self.sv[0].vals,
+                tags: &self.sv[self.cur].tags,
+                vals: &self.sv[self.cur].vals,
                 out_delays: &self.out_delays,
                 hold_off: self.buffered.is_some(),
             };
@@ -970,11 +1002,11 @@ impl Timer {
         for (e, mut row) in ends.into_iter().zip(rows) {
             let ei = e as usize;
             // An endpoint behind a latch whose borrow did not settle is not timed.
-            if self.sv[0].untimed.binary_search(&e).is_ok() {
+            if self.sv[self.cur].untimed.binary_search(&e).is_ok() {
                 row.clear();
             }
-            if !same_rows(&self.sv[0].init[ei], &row) {
-                self.sv[0].init[ei] = row;
+            if !same_rows(&self.sv[self.cur].init[ei], &row) {
+                self.sv[self.cur].init[ei] = row;
                 self.mark_bwd(self.endpoints[ei].vertex.0);
             }
         }
@@ -983,11 +1015,11 @@ impl Timer {
 
     /// Computes the backward frontier from the highest level down to level `lo`.
     fn backward_down_to(&mut self, lo: u32, job: &Job) -> Result<(), Diagnostic> {
-        while let Some(&(level, _)) = self.sv[0].pending.bwd.last() {
+        while let Some(&(level, _)) = self.sv[self.cur].pending.bwd.last() {
             if level < lo {
                 break;
             }
-            let verts: Vec<u32> = self.sv[0]
+            let verts: Vec<u32> = self.sv[self.cur]
                 .pending
                 .bwd
                 .range((level, 0)..=(level, NONE))
@@ -995,7 +1027,7 @@ impl Timer {
                 .collect();
             job.charge(verts.len() as u64)?;
             for &v in &verts {
-                self.sv[0].pending.bwd.remove(&(level, v));
+                self.sv[self.cur].pending.bwd.remove(&(level, v));
             }
             self.stats.backward += verts.len() as u64;
             let mut outs: Vec<Vec<[f64; 4]>> = vec![Vec::new(); verts.len()];
@@ -1009,18 +1041,18 @@ impl Timer {
             }
             for (&v, cells) in verts.iter().zip(outs) {
                 let vi = v as usize;
-                let lo_slot = self.sv[0].vals.tag_lo[vi] as usize;
+                let lo_slot = self.sv[self.cur].vals.tag_lo[vi] as usize;
                 let mut changed = false;
                 for (k, cell) in cells.iter().enumerate() {
                     let at = (lo_slot + k) * 4;
                     let old: [f64; 4] = [
-                        self.sv[0].vals.required[at],
-                        self.sv[0].vals.required[at + 1],
-                        self.sv[0].vals.required[at + 2],
-                        self.sv[0].vals.required[at + 3],
+                        self.sv[self.cur].vals.required[at],
+                        self.sv[self.cur].vals.required[at + 1],
+                        self.sv[self.cur].vals.required[at + 2],
+                        self.sv[self.cur].vals.required[at + 3],
                     ];
                     if bits(&old) != bits(cell) {
-                        self.sv[0].vals.required[at..at + 4].copy_from_slice(cell);
+                        self.sv[self.cur].vals.required[at..at + 4].copy_from_slice(cell);
                         changed = true;
                     }
                 }
@@ -1054,14 +1086,14 @@ impl Timer {
     fn vertex_required(&self, u: usize) -> Vec<[f64; 4]> {
         let init = match self.ep_of[u] {
             NONE => None,
-            e => self.sv[0].init.get(e as usize).map(Vec::as_slice),
+            e => self.sv[self.cur].init.get(e as usize).map(Vec::as_slice),
         };
         self.required_from(u, init)
     }
 
     /// [`Timer::vertex_required`] with the check rows `init` of the vertex given.
     pub(crate) fn required_from(&self, u: usize, init: Option<&[(usize, Arr)]>) -> Vec<[f64; 4]> {
-        let vals = &self.sv[0].vals;
+        let vals = &self.sv[self.cur].vals;
         vals.slots(u)
             .map(|slot| {
                 let mut cell = [f64::NAN; 4];
@@ -1082,10 +1114,10 @@ impl Timer {
                     &self.graph,
                     crate::prop::exc::Stepper {
                         res: &self.res,
-                        tags: &self.sv[0].tags,
+                        tags: &self.sv[self.cur].tags,
                     },
                     crate::prop::bwd::SlotIndex::of(vals),
-                    &self.sv[0].arc_delay,
+                    &self.sv[self.cur].arc_delay,
                     u,
                     vals.tag_slots[slot],
                     |i| vals.required[i],
@@ -1238,8 +1270,8 @@ impl Timer {
         let mut ends: BTreeSet<u32> = BTreeSet::new();
         for &(inst, old, new) in &local.resized {
             let (o, n) = (
-                self.sv[0].lib.cells[old.raw() as usize].arcs.start,
-                self.sv[0].lib.cells[new.raw() as usize].arcs.start,
+                self.sv[self.cur].lib.cells[old.raw() as usize].arcs.start,
+                self.sv[self.cur].lib.cells[new.raw() as usize].arcs.start,
             );
             for v in self.inst_vertices(snap, inst) {
                 let vi = v as usize;
@@ -1286,7 +1318,7 @@ impl Timer {
         }
         job.charge((verts.len() + nets.len()) as u64)?;
         let list: Vec<u32> = nets.into_iter().collect();
-        self.mark_nets(&list, verts, ends, Some((placement, para)))?;
+        self.mark_nets(&list, verts, &ends, Some((placement, para)))?;
         // A topology edit past the bound of the overflow: renumber in place, the frontier
         // with it.
         if local.topo.is_some() && self.overflow_passed() {
@@ -1325,17 +1357,15 @@ impl Timer {
         &mut self,
         list: &[u32],
         mut verts: BTreeSet<u32>,
-        ends: BTreeSet<u32>,
+        ends: &BTreeSet<u32>,
         wires: Option<(&dyn PlacementView, &mut Estimator)>,
     ) -> Result<(), Diagnostic> {
         for &n in list {
-            self.sv[0].loads[n as usize] = net_load(
-                &self.graph,
-                &self.sv[0].lib,
-                &self.res,
-                &self.info,
-                n as usize,
-            );
+            // The load of a net is of the library of the corner: in every scenario.
+            for st in &mut self.sv {
+                st.loads[n as usize] =
+                    net_load(&self.graph, &st.lib, &self.res, &self.info, n as usize);
+            }
             let driver = self.graph.nets.driver[n as usize];
             // A net of the ideal clock network has no wire model, and its pins have the ideal
             // clock arrival whatever the net: nothing on it changes. A net of the network of a
@@ -1343,10 +1373,12 @@ impl Timer {
             // date and the values stale, so the next read of a value runs a full update and the
             // next read of the clock alone runs the clock pre-pass.
             if driver != NONE && self.clk.is_propagated(VertexId(driver)) {
-                self.sv[0].clock_times = crate::timer::ClockTimesState::OutOfDate;
-                if !self.sv[0].stale {
-                    self.sv[0].stale = true;
-                    self.stats.clock_updates += 1;
+                for st in &mut self.sv {
+                    st.clock_times = crate::timer::ClockTimesState::OutOfDate;
+                    if !st.stale {
+                        st.stale = true;
+                        self.stats.clock_updates += 1;
+                    }
                 }
             }
             if driver != NONE && self.clk.is_ideal(VertexId(driver)) {
@@ -1362,13 +1394,19 @@ impl Timer {
         } else if self.wire_ctx.is_none() {
             self.rebuild_rows_without_wire(list, true)?;
         }
-        if !self.sv[0].stale && (!verts.is_empty() || !ends.is_empty()) {
-            for v in verts {
-                self.mark_fwd(v);
+        if !verts.is_empty() || !ends.is_empty() {
+            for s in 0..self.sv.len() {
+                if self.sv[s].stale {
+                    continue;
+                }
+                for &v in &verts {
+                    self.mark_fwd_at(s, v);
+                }
+                let st = &mut self.sv[s];
+                st.pending.ends.extend(ends.iter().copied());
+                st.pending.notes = true;
+                st.pending.latches = true;
             }
-            self.sv[0].pending.ends.extend(ends);
-            self.sv[0].pending.notes = true;
-            self.sv[0].pending.latches = true;
         }
         Ok(())
     }
@@ -1429,7 +1467,7 @@ impl Timer {
         let pieces = crate::prop::wire::rows_without_wire(
             &crate::prop::wire::NoWireIn {
                 graph: &self.graph,
-                lib: &self.sv[0].lib,
+                lib: &self.sv[self.cur].lib,
                 clk: &self.clk,
                 info: &self.info,
                 res: &self.res,
@@ -1483,7 +1521,7 @@ impl Timer {
         // The connectivity the queries with `-of_objects` and `-filter` read.
         let topo = self
             .src
-            .input(&self.sv[0].lib, &sc_kernel::Job::new(None))
+            .input(&self.sv[self.cur].lib, &sc_kernel::Job::new(None))
             .ok();
         let differs = |what: &str| {
             Diagnostic::new(
@@ -1496,7 +1534,7 @@ impl Timer {
             &cons,
             self.src.objects(),
             &self.graph,
-            &self.sv[0].lib,
+            &self.sv[self.cur].lib,
             Some(&libs),
             crate::cons::ClockCx {
                 names: self.src.names(),
@@ -1514,7 +1552,7 @@ impl Timer {
         };
         let _ = crate::cons::clocks::trace(
             &self.graph,
-            &self.sv[0].lib,
+            &self.sv[self.cur].lib,
             &mut r,
             self.src.names(),
             &kinds,
@@ -1545,11 +1583,13 @@ impl Timer {
         if let Some(m) = self.graph_difference(&fresh) {
             return Err(Diagnostic::new(GRAPH_MISMATCH, m));
         }
-        if let Some(m) = self.value_difference(&fresh) {
-            return Err(Diagnostic::new(INCR_MISMATCH, m));
-        }
-        if let Some(m) = self.cache_difference(&fresh) {
-            return Err(Diagnostic::new(CACHE_MISMATCH, m));
+        for s in 0..self.sv.len() {
+            if let Some(m) = self.value_difference(&fresh, s) {
+                return Err(Diagnostic::new(INCR_MISMATCH, m));
+            }
+            if let Some(m) = self.cache_difference(&fresh, s) {
+                return Err(Diagnostic::new(CACHE_MISMATCH, m));
+            }
         }
         if let Some(m) = para_difference(para, &fresh_para) {
             return Err(Diagnostic::new(CACHE_MISMATCH, m));
@@ -1753,7 +1793,7 @@ impl Timer {
         clippy::too_many_lines,
         reason = "one comparison per kind of value, in the order of the message"
     )]
-    fn value_difference(&self, full: &Timer) -> Option<String> {
+    fn value_difference(&self, full: &Timer, s: usize) -> Option<String> {
         let both = |what: String, a: &dyn std::fmt::Debug, b: &dyn std::fmt::Debug| {
             Some(format!(
                 "{what} is {a:?} incrementally and {b:?} in a full recompute"
@@ -1766,13 +1806,13 @@ impl Timer {
                 &full.graph.live(),
             );
         }
-        for id in 0..self.sv[0].tags.len().max(full.sv[0].tags.len()) {
+        for id in 0..self.sv[s].tags.len().max(full.sv[s].tags.len()) {
             let id = TagId(u32::try_from(id).unwrap_or(u32::MAX));
-            if self.sv[0].tags.get(id) != full.sv[0].tags.get(id) {
+            if self.sv[s].tags.get(id) != full.sv[s].tags.get(id) {
                 return both(
                     format!("tag {}", id.0),
-                    &self.sv[0].tags.get(id),
-                    &full.sv[0].tags.get(id),
+                    &self.sv[s].tags.get(id),
+                    &full.sv[s].tags.get(id),
                 );
             }
         }
@@ -1799,10 +1839,10 @@ impl Timer {
                     &full.graph.vlevel[w],
                 );
             }
-            let (a, b) = (self.slots(vid(v)), full.slots(vid(w)));
+            let (a, b) = (self.slots_in(s, vid(v)), full.slots_in(s, vid(w)));
             let (ta, tb) = (
-                &self.sv[0].vals.tag_slots[a.clone()],
-                &full.sv[0].vals.tag_slots[b.clone()],
+                &self.sv[s].vals.tag_slots[a.clone()],
+                &full.sv[s].vals.tag_slots[b.clone()],
             );
             if ta != tb {
                 return both(format!("the tags of {}", name()), &ta, &tb);
@@ -1814,13 +1854,13 @@ impl Timer {
                         for (what, xa, xb) in [
                             (
                                 "arrival",
-                                self.sv[0].vals.arrival[ia],
-                                full.sv[0].vals.arrival[ib],
+                                self.sv[s].vals.arrival[ia],
+                                full.sv[s].vals.arrival[ib],
                             ),
                             (
                                 "required time",
-                                self.sv[0].vals.required[ia],
-                                full.sv[0].vals.required[ib],
+                                self.sv[s].vals.required[ia],
+                                full.sv[s].vals.required[ib],
                             ),
                         ] {
                             if xa.to_bits() != xb.to_bits() {
@@ -1841,8 +1881,8 @@ impl Timer {
             for el in El::ALL {
                 for rf in Rf::ALL {
                     let (xa, xb) = (
-                        self.sv[0].vals.slew[Values::slew_ix(v, el, rf)],
-                        full.sv[0].vals.slew[Values::slew_ix(w, el, rf)],
+                        self.sv[s].vals.slew[Values::slew_ix(v, el, rf)],
+                        full.sv[s].vals.slew[Values::slew_ix(w, el, rf)],
                     );
                     if xa.to_bits() != xb.to_bits() {
                         return both(format!("the slew of {} ({el:?}, {rf:?})", name()), &xa, &xb);
@@ -1850,16 +1890,16 @@ impl Timer {
                 }
             }
         }
-        if self.sv[0].latch_rounds != full.sv[0].latch_rounds {
+        if self.sv[s].latch_rounds != full.sv[s].latch_rounds {
             return both(
                 "the number of rounds of the latch iteration".to_owned(),
-                &self.sv[0].latch_rounds,
-                &full.sv[0].latch_rounds,
+                &self.sv[s].latch_rounds,
+                &full.sv[s].latch_rounds,
             );
         }
         let (na, nb): (Vec<String>, Vec<String>) = (
-            self.sv[0].notes.iter().map(|d| format!("{d:?}")).collect(),
-            full.sv[0].notes.iter().map(|d| format!("{d:?}")).collect(),
+            self.sv[s].notes.iter().map(|d| format!("{d:?}")).collect(),
+            full.sv[s].notes.iter().map(|d| format!("{d:?}")).collect(),
         );
         if na != nb {
             return both("the notes".to_owned(), &na, &nb);
@@ -1903,7 +1943,7 @@ impl Timer {
     /// The first cache entry that differs from `full`: each arc of `full` (its model and its
     /// delays), then each net of `full` (its load and its wire model). Arcs are matched by
     /// their ends and kind, nets by their name.
-    fn cache_difference(&self, full: &Timer) -> Option<String> {
+    fn cache_difference(&self, full: &Timer, s: usize) -> Option<String> {
         let both = |what: String, a: &dyn std::fmt::Debug, b: &dyn std::fmt::Debug| {
             Some(format!(
                 "{what} is {a:?} in the cache and {b:?} when computed from scratch"
@@ -1929,7 +1969,7 @@ impl Timer {
                     return both(format!("the model of {}", name()), &ma, &mb);
                 }
             }
-            let (da, db) = (self.sv[0].arc_delay.get(b), full.sv[0].arc_delay.get(a));
+            let (da, db) = (self.sv[s].arc_delay.get(b), full.sv[s].arc_delay.get(a));
             if da.map(|x| x.map(|y| y.map(f64::to_bits)))
                 != db.map(|x| x.map(|y| y.map(f64::to_bits)))
             {
@@ -1943,8 +1983,8 @@ impl Timer {
                 return both(format!("the load of {}", name()), &None::<u32>, &m);
             };
             let (la, lb) = (
-                format!("{:?}", self.sv[0].loads[n]),
-                format!("{:?}", full.sv[0].loads[m]),
+                format!("{:?}", self.sv[s].loads[n]),
+                format!("{:?}", full.sv[s].loads[m]),
             );
             if la != lb {
                 return both(format!("the load of {}", name()), &la, &lb);
@@ -2104,6 +2144,17 @@ impl Timer {
         r
     }
 
+    /// Tests: [`Timer::locations_changed`] at the committed placement of `db`, with the
+    /// estimator of the timer.
+    pub(crate) fn locations_changed_db(&mut self, db: &Db) -> Result<(), Diagnostic> {
+        let snap = db.snapshot();
+        let at = sc_db::DesignPlacement::of(db.id(), &snap);
+        let mut p = self.take_para();
+        let r = self.locations_changed(&at, &mut p);
+        Self::put_para(p);
+        r
+    }
+
     /// Tests: [`Timer::evaluate`] at the committed placement the timer was last synced to
     /// (the design the timer holds), with its estimator.
     pub(crate) fn evaluate_here(
@@ -2134,8 +2185,8 @@ impl Timer {
     /// `v` finds other tags than its slots hold.
     pub(crate) fn corrupt_tag_slot(&mut self, v: VertexId) {
         let s = self.slots(v).start;
-        let id = self.sv[0].vals.tag_slots[s].0;
-        self.sv[0].vals.tag_slots[s] = TagId(u32::from(id == 0));
+        let id = self.sv[self.cur].vals.tag_slots[s].0;
+        self.sv[self.cur].vals.tag_slots[s] = TagId(u32::from(id == 0));
     }
 
     /// Swaps nets `a` and `b` with everything that names them (the net arcs, the drivers'
@@ -2172,7 +2223,7 @@ impl Timer {
                 *net = first;
             }
         }
-        self.sv[0].loads.swap(one, two);
+        self.sv[self.cur].loads.swap(one, two);
         if let Some(wire) = &mut self.wire {
             wire.nets.swap(one, two);
         }
@@ -2189,11 +2240,11 @@ impl Timer {
     /// Adds 1 ps to every delay of arc `a`, as a stale cache entry would. With `read`, the
     /// start of the arc is marked for the backward propagation, which then reads the entry.
     pub(crate) fn corrupt_arc_delay(&mut self, a: usize, read: bool) {
-        let mut d = self.sv[0].arc_delay.get(a);
+        let mut d = self.sv[self.cur].arc_delay.get(a);
         for x in d.iter_mut().flatten().flatten() {
             *x += 1.0;
         }
-        self.sv[0].arc_delay.set(a, d);
+        self.sv[self.cur].arc_delay.set(a, d);
         if read {
             self.mark_bwd(self.graph.arcs.from[a]);
         }

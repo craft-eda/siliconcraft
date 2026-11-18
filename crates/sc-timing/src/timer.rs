@@ -39,8 +39,8 @@ use crate::graph::{ArcKind, Graph, NO_PIN, NONE, Values};
 use crate::incr::{IncrStats, Pending};
 use crate::knobs::{TimingKnobs, WireKnobs};
 use crate::para::{BufTable, Estimator, Placed, WireCtx};
-use crate::prop::bwd::{backward, endpoint_requirements};
-use crate::prop::fwd::{VFallbacks, forward};
+use crate::prop::bwd::endpoint_requirements;
+use crate::prop::fwd::VFallbacks;
 use crate::prop::tags::{ExcState, Origin, Tag, TagTable};
 use crate::prop::wire::{
     Buffered, DriveClasses, NoWireIn, Parasitics, WireIn, WireModel, any_placed, parasitics,
@@ -104,11 +104,17 @@ pub struct Timer {
     pub(crate) src: Box<dyn TimingSource>,
     /// The scenarios, in declaration order.
     pub(crate) scenarios: Vec<sc_db::ScenarioDef>,
-    /// The state of each scenario, scenario 0 at index 0 (`scenario`). The code of one
-    /// scenario reads index 0: a read of scenario `i` exchanges `i` and 0 for its time.
+    /// The state of each scenario, scenario 0 at index 0 (`scenario`).
     pub(crate) sv: Vec<ScenarioState>,
-    /// A scenario other than 0 is in place (`scenario`).
-    pub(crate) lane_in: bool,
+    /// The scenario the code of one scenario works on: an index into `sv`, set by
+    /// [`Timer::with_scenario`] and the loops over the scenarios, 0 otherwise. Nothing is
+    /// moved: the states stay where they are.
+    pub(crate) cur: usize,
+    /// The notes of the values of every scenario in scenario order, as [`Timer::notes`] last
+    /// made them.
+    pub(crate) notes_merged: Vec<Diagnostic>,
+    /// The notes of the last path query, as [`Timer::path_notes`] reads them.
+    pub(crate) path_notes_merged: Vec<Diagnostic>,
     pub(crate) graph: Graph,
     pub(crate) res: Resolved,
     /// The lookups of the resolution of `res` and the objects they returned. Memory: see
@@ -184,14 +190,13 @@ pub struct Timer {
     pub(crate) latches: Vec<Latch>,
     /// The most rounds: the number of latches plus `timing.latch_iterations`.
     pub(crate) latch_cap: u32,
-    /// The full updates run so far, so that an incremental update sees one run inside it.
+    /// The full updates run so far (a run of several scenarios counts once; the count of a
+    /// scenario is `ScenarioState::runs`), so that an incremental update sees one run inside it.
     pub(crate) full_runs: u64,
     /// The moves evaluated since the last sync, with their answers (`incr::cone`).
     pub(crate) last_eval: BTreeMap<crate::incr::cone::Move, crate::incr::cone::Evaluated>,
     /// How the evaluated moves compared with their commits.
     pub(crate) cone_stats: crate::incr::cone::ConeStats,
-    /// The comparison of the one move a sync saw committed, made when the update ends.
-    pub(crate) cone_check: Option<crate::incr::cone::ConeCheck>,
 }
 
 pub(crate) fn invariant(msg: impl Into<String>) -> Diagnostic {
@@ -901,7 +906,9 @@ impl Timer {
             src,
             scenarios: views.scenarios.clone(),
             sv,
-            lane_in: false,
+            cur: 0,
+            notes_merged: Vec::new(),
+            path_notes_merged: Vec::new(),
             graph,
             res,
             qlog,
@@ -950,7 +957,6 @@ impl Timer {
             full_runs: 0,
             last_eval: BTreeMap::new(),
             cone_stats: crate::incr::cone::ConeStats::default(),
-            cone_check: None,
         };
         Ok((timer, diags))
     }
@@ -971,8 +977,12 @@ impl Timer {
         if self.graph.overflow_len() > 0 {
             self.renumber_in_place(job)?;
         }
-        self.update_values(job)?;
-        self.settle_cone_check(job)
+        let all: Vec<usize> = (0..self.sv.len()).collect();
+        self.update_values_of(&all, job)?;
+        for s in all {
+            self.at(s, |t| t.settle_cone_check(job))?;
+        }
+        Ok(())
     }
 
     /// Runs the forward and the backward pass over the whole graph as it is laid out.
@@ -986,87 +996,183 @@ impl Timer {
     /// The clock pre-pass: the latency and slew of the propagated clocks at every pin of the
     /// clock network, from the current graph. The one place that computes them.
     pub(crate) fn clock_pre_pass(&mut self, job: &Job) -> Result<(), Diagnostic> {
-        self.sv[0].ct = crate::prop::clock::ClockTimes::default();
-        self.sv[0].clock_times = ClockTimesState::OutOfDate;
-        self.sv[0].ct = crate::prop::clock::pre_pass(&self.env(), &self.modes, self.grain, job)?;
-        self.sv[0].clock_times = ClockTimesState::Current;
+        self.sv[self.cur].ct = crate::prop::clock::ClockTimes::default();
+        self.sv[self.cur].clock_times = ClockTimesState::OutOfDate;
+        self.sv[self.cur].ct =
+            crate::prop::clock::pre_pass(&self.env(), &self.modes, self.grain, job)?;
+        self.sv[self.cur].clock_times = ClockTimesState::Current;
         Ok(())
     }
 
+    /// A full run of the scenario in place.
     pub(crate) fn update_values(&mut self, job: &Job) -> Result<(), Diagnostic> {
+        self.update_values_of(&[self.cur], job)
+    }
+
+    /// A full run of the scenarios `list` (ascending) in one pass over the levels, forward
+    /// and backward: the passes of `prop` run the scenarios inside each level task. Each
+    /// scenario ends with the values, arc delays and notes of a run on its own, at any thread
+    /// count. The scenario in place is the same after.
+    ///
+    /// The latch iteration runs the rounds of all scenarios together; a scenario that
+    /// settled leaves the rounds, so its values are those of its own last round.
+    pub(crate) fn update_values_of(&mut self, list: &[usize], job: &Job) -> Result<(), Diagnostic> {
+        let home = self.cur;
+        let r = self.update_values_in(list, job);
+        self.cur = home;
+        r
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the passes of all scenarios in order"
+    )]
+    fn update_values_in(&mut self, list: &[usize], job: &Job) -> Result<(), Diagnostic> {
+        use crate::prop::bwd::{BwdJob, backward_many};
+        use crate::prop::fwd::{FwdJob, FwdOut, forward_many};
+        let n = list.len();
         // Stale until the end: an error on the way leaves the arrays empty.
-        self.sv[0].stale = true;
-        self.sv[0].figures.invalidate();
+        for &s in list {
+            let st = &mut self.sv[s];
+            st.stale = true;
+            st.figures.invalidate();
+            st.runs += 1;
+        }
         self.full_runs += 1;
-        let mut vals = std::mem::take(&mut self.sv[0].vals);
         // The clock pre-pass: the propagated clocks, before any data arrival reads them.
-        self.clock_pre_pass(job)?;
-        // The time borrowing iteration of latches: a forward pass per round, from the first departures (`initial`).
-        self.sv[0].seeds = initial(
-            &self.check_env_of(&TagTable::new(), &vals),
-            &self.latches,
-            &self.endpoints,
-        );
-        self.sv[0].unsettled.clear();
-        self.sv[0].clipped.clear();
-        self.sv[0].untimed.clear();
+        for &s in list {
+            self.cur = s;
+            self.clock_pre_pass(job)?;
+        }
+        let mut vals: Vec<Values> = list
+            .iter()
+            .map(|&s| std::mem::take(&mut self.sv[s].vals))
+            .collect();
+        // The time borrowing iteration of latches: a forward pass per round, from the first
+        // departures (`initial`).
+        for (k, &s) in list.iter().enumerate() {
+            self.cur = s;
+            let seeds = initial(
+                &self.check_env_of(&TagTable::new(), &vals[k]),
+                &self.latches,
+                &self.endpoints,
+            );
+            let st = &mut self.sv[s];
+            st.seeds = seeds;
+            st.unsettled.clear();
+            st.clipped.clear();
+            st.untimed.clear();
+        }
+        let mut tags: Vec<TagTable> = (0..n).map(|_| TagTable::new()).collect();
+        let mut fwds: Vec<Option<FwdOut>> = (0..n).map(|_| None).collect();
+        let mut rounds = vec![0_u32; n];
+        let mut active: Vec<usize> = (0..n).collect();
         let mut round = 0;
-        let (tags, fwd) = loop {
+        while !active.is_empty() {
             round += 1;
-            let mut tags = TagTable::new();
-            let fwd = forward(&self.env(), &mut vals, &mut tags, self.grain, job)?;
-            match self.latch_step(&tags, &vals, round) {
-                Step::Settled => break (tags, fwd),
-                Step::Round(next, clipped) => {
-                    self.sv[0].seeds = next;
-                    self.clip_more(&clipped);
+            for &k in &active {
+                tags[k] = TagTable::new();
+            }
+            let outs = {
+                let this = &*self;
+                let mut jobs: Vec<FwdJob<'_, '_>> = Vec::with_capacity(active.len());
+                for (k, (v, t)) in vals.iter_mut().zip(tags.iter_mut()).enumerate() {
+                    if active.contains(&k) {
+                        jobs.push(FwdJob {
+                            env: this.env_of(list[k]),
+                            vals: v,
+                            tags: t,
+                        });
+                    }
                 }
-                Step::Stop(unsettled) => {
-                    self.sv[0].untimed =
-                        behind(&self.graph, &self.latches, &unsettled, &self.ep_of);
-                    self.sv[0].unsettled = unsettled;
-                    break (tags, fwd);
+                forward_many(&mut jobs, this.grain, job)?
+            };
+            for (&k, o) in active.iter().zip(outs) {
+                fwds[k] = Some(o);
+                rounds[k] = round;
+            }
+            let mut next_active = Vec::new();
+            for &k in &active {
+                let s = list[k];
+                self.cur = s;
+                match self.latch_step(&tags[k], &vals[k], round) {
+                    Step::Settled => {}
+                    Step::Round(next, clipped) => {
+                        self.sv[s].seeds = next;
+                        self.clip_more(&clipped);
+                        next_active.push(k);
+                    }
+                    Step::Stop(unsettled) => {
+                        self.sv[s].untimed =
+                            behind(&self.graph, &self.latches, &unsettled, &self.ep_of);
+                        self.sv[s].unsettled = unsettled;
+                    }
                 }
             }
-        };
-        self.sv[0].latch_rounds = round;
-        let mut init = endpoint_requirements(
-            &self.check_env_of(&tags, &vals),
-            &self.endpoints,
-            self.grain,
-        );
-        for &e in &self.sv[0].untimed {
-            init[e as usize].clear();
+            active = next_active;
         }
-        backward(
-            &self.graph,
-            crate::prop::exc::Stepper {
-                res: &self.res,
-                tags: &tags,
-            },
-            &init,
-            &mut vals,
-            &fwd.arc_delay,
-            self.grain,
-            job,
-        )?;
-        self.sv[0].vals = vals;
-        self.sv[0].tags = tags;
-        self.sv[0].tag_levels = crate::incr::tag_levels::TagLevels::from_slots(
-            &self.graph,
-            &self.sv[0].vals,
-            self.sv[0].tags.len(),
-        );
-        self.sv[0].arc_delay = fwd.arc_delay;
-        self.sv[0].v_clamped = fwd.clamped;
-        self.sv[0].v_clamped_ideal = fwd.clamped_ideal;
-        self.sv[0].v_overload = fwd.overload;
-        self.sv[0].v_dropped = fwd.dropped;
-        self.sv[0].v_fallbacks = fwd.fallbacks;
-        self.sv[0].init = init;
-        self.sv[0].stale = false;
-        self.sv[0].pending = Pending::default();
-        self.make_notes();
+        let fwds: Vec<FwdOut> = fwds
+            .into_iter()
+            .map(|f| f.ok_or_else(|| invariant("a scenario has no forward pass")))
+            .collect::<Result<_, _>>()?;
+        let mut inits = Vec::with_capacity(n);
+        for (k, &s) in list.iter().enumerate() {
+            self.cur = s;
+            let mut init = endpoint_requirements(
+                &self.check_env_of(&tags[k], &vals[k]),
+                &self.endpoints,
+                self.grain,
+            );
+            for &e in &self.sv[s].untimed {
+                init[e as usize].clear();
+            }
+            inits.push(init);
+        }
+        {
+            let this = &*self;
+            let mut jobs: Vec<BwdJob<'_>> = vals
+                .iter_mut()
+                .zip(&inits)
+                .zip(&tags)
+                .zip(&fwds)
+                .map(|(((v, i), t), f)| {
+                    BwdJob::new(
+                        crate::prop::exc::Stepper {
+                            res: &this.res,
+                            tags: t,
+                        },
+                        i,
+                        v,
+                        &f.arc_delay,
+                    )
+                })
+                .collect();
+            backward_many(&this.graph, &mut jobs, this.grain, job)?;
+        }
+        let each = vals.into_iter().zip(tags).zip(fwds).zip(inits);
+        for (k, (((v, t), f), init)) in each.enumerate() {
+            let s = list[k];
+            self.cur = s;
+            let st = &mut self.sv[s];
+            st.vals = v;
+            st.tags = t;
+            st.latch_rounds = rounds[k];
+            st.tag_levels = crate::incr::tag_levels::TagLevels::from_slots(
+                &self.graph,
+                &st.vals,
+                st.tags.len(),
+            );
+            st.arc_delay = f.arc_delay;
+            st.v_clamped = f.clamped;
+            st.v_clamped_ideal = f.clamped_ideal;
+            st.v_overload = f.overload;
+            st.v_dropped = f.dropped;
+            st.v_fallbacks = f.fallbacks;
+            st.init = init;
+            st.stale = false;
+            st.pending = Pending::default();
+            self.make_notes();
+        }
         Ok(())
     }
 
@@ -1074,11 +1180,11 @@ impl Timer {
     pub(crate) fn check_env_of<'a>(&'a self, tags: &'a TagTable, vals: &'a Values) -> CheckEnv<'a> {
         CheckEnv {
             graph: &self.graph,
-            lib: &self.sv[0].lib,
+            lib: &self.sv[self.cur].lib,
             calc: calc(self.mode) as &dyn DelayCalc,
             res: &self.res,
             clk: &self.clk,
-            ct: &self.sv[0].ct,
+            ct: &self.sv[self.cur].ct,
             rel: &self.rel,
             tags,
             vals,
@@ -1088,7 +1194,7 @@ impl Timer {
     }
 
     /// What the time borrowing iteration does after round `round` (from 1), a forward pass
-    /// with the seeds `self.sv[0].seeds` that gave `tags` and `vals`. The departures of the pass are
+    /// with the seeds `self.sv[self.cur].seeds` that gave `tags` and `vals`. The departures of the pass are
     /// made monotone with the seeds (`checks::latch::monotone`). Past one round per latch
     /// (SS92 Theorem 2.9, p. 126: with a solution the late departures settle by then), a latch
     /// whose late departure still rises is on a loop with no solution (Lemma 2.7, p. 126) and
@@ -1102,15 +1208,15 @@ impl Timer {
         }
         let ce = self.check_env_of(tags, vals);
         let mut next = monotone(
-            &self.sv[0].seeds,
+            &self.sv[self.cur].seeds,
             &seeds(&ce, &self.latches, &self.endpoints),
         );
         let mut clipped = Vec::new();
         if round as usize > self.latches.len() {
-            clipped = rising(&self.sv[0].seeds, &next);
+            clipped = rising(&self.sv[self.cur].seeds, &next);
             clip(&mut next, &clipped);
         }
-        let moved = changed(&self.sv[0].seeds, &next);
+        let moved = changed(&self.sv[self.cur].seeds, &next);
         if moved.is_empty() {
             Step::Settled
         } else if round >= self.latch_cap {
@@ -1122,9 +1228,9 @@ impl Timer {
 
     /// Adds the data pins `ds` to those clipped at the end of the window.
     pub(crate) fn clip_more(&mut self, ds: &[u32]) {
-        self.sv[0].clipped.extend_from_slice(ds);
-        self.sv[0].clipped.sort_unstable();
-        self.sv[0].clipped.dedup();
+        self.sv[self.cur].clipped.extend_from_slice(ds);
+        self.sv[self.cur].clipped.sort_unstable();
+        self.sv[self.cur].clipped.dedup();
     }
 
     /// The clock side: constraints, network and propagated values.
@@ -1132,21 +1238,28 @@ impl Timer {
         crate::prop::clock::ClockView {
             res: &self.res,
             clk: &self.clk,
-            ct: &self.sv[0].ct,
+            ct: &self.sv[self.cur].ct,
         }
     }
 
-    /// What both passes read.
+    /// What both passes read, in the scenario in place.
     pub(crate) fn env(&self) -> Env<'_> {
+        self.env_of(self.cur)
+    }
+
+    /// What both passes read in scenario `s`: the shared graph and constraints and the library,
+    /// loads, clock values and seeds of that scenario.
+    pub(crate) fn env_of(&self, s: usize) -> Env<'_> {
+        let st = &self.sv[s];
         Env {
             graph: &self.graph,
-            lib: &self.sv[0].lib,
+            lib: &st.lib,
             calc: calc(self.mode),
             res: &self.res,
             clk: &self.clk,
-            ct: &self.sv[0].ct,
+            ct: &st.ct,
             info: &self.info,
-            loads: &self.sv[0].loads,
+            loads: &st.loads,
             drives: &self.drives,
             wire: self.wire.as_ref(),
             bufnets: &self.bufnets,
@@ -1154,7 +1267,7 @@ impl Timer {
             iters: self.iters,
             names: self.src.names(),
             in_delays: &self.in_delays,
-            seeds: &self.sv[0].seeds,
+            seeds: &st.seeds,
             exc_states: usize::try_from(self.knobs.exc_states).unwrap_or(usize::MAX),
         }
     }
@@ -1190,10 +1303,10 @@ impl Timer {
         let fbs_in_order: Vec<&VFallbacks> = if moved {
             order
                 .iter()
-                .filter_map(|v| self.sv[0].v_fallbacks.get(v))
+                .filter_map(|v| self.sv[self.cur].v_fallbacks.get(v))
                 .collect()
         } else {
-            self.sv[0].v_fallbacks.values().collect()
+            self.sv[self.cur].v_fallbacks.values().collect()
         };
         for fbs in fbs_in_order {
             for &(f, net, resid) in fbs {
@@ -1204,21 +1317,25 @@ impl Timer {
                 }
             }
         }
-        let clamped: u64 = self.sv[0].v_clamped.iter().map(|&c| u64::from(c)).sum();
+        let clamped: u64 = self.sv[self.cur]
+            .v_clamped
+            .iter()
+            .map(|&c| u64::from(c))
+            .sum();
         let mut notes = Vec::new();
-        if self.sv[0].tags.states().len() > 1 {
+        if self.sv[self.cur].tags.states().len() > 1 {
             notes.push(Diagnostic::new(
                 EXC_STATES,
                 format!(
                     "{} exception states (the empty one included) split the {} tags of the \
                      design; `timing.exc_states` allows {}",
-                    self.sv[0].tags.states().len(),
-                    self.sv[0].tags.len(),
+                    self.sv[self.cur].tags.states().len(),
+                    self.sv[self.cur].tags.len(),
                     self.knobs.exc_states
                 ),
             ));
         }
-        let ideal: u64 = self.sv[0]
+        let ideal: u64 = self.sv[self.cur]
             .v_clamped_ideal
             .iter()
             .map(|&c| u64::from(c))
@@ -1228,7 +1345,7 @@ impl Timer {
         notes.extend(log.notes());
         let timed = |i: usize| {
             self.constrained[i]
-                && self.sv[0]
+                && self.sv[self.cur]
                     .untimed
                     .binary_search(&u32::try_from(i).unwrap_or(NONE))
                     .is_err()
@@ -1241,7 +1358,7 @@ impl Timer {
         // With a buffered-net model: the endpoints with a hold check and no setup check. Launches
         // reach them; with the model off they have a hold slack and `TIM0503`.
         let mut hold_only: Vec<String> = Vec::new();
-        let hold_env = self.check_env_of(&self.sv[0].tags, &self.sv[0].vals);
+        let hold_env = self.check_env_of(&self.sv[self.cur].tags, &self.sv[self.cur].vals);
         for i in ends.iter().copied().filter(|&i| timed(i)) {
             let v = self.endpoints[i].vertex;
             if El::ALL.iter().any(|&el| self.slack_of(v, el).is_some()) {
@@ -1332,11 +1449,11 @@ impl Timer {
         let dropped: Vec<usize> = if moved {
             order.iter().map(|&v| v as usize).collect()
         } else {
-            (0..self.sv[0].v_dropped.len()).collect()
+            (0..self.sv[self.cur].v_dropped.len()).collect()
         };
         let ports: Vec<String> = dropped
             .into_iter()
-            .filter(|&v| self.sv[0].v_dropped.get(v).copied().unwrap_or(false))
+            .filter(|&v| self.sv[self.cur].v_dropped.get(v).copied().unwrap_or(false))
             .map(|v| format!("`{}`", names.pin(self.graph.vertex_src[v])))
             .collect();
         if !ports.is_empty() {
@@ -1355,11 +1472,11 @@ impl Timer {
                 ),
             ));
         }
-        if !self.sv[0].clipped.is_empty() {
+        if !self.sv[self.cur].clipped.is_empty() {
             let cut: Vec<String> = self
                 .latches
                 .iter()
-                .filter(|l| self.sv[0].clipped.binary_search(&l.d.0).is_ok())
+                .filter(|l| self.sv[self.cur].clipped.binary_search(&l.d.0).is_ok())
                 .map(|l| {
                     let pin = names.pin(self.graph.vertex_src[l.d.0 as usize]);
                     format!("`{}`", pin.rsplit_once('/').map_or(pin.as_str(), |p| p.0))
@@ -1379,11 +1496,11 @@ impl Timer {
                 ),
             ));
         }
-        if !self.sv[0].unsettled.is_empty() {
+        if !self.sv[self.cur].unsettled.is_empty() {
             let stuck: Vec<String> = self
                 .latches
                 .iter()
-                .filter(|l| self.sv[0].unsettled.binary_search(&l.d.0).is_ok())
+                .filter(|l| self.sv[self.cur].unsettled.binary_search(&l.d.0).is_ok())
                 .map(|l| {
                     let pin = names.pin(self.graph.vertex_src[l.d.0 as usize]);
                     format!("`{}`", pin.rsplit_once('/').map_or(pin.as_str(), |p| p.0))
@@ -1394,9 +1511,9 @@ impl Timer {
                 format!(
                     "latch time borrowing did not settle in {} rounds: the borrow of {} latches \
                      still changed, so the {} endpoints behind them are not timed; first: {}",
-                    self.sv[0].latch_rounds,
+                    self.sv[self.cur].latch_rounds,
                     stuck.len(),
-                    self.sv[0].untimed.len(),
+                    self.sv[self.cur].untimed.len(),
                     stuck
                         .iter()
                         .take(LISTED)
@@ -1455,11 +1572,11 @@ impl Timer {
         notes.extend(crate::prop::clock::value_notes(
             &self.res,
             &self.clk,
-            &self.sv[0].ct,
+            &self.sv[self.cur].ct,
             names,
             &self.graph,
         ));
-        self.sv[0].notes = notes;
+        self.sv[self.cur].notes = notes;
     }
 
     /// Whether a tag at endpoint `i` has captures for `el` that false paths drop
@@ -1469,11 +1586,11 @@ impl Timer {
             return false;
         }
         let ep = &self.endpoints[i];
-        let ce = self.check_env_of(&self.sv[0].tags, &self.sv[0].vals);
+        let ce = self.check_env_of(&self.sv[self.cur].tags, &self.sv[self.cur].vals);
         self.slots(ep.vertex).any(|s| {
-            self.sv[0]
+            self.sv[self.cur]
                 .tags
-                .get(self.sv[0].vals.tag_slots[s])
+                .get(self.sv[self.cur].vals.tag_slots[s])
                 .is_some_and(|t| crate::checks::flop::false_only(&ce, ep, &t, s, el))
         })
     }
@@ -1482,7 +1599,7 @@ impl Timer {
     pub(crate) fn stepper(&self) -> crate::prop::exc::Stepper<'_> {
         crate::prop::exc::Stepper {
             res: &self.res,
-            tags: &self.sv[0].tags,
+            tags: &self.sv[self.cur].tags,
         }
     }
 
@@ -1512,17 +1629,17 @@ impl Timer {
         !slots.is_empty()
             && !captures.is_empty()
             && slots.into_iter().all(|s| {
-                self.sv[0]
+                self.sv[self.cur]
                     .tags
-                    .get(self.sv[0].vals.tag_slots[s])
+                    .get(self.sv[self.cur].vals.tag_slots[s])
                     .is_some_and(|t| captures.iter().all(|&c| self.rel.exclusive(t.clock, c)))
             })
     }
 
-    /// Brings every value up to date: a full update when the state is stale, otherwise the
-    /// propagation that a sync left pending.
+    /// Brings every value of the scenario in place up to date: a full update when its state is
+    /// stale, otherwise the propagation that a sync left pending.
     pub(crate) fn ensure(&mut self) -> Result<(), Diagnostic> {
-        self.update(&Job::new(None))
+        self.update_scenarios(&[self.cur], &Job::new(None))
     }
 
     /// The diagnostics of the last build of the graph and the constraints: by
@@ -1532,14 +1649,17 @@ impl Timer {
         &self.build_notes
     }
 
-    /// The notes of the values, once every value is up to date: `TIM0303`, the wire
+    /// The notes of the values of every scenario, once every value is up to date (with more
+    /// than one scenario each message starts with the name of its scenario, and the notes come
+    /// in scenario order): `TIM0303`, the wire
     /// fallbacks, `TIM0503`, `TIM0504`, `TIM0505`, `TIM0507`, `TIM0508`, `TIM0510` and `TIM0511`.
     ///
     /// # Errors
     /// The errors of [`Timer::update`].
     pub fn notes(&mut self) -> Result<&[Diagnostic], Diagnostic> {
-        self.ensure()?;
-        Ok(&self.sv[0].notes)
+        self.update(&Job::new(None))?;
+        self.notes_merged = self.merged(|st| &st.notes);
+        Ok(&self.notes_merged)
     }
 
     /// The rounds of the time borrowing iteration of latches in the last update, once every
@@ -1550,7 +1670,7 @@ impl Timer {
     /// The errors of [`Timer::update`].
     pub fn latch_rounds(&mut self) -> Result<u32, Diagnostic> {
         self.ensure()?;
-        Ok(self.sv[0].latch_rounds)
+        Ok(self.sv[self.cur].latch_rounds)
     }
 
     /// The endpoints, in vertex order.
@@ -1583,7 +1703,7 @@ impl Timer {
     #[must_use]
     pub fn sinks_load_ff(&self, sinks: &[u32]) -> f64 {
         let l = sinks_load(
-            &self.sv[0].lib,
+            &self.sv[self.cur].lib,
             &self.res,
             &self.info,
             sinks.iter().copied(),
@@ -1625,7 +1745,7 @@ impl Timer {
     /// The errors of [`Timer::update`].
     pub fn tags(&mut self) -> Result<&TagTable, Diagnostic> {
         self.ensure()?;
-        Ok(&self.sv[0].tags)
+        Ok(&self.sv[self.cur].tags)
     }
 
     /// The arrays of values, once every value is up to date.
@@ -1634,7 +1754,7 @@ impl Timer {
     /// The errors of [`Timer::update`].
     pub fn values(&mut self) -> Result<&Values, Diagnostic> {
         self.ensure()?;
-        Ok(&self.sv[0].vals)
+        Ok(&self.sv[self.cur].vals)
     }
 
     /// The vertex of the pin or port with this flat name; the lowest vertex when several have
@@ -1729,7 +1849,7 @@ impl Timer {
     ) -> WireIn<'a> {
         WireIn {
             graph: &self.graph,
-            lib: &self.sv[0].lib,
+            lib: &self.sv[self.cur].lib,
             clk: &self.clk,
             info: &self.info,
             res: &self.res,
@@ -1784,15 +1904,20 @@ impl Timer {
     }
 
     pub(crate) fn slots(&self, v: VertexId) -> Range<usize> {
-        self.sv[0].vals.slots(v.0 as usize)
+        self.slots_in(self.cur, v)
+    }
+
+    /// The tag slots of vertex `v` in scenario `s`.
+    pub(crate) fn slots_in(&self, s: usize, v: VertexId) -> Range<usize> {
+        self.sv[s].vals.slots(v.0 as usize)
     }
 
     pub(crate) fn slack_of(&self, v: VertexId, el: El) -> Option<[f64; 2]> {
         let mut best = [f64::INFINITY; 2];
         for s in self.slots(v) {
             for rf in Rf::ALL {
-                let a = self.sv[0].vals.arrival[Values::time_ix(s, el, rf)];
-                let r = self.sv[0].vals.required[Values::time_ix(s, el, rf)];
+                let a = self.sv[self.cur].vals.arrival[Values::time_ix(s, el, rf)];
+                let r = self.sv[self.cur].vals.required[Values::time_ix(s, el, rf)];
                 if !(a.is_finite() && r.is_finite()) {
                     continue;
                 }
@@ -1844,7 +1969,7 @@ impl Timer {
                         a[el.idx()][rf.idx()] = array[Values::time_ix(s, el, rf)];
                     }
                 }
-                (self.sv[0].vals.tag_slots[s], a)
+                (self.sv[self.cur].vals.tag_slots[s], a)
             })
             .collect()
     }
@@ -1863,7 +1988,7 @@ impl Timer {
             if t.clk.is_ideal(v) {
                 return Ok(t.clock_pin_arrival(v));
             }
-            Ok(t.per_tag(v, &t.sv[0].vals.arrival))
+            Ok(t.per_tag(v, &t.sv[t.cur].vals.arrival))
         })
     }
 
@@ -1881,7 +2006,7 @@ impl Timer {
                         from: Origin::Internal,
                         exc: ExcState::NONE,
                     };
-                    if let Some(id) = self.sv[0].tags.id_of(&tag) {
+                    if let Some(id) = self.sv[self.cur].tags.id_of(&tag) {
                         by_tag.entry(id).or_insert([[f64::NAN; 2]; 2])[el.idx()][pin_edge.idx()] =
                             at;
                     }
@@ -1899,7 +2024,7 @@ impl Timer {
         let s = self.one_scenario(sc)?;
         self.with_scenario(s, |t| {
             t.backward_to(v)?;
-            Ok(t.per_tag(v, &t.sv[0].vals.required))
+            Ok(t.per_tag(v, &t.sv[t.cur].vals.required))
         })
     }
 
@@ -1915,7 +2040,7 @@ impl Timer {
             for el in El::ALL {
                 for rf in Rf::ALL {
                     s[el.idx()][rf.idx()] =
-                        t.sv[0].vals.slew[Values::slew_ix(v.0 as usize, el, rf)];
+                        t.sv[t.cur].vals.slew[Values::slew_ix(v.0 as usize, el, rf)];
                 }
             }
             Ok(s)
@@ -1929,7 +2054,8 @@ impl Timer {
         let mut s = [[f64::NAN; 2]; 2];
         for el in El::ALL {
             for rf in Rf::ALL {
-                s[el.idx()][rf.idx()] = self.sv[0].vals.slew[Values::slew_ix(v.0 as usize, el, rf)];
+                s[el.idx()][rf.idx()] =
+                    self.sv[self.cur].vals.slew[Values::slew_ix(v.0 as usize, el, rf)];
             }
         }
         s

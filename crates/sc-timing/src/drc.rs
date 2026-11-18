@@ -423,8 +423,8 @@ impl Timer {
         let mut out: Vec<ClockId> = self
             .slots(v)
             .filter_map(|s| {
-                let a = self.sv[0].vals.tag_slots[s];
-                self.sv[0].tags.get(a).map(|t| t.clock)
+                let a = self.sv[self.cur].vals.tag_slots[s];
+                self.sv[self.cur].tags.get(a).map(|t| t.clock)
             })
             .collect();
         out.sort_unstable();
@@ -495,7 +495,7 @@ impl Timer {
         let mut best = self.sdc_limit(ix, class, v, rf, &mut clock_data, true);
         let i = self.info[v.0 as usize];
         if let Some(c) = i.cell
-            && let Some(p) = self.sv[0].lib.pins_of(c).get(usize::from(i.pin))
+            && let Some(p) = self.sv[self.cur].lib.pins_of(c).get(usize::from(i.pin))
         {
             let lim = match class {
                 DrcClass::Transition => p.limits.max_transition,
@@ -525,7 +525,7 @@ impl Timer {
                 let Some((cell, to_pin)) = self.driving_cell(v, e) else {
                     continue;
                 };
-                let Some(p) = self.sv[0].lib.pins_of(cell).get(usize::from(to_pin)) else {
+                let Some(p) = self.sv[self.cur].lib.pins_of(cell).get(usize::from(to_pin)) else {
                     continue;
                 };
                 let lim = match class {
@@ -590,7 +590,7 @@ impl Timer {
         for rf in Rf::ALL {
             let c = match self.net_hop(n) {
                 NetHop::Wire(Some(nw)) => nw.pi[rf.idx()].total(),
-                _ => NetHop::Lumped.load(&self.sv[0].loads[n], El::Late, rf),
+                _ => NetHop::Lumped.load(&self.sv[self.cur].loads[n], El::Late, rf),
             };
             worst = worst.max(c);
         }
@@ -607,7 +607,7 @@ impl Timer {
             let i = self.info[s as usize];
             let given = i
                 .cell
-                .and_then(|c| self.sv[0].lib.pins_of(c).get(usize::from(i.pin)))
+                .and_then(|c| self.sv[self.cur].lib.pins_of(c).get(usize::from(i.pin)))
                 .and_then(|p| p.limits.fanout_load);
             if let Some(l) = given {
                 sum += l.value;
@@ -666,8 +666,8 @@ impl Timer {
                 let crate::delay::ArcModel::Lib(k) = g.models[m as usize] else {
                     continue;
                 };
-                let rec = &self.sv[0].lib.arcs[k as usize];
-                let Some(f) = self.sv[0].lib.fit_of(rec) else {
+                let rec = &self.sv[self.cur].lib.arcs[k as usize];
+                let Some(f) = self.sv[self.cur].lib.fit_of(rec) else {
                     continue;
                 };
                 if rec.unit_ps.is_some() || rec.from_cap_ff <= 0.0 {
@@ -701,8 +701,8 @@ impl Timer {
     /// The name of pin `pin` of library cell `cell`.
     #[must_use]
     pub fn lib_pin_name(&self, cell: LibCellId, pin: u16) -> &str {
-        let c = self.sv[0].lib.cell(cell);
-        self.sv[0]
+        let c = self.sv[self.cur].lib.cell(cell);
+        self.sv[self.cur]
             .lib
             .pins
             .get(c.pins.start as usize + usize::from(pin))
@@ -712,7 +712,7 @@ impl Timer {
     /// The name of library cell `cell`.
     #[must_use]
     pub fn lib_cell_name(&self, cell: LibCellId) -> &str {
-        &self.sv[0].lib.cell(cell).name
+        &self.sv[self.cur].lib.cell(cell).name
     }
 
     /// How the design-rule check treats the net `n` of the graph.
@@ -829,7 +829,7 @@ impl Timer {
     /// The limits of pin `pin` of `cell` (an input or an output) under the SDC limits `g`.
     #[must_use]
     pub(crate) fn pin_limits(&self, g: &GenericLimits, cell: LibCellId, pin: u16) -> DriverLimits {
-        let lim = self.sv[0]
+        let lim = self.sv[self.cur]
             .lib
             .pins_of(cell)
             .get(usize::from(pin))
@@ -896,7 +896,8 @@ impl Timer {
         let timed = Rf::ALL
             .iter()
             .map(|&rf| {
-                self.sv[0].vals.slew[crate::graph::Values::slew_ix(v.0 as usize, El::Late, rf)]
+                self.sv[self.cur].vals.slew
+                    [crate::graph::Values::slew_ix(v.0 as usize, El::Late, rf)]
             })
             .filter(|s| !s.is_nan())
             .fold(None, |m: Option<f64>, s| Some(m.map_or(s, |m| m.max(s))));
@@ -921,7 +922,7 @@ impl Timer {
     /// The Liberty transition limit of input pin `from_pin` of `cell`, else of its output pin
     /// `out_pin`.
     fn lib_trans(&self, cell: LibCellId, from_pin: u16, out_pin: u16) -> Option<f64> {
-        let pins = self.sv[0].lib.pins_of(cell);
+        let pins = self.sv[self.cur].lib.pins_of(cell);
         let limit = |p: u16| {
             pins.get(usize::from(p))
                 .and_then(|r| r.limits.max_transition)
@@ -960,7 +961,7 @@ impl Timer {
                 continue;
             };
             seen = true;
-            untimed |= !ideal && slews.differs(&self.sv[0].vals, p as usize, rf);
+            untimed |= !ideal && slews.differs(&self.sv[self.cur].vals, p as usize, rf);
             let rec = DrcRecord {
                 net,
                 vertex: v,
@@ -1006,7 +1007,7 @@ impl Timer {
 
     /// Checks the design rules of the nets `nets`. It reads arrivals and slews only.
     pub(crate) fn design_rules(&self, nets: DrcNets) -> DrcReport {
-        let slews = untimed_slews(&self.env(), &self.sv[0].vals, self.grain);
+        let slews = untimed_slews(&self.env(), &self.sv[self.cur].vals, self.grain);
         let ix = self.drc_index();
         let mut rep = DrcReport {
             untimed_fallbacks: self.new_fallbacks(&slews),
@@ -1085,7 +1086,7 @@ impl Timer {
     /// reason and net, in net order.
     fn new_fallbacks(&self, slews: &Untimed) -> Vec<(Fallback, u32, Option<f64>)> {
         let mut known: BTreeSet<(usize, u32)> = BTreeSet::new();
-        for fbs in self.sv[0].v_fallbacks.values() {
+        for fbs in self.sv[self.cur].v_fallbacks.values() {
             known.extend(fbs.iter().map(|&(f, n, _)| (f as usize, n)));
         }
         if let Some(w) = &self.wire {

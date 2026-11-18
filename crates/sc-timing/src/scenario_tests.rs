@@ -51,6 +51,36 @@ fn scaled(name: &str, k: f64) -> LibSet {
     s
 }
 
+/// [`scaled`] with one more cell, `ZINV`, an inverter that is slower by half (the cell a
+/// resize goes to; its name sorts last, so no other cell moves).
+fn scaled_z(name: &str, k: f64) -> LibSet {
+    let mut s = scaled(name, k);
+    let lib = Arc::make_mut(&mut s.libs[0].library);
+    let mut z = lib
+        .masters
+        .iter()
+        .find(|m| m.name == "INV")
+        .unwrap()
+        .clone();
+    z.name = "ZINV".to_owned();
+    for a in &mut z.arcs {
+        let n = Arc::make_mut(&mut a.tables);
+        for t in [
+            &mut n.cell_rise,
+            &mut n.cell_fall,
+            &mut n.rise_transition,
+            &mut n.fall_transition,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            t.values.iter_mut().for_each(|v| *v *= 1.5);
+        }
+    }
+    lib.masters.push(z);
+    s
+}
+
 /// `din -> ff1 -> inv -> ff2 -> dout` with the first corner `first`.
 fn design(first: LibSet) -> Db {
     design_db_in(
@@ -121,11 +151,11 @@ fn bits(v: &[f64]) -> Vec<u64> {
 fn values(t: &mut Timer, sc: u16) -> Vec<Vec<u64>> {
     t.with_scenario(sc, |t| {
         t.ensure()?;
-        let v = &t.sv[0].vals;
+        let v = &t.sv[t.cur].vals;
         let tag_lo: Vec<u64> = v.tag_lo.iter().map(|&x| u64::from(x)).collect();
         let tag_hi: Vec<u64> = v.tag_hi.iter().map(|&x| u64::from(x)).collect();
         let slots: Vec<u64> = v.tag_slots.iter().map(|x| u64::from(x.0)).collect();
-        let arcs: Vec<u64> = t.sv[0]
+        let arcs: Vec<u64> = t.sv[t.cur]
             .arc_delay
             .iter()
             .flat_map(|a| a.into_iter().flatten().flatten())
@@ -307,15 +337,7 @@ fn sync_updates_every_scenario() {
         rebuilds,
         "the edit is patched, not rebuilt"
     );
-    // The parked scenario is marked: its values are of the graph before the edit.
-    let lane = &t.sv[1];
-    assert!(
-        lane.stale && lane.rebuild,
-        "the lane of scenario 1 is marked"
-    );
     let mut fresh = new_timer(&db, &k()).unwrap();
-    // The last scenario first: reading scenario 0 may renumber the graph, which would mark
-    // the others by itself.
     for s in [1, 0] {
         let got = observe(&mut t, s);
         assert_eq!(got, observe(&mut fresh, s), "scenario {s}");
@@ -599,4 +621,242 @@ fn options_made_from_one_library_are_refused_with_other_corners() {
         assert_eq!(c, CORNER_OPTION.as_str());
         assert!(m.contains("corner"), "{m}");
     }
+}
+
+/// A database of two scenarios in the corners `tt` and `ff`, both with the cell `ZINV`.
+fn two_scenarios() -> Db {
+    let mut db = design(scaled_z("tt", 1.0));
+    add_sdc(&mut db, "default");
+    let mut t = db.begin();
+    t.add_corner("ff", "ff", scaled_z("ff", 0.5)).unwrap();
+    let _ = t.commit("corner");
+    declare(
+        &mut db,
+        vec![def("typ", "tt", true, true), def("fast", "ff", true, true)],
+    );
+    db
+}
+
+/// The arc delays of scenario `s`, as bits, and what a reader sees of it.
+fn seen(t: &mut Timer, s: u16) -> (Vec<u64>, Vec<u64>) {
+    let obs = observe(t, s);
+    t.with_scenario(s, |t| {
+        t.ensure()?;
+        Ok((
+            t.sv[t.cur]
+                .arc_delay
+                .iter()
+                .flat_map(|a| a.into_iter().flatten().flatten())
+                .map(f64::to_bits)
+                .collect(),
+            obs,
+        ))
+    })
+    .unwrap()
+}
+
+/// Resizes the inverter `u_inv` to `ZINV`.
+fn resize_inv(db: &mut Db) {
+    let to = db
+        .snapshot()
+        .design
+        .libs
+        .as_ref()
+        .unwrap()
+        .cell("ZINV")
+        .unwrap();
+    let u = crate::incr::edit::tests::inst(db, "u_inv");
+    let mut x = db.begin();
+    x.set_master(u, sc_db::MasterRef::LibCell(to)).unwrap();
+    let _ = x.commit("resize");
+}
+
+#[test]
+fn a_resize_is_patched_in_every_scenario() {
+    let mut db = two_scenarios();
+    let mut t = new_timer(&db, &k()).unwrap();
+    let before = [seen(&mut t, 0), seen(&mut t, 1)];
+    resize_inv(&mut db);
+    let (rebuilds, renumbers, runs) = (
+        t.incr_stats().rebuilds,
+        t.incr_stats().renumbers,
+        [t.sv[0].runs, t.sv[1].runs],
+    );
+    t.sync_db(&db, &Job::new(None)).unwrap();
+    assert_eq!(t.incr_stats().rebuilds, rebuilds, "patched, not rebuilt");
+    assert_eq!(t.incr_stats().renumbers, renumbers, "no renumbering");
+    // Each scenario got its own frontier: the pins of the instance.
+    for s in 0..2 {
+        assert!(!t.sv[s].pending.fwd.is_empty(), "scenario {s} is marked");
+    }
+    let mut fresh = new_timer(&db, &k()).unwrap();
+    for s in [1, 0] {
+        let got = seen(&mut t, s);
+        assert_eq!(got, seen(&mut fresh, s), "scenario {s}");
+        assert_ne!(got, before[usize::from(s)], "scenario {s} moved");
+    }
+    assert_eq!(
+        [t.sv[0].runs, t.sv[1].runs],
+        runs,
+        "no full run of any scenario"
+    );
+}
+
+#[test]
+fn locations_changed_marks_every_scenario() {
+    let db = two_scenarios();
+    let mut t = new_timer(&db, &k()).unwrap();
+    let before = [seen(&mut t, 0), seen(&mut t, 1)];
+    for s in 0..2 {
+        assert!(t.sv[s].pending.fwd.is_empty());
+    }
+    t.locations_changed_db(&db).unwrap();
+    for s in 0..2 {
+        assert!(!t.sv[s].pending.fwd.is_empty(), "scenario {s} is marked");
+        assert!(t.sv[s].pending.latches && t.sv[s].pending.notes);
+    }
+    let mut fresh = new_timer(&db, &k()).unwrap();
+    for s in [1, 0] {
+        let got = seen(&mut t, s);
+        assert_eq!(got, seen(&mut fresh, s), "scenario {s}");
+        // The lumped model reads no position: the values stay.
+        assert_eq!(got, before[usize::from(s)], "scenario {s}");
+    }
+}
+
+#[test]
+fn a_renumbering_edit_equals_fresh_for_every_scenario() {
+    let mut db = two_scenarios();
+    let kn = TimingKnobs {
+        check_full: true,
+        level_spare: 0.0,
+        overflow_rebuild: 0.0001,
+        ..k()
+    };
+    let mut t = new_timer(&db, &kn).unwrap();
+    let before = [seen(&mut t, 0), seen(&mut t, 1)];
+    // A new inverter `u_z` in front of `u_ff2/D`: new pins, no spare slot, so the sync
+    // renumbers the graph in place.
+    let to = db
+        .snapshot()
+        .design
+        .libs
+        .as_ref()
+        .unwrap()
+        .cell("ZINV")
+        .unwrap();
+    let d = crate::incr::edit::tests::pin(&db, "u_ff2", "D");
+    let n = crate::incr::edit::tests::net(&db, d);
+    let mut x = db.begin();
+    let top = x.design().top.unwrap();
+    let z = x
+        .add_inst("u_z", top, sc_db::MasterRef::LibCell(to))
+        .unwrap();
+    let out = x.add_net("u_z_y", top).unwrap();
+    let a = x.add_pin(z, "A").unwrap();
+    x.connect(a, Some(n)).unwrap();
+    let y = x.add_pin(z, "Y").unwrap();
+    x.connect(y, Some(out)).unwrap();
+    x.connect(d, Some(out)).unwrap();
+    x.place(
+        z,
+        sc_core::geom::Point { x: 15_000, y: 0 },
+        sc_core::geom::Orient::N,
+        sc_db::PlaceStatus::Placed,
+    )
+    .unwrap();
+    let _ = x.commit("buffer");
+    let (rebuilds, runs) = (t.incr_stats().rebuilds, [t.sv[0].runs, t.sv[1].runs]);
+    t.sync_db(&db, &Job::new(None)).unwrap();
+    let s = t.incr_stats();
+    assert_eq!((s.rebuilds, s.renumbers), (rebuilds, 1), "{s:?}");
+    // Read scenario 1 first: a read of scenario 0 must not be what brings it up to date.
+    let mut fresh = new_timer(&db, &k()).unwrap();
+    for s in [1, 0] {
+        let got = seen(&mut t, s);
+        let want = seen(&mut fresh, s);
+        // The slot and arc layout of an update differs from a fresh build: what a reader sees
+        // is compared, and `timing.check_full` compared the arrays of every scenario.
+        assert_eq!(got.1, want.1, "scenario {s}");
+        assert_ne!(got.1, before[usize::from(s)].1, "scenario {s} moved");
+    }
+    assert_eq!(
+        [t.sv[0].runs, t.sv[1].runs],
+        runs,
+        "no full run of any scenario"
+    );
+}
+
+#[test]
+fn the_notes_of_every_scenario_reach_the_timer() {
+    let mut db = design(scaled("tt", 1.0));
+    // No I/O delays: the output has no capture clock, a note for each scenario.
+    let (cmds, _) = sc_io::sdc::read(HEAD.as_bytes(), "t.sdc").unwrap();
+    let mut x = db.begin();
+    x.add_constraints("t.sdc", "default", cmds).unwrap();
+    let _ = x.commit("sdc");
+    add_corner(&mut db, "ff", 0.5);
+    declare(
+        &mut db,
+        vec![def("typ", "tt", true, true), def("fast", "ff", true, true)],
+    );
+    let mut t = new_timer(&db, &k()).unwrap();
+    let all: Vec<(String, String)> = t
+        .notes()
+        .unwrap()
+        .iter()
+        .map(|d| (d.code().as_str().to_owned(), d.message.clone()))
+        .collect();
+    assert!(!t.sv[0].notes.is_empty(), "scenario 0 has notes");
+    assert!(!t.sv[1].notes.is_empty(), "scenario 1 has notes");
+    let (n0, n1) = (t.sv[0].notes.len(), t.sv[1].notes.len());
+    assert_eq!(all.len(), n0 + n1, "{all:?}");
+    // In scenario order, each message names its scenario.
+    assert!(
+        all[..n0].iter().all(|n| n.1.starts_with("scenario typ: ")),
+        "{all:?}"
+    );
+    assert!(
+        all[n0..].iter().all(|n| n.1.starts_with("scenario fast: ")),
+        "{all:?}"
+    );
+    assert_eq!(all[n0].0, t.sv[1].notes[0].code().as_str());
+    assert_eq!(
+        all[n0].1,
+        format!("scenario fast: {}", t.sv[1].notes[0].message)
+    );
+}
+
+#[test]
+fn a_full_run_counts_for_each_scenario_it_ran() {
+    let db = two_scenarios();
+    let mut t = new_timer(&db, &k()).unwrap();
+    t.update(&Job::new(None)).unwrap();
+    assert_eq!((t.sv[0].runs, t.sv[1].runs, t.full_runs), (1, 1, 1));
+    // One scenario alone goes stale: only it runs again.
+    t.sv[1].stale = true;
+    t.update(&Job::new(None)).unwrap();
+    assert_eq!((t.sv[0].runs, t.sv[1].runs, t.full_runs), (1, 2, 2));
+}
+
+#[test]
+fn incremental_updates_are_identical_at_1_and_8_threads() {
+    let run = |threads| {
+        sc_kernel::run_at(threads, || {
+            let mut db = two_scenarios();
+            let kn = TimingKnobs { grain: 1, ..k() };
+            let mut t = new_timer(&db, &kn).unwrap();
+            let mut out = vec![seen(&mut t, 0), seen(&mut t, 1)];
+            resize_inv(&mut db);
+            t.sync_db(&db, &Job::new(None)).unwrap();
+            out.push(seen(&mut t, 1));
+            out.push(seen(&mut t, 0));
+            t.locations_changed_db(&db).unwrap();
+            out.push(seen(&mut t, 1));
+            out.push(seen(&mut t, 0));
+            out
+        })
+        .unwrap()
+    };
+    assert_eq!(run(1), run(8));
 }

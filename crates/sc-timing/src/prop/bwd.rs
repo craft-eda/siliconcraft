@@ -76,6 +76,34 @@ pub fn endpoint_requirements(
     init
 }
 
+/// One scenario of [`backward_many`].
+pub struct BwdJob<'a> {
+    step: Stepper<'a>,
+    init: &'a [Vec<(usize, super::Arr)>],
+    vals: &'a mut Values,
+    arc_delay: &'a ArcDelays,
+    owner: Vec<u32>,
+}
+
+impl<'a> BwdJob<'a> {
+    /// The backward pass of one scenario: its exception stepper, its endpoint requirements, its
+    /// arrays (`vals.required` sized for the slots and NaN) and its arc delays.
+    pub fn new(
+        step: Stepper<'a>,
+        init: &'a [Vec<(usize, super::Arr)>],
+        vals: &'a mut Values,
+        arc_delay: &'a ArcDelays,
+    ) -> Self {
+        BwdJob {
+            step,
+            init,
+            vals,
+            arc_delay,
+            owner: Vec::new(),
+        }
+    }
+}
+
 /// Runs the backward pass from the endpoint requirements `init`.
 ///
 /// `vals.required` must be sized for the slots and hold NaN. One charge of `job` per level.
@@ -91,60 +119,95 @@ pub fn backward(
     grain: usize,
     job: &Job,
 ) -> Result<(), Diagnostic> {
-    for row in init {
-        for (slot, arr) in row {
-            for el in El::ALL {
-                for rf in Rf::ALL {
-                    merge_req(
-                        el,
-                        &mut vals.required[Values::time_ix(*slot, el, rf)],
-                        arr[el.idx()][rf.idx()],
-                    );
+    backward_many(
+        graph,
+        &mut [BwdJob::new(step, init, vals, arc_delay)],
+        grain,
+        job,
+    )
+}
+
+/// The backward pass of several scenarios in one pass over the levels: per level, the
+/// scenarios run in parallel, and inside each the slots of the level run in parallel. Each
+/// scenario gives what [`backward`] gives on it alone, at any thread count: a scenario writes
+/// only its own `required` array. Scratch: one owner array per scenario (4 bytes per slot).
+///
+/// # Errors
+/// `KRN0002` or `KRN0003` from the job.
+pub fn backward_many(
+    graph: &Graph,
+    jobs: &mut [BwdJob<'_>],
+    grain: usize,
+    job: &Job,
+) -> Result<(), Diagnostic> {
+    for j in jobs.iter_mut() {
+        for row in j.init {
+            for (slot, arr) in row {
+                for el in El::ALL {
+                    for rf in Rf::ALL {
+                        merge_req(
+                            el,
+                            &mut j.vals.required[Values::time_ix(*slot, el, rf)],
+                            arr[el.idx()][rf.idx()],
+                        );
+                    }
                 }
             }
         }
+        j.owner = slot_vertex(j.vals, graph.vertices());
     }
-    let owner = slot_vertex(vals, graph.vertices());
     for l in (0..graph.levels()).rev() {
         let verts = graph.level_verts(l);
-        job.charge(verts.len() as u64)?;
+        job.charge((verts.len() * jobs.len()) as u64)?;
         // The forward pass laid out the slots of a level in the order it ran them, after
         // those of the levels below.
         let (Some(&first), Some(&last)) = (verts.first(), verts.last()) else {
             continue;
         };
-        let lo = vals.tag_lo[first as usize] as usize;
-        let hi = vals.tag_hi[last as usize] as usize;
-        if lo == hi {
-            continue;
-        }
-        let (head, tail) = vals.required.split_at_mut(hi * 4);
-        let level = &mut head[lo * 4..];
-        let ix = SlotIndex {
-            lo: &vals.tag_lo,
-            hi: &vals.tag_hi,
-            tags: &vals.tag_slots,
-        };
-        let slot_tags = ix.tags;
-        let tail: &[f64] = tail;
-        for_chunks_mut(level, grain.saturating_mul(4), |start, chunk| {
-            for (k, cell) in chunk.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                let slot = lo + start / 4 + k;
-                let u = owner[slot] as usize;
-                fanout_required(
-                    graph,
-                    step,
-                    ix,
-                    arc_delay,
-                    u,
-                    slot_tags[slot],
-                    |i| tail[i - hi * 4],
-                    cell,
-                );
+        for_chunks_mut(jobs, 1, |_, chunk| {
+            for j in chunk {
+                level_required(graph, j, first as usize, last as usize, grain);
             }
         });
     }
     Ok(())
+}
+
+/// The required times of the slots of the level whose first and last vertices are `first` and
+/// `last`, for one scenario.
+fn level_required(graph: &Graph, j: &mut BwdJob<'_>, first: usize, last: usize, grain: usize) {
+    let vals = &mut *j.vals;
+    let lo = vals.tag_lo[first] as usize;
+    let hi = vals.tag_hi[last] as usize;
+    if lo == hi {
+        return;
+    }
+    let (head, tail) = vals.required.split_at_mut(hi * 4);
+    let level = &mut head[lo * 4..];
+    let ix = SlotIndex {
+        lo: &vals.tag_lo,
+        hi: &vals.tag_hi,
+        tags: &vals.tag_slots,
+    };
+    let slot_tags = ix.tags;
+    let tail: &[f64] = tail;
+    let (step, arc_delay, owner) = (j.step, j.arc_delay, &j.owner);
+    for_chunks_mut(level, grain.saturating_mul(4), |start, chunk| {
+        for (k, cell) in chunk.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let slot = lo + start / 4 + k;
+            let u = owner[slot] as usize;
+            fanout_required(
+                graph,
+                step,
+                ix,
+                arc_delay,
+                u,
+                slot_tags[slot],
+                |i| tail[i - hi * 4],
+                cell,
+            );
+        }
+    });
 }
 
 /// Merges into `cell` (`[el * 2 + rf]`) the required times that the fan-out of vertex `u` gives

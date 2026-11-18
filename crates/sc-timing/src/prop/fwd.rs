@@ -883,11 +883,22 @@ fn id_row_of(tags: &TagTable, row_tags: &[(Tag, Arr)]) -> Option<Vec<(TagId, Arr
     Some(row)
 }
 
-/// The vertices of a level computed at once by [`forward`]. Their whole records ([`VOut`]:
-/// arc delays, fallbacks) live for one piece; only the arrivals by tag and the pending states
-/// of each vertex wait for the barrier of the level. A constant, so the work split never
-/// depends on the thread count.
+/// The vertices of a level computed at once by [`forward`], summed over the scenarios of
+/// [`forward_many`]: a piece has `LEVEL_PIECE / scenarios` vertices, so the records of a
+/// piece (their whole [`VOut`]: arc delays, fallbacks) stay as many as for one scenario. Only
+/// the arrivals by tag and the pending states of each vertex wait for the barrier of the level.
+/// A constant, so the work split never depends on the thread count.
 const LEVEL_PIECE: usize = 1 << 16;
+
+/// One scenario of [`forward_many`]: what it reads and the arrays it writes.
+pub struct FwdJob<'a, 'e> {
+    /// What the pass reads in this scenario (its library, loads, clock values and seeds).
+    pub env: Env<'e>,
+    /// The value arrays, rebuilt by the pass.
+    pub vals: &'a mut Values,
+    /// The tag table, filled by the pass.
+    pub tags: &'a mut TagTable,
+}
 
 /// Runs the forward pass over all levels.
 ///
@@ -916,9 +927,51 @@ pub(crate) fn forward_in_pieces(
     piece: usize,
     job: &Job,
 ) -> Result<FwdOut, Diagnostic> {
-    let g = env.graph;
-    let nv = g.vertices();
-    // The vertex arrays keep their allocation: a round of the latch iteration reruns the pass.
+    let mut jobs = [FwdJob {
+        env: *env,
+        vals,
+        tags,
+    }];
+    let mut out = forward_many_in_pieces(&mut jobs, grain, piece, job)?;
+    out.pop()
+        .ok_or_else(|| Diagnostic::new(INVARIANT, "the forward pass gave no result"))
+}
+
+/// The forward pass of several scenarios in one pass over the levels: a level task computes
+/// a vertex for every scenario, then each scenario places its results and runs the barrier of
+/// the level (the scenarios in parallel, each in vertex order). The result of each scenario is
+/// the result of [`forward`] on it alone, bit for bit, at any thread count. The results come in
+/// the order of `jobs`, and so do the errors.
+///
+/// Memory: a piece holds `LEVEL_PIECE` vertex records in all (`LEVEL_PIECE / scenarios`
+/// vertices of each scenario), so the peak scratch is that of one scenario, times the threads
+/// for the records of the level tasks, plus the flat per-level buffers of each scenario.
+///
+/// # Errors
+/// As [`forward`].
+pub fn forward_many(
+    jobs: &mut [FwdJob<'_, '_>],
+    grain: usize,
+    job: &Job,
+) -> Result<Vec<FwdOut>, Diagnostic> {
+    let piece = LEVEL_PIECE / jobs.len().max(1);
+    forward_many_in_pieces(jobs, grain, piece, job)
+}
+
+/// The place a scenario keeps for one level: its results of the pieces and the first error.
+struct Slot<'a> {
+    vals: &'a mut Values,
+    tags: &'a mut TagTable,
+    res: &'a mut FwdOut,
+    level: LevelOut,
+    col: Vec<VOut>,
+    err: Option<Diagnostic>,
+}
+
+/// Clears the arrays of one scenario for a run of the pass and gives its empty result. The
+/// vertex arrays keep their allocation: a round of the latch iteration reruns the pass.
+fn start_job(j: &mut FwdJob<'_, '_>, g: &crate::graph::Graph, nv: usize) -> FwdOut {
+    let vals = &mut *j.vals;
     for a in [&mut vals.tag_lo, &mut vals.tag_hi] {
         a.clear();
         a.resize(nv, 0);
@@ -928,16 +981,8 @@ pub(crate) fn forward_in_pieces(
     vals.tag_slots.clear();
     vals.arrival.clear();
     vals.required = Vec::new();
-    let mut res = FwdOut {
-        arc_delay: ArcDelays::new(g.arcs.len()),
-        clamped: vec![0; nv],
-        clamped_ideal: vec![0; nv],
-        overload: vec![0; nv],
-        dropped: vec![false; nv],
-        fallbacks: BTreeMap::new(),
-    };
     // The tags of all clocks, so that every pin of the clock network can report its arrival.
-    let clock_tags: Vec<Tag> = (0..env.res.clocks.len())
+    let clock_tags: Vec<Tag> = (0..j.env.res.clocks.len())
         .flat_map(|c| {
             Rf::ALL.map(|edge| Tag {
                 clock: crate::types::ClockId(u32::try_from(c).unwrap_or(u32::MAX)),
@@ -947,56 +992,162 @@ pub(crate) fn forward_in_pieces(
             })
         })
         .collect();
-    tags.intern_level(clock_tags);
+    j.tags.intern_level(clock_tags);
+    FwdOut {
+        arc_delay: ArcDelays::new(g.arcs.len()),
+        clamped: vec![0; nv],
+        clamped_ideal: vec![0; nv],
+        overload: vec![0; nv],
+        dropped: vec![false; nv],
+        fallbacks: BTreeMap::new(),
+    }
+}
+
+fn forward_many_in_pieces(
+    jobs: &mut [FwdJob<'_, '_>],
+    grain: usize,
+    piece: usize,
+    job: &Job,
+) -> Result<Vec<FwdOut>, Diagnostic> {
+    let Some(first) = jobs.first() else {
+        return Ok(Vec::new());
+    };
+    let g = first.env.graph;
+    let exc_states = first.env.exc_states;
+    let nv = g.vertices();
+    let n = jobs.len();
+    let mut results: Vec<FwdOut> = Vec::with_capacity(n);
+    for j in jobs.iter_mut() {
+        results.push(start_job(j, g, nv));
+    }
     for l in 0..g.levels() {
         let verts = g.level_verts(l);
-        job.charge(verts.len() as u64)?;
+        job.charge((verts.len() * n) as u64)?;
         // The results of a level are made in pieces of `piece` vertices: what does not
         // depend on the tag IDs (slews, arc delays, counts, the arrivals of the slots in the
         // order the level runs) is stored at once, and only the tags of the slots wait for the
         // barrier, in one flat buffer for the level. A vertex reads lower levels only, so the
         // values do not depend on the piece size.
-        let mut level = LevelOut {
-            counts: Vec::with_capacity(verts.len()),
-            ..LevelOut::default()
-        };
+        let (envs, mut slots): (Vec<&Env<'_>>, Vec<Slot<'_>>) = jobs
+            .iter_mut()
+            .zip(results.iter_mut())
+            .map(|(j, res)| {
+                let FwdJob { env, vals, tags } = j;
+                (
+                    &*env,
+                    Slot {
+                        vals,
+                        tags,
+                        res,
+                        level: LevelOut {
+                            counts: Vec::with_capacity(verts.len()),
+                            ..LevelOut::default()
+                        },
+                        col: Vec::new(),
+                        err: None,
+                    },
+                )
+            })
+            .unzip();
         for part in verts.chunks(piece.max(1)) {
-            let outs = eval(env, vals, tags, part, grain);
-            let new: usize = outs.iter().map(|o| o.tags.len()).sum();
-            level.tags.reserve_exact(new);
-            vals.arrival.reserve_exact(new * 4);
-            for (k, mut o) in outs.into_iter().enumerate() {
-                let v = part[k] as usize;
-                for el in El::ALL {
-                    for rf in Rf::ALL {
-                        vals.slew[Values::slew_ix(v, el, rf)] = o.slew[el.idx()][rf.idx()];
+            let outs = {
+                let reads: Vec<(&Values, &TagTable)> =
+                    slots.iter().map(|s| (&*s.vals, &*s.tags)).collect();
+                eval_many(&envs, &reads, part, grain)
+            };
+            // Each scenario takes its column of the results.
+            if n == 1 {
+                slots[0].col = outs;
+            } else {
+                for s in &mut slots {
+                    s.col = Vec::with_capacity(part.len());
+                }
+                for (i, o) in outs.into_iter().enumerate() {
+                    slots[i % n].col.push(o);
+                }
+            }
+            for_chunks_mut(&mut slots, 1, |_, chunk| {
+                for s in chunk {
+                    if s.err.is_none() {
+                        s.err = place_piece(s, part).err();
                     }
                 }
-                for &(a, d) in &o.arcs {
-                    res.arc_delay.set(a as usize, d);
+            });
+        }
+        for_chunks_mut(&mut slots, 1, |_, chunk| {
+            for s in chunk {
+                if s.err.is_none() {
+                    s.err = barrier(s.vals, s.tags, &verts, &mut s.level, exc_states).err();
                 }
-                res.clamped[v] = o.clamped;
-                res.clamped_ideal[v] = o.clamped_ideal;
-                res.overload[v] = o.overload;
-                res.dropped[v] = o.dropped_input;
-                if !o.fallbacks.is_empty() {
-                    res.fallbacks.insert(
-                        u32::try_from(v).unwrap_or(u32::MAX),
-                        std::mem::take(&mut o.fallbacks),
-                    );
-                }
-                for (_, arr) in &o.tags {
-                    for e in arr {
-                        vals.arrival.extend_from_slice(e);
-                    }
-                }
-                exc::append(&mut level, &o.tags, std::mem::take(&mut o.states))?;
+            }
+        });
+        // The first error in the order of the scenarios.
+        if let Some(e) = slots.iter_mut().find_map(|s| s.err.take()) {
+            return Err(e);
+        }
+    }
+    for (j, _) in jobs.iter_mut().zip(&results) {
+        j.vals.required = vec![f64::NAN; j.vals.arrival.len()];
+    }
+    Ok(results)
+}
+
+/// Computes the vertices `verts` (all of one level) for every scenario in parallel, each vertex
+/// into its own [`VOut`] per scenario, reading only lower levels. The result is in the order of
+/// `verts`, the scenarios of a vertex together: the record of scenario `s` of vertex `k` is at
+/// `k * scenarios + s`.
+fn eval_many(
+    envs: &[&Env<'_>],
+    reads: &[(&Values, &TagTable)],
+    verts: &[u32],
+    grain: usize,
+) -> Vec<VOut> {
+    let n = envs.len();
+    let mut outs: Vec<VOut> = vec![VOut::new(); verts.len() * n];
+    for_chunks_mut(&mut outs, grain.saturating_mul(n).max(1), |start, chunk| {
+        for (k, o) in chunk.iter_mut().enumerate() {
+            let (v, s) = ((start + k) / n, (start + k) % n);
+            *o = compute_vertex(envs[s], reads[s].0, reads[s].1, verts[v]);
+        }
+    });
+    outs
+}
+
+/// Places the results of the piece `part` of a level in the arrays of one scenario, in vertex
+/// order.
+fn place_piece(s: &mut Slot<'_>, part: &[u32]) -> Result<(), Diagnostic> {
+    let outs = std::mem::take(&mut s.col);
+    let new: usize = outs.iter().map(|o| o.tags.len()).sum();
+    s.level.tags.reserve_exact(new);
+    s.vals.arrival.reserve_exact(new * 4);
+    for (k, mut o) in outs.into_iter().enumerate() {
+        let v = part[k] as usize;
+        for el in El::ALL {
+            for rf in Rf::ALL {
+                s.vals.slew[Values::slew_ix(v, el, rf)] = o.slew[el.idx()][rf.idx()];
             }
         }
-        barrier(vals, tags, &verts, &mut level, env.exc_states)?;
+        for &(a, d) in &o.arcs {
+            s.res.arc_delay.set(a as usize, d);
+        }
+        s.res.clamped[v] = o.clamped;
+        s.res.clamped_ideal[v] = o.clamped_ideal;
+        s.res.overload[v] = o.overload;
+        s.res.dropped[v] = o.dropped_input;
+        if !o.fallbacks.is_empty() {
+            s.res.fallbacks.insert(
+                u32::try_from(v).unwrap_or(u32::MAX),
+                std::mem::take(&mut o.fallbacks),
+            );
+        }
+        for (_, arr) in &o.tags {
+            for e in arr {
+                s.vals.arrival.extend_from_slice(e);
+            }
+        }
+        exc::append(&mut s.level, &o.tags, std::mem::take(&mut o.states))?;
     }
-    vals.required = vec![f64::NAN; vals.arrival.len()];
-    Ok(res)
+    Ok(())
 }
 
 /// The barrier of a level of the forward pass: interns the new exception states, then the new

@@ -474,16 +474,18 @@ impl Timer {
         g.nets.tie = from.iter().map(|&i| pickb(&g.nets.tie, i)).collect();
         g.nets.val = from.iter().map(|&i| pickb(&g.nets.val, i)).collect();
         g.nets.sinks = g.nets.sinks.permuted(&from);
-        self.sv[0].loads = from
-            .iter()
-            .map(|&i| {
-                if i == NONE {
-                    NetLoad::default()
-                } else {
-                    self.sv[0].loads[i as usize]
-                }
-            })
-            .collect();
+        for st in &mut self.sv {
+            st.loads = from
+                .iter()
+                .map(|&i| {
+                    if i == NONE {
+                        NetLoad::default()
+                    } else {
+                        st.loads[i as usize]
+                    }
+                })
+                .collect();
+        }
         self.bufnets.renumber(&from);
         if let Some(w) = &mut self.wire {
             w.nets = from
@@ -523,18 +525,19 @@ impl Timer {
         }
         // A fallback names its net; one of a dissolved net is found again when its
         // vertex, on a created net, is computed again.
-        let st = &mut self.sv[0];
-        for list in st
-            .v_fallbacks
-            .values_mut()
-            .chain(st.ct.found.values_mut().map(|f| &mut f.fallbacks))
-            .chain(st.ct.counted_by_data.values_mut().map(|f| &mut f.fallbacks))
-        {
-            for x in list {
-                if let Some(&j) = map.get(x.1 as usize)
-                    && j != NONE
-                {
-                    x.1 = j;
+        for st in &mut self.sv {
+            for list in st
+                .v_fallbacks
+                .values_mut()
+                .chain(st.ct.found.values_mut().map(|f| &mut f.fallbacks))
+                .chain(st.ct.counted_by_data.values_mut().map(|f| &mut f.fallbacks))
+            {
+                for x in list {
+                    if let Some(&j) = map.get(x.1 as usize)
+                        && j != NONE
+                    {
+                        x.1 = j;
+                    }
                 }
             }
         }
@@ -596,11 +599,13 @@ impl Timer {
         }
         // A fallback of a vertex that names a dissolved net goes; the vertex, on a created net,
         // finds it again when it is computed.
-        for v in &pool {
-            if let Some(list) = self.sv[0].v_fallbacks.get_mut(v) {
-                list.retain(|x| edit.dissolved.binary_search(&x.1).is_err());
-                if list.is_empty() {
-                    self.sv[0].v_fallbacks.remove(v);
+        for st in &mut self.sv {
+            for v in &pool {
+                if let Some(list) = st.v_fallbacks.get_mut(v) {
+                    list.retain(|x| edit.dissolved.binary_search(&x.1).is_err());
+                    if list.is_empty() {
+                        st.v_fallbacks.remove(v);
+                    }
                 }
             }
         }
@@ -658,7 +663,9 @@ impl Timer {
             g.nets.driver.resize(count, NONE);
             g.nets.tie.resize(count, false);
             g.nets.val.resize(count, false);
-            self.sv[0].loads.resize(count, NetLoad::default());
+            for st in &mut self.sv {
+                st.loads.resize(count, NetLoad::default());
+            }
             if self.buffered.is_some() {
                 self.bufnets.resize(count);
             }
@@ -682,7 +689,9 @@ impl Timer {
             g.nets.tie[ji] = false;
             g.nets.val[ji] = false;
             g.nets.sinks.set(ji, Vec::new());
-            self.sv[0].loads[ji] = NetLoad::default();
+            for st in &mut self.sv {
+                st.loads[ji] = NetLoad::default();
+            }
             self.bufnets.clear_net(ji);
             if let Some(w) = &mut self.wire {
                 w.nets[ji] = None;
@@ -923,9 +932,8 @@ impl Timer {
                 starts.insert(self.graph.arcs.from[a.0 as usize]);
                 self.graph.drop_arc(a);
             }
-            if !self.sv[0].stale {
-                let l = self.graph.vlevel[v as usize];
-                let st = &mut self.sv[0];
+            let l = self.graph.vlevel[v as usize];
+            for st in self.sv.iter_mut().filter(|st| !st.stale) {
                 for slot in st.vals.slots(v as usize) {
                     st.tag_levels.sub(st.vals.tag_slots[slot].0 as usize, l);
                 }
@@ -996,7 +1004,7 @@ impl Timer {
         let room: usize = cell_pins
             .keys()
             .filter_map(|&c| crate::source::ObjectIndex::lib_cell(nl, c))
-            .map(|cell| self.sv[0].lib.cells[cell.raw() as usize].arcs.len())
+            .map(|cell| self.sv[self.cur].lib.cells[cell.raw() as usize].arcs.len())
             .sum();
         self.graph.reserve_arcs(room, room);
         for (c, pins) in &cell_pins {
@@ -1004,9 +1012,11 @@ impl Timer {
                 continue;
             };
             let find = |k: u16| pins.iter().find(|p| p.0 == k).map(|p| p.1);
-            let range = self.sv[0].lib.cells[cell.raw() as usize].arcs.clone();
+            let range = self.sv[self.cur].lib.cells[cell.raw() as usize]
+                .arcs
+                .clone();
             for a in range {
-                let ar = &self.sv[0].lib.arcs[a as usize];
+                let ar = &self.sv[self.cur].lib.arcs[a as usize];
                 let (Some(f), Some(t)) = (find(ar.from_pin), find(ar.to_pin)) else {
                     continue;
                 };
@@ -1126,16 +1136,16 @@ impl Timer {
         };
         // A vertex that holds tags and changed its level moves its counts. New vertices have
         // no slots yet and lie past the arrays.
-        if !self.sv[0].stale {
+        for st in self.sv.iter_mut().filter(|st| !st.stale) {
             for (&v, &old) in &moved_from {
-                if (v as usize) >= self.sv[0].vals.tag_lo.len() {
+                if (v as usize) >= st.vals.tag_lo.len() {
                     continue;
                 }
                 let new = self.graph.vlevel[v as usize];
-                for slot in self.sv[0].vals.slots(v as usize) {
-                    let t = self.sv[0].vals.tag_slots[slot].0 as usize;
-                    self.sv[0].tag_levels.sub(t, old);
-                    self.sv[0].tag_levels.add(t, new);
+                for slot in st.vals.slots(v as usize) {
+                    let t = st.vals.tag_slots[slot].0 as usize;
+                    st.tag_levels.sub(t, old);
+                    st.tag_levels.add(t, new);
                 }
             }
         }
@@ -1199,14 +1209,16 @@ impl Timer {
         // The arrays of the timer, sized for the graph; new and gone vertices have no values.
         let nv = self.graph.vertices();
         grow(&mut self.ep_of, nv, NONE);
-        grow(&mut self.sv[0].v_clamped, nv, 0);
-        grow(&mut self.sv[0].v_clamped_ideal, nv, 0);
-        grow(&mut self.sv[0].v_overload, nv, 0);
-        grow(&mut self.sv[0].v_dropped, nv, false);
-        grow(&mut self.sv[0].vals.tag_lo, nv, 0);
-        grow(&mut self.sv[0].vals.tag_hi, nv, 0);
-        grow(&mut self.sv[0].vals.slew, nv * 4, f64::NAN);
-        self.sv[0].arc_delay.resize(self.graph.arcs.len());
+        for st in &mut self.sv {
+            grow(&mut st.v_clamped, nv, 0);
+            grow(&mut st.v_clamped_ideal, nv, 0);
+            grow(&mut st.v_overload, nv, 0);
+            grow(&mut st.v_dropped, nv, false);
+            grow(&mut st.vals.tag_lo, nv, 0);
+            grow(&mut st.vals.tag_hi, nv, 0);
+            grow(&mut st.vals.slew, nv * 4, f64::NAN);
+            st.arc_delay.resize(self.graph.arcs.len());
+        }
         self.clk_reach.ensure(nv);
         self.tied.ensure(nv);
         let fresh_set: BTreeSet<u32> = fresh.iter().copied().collect();
@@ -1215,18 +1227,22 @@ impl Timer {
             if vi >= nv || (self.graph.is_live(v) && !fresh_set.contains(&v)) {
                 continue;
             }
-            self.sv[0].vals.tag_lo[vi] = 0;
-            self.sv[0].vals.tag_hi[vi] = 0;
-            self.sv[0].vals.slew[vi * 4..vi * 4 + 4].fill(f64::NAN);
-            self.sv[0].v_clamped[vi] = 0;
-            self.sv[0].v_clamped_ideal[vi] = 0;
-            self.sv[0].v_overload[vi] = 0;
-            self.sv[0].v_dropped[vi] = false;
-            self.sv[0].v_fallbacks.remove(&v);
+            for st in &mut self.sv {
+                st.vals.tag_lo[vi] = 0;
+                st.vals.tag_hi[vi] = 0;
+                st.vals.slew[vi * 4..vi * 4 + 4].fill(f64::NAN);
+                st.v_clamped[vi] = 0;
+                st.v_clamped_ideal[vi] = 0;
+                st.v_overload[vi] = 0;
+                st.v_dropped[vi] = false;
+                st.v_fallbacks.remove(&v);
+            }
         }
         // An arc of a net that became a constant has no delay, as in a fresh build.
         for a in reset {
-            self.sv[0].arc_delay.set(a.0 as usize, NAN_DELAY);
+            for st in &mut self.sv {
+                st.arc_delay.set(a.0 as usize, NAN_DELAY);
+            }
         }
 
         // What must stay as it was: the local rules of `kept`, charged as they go.
@@ -1247,23 +1263,26 @@ impl Timer {
         }
 
         // The frontier: its levels may have changed.
-        let fwd: Vec<u32> = self.sv[0].pending.fwd.iter().map(|x| x.1).collect();
-        let bwd: Vec<u32> = self.sv[0].pending.bwd.iter().map(|x| x.1).collect();
-        self.sv[0].pending.fwd.clear();
-        self.sv[0].pending.bwd.clear();
-        for v in fwd {
-            self.mark_fwd(v);
-        }
-        for v in bwd {
-            self.mark_bwd(v);
-        }
-        if !self.sv[0].stale {
-            for &u in &starts {
-                self.mark_bwd(u);
+        for s in 0..self.sv.len() {
+            let fwd: Vec<u32> = self.sv[s].pending.fwd.iter().map(|x| x.1).collect();
+            let bwd: Vec<u32> = self.sv[s].pending.bwd.iter().map(|x| x.1).collect();
+            self.sv[s].pending.fwd.clear();
+            self.sv[s].pending.bwd.clear();
+            for v in fwd {
+                self.mark_fwd_at(s, v);
             }
-            self.sv[0].pending.tag_check = true;
-            self.sv[0].pending.notes = true;
-            self.sv[0].pending.latches = true;
+            for v in bwd {
+                self.mark_bwd_at(s, v);
+            }
+            if !self.sv[s].stale {
+                for &u in &starts {
+                    self.mark_bwd_at(s, u);
+                }
+                let st = &mut self.sv[s];
+                st.pending.tag_check = true;
+                st.pending.notes = true;
+                st.pending.latches = true;
+            }
         }
         self.stats.topology += 1;
         if !topo.boundary.is_empty() {
@@ -1284,7 +1303,8 @@ impl Timer {
     /// Whether vertex `v` is a tie output of a library cell.
     fn is_tie_output(&self, v: u32) -> bool {
         let i = &self.info[v as usize];
-        i.cell.is_some_and(|c| self.sv[0].lib.pin_tie(c, i.pin))
+        i.cell
+            .is_some_and(|c| self.sv[self.cur].lib.pin_tie(c, i.pin))
     }
 
     /// Whether the resolved constraints may differ after the edit `delta`, which touched the

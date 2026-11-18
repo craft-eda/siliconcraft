@@ -115,10 +115,9 @@ impl Timer {
     pub(crate) fn renumber_in_place(&mut self, job: &Job) -> Result<(), Diagnostic> {
         let slots = self.graph.vertices();
         let eps = self.endpoints.len();
-        for (what, len) in [
-            ("constrained", self.constrained.len()),
-            ("init", self.sv[0].init.len()),
-        ] {
+        let tables = std::iter::once(("constrained", self.constrained.len()))
+            .chain(self.sv.iter().map(|st| ("init", st.init.len())));
+        for (what, len) in tables {
             if len != eps && len != 0 {
                 return Err(invariant(format!(
                     "the table `{what}` has {len} rows for {eps} endpoints"
@@ -132,7 +131,6 @@ impl Timer {
             )));
         }
         job.charge((slots + self.graph.arcs.len() + self.graph.nets.driver.len()) as u64)?;
-        self.invalidate_lanes();
         let r = self
             .graph
             .renumber(self.knobs.level_spare)
@@ -142,24 +140,16 @@ impl Timer {
         // Arrays indexed by vertex.
         self.info = permute(&self.info, old_of, 1, SPARE_INFO);
         self.drives = permute(&self.drives, old_of, 1, NONE);
-        self.sv[0].v_clamped = permute(&self.sv[0].v_clamped, old_of, 1, 0);
-        self.sv[0].v_clamped_ideal = permute(&self.sv[0].v_clamped_ideal, old_of, 1, 0);
-        self.sv[0].v_overload = permute(&self.sv[0].v_overload, old_of, 1, 0);
-        self.sv[0].v_dropped = permute(&self.sv[0].v_dropped, old_of, 1, false);
-        self.sv[0].vals.tag_lo = permute(&self.sv[0].vals.tag_lo, old_of, 1, 0);
-        self.sv[0].vals.tag_hi = permute(&self.sv[0].vals.tag_hi, old_of, 1, 0);
-        self.sv[0].vals.slew = permute(&self.sv[0].vals.slew, old_of, 4, f64::NAN);
         self.clk_reach = permute_bits(&self.clk_reach, old_of);
         self.tied = permute_bits(&self.tied, old_of);
-        self.sv[0].v_fallbacks = rekey(std::mem::take(&mut self.sv[0].v_fallbacks), new_of);
 
         // The endpoints, sorted by their new vertex, and the tables indexed by endpoint.
-        self.sv[0].figures.invalidate();
         for e in &mut self.endpoints {
             e.vertex = vid(new_of, e.vertex);
         }
         let mut order: Vec<usize> = (0..self.endpoints.len()).collect();
         order.sort_by_key(|&i| self.endpoints[i].vertex);
+        let ep_order = order.clone();
         let mut ep_new = vec![NONE; order.len()];
         for (j, &i) in order.iter().enumerate() {
             ep_new[i] = u32::try_from(j).unwrap_or(NONE);
@@ -171,26 +161,10 @@ impl Timer {
         if !self.constrained.is_empty() {
             self.constrained = order.iter().map(|&i| self.constrained[i]).collect();
         }
-        if !self.sv[0].init.is_empty() {
-            let mut old_init: Vec<Option<_>> = std::mem::take(&mut self.sv[0].init)
-                .into_iter()
-                .map(Some)
-                .collect();
-            self.sv[0].init = order
-                .iter()
-                .map(|&i| old_init[i].take().unwrap_or_default())
-                .collect();
-        }
         self.ep_of = permute(&self.ep_of, old_of, 1, NONE)
             .into_iter()
             .map(|e| if e == NONE { NONE } else { ep(e) })
             .collect();
-        for e in &mut self.sv[0].untimed {
-            *e = ep(*e);
-        }
-        self.sv[0].untimed.sort_unstable();
-        self.sv[0].pending.ends = self.sv[0].pending.ends.iter().map(|&e| ep(e)).collect();
-
         // Latches and the state of their time borrowing.
         for l in &mut self.latches {
             l.d = vid(new_of, l.d);
@@ -199,21 +173,6 @@ impl Timer {
                 *o = vid(new_of, *o);
             }
         }
-        self.sv[0].seeds = rekey(std::mem::take(&mut self.sv[0].seeds), new_of);
-        let st = &mut self.sv[0];
-        for list in [&mut st.unsettled, &mut st.clipped] {
-            for v in list.iter_mut() {
-                *v = to(new_of, *v);
-            }
-            list.sort_unstable();
-        }
-
-        // The frontier, by (level, vertex): the levels do not change.
-        let remap = |set: &BTreeSet<(u32, u32)>| -> BTreeSet<(u32, u32)> {
-            set.iter().map(|&(l, v)| (l, to(new_of, v))).collect()
-        };
-        self.sv[0].pending.fwd = remap(&self.sv[0].pending.fwd);
-        self.sv[0].pending.bwd = remap(&self.sv[0].pending.bwd);
 
         // The clock network, and the propagated clock values that follow the order of its
         // entries.
@@ -232,24 +191,63 @@ impl Timer {
         };
         let reach = order(&mut self.clk.reach);
         let starts = order(&mut self.clk.starts);
-        let ct = &mut self.sv[0].ct;
-        let take = |v: &mut Vec<_>, idx: &[usize]| {
-            if !v.is_empty() {
-                *v = idx.iter().map(|&i| v[i]).collect();
-            }
+        // The state of every scenario: the arrays by vertex, the tables by endpoint, the
+        // frontier and the propagated clock values.
+        let remap = |set: &BTreeSet<(u32, u32)>| -> BTreeSet<(u32, u32)> {
+            set.iter().map(|&(l, v)| (l, to(new_of, v))).collect()
         };
-        take(&mut ct.lat, &reach);
-        take(&mut ct.slew, &reach);
-        take(&mut ct.st_lat, &starts);
-        take(&mut ct.st_slew, &starts);
-        if !ct.prop.is_empty() {
-            ct.prop = reach.iter().map(|&i| ct.prop[i]).collect();
+        for st in &mut self.sv {
+            st.v_clamped = permute(&st.v_clamped, old_of, 1, 0);
+            st.v_clamped_ideal = permute(&st.v_clamped_ideal, old_of, 1, 0);
+            st.v_overload = permute(&st.v_overload, old_of, 1, 0);
+            st.v_dropped = permute(&st.v_dropped, old_of, 1, false);
+            st.vals.tag_lo = permute(&st.vals.tag_lo, old_of, 1, 0);
+            st.vals.tag_hi = permute(&st.vals.tag_hi, old_of, 1, 0);
+            st.vals.slew = permute(&st.vals.slew, old_of, 4, f64::NAN);
+            st.v_fallbacks = rekey(std::mem::take(&mut st.v_fallbacks), new_of);
+            st.figures.invalidate();
+            if !st.init.is_empty() {
+                let mut old_init: Vec<Option<_>> =
+                    std::mem::take(&mut st.init).into_iter().map(Some).collect();
+                st.init = ep_order
+                    .iter()
+                    .map(|&i| old_init[i].take().unwrap_or_default())
+                    .collect();
+            }
+            for e in &mut st.untimed {
+                *e = ep(*e);
+            }
+            st.untimed.sort_unstable();
+            st.pending.ends = st.pending.ends.iter().map(|&e| ep(e)).collect();
+            st.seeds = rekey(std::mem::take(&mut st.seeds), new_of);
+            for list in [&mut st.unsettled, &mut st.clipped] {
+                for v in list.iter_mut() {
+                    *v = to(new_of, *v);
+                }
+                list.sort_unstable();
+            }
+            // The frontier, by (level, vertex): the levels do not change.
+            st.pending.fwd = remap(&st.pending.fwd);
+            st.pending.bwd = remap(&st.pending.bwd);
+            let ct = &mut st.ct;
+            let take = |v: &mut Vec<_>, idx: &[usize]| {
+                if !v.is_empty() {
+                    *v = idx.iter().map(|&i| v[i]).collect();
+                }
+            };
+            take(&mut ct.lat, &reach);
+            take(&mut ct.slew, &reach);
+            take(&mut ct.st_lat, &starts);
+            take(&mut ct.st_slew, &starts);
+            if !ct.prop.is_empty() {
+                ct.prop = reach.iter().map(|&i| ct.prop[i]).collect();
+            }
+            if !ct.st_prop.is_empty() {
+                ct.st_prop = starts.iter().map(|&i| ct.st_prop[i]).collect();
+            }
+            ct.found = rekey(std::mem::take(&mut ct.found), new_of);
+            ct.counted_by_data = rekey(std::mem::take(&mut ct.counted_by_data), new_of);
         }
-        if !ct.st_prop.is_empty() {
-            ct.st_prop = starts.iter().map(|&i| ct.st_prop[i]).collect();
-        }
-        ct.found = rekey(std::mem::take(&mut ct.found), new_of);
-        ct.counted_by_data = rekey(std::mem::take(&mut ct.counted_by_data), new_of);
         for v in &mut self.modes.pins {
             *v = vid(new_of, *v);
         }
