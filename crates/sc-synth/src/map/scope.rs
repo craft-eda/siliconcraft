@@ -194,7 +194,7 @@ pub struct RegionRun<'a> {
     /// How missed outputs are relaxed.
     pub relax: Relax,
     /// Whether the cover may take cells with two outputs (half and full adders): the cuts then
-    /// carry the small-cut slot, the pairs are found on the region ([`multi::find_in`]) and the
+    /// carry the small-cut slot, the pairs are found on the region (`multi::find_in`) and the
     /// cover chooses per node between a group and single-output cells.
     ///
     /// Memory: the slot cuts of a region (up to `2 * priority_cuts + 1` per node) and the pair
