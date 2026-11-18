@@ -157,9 +157,9 @@ pub const REMAP_MET: Code = Code::note("OPT0081");
 pub const REMAP_ROUND_LIMIT: Code = Code::note("OPT0082");
 /// The area remap made the worst slack worse or saved no area; it is undone.
 pub const REMAP_AREA_UNDONE: Code = Code::note("OPT0083");
-/// A remap round could not be taken back.
+/// A remap round or the area remap could not be taken back.
 pub const REMAP_UNDO_FAILED: Code = Code::error("OPT0084");
-/// A remap round found no gate in its scope; the rounds end.
+/// A remap round made no edit; the rounds end.
 pub const REMAP_NO_GATE: Code = Code::note("OPT0085");
 /// The design has no worst setup slack; nothing is remapped.
 pub const REMAP_NO_SLACK: Code = Code::note("OPT0086");
@@ -516,13 +516,13 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: REMAP_UNDO_FAILED,
-        summary: "a remap round could not be taken back",
-        explanation: "A round of `opt.remap_timing` did not improve the worst slack and the database could not undo its transaction. The command fails and takes back the commits it made. Report it with the design. Severity: error.",
+        summary: "a remap round or the area remap could not be taken back",
+        explanation: "A round of `opt.remap_timing` did not improve the worst slack, or its area remap was not kept, and the database could not undo its transaction. The command fails and takes back the commits it made. Report it with the design. Severity: error.",
     },
     CodeInfo {
         code: REMAP_NO_GATE,
-        summary: "a remap round found no gate in its scope",
-        explanation: "In a round of `opt.remap_timing` no gate was in the critical region, or every region was left as it is (its cover is its cells, or it touches a constant net). The rounds end. The message gives the counts. Severity: note.",
+        summary: "a remap round made no edit",
+        explanation: "A round of `opt.remap_timing` made no edit: no gate was in the scope, every region was constant or unchanged (its cover is its cells, or it touches a constant net), and no cell needed another size. The rounds end. The message gives the counts. Severity: note.",
     },
     CodeInfo {
         code: REMAP_NO_SLACK,

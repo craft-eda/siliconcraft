@@ -319,7 +319,7 @@ const REMAP_TIMING_ITER: Kind = Kind {
     stops: &[
         Stop {
             code: "met",
-            text: "the worst slack is met at the start",
+            text: "the worst slack is met",
             class: StopClass::Reached,
         },
         Stop {
@@ -334,7 +334,7 @@ const REMAP_TIMING_ITER: Kind = Kind {
         },
         Stop {
             code: "no_gate",
-            text: "no gate is left in the scope of a round",
+            text: "a round made no edit",
             class: StopClass::GaveUp,
         },
         Stop {
