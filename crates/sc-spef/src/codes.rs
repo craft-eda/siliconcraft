@@ -226,9 +226,10 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SPF0115,
         summary: "SPEF node belongs to another net",
-        explanation: "The first node of a capacitor, or a node of a resistor, is an internal \
-                      node `<net>:<n>` of a net other than the one the section describes. Only \
-                      the second node of a coupling capacitor may be a node of another net. \
+        explanation: "A node of a capacitor, or of a resistor, is an internal \
+                      node `<net>:<n>` of a net other than the one the section describes. A \
+                      coupling capacitor needs one node of this net and may have the other in \
+                      another net; a ground capacitor and a resistor need all nodes in this net. \
                       Severity: error.",
     },
     CodeInfo {

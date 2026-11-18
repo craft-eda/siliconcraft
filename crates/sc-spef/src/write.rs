@@ -17,7 +17,8 @@
 //!   (Rust `Display`), not C `%g` (six digits) or `%f`. `-0.0` is written as `0`.
 //! - Nothing depends on the clock or the machine: `*DATE` is a fixed text of our own.
 //! - A capacitor is `<n> <node> <value>` (ground capacitor) or `<n> <node> <node> <value>`
-//!   (coupling capacitor), a resistor is `<n> <node> <node> <value>`; `*CAP` and `*RES` are left out for a net without any.
+//!   (coupling capacitor), a resistor is `<n> <node> <node> <value>`; `*CAP` and `*RES` are
+//!   left out for a net without any.
 //!   No trailing space ends a resistor line.
 //! - Units are fixed: time `PS`, capacitance `FF`, resistance `KOHM`. Time is not used by
 //!   the parasitics.

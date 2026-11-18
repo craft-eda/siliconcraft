@@ -4858,6 +4858,7 @@ dependencies = [
  "sc-opt",
  "sc-pins",
  "sc-place",
+ "sc-rcx-rules",
  "sc-route",
  "sc-sat",
  "sc-steiner",
@@ -5379,6 +5380,7 @@ version = "0.0.0"
 dependencies = [
  "proptest",
  "sc-api",
+ "zstd",
 ]
 
 [[package]]
@@ -7792,8 +7794,10 @@ dependencies = [
  "sc-io",
  "sc-kernel",
  "sc-libbuild",
+ "sc-rcx-rules",
  "sc-route",
  "sc-sat",
+ "sc-spef",
  "sc-steiner",
  "sc-synth",
  "sc-tcl",

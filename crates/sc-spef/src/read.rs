@@ -1324,7 +1324,13 @@ impl<'a> Parser<'a> {
         nets: &HashMap<NetKey, usize>,
         cur: &NetKey,
     ) -> Option<SpefNode> {
-        Some(match self.node(raw, pos, nets, cur)? {
+        let node = self.node(raw, pos, nets, cur)?;
+        self.own_node(node, raw, pos)
+    }
+
+    /// `node`, read from `raw`, as a node of the net; a node of another net is `SPF0115`.
+    fn own_node(&mut self, node: Node, raw: &str, pos: Pos) -> Option<SpefNode> {
+        Some(match node {
             Node::Port(p) => SpefNode::Port(p),
             Node::Pin { inst, pin } => SpefNode::Pin { inst, pin },
             Node::Internal(n) => SpefNode::Internal(n),
@@ -1433,21 +1439,40 @@ impl<'a> Parser<'a> {
             }
             let mut caps = Vec::with_capacity(n.caps.len());
             for c in &n.caps {
-                let a = self.own(c.a, c.pos, &set, &key);
-                let b = match c.b {
-                    None => Some(None),
-                    Some(raw) => self.node(raw, c.pos, &set, &key).map(|x| {
-                        Some(match x {
-                            Node::Port(p) => SpefPartner::Port(p),
-                            Node::Pin { inst, pin } => SpefPartner::Pin { inst, pin },
-                            Node::Internal(i) => SpefPartner::Node {
-                                net: key.0.clone(),
-                                bit: key.1,
-                                n: i,
-                            },
-                            Node::Other { net, bit, n } => SpefPartner::Node { net, bit, n },
-                        })
-                    }),
+                let (a, b) = match c.b {
+                    None => (self.own(c.a, c.pos, &set, &key), Some(None)),
+                    Some(raw) => {
+                        let na = self.node(c.a, c.pos, &set, &key);
+                        let nb = self.node(raw, c.pos, &set, &key);
+                        match (na, nb) {
+                            // A coupling capacitor is symmetric: a node of another net first
+                            // and a node of this net second is the same capacitor.
+                            (
+                                Some(Node::Other { net, bit, n }),
+                                Some(own @ (Node::Internal(_) | Node::Pin { .. } | Node::Port(_))),
+                            ) => (
+                                self.own_node(own, raw, c.pos),
+                                Some(Some(SpefPartner::Node { net, bit, n })),
+                            ),
+                            (na, nb) => (
+                                na.and_then(|x| self.own_node(x, c.a, c.pos)),
+                                nb.map(|x| {
+                                    Some(match x {
+                                        Node::Port(p) => SpefPartner::Port(p),
+                                        Node::Pin { inst, pin } => SpefPartner::Pin { inst, pin },
+                                        Node::Internal(i) => SpefPartner::Node {
+                                            net: key.0.clone(),
+                                            bit: key.1,
+                                            n: i,
+                                        },
+                                        Node::Other { net, bit, n } => {
+                                            SpefPartner::Node { net, bit, n }
+                                        }
+                                    })
+                                }),
+                            ),
+                        }
+                    }
                 };
                 if let (Some(a), Some(b)) = (a, b) {
                     caps.push(SpefCap { a, b, ff: c.ff });

@@ -793,3 +793,20 @@ mod props {
             .unwrap();
     }
 }
+
+#[test]
+fn a_coupling_capacitor_may_name_the_other_net_first() {
+    // OpenRCX writes `<node of m> <node of n>` in the section of n.
+    let text = with_head("*D_NET n 1\n*CAP\n1 m:1 n:2 1\n*END\n*D_NET m 1\n*END\n");
+    let (s, _) = ok(&text);
+    let cap = &s.nets[0].caps[0];
+    assert_eq!(cap.a, SpefNode::Internal(2));
+    assert!(matches!(&cap.b, Some(SpefPartner::Node { net, n: 1, .. }) if net == "m"));
+    // The node of this net may be a pin too.
+    let text = with_head("*D_NET n 1\n*CAP\n1 m:1 u:A 1\n*END\n*D_NET m 1\n*END\n");
+    let (s, _) = ok(&text);
+    assert!(matches!(&s.nets[0].caps[0].a, SpefNode::Pin { inst, .. } if inst == "u"));
+    // Both nodes of other nets stay an error.
+    let text = with_head("*D_NET n 1\n*CAP\n1 m:1 m:2 1\n*END\n*D_NET m 1\n*END\n");
+    fails(&text, "SPF0115", 17);
+}
