@@ -66,7 +66,7 @@ pub fn run(o: &Opts<'_>) -> Result<()> {
         .join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
     };
     let lib_bytes = std::fs::read(&lib_path).with_context(|| lib_path.display().to_string())?;
-    let (lib, _) = sc_io::liberty::read(&lib_bytes, "lib").map_err(|d| diags(&d))?;
+    let (lib, _) = sc_liberty::read(&lib_bytes, "lib").map_err(|d| diags(&d))?;
     let cells = from_liberty(&lib).map_err(|d| diags(&d))?;
     let rules = Rules::exact();
     let ast_bytes = std::fs::read(o.ast).with_context(|| o.ast.display().to_string())?;

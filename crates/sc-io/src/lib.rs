@@ -1,4 +1,4 @@
-//! Readers and writers for external formats: shared helpers and the Liberty, LEF, Verilog, SDC, Bookshelf, DEF and route guide formats.
+//! Readers and writers for external formats: the LEF, Verilog, SDC, Bookshelf, DEF and route guide formats.
 
 pub mod bookshelf;
 pub mod codes;
@@ -12,7 +12,6 @@ pub mod guides;
 pub mod ispd08;
 pub mod lef;
 pub mod lefdef;
-pub mod liberty;
 pub mod sdc;
 #[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]

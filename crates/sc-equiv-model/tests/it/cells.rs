@@ -68,7 +68,7 @@ library (t) {
 "#;
 
 fn lib_of(text: &str) -> Result<CellLib, Vec<Diagnostic>> {
-    let (lib, _) = sc_io::liberty::read(text.as_bytes(), "t.lib").unwrap();
+    let (lib, _) = sc_liberty::read(text.as_bytes(), "t.lib").unwrap();
     from_liberty(&lib)
 }
 
@@ -117,7 +117,7 @@ fn dlclkp_is_clock_gate_without_test_pin() {
     let dir = std::env::var_os("SC_SKY130_HD").expect("SC_SKY130_HD is set by nix develop");
     let path = std::path::PathBuf::from(dir).join("sky130_fd_sc_hd__tt_025C_1v80.lib");
     let bytes = std::fs::read(&path).unwrap();
-    let (lib, _) = sc_io::liberty::read(&bytes, "sky130.lib").unwrap();
+    let (lib, _) = sc_liberty::read(&bytes, "sky130.lib").unwrap();
     let lib = from_liberty(&lib).unwrap();
     let cell = lib.get("sky130_fd_sc_hd__dlclkp_1").unwrap();
     let g = cell.clock_gate.clone().expect("dlclkp_1 is a clock gate");

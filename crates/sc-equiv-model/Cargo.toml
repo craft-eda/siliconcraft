@@ -17,7 +17,7 @@ mutation-controls = []
 sc-api = { path = "../sc-api" }
 sc-core = { path = "../sc-core" }
 sc-format = { path = "../sc-format" }
-sc-io = { path = "../sc-io" }
+sc-liberty = { path = "../sc-liberty" }
 sc-equiv-aig = { path = "../sc-equiv-aig" }
 
 [dev-dependencies]

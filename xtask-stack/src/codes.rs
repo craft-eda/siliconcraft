@@ -105,10 +105,11 @@ mod tests {
             ("sc-api", vec!["API"]),
             ("sc-kernel", vec!["KRN"]),
             ("sc-format", vec!["IO"]),
+            ("sc-liberty", vec!["LIB"]),
             (
                 "sc-io",
                 vec![
-                    "BKS", "DEF", "GDE", "GDS", "IGR", "LEF", "LIB", "SDC", "VLG",
+                    "BKS", "DEF", "GDE", "GDS", "IGR", "LEF", "SDC", "VLG",
                 ],
             ),
             ("sc-db", vec!["SCL", "DB"]),

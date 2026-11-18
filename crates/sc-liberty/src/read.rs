@@ -6,16 +6,16 @@ use crate::codes::{
     LIB0001, LIB0004, LIB0005, LIB0006, LIB0007, LIB0009, LIB0010, LIB0011, LIB0012, LIB0013,
     LIB0014,
 };
-use crate::coverage::{Support, Tally};
-use crate::liberty::constructs;
-use crate::liberty::model::{
+use crate::constructs;
+use crate::model::{
     Bus, BusKind, BusType, Cell, CellAreaDef, InputVoltage, Library, OutputVoltage, PadSlots,
     PgPin, Pin, PinThresholds, Seq, SeqKind, Table, TableKind, Template, Thresholds, Timing,
     VoltageMap, WireLoad, WireLoadRange, WireLoadSelection,
 };
-use crate::liberty::scan::{Event, Scanner, Value, ValueKind};
-use crate::num::Num;
-use crate::{ReadResult, Span, Spanned};
+use crate::scan::{Event, Scanner, Value, ValueKind};
+use sc_format::coverage::{Support, Tally};
+use sc_format::{ReadResult, Span, Spanned};
+use sc_text::num::Num;
 
 /// The index product when it overflows `usize`; it never equals a value count.
 const NO_PRODUCT: usize = usize::MAX;
@@ -1143,7 +1143,7 @@ mod tests {
     use sc_api::diag::Severity;
 
     use super::*;
-    use crate::liberty::model::TableKind;
+    use crate::model::TableKind;
 
     const MINIMAL: &str = r#"
 library (tiny) {
@@ -1478,14 +1478,14 @@ library (tiny) {
         let src = "library (l) { cell (c) { ff (IQ, IQN) { clocked_on : \"CLK\"; next_state : \"D\"; clear : \"!R\"; clear_preset_var1 : L; } cell_leakage_power : 1; } cell (d) { latch (IQ, IQN) { enable : \"G\"; data_in : \"D\"; } } }";
         let (lib, _) = read(src.as_bytes(), "t.lib").unwrap();
         let s = lib.cells[0].seq.as_ref().unwrap();
-        assert_eq!(s.kind, crate::liberty::SeqKind::Ff);
+        assert_eq!(s.kind, crate::SeqKind::Ff);
         assert_eq!(s.state, ("IQ".to_owned(), "IQN".to_owned()));
         assert_eq!(s.clocked_on.as_ref().unwrap().value, "CLK");
         assert_eq!(s.clear.as_ref().unwrap().value, "!R");
         assert_eq!(s.clear_preset_var1.as_ref().unwrap().value, "L");
         assert!(s.clear_preset_var2.is_none());
         let l = lib.cells[1].seq.as_ref().unwrap();
-        assert_eq!(l.kind, crate::liberty::SeqKind::Latch);
+        assert_eq!(l.kind, crate::SeqKind::Latch);
         assert_eq!(l.clocked_on.as_ref().unwrap().value, "G");
         assert_eq!(l.next_state.as_ref().unwrap().value, "D");
     }
@@ -1552,7 +1552,7 @@ library (tiny) {
             assert_ne!(d.len(), 0);
             for diag in d {
                 for loc in &diag.locations {
-                    crate::span::assert_location_in_bounds(loc, "t.lib", src.len());
+                    sc_format::span::assert_location_in_bounds(loc, "t.lib", src.len());
                 }
             }
         }
@@ -1678,7 +1678,7 @@ library (tiny) {
             assert!(d.iter().all(|d| d.code() != LIB0001), "{g}: {d:?}");
             for diag in &d {
                 for loc in &diag.locations {
-                    crate::span::assert_location_in_bounds(loc, "t.lib", src.len());
+                    sc_format::span::assert_location_in_bounds(loc, "t.lib", src.len());
                 }
             }
         }
@@ -1879,7 +1879,7 @@ library (tiny) {
 
     #[test]
     fn sky130_reads_clean() {
-        let path = crate::testdata::sky130_hd().join("sky130_fd_sc_hd__tt_025C_1v80.lib");
+        let path = crate::sky130_hd().join("sky130_fd_sc_hd__tt_025C_1v80.lib");
         let src = std::fs::read(path).unwrap();
         let (lib, diags) = read(&src, "sky130.lib").unwrap();
         assert_eq!(lib.cells.len(), 428);
@@ -1958,7 +1958,7 @@ library (tiny) {
 
     #[test]
     fn the_sky130_file_has_four_wire_loads_and_no_diagnostic_for_them() {
-        let path = crate::testdata::sky130_hd().join("sky130_fd_sc_hd__tt_025C_1v80.lib");
+        let path = crate::sky130_hd().join("sky130_fd_sc_hd__tt_025C_1v80.lib");
         let src = std::fs::read(path).unwrap();
         let (lib, diags) = read(&src, "sky130.lib").unwrap();
         let names: Vec<&str> = lib.wire_loads.iter().map(|w| w.name.as_str()).collect();

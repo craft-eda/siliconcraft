@@ -1478,8 +1478,13 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_format::CODES],
         },
         CrateCodes {
+            krate: "sc-liberty",
+            about: "The Liberty reader (`LIB`).",
+            codes: &[sc_liberty::CODES],
+        },
+        CrateCodes {
             krate: "sc-io",
-            about: "The LEF (`LEF`) and Liberty (`LIB`) readers and the other file formats.",
+            about: "The LEF (`LEF`) reader and the other file formats.",
             codes: &[sc_io::CODES],
         },
         CrateCodes {

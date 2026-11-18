@@ -27,8 +27,8 @@ pub use function::{ModuleCache, functional_module};
 use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
-use sc_io::liberty::expr::Expr;
-use sc_io::liberty::{Cell, Library, Pin, SeqKind};
+use sc_liberty::expr::Expr;
+use sc_liberty::{Cell, Library, Pin, SeqKind};
 
 use crate::codes::EQV0334;
 use crate::ir::{CellTarget, Conn, Dir, SigId};
@@ -534,7 +534,7 @@ pub fn bus_shape(lib: &Library, cell: &Cell, name: &str) -> Result<PinShape, Str
 
 /// Parses an expression, with the reason as text when it does not parse.
 fn parse_expr(what: &str, text: &sc_format::Spanned<String>) -> Result<Expr, String> {
-    sc_io::liberty::expr::parse(&text.value, text.span, "liberty")
+    sc_liberty::expr::parse(&text.value, text.span, "liberty")
         .map_err(|d| format!("{what}: {}", d.message))
 }
 

@@ -15,6 +15,7 @@ sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }
 sc-format = { path = "../sc-format" }
 sc-io = { path = "../sc-io" }
+sc-liberty = { path = "../sc-liberty" }
 sc-text = { path = "../sc-text" }
 blake3 = "1.8.7"
 # Pure-Rust ln and pow, so fits give the same bits on every host.
@@ -23,10 +24,11 @@ serde_json = { workspace = true }
 
 [features]
 # The fuzz entry points of `fuzz.rs`, for `fuzz/` and the tests of other crates.
-testing = ["sc-io/testing"]
+testing = ["sc-io/testing", "sc-liberty/testing"]
 
 [dev-dependencies]
 sc-io = { path = "../sc-io", features = ["testing"] }
+sc-liberty = { path = "../sc-liberty", features = ["testing"] }
 # `work::steps` counts the unit conversion work, for a test that bounds it without a clock.
 sc-core = { path = "../sc-core", features = ["work-count"] }
 rayon = "1.12.0"

@@ -8,7 +8,8 @@ use winnow::stream::{LocatingSlice, Location, Stream};
 use winnow::token::{any, one_of, take_till, take_until, take_while};
 
 use crate::codes::{LIB0001, LIB0002, LIB0003};
-use crate::{Span, num};
+use sc_format::Span;
+use sc_text::num;
 
 /// A scanned value with its span.
 #[derive(Clone, Debug, PartialEq)]
@@ -141,7 +142,7 @@ pub struct Scanner<'a> {
     input: In<'a>,
     file: &'a str,
     len: usize,
-    /// Start offsets of the open groups; at most [`crate::MAX_DEPTH`] long.
+    /// Start offsets of the open groups; at most [`sc_format::MAX_DEPTH`] long.
     open: Vec<u32>,
     started: bool,
     done: bool,
@@ -290,7 +291,7 @@ impl<'a> Scanner<'a> {
     fn step(&mut self) -> Result<Option<Event<'a>>, Diagnostic> {
         if !self.started {
             self.started = true;
-            crate::check_len(*self.input, self.file)?;
+            sc_format::check_len(*self.input, self.file)?;
         }
         loop {
             self.skip(true)?;
@@ -347,7 +348,7 @@ impl<'a> Scanner<'a> {
                 self.skip(true)?;
                 if self.rest().first() == Some(&b'{') {
                     self.input.next_token();
-                    if self.open.len() >= crate::MAX_DEPTH {
+                    if self.open.len() >= sc_format::MAX_DEPTH {
                         let end = self.pos();
                         return Err(self.fail(LIB0002, "groups are nested too deeply", start, end));
                     }
@@ -564,9 +565,9 @@ mod tests {
 
     #[test]
     fn depth_limit_is_exact() {
-        let ok_src = "g(){".repeat(crate::MAX_DEPTH) + &"}".repeat(crate::MAX_DEPTH);
+        let ok_src = "g(){".repeat(sc_format::MAX_DEPTH) + &"}".repeat(sc_format::MAX_DEPTH);
         assert!(scan(&ok_src).iter().all(Result::is_ok));
-        let bad = "g(){".repeat(crate::MAX_DEPTH + 1);
+        let bad = "g(){".repeat(sc_format::MAX_DEPTH + 1);
         assert_eq!(only_err(&bad).code(), LIB0002);
     }
 
@@ -652,7 +653,7 @@ mod tests {
 
     #[test]
     fn scans_sky130_liberty() {
-        let path = crate::testdata::sky130_hd().join("sky130_fd_sc_hd__tt_025C_1v80.lib");
+        let path = crate::sky130_hd().join("sky130_fd_sc_hd__tt_025C_1v80.lib");
         let src = std::fs::read(path).unwrap();
         let mut depth = 0i64;
         let mut groups = 0usize;

@@ -17,8 +17,8 @@ use sc_equiv_model::cells::{CellLib, from_liberty};
 use sc_equiv_model::ir::{Bit4, Dir, InstTarget, Model, Module, Op, SigId};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_net::{CellDeps, map_netlist, map_netlist_with};
-use sc_io::liberty::{Library, SeqKind};
 use sc_io::verilog::model::{Conns, Netlist};
+use sc_liberty::{Library, SeqKind};
 
 struct Lib {
     liberty: Library,
@@ -32,7 +32,7 @@ fn lib() -> &'static Lib {
         let dir = std::env::var("SC_SKY130_HD").expect("SC_SKY130_HD (run inside nix develop)");
         let path = format!("{dir}/sky130_fd_sc_hd__tt_025C_1v80.lib");
         let bytes = std::fs::read(&path).unwrap();
-        let (lib, _) = sc_io::liberty::read(&bytes, &path).unwrap();
+        let (lib, _) = sc_liberty::read(&bytes, &path).unwrap();
         let cells = from_liberty(&lib).unwrap();
         let deps = CellDeps::from_liberty(&lib);
         Lib {
@@ -306,7 +306,7 @@ fn a_cell_that_cannot_be_built_stops_the_run_once_for_the_cell() {
                    clear_preset_var1 : L; clear_preset_var2 : L; }
   }
 }"#;
-    let (lib, _) = sc_io::liberty::read(text.as_bytes(), "t.lib").unwrap();
+    let (lib, _) = sc_liberty::read(text.as_bytes(), "t.lib").unwrap();
     let cells = from_liberty(&lib).unwrap();
     let deps = CellDeps::from_liberty(&lib);
     let src = "module t (clk, d, r, s, q1, q2, q3, q4); input clk, d, r, s; output q1, q2, q3, q4;
@@ -1445,7 +1445,7 @@ fn mem_lib(ty: &str) -> String {
 
 /// The first diagnostic of `code` from mapping `src` with the Liberty text `lib`.
 fn mem_refusal(lib: &str, src: &str, code: &str) -> String {
-    let (liberty, _) = sc_io::liberty::read(lib.as_bytes(), "mem.lib").unwrap();
+    let (liberty, _) = sc_liberty::read(lib.as_bytes(), "mem.lib").unwrap();
     let cells = from_liberty(&liberty).unwrap();
     let deps = CellDeps::from_liberty(&liberty);
     let d = map_netlist_with(&parse(src), "top", &cells, &deps, &Rules::exact())
@@ -1730,7 +1730,7 @@ fn pad_bus_lib(ty: &str) -> CellLib {
   }}
 }}"
     );
-    let (liberty, _) = sc_io::liberty::read(text.as_bytes(), "pads.lib").unwrap();
+    let (liberty, _) = sc_liberty::read(text.as_bytes(), "pads.lib").unwrap();
     from_liberty(&liberty).unwrap()
 }
 

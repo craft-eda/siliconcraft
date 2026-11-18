@@ -7,7 +7,7 @@
 //!
 //! - `function` \[@liberty-rm, p. 248\]: the operators are `'` and `!` (not), `^` (xor), `*`,
 //!   `&` and a space (and), `+` and `|` (or), and the constants `0` and `1`; inversion binds
-//!   first, then xor, then and, then or. `sc_io::liberty::expr::parse` reads the string, so
+//!   first, then xor, then and, then or. `sc_liberty::expr::parse` reads the string, so
 //!   the precedence is the reader's. The expression names input pins and, in an output
 //!   function, the two state variables of the `ff` group.
 //! - `three_state` \[@liberty-rm, p. 280\]: the condition that puts the pin in the high
@@ -66,7 +66,7 @@
 use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
-use sc_io::liberty::expr::Expr;
+use sc_liberty::expr::Expr;
 
 use super::{CellInfo, CellLib, CellLogic, SeqFn};
 use crate::codes::{EQV0336, EQV0337, EQV0338, EQV0342, EQV0343};

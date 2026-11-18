@@ -127,7 +127,7 @@ fn budget() -> SearchBudget {
 fn the_enum_fact_is_what_proves_the_state_output() {
     let (g, f) = gold("net_facts");
     let bytes = std::fs::read(sky130_lib()).unwrap();
-    let (lib, _) = sc_io::liberty::read(&bytes, "hd.lib").unwrap();
+    let (lib, _) = sc_liberty::read(&bytes, "hd.lib").unwrap();
     let cells = sc_equiv::model::cells::from_liberty(&lib).unwrap();
     let (nl, _) = sc_io::verilog::read(NET_FACTS.as_bytes(), "impl.v").unwrap();
     let deps = sc_equiv_net::CellDeps::from_liberty(&lib);

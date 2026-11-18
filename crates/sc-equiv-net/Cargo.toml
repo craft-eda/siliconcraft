@@ -12,4 +12,5 @@ workspace = true
 sc-api = { path = "../sc-api" }
 sc-core = { path = "../sc-core" }
 sc-io = { path = "../sc-io" }
+sc-liberty = { path = "../sc-liberty" }
 sc-equiv-model = { path = "../sc-equiv-model" }

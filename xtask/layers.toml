@@ -9,6 +9,7 @@
 "sc-text" = 0
 "sc-format" = 0
 "sc-db" = 1
+"sc-liberty" = 1
 "sc-mmap" = 1
 "sc-word" = 1
 "sc-aiger" = 1
@@ -124,12 +125,12 @@ build-allow = []
 # crates a crate may use are limited by `same-layer` above.
 [isolated.equiv.allow]
 "sc-equiv-aig" = ["sc-api", "sc-core", "sc-aiger", "sc-io"]
-"sc-equiv-model" = ["sc-api", "sc-core", "sc-aiger", "sc-format", "sc-io"]
-"sc-equiv-net" = ["sc-api", "sc-core", "sc-io"]
+"sc-equiv-model" = ["sc-api", "sc-core", "sc-aiger", "sc-format", "sc-liberty"]
+"sc-equiv-net" = ["sc-api", "sc-core", "sc-io", "sc-liberty"]
 "sc-equiv-word" = ["sc-api", "sc-core", "sc-aiger", "sc-io", "sc-word"]
 "sc-equiv-rtl" = ["sc-api", "sc-core", "sc-aiger", "sc-io", "sc-slang", "sc-worker"]
 "sc-equiv-search" = ["sc-api", "sc-core", "sc-aiger", "sc-io", "sc-sat", "sc-check", "sc-kernel"]
-"sc-equiv" = ["sc-api", "sc-io", "sc-worker", "sc-kernel"]
+"sc-equiv" = ["sc-api", "sc-io", "sc-liberty", "sc-worker", "sc-kernel"]
 
 # Per group crate: the external (non-workspace) crates it may depend on, as normal, build or dev
 # dependencies. Default deny: a dependency that is not listed fails, and so does a listed one
@@ -161,6 +162,7 @@ build-allow = []
 "sc-alloc-probe" = []
 "sc-text" = ["sc-core"]
 "sc-format" = ["sc-api"]
+"sc-liberty" = ["sc-api", "sc-format", "sc-text"]
 
 # Per crate outside the group that a group crate reaches (every such crate is a key of `shared`,
 # also one without workspace dependencies): the external (non-workspace) crates it may depend
@@ -183,7 +185,8 @@ build-allow = []
   "tempfile",
   "thiserror",
 ]
-"sc-io" = ["roxmltree", "serde_json", "winnow"]
+"sc-io" = ["roxmltree", "serde_json"]
+"sc-liberty" = ["winnow"]
 "sc-format" = ["serde_json"]
 "sc-kernel" = ["rayon"]
 "sc-worker" = ["blake3", "rustix", "serde", "serde_json"]
@@ -232,7 +235,7 @@ why = "the Bit IR is reached through sc-check inside the search only"
 
 [isolated.equiv.paths.sc-db]
 allow = []
-why = "no equivalence crate reads the database: it gets the Verilog and Liberty parse models from sc-io and the Word IR text from sc-word"
+why = "no equivalence crate reads the database: it gets the Liberty parse model from sc-liberty, the Verilog one from sc-io and the Word IR text from sc-word"
 
 [isolated.equiv.paths.sc-check]
 allow = ["Patterns", "patterns"]
@@ -264,26 +267,31 @@ why = "the checker uses the job runner and the random streams; the context (it h
 allow = ["Span", "Spanned", "span"]
 why = "the checker uses the span of a parse model value, to read a Liberty expression in place"
 
+[isolated.equiv.paths.sc-liberty]
+allow = [
+  "Bus",
+  "BusKind",
+  "BusType",
+  "Cell",
+  "Library",
+  "PgPin",
+  "Pin",
+  "PinThresholds",
+  "Seq",
+  "SeqKind",
+  "Table",
+  "TableKind",
+  "Template",
+  "Thresholds",
+  "Timing",
+  "expr",
+  "model",
+  "read",
+]
+why = "the checker uses the Liberty reader and its parse model only"
+
 [isolated.equiv.paths.sc-io]
 allow = [
-  "liberty::Bus",
-  "liberty::BusKind",
-  "liberty::BusType",
-  "liberty::Cell",
-  "liberty::Library",
-  "liberty::PgPin",
-  "liberty::Pin",
-  "liberty::PinThresholds",
-  "liberty::Seq",
-  "liberty::SeqKind",
-  "liberty::Table",
-  "liberty::TableKind",
-  "liberty::Template",
-  "liberty::Thresholds",
-  "liberty::Timing",
-  "liberty::expr",
-  "liberty::model",
-  "liberty::read",
   "verilog::Assign",
   "verilog::Bit",
   "verilog::Conns",
@@ -303,7 +311,7 @@ why = "the checker uses the readers and their parse models only: the Verilog loa
 # one of `crates`) may depend on them only as a dev-dependency, so an algorithm crate does not
 # rebuild when a format changes.
 [readers]
-crates = ["sc-io"]
+crates = ["sc-io", "sc-liberty"]
 users = [
   "sc-app",
   "sc-cli",

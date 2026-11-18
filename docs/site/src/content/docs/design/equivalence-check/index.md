@@ -35,7 +35,7 @@ flowchart TD
   net --> model
   model --> aig
   search --> aig
-  group["sc-api, sc-core, sc-aiger, sc-format, sc-io"]
+  group["sc-api, sc-core, sc-aiger, sc-format, sc-liberty, sc-io"]
   equiv -.-> group
   model -.-> group
 ```
@@ -46,17 +46,17 @@ flowchart TD
 
 The checker owns the meaning of its verdict and shares only plumbing. The rule is default deny: a crate of the group may use the workspace crates that its own list in `xtask/layers.toml` names, plus the other crates of the group that `same-layer` lists for it and the external crates that its `[isolated.equiv.external]` list names (they pass `cargo deny` too); a workspace crate that no list names is forbidden. `sc-equiv-cert` may depend on no workspace crate, dev-dependencies included. `sc-equiv-model` never uses `sc-equiv-search`; a test that needs both lives in `sc-equiv/tests/`.
 
-`sc-api` is plumbing that every crate of the group but `sc-equiv-cert` may use (diagnostics, knobs and json), with no path rule. No equivalence crate uses `sc-db`; the Verilog and Liberty parse models come from `sc-io`, and the Word IR text from `sc-word`.
+`sc-api` is plumbing that every crate of the group but `sc-equiv-cert` may use (diagnostics, knobs and json), with no path rule. No equivalence crate uses `sc-db`; the Liberty parse model comes from `sc-liberty`, the Verilog one from `sc-io`, and the Word IR text from `sc-word`.
 
 | Crate | May use outside the group |
 |---|---|
 | `sc-equiv-aig` | `sc-api`, `sc-core`, `sc-aiger`, `sc-io` |
-| `sc-equiv-model` | `sc-api`, `sc-core`, `sc-aiger`, `sc-format`, `sc-io` |
-| `sc-equiv-net` | `sc-api`, `sc-core`, `sc-io` |
+| `sc-equiv-model` | `sc-api`, `sc-core`, `sc-aiger`, `sc-format`, `sc-liberty` |
+| `sc-equiv-net` | `sc-api`, `sc-core`, `sc-io`, `sc-liberty` |
 | `sc-equiv-word` | `sc-api`, `sc-core`, `sc-aiger`, `sc-io`, `sc-word` |
 | `sc-equiv-rtl` | `sc-api`, `sc-core`, `sc-aiger`, `sc-io`, `sc-slang`, `sc-worker` |
 | `sc-equiv-search` | `sc-api`, `sc-core`, `sc-aiger`, `sc-io`, `sc-sat`, `sc-check`, `sc-kernel` |
-| `sc-equiv` | `sc-api`, `sc-io`, `sc-worker`, `sc-kernel` |
+| `sc-equiv` | `sc-api`, `sc-io`, `sc-liberty`, `sc-worker`, `sc-kernel` |
 | `sc-equiv-cert` | nothing |
 
 External crates: `sc-equiv` may use `blake3`, `serde_json`, `tempfile`; `sc-equiv-aig` may use `flussab`, `flussab-aiger`, `vcd`, `serde_json`; `sc-equiv-cert` may use `rustc-hash`, `rustix`, `serde_json`, `tempfile`; `sc-equiv-rtl` may use `serde`, `serde_json`.
@@ -77,19 +77,21 @@ Some crates are used in part. For these `xtask/layers.toml` (`[isolated.equiv.pa
 - `sc-sat`: `BatSolver`, `Budget`, `Lit`, `Model`, `SatKnobs`, `SatResult`, `SatSolver`, `SatStats`, `Var`, `batsat_backend`, `knobs`, `solver`, `types`.
 - `sc-kernel`: `Job`, `Progress`, `Rng`, `TaskKey`, `guard`, `job`, `rng`.
 - `sc-format`: `Span`, `Spanned`, `span`.
-- `sc-io`: `liberty::Bus`, `liberty::BusKind`, `liberty::BusType`, `liberty::Cell`, `liberty::Library`, `liberty::PgPin`, `liberty::Pin`, `liberty::PinThresholds`, `liberty::Seq`, `liberty::SeqKind`, `liberty::Table`, `liberty::TableKind`, `liberty::Template`, `liberty::Thresholds`, `liberty::Timing`, `liberty::expr`, `liberty::model`, `liberty::read`, `verilog::Assign`, `verilog::Bit`, `verilog::Conns`, `verilog::Decl`, `verilog::DeclKind`, `verilog::Expr`, `verilog::Instance`, `verilog::Module`, `verilog::Netlist`, `verilog::Sel`, `verilog::model`, `verilog::read`.
+- `sc-liberty`: `Bus`, `BusKind`, `BusType`, `Cell`, `Library`, `PgPin`, `Pin`, `PinThresholds`, `Seq`, `SeqKind`, `Table`, `TableKind`, `Template`, `Thresholds`, `Timing`, `expr`, `model`, `read`.
+- `sc-io`: `verilog::Assign`, `verilog::Bit`, `verilog::Conns`, `verilog::Decl`, `verilog::DeclKind`, `verilog::Expr`, `verilog::Instance`, `verilog::Module`, `verilog::Netlist`, `verilog::Sel`, `verilog::model`, `verilog::read`.
 
 Why:
 
 - `sc-word`: the word mapping reads the text form and the IR data and codes, never the evaluators, the verifier or the register name helpers.
 - `sc-frontend`: the frontend is the code under check.
 - `sc-bit`: the Bit IR is reached through sc-check inside the search only.
-- `sc-db`: no equivalence crate reads the database: it gets the Verilog and Liberty parse models from sc-io and the Word IR text from sc-word.
+- `sc-db`: no equivalence crate reads the database: it gets the Liberty parse model from sc-liberty, the Verilog one from sc-io and the Word IR text from sc-word.
 - `sc-check`: sc-check may suggest patterns, never decide or rewrite: its comparison is two-valued.
 - `sc-sat`: the search uses the solver interface, its types and the BatSat backend; the benchmark sets and the code table are not part of it.
 - `sc-kernel`: the checker uses the job runner and the random streams; the context (it holds the database), the data-parallel helpers, the commit rounds and the backends belong to the placers.
 - `sc-format`: the checker uses the span of a parse model value, to read a Liberty expression in place.
-- `sc-io`: the checker uses the readers and their parse models only: the Verilog loader joins nets and ties constants, and the checker maps the parse model itself.
+- `sc-liberty`: the checker uses the Liberty reader and its parse model only.
+- `sc-io`: the checker uses the Verilog reader and its parse model only: the Verilog loader joins nets and ties constants, and the checker maps the parse model itself.
 
 Edges are judged where they are reached, per crate, not as one closure of the group: `sc-equiv` to `sc-check` fails, while `sc-equiv` to `sc-equiv-search`, which uses `sc-check`, passes. The shared crates have lists of their own (`[isolated.equiv.shared]`). A crate that a group crate reaches and that has no list fails, even when it has no workspace dependency. The external crates of each shared crate are on `[isolated.equiv.shared-external]`, default deny like `external`. So `sc-worker` to `sc-frontend`, `sc-io` to `sc-libbuild`, `sc-slang` to `sc-frontend` or `sc-check` to `sc-synth` fails for every crate that reaches them.
 
@@ -141,7 +143,7 @@ The cost is linear in both models plus one pairing map per table (ports, pins, r
 
 `sc_equiv::run::run_frontend` takes a `FrontendJob` (the slang AST JSON of gold, the hash of its bundle, the Word IR text of the implementation, the top, clock, resets, optional Liberty files, the run directory, the budget, simulation rounds, search depth, x-rate limit and seed) and returns a `Report` (diagnostics, verdict, stats). The steps:
 
-1. The Liberty files, if any, are read with the `sc-io` reader and become one `CellLib` that both mappings get. Gold is mapped from the AST and verified; the implementation is read from the Word IR text and verified. A refusal of any of these is `EQV0005` with its reasons; nothing is searched.
+1. The Liberty files, if any, are read with the `sc-liberty` reader and become one `CellLib` that both mappings get. Gold is mapped from the AST and verified; the implementation is read from the Word IR text and verified. A refusal of any of these is `EQV0005` with its reasons; nothing is searched.
 2. The miter and the cover model are built and written to `equiv/cert/model.aig` and `equiv/cover/cover.aig`. No output bit is `EQV0012`.
 3. The engine of the job (knob `equiv.engine`, section [Engines](#engines)) looks for a proof. Name pairs, simulation and the facts of the RTL mapping give candidate lemmas and induction keeps the inductive ones; `equiv/facts.tsv` lists the facts with their sources, clauses and kept lemmas. `equiv/drops.tsv` lists, for the loops over the paired candidates (not the second loop over all simulation candidates), every dropped item with its round and cause (`base`, `reset`, `exhausted` for a call that ran out of conflicts, in a step round the second call, `cti`) and every kept lemma, each lemma as its excuses and relation in literals of `model.aig`.
 4. If the lemmas prove every bad: the witness is written to `equiv/cert/witness.aig` and the certificate checker (`equiv.checker`, the own split checker by default) runs through the `Runner`; its log is `equiv/cert/checker.log`. If they prove some bads only, every cell input bad and every side-condition bad (the side conditions of gold, `Model::side_conditions`, bads `side:<instance path><signal>` that no mapping makes today) among them, and an unproved side-condition bad leaves every bit unproved and builds no certificate: `equiv/cert/model-partial.aig` (the cone of influence of those bads in `model.aig`, see [Certificates](/design/equivalence-check/certificates/)) and `equiv/cert/witness-partial.aig` are written and checked the same way, log `equiv/cert/checker-partial.log`. A rejection is `EQV0006` and an internal error. A bit is proved only by an accepted check whose model keeps its bad.

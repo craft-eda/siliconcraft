@@ -2,8 +2,8 @@
 
 use sc_api::diag::Diagnostic;
 
-use crate::Span;
 use crate::codes::LIB0008;
+use sc_format::Span;
 
 /// A Boolean expression.
 #[derive(Clone, Debug, PartialEq, Eq)]

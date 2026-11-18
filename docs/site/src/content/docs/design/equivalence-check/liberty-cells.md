@@ -3,7 +3,7 @@ title: Liberty cells
 description: How the equivalence check uses a Liberty library for pin directions, library clock gates and cell functions.
 ---
 
-A Liberty library gives the check three facts about a cell: the direction of each pin, whether the cell is an integrated clock gate, and what the cell computes. The library is read with the `sc-io` Liberty reader and its parse model; `CellLib` (in `sc-equiv-model`) holds the result.
+A Liberty library gives the check three facts about a cell: the direction of each pin, whether the cell is an integrated clock gate, and what the cell computes. The library is read with the `sc-liberty` reader and its parse model; `CellLib` (in `sc-equiv-model`) holds the result.
 
 ## Pin directions
 
@@ -27,7 +27,7 @@ An instance of a module that no source defines is an `UninstantiatedDef` in the 
 
 ## Cell functions
 
-`functional_module(lib, cell)` builds one model module for a cell from its Liberty `function`, `three_state` and `ff` data. The checker blasts the expressions itself (`sc_io::liberty::expr` parses them); the synthesis library build is not used. `from_liberty` parses every expression once; a function that does not parse, a bus or a statetable only marks the cell, and the error (`EQV0336`) is raised when that cell is asked for.
+`functional_module(lib, cell)` builds one model module for a cell from its Liberty `function`, `three_state` and `ff` data. The checker blasts the expressions itself (`sc_liberty::expr` parses them); the synthesis library build is not used. `from_liberty` parses every expression once; a function that does not parse, a bus or a statetable only marks the cell, and the error (`EQV0336`) is raised when that cell is asked for.
 
 - `function` [@liberty-rm, p. 248]: `'` and `!` are not, `^` xor, `*`, `&` and a space and, `+` and `|` or, `0` and `1` constants; inversion binds first, then xor, then and, then or. Each operator is the bitwise op of the model on one bit, so x propagates by the operator rules and gold (`Dual`) and impl (`Two`) read the same module. A name must be an input pin, or in an output function a state variable of the `ff` group; any other name is `EQV0336`.
 - `three_state` [@liberty-rm, p. 280] is the condition that gives high impedance, so the output is `Op::Tristate` with the enable `!condition` and the data `function`.

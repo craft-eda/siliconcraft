@@ -4,8 +4,8 @@
 //! the enclosing group. Rows for groups the reader skips as a whole document what is inside
 //! them.
 
-use crate::coverage::Construct;
 use sc_api::construct_table;
+use sc_format::coverage::Construct;
 
 /// Every construct the reader knows, by (context, name). A name ending in `*` matches any
 /// name with that prefix. Anything not listed is unknown (`LIB0006`).
@@ -726,9 +726,9 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
 /// p129-130 and p136-138), so a name with no row of its own in those contexts takes the row of `pin`.
 #[must_use]
 pub fn find(context: &str, name: &str) -> Option<&'static Construct> {
-    crate::coverage::lookup(CONSTRUCTS, context, name).or_else(|| {
+    sc_format::coverage::lookup(CONSTRUCTS, context, name).or_else(|| {
         matches!(context, "bus" | "bundle")
-            .then(|| crate::coverage::lookup(CONSTRUCTS, "pin", name))
+            .then(|| sc_format::coverage::lookup(CONSTRUCTS, "pin", name))
             .flatten()
     })
 }
@@ -736,7 +736,7 @@ pub fn find(context: &str, name: &str) -> Option<&'static Construct> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::coverage::Support;
+    use sc_format::coverage::Support;
 
     fn support(ctx: &str, name: &str) -> Support {
         find(ctx, name)

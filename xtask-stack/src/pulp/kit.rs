@@ -807,7 +807,7 @@ fn reference(
         .as_ref()
         .with_context(|| format!("{CONFIG}: library `sky130_hd` has no `reference`"))?;
     let bytes = std::fs::read(liberty).with_context(|| liberty.display().to_string())?;
-    let (l, _) = sc_io::liberty::read(&bytes, &liberty.display().to_string())
+    let (l, _) = sc_liberty::read(&bytes, &liberty.display().to_string())
         .map_err(|d| anyhow::anyhow!("{}: {d:?}", liberty.display()))?;
     let unit = l
         .capacitive_load_unit

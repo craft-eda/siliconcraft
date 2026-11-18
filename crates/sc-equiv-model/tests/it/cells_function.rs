@@ -36,7 +36,7 @@ fn sky() -> &'static (CellLib, Vec<(String, String)>) {
         let dir = std::env::var_os("SC_SKY130_HD").expect("SC_SKY130_HD is set by nix develop");
         let path = std::path::PathBuf::from(dir).join("sky130_fd_sc_hd__tt_025C_1v80.lib");
         let bytes = std::fs::read(&path).unwrap();
-        let (lib, _) = sc_io::liberty::read(&bytes, "sky130.lib").unwrap();
+        let (lib, _) = sc_liberty::read(&bytes, "sky130.lib").unwrap();
         // The function and three_state text of every output pin, by (cell, pin), for the
         // independent evaluator.
         let mut texts = Vec::new();
@@ -52,7 +52,7 @@ fn sky() -> &'static (CellLib, Vec<(String, String)>) {
 }
 
 fn lib_of(text: &str) -> CellLib {
-    let (lib, _) = sc_io::liberty::read(text.as_bytes(), "t.lib").unwrap();
+    let (lib, _) = sc_liberty::read(text.as_bytes(), "t.lib").unwrap();
     from_liberty(&lib).unwrap()
 }
 
@@ -1044,7 +1044,7 @@ fn asap7_dffasrhqnx1_builds_and_qn_reads_variable1() {
     let dir = std::env::var_os("SC_ASAP7").expect("SC_ASAP7 is set by nix develop");
     let path = std::path::PathBuf::from(dir).join("asap7sc7p5t_SEQ_RVT_TT_nldm_220123.lib");
     let bytes = std::fs::read(&path).unwrap();
-    let (raw, _) = sc_io::liberty::read(&bytes, "asap7_seq.lib").unwrap();
+    let (raw, _) = sc_liberty::read(&bytes, "asap7_seq.lib").unwrap();
     let lib = from_liberty(&raw).unwrap();
     let cell = "DFFASRHQNx1_ASAP7_75t_R";
     let m = functional_module(&lib, cell).unwrap_or_else(|d| panic!("{cell}: {:?}", codes(&d)));
@@ -1318,7 +1318,7 @@ fn asap7_sequential_cells_all_build_and_none_needs_a_held_variable2() {
     let dir = std::env::var_os("SC_ASAP7").expect("SC_ASAP7 is set by nix develop");
     let path = std::path::PathBuf::from(dir).join("asap7sc7p5t_SEQ_RVT_TT_nldm_220123.lib");
     let bytes = std::fs::read(&path).unwrap();
-    let (raw, _) = sc_io::liberty::read(&bytes, "asap7_seq.lib").unwrap();
+    let (raw, _) = sc_liberty::read(&bytes, "asap7_seq.lib").unwrap();
     let lib = from_liberty(&raw).unwrap();
     let (mut built, mut flops, mut latches, mut empty) = (0, 0, 0, 0);
     let mut refused = Vec::new();

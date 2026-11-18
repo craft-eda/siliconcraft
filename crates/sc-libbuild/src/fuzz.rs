@@ -10,7 +10,7 @@ use crate::ctx::Ctx;
 /// When the expansion panics, makes more pins than the limit allows, or keeps a bus order with
 /// more members than the limit.
 pub fn bus_expansion(data: &[u8]) {
-    let Ok((lib, _)) = sc_io::liberty::read(data, "fuzz.lib") else {
+    let Ok((lib, _)) = sc_liberty::read(data, "fuzz.lib") else {
         return;
     };
     let mut ctx = Ctx::new();
@@ -32,7 +32,7 @@ mod tests {
     /// every 11th position changed: a fixed set, no randomness.
     #[test]
     fn the_seeds_and_their_edits_do_not_break_the_expansion() {
-        for seed in sc_io::fuzz::SEEDS_LIBERTY {
+        for seed in sc_liberty::fuzz::SEEDS_LIBERTY {
             let b = seed.as_bytes();
             bus_expansion(b);
             for cut in (0..b.len()).step_by(5) {

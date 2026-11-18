@@ -2,7 +2,7 @@
 
 use sc_db::library::{SourceUnits, Thresholds};
 use sc_format::Spanned;
-use sc_io::liberty::Library;
+use sc_liberty::Library;
 use sc_text::num::Num;
 
 use crate::codes::{LB0001, LB0020, LB0050, LB0051, LB0052};
@@ -89,7 +89,7 @@ impl Row<'_> {
 }
 
 /// The nine rows of the library-level thresholds and the derate, with the published defaults.
-fn rows(t: &sc_io::liberty::Thresholds) -> [Row<'_>; 9] {
+fn rows(t: &sc_liberty::Thresholds) -> [Row<'_>; 9] {
     let d = Thresholds::default();
     let pct = |name, given, default, page| Row {
         name,
@@ -316,7 +316,7 @@ mod tests {
 
     fn run(header: &str) -> (Option<LibertyUnits>, Vec<String>) {
         let src = format!("library (t) {{\n{header}\n}}\n");
-        let lib = sc_io::liberty::read(src.as_bytes(), "t.lib").unwrap().0;
+        let lib = sc_liberty::read(src.as_bytes(), "t.lib").unwrap().0;
         let mut ctx = Ctx::new();
         let u = from_liberty(&lib, "t.lib", &mut ctx);
         let codes = ctx
@@ -385,7 +385,7 @@ mod tests {
 
     fn thresholds_of(header: &str) -> (Option<Thresholds>, Vec<(String, String)>) {
         let src = format!("library (t) {{\n{header}\n}}\n");
-        let lib = sc_io::liberty::read(src.as_bytes(), "t.lib").unwrap().0;
+        let lib = sc_liberty::read(src.as_bytes(), "t.lib").unwrap().0;
         let mut ctx = Ctx::new();
         let t = thresholds(&lib, "t.lib", &mut ctx);
         let d = ctx

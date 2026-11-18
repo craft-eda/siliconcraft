@@ -1020,6 +1020,16 @@ mod tests {
     }
 
     #[test]
+    fn sc_equiv_model_may_read_liberty_but_not_use_sc_io() {
+        let t = real();
+        let v = found_one(&t, "sc-equiv-model", &["sc-liberty", "sc-format"]);
+        assert_eq!(v, Vec::<String>::new());
+        let v = found_one(&t, "sc-equiv-model", &["sc-io"]);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].contains("sc-equiv-model -> sc-io"), "{v:?}");
+    }
+
+    #[test]
     fn real_table_names_workspace_crates_only() {
         let t = real();
         // The world holds every crate the table names; no configuration line is reported.
@@ -1175,7 +1185,7 @@ mod tests {
         // The edge that each shared crate must not have, and a group crate that uses it.
         for (shared, bad, krate) in [
             ("sc-worker", "sc-frontend", "sc-equiv-rtl"),
-            ("sc-io", "sc-libbuild", "sc-equiv-model"),
+            ("sc-liberty", "sc-libbuild", "sc-equiv-model"),
             ("sc-slang", "sc-frontend", "sc-equiv-rtl"),
             ("sc-check", "sc-synth", "sc-equiv-search"),
             ("sc-kernel", "sc-timing", "sc-equiv"),
@@ -1204,12 +1214,15 @@ mod tests {
     #[test]
     fn shared_edge_message_names_the_chain() {
         let t = real();
-        let io: Vec<&str> = vec!["sc-api", "sc-core", "sc-db", "sc-libbuild"];
-        let extra = [one("sc-io", &io), one("sc-equiv-model", &["sc-io"])];
+        let io: Vec<&str> = vec!["sc-api", "sc-format", "sc-text", "sc-libbuild"];
+        let extra = [
+            one("sc-liberty", &io),
+            one("sc-equiv-model", &["sc-liberty"]),
+        ];
         let v = found(&t, &extra);
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(
-            v[0].contains("sc-equiv-model -> sc-io -> sc-libbuild"),
+            v[0].contains("sc-equiv-model -> sc-liberty -> sc-libbuild"),
             "{v:?}"
         );
         assert!(v[0].contains("forbidden to the group"), "{v:?}");
@@ -1217,16 +1230,16 @@ mod tests {
 
     #[test]
     fn shared_edge_that_is_not_forbidden_but_unlisted_fails() {
-        // `sc-io` -> `sc-word` is an edge that no table names.
+        // `sc-liberty` -> `sc-word` is an edge that no table names.
         let t = real();
         let extra = [
-            one("sc-io", &["sc-api", "sc-core", "sc-db", "sc-word"]),
-            one("sc-equiv-model", &["sc-io"]),
+            one("sc-liberty", &["sc-api", "sc-format", "sc-text", "sc-word"]),
+            one("sc-equiv-model", &["sc-liberty"]),
         ];
         let v = found(&t, &extra);
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(
-            v[0].contains("through sc-io, which may not depend on it"),
+            v[0].contains("through sc-liberty, which may not depend on it"),
             "{v:?}"
         );
     }
@@ -1271,12 +1284,12 @@ mod tests {
             if p.name == "sc-equiv-model" {
                 p.dependencies.pop();
                 p.dependencies.push(Dependency {
-                    name: "sc-io".to_owned(),
+                    name: "sc-liberty".to_owned(),
                     kind: None,
                     ..Default::default()
                 });
             }
-            if p.name == "sc-io" {
+            if p.name == "sc-liberty" {
                 p.dependencies.push(Dependency {
                     name: "sc-synth".to_owned(),
                     kind: None,
@@ -1287,7 +1300,8 @@ mod tests {
         let v = reaches(&t, &m);
         assert!(
             v.iter()
-                .any(|s| s.contains("sc-io -> sc-synth") && s.contains("not a workspace member")),
+                .any(|s| s.contains("sc-liberty -> sc-synth")
+                    && s.contains("not a workspace member")),
             "{v:?}"
         );
     }
@@ -1429,7 +1443,7 @@ mod tests {
 
     #[test]
     fn dev_edges_count_from_root_only() {
-        // `sc-db`, reached through `sc-io`, has a dev-dependency on `sc-frontend`. Only the
+        // `sc-db`, reached through `sc-word`, has a dev-dependency on `sc-frontend`. Only the
         // dev edges of a group crate itself are followed, so this passes.
         let t = real();
         let extra = [
@@ -1437,7 +1451,7 @@ mod tests {
                 "sc-db",
                 &["sc-core", "sc-api", "sc-mmap", "dev:sc-frontend"],
             ),
-            one("sc-equiv-model", &["sc-io"]),
+            one("sc-equiv-model", &["sc-liberty"]),
         ];
         assert_eq!(found(&t, &extra), Vec::<String>::new());
     }
@@ -1477,7 +1491,10 @@ mod tests {
         // A new crate that an allowed crate gains is not on its `shared` list.
         let mut with_new = world(
             &t,
-            &[one("sc-io", &["sc-api", "sc-core", "sc-db", "sc-newcrate"])],
+            &[one(
+                "sc-liberty",
+                &["sc-api", "sc-format", "sc-text", "sc-newcrate"],
+            )],
         );
         with_new.packages.push(Package {
             id: "sc-newcrate".to_owned(),
@@ -1486,11 +1503,11 @@ mod tests {
             ..Default::default()
         });
         with_new.workspace_members.push("sc-newcrate".to_owned());
-        // Reached from a group crate that uses `sc-io`.
+        // Reached from a group crate that uses `sc-liberty`.
         for p in &mut with_new.packages {
             if p.name == "sc-equiv-model" {
                 p.dependencies.push(Dependency {
-                    name: "sc-io".to_owned(),
+                    name: "sc-liberty".to_owned(),
                     kind: None,
                     ..Default::default()
                 });
@@ -1505,13 +1522,19 @@ mod tests {
             .get_mut("equiv")
             .unwrap_or_else(|| panic!("equiv"))
             .shared
-            .remove("sc-io");
+            .remove("sc-liberty");
         let v = found(
             &t2,
-            &[one("sc-equiv-model", &["sc-io"]), one("sc-io", &["sc-api"])],
+            &[
+                one("sc-equiv-model", &["sc-liberty"]),
+                one("sc-liberty", &["sc-api"]),
+            ],
         );
         assert_eq!(v.len(), 1, "{v:?}");
-        assert!(v[0].contains("sc-io, which has no `shared` list"), "{v:?}");
+        assert!(
+            v[0].contains("sc-liberty, which has no `shared` list"),
+            "{v:?}"
+        );
         // A reached leaf crate (no workspace dependency) without a `shared` list is refused too.
         let mut t3 = real();
         t3.isolated
@@ -1519,7 +1542,7 @@ mod tests {
             .unwrap_or_else(|| panic!("equiv"))
             .shared
             .remove("sc-text");
-        let v = found(&t3, &[one("sc-equiv-model", &["sc-io"])]);
+        let v = found(&t3, &[one("sc-equiv-model", &["sc-liberty"])]);
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(
             v[0].contains("sc-text, which has no `shared` list"),
@@ -1959,6 +1982,7 @@ mod tests {
             ("sc-equiv-search", "sc_sat"),
             ("sc-equiv-search", "sc_kernel"),
             ("sc-equiv-model", "sc_io"),
+            ("sc-equiv-model", "sc_liberty"),
             ("sc-equiv-model", "sc_db"),
             ("sc-equiv-rtl", "sc_frontend"),
             ("sc-equiv-model", "sc_bit"),
@@ -1982,37 +2006,46 @@ mod tests {
         // not be told from the uses of another module of the same name.
         for (text, want) in [
             ("use sc_io::verilog;", "`sc_io::verilog`"),
-            ("use sc_io::{verilog, liberty};", "`sc_io::verilog`"),
+            ("use sc_io::{verilog, model};", "`sc_io::verilog`"),
             (
                 "use sc_io::verilog::{self, read};",
                 "is not an allowed path",
             ),
             ("use sc_io::verilog as v;", "`sc_io::verilog`"),
-            ("use sc_io::liberty as lib;", "`sc_io::liberty`"),
+            ("use sc_liberty as lib;", "is used without a path"),
+            ("use sc_liberty::model::*;", "is not an allowed path"),
             ("use sc_io::verilog::*;", "is not an allowed path"),
             ("use sc_io::*;", "`sc_io`"),
             ("use sc_io as io;", "is used without a path"),
         ] {
-            let v = bans("sc-equiv-model", text);
+            let v = bans("sc-equiv-net", text);
             assert!(!v.is_empty(), "{text}");
             assert!(v.iter().any(|m| m.contains(want)), "{text}: {v:?}");
         }
-        let v = bans("sc-equiv-model", "use sc_io::{verilog, liberty};");
+        let v = bans("sc-equiv-net", "use sc_io::{verilog, model};");
         assert_eq!(v.len(), 2, "{v:?}");
         // Spelled out, the same items are allowed.
         none(
-            "sc-equiv-model",
+            "sc-equiv-net",
             &[
                 "use sc_io::verilog::read;",
                 "use sc_io::verilog::read::read;",
                 "use sc_io::verilog::{Netlist, Module, model::Instance};",
                 "use sc_io::verilog::model::Netlist;",
-                "use sc_io::liberty::expr::Expr;",
-                "use sc_io::liberty::{read, Library};",
-                "use sc_io::{liberty::model};",
+                "use sc_liberty::expr::Expr;",
+                "use sc_liberty::{read, Library};",
+                "use sc_liberty::{model};",
+                "let n = sc_io::verilog::read(src);",
+            ],
+        );
+        none(
+            "sc-equiv-model",
+            &[
+                "use sc_liberty::expr::Expr;",
+                "use sc_liberty::{read, Library};",
+                "use sc_liberty::{model};",
                 "use sc_format::{Span, Spanned};",
                 "use sc_format::span::Span;",
-                "let n = sc_io::verilog::read(src);",
             ],
         );
     }
@@ -2032,9 +2065,25 @@ mod tests {
     }
 
     #[test]
-    fn sc_io_paths_are_the_readers_and_their_models() {
+    fn sc_liberty_paths_are_the_reader_and_its_model() {
         each_hits(
             "sc-equiv-model",
+            &[
+                "use sc_liberty::CONSTRUCTS;",
+                "use sc_liberty::INVENTORY;",
+                "use sc_liberty::scan::Scanner;",
+                "use sc_liberty::codes::LIB0001;",
+                "use sc_liberty::fuzz::liberty;",
+                "use sc_liberty::constructs::find;",
+                "use sc_liberty::CellAreaDef;",
+            ],
+        );
+    }
+
+    #[test]
+    fn sc_io_paths_are_the_readers_and_their_models() {
+        each_hits(
+            "sc-equiv-net",
             &[
                 "use sc_io::verilog::load;",
                 "let d = sc_io::verilog::load(src, &mut db);",
@@ -2050,8 +2099,6 @@ mod tests {
                 "use sc_io::sdc::read;",
                 "use sc_io::guides::read;",
                 "use sc_io::bookshelf::load;",
-                "use sc_io::liberty::Expr;",
-                "use sc_io::liberty::CONSTRUCTS;",
                 "use sc_io::glob::matches;",
                 "use sc_io::testdata::X;",
             ],
@@ -2061,7 +2108,7 @@ mod tests {
             "span",
         ] {
             let text = format!("use sc_io::{root_item};");
-            assert_eq!(bans("sc-equiv-model", &text).len(), 1, "{text}");
+            assert_eq!(bans("sc-equiv-net", &text).len(), 1, "{text}");
         }
     }
 
@@ -2547,7 +2594,7 @@ mod tests {
 
     #[test]
     fn source_scan_accepts_allowed_paths() {
-        let text = "use sc_api::diag::Code;\nuse sc_core::x;\nuse sc_io::liberty::expr::Expr;\n\
+        let text = "use sc_api::diag::Code;\nuse sc_core::x;\nuse sc_liberty::expr::Expr;\n\
                     use sc_aiger::Aig;\nuse sc_equiv_aig::Aig;\nuse sc_equiv::run;\n";
         assert_eq!(
             scan("sc-equiv-model", "src/a.rs", text),

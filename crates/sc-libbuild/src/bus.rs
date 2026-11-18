@@ -16,7 +16,7 @@ use std::collections::HashMap;
 
 use sc_db::library::{Master, MasterBus};
 use sc_format::{Span, Spanned};
-use sc_io::liberty::{Bus, BusKind, BusType, Cell, Library, Pin};
+use sc_liberty::{Bus, BusKind, BusType, Cell, Library, Pin};
 
 use crate::codes::{LB0054, LB0055, LB0056, LB0057, LB0058, LB0059, LB0061, LB0062};
 use crate::ctx::Ctx;
@@ -491,7 +491,7 @@ mod tests {
     use std::fmt::Write as _;
 
     use sc_api::diag::Diagnostic;
-    use sc_io::liberty::read;
+    use sc_liberty::read;
 
     use super::*;
 

@@ -30,8 +30,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use sc_equiv_model::ir::CellTarget;
-use sc_io::liberty::expr::Expr;
-use sc_io::liberty::{Cell, Library, SeqKind};
+use sc_liberty::expr::Expr;
+use sc_liberty::{Cell, Library, SeqKind};
 
 /// The dependency tables of the cells of a library, by cell name.
 #[derive(Clone, Debug, Default)]
@@ -102,7 +102,7 @@ fn target_of(lib: &Library, cell: &Cell) -> CellTarget {
             continue;
         }
         let Some(f) = &pin.function else { continue };
-        let Ok(e) = sc_io::liberty::expr::parse(&f.value, f.span, "") else {
+        let Ok(e) = sc_liberty::expr::parse(&f.value, f.span, "") else {
             continue;
         };
         let mut vars = Vec::new();
@@ -110,7 +110,7 @@ fn target_of(lib: &Library, cell: &Cell) -> CellTarget {
         // The enable of a three-state output decides whether it drives, so the output reads
         // it as well. An enable that does not parse leaves the pin out (it reads every input).
         if let Some(t) = &pin.three_state {
-            let Ok(te) = sc_io::liberty::expr::parse(&t.value, t.span, "") else {
+            let Ok(te) = sc_liberty::expr::parse(&t.value, t.span, "") else {
                 continue;
             };
             collect(&te, &mut vars);
@@ -146,7 +146,7 @@ fn target_of(lib: &Library, cell: &Cell) -> CellTarget {
 /// The outputs of a cell without functions whose timing groups are all clock edges: they read
 /// nothing in the same step. A bus with a function keeps every input.
 fn edge_only_outputs(lib: &Library, cell: &Cell) -> BTreeMap<String, Vec<String>> {
-    let edges = |t: &[sc_io::liberty::Timing]| {
+    let edges = |t: &[sc_liberty::Timing]| {
         t.iter().all(|t| {
             matches!(
                 t.timing_type.as_deref().map(str::trim),
@@ -154,7 +154,7 @@ fn edge_only_outputs(lib: &Library, cell: &Cell) -> BTreeMap<String, Vec<String>
             )
         })
     };
-    let output = |p: &sc_io::liberty::Pin| p.direction.as_deref().map(str::trim) == Some("output");
+    let output = |p: &sc_liberty::Pin| p.direction.as_deref().map(str::trim) == Some("output");
     let mut table = BTreeMap::new();
     for p in &cell.pins {
         if output(p) && p.function.is_none() && !p.timing.is_empty() && edges(&p.timing) {
@@ -234,7 +234,7 @@ mod tests {
     use super::*;
 
     fn deps(text: &str) -> CellTarget {
-        let (lib, _) = sc_io::liberty::read(text.as_bytes(), "t.lib").unwrap();
+        let (lib, _) = sc_liberty::read(text.as_bytes(), "t.lib").unwrap();
         CellDeps::from_liberty(&lib).target("MEM")
     }
 

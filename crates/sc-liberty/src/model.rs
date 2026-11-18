@@ -1,7 +1,7 @@
 //! The Liberty model. Values are in the file's own units; nothing is converted.
 
-use crate::num::Num;
-use crate::{Span, Spanned};
+use sc_format::{Span, Spanned};
+use sc_text::num::Num;
 
 /// A Liberty library.
 #[derive(Clone, Debug, PartialEq)]

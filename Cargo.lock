@@ -4856,6 +4856,7 @@ dependencies = [
  "sc-io",
  "sc-kernel",
  "sc-libbuild",
+ "sc-liberty",
  "sc-macro",
  "sc-opt",
  "sc-pins",
@@ -4941,6 +4942,7 @@ dependencies = [
  "sc-format",
  "sc-io",
  "sc-kernel",
+ "sc-liberty",
  "sc-mmap",
  "sc-server",
  "sc-tcl",
@@ -5058,6 +5060,7 @@ dependencies = [
  "sc-equiv-search",
  "sc-equiv-word",
  "sc-io",
+ "sc-liberty",
  "serde_json",
  "tempfile",
 ]
@@ -5092,7 +5095,7 @@ dependencies = [
  "sc-equiv-aig",
  "sc-equiv-model",
  "sc-format",
- "sc-io",
+ "sc-liberty",
 ]
 
 [[package]]
@@ -5103,6 +5106,7 @@ dependencies = [
  "sc-core",
  "sc-equiv-model",
  "sc-io",
+ "sc-liberty",
 ]
 
 [[package]]
@@ -5216,7 +5220,6 @@ dependencies = [
  "sc-format",
  "sc-text",
  "serde_json",
- "winnow",
 ]
 
 [[package]]
@@ -5255,8 +5258,20 @@ dependencies = [
  "sc-db",
  "sc-format",
  "sc-io",
+ "sc-liberty",
  "sc-text",
  "serde_json",
+]
+
+[[package]]
+name = "sc-liberty"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "sc-api",
+ "sc-format",
+ "sc-text",
+ "winnow",
 ]
 
 [[package]]
@@ -7825,6 +7840,7 @@ dependencies = [
  "sc-io",
  "sc-kernel",
  "sc-libbuild",
+ "sc-liberty",
  "sc-rcx-rules",
  "sc-route",
  "sc-sat",

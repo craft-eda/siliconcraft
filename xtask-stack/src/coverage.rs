@@ -39,12 +39,12 @@ pub struct Format {
 pub const FORMATS: &[Format] = &[
     Format {
         name: "Liberty",
-        table: sc_io::liberty::CONSTRUCTS,
-        inventory: sc_io::liberty::INVENTORY,
+        table: sc_liberty::CONSTRUCTS,
+        inventory: sc_liberty::INVENTORY,
         page: "liberty.md",
         title: "Liberty coverage",
-        source: "sc_io::liberty::CONSTRUCTS",
-        versions: sc_io::liberty::VERSIONS,
+        source: "sc_liberty::CONSTRUCTS",
+        versions: sc_liberty::VERSIONS,
         writes: &[],
         reference: "Liberty User Guides and Reference Manual Suite R-2020.09. RM is the Reference Manual and UG1 is User Guide Volume 1; CCST, CCSN and CCSP are the CCS timing (3.4), noise (1.4) and power (5.0) characterization guides. Pages are the printed page numbers. A physical library file (UG2) is rejected with LIB0010 and not inventoried.",
         edition: "R-2020.09",

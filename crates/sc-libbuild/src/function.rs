@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use sc_db::library::{Aig, FnVar, Function};
-use sc_io::liberty::expr::Expr;
+use sc_liberty::expr::Expr;
 
 /// The most variables a truth table holds.
 pub(crate) const TT_MAX_VARS: usize = 6;
@@ -317,7 +317,7 @@ pub(crate) fn simulate(f: &Function, vars: &[FnVar]) -> Option<Vec<u64>> {
 #[cfg(test)]
 mod tests {
     use sc_format::Span;
-    use sc_io::liberty::expr::parse;
+    use sc_liberty::expr::parse;
 
     use super::*;
 

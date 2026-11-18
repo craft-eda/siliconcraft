@@ -323,7 +323,7 @@ mod tests {
         let src = "library (x) {\n  time_unit : \"1ns\";\n  cell (a) { area : ; }\n}\n";
         std::fs::write(&path, src).unwrap();
         let file = path.to_str().unwrap();
-        let errs = sc_io::liberty::read(src.as_bytes(), file).unwrap_err();
+        let errs = sc_liberty::read(src.as_bytes(), file).unwrap_err();
         let out = render(&errs[0]);
         assert!(out.contains("bad.lib:3:"), "{out}");
         assert!(out.contains("3 |   cell (a) { area : ; }"), "{out}");

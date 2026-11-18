@@ -65,6 +65,7 @@ sc-tiles = { path = "../sc-tiles" }
 rayon = "1.12.0"
 sc-format = { path = "../sc-format" }
 sc-io = { path = "../sc-io" }
+sc-liberty = { path = "../sc-liberty" }
 sc-kernel = { path = "../sc-kernel" }
 sc-worker = { path = "../sc-worker" }
 serde_json = { workspace = true }

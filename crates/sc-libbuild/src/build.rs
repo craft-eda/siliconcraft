@@ -250,7 +250,7 @@ pub fn build_multi_rc(
     let lib_files: Vec<&SourceFile> = std::iter::once(&inputs.liberty).chain(more).collect();
     let libertys: Vec<_> = lib_files
         .iter()
-        .map(|f| sc_io::liberty::read(&f.bytes, &f.path))
+        .map(|f| sc_liberty::read(&f.bytes, &f.path))
         .collect();
     let tech = sc_io::lef::read(&inputs.tech_lef.bytes, &inputs.tech_lef.path);
     let cells: Vec<_> = inputs
@@ -279,7 +279,7 @@ pub fn build_multi_rc(
     }
     let cells: Vec<_> = cells.into_iter().flatten().collect();
 
-    let libs: Vec<(&str, &sc_io::liberty::Library)> = lib_files
+    let libs: Vec<(&str, &sc_liberty::Library)> = lib_files
         .iter()
         .map(|f| f.path.as_str())
         .zip(&libertys)
@@ -378,7 +378,7 @@ fn digests(inputs: &LibInputs, more: &[SourceFile]) -> Vec<InputDigest> {
 
 /// Runs the import steps on read files. `None` when a step cannot continue.
 fn import(
-    libs: &[(&str, &sc_io::liberty::Library)],
+    libs: &[(&str, &sc_liberty::Library)],
     tech_lef: &sc_io::lef::Lef,
     tech_path: &str,
     lefs: &[(&str, &sc_io::lef::Lef)],
@@ -390,7 +390,7 @@ fn import(
         .iter()
         .map(|&(path, lib)| (path, crate::bus::expand(lib, path, ctx)))
         .collect();
-    let libs: Vec<(&str, &sc_io::liberty::Library)> =
+    let libs: Vec<(&str, &sc_liberty::Library)> =
         expanded.iter().map(|(p, (l, _))| (*p, &**l)).collect();
     let (lib_path, liberty) = *libs.first()?;
     let (dbu, grid, mut layers, mut sites) = physical::tech_with(tech_lef, tech_path, rc, ctx)?;

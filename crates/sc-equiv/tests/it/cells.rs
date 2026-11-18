@@ -177,7 +177,7 @@ mod rtl_gold {
         let dir = std::env::var_os("SC_SKY130_HD").expect("SC_SKY130_HD is set by nix develop");
         let path = std::path::PathBuf::from(dir).join("sky130_fd_sc_hd__tt_025C_1v80.lib");
         let bytes = std::fs::read(path).unwrap();
-        let (lib, _) = sc_io::liberty::read(&bytes, "sky130.lib").unwrap();
+        let (lib, _) = sc_liberty::read(&bytes, "sky130.lib").unwrap();
         sc_equiv::model::cells::from_liberty(&lib).unwrap()
     }
 

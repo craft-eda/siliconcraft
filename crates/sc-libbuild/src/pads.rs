@@ -12,7 +12,7 @@ use sc_api::diag::Diagnostic;
 use sc_db::library::{
     ClassSub, InputLevels, Master, MasterClass, MasterIo, OutputLevels, PinPad, PinUse,
 };
-use sc_io::liberty::{Cell, Library};
+use sc_liberty::{Cell, Library};
 use sc_text::num::Num;
 
 use crate::codes::{
@@ -694,7 +694,7 @@ mod tests {
 
     fn run(header: &str, cell: &str, class: &str, pins: &str) -> (Vec<Master>, Vec<Diagnostic>) {
         let src = format!("library (t) {{\n{header}\n{cell}\n}}\n");
-        let lib = sc_io::liberty::read(src.as_bytes(), "t.lib").unwrap().0;
+        let lib = sc_liberty::read(src.as_bytes(), "t.lib").unwrap().0;
         let mut masters = masters_of(&lef_macro(class, pins));
         let mut ctx = Ctx::new();
         let _ = apply(&[("t.lib", &lib)], &mut masters, &mut ctx);
@@ -1036,7 +1036,7 @@ mod tests {
             let src = format!(
                 "library (t) {{\nvoltage_unit : \"1V\"; voltage_map (vdd, 1);\n{cell}\n}}\n"
             );
-            sc_io::liberty::read(src.as_bytes(), "t.lib").unwrap().0
+            sc_liberty::read(src.as_bytes(), "t.lib").unwrap().0
         };
         let a = file(
             "cell (a) { pad_cell : true; pg_pin (vdd) { voltage_name : vdd; pg_type : primary_power; } pin (pad) { direction : inout; is_pad : true; } }",

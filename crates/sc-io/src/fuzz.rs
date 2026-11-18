@@ -1,4 +1,4 @@
-//! Fuzz entry points and seed snippets for the Liberty, LEF, Verilog, SDC, Bookshelf and DEF readers.
+//! Fuzz entry points and seed snippets for the LEF, Verilog, SDC, Bookshelf and DEF readers.
 //!
 //! Each entry point runs a reader and asserts that every diagnostic span is in bounds. The
 //! readers never panic otherwise. The `fuzz/` crate (cargo-fuzz) and the bounded proptest
@@ -8,232 +8,6 @@ use sc_api::diag::{Diagnostic, Location};
 
 use crate::Span;
 use crate::verilog::{Conns, Expr, Netlist};
-
-/// Small valid Liberty snippets that cover every supported construct.
-pub const SEEDS_LIBERTY: &[&str] = &[
-    r#"
-library (tiny) {
-  time_unit : "1ns";
-  capacitive_load_unit (1, pf);
-  delay_model : table_lookup;
-  input_threshold_pct_rise : 50;
-  input_threshold_pct_fall : 50;
-  output_threshold_pct_rise : 50;
-  output_threshold_pct_fall : 50;
-  slew_lower_threshold_pct_rise : 20;
-  slew_lower_threshold_pct_fall : 20;
-  slew_upper_threshold_pct_rise : 80;
-  slew_upper_threshold_pct_fall : 80;
-  slew_derate_from_library : 1.0;
-  default_max_transition : 1.5;
-  default_max_capacitance : 0.5;
-  default_max_fanout : 8;
-  default_fanout_load : 1;
-  wire_load (small) {
-    area : 0.5;
-    capacitance : 1.2;
-    resistance : 0.001;
-    slope : 0.186;
-    fanout_length (1, 1.68);
-    fanout_length (2, 2.5);
-  }
-  wire_load_selection (sel) {
-    wire_load_from_area (0, 100, small);
-  }
-  default_wire_load : "small";
-  default_wire_load_mode : top;
-  pulling_resistance_unit : "1kohm";
-  lu_table_template (tmpl_2x2) {
-    variable_1 : input_net_transition;
-    variable_2 : total_output_net_capacitance;
-    index_1 ("0.01, 0.1");
-    index_2 ("0.001, 0.01");
-  }
-  cell (INV_X1) {
-    area : 3.75;
-    cell_footprint : "inv";
-    dont_use : false;
-    pg_pin (VDD) {
-      pg_type : primary_power;
-    }
-    pin (A) {
-      direction : input;
-      capacitance : 0.0023;
-      rise_capacitance : 0.0024;
-      fall_capacitance : 0.0022;
-      max_transition : 1.5;
-      fanout_load : 2;
-      input_threshold_pct_rise : 45;
-      input_threshold_pct_fall : 55;
-      slew_lower_threshold_pct_rise : 25;
-      slew_lower_threshold_pct_fall : 25;
-      slew_upper_threshold_pct_rise : 75;
-      slew_upper_threshold_pct_fall : 75;
-      clock : "false";
-    }
-    pin (Y) {
-      direction : output;
-      function : "!A";
-      three_state : "!A";
-      max_capacitance : 0.1;
-      max_fanout : 4;
-      timing () {
-        related_pin : "A";
-        timing_type : combinational;
-        timing_sense : negative_unate;
-        when : "B";
-        cell_rise (tmpl_2x2) {
-          index_1 ("0.01, 0.1");
-          index_2 ("0.001, 0.01");
-          values ("0.1, 0.2", \
-                  "0.3, 0.4");
-        }
-        cell_fall (tmpl_2x2) {
-          values ("0.1, 0.2", "0.3, 0.4");
-        }
-        rise_transition (tmpl_2x2) {
-          values ("0.1, 0.2", "0.3, 0.4");
-        }
-        fall_transition (tmpl_2x2) {
-          values ("0.1, 0.2", "0.3, 0.4");
-        }
-      }
-    }
-  }
-}
-"#,
-    r#"
-library (seq) {
-  time_unit : "1ps";
-  capacitive_load_unit (1, ff);
-  /* a comment */
-  cell (DFF) {
-    area : 20;
-    ff (IQ, IQN) {
-      clocked_on : "CLK";
-      clocked_on_also : "CLK";
-      next_state : "D";
-      clear : "!R";
-      preset : "!S";
-      clear_preset_var1 : H;
-      clear_preset_var2 : L;
-    }
-    pin (D) { direction : input; capacitance : 1; }
-    pin (CLK) { direction : input; clock : "true"; capacitance : 1; }
-    pin (Q) {
-      direction : output;
-      function : "IQ";
-      timing () {
-        related_pin : "CLK";
-        rise_constraint (t) { values ("1, 2"); }
-        fall_constraint (t) { values ("1, 2"); }
-      }
-    }
-  }
-  cell (LAT) {
-    area : 10;
-    latch (IQ, IQN) {
-      enable : "G";
-      enable_also : "G";
-      data_in : "D";
-      clear : "!R";
-      preset : "!S";
-    }
-  }
-  cell (ICG) {
-    area : 10;
-    clock_gating_integrated_cell : "latch_posedge_precontrol_obs";
-    is_clock_gating_cell : true;
-    pin (CLK) { direction : input; capacitance : 1; clock_gate_clock_pin : true; }
-    pin (EN) { direction : input; capacitance : 1; clock_gate_enable_pin : true; }
-    pin (TE) { direction : input; capacitance : 1; clock_gate_test_pin : true; }
-    pin (OBS) { direction : output; clock_gate_obs_pin : true; }
-    pin (GCLK) { direction : output; clock_gate_out_pin : true; }
-  }
-  cell (ISO) {
-    area : 5;
-    is_isolation_cell : true;
-    is_clock_isolation_cell : false;
-    is_level_shifter : true;
-    level_shifter_type : HL_LH;
-    always_on : true;
-    retention_cell : "style";
-    switch_cell_type : coarse_grain;
-    pg_pin (VBK) { pg_type : backup_power; }
-  }
-}
-"#,
-    r#"
-library (buses) {
-  delay_model : table_lookup;
-  bus_naming_style : "%s[%d]";
-  type (data) {
-    base_type : array;
-    data_type : bit;
-    bit_width : 4;
-    bit_from : 3;
-    bit_to : 0;
-    downto : true;
-  }
-  cell (RAM) {
-    bus_naming_style : "%s_%d";
-    type (addr) { base_type : array; data_type : bit; bit_width : 2; bit_from : 1; bit_to : 0; }
-    bus (d) {
-      bus_type : data;
-      direction : input;
-      capacitance : 0.01;
-      clock : false;
-      function : "x";
-      pin (d[1:0]) { capacitance : 0.02; }
-      timing () {
-        related_pin : "clk";
-        timing_type : setup_rising;
-      }
-    }
-    bundle (b) {
-      members (b0, b1);
-      direction : output;
-      capacitance : 0.01;
-      function : "y";
-      pin (b0) { capacitance : 0.03; }
-      timing () { related_pin : "clk"; }
-    }
-    pin (clk) { direction : input; clock : true; }
-  }
-}
-"#,
-    r#"
-library (pads) {
-  delay_model : table_lookup;
-  voltage_unit : "1V";
-  current_unit : "1mA";
-  define_cell_area (bond_pads, pad_slots);
-  define_cell_area (pad_drivers, pad_driver_sites);
-  voltage_map (VDDIO, 3.3);
-  voltage_map (VSSIO, 0);
-  input_voltage (PADIN) { vil : 0.8; vih : 2.4; vimin : 0; vimax : 3.6; }
-  output_voltage (PADOUT) { vol : 0.3; voh : 3.0; vomin : 0; vomax : 3.6; }
-  cell (OUTPAD) {
-    area : 100;
-    pad_cell : true;
-    dont_touch : true;
-    bond_pads : 1;
-    pad_drivers : 2;
-    pg_pin (VDDIO) { voltage_name : VDDIO; pg_type : primary_power; is_pad : false; }
-    pin (PAD) {
-      direction : output;
-      is_pad : true;
-      drive_current : 4;
-      output_voltage : PADOUT;
-      related_power_pin : VDDIO;
-      related_ground_pin : VSSIO;
-    }
-    pin (C2P) { direction : input; input_voltage : PADIN; }
-  }
-  cell (FILL) { area : 10; pad_cell : true; is_filler_cell : true; }
-}
-"#,
-];
 
 /// Small valid LEF snippets that cover every supported construct.
 pub const SEEDS_LEF: &[&str] = &[
@@ -831,17 +605,6 @@ fn check(diags: &[Diagnostic], len: usize) {
     }
 }
 
-/// Reads `data` as Liberty and checks every diagnostic span.
-///
-/// # Panics
-///
-/// Only when a diagnostic span is out of bounds.
-pub fn liberty(data: &[u8]) {
-    match crate::liberty::read(data, "fuzz.lib") {
-        Ok((_, diags)) | Err(diags) => check(&diags, data.len()),
-    }
-}
-
 /// Reads `data` as LEF and checks every diagnostic span.
 ///
 /// # Panics
@@ -1001,26 +764,13 @@ fn bookshelf_kind(name: &str) -> u8 {
     }
 }
 
-/// Parses `data` (lossy UTF-8) as a Liberty function expression and checks the error span.
-///
-/// # Panics
-///
-/// Only when the error span is out of bounds.
-pub fn liberty_expr(data: &[u8]) {
-    let text = String::from_utf8_lossy(data);
-    let span = Span::from_range(0, text.len());
-    if let Err(d) = crate::liberty::expr::parse(&text, span, "fuzz.lib") {
-        check(&[d], text.len());
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
 
     use super::*;
     use crate::coverage::{Construct, Support};
-    use crate::{def as def_reader, lef, liberty, sdc, verilog};
+    use crate::{def as def_reader, lef, sdc, verilog};
 
     const INSERTS: &[&str] = &[
         "{", "}", "(", ")", ";", ":", "\"", "/*", "\\\n", "END", "\n",
@@ -1169,11 +919,6 @@ mod tests {
         #![proptest_config(ProptestConfig { cases: 512, .. ProptestConfig::default() })]
 
         #[test]
-        fn liberty_random_bytes(d in prop::collection::vec(any::<u8>(), 0..4096)) {
-            liberty(&d);
-        }
-
-        #[test]
         fn lef_random_bytes(d in prop::collection::vec(any::<u8>(), 0..4096)) {
             lef(&d);
         }
@@ -1189,11 +934,6 @@ mod tests {
         }
 
         #[test]
-        fn expr_random_bytes(d in prop::collection::vec(any::<u8>(), 0..4096)) {
-            liberty_expr(&d);
-        }
-
-        #[test]
         fn sdc_random_bytes(d in prop::collection::vec(any::<u8>(), 0..4096)) {
             super::sdc(&d);
         }
@@ -1201,11 +941,6 @@ mod tests {
         #[test]
         fn sdc_mutated_seeds(d in mutated_sdc()) {
             super::sdc(&d);
-        }
-
-        #[test]
-        fn liberty_mutated_seeds(d in mutated(SEEDS_LIBERTY, INSERTS)) {
-            liberty(&d);
         }
 
         #[test]
@@ -1236,13 +971,6 @@ mod tests {
 
     #[test]
     fn seeds_parse_clean() {
-        for s in SEEDS_LIBERTY {
-            let (_, diags) = liberty::read(s.as_bytes(), "s.lib").unwrap();
-            assert!(
-                diags.iter().all(|d| d.code() != crate::codes::LIB0006),
-                "{diags:?}"
-            );
-        }
         for s in SEEDS_LEF {
             let (_, diags) = lef::read(s.as_bytes(), "s.lef").unwrap();
             assert!(
@@ -1390,7 +1118,6 @@ mod tests {
 
     #[test]
     fn seeds_cover_supported_constructs() {
-        assert_covered(liberty::constructs::CONSTRUCTS, SEEDS_LIBERTY);
         assert_covered(lef::constructs::CONSTRUCTS, SEEDS_LEF);
         let code = strip_comments(&SEEDS_VERILOG.join("\n"));
         for c in verilog::CONSTRUCTS

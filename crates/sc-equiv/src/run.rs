@@ -1042,13 +1042,13 @@ fn read_input(st: &mut State, path: &Path) -> Option<Vec<u8>> {
 fn liberty(
     files: &[PathBuf],
     st: &mut State,
-) -> Result<Option<(CellLib, sc_io::liberty::Library)>, ()> {
-    let mut merged: Option<sc_io::liberty::Library> = None;
+) -> Result<Option<(CellLib, sc_liberty::Library)>, ()> {
+    let mut merged: Option<sc_liberty::Library> = None;
     for path in files {
         let bytes = read_input(st, path).ok_or(())?;
         st.input_hashes
             .push((format!("liberty:{}", file_name(path)), hash(&bytes)));
-        match sc_io::liberty::read(&bytes, &file_name(path)) {
+        match sc_liberty::read(&bytes, &file_name(path)) {
             Ok((lib, notes)) => {
                 st.diags.extend(notes);
                 match &mut merged {
@@ -1057,7 +1057,7 @@ fn liberty(
                     // the file that a bus of a cell names goes with the cell, after the cell's
                     // own groups, so the bus finds the type of its file: one copy per bus.
                     Some(m) => {
-                        let sc_io::liberty::Library { cells, types, .. } = lib;
+                        let sc_liberty::Library { cells, types, .. } = lib;
                         m.cells.extend(cells.into_iter().map(|mut c| {
                             for b in &c.buses {
                                 let Some(name) = &b.bus_type else { continue };

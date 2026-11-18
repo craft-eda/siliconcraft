@@ -1,0 +1,161 @@
+//! The diagnostic codes of this crate.
+
+use sc_api::diag::{Code, CodeInfo};
+
+/// Liberty syntax error.
+pub const LIB0001: Code = Code::error("LIB0001");
+/// Liberty groups nested deeper than [`sc_format::MAX_DEPTH`].
+pub const LIB0002: Code = Code::error("LIB0002");
+/// A Liberty number that is not finite.
+pub const LIB0003: Code = Code::error("LIB0003");
+/// A Liberty construct the reader rejects (error).
+pub const LIB0004: Code = Code::error("LIB0004");
+/// A Liberty construct the reader ignores (note, folded per construct).
+pub const LIB0005: Code = Code::note("LIB0005");
+/// A Liberty construct that is not in the published reference (warning, folded per construct).
+pub const LIB0006: Code = Code::warning("LIB0006");
+/// A Liberty value of the wrong type or arity.
+pub const LIB0007: Code = Code::error("LIB0007");
+/// A bad Liberty function expression.
+pub const LIB0008: Code = Code::error("LIB0008");
+/// A Liberty table whose `values` count is not the product of its local index lengths.
+pub const LIB0009: Code = Code::error("LIB0009");
+/// A physical library group (`phys_library`) where a `library` group is expected (error).
+pub const LIB0010: Code = Code::error("LIB0010");
+/// A Liberty library without `delay_model`: the published default `table_lookup` applies (note).
+pub const LIB0011: Code = Code::note("LIB0011");
+/// A Liberty `delay_model` other than `table_lookup` (error).
+pub const LIB0012: Code = Code::error("LIB0012");
+/// The `fanout_length` fanouts of a Liberty `wire_load` group do not increase (error).
+pub const LIB0013: Code = Code::error("LIB0013");
+/// A Liberty `default_wire_load_mode` that is not `top`, `segmented` or `enclosed` (error).
+pub const LIB0014: Code = Code::error("LIB0014");
+
+/// The codes of this crate, with their explanations.
+pub const CODES: &[CodeInfo] = &[
+    CodeInfo {
+        code: LIB0001,
+        summary: "Liberty syntax error",
+        explanation: "The Liberty text breaks the syntax: an unclosed string, comment or \
+                      group, or a missing `;`, `)` or `}`. The location is the byte range of \
+                      the problem. Severity: error.",
+    },
+    CodeInfo {
+        code: LIB0002,
+        summary: "Liberty groups nested too deep",
+        explanation: "Groups are nested deeper than the scanner accepts (`MAX_DEPTH`). \
+                      Real libraries stay far below the limit. Severity: error.",
+    },
+    CodeInfo {
+        code: LIB0003,
+        summary: "Liberty number not finite",
+        explanation: "A number in the Liberty file is too large for an `f64`, such as `1e999`, so \
+                      it is not finite. Severity: error.",
+    },
+    CodeInfo {
+        code: LIB0004,
+        summary: "Liberty construct not supported",
+        explanation: "The Liberty file uses a construct of the published reference that the \
+                      reader cannot represent without losing meaning. The message names the \
+                      construct and says why. Severity: error.",
+    },
+    CodeInfo {
+        code: LIB0005,
+        summary: "Liberty construct ignored",
+        explanation: "The Liberty file uses a construct of the published reference that the reader \
+                      skips because the compiled library does not store it. The note says what is \
+                      lost. One note per construct and context, with a count. The reader coverage \
+                      page lists every construct. Severity: note.",
+    },
+    CodeInfo {
+        code: LIB0006,
+        summary: "unknown Liberty construct",
+        explanation: "The Liberty file uses a name that is not in the published reference \
+                      inventory. The reader skips it. One warning per construct and context, with \
+                      a count. Check the spelling. Severity: warning.",
+    },
+    CodeInfo {
+        code: LIB0007,
+        summary: "Liberty value of the wrong type or arity",
+        explanation: "A Liberty attribute has a value of the wrong type, or a group has the \
+                      wrong number of arguments. The message names the statement. Severity: \
+                      error.",
+    },
+    CodeInfo {
+        code: LIB0008,
+        summary: "bad Liberty function expression",
+        explanation: "A `function`, `three_state`, `clear` or similar expression cannot be \
+                      parsed. The message gives the expression and the reason. Severity: \
+                      error.",
+    },
+    CodeInfo {
+        code: LIB0009,
+        summary: "Liberty table values do not match its indexes",
+        explanation: "The number of `values` in a table is not the product of its own index \
+                      lengths. A table with indexes from its template is checked later, by the lib \
+                      build. Severity: error.",
+    },
+    CodeInfo {
+        code: LIB0010,
+        summary: "Liberty physical library not supported",
+        explanation: "The file starts with a physical library group, `phys_library` or \
+                      `physical_library`, which holds layers, vias, design rules and macros \
+                      instead of cells. The reader reads `library` groups only and rejects the \
+                      file. Severity: error.",
+    },
+    CodeInfo {
+        code: LIB0011,
+        summary: "Liberty library without delay_model",
+        explanation: "The `library` group has no `delay_model` attribute. The Liberty \
+                      Reference Manual (R-2020.09, p24) gives `table_lookup` as the default, \
+                      and the reader applies it. One note per library. Severity: note.",
+    },
+    CodeInfo {
+        code: LIB0012,
+        summary: "Liberty delay model is not table lookup",
+        explanation: "The `delay_model` attribute names a model other than `table_lookup`, \
+                      such as `generic_cmos`, `cmos2`, `piecewise_cmos`, `dcm` or `polynomial` (the list of \
+                      User Guide Volume 1 R-2020.09, p27, Example 1). The \
+                      delay data of these models (coefficients, intrinsic delays and \
+                      resistances) has no representation in the compiled library, so the \
+                      reader rejects the library instead of dropping it. Severity: error.",
+    },
+    CodeInfo {
+        code: LIB0013,
+        summary: "Liberty wire load fanouts are out of order",
+        explanation: "The `fanout_length` statements of a `wire_load` group do not have strictly \
+                      increasing fanouts: a fanout equals or is below the one before it. The \
+                      table is read by fanout, with the `slope` beyond the last one, so an \
+                      unordered table has no meaning. The lengths may fall as the fanout grows; \
+                      only the fanouts must increase. The message names the group, the fanout \
+                      and the one before it. Severity: error.",
+    },
+    CodeInfo {
+        code: LIB0014,
+        summary: "Liberty default_wire_load_mode is not a published value",
+        explanation: "The `default_wire_load_mode` attribute has a value other than `top`, \
+                      `segmented` or `enclosed`, the three values of the Liberty Reference \
+                      Manual (R-2020.09, p17). The mode says how a wire load model is chosen \
+                      for the nets of a hierarchy, so an unknown value has no meaning. The \
+                      message names the value. Severity: error.",
+    },
+];
+
+#[cfg(test)]
+mod tests {
+    use super::CODES;
+
+    #[test]
+    fn liberty_codes_are_valid() {
+        let mut seen = std::collections::BTreeSet::new();
+        for c in CODES {
+            assert!(c.code.is_valid(), "{}", c.code.as_str());
+            let s = c.code.as_str();
+            assert!(s.starts_with("LIB"), "{s}");
+            assert!(seen.insert(s.to_owned()), "duplicate {s}");
+            assert!(!c.summary.is_empty() && !c.explanation.is_empty());
+            assert!(c.explanation.contains("Severity: "), "{s}");
+        }
+        assert_eq!(CODES.len(), 14);
+    }
+}

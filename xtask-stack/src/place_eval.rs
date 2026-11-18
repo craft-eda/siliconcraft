@@ -451,7 +451,7 @@ fn parse_report(summary: &str) -> Result<Setup> {
 
 /// Whether a Liberty cell is a buffer: no sequential group, no clock gate, one input pin and
 /// one output pin whose `function` is that input.
-fn is_buffer(c: &sc_io::liberty::Cell) -> bool {
+fn is_buffer(c: &sc_liberty::Cell) -> bool {
     let dir = |d: &str| {
         c.pins
             .iter()
@@ -479,7 +479,7 @@ fn buffer_cells(libertys: &[PathBuf]) -> Result<BTreeSet<String>> {
     let mut out = BTreeSet::new();
     for f in libertys {
         let bytes = std::fs::read(f).with_context(|| format!("cannot read {}", f.display()))?;
-        let (lib, _) = sc_io::liberty::read(&bytes, &f.display().to_string())
+        let (lib, _) = sc_liberty::read(&bytes, &f.display().to_string())
             .map_err(|d| anyhow::anyhow!("{}: {d:?}", f.display()))?;
         out.extend(
             lib.cells
@@ -2655,7 +2655,7 @@ dont_use = []
     /// flop and a tri-state driver are not buffers.
     #[test]
     fn buffers_are_found_by_their_function() {
-        let (lib, _) = sc_io::liberty::read(LIB.as_bytes(), "t.lib").unwrap();
+        let (lib, _) = sc_liberty::read(LIB.as_bytes(), "t.lib").unwrap();
         let bufs: Vec<&str> = lib
             .cells
             .iter()

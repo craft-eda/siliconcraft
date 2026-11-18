@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
-use sc_io::liberty::{Cell, TableKind};
+use sc_liberty::{Cell, TableKind};
 
 use super::profile::FurtherRow;
 
@@ -186,7 +186,7 @@ fn log_shape(log: &str) -> Result<(u32, u32, u32)> {
     Ok((r, c, m))
 }
 
-fn pin<'a>(cell: &'a Cell, bus: &str) -> Result<&'a sc_io::liberty::Bus> {
+fn pin<'a>(cell: &'a Cell, bus: &str) -> Result<&'a sc_liberty::Bus> {
     cell.buses
         .iter()
         .find(|b| b.attrs.name == bus)
@@ -210,8 +210,7 @@ pub fn read_macro(dir: &Path, name: &str) -> Result<Macro> {
     let lib_bytes = rd("_TT_1p8V_25C.lib")?;
     let log = String::from_utf8(rd(".log")?)?;
     let (lef, _) = sc_io::lef::read(&lef_bytes, name).map_err(|d| anyhow!("{name}.lef: {d:?}"))?;
-    let (lib, _) =
-        sc_io::liberty::read(&lib_bytes, name).map_err(|d| anyhow!("{name} lib: {d:?}"))?;
+    let (lib, _) = sc_liberty::read(&lib_bytes, name).map_err(|d| anyhow!("{name} lib: {d:?}"))?;
     let m = lef.macros.first().ok_or_else(|| anyhow!("no macro"))?;
     let (w, h) = m.size.ok_or_else(|| anyhow!("no SIZE"))?;
     let cell = lib.cells.first().ok_or_else(|| anyhow!("no cell"))?;

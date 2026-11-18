@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use sc_api::diag::Diagnostic;
 use sc_io::lef::{Lef, Macro};
-use sc_io::liberty::{Cell, Library};
+use sc_liberty::{Cell, Library};
 
 use crate::codes::{LB0003, LB0004, LB0005, LB0012, LB0038, LB0042, LB0107};
 use crate::ctx::Ctx;
@@ -183,7 +183,7 @@ mod tests {
 
     fn liberty(cells: &str) -> Library {
         let src = format!("library (t) {{\n{cells}\n}}\n");
-        sc_io::liberty::read(src.as_bytes(), "t.lib").unwrap().0
+        sc_liberty::read(src.as_bytes(), "t.lib").unwrap().0
     }
 
     fn run(lib: &str, lef_src: &str) -> Vec<Diagnostic> {
@@ -360,7 +360,7 @@ mod tests {
         let tech_src = read(dir.join("sky130_fd_sc_hd__nom.tlef"));
         let tech = sc_io::lef::read(&tech_src, "tech.lef").unwrap().0;
         let lib_src = read(dir.join("sky130_fd_sc_hd__tt_025C_1v80.lib"));
-        let lib = sc_io::liberty::read(&lib_src, "sky.lib").unwrap().0;
+        let lib = sc_liberty::read(&lib_src, "sky.lib").unwrap().0;
         let mut names: Vec<_> = std::fs::read_dir(dir.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())
