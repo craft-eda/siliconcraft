@@ -30,6 +30,7 @@ impl Par for KernelPar {
 
 use crate::codes::{
     SYN1002, SYN1003, SYN1004, SYN1005, SYN1006, SYN1007, SYN1008, SYN1009, SYN1011, SYN1012,
+    SYN1013,
 };
 
 /// The code of a refusal of the copy.
@@ -43,6 +44,7 @@ pub fn refusal_code(r: FlatRefusal) -> Code {
         FlatRefusal::NoOutputs => SYN1008,
         FlatRefusal::Loop => SYN1009,
         FlatRefusal::Wire => SYN1011,
+        FlatRefusal::Segment => SYN1013,
     }
 }
 
@@ -186,6 +188,7 @@ mod tests {
             (FlatRefusal::NoOutputs, "SYN1008"),
             (FlatRefusal::Loop, "SYN1009"),
             (FlatRefusal::Wire, "SYN1011"),
+            (FlatRefusal::Segment, "SYN1013"),
         ];
         for (r, code) in all {
             let c = refusal_code(r);

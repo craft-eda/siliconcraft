@@ -108,6 +108,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 
 use sc_api::diag::Diagnostic;
+use sc_core::hier_name::{self, HierPath, SegError};
 use sc_core::id::{DpRegionId, LibCellId};
 use sc_db::{Column, LibSet};
 
@@ -140,6 +141,9 @@ pub enum FlatRefusal {
     Unbound,
     /// Two sequential elements, or two fixed cells, get the same flat name.
     Name,
+    /// The name of an instance, a sequential element or a fixed cell holds the hierarchy
+    /// separator `/`, so its flat name would read back as two names.
+    Segment,
     /// A cell with no outputs.
     NoOutputs,
     /// A loop through logic that no instance breaks.
@@ -177,6 +181,25 @@ impl From<Diagnostic> for FlatError {
 
 fn refuse<T>(kind: FlatRefusal, message: String) -> Result<T, FlatError> {
     Err(FlatError::Refused(kind, message))
+}
+
+/// Refuses `name` of a `what` (instance, sequential element, fixed cell) of module `mname`
+/// when it holds the hierarchy separator. An empty name is left to the verifier.
+fn check_segment(what: &str, name: &str, mname: &str) -> Result<(), FlatError> {
+    match hier_name::seg(name) {
+        Err(SegError::Separator { seg }) => refuse(
+            FlatRefusal::Segment,
+            format!(
+                "the {what} {seg} of module {mname} has the hierarchy separator `/` in its name"
+            ),
+        ),
+        Ok(_) | Err(SegError::Empty) => Ok(()),
+    }
+}
+
+/// `path` followed by the name `name`. An empty name (a verifier error) adds nothing.
+fn join_name(path: &HierPath, name: &str) -> HierPath {
+    hier_name::seg(name).map_or_else(|_| path.clone(), |s| path.join(s))
 }
 
 /// A parallel map: the one thing the copy needs from a runtime. `map(n, f)` is `f(0)` to
@@ -458,6 +481,9 @@ fn layout(
     let mut seqs = Vec::new();
     let mut regions = BTreeSet::new();
     let insts_rows = src.insts_of(m);
+    for &i in &insts_rows {
+        check_segment("instance", src.str(src.inst_name(i)), mname)?;
+    }
     for n in src.nodes_of(m) {
         match src.node_kind(n) {
             NodeKind::And | NodeKind::Xor => {
@@ -471,6 +497,7 @@ fn layout(
                         format!("{n} is a sequential node with no element row"),
                     )));
                 };
+                check_segment("sequential element", src.str(src.seq_name(s)), mname)?;
                 seqs.push((count(gates.len())?, s.raw()));
                 gates.push(n.raw());
                 regions.extend(src.node_dp_region(n).map(DpRegionId::raw));
@@ -515,6 +542,7 @@ fn layout(
         let n_ins = src.cells.pins.get(c.raw())[1];
         let mut masters = 0;
         if src.cell_kind(c) == CellKind::Fixed {
+            check_segment("fixed cell", src.str(src.cell_name(c)), mname)?;
             let (pi, po) = src.cell_master_pins(c);
             if pi.len() != n_ins as usize {
                 return refuse(
@@ -733,7 +761,12 @@ struct Occ {
 }
 
 /// The instance path of occurrence `o`.
-fn path_of(src: &BitIr, occs: &[Occ], mut o: u32) -> String {
+fn path_of(src: &BitIr, occs: &[Occ], o: u32) -> String {
+    occs_path(src, occs, o).as_flat().to_owned()
+}
+
+/// The instance path of occurrence `o`, as a [`HierPath`].
+fn occs_path(src: &BitIr, occs: &[Occ], mut o: u32) -> HierPath {
     let mut parts: Vec<&str> = Vec::new();
     while o != 0 && o != NONE {
         let occ = occs[o as usize];
@@ -741,7 +774,9 @@ fn path_of(src: &BitIr, occs: &[Occ], mut o: u32) -> String {
         o = occ.parent;
     }
     parts.reverse();
-    parts.join("/")
+    parts
+        .into_iter()
+        .fold(HierPath::root(), |p, n| join_name(&p, n))
 }
 
 /// The flat copy of a module, laid out and checked, before any row of it is made.
@@ -874,11 +909,9 @@ impl<'a> FlatPlan<'a> {
             let have = src.insts.pins.get(ir)[1];
             let want = n_in_of(&layouts[cl as usize]);
             if have != want {
-                let mut path = path_of(src, &occs, o);
-                if !path.is_empty() {
-                    path.push('/');
-                }
-                path.push_str(src.str(src.inst_name(BInstId::new(ir))));
+                let path = occs_path(src, &occs, o);
+                let path = join_name(&path, src.str(src.inst_name(BInstId::new(ir))));
+                let path = path.as_flat();
                 return refuse(
                     FlatRefusal::PortCount,
                     format!(
@@ -1049,9 +1082,8 @@ impl<'a> FlatPlan<'a> {
             let k = v - self.node_base[o as usize] - l.gates.len() as u32;
             let ci = l.cell_out.partition_point(|&p| p <= k) - 1;
             let c = CellId::new(l.cells[ci]);
-            let p = self.path(o);
-            let sep = if p.is_empty() { "" } else { "/" };
-            format!(" through the cell {p}{sep}{}", src.str(src.cell_name(c)))
+            let p = join_name(&occs_path(src, &self.occs, o), src.str(src.cell_name(c)));
+            format!(" through the cell {}", p.as_flat())
         });
         format!(
             "loop through logic across the ports of the instances{lead}: {}",
@@ -1500,26 +1532,19 @@ impl<'a> FlatPlan<'a> {
     fn names(&self, st: &mut Strings, empty: u32) -> Result<Names, FlatError> {
         let src = self.src;
         let mut out = Names::default();
-        let mut path = String::new();
         for o in 0..self.occs.len() as u32 {
             let l = self.layout_of(o);
-            path.clear();
-            path.push_str(&self.path(o));
-            let join = |base: &str| -> String {
-                if path.is_empty() {
-                    base.to_owned()
-                } else {
-                    format!("{path}/{base}")
-                }
-            };
+            let path = occs_path(src, &self.occs, o);
+            let join = |base: &str| join_name(&path, base);
             for &(_, srow) in &l.seqs {
                 let name = join(src.str(src.seq_name(SeqId::new(srow))));
-                let (id, fresh) = st.use_name(&name, 1);
+                let (id, fresh) = st.use_name(name.as_flat(), 1);
                 if !fresh {
                     return refuse(
                         FlatRefusal::Name,
                         format!(
-                            "the sequential element {name} of module {} gets a flat name that another element has",
+                            "the sequential element {} of module {} gets a flat name that another element has",
+                            name.as_flat(),
                             src.module_name(l.module)
                         ),
                     );
@@ -1530,12 +1555,13 @@ impl<'a> FlatPlan<'a> {
                 let cell = CellId::new(c);
                 if src.cell_kind(cell) == CellKind::Fixed {
                     let name = join(src.str(src.cell_name(cell)));
-                    let (id, fresh) = st.use_name(&name, 2);
+                    let (id, fresh) = st.use_name(name.as_flat(), 2);
                     if !fresh {
                         return refuse(
                             FlatRefusal::Name,
                             format!(
-                                "the fixed cell {name} of module {} gets a flat name that another cell has",
+                                "the fixed cell {} of module {} gets a flat name that another cell has",
+                                name.as_flat(),
                                 src.module_name(l.module)
                             ),
                         );

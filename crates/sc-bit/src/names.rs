@@ -7,11 +7,21 @@
 
 use std::collections::BTreeMap;
 
+use sc_core::hier_name::{Form, HierPath};
+
 use crate::cut::{CutPoint, TriPin};
 use crate::ids::NodeId;
 use crate::ids::{BModuleId, NONE};
 use crate::ir::BitIr;
 use crate::kind::{BitPortDir, CellKind, NodeKind};
+
+/// `name` as a flat path (one segment, or several of an already flattened module), `None`
+/// when it has an empty segment.
+fn flat_name(name: &str) -> Option<String> {
+    HierPath::parse(Form::Flat, name)
+        .ok()
+        .map(|p| p.as_flat().to_owned())
+}
 
 /// The key function of module `m`: the name of the object plus the role of the pin.
 ///
@@ -35,10 +45,11 @@ pub fn name_key_in<'a>(
     m: BModuleId,
     path: &str,
 ) -> impl Fn(&CutPoint) -> Option<String> + 'a {
-    let prefix = if path.is_empty() {
-        String::new()
-    } else {
-        format!("{path}/")
+    // A path or a name with an empty segment gives no key.
+    let base = HierPath::parse(Form::Flat, path).ok();
+    let prefix = match &base {
+        Some(b) if !b.is_root() => format!("{}/", b.as_flat()),
+        _ => String::new(),
     };
     // A tri-state port node is named by the port it drives.
     let mut tri_port: BTreeMap<u32, (u32, u32)> = BTreeMap::new();
@@ -51,6 +62,7 @@ pub fn name_key_in<'a>(
         }
     }
     move |point| {
+        base.as_ref()?;
         let text = |id: u32| {
             (id < ir.strings.len())
                 .then(|| &**ir.strings.get(id))
@@ -67,7 +79,7 @@ pub fn name_key_in<'a>(
                 if node >= ir.nodes.alive.len() || *ir.nodes.module.get(node) != m.raw() {
                     return None;
                 }
-                let name = text(*ir.seqs.name.get(s))?;
+                let name = text(*ir.seqs.name.get(s)).and_then(flat_name)?;
                 Some(format!("{prefix}{name}#{}", pin.role()))
             }
             CutPoint::Cell { cell, pin } => {
@@ -78,7 +90,7 @@ pub fn name_key_in<'a>(
                 {
                     return None;
                 }
-                let name = text(*ir.cells.name.get(c))?;
+                let name = text(*ir.cells.name.get(c)).and_then(flat_name)?;
                 let (ins, outs) = ir.cell_master_pins(cell);
                 (ins.contains(&pin) || outs.contains(&pin)).then(|| format!("{prefix}{name}#{pin}"))
             }
@@ -87,7 +99,7 @@ pub fn name_key_in<'a>(
                 if i >= ir.insts.alive.len() || *ir.insts.module.get(i) != m.raw() {
                     return None;
                 }
-                let name = text(*ir.insts.name.get(i))?;
+                let name = text(*ir.insts.name.get(i)).and_then(flat_name)?;
                 Some(format!("{prefix}{name}#{pin}"))
             }
             CutPoint::Tri { tri, pin } => {

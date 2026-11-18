@@ -348,6 +348,8 @@ pub const SYN1009: Code = Code::error("SYN1009");
 pub const SYN1011: Code = Code::error("SYN1011");
 /// A fixed cell has an output that the loop checks of the flat copy take as reading every input.
 pub const SYN1012: Code = Code::note("SYN1012");
+/// A name of an instance, element or fixed cell holds the hierarchy separator.
+pub const SYN1013: Code = Code::error("SYN1013");
 /// Register bits replaced by a constant or merged into another register.
 pub const SYN1101: Code = Code::note("SYN1101");
 /// Register correspondence candidates dropped on the conflict budget or the round cap.
@@ -1198,7 +1200,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1007,
         summary: "two inlined elements get the same flat name",
-        explanation: "The name of a register or of a fixed cell in the copy is the instance path, a `/` and its name in its module. Two elements get the same name, for example because a name holds a `/` that equals a path. The message names the element and its module. Rename one of them. The design is as it was. Severity: error.",
+        explanation: "The name of a register or of a fixed cell in the copy is the instance path, a `/` and its name in its module. Two elements get the same name. A name that holds a `/` is refused before (`SYN1013`). The message names the element and its module. Rename one of them. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1008,
@@ -1219,6 +1221,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1012,
         summary: "a fixed cell has an output that reads every input in the loop checks",
         explanation: "The loop checks of the flat copy take what an output of a fixed cell reads from its library view, by the rule of the equivalence check or a stricter one: an output with a function reads the input pins of the function, an output of a memory view (a cell with buses or with no function) whose timing groups are all clock edges reads none, and every other output reads every input. This library cell has outputs of the last kind, and the message gives the reasons that apply: the library set has no data for the cell; its view has no Liberty data; the output has no function and no timing arcs; the cell has buses or no function and the output has a function or timing that is not clock edges only; the output has no function in a cell that has functions; its function reads the state of a latch or clock gate, which is read as transparent; or its function or an arc names a pin or state that is no input, output or bidirectional pin of the cell. A loop that runs through the cell may be reported although the cell breaks it. The message names the library cell and the number of cells of it in the modules of the tree. The copy goes on. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1013,
+        summary: "a name in the flat copy holds the hierarchy separator",
+        explanation: "The name of an instance, a sequential element or a fixed cell holds `/`, for example an escaped RTL identifier `a/b`. The flat copy joins instance names with `/`, so the flat name would read back as two names and could pair with another object. The copy refuses the name even when no other object has the same flat name (`SYN1007` is the case of two objects with one flat name). The message names the object, its name and the module. Rename the object in the source. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1101,

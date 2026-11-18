@@ -167,8 +167,46 @@ fn colliding_flops() -> (BitIr, BModuleId) {
 fn a_slash_in_a_name_that_collides_with_the_path_is_refused() {
     let (ir, top) = colliding_flops();
     let (k, m) = refusal(inline_all(&ir, top));
-    assert_eq!(k, FlatRefusal::Name);
-    assert!(m.contains("u/q") && m.contains("another element"), "{m}");
+    assert_eq!(k, FlatRefusal::Segment);
+    assert!(m.contains("u/q") && m.contains("module top"), "{m}");
+}
+
+#[test]
+fn a_slash_in_a_flop_name_without_a_collision_is_refused_with_its_name() {
+    let mut ir = BitIr::new();
+    let top = ir.add_module("top");
+    let c = ir.add_input(top, "clk", 0).unwrap();
+    let x = ir.add_input(top, "x", 0).unwrap();
+    let spec = DffSpec {
+        clk: c,
+        d: x,
+        en: None,
+        async_ctrl: None,
+        sync_ctrl: None,
+    };
+    let (_, q) = ir.dff(top, spec, "a/b", None).unwrap();
+    ir.add_output(top, "y", 0, q).unwrap();
+    let (k, m) = refusal(inline_all(&ir, top));
+    assert_eq!(k, FlatRefusal::Segment);
+    assert!(m.contains("sequential element a/b"), "{m}");
+}
+
+#[test]
+fn a_slash_in_an_instance_name_without_a_collision_is_refused_with_its_name() {
+    let mut ir = BitIr::new();
+    let leaf = ir.add_module("leaf");
+    let a = ir.add_input(leaf, "a", 0).unwrap();
+    ir.add_output(leaf, "y", 0, a).unwrap();
+    let top = ir.add_module("top");
+    let x = ir.add_input(top, "x", 0).unwrap();
+    let (_, o) = ir.inst(top, leaf, "a/b", &[x]).unwrap();
+    ir.add_output(top, "y", 0, o[0]).unwrap();
+    let (k, m) = refusal(inline_all(&ir, top));
+    assert_eq!(k, FlatRefusal::Segment);
+    assert!(
+        m.contains("instance a/b") && m.contains("module top"),
+        "{m}"
+    );
 }
 
 #[test]
@@ -188,8 +226,36 @@ fn two_fixed_cells_with_one_flat_name_are_refused() {
         .unwrap();
     ir.add_output(top, "y", 0, p[0]).unwrap();
     let (k, m) = refusal(inline_all(&ir, top));
+    assert_eq!(k, FlatRefusal::Segment);
+    assert!(
+        m.contains("fixed cell u/f") && m.contains("module top"),
+        "{m}"
+    );
+}
+
+#[test]
+fn two_flops_with_one_name_in_a_module_are_refused_as_a_collision() {
+    let mut ir = BitIr::new();
+    let top = ir.add_module("top");
+    let c = ir.add_input(top, "clk", 0).unwrap();
+    let x = ir.add_input(top, "x", 0).unwrap();
+    let spec = DffSpec {
+        clk: c,
+        d: x,
+        en: None,
+        async_ctrl: None,
+        sync_ctrl: None,
+    };
+    let (_, p) = ir.dff(top, spec, "q", None).unwrap();
+    let (_, q) = ir.dff(top, spec, "q", None).unwrap();
+    ir.add_output(top, "y", 0, p).unwrap();
+    ir.add_output(top, "z", 0, q).unwrap();
+    let (k, m) = refusal(inline_all(&ir, top));
     assert_eq!(k, FlatRefusal::Name);
-    assert!(m.contains("u/f") && m.contains("another cell"), "{m}");
+    assert!(
+        m.contains("sequential element q") && m.contains("another element"),
+        "{m}"
+    );
 }
 
 // ---- simulation ----
