@@ -27,6 +27,25 @@ pub fn touches(a: Rect, b: Rect) -> bool {
     a.lo.x <= b.hi.x && b.lo.x <= a.hi.x && a.lo.y <= b.hi.y && b.lo.y <= a.hi.y
 }
 
+/// The root of `i` in a union-find over `p` (a parent index per element), with path halving.
+pub fn find(p: &mut [u32], mut i: u32) -> u32 {
+    while p[i as usize] != i {
+        let g = p[p[i as usize] as usize];
+        p[i as usize] = g;
+        i = g;
+    }
+    i
+}
+
+/// Joins the sets of `a` and `b`.
+pub fn union(p: &mut [u32], a: u32, b: u32) {
+    let (ra, rb) = (find(p, a), find(p, b));
+    if ra != rb {
+        // The smaller index is the root, so the result does not depend on the call order.
+        p[ra.max(rb) as usize] = ra.min(rb);
+    }
+}
+
 struct Item(usize, Rect);
 
 fn envelope(r: Rect) -> AABB<[i64; 2]> {

@@ -63,9 +63,12 @@ fn layer16(l: usize) -> Option<u16> {
 
 /// The rectangles of each via definition (library vias, then design vias), relative to the
 /// via origin; `None` for a definition without rectangles.
-type ViaShapes = Option<Vec<(u16, Rect)>>;
+pub type ViaShapes = Option<Vec<(u16, Rect)>>;
 
-fn via_shapes(d: &Design, libs: &LibSet) -> (Vec<ViaShapes>, Vec<ViaShapes>) {
+/// The via definitions' rectangles: library vias, then design vias, each indexed as the
+/// `ViaRef` of a via row.
+#[must_use]
+pub fn via_shapes(d: &Design, libs: &LibSet) -> (Vec<ViaShapes>, Vec<ViaShapes>) {
     let keep = |shapes: &[LibShape]| -> Vec<(u16, Rect)> {
         shapes
             .iter()
@@ -114,6 +117,35 @@ fn via_shapes(d: &Design, libs: &LibSet) -> (Vec<ViaShapes>, Vec<ViaShapes>) {
     (lib, design)
 }
 
+/// The rectangle of a route segment row with the DEF extension rules: an extension the file
+/// leaves out is half the width for regular wiring and 0 for special wiring. `None` for a
+/// virtual connection or a rectangle that leaves the 32-bit range.
+#[must_use]
+pub fn seg_rect_at(d: &Design, r: u32) -> Option<Rect> {
+    let g = &d.segs;
+    let kind = *g.kind.get(r);
+    let width = *g.width.get(r);
+    let half = if kind == RouteKind::Regular {
+        width / 2
+    } else {
+        0
+    };
+    let s = Seg {
+        net: *g.net.get(r),
+        layer: *g.layer.get(r),
+        a: *g.a.get(r),
+        b: *g.b.get(r),
+        width,
+        ext_a: Some(g.ext_a.get(r).unwrap_or(half)),
+        ext_b: Some(g.ext_b.get(r).unwrap_or(half)),
+        kind,
+        status: *g.status.get(r),
+        shape: *g.shape.get(r),
+        form: *g.form.get(r),
+    };
+    seg_rect(&s)
+}
+
 /// The shapes of `d` and the notes and errors of the extraction (`DRC0103`, `DRC0104`).
 /// `supply` gives the supply net (by row) of a pin without a net: instance row and pin name.
 ///
@@ -152,32 +184,13 @@ pub fn shapes_where(
             return;
         }
         let kind = *g.kind.get(r);
-        let width = *g.width.get(r);
-        let half = if kind == RouteKind::Regular {
-            width / 2
-        } else {
-            0
-        };
-        let s = Seg {
-            net: *g.net.get(r),
-            layer: *g.layer.get(r),
-            a: *g.a.get(r),
-            b: *g.b.get(r),
-            width,
-            ext_a: Some(g.ext_a.get(r).unwrap_or(half)),
-            ext_b: Some(g.ext_b.get(r).unwrap_or(half)),
-            kind,
-            status: *g.status.get(r),
-            shape: *g.shape.get(r),
-            form: *g.form.get(r),
-        };
-        let (Some(rect), Some(layer)) = (seg_rect(&s), layer16(s.layer.index())) else {
+        let (Some(rect), Some(layer)) = (seg_rect_at(d, r), layer16(g.layer.get(r).index())) else {
             bad.push(format!("route segment {r}"));
             return;
         };
         v.push(Shape {
             layer,
-            owner: Owner::Net(s.net.raw()),
+            owner: Owner::Net(g.net.get(r).raw()),
             rect,
             class: if kind == RouteKind::Special {
                 Class::Special

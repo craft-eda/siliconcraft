@@ -24,7 +24,7 @@ use sc_core::geom::Rect;
 use sc_db::library::PinAntenna;
 
 use super::tech::{AntennaTech, ModelRule, at_or_below, on_layer, ratio_on_layer};
-use super::union::{measure, pairs_between, pairs_within};
+use super::union::{find, measure, pairs_between, pairs_within, union};
 
 /// A cell pin of a net.
 #[derive(Clone, Copy, Debug)]
@@ -223,23 +223,6 @@ struct Chain {
 }
 
 const NONE: u32 = u32::MAX;
-
-fn find(p: &mut [u32], mut i: u32) -> u32 {
-    while p[i as usize] != i {
-        let g = p[p[i as usize] as usize];
-        p[i as usize] = g;
-        i = g;
-    }
-    i
-}
-
-fn union(p: &mut [u32], a: u32, b: u32) {
-    let (ra, rb) = (find(p, a), find(p, b));
-    if ra != rb {
-        // The smaller index is the root, so the result does not depend on the call order.
-        p[ra.max(rb) as usize] = ra.min(rb);
-    }
-}
 
 #[derive(Clone, Copy)]
 struct El {
