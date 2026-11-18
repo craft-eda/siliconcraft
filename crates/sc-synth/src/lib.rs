@@ -60,7 +60,7 @@ pub use lower::{LowerOpts, Lowered, ValueMap, lower, lower_live, lower_with};
 pub use map::net_region;
 pub use map::{
     AreaFlowEngine, BuildCounts, CellLine, CostKind, CostModel, Cover, CoverEngine, CoverInput,
-    CoverTiming, Critical, Cut, CutDump, CutMatcher, CutRank, CutTimes, Cuts, DFF_NODES,
+    CoverTiming, Critical, TimerError, critical_epsilon, Cut, CutDump, CutMatcher, CutRank, CutTimes, Cuts, DFF_NODES,
     FS_INF, Fs, GATE_NODES, Gate, MapOpts, Mapped, MatchDelay, MinArea,
     ModIndex, ModuleTimes, NetlistStats, PinBind, Priced, Region, RegionCover, RegionRun, Relax,
     RoundStats, SeqBinding, SeqMap, SeqPending, Site, Spliced, DelayInputs, carriers, check_netlist,

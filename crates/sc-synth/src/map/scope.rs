@@ -24,7 +24,8 @@ use super::cuts::{CutRank, CutTimes, enumerate_timed_slots_with};
 use super::delay::{FS_INF, Fs, MatchDelay, ModuleTimes};
 use super::engine::CoverInput;
 use super::netlist::{check_outputs, gate_pins};
-use crate::codes::{SYN0416, SYN0431, SYN0534};
+use crate::codes::{SYN0416, SYN0431, SYN0461, SYN0465, SYN0534};
+use crate::knobs::CRITICAL_RANGE_DEFAULT;
 use crate::matchlib::{MatchLib, RegionBuffer};
 use crate::timing::{ModuleNets, WireModel};
 
@@ -33,7 +34,8 @@ use crate::timing::{ModuleNets, WireModel};
 pub enum Critical {
     /// Gates whose slack is below the threshold in fs (`None`: below no finite slack).
     Slack(Option<Fs>),
-    /// Gates whose slack is at most `wns + r * |wns|`.
+    /// Gates whose slack is at most `wns + epsilon`, epsilon in ps; none when the worst slack is
+    /// zero or more (`critical_epsilon` gives the epsilon).
     WnsRange(f64),
     /// The `p` percent of gates with the worst slack, ties by gate instance ID.
     PercentCells(f64),
@@ -41,13 +43,13 @@ pub enum Critical {
 
 impl Critical {
     /// The selector of the knob values: `mode` is `map.critical`, `slack_ps`
-    /// `map.critical_slack`, `range` `map.critical_range` and `percent`
-    /// `map.critical_percent`; `None` for an unknown mode.
+    /// `map.critical_slack`, `epsilon_ps` the epsilon of `wns_range` in ps (from
+    /// [`critical_epsilon`]) and `percent` `map.critical_percent`; `None` for an unknown mode.
     #[must_use]
-    pub fn from_knobs(mode: &str, slack_ps: f64, range: f64, percent: f64) -> Option<Critical> {
+    pub fn from_knobs(mode: &str, slack_ps: f64, epsilon_ps: f64, percent: f64) -> Option<Critical> {
         match mode {
             "slack" => Some(Critical::Slack(super::delay::fs_of_ps(slack_ps))),
-            "wns_range" => Some(Critical::WnsRange(range)),
+            "wns_range" => Some(Critical::WnsRange(epsilon_ps)),
             "percent_cells" => Some(Critical::PercentCells(percent)),
             _ => None,
         }
@@ -65,16 +67,17 @@ impl Critical {
                 .iter()
                 .map(|&s| finite(s) && t.is_some_and(|t| fs(s) < t))
                 .collect(),
-            Critical::WnsRange(r) => {
+            Critical::WnsRange(eps) => {
                 let wns = slack_ps
                     .iter()
                     .copied()
                     .filter(|s| finite(*s))
                     .min_by(f64::total_cmp);
-                let Some(wns) = wns else {
+                // A worst slack that is met leaves nothing to remap.
+                let Some(wns) = wns.filter(|w| *w < 0.0) else {
                     return vec![false; slack_ps.len()];
                 };
-                let bound = wns + r * wns.abs();
+                let bound = wns + eps;
                 slack_ps.iter().map(|&s| finite(s) && s <= bound).collect()
             }
             Critical::PercentCells(p) => {
@@ -100,6 +103,57 @@ impl Critical {
             }
         }
     }
+}
+
+/// The measured error of the timer of a step's model, in ps: how far the model the mapper reads
+/// can be from the timer that judges the result.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TimerError {
+    /// The error in ps.
+    pub ps: f64,
+    /// Where the measurement is from.
+    pub source: String,
+}
+
+/// The epsilon of `map.critical = wns_range` in ps (Singh et al. 1988, the epsilon-critical
+/// network). The measured timer error `measured` is the epsilon when the knob `map.critical_range`
+/// is not given; a given knob (`knob_given`) is the user's and wins: `range_knob` times the
+/// magnitude of `wns_ps`, with the note `SYN0461`. Without a measurement the registered range
+/// applies, with the note `SYN0465` that names `model`. Pure: the note is returned, not raised.
+#[must_use]
+pub fn critical_epsilon(
+    wns_ps: f64,
+    range_knob: f64,
+    knob_given: bool,
+    measured: Option<&TimerError>,
+    model: &str,
+) -> (f64, Option<Diagnostic>) {
+    let range_ps = |r: f64| r * wns_ps.abs();
+    if knob_given {
+        let eps = range_ps(range_knob);
+        let was = measured.map_or_else(
+            || "no measured timer error".to_owned(),
+            |m| format!("the measured timer error of {} ps ({})", m.ps, m.source),
+        );
+        let note = Diagnostic::new(
+            SYN0461,
+            format!(
+                "`map.critical_range` is {range_knob}, not its default {CRITICAL_RANGE_DEFAULT}: the epsilon of `map.critical = wns_range` is {eps} ps, {range_knob} times the worst slack, and not {was}"
+            ),
+        );
+        return (eps, Some(note));
+    }
+    if let Some(m) = measured {
+        return (m.ps, None);
+    }
+    let eps = range_ps(CRITICAL_RANGE_DEFAULT);
+    let note = Diagnostic::new(
+        SYN0465,
+        format!(
+            "no measured timer error for the model `{model}`: the epsilon of `map.critical = wns_range` is {eps} ps, the registered `map.critical_range` of {CRITICAL_RANGE_DEFAULT} times the worst slack"
+        ),
+    );
+    (eps, Some(note))
 }
 
 /// Whether `m` is a buffer: [`Master::repeater`] that copies its input. A three-state cell or a

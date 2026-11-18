@@ -150,6 +150,9 @@ sc_api::knobs! {
     }
 }
 
+/// The registered value of `map.critical_range`.
+pub const CRITICAL_RANGE_DEFAULT: f64 = 0.1;
+
 sc_api::knobs! {
     /// Knobs of the technology mapper.
     pub struct MapKnobs in "map" {
@@ -186,11 +189,12 @@ sc_api::knobs! {
         /// `map.critical_slack`; `wns_range` those whose slack is at most the worst slack plus
         /// `map.critical_range` times its magnitude; `percent_cells` the `map.critical_percent`
         /// percent of gates with the worst slack, ties by instance ID.
-        critical: String = "slack", one_of("slack", "wns_range", "percent_cells"), literature("Singh, Wang, Brayton and Sangiovanni-Vincentelli, 1988, the epsilon-critical network"), experimental, semantic;
+        critical: String = "wns_range", one_of("slack", "wns_range", "percent_cells"), literature("Singh, Wang, Brayton and Sangiovanni-Vincentelli, 1988, the epsilon-critical network"), experimental, semantic;
         /// The slack in ps below which `map.critical = slack` takes a gate.
         critical_slack: f64 = 0.0, any, proposed, experimental, semantic;
         /// The window of `map.critical = wns_range`, as a multiple of the magnitude of the
-        /// worst slack.
+        /// worst slack. It applies when no measured timer error is known for the model of the
+        /// step, or when this knob is given (the user's value wins over the measurement).
         critical_range: f64 = 0.1, range(0.0, 100.0), proposed, experimental, semantic;
         /// The share in percent of the gates that `map.critical = percent_cells` takes.
         critical_percent: f64 = 10.0, range(0.0, 100.0), proposed, experimental, semantic;

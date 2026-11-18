@@ -1273,3 +1273,12 @@ fn the_delay_map_codes_are_gone() {
         assert!(!have.contains(&gone), "{gone} is still registered");
     }
 }
+
+#[test]
+fn the_default_selector_is_wns_range() {
+    let reg = registry();
+    assert_eq!(
+        reg.knob("map.critical").unwrap().default,
+        KnobValue::Str("wns_range".into())
+    );
+}

@@ -29,7 +29,8 @@ use sc_synth::net_region::{
 use sc_synth::timing::{BufferedWire, WireModel, wire_model};
 use sc_synth::{
     CellLine, Critical, CutRank, DelayMode, LitNets, MapKnobs, MapOpts, MatchLib, ModuleTimes,
-    ProviderKnobs, RegionCover, RegionRun, Relax, cover_region, next_names, no_buffer, splice,
+    ProviderKnobs, RegionCover, RegionRun, Relax, cover_region, critical_epsilon, next_names,
+    no_buffer, splice,
 };
 
 use super::provider::NetlistTiming;
@@ -285,17 +286,6 @@ pub(super) fn plan(
             "the design holds no library set: run `lib.load` first",
         )));
     };
-    #[allow(
-        clippy::expect_used,
-        reason = "the knob registry keeps map.critical to its values"
-    )]
-    let critical = Critical::from_knobs(
-        &map.critical,
-        map.critical_slack,
-        map.critical_range,
-        map.critical_percent,
-    )
-    .expect("a selector of the knob");
     let fixed = fixed_names(bit);
     let gates_phase = env.live.phase("region_gates");
     let by_module = design_gates(design, &fixed).map_err(one)?;
@@ -310,13 +300,42 @@ pub(super) fn plan(
         slack.extend(gate_slacks(&mut prov, gates, job).map_err(one)?);
         ids.extend(gates.iter().map(|g| g.inst.raw()));
     }
-    let picked = critical.pick(&slack, &ids);
-    drop(bounds_phase);
     let worst = slack
         .iter()
         .copied()
         .filter(|s| s.is_finite())
         .min_by(f64::total_cmp);
+    // The epsilon of `wns_range` is the measured error of the timer of the model of this step;
+    // no step measures one yet, so the registered range applies (note `SYN0465`).
+    let mut selector_notes = Vec::new();
+    let epsilon = match (map.critical.as_str(), worst) {
+        ("wns_range", Some(wns)) => {
+            let model = ProviderKnobs::from_values(&env.knobs).map_err(one)?.delay;
+            let (eps, note) = critical_epsilon(
+                wns,
+                map.critical_range,
+                env.knobs.is_given("map.critical_range"),
+                None,
+                &model,
+            );
+            selector_notes.extend(note);
+            eps
+        }
+        _ => 0.0,
+    };
+    #[allow(
+        clippy::expect_used,
+        reason = "the knob registry keeps map.critical to its values"
+    )]
+    let critical = Critical::from_knobs(
+        &map.critical,
+        map.critical_slack,
+        epsilon,
+        map.critical_percent,
+    )
+    .expect("a selector of the knob");
+    let picked = critical.pick(&slack, &ids);
+    drop(bounds_phase);
     let crit = map.scope == "critical";
     #[allow(
         clippy::cast_sign_loss,
@@ -361,6 +380,7 @@ pub(super) fn plan(
         }));
         let report = ScopeReport {
             worst_slack_before_ps: worst,
+            notes: selector_notes,
             ..ScopeReport::default()
         };
         return Ok(Planned::Noop(note, report));
@@ -399,6 +419,7 @@ pub(super) fn plan(
     let mut names = next_names(design);
     let mut report = ScopeReport {
         worst_slack_before_ps: worst,
+        notes: selector_notes,
         ..ScopeReport::default()
     };
     let size = sc_kernel::threads().max(1) * WAVE_PER_THREAD;

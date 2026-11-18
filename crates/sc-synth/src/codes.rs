@@ -140,6 +140,10 @@ pub const SYN0409: Code = Code::note("SYN0409");
 pub const SYN0411: Code = Code::error("SYN0411");
 /// A delay cover cannot implement a node because the model has no delay for the cells.
 pub const SYN0413: Code = Code::error("SYN0413");
+/// The range of `map.critical_range` was given and replaces the measured timer error.
+pub const SYN0461: Code = Code::note("SYN0461");
+/// No measured timer error for the model of a scoped map: the registered range applies.
+pub const SYN0465: Code = Code::note("SYN0465");
 /// A scoped map whose regions are all empty changes nothing.
 pub const SYN0414: Code = Code::note("SYN0414");
 // `SYN0415` (a scoped map without an earlier map) and `SYN0417` (a copy that lacks a name of
@@ -744,6 +748,16 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0413,
         summary: "a delay cover without a delay for the cells it needs",
         explanation: "In a delay cover (a scoped map), a cell is a candidate only when the delay model gives a delay for every arc from its inputs to its output; the default model reads the fitted line or the delay table of the cell at the target gain. The area cover implements an output of the module, but no candidate with a delay does: the cells that would implement it have an input pin without a combinational arc in the library. The message names the module, the literal and the count of such cells; the payload lists them. Load a library whose cells have their timing arcs, or map with `map.scope = all`. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0461,
+        summary: "map.critical_range replaces the measured timer error",
+        explanation: "`map.critical = wns_range` takes the gates whose slack is within an epsilon of the worst slack. The epsilon is the measured error of the timer of the step's model (Singh, Wang, Brayton and Sangiovanni-Vincentelli, 1988, the epsilon-critical network; [@singh88]), but the knob `map.critical_range` was given a value, and a given value wins: the epsilon is that multiple of the magnitude of the worst slack. The message names the value, the registered value and the measured error that was not used. Remove the knob to take the measured error. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0465,
+        summary: "no measured timer error for the model, the registered range applies",
+        explanation: "`map.critical = wns_range` takes the gates whose slack is within an epsilon of the worst slack, and that epsilon is the measured error of the timer of the step's model (Singh, Wang, Brayton and Sangiovanni-Vincentelli, 1988, the epsilon-critical network; [@singh88]). No error is measured for the model the step reads, so the epsilon is the registered `map.critical_range` times the magnitude of the worst slack. The message names the model. Severity: note.",
     },
     CodeInfo {
         code: SYN0414,
