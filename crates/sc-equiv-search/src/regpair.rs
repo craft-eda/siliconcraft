@@ -807,6 +807,53 @@ mod tests {
         assert_eq!((r.stats.unmatched_gold, r.stats.unmatched_impl), (0, 0));
     }
 
+    /// One element of an unpacked array is left (`out_q[1][63]`, flop `out_q_reg[63]`): the
+    /// flat name pairs them. With both elements kept the flops keep their indexes and the two
+    /// gold bits do not claim one name; two gold registers that claim `out_q[63]` and one flop
+    /// of that name are ambiguous: no pair.
+    #[test]
+    fn one_element_of_an_unpacked_array_pairs_by_the_range_index() {
+        let d = design(&[false; 2]);
+        let names = [(0, G, "u.out_q[1][63]"), (1, I, "u.out_q_reg[63]")];
+        let mut t = table(&d, &names);
+        let r = register_pairs(&d.aig, &t, &plain);
+        assert_eq!(r.candidates, Vec::new());
+        assert_eq!((r.stats.unmatched_gold, r.stats.unmatched_impl), (1, 1));
+        t.insert_flat(d.ids[0], "u.out_q[63]");
+        let r = register_pairs(&d.aig, &t, &plain);
+        assert_eq!(r.candidates, vec![eq(&d, 0, 1)]);
+        assert_eq!((r.stats.unmatched_gold, r.stats.unmatched_impl), (0, 0));
+
+        // Both elements kept: the flops carry the element index and pair by name.
+        let d = design(&[false; 4]);
+        let mut t = table(
+            &d,
+            &[
+                (0, G, "o[0][5]"),
+                (1, G, "o[1][5]"),
+                (2, I, "o_reg[0][5]"),
+                (3, I, "o_reg[1][5]"),
+            ],
+        );
+        t.insert_flat(d.ids[0], "o[5]");
+        t.insert_flat(d.ids[1], "o[5]");
+        let r = register_pairs(&d.aig, &t, &plain);
+        assert_eq!(r.candidates, vec![eq(&d, 0, 2), eq(&d, 1, 3)]);
+
+        // Two elements claim `o[5]` and one flop `o_reg[5]` names it: ambiguous, no pair.
+        let d = design(&[false; 3]);
+        let mut t = table(
+            &d,
+            &[(0, G, "o[0][5]"), (1, G, "o[1][5]"), (2, I, "o_reg[5]")],
+        );
+        t.insert_flat(d.ids[0], "o[5]");
+        t.insert_flat(d.ids[1], "o[5]");
+        let r = register_pairs(&d.aig, &t, &plain);
+        assert_eq!(r.candidates, Vec::new());
+        assert_eq!(r.stats.ambiguous_names, 1);
+        assert_eq!(r.stats.ambiguous_gold, 2);
+    }
+
     /// A flat name that another gold bit holds as its own name is two claims on one key: no
     /// pair, never a guess.
     #[test]

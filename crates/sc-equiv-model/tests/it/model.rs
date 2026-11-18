@@ -226,6 +226,24 @@ fn flat_bit_of_a_register_of_packed_ranges() {
     assert_eq!(rn("a[1:0][3:0],b[1:0][3:0]").flat_bit(0), None);
 }
 
+/// One element of an unpacked array with one packed range: synthesis drops the element index
+/// (`out_pipe_result_q_reg[63]`), the golden model keeps it (`out_pipe_result_q[1][63]`).
+#[test]
+fn flat_bit_of_one_element_of_an_unpacked_array() {
+    let n = rn("out_pipe_result_q[1][63:0]");
+    assert_eq!(n.bit(63), "out_pipe_result_q[1][63]");
+    assert_eq!(n.flat_bit(63).as_deref(), Some("out_pipe_result_q[63]"));
+    assert_eq!(n.flat_bit(0).as_deref(), Some("out_pipe_result_q[0]"));
+    assert_eq!(n.flat_bit(64), None);
+    // Several leading elements, a path, an ascending range.
+    assert_eq!(rn("u.q[2][1][7:0]").flat_bit(3).as_deref(), Some("u.q[3]"));
+    assert_eq!(rn("a[0][0:3]").bit(0), "a[0][3]");
+    assert_eq!(rn("a[0][0:3]").flat_bit(0).as_deref(), Some("a[3]"));
+    // No alias: a plain range, a scalar element.
+    assert_eq!(rn("q[63:0]").flat_bit(1), None);
+    assert_eq!(rn("q[1]").flat_bit(0), None);
+}
+
 #[test]
 fn decl_name_escaped_round_trip() {
     // `a\,b[3:0]` is one item with the identifier `a\,b` and one selector.

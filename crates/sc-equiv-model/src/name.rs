@@ -370,8 +370,11 @@ impl DeclName {
 }
 
 impl DeclName {
-    /// The name of value bit `i` in the packed vector of an item whose last piece ends in two
-    /// or more range selectors (`mem_q[7:0][440:0]`): the leading index selectors stay and the
+    /// The name of value bit `i` in the packed vector of an item whose last piece ends in one
+    /// range selector after one or more index selectors (`out_q[1][63:0]`): the indexes give
+    /// way and the range index stays (`out_q[63]`), the name of the flop when synthesis leaves
+    /// one element of an unpacked array. It is an alias that only pairs when no other gold bit
+    /// claims it. For an item that ends in two or more range selectors (`mem_q[7:0][440:0]`): the leading index selectors stay and the
     /// ranges give way to the one flat index `i` (`mem_q[822]`), which is how synthesis names the
     /// flops of the vector. The rightmost range is the least significant, so the flat index is
     /// the value bit itself. `None` for any other item, or when `i` is not below the width.
@@ -387,8 +390,23 @@ impl DeclName {
             .take_while(|s| matches!(s, Selector::Range { .. }))
             .count();
         let (outer, _) = last.selectors.split_at(last.selectors.len() - ranges);
-        if ranges < 2 || !outer.iter().all(|s| matches!(s, Selector::Index(_))) {
+        if ranges == 0 || !outer.iter().all(|s| matches!(s, Selector::Index(_))) {
             return None;
+        }
+        if ranges == 1 {
+            // One element of an unpacked array, one packed range: synthesis names the flops of
+            // the one element that is left by the range index alone (`q_reg[63]`).
+            if outer.is_empty() {
+                return None;
+            }
+            let range = last.selectors.last()?;
+            let mut out = String::new();
+            for p in &self.pieces[..self.pieces.len() - 1] {
+                let _ = write!(out, "{p}.");
+            }
+            out.push_str(&last.prefix);
+            let _ = write!(out, "[{}]", range.nth(range.len()? - 1 - i));
+            return Some(out);
         }
         let mut out = String::new();
         for p in &self.pieces[..self.pieces.len() - 1] {
