@@ -16,6 +16,8 @@
 
 use sc_api::diag::Diagnostic;
 use sc_core::id::NetId;
+use std::sync::Arc;
+
 use sc_kernel::try_map;
 use sc_steiner::Lut;
 
@@ -29,7 +31,7 @@ use crate::para::{
     self, BufPiece, BufReq, BufTable, BufWireKind, Estimator, NetSpec, ParaEnv, Placed, WireCtx,
     net_parasitics,
 };
-use crate::source::{Names, SrcPin, TimingSource};
+use crate::source::{Names, PinKind, SrcPin, TimingSource};
 use crate::types::{El, Rf, VertexId};
 use crate::wire::{Fallback, NetPin};
 
@@ -269,6 +271,9 @@ pub struct NoWireIn<'a> {
     pub model: &'a dyn sc_buffer::buffered::BufferedModel,
     /// The drive classes.
     pub classes: &'a DriveClasses,
+    /// The stored parasitics of the RC corner of the timer: a net with a network has no row,
+    /// the network wins.
+    pub stored: Option<&'a sc_db::Parasitics>,
 }
 
 /// The rows of the selected nets of `nets` with `timing.wire = none` (`BufWire::None`), one piece
@@ -292,7 +297,10 @@ pub fn rows_without_wire(w: &NoWireIn<'_>, nets: &[u32]) -> Result<Vec<BufPiece>
         let mut piece = BufPiece::default();
         let mut sinks: Vec<BufSink> = Vec::new();
         for &n in &nets[tasks[t].clone()] {
-            if !offered(w.graph, w.clk, n) {
+            if !offered(w.graph, w.clk, n)
+                || w.stored
+                    .is_some_and(|p| p.get(key_of(w.graph, n)).is_some())
+            {
                 continue;
             }
             let driver = w.graph.nets.driver[n as usize];
@@ -362,37 +370,134 @@ fn spec_written(w: &WireIn<'_>, n: u32) -> Option<NetSpec> {
     routed(w.graph, w.clk, n).then(|| spec_any(w, n))
 }
 
-/// The spec of net `n`, whatever its kind.
+/// The spec of net `n`, whatever its kind. A net with a stored network is not offered to the
+/// buffered-net model: the stored network wins.
 fn spec_any(w: &WireIn<'_>, n: u32) -> NetSpec {
     let g = w.graph;
+    let stored = w.stored.and_then(|p| p.get(key_of(g, n)).cloned());
+    let drive = w.buffered.and_then(|(_, classes)| {
+        if stored.is_none() && offered(g, w.clk, n) {
+            drive_class(w.res, w.info, classes, g.nets.driver[n as usize])
+        } else {
+            None
+        }
+    });
+    let driver = g.nets.driver[n as usize];
+    spec_core(&w.spec_in(), n, w.uses_clock_unit(driver), drive, stored)
+}
+
+/// What the description of a net reads: [`WireIn`] without the parts of an estimate.
+pub struct SpecIn<'a> {
+    /// The graph.
+    pub graph: &'a Graph,
+    /// The packed library.
+    pub lib: &'a PackedLib,
+    /// The clock network.
+    pub clk: &'a ClockNet,
+    /// What each vertex is.
+    pub info: &'a [VInfo],
+    /// The resolved constraints.
+    pub res: &'a Resolved,
+    /// The source, for the pins of a location.
+    pub src: &'a dyn TimingSource,
+    /// The positions of the pins.
+    pub at: Placed<'a>,
+    /// Names for messages.
+    pub names: &'a dyn Names,
+    /// The stored parasitics of the RC corner of the timer.
+    pub stored: Option<&'a sc_db::Parasitics>,
+}
+
+impl<'a> WireIn<'a> {
+    /// The parts of this input that describe a net.
+    #[must_use]
+    pub fn spec_in(&self) -> SpecIn<'a> {
+        SpecIn {
+            graph: self.graph,
+            lib: self.lib,
+            clk: self.clk,
+            info: self.info,
+            res: self.res,
+            src: self.src,
+            at: self.at,
+            names: self.names,
+            stored: self.stored,
+        }
+    }
+}
+
+/// The spec of net `n` from its description.
+fn spec_core(
+    c: &SpecIn<'_>,
+    n: u32,
+    clock_unit: bool,
+    drive: Option<u8>,
+    stored: Option<std::sync::Arc<sc_db::RcNet>>,
+) -> NetSpec {
+    let g = c.graph;
     let driver = g.nets.driver[n as usize];
     let sinks = g.nets.sinks.row(n as usize);
     let pin_of = |v: u32| -> SrcPin { g.vertex_src[v as usize] };
     let pins: Vec<NetPin> = std::iter::once(driver)
         .chain(sinks.iter().copied())
         .map(|v| NetPin {
-            at: w.src.location(pin_of(v), &w.at),
+            at: c.src.location(pin_of(v), &c.at),
             id: pin_of(v).0,
-            name: w.names.pin(pin_of(v)),
+            name: c.names.pin(pin_of(v)),
+            port: matches!(
+                c.info[v as usize].kind,
+                PinKind::InPort | PinKind::OutPort | PinKind::InOutPort
+            ),
         })
         .collect();
-    let drive = w.buffered.and_then(|(_, classes)| {
-        if offered(g, w.clk, n) {
-            drive_class(w.res, w.info, classes, driver)
-        } else {
-            None
-        }
-    });
-    let stored = w.stored.and_then(|p| p.get(key_of(g, n)).cloned());
     NetSpec {
-        name: w.names.net(g.nets.name_id[n as usize]),
+        name: c.names.net(g.nets.name_id[n as usize]),
         pins,
-        sink_caps: Rf::ALL.map(|rf| sinks.iter().map(|&s| sink_caps(w, s)[rf.idx()]).collect()),
-        clock_unit: w.uses_clock_unit(driver),
+        sink_caps: Rf::ALL.map(|rf| {
+            sinks
+                .iter()
+                .map(|&s| caps_of(c.lib, c.res, c.info, s)[rf.idx()])
+                .collect()
+        }),
+        clock_unit,
         buffered_ok: drive.is_some(),
         drive: drive.unwrap_or(0),
         stored,
     }
+}
+
+/// The stored model of each net of `nets` that has a usable stored network, `None` for every
+/// other net; the second part says which nets have a network that is not usable. For the timer
+/// with `timing.wire = none`, whose estimate is no wire: only the nets with a stored network
+/// are read, one task per net, and nothing positional is read except the location of a port.
+#[must_use]
+pub fn stored_models(c: &SpecIn<'_>, nets: &[u32]) -> (Models, Vec<u32>) {
+    let built = sc_kernel::map_range(nets.len(), |i| {
+        let n = nets[i];
+        let stored = c.stored.and_then(|p| p.get(key_of(c.graph, n)).cloned());
+        let net = stored.clone()?;
+        if !wired(c.graph, c.clk, n) {
+            return None;
+        }
+        let spec = spec_core(c, n, false, None, stored);
+        Some(match para::wire_of_rc(&spec, &net) {
+            Ok((w, fb)) => (Some((Arc::new(w), fb)), n),
+            Err(_) => (None, n),
+        })
+    });
+    let mut models = Vec::with_capacity(nets.len());
+    let mut unusable = Vec::new();
+    for b in built {
+        match b {
+            Some((Some(m), _)) => models.push(Some(m)),
+            Some((None, n)) => {
+                unusable.push(n);
+                models.push(None);
+            }
+            None => models.push(None),
+        }
+    }
+    (models, unusable)
 }
 
 /// The wiring of every net that has a wire model, and of every constant net (which the timer

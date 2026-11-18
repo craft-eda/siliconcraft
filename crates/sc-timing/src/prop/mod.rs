@@ -110,7 +110,10 @@ pub(crate) fn hop_of<'a>(
     }
     match wire {
         // A constant net has no wire model: its driver sees the pin and port load.
-        Some(w) if !tie[n] => NetHop::Wire(w.nets[n].as_deref()),
+        Some(w) if !tie[n] => match w.nets[n].as_deref() {
+            None if w.stored_only => NetHop::Lumped,
+            nw => NetHop::Wire(nw),
+        },
         _ => NetHop::Lumped,
     }
 }

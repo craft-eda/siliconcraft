@@ -977,12 +977,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: STORED_RC_UNUSABLE,
         summary: "stored RC network that is not a tree reaching every pin of its net",
-        explanation: "The timer reads the RC network stored for a net in the RC corner of its corner before it estimates the wire. A network is used only when it is a tree (one resistor fewer than nodes, no loop), connected, with finite non-negative values, and a node for every pin of the net (an instance pin by its pin ID, a port by its location). For these nets it is not, so each one is timed with the Steiner estimate as a net without a network, never with a wrong tree. The message gives the count and names the first nets. Re-extract the net or drop its network. Severity: note.",
+        explanation: "The timer reads the RC network stored for a net in the RC corner of its corner before it estimates the wire. A network is used only when it is a tree (one resistor fewer than nodes, no loop), connected, with finite non-negative values, and a node for every pin of the net (an instance pin by its pin ID, a port by the only node without a pin at its location). For these nets it is not, so each one is timed with the estimate of `timing.wire` as a net without a network (with `timing.wire = none`, that is no wire), never with a wrong tree. The message gives the count and names the first nets. Re-extract the net or drop its network. Severity: note.",
     },
     CodeInfo {
         code: PARASITICS_USED,
         summary: "nets timed with stored parasitics and nets timed with the estimate",
-        explanation: "The design has stored parasitics in the RC corner of the corner the timer times. The message gives the number of nets timed with their stored RC network, the nets timed with the estimate because they were never extracted, the nets timed with the estimate because an edit dropped their network, and the nets timed with the estimate because their network is unusable (TIM0423). Nets without a wire model (ideal, constant or buffered-net model nets) are not counted. The dropped count is what this estimator saw: a timer on an estimator that never saw the net with a network counts it as never extracted. Severity: note.",
+        explanation: "The design has stored parasitics in the RC corner of the corner the timer times. The message gives the number of nets timed with their stored RC network, the nets timed with the estimate because they have no stored network, and the nets timed with the estimate because their network is unusable (TIM0423). Nets without a wire (ideal or constant nets) are not counted. It is given when the timer is built, whatever `timing.wire` says. Severity: note.",
     },
     CodeInfo {
         code: DRIVE_RES,
@@ -1831,7 +1831,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: CORNER_OPTION,
         summary: "a timing option does not work with more than one corner",
-        explanation: "The wire model (`timing.wire = steiner`), the buffered-net model or the gain delay calculation was asked for while the scenarios time more than one corner. Their data is made from one library and is not made for each corner. The timer is not built. The message names the option. Severity: error.",
+        explanation: "The wire model (`timing.wire = steiner`), the stored parasitics (the design has some in the RC corner of a corner a scenario times), the buffered-net model or the gain delay calculation was asked for while the scenarios time more than one corner. Their data is made from one library and is not made for each corner. The timer is not built. The message names the option. Severity: error.",
     },
     CodeInfo {
         code: MOVE_CELL_NOT_IN_CORNER,

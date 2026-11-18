@@ -55,6 +55,7 @@ pub fn hypothetical_net_of(
             at: p.at,
             id: p.id,
             name: p.name.clone(),
+            port: false,
         })
         .collect();
     let located: Vec<(Point, u32)> = located_pins(name, &pins)?;

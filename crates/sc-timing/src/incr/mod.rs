@@ -298,6 +298,16 @@ impl Timer {
             .iter()
             .find(|p| p.rc_corner == self.rc_corner)
             .cloned();
+        if self.wire.is_none() && self.wire_ctx.is_none() && self.stored.is_some() {
+            // `timing.wire = none` times a net with a stored network: the model starts empty
+            // and the next refresh asks for every net.
+            self.wire = Some(crate::para::WireModel {
+                nets: vec![None; self.graph.nets.driver.len()],
+                stored_only: true,
+                ..crate::para::WireModel::default()
+            });
+            self.para_at = None;
+        }
         let since = self.bound.filter(|b| b.0 == db.id()).map(|b| b.1);
         let para_now = (para.id(), para.version());
         if since == Some(snap.epoch) && (self.wire.is_none() || self.para_at == Some(para_now)) {
@@ -407,7 +417,7 @@ impl Timer {
             (0..u32::try_from(self.graph.nets.driver.len()).unwrap_or(NONE)).collect();
         job.charge(all.len() as u64)?;
         let Some(ctx) = self.wire_ctx.clone() else {
-            return Ok(());
+            return self.refresh_stored(placement, &all);
         };
         let lut = Lut::load()?;
         let (built, pieces) = request(
@@ -446,6 +456,60 @@ impl Timer {
         if self.buffered.is_some() {
             self.bufnets.install(all.len(), &pieces);
         }
+        self.mark_nets(&changed, BTreeSet::new(), &BTreeSet::new(), None)
+    }
+
+    /// The stored models of `list` (ascending) of a timer with `timing.wire = none`, at the
+    /// positions of `placement`, and the nets whose stored network is not usable.
+    fn stored_wire(
+        &self,
+        placement: &dyn PlacementView,
+        list: &[u32],
+    ) -> (crate::para::estimator::Models, Vec<u32>) {
+        crate::prop::wire::stored_models(
+            &crate::prop::wire::SpecIn {
+                graph: &self.graph,
+                lib: &self.sv[self.cur].lib,
+                clk: &self.clk,
+                info: &self.info,
+                res: &self.res,
+                src: &*self.src,
+                at: Placed::of(placement),
+                names: self.src.names(),
+                stored: self.stored.as_deref(),
+            },
+            list,
+        )
+    }
+
+    /// As the full refresh of [`Timer::refresh_para`] for a timer that times only the stored
+    /// networks (`timing.wire = none`): the models of `all` are built again and the nets whose
+    /// model changed (by bits) are marked.
+    fn refresh_stored(
+        &mut self,
+        placement: &dyn PlacementView,
+        all: &[u32],
+    ) -> Result<(), Diagnostic> {
+        let (built, unusable) = self.stored_wire(placement, all);
+        let Some(model) = self.wire.as_mut() else {
+            return Ok(());
+        };
+        let changed: Vec<u32> = all
+            .iter()
+            .zip(&built)
+            .filter(|&(&n, b)| {
+                let old = model.nets.get(n as usize).and_then(Option::as_ref);
+                match (old, b) {
+                    (None, None) => false,
+                    (Some(a), Some((b, _))) => !(Arc::ptr_eq(a, b) || a.same_bits(b)),
+                    _ => true,
+                }
+            })
+            .map(|(&n, _)| n)
+            .collect();
+        model.set(all, built);
+        model.add_unusable(&unusable);
+        self.rebuild_rows_without_wire(all, true, true)?;
         self.mark_nets(&changed, BTreeSet::new(), &BTreeSet::new(), None)
     }
 
@@ -1422,7 +1486,7 @@ impl Timer {
         if let Some((placement, para)) = wires {
             self.rebuild_wire(list, placement, para)?;
         } else if self.wire_ctx.is_none() {
-            self.rebuild_rows_without_wire(list, true)?;
+            self.rebuild_rows_without_wire(list, true, true)?;
         }
         if !verts.is_empty() || !ends.is_empty() {
             for s in 0..self.sv.len() {
@@ -1453,7 +1517,15 @@ impl Timer {
         para: &mut Estimator,
     ) -> Result<(), Diagnostic> {
         let Some(ctx) = self.wire_ctx.clone() else {
-            return self.rebuild_rows_without_wire(list, true);
+            // `timing.wire = none`: the stored networks are the only models.
+            if self.wire.is_some() {
+                let (built, unusable) = self.stored_wire(placement, list);
+                if let Some(model) = self.wire.as_mut() {
+                    model.set(list, built);
+                    model.add_unusable(&unusable);
+                }
+            }
+            return self.rebuild_rows_without_wire(list, true, true);
         };
         let lut = Lut::load()?;
         let (built, pieces) = request(
@@ -1490,6 +1562,7 @@ impl Timer {
         &mut self,
         list: &[u32],
         may_compact: bool,
+        stored: bool,
     ) -> Result<(), Diagnostic> {
         let (Some(b), Some(classes)) = (&self.buffered, &self.classes) else {
             return Ok(());
@@ -1503,6 +1576,7 @@ impl Timer {
                 res: &self.res,
                 model: &*b.model,
                 classes,
+                stored: if stored { self.stored.as_deref() } else { None },
             },
             list,
         )?;
@@ -1522,7 +1596,11 @@ impl Timer {
         para: &Estimator,
     ) -> Result<(), Diagnostic> {
         let Some(ctx) = self.wire_ctx.clone() else {
-            return self.rebuild_rows_without_wire(list, false);
+            // `timing.wire = none`: the edit drops the stored networks of these nets.
+            if let Some(model) = self.wire.as_mut() {
+                model.set(list, vec![None; list.len()]);
+            }
+            return self.rebuild_rows_without_wire(list, false, false);
         };
         let lut = Lut::load()?;
         let (built, pieces) = {

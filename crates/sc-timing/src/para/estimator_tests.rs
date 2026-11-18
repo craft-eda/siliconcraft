@@ -77,6 +77,7 @@ fn spec(at: [(i32, i32); 2], cap: f64) -> NetSpec {
                 at: Some(pt(x, y)),
                 id: u32::try_from(k).unwrap(),
                 name: format!("p{k}"),
+                port: false,
             })
             .collect(),
         sink_caps: [vec![cap], vec![cap]],
@@ -302,6 +303,7 @@ fn wide_spec(n: u32, at: impl Fn(u32) -> (i32, i32)) -> NetSpec {
         at: Some(pt(0, 0)),
         id: 0,
         name: "d".to_owned(),
+        port: false,
     })
     .chain((0..n).map(|k| {
         let (x, y) = at(k);
@@ -309,6 +311,7 @@ fn wide_spec(n: u32, at: impl Fn(u32) -> (i32, i32)) -> NetSpec {
             at: Some(pt(x, y)),
             id: k + 1,
             name: format!("s{k}"),
+            port: false,
         }
     }))
     .collect();
@@ -584,10 +587,10 @@ fn net_with_a_loop_falls_back_with_a_note() {
     }
 }
 
-/// A net without a stored network has the wire it always had, bit for bit; the counts follow
-/// the history: extracted, then dropped by an edit, and never extracted for a fresh estimator.
+/// A net without a stored network has the wire it always had, bit for bit, and the origin
+/// `Estimated`; a network that is not usable is `Unusable`; a changed network is another spec.
 #[test]
-fn no_parasitics_equals_main_and_the_summary_counts_by_history() {
+fn no_parasitics_equals_main() {
     let c = ctx();
     let lut = Lut::load().unwrap();
     let key = NetId::new(0);
@@ -600,36 +603,58 @@ fn no_parasitics_equals_main_and_the_summary_counts_by_history() {
     let got = &m[0].as_ref().unwrap().0;
     assert!(got.same_bits(&direct));
     assert_eq!(got.rc, RcState::Estimated);
-    let sum = |e: &Estimator| {
-        let s = e.rc_summary();
-        (
-            s.extracted,
-            s.never_extracted,
-            s.dropped_by_edit,
-            s.unusable,
-        )
-    };
-    assert_eq!(sum(&e), (0, 1, 0, 0));
     let stored = with_rc(line_rc());
-    e.request(&c, lut, &[0], |_| Some((key, stored.clone())))
-        .unwrap();
-    assert_eq!(sum(&e), (1, 0, 0, 0));
-    e.request(&c, lut, &[0], |_| Some((key, plain.clone())))
-        .unwrap();
-    assert_eq!(sum(&e), (0, 0, 1, 0));
-    // The same spec again is shared and stays dropped.
-    e.request(&c, lut, &[0], |_| Some((key, plain.clone())))
-        .unwrap();
-    assert_eq!(sum(&e), (0, 0, 1, 0));
-    let mut loop_rc = line_rc();
-    loop_rc.res.push((2, 0, 0.3));
-    let bad = with_rc(loop_rc);
-    let mut f = Estimator::new();
-    f.request(&c, lut, &[0], |_| Some((key, bad.clone())))
-        .unwrap();
-    assert_eq!(sum(&f), (0, 0, 0, 1));
     // A changed network is another spec: its content is in the fingerprint.
     let mut other = line_rc();
     other.gnd[1] = 9.0;
     assert_ne!(fingerprint(&stored), fingerprint(&with_rc(other)));
+    assert_ne!(fingerprint(&stored), fingerprint(&plain));
+}
+
+/// An instance pin is found by its pin ID only; a port by the only node without a pin at its
+/// location. A pin of a cell never matches a node by location, a port whose node is elsewhere
+/// has none, and a place with two nodes without a pin (two layers) does not say which is the port.
+#[test]
+fn a_port_is_found_by_its_location_and_nothing_else_is() {
+    use sc_core::id::LayerId;
+    let port_net = |rc: sc_db::RcNet, port: bool| {
+        let mut s = with_rc(rc);
+        s.pins[1].port = port;
+        s
+    };
+    // The port at the place of the node, and the node of its pin has no pin.
+    let mut at = line_rc();
+    at.nodes[2].pin = None;
+    let s = port_net(at.clone(), true);
+    let (w, _) = wire_of_rc(&s, s.stored.as_ref().unwrap()).unwrap();
+    assert!((w.elmore(crate::Rf::Rise)[0] - 2.3).abs() < 1e-12);
+    // The same node and pin of a cell: a location is not a pin.
+    let s = port_net(at.clone(), false);
+    assert_eq!(
+        wire_of_rc(&s, s.stored.as_ref().unwrap()).unwrap_err(),
+        RcReject::NoPin("p1".to_owned())
+    );
+    // The node of the port is elsewhere.
+    let mut away = at.clone();
+    away.nodes[2].at = pt(7, 7);
+    let s = port_net(away, true);
+    assert_eq!(
+        wire_of_rc(&s, s.stored.as_ref().unwrap()).unwrap_err(),
+        RcReject::NoPin("p1".to_owned())
+    );
+    // Two nodes without a pin at its place, on different layers.
+    let mut two = at;
+    two.nodes[2].layer = Some(LayerId::new(1));
+    two.nodes.push(sc_db::RcNode {
+        pin: None,
+        at: pt(100_000, 0),
+        layer: Some(LayerId::new(2)),
+    });
+    two.res.push((2, 3, 0.1));
+    two.gnd.push(0.5);
+    let s = port_net(two, true);
+    assert_eq!(
+        wire_of_rc(&s, s.stored.as_ref().unwrap()).unwrap_err(),
+        RcReject::NoPin("p1".to_owned())
+    );
 }

@@ -53,7 +53,7 @@ pub enum Fallback {
     /// waveform is the ramp of the driver slew (`TIM0422`).
     DriveRes = 7,
     /// A stored RC network of the net is not a tree reaching all its pins: the net is timed
-    /// with the estimate ().
+    /// with the estimate of the wire knob (`TIM0423`).
     StoredRc = 8,
 }
 
@@ -180,6 +180,8 @@ pub struct NetPin {
     pub id: u32,
     /// The pin name, for messages.
     pub name: String,
+    /// Whether the pin is a port of the design (it has no instance pin ID in a stored network).
+    pub port: bool,
 }
 
 /// `timing.wire = steiner` needs the fact `placed`.
@@ -241,6 +243,7 @@ mod tests {
             at: at.map(|(x, y)| Point { x, y }),
             id,
             name: name.to_owned(),
+            port: false,
         };
         let ok = located_pins(
             "n1",

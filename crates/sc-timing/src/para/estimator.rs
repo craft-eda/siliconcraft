@@ -38,16 +38,14 @@ use crate::wire::Fallback;
 /// back rebuilds what it derived, which is what `None` tells it.
 pub const DIRTY_LOG_LEN: usize = 1 << 16;
 
-/// How many nets are timed with their stored network and how many with the estimate, and why.
+/// How many nets are timed with their stored network and how many with the estimate.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RcSummary {
     /// Nets timed with their stored RC network.
     pub extracted: u64,
-    /// Nets timed with the estimate that never had a network.
-    pub never_extracted: u64,
-    /// Nets timed with the estimate because an edit dropped their network.
-    pub dropped_by_edit: u64,
-    /// Nets timed with the estimate because their network is not usable.
+    /// Nets timed with the estimate: they have no stored network.
+    pub not_extracted: u64,
+    /// Nets timed with the estimate because their stored network is not usable.
     pub unusable: u64,
 }
 
@@ -56,8 +54,7 @@ impl RcSummary {
     pub fn add(&mut self, s: RcState) {
         match s {
             RcState::Stored => self.extracted += 1,
-            RcState::Estimated => self.never_extracted += 1,
-            RcState::Dropped => self.dropped_by_edit += 1,
+            RcState::Estimated => self.not_extracted += 1,
             RcState::Unusable => self.unusable += 1,
         }
     }
@@ -719,7 +716,7 @@ impl Estimator {
                 return Ok(Answer::Selected { key, kept: false });
             }
         }
-        let (mut w, fb) = stored_or(spec, || {
+        let (w, fb) = stored_or(spec, || {
             if bounded {
                 bounded_wire(env, spec)
             } else if let Some(t) = &tree {
@@ -733,7 +730,6 @@ impl Estimator {
                 wire_of_spec(env, spec)
             }
         })?;
-        self.settle(key, &mut w);
         Ok(Answer::Wire {
             key,
             spec: fp,
@@ -790,37 +786,15 @@ impl Estimator {
             let bounded = self
                 .bound
                 .is_some_and(|b| spec.pins.len().saturating_sub(1) >= b as usize);
-            let (mut w, fb) = stored_or(&spec, || {
+            let (w, fb) = stored_or(&spec, || {
                 if bounded {
                     bounded_wire(&env, &spec)
                 } else {
                     wire_of_spec(&env, &spec)
                 }
             })?;
-            self.settle(key, &mut w);
             Ok(Some((key, fp, Arc::new(w), fb, true)))
         })
-    }
-
-    /// Marks a wire that is the estimate of a net whose earlier entry had a stored network (or
-    /// was marked as dropped): an edit dropped the network.
-    fn settle(&self, key: NetId, w: &mut NetWire) {
-        if w.rc == RcState::Estimated
-            && let Some(Some(e)) = self.entries.get(key.index())
-            && matches!(e.wire.rc, RcState::Stored | RcState::Dropped)
-        {
-            w.rc = RcState::Dropped;
-        }
-    }
-
-    /// How many entries are of each origin: the summary of the parasitics.
-    #[must_use]
-    pub fn rc_summary(&self) -> RcSummary {
-        let mut s = RcSummary::default();
-        for e in self.entries.iter().flatten() {
-            s.add(e.wire.rc);
-        }
-        s
     }
 
     /// The model of the entry of `key` and the fingerprint of the spec it was built with.

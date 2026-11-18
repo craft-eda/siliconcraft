@@ -230,11 +230,19 @@ fn first_of<K: Ord + Copy>(by: &[(K, u32)], key: K) -> Option<u32> {
     by.get(i).filter(|e| e.0 == key).map(|e| e.1)
 }
 
+/// The index of the node with the key `key` when exactly one node has it: a place with two
+/// nodes (on different layers) does not say which one is the pin.
+fn only_at<K: Ord + Copy>(by: &[(K, u32)], key: K) -> Option<u32> {
+    let i = by.partition_point(|e| e.0 < key);
+    let here = by.get(i).filter(|e| e.0 == key)?;
+    by.get(i + 1).is_none_or(|e| e.0 != key).then_some(here.1)
+}
+
 /// The wire model of a net from its stored RC network `net`: the Elmore delays and the pi model
 /// of the network, read as an RC tree from the driver.
 ///
-/// Each pin of `spec` needs a node: an instance pin the node with its pin ID, any other pin
-/// (a port) the first node without a pin at its location. The network must be a tree (one
+/// Each pin of `spec` needs a node: an instance pin the node with its pin ID, a port the only
+/// node without a pin at its location (two such nodes, on different layers, are not told apart). The network must be a tree (one
 /// resistor fewer than nodes) that reaches every node from the driver; values must be finite
 /// and not negative. The capacitance of a node is its capacitance to ground plus the pin
 /// capacitances of the pins on it, all lumped. Cost: linear in nodes and resistors, plus a sort.
@@ -283,8 +291,11 @@ pub fn wire_of_rc(
     by_at.sort_unstable();
     let mut pin_old = Vec::with_capacity(spec.pins.len());
     for p in &spec.pins {
-        let found =
-            first_of(&by_pin, p.id).or_else(|| p.at.and_then(|a| first_of(&by_at, (a.x, a.y))));
+        let found = if p.port {
+            p.at.and_then(|a| only_at(&by_at, (a.x, a.y)))
+        } else {
+            first_of(&by_pin, p.id)
+        };
         pin_old.push(found.ok_or_else(|| RcReject::NoPin(p.name.clone()))?);
     }
     // Adjacency in rows (CSR), in the order of the resistors.

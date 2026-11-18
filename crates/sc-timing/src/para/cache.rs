@@ -10,18 +10,16 @@ use crate::wire::pi::Pi;
 /// Where the wire of a net came from, for the summary of the parasitics.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RcState {
-    /// The estimate, and the net never had a stored network (as far as the estimator saw).
+    /// The estimate: the net has no stored network.
     #[default]
     Estimated,
     /// The stored RC network of the net.
     Stored,
-    /// The estimate, because an edit dropped the network the net had.
-    Dropped,
     /// The estimate, because the stored network is not usable (`TIM0423`).
     Unusable,
 }
 
-/// The wire model of one net. Memory: 64 bytes and 16 bytes per sink (the Elmore delays of both
+/// The wire model of one net. Memory: 72 bytes and 16 bytes per sink (the Elmore delays of both
 /// edges in one allocation).
 #[derive(Clone, Debug)]
 pub struct NetWire {
@@ -34,8 +32,7 @@ pub struct NetWire {
     elmore: Box<[f64]>,
 }
 
-/// Equal when the values are equal: where the wire came from is history, not a value (a fresh
-/// estimator has not seen the edit that dropped a network).
+/// Equal when the values are equal: where the wire came from is not a value.
 impl PartialEq for NetWire {
     fn eq(&self, other: &Self) -> bool {
         self.pi == other.pi && self.elmore == other.elmore
@@ -103,6 +100,10 @@ pub struct WireModel {
     pub nets: Vec<Option<Arc<NetWire>>>,
     /// The pi models that were not usable: the net and the reason, in net order.
     pub fallbacks: Vec<(u32, Fallback)>,
+    /// The model holds the stored networks of `timing.wire = none` only: a net without a model
+    /// is timed with its pin and port load, as without any model. Without it (`timing.wire =
+    /// steiner`) a net without a model has no wire and no load.
+    pub stored_only: bool,
 }
 
 impl WireModel {
@@ -131,6 +132,14 @@ impl WireModel {
         // A stable sort keeps the order of the fallbacks of one net.
         fallbacks.sort_by_key(|f| f.0);
         self.fallbacks = fallbacks;
+    }
+
+    /// Records the fallback `StoredRc` for nets (ascending) whose stored network is not usable
+    /// and that have no model: the stored network is all the model has to give them.
+    pub fn add_unusable(&mut self, nets: &[u32]) {
+        self.fallbacks
+            .extend(nets.iter().map(|&n| (n, Fallback::StoredRc)));
+        self.fallbacks.sort_by_key(|f| f.0);
     }
 }
 

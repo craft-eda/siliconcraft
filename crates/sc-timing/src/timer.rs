@@ -43,16 +43,17 @@ use crate::prop::bwd::endpoint_requirements;
 use crate::prop::fwd::VFallbacks;
 use crate::prop::tags::{ExcState, Origin, Tag, TagTable};
 use crate::prop::wire::{
-    Buffered, DriveClasses, NoWireIn, Parasitics, WireIn, WireModel, any_placed, parasitics,
-    rows_without_wire,
+    Buffered, DriveClasses, NetWire, NoWireIn, Parasitics, SpecIn, WireIn, WireModel, any_placed,
+    parasitics, rows_without_wire,
 };
 use crate::prop::{Arr, Env, NetHop, NetLoad, VInfo, hop_of};
 use crate::scenario::{ScenarioState, Views};
 use crate::source::netlist::NetlistSource;
 use crate::source::{CellModel, ObjRef, PinKind, QueryKind, SrcPin, TimingSource};
 use crate::types::{ArcId, El, Rf, Scenario, TagId, VertexId};
-use crate::wire::{FallbackLog, require_placed};
+use crate::wire::{Fallback, FallbackLog, require_placed};
 use sc_steiner::Lut;
+use std::sync::Arc;
 
 /// Values by tag: `[el][rf]` for each tag that reaches a vertex.
 pub type PerTag = Vec<(TagId, Arr)>;
@@ -552,8 +553,19 @@ impl Timer {
             u
         };
         if used.iter().any(|&c| c != 0) {
+            // The stored parasitics of an RC corner a scenario times: the timer reads the RC
+            // corner of the first scenario only.
+            let stored_used = wires.design.is_some_and(|d| {
+                used.iter().any(|&c| {
+                    d.parasitics
+                        .iter()
+                        .any(|p| p.rc_corner == views.corners[c].rc)
+                })
+            });
             let option = if knobs.wire == "steiner" {
                 Some("timing.wire = steiner")
+            } else if stored_used {
+                Some("the stored parasitics")
             } else if cfg.buffered.is_some() {
                 Some("the buffered-net model")
             } else if mode == DelayMode::Gain {
@@ -885,11 +897,7 @@ impl Timer {
             }
             para_at = Some((para.id(), para.version()));
             if stored.is_some() {
-                let mut sum = crate::para::estimator::RcSummary::default();
-                for (nw, _) in built.iter().flatten() {
-                    sum.add(nw.rc);
-                }
-                diags.push(parasitics_note(&sum));
+                diags.push(parasitics_note(&rc_summary(&graph, &clk, &nets, &built)));
             }
             let mut model = WireModel {
                 nets: vec![None; nn],
@@ -897,6 +905,58 @@ impl Timer {
             };
             model.set(&nets, built);
             wire_ctx = Some(ctx);
+            Some(model)
+        } else if let Some(p) = stored.as_deref() {
+            // The stored networks are read whatever the wire knob: a net with a network is
+            // timed with it, every other net keeps the estimate of the knob, which is no wire.
+            let all: Vec<u32> = (0..u32::try_from(nn).unwrap_or(NONE)).collect();
+            let c = SpecIn {
+                graph: &graph,
+                lib: &lib,
+                clk: &clk,
+                info: &info,
+                res: &res,
+                src: &*src,
+                at: Placed::of(placement),
+                names: src.names(),
+                stored: Some(p),
+            };
+            let (built, unusable) = crate::prop::wire::stored_models(&c, &all);
+            let mut sum = crate::para::estimator::RcSummary::default();
+            for (nw, _) in built.iter().flatten() {
+                sum.add(nw.rc);
+            }
+            sum.unusable = unusable.len() as u64;
+            let with_wire = all
+                .iter()
+                .filter(|&&n| crate::prop::wire::wired(&graph, &clk, n))
+                .count() as u64;
+            sum.not_extracted = with_wire.saturating_sub(sum.extracted + sum.unusable);
+            diags.push(parasitics_note(&sum));
+            let mut model = WireModel {
+                nets: vec![None; nn],
+                stored_only: true,
+                ..WireModel::default()
+            };
+            model.set(&all, built);
+            model.add_unusable(&unusable);
+            para_at = Some((para.id(), para.version()));
+            if let (Some(b), Some(c)) = (&cfg.buffered, &classes) {
+                let pieces = rows_without_wire(
+                    &NoWireIn {
+                        graph: &graph,
+                        lib: &lib,
+                        clk: &clk,
+                        info: &info,
+                        res: &res,
+                        model: &*b.model,
+                        classes: c,
+                        stored: Some(p),
+                    },
+                    &all,
+                )?;
+                bufnets.install(nn, &pieces);
+            }
             Some(model)
         } else {
             if let (Some(b), Some(c)) = (&cfg.buffered, &classes) {
@@ -910,6 +970,7 @@ impl Timer {
                         res: &res,
                         model: &*b.model,
                         classes: c,
+                        stored: None,
                     },
                     &nets,
                 )?;
@@ -2255,10 +2316,29 @@ fn parasitics_note(s: &crate::para::estimator::RcSummary) -> Diagnostic {
     Diagnostic::new(
         crate::codes::PARASITICS_USED,
         format!(
-            "{} nets are timed with stored parasitics; estimated: {} never extracted, {} dropped by an edit, {} with a network that is not usable",
-            s.extracted, s.never_extracted, s.dropped_by_edit, s.unusable
+            "{} nets are timed with stored parasitics; estimated: {} not extracted, {} with a network that is not usable",
+            s.extracted, s.not_extracted, s.unusable
         ),
     )
+}
+
+/// The counts of `nets` that have a wire: by the origin of the model `built` of each, a net
+/// with a wire and no model (a net of the buffered-net model) counts as not extracted.
+fn rc_summary(
+    graph: &Graph,
+    clk: &ClockNet,
+    nets: &[u32],
+    built: &[Option<(Arc<NetWire>, Vec<Fallback>)>],
+) -> crate::para::estimator::RcSummary {
+    let mut s = crate::para::estimator::RcSummary::default();
+    for (&n, b) in nets.iter().zip(built) {
+        match b {
+            Some((nw, _)) => s.add(nw.rc),
+            None if crate::prop::wire::wired(graph, clk, n) => s.not_extracted += 1,
+            None => {}
+        }
+    }
+    s
 }
 
 /// The note of the nets the buffered-net model times: the count and the ten with the most sinks,

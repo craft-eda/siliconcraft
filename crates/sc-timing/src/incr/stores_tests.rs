@@ -566,6 +566,7 @@ fn estimator_entries_are_compared_by_bits() {
                 at: Some(Point { x: 0, y: 0 }),
                 id: k,
                 name: format!("p{k}"),
+                port: false,
             })
             .collect(),
         sink_caps: [vec![1.0], vec![1.0]],
@@ -648,24 +649,18 @@ fn a_constant_net_has_no_wire_model() {
     assert_fresh(&mut t, &db, &o, None);
 }
 
-/// The timer times the stored network of a net before its estimate, and an edit that drops the
-/// network gives the estimate back, bit for bit (needs `SC_SKY130_HD`).
-#[test]
-fn a_stored_network_is_timed_and_its_drop_gives_the_estimate_back() {
-    use crate::para::RcState;
+/// The net `n2` of the chain (`g2/X` drives `f1/D`) with a stored network of three nodes in a
+/// line: the pins at the ends and 1 fF to ground in the middle, 5 + 5 kOhm. Returns the net,
+/// its network and the RC corner to set it in.
+fn n2_network(db: &Db) -> (sc_core::id::NetId, sc_db::RcNet, String) {
     use sc_core::id::PinId;
     use sc_db::{RcNet, RcNode};
-    let (mut db, o, mut p, mut t) = stores(0.125, 1.0);
     let snap = db.snapshot();
     let d = &snap.design;
     let net = (0..d.nets.len())
         .map(sc_core::id::NetId::new)
         .find(|&n| &**d.names.get(d.nets.name.get(n.raw()).raw()) == "n2")
         .unwrap();
-    let flat = t.graph_net(net).unwrap() as usize;
-    let before = t.wire.as_ref().unwrap().nets[flat].clone().unwrap();
-    assert_eq!(before.rc, RcState::Estimated);
-    let rc_corner = d.corners[0].rc.clone();
     let pins: Vec<PinId> = d.net_pins().row(net.index()).to_vec();
     assert_eq!(pins.len(), 2, "g2/X drives f1/D");
     let node = |pin: Option<PinId>, x: i32| RcNode {
@@ -683,6 +678,20 @@ fn a_stored_network_is_timed_and_its_drop_gives_the_estimate_back() {
         gnd: vec![0.0, 1.0, 0.0],
         couple: Vec::new(),
     };
+    (net, rc, d.corners[0].rc.clone())
+}
+
+/// The timer times the stored network of a net before its estimate, and an edit that drops the
+/// network gives the estimate back, bit for bit (needs `SC_SKY130_HD`). The timer equals a
+/// fresh one after each step.
+#[test]
+fn a_stored_network_is_timed_and_its_drop_gives_the_estimate_back() {
+    use crate::para::RcState;
+    let (mut db, o, mut p, mut t) = stores(0.125, 1.0);
+    let (net, rc, rc_corner) = n2_network(&db);
+    let flat = t.graph_net(net).unwrap() as usize;
+    let before = t.wire.as_ref().unwrap().nets[flat].clone().unwrap();
+    assert_eq!(before.rc, RcState::Estimated);
     let mut tx = db.begin();
     tx.set_parasitics(&rc_corner, vec![(net, rc)]).unwrap();
     let _ = tx.commit("extract");
@@ -693,8 +702,7 @@ fn a_stored_network_is_timed_and_its_drop_gives_the_estimate_back() {
     // The sink capacitance is the total minus the 1 fF of the middle node.
     let cap = stored.pi[0].total() - 1.0;
     assert!((stored.elmore(crate::Rf::Rise)[0] - (5.0 + 10.0 * cap)).abs() < 1e-9);
-    let s = p.rc_summary();
-    assert_eq!((s.extracted, s.dropped_by_edit), (1, 0));
+    assert_fresh(&mut t, &db, &o, None);
     // Moving g2 drops the network in the same transaction; the estimate comes back.
     let g2 = inst(&db, "g2");
     let mut tx = db.begin();
@@ -709,8 +717,154 @@ fn a_stored_network_is_timed_and_its_drop_gives_the_estimate_back() {
     sync(&mut t, &db, &o, &mut p);
     t.update(&Job::new(None)).unwrap();
     let after = t.wire.as_ref().unwrap().nets[flat].clone().unwrap();
-    assert_eq!(after.rc, RcState::Dropped);
+    assert_eq!(after.rc, RcState::Estimated);
     assert!(after.same_bits(&before));
-    let s = p.rc_summary();
-    assert_eq!((s.extracted, s.dropped_by_edit), (0, 1));
+    assert_fresh(&mut t, &db, &o, None);
+}
+
+/// A fresh timer with the knobs `k` of `db` at `o`, up to date.
+fn fresh_with(db: &Db, o: &dyn PlacementView, k: &TimingKnobs) -> Timer {
+    let k = TimingKnobs {
+        check_full: false,
+        ..k.clone()
+    };
+    let (mut f, _) = Timer::new_placed(
+        &db.snapshot(),
+        o,
+        &mut Estimator::new(),
+        &k,
+        &wire(),
+        None,
+        &Job::new(None),
+    )
+    .unwrap_or_else(|d| panic!("{d:?}"));
+    f.update_full(&Job::new(None)).unwrap();
+    f
+}
+
+/// A stored network is timed whatever `timing.wire` says: with `none` the net that has one has
+/// a wire, every other net has none, and the edit that drops the network gives the timer of a
+/// design without parasitics back, bit for bit. Without stored networks the timer has no wire
+/// model at all (needs `SC_SKY130_HD`).
+#[test]
+fn a_stored_network_is_timed_with_wire_none() {
+    use crate::para::RcState;
+    let k = TimingKnobs {
+        wire: "none".to_owned(),
+        ..knobs(0.125, 1.0)
+    };
+    let (mut db, o, mut p, mut t) = stores_with(&k);
+    assert!(t.wire.is_none(), "no stored network: no wire model");
+    let plain = readout(&mut t);
+    let (net, rc, rc_corner) = n2_network(&db);
+    let flat = t.graph_net(net).unwrap() as usize;
+    let mut tx = db.begin();
+    tx.set_parasitics(&rc_corner, vec![(net, rc)]).unwrap();
+    let _ = tx.commit("extract");
+    sync(&mut t, &db, &o, &mut p);
+    t.update(&Job::new(None)).unwrap();
+    let model = t.wire.as_ref().expect("a wire model for the network");
+    let stored = model.nets[flat].clone().expect("the net has its network");
+    assert_eq!(stored.rc, RcState::Stored);
+    let cap = stored.pi[0].total() - 1.0;
+    assert!((stored.elmore(crate::Rf::Rise)[0] - (5.0 + 10.0 * cap)).abs() < 1e-9);
+    assert_eq!(
+        model.nets.iter().flatten().count(),
+        1,
+        "only the net with a network has a wire"
+    );
+    assert_ne!(readout(&mut t), plain, "the network changes the timing");
+    assert_eq!(readout(&mut t), readout(&mut fresh_with(&db, &o, &k)));
+    // A move of g2 drops the network: no wire again, and the numbers of the plain design.
+    let g2 = inst(&db, "g2");
+    let mut tx = db.begin();
+    tx.place(
+        g2,
+        Point { x: 0, y: 0 },
+        Orient::N,
+        sc_db::PlaceStatus::Placed,
+    )
+    .unwrap();
+    let _ = tx.commit("move");
+    sync(&mut t, &db, &o, &mut p);
+    t.update(&Job::new(None)).unwrap();
+    assert!(t.wire.as_ref().unwrap().nets[flat].is_none());
+    assert_eq!(readout(&mut t), plain);
+    assert_eq!(readout(&mut t), readout(&mut fresh_with(&db, &o, &k)));
+}
+
+/// The build note counts the nets by origin, whatever `timing.wire` says: with a network, with
+/// no network, and with one that is not usable.
+#[test]
+fn the_build_note_counts_nets_by_origin_for_both_wire_knobs() {
+    for wire_knob in ["none", "steiner"] {
+        for usable in [true, false] {
+            let (mut db, _) = chain();
+            let (net, mut rc, rc_corner) = n2_network(&db);
+            if !usable {
+                rc.res.pop();
+            }
+            let mut tx = db.begin();
+            tx.set_parasitics(&rc_corner, vec![(net, rc)]).unwrap();
+            let _ = tx.commit("extract");
+            let o = overlay(&db);
+            let k = TimingKnobs {
+                wire: wire_knob.to_owned(),
+                ..knobs(0.125, 1.0)
+            };
+            let (_, notes) =
+                Timer::from_db(&db, &o, &mut Estimator::new(), &k, &wire(), &Job::new(None))
+                    .unwrap_or_else(|d| panic!("{d:?}"));
+            let n: Vec<_> = notes
+                .iter()
+                .filter(|d| *d.code() == crate::codes::PARASITICS_USED)
+                .collect();
+            assert_eq!(n.len(), 1, "{wire_knob} {usable}");
+            let m = &n[0].message;
+            let (used, bad) = if usable { (1, 0) } else { (0, 1) };
+            assert!(
+                m.starts_with(&format!(
+                    "{used} nets are timed with stored parasitics; estimated: "
+                )),
+                "{wire_knob} {usable}: {m}"
+            );
+            assert!(
+                m.ends_with(&format!(", {bad} with a network that is not usable")),
+                "{wire_knob} {usable}: {m}"
+            );
+            assert!(!m.contains("dropped"), "{m}");
+        }
+    }
+}
+
+/// A move evaluated on a timer with `timing.wire = none` and a stored network times the nets
+/// of the move without their network (the edit drops it) and puts everything back: the
+/// readout, the wire model and its fallbacks are the same after it.
+#[test]
+fn a_move_evaluated_with_wire_none_leaves_the_stored_network_in_place() {
+    let k = TimingKnobs {
+        wire: "none".to_owned(),
+        ..knobs(0.125, 1.0)
+    };
+    let (mut db, o, mut p, mut t) = stores_with(&k);
+    let (net, rc, rc_corner) = n2_network(&db);
+    let mut tx = db.begin();
+    tx.set_parasitics(&rc_corner, vec![(net, rc)]).unwrap();
+    let _ = tx.commit("extract");
+    sync(&mut t, &db, &o, &mut p);
+    t.update(&Job::new(None)).unwrap();
+    let flat = t.graph_net(net).unwrap() as usize;
+    let model = t.wire.clone();
+    let before = readout(&mut t);
+    let mv = crate::Move::Resize {
+        inst: inst(&db, "g2"),
+        to: crate::incr::tests::common::sky130()
+            .cell("sky130_fd_sc_hd__buf_2")
+            .unwrap(),
+    };
+    t.evaluate(&mv, Scenario(0), u32::MAX, &o, &mut p, &Job::new(None))
+        .unwrap_or_else(|d| panic!("{d:?}"));
+    assert_eq!(t.wire, model, "the model is put back");
+    assert!(t.wire.as_ref().unwrap().nets[flat].is_some());
+    assert_eq!(readout(&mut t), before);
 }

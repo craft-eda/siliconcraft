@@ -385,7 +385,7 @@ impl Timer {
             ));
         }
         // Without a wire model no position is read, so any placement gives the same answer.
-        if self.wire.is_some() && self.place_at != Some((placement.id(), placement.version())) {
+        if self.wire_ctx.is_some() && self.place_at != Some((placement.id(), placement.version())) {
             return Err(Diagnostic::new(
                 crate::codes::EVAL_PLACEMENT,
                 format!(
@@ -800,11 +800,7 @@ impl Timer {
         );
         // The models of the two nets, through the pin locations and the point of the buffer.
         let (mut front, mut back) = (None, None);
-        if self.wire.is_some() {
-            let ctx = self
-                .wire_ctx
-                .as_ref()
-                .ok_or_else(|| invariant("a wire model without its context"))?;
+        if let Some(ctx) = self.wire_ctx.as_ref() {
             let lut = Lut::load()?;
             let w = self.wire_in(ctx, lut, *placed);
             let pin = |v: u32, cap: [f64; 2]| {
@@ -850,6 +846,10 @@ impl Timer {
         // order, the moved ones have no delay (they are not computed from this model).
         j.loads.push((ni, self.sv[self.cur].loads[ni]));
         self.sv[self.cur].loads[ni] = front_load;
+        if let (Some(model), None) = (self.wire.as_mut(), front.as_ref()) {
+            // `timing.wire = none`: the buffer drops the stored network of the net.
+            j.wire.push((ni, model.nets[ni].take()));
+        }
         if let (Some(model), Some(f)) = (self.wire.as_mut(), front.as_ref()) {
             let mut elmore = [vec![f64::NAN; row.len()], vec![f64::NAN; row.len()]];
             let mut k = 0;

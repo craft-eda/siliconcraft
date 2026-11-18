@@ -614,6 +614,63 @@ fn a_selected_net_takes_the_hand_values_and_others_keep_their_rule() {
     }
 }
 
+/// A net with a stored network is not offered to the buffered-net model, whatever
+/// `timing.wire` says: the network wins, and the net keeps its model and has no row. Without the
+/// network the same net is selected.
+#[test]
+fn a_stored_network_wins_over_the_buffered_net_model() {
+    use sc_db::{RcNet, RcNode};
+    for wire in ["none", "steiner"] {
+        let mut db = fan(3);
+        let m = Arc::new(Mock::new(2, 1));
+        {
+            let (t, _, _) = on_db(&db, &mode(wire), &m);
+            assert_eq!(t.buffered_nets().len(), 1, "{wire}: selected without it");
+        }
+        let (net, pins, rc_corner) = {
+            let snap = db.snapshot();
+            let d = &snap.design;
+            let net = (0..d.nets.len())
+                .map(sc_core::id::NetId::new)
+                .find(|&n| &**d.names.get(d.nets.name.get(n.raw()).raw()) == "n1")
+                .unwrap();
+            (
+                net,
+                d.net_pins().row(net.index()).to_vec(),
+                d.corners[0].rc.clone(),
+            )
+        };
+        assert_eq!(pins.len(), 4, "g0/Y and three sinks");
+        let rc = RcNet {
+            nodes: pins
+                .iter()
+                .enumerate()
+                .map(|(k, &p)| RcNode {
+                    pin: Some(p),
+                    at: sc_core::geom::Point {
+                        x: i32::try_from(k).unwrap(),
+                        y: 0,
+                    },
+                    layer: None,
+                })
+                .collect(),
+            res: vec![(0, 1, 1.0), (0, 2, 1.0), (0, 3, 1.0)],
+            gnd: vec![0.5; 4],
+            couple: Vec::new(),
+        };
+        let mut x = db.begin();
+        x.set_parasitics(&rc_corner, vec![(net, rc)]).unwrap();
+        let _ = x.commit("extract");
+        let (t, _, _) = on_db(&db, &mode(wire), &m);
+        assert!(t.buffered_nets().is_empty(), "{wire}: the network wins");
+        let n1 = net_of(&t, "g0/Y");
+        let w = t.wire.as_ref().expect("a wire model").nets[n1 as usize]
+            .clone()
+            .expect("the net has its network");
+        assert_eq!(w.rc, crate::para::RcState::Stored, "{wire}");
+    }
+}
+
 /// The bound path gives the model the strip bound: no tree is built for a selected net.
 #[test]
 fn the_bound_path_reads_the_strip_bound() {

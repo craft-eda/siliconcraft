@@ -631,6 +631,58 @@ fn options_made_from_one_library_are_refused_with_other_corners() {
     }
 }
 
+/// The timer reads the stored parasitics of the RC corner of the first scenario only, so a
+/// design with stored parasitics in an RC corner a scenario times is refused with a second
+/// corner, whatever `timing.wire` says; stored parasitics of an RC corner no scenario times are
+/// not read.
+#[test]
+fn stored_parasitics_are_refused_with_other_corners() {
+    use sc_db::{RcNet, RcNode};
+    let mut db = design(scaled("tt", 1.0));
+    add_sdc(&mut db, "default");
+    add_corner(&mut db, "ff", 0.5);
+    let (net, pins) = {
+        let snap = db.snapshot();
+        let d = &snap.design;
+        let net = (0..d.nets.len())
+            .map(sc_core::id::NetId::new)
+            .find(|&n| &**d.names.get(d.nets.name.get(n.raw()).raw()) == "n_q1")
+            .unwrap();
+        (net, d.net_pins().row(net.index()).to_vec())
+    };
+    let rc = RcNet {
+        nodes: pins
+            .iter()
+            .enumerate()
+            .map(|(k, &p)| RcNode {
+                pin: Some(p),
+                at: sc_core::geom::Point {
+                    x: i32::try_from(k).unwrap(),
+                    y: 0,
+                },
+                layer: None,
+            })
+            .collect(),
+        res: vec![(0, 1, 1.0)],
+        gnd: vec![0.0; 2],
+        couple: Vec::new(),
+    };
+    declare(
+        &mut db,
+        vec![def("typ", "tt", true, true), def("fast", "ff", true, true)],
+    );
+    // Nobody times the RC corner `ff` of the second corner's parasitics but the second scenario.
+    let mut t = db.begin();
+    t.set_parasitics("ff", vec![(net, rc)]).unwrap();
+    let _ = t.commit("extract");
+    let (c, m) = code(new_timer(&db, &k()));
+    assert_eq!(c, CORNER_OPTION.as_str());
+    assert!(
+        m.contains("stored parasitics") && m.contains("corner"),
+        "{m}"
+    );
+}
+
 /// A database of two scenarios in the corners `tt` and `ff`, both with the cell `ZINV`.
 fn two_scenarios() -> Db {
     let mut db = design(scaled_z("tt", 1.0));
