@@ -383,3 +383,106 @@ fn only_the_larger_drive_meets_the_required_time() {
     assert!(out["kept_rounds"].as_u64().unwrap() >= 1, "{out}");
     assert!(out["rounds"][0]["resized"].as_u64().unwrap() >= 1, "{out}");
 }
+
+/// The master name of instance `g0` of `c`.
+fn master_of_g0(c: &Ctx) -> String {
+    let snap = c.db.snapshot();
+    let MasterRef::LibCell(m) = *snap.design.insts.master.get(0) else {
+        panic!("a cell")
+    };
+    snap.design.libs.as_deref().unwrap().master(m).name.clone()
+}
+
+#[test]
+fn a_sized_region_is_not_spliced_again_and_keeps_its_instances() {
+    // 12 sinks need the larger drive of the gate; the period leaves the worst slack at -20 ps
+    // with it, so a second round is made.
+    let big = m1_wns(&fanout_ctx(12, "nand2_8", 1000.0));
+    let period = 1000.0 - big - 20.0;
+    let run = |rounds: i64| {
+        let mut c = fanout_ctx(12, "nand2_1", period);
+        knob(&mut c, "opt.remap_timing.rounds", KnobValue::Int(rounds));
+        let out = remap(&mut c);
+        (out, insts(&c), master_of_g0(&c))
+    };
+    let (one, insts_one, master) = run(1);
+    assert_eq!(one["kept_rounds"], 1, "{one}");
+    assert_ne!(master, "sky130_fd_sc_hd__nand2_1", "{one}");
+    let (many, insts_many, _) = run(8);
+    // The second round finds the cells it would make already there: no splice, nothing to
+    // size, and the rounds end with `OPT0085` instead of making and undoing a copy.
+    assert_eq!(many["stop"], "no_gate", "{many}");
+    assert_eq!(many["rounds"].as_array().unwrap().len(), 1, "{many}");
+    assert_eq!(many["undone_rounds"], 0, "{many}");
+    assert_eq!(insts_many, insts_one);
+}
+
+#[test]
+fn a_region_left_as_it_is_only_grows() {
+    // `g0` is a `nand2_4` that drives one small pin: its pick is a smaller drive, which the
+    // regions that are left as they are never take.
+    let mut c = fanout_ctx(1, "nand2_4", 40.0);
+    assert!(m1_wns(&c) < 0.0);
+    let out = remap(&mut c);
+    assert_eq!(out["stop"], "no_gate", "{out}");
+    assert_eq!(out["kept_rounds"], 0, "{out}");
+    assert_eq!(master_of_g0(&c), "sky130_fd_sc_hd__nand2_4", "{out}");
+}
+
+/// The cell area of the live leaf cells of `c` in um^2.
+fn area_of(c: &Ctx) -> f64 {
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    let libs = d.libs.as_deref().unwrap();
+    (0..d.insts.len())
+        .map(InstId::new)
+        .filter(|&i| d.insts.is_alive(i))
+        .map(|i| match *d.insts.master.get(i.raw()) {
+            MasterRef::LibCell(m) => libs.master(m).area_um2.unwrap_or(0.0),
+            MasterRef::Module(_) => 0.0,
+        })
+        .sum()
+}
+
+#[test]
+fn the_area_of_the_figures_is_the_area_of_the_design_after_every_round() {
+    let full = {
+        let mut c = mapped(300);
+        knob(&mut c, "opt.remap_timing.rounds", KnobValue::Int(8));
+        knob(
+            &mut c,
+            "opt.remap_timing.area_remap",
+            KnobValue::Bool(false),
+        );
+        remap(&mut c)
+    };
+    let kept = full["kept_rounds"].as_u64().unwrap();
+    assert!(kept >= 1, "{full}");
+    assert!(
+        full["rounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["resized"].as_u64().unwrap() > 0),
+        "the fixture sizes cells: {full}"
+    );
+    for k in 1..=kept {
+        let mut c = mapped(300);
+        knob(&mut c, "opt.remap_timing.rounds", KnobValue::Int(k as i64));
+        knob(
+            &mut c,
+            "opt.remap_timing.area_remap",
+            KnobValue::Bool(false),
+        );
+        let out = remap(&mut c);
+        let want = area_of(&c);
+        let round = wns(&out["rounds"][(k - 1) as usize]["after"]["area_um2"]);
+        assert!((round - want).abs() < 1e-6, "round {k}: {round} vs {want}");
+        assert!((wns(&out["end"]["area_um2"]) - want).abs() < 1e-6, "{out}");
+    }
+    // With the area remap the end is the area of the design as well.
+    let mut c = mapped(300);
+    let out = remap(&mut c);
+    let want = area_of(&c);
+    assert!((wns(&out["end"]["area_um2"]) - want).abs() < 1e-6, "{out}");
+}

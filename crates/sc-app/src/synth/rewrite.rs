@@ -274,7 +274,7 @@ fn family_of(libs: &LibSet, sizes: &Sizes, cell: LibCellId) -> Vec<(LibCellId, f
 /// load of the ports on a net.
 pub(crate) struct RoundView<'a> {
     pub nets: &'a NetView,
-    pub port_load: &'a (dyn Fn(NetId) -> f64 + Sync),
+    pub port_load: &'a (dyn Fn(NetId) -> Result<f64, Diagnostic> + Sync),
 }
 
 /// The pins of `d` of instance `i` with their net, direction and name.
@@ -302,8 +302,16 @@ fn pin_info(libs: &LibSet, c: LibCellId, name: &str) -> Option<(PinDirection, f6
 
 /// The load of net `n` in fF: the input capacitance of the live pins on it, as the masters are
 /// now in `d`, and the load of its ports.
-fn net_load(d: &Design, libs: &LibSet, view: &RoundView<'_>, n: NetId) -> f64 {
-    let mut load = (view.port_load)(n);
+///
+/// # Errors
+/// The error of the port load.
+fn net_load(
+    d: &Design,
+    libs: &LibSet,
+    view: &RoundView<'_>,
+    n: NetId,
+) -> Result<f64, Diagnostic> {
+    let mut load = (view.port_load)(n)?;
     for &p in view.nets.pins_on(n) {
         if !*d.pins.alive.get(p.raw()) {
             continue;
@@ -316,7 +324,7 @@ fn net_load(d: &Design, libs: &LibSet, view: &RoundView<'_>, n: NetId) -> f64 {
             load += cap;
         }
     }
-    load
+    Ok(load)
 }
 
 /// The output nets of `i`.
@@ -368,7 +376,8 @@ pub(crate) fn drivers_of(
 }
 
 /// The level of each created cell: one more than the deepest created cell that drives one of
-/// its inputs. Iterative.
+/// its inputs (Kahn's algorithm over the created set; a cell on a cycle, which a netlist the
+/// regions were read from cannot have, keeps level 0). Work: the pins of the created cells.
 fn levels(d: &Design, libs: &LibSet, created: &[InstId]) -> BTreeMap<u32, u32> {
     let mut driver: BTreeMap<u32, u32> = BTreeMap::new();
     for &c in created {
@@ -376,49 +385,52 @@ fn levels(d: &Design, libs: &LibSet, created: &[InstId]) -> BTreeMap<u32, u32> {
             driver.insert(n.raw(), c.raw());
         }
     }
-    let inputs = |c: u32| -> Vec<u32> {
-        let i = InstId::new(c);
-        let MasterRef::LibCell(cell) = *d.insts.master.get(c) else {
-            return Vec::new();
+    // The created cells that drive the inputs of each created cell, once each, and the
+    // readers of each created cell.
+    let mut waiting: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut readers: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    for &c in created {
+        let MasterRef::LibCell(cell) = *d.insts.master.get(c.raw()) else {
+            waiting.insert(c.raw(), 0);
+            continue;
         };
-        pins_of_inst(d, i)
+        let drivers: BTreeSet<u32> = pins_of_inst(d, c)
             .into_iter()
             .filter(|(_, _, name)| {
                 matches!(pin_info(libs, cell, name), Some((PinDirection::Input, _)))
             })
             .filter_map(|(_, n, _)| n.and_then(|n| driver.get(&n.raw()).copied()))
-            .collect()
-    };
+            .filter(|&y| y != c.raw())
+            .collect();
+        waiting.insert(c.raw(), drivers.len());
+        for y in drivers {
+            readers.entry(y).or_default().push(c.raw());
+        }
+    }
     let mut level: BTreeMap<u32, u32> = BTreeMap::new();
-    for &c in created {
-        let mut stack = vec![(c.raw(), false)];
-        while let Some((x, expanded)) = stack.pop() {
-            if level.contains_key(&x) {
-                continue;
-            }
-            let ins = inputs(x);
-            if expanded || ins.iter().all(|y| level.contains_key(y)) {
-                let l = ins
-                    .iter()
-                    .filter_map(|y| level.get(y))
-                    .max()
-                    .map_or(0, |m| m + 1);
-                level.insert(x, l);
-            } else {
-                stack.push((x, true));
-                // A loop cannot be in a netlist the regions were read from; the depth guard
-                // keeps a damaged one from running for ever.
-                if stack.len() > 2 * created.len() + 2 {
-                    level.insert(x, 0);
-                    continue;
+    let mut ready: Vec<u32> = waiting
+        .iter()
+        .filter(|&(_, &w)| w == 0)
+        .map(|(&c, _)| c)
+        .collect();
+    for &c in &ready {
+        level.insert(c, 0);
+    }
+    while let Some(x) = ready.pop() {
+        let lx = level[&x];
+        for &r in readers.get(&x).map_or(&[][..], Vec::as_slice) {
+            let l = level.entry(r).or_insert(0);
+            *l = (*l).max(lx + 1);
+            if let Some(w) = waiting.get_mut(&r) {
+                *w -= 1;
+                if *w == 0 {
+                    ready.push(r);
                 }
-                stack.extend(
-                    ins.into_iter()
-                        .filter(|y| !level.contains_key(y))
-                        .map(|y| (y, false)),
-                );
             }
         }
+    }
+    for &c in created {
+        level.entry(c.raw()).or_insert(0);
     }
     level
 }
@@ -428,16 +440,20 @@ fn levels(d: &Design, libs: &LibSet, created: &[InstId]) -> BTreeMap<u32, u32> {
 pub(crate) struct Sized {
     /// The cells whose master changed.
     pub resized: u32,
-    /// The change of the cell area in um^2.
+    /// The change of the cell area in um^2, of every cell that changed.
     pub area_delta_um2: f64,
+    /// The part of `area_delta_um2` that is the cells of `created` (their area is already in
+    /// the area of the cells the round made, as the masters are after the sizing).
+    pub created_area_delta_um2: f64,
 }
 
 /// Sizes cells in the open transaction `t`: each cell of `created` takes [`pick_drive`] of its
-/// family at `target` (larger or smaller), each driver of `drivers` (a leaf net's driver outside
-/// the regions) the same pick only when it is larger than the cell it has. The load of a net is
+/// family at `target` (larger or smaller), each cell of `grow_only` (the drivers of the leaf
+/// nets outside the regions and the cells of the regions left as they are) the same pick only
+/// when it is larger than the cell it has: those cells only grow. The load of a net is
 /// the input capacitance of its live pins as the masters are now, plus the load of its ports,
 /// so a pick changes the load its drivers see. The created cells go in reverse topological
-/// order of the cover (deepest first), then the drivers in instance order. Returns the number
+/// order of the cover (deepest first), then the other cells in instance order, each once. Returns the number
 /// of cells whose master changed and the area they changed by.
 ///
 /// Serial and edit-sized: the cells of one round, the pins on their nets; deterministic.
@@ -449,7 +465,7 @@ pub(crate) fn size_by_gain(
     view: &RoundView<'_>,
     sizes: &Sizes,
     created: &[InstId],
-    drivers: &[InstId],
+    grow_only: &[InstId],
     target: f64,
 ) -> Result<Sized, Diagnostic> {
     let Some(libs) = t.design().libs.clone() else {
@@ -458,8 +474,9 @@ pub(crate) fn size_by_gain(
     let level = levels(t.design(), &libs, created);
     let mut order: Vec<InstId> = created.to_vec();
     order.sort_by(|a, b| level.get(&b.raw()).cmp(&level.get(&a.raw())).then(a.cmp(b)));
+    let made: BTreeSet<InstId> = created.iter().copied().collect();
     let mut out = Sized::default();
-    let mut step = |t: &mut Txn<'_>, i: InstId, grow_only: bool| -> Result<(), Diagnostic> {
+    let mut step = |t: &mut Txn<'_>, i: InstId, only_grow: bool| -> Result<(), Diagnostic> {
         let d = t.design();
         if !d.insts.is_alive(i) {
             return Ok(());
@@ -467,31 +484,38 @@ pub(crate) fn size_by_gain(
         let MasterRef::LibCell(cur) = *d.insts.master.get(i.raw()) else {
             return Ok(());
         };
-        let load = output_nets(d, &libs, i)
-            .into_iter()
-            .map(|n| net_load(d, &libs, view, n))
-            .fold(0.0, f64::max);
+        let mut load = 0.0_f64;
+        for n in output_nets(d, &libs, i) {
+            load = load.max(net_load(d, &libs, view, n)?);
+        }
         let family = family_of(&libs, sizes, cur);
         let Some(pick) = pick_drive(&family, load, target) else {
             return Ok(());
         };
         let area = |c: LibCellId| libs.master(c).area_um2.unwrap_or(0.0);
-        if pick == cur || (grow_only && area(pick) <= area(cur)) {
+        if pick == cur || (only_grow && area(pick) <= area(cur)) {
             return Ok(());
         }
         t.set_master(i, MasterRef::LibCell(pick))
             .map_err(Diagnostic::from)?;
         out.resized += 1;
-        out.area_delta_um2 += area(pick) - area(cur);
+        let delta = area(pick) - area(cur);
+        out.area_delta_um2 += delta;
+        if made.contains(&i) {
+            out.created_area_delta_um2 += delta;
+        }
         Ok(())
     };
     for &i in &order {
         step(t, i, false)?;
     }
-    for &i in drivers {
-        if !created.contains(&i) {
-            step(t, i, true)?;
-        }
+    let rest: BTreeSet<InstId> = grow_only
+        .iter()
+        .copied()
+        .filter(|i| !made.contains(i))
+        .collect();
+    for i in rest {
+        step(t, i, true)?;
     }
     Ok(out)
 }
@@ -588,7 +612,7 @@ mod tests {
         let sizes = Sizes::new(libs, |_| false);
         let rv = RoundView {
             nets: &view,
-            port_load: &|_| 0.0,
+            port_load: &|_| Ok(0.0),
         };
         let mut t = db.begin();
         let n = size_by_gain(&mut t, &rv, &sizes, &[u1, u2], &[], 4.0)
@@ -632,6 +656,50 @@ mod tests {
         );
     }
 
+    /// A chain of `n` `nand3_1` cells, each reading the net of the one before on all three
+    /// inputs: every cell has three inputs from one created cell (a reconvergent fan-in).
+    fn reconvergent_chain(n: usize) -> (Db, Vec<InstId>) {
+        let libs = sky130();
+        let cell = libs.cell("sky130_fd_sc_hd__nand3_1").unwrap();
+        let mut db = Db::new();
+        let mut t = db.begin();
+        t.set_libs(libs.clone()).unwrap();
+        let top = t.add_module("top");
+        t.set_top(Some(top)).unwrap();
+        let mut prev = t.add_net("a", top).unwrap();
+        let mut out = Vec::new();
+        for k in 0..n {
+            let y = t.add_net(&format!("y{k}"), top).unwrap();
+            let i = t
+                .add_inst(&format!("g{k}"), top, MasterRef::LibCell(cell))
+                .unwrap();
+            for p in ["A", "B", "C"] {
+                let pin = t.add_pin(i, p).unwrap();
+                t.connect(pin, Some(prev)).unwrap();
+            }
+            let pin = t.add_pin(i, "Y").unwrap();
+            t.connect(pin, Some(y)).unwrap();
+            out.push(i);
+            prev = y;
+        }
+        let _ = t.commit("chain");
+        (db, out)
+    }
+
+    #[test]
+    fn levels_of_a_reconvergent_chain_are_the_depths() {
+        let libs = sky130();
+        let (db, cells) = reconvergent_chain(8);
+        let snap = db.snapshot();
+        // Deepest first, so the walk from the last cell meets every other.
+        let mut order = cells.clone();
+        order.reverse();
+        let level = levels(&snap.design, libs, &order);
+        for (k, c) in cells.iter().enumerate() {
+            assert_eq!(level[&c.raw()], u32::try_from(k).unwrap(), "cell {k}");
+        }
+    }
+
     #[test]
     fn a_driver_outside_the_region_only_grows() {
         let libs = sky130();
@@ -642,7 +710,7 @@ mod tests {
         let sizes = Sizes::new(libs, |_| false);
         let rv = RoundView {
             nets: &view,
-            port_load: &|_| 0.0,
+            port_load: &|_| Ok(0.0),
         };
         let mut t = db.begin();
         let big = libs.cell("sky130_fd_sc_hd__nand2_4").unwrap();

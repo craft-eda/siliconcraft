@@ -181,7 +181,8 @@ pub fn gate_inst(d: &Design, i: InstId, fixed: &BTreeSet<String>) -> Res<Option<
 }
 
 /// Whether the cells of `cover` are the cells the region has now: as many cells, and each cover
-/// cell is the same master as the region gate that drives its root and reads the same nets on
+/// cell is of the same sizing family (the same function and pins, any drive) as the region gate
+/// that drives its root, and the region keeps the drive it has, and reads the same nets on
 /// its input pins (literals are matched to nets through the literal table of the region). A
 /// cover with an output that needs a buffer, or that reads a constant, is not current. Such a
 /// region is left as it is: a splice would only make the same cells again under new names.
@@ -208,7 +209,9 @@ pub fn cover_is_current(d: &Design, r: &NetRegion, c: &super::scope::RegionCover
         let MasterRef::LibCell(cell) = *d.insts.master.get(inst.raw()) else {
             return false;
         };
-        if cell != g.cell || !seen.insert(inst.raw()) {
+        let same_family = cell == g.cell
+            || sc_buffer::sizes::compatible(libs.master(cell), libs.master(g.cell));
+        if !same_family || !seen.insert(inst.raw()) {
             return false;
         }
         let m = libs.master(cell);

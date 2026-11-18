@@ -51,7 +51,7 @@ use crate::builtin::fail;
 use crate::registry::Registry;
 use crate::synth::provider::NetlistTiming;
 use crate::synth::rewrite::{
-    AreaRemap, CriticalRemap, RoundView, Selector, drivers_of, size_by_gain,
+    AreaRemap, CriticalRemap, RoundView, Selector, Sized, drivers_of, size_by_gain,
 };
 use crate::synth::scoped::{NoopWhy, Planned, RoundState, ScopeReport, fixed_names, rewrite_round};
 use crate::timing::step_model::StepModel;
@@ -363,13 +363,14 @@ fn two_output_cells(d: &sc_db::Design) -> u64 {
     n
 }
 
-/// The area change of a spliced round: the cells made less the cells replaced, in um^2, plus
-/// the change of the sizing.
+/// The area change of a spliced round: the cells made (as their masters are after the sizing)
+/// less the cells replaced, in um^2, plus the sizing of the cells the round did not make. A
+/// cell the splice made and the sizing changed is counted once, at its master after the sizing.
 fn area_delta(
     before: &sc_db::Design,
     after: &sc_db::Design,
     rep: &ScopeReport,
-    sizing: f64,
+    sized: &Sized,
 ) -> f64 {
     let area = |d: &sc_db::Design, i: InstId| -> f64 {
         match (*d.insts.master.get(i.raw()), d.libs.as_deref()) {
@@ -379,7 +380,7 @@ fn area_delta(
     };
     let made: f64 = rep.created_ids.iter().map(|x| area(after, x.1)).sum();
     let gone: f64 = rep.deleted_ids.iter().map(|x| area(before, x.1)).sum();
-    made - gone + sizing
+    made - gone + (sized.area_delta_um2 - sized.created_area_delta_um2)
 }
 
 #[allow(
@@ -589,16 +590,18 @@ fn body(ctx: &mut Ctx, commits: &mut u32) -> Result<RemapTimingOut, Diagnostic> 
         // Size what the round touched, in the same transaction.
         let size_phase = ctx.env.live.phase("size");
         let created: Vec<InstId> = rep.created_ids.iter().map(|x| x.1).collect();
-        let mut touched = created.clone();
-        touched.extend(rep.unchanged_ids.iter().copied());
-        let drivers = drivers_of(t.design(), st.view(), &rep.leaf_nets, &|i| st.is_gate(i));
+        // The cells of the regions left as they are and the drivers of the leaf nets only grow.
+        let mut grow_only: Vec<InstId> = rep.unchanged_ids.clone();
+        grow_only.extend(drivers_of(t.design(), st.view(), &rep.leaf_nets, &|i| {
+            st.is_gate(i)
+        }));
         let resized = {
-            let pl = |n| prov.port_load_ff(n).unwrap_or(0.0);
+            let pl = |n| prov.port_load_ff(n);
             let rv = RoundView {
                 nets: st.view(),
                 port_load: &pl,
             };
-            match size_by_gain(&mut t, &rv, &sizes, &touched, &drivers, tk.gain_target) {
+            match size_by_gain(&mut t, &rv, &sizes, &created, &grow_only, tk.gain_target) {
                 Ok(s) => s,
                 Err(e) => {
                     drop(t);
@@ -623,7 +626,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32) -> Result<RemapTimingOut, Diagnostic> 
             stop = "no_gate";
             break;
         }
-        let delta = area_delta(&snap.design, t.design(), &rep, resized.area_delta_um2);
+        let delta = area_delta(&snap.design, t.design(), &rep, &resized);
         let _ = t.commit("opt.remap_timing");
         *commits += 1;
         let sync_phase = ctx.env.live.phase("sync");
@@ -735,7 +738,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32) -> Result<RemapTimingOut, Diagnostic> 
             }
             Ok(Planned::Spliced(rep)) => {
                 emit_notes(&mut ctx.env, &rep, &mut noted_epsilon);
-                let delta = area_delta(&snap.design, t.design(), &rep, 0.0);
+                let delta = area_delta(&snap.design, t.design(), &rep, &Sized::default());
                 let _ = t.commit("opt.remap_timing");
                 *commits += 1;
                 prov.sync(&ctx.db, &ctx.env.job)?;
