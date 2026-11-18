@@ -36,6 +36,7 @@ pub mod bench;
 pub mod correlate;
 pub mod design;
 pub mod extract;
+mod extracted;
 pub mod stages;
 pub mod stats;
 pub mod steiner;
@@ -1232,7 +1233,13 @@ fn build_corners(root: &Path, hd: &Path, sc: &Path, names: &[String]) -> Result<
 ///
 /// # Errors
 /// A tool that is missing or fails, an endpoint without a match, a result beyond its limit.
-pub fn run(root: &Path, names: &[String], set: &[String], corner_names: &[String]) -> Result<()> {
+pub fn run(
+    root: &Path,
+    names: &[String],
+    set: &[String],
+    corner_names: &[String],
+    parasitics: crate::bench::ParasiticsKind,
+) -> Result<()> {
     let hd = std::env::var_os("SC_SKY130_HD")
         .map(PathBuf::from)
         .context("SC_SKY130_HD is not set (run inside `nix develop .#ref`)")?;
@@ -1249,6 +1256,12 @@ pub fn run(root: &Path, names: &[String], set: &[String], corner_names: &[String
         sclib,
         hd,
     };
+    if parasitics == crate::bench::ParasiticsKind::Extracted {
+        if !corner_names.is_empty() {
+            bail!("--parasitics extracted times one corner (tt): drop --corner (TIM0805)");
+        }
+        return extracted::run(&t, names);
+    }
     let limits: LimitsFile = toml::from_str(
         &std::fs::read_to_string(root.join(LIMITS))
             .with_context(|| format!("cannot read {LIMITS}"))?,

@@ -24,6 +24,15 @@ const NAMES: [&str; 8] = [
 /// The pinned reference table, relative to the workspace root.
 const REFERENCE: &str = "bench/reference/ispd2005.toml";
 
+/// The parasitics `bench timing-correlate` correlates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum ParasiticsKind {
+    /// The Steiner trees of the timer against `OpenROAD`'s estimate.
+    Estimated,
+    /// The networks of `route.extract` against the `OpenRCX` SPEF of the routed reference run.
+    Extracted,
+}
+
 #[derive(Subcommand)]
 pub enum Suite {
     /// Check the ISPD 2005 benchmarks and the reference table. Finds the benchmarks in
@@ -152,7 +161,7 @@ pub enum Suite {
     /// `rclone` (`nix develop .#nightly`) and `NAS_S3_ACCESS_KEY_ID` and
     /// `NAS_S3_SECRET_ACCESS_KEY`; `--dry-run` needs neither.
     Upload(crate::bench_upload::Options),
-    /// Writes a SPEF of a hand-built RC network with `sc_io::spef`, has `OpenSTA` read it and
+    /// Writes a SPEF of a hand-built RC network with `sc_spef`, has `OpenSTA` read it and
     /// requires every capacitance, resistor and connection to come back equal. Needs
     /// `SC_OPENSTA` (run inside `nix develop .#ref`).
     SpefRoundtrip,
@@ -565,6 +574,12 @@ pub enum Suite {
         /// of `bench/reference/timing.toml`.
         #[arg(long = "corner", value_name = "NAME")]
         corners: Vec<String>,
+        /// The parasitics to correlate: `estimated` (the Steiner trees of the timer, the
+        /// default) or `extracted` (the networks of `route.extract` on the routed reference
+        /// run of `ibex.minimal` against its `OpenRCX` SPEF, per net total C and R and
+        /// the endpoint slack against `OpenSTA` reading that SPEF; one corner, `tt`).
+        #[arg(long, value_enum, default_value = "estimated")]
+        parasitics: ParasiticsKind,
     },
     /// The buffered-net model of the timer (`timing.buffered`) against the real buffer trees of
     /// `opt.buffer` on corpus designs (sky130): the signed per-sink delay and slew error
@@ -1564,8 +1579,9 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             designs,
             set,
             corners,
+            parasitics,
         } => {
-            return crate::timing::run(root, designs, set, corners);
+            return crate::timing::run(root, designs, set, corners, *parasitics);
         }
     };
     if let Some(name) = contest {

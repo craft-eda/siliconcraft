@@ -1,0 +1,548 @@
+//! The correlation of extracted parasitics (`bench timing-correlate --parasitics extracted`):
+//! our extraction (`route.extract`) of the routed reference run of `ibex.minimal` against the
+//! `OpenRCX` SPEF of that run, per net, and the endpoint slack of our timer reading our
+//! networks against `OpenSTA` reading the `OpenRCX` SPEF.
+//!
+//! Per net the total capacitance (ground and coupling, as the extraction folds coupling into
+//! ground) and the total resistance are compared by name; the report gives the distribution of
+//! the relative error, the worst nets with their wire length and layers (from the DEF that
+//! `sc` wrote with the wires it read), the nets of one side only, the nets with a pin on no
+//! node, and the relative error by the layer with most wire and by length. Endpoint slacks of
+//! `sc` (stored networks only, `timing.wire = none`) are compared with `OpenSTA` reading the
+//! reference SPEF, and `OpenSTA` reading our SPEF is compared with both, to tell the timer
+//! from the extraction.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+
+use super::correlate::{Script, parse_tool, sc_endpoints, script};
+use super::stats::{match_by_name, median, quantile, spearman};
+use super::{Tools, run_sc, run_tcl};
+
+const DESIGN: &str = "ibex.minimal";
+const TOP: &str = "ibex_minimal_synth";
+const FLOW: &str = "bench/flows/timing-correlate-extracted.toml";
+const LIMITS: &str = "bench/reference/timing.toml";
+const RULES: &str = "crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules";
+const FOLDER: &str = "bench/reference/ibex-routed";
+
+/// How many nets the worst-net tables list.
+const WORST: usize = 10;
+
+/// The limits of the first run (`[[extracted]]` of `bench/reference/timing.toml`), chosen as
+/// the measured value with a margin; see the file for the rule.
+#[derive(Debug, Deserialize)]
+struct Limits {
+    name: String,
+    /// The median of the relative error of the net capacitance, at most.
+    c_median_rel: f64,
+    /// The 99th percentile of the same, at most.
+    c_p99_rel: f64,
+    /// The median of the relative error of the net resistance, at most.
+    r_median_rel: f64,
+    /// The 99th percentile of the same, at most.
+    r_p99_rel: f64,
+    /// The median absolute difference of the endpoint slacks in ps, `sc` against `OpenSTA`
+    /// with the reference SPEF, at most.
+    slack_median_abs_ps: f64,
+    /// The largest absolute difference of the same, at most.
+    slack_max_abs_ps: f64,
+    /// Spearman's rho of the same, at least.
+    slack_rho: f64,
+}
+
+#[derive(Debug, Deserialize)]
+struct LimitsFile {
+    #[serde(default)]
+    extracted: Vec<Limits>,
+}
+
+/// The totals of one net of a SPEF file.
+#[derive(Debug, Clone, Default)]
+struct Tot {
+    c: f64,
+    r: f64,
+    nodes: usize,
+    /// Pins of `*CONN` that no capacitor or resistor names.
+    loose_pins: Vec<String>,
+}
+
+fn key(name: &str, bit: Option<i32>) -> String {
+    bit.map_or_else(|| name.to_owned(), |b| format!("{name}[{b}]"))
+}
+
+fn totals(file: &Path) -> Result<BTreeMap<String, Tot>> {
+    let bytes = std::fs::read(file).with_context(|| format!("cannot read {}", file.display()))?;
+    let (spef, _) = sc_spef::read(&bytes, &file.display().to_string())
+        .map_err(|d| anyhow::anyhow!("{}: {}", file.display(), d[0].message))?;
+    let mut out = BTreeMap::new();
+    for n in &spef.nets {
+        let mut named: BTreeSet<String> = BTreeSet::new();
+        for c in &n.caps {
+            named.insert(format!("{:?}", c.a));
+        }
+        for (a, b, _) in &n.res {
+            named.insert(format!("{a:?}"));
+            named.insert(format!("{b:?}"));
+        }
+        let loose_pins = n
+            .conns
+            .iter()
+            .filter_map(|c| match c {
+                sc_spef::SpefConn::Pin { inst, pin, .. } => Some((
+                    format!(
+                        "{:?}",
+                        sc_spef::SpefNode::Pin {
+                            inst: inst.clone(),
+                            pin: pin.clone()
+                        }
+                    ),
+                    format!("{inst}/{pin}"),
+                )),
+                sc_spef::SpefConn::Port { .. } => None,
+            })
+            .filter(|(k, _)| !named.contains(k))
+            .map(|(_, v)| v)
+            .collect();
+        out.insert(
+            key(&n.name, n.bit),
+            Tot {
+                c: n.caps.iter().map(|c| c.ff).sum(),
+                r: n.res.iter().map(|r| r.2).sum(),
+                nodes: named.len(),
+                loose_pins,
+            },
+        );
+    }
+    Ok(out)
+}
+
+/// The wire of one net: length in um by layer, and vias.
+#[derive(Debug, Default, Clone)]
+struct Wire {
+    by_layer: BTreeMap<String, f64>,
+}
+
+impl Wire {
+    fn length(&self) -> f64 {
+        self.by_layer.values().sum()
+    }
+
+    /// The layer with the most wire.
+    fn main_layer(&self) -> String {
+        self.by_layer
+            .iter()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .map_or_else(|| "none".to_owned(), |(l, _)| l.clone())
+    }
+
+    fn layers(&self) -> String {
+        self.by_layer
+            .iter()
+            .map(|(l, v)| format!("{l} {v:.1}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+/// The wire of every routed net of a DEF that `sc` wrote: each path starts on its own layer.
+fn wires(file: &Path) -> Result<BTreeMap<String, Wire>> {
+    use sc_io::def::model::{Wire as W, WireItem};
+    let bytes = std::fs::read(file).with_context(|| format!("cannot read {}", file.display()))?;
+    let (def, _) = sc_io::def::read(&bytes, &file.display().to_string())
+        .map_err(|d| anyhow::anyhow!("{}: {}", file.display(), d[0].message))?;
+    let mut out = BTreeMap::new();
+    for n in def.nets.as_deref().unwrap_or_default() {
+        let mut w = Wire::default();
+        for p in &n.wiring {
+            let W::Path { layer, items, .. } = p else {
+                continue;
+            };
+            let mut last: Option<(i32, i32)> = None;
+            for it in items {
+                if let WireItem::Point { at, .. } = it {
+                    if let Some((x, y)) = last {
+                        let len = f64::from((at.x - x).abs() + (at.y - y).abs()) / 1000.0;
+                        *w.by_layer.entry(layer.value.clone()).or_default() += len;
+                    }
+                    last = Some((at.x, at.y));
+                }
+            }
+        }
+        if !w.by_layer.is_empty() {
+            out.insert(key(&n.name.value.name, n.name.value.bit), w);
+        }
+    }
+    Ok(out)
+}
+
+/// The signed relative errors of `ours` against `theirs` for the nets both have, with a
+/// reference above 0.
+fn rel_errors(
+    ours: &BTreeMap<String, Tot>,
+    theirs: &BTreeMap<String, Tot>,
+    of: fn(&Tot) -> f64,
+) -> Vec<(String, f64, f64)> {
+    ours.iter()
+        .filter_map(|(k, o)| {
+            let t = theirs.get(k)?;
+            (of(t) > 0.0).then(|| (k.clone(), of(o), of(t)))
+        })
+        .collect()
+}
+
+fn distribution(label: &str, rows: &[(String, f64, f64)]) -> [f64; 4] {
+    let abs: Vec<f64> = rows.iter().map(|(_, o, t)| ((o - t) / t).abs()).collect();
+    let signed: Vec<f64> = rows.iter().map(|(_, o, t)| (o - t) / t).collect();
+    let q = |v: &[f64], p: f64| quantile(v, p).unwrap_or(f64::NAN);
+    let (m, p90, p99, max) = (
+        median(&abs).unwrap_or(f64::NAN),
+        q(&abs, 0.9),
+        q(&abs, 0.99),
+        q(&abs, 1.0),
+    );
+    println!(
+        "  {label}: {} nets; relative error median {m:.4}, p90 {p90:.4}, p99 {p99:.4}, max {max:.4}; \
+         signed median {:+.4} (positive: ours is larger)",
+        rows.len(),
+        median(&signed).unwrap_or(f64::NAN)
+    );
+    [m, p90, p99, max]
+}
+
+/// The relative error of the capacitance by group of nets, one line per group.
+fn by_group(title: &str, rows: &[(String, f64, f64)], group: impl Fn(&str) -> Option<String>) {
+    let mut g: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+    for (k, o, t) in rows {
+        if let Some(name) = group(k) {
+            g.entry(name).or_default().push((o - t) / t);
+        }
+    }
+    println!("  {title} (nets, median signed relative error, median absolute):");
+    for (name, v) in g {
+        let abs: Vec<f64> = v.iter().map(|x| x.abs()).collect();
+        println!(
+            "    {name:<12} {:6} nets  {:+.4}  {:.4}",
+            v.len(),
+            median(&v).unwrap_or(f64::NAN),
+            median(&abs).unwrap_or(f64::NAN)
+        );
+    }
+}
+
+/// The reference folder as plain files in `dir`.
+fn unpack(root: &Path, dir: &Path) -> Result<()> {
+    for name in [
+        "routed.def.zst",
+        "netlist.v.zst",
+        "flow.sdc",
+        "routed-openrcx.spef.zst",
+    ] {
+        let from = root.join(FOLDER).join(name);
+        let file = std::fs::File::open(&from)
+            .with_context(|| format!("cannot read {}", from.display()))?;
+        let plain_name = name.strip_suffix(".zst").unwrap_or(name);
+        let to = dir.join(plain_name);
+        let out = std::fs::File::create(&to)?;
+        if name == plain_name {
+            std::io::copy(
+                &mut std::io::BufReader::new(file),
+                &mut std::io::BufWriter::new(out),
+            )?;
+        } else {
+            zstd::stream::copy_decode(std::io::BufReader::new(file), out)
+                .with_context(|| format!("cannot decompress {}", from.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Runs the correlation for the routed reference run.
+#[allow(
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    reason = "one report: c and r are the net distributions, t the tools, o and a the sides"
+)]
+pub(super) fn run(t: &Tools, names: &[String]) -> Result<()> {
+    if names.iter().any(|n| n != DESIGN) {
+        bail!("--parasitics extracted has the routed reference of {DESIGN} only");
+    }
+    let work = t
+        .root
+        .join("out/timing")
+        .join(format!("{DESIGN}-extracted"));
+    if work.exists() {
+        std::fs::remove_dir_all(&work)?;
+    }
+    std::fs::create_dir_all(work.join("in"))?;
+    std::fs::create_dir_all(work.join("out"))?;
+    let plain = work.join("reference");
+    std::fs::create_dir_all(&plain)?;
+    unpack(&t.root, &plain)?;
+    for (link, to) in [
+        ("design.sclib", t.sclib.clone()),
+        ("netlist.v", plain.join("netlist.v")),
+        ("design.sdc", plain.join("flow.sdc")),
+        ("routed.def", plain.join("routed.def")),
+        ("rcx_patterns.rules", t.root.join(RULES)),
+    ] {
+        std::os::unix::fs::symlink(to, work.join("in").join(link))?;
+    }
+    println!("{DESIGN}: routed reference run of {FOLDER}");
+    run_sc(t, &work, &t.root.join(FLOW))?;
+    let log = std::fs::read_to_string(work.join("sc.log"))?;
+    println!("  sc diagnostics of the extraction:");
+    for l in log.lines().filter(|l| l.contains("EXT0")) {
+        println!("    {}", l.trim());
+    }
+    let ours_spef = work.join("out/ours.spef");
+    let theirs_spef = plain.join("routed-openrcx.spef");
+    let (ours, theirs) = (totals(&ours_spef)?, totals(&theirs_spef)?);
+    let wire = wires(&work.join("out/ours.def"))?;
+
+    println!("  nets: ours {}, OpenRCX {}", ours.len(), theirs.len());
+    let only_ours: Vec<&String> = ours.keys().filter(|k| !theirs.contains_key(*k)).collect();
+    let only_theirs: Vec<&String> = theirs.keys().filter(|k| !ours.contains_key(*k)).collect();
+    let show = |v: &[&String]| {
+        v.iter()
+            .take(8)
+            .map(|s| s.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    println!("  only in ours: {} ({})", only_ours.len(), show(&only_ours));
+    println!(
+        "  only in OpenRCX: {} ({})",
+        only_theirs.len(),
+        show(&only_theirs)
+    );
+    let loose: Vec<(&String, &Tot)> = ours
+        .iter()
+        .filter(|(_, t)| !t.loose_pins.is_empty())
+        .collect();
+    println!("  nets of ours with a pin on no node: {}", loose.len());
+    for (k, o) in loose.iter().take(10) {
+        let tc = theirs.get(*k).map_or_else(
+            || "not in OpenRCX".to_owned(),
+            |t| format!("OpenRCX C {:.3} fF, {} nodes", t.c, t.nodes),
+        );
+        println!(
+            "    {k}: pins {} ; ours C {:.3} fF, {} nodes ; {tc}",
+            o.loose_pins.join(", "),
+            o.c,
+            o.nodes
+        );
+    }
+
+    let c_rows = rel_errors(&ours, &theirs, |t| t.c);
+    let r_rows = rel_errors(&ours, &theirs, |t| t.r);
+    let c = distribution("net total C", &c_rows);
+    let r = distribution("net total R", &r_rows);
+    let total = |m: &BTreeMap<String, Tot>, f: fn(&Tot) -> f64| -> f64 { m.values().map(f).sum() };
+    let both = |f: fn(&Tot) -> f64| -> (f64, f64) {
+        let (mut o, mut t) = (0.0, 0.0);
+        for (k, a) in &ours {
+            if let Some(b) = theirs.get(k) {
+                o += f(a);
+                t += f(b);
+            }
+        }
+        (o, t)
+    };
+    let (co, ct) = both(|t| t.c);
+    let (ro, rt) = both(|t| t.r);
+    println!(
+        "  sum over the common nets: C ours {co:.1} / OpenRCX {ct:.1} fF ({:+.2} %), R ours {ro:.1} / OpenRCX {rt:.1} kOhm ({:+.2} %); all nets: C {:.1} / {:.1} fF",
+        100.0 * (co - ct) / ct,
+        100.0 * (ro - rt) / rt,
+        total(&ours, |t| t.c),
+        total(&theirs, |t| t.c),
+    );
+    for (what, rows) in [("C", &c_rows), ("R", &r_rows)] {
+        let mut w: Vec<&(String, f64, f64)> = rows.iter().collect();
+        w.sort_by(|a, b| {
+            ((b.1 - b.2) / b.2)
+                .abs()
+                .total_cmp(&((a.1 - a.2) / a.2).abs())
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        println!(
+            "  {WORST} worst nets by relative error of {what} (ours / OpenRCX, length um, layers):"
+        );
+        for (k, o, t) in w.iter().take(WORST) {
+            let (len, layers) = wire
+                .get(k)
+                .map_or((f64::NAN, "?".to_owned()), |w| (w.length(), w.layers()));
+            println!(
+                "    {k:<44} {o:10.3} / {t:10.3} ({:+.1} %)  {len:8.1} um  {layers}",
+                100.0 * (o - t) / t
+            );
+        }
+    }
+    by_group("C error by the layer with most wire", &c_rows, |k| {
+        wire.get(k).map(Wire::main_layer)
+    });
+    by_group("C error by wire length", &c_rows, |k| {
+        wire.get(k).map(|w| {
+            let l = w.length();
+            match l {
+                l if l < 10.0 => "< 10 um",
+                l if l < 50.0 => "10-50 um",
+                l if l < 200.0 => "50-200 um",
+                _ => ">= 200 um",
+            }
+            .to_owned()
+        })
+    });
+
+    // Endpoint slack.
+    let liberty = t.hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib");
+    let netlist = plain.join("netlist.v");
+    let sdc = plain.join("flow.sdc");
+    let base = Script {
+        lefs: &[],
+        liberty: &liberty,
+        corners: Vec::new(),
+        corner_dir: None,
+        design: &netlist,
+        top: TOP,
+        sdc: &sdc,
+        spef: None,
+        estimate: None,
+        pin_caps: false,
+        paths_json: None,
+    };
+    let sta_theirs = parse_tool(&run_tcl(
+        &t.sta,
+        &work,
+        "sta-openrcx",
+        &script(&Script {
+            corners: Vec::new(),
+            corner_dir: None,
+            spef: Some(&theirs_spef),
+            ..base
+        }),
+    )?)?;
+    let sta_ours = parse_tool(&run_tcl(
+        &t.sta,
+        &work,
+        "sta-ours",
+        &script(&Script {
+            corners: Vec::new(),
+            corner_dir: None,
+            spef: Some(&ours_spef),
+            ..base
+        }),
+    )?)?;
+    for (tool, o) in [
+        ("OpenSTA (OpenRCX SPEF)", &sta_theirs),
+        ("OpenSTA (our SPEF)", &sta_ours),
+    ] {
+        println!(
+            "  {tool}: {} endpoints, {} warnings or errors, {:?} partially annotated drivers",
+            o.slack.len(),
+            o.diagnostics.len(),
+            o.partial
+        );
+        for d in o.diagnostics.iter().take(5) {
+            println!("    {d}");
+        }
+    }
+    let sc = sc_endpoints(&work.join("out/extracted/paths.json"))?;
+    println!("  sc: {} endpoints", sc.slack.len());
+    let mut slack = [f64::NAN; 3];
+    for (label, other) in [
+        ("sc vs OpenSTA with the OpenRCX SPEF", &sta_theirs.slack),
+        ("sc vs OpenSTA with our SPEF", &sta_ours.slack),
+        (
+            "OpenSTA with our SPEF vs with the OpenRCX SPEF",
+            &sta_theirs.slack,
+        ),
+    ] {
+        let first = if label.starts_with("OpenSTA") {
+            &sta_ours.slack
+        } else {
+            &sc.slack
+        };
+        let m = match_by_name(first, other);
+        let (a, b) = m.columns();
+        let err = m.abs_errors();
+        let max = err.iter().copied().fold(0.0, f64::max);
+        let wns = |v: &[f64]| v.iter().copied().fold(f64::INFINITY, f64::min);
+        let (rho, med) = (
+            spearman(&a, &b).unwrap_or(f64::NAN),
+            median(&err).unwrap_or(f64::NAN),
+        );
+        println!(
+            "  {label}: {} common endpoints ({} only ours, {} only theirs); rho {rho:.4}, \
+             median |diff| {med:.2} ps, p90 {:.2}, p99 {:.2}, max {max:.2} ps; worst slack {:.2} / {:.2} ps",
+            m.pairs.len(),
+            m.only_a.len(),
+            m.only_b.len(),
+            quantile(&err, 0.9).unwrap_or(f64::NAN),
+            quantile(&err, 0.99).unwrap_or(f64::NAN),
+            wns(&a),
+            wns(&b)
+        );
+        if label.starts_with("sc vs OpenSTA with the") {
+            slack = [rho, med, max];
+            let mut w: Vec<&(String, f64, f64)> = m.pairs.iter().collect();
+            w.sort_by(|x, y| (y.1 - y.2).abs().total_cmp(&(x.1 - x.2).abs()));
+            println!("  {WORST} largest slack differences (sc / OpenSTA, ps):");
+            for (n, a, b) in w.iter().take(WORST) {
+                println!("    {n:<48} {a:10.2} / {b:10.2}  ({:+.2})", a - b);
+            }
+        }
+    }
+
+    if !t.set.is_empty() {
+        println!("  limits not checked: knobs set ({})", t.set.join(", "));
+        return Ok(());
+    }
+    let limits: LimitsFile = toml::from_str(
+        &std::fs::read_to_string(t.root.join(LIMITS))
+            .with_context(|| format!("cannot read {LIMITS}"))?,
+    )
+    .with_context(|| format!("bad {LIMITS}"))?;
+    let Some(l) = limits.extracted.iter().find(|l| l.name == DESIGN) else {
+        println!("  no limits for {DESIGN} in {LIMITS}: the numbers are printed only");
+        return Ok(());
+    };
+    let mut bad = Vec::new();
+    for (what, v, max) in [
+        ("net C median relative error", c[0], l.c_median_rel),
+        ("net C p99 relative error", c[2], l.c_p99_rel),
+        ("net R median relative error", r[0], l.r_median_rel),
+        ("net R p99 relative error", r[2], l.r_p99_rel),
+        (
+            "slack median absolute difference (ps)",
+            slack[1],
+            l.slack_median_abs_ps,
+        ),
+        (
+            "slack largest absolute difference (ps)",
+            slack[2],
+            l.slack_max_abs_ps,
+        ),
+    ] {
+        if v.is_nan() || v > max {
+            bad.push(format!("{what} {v:.4} is above {max}"));
+        }
+    }
+    if slack[0].is_nan() || slack[0] < l.slack_rho {
+        bad.push(format!(
+            "slack rho {:.4} is below {}",
+            slack[0], l.slack_rho
+        ));
+    }
+    for b in &bad {
+        println!("  FAIL {b}");
+    }
+    if !bad.is_empty() {
+        bail!("beyond the limits of {LIMITS}: {DESIGN} (extracted)");
+    }
+    Ok(())
+}

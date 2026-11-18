@@ -1,0 +1,52 @@
+# The flow of `cargo xtask bench timing-correlate --parasitics extracted` for the routed
+# reference run (`bench/reference/ibex-routed`). It runs in a folder where `in/design.sclib` is
+# the sky130 library, `in/netlist.v` the netlist of the routed database, `in/design.sdc` its
+# constraints, `in/routed.def` the routed DEF and `in/rcx_patterns.rules` the OpenRCX rules, and
+# writes into `out/`.
+#
+# `route.extract` stores the networks of the routed nets. The timer reads only them
+# (`timing.wire = none`), as OpenSTA reads only the SPEF of the reference run, so the nets
+# that the reference has no parasitics for are timed alike on both sides. `timing.write_spef`
+# writes the stored networks and `io.write_def` our routed wires, for the per-net comparison.
+
+[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["in/design.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["in/netlist.v"] }
+
+[[step]]
+path = "constraints"
+command = "io.read_sdc"
+params = { files = ["in/design.sdc"] }
+
+[[step]]
+path = "def"
+command = "io.read_placed_def"
+params = { def = "in/routed.def" }
+
+[[step]]
+path = "extract"
+command = "route.extract"
+params = { rules = "in/rcx_patterns.rules" }
+
+[[step]]
+path = "spef"
+command = "timing.write_spef"
+params = { path = "out/ours.spef" }
+
+[[step]]
+path = "written"
+command = "io.write_def"
+params = { out = "out/ours.def", def_version = "5.8" }
+
+[[step]]
+path = "extracted"
+command = "timing.report"
+params = { out_dir = "out/extracted", paths = 100000, digits = 4, fanout = false, cap = false, nets = false, summary = true, paths_txt = true, paths_json = true, points = true, paths_per_endpoint = 1, endpoint_slacks = "none", slack_bins = [
+] }
+knobs = { "timing.delay_calc" = "correlate", "timing.wire" = "none" }
