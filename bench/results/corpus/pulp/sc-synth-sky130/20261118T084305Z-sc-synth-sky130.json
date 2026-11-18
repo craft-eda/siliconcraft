@@ -27386,6 +27386,9 @@
     }
   ],
   "issues": {
-    "buffer/timeout": 926
+    "buffer/timeout": 926,
+    "check/timeout": 1384,
+    "sweep/timeout": 1425,
+    "sweep_flat/timeout": 1425
   }
 }
