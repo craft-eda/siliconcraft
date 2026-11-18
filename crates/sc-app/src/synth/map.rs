@@ -156,6 +156,7 @@ struct MapCmd;
 /// passes inside `map` (see `sc_synth::map_design_live`).
 const OPTIONAL_PHASES: &[&str] = &[
     "region_gates",
+    "bounds",
     "grow",
     "import",
     "cover",

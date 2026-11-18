@@ -1157,6 +1157,17 @@ fn a_region_with_a_node_below_its_fanin_in_id_order_is_covered_and_spliced() {
 /// Runs `synth.map` as step `map` under the phase layer and returns the `(path, calls)` of the
 /// phases it recorded, in first-open order.
 fn map_phases(reg: &Registry, c: &mut Ctx) -> Vec<(String, u64)> {
+    map_phases_with(reg, c, |reg, c| {
+        call(reg, c).unwrap();
+    })
+}
+
+/// Like [`map_phases`], with `run` as the body that runs under the step span.
+fn map_phases_with(
+    reg: &Registry,
+    c: &mut Ctx,
+    run: impl FnOnce(&Registry, &mut Ctx),
+) -> Vec<(String, u64)> {
     use sc_app::phases::{PhaseLayer, Recorder};
     use tracing_subscriber::layer::SubscriberExt as _;
     let meta = reg.command("synth.map").unwrap().meta();
@@ -1175,13 +1186,30 @@ fn map_phases(reg: &Registry, c: &mut Ctx) -> Vec<(String, u64)> {
             meta.progress,
         );
         let _s = c.env.live.step_span().entered();
-        call(reg, c).unwrap();
+        run(reg, c);
     });
     rec.finish()
         .phases
         .into_iter()
         .map(|p| (p.path, p.calls))
         .collect()
+}
+
+#[test]
+fn a_scoped_map_opens_only_declared_phases_and_times_its_bounds() {
+    let reg = registry();
+    let mut c = timed_ctx(&reg, 10);
+    call(&reg, &mut c).unwrap();
+    knob(&mut c, "map.critical_slack", KnobValue::Float(1e9));
+    // A phase missing from the meta panics in a debug build.
+    let rows = map_phases_with(&reg, &mut c, |reg, c| {
+        let out = scoped(c, reg, "critical", "slack").unwrap();
+        assert!(out["scope"]["replaced"].as_u64().unwrap() > 0, "{out}");
+    });
+    assert!(
+        rows.iter().any(|(p, n)| p.ends_with("bounds") && *n > 0),
+        "{rows:?}"
+    );
 }
 
 #[test]
