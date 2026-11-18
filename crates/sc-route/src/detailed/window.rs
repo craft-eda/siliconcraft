@@ -1443,9 +1443,6 @@ pub(super) struct Term {
     pub pads: Vec<bool>,
     /// The point of each node.
     pub pts: Vec<Terminal>,
-    /// Per node the price of the markers over the shapes of the access via at its point (the
-    /// pad and cut pieces of its own via, off-grid points included); empty for none.
-    pub marked: Vec<u32>,
 }
 
 impl Router<'_> {
@@ -1920,9 +1917,6 @@ pub(super) fn grow_tree(
                         continue;
                     }
                     s.target[n as usize] = epoch;
-                    // A point of a pin set pays for the violations (and their history) over the
-                    // shapes of its own access via.
-                    let c = c.saturating_add(x.marked.get(q).copied().unwrap_or(0));
                     s.price[n as usize] = c;
                     let (ax, ay, al) = point_pos(router, n);
                     b.x = (b.x.0.min(ax), b.x.1.max(ax));

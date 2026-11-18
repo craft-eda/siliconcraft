@@ -1376,13 +1376,12 @@ pub(super) type Marker = (u16, Rect);
 /// The markers of `wins`' windows from the merged list, binned by `GCell`: only the `GCell`s
 /// that hold a marker take space.
 struct MarkerIndex {
-    markers: Vec<Marker>,
     /// (`GCell` number, marker), sorted.
     cells: Vec<(u64, u32)>,
 }
 
 impl MarkerIndex {
-    fn new(kit: &Kit<'_>, markers: Vec<Marker>) -> MarkerIndex {
+    fn new(kit: &Kit<'_>, markers: &[Marker]) -> MarkerIndex {
         let (nx, ny) = (kit.xs.len() - 1, kit.ys.len() - 1);
         let cells = |r: Rect| {
             (
@@ -1402,10 +1401,7 @@ impl MarkerIndex {
             }
         }
         sc_kernel::sort_by_key(&mut pairs, |p| *p);
-        MarkerIndex {
-            markers,
-            cells: pairs,
-        }
+        MarkerIndex { cells: pairs }
     }
 
     /// The markers that meet the `GCell`s `lo..=hi`, by index, sorted.
@@ -1440,7 +1436,8 @@ fn zero_extra(g: &WindowGraph) -> Extra {
     let nodes = g.n_nodes as usize;
     Extra {
         wire: vec![0; nodes],
-        via: vec![0; nodes],
+        // The via sites of the grid, then the access vias of the pin nodes.
+        via: vec![0; g.total_nodes()],
         across: g.marks.ww.iter().map(|m| vec![0; m.short.len()]).collect(),
     }
 }
@@ -1585,6 +1582,15 @@ fn mark_objects(
                 }
                 let bottom = input.vias[v.via as usize].bottom;
                 let Some(l) = kit.layers.iter().position(|i| i.lib == bottom) else {
+                    // An access via from below the range: its marker count is the one of the
+                    // pin node it is the via of.
+                    if let Some(p) = g.pins.find(ids[m], v.at, v.via) {
+                        let n = g.n_nodes as usize + p as usize;
+                        if e.via[n] == 0 {
+                            bump(&mut e.via[n]);
+                            by_net.push(m);
+                        }
+                    }
                     continue;
                 };
                 let horizontal = kit.layers[l].horizontal;
@@ -1605,6 +1611,22 @@ fn mark_objects(
                     bump(&mut e.via[n]);
                     by_net.push(m);
                 }
+            }
+        }
+        // The access via of a pin that has no metal of its own in the clip (it is in the fixed
+        // shapes): the pin node carries the marker when a pad or the cut meets it.
+        for (p, pin) in g.pins.nodes.iter().enumerate() {
+            let Some(m) = ids.iter().position(|&x| x == pin.net) else {
+                continue;
+            };
+            let n = g.n_nodes as usize + p;
+            let meets = [pin.bottom, pin.cut, pin.top]
+                .into_iter()
+                .flatten()
+                .any(|x| x.lib == lib && touches(x.rect, r));
+            if meets && !by_net.contains(&m) && e.via[n] == 0 {
+                bump(&mut e.via[n]);
+                by_net.push(m);
             }
         }
     }
@@ -1930,7 +1952,6 @@ fn route_plans(
     engine: &Engine,
     w: &RWin,
     plans: &[RipPlan],
-    markers: &[Marker],
     row: &Row,
     every: bool,
     row0: Option<initdr::Row0<'_>>,
@@ -1945,7 +1966,6 @@ fn route_plans(
             engine,
             w,
             plans,
-            markers,
             row,
             every,
             row0,
@@ -1959,7 +1979,7 @@ fn route_plans(
     let t0 = std::time::Instant::now();
     let mut probe = Probe::default();
     let mut out = route_plans_in(
-        kit, input, pins, guides, prices, engine, w, plans, markers, row, every, row0, &mut probe,
+        kit, input, pins, guides, prices, engine, w, plans, row, every, row0, &mut probe,
     );
     let ns = u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX);
     let mut ctr = probe.ctr;
@@ -2024,7 +2044,6 @@ fn route_plans_in(
     engine: &Engine,
     w: &RWin,
     plans: &[RipPlan],
-    markers: &[Marker],
     row: &Row,
     every: bool,
     row0: Option<initdr::Row0<'_>>,
@@ -2078,12 +2097,6 @@ fn route_plans_in(
         offs,
         u64::from(graph.n_states),
     );
-    // A marker over the via of an access point costs the marker multiple of the price of a via.
-    let marked_price = if prices.per_length {
-        prices.via * prices.marker
-    } else {
-        prices.marker
-    };
     let mut terms: Vec<Vec<Term>> = Vec::with_capacity(plans.len());
     for (p, set) in plans.iter().zip(&sets) {
         let now = pins.terminals(p.net);
@@ -2161,18 +2174,6 @@ fn route_plans_in(
                         term.price = price;
                         term.idx = idx;
                         term.pads = pads;
-                        term.marked = pts
-                            .iter()
-                            .map(|t| {
-                                marked_at(
-                                    input,
-                                    markers,
-                                    input.nets[p.net as usize].id,
-                                    t,
-                                    marked_price,
-                                )
-                            })
-                            .collect();
                         term.pts = pts;
                     }
                 }
@@ -2338,25 +2339,6 @@ fn offered(pins: &Pins<'_>, rect: Rect, p: &RipPlan) -> Vec<Vec<Terminal>> {
                 .collect()
         })
         .collect()
-}
-
-/// The most the markers of a window price over the shapes of the access via of `t` (net `id`):
-/// the pad and cut pieces of the via itself at its point, so a violation at a pad prices its own
-/// point whatever the point's node (an off-grid point has none of the marks of the graph).
-fn marked_at(input: &DetailedInput, markers: &[Marker], id: u32, t: &Terminal, price: u64) -> u32 {
-    if markers.is_empty() {
-        return 0;
-    }
-    let hit = terminal_shapes(input, id, t).iter().any(|sh| {
-        markers
-            .iter()
-            .any(|&(layer, r)| layer == sh.layer && touches(sh.rect, r))
-    });
-    if hit {
-        price.min(u64::from(u32::MAX)) as u32
-    } else {
-        0
-    }
 }
 
 /// Makes the point each pin of `access` is at the one of index 0 of its terminal in `terms`
@@ -3689,7 +3671,7 @@ impl Repair<'_> {
             let small = matches!(flow, Flow::Guides | Flow::Stubborn);
             let markers = MarkerIndex::new(
                 kit,
-                sc_kernel::map_range(viols.len(), |i| (viols[i].layer, viols[i].rect)),
+                &sc_kernel::map_range(viols.len(), |i| (viols[i].layer, viols[i].rect)),
             );
             let (mut wins, ids, rows, colours) = match flow {
                 Flow::Skip => (Vec::new(), Vec::new(), Vec::new(), 0),
@@ -3747,7 +3729,7 @@ impl Repair<'_> {
                 let viols: Vec<Violation> = cur.list.clone();
                 let markers = MarkerIndex::new(
                     kit,
-                    sc_kernel::map_range(viols.len(), |i| (viols[i].layer, viols[i].rect)),
+                    &sc_kernel::map_range(viols.len(), |i| (viols[i].layer, viols[i].rect)),
                 );
                 for &w in &mine {
                     let win = &mut wins[w as usize];
@@ -3911,11 +3893,6 @@ impl Repair<'_> {
                         job.check()?;
                         let w = &wins[mine[i] as usize];
                         let wr = &rows[mine[i] as usize];
-                        let ms: Vec<Marker> = markers
-                            .of(nx, w.lo, w.hi)
-                            .into_iter()
-                            .map(|m| markers.markers[m as usize])
-                            .collect();
                         Ok(route_plans(
                             kit,
                             input,
@@ -3925,7 +3902,6 @@ impl Repair<'_> {
                             e,
                             w,
                             &pl[i],
-                            &ms,
                             wr,
                             every,
                             ta_metal.as_ref().map(|metal| initdr::Row0 {
@@ -5254,7 +5230,7 @@ mod tests {
                     usize::from(cell_of(kit.ys, r.hi.y)).min(nx - 1),
                 )
             };
-            let ix = MarkerIndex::new(kit, markers.clone());
+            let ix = MarkerIndex::new(kit, &markers);
             for _ in 0..100 {
                 let (a, b) = (lcg(&mut st, 10) as u16, lcg(&mut st, 10) as u16);
                 let (c, d) = (lcg(&mut st, 10) as u16, lcg(&mut st, 10) as u16);
@@ -5271,7 +5247,7 @@ mod tests {
                 assert_eq!(ix.of(nx, lo, hi), want, "{lo:?} {hi:?}");
             }
             assert_eq!(
-                MarkerIndex::new(kit, Vec::new()).of(nx, (0, 0), (9, 9)),
+                MarkerIndex::new(kit, &[]).of(nx, (0, 0), (9, 9)),
                 Vec::<u32>::new()
             );
         });
@@ -5576,7 +5552,7 @@ mod tests {
         let run = |row: usize, v: &[Violation], every: bool| {
             with_kit(|kit| {
                 let ms: Vec<Marker> = v.iter().map(|x| (x.layer, x.rect)).collect();
-                let ix = MarkerIndex::new(kit, ms);
+                let ix = MarkerIndex::new(kit, &ms);
                 clip_windows(kit, &TABLE[row], v, &ix, every)
                     .iter()
                     .map(|w| (w.lo, w.hi, w.viols.clone()))
@@ -5683,6 +5659,94 @@ mod tests {
             for _ in 0..10 {
                 decay(&mut d, 0.95);
                 seen.push(counts(&d).first().copied().unwrap_or(0));
+            }
+            assert_eq!(seen, [9, 8, 7, 6, 5, 4, 3, 2, 1, 0]);
+        });
+    }
+
+    #[test]
+    fn a_marker_over_an_access_via_raises_its_pin_node_once_per_net_and_decays() {
+        use super::{decay, mark_objects, zero_extra};
+        with_kit(|kit| {
+            let p = |layer, r| Piece { layer, rect: r };
+            let mut i = input();
+            // An access via from below the range onto the first layer.
+            i.vias.push(AccessVia {
+                name: "mcon".to_owned(),
+                default: true,
+                bottom: 5,
+                cut: 6,
+                top: 0,
+                pieces: vec![
+                    p(5, rect(-50, -50, 50, 50)),
+                    p(6, rect(-30, -30, 30, 30)),
+                    p(0, rect(-50, -50, 50, 50)),
+                ],
+            });
+            let t = |x, y| Terminal {
+                at: at(x, y),
+                layer: 0,
+                via: Some(1),
+            };
+            let mut g = graph_of(kit);
+            let pins: Vec<u32> = [(500, 500), (900, 500), (1500, 1500)]
+                .iter()
+                .map(|&(x, y)| g.add_pin(kit, &i, 9, &t(x, y)).unwrap())
+                .collect();
+            let area = rect(0, 0, 2000, 2000);
+            let via = |x, y| RoutedVia {
+                via: 1,
+                at: at(x, y),
+            };
+            let on = |e: &super::Extra| -> Vec<u32> {
+                pins.iter()
+                    .map(|&k| e.via[g.n_nodes as usize + k as usize])
+                    .collect()
+            };
+            // A marker on the pad below the range of the first via, in the metal of the net: the
+            // pin node carries it, and the grid sites do not.
+            let metal = vec![(Vec::new(), vec![via(500, 500), via(900, 500)])];
+            let mut e = zero_extra(&g);
+            let m = [(5u16, rect(540, 450, 560, 550))];
+            mark_objects(kit, &i, &g, &mut e, &m, &metal, &[9], area);
+            assert_eq!(on(&e), [10, 0, 0]);
+            assert!(e.via[..g.n_nodes as usize].iter().all(|&v| v == 0));
+            // One marker over both vias of a net raises one of them.
+            let mut one = zero_extra(&g);
+            let both = [(5u16, rect(500, 450, 900, 550))];
+            mark_objects(kit, &i, &g, &mut one, &both, &metal, &[9], area);
+            assert_eq!(on(&one).iter().sum::<u32>(), 10);
+            // A marker over a point the pin is not at raises nothing, nor does one on another
+            // layer.
+            let mut none = zero_extra(&g);
+            let off = [
+                (5u16, rect(1100, 450, 1200, 550)),
+                (2u16, rect(500, 450, 600, 550)),
+            ];
+            mark_objects(kit, &i, &g, &mut none, &off, &metal, &[9], area);
+            assert_eq!(on(&none), [0, 0, 0]);
+            // A pin with no via in the metal (its via is a fixed shape): the marker over the via
+            // raises its pin node all the same.
+            let mut fixed = zero_extra(&g);
+            let m3 = [(6u16, rect(1490, 1490, 1510, 1510))];
+            mark_objects(
+                kit,
+                &i,
+                &g,
+                &mut fixed,
+                &m3,
+                &[(Vec::new(), Vec::new())],
+                &[9],
+                area,
+            );
+            assert_eq!(on(&fixed), [0, 0, 10]);
+            // It decays like the others, by truncation.
+            let mut d = zero_extra(&g);
+            mark_objects(kit, &i, &g, &mut d, &m, &metal, &[9], area);
+            let mut seen = Vec::new();
+            for _ in 0..10 {
+                decay(&mut d, 0.95);
+                seen.push(on(&d)[0]);
             }
             assert_eq!(seen, [9, 8, 7, 6, 5, 4, 3, 2, 1, 0]);
         });
