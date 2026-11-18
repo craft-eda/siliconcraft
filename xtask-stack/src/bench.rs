@@ -209,6 +209,11 @@ pub enum Suite {
         /// the host.
         #[arg(long, value_name = "N")]
         threads: Option<u32>,
+        /// Continue through clock tree synthesis, global and detailed routing, then write
+        /// `routed.def`, `netlist.v`, `flow.sdc` and the `OpenRCX` `routed-openrcx.spef` (also
+        /// compressed) to `out/ref-pnr/<design>/route/`.
+        #[arg(long)]
+        route: bool,
     },
     /// Score placed DEFs with `sc`: wirelength, setup timing and design rule violations with
     /// ideal clocks and the placement wire estimate of the timer, cells, buffers and area, and
@@ -1423,6 +1428,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             timeout,
             mem_cap_gib,
             threads,
+            route,
         } => {
             return crate::ref_pnr::run(
                 root,
@@ -1438,6 +1444,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     timeout_s: *timeout,
                     mem_cap_gib: *mem_cap_gib,
                     threads: *threads,
+                    route: *route,
                 },
             );
         }
@@ -1709,6 +1716,14 @@ mod tests {
 
     /// `--variant` takes the kit, conflicts with `--design` and an explicit netlist, and
     /// `--run-dir` needs it; each line is a clap error a mutation of the attribute removes.
+    #[test]
+    fn ref_pnr_route_is_a_flag_that_takes_no_value() {
+        assert!(parse_ref_pnr(&["ref-pnr", "--variant", "ibex.minimal", "--route"]).is_ok());
+        let e =
+            parse_ref_pnr(&["ref-pnr", "--variant", "ibex.minimal", "--route", "yes"]).unwrap_err();
+        assert_eq!(e.kind(), clap::error::ErrorKind::UnknownArgument);
+    }
+
     #[test]
     fn ref_pnr_variant_takes_a_kit_and_refuses_the_other_inputs() {
         assert!(parse_ref_pnr(&["ref-pnr", "--variant", "ibex.minimal", "--kit", "asap7"]).is_ok());

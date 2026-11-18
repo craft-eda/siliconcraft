@@ -21,6 +21,14 @@
 //! the placement of the corpus run for a corpus variant, comes from one Tcl procedure
 //! ([`HPWL_PROC`]).
 //!
+//! `--route` continues the flow of the placement with `repair_design` through clock tree
+//! synthesis, global routing, detailed routing and filler cells (the ORFS stages `4_1_cts`,
+//! `5_1_grt`, `5_2_route`, `5_3_fillcell`), then one `OpenROAD` process reads the routed
+//! database, writes `routed.def` and `netlist.v`, and runs the extraction of the platform
+//! (`extract_parasitics` with `rcx_patterns.rules`) to write `routed-openrcx.spef`. The SDC is the one the routed stage
+//! wrote (`5_route.sdc`), copied as `flow.sdc`. The four files are written as they are and
+//! compressed (`.zst`) in `<out>/route/`.
+//!
 //! Needs `nix develop .#ref`. Not part of CI.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -61,6 +69,8 @@ pub struct Options {
     pub mem_cap_gib: Option<u64>,
     /// Threads of every `OpenROAD` process (`NUM_CORES`).
     pub threads: Option<u32>,
+    /// Continue through routing and write the routed DEF, netlist, SDC and `OpenRCX` SPEF.
+    pub route: bool,
 }
 
 /// The utilisation when `--utilisation` is omitted: the value `bench corpus pnr` gives `floorplan.init`.
@@ -760,6 +770,61 @@ const LATE_STAGES: [Stage; 5] = [
         variant: BASE,
     },
 ];
+
+/// The stages `--route` adds after detailed placement: clock tree synthesis, global routing,
+/// detailed routing and filler cells. The last one also makes `5_route.odb` and `5_route.sdc`
+/// (ORFS copies the database with the fillers and the SDC of global routing).
+const ROUTE_STAGES: [Stage; 4] = [
+    Stage {
+        name: "4_1_cts",
+        targets: &["do-4_1_cts", "do-4_cts"],
+        variant: BASE,
+    },
+    Stage {
+        name: "5_1_grt",
+        targets: &["do-5_1_grt"],
+        variant: BASE,
+    },
+    Stage {
+        name: "5_2_route",
+        targets: &["do-5_2_route"],
+        variant: BASE,
+    },
+    Stage {
+        name: "5_3_fillcell",
+        targets: &["do-5_3_fillcell", "do-5_route", "do-5_route.sdc"],
+        variant: BASE,
+    },
+];
+
+/// The files `--route` writes (plain, and compressed with the suffix `.zst`).
+pub(crate) const ROUTED_DEF: &str = "routed.def";
+pub(crate) const ROUTED_NETLIST: &str = "netlist.v";
+pub(crate) const ROUTED_SDC: &str = "flow.sdc";
+pub(crate) const ROUTED_SPEF: &str = "routed-openrcx.spef";
+
+/// The Tcl that reads the routed database of ORFS and writes the DEF, the netlist and the
+/// SPEF of the extraction with the rules file `rules` of the platform.
+fn route_script(odb: &Path, rules: &Path, dir: &Path) -> String {
+    let mut t = String::new();
+    let _ = writeln!(t, "read_db {}", odb.display());
+    let _ = writeln!(t, "write_def {}", dir.join(ROUTED_DEF).display());
+    let _ = writeln!(t, "write_verilog {}", dir.join(ROUTED_NETLIST).display());
+    let _ = writeln!(t, "extract_parasitics -ext_model_file {}", rules.display());
+    let _ = writeln!(t, "write_spef {}", dir.join(ROUTED_SPEF).display());
+    t
+}
+
+/// Compresses `file` as `<file>.zst` (streamed; memory does not grow with the file).
+fn compress(file: &Path) -> Result<()> {
+    let mut name = file.as_os_str().to_owned();
+    name.push(".zst");
+    let src =
+        std::fs::File::open(file).with_context(|| format!("cannot read {}", file.display()))?;
+    let dst = std::fs::File::create(&name)?;
+    zstd::stream::copy_encode(std::io::BufReader::new(src), dst, 19)
+        .with_context(|| format!("cannot compress {}", file.display()))
+}
 
 /// The detailed placement without repair: the ORFS stage `3_5_place_dp` in the variant
 /// [`NO_REPAIR`], whose `3_4_place_resized.odb` is a copy of `3_3_place_gp.odb` of [`BASE`].
@@ -1811,6 +1876,55 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
             "sc placement (placed.def of the corpus run), same measure: cells {cells}, HPWL {hpwl:.0} dbu"
         );
     }
+    if o.route {
+        let dir = out.join("route");
+        std::fs::create_dir_all(&dir)?;
+        for s in &ROUTE_STAGES {
+            run_stage(s)?;
+        }
+        let odb = base.join("5_route.odb");
+        let rules = run
+            .flow
+            .join("platforms")
+            .join(cfg.platform)
+            .join("rcx_patterns.rules");
+        if !rules.is_file() {
+            bail!("the platform has no {}", rules.display());
+        }
+        let tcl = run.logs.join("route_export.tcl");
+        std::fs::write(&tcl, route_script(&odb, &rules, &dir))?;
+        let argv = [
+            openroad.display().to_string(),
+            "-no_init".to_owned(),
+            "-no_splash".to_owned(),
+            "-exit".to_owned(),
+            tcl.display().to_string(),
+        ];
+        let (m, log) = measure(
+            &run.exe,
+            &out,
+            &run.logs,
+            "route_export",
+            timeout_s.value,
+            mem_cap_gib.value,
+            &argv,
+        )?;
+        println!("{}", stage_row("route_export", &m));
+        if m.exit_code != Some(0) {
+            bail!(
+                "route_export did not finish ({m:?}); log {}:\n{}",
+                log.display(),
+                tail(&log, 40)
+            );
+        }
+        let sdc = base.join("5_route.sdc");
+        std::fs::copy(&sdc, dir.join(ROUTED_SDC))
+            .with_context(|| format!("cannot copy {}", sdc.display()))?;
+        for f in [ROUTED_DEF, ROUTED_NETLIST, ROUTED_SPEF] {
+            compress(&dir.join(f))?;
+        }
+        println!("routed files in {}", dir.display());
+    }
     println!("load average {}", crate::pulp::load_average());
     Ok(())
 }
@@ -1897,6 +2011,33 @@ mod tests {
     }
 
     /// The stages of the whole flow go on from detailed placement to the final report.
+    #[test]
+    fn the_route_script_extracts_from_the_routed_database_with_the_platform_rules() {
+        let t = route_script(
+            Path::new("/r/5_route.odb"),
+            Path::new("/p/rcx_patterns.rules"),
+            Path::new("/o"),
+        );
+        let lines: Vec<&str> = t.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                "read_db /r/5_route.odb",
+                "write_def /o/routed.def",
+                "write_verilog /o/netlist.v",
+                "extract_parasitics -ext_model_file /p/rcx_patterns.rules",
+                "write_spef /o/routed-openrcx.spef",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_route_stages_are_the_orfs_stages_through_detailed_routing() {
+        let names: Vec<&str> = ROUTE_STAGES.iter().map(|s| s.name).collect();
+        assert_eq!(names, ["4_1_cts", "5_1_grt", "5_2_route", "5_3_fillcell"]);
+        assert!(ROUTE_STAGES[3].targets.contains(&"do-5_route.sdc"));
+    }
+
     #[test]
     fn the_late_stages_run_in_orfs_order_from_the_clock_tree_to_the_final_report() {
         let names: Vec<&str> = LATE_STAGES.iter().map(|s| s.name).collect();

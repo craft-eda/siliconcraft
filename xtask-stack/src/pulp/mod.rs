@@ -21,6 +21,8 @@ pub(crate) mod pnr;
 pub(crate) mod proctree;
 mod profile;
 pub(crate) mod results;
+#[cfg(test)]
+pub(crate) mod routed_reference;
 pub(crate) mod rtl_bench;
 pub(crate) mod rtl_macros;
 pub(crate) mod set;
