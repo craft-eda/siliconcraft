@@ -71,6 +71,7 @@ fn input(side: i32, nets: Vec<DetailedNet>) -> DetailedInput {
         xs: bounds.clone(),
         ys: bounds,
         layers: vec![layer(0, true), layer(2, false), layer(4, true)],
+        pin_layers: Vec::new(),
         vias: vec![via("v12", 0, 1, 2), via("v23", 2, 3, 4)],
         nets,
     }

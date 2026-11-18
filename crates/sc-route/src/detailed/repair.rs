@@ -4680,6 +4680,7 @@ mod tests {
             via: None,
         };
         DetailedInput {
+            pin_layers: Vec::new(),
             vias: vec![AccessVia {
                 name: "v12".to_owned(),
                 default: true,
@@ -6409,6 +6410,7 @@ mod queue_tests {
     fn input(nets: Vec<DetailedNet>) -> DetailedInput {
         let p = |layer, r| Piece { layer, rect: r };
         DetailedInput {
+            pin_layers: Vec::new(),
             vias: vec![AccessVia {
                 name: "v12".to_owned(),
                 default: true,

@@ -1502,6 +1502,14 @@ pub(super) fn mark_engine(
             }
         }
     }
+    // The layers only the access vias of the pin nodes have: below the range and the cut
+    // between.
+    for (lib, cut) in graph.pins.loose_libs(kit) {
+        for (p, _, piece) in engine.maxrects(lib, q) {
+            let owner = mark(p);
+            graph.mark_pins(kit, lib, piece.rect, owner, cut);
+        }
+    }
 }
 
 /// Keeps the lines of an access point `at` of layer `l` in the window `rect`, as
@@ -3806,6 +3814,7 @@ mod tests {
         let fix = Fix::spaced(0);
         let mut kit = hop_kit(&fix, 50);
         let input = super::DetailedInput {
+            pin_layers: Vec::new(),
             vias: vec![crate::access::AccessVia {
                 name: "v".to_owned(),
                 default: true,
@@ -4677,6 +4686,7 @@ mod tests {
         let input = DetailedInput {
             xs: fix.xs.clone(),
             ys: fix.xs.clone(),
+            pin_layers: Vec::new(),
             layers: vec![
                 DetailedLayer {
                     lib: 0,

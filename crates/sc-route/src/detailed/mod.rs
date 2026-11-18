@@ -28,6 +28,7 @@ pub mod counters;
 pub(crate) mod flows;
 pub(crate) mod graph;
 pub(crate) mod initdr;
+pub(crate) mod pins;
 pub(crate) mod prep;
 pub mod repair;
 pub mod saved;
@@ -104,6 +105,9 @@ pub struct DetailedInput {
     pub ys: Vec<i32>,
     /// The routing layers, lowest first.
     pub layers: Vec<DetailedLayer>,
+    /// The layers below the range that access vias leave from (direction and tracks), for the
+    /// points off their tracks. A via whose bottom layer is in no list has no such price.
+    pub pin_layers: Vec<DetailedLayer>,
     /// The vias a route may use.
     pub vias: Vec<AccessVia>,
     /// The nets.

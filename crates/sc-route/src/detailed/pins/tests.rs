@@ -1,0 +1,316 @@
+use sc_core::geom::{Point, Rect};
+use sc_db::library::{Layer, LayerKind, LayerRules, Spacing, SpacingRule};
+use sc_drc::Tech;
+
+use super::super::graph::{
+    EMPTY, FIXED, Kit, LayerInfo, LayerUse, OBSTRUCT, PairVia, WindowGraph, pin_mark, supply_mark,
+};
+use super::super::{DetailedInput, DetailedLayer, Terminal};
+use crate::access::{AccessVia, Piece};
+
+pub(crate) fn rect(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
+    Rect {
+        lo: Point { x: x0, y: y0 },
+        hi: Point { x: x1, y: y1 },
+    }
+}
+
+/// `li` (0, vertical, below the range), `mcon` (1), `m1` (2, horizontal), `v1` (3), `m2` (4).
+pub(crate) fn tech() -> Tech {
+    let l = |name: &str, kind, direction| Layer {
+        name: name.to_owned(),
+        kind,
+        direction,
+        pitch: Point { x: 200, y: 200 },
+        offset: Point { x: 0, y: 0 },
+        width: 100,
+        r_kohm_per_um: None,
+        c_ff_per_um: None,
+        via_r_kohm: None,
+    };
+    use sc_db::library::Direction::{Horizontal, Vertical};
+    let layers = vec![
+        l("li", LayerKind::Routing, Some(Vertical)),
+        l("mcon", LayerKind::Cut, None),
+        l("m1", LayerKind::Routing, Some(Horizontal)),
+        l("v1", LayerKind::Cut, None),
+        l("m2", LayerKind::Routing, Some(Vertical)),
+    ];
+    let mut rules = vec![LayerRules::default(); 5];
+    for r in &mut rules {
+        r.spacing.push(Spacing {
+            min: 100,
+            rule: SpacingRule::Plain,
+        });
+    }
+    Tech::new(&layers, &rules, 1000, 1).0
+}
+
+pub(crate) fn input() -> DetailedInput {
+    let pad = |lib| Piece {
+        layer: lib,
+        rect: rect(-50, -50, 50, 50),
+    };
+    let cut = |lib| Piece {
+        layer: lib,
+        rect: rect(-30, -30, 30, 30),
+    };
+    let tracks: Vec<i32> = (0..10).map(|k| 100 + 200 * k).collect();
+    let layer = |lib, horizontal| DetailedLayer {
+        lib,
+        horizontal,
+        width: 100,
+        tracks: tracks.clone(),
+    };
+    let via = |name: &str, b, c, t| AccessVia {
+        name: name.to_owned(),
+        default: true,
+        bottom: b,
+        cut: c,
+        top: t,
+        pieces: vec![pad(b), cut(c), pad(t)],
+    };
+    DetailedInput {
+        xs: vec![0, 2000],
+        ys: vec![0, 2000],
+        layers: vec![layer(2, true), layer(4, false)],
+        pin_layers: vec![layer(0, false)],
+        vias: vec![via("mcon", 0, 1, 2), via("v1", 2, 3, 4)],
+        nets: Vec::new(),
+    }
+}
+
+pub(crate) fn kit<'a>(t: &'a Tech, i: &'a DetailedInput) -> Kit<'a> {
+    let info = |k: usize| LayerInfo {
+        lib: i.layers[k].lib,
+        horizontal: i.layers[k].horizontal,
+        width: 100,
+        tracks: i.layers[k].tracks.clone(),
+        need: 0,
+        along_pitch: 200,
+        wrong_way: false,
+    };
+    Kit {
+        layers: vec![info(0), info(1)],
+        pairs: vec![PairVia {
+            via: 1,
+            cut_lib: 3,
+            bottom: rect(-50, -50, 50, 50),
+            cut: rect(-30, -30, 30, 30),
+            top: rect(-50, -50, 50, 50),
+        }],
+        xs: &i.xs,
+        ys: &i.ys,
+        pitch: 200,
+        tech: t,
+        ends: false,
+        hops: false,
+        extent: 50,
+    }
+}
+
+pub(crate) fn graph(kit: &Kit<'_>) -> WindowGraph {
+    let uses: Vec<LayerUse> = (0..2)
+        .map(|_| LayerUse {
+            forced: Vec::new(),
+            coords: Vec::new(),
+        })
+        .collect();
+    WindowGraph::build(kit, rect(0, 0, 2000, 2000), (0, 0), (1, 1), &uses)
+}
+
+pub(crate) fn term(x: i32, y: i32) -> Terminal {
+    Terminal {
+        at: Point { x, y },
+        layer: 0,
+        via: Some(0),
+    }
+}
+
+/// A graph with the access point at (500, 500) of net 1, and the pin node of it.
+fn one_pin<T>(f: impl FnOnce(&Kit<'_>, &mut WindowGraph, u32) -> T) -> T {
+    let (t, i) = (tech(), input());
+    let kit = kit(&t, &i);
+    let mut g = graph(&kit);
+    let k = g.add_pin(&kit, &i, 1, &term(500, 500)).unwrap();
+    f(&kit, &mut g, k)
+}
+
+#[test]
+fn every_access_point_is_a_pin_node_under_its_grid_node_and_made_once() {
+    let (t, i) = (tech(), input());
+    let kit = kit(&t, &i);
+    let mut g = graph(&kit);
+    let a = g.add_pin(&kit, &i, 1, &term(500, 500)).unwrap();
+    let b = g.add_pin(&kit, &i, 1, &term(700, 500)).unwrap();
+    assert_ne!(a, b);
+    assert_eq!(g.add_pin(&kit, &i, 1, &term(500, 500)), Some(a));
+    assert_eq!(g.pins.nodes.len(), 2);
+    assert_eq!(
+        g.pins.nodes[a as usize].node,
+        g.grid_node(&kit, 0, Point { x: 500, y: 500 }).unwrap()
+    );
+    assert_eq!(g.marks.pin.len(), 2);
+    // A point with no via has no pin node.
+    let planar = Terminal {
+        via: None,
+        ..term(500, 500)
+    };
+    assert_eq!(g.add_pin(&kit, &i, 1, &planar), None);
+}
+
+#[test]
+fn a_point_off_the_tracks_of_either_layer_of_its_via_is_off_grid() {
+    let (t, i) = (tech(), input());
+    let kit = kit(&t, &i);
+    let mut uses: Vec<LayerUse> = (0..2)
+        .map(|_| LayerUse {
+            forced: Vec::new(),
+            coords: Vec::new(),
+        })
+        .collect();
+    for p in [(550, 500), (500, 550)] {
+        super::super::window::force_point(&kit, &mut uses, 0, Point { x: p.0, y: p.1 });
+    }
+    let mut g = WindowGraph::build(&kit, rect(0, 0, 2000, 2000), (0, 0), (1, 1), &uses);
+    // Tracks are at 100 + 200 k.
+    let on = g.add_pin(&kit, &i, 1, &term(500, 500)).unwrap();
+    // x off the track of the layer below (vertical: x is across).
+    let off_below = g.add_pin(&kit, &i, 1, &term(550, 500)).unwrap();
+    // y off the track of the layer above (horizontal: y is across).
+    let off_above = g.add_pin(&kit, &i, 1, &term(500, 550)).unwrap();
+    assert!(!g.pins.nodes[on as usize].off_grid);
+    assert!(g.pins.nodes[off_below as usize].off_grid);
+    assert!(g.pins.nodes[off_above as usize].off_grid);
+}
+
+#[test]
+fn metal_of_another_net_marks_the_via_of_a_pin_node_on_the_bottom_the_cut_and_the_top() {
+    // Each pad is 450..550 about the point; a shape of net 7 touching it short-marks.
+    for (lib, cut) in [(0u16, false), (1, true), (2, false)] {
+        one_pin(|kit, g, k| {
+            // The cut pad is 470..530: the rectangle overlaps it.
+            let r = if cut {
+                rect(500, 450, 650, 550)
+            } else {
+                rect(550, 450, 650, 550)
+            };
+            g.mark_pins(kit, lib, r, 7, cut);
+            let m = g.marks.pin[k as usize];
+            assert_eq!(m.short, 7, "lib {lib}");
+            assert_eq!(m.space, 7, "lib {lib}");
+        });
+    }
+    one_pin(|kit, g, k| {
+        // 60 away: spacing only; far away: nothing more.
+        g.mark_pins(kit, 0, rect(610, 450, 710, 550), 7, false);
+        let m = g.marks.pin[k as usize];
+        assert_eq!((m.short, m.space), (EMPTY, 7));
+        g.mark_pins(kit, 0, rect(900, 450, 1000, 550), 8, false);
+        assert_eq!(g.marks.pin[k as usize].space, 7);
+    });
+}
+
+#[test]
+fn metal_of_the_same_net_across_a_gap_under_the_spacing_is_a_gap_mark() {
+    one_pin(|kit, g, k| {
+        g.mark_pins(kit, 2, rect(610, 450, 710, 550), 1, false);
+        assert_eq!(g.marks.pin[k as usize].gap, 1);
+    });
+}
+
+#[test]
+fn fixed_shapes_leave_no_mark_on_a_pin_node() {
+    one_pin(|kit, g, k| {
+        for owner in [FIXED, pin_mark(7), supply_mark(7), OBSTRUCT] {
+            g.mark_pins(kit, 2, rect(500, 450, 600, 550), owner, false);
+        }
+        let m = g.marks.pin[k as usize];
+        assert_eq!((m.short, m.space, m.gap), (EMPTY, EMPTY, EMPTY));
+    });
+}
+
+#[test]
+fn the_marks_of_a_pin_node_do_not_depend_on_the_order_of_the_shapes() {
+    let shapes = [
+        (0u16, rect(550, 450, 650, 550), 7u32),
+        (2, rect(550, 450, 650, 550), 8),
+        (2, rect(0, 0, 100, 100), 9),
+        (0, rect(430, 560, 470, 700), 7),
+    ];
+    let run = |order: &[usize]| {
+        one_pin(|kit, g, k| {
+            for &o in order {
+                let (lib, r, owner) = shapes[o];
+                g.mark_pins(kit, lib, r, owner, false);
+            }
+            let m = g.marks.pin[k as usize];
+            (m.short, m.space, m.gap)
+        })
+    };
+    let a = run(&[0, 1, 2, 3]);
+    assert_eq!(a, run(&[3, 2, 1, 0]));
+    assert_eq!(a, run(&[1, 3, 0, 2]));
+    assert_ne!(a.0, EMPTY);
+}
+
+#[test]
+fn the_metal_of_a_grid_layer_marks_the_pin_nodes_through_the_grid_marks() {
+    one_pin(|kit, g, k| {
+        g.mark_metal(kit, 0, rect(550, 450, 650, 550), 7);
+        assert_eq!(g.marks.pin[k as usize].short, 7);
+    });
+}
+
+#[test]
+fn the_via_of_a_pin_node_marks_the_other_pin_nodes_and_leaves_its_own_for_its_net() {
+    let (t, i) = (tech(), input());
+    let kit = kit(&t, &i);
+    let mut g = graph(&kit);
+    let a = g.add_pin(&kit, &i, 1, &term(500, 500)).unwrap();
+    let b = g.add_pin(&kit, &i, 2, &term(500, 500)).unwrap();
+    let far = g.add_pin(&kit, &i, 2, &term(1500, 500)).unwrap();
+    g.mark_pin_via(&kit, a, 1);
+    assert_eq!(g.marks.pin[b as usize].short, 1);
+    assert_eq!(g.marks.pin[a as usize].short, 1);
+    assert_eq!(g.marks.pin[far as usize].short, EMPTY);
+}
+
+#[test]
+fn routed_metal_in_the_engine_marks_a_pin_node_on_the_layers_below_the_range_and_a_pin_shape_does_not()
+ {
+    use sc_drc::{Class, Engine, Owner, Scope, Shape};
+    let tech = std::sync::Arc::new(tech());
+    let i = input();
+    let kit = kit(&tech, &i);
+    let marks = |shapes: Vec<Shape>| {
+        let mut g = graph(&kit);
+        let k = g.add_pin(&kit, &i, 1, &term(500, 500)).unwrap();
+        let (engine, _) =
+            Engine::build(std::sync::Arc::clone(&tech), shapes, Scope::Routed).unwrap();
+        super::super::window::mark_engine(&mut g, &kit, &engine, rect(0, 0, 2000, 2000), None);
+        let m = g.marks.pin[k as usize];
+        (m.short, m.space)
+    };
+    let shape = |layer, owner, r, class| Shape {
+        layer,
+        owner: Owner::Net(owner),
+        rect: r,
+        class,
+    };
+    // Metal of net 7 on the layer below the range, touching the bottom pad.
+    assert_eq!(
+        marks(vec![shape(0, 7, rect(550, 450, 650, 550), Class::Routed)]),
+        (7, 7)
+    );
+    // A cut of net 9 on the cut layer below the range, overlapping the mcon cut.
+    assert_eq!(
+        marks(vec![shape(1, 9, rect(500, 470, 600, 530), Class::Routed)]),
+        (9, 9)
+    );
+    // The pin of another net: a fixed shape, no mark.
+    assert_eq!(
+        marks(vec![shape(0, 8, rect(550, 450, 650, 550), Class::Fixed)]),
+        (EMPTY, EMPTY)
+    );
+}

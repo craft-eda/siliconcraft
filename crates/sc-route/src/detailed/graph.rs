@@ -324,6 +324,8 @@ pub(super) struct Marks {
     pub end: Vec<u32>,
     /// Per layer the marks of its wrong-way sites; empty on a layer without them.
     pub ww: Vec<WwMarks>,
+    /// Per pin node the marks of its access via.
+    pub pin: Vec<super::pins::PinMark>,
 }
 
 /// The marks of the wrong-way sites of one layer: the metal of the step (the width, from the
@@ -363,7 +365,7 @@ impl Marks {
             .iter()
             .map(|m| (m.short.capacity() + m.space.capacity() + m.gap.capacity()) * 4)
             .sum::<usize>();
-        (v + w) as u64
+        (v + w + self.pin.capacity() * 12) as u64
     }
 
     /// The cut table mark at `node`: empty without a table.
@@ -439,7 +441,7 @@ pub(super) fn is_fixed(m: u32) -> bool {
 }
 
 #[inline]
-fn add(m: &mut u32, owner: u32) {
+pub(super) fn add(m: &mut u32, owner: u32) {
     let pin_or_fixed = |x: u32| is_fixed(x);
     *m = if *m == EMPTY || *m == owner {
         owner
@@ -489,6 +491,8 @@ pub(super) struct WindowGraph {
     pub owned: Vec<(u8, Point, u32)>,
     /// More search states than a window may have: nothing else of the graph is usable.
     pub too_large: bool,
+    /// The pin nodes: the access vias of the terminals.
+    pub pins: super::pins::PinTable,
 }
 
 /// What the build asks of a layer.
@@ -712,6 +716,7 @@ impl WindowGraph {
             owned: Vec::new(),
             size,
             too_large: false,
+            pins: super::pins::PinTable::default(),
             marks: Marks {
                 wire_short: vec![EMPTY; nodes],
                 wire_space: vec![EMPTY; nodes],
@@ -733,6 +738,7 @@ impl WindowGraph {
                     Vec::new()
                 },
                 ww: Vec::new(),
+                pin: Vec::new(),
             },
         }
     }
@@ -969,6 +975,7 @@ impl WindowGraph {
     #[allow(clippy::too_many_lines, reason = "wire steps, then the two via pads")]
     pub fn mark_metal(&mut self, kit: &Kit<'_>, l: usize, rect: Rect, owner: u32) {
         let info = &kit.layers[l];
+        self.mark_pins(kit, info.lib, rect, owner, false);
         let (rw, rh) = (rect.width(), rect.height());
         let (r_along, r_across) = if info.horizontal { (rw, rh) } else { (rh, rw) };
         let rmin = r_along.min(r_across);
@@ -1332,6 +1339,7 @@ impl WindowGraph {
         let Some(p) = kit.pairs.get(l) else {
             return;
         };
+        self.mark_pins(kit, p.cut_lib, rect, owner, true);
         let lib = usize::from(p.cut_lib);
         // The largest spacing between two cuts of different owners: the classic rules and the
         // entries of the tables.

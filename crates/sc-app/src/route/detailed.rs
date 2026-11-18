@@ -269,6 +269,39 @@ fn input_of(
     for (k, r) in g.routes().enumerate() {
         route_at.insert(r.net, (k, 0));
     }
+    // The layers the access vias leave from, below the range: direction and tracks for the
+    // points off their tracks.
+    let mut pin_layers: Vec<DetailedLayer> = Vec::new();
+    for v in &built.input.vias {
+        let lib = usize::from(v.bottom);
+        if route_of.contains_key(&v.bottom) || pin_layers.iter().any(|x| usize::from(x.lib) == lib)
+        {
+            continue;
+        }
+        let Some(al) = built.input.layers.get(lib) else {
+            continue;
+        };
+        let Some(horizontal) = al.horizontal else {
+            continue;
+        };
+        let pats = if horizontal {
+            &al.y_tracks
+        } else {
+            &al.x_tracks
+        };
+        let mut tracks: Vec<i32> = pats
+            .iter()
+            .flat_map(|p| (0..p.count).map(|i| p.start + i as i32 * p.step))
+            .collect();
+        tracks.sort_unstable();
+        tracks.dedup();
+        pin_layers.push(DetailedLayer {
+            lib: v.bottom,
+            horizontal,
+            width: al.width,
+            tracks,
+        });
+    }
     let as_terminal = |c: &sc_route::access::PlacedPoint| -> Option<Terminal> {
         let at = sc_core::geom::Point { x: c.x, y: c.y };
         if let Some(&layer) = route_of.get(&c.point.layer) {
@@ -392,6 +425,7 @@ fn input_of(
             xs: bounds(&g.grid.xs),
             ys: bounds(&g.grid.ys),
             layers,
+            pin_layers,
             vias: built.input.vias.clone(),
             nets,
         },
