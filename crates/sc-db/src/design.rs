@@ -9,6 +9,7 @@ use sc_core::names::NameLookup;
 
 use crate::column::Column;
 use crate::constraints::Constraints;
+use crate::corners::Corner;
 use crate::csr::Csr;
 use crate::ext::{Extension, ExtensionDef};
 use crate::libset::LibSet;
@@ -92,6 +93,9 @@ pub struct Design {
     pub gcell_grid: crate::route_tables::GcellGridTable,
     /// The library set the design uses, if one is loaded. See [`LibSet`].
     pub libs: Option<Arc<LibSet>>,
+    /// The corners, in declaration order. Corner 0 is the library set `libs` (`set_libs` makes
+    /// it); `Txn::add_corner` adds the others. Empty while no library set is loaded.
+    pub corners: Vec<Corner>,
     /// The timing constraints, as typed commands. See [`Constraints`].
     pub constraints: Arc<Constraints>,
     /// The values of extension sections, keyed by [`ExtensionDef::name`]. See
@@ -401,6 +405,7 @@ impl Design {
             && col_eq_live(&au.kind, &bu.kind, &au.alive)
             && a.top == b.top
             && a.libs == b.libs
+            && a.corners == b.corners
             && a.constraints == b.constraints
     }
 
@@ -1027,6 +1032,14 @@ mod tests {
             (
                 "libs",
                 Box::new(|d| d.libs = Some(Arc::new(lib_set("tt", "a.sclib", 1)))),
+            ),
+            (
+                "corners",
+                Box::new(|d| {
+                    let set = Arc::new(lib_set("tt", "a.sclib", 1));
+                    d.libs = Some(Arc::clone(&set));
+                    d.corners = vec![crate::corners::Corner::base(&set)];
+                }),
             ),
             (
                 "segs.a",

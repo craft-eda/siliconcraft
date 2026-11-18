@@ -13,6 +13,7 @@ use sc_core::names::NameLookup;
 
 use crate::column::Column;
 use crate::constraints::{Constraint, ConstraintRule};
+use crate::corners::{Corner, match_cells};
 use crate::db::{Change, Db};
 use crate::design::Design;
 use crate::dp_region::{dissolved_note, merged_note};
@@ -1712,8 +1713,58 @@ impl<'a> Txn<'a> {
             self.intern(&l.path);
         }
         let libs = Arc::new(libs);
+        self.design.corners = vec![Corner::base(&libs)];
         self.design.libs = Some(Arc::clone(&libs));
         self.ops.push(Op::SetLibs { libs });
+        Ok(())
+    }
+
+    /// Adds a corner after the ones already there: the library set `libs` at one PVT point and
+    /// the name `rc` of its RC corner. The set takes the corner name `name`. Its cells are
+    /// matched to those of corner 0 by name (see [`match_cells`]); a cell that it lacks is
+    /// `None` in the map and not usable. The notes of the match are for the caller to report
+    /// (`lib.load` does).
+    ///
+    /// Undo removes the corner.
+    ///
+    /// # Errors
+    /// [`DbError::NoFirstCorner`] without a library set. [`DbError::DuplicateCorner`] when
+    /// another corner has the name. [`DbError::CornerDiff`] for the first error of
+    /// [`match_cells`]: a cell with other pins or arcs, or other database unit, layers or
+    /// sites.
+    pub fn add_corner(&mut self, name: &str, rc: &str, mut libs: LibSet) -> Result<(), DbError> {
+        let Some(base) = self.design.libs.as_deref() else {
+            return Err(DbError::NoFirstCorner(name.to_owned()));
+        };
+        if self.design.corners.iter().any(|c| c.name == name) {
+            return Err(DbError::DuplicateCorner(name.to_owned()));
+        }
+        name.clone_into(&mut libs.corner);
+        let (map, diags) = match_cells(base, &libs, name);
+        if let Some(d) = diags
+            .iter()
+            .find(|d| d.severity() == sc_api::diag::Severity::Error)
+        {
+            return Err(DbError::CornerDiff {
+                code: d.code().clone(),
+                message: d.message.clone(),
+            });
+        }
+        self.intern(name);
+        self.intern(rc);
+        for l in &libs.libs {
+            self.intern(&l.path);
+        }
+        let corner = Corner {
+            name: name.to_owned(),
+            rc: rc.to_owned(),
+            libs: Arc::new(libs),
+            map,
+        };
+        self.design.corners.push(corner.clone());
+        self.ops.push(Op::AddCorner {
+            corner: Arc::new(corner),
+        });
         Ok(())
     }
 

@@ -414,6 +414,11 @@ pub enum Op {
         /// The library set now loaded.
         libs: Arc<LibSet>,
     },
+    /// `add_corner`.
+    AddCorner {
+        /// The corner added, now the last one.
+        corner: Arc<crate::corners::Corner>,
+    },
     /// `set_extension`, and the retagging that `dissolve_dp_region` and `merge_dp_regions`
     /// do on each extension that has the region.
     SetExtension {
@@ -627,7 +632,7 @@ impl Group {
                     | Op::DeleteNets { .. }
                     | Op::Bulk(_)
             );
-            d.library |= matches!(op, Op::SetLibs { .. });
+            d.library |= matches!(op, Op::SetLibs { .. } | Op::AddCorner { .. });
             match op {
                 Op::AddModule { .. }
                 | Op::AddPort { .. }
@@ -635,6 +640,7 @@ impl Group {
                 | Op::DeleteBus { .. }
                 | Op::SetTop { .. }
                 | Op::SetLibs { .. }
+                | Op::AddCorner { .. }
                 | Op::AddGroup { .. } => {}
                 Op::SetNetConstant { net, .. }
                 | Op::DeleteSeg { net, .. }
@@ -1171,6 +1177,20 @@ pub(crate) mod invalidation_tests {
                 d!(constraints: true),
             ),
             (Op::SetLibs { libs }, d!(library: true, all_placement: true)),
+            (
+                Op::AddCorner {
+                    corner: Arc::new(crate::corners::Corner {
+                        name: "ss".to_owned(),
+                        rc: "ss".to_owned(),
+                        libs: Arc::new(LibSet {
+                            corner: "ss".to_owned(),
+                            libs: vec![],
+                        }),
+                        map: Arc::from([]),
+                    }),
+                },
+                d!(library: true),
+            ),
             (
                 Op::SetExtension {
                     name: "test",

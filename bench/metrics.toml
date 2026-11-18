@@ -10062,6 +10062,18 @@ key = "load.libraries"
 ignore = true
 
 [[metric]]
+key = "load.corners"
+ignore = true
+
+[[metric]]
+key = "load.corners._.libraries"
+ignore = true
+
+[[metric]]
+key = "load.corners._.missing"
+ignore = true
+
+[[metric]]
 key = "pdn.built"
 ignore = true
 

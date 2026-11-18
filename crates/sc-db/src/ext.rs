@@ -17,7 +17,7 @@ use sc_core::id::DpRegionId;
 use crate::checkpoint::error::CheckpointError;
 use crate::checkpoint::reader::Reader;
 use crate::checkpoint::sections::{
-    RawSection, SECTIONS, SectionDoc, bad, load, load_strings, table_len,
+    CORNER_SECTIONS, RawSection, SECTIONS, SectionDoc, bad, load, load_strings, table_len,
 };
 use crate::column::Column;
 use crate::error::DB0301;
@@ -164,6 +164,7 @@ fn valid_name(name: &str) -> bool {
 fn core_prefixes() -> BTreeSet<&'static str> {
     SECTIONS
         .iter()
+        .chain(CORNER_SECTIONS)
         .filter_map(|s| s.name.split('.').next())
         .collect()
 }
@@ -240,7 +241,11 @@ impl SectionRegistry {
             ));
         }
         for s in def.sections {
-            if SECTIONS.iter().any(|c| c.name == s.name) {
+            if SECTIONS
+                .iter()
+                .chain(CORNER_SECTIONS)
+                .any(|c| c.name == s.name)
+            {
                 return Err(invalid(
                     name,
                     &format!("section {} is a core section", s.name),

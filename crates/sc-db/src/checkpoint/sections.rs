@@ -14,9 +14,10 @@ use super::format::{CHUNK_ROWS, ElemKind};
 use super::reader::Reader;
 use crate::column::Column;
 use crate::constraints::Constraints;
+use crate::corners::{Corner, match_cells};
 use crate::design::Design;
 use crate::ext::{ExtReader, Extension, ExtensionDef, SectionRegistry};
-use crate::libset::{LibSet, finish_lib, open_lib};
+use crate::libset::{LibSet, LoadedLib, finish_lib, open_lib};
 use crate::tables::{
     BlockageKind, BlockageTable, BusKind, BusTable, DpRegionTable, GroupTable, InstOrigin,
     InstTable, IoPinTable, MasterRef, ModuleTable, NO_LAYER, NetTable, PinTable, PlaceStatus,
@@ -41,6 +42,38 @@ pub struct SectionDoc {
 const fn sd(name: &'static str, kind: ElemKind, doc: &'static str) -> SectionDoc {
     SectionDoc { name, kind, doc }
 }
+
+/// The sections of the corners after corner 0, sorted by name. They are written only when the
+/// design has more than one corner, all five together (rows per corner after the first; the
+/// digests and paths per library, in corner order), so a checkpoint of one corner has the
+/// bytes and the hash it had before corners.
+pub const CORNER_SECTIONS: &[SectionDoc] = &[
+    sd(
+        "corner.digest",
+        ElemKind::U8,
+        "The body digest of each library file of the corners after the first, 32 bytes per library, in the order of corner.path. The checkpoint reopens each file and compares.",
+    ),
+    sd(
+        "corner.lib_count",
+        ElemKind::U32,
+        "The number of library files of each corner after the first, in corner order.",
+    ),
+    sd(
+        "corner.name",
+        ElemKind::U32,
+        "The name of each corner after the first as a name ID, in declaration order.",
+    ),
+    sd(
+        "corner.path",
+        ElemKind::U32,
+        "The path of each library file of the corners after the first as a name ID, as it was given, corner by corner, in LibCellId order of the corner.",
+    ),
+    sd(
+        "corner.rc",
+        ElemKind::U32,
+        "The RC corner name of each corner after the first as a name ID.",
+    ),
+];
 
 /// Every section, sorted by name.
 pub const SECTIONS: &[SectionDoc] = &[
@@ -980,6 +1013,75 @@ fn owned(name: &'static str, kind: ElemKind, data: Vec<u8>) -> RawSection<'stati
     }
 }
 
+/// The ID of each of `wanted` in the name store: its first row. One scan, stopping at the last
+/// name found.
+fn name_ids(names: &Column<Arc<str>>, wanted: &[&str]) -> Result<Vec<u32>, CheckpointError> {
+    let mut ids: Vec<Option<u32>> = vec![None; wanted.len()];
+    let mut missing = wanted.len();
+    for i in 0..names.len() {
+        if missing == 0 {
+            break;
+        }
+        let name: &str = names.get(i);
+        for (w, slot) in wanted.iter().zip(&mut ids) {
+            if slot.is_none() && *w == name {
+                *slot = Some(i);
+                missing -= 1;
+            }
+        }
+    }
+    wanted
+        .iter()
+        .zip(ids)
+        .map(|(w, id)| {
+            id.ok_or_else(|| CheckpointError::Malformed {
+                what: format!("name {w} is not in the name store"),
+            })
+        })
+        .collect()
+}
+
+/// The `corner.*` sections: none for a design of one corner. The names must be in the name
+/// store.
+fn corner_sections(
+    d: &Design,
+    names: &Column<Arc<str>>,
+) -> Result<Vec<RawSection<'static>>, CheckpointError> {
+    let extra = d.corners.get(1..).unwrap_or_default();
+    if extra.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut wanted: Vec<&str> = Vec::new();
+    for c in extra {
+        wanted.push(&c.name);
+        wanted.push(&c.rc);
+        wanted.extend(c.libs.libs.iter().map(|l| l.path.as_str()));
+    }
+    let mut ids = name_ids(names, &wanted)?.into_iter();
+    let (mut name, mut rc, mut count, mut path, mut digest) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for c in extra {
+        name.extend(ids.next());
+        rc.extend(ids.next());
+        count.push(
+            u32::try_from(c.libs.libs.len()).map_err(|_| CheckpointError::Malformed {
+                what: "a corner has too many libraries".into(),
+            })?,
+        );
+        for l in &c.libs.libs {
+            path.extend(ids.next());
+            digest.extend_from_slice(&l.digest);
+        }
+    }
+    Ok(vec![
+        owned("corner.digest", ElemKind::U8, digest),
+        owned("corner.lib_count", ElemKind::U32, le(&count)),
+        owned("corner.name", ElemKind::U32, le(&name)),
+        owned("corner.path", ElemKind::U32, le(&path)),
+        owned("corner.rc", ElemKind::U32, le(&rc)),
+    ])
+}
+
 /// `libset.corner`, `libset.digest` and `libset.path`. The corner and the paths must be in
 /// the name store.
 fn libset_sections(
@@ -988,30 +1090,12 @@ fn libset_sections(
 ) -> Result<[RawSection<'static>; 3], CheckpointError> {
     let (mut corner, mut path, mut digest) = (Vec::new(), Vec::new(), Vec::new());
     if let Some(libs) = &d.libs {
-        // One scan for the few names that are needed, stopping at the last one found. The
-        // first row with a name is its ID.
         let wanted: Vec<&str> = std::iter::once(libs.corner.as_str())
             .chain(libs.libs.iter().map(|l| l.path.as_str()))
             .collect();
-        let mut ids: Vec<Option<u32>> = vec![None; wanted.len()];
-        let mut missing = wanted.len();
-        for i in 0..names.len() {
-            if missing == 0 {
-                break;
-            }
-            let name: &str = names.get(i);
-            for (w, slot) in wanted.iter().zip(&mut ids) {
-                if slot.is_none() && *w == name {
-                    *slot = Some(i);
-                    missing -= 1;
-                }
-            }
-        }
-        let mut ids = wanted.iter().zip(ids).map(|(w, id)| {
-            id.ok_or_else(|| CheckpointError::Malformed {
-                what: format!("library set name {w} is not in the name store"),
-            })
-        });
+        let mut ids = name_ids(names, &wanted)?
+            .into_iter()
+            .map(Ok::<u32, CheckpointError>);
         // The first name is the corner, the rest are the paths.
         if let Some(id) = ids.next() {
             corner.push(id?);
@@ -1038,6 +1122,7 @@ pub(crate) fn all_sections<'a>(
     names: &'a Column<Arc<str>>,
 ) -> Result<Vec<RawSection<'a>>, CheckpointError> {
     let mut out = design_sections(d, names)?;
+    out.extend(corner_sections(d, names)?);
     for (key, ext) in &d.extensions {
         let def = ext.def();
         if def.name != *key {
@@ -1375,7 +1460,22 @@ fn check_sections(
             Ok(_) => {}
         }
     }
-    let core = |name: &str| SECTIONS.binary_search_by(|s| s.name.cmp(name)).is_ok();
+    // The corner sections are all there or none.
+    if CORNER_SECTIONS.iter().any(|s| find(s.name).is_ok()) {
+        for s in CORNER_SECTIONS {
+            match find(s.name) {
+                Err(_) => return Err(bad(s.name, "is missing")),
+                Ok(i) if have[i].kind != s.kind => return Err(bad(s.name, "has the wrong kind")),
+                Ok(_) => {}
+            }
+        }
+    }
+    let core = |name: &str| {
+        SECTIONS.binary_search_by(|s| s.name.cmp(name)).is_ok()
+            || CORNER_SECTIONS
+                .binary_search_by(|s| s.name.cmp(name))
+                .is_ok()
+    };
     for h in have {
         if !core(&h.name) && reg.owner(&h.name).is_none() {
             return Err(CheckpointError::UnknownSection {
@@ -1515,6 +1615,118 @@ fn load_constraints(r: &Reader) -> Result<Arc<Constraints>, CheckpointError> {
         .map_err(|e| bad("constraints.bytes", &e))
 }
 
+/// Reopens the library files of rows `from..to` of `paths` and checks each digest against
+/// `digests` (32 bytes per path row).
+fn reopen(
+    names: &Column<Arc<str>>,
+    paths: &Column<u32>,
+    digests: &Column<u8>,
+    from: u32,
+    to: u32,
+) -> Result<Vec<LoadedLib>, CheckpointError> {
+    let mut libs = Vec::new();
+    for i in from..to {
+        let path = &**names.get(*paths.get(i));
+        let mut expected = [0u8; 32];
+        for (b, k) in expected.iter_mut().zip(32 * i..) {
+            *b = *digests.get(k);
+        }
+        let fail = |found| CheckpointError::Library {
+            path: path.to_owned(),
+            expected,
+            found,
+        };
+        let (file, digest) = open_lib(path).map_err(|_| fail(None))?;
+        if digest != expected {
+            return Err(fail(Some(digest)));
+        }
+        libs.push(finish_lib(path, file, digest).map_err(|_| fail(None))?);
+    }
+    Ok(libs)
+}
+
+/// Reads the corners: corner 0 from `libs`, and the others from the `corner.*` sections when
+/// the file has them. Each file is reopened and its digest checked, and the cells are matched
+/// to those of corner 0 again.
+fn load_corners(
+    r: &Reader,
+    names: &Column<Arc<str>>,
+    libs: Option<&Arc<LibSet>>,
+) -> Result<Vec<Corner>, CheckpointError> {
+    let present = r
+        .manifest()
+        .sections
+        .iter()
+        .any(|s| s.name.starts_with("corner."));
+    let Some(base) = libs else {
+        return if present {
+            Err(bad(
+                "corner.name",
+                "has corners but the design has no library set",
+            ))
+        } else {
+            Ok(Vec::new())
+        };
+    };
+    let mut out = vec![Corner::base(base)];
+    if !present {
+        return Ok(out);
+    }
+    let nn = names.len();
+    let id = |section: &str| load(r, section, |v: u32| below(v, nn));
+    let (cn, rc, paths) = (id("corner.name")?, id("corner.rc")?, id("corner.path")?);
+    let counts = load(r, "corner.lib_count", Some::<u32>)?;
+    let digests = load(r, "corner.digest", Some::<u8>)?;
+    if cn.is_empty() {
+        return Err(bad("corner.name", "has no rows"));
+    }
+    if rc.len() != cn.len() || counts.len() != cn.len() {
+        return Err(bad(
+            "corner.rc",
+            "and corner.lib_count do not have one row per corner",
+        ));
+    }
+    if u64::from(digests.len()) != 32 * u64::from(paths.len()) {
+        return Err(bad("corner.digest", "does not have 32 rows per library"));
+    }
+    let mut next = 0u32;
+    for k in 0..cn.len() {
+        let count = *counts.get(k);
+        let end = next
+            .checked_add(count)
+            .filter(|e| *e <= paths.len() && count > 0)
+            .ok_or_else(|| bad("corner.lib_count", "does not match corner.path"))?;
+        let name = &**names.get(*cn.get(k));
+        if out.iter().any(|c| c.name == name) {
+            return Err(bad("corner.name", "repeats a corner name"));
+        }
+        let libs = reopen(names, &paths, &digests, next, end)?;
+        next = end;
+        let set = LibSet::from_libraries(name, libs)
+            .map_err(|e| bad("corner.path", &format!("does not make a library set: {e}")))?;
+        let (map, diags) = match_cells(base, &set, name);
+        if let Some(d) = diags
+            .iter()
+            .find(|d| d.severity() == sc_api::diag::Severity::Error)
+        {
+            return Err(bad(
+                "corner.path",
+                &format!("does not match corner 0: {}", d.message),
+            ));
+        }
+        out.push(Corner {
+            name: name.to_owned(),
+            rc: names.get(*rc.get(k)).to_string(),
+            libs: Arc::new(set),
+            map,
+        });
+    }
+    if next != paths.len() {
+        return Err(bad("corner.lib_count", "does not match corner.path"));
+    }
+    Ok(out)
+}
+
 /// Reads the library set sections, reopens each library file and checks its digest.
 ///
 /// A file that cannot be read or decoded, or has another digest, gives
@@ -1544,25 +1756,7 @@ fn load_libs(r: &Reader, names: &Column<Arc<str>>) -> Result<Option<Arc<LibSet>>
     if u64::from(digests.len()) != 32 * u64::from(paths.len()) {
         return Err(bad("libset.digest", "does not have 32 rows per library"));
     }
-    let mut libs = Vec::new();
-    for i in 0..paths.len() {
-        let path = &**names.get(*paths.get(i));
-        let mut expected = [0u8; 32];
-        for (b, k) in expected.iter_mut().zip(32 * i..) {
-            *b = *digests.get(k);
-        }
-        let fail = |found| CheckpointError::Library {
-            path: path.to_owned(),
-            expected,
-            found,
-        };
-        let (file, digest) = open_lib(path).map_err(|_| fail(None))?;
-        if digest != expected {
-            return Err(fail(Some(digest)));
-        }
-        let lib = finish_lib(path, file, digest).map_err(|_| fail(None))?;
-        libs.push(lib);
-    }
+    let libs = reopen(names, &paths, &digests, 0, paths.len())?;
     let set = LibSet::from_libraries(names.get(*corner.get(0)), libs)
         .map_err(|e| bad("libset.path", &format!("does not make a library set: {e}")))?;
     Ok(Some(Arc::new(set)))
@@ -2265,6 +2459,7 @@ pub(crate) fn to_design(r: &Reader, reg: &SectionRegistry) -> Result<Design, Che
         ("hwm.gcell_grid", rt.gcell_grid.len(), hwm.gcell_grid),
     ])?;
     let libs = load_libs(r, &names)?;
+    let corners = load_corners(r, &names, libs.as_ref())?;
     let constraints = load_constraints(r)?;
     let extensions = load_extensions(r, present, physical.dp_regions.len())?;
     let mut design = Design {
@@ -2291,6 +2486,7 @@ pub(crate) fn to_design(r: &Reader, reg: &SectionRegistry) -> Result<Design, Che
         via_defs: rt.via_defs,
         gcell_grid: rt.gcell_grid,
         libs,
+        corners,
         constraints,
         extensions,
     };

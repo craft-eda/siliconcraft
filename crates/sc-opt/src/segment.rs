@@ -311,6 +311,7 @@ impl HierDelta {
                 | Op::DeleteSeg { .. }
                 | Op::AddConstraints { .. }
                 | Op::SetLibs { .. }
+                | Op::AddCorner { .. }
                 | Op::SetExtension { .. }
                 | Op::RemoveExtension { .. }
                 | Op::ReplacePlaceColumns { .. }

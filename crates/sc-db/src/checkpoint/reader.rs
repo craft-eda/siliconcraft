@@ -2422,6 +2422,186 @@ mod tests {
         secs
     }
 
+    /// `libs_db` and two more corners: `ss` with the same cells and `ff` without BUF. Returns
+    /// the database and the three library paths.
+    fn corners_db(dir: &Path) -> (Db, [String; 3]) {
+        use crate::libset::LibSet;
+        use crate::libset::testlib::{tiny, write_lib};
+        let (mut db, a) = libs_db(dir);
+        let ss = write_lib(
+            dir,
+            "ss.sclib",
+            &tiny("a_ss", &["AND", "BUF"], &["met1", "met2"]),
+        );
+        let ff = write_lib(dir, "ff.sclib", &tiny("a_ff", &["AND"], &["met1", "met2"]));
+        let mut t = db.begin();
+        t.add_corner(
+            "ss",
+            "rc_slow",
+            LibSet::load("ss", std::slice::from_ref(&ss)).unwrap(),
+        )
+        .unwrap();
+        t.add_corner(
+            "ff",
+            "ff",
+            LibSet::load("ff", std::slice::from_ref(&ff)).unwrap(),
+        )
+        .unwrap();
+        let _ = t.commit("corners");
+        (db, [a, ss, ff])
+    }
+
+    fn section_names(file: &OwnedCheckpoint) -> Vec<String> {
+        Reader::open_owned(file)
+            .unwrap()
+            .manifest()
+            .sections
+            .iter()
+            .map(|s| s.name.clone())
+            .collect()
+    }
+
+    #[test]
+    fn one_corner_checkpoint_has_no_corner_sections() {
+        let tmp = dir();
+        let (db, _) = libs_db(tmp.path());
+        let written = write(&db, hash(), "t", FactSet::new(), &tmp.path().join("a.sccp")).unwrap();
+        assert!(
+            section_names(&written.file)
+                .iter()
+                .all(|n| !n.starts_with("corner."))
+        );
+        let (loaded, _) = read_owned(&written.file, &SectionRegistry::core()).unwrap();
+        let d = loaded.snapshot().design;
+        assert_eq!(d.corners.len(), 1);
+        assert_eq!(d.corners[0].name, "tt");
+        assert_eq!(d.corners[0].rc, "tt");
+        assert!(db.snapshot().design.content_eq(&d));
+    }
+
+    /// A design of one corner writes the sections it wrote before corners existed, so its
+    /// hash does not change.
+    #[test]
+    fn one_corner_writes_the_sections_of_a_design_without_corners() {
+        use crate::checkpoint::sections::all_sections;
+        let tmp = dir();
+        let (db, _) = libs_db(tmp.path());
+        let snap = db.snapshot();
+        let mut bare = Design::clone(&snap.design);
+        assert_eq!(bare.corners.len(), 1);
+        bare.corners.clear();
+        let list = |d: &Design| {
+            all_sections(d, db.names_column())
+                .unwrap()
+                .into_iter()
+                .map(|s| (s.name, s.rows, (s.chunk)(0)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(list(&snap.design), list(&bare));
+    }
+
+    #[test]
+    fn checkpoint_keeps_corners() {
+        let tmp = dir();
+        let (db, paths) = corners_db(tmp.path());
+        let written = write(&db, hash(), "t", FactSet::new(), &tmp.path().join("a.sccp")).unwrap();
+        let names = section_names(&written.file);
+        let have: Vec<&str> = names
+            .iter()
+            .map(String::as_str)
+            .filter(|n| n.starts_with("corner."))
+            .collect();
+        assert_eq!(
+            have,
+            [
+                "corner.digest",
+                "corner.lib_count",
+                "corner.name",
+                "corner.path",
+                "corner.rc"
+            ]
+        );
+        let (loaded, _) = read_owned(&written.file, &SectionRegistry::core()).unwrap();
+        let (want, got) = (db.snapshot().design, loaded.snapshot().design);
+        assert!(want.content_eq(&got));
+        let list: Vec<(&str, &str)> = got
+            .corners
+            .iter()
+            .map(|c| (c.name.as_str(), c.rc.as_str()))
+            .collect();
+        assert_eq!(list, [("tt", "tt"), ("ss", "rc_slow"), ("ff", "ff")]);
+        assert_eq!(got.corners[2].libs.libs[0].path, paths[2]);
+        // ff lacks BUF (cell 1 of corner 0).
+        assert_eq!(
+            &*got.corners[2].map,
+            &[Some(sc_core::id::LibCellId::new(0)), None]
+        );
+        let again = write(
+            &loaded,
+            hash(),
+            "t",
+            FactSet::new(),
+            &tmp.path().join("b.sccp"),
+        )
+        .unwrap();
+        assert_eq!(bytes(written.file.path()), bytes(again.file.path()));
+    }
+
+    #[test]
+    fn crafted_corner_sections_rejected() {
+        use crate::checkpoint::sections::all_sections;
+        let tmp = dir();
+        let (db, _) = corners_db(tmp.path());
+        let snap = db.snapshot();
+        let base = || all_sections(&snap.design, db.names_column()).unwrap();
+        let without = |name: &str| {
+            let mut s = base();
+            s.retain(|x| x.name != name);
+            s
+        };
+        // The name of the second extra corner is the name of the first one.
+        let repeat: Mutate = Box::new(|mut b: Vec<u8>| {
+            let first = b[0..4].to_vec();
+            b[4..8].copy_from_slice(&first);
+            b
+        });
+        let cases: Vec<(&str, &str, Vec<RawSection<'_>>)> = vec![
+            ("corner.rc", "is missing", without("corner.rc")),
+            // Two libraries for ss, which both define AND.
+            (
+                "corner.path",
+                "does not make a library set",
+                mutated(base(), "corner.lib_count", word_at(0, 2)),
+            ),
+            (
+                "corner.lib_count",
+                "does not match corner.path",
+                mutated(base(), "corner.lib_count", word_at(0, 0)),
+            ),
+            (
+                "corner.digest",
+                "32 rows per library",
+                truncated(base(), "corner.digest", 63),
+            ),
+            (
+                "corner.rc",
+                "one row per corner",
+                truncated(base(), "corner.rc", 1),
+            ),
+            (
+                "corner.name",
+                "repeats a corner name",
+                mutated(base(), "corner.name", repeat),
+            ),
+            (
+                "corner.path",
+                "has a value that is not allowed",
+                mutated(base(), "corner.path", word_at(0, 99_999)),
+            ),
+        ];
+        expect_physical_error(cases, |_| db.high_water());
+    }
+
     #[test]
     fn dead_rows_keep_any_library_reference() {
         let tmp = dir();

@@ -108,6 +108,18 @@ pub const DB0204: Code = Code::error("DB0204");
 pub const DB0205: Code = Code::error("DB0205");
 /// Code `DB0206`: library file cannot be read.
 pub const DB0206: Code = Code::error("DB0206");
+/// Code `DB0207`: corner name repeated.
+pub const DB0207: Code = Code::error("DB0207");
+/// Code `DB0208`: a cell has other pins in a corner.
+pub const DB0208: Code = Code::error("DB0208");
+/// Code `DB0209`: a cell has other timing arcs in a corner.
+pub const DB0209: Code = Code::error("DB0209");
+/// Code `DB0210`: cells of the first corner that another corner lacks.
+pub const DB0210: Code = Code::note("DB0210");
+/// Code `DB0211`: a corner has another database unit, layers or sites.
+pub const DB0211: Code = Code::error("DB0211");
+/// Code `DB0212`: a corner was added before the library set.
+pub const DB0212: Code = Code::error("DB0212");
 
 /// Code `DB0301`: invalid extension definition.
 pub const DB0301: Code = Code::error("DB0301");
@@ -191,6 +203,20 @@ pub enum DbError {
     /// A library set is loaded already. A design takes one.
     #[error("a library set is already loaded")]
     LibsLoaded,
+    /// Another corner has this name already.
+    #[error("corner {0} is declared twice")]
+    DuplicateCorner(String),
+    /// A corner was added to a design without a library set (corner 0).
+    #[error("corner {0} needs the library set of the first corner: load it first")]
+    NoFirstCorner(String),
+    /// A corner differs from corner 0 in a way that rejects it: `DB0208`, `DB0209` or `DB0211`.
+    #[error("{message}")]
+    CornerDiff {
+        /// The code of the first difference.
+        code: Code,
+        /// The message of the first difference.
+        message: String,
+    },
     /// The design has no top module.
     #[error("the design has no top module")]
     NoTop,
@@ -393,6 +419,9 @@ impl From<DbError> for Diagnostic {
             DbError::DpRegionsInDifferentModules { .. } => DB0019,
             DbError::ExtensionTagOutOfRange { .. } => DB0020,
             DbError::LibsLoaded => DB0205,
+            DbError::DuplicateCorner(_) => DB0207,
+            DbError::NoFirstCorner(_) => DB0212,
+            DbError::CornerDiff { ref code, .. } => code.clone(),
             DbError::NoTop => DB0013,
             DbError::MibEdit { .. } => DB0021,
             DbError::ModuleInUse { .. } => DB0022,
@@ -746,6 +775,36 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "An operating-system call on a library file failed. The message names the path and the system error. Check that the file exists and can be read. Severity: error.",
     },
     CodeInfo {
+        code: DB0207,
+        summary: "corner name repeated",
+        explanation: "Two corners of one design have the same name. The first corner is the one `lib.load` names, and each entry of `corners` adds another. Corner names are unique, because a scenario names its corner. The message names the corner. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0208,
+        summary: "cell has other pins in a corner",
+        explanation: "A cell that two corners share has other pins in the library of a later corner than in the first corner: another name, direction or use, or another number of pins. The cells of all corners must agree, because a cell ID means the same cell in every corner. The message names the cell and the corner. Fix the library of that corner. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0209,
+        summary: "cell has other timing arcs in a corner",
+        explanation: "A cell that two corners share has a timing arc in one corner that the other lacks. Arcs are compared by from pin, to pin, timing type and sense; table values do not count. The message names the cell, the arc and the corner. Fix the library of that corner. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0210,
+        summary: "corner lacks cells of the first corner",
+        explanation: "The library of a later corner has no cell for some cells of the first corner. Cells are matched by name. A cell that one corner lacks is not usable in any corner, and an instance of it is an error. The message names the corner and lists the cells. Severity: note.",
+    },
+    CodeInfo {
+        code: DB0211,
+        summary: "corner has another database unit, layers or sites",
+        explanation: "The libraries of a later corner have another database unit per micron, other layers or other sites than the first corner. Layer and site IDs must mean the same in every corner. Build the libraries of all corners from the same technology LEF. The message names the corner. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0212,
+        summary: "corner added before the library set",
+        explanation: "A corner was added to a design that has no library set. The first corner is the library set of `lib.load`, so load it first. The message names the corner. Severity: error.",
+    },
+    CodeInfo {
         code: DB0301,
         summary: "invalid extension definition",
         explanation: "A crate registered an extension definition that breaks a rule of the section registry. The message names the rule: a name that is not lower-case segments joined by '.' (each segment is a lower-case letter followed by lower-case letters, digits and '_'; section names follow the same rule), a name that is already registered or is a core table prefix, a section that does not start with the extension name, sections that are unsorted or repeated, a section that a core table or another extension already owns, a string pool whose `.offsets` and `.bytes` sections do not come in pairs with the same prefix, or no sections at all. The registry is unchanged. This is a bug in the crate that defines the extension. Severity: error.",
@@ -849,6 +908,20 @@ mod tests {
                 group: GroupId::new(0),
             },
             DbError::LibsLoaded,
+            DbError::DuplicateCorner("c".into()),
+            DbError::NoFirstCorner("c".into()),
+            DbError::CornerDiff {
+                code: DB0208,
+                message: "m".into(),
+            },
+            DbError::CornerDiff {
+                code: DB0209,
+                message: "m".into(),
+            },
+            DbError::CornerDiff {
+                code: DB0211,
+                message: "m".into(),
+            },
             DbError::NoTop,
             DbError::MibEdit {
                 module: "m".into(),
@@ -909,6 +982,7 @@ mod tests {
             },
         ];
         let notes = [
+            Diagnostic::new(DB0210, "corner ff lacks 1 cell of corner tt: X"),
             crate::dp_region::dissolved_note(&[], DpRegionId::new(0), "r"),
             crate::flatten::merged_note(&["a".to_owned()]),
             crate::dp_region::merged_note(&[], DpRegionId::new(0), "r", DpRegionId::new(1), "s"),

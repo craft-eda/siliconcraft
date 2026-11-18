@@ -1,13 +1,13 @@
 //! `lib.load`: loads compiled libraries into the design.
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
-use sc_api::diag::Diagnostic;
+use sc_api::diag::{Diagnostic, Severity};
 use sc_api::fact::Fact;
-use sc_db::LibSet;
 use sc_db::library::{
     Domain, InputLevels, IoRole, Library, Master, OutputLevels, PinDirection, PinUse, Polarity,
     Role,
 };
+use sc_db::{DbError, LibSet, match_cells};
 use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,23 @@ pub struct LibLoadParams {
     pub corner: String,
     /// The compiled library files, in `LibCellId` order.
     pub sclib: Vec<String>,
+    /// More corners after the one above, in declaration order. Each has its own library files;
+    /// its cells are matched to those of the first corner by name. Empty: one corner.
+    #[serde(default)]
+    pub corners: Vec<CornerSpec>,
+}
+
+/// A corner after the first one of `lib.load`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CornerSpec {
+    /// The name of the corner. Unique among the corners of the design.
+    pub name: String,
+    /// The compiled library files of the corner, in `LibCellId` order of the corner.
+    pub sclib: Vec<String>,
+    /// The name of the RC corner that goes with this corner. Omitted: the name of the corner.
+    #[serde(default)]
+    pub rc: Option<String>,
 }
 
 /// The output of `lib.load`.
@@ -38,6 +55,22 @@ pub struct LibLoaded {
     pub corner: String,
     /// The number of library cells in the set.
     pub cells: u32,
+    /// The identity of each library, `blake3:<hex>`, in load order.
+    pub libraries: Vec<String>,
+    /// The corners after the first, in declaration order. Not shown when there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub corners: Vec<CornerLoaded>,
+}
+
+/// A corner after the first one, as loaded.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CornerLoaded {
+    /// The name of the corner.
+    pub name: String,
+    /// The name of its RC corner.
+    pub rc: String,
+    /// The number of cells of the first corner that this corner lacks. They are not usable.
+    pub missing: u32,
     /// The identity of each library, `blake3:<hex>`, in load order.
     pub libraries: Vec<String>,
 }
@@ -51,36 +84,79 @@ impl Command<Ctx> for LibLoadCmd {
     fn meta(&self) -> CommandMeta {
         CommandMeta::new(
             "lib.load",
-            "Load compiled libraries for one corner",
+            "Load compiled libraries for one or more corners",
             CommandKind::Mutation,
             Stability::Experimental,
             &[],
-            &["sclib"],
+            &["sclib", "corners[].sclib"],
         )
         .with_description(
             "Loads compiled libraries (`.sclib` files) for one corner into the design. After it the design has masters with sizes, pins and timing, and the fact `library` holds.\n\n\
             The design takes one library set. A second load is an error. The files are listed in cell ID order, and the cells of two libraries must not share a name.\n\n\
+            `corners` adds more corners after the first, each with its own `.sclib` files and an optional RC corner name (default: the corner name). The first corner is the reference: other corners match its cells by name. The usable cells are those of the first corner that every corner has. A cell that a corner lacks is a note (`DB0210`) naming the corner, and an instance of it is an error. A cell that two corners share must have the same pins and the same timing arcs (from pin, to pin, sense and timing type); table values may differ. Corner names are unique. Without `corners` the design has one corner.\n\n\
             Every command that reads a netlist, a floorplan or a placement needs the library first.",
         )
         .with_examples(const { &[
             Example::command("Load the library built by `lib.build`", "lib load --corner tt --sclib out/help/hd.sclib"),
         ]})
         .with_see_also(&["lib.build", "io.read_verilog"])
-        .with_diagnostics(&["DB0201", "DB0202", "DB0203", "DB0205", "DB0206", "SCL0001", "SCL0002", "SCL0004"])
+        .with_diagnostics(&["DB0201", "DB0202", "DB0203", "DB0205", "DB0206", "DB0207", "DB0208", "DB0209", "DB0210", "DB0211", "SCL0001", "SCL0002", "SCL0004"])
         .with_undoable(true)
         .with_facts(&[], &[Fact::Library], &[])
-        .with_plain_strings(&["corner"])
+        .with_plain_strings(&["corner", "corners[].name", "corners[].rc"])
     }
 
     fn run(&self, ctx: &mut Ctx, p: LibLoadParams) -> Result<LibLoaded, Diagnostic> {
         let set = LibSet::load(&p.corner, &p.sclib)?;
+        // Everything is read and checked before the first change, so a failure leaves the design
+        // as it was.
+        let mut names = vec![p.corner.as_str()];
+        let mut extra = Vec::new();
+        for c in &p.corners {
+            if names.contains(&c.name.as_str()) {
+                return Err(DbError::DuplicateCorner(c.name.clone()).into());
+            }
+            names.push(&c.name);
+            let other = LibSet::load(&c.name, &c.sclib)?;
+            let (map, diags) = match_cells(&set, &other, &c.name);
+            let missing = map.iter().filter(|m| m.is_none()).count();
+            let mut errors = Vec::new();
+            for d in diags {
+                if d.severity() == Severity::Error {
+                    errors.push(d);
+                } else {
+                    ctx.env.emit(d);
+                }
+            }
+            if !errors.is_empty() {
+                let first = errors.remove(0);
+                for d in errors {
+                    ctx.env.emit(d);
+                }
+                return Err(first);
+            }
+            extra.push((c, other, missing));
+        }
+        let corners = extra
+            .iter()
+            .map(|(c, s, missing)| CornerLoaded {
+                name: c.name.clone(),
+                rc: c.rc.clone().unwrap_or_else(|| c.name.clone()),
+                missing: u32::try_from(*missing).unwrap_or(u32::MAX),
+                libraries: s.libs.iter().map(|l| blake3_text(l.digest)).collect(),
+            })
+            .collect();
         let out = LibLoaded {
             corner: p.corner,
             cells: set.cell_count(),
             libraries: set.libs.iter().map(|l| blake3_text(l.digest)).collect(),
+            corners,
         };
         let mut t = ctx.db.begin();
         t.set_libs(set)?;
+        for (c, other, _) in extra {
+            t.add_corner(&c.name, c.rc.as_deref().unwrap_or(&c.name), other)?;
+        }
         let _ = t.commit("lib.load");
         Ok(out)
     }
@@ -402,7 +478,7 @@ mod tests {
     fn lib_load_contract() {
         let reg = standard();
         let m = reg.command("lib.load").unwrap().meta();
-        assert_eq!(m.inputs, ["sclib"]);
+        assert_eq!(m.inputs, ["sclib", "corners[].sclib"]);
         assert!(m.outputs.is_empty() && m.knobs.is_empty());
         assert_eq!(m.provides, [sc_api::fact::Fact::Library]);
         assert!(m.requires.is_empty() && m.invalidates.is_empty());

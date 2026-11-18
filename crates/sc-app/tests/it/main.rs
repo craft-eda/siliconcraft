@@ -22,6 +22,7 @@ mod io_gds_chunks;
 mod io_pin_check;
 mod io_rules;
 mod kit_floorplan;
+mod lib_corners;
 mod macro_place;
 mod nested_params;
 mod openroad_pad;
