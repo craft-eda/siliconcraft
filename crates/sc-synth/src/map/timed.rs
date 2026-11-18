@@ -35,7 +35,7 @@ use sc_core::id::LibCellId;
 
 use super::cost::{CostModel, Site};
 use super::cover::{Cover, CoverTiming, Relax};
-use super::delay::{FS_INF, Fs, MatchDelay, ModuleTimes, add, node_load, sink_pins, sinks_of, sub};
+use super::delay::{FS_INF, Fs, MatchDelay, ModuleTimes, add, node_load, sinks_of, sub};
 use super::engine::objective::Objective;
 use super::engine::state::{CoverView, DELAY_VISIT, Shape, State, Use};
 use super::engine::{CoverInput, CoverResult, EngineStats};
@@ -138,7 +138,6 @@ impl<'a> Timing<'a> {
         let mut wire_d = Vec::with_capacity(n);
         for s in sinks {
             let (l, w) = node_load(s, c_ref, d.wire);
-            let _ = sink_pins(s, c_ref);
             load.push([l, l]);
             wire_d.push(w);
         }
@@ -373,12 +372,42 @@ impl Side for First {
     }
 
     fn admits(&self, _: &Timing<'_>, _: usize, _: usize, mark: Fs, _: Option<usize>) -> bool {
-        mark != FS_INF
+        mark != NO_MARK
     }
 
     fn admits_swap(&self, _: &Timing<'_>, _: usize, _: usize, mark: Fs, _: usize) -> bool {
-        mark != FS_INF
+        mark != NO_MARK
     }
+}
+
+/// The mark of a phase with no implementation. It is below every time, so it is told apart from
+/// an infinite arrival (a source with no finite arrival), which fits an infinite required time.
+const NO_MARK: Fs = i64::MIN;
+
+/// A mark as a time: no implementation reads as the infinite arrival.
+fn shown(mark: Fs) -> Fs {
+    if mark == NO_MARK { FS_INF } else { mark }
+}
+
+/// Whether `mark` fits the required time `req` of its phase, and of the inverter `(delay,
+/// required time of the phase it feeds)` on it. An arrival of [`FS_INF`] fits only a required
+/// time of [`FS_INF`]; no implementation never fits.
+fn fits(mark: Fs, req: Fs, inv: Option<(Fs, Fs)>) -> bool {
+    if mark == NO_MARK {
+        return false;
+    }
+    let mut r = req;
+    if let Some((d, other)) = inv {
+        r = r.min(sub(other, d));
+    }
+    mark <= r
+}
+
+/// Like [`fits`] for the swap of the two phases: `mark` against the part `own` of the required
+/// time of the phase that becomes the inverter (less its delay `d`) and the required time `other`
+/// of the phase it feeds.
+fn fits_swap(mark: Fs, own: Fs, d: Fs, other: Fs) -> bool {
+    mark != NO_MARK && mark <= sub(own, d).min(other)
 }
 
 /// The passes under required times: the least area flow among the arrivals that fit.
@@ -394,25 +423,15 @@ impl Side for Under<'_> {
     }
 
     fn admits(&self, tm: &Timing<'_>, n: usize, p: usize, mark: Fs, inv: Option<usize>) -> bool {
-        if mark == FS_INF {
-            return false;
-        }
-        let mut r = self.0.req(n, p);
-        if let Some(q) = inv {
-            let d = tm.inv_delay(n, q).unwrap_or(0);
-            r = r.min(sub(self.0.req(n, q), d));
-        }
-        mark <= r
+        let inv = inv.map(|q| (tm.inv_delay(n, q).unwrap_or(0), self.0.req(n, q)));
+        fits(mark, self.0.req(n, p), inv)
     }
 
     fn admits_swap(&self, tm: &Timing<'_>, n: usize, q: usize, mark: Fs, p: usize) -> bool {
-        if mark == FS_INF {
-            return false;
-        }
         let Some(d) = tm.inv_delay(n, p) else {
             return false;
         };
-        mark <= sub(self.0.own(n, p), d).min(self.0.req(n, q))
+        fits_swap(mark, self.0.own(n, p), d, self.0.req(n, q))
     }
 }
 
@@ -580,7 +599,7 @@ impl<C: CostModel + ?Sized, S: Side> Objective for Delay<'_, '_, C, S> {
     type Mark = Fs;
 
     fn mark_none(&self) -> Fs {
-        FS_INF
+        NO_MARK
     }
 
     fn mark_source(&self, at: Site<'_>) -> Fs {
@@ -590,19 +609,20 @@ impl<C: CostModel + ?Sized, S: Side> Objective for Delay<'_, '_, C, S> {
     fn mark_cell(&self, cell: LibCellId, at: Site<'_>, leaves: &[Fs]) -> Fs {
         let tm = self.timing();
         tm.cell_at(cell, tm.idx(at.node), usize::from(at.phase), leaves)
-            .unwrap_or(FS_INF)
+            .unwrap_or(NO_MARK)
     }
 
     fn mark_group(&self, cell: LibCellId, out: usize, at: Site<'_>, leaves: &[Fs]) -> Fs {
         let tm = self.timing();
         tm.group_at(cell, out, tm.idx(at.node), usize::from(at.phase), leaves)
-            .unwrap_or(FS_INF)
+            .unwrap_or(NO_MARK)
     }
 
     fn mark_inverted(&self, other: Fs, at: Site<'_>) -> Fs {
         let tm = self.timing();
         tm.inv_delay(tm.idx(at.node), usize::from(at.phase))
-            .map_or(FS_INF, |d| add(other, d))
+            .filter(|_| other != NO_MARK)
+            .map_or(NO_MARK, |d| add(other, d))
     }
 
     fn admits(&self, at: Site<'_>, mark: Fs, inv: Option<Site<'_>>) -> bool {
@@ -816,7 +836,7 @@ pub(in crate::map) fn delay_cover<C: CostModel + ?Sized>(
     st.select(&mut led, demands);
     let mut marks = st.blank_marks();
     st.forward_marks(&mut led, &mut marks);
-    let (required, relaxed, latest_miss) = relax(|x| st.mark_at(&marks, *x), demands, d);
+    let (required, relaxed, latest_miss) = relax(|x| shown(st.mark_at(&marks, *x)), demands, d);
     let mut worst = vec![worst_of(&st, &marks, demands)];
     let req = Required::new(shape.ids.len());
     let (r, own) = required_times(&st.view(&led), tm, &required);
@@ -834,7 +854,7 @@ pub(in crate::map) fn delay_cover<C: CostModel + ?Sized>(
     check(
         ir,
         m,
-        |x| st.mark_at(&marks, *x),
+        |x| shown(st.mark_at(&marks, *x)),
         &required,
         "the area-flow pass",
     )?;
@@ -848,7 +868,7 @@ pub(in crate::map) fn delay_cover<C: CostModel + ?Sized>(
         check(
             ir,
             m,
-            |x| st.mark_at(&marks, *x),
+            |x| shown(st.mark_at(&marks, *x)),
             &required,
             &format!("exact pass {}", i + 1),
         )?;
@@ -857,7 +877,7 @@ pub(in crate::map) fn delay_cover<C: CostModel + ?Sized>(
     let (gates, wires, flop_qn) = st.emit(&led);
     let arrival = demands
         .iter()
-        .map(|x| (*x, st.mark_at(&marks, *x)))
+        .map(|x| (*x, shown(st.mark_at(&marks, *x))))
         .collect();
     let cell_area = st.cell_area(&led, lib);
     let objective = st.objective(&led);
@@ -891,7 +911,39 @@ pub(in crate::map) fn delay_cover<C: CostModel + ?Sized>(
 fn worst_of<O: Objective<Mark = Fs>>(st: &State<'_, O>, marks: &[[Fs; 2]], demands: &[Lit]) -> Fs {
     demands
         .iter()
-        .map(|x| st.mark_at(marks, *x))
+        .map(|x| shown(st.mark_at(marks, *x)))
         .max()
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_infinite_arrival_fits_an_infinite_required_time_only() {
+        assert!(fits(FS_INF, FS_INF, None));
+        assert!(!fits(FS_INF, 5, None));
+        assert!(fits(7, FS_INF, None));
+        assert!(!fits(NO_MARK, FS_INF, None));
+    }
+
+    #[test]
+    fn an_infinite_arrival_fits_through_an_inverter_with_no_required_time() {
+        assert!(fits(FS_INF, FS_INF, Some((3, FS_INF))));
+        assert!(!fits(FS_INF, FS_INF, Some((3, 10))));
+    }
+
+    #[test]
+    fn a_swap_admits_an_infinite_arrival_with_no_required_time() {
+        assert!(fits_swap(FS_INF, FS_INF, 3, FS_INF));
+        assert!(!fits_swap(FS_INF, FS_INF, 3, 10));
+        assert!(!fits_swap(NO_MARK, FS_INF, 3, FS_INF));
+    }
+
+    #[test]
+    fn no_implementation_shows_as_infinite() {
+        assert_eq!(shown(NO_MARK), FS_INF);
+        assert_eq!(shown(42), 42);
+    }
 }
