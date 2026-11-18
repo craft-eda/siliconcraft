@@ -933,13 +933,7 @@ impl<'a, O: Objective> State<'a, O> {
             ids: self.ids.clone(),
             logic: self.logic.clone(),
             logic_reads,
-            cells: self
-                .cd
-                .cells()
-                .iter()
-                .copied()
-                .zip(inputs)
-                .collect(),
+            cells: self.cd.cells().iter().copied().zip(inputs).collect(),
             inv_cell: self.inv_cell,
             groups: self
                 .groups
@@ -1209,7 +1203,6 @@ impl<O: Objective> State<'_, O> {
         }
     }
 
-
     /// For node `n`: the phase that is on its group (kept until the later root decides), and the
     /// group when `n` is the later root and decides it.
     fn group_role(&self, l: &mut impl Ledger, n: usize) -> (Option<usize>, Option<usize>) {
@@ -1246,7 +1239,7 @@ impl<O: Objective> State<'_, O> {
                     continue;
                 }
                 let cur = led.imp[n][p];
-                let inv = self.inverter_user(led, n, p);
+                let inv = Self::inverter_user(led, n, p);
                 let mut best = (self.release(led, n, p, cur), cur);
                 for opt in self.options(led, n, p) {
                     if opt == cur {
@@ -1293,6 +1286,10 @@ impl<O: Objective> State<'_, O> {
 
     /// The mark of phase `p` of node `n` implemented by `imp`, from the marks `m` of what it
     /// reads; the mark of no implementation when it reads a phase without one.
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "n is a node, p a phase, m the marks, x a leaf node and q its phase"
+    )]
     fn mark_of(&self, m: &[[O::Mark; 2]], n: usize, p: usize, imp: Imp) -> O::Mark {
         let none = self.obj.mark_none();
         match imp {
@@ -1316,8 +1313,12 @@ impl<O: Objective> State<'_, O> {
                     marks[slot] = m[x][q];
                 }
                 let at = self.site(n, p as u8, &info.ins[..len]);
-                self.obj
-                    .mark_group(info.cell, usize::from(info.roots[ri].pos), at, &marks[..len])
+                self.obj.mark_group(
+                    info.cell,
+                    usize::from(info.roots[ri].pos),
+                    at,
+                    &marks[..len],
+                )
             }
             Imp::Source => {
                 if p == 0 {
@@ -1400,7 +1401,7 @@ impl<O: Objective> State<'_, O> {
 
     /// The site of the inverter on phase `p` of node `n` when phase `1 - p` is a used inverter
     /// on it, as an exact pass holds `p` to the required time of what that inverter feeds.
-    fn inverter_user(&self, l: &mut impl Ledger, n: usize, p: usize) -> Option<usize> {
+    fn inverter_user(l: &mut impl Ledger, n: usize, p: usize) -> Option<usize> {
         (l.imp(n, 1 - p) == Imp::Inv && !l.le(n, 1 - p, 0)).then_some(1 - p)
     }
 
@@ -1408,7 +1409,9 @@ impl<O: Objective> State<'_, O> {
     /// included.
     fn admits_at(&self, n: usize, p: usize, mark: O::Mark, inv: Option<usize>) -> bool {
         let leaf = inv.map(|q| [Lit::new(self.node(n), q == 0)]);
-        let inv_at = inv.zip(leaf.as_ref()).map(|(q, l)| self.site(n, q as u8, l));
+        let inv_at = inv
+            .zip(leaf.as_ref())
+            .map(|(q, l)| self.site(n, q as u8, l));
         self.obj.admits(self.site(n, p as u8, &[]), mark, inv_at)
     }
 
@@ -1580,7 +1583,7 @@ impl<O: Objective> State<'_, O> {
                     continue;
                 }
                 let a = t[n][p];
-                let inv = self.inverter_user(l, n, p);
+                let inv = Self::inverter_user(l, n, p);
                 if !self.admits_at(n, p, a, inv) || (i == early && a > old) {
                     ok = false;
                 }
@@ -1868,7 +1871,10 @@ impl<O: Objective> State<'_, O> {
         Lit::new(self.node(n), p == 1)
     }
 
-    pub(in crate::map) fn emit(&self, led: &Global) -> (Vec<Gate>, Vec<(Lit, Lit)>, Vec<FlopComplement>) {
+    pub(in crate::map) fn emit(
+        &self,
+        led: &Global,
+    ) -> (Vec<Gate>, Vec<(Lit, Lit)>, Vec<FlopComplement>) {
         let mut gates = Vec::new();
         let mut flop_qn = Vec::new();
         let mut wires = Vec::new();
@@ -1987,7 +1993,14 @@ impl<O: Objective> State<'_, O> {
 
     /// The error for the demanded literal `d`, which no cover implements: the failing node that
     /// the demand reaches, lowest node ID first.
-    pub(in crate::map) fn explain(&self, ir: &BitIr, m: BModuleId, cuts: &Cuts, lib: &MatchLib, d: Lit) -> Diagnostic {
+    pub(in crate::map) fn explain(
+        &self,
+        ir: &BitIr,
+        m: BModuleId,
+        cuts: &Cuts,
+        lib: &MatchLib,
+        d: Lit,
+    ) -> Diagnostic {
         let failed = |x: usize| !self.ok[x][0] && !self.ok[x][1];
         let mut seen = vec![false; self.ids.len()];
         let mut stack = vec![self.loc(d.node().raw())];

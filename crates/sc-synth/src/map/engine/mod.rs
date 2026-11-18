@@ -31,10 +31,10 @@ use sc_bit::{BModuleId, BitIr, Lit};
 
 use super::cost::{CostKind, CostModel, MinArea};
 use super::cover::Cover;
-use super::timed::{DelayInputs, delay_cover};
 use super::cuts::Cuts;
 use super::multi::Group;
 use super::objective::area_cover;
+use super::timed::{DelayInputs, delay_cover};
 use crate::matchlib::{FlopTwin, MatchLib};
 
 /// What every engine reads, made once per module.

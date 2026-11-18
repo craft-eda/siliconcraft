@@ -19,11 +19,11 @@ use sc_db::{Design, LibSet, MasterRef, Txn};
 
 use super::MapOpts;
 use super::cover::{CoverTiming, Gate, Relax};
-use super::timed::DelayInputs;
 use super::cuts::{CutRank, CutTimes, enumerate_timed_slots_with};
 use super::delay::{FS_INF, Fs, MatchDelay, ModuleTimes};
 use super::engine::CoverInput;
 use super::netlist::{check_outputs, gate_pins};
+use super::timed::DelayInputs;
 use crate::codes::{SYN0416, SYN0431, SYN0461, SYN0465, SYN0534};
 use crate::knobs::CRITICAL_RANGE_DEFAULT;
 use crate::matchlib::{MatchLib, RegionBuffer};
@@ -46,7 +46,12 @@ impl Critical {
     /// `map.critical_slack`, `epsilon_ps` the epsilon of `wns_range` in ps (from
     /// [`critical_epsilon`]) and `percent` `map.critical_percent`; `None` for an unknown mode.
     #[must_use]
-    pub fn from_knobs(mode: &str, slack_ps: f64, epsilon_ps: f64, percent: f64) -> Option<Critical> {
+    pub fn from_knobs(
+        mode: &str,
+        slack_ps: f64,
+        epsilon_ps: f64,
+        percent: f64,
+    ) -> Option<Critical> {
         match mode {
             "slack" => Some(Critical::Slack(super::delay::fs_of_ps(slack_ps))),
             "wns_range" => Some(Critical::WnsRange(epsilon_ps)),

@@ -46,9 +46,9 @@ use sc_core::id::LibCellId;
 use super::cost::CostKind;
 use super::cuts::Cuts;
 use super::delay::Fs;
-use super::timed::DelayInputs;
 use super::engine::CoverInput;
 use super::multi::Group;
+use super::timed::DelayInputs;
 use crate::matchlib::MatchLib;
 
 /// One cell of the cover.

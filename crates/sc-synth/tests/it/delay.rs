@@ -22,8 +22,8 @@ use sc_db::{LibSet, LoadedLib};
 use sc_synth::codes::{SYN0411, SYN0413};
 use sc_synth::timing::NoWire;
 use sc_synth::{
-    CellLine, Cover, CutRank, CutTimes, DontUse, FS_INF, Fs, MatchDelay, MatchLib, ModuleTimes,
-    Relax, DelayInputs, cover, cover_timed, enumerate_priced, enumerate_timed,
+    CellLine, Cover, CutRank, CutTimes, DelayInputs, DontUse, FS_INF, Fs, MatchDelay, MatchLib,
+    ModuleTimes, Relax, cover, cover_timed, enumerate_priced, enumerate_timed,
 };
 
 // ---- a library of cells with lines ------------------------------------------------------------

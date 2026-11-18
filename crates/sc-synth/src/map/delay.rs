@@ -483,6 +483,4 @@ mod tests {
         // Without the model the same node keeps its structural load.
         assert_eq!(node_load(sinks(4, 0), 3.0, &NoWire), (12.0, 0));
     }
-
-
 }

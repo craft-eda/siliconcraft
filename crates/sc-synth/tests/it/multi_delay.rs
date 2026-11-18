@@ -15,8 +15,8 @@ use sc_core::id::LibCellId;
 use sc_synth::map::multi::find;
 use sc_synth::timing::NoWire;
 use sc_synth::{
-    CellLine, Cover, CutRank, CutTimes, DontUse, Fs, MatchDelay, MatchLib,
-    ModuleTimes, Relax, DelayInputs, cover_timed_groups, enumerate_timed_slots,
+    CellLine, Cover, CutRank, CutTimes, DelayInputs, DontUse, Fs, MatchDelay, MatchLib,
+    ModuleTimes, Relax, cover_timed_groups, enumerate_timed_slots,
 };
 
 use super::map::libs;

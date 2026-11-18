@@ -621,15 +621,7 @@ command = "synth.map"
         let mut t = ctx.db.begin();
         let mapping = ctx.env.live.phase("map");
         let progress = |d, n| ctx.env.live.progress(d, n);
-        let result = map_design_live(
-            bit,
-            &lib,
-            libs,
-            &opts,
-            &mut t,
-            &progress,
-            &ctx.env.live,
-        );
+        let result = map_design_live(bit, &lib, libs, &opts, &mut t, &progress, &ctx.env.live);
         let mapped = match result {
             Ok(m) => m,
             Err(diags) => {

@@ -85,13 +85,15 @@ fn timer_error(ps: f64) -> sc_synth::TimerError {
 
 #[test]
 fn the_epsilon_is_the_measured_timer_error() {
-    let (eps, note) = sc_synth::critical_epsilon(-300.0, 0.1, false, Some(&timer_error(40.0)), "gain");
+    let (eps, note) =
+        sc_synth::critical_epsilon(-300.0, 0.1, false, Some(&timer_error(40.0)), "gain");
     assert_eq!((eps, note.is_none()), (40.0, true));
 }
 
 #[test]
 fn a_range_knob_off_its_default_overrides_the_measured_error_with_syn0461() {
-    let (eps, note) = sc_synth::critical_epsilon(-300.0, 0.5, true, Some(&timer_error(40.0)), "gain");
+    let (eps, note) =
+        sc_synth::critical_epsilon(-300.0, 0.5, true, Some(&timer_error(40.0)), "gain");
     assert_eq!(eps, 150.0);
     let note = note.unwrap();
     assert_eq!(note.code().as_str(), "SYN0461");
@@ -99,7 +101,8 @@ fn a_range_knob_off_its_default_overrides_the_measured_error_with_syn0461() {
         assert!(note.message.contains(part), "{part}: {}", note.message);
     }
     // A knob given at its default value is still the user's.
-    let (eps, note) = sc_synth::critical_epsilon(-300.0, 0.1, true, Some(&timer_error(40.0)), "gain");
+    let (eps, note) =
+        sc_synth::critical_epsilon(-300.0, 0.1, true, Some(&timer_error(40.0)), "gain");
     assert_eq!(eps, 30.0);
     assert_eq!(note.unwrap().code().as_str(), "SYN0461");
 }

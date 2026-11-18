@@ -20,8 +20,10 @@
 //! among others, and the rounds of the area cover need `Mark = ()`.
 
 #![allow(
-    dead_code,
-    reason = "the engine dispatches to it in the next change; until then the tests call it"
+    clippy::many_single_char_names,
+    clippy::expect_used,
+    clippy::cast_possible_truncation,
+    reason = "n is a node, p a phase, r a required and a an arrival time throughout; every node a lookup asks for is in the sorted ID list of the cover; a cell with several outputs has at most a few outputs"
 )]
 
 use std::sync::OnceLock;
@@ -242,7 +244,14 @@ impl<'a> Timing<'a> {
     /// The arrival of output `out` of the cell with several outputs `cell` at (`n`, `p`): the
     /// latest over the inputs its function depends on of the leaf arrival plus the arc, plus the
     /// fanout delay of the cell. `None` when the model has no arc or no input matters.
-    fn group_at(&self, cell: LibCellId, out: usize, n: usize, p: usize, leaves: &[Fs]) -> Option<Fs> {
+    fn group_at(
+        &self,
+        cell: LibCellId,
+        out: usize,
+        n: usize,
+        p: usize,
+        leaves: &[Fs],
+    ) -> Option<Fs> {
         let i = self
             .arcs
             .binary_search_by_key(&(cell, out as u8), |a| (a.cell, a.out))
@@ -423,7 +432,9 @@ pub(in crate::map) type UnderRequired<'a, 't, 'r, C> = Delay<'a, 't, C, Under<'r
 
 impl<C: CostModel + ?Sized, S: Side> Delay<'_, '_, C, S> {
     fn timing(&self) -> &Timing<'_> {
-        self.tm.get().expect("the timing is set before the first pass")
+        self.tm
+            .get()
+            .expect("the timing is set before the first pass")
     }
 
     /// The local index of the node of `at`.
@@ -436,13 +447,13 @@ impl<C: CostModel + ?Sized, S: Side> Delay<'_, '_, C, S> {
         let tm = self.timing();
         let n = tm.idx(at.node);
         if tm.logic[n] && self.side.late(n, usize::from(at.phase), v.at) {
-            self.none()
+            Self::nothing()
         } else {
             v
         }
     }
 
-    fn none(&self) -> Arrival {
+    fn nothing() -> Arrival {
         Arrival {
             at: FS_INF,
             flow: f64::INFINITY,
@@ -470,7 +481,7 @@ impl<C: CostModel + ?Sized, S: Side> Objective for Delay<'_, '_, C, S> {
     type Value = Arrival;
 
     fn none(&self) -> Arrival {
-        Delay::none(self)
+        Self::nothing()
     }
 
     fn is_some(&self, v: &Arrival) -> bool {
@@ -501,7 +512,7 @@ impl<C: CostModel + ?Sized, S: Side> Objective for Delay<'_, '_, C, S> {
         let n = tm.idx(at.node);
         let ats = Self::ats(leaves);
         let Some(a) = tm.cell_at(cell, n, usize::from(at.phase), &ats[..leaves.len()]) else {
-            return self.none();
+            return Self::nothing();
         };
         let flows = Self::flows(leaves);
         let flow = self.area.cell(cell, at, &flows[..leaves.len()]);
@@ -514,12 +525,12 @@ impl<C: CostModel + ?Sized, S: Side> Objective for Delay<'_, '_, C, S> {
 
     fn inverted(&self, v: Arrival, at: Site<'_>) -> Arrival {
         if !v.flow.is_finite() {
-            return self.none();
+            return Self::nothing();
         }
         let tm = self.timing();
         let n = tm.idx(at.node);
         let Some(d) = tm.inv_delay(n, usize::from(at.phase)) else {
-            return self.none();
+            return Self::nothing();
         };
         let r = Arrival {
             at: add(v.at, d),
@@ -540,9 +551,8 @@ impl<C: CostModel + ?Sized, S: Side> Objective for Delay<'_, '_, C, S> {
         let tm = self.timing();
         let n = tm.idx(at.node);
         let ats = Self::ats(leaves);
-        let Some(a) = tm.group_at(cell, out, n, usize::from(at.phase), &ats[..leaves.len()])
-        else {
-            return self.none();
+        let Some(a) = tm.group_at(cell, out, n, usize::from(at.phase), &ats[..leaves.len()]) else {
+            return Self::nothing();
         };
         let flows = Self::flows(leaves);
         let flow = self
@@ -751,6 +761,10 @@ fn check(
 /// # Errors
 /// As the area cover, `SYN0413` for a demand only the delay model cannot implement and `SYN0411`
 /// when a demand misses its required time after a pass.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the passes in order: D, relax, required times, area flow, exact passes, result"
+)]
 pub(in crate::map) fn delay_cover<C: CostModel + ?Sized>(
     input: &CoverInput<'_>,
     d: &DelayInputs<'_>,
@@ -771,7 +785,7 @@ pub(in crate::map) fn delay_cover<C: CostModel + ?Sized>(
     let area = AreaObjective::new(cost, flop_qn);
     // The timing is made from the state of the cover, which the objective is given first.
     let cell = OnceLock::new();
-    let first = Delay {
+    let first: DelayFirst<'_, '_, C> = Delay {
         area: &area,
         tm: &cell,
         side: First,
@@ -807,7 +821,7 @@ pub(in crate::map) fn delay_cover<C: CostModel + ?Sized>(
     let req = Required::new(shape.ids.len());
     let (r, own) = required_times(&st.view(&led), tm, &required);
     req.store(&r, &own);
-    let under = Delay {
+    let under: UnderRequired<'_, '_, '_, C> = Delay {
         area: &area,
         tm: &cell,
         side: Under(&req),
@@ -841,7 +855,10 @@ pub(in crate::map) fn delay_cover<C: CostModel + ?Sized>(
         worst.push(worst_of(&st, &marks, demands));
     }
     let (gates, wires, flop_qn) = st.emit(&led);
-    let arrival = demands.iter().map(|x| (*x, st.mark_at(&marks, *x))).collect();
+    let arrival = demands
+        .iter()
+        .map(|x| (*x, st.mark_at(&marks, *x)))
+        .collect();
     let cell_area = st.cell_area(&led, lib);
     let objective = st.objective(&led);
     let cover = Cover {

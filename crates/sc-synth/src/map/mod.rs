@@ -45,21 +45,19 @@ pub use engine::{
     AreaFlowEngine, CoverEngine, CoverInput, CoverResult, EngineStats, Mapper, RoundStats,
 };
 pub use gates::take_clock_gates;
-pub use timed::DelayInputs;
 pub use import::{NetlistChecked, check_netlist, check_netlist_units, check_netlist_with, import};
 pub use netlist::{
-    NetlistStats, cover_copy_loads, demand_caps, reg_name, scalar_ports,
-    uninstantiated, write,
+    NetlistStats, cover_copy_loads, demand_caps, reg_name, scalar_ports, uninstantiated, write,
 };
 pub use scope::{
     Critical, Region, RegionCover, RegionRun, Spliced, TimerError, cover_region, critical_epsilon,
-    is_buffer, next_names,
-    no_buffer, splice,
+    is_buffer, next_names, no_buffer, splice,
 };
 pub use seq::{
     BuildCounts, DFF_NODES, DemandSink, GATE_NODES, PinBind, Priced, SeqBinding, SeqMap,
     SeqPending, carriers, map_seq, map_seq_build, map_seq_cuts, map_seq_priced, map_seq_within,
 };
+pub use timed::DelayInputs;
 
 use crate::matchlib::{FlopTwin, MatchLib};
 
