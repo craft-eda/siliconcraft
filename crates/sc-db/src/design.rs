@@ -13,6 +13,7 @@ use crate::corners::Corner;
 use crate::csr::Csr;
 use crate::ext::{Extension, ExtensionDef};
 use crate::libset::LibSet;
+use crate::scenarios::ScenarioDef;
 use crate::tables::{
     BlockageTable, BusTable, DpRegionTable, GroupTable, InstTable, IoPinTable, ModuleTable, NO_PIN,
     NetTable, PinTable, PortTable, RegionRectTable, RegionTable, RowTable, SegTable, TrackTable,
@@ -98,6 +99,9 @@ pub struct Design {
     pub corners: Vec<Corner>,
     /// The timing constraints, as typed commands. See [`Constraints`].
     pub constraints: Arc<Constraints>,
+    /// The scenarios (a corner, a mode and the checks they cover) in declaration order. Empty
+    /// means one implicit scenario: see [`crate::scenarios::effective`].
+    pub scenarios: Vec<ScenarioDef>,
     /// The values of extension sections, keyed by [`ExtensionDef::name`]. See
     /// [`Extension`].
     pub extensions: BTreeMap<&'static str, Arc<dyn Extension>>,
@@ -407,6 +411,7 @@ impl Design {
             && a.libs == b.libs
             && a.corners == b.corners
             && a.constraints == b.constraints
+            && a.scenarios == b.scenarios
     }
 
     fn extensions_eq(&self, other: &Design) -> bool {

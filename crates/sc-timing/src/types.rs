@@ -21,9 +21,16 @@ pub struct TagId(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ClockId(pub u32);
 
-/// A scenario: a corner and a mode. M1a has only `Scenario(0)`.
+/// A scenario: a corner and a mode, by its index in the declared scenarios (`Scenario(0)` is
+/// the implicit one of a design that declares none).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Scenario(pub u16);
+
+impl Scenario {
+    /// Not one scenario but the worst over the scenarios whose checks include the side that
+    /// is asked: the late side (`El::Late`) is setup, the early side (`El::Early`) is hold.
+    pub const WORST: Scenario = Scenario(u16::MAX);
+}
 
 /// Early (min, hold side) or late (max, setup side) analysis.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

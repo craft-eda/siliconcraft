@@ -126,8 +126,27 @@ pub const DB0213: Code = Code::error("DB0213");
 /// Code `DB0214`: a constraint file was read without a mode after modes exist.
 pub const DB0214: Code = Code::note("DB0214");
 
+/// Code `DB0215`: a scenario names a corner the design lacks.
+pub const DB0215: Code = Code::error("DB0215");
+/// Code `DB0216`: a scenario names a mode the constraints lack.
+pub const DB0216: Code = Code::error("DB0216");
+/// Code `DB0217`: scenario name repeated.
+pub const DB0217: Code = Code::error("DB0217");
+/// Code `DB0218`: a scenario has an empty name.
+pub const DB0218: Code = Code::error("DB0218");
+/// Code `DB0219`: a scenario covers no check.
+pub const DB0219: Code = Code::error("DB0219");
+
 /// Code `DB0301`: invalid extension definition.
 pub const DB0301: Code = Code::error("DB0301");
+
+fn modes_list(known: &[String]) -> String {
+    if known.is_empty() {
+        "none".to_owned()
+    } else {
+        known.join(", ")
+    }
+}
 
 /// Why a database call failed. A failing call has no effect.
 #[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
@@ -222,6 +241,33 @@ pub enum DbError {
         /// The message of the first difference.
         message: String,
     },
+    /// A scenario names a corner that the design does not have.
+    #[error("scenario {scenario} names the corner {corner}, which the design does not have")]
+    UnknownScenarioCorner {
+        /// The scenario.
+        scenario: String,
+        /// The corner it names.
+        corner: String,
+    },
+    /// A scenario names a mode that the constraints do not have.
+    #[error("scenario {scenario} names the mode {mode}, which the constraints do not have (modes: {})", modes_list(.known))]
+    UnknownScenarioMode {
+        /// The scenario.
+        scenario: String,
+        /// The mode it names.
+        mode: String,
+        /// The modes the constraints have.
+        known: Vec<String>,
+    },
+    /// Two scenarios have the same name.
+    #[error("scenario {0} is declared twice")]
+    DuplicateScenario(String),
+    /// A scenario has an empty name.
+    #[error("a scenario has an empty name")]
+    EmptyScenarioName,
+    /// A scenario covers neither setup nor hold.
+    #[error("scenario {0} covers no check: give setup, hold or both")]
+    ScenarioWithoutChecks(String),
     /// The design has no top module.
     #[error("the design has no top module")]
     NoTop,
@@ -427,6 +473,11 @@ impl From<DbError> for Diagnostic {
             DbError::LibsLoaded => DB0205,
             DbError::DuplicateCorner(_) => DB0207,
             DbError::NoFirstCorner(_) => DB0212,
+            DbError::UnknownScenarioCorner { .. } => DB0215,
+            DbError::UnknownScenarioMode { .. } => DB0216,
+            DbError::DuplicateScenario(_) => DB0217,
+            DbError::EmptyScenarioName => DB0218,
+            DbError::ScenarioWithoutChecks(_) => DB0219,
             DbError::CornerDiff { ref code, .. } => code.clone(),
             DbError::NoTop => DB0013,
             DbError::MibEdit { .. } => DB0021,
@@ -821,6 +872,31 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A constraint file was read without a mode while the design already has files in other modes. The file goes to the mode `default`. Give the mode to put it elsewhere. The message names the file. Severity: note.",
     },
     CodeInfo {
+        code: DB0215,
+        summary: "scenario names an unknown corner",
+        explanation: "A scenario names a corner that the design does not have. The corners are the first one of `lib.load` and each entry of its `corners`. The message names the scenario and the corner. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0216,
+        summary: "scenario names an unknown mode",
+        explanation: "A scenario names a mode that no constraint file of the design is in. Without constraint files the only mode is `default`. The message names the scenario, the mode and the modes the design has. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0217,
+        summary: "scenario name repeated",
+        explanation: "Two scenarios of one declaration have the same name. Scenario names are unique, because a report names its scenario. The message names the scenario. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0218,
+        summary: "scenario with an empty name",
+        explanation: "A scenario was declared with an empty name. Name every scenario. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0219,
+        summary: "scenario covers no check",
+        explanation: "A scenario was declared with neither the setup nor the hold check. Give it at least one. The message names the scenario. Severity: error.",
+    },
+    CodeInfo {
         code: DB0301,
         summary: "invalid extension definition",
         explanation: "A crate registered an extension definition that breaks a rule of the section registry. The message names the rule: a name that is not lower-case segments joined by '.' (each segment is a lower-case letter followed by lower-case letters, digits and '_'; section names follow the same rule), a name that is already registered or is a core table prefix, a section that does not start with the extension name, sections that are unsorted or repeated, a section that a core table or another extension already owns, a string pool whose `.offsets` and `.bytes` sections do not come in pairs with the same prefix, or no sections at all. The registry is unchanged. This is a bug in the crate that defines the extension. Severity: error.",
@@ -974,6 +1050,18 @@ mod tests {
                 one: "o".into(),
             },
             DbError::NoSuchModule("m".into()),
+            DbError::UnknownScenarioCorner {
+                scenario: "s".into(),
+                corner: "c".into(),
+            },
+            DbError::UnknownScenarioMode {
+                scenario: "s".into(),
+                mode: "m".into(),
+                known: vec![],
+            },
+            DbError::DuplicateScenario("s".into()),
+            DbError::EmptyScenarioName,
+            DbError::ScenarioWithoutChecks("s".into()),
             DbError::BadConstraint(ConstraintRule::TooMany),
             DbError::BadConstraint(ConstraintRule::EmptyMode { file: "f".into() }),
             DbError::BadConstraint(ConstraintRule::ThroughEdges {

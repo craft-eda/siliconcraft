@@ -18,6 +18,7 @@ use crate::corners::{Corner, match_cells};
 use crate::design::Design;
 use crate::ext::{ExtReader, Extension, ExtensionDef, SectionRegistry};
 use crate::libset::{LibSet, LoadedLib, finish_lib, open_lib};
+use crate::scenarios::ScenarioDef;
 use crate::tables::{
     BlockageKind, BlockageTable, BusKind, BusTable, DpRegionTable, GroupTable, InstOrigin,
     InstTable, IoPinTable, MasterRef, ModuleTable, NO_LAYER, NetTable, PinTable, PlaceStatus,
@@ -84,9 +85,34 @@ pub const MODE_SECTIONS: &[SectionDoc] = &[sd(
     "The mode of each constraint file, in the order of the files of constraints.bytes: the postcard encoding of a list of strings, one per file. Written only when some file is in a mode other than default. The reader checks that the list has one name per file, that no name is empty, that some name is not default, and that encoding the decoded list gives the same bytes (canonical form).",
 )];
 
+/// The optional sections of the scenarios, sorted by name. They are written only when the
+/// design declares scenarios, all four together (one row per scenario, in declaration order).
+pub const SCENARIO_SECTIONS: &[SectionDoc] = &[
+    sd(
+        "scenario.checks",
+        ElemKind::U8,
+        "The checks of each scenario: bit 0 setup, bit 1 hold. 1, 2 or 3; 0 is not allowed.",
+    ),
+    sd(
+        "scenario.corner",
+        ElemKind::U32,
+        "The corner of each scenario as a name ID. The corner must be a corner of the design.",
+    ),
+    sd(
+        "scenario.mode",
+        ElemKind::U32,
+        "The mode of each scenario as a name ID. The mode must be a mode of the constraints, or default when the design has no constraint file.",
+    ),
+    sd(
+        "scenario.name",
+        ElemKind::U32,
+        "The name of each scenario as a name ID. Names are unique and not empty.",
+    ),
+];
+
 /// The groups of optional sections. A group is all there or none, and is written only when
 /// the design needs it.
-pub const OPTIONAL_GROUPS: &[&[SectionDoc]] = &[CORNER_SECTIONS, MODE_SECTIONS];
+pub const OPTIONAL_GROUPS: &[&[SectionDoc]] = &[CORNER_SECTIONS, MODE_SECTIONS, SCENARIO_SECTIONS];
 
 /// Every section, sorted by name.
 pub const SECTIONS: &[SectionDoc] = &[
@@ -1109,6 +1135,36 @@ fn mode_sections(d: &Design) -> Result<Vec<RawSection<'static>>, CheckpointError
         .collect())
 }
 
+/// The `scenario.*` sections: none for a design that declares no scenario. The names must be
+/// in the name store.
+fn scenario_sections(
+    d: &Design,
+    names: &Column<Arc<str>>,
+) -> Result<Vec<RawSection<'static>>, CheckpointError> {
+    if d.scenarios.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut wanted: Vec<&str> = Vec::new();
+    for s in &d.scenarios {
+        wanted.extend([s.name.as_str(), s.corner.as_str(), s.mode.as_str()]);
+    }
+    let mut ids = name_ids(names, &wanted)?.into_iter();
+    let (mut name, mut corner, mut mode, mut checks) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for s in &d.scenarios {
+        name.extend(ids.next());
+        corner.extend(ids.next());
+        mode.extend(ids.next());
+        checks.push(u8::from(s.setup) | (u8::from(s.hold) << 1));
+    }
+    Ok(vec![
+        owned("scenario.checks", ElemKind::U8, checks),
+        owned("scenario.corner", ElemKind::U32, le(&corner)),
+        owned("scenario.mode", ElemKind::U32, le(&mode)),
+        owned("scenario.name", ElemKind::U32, le(&name)),
+    ])
+}
+
 /// `libset.corner`, `libset.digest` and `libset.path`. The corner and the paths must be in
 /// the name store.
 fn libset_sections(
@@ -1151,6 +1207,7 @@ pub(crate) fn all_sections<'a>(
     let mut out = design_sections(d, names)?;
     out.extend(corner_sections(d, names)?);
     out.extend(mode_sections(d)?);
+    out.extend(scenario_sections(d, names)?);
     for (key, ext) in &d.extensions {
         let def = ext.def();
         if def.name != *key {
@@ -1654,6 +1711,55 @@ fn load_constraints(r: &Reader) -> Result<Arc<Constraints>, CheckpointError> {
             .map_err(|e| bad("constraints.modes", &e))?;
     }
     Ok(Arc::new(c))
+}
+
+/// Reads the scenarios from the `scenario.*` sections when the file has them. They are
+/// checked as `Txn::set_scenarios` checks them, against the corners and the constraints.
+fn load_scenarios(
+    r: &Reader,
+    names: &Column<Arc<str>>,
+    corners: &[Corner],
+    constraints: &Constraints,
+) -> Result<Vec<ScenarioDef>, CheckpointError> {
+    if !r
+        .manifest()
+        .sections
+        .iter()
+        .any(|s| s.name.starts_with("scenario."))
+    {
+        return Ok(Vec::new());
+    }
+    let nn = names.len();
+    let id = |section: &str| load(r, section, |v: u32| below(v, nn));
+    let (name, corner, mode) = (
+        id("scenario.name")?,
+        id("scenario.corner")?,
+        id("scenario.mode")?,
+    );
+    let checks = load(r, "scenario.checks", |v: u8| {
+        (1..=3).contains(&v).then_some(v)
+    })?;
+    if name.is_empty() {
+        return Err(bad("scenario.name", "has no rows"));
+    }
+    if corner.len() != name.len() || mode.len() != name.len() || checks.len() != name.len() {
+        return Err(bad(
+            "scenario.name",
+            "and the other scenario sections do not have the same number of rows",
+        ));
+    }
+    let defs: Vec<ScenarioDef> = (0..name.len())
+        .map(|i| ScenarioDef {
+            name: names.get(*name.get(i)).to_string(),
+            corner: names.get(*corner.get(i)).to_string(),
+            mode: names.get(*mode.get(i)).to_string(),
+            setup: *checks.get(i) & 1 != 0,
+            hold: *checks.get(i) & 2 != 0,
+        })
+        .collect();
+    crate::scenarios::check(&defs, corners, constraints)
+        .map_err(|e| bad("scenario.name", &e.to_string()))?;
+    Ok(defs)
 }
 
 /// Reopens the library files of rows `from..to` of `paths` and checks each digest against
@@ -2502,6 +2608,7 @@ pub(crate) fn to_design(r: &Reader, reg: &SectionRegistry) -> Result<Design, Che
     let libs = load_libs(r, &names)?;
     let corners = load_corners(r, &names, libs.as_ref())?;
     let constraints = load_constraints(r)?;
+    let scenarios = load_scenarios(r, &names, &corners, &constraints)?;
     let extensions = load_extensions(r, present, physical.dp_regions.len())?;
     let mut design = Design {
         generation: 0,
@@ -2529,6 +2636,7 @@ pub(crate) fn to_design(r: &Reader, reg: &SectionRegistry) -> Result<Design, Che
         libs,
         corners,
         constraints,
+        scenarios,
         extensions,
     };
     check_logic_refs(&design)?;

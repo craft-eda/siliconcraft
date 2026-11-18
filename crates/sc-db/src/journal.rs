@@ -414,6 +414,11 @@ pub enum Op {
         /// The library set now loaded.
         libs: Arc<LibSet>,
     },
+    /// `set_scenarios`.
+    SetScenarios {
+        /// The scenarios now declared.
+        scenarios: Arc<Vec<crate::scenarios::ScenarioDef>>,
+    },
     /// `add_corner`.
     AddCorner {
         /// The corner added, now the last one.
@@ -670,7 +675,8 @@ impl Group {
                 | Op::DeleteViaDef { .. }
                 | Op::AddGcellGrid { .. }
                 | Op::DeleteGcellGrid { .. } => d.floorplan = true,
-                Op::AddConstraints { .. } => d.constraints = true,
+                // The timer reads the scenarios with the constraints.
+                Op::AddConstraints { .. } | Op::SetScenarios { .. } => d.constraints = true,
                 Op::DeleteGroup { members, .. } => d.insts.extend(members),
                 Op::AddDpRegion { id, .. } => d.dp_regions.push(*id),
                 Op::DissolveDpRegion { dp_region, insts } => {
@@ -1177,6 +1183,12 @@ pub(crate) mod invalidation_tests {
                 d!(constraints: true),
             ),
             (Op::SetLibs { libs }, d!(library: true, all_placement: true)),
+            (
+                Op::SetScenarios {
+                    scenarios: Arc::new(Vec::new()),
+                },
+                d!(constraints: true),
+            ),
             (
                 Op::AddCorner {
                     corner: Arc::new(crate::corners::Corner {

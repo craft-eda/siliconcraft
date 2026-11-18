@@ -270,6 +270,7 @@ fn compacted(old: &Design) -> Result<(Design, Remap), DbError> {
         libs: old.libs.clone(),
         corners: old.corners.clone(),
         constraints: Arc::clone(&old.constraints),
+        scenarios: old.scenarios.clone(),
         // Extensions are copied as they are, like the datapath region table; a value that
         // names rows is renumbered with `Extension::remap` at the end.
         extensions: old.extensions.clone(),

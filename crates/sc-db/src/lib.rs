@@ -26,6 +26,7 @@ pub mod libset;
 pub mod overlay;
 pub mod pin_point;
 pub mod route_tables;
+pub mod scenarios;
 pub mod tables;
 mod tag;
 #[cfg(test)]
@@ -59,6 +60,7 @@ pub use route_tables::{
     ViaDefParams, ViaDefTable, ViaRef, ViaTable, seg_rect,
 };
 pub use sc_core::id::Epoch;
+pub use scenarios::ScenarioDef;
 pub use tables::{
     BlockageKind, BlockageTable, BusKind, BusTable, DpRegionTable, GroupTable, InstOrigin,
     InstTable, IoPinTable, MasterRef, ModuleTable, NetTable, PinTable, PlaceStatus, PortDir,

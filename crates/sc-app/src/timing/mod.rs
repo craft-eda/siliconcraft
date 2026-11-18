@@ -1,5 +1,5 @@
 //! The timing commands: `timing.report`, `timing.slack`, `timing.paths`, `timing.clock_latency`,
-//! `timing.clock_skew`, `timing.set_io_latency`, `timing.drc` and `timing.write_spef`.
+//! `timing.clock_skew`, `timing.set_io_latency`, `timing.scenarios`, `timing.drc` and `timing.write_spef`.
 //!
 //! The queries build a timer on the committed design, run one full update and read it.
 //! `timing.write_spef` builds the timer's wire model only and writes it. None changes the
@@ -20,6 +20,7 @@ mod drc;
 mod io_latency;
 mod query;
 mod report;
+mod scenarios;
 mod summary;
 
 pub(crate) use summary::{SummaryOut, summarise};
@@ -47,6 +48,7 @@ pub(crate) fn add_all(reg: &mut Registry) {
     query::add(reg);
     clocks::add(reg);
     io_latency::add(reg);
+    scenarios::add(reg);
     write_spef::add(reg);
 }
 

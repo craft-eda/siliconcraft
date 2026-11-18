@@ -2729,6 +2729,155 @@ mod tests {
         expect_physical_error(cases, |_| db.high_water());
     }
 
+    /// The names of `corners_db` and a second mode: constraint files `a.sdc` in `func` and
+    /// `b.sdc` in `scan`, and three scenarios.
+    fn scenarios_db(dir: &Path) -> Db {
+        use crate::scenarios::ScenarioDef;
+        let (mut db, _) = corners_db(dir);
+        for (file, mode) in [("a.sdc", "func"), ("b.sdc", "scan")] {
+            let mut t = db.begin();
+            t.add_constraints(file, mode, vec![clock_cmd()]).unwrap();
+            let _ = t.commit(file);
+        }
+        let def = |name: &str, corner: &str, mode: &str, setup, hold| ScenarioDef {
+            name: name.into(),
+            corner: corner.into(),
+            mode: mode.into(),
+            setup,
+            hold,
+        };
+        let mut t = db.begin();
+        t.set_scenarios(vec![
+            def("slow_func", "ss", "func", true, false),
+            def("fast_scan", "ff", "scan", false, true),
+            def("typ_func", "tt", "func", true, true),
+        ])
+        .unwrap();
+        let _ = t.commit("scenarios");
+        db
+    }
+
+    #[test]
+    fn no_scenarios_writes_no_scenario_sections() {
+        let tmp = dir();
+        let (db, _) = corners_db(tmp.path());
+        let written = write(&db, hash(), "t", FactSet::new(), &tmp.path().join("a.sccp")).unwrap();
+        assert!(
+            section_names(&written.file)
+                .iter()
+                .all(|n| !n.starts_with("scenario."))
+        );
+        let (loaded, _) = read_owned(&written.file, &SectionRegistry::core()).unwrap();
+        assert_eq!(loaded.snapshot().design.scenarios, Vec::new());
+    }
+
+    #[test]
+    fn checkpoint_keeps_scenarios() {
+        let tmp = dir();
+        let db = scenarios_db(tmp.path());
+        let written = write(&db, hash(), "t", FactSet::new(), &tmp.path().join("a.sccp")).unwrap();
+        let have: Vec<String> = section_names(&written.file)
+            .into_iter()
+            .filter(|n| n.starts_with("scenario."))
+            .collect();
+        assert_eq!(
+            have,
+            [
+                "scenario.checks",
+                "scenario.corner",
+                "scenario.mode",
+                "scenario.name"
+            ]
+        );
+        let (loaded, _) = read_owned(&written.file, &SectionRegistry::core()).unwrap();
+        let (want, got) = (db.snapshot().design, loaded.snapshot().design);
+        assert!(want.content_eq(&got));
+        let list: Vec<(&str, &str, &str, bool, bool)> = got
+            .scenarios
+            .iter()
+            .map(|s| (&*s.name, &*s.corner, &*s.mode, s.setup, s.hold))
+            .collect();
+        assert_eq!(
+            list,
+            [
+                ("slow_func", "ss", "func", true, false),
+                ("fast_scan", "ff", "scan", false, true),
+                ("typ_func", "tt", "func", true, true),
+            ]
+        );
+        let again = write(
+            &loaded,
+            hash(),
+            "t",
+            FactSet::new(),
+            &tmp.path().join("b.sccp"),
+        )
+        .unwrap();
+        assert_eq!(bytes(written.file.path()), bytes(again.file.path()));
+    }
+
+    #[test]
+    fn crafted_scenario_sections_rejected() {
+        use crate::checkpoint::sections::all_sections;
+        let tmp = dir();
+        let db = scenarios_db(tmp.path());
+        let snap = db.snapshot();
+        let base = || all_sections(&snap.design, db.names_column()).unwrap();
+        let id = |text: &str| {
+            let names = db.names_column();
+            (0..names.len()).find(|&i| &**names.get(i) == text).unwrap()
+        };
+        let without = |name: &str| {
+            let mut s = base();
+            s.retain(|x| x.name != name);
+            s
+        };
+        let repeat: Mutate = Box::new(|mut b: Vec<u8>| {
+            let first = b[0..4].to_vec();
+            b[4..8].copy_from_slice(&first);
+            b
+        });
+        let cases: Vec<(&str, &str, Vec<RawSection<'_>>)> = vec![
+            ("scenario.mode", "is missing", without("scenario.mode")),
+            (
+                "scenario.checks",
+                "has a value that is not allowed",
+                mutated(base(), "scenario.checks", bytes_at(0, vec![0])),
+            ),
+            (
+                "scenario.checks",
+                "has a value that is not allowed",
+                mutated(base(), "scenario.checks", bytes_at(1, vec![4])),
+            ),
+            (
+                "scenario.name",
+                "same number of rows",
+                truncated(base(), "scenario.mode", 2),
+            ),
+            (
+                "scenario.name",
+                "declared twice",
+                mutated(base(), "scenario.name", repeat),
+            ),
+            (
+                "scenario.name",
+                "the corner func, which the design does not have",
+                mutated(base(), "scenario.corner", word_at(0, id("func"))),
+            ),
+            (
+                "scenario.name",
+                "the mode ss, which the constraints do not have",
+                mutated(base(), "scenario.mode", word_at(0, id("ss"))),
+            ),
+            (
+                "scenario.mode",
+                "has a value that is not allowed",
+                mutated(base(), "scenario.mode", word_at(0, 99_999)),
+            ),
+        ];
+        expect_physical_error(cases, |_| db.high_water());
+    }
+
     #[test]
     fn dead_rows_keep_any_library_reference() {
         let tmp = dir();

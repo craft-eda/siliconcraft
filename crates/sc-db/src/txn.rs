@@ -22,6 +22,7 @@ use crate::ext::{Extension, ExtensionDef};
 use crate::journal::{Bulk, Op};
 use crate::libset::LibSet;
 use crate::route_tables::{RouteRule, Seg, Via, ViaDef, ViaDefParams, ViaRef};
+use crate::scenarios::ScenarioDef;
 use crate::tables::{
     BlockageKind, BusKind, InstOrigin, MasterRef, NO_BIT, NO_GROUP, NO_LAYER, PlaceStatus, PortDir,
     RegionKind, TrackDir, canonical_place, canonical_step, is_normalised,
@@ -1764,6 +1765,29 @@ impl<'a> Txn<'a> {
         self.design.corners.push(corner.clone());
         self.ops.push(Op::AddCorner {
             corner: Arc::new(corner),
+        });
+        Ok(())
+    }
+
+    /// Declares the scenarios, replacing the ones declared before; an empty list returns the
+    /// design to its one implicit scenario. Every name is interned, so a checkpoint can store
+    /// the scenarios.
+    ///
+    /// Undo restores the scenarios declared before.
+    ///
+    /// # Errors
+    /// The first problem of [`crate::scenarios::check`]: an empty or repeated name, a corner
+    /// or mode the design lacks, or no check. A failing call changes nothing.
+    pub fn set_scenarios(&mut self, scenarios: Vec<ScenarioDef>) -> Result<(), DbError> {
+        crate::scenarios::check(&scenarios, &self.design.corners, &self.design.constraints)?;
+        for s in &scenarios {
+            self.intern(&s.name);
+            self.intern(&s.corner);
+            self.intern(&s.mode);
+        }
+        self.design.scenarios.clone_from(&scenarios);
+        self.ops.push(Op::SetScenarios {
+            scenarios: Arc::new(scenarios),
         });
         Ok(())
     }

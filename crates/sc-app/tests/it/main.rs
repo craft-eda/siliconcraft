@@ -72,6 +72,7 @@ mod synth_remove_unread;
 mod synth_remove_unread_flow;
 mod synth_seq_sweep;
 mod timing_driven;
+mod timing_scenarios;
 mod trial_placement;
 mod verilog_def;
 
