@@ -122,7 +122,7 @@ One selector picks the critical gates for the scope and for the slack classes of
 | `wns_range` (default) | Gates whose slack is at most `WNS + epsilon`; none when the worst slack is zero or more |
 | `percent_cells` | The `map.critical_percent` percent of gates with the worst slack (rounded up), ties by instance ID |
 
-The epsilon of `wns_range` is the measured error of the timer of the step's model [@singh88]: a mapped gate whose slack is within that error of the worst may be the worst. When the knob `map.critical_range` is given, its value times the magnitude of the worst slack is the epsilon (note `SYN0461`); when no error is measured for the model, the registered `map.critical_range` of 0.1 is (note `SYN0465`). The slack of a gate is the provider's slack at its cover root; the WNS is the worst gate slack of the design. A gate without a finite slack is never picked by `slack` or `wns_range`.
+The epsilon of `wns_range` is `map.critical_range` times the magnitude of the worst slack. The method takes the measured error of the timer of the step's model [@singh88]: a mapped gate whose slack is within that error of the worst may be the worst. No error is measured yet, so the knob always sets the epsilon: the note is `SYN0461` when it is given and `SYN0465` when the registered 0.1 applies. The slack of a gate is the provider's slack at its cover root; the WNS is the worst gate slack of the design. A gate without a finite slack is never picked by `slack` or `wns_range`.
 
 ### Scope and splice
 
@@ -149,7 +149,7 @@ The timer reads the hierarchy flat. A port of a non-top module gets the arrival 
 
 ### Register builds
 
-Register mapping chooses a build by area and timing. With a delay objective it uses the arrival of each build's data cone from the same model and the provider's required time at the register's data pin (the period minus setup when no entry exists); the rule "smallest area within one level of the fastest" stays, with one level = `D_norm`. With `objective = area` the build choice uses "cut depth times one level", so area mode is unchanged bit for bit.
+Register mapping chooses a build by area and timing. With a delay objective it uses the arrival of each build's data cone from the same model and the provider's required time at the register's data pin (the period minus setup when no entry exists); the rule "smallest area within one level of the fastest" stays, with one level = `D_norm`. Under the area objective the build choice uses "cut depth times one level", so an area map is unchanged bit for bit.
 
 ### K covers per node
 
@@ -173,7 +173,7 @@ One task per module, results in module order. Pass D, the backward pass and reco
 | `map.scope` | `all` | |
 | `map.critical` | `wns_range` | [@singh88]; measured |
 | `map.critical_slack` | 0 ps | owner decision; X5 measures |
-| `map.critical_range` | 0.1 | proposed; used without a measured timer error or when given |
+| `map.critical_range` | 0.1 | proposed; the epsilon factor, as no timer error is measured |
 | `map.critical_percent` | 10 | proposed; X5 measures |
 | `map.scope_halo` | 1 | [@singh88]; measured |
 | `map.region_cost` | 20000 | proposed; first runs in "Scope and splice" |

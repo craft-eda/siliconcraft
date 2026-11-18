@@ -83,7 +83,7 @@ Targets, not gates, until a budget gate measures them. Reference sizes: 5 millio
 | Trial placement overlay | 8 bytes per instance plus the timer's wire data |
 | Timer for the provider | the timer's own per-pin budget |
 
-`synth.map` with `objective = delay` at most 2 times `objective = area` on the same module; the provider one full timer update; `opt.buffer` linear in sinks; `opt.size` under 50 rounds on the pinned designs.
+a scoped `synth.map` (`map.scope = critical`) at most 2 times `synth.map` with `map.scope = all` on the same module; the provider one full timer update; `opt.buffer` linear in sinks; `opt.size` under 50 rounds on the pinned designs.
 
 ## Evidence
 

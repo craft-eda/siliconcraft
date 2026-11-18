@@ -194,8 +194,8 @@ sc_api::knobs! {
         /// The slack in ps below which `map.critical = slack` takes a gate.
         critical_slack: f64 = 0.0, any, proposed, experimental, semantic;
         /// The window of `map.critical = wns_range`, as a multiple of the magnitude of the
-        /// worst slack. It applies when no measured timer error is known for the model of the
-        /// step, or when this knob is given (the user's value wins over the measurement).
+        /// worst slack: the epsilon of the selector. No timer error is measured, so this knob
+        /// sets it. A given value is noted `SYN0461`, the registered value `SYN0465`.
         critical_range: f64 = CRITICAL_RANGE_DEFAULT, range(0.0, 100.0), proposed, experimental, semantic;
         /// The share in percent of the gates that `map.critical = percent_cells` takes.
         critical_percent: f64 = 10.0, range(0.0, 100.0), proposed, experimental, semantic;
