@@ -276,14 +276,16 @@ fn respell_moves_text_between_forms_without_checking_pieces() {
 }
 
 #[test]
-fn join_flat_puts_a_scope_before_a_relative_name() {
-    use sc_core::hier_name::join_flat;
-    assert_eq!(join_flat("u1/u2", "r*"), "u1/u2/r*");
-    assert_eq!(join_flat("", "r"), "r");
+fn pattern_below_puts_a_path_before_a_relative_pattern() {
+    assert_eq!(flat("u1/u2").pattern_below("r*"), "u1/u2/r*");
+    assert_eq!(HierPath::root().pattern_below("r"), "r");
+    assert_eq!(flat("a").pattern_below("/b"), "a//b");
 }
 
 #[test]
-fn form_separator_chars() {
-    assert_eq!(Form::Flat.sep(), '/');
-    assert_eq!(Form::Sdc('.').sep(), '.');
+fn separator_helpers_see_the_flat_separator_only() {
+    use sc_core::hier_name::{has_sep, is_sep, starts_with_sep};
+    assert!(is_sep('/') && !is_sep('.'));
+    assert!(has_sep("a/b") && !has_sep("a.b"));
+    assert!(starts_with_sep("/a") && !starts_with_sep("a/"));
 }

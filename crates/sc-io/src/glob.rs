@@ -142,7 +142,7 @@ impl Pattern {
                     star = Some((p, i));
                     p += 1;
                 }
-                Some(Pat::One) if !(self.path && name[i] == '/') => {
+                Some(Pat::One) if !(self.path && sc_core::hier_name::is_sep(name[i])) => {
                     p += 1;
                     i += 1;
                 }
@@ -151,7 +151,9 @@ impl Pattern {
                     i += 1;
                 }
                 _ => match star {
-                    Some((_, si)) if self.path && name[si] == '/' => return Some(false),
+                    Some((_, si)) if self.path && sc_core::hier_name::is_sep(name[si]) => {
+                        return Some(false);
+                    }
                     Some((sp, si)) => {
                         p = sp + 1;
                         i = si + 1;

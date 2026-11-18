@@ -159,7 +159,8 @@ impl Pos {
 
 /// Escapes a name. A name that has a character other than a printable ASCII character, or
 /// `;`, cannot be written. `/` is never escaped: a database name with `/` is a hierarchy path
-/// (design page "Names and buses"; the flat separator is defined by `sc_core::hier_name`). A word that is a keyword at the position gets a backslash.
+/// (design page "Names and buses"; the flat separator is defined by `sc_core::hier_name`). A
+/// word that is a keyword at the position gets a backslash.
 fn escape(name: &str, what: &str, pos: Pos) -> R<String> {
     if name.is_empty() || name.chars().any(|c| !c.is_ascii_graphic() || c == ';') {
         return fail(

@@ -83,7 +83,8 @@ fn is_simple(name: &str) -> bool {
 
 /// The name as a Verilog identifier: plain, or escaped with a trailing space. The whole flat
 /// name of an instance is one escaped identifier (`\r/b `): the separator of the flat form is
-/// defined by `sc_core::hier_name` and is not written or split here.
+/// defined by `sc_core::hier_name` and is not written or split here (design page "Names and
+/// buses", `design/platform/names-and-buses.mdx`).
 fn ident(name: &str) -> Res<String> {
     if name.is_empty() || name.bytes().any(ends_escaped) {
         return Err(Diagnostic::new(

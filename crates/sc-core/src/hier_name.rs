@@ -93,9 +93,7 @@ pub enum Form {
 }
 
 impl Form {
-    /// The separator character of the form.
-    #[must_use]
-    pub const fn sep(self) -> char {
+    fn sep(self) -> char {
         match self {
             Self::Flat => SEP,
             Self::Sdc(c) => c,
@@ -166,6 +164,21 @@ impl HierPath {
     #[must_use]
     pub fn is_root(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// The pattern `rest` below this path, as flat text (`rest` alone for the root).
+    ///
+    /// A pattern is unchecked text (wildcards, empty pieces): it is never parsed back as a
+    /// `HierPath`.
+    #[must_use]
+    pub fn pattern_below(&self, rest: &str) -> String {
+        let mut out = String::with_capacity(self.0.len() + 1 + rest.len());
+        out.push_str(&self.0);
+        if !self.is_root() {
+            out.push(SEP);
+        }
+        out.push_str(rest);
+        out
     }
 
     /// The flat text of this path. No allocation.
@@ -384,21 +397,31 @@ pub fn parse(form: Form, text: &str) -> Result<Vec<&str>, SegError> {
 /// `to`.
 ///
 /// Unchecked, for text that may be a pattern (empty pieces and wildcards pass through). A piece
-/// that holds the separator of `to` is not detected: the caller refuses such text first. The
-/// `Sdc(sep)` form also stands for the `DIVIDERCHAR` of a DEF file.
+/// that holds the separator of `to` is not detected, so the caller must have refused or ruled
+/// out such text. The `Sdc(sep)` form is also the form of the `DIVIDERCHAR` of a DEF file.
+///
+/// - SDC reader: refuses a name with `/` or `\` first when the separator is not `/`.
+/// - DEF reader: relies on the database, which refuses a name with `/` (DB0024), so no name
+///   that reaches this call holds the flat separator.
 #[must_use]
 pub fn respell(from: Form, to: Form, text: &str) -> String {
     text.replace(from.sep(), &to.sep().to_string())
 }
 
-/// The flat text of `rest` below the flat scope `scope` (the root scope is the empty text).
+/// True when `c` is the separator of the flat form.
 #[must_use]
-pub fn join_flat(scope: &str, rest: &str) -> String {
-    let mut out = String::with_capacity(scope.len() + 1 + rest.len());
-    out.push_str(scope);
-    if !scope.is_empty() {
-        out.push(SEP);
-    }
-    out.push_str(rest);
-    out
+pub fn is_sep(c: char) -> bool {
+    c == SEP
+}
+
+/// True when the flat text `text` holds a separator. Unchecked text, as [`split`].
+#[must_use]
+pub fn has_sep(text: &str) -> bool {
+    text.contains(SEP)
+}
+
+/// True when the flat text `text` begins with a separator. Unchecked text, as [`split`].
+#[must_use]
+pub fn starts_with_sep(text: &str) -> bool {
+    text.starts_with(SEP)
 }

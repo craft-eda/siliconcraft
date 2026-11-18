@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 3b4af93a568e581f8a0e36fbc558caf039acf544869319dedd4163080f8adcfa # shrinks to p = Plan { upright: false, rows: [(0, 2, 0, 0, 0)], tracks: [], comps: [(0, 0, 0, 0, 0, None), (0, 0, 0, 0, 0, None)], nets: 1, pin_nets: [(None, None), (None, None), (None, None), (None, None), (None, None), (None, None), (None, None)], ports: [], blockages: [], regions: [], groups: [None, None, None, None, None, None, None] }

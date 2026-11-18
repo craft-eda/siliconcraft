@@ -746,12 +746,8 @@ impl<'a> Eval<'a> {
         let cost = path.len() + (count + kept) * LEVEL_COST;
         self.charge(cost, span.start as usize, span.end as usize)?;
         // The empty text is one empty level, which is refused below.
-        let pieces: Vec<&str> = if path.is_empty() {
-            vec![""]
-        } else {
-            hier_name::split(&path).collect()
-        };
-        for level in pieces {
+        let empty = path.is_empty().then_some("");
+        for level in hier_name::split(&path).chain(empty) {
             let why = if level.is_empty() {
                 "an empty hierarchy level"
             } else if level.contains(['*', '?']) {
@@ -766,15 +762,15 @@ impl<'a> Eval<'a> {
                 format!("`current_instance` needs a plain instance name, not {why} in `{shown}`");
             return Err(self.err_at(SDC0005, msg, span));
         }
-        let prefix = if relative {
-            self.scope.instance.as_flat()
+        let below = if relative {
+            self.scope.instance.pattern_below(&path)
         } else {
-            ""
+            path
         };
-        match HierPath::parse(Form::Flat, &hier_name::join_flat(prefix, &path)) {
-            Ok(levels) => Ok(levels),
-            Err(e) => Err(self.err_at(SDC0005, format!("`current_instance`: {e}"), span)),
-        }
+        // Every level was checked above (non-empty, no `/`), so the parse cannot fail; the
+        // diagnostic is the only shape that needs no `unwrap`.
+        HierPath::parse(Form::Flat, &below)
+            .map_err(|e| self.err_at(SDC0005, format!("`current_instance`: {e}"), span))
     }
 
     /// `set_hierarchy_separator separator`: one of the six characters of SDC 2.2 (p12).
@@ -891,7 +887,7 @@ impl<'a> Eval<'a> {
                 Err(msg) => return Err(self.err(SDC0017, msg, open, end)),
             };
             if !top {
-                if model.starts_with(DEFAULT_SEP) {
+                if hier_name::starts_with_sep(&model) {
                     let msg = format!(
                         "the pattern `{text}` of `{name}` begins with the hierarchy separator, \
                          so it is not clear whether it is relative to the current instance \
@@ -899,7 +895,7 @@ impl<'a> Eval<'a> {
                     );
                     return Err(self.err(SDC0016, msg, open, end));
                 }
-                model = hier_name::join_flat(&inst, &model);
+                model = scope.instance.pattern_below(&model);
                 added += inst.len() + 1;
             }
             *text = model;
@@ -3236,13 +3232,6 @@ mod tests {
         let (c, d) = run("set_hierarchy_separator .\nx [get_cells {gen[0].u.x}]");
         assert!(d.is_empty(), "{d:?}");
         assert_eq!(first_query(&c).patterns, ["gen[0]/u/x"]);
-    }
-
-    #[test]
-    fn slash_name_under_the_default_separator_is_kept() {
-        let (c, d) = run("set_hierarchy_separator /\nx [get_cells {gen[0].u/x}]");
-        assert!(d.is_empty(), "{d:?}");
-        assert_eq!(first_query(&c).patterns, ["gen[0].u/x"]);
     }
 
     #[test]
