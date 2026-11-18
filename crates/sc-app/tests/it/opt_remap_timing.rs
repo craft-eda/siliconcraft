@@ -1,0 +1,385 @@
+//! `opt.remap_timing`: the round loop of the critical remap, the gain sizing and the area remap
+//! (needs `SC_SKY130_HD`).
+#![allow(
+    clippy::unwrap_used,
+    clippy::many_single_char_names,
+    reason = "test code; short names"
+)]
+
+use std::sync::Arc;
+
+use sc_api::knob::KnobValue;
+use sc_core::id::{InstId, NetId};
+use sc_db::{MasterRef, Txn};
+use sc_kernel::Ctx;
+use serde_json::{Value, json};
+
+use super::synth_map::{
+    call, ctx, emitted, insts, knob, registry, ripple_and_ha, ripple_design, sdc_ctx,
+    shared_design, sky130,
+};
+use crate::common::{StreamLog, live_to};
+
+fn ripple_sdc(period: u32) -> String {
+    format!(
+        "set_units -time ps -capacitance fF\ncreate_clock -name clk -period {period}\nset_input_delay 0 -clock clk [get_ports {{ci a* b*}}]\nset_output_delay 0 -clock clk [get_ports {{s* c16}}]\nset_load 2 [get_ports {{s* c16}}]\n"
+    )
+}
+
+/// The 16-bit ripple adder mapped by the area map.
+fn mapped(period: u32) -> Ctx {
+    let reg = registry();
+    let mut c = sdc_ctx(&reg, ripple_design(), &ripple_sdc(period));
+    call(&reg, &mut c).unwrap();
+    knob(&mut c, "opt.remap_timing.enabled", KnobValue::Bool(true));
+    c
+}
+
+fn remap(c: &mut Ctx) -> Value {
+    remap_with(c, 1)
+}
+
+fn remap_with(c: &mut Ctx, threads: usize) -> Value {
+    let reg = registry();
+    sc_kernel::run_at(threads, || {
+        reg.command("opt.remap_timing")
+            .unwrap()
+            .run_json(c, json!({}))
+    })
+    .unwrap()
+    .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message))
+}
+
+fn codes(c: &mut Ctx) -> Vec<String> {
+    emitted(c)
+        .iter()
+        .map(|d| d.code().as_str().to_owned())
+        .collect()
+}
+
+fn applied(c: &Ctx) -> usize {
+    c.db.history_state().applied
+}
+
+fn wns(v: &Value) -> f64 {
+    v.as_f64().unwrap()
+}
+
+#[test]
+fn a_round_that_improves_the_worst_slack_is_kept() {
+    let mut c = mapped(300);
+    let out = remap(&mut c);
+    assert!(out["kept_rounds"].as_u64().unwrap() >= 1, "{out}");
+    assert!(
+        wns(&out["end"]["wns_ps"]) > wns(&out["start"]["wns_ps"]),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_round_that_does_not_improve_is_undone_with_opt0080() {
+    let mut c = mapped(300);
+    knob(&mut c, "opt.remap_timing.rounds", KnobValue::Int(8));
+    knob(
+        &mut c,
+        "opt.remap_timing.area_remap",
+        KnobValue::Bool(false),
+    );
+    let start = c.db.snapshot().design;
+    let out = remap(&mut c);
+    assert_eq!(out["stop"], "no_gain", "{out}");
+    assert_eq!(out["undone_rounds"], 1, "{out}");
+    let rounds = out["rounds"].as_array().unwrap();
+    assert_eq!(rounds.last().unwrap()["kept"], false, "{out}");
+    assert!(codes(&mut c).contains(&"OPT0080".to_owned()));
+    // The design is the one after the last kept round: the same command stopped there by its
+    // round limit gives the same netlist and the same number of applied groups.
+    let kept = out["kept_rounds"].as_i64().unwrap();
+    let mut d = mapped(300);
+    knob(&mut d, "opt.remap_timing.rounds", KnobValue::Int(kept));
+    knob(
+        &mut d,
+        "opt.remap_timing.area_remap",
+        KnobValue::Bool(false),
+    );
+    remap(&mut d);
+    assert!(c.db.snapshot().design.content_eq(&d.db.snapshot().design));
+    assert_eq!(applied(&c), applied(&d));
+    assert!(!c.db.snapshot().design.content_eq(&start));
+}
+
+#[test]
+fn a_met_design_is_unchanged_with_opt0081() {
+    let mut c = mapped(1_000_000);
+    let before = c.db.snapshot();
+    let n = applied(&c);
+    let out = remap(&mut c);
+    assert_eq!(out["stop"], "met", "{out}");
+    assert_eq!(out["kept_rounds"], 0, "{out}");
+    assert!(before.design.content_eq(&c.db.snapshot().design));
+    assert_eq!(applied(&c), n);
+    assert!(codes(&mut c).contains(&"OPT0081".to_owned()));
+}
+
+#[test]
+fn the_round_limit_ends_the_loop_with_opt0082() {
+    let mut c = mapped(300);
+    knob(&mut c, "opt.remap_timing.rounds", KnobValue::Int(1));
+    let out = remap(&mut c);
+    assert_eq!(out["kept_rounds"], 1, "{out}");
+    assert_eq!(out["stop"], "limit", "{out}");
+    assert!(codes(&mut c).contains(&"OPT0082".to_owned()));
+}
+
+/// The half adder on the inputs `ha_a` and `ha_b`: instance, name and master.
+fn slack_ha(c: &Ctx) -> Option<(u32, String, String)> {
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    insts(c).into_iter().find(|i| {
+        i.2.ends_with("__ha_1")
+            && d.pins_of(InstId::new(i.0)).iter().any(|p| {
+                d.pins
+                    .net
+                    .get(p.raw())
+                    .is_some_and(|n| c.db.name(*d.nets.name.get(n.raw())) == "ha_a")
+            })
+    })
+}
+
+#[test]
+fn the_area_remap_never_touches_a_half_adder_and_never_worsens_the_worst_slack() {
+    let reg = registry();
+    let sdc = format!(
+        "{}set_input_delay 0 -clock clk [get_ports {{ha_a ha_b}}]\nset_output_delay -2000 -clock clk [get_ports {{hc hs}}]\nset_load 2 [get_ports {{hc hs}}]\n",
+        ripple_sdc(300)
+    );
+    let mut c = sdc_ctx(&reg, ripple_and_ha(), &sdc);
+    call(&reg, &mut c).unwrap();
+    knob(&mut c, "opt.remap_timing.enabled", KnobValue::Bool(true));
+    let slack_chain = slack_ha(&c);
+    assert!(slack_chain.is_some(), "{:?}", insts(&c));
+    let out = remap(&mut c);
+    assert!(out["kept_rounds"].as_u64().unwrap() >= 1, "{out}");
+    assert!(out["area_remap"].is_object(), "{out}");
+    assert_eq!(slack_ha(&c), slack_chain);
+    let rounds = out["rounds"].as_array().unwrap();
+    let last = wns(&rounds.last().unwrap()["after"]["wns_ps"]);
+    assert!(wns(&out["end"]["wns_ps"]) >= last, "{out}");
+}
+
+#[test]
+fn no_constrained_endpoint_is_opt0086() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(ripple_design()));
+    call(&reg, &mut c).unwrap();
+    knob(&mut c, "opt.remap_timing.enabled", KnobValue::Bool(true));
+    let before = c.db.snapshot();
+    let log = Arc::new(StreamLog::default());
+    c.env.live = live_to(&reg, "s", "opt.remap_timing", &log);
+    let _s = c.env.live.step_span().entered();
+    let out = remap(&mut c);
+    assert_eq!(out["stop"], "no_slack", "{out}");
+    assert!(before.design.content_eq(&c.db.snapshot().design));
+    assert!(codes(&mut c).contains(&"OPT0086".to_owned()));
+    let (rows, stops, _) = log.loop_events("remap_timing.iter");
+    assert!(rows.is_empty() && stops.is_empty());
+}
+
+#[test]
+fn a_shared_module_stops_with_tim0101() {
+    let reg = registry();
+    let sdc = "set_units -time ps -capacitance fF\ncreate_clock -name clk -period 300 [get_ports clk]\nset_input_delay 0 -clock clk [get_ports {a* b*}]\nset_output_delay 0 -clock clk [get_ports y*]\n";
+    let mut c = sdc_ctx(&reg, shared_design(), sdc);
+    call(&reg, &mut c).unwrap();
+    knob(&mut c, "opt.remap_timing.enabled", KnobValue::Bool(true));
+    let err = reg
+        .command("opt.remap_timing")
+        .unwrap()
+        .run_json(&mut c, json!({}))
+        .unwrap_err();
+    assert_eq!(err.code().as_str(), "TIM0101", "{}", err.message);
+}
+
+#[test]
+fn a_failing_region_check_in_round_2_undoes_every_round() {
+    let mut c = mapped(300);
+    knob(&mut c, "opt.remap_timing.rounds", KnobValue::Int(8));
+    let start = c.db.snapshot();
+    let n = applied(&c);
+    let reg = registry();
+    sc_app::scoped_hook::corrupt_from_round(2);
+    let err = reg
+        .command("opt.remap_timing")
+        .unwrap()
+        .run_json(&mut c, json!({}))
+        .unwrap_err();
+    sc_app::scoped_hook::corrupt_next_splice(false);
+    assert_eq!(err.code().as_str(), "SYN0429", "{}", err.message);
+    assert!(start.design.content_eq(&c.db.snapshot().design));
+    assert_eq!(applied(&c), n);
+}
+
+#[test]
+fn disabled_does_nothing() {
+    let mut c = mapped(300);
+    knob(&mut c, "opt.remap_timing.enabled", KnobValue::Bool(false));
+    let before = c.db.snapshot();
+    let n = applied(&c);
+    let reg = registry();
+    let log = Arc::new(StreamLog::default());
+    c.env.live = live_to(&reg, "s", "opt.remap_timing", &log);
+    let _s = c.env.live.step_span().entered();
+    let out = remap(&mut c);
+    assert_eq!(out["enabled"], false, "{out}");
+    assert!(before.design.content_eq(&c.db.snapshot().design));
+    assert_eq!(applied(&c), n);
+    assert_eq!(
+        log.loop_events("remap_timing.iter").0,
+        Vec::<(u32, Vec<f64>)>::new()
+    );
+}
+
+#[test]
+fn the_rows_have_a_baseline_a_row_per_round_an_area_row_and_one_stop() {
+    let mut c = mapped(300);
+    let reg = registry();
+    let log = Arc::new(StreamLog::default());
+    c.env.live = live_to(&reg, "s", "opt.remap_timing", &log);
+    let _s = c.env.live.step_span().entered();
+    let out = remap(&mut c);
+    let kind = sc_api::progress::remap_timing_iter();
+    let (rows, stops, _) = log.loop_events(kind.name);
+    assert_eq!(rows[0].0, 0, "the first row is the start");
+    for (_, v) in &rows {
+        assert!(sc_api::progress::check_row(kind, v), "{v:?}");
+    }
+    let rounds = out["rounds"].as_array().unwrap().len();
+    let area = usize::from(out["area_remap"].is_object());
+    // The baseline, a row per round and the area row; an end row repeats the last iteration
+    // when the figures at the end are not those of the last row.
+    assert!(rows.len() >= 1 + rounds + area, "{rows:?}");
+    assert!(rows.len() <= 2 + rounds + area, "{rows:?}");
+    for w in rows.windows(2) {
+        assert!(w[1].0 == w[0].0 + 1 || w[1].0 == w[0].0, "{rows:?}");
+    }
+    assert_eq!(stops.len(), 1, "{stops:?}");
+    assert_eq!(stops[0], out["stop"].as_str().unwrap());
+}
+
+#[test]
+fn the_loop_is_the_same_at_any_thread_count() {
+    let run = |threads: usize| {
+        let mut c = mapped(300);
+        let out = remap_with(&mut c, threads);
+        (out.to_string(), insts(&c))
+    };
+    let one = run(1);
+    assert_eq!(run(8), one);
+}
+
+#[test]
+fn rounds_rebuild_nothing() {
+    let mut c = mapped(300);
+    let out = remap(&mut c);
+    assert!(out["kept_rounds"].as_u64().unwrap() >= 1, "{out}");
+    assert_eq!(out["table_rebuilds"], 0, "{out}");
+    assert_eq!(out["timer_rebuilds"], json!({}), "{out}");
+}
+
+/// `g0 = nand2_1(a, b)` drives `n` inverters `s<k>` (not gates: they are the sinks of the
+/// region) that drive the outputs `y<k>`, with the output delay `delay`.
+fn fanout_ctx(n: usize, nand: &str, period: f64) -> Ctx {
+    let reg = registry();
+    let mut c = ctx(&reg, true, None);
+    let libs = sky130();
+    let cell = |name: &str| libs.cell(&format!("sky130_fd_sc_hd__{name}")).unwrap();
+    let mut t = c.db.begin();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    let net = |t: &mut Txn<'_>, name: &str, port: Option<sc_db::PortDir>| -> NetId {
+        let x = t.add_net(name, top).unwrap();
+        if let Some(d) = port {
+            let p = t.add_port(top, name, None, d).unwrap();
+            t.connect_port(p, Some(x)).unwrap();
+        }
+        x
+    };
+    let a = net(&mut t, "a", Some(sc_db::PortDir::Input));
+    let b = net(&mut t, "b", Some(sc_db::PortDir::Input));
+    let m = net(&mut t, "m", None);
+    let put = |t: &mut Txn<'_>, name: &str, c: &str, pins: &[(&str, NetId)]| {
+        let i = t.add_inst(name, top, MasterRef::LibCell(cell(c))).unwrap();
+        for &(p, x) in pins {
+            let pin = t.add_pin(i, p).unwrap();
+            t.connect(pin, Some(x)).unwrap();
+        }
+        i
+    };
+    put(&mut t, "g0", nand, &[("A", a), ("B", b), ("Y", m)]);
+    for k in 0..n {
+        let y = net(&mut t, &format!("y{k}"), Some(sc_db::PortDir::Output));
+        put(&mut t, &format!("s{k}"), "inv_4", &[("A", m), ("Y", y)]);
+    }
+    let sdc = format!(
+        "set_units -time ps -capacitance fF\ncreate_clock -name v -period {period}\nset_input_delay 0 -clock v [get_ports {{a b}}]\nset_output_delay 0 -clock v [get_ports y*]\nset_load 1 [get_ports y*]\n"
+    );
+    let (cmds, _) = sc_io::sdc::read(sdc.as_bytes(), "t.sdc").unwrap();
+    t.add_constraints("t.sdc", "default", cmds).unwrap();
+    let _ = t.commit("fanout");
+    knob(&mut c, "opt.remap_timing.enabled", KnobValue::Bool(true));
+    knob(
+        &mut c,
+        "opt.remap_timing.area_remap",
+        KnobValue::Bool(false),
+    );
+    c
+}
+
+/// The worst slack of the M1 provider, in ps.
+fn m1_wns(c: &Ctx) -> f64 {
+    let mut p = sc_app::NetlistTiming::for_model_in(&c.db, sc_app::StepModel::M1, &c.env).unwrap();
+    p.figures().unwrap().wns_ps.unwrap()
+}
+
+#[test]
+fn only_the_larger_drive_meets_the_required_time() {
+    let libs = sky130();
+    let cap = |name: &str| {
+        libs.master(libs.cell(&format!("sky130_fd_sc_hd__{name}")).unwrap())
+            .pins
+            .iter()
+            .filter(|p| p.direction == sc_db::library::PinDirection::Input && p.cap_ff > 0.0)
+            .map(|p| p.cap_ff)
+            .fold(f64::INFINITY, f64::min)
+    };
+    // By hand from the Liberty capacitances: 12 sinks load the net, and the first member of the
+    // family (in area order) whose gain on that load is at most the target 4 is the pick.
+    let load = 12.0 * cap("inv_4");
+    let family = ["nand2_1", "nand2_2", "nand2_4", "nand2_8"];
+    let want = family
+        .iter()
+        .find(|n| load / cap(n) <= 4.0)
+        .unwrap_or(&"nand2_8");
+    assert_ne!(*want, "nand2_1", "the fixture needs a larger drive");
+    // The required time: between the worst slack of the weak driver and of the pick, both at a
+    // period of 1000 ps (the same netlist with the master made by hand).
+    let small = m1_wns(&fanout_ctx(12, "nand2_1", 1000.0));
+    let big = m1_wns(&fanout_ctx(12, want, 1000.0));
+    assert!(small < big, "small {small}, big {big}");
+    let period = 1000.0 - f64::midpoint(small, big);
+    assert!(m1_wns(&fanout_ctx(12, "nand2_1", period)) < 0.0);
+    assert!(m1_wns(&fanout_ctx(12, want, period)) > 0.0);
+    let mut c = fanout_ctx(12, "nand2_1", period);
+    let out = remap(&mut c);
+    let g0 = c.db.snapshot().design.insts.master.get(0).to_owned();
+    let MasterRef::LibCell(m) = g0 else {
+        panic!("a cell")
+    };
+    assert_eq!(
+        libs.master(m).name,
+        format!("sky130_fd_sc_hd__{want}"),
+        "{out}"
+    );
+    assert!(out["kept_rounds"].as_u64().unwrap() >= 1, "{out}");
+    assert!(out["rounds"][0]["resized"].as_u64().unwrap() >= 1, "{out}");
+}

@@ -851,7 +851,7 @@ fn a_scoped_map_is_the_same_at_any_thread_count() {
 
 /// A leaf (the chain of `chain_design` on `a`, a flop `q` and the output `y`) instantiated
 /// twice in `top`: `u0` on `a`, `u1` on `b`, with `y0`, `y1` and the flops out.
-fn shared_design() -> BitIr {
+pub(crate) fn shared_design() -> BitIr {
     let mut ir = BitIr::new();
     let leaf = ir.add_module("leaf");
     let clk = ir.add_input(leaf, "clk", 0).unwrap();
@@ -1399,7 +1399,7 @@ fn the_default_selector_is_wns_range() {
 }
 
 /// A context with `bit`, the library and the constraints `sdc`.
-fn sdc_ctx(reg: &Registry, bit: BitIr, sdc: &str) -> Ctx {
+pub(crate) fn sdc_ctx(reg: &Registry, bit: BitIr, sdc: &str) -> Ctx {
     let mut c = ctx(reg, true, Some(bit));
     let (cmds, _) = sc_io::sdc::read(sdc.as_bytes(), "t.sdc").unwrap();
     let mut t = c.db.begin();
@@ -1433,7 +1433,7 @@ const AREA_SDC: &str = "set_units -time ps -capacitance fF\ncreate_clock -name c
 
 /// `c = a & b` and `s = a ^ b`, both outputs: one half adder.
 #[allow(clippy::many_single_char_names, reason = "test; short names")]
-fn ha_design() -> BitIr {
+pub(crate) fn ha_design() -> BitIr {
     let mut ir = BitIr::new();
     let m = ir.add_module("top");
     let a = ir.add_input(m, "a", 0).unwrap();
@@ -1526,7 +1526,16 @@ fn the_critical_remap_splits_a_half_adder_where_the_split_is_faster() {
 
 /// A 16-bit ripple adder: `s<i> = a<i> ^ b<i> ^ c<i>`, `c<i+1> = maj(a<i>, b<i>, c<i>)`, the
 /// carry out `c16`.
-fn ripple_design() -> BitIr {
+pub(crate) fn ripple_design() -> BitIr {
+    ripple_build(false)
+}
+
+/// [`ripple_design`] and, apart from it, a half adder `hc`, `hs` on the inputs `ha_a`, `ha_b`.
+pub(crate) fn ripple_and_ha() -> BitIr {
+    ripple_build(true)
+}
+
+fn ripple_build(with_ha: bool) -> BitIr {
     let mut ir = BitIr::new();
     let m = ir.add_module("top");
     let mut carry = ir.add_input(m, "ci", 0).unwrap();
@@ -1538,6 +1547,12 @@ fn ripple_design() -> BitIr {
             )
         })
         .collect();
+    let ha = with_ha.then(|| {
+        (
+            ir.add_input(m, "ha_a", 0).unwrap(),
+            ir.add_input(m, "ha_b", 0).unwrap(),
+        )
+    });
     let mut sums = Vec::new();
     for (a, b) in ins {
         let p = ir.xor(m, a, b, None).unwrap();
@@ -1550,6 +1565,12 @@ fn ripple_design() -> BitIr {
         ir.add_output(m, &format!("s{i}"), 0, s).unwrap();
     }
     ir.add_output(m, "c16", 0, carry).unwrap();
+    if let Some((a, b)) = ha {
+        let c = ir.and(m, a, b, None).unwrap();
+        let s = ir.xor(m, a, b, None).unwrap();
+        ir.add_output(m, "hc", 0, c).unwrap();
+        ir.add_output(m, "hs", 0, s).unwrap();
+    }
     ir
 }
 

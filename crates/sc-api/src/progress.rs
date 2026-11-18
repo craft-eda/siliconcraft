@@ -289,6 +289,64 @@ const TIMING_REPAIR_ITER: Kind = Kind {
     target: None,
 };
 
+/// The step-2 remap, one row per round and one for the area remap: whether the round was kept,
+/// the worst and total slack and the cell area after it, then the moves of the round.
+const REMAP_TIMING_ITER: Kind = Kind {
+    name: "remap_timing.iter",
+    fields: &[
+        count("kept", None, true),
+        slack("wns", "WNS", 3),
+        slack("tns", "TNS", 2),
+        Field {
+            name: "area",
+            label: "area",
+            unit: "um2",
+            shown_unit: "\u{b5}m\u{b2}",
+            change: Change::Relative,
+            ..count("area", None, true)
+        },
+        count("regions", Some("moves"), true),
+        count("replaced", Some("moves"), true),
+        count("created", Some("moves"), true),
+        count("resized", Some("moves"), true),
+        count("two_output", Some("moves"), true),
+    ],
+    headline: &["wns", "tns", "area"],
+    cadence: Cadence {
+        every: 1,
+        headline_change: None,
+    },
+    stops: &[
+        Stop {
+            code: "met",
+            text: "the worst slack is met at the start",
+            class: StopClass::Reached,
+        },
+        Stop {
+            code: "no_gain",
+            text: "a round did not improve the worst slack and was undone",
+            class: StopClass::GaveUp,
+        },
+        Stop {
+            code: "limit",
+            text: "round limit reached",
+            class: StopClass::GaveUp,
+        },
+        Stop {
+            code: "no_gate",
+            text: "no gate is left in the scope of a round",
+            class: StopClass::GaveUp,
+        },
+        Stop {
+            code: "failed",
+            text: "the run failed and took its edits back",
+            class: StopClass::Failed,
+        },
+    ],
+    detail: Detail::None,
+    target: None,
+};
+
 /// Hold repair, one row per round: the buffers it inserts, the buffers it sizes and the
 /// registers it sizes down.
 const TIMING_REPAIR_HOLD_ITER: Kind = Kind {
@@ -610,6 +668,7 @@ const ROUTE_DETAILED_ITER: Kind = Kind {
 pub const KINDS: &[Kind] = &[
     TIMING_REPAIR_ITER,
     TIMING_REPAIR_HOLD_ITER,
+    REMAP_TIMING_ITER,
     BUFFER_ITER,
     PLACE_GLOBAL_ITER,
     ROUTE_GLOBAL_ITER,
@@ -626,6 +685,12 @@ pub fn timing_repair_iter() -> &'static Kind {
 #[must_use]
 pub fn timing_repair_hold_iter() -> &'static Kind {
     &TIMING_REPAIR_HOLD_ITER
+}
+
+/// The kind of the rows of the step-2 remap.
+#[must_use]
+pub fn remap_timing_iter() -> &'static Kind {
+    &REMAP_TIMING_ITER
 }
 
 /// The kind of the rows of the buffering.

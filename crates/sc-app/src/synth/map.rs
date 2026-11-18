@@ -252,7 +252,7 @@ fn module_levels(bit: &BitIr, m: BModuleId) -> u32 {
 }
 
 /// The options of the read-back.
-fn check_opts(ctx: &Ctx, check: &CheckKnobs, sat: &SatKnobs) -> CheckOpts {
+pub(crate) fn check_opts(ctx: &Ctx, check: &CheckKnobs, sat: &SatKnobs) -> CheckOpts {
     CheckOpts {
         sim_words: u32::try_from(check.sim_words).unwrap_or(u32::MAX),
         budget: Budget::conflicts(u64::try_from(sat.inproc_conflicts).unwrap_or(1)),

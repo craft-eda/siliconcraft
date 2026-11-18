@@ -10,12 +10,12 @@ mod keep_boundary;
 mod logic_opt;
 mod lower;
 mod map;
+pub(crate) use map::check_opts;
 pub mod provider;
 mod remove_unread;
-#[allow(dead_code, reason = "used by opt.remap_timing")]
-mod rewrite;
+pub(crate) mod rewrite;
 mod rtl;
-mod scoped;
+pub(crate) mod scoped;
 #[doc(hidden)]
 pub mod scoped_hook;
 pub mod stats;

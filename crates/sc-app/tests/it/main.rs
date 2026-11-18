@@ -32,6 +32,7 @@ mod opt_buffer_rows;
 mod opt_buffer_trees;
 mod opt_edit;
 mod opt_place_changed;
+mod opt_remap_timing;
 mod opt_repair;
 mod opt_repair_design;
 mod opt_repair_hold;

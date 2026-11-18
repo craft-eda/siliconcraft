@@ -31,8 +31,6 @@ use sc_synth::{
 
 /// How a scoped round chooses its seeds and covers its regions.
 pub(crate) trait RegionRewrite: Sync {
-    /// The name of the rewrite, for messages.
-    fn name(&self) -> &'static str;
     /// The seeds of the round per module, in the order of `gates`, and the notes of choosing
     /// them. `slack_ps` is the slack of each gate in module, then instance order; `worst` is
     /// the least finite one.
@@ -56,8 +54,6 @@ pub(crate) trait RegionRewrite: Sync {
         lib: &MatchLib,
         opts: MapOpts,
     ) -> Result<RegionCover, Diagnostic>;
-    /// Whether the round sizes the cells it touched (gain sizing).
-    fn sizes(&self) -> bool;
 }
 
 /// How the critical gates are picked: the knobs `map.critical*` and what the epsilon of
@@ -132,19 +128,14 @@ fn flat_ids(gates: &[(ModuleId, Vec<GateInst>)]) -> Vec<u32> {
 
 /// The remap of the critical region: the gates `select` picks grown by `halo`; the delay cover
 /// and then the area cover under the required times, with groups (the cover chooses per node
-/// between a cell with two outputs and single-output cells); the round sizes what it touched.
+/// between a cell with two outputs and single-output cells). The caller sizes what the round touched.
 pub(crate) struct CriticalRemap<'a> {
     pub run: RegionRun<'a>,
     pub select: Selector,
     pub halo: u32,
-    pub sizing: bool,
 }
 
 impl RegionRewrite for CriticalRemap<'_> {
-    fn name(&self) -> &'static str {
-        "critical"
-    }
-
     fn seeds(
         &self,
         _d: &Design,
@@ -184,10 +175,6 @@ impl RegionRewrite for CriticalRemap<'_> {
             &r.ir, r.module, &r.nets, &r.region, &r.outputs, times, lib, &opts, &self.run,
         )
     }
-
-    fn sizes(&self) -> bool {
-        self.sizing
-    }
 }
 
 /// The area recovery: the gates the selector leaves out (the ones in `only` when given), never
@@ -199,10 +186,6 @@ pub(crate) struct AreaRemap<'a> {
 }
 
 impl RegionRewrite for AreaRemap<'_> {
-    fn name(&self) -> &'static str {
-        "noncritical"
-    }
-
     fn seeds(
         &self,
         d: &Design,
@@ -245,10 +228,6 @@ impl RegionRewrite for AreaRemap<'_> {
         cover_region(
             &r.ir, r.module, &r.nets, &r.region, &r.outputs, times, lib, &opts, &self.run,
         )
-    }
-
-    fn sizes(&self) -> bool {
-        false
     }
 }
 
@@ -444,13 +423,22 @@ fn levels(d: &Design, libs: &LibSet, created: &[InstId]) -> BTreeMap<u32, u32> {
     level
 }
 
+/// What [`size_by_gain`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Sized {
+    /// The cells whose master changed.
+    pub resized: u32,
+    /// The change of the cell area in um^2.
+    pub area_delta_um2: f64,
+}
+
 /// Sizes cells in the open transaction `t`: each cell of `created` takes [`pick_drive`] of its
 /// family at `target` (larger or smaller), each driver of `drivers` (a leaf net's driver outside
 /// the regions) the same pick only when it is larger than the cell it has. The load of a net is
 /// the input capacitance of its live pins as the masters are now, plus the load of its ports,
 /// so a pick changes the load its drivers see. The created cells go in reverse topological
 /// order of the cover (deepest first), then the drivers in instance order. Returns the number
-/// of cells whose master changed.
+/// of cells whose master changed and the area they changed by.
 ///
 /// Serial and edit-sized: the cells of one round, the pins on their nets; deterministic.
 ///
@@ -463,14 +451,14 @@ pub(crate) fn size_by_gain(
     created: &[InstId],
     drivers: &[InstId],
     target: f64,
-) -> Result<u32, Diagnostic> {
+) -> Result<Sized, Diagnostic> {
     let Some(libs) = t.design().libs.clone() else {
-        return Ok(0);
+        return Ok(Sized::default());
     };
     let level = levels(t.design(), &libs, created);
     let mut order: Vec<InstId> = created.to_vec();
     order.sort_by(|a, b| level.get(&b.raw()).cmp(&level.get(&a.raw())).then(a.cmp(b)));
-    let mut resized = 0u32;
+    let mut out = Sized::default();
     let mut step = |t: &mut Txn<'_>, i: InstId, grow_only: bool| -> Result<(), Diagnostic> {
         let d = t.design();
         if !d.insts.is_alive(i) {
@@ -493,7 +481,8 @@ pub(crate) fn size_by_gain(
         }
         t.set_master(i, MasterRef::LibCell(pick))
             .map_err(Diagnostic::from)?;
-        resized += 1;
+        out.resized += 1;
+        out.area_delta_um2 += area(pick) - area(cur);
         Ok(())
     };
     for &i in &order {
@@ -504,7 +493,7 @@ pub(crate) fn size_by_gain(
             step(t, i, true)?;
         }
     }
-    Ok(resized)
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -602,7 +591,9 @@ mod tests {
             port_load: &|_| 0.0,
         };
         let mut t = db.begin();
-        let n = size_by_gain(&mut t, &rv, &sizes, &[u1, u2], &[], 4.0).unwrap();
+        let n = size_by_gain(&mut t, &rv, &sizes, &[u1, u2], &[], 4.0)
+            .unwrap()
+            .resized;
         let master = |t: &Txn<'_>, i: InstId| match *t.design().insts.master.get(i.raw()) {
             MasterRef::LibCell(c) => c,
             MasterRef::Module(_) => unreachable!(),
@@ -656,7 +647,9 @@ mod tests {
         let mut t = db.begin();
         let big = libs.cell("sky130_fd_sc_hd__nand2_4").unwrap();
         t.set_master(u1, MasterRef::LibCell(big)).unwrap();
-        let n = size_by_gain(&mut t, &rv, &sizes, &[u2], &[u1], 4.0).unwrap();
+        let n = size_by_gain(&mut t, &rv, &sizes, &[u2], &[u1], 4.0)
+            .unwrap()
+            .resized;
         assert_eq!(
             *t.design().insts.master.get(u1.raw()),
             MasterRef::LibCell(big)

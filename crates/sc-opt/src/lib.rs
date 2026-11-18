@@ -32,7 +32,7 @@ pub mod verify;
 pub use buffers::usable_buffers;
 pub use codes::CODES;
 pub use edit::{Applied, apply, buffer_pins};
-pub use knobs::{OptBufferKnobs, OptKnobs, OptRepairTimingKnobs};
+pub use knobs::{OptBufferKnobs, OptKnobs, OptRemapTimingKnobs, OptRepairTimingKnobs};
 pub use names::Names;
 pub use plan::{BufferPlan, NetRef, NewBuffer, PinMove, Punch, ResizePlan};
 pub use port::port_buffer;

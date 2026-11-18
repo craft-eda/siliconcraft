@@ -25,6 +25,7 @@ pub use place_changed::{ChangedPlaced, place_changed_cells};
 pub(crate) use place_changed::{Moved, place_cells, stats};
 mod recover;
 pub mod reference;
+mod remap_timing;
 mod remove;
 mod repair;
 mod source;
@@ -37,4 +38,5 @@ pub(crate) fn add_all(reg: &mut Registry) {
     buffer::add(reg);
     remove::add(reg);
     timing_repair::add(reg);
+    remap_timing::add(reg);
 }

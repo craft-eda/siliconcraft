@@ -149,6 +149,21 @@ pub const MAX_ROUNDS_MODE: Code = Code::error("OPT0069");
 /// `opt.repair_timing.ripple_ps` is negative.
 pub const NEGATIVE_RIPPLE: Code = Code::error("OPT0070");
 
+/// A remap round did not improve the worst slack; it is undone and the rounds end.
+pub const REMAP_NO_GAIN: Code = Code::note("OPT0080");
+/// The worst slack under the step model is met at the start; nothing is remapped.
+pub const REMAP_MET: Code = Code::note("OPT0081");
+/// The round limit ended remap rounds that still improved the worst slack.
+pub const REMAP_ROUND_LIMIT: Code = Code::note("OPT0082");
+/// The area remap made the worst slack worse or saved no area; it is undone.
+pub const REMAP_AREA_UNDONE: Code = Code::note("OPT0083");
+/// A remap round could not be taken back.
+pub const REMAP_UNDO_FAILED: Code = Code::error("OPT0084");
+/// A remap round found no gate in its scope; the rounds end.
+pub const REMAP_NO_GATE: Code = Code::note("OPT0085");
+/// The design has no worst setup slack; nothing is remapped.
+pub const REMAP_NO_SLACK: Code = Code::note("OPT0086");
+
 /// A buffer was left out: the timer has no buffer arc for it.
 pub const SKIP_BUFFER_TIMING: Code = Code::note("OPT0029");
 /// A buffer was left out: its library cell has no area.
@@ -480,6 +495,41 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A round of `opt.repair_timing` with `mode = \"hold\"` was taken back because at least one hold endpoint had a slack below zero and below its slack at the start of the command (a new violation or a worse one; there is no tolerance). The message gives the count and the worst slack; the row of the round has both. The command goes on to the removal of surplus hold buffers. Severity: note.",
     },
     CodeInfo {
+        code: REMAP_NO_GAIN,
+        summary: "a remap round did not improve the worst slack",
+        explanation: "A round of `opt.remap_timing` remapped the critical region and sized the cells it touched, and the worst setup slack under the step model was not strictly better than before the round (the figures are fixed-point). The round is taken back and the rounds end, since the same round would be made again. The message gives the slack before and after. Severity: note.",
+    },
+    CodeInfo {
+        code: REMAP_MET,
+        summary: "the worst slack is met at the start of the remap",
+        explanation: "The worst setup slack of the design under the step model of `opt.remap_timing` is zero or more before any round. There is no critical region, so nothing is remapped and the design is as it was. Severity: note.",
+    },
+    CodeInfo {
+        code: REMAP_ROUND_LIMIT,
+        summary: "the round limit ended remap rounds that still gained",
+        explanation: "`opt.remap_timing.rounds` rounds were kept and the last of them still improved the worst setup slack. The limit is a cost cap. The message gives the limit and the worst slack at its end. Severity: note.",
+    },
+    CodeInfo {
+        code: REMAP_AREA_UNDONE,
+        summary: "the area remap of opt.remap_timing is undone",
+        explanation: "The area remap that follows the rounds of `opt.remap_timing` made the worst setup slack worse, or saved no cell area. It is taken back; the cells of the kept rounds stay. The message gives the slack and the area before and after. Severity: note.",
+    },
+    CodeInfo {
+        code: REMAP_UNDO_FAILED,
+        summary: "a remap round could not be taken back",
+        explanation: "A round of `opt.remap_timing` did not improve the worst slack and the database could not undo its transaction. The command fails and takes back the commits it made. Report it with the design. Severity: error.",
+    },
+    CodeInfo {
+        code: REMAP_NO_GATE,
+        summary: "a remap round found no gate in its scope",
+        explanation: "In a round of `opt.remap_timing` no gate was in the critical region, or every region was left as it is (its cover is its cells, or it touches a constant net). The rounds end. The message gives the counts. Severity: note.",
+    },
+    CodeInfo {
+        code: REMAP_NO_SLACK,
+        summary: "no worst setup slack for the remap",
+        explanation: "The design has no setup endpoint with a constrained path under the step model of `opt.remap_timing`, so there is no worst slack to improve. Nothing is remapped and the output says `no_slack`. Severity: note.",
+    },
+    CodeInfo {
         code: MAX_ROUNDS_MODE,
         summary: "max_rounds is for the hold mode",
         explanation: "The parameter `max_rounds` of `opt.repair_timing` is given with `mode = \"setup\"`, which reads `opt.repair_timing.rounds` only. Leave it out, or set `mode = \"hold\"`. Severity: error.",
@@ -561,6 +611,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 71);
+        assert_eq!(CODES.len(), 78);
     }
 }
