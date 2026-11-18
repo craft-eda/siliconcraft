@@ -49,30 +49,59 @@ pub struct Extracted {
     pub ground_ff: f64,
 }
 
-/// The metal number of each library layer: the routing layers numbered from the top down to
-/// the number of metals of the rules, so that the top routing layer is the top metal. A
-/// routing layer below the lowest metal of the rules has no number (`EXT0101` when a wire is
-/// on it).
-fn metals_of(libs: &sc_db::LibSet, rules: &Rules) -> Vec<Option<u8>> {
+/// The metal number of each library layer: the routing layers numbered from the bottom, so
+/// that the lowest routing layer is metal 1 and the top one the top metal of the rules.
+///
+/// # Errors
+/// `APP1434` when the library has not as many routing layers as the rules have metals
+/// (`LayerCount`): numbering either from the bottom or from the top would give a wire the
+/// tables of another metal.
+fn metals_of(libs: &sc_db::LibSet, rules: &Rules) -> Result<Vec<Option<u8>>, Diagnostic> {
     let layers = libs.layers();
-    let routing: Vec<usize> = layers
+    let kinds: Vec<bool> = layers
         .iter()
-        .enumerate()
-        .filter(|(_, l)| l.kind == LayerKind::Routing)
-        .map(|(i, _)| i)
+        .map(|l| l.kind == LayerKind::Routing)
         .collect();
-    let top = rules
-        .tables
-        .iter()
-        .map(|t| usize::from(t.metal))
-        .max()
-        .unwrap_or(0);
-    let excess = routing.len().saturating_sub(top);
-    let mut out = vec![None; layers.len()];
-    for (k, &i) in routing.iter().enumerate().skip(excess) {
-        out[i] = u8::try_from(k - excess + 1).ok();
+    number_layers(&kinds, rules).map_err(|(n, names)| {
+        Diagnostic::new(
+            crate::codes::EXTRACT_LAYER_COUNT,
+            format!(
+                "the library has {n} routing layers ({}) and the rules have {} metals",
+                names(layers),
+                rules.layer_count
+            ),
+        )
+    })
+}
+
+/// The routing layer names of `layers`, for a message.
+type Names = fn(&[sc_db::library::model::Layer]) -> String;
+
+/// [`metals_of`] on the flags "is a routing layer" of the layers in order; the error has the
+/// number of routing layers and the function that names them.
+fn number_layers(routing: &[bool], rules: &Rules) -> Result<Vec<Option<u8>>, (usize, Names)> {
+    let n = routing.iter().filter(|&&r| r).count();
+    if n != usize::from(rules.layer_count) {
+        let names: Names = |layers| {
+            layers
+                .iter()
+                .filter(|l| l.kind == LayerKind::Routing)
+                .map(|l| l.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        return Err((n, names));
     }
-    out
+    let mut next = 0_u8;
+    Ok(routing
+        .iter()
+        .map(|&r| {
+            r.then(|| {
+                next += 1;
+                next
+            })
+        })
+        .collect())
 }
 
 struct ExtractCmd;
@@ -92,7 +121,7 @@ impl Command<Ctx> for ExtractCmd {
         )
         .with_description(
             "Extracts an RC network for every routed net from the route segments, the vias and the pins, and stores the networks in the database for an RC corner. The timer reads a stored network before its estimate, whatever `timing.wire` says, and `timing.write_spef` writes it.\n\n\
-            The resistance of a wire piece comes from the library (`r_kohm_per_um` of the layer, scaled by the default width over the width of the wire) and of a via from its library resistance. The capacitance of a wire piece comes from the pattern tables of the rules file for its metal, width, spacing and the metals around it. Coupling capacitance is added to the capacitance to ground, so a network has no coupling capacitors. The routing layers are numbered from the top: the top routing layer is the top metal of the rules, and a routing layer below the lowest metal of the rules has no tables (`EXT0101`).\n\n\
+            The resistance of a wire piece comes from the library (`r_kohm_per_um` of the layer, scaled by the default width over the width of the wire) and of a via from its library resistance. The capacitance of a wire piece comes from the pattern tables of the rules file for its metal, width, spacing and the metals around it. Coupling capacitance is added to the capacitance to ground, so a network has no coupling capacitors. The routing layers are numbered from the bottom, and the library must have as many routing layers as the rules have metals (`APP1434`).\n\n\
             Power and ground nets are not extracted (`EXT0112`). A pin that touches no wire of its net (`EXT0109`) or a net whose shapes are in more than one piece (`EXT0110`) is reported. The networks are in net order and the same at any thread count. A later move of a pin of a net, or a change of its wires, drops its network.\n\n\
             `rc_corner` defaults to the RC corner of the first corner of the design.",
         )
@@ -130,7 +159,7 @@ params = { rules = "crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules" }
         .with_diagnostics(&[
             "EXT0001", "EXT0002", "EXT0101", "EXT0102", "EXT0103", "EXT0104", "EXT0105",
             "EXT0106", "EXT0107", "EXT0108", "EXT0109", "EXT0110", "EXT0111", "EXT0112",
-            "EXT0113", "DB0221", "DB0222", "IO0002",
+            "EXT0113", "APP1434", "DB0221", "DB0222", "IO0002",
         ])
         .with_plain_strings(&["rc_corner"])
         .with_undoable(true)
@@ -169,7 +198,7 @@ params = { rules = "crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules" }
         let libs = design.libs.as_ref().ok_or_else(|| {
             Diagnostic::new(sc_extract::codes::EXT0001, "no library set is loaded")
         })?;
-        let metals = metals_of(libs, &rules);
+        let metals = metals_of(libs, &rules)?;
         let metal_of = |l: LayerId| metals.get(l.index()).copied().flatten();
         let (nets, diags) = sc_extract::extract(&snap, &rules, &metal_of, &ctx.env.job)?;
         for d in diags {
@@ -192,6 +221,37 @@ params = { rules = "crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules" }
                 drop(t);
                 Err(e.into())
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rules(count: u8) -> Rules {
+        Rules::from_tables(
+            count,
+            false,
+            sc_rcx_rules::SectionCounts::default(),
+            Vec::new(),
+        )
+    }
+
+    #[test]
+    fn routing_layers_are_numbered_from_the_bottom_when_the_counts_agree() {
+        // li1, mcon, met1, via, met2: cut layers get no number.
+        let flags = [true, false, true, false, true];
+        let m = number_layers(&flags, &rules(3)).unwrap();
+        assert_eq!(m, [Some(1), None, Some(2), None, Some(3)]);
+    }
+
+    #[test]
+    fn fewer_and_more_routing_layers_than_metals_are_refused_with_both_counts() {
+        let flags = [true, false, true, false, true];
+        for count in [4, 2] {
+            let (n, _) = number_layers(&flags, &rules(count)).unwrap_err();
+            assert_eq!(n, 3);
         }
     }
 }

@@ -286,6 +286,8 @@ pub const SPEF_VALUE: Code = Code::warning("APP1431");
 pub const SPEF_COUPLING_FOLDED: Code = Code::note("APP1432");
 /// A SPEF file names one net of the design twice.
 pub const SPEF_NET_TWICE: Code = Code::warning("APP1433");
+/// The rules file and the library have different numbers of routing layers.
+pub const EXTRACT_LAYER_COUNT: Code = Code::error("APP1434");
 
 /// A flow script has an extension whose front end this build does not have.
 pub const SCRIPT_FRONT_END_MISSING: Code = Code::error("APP1301");
@@ -1078,6 +1080,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SPEF_COUPLING_FOLDED,
         summary: "SPEF coupling added to the capacitance to ground",
         explanation: "The database stores no coupling capacitors, so `io.read_spef` adds each coupling capacitor of a net to the capacitance to ground of its node on that net. The message gives the number of capacitors. Severity: note.",
+    },
+    CodeInfo {
+        code: EXTRACT_LAYER_COUNT,
+        summary: "rules and library have different numbers of routing layers",
+        explanation: "`route.extract` numbers the routing layers of the library from the bottom (metal 1) and looks up the tables of the rules file by that number. The `LayerCount` of the rules file is not the number of routing layers of the library, so a wire would get the tables of another metal. The message gives both numbers and the routing layers of the library. Use the rules file of the technology of the library. Severity: error.",
     },
     CodeInfo {
         code: SPEF_NET_TWICE,
