@@ -521,7 +521,7 @@ pub(crate) fn size_by_gain(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn id(n: u32) -> LibCellId {
@@ -543,7 +543,7 @@ mod tests {
     use sc_db::{Db, LoadedLib};
     use sc_libbuild::{LibInputs, SourceFile, build};
 
-    fn sky130() -> &'static LibSet {
+    pub(crate) fn sky130() -> &'static LibSet {
         static S: OnceLock<LibSet> = OnceLock::new();
         S.get_or_init(|| {
             let dir = sc_io::testdata::sky130_hd();
@@ -573,7 +573,7 @@ mod tests {
     }
 
     /// `u1 = nand2_1(a, b)` drives `u2 = inv_1(n1)`, which drives `fanout` inverters `inv_4`.
-    fn chain(fanout: usize) -> (Db, InstId, InstId) {
+    pub(crate) fn chain(fanout: usize) -> (Db, InstId, InstId) {
         let libs = sky130();
         let cell = |n: &str| libs.cell(&format!("sky130_fd_sc_hd__{n}")).unwrap();
         let mut db = Db::new();

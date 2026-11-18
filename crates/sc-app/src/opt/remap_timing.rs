@@ -39,7 +39,7 @@ use sc_opt::codes::{
 };
 use sc_sat::SatKnobs;
 use sc_synth::{
-    CellLine, CutRank, DontUse, MapKnobs, MapOpts, MatchLib, RegionRun, Relax, SynthKnobs,
+    CutRank, DontUse, MapKnobs, MapOpts, MatchLib, RegionRun, Relax, SynthKnobs,
     TimerError,
 };
 use sc_timing::TimingKnobs;
@@ -217,7 +217,7 @@ impl Command<Ctx> for RemapTimingCmd {
         .with_description(
             "Step 2 of the synthesis flow. It needs a mapped netlist that has no design-rule buffers yet, a library and constraints. The timer is the step model `m1` of the synthesis step: the fitted delay of each arc at its actual gain, a net above `timing.gain_target` priced as an ideal buffer tree, no wire. Without `opt.remap_timing.enabled` the command changes nothing.\n\n\
             A round takes the gates within the epsilon of `map.critical = wns_range` of the worst slack, grows the region by `map.scope_halo` levels of fan-in gates and covers each region (at most `map.region_cost` each, in parallel) for delay and then for area under the required times. The cover chooses per node between a half or full adder and the single-output cells, whichever is faster for the critical output (`map.multi_output`). A region whose cover is its own cells, and a region that touches a constant net, is left as it is. Each region is read again after the splice and compared with the one before it by simulation (`SYN0429` fails the command). Then the cells the round made are sized: each takes the smallest member of its family whose gain on its net is at most `timing.gain_target`, deepest cells first with the loads updated, and the drivers of the nets the regions read may only grow.\n\n\
-            The timer syncs once and the round is kept only when the worst setup slack is strictly better (fixed point). Otherwise the round is taken back and the rounds end (`OPT0080`). A met worst slack at the start changes nothing (`OPT0081`). The rounds stop at `opt.remap_timing.rounds` (`OPT0082` when they still gained), when a round finds no gate in its scope (`OPT0085`) or when the design has no worst slack (`OPT0086`). With `opt.remap_timing.area_remap` one area remap of the cells the kept rounds made follows; it is kept only when the worst slack is not worse and the area is smaller (`OPT0083`). Hold is not read. The output has the figures at the start and the end, the rounds, the area remap and the work of the timer. A failed run leaves the design as it was. The result is the same at any thread count.",
+            The timer syncs once and the round is kept only when the worst setup slack is strictly better (fixed point). Otherwise the round is taken back and the rounds end (`OPT0080`). A met worst slack at the start changes nothing (`OPT0081`). The rounds stop at `opt.remap_timing.rounds` (`OPT0082` when they still gained), when a round makes no edit (`OPT0085`: no gate in its scope, every region constant or unchanged, nothing to size) or when the design has no worst slack (`OPT0086`). With `opt.remap_timing.area_remap` one area remap of the cells the kept rounds made follows; it is kept only when the worst slack is not worse and the area is smaller (`OPT0083`). Hold is not read. The output has the figures at the start and the end, the rounds, the area remap and the work of the timer. A failed run leaves the design as it was. The result is the same at any thread count.",
         )
         .with_examples(const { &[Example::flow(
             "Remap the critical region of a small mapped netlist",
@@ -251,9 +251,9 @@ params = {}
         )] })
         .with_see_also(&["synth.map", "opt.repair_timing", "opt.buffer"])
         .with_diagnostics(&[
-            "APP1426", "APP1428", "OPT0080", "OPT0081", "OPT0082", "OPT0083", "OPT0084",
-            "OPT0085", "OPT0086", "SYN0429", "SYN0461", "SYN0465", "TIM0101", "KRN0002",
-            "KRN0003",
+            "APP1428", "OPT0080", "OPT0081", "OPT0082", "OPT0083", "OPT0084",
+            "OPT0085", "OPT0086", "SYN0418", "SYN0429", "SYN0430", "SYN0461", "SYN0465",
+            "TIM0101", "KRN0002", "KRN0003",
         ])
         .with_phases(&["remap"])
         .with_optional_phases(&[
@@ -271,11 +271,14 @@ params = {}
     }
 
     fn run(&self, ctx: &mut Ctx, _: RemapTimingParams) -> Result<RemapTimingOut, Diagnostic> {
-        crate::timing::note_first_scenario(ctx, "opt.remap_timing");
         let mut commits = 0_u32;
-        match body(ctx, &mut commits) {
+        let mut rows = Rows::new(0);
+        match body(ctx, &mut commits, &mut rows) {
             Ok(o) => Ok(o),
-            Err(e) => Err(super::undo_commits(ctx, commits, e)),
+            Err(e) => {
+                rows.fail(ctx);
+                Err(super::undo_commits(ctx, commits, e))
+            }
         }
     }
 }
@@ -320,6 +323,14 @@ impl Rows {
         });
     }
 
+    /// The run failed after its first row: its edits are taken back, and the loop stops with
+    /// `failed`. A loop that sent no row sends no stop.
+    fn fail(&mut self, ctx: &Ctx) {
+        if self.shown.take().is_some() {
+            ctx.env.live.stop(self.kind, "failed");
+        }
+    }
+
     /// The stop, after one more row with the figures of the end when they differ from the last
     /// row. A loop that sent no row sends no stop.
     fn finish(&mut self, ctx: &Ctx, code: &'static str, end: &RemapFigures) {
@@ -338,6 +349,11 @@ impl Rows {
             ctx.env.live.stop(self.kind, code);
         }
     }
+}
+
+/// A slack in ps for a message: three decimals, `none` without one.
+fn show_ps(v: Option<f64>) -> String {
+    v.map_or_else(|| "none".to_owned(), |x| format!("{:.3}", x + 0.0))
 }
 
 /// The count of cells with two outputs in the design.
@@ -388,7 +404,11 @@ fn area_delta(
     clippy::cast_precision_loss,
     reason = "the rounds and the area remap in order; counts of a row"
 )]
-fn body(ctx: &mut Ctx, commits: &mut u32) -> Result<RemapTimingOut, Diagnostic> {
+fn body(
+    ctx: &mut Ctx,
+    commits: &mut u32,
+    rows: &mut Rows,
+) -> Result<RemapTimingOut, Diagnostic> {
     let rk = OptRemapTimingKnobs::from_values(&ctx.env.knobs)?;
     let map = MapKnobs::from_values(&ctx.env.knobs)?;
     let synth = SynthKnobs::from_values(&ctx.env.knobs)?;
@@ -420,7 +440,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32) -> Result<RemapTimingOut, Diagnostic> 
         Ok(d) => d,
         Err(diags) => return Err(fail(ctx, diags, "reading synth.dont_use")),
     };
-    for n in model.notes(&ctx.env.knobs) {
+    for n in model.notes(&ctx.env.knobs, &tk) {
         ctx.env.emit(n);
     }
     let snap0 = ctx.db.snapshot();
@@ -465,14 +485,14 @@ fn body(ctx: &mut Ctx, commits: &mut u32) -> Result<RemapTimingOut, Diagnostic> 
         return Ok(out);
     };
     let rounds = u32::try_from(rk.rounds).unwrap_or(u32::MAX);
-    let mut rows = Rows::new(rounds);
+    rows.limit = rounds;
     rows.put(ctx, 0, 1.0, &cur, [0.0; 5]);
     if START_RULE.done(wns_fs) {
         ctx.env.emit(Diagnostic::new(
             REMAP_MET,
             format!(
-                "the worst setup slack under the step model is {:?} ps: nothing is remapped",
-                cur.wns_ps
+                "the worst setup slack under the step model is {} ps: nothing is remapped",
+                show_ps(cur.wns_ps)
             ),
         ));
         "met".clone_into(&mut out.stop);
@@ -482,7 +502,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32) -> Result<RemapTimingOut, Diagnostic> 
     // The epsilon of `wns_range` is the measured error of the timer of the model, or the
     // registered range with `SYN0465`, noted once per command.
     let wire = model.wire();
-    let line = CellLine::new(libs0, &lib, tk.gain_target, true);
+    let line = model.region_model(libs0, &lib, &tk);
     let run = |groups: bool| RegionRun {
         model: &line,
         wire: &*wire,
@@ -578,7 +598,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32) -> Result<RemapTimingOut, Diagnostic> 
                 };
                 ctx.env.emit(Diagnostic::new(
                     REMAP_NO_GATE,
-                    format!("round {round} of the remap: {what}; the rounds end"),
+                    format!("round {round} of the remap made no edit: {what}; the rounds end"),
                 ));
                 round -= 1;
                 stop = "no_gate";
@@ -618,7 +638,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32) -> Result<RemapTimingOut, Diagnostic> 
             ctx.env.emit(Diagnostic::new(
                 REMAP_NO_GATE,
                 format!(
-                    "round {round} of the remap: every one of {} regions has the cells its cover gives and no cell needs another size; the rounds end",
+                    "round {round} of the remap made no edit: every one of {} regions has the cells its cover gives and no cell needs another size; the rounds end",
                     rep.unchanged
                 ),
             ));
@@ -627,8 +647,11 @@ fn body(ctx: &mut Ctx, commits: &mut u32) -> Result<RemapTimingOut, Diagnostic> 
             break;
         }
         let delta = area_delta(&snap.design, t.design(), &rep, &resized);
-        let _ = t.commit("opt.remap_timing");
+        let change = t.commit("opt.remap_timing");
         *commits += 1;
+        for n in change.notes {
+            ctx.env.emit(n);
+        }
         let sync_phase = ctx.env.live.phase("sync");
         prov.sync(&ctx.db, &ctx.env.job)?;
         let f = prov.figures()?;
@@ -666,6 +689,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32) -> Result<RemapTimingOut, Diagnostic> 
         rows.put(ctx, round, if kept { 1.0 } else { 0.0 }, &after, moves);
         if kept {
             out.kept_rounds += 1;
+            st.keep_round();
             wns_fs = f.wns_fixed.unwrap_or(wns_fs);
             cur = after;
             for (_, i) in &rep.deleted_ids {
@@ -684,8 +708,9 @@ fn body(ctx: &mut Ctx, commits: &mut u32) -> Result<RemapTimingOut, Diagnostic> 
         ctx.env.emit(Diagnostic::new(
             REMAP_NO_GAIN,
             format!(
-                "round {round} of the remap was undone: worst slack {:?} -> {:?} ps",
-                cur.wns_ps, after.wns_ps
+                "round {round} of the remap was undone: worst slack {} -> {} ps",
+                show_ps(cur.wns_ps),
+                show_ps(after.wns_ps)
             ),
         ));
         stop = "no_gain";
@@ -695,8 +720,8 @@ fn body(ctx: &mut Ctx, commits: &mut u32) -> Result<RemapTimingOut, Diagnostic> 
         ctx.env.emit(Diagnostic::new(
             REMAP_ROUND_LIMIT,
             format!(
-                "the remap stopped at `opt.remap_timing.rounds` = {rounds} with the worst slack {:?} ps, still improving",
-                cur.wns_ps
+                "the remap stopped at `opt.remap_timing.rounds` = {rounds} with the worst slack {} ps, still improving",
+                show_ps(cur.wns_ps)
             ),
         ));
     }
@@ -739,8 +764,11 @@ fn body(ctx: &mut Ctx, commits: &mut u32) -> Result<RemapTimingOut, Diagnostic> 
             Ok(Planned::Spliced(rep)) => {
                 emit_notes(&mut ctx.env, &rep, &mut noted_epsilon);
                 let delta = area_delta(&snap.design, t.design(), &rep, &Sized::default());
-                let _ = t.commit("opt.remap_timing");
+                let change = t.commit("opt.remap_timing");
                 *commits += 1;
+                for n in change.notes {
+                    ctx.env.emit(n);
+                }
                 prov.sync(&ctx.db, &ctx.env.job)?;
                 let f = prov.figures()?;
                 let after_area = cur.area_um2 + delta;
@@ -773,13 +801,17 @@ fn body(ctx: &mut Ctx, commits: &mut u32) -> Result<RemapTimingOut, Diagnostic> 
                 });
                 if kept {
                     cur = after;
+                    st.keep_round();
                 } else {
                     undo_round(ctx, &mut st, &mut prov, commits, true)?;
                     ctx.env.emit(Diagnostic::new(
                         REMAP_AREA_UNDONE,
                         format!(
-                            "the area remap was undone: worst slack {:?} -> {:?} ps, area {:.3} -> {:.3} um2",
-                            cur.wns_ps, after.wns_ps, cur.area_um2, after_area
+                            "the area remap was undone: worst slack {} -> {} ps, area {:.3} -> {:.3} um2",
+                            show_ps(cur.wns_ps),
+                            show_ps(after.wns_ps),
+                            cur.area_um2,
+                            after_area
                         ),
                     ));
                 }

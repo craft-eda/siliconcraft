@@ -188,20 +188,56 @@ pub(crate) fn worst_gate_slack(
 /// The gates of each module, ascending by module and instance.
 type Gates = Vec<(ModuleId, Vec<GateInst>)>;
 
+/// What a round changed in the state, to take it back: the gates it deleted (with their
+/// module), the instances it created and the counters of the names it moved.
+struct Undo {
+    removed: Vec<(ModuleId, GateInst)>,
+    created: Vec<(ModuleId, InstId)>,
+    /// The counter of each module whose names the round used, before the round (`None`: none).
+    names: Vec<(u32, Option<u32>)>,
+}
+
+/// The name counters of a round: the ones of `RoundState` and the ones the round moved. Only
+/// the modules the round splices into are copied.
+pub(crate) struct Names<'a> {
+    base: &'a BTreeMap<u32, u32>,
+    moved: BTreeMap<u32, u32>,
+}
+
+impl<'a> Names<'a> {
+    fn new(base: &'a BTreeMap<u32, u32>) -> Names<'a> {
+        Names {
+            base,
+            moved: BTreeMap::new(),
+        }
+    }
+
+    /// The counter of module `m`.
+    fn next(&mut self, m: ModuleId) -> &mut u32 {
+        let base = self.base.get(&m.raw()).copied().unwrap_or(0);
+        self.moved.entry(m.raw()).or_insert(base)
+    }
+}
+
 /// What carries across rounds of a loop: the gates of each module, the net view and the next
 /// names. A round patches each from the instances it created and deleted; the patch of a round
-/// is a layer over the state before it ([`RoundState::undo_round`] takes it off), so a loop
-/// never reads the design again.
+/// is a layer over the state before it ([`RoundState::undo_round`] takes it off, and
+/// [`RoundState::keep_round`] drops what is needed to take it off), so a loop never reads the
+/// design again.
 ///
-/// Work and memory: the gate list of a module is made again once per round (a copy of the list,
-/// serial, of the order of the parallel slack read that the round makes over the same gates);
-/// the net view takes one layer of the touched nets; the names are one counter per module.
+/// Work and memory: a round patches the sorted gate lists in place: the deleted instances are
+/// found by binary search and taken out in one pass over the tail of the list from the first of
+/// them (a move of elements, no clone), the created ones (the highest IDs, found by binary
+/// search too) are put in. The one undo record holds the deleted gates, the created IDs and the
+/// counters of the modules the round named cells in: the edit of the round, never the design,
+/// and it is cleared when the round is kept. The net view takes one layer of the touched nets;
+/// the names are one counter per module.
 pub(crate) struct RoundState {
     gates: Gates,
     view: NetView,
     names: BTreeMap<u32, u32>,
     fixed: BTreeSet<String>,
-    saved: Vec<(Gates, BTreeMap<u32, u32>)>,
+    undo: Option<Undo>,
 }
 
 impl RoundState {
@@ -218,7 +254,7 @@ impl RoundState {
             view: NetView::new(d),
             names: next_names(d),
             fixed,
-            saved: Vec::new(),
+            undo: None,
         })
     }
 
@@ -234,51 +270,114 @@ impl RoundState {
             .any(|(_, g)| g.binary_search_by_key(&i.raw(), |x| x.inst.raw()).is_ok())
     }
 
-    /// Takes the newest round off: gates, view and names are as they were before it.
+    /// The round is kept: its undo record is dropped.
+    pub(crate) fn keep_round(&mut self) {
+        self.undo = None;
+    }
+
+    /// Takes the newest round off: gates, view and names are as they were before it. Nothing
+    /// when the round was kept.
     pub(crate) fn undo_round(&mut self) {
-        if let Some((gates, names)) = self.saved.pop() {
-            self.gates = gates;
-            self.names = names;
-            self.view.pop_layer();
+        let Some(u) = self.undo.take() else {
+            return;
+        };
+        for &(m, i) in &u.created {
+            if let Some(g) = self.list(m)
+                && let Ok(k) = g.binary_search_by_key(&i.raw(), |x| x.inst.raw())
+            {
+                g.remove(k);
+            }
         }
+        for (m, g) in u.removed {
+            let list = self.list_or_new(m);
+            if let Err(k) = list.binary_search_by_key(&g.inst.raw(), |x| x.inst.raw()) {
+                list.insert(k, g);
+            }
+        }
+        self.gates.retain(|(_, g)| !g.is_empty());
+        for (m, n) in u.names {
+            match n {
+                Some(n) => {
+                    self.names.insert(m, n);
+                }
+                None => {
+                    self.names.remove(&m);
+                }
+            }
+        }
+        self.view.pop_layer();
+    }
+
+    /// The gate list of module `m`, when it has one.
+    fn list(&mut self, m: ModuleId) -> Option<&mut Vec<GateInst>> {
+        let k = self.gates.binary_search_by_key(&m.raw(), |x| x.0.raw()).ok()?;
+        Some(&mut self.gates[k].1)
+    }
+
+    /// The gate list of module `m`, made when the module has none.
+    fn list_or_new(&mut self, m: ModuleId) -> &mut Vec<GateInst> {
+        let k = match self.gates.binary_search_by_key(&m.raw(), |x| x.0.raw()) {
+            Ok(k) => k,
+            Err(k) => {
+                self.gates.insert(k, (m, Vec::new()));
+                k
+            }
+        };
+        &mut self.gates[k].1
     }
 
     /// Patches the state by a round that spliced `report` into `after` (the design of the open
-    /// transaction), from `before` (the design the round read).
+    /// transaction), from `before` (the design the round read); `names` are the counters the
+    /// round moved.
     fn patch(
         &mut self,
         before: &sc_db::Design,
         after: &sc_db::Design,
-        names_before: BTreeMap<u32, u32>,
+        names: BTreeMap<u32, u32>,
         report: &ScopeReport,
     ) -> Result<(), Diagnostic> {
-        let deleted: BTreeSet<u32> = report.deleted_ids.iter().map(|x| x.1.raw()).collect();
-        let mut by_module: BTreeMap<u32, Vec<GateInst>> = self
-            .gates
-            .iter()
-            .map(|(m, g)| {
-                (
-                    m.raw(),
-                    g.iter()
-                        .filter(|x| !deleted.contains(&x.inst.raw()))
-                        .cloned()
-                        .collect(),
-                )
-            })
-            .collect();
+        // The new gates are read first: an error leaves the state as it was.
+        let mut made: Vec<(ModuleId, GateInst)> = Vec::new();
         for &(m, i) in &report.created_ids {
             if let Some(g) = gate_inst(after, i, &self.fixed)? {
-                by_module.entry(m.raw()).or_default().push(g);
+                made.push((m, g));
             }
         }
-        for g in by_module.values_mut() {
-            g.sort_by_key(|x| x.inst.raw());
+        let mut removed: Vec<(ModuleId, GateInst)> = Vec::new();
+        let mut doomed: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        for &(m, i) in &report.deleted_ids {
+            doomed.entry(m.raw()).or_default().push(i.raw());
         }
-        let new: Vec<(ModuleId, Vec<GateInst>)> = by_module
-            .into_iter()
-            .filter(|(_, g)| !g.is_empty())
-            .map(|(m, g)| (ModuleId::new(m), g))
-            .collect();
+        for (m, mut ids) in doomed {
+            ids.sort_unstable();
+            let Some(list) = self.list(ModuleId::new(m)) else {
+                continue;
+            };
+            // One pass from the first deleted gate on: the kept ones move down.
+            let Some(first) = ids
+                .iter()
+                .filter_map(|&i| list.binary_search_by_key(&i, |x| x.inst.raw()).ok())
+                .min()
+            else {
+                continue;
+            };
+            let tail: Vec<GateInst> = list.drain(first..).collect();
+            for g in tail {
+                if ids.binary_search(&g.inst.raw()).is_ok() {
+                    removed.push((ModuleId::new(m), g));
+                } else {
+                    list.push(g);
+                }
+            }
+        }
+        for (m, g) in made {
+            let list = self.list_or_new(m);
+            let k = list
+                .binary_search_by_key(&g.inst.raw(), |x| x.inst.raw())
+                .unwrap_or_else(|k| k);
+            list.insert(k, g);
+        }
+        self.gates.retain(|(_, g)| !g.is_empty());
         let mut touched: BTreeSet<NetId> = BTreeSet::new();
         for &(_, i) in &report.deleted_ids {
             touched.extend(
@@ -299,8 +398,16 @@ impl RoundState {
         }
         let touched: Vec<NetId> = touched.into_iter().collect();
         self.view.push_layer(after, &created, &touched);
-        let old = std::mem::replace(&mut self.gates, new);
-        self.saved.push((old, names_before));
+        let before_names: Vec<(u32, Option<u32>)> = names
+            .keys()
+            .map(|m| (*m, self.names.get(m).copied()))
+            .collect();
+        self.names.extend(names);
+        self.undo = Some(Undo {
+            removed,
+            created: report.created_ids.clone(),
+            names: before_names,
+        });
         Ok(())
     }
 }
@@ -348,7 +455,7 @@ fn run_wave(
     t: &mut sc_db::Txn<'_>,
     w: &Wave<'_>,
     wave: &[Prepared],
-    names: &mut BTreeMap<u32, u32>,
+    names: &mut Names<'_>,
     report: &mut ScopeReport,
 ) -> Result<(), Vec<Diagnostic>> {
     let one = |d: Diagnostic| vec![d];
@@ -397,7 +504,7 @@ fn run_wave(
     let mut afters: Vec<NetRegion> = Vec::new();
     for &(p, c) in &kept {
         let splice_phase = w.live.phase("splice");
-        let next = names.entry(p.module.raw()).or_insert(0);
+        let next = names.next(p.module);
         let s = splice(
             &p.region.ir,
             t,
@@ -450,36 +557,6 @@ fn run_wave(
     Ok(())
 }
 
-/// The slack of each gate of the design, in module order and then instance order: the least
-/// over its output nets (NaN for a gate none of whose nets the timer knows). One read of the
-/// timer (`net_slack_ready`, in parallel).
-fn round_slacks(
-    prov: &mut NetlistTiming,
-    by_module: &[(ModuleId, Vec<GateInst>)],
-    job: &sc_kernel::Job,
-) -> Result<Vec<f64>, Diagnostic> {
-    let nets: Vec<NetId> = by_module
-        .iter()
-        .flat_map(|(_, g)| g.iter().flat_map(|x| x.outputs.iter().copied()))
-        .collect();
-    let slack = prov.net_slack_ready(&nets, job)?;
-    let mut at = 0;
-    let mut out = Vec::new();
-    for (_, g) in by_module {
-        for x in g {
-            let mut s = f64::NAN;
-            for &v in &slack[at..at + x.outputs.len()] {
-                if !v.is_nan() && (s.is_nan() || v < s) {
-                    s = v;
-                }
-            }
-            at += x.outputs.len();
-            out.push(s);
-        }
-    }
-    Ok(out)
-}
-
 /// One round of a scoped rewrite: the seeds of `rw` from the slack of the gates, the regions
 /// grown from them and cut by cost, each covered (in parallel, in waves) and spliced into `t`
 /// (serially, in region order), each checked by simulation before the transaction commits.
@@ -523,7 +600,7 @@ pub(crate) fn rewrite_round(
     };
     let bounds_phase = env.live.phase("bounds");
     let job = &env.job;
-    let slack = round_slacks(prov, &st.gates, job).map_err(one)?;
+    let slack = prov.gate_slack_ready(&st.gates, job).map_err(one)?;
     let worst = slack
         .iter()
         .copied()
@@ -550,8 +627,7 @@ pub(crate) fn rewrite_round(
     if regions.is_empty() {
         return Ok(Planned::Noop(NoopWhy::NoGate(slack.len()), report));
     }
-    let mut names = st.names.clone();
-    let names_before = st.names.clone();
+    let mut names = Names::new(&st.names);
     let w = Wave {
         libs: lib_set,
         lib,
@@ -647,9 +723,8 @@ pub(crate) fn rewrite_round(
         };
         return Ok(Planned::Noop(why, report));
     }
-    st.names = names;
-    st.patch(design, t.design(), names_before, &report)
-        .map_err(one)?;
+    let moved = names.moved;
+    st.patch(design, t.design(), moved, &report).map_err(one)?;
     Ok(Planned::Spliced(report))
 }
 
@@ -747,7 +822,81 @@ pub(crate) fn plan(
 
 #[cfg(test)]
 mod tests {
-    use super::fixed_names;
+    use super::{RoundState, ScopeReport, fixed_names};
+    use crate::synth::rewrite::tests::{chain, sky130};
+    use sc_core::id::ModuleId;
+    use sc_core::names::NameLookup;
+    use sc_db::MasterRef;
+    use sc_synth::net_region::design_gates;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    type Gates = Vec<(ModuleId, Vec<sc_synth::net_region::GateInst>)>;
+
+    /// `g0 = nand2_1`, `g1 = inv_1` and a sink; a round that deletes `g1` and makes `g7`, an
+    /// inverter on the same nets, is patched into the state. Returns the state, the gates
+    /// before the round and the gates a fresh read of the design after it gives.
+    fn spliced() -> (RoundState, Gates, Gates, sc_db::Design) {
+        let libs = sky130();
+        let (mut db, _g0, g1) = chain(1);
+        let before = db.snapshot();
+        let none = BTreeSet::new();
+        let mut st = RoundState::new(&before.design, none.clone()).unwrap();
+        let first = design_gates(&before.design, &none).unwrap();
+        assert_eq!(st.gates, first);
+        let top = ModuleId::new(0);
+        let d = &before.design;
+        let pins: Vec<_> = d
+            .pins_of(g1)
+            .into_iter()
+            .map(|p| {
+                (
+                    d.name(*d.pins.port.get(p.raw())).to_owned(),
+                    d.pins.net.get(p.raw()).unwrap(),
+                )
+            })
+            .collect();
+        let mut t = db.begin();
+        t.delete_inst(g1).unwrap();
+        let inv = libs.cell("sky130_fd_sc_hd__inv_1").unwrap();
+        let g7 = t.add_inst("g7", top, MasterRef::LibCell(inv)).unwrap();
+        for (name, net) in &pins {
+            let pin = t.add_pin(g7, name).unwrap();
+            t.connect(pin, Some(*net)).unwrap();
+        }
+        let report = ScopeReport {
+            created_ids: vec![(top, g7)],
+            deleted_ids: vec![(top, g1)],
+            ..ScopeReport::default()
+        };
+        let mut moved = BTreeMap::new();
+        moved.insert(0, 8);
+        st.patch(&before.design, t.design(), moved, &report)
+            .unwrap();
+        let _ = t.commit("round");
+        let fresh = design_gates(&db.snapshot().design, &none).unwrap();
+        (st, first, fresh, before.design.clone())
+    }
+
+    #[test]
+    fn a_round_patches_the_gate_lists_in_place_and_takes_them_back() {
+        let (mut st, first, fresh, before) = spliced();
+        assert_eq!(st.gates, fresh);
+        assert_ne!(st.gates, first);
+        assert_eq!(st.names.get(&0), Some(&8));
+        st.undo_round();
+        assert_eq!(st.gates, first);
+        assert_eq!(st.names, sc_synth::next_names(&before));
+    }
+
+    #[test]
+    fn a_kept_round_has_no_undo_record() {
+        let (mut st, _, fresh, _) = spliced();
+        st.keep_round();
+        st.undo_round();
+        assert_eq!(st.gates, fresh);
+        assert_eq!(st.names.get(&0), Some(&8));
+    }
+
     use sc_bit::BitIr;
     use sc_core::id::LibCellId;
 

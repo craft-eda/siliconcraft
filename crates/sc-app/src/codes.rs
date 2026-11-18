@@ -1122,7 +1122,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: STEP_MODEL_FIXES,
         summary: "a step is given a knob that its timing model fixes",
-        explanation: "The step times with a named model (`m1` for the remap of the critical region), and the model fixes some knobs: `map.gain` at `timing.gain_target`, `map.fanout_term` at true and `timing.buffered` at off. The knob was given another value for the step; the model's value is used and the given value is not. The message names the model, the knob, the value it is fixed at and the given value. Leave the knob out, or set it to the value of the model. Severity: note.",
+        explanation: "The step times with a named model (`m1` for the remap of the critical region), and the model fixes some knobs: `map.gain` at `timing.gain_target`, `map.fanout_term` at true, `timing.buffered` at off, `timing.delay_calc` at gain and `timing.wire` at none. The knob was given another value for the step; the model's value is used and the given value is not. The message names the model, the knob, the value it is fixed at and the given value. Leave the knob out, or set it to the value of the model. Severity: note.",
     },
     CodeInfo {
         code: SERVED_NO_FILE,

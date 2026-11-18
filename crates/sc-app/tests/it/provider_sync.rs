@@ -1,11 +1,14 @@
 //! The step model M1 and the incremental sync of its provider (needs `SC_SKY130_HD`).
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::knob::{KnobValue, KnobValues};
+use sc_api::knob::{KnobValue, KnobValues, Knobs as _};
 use sc_app::{NetlistTiming, StepModel};
-use sc_core::id::NetId;
+use sc_core::id::{InstId, NetId};
 use sc_kernel::{Ctx, run_at};
-use sc_synth::{CellLine, MatchDelay, MatchLib};
+use sc_synth::net_region::{NetView, design_gates, import_region};
+use sc_synth::{Bounds, CellLine, DelayMode, LitNets, MatchDelay, MatchLib, NoWire};
+use sc_app::ProviderOpts;
+use sc_timing::{El, Scenario, WireKnobs};
 use sc_timing::TimingKnobs;
 
 use super::synth_map::{call, knob, registry, scoped, sky130, timed_ctx};
@@ -116,7 +119,8 @@ fn a_given_map_gain_fanout_term_or_buffered_says_so_with_app1428() {
     for r in registry().knobs() {
         k.insert(r.name.clone(), r.default.clone());
     }
-    let notes = StepModel::M1.notes(&k);
+    let tk = TimingKnobs::default();
+    let notes = StepModel::M1.notes(&k, &tk);
     assert!(notes.is_empty(), "{notes:?}");
     k.insert("map.gain".into(), KnobValue::Float(5.0));
     k.mark_given("map.gain");
@@ -124,8 +128,12 @@ fn a_given_map_gain_fanout_term_or_buffered_says_so_with_app1428() {
     k.mark_given("map.fanout_term");
     k.insert("timing.buffered".into(), KnobValue::Str("on".into()));
     k.mark_given("timing.buffered");
-    let notes = StepModel::M1.notes(&k);
-    assert_eq!(notes.len(), 3, "{notes:?}");
+    k.insert("timing.delay_calc".into(), KnobValue::Str("correlate".into()));
+    k.mark_given("timing.delay_calc");
+    k.insert("timing.wire".into(), KnobValue::Str("steiner".into()));
+    k.mark_given("timing.wire");
+    let notes = StepModel::M1.notes(&k, &tk);
+    assert_eq!(notes.len(), 5, "{notes:?}");
     for n in &notes {
         assert_eq!(n.code().as_str(), "APP1428");
         assert!(n.message.contains("model `m1`"), "{}", n.message);
@@ -142,4 +150,155 @@ fn a_given_map_gain_fanout_term_or_buffered_says_so_with_app1428() {
         notes[2].message,
         "the step times with the model `m1`, which fixes `timing.buffered` at \"off\"; the value `on` given for the step is not used"
     );
+    assert_eq!(
+        notes[3].message,
+        "the step times with the model `m1`, which fixes `timing.delay_calc` at \"gain\"; the value `correlate` given for the step is not used"
+    );
+    assert_eq!(
+        notes[4].message,
+        "the step times with the model `m1`, which fixes `timing.wire` at \"none\"; the value `steiner` given for the step is not used"
+    );
+    // The fixed value of `map.gain` is the gain target the step reads.
+    let tk6 = TimingKnobs {
+        gain_target: 6.0,
+        ..TimingKnobs::default()
+    };
+    let notes = StepModel::M1.notes(&k, &tk6);
+    assert!(notes[0].message.contains("`timing.gain_target` = 6;"), "{}", notes[0].message);
+}
+
+fn bounds_bits(b: &Bounds) -> Vec<Vec<u64>> {
+    [&b.arrival, &b.required, &b.load]
+        .iter()
+        .map(|v| v.iter().map(|x| x.to_bits()).collect())
+        .collect()
+}
+
+/// The times of regions cut from the gates of the design after a splice, read through the
+/// synced provider and through a fresh one: bit for bit equal. The second half of the gates
+/// holds the cells the splice made, and its outputs feed the first half and the sinks the
+/// splice moved, so the pin tables after the patch decide the required times and the loads.
+#[test]
+fn the_times_of_a_region_after_a_splice_equal_a_fresh_provider() {
+    let mut c = mapped();
+    let mut p = NetlistTiming::for_model_in(&c.db, StepModel::M1, &c.env).unwrap();
+    remap(&mut c);
+    p.sync(&c.db, &c.env.job).unwrap();
+    assert_eq!(p.table_rebuilds(), 0);
+    let mut fresh = NetlistTiming::for_model(&c.db.snapshot(), StepModel::M1, &c.env).unwrap();
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    let view = NetView::new(d);
+    let mut cuts = 0;
+    for (m, gates) in design_gates(d, &std::collections::BTreeSet::new()).unwrap() {
+        let all: Vec<InstId> = gates.iter().map(|g| g.inst).collect();
+        let half = all.len() / 2;
+        for part in [&all[..], &all[half..], &all[..half]] {
+            if part.is_empty() {
+                continue;
+            }
+            let r = import_region(d, &view, m, part).unwrap();
+            let ids: Vec<InstId> = r.region.gates.iter().map(|x| x.1).collect();
+            let got = p
+                .times_in(&r.nets, &ids, &r.region.leaves, &r.outputs, &c.env.job)
+                .unwrap();
+            let want = fresh
+                .times_in(&r.nets, &ids, &r.region.leaves, &r.outputs, &c.env.job)
+                .unwrap();
+            assert!(got.required.iter().any(|x| x.is_finite()));
+            assert_eq!(bounds_bits(&got), bounds_bits(&want));
+            cuts += 1;
+        }
+    }
+    assert!(cuts >= 2);
+}
+
+/// The sky130 library with every table value times `k`, as the corner `slow`.
+fn slow_corner(k: f64) -> sc_db::LibSet {
+    let mut s = sky130().clone();
+    "slow".clone_into(&mut s.corner);
+    for l in &mut s.libs {
+        let lib = std::sync::Arc::make_mut(&mut l.library);
+        for m in &mut lib.masters {
+            for a in &mut m.arcs {
+                let n = std::sync::Arc::make_mut(&mut a.tables);
+                for t in [
+                    &mut n.cell_rise,
+                    &mut n.cell_fall,
+                    &mut n.rise_transition,
+                    &mut n.fall_transition,
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    t.values.iter_mut().for_each(|v| *v *= k);
+                }
+            }
+        }
+    }
+    s
+}
+
+/// Every read of the loop is the worst over the scenarios: the seeds, the keep rule and the
+/// figures. The gain mode of the step model times the first corner only (`TIM0805`), so the
+/// provider is read in the mode of the tables, which times both corners.
+#[test]
+fn the_reads_are_the_worst_over_the_scenarios() {
+    let mut c = mapped();
+    let first = c.db.snapshot().design.corners[0].name.clone();
+    let mut t = c.db.begin();
+    t.add_corner("slow", "slow", slow_corner(2.0)).unwrap();
+    let def = |name: &str, corner: &str| sc_db::ScenarioDef {
+        name: name.to_owned(),
+        corner: corner.to_owned(),
+        mode: "default".to_owned(),
+        setup: true,
+        hold: true,
+    };
+    t.set_scenarios(vec![def("typ", &first), def("slow", "slow")])
+        .unwrap();
+    let _ = t.commit("scenarios");
+    let tk = TimingKnobs::from_values(&c.env.knobs).unwrap();
+    let wk = WireKnobs::from_values(&c.env.knobs).unwrap();
+    let mut p = NetlistTiming::new(
+        &c.db.snapshot(),
+        &tk,
+        &wk,
+        ProviderOpts {
+            delay: DelayMode::Nldm,
+        },
+        Box::new(NoWire),
+        LitNets::default(),
+        &c.env.job,
+    )
+    .unwrap();
+    let nets = live_nets(&c);
+    let ready = p.net_slack_ready(&nets, &c.env.job).unwrap();
+    let worst = p.net_slack(&nets, &c.env.job).unwrap();
+    assert_eq!(bits(&ready), bits(&worst));
+    // The slow corner decides: no net is better than in the first scenario, some are worse.
+    let tm = p.timer_mut();
+    let mut worse = 0;
+    for (&n, r) in nets.iter().zip(&ready) {
+        let Some(f) = tm.graph_net(n) else { continue };
+        let v = tm.graph().nets.driver[f as usize];
+        if v == sc_timing::graph::NONE {
+            continue;
+        }
+        let one = tm
+            .slack(sc_timing::VertexId(v), Scenario(0), El::Late)
+            .unwrap()
+            .map_or(f64::INFINITY, |[a, b]| a.min(b));
+        assert!(*r <= one, "net {}: {r} > {one}", n.raw());
+        worse += usize::from(*r < one);
+    }
+    assert!(worse > 0);
+    let f = p.figures().unwrap();
+    let tm = p.timer_mut();
+    let (w0, t0) = tm.wns_tns(Scenario(0), El::Late).unwrap();
+    let (w1, t1) = tm.wns_tns(Scenario(1), El::Late).unwrap();
+    assert!(w1.unwrap() < w0.unwrap());
+    assert_eq!(f.wns_ps.unwrap().to_bits(), w1.unwrap().to_bits());
+    assert_eq!(f.tns_ps.to_bits(), (t0 + t1).to_bits());
+    assert!(f.wns_fixed.unwrap() < 0);
 }

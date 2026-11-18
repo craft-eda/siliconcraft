@@ -8,8 +8,9 @@
 //! Harris 1999]), no wire, no buffered-net model. A region cover prices an arc with
 //! [`CellLine`] at `timing.gain_target`, with the fanout term.
 //!
-//! The model fixes `map.gain`, `map.fanout_term` and `timing.buffered`; a step that is given
-//! one of them says so with `APP1428` and times with the model's value.
+//! The model fixes `map.gain`, `map.fanout_term`, `timing.buffered`, `timing.delay_calc` and
+//! `timing.wire`; a step that is given one of them says so with `APP1428` and times with the
+//! model's value.
 
 use sc_api::diag::Diagnostic;
 use sc_api::knob::{KnobValue, KnobValues};
@@ -63,21 +64,17 @@ impl StepModel {
     }
 
     /// One `APP1428` note per knob the step was given that the model fixes, in the order
-    /// `map.gain`, `map.fanout_term`, `timing.buffered`. A knob given the value of the model
-    /// gets none: the value it is given is the one that is used.
+    /// `map.gain`, `map.fanout_term`, `timing.buffered`, `timing.delay_calc`, `timing.wire`. A
+    /// knob given the value of the model gets none: the value it is given is the one that is
+    /// used. `timing` holds the gain target the step reads (its default when it is not given).
     #[must_use]
-    pub fn notes(self, knobs: &KnobValues) -> Vec<Diagnostic> {
-        let target = knobs
-            .get("timing.gain_target")
-            .map_or_else(|| "timing.gain_target".to_owned(), show);
-        let fixed: [(&str, KnobValue, String); 3] = match self {
+    pub fn notes(self, knobs: &KnobValues, timing: &TimingKnobs) -> Vec<Diagnostic> {
+        let target = show(&KnobValue::Float(timing.gain_target));
+        let fixed: [(&str, KnobValue, String); 5] = match self {
             StepModel::M1 => [
                 (
                     "map.gain",
-                    knobs
-                        .get("timing.gain_target")
-                        .cloned()
-                        .unwrap_or(KnobValue::Float(4.0)),
+                    KnobValue::Float(timing.gain_target),
                     format!("`timing.gain_target` = {target}"),
                 ),
                 ("map.fanout_term", KnobValue::Bool(true), "true".to_owned()),
@@ -85,6 +82,16 @@ impl StepModel {
                     "timing.buffered",
                     KnobValue::Str("off".to_owned()),
                     "\"off\"".to_owned(),
+                ),
+                (
+                    "timing.delay_calc",
+                    KnobValue::Str("gain".to_owned()),
+                    "\"gain\"".to_owned(),
+                ),
+                (
+                    "timing.wire",
+                    KnobValue::Str("none".to_owned()),
+                    "\"none\"".to_owned(),
                 ),
             ],
         };
@@ -158,7 +165,7 @@ mod tests {
         k.insert("map.gain".into(), KnobValue::Float(4.0));
         k.insert("map.fanout_term".into(), KnobValue::Bool(true));
         k.insert("timing.buffered".into(), KnobValue::Str("off".into()));
-        let notes = StepModel::M1.notes(&k);
+        let notes = StepModel::M1.notes(&k, &TimingKnobs::default());
         assert_eq!(notes, Vec::<Diagnostic>::new());
     }
 }

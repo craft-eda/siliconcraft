@@ -653,6 +653,8 @@ impl Db {
             d.names |= x.names;
             d.insts.extend_from_slice(&x.insts);
             d.nets.extend_from_slice(&x.nets);
+            d.port_nets.extend_from_slice(&x.port_nets);
+            d.ports.extend_from_slice(&x.ports);
             d.dp_regions.extend_from_slice(&x.dp_regions);
             d.extensions.extend_from_slice(&x.extensions);
             d.all_placement |= x.all_placement;
@@ -664,6 +666,10 @@ impl Db {
         d.insts.dedup();
         d.nets.sort_unstable();
         d.nets.dedup();
+        d.port_nets.sort_unstable();
+        d.port_nets.dedup();
+        d.ports.sort_unstable();
+        d.ports.dedup();
         d.dp_regions.sort_unstable();
         d.dp_regions.dedup();
         d.extensions.sort_unstable();

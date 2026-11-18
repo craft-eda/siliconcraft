@@ -558,6 +558,13 @@ pub struct Dirty {
     pub insts: Vec<InstId>,
     /// Changed nets.
     pub nets: Vec<NetId>,
+    /// The nets whose ports changed: a port was connected to or taken off the net, a port on
+    /// it was deleted, or the net was deleted with its module or by `delete_nets`. Every net
+    /// of it is also in `nets`.
+    pub port_nets: Vec<NetId>,
+    /// The ports that were connected, disconnected or deleted by themselves (not with their
+    /// module).
+    pub ports: Vec<PortId>,
     /// Changed datapath regions: added, dissolved or merged ones.
     pub dp_regions: Vec<DpRegionId>,
     /// The names of the extensions that were set, retagged or removed, sorted.
@@ -667,9 +674,19 @@ impl Group {
                 Op::AddSeg { seg, .. } => d.nets.push(seg.net),
                 Op::SetParasitics { nets, .. } => d.nets.extend(nets.iter()),
                 Op::AddVia { via, .. } => d.nets.push(via.net),
-                Op::ConnectPort { net, prev, .. } => d.nets.extend(net.iter().chain(prev.iter())),
-                Op::DeletePort { net, io_pins, .. } => {
+                Op::ConnectPort {
+                    port, net, prev, ..
+                } => {
+                    d.ports.push(*port);
+                    d.nets.extend(net.iter().chain(prev.iter()));
+                    d.port_nets.extend(net.iter().chain(prev.iter()));
+                }
+                Op::DeletePort {
+                    port, net, io_pins, ..
+                } => {
+                    d.ports.push(*port);
                     d.nets.extend(net);
+                    d.port_nets.extend(net);
                     d.floorplan |= !io_pins.is_empty();
                 }
                 Op::SetDie { .. }
@@ -705,6 +722,7 @@ impl Group {
                 Op::DeleteModules { insts, nets, .. } => {
                     d.insts.extend(insts.iter());
                     d.nets.extend(nets.iter());
+                    d.port_nets.extend(nets.iter());
                 }
                 Op::AddInst { id, .. } => d.insts.push(*id),
                 Op::AddNet { id, .. } => d.nets.push(*id),
@@ -724,7 +742,10 @@ impl Group {
                     d.insts.push(*inst);
                     d.nets.extend(nets);
                 }
-                Op::DeleteNets { nets } => d.nets.extend(nets),
+                Op::DeleteNets { nets } => {
+                    d.nets.extend(nets);
+                    d.port_nets.extend(nets);
+                }
                 Op::SetExtension { name, .. } | Op::RemoveExtension { name, .. } => {
                     d.extensions.push(*name);
                 }
@@ -784,6 +805,10 @@ impl Group {
         d.insts.dedup();
         d.nets.sort_unstable();
         d.nets.dedup();
+        d.port_nets.sort_unstable();
+        d.port_nets.dedup();
+        d.ports.sort_unstable();
+        d.ports.dedup();
         d.dp_regions.sort_unstable();
         d.dp_regions.dedup();
         d.extensions.sort_unstable();
@@ -1006,7 +1031,7 @@ pub(crate) mod invalidation_tests {
                     net: Some(n),
                     prev: None,
                 },
-                d!(topology: true, nets: vec![n]),
+                d!(topology: true, nets: vec![n], port_nets: vec![n], ports: vec![port]),
             ),
             (
                 Op::DeletePort {
@@ -1014,7 +1039,7 @@ pub(crate) mod invalidation_tests {
                     net: Some(n),
                     io_pins: vec![io],
                 },
-                d!(topology: true, names: true, nets: vec![n], floorplan: true, all_placement: true),
+                d!(topology: true, names: true, nets: vec![n], port_nets: vec![n], ports: vec![port], floorplan: true, all_placement: true),
             ),
             (
                 Op::AddBus {
@@ -1028,6 +1053,10 @@ pub(crate) mod invalidation_tests {
                 d!(topology: true, names: true),
             ),
             (Op::DeleteBus { bus }, d!(topology: true, names: true)),
+            (
+                Op::DeleteNets { nets: vec![n] },
+                d!(topology: true, names: true, nets: vec![n], port_nets: vec![n]),
+            ),
             (
                 Op::SetTop {
                     top: Some(m),

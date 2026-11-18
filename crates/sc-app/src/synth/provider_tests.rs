@@ -40,7 +40,7 @@ use sc_synth::{
 };
 use sc_timing::{TimingKnobs, WireKnobs};
 
-use super::{NetlistTiming, ProviderOpts};
+use super::{NetlistTiming, ProviderOpts, Tables};
 use crate::timing::step_model::StepModel;
 
 fn pin(name: &str, dir: PinDirection, function: Option<Function>) -> MasterPin {
@@ -986,4 +986,47 @@ fn an_m1_provider_gives_the_hand_computed_gain_arrival() {
     let pin = *snap.design.pins_of(sinks[5]).first().unwrap();
     let v = p.pin_vertex(pin.raw()).unwrap();
     assert_eq!(p.arrival(v).unwrap().to_bits(), want.to_bits());
+}
+
+/// The port rows of a patch are those of a fresh table: the rows of the nets a port was
+/// connected to, taken off or deleted on are made again, and no other.
+#[test]
+fn the_port_rows_of_a_patch_equal_a_fresh_table() {
+    let mut db = Db::new();
+    let mut t = db.begin();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    let (a, b, c) = (
+        t.add_net("a", top).unwrap(),
+        t.add_net("b", top).unwrap(),
+        t.add_net("c", top).unwrap(),
+    );
+    let p = t.add_port(top, "p", None, PortDir::Input).unwrap();
+    t.connect_port(p, Some(a)).unwrap();
+    let q = t.add_port(top, "q", None, PortDir::Output).unwrap();
+    t.connect_port(q, Some(c)).unwrap();
+    let r = t.add_port(top, "r", None, PortDir::Output).unwrap();
+    t.connect_port(r, Some(c)).unwrap();
+    let _ = t.commit("design");
+    let s0 = db.snapshot();
+    let mut tables = Tables::new(&s0);
+    let rows = |t: &Tables, n: NetId| t.net_ports.get(n.raw()).collect::<Vec<u32>>();
+    assert_eq!(rows(&tables, c), [q.raw(), r.raw()]);
+    // `p` moves from `a` to `b`, `q` is deleted: `r` stays on `c`.
+    let mut t = db.begin();
+    t.connect_port(p, Some(b)).unwrap();
+    t.delete_port(q).unwrap();
+    let _ = t.commit("edit");
+    let dirty = db.changes_since(s0.epoch).unwrap();
+    assert_eq!(dirty.port_nets, [a, b, c]);
+    assert_eq!(dirty.ports, [p, q]);
+    let now = db.snapshot();
+    assert!(tables.patch(&now.design, &dirty));
+    let fresh = Tables::new(&now);
+    for n in [a, b, c] {
+        assert_eq!(rows(&tables, n), rows(&fresh, n), "net {}", n.raw());
+    }
+    assert_eq!(rows(&tables, a), Vec::<u32>::new());
+    assert_eq!(rows(&tables, b), [p.raw()]);
+    assert_eq!(rows(&tables, c), [r.raw()]);
 }

@@ -3704,6 +3704,8 @@ mod tests {
                 names: true,
                 insts: vec![u0, u1, u2],
                 nets: vec![n0, n2, NetId::new(3)],
+                port_nets: vec![n2],
+                ports: vec![port],
                 dp_regions: vec![dp, dp2],
                 extensions: vec!["test"],
                 all_placement: true,

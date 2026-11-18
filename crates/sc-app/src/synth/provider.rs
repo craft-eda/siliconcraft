@@ -46,6 +46,7 @@ use crate::timing::step_model::StepModel;
 use sc_synth::WireTrialKnobs;
 
 use crate::place::trial::trial_placement;
+use sc_synth::net_region::GateInst;
 use sc_synth::codes::{SYN0701, SYN0702, SYN0703, SYN0704, SYN0705, SYN0706, SYN0707};
 use sc_synth::{
     Bounds, DelayMode, LitNets, ModuleNets, NetShape, PlacedWire, RegionBounds, TimingProvider,
@@ -55,6 +56,46 @@ use sc_timing::graph::NONE;
 use sc_timing::prop::tags::ExcState;
 use sc_timing::source::SrcPin;
 use sc_timing::{Buffered, El, Rf, Scenario, Timer, TimingKnobs, VertexId, WireKnobs};
+
+/// The slack of the driver pin of net `n` in the view `tr` of one scenario: NaN when the timer
+/// does not know the net, `+inf` for a net without a driver or a constraint.
+fn net_slack_at(d: &Design, tr: &sc_timing::TimingReady<'_>, n: NetId) -> f64 {
+    let known = n.raw() < d.nets.len() && d.nets.is_alive(n);
+    let Some(f) = known.then(|| tr.graph_net(n)).flatten() else {
+        return f64::NAN;
+    };
+    let v = tr.graph().nets.driver[f as usize];
+    if v == NONE {
+        return f64::INFINITY;
+    }
+    tr.slack(VertexId(v), El::Late)
+        .map_or(f64::INFINITY, |[r, f]| r.min(f))
+}
+
+/// `read(view, k)` for `k` in `0..n` in parallel, once for each scenario of `scs` with the view
+/// of that scenario, combined by the worst (the least; NaN is no value).
+fn worst_ready<F>(
+    timer: &mut Timer,
+    scs: &[Scenario],
+    n: usize,
+    read: F,
+) -> Result<Vec<f64>, Diagnostic>
+where
+    F: Fn(&sc_timing::TimingReady<'_>, usize) -> f64 + Sync,
+{
+    let mut out: Vec<f64> = vec![f64::NAN; n];
+    for &sc in scs {
+        let guard = timer.timing_ready(sc)?;
+        let tr = guard.ready();
+        let part = sc_kernel::map_range(n, |k| read(&tr, k));
+        for (o, x) in out.iter_mut().zip(part) {
+            if !x.is_nan() && (o.is_nan() || x < *o) {
+                *o = x;
+            }
+        }
+    }
+    Ok(out)
+}
 
 /// The settings of the provider besides the knobs of the timer. The target gain of the delay
 /// mode `gain` is the timer knob `timing.gain_target`.
@@ -158,8 +199,8 @@ impl Tables {
     /// the new design. Returns `false` and changes nothing for a change it cannot take: a bulk
     /// edit, a library change, a change of datapath regions or of a module instance.
     ///
-    /// Work: the changed instances and nets, the length of their old rows, and one pass over the
-    /// ports (the interface of the modules, small against the pins) when a net changed.
+    /// Work: the changed instances and nets and the length of their old rows; the port rows are
+    /// made again only for the nets a port was connected, taken off or deleted on.
     #[allow(
         clippy::too_many_lines,
         reason = "the four tables, each from the old rows and the new design"
@@ -250,18 +291,30 @@ impl Tables {
             row.sort_unstable();
             row.dedup();
             net_rows.push((n.raw(), row));
-            port_rows.insert(n.raw(), Vec::new());
         }
-        if !port_rows.is_empty() {
-            for p in 0..new.ports.len() {
-                let id = sc_core::id::PortId::new(p);
-                if new.ports.is_alive(id)
-                    && let Some(n) = new.ports.net_of(id)
-                    && let Some(r) = port_rows.get_mut(&n.raw())
-                {
-                    r.push(p);
-                }
-            }
+        // The port rows of the nets a port was connected to, taken off or deleted on: the old
+        // ports still on the net, and the ports that changed and are on it now.
+        for &n in &dirty.port_nets {
+            let mut row: Vec<u32> = if n.raw() < new.nets.len() {
+                self.net_ports
+                    .get(n.raw())
+                    .filter(|&p| {
+                        let id = sc_core::id::PortId::new(p);
+                        p < new.ports.len() && new.ports.is_alive(id) && new.ports.net_of(id) == Some(n)
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            row.extend(dirty.ports.iter().filter_map(|&id| {
+                (id.raw() < new.ports.len()
+                    && new.ports.is_alive(id)
+                    && new.ports.net_of(id) == Some(n))
+                .then_some(id.raw())
+            }));
+            row.sort_unstable();
+            row.dedup();
+            port_rows.insert(n.raw(), row);
         }
         self.d = new.clone();
         for (i, row) in inst_rows {
@@ -388,8 +441,8 @@ pub struct NetlistTiming {
     table_rebuilds: u64,
 }
 
-/// The figures of the timer at its latest sync: the worst and total negative setup slack of
-/// the first scenario, in fixed point (what two states compare by) and in ps.
+/// The figures of the timer at its latest sync: the worst (over the scenarios) and total
+/// negative (summed over them) setup slack, in fixed point (what two states compare by) and in ps.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StepFigures {
     /// The worst slack at `sc_timing::path::TNS_SCALE`; `None` without a timed endpoint.
@@ -874,51 +927,86 @@ impl NetlistTiming {
         .collect()
     }
 
-    /// The driver-pin slack of each net (as [`NetlistTiming::net_slack`]) of the first scenario
-    /// after one `timing_ready`; the reads run in parallel, results in net order.
+    /// The driver-pin slack of each net (as [`NetlistTiming::net_slack`]: the worst over the
+    /// scenarios) after one `timing_ready` per scenario; the reads, the lookup of the driver
+    /// vertex included, run in parallel, results in net order.
     ///
     /// # Errors
     /// The errors of the timer.
     pub fn net_slack_ready(&mut self, nets: &[NetId], job: &Job) -> Result<Vec<f64>, Diagnostic> {
         job.check()?;
+        let scs = self.each_scenario();
         let d = &self.tables.d;
-        // None: the timer does not know the net; Some(NONE): no driver.
-        let drivers: Vec<Option<u32>> = nets
-            .iter()
-            .map(|&n| {
-                let known = n.raw() < d.nets.len() && d.nets.is_alive(n);
-                known
-                    .then(|| self.timer.graph_net(n))
-                    .flatten()
-                    .map(|f| self.timer.graph().nets.driver[f as usize])
-            })
-            .collect();
-        let guard = self.timer.timing_ready(Scenario(0))?;
-        let tr = guard.ready();
-        Ok(sc_kernel::map_range(drivers.len(), |k| match drivers[k] {
-            None => f64::NAN,
-            Some(v) if v == NONE => f64::INFINITY,
-            Some(v) => tr
-                .slack(VertexId(v), El::Late)
-                .map_or(f64::INFINITY, |[r, f]| r.min(f)),
-        }))
+        worst_ready(&mut self.timer, &scs, nets.len(), |tr, k| {
+            net_slack_at(d, tr, nets[k])
+        })
     }
 
-    /// The setup figures of the first scenario after one `timing_ready`.
+    /// The slack of each gate of `gates`, module by module in the order given and instance by
+    /// instance: the least over its output nets, the worst over the scenarios, NaN for a gate
+    /// none of whose nets the timer knows. One `timing_ready` per scenario; the work of every
+    /// gate (the lookup of its driver vertices included) runs in parallel, one slot per gate.
+    ///
+    /// # Errors
+    /// The errors of the timer.
+    pub fn gate_slack_ready(
+        &mut self,
+        gates: &[(ModuleId, Vec<GateInst>)],
+        job: &Job,
+    ) -> Result<Vec<f64>, Diagnostic> {
+        job.check()?;
+        // The first gate of each module in the flat order.
+        let mut start: Vec<usize> = Vec::with_capacity(gates.len() + 1);
+        let mut total = 0usize;
+        for (_, g) in gates {
+            start.push(total);
+            total += g.len();
+        }
+        let scs = self.each_scenario();
+        let d = &self.tables.d;
+        worst_ready(&mut self.timer, &scs, total, |tr, k| {
+            let m = start.partition_point(|&s| s <= k) - 1;
+            let g = &gates[m].1[k - start[m]];
+            let mut worst = f64::NAN;
+            for &n in &g.outputs {
+                let x = net_slack_at(d, tr, n);
+                if !x.is_nan() && (worst.is_nan() || x < worst) {
+                    worst = x;
+                }
+            }
+            worst
+        })
+    }
+
+    /// The setup figures after one `timing_ready` per scenario: the worst slack is the worst
+    /// over the scenarios, the total negative slack is the sum over them.
     ///
     /// # Errors
     /// The errors of the timer and `TIM0001` when a slack does not fit the fixed point.
     pub fn figures(&mut self) -> Result<StepFigures, Diagnostic> {
-        let guard = self.timer.timing_ready(Scenario(0))?;
-        let tr = guard.ready();
-        let (wns_fixed, tns_fixed) = tr.wns_tns_fixed(El::Late)?;
-        let (wns_ps, tns_ps) = tr.wns_tns(El::Late);
-        Ok(StepFigures {
-            wns_fixed,
-            tns_fixed,
-            wns_ps,
-            tns_ps,
-        })
+        let mut out = StepFigures {
+            wns_fixed: None,
+            tns_fixed: 0,
+            wns_ps: None,
+            tns_ps: 0.0,
+        };
+        for sc in self.each_scenario() {
+            let guard = self.timer.timing_ready(sc)?;
+            let tr = guard.ready();
+            let (wns_fixed, tns_fixed) = tr.wns_tns_fixed(El::Late)?;
+            let (wns_ps, tns_ps) = tr.wns_tns(El::Late);
+            out.wns_fixed = match (out.wns_fixed, wns_fixed) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            out.wns_ps = match (out.wns_ps, wns_ps) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            out.tns_fixed = out.tns_fixed.saturating_add(tns_fixed);
+            out.tns_ps += tns_ps;
+        }
+        Ok(out)
     }
 
     /// The trial placement a placed wire model times on, with the instances that a refresh

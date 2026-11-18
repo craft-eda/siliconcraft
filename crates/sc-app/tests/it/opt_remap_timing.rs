@@ -207,6 +207,9 @@ fn a_failing_region_check_in_round_2_undoes_every_round() {
     let start = c.db.snapshot();
     let n = applied(&c);
     let reg = registry();
+    let log = Arc::new(StreamLog::default());
+    c.env.live = live_to(&reg, "s", "opt.remap_timing", &log);
+    let _s = c.env.live.step_span().entered();
     sc_app::scoped_hook::corrupt_from_round(2);
     let err = reg
         .command("opt.remap_timing")
@@ -217,6 +220,31 @@ fn a_failing_region_check_in_round_2_undoes_every_round() {
     assert_eq!(err.code().as_str(), "SYN0429", "{}", err.message);
     assert!(start.design.content_eq(&c.db.snapshot().design));
     assert_eq!(applied(&c), n);
+    // The baseline and the kept round 1 were sent; the failure stops the loop with `failed`.
+    let (rows, stops, _) = log.loop_events("remap_timing.iter");
+    assert_eq!(rows.iter().map(|r| r.0).collect::<Vec<_>>(), [0, 1]);
+    assert_eq!(stops, ["failed"]);
+}
+
+#[test]
+fn a_failure_in_round_1_stops_after_the_baseline_row() {
+    let mut c = mapped(300);
+    knob(&mut c, "opt.remap_timing.rounds", KnobValue::Int(8));
+    let reg = registry();
+    let log = Arc::new(StreamLog::default());
+    c.env.live = live_to(&reg, "s", "opt.remap_timing", &log);
+    let _s = c.env.live.step_span().entered();
+    sc_app::scoped_hook::corrupt_from_round(1);
+    let err = reg
+        .command("opt.remap_timing")
+        .unwrap()
+        .run_json(&mut c, json!({}))
+        .unwrap_err();
+    sc_app::scoped_hook::corrupt_next_splice(false);
+    assert_eq!(err.code().as_str(), "SYN0429", "{}", err.message);
+    let (rows, stops, _) = log.loop_events("remap_timing.iter");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(stops, ["failed"]);
 }
 
 #[test]
