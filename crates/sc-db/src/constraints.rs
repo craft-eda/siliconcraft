@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 pub struct Constraints {
     /// The constraint files, in the order they were added.
     pub files: Vec<String>,
-    /// The mode of each file, one per file in the order of [`Constraints::files`]. A file read
-    /// without a mode is in [`DEFAULT_MODE`].
+    /// The mode of each file, one per file in the order of [`Constraints::files`] (the two lists
+    /// always have the same length). A file read without a mode is in [`DEFAULT_MODE`].
     pub file_modes: Vec<String>,
     /// The commands of all files, in the order they were added and then in file order.
     pub cmds: Vec<Constraint>,
@@ -28,6 +28,7 @@ impl Constraints {
     /// in the order of their first file.
     #[must_use]
     pub fn modes(&self) -> Vec<&str> {
+        debug_assert_eq!(self.files.len(), self.file_modes.len());
         let mut out: Vec<&str> = Vec::new();
         for m in &self.file_modes {
             if m != DEFAULT_MODE && !out.contains(&m.as_str()) {
@@ -50,6 +51,7 @@ impl Constraints {
     /// with the file indices counted again from 0. Empty when the mode has no file.
     #[must_use]
     pub fn of_mode(&self, mode: &str) -> Constraints {
+        debug_assert_eq!(self.files.len(), self.file_modes.len());
         let mut new_index = vec![None; self.files.len()];
         let mut out = Constraints::default();
         for (i, (f, m)) in self.files.iter().zip(&self.file_modes).enumerate() {
@@ -923,24 +925,13 @@ pub(crate) enum Break {
     },
 }
 
-/// The first byte of `constraints.bytes` when every file is in [`DEFAULT_MODE`]: the layout of
-/// the bytes that follow. The bytes are those of a design before modes.
+/// The first byte of `constraints.bytes`: the layout of the bytes that follow. The modes of the
+/// files are not in these bytes: see [`Constraints::modes_bytes`].
 pub const FORMAT: u8 = 2;
-
-/// The first byte when a file is in another mode: [`FORMAT`] layout with the mode of each file
-/// after the files.
-pub const FORMAT_MODES: u8 = 3;
 
 #[derive(Serialize)]
 struct WireOut<'a> {
     files: &'a [String],
-    cmds: &'a [Constraint],
-}
-
-#[derive(Serialize)]
-struct WireModesOut<'a> {
-    files: &'a [String],
-    file_modes: &'a [String],
     cmds: &'a [Constraint],
 }
 
@@ -950,41 +941,75 @@ struct WireIn {
     cmds: Vec<Constraint>,
 }
 
-#[derive(Deserialize)]
-struct WireModesIn {
-    files: Vec<String>,
-    file_modes: Vec<String>,
-    cmds: Vec<Constraint>,
-}
-
 impl Constraints {
     /// The bytes of the checkpoint section `constraints.bytes`: the format byte
-    /// ([`FORMAT`]) and the postcard encoding.
+    /// ([`FORMAT`]) and the postcard encoding of the files and commands. The modes of the
+    /// files are not part of it.
     ///
     /// # Errors
     /// The postcard error, which cannot happen for these types.
     pub fn to_bytes(&self) -> Result<Vec<u8>, postcard::Error> {
-        let (files, cmds) = (&self.files[..], &self.cmds[..]);
-        if self.has_modes() {
-            let file_modes = &self.file_modes[..];
-            let mut out = vec![FORMAT_MODES];
-            out.extend(postcard::to_stdvec(&WireModesOut {
-                files,
-                file_modes,
-                cmds,
-            })?);
-            Ok(out)
-        } else {
-            let mut out = vec![FORMAT];
-            out.extend(postcard::to_stdvec(&WireOut { files, cmds })?);
-            Ok(out)
-        }
+        debug_assert_eq!(self.files.len(), self.file_modes.len());
+        let mut out = vec![FORMAT];
+        out.extend(postcard::to_stdvec(&WireOut {
+            files: &self.files,
+            cmds: &self.cmds,
+        })?);
+        Ok(out)
     }
 
-    /// Decodes [`Constraints::to_bytes`] output. The bytes must be the canonical encoding
-    /// of one value: the format byte, then postcard bytes that encode the decoded value
-    /// again to the same bytes. Numbers must be finite and not negative zero, spans must
-    /// not end before they start, and file indices must name a listed file.
+    /// The bytes of the optional checkpoint section `constraints.modes`: the postcard encoding
+    /// of the mode of each file. `None` when every file is in [`DEFAULT_MODE`], so the
+    /// checkpoint of a design with one mode has no such section.
+    ///
+    /// # Errors
+    /// The postcard error, which cannot happen for these types.
+    pub fn modes_bytes(&self) -> Result<Option<Vec<u8>>, postcard::Error> {
+        debug_assert_eq!(self.files.len(), self.file_modes.len());
+        if !self.has_modes() {
+            return Ok(None);
+        }
+        postcard::to_stdvec(&self.file_modes).map(Some)
+    }
+
+    /// Sets the modes of the files from the bytes of [`Constraints::modes_bytes`]. The bytes
+    /// must be the canonical encoding of one mode per file, no name empty, and at least one
+    /// mode other than [`DEFAULT_MODE`] (else the section is not written).
+    ///
+    /// Memory use is bounded by the input: a count read from the bytes does not size an
+    /// allocation.
+    ///
+    /// # Errors
+    /// A message saying what is wrong with the bytes.
+    pub fn set_modes_bytes(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let (modes, _) = postcard::take_from_bytes::<Vec<String>>(bytes)
+            .map_err(|e| format!("does not decode: {e}"))?;
+        if modes.len() != self.files.len() {
+            return Err(format!(
+                "has {} modes for {} constraint files",
+                modes.len(),
+                self.files.len()
+            ));
+        }
+        if modes.iter().any(String::is_empty) {
+            return Err("has an empty mode name".to_owned());
+        }
+        if modes.iter().all(|m| m == DEFAULT_MODE) {
+            return Err("has only the mode default, so it must not be written".to_owned());
+        }
+        let again = postcard::to_stdvec(&modes).map_err(|e| format!("does not encode: {e}"))?;
+        if again != bytes {
+            return Err("is not in canonical form".to_owned());
+        }
+        self.file_modes = modes;
+        Ok(())
+    }
+
+    /// Decodes [`Constraints::to_bytes`] output; every file is in [`DEFAULT_MODE`]. The bytes
+    /// must be the canonical encoding of one value: the format byte, then postcard bytes that
+    /// encode the decoded value again to the same bytes. Numbers must be finite and not
+    /// negative zero, spans must not end before they start, and file indices must name a
+    /// listed file.
     ///
     /// Memory use is bounded by the input: a count read from the bytes does not size an
     /// allocation. Decoded values can take about 40 times the input when it holds many
@@ -997,33 +1022,16 @@ impl Constraints {
         let Some((&format, body)) = bytes.split_first() else {
             return Err("does not decode: it is empty".to_owned());
         };
-        let c = match format {
-            FORMAT => {
-                let (w, _) = postcard::take_from_bytes::<WireIn>(body)
-                    .map_err(|e| format!("does not decode: {e}"))?;
-                let file_modes = vec![DEFAULT_MODE.to_owned(); w.files.len()];
-                Constraints {
-                    files: w.files,
-                    file_modes,
-                    cmds: w.cmds,
-                }
-            }
-            FORMAT_MODES => {
-                let (w, _) = postcard::take_from_bytes::<WireModesIn>(body)
-                    .map_err(|e| format!("does not decode: {e}"))?;
-                if w.file_modes.len() != w.files.len() {
-                    return Err("has a different number of files and file modes".to_owned());
-                }
-                if w.file_modes.iter().any(String::is_empty) {
-                    return Err("has a file with an empty mode name".to_owned());
-                }
-                Constraints {
-                    files: w.files,
-                    file_modes: w.file_modes,
-                    cmds: w.cmds,
-                }
-            }
-            _ => return Err(format!("has an unknown constraints format {format}")),
+        if format != FORMAT {
+            return Err(format!("has an unknown constraints format {format}"));
+        }
+        let (w, _) = postcard::take_from_bytes::<WireIn>(body)
+            .map_err(|e| format!("does not decode: {e}"))?;
+        let file_modes = vec![DEFAULT_MODE.to_owned(); w.files.len()];
+        let c = Constraints {
+            files: w.files,
+            file_modes,
+            cmds: w.cmds,
         };
         let again = c.to_bytes().map_err(|e| format!("does not encode: {e}"))?;
         if again != bytes {
@@ -2206,15 +2214,19 @@ mod tests {
     }
 
     #[test]
-    fn modes_survive_the_checkpoint_and_one_mode_keeps_format_two() {
+    fn modes_are_not_in_the_constraint_bytes() {
         let c = two_modes_db().snapshot().design.constraints.clone();
         let bytes = c.to_bytes().unwrap();
-        assert_eq!(bytes[0], FORMAT_MODES);
-        assert_eq!(Constraints::from_bytes(&bytes).unwrap(), *c);
+        assert_eq!(bytes[0], FORMAT);
+        // The same files and commands with every file in `default` encode to the same bytes.
+        let mut plain = (*c).clone();
+        plain.file_modes = vec![DEFAULT_MODE.to_owned(); 3];
+        assert_eq!(plain.to_bytes().unwrap(), bytes);
+        assert_eq!(Constraints::from_bytes(&bytes).unwrap(), plain);
         // Files in `default` only: the bytes of a design before modes (see GOLDEN_HEX).
         let one = golden_sample();
-        assert_eq!(one.to_bytes().unwrap()[0], FORMAT);
         assert_eq!(hex(&one.to_bytes().unwrap()), GOLDEN_HEX);
+        assert_eq!(one.modes_bytes().unwrap(), None);
         assert_eq!(
             Constraints::from_bytes(&one.to_bytes().unwrap()).unwrap(),
             one
@@ -2222,49 +2234,47 @@ mod tests {
     }
 
     #[test]
+    fn modes_bytes_round_trip() {
+        let c = two_modes_db().snapshot().design.constraints.clone();
+        let modes = c.modes_bytes().unwrap().expect("modes are written");
+        let mut back = Constraints::from_bytes(&c.to_bytes().unwrap()).unwrap();
+        assert_eq!(back.file_modes, ["default"; 3]);
+        back.set_modes_bytes(&modes).unwrap();
+        assert_eq!(back, *c);
+        assert_eq!(back.file_modes, ["func", "scan", "func"]);
+    }
+
+    #[test]
     fn crafted_mode_bytes_are_rejected() {
         let c = two_modes_db().snapshot().design.constraints.clone();
-        // The mode layout with every file in `default` is not canonical: format 2 is.
-        let mut all_default = (*c).clone();
-        all_default.file_modes = vec![DEFAULT_MODE.to_owned(); 3];
-        // Re-encode the body with the mode layout by hand: files, modes, commands.
-        let mut body = vec![FORMAT_MODES];
-        body.extend(
-            postcard::to_stdvec(&WireModesOut {
-                files: &all_default.files,
-                file_modes: &all_default.file_modes,
-                cmds: &all_default.cmds,
-            })
-            .unwrap(),
-        );
-        let e = Constraints::from_bytes(&body).unwrap_err();
-        assert!(e.contains("canonical"), "{e}");
-        // An empty mode name.
-        let mut empty = (*c).clone();
-        empty.file_modes[1] = String::new();
-        let mut body = vec![FORMAT_MODES];
-        body.extend(
-            postcard::to_stdvec(&WireModesOut {
-                files: &empty.files,
-                file_modes: &empty.file_modes,
-                cmds: &empty.cmds,
-            })
-            .unwrap(),
-        );
-        let e = Constraints::from_bytes(&body).unwrap_err();
-        assert!(e.contains("empty mode"), "{e}");
-        // Fewer modes than files.
-        let mut body = vec![FORMAT_MODES];
-        body.extend(
-            postcard::to_stdvec(&WireModesOut {
-                files: &c.files,
-                file_modes: &c.file_modes[..2],
-                cmds: &c.cmds,
-            })
-            .unwrap(),
-        );
-        let e = Constraints::from_bytes(&body).unwrap_err();
-        assert!(e.contains("different number"), "{e}");
+        let base = || Constraints::from_bytes(&c.to_bytes().unwrap()).unwrap();
+        let enc = |modes: &[&str]| postcard::to_stdvec(&modes.to_vec()).unwrap();
+        let mut trailing = enc(&["func", "scan", "func"]);
+        trailing.push(0);
+        let cases: [(Vec<u8>, &str); 6] = [
+            (
+                enc(&["default", "default", "default"]),
+                "only the mode default",
+            ),
+            (enc(&["func", "scan"]), "2 modes for 3 constraint files"),
+            (enc(&["func", "", "func"]), "empty mode name"),
+            (trailing, "canonical form"),
+            (Vec::new(), "does not decode"),
+            (
+                enc(&["func", "scan", "func"])[..4].to_vec(),
+                "does not decode",
+            ),
+        ];
+        for (bytes, want) in cases {
+            let e = base().set_modes_bytes(&bytes).unwrap_err();
+            assert!(e.contains(want), "{e} (wanted {want})");
+        }
+    }
+
+    #[test]
+    fn files_and_modes_stay_the_same_length() {
+        let c = two_modes_db().snapshot().design.constraints.clone();
+        assert_eq!(c.files.len(), c.file_modes.len());
     }
 
     fn hex(bytes: &[u8]) -> String {

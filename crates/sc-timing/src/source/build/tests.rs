@@ -407,6 +407,7 @@ fn original_library_and_constraint_arcs_stay_borrowed() {
         .insert("source.test", Arc::new(TestExtension));
     let constraints = Arc::make_mut(&mut snap.design.constraints);
     constraints.files.push("source.sdc".to_owned());
+    constraints.file_modes.push("default".to_owned());
     constraints.cmds.push(sc_db::constraints::Constraint {
         file: 0,
         at: sc_db::constraints::SrcSpan { start: 0, end: 18 },

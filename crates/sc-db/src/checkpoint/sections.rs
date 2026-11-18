@@ -75,6 +75,19 @@ pub const CORNER_SECTIONS: &[SectionDoc] = &[
     ),
 ];
 
+/// The optional section of the modes of the constraint files, written only when a file is in a
+/// mode other than `default`, so a checkpoint of one mode has the bytes and the hash it had
+/// before modes.
+pub const MODE_SECTIONS: &[SectionDoc] = &[sd(
+    "constraints.modes",
+    ElemKind::U8,
+    "The mode of each constraint file, in the order of the files of constraints.bytes: the postcard encoding of a list of strings, one per file. Written only when some file is in a mode other than default. The reader checks that the list has one name per file, that no name is empty, that some name is not default, and that encoding the decoded list gives the same bytes (canonical form).",
+)];
+
+/// The groups of optional sections. A group is all there or none, and is written only when
+/// the design needs it.
+pub const OPTIONAL_GROUPS: &[&[SectionDoc]] = &[CORNER_SECTIONS, MODE_SECTIONS];
+
 /// Every section, sorted by name.
 pub const SECTIONS: &[SectionDoc] = &[
     sd(
@@ -1082,6 +1095,20 @@ fn corner_sections(
     ])
 }
 
+/// The `constraints.modes` section: none when every constraint file is in `default`.
+fn mode_sections(d: &Design) -> Result<Vec<RawSection<'static>>, CheckpointError> {
+    let bytes = d
+        .constraints
+        .modes_bytes()
+        .map_err(|e| CheckpointError::Malformed {
+            what: format!("constraint modes do not encode: {e}"),
+        })?;
+    Ok(bytes
+        .map(|b| owned("constraints.modes", ElemKind::U8, b))
+        .into_iter()
+        .collect())
+}
+
 /// `libset.corner`, `libset.digest` and `libset.path`. The corner and the paths must be in
 /// the name store.
 fn libset_sections(
@@ -1123,6 +1150,7 @@ pub(crate) fn all_sections<'a>(
 ) -> Result<Vec<RawSection<'a>>, CheckpointError> {
     let mut out = design_sections(d, names)?;
     out.extend(corner_sections(d, names)?);
+    out.extend(mode_sections(d)?);
     for (key, ext) in &d.extensions {
         let def = ext.def();
         if def.name != *key {
@@ -1460,21 +1488,25 @@ fn check_sections(
             Ok(_) => {}
         }
     }
-    // The corner sections are all there or none.
-    if CORNER_SECTIONS.iter().any(|s| find(s.name).is_ok()) {
-        for s in CORNER_SECTIONS {
-            match find(s.name) {
-                Err(_) => return Err(bad(s.name, "is missing")),
-                Ok(i) if have[i].kind != s.kind => return Err(bad(s.name, "has the wrong kind")),
-                Ok(_) => {}
+    // The sections of an optional group are all there or none.
+    for group in OPTIONAL_GROUPS {
+        if group.iter().any(|s| find(s.name).is_ok()) {
+            for s in *group {
+                match find(s.name) {
+                    Err(_) => return Err(bad(s.name, "is missing")),
+                    Ok(i) if have[i].kind != s.kind => {
+                        return Err(bad(s.name, "has the wrong kind"));
+                    }
+                    Ok(_) => {}
+                }
             }
         }
     }
     let core = |name: &str| {
         SECTIONS.binary_search_by(|s| s.name.cmp(name)).is_ok()
-            || CORNER_SECTIONS
-                .binary_search_by(|s| s.name.cmp(name))
-                .is_ok()
+            || OPTIONAL_GROUPS
+                .iter()
+                .any(|g| g.binary_search_by(|s| s.name.cmp(name)).is_ok())
     };
     for h in have {
         if !core(&h.name) && reg.owner(&h.name).is_none() {
@@ -1610,9 +1642,18 @@ fn check_high_water(marks: &[(&str, u32, u32)]) -> Result<(), CheckpointError> {
 fn load_constraints(r: &Reader) -> Result<Arc<Constraints>, CheckpointError> {
     let col = load(r, "constraints.bytes", Some::<u8>)?;
     let bytes: Vec<u8> = col.iter().copied().collect();
-    Constraints::from_bytes(&bytes)
-        .map(Arc::new)
-        .map_err(|e| bad("constraints.bytes", &e))
+    let mut c = Constraints::from_bytes(&bytes).map_err(|e| bad("constraints.bytes", &e))?;
+    if r.manifest()
+        .sections
+        .iter()
+        .any(|s| s.name == "constraints.modes")
+    {
+        let col = load(r, "constraints.modes", Some::<u8>)?;
+        let modes: Vec<u8> = col.iter().copied().collect();
+        c.set_modes_bytes(&modes)
+            .map_err(|e| bad("constraints.modes", &e))?;
+    }
+    Ok(Arc::new(c))
 }
 
 /// Reopens the library files of rows `from..to` of `paths` and checks each digest against

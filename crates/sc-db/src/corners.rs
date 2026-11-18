@@ -120,13 +120,22 @@ pub fn match_cells(
 }
 
 fn pins_differ(a: &Master, b: &Master, corner: &str) -> Option<Diagnostic> {
-    // Pins match by name, in any order. Positional equality is the cheap common case.
+    // Pins match by name, in any order. Positional equality is the cheap common case; else the
+    // sorted pins must be equal, so a repeated name cannot hide a missing one.
     let eq = |x: &crate::library::MasterPin, y: &crate::library::MasterPin| {
         x.name == y.name && x.direction == y.direction && x.use_ == y.use_
     };
     let same = a.pins.len() == b.pins.len()
-        && (a.pins.iter().zip(&b.pins).all(|(x, y)| eq(x, y))
-            || a.pins.iter().all(|x| b.pins.iter().any(|y| eq(x, y))));
+        && (a.pins.iter().zip(&b.pins).all(|(x, y)| eq(x, y)) || {
+            fn names(m: &Master) -> Vec<&str> {
+                let mut v: Vec<&str> = m.pins.iter().map(|p| p.name.as_str()).collect();
+                v.sort_unstable();
+                v
+            }
+            names(a) == names(b)
+                && a.pins.iter().all(|x| b.pins.iter().any(|y| eq(x, y)))
+                && b.pins.iter().all(|x| a.pins.iter().any(|y| eq(x, y)))
+        });
     if same {
         return None;
     }
@@ -397,6 +406,25 @@ mod tests {
             vec![marc(1, 0, Combinational)],
         );
         assert!(pins_differ(&a, &c, "ss").is_some());
+    }
+
+    #[test]
+    fn repeated_pin_name_does_not_hide_a_missing_one() {
+        use crate::library::PinDirection::{Input, Output};
+        let cell = |pins| {
+            let mut l = tiny("l", &["AND"], &["met1"]);
+            l.masters[0].pins = pins;
+            l.masters.remove(0)
+        };
+        // Same length, every pin of the first is in the second, but not the other way.
+        let a = cell(vec![mpin("A", Input), mpin("A", Input), mpin("Y", Output)]);
+        let b = cell(vec![mpin("A", Input), mpin("B", Input), mpin("Y", Output)]);
+        assert!(pins_differ(&a, &b, "ss").is_some());
+        assert!(pins_differ(&b, &a, "ss").is_some());
+        // Pins of one name with two directions match in any order.
+        let c = cell(vec![mpin("A", Input), mpin("A", Output), mpin("Y", Output)]);
+        let d = cell(vec![mpin("Y", Output), mpin("A", Output), mpin("A", Input)]);
+        assert!(pins_differ(&c, &d, "ss").is_none());
     }
 
     #[test]

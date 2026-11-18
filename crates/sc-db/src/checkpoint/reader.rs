@@ -2603,6 +2603,132 @@ mod tests {
         expect_physical_error(cases, |_| db.high_water());
     }
 
+    fn clock_cmd() -> crate::constraints::Constraint {
+        use crate::constraints::{Cmd, Constraint, SrcSpan};
+        Constraint {
+            file: 0,
+            at: SrcSpan { start: 0, end: 3 },
+            cmd: Cmd::CreateClock {
+                name: None,
+                period: 1.0,
+                waveform: None,
+                sources: Vec::new(),
+                add: false,
+            },
+        }
+    }
+
+    /// `small_db` with the constraint files `a.sdc` in the first of `modes` and `b.sdc` in the
+    /// second.
+    fn modes_db(modes: [&str; 2]) -> Db {
+        let mut db = small_db();
+        for (file, mode) in ["a.sdc", "b.sdc"].into_iter().zip(modes) {
+            let mut t = db.begin();
+            t.add_constraints(file, mode, vec![clock_cmd()]).unwrap();
+            let _ = t.commit(file);
+        }
+        db
+    }
+
+    fn sections_of(d: &Design, db: &Db) -> Vec<(&'static str, u64, Vec<u8>)> {
+        crate::checkpoint::sections::all_sections(d, db.names_column())
+            .unwrap()
+            .into_iter()
+            .map(|s| (s.name, s.rows, (s.chunk)(0)))
+            .collect()
+    }
+
+    /// A design with its files all in `default` writes the sections and the bytes of a design
+    /// before modes, so its hash does not change.
+    #[test]
+    fn one_mode_writes_the_sections_of_a_design_without_modes() {
+        let db = modes_db(["default", "default"]);
+        let snap = db.snapshot();
+        let list = sections_of(&snap.design, &db);
+        assert!(list.iter().all(|(n, _, _)| *n != "constraints.modes"));
+        let bytes_of = |l: &[(&str, u64, Vec<u8>)]| {
+            l.iter()
+                .find(|s| s.0 == "constraints.bytes")
+                .unwrap()
+                .2
+                .clone()
+        };
+        assert_eq!(bytes_of(&list), snap.design.constraints.to_bytes().unwrap());
+        // The same files and commands in other modes write only one more section.
+        let other = modes_db(["func", "scan"]);
+        let more = sections_of(&other.snapshot().design, &other);
+        assert_eq!(bytes_of(&more), bytes_of(&list));
+        let extra: Vec<&str> = more
+            .iter()
+            .map(|s| s.0)
+            .filter(|n| !list.iter().any(|l| l.0 == *n))
+            .collect();
+        assert_eq!(extra, ["constraints.modes"]);
+        assert!(more.windows(2).all(|w| w[0].0 < w[1].0));
+    }
+
+    #[test]
+    fn checkpoint_keeps_modes() {
+        let tmp = dir();
+        let db = modes_db(["func", "scan"]);
+        let written = write(&db, hash(), "t", FactSet::new(), &tmp.path().join("a.sccp")).unwrap();
+        assert!(section_names(&written.file).contains(&"constraints.modes".to_owned()));
+        let (loaded, _) = read_owned(&written.file, &SectionRegistry::core()).unwrap();
+        let (want, got) = (db.snapshot().design, loaded.snapshot().design);
+        assert!(want.content_eq(&got));
+        assert_eq!(got.constraints.file_modes, ["func", "scan"]);
+        let again = write(
+            &loaded,
+            hash(),
+            "t",
+            FactSet::new(),
+            &tmp.path().join("b.sccp"),
+        )
+        .unwrap();
+        assert_eq!(bytes(written.file.path()), bytes(again.file.path()));
+    }
+
+    #[test]
+    fn crafted_mode_sections_rejected() {
+        use crate::checkpoint::sections::all_sections;
+        let db = modes_db(["func", "scan"]);
+        let snap = db.snapshot();
+        let base = || all_sections(&snap.design, db.names_column()).unwrap();
+        let enc = |modes: &[&str]| postcard::to_stdvec(&modes.to_vec()).unwrap();
+        let with = |bytes: Vec<u8>| {
+            let mut secs = base();
+            let s = secs
+                .iter_mut()
+                .find(|s| s.name == "constraints.modes")
+                .unwrap();
+            s.rows = bytes.len() as u64;
+            s.chunk = Box::new(move |i| if i == 0 { bytes.clone() } else { Vec::new() });
+            secs
+        };
+        let mut trailing = enc(&["func", "scan"]);
+        trailing.push(0);
+        let cases: Vec<(&str, &str, Vec<RawSection<'_>>)> = vec![
+            (
+                "constraints.modes",
+                "only the mode default",
+                with(enc(&["default", "default"])),
+            ),
+            (
+                "constraints.modes",
+                "3 modes for 2 constraint files",
+                with(enc(&["func", "scan", "scan"])),
+            ),
+            (
+                "constraints.modes",
+                "empty mode name",
+                with(enc(&["func", ""])),
+            ),
+            ("constraints.modes", "canonical form", with(trailing)),
+            ("constraints.modes", "does not decode", with(Vec::new())),
+        ];
+        expect_physical_error(cases, |_| db.high_water());
+    }
+
     #[test]
     fn dead_rows_keep_any_library_reference() {
         let tmp = dir();
