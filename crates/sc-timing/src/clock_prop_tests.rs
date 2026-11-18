@@ -1308,7 +1308,7 @@ fn both_latencies(
     let (mut f, _) = Timer::from_db_committed(&db, &k, &w, &job).unwrap();
     let full = f.clock_latency(crate::types::Scenario(0), &job).unwrap();
     let (mut c, _) = crate::skew::ClockNetworkTimer::new(&db.snapshot(), &k, &w, &job).unwrap();
-    let only = c.latency(&job).unwrap();
+    let only = c.latency(crate::types::Scenario(0), &job).unwrap();
     (full, only, c)
 }
 
@@ -1459,7 +1459,7 @@ fn an_unplaced_pin_stops_the_clock_network_timer_only_on_a_clock_net() {
     assert_eq!(e.code().as_str(), "TIM0401", "{e:?}");
     assert!(e.message.contains("din"), "{}", e.message);
     let (mut c, _) = clock_timer(&data).unwrap();
-    let got = c.latency(&job).unwrap();
+    let got = c.latency(crate::types::Scenario(0), &job).unwrap();
     assert_eq!(got.len(), 2, "{got:?}");
     assert!(got.iter().all(|s| s.propagated && s.network[1][0] > 0.0));
     let clock = tree_with_io_pins(&["din", "dout"]);

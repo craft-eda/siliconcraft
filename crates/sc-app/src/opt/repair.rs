@@ -1029,7 +1029,8 @@ pub(super) fn repair(
             fanout_fallback: inp.fanout_fallback,
             margin: inp.margin,
         };
-        let (tm, timer_notes, rep) = st.timers.round(ctx, at, &cfg, round)?;
+        let (guard, timer_notes, rep) = st.timers.round(ctx, at, &cfg, round)?;
+        let tm = Ready::of(&guard);
         let counts = DrcCounts::of(&rep);
         if round == 1 && inp.first_notes {
             for n in timer_notes {

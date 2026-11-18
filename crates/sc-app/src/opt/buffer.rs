@@ -1003,6 +1003,7 @@ fn end_check(
     let (tm, _) = st.timers.get(&ctx.db, at, cfg, &ctx.env.job)?;
     let rep = tm
         .drc_ready(sc_timing::Scenario(0))?
+        .ready()
         .design_rules(sc_timing::drc::DrcNets::All);
     Ok(DrcCounts::of(&rep))
 }
@@ -1038,6 +1039,7 @@ fn stale(
     }
     let rep = tm
         .drc_ready(sc_timing::Scenario(0))?
+        .ready()
         .design_rules(sc_timing::drc::DrcNets::All);
     let first = DrcCounts::of(&rep);
     let viol: BTreeSet<sc_core::id::NetId> = rep
@@ -1160,7 +1162,10 @@ fn trees(
         ctx.env.emit(n);
     }
     let before = sc_timing::drc::DrcNets::All;
-    let rep = tm.drc_ready(sc_timing::Scenario(0))?.design_rules(before);
+    let rep = tm
+        .drc_ready(sc_timing::Scenario(0))?
+        .ready()
+        .design_rules(before);
     let first = DrcCounts::of(&rep);
     out.drc_before = Some(first);
     // The command's first figures, before the trees are built.
@@ -1175,7 +1180,8 @@ fn trees(
         Vec::new()
     };
     drop(timing);
-    let tm = Ready::of(tm, &ctx.env.job)?;
+    let guard = Ready::guard(tm, &ctx.env.job)?;
+    let tm = Ready::of(&guard);
     let (bufs, buf_notes) = buffer_list(&tm, libs, ids);
     for n in buf_notes {
         ctx.env.emit(n);
@@ -1330,6 +1336,7 @@ fn trees(
         st.hier.commit = Some((snap.epoch, change.epoch, delta));
     }
     drop(commit_phase);
+    drop(guard);
     // The new buffers are placed at their centroids; the buffered drivers are not asked again.
     if let Some(o) = st.overlay.as_mut() {
         for &(inst, at) in &applied.buffers {

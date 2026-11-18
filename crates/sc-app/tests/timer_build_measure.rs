@@ -363,7 +363,7 @@ fn measure_clock_network() {
         if mode != "full" {
             let (c, b) = best_of(reps, n, || {
                 let (mut t, _) = ClockNetworkTimer::new(&snap, &knobs, &wire, &job).unwrap();
-                latency_bits(&t.latency(&job).unwrap())
+                latency_bits(&t.latency(sc_timing::Scenario(0), &job).unwrap())
             });
             row("clock network", n, &c);
             got.push(b);

@@ -273,8 +273,7 @@ pub struct PackedLib {
 pub(super) type Six = [Option<TableRef>; 6];
 
 /// The master `b` of a cell of a corner in the pin and arc order of the master `a` of the same
-/// cell in the base corner. Pins are matched by name, arcs by the names of their pins, kind and
-/// sense (equal keys in order). A master already in that order is borrowed.
+/// cell in the base corner. Pins are matched by name, arcs by the names of their pins, kind, sense and `when` condition (equal keys in order). A master already in that order is borrowed.
 ///
 /// # Errors
 /// `"pins"` or `"arcs"` when the two masters do not have the same pins or arcs.
@@ -308,6 +307,7 @@ fn aligned<'a>(a: &Master, b: &'a Master) -> Result<std::borrow::Cow<'a, Master>
                     && name(a, x.to) == name(b, y.to)
                     && x.kind == y.kind
                     && x.sense == y.sense
+                    && x.when == y.when
             })
             .ok_or("arcs")?;
         used[j] = true;

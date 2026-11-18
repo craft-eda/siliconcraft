@@ -102,23 +102,29 @@ impl ClockNetworkTimer {
         Ok((Self { t }, notes))
     }
 
-    /// The result of [`Timer::clock_latency`]: runs the clock pre-pass and reads the sinks.
-    /// This timer times scenario 0, the first scenario of the design.
+    /// The result of [`Timer::clock_latency`]: runs the clock pre-pass and reads the sinks of
+    /// scenario `sc`. [`Scenario::WORST`] is refused (a time has no minimum over scenarios).
     ///
     /// # Errors
-    /// `KRN0002` or `KRN0003` from the job.
-    pub fn latency(&mut self, job: &Job) -> Result<Vec<SinkLatency>, Diagnostic> {
-        let t = &mut self.t;
-        t.clock_pre_pass(job)?;
-        t.sink_latencies(job)
+    /// `TIM0001` for [`Scenario::WORST`] or a scenario the timer does not have; `KRN0002` or
+    /// `KRN0003` from the job.
+    pub fn latency(&mut self, sc: Scenario, job: &Job) -> Result<Vec<SinkLatency>, Diagnostic> {
+        let s = self.t.one_scenario(sc)?;
+        self.t.with_scenario(s, |t| {
+            t.clock_pre_pass(job)?;
+            t.sink_latencies(job)
+        })
     }
 
     /// The notes of the update, in the order of a full update: `TIM0303` over the queries of the
     /// pre-pass, the wire fallbacks of the nets of the clock network and of those queries, then
     /// `TIM0286` and `TIM0287`. A full timer adds the queries and nets of its data pass. Empty
-    /// before [`ClockNetworkTimer::latency`].
-    #[must_use]
-    pub fn notes(&self) -> Vec<Diagnostic> {
+    /// before [`ClockNetworkTimer::latency`] of the same scenario `sc`.
+    ///
+    /// # Errors
+    /// `TIM0001` for [`Scenario::WORST`] or a scenario the timer does not have.
+    pub fn notes(&self, sc: Scenario) -> Result<Vec<Diagnostic>, Diagnostic> {
+        let s = usize::from(self.t.one_scenario(sc)?);
         let t = &self.t;
         let names = t.src.names();
         let mut log = crate::wire::FallbackLog::default();
@@ -133,11 +139,11 @@ impl ClockNetworkTimer {
         let mut seen = std::collections::BTreeSet::new();
         let mut clamped = 0_u64;
         // In vertex order, as the data pass of a full update gives them.
-        let mut by_vertex: Vec<(u32, &crate::prop::clock::Found)> = t.sv[t.cur]
+        let mut by_vertex: Vec<(u32, &crate::prop::clock::Found)> = t.sv[s]
             .ct
             .found
             .iter()
-            .chain(&t.sv[t.cur].ct.counted_by_data)
+            .chain(&t.sv[s].ct.counted_by_data)
             .map(|(&v, f)| (v, f))
             .collect();
         by_vertex.sort_by_key(|x| x.0);
@@ -157,11 +163,11 @@ impl ClockNetworkTimer {
         notes.extend(crate::prop::clock::value_notes(
             &t.res,
             &t.clk,
-            &t.sv[t.cur].ct,
+            &t.sv[s].ct,
             names,
             &t.graph,
         ));
-        notes
+        Ok(notes)
     }
 
     /// The inner timer, for the tests of this crate.

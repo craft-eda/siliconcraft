@@ -293,6 +293,7 @@ impl Timer {
         sc: u16,
         f: impl FnOnce(&mut Timer) -> Result<R, Diagnostic>,
     ) -> Result<R, Diagnostic> {
+        self.assert_home();
         let i = usize::from(sc);
         if i >= self.sv.len() {
             return Err(invariant(format!("scenario {sc} has no values")));
@@ -307,10 +308,18 @@ impl Timer {
         s: usize,
         f: impl FnOnce(&mut Timer) -> Result<R, Diagnostic>,
     ) -> Result<R, Diagnostic> {
-        let old = std::mem::replace(&mut self.cur, s);
-        let r = f(self);
-        self.cur = old;
-        r
+        let mut g = CurGuard::set(self, s);
+        f(&mut g)
+    }
+
+    /// Checks, in a debug build, that the cursor is at rest: a public `&mut self` entry runs
+    /// only when no guard and no readiness token holds the cursor elsewhere.
+    #[inline]
+    pub(crate) fn assert_home(&self) {
+        debug_assert_eq!(
+            self.cur, 0,
+            "the scenario cursor is not at rest at a public entry"
+        );
     }
 
     /// Brings the values of the scenarios `list` up to date: the stale ones in one full run
@@ -340,5 +349,66 @@ impl Timer {
             })?;
         }
         Ok(())
+    }
+}
+
+/// Holds the scenario cursor of a timer at `s` and puts the one before back when it drops, on
+/// every path: a return, an error or an unwinding panic. It derefs to the timer.
+pub(crate) struct CurGuard<'a> {
+    t: &'a mut Timer,
+    old: usize,
+}
+
+impl<'a> CurGuard<'a> {
+    /// Sets the cursor of `t` to `s`.
+    pub(crate) fn set(t: &'a mut Timer, s: usize) -> CurGuard<'a> {
+        let old = std::mem::replace(&mut t.cur, s);
+        CurGuard { t, old }
+    }
+}
+
+impl std::ops::Deref for CurGuard<'_> {
+    type Target = Timer;
+    fn deref(&self) -> &Timer {
+        self.t
+    }
+}
+
+impl std::ops::DerefMut for CurGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Timer {
+        self.t
+    }
+}
+
+impl Drop for CurGuard<'_> {
+    fn drop(&mut self) {
+        self.t.cur = self.old;
+    }
+}
+
+/// The borrow a readiness guard holds: the timer, exclusively, with its cursor at the scenario
+/// of the token. The cursor goes back to 0 when it drops, also when a reader panics, so no later
+/// reader sees the scenario of the token. While it lives nothing else can move the cursor.
+pub(crate) struct Held<'a> {
+    t: &'a mut Timer,
+    s: usize,
+}
+
+impl<'a> Held<'a> {
+    /// Puts the cursor of `t` at `s`.
+    pub(crate) fn new(t: &'a mut Timer, s: usize) -> Held<'a> {
+        t.cur = s;
+        Held { t, s }
+    }
+
+    /// The timer for reading and the scenario its cursor is at.
+    pub(crate) fn get(&self) -> (&Timer, usize) {
+        (self.t, self.s)
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.t.cur = 0;
     }
 }

@@ -21,7 +21,7 @@ use sc_api::diag::Diagnostic;
 use sc_db::{Db, PlacementView, Snapshot};
 use sc_kernel::{Ctx, Job};
 use sc_timing::cons::DrcClass;
-use sc_timing::drc::DrcReady;
+use sc_timing::drc::{DrcGuard, DrcReady};
 use sc_timing::drc::{DrcNets, DrcReport};
 use sc_timing::incr::IncrStats;
 use sc_timing::{Estimator, ParaStats, Timer, TimingKnobs, WireKnobs};
@@ -179,7 +179,7 @@ impl Timers {
         at: &dyn PlacementView,
         cfg: &TimerCfg<'_>,
         round: u32,
-    ) -> Result<(Ready<'_>, Vec<Diagnostic>, DrcReport), Diagnostic> {
+    ) -> Result<(DrcGuard<'_>, Vec<Diagnostic>, DrcReport), Diagnostic> {
         let timing = ctx.env.live.phase("timing");
         let (tm, notes) = obtain(
             &mut self.timer,
@@ -193,15 +193,14 @@ impl Timers {
         )?;
         drop(timing);
         let rules = ctx.env.live.phase("rules");
-        let rep = tm
-            .drc_ready(sc_timing::Scenario(0))?
-            .design_rules(DrcNets::All);
+        let guard = tm.drc_ready(sc_timing::Scenario(0))?;
+        let rep = guard.design_rules(DrcNets::All);
         drop(rules);
-        let now = (tm.incr_stats(), self.para.stats());
+        let now = (guard.incr_stats(), self.para.stats());
         record_rows(ctx, "opt.buffer.repair.timer", round, &self.seen, &now);
         self.seen = now;
         // Every read of the round goes through `Ready`: the forward pass is up to date.
-        Ok((Ready::of(tm, &ctx.env.job)?, notes, rep))
+        Ok((guard, notes, rep))
     }
 }
 
@@ -276,20 +275,25 @@ impl Timers {
     }
 }
 
-/// A timer whose arrivals and slews are up to date. Made only by [`Ready::of`], which runs the
-/// forward pass to the end; it holds the timer borrowed, so no sync or edit comes between it and
+/// A timer whose arrivals and slews are up to date. Made only by [`Ready::of`] from the guard of
+/// `Timer::drc_ready`, which runs the forward pass to the end; it holds the timer borrowed, so no sync or edit comes between it and
 /// the reads (`net_limits`, `net_stage`, the stage estimates), in a release build too.
 #[derive(Clone, Copy)]
 pub(super) struct Ready<'a>(DrcReady<'a>);
 
 impl<'a> Ready<'a> {
-    /// Runs `Timer::forward_ready` and lends the timer for reading.
+    /// Runs `Timer::forward_ready` with `job` and takes the timer for the design-rule queries.
     ///
     /// # Errors
     /// The errors of `Timer::forward_ready` and `Timer::drc_ready`.
-    pub(super) fn of(tm: &'a mut Timer, job: &Job) -> Result<Ready<'a>, Diagnostic> {
+    pub(super) fn guard<'t>(tm: &'t mut Timer, job: &Job) -> Result<DrcGuard<'t>, Diagnostic> {
         tm.forward_ready(job)?;
-        Ok(Ready(tm.drc_ready(sc_timing::Scenario(0))?))
+        tm.drc_ready(sc_timing::Scenario(0))
+    }
+
+    /// The queries of a guard (the forward pass is up to date: `Timer::drc_ready` runs it).
+    pub(super) fn of(guard: &'a DrcGuard<'_>) -> Ready<'a> {
+        Ready(guard.ready())
     }
 
     /// The timer, for as long as it is lent.

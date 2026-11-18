@@ -1017,10 +1017,8 @@ impl Timer {
     /// The latch iteration runs the rounds of all scenarios together; a scenario that
     /// settled leaves the rounds, so its values are those of its own last round.
     pub(crate) fn update_values_of(&mut self, list: &[usize], job: &Job) -> Result<(), Diagnostic> {
-        let home = self.cur;
-        let r = self.update_values_in(list, job);
-        self.cur = home;
-        r
+        let mut g = crate::scenario::CurGuard::set(self, self.cur);
+        g.update_values_in(list, job)
     }
 
     #[allow(

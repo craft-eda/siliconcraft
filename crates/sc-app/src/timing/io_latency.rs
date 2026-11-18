@@ -118,10 +118,10 @@ command = "timing.set_io_latency"
     fn run(&self, ctx: &mut Ctx, _: SetIoLatencyParams) -> Result<SetIoLatencyOut, Diagnostic> {
         let mut t = clock_network_timer(ctx)?;
         let update = ctx.env.live.phase("update");
-        let sinks = t.latency(&ctx.env.job);
+        let sinks = t.latency(sc_timing::Scenario(0), &ctx.env.job);
         drop(update);
         let sinks = sinks?;
-        for n in t.notes() {
+        for n in t.notes(sc_timing::Scenario(0))? {
             ctx.env.emit(n);
         }
         let res = t.resolved();

@@ -1967,8 +1967,15 @@ fn both_notes(db: &Db, k: &TimingKnobs) -> (NoteTexts, NoteTexts) {
         .collect();
     let snap = db.snapshot();
     let (mut c, _) = sc_timing::skew::ClockNetworkTimer::new(&snap, k, &w, &job).unwrap();
-    c.latency(&job).unwrap();
-    (full, c.notes().iter().map(text).collect())
+    c.latency(sc_timing::Scenario(0), &job).unwrap();
+    (
+        full,
+        c.notes(sc_timing::Scenario(0))
+            .unwrap()
+            .iter()
+            .map(text)
+            .collect(),
+    )
 }
 
 /// Two dividers in a row: `u_div` on the port clock drives the generated clock `div` and an

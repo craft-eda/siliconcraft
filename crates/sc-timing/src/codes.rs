@@ -367,6 +367,8 @@ pub const SCENARIO_MODES: Code = Code::error("TIM0803");
 pub const CORNER_LAYOUT: Code = Code::error("TIM0804");
 /// A timing option does not work with more than one corner.
 pub const CORNER_OPTION: Code = Code::error("TIM0805");
+/// A move evaluated gives a cell that a corner of a scenario lacks.
+pub const MOVE_CELL_NOT_IN_CORNER: Code = Code::error("TIM0806");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -1810,12 +1812,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: CORNER_LAYOUT,
         summary: "a cell has other pins or arcs in a corner than in the first corner",
-        explanation: "A cell of a corner has pins (by name) or arcs (by pin names, kind and sense) that the same cell of corner 0 does not have, or the other way round. A different order is fine: the timer numbers pins and arcs by corner 0 and packs the other corners by name in that numbering. The message names the corner, the cell and whether pins or arcs differ. Severity: error.",
+        explanation: "A cell of a corner has pins (by name) or arcs (by pin names, kind, sense and `when` condition) that the same cell of corner 0 does not have, or the other way round. A different order is fine: the timer numbers pins and arcs by corner 0 and packs the other corners by name in that numbering. The message names the corner, the cell and whether pins or arcs differ. Severity: error.",
     },
     CodeInfo {
         code: CORNER_OPTION,
         summary: "a timing option does not work with more than one corner",
         explanation: "The wire model (`timing.wire = steiner`), the buffered-net model or the gain delay calculation was asked for while the scenarios time more than one corner. Their data is made from one library and is not made for each corner. The timer is not built. The message names the option. Severity: error.",
+    },
+    CodeInfo {
+        code: MOVE_CELL_NOT_IN_CORNER,
+        summary: "a move to a cell that a corner lacks",
+        explanation: "A move evaluated by `Timer::evaluate` (a resize, or a buffer cell) names a cell that the library of a corner of one of the scenarios does not have, or has with other pins or arcs. The move is not evaluated in any scenario, because a scenario would answer from a corner that has the cell and a later sync would fail with `TIM0801`. The message names the cell, the corner and the move. Use a cell that every corner has. Severity: error.",
     },
 ];
 
@@ -1867,7 +1874,8 @@ mod tests {
                 "TIM0706", "TIM0707", "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712",
                 "TIM0713", "TIM0714", "TIM0715", "TIM0716", "TIM0718", "TIM0719", "TIM0720",
                 "TIM0721", "TIM0722", "TIM0723", "TIM0724", "TIM0725", "TIM0726", "TIM0727",
-                "TIM0728", "TIM0729", "TIM0801", "TIM0802", "TIM0803", "TIM0804", "TIM0805"
+                "TIM0728", "TIM0729", "TIM0801", "TIM0802", "TIM0803", "TIM0804", "TIM0805",
+                "TIM0806"
             ]
         );
     }

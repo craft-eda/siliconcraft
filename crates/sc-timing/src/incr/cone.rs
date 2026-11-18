@@ -55,7 +55,10 @@ use sc_db::library::{ArcKind as LibArcKind, Sense};
 use sc_kernel::Job;
 
 use crate::checks::flop::required_at;
-use crate::codes::{MOVE_NO_DATAPATH, MOVE_PROPAGATED_CLOCK, MOVE_SHAPE, MOVE_TAGS, MOVE_UNUSABLE};
+use crate::codes::{
+    MOVE_CELL_NOT_IN_CORNER, MOVE_NO_DATAPATH, MOVE_PROPAGATED_CLOCK, MOVE_SHAPE, MOVE_TAGS,
+    MOVE_UNUSABLE,
+};
 use crate::delay::{ArcModel, ArcRec, PinThr};
 use crate::graph::{ArcKind, NONE, Values};
 use crate::incr::dirty::{plain, same_shape};
@@ -294,7 +297,9 @@ impl Timer {
     /// [`Timer::cone_stats`].
     ///
     /// # Errors
-    /// `TIM0001` for [`Scenario::WORST`] or a scenario the timer does not have; `TIM0604` for [`Move::SwapCandidate`]; `TIM0612` for a [`Move::Buffer`] on a timer with
+    /// `TIM0001` for [`Scenario::WORST`] or a scenario the timer does not have; `TIM0806` for a
+    /// resize or buffer to a cell that a corner of a scenario lacks (any scenario, not only `sc`);
+    /// `TIM0604` for [`Move::SwapCandidate`]; `TIM0612` for a [`Move::Buffer`] on a timer with
     /// the buffered-net model; `TIM0605` for a resize to a cell of another
     /// shape; `TIM0606` for a move that names an instance, net, pin or cell it cannot use;
     /// `TIM0607` when the move changes the tags of a vertex; `TIM0610` with a wire model for a
@@ -311,7 +316,42 @@ impl Timer {
         job: &Job,
     ) -> Result<Delta, Diagnostic> {
         let s = self.one_scenario(sc)?;
+        self.refuse_cell_a_corner_lacks(mv)?;
         self.with_scenario(s, |t| t.evaluate_in(mv, cone_limit, placement, para, job))
+    }
+
+    /// Refuses a move to a cell that the corner of any scenario lacks (`TIM0806`): the answer
+    /// would come from the corners that have it, and the next sync would fail with `TIM0801`.
+    /// Work in the size of the move.
+    fn refuse_cell_a_corner_lacks(&self, mv: &Move) -> Result<(), Diagnostic> {
+        let (cell, what) = match mv {
+            Move::Resize { inst, to } => (*to, format!("resize of instance {}", inst.raw())),
+            Move::Buffer { net, cell, .. } => (*cell, format!("buffer on net {}", net.raw())),
+            Move::SwapCandidate { .. } => return Ok(()),
+        };
+        let Some(nl) = self.src.as_netlist() else {
+            return Ok(());
+        };
+        let d = nl.design();
+        for s in &self.scenarios {
+            let Some(k) = d.corners.iter().find(|c| c.name == s.corner) else {
+                continue;
+            };
+            if k.map.get(cell.raw() as usize).is_none_or(Option::is_none) {
+                let name = d
+                    .libs
+                    .as_ref()
+                    .map_or_else(|| cell.raw().to_string(), |l| l.master(cell).name.clone());
+                return Err(Diagnostic::new(
+                    MOVE_CELL_NOT_IN_CORNER,
+                    format!(
+                        "the {what} gives cell {name}, which corner {} of scenario {} lacks",
+                        s.corner, s.name
+                    ),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// [`Timer::evaluate`] for the scenario in place (`cur`).

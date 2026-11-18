@@ -227,7 +227,8 @@ fn excess(
     at: &dyn PlacementView,
     nets: &[NetId],
 ) -> Result<BTreeMap<NetId, [f64; 3]>, Diagnostic> {
-    let tm = Ready::of(tm, job)?;
+    let guard = Ready::guard(tm, job)?;
+    let tm = Ready::of(&guard);
     let ix = tm.drc_index();
     let found = try_map(
         nets,
@@ -478,7 +479,8 @@ pub(super) fn recover(
         let cand_phase = ctx.env.live.phase("candidates");
         let mut cands: Vec<Cand> = {
             let (tm, _) = st.timers.get(&ctx.db, &at, inp.cfg, &ctx.env.job)?;
-            let tm = Ready::of(tm, &ctx.env.job)?;
+            let guard = Ready::guard(tm, &ctx.env.job)?;
+            let tm = Ready::of(&guard);
             let ix = tm.drc_index();
             let found = try_map(&marked, |_, &b| {
                 candidate(*tm, &ix, d, libs, &at, inp.fallback, inp.share, inp.gain, b)

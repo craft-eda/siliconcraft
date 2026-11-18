@@ -13,6 +13,7 @@ use sc_api::diag::Diagnostic;
 use sc_kernel::map_range;
 
 use crate::path::Path;
+use crate::scenario::Held;
 use crate::timer::Timer;
 use crate::types::{El, Scenario, VertexId};
 
@@ -20,6 +21,7 @@ use crate::types::{El, Scenario, VertexId};
 #[derive(Clone, Copy)]
 pub struct TimingReady<'a> {
     t: &'a Timer,
+    s: usize,
 }
 
 impl std::ops::Deref for TimingReady<'_> {
@@ -34,20 +36,20 @@ impl Timer {
     /// `&self` queries of slacks and worst paths that run in parallel. The view borrows the
     /// timer, so no sync or edit can run while it lives.
     ///
-    /// The view reads scenario `sc`. The cursor of the timer stays at it until the next call of
-    /// `timing_ready` or [`Timer::drc_ready`]. A view has no minimum over scenarios, so
+    /// The view reads scenario `sc` and owns the cursor of the timer while it lives (back at 0 when it
+    /// drops, also on a panic). A view has no minimum over scenarios, so
     /// [`Scenario::WORST`] is refused.
     ///
     /// # Errors
     /// `TIM0001` for [`Scenario::WORST`] or a scenario the timer does not have; the errors of
     /// [`Timer::update`]; `TIM0001` when a slack does not fit the fixed-point sum.
-    pub fn timing_ready(&mut self, sc: Scenario) -> Result<TimingReady<'_>, Diagnostic> {
+    pub fn timing_ready(&mut self, sc: Scenario) -> Result<TimingGuard<'_>, Diagnostic> {
+        self.assert_home();
         let s = self.one_scenario(sc)?;
         self.ensure_scenarios(&[s])?;
         self.with_scenario(s, Timer::flush_figures)?;
-        self.cur = usize::from(s);
         debug_assert!(!self.values_pending(), "a timing view with a value pending");
-        Ok(TimingReady { t: self })
+        Ok(TimingGuard(Held::new(self, usize::from(s))))
     }
 }
 
@@ -56,6 +58,12 @@ impl<'a> TimingReady<'a> {
     #[must_use]
     pub fn timer(&self) -> &'a Timer {
         self.t
+    }
+
+    /// The scenario the view reads.
+    #[must_use]
+    pub fn scenario(&self) -> Scenario {
+        Scenario(u16::try_from(self.s).unwrap_or(u16::MAX))
     }
 
     /// The worst slack and the total negative slack for `el`, as [`Timer::wns_tns`], kept up
@@ -102,7 +110,7 @@ impl<'a> TimingReady<'a> {
     /// # Errors
     /// `TIM0721` for a timer with the buffered-net model.
     pub fn drc(&self) -> Result<crate::drc::DrcReady<'a>, Diagnostic> {
-        crate::drc::DrcReady::of(self.t)
+        crate::drc::DrcReady::of(self.t, self.s)
     }
 
     /// The slack of vertex `v` for `el` by edge, as [`Timer::slack`]: `None` when no edge has
@@ -169,5 +177,26 @@ impl<'a> TimingReady<'a> {
         map_range(eis.len(), |k| self.worst_path(eis[k], el))
             .into_iter()
             .collect()
+    }
+}
+
+/// The guard [`Timer::timing_ready`] returns: it owns the borrow of the timer and its scenario
+/// cursor. [`TimingGuard::ready`] lends the view; the cursor goes back to 0 when the guard
+/// drops.
+pub struct TimingGuard<'a>(Held<'a>);
+
+impl std::ops::Deref for TimingGuard<'_> {
+    type Target = Timer;
+    fn deref(&self) -> &Timer {
+        self.0.get().0
+    }
+}
+
+impl TimingGuard<'_> {
+    /// The read view, for the scenario of the guard.
+    #[must_use]
+    pub fn ready(&self) -> TimingReady<'_> {
+        let (t, s) = self.0.get();
+        TimingReady { t, s }
     }
 }

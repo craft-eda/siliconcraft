@@ -901,7 +901,8 @@ impl HoldRun<'_, '_> {
         let snap = ctx.db.snapshot();
         let committed = DesignPlacement::of(ctx.db.id(), &snap);
         let (tm, _) = timers.get(&ctx.db, &committed, self.cfg, &ctx.env.job)?;
-        let tr = tm.timing_ready(sc_timing::Scenario(0))?;
+        let guard = tm.timing_ready(sc_timing::Scenario(0))?;
+        let tr = guard.ready();
         let (figures, _) = read_figures(tr, 0.0)?;
         let hold = hold_harm(self.hold0, &violators(tr, El::Early), self.ripple);
         let setup = hold_harm(self.setup0, &violators(tr, El::Late), self.ripple);
@@ -1017,7 +1018,8 @@ fn read_now(
     let snap = ctx.db.snapshot();
     let committed = DesignPlacement::of(ctx.db.id(), &snap);
     let (tm, _) = timers.get(&ctx.db, &committed, cfg, &ctx.env.job)?;
-    let tr = tm.timing_ready(sc_timing::Scenario(0))?;
+    let guard = tm.timing_ready(sc_timing::Scenario(0))?;
+    let tr = guard.ready();
     let (fp, _) = read_figures(tr, 0.0)?;
     Ok((
         Now {
@@ -1046,10 +1048,12 @@ fn remove_surplus(
     let snap = ctx.db.snapshot();
     let committed = DesignPlacement::of(ctx.db.id(), &snap);
     let (tm, _) = timers.get(&ctx.db, &committed, cfg, &ctx.env.job)?;
-    let tr = tm.timing_ready(sc_timing::Scenario(0))?;
+    let guard = tm.timing_ready(sc_timing::Scenario(0))?;
+    let tr = guard.ready();
     let before_hold = hold_base(&violators(tr, El::Early));
     let before_setup = hold_base(&violators(tr, El::Late));
     let set = surplus(ctx, tr, &snap, &committed)?;
+    drop(guard);
     if set.is_empty() {
         return Ok((Vec::new(), 0.0));
     }
@@ -1222,7 +1226,8 @@ pub(super) fn body(
         let timing = ctx.env.live.phase("timing");
         let update = ctx.env.live.phase("update");
         let (tm, notes) = timers.get(&ctx.db, &committed, &cfg, &ctx.env.job)?;
-        let tr = tm.timing_ready(sc_timing::Scenario(0))?;
+        let guard = tm.timing_ready(sc_timing::Scenario(0))?;
+        let tr = guard.ready();
         drop(update);
         let (f0, _) = read_figures(tr, 0.0)?;
         let mut hv = tr.violating_endpoints(El::Early);
@@ -1337,6 +1342,7 @@ pub(super) fn body(
         count(ctx, round, "endpoints", hv.len() as u64);
         count(ctx, round, "candidates", with_move);
         count(ctx, round, "moves", moves.len() as u64);
+        drop(guard);
         timers.record(ctx, "opt.repair_timing.timer", round);
         let mut ro = RoundOut {
             phase: "hold".to_owned(),
@@ -1405,7 +1411,8 @@ pub(super) fn body(
             let committed1 = DesignPlacement::of(ctx.db.id(), &snap1);
             let update = ctx.env.live.phase("update");
             let (tm, _) = timers.get(&ctx.db, &committed1, &cfg, &ctx.env.job)?;
-            let tr1 = tm.timing_ready(sc_timing::Scenario(0))?;
+            let guard = tm.timing_ready(sc_timing::Scenario(0))?;
+            let tr1 = guard.ready();
             drop(update);
             let (f1, _) = read_figures(tr1, 0.0)?;
             let (hold_now, setup_now) = (violators(tr1, El::Early), violators(tr1, El::Late));
@@ -1413,6 +1420,7 @@ pub(super) fn body(
             let setup_harm = hold_harm(&setup0, &setup_now, ripple);
             let hn = hold_now.len() as u64;
             let bins1 = bins_of(tr1, El::Early);
+            drop(guard);
             drop(sync);
             timers.record(ctx, "opt.repair_timing.sync", round);
             if (hold_harm_now.endpoints == 0 && setup_harm.endpoints == 0)

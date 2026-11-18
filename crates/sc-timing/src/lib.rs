@@ -59,7 +59,7 @@ pub use knobs::{HfnKnobs, TimingKnobs, WireKnobs};
 pub use para::{BufWireKind, Estimator, ParaStats};
 pub use path::{Path, PathFilter};
 pub use prop::wire::Buffered;
-pub use ready::TimingReady;
+pub use ready::{TimingGuard, TimingReady};
 pub use source::TimingSource;
 pub use timer::Timer;
 pub use types::{ArcId, ClockId, El, NetIdx, Rf, Scenario, TagId, VertexId};

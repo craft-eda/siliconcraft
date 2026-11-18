@@ -1398,7 +1398,10 @@ fn the_model_leaves_the_latencies_of_the_clock_network_timer() {
         let (mut only, _) =
             crate::skew::ClockNetworkTimer::new(&snap, &k, &wire_knobs(), &job).unwrap();
         assert_eq!(
-            format!("{:?}", only.latency(&job).unwrap()),
+            format!(
+                "{:?}",
+                only.latency(crate::types::Scenario(0), &job).unwrap()
+            ),
             format!("{with_model:?}"),
             "{name}"
         );

@@ -40,7 +40,7 @@ const CLOCKS: &str = "set_units -time ps -capacitance fF\n\
 
 /// The pipeline `din -> l1 (p1) -> i1 -> l2 (p2) -> i2 -> l3 (p1) -> dout`. The port `tap`
 /// on the net after `i1` makes that stage slow.
-const PIPELINE: Insts<'static> = &[
+pub(crate) const PIPELINE: Insts<'static> = &[
     (
         "u_l1",
         "LAT",
@@ -60,7 +60,7 @@ const PIPELINE: Insts<'static> = &[
     ),
 ];
 
-const PIPELINE_PORTS: Ports<'static> = &[
+pub(crate) const PIPELINE_PORTS: Ports<'static> = &[
     ("ck1", PortDir::Input, "n_ck1"),
     ("ck2", PortDir::Input, "n_ck2"),
     ("din", PortDir::Input, "n_d"),
@@ -73,7 +73,7 @@ pub(crate) fn pipeline() -> Timer {
     timer(&design(PIPELINE, PIPELINE_PORTS), &pipeline_sdc()).0
 }
 
-fn pipeline_sdc() -> String {
+pub(crate) fn pipeline_sdc() -> String {
     format!(
         "{CLOCKS}set_input_delay 800 -clock p2 [get_ports din]\n\
          set_input_transition 20 [get_ports din]\n\

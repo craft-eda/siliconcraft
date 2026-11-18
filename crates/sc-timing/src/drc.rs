@@ -34,6 +34,7 @@ use crate::cons::{DrcClass, DrcLimit, DrcScope};
 use crate::graph::NONE;
 use crate::prop::NetHop;
 use crate::prop::untimed::{Untimed, untimed_slews};
+use crate::scenario::Held;
 use crate::timer::Timer;
 use crate::types::{ClockId, El, Rf, Scenario, VertexId};
 use crate::wire::{Fallback, FallbackLog};
@@ -987,20 +988,21 @@ impl Timer {
     }
 
     /// The token of the design-rule queries: it runs the forward frontier to the end
-    /// ([`Timer::forward_ready`]), leaves the backward one pending and borrows the timer shared.
+    /// ([`Timer::forward_ready`]), leaves the backward one pending and borrows the timer
+    /// until the guard drops.
     /// There is no other way to these queries, so none reads the buffered-net model.
     ///
     /// The queries of the token read scenario `sc`: its corner's limits and tables, its
-    /// slews. The cursor of the timer stays at `sc` (the readers of the token and
-    /// [`Timer::driven_load`] and [`Timer::overloaded_at`] read it) until the next call
-    /// of `drc_ready`. A design-rule check has no minimum over scenarios, so
+    /// slews. The token owns the cursor of the timer: it is at `sc` while the token lives and back
+    /// at 0 when it drops, also on a panic. A design-rule check has no minimum over scenarios, so
     /// [`Scenario::WORST`] is refused.
     ///
     /// # Errors
     /// `TIM0001` for [`Scenario::WORST`] or a scenario the timer does not have; `TIM0721` for a
     /// timer with the buffered-net model; the errors of the update
     /// ([`Timer::forward_ready`]).
-    pub fn drc_ready(&mut self, sc: Scenario) -> Result<DrcReady<'_>, Diagnostic> {
+    pub fn drc_ready(&mut self, sc: Scenario) -> Result<DrcGuard<'_>, Diagnostic> {
+        self.assert_home();
         let s = self.one_scenario(sc)?;
         if self.buffered.is_some() {
             return Err(Diagnostic::new(
@@ -1010,8 +1012,7 @@ impl Timer {
             ));
         }
         self.forward_ready(&Job::new(None))?;
-        self.cur = usize::from(s);
-        Ok(DrcReady { t: self })
+        Ok(DrcGuard(Held::new(self, usize::from(s))))
     }
 
     /// Checks the design rules of the nets `nets`. It reads arrivals and slews only.
@@ -1281,6 +1282,7 @@ impl Timer {
 #[derive(Clone, Copy)]
 pub struct DrcReady<'a> {
     t: &'a Timer,
+    s: usize,
 }
 
 impl std::ops::Deref for DrcReady<'_> {
@@ -1293,7 +1295,7 @@ impl std::ops::Deref for DrcReady<'_> {
 impl<'a> DrcReady<'a> {
     /// The queries of a timer whose values are up to date to the end (made from a
     /// `TimingReady`).
-    pub(crate) fn of(t: &'a Timer) -> Result<DrcReady<'a>, Diagnostic> {
+    pub(crate) fn of(t: &'a Timer, s: usize) -> Result<DrcReady<'a>, Diagnostic> {
         debug_assert!(!t.forward_pending(), "DrcReady::of: forward work pending");
         if t.buffered.is_some() {
             return Err(Diagnostic::new(
@@ -1302,13 +1304,19 @@ impl<'a> DrcReady<'a> {
                  (`timing.buffered`): the check exists to check real nets",
             ));
         }
-        Ok(DrcReady { t })
+        Ok(DrcReady { t, s })
     }
 
     /// The timer, for reading.
     #[must_use]
     pub fn timer(&self) -> &'a Timer {
         self.t
+    }
+
+    /// The scenario the queries read.
+    #[must_use]
+    pub fn scenario(&self) -> Scenario {
+        Scenario(u16::try_from(self.s).unwrap_or(u16::MAX))
     }
 
     /// Checks the design rules of the nets `nets`.
@@ -1361,6 +1369,84 @@ impl<'a> DrcReady<'a> {
         placement: &dyn sc_db::PlacementView,
     ) -> Option<crate::stage::NetStage> {
         self.t.net_stage(n, placement)
+    }
+}
+
+/// The guard [`Timer::drc_ready`] returns: it owns the borrow of the timer and its scenario
+/// cursor. [`DrcGuard::ready`] lends the queries; the cursor goes back to 0 when the guard drops.
+pub struct DrcGuard<'a>(Held<'a>);
+
+impl std::ops::Deref for DrcGuard<'_> {
+    type Target = Timer;
+    fn deref(&self) -> &Timer {
+        self.0.get().0
+    }
+}
+
+impl DrcGuard<'_> {
+    /// The queries, up to date to the end of the forward frontier, for the scenario of the guard.
+    #[must_use]
+    pub fn ready(&self) -> DrcReady<'_> {
+        let (t, s) = self.0.get();
+        DrcReady { t, s }
+    }
+
+    /// The timer, for reading.
+    #[must_use]
+    pub fn timer(&self) -> &Timer {
+        self.0.get().0
+    }
+
+    /// As [`DrcReady::design_rules`].
+    #[must_use]
+    pub fn design_rules(&self, nets: DrcNets) -> DrcReport {
+        self.ready().design_rules(nets)
+    }
+
+    /// As [`DrcReady::drc_index`].
+    #[must_use]
+    pub fn drc_index(&self) -> DrcIndex<'_> {
+        self.ready().drc_index()
+    }
+
+    /// As [`DrcReady::net_limits`].
+    #[must_use]
+    pub fn net_limits(&self, ix: &DrcIndex<'_>, n: u32) -> Option<NetLimits> {
+        self.ready().net_limits(ix, n)
+    }
+
+    /// As [`DrcReady::driver_limits`].
+    #[must_use]
+    pub fn driver_limits(&self, nl: &NetLimits, cell: LibCellId, out_pin: u16) -> DriverLimits {
+        self.ready().driver_limits(nl, cell, out_pin)
+    }
+
+    /// As [`DrcReady::pin_limits`].
+    #[must_use]
+    pub fn pin_limits(&self, g: &GenericLimits, cell: LibCellId, pin: u16) -> DriverLimits {
+        self.ready().pin_limits(g, cell, pin)
+    }
+
+    /// As [`DrcReady::gain_overloads`].
+    #[must_use]
+    pub fn gain_overloads(&self) -> Vec<GainOverload> {
+        self.ready().gain_overloads()
+    }
+
+    /// As [`DrcReady::driver_inputs`].
+    #[must_use]
+    pub fn driver_inputs(&self) -> crate::stage::DriverInputs<'_> {
+        self.ready().driver_inputs()
+    }
+
+    /// As [`DrcReady::net_stage`].
+    #[must_use]
+    pub fn net_stage(
+        &self,
+        n: u32,
+        placement: &dyn sc_db::PlacementView,
+    ) -> Option<crate::stage::NetStage> {
+        self.ready().net_stage(n, placement)
     }
 }
 

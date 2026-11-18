@@ -227,7 +227,10 @@ params = {}
             NetsParam::All => DrcNets::All,
             NetsParam::Clock => DrcNets::Clock,
         };
-        let rep = t.drc_ready(sc_timing::Scenario(0))?.design_rules(nets);
+        let rep = t
+            .drc_ready(sc_timing::Scenario(0))?
+            .ready()
+            .design_rules(nets);
         for d in t.drc_diagnostics(&rep) {
             ctx.env.emit(d);
         }

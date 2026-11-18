@@ -699,7 +699,7 @@ fn tree_latency(
         }
     };
     let update = ctx.env.live.phase("update");
-    let sinks = t.latency(&ctx.env.job);
+    let sinks = t.latency(sc_timing::Scenario(0), &ctx.env.job);
     drop(update);
     let sinks = match sinks {
         Ok(s) => s,
@@ -715,7 +715,7 @@ fn tree_latency(
             return Ok(None);
         }
     };
-    for n in t.notes() {
+    for n in t.notes(sc_timing::Scenario(0))? {
         ctx.env.emit(n);
     }
     let (pins, lat_trees) = scope_pins(&t, scope)?;

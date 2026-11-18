@@ -156,7 +156,7 @@ pub struct IncrStats {
     /// changed, or their IDs left the order a full update gives them.
     pub tag_changes: u64,
     /// Syncs that changed a net of the network of a propagated clock and so made the values
-    /// stale: a read of a value then runs a full update, a read of the clock alone
+    /// of a scenario stale (once per sync, not per scenario): a read of a value then runs a full update, a read of the clock alone
     /// (`Timer::clock_pin_times_alone`) the clock pre-pass.
     pub clock_updates: u64,
     /// Clock pre-passes run alone by `Timer::clock_pin_times_alone`, the data arrivals left
@@ -1377,12 +1377,17 @@ impl Timer {
             // date and the values stale, so the next read of a value runs a full update and the
             // next read of the clock alone runs the clock pre-pass.
             if driver != NONE && self.clk.is_propagated(VertexId(driver)) {
+                // Counted once, however many scenarios the sync makes stale.
+                let mut made_stale = false;
                 for st in &mut self.sv {
                     st.clock_times = crate::timer::ClockTimesState::OutOfDate;
                     if !st.stale {
                         st.stale = true;
-                        self.stats.clock_updates += 1;
+                        made_stale = true;
                     }
+                }
+                if made_stale {
+                    self.stats.clock_updates += 1;
                 }
             }
             if driver != NONE && self.clk.is_ideal(VertexId(driver)) {

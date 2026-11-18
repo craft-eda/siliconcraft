@@ -875,7 +875,8 @@ fn view_dump(t: &mut Timer) -> (Vec<u64>, String) {
         cap: true,
         nets: true,
     };
-    let v = t.timing_ready(sc_timing::Scenario(0)).unwrap();
+    let guard = t.timing_ready(sc_timing::Scenario(0)).unwrap();
+    let v = guard.ready();
     let mut bits = Vec::new();
     let mut text = String::new();
     for el in El::ALL {
