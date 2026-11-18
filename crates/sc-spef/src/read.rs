@@ -1400,6 +1400,10 @@ impl<'a> Parser<'a> {
         }
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one pass over the nets: connections, capacitors in both node orders, resistors"
+    )]
     fn resolve(&mut self) -> Spef {
         let ports = std::mem::take(&mut self.ports);
         let raw_nets = std::mem::take(&mut self.nets);

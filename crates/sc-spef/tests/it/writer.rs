@@ -451,7 +451,9 @@ fn written_list_matches_output() {
 
 fn failure(h: &SpefHeader, nets: &[SpefNet]) -> (String, String) {
     let mut out = Vec::new();
-    let d = write_spef(h, nets, &mut out).unwrap_err();
+    let Err(d) = write_spef(h, nets, &mut out) else {
+        panic!("the write succeeded");
+    };
     assert_eq!(out.len(), 0, "nothing is written");
     (d.code().as_str().to_owned(), d.message)
 }

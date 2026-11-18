@@ -811,7 +811,7 @@ fn a_coupling_capacitor_may_name_the_other_net_first() {
     fails(&text, "SPF0115", 17);
 }
 
-/// OpenRCX writes each coupling capacitor in both nets with the same node order, so in one of
+/// `OpenRCX` writes each coupling capacitor in both nets with the same node order, so in one of
 /// the two nets a pin, a port or an internal node of the other net comes first. The capacitor
 /// belongs to the net whose `*D_NET` holds it: its node is `a`, the other node is the partner.
 #[test]
