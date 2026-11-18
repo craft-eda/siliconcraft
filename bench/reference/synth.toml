@@ -8,6 +8,7 @@
 # read unmodified.
 [library.sky130_hd]
 liberty = "sky130_fd_sc_hd__tt_025C_1v80.lib"
+corners = { ss = "sky130_fd_sc_hd__ss_100C_1v60.lib", ff = "sky130_fd_sc_hd__ff_n40C_1v95.lib" }
 # DONT_USE_CELLS of flow/platforms/sky130hd/config.mk in
 # The-OpenROAD-Project/OpenROAD-flow-scripts, commit 64939f3717ad7c694199ba04cb98924b98022868,
 # copied exactly (the probe cells and the multi-power-domain lpflow cells).

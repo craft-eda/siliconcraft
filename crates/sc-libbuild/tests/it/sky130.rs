@@ -16,6 +16,10 @@ fn file(path: &std::path::Path) -> SourceFile {
 }
 
 fn inputs() -> LibInputs {
+    inputs_of("sky130_fd_sc_hd__tt_025C_1v80.lib")
+}
+
+fn inputs_of(liberty: &str) -> LibInputs {
     let dir = sc_io::testdata::sky130_hd();
     let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
         .unwrap()
@@ -24,7 +28,7 @@ fn inputs() -> LibInputs {
         .collect();
     cells.sort();
     LibInputs {
-        liberty: file(&dir.join("sky130_fd_sc_hd__tt_025C_1v80.lib")),
+        liberty: file(&dir.join(liberty)),
         tech_lef: file(&dir.join("sky130_fd_sc_hd__nom.tlef")),
         cell_lefs: cells.iter().map(|p| file(p)).collect(),
     }
@@ -539,4 +543,41 @@ fn fit_summary_of_sky130() {
     assert_eq!(notes[0].severity(), Severity::Note);
     assert_eq!(notes[0].payload["edges"], 2684);
     assert_eq!(notes[0].payload["guard_refits"], 93);
+}
+
+/// The slow and fast Liberty files of the kit build, and their cells are those of `tt`.
+#[test]
+fn sky130_ss_and_ff_build() {
+    let names = |lib: &sc_db::library::Library| -> Vec<String> {
+        lib.masters.iter().map(|m| m.name.clone()).collect()
+    };
+    let tt = names(&built().library);
+    for file in [
+        "sky130_fd_sc_hd__ss_100C_1v60.lib",
+        "sky130_fd_sc_hd__ff_n40C_1v95.lib",
+    ] {
+        let b = build(&inputs_of(file), "test").unwrap();
+        assert!(
+            b.diags.iter().all(|d| d.severity() != Severity::Error),
+            "{file}: {:#?}",
+            b.diags
+        );
+        let got = names(&b.library);
+        let only_tt: Vec<_> = tt.iter().filter(|n| !got.contains(n)).collect();
+        let only_other: Vec<_> = got.iter().filter(|n| !tt.contains(n)).collect();
+        assert!(
+            only_tt.is_empty() && only_other.is_empty(),
+            "{file}: only in tt {only_tt:?}, only here {only_other:?}"
+        );
+        assert_eq!(
+            b.library.masters.iter().filter(|m| !m.has_liberty).count(),
+            built()
+                .library
+                .masters
+                .iter()
+                .filter(|m| !m.has_liberty)
+                .count(),
+            "{file}"
+        );
+    }
 }
