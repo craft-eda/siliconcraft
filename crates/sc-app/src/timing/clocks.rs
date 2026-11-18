@@ -7,11 +7,11 @@ use sc_api::fact::Fact;
 use sc_kernel::Ctx;
 use sc_timing::codes::{QUERY_IDEAL_CLOCK, QUERY_NO_CLOCK, QUERY_NO_PIN, QUERY_PINS_LIMIT};
 use sc_timing::skew::{ClockSkew, GlobalSkew, PairSkew, PinClockTimes, SinkKind, SinkLatency};
-use sc_timing::{ClockId, El, Rf, Timer, VertexId};
+use sc_timing::{ClockId, El, Rf, Scenario, Timer, VertexId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{KNOBS, timer};
+use super::{KNOBS, scenario_of, timer};
 use crate::registry::Registry;
 
 pub(super) fn add(reg: &mut Registry) {
@@ -101,10 +101,14 @@ pub struct SinkOut {
     pub latency: ByEdge,
     /// The slew of the clock at the pin, in ps; 0 for an ideal clock.
     pub slew: ByEdge,
+    /// With more than one scenario: the scenario the entry is of. Absent with one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scenario: Option<String>,
 }
 
-pub(crate) fn sink_out(t: &Timer, s: &SinkLatency) -> SinkOut {
+pub(crate) fn sink_out(t: &Timer, s: &SinkLatency, scenario: Option<&str>) -> SinkOut {
     SinkOut {
+        scenario: scenario.map(str::to_owned),
         pin: t.name(s.pin),
         clock: t.clock_name(s.clock),
         kind: match s.kind {
@@ -136,6 +140,10 @@ pub struct LatencyParams {
     /// included.
     #[serde(default)]
     pub network: bool,
+    /// The name of a scenario (`timing.scenarios`). Without it every scenario is reported, each
+    /// entry naming its scenario.
+    #[serde(default)]
+    pub scenario: Option<String>,
 }
 
 /// A list of pin names; a single string is an error, so the renamed `pin` is not taken silently.
@@ -171,10 +179,19 @@ pub struct NetworkPinOut {
     /// The edges (`rise`, `fall`) at which a register or latch is clocked at the pin; none for
     /// any other pin.
     pub clocked: Vec<String>,
+    /// With more than one scenario: the scenario the entry is of. Absent with one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scenario: Option<String>,
 }
 
-fn network_pin_out(t: &Timer, v: VertexId, p: &PinClockTimes) -> NetworkPinOut {
+fn network_pin_out(
+    t: &Timer,
+    v: VertexId,
+    p: &PinClockTimes,
+    scenario: Option<&str>,
+) -> NetworkPinOut {
     NetworkPinOut {
+        scenario: scenario.map(str::to_owned),
         pin: t.name(v),
         latency: by_edge(|el, rf| p.latency[el.idx()][rf.idx()]),
         slew: by_edge(|el, rf| p.slew[el.idx()][rf.idx()]),
@@ -203,20 +220,21 @@ pub(crate) type Latencies = (Vec<SinkLatency>, Vec<(VertexId, PinClockTimes)>);
 
 /// The clock at pins: the entries of the clock pins among `pins` (all without them), and with
 /// `network` the clock merged over the clocks at every pin of `pins` (all pins of the clock
-/// network without them). The one function behind `timing.clock_latency` and the latencies of
+/// network without them), in the scenario `sc`. The one function behind `timing.clock_latency` and the latencies of
 /// `cts.report`. `pins` are ascending, each once.
 ///
 /// # Errors
 /// The errors of the update; `KRN0002` or `KRN0003` from the job.
 pub(crate) fn latency_at(
     t: &mut Timer,
+    sc: Scenario,
     pins: Option<&[VertexId]>,
     network: bool,
     job: &sc_kernel::Job,
 ) -> Result<Latencies, Diagnostic> {
     let sinks = match pins {
-        None => t.clock_latency(sc_timing::Scenario(0), job)?,
-        Some(p) => t.clock_latency_at(sc_timing::Scenario(0), p, job)?.concat(),
+        None => t.clock_latency(sc, job)?,
+        Some(p) => t.clock_latency_at(sc, p, job)?.concat(),
     };
     let nets = if network {
         let all = if pins.is_none() {
@@ -225,7 +243,7 @@ pub(crate) fn latency_at(
             Vec::new()
         };
         let at = pins.unwrap_or(&all);
-        let times = t.clock_pin_times(sc_timing::Scenario(0), at, job)?;
+        let times = t.clock_pin_times(sc, at, job)?;
         at.iter()
             .zip(times)
             .filter_map(|(&v, x)| x.map(|x| (v, x)))
@@ -300,7 +318,7 @@ impl Command<Ctx> for LatencyCmd {
         .with_description(
             "Returns, for every clock pin of a register, latch or clock gate and every clock that reaches it, the source latency, the network latency, their sum and the slew of the clock, early and late, for the rising and the falling edge at the pin, in ps. With `network` it also gives, for each pin of the clock network, the latency and slew merged over the clocks that reach it (`network` in the output): buffers, inverters and gates too.\n\n\
             A propagated clock (`set_propagated_clock`, or `timing.clocks = propagated`) has the delay of its network as network latency: the delays of the clock buffers, inverters, gates and wires from its source, with the delay calculation of the timer; its slew is the propagated one. An ideal clock has the latency of the constraints and slew 0. A generated clock with a propagated master has the delay of the master to its pins as source latency.\n\n\
-            `clock` keeps only the clock pins of that clock (not the entries of `network`) and `pins`, a list of flat pin names, only those pins (all pins of the clock network for `network` without it, which a served view refuses above 1000 pins), so a page of a viewer asks for its own pins. With `network` and `pins` the answer also has the clock pin entries of the same pins. A clock that is not propagated at a pin is the note `TIM0729`: its latency is the constant of the constraints and `network` has no entry for the pin. A name that is no pin is `TIM0702`, a name that is no clock `TIM0703`, more than 1000 pins on a served view (a list, or the whole network) `TIM0728`. The cost is that of the pins asked for. The command builds the timer from the committed design and changes nothing.",
+            `clock` keeps only the clock pins of that clock (not the entries of `network`) and `pins`, a list of flat pin names, only those pins (all pins of the clock network for `network` without it, which a served view refuses above 1000 pins), so a page of a viewer asks for its own pins. With `network` and `pins` the answer also has the clock pin entries of the same pins. A clock that is not propagated at a pin is the note `TIM0729`: its latency is the constant of the constraints and `network` has no entry for the pin. With more than one scenario (`timing.scenarios`) the answer has the entries of every scenario, each naming its scenario, or only those of the scenario that `scenario` names (an unknown name is `APP1425`). A name that is no pin is `TIM0702`, a name that is no clock `TIM0703`, more than 1000 pins on a served view (a list, or the whole network) `TIM0728`. The cost is that of the pins asked for. The command builds the timer from the committed design and changes nothing.",
         )
         .with_examples(const { &[
             Example::flow(
@@ -314,8 +332,8 @@ params = { pins = ["f0/CLK"] }
             ),
         ]})
         .with_see_also(&["timing.clock_skew", "timing.report", "cts.report"])
-        .with_diagnostics(&["TIM0702", "TIM0703", "TIM0728", "TIM0729", "TIM0404", "TIM0286", "TIM0287", "TIM0288"])
-        .with_plain_strings(&["clock", "pins"])
+        .with_diagnostics(&["APP1425", "TIM0702", "TIM0703", "TIM0728", "TIM0729", "TIM0404", "TIM0286", "TIM0287", "TIM0288"])
+        .with_plain_strings(&["clock", "pins", "scenario"])
         .with_phases(&["build", "update"])
         .with_serving(sc_api::command::Serving::WithTimer)
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Constraints], &[], &[])
@@ -348,11 +366,39 @@ params = { pins = ["f0/CLK"] }
             }
         }
         let pins = p.pins.as_deref().map(|n| pin_vertices(&t, n)).transpose()?;
-        let (sinks, nets) = latency_at(&mut t, pins.as_deref(), p.network, &ctx.env.job)?;
-        let ideal = sinks
-            .iter()
-            .filter(|s| clock.is_none_or(|c| c == s.clock) && !s.propagated)
-            .count();
+        let many = t.scenarios().len() > 1;
+        let named = p
+            .scenario
+            .as_deref()
+            .map(|_| scenario_of(&t, p.scenario.as_deref()))
+            .transpose()?;
+        let asked: Vec<Scenario> = match named {
+            Some(sc) => vec![sc],
+            None => (0..t.scenarios().len())
+                .map(|i| Scenario(u16::try_from(i).unwrap_or(u16::MAX)))
+                .collect(),
+        };
+        let mut sinks_out: Vec<SinkOut> = Vec::new();
+        let mut network_out: Vec<NetworkPinOut> = Vec::new();
+        let mut ideal = 0;
+        for sc in asked {
+            let (sinks, nets) = latency_at(&mut t, sc, pins.as_deref(), p.network, &ctx.env.job)?;
+            let label = many.then(|| t.scenarios()[usize::from(sc.0)].name.clone());
+            ideal += sinks
+                .iter()
+                .filter(|s| clock.is_none_or(|c| c == s.clock) && !s.propagated)
+                .count();
+            sinks_out.extend(
+                sinks
+                    .iter()
+                    .filter(|s| clock.is_none_or(|c| c == s.clock))
+                    .map(|s| sink_out(&t, s, label.as_deref())),
+            );
+            network_out.extend(
+                nets.iter()
+                    .map(|(v, x)| network_pin_out(&t, *v, x, label.as_deref())),
+            );
+        }
         if ideal > 0 {
             ctx.env.emit(Diagnostic::new(
                 QUERY_IDEAL_CLOCK,
@@ -362,15 +408,8 @@ params = { pins = ["f0/CLK"] }
             ));
         }
         Ok(LatencyOut {
-            sinks: sinks
-                .iter()
-                .filter(|s| clock.is_none_or(|c| c == s.clock))
-                .map(|s| sink_out(&t, s))
-                .collect(),
-            network: nets
-                .iter()
-                .map(|(v, x)| network_pin_out(&t, *v, x))
-                .collect(),
+            sinks: sinks_out,
+            network: network_out,
         })
     }
 }
@@ -448,6 +487,9 @@ fn pair_out(t: &Timer, p: &PairSkew) -> PairOut {
 pub struct ClockOut {
     /// The clock.
     pub clock: String,
+    /// With more than one scenario: the scenario the figures are of. Absent with one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scenario: Option<String>,
     /// The global skew over the register pins for the rising edge at the pins; `null` when
     /// no register pin sees it.
     pub rise: Option<GlobalOut>,
@@ -459,8 +501,9 @@ pub struct ClockOut {
     pub hold: Option<PairOut>,
 }
 
-fn clock_out(t: &Timer, c: &ClockSkew) -> ClockOut {
+fn clock_out(t: &Timer, c: &ClockSkew, scenario: Option<&str>) -> ClockOut {
     ClockOut {
+        scenario: scenario.map(str::to_owned),
         clock: t.clock_name(c.clock),
         rise: c.global[Rf::Rise.idx()].as_ref().map(|g| global_out(t, g)),
         fall: c.global[Rf::Fall.idx()].as_ref().map(|g| global_out(t, g)),
@@ -475,12 +518,17 @@ fn clock_out(t: &Timer, c: &ClockSkew) -> ClockOut {
 pub struct SkewParams {
     /// Only the clock of this name.
     pub clock: Option<String>,
+    /// The name of a scenario (`timing.scenarios`). Without it every scenario is reported: each
+    /// clock once per scenario, naming it.
+    #[serde(default)]
+    pub scenario: Option<String>,
 }
 
 /// The output of `timing.clock_skew`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SkewOut {
-    /// The clocks, in the order of the constraints.
+    /// The clocks, in the order of the constraints; with more than one scenario each clock once
+    /// per scenario, in scenario order.
     pub clocks: Vec<ClockOut>,
 }
 
@@ -503,7 +551,7 @@ impl Command<Ctx> for SkewCmd {
             "Returns for each clock its global skew and its worst launch and capture pair, in ps, from the latencies of `timing.clock_latency`.\n\n\
             The global skew is the largest late latency minus the smallest early latency over the clock pins of the registers and latches of the clock, for each edge at the pins, with the pins that have them.\n\n\
             The skew of a pair is the definition of the clock skew report of the reference timer: for setup, the late latency of the launch clock pin at its active edge, plus the setup uncertainty, minus the early latency of the capture clock pin at the edge of its check; for hold, the early launch latency, minus the hold uncertainty, minus the late capture latency. A pair is a register or latch clock pin and the clock pin of a setup or hold check that a data path from its output reaches through nets and combinational cells, both of the same clock; exceptions do not remove a pair. The worst pair has the largest skew in magnitude; ties go to the pair first in the order of the timing graph. No common path pessimism is removed.\n\n\
-            A name that is no clock is `TIM0703`. The command builds the timer from the committed design and changes nothing. The metrics are `timing.clock_skew.global` and `timing.clock_skew.setup` and `.hold` (the largest over the clocks, in ps).",
+            With more than one scenario (`timing.scenarios`) each clock is given once per scenario, naming it, or only for the scenario that `scenario` names (an unknown name is `APP1425`). A name that is no clock is `TIM0703`. The command builds the timer from the committed design and changes nothing. The metrics are `timing.clock_skew.global` and `timing.clock_skew.setup` and `.hold` (the largest over the clocks and the scenarios asked for, in ps).",
         )
         .with_examples(const { &[
             Example::flow(
@@ -517,8 +565,8 @@ params = {}
             ),
         ]})
         .with_see_also(&["timing.clock_latency", "cts.report"])
-        .with_diagnostics(&["TIM0703", "TIM0404", "TIM0286", "TIM0287", "TIM0288"])
-        .with_plain_strings(&["clock"])
+        .with_diagnostics(&["APP1425", "TIM0703", "TIM0404", "TIM0286", "TIM0287", "TIM0288"])
+        .with_plain_strings(&["clock", "scenario"])
         .with_summary(&["timing.clock_skew.global", "timing.clock_skew.setup"])
         .with_phases(&["build", "update"])
         .with_serving(sc_api::command::Serving::WithTimer)
@@ -528,15 +576,33 @@ params = {}
     fn run(&self, ctx: &mut Ctx, p: SkewParams) -> Result<SkewOut, Diagnostic> {
         let mut t = timer(ctx)?;
         let clock = p.clock.as_deref().map(|n| clock_of(&t, n)).transpose()?;
-        let all = t.clock_skew(sc_timing::Scenario(0), &ctx.env.job)?;
-        let picked: Vec<&ClockSkew> = all
+        let many = t.scenarios().len() > 1;
+        let named = p
+            .scenario
+            .as_deref()
+            .map(|_| scenario_of(&t, p.scenario.as_deref()))
+            .transpose()?;
+        let asked: Vec<Scenario> = match named {
+            Some(sc) => vec![sc],
+            None => (0..t.scenarios().len())
+                .map(|i| Scenario(u16::try_from(i).unwrap_or(u16::MAX)))
+                .collect(),
+        };
+        let mut all: Vec<(Option<String>, ClockSkew)> = Vec::new();
+        for sc in asked {
+            let label = many.then(|| t.scenarios()[usize::from(sc.0)].name.clone());
+            for c in t.clock_skew(sc, &ctx.env.job)? {
+                all.push((label.clone(), c));
+            }
+        }
+        let picked: Vec<&(Option<String>, ClockSkew)> = all
             .iter()
-            .filter(|c| clock.is_none_or(|k| k == c.clock))
+            .filter(|(_, c)| clock.is_none_or(|k| k == c.clock))
             .collect();
         let most = |f: &dyn Fn(&ClockSkew) -> Option<f64>| {
             picked
                 .iter()
-                .filter_map(|c| f(c))
+                .filter_map(|(_, c)| f(c))
                 .fold(None, |m: Option<f64>, x| Some(m.map_or(x, |y| y.max(x))))
         };
         let global = most(&|c| {
@@ -559,7 +625,10 @@ params = {}
             }
         }
         Ok(SkewOut {
-            clocks: picked.iter().map(|c| clock_out(&t, c)).collect(),
+            clocks: picked
+                .iter()
+                .map(|(s, c)| clock_out(&t, c, s.as_deref()))
+                .collect(),
         })
     }
 }

@@ -680,9 +680,23 @@ fn tree_latency(
             let mut vs: Vec<sc_timing::VertexId> = pins.iter().map(|p| p.1).collect();
             vs.sort_unstable();
             vs.dedup();
-            crate::timing::clocks::latency_at(&mut t, Some(&vs), false, &ctx.env.job)?.0
+            crate::timing::clocks::latency_at(
+                &mut t,
+                sc_timing::Scenario(0),
+                Some(&vs),
+                false,
+                &ctx.env.job,
+            )?
+            .0
         } else {
-            crate::timing::clocks::latency_at(&mut t, None, false, &ctx.env.job)?.0
+            crate::timing::clocks::latency_at(
+                &mut t,
+                sc_timing::Scenario(0),
+                None,
+                false,
+                &ctx.env.job,
+            )?
+            .0
         };
         return latencies_from(&*t, &pins, &sinks, lat_trees, bins).map(Some);
     }
@@ -1134,7 +1148,7 @@ impl Command<Ctx> for ReportCmd {
         )
         .with_examples(const { &[Example::flow("Report the adopted clock tree", flow_then!("report", "cts.report"))] })
         .with_see_also(&["cts.adopt", "cts.remove", "timing.clock_latency", "timing.clock_skew"])
-        .with_diagnostics(&["CTR0201", "CTR0303", "CTR0305", "CTR0306", "CTR0307", "CTR0308", "CTR0309", "CTR0310"])
+        .with_diagnostics(&["APP1426", "CTR0201", "CTR0303", "CTR0305", "CTR0306", "CTR0307", "CTR0308", "CTR0309", "CTR0310"])
         .with_summary(&["cts.report.levels", "cts.report.sinks"])
         .with_optional_phases(&["build", "update"])
         .with_serving(sc_api::command::Serving::WithTimer)
@@ -1146,6 +1160,7 @@ impl Command<Ctx> for ReportCmd {
         reason = "the scope, the figures, the latency and the output in order"
     )]
     fn run(&self, ctx: &mut Ctx, p: ReportParams) -> Result<ReportOut, Diagnostic> {
+        crate::timing::note_first_scenario(ctx, "cts.report");
         let snap = ctx.db.snapshot();
         let rec = ClockTreeRecord::of(&snap.design)
             .cloned()

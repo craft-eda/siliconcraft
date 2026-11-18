@@ -1107,7 +1107,7 @@ fn clock_and_path_readers_take_a_scenario() {
     // A path names its scenario, which differs between the timers; the rest is compared.
     let unnamed = |mut v: Vec<crate::path::Path>| {
         for p in &mut v {
-            p.scenario.clear();
+            p.scenario = None;
         }
         v
     };
@@ -1120,6 +1120,7 @@ fn clock_and_path_readers_take_a_scenario() {
             t.critical_paths(Scenario(s), 1, &f).unwrap()[0]
                 .scenario
                 .clone()
+                .unwrap()
         })
         .collect();
     assert_eq!(
@@ -1135,6 +1136,16 @@ fn clock_and_path_readers_take_a_scenario() {
             paths[s],
             "scenario {s}"
         );
+        let one = &a.critical_paths(Scenario(0), 1, &f).unwrap()[0];
+        let text = crate::report::text::path_text(one, &crate::report::ReportOpts::default());
+        assert!(text.lines().any(|l| l == "Scenario: 0"), "{text}");
+    }
+    // The path text names the scenario with more than one scenario; with one it is `0`.
+    for s in 0..2 {
+        let p = &t.critical_paths(Scenario(s), 1, &f).unwrap()[0];
+        let text = crate::report::text::path_text(p, &crate::report::ReportOpts::default());
+        let want = format!("Scenario: {}", t.scenarios()[usize::from(s)].name);
+        assert!(text.lines().any(|l| l == want), "{text}");
     }
     let lat: Vec<_> = (0..2)
         .map(|s| t.clock_latency(Scenario(s), &job).unwrap())

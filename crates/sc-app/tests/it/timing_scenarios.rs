@@ -374,6 +374,9 @@ fn unknown_scenario_param_is_an_error() {
             "timing.paths",
             json!({ "check": "setup", "count": 1, "scenario": "nope" }),
         ),
+        ("timing.clock_latency", json!({ "scenario": "nope" })),
+        ("timing.clock_skew", json!({ "scenario": "nope" })),
+        ("timing.drc", json!({ "scenario": "nope" })),
         (
             "timing.report",
             json!({
@@ -457,4 +460,186 @@ fn set_io_latency_runs_once_per_mode() {
     assert_eq!(c.file_modes, ["func", "scan", "func", "scan"]);
     assert_eq!(c.of_mode("func").files.len(), 2);
     assert_eq!(c.of_mode("scan").files.len(), 2);
+}
+
+fn codes_of(ctx: &mut Ctx) -> Vec<(String, String)> {
+    let (d, _) = ctx.env.events.take_sorted();
+    d.iter()
+        .map(|(_, _, d)| (d.code().as_str().to_owned(), d.message.clone()))
+        .collect()
+}
+
+fn note_messages(ctx: &mut Ctx) -> Vec<String> {
+    codes_of(ctx)
+        .into_iter()
+        .filter(|(c, _)| c == "APP1426")
+        .map(|(_, m)| m)
+        .collect()
+}
+
+#[test]
+fn clock_skew_and_latency_report_each_scenario_without_a_name() {
+    let (reg, mut ctx) = timed();
+    let skew = run(&reg, "timing.clock_skew", &mut ctx, json!({})).unwrap();
+    let names: Vec<&str> = skew["clocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["scenario"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["tt_all", "ss_all"]);
+    let one = run(
+        &reg,
+        "timing.clock_skew",
+        &mut ctx,
+        json!({ "scenario": "ss_all" }),
+    )
+    .unwrap();
+    let list = one["clocks"].as_array().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["scenario"], "ss_all");
+    assert_eq!(list[0], skew["clocks"][1]);
+
+    let pins = json!({ "pins": ["f0/CLK"] });
+    let lat = run(&reg, "timing.clock_latency", &mut ctx, pins).unwrap();
+    let names: Vec<&str> = lat["sinks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["scenario"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["tt_all", "ss_all"]);
+    let one = run(
+        &reg,
+        "timing.clock_latency",
+        &mut ctx,
+        json!({ "pins": ["f0/CLK"], "scenario": "tt_all" }),
+    )
+    .unwrap();
+    assert_eq!(one["sinks"].as_array().unwrap().len(), 1);
+    assert_eq!(one["sinks"][0], lat["sinks"][0]);
+}
+
+#[test]
+fn one_scenario_outputs_name_no_scenario() {
+    let (reg, mut ctx) = session();
+    run(
+        &reg,
+        "io.read_verilog",
+        &mut ctx,
+        json!({ "files": [root("sc-io/testdata/verilog/sky130_flat.v")] }),
+    )
+    .unwrap();
+    run(
+        &reg,
+        "io.read_sdc",
+        &mut ctx,
+        json!({ "files": [root("sc-app/help/data/flat.sdc")] }),
+    )
+    .unwrap();
+    timing_knobs(&mut ctx);
+    let skew = run(&reg, "timing.clock_skew", &mut ctx, json!({})).unwrap();
+    assert!(skew["clocks"][0].get("scenario").is_none(), "{skew}");
+    let lat = run(&reg, "timing.clock_latency", &mut ctx, json!({})).unwrap();
+    assert!(lat["sinks"][0].get("scenario").is_none(), "{lat}");
+    assert_eq!(note_messages(&mut ctx), Vec::<String>::new());
+    run(&reg, "timing.drc", &mut ctx, json!({})).unwrap();
+    assert_eq!(note_messages(&mut ctx), Vec::<String>::new());
+}
+
+#[test]
+fn drc_without_a_name_says_it_used_the_first_scenario() {
+    let (reg, mut ctx) = timed();
+    let _ = codes_of(&mut ctx);
+    run(&reg, "timing.drc", &mut ctx, json!({})).unwrap();
+    let notes = note_messages(&mut ctx);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].contains("timing.drc") && notes[0].contains("`tt_all`"),
+        "{}",
+        notes[0]
+    );
+    // A named scenario is no surprise: no note.
+    run(
+        &reg,
+        "timing.drc",
+        &mut ctx,
+        json!({ "scenario": "ss_all" }),
+    )
+    .unwrap();
+    assert_eq!(note_messages(&mut ctx), Vec::<String>::new());
+}
+
+#[test]
+fn single_scenario_steps_note_the_scenario_they_use_once() {
+    let (reg, mut ctx) = timed();
+    let _ = codes_of(&mut ctx);
+    // The step may fail on its facts or its inputs; the note comes first, once.
+    for id in [
+        "opt.buffer",
+        "opt.repair_design",
+        "opt.buffer_trees",
+        "opt.repair_timing",
+        "cts.check",
+        "cts.build",
+        "cts.refine",
+        "cts.report",
+    ] {
+        let _ = run(&reg, id, &mut ctx, json!({}));
+        let notes = note_messages(&mut ctx);
+        assert_eq!(notes.len(), 1, "{id}: {notes:?}");
+        assert!(
+            notes[0].contains(id) && notes[0].contains("`tt_all`"),
+            "{id}: {}",
+            notes[0]
+        );
+    }
+}
+
+fn io_latency_session(mode: Option<&str>) -> (sc_app::Registry, Ctx) {
+    let (reg, mut ctx) = session();
+    timing_knobs(&mut ctx);
+    ctx.env.knobs.insert(
+        "timing.clocks".to_owned(),
+        sc_api::knob::KnobValue::Str("propagated".into()),
+    );
+    run(
+        &reg,
+        "io.read_verilog",
+        &mut ctx,
+        json!({ "files": [root("sc-app/help/data/clock_tree.v")] }),
+    )
+    .unwrap();
+    let mut p = json!({ "files": [root("sc-app/help/data/clock_tree.sdc")] });
+    if let Some(m) = mode {
+        p["mode"] = json!(m);
+    }
+    run(&reg, "io.read_sdc", &mut ctx, p).unwrap();
+    (reg, ctx)
+}
+
+#[test]
+fn set_io_latency_notes_the_corner_with_more_than_one() {
+    let (reg, mut ctx) = io_latency_session(None);
+    let _ = codes_of(&mut ctx);
+    run(&reg, "timing.set_io_latency", &mut ctx, json!({})).unwrap();
+    let notes = note_messages(&mut ctx);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].contains("timing.set_io_latency") && notes[0].contains("`tt`"),
+        "{}",
+        notes[0]
+    );
+}
+
+#[test]
+fn set_io_latency_with_one_non_default_mode_writes_to_that_mode() {
+    let (reg, mut ctx) = io_latency_session(Some("func"));
+    let out = run(&reg, "timing.set_io_latency", &mut ctx, json!({})).unwrap();
+    assert!(out["clocks"][0].get("mode").is_none(), "{out}");
+    let snap = ctx.db.snapshot();
+    let c = &snap.design.constraints;
+    assert_eq!(c.file_modes, ["func", "func"]);
+    assert_eq!(c.of_mode("func").files.len(), 2);
+    assert_eq!(c.of_mode("default").files.len(), 0);
 }

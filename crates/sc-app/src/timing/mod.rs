@@ -196,6 +196,39 @@ fn timer_with(ctx: &mut Ctx, model: Option<&Buffered>) -> Result<Timer, Diagnost
     Ok(t)
 }
 
+/// The note `APP1426` for a step that times the first scenario only, when the design has more
+/// than one scenario. A command calls it once, at its start.
+pub(crate) fn note_first_scenario(ctx: &mut Ctx, step: &str) {
+    let snap = ctx.db.snapshot();
+    let d = &snap.design;
+    let list = sc_db::scenarios::effective(&d.scenarios, &d.corners, &d.constraints);
+    if let [first, _, ..] = list.as_slice() {
+        let msg = format!(
+            "`{step}` uses the scenario `{}` only; the design has {} scenarios",
+            first.name,
+            list.len()
+        );
+        ctx.env
+            .emit(Diagnostic::new(crate::codes::STEP_ONE_SCENARIO, msg));
+    }
+}
+
+/// [`note_first_scenario`] for a step that times the first corner, when the design has more
+/// than one corner.
+pub(crate) fn note_first_corner(ctx: &mut Ctx, step: &str) {
+    let snap = ctx.db.snapshot();
+    let corners = &snap.design.corners;
+    if let [first, _, ..] = corners.as_slice() {
+        let msg = format!(
+            "`{step}` uses the corner `{}` only; the design has {} corners",
+            first.name,
+            corners.len()
+        );
+        ctx.env
+            .emit(Diagnostic::new(crate::codes::STEP_ONE_SCENARIO, msg));
+    }
+}
+
 /// The scenario a `scenario` param names, for a figure that can be the worst over the scenarios:
 /// without a name [`Scenario::WORST`].
 ///

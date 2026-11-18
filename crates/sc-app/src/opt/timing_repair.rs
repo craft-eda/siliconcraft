@@ -428,6 +428,7 @@ params = {}
         )] })
         .with_see_also(&["opt.repair_design", "place.legalize", "timing.report"])
         .with_diagnostics(&[
+            "APP1426",
             "OPT0003", "OPT0004", "OPT0044", "OPT0046", "OPT0047", "OPT0058", "OPT0049", "OPT0050",
             "OPT0051", "OPT0052", "OPT0053", "OPT0054", "OPT0059", "OPT0060", "OPT0061", "OPT0062",
             "OPT0063", "OPT0064", "OPT0065", "OPT0066", "OPT0067", "OPT0068", "OPT0069", "OPT0070", "PLC0601", "PLC0602", "PLC0603", "PLC0604", "KRN0002",
@@ -448,6 +449,7 @@ params = {}
     }
 
     fn run(&self, ctx: &mut Ctx, p: RepairTimingParams) -> Result<RepairTimingOut, Diagnostic> {
+        crate::timing::note_first_scenario(ctx, "opt.repair_timing");
         let mut commits = 0_u32;
         if p.mode == Mode::Setup && p.max_rounds.is_some() {
             return Err(Diagnostic::new(

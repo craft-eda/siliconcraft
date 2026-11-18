@@ -270,6 +270,8 @@ pub const HIER_NONE: Code = Code::error("APP1423");
 pub const HIER_MALFORMED: Code = Code::error("APP1424");
 /// A timing command names a scenario the design does not have.
 pub const UNKNOWN_SCENARIO: Code = Code::error("APP1425");
+/// A step times one scenario or corner of a design that has more.
+pub const STEP_ONE_SCENARIO: Code = Code::note("APP1426");
 
 /// A flow script has an extension whose front end this build does not have.
 pub const SCRIPT_FRONT_END_MISSING: Code = Code::error("APP1301");
@@ -1032,6 +1034,11 @@ pub const CODES: &[CodeInfo] = &[
         code: UNKNOWN_SCENARIO,
         summary: "a timing command names a scenario the design does not have",
         explanation: "The `scenario` parameter of a timing command names a scenario that the timer does not time. The message names it and lists the scenarios of the design (`timing.scenarios`). Give one of them, or leave `scenario` out for the worst over the scenarios. Severity: error.",
+    },
+    CodeInfo {
+        code: STEP_ONE_SCENARIO,
+        summary: "a step uses one scenario or corner of a design that has more",
+        explanation: "The design has more than one scenario (or, for `timing.set_io_latency`, more than one corner), and the step works on the first one only: it reads its timing from the first scenario (its corner and its mode), or from the first corner. The message names the step and the scenario or corner. The result is right for that scenario and is not checked against the others. Run `timing.slack` or `timing.summary` for the others. Severity: note.",
     },
     CodeInfo {
         code: SERVED_NO_FILE,

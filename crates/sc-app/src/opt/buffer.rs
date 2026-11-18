@@ -205,6 +205,7 @@ params = {}
         )] })
         .with_see_also(&["place.trial", "timing.drc", "design.uniquify"])
         .with_diagnostics(&[
+            "APP1426",
             "OPT0001", "OPT0002", "OPT0003", "OPT0004", "OPT0005", "OPT0006", "OPT0007", "OPT0008",
             "OPT0009", "OPT0019", "OPT0010", "OPT0011",
             "OPT0012", "OPT0013", "OPT0014", "OPT0015", "OPT0016", "OPT0017", "OPT0018", "OPT0020",
@@ -234,6 +235,7 @@ params = {}
     }
 
     fn run(&self, ctx: &mut Ctx, p: BufferParams) -> Result<BufferOut, Diagnostic> {
+        crate::timing::note_first_scenario(ctx, "opt.buffer");
         run(ctx, false, false, p.def_out.as_deref())
     }
 }
@@ -317,6 +319,7 @@ params = {}
         )] })
         .with_see_also(&["opt.buffer", "opt.remove_buffers", "place.legalize", "timing.drc"])
         .with_diagnostics(&[
+            "APP1426",
             "OPT0001", "OPT0002", "OPT0003", "OPT0004", "OPT0005", "OPT0006", "OPT0007", "OPT0008",
             "OPT0009", "OPT0019", "OPT0010", "OPT0011", "OPT0012", "OPT0013", "OPT0014", "OPT0016", "OPT0045",
             "OPT0017", "OPT0018", "OPT0020", "OPT0021", "OPT0022", "OPT0023", "OPT0024", "OPT0028",
@@ -340,6 +343,7 @@ params = {}
     }
 
     fn run(&self, ctx: &mut Ctx, p: RepairDesignParams) -> Result<BufferOut, Diagnostic> {
+        crate::timing::note_first_scenario(ctx, "opt.repair_design");
         run_inner(
             ctx,
             false,
@@ -427,6 +431,7 @@ params = {}
         )] })
         .with_see_also(&["opt.buffer", "opt.repair_design", "opt.remove_buffers", "place.legalize"])
         .with_diagnostics(&[
+            "APP1426",
             "OPT0001", "OPT0002", "OPT0003", "OPT0004", "OPT0005", "OPT0010", "OPT0011", "OPT0012",
             "OPT0013", "OPT0016", "OPT0017", "OPT0018", "OPT0021", "OPT0022", "OPT0023",
             "OPT0024", "OPT0028", "OPT0031", "OPT0032", "OPT0039", "OPT0040", "OPT0042", "OPT0071",
@@ -446,6 +451,7 @@ params = {}
     }
 
     fn run(&self, ctx: &mut Ctx, _p: BufferTreesParams) -> Result<BufferOut, Diagnostic> {
+        crate::timing::note_first_scenario(ctx, "opt.buffer_trees");
         require_committed(&ctx.db.snapshot(), ctx.db.id())?;
         run_inner(
             ctx,

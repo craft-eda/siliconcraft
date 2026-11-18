@@ -45,6 +45,10 @@ pub struct DrcParams {
     /// all violations; `left_out` of a class says how many the list lacks. 0 lists none.
     #[serde(default = "default_max_violations")]
     pub max_violations: usize,
+    /// The name of a scenario (`timing.scenarios`). Without it the first scenario is checked
+    /// and, with more than one scenario, a note says so.
+    #[serde(default)]
+    pub scenario: Option<String>,
 }
 
 /// The counts of one class.
@@ -181,7 +185,7 @@ impl Command<Ctx> for DrcCmd {
         .with_description(
             "Checks the slew of every pin, the load of every driver and the fanout of every driver against their limits and returns the pins that break one. The limit of a pin is the tighter of the SDC limits that apply to it (`set_max_transition`, `set_max_capacitance`, `set_max_fanout`; a pin or port, a clock with `-clock_path` or `-data_path`, or the design) and the Liberty limit of the pin (`max_transition`, `max_capacitance`, `max_fanout`, else the `default_*` of the library). Each violation names the net, the pin, the class, the edge for a transition, the value, the limit and where the limit comes from. The list holds the worst `max_violations` violations of each class (default 100), by value over the limit, equal ones in net order; the counts of a class are those of all its violations and `left_out` says how many the list lacks.\n\n\
             The transition is the late slew in ps at the driver and at each sink of a net. A slew needs no arrival: the check takes it from every source, also where no launch reaches (an input port without an input delay, through its driving cell or its input transition, and a register or latch behind one; `TIM0719`), and where such a slew meets the slew of the timer the larger one is checked; the timing of the design does not change. A pin with no slew from any source is not checked (`TIM0716`). An input port with `set_driving_cell` is checked against the limits of the output pin of that cell, and the warning names the cell. The capacitance is the load in fF that a driver sees, the larger edge. The fanout is the sum of the `fanout_load` of the sinks. A driver with no fanout limit is not checked for fanout (`TIM0711`). The check ignores `timing.buffered`: every net is checked with its real load. Nets of ideal networks (`set_ideal_network`) are skipped and counted (`TIM0712`), and so are constant nets (`TIM0713`) and, with `nets = all`, the nets of the ideal clock network (`TIM0714`: a clock pin has the slew 0 and the load of an ideal clock net is not checked); `nets = clock` checks those nets and only those, with their real loads.\n\n\
-            The list is worst first within a class, the transition ones, then capacitance and fanout. One warning per class names the count and the worst violation (`TIM0708`, `TIM0709`, `TIM0710`). The command builds the timer from the committed design and changes nothing.",
+            The list is worst first within a class, the transition ones, then capacitance and fanout. One warning per class names the count and the worst violation (`TIM0708`, `TIM0709`, `TIM0710`). The check is that of one scenario (`timing.scenarios`): the one `scenario` names (an unknown name is `APP1425`), or without it the first one, which a note names when the design has more than one (`APP1426`). The command builds the timer from the committed design and changes nothing.",
         )
         .with_examples(const { &[
             Example::flow(
@@ -215,8 +219,9 @@ params = {}
         ]})
         .with_see_also(&["timing.report", "timing.slack"])
         .with_diagnostics(&[
-            "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712", "TIM0713", "TIM0714", "TIM0715", "TIM0716", "TIM0719", "TIM0720", "TIM0303", "TIM0405", "TIM0406", "TIM0407", "TIM0409", "TIM0410", "TIM0419", "TIM0404",
+            "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712", "TIM0713", "TIM0714", "TIM0715", "TIM0716", "TIM0719", "TIM0720", "TIM0303", "TIM0405", "TIM0406", "TIM0407", "TIM0409", "TIM0410", "TIM0419", "TIM0404", "APP1425", "APP1426",
         ])
+        .with_plain_strings(&["scenario"])
         .with_phases(&["build", "update"])
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Constraints], &[], &[])
     }
@@ -227,10 +232,13 @@ params = {}
             NetsParam::All => DrcNets::All,
             NetsParam::Clock => DrcNets::Clock,
         };
-        let rep = t
-            .drc_ready(sc_timing::Scenario(0))?
-            .ready()
-            .design_rules(nets);
+        let sc = if p.scenario.is_some() {
+            super::scenario_of(&t, p.scenario.as_deref())?
+        } else {
+            super::note_first_scenario(ctx, "timing.drc");
+            sc_timing::Scenario(0)
+        };
+        let rep = t.drc_ready(sc)?.ready().design_rules(nets);
         for d in t.drc_diagnostics(&rep) {
             ctx.env.emit(d);
         }

@@ -118,7 +118,7 @@ fn expected_setup(h: &Hand, fanout_cap: bool, nets: bool) -> Vec<Vec<String>> {
     let mut rows = vec![
         w("Startpoint: u_ff1 (rising edge-triggered flip-flop clocked by clk)"),
         w("Endpoint: u_ff2 (rising edge-triggered flip-flop clocked by clk)"),
-        w("Scenario: default"),
+        w("Scenario: 0"),
         w("Path Group: clk"),
         w("Path Type: max"),
         vec![],

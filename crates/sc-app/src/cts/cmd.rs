@@ -181,6 +181,7 @@ impl Command<Ctx> for CheckCmd {
         .with_examples(const { &[Example::flow("Check a placed netlist before clock tree synthesis", cts_flow!("check", "cts.check"))] })
         .with_see_also(&["cts.build", "cts.adopt"])
         .with_diagnostics(&[
+            "APP1426",
             "CTS0001", "CTS0002", "CTS0003", "CTS0004", "CTS0005", "CTS0006", "CTS0007",
             "CTS0008", "CTS0009", "CTS0010", "CTS0012", "CTS0014", "CTS0015", "CTS0018",
             "CTS0019", "CTR0005", "CTR0009",
@@ -194,6 +195,7 @@ impl Command<Ctx> for CheckCmd {
     }
 
     fn run(&self, ctx: &mut Ctx, _: CheckParams) -> Result<CheckOut, Diagnostic> {
+        crate::timing::note_first_scenario(ctx, "cts.check");
         let s = setup(ctx)?;
         let out = check_out(&s);
         for f in s.findings {
@@ -361,6 +363,7 @@ impl Command<Ctx> for BuildCmd {
         .with_examples(const { &[Example::flow("Build the clock tree of a placed netlist", cts_flow!("cts", "cts.build"))] })
         .with_see_also(&["cts.check", "cts.report", "cts.remove"])
         .with_diagnostics(&[
+            "APP1426",
             "CTS0001", "CTS0002", "CTS0003", "CTS0004", "CTS0005", "CTS0006", "CTS0007",
             "CTS0008", "CTS0009", "CTS0010", "CTS0011", "CTS0012", "CTS0013", "CTS0014",
             "CTS0015", "CTS0018", "CTS0019", "CTS0020", "CTS0021", "CTS0101", "CTR0005", "CTR0009",
@@ -379,6 +382,7 @@ impl Command<Ctx> for BuildCmd {
 
     #[allow(clippy::too_many_lines, reason = "the steps of the build in order")]
     fn run(&self, ctx: &mut Ctx, _: BuildParams) -> Result<BuildOut, Diagnostic> {
+        crate::timing::note_first_scenario(ctx, "cts.build");
         let k = CtsKnobs::from_values(&ctx.env.knobs)?;
         let ck = CtsClusterKnobs::from_values(&ctx.env.knobs)?;
         let snap = ctx.db.snapshot();

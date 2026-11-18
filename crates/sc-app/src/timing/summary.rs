@@ -314,6 +314,7 @@ params = {}
             let Some(name) = p.scenario.as_deref() else {
                 return Ok(model.summary().clone());
             };
+            // `timer` leases the timer of the served view here; it builds none.
             let mut t = super::timer(ctx)?;
             let sc = scenario_of(&t, Some(name))?;
             return summarise(

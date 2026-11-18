@@ -870,7 +870,14 @@ pub(crate) fn build_agg(
     let mut verts: Vec<VertexId> = pins.iter().map(|p| p.1).collect();
     verts.sort_unstable();
     verts.dedup();
-    let sinks = crate::timing::clocks::latency_at(&mut *t, Some(&verts), false, job)?.0;
+    let sinks = crate::timing::clocks::latency_at(
+        &mut *t,
+        sc_timing::Scenario(0),
+        Some(&verts),
+        false,
+        job,
+    )?
+    .0;
     let clocks: Vec<ClockId> = tree
         .meta()
         .clocks

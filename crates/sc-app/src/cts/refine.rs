@@ -781,6 +781,7 @@ impl Command<Ctx> for RefineCmd {
         .with_examples(const { &[Example::flow("Build and refine the clock tree of a placed netlist", concat!(cts_flow!("cts", "cts.build"), "\n[[step]]\npath = \"refine\"\ncommand = \"cts.refine\"\nparams = {}\n"))] })
         .with_see_also(&["cts.build", "cts.report", "timing.clock_latency"])
         .with_diagnostics(&[
+            "APP1426",
             "CTS0001", "CTS0002", "CTS0003", "CTS0004", "CTS0005", "CTS0006", "CTS0007",
             "CTS0010", "CTS0014", "CTS0016", "CTS0017", "CTR0201",
         ])
@@ -803,6 +804,7 @@ impl Command<Ctx> for RefineCmd {
 
     #[allow(clippy::too_many_lines, reason = "the rounds in order")]
     fn run(&self, ctx: &mut Ctx, _: RefineParams) -> Result<RefineOut, Diagnostic> {
+        crate::timing::note_first_scenario(ctx, "cts.refine");
         let k = CtsKnobs::from_values(&ctx.env.knobs)?;
         let rk = CtsRefineKnobs::from_values(&ctx.env.knobs)?;
         let s = {

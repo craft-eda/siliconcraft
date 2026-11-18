@@ -6,7 +6,7 @@
 //! ```text
 //! Startpoint: u_ff1 (rising edge-triggered flip-flop clocked by clk)
 //! Endpoint: u_ff2 (rising edge-triggered flip-flop clocked by clk)
-//! Scenario: default
+//! Scenario: 0
 //! Path Group: clk
 //! Path Type: max
 //!
@@ -246,7 +246,7 @@ pub fn path_text(p: &Path, o: &ReportOpts) -> String {
         .as_ref()
         .map_or(p.endpoint_name.as_str(), |c| c.name.as_str());
     let _ = writeln!(out, "Endpoint: {end} ({})", describe_end(p));
-    let _ = writeln!(out, "Scenario: {}", p.scenario);
+    let _ = writeln!(out, "Scenario: {}", p.scenario.as_deref().unwrap_or("0"));
     let _ = writeln!(
         out,
         "Path Group: {}",

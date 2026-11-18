@@ -114,7 +114,7 @@ command = "timing.set_io_latency"
             ),
         ]})
         .with_see_also(&["timing.clock_latency", "timing.clock_skew", "io.read_sdc", "cts.build"])
-        .with_diagnostics(&["TIM0722", "TIM0723", "TIM0724", "TIM0286", "TIM0287", "TIM0288"])
+        .with_diagnostics(&["APP1426", "TIM0722", "TIM0723", "TIM0724", "TIM0286", "TIM0287", "TIM0288"])
         .with_undoable(true)
         .with_phases(&["build", "update"])
         .with_facts(
@@ -125,6 +125,7 @@ command = "timing.set_io_latency"
     }
 
     fn run(&self, ctx: &mut Ctx, _: SetIoLatencyParams) -> Result<SetIoLatencyOut, Diagnostic> {
+        super::note_first_corner(ctx, "timing.set_io_latency");
         let (modes, corner) = {
             let snap = ctx.db.snapshot();
             let mut modes: Vec<String> = snap
