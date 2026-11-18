@@ -176,3 +176,21 @@ fn flat_cell_names_pair_with_the_instance_path_of_gold() {
         r.diagnostics
     );
 }
+
+#[test]
+fn two_crossed_flat_cell_names_are_different_never_proved() {
+    // The names of the two pads trade places: each pad pin sits on the wire of the other, so
+    // the path of a pin no longer matches the gold pin of that path.
+    let crossed = PADS_FLAT
+        .replace("\\r/pad0 ", "\\r/padX ")
+        .replace("\\r/pad1 ", "\\r/pad0 ")
+        .replace("\\r/padX ", "\\r/pad1 ");
+    let r = run(&crossed);
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Different,
+        "{:?}",
+        r.diagnostics
+    );
+    assert!(r.diagnostics.iter().any(|d| *d.code() == EQV0350));
+}

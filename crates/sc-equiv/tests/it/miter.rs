@@ -368,7 +368,7 @@ fn cell_top(inv_in: bool, x_in: bool, clocked: bool) -> Model {
     };
     let z = b.sig(2);
     b.0.insts.push(Inst {
-        name: "u0".to_owned(),
+        name: sc_equiv::model::ir::net_inst_name("u0").unwrap(),
         target: InstTarget::Cell(CellTarget::new("BUF")),
         conns: vec![
             Conn {
@@ -454,7 +454,7 @@ fn first_step_top(reg_in: bool) -> Model {
     };
     let z = b.sig(1);
     b.0.insts.push(Inst {
-        name: "u0".to_owned(),
+        name: sc_equiv::model::ir::net_inst_name("u0").unwrap(),
         target: InstTarget::Cell(CellTarget::new("BUF")),
         conns: vec![
             Conn {

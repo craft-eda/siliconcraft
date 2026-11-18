@@ -89,7 +89,9 @@ fn the_pad_ring_has_one_wire_for_each_bit_with_ports_pins_driver_and_load() {
         .position(|x| x.name == "wires_pads")
         .unwrap();
     let r = &m.modules[ring];
-    let at = |n: &str| u32::try_from(r.insts.iter().position(|i| i.name == n).unwrap()).unwrap();
+    let at = |n: &str| {
+        u32::try_from(r.insts.iter().position(|i| i.name.as_flat() == n).unwrap()).unwrap()
+    };
     let w = &m.wires[&u32::try_from(ring).unwrap()];
     assert_eq!(w.len(), 2);
     let mut b0 = w[0].members.clone();
@@ -150,7 +152,7 @@ fn the_pad_ring_has_one_wire_for_each_bit_with_ports_pins_driver_and_load() {
     let conns = |n: &str| -> Vec<String> {
         r.insts
             .iter()
-            .find(|i| i.name == n)
+            .find(|i| i.name.as_flat() == n)
             .unwrap()
             .conns
             .iter()

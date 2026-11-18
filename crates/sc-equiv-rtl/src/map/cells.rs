@@ -261,7 +261,7 @@ pub fn map_cell_inst(
         });
         if g.keeps_instance() {
             bm.ctx.module.insts.push(Inst {
-                name: name.to_owned(),
+                name: sc_equiv_model::ir::gold_inst_name(name).map_err(one)?,
                 target,
                 conns: g.rest,
             });
@@ -270,7 +270,7 @@ pub fn map_cell_inst(
     }
     let at = bm.ctx.module.insts.len();
     bm.ctx.module.insts.push(Inst {
-        name: name.to_owned(),
+        name: sc_equiv_model::ir::gold_inst_name(name).map_err(one)?,
         target,
         conns,
     });
@@ -510,7 +510,7 @@ pub(crate) fn map_black_box_inst(
     }
     let at = bm.ctx.module.insts.len();
     bm.ctx.module.insts.push(Inst {
-        name: name.to_owned(),
+        name: sc_equiv_model::ir::gold_inst_name(name).map_err(one)?,
         target: InstTarget::Cell(lib.target(&entry.cell)),
         conns,
     });

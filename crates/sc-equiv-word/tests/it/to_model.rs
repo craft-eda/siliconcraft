@@ -823,7 +823,7 @@ fn library_inst_is_blackbox() {
     // The library module has no model module.
     assert_eq!(m.model().modules.len(), 1);
     let inst = &top_module(&m).insts[0];
-    assert_eq!(inst.name, "u0");
+    assert_eq!(inst.name.as_flat(), "u0");
     assert_eq!(
         inst.target,
         InstTarget::Cell(CellTarget::new("INVX1").with_dep("Y", &["A"]))

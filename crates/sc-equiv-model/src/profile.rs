@@ -29,7 +29,7 @@ use sc_api::diag::Diagnostic;
 use crate::aig::aig::Node as AigNode;
 use crate::aig::{Aig, AigBuilder, Lit};
 use crate::blast::{Encoding, XLit};
-use crate::ir::{Base, Bit4, Model, Module, Op, SigId};
+use crate::ir::{Base, Bit4, HierPath, Model, Module, Op, SigId};
 use crate::rules::Rules;
 use crate::seq::{ClockSpec, clock_nets_with};
 
@@ -152,11 +152,17 @@ pub fn profile(
     let mut aig = AigBuilder::new();
     crate::seq::encode_profiled(m, &nets, enc, rules, &mut aig, &mut prof)?;
     // The roots as outputs, so that a search reduction of the graph keeps the same cone.
-    for (name, s) in flat.outputs.iter().map(|(n, s)| (n.clone(), *s)).chain(
-        flat.cell_in
+    for (name, s) in
+        flat.outputs
             .iter()
-            .map(|(p, i, port, s)| (format!("{}{i}.{port}", flat.paths[*p as usize]), *s)),
-    ) {
+            .map(|(n, s)| (n.clone(), *s))
+            .chain(flat.cell_in.iter().map(|(p, i, port, s)| {
+                (
+                    format!("{}{}.{port}", flat.paths[*p as usize], i.as_flat()),
+                    *s,
+                )
+            }))
+    {
         for (k, b) in prof
             .values
             .get(&s)
@@ -321,18 +327,25 @@ pub fn profile(
     // Per node.
     let mut node_total = 0u64;
     let mut node_live = 0u64;
-    let path_index: BTreeMap<&[String], usize> = flat
-        .path_names
+    let path_index: BTreeMap<&HierPath, usize> = flat
+        .path_keys
         .iter()
         .enumerate()
-        .map(|(i, p)| (p.as_slice(), i))
+        .map(|(i, p)| (p, i))
         .collect();
     let names = |path: u32| -> (Vec<String>, Vec<String>) {
-        let pn = flat.path_names[path as usize].clone();
+        let pn: Vec<String> = flat.path_keys[path as usize]
+            .segments()
+            .map(str::to_owned)
+            .collect();
         let mut mods = Vec::new();
         mods.push(m.modules[m.top.index()].name.clone());
-        for k in 1..=pn.len() {
-            let idx = path_index.get(&pn[..k]).copied();
+        let mut prefix = HierPath::root();
+        for name in &pn {
+            if let Ok(s) = crate::ir::seg(name) {
+                prefix = prefix.join(s);
+            }
+            let idx = path_index.get(&prefix).copied();
             mods.push(idx.map_or_else(String::new, |i| {
                 m.modules[flat.path_mod[i].index()].name.clone()
             }));

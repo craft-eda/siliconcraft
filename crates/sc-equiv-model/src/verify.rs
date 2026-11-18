@@ -113,7 +113,7 @@ fn uses(module: &Module) -> Vec<Use> {
     }
     for inst in &module.insts {
         for c in &inst.conns {
-            let what = format!("instance `{}` port `{}`", inst.name, c.port);
+            let what = format!("instance `{}` port `{}`", inst.name.as_flat(), c.port);
             let kind = match c.dir {
                 Dir::In => UseKind::Read,
                 Dir::Out => UseKind::Drive,
@@ -171,7 +171,7 @@ fn stage_one(m: &Model, diags: &mut Vec<Diagnostic>) -> Vec<usize> {
                     module,
                     format!(
                         "instance `{}` names module {}, but the model has {} modules",
-                        inst.name,
+                        inst.name.as_flat(),
                         id.0,
                         m.modules.len()
                     ),
@@ -474,17 +474,17 @@ fn node_problems(module: &Module, i: usize, node: &Node) -> Vec<Problem> {
 fn check_inst_names(module: &Module, diags: &mut Vec<Diagnostic>) {
     let mut first: BTreeMap<&str, usize> = BTreeMap::new();
     for (k, inst) in module.insts.iter().enumerate() {
-        if let Some(&j) = first.get(inst.name.as_str()) {
+        if let Some(&j) = first.get(inst.name.as_flat()) {
             diags.push(diag(
                 EQV0332,
                 module,
                 format!(
                     "instance {k} repeats the name `{}` of instance {j}",
-                    inst.name
+                    inst.name.as_flat()
                 ),
             ));
         } else {
-            first.insert(inst.name.as_str(), k);
+            first.insert(inst.name.as_flat(), k);
         }
     }
 }
@@ -641,7 +641,9 @@ fn check_inst(
                 module,
                 format!(
                     "instance `{}` binds port `{}`, which module `{}` does not have",
-                    inst.name, c.port, callee.name
+                    inst.name.as_flat(),
+                    c.port,
+                    callee.name
                 ),
             ));
             continue;
@@ -650,7 +652,11 @@ fn check_inst(
             diags.push(diag(
                 EQV0308,
                 module,
-                format!("instance `{}` binds port `{}` twice", inst.name, c.port),
+                format!(
+                    "instance `{}` binds port `{}` twice",
+                    inst.name.as_flat(),
+                    c.port
+                ),
             ));
             continue;
         }
@@ -660,7 +666,11 @@ fn check_inst(
                 module,
                 format!(
                     "instance `{}` binds port `{}` as {:?}, but module `{}` declares it {:?}",
-                    inst.name, c.port, c.dir, callee.name, p.dir
+                    inst.name.as_flat(),
+                    c.port,
+                    c.dir,
+                    callee.name,
+                    p.dir
                 ),
             ));
         }
@@ -673,7 +683,9 @@ fn check_inst(
                 format!(
                     "instance `{}` port `{}` is bound to a signal of width {got}, but module \
                      `{}` declares width {want}",
-                    inst.name, c.port, callee.name
+                    inst.name.as_flat(),
+                    c.port,
+                    callee.name
                 ),
             ));
         }
@@ -685,7 +697,8 @@ fn check_inst(
                 module,
                 format!(
                     "instance `{}` leaves port `{name}` of module `{}` unbound",
-                    inst.name, callee.name
+                    inst.name.as_flat(),
+                    callee.name
                 ),
             ));
         }

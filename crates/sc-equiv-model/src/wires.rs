@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, HashMap};
 use sc_api::diag::Diagnostic;
 
 use crate::codes::{EQV0350, EQV0351, EQV0352};
-use crate::ir::{InstTarget, Model, WireMember};
+use crate::ir::{HierPath, InstTarget, Model, WireMember};
 
 /// What a leaf is on its wire.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
@@ -58,8 +58,8 @@ impl LeafRole {
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
 pub struct Leaf {
     /// The names of the instances from the top to the cell instance (empty for a port of the
-    /// top), each a name of its own (a flat cell name is split at `/`, see `inst_parts`).
-    pub path: Vec<String>,
+    /// top), the path of the cell instance.
+    pub path: HierPath,
     /// The pin or port.
     pub pin: String,
     /// The bit.
@@ -70,10 +70,10 @@ pub struct Leaf {
 
 impl Leaf {
     fn text(&self) -> String {
-        let place = if self.path.is_empty() {
+        let place = if self.path.is_root() {
             String::new()
         } else {
-            format!("{}.", self.path.join("/"))
+            format!("{}.", self.path.as_flat())
         };
         format!("{place}{}[{}] ({})", self.pin, self.bit, self.role.text())
     }
@@ -84,7 +84,7 @@ type Key = (u32, String, u32);
 struct Flat<'m> {
     m: &'m Model,
     /// The occurrences: the parent and the instance name; the top is occurrence 0.
-    parent: Vec<Option<(u32, String)>>,
+    parent: Vec<Option<(u32, HierPath)>>,
     children: HashMap<(u32, u32), u32>,
     nodes: HashMap<Key, usize>,
     uf: Vec<usize>,
@@ -114,22 +114,23 @@ impl Flat<'_> {
     }
 
     /// The names of the instances of occurrence `p`, outermost first.
-    fn path(&self, mut p: u32) -> Vec<String> {
+    fn path(&self, mut p: u32) -> HierPath {
         let mut v = Vec::new();
         while let Some((up, name)) = &self.parent[p as usize] {
-            v.push(name.clone());
+            v.push(name);
             p = *up;
         }
-        v.reverse();
-        v
+        v.iter()
+            .rev()
+            .fold(HierPath::root(), |acc, name| acc.concat(name))
     }
 
-    fn child(&mut self, p: u32, inst: u32, name: &str) -> u32 {
+    fn child(&mut self, p: u32, inst: u32, name: &HierPath) -> u32 {
         if let Some(&c) = self.children.get(&(p, inst)) {
             return c;
         }
         let c = u32::try_from(self.parent.len()).unwrap_or(u32::MAX);
-        self.parent.push(Some((p, name.to_owned())));
+        self.parent.push(Some((p, name.clone())));
         self.children.insert((p, inst), c);
         c
     }
@@ -236,7 +237,7 @@ pub fn flat_wires(m: &Model) -> Result<Vec<Vec<Leaf>>, Diagnostic> {
                         let n = f.node((p, name.clone(), *bit));
                         if p == 0 {
                             f.leaf[n] = Some(Leaf {
-                                path: Vec::new(),
+                                path: HierPath::root(),
                                 pin: name.clone(),
                                 bit: *bit,
                                 role: LeafRole::Top,
@@ -262,7 +263,7 @@ pub fn flat_wires(m: &Model) -> Result<Vec<Vec<Leaf>>, Diagnostic> {
                                 mi,
                                 &format!(
                                     "instance `{}` of a module is a driver or a load of a wire",
-                                    i.name
+                                    i.name.as_flat()
                                 ),
                             ));
                         }
@@ -271,9 +272,8 @@ pub fn flat_wires(m: &Model) -> Result<Vec<Vec<Leaf>>, Diagnostic> {
                         f.node((child, pin.clone(), bit))
                     }
                     InstTarget::Cell(_) => {
-                        let n = f.node((p, format!("{}\0{pin}\0{role:?}", i.name), bit));
-                        let mut path = f.path(p);
-                        path.extend(crate::seq::inst_parts(&i.name));
+                        let n = f.node((p, format!("{}\0{pin}\0{role:?}", i.name.as_flat()), bit));
+                        let path = f.path(p).concat(&i.name);
                         f.leaf[n] = Some(Leaf {
                             path,
                             pin: pin.clone(),

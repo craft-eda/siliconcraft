@@ -5,6 +5,7 @@
 
 use sc_api::diag::Diagnostic;
 use sc_equiv_model::codes::{EQV0303, EQV0321, EQV0341};
+use sc_equiv_model::ir::net_inst_name;
 use sc_equiv_model::ir::{
     Bit4, Bits4, CellTarget, ClockGate, Conn, DeclName, Dir, Edge, Inst, InstTarget, Latch, Level,
     Model, Module, ModuleId, Node, Op, Port, Reg, RegName, SelectForm, Sig, SigId,
@@ -51,7 +52,7 @@ impl B {
     }
     fn inst(&mut self, name: &str, target: InstTarget, conns: &[(&str, Dir, SigId)]) {
         self.0.insts.push(Inst {
-            name: name.to_owned(),
+            name: net_inst_name(name).unwrap(),
             target,
             conns: conns
                 .iter()

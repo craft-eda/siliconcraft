@@ -5081,6 +5081,7 @@ name = "sc-equiv-model"
 version = "0.0.0"
 dependencies = [
  "sc-api",
+ "sc-core",
  "sc-equiv-aig",
  "sc-equiv-model",
  "sc-io",

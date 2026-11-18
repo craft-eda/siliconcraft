@@ -232,7 +232,7 @@ fn a_black_box_of_the_gold_rtl_is_its_cell() {
         .insts
         .iter()
         .map(|i| match &i.target {
-            sc_equiv_model::ir::InstTarget::Cell(c) => (i.name.as_str(), &*c.name),
+            sc_equiv_model::ir::InstTarget::Cell(c) => (i.name.as_flat(), &*c.name),
             other => panic!("{other:?}"),
         })
         .collect();
@@ -241,7 +241,7 @@ fn a_black_box_of_the_gold_rtl_is_its_cell() {
     assert_eq!(m.modules.len(), 1);
     for inst in &t.insts {
         let pins: Vec<&str> = inst.conns.iter().map(|c| c.port.as_str()).collect();
-        assert_eq!(pins, ["clk", "en", "d", "q"], "{}", inst.name);
+        assert_eq!(pins, ["clk", "en", "d", "q"], "{}", inst.name.as_flat());
     }
     // The input of `narrow` is the low half of `d_i`; the clock is the port itself.
     let d = t.insts[1].conns[2].sig;

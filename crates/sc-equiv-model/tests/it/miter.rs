@@ -19,6 +19,7 @@ use rules::seq::{B, model};
 use sc_api::diag::Diagnostic;
 use sc_equiv_model::aig::aig::Node as ANode;
 use sc_equiv_model::aig::{Aig, Form, Init, Lit, Side, Trace, eval, write};
+use sc_equiv_model::ir::net_inst_name;
 use sc_equiv_model::ir::{
     Bit4, Bits4, CellTarget, Conn, Dir, Edge, Inst, InstTarget, Level, Model, ModuleId, Op,
     RegName, SigId,
@@ -546,7 +547,7 @@ fn cell_model_of(
     let fed = cell_in_sig(&mut b, a);
     if with_cell {
         b.0.insts.push(Inst {
-            name: name.to_owned(),
+            name: net_inst_name(name).unwrap(),
             target: InstTarget::Cell(CellTarget::new(cell)),
             conns: vec![
                 Conn {
@@ -784,7 +785,7 @@ fn cell_top(
         });
     }
     b.0.insts.push(Inst {
-        name: inst.to_owned(),
+        name: net_inst_name(inst).unwrap(),
         target: InstTarget::Cell(CellTarget::new(cell)),
         conns,
     });
@@ -903,7 +904,7 @@ fn cell_input_gold_x_is_excused_in_the_bad_but_not_the_cover() {
     let z = ib.sig(1);
     ib.output("o0", z);
     ib.0.insts.push(Inst {
-        name: "u0".to_owned(),
+        name: net_inst_name("u0").unwrap(),
         target: InstTarget::Cell(CellTarget::new("BUF")),
         conns: vec![
             Conn {
@@ -948,7 +949,7 @@ fn twin_cells(first: &str, second: &str) -> Model {
     let (c1, c2) = (conns("I", "Z"), conns("J", "Y"));
     for (cell, conns) in [(first, c1), (second, c2)] {
         b.0.insts.push(Inst {
-            name: "u0".to_owned(),
+            name: net_inst_name("u0").unwrap(),
             target: InstTarget::Cell(CellTarget::new(cell)),
             conns,
         });
@@ -980,7 +981,7 @@ fn two_instances_with_one_name_are_eqv0332() {
     let mut top = B::new("top").0;
     for _ in 0..2 {
         top.insts.push(Inst {
-            name: "m".to_owned(),
+            name: net_inst_name("m").unwrap(),
             target: InstTarget::Module(ModuleId(1)),
             conns: vec![],
         });
@@ -1025,13 +1026,13 @@ fn a_flat_cell_name_is_the_path_of_the_instance() {
     let mut sub = B::new("sub");
     let conns = cell(&mut sub);
     sub.0.insts.push(Inst {
-        name: "b".to_owned(),
+        name: net_inst_name("b").unwrap(),
         target: InstTarget::Cell(CellTarget::new("BUF")),
         conns,
     });
     let mut gold = B::new("top");
     gold.0.insts.push(Inst {
-        name: "a".to_owned(),
+        name: net_inst_name("a").unwrap(),
         target: InstTarget::Module(ModuleId(1)),
         conns: vec![],
     });
@@ -1039,7 +1040,7 @@ fn a_flat_cell_name_is_the_path_of_the_instance() {
     let mut imp = B::new("top");
     let conns = cell(&mut imp);
     imp.0.insts.push(Inst {
-        name: "a/b".to_owned(),
+        name: net_inst_name("a/b").unwrap(),
         target: InstTarget::Cell(CellTarget::new("BUF")),
         conns,
     });
@@ -1049,19 +1050,19 @@ fn a_flat_cell_name_is_the_path_of_the_instance() {
     let mut both = B::new("top");
     let conns = cell(&mut both);
     both.0.insts.push(Inst {
-        name: "a/b".to_owned(),
+        name: net_inst_name("a/b").unwrap(),
         target: InstTarget::Cell(CellTarget::new("BUF")),
         conns,
     });
     both.0.insts.push(Inst {
-        name: "a".to_owned(),
+        name: net_inst_name("a").unwrap(),
         target: InstTarget::Module(ModuleId(1)),
         conns: vec![],
     });
     let mut sub = B::new("sub");
     let conns = cell(&mut sub);
     sub.0.insts.push(Inst {
-        name: "b".to_owned(),
+        name: net_inst_name("b").unwrap(),
         target: InstTarget::Cell(CellTarget::new("BUF")),
         conns,
     });
@@ -1070,6 +1071,54 @@ fn a_flat_cell_name_is_the_path_of_the_instance() {
     assert!(d.iter().any(|x| x.0 == "EQV0328"), "{d:?}");
     // The same structure on both sides pairs.
     mk(&gold, &gold, &nospec());
+}
+
+#[test]
+fn a_module_instance_named_with_a_path_pairs_with_nested_gold_instances() {
+    // Gold: cell `c` in `u2` in `u1`. Impl: cell `c` in the module instance `u1/u2`, the name
+    // a flat-to-one-level netlist gives the instance. Both are the path `u1/u2/c`.
+    let leaf = || {
+        let mut b = B::new("leaf");
+        let ci = b.konst(Bits4::from_u64(1, 0));
+        let co = b.sig(1);
+        b.0.insts.push(Inst {
+            name: net_inst_name("c").unwrap(),
+            target: InstTarget::Cell(CellTarget::new("BUF")),
+            conns: vec![
+                Conn {
+                    port: "I".to_owned(),
+                    dir: Dir::In,
+                    sig: ci,
+                },
+                Conn {
+                    port: "Z".to_owned(),
+                    dir: Dir::Out,
+                    sig: co,
+                },
+            ],
+        });
+        b.0
+    };
+    let inst = |name: &str, m: u32| Inst {
+        name: net_inst_name(name).unwrap(),
+        target: InstTarget::Module(ModuleId(m)),
+        conns: vec![],
+    };
+    let mut mid = B::new("mid");
+    mid.0.insts.push(inst("u2", 2));
+    let mut gold = B::new("top");
+    gold.0.insts.push(inst("u1", 1));
+    let gold = model(vec![gold.0, mid.0, leaf()]);
+    let mut imp = B::new("top");
+    imp.0.insts.push(inst("u1/u2", 1));
+    let imp = model(vec![imp.0, leaf()]);
+    mk(&gold, &imp, &nospec());
+    // The same names in another order are another path: `u2/u1` is not `u1/u2`.
+    let mut crossed = B::new("top");
+    crossed.0.insts.push(inst("u2/u1", 1));
+    let crossed = model(vec![crossed.0, leaf()]);
+    let d = refused(build(&gold, &crossed, &nospec(), &Rules::exact()));
+    assert!(!d.is_empty(), "{d:?}");
 }
 
 // ---- side conditions of gold lowered to bads ----
@@ -1172,7 +1221,7 @@ fn three_instances(x: bool) -> Model {
     for (name, src) in [("u0", zero), ("u1", a), ("u2", zero)] {
         let o = top.sig(1);
         top.0.insts.push(Inst {
-            name: name.to_owned(),
+            name: net_inst_name(name).unwrap(),
             target: InstTarget::Module(ModuleId(1)),
             conns: vec![
                 Conn {

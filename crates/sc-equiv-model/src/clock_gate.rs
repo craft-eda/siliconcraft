@@ -535,8 +535,9 @@ pub(crate) fn trace(
                 Read::Cell(i) => {
                     let (path, inst, port, _) = &flat.cell_in[i as usize];
                     format!(
-                        "input `{port}` of library cell instance `{}{inst}`",
-                        flat.paths[*path as usize]
+                        "input `{port}` of library cell instance `{}{}`",
+                        flat.paths[*path as usize],
+                        inst.as_flat()
                     )
                 }
                 Read::CellClock(i) => {
@@ -551,9 +552,11 @@ pub(crate) fn trace(
                     diags.push(Diagnostic::new(
                         EQV0348,
                         format!(
-                            "the clock pin `{port}` of library cell instance `{}{inst}` is on \
+                            "the clock pin `{port}` of library cell instance `{}{}` is on \
                              a gated clock (sig {}); it needs the clock of the run itself",
-                            flat.paths[*path as usize], n.0
+                            flat.paths[*path as usize],
+                            inst.as_flat(),
+                            n.0
                         ),
                     ));
                     continue;
@@ -599,8 +602,9 @@ pub(crate) fn trace(
             diags.push(Diagnostic::new(
                 EQV0344,
                 format!(
-                    "clock pin `{port}` of library cell instance `{}{inst}` is not on the clock of the run",
-                    flat.paths[*path as usize]
+                    "clock pin `{port}` of library cell instance `{}{}` is not on the clock of the run",
+                    flat.paths[*path as usize],
+                    inst.as_flat()
                 ),
             ));
         }

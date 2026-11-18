@@ -12,6 +12,7 @@
 use std::collections::BTreeMap;
 
 use sc_equiv_model::codes::{EQV0350, EQV0351, EQV0352};
+use sc_equiv_model::ir::net_inst_name;
 use sc_equiv_model::ir::{
     CellTarget, Inst, InstTarget, Model, Module, ModuleId, Wire, WireMember as M,
 };
@@ -32,7 +33,7 @@ fn module(name: &str, insts: Vec<Inst>) -> Module {
 
 fn cell(name: &str, cell: &str) -> Inst {
     Inst {
-        name: name.to_owned(),
+        name: net_inst_name(name).unwrap(),
         target: InstTarget::Cell(CellTarget::new(cell)),
         conns: Vec::new(),
     }
@@ -40,7 +41,7 @@ fn cell(name: &str, cell: &str) -> Inst {
 
 fn sub(name: &str, m: u32) -> Inst {
     Inst {
-        name: name.to_owned(),
+        name: net_inst_name(name).unwrap(),
         target: InstTarget::Module(ModuleId(m)),
         conns: Vec::new(),
     }
@@ -116,29 +117,17 @@ fn pads(pad_pin: &str) -> Model {
 fn a_wire_flattens_through_the_module_to_its_leaves() {
     let w = flat_wires(&pads("PAD")).unwrap();
     assert_eq!(w.len(), 1);
-    let roles: Vec<(Vec<String>, String, LeafRole)> = w[0]
+    let roles: Vec<(String, String, LeafRole)> = w[0]
         .iter()
-        .map(|l| (l.path.clone(), l.pin.clone(), l.role))
+        .map(|l| (l.path.as_flat().to_owned(), l.pin.clone(), l.role))
         .collect();
     assert_eq!(
         roles,
         vec![
-            (Vec::new(), "p".to_owned(), LeafRole::Top),
-            (
-                vec!["ring".to_owned(), "buf".to_owned()],
-                "A".to_owned(),
-                LeafRole::Load
-            ),
-            (
-                vec!["ring".to_owned(), "pad".to_owned()],
-                "C".to_owned(),
-                LeafRole::Drive
-            ),
-            (
-                vec!["ring".to_owned(), "pad".to_owned()],
-                "PAD".to_owned(),
-                LeafRole::Pin
-            ),
+            (String::new(), "p".to_owned(), LeafRole::Top),
+            ("ring/buf".to_owned(), "A".to_owned(), LeafRole::Load),
+            ("ring/pad".to_owned(), "C".to_owned(), LeafRole::Drive),
+            ("ring/pad".to_owned(), "PAD".to_owned(), LeafRole::Pin),
         ]
     );
 }
@@ -227,8 +216,8 @@ fn two_instances_of_a_module_make_two_wires() {
     let w = flat_wires(&m).unwrap();
     assert_eq!(w.len(), 2);
     assert_eq!(w[0].len(), 2);
-    assert_eq!(w[0][1].path, vec!["r0".to_owned(), "pad".to_owned()]);
-    assert_eq!(w[1][1].path, vec!["r1".to_owned(), "pad".to_owned()]);
+    assert_eq!(w[0][1].path.as_flat(), "r0/pad");
+    assert_eq!(w[1][1].path.as_flat(), "r1/pad");
 }
 
 #[test]
@@ -287,13 +276,10 @@ fn two_parents_of_the_same_module_keep_their_children_apart() {
     );
     let w = flat_wires(&m).unwrap();
     assert_eq!(w.len(), 2);
-    let paths: Vec<Vec<String>> = w.iter().map(|g| g[1].path.clone()).collect();
+    let paths: Vec<String> = w.iter().map(|g| g[1].path.as_flat().to_owned()).collect();
     assert_eq!(
         paths,
-        vec![
-            vec!["m0".to_owned(), "ring".to_owned(), "pad".to_owned()],
-            vec!["m1".to_owned(), "ring".to_owned(), "pad".to_owned()],
-        ]
+        vec!["m0/ring/pad".to_owned(), "m1/ring/pad".to_owned(),]
     );
 }
 

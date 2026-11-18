@@ -86,7 +86,8 @@ use crate::codes::{
     EQV0308, EQV0311, EQV0315, EQV0319, EQV0320, EQV0322, EQV0340, EQV0345, EQV0346,
 };
 use crate::ir::{
-    Bit4, Bits4, Dir, Edge, InstTarget, Level, Model, Module, ModuleId, Node, Op, SelectForm, SigId,
+    Bit4, Bits4, Dir, Edge, HierPath, InstTarget, Level, Model, Module, ModuleId, Node, Op,
+    SelectForm, SigId,
 };
 use crate::rules::Rules;
 use crate::verify::verify;
@@ -134,9 +135,8 @@ pub(crate) struct Flat {
     pub outputs: Vec<(String, SigId)>,
     /// The instance paths, each ending in `/`; the top module is the empty path.
     pub paths: Vec<String>,
-    /// The instance names along each path, parallel to `paths`; the structured form of the
-    /// path, which a `/` inside an escaped name cannot confuse.
-    pub path_names: Vec<Vec<String>>,
+    /// The instance path of each entry of `paths`, parallel to it; the key of the pairing.
+    pub path_keys: Vec<HierPath>,
     /// The number of library cell instances; the ordinal of the next one.
     pub cell_count: u32,
     /// The ordinal of the instance of each entry of `cell_in`.
@@ -150,12 +150,12 @@ pub(crate) struct Flat {
     pub latch_org: Vec<Origin>,
     pub gate_org: Vec<Origin>,
     /// The signals bound to inputs of library cell instances: path, instance, port, signal.
-    pub cell_in: Vec<(u32, String, String, SigId)>,
+    pub cell_in: Vec<(u32, HierPath, String, SigId)>,
     /// The signals driven by outputs of library cell instances: path, instance, port, signal.
-    pub cell_out: Vec<(u32, String, String, SigId)>,
+    pub cell_out: Vec<(u32, HierPath, String, SigId)>,
     /// The signals bound to the clock pins of library cell instances (`CellTarget::clock_pins`):
     /// path, instance, port, signal. They are not in `cell_in`.
-    pub cell_clock: Vec<(u32, String, String, SigId)>,
+    pub cell_clock: Vec<(u32, HierPath, String, SigId)>,
     /// The ordinal of the instance of each entry of `cell_clock`.
     pub cell_clock_ord: Vec<u32>,
     /// The library cell name of each entry of `cell_clock`.
@@ -190,12 +190,20 @@ pub(crate) enum NameSrc {
 }
 
 impl Flat {
-    /// The instance names along path `path`, then `inst`: the structured name of a cell
-    /// instance.
-    pub(crate) fn inst_key(&self, path: u32, inst: &str) -> Vec<String> {
-        let mut k = self.path_names[path as usize].clone();
-        k.extend(inst_parts(inst));
-        k
+    /// The path of the instance `path`, then `inst`: the key of a cell instance.
+    pub(crate) fn inst_key(&self, path: u32, inst: &HierPath) -> HierPath {
+        self.path_keys[path as usize].concat(inst)
+    }
+
+    /// The path `path` for a label: its names joined with `.`, and a `.` after it (empty for
+    /// the top module).
+    pub(crate) fn dotted(&self, path: u32) -> String {
+        let k = &self.path_keys[path as usize];
+        if k.is_root() {
+            String::new()
+        } else {
+            format!("{}.", k.display())
+        }
     }
 
     /// `the top module` or `instance <path>`.
@@ -388,10 +396,11 @@ impl Flattener<'_> {
                 InstTarget::Module(c) => {
                     let cbase = self.alloc(*c);
                     let cpath = u32::try_from(self.flat.paths.len()).unwrap_or(u32::MAX);
-                    self.flat.paths.push(format!("{prefix}{}/", inst.name));
-                    let mut names = self.flat.path_names[path as usize].clone();
-                    names.push(inst.name.clone());
-                    self.flat.path_names.push(names);
+                    self.flat
+                        .paths
+                        .push(format!("{prefix}{}/", inst.name.as_flat()));
+                    let key = self.flat.path_keys[path as usize].concat(&inst.name);
+                    self.flat.path_keys.push(key);
                     self.flat.path_mod.push(*c);
                     self.flat.path_base.push(cbase);
                     self.expand(*c, cbase, cpath)?;
@@ -402,7 +411,7 @@ impl Flattener<'_> {
                                 format!(
                                     "instance `{prefix}{}` binds port `{}`, which module `{}` \
                                      does not have",
-                                    inst.name,
+                                    inst.name.as_flat(),
                                     conn.port,
                                     m.modules[c.index()].name
                                 ),
@@ -424,7 +433,7 @@ impl Flattener<'_> {
                             EQV0345,
                             format!(
                                 "the clock pin `{pin}` of library cell instance `{prefix}{}` is not bound",
-                                inst.name
+                                inst.name.as_flat()
                             ),
                         )]);
                     }
@@ -523,7 +532,7 @@ fn flatten(m: &Model) -> Result<Flat, Vec<Diagnostic>> {
             inputs: Vec::new(),
             outputs: Vec::new(),
             paths: vec![String::new()],
-            path_names: vec![Vec::new()],
+            path_keys: vec![HierPath::root()],
             cell_count: 0,
             cell_in_ord: Vec::new(),
             cell_out_ord: Vec::new(),
@@ -777,7 +786,8 @@ pub fn clock_nets_with(
                     EQV0346,
                     format!(
                         "the clock is `none`, but `{port}` of library cell instance `{}{inst}` is a clock pin",
-                        flat.paths[*path as usize]
+                        flat.paths[*path as usize],
+                        inst = inst.as_flat()
                     ),
                 ));
             }
@@ -889,7 +899,7 @@ fn z_on_inputs(
         if pads.contains_key(sig) {
             continue;
         }
-        let who = || format!("{}{inst}", flat.paths[*path as usize]);
+        let who = || format!("{}{}", flat.paths[*path as usize], inst.as_flat());
         report(sig_z(*sig), &format!("input `{port}` may be z"), &who);
     }
     if let Some(last) = out.last_mut().filter(|_| more > 0) {
@@ -1245,7 +1255,7 @@ pub(crate) fn encode_profiled(
 #[derive(Clone, Default, Debug)]
 pub struct Shared {
     top: BTreeMap<(String, u32), Lit>,
-    cells: BTreeMap<(Vec<String>, String, u32), Lit>,
+    cells: BTreeMap<(HierPath, String, u32), Lit>,
     starts: Starts,
 }
 
@@ -1311,13 +1321,6 @@ impl Shared {
     }
 }
 
-/// The names along a cell instance name: a flat design names a cell by the path of instance
-/// names joined with `/` and the local name, so the name is the path of its parts. The names of
-/// the instances of a hierarchical design hold no `/`, so they are one part.
-pub(crate) fn inst_parts(inst: &str) -> impl Iterator<Item = String> + '_ {
-    inst.split('/').map(str::to_owned)
-}
-
 /// The name of bit `i` of a top input or a cell pin of `width` bits: `base` for one bit,
 /// else `base[i]`.
 #[must_use]
@@ -1335,7 +1338,7 @@ pub struct CellPin {
     /// The instance: its path with a `/` after each name, then the instance name.
     pub inst: String,
     /// The instance as a sequence of names, see [`CellPinInfo::key`].
-    pub key: Vec<String>,
+    pub key: HierPath,
     /// The pin, by the text of its name.
     pub port: String,
     /// The direction of the pin on the cell.
@@ -1391,6 +1394,8 @@ pub struct SideSignalBits {
     /// The path of the instance: the names along it, each followed by `/`; empty for the top
     /// module.
     pub instance: String,
+    /// The same path as a key; its label form is [`HierPath::display`].
+    pub path: HierPath,
     /// The value and x literals of the bits, bit 0 first.
     pub bits: Vec<XLit>,
 }
@@ -1402,7 +1407,7 @@ pub struct CellPinInfo {
     pub inst: String,
     /// The instance as a sequence of names (the names of the instances along the path, then the
     /// instance name): the key of the pairing, which no character of a name can confuse.
-    pub key: Vec<String>,
+    pub key: HierPath,
     /// The ordinal of the instance in the flattened design.
     pub ordinal: u32,
     /// The pin, by the text of its name.
@@ -1423,8 +1428,8 @@ impl ClockNets {
     pub fn cell_pins(&self) -> Vec<CellPinInfo> {
         let f = &self.flat;
         let one =
-            |c: &(u32, String, String, SigId), kind: &Arc<str>, ord: u32, d: Dir| CellPinInfo {
-                inst: format!("{}{}", f.paths[c.0 as usize], c.1),
+            |c: &(u32, HierPath, String, SigId), kind: &Arc<str>, ord: u32, d: Dir| CellPinInfo {
+                inst: format!("{}{}", f.paths[c.0 as usize], c.1.as_flat()),
                 key: f.inst_key(c.0, &c.1),
                 ordinal: ord,
                 port: c.2.clone(),
@@ -1522,7 +1527,7 @@ fn take_top(
 fn take_cell(
     shared: &mut Option<&mut Shared>,
     aig: &mut AigBuilder,
-    key: (Vec<String>, &str, u32),
+    key: (HierPath, &str, u32),
     name: String,
 ) -> Lit {
     let Some(sh) = shared else {
@@ -1582,7 +1587,7 @@ fn encode(
         let w = flat.width(*sig);
         let bits = (0..w)
             .map(|i| {
-                let full = format!("{}{inst}", flat.paths[*path as usize]);
+                let full = format!("{}{}", flat.paths[*path as usize], inst.as_flat());
                 let n = bit_name(&format!("{full}.{port}"), w, i);
                 let key = (flat.inst_key(*path, inst), port.as_str(), i);
                 XLit::defined(take_cell(&mut shared, aig, key, n))
@@ -1825,13 +1830,14 @@ fn encode(
         side_signals.push(SideSignalBits {
             side_condition: k,
             instance: flat.paths[p as usize].clone(),
+            path: flat.path_keys[p as usize].clone(),
             bits: bits.clone(),
         });
     }
     let mut cells = Vec::new();
     for (list, dir) in [(&flat.cell_in, Dir::In), (&flat.cell_out, Dir::Out)] {
         for (path, inst_name, port, sig) in list {
-            let inst = format!("{}{inst_name}", flat.paths[*path as usize]);
+            let inst = format!("{}{}", flat.paths[*path as usize], inst_name.as_flat());
             let Some(bits) = pads.get(sig).or_else(|| values.get(sig)).cloned() else {
                 return Err(one(Diagnostic::new(
                     EQV0320,
@@ -1853,7 +1859,7 @@ fn encode(
         .iter()
         .enumerate()
         .map(|(ri, r)| {
-            let prefix = flat.paths[flat.reg_org[ri].path as usize].replace('/', ".");
+            let prefix = flat.dotted(flat.reg_org[ri].path);
             let named = r.name.width() == Some(u64::from(flat.width(r.q)));
             states[ri]
                 .ids
@@ -1928,7 +1934,7 @@ fn flop_net_names(m: &Model, flat: &Flat) -> Vec<Option<(String, bool)>> {
         {
             continue;
         }
-        if let Some(name) = reg_instance_name(&flat.paths[path as usize]) {
+        if let Some(name) = reg_instance_name(&flat.path_keys[path as usize]) {
             out[i] = Some((name, false));
             continue;
         }
@@ -1964,7 +1970,7 @@ fn flop_net_names(m: &Model, flat: &Flat) -> Vec<Option<(String, bool)>> {
                 let Some(bit) = name.and_then(|n| n.try_bit(u64::from(offset))) else {
                     continue;
                 };
-                let text = format!("{}{bit}", flat.paths[path as usize].replace('/', "."));
+                let text = format!("{}{bit}", flat.dotted(path));
                 for &(r, inv) in regs {
                     found[r].push((rank, text.clone(), inv));
                 }
@@ -2013,12 +2019,11 @@ fn flop_net_names(m: &Model, flat: &Flat) -> Vec<Option<(String, bool)>> {
     out
 }
 
-/// The instance path `path` (pieces joined by `/`, ending in `/`) with dots, when the last piece
-/// has the form `<register>_reg` followed by indices only (`rdata_q_reg[0]`, `m_reg[2][7]`, an
-/// escaped `\x_reg`); `None` for any other name.
-fn reg_instance_name(path: &str) -> Option<String> {
-    let p = path.trim_end_matches('/');
-    let last = p.rsplit('/').next()?;
+/// The instance path `path` with dots, when its last name has the form `<register>_reg`
+/// followed by indices only (`rdata_q_reg[0]`, `m_reg[2][7]`, an escaped `\x_reg`); `None` for
+/// any other name.
+fn reg_instance_name(path: &HierPath) -> Option<String> {
+    let last = path.segments().last()?;
     let last = last.strip_prefix('\\').unwrap_or(last);
     let (stem, rest) = last.split_once('[').map_or((last, ""), |(a, b)| (a, b));
     let indices_only = rest.is_empty()
@@ -2028,7 +2033,7 @@ fn reg_instance_name(path: &str) -> Option<String> {
                 && s[1..s.len() - 1].bytes().all(|b| b.is_ascii_digit())
                 && s.len() > 2
         });
-    (stem.ends_with("_reg") && stem.len() > 4 && indices_only).then(|| p.replace('/', "."))
+    (stem.ends_with("_reg") && stem.len() > 4 && indices_only).then(|| path.display())
 }
 
 fn bit0(values: &BTreeMap<SigId, Vec<XLit>>, s: SigId) -> Result<XLit, Vec<Diagnostic>> {
@@ -2653,7 +2658,7 @@ mod name_tests {
             latches: Vec::new(),
             clock_gates: Vec::new(),
             insts: vec![Inst {
-                name: "f".to_owned(),
+                name: crate::ir::net_inst_name("f").unwrap(),
                 target: InstTarget::Module(ModuleId(1)),
                 conns: vec![Conn {
                     port: "Q".to_owned(),
@@ -2688,7 +2693,10 @@ mod name_tests {
 
     #[test]
     fn the_reg_form_of_a_flop_instance_is_read() {
-        let n = |p: &str| reg_instance_name(p);
+        let n = |p: &str| {
+            let p = HierPath::parse(crate::ir::Form::Flat, p.trim_end_matches('/')).unwrap();
+            reg_instance_name(&p)
+        };
         assert_eq!(
             n("a/b/rdata_q_reg[0]/"),
             Some("a.b.rdata_q_reg[0]".to_owned())

@@ -775,6 +775,17 @@ impl<'a> Cx<'_, 'a, '_> {
         self.errs.add(code, m);
     }
 
+    /// The instance name `text` as a path (`/` separates the names), or `EQV0354`.
+    fn inst_path(&mut self, text: &str) -> Option<sc_equiv_model::ir::HierPath> {
+        match sc_equiv_model::ir::net_inst_name(text) {
+            Ok(p) => Some(p),
+            Err(d) => {
+                self.err(sc_equiv_model::codes::EQV0354, &d.message);
+                None
+            }
+        }
+    }
+
     fn new_sig(&mut self, width: u32, name: Option<DeclName>) -> SigId {
         self.sigs.push(Sig { width, name });
         SigId(u32::try_from(self.sigs.len() - 1).unwrap_or(u32::MAX))
@@ -1431,8 +1442,11 @@ impl<'a> Cx<'_, 'a, '_> {
             }
         }
         let at = self.insts.len();
+        let Some(name) = self.inst_path(inst.name.text(self.src)) else {
+            return;
+        };
         self.insts.push(Inst {
-            name: inst.name.text(self.src).to_owned(),
+            name,
             target: InstTarget::Module(cid),
             conns,
         });
@@ -1829,7 +1843,9 @@ impl<'a> Cx<'_, 'a, '_> {
                 conns.push(c);
             }
         }
-        let name = inst.name.text(self.src).to_owned();
+        let Some(name) = self.inst_path(inst.name.text(self.src)) else {
+            return;
+        };
         if entry.gate {
             match w.cells.split_gate(master, &conns) {
                 Ok(g) => {

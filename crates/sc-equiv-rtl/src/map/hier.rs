@@ -2403,7 +2403,7 @@ fn exec_item(bm: &mut BodyMap<'_>, infos: &mut [BodyInfo], item: &Item) -> R<()>
             let id = u32::try_from(*callee).map_err(|_| unsupported(inst, "too many modules"))?;
             let at = bm.ctx.module.insts.len();
             bm.ctx.module.insts.push(Inst {
-                name: name.clone(),
+                name: sc_equiv_model::ir::gold_inst_name(name).map_err(one)?,
                 target: InstTarget::Module(ModuleId(id)),
                 conns: out,
             });

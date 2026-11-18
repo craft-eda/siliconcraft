@@ -289,3 +289,13 @@ fn separator_helpers_see_the_flat_separator_only() {
     assert!(has_sep("a/b") && !has_sep("a.b"));
     assert!(starts_with_sep("/a") && !starts_with_sep("a/"));
 }
+
+#[test]
+fn concat_joins_the_segments_of_both_paths() {
+    let a = flat("u1/u2");
+    let b = flat("g[0].x/c");
+    assert_eq!(a.concat(&b), flat("u1/u2/g[0].x/c"));
+    assert_eq!(a.concat(&HierPath::root()), a);
+    assert_eq!(HierPath::root().concat(&b), b);
+    assert!(HierPath::root().concat(&HierPath::root()).is_root());
+}

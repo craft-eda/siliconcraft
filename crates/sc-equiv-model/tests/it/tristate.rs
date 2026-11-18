@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 use rules::seq::{B, model};
 use sc_equiv_model::aig::{Aig, AigBuilder, Init, Trace, eval};
 use sc_equiv_model::blast::{self, Encoding, Refusal, XLit};
+use sc_equiv_model::ir::net_inst_name;
 use sc_equiv_model::ir::{
     Base, Bit4, Bits4, CellTarget, Conn, Dir, Inst, InstTarget, Model, Module, Op, SelectForm,
     SigId,
@@ -469,7 +470,7 @@ fn tristate_net_into_a_cell_input_is_eqv0311() {
     let t = b.node(Op::Tristate { en: e, d }, &[], 1);
     let o = b.sig(1);
     b.0.insts.push(Inst {
-        name: "u".to_owned(),
+        name: net_inst_name("u").unwrap(),
         target: InstTarget::Cell(CellTarget::new("BUF")),
         conns: vec![
             Conn {
@@ -581,7 +582,7 @@ fn pad_top(driver: bool, concat: bool) -> Model {
     }
     let o = b.sig(1);
     b.0.insts.push(Inst {
-        name: "u".to_owned(),
+        name: net_inst_name("u").unwrap(),
         target: InstTarget::Cell(CellTarget::new("PAD")),
         conns: vec![
             Conn {

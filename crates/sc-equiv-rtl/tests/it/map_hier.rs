@@ -156,7 +156,7 @@ fn generate_block_names() {
         assert!(sig_named(t, n).is_some(), "{n}");
     }
     assert!(sig_named(t, "off.dead").is_none());
-    let names: Vec<&str> = t.insts.iter().map(|i| i.name.as_str()).collect();
+    let names: Vec<&str> = t.insts.iter().map(|i| i.name.as_flat()).collect();
     assert_eq!(names, ["g[0].u", "g[1].u", "g[2].u", "g[3].u"]);
 }
 
@@ -456,6 +456,22 @@ fn malformed_members_and_connections_are_eqv0104() {
     assert!(d[0].message.contains("connections"), "{}", d[0].message);
 }
 
+#[test]
+fn an_instance_name_with_the_separator_is_eqv0353() {
+    // `\a/b ` is one name in SystemVerilog and two parts of a path in a netlist: refused.
+    let d = map_edited("hier_conn", |v| {
+        let m = body_members(v)
+            .iter_mut()
+            .find(|m| m["kind"] == "Instance")
+            .unwrap();
+        m["name"] = J::from("a/b");
+    })
+    .unwrap_err();
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert_eq!(d[0].code().as_str(), "EQV0353");
+    assert!(d[0].message.contains("`a/b`"), "{}", d[0].message);
+}
+
 fn nested_blocks(depth: u32) -> J {
     let mut node = serde_json::json!({
         "name": "leaf", "kind": "GenerateBlock", "addr": 900_000, "members": [],
@@ -496,7 +512,7 @@ fn an_undriven_bit_between_two_parts_converts_without_a_refusal() {
 fn an_unconnected_input_is_undriven() {
     let m = ok("hier_conn");
     let t = top(&m);
-    let u2 = t.insts.iter().find(|i| i.name == "u2").unwrap();
+    let u2 = t.insts.iter().find(|i| i.name.as_flat() == "u2").unwrap();
     let en = u2.conns.iter().find(|c| c.port == "en").unwrap();
     let n = t.nodes.iter().find(|n| n.out == en.sig).unwrap();
     assert_eq!(n.op, Op::Undriven);
@@ -531,7 +547,7 @@ fn type_parameter_gives_each_instance_its_type() {
     let m = ok("hier_type_param");
     let t = top(&m);
     let width = |inst: &str, p: &str| {
-        let i = t.insts.iter().find(|i| i.name == inst).unwrap();
+        let i = t.insts.iter().find(|i| i.name.as_flat() == inst).unwrap();
         let InstTarget::Module(id) = i.target else {
             panic!("{inst} is a cell")
         };
@@ -547,12 +563,16 @@ fn type_parameter_gives_each_instance_its_type() {
 fn a_type_parameter_passed_on_in_a_struct_keeps_its_type() {
     let m = ok("hier_type_param_pass");
     let t = top(&m);
-    let i = t.insts.iter().find(|i| i.name == "mid").unwrap();
+    let i = t.insts.iter().find(|i| i.name.as_flat() == "mid").unwrap();
     let InstTarget::Module(id) = i.target else {
         panic!("mid is a cell")
     };
     let mid = &m.modules[id.index()];
-    let i = mid.insts.iter().find(|i| i.name == "leaf").unwrap();
+    let i = mid
+        .insts
+        .iter()
+        .find(|i| i.name.as_flat() == "leaf")
+        .unwrap();
     let InstTarget::Module(id) = i.target else {
         panic!("leaf is a cell")
     };
@@ -566,7 +586,7 @@ fn a_shared_body_gives_the_connections_its_type_parameter() {
     let m = ok("hier_type_param_shared");
     let t = top(&m);
     for inst in ["one", "two"] {
-        let i = t.insts.iter().find(|i| i.name == inst).unwrap();
+        let i = t.insts.iter().find(|i| i.name.as_flat() == inst).unwrap();
         let InstTarget::Module(id) = i.target else {
             panic!("{inst} is a cell")
         };
@@ -612,13 +632,13 @@ fn loop_variable_declared_outside_the_loop() {
 fn inst<'a>(m: &'a Module, name: &str) -> &'a sc_equiv_model::ir::Inst {
     m.insts
         .iter()
-        .find(|i| i.name == name)
+        .find(|i| i.name.as_flat() == name)
         .unwrap_or_else(|| panic!("no instance {name}"))
 }
 
 fn callee<'a>(m: &'a Model, i: &sc_equiv_model::ir::Inst) -> &'a Module {
     let InstTarget::Module(id) = i.target else {
-        panic!("{} is a cell", i.name)
+        panic!("{} is a cell", i.name.as_flat())
     };
     &m.modules[id.index()]
 }

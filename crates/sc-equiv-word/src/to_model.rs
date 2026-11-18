@@ -646,7 +646,14 @@ impl Cx<'_> {
                 });
             }
         }
-        let name = str_of(ir, attr[1]).to_owned();
+        let name_text = str_of(ir, attr[1]).to_owned();
+        let name = match sc_equiv_model::ir::gold_inst_name(&name_text) {
+            Ok(n) => n,
+            Err(d) => {
+                self.errs.push(d);
+                return;
+            }
+        };
         if ir.is_library(callee)
             && self
                 .lib
@@ -674,7 +681,7 @@ impl Cx<'_> {
                 }
                 Err(why) => self.errs.push(Diagnostic::new(
                     EQV0214,
-                    format!("instance `{name}` in module {:?}: {why}", self.mname),
+                    format!("instance `{name_text}` in module {:?}: {why}", self.mname),
                 )),
             }
             return;

@@ -13,6 +13,7 @@ use std::fmt;
 use std::sync::Arc;
 
 pub use crate::name::{DeclName, NameError, NamePiece, RegName, Selector};
+pub use sc_core::hier_name::{Form, HierPath, seg};
 
 /// A module of a model, by position in [`Model::modules`].
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -540,8 +541,10 @@ pub struct Conn {
 /// An instance.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Inst {
-    /// The instance name.
-    pub name: String,
+    /// The instance name: the path from the module that holds the instance. One name for a
+    /// gold design (see [`gold_inst_name`]); a netlist may name an instance by a path (see
+    /// [`net_inst_name`]).
+    pub name: HierPath,
     /// What it instantiates.
     pub target: InstTarget,
     /// The connections.
@@ -804,5 +807,37 @@ impl Module {
                 .insts
                 .iter()
                 .any(|i| i.conns.iter().any(|c| c.dir == Dir::In && any(c.sig)))
+    }
+}
+
+/// The name of an instance of a gold design: one name, never a path.
+///
+/// # Errors
+/// `EQV0353` when `text` contains `/` (or is empty).
+pub fn gold_inst_name(text: &str) -> Result<HierPath, sc_api::diag::Diagnostic> {
+    match seg(text) {
+        Ok(s) => Ok(HierPath::root().join(s)),
+        Err(e) => Err(sc_api::diag::Diagnostic::new(
+            crate::codes::EQV0353,
+            format!("instance name `{text}` of the gold design is refused: {e}"),
+        )),
+    }
+}
+
+/// The name of an instance of a netlist: a path of names separated by `/`.
+///
+/// # Errors
+/// `EQV0354` when `text` is empty or has an empty part.
+pub fn net_inst_name(text: &str) -> Result<HierPath, sc_api::diag::Diagnostic> {
+    match HierPath::parse(Form::Flat, text) {
+        Ok(p) if !p.is_root() => Ok(p),
+        Ok(_) => Err(sc_api::diag::Diagnostic::new(
+            crate::codes::EQV0354,
+            format!("instance name `{text}` of the netlist is empty"),
+        )),
+        Err(e) => Err(sc_api::diag::Diagnostic::new(
+            crate::codes::EQV0354,
+            format!("instance name `{text}` of the netlist is not a path of names: {e}"),
+        )),
     }
 }

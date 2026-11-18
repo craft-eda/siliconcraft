@@ -14,6 +14,7 @@ use crate::rules;
 use rules::seq::{B, model};
 use sc_api::diag::Diagnostic;
 use sc_equiv_model::cells::{CellLib, from_liberty};
+use sc_equiv_model::ir::net_inst_name;
 use sc_equiv_model::ir::{
     Bits4, CellTarget, ClockGate, Conn, Dir, Edge, Inst, InstTarget, Model, Op, SigId,
 };
@@ -214,7 +215,7 @@ fn gated(en_inv: bool, te: Option<bool>, te_dir: Dir) -> Model {
         gclk: split.gclk,
     });
     b.0.insts.push(Inst {
-        name: "g0".to_owned(),
+        name: net_inst_name("g0").unwrap(),
         target: InstTarget::Cell(CellTarget::new("ICG")),
         conns: split.rest,
     });

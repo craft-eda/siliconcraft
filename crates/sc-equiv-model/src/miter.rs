@@ -77,7 +77,7 @@ use crate::codes::{
     EQV0320, EQV0323, EQV0324, EQV0325, EQV0326, EQV0327, EQV0328, EQV0329, EQV0330, EQV0331,
     EQV0335, EQV0339, EQV0340,
 };
-use crate::ir::{Dir, Level, Model, ModuleId, Port};
+use crate::ir::{Dir, HierPath, Level, Model, ModuleId, Port};
 use crate::rules::Rules;
 use crate::seq::SideSignalBits;
 use crate::seq::{
@@ -339,7 +339,7 @@ struct PinData {
 }
 
 /// An instance as a sequence of names, the pin and the direction.
-type PinKey = (Vec<String>, String, Dir);
+type PinKey = (HierPath, String, Dir);
 
 /// The pins of one side by (instance, pin, direction). The instance is the structured key of the
 /// flattened path, so a `/` inside a name cannot make two instances one. A key that is met a
@@ -383,9 +383,9 @@ fn pin_map(
 }
 
 /// The cell and the name for messages of each instance of one side, by structured key.
-fn instances(m: &BTreeMap<PinKey, PinData>) -> BTreeMap<&[String], (&Arc<str>, &str)> {
+fn instances(m: &BTreeMap<PinKey, PinData>) -> BTreeMap<&HierPath, (&Arc<str>, &str)> {
     m.iter()
-        .map(|(k, d)| (k.0.as_slice(), (&d.cell, d.inst.as_str())))
+        .map(|(k, d)| (&k.0, (&d.cell, d.inst.as_str())))
         .collect()
 }
 
@@ -416,7 +416,7 @@ fn pair_cells(g: Vec<CellPinInfo>, i: Vec<CellPinInfo>, diags: &mut Vec<Diagnost
         }
     }
     for ((key, port, dir), gd) in &gm {
-        if !ii.contains_key(key.as_slice()) {
+        if !ii.contains_key(key) {
             continue;
         }
         match im.get(&(key.clone(), port.clone(), *dir)) {
@@ -451,10 +451,7 @@ fn pair_cells(g: Vec<CellPinInfo>, i: Vec<CellPinInfo>, diags: &mut Vec<Diagnost
     }
     for ((key, port, dir), id) in &im {
         let other = gm.contains_key(&(key.clone(), port.clone(), flip(*dir)));
-        if gi.contains_key(key.as_slice())
-            && !gm.contains_key(&(key.clone(), port.clone(), *dir))
-            && !other
-        {
+        if gi.contains_key(key) && !gm.contains_key(&(key.clone(), port.clone(), *dir)) && !other {
             diags.push(Diagnostic::new(
                 EQV0323,
                 format!(
@@ -973,7 +970,11 @@ impl Props {
                 .map_or(0, |o| o.sig.0);
             let mut label = format!(
                 "side:{}{}",
-                xs.instance.replace('/', "."),
+                if xs.path.is_root() {
+                    String::new()
+                } else {
+                    format!("{}.", xs.path.display())
+                },
                 name.unwrap_or_else(|| format!("sig{sig}"))
             );
             // Two signals of one module can share a declared name: the label stays unique.
@@ -1007,14 +1008,14 @@ fn cell_input_props(
     first: Option<Lit>,
     props: &mut Props,
 ) -> Result<(), Vec<Diagnostic>> {
-    let theirs: BTreeMap<(&[String], &str), &CellPin> = imp
+    let theirs: BTreeMap<(&HierPath, &str), &CellPin> = imp
         .iter()
         .filter(|p| p.dir == Dir::In)
-        .map(|p| ((p.key.as_slice(), p.port.as_str()), p))
+        .map(|p| ((&p.key, p.port.as_str()), p))
         .collect();
     let mut used = 0usize;
     for p in gold.iter().filter(|p| p.dir == Dir::In) {
-        let Some(q) = theirs.get(&(p.key.as_slice(), p.port.as_str())) else {
+        let Some(q) = theirs.get(&(&p.key, p.port.as_str())) else {
             return Err(internal_msg(format!(
                 "the cell input `{}.{}` of gold has no partner in impl after pairing",
                 p.inst, p.port
@@ -1092,7 +1093,7 @@ mod tests {
     fn pin(inst: &str, port: &str, dir: Dir, bits: Vec<XLit>) -> CellPin {
         CellPin {
             inst: inst.to_owned(),
-            key: vec![inst.to_owned()],
+            key: crate::ir::net_inst_name(inst).unwrap(),
             port: port.to_owned(),
             dir,
             bits,
@@ -1153,7 +1154,7 @@ mod tests {
     fn one_key_under_two_ordinals_is_eqv0328() {
         let info = |ordinal: u32, port: &str| CellPinInfo {
             inst: "u0".to_owned(),
-            key: vec!["u0".to_owned()],
+            key: crate::ir::net_inst_name("u0").unwrap(),
             ordinal,
             port: port.to_owned(),
             dir: Dir::In,

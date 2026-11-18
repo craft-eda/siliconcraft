@@ -14,6 +14,7 @@ use sc_equiv_model::blast::{self, Encoding, OpClass, Refusal, XLit};
 use sc_equiv_model::codes::{
     EQV0301, EQV0302, EQV0303, EQV0304, EQV0305, EQV0306, EQV0307, EQV0308, EQV0309, EQV0310,
 };
+use sc_equiv_model::ir::net_inst_name;
 use sc_equiv_model::ir::{
     Base, Bit4, Bits4, ClockGate, Conn, DeclName, Dir, Edge, Inst, InstTarget, Latch, Level, Model,
     Module, ModuleId, NamePiece, Node, Op, Port, Reg, RegName, SelectForm, Selector, Sig, SigId,
@@ -738,7 +739,7 @@ fn verify_ids_that_name_nothing_are_eqv0305() {
     b.node(Op::Not, &[SigId(9)], y);
     b.output("y", y);
     b.0.insts.push(Inst {
-        name: "u".to_owned(),
+        name: net_inst_name("u").unwrap(),
         target: InstTarget::Module(ModuleId(4)),
         conns: vec![],
     });
@@ -780,7 +781,7 @@ fn top_with_feedback(callee: Module) -> Model {
     let fb = b.sig(1);
     let out = b.sig(1);
     b.0.insts.push(Inst {
-        name: "u0".to_owned(),
+        name: net_inst_name("u0").unwrap(),
         target: InstTarget::Module(ModuleId(1)),
         conns: vec![
             Conn {
@@ -885,7 +886,7 @@ fn verify_recursive_hierarchy_is_eqv0306() {
     let x = a.input("x", 1);
     a.output("y", x);
     a.0.insts.push(Inst {
-        name: "ub".to_owned(),
+        name: net_inst_name("ub").unwrap(),
         target: InstTarget::Module(ModuleId(1)),
         conns: vec![],
     });
@@ -893,7 +894,7 @@ fn verify_recursive_hierarchy_is_eqv0306() {
     let x = b.input("x", 1);
     b.output("y", x);
     b.0.insts.push(Inst {
-        name: "ua".to_owned(),
+        name: net_inst_name("ua").unwrap(),
         target: InstTarget::Module(ModuleId(0)),
         conns: vec![],
     });

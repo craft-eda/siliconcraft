@@ -764,7 +764,7 @@ fn instance_array_names() {
     let m = ok("array_inst");
     assert_eq!(m.modules.len(), 2);
     let t = top(&m);
-    let names: Vec<&str> = t.insts.iter().map(|i| i.name.as_str()).collect();
+    let names: Vec<&str> = t.insts.iter().map(|i| i.name.as_flat()).collect();
     assert_eq!(names, ["u[3]", "u[4]", "u[5]"]);
     // The leaf has one port for each element of its array port.
     let leaf = &m.modules[1];
@@ -780,14 +780,19 @@ fn instance_array_names() {
     for (inst, lo) in t.insts.iter().zip([0u32, 4, 8]) {
         let conn = |port: &str| inst.conns.iter().find(|c| c.port == port).unwrap().sig;
         let a = producer(t, conn("a[3:0]"));
-        assert_eq!(a.op, Op::Slice { lo, width: 4 }, "{}", inst.name);
-        assert_eq!(a.args, [x], "{}", inst.name);
+        assert_eq!(a.op, Op::Slice { lo, width: 4 }, "{}", inst.name.as_flat());
+        assert_eq!(a.args, [x], "{}", inst.name.as_flat());
         for (port, lo) in [("arr[0][3:0]", 4u32), ("arr[1][3:0]", 0)] {
             let el = producer(t, conn(port));
-            assert_eq!(el.op, Op::Slice { lo, width: 4 }, "{} {port}", inst.name);
+            assert_eq!(
+                el.op,
+                Op::Slice { lo, width: 4 },
+                "{} {port}",
+                inst.name.as_flat()
+            );
             let whole = producer(t, el.args[0]);
             assert_eq!(whole.op, Op::Concat);
-            assert_eq!(whole.args, [z0, z1], "{}", inst.name);
+            assert_eq!(whole.args, [z0, z1], "{}", inst.name.as_flat());
         }
     }
 }

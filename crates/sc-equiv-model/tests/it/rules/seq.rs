@@ -23,6 +23,7 @@
 use sc_api::diag::Diagnostic;
 use sc_equiv_model::aig::{Aig, AigBuilder, Init, Trace, eval};
 use sc_equiv_model::blast::{Encoding, XLit};
+use sc_equiv_model::ir::net_inst_name;
 use sc_equiv_model::ir::{
     Bit4, Bits4, Conn, DeclName, Dir, Edge, Inst, InstTarget, Latch, Level, Model, Module,
     ModuleId, Node, Op, Port, Reg, RegName, Sig, SigId,
@@ -625,7 +626,7 @@ pub fn check_clock_none_with_register(rules: &Rules) -> Res {
     let d = top.input("d", 1);
     let q = top.sig(1);
     top.0.insts.push(Inst {
-        name: "u".to_owned(),
+        name: net_inst_name("u").unwrap(),
         target: InstTarget::Module(ModuleId(1)),
         conns: vec![
             Conn {
@@ -666,7 +667,7 @@ pub fn check_clock_traced_through_instance_ports(rules: &Rules) -> Res {
     let d = top.input("d", 2);
     let q = top.sig(2);
     top.0.insts.push(Inst {
-        name: "u".to_owned(),
+        name: net_inst_name("u").unwrap(),
         target: InstTarget::Module(ModuleId(1)),
         conns: vec![
             Conn {
@@ -702,7 +703,7 @@ pub fn check_clock_traced_through_instance_ports(rules: &Rules) -> Res {
     let c = top.input("clk", 1);
     let y = top.sig(1);
     top.0.insts.push(Inst {
-        name: "u".to_owned(),
+        name: net_inst_name("u").unwrap(),
         target: InstTarget::Module(ModuleId(1)),
         conns: vec![
             Conn {
@@ -797,7 +798,7 @@ pub fn check_clock_read_as_data(rules: &Rules) -> Res {
     let clk = b.input("clk", 1);
     let y = b.sig(1);
     b.0.insts.push(Inst {
-        name: "icg".to_owned(),
+        name: net_inst_name("icg").unwrap(),
         target: InstTarget::Cell(sc_equiv_model::ir::CellTarget::new("ICG")),
         conns: vec![
             Conn {
@@ -1523,7 +1524,7 @@ pub fn check_gated_clock_across_an_instance_port(rules: &Rules) -> Res {
     let g = gate(&mut top, clk, en);
     let q = top.sig(1);
     top.0.insts.push(Inst {
-        name: "u".to_owned(),
+        name: net_inst_name("u").unwrap(),
         target: InstTarget::Module(ModuleId(1)),
         conns: vec![
             Conn {
@@ -1771,7 +1772,7 @@ pub fn check_z_source_taints_inputs_and_cell_outputs_not_register_state(rules: &
         let a = b.input("a", 1);
         let y = b.sig(1);
         b.0.insts.push(Inst {
-            name: "u".to_owned(),
+            name: net_inst_name("u").unwrap(),
             target: InstTarget::Cell(sc_equiv_model::ir::CellTarget::new("BUF")),
             conns: vec![
                 Conn {

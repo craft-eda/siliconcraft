@@ -40,10 +40,10 @@ module \"top\" {
 ";
 
 fn text_of(l: &Leaf) -> String {
-    let at = if l.path.is_empty() {
+    let at = if l.path.is_root() {
         String::new()
     } else {
-        format!("{}.", l.path.join("."))
+        format!("{}.", l.path.display())
     };
     format!("{at}{}[{}]", l.pin, l.bit)
 }
@@ -103,7 +103,7 @@ fn a_load_is_no_connection_of_the_instance_and_a_driver_is() {
     let conns = |name: &str| -> Vec<String> {
         ring.insts
             .iter()
-            .find(|i| i.name == name)
+            .find(|i| i.name.as_flat() == name)
             .unwrap()
             .conns
             .iter()

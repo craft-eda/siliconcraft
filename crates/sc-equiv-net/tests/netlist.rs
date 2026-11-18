@@ -168,7 +168,7 @@ fn cells_flop_and_clock_gate_are_mapped() {
     // Five plain instances; the gate keeps no cell instance (no output pin is left).
     assert_eq!(t.insts.len(), 5);
     assert_eq!(t.clock_gates.len(), 1);
-    let by_name: HashMap<&str, _> = t.insts.iter().map(|i| (i.name.as_str(), i)).collect();
+    let by_name: HashMap<&str, _> = t.insts.iter().map(|i| (i.name.as_flat(), i)).collect();
     let InstTarget::Module(id) = by_name["u_ff"].target else {
         panic!("a flop with a function is a module instance")
     };
@@ -775,7 +775,7 @@ fn gate_instances(
     mapped: &Module,
     cells: &CellLib,
 ) -> (usize, usize) {
-    let instances: HashMap<&str, _> = mapped.insts.iter().map(|i| (i.name.as_str(), i)).collect();
+    let instances: HashMap<&str, _> = mapped.insts.iter().map(|i| (i.name.as_flat(), i)).collect();
     let mut retained = HashSet::new();
     let mut gate_only = 0;
     for inst in &source.insts {
@@ -833,7 +833,7 @@ fn gate_instances(
         .insts
         .iter()
         .filter(|i| matches!(i.target, InstTarget::Cell(_)))
-        .map(|i| i.name.as_str())
+        .map(|i| i.name.as_flat())
         .collect();
     assert_eq!(black_boxes, retained, "retained clock-gate cells");
     assert_eq!(mapped.clock_gates.len(), gate_only + retained.len());
@@ -893,7 +893,7 @@ fn gate_accounting_checks_gate_only_and_extra_pin_instances() {
         (port("clk"), port("en"), port("g1"))
     );
     assert_eq!(top.insts.len(), 1);
-    assert_eq!(top.insts[0].name, "extra");
+    assert_eq!(top.insts[0].name.as_flat(), "extra");
     assert_eq!(
         top.insts[0]
             .conns
@@ -1568,12 +1568,12 @@ fn a_wire_port_and_pin_make_one_wire_with_its_driver_and_load() {
     let pad = m.modules[ring]
         .insts
         .iter()
-        .position(|i| i.name == "pad")
+        .position(|i| i.name.as_flat() == "pad")
         .unwrap();
     let buf = m.modules[ring]
         .insts
         .iter()
-        .position(|i| i.name == "bf")
+        .position(|i| i.name.as_flat() == "bf")
         .unwrap();
     let (pad, buf) = (u32::try_from(pad).unwrap(), u32::try_from(buf).unwrap());
     let mut got = w[0].members.clone();
@@ -1632,7 +1632,11 @@ endmodule
             .any(|x| matches!(x, M::Drive { pin, bit: 0, .. } if pin == "Y")),
         "{w:?}"
     );
-    let drv = m.modules[0].insts.iter().find(|i| i.name == "drv").unwrap();
+    let drv = m.modules[0]
+        .insts
+        .iter()
+        .find(|i| i.name.as_flat() == "drv")
+        .unwrap();
     assert!(
         drv.conns.iter().any(|c| c.port == "Y"),
         "a driver stays a connection"
@@ -1813,6 +1817,28 @@ fn a_constant_on_an_inout_pin_is_eqv0418() {
                 .contains("instance `pad` of `PAD`, pin `PAD`"),
             "{}",
             hit.unwrap().message
+        );
+    }
+}
+
+#[test]
+fn a_module_instance_named_with_a_path_is_read_as_that_path() {
+    let src = PADS.replace("ring r (", "ring \\u1/u2  (");
+    let m = map_netlist(&parse(&src), "top", &pad_lib(), &Rules::exact()).unwrap();
+    let top = m.modules.iter().find(|x| x.name == "top").unwrap();
+    let inst = &top.insts[0];
+    assert_eq!(inst.name.segments().collect::<Vec<_>>(), ["u1", "u2"]);
+}
+
+#[test]
+fn an_instance_name_with_an_empty_part_is_eqv0354() {
+    for bad in ["\\a//b ", "\\/a ", "\\a/ "] {
+        let src = PADS.replace("ring r (", &format!("ring {bad} ("));
+        let d = map_netlist(&parse(&src), "top", &pad_lib(), &Rules::exact()).unwrap_err();
+        assert!(
+            d.iter().any(|d| d.code().as_str() == "EQV0354"
+                && d.message.contains(bad.trim_start_matches('\\').trim_end())),
+            "{bad}: {d:?}"
         );
     }
 }

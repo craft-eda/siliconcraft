@@ -160,6 +160,22 @@ impl HierPath {
         Self(Arc::from(out))
     }
 
+    /// This path followed by every segment of `rel`: one allocation.
+    #[must_use]
+    pub fn concat(&self, rel: &Self) -> Self {
+        if rel.is_root() {
+            return self.clone();
+        }
+        if self.is_root() {
+            return rel.clone();
+        }
+        let mut out = String::with_capacity(self.0.len() + 1 + rel.0.len());
+        out.push_str(&self.0);
+        out.push(SEP);
+        out.push_str(&rel.0);
+        Self(Arc::from(out))
+    }
+
     /// True for the root path.
     #[must_use]
     pub fn is_root(&self) -> bool {
