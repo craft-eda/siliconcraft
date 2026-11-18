@@ -930,7 +930,9 @@ fn staged_loops(
 /// with no lemma, when none finished) and every other loop in order, probes included.
 #[allow(
     clippy::too_many_arguments,
-    reason = "the inputs of the loop, the bounds of the covering clauses and their report"
+    clippy::too_many_lines,
+    reason = "the inputs of the loop, the bounds of the covering clauses and their report; one \
+              loop over the batches"
 )]
 fn covered_loop(
     aig: &Aig,
@@ -960,6 +962,9 @@ fn covered_loop(
     let mut all: Vec<Candidate> = cands.to_vec();
     let mut used = 0u64;
     let mut handled = 0;
+    // The batch slots used: a probe that goes on as the final loop uses two (it and the loop it
+    // replaces), so `max_batches` and the report keep their meaning.
+    let mut batch = 0usize;
     // Every loop in order, and the finished one with the most proved bads (the earlier on a tie).
     let mut loops: Vec<Induction> = Vec::new();
     let mut best: Option<usize> = None;
@@ -981,14 +986,12 @@ fn covered_loop(
         }
         // Every loop but the last one allowed stops at the end of its first round that
         // recorded a CTI: its lemmas are not used, only the CTIs.
-        let probe = !final_next && loops.len() + 1 < cover.max_batches;
+        let probe = !final_next && batch + 1 < cover.max_batches;
         rec.borrow_mut().begin(probe);
-        // At the end of the round that gives a probe its first CTIs, `settle` computes their
-        // covering clauses. When none is new, the probe would be followed by a loop on the same
-        // candidates, whose rounds repeat the probe's (same model, same order, same recorder
-        // state), so the probe goes on as that loop instead: its round state is exactly the
-        // state the repeated loop reaches after the same round. The clauses are kept for the
-        // code below, so they are computed once.
+        // At the end of the round that gives a probe its first CTIs, `settle` makes their
+        // covering clauses. When none is new, the probe goes on as the final loop instead of a
+        // new loop repeating its rounds; the work this saves stays for later loops. The clauses
+        // are kept for the code below, so they are made once.
         let stash: RefCell<Option<Settled>> = RefCell::new(None);
         let known: HashSet<Candidate> = all.iter().copied().collect();
         let from = handled;
@@ -1009,10 +1012,20 @@ fn covered_loop(
             probe.then_some(&settle as SettleFn<'_>),
             progress,
         );
-        let (early, fresh) = {
+        let (early, fresh, went_on) = {
             let r = rec.borrow();
-            (r.probe_done(), r.fresh)
+            (r.probe_done(), r.fresh, r.went_on)
         };
+        // The clauses of the probe's CTIs, made when it decided to go on or stopped.
+        let mut settled = stash.take();
+        if went_on && let Some(s) = settled.take() {
+            // The probe's cubes are handled and counted as the loop before the final one would
+            // have: the clauses after this loop are computed over the cubes recorded since.
+            // `too_long` is counted once (the repeated loop would have counted its cubes again).
+            handled = s.cubes;
+            s.add_to(report);
+        }
+        batch += if went_on { 2 } else { 1 };
         used += ind.work;
         if early {
             ind.lemmas.clear();
@@ -1025,12 +1038,12 @@ fn covered_loop(
             best = Some(loops.len());
         }
         loops.push(ind);
-        if stopped || fresh == 0 || all_proved || loops.len() >= cover.max_batches {
+        if stopped || fresh == 0 || all_proved || batch >= cover.max_batches {
             break;
         }
         // The clauses of the CTIs this loop recorded.
         let total = rec.borrow().cubes.len();
-        let settled = match stash.take() {
+        let settled = match settled {
             Some(s) if s.cubes == total => s,
             _ => {
                 let r = rec.borrow();
@@ -1038,8 +1051,7 @@ fn covered_loop(
             }
         };
         handled = total;
-        report.pairs += settled.pairs;
-        report.triples += settled.triples;
+        settled.add_to(report);
         let new = settled.new;
         if new.is_empty() && !early {
             break;
@@ -1048,11 +1060,7 @@ fn covered_loop(
         final_next = new.is_empty();
         all.extend(new);
     }
-    report.batches = u32::try_from(loops.len()).unwrap_or(u32::MAX);
-    let r = rec.borrow();
-    report.ctis = u32::try_from(r.cubes.len()).unwrap_or(u32::MAX);
-    report.too_long = r.too_long;
-    drop(r);
+    rec.borrow().report_to(report, batch);
     let result = loops.remove(best.unwrap_or(loops.len().saturating_sub(1)));
     (result, loops)
 }
@@ -1070,6 +1078,14 @@ struct Settled {
     triples: u64,
     /// The clauses that no earlier loop had.
     new: Vec<Candidate>,
+}
+
+impl Settled {
+    /// Counts the pairs and triples in the report.
+    fn add_to(&self, report: &mut CoverReport) {
+        report.pairs += self.pairs;
+        report.triples += self.triples;
+    }
 }
 
 /// The clauses of `cubes` that are not in `known`; `total` is the number of CTIs recorded so
@@ -1120,6 +1136,8 @@ struct Recorder {
     probe: bool,
     /// The CTIs the running loop has recorded.
     fresh: usize,
+    /// Whether the running loop began as a probe and went on as the final loop.
+    went_on: bool,
     /// The cubes the running loop has cut, kept or not: they are bounded too.
     cuts: usize,
 }
@@ -1139,6 +1157,7 @@ impl Recorder {
             too_long: 0,
             probe: false,
             fresh: 0,
+            went_on: false,
             cuts: 0,
         }
     }
@@ -1146,9 +1165,26 @@ impl Recorder {
     /// The start of a loop: its own room for CTIs.
     fn begin(&mut self, probe: bool) {
         self.probe = probe;
+        self.went_on = false;
         self.fresh = 0;
         self.cuts = 0;
         self.room = self.max_ctis;
+        self.done.fill(false);
+    }
+
+    /// The batches, CTIs and over-long cubes of the whole run.
+    fn report_to(&self, report: &mut CoverReport, batch: usize) {
+        report.batches = u32::try_from(batch).unwrap_or(u32::MAX);
+        report.ctis = u32::try_from(self.cubes.len()).unwrap_or(u32::MAX);
+        report.too_long = self.too_long;
+    }
+
+    /// A probe goes on as the final loop: the state a fresh final loop starts with (see
+    /// [`Recorder::begin`]), the recorded cubes kept, so later CTIs are recorded as a repeated
+    /// loop would record them.
+    fn go_on(&mut self) {
+        self.begin(false);
+        self.went_on = true;
     }
 
     /// Whether the running loop is a probe that has its CTIs.
@@ -1626,7 +1662,7 @@ fn reduced_rounds(
             if !go_on {
                 break;
             }
-            r.borrow_mut().probe = false;
+            r.borrow_mut().go_on();
         }
         // Without a latch no call takes a hypothesis, so a drop changes no other answer: one
         // round is the fixed point.
@@ -4385,56 +4421,137 @@ mod tests {
         )
     }
 
-    /// A probe whose CTIs add no clause goes on as the loop that would repeat it: the result is
-    /// the one of that repeated loop (lemmas, proved bads, rounds, drops, round rows, work), and
-    /// the work of the probe is not spent twice.
+    /// The claim `xb == 0` fails the step case in a state with `v` = 1 (`xb' = i2 & v`, `v` is
+    /// stuck at 0): its CTI is the one-literal cube `{v}`, which gives no clause of two or three
+    /// literals. The claim `xc == 0` (`xc' = xb & u & w`) holds while `xb` does, so it fails in
+    /// the round after the one that drops `xb`; `u` and `w` are never 1 together, so its CTI
+    /// gives clauses.
+    struct Chain {
+        aig: Aig,
+        first: Lit,
+        rails: RailMap,
+        xb: Candidate,
+        xc: Candidate,
+    }
+
+    fn chain() -> Chain {
+        let mut b = Aig::builder();
+        let (i1, i2, i3) = (b.input("i1"), b.input("i2"), b.input("i3"));
+        let f = b.latch("first", Init::One);
+        b.set_next(f, Lit::FALSE);
+        let first = b.latch_lit(f);
+        let ids: Vec<_> = ["u", "w", "v", "xb", "gb", "xc", "gc"]
+            .iter()
+            .map(|n| b.latch(*n, Init::Zero))
+            .collect();
+        let l: Vec<Lit> = ids.iter().map(|&id| b.latch_lit(id)).collect();
+        let nu = b.and(i1, !i2);
+        let nw = b.and(i2, !i1);
+        b.set_next(ids[0], nu);
+        b.set_next(ids[1], nw);
+        b.set_next(ids[2], Lit::FALSE);
+        let nb = b.and(i2, l[2]);
+        b.set_next(ids[3], nb);
+        b.set_next(ids[4], i2);
+        let both = b.and(l[3], l[0]);
+        let nc = b.and(both, l[1]);
+        b.set_next(ids[5], nc);
+        b.set_next(ids[6], i3);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let mut rails = RailMap::new();
+        rails.insert(l[4], l[3]);
+        rails.insert(l[6], l[5]);
+        Chain {
+            aig,
+            first,
+            rails,
+            xb: Candidate::Const(l[3], false),
+            xc: Candidate::Const(l[5], false),
+        }
+    }
+
+    fn run_chain(d: &Chain, cands: Vec<Candidate>, max_batches: usize, max_ctis: usize) -> Staged {
+        let p = CoverParams {
+            max_ctis,
+            max_batches,
+            ..params()
+        };
+        untimed(induct_covered(
+            &d.aig,
+            &d.rails,
+            d.first,
+            cands,
+            Vec::new(),
+            &budget(),
+            EACH,
+            &p,
+            None,
+        ))
+    }
+
+    fn report(batches: u32, ctis: u32, pairs: u64, triples: u64) -> CoverReport {
+        CoverReport {
+            batches,
+            ctis,
+            too_long: 0,
+            pairs,
+            triples,
+        }
+    }
+
+    /// A probe whose CTIs add no clause goes on as the final loop (through `covered_loop` and
+    /// its real settle step). It uses two batch slots (the probe and the final loop it
+    /// replaces), so a probe at index `max_batches - 2` is followed by no loop, the recorder of
+    /// the final loop starts fresh, the cubes of the probe are not simulated again, and the work
+    /// is the one of the single run.
     #[test]
     fn a_probe_with_nothing_new_goes_on_as_the_final_loop() {
-        let d = covered(false);
-        let p = params();
-        let cands = [d.claim];
-        let run = |probe: bool, settle: Option<SettleFn<'_>>| {
-            let rec = RefCell::new(Recorder::new(&d.rails, d.first, &p));
-            rec.borrow_mut().begin(probe);
-            let mut i = induct_run(
-                &d.aig,
-                &d.rails,
-                d.first,
-                &cands,
-                &budget(),
-                EACH,
-                Some(&rec),
-                settle,
-                None,
-            );
-            let early = rec.borrow().probe_done();
-            i.log.iter_mut().for_each(|l| {
-                l.ms = 0;
-                l.sweep_ms = 0;
-            });
-            (i, early)
-        };
-        let (probe, early) = run(true, None);
-        assert!(early, "the probe stops at its first CTI");
-        let (repeat, early) = run(false, None);
-        assert!(!early);
-        let (go_on, early) = run(true, Some(&|_: &[Cube]| true));
-        assert!(!early, "the probe went on as the final loop");
-        assert!(
-            repeat.rounds > probe.rounds,
-            "the loop has rounds after the probe's"
-        );
-        assert_eq!(
-            go_on, repeat,
-            "same result and same work as the repeated loop"
-        );
-        // The two loops cost the probe's work more than the one that went on.
-        assert_eq!(probe.work + repeat.work - go_on.work, probe.work);
-        assert!(probe.work > 0);
-        // A refusal stops the probe as before.
-        let (stop, early) = run(true, Some(&|_: &[Cube]| false));
-        assert!(early);
-        assert_eq!(stop, probe);
+        let d = chain();
+        // The plain loop on the claim: two rounds, the claim dropped once, work 10.
+        let plain = induct_staged(
+            &d.aig,
+            &d.rails,
+            d.first,
+            vec![d.xb],
+            Vec::new(),
+            &budget(),
+            EACH,
+        )
+        .last;
+        assert_eq!((plain.rounds, plain.work), (2, 10));
+        // The probe at index 0 of `max_batches` 2 goes on: two slots, one run, no later loop.
+        let a = run_chain(&d, vec![d.xb], 2, 16);
+        assert_eq!(a.cover, report(2, 1, 0, 0));
+        assert_eq!(a.batches.len(), 0);
+        assert!(a.paired.is_none());
+        assert_eq!((a.stop, a.last.stopped), (None, None));
+        assert_eq!((a.last.rounds, a.last.work), (plain.rounds, plain.work));
+        assert_eq!(a.last.drops, plain.drops);
+        assert_eq!((a.last.lemmas, a.last.proves), (Vec::new(), Vec::new()));
+        // With room for a third slot the final loop records nothing new: same run, same report.
+        let b = run_chain(&d, vec![d.xb], 3, 16);
+        assert_eq!(b.cover, report(2, 1, 0, 0));
+        assert_eq!(b.batches.len(), 0);
+        assert_eq!((b.last.rounds, b.last.work), (plain.rounds, plain.work));
+        // The continuation records the CTI of the claim that fails after the first drop; the
+        // slots are used up, so no clause is made of it.
+        let c = run_chain(&d, vec![d.xb, d.xc], 2, 16);
+        assert_eq!(c.cover, report(2, 2, 0, 0));
+        assert_eq!(c.batches.len(), 0);
+        assert_eq!((c.last.rounds, c.last.work), (3, 12));
+        // With room: the clauses are made over the cube recorded after the probe's (3 pairs, none
+        // from the probe's cube), a later loop keeps the claim, and the probe's loop and the
+        // later one are two entries (the go-on is one).
+        let d4 = run_chain(&d, vec![d.xb, d.xc], 4, 16);
+        assert_eq!(d4.cover, report(3, 2, 3, 0));
+        assert_eq!(d4.batches.len(), 1);
+        assert!(d4.batches[0].lemmas.contains(&d.xc));
+        assert_eq!((d4.last.rounds, d4.last.work), (3, 12));
+        // The recorder of the final loop has its own room: with room for one CTI per loop the
+        // continuation still records the CTI of the second claim.
+        let e = run_chain(&d, vec![d.xb, d.xc], 4, 1);
+        assert_eq!(e.cover, d4.cover);
+        assert_eq!(e.batches, d4.batches);
     }
 
     #[test]
