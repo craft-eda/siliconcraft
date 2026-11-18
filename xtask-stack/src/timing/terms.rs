@@ -24,9 +24,9 @@ use super::stats::{median, quantile};
 use super::{Tools, run_tcl};
 
 /// The terms in the order of the columns of the `terms` file of `route.extract`.
-pub(super) const TERMS: [&str; 10] = [
+pub(super) const TERMS: [&str; 9] = [
     "over0_fr", "over0_cc", "overn_fr", "overn_cc", "under_fr", "under_cc", "ou_fr", "ou_cc",
-    "diag_fr", "via",
+    "diag_fr",
 ];
 
 /// The limits of one term over all nets: median and 99th percentile of the absolute error as a
@@ -135,7 +135,7 @@ fn openrcx_nets(
     Ok(nets)
 }
 
-/// The terms of `OpenRCX` per net (fF, in the order of [`TERMS`] without the via term) from nine
+/// The terms of `OpenRCX` per net (fF, in the order of [`TERMS`] from nine
 /// runs, and the total capacitance of the run with the unchanged rules.
 fn openrcx_terms(
     t: &Tools,
@@ -154,7 +154,7 @@ fn openrcx_terms(
         .map(|n| n.c)
         .sum();
     let mut out: BTreeMap<String, [f64; 9]> = BTreeMap::new();
-    for (k, term) in TERMS.iter().take(9).enumerate() {
+    for (k, term) in TERMS.iter().enumerate() {
         let (group, col) = term.split_once('_').context("a term name")?;
         let col = if col == "cc" {
             Col::Coupling
@@ -171,12 +171,12 @@ fn openrcx_terms(
 }
 
 /// The terms of ours from the file `route.extract` wrote, by net name.
-fn ours_terms(file: &Path) -> Result<BTreeMap<String, [f64; 10]>> {
+fn ours_terms(file: &Path) -> Result<BTreeMap<String, [f64; 9]>> {
     let text =
         std::fs::read_to_string(file).with_context(|| format!("cannot read {}", file.display()))?;
     let mut lines = text.lines();
     let head: Vec<&str> = lines.next().unwrap_or_default().split('\t').collect();
-    if head.len() != 11 || head[1..] != TERMS {
+    if head.len() != 10 || head[1..] != TERMS {
         bail!(
             "{}: the header is not `net` and the terms {TERMS:?}",
             file.display()
@@ -185,15 +185,15 @@ fn ours_terms(file: &Path) -> Result<BTreeMap<String, [f64; 10]>> {
     let mut out = BTreeMap::new();
     for (i, line) in lines.enumerate() {
         let cols: Vec<&str> = line.split('\t').collect();
-        if cols.len() != 11 {
+        if cols.len() != 10 {
             bail!(
-                "{} line {}: {} columns, not 11",
+                "{} line {}: {} columns, not 10",
                 file.display(),
                 i + 2,
                 cols.len()
             );
         }
-        let mut v = [0.0; 10];
+        let mut v = [0.0; 9];
         for (slot, c) in v.iter_mut().zip(&cols[1..]) {
             *slot = c
                 .parse()
@@ -264,8 +264,8 @@ pub(super) struct Inputs<'a> {
 
 /// One net with all it has: terms of ours and of `OpenRCX`, totals, class.
 struct NetRow {
-    ours: [f64; 10],
-    theirs: [f64; 10],
+    ours: [f64; 9],
+    theirs: [f64; 9],
     ours_c: f64,
     theirs_c: f64,
     ours_r: f64,
@@ -290,8 +290,7 @@ pub(super) fn report(i: &Inputs<'_>) -> Result<Vec<String>> {
         if tc.c <= 0.0 {
             continue;
         }
-        let mut theirs = [0.0; 10];
-        theirs[..9].copy_from_slice(th);
+        let theirs = *th;
         rows.insert(
             name,
             NetRow {
@@ -312,8 +311,8 @@ pub(super) fn report(i: &Inputs<'_>) -> Result<Vec<String>> {
         rows.len(),
         100.0 * (sum_terms - base_sum) / base_sum
     );
-    let sums = |f: &dyn Fn(&NetRow) -> [f64; 10]| -> [f64; 10] {
-        let mut s = [0.0; 10];
+    let sums = |f: &dyn Fn(&NetRow) -> [f64; 9]| -> [f64; 9] {
+        let mut s = [0.0; 9];
         for r in rows.values() {
             for (a, b) in s.iter_mut().zip(f(r)) {
                 *a += b;
@@ -483,14 +482,11 @@ mod tests {
         let good = dir.join("good.tsv");
         std::fs::write(
             &good,
-            format!(
-                "net\t{}\nn1\t1\t2\t3\t4\t5\t6\t7\t8\t9\t10\n",
-                TERMS.join("\t")
-            ),
+            format!("net\t{}\nn1\t1\t2\t3\t4\t5\t6\t7\t8\t9\n", TERMS.join("\t")),
         )
         .unwrap();
         let t = ours_terms(&good).unwrap();
-        assert_eq!(t["n1"], [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0]);
+        assert_eq!(t["n1"], [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]);
         let bad = dir.join("bad.tsv");
         std::fs::write(&bad, "net\tover0_fr\nn1\t1\n").unwrap();
         let e = ours_terms(&bad).unwrap_err().to_string();

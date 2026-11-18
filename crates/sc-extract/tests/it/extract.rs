@@ -280,41 +280,26 @@ fn via_route(w: &mut World, name: &str, via: u32, y: i32) -> NetId {
 }
 
 #[test]
-fn a_via_adds_the_fringe_of_its_top_pad_to_its_two_nodes() {
+fn a_via_adds_no_capacitance() {
     let mut w = World::new();
     let plain = via_route(&mut w, "plain", 0, 0);
     // 109.48 um is a multiple of the pixel rows of m1 and m2, so both nets see the same grid.
     let padded = via_route(&mut w, "padded", 1, 109_480);
     let rules = rules();
     let out = run(&w, &rules, &metal_of);
-    // The longer side of the pad on the top metal (m2, metal 2) times the fringe of both
-    // sides at the width of the shorter side, the row of the last distance of `OVER 0`.
-    let fringe = rules
-        .lookup(
-            2,
-            sc_rcx_rules::Context::Over { below: 0 },
-            0.23,
-            far_um(&rules),
-        )
-        .unwrap()
-        .fringe;
-    let want = 0.29 * 2.0 * fringe;
+    // `OpenRCX` computes the fringe of a via pad (`getViaCapacitance`) and drops it: the
+    // capacitance is stored only for a scaled corner, which no run defines.
     let (a, b) = (rc_of(&out, plain), rc_of(&out, padded));
-    assert!(want > 0.01, "{want}");
-    assert!(
-        close(total(b) - total(a), want),
-        "{} {}",
-        total(b),
-        total(a)
-    );
-    // Half on the node of the bottom layer and half on the node of the top layer.
+    assert!(total(a) > 0.1, "{}", total(a));
+    assert!(close(total(a), total(b)), "{} {}", total(a), total(b));
     for layer in [M1, M2] {
-        let extra =
-            b.gnd[node_at(b, layer, pt(1_000, 109_480))] - a.gnd[node_at(a, layer, pt(1_000, 0))];
-        assert!(close(extra, want / 2.0), "{extra} {want}");
+        let (x, y) = (
+            a.gnd[node_at(a, layer, pt(1_000, 0))],
+            b.gnd[node_at(b, layer, pt(1_000, 109_480))],
+        );
+        assert!(close(x, y), "{x} {y}");
     }
 }
-
 #[test]
 fn a_path_without_extensions_has_the_centre_line_only() {
     let mut w = World::new();

@@ -289,7 +289,6 @@ fn terms_split_the_capacitance_by_table_group_and_column() {
         assert_eq!(t.fringe[g as usize], 0.0);
         assert_eq!(t.coupling[g as usize], 0.0);
     }
-    assert_eq!(t.via, 0.0);
     // The terms are the capacitance of the network.
     let out = run(&w, &rules, &metal_of);
     assert!(close(t.total(), total(rc_of(&out, a))), "{}", t.total());

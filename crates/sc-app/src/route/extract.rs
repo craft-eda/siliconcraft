@@ -35,7 +35,7 @@ pub struct ExtractParams {
     /// A file to write the capacitance of each extracted net by term to, as tab-separated
     /// text: the net name, then fringe and coupling in fF for the groups `over0`, `overn`,
     /// `under`, `ou` (the table groups `OVER 0`, `OVER n`, `UNDER n`, `OVER n UNDER m`), the
-    /// fringe of `diag` (`DIAGUNDER`) and `via`. For the comparison with the reference
+    /// fringe of `diag` (`DIAGUNDER`). For the comparison with the reference
     /// extraction. Default: not written.
     pub terms: Option<String>,
 }
@@ -122,7 +122,7 @@ fn terms_text(design: &sc_db::Design, terms: &[(sc_core::id::NetId, sc_extract::
             let _ = write!(text, "\t{name}_fr\t{name}_cc");
         }
     }
-    text.push_str("\tvia\n");
+    text.push('\n');
     for (net, t) in terms {
         let name = design.names.get(design.nets.name.get(net.raw()).raw());
         let _ = write!(text, "{name}");
@@ -132,7 +132,7 @@ fn terms_text(design: &sc_db::Design, terms: &[(sc_core::id::NetId, sc_extract::
                 let _ = write!(text, "\t{}", t.coupling[i]);
             }
         }
-        let _ = writeln!(text, "\t{}", t.via);
+        text.push('\n');
     }
     text
 }

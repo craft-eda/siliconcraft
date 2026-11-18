@@ -27,8 +27,8 @@
 //! Limits, stated so the correlation against the reference extraction can test them: wires of
 //! the same net are not neighbours of each other and do not shield (both sides of a wire use
 //! the row for no neighbour when only wires of its own net are near); via pads are not
-//! neighbours or context of other wires, and coupling through vias is not counted (a via adds
-//! only the fringe of its pad on the top layer to its two nodes, as `OpenRCX` does); a wire
+//! neighbours or context of other wires, and coupling through vias is not counted, nor the
+//! fringe of a via pad (`OpenRCX` computes it and drops it); a wire
 //! narrower than the narrowest table takes that table (`EXT0111`); where two wires touch
 //! without meeting on their centre lines the nearest points are joined by a resistor of 0.
 //!

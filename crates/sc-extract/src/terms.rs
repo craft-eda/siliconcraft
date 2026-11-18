@@ -3,7 +3,7 @@
 //! `OpenRCX` sums a net's capacitance from table groups: the wire over the substrate only
 //! (`OVER 0`), over a metal (`OVER n`), under a metal (`UNDER`), between two metals
 //! (`OVER n UNDER m`) and the diagonal one (`DIAGUNDER`), each with a fringe and a coupling
-//! column, plus the fringe of via pads. A per-net total hides terms that are too high against
+//! column. A per-net total hides terms that are too high against
 //! terms that are too low, so the extraction keeps the sum of each term of each net. The
 //! numbers are the capacitances in fF that [`crate::extract`] adds to the nodes; the coupling
 //! column is the coupling to other wires and to the supply wires, folded into ground as in
@@ -69,14 +69,12 @@ pub struct Terms {
     pub fringe: [f64; 5],
     /// The coupling column of each group (0 for the diagonal group).
     pub coupling: [f64; 5],
-    /// The fringe of the via pads.
-    pub via: f64,
 }
 
 impl Terms {
     /// The sum of all terms.
     #[must_use]
     pub fn total(&self) -> f64 {
-        self.fringe.iter().sum::<f64>() + self.coupling.iter().sum::<f64>() + self.via
+        self.fringe.iter().sum::<f64>() + self.coupling.iter().sum::<f64>()
     }
 }
