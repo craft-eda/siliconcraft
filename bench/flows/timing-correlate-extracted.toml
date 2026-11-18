@@ -32,8 +32,14 @@ params = { files = ["in/design.sdc"] }
 path = "supply"
 command = "floorplan.supply_nets"
 params = { nets = [
-  { name = "VDD", use = "power", pins = ["VPWR", "VPB"] },
-  { name = "VSS", use = "ground", pins = ["VGND", "VNB"] },
+  { name = "VDD", use = "power", pins = [
+    "VPWR",
+    "VPB",
+  ] },
+  { name = "VSS", use = "ground", pins = [
+    "VGND",
+    "VNB",
+  ] },
 ] }
 
 [[step]]

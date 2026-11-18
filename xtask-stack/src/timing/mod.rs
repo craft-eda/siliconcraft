@@ -120,6 +120,13 @@ pub struct RefOnly {
 #[serde(deny_unknown_fields)]
 struct LimitsFile {
     design: Vec<Limits>,
+    /// The entries of `--parasitics extracted`, read by `extracted.rs`.
+    #[serde(default)]
+    #[allow(
+        dead_code,
+        reason = "named so the file has no unknown field; read elsewhere"
+    )]
+    extracted: Vec<toml::Value>,
 }
 
 /// The tools of a run.

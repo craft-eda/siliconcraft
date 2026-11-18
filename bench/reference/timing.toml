@@ -66,3 +66,23 @@ hold_max_abs_ps = 1.0
 [design.corners.ff]
 setup_max_abs_ps = 1.0
 hold_max_abs_ps = 1.0
+
+# The correlation of extracted parasitics (`bench timing-correlate --parasitics extracted`):
+# our extraction of the routed reference run against the OpenRCX SPEF, per net, and our timer on
+# our networks against OpenSTA on the OpenRCX SPEF. Every limit is the value of a run times
+# 1.25, a count of 0 has the limit 0; the rank correlation is at least 0.9 (the timing engine
+# design, section 11). Errors are relative per net, slack differences are in ps.
+[[extracted]]
+name = "ibex.minimal"
+c_median_rel = 0.0554        # measured 0.0443
+c_p99_rel = 0.2739           # measured 0.2191
+r_median_rel = 0.1041        # measured 0.0833
+r_p99_rel = 0.2524           # measured 0.2019
+slack_median_abs_ps = 239.78 # measured 191.82
+slack_max_abs_ps = 698.78    # measured 559.02
+slack_rho = 0.9              # measured 0.9960
+unmatched_share_max = 0.0    # measured 0
+loose_max = 0                # measured 0
+unusable_max = 0             # measured 0
+estimated_max = 0            # measured 0
+partial_ours_max = 0         # measured 0

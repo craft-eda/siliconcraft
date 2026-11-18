@@ -20,7 +20,7 @@ use serde::Deserialize;
 
 use super::correlate::{Script, parse_tool, sc_endpoints, script};
 use super::stats::{match_by_name, median, quantile, spearman};
-use super::{Tools, run_sc, run_tcl};
+use super::{Tools, metric, run_sc, run_tcl};
 
 const DESIGN: &str = "ibex.minimal";
 const TOP: &str = "ibex_minimal_synth";
@@ -52,6 +52,18 @@ struct Limits {
     slack_max_abs_ps: f64,
     /// Spearman's rho of the same, at least.
     slack_rho: f64,
+    /// The share of the nets of either side that the other side does not have by name, at most.
+    unmatched_share_max: f64,
+    /// The nets of ours with a pin or port that no capacitor or resistor names, at most.
+    loose_max: u64,
+    /// The nets timed with the estimate because their stored network is not usable
+    /// (`TIM0424`), at most.
+    unusable_max: u64,
+    /// The nets of `ours.spef` written from the Steiner estimate (`timing.spef.estimated`), at
+    /// most.
+    estimated_max: u64,
+    /// The partially annotated drivers `OpenSTA` reports with our SPEF, at most.
+    partial_ours_max: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -66,8 +78,8 @@ struct Tot {
     c: f64,
     r: f64,
     nodes: usize,
-    /// Pins of `*CONN` that no capacitor or resistor names.
-    loose_pins: Vec<String>,
+    /// Pins and ports of `*CONN` that no capacitor or resistor names.
+    loose: Vec<String>,
 }
 
 fn key(name: &str, bit: Option<i32>) -> String {
@@ -88,11 +100,11 @@ fn totals(file: &Path) -> Result<BTreeMap<String, Tot>> {
             named.insert(format!("{a:?}"));
             named.insert(format!("{b:?}"));
         }
-        let loose_pins = n
+        let loose = n
             .conns
             .iter()
-            .filter_map(|c| match c {
-                sc_spef::SpefConn::Pin { inst, pin, .. } => Some((
+            .map(|c| match c {
+                sc_spef::SpefConn::Pin { inst, pin, .. } => (
                     format!(
                         "{:?}",
                         sc_spef::SpefNode::Pin {
@@ -101,8 +113,11 @@ fn totals(file: &Path) -> Result<BTreeMap<String, Tot>> {
                         }
                     ),
                     format!("{inst}/{pin}"),
-                )),
-                sc_spef::SpefConn::Port { .. } => None,
+                ),
+                sc_spef::SpefConn::Port { name, .. } => (
+                    format!("{:?}", sc_spef::SpefNode::Port(name.clone())),
+                    format!("port {name}"),
+                ),
             })
             .filter(|(k, _)| !named.contains(k))
             .map(|(_, v)| v)
@@ -113,7 +128,7 @@ fn totals(file: &Path) -> Result<BTreeMap<String, Tot>> {
                 c: n.caps.iter().map(|c| c.ff).sum(),
                 r: n.res.iter().map(|r| r.2).sum(),
                 nodes: named.len(),
-                loose_pins,
+                loose,
             },
         );
     }
@@ -336,6 +351,10 @@ pub(super) fn run(t: &Tools, names: &[String]) -> Result<()> {
     for l in log.lines().filter(|l| l.contains("EXT0")) {
         println!("    {}", l.trim());
     }
+    let unusable = unusable_nets(&log);
+    println!("  nets timed with the estimate for an unusable stored network: {unusable:?}");
+    let estimated = metric(&work, "timing.spef.estimated")?;
+    println!("  nets of ours.spef written from the estimate: {estimated}");
     let ours_spef = work.join("out/ours.spef");
     let theirs_spef = plain.join("routed-openrcx.spef");
     let ours = totals(&ours_spef)?;
@@ -363,11 +382,19 @@ pub(super) fn run(t: &Tools, names: &[String]) -> Result<()> {
         only_theirs.len(),
         show(&only_theirs)
     );
-    let loose: Vec<(&String, &Tot)> = ours
-        .iter()
-        .filter(|(_, t)| !t.loose_pins.is_empty())
-        .collect();
-    println!("  nets of ours with a pin on no node: {}", loose.len());
+    let union = ours.len() + only_theirs.len();
+    #[allow(clippy::cast_precision_loss, reason = "net counts for a ratio")]
+    let unmatched_share = (only_ours.len() + only_theirs.len()) as f64 / union.max(1) as f64;
+    println!(
+        "  nets matched by name: {} of {union} ({} on one side only, share {unmatched_share:.4})",
+        ours.len() - only_ours.len(),
+        only_ours.len() + only_theirs.len()
+    );
+    let loose: Vec<(&String, &Tot)> = ours.iter().filter(|(_, t)| !t.loose.is_empty()).collect();
+    println!(
+        "  nets of ours with a pin or port on no node: {}",
+        loose.len()
+    );
     for (k, o) in loose.iter().take(10) {
         let tc = theirs.get(*k).map_or_else(
             || "not in OpenRCX".to_owned(),
@@ -375,7 +402,7 @@ pub(super) fn run(t: &Tools, names: &[String]) -> Result<()> {
         );
         println!(
             "    {k}: pins {} ; ours C {:.3} fF, {} nodes ; {tc}",
-            o.loose_pins.join(", "),
+            o.loose.join(", "),
             o.c,
             o.nodes
         );
@@ -552,9 +579,12 @@ pub(super) fn run(t: &Tools, names: &[String]) -> Result<()> {
     )
     .with_context(|| format!("bad {LIMITS}"))?;
     let Some(l) = limits.extracted.iter().find(|l| l.name == DESIGN) else {
-        println!("  no limits for {DESIGN} in {LIMITS}: the numbers are printed only");
-        return Ok(());
+        bail!("NOT CHECKED: no [[extracted]] entry for {DESIGN} in {LIMITS}");
     };
+    #[allow(clippy::cast_precision_loss, reason = "counts compared with a limit")]
+    let count = |v: Option<u64>| v.map_or(f64::NAN, |v| v as f64);
+    #[allow(clippy::cast_precision_loss, reason = "counts compared with a limit")]
+    let lim = |v: u64| v as f64;
     let mut bad = Vec::new();
     for (what, v, max) in [
         ("net C median relative error", c[0], l.c_median_rel),
@@ -570,6 +600,31 @@ pub(super) fn run(t: &Tools, names: &[String]) -> Result<()> {
             "slack largest absolute difference (ps)",
             slack[2],
             l.slack_max_abs_ps,
+        ),
+        (
+            "share of nets not matched by name",
+            unmatched_share,
+            l.unmatched_share_max,
+        ),
+        (
+            "nets with a pin or port on no node",
+            lim(loose.len() as u64),
+            lim(l.loose_max),
+        ),
+        (
+            "nets with an unusable stored network",
+            count(unusable),
+            lim(l.unusable_max),
+        ),
+        (
+            "nets of our SPEF from the estimate",
+            estimated,
+            lim(l.estimated_max),
+        ),
+        (
+            "partially annotated drivers with our SPEF",
+            count(sta_ours.partial),
+            lim(l.partial_ours_max),
         ),
     ] {
         if v.is_nan() || v > max {
@@ -589,6 +644,16 @@ pub(super) fn run(t: &Tools, names: &[String]) -> Result<()> {
         bail!("beyond the limits of {LIMITS}: {DESIGN} (extracted)");
     }
     Ok(())
+}
+
+/// The number of nets the timer times with the estimate because their stored network is not
+/// usable, from the `TIM0424` note of the log; `None` when the note is not there.
+fn unusable_nets(log: &str) -> Option<u64> {
+    let line = log
+        .lines()
+        .find(|l| l.contains("nets are timed with stored parasitics; estimated:"))?;
+    let before = line.split(" with a network that is not usable").next()?;
+    before.rsplit(' ').next()?.parse().ok()
 }
 
 #[cfg(test)]
@@ -655,5 +720,19 @@ mod tests {
         let m3 = super::match_port_names(&ours3, theirs3, &a);
         assert_eq!(m3["net7"].c, 3.0);
         assert!(!m3.contains_key("outputs_o[0]"));
+    }
+
+    /// The count comes from the `TIM0424` note, the last number before "with a network".
+    #[test]
+    fn the_unusable_count_is_read_from_the_parasitics_note() {
+        let line = "note[TIM0424]: 15887 nets are timed with stored parasitics; estimated: 134 not extracted, 7 with a network that is not usable";
+        assert_eq!(super::unusable_nets(line), Some(7));
+        assert_eq!(super::unusable_nets("nothing here"), None);
+        assert_eq!(
+            super::unusable_nets(
+                "nets are timed with stored parasitics; estimated: 1 not extracted, x with a network that is not usable"
+            ),
+            None
+        );
     }
 }
