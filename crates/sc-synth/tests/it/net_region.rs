@@ -886,6 +886,15 @@ fn net_by_name(d: &Design, name: &str) -> NetId {
 /// `one_and` (`y = a & b`, `and2` gate) with `z = a | y` (an `or2` gate: `z` equals `a`) read
 /// by an inverter outside the region. Returns the region gates and the net `z`.
 fn absorbed() -> (Db, Vec<InstId>, NetId) {
+    absorbed_by("or2_1", "X")
+}
+
+/// As `absorbed` with `z = !(a | y)` (`nor2`), which equals `!a`: a wire to a leaf, negated.
+fn absorbed_negated() -> (Db, Vec<InstId>, NetId) {
+    absorbed_by("nor2_1", "Y")
+}
+
+fn absorbed_by(cell_name: &str, out_pin: &str) -> (Db, Vec<InstId>, NetId) {
     let mut db = one_and();
     let snap = db.snapshot();
     let m = top(&snap.design);
@@ -897,9 +906,9 @@ fn absorbed() -> (Db, Vec<InstId>, NetId) {
     let mut t = db.begin();
     let z = t.add_net("z", m).unwrap();
     let or = t
-        .add_inst("g700", m, MasterRef::LibCell(cell("or2_1")))
+        .add_inst("g700", m, MasterRef::LibCell(cell(cell_name)))
         .unwrap();
-    for (pin, n) in [("A", a), ("B", y), ("X", z)] {
+    for (pin, n) in [("A", a), ("B", y), (out_pin, z)] {
         let p = t.add_pin(or, pin).unwrap();
         t.connect(p, Some(n)).unwrap();
     }
@@ -963,6 +972,17 @@ fn contradiction() -> (Db, Vec<InstId>, NetId) {
 #[test]
 fn a_constant_region_output_is_covered_and_spliced_and_reads_back() {
     let (mut db, gates, z) = contradiction();
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let r = import_region(d, &NetView::new(d), top(d), &gates).unwrap();
+    assert!(r.output_nets.contains(&z), "z is read outside the region");
+    let (_, after) = remap(&mut db, &r, true);
+    check_region(&r, &after.unwrap(), &opts()).unwrap_or_else(|e| panic!("{e:#?}"));
+}
+
+#[test]
+fn a_region_output_equal_to_a_negated_leaf_is_covered_and_spliced_and_reads_back() {
+    let (mut db, gates, z) = absorbed_negated();
     let snap = db.snapshot();
     let d = &snap.design;
     let r = import_region(d, &NetView::new(d), top(d), &gates).unwrap();

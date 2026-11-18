@@ -601,12 +601,6 @@ pub fn splice(
         let snet = if src.node().raw() == 0 {
             txn.add_const_net(dm, src.is_compl())
                 .map_err(Diagnostic::from)?
-        } else if src.is_compl() {
-            return Err(err(format!(
-                "output literal {} is the complement of literal {}, which no gate drives",
-                out.raw(),
-                src.not().raw()
-            )));
         } else if let Some(n) = new_net.get(&src.raw()) {
             *n
         } else {
