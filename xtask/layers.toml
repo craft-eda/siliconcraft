@@ -162,9 +162,11 @@ build-allow = []
 "sc-text" = ["sc-core"]
 "sc-format" = ["sc-api"]
 
-# Per crate outside the group that a group crate reaches (a key of `shared`): the external
-# (non-workspace) crates it may depend on, as normal or build dependencies. Default deny: a
-# dependency that is not listed fails, and so does a listed one that the crate does not have.
+# Per crate outside the group that a group crate reaches (every such crate is a key of `shared`,
+# also one without workspace dependencies): the external (non-workspace) crates it may depend
+# on, as normal or build dependencies; optional and target-specific dependencies count. Default
+# deny: a dependency that is not listed fails, and so does a listed one that the crate does not
+# have.
 [isolated.equiv.shared-external]
 "sc-api" = ["clap", "schemars", "serde", "serde_json", "tracing", "tracing-subscriber"]
 "sc-core" = ["nucleo-matcher", "schemars", "serde"]

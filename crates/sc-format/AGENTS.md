@@ -17,5 +17,5 @@ Layer 0, see `xtask/layers.toml`. Owns what every file format reader shares, so 
 
 ## Recurring mistakes
 
-- Do not add a format type or a dependency on `sc-db` here: this crate must stay below every reader. The folds of the LEF and DEF readers (`Folds`) stay in `sc-io` until those formats move.
+- Do not add a format type or a dependency on `sc-db` here: this crate must stay below every reader. The folds of the LEF and DEF readers (`Folds`) are in `sc-io`.
 - A code raised on both sides of a split exists once, here, and is imported.

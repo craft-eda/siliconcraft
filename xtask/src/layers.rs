@@ -472,16 +472,8 @@ fn closure(
                     ))
                 }
             } else {
-                // One message for the crate, not one per edge.
-                if unlisted.insert(pkg.name.as_str()) {
-                    Some(format!(
-                        "[isolated.{group}] {} reaches {}, which has no `shared` list: {path}",
-                        root.name, pkg.name
-                    ))
-                } else {
-                    // What lies behind a crate that is not listed is not reported again.
-                    continue;
-                }
+                // A reached crate always has a `shared` list: it is queued only with one.
+                continue;
             };
             if let Some(message) = message {
                 out.push(message);
@@ -489,6 +481,17 @@ fn closure(
                 continue;
             }
             if !in_group && seen.insert(next.name.as_str()) {
+                if !iso.shared.contains_key(&next.name) {
+                    // Also a crate without workspace dependencies: its external crates are
+                    // judged by the `shared-external` check, which needs the key.
+                    if unlisted.insert(next.name.as_str()) {
+                        out.push(format!(
+                            "[isolated.{group}] {} reaches {}, which has no `shared` list: {path}",
+                            root.name, next.name
+                        ));
+                    }
+                    continue;
+                }
                 let mut c = chain.clone();
                 c.push(next.name.as_str());
                 queue.push_back((next, c));
@@ -1509,6 +1512,19 @@ mod tests {
         );
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(v[0].contains("sc-io, which has no `shared` list"), "{v:?}");
+        // A reached leaf crate (no workspace dependency) without a `shared` list is refused too.
+        let mut t3 = real();
+        t3.isolated
+            .get_mut("equiv")
+            .unwrap_or_else(|| panic!("equiv"))
+            .shared
+            .remove("sc-text");
+        let v = found(&t3, &[one("sc-equiv-model", &["sc-io"])]);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(
+            v[0].contains("sc-text, which has no `shared` list"),
+            "{v:?}"
+        );
     }
 
     #[test]
@@ -2041,7 +2057,8 @@ mod tests {
             ],
         );
         for root_item in [
-            "codes", "CODES", "IO0001", "IO0002", "coverage", "fuzz", "num",
+            "codes", "CODES", "IO0001", "IO0002", "coverage", "fuzz", "num", "Span", "Spanned",
+            "span",
         ] {
             let text = format!("use sc_io::{root_item};");
             assert_eq!(bans("sc-equiv-model", &text).len(), 1, "{text}");
@@ -3307,6 +3324,20 @@ mod tests {
         assert_eq!(
             shared_external_violations(&t, &shared_world(&t, &ext)),
             Vec::<String>::new()
+        );
+        // A key of `shared-external` that is not a key of `shared`.
+        let mut t2 = real();
+        t2.isolated
+            .get_mut("equiv")
+            .unwrap_or_else(|| panic!("equiv"))
+            .shared
+            .remove("sc-format");
+        let v = shared_external_violations(&t2, &shared_world(&t, &exact));
+        assert!(
+            v.iter().any(
+                |m| m.contains("sc-format in [isolated.equiv.shared-external] is not a key of")
+            ),
+            "{v:?}"
         );
         // A listed crate that the package lacks is reported.
         let v = shared_external_violations(&t, &shared_world(&t, &[]));

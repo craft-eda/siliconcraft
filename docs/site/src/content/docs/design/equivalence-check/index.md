@@ -91,7 +91,7 @@ Why:
 - `sc-format`: the checker uses the span of a parse model value, to read a Liberty expression in place.
 - `sc-io`: the checker uses the readers and their parse models only: the Verilog loader joins nets and ties constants, and the checker maps the parse model itself.
 
-Edges are judged where they are reached, per crate, not as one closure of the group: `sc-equiv` to `sc-check` fails, while `sc-equiv` to `sc-equiv-search`, which uses `sc-check`, passes. The shared crates have lists of their own (`[isolated.equiv.shared]`), and the external crates of each of them (`[isolated.equiv.shared-external]`, default deny like `external`), so `sc-worker` to `sc-frontend`, `sc-io` to `sc-libbuild`, `sc-slang` to `sc-frontend` or `sc-check` to `sc-synth` fails for every crate that reaches them.
+Edges are judged where they are reached, per crate, not as one closure of the group: `sc-equiv` to `sc-check` fails, while `sc-equiv` to `sc-equiv-search`, which uses `sc-check`, passes. The shared crates have lists of their own (`[isolated.equiv.shared]`). A crate that a group crate reaches and that has no list fails, even when it has no workspace dependency. The external crates of each shared crate are on `[isolated.equiv.shared-external]`, default deny like `external`. So `sc-worker` to `sc-frontend`, `sc-io` to `sc-libbuild`, `sc-slang` to `sc-frontend` or `sc-check` to `sc-synth` fails for every crate that reaches them.
 
 ## Three checks
 
