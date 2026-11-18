@@ -1049,7 +1049,7 @@ fn recover_area(
                 prov,
                 commits,
                 1,
-                REMAP_RECOVER_UNDO_FAILED,
+                &REMAP_RECOVER_UNDO_FAILED,
                 "a pass of the area recovery",
             )?;
             break;
@@ -1072,7 +1072,7 @@ fn undo_commit(
     prov: &mut NetlistTiming,
     commits: &mut u32,
     n: u32,
-    code: Code,
+    code: &Code,
     what: &str,
 ) -> Result<(), Diagnostic> {
     for _ in 0..n {
@@ -1094,7 +1094,7 @@ fn undo_round(
     spliced: bool,
     n: u32,
 ) -> Result<(), Diagnostic> {
-    undo_commit(ctx, prov, commits, n, REMAP_UNDO_FAILED, "a remap round")?;
+    undo_commit(ctx, prov, commits, n, &REMAP_UNDO_FAILED, "a remap round")?;
     if spliced {
         st.undo_round();
     }
