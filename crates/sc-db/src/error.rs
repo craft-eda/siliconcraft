@@ -136,6 +136,8 @@ pub const DB0217: Code = Code::error("DB0217");
 pub const DB0218: Code = Code::error("DB0218");
 /// Code `DB0219`: a scenario covers no check.
 pub const DB0219: Code = Code::error("DB0219");
+/// Code `DB0220`: a constraint file would remove the mode of a declared scenario.
+pub const DB0220: Code = Code::error("DB0220");
 
 /// Code `DB0301`: invalid extension definition.
 pub const DB0301: Code = Code::error("DB0301");
@@ -268,6 +270,20 @@ pub enum DbError {
     /// A scenario covers neither setup nor hold.
     #[error("scenario {0} covers no check: give setup, hold or both")]
     ScenarioWithoutChecks(String),
+    /// Adding a constraint file would leave a declared scenario without its mode.
+    #[error(
+        "scenario {scenario} is in the mode {mode}, which the constraint file {file} (mode {new_mode}) would remove"
+    )]
+    ScenarioLosesMode {
+        /// The scenario.
+        scenario: String,
+        /// The mode it is in.
+        mode: String,
+        /// The file that was to be added.
+        file: String,
+        /// The mode of that file.
+        new_mode: String,
+    },
     /// The design has no top module.
     #[error("the design has no top module")]
     NoTop,
@@ -478,6 +494,7 @@ impl From<DbError> for Diagnostic {
             DbError::DuplicateScenario(_) => DB0217,
             DbError::EmptyScenarioName => DB0218,
             DbError::ScenarioWithoutChecks(_) => DB0219,
+            DbError::ScenarioLosesMode { .. } => DB0220,
             DbError::CornerDiff { ref code, .. } => code.clone(),
             DbError::NoTop => DB0013,
             DbError::MibEdit { .. } => DB0021,
@@ -897,6 +914,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A scenario was declared with neither the setup nor the hold check. Give it at least one. The message names the scenario. Severity: error.",
     },
     CodeInfo {
+        code: DB0220,
+        summary: "constraint file would remove the mode of a scenario",
+        explanation: "A constraint file was added in a mode while a declared scenario is in the mode `default`, which exists only as long as the design has no constraint file. After the file, the mode of the scenario would not exist, and the checkpoint could not be read back. Add the constraint files first, then declare the scenarios, or declare the scenario in the mode of the file. The message names the scenario, its mode, the file and the mode of the file. Severity: error.",
+    },
+    CodeInfo {
         code: DB0301,
         summary: "invalid extension definition",
         explanation: "A crate registered an extension definition that breaks a rule of the section registry. The message names the rule: a name that is not lower-case segments joined by '.' (each segment is a lower-case letter followed by lower-case letters, digits and '_'; section names follow the same rule), a name that is already registered or is a core table prefix, a section that does not start with the extension name, sections that are unsorted or repeated, a section that a core table or another extension already owns, a string pool whose `.offsets` and `.bytes` sections do not come in pairs with the same prefix, or no sections at all. The registry is unchanged. This is a bug in the crate that defines the extension. Severity: error.",
@@ -1062,6 +1084,12 @@ mod tests {
             DbError::DuplicateScenario("s".into()),
             DbError::EmptyScenarioName,
             DbError::ScenarioWithoutChecks("s".into()),
+            DbError::ScenarioLosesMode {
+                scenario: "s".into(),
+                mode: "m".into(),
+                file: "f".into(),
+                new_mode: "n".into(),
+            },
             DbError::BadConstraint(ConstraintRule::TooMany),
             DbError::BadConstraint(ConstraintRule::EmptyMode { file: "f".into() }),
             DbError::BadConstraint(ConstraintRule::ThroughEdges {

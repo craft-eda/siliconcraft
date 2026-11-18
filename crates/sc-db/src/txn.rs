@@ -1818,6 +1818,19 @@ impl<'a> Txn<'a> {
                 file: file.to_owned(),
             }));
         }
+        // A scenario in a mode that the file would remove (the implicit `default` of a design
+        // without files) makes the stored design invalid. Corners are only ever added, so
+        // this is the one change that can lose something a scenario names.
+        if self.design.constraints.files.is_empty()
+            && let Some(s) = self.design.scenarios.iter().find(|s| s.mode != mode)
+        {
+            return Err(DbError::ScenarioLosesMode {
+                scenario: s.name.clone(),
+                mode: s.mode.clone(),
+                file: file.to_owned(),
+                new_mode: mode.to_owned(),
+            });
+        }
         let too_many = |_| DbError::BadConstraint(ConstraintRule::TooMany);
         let old = &self.design.constraints;
         let index = u32::try_from(old.files.len()).map_err(too_many)?;

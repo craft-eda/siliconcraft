@@ -2758,6 +2758,40 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_removes_the_mode_of_a_scenario_is_refused() {
+        use crate::scenarios::ScenarioDef;
+        let tmp = dir();
+        let (mut db, _) = corners_db(tmp.path());
+        // No constraint files yet: the scenario is in the mode `default`.
+        let mut t = db.begin();
+        t.set_scenarios(vec![ScenarioDef {
+            name: "s".into(),
+            corner: "tt".into(),
+            mode: "default".into(),
+            setup: true,
+            hold: true,
+        }])
+        .unwrap();
+        let _ = t.commit("scenarios");
+        let mut t = db.begin();
+        let e = t
+            .add_constraints("a.sdc", "func", vec![clock_cmd()])
+            .unwrap_err();
+        let d = sc_api::diag::Diagnostic::from(e);
+        assert_eq!(d.code().as_str(), "DB0220");
+        for part in ["scenario s", "default", "a.sdc", "func"] {
+            assert!(d.message.contains(part), "{part}: {}", d.message);
+        }
+        // The same mode is fine, and the design stays readable from a checkpoint.
+        t.add_constraints("b.sdc", "default", vec![clock_cmd()])
+            .unwrap();
+        let _ = t.commit("sdc");
+        let written = write(&db, hash(), "t", FactSet::new(), &tmp.path().join("a.sccp")).unwrap();
+        let (loaded, _) = read_owned(&written.file, &SectionRegistry::core()).unwrap();
+        assert!(db.snapshot().design.content_eq(&loaded.snapshot().design));
+    }
+
+    #[test]
     fn no_scenarios_writes_no_scenario_sections() {
         let tmp = dir();
         let (db, _) = corners_db(tmp.path());
