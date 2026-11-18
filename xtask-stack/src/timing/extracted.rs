@@ -593,6 +593,28 @@ pub(super) fn run(t: &Tools, names: &[String]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    /// The routed DEF has the supply grid as special nets that the netlist lacks; the flow
+    /// declares them before the DEF is read, or the DEF read skips their wiring and the grid is
+    /// no neighbour or context of the signal wires.
+    #[test]
+    fn the_flow_declares_the_supply_nets_before_it_reads_the_def() {
+        let text = std::fs::read_to_string(crate::workspace_root().join(super::FLOW)).unwrap();
+        let flow: toml::Value = toml::from_str(&text).unwrap();
+        let steps = flow["step"].as_array().unwrap();
+        let at = |cmd: &str| {
+            steps
+                .iter()
+                .position(|s| s["command"].as_str() == Some(cmd))
+                .unwrap_or_else(|| panic!("no step {cmd}"))
+        };
+        assert!(at("floorplan.supply_nets") < at("io.read_placed_def"));
+        let nets = steps[at("floorplan.supply_nets")]["params"]["nets"]
+            .as_array()
+            .unwrap();
+        let names: Vec<&str> = nets.iter().map(|n| n["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["VDD", "VSS"]);
+    }
+
     use std::collections::BTreeMap;
 
     const PORT_DEF: &str = "VERSION 5.8 ;\nDIVIDERCHAR \"/\" ;\nBUSBITCHARS \"[]\" ;\nDESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\nNETS 2 ;\n- net7 ( PIN outputs_o[0] ) ( u LO ) ;\n- same ( u A ) ;\nEND NETS\nEND DESIGN\n";

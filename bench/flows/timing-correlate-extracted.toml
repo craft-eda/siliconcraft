@@ -24,6 +24,18 @@ path = "constraints"
 command = "io.read_sdc"
 params = { files = ["in/design.sdc"] }
 
+# The routed DEF has the supply grid as the special nets `VDD` and `VSS`; the netlist has no such
+# nets, and a DEF read onto a netlist skips the wiring of a net the netlist lacks. The supply nets
+# are declared first so that the grid stays in the design: its shapes are neighbours and context
+# of the signal wires, as in the reference extraction.
+[[step]]
+path = "supply"
+command = "floorplan.supply_nets"
+params = { nets = [
+  { name = "VDD", use = "power", pins = ["VPWR", "VPB"] },
+  { name = "VSS", use = "ground", pins = ["VGND", "VNB"] },
+] }
+
 [[step]]
 path = "def"
 command = "io.read_placed_def"
