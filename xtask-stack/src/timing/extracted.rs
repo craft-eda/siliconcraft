@@ -179,6 +179,44 @@ fn wires(file: &Path) -> Result<BTreeMap<String, Wire>> {
     Ok(out)
 }
 
+/// The port aliases of a DEF: a net whose only name for the design is the port it connects to
+/// (`- net7 ( PIN outputs_o[0] ) ...`). The design reads the netlist with `assign outputs_o[0] =
+/// net7`, so one electrical net has two legitimate names, the port name in the design and the
+/// net name in the DEF; the reference SPEF has the second. Maps the DEF net name to the port.
+fn port_aliases(def: &[u8], name: &str) -> Result<BTreeMap<String, String>> {
+    use sc_io::def::model::NetConn;
+    let (def, _) =
+        sc_io::def::read(def, name).map_err(|d| anyhow::anyhow!("{name}: {}", d[0].message))?;
+    let mut out = BTreeMap::new();
+    for n in def.nets.as_deref().unwrap_or_default() {
+        let own = key(&n.name.value.name, n.name.value.bit);
+        for c in &n.conns {
+            if let NetConn::Pin(p) = c {
+                let port = key(&p.value.name, p.value.bit);
+                if port != own {
+                    out.insert(own.clone(), port);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// `theirs` with the nets that `ours` has under the port name renamed to it.
+fn match_port_names(
+    ours: &BTreeMap<String, Tot>,
+    theirs: BTreeMap<String, Tot>,
+    aliases: &BTreeMap<String, String>,
+) -> BTreeMap<String, Tot> {
+    theirs
+        .into_iter()
+        .map(|(k, v)| match aliases.get(&k) {
+            Some(port) if ours.contains_key(port) && !ours.contains_key(&k) => (port.clone(), v),
+            _ => (k, v),
+        })
+        .collect()
+}
+
 /// The signed relative errors of `ours` against `theirs` for the nets both have, with a
 /// reference above 0.
 fn rel_errors(
@@ -300,7 +338,13 @@ pub(super) fn run(t: &Tools, names: &[String]) -> Result<()> {
     }
     let ours_spef = work.join("out/ours.spef");
     let theirs_spef = plain.join("routed-openrcx.spef");
-    let (ours, theirs) = (totals(&ours_spef)?, totals(&theirs_spef)?);
+    let ours = totals(&ours_spef)?;
+    let aliases = {
+        let file = plain.join("routed.def");
+        let bytes = std::fs::read(&file)?;
+        port_aliases(&bytes, &file.display().to_string())?
+    };
+    let theirs = match_port_names(&ours, totals(&theirs_spef)?, &aliases);
     let wire = wires(&work.join("out/ours.def"))?;
 
     println!("  nets: ours {}, OpenRCX {}", ours.len(), theirs.len());
@@ -545,4 +589,49 @@ pub(super) fn run(t: &Tools, names: &[String]) -> Result<()> {
         bail!("beyond the limits of {LIMITS}: {DESIGN} (extracted)");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    const PORT_DEF: &str = "VERSION 5.8 ;\nDIVIDERCHAR \"/\" ;\nBUSBITCHARS \"[]\" ;\nDESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\nNETS 2 ;\n- net7 ( PIN outputs_o[0] ) ( u LO ) ;\n- same ( u A ) ;\nEND NETS\nEND DESIGN\n";
+
+    #[test]
+    fn a_net_on_a_port_has_the_port_as_its_alias() {
+        let a = super::port_aliases(PORT_DEF.as_bytes(), "t.def").unwrap();
+        assert_eq!(a.len(), 1, "{a:?}");
+        assert_eq!(a["net7"], "outputs_o[0]");
+    }
+
+    #[test]
+    fn the_reference_net_takes_the_port_name_the_design_uses() {
+        let tot = |c: f64| super::Tot {
+            c,
+            ..Default::default()
+        };
+        let ours = BTreeMap::from([
+            ("outputs_o[0]".to_owned(), tot(1.0)),
+            ("x".to_owned(), tot(2.0)),
+        ]);
+        let theirs = BTreeMap::from([("net7".to_owned(), tot(3.0)), ("x".to_owned(), tot(4.0))]);
+        let a = super::port_aliases(PORT_DEF.as_bytes(), "t.def").unwrap();
+        let m = super::match_port_names(&ours, theirs, &a);
+        assert_eq!(m["outputs_o[0]"].c, 3.0);
+        assert_eq!(m["x"].c, 4.0);
+        assert!(!m.contains_key("net7"));
+        // A design that names the net as the DEF does keeps it.
+        let ours2 = BTreeMap::from([("net7".to_owned(), tot(1.0))]);
+        let theirs2 = BTreeMap::from([("net7".to_owned(), tot(3.0))]);
+        assert!(super::match_port_names(&ours2, theirs2, &a).contains_key("net7"));
+        // A design with both names has two nets: neither is renamed onto the other.
+        let ours3 = BTreeMap::from([
+            ("net7".to_owned(), tot(1.0)),
+            ("outputs_o[0]".to_owned(), tot(2.0)),
+        ]);
+        let theirs3 = BTreeMap::from([("net7".to_owned(), tot(3.0))]);
+        let m3 = super::match_port_names(&ours3, theirs3, &a);
+        assert_eq!(m3["net7"].c, 3.0);
+        assert!(!m3.contains_key("outputs_o[0]"));
+    }
 }
