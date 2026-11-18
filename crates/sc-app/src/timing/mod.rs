@@ -225,7 +225,7 @@ pub(crate) fn note_first_corner(ctx: &mut Ctx, step: &str) {
             corners.len()
         );
         ctx.env
-            .emit(Diagnostic::new(crate::codes::STEP_ONE_SCENARIO, msg));
+            .emit(Diagnostic::new(crate::codes::STEP_ONE_CORNER, msg));
     }
 }
 

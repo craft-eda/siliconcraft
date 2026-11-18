@@ -469,6 +469,14 @@ fn codes_of(ctx: &mut Ctx) -> Vec<(String, String)> {
         .collect()
 }
 
+fn corner_note_messages(ctx: &mut Ctx) -> Vec<String> {
+    codes_of(ctx)
+        .into_iter()
+        .filter(|(c, _)| c == "APP1427")
+        .map(|(_, m)| m)
+        .collect()
+}
+
 fn note_messages(ctx: &mut Ctx) -> Vec<String> {
     codes_of(ctx)
         .into_iter()
@@ -623,7 +631,7 @@ fn set_io_latency_notes_the_corner_with_more_than_one() {
     let (reg, mut ctx) = io_latency_session(None);
     let _ = codes_of(&mut ctx);
     run(&reg, "timing.set_io_latency", &mut ctx, json!({})).unwrap();
-    let notes = note_messages(&mut ctx);
+    let notes = corner_note_messages(&mut ctx);
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert!(
         notes[0].contains("timing.set_io_latency") && notes[0].contains("`tt`"),
