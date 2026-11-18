@@ -30,9 +30,7 @@
 )]
 
 use sc_core::geom::{Point, Rect};
-use std::sync::Arc;
-
-use sc_drc::{Class, Engine, Owner, Rule, Scope, Shape};
+use sc_drc::{Class, Engine, Owner};
 
 use super::counters::Counters;
 use super::graph::{
@@ -1642,8 +1640,6 @@ pub(super) struct PieceRoute {
     pub searches: u64,
     /// The points other than the preferred one the pins ended at: pin, point.
     pub picked: Vec<(u32, Terminal)>,
-    /// The points a search ended at whose via broke a rule against the shapes around it.
-    pub rejected: u64,
 }
 
 /// The search memories not in use. A window takes one and gives it back when its `Search` is
@@ -1799,7 +1795,6 @@ pub(super) fn grow_tree(
     t: &[Term],
     extra: &Extra,
     s: &mut Search,
-    valid: &dyn Fn(u32, &Terminal) -> bool,
 ) -> PieceRoute {
     let kit = router.kit;
     let me = router.input.nets[net as usize].id;
@@ -1868,8 +1863,6 @@ pub(super) fn grow_tree(
         let root_pad = t[root].pad;
         let mut last = t[root].nodes[0];
         let mut first = true;
-        // Points of a pin whose via broke a rule where the search ended at them.
-        let mut banned: Vec<(usize, usize)> = Vec::new();
         let ring = ring_for(16 + router.prices.via + router.prices.short);
         loop {
             s.epoch += 1;
@@ -1912,10 +1905,7 @@ pub(super) fn grow_tree(
                 // The nodes of the terminal as (line position, price), on the layer of the first.
                 let mut cands: Vec<(i64, u64)> = Vec::new();
                 let mut nodes: Vec<u32> = Vec::new();
-                for (q, (&n, &c)) in x.nodes.iter().zip(&x.price).enumerate() {
-                    if banned.contains(&(k, q)) {
-                        continue;
-                    }
+                for (&n, &c) in x.nodes.iter().zip(&x.price) {
                     s.target[n as usize] = epoch;
                     s.price[n as usize] = c;
                     let (ax, ay, al) = point_pos(router, n);
@@ -1978,20 +1968,18 @@ pub(super) fn grow_tree(
             let h_of = |n: u32| view.plain(view.state_of_node(n, 0));
             let free_root = s.tree.is_empty();
             let starts: &[u32] = if free_root { &t[root].nodes } else { &s.tree };
-            // A banned point of the root is no start, and does not set the least heuristic.
-            let usable = |k: usize| !(free_root && banned.contains(&(root, k)));
-            let hmin = starts
-                .iter()
-                .enumerate()
-                .filter(|&(k, _)| usable(k))
-                .map(|(_, &n)| h_of(n))
-                .min()
-                .unwrap_or(0);
-            let reach = SOURCE_SLACK * 16;
+            // Every point of the root pin starts the search, as in the reference; the nodes of
+            // the tree start it near the aim only.
+            let hmin = starts.iter().map(|&n| h_of(n)).min().unwrap_or(0);
+            let reach = if free_root {
+                u64::MAX / 2
+            } else {
+                SOURCE_SLACK * 16
+            };
             let sources: Vec<(u32, u64)> = starts
                 .iter()
                 .enumerate()
-                .filter(|&(k, &n)| h_of(n) <= hmin + reach && usable(k))
+                .filter(|&(_, &n)| h_of(n) <= hmin + reach)
                 .map(|(k, &n)| {
                     let pad_here = if free_root && t[root].pin.is_some() {
                         t[root].pads[k]
@@ -2007,7 +1995,6 @@ pub(super) fn grow_tree(
                     (start, c)
                 })
                 .collect();
-            let was_first = first;
             first = false;
             out.searches += 1;
             let (pops0, pushes0) = (s.work.pops, s.work.pushes);
@@ -2042,35 +2029,6 @@ pub(super) fn grow_tree(
                 }
             }
             let reached = view.node_of_state(found.node);
-            // A point of a pin set where the path starts or ends keeps its via: the via must
-            // break no rule against the shapes around it.
-            let mut bad: Vec<(usize, usize)> = Vec::new();
-            for n in [
-                Some(reached),
-                s.tree.is_empty().then(|| s.path.last().copied()).flatten(),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                for (ti, x) in t.iter().enumerate() {
-                    let Some(pin) = x.pin else { continue };
-                    // A point banned before that the search reaches again is taken as it is: it
-                    // belongs to another terminal too.
-                    if let Some(q) = x.nodes.iter().position(|&m| m == n)
-                        && x.idx[q] > 0
-                        && !banned.contains(&(ti, q))
-                        && !valid(pin, &x.pts[q])
-                    {
-                        bad.push((ti, q));
-                    }
-                }
-            }
-            if !bad.is_empty() {
-                out.rejected += bad.len() as u64;
-                banned.extend(bad);
-                first = was_first;
-                continue;
-            }
             if s.tree.is_empty()
                 && let (Some(pin), Some(&n)) = (t[root].pin, s.path.last())
                 && let Some(q) = t[root].nodes.iter().position(|&m| m == n)
@@ -2102,14 +2060,12 @@ pub(super) fn grow_tree(
             }
             last = reached;
             // A pin whose point the path ends at is reached there, and takes that point: there
-            // is a via at the point it ends at only, never at one a path passes or one banned.
+            // is a via at the point it ends at only, never at one a path passes.
             for (k, x) in t.iter().enumerate() {
                 if done[k] {
                     continue;
                 }
-                if let Some(q) = x.nodes.iter().position(|&m| m == reached)
-                    && !banned.contains(&(k, q))
-                {
+                if let Some(q) = x.nodes.iter().position(|&m| m == reached) {
                     done[k] = true;
                     if let Some(pin) = x.pin {
                         pick(&mut out, pin, x, q);
@@ -2178,140 +2134,6 @@ pub(super) fn on_tracks(kit: &Kit<'_>, t: &Terminal) -> bool {
             .flatten()
             .filter_map(|o| kit.layers.get(o))
             .any(|o| o.tracks.binary_search(&along).is_ok())
-}
-
-/// The shapes of the via of access point `t` of net `owner`, as the check places them.
-pub(super) fn via_shapes(input: &DetailedInput, owner: u32, t: &Terminal) -> Vec<Shape> {
-    let Some(v) = t.via.and_then(|v| input.vias.get(v as usize)) else {
-        return Vec::new();
-    };
-    v.pieces
-        .iter()
-        .map(|p| Shape {
-            layer: p.layer,
-            owner: Owner::Net(owner),
-            rect: moved(p.rect, t.at),
-            class: Class::Routed,
-        })
-        .collect()
-}
-
-/// True when `shapes` hold no violation that involves a routed shape (area, enclosed area and
-/// grid rules left out, as in pin access): the rule queries of pin access, `AccessRules`.
-fn clean(tech: &Arc<sc_drc::Tech>, shapes: Vec<Shape>, owner: u32, via: Rect) -> bool {
-    let Some(first) = shapes.first() else {
-        return true;
-    };
-    let mut area = first.rect;
-    for x in &shapes {
-        area = Rect {
-            lo: Point {
-                x: area.lo.x.min(x.rect.lo.x),
-                y: area.lo.y.min(x.rect.lo.y),
-            },
-            hi: Point {
-                x: area.hi.x.max(x.rect.hi.x),
-                y: area.hi.y.max(x.rect.hi.y),
-            },
-        };
-    }
-    // A check of a few shapes: its building blocks run here and wake no worker.
-    let built = sc_kernel::serial(|| Engine::build(Arc::clone(tech), shapes, Scope::Routed));
-    let Ok((engine, _)) = built else {
-        return false;
-    };
-    // Only what involves the new via counts: a violation of its owner at the via, and not one
-    // the shapes around it have between them.
-    let near = grown(via, 1);
-    engine.check_region(grown(area, 1)).iter().all(|v| {
-        matches!(
-            v.rule,
-            Rule::MinArea | Rule::MinEnclosedArea | Rule::OffGrid
-        ) || !(v.owners.contains(&Some(Owner::Net(owner))) && touches(near, v.rect))
-    })
-}
-
-/// The box of `shapes`.
-fn box_of(shapes: &[Shape]) -> Rect {
-    let mut it = shapes.iter();
-    let mut b = it.next().map_or(
-        Rect {
-            lo: Point { x: 0, y: 0 },
-            hi: Point { x: 0, y: 0 },
-        },
-        |s| s.rect,
-    );
-    for x in it {
-        b = Rect {
-            lo: Point {
-                x: b.lo.x.min(x.rect.lo.x),
-                y: b.lo.y.min(x.rect.lo.y),
-            },
-            hi: Point {
-                x: b.hi.x.max(x.rect.hi.x),
-                y: b.hi.y.max(x.rect.hi.y),
-            },
-        };
-    }
-    b
-}
-
-/// True when the via of access point `alt` of net `me` breaks no rule against the shapes of the
-/// engine `local` (a pair check of pin access with the via placed, after `[@fastpass24, p. 1570]`).
-/// The routed shapes of the net are left out (they are ripped up with the net); the fixed shapes
-/// stay, and `others` (the access vias of its other pins) are added.
-pub(super) fn via_clean_in(
-    local: &Engine,
-    tech: &Arc<sc_drc::Tech>,
-    kit: &Kit<'_>,
-    input: &DetailedInput,
-    me: u32,
-    alt: &Terminal,
-    others: &[Shape],
-) -> bool {
-    if alt.via.and_then(|v| input.vias.get(v as usize)).is_none() {
-        return true;
-    }
-    let mine = via_shapes(input, me, alt);
-    let mut shapes = mine.clone();
-    let via_box = box_of(&mine);
-    let mut layers: Vec<u16> = mine.iter().map(|x| x.layer).collect();
-    layers.sort_unstable();
-    layers.dedup();
-    for &layer in &layers {
-        let halo = kit.tech.halo(usize::from(layer));
-        for m in mine.iter().filter(|x| x.layer == layer) {
-            let q = grown(m.rect, halo);
-            for (poly, _, piece) in local.maxrects(layer, q) {
-                let owner = local.polys[poly as usize].owner;
-                if owner == Owner::Net(me) {
-                    let skip = !piece.fixed;
-                    if skip {
-                        continue;
-                    }
-                }
-                shapes.push(Shape {
-                    layer,
-                    owner,
-                    rect: piece.rect,
-                    class: if piece.fixed {
-                        Class::Fixed
-                    } else {
-                        Class::Routed
-                    },
-                });
-            }
-        }
-    }
-    let reach = grown(via_box, kit.tech.max_halo());
-    shapes.extend(others.iter().filter(|x| touches(reach, x.rect)).copied());
-    // Nothing but the via itself: no engine is built.
-    if shapes.len() == mine.len() {
-        return true;
-    }
-    shapes.sort_unstable_by_key(|x| (x.layer, x.owner, x.rect));
-    shapes.dedup();
-    clean(tech, shapes, me, via_box)
 }
 
 /// Records that the route of pin `pin` ended at node `q` of its terminal `x`: a point other than

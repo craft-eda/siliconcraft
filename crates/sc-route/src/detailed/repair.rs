@@ -109,8 +109,7 @@ use super::saved::{self, Carried, Saved};
 use super::strategy::{self, RipUp, Row};
 use super::window::{
     Extra, FIXED_ONE, PieceRoute, Prices, Router, Search, Term, fix_min_area, forbid_planar,
-    force_point, grow_tree, grown, mark_engine, mark_route, moved, touches, via_clean_in, via_pad,
-    via_shapes as terminal_shapes,
+    force_point, grow_tree, grown, mark_engine, mark_route, moved, touches, via_pad,
 };
 use super::{DetailedInput, DetailedOptions, RoutedNet, RoutedVia, RoutedWire, Terminal};
 use crate::access::Phased;
@@ -2395,28 +2394,6 @@ fn decay(e: &mut Extra, f: f32) {
     e.across.iter_mut().flatten().for_each(scale);
 }
 
-/// Marks the pads of the access vias `access` (pin, terminal) of net `me` inside `near` as its
-/// metal, so a step or via beside its own pad that leaves a notch under the spacing is priced as
-/// it is in the first pass, where the preferred via of every pin is in the store. The price of
-/// another point of a pin leaves its own pad out (`pad_marks`).
-pub(super) fn mark_own_pads(
-    graph: &mut crate::detailed::graph::WindowGraph,
-    kit: &Kit<'_>,
-    input: &DetailedInput,
-    me: u32,
-    near: Rect,
-    access: &[(u32, Terminal)],
-) {
-    for (_, t) in access {
-        if let Some(v) = t.via
-            && let Some(r) = via_pad(input, v, kit.layers[usize::from(t.layer)].lib, t.at)
-            && touches(near, r)
-        {
-            graph.mark_metal(kit, usize::from(t.layer), r, me);
-        }
-    }
-}
-
 /// Marks the metal of the members other than `i` inside `near`: a routed member as its wires,
 /// vias and the pads of its access vias, a member that is not routed yet (an empty start) only by
 /// the access via of each of its pins where the pin is now (both pads and the cut), which stays
@@ -2680,7 +2657,6 @@ pub(super) fn run_queue(
         .map(|p| input.nets[p.net as usize].id)
         .collect();
     let (tech, scope, mut shapes) = context;
-    let rules = Arc::clone(&tech);
     let mut mine: Vec<Vec<u32>> = Vec::with_capacity(members.len());
     // The access vias of a live member that starts empty stay in the engine, where the check of
     // a point a search ends at sees them, until the member is routed.
@@ -2917,10 +2893,6 @@ pub(super) fn run_queue(
         // reads the marks out to the window.
         router.graph.marks.clone_from(base);
         mark_others(router, &ids, &current, &access, &placed, i, near);
-        // The pads of its own access vias are its metal for the search, but for a pin that is
-        // offered other points: its pad leaves with the pin, so a point beside it is not priced
-        // against it.
-        mark_own_pads(&mut router.graph, kit, input, me, near, &access[i]);
         // The access vias of the pins it has a set for are part of its metal.
         let access_vias = |now: &[(u32, Terminal)]| -> Vec<RoutedVia> {
             now.iter()
@@ -2933,21 +2905,6 @@ pub(super) fn run_queue(
         let (wires, mut vias) = if p.terms.len() < 2 {
             (Vec::new(), access_vias(&now))
         } else {
-            // A point a search ends at must keep its via clean against the shapes of the window
-            // engine now, the routed metal of the net itself left out (it is ripped with it) and
-            // the access vias of its other pins in.
-            let pin_shapes: Vec<(u32, Vec<Shape>)> = access[i]
-                .iter()
-                .map(|x| (x.0, terminal_shapes(input, me, &x.1)))
-                .collect();
-            let valid = |pin: u32, alt: &Terminal| {
-                let others: Vec<Shape> = pin_shapes
-                    .iter()
-                    .filter(|x| x.0 != pin)
-                    .flat_map(|x| x.1.iter().copied())
-                    .collect();
-                via_clean_in(&local, &rules, kit, input, me, alt, &others)
-            };
             // The point of a pin now is the one of index 0: an earlier try of this net in the
             // window may have moved it.
             let moved_terms;
@@ -2959,9 +2916,7 @@ pub(super) fn run_queue(
                 moved_terms = t;
                 &moved_terms
             };
-            let r = grow_tree(
-                router, w.lo, p.net, p.cells, bx, terms, &extra, search, &valid,
-            );
+            let r = grow_tree(router, w.lo, p.net, p.cells, bx, terms, &extra, search);
             searches += r.searches;
             if r.failed {
                 failed += 1;
@@ -5867,32 +5822,6 @@ mod tests {
             let none = off_guide_boxes(kit, &i, &store, &[], &v(0, rect(600, 550, 700, 650)));
             assert_eq!(none, Vec::<Rect>::new());
         });
-    }
-
-    #[test]
-    fn the_pad_of_an_access_via_is_the_nets_metal_in_the_marks_of_the_repair() {
-        use super::super::graph::{LayerUse, WindowGraph};
-        let marked = || {
-            with_kit(|kit| {
-                let i = input();
-                let t = Terminal {
-                    at: at(900, 500),
-                    layer: 0,
-                    via: Some(0),
-                };
-                let uses: Vec<LayerUse> = (0..2)
-                    .map(|_| LayerUse {
-                        forced: Vec::new(),
-                        coords: Vec::new(),
-                    })
-                    .collect();
-                let mut g = WindowGraph::build(kit, rect(0, 0, 2000, 2000), (0, 0), (1, 1), &uses);
-                let near = rect(0, 0, 2000, 2000);
-                super::mark_own_pads(&mut g, kit, &i, 9, near, &[(0, t)]);
-                g.marks.wire_short.iter().filter(|&&m| m == 9).count()
-            })
-        };
-        assert!(marked() > 0, "the pad of the pin is not marked");
     }
 
     #[test]

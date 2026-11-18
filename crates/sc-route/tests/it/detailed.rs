@@ -1481,6 +1481,59 @@ fn two_pins_never_take_points_whose_access_vias_clash() {
 }
 
 #[test]
+fn two_neighbouring_pins_that_clash_on_the_layer_below_take_points_that_do_not() {
+    // Spacing 150 on `li`: pads 100 apart clash. Each pin's other point clashes with the
+    // preferred point of the other pin, and only the two other points are clean together. A
+    // search that bans a point against the via the other pin is at has none left.
+    let li_spacing = |r: &mut [LayerRules]| {
+        r[0].spacing.push(sc_db::library::Spacing {
+            min: 150,
+            rule: sc_db::library::SpacingRule::Plain,
+        });
+    };
+    let nets = vec![
+        pin_net(
+            1,
+            vec![
+                (pad_at(300, 700), vec![pad_at(500, 900)]),
+                (pad_at(1500, 700), Vec::new()),
+            ],
+        ),
+        pin_net(
+            2,
+            vec![
+                (pad_at(300, 900), vec![pad_at(300, 500)]),
+                (pad_at(1500, 1500), Vec::new()),
+            ],
+        ),
+    ];
+    let i = input7(1, nets);
+    let t = tech7(li_spacing);
+    let e = access_store(&t, &i);
+    let o = DetailedOptions {
+        iterations: 8,
+        ..options()
+    };
+    let r = pass(&i, &e, &o);
+    assert_eq!(r.opens, Vec::<u32>::new());
+    let bad: Vec<_> = rules_of(&t, &i, &r)
+        .into_iter()
+        .filter(|b| b.1 == 0)
+        .collect();
+    assert_eq!(bad, [], "li spacing: {:?}", r.routes);
+    assert!(
+        access_vias(&r.routes[0]).contains(&at(500, 900)),
+        "{:?}",
+        r.routes
+    );
+    assert!(
+        access_vias(&r.routes[1]).contains(&at(300, 500)),
+        "{:?}",
+        r.routes
+    );
+}
+
+#[test]
 fn the_second_of_two_neighbouring_pins_takes_a_point_that_does_not_clash_with_the_first() {
     // Spacing 150 on `li`: pads 100 apart clash. Pin 1 keeps its point; the preferred point of
     // pin 2 and its point beside the other point of pin 1 clash with it, its far point does not.
@@ -1524,14 +1577,15 @@ fn the_second_of_two_neighbouring_pins_takes_a_point_that_does_not_clash_with_th
 }
 
 #[test]
-fn a_point_whose_via_breaks_a_rule_with_a_fixed_shape_is_not_taken() {
-    // A fixed shape of another owner on `m1` beside the point on row 700 leaves it no room: the
-    // search ends at it, its via is checked, and the pin keeps its preferred point.
+fn a_point_whose_via_meets_the_metal_of_another_net_is_priced_and_never_banned() {
+    // Routed metal of another net on `m1` covers the pads of both points of the pin. A search
+    // that bans a point against the shapes around it has no point left; the search that prices
+    // the conflict takes the cheaper one, the preferred point, and the pin is not left open.
     let nets = vec![pin_net(
         7,
         vec![
             (pad_at(300, 500), vec![pad_at(300, 700)]),
-            (pad_at(1500, 700), Vec::new()),
+            (pad_at(1500, 500), Vec::new()),
         ],
     )];
     let i = input7(1, nets);
@@ -1541,37 +1595,20 @@ fn a_point_whose_via_breaks_a_rule_with_a_fixed_shape_is_not_taken() {
             rule: sc_db::library::SpacingRule::Plain,
         });
     });
-    let block = Shape {
+    let metal = Shape {
         layer: 2,
-        owner: Owner::Blockage(0),
-        rect: rect(300, 780, 500, 880),
-        class: Class::Fixed,
+        owner: Owner::Net(9),
+        rect: rect(250, 450, 350, 750),
+        class: Class::Routed,
     };
-    let mut shapes = vec![block];
-    for tm in &i.nets[0].terminals {
-        for p in &i.vias[0].pieces {
-            shapes.push(Shape {
-                layer: p.layer,
-                owner: Owner::Net(7),
-                rect: rect(
-                    p.rect.lo.x + tm.at.x,
-                    p.rect.lo.y + tm.at.y,
-                    p.rect.hi.x + tm.at.x,
-                    p.rect.hi.y + tm.at.y,
-                ),
-                class: Class::Routed,
-            });
-        }
-    }
-    let e = store_of(t.clone(), shapes);
-    // The marks of the search are free here, so only the check of the via keeps the point out.
-    let free = DetailedOptions {
-        gap_cost: 0,
-        ..options()
-    };
-    let r = pass(&i, &e, &free);
-    assert_eq!(r.opens, Vec::<u32>::new());
-    assert_eq!(access_vias(&r.routes[0]), [at(300, 500), at(1500, 700)]);
+    let e = access_store_with(&t, &i, vec![metal]);
+    let r = pass(&i, &e, &options());
+    assert_eq!(r.opens, Vec::<u32>::new(), "{:?}", r.routes);
+    assert!(
+        access_vias(&r.routes[0]).contains(&at(300, 500)),
+        "{:?}",
+        r.routes
+    );
 }
 
 /// 100 nets of two pins with two other points each, on `li` below a die of 8 by 8 GCells. The
@@ -1623,60 +1660,6 @@ fn the_points_chosen_are_the_same_at_any_thread_count() {
     let one = at(1);
     assert_eq!(one, at(2));
     assert_eq!(one, at(8));
-}
-
-#[test]
-fn a_root_pin_whose_near_point_is_banned_starts_at_its_far_point() {
-    // The pin the tree starts from has a point beside the other pin that breaks a rule against a
-    // fixed shape and its preferred point is ten pitches further: the banned point neither
-    // starts the search nor sets the distance the other starts are measured from.
-    let nets = vec![pin_net(
-        7,
-        vec![
-            (pad_at(300, 2500), vec![pad_at(300, 500)]),
-            (pad_at(1500, 500), vec![pad_at(1500, 700)]),
-        ],
-    )];
-    let i = input7(2, nets);
-    let t = tech7(|r| {
-        r[2].spacing.push(sc_db::library::Spacing {
-            min: 100,
-            rule: sc_db::library::SpacingRule::Plain,
-        });
-    });
-    let mut shapes = vec![Shape {
-        layer: 2,
-        owner: Owner::Blockage(0),
-        rect: rect(300, 580, 500, 680),
-        class: Class::Fixed,
-    }];
-    for tm in &i.nets[0].terminals {
-        for p in &i.vias[0].pieces {
-            shapes.push(Shape {
-                layer: p.layer,
-                owner: Owner::Net(7),
-                rect: rect(
-                    p.rect.lo.x + tm.at.x,
-                    p.rect.lo.y + tm.at.y,
-                    p.rect.hi.x + tm.at.x,
-                    p.rect.hi.y + tm.at.y,
-                ),
-                class: Class::Routed,
-            });
-        }
-    }
-    let e = store_of(t.clone(), shapes);
-    let free = DetailedOptions {
-        gap_cost: 0,
-        ..options()
-    };
-    let r = pass(&i, &e, &free);
-    assert_eq!(r.opens, Vec::<u32>::new(), "{:?}", r.routes);
-    assert!(
-        access_vias(&r.routes[0]).contains(&at(300, 2500)),
-        "{:?}",
-        r.routes
-    );
 }
 
 #[test]
@@ -1962,45 +1945,6 @@ fn a_net_whose_only_metal_in_the_window_is_an_access_via_keeps_it() {
     assert_eq!(access_vias(&r.routes[0]), [at(300, 500)]);
     assert_eq!(moved_pins(&r), 0);
     assert!(r.repair.iterations.last().unwrap().violations > 0);
-}
-
-#[test]
-fn a_point_whose_via_breaks_a_rule_is_not_taken_by_the_repair() {
-    // The preferred point of the pin is blocked (a short) and its other point has a fixed shape
-    // 30 DBU from where the pad would be, under the spacing of `m1`: the check of the via in the
-    // repair bans the point, so the pin stays where it is.
-    let nets = vec![pin_net(
-        7,
-        vec![
-            (pad_at(300, 500), vec![pad_at(300, 900)]),
-            (pad_at(1500, 500), Vec::new()),
-        ],
-    )];
-    let i = input7(1, nets);
-    let t = tech7(|r| {
-        r[2].spacing.push(sc_db::library::Spacing {
-            min: 100,
-            rule: sc_db::library::SpacingRule::Plain,
-        });
-    });
-    let near = Shape {
-        layer: 2,
-        owner: Owner::Blockage(1),
-        rect: rect(300, 980, 500, 1080),
-        class: Class::Fixed,
-    };
-    // Two shorts at the preferred point, so that a move to the other point (one spacing
-    // violation) would leave fewer violations: only the check of the via keeps the pin.
-    let under = Shape {
-        layer: 0,
-        owner: Owner::Blockage(2),
-        rect: rect(250, 440, 350, 560),
-        class: Class::Fixed,
-    };
-    let e = access_store_with(&t, &i, vec![pad_block(300, 500), under, near]);
-    let r = pass(&i, &e, &repairing(true, 8));
-    assert_eq!(moved_pins(&r), 0, "{:?}", r.repair);
-    assert_eq!(access_vias(&r.routes[0]), [at(300, 500), at(1500, 500)]);
 }
 
 #[test]
