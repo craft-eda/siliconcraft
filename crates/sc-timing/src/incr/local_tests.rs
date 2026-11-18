@@ -339,7 +339,7 @@ fn tag_counts_follow_the_slots_through_a_sequence_of_edits() {
         t.sync_db(&db, &Job::new(None)).unwrap();
         t.update(&Job::new(None)).unwrap();
         assert!(t.tag_counts_match_scan(), "step {step}");
-        assert!(t.tag_levels.entries() > 0);
+        assert!(t.sv[0].tag_levels.entries() > 0);
     }
 }
 

@@ -1886,7 +1886,7 @@ fn net_parasitics_are_the_trees_the_timer_times() {
             let mut caps = vec![0.0];
             for &s in &n.pins[1..] {
                 let i = &t.info[s.0 as usize];
-                caps.push(t.lib.pin_cap_ff(i.cell.unwrap(), i.pin, rf));
+                caps.push(t.sv[0].lib.pin_cap_ff(i.cell.unwrap(), i.pin, rf));
             }
             let rc = RcTree::build(&n.tree, &p.unit, p.dbu_per_um, &caps);
             let d = elmore(&rc);

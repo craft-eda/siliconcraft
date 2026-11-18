@@ -969,7 +969,7 @@ fn the_tables_of_a_build_are_the_same_at_any_thread_count() {
     for threads in [8, 16] {
         let t = sc_kernel::run_at(threads, build).unwrap();
         assert_eq!(t.info, one.info);
-        assert_eq!(t.loads, one.loads);
+        assert_eq!(t.sv[0].loads, one.sv[0].loads);
         assert_eq!(t.drives, one.drives);
         assert_eq!(t.ep_of, one.ep_of);
         assert_eq!(t.clk_reach, one.clk_reach);
@@ -990,7 +990,7 @@ fn the_tables_of_a_build_are_the_same_at_any_thread_count() {
                             g.models[m as usize],
                             crate::delay::ArcModel::Lib(k)
                                 if matches!(
-                                    one.lib.arcs[k as usize].kind,
+                                    one.sv[0].lib.arcs[k as usize].kind,
                                     sc_db::library::ArcKind::RisingEdge
                                         | sc_db::library::ArcKind::FallingEdge
                                 )

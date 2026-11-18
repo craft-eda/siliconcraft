@@ -117,7 +117,7 @@ impl Timer {
         let eps = self.endpoints.len();
         for (what, len) in [
             ("constrained", self.constrained.len()),
-            ("init", self.init.len()),
+            ("init", self.sv[0].init.len()),
         ] {
             if len != eps && len != 0 {
                 return Err(invariant(format!(
@@ -142,19 +142,19 @@ impl Timer {
         // Arrays indexed by vertex.
         self.info = permute(&self.info, old_of, 1, SPARE_INFO);
         self.drives = permute(&self.drives, old_of, 1, NONE);
-        self.v_clamped = permute(&self.v_clamped, old_of, 1, 0);
-        self.v_clamped_ideal = permute(&self.v_clamped_ideal, old_of, 1, 0);
-        self.v_overload = permute(&self.v_overload, old_of, 1, 0);
-        self.v_dropped = permute(&self.v_dropped, old_of, 1, false);
-        self.vals.tag_lo = permute(&self.vals.tag_lo, old_of, 1, 0);
-        self.vals.tag_hi = permute(&self.vals.tag_hi, old_of, 1, 0);
-        self.vals.slew = permute(&self.vals.slew, old_of, 4, f64::NAN);
+        self.sv[0].v_clamped = permute(&self.sv[0].v_clamped, old_of, 1, 0);
+        self.sv[0].v_clamped_ideal = permute(&self.sv[0].v_clamped_ideal, old_of, 1, 0);
+        self.sv[0].v_overload = permute(&self.sv[0].v_overload, old_of, 1, 0);
+        self.sv[0].v_dropped = permute(&self.sv[0].v_dropped, old_of, 1, false);
+        self.sv[0].vals.tag_lo = permute(&self.sv[0].vals.tag_lo, old_of, 1, 0);
+        self.sv[0].vals.tag_hi = permute(&self.sv[0].vals.tag_hi, old_of, 1, 0);
+        self.sv[0].vals.slew = permute(&self.sv[0].vals.slew, old_of, 4, f64::NAN);
         self.clk_reach = permute_bits(&self.clk_reach, old_of);
         self.tied = permute_bits(&self.tied, old_of);
-        self.v_fallbacks = rekey(std::mem::take(&mut self.v_fallbacks), new_of);
+        self.sv[0].v_fallbacks = rekey(std::mem::take(&mut self.sv[0].v_fallbacks), new_of);
 
         // The endpoints, sorted by their new vertex, and the tables indexed by endpoint.
-        self.figures.invalidate();
+        self.sv[0].figures.invalidate();
         for e in &mut self.endpoints {
             e.vertex = vid(new_of, e.vertex);
         }
@@ -171,12 +171,12 @@ impl Timer {
         if !self.constrained.is_empty() {
             self.constrained = order.iter().map(|&i| self.constrained[i]).collect();
         }
-        if !self.init.is_empty() {
-            let mut old_init: Vec<Option<_>> = std::mem::take(&mut self.init)
+        if !self.sv[0].init.is_empty() {
+            let mut old_init: Vec<Option<_>> = std::mem::take(&mut self.sv[0].init)
                 .into_iter()
                 .map(Some)
                 .collect();
-            self.init = order
+            self.sv[0].init = order
                 .iter()
                 .map(|&i| old_init[i].take().unwrap_or_default())
                 .collect();
@@ -185,11 +185,11 @@ impl Timer {
             .into_iter()
             .map(|e| if e == NONE { NONE } else { ep(e) })
             .collect();
-        for e in &mut self.untimed {
+        for e in &mut self.sv[0].untimed {
             *e = ep(*e);
         }
-        self.untimed.sort_unstable();
-        self.pending.ends = self.pending.ends.iter().map(|&e| ep(e)).collect();
+        self.sv[0].untimed.sort_unstable();
+        self.sv[0].pending.ends = self.sv[0].pending.ends.iter().map(|&e| ep(e)).collect();
 
         // Latches and the state of their time borrowing.
         for l in &mut self.latches {
@@ -199,8 +199,9 @@ impl Timer {
                 *o = vid(new_of, *o);
             }
         }
-        self.seeds = rekey(std::mem::take(&mut self.seeds), new_of);
-        for list in [&mut self.unsettled, &mut self.clipped] {
+        self.sv[0].seeds = rekey(std::mem::take(&mut self.sv[0].seeds), new_of);
+        let st = &mut self.sv[0];
+        for list in [&mut st.unsettled, &mut st.clipped] {
             for v in list.iter_mut() {
                 *v = to(new_of, *v);
             }
@@ -211,8 +212,8 @@ impl Timer {
         let remap = |set: &BTreeSet<(u32, u32)>| -> BTreeSet<(u32, u32)> {
             set.iter().map(|&(l, v)| (l, to(new_of, v))).collect()
         };
-        self.pending.fwd = remap(&self.pending.fwd);
-        self.pending.bwd = remap(&self.pending.bwd);
+        self.sv[0].pending.fwd = remap(&self.sv[0].pending.fwd);
+        self.sv[0].pending.bwd = remap(&self.sv[0].pending.bwd);
 
         // The clock network, and the propagated clock values that follow the order of its
         // entries.
@@ -231,7 +232,7 @@ impl Timer {
         };
         let reach = order(&mut self.clk.reach);
         let starts = order(&mut self.clk.starts);
-        let ct = &mut self.ct;
+        let ct = &mut self.sv[0].ct;
         let take = |v: &mut Vec<_>, idx: &[usize]| {
             if !v.is_empty() {
                 *v = idx.iter().map(|&i| v[i]).collect();

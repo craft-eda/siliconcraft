@@ -1,17 +1,17 @@
 //! Scenarios in one timer: one graph, one packed library per corner, the constraints of one
 //! mode, and the values of each scenario.
 //!
-//! The timer keeps the values of scenario 0 in its own fields, as it always has. The values of
-//! the scenarios 1 and up are parked in lanes. A reader of scenario `i` exchanges the
-//! fields with the lane of `i` for the time of the read (`Timer::with_scenario`): the
-//! exchange moves pointers only, and the passes and the checks are the ones of one scenario,
-//! so a scenario gives what a timer of its corner alone gives, bit for bit.
+//! The timer holds one `ScenarioState` per scenario in `Timer::sv`, scenario 0 at index 0.
+//! The code of one scenario reads index 0. A reader of scenario `i` exchanges the states `0`
+//! and `i` for the time of the read (`Timer::with_scenario`): the exchange moves pointers
+//! only, and the passes and the checks are the ones of one scenario, so a scenario gives what
+//! a timer of its corner alone gives, bit for bit.
 //!
 //! Memory: the graph, the levels, the constraint structure and the packed library of a
-//! corner are held once. A lane holds the values of one scenario: arrays by vertex and slot,
+//! corner are held once. A state holds the values of one scenario: arrays by vertex and slot,
 //! the arc delays, the net loads, the tags and the small tables of the update. Peak memory of
 //! an update is that of one scenario's scratch (the passes run one scenario at a time), so it
-//! is bounded by threads times the largest level, as for one scenario, plus the lanes.
+//! is bounded by threads times the largest level, as for one scenario, plus the states.
 //!
 //! Parallelism: each pass is parallel over the vertices of a level, as before; the
 //! scenarios of a read or an update run one after the other, in scenario order, so the result
@@ -131,9 +131,11 @@ impl Views {
     }
 }
 
-/// The values of one parked scenario: every field of the timer that a scenario owns. The
-/// fields have the names and meanings of the fields of [`Timer`].
-pub(crate) struct Lane {
+/// The state of one scenario: everything the timer holds per scenario. The fields are
+/// independent, so a pass can borrow them one by one (`let ScenarioState { vals, tags, .. } =
+/// &mut sv[s]`), and the states of two scenarios are disjoint elements of `Timer::sv`
+/// (`iter_mut`, `split_at_mut`), so level tasks can run over `sv` in parallel.
+pub(crate) struct ScenarioState {
     pub(crate) lib: Arc<PackedLib>,
     pub(crate) loads: Vec<NetLoad>,
     pub(crate) ct: crate::prop::clock::ClockTimes,
@@ -162,14 +164,10 @@ pub(crate) struct Lane {
     pub(crate) rebuild: bool,
 }
 
-/// The parked lanes: scenario `i + 1` is `0[i]`. A lane is taken out while it is in use.
-#[derive(Default)]
-pub(crate) struct Lanes(pub(crate) Vec<Option<Lane>>);
-
-impl Lane {
-    /// A lane with nothing computed.
-    pub(crate) fn new(lib: Arc<PackedLib>, loads: Vec<NetLoad>, graph: &Graph) -> Lane {
-        Lane {
+impl ScenarioState {
+    /// A state with nothing computed.
+    pub(crate) fn new(lib: Arc<PackedLib>, loads: Vec<NetLoad>, graph: &Graph) -> ScenarioState {
+        ScenarioState {
             lib,
             loads,
             ct: crate::prop::clock::ClockTimes::default(),
@@ -196,36 +194,6 @@ impl Lane {
             stale: true,
             rebuild: false,
         }
-    }
-
-    /// Exchanges the fields of this lane with those of `t`.
-    pub(crate) fn swap(&mut self, t: &mut Timer) {
-        use std::mem::swap;
-        swap(&mut self.lib, &mut t.lib);
-        swap(&mut self.loads, &mut t.loads);
-        swap(&mut self.ct, &mut t.ct);
-        swap(&mut self.clock_times, &mut t.clock_times);
-        swap(&mut self.vals, &mut t.vals);
-        swap(&mut self.tags, &mut t.tags);
-        swap(&mut self.arc_delay, &mut t.arc_delay);
-        swap(&mut self.init, &mut t.init);
-        swap(&mut self.v_clamped, &mut t.v_clamped);
-        swap(&mut self.v_clamped_ideal, &mut t.v_clamped_ideal);
-        swap(&mut self.v_overload, &mut t.v_overload);
-        swap(&mut self.v_dropped, &mut t.v_dropped);
-        swap(&mut self.v_fallbacks, &mut t.v_fallbacks);
-        swap(&mut self.tag_levels, &mut t.tag_levels);
-        swap(&mut self.pending, &mut t.pending);
-        swap(&mut self.figures, &mut t.figures);
-        swap(&mut self.seeds, &mut t.seeds);
-        swap(&mut self.latch_rounds, &mut t.latch_rounds);
-        swap(&mut self.unsettled, &mut t.unsettled);
-        swap(&mut self.clipped, &mut t.clipped);
-        swap(&mut self.untimed, &mut t.untimed);
-        swap(&mut self.notes, &mut t.notes);
-        swap(&mut self.path_notes, &mut t.path_notes);
-        swap(&mut self.stale, &mut t.stale);
-        swap(&mut self.rebuild, &mut t.lane_rebuild);
     }
 }
 
@@ -306,46 +274,44 @@ impl Timer {
                 "a scenario was read while another one was in place",
             ));
         }
-        let i = usize::from(sc) - 1;
-        let mut lane = self
-            .lanes
-            .0
-            .get_mut(i)
-            .and_then(Option::take)
-            .ok_or_else(|| invariant(format!("scenario {sc} has no values")))?;
-        lane.swap(self);
+        let i = usize::from(sc);
+        if i >= self.sv.len() {
+            return Err(invariant(format!("scenario {sc} has no values")));
+        }
+        self.sv.swap(0, i);
         self.lane_in = true;
         self.refresh_lane();
         let r = f(self);
         self.lane_in = false;
-        lane.swap(self);
-        self.lanes.0[i] = Some(lane);
+        self.sv.swap(0, i);
         r
     }
 
     /// Makes the loads and the arrays of the scenario in place again when a sync, a renumbering
     /// or an edit of the graph left them of an older graph.
     fn refresh_lane(&mut self) {
-        if !self.lane_rebuild {
+        if !self.sv[0].rebuild {
             return;
         }
         let nn = self.graph.nets.driver.len();
-        let (graph, lib, res, info) = (&self.graph, &self.lib, &self.res, &self.info);
-        self.loads = sc_kernel::map_range(nn, |n| crate::timer::net_load(graph, lib, res, info, n));
-        self.vals = Values::new(&self.graph);
-        self.v_clamped.clear();
-        self.v_clamped_ideal.clear();
-        self.v_overload.clear();
-        self.v_dropped.clear();
-        self.v_fallbacks.clear();
-        self.stale = true;
-        self.lane_rebuild = false;
+        let (graph, lib, res, info) = (&self.graph, &self.sv[0].lib, &self.res, &self.info);
+        self.sv[0].loads =
+            sc_kernel::map_range(nn, |n| crate::timer::net_load(graph, lib, res, info, n));
+        let st = &mut self.sv[0];
+        st.vals = Values::new(&self.graph);
+        st.v_clamped.clear();
+        st.v_clamped_ideal.clear();
+        st.v_overload.clear();
+        st.v_dropped.clear();
+        st.v_fallbacks.clear();
+        st.stale = true;
+        st.rebuild = false;
     }
 
     /// Marks the values of every scenario but 0 as of an older graph: the next read makes
     /// them again.
     pub(crate) fn invalidate_lanes(&mut self) {
-        for l in self.lanes.0.iter_mut().flatten() {
+        for l in self.sv.iter_mut().skip(1) {
             l.rebuild = true;
             l.stale = true;
         }

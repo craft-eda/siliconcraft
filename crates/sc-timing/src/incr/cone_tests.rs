@@ -127,7 +127,7 @@ fn resize(db: &mut Db, i: &str, to: &str) {
 /// Every value, table and cache the evaluation could touch, as text that is equal when the
 /// bits are (floats print exactly).
 fn fingerprint(t: &Timer) -> String {
-    let v = &t.vals;
+    let v = &t.sv[0].vals;
     let bits = |a: &[f64]| a.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
     format!(
         "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
@@ -137,26 +137,27 @@ fn fingerprint(t: &Timer) -> String {
         v.tag_slots,
         v.tag_lo,
         v.tag_hi,
-        t.arc_delay
+        t.sv[0]
+            .arc_delay
             .iter()
             .map(|d| d.map(|x| x.map(|y| y.map(f64::to_bits))))
             .collect::<Vec<_>>(),
-        t.loads,
+        t.sv[0].loads,
         t.graph.models,
         t.info,
         t.wire,
-        t.init,
-        t.pending,
+        t.sv[0].init,
+        t.sv[0].pending,
         t.incr_stats(),
         t.src
             .as_netlist()
             .map(|n| format!("{:?}", n.design().insts.master.iter().collect::<Vec<_>>())),
         (
-            t.stale,
-            t.v_clamped.clone(),
-            t.v_clamped_ideal.clone(),
-            t.v_dropped.clone(),
-            t.notes.len()
+            t.sv[0].stale,
+            t.sv[0].v_clamped.clone(),
+            t.sv[0].v_clamped_ideal.clone(),
+            t.sv[0].v_dropped.clone(),
+            t.sv[0].notes.len()
         ),
     )
 }

@@ -162,13 +162,13 @@ impl Timer {
     /// Brings the figures up to date: reads the marked endpoints again, or builds them from a
     /// full read when there is no state. The values must be up to date ([`Timer::ensure`]).
     pub(crate) fn flush_figures(&mut self) -> Result<(), Diagnostic> {
-        if self.figures.current() {
+        if self.sv[0].figures.current() {
             return Ok(());
         }
-        let mut figs = std::mem::take(&mut self.figures);
+        let mut figs = std::mem::take(&mut self.sv[0].figures);
         let r = self.flush_into(&mut figs);
         // After an error the state is dropped, so the next reader builds it again.
-        self.figures = if r.is_ok() { figs } else { Figures::default() };
+        self.sv[0].figures = if r.is_ok() { figs } else { Figures::default() };
         r
     }
 
@@ -209,39 +209,39 @@ impl Timer {
 
     /// Marks endpoint `e` (an index of [`Timer::endpoints`]) for the figures.
     pub(crate) fn mark_end(&mut self, e: u32) {
-        self.figures.mark(e);
+        self.sv[0].figures.mark(e);
     }
 
     /// The side of `el`; the figures are current.
     pub(crate) fn figure_side(&self, el: El) -> (Option<f64>, f64) {
-        debug_assert!(self.figures.current(), "the figures are not current");
-        let s = &self.figures.sides[el.idx()];
+        debug_assert!(self.sv[0].figures.current(), "the figures are not current");
+        let s = &self.sv[0].figures.sides[el.idx()];
         (s.wns(), TNS_SCALE.to_f64(s.tns))
     }
 
     /// The violating endpoints of `el`; the figures are current.
     pub(crate) fn figure_violating(&self, el: El) -> Vec<(usize, f64)> {
-        debug_assert!(self.figures.current(), "the figures are not current");
-        self.figures.sides[el.idx()].violating()
+        debug_assert!(self.sv[0].figures.current(), "the figures are not current");
+        self.sv[0].figures.sides[el.idx()].violating()
     }
 
     /// The number of timed endpoints of `el`; the figures are current.
     pub(crate) fn figure_timed(&self, el: El) -> usize {
-        debug_assert!(self.figures.current(), "the figures are not current");
-        self.figures.sides[el.idx()].set.len()
+        debug_assert!(self.sv[0].figures.current(), "the figures are not current");
+        self.sv[0].figures.sides[el.idx()].set.len()
     }
 
     /// The endpoints of `el` with a slack below `limit`; the figures are current.
     pub(crate) fn figure_below(&self, el: El, limit: f64) -> Vec<(usize, f64)> {
-        debug_assert!(self.figures.current(), "the figures are not current");
-        self.figures.sides[el.idx()].below(limit)
+        debug_assert!(self.sv[0].figures.current(), "the figures are not current");
+        self.sv[0].figures.sides[el.idx()].below(limit)
     }
 
     /// The worst slack and the total negative slack of `el` in fixed point at `TNS_SCALE`;
     /// the figures are current.
     pub(crate) fn figure_fixed(&self, el: El) -> Result<(Option<i64>, i64), Diagnostic> {
-        debug_assert!(self.figures.current(), "the figures are not current");
-        let s = &self.figures.sides[el.idx()];
+        debug_assert!(self.sv[0].figures.current(), "the figures are not current");
+        let s = &self.sv[0].figures.sides[el.idx()];
         let w = s.wns().map(fixed).transpose()?;
         Ok((w, s.tns))
     }
@@ -263,7 +263,7 @@ impl Timer {
         self.with_scenario(s, |t| {
             t.ensure()?;
             t.flush_figures()?;
-            let s = &t.figures.sides[el.idx()];
+            let s = &t.sv[0].figures.sides[el.idx()];
             Ok((s.wns(), TNS_SCALE.to_f64(s.tns)))
         })
     }
@@ -312,7 +312,7 @@ impl Timer {
         self.with_scenario(s, |t| {
             t.ensure()?;
             t.flush_figures()?;
-            Ok(t.figures.sides[el.idx()].violating())
+            Ok(t.sv[0].figures.sides[el.idx()].violating())
         })
     }
 

@@ -791,11 +791,12 @@ fn the_check_leaves_the_timing_of_the_design_unchanged() {
     t.update(&Job::new(None)).unwrap();
     f.update(&Job::new(None)).unwrap();
     let bits = |x: &[f64]| x.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
-    assert_eq!(bits(&t.vals.arrival), bits(&f.vals.arrival));
-    assert_eq!(bits(&t.vals.required), bits(&f.vals.required));
-    assert_eq!(bits(&t.vals.slew), bits(&f.vals.slew));
+    assert_eq!(bits(&t.sv[0].vals.arrival), bits(&f.sv[0].vals.arrival));
+    assert_eq!(bits(&t.sv[0].vals.required), bits(&f.sv[0].vals.required));
+    assert_eq!(bits(&t.sv[0].vals.slew), bits(&f.sv[0].vals.slew));
     let delays = |x: &Timer| {
-        x.arc_delay
+        x.sv[0]
+            .arc_delay
             .iter()
             .flat_map(|d| d.into_iter().flatten().flatten())
             .map(f64::to_bits)
@@ -1122,10 +1123,10 @@ fn sweeps_that_stop_at_their_limit_are_reported() {
     let mut t = timer_raw(&snap, "set_input_transition 20 [get_ports tck]\n");
     t.forward_ready(&Job::new(None)).unwrap();
     let q = t.vertex("u_ff/Q").unwrap().0 as usize;
-    let one = crate::prop::untimed::untimed_slews_within(&t.env(), &t.vals, 1, 1);
+    let one = crate::prop::untimed::untimed_slews_within(&t.env(), &t.sv[0].vals, 1, 1);
     assert_eq!(one.unsettled, 1);
     assert!(one.slew[q][0].is_nan());
-    let all = crate::prop::untimed::untimed_slews(&t.env(), &t.vals, 1);
+    let all = crate::prop::untimed::untimed_slews(&t.env(), &t.sv[0].vals, 1);
     assert_eq!(all.unsettled, 0);
     assert!(all.slew[q][0].is_finite());
     let rep = DrcReport {

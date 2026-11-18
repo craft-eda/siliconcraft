@@ -1249,7 +1249,7 @@ fn forward_values_do_not_depend_on_the_piece_size() {
     );
     let job = sc_kernel::Job::new(None);
     let run = |piece: usize| {
-        let mut vals = t.vals.clone();
+        let mut vals = t.sv[0].vals.clone();
         let mut tags = crate::prop::tags::TagTable::new();
         let out = crate::prop::fwd::forward_in_pieces(
             &t.env(),

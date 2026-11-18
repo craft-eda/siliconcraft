@@ -1118,7 +1118,7 @@ fn a_required_time_that_no_check_gives_leaves_the_capture_out_and_is_noted() {
     // The logic behind the pin sets a tighter time: here, by hand.
     let slot = t.slots(d1).start;
     for rf in Rf::ALL {
-        t.vals.required[Values::time_ix(slot, El::Late, rf)] -= 3.0;
+        t.sv[0].vals.required[Values::time_ix(slot, El::Late, rf)] -= 3.0;
     }
     let paths = t.critical_paths(10, &LATE).unwrap();
     assert_eq!(paths.len(), 6);

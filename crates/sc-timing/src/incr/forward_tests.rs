@@ -83,13 +83,13 @@ fn design_rules_after_a_sync_visits_no_backward_vertex() {
     assert_eq!(after.endpoints, before.endpoints, "no endpoint check");
     assert!(!t.forward_pending());
     assert!(
-        !t.pending.bwd.is_empty(),
+        !t.sv[0].pending.bwd.is_empty(),
         "the forward pass marked backward work that stays pending"
     );
     // The backward work is not lost: `update` computes it.
     t.update(&Job::new(None)).unwrap();
     assert!(t.incr_stats().backward > after.backward);
-    assert!(t.pending.bwd.is_empty());
+    assert!(t.sv[0].pending.bwd.is_empty());
 }
 
 /// The report after a sync is the report of a fresh timer, and the values read afterwards
@@ -198,13 +198,16 @@ fn forward_ready_settles_the_borrow_of_latches() {
     assert!(f.latch_rounds().unwrap() >= 2, "the design borrows");
     let mut t = crate::checks::latch::tests::pipeline();
     t.update(&Job::new(None)).unwrap();
-    let start =
-        crate::checks::latch::initial(&t.check_env_of(&t.tags, &t.vals), &t.latches, &t.endpoints);
-    t.seeds = start;
+    let start = crate::checks::latch::initial(
+        &t.check_env_of(&t.sv[0].tags, &t.sv[0].vals),
+        &t.latches,
+        &t.endpoints,
+    );
+    t.sv[0].seeds = start;
     for v in 0..t.graph.vertices() {
         t.mark_fwd(u32::try_from(v).unwrap());
     }
-    t.pending.latches = true;
+    t.sv[0].pending.latches = true;
     assert!(t.forward_pending());
     let before = t.incr_stats();
     t.forward_ready(&Job::new(None)).unwrap();
@@ -212,6 +215,6 @@ fn forward_ready_settles_the_borrow_of_latches() {
     assert!(!t.forward_pending());
     assert_eq!(after.backward, before.backward);
     let bits = |x: &[f64]| x.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
-    assert_eq!(bits(&t.vals.arrival), bits(&f.vals.arrival));
-    assert_eq!(bits(&t.vals.slew), bits(&f.vals.slew));
+    assert_eq!(bits(&t.sv[0].vals.arrival), bits(&f.sv[0].vals.arrival));
+    assert_eq!(bits(&t.sv[0].vals.slew), bits(&f.sv[0].vals.slew));
 }

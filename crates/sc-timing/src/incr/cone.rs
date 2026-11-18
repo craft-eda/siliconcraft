@@ -354,7 +354,7 @@ impl Timer {
         let (mut old_acc, mut new_acc) = (Acc::new(TNS_SCALE), Acc::new(TNS_SCALE));
         for &(ei, new) in &raw.news {
             let e = ei as usize;
-            let old = self.setup_slack(e, Some(&self.init[e]));
+            let old = self.setup_slack(e, Some(&self.sv[0].init[e]));
             let delta = [slack_delta(old[0], new[0]), slack_delta(old[1], new[1])];
             for (acc, s) in [(&mut old_acc, old), (&mut new_acc, new)] {
                 if s[0].is_finite() || s[1].is_finite() {
@@ -477,10 +477,10 @@ impl Timer {
             .libs
             .as_ref()
             .ok_or_else(|| invariant("a design with a netlist source has no library set"))?;
-        if to.raw() as usize >= self.lib.cells.len() {
+        if to.raw() as usize >= self.sv[0].lib.cells.len() {
             return Err(bad(format!("{to} is not a library cell")));
         }
-        if !same_shape(libs, &self.lib, old, to) {
+        if !same_shape(libs, &self.sv[0].lib, old, to) {
             return Err(Diagnostic::new(
                 MOVE_SHAPE,
                 format!(
@@ -497,8 +497,8 @@ impl Timer {
         }
         self.refuse_propagated(&verts, &name())?;
         let (o, n) = (
-            self.lib.cells[old.raw() as usize].arcs.start,
-            self.lib.cells[to.raw() as usize].arcs.start,
+            self.sv[0].lib.cells[old.raw() as usize].arcs.start,
+            self.sv[0].lib.cells[to.raw() as usize].arcs.start,
         );
         let mut ends: BTreeSet<u32> = BTreeSet::new();
         let mut nets: BTreeSet<u32> = BTreeSet::new();
@@ -523,8 +523,9 @@ impl Timer {
         let list: Vec<u32> = nets.into_iter().collect();
         for &net in &list {
             let ni = net as usize;
-            j.loads.push((ni, self.loads[ni]));
-            self.loads[ni] = net_load(&self.graph, &self.lib, &self.res, &self.info, ni);
+            j.loads.push((ni, self.sv[0].loads[ni]));
+            self.sv[0].loads[ni] =
+                net_load(&self.graph, &self.sv[0].lib, &self.res, &self.info, ni);
             let driver = self.graph.nets.driver[ni];
             // A net of the ideal clock network has no wire model, and its pins have the ideal
             // arrival whatever the net.
@@ -646,12 +647,12 @@ impl Timer {
             .libs
             .as_ref()
             .ok_or_else(|| invariant("a design with a netlist source has no library set"))?;
-        if cell.raw() as usize >= self.lib.cells.len() {
+        if cell.raw() as usize >= self.sv[0].lib.cells.len() {
             return Err(bad(format!("{cell} is not a library cell")));
         }
         let cell_name = &libs.master(cell).name;
-        let arcs = self.lib.arcs_of(cell);
-        let is_buffer = plain(libs, &self.lib, cell)
+        let arcs = self.sv[0].lib.arcs_of(cell);
+        let is_buffer = plain(libs, &self.sv[0].lib, cell)
             && arcs.len() == 1
             && arcs[0].kind == LibArcKind::Combinational
             && arcs[0].sense == Sense::Positive;
@@ -662,12 +663,13 @@ impl Timer {
             )));
         }
         let rec = arcs[0].clone();
-        let pins = self.lib.pins_of(cell);
+        let pins = self.sv[0].lib.pins_of(cell);
         let (in_thr, out_thr) = (
             pins[usize::from(rec.from_pin)].thresholds,
             pins[usize::from(rec.to_pin)].thresholds,
         );
-        let in_cap = [Rf::Rise, Rf::Fall].map(|rf| self.lib.pin_cap_ff(cell, rec.from_pin, rf));
+        let in_cap =
+            [Rf::Rise, Rf::Fall].map(|rf| self.sv[0].lib.pin_cap_ff(cell, rec.from_pin, rf));
         // The sinks.
         let row = g.nets.sinks.row(ni);
         let mut moved_set: BTreeSet<u32> = BTreeSet::new();
@@ -712,14 +714,14 @@ impl Timer {
         let buf_ix = retained.partition_point(|&v| g.key(v) < buf_key);
         // The load of the net in front of the buffer and of the net behind it.
         let front_load = sinks_load(
-            &self.lib,
+            &self.sv[0].lib,
             &self.res,
             &self.info,
             retained.iter().copied(),
             Some(in_cap),
         );
         let back_load = sinks_load(
-            &self.lib,
+            &self.sv[0].lib,
             &self.res,
             &self.info,
             moved.iter().copied(),
@@ -775,8 +777,8 @@ impl Timer {
         }
         // Install the net in front of the buffer: its sinks keep their place in the sink
         // order, the moved ones have no delay (they are not computed from this model).
-        j.loads.push((ni, self.loads[ni]));
-        self.loads[ni] = front_load;
+        j.loads.push((ni, self.sv[0].loads[ni]));
+        self.sv[0].loads[ni] = front_load;
         if let (Some(model), Some(f)) = (self.wire.as_mut(), front.as_ref()) {
             let mut elmore = [vec![f64::NAN; row.len()], vec![f64::NAN; row.len()]];
             let mut k = 0;
@@ -868,7 +870,7 @@ impl Timer {
             let mut outs: BTreeMap<u32, VOut> = BTreeMap::new();
             {
                 let env = self.env();
-                let done_outs = eval(&env, &self.vals, &self.tags, &plain, self.grain);
+                let done_outs = eval(&env, &self.sv[0].vals, &self.sv[0].tags, &plain, self.grain);
                 outs.extend(plain.iter().copied().zip(done_outs));
             }
             if let Some(h) = hop {
@@ -918,10 +920,10 @@ impl Timer {
                 continue;
             }
             let mut row = {
-                let ce = self.check_env_of(&self.tags, &self.vals);
+                let ce = self.check_env_of(&self.sv[0].tags, &self.sv[0].vals);
                 required_at(&ce, &self.endpoints[e])
             };
-            if self.untimed.binary_search(&ei).is_ok() {
+            if self.sv[0].untimed.binary_search(&ei).is_ok() {
                 row.clear();
             }
             news.push((ei, self.setup_slack(e, Some(&row))));
@@ -936,14 +938,14 @@ impl Timer {
     /// place after the old ones are saved. `true` when an arrival or slew changed bit for bit.
     fn cone_place(&mut self, v: u32, o: &VOut, j: &mut Journal) -> Result<bool, Diagnostic> {
         let vi = v as usize;
-        let row = id_row(&self.tags, o);
-        let slot_range = self.vals.slots(vi);
+        let row = id_row(&self.sv[0].tags, o);
+        let slot_range = self.sv[0].vals.slots(vi);
         let same = row.as_ref().is_some_and(|row| {
             row.len() == slot_range.len()
                 && row
                     .iter()
                     .zip(slot_range.clone())
-                    .all(|(r, s)| r.0 == self.vals.tag_slots[s])
+                    .all(|(r, s)| r.0 == self.sv[0].vals.tag_slots[s])
         });
         let Some(row) = row.filter(|_| same) else {
             return Err(Diagnostic::new(
@@ -954,16 +956,16 @@ impl Timer {
                 ),
             ));
         };
-        let lo = self.vals.tag_lo[vi] as usize;
+        let lo = self.sv[0].vals.tag_lo[vi] as usize;
         j.verts.push(Saved {
             v: vi,
             lo,
-            arrival: self.vals.arrival[lo * 4..(lo + row.len()) * 4].to_vec(),
-            slew: std::array::from_fn(|k| self.vals.slew[vi * 4 + k]),
+            arrival: self.sv[0].vals.arrival[lo * 4..(lo + row.len()) * 4].to_vec(),
+            slew: std::array::from_fn(|k| self.sv[0].vals.slew[vi * 4 + k]),
             arcs: o
                 .arcs
                 .iter()
-                .map(|&(a, _)| (a as usize, self.arc_delay.get(a as usize)))
+                .map(|&(a, _)| (a as usize, self.sv[0].arc_delay.get(a as usize)))
                 .collect(),
         });
         let mut changed = false;
@@ -972,8 +974,8 @@ impl Timer {
                 for rf in Rf::ALL {
                     let ix = Values::time_ix(lo + k, el, rf);
                     let x = arr[el.idx()][rf.idx()];
-                    changed |= self.vals.arrival[ix].to_bits() != x.to_bits();
-                    self.vals.arrival[ix] = x;
+                    changed |= self.sv[0].vals.arrival[ix].to_bits() != x.to_bits();
+                    self.sv[0].vals.arrival[ix] = x;
                 }
             }
         }
@@ -981,12 +983,12 @@ impl Timer {
             for rf in Rf::ALL {
                 let ix = Values::slew_ix(vi, el, rf);
                 let x = o.slew[el.idx()][rf.idx()];
-                changed |= self.vals.slew[ix].to_bits() != x.to_bits();
-                self.vals.slew[ix] = x;
+                changed |= self.sv[0].vals.slew[ix].to_bits() != x.to_bits();
+                self.sv[0].vals.slew[ix] = x;
             }
         }
         for &(a, d) in &o.arcs {
-            self.arc_delay.set(a as usize, d);
+            self.sv[0].arc_delay.set(a as usize, d);
         }
         Ok(changed)
     }
@@ -996,7 +998,7 @@ impl Timer {
     /// the additions in a graph that has the buffer.
     fn buffer_out(&self, hop: &Hop, m: u32) -> VOut {
         let env = self.env();
-        let (vals, tags) = (&self.vals, &self.tags);
+        let (vals, tags) = (&self.sv[0].vals, &self.sv[0].tags);
         let (d, mi) = (hop.driver as usize, m as usize);
         let ix = hop.moved[&m];
         let mut out = VOut::new();
@@ -1092,9 +1094,9 @@ impl Timer {
         let v = self.endpoints[e].vertex;
         let cells = self.required_from(v.0 as usize, init);
         let mut best = [f64::INFINITY; 2];
-        for (k, slot) in self.vals.slots(v.0 as usize).enumerate() {
+        for (k, slot) in self.sv[0].vals.slots(v.0 as usize).enumerate() {
             for rf in Rf::ALL {
-                let a = self.vals.arrival[Values::time_ix(slot, El::Late, rf)];
+                let a = self.sv[0].vals.arrival[Values::time_ix(slot, El::Late, rf)];
                 let r = cells[k][El::Late.idx() * 2 + rf.idx()];
                 if a.is_finite() && r.is_finite() {
                     best[rf.idx()] = best[rf.idx()].min(r - a);
@@ -1107,10 +1109,11 @@ impl Timer {
     /// Puts back what a cone wrote and what its patch changed, newest first.
     fn restore(&mut self, j: Journal, para: &mut Estimator) {
         for s in j.verts.into_iter().rev() {
-            self.vals.arrival[s.lo * 4..s.lo * 4 + s.arrival.len()].copy_from_slice(&s.arrival);
-            self.vals.slew[s.v * 4..s.v * 4 + 4].copy_from_slice(&s.slew);
+            self.sv[0].vals.arrival[s.lo * 4..s.lo * 4 + s.arrival.len()]
+                .copy_from_slice(&s.arrival);
+            self.sv[0].vals.slew[s.v * 4..s.v * 4 + 4].copy_from_slice(&s.slew);
             for (a, d) in s.arcs.into_iter().rev() {
-                self.arc_delay.set(a, d);
+                self.sv[0].arc_delay.set(a, d);
             }
         }
         for (inst, old) in j.masters.into_iter().rev() {
@@ -1123,7 +1126,7 @@ impl Timer {
             self.info[v] = old;
         }
         for (n, old) in j.loads.into_iter().rev() {
-            self.loads[n] = old;
+            self.sv[0].loads[n] = old;
         }
         for (n, old) in j.buf_slots.into_iter().rev() {
             self.bufnets.set_slot(n, old);
@@ -1152,8 +1155,9 @@ impl Timer {
         dirty: Option<&sc_db::Dirty>,
     ) -> Option<ConeCheck> {
         let evaluated = std::mem::take(&mut self.last_eval);
-        let up_to_date =
-            !self.stale && self.failed.is_none() && self.pending == crate::incr::Pending::default();
+        let up_to_date = !self.sv[0].stale
+            && self.failed.is_none()
+            && self.sv[0].pending == crate::incr::Pending::default();
         let dirty = dirty?;
         let mut matched = evaluated
             .iter()
@@ -1200,7 +1204,7 @@ impl Timer {
                 disagreed = true;
                 continue;
             }
-            let new = self.setup_slack(e as usize, Some(&self.init[e as usize]));
+            let new = self.setup_slack(e as usize, Some(&self.sv[0].init[e as usize]));
             let got = bits2([slack_delta(r.old[0], new[0]), slack_delta(r.old[1], new[1])]);
             disagreed |= got != r.pred;
         }

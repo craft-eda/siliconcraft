@@ -132,12 +132,13 @@ impl ClockNetworkTimer {
         let mut seen = std::collections::BTreeSet::new();
         let mut clamped = 0_u64;
         // In vertex order, as the data pass of a full update gives them.
-        let mut by_vertex: Vec<(u32, &crate::prop::clock::Found)> =
-            t.ct.found
-                .iter()
-                .chain(&t.ct.counted_by_data)
-                .map(|(&v, f)| (v, f))
-                .collect();
+        let mut by_vertex: Vec<(u32, &crate::prop::clock::Found)> = t.sv[0]
+            .ct
+            .found
+            .iter()
+            .chain(&t.sv[0].ct.counted_by_data)
+            .map(|(&v, f)| (v, f))
+            .collect();
         by_vertex.sort_by_key(|x| x.0);
         for (_, f) in by_vertex {
             clamped += u64::from(f.clamped);
@@ -153,7 +154,11 @@ impl ClockNetworkTimer {
         notes.extend(crate::delay::out_of_range_note(clamped));
         notes.extend(log.notes());
         notes.extend(crate::prop::clock::value_notes(
-            &t.res, &t.clk, &t.ct, names, &t.graph,
+            &t.res,
+            &t.clk,
+            &t.sv[0].ct,
+            names,
+            &t.graph,
         ));
         notes
     }
@@ -435,7 +440,7 @@ impl Timer {
             let ArcModel::Lib(la) = g.models[m as usize] else {
                 continue;
             };
-            let rf = match self.lib.arcs[la as usize].kind {
+            let rf = match self.sv[0].lib.arcs[la as usize].kind {
                 LibArcKind::RisingEdge => Rf::Rise,
                 LibArcKind::FallingEdge => Rf::Fall,
                 _ => continue,
@@ -587,7 +592,7 @@ impl Timer {
         job: &Job,
     ) -> Result<Vec<Option<PinClockTimes>>, Diagnostic> {
         self.usable()?;
-        if self.clock_times != crate::timer::ClockTimesState::Current {
+        if self.sv[0].clock_times != crate::timer::ClockTimesState::Current {
             self.clock_pre_pass(job)?;
             self.stats.clock_passes += 1;
         }
@@ -749,7 +754,7 @@ impl Timer {
             let ArcModel::Lib(la) = g.models[m as usize] else {
                 continue;
             };
-            let (el, tgt_rf) = match self.lib.arcs[la as usize].kind {
+            let (el, tgt_rf) = match self.sv[0].lib.arcs[la as usize].kind {
                 LibArcKind::SetupRising => (El::Late, Rf::Rise),
                 LibArcKind::SetupFalling => (El::Late, Rf::Fall),
                 LibArcKind::HoldRising => (El::Early, Rf::Rise),

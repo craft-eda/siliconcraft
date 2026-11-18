@@ -415,14 +415,14 @@ impl Timer {
     fn check_env(&self) -> CheckEnv<'_> {
         CheckEnv {
             graph: &self.graph,
-            lib: &self.lib,
+            lib: &self.sv[0].lib,
             calc: calc(self.mode) as &dyn DelayCalc,
             res: &self.res,
             clk: &self.clk,
-            ct: &self.ct,
+            ct: &self.sv[0].ct,
             rel: &self.rel,
-            tags: &self.tags,
-            vals: &self.vals,
+            tags: &self.sv[0].tags,
+            vals: &self.sv[0].vals,
             out_delays: &self.out_delays,
             hold_off: self.buffered.is_some(),
         }
@@ -430,8 +430,8 @@ impl Timer {
 
     /// The slack of tag slot `slot` for edge `rf`, if it has an arrival and a required time.
     fn slot_slack(&self, slot: usize, el: El, rf: Rf) -> Option<f64> {
-        let a = self.vals.arrival[Values::time_ix(slot, el, rf)];
-        let r = self.vals.required[Values::time_ix(slot, el, rf)];
+        let a = self.sv[0].vals.arrival[Values::time_ix(slot, el, rf)];
+        let r = self.sv[0].vals.required[Values::time_ix(slot, el, rf)];
         if !(a.is_finite() && r.is_finite()) {
             return None;
         }
@@ -453,7 +453,7 @@ impl Timer {
                         slack,
                         src,
                         rf,
-                        tag: self.vals.tag_slots[slot],
+                        tag: self.sv[0].vals.tag_slots[slot],
                         ei,
                         slot,
                     });
@@ -612,13 +612,16 @@ impl Timer {
     /// clipped to it and the zero-load query of a driving cell do not count.
     #[must_use]
     pub fn overloaded_at(&self, v: VertexId) -> bool {
-        self.v_overload.get(v.0 as usize).is_some_and(|&c| c > 0)
+        self.sv[0]
+            .v_overload
+            .get(v.0 as usize)
+            .is_some_and(|&c| c > 0)
     }
 
     /// The number of estimate queries of the last update whose gain lay above the fit range.
     #[must_use]
     pub fn overloaded_queries(&self) -> u64 {
-        self.v_overload.iter().map(|&c| u64::from(c)).sum()
+        self.sv[0].v_overload.iter().map(|&c| u64::from(c)).sum()
     }
 
     /// The load in fF on the net that pin `v` drives, the larger edge, late; `None` for a pin
@@ -636,7 +639,7 @@ impl Timer {
 
     /// The load on the net `n` for analysis kind `el` and edge `rf` at the driver, in fF.
     fn net_cap(&self, n: usize, el: El, rf: Rf) -> f64 {
-        self.net_hop(n).load(&self.loads[n], el, rf)
+        self.net_hop(n).load(&self.sv[0].loads[n], el, rf)
     }
 
     /// The name of clock `c` for reports: [`UNCLOCKED_NAME`] for a path or check with no clock.
@@ -655,13 +658,13 @@ impl Timer {
     fn pred_slots(&self, u: usize, v: usize, tag: TagId, rf: Rf) -> Vec<usize> {
         let through = u32::try_from(v).is_ok_and(|x| self.res.exc_index.is_through(x));
         if !through {
-            return find_slot(SlotIndex::of(&self.vals), u, tag)
+            return find_slot(SlotIndex::of(&self.sv[0].vals), u, tag)
                 .into_iter()
                 .collect();
         }
         let step = self.stepper();
         self.slots(VertexId(u32::try_from(u).unwrap_or(NONE)))
-            .filter(|&s| step.at(self.vals.tag_slots[s], v, rf) == Some(tag))
+            .filter(|&s| step.at(self.sv[0].vals.tag_slots[s], v, rf) == Some(tag))
             .collect()
     }
 
@@ -669,8 +672,8 @@ impl Timer {
     #[allow(clippy::too_many_lines, reason = "one arm per kind of fan-in arc")]
     fn step_back(&self, v: VertexId, tag_id: TagId, el: El, rf: Rf, x: f64) -> Option<Step> {
         let g = &self.graph;
-        let tag = self.tags.get(tag_id)?;
-        let vals = &self.vals;
+        let tag = self.sv[0].tags.get(tag_id)?;
+        let vals = &self.sv[0].vals;
         for &a in g.fanin.row(v.0 as usize) {
             let ai = a.0 as usize;
             if g.arcs.disabled[ai] {
@@ -683,7 +686,7 @@ impl Timer {
                 ArcKind::Net(_) => {
                     for su in self.pred_slots(u, v.0 as usize, tag_id, rf) {
                         let xu = vals.arrival[Values::time_ix(su, el, rf)];
-                        let d = self.arc_delay.get(ai)[el.idx()][rf.idx()][rf.idx()];
+                        let d = self.sv[0].arc_delay.get(ai)[el.idx()][rf.idx()][rf.idx()];
                         if same(xu + d, x) {
                             return Some(Step::Pred {
                                 u: uid,
@@ -698,7 +701,7 @@ impl Timer {
                     let ArcModel::Lib(la) = g.models[m as usize] else {
                         continue;
                     };
-                    let rec = &self.lib.arcs[la as usize];
+                    let rec = &self.sv[0].lib.arcs[la as usize];
                     if g.arcs.cut[ai] {
                         if tag.from != Origin::Internal {
                             continue;
@@ -719,7 +722,8 @@ impl Timer {
                             if tag.clock != c || tag.edge != edge {
                                 continue;
                             }
-                            let d = self.arc_delay.get(ai)[el.idx()][pin_edge.idx()][rf.idx()];
+                            let d =
+                                self.sv[0].arc_delay.get(ai)[el.idx()][pin_edge.idx()][rf.idx()];
                             if same(at + d, x) {
                                 return Some(Step::Start(Start::Launch {
                                     arc: a,
@@ -737,7 +741,8 @@ impl Timer {
                             }
                             for &su in &preds {
                                 let xu = vals.arrival[Values::time_ix(su, el, in_rf)];
-                                let d = self.arc_delay.get(ai)[el.idx()][in_rf.idx()][rf.idx()];
+                                let d =
+                                    self.sv[0].arc_delay.get(ai)[el.idx()][in_rf.idx()][rf.idx()];
                                 if same(xu + d, x) {
                                     return Some(Step::Pred {
                                         u: uid,
@@ -795,11 +800,11 @@ impl Timer {
         let ArcModel::Lib(la) = self.graph.models[m as usize] else {
             return None;
         };
-        let sense = self.lib.arcs[la as usize].sense;
+        let sense = self.sv[0].lib.arcs[la as usize].sense;
         // The seed tags carry no exception state; the output tag has the state of the latch
         // as a startpoint.
         let l =
-            self.seeds.get(&d.0)?.tags.iter().find(|l| {
+            self.sv[0].seeds.get(&d.0)?.tags.iter().find(|l| {
                 (l.tag.clock, l.tag.edge, l.tag.from) == (tag.clock, tag.edge, tag.from)
             })?;
         for in_rf in Rf::ALL {
@@ -808,7 +813,7 @@ impl Timer {
             }
             let (at, delay) = (
                 l.at[el.idx()][in_rf.idx()],
-                self.arc_delay.get(ai)[el.idx()][in_rf.idx()][rf.idx()],
+                self.sv[0].arc_delay.get(ai)[el.idx()][in_rf.idx()][rf.idx()],
             );
             if at.is_finite() && delay.is_finite() && same(at + delay, x) {
                 return Some(Start::Borrow {
@@ -836,8 +841,8 @@ impl Timer {
         let mut hops = Vec::new();
         let (mut v, mut slot, mut rf) = (end, slot, rf);
         for _ in 0..=self.graph.vertices() {
-            let x = self.vals.arrival[Values::time_ix(slot, el, rf)];
-            let tag = self.vals.tag_slots[slot];
+            let x = self.sv[0].vals.arrival[Values::time_ix(slot, el, rf)];
+            let tag = self.sv[0].vals.tag_slots[slot];
             match self.step_back(v, tag, el, rf, x) {
                 Some(Step::Pred {
                     u,
@@ -915,11 +920,11 @@ impl Timer {
         rf: Rf,
     ) -> Result<Option<Capture>, Diagnostic> {
         let ep = &self.endpoints[ei];
-        let tag = self
+        let tag = self.sv[0]
             .tags
-            .get(self.vals.tag_slots[slot])
+            .get(self.sv[0].vals.tag_slots[slot])
             .ok_or_else(|| invariant("a tag slot has no tag"))?;
-        let req = self.vals.required[Values::time_ix(slot, el, rf)];
+        let req = self.sv[0].vals.required[Values::time_ix(slot, el, rf)];
         Ok(captures(&self.check_env(), ep, &tag, slot)
             .into_iter()
             .find(|(e, r, c)| *e == el && *r == rf && same(c.required, req))
@@ -934,9 +939,9 @@ impl Timer {
             return Ok(c.clock);
         }
         let ep = &self.endpoints[ei];
-        let tag = self
+        let tag = self.sv[0]
             .tags
-            .get(self.vals.tag_slots[slot])
+            .get(self.sv[0].vals.tag_slots[slot])
             .ok_or_else(|| invariant("a tag slot has no tag"))?;
         let mut best: Option<Capture> = None;
         for (e, r, c) in captures(&self.check_env(), ep, &tag, slot) {
@@ -968,7 +973,7 @@ impl Timer {
             cell: self.cell_name(v),
             fanout: None,
             cap: None,
-            slew: self.vals.slew[Values::slew_ix(v.0 as usize, el, rf)],
+            slew: self.sv[0].vals.slew[Values::slew_ix(v.0 as usize, el, rf)],
             incr,
             at,
             rf,
@@ -980,7 +985,7 @@ impl Timer {
     pub fn cell_name(&self, v: VertexId) -> Option<String> {
         self.info[v.0 as usize]
             .cell
-            .map(|c| self.lib.cell(c).name.clone())
+            .map(|c| self.sv[0].lib.cell(c).name.clone())
     }
 
     /// The index of the endpoint at vertex `v`, if it is one.
@@ -997,12 +1002,12 @@ impl Timer {
     fn extend_forward(&self, back: Walk, el: El) -> Result<(Walk, usize), Diagnostic> {
         let g = &self.graph;
         let first = back.hops[0];
-        let mut tag_id = self.vals.tag_slots[first.slot];
+        let mut tag_id = self.sv[0].vals.tag_slots[first.slot];
         let step = self.stepper();
         let mut fwd: Vec<Hop> = Vec::new();
         let mut cur = first;
         for _ in 0..=g.vertices() {
-            let r = self.vals.required[Values::time_ix(cur.slot, el, cur.rf)];
+            let r = self.sv[0].vals.required[Values::time_ix(cur.slot, el, cur.rf)];
             let own = self.endpoint_at(cur.v);
             if let Some(ei) = own
                 && self.constrained[ei]
@@ -1024,7 +1029,7 @@ impl Timer {
                         let ArcModel::Lib(la) = g.models[m as usize] else {
                             continue;
                         };
-                        out_edges(self.lib.arcs[la as usize].sense, cur.rf)
+                        out_edges(self.sv[0].lib.arcs[la as usize].sense, cur.rf)
                     }
                 };
                 let to = VertexId(g.arcs.to[ai]);
@@ -1033,11 +1038,12 @@ impl Timer {
                     let Some(tv) = step.at(tag_id, to.0 as usize, out_rf) else {
                         continue;
                     };
-                    let Some(sv) = find_slot(SlotIndex::of(&self.vals), to.0 as usize, tv) else {
+                    let Some(sv) = find_slot(SlotIndex::of(&self.sv[0].vals), to.0 as usize, tv)
+                    else {
                         continue;
                     };
-                    let d = self.arc_delay.get(ai)[el.idx()][cur.rf.idx()][out_rf.idx()];
-                    let rv = self.vals.required[Values::time_ix(sv, el, out_rf)];
+                    let d = self.sv[0].arc_delay.get(ai)[el.idx()][cur.rf.idx()][out_rf.idx()];
+                    let rv = self.sv[0].vals.required[Values::time_ix(sv, el, out_rf)];
                     if d.is_finite() && rv.is_finite() && same(rv - d, r) {
                         next = Some((
                             Hop {
@@ -1084,13 +1090,13 @@ impl Timer {
         let last = walk.hops[0];
         let (slot, rf) = (last.slot, last.rf);
         let g = &self.graph;
-        let tag_id = self.vals.tag_slots[slot];
-        let tag = self
+        let tag_id = self.sv[0].vals.tag_slots[slot];
+        let tag = self.sv[0]
             .tags
             .get(tag_id)
             .ok_or_else(|| invariant("a tag slot has no tag"))?;
         let arrival = last.at;
-        let required = self.vals.required[Values::time_ix(slot, el, rf)];
+        let required = self.sv[0].vals.required[Values::time_ix(slot, el, rf)];
         let launch_clock = self.clock_name(tag.clock);
         let clock_time = if tag.clock == crate::cons::UNCLOCKED {
             0.0
@@ -1123,7 +1129,8 @@ impl Timer {
                             latency,
                             ext_delay: Some(d.value),
                             borrow: None,
-                            propagated: self.ct.prop_clock.get(d.clock.0 as usize) == Some(&true),
+                            propagated: self.sv[0].ct.prop_clock.get(d.clock.0 as usize)
+                                == Some(&true),
                         });
                     }
                     Start::Unclocked { drive } => {
@@ -1154,7 +1161,7 @@ impl Timer {
                         if keep {
                             points.push(self.pin_point(ck, el, pin_edge, 0.0, at));
                         }
-                        let d = self.arc_delay.get(arc.0 as usize)[el.idx()][pin_edge.idx()]
+                        let d = self.sv[0].arc_delay.get(arc.0 as usize)[el.idx()][pin_edge.idx()]
                             [hop.rf.idx()];
                         if keep {
                             points.push(self.pin_point(hop.v, el, hop.rf, d, x));
@@ -1184,8 +1191,8 @@ impl Timer {
                         if keep {
                             points.push(self.pin_point(d, el, d_rf, 0.0, at));
                         }
-                        let delay =
-                            self.arc_delay.get(arc.0 as usize)[el.idx()][d_rf.idx()][hop.rf.idx()];
+                        let delay = self.sv[0].arc_delay.get(arc.0 as usize)[el.idx()][d_rf.idx()]
+                            [hop.rf.idx()];
                         if keep {
                             points.push(self.pin_point(hop.v, el, hop.rf, delay, x));
                         }
@@ -1201,7 +1208,8 @@ impl Timer {
                             latency: opens - clock_time,
                             ext_delay: None,
                             borrow: Some(at - opens),
-                            propagated: self.ct.prop_clock.get(tag.clock.0 as usize) == Some(&true),
+                            propagated: self.sv[0].ct.prop_clock.get(tag.clock.0 as usize)
+                                == Some(&true),
                         });
                     }
                     Start::ClockData { at } => {
@@ -1232,7 +1240,7 @@ impl Timer {
             };
             let ai = arc.0 as usize;
             if let ArcKind::Net(n) = g.arcs.kind[ai] {
-                let d = self.arc_delay.get(ai)[el.idx()][hop.rf.idx()][hop.rf.idx()];
+                let d = self.sv[0].arc_delay.get(ai)[el.idx()][hop.rf.idx()][hop.rf.idx()];
                 let ni = n.0 as usize;
                 if keep {
                     let Some(driver) = points.last_mut() else {
@@ -1261,7 +1269,7 @@ impl Timer {
                     points.push(self.pin_point(hop.v, el, hop.rf, d, x));
                 }
             } else {
-                let d = self.arc_delay.get(ai)[el.idx()][prev.rf.idx()][hop.rf.idx()];
+                let d = self.sv[0].arc_delay.get(ai)[el.idx()][prev.rf.idx()][hop.rf.idx()];
                 if keep {
                     points.push(self.pin_point(hop.v, el, hop.rf, d, x));
                 }
@@ -1281,7 +1289,7 @@ impl Timer {
             cell: self.cell_name(ep.vertex),
             propagated: match cap.ck {
                 Some(ck) => self.clocks().propagated_any(ck, cap.clock),
-                None => self.ct.prop_clock.get(cap.clock.0 as usize) == Some(&true),
+                None => self.sv[0].ct.prop_clock.get(cap.clock.0 as usize) == Some(&true),
             },
         });
         let slack = match el {
@@ -1306,7 +1314,7 @@ impl Timer {
         let mut estimated: Vec<String> = pins
             .iter()
             .filter_map(|v| self.info[v.0 as usize].cell)
-            .map(|c| self.lib.cell(c))
+            .map(|c| self.sv[0].lib.cell(c))
             .filter(|c| c.estimated)
             .map(|c| c.name.clone())
             .collect();
@@ -1355,7 +1363,7 @@ impl Timer {
             None => None,
         };
         for slot in self.slots(t) {
-            let tag = self.vals.tag_slots[slot];
+            let tag = self.sv[0].vals.tag_slots[slot];
             if f.tag.is_some_and(|x| x != tag) {
                 continue;
             }
@@ -1424,7 +1432,7 @@ impl Timer {
         let g = &self.graph;
         let t = back.hops[0];
         let y = self.endpoints[ei].vertex;
-        let tag_id = self.vals.tag_slots[t.slot];
+        let tag_id = self.sv[0].vals.tag_slots[t.slot];
         if cone.pos[y.0 as usize] == NONE {
             return Ok(Vec::new());
         }
@@ -1459,7 +1467,7 @@ impl Timer {
                         ArcKind::Net(_) => vec![in_rf],
                         ArcKind::Cell(m) => match g.models[m as usize] {
                             ArcModel::Lib(la) => {
-                                out_edges(self.lib.arcs[la as usize].sense, in_rf).to_vec()
+                                out_edges(self.sv[0].lib.arcs[la as usize].sense, in_rf).to_vec()
                             }
                             ArcModel::Line { .. } => Vec::new(),
                         },
@@ -1470,7 +1478,7 @@ impl Timer {
                         continue;
                     };
                     for out_rf in outs(in_rf) {
-                        let d = self.arc_delay.get(ai)[el.idx()][in_rf.idx()][out_rf.idx()];
+                        let d = self.sv[0].arc_delay.get(ai)[el.idx()][in_rf.idx()][out_rf.idx()];
                         if !d.is_finite() {
                             continue;
                         }
@@ -1513,7 +1521,7 @@ impl Timer {
                 slots[k] = step
                     .at(tag, v, rf_at)
                     .inspect(|&x| tag = x)
-                    .and_then(|x| find_slot(SlotIndex::of(&self.vals), v, x))
+                    .and_then(|x| find_slot(SlotIndex::of(&self.sv[0].vals), v, x))
                     .ok_or_else(|| {
                         invariant(format!(
                             "pin `{}` on a path has no slot of its tag",
@@ -1522,7 +1530,7 @@ impl Timer {
                     })?;
             }
             let slot_y = slots.first().copied().unwrap_or(t.slot);
-            if !self.vals.required[Values::time_ix(slot_y, el, rf_y)].is_finite() {
+            if !self.sv[0].vals.required[Values::time_ix(slot_y, el, rf_y)].is_finite() {
                 continue;
             }
             let mut hops: Vec<Hop> = chain
@@ -1650,11 +1658,11 @@ impl Timer {
         })();
         if let Err(e) = walked {
             // A failed query leaves no notes of an earlier one.
-            self.path_notes = Vec::new();
+            self.sv[0].path_notes = Vec::new();
             return Err(e);
         }
         let taken = found.taken;
-        self.path_notes = found.notes(n, self.paths_per_endpoint);
+        self.sv[0].path_notes = found.notes(n, self.paths_per_endpoint);
         Ok(taken)
     }
 
@@ -1692,7 +1700,7 @@ impl Timer {
     /// The notes of the last [`Timer::critical_paths`].
     #[must_use]
     pub fn path_notes(&self) -> &[Diagnostic] {
-        &self.path_notes
+        &self.sv[0].path_notes
     }
 
     /// The summary of the timed endpoints: per capture clock and check, a row for each class
@@ -1765,7 +1773,7 @@ impl Timer {
         let mut rows: BTreeMap<(PathGroup, PathClass), f64> = BTreeMap::new();
         let mut worst = f64::INFINITY;
         for c in self.candidates(ei, el) {
-            let tag = self
+            let tag = self.sv[0]
                 .tags
                 .get(c.tag)
                 .ok_or_else(|| invariant("a tag slot has no tag"))?;

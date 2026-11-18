@@ -148,7 +148,7 @@ impl Timer {
             let loc = self.src.location(src, &placed);
             let cap_ff = match i
                 .cell
-                .and_then(|c| self.lib.pins_of(c).get(usize::from(i.pin)))
+                .and_then(|c| self.sv[0].lib.pins_of(c).get(usize::from(i.pin)))
             {
                 Some(p) => p.cap_ff[0].max(p.cap_ff[1]),
                 None => self
@@ -191,7 +191,7 @@ impl Timer {
     /// [`LeafPin::cap_ff`]; `None` for a pin the library does not have.
     #[must_use]
     pub fn pin_cap_ff(&self, cell: LibCellId, pin: u16) -> Option<f64> {
-        let p = self.lib.pins_of(cell).get(usize::from(pin))?;
+        let p = self.sv[0].lib.pins_of(cell).get(usize::from(pin))?;
         Some(p.cap_ff[0].max(p.cap_ff[1]))
     }
 
@@ -262,7 +262,7 @@ impl Timer {
     /// [`StageCalc::buffer_timing`].
     #[must_use]
     pub fn buffer_timing(&self, cell: LibCellId) -> Option<BufferTiming> {
-        StageCalc::lumped(&self.lib, self.mode).buffer_timing(cell)
+        StageCalc::lumped(&self.sv[0].lib, self.mode).buffer_timing(cell)
     }
 
     /// The location (at the positions of `placement`), input capacitance and fanout load of the
@@ -274,7 +274,7 @@ impl Timer {
         let v = self.graph.vertex(s)?;
         let i = self.info[v as usize];
         let cell = i.cell?;
-        let rec = self.lib.pins_of(cell).get(usize::from(i.pin))?;
+        let rec = self.sv[0].lib.pins_of(cell).get(usize::from(i.pin))?;
         Some(LeafPin {
             cell,
             lib_pin: i.pin,
@@ -345,7 +345,7 @@ impl Timer {
     /// `TIM0403` or `TIM0408` for [`StageWire::Clock`] when the layers of the clock nets cannot
     /// give a unit RC.
     pub fn stage_calc(&self, wire: StageWire) -> Result<StageCalc<'_>, Diagnostic> {
-        StageCalc::new(&self.lib, self.wire_ctx.as_ref(), wire, self.mode)
+        StageCalc::new(&self.sv[0].lib, self.wire_ctx.as_ref(), wire, self.mode)
     }
 
     /// The estimate of one stage: the buffer `cell` placed at `at`, driving `sinks`, with an
@@ -392,7 +392,8 @@ impl Timer {
             return Ok(None);
         };
         let thr = self.driving_cell(VertexId(v), Rf::Rise).and_then(|(c, p)| {
-            self.lib
+            self.sv[0]
+                .lib
                 .pins_of(c)
                 .get(usize::from(p))
                 .map(|r| r.thresholds)

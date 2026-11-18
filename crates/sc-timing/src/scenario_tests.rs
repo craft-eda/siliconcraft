@@ -121,10 +121,16 @@ fn bits(v: &[f64]) -> Vec<u64> {
 fn values(t: &mut Timer, sc: u16) -> Vec<Vec<u64>> {
     t.with_scenario(sc, |t| {
         t.ensure()?;
-        let v = &t.vals;
+        let v = &t.sv[0].vals;
         let tag_lo: Vec<u64> = v.tag_lo.iter().map(|&x| u64::from(x)).collect();
         let tag_hi: Vec<u64> = v.tag_hi.iter().map(|&x| u64::from(x)).collect();
         let slots: Vec<u64> = v.tag_slots.iter().map(|x| u64::from(x.0)).collect();
+        let arcs: Vec<u64> = t.sv[0]
+            .arc_delay
+            .iter()
+            .flat_map(|a| a.into_iter().flatten().flatten())
+            .map(f64::to_bits)
+            .collect();
         Ok(vec![
             bits(&v.arrival),
             bits(&v.required),
@@ -132,6 +138,7 @@ fn values(t: &mut Timer, sc: u16) -> Vec<Vec<u64>> {
             tag_lo,
             tag_hi,
             slots,
+            arcs,
         ])
     })
     .unwrap()
@@ -301,7 +308,7 @@ fn sync_updates_every_scenario() {
         "the edit is patched, not rebuilt"
     );
     // The parked scenario is marked: its values are of the graph before the edit.
-    let lane = t.lanes.0[0].as_ref().unwrap();
+    let lane = &t.sv[1];
     assert!(
         lane.stale && lane.rebuild,
         "the lane of scenario 1 is marked"
