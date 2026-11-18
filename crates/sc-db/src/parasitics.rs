@@ -10,13 +10,13 @@
 //! network exists), so an RC corner that holds networks stays an RC corner of the design.
 //! The checkpoint reader checks it all the same.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use sc_core::geom::Point;
 use sc_core::id::{LayerId, NetId, PinId};
 use serde::{Deserialize, Serialize};
 
+use crate::column::Column;
 use crate::design::Design;
 use crate::error::DbError;
 
@@ -52,12 +52,110 @@ pub struct RcNet {
 }
 
 /// The networks of one RC corner. A stored value has at least one net.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+///
+/// The networks are kept by net ID in a chunked copy-on-write [`Column`], like the rows of
+/// the other per-net tables: cloning is one `Arc` clone, and an edit of one net copies one
+/// chunk (65 536 rows), not the stored networks.
+#[derive(Clone, Debug, Default)]
 pub struct Parasitics {
     /// The name of the RC corner: the `rc` of a corner of the design.
     pub rc_corner: String,
-    /// The networks by net, in net order.
-    pub nets: BTreeMap<NetId, Arc<RcNet>>,
+    rows: Column<Option<Arc<RcNet>>>,
+    count: u32,
+}
+
+impl PartialEq for Parasitics {
+    fn eq(&self, other: &Self) -> bool {
+        self.rc_corner == other.rc_corner
+            && self.count == other.count
+            && self
+                .iter()
+                .zip(other.iter())
+                .all(|(a, b)| a.0 == b.0 && a.1 == b.1)
+    }
+}
+
+impl Parasitics {
+    /// An RC corner with the networks `nets`, which must be in ascending net order without
+    /// repeats. The column has a row for every net up to the last given.
+    #[must_use]
+    pub fn from_nets(rc_corner: &str, nets: impl IntoIterator<Item = (NetId, Arc<RcNet>)>) -> Self {
+        let mut p = Parasitics {
+            rc_corner: rc_corner.to_owned(),
+            ..Parasitics::default()
+        };
+        for (n, rc) in nets {
+            p.insert(n, rc);
+        }
+        p
+    }
+
+    /// The number of nets with a network.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.count as usize
+    }
+
+    /// True when no net has a network.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    /// The network of `net`.
+    #[must_use]
+    pub fn get(&self, net: NetId) -> Option<&Arc<RcNet>> {
+        if net.raw() < self.rows.len() {
+            self.rows.get(net.raw()).as_ref()
+        } else {
+            None
+        }
+    }
+
+    /// The nets with a network and their networks, in net order. Walks the rows, so its cost
+    /// is that of the highest net ID.
+    pub fn iter(&self) -> impl Iterator<Item = (NetId, &Arc<RcNet>)> {
+        self.rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| Some((NetId::new(u32::try_from(i).ok()?), r.as_ref()?)))
+    }
+
+    /// The number of chunks of the rows.
+    #[cfg(test)]
+    pub(crate) fn chunks(&self) -> usize {
+        self.rows.chunk_count()
+    }
+
+    /// The number of chunks of the rows that are not shared with `other`.
+    #[cfg(test)]
+    pub(crate) fn unshared_chunks(&self, other: &Self) -> usize {
+        (0..self.rows.chunk_count())
+            .filter(|&i| !self.rows.shares_chunk_with(&other.rows, i))
+            .count()
+    }
+
+    /// Stores the network of `net`, replacing one. Rows up to `net` are added when missing
+    /// (the cost of the gap). One chunk is copied when the column is shared.
+    pub(crate) fn insert(&mut self, net: NetId, rc: Arc<RcNet>) {
+        while self.rows.len() <= net.raw() {
+            self.rows.push(None);
+        }
+        if self.rows.get(net.raw()).is_none() {
+            self.count += 1;
+        }
+        self.rows.set(net.raw(), Some(rc));
+    }
+
+    /// Removes the network of `net`; true when there was one. Copies one chunk when shared.
+    pub(crate) fn remove(&mut self, net: NetId) -> bool {
+        if self.get(net).is_none() {
+            return false;
+        }
+        self.rows.set(net.raw(), None);
+        self.count -= 1;
+        true
+    }
 }
 
 /// A value that is finite, not negative and not negative zero.
@@ -144,21 +242,36 @@ pub(crate) fn check_net(d: &Design, net: NetId, rc: &RcNet) -> Result<(), String
     Ok(())
 }
 
+/// The wire form of one RC corner: its name and its networks by net, ascending.
+#[derive(Serialize, Deserialize)]
+struct Wire {
+    rc_corner: String,
+    nets: Vec<(NetId, Arc<RcNet>)>,
+}
+
 /// The canonical bytes of `para.record`: a format byte, then the postcard encoding of the
 /// list of RC corners.
 ///
 /// # Errors
 /// The postcard error, which cannot happen for these types.
 pub fn to_bytes(list: &[Arc<Parasitics>]) -> Result<Vec<u8>, postcard::Error> {
+    let wire: Vec<Wire> = list
+        .iter()
+        .map(|p| Wire {
+            rc_corner: p.rc_corner.clone(),
+            nets: p.iter().map(|(n, r)| (n, Arc::clone(r))).collect(),
+        })
+        .collect();
     let mut out = vec![FORMAT];
-    out.extend(postcard::to_stdvec(list)?);
+    out.extend(postcard::to_stdvec(&wire)?);
     Ok(out)
 }
 
 /// Decodes the bytes of `para.record` and checks them against `d`. The bytes must be the
 /// canonical encoding of a list of RC corners in ascending name order, each an RC corner of
-/// `d` with at least one valid network. No count read from the bytes sizes an allocation
-/// beyond what serde caps.
+/// `d` with at least one valid network, nets ascending. No count read from the bytes sizes an
+/// allocation beyond what serde caps, and a net ID is checked against the nets of `d`
+/// before a row is made for it.
 ///
 /// # Errors
 /// What is wrong with the bytes.
@@ -169,40 +282,51 @@ pub fn from_bytes(bytes: &[u8], d: &Design) -> Result<Vec<Arc<Parasitics>>, Stri
     if format != FORMAT {
         return Err(format!("has an unknown parasitics format {format}"));
     }
-    let (list, rest) = postcard::take_from_bytes::<Vec<Arc<Parasitics>>>(body)
+    let (wire, rest) = postcard::take_from_bytes::<Vec<Wire>>(body)
         .map_err(|e| format!("does not decode: {e}"))?;
     if !rest.is_empty() {
         return Err("is not in canonical form".to_owned());
     }
-    let again = to_bytes(&list).map_err(|e| format!("does not encode: {e}"))?;
-    if again[1..] != *body {
+    let again = postcard::to_stdvec(&wire).map_err(|e| format!("does not encode: {e}"))?;
+    if again != *body {
         return Err("is not in canonical form".to_owned());
     }
-    if list.is_empty() {
+    if wire.is_empty() {
         return Err("has no RC corner".to_owned());
     }
-    for (i, p) in list.iter().enumerate() {
-        if i > 0 && list[i - 1].rc_corner >= p.rc_corner {
+    let mut out = Vec::with_capacity(wire.len());
+    for (i, w) in wire.iter().enumerate() {
+        if i > 0 && wire[i - 1].rc_corner >= w.rc_corner {
             return Err(format!(
                 "has the RC corner {} out of order or twice",
-                p.rc_corner
+                w.rc_corner
             ));
         }
-        if !d.corners.iter().any(|c| c.rc == p.rc_corner) {
+        if !d.corners.iter().any(|c| c.rc == w.rc_corner) {
             return Err(format!(
                 "names the RC corner {}, which no corner of the design has",
-                p.rc_corner
+                w.rc_corner
             ));
         }
-        if p.nets.is_empty() {
-            return Err(format!("has no net for the RC corner {}", p.rc_corner));
+        if w.nets.is_empty() {
+            return Err(format!("has no net for the RC corner {}", w.rc_corner));
         }
-        for (&net, rc) in &p.nets {
-            check_net(d, net, rc)
-                .map_err(|e| format!("has a bad network for {net} in {}: {e}", p.rc_corner))?;
+        for (j, (net, rc)) in w.nets.iter().enumerate() {
+            if j > 0 && w.nets[j - 1].0 >= *net {
+                return Err(format!(
+                    "has the nets of {} out of order or twice",
+                    w.rc_corner
+                ));
+            }
+            check_net(d, *net, rc)
+                .map_err(|e| format!("has a bad network for {net} in {}: {e}", w.rc_corner))?;
         }
+        out.push(Arc::new(Parasitics::from_nets(
+            &w.rc_corner,
+            w.nets.iter().map(|(n, r)| (*n, Arc::clone(r))),
+        )));
     }
-    Ok(list)
+    Ok(out)
 }
 
 /// Gives the networks new net and pin IDs after compaction. A network whose net or pin has no
@@ -216,8 +340,8 @@ pub(crate) fn remap(
     let pin = |p: PinId| pm.get(p.index()).copied().flatten().map(PinId::new);
     let mut out = Vec::new();
     for p in list {
-        let mut nets = BTreeMap::new();
-        'nets: for (&n, rc) in &p.nets {
+        let mut nets = Vec::new();
+        'nets: for (n, rc) in p.iter() {
             let Some(n2) = net(n) else { continue };
             let mut rc2 = (**rc).clone();
             for node in &mut rc2.nodes {
@@ -234,13 +358,10 @@ pub(crate) fn remap(
                     None => continue 'nets,
                 }
             }
-            nets.insert(n2, Arc::new(rc2));
+            nets.push((n2, Arc::new(rc2)));
         }
         if !nets.is_empty() {
-            out.push(Arc::new(Parasitics {
-                rc_corner: p.rc_corner.clone(),
-                nets,
-            }));
+            out.push(Arc::new(Parasitics::from_nets(&p.rc_corner, nets)));
         }
     }
     out
@@ -253,7 +374,7 @@ impl Design {
         self.parasitics
             .iter()
             .find(|p| p.rc_corner == rc_corner)
-            .and_then(|p| p.nets.get(&net))
+            .and_then(|p| p.get(net))
     }
 }
 
@@ -425,7 +546,7 @@ mod tests {
         let d = db.snapshot().design;
         let names: Vec<&str> = d.parasitics.iter().map(|p| &*p.rc_corner).collect();
         assert_eq!(names, ["rc_slow", "tt"]);
-        let tt: Vec<NetId> = d.parasitics[1].nets.keys().copied().collect();
+        let tt: Vec<NetId> = d.parasitics[1].iter().map(|(n, _)| n).collect();
         assert_eq!(tt, f.n);
         assert_eq!(d.rc_net("tt", f.n[0]).unwrap().gnd, [0.5, 1.5]);
         assert!(d.rc_net("rc_slow", f.n[1]).is_none());
@@ -616,6 +737,27 @@ mod tests {
                 vec![2],
             ),
             (
+                "place",
+                Box::new(|t, f, _, _| {
+                    t.place(f.u1, pt(7, 7), Orient::N, crate::PlaceStatus::Placed)
+                        .unwrap();
+                }),
+                vec![0],
+            ),
+            (
+                "replace place columns",
+                Box::new(|t, f, _, _| {
+                    let i = &t.design().insts;
+                    let mut y = i.y.clone();
+                    y.set(f.u0.raw(), 99);
+                    let (x, o) = (i.x.clone(), i.orient.clone());
+                    let mut s = i.status.clone();
+                    s.set(f.u0.raw(), crate::PlaceStatus::Placed);
+                    t.replace_place_columns(x, y, o, s).unwrap();
+                }),
+                vec![0, 1],
+            ),
+            (
                 "delete module",
                 Box::new(|t, f, _, _| t.delete_modules(&[f.top]).unwrap()),
                 vec![0, 1, 2],
@@ -677,11 +819,15 @@ mod tests {
     fn an_edit_that_leaves_the_net_alone_keeps_it() {
         let tmp = tempfile::tempdir().unwrap();
         let (mut db, f, _, _) = routed(tmp.path());
+        let mut t = db.begin();
+        let lone = t
+            .add_inst("lone", f.top, MasterRef::LibCell(LibCellId::new(1)))
+            .unwrap();
+        let _ = t.commit("lone");
         let before = db.snapshot().design;
         let mut t = db.begin();
-        t.place(f.u0, pt(5, 5), Orient::N, crate::PlaceStatus::Placed)
+        t.place(lone, pt(5, 5), Orient::N, crate::PlaceStatus::Placed)
             .unwrap();
-        // A connect to the net it is on already is an edit of the net all the same.
         let _ = t.commit("place");
         let group = db.history().last().unwrap();
         assert!(
@@ -691,6 +837,59 @@ mod tests {
                 .any(|o| matches!(o, Op::DropParasitics { .. }))
         );
         assert_eq!(db.snapshot().design.parasitics, before.parasitics);
+    }
+
+    #[test]
+    fn moving_an_io_pin_drops_the_net_of_its_port() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut db, f) = fixture(tmp.path());
+        let mut t = db.begin();
+        t.set_top(Some(f.top)).unwrap();
+        let io = t.add_io_pin(f.port).unwrap();
+        let _ = t.commit("io");
+        store(&mut db, &f);
+        let before = db.snapshot().design;
+        let mut t = db.begin();
+        t.place_io_pin(io, pt(3, 3), Orient::N, crate::PlaceStatus::Placed)
+            .unwrap();
+        let _ = t.commit("move");
+        let after = db.snapshot().design;
+        assert!(after.rc_net("tt", f.n[0]).is_none());
+        assert!(after.rc_net("tt", f.n[1]).is_some());
+        db.undo().unwrap();
+        assert_eq!(db.snapshot().design.parasitics, before.parasitics);
+    }
+
+    /// A drop copies one chunk of the stored networks, whatever their number.
+    #[test]
+    fn a_drop_copies_one_chunk_whatever_the_stored_count() {
+        let mut got = Vec::new();
+        for count in [70_000_u32, 300_000] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (mut db, f) = fixture(tmp.path());
+            let mut t = db.begin();
+            let nets: Vec<NetId> = (0..count)
+                .map(|i| t.add_net(&format!("m{i}"), f.top).unwrap())
+                .collect();
+            let _ = t.commit("nets");
+            let mut t = db.begin();
+            t.set_parasitics(
+                "tt",
+                nets.iter().map(|&n| (n, net_rc(None, None))).collect(),
+            )
+            .unwrap();
+            let _ = t.commit("store");
+            let before = db.snapshot().design;
+            let mut t = db.begin();
+            t.delete_nets(&[nets[count as usize / 2]]).unwrap();
+            let _ = t.commit("delete");
+            let after = db.snapshot().design;
+            assert_eq!(after.parasitics[0].len(), count as usize - 1);
+            let (b, a) = (&before.parasitics[0], &after.parasitics[0]);
+            got.push((b.chunks(), b.unshared_chunks(a)));
+        }
+        assert!(got[1].0 > got[0].0, "{got:?}");
+        assert_eq!(got.iter().map(|g| g.1).collect::<Vec<_>>(), [1, 1]);
     }
 
     fn encoded(db: &Db) -> (Vec<u8>, Design) {
@@ -747,13 +946,15 @@ mod tests {
             .contains("RC corner ss")
         );
         assert!(
-            mutated(&db, |l| Arc::make_mut(&mut l[0]).nets.clear())
-                .contains("has no net for the RC corner rc_slow")
+            mutated(&db, |l| *Arc::make_mut(&mut l[0]) =
+                Parasitics::from_nets("rc_slow", []))
+            .contains("has no net for the RC corner rc_slow")
         );
         let net0 = |l: &mut Vec<Arc<Parasitics>>, g: &dyn Fn(&mut RcNet)| {
-            g(Arc::make_mut(
-                Arc::make_mut(&mut l[1]).nets.get_mut(&f.n[0]).unwrap(),
-            ));
+            let p = Arc::make_mut(&mut l[1]);
+            let mut rc = (**p.get(f.n[0]).unwrap()).clone();
+            g(&mut rc);
+            p.insert(f.n[0], Arc::new(rc));
         };
         let cases: [(&str, &dyn Fn(&mut RcNet)); 7] = [
             ("not a live pin of the net", &|r| r.nodes[0].pin = Some(f.c)),
@@ -775,8 +976,8 @@ mod tests {
         // A net that is not live.
         let e = mutated(&db, |l| {
             let p = Arc::make_mut(&mut l[1]);
-            let rc = p.nets[&f.n[2]].clone();
-            p.nets.insert(NetId::new(99), rc);
+            let rc = p.get(f.n[2]).unwrap().clone();
+            p.insert(NetId::new(99), rc);
         });
         assert!(e.contains("not live"), "{e}");
     }
@@ -875,7 +1076,7 @@ mod tests {
         assert_ne!(new_net(n3), n3);
         let got = db.snapshot().design;
         assert_eq!(got.parasitics.len(), 1);
-        let keys: Vec<NetId> = got.parasitics[0].nets.keys().copied().collect();
+        let keys: Vec<NetId> = got.parasitics[0].iter().map(|(n, _)| n).collect();
         assert_eq!(keys, [new_net(f.n[2]), new_net(n3)]);
         assert_eq!(
             got.rc_net("tt", new_net(n3)).unwrap().nodes[0].pin,

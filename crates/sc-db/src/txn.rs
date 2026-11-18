@@ -1,6 +1,6 @@
 //! Transactions: the writer's pending set of changes.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use sc_api::diag::{Diagnostic, ObjRef};
@@ -534,6 +534,7 @@ impl<'a> Txn<'a> {
         self.check_inst(inst)?;
         let (at, orient) = canonical_place(at, orient, status);
         self.design.insts.place(inst, at, orient, status);
+        self.drop_parasitics_of_inst(inst);
         self.ops.push(Op::Place {
             inst,
             at,
@@ -1018,6 +1019,7 @@ impl<'a> Txn<'a> {
         t.layer.set(pin.raw(), layer.map_or(NO_LAYER, LayerId::raw));
         t.shape.set(pin.raw(), shape);
         self.ops.push(Op::SetIoPinShape { pin, layer, shape });
+        self.drop_parasitics_of_io_pin(pin);
         Ok(())
     }
 
@@ -1044,6 +1046,7 @@ impl<'a> Txn<'a> {
             orient,
             status,
         });
+        self.drop_parasitics_of_io_pin(pin);
         Ok(())
     }
 
@@ -1841,20 +1844,16 @@ impl<'a> Txn<'a> {
         {
             Ok(i) => i,
             Err(i) => {
-                self.design.parasitics.insert(
-                    i,
-                    Arc::new(Parasitics {
-                        rc_corner: rc_corner.to_owned(),
-                        nets: BTreeMap::new(),
-                    }),
-                );
+                self.design
+                    .parasitics
+                    .insert(i, Arc::new(Parasitics::from_nets(rc_corner, [])));
                 i
             }
         };
         let p = Arc::make_mut(&mut self.design.parasitics[at]);
         let ids: Vec<NetId> = nets.iter().map(|(n, _)| *n).collect();
         for (n, rc) in nets {
-            p.nets.insert(n, Arc::new(rc));
+            p.insert(n, Arc::new(rc));
         }
         self.ops.push(Op::SetParasitics {
             rc_corner: rc_corner.into(),
@@ -1863,20 +1862,66 @@ impl<'a> Txn<'a> {
         Ok(())
     }
 
+    /// Drops the networks of the nets on the pins of `inst`, whose pins moved. One check when
+    /// no network is stored, so the placers pay nothing.
+    fn drop_parasitics_of_inst(&mut self, inst: InstId) {
+        if self.design.parasitics.is_empty() {
+            return;
+        }
+        for pin in self.design.pins_of(inst) {
+            let net = *self.design.pins.net.get(pin.raw());
+            self.drop_parasitics(net);
+        }
+    }
+
+    /// Drops the network of the net of the port of an I/O pin that moved or changed shape.
+    fn drop_parasitics_of_io_pin(&mut self, pin: IoPinId) {
+        if self.design.parasitics.is_empty() {
+            return;
+        }
+        let port = *self.design.io_pins.port.get(pin.raw());
+        let net = self.design.ports.net_of(port);
+        self.drop_parasitics(net);
+    }
+
+    /// Drops the networks of the nets of every live instance whose place differs from `old`.
+    fn drop_parasitics_of_moved(
+        &mut self,
+        old: &(
+            Column<Dbu>,
+            Column<Dbu>,
+            Column<Orient>,
+            Column<PlaceStatus>,
+        ),
+    ) {
+        for i in 0..self.design.insts.len() {
+            let t = &self.design.insts;
+            if !*t.alive.get(i)
+                || (old.0.get(i) == t.x.get(i)
+                    && old.1.get(i) == t.y.get(i)
+                    && old.2.get(i) == t.orient.get(i)
+                    && old.3.get(i) == t.status.get(i))
+            {
+                continue;
+            }
+            self.drop_parasitics_of_inst(InstId::new(i));
+        }
+    }
+
     /// Drops the stored networks of `net` in every RC corner and logs it, when it had any.
-    /// Only the RC corners (few) are looked at and one map entry removed, so the cost does not
-    /// grow with the number of stored nets, except that the first drop of a transaction clones
-    /// the shared map of its RC corner once (copy on write).
+    /// Only the RC corners (few) are looked at and one row cleared; the networks are a
+    /// chunked copy-on-write column, so a shared one copies one chunk, whatever the number of
+    /// stored nets.
     fn drop_parasitics(&mut self, net: Option<NetId>) {
         let Some(net) = net else { return };
         let mut hit = false;
         let mut i = 0;
         while i < self.design.parasitics.len() {
-            if self.design.parasitics[i].nets.contains_key(&net) {
+            if self.design.parasitics[i].get(net).is_some() {
                 hit = true;
                 let p = Arc::make_mut(&mut self.design.parasitics[i]);
-                p.nets.remove(&net);
-                if p.nets.is_empty() {
+                p.remove(net);
+                if p.is_empty() {
                     self.design.parasitics.remove(i);
                     continue;
                 }
@@ -1991,6 +2036,10 @@ impl<'a> Txn<'a> {
                 return Err(DbError::LengthMismatch { expected, got });
             }
         }
+        let old = (!self.design.parasitics.is_empty()).then(|| {
+            let t = &self.design.insts;
+            (t.x.clone(), t.y.clone(), t.orient.clone(), t.status.clone())
+        });
         self.design.insts.x = x;
         self.design.insts.y = y;
         self.design.insts.orient = orient;
@@ -2004,6 +2053,9 @@ impl<'a> Txn<'a> {
             orient: Box::new(orient),
             status: Box::new(status),
         });
+        if let Some(old) = old {
+            self.drop_parasitics_of_moved(&old);
+        }
         Ok(())
     }
 
