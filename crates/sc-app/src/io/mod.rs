@@ -8,10 +8,12 @@ mod def;
 mod gds;
 mod lib;
 mod sdc;
+mod spef;
 mod verilog;
 
 pub(crate) use def::write_def_file;
 pub use gds::write_stream as write_gds_stream;
+pub(crate) use spef::spef_net;
 
 /// Adds the commands of every format to `reg`.
 pub(crate) fn add_all(reg: &mut Registry, build: &BuildId) {
@@ -20,5 +22,6 @@ pub(crate) fn add_all(reg: &mut Registry, build: &BuildId) {
     gds::add(reg);
     lib::add(reg);
     sdc::add(reg);
+    spef::add(reg);
     verilog::add(reg);
 }

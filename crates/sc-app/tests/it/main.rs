@@ -38,6 +38,7 @@ mod opt_repair_hold;
 mod opt_repair_timing;
 mod opt_signoff;
 mod opt_stores;
+mod parasitics_commands;
 mod pdn_ring;
 mod pdn_sky130;
 mod phases;

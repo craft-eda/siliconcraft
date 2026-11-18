@@ -1,4 +1,4 @@
-//! The routing commands: `route.antenna_check`, `route.check`, `route.detailed`, `route.estimate`, `route.global`,
+//! The routing commands: `route.antenna_check`, `route.check`, `route.detailed`, `route.estimate`, `route.extract`, `route.global`,
 //! `route.pin_access`, `io.write_guides` and `io.read_guides`, and the `groute` extension.
 
 use crate::registry::Registry;
@@ -7,6 +7,7 @@ mod antenna;
 mod check;
 mod detailed;
 mod estimate;
+mod extract;
 mod global;
 pub(crate) mod groute;
 mod guides;
@@ -27,6 +28,7 @@ pub(crate) fn add_all(reg: &mut Registry) {
     check::add(reg);
     detailed::add(reg);
     estimate::add(reg);
+    extract::add(reg);
     global::add(reg);
     guides::add(reg);
     pin_access::add(reg);

@@ -1953,7 +1953,7 @@ mod tests {
                 "use sc_io::def::read;",
                 "use sc_io::lef::read;",
                 "use sc_io::sdc::read;",
-                "use sc_io::spef::write;",
+                "use sc_io::guides::read;",
                 "use sc_io::bookshelf::load;",
                 "use sc_io::liberty::Expr;",
                 "use sc_io::liberty::CONSTRUCTS;",

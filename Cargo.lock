@@ -4862,6 +4862,7 @@ dependencies = [
  "sc-rcx-rules",
  "sc-route",
  "sc-sat",
+ "sc-spef",
  "sc-steiner",
  "sc-synth",
  "sc-text",

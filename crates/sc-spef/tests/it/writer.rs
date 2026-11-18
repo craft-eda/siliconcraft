@@ -58,9 +58,9 @@ const HEAD: &str = "*SPEF \"ieee 1481-1999\"\n*DESIGN \"top\"\n\
     *DELIMITER :\n*BUS_DELIMITER []\n*T_UNIT 1 PS\n*C_UNIT 1 FF\n*R_UNIT 1 KOHM\n\
     *L_UNIT 1 HENRY\n";
 
-/// The bytes the writer of `sc-io` gives for the same inputs (ground capacitors only).
+/// The exact text of a net with ground capacitors only, with and without a name map.
 #[test]
-fn writer_matches_sc_io_bytes() {
+fn writer_golden_bytes() {
     let text = write_spef_string(&header(false), &[two_pin_net()]).unwrap();
     let want = format!(
         "{HEAD}\n*PORTS\na I\ny O\n\n*D_NET n1 3.5\n*CONN\n*P a I\n\
@@ -290,4 +290,161 @@ fn a_pin_in_a_capacitor_with_the_text_of_a_net_node_is_spf0005() {
     assert_eq!(d.code().as_str(), "SPF0005");
     // With the name map the instance has an id of its own.
     write_spef_string(&header(true), &nets).unwrap();
+}
+
+/// A bit of a bus whose name has brackets: the brackets of the name are escaped, the bit is
+/// not, in the `*D_NET` line, in an internal node and in the name map. A scalar with brackets
+/// in its name escapes all of them.
+#[test]
+fn a_bus_bit_escapes_the_brackets_of_its_bus_name_only() {
+    let net = |name: &str, bit| SpefNet {
+        name: name.to_owned(),
+        bit,
+        conns: vec![],
+        caps: vec![ground(SpefNode::Internal(1), 1.0)],
+        res: vec![],
+    };
+    let header = |map| SpefHeader {
+        ports: vec![],
+        ..header(map)
+    };
+    let text = write_spef_string(&header(false), &[net("g[2].q", Some(1))]).unwrap();
+    assert_eq!(
+        text,
+        format!("{HEAD}\n*D_NET g\\[2\\]\\.q[1] 1\n*CONN\n*CAP\n1 g\\[2\\]\\.q[1]:1 1\n*END\n")
+    );
+    let text = write_spef_string(&header(true), &[net("g[2].q", Some(1))]).unwrap();
+    assert!(text.contains("\n*1 g\\[2\\]\\.q[1]\n"), "{text}");
+    let text = write_spef_string(&header(false), &[net("g[2]", None)]).unwrap();
+    assert!(text.contains("\n*D_NET g\\[2\\] 1\n"), "{text}");
+    // The bit and the scalar of the same text are two names.
+    let two = [net("a", Some(0)), net("a[0]", None)];
+    assert!(write_spef_string(&header(false), &two).is_ok());
+}
+
+/// Numbers are the exact shortest text of the value, zero is written without a sign, and the
+/// limits of the range are written while a value beyond them is `SPF0006`.
+#[test]
+fn numbers_are_exact_ranges_hold_and_zero_is_normalised() {
+    let cap_of = |v: f64| {
+        let mut n = two_pin_net();
+        n.caps = vec![ground(SpefNode::Internal(1), v)];
+        write_spef_string(&header(false), &[n])
+    };
+    let text = cap_of(0.1 + 0.2).unwrap();
+    assert!(text.contains("\n1 n1:1 0.30000000000000004\n"), "{text}");
+    assert!(text.contains("\n*D_NET n1 0.30000000000000004\n"), "{text}");
+    assert!(cap_of(1e-12).unwrap().contains("\n1 n1:1 0.000000000001\n"));
+    assert!(cap_of(1e12).unwrap().contains("\n1 n1:1 1000000000000\n"));
+    assert!(cap_of(-0.0).unwrap().contains("\n1 n1:1 0\n"));
+    assert!(cap_of(0.0).unwrap().contains("\n1 n1:1 0\n"));
+    for v in [0.1 + 0.2, 123_456.789_012_345_6, 1e12] {
+        let text = cap_of(v).unwrap();
+        let w = text
+            .lines()
+            .find_map(|l| l.strip_prefix("1 n1:1 "))
+            .unwrap();
+        assert_eq!(w.parse::<f64>().unwrap(), v);
+    }
+    // A resistance and a coordinate have the same range; a negative coordinate is fine.
+    for (v, edit) in [(1e-13, 1_u8), (-0.5, 1), (2e12, 2), (1e13, 2)] {
+        let mut n = two_pin_net();
+        match edit {
+            1 => n.res[0].2 = v,
+            _ => {
+                n.conns[0] = SpefConn::Port {
+                    name: "a".to_owned(),
+                    dir: SpefDir::Input,
+                    xy: Some((v, 0.0)),
+                };
+            }
+        }
+        let d = write_spef_string(&header(false), &[n]).unwrap_err();
+        assert_eq!(d.code().as_str(), "SPF0006", "{v}");
+        assert!(
+            d.message
+                .contains(" is outside the range the writer writes: "),
+            "{}",
+            d.message
+        );
+    }
+    let mut n = two_pin_net();
+    n.conns[0] = SpefConn::Port {
+        name: "a".to_owned(),
+        dir: SpefDir::Input,
+        xy: Some((-2.5, 0.0)),
+    };
+    let text = write_spef_string(&header(false), &[n]).unwrap();
+    assert!(text.contains("*P a I *C -2.5 0\n"), "{text}");
+}
+
+#[test]
+fn output_is_deterministic() {
+    let mut other = two_pin_net();
+    other.name = "n0".to_owned();
+    other.conns.push(SpefConn::Pin {
+        inst: "u1".to_owned(),
+        pin: "X".to_owned(),
+        dir: SpefDir::Output,
+        xy: None,
+        cell: Some("c".to_owned()),
+    });
+    let nets = [two_pin_net(), other];
+    for map in [false, true] {
+        let a = write_spef_string(&header(map), &nets).unwrap();
+        let b = write_spef_string(&header(map), &nets).unwrap();
+        let mut c = Vec::new();
+        write_spef(&header(map), &nets, &mut c).unwrap();
+        assert_eq!(a, b);
+        assert_eq!(a.as_bytes(), &c[..]);
+    }
+    // Instance ids follow the name order, not the order of first use.
+    let text = write_spef_string(&header(true), &nets).unwrap();
+    assert!(
+        text.contains("\n*NAME_MAP\n*1 n1\n*2 n0\n*3 u0\n*4 u1\n"),
+        "{text}"
+    );
+}
+
+/// The `*` keywords of a text: the words that start with `*` and a capital letter.
+fn keywords(text: &str) -> std::collections::BTreeSet<String> {
+    text.split_whitespace()
+        .filter(|w| {
+            let mut c = w.chars();
+            c.next() == Some('*') && c.next().is_some_and(|x| x.is_ascii_uppercase())
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn written_list_matches_output() {
+    use std::collections::BTreeSet;
+    let mut net = two_pin_net();
+    net.conns[0] = SpefConn::Port {
+        name: "a".to_owned(),
+        dir: SpefDir::Input,
+        xy: Some((1.0, 2.0)),
+    };
+    net.caps.push(SpefCap {
+        a: SpefNode::Internal(1),
+        b: Some(SpefPartner::Pin {
+            inst: "u0".to_owned(),
+            pin: "A".to_owned(),
+        }),
+        ff: 0.5,
+    });
+    let text = write_spef_string(&header(true), &[net]).unwrap();
+    let want: BTreeSet<String> = sc_spef::WRITTEN
+        .iter()
+        .map(|(_, k)| (*k).to_owned())
+        .collect();
+    assert_eq!(keywords(&text), want, "{text}");
+    assert_eq!(
+        sc_spef::WRITTEN.len(),
+        want.len(),
+        "a keyword is listed twice"
+    );
+    let plain = write_spef_string(&header(false), &[two_pin_net()]).unwrap();
+    assert!(keywords(&plain).is_subset(&want));
 }

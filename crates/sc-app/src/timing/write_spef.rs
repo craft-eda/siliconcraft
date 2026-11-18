@@ -1,9 +1,12 @@
 //! `timing.write_spef`: the wires of the timer as SPEF.
 //!
-//! The trees and the unit RC are those of the Steiner wire model (`timing.wire = steiner`), as
-//! the timing engine design says (section 5): every node of a tree is a SPEF node, a Steiner
+//! A net with a stored network (`route.extract`, `io.read_spef`) in the first RC corner of the
+//! design is written from it: its nodes, resistors and capacitances to ground. Every other net
+//! has the tree and the unit RC of the Steiner wire model (`timing.wire = steiner`), as the
+//! timing engine design says (section 5): every node of a tree is a SPEF node, a Steiner
 //! point is an internal node, each edge is one resistor and its capacitance is split equally
 //! between its two nodes. Pin capacitances are left out; a reader takes them from the library.
+//! The nets come in net order of the database.
 
 use std::collections::BTreeMap;
 
@@ -11,10 +14,10 @@ use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _,
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs;
-use sc_io::spef::{SpefConn, SpefDir, SpefHeader, SpefNet, SpefNode, write_spef_string};
 use sc_kernel::{Backend, Ctx};
+use sc_spef::{SpefCap, SpefConn, SpefDir, SpefHeader, SpefNet, SpefNode, write_spef_string};
 use sc_timing::codes::INVARIANT;
-use sc_timing::prop::wire::NetParasitics;
+use sc_timing::prop::wire::{NetParasitics, key_of};
 use sc_timing::source::PinKind;
 use sc_timing::{Timer, TimingKnobs, WireKnobs};
 use schemars::JsonSchema;
@@ -104,11 +107,19 @@ fn dir(kind: PinKind) -> SpefDir {
 }
 
 /// What [`records`] gives: the output without its path, the nets and the ports.
-type Records = (SpefWritten, Vec<SpefNet>, Vec<(String, SpefDir)>);
+type Records = (
+    SpefWritten,
+    Vec<(sc_core::id::NetId, SpefNet)>,
+    BTreeMap<String, SpefDir>,
+);
 
 /// The SPEF records of the nets of `t`, the ports they reach and the counts of resistors and
 /// capacitors.
-fn records(t: &Timer, at: &dyn sc_db::PlacementView) -> Result<Records, Diagnostic> {
+fn records(
+    t: &Timer,
+    at: &dyn sc_db::PlacementView,
+    stored: Option<&sc_db::Parasitics>,
+) -> Result<Records, Diagnostic> {
     let p = t.net_parasitics(at)?.ok_or_else(|| {
         Diagnostic::new(
             INVARIANT,
@@ -120,6 +131,10 @@ fn records(t: &Timer, at: &dyn sc_db::PlacementView) -> Result<Records, Diagnost
     let mut nets = Vec::with_capacity(p.nets.len());
     let (mut res, mut caps) = (0_u64, 0_u64);
     for n in &p.nets {
+        let key = key_of(t.graph(), n.net);
+        if stored.is_some_and(|s| s.get(key).is_some()) {
+            continue;
+        }
         let mut conns = Vec::with_capacity(n.pins.len());
         for (i, &v) in n.pins.iter().enumerate() {
             let xy = t.location(v, at).map(|at| (um(at.x), um(at.y)));
@@ -130,7 +145,7 @@ fn records(t: &Timer, at: &dyn sc_db::PlacementView) -> Result<Records, Diagnost
                     pin,
                     dir: d,
                     xy,
-                    cell,
+                    cell: Some(cell),
                 }),
                 (SpefNode::Port(name), _) => {
                     ports.insert(name.clone(), d);
@@ -150,7 +165,11 @@ fn records(t: &Timer, at: &dyn sc_db::PlacementView) -> Result<Records, Diagnost
         let mut r = Vec::with_capacity(n.rc.len());
         for k in 0..n.rc.len() {
             let here = node(t, n, by_rc[k])?;
-            cap.push((here.clone(), n.rc.c[k]));
+            cap.push(SpefCap {
+                a: here.clone(),
+                b: None,
+                ff: n.rc.c[k],
+            });
             if k > 0 {
                 let parent = node(t, n, by_rc[n.rc.parent[k] as usize])?;
                 r.push((parent, here, n.rc.r[k]));
@@ -159,13 +178,16 @@ fn records(t: &Timer, at: &dyn sc_db::PlacementView) -> Result<Records, Diagnost
         res += r.len() as u64;
         caps += cap.len() as u64;
         let (name, bit) = t.net_name_bit(n.net);
-        nets.push(SpefNet {
-            name,
-            bit,
-            conns,
-            caps: cap,
-            res: r,
-        });
+        nets.push((
+            key,
+            SpefNet {
+                name,
+                bit,
+                conns,
+                caps: cap,
+                res: r,
+            },
+        ));
     }
     let out = SpefWritten {
         path: String::new(),
@@ -181,7 +203,7 @@ fn records(t: &Timer, at: &dyn sc_db::PlacementView) -> Result<Records, Diagnost
             c_ff_per_um: p.unit.v.1,
         },
     };
-    Ok((out, nets, ports.into_iter().collect()))
+    Ok((out, nets, ports))
 }
 
 struct WriteSpefCmd;
@@ -200,7 +222,7 @@ impl Command<Ctx> for WriteSpefCmd {
             &[],
         )
         .with_description(
-            "Writes the wires of the timer as SPEF to `path`: the Steiner tree and the unit RC of every net that the Steiner wire model times, whatever `timing.wire` says (a SPEF file holds wires).\n\n\
+            "Writes the wires of the timer as SPEF to `path`. A net with a stored network (`route.extract`, `io.read_spef`) in the first RC corner of the design is written from it: its nodes, resistors and capacitances to ground. Every other net that the Steiner wire model times has its Steiner tree and the unit RC, whatever `timing.wire` says (a SPEF file holds wires).\n\n\
             Every pin of a net is a node, every Steiner point an internal node `<net>:<n>`, every tree edge one resistor, and the wire capacitance of an edge is split equally between its two nodes. Pin capacitances are not written: a reader takes them from the library. Nets of the clock network, which the timer keeps ideal, and nets without a driver or without a sink are not written. Capacitances are in fF, resistances in kOhm, and every number is the exact value the timer uses. A net that is a bus bit is written as its bus name, brackets escaped, followed by the bit.\n\n\
             The output gives the counts and the unit RC of each direction, and so do the metrics `timing.spef.nets`, `timing.spef.resistors`, `timing.spef.capacitors`, `timing.spef.r_kohm_per_um.horizontal|vertical` and `timing.spef.c_ff_per_um.horizontal|vertical`.\n\n\
             The design must have constraints (the clock network, whose nets have no wires, comes from them) and be placed; a pin without a location is `TIM0401`. The command changes nothing in the design and provides the fact `parasitics`; any later move invalidates it.",
@@ -246,7 +268,7 @@ params = { path = "out/help/flat.spef" }
             ),
         ]})
         .with_see_also(&["timing.report", "place.legalize"])
-        .with_diagnostics(&["TIM0401", "TIM0403", "TIM0408", "SPF0001", "SPF0002", "SPF0003", "SPF0006", "IO0002"])
+        .with_diagnostics(&["TIM0401", "TIM0403", "TIM0408", "SPF0001", "SPF0002", "SPF0003", "SPF0004", "SPF0005", "SPF0006", "SPF0007", "SPF0008", "IO0002"])
         .with_outputs(&["path"])
         .with_summary(&["timing.spef.nets", "timing.spef.capacitors"])
         .with_facts(
@@ -278,12 +300,42 @@ params = { path = "out/help/flat.spef" }
                 .name(*snap.design.modules.name.get(m.raw()))
                 .to_owned()
         });
-        let (mut out, nets, ports) = records(&t, &sc_db::DesignPlacement::new(&snap))?;
+        let d = &snap.design;
+        let stored = d
+            .corners
+            .first()
+            .and_then(|c| d.parasitics.iter().find(|p| p.rc_corner == c.rc))
+            .map(|p| &**p);
+        let (mut out, mut nets, mut ports) =
+            records(&t, &sc_db::DesignPlacement::new(&snap), stored)?;
+        if let Some(stored) = stored {
+            // The stored networks: ports and pins of each net from the design.
+            let pins = d.net_pins();
+            let mut port_nets: BTreeMap<u32, Vec<sc_core::id::PortId>> = BTreeMap::new();
+            if let Some(top) = d.top {
+                for q in d.module_ports(top) {
+                    let id = sc_core::id::PortId::new(q);
+                    if let Some(n) = d.ports.net_of(id) {
+                        port_nets.entry(n.raw()).or_default().push(id);
+                    }
+                }
+            }
+            for (net, rc) in stored.iter() {
+                let on_net = port_nets.get(&net.raw()).map_or(&[][..], Vec::as_slice);
+                let sn = crate::io::spef_net(d, net, rc, on_net, &mut ports, pins.row(net.index()));
+                out.resistors += sn.res.len() as u64;
+                out.capacitors += sn.caps.len() as u64;
+                nets.push((net, sn));
+            }
+            nets.sort_by_key(|(n, _)| *n);
+            out.nets = nets.len() as u64;
+        }
+        let nets: Vec<SpefNet> = nets.into_iter().map(|(_, n)| n).collect();
         let text = write_spef_string(
             &SpefHeader {
                 design,
                 name_map: false,
-                ports,
+                ports: ports.into_iter().collect(),
             },
             &nets,
         )?;

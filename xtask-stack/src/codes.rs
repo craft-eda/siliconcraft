@@ -107,10 +107,11 @@ mod tests {
             (
                 "sc-io",
                 vec![
-                    "BKS", "DEF", "GDE", "GDS", "IGR", "IO", "LEF", "LIB", "SDC", "SPF", "VLG",
+                    "BKS", "DEF", "GDE", "GDS", "IGR", "IO", "LEF", "LIB", "SDC", "VLG",
                 ],
             ),
             ("sc-db", vec!["SCL", "DB"]),
+            ("sc-spef", vec!["SPF"]),
             ("sc-rcx-rules", vec!["RCX"]),
             ("sc-extract", vec!["EXT"]),
             ("sc-libbuild", vec!["LB"]),

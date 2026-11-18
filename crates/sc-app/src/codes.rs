@@ -274,6 +274,18 @@ pub const UNKNOWN_SCENARIO: Code = Code::error("APP1425");
 pub const STEP_ONE_SCENARIO: Code = Code::note("APP1426");
 /// A step times one corner of a design that has more.
 pub const STEP_ONE_CORNER: Code = Code::note("APP1427");
+/// A command that stores RC networks finds no RC corner to store them for.
+pub const NO_RC_CORNER: Code = Code::error("APP1428");
+/// A net of a SPEF file is not in the design.
+pub const SPEF_NET_UNKNOWN: Code = Code::warning("APP1429");
+/// A pin or port of a SPEF net does not fit the design.
+pub const SPEF_NODE_UNKNOWN: Code = Code::warning("APP1430");
+/// A value of a SPEF net is not one the database can store.
+pub const SPEF_VALUE: Code = Code::warning("APP1431");
+/// Coupling capacitors of a SPEF file are added to the capacitance to ground.
+pub const SPEF_COUPLING_FOLDED: Code = Code::note("APP1432");
+/// A SPEF file names one net of the design twice.
+pub const SPEF_NET_TWICE: Code = Code::warning("APP1433");
 
 /// A flow script has an extension whose front end this build does not have.
 pub const SCRIPT_FRONT_END_MISSING: Code = Code::error("APP1301");
@@ -1043,6 +1055,36 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The design has more than one scenario, and the step works on the first one only: it reads its timing from the first scenario (its corner and its mode). The message names the step and the scenario. The result is right for that scenario and is not checked against the others. Run `timing.slack` or `timing.summary` for the others. Severity: note.",
     },
     CodeInfo {
+        code: NO_RC_CORNER,
+        summary: "no RC corner to store networks for",
+        explanation: "`route.extract` or `io.read_spef` was given no `rc_corner` and the design has no corner, whose RC corner is the default. Load the libraries with `lib.load` or name the RC corner. Severity: error.",
+    },
+    CodeInfo {
+        code: SPEF_NET_UNKNOWN,
+        summary: "SPEF net is not in the design",
+        explanation: "A net of the SPEF file has no net of the design with its name and bit, so `io.read_spef` leaves it out. The message gives the number of such nets and the first. A file of another netlist, or of supply nets the design does not hold, gives this. Severity: warning.",
+    },
+    CodeInfo {
+        code: SPEF_NODE_UNKNOWN,
+        summary: "SPEF pin or port does not fit the design",
+        explanation: "A net of the SPEF file names an instance pin or a port that the design does not have, or that is on another net of the design, so `io.read_spef` leaves the net out. The message gives the number of such nets and the first, with the pin or port. Severity: warning.",
+    },
+    CodeInfo {
+        code: SPEF_VALUE,
+        summary: "SPEF value the database cannot store",
+        explanation: "A capacitance or resistance of a net of the SPEF file is not a finite number of at least 0, so `io.read_spef` leaves the net out. The message gives the number of such nets and the first, with the value. Severity: warning.",
+    },
+    CodeInfo {
+        code: SPEF_COUPLING_FOLDED,
+        summary: "SPEF coupling added to the capacitance to ground",
+        explanation: "The database stores no coupling capacitors, so `io.read_spef` adds each coupling capacitor of a net to the capacitance to ground of its node on that net. The message gives the number of capacitors. Severity: note.",
+    },
+    CodeInfo {
+        code: SPEF_NET_TWICE,
+        summary: "SPEF file names a net twice",
+        explanation: "Two nets of the SPEF file (for example a bus bit and a scalar of the same text, or two spellings) name one net of the design, so `io.read_spef` keeps the first and leaves the others out. The message gives the number of such nets and the first. Severity: warning.",
+    },
+    CodeInfo {
         code: STEP_ONE_CORNER,
         summary: "a step uses one corner of a design that has more",
         explanation: "The design has more than one corner, and the step works on the first one only: it reads its timing from the first corner. The message names the step and the corner. The result is right for that corner and is not checked against the others. Run `timing.slack` or `timing.summary` for the others. Severity: note.",
@@ -1406,6 +1448,11 @@ pub fn registered() -> Vec<CrateCodes> {
             krate: "sc-io",
             about: "File access (`IO`) and the LEF (`LEF`) and Liberty (`LIB`) readers.",
             codes: &[sc_io::CODES],
+        },
+        CrateCodes {
+            krate: "sc-spef",
+            about: "The SPEF reader and writer (`SPF`).",
+            codes: &[sc_spef::codes::CODES],
         },
         CrateCodes {
             krate: "sc-rcx-rules",

@@ -1,4 +1,4 @@
-//! `cargo xtask bench spef-roundtrip`: `OpenSTA` reads the SPEF of `sc_io::spef` and must
+//! `cargo xtask bench spef-roundtrip`: `OpenSTA` reads the SPEF of `sc_spef` and must
 //! report the parasitics that were written.
 //!
 //! The network is hand-built (`cases()`): ten nets of sky130 buffers. One net is a tree with
@@ -38,7 +38,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use sc_io::spef::{SpefConn, SpefDir, SpefHeader, SpefNet, SpefNode, write_spef_string};
+use sc_spef::{SpefCap, SpefConn, SpefDir, SpefHeader, SpefNet, SpefNode, write_spef_string};
 
 use crate::reference::binary;
 
@@ -72,6 +72,13 @@ fn pin(inst: &str, pin: &str) -> SpefNode {
     }
 }
 
+/// Capacitors to ground from node and value pairs.
+fn caps(v: Vec<(SpefNode, f64)>) -> Vec<SpefCap> {
+    v.into_iter()
+        .map(|(a, ff)| SpefCap { a, b: None, ff })
+        .collect()
+}
+
 fn port(name: &str) -> SpefNode {
     SpefNode::Port(name.to_owned())
 }
@@ -82,7 +89,7 @@ fn conn_pin(inst: &str, pin: &str, dir: SpefDir, xy: Option<(f64, f64)>) -> Spef
         pin: pin.to_owned(),
         dir,
         xy,
-        cell: CELL.to_owned(),
+        cell: Some(CELL.to_owned()),
     }
 }
 
@@ -119,7 +126,7 @@ fn tree_case() -> Case {
                 conn_pin("u2", "A", Input, None),
                 conn_pin("u3", "A", Input, None),
             ],
-            caps: vec![
+            caps: caps(vec![
                 (pin("u0", "X"), 1.5),
                 (j.clone(), 2.0),
                 (k.clone(), 0.75),
@@ -127,7 +134,7 @@ fn tree_case() -> Case {
                 (pin("u1", "A"), 0.5),
                 (pin("u2", "A"), 0.375),
                 (pin("u3", "A"), 0.25),
-            ],
+            ]),
             res: vec![
                 (pin("u0", "X"), j.clone(), 0.25),
                 (j.clone(), pin("u1", "A"), 0.125),
@@ -158,11 +165,11 @@ fn cases() -> Vec<Case> {
                     conn_pin("u0", "A", Input, None),
                     conn_pin(V1, "A", Input, None),
                 ],
-                caps: vec![
+                caps: caps(vec![
                     (port("a"), 0.5),
                     (pin("u0", "A"), 0.25),
                     (pin(V1, "A"), 0.375),
-                ],
+                ]),
                 res: vec![
                     (port("a"), pin("u0", "A"), 0.1875),
                     (port("a"), pin(V1, "A"), 0.3125),
@@ -180,11 +187,11 @@ fn cases() -> Vec<Case> {
                 name: y.to_owned(),
                 bit: None,
                 conns: vec![conn_pin(&u, "X", Output, None), conn_port(y, Output)],
-                caps: vec![
+                caps: caps(vec![
                     (pin(&u, "X"), 0.5),
                     (SpefNode::Internal(1), 0.25),
                     (port(y), 0.125),
-                ],
+                ]),
                 res: vec![
                     (pin(&u, "X"), SpefNode::Internal(1), 0.0625),
                     (SpefNode::Internal(1), port(y), 0.03125),
@@ -203,11 +210,11 @@ fn cases() -> Vec<Case> {
                 conn_pin(V1, "X", Output, None),
                 conn_pin("u5", "A", Input, None),
             ],
-            caps: vec![
+            caps: caps(vec![
                 (pin(V1, "X"), 0.5),
                 (SpefNode::Internal(1), 0.25),
                 (pin("u5", "A"), 0.125),
-            ],
+            ]),
             res: vec![
                 (pin(V1, "X"), SpefNode::Internal(1), 0.0625),
                 (SpefNode::Internal(1), pin("u5", "A"), 0.5),
@@ -222,7 +229,7 @@ fn cases() -> Vec<Case> {
             name: "b".to_owned(),
             bit: None,
             conns: vec![conn_port("b", Input), conn_pin("u6", "A", Input, None)],
-            caps: vec![(port("b"), 0.25), (pin("u6", "A"), 0.125)],
+            caps: caps(vec![(port("b"), 0.25), (pin("u6", "A"), 0.125)]),
             res: vec![(port("b"), pin("u6", "A"), 0.25)],
         },
         driver: port("b"),
@@ -236,11 +243,11 @@ fn cases() -> Vec<Case> {
                 conn_pin("u6", "X", Output, None),
                 conn_pin("u7", "A", Input, None),
             ],
-            caps: vec![
+            caps: caps(vec![
                 (pin("u6", "X"), 0.375),
                 (SpefNode::Internal(1), 0.5),
                 (pin("u7", "A"), 0.25),
-            ],
+            ]),
             res: vec![
                 (pin("u6", "X"), SpefNode::Internal(1), 0.125),
                 (SpefNode::Internal(1), pin("u7", "A"), 0.375),
@@ -254,7 +261,7 @@ fn cases() -> Vec<Case> {
             name: "w".to_owned(),
             bit: None,
             conns: vec![conn_pin("u7", "X", Output, None), conn_port("w", Output)],
-            caps: vec![(pin("u7", "X"), 0.5), (port("w"), 0.25)],
+            caps: caps(vec![(pin("u7", "X"), 0.5), (port("w"), 0.25)]),
             res: vec![(pin("u7", "X"), port("w"), 0.0625)],
         },
         driver: pin("u7", "X"),
@@ -267,7 +274,7 @@ fn cases() -> Vec<Case> {
             name: "z".to_owned(),
             bit: None,
             conns: vec![conn_pin("u5", "X", Output, None), conn_port("z", Output)],
-            caps: vec![(pin("u5", "X"), 1e-9), (port("z"), 2e-9)],
+            caps: caps(vec![(pin("u5", "X"), 1e-9), (port("z"), 2e-9)]),
             res: vec![(pin("u5", "X"), port("z"), 1e6)],
         },
         driver: pin("u5", "X"),
@@ -320,8 +327,8 @@ impl Tree {
     /// The tree of `net`, with `pin_cap_ff` added at every node in `loads`.
     fn new(net: &SpefNet, root: &SpefNode, loads: &[SpefNode], pin_cap_ff: f64) -> Self {
         let mut cap: BTreeMap<String, f64> = BTreeMap::new();
-        for (n, c) in &net.caps {
-            *cap.entry(key(n)).or_default() += c;
+        for c in &net.caps {
+            *cap.entry(key(&c.a)).or_default() += c.ff;
         }
         // A port load has no pin capacitance.
         for l in loads.iter().filter(|l| matches!(l, SpefNode::Pin { .. })) {
@@ -535,7 +542,7 @@ fn compare(nets: &[SpefNet], cases: &[Case], r: &Readback) -> (Vec<String>, Vec<
     let mut c = Cmp::default();
     for (ci, (net, case)) in nets.iter().zip(cases).enumerate() {
         let name = &full_name(net);
-        let total: f64 = net.caps.iter().map(|(_, v)| v).sum();
+        let total: f64 = net.caps.iter().map(|c| c.ff).sum();
         match r.wire_cap_f.get(&ci) {
             Some(v) => c.check(
                 &format!("net {name} wire capacitance (fF)"),
@@ -649,7 +656,7 @@ fn mutants(base: &[SpefNet]) -> Vec<(String, Vec<SpefNet>)> {
         }
         for i in 0..net.caps.len() {
             let mut nets = base.to_vec();
-            nets[n].caps[i].1 *= 1.5;
+            nets[n].caps[i].ff *= 1.5;
             out.push((
                 format!("capacitor {} of net {}", i + 1, full_name(net)),
                 nets,
@@ -732,7 +739,7 @@ mod tests {
             name: "n".to_owned(),
             bit: None,
             conns: vec![],
-            caps: vec![(port("d"), 1.0), (port("l"), 2.0)],
+            caps: caps(vec![(port("d"), 1.0), (port("l"), 2.0)]),
             res: vec![(port("d"), port("l"), 4.0)],
         };
         let t = Tree::new(&net, &port("d"), &[], 0.0);
@@ -770,7 +777,7 @@ mod tests {
             ..Readback::default()
         };
         for (i, n) in nets.iter().enumerate() {
-            let t: f64 = n.caps.iter().map(|(_, c)| c).sum();
+            let t: f64 = n.caps.iter().map(|c| c.ff).sum();
             r.wire_cap_f.insert(i, t * 1e-15);
         }
         r.wire_cap_f.insert(N1, 6.0e-15);
