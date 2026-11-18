@@ -1392,8 +1392,9 @@ guide = "routing/global-routing#track-assignment"
 name = "Track assignment"
 need = "Assign wires to tracks"
 reference = "drt"
-status = "planned"
+status = "in-progress"
 issues = [84]
+note = "`route.detailed` runs the track assignment of the reference before the repair: strips of 50 GCells in batches of 8, wires of the guides placed by the cost of overlap, direction, pin and alignment, a second iteration over the wires that overlap, the same at any thread count. It reports counts; the repair does not read its wires yet."
 
 [[capability]]
 guide = "routing/detailed-routing#detailed-routing"
@@ -3866,16 +3867,6 @@ need = "Separate nets that are critical for crosstalk during global routing."
 reference = "none"
 status = "planned"
 issues = [445]
-own = true
-note = "Expected impact: medium. Own design."
-
-[[capability]]
-guide = "routing/global-routing#track-assignment"
-name = "Criticality-ordered, cost-based track assignment"
-need = "Assign wires to tracks by cost in criticality order with rising overlap penalties."
-reference = "drt (stage exists, no costs documented)"
-status = "planned"
-issues = [446]
 own = true
 note = "Expected impact: medium. Own design."
 

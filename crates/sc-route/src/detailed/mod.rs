@@ -215,6 +215,9 @@ pub struct DetailedResult {
     pub repair: repair::RepairReport,
     /// The notes of the pass, in layer order.
     pub notes: Vec<Diagnostic>,
+    /// The track assignment that ran before the windows: the wires and the counts. The routes
+    /// do not read it.
+    pub ta: crate::ta::TaResult,
 }
 
 fn bbox(pieces: impl Iterator<Item = Rect>) -> Option<Rect> {
@@ -241,7 +244,7 @@ fn bbox(pieces: impl Iterator<Item = Rect>) -> Option<Rect> {
 /// # Errors
 /// `RTE0020` for a pair with no via at all.
 #[allow(clippy::cast_possible_truncation, reason = "few vias")]
-fn choose_vias(input: &DetailedInput, tech: &Tech) -> Result<Vec<PairVia>, Diagnostic> {
+pub(crate) fn choose_vias(input: &DetailedInput, tech: &Tech) -> Result<Vec<PairVia>, Diagnostic> {
     let mut out = Vec::new();
     for pair in input.layers.windows(2) {
         let (lo, hi) = (&pair[0], &pair[1]);
@@ -313,7 +316,7 @@ fn via_extent(input: &DetailedInput) -> i32 {
 
 /// The tables of a pass.
 #[allow(clippy::cast_possible_truncation, reason = "lengths inside the die")]
-fn kit_of<'a>(
+pub(crate) fn kit_of<'a>(
     input: &'a DetailedInput,
     pairs: Vec<PairVia>,
     tech: &'a Tech,
@@ -523,6 +526,9 @@ pub fn route_rows(
             .collect())
     })?;
     let guides: Vec<NetGuide> = guides.into_iter().flatten().collect();
+    // Track assignment reads the guides and the fixed shapes and changes nothing the routes read.
+    let ta = crate::ta::run(&kit, input, &guides, &store, &[], job, live)?;
+    notes.extend(ta.report.notes.iter().cloned());
     // Row 0 of the repair makes the first routes: the store holds the access vias only.
     let mut routes: Vec<RoutedNet> = vec![RoutedNet::default(); input.nets.len()];
     let sets = options.access_points && options.repair_access;
@@ -612,6 +618,7 @@ pub fn route_rows(
         opens,
         repair: report,
         notes,
+        ta,
     })
 }
 

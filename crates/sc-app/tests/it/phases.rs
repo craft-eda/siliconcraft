@@ -340,6 +340,7 @@ const DROUTE_PHASES: &[&str] = &[
     "select",
     "result",
     "guides",
+    "track_assignment",
     "swap_access",
     "repair_build",
     "check",

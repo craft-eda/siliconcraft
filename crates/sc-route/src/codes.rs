@@ -90,6 +90,9 @@ pub const LAYERS_CUT: Code = Code::note("RTE0042");
 /// The saved rows of the repair cannot be used.
 pub const SAVED_ROWS: Code = Code::error("RTE0043");
 
+/// A wire of the guides has no track in its `GCell`.
+pub const NO_TRACK_IN_GCELL: Code = Code::warning("RTE0044");
+
 /// Every code of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -161,6 +164,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SAVED_ROWS,
         summary: "the saved rows of the repair cannot be used",
         explanation: "The detailed repair was asked to save its state after each row (`route.detailed.save_rows`) or to go on at a row (`route.detailed.start_row`), and the request cannot be met: a file is missing for it, the file is no file of saved rows, it is damaged, it belongs to another design, or it holds another row than the one before `start_row`. The message names the cause. The routing is not run. Severity: error.",
+    },
+    CodeInfo {
+        code: NO_TRACK_IN_GCELL,
+        summary: "a wire of the guides has no track in its GCell",
+        explanation: "Track assignment puts each wire of the guides on a track inside the GCell of its first cell, and on a one-direction layer inside the part of it where a via to a neighbouring layer stays in the die. The wire has no such track, so it stays unplaced; the reference stops here. The message gives the count and the first net, layer and GCell. Give the layer tracks (`floorplan.init` or `TRACKS` in the DEF) with a pitch below the GCell side. Severity: warning.",
     },
     CodeInfo {
         code: LAYER_NO_R,

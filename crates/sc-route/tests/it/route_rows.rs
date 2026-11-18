@@ -315,6 +315,7 @@ fn global_route_rows_name_the_lowest_layers_and_the_command_gives_the_note() {
 
 const DETAILED_PHASES: &[&str] = &[
     "guides",
+    "track_assignment",
     "windows",
     "pieces",
     "route",

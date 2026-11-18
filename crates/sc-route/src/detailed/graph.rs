@@ -69,7 +69,7 @@ pub(crate) struct PairVia {
 
 /// The rules the marks read, per layer of the range.
 #[derive(Clone, Debug)]
-pub(super) struct LayerInfo {
+pub(crate) struct LayerInfo {
     /// The library index.
     pub lib: u16,
     /// True for horizontal wires.
@@ -89,7 +89,7 @@ pub(super) struct LayerInfo {
 
 /// The whole-design tables a window reads.
 #[derive(Clone, Debug)]
-pub(super) struct Kit<'a> {
+pub(crate) struct Kit<'a> {
     /// The layers of the range.
     pub layers: Vec<LayerInfo>,
     /// The via of each pair of neighbouring layers.

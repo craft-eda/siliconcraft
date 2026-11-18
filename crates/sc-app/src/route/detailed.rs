@@ -707,6 +707,7 @@ const PHASES: &[&str] = &[
     "select",
     "result",
     "guides",
+    "track_assignment",
     "tidy",
 ];
 
@@ -775,7 +776,7 @@ params = { }
         .with_diagnostics(&[
             "GRD0001", "GRD0002", "GRD0014", "GRD0017", "RTE0012", "RTE0013", "RTE0014",
             "RTE0015", "RTE0016", "RTE0017", "RTE0018", "RTE0020", "RTE0021",
-            "RTE0022", "RTE0023", "RTE0024", "RTE0025", "RTE0041", "RTE0042", "RTE0043", "PLC0001", "IO0002", "KRN0002", "KRN0003",
+            "RTE0022", "RTE0023", "RTE0024", "RTE0025", "RTE0041", "RTE0042", "RTE0043", "RTE0044", "PLC0001", "IO0002", "KRN0002", "KRN0003",
             "DRC0020", "DRC0090", "DRC0101", "DRC0102", "DRC0103", "DRC0104", "DRC0105", "DRC0106",
         ])
         .with_summary(&[
@@ -1048,6 +1049,15 @@ params = { }
                 ("route.detailed.pins_without_access", missing),
                 ("route.detailed.access_conflicts", access_conflicts),
                 ("route.detailed.violations", violations.len() as u64),
+                ("route.detailed.ta.iroutes", r.ta.report.iroutes),
+                ("route.detailed.ta.assigned_0", r.ta.report.assigned[0]),
+                ("route.detailed.ta.assigned_1", r.ta.report.assigned[1]),
+                ("route.detailed.ta.cost_0", r.ta.report.cost[0]),
+                ("route.detailed.ta.cost_1", r.ta.report.cost[1]),
+                ("route.detailed.ta.no_track", r.ta.report.no_track),
+                ("route.detailed.ta.strips", r.ta.report.units),
+                ("route.detailed.ta.batches", r.ta.report.batches),
+                ("route.detailed.ta.peak_bytes", r.ta.report.peak_bytes),
                 (
                     "route.detailed.repair.kept_iteration",
                     u64::from(r.repair.best),

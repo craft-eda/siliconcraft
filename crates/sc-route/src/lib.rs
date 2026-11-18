@@ -30,6 +30,7 @@ pub mod router;
 pub mod rows;
 pub mod schedule;
 pub mod search;
+pub mod ta;
 pub mod topology;
 
 pub use codes::CODES;

@@ -9,9 +9,10 @@ Detailed routing follows TritonRoute [@tritonroute21] with pin access from the p
 
 ```mermaid
 flowchart TD
-  gs["Guide source"] --> ta["Track assignment, iterated"]
+  gs["Guide source"] --> ta["Track assignment, counts only"]
+  gs --> dr["Clipped detailed routing"]
   pa["Pin access: unique instances, access points"] --> dr
-  ta --> dr["Clipped detailed routing"]
+  pa --> ta
   drc["sc-drc: costs and rule queries"] --> dr
   dr -->|"violations by clip"| esc["Escalation: wider and cluster clips"]
   esc --> dr
@@ -23,7 +24,7 @@ flowchart TD
 |---|---|---|
 | TritonRoute [@tritonroute21] | Guide preprocessing, pin access, track assignment, clip-based 3D maze with DRC cost and history, alternating clip offsets, multithreaded | Open source; the router of a widely used open flow |
 | Dr. CU and Dr. CU 2.0 [@drcu19; @drcu20; @drcu2-19] | Sparse grid graph (track crossings and access points only), minimum-area-captured path search, correct-by-construction rules | Strong on ISPD 2018 and 2019; the sparse graph keeps memory small |
-| Track assignment [@ta02] | Assign global segments to tracks per panel | A cheap good start |
+| Track assignment [@ta02] | Assign global segments to tracks per panel | The stage of the reference follows this form |
 
 Clock nets are routed in the same call as the data nets, with no priority and no rules of their own.
 
@@ -68,9 +69,15 @@ Revisit when: the program beats SAT on cost on a pinned design; a pinned master 
 
 ## Track assignment
 
-Panel by panel (one GCell row on a horizontal layer, one column on a vertical layer), each global segment gets a track by a greedy that orders segments by criticality, then length, and picks the cheapest track (overlap with other segments, distance to pins, blockages) [@ta02]. Panels are independent: they run in parallel and commit in panel order. The assignment is iterated: overlapping segments are ripped up and reassigned with an overlap cost that rises each iteration (negotiation as in [@pathfinder95]), until no overlap remains or `route.ta.iterations` is reached. The result is a starting solution; detailed routing may change everything.
+`route.detailed` runs the track assignment of the reference router before the repair [@tritonroute21; @openroad-drt-ta]. It gives each wire of the guides a track and reports counts (`route.detailed.ta.*`: wires, wires placed per iteration, the overlap cost after each, wires with no track, strips, batches, the bytes the largest batch held). The repair does not read its wires, and the routes do not change.
 
-**Decision: iterated track assignment with a rising overlap cost.** Evidence: [@ta02] gives the panel greedy; the negotiation is the PathFinder machinery of global routing. The rule weights and the rise are schedules, not constants, so a rising penalty can be compared with a fixed one. Revisit when: the schedule comparison on violations favours a fixed penalty.
+- **Wires.** One per guide of a layer: a run of `GCell`s of a net on a row or column, or one `GCell` where a pin or a via stack touches a layer. Its span runs between the end points of the guide, stretched to the track of the neighbouring guide of the net at each end once that has one. It carries a via to every guide of the net on the layer above or below that covers its end points, and counts the guides of the net that continue upwards or downwards across it (the side it prefers). A wire at a pin is a point at the access point with the pin coordinate across.
+- **Strips.** The layers of one direction are cut into strips of 50 `GCell`s across the wires and the strips go in batches of 8. Iteration 0 places every wire in the order of length (and a thousand pitches for a wire at a pin). Iteration 1 takes the wires that overlap another and places each again. Each iteration takes the direction of the lowest layer first. A strip reads the fixed shapes, the tracks the other direction holds and, for the wires of the strips next to it, the tracks as the batch began.
+- **Cost of a track.** The weighted overlap with the shapes around (fixed shapes and wires placed, from the spacing rules; 0.05 in iteration 0, 32 in iteration 1), plus the distance to the side the net goes on towards, plus the distance to the pin (four pitches more when it is not zero, and 32 more on a one-direction layer when no via from the layer above or below can bridge it), minus the alignment with a wire of the same net on the track (a pitch and four pitches). The scan starts at the pin or at the side the net goes on towards and stops at the first track with no overlap.
+- **Departures.** The reference reads the order of equal-cost wires from its R-tree; here it is layer, line, first cell and net. A pin `GCell` is the one that holds the access point, not the one its guide path chose. A net has no clock flag in the input yet, so no wire is a clock wire in `route.detailed`. The via-to-via forbidden lengths hold the spacing and cut spacing terms only; the terms for minimum cut, width-dependent vias, `LEF58` cut spacing and minimum step are not read, and neither are the macro obstruction borders. A `GCell` with no track gives `RTE0044` and the wire stays unplaced where the reference stops.
+- **Parallel.** The strips of a batch run in parallel and the wires of one strip are one chain in queue order, which is the result; the layers of a direction are not split, because the pad of a via of one layer blocks the vias two layers away on the tracks of that layer. The chain is four phases (two iterations, two directions) times the batches of a direction. The result is the same at any thread count (`the_tracks_are_the_same_at_any_thread_count_over_strips_and_batches`). Memory is at most 8 strips at once, each the intervals of its fixed shapes and wires.
+
+**Decision: the track assignment of the reference, and a store of sorted intervals per track.** Evidence: [@ta02] gives the panel greedy and the reference [@openroad-drt-ta] the form we follow, so results compare with it. No crate does track assignment (a search of crates.io for track assignment and for detailed routing gives none; `rstar` indexes boxes, but every cost box here lies on one track, so a sorted list per track with a running maximum is smaller and faster). The overlap weights are the reference's; a rising penalty with history, as in negotiated routing [@pathfinder95], is not built. Revisit when: the router reads the wires and violations on the reference designs favour another weight or a negotiated penalty.
 
 ## Row 0 and the search
 

@@ -21,7 +21,7 @@ use super::{DetailedNet, GWire};
 
 /// The guide of a net after patching.
 #[derive(Clone, Debug, Default)]
-pub(super) struct NetGuide {
+pub(crate) struct NetGuide {
     /// The wires, merged per layer and line.
     pub wires: Vec<GWire>,
     /// Cells per layer: layer, column, row. Sorted, no repeats.
@@ -32,7 +32,7 @@ pub(super) struct NetGuide {
     pub wish: Point,
 }
 
-pub(super) fn cell_of(bounds: &[i32], v: i32) -> u16 {
+pub(crate) fn cell_of(bounds: &[i32], v: i32) -> u16 {
     bounds
         .partition_point(|&b| b <= v)
         .clamp(1, bounds.len() - 1)
@@ -48,7 +48,7 @@ fn first_of(kit: &Kit<'_>, horizontal: bool) -> u8 {
 
 /// The guide of `net`: its wires merged per layer and line, with an L of guide from each terminal
 /// off it to the nearest `GCell` on it.
-pub(super) fn guide_of(kit: &Kit<'_>, net: &DetailedNet) -> NetGuide {
+pub(crate) fn guide_of(kit: &Kit<'_>, net: &DetailedNet) -> NetGuide {
     let mut wires: Vec<GWire> = net.wires.clone();
     let term_cell: Vec<(u16, u16)> = net
         .terminals

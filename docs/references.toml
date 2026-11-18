@@ -1862,6 +1862,12 @@ title = "OpenROAD: detailed router preparation, src/drt/src/rp/FlexRP_prep.cpp"
 url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/drt/src/rp/FlexRP_prep.cpp"
 note = "At commit 6556255d82c707820dd400e9b8cf331b378b735e (the pin of nix/openroad-rev.nix): the forbidden lengths between two vias of one cut layer from a cut spacing table."
 
+[openroad-drt-ta]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD: detailed router track assignment, src/drt/src/ta/FlexTA.cpp, FlexTA_init.cpp, FlexTA_assign.cpp and FlexTA_end.cpp"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/drt/src/ta/FlexTA.cpp"
+note = "At commit 6556255d82c707820dd400e9b8cf331b378b735e (the pin of nix/openroad-rev.nix): the strips of 50 GCells in batches of 8, the wires of the guides with their spans, vias and pin coordinates, the cost of a track (overlap, direction, pin, alignment), the order of the queue with clock nets first and the second iteration over the wires that overlap."
+
 [openroad-drt-maze]
 authors = ["The OpenROAD Project"]
 title = "OpenROAD: detailed router grid graph search, src/drt/src/dr/FlexGridGraph_maze.cpp"
