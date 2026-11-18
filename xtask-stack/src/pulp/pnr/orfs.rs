@@ -263,9 +263,9 @@ fn run_item(env: &OrfsEnv, item: &Item) -> Done {
             }
         }
         Item::Front(v, r) => {
-            let tag = front_run::front_tag(r.index);
+            let tag = r.tag();
             let mut row = run_one(env, v, Some(&r.period), Some(&tag));
-            row.front_index = Some(r.index);
+            row.front_index = r.index;
             Done {
                 rows: vec![row],
                 search: None,
@@ -418,6 +418,9 @@ pub(super) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             "wrote {}",
             path.strip_prefix(root).unwrap_or(&path).display()
         );
+    }
+    if o.front == super::FrontMode::FrontAt {
+        print!("{}", front_run::front_at_report(&sweep.rows));
     }
     front_run::finish_searches(root, o, &searches, &commit)?;
     Ok(logs)

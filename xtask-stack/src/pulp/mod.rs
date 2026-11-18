@@ -302,8 +302,19 @@ pub enum Action {
         /// periods spaced toward the minimum period, the minimum period and 0.9 times it), each
         /// run to the measuring point and judged there (`front.*` in the outputs of the row).
         /// The variant needs its minimum period (`--min-search`). sky130 only.
-        #[arg(long, conflicts_with_all = ["min_search", "front_summary", "period_ps"])]
+        #[arg(long, conflicts_with_all = ["min_search", "front_summary", "period_ps", "front_at"])]
         front: bool,
+        /// Judged runs at chosen targets: each variant once per period in ps (comma separated),
+        /// to the measuring point, judged like `--front`, in the folder `front-at-<ps>`. Needs
+        /// no minimum period. sky130 only. Refused with `--record`, `--front`, `--min-search`,
+        /// `--front-summary` and `--period-ps`; never part of a stored front.
+        #[arg(
+            long,
+            value_delimiter = ',',
+            value_name = "PS[,PS...]",
+            conflicts_with_all = ["front", "min_search", "front_summary", "period_ps", "record"]
+        )]
+        front_at: Vec<u64>,
         /// Search the smallest period the flow meets: from the relaxed period step down by 0.9
         /// to the first miss, then bisect to 1 %. With `--record` the result goes to
         /// `bench/corpus/pulp-periods.toml` (`sky130_min_ps`, or `orfs_min_ps` with
@@ -582,6 +593,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             timing_steps,
             flow,
             front,
+            front_at,
             min_search,
             front_summary,
         } => {
@@ -604,9 +616,12 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                     pnr::FrontMode::Front
                 } else if *min_search {
                     pnr::FrontMode::MinSearch
+                } else if !front_at.is_empty() {
+                    pnr::FrontMode::FrontAt
                 } else {
                     pnr::FrontMode::Off
                 },
+                front_at: front_at.clone(),
                 flow: *flow,
                 keep_steps: Vec::new(),
                 period_ps: *period_ps,
@@ -653,6 +668,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 extra_sets: set.clone(),
                 stop_after: None,
                 front: pnr::FrontMode::Off,
+                front_at: Vec::new(),
                 flow: pnr::Flow::Ours,
                 keep_steps: Vec::new(),
                 period_ps: *period_ps,

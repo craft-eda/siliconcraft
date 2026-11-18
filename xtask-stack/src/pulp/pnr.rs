@@ -106,6 +106,8 @@ pub(crate) enum FrontMode {
     Front,
     /// The search of the minimum period (`--min-search`), each run to the measuring point.
     MinSearch,
+    /// One run per chosen target period, each to the measuring point (`--front-at`).
+    FrontAt,
 }
 
 impl FrontMode {
@@ -778,14 +780,41 @@ pub(crate) fn run_flow(root: &Path, o: &Options) -> Result<PathBuf> {
 /// rows stop before the clock tree and several rows of one design share a period table, so they
 /// never mix with the whole-flow rows of the pages.
 pub(crate) fn target_for(flow: Flow, kit: Kit, front: FrontMode) -> &'static str {
+    // The runs of `--front-at` have a target of their own: `--front-summary` reads the newest
+    // sweep of the target of `--front`, and a sweep of chosen periods is no front.
+    let at = front == FrontMode::FrontAt;
     match (flow, kit, front.measures()) {
         (Flow::Ours, k, false) => target(k),
-        (Flow::Ours, Kit::Sky130, true) => "sc-front-sky130",
-        (Flow::Ours, Kit::Asap7, true) => "sc-front-asap7",
+        (Flow::Ours, Kit::Sky130, true) => {
+            if at {
+                "sc-frontat-sky130"
+            } else {
+                "sc-front-sky130"
+            }
+        }
+        (Flow::Ours, Kit::Asap7, true) => {
+            if at {
+                "sc-frontat-asap7"
+            } else {
+                "sc-front-asap7"
+            }
+        }
         (Flow::Orfs, Kit::Sky130, false) => "orfs-pnr-sky130",
         (Flow::Orfs, Kit::Asap7, false) => "orfs-pnr-asap7",
-        (Flow::Orfs, Kit::Sky130, true) => "orfs-front-sky130",
-        (Flow::Orfs, Kit::Asap7, true) => "orfs-front-asap7",
+        (Flow::Orfs, Kit::Sky130, true) => {
+            if at {
+                "orfs-frontat-sky130"
+            } else {
+                "orfs-front-sky130"
+            }
+        }
+        (Flow::Orfs, Kit::Asap7, true) => {
+            if at {
+                "orfs-frontat-asap7"
+            } else {
+                "orfs-front-asap7"
+            }
+        }
     }
 }
 
@@ -816,6 +845,8 @@ pub(crate) struct Options {
     pub stop_after: Option<String>,
     /// Whether the runs stop at the measuring point of the front (`--front`, `--min-search`).
     pub front: FrontMode,
+    /// The target periods in ps of `--front-at` (the mode `FrontAt`); empty otherwise.
+    pub front_at: Vec<u64>,
     /// The flow measured.
     pub flow: Flow,
     /// Steps whose run folder, with its checkpoint, is kept besides the last one that finished.
@@ -3148,6 +3179,9 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             )?;
         }
     }
+    if o.front == FrontMode::FrontAt {
+        print!("{}", front_run::front_at_report(&sweep.rows));
+    }
     front_run::finish_searches(root, o, &searches, &source_commit)?;
     if o.compare {
         if let Some(r) = sweep.rows.iter().find(|r| r.status.as_str() != "ok") {
@@ -4142,6 +4176,7 @@ mod tests {
             corpus: Corpus::Pulp,
             stop_after: None,
             front: FrontMode::Off,
+            front_at: Vec::new(),
             flow: Flow::Ours,
             keep_steps: Vec::new(),
             period_ps: None,
@@ -5178,6 +5213,7 @@ mod tests {
             corpus: Corpus::Pulp,
             stop_after: None,
             front: FrontMode::Off,
+            front_at: Vec::new(),
             flow: Flow::Ours,
             keep_steps: Vec::new(),
             period_ps: None,
@@ -5238,6 +5274,7 @@ mod tests {
             corpus: Corpus::Pulp,
             stop_after: None,
             front: FrontMode::Off,
+            front_at: Vec::new(),
             flow: Flow::Ours,
             keep_steps: Vec::new(),
             period_ps: Some(9000),
@@ -5306,6 +5343,7 @@ mod tests {
             corpus: Corpus::Pulp,
             stop_after: None,
             front: FrontMode::Off,
+            front_at: Vec::new(),
             flow: Flow::Ours,
             keep_steps: Vec::new(),
             period_ps: None,
@@ -6018,6 +6056,7 @@ mod tests {
             corpus: Corpus::Pulp,
             stop_after: None,
             front: FrontMode::Off,
+            front_at: Vec::new(),
             flow: Flow::Ours,
             keep_steps: Vec::new(),
             period_ps: None,

@@ -26,10 +26,25 @@ pub(super) struct FrontCtx {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct FrontRun {
     pub variant: String,
-    pub index: u8,
+    /// The position of the target in the table of the variant; None for a run of `--front-at`.
+    pub index: Option<u8>,
     pub period: Period,
-    /// The folder of the run below the sweep folder: `<design>/front<index>`.
+    /// The folder of the run below the sweep folder: `<design>/front<index>`, or
+    /// `<design>/front-at-<ps>`.
     pub dir: PathBuf,
+}
+
+impl FrontRun {
+    /// The tag of the folder of the run.
+    pub(super) fn tag(&self) -> String {
+        self.index
+            .map_or_else(|| front_at_tag(self.period.ps), front_tag)
+    }
+}
+
+/// The tag of the folder of a run of `--front-at` at `ps`.
+pub(super) fn front_at_tag(ps: u64) -> String {
+    format!("front-at-{ps}")
 }
 
 /// The tag of the folder of run `index`.
@@ -43,7 +58,21 @@ pub(super) fn front_tag(index: u8) -> String {
 /// `--front` or `--min-search` with `--period-ps` (the periods are the targets), with
 /// `--compare`, on another kit than sky130 or with another corpus.
 pub(super) fn check_options(o: &Options) -> Result<()> {
+    if o.front == FrontMode::FrontAt || !o.front_at.is_empty() {
+        check_front_at(o)?;
+    }
     if !o.front.measures() {
+        return Ok(());
+    }
+    if o.front == FrontMode::FrontAt {
+        if o.kit != Kit::Sky130 || o.corpus != super::Corpus::Pulp || o.compare {
+            bail!(
+                "--front-at runs on sky130 and the PULP corpus, and does not combine with the thread-count check"
+            );
+        }
+        if o.stop_after.is_some() {
+            bail!("--front-at stops at the measuring point itself");
+        }
         return Ok(());
     }
     if o.period_ps.is_some() {
@@ -68,6 +97,32 @@ pub(super) fn check_options(o: &Options) -> Result<()> {
     Ok(())
 }
 
+/// The checks of `--front-at` that are about its own list and its conflicts.
+fn check_front_at(o: &Options) -> Result<()> {
+    if o.front != FrontMode::FrontAt {
+        bail!("--front-at is refused with --front and --min-search");
+    }
+    if o.record {
+        bail!("--front-at is refused with --record: its runs are measurements, not a front");
+    }
+    if o.period_ps.is_some() {
+        bail!("--front-at is refused with --period-ps: the periods are the list of --front-at");
+    }
+    if o.front_at.is_empty() {
+        bail!("--front-at needs at least one period");
+    }
+    let mut seen = BTreeSet::new();
+    for &ps in &o.front_at {
+        if ps == 0 {
+            bail!("--front-at: a target of 0 ps is no period");
+        }
+        if !seen.insert(ps) {
+            bail!("--front-at: {ps} ps twice (the runs would share a folder)");
+        }
+    }
+    Ok(())
+}
+
 /// The runs of the front of `variants` on `kit`: one per target, all of a variant after one
 /// another by index.
 ///
@@ -77,12 +132,29 @@ pub(super) fn check_options(o: &Options) -> Result<()> {
 pub(crate) fn front_runs(variants: &[Variant], kit: Kit, o: &Options) -> Result<Vec<FrontRun>> {
     check_options(o)?;
     let mut out = Vec::new();
+    if o.front == FrontMode::FrontAt {
+        for v in variants {
+            for &ps in &o.front_at {
+                out.push(FrontRun {
+                    variant: v.id.clone(),
+                    index: None,
+                    period: Period {
+                        ps,
+                        source: format!("--front-at {ps}"),
+                        in_sdc: true,
+                    },
+                    dir: PathBuf::from(&v.id).join(front_at_tag(ps)),
+                });
+            }
+        }
+        return Ok(out);
+    }
     for v in variants {
         front_targets_complete(v, kit, o.flow)?;
         for FrontTarget { index, period } in crate::pulp::manifest::front_targets(v, kit, o.flow)? {
             out.push(FrontRun {
                 variant: v.id.clone(),
-                index,
+                index: Some(index),
                 period,
                 dir: PathBuf::from(&v.id).join(front_tag(index)),
             });
@@ -366,7 +438,7 @@ pub(crate) struct SearchDone {
 pub(super) fn items(variants: &[Variant], o: &Options) -> Result<Vec<Item>> {
     match o.front {
         FrontMode::Off => Ok(variants.iter().cloned().map(Item::Plain).collect()),
-        FrontMode::Front => Ok(front_runs(variants, o.kit, o)?
+        FrontMode::Front | FrontMode::FrontAt => Ok(front_runs(variants, o.kit, o)?
             .into_iter()
             .filter_map(|r| {
                 let v = variants.iter().find(|v| v.id == r.variant)?;
@@ -391,13 +463,13 @@ pub(super) fn run_item(env: &Env, item: &Item) -> Done {
             search: None,
         },
         Item::Front(v, r) => {
-            let tag = front_tag(r.index);
+            let tag = r.tag();
             let e = Env {
                 tag: Some(&tag),
                 ..*env
             };
             let mut row = super::run_variant(&e, v);
-            row.front_index = Some(r.index);
+            row.front_index = r.index;
             judge_row(&e, v, &mut row, r.period.ps);
             Done {
                 rows: vec![row],
@@ -416,6 +488,40 @@ pub(super) fn run_item(env: &Env, item: &Item) -> Done {
             }
         }
     }
+}
+
+/// The lines of the runs of `--front-at`, one per row: variant, target, met or missed, achieved
+/// period and area, or why the run has no result.
+pub(super) fn front_at_report(rows: &[Row]) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::new();
+    for r in rows {
+        let name = r.design_id.trim_start_matches("pulp/");
+        let Some(p) = point_of(r) else {
+            let _ = writeln!(
+                s,
+                "{name}: no result ({} at `{}`: {})",
+                r.status.as_str(),
+                r.failed_step.as_deref().unwrap_or("-"),
+                r.first_error.as_deref().unwrap_or("-")
+            );
+            continue;
+        };
+        #[allow(clippy::cast_precision_loss, reason = "a period in ps")]
+        let verdict = match p.achieved_ps {
+            Some(x) if x <= p.period_ps as f64 + 1e-6 => "met",
+            Some(_) => "missed",
+            None => "not timed",
+        };
+        let _ = writeln!(
+            s,
+            "{name}: target {} ps {verdict}, achieved {} ps, area {:.1} um2",
+            p.period_ps,
+            p.achieved_ps.map_or("-".to_owned(), |x| format!("{x:.1}")),
+            p.area_um2
+        );
+    }
+    s
 }
 
 /// The rows of the jobs, in job order, and their searches.
@@ -745,6 +851,7 @@ pub(super) mod tests {
             extra_sets: Vec::new(),
             stop_after: None,
             front,
+            front_at: Vec::new(),
             flow: Flow::Ours,
             keep_steps: Vec::new(),
             period_ps: None,
@@ -787,7 +894,7 @@ pub(super) mod tests {
         let runs = front_runs(&[variant("a.x", 13000, Some(10000))], Kit::Sky130, &o).unwrap();
         let ps: Vec<u64> = runs.iter().map(|r| r.period.ps).collect();
         assert_eq!(ps, [13000, 12000, 11000, 10000, 9000]);
-        let idx: Vec<u8> = runs.iter().map(|r| r.index).collect();
+        let idx: Vec<u8> = runs.iter().map(|r| r.index.unwrap()).collect();
         assert_eq!(idx, [0, 1, 2, 3, 4]);
         let dirs: Vec<String> = runs.iter().map(|r| r.dir.display().to_string()).collect();
         assert_eq!(
@@ -851,6 +958,126 @@ pub(super) mod tests {
                 .len(),
             5
         );
+    }
+
+    fn at_options(ps: &[u64]) -> Options {
+        let mut o = options(FrontMode::FrontAt);
+        o.front_at = ps.to_vec();
+        o
+    }
+
+    #[test]
+    fn front_at_runs_at_the_given_targets_in_their_folders() {
+        let o = at_options(&[5927, 5134]);
+        // No minimum period and no relaxed period needed.
+        let runs = front_runs(&[variant("a.x", 0, None)], Kit::Sky130, &o).unwrap();
+        let ps: Vec<u64> = runs.iter().map(|r| r.period.ps).collect();
+        assert_eq!(ps, [5927, 5134]);
+        let dirs: Vec<String> = runs.iter().map(|r| r.dir.display().to_string()).collect();
+        assert_eq!(dirs, ["a.x/front-at-5927", "a.x/front-at-5134"]);
+        assert!(runs.iter().all(|r| r.index.is_none()));
+        let orfs = Options {
+            flow: Flow::Orfs,
+            ..at_options(&[5927])
+        };
+        assert_eq!(
+            front_runs(&[variant("a.x", 0, None)], Kit::Sky130, &orfs)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn front_at_conflicts_are_refused() {
+        let msg = |o: &Options| check_options(o).unwrap_err().to_string();
+        let mut o = at_options(&[5000]);
+        o.record = true;
+        assert!(
+            msg(&o).contains("--front-at is refused with --record"),
+            "{}",
+            msg(&o)
+        );
+        let mut o = at_options(&[5000]);
+        o.period_ps = Some(9000);
+        assert!(
+            msg(&o).contains("--front-at is refused with --period-ps"),
+            "{}",
+            msg(&o)
+        );
+        for m in [FrontMode::Front, FrontMode::MinSearch] {
+            let mut o = at_options(&[5000]);
+            o.front = m;
+            assert!(
+                msg(&o).contains("--front-at is refused with --front and --min-search"),
+                "{}",
+                msg(&o)
+            );
+        }
+        let mut o = at_options(&[5000]);
+        o.kit = Kit::Asap7;
+        assert!(msg(&o).contains("sky130"), "{}", msg(&o));
+        assert!(msg(&at_options(&[])).contains("at least one period"));
+        assert!(msg(&at_options(&[5000, 0])).contains("0 ps"));
+        assert!(msg(&at_options(&[5000, 5000])).contains("5000 ps twice"));
+        assert!(check_options(&at_options(&[5000])).is_ok());
+    }
+
+    #[test]
+    fn a_front_at_sweep_is_not_read_as_a_front() {
+        // Its rows have no front index and its target is its own folder.
+        let t = |f| super::super::target_for(Flow::Ours, Kit::Sky130, f);
+        assert_ne!(t(FrontMode::FrontAt), t(FrontMode::Front));
+        let o = Options {
+            flow: Flow::Orfs,
+            ..at_options(&[5000])
+        };
+        assert_ne!(
+            super::super::target_for(o.flow, o.kit, FrontMode::FrontAt),
+            super::super::target_for(Flow::Orfs, Kit::Sky130, FrontMode::Front)
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        let mut r = crate::pulp::pnr::tests::empty_row();
+        r.outputs.insert(
+            "front".into(),
+            serde_json::json!({"period_ps": 5000, "area_um2": 5.0, "achieved_ps": 5100.0}),
+        );
+        let o = write_sweep(tmp.path(), vec![r]);
+        let e = newest_points(tmp.path(), &o, "sc-front-sky130")
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(e.contains("has no front rows"), "{e}");
+    }
+
+    #[test]
+    fn the_front_at_report_has_a_line_per_run() {
+        let mut met = crate::pulp::pnr::tests::empty_row();
+        met.design_id = "pulp/a.x".into();
+        met.outputs.insert(
+            "front".into(),
+            serde_json::json!({"period_ps": 5927, "area_um2": 100.5, "achieved_ps": 5900.0}),
+        );
+        let mut missed = met.clone();
+        missed.outputs.insert(
+            "front".into(),
+            serde_json::json!({"period_ps": 5134, "area_um2": 120.0, "achieved_ps": 5300.5}),
+        );
+        let mut failed = met.clone();
+        failed.outputs.clear();
+        failed.status = Status::Error;
+        failed.failed_step = Some("legalize_new".into());
+        let t = front_at_report(&[met, missed, failed]);
+        let lines: Vec<&str> = t.lines().collect();
+        assert_eq!(
+            lines[0],
+            "a.x: target 5927 ps met, achieved 5900.0 ps, area 100.5 um2"
+        );
+        assert_eq!(
+            lines[1],
+            "a.x: target 5134 ps missed, achieved 5300.5 ps, area 120.0 um2"
+        );
+        assert!(lines[2].contains("no result"), "{}", lines[2]);
     }
 
     fn fake(v: &Variant, t: u64, meets_from: u64) -> SearchRun {
