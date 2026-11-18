@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Orient, Point};
+use sc_core::hier_name::{Form, respell};
 use sc_core::id::{InstId, LibCellId, ModuleId, NameId, NetId, PinId, PortId};
 use sc_db::library::{MasterClass, PinUse};
 use sc_db::{Design, MasterRef, PlaceStatus, PortDir};
@@ -20,9 +21,6 @@ use crate::codes::{
 };
 use crate::def::load::{Bail, DefSummary, Loader, Mode, NetKey, Plan, Step, count, key};
 use crate::def::model::{DefDir, NameBit, NetConn, NetUse, Placement};
-
-/// The divider of flat hierarchical names in the database (see `design/platform/names-and-buses.mdx`).
-const DIVIDER: char = '/';
 
 /// What the checks found out about the netlist and the file.
 pub(super) struct Annotation {
@@ -80,11 +78,7 @@ impl Loader<'_> {
     /// divider of the database. The model holds unescaped names, so an escaped divider is
     /// mapped like a real one.
     fn nl_name(&self, s: &str) -> String {
-        if self.def.divider == DIVIDER {
-            s.to_owned()
-        } else {
-            s.replace(self.def.divider, &DIVIDER.to_string())
-        }
+        respell(Form::Sdc(self.def.divider), Form::Flat, s)
     }
 
     pub(super) fn nl_key(&self, k: &NetKey) -> NetKey {

@@ -260,3 +260,30 @@ fn a_scope_prefix_ends_in_the_separator() {
     assert_eq!(scope_prefix_parts("", "u1").concat(), "u1/");
     assert_eq!(scope_prefix_parts("u1/", "g[0].u").concat(), "u1/g[0].u/");
 }
+
+#[test]
+fn respell_moves_text_between_forms_without_checking_pieces() {
+    use sc_core::hier_name::respell;
+    assert_eq!(
+        respell(Form::Sdc('.'), Form::Flat, "g[0].u.x*"),
+        "g[0]/u/x*"
+    );
+    assert_eq!(respell(Form::Flat, Form::Sdc('|'), "a/b"), "a|b");
+    // Empty pieces and wildcards pass through: the text may be a pattern.
+    assert_eq!(respell(Form::Sdc('.'), Form::Flat, ".a..b."), "/a//b/");
+    assert_eq!(respell(Form::Flat, Form::Flat, "a/b"), "a/b");
+    assert_eq!(respell(Form::Sdc('.'), Form::Flat, ""), "");
+}
+
+#[test]
+fn join_flat_puts_a_scope_before_a_relative_name() {
+    use sc_core::hier_name::join_flat;
+    assert_eq!(join_flat("u1/u2", "r*"), "u1/u2/r*");
+    assert_eq!(join_flat("", "r"), "r");
+}
+
+#[test]
+fn form_separator_chars() {
+    assert_eq!(Form::Flat.sep(), '/');
+    assert_eq!(Form::Sdc('.').sep(), '.');
+}

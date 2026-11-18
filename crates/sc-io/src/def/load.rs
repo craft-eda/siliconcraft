@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use sc_api::diag::{Code, Diagnostic};
 use sc_core::geom::{Orient, Point, Rect};
+use sc_core::hier_name::Form;
 use sc_core::id::{InstId, LayerId, LibCellId, NetId, PortId, RegionId};
 use sc_db::{
     BlockageKind, DbError, Design, LibSet, MasterRef, PlaceStatus, PortDir, RegionKind, TrackDir,
@@ -1026,7 +1027,7 @@ impl Loader<'_> {
     fn divider_notes(&mut self) {
         let def = self.def;
         let d = def.divider;
-        if d == '/' {
+        if d == Form::Flat.sep() {
             return;
         }
         let msg = format!(

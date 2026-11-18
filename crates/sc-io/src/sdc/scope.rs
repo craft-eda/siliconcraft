@@ -4,10 +4,13 @@
 //! lists six characters that may separate hierarchy levels, `/` by default. The constraint
 //! model holds neither: it keeps names as text in which `/` splits levels. The reader
 //! therefore rewrites every name it can to that form (levels joined by `/`, starting at the
-//! top) and rejects the rest.
+//! top) and rejects the rest. The forms and the rewrite are those of `sc_core::hier_name`
+//! (`Form::Flat` and `Form::Sdc(sep)`); this module does not spell a separator itself.
+
+use sc_core::hier_name::{Form, HierPath, respell};
 
 /// The separator the model splits levels at, and the default of SDC.
-pub const DEFAULT_SEP: char = '/';
+pub const DEFAULT_SEP: char = Form::Flat.sep();
 
 /// The hierarchy separators SDC 2.2 lists (p12).
 pub const SEPARATORS: [char; 6] = ['/', '@', '^', '#', '.', '|'];
@@ -16,7 +19,7 @@ pub const SEPARATORS: [char; 6] = ['/', '@', '^', '#', '.', '|'];
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scope {
     /// The levels of the current instance below the top, in the model's form. Empty is the top.
-    pub instance: Vec<String>,
+    pub instance: HierPath,
     /// The hierarchy separator.
     pub sep: char,
 }
@@ -24,7 +27,7 @@ pub struct Scope {
 impl Default for Scope {
     fn default() -> Self {
         Scope {
-            instance: Vec::new(),
+            instance: HierPath::root(),
             sep: DEFAULT_SEP,
         }
     }
@@ -35,29 +38,21 @@ impl Scope {
     /// message must not copy a path of any length.
     #[must_use]
     pub fn short(&self) -> String {
-        let mut out = String::new();
-        for (i, level) in self.instance.iter().enumerate() {
-            if i > 0 {
-                out.push('/');
-            }
-            out.push_str(level);
-            if out.len() > 60 {
-                let mut end = 60;
-                while !out.is_char_boundary(end) {
-                    end -= 1;
-                }
-                out.truncate(end);
-                out.push_str("...");
-                break;
-            }
+        let flat = self.instance.as_flat();
+        if flat.len() <= 60 {
+            return flat.to_owned();
         }
-        out
+        let mut end = 60;
+        while !flat.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}...", &flat[..end])
     }
 
     /// The current instance as a path in the model's form, such as `u1/u2`.
     #[must_use]
     pub fn path(&self) -> String {
-        self.instance.join("/")
+        self.instance.as_flat().to_owned()
     }
 }
 
@@ -77,13 +72,13 @@ pub fn model_name(text: &str, sep: char) -> Result<String, String> {
              reads no escapes in names, so it cannot tell where the levels split"
         ));
     }
-    if text.contains(DEFAULT_SEP) {
+    if text.contains(Form::Flat.sep()) {
         return Err(format!(
             "`{text}` has a `/` while `{sep}` separates levels; the model splits names at `/`, \
              so a `/` inside a level name cannot be told from a level boundary"
         ));
     }
-    Ok(text.replace(sep, "/"))
+    Ok(respell(Form::Sdc(sep), Form::Flat, text))
 }
 
 /// Checks the name of an object that has no hierarchy (a port or a clock): under a separator
@@ -94,7 +89,7 @@ pub fn model_name(text: &str, sep: char) -> Result<String, String> {
 ///
 /// The reason, when the name has one of them.
 pub fn flat_name(text: &str, sep: char) -> Result<(), String> {
-    if sep != DEFAULT_SEP && (text.contains(['/', '\\']) || text.contains(sep)) {
+    if sep != DEFAULT_SEP && (text.contains([DEFAULT_SEP, '\\']) || text.contains(sep)) {
         return Err(format!(
             "`{text}` has a `/`, a backslash or a `{sep}`, and with `{sep}` as the separator the reader \
              cannot tell whether that splits levels"

@@ -15,6 +15,7 @@ use crate::codes::{
 use crate::coverage::Support;
 use crate::{MAX_DEPTH, Span, Spanned, check_len};
 use sc_api::diag::{Code, Diagnostic};
+use sc_core::hier_name::{self, Form, HierPath};
 use sc_db::constraints::{ObjSpec, Query, QueryKind, RegisterResult, SrcSpan};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -678,14 +679,14 @@ impl<'a> Eval<'a> {
     /// query is already so, and no argument returns to the top (SDC 2.2, p12 and p15).
     fn current_instance(&mut self, args: &[Value], raw: &RawCommand) -> Res<()> {
         let levels = match args {
-            [] => Vec::new(),
+            [] => HierPath::root(),
             [one] => self.instance_levels(one)?,
             [_, extra, ..] => {
                 let msg = "`current_instance` takes one instance";
                 return Err(self.err_at(SDC0014, msg, extra.span()));
             }
         };
-        let bytes: usize = levels.iter().map(|l| l.len() + LEVEL_COST).sum();
+        let bytes: usize = levels.segments().map(|l| l.len() + LEVEL_COST).sum();
         self.charge(bytes, raw.start, raw.end)?;
         self.scope = Rc::new(Scope {
             instance: levels,
@@ -695,7 +696,7 @@ impl<'a> Eval<'a> {
     }
 
     /// The levels of the instance that `current_instance` names, from the top.
-    fn instance_levels(&mut self, arg: &Value) -> Res<Vec<String>> {
+    fn instance_levels(&mut self, arg: &Value) -> Res<HierPath> {
         let (path, span, relative) = match arg {
             Value::Str(w) => {
                 // Charge before any split: a long path must stop at the budget, not after it.
@@ -736,20 +737,21 @@ impl<'a> Eval<'a> {
             },
         };
         // The cost of the levels, known before any is built.
-        let count = path.matches('/').count() + 1;
+        let count = hier_name::split(&path).count().max(1);
         let kept = if relative {
-            self.scope.instance.len()
+            self.scope.instance.segments().count()
         } else {
             0
         };
         let cost = path.len() + (count + kept) * LEVEL_COST;
         self.charge(cost, span.start as usize, span.end as usize)?;
-        let mut levels = if relative {
-            self.scope.instance.clone()
+        // The empty text is one empty level, which is refused below.
+        let pieces: Vec<&str> = if path.is_empty() {
+            vec![""]
         } else {
-            Vec::new()
+            hier_name::split(&path).collect()
         };
-        for level in path.split('/') {
+        for level in pieces {
             let why = if level.is_empty() {
                 "an empty hierarchy level"
             } else if level.contains(['*', '?']) {
@@ -757,7 +759,6 @@ impl<'a> Eval<'a> {
             } else if level == "." || level == ".." {
                 "`.` and `..`, which are not instance names"
             } else {
-                levels.push(level.to_owned());
                 continue;
             };
             let shown: String = path.chars().take(60).collect();
@@ -765,7 +766,15 @@ impl<'a> Eval<'a> {
                 format!("`current_instance` needs a plain instance name, not {why} in `{shown}`");
             return Err(self.err_at(SDC0005, msg, span));
         }
-        Ok(levels)
+        let prefix = if relative {
+            self.scope.instance.as_flat()
+        } else {
+            ""
+        };
+        match HierPath::parse(Form::Flat, &hier_name::join_flat(prefix, &path)) {
+            Ok(levels) => Ok(levels),
+            Err(e) => Err(self.err_at(SDC0005, format!("`current_instance`: {e}"), span)),
+        }
     }
 
     /// `set_hierarchy_separator separator`: one of the six characters of SDC 2.2 (p12).
@@ -784,7 +793,7 @@ impl<'a> Eval<'a> {
         let bytes = self
             .scope
             .instance
-            .iter()
+            .segments()
             .map(|l| l.len() + LEVEL_COST)
             .sum();
         self.charge(bytes, raw.start, raw.end)?;
@@ -827,7 +836,7 @@ impl<'a> Eval<'a> {
     ) -> Res<()> {
         let sep = hsc.unwrap_or(self.scope.sep);
         let scope = Rc::clone(&self.scope);
-        let top = scope.instance.is_empty();
+        let top = scope.instance.is_root();
         let inst = if top { String::new() } else { scope.path() };
         self.charge(inst.len(), open, end)?;
         let shown = scope.short();
@@ -882,7 +891,7 @@ impl<'a> Eval<'a> {
                 Err(msg) => return Err(self.err(SDC0017, msg, open, end)),
             };
             if !top {
-                if model.starts_with('/') {
+                if model.starts_with(DEFAULT_SEP) {
                     let msg = format!(
                         "the pattern `{text}` of `{name}` begins with the hierarchy separator, \
                          so it is not clear whether it is relative to the current instance \
@@ -890,7 +899,7 @@ impl<'a> Eval<'a> {
                     );
                     return Err(self.err(SDC0016, msg, open, end));
                 }
-                model = format!("{inst}/{model}");
+                model = hier_name::join_flat(&inst, &model);
                 added += inst.len() + 1;
             }
             *text = model;
@@ -1263,7 +1272,7 @@ impl<'a> Eval<'a> {
             let msg = "`load_of` takes a library pin written `library/cell/pin`";
             return Err(self.err_at(SDC0005, msg, arg.span()));
         };
-        let parts: Vec<&str> = word.value.split('/').collect();
+        let parts: Vec<&str> = hier_name::split(&word.value).collect();
         if parts.len() != 3
             || parts
                 .iter()
@@ -3219,6 +3228,28 @@ mod tests {
             assert!(d.is_empty(), "{sep}: {d:?}");
             assert_eq!(first_query(&c).patterns, ["u1/r"], "{sep}");
         }
+    }
+
+    #[test]
+    fn dotted_generate_name_splits_at_every_separator() {
+        // Pinned: under `.` a generate name `gen[0].u.x` is three levels, as today.
+        let (c, d) = run("set_hierarchy_separator .\nx [get_cells {gen[0].u.x}]");
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(first_query(&c).patterns, ["gen[0]/u/x"]);
+    }
+
+    #[test]
+    fn slash_name_under_the_default_separator_is_kept() {
+        let (c, d) = run("set_hierarchy_separator /\nx [get_cells {gen[0].u/x}]");
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(first_query(&c).patterns, ["gen[0].u/x"]);
+    }
+
+    #[test]
+    fn current_instance_joins_below_the_current_instance() {
+        let (c, d) = run("current_instance a/b\nset_hierarchy_separator .\nx [get_cells {c.d}]");
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(first_query(&c).patterns, ["a/b/c/d"]);
     }
 
     #[test]

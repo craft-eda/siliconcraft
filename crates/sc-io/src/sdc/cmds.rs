@@ -137,7 +137,7 @@ impl Cx<'_> {
     /// with a `/`, a backslash or the separator is `SDC0017`; it is never rewritten.
     fn name(&mut self, s: &Spanned<String>) -> Res<ObjSpec> {
         let scope = Rc::clone(&self.scope);
-        if !scope.instance.is_empty() {
+        if !scope.instance.is_root() {
             let m = format!(
                 "the name `{}` has no kind when it is read, so it cannot be resolved relative \
                  to the current instance `{}`; write the objects with `get_cells`, `get_pins` \
@@ -1257,7 +1257,7 @@ fn set_units(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
 }
 
 fn current_design(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
-    if !cx.scope.instance.is_empty() {
+    if !cx.scope.instance.is_root() {
         let m = format!(
             "`current_design` cannot be read below the top: the current instance is `{}`; \
              return to the top with `current_instance` first",

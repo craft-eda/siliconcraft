@@ -93,7 +93,9 @@ pub enum Form {
 }
 
 impl Form {
-    fn sep(self) -> char {
+    /// The separator character of the form.
+    #[must_use]
+    pub const fn sep(self) -> char {
         match self {
             Self::Flat => SEP,
             Self::Sdc(c) => c,
@@ -376,4 +378,27 @@ pub fn parse(form: Form, text: &str) -> Result<Vec<&str>, SegError> {
     text.split(form.sep())
         .map(|p| seg(p).map(Seg::as_str))
         .collect()
+}
+
+/// `text` spelled in `to` instead of `from`: every separator of `from` becomes the separator of
+/// `to`.
+///
+/// Unchecked, for text that may be a pattern (empty pieces and wildcards pass through). A piece
+/// that holds the separator of `to` is not detected: the caller refuses such text first. The
+/// `Sdc(sep)` form also stands for the `DIVIDERCHAR` of a DEF file.
+#[must_use]
+pub fn respell(from: Form, to: Form, text: &str) -> String {
+    text.replace(from.sep(), &to.sep().to_string())
+}
+
+/// The flat text of `rest` below the flat scope `scope` (the root scope is the empty text).
+#[must_use]
+pub fn join_flat(scope: &str, rest: &str) -> String {
+    let mut out = String::with_capacity(scope.len() + 1 + rest.len());
+    out.push_str(scope);
+    if !scope.is_empty() {
+        out.push(SEP);
+    }
+    out.push_str(rest);
+    out
 }
