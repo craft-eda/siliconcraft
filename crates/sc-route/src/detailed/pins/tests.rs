@@ -314,3 +314,9 @@ fn routed_metal_in_the_engine_marks_a_pin_node_on_the_layers_below_the_range_and
         (EMPTY, EMPTY)
     );
 }
+
+#[test]
+fn a_pin_node_and_its_marks_take_the_bytes_the_design_page_says() {
+    assert_eq!(std::mem::size_of::<super::PinNode>(), 136);
+    assert_eq!(std::mem::size_of::<super::PinMark>(), 12);
+}
