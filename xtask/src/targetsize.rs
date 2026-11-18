@@ -1,10 +1,9 @@
 //! The size bound of `target/` folders: one rule for the merge worktree and the donor.
 //!
 //! Cargo never removes the artifacts of an older commit, so a `target/` that is built again and
-//! again only grows. Measured on this host: the donor reached 432 GB and one agent worktree
-//! 533 GB on a 945 GB disk. Every new worktree clones the donor, so the clone passed the 300 s
-//! limit of the worktree hook and filled the metadata of the file system ("No space left on
-//! device"). A removed `target/` is rebuilt from sccache.
+//! again only grows. A big donor makes every worktree clone slow (the worktree hook allows
+//! 300 s) and fills the metadata of the file system ("No space left on device"). After a removal the dependencies come from sccache; the workspace crates build
+//! incrementally, which sccache does not cache, so they compile again in full.
 
 use std::fs;
 use std::path::Path;

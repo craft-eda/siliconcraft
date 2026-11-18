@@ -204,8 +204,17 @@ fn view_bench() -> Result<()> {
 /// adapter, the render test of `sc-ui`, fails without one), and the software Vulkan adapter of the
 /// dev shell for those tests alone (`SC_LVP_ICD` names its file), so that a workstation run from
 /// the shell keeps the real GPU.
-fn test_env(icd: Option<&str>) -> Vec<(&str, &str)> {
+///
+/// Cargo turns incremental compilation off by itself when `CI` is set, and the profile hash of
+/// every workspace crate differs, so the test run could not reuse the units of the steps without
+/// `CI` (`nextest list`, clippy, the donor, a build by hand) and rebuilt every workspace crate.
+/// `CARGO_INCREMENTAL=1` keeps the default of those steps; a value that is already set
+/// (`incremental`, the GitHub workflows set `0`) applies to every step and is left alone.
+fn test_env<'a>(icd: Option<&'a str>, incremental: Option<&str>) -> Vec<(&'a str, &'a str)> {
     let mut env = vec![("PROPTEST_RNG_SEED", PROPTEST_SEED), ("CI", "1")];
+    if incremental.is_none() {
+        env.push(("CARGO_INCREMENTAL", "1"));
+    }
     if let Some(p) = icd {
         env.push(("VK_ICD_FILENAMES", p));
     }
@@ -216,7 +225,10 @@ fn test_env(icd: Option<&str>) -> Vec<(&str, &str)> {
 fn cargo_checks(root: &Path, sel: &Selection, scope: &Scope, cache: bool) -> Result<()> {
     let has = |c: &str| sel.crates.contains(c);
     let icd = std::env::var("SC_LVP_ICD").ok();
-    let seed = test_env(icd.as_deref());
+    let seed = test_env(
+        icd.as_deref(),
+        std::env::var("CARGO_INCREMENTAL").ok().as_deref(),
+    );
     if scope.is_empty() {
         skip("clippy, rustdoc and tests", "no crate is affected");
     } else {
@@ -334,7 +346,10 @@ fn sc_cli_without_tui(root: &Path, cache: bool) -> Result<()> {
     )?;
     let scope = ["-p".to_owned(), "sc-cli".to_owned()];
     let icd = std::env::var("SC_LVP_ICD").ok();
-    let seed = test_env(icd.as_deref());
+    let seed = test_env(
+        icd.as_deref(),
+        std::env::var("CARGO_INCREMENTAL").ok().as_deref(),
+    );
     testcache::nextest(root, &scope, &["--no-default-features"], &seed, cache)?;
     testcache::nextest(root, &scope, &["--features", "highlight,tcl"], &seed, cache)
 }
@@ -463,5 +478,14 @@ mod tests {
         };
         assert_eq!(Scope::of(&part).args(), ["-p", "a", "-p", "b"]);
         assert!(Scope::of(&Selection::default()).is_empty());
+    }
+
+    #[test]
+    fn the_test_run_keeps_incremental_compilation_unless_it_is_set() {
+        let env = test_env(None, None);
+        assert!(env.contains(&("CI", "1")));
+        assert!(env.contains(&("CARGO_INCREMENTAL", "1")));
+        let set = test_env(None, Some("0"));
+        assert!(!set.iter().any(|(k, _)| *k == "CARGO_INCREMENTAL"));
     }
 }

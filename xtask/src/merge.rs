@@ -526,8 +526,8 @@ fn merge_locked(repo: &Git, opts: &Options, ci: Ci<'_>, docs: DocsInputs<'_>) ->
 
 /// Default limit for `target/` of the merge worktree, in GiB. Measured: one worktree grew to
 /// 416 GB through debug, release, doc and bench builds of many gate runs on a 945 GB disk, and
-/// filled it twice (links and rustdoc failed with "Disk full"). A removed `target/` is rebuilt
-/// from sccache.
+/// filled it twice (links and rustdoc failed with "Disk full"). After a removal the dependencies
+/// come from sccache and the workspace crates compile again in full.
 pub const DEFAULT_TARGET_LIMIT_GIB: u64 = 150;
 
 /// Removes `target/` of the worktree when it is above the limit; prints one line.

@@ -195,22 +195,6 @@ mod tests {
         assert_eq!(names(&command("git", &["status"])).len(), 0);
     }
 
-    /// Cargo turns incremental compilation off by itself when `CI` is set, and the profile (so
-    /// the hash of every workspace crate) tells the two apart. The test run has `CI=1`, so a
-    /// build without it (`nextest list`, clippy, the feature variants, a build by hand) made
-    /// units that the test run could not reuse: it rebuilt every workspace crate after the list
-    /// had built them (measured in the merge log: 49 crates, 23 minutes). One setting for every
-    /// cargo call makes all of them share their units, and leaves no `target/debug/incremental`
-    /// folders (half of the donor `target/`), which grow with every commit.
-    #[test]
-    fn cargo_config_sets_incremental_for_every_build() {
-        let text =
-            std::fs::read_to_string(crate::workspace_root().join(".cargo/config.toml")).unwrap();
-        let doc: toml::Table = text.parse().unwrap();
-        let inc = doc.get("build").and_then(|b| b.get("incremental"));
-        assert_eq!(inc.and_then(toml::Value::as_bool), Some(true));
-    }
-
     #[test]
     fn output_with_passes_the_environment() {
         let out = output_with(

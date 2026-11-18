@@ -62,7 +62,8 @@ const BUILD_SECONDS: u64 = 30 * 60;
 /// file, so a big donor makes the clone slower than the 300 s of the worktree hook and fills
 /// the metadata of the file system. A finished build with its incremental folders (see
 /// `.cargo/config.toml`) is about 20 GiB, half of it incremental; 40 GiB leaves room for the
-/// changes of a few days, and the rebuild after a trim takes the dependencies from sccache.
+/// changes of a few days, and the rebuild after a trim takes the dependencies from sccache and compiles the workspace crates
+/// in full.
 pub const TARGET_LIMIT_GIB: u64 = 40;
 
 fn refresh(donor: &Path) -> Result<()> {
