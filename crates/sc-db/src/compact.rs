@@ -357,6 +357,7 @@ fn compacted(old: &Design) -> Result<(Design, Remap), DbError> {
     let [km, em, sm] = compact_physical(old, &mut new, &gm, &nm)?;
     let [vm, dm, cm] = compact_route(old, &mut new, &nm)?;
     new.top = old.top.map(module).transpose()?;
+    new.parasitics = crate::parasitics::remap(&old.parasitics, &nm, &pm);
     new.rebuild_pin_links();
     let remap = Remap {
         modules: mm.iter().map(|r| r.map(ModuleId::new)).collect(),

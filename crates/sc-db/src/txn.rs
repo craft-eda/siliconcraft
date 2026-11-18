@@ -1,6 +1,6 @@
 //! Transactions: the writer's pending set of changes.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use sc_api::diag::{Diagnostic, ObjRef};
@@ -21,6 +21,7 @@ use crate::error::{DbError, ShapeRule};
 use crate::ext::{Extension, ExtensionDef};
 use crate::journal::{Bulk, Op};
 use crate::libset::LibSet;
+use crate::parasitics::{Parasitics, RcNet};
 use crate::route_tables::{RouteRule, Seg, Via, ViaDef, ViaDefParams, ViaRef};
 use crate::scenarios::ScenarioDef;
 use crate::tables::{
@@ -329,6 +330,12 @@ impl<'a> Txn<'a> {
         let prev = *self.design.insts.master.get(inst.raw());
         self.design.insts.master.set(inst.raw(), master);
         self.log_netlist(|b| b.edits += 1, || Op::SetMaster { inst, master, prev });
+        // The pins of the new master may sit elsewhere, so the networks of the nets on the
+        // pins no longer match.
+        for pin in self.design.pins_of(inst) {
+            let net = *self.design.pins.net.get(pin.raw());
+            self.drop_parasitics(net);
+        }
         Ok(())
     }
 
@@ -508,6 +515,8 @@ impl<'a> Txn<'a> {
                 prev,
             },
         );
+        self.drop_parasitics(prev);
+        self.drop_parasitics(net);
         Ok(())
     }
 
@@ -551,6 +560,9 @@ impl<'a> Txn<'a> {
         nets.sort_unstable();
         nets.dedup();
         self.design.insts.kill(inst);
+        for &n in &nets {
+            self.drop_parasitics(Some(n));
+        }
         self.log_netlist(|b| b.edits += 1, || Op::DeleteInst { inst, nets });
         Ok(())
     }
@@ -621,6 +633,9 @@ impl<'a> Txn<'a> {
         for &n in &nets {
             self.design.nets.kill(n);
         }
+        for &n in &nets {
+            self.drop_parasitics(Some(n));
+        }
         self.log_netlist(|b| b.edits += 1, || Op::DeleteNets { nets });
         Ok(())
     }
@@ -683,6 +698,8 @@ impl<'a> Txn<'a> {
             .net
             .set(port.raw(), net.map_or(u32::MAX, NetId::raw));
         self.log_netlist(|b| b.connects += 1, || Op::ConnectPort { port, net, prev });
+        self.drop_parasitics(prev);
+        self.drop_parasitics(net);
         Ok(())
     }
 
@@ -700,6 +717,7 @@ impl<'a> Txn<'a> {
         }
         self.design.ports.kill(port);
         self.ops.push(Op::DeletePort { port, net, io_pins });
+        self.drop_parasitics(net);
         Ok(())
     }
 
@@ -796,6 +814,8 @@ impl<'a> Txn<'a> {
             if *self.design.insts.alive.get(i) && is_gone(*self.design.insts.parent.get(i)) {
                 let id = InstId::new(i);
                 for pin in self.design.pins_of(id) {
+                    let net = *self.design.pins.net.get(pin.raw());
+                    self.drop_parasitics(net);
                     self.design.pins.kill(pin);
                 }
                 self.design.insts.kill(id);
@@ -825,6 +845,9 @@ impl<'a> Txn<'a> {
         }
         for &m in &gone {
             self.design.modules.kill(m);
+        }
+        for &n in &nets {
+            self.drop_parasitics(Some(n));
         }
         self.ops.push(Op::DeleteModules {
             modules: Box::new(gone),
@@ -1448,11 +1471,13 @@ impl<'a> Txn<'a> {
             self.design.segs.push_tombstone();
         }
         let id = self.design.segs.push(&seg);
+        let net = seg.net;
         self.db.hwm.segs = id.raw() + 1;
         self.ops.push(Op::AddSeg {
             seg: Box::new(seg),
             id,
         });
+        self.drop_parasitics(Some(net));
         Ok(id)
     }
 
@@ -1465,6 +1490,7 @@ impl<'a> Txn<'a> {
         let net = *self.design.segs.net.get(seg.raw());
         self.design.segs.kill(seg);
         self.ops.push(Op::DeleteSeg { seg, net });
+        self.drop_parasitics(Some(net));
         Ok(())
     }
 
@@ -1500,7 +1526,9 @@ impl<'a> Txn<'a> {
         }
         let id = self.design.vias.push(&via);
         self.db.hwm.vias = id.raw() + 1;
+        let net = via.net;
         self.ops.push(Op::AddVia { via, id });
+        self.drop_parasitics(Some(net));
         Ok(id)
     }
 
@@ -1514,6 +1542,7 @@ impl<'a> Txn<'a> {
         let net = *t.net.get(via.raw());
         self.design.vias.kill(via);
         self.ops.push(Op::DeleteVia { via, net });
+        self.drop_parasitics(Some(net));
         Ok(())
     }
 
@@ -1767,6 +1796,96 @@ impl<'a> Txn<'a> {
             corner: Arc::new(corner),
         });
         Ok(())
+    }
+
+    /// Stores RC networks for the RC corner `rc_corner`: each net in `nets` gets its network in
+    /// that corner, replacing the one it had; the other nets of the corner keep theirs. An
+    /// empty list changes nothing. Negative zero becomes positive zero.
+    ///
+    /// Undo restores the networks stored before.
+    ///
+    /// # Errors
+    /// [`DbError::UnknownRcCorner`] when no corner of the design has the RC corner.
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when a net is not live.
+    /// [`DbError::BadRcNet`] when a net is listed twice or a network breaks a rule of
+    /// [`crate::parasitics`]: a pin that is not a live pin of the net, an index out of range,
+    /// a value that is not a finite number of at least 0. A failing call changes nothing.
+    pub fn set_parasitics(
+        &mut self,
+        rc_corner: &str,
+        mut nets: Vec<(NetId, RcNet)>,
+    ) -> Result<(), DbError> {
+        if let Some(e) = crate::parasitics::unknown_rc(&self.design, rc_corner) {
+            return Err(e);
+        }
+        for (net, rc) in &mut nets {
+            self.check_net(*net)?;
+            crate::parasitics::normalise(rc);
+            crate::parasitics::check_net(&self.design, *net, rc)
+                .map_err(|rule| DbError::BadRcNet { net: *net, rule })?;
+        }
+        nets.sort_by_key(|(n, _)| *n);
+        if let Some(w) = nets.windows(2).find(|w| w[0].0 == w[1].0) {
+            return Err(DbError::BadRcNet {
+                net: w[0].0,
+                rule: "the net is listed twice".to_owned(),
+            });
+        }
+        if nets.is_empty() {
+            return Ok(());
+        }
+        let at = match self
+            .design
+            .parasitics
+            .binary_search_by(|p| p.rc_corner.as_str().cmp(rc_corner))
+        {
+            Ok(i) => i,
+            Err(i) => {
+                self.design.parasitics.insert(
+                    i,
+                    Arc::new(Parasitics {
+                        rc_corner: rc_corner.to_owned(),
+                        nets: BTreeMap::new(),
+                    }),
+                );
+                i
+            }
+        };
+        let p = Arc::make_mut(&mut self.design.parasitics[at]);
+        let ids: Vec<NetId> = nets.iter().map(|(n, _)| *n).collect();
+        for (n, rc) in nets {
+            p.nets.insert(n, Arc::new(rc));
+        }
+        self.ops.push(Op::SetParasitics {
+            rc_corner: rc_corner.into(),
+            nets: ids.into(),
+        });
+        Ok(())
+    }
+
+    /// Drops the stored networks of `net` in every RC corner and logs it, when it had any.
+    /// Only the RC corners (few) are looked at and one map entry removed, so the cost does not
+    /// grow with the number of stored nets, except that the first drop of a transaction clones
+    /// the shared map of its RC corner once (copy on write).
+    fn drop_parasitics(&mut self, net: Option<NetId>) {
+        let Some(net) = net else { return };
+        let mut hit = false;
+        let mut i = 0;
+        while i < self.design.parasitics.len() {
+            if self.design.parasitics[i].nets.contains_key(&net) {
+                hit = true;
+                let p = Arc::make_mut(&mut self.design.parasitics[i]);
+                p.nets.remove(&net);
+                if p.nets.is_empty() {
+                    self.design.parasitics.remove(i);
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        if hit {
+            self.ops.push(Op::DropParasitics { net });
+        }
     }
 
     /// Declares the scenarios, replacing the ones declared before; an empty list returns the

@@ -313,6 +313,8 @@ impl HierDelta {
                 | Op::SetLibs { .. }
                 | Op::AddCorner { .. }
                 | Op::SetScenarios { .. }
+                | Op::SetParasitics { .. }
+                | Op::DropParasitics { .. }
                 | Op::SetExtension { .. }
                 | Op::RemoveExtension { .. }
                 | Op::ReplacePlaceColumns { .. }

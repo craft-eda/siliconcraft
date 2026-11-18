@@ -141,6 +141,10 @@ pub const DB0218: Code = Code::error("DB0218");
 pub const DB0219: Code = Code::error("DB0219");
 /// Code `DB0220`: a constraint file would remove the mode of a declared scenario.
 pub const DB0220: Code = Code::error("DB0220");
+/// Code `DB0221`: an RC network names an RC corner that no corner has.
+pub const DB0221: Code = Code::error("DB0221");
+/// Code `DB0222`: an RC network breaks a rule.
+pub const DB0222: Code = Code::error("DB0222");
 
 /// Code `DB0301`: invalid extension definition.
 pub const DB0301: Code = Code::error("DB0301");
@@ -273,6 +277,22 @@ pub enum DbError {
     /// A scenario covers neither setup nor hold.
     #[error("scenario {0} covers no check: give setup, hold or both")]
     ScenarioWithoutChecks(String),
+    /// Parasitics name an RC corner that no corner of the design has.
+    #[error("the RC corner {rc_corner} is not the RC corner of any corner of the design (RC corners: {})", modes_list(.known))]
+    UnknownRcCorner {
+        /// The RC corner given.
+        rc_corner: String,
+        /// The RC corners of the design.
+        known: Vec<String>,
+    },
+    /// An RC network breaks a rule.
+    #[error("the RC network of net {net} is not valid: {rule}")]
+    BadRcNet {
+        /// The net.
+        net: sc_core::id::NetId,
+        /// The rule that failed.
+        rule: String,
+    },
     /// Adding a constraint file would leave a declared scenario without its mode.
     #[error(
         "scenario {scenario} is in the mode {mode}, which the constraint file {file} (mode {new_mode}) would remove"
@@ -469,8 +489,9 @@ pub enum ShapeRule {
 
 impl DbError {
     /// The diagnostic code of the error.
+    #[allow(clippy::too_many_lines, reason = "one arm per error")]
     fn code(&self) -> Code {
-        match *self {
+         match *self {
             DbError::Dead(_) => DB0001,
             DbError::OutOfRange(_) => DB0002,
             DbError::LengthMismatch { .. } => DB0003,
@@ -502,6 +523,8 @@ impl DbError {
             DbError::EmptyScenarioName => DB0218,
             DbError::ScenarioWithoutChecks(_) => DB0219,
             DbError::ScenarioLosesMode { .. } => DB0220,
+            DbError::UnknownRcCorner { .. } => DB0221,
+            DbError::BadRcNet { .. } => DB0222,
             DbError::CornerDiff { ref code, .. } => code.clone(),
             DbError::NoTop => DB0013,
             DbError::MibEdit { .. } => DB0021,
@@ -937,6 +960,16 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A constraint file was added in a mode while a declared scenario is in the mode `default`, which exists only as long as the design has no constraint file. After the file, the mode of the scenario would not exist, and the checkpoint could not be read back. Add the constraint files first, then declare the scenarios, or declare the scenario in the mode of the file. The message names the scenario, its mode, the file and the mode of the file. Severity: error.",
     },
     CodeInfo {
+        code: DB0221,
+        summary: "RC corner not in the design",
+        explanation: "Parasitics were stored for an RC corner that no corner of the design names. The RC corner of a corner is the `rc` given to `add_corner`, which is the corner name when none was given. The call had no effect. The message names the RC corner and the ones the design has. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0222,
+        summary: "RC network not valid",
+        explanation: "The RC network given for a net breaks a rule. The message names the net and the rule: the net is not live or is listed twice, the network has no node, a node is on a pin that is not a live pin of the net or on a layer the library set lacks, a resistor names a node that is not there or joins a node to itself, the ground capacitances are not one per node, a coupling capacitor names a node that is not there or a net that is this net or not live, or a resistance or capacitance is not a finite number of at least 0. The call had no effect. Severity: error.",
+    },
+    CodeInfo {
         code: DB0301,
         summary: "invalid extension definition",
         explanation: "A crate registered an extension definition that breaks a rule of the section registry. The message names the rule: a name that is not lower-case segments joined by '.' (each segment is a lower-case letter followed by lower-case letters, digits and '_'; section names follow the same rule), a name that is already registered or is a core table prefix, a section that does not start with the extension name, sections that are unsorted or repeated, a section that a core table or another extension already owns, a string pool whose `.offsets` and `.bytes` sections do not come in pairs with the same prefix, or no sections at all. The registry is unchanged. This is a bug in the crate that defines the extension. Severity: error.",
@@ -1103,6 +1136,14 @@ mod tests {
             DbError::DuplicateScenario("s".into()),
             DbError::EmptyScenarioName,
             DbError::ScenarioWithoutChecks("s".into()),
+            DbError::UnknownRcCorner {
+                rc_corner: "r".into(),
+                known: vec![],
+            },
+            DbError::BadRcNet {
+                net: sc_core::id::NetId::new(0),
+                rule: "r".into(),
+            },
             DbError::ScenarioLosesMode {
                 scenario: "s".into(),
                 mode: "m".into(),

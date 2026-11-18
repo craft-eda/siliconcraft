@@ -25,7 +25,7 @@ pub use hash::{CheckpointHash, Digest, StepKey};
 pub use migrate::{Migration, migrate};
 pub use reader::{Reader, read, read_owned};
 pub use sections::{
-    CORNER_SECTIONS, MODE_SECTIONS, OPTIONAL_GROUPS, RawSection, SCENARIO_SECTIONS, SECTIONS,
-    SectionDoc,
+    CORNER_SECTIONS, MODE_SECTIONS, OPTIONAL_GROUPS, PARASITICS_SECTIONS, RawSection,
+    SCENARIO_SECTIONS, SECTIONS, SectionDoc,
 };
 pub use writer::{FirstWriteError, OwnedCheckpoint, Written, state_seed, write, write_noclobber};

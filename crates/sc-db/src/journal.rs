@@ -419,6 +419,19 @@ pub enum Op {
         /// The scenarios now declared.
         scenarios: Arc<Vec<crate::scenarios::ScenarioDef>>,
     },
+    /// `set_parasitics`.
+    SetParasitics {
+        /// The RC corner.
+        rc_corner: Box<str>,
+        /// The nets that got a network, ascending.
+        nets: Box<[NetId]>,
+    },
+    /// An edit of the pins, segments or vias of a net dropped its stored networks, in every RC
+    /// corner that had one. Undo restores them with the design before the group.
+    DropParasitics {
+        /// The net.
+        net: NetId,
+    },
     /// `add_corner`.
     AddCorner {
         /// The corner added, now the last one.
@@ -648,9 +661,11 @@ impl Group {
                 | Op::AddCorner { .. }
                 | Op::AddGroup { .. } => {}
                 Op::SetNetConstant { net, .. }
+                | Op::DropParasitics { net }
                 | Op::DeleteSeg { net, .. }
                 | Op::DeleteVia { net, .. } => d.nets.push(*net),
                 Op::AddSeg { seg, .. } => d.nets.push(seg.net),
+                Op::SetParasitics { nets, .. } => d.nets.extend(nets.iter()),
                 Op::AddVia { via, .. } => d.nets.push(via.net),
                 Op::ConnectPort { net, prev, .. } => d.nets.extend(net.iter().chain(prev.iter())),
                 Op::DeletePort { net, io_pins, .. } => {

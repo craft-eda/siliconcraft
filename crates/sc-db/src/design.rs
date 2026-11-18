@@ -102,6 +102,9 @@ pub struct Design {
     /// The scenarios (a corner, a mode and the checks they cover) in declaration order. Empty
     /// means one implicit scenario: see [`crate::scenarios::effective`].
     pub scenarios: Vec<ScenarioDef>,
+    /// The RC networks per RC corner, sorted by RC corner name. Empty when none are stored; a
+    /// value has at least one net. See [`crate::parasitics`].
+    pub parasitics: Vec<Arc<crate::parasitics::Parasitics>>,
     /// The values of extension sections, keyed by [`ExtensionDef::name`]. See
     /// [`Extension`].
     pub extensions: BTreeMap<&'static str, Arc<dyn Extension>>,
@@ -412,6 +415,7 @@ impl Design {
             && a.corners == b.corners
             && a.constraints == b.constraints
             && a.scenarios == b.scenarios
+            && a.parasitics == b.parasitics
     }
 
     fn extensions_eq(&self, other: &Design) -> bool {

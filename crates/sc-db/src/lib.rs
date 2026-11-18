@@ -24,6 +24,7 @@ pub mod journal;
 pub mod library;
 pub mod libset;
 pub mod overlay;
+pub mod parasitics;
 pub mod pin_point;
 pub mod route_tables;
 pub mod scenarios;
@@ -55,6 +56,7 @@ pub use overlay::{
     DesignPlacement, OverlayPin, OverlayPlace, OverlayRow, PLACE_LOG_LEN, PlacementOverlay,
     PlacementView,
 };
+pub use parasitics::{Parasitics, RcNet, RcNode};
 pub use route_tables::{
     GcellGridTable, RouteKind, RouteRule, RouteShape, RouteStatus, Seg, SegForm, Via, ViaDef,
     ViaDefParams, ViaDefTable, ViaRef, ViaTable, seg_rect,

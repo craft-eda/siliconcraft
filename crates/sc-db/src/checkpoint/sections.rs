@@ -110,9 +110,22 @@ pub const SCENARIO_SECTIONS: &[SectionDoc] = &[
     ),
 ];
 
+/// The optional section of the RC networks, written only when the design stores some, so a
+/// checkpoint without parasitics has the bytes and the hash it had before them.
+pub const PARASITICS_SECTIONS: &[SectionDoc] = &[sd(
+    "para.record",
+    ElemKind::U8,
+    "The RC networks: a format byte (1), then the postcard encoding of the list of RC corners in ascending name order, each with its name and its networks by net ID in ascending order (nodes with an optional pin ID, a point and an optional layer, resistors, ground capacitances and coupling capacitors, in kOhm and fF). Written only when the design stores a network. The reader checks the format byte and the canonical form, that each RC corner is the RC corner of a corner of the design and is listed once, that it has a network, that each net is live, that each pin is a live pin of its net, that each layer is a layer of the library set, that every node index is in range, that there is one ground capacitance per node, and that every resistance and capacitance is a finite number of at least 0 (and not negative zero).",
+)];
+
 /// The groups of optional sections. A group is all there or none, and is written only when
 /// the design needs it.
-pub const OPTIONAL_GROUPS: &[&[SectionDoc]] = &[CORNER_SECTIONS, MODE_SECTIONS, SCENARIO_SECTIONS];
+pub const OPTIONAL_GROUPS: &[&[SectionDoc]] = &[
+    CORNER_SECTIONS,
+    MODE_SECTIONS,
+    SCENARIO_SECTIONS,
+    PARASITICS_SECTIONS,
+];
 
 /// Every section, sorted by name.
 pub const SECTIONS: &[SectionDoc] = &[
@@ -1135,6 +1148,18 @@ fn mode_sections(d: &Design) -> Result<Vec<RawSection<'static>>, CheckpointError
         .collect())
 }
 
+/// The `para.record` section: none for a design that stores no RC network.
+fn parasitics_sections(d: &Design) -> Result<Vec<RawSection<'static>>, CheckpointError> {
+    if d.parasitics.is_empty() {
+        return Ok(Vec::new());
+    }
+    let bytes =
+        crate::parasitics::to_bytes(&d.parasitics).map_err(|e| CheckpointError::Malformed {
+            what: format!("RC networks do not encode: {e}"),
+        })?;
+    Ok(vec![owned("para.record", ElemKind::U8, bytes)])
+}
+
 /// The `scenario.*` sections: none for a design that declares no scenario. The names must be
 /// in the name store.
 fn scenario_sections(
@@ -1208,6 +1233,7 @@ pub(crate) fn all_sections<'a>(
     out.extend(corner_sections(d, names)?);
     out.extend(mode_sections(d)?);
     out.extend(scenario_sections(d, names)?);
+    out.extend(parasitics_sections(d)?);
     for (key, ext) in &d.extensions {
         let def = ext.def();
         if def.name != *key {
@@ -1760,6 +1786,25 @@ fn load_scenarios(
     crate::scenarios::check(&defs, corners, constraints)
         .map_err(|e| bad("scenario.name", &e.to_string()))?;
     Ok(defs)
+}
+
+/// Reads the RC networks from `para.record` when the file has it, and checks them against the
+/// design as `Txn::set_parasitics` checks them.
+fn load_parasitics(
+    r: &Reader,
+    d: &Design,
+) -> Result<Vec<Arc<crate::parasitics::Parasitics>>, CheckpointError> {
+    if !r
+        .manifest()
+        .sections
+        .iter()
+        .any(|s| s.name == "para.record")
+    {
+        return Ok(Vec::new());
+    }
+    let col = load(r, "para.record", Some::<u8>)?;
+    let bytes: Vec<u8> = col.iter().copied().collect();
+    crate::parasitics::from_bytes(&bytes, d).map_err(|e| bad("para.record", &e))
 }
 
 /// Reopens the library files of rows `from..to` of `paths` and checks each digest against
@@ -2637,6 +2682,7 @@ pub(crate) fn to_design(r: &Reader, reg: &SectionRegistry) -> Result<Design, Che
         corners,
         constraints,
         scenarios,
+        parasitics: Vec::new(),
         extensions,
     };
     check_logic_refs(&design)?;
@@ -2644,6 +2690,7 @@ pub(crate) fn to_design(r: &Reader, reg: &SectionRegistry) -> Result<Design, Che
     check_physical_refs(&design)?;
     check_lib_refs(&design)?;
     design.rebuild_pin_links();
+    design.parasitics = load_parasitics(r, &design)?;
     Ok(design)
 }
 
