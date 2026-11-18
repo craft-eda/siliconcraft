@@ -148,6 +148,9 @@ pub(super) struct Wire {
     by_layer: BTreeMap<String, f64>,
     /// The vias of the net.
     pub(super) vias: usize,
+    /// True when the net has a non-default rule, so its wires may be wider than the default
+    /// width of their layer.
+    pub(super) ndr: bool,
 }
 
 impl Wire {
@@ -180,7 +183,10 @@ fn wires(file: &Path) -> Result<BTreeMap<String, Wire>> {
         .map_err(|d| anyhow::anyhow!("{}: {}", file.display(), d[0].message))?;
     let mut out = BTreeMap::new();
     for n in def.nets.as_deref().unwrap_or_default() {
-        let mut w = Wire::default();
+        let mut w = Wire {
+            ndr: n.ndr.is_some(),
+            ..Wire::default()
+        };
         for p in &n.wiring {
             let W::Path { layer, items, .. } = p else {
                 continue;

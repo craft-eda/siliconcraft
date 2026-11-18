@@ -195,3 +195,51 @@ fn equal_widths_take_the_first_table_and_note() {
         n.message
     );
 }
+
+fn res_rules() -> Rules {
+    // Metal 2: a table of width 0.14 and one of width 0.28; `RESOVER 1` has other values that
+    // are not used; metal 3 has no `RESOVER` table.
+    let text = format!(
+        "{HEAD}Metal 2 RESOVER\nWIDTH Table 2 entries: 0.14 0.28\n\nMetal 2 RESOVER 0\n\
+         DIST count 2 width 0.14\n0 0 0 0.00120566\n0 0.23 0 0.00120566\nEND DIST\n\
+         DIST count 1 width 0.28\n0 0 0 0.0006\nEND DIST\n\n\
+         Metal 2 RESOVER 1\nDIST count 1 width 0.14\n0 0 0 0.9\nEND DIST\n\
+         END DensityModel 0\n"
+    );
+    ok(&text).0
+}
+
+#[test]
+fn the_resistance_per_um_is_row_0_of_the_table_of_the_width() {
+    let r = res_rules();
+    assert_eq!(r.res_per_um(2, 0.14), Some(0.001_205_66));
+    // The largest width not above, the narrowest table below it.
+    assert_eq!(r.res_per_um(2, 0.2), Some(0.001_205_66));
+    assert_eq!(r.res_per_um(2, 0.1), Some(0.001_205_66));
+    assert_eq!(r.res_per_um(2, 0.28), Some(0.0006));
+    assert_eq!(r.res_per_um(2, 5.0), Some(0.0006));
+}
+
+#[test]
+fn no_resistance_for_a_metal_without_a_resover_table_or_a_bad_width() {
+    let r = res_rules();
+    assert_eq!(r.res_per_um(3, 0.14), None);
+    assert_eq!(r.res_per_um(2, f64::NAN), None);
+    // The tables of the lookup are not resistance tables.
+    assert_eq!(rules().res_per_um(2, 0.14), None);
+}
+
+#[test]
+fn the_resistances_of_sky130hd_are_the_values_of_the_platform() {
+    let (r, _) = sc_rcx_rules::read(SKY130HD, "rcx_patterns.rules").unwrap();
+    for (metal, width, per_um) in [
+        (1, 0.17, 0.068_170_5),
+        (2, 0.14, 0.001_205_66),
+        (3, 0.14, 0.001_221_33),
+        (4, 0.3, 0.000_166_283),
+        (5, 0.3, 0.000_168_094),
+        (6, 1.6, 0.000_018_356_3),
+    ] {
+        assert_eq!(r.res_per_um(metal, width), Some(per_um), "metal {metal}");
+    }
+}

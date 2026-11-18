@@ -34,6 +34,8 @@ pub const EXT0113: Code = Code::warning("EXT0113");
 pub const EXT0114: Code = Code::warning("EXT0114");
 /// A metal layer has no pitch or no width.
 pub const EXT0115: Code = Code::warning("EXT0115");
+/// A metal has no resistance table in the rules.
+pub const EXT0116: Code = Code::warning("EXT0116");
 /// Coupling capacitance is added to the capacitance to ground.
 pub const EXT0108: Code = Code::note("EXT0108");
 
@@ -118,6 +120,11 @@ pub const CODES: &[CodeInfo] = &[
         code: EXT0115,
         summary: "layer without a pitch or a width",
         explanation: "The metal above and below a wire is found on a grid whose cell is the pitch of the layer across the tracks and its width along them, and the library gives the layer no pitch or no width. Its metal is taken as it is, not rounded to a grid, so it counts less metal above and below than the reference extraction would. The message names the layer. Severity: warning.",
+    },
+    CodeInfo {
+        code: EXT0116,
+        summary: "metal without a resistance table",
+        explanation: "The resistance of a wire comes from the table `RESOVER 0` of the rules file for its metal at the default width of its layer, and the rules have none, or an empty one. The wires of that layer take the resistance per micron of the library, scaled by the default width over the width of the wire. The message names the layer and the width. Severity: warning.",
     },
     CodeInfo {
         code: EXT0112,

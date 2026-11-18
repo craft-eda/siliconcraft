@@ -26,6 +26,11 @@ pub const M3: LayerId = LayerId::new(4);
 pub const NEAR: f64 = 0.051_284_4 + 0.013_380_1;
 pub const FAR: f64 = 0.039_159_5;
 
+/// The resistance per um of the sky130hd file (`Metal m RESOVER 0`, row 0, kOhm/um) of the
+/// rules metals 1 and 2, which the fixture layers m1 and m2 map to.
+pub const R1: f64 = 0.068_170_5;
+pub const R2: f64 = 0.001_205_66;
+
 pub fn pt(x: i32, y: i32) -> Point {
     Point { x, y }
 }

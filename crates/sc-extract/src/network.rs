@@ -843,14 +843,30 @@ pub(crate) fn build(input: &NetShapes<'_>, issues: &mut Vec<Issue>) -> Option<Gr
                 .collect()
         };
         let layer = &tech.layers[w.layer.index()];
-        let r_per_um = layer.r_per_um.unwrap_or_else(|| {
-            issues.push(Issue::new(IssueKind::NoLayerR, layer.name.clone()));
-            0.0
-        });
-        let scale = if w.width > 0 && layer.width > 0 {
-            f(layer.width) / f(w.width)
+        // The rules give one value per um for the layer (no width term); a wire wider than the
+        // default width has the resistance of the default width times the width ratio. Without
+        // a rules value the library gives the resistance for every width.
+        let (r_per_um, scale) = if let Some(r) = layer.res_rules {
+            let wider = w.width > layer.width && layer.width > 0;
+            (
+                r,
+                if wider {
+                    f(layer.width) / f(w.width)
+                } else {
+                    1.0
+                },
+            )
         } else {
-            1.0
+            let r = layer.r_per_um.unwrap_or_else(|| {
+                issues.push(Issue::new(IssueKind::NoLayerR, layer.name.clone()));
+                0.0
+            });
+            let scale = if w.width > 0 && layer.width > 0 {
+                f(layer.width) / f(w.width)
+            } else {
+                1.0
+            };
+            (r, scale)
         };
         // The end pieces carry the extensions of the wire: its metal is `reach` long.
         let (reach_lo, reach_hi) = w.reach();

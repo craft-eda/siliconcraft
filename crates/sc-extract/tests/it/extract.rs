@@ -23,11 +23,12 @@ fn straight_wire_r_is_exact() {
     let rc = rc_of(&out, a);
     assert_eq!(rc.nodes.len(), 2);
     assert_eq!(rc.res.len(), 1);
-    // The metal is the centre line and half the width at both ends: 10.14 um.
-    assert!(close(rc.res[0].2, 10.14 * 0.125), "{}", rc.res[0].2);
+    // The metal is the centre line and half the width at both ends: 10.14 um, at the value of
+    // the rules for the metal, whatever the library says (0.125).
+    assert!(close(rc.res[0].2, 10.14 * R1), "{}", rc.res[0].2);
     // 10.28 um at twice the default width: half the resistance per um.
     assert!(
-        close(rc_of(&out, b).res[0].2, 10.28 * 0.0625),
+        close(rc_of(&out, b).res[0].2, 10.28 * R1 * 0.5),
         "{}",
         rc_of(&out, b).res[0].2
     );
@@ -130,7 +131,7 @@ fn dangling_stub_is_an_internal_node() {
         .collect();
     // 1 um of centre line and half the width at both ends: 1.14 um.
     assert_eq!(touching.len(), 1);
-    assert!(close(touching[0], 1.14 * 0.125), "{touching:?}");
+    assert!(close(touching[0], 1.14 * R1), "{touching:?}");
     // 1.14 um of metal with no neighbour: half of it sits on the free end.
     assert!(
         close(rc.gnd[stub], 0.5 * 1.14 * 2.0 * FAR),
@@ -177,8 +178,8 @@ fn via_r_from_the_library() {
         .map(|r| r.2)
         .collect();
     assert_eq!(via, [0.015]);
-    // The m2 wire is 2.14 um at 0.0625 kOhm/um.
-    assert!(rc.res.iter().any(|r| close(r.2, 2.14 * 0.0625)));
+    // The m2 wire is 2.14 um at the value of metal 2 of the rules.
+    assert!(rc.res.iter().any(|r| close(r.2, 2.14 * R2)));
 }
 
 #[test]
@@ -316,8 +317,8 @@ fn a_path_without_extensions_has_the_centre_line_only() {
     });
     let out = run(&w, &rules(), &metal_of);
     let (ra, rb) = (rc_of(&out, a), rc_of(&out, b));
-    assert!(close(ra.res[0].2, 10.14 * 0.125), "{}", ra.res[0].2);
-    assert!(close(rb.res[0].2, 10.0 * 0.125), "{}", rb.res[0].2);
+    assert!(close(ra.res[0].2, 10.14 * R1), "{}", ra.res[0].2);
+    assert!(close(rb.res[0].2, 10.0 * R1), "{}", rb.res[0].2);
     assert!(close(total(rb), 10.0 * 2.0 * FAR), "{}", total(rb));
     // Half of the extension on each end node.
     assert!(close(ra.gnd[0], 10.14 * FAR), "{}", ra.gnd[0]);
@@ -345,5 +346,62 @@ fn the_extension_of_a_neighbour_is_part_of_its_box() {
         close(total(rc_of(&out, a)), want),
         "{} {want}",
         total(rc_of(&out, a))
+    );
+}
+
+#[test]
+fn a_narrow_wire_has_the_resistance_of_the_default_width() {
+    let mut w = World::new();
+    // 0.1 um wide against a default width of 0.14 um: OpenRCX has no width term, and the
+    // wire is not scaled up. Its metal is 10.1 um long (extensions of 0.05 um).
+    let [a] = w.route(["a"], |t, [a]| {
+        t.add_seg(wire(a, M1, pt(0, 0), pt(10_000, 0), 100))
+            .unwrap();
+    });
+    let out = run(&w, &rules(), &metal_of);
+    let r = rc_of(&out, a).res[0].2;
+    assert!(close(r, 10.1 * R1), "{r}");
+}
+
+#[test]
+fn without_a_resistance_table_the_library_resistance_is_used_with_a_note() {
+    let mut w = World::new();
+    let [a] = w.route(["a"], |t, [a]| {
+        t.add_seg(wire(a, M1, pt(0, 0), pt(10_000, 0), 140))
+            .unwrap();
+    });
+    // Tables for metal 1 over the substrate only.
+    let row = |dist_um, fringe| sc_rcx_rules::Row {
+        dist_um,
+        coupling: 0.0,
+        fringe,
+        res: 0.0,
+    };
+    let rules = sc_rcx_rules::Rules::from_tables(
+        3,
+        false,
+        sc_rcx_rules::SectionCounts::default(),
+        vec![sc_rcx_rules::Table {
+            metal: 1,
+            context: sc_rcx_rules::Context::Over { below: 0 },
+            width_um: 0.14,
+            rows: vec![row(0.34, 0.1), row(2.0, 0.05)],
+        }],
+    );
+    let out = run(&w, &rules, &metal_of);
+    // Library value: 0.125 kOhm/um at the default width.
+    let r = rc_of(&out, a).res[0].2;
+    assert!(close(r, 10.14 * 0.125), "{r}");
+    let notes: Vec<&str> = out
+        .1
+        .iter()
+        .filter(|d| d.code().as_str() == "EXT0116")
+        .map(|d| d.message.as_str())
+        .collect();
+    assert_eq!(notes.len(), 3, "{:?}", out.1);
+    assert!(
+        notes[0].contains("layer m1") && notes[0].contains("0.14 um"),
+        "{}",
+        notes[0]
     );
 }

@@ -2,8 +2,10 @@
 //!
 //! [`extract`] reads the segments, vias and pins of the design and returns one [`RcNet`] per
 //! routed net: nodes at segment ends, via points and pin points, the resistance of each wire
-//! piece from the library (`Layer::r_kohm_per_um`, scaled by the default width over the
-//! width of the wire) and of each via, and the capacitance of each wire piece from the
+//! piece from the rules file (`RESOVER`: one value per um for the metal, times the length of the
+//! wire shape, no width term; a wire wider than the default width of its layer has its
+//! resistance scaled by the default width over its width) and of each via from the library,
+//! and the capacitance of each wire piece from the
 //! `OpenRCX` pattern tables. See `cap.rs` for how a wire is cut and looked up.
 //!
 //! The metal of a path wire is its centre line widened by half the width on each side and
@@ -64,7 +66,10 @@ pub const COUPLING_FOLDED: bool = true;
 pub(crate) struct LayerTech {
     pub name: String,
     pub metal: Option<u8>,
+    /// The resistance per um of the library, scaled by the default width over the width.
     pub r_per_um: Option<f64>,
+    /// The resistance per um of the rules file (`RESOVER`) at the default width.
+    pub res_rules: Option<f64>,
     pub width: i32,
     pub via_r: Option<f64>,
     /// The size of a cell of the context grid of the layer along x and along y, in database
@@ -185,10 +190,23 @@ fn tech_of(d: &Design, rules: &Rules, metal_of: &dyn Fn(LayerId) -> Option<u8>) 
             let metal = u32::try_from(i)
                 .ok()
                 .and_then(|i| metal_of(LayerId::new(i)));
+            let res_rules = metal
+                .and_then(|m| rules.res_per_um(m, f64::from(l.width) / 1000.0));
+            if metal.is_some() && res_rules.is_none() {
+                notes.push(Diagnostic::new(
+                    codes::EXT0116,
+                    format!(
+                        "layer {} has no resistance table (`RESOVER`) in the rules at its width of {} um, so its wires take the resistance of the library",
+                        l.name,
+                        f64::from(l.width) / 1000.0
+                    ),
+                ));
+            }
             LayerTech {
                 name: l.name.clone(),
                 metal,
                 r_per_um: l.r_kohm_per_um,
+                res_rules,
                 width: l.width,
                 via_r: l.via_r_kohm,
                 grid: if metal.is_some() {

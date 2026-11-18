@@ -226,7 +226,7 @@ fn stat(v: &[f64]) -> Stat {
 }
 
 /// The classes of a net: by wire length, by the layer with most wire and by number of vias.
-fn classes(w: &Wire) -> [String; 3] {
+fn classes(w: &Wire) -> Vec<String> {
     let l = w.length();
     let len = match l {
         l if l < 10.0 => "len < 10 um",
@@ -243,7 +243,12 @@ fn classes(w: &Wire) -> [String; 3] {
         3..=6 => "vias 3-6",
         _ => "vias > 6",
     };
-    [len.to_owned(), layer, vias.to_owned()]
+    let mut out = vec![len.to_owned(), layer, vias.to_owned()];
+    if w.ndr {
+        // Wires that may be wider than the default width: OpenRCX has no width term for them.
+        out.push("non-default rule".to_owned());
+    }
+    out
 }
 
 /// What the report needs of the correlation run.
@@ -270,7 +275,7 @@ struct NetRow {
     theirs_c: f64,
     ours_r: f64,
     theirs_r: f64,
-    classes: Option<[String; 3]>,
+    classes: Option<Vec<String>>,
 }
 
 /// Prints the per-term and per-class tables and returns the limits that are not met.

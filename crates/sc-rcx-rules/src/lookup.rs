@@ -63,4 +63,26 @@ impl Rules {
         let id = *ids.get(above.saturating_sub(1))?;
         row_at(&self.tables.get(id)?.rows, dist_um)
     }
+
+    /// The resistance of a wire of the metal `metal` in kOhm per um: row 0 of the first
+    /// `RESOVER` table (`Metal m RESOVER 0`) of the largest width not above `width_um`, the
+    /// narrowest table below it, which is what `OpenRCX` multiplies by the length of a wire
+    /// shape (`getResCapTable`, `calcRes0` with the default width of the layer, `getWidthIndex`).
+    /// It has no width term: the width of the wire does not enter. The other rows and the
+    /// sections `RESOVER 1` to `RESOVER n` (the resistance over other metals) are not read; the
+    /// sky130hd file has the same value in every row of `RESOVER 0` and empty tables after it.
+    ///
+    /// `None` when the metal has no `RESOVER` table, the table has no rows or `width_um` is not
+    /// finite.
+    #[must_use]
+    pub fn res_per_um(&self, metal: u8, width_um: f64) -> Option<f64> {
+        if !width_um.is_finite() {
+            return None;
+        }
+        let ids = self.index.get(&(metal, Context::ResOver))?;
+        let above = ids.partition_point(|&i| self.tables[i].width_um <= width_um);
+        let id = *ids.get(above.saturating_sub(1))?;
+        let res = self.tables.get(id)?.rows.first()?.res;
+        res.is_finite().then_some(res)
+    }
 }

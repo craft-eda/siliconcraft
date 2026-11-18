@@ -6,7 +6,8 @@ fn codes(out: &Out) -> Vec<(&str, &str)> {
     out.1
         .iter()
         .map(|d| (d.code().as_str(), d.message.as_str()))
-        .filter(|c| c.0 != "EXT0108" && c.0 != "EXT0111")
+        // The notes of the rules without tables, tested in `extract.rs`.
+        .filter(|c| !["EXT0108", "EXT0111", "EXT0116"].contains(&c.0))
         .collect()
 }
 
