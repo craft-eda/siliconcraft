@@ -54,6 +54,9 @@ impl Corner {
     }
 }
 
+/// The most cell names one `DB0210` message lists.
+const MISSING_SHOWN: usize = 10;
+
 /// Matches the cells of `other` to those of `base` by name, for the corner `corner`.
 ///
 /// Returns the map (see [`Corner::map`]) and the diagnostics, in cell order of `base`:
@@ -96,6 +99,11 @@ pub fn match_cells(
         .collect();
     if !missing.is_empty() {
         let one = missing.len() == 1;
+        let shown = missing.len().min(MISSING_SHOWN);
+        let mut names = missing[..shown].join(", ");
+        if missing.len() > shown {
+            names.push_str(&format!(" and {} more", missing.len() - shown));
+        }
         diags.push(Diagnostic::new(
             DB0210,
             format!(
@@ -104,7 +112,7 @@ pub fn match_cells(
                 if one { "" } else { "s" },
                 base.corner,
                 if one { "is" } else { "are" },
-                missing.join(", ")
+                names
             ),
         ));
     }
@@ -112,11 +120,13 @@ pub fn match_cells(
 }
 
 fn pins_differ(a: &Master, b: &Master, corner: &str) -> Option<Diagnostic> {
+    // Pins match by name, in any order. Positional equality is the cheap common case.
+    let eq = |x: &crate::library::MasterPin, y: &crate::library::MasterPin| {
+        x.name == y.name && x.direction == y.direction && x.use_ == y.use_
+    };
     let same = a.pins.len() == b.pins.len()
-        && a.pins
-            .iter()
-            .zip(&b.pins)
-            .all(|(x, y)| x.name == y.name && x.direction == y.direction && x.use_ == y.use_);
+        && (a.pins.iter().zip(&b.pins).all(|(x, y)| eq(x, y))
+            || a.pins.iter().all(|x| b.pins.iter().any(|y| eq(x, y))));
     if same {
         return None;
     }
@@ -151,9 +161,18 @@ fn arc_key(m: &Master, a: &TimingArc) -> String {
 }
 
 fn arcs_differ(a: &Master, b: &Master, base: &LibSet, corner: &str) -> Option<Diagnostic> {
-    // Same generator, same order: compare in place first and build text only on a difference.
-    let key = |x: &TimingArc| (x.from, x.to, x.kind, x.sense);
-    if a.arcs.len() == b.arcs.len() && a.arcs.iter().zip(&b.arcs).all(|(x, y)| key(x) == key(y)) {
+    // Same order: compare in place first, by pin names (the pin order may differ between
+    // corners), and build text only on a difference.
+    fn name(m: &Master, i: u16) -> Option<&str> {
+        m.pins.get(usize::from(i)).map(|p| p.name.as_str())
+    }
+    let same = |x: &TimingArc, y: &TimingArc| {
+        name(a, x.from) == name(b, y.from)
+            && name(a, x.to) == name(b, y.to)
+            && x.kind == y.kind
+            && x.sense == y.sense
+    };
+    if a.arcs.len() == b.arcs.len() && a.arcs.iter().zip(&b.arcs).all(|(x, y)| same(x, y)) {
         return None;
     }
     let mut ka: Vec<String> = a.arcs.iter().map(|x| arc_key(a, x)).collect();
@@ -306,6 +325,139 @@ mod tests {
         for part in ["AND", "A -> Y", "ss"] {
             assert!(diags[0].message.contains(part), "{}", diags[0].message);
         }
+    }
+
+    fn mpin(name: &str, direction: crate::library::PinDirection) -> crate::library::MasterPin {
+        crate::library::MasterPin {
+            name: name.to_owned(),
+            direction,
+            use_: crate::library::PinUse::Signal,
+            cap_ff: 0.0,
+            rise_cap_ff: None,
+            fall_cap_ff: None,
+            max_transition_ps: None,
+            max_cap_ff: None,
+            function: None,
+            three_state: None,
+            shapes: Vec::new(),
+            thresholds: crate::library::PinThresholds::default(),
+            max_fanout: None,
+            fanout_load: None,
+            pad: None,
+            antenna: crate::library::PinAntenna::default(),
+        }
+    }
+
+    fn marc(from: u16, to: u16, kind: crate::library::model::ArcKind) -> TimingArc {
+        TimingArc {
+            from,
+            to,
+            kind,
+            sense: crate::library::model::Sense::Positive,
+            when: None,
+            tables: Arc::default(),
+            fit: None,
+        }
+    }
+
+    /// One cell `AND` with the given pins and arcs.
+    fn one_cell(pins: Vec<crate::library::MasterPin>, arcs: Vec<TimingArc>) -> LibSet {
+        let mut l = tiny("l", &["AND"], &["met1"]);
+        l.masters[0].pins = pins;
+        l.masters[0].arcs = arcs;
+        set("x", vec![l])
+    }
+
+    #[test]
+    fn same_pins_in_another_order_match_without_a_diagnostic() {
+        use crate::library::PinDirection::{Input, Output};
+        use crate::library::model::ArcKind::Combinational;
+        // A library keeps its pins sorted by name, so the order is tested on the masters.
+        let cell = |pins, arcs| {
+            let mut l = tiny("l", &["AND"], &["met1"]);
+            l.masters[0].pins = pins;
+            l.masters[0].arcs = arcs;
+            l.masters.remove(0)
+        };
+        let a = cell(
+            vec![mpin("A", Input), mpin("Y", Output)],
+            vec![marc(0, 1, Combinational)],
+        );
+        // Pins swapped: the arc A -> Y is now 1 -> 0.
+        let b = cell(
+            vec![mpin("Y", Output), mpin("A", Input)],
+            vec![marc(1, 0, Combinational)],
+        );
+        let base = set("tt", vec![tiny("l", &["AND"], &["met1"])]);
+        assert!(pins_differ(&a, &b, "ss").is_none());
+        assert!(arcs_differ(&a, &b, &base, "ss").is_none());
+        // The same pins with another direction still differ.
+        let c = cell(
+            vec![mpin("Y", Output), mpin("A", Output)],
+            vec![marc(1, 0, Combinational)],
+        );
+        assert!(pins_differ(&a, &c, "ss").is_some());
+    }
+
+    #[test]
+    fn pin_difference_is_an_error_naming_cell_pin_corner() {
+        use crate::library::PinDirection::{Input, Output};
+        let a = one_cell(vec![mpin("A", Input), mpin("Y", Output)], vec![]);
+        let renamed = one_cell(vec![mpin("B", Input), mpin("Y", Output)], vec![]);
+        let flipped = one_cell(vec![mpin("A", Output), mpin("Y", Output)], vec![]);
+        for (b, pins) in [(renamed, "B Y"), (flipped, "A Y")] {
+            let (map, diags) = match_cells(&a, &b, "ss");
+            assert_eq!(&*map, &[None]);
+            assert_eq!(diags.len(), 1, "{diags:?}");
+            assert_eq!(diags[0].code().as_str(), "DB0208");
+            for part in ["AND", pins, "ss"] {
+                assert!(diags[0].message.contains(part), "{}", diags[0].message);
+            }
+        }
+    }
+
+    #[test]
+    fn arc_difference_in_from_to_or_kind_is_an_error() {
+        use crate::library::PinDirection::{Input, Output};
+        use crate::library::model::ArcKind::{Combinational, RisingEdge};
+        let pins = || vec![mpin("A", Input), mpin("B", Input), mpin("Y", Output)];
+        let a = one_cell(pins(), vec![marc(0, 2, Combinational)]);
+        let cases = [
+            (marc(1, 2, Combinational), "B -> Y"),
+            (marc(0, 1, Combinational), "A -> B"),
+            (marc(0, 2, RisingEdge), "RisingEdge"),
+        ];
+        for (arc, want) in cases {
+            let b = one_cell(pins(), vec![arc]);
+            let (map, diags) = match_cells(&a, &b, "ss");
+            assert_eq!(&*map, &[None], "{want}");
+            assert_eq!(diags.len(), 1, "{want}: {diags:?}");
+            assert_eq!(diags[0].code().as_str(), "DB0209");
+            for part in ["AND", want, "ss"] {
+                assert!(diags[0].message.contains(part), "{}", diags[0].message);
+            }
+        }
+    }
+
+    #[test]
+    fn many_missing_cells_are_listed_in_part() {
+        let names: Vec<String> = (0..25).map(|i| format!("C{i:02}")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let a = set("tt", vec![tiny("l", &refs, &["met1"])]);
+        let b = set("ff", vec![tiny("l", &["C00"], &["met1"])]);
+        let (_, diags) = match_cells(&a, &b, "ff");
+        assert_eq!(diags.len(), 1);
+        let m = &diags[0].message;
+        assert_eq!(diags[0].code().as_str(), "DB0210");
+        assert!(m.contains("24 cells"), "{m}");
+        assert!(m.contains("C01") && m.contains("C10"), "{m}");
+        assert!(!m.contains("C11") && !m.contains("C24"), "{m}");
+        assert!(m.contains("and 14 more"), "{m}");
+        // Exactly the limit lists them all, with no "more".
+        let d = set("tt", vec![tiny("l", &refs[..11], &["met1"])]);
+        let (_, diags) = match_cells(&d, &b, "ff");
+        assert!(!diags[0].message.contains("more"), "{}", diags[0].message);
+        assert!(diags[0].message.contains("C10"), "{}", diags[0].message);
     }
 
     fn db_with_tt(dir: &std::path::Path) -> crate::Db {
