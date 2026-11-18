@@ -2300,25 +2300,6 @@ fn input_copies_of_another_length_than_the_inputs_are_refused() {
 }
 
 #[test]
-fn the_load_of_each_copy_is_its_own_readers() {
-    let ad = adder(true, false);
-    let c = copied_adder_cover(&ad);
-    let cap = libs()
-        .master(cell("and2_1"))
-        .pins
-        .iter()
-        .find(|p| p.name == "A")
-        .unwrap()
-        .cap_ff;
-    let loads = sc_synth::cover_copy_loads(&c, libs(), &[], None, 1.0);
-    // The AND gate reads copy 1 of the sum: only that copy has a reader.
-    let sum = loads.iter().filter(|l| l.0 == ad.s).collect::<Vec<_>>();
-    assert_eq!(sum.len(), 1, "{loads:?}");
-    assert_eq!(sum[0].1, 1, "only copy 1 of the sum has a reader");
-    assert_eq!(sum[0].2, cap);
-}
-
-#[test]
 fn a_gate_at_copy_0_of_a_source_is_refused_by_the_writer_with_its_message() {
     let mut ir = BitIr::new();
     let m = ir.add_module("top");

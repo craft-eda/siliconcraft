@@ -237,37 +237,6 @@ pub fn demand_caps(
         .collect()
 }
 
-/// The load in fF of each net of `cover` by literal and copy, ascending by (literal, copy): the
-/// pins that read copy `c` of a literal (a gate reads the copy its `input_copies` name, a
-/// demand reads copy 0) and nothing else. One row for each net that has a reader.
-#[must_use]
-pub fn cover_copy_loads(
-    cover: &Cover,
-    libs: &LibSet,
-    demands: &[Lit],
-    caps: Option<&[f64]>,
-    c_ref: f64,
-) -> Vec<(Lit, u16, f64)> {
-    let mut by: BTreeMap<(u32, u16), f64> = BTreeMap::new();
-    for g in &cover.gates {
-        let m = libs.master(g.cell);
-        let Some((ins, _)) = gate_pins(m) else {
-            continue;
-        };
-        for (i, (pin, lit)) in ins.iter().zip(&g.inputs).enumerate() {
-            let c = m.pins.get(usize::from(*pin)).map_or(c_ref, |p| p.cap_ff);
-            *by.entry((lit.raw(), g.input_copy(i))).or_insert(0.0) += c;
-        }
-    }
-    for (i, d) in demands.iter().enumerate() {
-        let c = caps.and_then(|c| c.get(i)).copied().unwrap_or(c_ref);
-        *by.entry((cover.driver(*d).raw(), 0)).or_insert(0.0) += c;
-    }
-    by.into_iter()
-        .map(|((l, k), c)| (Lit::from_raw(l), k, c))
-        .collect()
-}
-
 fn tri_of(ir: &BitIr, m: BModuleId, t: TriId, libs: &LibSet) -> Result<TriShape, Diagnostic> {
     let cell = ir.tri_cell(t);
     tri_shape(libs.master(cell)).ok_or_else(|| {

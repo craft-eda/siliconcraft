@@ -65,7 +65,7 @@ pub use map::{
     ModuleTimes, NetlistStats, PinBind, Priced, Region, RegionCover, RegionRun, Relax, RoundStats,
     SeqBinding, SeqMap, SeqPending, Site, Spliced, TimerError, carriers, check_netlist,
     check_netlist_units, check_netlist_with, copy_nets_by_name, copy_origins, cover,
-    cover_copy_loads, cover_demands, cover_groups, cover_passes, cover_region, cover_timed,
+    cover_demands, cover_groups, cover_passes, cover_region, cover_timed,
     cover_timed_groups, critical_epsilon, cut_aig, cut_dump, cut_matches, distinct, enumerate,
     enumerate_priced, enumerate_slot_nodes, enumerate_timed, enumerate_timed_slots, fs_of_ps,
     import, is_buffer, map_design, map_design_live, map_design_with, map_seq, map_seq_build,

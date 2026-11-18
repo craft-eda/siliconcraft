@@ -5016,20 +5016,7 @@ mod tests {
             ],
             "{text}"
         );
-        // No step maps for delay: the flow has the one area map and one `design.uniquify`.
-        let delay: Vec<&str> = flow0["step"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|s| {
-                s.get("knobs")
-                    .and_then(|k| k.get("map.objective"))
-                    .and_then(toml::Value::as_str)
-                    == Some("delay")
-            })
-            .filter_map(|s| s["path"].as_str())
-            .collect();
-        assert!(delay.is_empty(), "{delay:?}");
+        // The flow has the one area map and one `design.uniquify`.
         assert_eq!(text.matches("command = \"synth.map\"").count(), 1, "{text}");
         assert_eq!(text.matches("command = \"design.uniquify\"").count(), 1);
         let legal = |p: &str| {

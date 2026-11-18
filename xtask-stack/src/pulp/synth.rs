@@ -3513,14 +3513,14 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         let mut sets = own;
         sets.extend(thread_set(4));
         sets.extend(["--set".to_owned(), "synth.dont_use=[\"b\"]".to_owned()]);
-        sets.extend(["--set".to_owned(), "synth.map.timer_rounds=1".to_owned()]);
+        sets.extend(["--set".to_owned(), "synth.map.cut_size=4".to_owned()]);
         let got = last_wins(sets);
         let dont: Vec<&String> = got
             .iter()
             .filter(|s| s.starts_with("synth.dont_use="))
             .collect();
         assert_eq!(dont, ["synth.dont_use=[\"b\"]"], "{got:?}");
-        assert_eq!(got.last().unwrap(), "synth.map.timer_rounds=1");
+        assert_eq!(got.last().unwrap(), "synth.map.cut_size=4");
         assert!(got.contains(&"run.threads=4".to_owned()));
         // Pairs stay pairs.
         assert!(got.chunks(2).all(|c| c[0] == "--set"), "{got:?}");
