@@ -2113,19 +2113,38 @@ fn route_plans_in(
                     price: vec![0],
                     ..Term::default()
                 };
+                // A pin alone in its part with an access via is a pin node: the route starts or
+                // ends at it and pays its via on the edge (the point it is at is the one of
+                // index 0).
+                let alone =
+                    !p.kept[k] && p.groups.iter().filter(|&&g| g == p.groups[k]).count() == 1;
+                let pin_node = |graph: &mut WindowGraph, t: &Terminal| {
+                    graph
+                        .add_pin(kit, input, input.nets[p.net as usize].id, t)
+                        .map(|q| graph.n_nodes + q)
+                };
+                if let Some(pin) = pin
+                    && alone
+                    && let Some(n) = pin_node(&mut graph, &now[pin as usize])
+                {
+                    term.nodes = vec![n];
+                }
                 // A pin alone in its part, with other points in the window: the route ends at the
-                // best of them (the point it is at is the one of index 0).
+                // best of them.
                 if let (Some(n0), Some(pin)) = (at_node, pin)
                     && !set[k].is_empty()
                 {
                     let cur = now[pin as usize];
+                    let n0 = term.nodes.first().copied().unwrap_or(n0);
                     let (mut nodes, mut price) = (vec![n0], vec![0u32]);
                     let (mut idx, mut pads, mut pts) =
                         (vec![0u16], vec![cur.via.is_some()], vec![cur]);
                     for (a, alt) in set[k].iter().enumerate() {
-                        let Some(n) = graph.grid_node(kit, usize::from(alt.layer), alt.at) else {
+                        let Some(grid) = graph.grid_node(kit, usize::from(alt.layer), alt.at)
+                        else {
                             continue;
                         };
+                        let n = pin_node(&mut graph, alt).unwrap_or(grid);
                         if nodes.contains(&n) {
                             continue;
                         }
@@ -2236,8 +2255,8 @@ fn route_plans_in(
         };
         mark_engine(&mut graph, kit, &own, marked, Some(&movable));
     }
-    let nodes = graph.n_nodes as usize;
-    let states = graph.n_states as usize;
+    let nodes = graph.total_nodes();
+    let states = graph.total_states();
     let mut search = Search::new(nodes, states, nl, size);
     let base = graph.marks.clone();
     let mut router = Router {
@@ -2280,7 +2299,9 @@ fn route_plans_in(
         grown(w.rect, strategy::DRC_SAFE_DIST),
     );
     let mut ctr = std::mem::take(&mut search.ctr);
-    ctr.marks_bytes.add(router.graph.marks.bytes());
+    ctr.pin_nodes.add(router.graph.pins.nodes.len() as u64);
+    ctr.marks_bytes
+        .add(router.graph.marks.bytes() + router.graph.pins.bytes());
     ctr.base_bytes.add(base.bytes());
     ctr.tables_bytes.add(search.table_bytes());
     ctr.record_bytes.add(search.record_bytes());

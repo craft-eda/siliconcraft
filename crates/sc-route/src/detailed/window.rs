@@ -210,11 +210,11 @@ struct Aim {
 impl Aim {
     /// A single node at (`x`, `y`) on layer `l`.
     #[cfg(test)]
-    fn point(x: i64, y: i64, l: usize) -> Aim {
+    fn point(x: i64, y: i64, l: i64) -> Aim {
         Aim {
             x: (x, x),
             y: (y, y),
-            layers: (l as i64, l as i64),
+            layers: (l, l),
             ..Aim::default()
         }
     }
@@ -386,14 +386,6 @@ struct NetView<'a> {
     epoch: u32,
     /// Per node: true when stopping there needs the minimum-area price (an access via pad).
     pad: &'a [bool],
-    /// Per target node, the index plus one into `pad_rects` of the access via pad of a point of
-    /// a pin set (0: none).
-    pad_at: &'a [u32],
-    pad_rects: &'a [[Option<Rect>; 2]],
-    /// The pads of the access vias of the nodes the search starts from at the pad of a pin.
-    roots: &'a [[Option<Rect>; 2]],
-    /// Per node, the index plus one into `roots` (0: no pad).
-    root_at: &'a [u32],
     /// Per node what stopping there costs.
     price: &'a [u32],
     /// The marker prices of the window.
@@ -444,6 +436,7 @@ impl NetView<'_> {
     /// without end rules).
     #[inline]
     fn decode_cls(&self, v: u32) -> (usize, u32, u32, u32, u32) {
+        debug_assert!(v < self.g.n_states, "a pin state has no layer");
         let mut l = self.g.grids.len() - 1;
         while self.g.grids[l].base_state > v {
             l -= 1;
@@ -466,7 +459,9 @@ impl NetView<'_> {
     /// or in the tree with its area. A layer with short-run states starts a pad as after a via,
     /// so that the run since the pad is known.
     fn source_state(&self, n: u32, at_pad: bool) -> u32 {
-        if at_pad {
+        if n >= self.g.n_nodes {
+            self.state_of_node(n, 0)
+        } else if at_pad {
             self.start_state(n)
         } else {
             self.state_of_node(n, u32::MAX)
@@ -506,6 +501,9 @@ impl NetView<'_> {
     /// The state `k` of a node, clamped.
     #[inline]
     fn state_of_node(&self, n: u32, k: u32) -> u32 {
+        if n >= self.g.n_nodes {
+            return self.g.n_states + (n - self.g.n_nodes);
+        }
         let l = self.g.layer_of(n);
         let g = &self.g.grids[l];
         g.base_state + (n - g.base) * g.k + k.min(g.k_area - 1)
@@ -514,6 +512,9 @@ impl NetView<'_> {
     /// The node of a state.
     #[inline]
     fn node_of_state(&self, v: u32) -> u32 {
+        if v >= self.g.n_states {
+            return self.g.n_nodes + (v - self.g.n_states);
+        }
         let mut l = self.g.grids.len() - 1;
         while self.g.grids[l].base_state > v {
             l -= 1;
@@ -544,9 +545,58 @@ impl NetView<'_> {
     /// The vias between layer `l` and the layers of the aim `a`.
     #[inline]
     fn layer_h(&self, a: &Aim, l: usize) -> u64 {
-        let l = l as i64;
+        self.layer_h_at(a, l as i64)
+    }
+
+    /// [`Self::layer_h`] for the layer `l`, which is -1 for a pin node (below the first layer).
+    #[inline]
+    fn layer_h_at(&self, a: &Aim, l: i64) -> u64 {
         let (lo, hi) = a.layers;
         (lo - l).max(l - hi).max(0).unsigned_abs() * self.prices.via
+    }
+
+    /// The pin node a state is, if it is one.
+    #[inline]
+    fn pin_of(&self, v: u32) -> Option<usize> {
+        (v >= self.g.n_states).then(|| (v - self.g.n_states) as usize)
+    }
+
+    /// The heuristic of the pin node `k`: the bound of each aim from the layer below the first.
+    #[inline]
+    fn pin_h(&self, k: usize) -> u64 {
+        let at = self.g.pins.nodes[k].at;
+        let (x, y) = (self.kit.pos(at.x), self.kit.pos(at.y));
+        let one = |a: &Aim| a.dx(x) + a.dy(y) + self.layer_h_at(a, -1) + a.min_price;
+        self.more.iter().fold(one(&self.aim), |m, a| m.min(one(a)))
+    }
+
+    /// The part of the heuristic of the pin node `k` that is no price: the distance to the nearest
+    /// aim.
+    #[inline]
+    fn pin_plain(&self, k: usize) -> u64 {
+        let at = self.g.pins.nodes[k].at;
+        let a = &self.aim;
+        a.dx(self.kit.pos(at.x)) + a.dy(self.kit.pos(at.y)) + self.layer_h_at(a, -1)
+    }
+
+    /// The price of the access via of pin node `k`, up or down: its length times one grid
+    /// multiple off the tracks, and the marks of its pads and the markers over it.
+    #[inline]
+    fn pin_via(&self, k: usize) -> u64 {
+        let p = &self.g.pins.nodes[k];
+        let m = &self.g.marks.pin[k];
+        let len = if p.off_grid {
+            self.prices.via * self.prices.off_track
+        } else {
+            self.prices.via
+        };
+        len + self.site(
+            usize::from(p.layer),
+            self.prices.via,
+            m.short,
+            m.space,
+            self.extra.via(self.g.n_nodes as usize + k),
+        ) + self.gap(m.gap)
     }
 
     /// The part of the heuristic of the aim `a` that depends on the line only (not on the
@@ -586,6 +636,9 @@ impl NetView<'_> {
     /// The distance part of the heuristic of state `v`.
     #[inline]
     fn plain(&self, v: u32) -> u64 {
+        if let Some(k) = self.pin_of(v) {
+            return self.pin_plain(k);
+        }
         let (l, i, c, _) = self.decode(v);
         let g = &self.g.grids[l];
         self.dist_at(l, g.pos_line[i as usize], g.pos_coord[c as usize])
@@ -684,6 +737,11 @@ impl NetView<'_> {
         };
         let mut k = 0;
         while k < back.len() {
+            // The path began at a pin node: the access via is the first via of the run.
+            if let Some(p) = self.pin_of(back[k]) {
+                run.landing = Landing::Access(self.g.pins.nodes[p].access);
+                return run;
+            }
             let (bl, bi, bc, _) = self.decode(back[k]);
             if bl == l {
                 run.pts[run.n] = (bi, bc);
@@ -692,9 +750,10 @@ impl NetView<'_> {
                 // A stack that goes up and comes back to the same node leaves the run as it
                 // was; otherwise the run began at this via.
                 let start = run.pts[run.n - 1];
-                let back_here = back[k + 1..].iter().position(
-                    |&q| matches!(self.decode(q), (ql, qi, qc, _) if ql == l && (qi, qc) == start),
-                );
+                let back_here = back[k + 1..].iter().position(|&q| {
+                    self.pin_of(q).is_none()
+                        && matches!(self.decode(q), (ql, qi, qc, _) if ql == l && (qi, qc) == start)
+                });
                 if let Some(d) = back_here {
                     k += d + 1;
                 } else {
@@ -704,14 +763,7 @@ impl NetView<'_> {
             }
             k += 1;
         }
-        if back.len() < MAX_BACK {
-            // The path began here: at the pad of a pin, when the search started from one.
-            let (si, sc) = run.pts[run.n - 1];
-            let at = self.root_at[self.g.grids[l].node(si, sc) as usize];
-            if at > 0 {
-                run.landing = Landing::Access(self.roots[at as usize - 1]);
-            }
-        } else {
+        if back.len() >= MAX_BACK {
             // The chain may go on: the run is longer than what is read.
             run.landing = Landing::Cut;
         }
@@ -1014,6 +1066,9 @@ impl SearchGraph for NetView<'_> {
 
     #[inline]
     fn heuristic(&self, v: u32) -> u64 {
+        if let Some(k) = self.pin_of(v) {
+            return self.pin_h(k);
+        }
         let (l, i, c, _) = self.decode(v);
         let g = &self.g.grids[l];
         self.h_at(l, g.pos_line[i as usize], g.pos_coord[c as usize])
@@ -1026,6 +1081,10 @@ impl SearchGraph for NetView<'_> {
             return None;
         }
         let price = u64::from(self.price[n as usize]);
+        // A pin node pays for its access via on the edge into it and stops at its price.
+        if self.pin_of(v).is_some() {
+            return Some(price);
+        }
         let (l, i, c, k, cls) = self.decode_cls(v);
         let g = &self.g.grids[l];
         let node = g.node(i, c) as usize;
@@ -1036,20 +1095,14 @@ impl SearchGraph for NetView<'_> {
         } else {
             0
         };
-        // The access via of a point of a pin set that is not in the shapes yet is the second via
-        // of a short run.
-        let at = self.pad_at[n as usize];
-        let hop = match &run {
-            Some(r) if at > 0 => {
-                self.hop(l, r, Some(Second::Access(self.pad_rects[at as usize - 1])))
-            }
-            _ => 0,
-        };
-        Some(price + area + hop + self.pad_end(node, cls, Leave::Stop))
+        Some(price + area + self.pad_end(node, cls, Leave::Stop))
     }
 
     #[inline]
     fn lookback(&self, v: u32) -> usize {
+        if self.pin_of(v).is_some() {
+            return 0;
+        }
         let (l, _, _, k) = self.decode(v);
         let h = self.g.grids[l].h;
         if !self.kit.hops || h == NONE {
@@ -1066,6 +1119,19 @@ impl SearchGraph for NetView<'_> {
         reason = "the steps, the two vias and the wrong-way steps in order"
     )]
     fn edges(&self, v: u32, back: &[u32], mut f: impl FnMut(u32, u64, u64)) {
+        // A pin node has one edge: the access via up to the grid node above it.
+        if let Some(p) = self.pin_of(v) {
+            let pin = &self.g.pins.nodes[p];
+            let l = usize::from(pin.layer);
+            let (i, c) = self.g.split(l, pin.node);
+            let g = &self.g.grids[l];
+            f(
+                self.state(l, i, c, self.after_via(l), CLS_UP),
+                self.pin_via(p),
+                self.h_at(l, g.pos_line[i as usize], g.pos_coord[c as usize]),
+            );
+            return;
+        }
         let (l, i, c, k, cls) = self.decode_cls(v);
         let g = &self.g.grids[l];
         // A line made only for the coordinate of a point is no way across.
@@ -1088,6 +1154,7 @@ impl SearchGraph for NetView<'_> {
             None
         } else {
             back.first()
+                .filter(|&&b| self.pin_of(b).is_none())
                 .map(|&b| self.decode(b))
                 .filter(|x| x.0 == l && x.1 == i)
                 .map(|x| x.2)
@@ -1189,7 +1256,10 @@ impl SearchGraph for NetView<'_> {
         // that follows hides the run (and the first via of it) from the price of the next via.
         let came_by = |to: usize, j: u32, d: u32| {
             back.first().is_some_and(|&b| {
-                self.decode(b).0 == to && self.decode(b).1 == j && self.decode(b).2 == d
+                self.pin_of(b).is_none()
+                    && self.decode(b).0 == to
+                    && self.decode(b).1 == j
+                    && self.decode(b).2 == d
             })
         };
         // A via up.
@@ -1267,6 +1337,24 @@ impl SearchGraph for NetView<'_> {
                         h,
                     );
                 }
+            }
+        }
+        // The access via down to the pin nodes at this node that the search aims at: the area of
+        // the run (a pad of a pin), the metal ends and the notch to the first via of the run are
+        // priced at the stop of the run, as for a via down.
+        if self.g.has_pin(node as u32) {
+            for p in self.g.pins.at_node(node as u32) {
+                let target = self.g.n_nodes as usize + p as usize;
+                if self.target[target] != self.epoch {
+                    continue;
+                }
+                let pin = &self.g.pins.nodes[p as usize];
+                let mut cost = self.pin_via(p as usize) + self.overhead(l, i, c, ke);
+                cost += self.pad_end(node, cls, Leave::Stop);
+                cost += run
+                    .as_ref()
+                    .map_or(0, |r| self.hop(l, r, Some(Second::Access(pin.access))));
+                f(self.g.n_states + p, cost, self.pin_h(p as usize));
             }
         }
         // Wrong-way steps to the neighbouring kept line, at the coordinates that have them.
@@ -1632,12 +1720,6 @@ pub(super) struct Search {
     /// Per node what stopping there costs, when the target epoch is current.
     price: Vec<u32>,
     pad: Vec<bool>,
-    pad_at: Vec<u32>,
-    pad_rects: Vec<[Option<Rect>; 2]>,
-    roots: Vec<[Option<Rect>; 2]>,
-    /// The nodes of `roots`, to clear `root_at` for them.
-    root_nodes: Vec<u32>,
-    root_at: Vec<u32>,
     guide: Vec<bool>,
     in_tree: Vec<u32>,
     epoch: u32,
@@ -1661,8 +1743,6 @@ impl Search {
         (self.target.capacity() * 4
             + self.price.capacity() * 4
             + self.pad.capacity()
-            + self.pad_at.capacity() * 4
-            + self.root_at.capacity() * 4
             + self.in_tree.capacity() * 4
             + self.guide.capacity()) as u64
     }
@@ -1675,11 +1755,6 @@ impl Search {
             target: vec![0; nodes],
             price: vec![0; nodes],
             pad: vec![false; nodes],
-            pad_at: vec![0; nodes],
-            pad_rects: Vec::new(),
-            roots: Vec::new(),
-            root_nodes: Vec::new(),
-            root_at: vec![0; nodes],
             guide: vec![false; layers * size.0 * size.1],
             in_tree: vec![0; nodes],
             epoch: 0,
@@ -1702,6 +1777,10 @@ pub(super) fn mark_route(router: &mut Router<'_>, r: &PieceRoute, me: u32) {
         let lib = router.input.vias[x.via as usize].bottom;
         if let Some(l) = router.kit.layers.iter().position(|i| i.lib == lib) {
             router.mark_pair_via(l, x.at, me);
+        } else {
+            // An access via from below the range: its pads mark the pin nodes and the grid.
+            let (kit, input) = (router.kit, router.input);
+            router.graph.mark_access_via(kit, input, x.via, x.at, me);
         }
     }
 }
@@ -1765,10 +1844,14 @@ pub(super) fn grow_tree(
         // access points is a set of start nodes: the root starts at all of them and keeps the one
         // its first path leaves from.
         let fixed = |x: &Term| x.pin.is_none();
+        // A terminal of pin nodes is reached by a path that ends at one of them, never where one
+        // passes; the root of pin nodes starts at all of them.
+        let n_grid = router.graph.n_nodes;
+        let pinned = |x: &Term| x.nodes.first().is_some_and(|&n| n >= n_grid);
         let root = t.iter().position(fixed).unwrap_or(0);
         s.tree.clear();
         done[root] = true;
-        if fixed(&t[root]) {
+        if fixed(&t[root]) && !pinned(&t[root]) {
             for &n in &t[root].nodes {
                 if s.in_tree[n as usize] != tree_epoch {
                     s.tree.push(n);
@@ -1794,7 +1877,6 @@ pub(super) fn grow_tree(
         loop {
             s.epoch += 1;
             let epoch = s.epoch;
-            s.pad_rects.clear();
             // Terminals the tree reached already.
             for (k, x) in t.iter().enumerate() {
                 if done[k] {
@@ -1802,7 +1884,7 @@ pub(super) fn grow_tree(
                 }
                 // A pin with several points is reached where a path ends, never where one passes
                 // (it is picked when the path is accepted).
-                if x.pin.is_some() {
+                if x.pin.is_some() || pinned(x) {
                     continue;
                 }
                 if x.nodes.iter().any(|&n| s.in_tree[n as usize] == tree_epoch) {
@@ -1838,36 +1920,23 @@ pub(super) fn grow_tree(
                         continue;
                     }
                     s.target[n as usize] = epoch;
-                    // A point of a pin set pays for the metal its pad would meet, and for the
-                    // violations (and their history) over the shapes of its own access via.
-                    let c = if x.pin.is_some() {
-                        // The pad of the point the pin is at leaves with it when the path ends
-                        // at another point, so it is no neighbour of that point.
-                        let m = (pad_marks(router, me, n, x.idx.get(q).copied().unwrap_or(0) == 0)
-                            + u64::from(x.marked.get(q).copied().unwrap_or(0)))
-                        .min(u64::from(u32::MAX));
-                        c.saturating_add(m as u32)
-                    } else {
-                        c
-                    };
+                    // A point of a pin set pays for the violations (and their history) over the
+                    // shapes of its own access via.
+                    let c = c.saturating_add(x.marked.get(q).copied().unwrap_or(0));
                     s.price[n as usize] = c;
-                    if kit.hops {
-                        s.pad_at[n as usize] = 0;
-                        if let Some(r) = target_pad(router.input, kit, x, q) {
-                            s.pad_rects.push(r);
-                            s.pad_at[n as usize] = s.pad_rects.len() as u32;
-                        }
-                    }
                     let (ax, ay, al) = point_pos(router, n);
                     b.x = (b.x.0.min(ax), b.x.1.max(ax));
                     b.y = (b.y.0.min(ay), b.y.1.max(ay));
                     b.layers = (b.layers.0.min(al), b.layers.1.max(al));
-                    let horizontal = kit.layers[al as usize].horizontal;
-                    cands.push((if horizontal { ay } else { ax }, u64::from(c)));
+                    // The track change is the bound of a grid node; a pin node is below the grid.
+                    if al >= 0 {
+                        let horizontal = kit.layers[al as usize].horizontal;
+                        cands.push((if horizontal { ay } else { ax }, u64::from(c)));
+                    }
                     nodes.push(n);
                 }
                 // The track change of a terminal bounds the stops at it only.
-                if b.layers.0 == b.layers.1 && !cands.is_empty() {
+                if b.layers.0 == b.layers.1 && b.layers.0 >= 0 && !cands.is_empty() {
                     let l = b.layers.0 as usize;
                     b.line_layer = Some(l);
                     b.lines = cands.iter().map(|x| x.0).collect();
@@ -1892,24 +1961,6 @@ pub(super) fn grow_tree(
                     .unwrap_or(0);
             }
             let (aim_box, more_aims) = combine_aims(aims);
-            // The pads the first search starts from: the area counts from them, and the access
-            // via of a point that is not in the shapes is the first via of the path.
-            for &n in &s.root_nodes {
-                s.root_at[n as usize] = 0;
-            }
-            s.roots.clear();
-            s.root_nodes.clear();
-            if kit.hops && first {
-                let free_root = s.tree.is_empty();
-                let starts: &[u32] = if free_root { &t[root].nodes } else { &s.tree };
-                for (n, rects) in
-                    root_pads(router.input, kit, &t[root], starts, free_root, root_pad)
-                {
-                    s.roots.push(rects);
-                    s.root_nodes.push(n);
-                    s.root_at[n as usize] = s.roots.len() as u32;
-                }
-            }
             let view = NetView {
                 kit,
                 g: &router.graph,
@@ -1922,10 +1973,6 @@ pub(super) fn grow_tree(
                 target: &s.target,
                 epoch,
                 pad: &s.pad,
-                pad_at: &s.pad_at,
-                pad_rects: &s.pad_rects,
-                roots: &s.roots,
-                root_at: &s.root_at,
                 price: &s.price,
                 extra,
                 states: s.states,
@@ -2034,10 +2081,26 @@ pub(super) fn grow_tree(
                 && let (Some(pin), Some(&n)) = (t[root].pin, s.path.last())
                 && let Some(q) = t[root].nodes.iter().position(|&m| m == n)
             {
-                pick(router, &mut out, me, pin, &t[root], q);
+                pick(&mut out, pin, &t[root], q);
+            }
+            // The access vias of the pin nodes the path starts or ends at are metal of the net.
+            let from_pin = s
+                .tree
+                .is_empty()
+                .then(|| s.path.last().copied())
+                .flatten()
+                .filter(|&n| n >= n_grid);
+            for n in [from_pin, (reached >= n_grid).then_some(reached)]
+                .into_iter()
+                .flatten()
+            {
+                router.graph.mark_pin_via(kit, n - n_grid, me);
             }
             for k in 0..s.path.len() {
                 let n = s.path[k];
+                if n >= n_grid {
+                    continue;
+                }
                 if s.in_tree[n as usize] != tree_epoch {
                     s.in_tree[n as usize] = tree_epoch;
                     s.tree.push(n);
@@ -2050,18 +2113,20 @@ pub(super) fn grow_tree(
                 if done[k] {
                     continue;
                 }
-                if let Some(pin) = x.pin
-                    && let Some(q) = x.nodes.iter().position(|&m| m == reached)
+                if let Some(q) = x.nodes.iter().position(|&m| m == reached)
                     && !banned.contains(&(k, q))
                 {
                     done[k] = true;
-                    pick(router, &mut out, me, pin, x, q);
+                    if let Some(pin) = x.pin {
+                        pick(&mut out, pin, x, q);
+                    }
                 }
             }
             // The steps into wires and vias.
             let pts: Vec<(u8, Point)> = s
                 .path
                 .iter()
+                .filter(|&&n| n < n_grid)
                 .map(|&n| router.graph.point_of(kit, n))
                 .collect();
             let (new_wires, new_vias) = segments(kit, &pts);
@@ -2087,56 +2152,6 @@ pub(super) fn grow_tree(
     for &(l, x, y) in cells {
         if inside(x, y) {
             s.guide[cell(l, x, y)] = false;
-        }
-    }
-    out
-}
-
-/// The pad of the access via of `pt` on its layer and on the layer below, about the point.
-fn access_rects(input: &DetailedInput, kit: &Kit<'_>, pt: &Terminal) -> Option<[Option<Rect>; 2]> {
-    let v = pt.via?;
-    let tl = usize::from(pt.layer);
-    let on = |l: usize| via_pad(input, v, kit.layers[l].lib, pt.at);
-    Some([on(tl), tl.checked_sub(1).and_then(on)])
-}
-
-/// The pads of the access via of point `q` of the pin set `x`, when a path that stops there
-/// prices it against the via it came by: only another point than the preferred one (the pad of
-/// the preferred point is in the shapes, and the marks price it), and only with the prices
-/// inside a path on.
-fn target_pad(
-    input: &DetailedInput,
-    kit: &Kit<'_>,
-    x: &Term,
-    q: usize,
-) -> Option<[Option<Rect>; 2]> {
-    if !kit.hops || x.pin.is_none() || x.idx.get(q).copied().unwrap_or(0) == 0 {
-        return None;
-    }
-    access_rects(input, kit, x.pts.get(q)?)
-}
-
-/// The nodes the first search starts from at a pad, with the pad of the access via of the point
-/// (none for the preferred point, which is in the shapes). `starts` are the nodes of the search,
-/// the nodes of the pin set `r` when `free_root`, else the tree, whose pads are all `root_pad`.
-fn root_pads(
-    input: &DetailedInput,
-    kit: &Kit<'_>,
-    r: &Term,
-    starts: &[u32],
-    free_root: bool,
-    root_pad: bool,
-) -> Vec<(u32, [Option<Rect>; 2])> {
-    let mut out = Vec::new();
-    for (k, &n) in starts.iter().enumerate() {
-        let (pad_here, pt) = if free_root && r.pin.is_some() {
-            (r.pads[k], (r.idx[k] > 0).then(|| r.pts[k]))
-        } else {
-            (root_pad, None)
-        };
-        if pad_here {
-            let rects = pt.and_then(|pt| access_rects(input, kit, &pt));
-            out.push((n, rects.unwrap_or([None, None])));
         }
     }
     out
@@ -2305,61 +2320,11 @@ pub(super) fn via_clean_in(
     clean(tech, shapes, me, via_box)
 }
 
-/// What the pad of an access point at node `n` meets: the price of the marks of the two wire
-/// steps that meet at the node (metal of other owners that the wire there would touch or come
-/// close to) and of the via pad at the node (metal of other owners it would touch or come close
-/// to, and metal of its own net it would face across a gap under the spacing).
-fn pad_marks(router: &Router<'_>, me: u32, n: u32, own_gap: bool) -> u64 {
-    let g = &router.graph;
-    let l = g.layer_of(n);
-    let (i, c) = g.split(l, n);
-    let grid = &g.grids[l];
-    let node = grid.node(i, c) as usize;
-    let marks = &g.marks;
-    let mut worst = 0;
-    let blk = block_cost(router.kit, l);
-    let mut one = |at: usize| {
-        let cost = |m: u32, price: u64, b: u64| fixed_cost(m, me, price, router.prices.fixed, b);
-        worst = worst.max(
-            cost(marks.wire_short[at], router.prices.short, blk)
-                + cost(marks.wire_space[at], router.prices.space, 0),
-        );
-    };
-    one(node);
-    if c > 0 {
-        one(node - 1);
-    }
-    // The pad is a via pad at the node: its short, spacing and same-net gap marks.
-    let cost = |m: u32, price: u64, b: u64| fixed_cost(m, me, price, router.prices.fixed, b);
-    worst
-        + cost(marks.via_short[node], router.prices.short, blk)
-        + cost(marks.via_space[node], router.prices.space, 0)
-        + if own_gap && reads_as_own(marks.via_gap[node], me) {
-            router.prices.gap
-        } else {
-            0
-        }
-        + if own_gap && is_own(marks.cut_at(node), me) {
-            router.prices.hop
-        } else {
-            0
-        }
-}
-
-/// Records that the route of pin `pin` ended at node `q` of its terminal `x`: the point other
-/// than the preferred one marks its pad as metal of the net, and is reported.
-fn pick(router: &mut Router<'_>, out: &mut PieceRoute, me: u32, pin: u32, x: &Term, q: usize) {
-    if x.idx[q] == 0 {
-        return;
-    }
-    let t = x.pts[q];
-    out.picked.push((pin, t));
-    let lib = router.kit.layers[usize::from(t.layer)].lib;
-    if let Some(v) = t.via
-        && let Some(r) = via_pad(router.input, v, lib, t.at)
-    {
-        let kit = router.kit;
-        router.graph.mark_metal(kit, usize::from(t.layer), r, me);
+/// Records that the route of pin `pin` ended at node `q` of its terminal `x`: a point other than
+/// the preferred one is reported.
+fn pick(out: &mut PieceRoute, pin: u32, x: &Term, q: usize) {
+    if x.idx[q] != 0 {
+        out.picked.push((pin, x.pts[q]));
     }
 }
 
@@ -2419,6 +2384,10 @@ fn segments(kit: &Kit<'_>, pts: &[(u8, Point)]) -> (Vec<RoutedWire>, Vec<RoutedV
 
 /// The cost positions of a node: x, y, layer.
 fn point_pos(r: &Router<'_>, n: u32) -> (i64, i64, i64) {
+    if n >= r.graph.n_nodes {
+        let at = r.graph.pins.nodes[(n - r.graph.n_nodes) as usize].at;
+        return (r.kit.pos(at.x), r.kit.pos(at.y), -1);
+    }
     let (l, at) = r.graph.point_of(r.kit, n);
     (r.kit.pos(at.x), r.kit.pos(at.y), i64::from(l))
 }
@@ -2808,7 +2777,7 @@ mod tests {
     };
     use super::{
         Extra, Kit, Landing, MAX_BACK, NetView, Pool, Prices, Release, RoutedWire, Run,
-        SearchGraph, SearchWork, Term, root_pads, segments, target_pad, tip_free,
+        SearchGraph, SearchWork, segments, tip_free,
     };
 
     #[test]
@@ -3117,49 +3086,29 @@ mod tests {
         extra: &Extra,
         f: impl FnOnce(&NetView<'_>) -> T,
     ) -> T {
-        with_view_pads(kit, g, target, extra, &[], &[], f)
+        with_view_full(kit, g, target, extra, (0, None), f)
     }
 
-    /// [`with_view_extra`] with the access via pads `pads` of the target (its pad is the first)
-    /// and the pads `roots` of the nodes a search starts from.
-    fn with_view_pads<T>(
-        kit: &Kit<'_>,
-        g: &WindowGraph,
-        target: u32,
-        extra: &Extra,
-        pads: &[[Option<Rect>; 2]],
-        roots: &[(u32, [Option<Rect>; 2])],
-        f: impl FnOnce(&NetView<'_>) -> T,
-    ) -> T {
-        with_view_full(kit, g, target, extra, pads, roots, (0, None), f)
-    }
-
-    /// [`with_view_pads`] with the stop price `price` at the target and, with `tracks`, the
+    /// [`with_view_extra`] with the stop price `price` at the target and, with `tracks`, the
     /// track change and the stop price in the heuristic.
-    #[allow(clippy::too_many_arguments, reason = "a test helper")]
     fn with_view_full<T>(
         kit: &Kit<'_>,
         g: &WindowGraph,
         target: u32,
         extra: &Extra,
-        pads: &[[Option<Rect>; 2]],
-        roots: &[(u32, [Option<Rect>; 2])],
         (stop, tracks): (u32, Option<u64>),
         f: impl FnOnce(&NetView<'_>) -> T,
     ) -> T {
-        with_view_multi(kit, g, &[(target, stop)], extra, pads, roots, tracks, f)
+        with_view_multi(kit, g, &[(target, stop)], extra, tracks, f)
     }
 
-    /// [`with_view_full`] with several terminals, each a node and its stop price; the first is
-    /// the nearest. The pad of the first is the one `pads` gives.
-    #[allow(clippy::too_many_arguments, reason = "a test helper")]
+    /// [`with_view_full`] with several terminals, each a node (a pin node of the graph too) and
+    /// its stop price; the first is the nearest.
     fn with_view_multi<T>(
         kit: &Kit<'_>,
         g: &WindowGraph,
         terms: &[(u32, u32)],
         extra: &Extra,
-        pads: &[[Option<Rect>; 2]],
-        roots: &[(u32, [Option<Rect>; 2])],
         tracks: Option<u64>,
         f: impl FnOnce(&NetView<'_>) -> T,
     ) -> T {
@@ -3167,23 +3116,12 @@ mod tests {
         let off_guide = OFF_GUIDE.with(std::cell::Cell::get);
         let grid = GRID_PRICES.with(std::cell::Cell::get);
         let (across, off_track) = grid.map_or((3, 4), |g| (g.0, g.1));
-        let target = terms[0].0;
-        let nodes = g.n_nodes as usize;
+        let nodes = g.total_nodes();
         let mut price = vec![0u32; nodes];
         let mut targets = vec![0u32; nodes];
         for &(n, p) in terms {
             price[n as usize] = p;
             targets[n as usize] = 1;
-        }
-        let mut root_at = vec![0u32; nodes];
-        let mut root_rects = Vec::new();
-        for &(n, r) in roots {
-            root_rects.push(r);
-            root_at[n as usize] = root_rects.len() as u32;
-        }
-        let mut pad_at = vec![0u32; nodes];
-        if !pads.is_empty() {
-            pad_at[target as usize] = 1;
         }
         let region: Vec<(u32, u32, u32, u32)> = g
             .grids
@@ -3194,10 +3132,16 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(k, &(n, stop))| {
+                if n >= g.n_nodes {
+                    let at = g.pins.nodes[(n - g.n_nodes) as usize].at;
+                    let mut a = super::Aim::point(kit.pos(at.x), kit.pos(at.y), -1);
+                    a.min_price = if tracks.is_some() { u64::from(stop) } else { 0 };
+                    return (k as u64, a);
+                }
                 let l = g.layer_of(n);
                 let (_, at) = g.point_of(kit, n);
                 let (x, y) = (kit.pos(at.x), kit.pos(at.y));
-                let mut a = super::Aim::point(x, y, l);
+                let mut a = super::Aim::point(x, y, l as i64);
                 if tracks.is_some() {
                     let horizontal = kit.layers[l].horizontal;
                     a.line_layer = Some(l);
@@ -3237,13 +3181,9 @@ mod tests {
             target: &targets,
             epoch: 1,
             pad: &vec![false; nodes],
-            pad_at: &pad_at,
-            pad_rects: pads,
-            roots: &root_rects,
-            root_at: &root_at,
             price: &price,
             extra,
-            states: g.n_states as usize,
+            states: g.total_states(),
             ring: 64,
         };
         f(&view)
@@ -3597,39 +3537,51 @@ mod tests {
     fn a_path_that_stops_at_an_access_pad_pays_the_notch_to_the_via_it_came_by() {
         let fix = Fix::spaced(0);
         let kit = hop_kit(&fix, 70);
-        let g = graph(&kit);
-        let h = g.grids[0].h;
-        let stop = |from_x: i32, pads: &[[Option<Rect>; 2]]| {
-            let here = node(&g, &kit, 0, 700, 500);
-            with_view_pads(&kit, &g, here, &Extra::default(), pads, &[], |view| {
+        let h = graph(&kit).grids[0].h;
+        let stop = |from_x: i32, pad: Option<Rect>| {
+            let mut g = graph(&kit);
+            let at = Point { x: 700, y: 500 };
+            let pin = g.push_test_pin(&kit, ME, 0, at, [pad, None]);
+            let pin_node = g.n_nodes + pin;
+            with_view(&kit, &g, pin_node, |view| {
                 let back = [
                     at_state(view, &g, &kit, 0, from_x, 500, h + 1),
                     at_state(view, &g, &kit, 1, from_x, 500, 0),
                 ];
-                view.stop(at_state(view, &g, &kit, 0, 700, 500, h), &back)
+                let v = at_state(view, &g, &kit, 0, 700, 500, h);
+                let mut out = None;
+                view.edges(v, &back, |u, c, _| {
+                    if u == view.state_of_node(pin_node, 0) {
+                        out = Some(c);
+                    }
+                });
+                out
             })
         };
-        let pad = [[Some(rect(630, 430, 770, 570)), None]];
+        let pad = Some(rect(630, 430, 770, 570));
         // The access via of the point is 200 from the via the path came by: a notch.
-        assert_eq!(stop(500, &pad), Some(2 * SPACE));
-        // No pad for the point (it is in the shapes already): no price here.
-        assert_eq!(stop(500, &[]), Some(0));
+        assert_eq!(stop(500, pad), Some(VIA + 2 * SPACE));
+        // No pad for the point: the via alone.
+        assert_eq!(stop(500, None), Some(VIA));
         // A via three tracks away is no neighbour.
-        assert_eq!(stop(100, &pad), Some(0));
+        assert_eq!(stop(100, pad), Some(VIA));
     }
 
     #[test]
     fn a_path_that_starts_at_an_access_pad_pays_the_notch_to_its_first_via() {
         let fix = Fix::spaced(0);
         let kit = hop_kit(&fix, 70);
-        let g = graph(&kit);
+        let mut g = graph(&kit);
         let h = g.grids[0].h;
-        let start = node(&g, &kit, 0, 500, 500);
-        let pad = [(start, [Some(rect(430, 430, 570, 570)), None])];
+        let at = Point { x: 500, y: 500 };
+        let pin = g.push_test_pin(&kit, ME, 0, at, [Some(rect(430, 430, 570, 570)), None]);
         let top = node(&g, &kit, 1, 700, 500);
-        let cost = with_view_pads(&kit, &g, top, &Extra::default(), &[], &pad, |view| {
-            // From the pad at (500, 500) along the row to 700 and up.
-            let back = [at_state(view, &g, &kit, 0, 500, 500, h + 1)];
+        let cost = with_view(&kit, &g, top, |view| {
+            // From the pin node up to (500, 500), along the row to 700 and up.
+            let back = [
+                at_state(view, &g, &kit, 0, 500, 500, h + 1),
+                g.n_states + pin,
+            ];
             let v = at_state(view, &g, &kit, 0, 700, 500, h);
             let mut out = None;
             view.edges(v, &back, |u, c, _| {
@@ -3809,72 +3761,60 @@ mod tests {
     }
 
     #[test]
-    fn a_pin_set_gives_the_pad_of_a_point_that_is_not_in_the_shapes_and_none_for_the_preferred_one()
-    {
+    fn a_pin_node_reads_the_pad_of_its_via_on_its_layer_and_on_the_layer_below_when_that_is_in_the_range()
+     {
         let fix = Fix::spaced(0);
-        let mut kit = hop_kit(&fix, 50);
+        let kit = hop_kit(&fix, 50);
+        let mut g = graph(&kit);
+        let piece = |layer, r: Rect| crate::access::Piece { layer, rect: r };
         let input = super::DetailedInput {
-            pin_layers: Vec::new(),
-            vias: vec![crate::access::AccessVia {
-                name: "v".to_owned(),
-                default: true,
-                bottom: 0,
-                cut: 1,
-                top: 2,
-                pieces: vec![crate::access::Piece {
-                    layer: 0,
-                    rect: rect(-70, -70, 70, 70),
-                }],
-            }],
+            vias: vec![
+                // A via from below the range onto `m1`.
+                crate::access::AccessVia {
+                    name: "v".to_owned(),
+                    default: true,
+                    bottom: 7,
+                    cut: 8,
+                    top: 0,
+                    pieces: vec![
+                        piece(0, rect(-70, -70, 70, 70)),
+                        piece(7, rect(-40, -40, 40, 40)),
+                    ],
+                },
+                // A via from `m1` onto `m2`.
+                crate::access::AccessVia {
+                    name: "w".to_owned(),
+                    default: true,
+                    bottom: 0,
+                    cut: 1,
+                    top: 2,
+                    pieces: vec![
+                        piece(0, rect(-60, -60, 60, 60)),
+                        piece(2, rect(-50, -50, 50, 50)),
+                    ],
+                },
+            ],
             ..super::DetailedInput::default()
         };
-        let pin = |idx: Vec<u16>| {
-            let t = |x| crate::detailed::Terminal {
-                at: Point { x, y: 500 },
-                layer: 0,
-                via: Some(0),
-            };
-            Term {
-                nodes: vec![10, 11],
-                pin: Some(0),
-                idx,
-                pads: vec![true, true],
-                pts: vec![t(300), t(700)],
-                ..Term::default()
-            }
+        let at = Point { x: 500, y: 500 };
+        let t = |layer, via| crate::detailed::Terminal {
+            at,
+            layer,
+            via: Some(via),
         };
-        let x = pin(vec![0, 1]);
-        assert_eq!(target_pad(&input, &kit, &x, 0), None);
+        let a = g.add_pin(&kit, &input, ME, &t(0, 0)).unwrap();
+        let b = g.add_pin(&kit, &input, ME, &t(1, 1)).unwrap();
         assert_eq!(
-            target_pad(&input, &kit, &x, 1),
-            Some([Some(rect(630, 430, 770, 570)), None])
+            g.pins.nodes[a as usize].access,
+            [Some(rect(430, 430, 570, 570)), None]
         );
-        // The prices inside a path are off: nothing is looked up.
-        kit.hops = false;
-        assert_eq!(target_pad(&input, &kit, &x, 1), None);
-        kit.hops = true;
-        // The nodes a search starts from at a pin pad: the pad of the other point, none for
-        // the preferred one, and none where there is no pad.
-        let roots = root_pads(&input, &kit, &x, &[10, 11], true, false);
         assert_eq!(
-            roots,
+            g.pins.nodes[b as usize].access,
             [
-                (10, [None, None]),
-                (11, [Some(rect(630, 430, 770, 570)), None])
+                Some(rect(450, 450, 550, 550)),
+                Some(rect(440, 440, 560, 560))
             ]
         );
-        let mut no_pad = pin(vec![0, 1]);
-        no_pad.pads = vec![false, true];
-        assert_eq!(
-            root_pads(&input, &kit, &no_pad, &[10, 11], true, false).len(),
-            1
-        );
-        // A tree root has no access via to read: the pad flag is the root's.
-        assert_eq!(
-            root_pads(&input, &kit, &x, &[5], false, true),
-            [(5, [None, None])]
-        );
-        assert_eq!(root_pads(&input, &kit, &x, &[5], false, false), []);
     }
 
     #[test]
@@ -3927,9 +3867,10 @@ mod tests {
                 }
             }
             let from = node(&g, &kit, 0, 300, 500);
-            let target = node(&g, &kit, 0, 1500, 900);
-            let pad = [[Some(rect(1430, 830, 1570, 970)), None]];
-            with_view_pads(&kit, &g, target, &Extra::default(), &pad, &[], |view| {
+            let at = Point { x: 1500, y: 900 };
+            let pin = g.push_test_pin(&kit, ME, 0, at, [Some(rect(1430, 830, 1570, 970)), None]);
+            let target = g.n_nodes + pin;
+            with_view(&kit, &g, target, |view| {
                 let mut w = SearchWork::default();
                 let start = view.start_state(from);
                 let found = w.run(view, [(start, 0)]).unwrap();
@@ -4395,6 +4336,179 @@ mod tests {
         adj
     }
 
+    /// The graph of the wrong-way fixture with `n` pin nodes of net `ME` at random nodes of the
+    /// first layer, and random marks on the pin nodes and the sites.
+    fn with_pins(kit: &Kit<'_>, seed: &mut u64, n: usize) -> WindowGraph {
+        let mut next = |m: u64| {
+            *seed ^= *seed << 13;
+            *seed ^= *seed >> 7;
+            *seed ^= *seed << 17;
+            *seed % m
+        };
+        let mut g = wrong_way_graph(kit);
+        let on_layer0 = g.grids[0].nodes() as u64;
+        for _ in 0..n {
+            let node0 = g.grids[0].base + next(on_layer0) as u32;
+            let (_, at) = g.point_of(kit, node0);
+            let at_node = g.grid_node(kit, 0, at).unwrap();
+            if g.pins.at_node(at_node).next().is_none() {
+                g.push_test_pin(kit, ME, 0, at, [None, None]);
+            }
+        }
+        for k in 0..g.pins.nodes.len() {
+            g.pins.nodes[k].off_grid = next(2) == 0;
+            let owner = |r: u64| match r {
+                0 => OTHER,
+                1 => ME,
+                _ => EMPTY,
+            };
+            g.marks.pin[k].short = owner(next(4));
+            g.marks.pin[k].space = owner(next(3));
+            g.marks.pin[k].gap = owner(next(4));
+        }
+        for m in &mut g.marks.wire_space {
+            *m = if next(4) == 0 { OTHER } else { EMPTY };
+        }
+        g
+    }
+
+    #[test]
+    fn the_heuristic_with_pin_nodes_is_consistent_and_least_cost_from_a_node_or_a_pin() {
+        // A search ends at a pin node (a stop price at it, the via on the edge into it) and
+        // starts at a grid node or at a pin node (the via on the edge out of it): on every edge
+        // `h(v) <= c + h(u)`, and the search costs what the search with no heuristic costs.
+        let fix = wrong_way_fix();
+        let kit = wrong_way_kit(&fix);
+        let mut seed = 0x1234_5678_9abc_def1u64;
+        let mut from_pin = 0;
+        for case in 0..40 {
+            let g = with_pins(&kit, &mut seed, 6);
+            let pins = g.pins.nodes.len() as u32;
+            assert!(pins >= 2);
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let dst = g.n_nodes + (seed % u64::from(pins)) as u32;
+            let src = if case % 2 == 0 {
+                g.n_nodes + ((seed >> 20) % u64::from(pins)) as u32
+            } else {
+                ((seed >> 20) % u64::from(g.n_nodes)) as u32
+            };
+            from_pin += usize::from(src >= g.n_nodes);
+            let stop = [0, 5, 40][(seed >> 40) as usize % 3];
+            with_view_full(
+                &kit,
+                &g,
+                dst,
+                &Extra::default(),
+                (stop, Some([16, 40, 70][(seed >> 50) as usize % 3])),
+                |view| {
+                    let adj = all_edges(view);
+                    let t = view.state_of_node(dst, 0);
+                    assert!(view.heuristic(t) <= u64::from(stop), "case {case}");
+                    let s = view.state_of_node(src, 0);
+                    let mut dist = vec![u64::MAX; adj.len()];
+                    dist[s as usize] = 0;
+                    loop {
+                        let mut changed = false;
+                        for v in 0..adj.len() {
+                            if dist[v] == u64::MAX {
+                                continue;
+                            }
+                            for &(u, c) in &adj[v] {
+                                if dist[v] + c < dist[u as usize] {
+                                    dist[u as usize] = dist[v] + c;
+                                    changed = true;
+                                }
+                            }
+                        }
+                        if !changed {
+                            break;
+                        }
+                    }
+                    let mut w = SearchWork::default();
+                    let found = w.run(view, [(s, 0)]).unwrap();
+                    assert_eq!(found.node, t, "case {case}");
+                    assert_eq!(
+                        found.cost,
+                        dist[t as usize] + u64::from(stop),
+                        "case {case}"
+                    );
+                },
+            );
+        }
+        assert!(from_pin >= 10, "{from_pin}");
+    }
+
+    #[test]
+    fn the_edge_of_a_pin_node_costs_the_via_with_the_marks_of_its_pads_and_the_grid_multiple_off_the_tracks()
+     {
+        let fix = Fix::spaced(0);
+        let kit = hop_kit(&fix, 50);
+        let mut g = graph(&kit);
+        let at = Point { x: 500, y: 500 };
+        let pin = g.push_test_pin(&kit, ME, 0, at, [None, None]);
+        let pin_state = g.n_states + pin;
+        let up = |g: &WindowGraph| {
+            with_view(&kit, g, g.n_nodes + pin, |view| {
+                let mut out = Vec::new();
+                view.edges(pin_state, &[], |u, c, _| {
+                    out.push((view.node_of_state(u), c));
+                });
+                out
+            })
+        };
+        let n = node(&g, &kit, 0, 500, 500);
+        // The via alone, and one edge up to the node under the pin.
+        assert_eq!(up(&g), [(n, VIA)]);
+        // Metal of another net on its pad: a short and a spacing price, the same net a gap.
+        g.marks.pin[pin as usize].short = OTHER;
+        assert_eq!(up(&g), [(n, VIA + 64)]);
+        g.marks.pin[pin as usize].space = OTHER;
+        assert_eq!(up(&g), [(n, VIA + 64 + SPACE)]);
+        g.marks.pin[pin as usize].gap = ME;
+        assert_eq!(up(&g), [(n, VIA + 64 + SPACE + 16)]);
+        // The metal of the net itself is no conflict.
+        g.marks.pin[pin as usize].short = ME;
+        g.marks.pin[pin as usize].space = ME;
+        assert_eq!(up(&g), [(n, VIA + 16)]);
+        // Off the tracks the length of the via is the grid multiple of it (4 in the fixture).
+        g.pins.nodes[pin as usize].off_grid = true;
+        assert_eq!(up(&g), [(n, 4 * VIA + 16)]);
+    }
+
+    #[test]
+    fn a_search_from_a_pin_to_a_pin_pays_each_access_via_once_and_a_pin_that_is_no_target_is_a_dead_end()
+     {
+        let fix = Fix::new(0);
+        let kit = fix.kit();
+        let mut g = graph(&kit);
+        let pin_at = |g: &mut WindowGraph, x| {
+            g.push_test_pin(&kit, ME, 0, Point { x, y: 500 }, [None, None])
+        };
+        let (a, b, c) = (
+            pin_at(&mut g, 300),
+            pin_at(&mut g, 900),
+            pin_at(&mut g, 500),
+        );
+        let (a_state, b_node) = (g.n_states + a, g.n_nodes + b);
+        let cost = with_view(&kit, &g, b_node, |view| {
+            // The pin at 500 is between them and no target: no edge ends there.
+            let mut into_c = false;
+            for v in 0..g.n_states {
+                view.edges(v, &[], |u, _, _| into_c |= u == g.n_states + c);
+            }
+            assert!(!into_c);
+            let mut w = SearchWork::default();
+            let found = w.run(view, [(a_state, 0)]).unwrap();
+            assert_eq!(view.node_of_state(found.node), b_node);
+            found.cost
+        });
+        // The via off the first pin, 600 DBU of wire (3 pitches of 16 units), the via onto the
+        // second.
+        assert_eq!(cost, VIA + 48 + VIA);
+    }
+
     #[test]
     fn the_heuristic_with_the_track_change_and_the_stop_price_is_consistent_and_least_cost() {
         // Random marks of every kind on a graph with wrong-way steps; random source, target on
@@ -4438,8 +4552,6 @@ mod tests {
                 &g,
                 dst,
                 &Extra::default(),
-                &[],
-                &[],
                 (stop, Some([16, 40, 70][next(3) as usize])),
                 |view| {
                     let adj = all_edges(view);
@@ -4528,8 +4640,6 @@ mod tests {
                 &g,
                 &terms,
                 &Extra::default(),
-                &[],
-                &[],
                 Some([16, 40, 70][next(3) as usize]),
                 |view| {
                     assert_eq!(view.more.len(), (n_terms - 1).min(super::FULL_AIMS));
@@ -4595,8 +4705,6 @@ mod tests {
                 &g,
                 &terms,
                 &Extra::default(),
-                &[],
-                &[],
                 tracks.then_some(16),
                 |view| {
                     let mut w = SearchWork::default();
@@ -4624,8 +4732,6 @@ mod tests {
                 &g,
                 b,
                 &Extra::default(),
-                &[],
-                &[],
                 (0, tracks.then_some(16)),
                 |view| {
                     let mut w = SearchWork::default();

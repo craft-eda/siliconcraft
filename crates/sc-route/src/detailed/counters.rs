@@ -157,6 +157,8 @@ pub struct Counters {
     pub line_nodes: Stat,
     /// Per window the search states of its graph.
     pub states: Stat,
+    /// Per window the pin nodes of its graph: the access points of its terminals.
+    pub pin_nodes: Stat,
     /// Per window the bytes of the marks of its graph.
     pub marks_bytes: Stat,
     /// Per window the bytes of the copy of the marks kept for the queue.
@@ -200,6 +202,7 @@ impl Counters {
         self.track_nodes.merge(&o.track_nodes);
         self.line_nodes.merge(&o.line_nodes);
         self.states.merge(&o.states);
+        self.pin_nodes.merge(&o.pin_nodes);
         self.marks_bytes.merge(&o.marks_bytes);
         self.base_bytes.merge(&o.base_bytes);
         self.tables_bytes.merge(&o.tables_bytes);

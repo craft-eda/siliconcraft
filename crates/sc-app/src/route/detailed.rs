@@ -580,6 +580,7 @@ fn emit_counters(
         ("track_nodes", c.track_nodes),
         ("line_nodes", c.line_nodes),
         ("states", c.states),
+        ("pin_nodes", c.pin_nodes),
         ("marks_bytes", c.marks_bytes),
         ("base_bytes", c.base_bytes),
         ("tables_bytes", c.tables_bytes),

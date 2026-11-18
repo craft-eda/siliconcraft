@@ -16,10 +16,6 @@
 //! function of the shape and its owner, so it does not depend on the order the shapes come in.
 
 #![allow(
-    dead_code,
-    reason = "the search reads the pin nodes from the next change on"
-)]
-#![allow(
     clippy::many_single_char_names,
     clippy::cast_possible_truncation,
     reason = "the notation of the graph; indexes below 2^31 inside one window"
@@ -55,6 +51,9 @@ pub(super) struct PinNode {
     pub bottom: Option<PinPad>,
     pub cut: Option<PinPad>,
     pub top: Option<PinPad>,
+    /// The pads as a run reads them (`Landing::Access`): on the layer it lands on, and on the
+    /// layer below when that is a layer of the range.
+    pub access: [Option<Rect>; 2],
 }
 
 /// The marks of one pin node, in the form of the marks of a via site.
@@ -79,6 +78,10 @@ impl PinMark {
 pub(super) struct PinTable {
     pub nodes: Vec<PinNode>,
     order: Vec<(i32, u32)>,
+    /// The pin nodes by the grid node above them, sorted.
+    by_node: Vec<(u32, u32)>,
+    /// One bit per grid node: some pin node lies under it.
+    bits: Vec<u64>,
 }
 
 impl PinTable {
@@ -114,10 +117,21 @@ impl PinTable {
         out
     }
 
+    /// The pin nodes under grid node `node`.
+    pub fn at_node(&self, node: u32) -> impl Iterator<Item = u32> + '_ {
+        let lo = self.by_node.partition_point(|&(n, _)| n < node);
+        self.by_node[lo..]
+            .iter()
+            .take_while(move |&&(n, _)| n == node)
+            .map(|&(_, k)| k)
+    }
+
     /// The bytes the table holds.
     pub fn bytes(&self) -> u64 {
         (self.nodes.capacity() * std::mem::size_of::<PinNode>()
-            + self.order.capacity() * std::mem::size_of::<(i32, u32)>()) as u64
+            + self.order.capacity() * std::mem::size_of::<(i32, u32)>()
+            + self.by_node.capacity() * std::mem::size_of::<(u32, u32)>()
+            + self.bits.capacity() * 8) as u64
     }
 }
 
@@ -154,6 +168,11 @@ impl WindowGraph {
             .find(|x| x.lib == v.bottom);
         let bottom_on = below.is_none_or(|b| on_track(&b.tracks, across(b.horizontal)));
         let pad = |lib: u16| via_pad(input, via, lib, t.at).map(|rect| PinPad { lib, rect });
+        let below_pad = l
+            .checked_sub(1)
+            .filter(|&b| kit.layers[b].lib == v.bottom)
+            .and_then(|_| pad(v.bottom))
+            .map(|p| p.rect);
         let k = self.pins.nodes.len() as u32;
         self.pins.nodes.push(PinNode {
             at: t.at,
@@ -165,11 +184,76 @@ impl WindowGraph {
             bottom: pad(v.bottom),
             cut: pad(v.cut),
             top: pad(v.top),
+            access: [pad(v.top).map(|p| p.rect), below_pad],
         });
+        if self.pins.bits.is_empty() {
+            self.pins.bits = vec![0; self.n_nodes as usize / 64 + 1];
+        }
+        self.pins.bits[node as usize / 64] |= 1 << (node % 64);
+        let at_node = self.pins.by_node.partition_point(|&x| x <= (node, k));
+        self.pins.by_node.insert(at_node, (node, k));
         let at = self.pins.order.partition_point(|&(x, _)| x <= t.at.x);
         self.pins.order.insert(at, (t.at.x, k));
         self.marks.pin.push(PinMark::EMPTY);
         Some(k)
+    }
+
+    /// True when a pin node lies under grid node `node`.
+    #[inline]
+    pub fn has_pin(&self, node: u32) -> bool {
+        self.pins
+            .bits
+            .get(node as usize / 64)
+            .is_some_and(|w| w >> (node % 64) & 1 == 1)
+    }
+
+    /// The nodes of the search: the grid and the pin nodes.
+    #[inline]
+    pub fn total_nodes(&self) -> usize {
+        self.n_nodes as usize + self.pins.nodes.len()
+    }
+
+    /// The states of the search: the grid's and one per pin node.
+    #[inline]
+    pub fn total_states(&self) -> usize {
+        self.n_states as usize + self.pins.nodes.len()
+    }
+
+    /// A pin node of net `id` at `at` under the grid node of layer `layer` there, with the pads a
+    /// run reads, for the tests of the search.
+    #[cfg(test)]
+    pub fn push_test_pin(
+        &mut self,
+        kit: &Kit<'_>,
+        id: u32,
+        layer: u8,
+        at: Point,
+        access: [Option<Rect>; 2],
+    ) -> u32 {
+        let node = self.grid_node(kit, usize::from(layer), at).unwrap();
+        let k = self.pins.nodes.len() as u32;
+        self.pins.nodes.push(PinNode {
+            at,
+            via: 0,
+            net: id,
+            layer,
+            node,
+            off_grid: false,
+            bottom: None,
+            cut: None,
+            top: None,
+            access,
+        });
+        self.pins.order.push((at.x, k));
+        self.pins.order.sort_unstable();
+        self.pins.by_node.push((node, k));
+        self.pins.by_node.sort_unstable();
+        if self.pins.bits.is_empty() {
+            self.pins.bits = vec![0; self.n_nodes as usize / 64 + 1];
+        }
+        self.pins.bits[node as usize / 64] |= 1 << (node % 64);
+        self.marks.pin.push(PinMark::EMPTY);
+        k
     }
 
     /// Marks the pin nodes whose via pad on library layer `lib` meets `rect` of `owner`: `cut`
@@ -233,9 +317,41 @@ impl WindowGraph {
     /// reach the other pin nodes and the grid.
     pub fn mark_pin_via(&mut self, kit: &Kit<'_>, k: u32, owner: u32) {
         let n = self.pins.nodes[k as usize];
-        for (pad, cut) in [(n.bottom, false), (n.cut, true), (n.top, false)] {
+        self.mark_pads(
+            kit,
+            [(n.bottom, false), (n.cut, true), (n.top, false)],
+            owner,
+        );
+    }
+
+    /// Marks the pads of the via `via` at `at` as metal of `owner` where the via leaves the range
+    /// (its bottom layer is no layer of the range): the pin nodes and the grid see them.
+    pub fn mark_access_via(
+        &mut self,
+        kit: &Kit<'_>,
+        input: &DetailedInput,
+        via: u32,
+        at: Point,
+        owner: u32,
+    ) {
+        let Some(v) = input.vias.get(via as usize) else {
+            return;
+        };
+        let pad = |lib: u16| via_pad(input, via, lib, at).map(|rect| PinPad { lib, rect });
+        self.mark_pads(
+            kit,
+            [
+                (pad(v.bottom), false),
+                (pad(v.cut), true),
+                (pad(v.top), false),
+            ],
+            owner,
+        );
+    }
+
+    fn mark_pads(&mut self, kit: &Kit<'_>, pads: [(Option<PinPad>, bool); 3], owner: u32) {
+        for (pad, cut) in pads {
             let Some(p) = pad else { continue };
-            // The pins first, then the grid (which marks pin nodes at the layer too).
             if let Some(l) = kit.layers.iter().position(|x| x.lib == p.lib) {
                 self.mark_metal(kit, l, p.rect, owner);
             } else if let Some(l) = kit.pairs.iter().position(|x| x.cut_lib == p.lib) {

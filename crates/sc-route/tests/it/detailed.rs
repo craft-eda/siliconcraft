@@ -1481,6 +1481,49 @@ fn two_pins_never_take_points_whose_access_vias_clash() {
 }
 
 #[test]
+fn the_second_of_two_neighbouring_pins_takes_a_point_that_does_not_clash_with_the_first() {
+    // Spacing 150 on `li`: pads 100 apart clash. Pin 1 keeps its point; the preferred point of
+    // pin 2 and its point beside the other point of pin 1 clash with it, its far point does not.
+    let li_spacing = |r: &mut [LayerRules]| {
+        r[0].spacing.push(sc_db::library::Spacing {
+            min: 150,
+            rule: sc_db::library::SpacingRule::Plain,
+        });
+    };
+    let nets = vec![
+        pin_net(
+            1,
+            vec![
+                (pad_at(300, 700), vec![pad_at(500, 900)]),
+                (pad_at(1500, 700), Vec::new()),
+            ],
+        ),
+        pin_net(
+            2,
+            vec![
+                (pad_at(300, 900), vec![pad_at(700, 900)]),
+                (pad_at(1500, 1500), Vec::new()),
+            ],
+        ),
+    ];
+    let i = input7(1, nets);
+    let t = tech7(li_spacing);
+    let e = access_store(&t, &i);
+    let r = pass(&i, &e, &options());
+    assert_eq!(r.opens, Vec::<u32>::new());
+    let bad: Vec<_> = rules_of(&t, &i, &r)
+        .into_iter()
+        .filter(|b| b.1 == 0)
+        .collect();
+    assert!(
+        r.repair.search.pin_nodes.sum >= 4,
+        "{:?}",
+        r.repair.search.pin_nodes
+    );
+    assert_eq!(bad, [], "li spacing: {:?}", r.routes);
+}
+
+#[test]
 fn a_point_whose_via_breaks_a_rule_with_a_fixed_shape_is_not_taken() {
     // A fixed shape of another owner on `m1` beside the point on row 700 leaves it no room: the
     // search ends at it, its via is checked, and the pin keeps its preferred point.
