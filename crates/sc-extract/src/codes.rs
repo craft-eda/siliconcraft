@@ -36,6 +36,8 @@ pub const EXT0114: Code = Code::warning("EXT0114");
 pub const EXT0115: Code = Code::warning("EXT0115");
 /// A metal has no resistance table in the rules.
 pub const EXT0116: Code = Code::warning("EXT0116");
+/// A metal layer has no pitch, so it has no diagonal capacitance.
+pub const EXT0117: Code = Code::warning("EXT0117");
 /// Coupling capacitance is added to the capacitance to ground.
 pub const EXT0108: Code = Code::note("EXT0108");
 
@@ -119,7 +121,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EXT0115,
         summary: "layer without a pitch or a width",
-        explanation: "The metal above and below a wire is found on a grid whose cell is the pitch of the layer across the tracks and its width along them, and the library gives the layer no pitch or no width. Its metal is taken as it is, not rounded to a grid, so it counts less metal above and below than the reference extraction would, and its neighbours are searched within the largest spacing of the tables, not within ten tracks. The message names the layer. Severity: warning.",
+        explanation: "The metal above and below a wire is found on a grid whose cell is the pitch of the layer across the tracks and its width along them, and the library gives the layer no pitch or no width. Its metal is taken as it is, not rounded to a grid, so it counts less metal above and below than the reference extraction would. The message names the layer. Severity: warning.",
+    },
+    CodeInfo {
+        code: EXT0117,
+        summary: "layer without a pitch has no diagonal capacitance",
+        explanation: "The diagonal capacitance is measured between wires on the tracks of a layer and the tracks of the layers above it, and a layer with no pitch in the library has no tracks. Its wires are neither the source nor the target of a diagonal capacitance, so the diagonal term of the nets on it is 0 or lower than the reference extraction gives. The neighbours of such a layer are searched within the largest spacing of the tables, not within ten tracks. The message names the layer. Severity: warning.",
     },
     CodeInfo {
         code: EXT0116,

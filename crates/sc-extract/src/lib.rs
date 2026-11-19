@@ -237,6 +237,18 @@ fn tech_of(d: &Design, rules: &Rules, metal_of: &dyn Fn(LayerId) -> Option<u8>) 
             }
         })
         .collect();
+    // A layer without a pitch has no tracks: the diagonal pass skips it as source and as target.
+    if rules.diag_model {
+        for l in layers.iter().filter(|l| l.metal.is_some() && l.pitch <= 0) {
+            notes.push(Diagnostic::new(
+                codes::EXT0117,
+                format!(
+                    "layer {} has no pitch in the library, so it has no tracks and its wires have no diagonal capacitance, as source or as target",
+                    l.name
+                ),
+            ));
+        }
+    }
     let mut metals: Vec<(u8, usize)> = layers
         .iter()
         .enumerate()

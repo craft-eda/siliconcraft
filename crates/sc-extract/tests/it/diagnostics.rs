@@ -92,3 +92,33 @@ fn two_pins_of_one_net_without_a_point_are_both_named() {
         c[0].1
     );
 }
+
+#[test]
+fn a_layer_without_a_pitch_gets_no_diagonal_capacitance_and_says_so() {
+    let mut w = World::with_m1_pitch(pt(0, 0));
+    w.route(["a", "b"], |t, [a, b]| {
+        t.add_seg(wire(a, M1, pt(0, 0), pt(5_000, 0), 140)).unwrap();
+        t.add_seg(wire(b, M3, pt(0, 340), pt(5_000, 340), 140))
+            .unwrap();
+    });
+    let out = run(&w, &rules(), &metal_of);
+    let notes: Vec<_> = out
+        .1
+        .iter()
+        .filter(|d| d.code().as_str() == "EXT0117")
+        .collect();
+    assert_eq!(notes.len(), 1, "{:?}", out.1);
+    assert!(
+        notes[0].message.contains("layer m1") && notes[0].message.contains("no pitch"),
+        "{}",
+        notes[0].message
+    );
+    // The note is about the diagonal term only: the pitch of m3 is there.
+    assert!(!notes[0].message.contains("m3"), "{}", notes[0].message);
+    let no_pitch = out
+        .1
+        .iter()
+        .filter(|d| d.code().as_str() == "EXT0115")
+        .count();
+    assert_eq!(no_pitch, 1, "{:?}", out.1);
+}

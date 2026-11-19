@@ -114,7 +114,7 @@ pub const LONG: LibCellId = LibCellId::new(1);
 pub const TIE: LibCellId = LibCellId::new(2);
 
 #[allow(clippy::too_many_lines, reason = "one fixture library")]
-fn library() -> LibSet {
+fn library(m1_pitch: Point) -> LibSet {
     let square = Rect {
         lo: pt(-100, -100),
         hi: pt(100, 100),
@@ -182,12 +182,15 @@ fn library() -> LibSet {
         source_units: None,
         inputs: Vec::new(),
         layers: vec![
-            layer(
-                "m1",
-                LayerKind::Routing,
-                Some(Direction::Horizontal),
-                Some(0.125),
-            ),
+            Layer {
+                pitch: m1_pitch,
+                ..layer(
+                    "m1",
+                    LayerKind::Routing,
+                    Some(Direction::Horizontal),
+                    Some(0.125),
+                )
+            },
             layer("via1", LayerKind::Cut, None, None),
             layer(
                 "m2",
@@ -231,9 +234,14 @@ pub struct World {
 
 impl World {
     pub fn new() -> Self {
+        Self::with_m1_pitch(pt(340, 340))
+    }
+
+    /// A world whose layer m1 has the given pitch (0 for none).
+    pub fn with_m1_pitch(pitch: Point) -> Self {
         let mut db = Db::new();
         let mut t = db.begin();
-        t.set_libs(library()).unwrap();
+        t.set_libs(library(pitch)).unwrap();
         let top = t.add_module("top");
         t.set_top(Some(top)).unwrap();
         let _ = t.commit("start");
