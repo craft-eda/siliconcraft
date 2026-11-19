@@ -980,17 +980,6 @@ impl NetView<'_> {
         base * mult + block
     }
 
-    /// The grid price of a via at the site `n` near an access point of another net whose line
-    /// on the layer above is no track (`initMazeCost_ap`).
-    #[inline]
-    fn ap_extra(&self, n: usize) -> u64 {
-        if self.g.ap_priced(n, self.me) {
-            self.prices.via * self.prices.off_track.saturating_sub(1)
-        } else {
-            0
-        }
-    }
-
     /// The price of a via site that is forbidden (a planar access point off the tracks): a short,
     /// at the routed price, as it is no conflict with a shape.
     #[inline]
@@ -1288,7 +1277,6 @@ impl SearchGraph for NetView<'_> {
                         marks.via_space[node],
                         self.extra.via(node),
                     );
-                    cost += self.ap_extra(node);
                     cost += self.gap(marks.via_gap[node]);
                     cost += self.cut_pair(marks.cut_at(node));
                     cost += run
@@ -1327,7 +1315,6 @@ impl SearchGraph for NetView<'_> {
                         marks.via_space[site],
                         self.extra.via(site),
                     );
-                    cost += self.ap_extra(site);
                     cost += self.gap(marks.via_gap[site]);
                     cost += self.cut_pair(marks.cut_at(site));
                     cost += run
@@ -4006,40 +3993,6 @@ mod tests {
         assert_eq!(u[0].forced, [550]);
         assert_eq!(u[0].coords, [350]);
         assert!(u[1].forced.is_empty());
-    }
-
-    #[test]
-    fn a_via_near_an_access_point_off_the_tracks_costs_the_other_nets_the_grid_price() {
-        let fix = wrong_way_fix();
-        let mut kit = fix.kit();
-        kit.layers[1].wrong_way = true;
-        // The point (350, 500) is off the tracks of `m2` (the columns 300, 500) and on a row of
-        // `m1`.
-        let at = Point { x: 350, y: 500 };
-        let mut uses: Vec<LayerUse> = kit.layers.iter().map(|_| LayerUse::default()).collect();
-        super::force_pin_point(&kit, &mut uses, 1, at, false);
-        let mut g = WindowGraph::build(&kit, rect(0, 0, 2000, 2000), (0, 0), (1, 1), &uses);
-        g.finish(&kit);
-        let near = node(&g, &kit, 1, 350, 500);
-        let below = node(&g, &kit, 0, 350, 500);
-        let down =
-            |g: &WindowGraph| with_view(&kit, g, below, |v| edge_cost(v, near, below)).unwrap();
-        let up = |g: &WindowGraph| with_view(&kit, g, near, |v| edge_cost(v, below, near)).unwrap();
-        let free = (down(&g), up(&g));
-        // A pin of the net 5, within 10 widths (1000) along the line: 4 less 1 times the via.
-        g.ap_cost(&kit, 1, at, OTHER, 1000);
-        assert_eq!((down(&g), up(&g)), (free.0 + 3 * 16, free.1 + 3 * 16));
-        // The top layer has no via up; the site of the via down is the node below.
-        assert!(g.ap_priced(below as usize, ME) && !g.ap_priced(near as usize, ME));
-        // The nodes along the line out to the first one past the distance are priced: 350 to
-        // 1350 and the node after, as the loop of the reference steps on after the length is over.
-        assert!(g.ap_priced(node(&g, &kit, 0, 350, 1300) as usize, ME));
-        assert!(!g.ap_priced(node(&g, &kit, 0, 350, 1900) as usize, ME));
-        // The net of the pin pays nothing.
-        assert!(!g.ap_priced(below as usize, OTHER));
-        // A second net at the same sites makes them the price of every net.
-        g.ap_cost(&kit, 1, at, 9, 1000);
-        assert!(g.ap_priced(below as usize, OTHER) && g.ap_priced(below as usize, 9));
     }
 
     #[test]

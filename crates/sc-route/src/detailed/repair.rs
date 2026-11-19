@@ -2227,16 +2227,6 @@ fn route_plans_in(
             }
         }
     }
-    for p in plans {
-        access_cost(
-            &mut graph,
-            kit,
-            pins,
-            w.rect,
-            p,
-            input.nets[p.net as usize].id,
-        );
-    }
     graph.finish(kit);
     // The shapes around the window. The metal of the members that keep it
     // stays in the engine, so it and the wires it loses are left out of the context, and the
@@ -2376,51 +2366,6 @@ fn offered(pins: &Pins<'_>, rect: Rect, p: &RipPlan) -> Vec<Vec<Terminal>> {
                 .collect()
         })
         .collect()
-}
-
-/// The cost of the access points of the pins of a plan for the other nets (`initMazeCost_ap`):
-/// a pin whose points inside the window have no line of the layer above on a track (and no via
-/// to a layer above where the access has none) makes the vias along the line of each such point,
-/// out to 10 widths of that layer, cost the other nets the grid price. The points are the one the
-/// pin is at and, when it may move, the others of its set inside the window.
-fn access_cost(
-    graph: &mut WindowGraph,
-    kit: &Kit<'_>,
-    pins: &Pins<'_>,
-    rect: Rect,
-    p: &RipPlan,
-    id: u32,
-) {
-    let now = pins.terminals(p.net);
-    let inside = |t: &Terminal| {
-        t.at.x >= rect.lo.x && t.at.x < rect.hi.x && t.at.y >= rect.lo.y && t.at.y < rect.hi.y
-    };
-    let mut seen: Vec<u32> = Vec::new();
-    for &(_, _, pin) in &p.terms {
-        let Some(pin) = pin else { continue };
-        if seen.contains(&pin) {
-            continue;
-        }
-        seen.push(pin);
-        let mut points = vec![now[pin as usize]];
-        if pins.has_set(p.net, pin) {
-            points.extend(pins.others(p.net, pin));
-        }
-        points.retain(|t| t.via.is_some() && inside(t));
-        // The line of the point on the layer the access via lands on.
-        let on_track = |t: &Terminal| {
-            let info = &kit.layers[usize::from(t.layer)];
-            let across = if info.horizontal { t.at.y } else { t.at.x };
-            info.tracks.binary_search(&across).is_ok()
-        };
-        if points.iter().any(on_track) {
-            continue;
-        }
-        for t in &points {
-            let l = usize::from(t.layer);
-            graph.ap_cost(kit, l, t.at, id, 10 * kit.layers[l].width);
-        }
-    }
 }
 
 /// Makes the point each pin of `access` is at the one of index 0 of its terminal in `terms`
@@ -6450,9 +6395,7 @@ mod queue_tests {
     use super::super::strategy::{self, RipUp, Row};
     use super::super::window::{FIXED_ONE, Prices, Router, Search, Term, mark_engine};
     use super::super::{DetailedInput, DetailedNet, RoutedVia, RoutedWire, Terminal};
-    use super::{
-        Member, Pins, RWin, RipPlan, Routed, Window, grown, ripped_of, run_queue, shapes_of,
-    };
+    use super::{Member, RWin, Routed, Window, grown, ripped_of, run_queue, shapes_of};
     use crate::access::{AccessVia, Piece};
 
     type Metal = (Vec<RoutedWire>, Vec<RoutedVia>);
@@ -6541,62 +6484,6 @@ mod queue_tests {
             layer,
             via: None,
         }
-    }
-
-    #[test]
-    fn a_pin_with_no_point_on_a_track_of_its_upper_layer_prices_the_vias_near_it_for_other_nets() {
-        let tech = tech();
-        let xs = [0, 2000];
-        let layer = |lib, horizontal| LayerInfo {
-            lib,
-            horizontal,
-            width: 100,
-            tracks: (0..10).map(|k| 100 + 200 * k).collect(),
-            need: 0,
-            along_pitch: 200,
-            wrong_way: false,
-        };
-        let kit = Kit {
-            layers: vec![layer(0, true), layer(2, false)],
-            pairs: vec![PairVia {
-                via: 0,
-                cut_lib: 1,
-                bottom: rect(-50, -50, 50, 50),
-                cut: rect(-30, -30, 30, 30),
-                top: rect(-50, -50, 50, 50),
-            }],
-            xs: &xs,
-            ys: &xs,
-            pitch: 200,
-            tech: &tech,
-            ends: false,
-            hops: false,
-            extent: 0,
-        };
-        let area = rect(0, 0, 2000, 2000);
-        let pin = |x| Terminal {
-            at: at(x, 500),
-            layer: 1,
-            via: Some(0),
-        };
-        // The pin of net 5 at x = 350 (no track of `m2`) and at x = 300 (a track).
-        let priced = |x: i32| {
-            let inp = input(vec![net(5, vec![pin(x)])]);
-            let pins = Pins::plain(&inp);
-            let plan = RipPlan {
-                net: 0,
-                terms: vec![(1, at(x, 500), Some(0))],
-                ..RipPlan::default()
-            };
-            let mut uses: Vec<LayerUse> = kit.layers.iter().map(|_| LayerUse::default()).collect();
-            super::force_pin_point(&kit, &mut uses, 1, at(x, 500), false);
-            let mut g = WindowGraph::build(&kit, area, (0, 0), (1, 1), &uses);
-            super::access_cost(&mut g, &kit, &pins, area, &plan, 5);
-            let below = g.grid_node(&kit, 0, at(x, 500)).unwrap() as usize;
-            (g.ap_priced(below, 7), g.ap_priced(below, 5))
-        };
-        assert_eq!(priced(350), (true, false));
-        assert_eq!(priced(300), (false, false));
     }
 
     fn h(layer: u8, x0: i32, x1: i32, y: i32) -> RoutedWire {
