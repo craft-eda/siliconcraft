@@ -279,6 +279,10 @@ pub(crate) struct Judge {
 
 const MARK_CLK: &str = "SC_FRONT_CLK ";
 const MARK_HOLD: &str = "SC_FRONT_HOLD ";
+const MARK_CLOCKS: &str = "SC_FRONT_CLOCKS ";
+/// The line `check_setup -no_clock` of `OpenSTA` prints for register and latch clock pins that
+/// no clock reaches: `Warning: There are 12 unclocked register/latch pins.`
+const UNCLOCKED_TEXT: &str = "unclocked register/latch pin";
 const MARK_BEGIN: &str = "SC_FRONT_PATHS_BEGIN";
 const MARK_END: &str = "SC_FRONT_PATHS_END";
 
@@ -292,6 +296,8 @@ impl Judge {
             "set sta_recovery_removal_checks_enabled 0\n\
              set_cmd_units -time ps\n\
              estimate_parasitics -placement\n\
+             puts \"SC_FRONT_CLOCKS [llength [all_clocks]]\"\n\
+             if {[llength [all_clocks]] > 0} { check_setup -no_clock }\n\
              proc sc_key {n} { return [string map [list \"\\\\\" \"\"] $n] }\n\
              set clknets [dict create]\n\
              foreach n [sta::find_all_clk_nets] { dict set clknets [sc_key [$n getName]] 1 }\n\
@@ -351,8 +357,18 @@ pub(crate) fn parse_judge_output(log: &str, libs: &LibCells) -> Result<Judged> {
     let mut inside = false;
     let mut paths = String::new();
     let mut ended = false;
+    let mut clocks: Option<u64> = None;
+    let mut unclocked = 0u64;
     for l in log.lines() {
-        if l == MARK_BEGIN {
+        if let Some(n) = unclocked_pins(l) {
+            unclocked = n;
+        } else if let Some(r) = l.strip_prefix(MARK_CLOCKS) {
+            clocks = Some(
+                r.trim()
+                    .parse()
+                    .with_context(|| format!("the judge printed `{l}`"))?,
+            );
+        } else if l == MARK_BEGIN {
             inside = true;
         } else if l == MARK_END {
             inside = false;
@@ -379,8 +395,24 @@ pub(crate) fn parse_judge_output(log: &str, libs: &LibCells) -> Result<Judged> {
     if !ended {
         bail!("the judge's output has no path report (the tool stopped early)");
     }
+    // A clock that reaches no register clock pin leaves paths untimed, and the achieved
+    // period would be read from the paths that remain.
+    if let Some(c) = clocks
+        && c > 0
+        && unclocked > 0
+    {
+        bail!(
+            "the judge found {unclocked} unclocked register/latch pins while the constraints define {c} clock(s): the paths of those registers are not timed (a constant on a clock gate enable, a clock not reaching the pins)"
+        );
+    }
     j.paths = parse_paths(&paths)?;
     Ok(j)
+}
+
+/// The count of a `check_setup -no_clock` line (`There are 3 unclocked register/latch pins.`).
+fn unclocked_pins(l: &str) -> Option<u64> {
+    let (head, _) = l.split_once(UNCLOCKED_TEXT)?;
+    head.trim_end().rsplit(' ').next()?.parse().ok()
 }
 
 // ---------------------------------------------------------------------------------------
@@ -978,6 +1010,25 @@ Path Type: max
         assert!(parse_judge_output("SC_FRONT_PATHS_BEGIN\n", &libs).is_err());
     }
 
+    #[test]
+    fn unclocked_register_pins_fail_the_judge_when_clocks_are_defined() {
+        let libs = LibCells::new();
+        let body = format!("SC_FRONT_PATHS_BEGIN\n{REPORT}SC_FRONT_PATHS_END\n");
+        let bad = format!(
+            "SC_FRONT_CLOCKS 1\nWarning: There are 37 unclocked register/latch pins.\n{body}"
+        );
+        let err = parse_judge_output(&bad, &libs).unwrap_err().to_string();
+        assert!(err.contains("37 unclocked"), "{err}");
+        let one = bad.replace("are 37", "is 1").replace("pins", "pin");
+        assert!(parse_judge_output(&one, &libs).is_err());
+        // No clock defined: nothing to be unclocked from.
+        let none = bad.replace("CLOCKS 1", "CLOCKS 0");
+        assert!(parse_judge_output(&none, &libs).is_ok());
+        // Clocked everywhere: no warning line.
+        let good = format!("SC_FRONT_CLOCKS 1\n{body}");
+        assert!(parse_judge_output(&good, &libs).is_ok());
+    }
+
     /// The report text of one path of `slack` with its clock edges; `launch` and `capture` are
     /// the times of the two edge lines.
     fn path_text(end: &str, launch: (&str, f64), capture: (&str, f64), slack: f64) -> String {
@@ -1047,6 +1098,11 @@ Path Type: max
         assert!(s.contains("-${le}_from $launch -${ce}_to $capture"), "{s}");
         assert!(s.contains("-endpoint_path_count 1"), "{s}");
         assert!(!s.contains("-endpoint_path_count 16"), "{s}");
+        // The unclocked check runs only when the constraints define a clock.
+        assert!(
+            s.contains("if {[llength [all_clocks]] > 0} { check_setup -no_clock }"),
+            "{s}"
+        );
     }
 
     #[test]

@@ -1933,3 +1933,31 @@ fn a_clock_gate_made_from_a_latch_keeps_the_origin_of_the_latch() {
     assert_eq!(ir.node_origin(gate), 2);
     assert_valid(&ir);
 }
+
+/// The clock gate of a latch whose data is `en | test_en`, the enable a gate of logic and the
+/// test enable an input with the lower literal (the AND sorts its fanins, so the source order
+/// is lost): the enable stays the enable and the test enable stays the test enable.
+#[test]
+fn a_latch_clock_gate_keeps_the_test_enable_apart_from_the_enable() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let te = ir.add_input(m, "test_en_i", 0).unwrap();
+    let clk = ir.add_input(m, "clk_i", 0).unwrap();
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let en = ir.and(m, a, b, None).unwrap();
+    let data = ir.and(m, en.not(), te.not(), None).unwrap().not();
+    let (_, q) = ir.latch(m, clk.not(), data, "u_cg.clk_en", None).unwrap();
+    let g = ir.and(m, clk, q, None).unwrap();
+    ir.add_output(m, "gclk", 0, g).unwrap();
+    let notes = sc_synth::take_clock_gates(&mut ir, full()).unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
+    let gate = ir
+        .nodes_of(m)
+        .into_iter()
+        .find(|n| ir.is_alive(*n) && ir.node_kind(*n) == NodeKind::ClockGate)
+        .unwrap();
+    let info = ir.seq_info(ir.seq_of(gate).unwrap());
+    assert_eq!(info.en, Some(en), "the enable is the logic");
+    assert_eq!(info.data, te, "the test enable is the port");
+}

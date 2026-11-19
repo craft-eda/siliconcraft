@@ -147,14 +147,28 @@ pub fn take_clock_gates(ir: &mut BitIr, lib: &MatchLib) -> Result<Vec<Diagnostic
     Ok(out)
 }
 
-/// `x` as an enable and a test enable: `(e, t)` when `x` is the OR `e | t` (the complement of
+/// `data` as an enable and a test enable: `(e, t)` when it is the OR `e | t` (the complement of
 /// an AND of `!e` and `!t`), else `(x, 0)`.
-fn split_or(ir: &BitIr, x: Lit) -> (Lit, Lit) {
-    if x.is_compl() && ir.node_kind(x.node()) == NodeKind::And {
-        let [a, b] = ir.fanins(x.node());
-        (a.not(), b.not())
+///
+/// The source does not say which operand is the test enable (the AND sorts its fanins by
+/// literal, so the order of `en_i | test_en_i` is gone). The test enable is a control signal
+/// that comes in from outside, so an operand that is no gate (a port or a state element) is
+/// the test enable when the other one is a gate; with two gates or two sources the lower
+/// literal is the enable. The enable goes to the `clock_gate_enable_pin` and the test enable
+/// to the `clock_gate_test_pin` of the cell, so a case analysis of the test enable does not
+/// hold the gate enable constant.
+fn split_or(ir: &BitIr, data: Lit) -> (Lit, Lit) {
+    if data.is_compl() && ir.node_kind(data.node()) == NodeKind::And {
+        let [first, second] = ir.fanins(data.node());
+        let (en, te) = (first.not(), second.not());
+        let gate = |l: Lit| ir.node_kind(l.node()) == NodeKind::And;
+        if !gate(en) && gate(te) {
+            (te, en)
+        } else {
+            (en, te)
+        }
     } else {
-        (x, Lit::FALSE)
+        (data, Lit::FALSE)
     }
 }
 
