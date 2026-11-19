@@ -44,6 +44,10 @@
 //!   enable counts, so a test enable that takes the input default (0.5) keeps the gated clock
 //!   running at least half the time: a note counts the gates.
 //! - A net with a **user** activity has it, and its inputs are not followed.
+//! - An **output pin no net carries** (left out of the instance, or connected to nothing) gets
+//!   the activity of the rule of its function like any output: a slot after the nets, which
+//!   nothing reads ([`Activities::pin`]). A register with no connected output has its state
+//!   from its slot; an unconnected `Q_N` takes the complement of the state.
 //!
 //! Asynchronous clear and preset are not modelled (the published methods do not); a note
 //! (`PWR0024`) counts the registers whose control takes the input default.
@@ -72,7 +76,7 @@
 use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
-use sc_core::id::{LibCellId, NetId};
+use sc_core::id::{InstId, LibCellId, NetId};
 use sc_db::library::FnVar;
 use sc_db::{LibSet, Snapshot};
 use sc_kernel::{Job, Waves, cyclic_components, levels};
@@ -89,6 +93,11 @@ use crate::knobs::PowerKnobs;
 use crate::prob::MAX_VARS;
 use crate::rules::{Class, Kind, MasterRec, Model, NONE, PinFn, RegFn, SeqBad, id};
 use crate::solve::{Comps, Params, SWEEPS_GUESS, solve};
+
+/// A pin index of a library cell as a `u16`, `u16::MAX` when it does not fit.
+fn pin_id(p: usize) -> u16 {
+    u16::try_from(p).unwrap_or(u16::MAX)
+}
 
 /// `part` as a percentage of `total` (at least 1).
 #[allow(
@@ -167,6 +176,10 @@ pub struct SolveStats {
 pub struct Activities {
     flat: Vec<Activity>,
     net_flat: Vec<u32>,
+    /// The output pins no net carries, `(instance, pin of the cell)` in that order, and their
+    /// activities.
+    pins: Vec<(u32, u16)>,
+    pin_acts: Vec<Activity>,
     solve: SolveStats,
 }
 
@@ -186,6 +199,16 @@ impl Activities {
         } else {
             self.flat.get(f as usize)
         }
+    }
+
+    /// The activity of output pin `pin` (an index into the pins of the library cell) of instance
+    /// `inst`, when no net carries the pin: the pin is left out of the instance or connected to
+    /// nothing. `None` for a pin on a net, which has the activity of its net, and for a pin
+    /// that is no signal output.
+    #[must_use]
+    pub fn pin(&self, inst: InstId, pin: u16) -> Option<&Activity> {
+        let k = self.pins.binary_search(&(inst.raw(), pin)).ok()?;
+        self.pin_acts.get(k)
     }
 
     /// What the solution did: the cyclic components, the sweeps and the evaluations.
@@ -320,9 +343,22 @@ pub fn propagate_with(
         let pin = timer.vertex_info(VertexId(id(v))).pin;
         (design.pins.inst.get(src).raw(), (pin, net_of_pin(src)))
     });
+    // The library cell of each instance with pins.
+    let lc_pairs: Vec<(u32, u32)> = sc_kernel::map_range(cell_vertices.len(), |i| {
+        let v = cell_vertices[i] as usize;
+        let src = graph.vertex_src[v].0;
+        let lc = timer
+            .vertex_info(VertexId(id(v)))
+            .cell
+            .map_or(NONE, LibCellId::raw);
+        (design.pins.inst.get(src).raw(), lc)
+    });
     drop(cell_vertices);
-    let pins = sc_kernel::csr_from_pairs(design.insts.name.len() as usize, &pairs)?;
+    let n_inst = design.insts.name.len() as usize;
+    let pins = sc_kernel::csr_from_pairs(n_inst, &pairs)?;
     drop(pairs);
+    let lcs = sc_kernel::csr_from_pairs(n_inst, &lc_pairs)?;
+    drop(lc_pairs);
     job.check()?;
 
     // User values.
@@ -406,7 +442,92 @@ pub fn propagate_with(
         regs: Vec::new(),
         default_prob: knobs.input_duty,
     };
+    // The output pins of cells that no net carries (left out of the instance, or connected to
+    // nothing) take part like any other net: each is a slot after the nets, with the rule of its
+    // function, and nothing reads it. The cell still dissipates at its output, and the power
+    // takes its internal power at the load 0.
+    let slot_start = arc_offsets(n_inst, |i| {
+        let Some(&lc) = lcs.row(i).first() else {
+            return 0;
+        };
+        let m = &model.masters[lc as usize];
+        id((0..m.pins.len())
+            .filter(|&p| m.is_output(p) && model.net_of(id(i), pin_id(p)) == NONE)
+            .count())
+    })?;
+    let slots: Vec<(u32, u16)> = sc_kernel::fill_rows(&slot_start, (0, 0), |i, row| {
+        let lc = lcs.row(i).first().copied().unwrap_or(NONE);
+        let m = &model.masters[lc as usize];
+        let outs =
+            (0..m.pins.len()).filter(|&p| m.is_output(p) && model.net_of(id(i), pin_id(p)) == NONE);
+        for (r, p) in row.iter_mut().zip(outs) {
+            *r = (id(i), pin_id(p));
+        }
+    });
+    drop(slot_start);
+    let n_all = n_nets + slots.len();
+    // The rule of the output pin `c.pin` of cell `c.lc`: its kind from the library.
+    let rule = |mut c: Class| -> Class {
+        let master = &model.masters[c.lc as usize];
+        if master.gate.as_ref().is_some_and(|gr| gr.out == c.pin) {
+            c.kind = Kind::Gate;
+            return c;
+        }
+        let table = match &master.pins[c.pin as usize] {
+            PinFn::None => {
+                c.why = 1;
+                return c;
+            }
+            PinFn::TooMany => {
+                c.why = 2;
+                return c;
+            }
+            PinFn::Table(t) => t,
+        };
+        match master.bad {
+            Some(SeqBad::Missing(_)) => {
+                c.why = 3;
+                return c;
+            }
+            Some(SeqBad::TooLarge(_)) => {
+                c.why = 4;
+                return c;
+            }
+            None => {}
+        }
+        c.kind = if master.seq.is_some() {
+            Kind::Seq
+        } else {
+            Kind::Comb
+        };
+        if c.kind == Kind::Comb {
+            for v in table.vars() {
+                if let FnVar::Pin(k) = *v
+                    && model.net_of(c.inst, k) == NONE
+                {
+                    c.unconnected += 1;
+                }
+            }
+        }
+        c
+    };
     let classify = |n: usize| -> Class {
+        if n >= n_nets {
+            let (inst, pin) = slots[n - n_nets];
+            let lc = lcs.row(inst as usize).first().copied().unwrap_or(NONE);
+            let c = Class {
+                kind: Kind::Default,
+                is_clock: false,
+                why: 0,
+                unconnected: 0,
+                inst,
+                lc,
+                reg: NONE,
+                pin,
+                act: default,
+            };
+            return rule(c);
+        }
         let dv = graph.nets.driver[n];
         let mut c = Class {
             kind: Kind::Default,
@@ -457,55 +578,14 @@ pub fn propagate_with(
         c.inst = design.pins.inst.get(src).raw();
         c.lc = lc.raw();
         c.pin = info.pin;
-        let master = &model.masters[lc.raw() as usize];
-        if master.gate.as_ref().is_some_and(|gr| gr.out == info.pin) {
-            c.kind = Kind::Gate;
-            return c;
-        }
-        let table = match &master.pins[info.pin as usize] {
-            PinFn::None => {
-                c.why = 1;
-                return c;
-            }
-            PinFn::TooMany => {
-                c.why = 2;
-                return c;
-            }
-            PinFn::Table(t) => t,
-        };
-        match master.bad {
-            Some(SeqBad::Missing(_)) => {
-                c.why = 3;
-                return c;
-            }
-            Some(SeqBad::TooLarge(_)) => {
-                c.why = 4;
-                return c;
-            }
-            None => {}
-        }
-        c.kind = if master.seq.is_some() {
-            Kind::Seq
-        } else {
-            Kind::Comb
-        };
-        if c.kind == Kind::Comb {
-            for v in table.vars() {
-                if let FnVar::Pin(k) = *v
-                    && model.net_of(c.inst, k) == NONE
-                {
-                    c.unconnected += 1;
-                }
-            }
-        }
-        c
+        rule(c)
     };
-    model.class = sc_kernel::map_range(n_nets, classify);
+    model.class = sc_kernel::map_range(n_all, classify);
     job.check()?;
 
     // The next-state function of every register output, with one level of its own loop
     // composed in. A register whose function does not fit the tables is a net of the default.
-    let seq_nets = sc_kernel::compact(n_nets, |n| model.class[n].kind == Kind::Seq);
+    let seq_nets = sc_kernel::compact(n_all, |n| model.class[n].kind == Kind::Seq);
     let built: Vec<Option<RegFn>> =
         sc_kernel::map_range(seq_nets.len(), |i| model.build_reg(seq_nets[i]));
     for (&n, r) in seq_nets.iter().zip(built) {
@@ -525,23 +605,23 @@ pub fn propagate_with(
     // behind a loop of them, which have no order. Then all arcs give the components and the
     // condensation. A net whose activity is set before the run is not part of the graph.
     let steady = |n: u32| matches!(model.class[n as usize].kind, Kind::Fixed | Kind::Default);
-    let forward = arcs(&model, n_nets, |s, d, back| {
+    let forward = arcs(&model, n_all, |s, d, back| {
         (!back && !steady(s)).then_some((s, d))
     })?;
-    let succ = sc_kernel::csr_from_pairs(n_nets, &forward)?;
+    let succ = sc_kernel::csr_from_pairs(n_all, &forward)?;
     drop(forward);
     job.check()?;
-    let fwd = levels(n_nets, &succ, || job.check())?;
+    let fwd = levels(n_all, &succ, || job.check())?;
     drop(succ);
     // The nets on or behind a loop, which the levels do not reach.
-    let loops: Vec<u32> = sc_kernel::compact(n_nets, |n| fwd.level[n] == u32::MAX);
-    let all = arcs(&model, n_nets, |s, d, _| {
+    let loops: Vec<u32> = sc_kernel::compact(n_all, |n| fwd.level[n] == u32::MAX);
+    let all = arcs(&model, n_all, |s, d, _| {
         (!steady(s) && fwd.level[s as usize] != u32::MAX && fwd.level[d as usize] != u32::MAX)
             .then_some((s, d))
     })?;
-    let succ = sc_kernel::csr_from_pairs(n_nets, &all)?;
+    let succ = sc_kernel::csr_from_pairs(n_all, &all)?;
     job.check()?;
-    let mut cyc = cyclic_components(n_nets, &succ, || job.check())?;
+    let mut cyc = cyclic_components(n_all, &succ, || job.check())?;
     drop(succ);
     // Members in the order of their forward levels, where each sweep evaluates them. Each
     // component sorts in place, a big one in parallel.
@@ -565,7 +645,7 @@ pub fn propagate_with(
     let comp = cyc.comp;
     drop(cyc.comps);
     // The position of each net in its component.
-    let pos = sc_kernel::scatter(n_nets, 0, flat.len(), |k| {
+    let pos = sc_kernel::scatter(n_all, 0, flat.len(), |k| {
         let c = start.partition_point(|&s| s as usize <= k) - 1;
         Some((flat[k], id(k - start[c] as usize)))
     });
@@ -589,17 +669,17 @@ pub fn propagate_with(
     });
     drop(between);
     drop(all);
-    let qsucc = sc_kernel::csr_from_pairs(n_nets, &quotient)?;
+    let qsucc = sc_kernel::csr_from_pairs(n_all, &quotient)?;
     drop(quotient);
-    let mut lv = levels(n_nets, &qsucc, || job.check())?;
+    let mut lv = levels(n_all, &qsucc, || job.check())?;
     drop(qsucc);
     // Items: the nets that are not fixed, not on or behind a loop and not the later members of
     // a component. The others have no arc and sit in wave 0, which they leave.
     let item = |n: usize| {
         !steady(id(n)) && fwd.level[n] != u32::MAX && (comp[n] == NONE || rep(id(n)) == id(n))
     };
-    let n_other = n_nets - sc_kernel::compact(n_nets, item).len();
-    lv.level = sc_kernel::map_range(n_nets, |n| if item(n) { lv.level[n] } else { u32::MAX });
+    let n_other = n_all - sc_kernel::compact(n_all, item).len();
+    lv.level = sc_kernel::map_range(n_all, |n| if item(n) { lv.level[n] } else { u32::MAX });
     if let Some(w0) = lv.waves.first_mut() {
         *w0 -= u32::try_from(n_other).unwrap_or(u32::MAX);
     }
@@ -635,7 +715,7 @@ pub fn propagate_with(
             ),
         ));
     }
-    let acts = solved.acts;
+    let mut acts = solved.acts;
 
     // Nets on a loop keep the default activity.
     if !loops.is_empty() {
@@ -651,12 +731,16 @@ pub fn propagate_with(
     drop(loops);
     let notes = tally(&model, &acts);
     diags.extend(notes.diagnostics());
+    // The slots leave the table of the nets: they have no net, only the pin of their cell.
+    let slot_acts = acts.split_off(n_nets);
     let net_flat = sc_kernel::map_range(design.nets.len() as usize, |i| {
         timer.graph_net(NetId::new(id(i))).unwrap_or(NONE)
     });
     let out = Activities {
         flat: acts,
         net_flat,
+        pins: slots,
+        pin_acts: slot_acts,
         solve: solved.stats,
     };
     let by = out.count();

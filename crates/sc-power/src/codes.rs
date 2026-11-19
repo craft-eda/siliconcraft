@@ -248,12 +248,12 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: STATE_VARIABLE,
-        summary: "Power condition reads a state with no net",
+        summary: "Power condition reads a state no output pin carries",
         explanation: "A `when` condition or the function of a pin reads the internal state \
                       of a register or latch, whose probability is that of the net of an \
-                      output pin whose function is the state (or its complement). The cell \
-                      has no such output pin on a net of the design, so the state is taken as \
-                      0.5. The message gives the number of uses and the first cell. \
+                      output pin whose function is the state (or its complement), with or \
+                      without a net. The cell has no such output pin, so the state is taken \
+                      as 0.5. The message gives the number of uses and the first cell. \
                       Severity: note.",
     },
     CodeInfo {

@@ -14,8 +14,9 @@
 //!   variables of a register or latch are replaced by the state `IQ` (the second variable,
 //!   `IQN`, is its complement). The variables are then input pins and the state. The state
 //!   takes the probability of the net of an output pin whose function is the state (or its
-//!   complement, for the complemented pin), which the activities give; a state with no
-//!   connected output pin of that kind takes 0.5 (`PWR0023`). An input pin the design does not
+//!   complement, for the complemented pin), which the activities give (also for an output pin
+//!   no net carries, see below); a state no output pin of the cell carries takes 0.5
+//!   (`PWR0023`). An input pin the design does not
 //!   connect takes 0.5 (`PWR0026`). Inputs are independent. A rewritten condition over more
 //!   than 12 variables is not evaluated (`PWR0022`).
 //! - **Supply pins.** A group names the supply pin it draws from (`related_pg_pin`). The groups
@@ -54,13 +55,20 @@
 //! - **Input pins.** The energy of a group is the mean of its tables at the slew of the pin (and
 //!   the load 0), times the density of the pin and the probability of its condition. An inout
 //!   pin takes this for its groups without `related_pin` and the output rule for the others.
+//! - **Output pins no net carries** (left out of the instance, or connected to nothing) have the
+//!   activity of the rules of their function, like any output (the activities give them a slot
+//!   of their own, see [`crate::activity`]). The internal power of such a pin is taken at the
+//!   load 0 and its switching power is 0: no net, no load. A register with no connected output
+//!   has its state from the slot.
 //! - **Switching.** `0.5 * C * V^2 * D` for each output pin, with `C` the late load of the net
 //!   from the timer (the pin and port capacitances and the wire capacitance, stored parasitics
 //!   when the net has them) and `V` the `nom_voltage` of the library of the cell. A library
 //!   without it is the error `PWR0017`. Supply pins are no output.
-//! - **Groups**, in this order: macro (a block cell), I/O (a pad), clock network (every output
-//!   pin of the cell is in the clock network, so also a cell with no output), registers (the
-//!   cell has a sequential description, which a clock gate has), combinational.
+//! - **Groups**, in this order: macro (a block cell), I/O (a pad), clock network (every signal
+//!   output pin of the cell is in the clock network, so also a cell with no output), registers
+//!   (the cell has a sequential description, which a clock gate has), combinational. An output
+//!   pin no net carries is in the clock network when an input pin its function reads is (for a
+//!   clock gate, its clock pin); a register output reads no pin, so it is not.
 //!
 //! Parallelism: the work per instance is independent. The instances are cut by cost into tasks of
 //! about `TASK_COST` units (`sc_kernel::cost_ranges`; the cost of a cell is its groups times the
@@ -91,7 +99,8 @@ use std::collections::BTreeMap;
 use sc_api::diag::Diagnostic;
 use sc_core::id::{InstId, LibCellId};
 use sc_db::library::{
-    ArcKind, FnVar, InternalPowerArc, Master, MasterClass, MasterPin, PinDirection, PinUse, Sense,
+    ArcKind, FnVar, Function, InternalPowerArc, Master, MasterClass, MasterPin, PinDirection,
+    PinUse, Sense,
 };
 use sc_db::{LibSet, Snapshot};
 use sc_kernel::{Job, try_map};
@@ -186,6 +195,11 @@ struct Sens {
 /// A pin of the supply: it is bidirectional in the library and is no output.
 fn supply(p: &MasterPin) -> bool {
     matches!(p.use_, PinUse::Power | PinUse::Ground)
+}
+
+/// Whether pin `k` of the cell is a signal output.
+fn drives_pin(m: &Master, k: u16) -> bool {
+    m.pins.get(usize::from(k)).is_some_and(drives)
 }
 
 fn drives(p: &MasterPin) -> bool {
@@ -639,6 +653,8 @@ struct PinAct {
     vertex: u32,
     /// The pin is on a net of the activities.
     conn: bool,
+    /// The pin is an output no net carries, and its activity is the one of its slot.
+    slot: bool,
     prob: f64,
     density: f64,
 }
@@ -966,23 +982,68 @@ impl Shared<'_> {
         Ok(me.density * e)
     }
 
-    /// The group of an instance: the rule of the module comment.
-    fn group_of(&self, base: Base, out_vertices: &[u32]) -> Group {
+    /// Whether output pin `i` of the instance is in the clock network. A pin on a net is when
+    /// its vertex is. A pin no net carries has no vertex of use, so it is judged by what drives
+    /// it: it is in the clock network when an input pin its function reads (or the clock pin of
+    /// a clock gate that drives it) is. A register output reads no pin, so it is not.
+    fn out_in_clock(&self, m: &Master, ip: &InstPins, i: usize) -> bool {
+        let clock = self.timer.clock_net();
+        let me = ip.pa[i];
+        if me.conn {
+            return clock.members.contains(VertexId(me.vertex));
+        }
+        let mut inputs: Vec<u16> = Vec::new();
+        if let Some(f) = &m.pins[i].function {
+            let vars = match f {
+                Function::TruthTable { vars, .. } => vars,
+                Function::Aig(a) => &a.vars,
+            };
+            inputs.extend(vars.iter().filter_map(|v| match *v {
+                FnVar::Pin(k) => Some(k),
+                FnVar::State(_) => None,
+            }));
+        }
+        if let Some(g) = m.seq.as_ref().and_then(|s| s.clock_gate.as_ref())
+            && usize::from(g.out) == i
+        {
+            inputs.push(g.clock);
+        }
+        inputs.iter().any(|&k| {
+            ip.pa.get(usize::from(k)).is_some_and(|p| {
+                p.vertex != NONE && !drives_pin(m, k) && clock.members.contains(VertexId(p.vertex))
+            })
+        })
+    }
+
+    /// The group of an instance: the rule of the module comment. `outs` says for each signal
+    /// output pin of the cell whether it is in the clock network.
+    fn group_of(base: Base, outs: &[bool]) -> Group {
         match base {
             Base::Macro => Group::Macros,
             Base::Pad => Group::Io,
             base => {
-                let clock = self.timer.clock_net();
-                if out_vertices
-                    .iter()
-                    .all(|&v| clock.members.contains(VertexId(v)))
-                {
+                if outs.iter().all(|&c| c) {
                     Group::ClockNetwork
                 } else if base == Base::Seq {
                     Group::Registers
                 } else {
                     Group::Combinational
                 }
+            }
+        }
+    }
+
+    /// An output pin no net carries has the activity of its slot.
+    fn fill_slots(&self, inst: u32, m: &Master, pa: &mut [PinAct]) {
+        let inst_id = InstId::new(inst);
+        for (i, mp) in m.pins.iter().enumerate() {
+            if pa[i].conn || !drives(mp) {
+                continue;
+            }
+            if let Some(a) = self.acts.pin(inst_id, u16::try_from(i).unwrap_or(u16::MAX)) {
+                pa[i].slot = true;
+                pa[i].prob = a.prob;
+                pa[i].density = a.density;
             }
         }
     }
@@ -1000,13 +1061,13 @@ impl Shared<'_> {
             PinAct {
                 vertex: NONE,
                 conn: false,
+                slot: false,
                 prob: HALF,
                 density: 0.0,
             };
             m.pins.len()
         ];
         let flat = self.acts.flat();
-        let mut out_vertices: Vec<u32> = Vec::new();
         for &(pin, v, net) in row {
             let Some(slot) = pa.get_mut(usize::from(pin)) else {
                 continue;
@@ -1018,14 +1079,13 @@ impl Shared<'_> {
                 slot.prob = a.prob;
                 slot.density = a.density;
             }
-            if drives(&m.pins[usize::from(pin)]) {
-                out_vertices.push(v);
-            }
         }
-        // The probability of the state: the first output pin that carries it and is on a net.
+        self.fill_slots(inst, m, &mut pa);
+        // The probability of the state: the first output pin that carries it (on a net, or
+        // given by its slot).
         let state = rec.state.iter().find_map(|&(p, neg)| {
             let a = pa.get(usize::from(p))?;
-            a.conn.then_some(if neg { 1.0 - a.prob } else { a.prob })
+            (a.conn || a.slot).then_some(if neg { 1.0 - a.prob } else { a.prob })
         });
         let ip = InstPins { pa, state };
         let mut counts = Counts::default();
@@ -1038,15 +1098,19 @@ impl Shared<'_> {
         let mut switching = 0.0;
         for (i, (mp, pr)) in m.pins.iter().zip(&rec.pins).enumerate() {
             let me = ip.pa[i];
-            if me.vertex == NONE || supply(mp) {
+            if (me.vertex == NONE && !me.slot) || supply(mp) {
                 continue;
             }
             let inout = mp.direction == PinDirection::Inout;
             if matches!(mp.direction, PinDirection::Output | PinDirection::Inout) {
-                let load = self
-                    .timer
-                    .driven_load(self.sc, VertexId(me.vertex))?
-                    .unwrap_or(0.0);
+                // A pin no net carries drives no load; its own capacitance is in the tables.
+                let load = if me.conn {
+                    self.timer
+                        .driven_load(self.sc, VertexId(me.vertex))?
+                        .unwrap_or(0.0)
+                } else {
+                    0.0
+                };
                 if me.density > 0.0 {
                     switching += 0.5 * load * volt * volt * me.density;
                     if !mp.internal.is_empty() {
@@ -1073,7 +1137,11 @@ impl Shared<'_> {
         }
         power.internal_nw = internal * NW_PER_UW;
         power.switching_nw = switching * NW_PER_UW;
-        let group = self.group_of(rec.base, &out_vertices);
+        let outs: Vec<bool> = (0..m.pins.len())
+            .filter(|&i| drives(&m.pins[i]))
+            .map(|i| self.out_in_clock(m, &ip, i))
+            .collect();
+        let group = Self::group_of(rec.base, &outs);
         Ok(Item {
             power,
             group,

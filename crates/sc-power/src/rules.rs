@@ -6,7 +6,7 @@
 //! strongly connected component (see [`crate::solve`]).
 
 use sc_db::Csr;
-use sc_db::library::{FnVar, Function, SeqKind, Sequential};
+use sc_db::library::{FnVar, Function, PinDirection, PinUse, SeqKind, Sequential};
 
 use crate::activity::{Activity, ActivitySource};
 use crate::prob::{MAX_VARS, Table};
@@ -76,6 +76,9 @@ pub(crate) struct MasterRec {
     pub gate: Option<GateRec>,
     /// The pins that the asynchronous clear and preset functions of a register read.
     pub async_pins: Vec<u16>,
+    /// By pin, whether it is a signal output (an output or inout pin that is no supply pin).
+    /// Empty when the record is made from functions alone: then a pin with a function is one.
+    pub outputs: Vec<bool>,
 }
 
 impl MasterRec {
@@ -100,6 +103,7 @@ impl MasterRec {
             bad: None,
             gate: None,
             async_pins: Vec::new(),
+            outputs: Vec::new(),
         };
         let Some(s) = seq else {
             return rec;
@@ -150,7 +154,24 @@ impl MasterRec {
 
     pub(crate) fn of(master: &sc_db::library::Master) -> MasterRec {
         let fns: Vec<Option<&Function>> = master.pins.iter().map(|p| p.function.as_ref()).collect();
-        MasterRec::build(&master.name, &fns, master.seq.as_ref())
+        let mut rec = MasterRec::build(&master.name, &fns, master.seq.as_ref());
+        rec.outputs = master
+            .pins
+            .iter()
+            .map(|p| {
+                matches!(p.direction, PinDirection::Output | PinDirection::Inout)
+                    && !matches!(p.use_, PinUse::Power | PinUse::Ground)
+            })
+            .collect();
+        rec
+    }
+
+    /// Whether pin `p` is a signal output.
+    pub(crate) fn is_output(&self, p: usize) -> bool {
+        self.outputs
+            .get(p)
+            .copied()
+            .unwrap_or_else(|| self.pins.get(p).is_some_and(|f| !matches!(f, PinFn::None)))
     }
 }
 

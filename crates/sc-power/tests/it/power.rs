@@ -695,14 +695,47 @@ fn complementary_outputs_are_one_state() {
     );
 }
 
-/// A state with no output pin on a net takes 0.5 and a note counts it.
+/// A register with no output pin on a net has its state from the activity of its output pin
+/// (the register rule applies without a net): the leakage state `IQ` takes the probability 0.8
+/// of the data, and no note says a state is missing.
 #[test]
-fn a_state_with_no_connected_output_is_one_half_with_a_note() {
+fn a_state_with_no_connected_output_comes_from_the_activity_of_its_pin() {
+    const FF: &str = "module top(input clk, input d);\n\
+        sky130_fd_sc_hd__dfxtp_1 ff (.CLK(clk), .D(d));\nendmodule\n";
+    let cell = "sky130_fd_sc_hd__dfxtp_1";
+    let state = |lib: &mut Library| {
+        let m = master(lib, cell);
+        m.leakage_nw = Some(0.0);
+        m.leakage_states = vec![ls(
+            Function::TruthTable {
+                vars: vec![FnVar::State(0)],
+                bits: 0b10,
+            },
+            100.0,
+            None,
+        )];
+    };
+    let sdc = format!("{SDC}set_input_delay 0 -clock clk [get_ports d]\n");
+    let snap = design_on(&lib_with(&state), FF, &sdc);
+    let (rep, notes, _) = run_power(&snap, &[("d", 1.0, 0.8)]).unwrap();
+    close(of(&rep, inst(&snap, "ff")).leakage_nw, 80.0);
+    assert!(
+        notes.iter().all(|d| d.code() != STATE_VARIABLE),
+        "{notes:?}"
+    );
+}
+
+/// A state that no output pin of the cell carries (here `Q` has no function) takes 0.5 and a
+/// note counts it.
+#[test]
+fn a_state_no_output_pin_carries_is_one_half_with_a_note() {
     const FF: &str = "module top(input clk, input d);\n\
         sky130_fd_sc_hd__dfxtp_1 ff (.CLK(clk), .D(d));\nendmodule\n";
     let cell = "sky130_fd_sc_hd__dfxtp_1";
     let libs = lib_with(&|lib| {
+        let q = pin_ix(lib, cell, "Q");
         let m = master(lib, cell);
+        m.pins[usize::from(q)].function = None;
         m.leakage_nw = Some(0.0);
         m.leakage_states = vec![ls(
             Function::TruthTable {
@@ -1170,4 +1203,81 @@ fn identical_at_1_and_8_threads() {
     assert!(one.0 == eight.0, "1 and 8 threads differ");
     assert_eq!(one.0.0.len(), 3 * 6000 + 1);
     assert!(one.1.total_nw() > 0.0);
+}
+
+/// An output pin with no net still dissipates: the cell takes the internal power of its output
+/// at the load 0, from the activity its function gives, and no switching power. An inverter with
+/// its output left out, with `.Y()` and on a net with no sink are one case, bit for bit; a flop
+/// with `Q` left out has the `CLK` to `Q` group; the group is the one of the connected case.
+#[test]
+fn an_output_pin_without_a_net_takes_internal_power_at_load_zero() {
+    const OUTS: &str = "module top(input clk, input a, input d);\n\
+        wire nd;\n\
+        sky130_fd_sc_hd__clkinv_2 u_omit (.A(a));\n\
+        sky130_fd_sc_hd__clkinv_2 u_empty (.A(a), .Y());\n\
+        sky130_fd_sc_hd__clkinv_2 u_dang (.A(a), .Y(nd));\n\
+        sky130_fd_sc_hd__clkinv_2 u_load (.A(clk));\n\
+        sky130_fd_sc_hd__dfxtp_1 u_ff (.CLK(clk), .D(d));\nendmodule\n";
+    let sdc = format!(
+        "{SDC}set_input_delay 0 -clock clk [get_ports {{a d}}]\n\
+         set_input_transition 0.2 [get_ports {{a d}}]\n"
+    );
+    let user = [("a", 0.5, 0.5), ("d", 0.5, 0.5)];
+    let snap = design_on(common::sky130(), OUTS, &sdc);
+    let (rep, notes, _) = run_power(&snap, &user).unwrap();
+    let of_inst = |n: &str| of(&rep, inst(&snap, n));
+    let (omit, empty, dang) = (of_inst("u_omit"), of_inst("u_empty"), of_inst("u_dang"));
+    assert!(omit.internal_nw > 0.0, "{omit:?}");
+    for (name, x) in [("u_omit", omit), ("u_empty", empty)] {
+        assert_eq!(
+            x.internal_nw.to_bits(),
+            dang.internal_nw.to_bits(),
+            "{name}: {x:?} against the net with no sink {dang:?}"
+        );
+        assert_eq!(x.switching_nw, 0.0, "{name}");
+    }
+    assert_eq!(dang.switching_nw, 0.0, "a net with no sink has no load");
+    // The group of the three is the same: the combinational one.
+    assert_eq!(rep.groups[&Group::Combinational], {
+        let mut s = InstPower::default();
+        s.add(&omit);
+        s.add(&empty);
+        s.add(&dang);
+        s
+    });
+    // A load on the clock with its output left out is in the clock network.
+    let load = of_inst("u_load");
+    assert!(load.internal_nw > 0.0, "{load:?}");
+    assert_eq!(rep.groups[&Group::ClockNetwork], load);
+    // The activity of the omitted output: the inverse of the input, with its density.
+    let (acts, _) = common::run(&snap, &user);
+    let y_pin = pin_ix(
+        &common::sky130().libs[0].library,
+        "sky130_fd_sc_hd__clkinv_2",
+        "Y",
+    );
+    let y = acts.pin(inst(&snap, "u_omit"), y_pin).unwrap();
+    let a = common::act(&snap, &acts, "a");
+    assert_eq!(y.density.to_bits(), a.density.to_bits());
+    close(y.prob, 1.0 - a.prob);
+    // The flop with `Q` left out has the internal power of the group on `Q`, which the clock
+    // pin alone does not have.
+    let cell = "sky130_fd_sc_hd__dfxtp_1";
+    let no_q = lib_with(&|lib| {
+        let q = pin_ix(lib, cell, "Q");
+        master(lib, cell).pins[usize::from(q)].internal.clear();
+    });
+    let snap_q = design_on(&no_q, OUTS, &sdc);
+    let (rep_q, _, _) = run_power(&snap_q, &user).unwrap();
+    let clock_only = of(&rep_q, inst(&snap_q, "u_ff")).internal_nw;
+    let ff = of_inst("u_ff");
+    assert!(clock_only > 0.0, "{clock_only}");
+    assert!(ff.internal_nw > clock_only, "{ff:?} against {clock_only}");
+    assert_eq!(ff.switching_nw, 0.0);
+    assert_eq!(rep.groups[&Group::Registers], ff);
+    // The outputs are the cell's own: no note says a state is missing.
+    assert!(
+        notes.iter().all(|d| d.code() != STATE_VARIABLE),
+        "{notes:?}"
+    );
 }
