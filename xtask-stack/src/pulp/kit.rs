@@ -855,6 +855,10 @@ fn reference(
 /// the libraries of a set have equal layers.
 pub(crate) fn rc_args(text: &str, kit: Kit) -> Result<Vec<String>> {
     let mut args = Vec::new();
+    if kit == Kit::Sky130 {
+        // The kit library takes the via resistance of the platform (`build_sclib_of`).
+        args.extend(crate::ref_designs::via_rc_args(text)?);
+    }
     if kit == Kit::Asap7 {
         let e = entry(text, "asap7")?;
         args.extend(["--layer-rc".into(), serde_json::to_string(&e.layer_rc)?]);
@@ -912,6 +916,16 @@ fn build_kit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A library that joins the kit library has the layers of the kit library, whose cut
+    /// layers carry the via resistance of the config: both builds get the same arguments.
+    #[test]
+    fn a_macro_view_gets_the_via_rc_of_the_kit_library() {
+        let text = std::fs::read_to_string(crate::workspace_root().join(CONFIG)).unwrap();
+        let args = rc_args(&text, Kit::Sky130).unwrap();
+        assert_eq!(args, crate::ref_designs::via_rc_args(&text).unwrap());
+        assert_eq!(args.first().map(String::as_str), Some("--via-rc"));
+    }
 
     #[test]
     fn the_targets_and_units_follow_the_kit() {
