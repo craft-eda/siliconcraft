@@ -623,7 +623,7 @@ pub(crate) mod tests {
     pub(crate) fn sky130() -> &'static LibSet {
         static S: OnceLock<LibSet> = OnceLock::new();
         S.get_or_init(|| {
-            let dir = sc_io::testdata::sky130_hd();
+            let dir = sc_testdata::sky130_hd();
             let file = |p: &std::path::Path| SourceFile {
                 bytes: std::fs::read(p).unwrap(),
                 path: p.display().to_string(),
