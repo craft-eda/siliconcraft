@@ -738,7 +738,7 @@ need = "Latch-up protection cells"
 reference = "tap"
 status = "done"
 issues = [215]
-note = "`floorplan.tapcells`, sc-floorplan: checkerboard taps and end caps at row ends; rows cut by macros get no end caps at the cut"
+note = "`floorplan.tapcells`, sc-floorplan: checkerboard taps and end caps at row ends; rows cut by macros and hard blockages get extra taps where a segment has none in reach, but no end caps at the cut"
 
 [[capability]]
 guide = "floorplanning/pads-and-bumps#pad-ring"

@@ -409,7 +409,7 @@ params = {}
 "#,
         )] })
         .with_see_also(&["place.global", "floorplan.init"])
-        .with_diagnostics(&["FLP0002", "FLP0032", "FLP0034", "FLP0044", "SYN0708", "SYN0709", "PIN0001", "PIN0002", "PIN0004", "PIN0005", "PIN0006", "PIN0007", "PLC0003", "PLC0401", "PLC0408", "KRN0002", "KRN0003"])
+        .with_diagnostics(&["FLP0002", "FLP0032", "FLP0034", "FLP0044", "FLP0154", "SYN0708", "SYN0709", "PIN0001", "PIN0002", "PIN0004", "PIN0005", "PIN0006", "PIN0007", "PLC0003", "PLC0401", "PLC0408", "KRN0002", "KRN0003"])
         .with_phases(&["trial"])
         .with_optional_phases(&["density", "global", "mlg", "filler", "cgp"])
         .with_progress(&[

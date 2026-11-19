@@ -2281,3 +2281,55 @@ fn a_gap_of_zero_between_nets_is_refused_by_the_plan() {
         "strategy `straps` has 2 nets and pattern `v` has a spacing of 0, so the shapes of different nets touch; give a gap"
     );
 }
+
+/// Whether a cell centre `c2` and a tap centre `t2` (both doubled) serve one another: within the
+/// distance and on one side of every stop (x spans).
+fn serves(c2: i32, t2: i32, reach: i32, stops: &[(i32, i32)]) -> bool {
+    let (a, b) = (c2.min(t2), c2.max(t2));
+    (c2 - t2).abs() <= reach && !stops.iter().any(|&(s, e)| 2 * s < b && 2 * e > a)
+}
+
+#[test]
+fn a_hard_blockage_that_cuts_the_rows_gets_taps_for_the_segment_it_cuts_off() {
+    // The blockage from 600 to 1900 on all four rows leaves a segment of 600 on the left. The
+    // first tap of every row is at 1000 or later, so they all move to the right of the
+    // blockage and no tap reaches the left segment.
+    let mut db = design(0);
+    let mut t = db.begin();
+    t.add_blockage(BlockageKind::Placement, r(600, 0, 1900, 4000), 0.0, None)
+        .unwrap();
+    let _ = t.commit("b");
+    let plan = taps(&db, &tap_params(1.0, false));
+    let stops = [(600, 1900)];
+    let taps_of = |row: i32| -> Vec<i32> {
+        plan.insts
+            .iter()
+            .filter(|i| i.at.y == row * 1000)
+            .map(|i| 2 * i.at.x + 100)
+            .collect()
+    };
+    for row in 0..4 {
+        for site in 0..50 {
+            let x = site * 100;
+            if (600..1900).contains(&x) {
+                continue;
+            }
+            let c2 = 2 * x + 100;
+            let reached = (row.max(1) - 1..=(row + 1).min(3))
+                .any(|lt| taps_of(lt).iter().any(|&t2| serves(c2, t2, 2000, &stops)));
+            assert!(reached, "row {row} site at {x} has no tap in reach");
+        }
+    }
+    // The left segment got a tap of its own.
+    assert!(
+        plan.insts
+            .iter()
+            .any(|i| i.at.y == 0 && i.at.x + 100 <= 600),
+        "{:?}",
+        plan.insts
+    );
+    assert!(plan.notes.is_empty(), "{:?}", plan.notes);
+    let names: std::collections::BTreeSet<_> = plan.insts.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(names.len(), plan.insts.len());
+    assert_eq!(usize::try_from(plan.taps).unwrap(), plan.insts.len());
+}

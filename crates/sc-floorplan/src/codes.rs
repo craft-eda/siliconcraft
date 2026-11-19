@@ -305,6 +305,8 @@ pub const SPACING_ZERO: Code = Code::error("FLP0151");
 pub const PAD_STRAP_DROPPED: Code = Code::note("FLP0152");
 /// Crossings without a stack of vias because its metal would touch a macro pin of another net.
 pub const PIN_STACKS: Code = Code::note("FLP0153");
+/// Sites that no tap reaches and that have no free site for one.
+pub const TAP_UNSERVED: Code = Code::note("FLP0154");
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -606,6 +608,11 @@ pub const CODES: &[CodeInfo] = &[
         code: NO_ROWS,
         summary: "the design has no rows",
         explanation: "Rails, the default region and tap cells need placement rows. Run `floorplan.init` first. Severity: error.",
+    },
+    CodeInfo {
+        code: TAP_UNSERVED,
+        summary: "some sites have no well tap cell within the distance and no free site for one",
+        explanation: "After the tap positions, `floorplan.tapcells` adds taps where a fixed macro or a hard placement blockage leaves sites with no tap in reach. A site stays unserved when no free site for a tap lies within the distance of it on its row. The message gives the number of sites; `place.check` reports the cells on them as `PLC0110`. Severity: note.",
     },
     CodeInfo {
         code: PIN_STACKS,

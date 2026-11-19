@@ -205,7 +205,43 @@ pub fn tapcells(snap: &Snapshot, p: &TapParams) -> Result<TapPlan, Diagnostic> {
         }
     }
 
-    plan_rows(libs, rows, covers, &names, p)
+    // What a tap does not serve across: the fixed macros and the hard placement blockages, as
+    // `place.check` judges the reach.
+    let mut stops: Vec<Rect> = Vec::new();
+    for i in 0..it.len() {
+        if !*it.alive.get(i) || *it.status.get(i) == PlaceStatus::Unplaced {
+            continue;
+        }
+        let MasterRef::LibCell(c) = *it.master.get(i) else {
+            continue;
+        };
+        let m = libs.master(c);
+        if m.class != MasterClass::Block {
+            continue;
+        }
+        let (w, h) = if sc_core::geom::sideways(*it.orient.get(i)) {
+            (m.size.y, m.size.x)
+        } else {
+            (m.size.x, m.size.y)
+        };
+        let at = Point {
+            x: *it.x.get(i),
+            y: *it.y.get(i),
+        };
+        if let (Some(x1), Some(y1)) = (at.x.checked_add(w), at.y.checked_add(h)) {
+            stops.push(Rect {
+                lo: at,
+                hi: Point { x: x1, y: y1 },
+            });
+        }
+    }
+    for i in 0..b.len() {
+        if *b.alive.get(i) && *b.kind.get(i) == BlockageKind::Placement {
+            stops.push(*b.rect.get(i));
+        }
+    }
+
+    plan_rows(libs, rows, covers, &stops, &names, p)
 }
 
 /// Plans the tap cells and end caps of the rows of a trial floorplan (`PlacementOverlay`):
@@ -257,12 +293,12 @@ pub fn trial_taps(
             r.name.clone(),
         ));
     }
-    plan_rows(libs, out, covers.to_vec(), &BTreeSet::new(), p)
+    plan_rows(libs, out, covers.to_vec(), covers, &BTreeSet::new(), p)
 }
 
 /// The planning of [`tapcells`] and [`trial_taps`] on `rows` (place, orientation, site name,
-/// row name), with the rectangles `covers` already taken and the instance names `names` of the
-/// top module.
+/// row name), with the rectangles `covers` already taken, the rectangles `stops` a tap does not
+/// serve across and the instance names `names` of the top module.
 #[allow(
     clippy::too_many_lines,
     clippy::many_single_char_names,
@@ -272,6 +308,7 @@ fn plan_rows(
     libs: &sc_db::LibSet,
     mut rows: Vec<(Rect, Orient, String, String)>,
     covers: Vec<Rect>,
+    stops: &[Rect],
     names: &BTreeSet<&str>,
     p: &TapParams,
 ) -> Result<TapPlan, Diagnostic> {
@@ -362,6 +399,7 @@ fn plan_rows(
     drop(covers);
 
     let mut skipped = 0u64;
+    let mut after: Vec<RowState> = Vec::with_capacity(rows.len());
     for ((r, o, site, rname), busy) in rows.iter().zip(row_busy) {
         let sw = libs
             .site(site)
@@ -432,7 +470,17 @@ fn plan_rows(
             }
             x += pitch;
         }
+        let mut with_taps = busy;
+        for i in plan.insts.iter().rev().take(k as usize) {
+            with_taps.push((i.at.x, i.at.x + tw));
+        }
+        after.push(RowState {
+            busy: merged(with_taps),
+            taps: k,
+            sw: sw64,
+        });
     }
+    let unserved = fill_gaps(&rows, after, stops, (tap, tm), dist, &mut plan);
     let mut seen = BTreeSet::new();
     if let Some(taken) = plan
         .insts
@@ -453,5 +501,226 @@ fn plan_rows(
             format!("{skipped} tap positions are covered and have no free site within one pitch"),
         ));
     }
+    if unserved > 0 {
+        plan.notes.push(Diagnostic::new(
+            codes::TAP_UNSERVED,
+            format!(
+                "{unserved} sites have no well tap cell within the distance and no free site for one"
+            ),
+        ));
+    }
     Ok(plan)
+}
+
+/// A row after the checkerboard: what holds its sites (covers, end caps and taps, sorted and
+/// merged), the number of taps (the next name index) and the site width.
+struct RowState {
+    busy: Vec<(Dbu, Dbu)>,
+    taps: u32,
+    sw: i64,
+}
+
+/// The start of the first interval of `busy` (sorted and disjoint) that overlaps `[lo, hi)`.
+fn blocker_start(busy: &[(Dbu, Dbu)], lo: Dbu, hi: Dbu) -> Option<Dbu> {
+    let i = busy.partition_point(|&(_, b)| b <= lo);
+    busy.get(i).filter(|&&(a, _)| a < hi).map(|&(a, _)| a)
+}
+
+/// The nearest edges around `at` of the doubled spans in `lists` (each sorted and disjoint): the
+/// interval a tap at `at` reaches on free lines, or `None` when `at` lies inside a span.
+fn free_around(at: i64, lists: [&[(i64, i64)]; 2]) -> Option<(i64, i64)> {
+    let (mut lo, mut hi) = (i64::MIN, i64::MAX);
+    for s in lists {
+        let i = s.partition_point(|&(_, e)| e <= at);
+        if let Some(&(a, _)) = s.get(i) {
+            if a < at {
+                return None;
+            }
+            hi = hi.min(a);
+        }
+        if let Some(&(_, e)) = i.checked_sub(1).and_then(|j| s.get(j)) {
+            lo = lo.max(e);
+        }
+    }
+    Some((lo, hi))
+}
+
+/// Merges doubled intervals that overlap or touch.
+fn merge_i64(mut v: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
+    v.sort_unstable();
+    let mut out: Vec<(i64, i64)> = Vec::with_capacity(v.len());
+    for (a, b) in v {
+        match out.last_mut() {
+            Some(last) if a <= last.1 => last.1 = last.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    out
+}
+
+/// Adds the taps that macros and hard blockages make necessary. A tap serves the cells within
+/// the distance in its row and the rows next to it, as far as no fixed macro or hard blockage
+/// lies between the two on either row (the reach `place.check` judges). The positions of the
+/// checkerboard follow the rows as they are, so a row cut by a macro leaves free sites that no
+/// tap reaches. Row by row from the bottom, the sites of a row that no tap reaches are served
+/// from the left: the tap goes as far right as still serves the first such site, on the nearest
+/// free site at or before that, and serves the sites up to its own reach. Returns the sites that
+/// stay unserved because no free site for a tap lies within reach.
+///
+/// Serial like the positions before it: the work is the taps near each row and the taps added,
+/// and a design with no stop adds none.
+#[allow(
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    reason = "one walk over the rows: levels, stops, reach and the new taps"
+)]
+fn fill_gaps(
+    rows: &[(Rect, Orient, String, String)],
+    after: Vec<RowState>,
+    stops: &[Rect],
+    (tap, tm): (LibCellId, &Master),
+    dist: Dbu,
+    plan: &mut TapPlan,
+) -> u64 {
+    if stops.is_empty() {
+        return 0;
+    }
+    let tw = i64::from(tm.size.x);
+    let reach = 2 * i64::from(dist);
+    // The levels: the distinct lower edges of the rows.
+    let mut level_ys: Vec<Dbu> = rows.iter().map(|(r, ..)| r.lo.y).collect();
+    level_ys.dedup();
+    let level_of = |y: Dbu| level_ys.binary_search(&y).ok();
+    // The spans the stops cover on each level, doubled and merged.
+    let max_h = rows
+        .iter()
+        .map(|(r, ..)| i64::from(r.hi.y) - i64::from(r.lo.y))
+        .max()
+        .unwrap_or(0);
+    let mut raw: Vec<Vec<(i64, i64)>> = vec![Vec::new(); level_ys.len()];
+    for c in stops {
+        let from = rows.partition_point(|(r, ..)| i64::from(r.lo.y) + max_h <= i64::from(c.lo.y));
+        let to = rows.partition_point(|(r, ..)| r.lo.y < c.hi.y);
+        for (r, ..) in rows.iter().take(to).skip(from) {
+            if let (Some(o), Some(l)) = (overlap(c, r), level_of(r.lo.y)) {
+                raw[l].push((2 * i64::from(o.lo.x), 2 * i64::from(o.hi.x)));
+            }
+        }
+    }
+    let stops: Vec<Vec<(i64, i64)>> = raw.into_iter().map(merge_i64).collect();
+    // The doubled centres of the taps of each level, sorted.
+    let mut taps: Vec<Vec<i64>> = vec![Vec::new(); level_ys.len()];
+    for i in plan.insts.iter().filter(|i| i.cell == tap) {
+        if let Some(l) = level_of(i.at.y) {
+            taps[l].push(2 * i64::from(i.at.x) + tw);
+        }
+    }
+    for t in &mut taps {
+        t.sort_unstable();
+    }
+
+    let mut unserved = 0u64;
+    for ((r, o, _, rname), st) in rows.iter().zip(after) {
+        let RowState {
+            mut busy,
+            taps: mut k,
+            sw,
+        } = st;
+        let Some(l) = level_of(r.lo.y) else { continue };
+        let (llx, urx) = (i64::from(r.lo.x), i64::from(r.hi.x));
+        // What reaches the sites of this row: the taps of its level and the levels next to it.
+        let mut cover: Vec<(i64, i64)> = Vec::new();
+        for lt in l.saturating_sub(1)..=(l + 1).min(level_ys.len() - 1) {
+            let t = &taps[lt];
+            let from = t.partition_point(|&x| x < 2 * llx - reach);
+            for &t2 in t[from..].iter().take_while(|&&x| x <= 2 * urx + reach) {
+                if let Some((lo, hi)) = free_around(t2, [&stops[l], &stops[lt]]) {
+                    cover.push((lo.max(t2 - reach), hi.min(t2 + reach)));
+                }
+            }
+        }
+        let mut cover = merge_i64(cover);
+        // The free runs of the row: the sites a cell can take.
+        let mut runs: Vec<(i64, i64)> = Vec::new();
+        let mut at = llx;
+        for &(a, b) in &busy {
+            let (a, b) = (i64::from(a), i64::from(b));
+            if a > at {
+                runs.push((at, a.min(urx)));
+            }
+            at = at.max(b);
+        }
+        if at < urx {
+            runs.push((at, urx));
+        }
+        for (a, b) in runs {
+            // The doubled centre of site `j` of the run is `first + 2 sw j`.
+            let first = 2 * a + sw;
+            let sites = (b - a) / sw;
+            let mut j = 0i64;
+            while j < sites {
+                let p2 = first + 2 * sw * j;
+                let i = cover.partition_point(|&(_, e)| e < p2);
+                if let Some(&(lo, e)) = cover.get(i)
+                    && lo <= p2
+                {
+                    j = (e - first).div_euclid(2 * sw) + 1;
+                    continue;
+                }
+                // Not reached: the tap goes as far right as it still serves this site.
+                let Some((lo_b, hi_b)) = free_around(p2, [&stops[l], &[]]) else {
+                    unserved += 1;
+                    j += 1;
+                    continue;
+                };
+                let x_hi = (p2 + reach - tw)
+                    .div_euclid(2)
+                    .min(hi_b.div_euclid(2).saturating_sub(tw))
+                    .min(urx - tw);
+                let x_lo = (p2 - reach - tw + 1)
+                    .div_euclid(2)
+                    .max(lo_b.div_euclid(2))
+                    .max(llx);
+                let snap = |v: i64| llx + (v - llx).div_euclid(sw) * sw;
+                let mut cand = snap(x_hi);
+                let mut found = None;
+                while cand >= x_lo {
+                    let (Ok(c0), Ok(c1)) = (Dbu::try_from(cand), Dbu::try_from(cand + tw)) else {
+                        break;
+                    };
+                    match blocker_start(&busy, c0, c1) {
+                        None => {
+                            found = Some(c0);
+                            break;
+                        }
+                        Some(start) => cand = snap(i64::from(start) - tw),
+                    }
+                }
+                let Some(c) = found else {
+                    unserved += 1;
+                    j += 1;
+                    continue;
+                };
+                plan.insts.push(TapInst {
+                    name: format!("TAP_{rname}_{k}"),
+                    cell: tap,
+                    at: Point { x: c, y: r.lo.y },
+                    orient: *o,
+                });
+                k += 1;
+                plan.taps += 1;
+                let pos = busy.partition_point(|&(a, _)| a < c);
+                busy.insert(pos, (c, c + tm.size.x));
+                let t2 = 2 * i64::from(c) + tw;
+                let t = &mut taps[l];
+                let pos = t.partition_point(|&x| x < t2);
+                t.insert(pos, t2);
+                let end = hi_b.min(t2 + reach);
+                cover.push((lo_b.max(t2 - reach), end));
+                cover = merge_i64(cover);
+                j = (end - first).div_euclid(2 * sw) + 1;
+            }
+        }
+    }
+    unserved
 }
