@@ -752,11 +752,13 @@ host_bound = true
         assert_eq!(m.change, Some(Limit::Pct(5.0)));
         assert_eq!(m.unit, "nW");
         assert!(m.label.contains("vectorless"), "{}", m.label);
+        assert!(!m.label.contains("stage"), "{}", m.label);
         let Some(Registered::Metric(s)) = reg.lookup("power.activity_share.clock") else {
             panic!("not a metric");
         };
         assert_eq!(s.better, Better::None);
         assert!(s.label.contains("vectorless"), "{}", s.label);
+        assert!(!s.label.contains("stage"), "{}", s.label);
     }
 
     #[test]

@@ -355,11 +355,13 @@ const ROUTE_STEPS: [(&str, &str); 6] = [
     ("timing_route", "timing.report"),
 ];
 
-/// The power step, the last step of a routed flow (a kit with routing data), after the timing
-/// report of the routed design: `power.report` with the default activity, the vectorless
-/// estimate from the input defaults. It takes the step knobs of `timing_route` (wire model and
-/// propagated clocks), so it sees the wires and clocks of that report. It comes last so that a
-/// failing power step loses neither the DEF, the timing report, the fillers nor the stream.
+/// The power step, the last step of every flow, after the timing report of the last stage the
+/// flow reaches (the routed design for a kit with routing data, else the placed one):
+/// `power.report` with the default activity, the vectorless estimate from the input defaults. It
+/// takes the step knobs of `timing_route` (wire model and propagated clocks), so it sees the
+/// wires and clocks of that report. It comes last so that a failing power step loses neither the
+/// DEF, the timing report, the fillers nor the stream, and it does not fail the variant: its row
+/// says it failed and the other results of the variant stay.
 const POWER_STEP: (&str, &str) = ("power", "power.report");
 
 /// The macro halo steps, after the legalisation, for a variant with memory macros:
@@ -515,10 +517,10 @@ fn place_steps(
         v.extend(after);
         v.push(FILL_STEPS[1]);
         v.push(GDS_STEP);
-        v.push(POWER_STEP);
     } else {
         v.extend(FILL_STEPS);
     }
+    v.push(POWER_STEP);
     v
 }
 
@@ -2335,6 +2337,7 @@ fn run_thread(
     let mut antenna = None;
     let mut last_ok = None;
     let mut failure = None;
+    let mut power_failed = false;
     for (i, step) in all.iter().enumerate() {
         let k = stage_of[i];
         let stage = &plan[k];
@@ -2527,7 +2530,18 @@ fn run_thread(
             output_bytes: checkpoint_bytes(&run_dir.join(format!("run-{step}")), step),
         });
         if status != Status::Ok {
-            failure = Some(((*step).to_owned(), status, first_error, code));
+            if *step == POWER_STEP.0 {
+                // A report of the finished design: its row says it failed, and the variant
+                // keeps its other results.
+                power_failed = true;
+                println!(
+                    "{}: the power step failed ({}); the other results of the variant stay",
+                    v.id,
+                    first_error.as_deref().unwrap_or("no message")
+                );
+            } else {
+                failure = Some(((*step).to_owned(), status, first_error, code));
+            }
             break;
         }
         last_ok = Some((*step).to_owned());
@@ -2535,7 +2549,7 @@ fn run_thread(
             break;
         }
     }
-    let cells = (last_ok.as_deref() == all.last().copied())
+    let cells = run_finished(&all, last_ok.as_deref(), power_failed)
         .then(|| netlist_cells(env, run_dir))
         .flatten();
     ThreadOutcome {
@@ -2553,6 +2567,15 @@ fn run_thread(
         outputs,
         last_ok,
     }
+}
+
+/// Whether the flow ran to its end: the last step ran, or only the power step after it failed
+/// (a report of the finished design, so the netlist and the other results are complete).
+fn run_finished(all: &[&str], last_ok: Option<&str>, power_failed: bool) -> bool {
+    last_ok == all.last().copied()
+        || (power_failed
+            && all.last() == Some(&POWER_STEP.0)
+            && last_ok == all.len().checked_sub(2).map(|i| all[i]))
 }
 
 /// The cell count of the netlist a finished run wrote.
@@ -3459,7 +3482,7 @@ mod tests {
     #[test]
     fn the_clock_tree_steps_follow_detailed_placement_and_precede_the_final_check() {
         let with = steps(true, true);
-        assert_eq!(with.len(), steps(true, false).len() + 8);
+        assert_eq!(with.len(), steps(true, false).len() + 7);
         let at = |n: &str| with.iter().position(|s| *s == n).unwrap();
         assert_eq!(at("cts_check"), at("legalize_new") + 1);
         assert_eq!(at("cts"), at("cts_check") + 1);
@@ -4602,8 +4625,24 @@ mod tests {
                 "power",
             ]
         );
-        // Without routing data the filler steps follow the final steps.
-        assert_eq!(steps(true, false).last(), Some(&"fill_check"));
+        // Without routing data the filler steps follow the final steps, then the power step.
+        let plain = steps(true, false);
+        assert_eq!(plain.last(), Some(&"power"));
+        assert_eq!(plain[plain.len() - 2], "fill_check");
+    }
+
+    /// A failing power step leaves the run finished (the cells are counted); a failing step
+    /// before it does not.
+    #[test]
+    fn a_failing_power_step_leaves_the_run_finished_and_another_step_does_not() {
+        let all = ["place_check", "gds", "power"];
+        assert!(run_finished(&all, Some("power"), false));
+        assert!(run_finished(&all, Some("gds"), true));
+        assert!(!run_finished(&all, Some("gds"), false));
+        assert!(!run_finished(&all, Some("place_check"), false));
+        assert!(!run_finished(&["a", "b"], Some("a"), true));
+        // A failing last step that is not the power step is not covered by the exception.
+        assert!(!run_finished(&["a", "b", "c"], Some("b"), true));
     }
 
     fn grid() -> RouteGrid {
@@ -4681,8 +4720,9 @@ mod tests {
         let at = |n: &str| with.iter().position(|s| *s == n).unwrap();
         assert!(at("power") > at("timing_route"));
         assert!(at("power") > at("routed_def"));
-        // No routing data, no power step: the stage of the report is the routing stage.
-        assert!(!steps(true, false).contains(&"power"));
+        // Without routing data the power step still follows the last report of the flow.
+        let plain = steps(true, false);
+        assert_eq!(plain.last(), Some(&"power"));
         assert_eq!(stage_of("power"), Some("routing"));
         assert!(TIMED_STEPS.contains(&"power"));
         let fp = FloorplanRecord::new(
@@ -5086,7 +5126,8 @@ mod tests {
                 ("repair_again", "steiner"),
                 ("repair_third", "steiner"),
                 ("repair_fourth", "steiner"),
-                ("drc", "steiner")
+                ("drc", "steiner"),
+                ("power", "steiner")
             ],
             "{text}"
         );

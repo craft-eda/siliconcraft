@@ -11474,6 +11474,8 @@ unit = ""
 digits = 0
 better = "none"
 
+# The power labels name no stage: the step runs last in every flow, after the timing report of
+# the last stage the flow reaches. The page stays `routing`, where the report of a complete flow is.
 [[metric]]
 key = "power.scenarios"
 ignore = true
@@ -11489,7 +11491,7 @@ ignore = true
 [[metric]]
 key = "power.scenarios.*.groups.*.leakage_nw"
 stage = "routing"
-label = "power: leakage power of a group, routing stage, vectorless activity from the input defaults"
+label = "power: leakage power of a group, vectorless activity from the input defaults"
 unit = "nW"
 digits = 0
 better = "lower"
@@ -11498,7 +11500,7 @@ change = { pct = 5 }
 [[metric]]
 key = "power.scenarios.*.groups.*.internal_nw"
 stage = "routing"
-label = "power: internal power of a group, routing stage, vectorless activity from the input defaults"
+label = "power: internal power of a group, vectorless activity from the input defaults"
 unit = "nW"
 digits = 0
 better = "lower"
@@ -11507,7 +11509,7 @@ change = { pct = 5 }
 [[metric]]
 key = "power.scenarios.*.groups.*.switching_nw"
 stage = "routing"
-label = "power: switching power of a group, routing stage, vectorless activity from the input defaults"
+label = "power: switching power of a group, vectorless activity from the input defaults"
 unit = "nW"
 digits = 0
 better = "lower"
@@ -11516,7 +11518,7 @@ change = { pct = 5 }
 [[metric]]
 key = "power.scenarios.*.groups.*.total_nw"
 stage = "routing"
-label = "power: total power of a group, routing stage, vectorless activity from the input defaults"
+label = "power: total power of a group, vectorless activity from the input defaults"
 unit = "nW"
 digits = 0
 better = "lower"
@@ -11525,7 +11527,7 @@ change = { pct = 5 }
 [[metric]]
 key = "power.scenarios.*.total.leakage_nw"
 stage = "routing"
-label = "power: leakage power of the design, routing stage, vectorless activity from the input defaults"
+label = "power: leakage power of the design, vectorless activity from the input defaults"
 unit = "nW"
 digits = 0
 better = "lower"
@@ -11534,7 +11536,7 @@ change = { pct = 5 }
 [[metric]]
 key = "power.scenarios.*.total.internal_nw"
 stage = "routing"
-label = "power: internal power of the design, routing stage, vectorless activity from the input defaults"
+label = "power: internal power of the design, vectorless activity from the input defaults"
 unit = "nW"
 digits = 0
 better = "lower"
@@ -11543,7 +11545,7 @@ change = { pct = 5 }
 [[metric]]
 key = "power.scenarios.*.total.switching_nw"
 stage = "routing"
-label = "power: switching power of the design, routing stage, vectorless activity from the input defaults"
+label = "power: switching power of the design, vectorless activity from the input defaults"
 unit = "nW"
 digits = 0
 better = "lower"
@@ -11552,7 +11554,7 @@ change = { pct = 5 }
 [[metric]]
 key = "power.scenarios.*.total.total_nw"
 stage = "routing"
-label = "power: total power of the design, routing stage, vectorless activity from the input defaults"
+label = "power: total power of the design, vectorless activity from the input defaults"
 unit = "nW"
 digits = 0
 better = "lower"
@@ -11561,7 +11563,7 @@ change = { pct = 5 }
 [[metric]]
 key = "power.activity_share.*"
 stage = "routing"
-label = "power: share of nets by the source of their activity, routing stage, vectorless activity from the input defaults"
+label = "power: share of nets by the source of their activity, vectorless activity from the input defaults"
 unit = ""
 digits = 3
 better = "none"
