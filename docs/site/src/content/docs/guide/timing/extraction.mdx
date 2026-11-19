@@ -91,18 +91,18 @@ Partitions that extract in parallel and update.
 ## SPEF
 
 <GuideSection id="spef" written>
-SPEF carries the parasitics of nets between tools. `io.read_spef` stores a file as RC networks and `timing.write_spef` writes the parasitics that the timer uses. The format is described on the [SPEF format page](/formats/spef/).
+SPEF carries the parasitics of nets between tools. `io.read_spef` stores a file as RC networks and `io.write_spef` writes the parasitics that the timer uses. The format is described on the [SPEF format page](/formats/spef/).
 </GuideSection>
 
 ### Writing SPEF
 
 <GuideSection id="writing-spef" written>
-`timing.write_spef` writes one file for the design. A net with a stored network is written from it; every other net has its Steiner tree and the unit RC. The output counts the nets of each source, so you see how much of the file comes from extraction:
+`io.write_spef` writes one file for the design. A net with a stored network is written from it; every other net has its Steiner tree and the unit RC. The output counts the nets of each source, so you see how much of the file comes from extraction:
 
 ```toml
 [[step]]
 path = "spef"
-command = "timing.write_spef"
+command = "io.write_spef"
 params = { path = "out/extracted.spef" }
 ```
 

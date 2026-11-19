@@ -950,10 +950,10 @@ fn design(t: &Tools, d: &Pinned) -> Result<Results> {
         }),
     )?)?;
     let unit = [
-        metric(&work, "timing.spef.r_kohm_per_um.horizontal")?,
-        metric(&work, "timing.spef.c_ff_per_um.horizontal")?,
-        metric(&work, "timing.spef.r_kohm_per_um.vertical")?,
-        metric(&work, "timing.spef.c_ff_per_um.vertical")?,
+        metric(&work, "io.spef.r_kohm_per_um.horizontal")?,
+        metric(&work, "io.spef.c_ff_per_um.horizontal")?,
+        metric(&work, "io.spef.r_kohm_per_um.vertical")?,
+        metric(&work, "io.spef.c_ff_per_um.vertical")?,
     ];
     let or_spef = out.join("openroad.spef");
     let lef = lefs(&t.hd, &std::fs::read_to_string(&ours_v)?);

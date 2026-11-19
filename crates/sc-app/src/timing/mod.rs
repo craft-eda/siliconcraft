@@ -1,9 +1,8 @@
 //! The timing commands: `timing.report`, `timing.slack`, `timing.paths`, `timing.clock_latency`,
-//! `timing.clock_skew`, `timing.set_io_latency`, `timing.scenarios`, `timing.drc` and `timing.write_spef`.
+//! `timing.clock_skew`, `timing.set_io_latency`, `timing.scenarios` and `timing.drc`.
 //!
 //! The queries build a timer on the committed design, run one full update and read it.
-//! `timing.write_spef` builds the timer's wire model only and writes it. None changes the
-//! design. A timer that lives across steps comes with the incremental update.
+//! None changes the design. A timer that lives across steps comes with the incremental update.
 
 use std::sync::Arc;
 
@@ -24,7 +23,6 @@ mod scenarios;
 mod summary;
 
 pub(crate) use summary::{SummaryOut, summarise};
-mod write_spef;
 
 /// The knob namespaces every timing command reads. `opt`, `map` and `synth` are the values the
 /// buffered-net model is characterised under, so the step hash covers them.
@@ -38,7 +36,7 @@ const KNOBS: &[&str] = &[
 ];
 
 /// The knob namespaces of a timing command that never builds the buffered-net model.
-const KNOBS_NO_MODEL: &[&str] = &["timing", "wire", "kernel.backend.sta"];
+pub(crate) const KNOBS_NO_MODEL: &[&str] = &["timing", "wire", "kernel.backend.sta"];
 
 /// Adds the timing commands to `reg`.
 pub(crate) fn add_all(reg: &mut Registry) {
@@ -49,7 +47,6 @@ pub(crate) fn add_all(reg: &mut Registry) {
     clocks::add(reg);
     io_latency::add(reg);
     scenarios::add(reg);
-    write_spef::add(reg);
 }
 
 /// A timer for the committed design, updated, with the notes of the build and of the update

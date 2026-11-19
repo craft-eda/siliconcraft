@@ -1,4 +1,4 @@
-//! `route.extract`, `io.read_spef` and `timing.write_spef` with stored networks, on the 20-cell
+//! `route.extract`, `io.read_spef` and `io.write_spef` with stored networks, on the 20-cell
 //! sky130 DEF routed by `route.detailed` (needs `SC_SKY130_HD`).
 
 #![allow(
@@ -93,7 +93,7 @@ fn extract(ctx: &mut Ctx) -> serde_json::Value {
 fn write(ctx: &mut Ctx, file: &Path) -> serde_json::Value {
     let out = run(
         &standard(),
-        "timing.write_spef",
+        "io.write_spef",
         ctx,
         json!({"path": file.display().to_string()}),
     )
@@ -172,7 +172,7 @@ fn route_extract_stores_networks() {
     assert_eq!(e.code().as_str(), "DB0221", "{e:?}");
 }
 
-/// `timing.write_spef` writes the stored network of a net, not the Steiner tree: the file
+/// `io.write_spef` writes the stored network of a net, not the Steiner tree: the file
 /// differs from the one written before the extraction, in exactly the nets that have one, and
 /// the capacitors of a net are the capacitances to ground of its network.
 #[test]
@@ -488,7 +488,7 @@ fn write_spef_writes_the_estimate_for_a_network_the_timer_cannot_use() {
     let file = dir.path().join("broken.spef");
     let out = run(
         &standard(),
-        "timing.write_spef",
+        "io.write_spef",
         &mut ctx,
         json!({"path": file.display().to_string()}),
     )
@@ -772,7 +772,7 @@ fn write_spef_counts_a_port_without_a_node() {
     assert!(!port_named(&dir.path().join("b.spef")));
 }
 
-/// The SPEF file of `timing.write_spef`, with the estimate and the stored networks mixed, and
+/// The SPEF file of `io.write_spef`, with the estimate and the stored networks mixed, and
 /// the networks `io.read_spef` stores are the same at one thread and at four.
 #[test]
 fn the_spef_commands_give_the_same_result_at_one_and_four_threads() {

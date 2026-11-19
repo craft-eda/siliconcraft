@@ -6,7 +6,7 @@
 # - ibex-openroad.spef: `estimate_parasitics -placement` of OpenROAD 6556255 with the sky130hd
 #   `setRC.tcl` of the pinned ORFS, on the placement of `ibex.full` (corpus flow `pnr`, sky130,
 #   main 361458f47 with the repair of #851, sweep 20261107T201336Z).
-# - ibex-ours.spef: `timing.write_spef` of `sc` (main f37817a24, `timing.wire = steiner`, the kit
+# - ibex-ours.spef: `io.write_spef` of `sc` (main f37817a24, `timing.wire = steiner`, the kit
 #   wire RC) on the same placement.
 # - cvfpu-openroad.spef: as the first, on the placement of `cvfpu.full` (sweep 20261107T200152Z).
 # The input slews are those OpenSTA gives the driver input on OpenROAD's wires.

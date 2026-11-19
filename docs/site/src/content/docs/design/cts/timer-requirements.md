@@ -52,7 +52,7 @@ flowchart TD
 2. **Change notification.** The owner of a source pushes the nets whose wire changed, and the timer drops their cached RC trees. The timer's own dirty rule (pins moved) stays.
 3. **Precedence per net.** A net in `ctree` takes the stored topology until a stored global route that includes clock nets covers it; a routing estimate never overrides `ctree`; every other net covered by the active `groute` source takes it; the rest take `steiner`. Counts per source are reported in a note.
 4. **Determinism.** A net's tree depends only on the source's state and the design, never on query order or thread count.
-5. **SPEF.** `timing.write_spef` writes every net, clock nets included, from the active source, so OpenSTA times the same RC as our timer.
+5. **SPEF.** `io.write_spef` writes every net, clock nets included, from the active source, so OpenSTA times the same RC as our timer.
 
 See [serving timing](/design/routing/estimate/#serving-timing-the-groute-wire-source) on the routing estimate page.
 
@@ -192,7 +192,7 @@ None has run. Each records its inputs (design, library, corner, knob values) and
 
 ### Propagated clocks against the reference timer
 
-Inputs: the corpus `ibex.minimal` (sky130 hd, typical corner, 1000 ns clock), placed, with the clock tree of the reference flow (`clock_tree_synthesis` with `clkbuf_4`, `clkbuf_8` and `clkbuf_16`, then legalised; 2,007 register and latch clock pins and one clock gate) and with the tree of `cts.build` (default builder) on the same placement. Our side: `timing.clocks = propagated`, `timing.delay_calc = correlate`, `timing.wire = steiner`, the wire RC of the platform `setRC.tcl` (signal met1, clock met3), `timing.clock_latency`, `timing.clock_skew`, `timing.report` and `timing.write_spef`. Reference: OpenSTA inside OpenROAD (pinned commit) with `set_propagated_clock [all_clocks]`, once on our SPEF and once on its own `estimate_parasitics -placement` with `setRC.tcl` (the clocks set propagated first, since the estimate leaves out ideal clock nets); per sink the arrival properties of `all_registers -clock_pins`, `report_clock_latency`, `report_clock_skew` and the endpoint slacks. Errors are ours minus the reference; rho is Spearman's rank correlation.
+Inputs: the corpus `ibex.minimal` (sky130 hd, typical corner, 1000 ns clock), placed, with the clock tree of the reference flow (`clock_tree_synthesis` with `clkbuf_4`, `clkbuf_8` and `clkbuf_16`, then legalised; 2,007 register and latch clock pins and one clock gate) and with the tree of `cts.build` (default builder) on the same placement. Our side: `timing.clocks = propagated`, `timing.delay_calc = correlate`, `timing.wire = steiner`, the wire RC of the platform `setRC.tcl` (signal met1, clock met3), `timing.clock_latency`, `timing.clock_skew`, `timing.report` and `io.write_spef`. Reference: OpenSTA inside OpenROAD (pinned commit) with `set_propagated_clock [all_clocks]`, once on our SPEF and once on its own `estimate_parasitics -placement` with `setRC.tcl` (the clocks set propagated first, since the estimate leaves out ideal clock nets); per sink the arrival properties of `all_registers -clock_pins`, `report_clock_latency`, `report_clock_skew` and the endpoint slacks. Errors are ours minus the reference; rho is Spearman's rank correlation.
 
 | Tree, parasitics | Latency rise, median / max error | Latency fall, median / max error | Clock slew rise, median / max error | Latency rho | Setup slack rho, median error | Hold slack rho, median error | Hold WNS ours / reference |
 |---|---|---|---|---|---|---|---|

@@ -2,7 +2,7 @@
 // flow of eight steps in a chain; each row holds the contract that the command declares in its
 // `CommandMeta::with_facts` (lib.load in io/lib.rs, io.read_verilog in io/verilog.rs, io.read_sdc
 // in io/sdc.rs, floorplan.init in floorplan.rs, place.global in place/global.rs, place.legalize
-// in place/legalize.rs, timing.write_spef in timing/write_spef.rs, place.detailed in
+// in place/legalize.rs, io.write_spef in io/write_spef.rs, place.detailed in
 // place/detailed.rs). The walk is `check_contracts`: facts start empty at the root, a disabled
 // step passes its facts on and its requires are not checked, an enabled step checks its requires
 // and then adds its provides and removes its invalidates. A failure is APP0702 when a disabled
@@ -47,7 +47,7 @@ const STEPS: Step[] = [
   },
   {
     path: "spef",
-    command: "timing.write_spef",
+    command: "io.write_spef",
     requires: ["library", "netlist", "constraints", "placed"],
     provides: ["parasitics"],
     invalidates: [],

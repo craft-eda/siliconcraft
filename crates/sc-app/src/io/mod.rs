@@ -10,6 +10,7 @@ mod lib;
 mod sdc;
 mod spef;
 mod verilog;
+mod write_spef;
 
 pub(crate) use def::write_def_file;
 pub use gds::write_stream as write_gds_stream;
@@ -24,4 +25,5 @@ pub(crate) fn add_all(reg: &mut Registry, build: &BuildId) {
     sdc::add(reg);
     spef::add(reg);
     verilog::add(reg);
+    write_spef::add(reg);
 }

@@ -153,7 +153,7 @@ impl Command<Ctx> for ExtractCmd {
             &["rules"],
         )
         .with_description(
-            "Extracts an RC network for every routed net from the route segments, the vias and the pins, and stores the networks in the database for an RC corner. The timer reads a stored network before its estimate, whatever `timing.wire` says, and `timing.write_spef` writes it.\n\n\
+            "Extracts an RC network for every routed net from the route segments, the vias and the pins, and stores the networks in the database for an RC corner. The timer reads a stored network before its estimate, whatever `timing.wire` says, and `io.write_spef` writes it.\n\n\
             The resistance of a wire piece comes from the library (`r_kohm_per_um` of the layer, scaled by the default width over the width of the wire) and of a via from its library resistance. The capacitance of a wire piece comes from the pattern tables of the rules file for its metal, width, spacing and the metals around it. Coupling capacitance is added to the capacitance to ground, so a network has no coupling capacitors. The routing layers are numbered from the bottom, and the library must have as many routing layers as the rules have metals (`APP1434`).\n\n\
             Power and ground nets are not extracted (`EXT0112`). A pin that touches no wire of its net (`EXT0109`) or a net whose shapes are in more than one piece (`EXT0110`) is reported. The networks are in net order and the same at any thread count. A later move of a pin of a net, or a change of its wires, drops its network.\n\n\
             The command replaces the network of each net it extracts and leaves the other nets of the RC corner as they are, so a net that is not routed keeps the network of an earlier `route.extract` or `io.read_spef`, and the timer uses it.\n\n\
@@ -189,7 +189,7 @@ params = { rules = "crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules" }
 "#,
             ),
         ]})
-        .with_see_also(&["route.detailed", "io.read_spef", "timing.write_spef"])
+        .with_see_also(&["route.detailed", "io.read_spef", "io.write_spef"])
         .with_diagnostics(&[
             "EXT0001", "EXT0002", "EXT0101", "EXT0102", "EXT0103", "EXT0104", "EXT0105",
             "EXT0106", "EXT0107", "EXT0108", "EXT0109", "EXT0110", "EXT0111", "EXT0112",

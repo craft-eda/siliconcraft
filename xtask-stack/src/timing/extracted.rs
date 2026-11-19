@@ -60,7 +60,7 @@ struct Limits {
     /// The nets timed with the estimate because their stored network is not usable
     /// (`TIM0424`), at most.
     unusable_max: u64,
-    /// The nets of `ours.spef` written from the Steiner estimate (`timing.spef.estimated`), at
+    /// The nets of `ours.spef` written from the Steiner estimate (`io.spef.estimated`), at
     /// most.
     estimated_max: u64,
     /// The partially annotated drivers `OpenSTA` reports with our SPEF, at most.
@@ -371,7 +371,7 @@ pub(super) fn run(t: &Tools, names: &[String]) -> Result<()> {
     }
     let unusable = unusable_nets(&log);
     println!("  nets timed with the estimate for an unusable stored network: {unusable:?}");
-    let estimated = metric(&work, "timing.spef.estimated")?;
+    let estimated = metric(&work, "io.spef.estimated")?;
     println!("  nets of ours.spef written from the estimate: {estimated}");
     let ours_spef = work.join("out/ours.spef");
     let theirs_spef = plain.join("routed-openrcx.spef");

@@ -6,7 +6,7 @@
 #
 # `route.extract` stores the networks of the routed nets. The timer reads only them
 # (`timing.wire = none`), as OpenSTA reads only the SPEF of the reference run, so the nets
-# that the reference has no parasitics for are timed alike on both sides. `timing.write_spef`
+# that the reference has no parasitics for are timed alike on both sides. `io.write_spef`
 # writes the stored networks and `io.write_def` our routed wires, for the per-net comparison; `terms` writes
 # the capacitance of each net by table group, for the per-term comparison.
 
@@ -55,7 +55,7 @@ params = { rules = "in/rcx_patterns.rules", terms = "out/terms.tsv" }
 
 [[step]]
 path = "spef"
-command = "timing.write_spef"
+command = "io.write_spef"
 params = { path = "out/ours.spef" }
 
 [[step]]

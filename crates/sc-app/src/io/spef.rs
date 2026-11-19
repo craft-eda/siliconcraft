@@ -1,5 +1,5 @@
 //! `io.read_spef`: SPEF parasitics stored as RC networks, and the two ways between a SPEF net
-//! and a stored network that `timing.write_spef` shares.
+//! and a stored network that `io.write_spef` shares.
 //!
 //! Names are those of the database: a net is its name and bit, an instance its name and a pin
 //! the name of its master pin; a port is the full name of a port of the top module. A SPEF net
@@ -324,7 +324,7 @@ impl Command<Ctx> for ReadSpefCmd {
             &["file"],
         )
         .with_description(
-            "Reads a SPEF file and stores one RC network for each of its nets, for an RC corner. The timer reads a stored network before its estimate, whatever `timing.wire` says, and `timing.write_spef` writes it.\n\n\
+            "Reads a SPEF file and stores one RC network for each of its nets, for an RC corner. The timer reads a stored network before its estimate, whatever `timing.wire` says, and `io.write_spef` writes it.\n\n\
             Names are the names of the design: a net is its name and bit, an instance its name, a pin the name of its cell pin and a port the name of a port of the top module. The units of the file are converted to fF and kOhm. Pin capacitances are not in the networks (the timer takes them from the library). Coupling capacitors are added to the capacitance to ground of their node on the net that lists them, because the database stores no coupling (`APP1432` says so).\n\n\
             A net of the file that the design does not have by name or by the ports of its `*CONN` (`APP1429`; a net that the design names after its port is found by the port, if all its ports are on one net), a second net of the file that reaches the same net of the design (`APP1438`), a net with a pin or port that is not on that net of the design (`APP1430`), a value the database cannot store (`APP1431`) or a network the database refuses, an empty `*D_NET` or a resistor from a node to itself (`APP1435`), is left out with a warning that names the net and the reason, and the others are stored. A failed read stores nothing.\n\n\
             A read replaces the network of each net it stores and leaves the other nets of the RC corner as they are: the nets the file does not cover keep the network of `route.extract` or of an earlier read, and the timer uses it. The output gives their number as `kept`, and `APP1436` says so when it is not 0. Only the top module is looked up by name.\n\n\
@@ -365,7 +365,7 @@ params = { rules = "crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules" }
 
 [[step]]
 path = "spef"
-command = "timing.write_spef"
+command = "io.write_spef"
 params = { path = "out/help/extracted.spef" }
 
 [[step]]
@@ -375,7 +375,7 @@ params = { file = "out/help/extracted.spef" }
 "#,
             ),
         ]})
-        .with_see_also(&["route.extract", "timing.write_spef"])
+        .with_see_also(&["route.extract", "io.write_spef"])
         .with_diagnostics(&[
             "SPF0101", "SPF0102", "SPF0103", "SPF0104", "SPF0105", "SPF0106", "SPF0107",
             "SPF0108", "SPF0109", "SPF0110", "SPF0111", "SPF0112", "SPF0113", "SPF0114",

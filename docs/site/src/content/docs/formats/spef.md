@@ -5,7 +5,7 @@ description: The SPEF parasitics reader and writer.
 
 ## Read and written
 
-`sc_spef::read` reads SPEF and `sc_spef::write_spef` writes it. The syntax follows the SPEF reader of OpenSTA and the SPEF writers of OpenROAD, because the standard (IEEE Std 1481) is not held; see [SPEF reader and writer](/design/formats-and-io/spef/). The commands are `io.read_spef` and `timing.write_spef`.
+`sc_spef::read` reads SPEF and `sc_spef::write_spef` writes it. The syntax follows the SPEF reader of OpenSTA and the SPEF writers of OpenROAD, because the standard (IEEE Std 1481) is not held; see [SPEF reader and writer](/design/formats-and-io/spef/). The commands are `io.read_spef` and `io.write_spef`.
 
 ## Reader
 

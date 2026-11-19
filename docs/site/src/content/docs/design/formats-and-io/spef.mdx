@@ -39,7 +39,7 @@ import SpefNet from "../../../../components/SpefNet.tsx";
 - Numbers are the shortest decimal text that reads back to the same `f64` (the C writers print six digits), and `-0.0` is written as `0`.
 - Coupling capacitors, `*N` node coordinates, several corners and `*I` lines without a cell are not written. A coupling capacitor in the model is written as a capacitor of its net.
 
-The command `timing.write_spef` feeds the writer from what the timer uses: the stored network of a net when it has one that the timer can use, and the Steiner wire model otherwise.
+The command `io.write_spef` feeds the writer from what the timer uses: the stored network of a net when it has one that the timer can use, and the Steiner wire model otherwise.
 
 ```mermaid
 flowchart TD

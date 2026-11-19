@@ -874,7 +874,7 @@ fn ordinary_timing_exports_and_mutating_hooks_are_whole_commands() {
         [sc_core::id::InstId::new(0)]
     );
     assert_eq!(std::fs::read(out).unwrap(), bytes);
-    let spef = registry.command("timing.write_spef").unwrap().meta();
+    let spef = registry.command("io.write_spef").unwrap().meta();
     assert_eq!(spef.kind, CommandKind::Mutation);
     assert!(!spef.undoable);
     assert!(spef.provides.contains(&Fact::Parasitics));

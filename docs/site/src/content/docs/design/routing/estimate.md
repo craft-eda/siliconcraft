@@ -153,7 +153,7 @@ The timer owns the per-net wire source trait `NetWireSource`; `sc-route` does no
 
 `timing.wire = groute` reads the stored `groute` when the design has `GlobalRouted`. Otherwise the timing command builds a `GlobalRouter`, runs one full estimate on its snapshot and drops it at the end; `route.estimate` stays a query and writes nothing. The run reports which path it took in a note.
 
-`timing.write_spef` writes every net from the timer's active `NetWireSource`, so OpenSTA times the same RC as our timer in the correlation harness.
+`io.write_spef` writes every net from the timer's active `NetWireSource`, so OpenSTA times the same RC as our timer in the correlation harness.
 
 Clock nets with a `ctree` record are still pattern-routed on the `given` topology, so their demand is in the congestion map; their RC comes from `ctree` by the precedence above. Non-default rule width and spacing enter as a per-net demand weight in tracks, which the API carries from the start.
 

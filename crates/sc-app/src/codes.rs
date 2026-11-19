@@ -290,7 +290,7 @@ pub const EXTRACT_LAYER_COUNT: Code = Code::error("APP1434");
 pub const SPEF_NET_REFUSED: Code = Code::warning("APP1435");
 /// Nets of the RC corner keep the network stored before `io.read_spef`.
 pub const SPEF_KEPT: Code = Code::note("APP1436");
-/// `timing.write_spef` writes the estimate for a net whose stored network the timer cannot use.
+/// `io.write_spef` writes the estimate for a net whose stored network the timer cannot use.
 pub const SPEF_WRITE_UNUSABLE: Code = Code::note("APP1437");
 /// A second net of a SPEF file reaches a net of the design that an earlier net of the file has.
 pub const SPEF_NET_TWICE: Code = Code::warning("APP1438");
@@ -1110,7 +1110,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SPEF_WRITE_UNUSABLE,
         summary: "SPEF written from the estimate for an unusable stored network",
-        explanation: "`timing.write_spef` writes what the timer uses. The timer ignores a stored network that it cannot use (`TIM0423`: a loop, a network that does not reach every node, a pin or port without a node) and times the net with the estimate, so the file has the estimate for that net. The message gives the number of such nets. Severity: note.",
+        explanation: "`io.write_spef` writes what the timer uses. The timer ignores a stored network that it cannot use (`TIM0423`: a loop, a network that does not reach every node, a pin or port without a node) and times the net with the estimate, so the file has the estimate for that net. The message gives the number of such nets. Severity: note.",
     },
     CodeInfo {
         code: STEP_ONE_CORNER,

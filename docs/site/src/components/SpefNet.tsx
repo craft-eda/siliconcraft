@@ -1,8 +1,8 @@
-// One net as `timing.write_spef` hands it to `sc_spef::write_spef_string`. The Steiner tree
+// One net as `io.write_spef` hands it to `sc_spef::write_spef_string`. The Steiner tree
 // has the driver and two sinks as pins (tree nodes 0 to 2) and one Steiner point (tree node 3).
 // `RcTree::build` (sc-timing, wire/elmore.rs) numbers the nodes in tree edge order, puts half of
 // each edge capacitance on both of its nodes and gives each edge one resistor; `records`
-// (sc-app, timing/write_spef.rs) writes one capacitor per RC node and one resistor per edge from
+// (sc-app, io/write_spef.rs) writes one capacitor per RC node and one resistor per edge from
 // the parent. The tree is the one the builder gives for these pins: `root`
 // (sc-steiner, lib.rs) visits the children of a node in (x, y) order, so the edges
 // are (0,3), (3,2), (3,1). The text follows `write_spef_string`, `write_net` and `escape` (sc-spef,
@@ -228,7 +228,7 @@ export default function SpefNet() {
         Each edge is one resistor from its parent, and half of the capacitance of an edge sits on each of its
         two nodes. The unit RC is an example (horizontal 0.125 kOhm and 0.125 fF per um, vertical 0.25 and
         0.25); the command takes it from the technology. An edge is split into its horizontal and vertical parts, which use their own unit RC. Pin capacitances, coupling capacitors and the{" "}
-        <code>*PORTS</code> section (this net has no port) are not shown. <code>timing.write_spef</code> never turns the name map on; the checkbox shows the writer option.
+        <code>*PORTS</code> section (this net has no port) are not shown. <code>io.write_spef</code> never turns the name map on; the checkbox shows the writer option.
       </figcaption>
     </figure>
   );

@@ -247,7 +247,7 @@ need = "Parasitics output"
 reference = "rcx write_spef, est"
 status = "done"
 issues = [7, 85]
-note = "`timing.write_spef` writes the stored network of a net when the timer uses it and the Steiner estimate for the other nets; OpenSTA reads the file back (bench spef-roundtrip, bench timing-correlate)"
+note = "`io.write_spef` writes the stored network of a net when the timer uses it and the Steiner estimate for the other nets; OpenSTA reads the file back (bench spef-roundtrip, bench timing-correlate)"
 
 [[capability]]
 guide = "timing/extraction#reading-spef"

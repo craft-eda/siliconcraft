@@ -1,4 +1,4 @@
-//! `timing.write_spef`: the wires of the timer as SPEF.
+//! `io.write_spef`: the wires of the timer as SPEF.
 //!
 //! A net with a stored network (`route.extract`, `io.read_spef`) in the first RC corner of the
 //! design is written from it when the timer uses it: its nodes, resistors and capacitances to
@@ -30,15 +30,15 @@ use sc_timing::{Timer, TimingKnobs, WireKnobs};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::KNOBS_NO_MODEL;
 use crate::codes::SPEF_WRITE_UNUSABLE;
 use crate::registry::Registry;
+use crate::timing::KNOBS_NO_MODEL;
 
 pub(super) fn add(reg: &mut Registry) {
     reg.add(Box::new(WriteSpefCmd));
 }
 
-/// The parameters of `timing.write_spef`.
+/// The parameters of `io.write_spef`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WriteSpefParams {
@@ -55,7 +55,7 @@ pub struct UnitRcOut {
     pub c_ff_per_um: f64,
 }
 
-/// The output of `timing.write_spef`.
+/// The output of `io.write_spef`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SpefWritten {
     /// The file, as given.
@@ -146,10 +146,7 @@ struct Records {
 /// net.
 fn records(t: &Timer, at: &dyn sc_db::PlacementView) -> Result<Records, Diagnostic> {
     let p = t.net_parasitics(at)?.ok_or_else(|| {
-        Diagnostic::new(
-            INVARIANT,
-            "the timer of `timing.write_spef` has no wire model",
-        )
+        Diagnostic::new(INVARIANT, "the timer of `io.write_spef` has no wire model")
     })?;
     let um = |x: i32| f64::from(x) / p.dbu_per_um;
     let made = try_map_costed(
@@ -256,7 +253,7 @@ impl Command<Ctx> for WriteSpefCmd {
 
     fn meta(&self) -> CommandMeta {
         CommandMeta::new(
-            "timing.write_spef",
+            "io.write_spef",
             "Write the wires of the timer as SPEF",
             CommandKind::Mutation,
             Stability::Experimental,
@@ -266,7 +263,7 @@ impl Command<Ctx> for WriteSpefCmd {
         .with_description(
             "Writes the wires of the timer as SPEF to `path`. A net with a stored network (`route.extract`, `io.read_spef`) in the first RC corner of the design is written from it when the timer uses it: its nodes, resistors and capacitances to ground. Every other net that the Steiner wire model times has its Steiner tree and the unit RC, whatever `timing.wire` says (a SPEF file holds wires); that includes a net whose stored network the timer cannot use (`TIM0423`), so the file is what the timer times (`APP1437` gives their number). The output counts the nets of each source (`stored`, `estimated`, `unusable`).\n\n\
             Every pin of a net is a node, every Steiner point an internal node `<net>:<n>`, every tree edge one resistor, and the wire capacitance of an edge is split equally between its two nodes. Pin capacitances are not written: a reader takes them from the library. Nets of the clock network, which the timer keeps ideal, and nets without a driver or without a sink are not written from the estimate; a stored network is written for every net that has one. A port of a stored net that no single node without a pin stands for (the timer reads a port the same way) is in `*CONN` and names no node; `ports_without_node` counts them. Capacitances are in fF, resistances in kOhm, and every number is the exact value the timer uses. A net that is a bus bit is written as its bus name, brackets escaped, followed by the bit.\n\n\
-            The output gives the counts and the unit RC of each direction, and so do the metrics `timing.spef.nets`, `timing.spef.stored`, `timing.spef.estimated`, `timing.spef.resistors`, `timing.spef.capacitors`, `timing.spef.r_kohm_per_um.horizontal|vertical` and `timing.spef.c_ff_per_um.horizontal|vertical`.\n\n\
+            The output gives the counts and the unit RC of each direction, and so do the metrics `io.spef.nets`, `io.spef.stored`, `io.spef.estimated`, `io.spef.resistors`, `io.spef.capacitors`, `io.spef.r_kohm_per_um.horizontal|vertical` and `io.spef.c_ff_per_um.horizontal|vertical`.\n\n\
             The design must have constraints (the clock network, whose nets have no wires, comes from them) and be placed; a pin without a location is `TIM0401`. The command changes nothing in the design and provides the fact `parasitics`; any later move invalidates it.",
         )
         .with_examples(const { &[
@@ -304,7 +301,7 @@ params = { scope = "all" }
 
 [[step]]
 path = "spef"
-command = "timing.write_spef"
+command = "io.write_spef"
 params = { path = "out/help/flat.spef" }
 "#,
             ),
@@ -312,7 +309,7 @@ params = { path = "out/help/flat.spef" }
         .with_see_also(&["timing.report", "place.legalize"])
         .with_diagnostics(&["TIM0401", "TIM0403", "TIM0408", "TIM0805", "SPF0001", "SPF0002", "SPF0003", "SPF0004", "SPF0005", "SPF0006", "APP1437", "IO0002"])
         .with_outputs(&["path"])
-        .with_summary(&["timing.spef.nets", "timing.spef.capacitors"])
+        .with_summary(&["io.spef.nets", "io.spef.capacitors"])
         .with_facts(
             &[
                 Fact::Library,
@@ -442,24 +439,18 @@ params = { path = "out/help/flat.spef" }
         })?;
         #[allow(clippy::cast_precision_loss, reason = "a count for reporting")]
         for (name, v) in [
-            ("timing.spef.nets", out.nets as f64),
-            ("timing.spef.stored", out.stored as f64),
-            ("timing.spef.estimated", out.estimated as f64),
-            ("timing.spef.resistors", out.resistors as f64),
-            ("timing.spef.capacitors", out.capacitors as f64),
+            ("io.spef.nets", out.nets as f64),
+            ("io.spef.stored", out.stored as f64),
+            ("io.spef.estimated", out.estimated as f64),
+            ("io.spef.resistors", out.resistors as f64),
+            ("io.spef.capacitors", out.capacitors as f64),
             (
-                "timing.spef.r_kohm_per_um.horizontal",
+                "io.spef.r_kohm_per_um.horizontal",
                 out.horizontal.r_kohm_per_um,
             ),
-            (
-                "timing.spef.c_ff_per_um.horizontal",
-                out.horizontal.c_ff_per_um,
-            ),
-            (
-                "timing.spef.r_kohm_per_um.vertical",
-                out.vertical.r_kohm_per_um,
-            ),
-            ("timing.spef.c_ff_per_um.vertical", out.vertical.c_ff_per_um),
+            ("io.spef.c_ff_per_um.horizontal", out.horizontal.c_ff_per_um),
+            ("io.spef.r_kohm_per_um.vertical", out.vertical.r_kohm_per_um),
+            ("io.spef.c_ff_per_um.vertical", out.vertical.c_ff_per_um),
         ] {
             ctx.env.events.metric(None, name, v);
         }

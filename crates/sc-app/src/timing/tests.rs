@@ -807,7 +807,7 @@ fn write_spef_matches_timer_trees() {
     let path = dir.path().join("top.spef");
     let out = run(
         &reg,
-        "timing.write_spef",
+        "io.write_spef",
         &mut ctx,
         json!({"path": path.display().to_string()}),
     )
@@ -871,15 +871,15 @@ fn write_spef_matches_timer_trees() {
     let (_, m) = events(&mut ctx);
     #[allow(clippy::cast_precision_loss, reason = "small counts")]
     for (name, want) in [
-        ("timing.spef.nets", 7.0),
-        ("timing.spef.stored", 0.0),
-        ("timing.spef.estimated", 7.0),
-        ("timing.spef.resistors", res as f64),
-        ("timing.spef.capacitors", caps as f64),
-        ("timing.spef.r_kohm_per_um.horizontal", p.unit.h.0),
-        ("timing.spef.c_ff_per_um.horizontal", p.unit.h.1),
-        ("timing.spef.r_kohm_per_um.vertical", p.unit.v.0),
-        ("timing.spef.c_ff_per_um.vertical", p.unit.v.1),
+        ("io.spef.nets", 7.0),
+        ("io.spef.stored", 0.0),
+        ("io.spef.estimated", 7.0),
+        ("io.spef.resistors", res as f64),
+        ("io.spef.capacitors", caps as f64),
+        ("io.spef.r_kohm_per_um.horizontal", p.unit.h.0),
+        ("io.spef.c_ff_per_um.horizontal", p.unit.h.1),
+        ("io.spef.r_kohm_per_um.vertical", p.unit.v.0),
+        ("io.spef.c_ff_per_um.vertical", p.unit.v.1),
     ] {
         assert_eq!(metric(&m, name).to_bits(), want.to_bits(), "{name}");
     }
@@ -923,7 +923,7 @@ fn write_spef_matches_timer_trees() {
     let again = dir.path().join("again.spef");
     run(
         &reg,
-        "timing.write_spef",
+        "io.write_spef",
         &mut ctx,
         json!({"path": again.display().to_string()}),
     )
@@ -940,7 +940,7 @@ fn write_spef_matches_timer_trees() {
 #[test]
 fn write_spef_without_placed_fails_contract() {
     let reg = standard();
-    let m = reg.command("timing.write_spef").unwrap().meta();
+    let m = reg.command("io.write_spef").unwrap().meta();
     assert_eq!(m.kind, CommandKind::Mutation);
     assert_eq!(
         m.requires,
@@ -965,7 +965,7 @@ fn write_spef_without_placed_fails_contract() {
                  io_layers_horizontal = [\"met3\"], io_layers_vertical = [\"met2\"] }\n\n\
                  [[step]]\npath = \"gp\"\ncommand = \"place.global\"\n\
                  params = { init = \"center\" }\n\n";
-    let spef = "[[step]]\npath = \"spef\"\ncommand = \"timing.write_spef\"\n\
+    let spef = "[[step]]\npath = \"spef\"\ncommand = \"io.write_spef\"\n\
                 params = { path = \"a.spef\" }\n";
     for (text, step, fact) in [
         (format!("{load}{sdc}{spef}"), 3, "placed"),
@@ -976,7 +976,7 @@ fn write_spef_without_placed_fails_contract() {
         assert_eq!(e.code().as_str(), "APP0701");
         assert!(
             e.message.starts_with(&format!(
-                "step `spef` runs `timing.write_spef`, which requires fact `{fact}`, but it \
+                "step `spef` runs `io.write_spef`, which requires fact `{fact}`, but it \
                  does not hold"
             )),
             "{}",
@@ -993,7 +993,7 @@ fn write_spef_without_placed_fails_contract() {
     let path = dir.path().join("top.spef");
     let e = run(
         &reg,
-        "timing.write_spef",
+        "io.write_spef",
         &mut ctx,
         json!({"path": path.display().to_string()}),
     )
@@ -1002,7 +1002,7 @@ fn write_spef_without_placed_fails_contract() {
     assert!(!path.exists());
 }
 
-/// Every command that moves cells invalidates `parasitics`: after `timing.write_spef` the fact
+/// Every command that moves cells invalidates `parasitics`: after `io.write_spef` the fact
 /// holds, and after any of them it does not.
 #[test]
 fn move_invalidates_parasitics() {
@@ -1020,7 +1020,7 @@ fn move_invalidates_parasitics() {
                 params = { init = \"center\" }\n\n\
                 [[step]]\npath = \"lg\"\ncommand = \"place.legalize\"\n\
                 params = { scope = \"all\" }\n\n\
-                [[step]]\npath = \"spef\"\ncommand = \"timing.write_spef\"\n\
+                [[step]]\npath = \"spef\"\ncommand = \"io.write_spef\"\n\
                 params = { path = \"a.spef\" }\n\n";
     for (cmd, params) in [
         ("place.global", "{ init = \"current\" }"),
