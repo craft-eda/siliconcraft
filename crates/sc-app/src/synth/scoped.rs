@@ -736,7 +736,7 @@ pub(crate) fn rewrite_round(
             let import_phase = env.live.phase("import");
             let region = match import_region(design, &st.view, *m, g) {
                 Ok(r) => r,
-                // A region whose nets cannot be told apart is left as it is, and says so.
+                // A region with a gate of constant function is left as it is, and says so.
                 Err(d) if d.code().as_str() == sc_synth::codes::SYN0430.as_str() => {
                     report.notes.push(d);
                     continue;

@@ -1275,3 +1275,59 @@ fn two_nets_with_one_function_are_read_apart_and_both_stay_driven() {
         );
     }
 }
+
+/// `one_and` with two inverters in series on the leaf `a` (`p = !a`, `q = !p`: `q` carries the
+/// literal of the leaf), `q` read by a cell that the RTL instantiates, outside the region.
+/// Returns the region gates and the net `q`.
+fn series() -> (Db, Vec<InstId>, NetId) {
+    let mut db = one_and();
+    let snap = db.snapshot();
+    let m = top(&snap.design);
+    let a = net_by_name(&snap.design, "a");
+    let mut t = db.begin();
+    let (p, q, w) = (
+        t.add_net("p", m).unwrap(),
+        t.add_net("q", m).unwrap(),
+        t.add_net("w", m).unwrap(),
+    );
+    let mut region = Vec::new();
+    for (k, (i, o)) in [(a, p), (p, q)].into_iter().enumerate() {
+        let g = t
+            .add_inst(
+                &format!("g{}", 700 + k),
+                m,
+                MasterRef::LibCell(cell("inv_1")),
+            )
+            .unwrap();
+        for (pin, n) in [("A", i), ("Y", o)] {
+            let pin = t.add_pin(g, pin).unwrap();
+            t.connect(pin, Some(n)).unwrap();
+        }
+        region.push(g);
+    }
+    let keep = t
+        .add_inst("u_keep", m, MasterRef::LibCell(cell("and2_1")))
+        .unwrap();
+    for (pin, n) in [("A", q), ("B", q), ("X", w)] {
+        let pin = t.add_pin(keep, pin).unwrap();
+        t.connect(pin, Some(n)).unwrap();
+    }
+    let _ = t.commit("series");
+    (db, region, q)
+}
+
+#[test]
+fn a_root_net_with_the_literal_of_a_leaf_is_read_apart_and_fed_from_the_leaf() {
+    let (mut db, gates, q) = series();
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let a = net_by_name(d, "a");
+    let r = import_region(d, &NetView::new(d), top(d), &gates)
+        .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message));
+    assert_eq!(r.output_nets, vec![q]);
+    let (created, after) = remap(&mut db, &r, true);
+    check_region(&r, &after.unwrap(), &opts()).unwrap_or_else(|e| panic!("{e:#?}"));
+    let snap = db.snapshot();
+    assert!(snap.design.nets.is_alive(q));
+    assert_fed(&snap.design, &created, q, a, false);
+}
