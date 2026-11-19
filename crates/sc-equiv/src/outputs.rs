@@ -5,6 +5,7 @@
 //! equiv/verdict.json            the verdict (no times, no memory)
 //! equiv/stats.json              counts, peak memory, SAT calls, load average
 //! equiv/rounds.jsonl            one JSON line per round and phase of the induction loops, appended as they end
+//! equiv/register-unmatched.txt the names of the registers the pairing by name left unmatched, netlist runs
 //! equiv/report.txt              the diagnostics and the counts, for a reader
 //! equiv/cert/model.aig          the miter, every bad
 //! equiv/cert/witness.aig        the witness of the lemmas
@@ -74,6 +75,13 @@ impl Layout {
     #[must_use]
     pub fn report(&self) -> PathBuf {
         self.root.join("report.txt")
+    }
+
+    /// `equiv/register-unmatched.txt`: the unmatched register bits of both sides by stem, with
+    /// the nearby gold stems of each flop stem (netlist runs; bounded, see `sc_equiv_search::regreport`).
+    #[must_use]
+    pub fn register_unmatched(&self) -> PathBuf {
+        self.root.join("register-unmatched.txt")
     }
 
     /// `equiv/facts.tsv`: the facts of the RTL mapping and the candidates they gave.

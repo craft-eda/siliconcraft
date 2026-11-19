@@ -648,6 +648,8 @@ struct State {
     model_hashes: Vec<(String, String)>,
     tools: Vec<ToolIdentity>,
     counts: Vec<(String, u64)>,
+    /// The text of `register-unmatched.txt`, set when the candidates of a netlist run are made.
+    register_unmatched: Option<String>,
     sat_calls: u64,
     /// The gold start checks of the claims (`claim_refuted`): how many ran, the work units
     /// they used, how many stopped on their work budget or on the hang guard, and their wall
@@ -1878,6 +1880,9 @@ fn lemma_candidates(
                 st.counts.push((name.to_owned(), n as u64));
             }
         }
+        if let Some(st) = st {
+            st.register_unmatched = Some(s.unmatched.render());
+        }
         return (s.candidates, s.paired, s.simulated);
     }
     let mut c = name_pairs(&r.aig, &r.names);
@@ -1925,6 +1930,11 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
     let (mut paired, n_paired, mut simulated) =
         lemma_candidates(cx.p, Some(st), &red, &rtl.candidates);
     paired.truncate(n_paired);
+    if let Some(text) = st.register_unmatched.take()
+        && let Err(d) = write_file(&cx.layout.register_unmatched(), text.as_bytes())
+    {
+        st.diags.push(d);
+    }
     if paired_only {
         simulated.clear();
     }

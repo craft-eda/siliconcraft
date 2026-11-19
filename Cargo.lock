@@ -5141,6 +5141,7 @@ name = "sc-equiv-search"
 version = "0.0.0"
 dependencies = [
  "sc-check",
+ "sc-core",
  "sc-equiv-aig",
  "sc-kernel",
  "sc-sat",

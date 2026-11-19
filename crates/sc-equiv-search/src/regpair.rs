@@ -23,10 +23,12 @@
 //! `O(bits)` expected, no pass over pairs of names.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 
 use sc_equiv_aig::aig::Node;
 use sc_equiv_aig::{Aig, LatchId, Lit, NameTable, RailMap, Side};
 
+use crate::regreport::Unmatched;
 use crate::sim::{Candidate, SimScope, candidates_in};
 
 /// How many names each rule used or refused.
@@ -61,6 +63,8 @@ pub struct RegPairs {
     pub candidates: Vec<Candidate>,
     /// The counts.
     pub stats: RegPairStats,
+    /// The names of the unmatched bits, by stem.
+    pub unmatched: Unmatched,
 }
 
 /// A bit name split into the dotted path with the register stem, and the bit indices.
@@ -99,6 +103,15 @@ fn split(name: &str) -> Option<Key> {
         return None;
     }
     Some((rest, idx))
+}
+
+/// The text of a key: the stem and its indices.
+fn key_name((stem, idx): &Key) -> String {
+    let mut s = stem.clone();
+    for i in idx {
+        let _ = write!(s, "[{i}]");
+    }
+    s
 }
 
 /// The keys a flop name may stand for, in the order they are tried: the name itself, without
@@ -143,6 +156,7 @@ pub fn register_pairs(
     inverted: &dyn Fn(LatchId) -> Option<bool>,
 ) -> RegPairs {
     let mut stats = RegPairStats::default();
+    let mut unmatched = Unmatched::default();
     // key -> (count, first gold latch)
     let mut gold: HashMap<Key, (u32, LatchId)> = HashMap::new();
     for (id, side, name) in names.iter() {
@@ -185,6 +199,7 @@ pub fn register_pairs(
             });
         let Some(key) = found else {
             stats.unmatched_impl += 1;
+            unmatched.add_impl(&split_name.0, key_name(&split_name));
             continue;
         };
         flops.entry(key).or_insert((0, id)).0 += 1;
@@ -202,6 +217,7 @@ pub fn register_pairs(
         let Some((key, &(inn, impl_id))) = keys.iter().find_map(|k| flops.get(k).map(|f| (k, f)))
         else {
             stats.unmatched_gold += 1;
+            unmatched.add_gold(&keys[0].0, unescape(name));
             continue;
         };
         let (gn, first) = gold[key];
@@ -229,6 +245,7 @@ pub fn register_pairs(
     RegPairs {
         candidates: out,
         stats,
+        unmatched,
     }
 }
 
@@ -262,6 +279,8 @@ pub struct Seeds {
     pub holds: usize,
     /// The counts of the register pairing.
     pub reg_stats: RegPairStats,
+    /// The names of the registers it left unmatched.
+    pub unmatched: Unmatched,
     /// How many of `candidates` come first: the name and register pairs, the x latches of the
     /// paired gold bits at 0, the simulation classes of two register bits, the excused
     /// equalities, the x guards, the holds and the candidates from the RTL. The other simulation
@@ -467,6 +486,7 @@ pub fn seeds_with(
         rtl: n_rtl,
         holds: n_holds,
         reg_stats: regs.stats,
+        unmatched: regs.unmatched,
         paired,
         simulated,
     }
@@ -676,6 +696,31 @@ mod tests {
         assert_eq!(r.candidates, vec![eq(&d, 0, 1), eq(&d, 2, 4)]);
         assert_eq!(r.stats.paired, 2);
         assert_eq!(r.stats.unmatched_impl, 1);
+    }
+
+    #[test]
+    fn unmatched_names_are_listed_with_the_gold_stems_of_their_instance() {
+        let d = design(&[false; 4]);
+        let t = table(
+            &d,
+            &[
+                (0, G, "u0.q[3]"),
+                (1, I, "u0.q_reg[3]"),
+                (2, G, "u0.acc[1][7]"),
+                (3, I, "u0.acc_reg[15]"),
+            ],
+        );
+        let r = register_pairs(&d.aig, &t, &plain);
+        assert_eq!(
+            r.unmatched.render(),
+            "register-unmatched 1\n\
+             limits\tstems=200\texamples=4\tnear=8\n\
+             impl-total\t1\t1\n\
+             impl\tu0.acc_reg\t1\tu0.acc_reg[15]\n\
+             near\tu0.acc_reg\tu0.acc\t1\n\
+             gold-total\t1\t1\n\
+             gold\tu0.acc\t1\tu0.acc[1][7]\n"
+        );
     }
 
     #[test]

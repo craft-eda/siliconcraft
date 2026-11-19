@@ -807,6 +807,34 @@ fn struct_register_pairs_by_vector_bit_and_proves() {
     assert_eq!(count("register-unmatched-gold"), Some(0));
 }
 
+/// The run writes the names of the unmatched registers next to `stats.json`: none when every
+/// register pairs, and the stems of both sides when the flops are named after another register.
+#[test]
+fn unmatched_registers_are_written_by_name() {
+    let d = tempfile::tempdir().unwrap();
+    let _ = run_netlist(
+        &clocked(d.path(), "net_struct", STRUCT),
+        &runner(d.path(), "accept"),
+        &meter(),
+    );
+    let t = std::fs::read_to_string(d.path().join("equiv/register-unmatched.txt")).unwrap();
+    assert!(t.contains("impl-total\t0\t0\n"), "{t}");
+    assert!(t.contains("gold-total\t0\t0\n"), "{t}");
+    let d = tempfile::tempdir().unwrap();
+    let renamed = STRUCT.replace("s_q_reg", "zz_reg");
+    let _ = run_netlist(
+        &clocked(d.path(), "net_struct", &renamed),
+        &runner(d.path(), "accept"),
+        &meter(),
+    );
+    let t = std::fs::read_to_string(d.path().join("equiv/register-unmatched.txt")).unwrap();
+    assert!(
+        t.contains("impl-total\t3\t1\nimpl\tzz_reg\t3\tzz_reg[0]\tzz_reg[1]\tzz_reg[2]\n"),
+        "{t}"
+    );
+    assert!(t.contains("gold-total\t3\t"), "{t}");
+}
+
 /// A library of one cell without a function: a black box whose output both sides share.
 const BBOX_LIB: &str = "library (bbox) {
   cell (BBOX) {
