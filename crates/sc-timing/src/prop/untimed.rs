@@ -25,18 +25,25 @@
 //! cut arc input changed, or after the number of cut arcs plus two sweeps; the pins then still
 //! to recompute are counted ([`Untimed::unsettled`]).
 //!
-//! Memory: the check slews (16 bytes per vertex), the work list of a sweep and the extras (wire
-//! fallbacks, clamped queries) of the pins that have some; the timer's slews are read in place.
+//! Memory: the check slews (16 bytes per vertex), an index of the extras (wire fallbacks, clamped
+//! queries) of each vertex (4 bytes per vertex, the extras themselves only for the pins that have
+//! some), the work list of a sweep (4 bytes per pin on it, with repeats) and the
+//! timer's slews, read in place.
 //! The pins of one level of a work list run in parallel (`for_chunks_mut`, each reading lower
 //! levels and the cut arc inputs as they were before the level), so the result does not depend on
-//! the thread count. The serial parts are the scan for the start pins, the copy of the timer's
-//! slews being parallel, and the placement of each level's results, in proportion to the vertices
-//! and to the work.
+//! the thread count or on the order of the pins within a level. The start pins are those with a
+//! source or an enabled fan-in arc (the pg pins of a cell have neither and never change). The
+//! scan for them, the copy of the timer's slews, the sort of each level's pins, the check of each
+//! result (one that leaves a pin as it is, without extras, is dropped) and the search for the pins
+//! a changed result leads to are parallel. The serial parts are the flags of the input ports (in
+//! proportion to the ports), the placement of the start pins by level, and per level the stores
+//! of the changed slews and extras and the append of the leads to the work lists (a sequential
+//! write per pin), in proportion to the pins the sweeps change; they hold no search of the graph.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use sc_db::library::ArcKind as LibArcKind;
-use sc_kernel::for_chunks_mut;
+use sc_kernel::{compact, for_chunks_mut, map_range, sort_by_key};
 
 use super::fwd::{eval_cell, ideal_arc, net_eval, port_start};
 use super::{Env, VOut, merge_into, out_edges};
@@ -219,6 +226,18 @@ impl Sweep<'_> {
     }
 }
 
+/// Whether vertex `v` has a source (a driving cell or an input transition of an input port) or an
+/// enabled fan-in arc: a pin with neither keeps its check slew in every sweep.
+fn fed(env: &Env<'_>, sourced: &[bool], v: usize) -> bool {
+    sourced[v]
+        || env
+            .graph
+            .fanin
+            .row(v)
+            .iter()
+            .any(|a| !env.graph.arcs.disabled[a.0 as usize])
+}
+
 /// The slews of the design-rule check for the values `vals` of a timer whose forward pass is
 /// up to date. See the module documentation.
 #[must_use]
@@ -238,93 +257,173 @@ pub(crate) fn untimed_slews_within(
 ) -> Untimed {
     let g = env.graph;
     let nv = g.vertices();
-    let mut check = vec![[f64::NAN; 2]; nv];
-    let mut start = vec![false; nv];
-    for_chunks_mut(&mut check, grain, |at, chunk| {
-        for (k, t) in chunk.iter_mut().enumerate() {
-            *t = timed(vals, at + k);
+    let mut check: Vec<[f64; 2]> = map_range(nv, |v| timed(vals, v));
+    // The input ports with a driving cell or an input transition: a serial pass over those
+    // (edit-sized), into a flag per vertex.
+    let mut sourced = vec![false; nv];
+    for p in env
+        .res
+        .port_drive
+        .iter()
+        .map(|p| p.port)
+        .chain(env.res.port_slew.iter().map(|p| p.port))
+    {
+        if let Some(f) = sourced.get_mut(p.0 as usize) {
+            *f = true;
         }
+    }
+    // The pins with no late slew in the timer on an edge, in vertex order, that a source or an
+    // enabled fan-in arc can give one (the pg pins of a cell, with neither, never change).
+    let mut seeds: Vec<u32> = compact(nv, |v| {
+        timed(vals, v).iter().any(|x| x.is_nan())
+            && g.is_live(u32::try_from(v).unwrap_or(NONE))
+            && fed(env, &sourced, v)
     });
-    for_chunks_mut(&mut start, grain, |at, chunk| {
-        for (k, s) in chunk.iter_mut().enumerate() {
-            let v = at + k;
-            *s = g.is_live(u32::try_from(v).unwrap_or(NONE))
-                && timed(vals, v).iter().any(|x| x.is_nan());
-        }
-    });
-    let mut seeds: BTreeSet<u32> = (0..nv)
-        .filter(|&v| start[v])
-        .filter_map(|v| u32::try_from(v).ok())
-        .collect();
-    drop(start);
     // The extras of each pin computed: its wire fallbacks and clamped queries, the last
-    // computation's.
-    let mut extras: BTreeMap<u32, (Fallbacks, u32)> = BTreeMap::new();
+    // computation's, by vertex, and the vertices that had some, in the order they got them.
+    let mut slot: Vec<u32> = map_range(nv, |_| NONE);
+    let mut store: Vec<(u32, Fallbacks, u32)> = Vec::new();
+    // The work list: the pins to recompute by level, with repeats until the level is taken, and
+    // the levels that have some. An arc that is not cut goes to a higher level, so a level is
+    // done when it is taken.
+    let mut work: Vec<Vec<u32>> = vec![Vec::new(); g.levels()];
+    let mut active: BTreeSet<u32> = BTreeSet::new();
     let mut sweeps = 0_usize;
     while !seeds.is_empty() {
         if sweeps == most {
             break;
         }
         sweeps += 1;
-        let mut work: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+        // The start pins of the sweep, by level: a serial pass over them (in proportion to
+        // the pins of the sweep, which a level of the sweep costs more than).
+        seeds.sort_unstable();
+        seeds.dedup();
         for v in std::mem::take(&mut seeds) {
-            work.entry(g.vlevel[v as usize]).or_default().insert(v);
+            enqueue(g, &mut work, &mut active, v);
         }
-        while let Some((_, set)) = work.pop_first() {
-            let verts: Vec<u32> = set.into_iter().collect();
-            let mut res: Vec<Option<VRes>> = vec![None; verts.len()];
-            {
+        while let Some(level) = active.pop_first() {
+            let mut verts = std::mem::take(&mut work[level as usize]);
+            sort_by_key(&mut verts, |&v| v);
+            verts.dedup();
+            let res: Vec<Option<VRes>> = {
                 let sw = Sweep {
                     env,
                     vals,
                     check: &check,
                 };
-                for_chunks_mut(&mut res, grain, |at, chunk| {
-                    for (k, r) in chunk.iter_mut().enumerate() {
-                        *r = sw.vertex(verts[at + k] as usize);
-                    }
-                });
-            }
+                let slot = &slot;
+                map_range(verts.len(), |k| {
+                    let v = verts[k];
+                    // A pin that stays as it is and has no extras, before or after, is dropped
+                    // here, so the serial placement below touches the changed pins only.
+                    sw.vertex(v as usize).filter(|r| {
+                        r.clamped != 0
+                            || !r.fallbacks.is_empty()
+                            || r.slew.map(f64::to_bits) != sw.check[v as usize].map(f64::to_bits)
+                            || slot[v as usize] != NONE
+                    })
+                })
+            };
+            let leads = leads_of(g, &verts, &res, &check, grain);
             for (k, r) in res.into_iter().enumerate() {
-                let Some(r) = r else { continue };
                 let v = verts[k];
-                if r.fallbacks.is_empty() && r.clamped == 0 {
-                    extras.remove(&v);
-                } else {
-                    extras.insert(v, (r.fallbacks, r.clamped));
-                }
+                let Some(r) = r else { continue };
                 let vi = v as usize;
+                let had = slot[vi];
+                if r.fallbacks.is_empty() && r.clamped == 0 {
+                    if had != NONE {
+                        store[had as usize] = (v, Vec::new(), 0);
+                        slot[vi] = NONE;
+                    }
+                } else if had != NONE {
+                    store[had as usize] = (v, r.fallbacks, r.clamped);
+                } else {
+                    slot[vi] = u32::try_from(store.len()).unwrap_or(NONE);
+                    store.push((v, r.fallbacks, r.clamped));
+                }
                 if r.slew.map(f64::to_bits) == check[vi].map(f64::to_bits) {
                     continue;
                 }
                 check[vi] = r.slew;
-                for &a in g.fanout.row(vi) {
-                    let ai = a.0 as usize;
-                    if g.arcs.disabled[ai] {
-                        continue;
-                    }
-                    let to = g.arcs.to[ai];
-                    match g.arcs.kind[ai] {
-                        ArcKind::Cell(_) if g.arcs.cut[ai] => {
-                            seeds.insert(to);
-                        }
-                        ArcKind::Net(_) | ArcKind::Cell(_) => {
-                            work.entry(g.vlevel[to as usize]).or_default().insert(to);
-                        }
-                        ArcKind::Check(_) => {}
-                    }
+            }
+            for (next, cut) in leads {
+                for (level, to) in next {
+                    push(&mut work, &mut active, level, to);
                 }
+                seeds.extend(cut);
             }
         }
     }
+    seeds.sort_unstable();
+    seeds.dedup();
     let mut out = Untimed {
         slew: check,
         unsettled: seeds.len() as u64,
         ..Untimed::default()
     };
-    for (_, (fbs, c)) in extras {
+    // The extras in vertex order (an entry left empty by a later computation adds nothing).
+    sort_by_key(&mut store, |e| e.0);
+    for (_, fbs, c) in store {
         out.fallbacks.extend(fbs);
         out.clamped += u64::from(c);
     }
     out
+}
+
+/// The pins the changes lead to: the pairs of level and pin of the next levels, and the pins of
+/// the next sweep (the outputs of cut arcs).
+type Lead = (Vec<(u32, u32)>, Vec<u32>);
+
+/// The pins the changed results `res` (of `verts`, against the check slews `check`) lead to, in
+/// parallel by chunk of results, one [`Lead`] per chunk, in chunk order.
+fn leads_of(
+    g: &crate::graph::Graph,
+    verts: &[u32],
+    res: &[Option<VRes>],
+    check: &[[f64; 2]],
+    grain: usize,
+) -> Vec<Lead> {
+    let step = grain.max(1);
+    let mut leads: Vec<Lead> = vec![(Vec::new(), Vec::new()); res.len().div_ceil(step)];
+    for_chunks_mut(&mut leads, 1, |at, chunk| {
+        let (next, cut) = &mut chunk[0];
+        for k in at * step..((at + 1) * step).min(res.len()) {
+            let Some(r) = &res[k] else { continue };
+            let vi = verts[k] as usize;
+            if r.slew.map(f64::to_bits) == check[vi].map(f64::to_bits) {
+                continue;
+            }
+            for &a in g.fanout.row(vi) {
+                let ai = a.0 as usize;
+                if g.arcs.disabled[ai] {
+                    continue;
+                }
+                let to = g.arcs.to[ai];
+                match g.arcs.kind[ai] {
+                    ArcKind::Cell(_) if g.arcs.cut[ai] => cut.push(to),
+                    ArcKind::Net(_) | ArcKind::Cell(_) => {
+                        next.push((g.vlevel[to as usize], to));
+                    }
+                    ArcKind::Check(_) => {}
+                }
+            }
+        }
+    });
+    leads
+}
+
+/// Puts vertex `v` on the work list of its level.
+fn enqueue(g: &crate::graph::Graph, work: &mut Vec<Vec<u32>>, active: &mut BTreeSet<u32>, v: u32) {
+    push(work, active, g.vlevel[v as usize], v);
+}
+
+fn push(work: &mut Vec<Vec<u32>>, active: &mut BTreeSet<u32>, level: u32, v: u32) {
+    let l = level as usize;
+    if l >= work.len() {
+        work.resize(l + 1, Vec::new());
+    }
+    if work[l].is_empty() {
+        active.insert(level);
+    }
+    work[l].push(v);
 }
