@@ -400,6 +400,9 @@ pub(super) struct Extra {
     pub via: Vec<u32>,
     /// Per layer the price of each wrong-way site; empty without.
     pub across: Vec<Vec<u32>>,
+    /// The counts above zero, as (array, index): 0 `wire`, 1 `via`, `2 + l` layer `l` of
+    /// `across`. Each count is listed once while it is above zero, so a decay touches only these.
+    pub on: Vec<(u32, u32)>,
 }
 
 impl Extra {

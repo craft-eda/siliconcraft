@@ -1434,7 +1434,17 @@ impl MarkerIndex {
 const MARKER_STEP: u32 = 10;
 const MARKER_MAX: u32 = 255;
 
-fn bump(v: &mut u32) {
+/// Raises count `i` of array `kind` of `e` (see [`Extra::on`]) by a marker, listing it when it was
+/// zero.
+fn bump(e: &mut Extra, kind: u32, i: usize) {
+    let v = match kind {
+        0 => &mut e.wire[i],
+        1 => &mut e.via[i],
+        k => &mut e.across[k as usize - 2][i],
+    };
+    if *v == 0 {
+        e.on.push((kind, i as u32));
+    }
     *v = (*v + MARKER_STEP).min(MARKER_MAX);
 }
 
@@ -1446,6 +1456,7 @@ fn zero_extra(g: &WindowGraph) -> Extra {
         // The via sites of the grid, then the access vias of the pin nodes.
         via: vec![0; g.total_nodes()],
         across: g.marks.ww.iter().map(|m| vec![0; m.short.len()]).collect(),
+        on: Vec::new(),
     }
 }
 
@@ -1536,10 +1547,8 @@ fn mark_objects(
                             continue;
                         }
                         let site = i * nww + k as usize;
-                        if grid.ww_has(site)
-                            && let Some(v) = e.across.get_mut(l).and_then(|a| a.get_mut(site))
-                        {
-                            bump(v);
+                        if grid.ww_has(site) && e.across.get(l).is_some_and(|a| site < a.len()) {
+                            bump(e, 2 + l as u32, site);
                         }
                     }
                     continue;
@@ -1575,7 +1584,7 @@ fn mark_objects(
                 let (c0, c1) = range(bloat);
                 for c in c0..c1 {
                     let n = grid.node(i as u32, c as u32) as usize;
-                    bump(&mut e.wire[n]);
+                    bump(e, 0, n);
                 }
             }
             for v in vias {
@@ -1594,7 +1603,7 @@ fn mark_objects(
                     if let Some(p) = g.pins.find(ids[m], v.at, v.via) {
                         let n = g.n_nodes as usize + p as usize;
                         if e.via[n] == 0 {
-                            bump(&mut e.via[n]);
+                            bump(e, 1, n);
                             by_net.push(m);
                         }
                     }
@@ -1615,7 +1624,7 @@ fn mark_objects(
                 };
                 let n = grid.node(i as u32, c as u32) as usize;
                 if e.via[n] == 0 {
-                    bump(&mut e.via[n]);
+                    bump(e, 1, n);
                     by_net.push(m);
                 }
             }
@@ -1632,7 +1641,7 @@ fn mark_objects(
                 .flatten()
                 .any(|x| x.lib == lib && touches(x.rect, r));
             if meets && !by_net.contains(&m) && e.via[n] == 0 {
-                bump(&mut e.via[n]);
+                bump(e, 1, n);
                 by_net.push(m);
             }
         }
@@ -2416,11 +2425,19 @@ pub(super) struct Member<'a> {
 /// Multiplies the marker counts of `e` by `f` and drops the fraction (`decayMarkerCost` of the
 /// reference: an integer count times a float, so a count of 10 at 0.95 is 9, then 8, and ends at
 /// zero after ten reroutes).
+/// Only the counts above zero are visited (`Extra::on`); a zero stays zero, and a count that falls
+/// to zero leaves the list.
 fn decay(e: &mut Extra, f: f32) {
-    let scale = |v: &mut u32| *v = (*v as f32 * f) as u32;
-    e.wire.iter_mut().for_each(scale);
-    e.via.iter_mut().for_each(scale);
-    e.across.iter_mut().flatten().for_each(scale);
+    let (wire, via, across) = (&mut e.wire, &mut e.via, &mut e.across);
+    e.on.retain(|&(kind, i)| {
+        let v = match kind {
+            0 => &mut wire[i as usize],
+            1 => &mut via[i as usize],
+            k => &mut across[k as usize - 2][i as usize],
+        };
+        *v = (*v as f32 * f) as u32;
+        *v > 0
+    });
 }
 
 /// Marks the metal of the members other than `i` inside `near`, member by member in index
@@ -8069,5 +8086,59 @@ mod queue_tests {
         };
         let c = clip_in(&[a], &[z], &phase, win, win, &[], (1024, 1));
         assert_eq!(c.out.1, 0, "a clip with no violation of its own searched");
+    }
+}
+
+#[cfg(test)]
+mod decay_tests {
+    use super::{Extra, bump, decay};
+
+    /// The decay of the listed counts equals a decay of every count, after any mix of markers and
+    /// decays (fixed seed).
+    #[test]
+    fn the_decay_of_the_counts_above_zero_equals_the_decay_of_every_count() {
+        let mut e = Extra {
+            wire: vec![0; 64],
+            via: vec![0; 80],
+            across: vec![vec![0; 16], Vec::new(), vec![0; 24]],
+            on: Vec::new(),
+        };
+        let mut dense = e.clone();
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for _ in 0..400 {
+            for _ in 0..next(6) {
+                let (kind, i) = match next(3) {
+                    0 => (0, next(64)),
+                    1 => (1, next(80)),
+                    _ if next(2) == 0 => (2, next(16)),
+                    _ => (4, next(24)),
+                };
+                bump(&mut e, kind, i);
+                bump(&mut dense, kind, i);
+            }
+            decay(&mut e, 0.95);
+            let scale = |v: &mut u32| *v = (*v as f32 * 0.95) as u32;
+            dense.wire.iter_mut().for_each(scale);
+            dense.via.iter_mut().for_each(scale);
+            dense.across.iter_mut().flatten().for_each(scale);
+            assert_eq!(
+                (&e.wire, &e.via, &e.across),
+                (&dense.wire, &dense.via, &dense.across)
+            );
+            let mut listed = e.on.clone();
+            listed.sort_unstable();
+            listed.dedup();
+            assert_eq!(listed.len(), e.on.len(), "a count is listed once");
+            let above = e.wire.iter().filter(|&&v| v > 0).count()
+                + e.via.iter().filter(|&&v| v > 0).count()
+                + e.across.iter().flatten().filter(|&&v| v > 0).count();
+            assert_eq!(e.on.len(), above, "every count above zero is listed");
+        }
     }
 }
