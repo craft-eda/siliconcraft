@@ -314,6 +314,7 @@ mod tests {
         assert!(v.lib.contains("index_1 (\"5, 252.5, 500\") ;"));
         assert!(v.lib.contains("capacitance : 25 ;"));
         assert!(v.lib.contains("voltage_map (VDD, 0.7) ;"));
+        assert!(v.lib.contains("nom_voltage : 0.7 ;"), "{}", &v.lib[..900]);
         assert!(v.lib.contains("pg_pin (VDD)"));
     }
 

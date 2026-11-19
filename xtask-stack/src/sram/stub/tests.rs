@@ -343,3 +343,14 @@ fn a_through_arc_that_does_not_fit_is_an_error_with_its_message() {
     assert!(arc("e_i", "x_o", -1.0).contains("not a number from 0 up"));
     assert!(arc("e_i", "x_o", f64::NAN).contains("not a number from 0 up"));
 }
+
+/// The library of a stub view gives the supply voltage (`nom_voltage`) with its unit, so that
+/// `power.report` finds it in the library `sc` builds (`PWR0017` otherwise).
+#[test]
+fn the_library_gives_the_supply_voltage_with_its_unit() {
+    let v = make(&spec(), &ports()).unwrap();
+    assert!(v.lib.contains("voltage_unit : \"1V\" ;"), "{}", v.lib);
+    assert!(v.lib.contains("nom_voltage : 1.8 ;"), "{}", v.lib);
+    let at = |k: &str| v.lib.find(k).unwrap_or_else(|| panic!("no {k}"));
+    assert!(at("voltage_map (") < at("nom_voltage"), "{}", v.lib);
+}

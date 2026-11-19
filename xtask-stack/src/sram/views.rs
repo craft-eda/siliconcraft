@@ -931,6 +931,10 @@ fn lib_text(spec: &MacroSpec, p: &Profile, n: &Numbers, area: &str, header: &str
         dec(p.tables.supply_v, 3)
     ));
     o.line(&format!("voltage_map ({ground}, 0) ;"));
+    // The supply voltage of the library: `power.report` needs it (`nom_voltage`, with the unit
+    // it is in).
+    o.attr("voltage_unit", "\"1V\"");
+    o.attr("nom_voltage", &dec(p.tables.supply_v, 3));
     o.open("lu_table_template (by_load)");
     o.attr("variable_1", "total_output_net_capacitance");
     o.line(&format!("index_1 (\"{loads}\") ;"));
@@ -1102,6 +1106,40 @@ mod tests {
             power: None,
             ground: None,
         }
+    }
+
+    /// The library of a macro view gives the supply voltage (`nom_voltage`), and the library
+    /// build of `sc` stores it: `power.report` raises `PWR0017` for a cell of a library without
+    /// it, so a variant with macro views would fail its power step. Needs `SC_SKY130_HD`
+    /// (`nix develop`).
+    #[test]
+    fn the_library_of_a_macro_view_has_the_supply_voltage_that_the_power_report_needs() {
+        let p = Profile::builtin();
+        let v = generate(&spec(256, 32), &p, &tech(), false).unwrap();
+        assert!(v.lib.contains("voltage_unit : \"1V\" ;"), "{}", v.lib);
+        assert!(v.lib.contains("nom_voltage : 1.8 ;"), "{}", v.lib);
+        let hd = std::env::var_os("SC_SKY130_HD").expect("SC_SKY130_HD is not set");
+        let tlef =
+            std::fs::read(std::path::Path::new(&hd).join("sky130_fd_sc_hd__nom.tlef")).unwrap();
+        let built = sc_libbuild::build(
+            &sc_libbuild::LibInputs {
+                liberty: sc_libbuild::SourceFile {
+                    path: "m.lib".to_owned(),
+                    bytes: v.lib.into_bytes(),
+                },
+                tech_lef: sc_libbuild::SourceFile {
+                    path: "t.tlef".to_owned(),
+                    bytes: tlef,
+                },
+                cell_lefs: vec![sc_libbuild::SourceFile {
+                    path: "m.lef".to_owned(),
+                    bytes: v.lef.into_bytes(),
+                }],
+            },
+            "test",
+        )
+        .unwrap_or_else(|d| panic!("{:?}", d.first().map(|x| x.message.clone())));
+        assert_eq!(built.library.nom_voltage_v, Some(1.8));
     }
 
     #[test]

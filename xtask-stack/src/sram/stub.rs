@@ -571,6 +571,10 @@ fn lib_text(
         dec(p.tables.supply_v, 3)
     ));
     o.line(&format!("voltage_map ({gname}, 0) ;"));
+    // The supply voltage of the library: `power.report` needs it (`nom_voltage`, with the unit
+    // it is in).
+    o.attr("voltage_unit", "\"1V\"");
+    o.attr("nom_voltage", &dec(p.tables.supply_v, 3));
     o.open("lu_table_template (by_load)");
     o.attr("variable_1", "total_output_net_capacitance");
     o.line(&format!("index_1 (\"{loads}\") ;"));

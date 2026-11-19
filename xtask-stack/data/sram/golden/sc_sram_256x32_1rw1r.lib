@@ -18,6 +18,8 @@ library (sc_sram_256x32_1rw1r_lib) {
   slew_upper_threshold_pct_fall : 90 ;
   voltage_map (VCCD1, 1.8) ;
   voltage_map (VSSD1, 0) ;
+  voltage_unit : "1V" ;
+  nom_voltage : 1.8 ;
   lu_table_template (by_load) {
     variable_1 : total_output_net_capacitance ;
     index_1 ("0.0017225, 0.00689, 0.02756") ;
