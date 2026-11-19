@@ -219,9 +219,28 @@ fn ours_terms(file: &Path) -> Result<BTreeMap<String, [f64; 9]>> {
                 .parse()
                 .with_context(|| format!("{} line {}: `{c}`", file.display(), i + 2))?;
         }
-        out.insert(cols[0].to_owned(), v);
+        if out.insert(cols[0].to_owned(), v).is_some() {
+            bail!(
+                "{} line {}: the net `{}` is listed twice",
+                file.display(),
+                i + 2,
+                cols[0]
+            );
+        }
     }
     Ok(out)
+}
+
+/// The nets of the SPEF of ours that have capacitance and no row in the terms file: a terms file
+/// that drops nets would otherwise pass with every listed net matched.
+fn without_a_row<'a>(
+    ours: &'a BTreeMap<String, super::extracted::Tot>,
+    terms: &BTreeMap<String, [f64; 9]>,
+) -> Vec<&'a str> {
+    ours.iter()
+        .filter(|(name, t)| t.c > 0.0 && !terms.contains_key(*name))
+        .map(|(name, _)| name.as_str())
+        .collect()
 }
 
 /// The summary of a list of errors.
@@ -336,13 +355,26 @@ pub(super) fn report(i: &Inputs<'_>) -> Result<Vec<String>> {
         );
     }
     let sum_terms: f64 = theirs_terms.values().flatten().sum();
+    let no_row = without_a_row(i.ours, &ours_terms);
     println!(
-        "  terms: {} nets compared ({} of ours without a match); OpenRCX terms add up to {sum_terms:.1} fF \
+        "  terms: {} nets compared ({} of ours without a match, {} of the SPEF of ours without a row); OpenRCX terms add up to {sum_terms:.1} fF \
          against {base_sum:.1} fF of the run with the unchanged rules ({:+.3} %)",
         rows.len(),
         unmatched.len(),
+        no_row.len(),
         100.0 * (sum_terms - base_sum) / base_sum
     );
+    if !no_row.is_empty() {
+        println!(
+            "  without a row: {}",
+            no_row
+                .iter()
+                .take(5)
+                .copied()
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
     if !unmatched.is_empty() {
         println!(
             "  without a match: {}",
@@ -438,10 +470,11 @@ pub(super) fn report(i: &Inputs<'_>) -> Result<Vec<String>> {
             100.0 * SUM_TOLERANCE
         ));
     }
-    if unmatched.len() as u64 > i.unmatched_max {
+    if (unmatched.len() + no_row.len()) as u64 > i.unmatched_max {
         bad.push(format!(
-            "{} nets of ours without a match in the comparison of the terms, above {}",
+            "{} nets of ours without a match in the comparison of the terms and {} nets of the SPEF of ours without a row in the terms file, above {} together",
             unmatched.len(),
+            no_row.len(),
             i.unmatched_max
         ));
     }
@@ -579,6 +612,44 @@ mod tests {
         let m = crate::timing::extracted::match_port_names(&ours, theirs, &aliases);
         assert_eq!(m["outputs_o[0]"], [2.0; 9]);
         assert!(!m.contains_key("net7"));
+    }
+
+    #[test]
+    fn a_net_listed_twice_in_the_terms_file_is_an_error_naming_it() {
+        let dir = std::env::temp_dir().join(format!("terms-twice-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("twice.tsv");
+        let row = "1\t2\t3\t4\t5\t6\t7\t8\t9";
+        std::fs::write(
+            &f,
+            format!(
+                "net\t{}\nn1\t{row}\nn2\t{row}\nn1\t{row}\n",
+                TERMS.join("\t")
+            ),
+        )
+        .unwrap();
+        let e = ours_terms(&f).unwrap_err().to_string();
+        assert!(
+            e.contains("line 4") && e.contains("`n1`") && e.contains("twice"),
+            "{e}"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_nets_of_the_spef_without_a_row_are_found() {
+        let tot = |c: f64| {
+            let mut t = crate::timing::extracted::Tot::default();
+            t.c = c;
+            t
+        };
+        let ours = BTreeMap::from([
+            ("a".to_owned(), tot(1.0)),
+            ("b".to_owned(), tot(2.0)),
+            ("empty".to_owned(), tot(0.0)),
+        ]);
+        let terms = BTreeMap::from([("a".to_owned(), [0.0; 9]), ("extra".to_owned(), [0.0; 9])]);
+        assert_eq!(without_a_row(&ours, &terms), ["b"]);
     }
 
     #[test]
