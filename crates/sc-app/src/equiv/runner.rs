@@ -232,6 +232,8 @@ impl Runner for ProcessRunner {
 mod tests {
     use std::ffi::OsString;
     use std::os::unix::fs::PermissionsExt;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
 
@@ -418,13 +420,17 @@ mod tests {
         std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))
     }
 
+    /// The pid in the file, once it holds one.
+    #[cfg(target_os = "linux")]
+    fn try_pid(path: &Path) -> Option<i32> {
+        std::fs::read_to_string(path).ok()?.trim().parse().ok()
+    }
+
     /// Waits for the file to hold a pid.
     #[cfg(target_os = "linux")]
     fn read_pid(path: &Path) -> i32 {
         for _ in 0..1000 {
-            if let Ok(t) = std::fs::read_to_string(path)
-                && let Ok(n) = t.trim().parse()
-            {
+            if let Some(n) = try_pid(path) {
                 return n;
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -557,11 +563,32 @@ mod tests {
         assert_eq!(res.stopped, Some(StopReason::Cancelled));
     }
 
-    #[test]
+    /// Cancels `job` once `ready` returns true. The thread ends without a cancel when `done`
+    /// is set first (the run ended by itself), so a slow start under load never leaves the
+    /// run to its time limit and no bound of the thread's own can fail it.
     #[allow(
         clippy::disallowed_methods,
-        reason = "a test thread that cancels the job once the helper has started"
+        reason = "a test thread that cancels the job once the tool has reached a state"
     )]
+    #[cfg(target_os = "linux")]
+    fn cancel_when(
+        job: &Job,
+        done: &Arc<AtomicBool>,
+        ready: impl Fn() -> bool + Send + 'static,
+    ) -> std::thread::JoinHandle<()> {
+        let (job, done) = (job.clone(), Arc::clone(done));
+        std::thread::spawn(move || {
+            while !done.load(Ordering::Acquire) {
+                if ready() {
+                    job.cancel();
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        })
+    }
+
+    #[test]
     #[cfg(target_os = "linux")]
     fn cancel_kills_a_helper_in_another_group() {
         let d = tempfile::tempdir().unwrap();
@@ -572,33 +599,44 @@ mod tests {
         )
         .unwrap();
         let pidfile = d.path().join("helper.pid");
-        let canceller = std::thread::spawn({
+        let done = Arc::new(AtomicBool::new(false));
+        let canceller = cancel_when(&job, &done, {
             let pidfile = pidfile.clone();
-            move || {
-                read_pid(&pidfile);
-                job.cancel();
-            }
+            move || try_pid(&pidfile).is_some()
         });
         let res = r
             .run(&inv(d.path(), &[], 100), &limits(GENEROUS, 1 << 40))
             .unwrap();
+        done.store(true, Ordering::Release);
         canceller.join().unwrap();
         assert_eq!(res.stopped, Some(StopReason::Cancelled));
         assert!(gone(read_pid(&pidfile)));
     }
 
+    /// The tool writes 300 kB (more than a pipe holds, so it goes on only while the pipe is
+    /// drained), marks the file `printed` and then prints without end. The run is cancelled
+    /// when the mark exists, so no wall-clock window decides what was captured.
     #[test]
     #[cfg(target_os = "linux")]
     fn a_tool_that_never_stops_printing_keeps_the_cap() {
         let d = tempfile::tempdir().unwrap();
-        let r = load(&setup(d.path(), "yes")).unwrap();
+        let job = Job::default();
+        let r = ProcessRunner::from_manifest(
+            &setup(d.path(), "yes | head -c 300000\ntouch printed\nexec yes"),
+            job.clone(),
+        )
+        .unwrap();
+        let done = Arc::new(AtomicBool::new(false));
+        let canceller = cancel_when(&job, &done, {
+            let mark = d.path().join("printed");
+            move || mark.exists()
+        });
         let res = r
-            .run(
-                &inv(d.path(), &[], 16),
-                &limits(Duration::from_millis(500), 1 << 40),
-            )
+            .run(&inv(d.path(), &[], 16), &limits(GENEROUS, 1 << 40))
             .unwrap();
-        assert_eq!(res.stopped, Some(StopReason::Time));
+        done.store(true, Ordering::Release);
+        canceller.join().unwrap();
+        assert_eq!(res.stopped, Some(StopReason::Cancelled));
         assert_eq!(res.stdout, b"y\ny\ny\ny\ny\ny\ny\ny\n");
         assert!(res.truncated);
     }
