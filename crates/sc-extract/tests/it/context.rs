@@ -437,7 +437,7 @@ fn the_row_of_a_pair_comes_from_the_neighbour_below_it_as_source() {
     // The m2 pixels over `n`: 4.76 to 5.099 um, 0.339 um, all inside the wire.
     let want =
         2.0 * (row(over, 0.34) + row(over, far)) + 0.339 * (row(under, 0.34) - row(over, 0.34));
-    assert!(row(under, 0.34) != row(over, 0.34));
+    assert_ne!(row(under, 0.34), row(over, 0.34));
     assert!(
         close(total(rc_of(&out, a)), want),
         "{} {want}",

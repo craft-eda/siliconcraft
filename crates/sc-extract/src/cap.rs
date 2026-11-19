@@ -331,6 +331,10 @@ impl<K: Ord + Copy> Sweep<K> {
 /// The neighbours and the shapes above and below are spans along the wire; one sweep over the
 /// cut coordinates with an active set per kind finds, for each cut, the nearest neighbour on
 /// each side and the nearest metal above and below, in `O(h log h)` for `h` hits.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the neighbours, their neighbourhoods and the metal around one wire, in order"
+)]
 fn cut_wire(
     wire: &Wire,
     net: NetId,

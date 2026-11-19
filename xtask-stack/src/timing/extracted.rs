@@ -51,6 +51,13 @@ struct Limits {
     slack_median_abs_ps: f64,
     /// The largest absolute difference of the same, at most.
     slack_max_abs_ps: f64,
+    /// The median absolute difference of the endpoint slacks in ps, `OpenSTA` with our SPEF
+    /// against `OpenSTA` with the reference SPEF (the extraction alone), at most.
+    sta_median_abs_ps: f64,
+    /// The 99th percentile of the same, at most.
+    sta_p99_abs_ps: f64,
+    /// The largest absolute difference of the same, at most.
+    sta_max_abs_ps: f64,
     /// Spearman's rho of the same, at least.
     slack_rho: f64,
     /// The share of the nets of either side that the other side does not have by name, at most.
@@ -276,7 +283,7 @@ fn distribution(label: &str, rows: &[(String, f64, f64)]) -> [f64; 4] {
         q(&abs, 1.0),
     );
     println!(
-        "  {label}: {} nets; relative error median {m:.4}, p90 {p90:.4}, p99 {p99:.4}, max {max:.4}; \
+        "  {label}: {} nets; relative error median {m:.6}, p90 {p90:.6}, p99 {p99:.6}, max {max:.6}; \
          signed median {:+.4} (positive: ours is larger)",
         rows.len(),
         median(&signed).unwrap_or(f64::NAN)
@@ -566,6 +573,8 @@ pub(super) fn run(t: &Tools, names: &[String]) -> Result<()> {
     let sc = sc_endpoints(&work.join("out/extracted/paths.json"))?;
     println!("  sc: {} endpoints", sc.slack.len());
     let mut slack = [f64::NAN; 3];
+    // Median, 99th percentile and largest difference of OpenSTA on our SPEF and on theirs.
+    let mut sta = [f64::NAN; 3];
     for (label, other) in [
         ("sc vs OpenSTA with the OpenRCX SPEF", &sta_theirs.slack),
         ("sc vs OpenSTA with our SPEF", &sta_ours.slack),
@@ -599,6 +608,9 @@ pub(super) fn run(t: &Tools, names: &[String]) -> Result<()> {
             wns(&a),
             wns(&b)
         );
+        if label.starts_with("OpenSTA with our SPEF vs") {
+            sta = [med, quantile(&err, 0.99).unwrap_or(f64::NAN), max];
+        }
         if label.starts_with("sc vs OpenSTA with the") {
             slack = [rho, med, max];
             let mut w: Vec<&(String, f64, f64)> = m.pairs.iter().collect();
@@ -636,6 +648,21 @@ pub(super) fn run(t: &Tools, names: &[String]) -> Result<()> {
             "slack largest absolute difference (ps)",
             slack[2],
             l.slack_max_abs_ps,
+        ),
+        (
+            "OpenSTA slack median absolute difference, our SPEF against theirs (ps)",
+            sta[0],
+            l.sta_median_abs_ps,
+        ),
+        (
+            "OpenSTA slack 99th percentile difference, our SPEF against theirs (ps)",
+            sta[1],
+            l.sta_p99_abs_ps,
+        ),
+        (
+            "OpenSTA slack largest difference, our SPEF against theirs (ps)",
+            sta[2],
+            l.sta_max_abs_ps,
         ),
         (
             "share of nets not matched by name",

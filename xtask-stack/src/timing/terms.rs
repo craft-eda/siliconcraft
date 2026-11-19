@@ -353,7 +353,7 @@ pub(super) fn report(i: &Inputs<'_>) -> Result<Vec<String>> {
             let d: f64 = nets.iter().map(|r| r.ours[k] - r.theirs[k]).sum();
             let s = stat(&e);
             println!(
-                "     {name:<9} med {:+7.2}  p10 {:+7.2}  p90 {:+7.2}  p99abs {:6.2}  medabs {:6.2}  sum {d:+9.1}",
+                "     {name:<9} med {:+7.2}  p10 {:+7.2}  p90 {:+7.2}  p99abs {:9.5}  medabs {:9.5}  sum {d:+9.1}",
                 s.med, s.p10, s.p90, s.p99_abs, s.med_abs
             );
         }
@@ -363,7 +363,7 @@ pub(super) fn report(i: &Inputs<'_>) -> Result<Vec<String>> {
             .collect();
         let s = stat(&e);
         println!(
-            "     {:<9} med {:+7.2}  p10 {:+7.2}  p90 {:+7.2}  p99abs {:6.2}  medabs {:6.2}",
+            "     {:<9} med {:+7.2}  p10 {:+7.2}  p90 {:+7.2}  p99abs {:9.5}  medabs {:9.5}",
             "NET C", s.med, s.p10, s.p90, s.p99_abs, s.med_abs
         );
         let e: Vec<f64> = nets
@@ -372,7 +372,7 @@ pub(super) fn report(i: &Inputs<'_>) -> Result<Vec<String>> {
             .collect();
         let s = stat(&e);
         println!(
-            "     {:<9} med {:+7.2}  p10 {:+7.2}  p90 {:+7.2}  p99abs {:6.2}  medabs {:6.2}",
+            "     {:<9} med {:+7.2}  p10 {:+7.2}  p90 {:+7.2}  p99abs {:9.5}  medabs {:9.5}",
             "NET R", s.med, s.p10, s.p90, s.p99_abs, s.med_abs
         );
     };
