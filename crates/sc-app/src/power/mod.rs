@@ -304,6 +304,10 @@ params = { per_instance = false }
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Constraints], &[], &[])
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the steps of one command in the order they happen"
+    )]
     fn run(&self, ctx: &mut Ctx, p: ReportParams) -> Result<ReportOut, Diagnostic> {
         let knobs = PowerKnobs::from_values(&ctx.env.knobs)?;
         let user = user_nets(ctx, &p.activity)?;

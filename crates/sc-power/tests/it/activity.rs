@@ -1132,10 +1132,10 @@ const CHAIN: &str = "module top(input clk, input a, output y);\n\
     sky130_fd_sc_hd__inv_1 u_dat (.A(n1));\nendmodule\n";
 
 /// The activity of the output pin `Y` of instance `name` that no net carries.
-fn net_pin(snap: &sc_db::Snapshot, a: &Activities, name: &str) -> Activity {
-    let d = &snap.design;
-    let i = (0..d.insts.name.len())
-        .find(|&i| &**d.names.get(d.insts.name.get(i).raw()) == name)
+fn net_pin(snap: &sc_db::Snapshot, acts: &Activities, name: &str) -> Activity {
+    let design = &snap.design;
+    let inst = (0..design.insts.name.len())
+        .find(|&k| &**design.names.get(design.insts.name.get(k).raw()) == name)
         .unwrap();
     let cell = if name == "u_clk" {
         "sky130_fd_sc_hd__clkinv_2"
@@ -1145,7 +1145,7 @@ fn net_pin(snap: &sc_db::Snapshot, a: &Activities, name: &str) -> Activity {
     let lib = &common::sky130().libs[0].library;
     let m = lib.masters.iter().find(|m| m.name == cell).unwrap();
     let y = u16::try_from(m.pins.iter().position(|p| p.name == "Y").unwrap()).unwrap();
-    *a.pin(sc_core::id::InstId::new(i), y).unwrap()
+    *acts.pin(sc_core::id::InstId::new(inst), y).unwrap()
 }
 
 /// With a uniform activity every net of an inverter chain takes the value: no propagation, so the
