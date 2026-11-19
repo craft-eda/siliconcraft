@@ -91,6 +91,12 @@ title = "IEEE Standard for SystemVerilog: Unified Hardware Design, Specification
 venue = "IEEE Std 1800-2023"
 year = 2023
 
+[ieee1801-2018]
+title = "IEEE Standard for Design and Verification of Low-Power, Energy-Aware Electronic Systems"
+venue = "IEEE Std 1801-2018"
+publisher = "IEEE"
+year = 2018
+
 [ieee1364-1-2002]
 title = "IEEE Standard for Verilog Register Transfer Level Synthesis"
 venue = "IEEE Std 1364.1-2002"

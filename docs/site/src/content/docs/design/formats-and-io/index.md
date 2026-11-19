@@ -28,4 +28,5 @@ flowchart TD
 4. [Tie cells](/design/formats-and-io/tie-cells/): the step that removes constant nets before DEF or Bookshelf is written.
 5. [SDC reader](/design/formats-and-io/sdc-reader/): the Tcl subset that the constraint reader accepts.
 6. [SPEF reader and writer](/design/formats-and-io/spef/): the parasitics reader and writer.
+7. [SAIF reader](/design/formats-and-io/saif/): the switching activity reader.
 7. [GDS stream out](/design/formats-and-io/gds-stream-out/): the layout stream writer and its layer map.

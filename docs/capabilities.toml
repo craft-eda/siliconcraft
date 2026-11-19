@@ -1547,6 +1547,15 @@ issues = [207]
 note = "Activity of every net from the input defaults, the clocks, the cell functions, registers, latches and clock gates, for independent inputs, in the order of the strongly connected components of the register feedback; user values by net with the `activity` parameter of `power.report`, and one uniform activity for every net with `uniform`; each net reports where its activity came from (`activity_share`, `nets_out`). A random-input simulation of a netlist is the reference of the benchmark. Vector input of a real workload is missing"
 
 [[capability]]
+guide = "power/power-analysis#activity"
+name = "SAIF reader"
+need = "Switching activity of a simulation as input to the power analysis"
+reference = "IEEE Std 1801-2018 Annex I"
+status = "in-progress"
+issues = [1434]
+note = "`sc_saif::read` reads backward, library forward and RTL forward files into a model with the instance tree, the nets and ports with their timing and toggle attributes, and the state- and path-dependent forms; every construct of the annex is classified; each entry has its name in the file form and a normalised form. `power.report` does not read SAIF yet"
+
+[[capability]]
 guide = "power/voltage-drop-and-electromigration#ir-drop"
 name = "IR drop and power grid analysis"
 need = "Static IR drop"
