@@ -71,6 +71,118 @@ A clock gate with a test enable that nothing drives takes the input default for 
 The [command reference](/reference/commands/power-report/) lists the parameters.
 </GuideSection>
 
+## Uniform activity
+
+<GuideSection id="uniform-activity" written>
+Use a uniform activity when you want the power of the cells for one chosen activity, with no propagation. Every net takes the same `density` (toggles per ns) and `prob` (probability of being 1):
+
+```toml write title="out/power-uniform.toml"
+[knobs.diag.policy]
+TIM0303 = "allow"
+TIM0304 = "allow"
+TIM0711 = "allow"
+
+[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+
+[[step]]
+path = "constraints"
+command = "io.read_sdc"
+params = { files = ["crates/sc-app/help/data/flat.sdc"] }
+
+[[step]]
+path = "power"
+command = "power.report"
+params = { uniform = { density = 0.02, prob = 0.5 } }
+```
+
+```sh run
+target/debug/sc run out/power-uniform.toml --run-dir out/power-uniform --print-output
+```
+
+```text out
+✓ load
+✓ netlist
+✓ constraints
+✓ power
+note[TIM0111]: constants disable 11 cell arcs and 3 net arcs: 2 nets became constant through logic or case analysis and 0 sink pins took a case analysis value
+note[TIM0275]: 1 endpoints are reached only from constant nets and are not timed; first: `y`
+note[TIM0509]: 4 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `f0/CLK`, `f1/CLK`, `f2/CLK`, `f3/CLK`
+note[PWR0029]: uniform activity: density 0.02 toggles per ns, probability 0.5 on 21 of 26 nets, with no propagation; nets of the clock network keep the activity of their clock, constants and user values stay
+note[PWR0001]: 0 of 26 nets (0.0 percent) take a default activity (power.input_activity 0.1 per cycle of the fastest clock = 0.1000 toggles per ns, power.input_duty 0.5); by source: default 0, clock 1, propagated 4, user 21; 0 evaluations, 0 components with register feedback (largest 0 nets, at most 0 sweeps); inputs are independent
+note[PWR0021]: 2 output edges with no slew at the related pin, neither from the timer nor from the design-rule check: left out of the mean of the energy, and a pair with no edge left out of the shares (first: cell sky130_fd_sc_hd__inv_1)
+note[PWR0027]: 8 uses of the slew of a clock pin with no propagated clock (an ideal clock): the slew 0, as the timer does (first: cell sky130_fd_sc_hd__dfxtp_1)
+{
+  "activity_share": {
+    "default": 0.0,
+    "clock": 0.038461538461538464,
+    "propagated": 0.15384615384615385,
+    "user": 0.8076923076923077
+  },
+  "scenarios": [
+    {
+      "scenario": "default",
+      "groups": [
+        {
+          "group": "clock network",
+          "leakage_nw": 0.0,
+          "internal_nw": 0.0,
+          "switching_nw": 0.0,
+          "total_nw": 0.0
+        },
+        {
+          "group": "registers",
+          "leakage_nw": 0.0337545,
+          "internal_nw": 164639.15315090466,
+          "switching_nw": 1450.8720000000003,
+          "total_nw": 166090.05890540467
+        },
+        {
+          "group": "combinational",
+          "leakage_nw": 0.04332496640000001,
+          "internal_nw": 1526.691070452896,
+          "switching_nw": 1128.816,
+          "total_nw": 2655.550395419296
+        },
+        {
+          "group": "macros",
+          "leakage_nw": 0.0,
+          "internal_nw": 0.0,
+          "switching_nw": 0.0,
+          "total_nw": 0.0
+        },
+        {
+          "group": "I/O",
+          "leakage_nw": 0.0,
+          "internal_nw": 0.0,
+          "switching_nw": 0.0,
+          "total_nw": 0.0
+        }
+      ],
+      "total": {
+        "leakage_nw": 0.07707946640000002,
+        "internal_nw": 166165.84422135755,
+        "switching_nw": 2579.688,
+        "total_nw": 168745.60930082394
+      },
+      "instances": []
+    }
+  ]
+}
+```
+
+Nets of the clock network keep the activity of their clock. A net you gave in `activity` keeps your value, and a constant stays a constant. A note (`PWR0029`) says the mode is on and how many nets took the value.
+
+Read the result like any other, with one difference: the activities do not depend on the design, so a change in the power between two runs comes from the cells, the loads and the slews. This is the way to compare the power of two netlists, two libraries or two placements at the same activity, and the way to compare `sc` with another tool at the same activity. Under a uniform activity the register outputs toggle as often as the inputs, so the result is not an estimate for a workload: use the propagated activity for that.
+</GuideSection>
+
 ## Power estimation
 
 <GuideSection id="power-estimation" written>
@@ -152,7 +264,7 @@ note[PWR0027]: 7 uses of the slew of a clock pin with no propagated clock (an id
 Read the result from the top:
 
 - `activity_share` says where the activities came from. A large `default` share means the inputs, not the design, decide the result. Give the activity of the main inputs, or check that the constraints define the clocks.
-- `groups` has the leakage, internal and switching power of the clock network, the registers, the combinational cells, the macros and the I/O cells, in nW. `total` is their sum. The clock network is usually the largest part of a design with many registers.
+- `groups` has the leakage, internal and switching power of the clock network, the registers, the combinational cells, the macros and the I/O cells, in nW. `total` is their sum. The clock of this example is ideal and has no tree, so its clock network has no power; a design with a clock tree has it in this group.
 - The notes name what was assumed and give counts. Read them before you compare two numbers.
 
 To see where the power goes, set `per_instance = true`. The result then lists every instance of a library cell in instance order, and the list grows with the design. A design with more than one scenario reports each one, or only the one that `scenario` names.
