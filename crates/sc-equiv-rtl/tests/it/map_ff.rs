@@ -737,14 +737,7 @@ fn a_register_of_part_of_a_variable_is_named_by_its_bits() {
     let t = top(&m);
     let mut names: Vec<String> = t.regs.iter().map(|r| r.name.to_string()).collect();
     names.sort();
-    assert_eq!(
-        names,
-        [
-            "h[1],h[0]",
-            "q[0][3],q[0][2],q[0][1],q[0][0]",
-            "q[1][3],q[1][2],q[1][1],q[1][0]",
-        ]
-    );
+    assert_eq!(names, ["h[1:0]", "q[0][3:0]", "q[1][3:0]",]);
     for r in &t.regs {
         assert_eq!(r.name.width(), Some(u64::from(t.sigs[r.q.index()].width)));
     }

@@ -438,6 +438,71 @@ impl DeclName {
     }
 }
 
+impl DeclName {
+    /// The item that holds the bits of `self` and `next` as one range, when `next` is the bit
+    /// after the last bit of `self` in the declared order: both end in an index selector and
+    /// agree in everything else, and the last index of `next` is one below that of `self` (a
+    /// descending step) or one above it (ascending). `self` may already be a range, which then
+    /// is extended by the same step.
+    fn extended_by(&self, next: &DeclName) -> Option<DeclName> {
+        let (mine, other) = (self.pieces.last()?, next.pieces.last()?);
+        if self.pieces.len() != next.pieces.len()
+            || self.pieces[..self.pieces.len() - 1] != next.pieces[..next.pieces.len() - 1]
+            || mine.prefix != other.prefix
+            || mine.written.is_some()
+            || other.written.is_some()
+            || mine.selectors.len() != other.selectors.len()
+        {
+            return None;
+        }
+        let depth = mine.selectors.len();
+        if depth == 0 || mine.selectors[..depth - 1] != other.selectors[..depth - 1] {
+            return None;
+        }
+        let Selector::Index(next_idx) = other.selectors[depth - 1] else {
+            return None;
+        };
+        let (first, last) = match mine.selectors[depth - 1] {
+            Selector::Index(at) => (at, at),
+            Selector::Range { msb, lsb } => (msb, lsb),
+        };
+        let (may_up, may_down) = match mine.selectors[depth - 1] {
+            Selector::Index(_) => (true, true),
+            Selector::Range { msb, lsb } => (msb <= lsb, msb >= lsb),
+        };
+        let up = may_up && last.checked_add(1) == Some(next_idx);
+        let down = may_down && last.checked_sub(1) == Some(next_idx);
+        if !up && !down {
+            return None;
+        }
+        let mut out = self.clone();
+        let piece = out.pieces.last_mut()?;
+        piece.selectors[depth - 1] = Selector::Range {
+            msb: first,
+            lsb: next_idx,
+        };
+        Some(out)
+    }
+
+    /// Joins runs of single-bit items that are consecutive bits of one range into range items
+    /// (`q[1][63]`, `q[1][62]`, ... become `q[1][63:0]`), keeping the order. The label of each
+    /// bit is unchanged ([`DeclName::try_bit`]); the list names the same bits in fewer items.
+    #[must_use]
+    pub fn join_runs(items: Vec<DeclName>) -> Vec<DeclName> {
+        let mut out: Vec<DeclName> = Vec::with_capacity(items.len());
+        for item in items {
+            if let Some(last) = out.last_mut()
+                && let Some(joined) = last.extended_by(&item)
+            {
+                *last = joined;
+            } else {
+                out.push(item);
+            }
+        }
+        out
+    }
+}
+
 impl fmt::Display for DeclName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for (k, p) in self.pieces.iter().enumerate() {

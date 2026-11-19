@@ -654,7 +654,8 @@ fn async_block(
 }
 
 /// The name of bits `lo..hi` of a variable named `full`: one item per bit, the most significant
-/// first, each the declared name of that bit. Empty when a bit has no name. `O(hi - lo)`.
+/// first, each the declared name of that bit, runs of consecutive bits of one range joined into
+/// range items (`q[1][63:0]`). Empty when a bit has no name. `O(hi - lo)`.
 fn part_name(full: &RegName, lo: usize, hi: usize) -> RegName {
     let items: Option<Vec<DeclName>> = (lo..hi)
         .rev()
@@ -663,7 +664,7 @@ fn part_name(full: &RegName, lo: usize, hi: usize) -> RegName {
                 .and_then(|s| DeclName::parse(&s).ok())
         })
         .collect();
-    RegName(items.unwrap_or_default())
+    RegName(DeclName::join_runs(items.unwrap_or_default()))
 }
 
 /// The registers of one variable: the next value and the class of each bit.

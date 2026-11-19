@@ -807,6 +807,51 @@ fn struct_register_pairs_by_vector_bit_and_proves() {
     assert_eq!(count("register-unmatched-gold"), Some(0));
 }
 
+/// `net_pipe` as synthesis writes it: the registers are element 1 of two packed arrays `[0:1]`
+/// (element 0 is combinational), so the flops are named by vector bit, `res_q_reg[1:0]` and
+/// `op_q_reg[1:0]`; gold names the bits `res_q[1][1]` and `op_q[1][1]`.
+const PIPE: &str = "module net_pipe (clk_i, rst_ni, ld_i, d_i, e_i, q_o, r_o);
+  input clk_i, rst_ni, ld_i;
+  input [1:0] d_i, e_i;
+  output [1:0] q_o, r_o;
+  wire [1:0] n, m;
+  sky130_fd_sc_hd__mux2_1 m0 (.A0(q_o[0]), .A1(d_i[0]), .S(ld_i), .X(n[0]));
+  sky130_fd_sc_hd__mux2_1 m1 (.A0(q_o[1]), .A1(d_i[1]), .S(ld_i), .X(n[1]));
+  sky130_fd_sc_hd__mux2_1 m2 (.A0(r_o[0]), .A1(e_i[0]), .S(ld_i), .X(m[0]));
+  sky130_fd_sc_hd__mux2_1 m3 (.A0(r_o[1]), .A1(e_i[1]), .S(ld_i), .X(m[1]));
+  sky130_fd_sc_hd__dfxtp_1 \\res_q_reg[0]  (.CLK(clk_i), .D(n[0]), .Q(q_o[0]));
+  sky130_fd_sc_hd__dfxtp_1 \\res_q_reg[1]  (.CLK(clk_i), .D(n[1]), .Q(q_o[1]));
+  sky130_fd_sc_hd__dfxtp_1 \\op_q_reg[0]  (.CLK(clk_i), .D(m[0]), .Q(r_o[0]));
+  sky130_fd_sc_hd__dfxtp_1 \\op_q_reg[1]  (.CLK(clk_i), .D(m[1]), .Q(r_o[1]));
+endmodule
+";
+
+/// A register that is one element of a packed array with an ascending outer range (the pipeline
+/// registers of `FPnew`, a logic vector and an enum) pairs with its flops by vector bit: no
+/// register is left unmatched on either side.
+#[test]
+fn an_element_of_a_packed_array_register_pairs_with_its_flops() {
+    let d = tempfile::tempdir().unwrap();
+    let r = run_netlist(
+        &clocked(d.path(), "net_pipe", PIPE),
+        &runner(d.path(), "accept"),
+        &meter(),
+    );
+    let count = |name: &str| {
+        r.stats
+            .counts
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| *v)
+    };
+    assert_eq!(count("register-pairs"), Some(4), "{:?}", r.stats.counts);
+    assert_eq!(count("register-unmatched-gold"), Some(0));
+    assert_eq!(count("register-unmatched-impl"), Some(0));
+    let t = std::fs::read_to_string(d.path().join("equiv/register-unmatched.txt")).unwrap();
+    assert!(t.contains("impl-total\t0\t0\n"), "{t}");
+    assert!(t.contains("gold-total\t0\t0\n"), "{t}");
+}
+
 /// The run writes the names of the unmatched registers next to `stats.json`: none when every
 /// register pairs, and the stems of both sides when the flops are named after another register.
 #[test]

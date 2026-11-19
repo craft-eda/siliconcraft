@@ -261,6 +261,35 @@ fn flat_bit_of_one_element_of_an_unpacked_array() {
     assert_eq!(rn("q[1]").flat_bit(0), None);
 }
 
+/// The bits of a run of one element, named one by one by the mapping, join into one range item
+/// that the element alias reads; directions and breaks are kept.
+#[test]
+fn single_bit_items_of_one_range_join_into_a_range_item() {
+    let items = |names: &[&str]| names.iter().map(|n| dn(n)).collect::<Vec<_>>();
+    let join = |names: &[&str]| RegName(DeclName::join_runs(items(names)));
+    let down = join(&["q[1][3]", "q[1][2]", "q[1][1]", "q[1][0]"]);
+    assert_eq!(down.to_string(), "q[1][3:0]");
+    assert_eq!(down.flat_bit(2).as_deref(), Some("q[2]"));
+    let up = join(&["q[1][0]", "q[1][1]", "q[1][2]"]);
+    assert_eq!(up.to_string(), "q[1][0:2]");
+    assert_eq!(up.bit(0), "q[1][2]");
+    assert_eq!(up.flat_bit(0).as_deref(), Some("q[2]"));
+    // A change of direction, another element or another name starts a new item.
+    assert_eq!(
+        join(&["q[1][1]", "q[1][0]", "q[1][1]"]).to_string(),
+        "q[1][1:0],q[1][1]"
+    );
+    assert_eq!(join(&["q[1][1]", "q[2][0]"]).to_string(), "q[1][1],q[2][0]");
+    assert_eq!(join(&["q[1][1]", "r[1][0]"]).to_string(), "q[1][1],r[1][0]");
+    assert_eq!(join(&["q[1][3]", "q[1][1]"]).to_string(), "q[1][3],q[1][1]");
+    // The labels of the bits stay.
+    let w = join(&["u.s.c[3]", "u.s.c[2]"]);
+    assert_eq!(w.to_string(), "u.s.c[3:2]");
+    assert_eq!(w.bit(1), "u.s.c[3]");
+    // A list that is not a run has no alias, as before.
+    assert_eq!(join(&["q[1][3]", "q[1][1]"]).flat_bit(0), None);
+}
+
 #[test]
 fn decl_name_escaped_round_trip() {
     // `a\,b[3:0]` is one item with the identifier `a\,b` and one selector.
