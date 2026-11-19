@@ -37,6 +37,7 @@ pub mod correlate;
 pub mod design;
 pub mod extract;
 mod extracted;
+mod power;
 pub mod stages;
 pub mod stats;
 pub mod steiner;
@@ -128,6 +129,13 @@ struct LimitsFile {
         reason = "named so the file has no unknown field; read elsewhere"
     )]
     extracted: Vec<toml::Value>,
+    /// The entries of `--power`, read by `power.rs`.
+    #[serde(default)]
+    #[allow(
+        dead_code,
+        reason = "named so the file has no unknown field; read elsewhere"
+    )]
+    power: Vec<toml::Value>,
 }
 
 /// The tools of a run.
@@ -838,6 +846,8 @@ fn design_corners(t: &Tools, d: &Pinned) -> Result<Results> {
             estimate: None,
             pin_caps: false,
             paths_json: None,
+            power: false,
+            zero_inputs: &[],
         }),
     )?)?;
     no_diagnostics(d, &sta)?;
@@ -932,6 +942,8 @@ fn design(t: &Tools, d: &Pinned) -> Result<Results> {
         estimate: None,
         pin_caps: true,
         paths_json: None,
+        power: false,
+        zero_inputs: &[],
     };
     let sta_pre = parse_tool(&run_tcl(&t.sta, &work, "sta-pre", &script(&base))?)?;
     let spef = out.join("design.spef");
@@ -1247,6 +1259,7 @@ pub fn run(
     set: &[String],
     corner_names: &[String],
     parasitics: crate::bench::ParasiticsKind,
+    power: bool,
 ) -> Result<()> {
     let hd = std::env::var_os("SC_SKY130_HD")
         .map(PathBuf::from)
@@ -1264,6 +1277,12 @@ pub fn run(
         sclib,
         hd,
     };
+    if power {
+        if !corner_names.is_empty() {
+            bail!("--power times one corner (tt): drop --corner (TIM0805)");
+        }
+        return power::run(&t, names);
+    }
     if parasitics == crate::bench::ParasiticsKind::Extracted {
         if !corner_names.is_empty() {
             bail!("--parasitics extracted times one corner (tt): drop --corner (TIM0805)");

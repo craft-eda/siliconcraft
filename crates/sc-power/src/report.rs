@@ -61,6 +61,18 @@ impl Group {
         self as usize
     }
 
+    /// The name of the group in metric names: lower case, no space.
+    #[must_use]
+    pub fn key(self) -> &'static str {
+        match self {
+            Group::ClockNetwork => "clock_network",
+            Group::Registers => "registers",
+            Group::Combinational => "combinational",
+            Group::Macros => "macros",
+            Group::Io => "io",
+        }
+    }
+
     /// The name of the group in reports.
     #[must_use]
     pub fn name(self) -> &'static str {

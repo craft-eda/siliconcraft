@@ -120,7 +120,22 @@ pub struct ToolOut {
     pub partial: Option<u64>,
     /// The `Warning` and `Error` lines.
     pub diagnostics: Vec<String>,
+    /// The watts per library power unit of the `UNITS` line, when it has one.
+    pub power_unit_w: Option<f64>,
+    /// The rows of `report_power`: the group (`Sequential`, `Combinational`, `Clock`, `Macro`,
+    /// `Pad` or `Total`) and its internal, switching, leakage and total power in nW.
+    pub power: BTreeMap<String, [f64; 4]>,
 }
+
+/// The rows of the `report_power` table, by the name `OpenSTA` prints.
+const POWER_GROUPS: [&str; 6] = [
+    "Sequential",
+    "Combinational",
+    "Clock",
+    "Macro",
+    "Pad",
+    "Total",
+];
 
 /// Reads the output of a script of [`script`]. Times and capacitances are scaled by the
 /// `UNITS` line (seconds and farads per library unit).
@@ -145,9 +160,20 @@ pub fn parse_tool(text: &str) -> Result<ToolOut> {
             out.diagnostics.push(line.to_owned());
         }
         match w.as_slice() {
-            ["UNITS", ts, cs] => {
+            ["UNITS", ts, cs, rest @ ..] => {
                 t = Some(ts.parse::<f64>()? * 1e12);
                 c = Some(cs.parse::<f64>()? * 1e15);
+                if let [ps, ..] = rest {
+                    out.power_unit_w = Some(ps.parse()?);
+                }
+            }
+            // `report_power` prints watts: group, internal, switching, leakage, total, share.
+            [g, i, sw, l, tot, ..] if POWER_GROUPS.contains(g) && i.parse::<f64>().is_ok() => {
+                let w = |x: &str| -> Result<f64> {
+                    Ok(x.parse::<f64>().with_context(|| format!("bad power {x}"))? * 1e9)
+                };
+                out.power
+                    .insert((*g).to_owned(), [w(i)?, w(sw)?, w(l)?, w(tot)?]);
             }
             ["EP", name, s] => {
                 let scale = t.context("EP before UNITS")?;
@@ -204,12 +230,27 @@ pub struct Script<'a> {
     pub pin_caps: bool,
     /// Write the worst late path of every endpoint as JSON (`OpenSTA`).
     pub paths_json: Option<&'a Path>,
+    /// Report the power (`OpenSTA`): set the activity of the inputs to the defaults of `sc`
+    /// ([`INPUT_ACTIVITY`], [`INPUT_DUTY`]), the inputs of `zero_inputs` to the constant 0, and
+    /// print `report_power`, which `parse_tool` reads into [`ToolOut::power`].
+    pub power: bool,
+    /// With `power`: the input ports that take the constant 0 (`set_case_analysis 0`), as the
+    /// same inputs of `sc` take the density 0 and the probability 0.
+    pub zero_inputs: &'a [String],
 }
 
-/// `UNITS <time scale> <capacitance scale>`, then an `EP <pin> <slack>` line per endpoint
+/// The activity of an input port that has no value of its own, in transitions per cycle of the
+/// fastest clock: the default of `power.input_activity`, and the value the reference tool
+/// prints as its own default.
+pub const INPUT_ACTIVITY: f64 = 0.1;
+
+/// The duty of such an input: the default of `power.input_duty`.
+pub const INPUT_DUTY: f64 = 0.5;
+
+/// `UNITS <time scale> <capacitance scale> <power scale>`, then an `EP <pin> <slack>` line per endpoint
 /// (`sta::endpoints`, the late slack, worst of rise and fall): the print loop that
 /// `parse_tool` reads, at the end of [`script`].
-const ENDPOINT_TAIL: &str = "puts \"UNITS [sta::unit_scale time] [sta::unit_scale capacitance]\"\n\
+const ENDPOINT_TAIL: &str = "puts \"UNITS [sta::unit_scale time] [sta::unit_scale capacitance] [sta::unit_scale power]\"\n\
      foreach p [sta::endpoints] {\n  \
      puts \"EP [get_full_name $p] [get_property $p slack_max]\"\n}\n";
 
@@ -294,6 +335,15 @@ pub fn script(s: &Script<'_>) -> String {
             out.display()
         );
     }
+    if s.power {
+        let _ = writeln!(
+            t,
+            "set_power_activity -input -activity {INPUT_ACTIVITY} -duty {INPUT_DUTY}"
+        );
+        for port in s.zero_inputs {
+            let _ = writeln!(t, "set_case_analysis 0 {port}");
+        }
+    }
     t.push_str(ENDPOINT_TAIL);
     if let Some(dir) = s.corner_dir {
         for (name, _) in &s.corners {
@@ -323,6 +373,9 @@ pub fn script(s: &Script<'_>) -> String {
              set lp [get_lib_pins [get_property $inst ref_name]/[get_property $pin lib_pin_name]]\n      \
              puts \"PINCAP [get_full_name $pin] [get_property $lp capacitance]\"\n    }\n  }\n}\n",
         );
+    }
+    if s.power {
+        t.push_str("report_power -digits 9\n");
     }
     t
 }
@@ -374,9 +427,10 @@ mod tests {
     #[test]
     fn endpoint_tail_is_the_one_script_uses() {
         let tail = ENDPOINT_TAIL;
-        assert!(
-            tail.contains("puts \"UNITS [sta::unit_scale time] [sta::unit_scale capacitance]\"\n")
-        );
+        assert!(tail.contains(
+            "puts \"UNITS [sta::unit_scale time] [sta::unit_scale capacitance] \
+                 [sta::unit_scale power]\"\n"
+        ));
         assert!(tail.contains("foreach p [sta::endpoints] {\n"));
         assert!(tail.contains("puts \"EP [get_full_name $p] [get_property $p slack_max]\"\n"));
         let base = Script {
@@ -391,6 +445,8 @@ mod tests {
             estimate: None,
             pin_caps: false,
             paths_json: None,
+            power: false,
+            zero_inputs: &[],
         };
         assert!(script(&base).ends_with(tail));
     }
@@ -410,6 +466,8 @@ mod tests {
             estimate: None,
             pin_caps: true,
             paths_json: Some(p("p.json")),
+            power: false,
+            zero_inputs: &[],
         };
         let sta = script(&base);
         assert!(sta.starts_with("read_liberty hd.lib\nread_verilog n.v\nlink_design top\nread_sdc c.sdc\nread_spef d.spef\n"), "{sta}");
@@ -458,6 +516,8 @@ mod tests {
             estimate: None,
             pin_caps: false,
             paths_json: None,
+            power: false,
+            zero_inputs: &[],
         });
         assert!(
             t.starts_with(
@@ -506,5 +566,71 @@ mod tests {
         assert!((m["a[1]/D"] - 500.0).abs() < 1e-9);
         assert!((m["y"] + 200.0).abs() < 1e-9);
         assert!(sta_slacks("{}").is_err());
+    }
+
+    /// The power script sets the input activity of `sc`, the constant inputs and prints
+    /// `report_power` after the endpoints, and `parse_tool` reads its rows as nW.
+    #[test]
+    fn the_power_script_and_its_table_are_read() {
+        let zero = ["test_en_i".to_owned()];
+        let p = Path::new;
+        let t = script(&Script {
+            lefs: &[],
+            liberty: p("hd.lib"),
+            corners: Vec::new(),
+            corner_dir: None,
+            design: p("n.v"),
+            top: "top",
+            sdc: p("c.sdc"),
+            spef: Some(p("d.spef")),
+            estimate: None,
+            pin_caps: false,
+            paths_json: None,
+            power: true,
+            zero_inputs: &zero,
+        });
+        assert!(
+            t.contains(
+                "read_spef d.spef\nreport_parasitic_annotation -report_unannotated\n\
+                 set_power_activity -input -activity 0.1 -duty 0.5\n\
+                 set_case_analysis 0 test_en_i\nputs \"UNITS"
+            ),
+            "{t}"
+        );
+        assert!(t.ends_with("report_power -digits 9\n"), "{t}");
+        let text = "UNITS 1e-09 1e-12 1e-09\n\
+            Group  Internal  Switching  Leakage  Total\n\
+            Power  Power  Power  Power (Watts)\n\
+            Sequential 8.5e-03 2.5e-03 2.5e-08 1.1e-02  22.1%\n\
+            Clock 3.8e-03 2.9e-03 3.75e-09 6.7e-03  13.5%\n\
+            Total 2.1e-02 2.8e-02 6.1e-08 5.0e-02 100.0%\n\
+            42.4%  57.6%  0.0%\n";
+        let o = parse_tool(text).unwrap();
+        assert_eq!(o.power_unit_w, Some(1e-9));
+        assert_eq!(o.power.len(), 3);
+        assert!((o.power["Sequential"][0] - 8.5e6).abs() < 1e-3);
+        assert!((o.power["Clock"][2] - 3.75).abs() < 1e-9);
+        assert!((o.power["Total"][3] - 5.0e7).abs() < 1e-3);
+        // A script without power prints no report and no activity.
+        let plain = script(&Script {
+            lefs: &[],
+            liberty: p("hd.lib"),
+            corners: Vec::new(),
+            corner_dir: None,
+            design: p("n.v"),
+            top: "top",
+            sdc: p("c.sdc"),
+            spef: None,
+            estimate: None,
+            pin_caps: false,
+            paths_json: None,
+            power: false,
+            zero_inputs: &zero,
+        });
+        assert!(
+            !plain.contains("power") || plain.contains("unit_scale power"),
+            "{plain}"
+        );
+        assert!(!plain.contains("report_power") && !plain.contains("case_analysis"));
     }
 }

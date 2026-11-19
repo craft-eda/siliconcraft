@@ -296,6 +296,8 @@ pub const SPEF_WRITE_UNUSABLE: Code = Code::note("APP1437");
 pub const SPEF_NET_TWICE: Code = Code::warning("APP1438");
 /// A step is given a knob that its timing model fixes.
 pub const STEP_MODEL_FIXES: Code = Code::note("APP1439");
+/// `power.report` names a scenario the design does not have.
+pub const UNKNOWN_POWER_SCENARIO: Code = Code::error("APP1439");
 
 /// A flow script has an extension whose front end this build does not have.
 pub const SCRIPT_FRONT_END_MISSING: Code = Code::error("APP1301");
@@ -1103,6 +1105,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SPEF_KEPT,
         summary: "nets of the RC corner keep their stored network",
         explanation: "`io.read_spef` replaces the network of each net it stores and leaves the other nets of the RC corner as they were, so the nets that the file does not cover (a net left out with a warning, or a net the file does not list) keep the network of `route.extract` or of an earlier read, and the timer uses it. The message gives the number of such nets. Severity: note.",
+    },
+    CodeInfo {
+        code: UNKNOWN_POWER_SCENARIO,
+        summary: "power.report names a scenario the design does not have",
+        explanation: "The `scenario` parameter of `power.report` names a scenario that the timer does not time. The message names it and lists the scenarios of the design (`timing.scenarios`). Give one of them, or leave `scenario` out to report every scenario. Severity: error.",
     },
     CodeInfo {
         code: SPEF_NET_TWICE,

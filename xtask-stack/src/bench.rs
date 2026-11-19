@@ -595,6 +595,14 @@ pub enum Suite {
         /// the endpoint slack against `OpenSTA` reading that SPEF; one corner, `tt`).
         #[arg(long, value_enum, default_value = "estimated")]
         parasitics: ParasiticsKind,
+        /// Correlate the power instead of the timing: the routed reference run of
+        /// `ibex.minimal` (the one of `--parasitics extracted`) with `power.report` of `sc`
+        /// against `report_power` of `OpenSTA`, both with the input defaults of `sc` and the
+        /// test enable of the clock gates at 0; the relative difference of the leakage,
+        /// internal and switching power of each group and of the total against the limits of
+        /// `bench/reference/timing.toml`. One corner (`tt`).
+        #[arg(long)]
+        power: bool,
     },
     /// The buffered-net model of the timer (`timing.buffered`) against the real buffer trees of
     /// `opt.buffer` on corpus designs (sky130): the signed per-sink delay and slew error
@@ -1599,8 +1607,9 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             set,
             corners,
             parasitics,
+            power,
         } => {
-            return crate::timing::run(root, designs, set, corners, *parasitics);
+            return crate::timing::run(root, designs, set, corners, *parasitics, *power);
         }
     };
     if let Some(name) = contest {

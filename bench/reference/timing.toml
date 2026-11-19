@@ -194,3 +194,41 @@ r_median = 1e-05      # measured 0.000080 %, floor 1e-5
 c_median = 0.00345138 # measured 0.27611 %
 c_p99 = 0.0290981     # measured 2.32785 %
 r_median = 1e-05      # measured 0.000140 %, floor 1e-5
+
+# The power correlation (`bench timing-correlate --power`): `power.report` of `sc` against
+# `report_power` of `OpenSTA` with our SPEF, on the routed reference run, with the input defaults
+# of `sc` on both sides and the test enable of the clock gate at 0. A limit is the largest
+# absolute relative difference `(sc - OpenSTA) / OpenSTA` of one part of one group, the measured
+# value of a run times 1.25 (a part that is 0 on both sides has the limit 0). The differences
+# of the registers and the combinational cells are large because the activity of a register
+# output differs by rule (the design page power-analysis lists the rules). A relative difference
+# is not below -1, so a limit above 1 cannot fail on the side of `sc` being lower.
+[[power]]
+name = "ibex.minimal"
+zero_inputs = ["test_en_i"]
+total_rel = 0.8534          # measured 0.682704
+
+[power.groups.clock_network]
+leakage_rel = 0.0002893  # measured 0.000231
+internal_rel = 0.2978    # measured 0.238276
+switching_rel = 0.002474 # measured 0.001979
+
+[power.groups.registers]
+leakage_rel = 0.006697 # measured 0.005357
+internal_rel = 0.3198  # measured 0.255865
+switching_rel = 1.218  # measured 0.974259
+
+[power.groups.combinational]
+leakage_rel = 0.02349 # measured 0.018794
+internal_rel = 1.127  # measured 0.90122
+switching_rel = 1.1   # measured 0.879709
+
+[power.groups.macros]
+leakage_rel = 0.0   # measured 0
+internal_rel = 0.0  # measured 0
+switching_rel = 0.0 # measured 0
+
+[power.groups.io]
+leakage_rel = 0.0   # measured 0
+internal_rel = 0.0  # measured 0
+switching_rel = 0.0 # measured 0

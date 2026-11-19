@@ -13,7 +13,7 @@
 //! from the extraction.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -23,10 +23,10 @@ use super::stats::{match_by_name, median, quantile, spearman};
 use super::terms;
 use super::{Tools, metric, run_sc, run_tcl};
 
-const DESIGN: &str = "ibex.minimal";
-const TOP: &str = "ibex_minimal_synth";
+pub(super) const DESIGN: &str = "ibex.minimal";
+pub(super) const TOP: &str = "ibex_minimal_synth";
 const FLOW: &str = "bench/flows/timing-correlate-extracted.toml";
-const LIMITS: &str = "bench/reference/timing.toml";
+pub(super) const LIMITS: &str = "bench/reference/timing.toml";
 const RULES: &str = "crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules";
 const FOLDER: &str = "bench/reference/ibex-routed";
 
@@ -341,15 +341,11 @@ fn unpack(root: &Path, dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Runs the correlation for the routed reference run.
-#[allow(
-    clippy::too_many_lines,
-    clippy::many_single_char_names,
-    reason = "one report: c and r are the net distributions, t the tools, o and a the sides"
-)]
-pub(super) fn run(t: &Tools, names: &[String]) -> Result<()> {
+/// The work folder of the routed reference run with its inputs, and the folder of the reference
+/// files unpacked; runs the flow of `sc` in it.
+pub(super) fn setup(t: &Tools, names: &[String], what: &str) -> Result<(PathBuf, PathBuf)> {
     if names.iter().any(|n| n != DESIGN) {
-        bail!("--parasitics extracted has the routed reference of {DESIGN} only");
+        bail!("{what} has the routed reference of {DESIGN} only");
     }
     let work = t
         .root
@@ -374,6 +370,17 @@ pub(super) fn run(t: &Tools, names: &[String]) -> Result<()> {
     }
     println!("{DESIGN}: routed reference run of {FOLDER}");
     run_sc(t, &work, &t.root.join(FLOW))?;
+    Ok((work, plain))
+}
+
+/// Runs the correlation for the routed reference run.
+#[allow(
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    reason = "one report: c and r are the net distributions, t the tools, o and a the sides"
+)]
+pub(super) fn run(t: &Tools, names: &[String]) -> Result<()> {
+    let (work, plain) = setup(t, names, "--parasitics extracted")?;
     let log = std::fs::read_to_string(work.join("sc.log"))?;
     println!("  sc diagnostics of the extraction:");
     for l in log.lines().filter(|l| l.contains("EXT0")) {
@@ -538,6 +545,8 @@ pub(super) fn run(t: &Tools, names: &[String]) -> Result<()> {
         estimate: None,
         pin_caps: false,
         paths_json: None,
+        power: false,
+        zero_inputs: &[],
     };
     let sta_theirs = parse_tool(&run_tcl(
         &t.sta,

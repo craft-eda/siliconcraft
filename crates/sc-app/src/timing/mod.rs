@@ -284,4 +284,4 @@ pub(crate) fn one_scenario_of(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

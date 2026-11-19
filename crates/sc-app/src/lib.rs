@@ -52,6 +52,7 @@ pub mod stream;
 pub(crate) mod synth;
 #[doc(hidden)]
 pub use timing::buffered::of_knobs as buffered_model;
+pub(crate) mod power;
 pub(crate) mod timing;
 pub mod trace;
 

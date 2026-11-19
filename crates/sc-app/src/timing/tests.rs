@@ -57,11 +57,11 @@ const GOLDEN: [[u64; 4]; 5] = [
     ],
 ];
 
-fn standard() -> Registry {
+pub(crate) fn standard() -> Registry {
     Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()
 }
 
-fn ctx() -> Ctx {
+pub(crate) fn ctx() -> Ctx {
     let mut ctx = Ctx::new(sc_db::Db::new());
     for d in LibFitKnobs::defs()
         .into_iter()
@@ -69,6 +69,7 @@ fn ctx() -> Ctx {
         .chain(TimingKnobs::defs())
         .chain(WireKnobs::defs())
         .chain(sc_timing::HfnKnobs::defs())
+        .chain(sc_power::PowerKnobs::defs())
         .chain([sc_kernel::backend_knob("sta")])
     {
         ctx.env.knobs.insert(d.name, d.default);
@@ -76,11 +77,11 @@ fn ctx() -> Ctx {
     ctx
 }
 
-fn run(reg: &Registry, id: &str, ctx: &mut Ctx, p: Value) -> Result<Value, Diagnostic> {
+pub(crate) fn run(reg: &Registry, id: &str, ctx: &mut Ctx, p: Value) -> Result<Value, Diagnostic> {
     reg.command(id).unwrap().run_json(ctx, p)
 }
 
-fn testdata(name: &str) -> String {
+pub(crate) fn testdata(name: &str) -> String {
     std::path::Path::new(crate::manifest_dir())
         .join("../sc-timing/testdata")
         .join(name)
@@ -89,7 +90,7 @@ fn testdata(name: &str) -> String {
 }
 
 /// A session with sky130 loaded and `small.v` with `small.sdc` read.
-fn session(reg: &Registry, dir: &std::path::Path) -> Ctx {
+pub(crate) fn session(reg: &Registry, dir: &std::path::Path) -> Ctx {
     session_with(reg, dir, &testdata("small.sdc"))
 }
 
@@ -136,7 +137,7 @@ fn session_of(reg: &Registry, dir: &std::path::Path, verilog: &str, sdc: &str) -
     ctx
 }
 
-fn events(ctx: &mut Ctx) -> (Vec<Diagnostic>, Vec<(String, f64)>) {
+pub(crate) fn events(ctx: &mut Ctx) -> (Vec<Diagnostic>, Vec<(String, f64)>) {
     let (d, m) = ctx.env.events.take_sorted();
     (
         d.into_iter().map(|(_, _, d)| d).collect(),

@@ -1,0 +1,336 @@
+//! `power.report`: the leakage, internal and switching power of the committed design.
+//!
+//! The command builds a timer without the buffered-net model (the power of the real nets), runs
+//! the activity propagation once and the power analysis once per scenario. It changes nothing.
+
+use std::collections::BTreeMap;
+
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::diag::Diagnostic;
+use sc_api::fact::Fact;
+use sc_api::knob::Knobs;
+use sc_core::id::NetId;
+use sc_kernel::Ctx;
+use sc_power::{Activity, ActivitySource, Group, InstPower, PowerKnobs};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::registry::Registry;
+use crate::timing::timer_without_model;
+
+/// The knob namespaces of `power.report`: the timer without the buffered-net model, and the power knobs.
+const KNOBS: &[&str] = &["timing", "wire", "kernel.backend.sta", "power"];
+
+#[cfg(test)]
+mod tests;
+
+pub(crate) fn add_all(reg: &mut Registry) {
+    reg.add(Box::new(ReportCmd));
+}
+
+/// The activity of one net, given by the user.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UserActivity {
+    /// The name of a net of the top module. A bus bit is `name[bit]`.
+    pub net: String,
+    /// The transition density in toggles per ns. Not negative.
+    pub density: f64,
+    /// The probability that the net is 1, from 0 to 1.
+    pub prob: f64,
+}
+
+/// The parameters of `power.report`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReportParams {
+    /// The name of a scenario (`timing.scenarios`). Without it every scenario is reported.
+    #[serde(default)]
+    pub scenario: Option<String>,
+    /// List the power of every instance of a library cell (default false). The list grows with
+    /// the design.
+    #[serde(default)]
+    pub per_instance: bool,
+    /// Activities for nets, which replace the ones the propagation would give. The nets
+    /// downstream take them as input.
+    #[serde(default)]
+    pub activity: Vec<UserActivity>,
+}
+
+/// The power of one group or of the total, in nW.
+#[derive(Debug, Serialize, JsonSchema)]
+#[allow(
+    clippy::struct_field_names,
+    reason = "the unit is part of the names of the output"
+)]
+pub struct PowerOut {
+    /// The leakage power, in nW.
+    pub leakage_nw: f64,
+    /// The internal power, in nW.
+    pub internal_nw: f64,
+    /// The switching power, in nW.
+    pub switching_nw: f64,
+    /// The sum of the three, in nW.
+    pub total_nw: f64,
+}
+
+fn power_out(p: &InstPower) -> PowerOut {
+    PowerOut {
+        leakage_nw: p.leakage_nw + 0.0,
+        internal_nw: p.internal_nw + 0.0,
+        switching_nw: p.switching_nw + 0.0,
+        total_nw: p.total_nw() + 0.0,
+    }
+}
+
+/// The power of one group.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct GroupOut {
+    /// `clock network`, `registers`, `combinational`, `macros` or `I/O`.
+    pub group: String,
+    /// The sum over the instances of the group.
+    #[serde(flatten)]
+    pub power: PowerOut,
+}
+
+/// The power of one instance.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct InstOut {
+    /// The name of the instance.
+    pub instance: String,
+    /// The power of the instance.
+    #[serde(flatten)]
+    pub power: PowerOut,
+}
+
+/// The share of nets by the source of their activity, from 0 to 1.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SharesOut {
+    /// Nets that took the default input activity.
+    pub default: f64,
+    /// Nets of clocks.
+    pub clock: f64,
+    /// Nets whose activity is propagated from the cells.
+    pub propagated: f64,
+    /// Nets whose activity the user gave.
+    pub user: f64,
+}
+
+/// The power of one scenario.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ScenarioOut {
+    /// The name of the scenario.
+    pub scenario: String,
+    /// The five groups, in report order.
+    pub groups: Vec<GroupOut>,
+    /// The sum of the groups.
+    pub total: PowerOut,
+    /// The instances of library cells, in instance order. Empty unless `per_instance`.
+    pub instances: Vec<InstOut>,
+}
+
+/// The output of `power.report`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ReportOut {
+    /// The share of nets by the source of their activity. It does not depend on the scenario.
+    pub activity_share: SharesOut,
+    /// One entry per scenario reported, in scenario order.
+    pub scenarios: Vec<ScenarioOut>,
+}
+
+/// The nets of the top module by the names in `user`, as the propagation takes them.
+///
+/// # Errors
+/// `PWR0010` for a name that is no net of the top module.
+fn user_nets(ctx: &Ctx, user: &[UserActivity]) -> Result<BTreeMap<NetId, Activity>, Diagnostic> {
+    let snap = ctx.db.snapshot();
+    let d = &snap.design;
+    let mut by_name: BTreeMap<String, NetId> = BTreeMap::new();
+    if !user.is_empty() {
+        for i in 0..d.nets.len() {
+            if !*d.nets.alive.get(i) || Some(*d.nets.parent.get(i)) != d.top {
+                continue;
+            }
+            let mut name = d.names.get(d.nets.name.get(i).raw()).to_string();
+            let bit = *d.nets.bit.get(i);
+            if bit != i32::MIN {
+                name = format!("{name}[{bit}]");
+            }
+            by_name.entry(name).or_insert_with(|| NetId::new(i));
+        }
+    }
+    let mut out = BTreeMap::new();
+    for u in user {
+        let Some(&net) = by_name.get(&u.net) else {
+            return Err(Diagnostic::new(
+                sc_power::codes::UNKNOWN_NET,
+                format!("the net `{}` is not a net of the top module", u.net),
+            ));
+        };
+        out.insert(
+            net,
+            Activity {
+                density: u.density,
+                prob: u.prob,
+                source: ActivitySource::User,
+            },
+        );
+    }
+    Ok(out)
+}
+
+struct ReportCmd;
+
+impl Command<Ctx> for ReportCmd {
+    type Params = ReportParams;
+    type Output = ReportOut;
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "power.report",
+            "Report the leakage, internal and switching power of the design",
+            CommandKind::Query,
+            Stability::Experimental,
+            KNOBS,
+            &[],
+        )
+        .with_description(
+            "Computes the power of the committed design for each scenario (`timing.scenarios`) or for the one `scenario` names (an unknown name is `APP1439`). The result is the leakage, internal and switching power in nW of five groups (`clock network`, `registers`, `combinational`, `macros`, `I/O`) and their sum, and with `per_instance` the same for every instance of a library cell.\n\n\
+            The activity of every net comes from the input defaults (`power.input_activity`, `power.input_duty`), the clocks of the constraints, the propagation through the cell functions under independent inputs, and the values in `activity`, which replace what the propagation gives (a net the design does not have is `PWR0010`, a value out of range `PWR0009`). `activity_share` gives the share of nets of each source: default, clock, propagated and user. The notes of the activity and of the power name what was assumed, with counts (`PWR0001` to `PWR0027`). The metrics `power.<group>.<part>_nw` and `power.total.<part>_nw` (`clock_network`, `registers`, `combinational`, `macros`, `io`; `leakage`, `internal`, `switching`, `total`) are those of the first scenario reported.\n\n\
+            The supply voltage is `nom_voltage` of the library; a library without it is `PWR0017`. The command builds the timer from the committed design, ignores `timing.buffered`, and changes nothing.",
+        )
+        .with_examples(const { &[
+            Example::flow(
+                "Report the power of a netlist",
+                r#"[knobs.diag.policy]
+TIM0303 = "allow"
+TIM0304 = "allow"
+
+[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+
+[[step]]
+path = "constraints"
+command = "io.read_sdc"
+params = { files = ["crates/sc-app/help/data/flat.sdc"] }
+
+[[step]]
+path = "power"
+command = "power.report"
+params = { per_instance = false }
+"#,
+            ),
+        ]})
+        .with_see_also(&["timing.report", "timing.scenarios"])
+        .with_diagnostics(&[
+            "PWR0001", "PWR0009", "PWR0010", "PWR0017", "PWR0018", "PWR0025", "APP1439",
+        ])
+        .with_plain_strings(&["scenario", "activity[].net", "scenarios[].groups[].group", "scenarios[].scenario", "scenarios[].instances[].instance"])
+        .with_phases(&["build", "update", "power"])
+        .with_facts(&[Fact::Library, Fact::Netlist, Fact::Constraints], &[], &[])
+    }
+
+    fn run(&self, ctx: &mut Ctx, p: ReportParams) -> Result<ReportOut, Diagnostic> {
+        let knobs = PowerKnobs::from_values(&ctx.env.knobs)?;
+        let user = user_nets(ctx, &p.activity)?;
+        let mut t = timer_without_model(ctx)?;
+        let list: Vec<(u16, String)> = {
+            let all: Vec<&str> = t.scenarios().iter().map(|s| s.name.as_str()).collect();
+            match &p.scenario {
+                Some(n) => match all.iter().position(|s| s == n) {
+                    Some(i) => vec![(u16::try_from(i).unwrap_or(u16::MAX), n.clone())],
+                    None => {
+                        return Err(Diagnostic::new(
+                            crate::codes::UNKNOWN_POWER_SCENARIO,
+                            format!(
+                                "the scenario `{n}` does not exist; the design has: {}",
+                                all.join(", ")
+                            ),
+                        ));
+                    }
+                },
+                None => all
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| (u16::try_from(i).unwrap_or(u16::MAX), (*n).to_owned()))
+                    .collect(),
+            }
+        };
+        let snap = ctx.db.snapshot();
+        let phase = ctx.env.live.phase("power");
+        let (act, notes) = sc_power::propagate(&t, &snap, &knobs, &user, &ctx.env.job)?;
+        for n in notes {
+            ctx.env.emit(n);
+        }
+        let share = act.share();
+        let mut scenarios = Vec::with_capacity(list.len());
+        for (i, name) in list {
+            let (rep, notes) =
+                sc_power::analyse(&mut t, sc_timing::Scenario(i), &snap, &act, &ctx.env.job)?;
+            for n in notes {
+                ctx.env.emit(n);
+            }
+            let d = &snap.design;
+            let instances = if p.per_instance {
+                rep.per_inst
+                    .iter()
+                    .map(|(inst, pw)| InstOut {
+                        instance: d.names.get(d.insts.name.get(inst.raw()).raw()).to_string(),
+                        power: power_out(pw),
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            scenarios.push(ScenarioOut {
+                scenario: name,
+                groups: Group::ALL
+                    .iter()
+                    .map(|g| GroupOut {
+                        group: g.name().to_owned(),
+                        power: power_out(&rep.groups.get(g).copied().unwrap_or_default()),
+                    })
+                    .collect(),
+                total: power_out(&rep.total()),
+                instances,
+            });
+        }
+        drop(phase);
+        // The metrics of the first scenario reported: `power.<group>.<part>_nw` for the five
+        // groups and `power.total.<part>_nw`.
+        if let Some(first) = scenarios.first() {
+            let mut metric = |key: &str, p: &PowerOut| {
+                for (part, v) in [
+                    ("leakage", p.leakage_nw),
+                    ("internal", p.internal_nw),
+                    ("switching", p.switching_nw),
+                    ("total", p.total_nw),
+                ] {
+                    ctx.env
+                        .events
+                        .metric(None, &format!("power.{key}.{part}_nw"), v);
+                }
+            };
+            for (g, out) in Group::ALL.iter().zip(&first.groups) {
+                metric(g.key(), &out.power);
+            }
+            metric("total", &first.total);
+        }
+        Ok(ReportOut {
+            activity_share: SharesOut {
+                default: share[0],
+                clock: share[1],
+                propagated: share[2],
+                user: share[3],
+            },
+            scenarios,
+        })
+    }
+}
