@@ -110,10 +110,7 @@ mod tests {
             ("sc-bookshelf", vec!["BKS"]),
             ("sc-routefmt", vec!["GDE", "IGR"]),
             ("sc-gds", vec!["GDS"]),
-            (
-                "sc-io",
-                vec!["BKS", "DEF", "GDS", "LEF", "SDC", "VLG"],
-            ),
+            ("sc-io", vec!["BKS", "DEF", "GDS", "LEF", "SDC", "VLG"]),
             ("sc-db", vec!["SCL", "DB"]),
             ("sc-spef", vec!["SPF"]),
             ("sc-rcx-rules", vec!["RCX"]),
@@ -301,9 +298,7 @@ mod tests {
             "sc-gds" if !is_gds_reader(number) => Some(format!(
                 "{code} in sc-gds is not one of GDS0001 to GDS0007, GDS0010"
             )),
-            "sc-io" if is_gds_reader(number) => {
-                Some(format!("{code} in sc-io belongs to sc-gds"))
-            }
+            "sc-io" if is_gds_reader(number) => Some(format!("{code} in sc-io belongs to sc-gds")),
             _ => None,
         }
     }

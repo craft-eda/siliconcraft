@@ -15,13 +15,13 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use proptest::prelude::*;
+use sc_bookshelf::{
+    Bookshelf, CONSTRUCTS, Masters, masters, read_nets, read_nodes, read_pl, read_scl,
+};
 use sc_core::geom::{Orient, Point, Rect};
 use sc_db::library::model::{MasterClass, Shape};
 use sc_db::{Db, Design, LibSet, LoadedLib, MasterRef, PlaceStatus};
 use sc_format::coverage::Support;
-use sc_bookshelf::{
-    Bookshelf, CONSTRUCTS, Masters, masters, read_nets, read_nodes, read_pl, read_scl,
-};
 use sc_io::bookshelf::{FileNames, WRITTEN, Written, load, site_size, write};
 use sc_libbuild::{SyntheticKnobs, build_synthetic, source};
 

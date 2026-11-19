@@ -6,8 +6,8 @@
 
 use sc_api::diag::Diagnostic;
 
-use sc_format::Span;
 use crate::codes::BKS0001;
+use sc_format::Span;
 
 /// The kind of a token.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -6,8 +6,8 @@
 //! technology files of the two platforms the project reads (see the design page on GDS stream
 //! out); `tests/it/keywords.rs` checks it against this table both ways.
 
-use sc_format::coverage::Construct;
 use sc_api::construct_table;
+use sc_format::coverage::Construct;
 
 /// Every element the reader knows. Any other child of `technology`, `reader-options` or `lefdef`
 /// is `GDS0002`.

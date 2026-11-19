@@ -390,8 +390,6 @@ pub const GDS0012: Code = Code::error("GDS0012");
 /// A name a stream cannot hold.
 pub const GDS0013: Code = Code::error("GDS0013");
 
-
-
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {

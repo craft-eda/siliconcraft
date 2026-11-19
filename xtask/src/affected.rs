@@ -688,7 +688,10 @@ mod tests {
         // sc-steiner uses the Bookshelf reader in a test, so a change of the database mapping
         // layer does not select it, and a change of the reader does.
         let def = sel(&ws, &["crates/sc-io/src/def/read.rs"]);
-        assert!(!def.crates.contains("sc-steiner"), "sc-steiner does not follow sc-io");
+        assert!(
+            !def.crates.contains("sc-steiner"),
+            "sc-steiner does not follow sc-io"
+        );
         let bks = sel(&ws, &["crates/sc-bookshelf/src/read.rs"]);
         for c in ["sc-bookshelf", "sc-io", "sc-steiner", "sc-place"] {
             assert!(bks.crates.contains(c), "{c} follows sc-bookshelf");

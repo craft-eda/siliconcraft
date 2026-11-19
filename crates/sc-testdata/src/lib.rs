@@ -143,8 +143,8 @@ pub const LEF60: &str = include_str!("../../sc-io/testdata/lef/lef60.lef");
 /// named ordered scan chains and a group with `POWERDOMAIN` and `COMPONENTS`.
 pub const SKY130_60_DEF: &str = include_str!("../../sc-io/testdata/def/sky130_60.def");
 
-/// The KLayout technology file of the OpenROAD-flow-scripts platform `sky130hd`, as it is.
+/// The `KLayout` technology file of the OpenROAD-flow-scripts platform `sky130hd`, as it is.
 pub const SKY130HD_LYT: &str = include_str!("../../sc-io/testdata/gds/sky130hd.lyt");
 
-/// The KLayout technology file of the OpenROAD-flow-scripts platform `asap7`, as it is.
+/// The `KLayout` technology file of the OpenROAD-flow-scripts platform `asap7`, as it is.
 pub const ASAP7_LYT: &str = include_str!("../../sc-io/testdata/gds/asap7.lyt");

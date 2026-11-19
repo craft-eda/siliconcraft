@@ -12,10 +12,10 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
+use sc_bookshelf::{Bookshelf, masters, read_nets, read_nodes, read_pl, read_scl};
 use sc_core::geom::Point;
 use sc_db::library::model::Library;
 use sc_db::{Db, LibSet, LoadedLib};
-use sc_bookshelf::{Bookshelf, masters, read_nets, read_nodes, read_pl, read_scl};
 use sc_io::bookshelf::{load, site_size};
 use sc_kernel::Job;
 use sc_libbuild::{SyntheticKnobs, build_synthetic, source};

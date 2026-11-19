@@ -7,8 +7,8 @@ use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _,
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
-use sc_db::{LibSet, LoadedLib};
 use sc_bookshelf::{Files, masters, read};
+use sc_db::{LibSet, LoadedLib};
 use sc_io::bookshelf::{BKS0106, BKS0115, BKS0117, BKS0203, FileNames, load, site_size, write};
 use sc_kernel::Ctx;
 use sc_libbuild::{LibSyntheticKnobs, SourceFile, build_synthetic, source};

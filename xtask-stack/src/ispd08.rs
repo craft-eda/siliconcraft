@@ -30,12 +30,12 @@ use sc_core::geom::{Point, Rect};
 use sc_core::id::LayerId;
 use sc_grid::capacity::{CapacityMap, LayerMap, TRACK_FRAC_BITS};
 use sc_grid::tiles::TileGrid;
-use sc_routefmt::ispd08::{Problem, RouteNet, Segment};
 use sc_kernel::Job;
 use sc_route::{
     LogisticCost, Negotiation, PatternDp, PatternRouter, PlacedView, RouteEstimateKnobs,
     RouteGlobalKnobs, RouteGrid, RouteMazeKnobs, RouterParts, RowUnits, SteinerTopology,
 };
+use sc_routefmt::ispd08::{Problem, RouteNet, Segment};
 use sc_steiner::SteinerKnobs;
 use serde::Deserialize;
 

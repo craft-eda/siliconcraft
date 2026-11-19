@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
 
-use crate::rec::{from_real8, ty};
 use crate::codes::{GDS0005, GDS0006, GDS0007, GDS0010};
+use crate::rec::{from_real8, ty};
 
 /// A structure of a cell file: its name, its bytes (`BGNSTR` to `ENDSTR`) and the structures
 /// it places.
@@ -298,8 +298,8 @@ pub fn stand_in(dbu_per_um: u32, cells: &[(String, i32, i32)]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use crate::rec::{dt, put, put_none, put_real, put_str};
     use super::*;
+    use crate::rec::{dt, put, put_none, put_real, put_str};
 
     /// A stream of the structures `(name, refs)`.
     pub(crate) fn stream(dbu_per_um: u32, structs: &[(&str, &[&str])]) -> Vec<u8> {

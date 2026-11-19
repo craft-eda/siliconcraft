@@ -8,8 +8,8 @@ use std::collections::HashMap;
 
 use sc_api::diag::Diagnostic;
 
-use crate::model::{Bookshelf, NodeKind, PinDir};
 use crate::codes::{BKS0110, BKS0111, BKS0112};
+use crate::model::{Bookshelf, NodeKind, PinDir};
 
 /// A master: the geometry that nodes share.
 #[derive(Clone, Debug, PartialEq)]
@@ -170,8 +170,8 @@ pub fn masters(b: &Bookshelf) -> Result<Masters, Vec<Diagnostic>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sc_format::Spanned;
     use crate::model::{Net, NetPin, Node};
+    use sc_format::Spanned;
 
     fn sp(s: &str) -> Spanned<String> {
         Spanned {

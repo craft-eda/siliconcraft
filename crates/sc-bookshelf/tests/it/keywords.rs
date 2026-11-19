@@ -8,11 +8,7 @@ use sc_format::coverage::{EXTRA, parse_inventory, report};
 #[test]
 fn the_inventory_and_the_table_match() {
     let items = parse_inventory(sc_bookshelf::INVENTORY).unwrap();
-    assert!(
-        items.len() >= 60,
-        "inventory is too short: {}",
-        items.len()
-    );
+    assert!(items.len() >= 60, "inventory is too short: {}", items.len());
     let r = report(sc_bookshelf::CONSTRUCTS, &items);
     assert_eq!(r.problems(), Vec::<String>::new());
 }

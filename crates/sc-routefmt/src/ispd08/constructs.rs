@@ -4,8 +4,8 @@
 //! The inventory in `data/ispd08-inventory.tsv` lists the constructs of the contest page and
 //! of the evaluation script; `tests/it/keywords.rs` checks it against this table both ways.
 
-use sc_format::coverage::Construct;
 use sc_api::construct_table;
+use sc_format::coverage::Construct;
 
 /// Every line form the readers know. Any other line is `IGR0001` (problem) or `IGR0101`
 /// (route).

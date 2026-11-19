@@ -6,12 +6,12 @@
 
 use sc_api::diag::{Code, Diagnostic};
 
+use crate::codes::{BKS0001, BKS0002, BKS0003, BKS0004, BKS0005, BKS0006, BKS0007, BKS0118};
 use crate::constructs;
 use crate::model::{
     Aux, Bookshelf, BsOrient, FileKind, Fixed, Net, NetPin, Node, NodeKind, PinDir, Place, SclRow,
 };
 use crate::scan::{Kind, Scanner, Tok};
-use crate::codes::{BKS0001, BKS0002, BKS0003, BKS0004, BKS0005, BKS0006, BKS0007, BKS0118};
 use sc_format::coverage::{Tally, lookup};
 use sc_format::{ReadResult, Span, Spanned, check_len};
 use sc_text::num;

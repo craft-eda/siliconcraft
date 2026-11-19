@@ -14,9 +14,9 @@ mod bookshelf {
     mod load {
         use std::sync::Arc;
 
+        use sc_bookshelf::{Bookshelf, Masters, masters, read_nets, read_nodes, read_pl, read_scl};
         use sc_core::geom::{Orient, Point, Rect};
         use sc_db::{Db, LibSet, PlaceStatus};
-        use sc_bookshelf::{Bookshelf, Masters, masters, read_nets, read_nodes, read_pl, read_scl};
         use sc_io::bookshelf::{BookshelfSummary, load, site_size};
         use sc_libbuild::{SyntheticKnobs, build_synthetic, source};
 
