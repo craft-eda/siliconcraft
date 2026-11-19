@@ -1266,6 +1266,7 @@ impl SearchGraph for NetView<'_> {
             if j != NONE && d != NONE && !came_by(l + 1, j, d) {
                 let r = self.region[l + 1];
                 if j >= r.0 && j < r.1 && d >= r.2 && d < r.3 && usable(&self.g.grids[l + 1], j) {
+                    let up = &self.g.grids[l + 1];
                     let mut cost = self.prices.via + self.overhead(l, i, c, ke);
                     if !self.g.via_ok(node) {
                         cost += self.blocked_via();
@@ -1277,6 +1278,11 @@ impl SearchGraph for NetView<'_> {
                         marks.via_space[node],
                         self.extra.via(node),
                     );
+                    // A via where either line is no track pays the grid multiple of the row
+                    // (`setGridCostU` of the grid graph).
+                    if g.off_track[i as usize] || up.off_track[j as usize] {
+                        cost += self.prices.via * self.prices.off_track.saturating_sub(1);
+                    }
                     cost += self.gap(marks.via_gap[node]);
                     cost += self.cut_pair(marks.cut_at(node));
                     cost += run
@@ -1286,7 +1292,6 @@ impl SearchGraph for NetView<'_> {
                     if !self.in_guide(l + 1, j, d) {
                         cost += self.prices.off_guide_via;
                     }
-                    let up = &self.g.grids[l + 1];
                     let h = self.h_at(l + 1, up.pos_line[j as usize], up.pos_coord[d as usize]);
                     f(
                         self.state(l + 1, j, d, self.after_via(l + 1), CLS_UP),
@@ -1315,6 +1320,9 @@ impl SearchGraph for NetView<'_> {
                         marks.via_space[site],
                         self.extra.via(site),
                     );
+                    if g.off_track[i as usize] || below.off_track[j as usize] {
+                        cost += self.prices.via * self.prices.off_track.saturating_sub(1);
+                    }
                     cost += self.gap(marks.via_gap[site]);
                     cost += self.cut_pair(marks.cut_at(site));
                     cost += run
@@ -1361,8 +1369,17 @@ impl SearchGraph for NetView<'_> {
             let wm = &marks.ww[l];
             // A step at the coordinate of a terminal is for the nets that have one there.
             let taken = g.ww_priv[k0 as usize] && g.ww_own.binary_search(&(k0, self.me)).is_err();
+            // A path does not step back across to the line it came from at the same coordinate
+            // (`isExpandable`: the reverse of the last direction): the out-and-back costs
+            // nothing and leaves a stub the route-line rule keeps.
+            let came_across = back
+                .first()
+                .filter(|&&b| self.pin_of(b).is_none())
+                .map(|&b| self.decode(b))
+                .filter(|x| x.0 == l && x.2 == c)
+                .map(|x| x.1);
             let mut across = |j: u32, site: usize| {
-                if taken || !g.ww_has(site) || !usable(g, j) {
+                if taken || !g.ww_has(site) || !usable(g, j) || came_across == Some(j) {
                     return;
                 }
                 let len = (g.pos_line[j as usize] - g.pos_line[i as usize]).unsigned_abs();
@@ -4074,6 +4091,62 @@ mod tests {
         assert_eq!(probe(false), (true, true, true));
         // With it the row of the point has the via and no wire; a track keeps its wire.
         assert_eq!(probe(true), (false, true, true));
+    }
+
+    #[test]
+    fn a_wrong_way_step_does_not_go_back_to_the_node_the_path_came_from() {
+        let fix = wrong_way_fix();
+        let kit = wrong_way_kit(&fix);
+        let g = wrong_way_graph(&kit);
+        let a = node(&g, &kit, 0, 700, 500);
+        let b = node(&g, &kit, 0, 700, 700);
+        let reach = |back: &[u32]| {
+            with_view(&kit, &g, b, |view| {
+                let (l, i, c, ..) = view.decode_cls(view.state_of_node(b, 0));
+                let v = view.state(l, i, c, 0, 0);
+                let mut hit = false;
+                view.edges(v, back, |u, _, _| hit |= view.node_of_state(u) == a);
+                hit
+            })
+        };
+        // The step to the neighbouring line is there, and it is not when the path came by it.
+        assert!(reach(&[]));
+        let from_a = with_view(&kit, &g, b, |view| view.state_of_node(a, 0));
+        assert!(!reach(&[from_a]));
+    }
+
+    #[test]
+    fn a_via_at_an_off_grid_crossing_pays_the_grid_multiple_up_and_down() {
+        // The point (300, 550) is on a track of `m2` and off the tracks of `m1`.
+        let at = Point { x: 300, y: 550 };
+        let fix = Fix::new(0);
+        let kit = fix.kit();
+        let mut uses: Vec<LayerUse> = kit.layers.iter().map(|_| LayerUse::default()).collect();
+        super::force_point(&kit, &mut uses, 0, at);
+        let mut g = WindowGraph::build(&kit, rect(0, 0, 2000, 2000), (0, 0), (1, 1), &uses);
+        g.terminal(&kit, 0, at, ME);
+        g.finish(&kit);
+        let low = |x, y| node(&g, &kit, 0, x, y);
+        let high = |x, y| node(&g, &kit, 1, x, y);
+        let via = |off_track: u64, from: u32, to: u32| {
+            GRID_PRICES.with(|c| c.set(Some((3, off_track, 64))));
+            let cost = with_view(&kit, &g, from, |v| edge_cost(v, to, from));
+            GRID_PRICES.with(|c| c.set(None));
+            cost.unwrap()
+        };
+        // Up and down at the off-track row: two more grid multiples of the via.
+        let (off_low, off_high) = (low(300, 550), high(300, 550));
+        assert_eq!(
+            via(3, off_high, off_low) - via(1, off_high, off_low),
+            2 * 64
+        );
+        assert_eq!(
+            via(3, off_low, off_high) - via(1, off_low, off_high),
+            2 * 64
+        );
+        // A crossing on both tracks pays nothing extra.
+        let (on_low, on_high) = (low(300, 500), high(300, 500));
+        assert_eq!(via(3, on_high, on_low), via(1, on_high, on_low));
     }
 
     #[test]
