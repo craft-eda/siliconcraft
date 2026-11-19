@@ -51,10 +51,17 @@ pub struct ReportParams {
     /// the design.
     #[serde(default)]
     pub per_instance: bool,
-    /// Activities for nets, which replace the ones the propagation would give. The nets
+    /// Activities for nets, which replace the ones the propagation would give. A net may be
+    /// given once (twice is `PWR0028`). The nets
     /// downstream take them as input.
     #[serde(default)]
     pub activity: Vec<UserActivity>,
+    /// A file to write the activity of every net of the top module to, one line per net in
+    /// design order: the name, the density in toggles per ns, the probability and the source
+    /// (`default`, `clock`, `propagated` or `user`), separated by tabs. The file grows with the
+    /// design. Without it nothing is written.
+    #[serde(default)]
+    pub nets_out: Option<String>,
 }
 
 /// The power of one group or of the total, in nW.
@@ -138,6 +145,53 @@ pub struct ReportOut {
     pub scenarios: Vec<ScenarioOut>,
 }
 
+/// The name of net `i` of the top module as `activity` writes it (`name` or `name[bit]`), or
+/// `None` for a net that is dead or of another module.
+fn net_name(d: &sc_db::Design, i: u32) -> Option<String> {
+    if !*d.nets.alive.get(i) || Some(*d.nets.parent.get(i)) != d.top {
+        return None;
+    }
+    let name = d.names.get(d.nets.name.get(i).raw()).to_string();
+    let bit = *d.nets.bit.get(i);
+    Some(if bit == i32::MIN {
+        name
+    } else {
+        format!("{name}[{bit}]")
+    })
+}
+
+/// Writes the activity of every net of the top module to `path`.
+///
+/// # Errors
+/// `APP1440` when the file cannot be written.
+fn write_nets(
+    snap: &sc_db::Snapshot,
+    act: &sc_power::Activities,
+    path: &str,
+) -> Result<(), Diagnostic> {
+    use std::fmt::Write as _;
+    let d = &snap.design;
+    let mut text = String::new();
+    for i in 0..d.nets.len() {
+        let (Some(name), Some(a)) = (net_name(d, i), act.get(NetId::new(i))) else {
+            continue;
+        };
+        let source = match a.source {
+            ActivitySource::Default => "default",
+            ActivitySource::Clock => "clock",
+            ActivitySource::Propagated => "propagated",
+            ActivitySource::User => "user",
+        };
+        let _ = writeln!(text, "{name}\t{}\t{}\t{source}", a.density, a.prob);
+    }
+    std::fs::write(path, text).map_err(|e| {
+        Diagnostic::new(
+            crate::codes::POWER_NETS_OUT,
+            format!("cannot write {path}: {e}"),
+        )
+    })
+}
+
 /// The nets of the top module by the names in `user`, as the propagation takes them.
 ///
 /// # Errors
@@ -148,15 +202,9 @@ fn user_nets(ctx: &Ctx, user: &[UserActivity]) -> Result<BTreeMap<NetId, Activit
     let mut by_name: BTreeMap<String, NetId> = BTreeMap::new();
     if !user.is_empty() {
         for i in 0..d.nets.len() {
-            if !*d.nets.alive.get(i) || Some(*d.nets.parent.get(i)) != d.top {
-                continue;
+            if let Some(name) = net_name(d, i) {
+                by_name.entry(name).or_insert_with(|| NetId::new(i));
             }
-            let mut name = d.names.get(d.nets.name.get(i).raw()).to_string();
-            let bit = *d.nets.bit.get(i);
-            if bit != i32::MIN {
-                name = format!("{name}[{bit}]");
-            }
-            by_name.entry(name).or_insert_with(|| NetId::new(i));
         }
     }
     let mut out = BTreeMap::new();
@@ -167,14 +215,17 @@ fn user_nets(ctx: &Ctx, user: &[UserActivity]) -> Result<BTreeMap<NetId, Activit
                 format!("the net `{}` is not a net of the top module", u.net),
             ));
         };
-        out.insert(
-            net,
-            Activity {
-                density: u.density,
-                prob: u.prob,
-                source: ActivitySource::User,
-            },
-        );
+        let given = Activity {
+            density: u.density,
+            prob: u.prob,
+            source: ActivitySource::User,
+        };
+        if out.insert(net, given).is_some() {
+            return Err(Diagnostic::new(
+                sc_power::codes::DUPLICATE_NET,
+                format!("the net `{}` is given twice in `activity`", u.net),
+            ));
+        }
     }
     Ok(out)
 }
@@ -196,7 +247,7 @@ impl Command<Ctx> for ReportCmd {
         )
         .with_description(
             "Computes the power of the committed design for each scenario (`timing.scenarios`) or for the one `scenario` names (an unknown name is `APP1439`). The result is the leakage, internal and switching power in nW of five groups (`clock network`, `registers`, `combinational`, `macros`, `I/O`) and their sum, and with `per_instance` the same for every instance of a library cell.\n\n\
-            The activity of every net comes from the input defaults (`power.input_activity`, `power.input_duty`), the clocks of the constraints, the propagation through the cell functions under independent inputs, and the values in `activity`, which replace what the propagation gives (a net the design does not have is `PWR0010`, a value out of range `PWR0009`). `activity_share` gives the share of nets of each source: default, clock, propagated and user. The notes of the activity and of the power name what was assumed, with counts (`PWR0001` to `PWR0027`). The metrics `power.<group>.<part>_nw` and `power.total.<part>_nw` (`clock_network`, `registers`, `combinational`, `macros`, `io`; `leakage`, `internal`, `switching`, `total`) are those of the first scenario reported.\n\n\
+            The activity of every net comes from the input defaults (`power.input_activity`, `power.input_duty`), the clocks of the constraints, the propagation through the cell functions under independent inputs, and the values in `activity`, which replace what the propagation gives (a net the design does not have is `PWR0010`, a net given twice `PWR0028`, a value out of range `PWR0009`). `nets_out` writes the activity of every net to a file. `activity_share` gives the share of nets of each source: default, clock, propagated and user. The notes of the activity and of the power name what was assumed, with counts (`PWR0001` to `PWR0027`). The metrics `power.<group>.<part>_nw` and `power.total.<part>_nw` (`clock_network`, `registers`, `combinational`, `macros`, `io`; `leakage`, `internal`, `switching`, `total`) are those of the first scenario reported.\n\n\
             The supply voltage is `nom_voltage` of the library; a library without it is `PWR0017`. The command builds the timer from the committed design, ignores `timing.buffered`, and changes nothing.",
         )
         .with_examples(const { &[
@@ -230,9 +281,9 @@ params = { per_instance = false }
         ]})
         .with_see_also(&["timing.report", "timing.scenarios"])
         .with_diagnostics(&[
-            "PWR0001", "PWR0009", "PWR0010", "PWR0017", "PWR0018", "PWR0025", "APP1439",
+            "PWR0001", "PWR0009", "PWR0010", "PWR0017", "PWR0018", "PWR0025", "PWR0028", "APP1439", "APP1440",
         ])
-        .with_plain_strings(&["scenario", "activity[].net", "scenarios[].groups[].group", "scenarios[].scenario", "scenarios[].instances[].instance"])
+        .with_plain_strings(&["scenario", "nets_out", "activity[].net", "scenarios[].groups[].group", "scenarios[].scenario", "scenarios[].instances[].instance"])
         .with_phases(&["build", "update", "power"])
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Constraints], &[], &[])
     }
@@ -270,6 +321,9 @@ params = { per_instance = false }
             ctx.env.emit(n);
         }
         let share = act.share();
+        if let Some(path) = &p.nets_out {
+            write_nets(&snap, &act, path)?;
+        }
         let mut scenarios = Vec::with_capacity(list.len());
         for (i, name) in list {
             let (rep, notes) =

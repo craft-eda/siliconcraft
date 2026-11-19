@@ -35,6 +35,9 @@ pub const CLOCK_DUTY: Code = Code::note("PWR0015");
 /// Two clocks have their source on one net.
 pub const CLOCK_SHARED: Code = Code::note("PWR0016");
 
+/// A user activity names a net twice.
+pub const DUPLICATE_NET: Code = Code::error("PWR0028");
+
 /// A library has no `nom_voltage`, so the switching power has no supply voltage.
 pub const NO_VOLTAGE: Code = Code::error("PWR0017");
 /// A cell has leakage states that no group covers and no cell leakage value.
@@ -146,6 +149,13 @@ pub const CODES: &[CodeInfo] = &[
         summary: "Activity for an unknown net",
         explanation: "A user activity names a net that is not a net of the flat design below \
                       the top module. The message gives the net identifier. Severity: error.",
+    },
+    CodeInfo {
+        code: DUPLICATE_NET,
+        summary: "Activity given twice for one net",
+        explanation: "Two entries of the user activities name the same net, so there are two \
+                      values for it and the run does not choose between them. The message \
+                      gives the name of the net. Severity: error.",
     },
     CodeInfo {
         code: NO_LIBRARY,

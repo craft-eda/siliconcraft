@@ -298,6 +298,8 @@ pub const SPEF_NET_TWICE: Code = Code::warning("APP1438");
 pub const STEP_MODEL_FIXES: Code = Code::note("APP1439");
 /// `power.report` names a scenario the design does not have.
 pub const UNKNOWN_POWER_SCENARIO: Code = Code::error("APP1439");
+/// `power.report` cannot write the file of `nets_out`.
+pub const POWER_NETS_OUT: Code = Code::error("APP1440");
 
 /// A flow script has an extension whose front end this build does not have.
 pub const SCRIPT_FRONT_END_MISSING: Code = Code::error("APP1301");
@@ -1110,6 +1112,11 @@ pub const CODES: &[CodeInfo] = &[
         code: UNKNOWN_POWER_SCENARIO,
         summary: "power.report names a scenario the design does not have",
         explanation: "The `scenario` parameter of `power.report` names a scenario that the timer does not time. The message names it and lists the scenarios of the design (`timing.scenarios`). Give one of them, or leave `scenario` out to report every scenario. Severity: error.",
+    },
+    CodeInfo {
+        code: POWER_NETS_OUT,
+        summary: "power.report cannot write its net activity file",
+        explanation: "The file that `nets_out` of `power.report` names cannot be created or written. The message gives the path and the reason of the system. Severity: error.",
     },
     CodeInfo {
         code: SPEF_NET_TWICE,

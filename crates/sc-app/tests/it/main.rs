@@ -52,6 +52,7 @@ mod place_resume;
 mod place_sky130;
 mod place_split_ties;
 mod provider_sync;
+mod power_scenario;
 mod query_steps;
 mod route_antenna;
 mod route_check;

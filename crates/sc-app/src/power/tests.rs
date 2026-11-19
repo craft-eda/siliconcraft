@@ -134,16 +134,22 @@ fn power_report_lists_groups_and_shares() {
         sh["user"].as_f64().unwrap(),
     );
     assert!((d + c + p + u - 1.0).abs() < 1e-12, "{sh}");
-    // 13 nets: clk, a, b, c and nine more (na, nb, nab, x1, x2, q1, q2, q3, m1, m2, y, z).
+    // 16 nets: clk, a, b, c and twelve more (na, nb, nab, x1, x2, q1, q2, q3, m1, m2, y, z).
     assert!((c - 1.0 / 16.0).abs() < 1e-12, "{sh}");
     assert!((d - 3.0 / 16.0).abs() < 1e-12, "{sh}");
     assert_eq!(u, 0.0);
     // The note of the defaults names the inputs that took them.
+    let note = diags
+        .iter()
+        .find(|d| d.code().as_str() == "PWR0001")
+        .unwrap();
     assert!(
-        diags
-            .iter()
-            .any(|d| d.code().as_str() == "PWR0001" && d.message.contains("default")),
-        "{diags:?}"
+        note.message.starts_with("3 of 16 nets")
+            && note
+                .message
+                .contains("by source: default 3, clock 1, propagated 12, user 0"),
+        "{}",
+        note.message
     );
 }
 
@@ -155,7 +161,11 @@ fn unknown_scenario_is_an_error() {
     let e = run(&reg, "power.report", &mut ctx, json!({"scenario": "nope"})).unwrap_err();
     assert_eq!(e.code().as_str(), "APP1439");
     assert!(e.message.contains("`nope`"), "{}", e.message);
-    assert!(e.message.contains("the design has:"), "{}", e.message);
+    assert!(
+        e.message.contains("the design has: default"),
+        "{}",
+        e.message
+    );
 }
 
 #[test]
@@ -224,4 +234,67 @@ fn user_activity_overrides_propagation() {
         user["activity_share"]["propagated"].as_f64().unwrap()
             < base["activity_share"]["propagated"].as_f64().unwrap()
     );
+}
+
+/// A net named twice in `activity` is an error that names it, whether or not the values agree.
+#[test]
+fn a_net_given_twice_is_an_error() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = session(&reg, dir.path());
+    let e = run(
+        &reg,
+        "power.report",
+        &mut ctx,
+        json!({"activity": [
+            {"net": "m1", "density": 1.0, "prob": 0.5},
+            {"net": "m1", "density": 1.0, "prob": 0.5}
+        ]}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "PWR0028");
+    assert_eq!(e.message, "the net `m1` is given twice in `activity`");
+}
+
+/// `nets_out` writes one line per net in design order with the density, the probability and
+/// the source; a user value, the clock and a default input are each seen with their source.
+#[test]
+fn nets_out_lists_the_activity_of_every_net() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = session(&reg, dir.path());
+    let file = dir.path().join("nets.tsv");
+    run(
+        &reg,
+        "power.report",
+        &mut ctx,
+        json!({
+            "nets_out": file.display().to_string(),
+            "activity": [{"net": "m1", "density": 0.25, "prob": 0.75}]
+        }),
+    )
+    .unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    let rows: Vec<Vec<&str>> = text.lines().map(|l| l.split('\t').collect()).collect();
+    assert_eq!(rows.len(), 16, "{text}");
+    let row = |n: &str| {
+        rows.iter()
+            .find(|r| r[0] == n)
+            .unwrap_or_else(|| panic!("{n}"))
+    };
+    assert_eq!(*row("m1"), ["m1", "0.25", "0.75", "user"]);
+    assert_eq!(row("clk")[3], "clock");
+    assert_eq!(row("a")[3], "default");
+    // The clock toggles twice per period (a 1000 ps clock is 2 per ns at most).
+    assert!(row("clk")[1].parse::<f64>().unwrap() > row("a")[1].parse::<f64>().unwrap());
+    // A path that cannot be written is its own error.
+    let e = run(
+        &reg,
+        "power.report",
+        &mut ctx,
+        json!({"nets_out": dir.path().join("no/such/dir/n.tsv").display().to_string()}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "APP1440");
+    assert!(e.message.contains("no/such/dir/n.tsv"), "{}", e.message);
 }
