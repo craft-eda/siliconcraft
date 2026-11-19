@@ -426,16 +426,10 @@ mod tests {
         std::fs::read_to_string(path).ok()?.trim().parse().ok()
     }
 
-    /// Waits for the file to hold a pid.
+    /// The pid in the file, which the run has written before it returned.
     #[cfg(target_os = "linux")]
     fn read_pid(path: &Path) -> i32 {
-        for _ in 0..1000 {
-            if let Some(n) = try_pid(path) {
-                return n;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        panic!("no pid in {}", path.display());
+        try_pid(path).unwrap_or_else(|| panic!("no pid in {}", path.display()))
     }
 
     /// The kill has been sent and init reaps the process; allow it a moment.
@@ -457,9 +451,15 @@ mod tests {
     fn escaping(dir: &Path, helper: &str) -> String {
         let path = std::env::var("PATH").unwrap_or_default();
         let script = dir.join("helper.sh");
+        // The helper starts its work only once its pid is recorded, so a test that stops
+        // the tool at a limit finds the pid however late the shell got to write it.
+        let pidfile = dir.join("helper.pid");
         std::fs::write(
             &script,
-            format!("#!/bin/sh\nexport PATH='{path}'\n{helper}\n"),
+            format!(
+                "#!/bin/sh\nexport PATH='{path}'\nuntil [ -s {} ]; do sleep 0.01; done\n{helper}\n",
+                pidfile.display()
+            ),
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();

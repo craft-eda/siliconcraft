@@ -606,13 +606,10 @@ mod macos_tests {
         )
         .unwrap();
         let group = process.pid().unwrap();
-        for _ in 0..400 {
-            if dir.path().join("ready").exists() {
-                break;
-            }
+        while !dir.path().join("ready").exists() {
+            assert!(!process.exited(), "the shell ended before it was ready");
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(dir.path().join("ready").exists());
         assert!(rustix::process::test_kill_process_group(group).is_ok());
         process.kill();
         for _ in 0..400 {
@@ -666,10 +663,8 @@ mod tests {
         let mut p = start(dir.path(), "sleep 60 & sleep 60");
         let root = p.child.id().cast_signed();
         // Wait until the shell has started its child.
-        for _ in 0..400 {
-            if process_tree(root).len() >= 2 {
-                break;
-            }
+        while process_tree(root).len() < 2 {
+            assert!(!p.exited(), "the shell ended before it had a child");
             std::thread::sleep(Duration::from_millis(10));
         }
         let mut a = process_tree(root);
@@ -761,18 +756,20 @@ mod tests {
         std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))
     }
 
-    /// Waits for the file to hold a pid.
+    /// Waits for the file to hold a pid. There is no time bound: the wait ends with the pid,
+    /// or with a panic when the process that writes it has ended without writing it.
     #[cfg(target_os = "linux")]
-    fn read_pid(path: &Path) -> i32 {
-        for _ in 0..1000 {
+    fn read_pid(path: &Path, p: &Process) -> i32 {
+        loop {
+            let ended = p.exited();
             if let Ok(t) = std::fs::read_to_string(path)
                 && let Ok(n) = t.trim().parse()
             {
                 return n;
             }
+            assert!(!ended, "the tool ended without a pid in {}", path.display());
             std::thread::sleep(Duration::from_millis(10));
         }
-        panic!("no pid in {}", path.display());
     }
 
     #[cfg(target_os = "linux")]
@@ -793,9 +790,15 @@ mod tests {
     fn escaping(dir: &Path, helper: &str) -> String {
         let path = std::env::var("PATH").unwrap_or_default();
         let script = dir.join("helper.sh");
+        // The helper starts its work only once its pid is recorded, so a test that stops
+        // the tool at a limit finds the pid however late the shell got to write it.
+        let pidfile = dir.join("helper.pid");
         std::fs::write(
             &script,
-            format!("#!/bin/sh\nexport PATH='{path}'\n{helper}\n"),
+            format!(
+                "#!/bin/sh\nexport PATH='{path}'\nuntil [ -s {} ]; do sleep 0.01; done\n{helper}\n",
+                pidfile.display()
+            ),
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -826,7 +829,7 @@ mod tests {
         let w = watch(&mut p, &limits(&job, Some(20_000_000))).unwrap();
         assert!(matches!(w.ended, Watched::OverMemory), "{:?}", w.ended);
         assert!(w.peak_rss_bytes.unwrap() > 20_000_000);
-        let helper = read_pid(&dir.path().join("helper.pid"));
+        let helper = read_pid(&dir.path().join("helper.pid"), &p);
         assert!(gone(helper), "the helper outlived the memory stop");
     }
 
@@ -837,12 +840,10 @@ mod tests {
         let script = escaping(dir.path(), "sleep 120");
         let mut p = start(dir.path(), &script);
         let leader = p.child.id().cast_signed();
-        let helper = read_pid(&dir.path().join("helper.pid"));
+        let helper = read_pid(&dir.path().join("helper.pid"), &p);
         // The subshell is the helper; wait until it has moved into its own group.
-        for _ in 0..400 {
-            if pgrp_of(helper) != leader {
-                break;
-            }
+        // (`pgrp_of` panics when the helper is gone, so this cannot wait for ever.)
+        while pgrp_of(helper) == leader {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_ne!(pgrp_of(helper), pgrp_of(leader));
@@ -857,13 +858,16 @@ mod tests {
         let job = Job::default();
         let script = escaping(dir.path(), "sleep 120");
         let mut p = start(dir.path(), &script);
+        // The limit is for a tool that has started its helper: wait for the helper first,
+        // so a slow start cannot spend the limit before there is anything to kill.
+        let helper = read_pid(&dir.path().join("helper.pid"), &p);
         let limit = Watch {
             wall: Duration::from_millis(300),
             ..limits(&job, None)
         };
         let w = watch(&mut p, &limit).unwrap();
         assert!(matches!(w.ended, Watched::TimedOut), "{:?}", w.ended);
-        assert!(gone(read_pid(&dir.path().join("helper.pid"))));
+        assert!(gone(helper));
     }
 
     #[test]
@@ -874,14 +878,14 @@ mod tests {
         let script = escaping(dir.path(), "sleep 120");
         let mut p = start(dir.path(), &script);
         let helper_file = dir.path().join("helper.pid");
-        read_pid(&helper_file);
+        read_pid(&helper_file, &p);
         job.cancel();
         let w = watch(&mut p, &limits(&job, None)).unwrap();
         match w.ended {
             Watched::Cancelled(d) => assert_eq!(d.code().as_str(), "KRN0003"),
             other => panic!("{other:?}"),
         }
-        assert!(gone(read_pid(&helper_file)));
+        assert!(gone(read_pid(&helper_file, &p)));
     }
 
     #[test]
@@ -918,7 +922,7 @@ mod tests {
             )
             .unwrap();
             assert!(matches!(w.ended, Watched::Exited(_)));
-            let kid = read_pid(&pid_file);
+            let kid = read_pid(&pid_file, &p);
             if kill_leftovers {
                 assert!(gone(kid), "the leftover child was not killed");
             } else {
@@ -1010,7 +1014,7 @@ mod tests {
         let r = watch(&mut p, &w).unwrap();
         assert!(matches!(r.ended, Watched::Exited(_)), "{:?}", r.ended);
         assert!(
-            gone(read_pid(&dir.path().join("helper.pid"))),
+            gone(read_pid(&dir.path().join("helper.pid"), &p)),
             "the helper outlived its leader"
         );
     }
