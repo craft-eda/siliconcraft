@@ -1,15 +1,18 @@
 //! The layer map reader on the technology files of the two platforms, as they are (the files
-//! of the OpenROAD-flow-scripts platforms sky130hd and asap7, `testdata/gds/`): every element is
+//! of the OpenROAD-flow-scripts platforms sky130hd and asap7, `crates/sc-io/testdata/gds/`): every element is
 //! classified, and the layers of the design resolve to the published numbers.
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_io::gds::{Purpose, read_layer_map};
+use sc_gds::{Purpose, read_layer_map};
 
-fn read(name: &str) -> (sc_io::gds::LayerMap, Vec<sc_api::diag::Diagnostic>) {
-    let path = format!("{}/testdata/gds/{name}", crate::manifest_dir());
-    let text = std::fs::read_to_string(path).unwrap();
-    read_layer_map(&text, name).unwrap()
+fn read(name: &str) -> (sc_gds::LayerMap, Vec<sc_api::diag::Diagnostic>) {
+    let text = match name {
+        "sky130hd.lyt" => sc_testdata::SKY130HD_LYT,
+        "asap7.lyt" => sc_testdata::ASAP7_LYT,
+        other => panic!("no technology file {other}"),
+    };
+    read_layer_map(text, name).unwrap()
 }
 
 #[test]

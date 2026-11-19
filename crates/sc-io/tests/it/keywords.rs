@@ -31,13 +31,6 @@ const FORMATS: &[Format] = &[
         versions: sc_io::def::VERSIONS,
     },
     Format {
-        name: "Layer map (technology file)",
-        table: sc_io::gds::CONSTRUCTS,
-        inventory: sc_io::gds::INVENTORY,
-        min_entries: 70,
-        versions: sc_io::gds::VERSIONS,
-    },
-    Format {
         name: "SDC",
         table: sc_io::sdc::CONSTRUCTS,
         inventory: sc_io::sdc::INVENTORY,

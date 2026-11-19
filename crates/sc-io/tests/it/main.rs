@@ -1,6 +1,5 @@
 //! The integration tests of `sc-io`: one binary, one module per former test file.
 
-mod gds_layer_maps;
 mod keywords;
 mod sram_macros;
 mod tech_rules;

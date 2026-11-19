@@ -10,8 +10,9 @@ use sc_core::geom::{Orient, Point};
 use sc_core::id::NetId;
 use sc_db::library::{Foreign, MasterFrame};
 use sc_db::{Design, MasterRef, RouteKind, Seg};
-use sc_io::gds::parse::{Element, Library, parse};
-use sc_io::gds::{CellFile, CellLib, Stream};
+use sc_gds::parse::{Element, Library, parse};
+use sc_gds::{CellFile, CellLib};
+use sc_io::gds::Stream;
 
 use super::io_gds::{LYT, Setup, read, setup, top, write, write_cells};
 
@@ -19,7 +20,7 @@ use super::io_gds::{LYT, Setup, read, setup, top, write, write_cells};
 /// The plan borrows the design, so the tests keep their designs for the whole run.
 fn stream_of<'a>(s: &Setup, d: &'a Design, rows: u64) -> Stream<'a> {
     let text = std::fs::read_to_string(&s.lyt).unwrap();
-    let (map, _) = sc_io::gds::read_layer_map(&text, "map.lyt").unwrap();
+    let (map, _) = sc_gds::read_layer_map(&text, "map.lyt").unwrap();
     let file = CellFile::scan("cells.gds", std::fs::read(&s.cells).unwrap()).unwrap();
     let cells = CellLib::new(vec![file]).unwrap();
     let used = sc_io::gds::used_masters(d, 0..d.insts.len());
@@ -181,9 +182,9 @@ fn a_foreign_name_and_an_origin_place_the_structure_by_the_macro_frame() {
     let others = write_cells(&s.ctx, s.dir.path(), |n| n != plain_name);
     let own = s.dir.path().join("own.gds");
     let one = vec![("THE_FOREIGN_CELL".to_owned(), size[0], size[1])];
-    std::fs::write(&own, sc_io::gds::stand_in(1000, &one)).unwrap();
+    std::fs::write(&own, sc_gds::stand_in(1000, &one)).unwrap();
     let text = std::fs::read_to_string(&s.lyt).unwrap();
-    let (map, _) = sc_io::gds::read_layer_map(&text, "map.lyt").unwrap();
+    let (map, _) = sc_gds::read_layer_map(&text, "map.lyt").unwrap();
     let files = [others.as_str(), own.to_str().unwrap()]
         .iter()
         .map(|p| CellFile::scan(p, std::fs::read(p).unwrap()).unwrap())

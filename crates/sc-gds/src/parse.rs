@@ -3,7 +3,7 @@
 //! the other elements are kept as `Other`. It never panics on its input and allocates for what
 //! the bytes hold.
 
-use super::rec::{from_real8, ty};
+use crate::rec::{from_real8, ty};
 
 /// One element of a structure.
 #[derive(Clone, Debug, PartialEq)]

@@ -65,6 +65,7 @@ sc-frontend = { path = "../sc-frontend" }
 sc-format = { path = "../sc-format" }
 sc-bookshelf = { path = "../sc-bookshelf" }
 sc-routefmt = { path = "../sc-routefmt" }
+sc-gds = { path = "../sc-gds" }
 sc-io = { path = "../sc-io" }
 sc-verilog = { path = "../sc-verilog" }
 sc-kernel = { path = "../sc-kernel" }

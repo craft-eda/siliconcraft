@@ -14,6 +14,7 @@
 "sc-verilog" = 1
 "sc-bookshelf" = 1
 "sc-routefmt" = 1
+"sc-gds" = 1
 "sc-mmap" = 1
 "sc-word" = 1
 "sc-aiger" = 1
@@ -317,7 +318,7 @@ why = "the checker reads files through the format crates, never the database map
 # one of `crates`) may depend on them only as a dev-dependency, so an algorithm crate does not
 # rebuild when a format changes.
 [readers]
-crates = ["sc-io", "sc-liberty", "sc-verilog", "sc-bookshelf", "sc-routefmt"]
+crates = ["sc-io", "sc-liberty", "sc-verilog", "sc-bookshelf", "sc-routefmt", "sc-gds"]
 users = [
   "sc-app",
   "sc-cli",

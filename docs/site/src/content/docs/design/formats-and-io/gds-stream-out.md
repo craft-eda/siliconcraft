@@ -4,7 +4,7 @@ title: GDS stream out
 
 ## Decision
 
-`io.write_gds` writes the placed and routed flat design as a GDSII stream [@gdsii-stream-format], plain or gzip. The writer is in `sc_io::gds` (records, layer map, cell scanner, plan and chunk encoder) and the command, the parallel passes and the gzip in `sc-app`.
+`io.write_gds` writes the placed and routed flat design as a GDSII stream [@gdsii-stream-format], plain or gzip. The records, the layer map reader and the cell scanner are the crate `sc-gds`; the plan and the chunk encoder are in `sc_io::gds` and the command, the parallel passes and the gzip in `sc-app`.
 
 What the top structure holds, in this order:
 
@@ -28,7 +28,7 @@ Orientation. DEF gives the corner of the box after orientation; the stream gives
 
 ## Evidence
 
-Tests: `crates/sc-libbuild/src/physical.rs` (the sign of `ORIGIN` against the reference example, `FOREIGN` name, offset and orientation) and `crates/sc-io/src/gds/` (the real, the records, the scanner on cut and odd streams, the eight orientations, the layer map reader) and `crates/sc-app/tests/it/io_gds.rs`: a stream of the routed sky130 fixture read back with a reader of elements that is separate from the writer, against the tables (one reference for each instance with the transformation that puts its box on the placement, one boundary for each segment on its layer and datatype with the metal of the DEF rule, one reference for each via, one text for each pin); a changed and a removed entry of the layer map; a cell without a structure; an unplaced instance; units of the map; and the plain and gzip files equal at 1 and 8 threads, the gzip file with a zero modification time, several members, and the plain stream after decompression.
+Tests: `crates/sc-libbuild/src/physical.rs` (the sign of `ORIGIN` against the reference example, `FOREIGN` name, offset and orientation) and `crates/sc-gds/src/` (the real, the records, the scanner on cut and odd streams, the layer map reader), `crates/sc-io/src/gds/` (the eight orientations)  and `crates/sc-app/tests/it/io_gds.rs`: a stream of the routed sky130 fixture read back with a reader of elements that is separate from the writer, against the tables (one reference for each instance with the transformation that puts its box on the placement, one boundary for each segment on its layer and datatype with the metal of the DEF rule, one reference for each via, one text for each pin); a changed and a removed entry of the layer map; a cell without a structure; an unplaced instance; units of the map; and the plain and gzip files equal at 1 and 8 threads, the gzip file with a zero modification time, several members, and the plain stream after decompression.
 
 Measurement on `ibex.minimal` sky130 from the routed and filled design of `bench corpus pnr` (the step `gds`, the stream of the platform for the cells, the technology file of the platform for the layers):
 

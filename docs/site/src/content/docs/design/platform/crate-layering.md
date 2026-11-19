@@ -7,7 +7,7 @@ The crates are in layers (`xtask/layers.toml`): a crate depends only on lower la
 
 ## Decision
 
-Crates that read or write a file format are readers (`[readers] crates` in `xtask/layers.toml`). Today that is `sc-io`, `sc-liberty`, `sc-verilog`, `sc-bookshelf` and `sc-routefmt`. A reader may be used as a normal or build dependency only by the crates in `[readers] users`: the application and its front ends, the library builder, the equivalence crates that read Liberty and Verilog, and the repository tooling that needs the stack. Every other crate may name a reader only as a dev-dependency, for its tests. `cargo xtask layers` checks it, and its message names the edge: `sc-timing depends on the reader sc-io; use it as a dev-dependency or add sc-timing to [readers] users`.
+Crates that read or write a file format are readers (`[readers] crates` in `xtask/layers.toml`). Today that is `sc-io`, `sc-liberty`, `sc-verilog`, `sc-bookshelf`, `sc-routefmt` and `sc-gds`. A reader may be used as a normal or build dependency only by the crates in `[readers] users`: the application and its front ends, the library builder, the equivalence crates that read Liberty and Verilog, and the repository tooling that needs the stack. Every other crate may name a reader only as a dev-dependency, for its tests. `cargo xtask layers` checks it, and its message names the edge: `sc-timing depends on the reader sc-io; use it as a dev-dependency or add sc-timing to [readers] users`.
 
 Text helpers that a reader and an algorithm crate both need live in a crate that is not a reader. `sc-text` (layer 0, depends only on `sc-core` for the hierarchy separator) holds the step-counted wildcard matcher (`sc_text::glob`) and numbers that keep their source lexeme (`sc_text::num`). `sc-io` uses them through crate-private aliases and does not re-export them.
 
@@ -22,6 +22,7 @@ What every reader shares lives in `sc-format` (layer 0, depends on `sc-api`): by
 | `sc-verilog` | 1 | the Verilog reader and its parse model; reader; `sc-format` with `testing` is its only dev-dependency |
 | `sc-bookshelf` | 1 | the Bookshelf reader, its parse model and the masters of a design; reader |
 | `sc-routefmt` | 1 | the route guide and ISPD 2008 global routing readers and the route writer; reader; no database |
+| `sc-gds` | 1 | the GDS records, the layer map reader, the cell stream scanner and a reader of elements for tests; reader; external crate `roxmltree` |
 | `sc-io` | 2 | readers, loaders and writers of the other file formats; reader |
 | `sc-timing`, `sc-synth` | 3 | algorithms; `sc-io` only as a dev-dependency |
 
@@ -32,6 +33,8 @@ The Verilog reader is `sc-verilog` (layer 1, depends on `sc-api` and `sc-format`
 The Bookshelf reader is `sc-bookshelf` (layer 1, depends on `sc-api`, `sc-format` and `sc-text`). `sc-io` keeps the loader and the writer and reaches the scanner, the model and the masters through crate-private aliases. The placer and the Steiner tree crate read Bookshelf files in their tests, so they take `sc-bookshelf` (and, for the loader, `sc-io`) as dev-dependencies only; a change of another format in `sc-io` does not select `sc-steiner`. The library builder takes `sc-bookshelf` for the masters. The loader keeps `site_size` and `scale_advice`: they raise loader codes and use the unit types of `sc-core`.
 
 The route guide reader and the ISPD 2008 problem and route formats are `sc-routefmt` (layer 1, depends on `sc-api` and `sc-format`). `sc-io` no longer holds them and does not alias them: the application reads guides from it, and the benchmark tooling reads ISPD 2008 problems from it.
+
+The GDS parts that need no database are `sc-gds` (layer 1, depends on `sc-api`, `sc-format` and `roxmltree`): the record encoding, the layer map reader, the cell scanner and the reader of elements for tests. `sc-io` keeps the plan and the chunk encoder (`gds/write.rs`), which read the design, and reaches the records, the layer map and the scanner through crate-private aliases. `GDS0001` to `GDS0007` and `GDS0010` are in `sc-gds` and the writer imports `GDS0004`, `GDS0007` and `GDS0010`; a range rule checks the split.
 
 The test data that several crates share is `sc-testdata` (layer 0, no dependencies): the kit paths read from the `SC_*` variables, and the fixtures of `crates/sc-io/testdata/`, which it includes with `include_str!`. The files stay where the help examples and the guide name them. A crate takes it as a dev-dependency only; the equivalence group never reaches it, so it has no `shared` entry.
 

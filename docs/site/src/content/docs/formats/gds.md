@@ -13,4 +13,4 @@ The command and its parameters are in the [command reference](/reference/command
 
 The layer map is a technology file of the layout viewer KLayout, in the `lefdef` element of its reader options: the `layer_map(...)` string names every stream layer and datatype, and the suffix elements say which name a LEF layer has for wires, via shapes, pins and labels. The technology files of the sky130 and ASAP7 platforms are read as they are. An element the reader does not list is an error (`GDS0002`); elements that carry no layer map data are one note (`GDS0003`). The [coverage](/coverage/gds-layer-map/) page lists every element and how it is treated.
 
-Code: `crates/sc-io/src/gds/`. Codes with prefix `GDS` are in the [code reference](/reference/codes/).
+Code: `crates/sc-gds/src/` (the records, the layer map reader and the cell scanner) and `crates/sc-io/src/gds/` (the stream writer). Codes with prefix `GDS` are in the [code reference](/reference/codes/).

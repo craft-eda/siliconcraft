@@ -17,7 +17,8 @@ use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _,
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_format::IO0002;
-use sc_io::gds::{CellFile, CellLib, ChunkStats, Stream, used_masters, used_vias};
+use sc_gds::{CellFile, CellLib};
+use sc_io::gds::{ChunkStats, Stream, used_masters, used_vias};
 use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -143,7 +144,7 @@ params = { out = "out/help/flat.gds.gz", layer_map = "crates/sc-io/testdata/gds/
         });
         let text = std::fs::read_to_string(&p.layer_map)
             .map_err(|e| Diagnostic::new(IO0002, format!("cannot read {}: {e}", p.layer_map)))?;
-        let (map, notes) = match sc_io::gds::read_layer_map(&text, &p.layer_map) {
+        let (map, notes) = match sc_gds::read_layer_map(&text, &p.layer_map) {
             Ok(r) => r,
             Err(ds) => return Err(fail(ctx, ds, "reading the layer map")),
         };

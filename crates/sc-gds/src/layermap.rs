@@ -12,10 +12,10 @@ use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
 
-use super::constructs::CONSTRUCTS;
-use crate::ReadResult;
+use crate::constructs::CONSTRUCTS;
+use sc_format::ReadResult;
 use crate::codes::{GDS0001, GDS0002, GDS0003, GDS0004};
-use crate::coverage::{Support, lookup};
+use sc_format::coverage::{Support, lookup};
 
 /// What a shape on a LEF layer is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

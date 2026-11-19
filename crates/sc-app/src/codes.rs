@@ -1505,6 +1505,11 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_routefmt::CODES],
         },
         CrateCodes {
+            krate: "sc-gds",
+            about: "The GDS record encoding, layer map reader and cell stream scanner (`GDS0001` to `GDS0007`, `GDS0010`).",
+            codes: &[sc_gds::CODES],
+        },
+        CrateCodes {
             krate: "sc-io",
             about: "The LEF (`LEF`) reader, the Verilog loader and writer (`VLG0101` and up) and the other file formats.",
             codes: &[sc_io::CODES],

@@ -19,7 +19,7 @@ use std::io::Read as _;
 use sc_core::geom::sideways;
 use sc_core::id::{LibCellId, SegId};
 use sc_db::{MasterRef, RouteKind, SegForm, ViaRef};
-use sc_io::gds::parse::{Element, Library, parse};
+use sc_gds::parse::{Element, Library, parse};
 use serde_json::json;
 
 use crate::timing_driven::{new_ctx, run, sclib, standard};
@@ -80,7 +80,7 @@ pub(crate) fn write_cells(
         .map(|m| (m.name.clone(), m.size.x, m.size.y))
         .collect();
     let path = dir.join("cells.gds");
-    std::fs::write(&path, sc_io::gds::stand_in(libs.dbu_per_micron(), &cells)).unwrap();
+    std::fs::write(&path, sc_gds::stand_in(libs.dbu_per_micron(), &cells)).unwrap();
     path.display().to_string()
 }
 
@@ -101,7 +101,7 @@ pub(crate) fn read(s: &Setup, name: &str) -> Library {
     parse(&std::fs::read(s.dir.path().join(name)).unwrap()).unwrap()
 }
 
-pub(crate) fn top(lib: &Library) -> &sc_io::gds::parse::Structure {
+pub(crate) fn top(lib: &Library) -> &sc_gds::parse::Structure {
     lib.structures.last().unwrap()
 }
 

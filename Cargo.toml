@@ -57,6 +57,7 @@ default-members = [
   "crates/sc-verilog",
   "crates/sc-bookshelf",
   "crates/sc-routefmt",
+  "crates/sc-gds",
   "crates/sc-testdata",
   "crates/sc-text",
   "crates/sc-timing",

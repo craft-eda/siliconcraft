@@ -109,6 +109,7 @@ mod tests {
             ("sc-verilog", vec!["VLG"]),
             ("sc-bookshelf", vec!["BKS"]),
             ("sc-routefmt", vec!["GDE", "IGR"]),
+            ("sc-gds", vec!["GDS"]),
             (
                 "sc-io",
                 vec!["BKS", "DEF", "GDS", "LEF", "SDC", "VLG"],
@@ -285,6 +286,55 @@ mod tests {
         assert!(bks_out_of_range("sc-io", "BKS0118").is_some());
         assert!(bks_out_of_range("sc-io", "BKS0101").is_none());
         assert!(bks_out_of_range("sc-io", "BKS0212").is_none());
+    }
+
+    /// The `GDS` numbers of `sc-gds`: the layer map and cell stream reader codes 0001 to 0007 and
+    /// 0010. `sc-io` has every other `GDS` number (the writer).
+    fn is_gds_reader(n: u32) -> bool {
+        (1..=7).contains(&n) || n == 10
+    }
+
+    /// Why `code`, registered by `krate`, is not allowed in the `GDS` split, or `None`.
+    fn gds_out_of_range(krate: &str, code: &str) -> Option<String> {
+        let number = code.strip_prefix("GDS")?.parse::<u32>().ok()?;
+        match krate {
+            "sc-gds" if !is_gds_reader(number) => Some(format!(
+                "{code} in sc-gds is not one of GDS0001 to GDS0007, GDS0010"
+            )),
+            "sc-io" if is_gds_reader(number) => {
+                Some(format!("{code} in sc-io belongs to sc-gds"))
+            }
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn gds_codes_stay_in_their_crate_range() {
+        let mut seen = 0;
+        let mut bad = Vec::new();
+        for krate in registered() {
+            for c in krate.codes.iter().flat_map(|t| t.iter()) {
+                if c.code.as_str().starts_with("GDS") {
+                    seen += 1;
+                }
+                if let Some(why) = gds_out_of_range(krate.krate, c.code.as_str()) {
+                    bad.push(why);
+                }
+            }
+        }
+        assert!(seen >= 13, "{seen}");
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+
+        // The check can fail.
+        assert!(gds_out_of_range("sc-gds", "GDS0001").is_none());
+        assert!(gds_out_of_range("sc-gds", "GDS0007").is_none());
+        assert!(gds_out_of_range("sc-gds", "GDS0010").is_none());
+        assert!(gds_out_of_range("sc-gds", "GDS0008").is_some());
+        assert!(gds_out_of_range("sc-gds", "GDS0011").is_some());
+        assert!(gds_out_of_range("sc-io", "GDS0004").is_some());
+        assert!(gds_out_of_range("sc-io", "GDS0010").is_some());
+        assert!(gds_out_of_range("sc-io", "GDS0008").is_none());
+        assert!(gds_out_of_range("sc-io", "GDS0013").is_none());
     }
 
     #[test]

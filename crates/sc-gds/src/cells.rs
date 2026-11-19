@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
 
-use super::rec::{from_real8, ty};
+use crate::rec::{from_real8, ty};
 use crate::codes::{GDS0005, GDS0006, GDS0007, GDS0010};
 
 /// A structure of a cell file: its name, its bytes (`BGNSTR` to `ENDSTR`) and the structures
@@ -273,7 +273,7 @@ impl CellLib {
 /// layout of the cells. The times are set (not zero), as in a stream from a layout tool.
 #[must_use]
 pub fn stand_in(dbu_per_um: u32, cells: &[(String, i32, i32)]) -> Vec<u8> {
-    use super::rec::{VERSION, dt, put, put_i16, put_none, put_str, put_xy, real8};
+    use crate::rec::{VERSION, dt, put, put_i16, put_none, put_str, put_xy, real8};
     let mut o = Vec::new();
     put_i16(&mut o, ty::HEADER, VERSION);
     put(&mut o, ty::BGNLIB, dt::I16, &[1; 24]);
@@ -298,18 +298,18 @@ pub fn stand_in(dbu_per_um: u32, cells: &[(String, i32, i32)]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::rec::{dt, put, put_none, put_real, put_str};
+    use crate::rec::{dt, put, put_none, put_real, put_str};
     use super::*;
 
     /// A stream of the structures `(name, refs)`.
     pub(crate) fn stream(dbu_per_um: u32, structs: &[(&str, &[&str])]) -> Vec<u8> {
         let mut o = Vec::new();
-        super::super::rec::put_i16(&mut o, ty::HEADER, 600);
+        crate::rec::put_i16(&mut o, ty::HEADER, 600);
         put(&mut o, ty::BGNLIB, dt::I16, &[0; 24]);
         put_str(&mut o, ty::LIBNAME, "L");
         let mut u = Vec::new();
-        u.extend_from_slice(&super::super::rec::real8(1.0 / f64::from(dbu_per_um)));
-        u.extend_from_slice(&super::super::rec::real8(1e-6 / f64::from(dbu_per_um)));
+        u.extend_from_slice(&crate::rec::real8(1.0 / f64::from(dbu_per_um)));
+        u.extend_from_slice(&crate::rec::real8(1e-6 / f64::from(dbu_per_um)));
         put(&mut o, ty::UNITS, dt::REAL8, &u);
         for (n, refs) in structs {
             put(&mut o, ty::BGNSTR, dt::I16, &[1; 24]);

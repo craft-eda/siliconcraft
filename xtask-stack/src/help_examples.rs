@@ -287,7 +287,7 @@ fn setup(root: &Path) -> Result<()> {
         .collect();
     std::fs::write(
         dir.join("hd-cells.gds"),
-        sc_io::gds::stand_in(libs.dbu_per_micron(), &cells),
+        sc_gds::stand_in(libs.dbu_per_micron(), &cells),
     )
     .context("writing out/help/hd-cells.gds")?;
     std::fs::write(dir.join("base.toml"), BASE_FLOW)?;

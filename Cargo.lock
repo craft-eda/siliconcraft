@@ -4853,6 +4853,7 @@ dependencies = [
  "sc-floorplan",
  "sc-format",
  "sc-frontend",
+ "sc-gds",
  "sc-grid",
  "sc-io",
  "sc-kernel",
@@ -5213,6 +5214,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-gds"
+version = "0.0.0"
+dependencies = [
+ "roxmltree",
+ "sc-api",
+ "sc-format",
+ "sc-testdata",
+]
+
+[[package]]
 name = "sc-grid"
 version = "0.0.0"
 dependencies = [
@@ -5227,12 +5238,12 @@ name = "sc-io"
 version = "0.0.0"
 dependencies = [
  "proptest",
- "roxmltree",
  "sc-api",
  "sc-bookshelf",
  "sc-core",
  "sc-db",
  "sc-format",
+ "sc-gds",
  "sc-testdata",
  "sc-text",
  "sc-verilog",
@@ -7882,6 +7893,7 @@ dependencies = [
  "sc-equiv-search",
  "sc-format",
  "sc-frontend",
+ "sc-gds",
  "sc-grid",
  "sc-io",
  "sc-kernel",
