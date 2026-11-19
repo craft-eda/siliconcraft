@@ -10,7 +10,7 @@
 //! [`CellLine`] at `timing.gain_target`, with the fanout term.
 //!
 //! The model fixes `map.gain`, `map.fanout_term`, `timing.buffered`, `timing.delay_calc` and
-//! `timing.wire`; a step that is given one of them says so with `APP1428` and times with the
+//! `timing.wire`; a step that is given one of them says so with `APP1439` and times with the
 //! model's value.
 
 use sc_api::diag::Diagnostic;
@@ -65,7 +65,7 @@ impl StepModel {
         }
     }
 
-    /// One `APP1428` note per knob the step was given that the model fixes, in the order
+    /// One `APP1439` note per knob the step was given that the model fixes, in the order
     /// `map.gain`, `map.fanout_term`, `timing.buffered`, `timing.delay_calc`, `timing.wire`. A
     /// knob given the value of the model gets none: the value it is given is the one that is
     /// used. `timing` holds the gain target the step reads (its default when it is not given).

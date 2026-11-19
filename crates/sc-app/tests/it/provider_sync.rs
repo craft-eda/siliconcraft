@@ -142,7 +142,7 @@ fn a_given_map_gain_fanout_term_or_buffered_says_so_with_app1428() {
     let notes = StepModel::M1.notes(&k, &tk);
     assert_eq!(notes.len(), 5, "{notes:?}");
     for n in &notes {
-        assert_eq!(n.code().as_str(), "APP1428");
+        assert_eq!(n.code().as_str(), "APP1439");
         assert!(n.message.contains("model `m1`"), "{}", n.message);
     }
     assert_eq!(
