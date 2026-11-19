@@ -598,6 +598,13 @@ impl<'a> Reader<'a> {
     fn trailer(&mut self, h: &Header, aig: &mut Aig) -> Result<(), Diagnostic> {
         let mut found: BTreeMap<(SymKind, u32), String> = BTreeMap::new();
         while self.pos < self.data.len() {
+            // A last line `c` without a line feed is an empty comment section: mockturtle writes
+            // its files so, and a file is read as it is.
+            if &self.data[self.pos..] == b"c" {
+                aig.comment = Some(Vec::new());
+                self.pos = self.data.len();
+                break;
+            }
             let (line, span) = self.line()?;
             if line == b"c" {
                 let rest = &self.data[self.pos..];

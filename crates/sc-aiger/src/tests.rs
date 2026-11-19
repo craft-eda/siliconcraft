@@ -442,6 +442,17 @@ fn comment_section_is_kept_verbatim() {
 }
 
 #[test]
+fn a_last_line_c_without_a_line_feed_is_an_empty_comment() {
+    // mockturtle ends its files so
+    let a = ok("aag 0 0 0 0 0\nc");
+    assert_eq!(a.comment, Some(Vec::new()));
+    let a = ok("aag 1 1 0 1 0\n2\n2\nc");
+    assert_eq!(a.comment, Some(Vec::new()));
+    // only the line `c` itself: any other last line without a line feed is cut short
+    assert_eq!(code_of(b"aag 1 1 0 1 0\n2\n2\ncc"), "BIT0210");
+}
+
+#[test]
 fn comment_without_final_line_feed_is_bit0210() {
     let data = b"aag 0 0 0 0 0\nc\nno newline";
     let d = read(data, "t.aig").unwrap_err();

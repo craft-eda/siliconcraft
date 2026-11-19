@@ -26,7 +26,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("body", "left side and two operands; cycles and undefined operands are errors"; "ASCII AND");
     Supported("body", "two varint deltas per AND, left side implicit"; "binary AND delta");
     Supported("symbols", "name of an input, latch, output, bad state, constraint, justice property or fairness literal"; "i", "l", "o", "b", "c", "j", "f");
-    Supported("comment", "bytes after the line `c` are kept as they are"; "comment section");
+    Supported("comment", "bytes after the line `c` are kept as they are; a last line `c` without a line feed is an empty comment section"; "comment section");
 };
 
 /// The inventory of the references, one construct per line.
