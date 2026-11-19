@@ -38,6 +38,7 @@ pub mod design;
 pub mod extract;
 mod extracted;
 mod power;
+mod power_regs;
 pub mod stages;
 pub mod stats;
 pub mod steiner;
@@ -847,7 +848,8 @@ fn design_corners(t: &Tools, d: &Pinned) -> Result<Results> {
             pin_caps: false,
             paths_json: None,
             power: false,
-            zero_inputs: &[],
+            power_pre: "",
+            power_post: "",
         }),
     )?)?;
     no_diagnostics(d, &sta)?;
@@ -943,7 +945,8 @@ fn design(t: &Tools, d: &Pinned) -> Result<Results> {
         pin_caps: true,
         paths_json: None,
         power: false,
-        zero_inputs: &[],
+        power_pre: "",
+        power_post: "",
     };
     let sta_pre = parse_tool(&run_tcl(&t.sta, &work, "sta-pre", &script(&base))?)?;
     let spef = out.join("design.spef");

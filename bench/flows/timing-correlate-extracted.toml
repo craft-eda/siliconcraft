@@ -70,11 +70,13 @@ params = { out_dir = "out/extracted", paths = 100000, digits = 4, fanout = false
 ] }
 knobs = { "timing.delay_calc" = "correlate", "timing.wire" = "none" }
 
-# The power of the stored networks, for `bench timing-correlate --power`: the input defaults of
-# the power knobs, and the test enable of the clock gates at the constant 0 as the reference run
-# sets it with `set_case_analysis`. `OpenSTA` reads the same netlist and constraints.
+# The power of the stored networks, for `bench timing-correlate --power`, with the input defaults
+# of the power knobs. The activity of every net goes to `out/nets.tsv`. `OpenSTA` reads the same
+# netlist and constraints. The test enable of the clock gates is a constant of the constraints
+# (`set_case_analysis 0`), which the timer reads. The command appends two more runs of
+# `power.report` after this step (the uniform activity and the fixed register outputs).
 [[step]]
 path = "power"
 command = "power.report"
-params = { per_instance = false, activity = [{ net = "test_en_i", density = 0.0, prob = 0.0 }] }
+params = { per_instance = false, nets_out = "out/nets.tsv" }
 knobs = { "timing.delay_calc" = "correlate", "timing.wire" = "none" }

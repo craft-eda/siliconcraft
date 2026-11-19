@@ -120,8 +120,6 @@ pub struct ToolOut {
     pub partial: Option<u64>,
     /// The `Warning` and `Error` lines.
     pub diagnostics: Vec<String>,
-    /// The watts per library power unit of the `UNITS` line, when it has one.
-    pub power_unit_w: Option<f64>,
     /// The rows of `report_power`: the group (`Sequential`, `Combinational`, `Clock`, `Macro`,
     /// `Pad` or `Total`) and its internal, switching, leakage and total power in nW.
     pub power: BTreeMap<String, [f64; 4]>,
@@ -160,12 +158,9 @@ pub fn parse_tool(text: &str) -> Result<ToolOut> {
             out.diagnostics.push(line.to_owned());
         }
         match w.as_slice() {
-            ["UNITS", ts, cs, rest @ ..] => {
+            ["UNITS", ts, cs, ..] => {
                 t = Some(ts.parse::<f64>()? * 1e12);
                 c = Some(cs.parse::<f64>()? * 1e15);
-                if let [ps, ..] = rest {
-                    out.power_unit_w = Some(ps.parse()?);
-                }
             }
             // `report_power` prints watts: group, internal, switching, leakage, total, share.
             [g, i, sw, l, tot, ..] if POWER_GROUPS.contains(g) && i.parse::<f64>().is_ok() => {
@@ -231,12 +226,14 @@ pub struct Script<'a> {
     /// Write the worst late path of every endpoint as JSON (`OpenSTA`).
     pub paths_json: Option<&'a Path>,
     /// Report the power (`OpenSTA`): set the activity of the inputs to the defaults of `sc`
-    /// ([`INPUT_ACTIVITY`], [`INPUT_DUTY`]), the inputs of `zero_inputs` to the constant 0, and
-    /// print `report_power`, which `parse_tool` reads into [`ToolOut::power`].
+    /// ([`INPUT_ACTIVITY`], [`INPUT_DUTY`]), run `power_pre`, and print `report_power`, which
+    /// `parse_tool` reads into [`ToolOut::power`], then run `power_post`.
     pub power: bool,
-    /// With `power`: the input ports that take the constant 0 (`set_case_analysis 0`), as the
-    /// same inputs of `sc` take the density 0 and the probability 0.
-    pub zero_inputs: &'a [String],
+    /// With `power`: Tcl run after the input defaults and before the endpoints, for example
+    /// activities of pins.
+    pub power_pre: &'a str,
+    /// With `power`: Tcl run after `report_power`, for example a dump of activities.
+    pub power_post: &'a str,
 }
 
 /// The activity of an input port that has no value of its own, in transitions per cycle of the
@@ -250,7 +247,7 @@ pub const INPUT_DUTY: f64 = 0.5;
 /// `UNITS <time scale> <capacitance scale> <power scale>`, then an `EP <pin> <slack>` line per endpoint
 /// (`sta::endpoints`, the late slack, worst of rise and fall): the print loop that
 /// `parse_tool` reads, at the end of [`script`].
-const ENDPOINT_TAIL: &str = "puts \"UNITS [sta::unit_scale time] [sta::unit_scale capacitance] [sta::unit_scale power]\"\n\
+const ENDPOINT_TAIL: &str = "puts \"UNITS [sta::unit_scale time] [sta::unit_scale capacitance]\"\n\
      foreach p [sta::endpoints] {\n  \
      puts \"EP [get_full_name $p] [get_property $p slack_max]\"\n}\n";
 
@@ -340,9 +337,7 @@ pub fn script(s: &Script<'_>) -> String {
             t,
             "set_power_activity -input -activity {INPUT_ACTIVITY} -duty {INPUT_DUTY}"
         );
-        for port in s.zero_inputs {
-            let _ = writeln!(t, "set_case_analysis 0 {port}");
-        }
+        t.push_str(s.power_pre);
     }
     t.push_str(ENDPOINT_TAIL);
     if let Some(dir) = s.corner_dir {
@@ -376,6 +371,7 @@ pub fn script(s: &Script<'_>) -> String {
     }
     if s.power {
         t.push_str("report_power -digits 9\n");
+        t.push_str(s.power_post);
     }
     t
 }
@@ -427,10 +423,9 @@ mod tests {
     #[test]
     fn endpoint_tail_is_the_one_script_uses() {
         let tail = ENDPOINT_TAIL;
-        assert!(tail.contains(
-            "puts \"UNITS [sta::unit_scale time] [sta::unit_scale capacitance] \
-                 [sta::unit_scale power]\"\n"
-        ));
+        assert!(
+            tail.contains("puts \"UNITS [sta::unit_scale time] [sta::unit_scale capacitance]\"\n")
+        );
         assert!(tail.contains("foreach p [sta::endpoints] {\n"));
         assert!(tail.contains("puts \"EP [get_full_name $p] [get_property $p slack_max]\"\n"));
         let base = Script {
@@ -446,7 +441,8 @@ mod tests {
             pin_caps: false,
             paths_json: None,
             power: false,
-            zero_inputs: &[],
+            power_pre: "",
+            power_post: "",
         };
         assert!(script(&base).ends_with(tail));
     }
@@ -467,7 +463,8 @@ mod tests {
             pin_caps: true,
             paths_json: Some(p("p.json")),
             power: false,
-            zero_inputs: &[],
+            power_pre: "",
+            power_post: "",
         };
         let sta = script(&base);
         assert!(sta.starts_with("read_liberty hd.lib\nread_verilog n.v\nlink_design top\nread_sdc c.sdc\nread_spef d.spef\n"), "{sta}");
@@ -517,7 +514,8 @@ mod tests {
             pin_caps: false,
             paths_json: None,
             power: false,
-            zero_inputs: &[],
+            power_pre: "",
+            power_post: "",
         });
         assert!(
             t.starts_with(
@@ -572,7 +570,6 @@ mod tests {
     /// `report_power` after the endpoints, and `parse_tool` reads its rows as nW.
     #[test]
     fn the_power_script_and_its_table_are_read() {
-        let zero = ["test_en_i".to_owned()];
         let p = Path::new;
         let t = script(&Script {
             lefs: &[],
@@ -587,18 +584,19 @@ mod tests {
             pin_caps: false,
             paths_json: None,
             power: true,
-            zero_inputs: &zero,
+            power_pre: "set_power_activity -pins $q -density 0.01\n",
+            power_post: "puts DUMP\n",
         });
         assert!(
             t.contains(
                 "read_spef d.spef\nreport_parasitic_annotation -report_unannotated\n\
                  set_power_activity -input -activity 0.1 -duty 0.5\n\
-                 set_case_analysis 0 test_en_i\nputs \"UNITS"
+                 set_power_activity -pins $q -density 0.01\nputs \"UNITS"
             ),
             "{t}"
         );
-        assert!(t.ends_with("report_power -digits 9\n"), "{t}");
-        let text = "UNITS 1e-09 1e-12 1e-09\n\
+        assert!(t.ends_with("report_power -digits 9\nputs DUMP\n"), "{t}");
+        let text = "UNITS 1e-09 1e-12\n\
             Group  Internal  Switching  Leakage  Total\n\
             Power  Power  Power  Power (Watts)\n\
             Sequential 8.5e-03 2.5e-03 2.5e-08 1.1e-02  22.1%\n\
@@ -606,7 +604,6 @@ mod tests {
             Total 2.1e-02 2.8e-02 6.1e-08 5.0e-02 100.0%\n\
             42.4%  57.6%  0.0%\n";
         let o = parse_tool(text).unwrap();
-        assert_eq!(o.power_unit_w, Some(1e-9));
         assert_eq!(o.power.len(), 3);
         assert!((o.power["Sequential"][0] - 8.5e6).abs() < 1e-3);
         assert!((o.power["Clock"][2] - 3.75).abs() < 1e-9);
@@ -625,12 +622,12 @@ mod tests {
             pin_caps: false,
             paths_json: None,
             power: false,
-            zero_inputs: &zero,
+            power_pre: "set_power_activity -pins $q -density 0.01\n",
+            power_post: "puts DUMP\n",
         });
         assert!(
-            !plain.contains("power") || plain.contains("unit_scale power"),
+            !plain.contains("power") && !plain.contains("DUMP") && !plain.contains("$q"),
             "{plain}"
         );
-        assert!(!plain.contains("report_power") && !plain.contains("case_analysis"));
     }
 }

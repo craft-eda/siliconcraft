@@ -43,6 +43,7 @@ sc-liberty = { path = "../crates/sc-liberty" }
 sc-text = { path = "../crates/sc-text" }
 sc-kernel = { path = "../crates/sc-kernel" }
 sc-libbuild = { path = "../crates/sc-libbuild" }
+sc-power = { path = "../crates/sc-power" }
 sc-rcx-rules = { path = "../crates/sc-rcx-rules" }
 sc-route = { path = "../crates/sc-route" }
 sc-sat = { path = "../crates/sc-sat" }

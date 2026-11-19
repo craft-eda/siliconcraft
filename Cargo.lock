@@ -7919,6 +7919,7 @@ dependencies = [
  "sc-kernel",
  "sc-libbuild",
  "sc-liberty",
+ "sc-power",
  "sc-rcx-rules",
  "sc-route",
  "sc-routefmt",

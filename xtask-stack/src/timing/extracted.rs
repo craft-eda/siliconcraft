@@ -25,7 +25,7 @@ use super::{Tools, metric, run_sc, run_tcl};
 
 pub(super) const DESIGN: &str = "ibex.minimal";
 pub(super) const TOP: &str = "ibex_minimal_synth";
-const FLOW: &str = "bench/flows/timing-correlate-extracted.toml";
+pub(super) const FLOW: &str = "bench/flows/timing-correlate-extracted.toml";
 pub(super) const LIMITS: &str = "bench/reference/timing.toml";
 const RULES: &str = "crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules";
 const FOLDER: &str = "bench/reference/ibex-routed";
@@ -344,6 +344,17 @@ fn unpack(root: &Path, dir: &Path) -> Result<()> {
 /// The work folder of the routed reference run with its inputs, and the folder of the reference
 /// files unpacked; runs the flow of `sc` in it.
 pub(super) fn setup(t: &Tools, names: &[String], what: &str) -> Result<(PathBuf, PathBuf)> {
+    setup_with(t, names, what, |_, _| Ok(t.root.join(FLOW)))
+}
+
+/// As [`setup`], with the flow `flow(work, plain)` gives, which may read the unpacked reference
+/// files first.
+pub(super) fn setup_with(
+    t: &Tools,
+    names: &[String],
+    what: &str,
+    flow: impl FnOnce(&Path, &Path) -> Result<PathBuf>,
+) -> Result<(PathBuf, PathBuf)> {
     if names.iter().any(|n| n != DESIGN) {
         bail!("{what} has the routed reference of {DESIGN} only");
     }
@@ -369,7 +380,8 @@ pub(super) fn setup(t: &Tools, names: &[String], what: &str) -> Result<(PathBuf,
         std::os::unix::fs::symlink(to, work.join("in").join(link))?;
     }
     println!("{DESIGN}: routed reference run of {FOLDER}");
-    run_sc(t, &work, &t.root.join(FLOW))?;
+    let flow = flow(&work, &plain)?;
+    run_sc(t, &work, &flow)?;
     Ok((work, plain))
 }
 
@@ -546,7 +558,8 @@ pub(super) fn run(t: &Tools, names: &[String]) -> Result<()> {
         pin_caps: false,
         paths_json: None,
         power: false,
-        zero_inputs: &[],
+        power_pre: "",
+        power_post: "",
     };
     let sta_theirs = parse_tool(&run_tcl(
         &t.sta,
