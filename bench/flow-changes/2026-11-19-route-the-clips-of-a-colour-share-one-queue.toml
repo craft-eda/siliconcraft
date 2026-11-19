@@ -1,0 +1,4 @@
+subject = "perf(route): the clips of a colour run from one shared queue in the order of their cost"
+date = "2026-11-19"
+text = "route.detailed starts the clips of a colour, and the plans of their nets, from one shared queue, costliest first, instead of a split of the sorted list whose first leaf ran the costliest clips on one thread. The routes, wire, vias and violations of every row are unchanged; the wall time and the share of it with one thread busy of the route stage fall on designs with a few very dense clips, so route stage timings of earlier rows are not comparable."
+stages = ["routing"]
