@@ -65,7 +65,7 @@ pub const COUPLING_FOLDED: bool = true;
 
 /// The number of tracks within which wires are paired (`cc_model`, `OpenRCX.tcl:152`,
 /// `ext_options.h:51`).
-const CC_MODEL: i64 = 10;
+pub(crate) const CC_MODEL: i64 = 10;
 
 /// What the extraction needs to know of a routing layer.
 pub(crate) struct LayerTech {

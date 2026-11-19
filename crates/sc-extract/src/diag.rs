@@ -1,23 +1,52 @@
 //! The diagonal capacitance: the `DIAGUNDER` term of `OpenRCX` (`calcDiagRC`, `computeDiag`).
 //!
-//! `OpenRCX` measures each wire (the source) once over its length. It walks the metals above
-//! it, nearest first, up to three levels. For a metal `k` it takes the part of the wire that
-//! no metal below `k` and `k` itself covers directly (the pixel cover of `cap::cover_runs`),
-//! and looks for wires of `k` that run in the same direction, on the tracks of `k` from the
-//! one of the wire outward (0, +1, -1, +2, -2, +3, -3). Each position of the part goes to the
-//! first track that has a wire there; the capacitance of the overlap is its length times the
+//! `OpenRCX` measures the diagonal in every measured block, not once per wire
+//! (`computeAndStoreRC`, `measureDiagOU`, `underFlowStep` and `computeDiagOU`,
+//! `extmeasure.cpp:2402-2425`, `1603`). A source track is walked in two passes
+//! (`Grid::couplingCaps`, `extCC.cpp:739-768`). The pass to the high side cuts every wire into
+//! blocks: the overlaps with wires of the next tracks up (nearest track first, within `cc_model`
+//! tracks, `Track::findOverlap`, `extCC.cpp:120-285`), then the parts with no such wire. The
+//! reversed pass cuts the parts with no wire on the tracks below and measures those only
+//! (`setHandleEmptyOnly`). A part of a wire with no neighbour below is therefore measured
+//! twice, a part with one once. A source on a signal wire is measured in all blocks; a supply
+//! wire as source is measured over its pair blocks with a signal wire above, where only the
+//! target takes the capacitance (`computeAndStoreRC` returns when both sides are supply,
+//! `extmeasure.cpp:2404`). A wire that covers several tracks is placed in each of them, a copy
+//! in every track after the first (`placeWire`, `grids.cpp:1635-1668`); the pass to the high
+//! side takes it in the track of its upper edge only (`extCC.cpp:380-384`), so the tracks and
+//! the context of its diagonal are counted from there, and the reversed pass takes the wire
+//! itself in the track of its lower edge. Copies are also targets, in each track they are in.
+//!
+//! In a block, the metals above the source are walked nearest first, up to three levels. For a
+//! metal `k` it takes the part of the block that no metal below `k` and `k` itself covers
+//! directly (the pixel cover of `cap::cover_runs`), and looks for wires of `k` that run in the
+//! same direction, on the tracks of `k` from the one of the source track outward (0, +1, -1,
+//! +2, -2, +3, -3). Each position of the part goes to the first track that has a wire there, by
+//! a cursor that only moves forward along the wires of the track and is reset at the start of
+//! every pass of a source track (`getDgOverlap`, `extmeasure.cpp:2624-2702`; `initTargetSeq`,
+//! `extmeasure.cpp:2786`; `extCC.cpp:348-352`). Blocks of a wire that are measured out of
+//! order, as the blocks of the second track come after those of the first, lose the
+//! positions the cursor has passed. The capacitance of the overlap is its length times the
 //! fringe of `Metal m DIAGUNDER k` at the gap between the two wires, at the width of the
-//! source. Only signal wires are targets: a supply target has no node and the capacitance is
-//! dropped.
+//! source. A supply wire as target has no segment: it takes its positions and the capacitance
+//! is dropped. Vias are not in the grid (`addNetShapesOnSearch` skips them, and
+//! `addViaBoxes` has no caller), so they neither take positions nor shadow.
 //!
 //! The capacitance goes to the target wire, as ground capacitance; when it is at least
-//! 0.1 fF in one overlap and the two wires are of different nets, it is a coupling capacitance
-//! and goes to the source as well (`makeCcap`, `addFringe`). Folded into ground, both nets
-//! have it on the node of their wire.
+//! 0.1 fF in one overlap of one block and the two wires are of different nets, it is a
+//! coupling capacitance and goes to the source as well (`makeCcap`, `addFringe`). Folded into
+//! ground, both nets have it on the node of their wire.
 //!
-//! The pass runs over all wires in parallel, split by length, and returns the entries of every
-//! net grouped by net (`csr_from_pairs`); a net adds its entries to its nodes when it
-//! extracts. Memory: the entries, a few per wire.
+//! The pass runs over the tracks of every metal in parallel, one task per track (a track is
+//! the unit of the cursor), largest first by length, and returns the entries of every net
+//! grouped by net (`csr_from_pairs`); a net adds its entries to its nodes when it extracts.
+//! The serial part is the grouping of the entries. Memory per task: the wires of the track
+//! and of the ten tracks on each side. Differences from `OpenRCX`: wires of one track that
+//! overlap along it (its sub-tracks) are one sequence here, and the track of a wire is its
+//! lower edge on the pitch grid of the layer from the offset of the layer, not from the first
+//! track of the DEF.
+
+use std::collections::BTreeMap;
 
 use rstar::AABB;
 use sc_api::diag::Diagnostic;
@@ -26,8 +55,8 @@ use sc_db::Csr;
 use sc_kernel::{csr_from_pairs, try_map_costed};
 use sc_rcx_rules::{Context, Rules};
 
-use crate::Tech;
 use crate::cap::{Index, Shape, cover_runs};
+use crate::{CC_MODEL, Tech};
 
 /// The capacitance in fF of one overlap on a wire: the wire (layer, direction, across
 /// coordinate of its centre line) and the part along it.
@@ -45,8 +74,8 @@ pub(crate) struct DiagEntry {
 const COUPLE_FF: f64 = 0.1;
 /// The metals above the wire that have diagonal tables (`_dgContextDepth`).
 const LEVELS: u8 = 3;
-/// The tracks on each side (`computeDiagOU`, `trackMax`).
-const TRACKS: i64 = 3;
+/// The tracks tried on each side, in the order of `computeDiagOU`: 0, +1, -1, +2, -2, +3, -3.
+const OFFSETS: [i64; 7] = [0, 1, -1, 2, -2, 3, -3];
 
 /// The entry that describes `rect` (its layer is `layer`) for the part `lo..hi` of it.
 fn entry_of(layer: u32, rect: Rect, lo: i64, hi: i64, ff: f64) -> Option<DiagEntry> {
@@ -71,15 +100,56 @@ fn is_horiz(r: Rect) -> bool {
     r.hi.x - r.lo.x >= r.hi.y - r.lo.y
 }
 
+/// A wire of a track: its extent along the track and across it.
+#[derive(Clone, Copy)]
+struct Wire<'a> {
+    s: &'a Shape,
+    lo: i64,
+    hi: i64,
+    c0: i64,
+    c1: i64,
+}
+
+impl<'a> Wire<'a> {
+    fn of(s: &'a Shape, horiz: bool) -> Self {
+        let r = s.rect;
+        let ((lo, hi), (c0, c1)) = if horiz {
+            ((r.lo.x, r.hi.x), (r.lo.y, r.hi.y))
+        } else {
+            ((r.lo.y, r.hi.y), (r.lo.x, r.hi.x))
+        };
+        Self {
+            s,
+            lo: i64::from(lo),
+            hi: i64::from(hi),
+            c0: i64::from(c0),
+            c1: i64::from(c1),
+        }
+    }
+
+    /// The order of a track: along it first, then across, a total order on shapes.
+    fn key(&self) -> (i64, i64, i64, i64, usize, bool) {
+        (
+            self.lo,
+            self.c0,
+            self.hi,
+            self.c1,
+            self.s.net.index(),
+            self.s.supply,
+        )
+    }
+}
+
 /// `parts` without the runs of `cut`; both sorted and disjoint.
 fn subtract(parts: &[(i64, i64)], cut: &[(Dbu, Dbu)]) -> Vec<(i64, i64)> {
     let mut out = Vec::new();
     for &(lo, hi) in parts {
         let mut at = lo;
-        for &(c0, c1) in cut {
+        let from = cut.partition_point(|c| i64::from(c.1) <= lo);
+        for &(c0, c1) in &cut[from..] {
             let (c0, c1) = (i64::from(c0), i64::from(c1));
-            if c1 <= at || c0 >= hi {
-                continue;
+            if c0 >= hi {
+                break;
             }
             if c0 > at {
                 out.push((at, c0));
@@ -93,153 +163,444 @@ fn subtract(parts: &[(i64, i64)], cut: &[(Dbu, Dbu)]) -> Vec<(i64, i64)> {
     out
 }
 
-/// The diagonal capacitances of one source wire: `(net row, entry)`.
-#[allow(
-    clippy::too_many_lines,
-    clippy::many_single_char_names,
-    reason = "the layers, tracks and shapes of one wire, in order; a, c, p and s are spans and shapes"
-)]
-fn of_wire(
-    src: &Shape,
+/// The overlap of the wire part `part` with the wire `w2` (`Wire::wireOverlap`,
+/// `grids.cpp:377-423`): `Err(1)` when `w2` is wholly before the part, `Err(2)` when wholly
+/// after, else the lengths before the overlap, of the overlap and after it.
+fn wire_overlap(part: (i64, i64), w2: (i64, i64)) -> Result<(i64, i64, i64), u8> {
+    let (x1, dx) = (part.0, part.1 - part.0);
+    let (x2, dx2) = (w2.0, w2.1 - w2.0);
+    let d = x1 - x2;
+    if d >= 0 {
+        let dlen = dx2 - d;
+        if dlen <= 0 {
+            return Err(1);
+        }
+        let rest = dlen - dx;
+        if rest <= 0 {
+            Ok((0, dlen, -rest))
+        } else {
+            Ok((0, dx, 0))
+        }
+    } else {
+        if d + dx <= 0 {
+            return Err(2);
+        }
+        let rest = (x2 + dx2) - (x1 + dx);
+        if rest > 0 {
+            Ok((-d, dx + d, 0))
+        } else {
+            Ok((-d, dx2, -rest))
+        }
+    }
+}
+
+/// A block of a source wire that is measured.
+struct Block {
+    lo: i64,
+    hi: i64,
+    /// The wire on the high side that it is paired with; `None` for a part with no neighbour.
+    target_supply: Option<bool>,
+}
+
+/// The track of a coordinate across, on the grid with the first track at `base`
+/// (`Grid::getMinMaxTrackNum`).
+fn track_of(v: i64, base: i64, pitch: i64) -> i64 {
+    ((v - base) / pitch).max(0)
+}
+
+/// The across coordinate of the first track of a layer, for wires that run `horiz`: the
+/// offset of the layer minus half its width.
+fn base_of(tech: &Tech, slot: usize, horiz: bool) -> i64 {
+    let l = &tech.layers[slot];
+    let off = if horiz { l.offset.1 } else { l.offset.0 };
+    off - i64::from(l.width) / 2
+}
+
+/// One level above the track: its wires by the tracks `OFFSETS` from the track of the source,
+/// and the cursors of the current pass.
+struct Level<'a> {
+    metal: u8,
+    slot: usize,
+    /// The wires of each offset of `OFFSETS`, in order along the track.
+    wires: [Vec<Wire<'a>>; 7],
+    cursor: [usize; 7],
+}
+
+/// One source track: the wires measured in its pass to the high side and in its reversed pass.
+struct Group<'a> {
     slot: usize,
     metal: u8,
-    tech: &Tech,
-    rules: &Rules,
-    index: &Index,
-) -> Vec<(u32, DiagEntry)> {
-    let r = src.rect;
-    let horiz = is_horiz(r);
-    let (al, ac) = if horiz {
-        (
-            (i64::from(r.lo.x), i64::from(r.hi.x)),
-            (i64::from(r.lo.y), i64::from(r.hi.y)),
-        )
-    } else {
-        (
-            (i64::from(r.lo.y), i64::from(r.hi.y)),
-            (i64::from(r.lo.x), i64::from(r.hi.x)),
-        )
-    };
-    #[allow(clippy::cast_precision_loss, reason = "a width is far below 2^53")]
-    let width_um = (ac.1 - ac.0) as f64 / 1000.0;
-    let mut out = Vec::new();
-    let mut white = vec![al];
-    for &(km, kslot) in tech
-        .metals
-        .iter()
-        .filter(|(k, _)| *k > metal && *k <= metal + LEVELS)
-    {
-        let cover = cover_runs(tech, index, kslot, horiz, al, ac);
-        white = subtract(&white, &cover);
-        if white.is_empty() {
-            break;
+    horiz: bool,
+    track: i64,
+    /// The wires whose upper edge is in this track: a wire is a source of the pass to the high
+    /// side in the last track it covers, by the copy that `placeWire` puts in each track after
+    /// its first (`grids.cpp:1635-1668`), which the source loop takes when the track of its upper
+    /// edge is the source track (`extCC.cpp:380-384`).
+    high: Vec<Wire<'a>>,
+    /// The wires whose lower edge is in this track: the wires of the reversed pass, not their
+    /// copies.
+    low: Vec<Wire<'a>>,
+}
+
+/// The diagonal entries of one pass over a track, appended to `out`.
+struct Walker<'a, 'b> {
+    rules: &'a Rules,
+    group: &'b Group<'a>,
+    levels: &'b mut Vec<Level<'a>>,
+    out: &'b mut Vec<(u32, DiagEntry)>,
+}
+
+impl<'a> Walker<'a, '_> {
+    /// Measures one block of `src`: the diagonal over it, with the cover of the levels of the
+    /// source in `covers`.
+    fn measure(&mut self, src: &Wire<'a>, covers: &[Vec<(Dbu, Dbu)>], b: &Block) {
+        // Both sides supply: nothing has a segment (`computeAndStoreRC`).
+        let sig_src = !src.s.supply;
+        if !sig_src && b.target_supply != Some(false) {
+            return;
         }
-        let Some(Some(tree)) = index.trees.get(kslot) else {
-            continue;
-        };
-        let layer = &tech.layers[kslot];
-        let pitch = layer.pitch;
-        if pitch <= 0 {
-            continue;
-        }
-        let across_off = if horiz {
-            layer.offset.1
-        } else {
-            layer.offset.0
-        };
-        let base = across_off - i64::from(layer.width) / 2;
-        let track = |v: i64| ((v - base) / pitch).max(0);
-        let wire_track = track(ac.0);
-        let reach = (TRACKS + 1) * pitch + i64::from(layer.width);
-        let (x, y) = if horiz {
-            (al, (ac.0 - reach, ac.1 + reach))
-        } else {
-            ((ac.0 - reach, ac.1 + reach), al)
-        };
-        let q = AABB::from_corners([x.0, y.0], [x.1, y.1]);
-        // The wires of the metal that run the same way, by track.
-        let mut cands: Vec<(i64, &Shape)> = tree
-            .locate_in_envelope_intersecting(q)
-            .filter(|s| !s.supply && is_horiz(s.rect) == horiz)
-            .filter_map(|s| {
-                let lo = if horiz { s.rect.lo.y } else { s.rect.lo.x };
-                let t = track(i64::from(lo)) - wire_track;
-                (t.abs() <= TRACKS).then_some((t, s))
-            })
-            .collect();
-        // A shape of the same position and track keeps a fixed order.
-        cands.sort_by_key(|(t, s)| {
-            (
-                t.abs(),
-                *t < 0,
-                s.rect.lo.x,
-                s.rect.lo.y,
-                s.rect.hi.x,
-                s.rect.hi.y,
-            )
-        });
-        let mut left = white.clone();
-        for (_, s) in cands {
-            if left.is_empty() {
+        #[allow(clippy::cast_precision_loss, reason = "a width is far below 2^53")]
+        let width_um = (src.c1 - src.c0) as f64 / 1000.0;
+        let mut white = vec![(b.lo, b.hi)];
+        for (li, lv) in self.levels.iter_mut().enumerate() {
+            white = subtract(&white, &covers[li]);
+            if white.is_empty() {
                 break;
             }
-            let ((s0, s1), (c0, c1)) = if horiz {
-                (
-                    (i64::from(s.rect.lo.x), i64::from(s.rect.hi.x)),
-                    (i64::from(s.rect.lo.y), i64::from(s.rect.hi.y)),
-                )
-            } else {
-                (
-                    (i64::from(s.rect.lo.y), i64::from(s.rect.hi.y)),
-                    (i64::from(s.rect.lo.x), i64::from(s.rect.hi.x)),
-                )
-            };
-            let gap = if c0 >= ac.1 {
-                c0 - ac.1
-            } else if ac.0 >= c1 {
-                ac.0 - c1
-            } else {
-                0
-            };
-            #[allow(clippy::cast_precision_loss, reason = "a gap is far below 2^53")]
-            let gap_um = gap as f64 / 1000.0;
-            let Some(row) = rules.lookup(metal, Context::DiagUnder { above: km }, width_um, gap_um)
-            else {
-                continue;
-            };
-            let mut rest = Vec::new();
-            for &(p0, p1) in &left {
-                let (a0, a1) = (p0.max(s0), p1.min(s1));
-                if a0 >= a1 {
-                    rest.push((p0, p1));
+            let mut rest = white.clone();
+            for (oi, _) in OFFSETS.iter().enumerate() {
+                let list = &lv.wires[oi];
+                if list.is_empty() {
                     continue;
                 }
-                if p0 < a0 {
-                    rest.push((p0, a0));
+                let mut next: Vec<(i64, i64)> = Vec::new();
+                for &part in &rest {
+                    let mut over: Vec<(usize, i64, i64)> = Vec::new();
+                    get_overlap(list, &mut lv.cursor[oi], part, &mut over, &mut next);
+                    for (k, a0, a1) in over {
+                        let t = &list[k];
+                        let gap = if t.c0 >= src.c1 {
+                            t.c0 - src.c1
+                        } else if src.c0 >= t.c1 {
+                            src.c0 - t.c1
+                        } else {
+                            0
+                        };
+                        #[allow(clippy::cast_precision_loss, reason = "a gap is far below 2^53")]
+                        let gap_um = gap as f64 / 1000.0;
+                        let Some(row) = self.rules.lookup(
+                            self.group.metal,
+                            Context::DiagUnder { above: lv.metal },
+                            width_um,
+                            gap_um,
+                        ) else {
+                            continue;
+                        };
+                        #[allow(clippy::cast_precision_loss, reason = "a length is far below 2^53")]
+                        let ff = (a1 - a0) as f64 / 1000.0 * row.fringe;
+                        if ff <= 0.0 || t.s.supply {
+                            continue;
+                        }
+                        let Ok(net) = u32::try_from(t.s.net.index()) else {
+                            continue;
+                        };
+                        let tlayer = u32::try_from(lv.slot).unwrap_or(0);
+                        if let Some(e) = entry_of(tlayer, t.s.rect, a0, a1, ff) {
+                            self.out.push((net, e));
+                        }
+                        if ff >= COUPLE_FF
+                            && sig_src
+                            && t.s.net != src.s.net
+                            && let (Ok(sn), Some(e)) = (
+                                u32::try_from(src.s.net.index()),
+                                entry_of(u32::try_from(self.group.slot).unwrap_or(0), src.s.rect, a0, a1, ff),
+                            )
+                        {
+                            self.out.push((sn, e));
+                        }
+                    }
                 }
-                if a1 < p1 {
-                    rest.push((a1, p1));
-                }
-                #[allow(clippy::cast_precision_loss, reason = "a length is far below 2^53")]
-                let ff = (a1 - a0) as f64 / 1000.0 * row.fringe;
-                let Ok(net) = u32::try_from(s.net.index()) else {
-                    continue;
+                rest = next;
+            }
+        }
+    }
+}
+
+/// `getDgOverlap` (`extmeasure.cpp:2624-2702`): the parts of `s` that overlap the wires of
+/// `list` from `cursor` on go to `over` (index, from, to), the rest to `res`; the cursor
+/// moves on to the wire that reaches past the end of `s`.
+fn get_overlap(
+    list: &[Wire<'_>],
+    cursor: &mut usize,
+    s: (i64, i64),
+    over: &mut Vec<(usize, i64, i64)>,
+    res: &mut Vec<(i64, i64)>,
+) {
+    let n = list.len();
+    let mut idx = *cursor;
+    if idx >= n {
+        res.push(s);
+        return;
+    }
+    let mut covered = s.0;
+    while idx < n {
+        let t = &list[idx];
+        if t.hi <= covered {
+            idx += 1;
+            continue;
+        }
+        if t.lo >= s.1 {
+            res.push((covered, s.1));
+            break;
+        }
+        let w_hi = t.hi.min(s.1);
+        let w_lo = if t.lo <= covered {
+            covered
+        } else {
+            res.push((covered, t.lo));
+            t.lo
+        };
+        over.push((idx, w_lo, w_hi));
+        covered = w_hi;
+        if t.hi >= s.1 {
+            break;
+        }
+        if idx == n - 1 && covered < s.1 {
+            res.push((covered, s.1));
+        }
+        idx += 1;
+    }
+    *cursor = idx;
+}
+
+/// The blocks of `src` of one pass (`Track::findOverlap`, `extCC.cpp:120-285`) over the wires
+/// of the tracks at `deltas` from its track, nearest first. `ptrs` are the positions in the
+/// lists of the tracks, kept over the wires of a pass.
+fn blocks_of(
+    src: &Wire<'_>,
+    high: bool,
+    tracks: &[&[Wire<'_>]],
+    ptrs: &mut [usize],
+    threshold: i64,
+) -> Vec<Block> {
+    let mut blocks: Vec<Block> = Vec::new();
+    let mut parts: Vec<(i64, i64)> = vec![(src.lo, src.hi)];
+    for (ti, list) in tracks.iter().enumerate() {
+        if parts.is_empty() {
+            break;
+        }
+        let mut next: Vec<(i64, i64)> = Vec::new();
+        let mut it = parts.into_iter();
+        'parts: while let Some(mut part) = it.next() {
+            loop {
+                let Some(w2) = list.get(ptrs[ti]) else {
+                    next.push(part);
+                    break;
                 };
-                let tlayer = u32::try_from(kslot).unwrap_or(0);
-                if let Some(e) = entry_of(tlayer, s.rect, a0, a1, ff) {
-                    out.push((net, e));
-                }
-                if ff >= COUPLE_FF
-                    && s.net != src.net
-                    && let (Ok(sn), Some(e)) = (
-                        u32::try_from(src.net.index()),
-                        entry_of(u32::try_from(slot).unwrap_or(0), r, a0, a1, ff),
-                    )
-                {
-                    out.push((sn, e));
+                let in_threshold = if high {
+                    w2.c0 < src.c1 + threshold
+                } else {
+                    src.c0 < w2.c1 + threshold
+                };
+                match wire_overlap(part, (w2.lo, w2.hi)) {
+                    Ok((len1, len2, len3)) if in_threshold => {
+                        if len1 > 0 {
+                            next.push((part.0, part.0 + len1));
+                        }
+                        let dist = if high { w2.c0 - src.c1 } else { 0 };
+                        if high && len2 > 0 && dist > 0 {
+                            blocks.push(Block {
+                                lo: part.0 + len1,
+                                hi: part.0 + len1 + len2,
+                                target_supply: Some(w2.s.supply),
+                            });
+                        }
+                        if len3 > 0 {
+                            part = (part.0 + len1 + len2, part.1);
+                            ptrs[ti] += 1;
+                            continue;
+                        }
+                        continue 'parts;
+                    }
+                    Ok((_, _, len3)) => {
+                        if len3 > 0 {
+                            ptrs[ti] += 1;
+                            continue;
+                        }
+                        next.push(part);
+                        continue 'parts;
+                    }
+                    Err(1) => {
+                        ptrs[ti] += 1;
+                    }
+                    Err(_) => {
+                        next.push(part);
+                        continue 'parts;
+                    }
                 }
             }
-            left = rest;
+        }
+        parts = next;
+    }
+    // What is left has no neighbour on this side.
+    for (lo, hi) in parts {
+        blocks.push(Block {
+            lo,
+            hi,
+            target_supply: None,
+        });
+    }
+    blocks
+}
+
+/// The diagonal entries of one source track.
+fn of_group(group: &Group<'_>, tech: &Tech, rules: &Rules, index: &Index) -> Vec<(u32, DiagEntry)> {
+    let mut out = Vec::new();
+    let layer = &tech.layers[group.slot];
+    let pitch = layer.pitch;
+    if pitch <= 0 {
+        return out;
+    }
+    let horiz = group.horiz;
+    let threshold = CC_MODEL * pitch;
+    let base = base_of(tech, group.slot, horiz);
+    let t = group.track;
+    // The wires of the tracks on each side of the source track, by track distance.
+    let span = (
+        group
+            .high
+            .iter()
+            .chain(&group.low)
+            .map(|w| w.lo)
+            .min()
+            .unwrap_or(0),
+        group
+            .high
+            .iter()
+            .chain(&group.low)
+            .map(|w| w.hi)
+            .max()
+            .unwrap_or(0),
+    );
+    let mut sides: Vec<Vec<Wire<'_>>> = vec![Vec::new(); 2 * CC_MODEL as usize + 1];
+    if let Some(Some(tree)) = index.trees.get(group.slot) {
+        let (lo_t, hi_t) = (t - CC_MODEL, t + CC_MODEL);
+        let a_lo = if lo_t <= 0 { i64::MIN / 4 } else { base + lo_t * pitch };
+        let a_hi = base + (hi_t + 1) * pitch;
+        let (x, y) = if horiz {
+            (span, (a_lo, a_hi))
+        } else {
+            ((a_lo, a_hi), span)
+        };
+        let q = AABB::from_corners([x.0, y.0], [x.1, y.1]);
+        for s in tree.locate_in_envelope_intersecting(q) {
+            if is_horiz(s.rect) != horiz {
+                continue;
+            }
+            // A wire is in every track from the one of its lower edge to the one of its upper
+            // edge (itself in the first, its copies in the others).
+            let w = Wire::of(s, horiz);
+            let (first, last) = (track_of(w.c0, base, pitch), track_of(w.c1, base, pitch));
+            for tt in first.max(t - CC_MODEL)..=last.min(t + CC_MODEL) {
+                if tt != t {
+                    sides[usize::try_from(tt - t + CC_MODEL).unwrap_or(0)].push(w);
+                }
+            }
+        }
+        for v in &mut sides {
+            v.sort_by_key(Wire::key);
+        }
+    }
+    // Source wires the cover of the levels above.
+    let level_metals: Vec<(u8, usize)> = tech
+        .metals
+        .iter()
+        .copied()
+        .filter(|(k, _)| *k > group.metal && *k <= group.metal + LEVELS)
+        .collect();
+    // The context of the levels: the wires of the target layer at 0, +1, -1 ... tracks from the
+    // track whose base is the base of this track (`buildDgContext`, `extCC.cpp:610-640`).
+    let src_base = base + t * pitch;
+    let mut levels: Vec<Level<'_>> = Vec::new();
+    for &(km, kslot) in &level_metals {
+        let kl = &tech.layers[kslot];
+        let kp = kl.pitch;
+        let mut lv = Level {
+            metal: km,
+            slot: kslot,
+            wires: Default::default(),
+            cursor: [0; 7],
+        };
+        if kp > 0
+            && let Some(Some(tree)) = index.trees.get(kslot)
+        {
+            let kb = base_of(tech, kslot, horiz);
+            let k0 = track_of(src_base, kb, kp);
+            let a_lo = if k0 - 3 <= 0 { i64::MIN / 4 } else { kb + (k0 - 3) * kp };
+            let a_hi = kb + (k0 + 4) * kp;
+            let (x, y) = if horiz {
+                (span, (a_lo, a_hi))
+            } else {
+                ((a_lo, a_hi), span)
+            };
+            let q = AABB::from_corners([x.0, y.0], [x.1, y.1]);
+            for s in tree.locate_in_envelope_intersecting(q) {
+                if is_horiz(s.rect) != horiz {
+                    continue;
+                }
+                let w = Wire::of(s, horiz);
+                let (first, last) = (track_of(w.c0, kb, kp), track_of(w.c1, kb, kp));
+                for (oi, o) in OFFSETS.iter().enumerate() {
+                    if (first..=last).contains(&(k0 + o)) {
+                        lv.wires[oi].push(w);
+                    }
+                }
+            }
+            for v in &mut lv.wires {
+                v.sort_by_key(Wire::key);
+            }
+        }
+        levels.push(lv);
+    }
+    for pass in 0..2 {
+        let high = pass == 0;
+        for lv in &mut levels {
+            lv.cursor = [0; 7];
+        }
+        // The tracks of the pass: the nearest first.
+        let tracks: Vec<&[Wire<'_>]> = (1..=CC_MODEL)
+            .map(|d| {
+                let i = if high { CC_MODEL + d } else { CC_MODEL - d };
+                sides[usize::try_from(i).unwrap_or(0)].as_slice()
+            })
+            .collect();
+        let mut ptrs = vec![0usize; tracks.len()];
+        for src in if high { &group.high } else { &group.low } {
+            let blocks = blocks_of(src, high, &tracks, &mut ptrs, threshold);
+            let blocks: Vec<Block> = if high {
+                blocks
+            } else {
+                // The reversed pass measures only the parts with no wire below.
+                blocks.into_iter().filter(|b| b.target_supply.is_none()).collect()
+            };
+            if blocks.is_empty() {
+                continue;
+            }
+            let covers: Vec<Vec<(Dbu, Dbu)>> = level_metals
+                .iter()
+                .map(|&(_, kslot)| {
+                    cover_runs(tech, index, kslot, horiz, (src.lo, src.hi), (src.c0, src.c1))
+                })
+                .collect();
+            let mut w = Walker {
+                rules,
+                group,
+                levels: &mut levels,
+                out: &mut out,
+            };
+            for b in &blocks {
+                w.measure(src, &covers, b);
+            }
         }
     }
     out
@@ -258,22 +619,58 @@ pub(crate) fn pass(
     if !rules.diag_model {
         return csr_from_pairs::<DiagEntry>(n_nets, &[]);
     }
-    // The wires of every metal, split by length: a long wire has more shapes around it.
-    let mut work: Vec<(&Shape, usize, u8)> = Vec::new();
+    // The tracks of every metal: the wires that run the same way and have the lower edge in
+    // the same track of the layer.
+    type Lists<'a> = (Vec<Wire<'a>>, Vec<Wire<'a>>);
+    let mut tracks: BTreeMap<(usize, bool, i64), Lists<'_>> = BTreeMap::new();
+    let mut metal_of: BTreeMap<usize, u8> = BTreeMap::new();
     for &(metal, slot) in &tech.metals {
-        if let Some(Some(tree)) = index.trees.get(slot) {
-            work.extend(tree.iter().filter(|s| !s.supply).map(|s| (s, slot, metal)));
+        let pitch = tech.layers[slot].pitch;
+        if pitch <= 0 {
+            continue;
+        }
+        let Some(Some(tree)) = index.trees.get(slot) else {
+            continue;
+        };
+        metal_of.insert(slot, metal);
+        for s in tree.iter() {
+            let horiz = is_horiz(s.rect);
+            let w = Wire::of(s, horiz);
+            let base = base_of(tech, slot, horiz);
+            let (lower, upper) = (track_of(w.c0, base, pitch), track_of(w.c1, base, pitch));
+            tracks.entry((slot, horiz, upper)).or_default().0.push(w);
+            tracks.entry((slot, horiz, lower)).or_default().1.push(w);
         }
     }
+    let groups: Vec<Group<'_>> = tracks
+        .into_iter()
+        .map(|((slot, horiz, track), (mut high, mut low))| {
+            high.sort_by_key(Wire::key);
+            low.sort_by_key(Wire::key);
+            Group {
+                slot,
+                metal: metal_of[&slot],
+                horiz,
+                track,
+                high,
+                low,
+            }
+        })
+        .collect();
     // The trees are built from the segments in a fixed order, so their iteration order is the
     // same at any thread count.
     let parts = try_map_costed(
-        &work,
-        |(s, _, _)| {
-            let len = (s.rect.hi.x - s.rect.lo.x).max(s.rect.hi.y - s.rect.lo.y);
-            u64::try_from(len / 1000).unwrap_or(0) + 1
+        &groups,
+        |g| {
+            let len: i64 = g
+                .high
+                .iter()
+                .chain(&g.low)
+                .map(|w| (w.hi - w.lo) / 1000 + 1)
+                .sum();
+            u64::try_from(len).unwrap_or(0) + 1
         },
-        |_, &(s, slot, metal)| Ok(of_wire(s, slot, metal, tech, rules, index)),
+        |_, g| Ok(of_group(g, tech, rules, index)),
     )?;
     let pairs: Vec<(u32, DiagEntry)> = parts.into_iter().flatten().collect();
     csr_from_pairs(n_nets, &pairs)

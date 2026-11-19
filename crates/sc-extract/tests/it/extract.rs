@@ -215,6 +215,12 @@ fn identical_at_1_and_8_threads() {
         let y = i32::try_from(i).unwrap() * 480;
         let len = 3_000 + 1_000 * i32::try_from(i % 7).unwrap();
         t.add_seg(wire(n, M1, pt(0, y), pt(len, y), 140)).unwrap();
+        if i % 4 == 1 {
+            // An m3 wire along the m1 wires: the diagonal pass has overlaps to cut and to give
+            // to the cursor of the track of m3.
+            t.add_seg(wire(n, M3, pt(200, y + 700), pt(len + 500, y + 700), 140))
+                .unwrap();
+        }
         if i % 3 == 0 {
             let x = 500 + 100 * i32::try_from(i).unwrap();
             t.add_seg(wire(n, M2, pt(x, y), pt(x, y + 5_000), 140))
@@ -235,9 +241,15 @@ fn identical_at_1_and_8_threads() {
     let rules = rules();
     let snap = w.db.snapshot();
     let bits = determinism_check(|| {
-        let (nets, diags) =
-            sc_extract::extract(&snap, &rules, &metal_of, &sc_kernel::Job::new(None)).unwrap();
+        let ((nets, diags), terms) =
+            sc_extract::extract_terms(&snap, &rules, &metal_of, &sc_kernel::Job::new(None))
+                .unwrap();
         let mut v: Vec<u64> = Vec::new();
+        for (n, t) in &terms {
+            v.push(u64::from(n.raw()));
+            v.extend(t.fringe.iter().chain(&t.coupling).map(|x| x.to_bits()));
+        }
+
         for (n, rc) in &nets {
             v.push(u64::from(n.raw()));
             for node in &rc.nodes {
@@ -258,6 +270,15 @@ fn identical_at_1_and_8_threads() {
         )
     });
     assert!(bits.0.len() > 60 * 5);
+    // The m3 wires over the m1 wires have a diagonal term, so the pass is part of what is
+    // compared.
+    let (_, terms) =
+        sc_extract::extract_terms(&snap, &rules, &metal_of, &sc_kernel::Job::new(None)).unwrap();
+    let diag: f64 = terms
+        .iter()
+        .map(|(_, t)| t.fringe[sc_extract::Group::Diag as usize])
+        .sum();
+    assert!(diag > 1.0, "{diag}");
 }
 
 /// A net of an m1 wire, an m2 wire and the via of the library with the index `via`.
