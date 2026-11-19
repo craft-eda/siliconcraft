@@ -73,7 +73,7 @@ The [command reference](/reference/commands/power-report/) lists the parameters.
 
 ## Activity from a simulation
 
-<GuideSection id="saif" written>
+<GuideSection id="activity-from-a-simulation" written>
 When you have simulated the netlist, read the measured activity from its SAIF file. `scope` is the instance of the file that is the top of the netlist; the names below it are the names of the nets. `min_annotated_share` stops the run when the file covers too few nets:
 
 ```toml write title="out/power-saif.toml"
@@ -120,7 +120,7 @@ Read the report of `io.read_saif` as a ledger. Every entry of the file is in one
 - the entries with no net: they show names the netlist does not have, which is usually a wrong scope;
 - the entries that are not used: the file and its simulation disagree with the duration or lack a count.
 
-The nets with no entry are not an error. They take propagation from the annotated nets, and the note says how many. See the [design page](/design/power/power-analysis/) for the rules of the match and the density and probability, and the [command reference](/reference/commands/io-read-saif/) for the parameters.
+The nets with no entry are not an error. They take propagation from the annotated nets, and the note says how many. See the [design page](/design/power/power-analysis/) for the rules of the match and the density and probability, and the [command reference](/reference/commands/io-read_saif/) for the parameters.
 </GuideSection>
 
 ## Uniform activity
@@ -168,7 +168,7 @@ note[TIM0111]: constants disable 11 cell arcs and 3 net arcs: 2 nets became cons
 note[TIM0275]: 1 endpoints are reached only from constant nets and are not timed; first: `y`
 note[TIM0509]: 4 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `f0/CLK`, `f1/CLK`, `f2/CLK`, `f3/CLK`
 note[PWR0029]: uniform activity: density 0.02 toggles per ns, probability 0.5 on 21 of 26 nets, with no propagation; nets of the clock network keep the activity of the fastest clock that reaches them, constants and user values stay
-note[PWR0001]: 0 of 26 nets (0.0 percent) take a default activity (power.input_activity 0.1 per cycle of the fastest clock = 0.1000 toggles per ns, power.input_duty 0.5); by source: default 0, clock 1, propagated 0, user 0, uniform 21, constant 4; 0 evaluations, 0 components with register feedback (largest 0 nets, at most 0 sweeps); inputs are independent
+note[PWR0001]: 0 of 26 nets (0.0 percent) take a default activity (power.input_activity 0.1 per cycle of the fastest clock = 0.1000 toggles per ns, power.input_duty 0.5); by source: default 0, clock 1, propagated 0, user 0, uniform 21, constant 4, annotated 0; 0 evaluations, 0 components with register feedback (largest 0 nets, at most 0 sweeps); inputs are independent
 note[PWR0021]: 2 output edges with no slew at the related pin, neither from the timer nor from the design-rule check: left out of the mean of the energy, and a pair with no edge left out of the shares (first: cell sky130_fd_sc_hd__inv_1)
 note[PWR0027]: 8 uses of the slew of a clock pin with no propagated clock (an ideal clock): the slew 0, as the timer does (first: cell sky130_fd_sc_hd__dfxtp_1)
 {
@@ -178,8 +178,10 @@ note[PWR0027]: 8 uses of the slew of a clock pin with no propagated clock (an id
     "propagated": 0.0,
     "user": 0.0,
     "uniform": 0.8076923076923077,
-    "constant": 0.15384615384615385
+    "constant": 0.15384615384615385,
+    "annotated": 0.0
   },
+  "saif": null,
   "scenarios": [
     {
       "scenario": "default",
@@ -254,7 +256,7 @@ target/debug/sc run out/power-user.toml --run-dir out/power-user --print-output
 note[TIM0111]: constants disable 11 cell arcs and 3 net arcs: 2 nets became constant through logic or case analysis and 0 sink pins took a case analysis value
 note[TIM0275]: 1 endpoints are reached only from constant nets and are not timed; first: `y`
 note[TIM0509]: 4 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `f0/CLK`, `f1/CLK`, `f2/CLK`, `f3/CLK`
-note[PWR0001]: 3 of 26 nets (11.5 percent) take a default activity (power.input_activity 0.1 per cycle of the fastest clock = 0.1000 toggles per ns, power.input_duty 0.5); by source: default 3, clock 1, propagated 17, user 1, uniform 0, constant 4; 17 evaluations, 0 components with register feedback (largest 0 nets, at most 0 sweeps); inputs are independent
+note[PWR0001]: 3 of 26 nets (11.5 percent) take a default activity (power.input_activity 0.1 per cycle of the fastest clock = 0.1000 toggles per ns, power.input_duty 0.5); by source: default 3, clock 1, propagated 17, user 1, uniform 0, constant 4, annotated 0; 17 evaluations, 0 components with register feedback (largest 0 nets, at most 0 sweeps); inputs are independent
 note[PWR0027]: 7 uses of the slew of a clock pin with no propagated clock (an ideal clock): the slew 0, as the timer does (first: cell sky130_fd_sc_hd__dfxtp_1)
 {
   "activity_share": {
@@ -263,8 +265,10 @@ note[PWR0027]: 7 uses of the slew of a clock pin with no propagated clock (an id
     "propagated": 0.6538461538461539,
     "user": 0.038461538461538464,
     "uniform": 0.0,
-    "constant": 0.15384615384615385
+    "constant": 0.15384615384615385,
+    "annotated": 0.0
   },
+  "saif": null,
   "scenarios": [
     {
       "scenario": "default",
