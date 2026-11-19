@@ -643,7 +643,7 @@ fn stage_selects_a_net_just_over_one_stage_and_not_one_just_under() {
         "{note}"
     );
     assert!(note.contains(B1), "{note}");
-    let at = format!("`w{FAN_MAX}`: {FAN_MAX} sinks, the pin load ");
+    let at = format!("`w{FAN_MAX}`: {FAN_MAX} sinks, ");
     assert!(note.contains(&at), "{note}");
     let note = note.split(&at).nth(1).unwrap().to_owned();
     // One sink's load from the biggest net: the net below the first one fits the limit the
@@ -890,4 +890,142 @@ fn logical_trees_are_the_same_at_1_and_8_threads() {
     let b = at(8);
     assert!(a.0["nets_buffered"].as_u64().unwrap() >= 4, "{}", a.0);
     assert_eq!(a, b);
+}
+
+#[test]
+fn a_selected_net_roots_meet_the_limits_of_a_weak_driver_too() {
+    let dir = tempfile::tempdir().unwrap();
+    // The driver of `w30` may drive 6 fF only, less than one stage of the buffer.
+    let (reg, mut c) = setup_with(
+        dir.path(),
+        &fan_design(false),
+        THRESHOLD,
+        &format!("{FAN_SDC}set_max_capacitance 0.006 [get_pins d30/X]\n"),
+    );
+    set_knob(&mut c, "opt.buffers", names(&[B1]));
+    place(&reg, &mut c);
+    assert!(cap_violations(&reg, &mut c).contains("w30"));
+    let out = stage(&reg, &mut c, 1);
+    assert!(out["nets_buffered"].as_u64().unwrap() > 0, "{out}");
+    // The root net respects the limit of its driver after the trees.
+    let v = cap_violations(&reg, &mut c);
+    assert!(!v.contains("w30"), "{v:?}");
+}
+
+#[test]
+fn an_output_port_with_a_load_makes_its_net_selected() {
+    let dir = tempfile::tempdir().unwrap();
+    let verilog = format!(
+        "module top (input clk, input a, output z);\n  {BUF} d (.A(a), .X(z));\n  \
+         wire y;\n  {INV} s (.A(z), .Y(y));\nendmodule\n"
+    );
+    let (reg, mut c) = setup_with(
+        dir.path(),
+        &verilog,
+        THRESHOLD,
+        "set_load 0.05 [get_ports z]\n",
+    );
+    set_knob(&mut c, "opt.buffers", names(&[B1]));
+    place(&reg, &mut c);
+    // One pin and one port: two load terminals, 50 fF on the port.
+    let out = stage(&reg, &mut c, 1);
+    assert_eq!(out["nets_selected"], 1, "{out}");
+    let note = stage_note(&mut c).expect("OPT0088");
+    assert!(note.contains("`z`: 2 sinks, 52."), "{note}");
+}
+
+#[test]
+fn the_note_lists_the_nets_by_load_in_ff() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = fan(dir.path(), 1, false, &[B1], &[]);
+    let _ = stage(&reg, &mut c, 1);
+    let note = stage_note(&mut c).unwrap();
+    let loads: Vec<f64> = note
+        .split(" sinks, ")
+        .skip(1)
+        .map(|t| t.split(" fF").next().unwrap().parse().unwrap())
+        .collect();
+    assert_eq!(loads.len(), 10, "{note}");
+    assert!(loads.windows(2).all(|w| w[0] >= w[1]), "{loads:?}");
+}
+
+/// `m` is marked, `wk` is over the design's capacitance limit `limit_pf` (pF) on `object`, and the net `m` restores has `n`
+/// sinks. `stage` takes the tree out only when one stage of `buf_1` cannot carry that net.
+fn marked_stage(n: usize, limit_pf: &str, object: &str) -> (Value, bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = setup_with(
+        dir.path(),
+        &marked_design(n),
+        THRESHOLD,
+        &format!("set_max_capacitance {limit_pf} {object}\n"),
+    );
+    set_knob(&mut c, "opt.buffers", names(&[B1]));
+    let m = inst(&c.db.snapshot().design, "m");
+    let mut t = c.db.begin();
+    t.set_inst_origin(m, InstOrigin::Repair).unwrap();
+    let _ = t.commit("mark m");
+    place(&reg, &mut c);
+    assert!(cap_violations(&reg, &mut c).contains("wk"));
+    let out = stage(&reg, &mut c, 1);
+    (out, alive(&c.db.snapshot().design, "m"))
+}
+
+#[test]
+fn a_marked_tree_is_removed_when_the_stage_rule_selects_its_net() {
+    let (out, m_alive) = marked_stage(100, "0.03", "[current_design]");
+    assert_eq!(out["removal"]["trees"], 1, "{out}");
+    assert!(!m_alive);
+    assert!(out["buffers"].as_u64().unwrap() > 0, "{out}");
+}
+
+#[test]
+fn a_marked_tree_stays_when_the_stage_rule_does_not_select_its_net() {
+    // Two sinks fit one stage, though `m` is over its own limit of 1 fF: nothing would rebuild
+    // the net, so the tree stays.
+    let (out, m_alive) = marked_stage(2, "0.001", "[get_pins m/X]");
+    assert_eq!(out["removal"]["trees"], 0, "{out}");
+    assert_eq!(out["buffers"], 0, "{out}");
+    assert!(m_alive);
+}
+
+#[test]
+fn logical_trees_ignore_the_mode_and_the_topology_with_a_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start(dir.path(), 1);
+    set_knob(&mut c, "opt.buffers", names(&[B1]));
+    // Unset: no note of an ignored knob and no topology in the note of the logical trees.
+    let _ = emitted(&mut c);
+    let _ = logical(&reg, &mut c, 1);
+    let notes = emitted(&mut c);
+    assert!(notes.iter().all(|d| d.code().as_str() != "OPT0089"));
+    let l = notes
+        .iter()
+        .find(|d| d.code().as_str() == "OPT0015")
+        .unwrap();
+    assert!(!l.message.contains("topology"), "{}", l.message);
+    // Set to other values: they are ignored, named, and the command runs (no `OPT0072`).
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start(dir.path(), 1);
+    set_knob(&mut c, "opt.buffers", names(&[B1]));
+    set_knob(&mut c, "opt.buffer.mode", KnobValue::Str("drc".into()));
+    set_knob(
+        &mut c,
+        "opt.buffer.topology",
+        KnobValue::Str("logical".into()),
+    );
+    let _ = emitted(&mut c);
+    let out = logical(&reg, &mut c, 1);
+    assert!(out["buffers"].as_u64().unwrap() > 0, "{out}");
+    let notes = emitted(&mut c);
+    let n = notes
+        .iter()
+        .find(|d| d.code().as_str() == "OPT0089")
+        .expect("OPT0089");
+    assert!(
+        n.message.contains("opt.buffer.mode = drc")
+            && n.message.contains("opt.buffer.topology = logical"),
+        "{}",
+        n.message
+    );
+    assert!(notes.iter().all(|d| d.code().as_str() != "OPT0072"));
 }

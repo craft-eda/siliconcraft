@@ -349,6 +349,10 @@ impl Builder<'_> {
         if est.worst_slew_ps > tr_lim {
             return Ok(Some(Over::Slew(est.worst_slew_ps, tr_lim)));
         }
+        if self.input.root_stage {
+            // Under `select = stage` the root also has to be one stage of the largest buffer.
+            return self.cx.stage_over(cap, fo, &sinks, mt, entry);
+        }
         Ok(None)
     }
 
@@ -1379,7 +1383,10 @@ impl Builder<'_> {
                     let (next, deepest) = self.apply_vg(seg.module, &sol, &terms);
                     terms = next;
                     depth = deepest;
-                    done = true;
+                    // Under `select = stage` a root that one stage cannot carry goes on to the
+                    // levels, which check both the driver and one stage.
+                    done = !(input.root_stage
+                        && self.check(&terms, &fixed, Top::Stage, entry_at)?.is_some());
                 } else {
                     self.notes.push(Diagnostic::new(
                         DP_FALLBACK,

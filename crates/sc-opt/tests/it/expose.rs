@@ -85,6 +85,7 @@ pub(crate) fn input_at<'a>(
         buffers: pinned_buffers(w),
         model,
         knobs: kn,
+        root_stage: false,
     }
 }
 

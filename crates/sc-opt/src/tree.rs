@@ -50,6 +50,9 @@ pub struct NetInput<'a> {
     pub model: &'a dyn StageModel,
     /// The knobs.
     pub knobs: BuildKnobs,
+    /// `select = stage`: the root of the net also has to be one stage of the largest buffer, besides
+    /// meeting the limits of its driver.
+    pub root_stage: bool,
 }
 
 /// What the builder made for a net.

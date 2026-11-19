@@ -210,6 +210,7 @@ pub(crate) fn run(root: &Path, variant: &str, to: &str, cpu_limit: u64, alloc: b
             extra_sets: Vec::new(),
             period_ps: None,
             signoff: false,
+            keep_netlist: false,
             profile: Some(Profile {
                 tools: tools.clone(),
                 sc,

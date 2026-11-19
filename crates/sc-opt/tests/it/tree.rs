@@ -181,6 +181,7 @@ pub(crate) fn input_of<'a>(
         buffers: buffers(w),
         model,
         knobs: kn,
+        root_stage: false,
     }
 }
 

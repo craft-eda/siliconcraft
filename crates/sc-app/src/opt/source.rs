@@ -124,8 +124,8 @@ pub(super) struct Source<'a> {
     pub logical: bool,
     /// The slack in ps of every vertex of the timer (mode `full`), else empty.
     pub slacks: &'a [f64],
-    /// `select = stage`: the root stage of a tree is one stage of the largest buffer, whatever
-    /// the driver is (the driver is left out of the input of the builder).
+    /// `select = stage`: the root also has to be one stage of the largest buffer, besides
+    /// meeting the limits of its driver.
     pub root_stage: bool,
 }
 
@@ -214,12 +214,105 @@ impl Source<'_> {
             .collect()
     }
 
+    /// The load terminals of a net for the stage rule, from its sinks as the timer lists them:
+    /// a leaf pin at its place with its pin capacitance, fanout load and transition limit; an
+    /// output port of the top module at its I/O pin with the `set_load` of the constraints and
+    /// fanout 1, as the builder reads it. A sink for which `skip` is true is left out. No slack
+    /// is read.
+    fn stage_terms(
+        &self,
+        net: &str,
+        sinks: &[&sc_timing::drc::SinkLimit],
+        skip: &dyn Fn(u32) -> bool,
+    ) -> Result<Vec<Term>, Diagnostic> {
+        let t = self.timer;
+        let origin = Point { x: 0, y: 0 };
+        let mut terms: Vec<Term> = Vec::with_capacity(sinks.len());
+        let mut unplaced: Vec<usize> = Vec::new();
+        for s in sinks {
+            if skip(s.src_pin) {
+                continue;
+            }
+            let pin_id = sc_core::id::PinId::new(s.src_pin);
+            let (at, cap_ff, fanout) =
+                if let Some(pin) = t.leaf_pin(sc_timing::Scenario(0), pin_id, self.at) {
+                    let at = if self.logical {
+                        Some(origin)
+                    } else {
+                        Some(pin.at.ok_or_else(|| {
+                            Diagnostic::new(
+                                PIN_UNPLACED,
+                                format!("sink pin {} of net {net} has no place", s.src_pin),
+                            )
+                        })?)
+                    };
+                    (at, pin.cap_ff, pin.fanout_load.unwrap_or(1.0))
+                } else if let Some((at, cap)) = t.top_port_of(s.src_pin, self.at) {
+                    (if self.logical { Some(origin) } else { at }, cap, 1.0)
+                } else {
+                    continue;
+                };
+            if at.is_none() {
+                unplaced.push(terms.len());
+            }
+            terms.push(Term {
+                src: Src::Pin(pin_id),
+                at: at.unwrap_or(origin),
+                cap_ff,
+                fanout,
+                max_trans: s.min_transition().unwrap_or(f64::INFINITY),
+                q_ps: sc_buffer::Q_FREE,
+                pts: None,
+            });
+        }
+        // A port with no placed I/O pin sits at the centroid of the others, as the builder puts
+        // it.
+        if !unplaced.is_empty() {
+            let c = sc_buffer::cluster::centroid(
+                terms
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| !unplaced.contains(i))
+                    .map(|(_, x)| x.at),
+            );
+            for i in unplaced {
+                terms[i].at = c;
+            }
+        }
+        Ok(terms)
+    }
+
+    /// Whether one stage of the largest allowed buffer cannot carry `terms`
+    /// (`sc_opt::stage_over`), under the generic limits `generic` of the net.
+    fn stage_hit(
+        &self,
+        flat: u32,
+        terms: &[Term],
+        generic: &GenericLimits,
+        bufs: &[Buf],
+        model: &dyn StageModel,
+        knobs: &BuildKnobs,
+    ) -> Result<Option<super::buffer::StageHit>, Diagnostic> {
+        if terms.len() < 2 {
+            return Ok(None);
+        }
+        let cells = self.buffer_cells(generic, bufs, knobs.logical);
+        Ok(
+            sc_opt::stage_over(&cells, model, knobs, terms)?.map(|(over, buffer)| {
+                super::buffer::StageHit {
+                    net: flat,
+                    sinks: terms.len(),
+                    load_ff: terms.iter().map(|x| x.cap_ff).sum(),
+                    over,
+                    buffer,
+                }
+            }),
+        )
+    }
+
     /// Whether one stage of the largest allowed buffer cannot carry the load terminals of flat
     /// net `flat` (`select = stage`): the net, its sinks, the limit it breaks and the buffer.
-    /// `None` for a net the timer has no limits for or that one stage carries. The terminals are
-    /// the leaf sinks of the timer view (place, pin capacitance, fanout load, transition limit);
-    /// a load that is no leaf pin (an output port) counts its fanout and no capacitance, at the
-    /// centroid of the others. No slack is read.
+    /// `None` for a net the timer has no limits for or that one stage carries.
     pub(super) fn stage_check(
         &self,
         ix: &sc_timing::drc::DrcIndex<'_>,
@@ -232,68 +325,34 @@ impl Source<'_> {
         let Some(limits) = t.net_limits(ix, flat) else {
             return Ok(None);
         };
-        let origin = Point { x: 0, y: 0 };
-        let mut terms: Vec<Term> = Vec::with_capacity(limits.sinks.len());
-        let mut ports = 0_usize;
-        for s in &limits.sinks {
-            let Some(pin) = t.leaf_pin(
-                sc_timing::Scenario(0),
-                sc_core::id::PinId::new(s.src_pin),
-                self.at,
-            ) else {
-                ports += 1;
-                continue;
-            };
-            let at = if self.logical {
-                origin
-            } else {
-                pin.at.ok_or_else(|| {
-                    Diagnostic::new(
-                        PIN_UNPLACED,
-                        format!(
-                            "sink pin {} of net {} has no place",
-                            s.src_pin,
-                            t.net_name(flat)
-                        ),
-                    )
-                })?
-            };
-            terms.push(Term {
-                src: Src::Pin(sc_core::id::PinId::new(s.src_pin)),
-                at,
-                cap_ff: pin.cap_ff,
-                fanout: pin.fanout_load.unwrap_or(1.0),
-                max_trans: s.min_transition().unwrap_or(f64::INFINITY),
-                q_ps: sc_buffer::Q_FREE,
-                pts: None,
-            });
-        }
-        let at = sc_buffer::cluster::centroid(terms.iter().map(|x| x.at));
-        for _ in 0..ports {
-            terms.push(Term {
-                src: Src::Outer,
-                at,
-                cap_ff: 0.0,
-                fanout: 1.0,
-                max_trans: f64::INFINITY,
-                q_ps: sc_buffer::Q_FREE,
-                pts: None,
-            });
-        }
-        if terms.len() < 2 {
-            return Ok(None);
-        }
-        let cells = self.buffer_cells(&limits.generic, bufs, knobs.logical);
-        Ok(
-            sc_opt::stage_over(&cells, model, knobs, &terms)?.map(|(over, buffer)| {
-                super::buffer::StageHit {
-                    net: flat,
-                    sinks: terms.len(),
-                    over,
-                    buffer,
-                }
-            }),
-        )
+        let sinks: Vec<&sc_timing::drc::SinkLimit> = limits.sinks.iter().collect();
+        let terms = self.stage_terms(&t.net_name(flat), &sinks, &|_| false)?;
+        self.stage_hit(flat, &terms, &limits.generic, bufs, model, knobs)
+    }
+
+    /// The stage rule for the net a tree of inserted buffers restores: the sinks of the flat nets
+    /// `flats` joined, less the pins of the tree's own buffers (`own`, by pin). The limits are
+    /// those of the first net.
+    pub(super) fn stage_check_joined(
+        &self,
+        ix: &sc_timing::drc::DrcIndex<'_>,
+        flats: &[u32],
+        own: &dyn Fn(u32) -> bool,
+        bufs: &[Buf],
+        model: &dyn StageModel,
+        knobs: &BuildKnobs,
+    ) -> Result<bool, Diagnostic> {
+        let t = self.timer;
+        let all: Vec<_> = flats.iter().filter_map(|&f| t.net_limits(ix, f)).collect();
+        let Some(first) = all.first() else {
+            return Ok(false);
+        };
+        let sinks: Vec<&sc_timing::drc::SinkLimit> =
+            all.iter().flat_map(|l| l.sinks.iter()).collect();
+        let terms = self.stage_terms(&t.net_name(flats[0]), &sinks, own)?;
+        Ok(self
+            .stage_hit(flats[0], &terms, &first.generic, bufs, model, knobs)?
+            .is_some())
     }
 
     /// The input of the builder for `job`.
@@ -429,7 +488,6 @@ impl Source<'_> {
             }
             _ => None,
         };
-        let driver = if self.root_stage { None } else { driver };
         let buffers = self.buffer_cells(&job.limits.generic, bufs, knobs.logical);
         Ok(NetInput {
             net_name: t.net_name(job.flat),
@@ -439,6 +497,7 @@ impl Source<'_> {
             buffers,
             model,
             knobs,
+            root_stage: self.root_stage,
         })
     }
 }

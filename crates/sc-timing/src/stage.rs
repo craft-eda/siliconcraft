@@ -352,6 +352,18 @@ impl Timer {
         Some((self.src.location(s, &Placed::of(placement)), load))
     }
 
+    /// [`Timer::top_port`] for the source pin `src_pin` of a sink of a net (`SinkLimit::src_pin`):
+    /// `None` when that pin is no port of the top module.
+    #[must_use]
+    pub fn top_port_of(
+        &self,
+        src_pin: u32,
+        placement: &dyn PlacementView,
+    ) -> Option<(Option<Point>, f64)> {
+        let base = self.src.as_netlist()?.pin_base();
+        self.top_port(PortId::new(src_pin.checked_sub(base)?), placement)
+    }
+
     /// The stage calculation of the timer on the wire `wire`: its packed library, its delay
     /// mode and its wire context. Without a wire model every wire is lumped.
     ///

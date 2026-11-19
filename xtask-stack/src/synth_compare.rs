@@ -378,7 +378,8 @@ fn ours_options(
         threads: o.threads,
         extra_sets: o.sets.clone(),
         period_ps,
-        signoff: true,
+        signoff: o.buffering == Buffering::Full,
+        keep_netlist: o.buffering != Buffering::Full,
     })
 }
 
@@ -1644,6 +1645,12 @@ mod tests {
         let f = ours_options(&o, "ibex.minimal", None, None).unwrap();
         assert!(f.steps().contains(&synth::TREES_LOGICAL), "{:?}", f.steps());
         assert!(!f.steps().contains(&"buffer"));
+        // The netlist is kept without the trial placement: no `--signoff`, which writes it.
+        assert!(!f.signoff && f.keep_netlist);
+        o.buffering = Buffering::Full;
+        let f = ours_options(&o, "ibex.minimal", None, None).unwrap();
+        assert!(f.signoff && !f.keep_netlist);
+        o.buffering = Buffering::Logical;
         // The flow without buffering is no mode of this comparison, and a record is the default's.
         o.buffering = Buffering::Off;
         let e = format!("{:#}", run(Path::new("/nonexistent"), &o).unwrap_err());

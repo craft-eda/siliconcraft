@@ -324,6 +324,9 @@ pub(crate) struct Options {
     /// Keep the sign-off files of each variant (`SIGNOFF_DIR`): the trial placement of
     /// `opt.buffer` as DEF, the netlist and the constraint file the flow read.
     pub signoff: bool,
+    /// Keep the written netlist and the constraint file in `signoff/` without the trial
+    /// placement (`bench synth-compare` in a mode with no `opt.buffer`). Not with `signoff`.
+    pub keep_netlist: bool,
 }
 
 impl Options {
@@ -1961,7 +1964,7 @@ fn prepare(
         }
         Corpus::RtlBench => rtl_bench_inputs(env, v, &work)?,
     };
-    if env.o.signoff {
+    if env.o.signoff || env.o.keep_netlist {
         std::fs::create_dir_all(work.join(SIGNOFF_DIR))?;
     }
     let equiv = env.o.equiv.as_ref().map(|_| EquivStep {
@@ -2098,7 +2101,7 @@ fn keep_signoff(env: &Env, v: &Variant, work: &Path) {
             println!("{}: no {SIGNOFF_DIR}/{to}: {e}", v.id);
         }
     }
-    if !dir.join("design.def").is_file() {
+    if env.o.signoff && !dir.join("design.def").is_file() {
         println!("{}: no {SIGNOFF_DIR}/design.def", v.id);
     }
 }
@@ -2224,7 +2227,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         outputs.insert("timing_correlate".to_owned(), o);
     }
     let equiv = read_equiv(env, &work);
-    if env.o.signoff {
+    if env.o.signoff || env.o.keep_netlist {
         keep_signoff(env, v, &work);
     }
     clean(&work);
@@ -2344,10 +2347,10 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     if o.record && o.period_ps.is_some() {
         bail!("--record does not take --period-ps: a recorded run uses the period of the manifest");
     }
-    if o.signoff && (o.record || !matches!(o.buffering, Buffering::Full | Buffering::Logical)) {
+    if o.signoff && (o.record || o.buffering != Buffering::Full) {
         bail!(
-            "--signoff needs --buffering full or logical and no --record: writing the files is \
-             part of the measured buffer step"
+            "--signoff needs --buffering full and no --record: `opt.buffer` writes the trial \
+             placement to `signoff/design.def`, and the other modes have none"
         );
     }
     if o.record && o.buffering != Buffering::Full {
@@ -3041,6 +3044,7 @@ mod tests {
             extra_sets: Vec::new(),
             period_ps: None,
             signoff: false,
+            keep_netlist: false,
         };
         let areas = BTreeMap::new();
         let env = Env {
@@ -3144,6 +3148,7 @@ mod tests {
             extra_sets: Vec::new(),
             period_ps,
             signoff: false,
+            keep_netlist: false,
         };
         let (o, o2) = (mk(None), mk(Some(9000)));
         let areas = BTreeMap::new();
@@ -3240,6 +3245,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             extra_sets: Vec::new(),
             period_ps: None,
             signoff: false,
+            keep_netlist: false,
         };
         let areas = BTreeMap::new();
         let env = Env {
@@ -3366,10 +3372,42 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             extra_sets: vec!["opt.buffer.punch=false".into()],
             period_ps: None,
             signoff: false,
+            keep_netlist: false,
         };
         let err = run(tmp.path(), &o).unwrap_err();
         let text = format!("{err:#}");
         assert!(text.contains("--record does not take --set"), "{text}");
+    }
+
+    #[test]
+    fn signoff_is_refused_with_the_logical_buffering() {
+        // `opt.buffer` writes `signoff/design.def`; the logical mode has no such step.
+        let tmp = tempfile::tempdir().unwrap();
+        let o = Options {
+            corpus: Corpus::Pulp,
+            variants: vec![],
+            max_cells: 0,
+            max_size: String::new(),
+            cpu_limit_s: Some(1),
+            mem_cap_mib: None,
+            jobs: 1,
+            dry: true,
+            record: false,
+            summary: None,
+            to: None,
+            profile: None,
+            equiv: None,
+            kit: Kit::Sky130,
+            buffering: Buffering::Logical,
+            threads: 1,
+            extra_sets: Vec::new(),
+            period_ps: None,
+            signoff: true,
+            keep_netlist: false,
+        };
+        let text = format!("{:#}", run(tmp.path(), &o).unwrap_err());
+        assert!(text.contains("--signoff needs --buffering full"), "{text}");
+        assert!(text.contains("design.def"), "{text}");
     }
 
     #[test]
@@ -3395,6 +3433,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             extra_sets: Vec::new(),
             period_ps: None,
             signoff: true,
+            keep_netlist: false,
         };
         let text = format!("{:#}", run(tmp.path(), &o).unwrap_err());
         assert!(
@@ -3491,6 +3530,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             extra_sets: Vec::new(),
             period_ps: Some(9000),
             signoff: false,
+            keep_netlist: false,
         };
         let text = format!("{:#}", run(tmp.path(), &o).unwrap_err());
         assert!(
@@ -3522,6 +3562,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             extra_sets: vec!["run.threads=2".into()],
             period_ps: None,
             signoff: false,
+            keep_netlist: false,
         };
         let text = format!("{:#}", run(tmp.path(), &o).unwrap_err());
         assert!(text.contains("--set run.threads is refused"), "{text}");
@@ -3620,6 +3661,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             extra_sets: Vec::new(),
             period_ps: None,
             signoff: false,
+            keep_netlist: false,
         };
         // The default flow has exactly one `synth.map`, for area.
         let v = o.steps();
@@ -4157,6 +4199,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             extra_sets: Vec::new(),
             period_ps: None,
             signoff: false,
+            keep_netlist: false,
         };
         let areas = BTreeMap::new();
         let env = Env {
