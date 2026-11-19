@@ -368,6 +368,7 @@ pub(super) fn prepare(env: &Env, v: &Variant) -> Result<Prepared> {
         env.tracks,
     );
     fp.pdn = env.pdn.cloned();
+    fp.buffer_order = env.o.buffer_order;
     let rules = env.root.join(&row.pin_rules);
     if !rules.is_file() {
         bail!(

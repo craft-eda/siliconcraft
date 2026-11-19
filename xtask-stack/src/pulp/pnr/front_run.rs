@@ -858,6 +858,7 @@ pub(super) mod tests {
             macro_def: None,
             macro_placer: None,
             timing_steps: Vec::new(),
+            buffer_order: crate::pulp::pnr::BufferOrder::Synthesis,
             summary: None,
         }
     }

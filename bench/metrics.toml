@@ -12316,3 +12316,1318 @@ ignore = true
 [[metric]]
 key = "trees_logical.vg_work"
 ignore = true
+
+[[metric]]
+key = "drc_coarse.vg_work"
+ignore = true
+
+[[metric]]
+key = "drc_coarse.vg_candidates"
+ignore = true
+
+[[metric]]
+key = "trees_verilog.modules"
+stage = "placement"
+label = "trees_verilog: modules"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_verilog.netlist.cells"
+stage = "placement"
+label = "trees_verilog netlist: cells"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees_verilog.netlist.flops"
+stage = "placement"
+label = "trees_verilog netlist: flops"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_verilog.netlist.latches"
+stage = "placement"
+label = "trees_verilog netlist: latches"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_verilog.netlist.clock_gates"
+stage = "placement"
+label = "trees_verilog netlist: clock gates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_verilog.netlist.area_um2"
+stage = "placement"
+label = "trees_verilog netlist: area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "trees_verilog.netlist.instance_pins"
+stage = "placement"
+label = "trees_verilog netlist: instance pins"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees_verilog.netlist.ports"
+stage = "placement"
+label = "trees_verilog netlist: ports"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_verilog.netlist.nets"
+stage = "placement"
+label = "trees_verilog netlist: nets"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees_verilog.netlist.logic_depth"
+stage = "placement"
+label = "trees_verilog netlist: logic depth, every cell a level"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees_verilog.netlist.logic_depth_no_repeaters"
+stage = "placement"
+label = "trees_verilog netlist: logic depth, inverters and buffers not a level"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees_verilog.netlist.dead_cells"
+stage = "placement"
+label = "trees_verilog netlist: cells nothing reads (module ports no instance reads count as unread)"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "trees_verilog.netlist.dead_area_um2"
+stage = "placement"
+label = "trees_verilog netlist: area of cells nothing reads (module ports no instance reads count as unread)"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "trees_verilog.netlist.classes.*.cells"
+stage = "placement"
+label = "trees_verilog netlist: class, cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_verilog.netlist.classes.*.area_um2"
+stage = "placement"
+label = "trees_verilog netlist: class, area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "trees_verilog.netlist.largest_fanout"
+stage = "placement"
+label = "trees_verilog netlist: largest fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees_verilog.netlist.cell_mix.inverters"
+stage = "placement"
+label = "trees_verilog netlist: inverters"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_verilog.netlist.cell_mix.buffers"
+stage = "placement"
+label = "trees_verilog netlist: buffers in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_verilog.netlist.cell_mix.flops"
+stage = "placement"
+label = "trees_verilog netlist: flops in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_verilog.netlist.cell_mix.other"
+stage = "placement"
+label = "trees_verilog netlist: other cells in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_verilog.netlist.flop_area_share"
+stage = "placement"
+label = "trees_verilog netlist: flop area share"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "trees_verilog.netlist.netlist_bytes"
+stage = "placement"
+label = "trees_verilog netlist: bytes"
+unit = "B"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_coarse.nets_selected"
+stage = "placement"
+label = "drc_coarse: nets selected"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.nets_buffered"
+stage = "placement"
+label = "drc_coarse: nets buffered"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.buffers"
+stage = "placement"
+label = "drc_coarse: buffers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_coarse.buffer_area_um2"
+stage = "placement"
+label = "drc_coarse: buffer area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "drc_coarse.max_levels"
+stage = "placement"
+label = "drc_coarse: max levels"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.max_root_load_ff"
+stage = "placement"
+label = "drc_coarse: max root load ff"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "drc_coarse.drc_before.transition"
+stage = "placement"
+label = "drc_coarse: drc before transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_coarse.drc_before.capacitance"
+stage = "placement"
+label = "drc_coarse: drc before capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_coarse.drc_before.fanout"
+stage = "placement"
+label = "drc_coarse: drc before fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_coarse.drc_trees.transition"
+stage = "placement"
+label = "drc_coarse: drc trees transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_coarse.drc_trees.capacitance"
+stage = "placement"
+label = "drc_coarse: drc trees capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_coarse.drc_trees.fanout"
+stage = "placement"
+label = "drc_coarse: drc trees fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_coarse.drc_after.transition"
+stage = "placement"
+label = "drc_coarse: drc after transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_coarse.drc_after.capacitance"
+stage = "placement"
+label = "drc_coarse: drc after capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_coarse.drc_after.fanout"
+stage = "placement"
+label = "drc_coarse: drc after fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_coarse.repair.start.transition"
+stage = "placement"
+label = "drc_coarse: repair start transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_coarse.repair.start.capacitance"
+stage = "placement"
+label = "drc_coarse: repair start capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_coarse.repair.start.fanout"
+stage = "placement"
+label = "drc_coarse: repair start fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_coarse.repair.left.transition"
+stage = "placement"
+label = "drc_coarse: repair left transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_coarse.repair.left.capacitance"
+stage = "placement"
+label = "drc_coarse: repair left capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_coarse.repair.left.fanout"
+stage = "placement"
+label = "drc_coarse: repair left fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_coarse.repair.upsized"
+stage = "placement"
+label = "drc_coarse: repair upsized"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.repair.buffered_nets"
+stage = "placement"
+label = "drc_coarse: repair buffered nets"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.repair.buffers"
+stage = "placement"
+label = "drc_coarse: repair buffers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_coarse.repair.buffer_area_um2"
+stage = "placement"
+label = "drc_coarse: repair buffer area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "drc_coarse.repair.gain_overloads"
+stage = "placement"
+label = "drc_coarse: repair gain overloads"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.removal.inserted"
+stage = "placement"
+label = "drc_coarse: removal inserted"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "unbuffer.inserted"
+stage = "placement"
+label = "unbuffer: inserted"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.removal.trees"
+stage = "placement"
+label = "drc_coarse: removal trees"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "unbuffer.trees"
+stage = "placement"
+label = "unbuffer: trees"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.removal.buffers"
+stage = "placement"
+label = "drc_coarse: removal buffers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "unbuffer.buffers"
+stage = "placement"
+label = "unbuffer: buffers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_coarse.removal.moved"
+stage = "placement"
+label = "drc_coarse: removal moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "unbuffer.moved"
+stage = "placement"
+label = "unbuffer: moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.recovery.passes"
+stage = "placement"
+label = "drc_coarse: recovery passes"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.recovery.inserted"
+stage = "placement"
+label = "drc_coarse: recovery inserted"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.recovery.candidates"
+stage = "placement"
+label = "drc_coarse: recovery candidates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.recovery.tries"
+stage = "placement"
+label = "drc_coarse: recovery tries"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.recovery.measures"
+stage = "placement"
+label = "drc_coarse: recovery measures"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.recovery.removed"
+stage = "placement"
+label = "drc_coarse: recovery removed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.legalized.cells"
+stage = "placement"
+label = "drc_coarse: legalized cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.legalized.hpwl_dbu"
+stage = "placement"
+label = "drc_coarse: legalized hpwl"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "drc_coarse.legalized.max_move_dbu"
+stage = "placement"
+label = "drc_coarse: legalized max move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_coarse.legalized.median_move_dbu"
+stage = "placement"
+label = "drc_coarse: legalized median move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_coarse.legalized.moved"
+stage = "placement"
+label = "drc_coarse: legalized moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.legalized.neighbours_moved"
+stage = "placement"
+label = "drc_coarse: legalized neighbours moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.netlist.area_um2"
+stage = "placement"
+label = "drc_coarse netlist: area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "drc_coarse.netlist.cell_mix.buffers"
+stage = "placement"
+label = "drc_coarse netlist: buffers in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.netlist.cell_mix.flops"
+stage = "placement"
+label = "drc_coarse netlist: flops in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.netlist.cell_mix.inverters"
+stage = "placement"
+label = "drc_coarse netlist: inverters"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.netlist.cell_mix.other"
+stage = "placement"
+label = "drc_coarse netlist: other cells in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.netlist.cells"
+stage = "placement"
+label = "drc_coarse netlist: cells"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_coarse.netlist.clock_gates"
+stage = "placement"
+label = "drc_coarse netlist: clock gates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.netlist.flop_area_share"
+stage = "placement"
+label = "drc_coarse netlist: flop area share"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "drc_coarse.netlist.flops"
+stage = "placement"
+label = "drc_coarse netlist: flops"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.netlist.instance_pins"
+stage = "placement"
+label = "drc_coarse netlist: instance pins"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_coarse.netlist.largest_fanout"
+stage = "placement"
+label = "drc_coarse netlist: largest fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_coarse.netlist.latches"
+stage = "placement"
+label = "drc_coarse netlist: latches"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.netlist.logic_depth"
+stage = "placement"
+label = "drc_coarse netlist: logic depth, every cell a level"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_coarse.netlist.logic_depth_no_repeaters"
+stage = "placement"
+label = "drc_coarse netlist: logic depth, inverters and buffers not a level"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_coarse.netlist.dead_cells"
+stage = "placement"
+label = "drc_coarse netlist: cells nothing reads (module ports no instance reads count as unread)"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "drc_coarse.netlist.dead_area_um2"
+stage = "placement"
+label = "drc_coarse netlist: area of cells nothing reads (module ports no instance reads count as unread)"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "drc_coarse.netlist.classes.*.cells"
+stage = "placement"
+label = "drc_coarse netlist: class, cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.netlist.classes.*.area_um2"
+stage = "placement"
+label = "drc_coarse netlist: class, area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "drc_coarse.netlist.nets"
+stage = "placement"
+label = "drc_coarse netlist: nets"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_coarse.netlist.ports"
+stage = "placement"
+label = "drc_coarse netlist: ports"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.removal.kept.*"
+stage = "placement"
+label = "drc_coarse: kept trees"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "unbuffer.kept.*"
+stage = "placement"
+label = "unbuffer: kept trees"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.buffer_area_um2"
+stage = "placement"
+label = "trees: buffer area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "trees.buffers"
+stage = "placement"
+label = "trees: buffers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees.drc_after.capacitance"
+stage = "placement"
+label = "trees: drc after capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees.drc_after.fanout"
+stage = "placement"
+label = "trees: drc after fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees.drc_after.transition"
+stage = "placement"
+label = "trees: drc after transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees.drc_before.capacitance"
+stage = "placement"
+label = "trees: drc before capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees.drc_before.fanout"
+stage = "placement"
+label = "trees: drc before fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees.drc_before.transition"
+stage = "placement"
+label = "trees: drc before transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees.drc_trees.capacitance"
+stage = "placement"
+label = "trees: drc trees capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees.drc_trees.fanout"
+stage = "placement"
+label = "trees: drc trees fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees.drc_trees.transition"
+stage = "placement"
+label = "trees: drc trees transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees.legalized.cells"
+stage = "placement"
+label = "trees: legalized cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.legalized.hpwl_dbu"
+stage = "placement"
+label = "trees: legalized hpwl"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "trees.legalized.max_move_dbu"
+stage = "placement"
+label = "trees: legalized max move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees.legalized.median_move_dbu"
+stage = "placement"
+label = "trees: legalized median move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees.legalized.moved"
+stage = "placement"
+label = "trees: legalized moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.legalized.neighbours_moved"
+stage = "placement"
+label = "trees: legalized neighbours moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.max_levels"
+stage = "placement"
+label = "trees: max levels"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.max_root_load_ff"
+stage = "placement"
+label = "trees: max root load ff"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "trees.netlist.area_um2"
+stage = "placement"
+label = "trees netlist: area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "trees.netlist.cell_mix.buffers"
+stage = "placement"
+label = "trees netlist: buffers in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.netlist.cell_mix.flops"
+stage = "placement"
+label = "trees netlist: flops in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.netlist.cell_mix.inverters"
+stage = "placement"
+label = "trees netlist: inverters"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.netlist.cell_mix.other"
+stage = "placement"
+label = "trees netlist: other cells in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.netlist.cells"
+stage = "placement"
+label = "trees netlist: cells"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees.netlist.classes.*.area_um2"
+stage = "placement"
+label = "trees netlist: class, area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "trees.netlist.classes.*.cells"
+stage = "placement"
+label = "trees netlist: class, cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.netlist.clock_gates"
+stage = "placement"
+label = "trees netlist: clock gates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.netlist.dead_area_um2"
+stage = "placement"
+label = "trees netlist: area of cells nothing reads (module ports no instance reads count as unread)"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "trees.netlist.dead_cells"
+stage = "placement"
+label = "trees netlist: cells nothing reads (module ports no instance reads count as unread)"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "trees.netlist.flop_area_share"
+stage = "placement"
+label = "trees netlist: flop area share"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "trees.netlist.flops"
+stage = "placement"
+label = "trees netlist: flops"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.netlist.instance_pins"
+stage = "placement"
+label = "trees netlist: instance pins"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees.netlist.largest_fanout"
+stage = "placement"
+label = "trees netlist: largest fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees.netlist.latches"
+stage = "placement"
+label = "trees netlist: latches"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.netlist.logic_depth"
+stage = "placement"
+label = "trees netlist: logic depth, every cell a level"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees.netlist.logic_depth_no_repeaters"
+stage = "placement"
+label = "trees netlist: logic depth, inverters and buffers not a level"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees.netlist.nets"
+stage = "placement"
+label = "trees netlist: nets"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees.netlist.ports"
+stage = "placement"
+label = "trees netlist: ports"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.nets_buffered"
+stage = "placement"
+label = "trees: nets buffered"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.nets_selected"
+stage = "placement"
+label = "trees: nets selected"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.recovery.candidates"
+stage = "placement"
+label = "trees: recovery candidates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.recovery.inserted"
+stage = "placement"
+label = "trees: recovery inserted"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.recovery.measures"
+stage = "placement"
+label = "trees: recovery measures"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.recovery.passes"
+stage = "placement"
+label = "trees: recovery passes"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.recovery.removed"
+stage = "placement"
+label = "trees: recovery removed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.recovery.tries"
+stage = "placement"
+label = "trees: recovery tries"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.removal.buffers"
+stage = "placement"
+label = "trees: removal buffers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees.removal.inserted"
+stage = "placement"
+label = "trees: removal inserted"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.removal.kept.*"
+stage = "placement"
+label = "trees: kept trees"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.removal.moved"
+stage = "placement"
+label = "trees: removal moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.removal.trees"
+stage = "placement"
+label = "trees: removal trees"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.repair.buffer_area_um2"
+stage = "placement"
+label = "trees: repair buffer area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "trees.repair.buffered_nets"
+stage = "placement"
+label = "trees: repair buffered nets"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.repair.buffers"
+stage = "placement"
+label = "trees: repair buffers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees.repair.gain_overloads"
+stage = "placement"
+label = "trees: repair gain overloads"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.repair.left.capacitance"
+stage = "placement"
+label = "trees: repair left capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees.repair.left.fanout"
+stage = "placement"
+label = "trees: repair left fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees.repair.left.transition"
+stage = "placement"
+label = "trees: repair left transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees.repair.start.capacitance"
+stage = "placement"
+label = "trees: repair start capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees.repair.start.fanout"
+stage = "placement"
+label = "trees: repair start fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees.repair.start.transition"
+stage = "placement"
+label = "trees: repair start transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees.repair.upsized"
+stage = "placement"
+label = "trees: repair upsized"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.vg_candidates"
+ignore = true
+
+[[metric]]
+key = "trees.vg_work"
+ignore = true

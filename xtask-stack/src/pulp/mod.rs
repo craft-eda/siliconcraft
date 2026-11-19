@@ -291,6 +291,14 @@ pub enum Action {
         /// other than `all` is refused with `--record`.
         #[arg(long, value_name = "LIST", default_value = "all")]
         timing_steps: String,
+        /// Where the buffer trees of the high-fanout nets are built: `synthesis` (default; the
+        /// trial placement of `opt.buffer` in synthesis) or `placed` (synthesis ends with the
+        /// logical trees; after the first placement and the pins the flow takes them out,
+        /// builds the trees of the nets that one stage of the largest buffer cannot carry,
+        /// repairs the design rules once and writes `trees.v`, then places again). A
+        /// measurement: `placed` is refused with `--record`.
+        #[arg(long, value_enum, default_value_t = pnr::BufferOrder::Synthesis)]
+        buffer_order: pnr::BufferOrder,
         /// After the result file, write a Markdown summary (counts per status, newly ok, no
         /// longer ok) against the previous run to this file.
         #[arg(long, value_name = "FILE")]
@@ -592,6 +600,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             macro_placer,
             summary,
             timing_steps,
+            buffer_order,
             flow,
             front,
             front_at,
@@ -635,8 +644,10 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                     .transpose()?,
                 macro_placer: macro_placer.clone(),
                 timing_steps: parse_timing_steps(timing_steps, *record)?,
+                buffer_order: *buffer_order,
                 summary: summary.clone(),
             };
+            pnr::check_buffer_order(&options, *front_summary)?;
             if *front_summary {
                 pnr::front_summary(root, &options)
             } else {
@@ -676,6 +687,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 macro_def: None,
                 macro_placer: None,
                 timing_steps: pnr::TIMING_STEPS.map(str::to_owned).to_vec(),
+                buffer_order: pnr::BufferOrder::Synthesis,
                 summary: None,
             },
         )

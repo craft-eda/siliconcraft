@@ -98,6 +98,41 @@ pub(crate) enum Flow {
     Orfs,
 }
 
+/// Where the buffer trees of the high-fanout nets are built (`--buffer-order`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum BufferOrder {
+    /// In synthesis: `opt.buffer` on its trial placement (the full buffering mode), then the
+    /// placement steps.
+    #[default]
+    Synthesis,
+    /// After the first global placement: synthesis ends with the logical trees (the logical
+    /// buffering mode); after the pins the flow takes those trees out (`unbuffer`), builds the
+    /// trees of the nets that one stage of the largest buffer cannot carry on the coarse
+    /// placement (`trees`), repairs the design rules once (`drc_coarse`), writes the netlist
+    /// (`trees_verilog`) and places again (`global`).
+    Placed,
+}
+
+impl BufferOrder {
+    /// The buffering mode of the synthesis steps of this order.
+    pub(crate) fn buffering(self) -> super::synth::Buffering {
+        match self {
+            BufferOrder::Synthesis => super::synth::Buffering::Full,
+            BufferOrder::Placed => super::synth::Buffering::Logical,
+        }
+    }
+
+    /// Whether the default order: the field of the floorplan record is then left out.
+    #[allow(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "the signature serde skip_serializing_if calls"
+    )]
+    fn is_default(&self) -> bool {
+        *self == BufferOrder::Synthesis
+    }
+}
+
 /// How a run takes its periods.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FrontMode {
@@ -129,11 +164,29 @@ const FRONT_AFTER: &str = "legalize_new";
 /// The DEF the measuring point writes, kept beside the placed DEF.
 pub(crate) const KEPT_FRONT_DEF: &str = "front.def";
 
-/// The synthesis steps, as `bench corpus synth` runs them in full buffering mode: taken from
-/// `synth.rs` (`back_steps_of`), so the two flows cannot differ.
-fn synth_steps() -> Vec<(&'static str, &'static str)> {
-    super::synth::back_steps_of(super::synth::Buffering::Full)
+/// The synthesis steps, as `bench corpus synth` runs them in the buffering mode of `order`
+/// (full for `synthesis`, logical for `placed`): taken from `synth.rs` (`back_steps_of`), so the
+/// two flows cannot differ.
+fn synth_steps(order: BufferOrder) -> Vec<(&'static str, &'static str)> {
+    super::synth::back_steps_of(order.buffering())
 }
+
+/// The steps between the pins and the second global placement of the order `placed`: the
+/// logical trees of synthesis come out, the trees of the nets that one stage of the largest
+/// buffer cannot carry are built on the coarse placement (`select = "stage"`), the design rules
+/// are repaired once (mode `drc`, no recovery, no legalisation: judged by its rule counts), and
+/// the netlist is written (kept as `trees.v`). `trees` and `drc_coarse` read the timer
+/// ([`TIMED_STEPS`]); the marked buffers of `trees_logical` survive the steps before them (the
+/// flatten keeps the mark, and every checkpoint holds it).
+const PLACED_TREE_STEPS: [(&str, &str); 4] = [
+    ("unbuffer", "opt.remove_buffers"),
+    ("trees", "opt.buffer_trees"),
+    ("drc_coarse", "opt.repair_design"),
+    ("trees_verilog", "io.write_verilog"),
+];
+
+/// The step knobs of `drc_coarse`, besides the timer knobs: rules only, no recovery.
+const DRC_COARSE_KNOBS: &str = "\"opt.buffer.mode\" = \"drc\", \"opt.buffer.recover\" = false, ";
 
 /// The step knobs of `drc_before` and `drc_after`: the Liberty tables and no wires, the view of
 /// the `no_wire` columns.
@@ -229,7 +282,7 @@ const TIMING_COMMAND: &str = "opt.repair_timing";
 
 /// The steps that take the timing knobs of `bench place-eval` as step knobs: the repairs and the
 /// check of their result see the same wires.
-const TIMED_STEPS: [&str; 14] = [
+const TIMED_STEPS: [&str; 16] = [
     "timing_gp",
     "timing_legal",
     "timing_cts",
@@ -244,6 +297,8 @@ const TIMED_STEPS: [&str; 14] = [
     "repair_third",
     "repair_fourth",
     "drc",
+    "trees",
+    "drc_coarse",
 ];
 
 /// The step knobs of the first global placement (`global_first`). It only gives the pin
@@ -438,8 +493,14 @@ fn place_steps(
     macros: MacroFlow,
     grid: bool,
     timing: &[&str],
+    order: BufferOrder,
 ) -> Vec<(&'static str, &'static str)> {
     let mut v = PLACE_STEPS.to_vec();
+    if order == BufferOrder::Placed
+        && let Some(at) = v.iter().position(|(p, _)| *p == "pins")
+    {
+        v.splice(at + 1..=at, PLACED_TREE_STEPS);
+    }
     for (after, step) in [("repair", "timing_gp"), ("repair_legal", "timing_legal")] {
         if timing.contains(&step)
             && let Some(at) = v.iter().position(|(p, _)| *p == after)
@@ -530,7 +591,7 @@ pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
     if named(&ROUTE_STEPS) || named(&FILL_STEPS) || step == GDS_STEP.0 || step == POWER_STEP.0 {
         Some("routing")
     } else if FRONT_STEPS.contains(&step)
-        || named(&synth_steps())
+        || named(&synth_steps(BufferOrder::Synthesis))
         || step == super::synth::TREES_LOGICAL
         || timing::SYNTH_TIMING_STEPS.contains(&step)
         // The step of the files from before the flow steps had their own names.
@@ -548,6 +609,7 @@ pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
     {
         Some("cts")
     } else if named(&PLACE_STEPS)
+        || named(&PLACED_TREE_STEPS)
         || named(&PDN_STEPS)
         || named(&HALO_STEPS)
         || named(&MANUAL_MACRO_STEPS)
@@ -584,7 +646,14 @@ pub(crate) fn steps_with(
     macros: MacroFlow,
     grid: bool,
 ) -> Vec<&'static str> {
-    steps_timed(cts, route, macros, grid, &TIMING_STEPS)
+    steps_timed(
+        cts,
+        route,
+        macros,
+        grid,
+        &TIMING_STEPS,
+        BufferOrder::Synthesis,
+    )
 }
 
 /// The steps of the flow with the timing repair steps of `timing` (a subset of [`TIMING_STEPS`]).
@@ -598,13 +667,14 @@ pub(crate) fn steps_timed(
     macros: MacroFlow,
     grid: bool,
     timing: &[&str],
+    order: BufferOrder,
 ) -> Vec<&'static str> {
     FRONT_STEPS
         .iter()
         .copied()
-        .chain(synth_steps().into_iter().map(|(p, _)| p))
+        .chain(synth_steps(order).into_iter().map(|(p, _)| p))
         .chain(
-            place_steps(cts, route, macros, grid, timing)
+            place_steps(cts, route, macros, grid, timing, order)
                 .into_iter()
                 .map(|(p, _)| p),
         )
@@ -617,8 +687,9 @@ fn front_place_steps(
     macros: MacroFlow,
     grid: bool,
     timing: &[&str],
+    order: BufferOrder,
 ) -> Vec<(&'static str, &'static str)> {
-    let mut v = place_steps(false, false, macros, grid, timing);
+    let mut v = place_steps(false, false, macros, grid, timing, order);
     let end = v
         .iter()
         .position(|(p, _)| *p == FRONT_AFTER)
@@ -630,13 +701,18 @@ fn front_place_steps(
 }
 
 /// The steps of a front run: the synthesis steps and [`front_place_steps`].
-pub(crate) fn front_steps(macros: MacroFlow, grid: bool, timing: &[&str]) -> Vec<&'static str> {
+pub(crate) fn front_steps(
+    macros: MacroFlow,
+    grid: bool,
+    timing: &[&str],
+    order: BufferOrder,
+) -> Vec<&'static str> {
     FRONT_STEPS
         .iter()
         .copied()
-        .chain(synth_steps().into_iter().map(|(p, _)| p))
+        .chain(synth_steps(order).into_iter().map(|(p, _)| p))
         .chain(
-            front_place_steps(macros, grid, timing)
+            front_place_steps(macros, grid, timing, order)
                 .into_iter()
                 .map(|(p, _)| p),
         )
@@ -650,7 +726,7 @@ fn flow_steps(env: &Env, macros: MacroFlow) -> Vec<&'static str> {
         return FRONT_STEPS
             .iter()
             .copied()
-            .chain(synth_steps().into_iter().map(|(p, _)| p))
+            .chain(synth_steps(env.o.buffer_order).into_iter().map(|(p, _)| p))
             .chain(
                 chip::steps(macros != MacroFlow::None)
                     .into_iter()
@@ -659,7 +735,12 @@ fn flow_steps(env: &Env, macros: MacroFlow) -> Vec<&'static str> {
             .collect();
     }
     if env.o.front.measures() {
-        return front_steps(macros, env.pdn.is_some(), &env.o.timing());
+        return front_steps(
+            macros,
+            env.pdn.is_some(),
+            &env.o.timing(),
+            env.o.buffer_order,
+        );
     }
     steps_timed(
         env.cts.is_some(),
@@ -667,6 +748,7 @@ fn flow_steps(env: &Env, macros: MacroFlow) -> Vec<&'static str> {
         macros,
         env.pdn.is_some(),
         &env.o.timing(),
+        env.o.buffer_order,
     )
 }
 
@@ -682,10 +764,8 @@ pub(crate) fn all_step_commands() -> Vec<(&'static str, &'static str)> {
         // The step that times an rtl-bench variant with constraints (`bench corpus synth`).
         (super::synth::TIMING_STEP, "timing.summary"),
     ];
-    v.extend(synth_steps());
-    v.extend(super::synth::back_steps_of(
-        super::synth::Buffering::Logical,
-    ));
+    v.extend(synth_steps(BufferOrder::Synthesis));
+    v.extend(synth_steps(BufferOrder::Placed));
     for macros in [
         MacroFlow::None,
         MacroFlow::Mixed,
@@ -693,7 +773,9 @@ pub(crate) fn all_step_commands() -> Vec<(&'static str, &'static str)> {
         MacroFlow::Auto,
     ] {
         for (cts, route, grid) in [(true, true, true), (false, false, false)] {
-            v.extend(place_steps(cts, route, macros, grid, &TIMING_STEPS));
+            for order in [BufferOrder::Synthesis, BufferOrder::Placed] {
+                v.extend(place_steps(cts, route, macros, grid, &TIMING_STEPS, order));
+            }
         }
     }
     v.extend([FRONT_DEF, FRONT_GRT]);
@@ -706,6 +788,9 @@ pub(crate) fn all_step_commands() -> Vec<(&'static str, &'static str)> {
 /// The file of the post-synthesis Verilog in the variant's run folder, kept from the kept run
 /// for other commands (`bench ref-pnr --variant`): the netlist the placement steps read.
 pub(crate) const KEPT_NETLIST: &str = "netlist.v";
+/// The netlist `trees_verilog` wrote after the trees and the coarse design-rule pass (the
+/// order `placed` only), kept beside the netlist of synthesis.
+pub(crate) const KEPT_TREES_NETLIST: &str = "trees.v";
 /// The file of the SDC in the variant's run folder: the constraint file the flow's
 /// `io.read_sdc` step read (the corpus SDC; with the `set_driving_cell` commands dropped on a
 /// kit that lacks their cell).
@@ -726,8 +811,9 @@ pub(crate) const KEPT_FLOORPLAN: &str = "floorplan.json";
 /// routed DEF so that `bench upload` carries it.
 pub(crate) const KEPT_GDS: &str = "design.gds.gz";
 /// The files of `<kept run>/out/` copied to the variant folder before `clean_kept` deletes `out/`.
-pub(crate) const KEPT_OUTPUTS: [&str; 7] = [
+pub(crate) const KEPT_OUTPUTS: [&str; 8] = [
     KEPT_NETLIST,
+    KEPT_TREES_NETLIST,
     KEPT_DEF,
     KEPT_FRONT_DEF,
     KEPT_GUIDES,
@@ -766,10 +852,35 @@ pub(crate) use front_run::summary as front_summary;
 
 /// Runs the sweep of the flow of `o`: ours through [`run`].
 pub(crate) fn run_flow(root: &Path, o: &Options) -> Result<PathBuf> {
+    check_buffer_order(o, false)?;
     match o.flow {
         Flow::Ours => run(root, o),
         Flow::Orfs => orfs::run(root, o),
     }
+}
+
+/// Refuses `--buffer-order placed` where it has no meaning: with `--record` (a measurement until
+/// it is the default), outside the PULP corpus, with the flow of ORFS and with `--front-summary`
+/// (which runs no flow).
+pub(crate) fn check_buffer_order(o: &Options, front_summary: bool) -> Result<()> {
+    if o.buffer_order != BufferOrder::Placed {
+        return Ok(());
+    }
+    if o.record {
+        bail!(
+            "--record does not take --buffer-order placed: the placed order is a measurement until it is the default"
+        );
+    }
+    if o.corpus != Corpus::Pulp {
+        bail!("--buffer-order placed runs on the PULP corpus only");
+    }
+    if o.flow != Flow::Ours {
+        bail!("--buffer-order placed is an option of our flow: the flow of ORFS has no such order");
+    }
+    if front_summary {
+        bail!("--front-summary runs no flow: --buffer-order placed has no meaning with it");
+    }
+    Ok(())
 }
 
 /// The target of a sweep of `flow` on `kit`: `sc-pnr-<kit>` for ours, `orfs-pnr-<kit>` for ORFS.
@@ -816,6 +927,7 @@ pub(crate) fn target_for(flow: Flow, kit: Kit, front: FrontMode) -> &'static str
 }
 
 /// The options of a sweep.
+#[derive(Clone)]
 pub(crate) struct Options {
     /// The corpus of the variants.
     pub corpus: Corpus,
@@ -861,6 +973,8 @@ pub(crate) struct Options {
     pub macro_placer: Option<String>,
     /// The timing repair steps of the run, a subset of [`TIMING_STEPS`] (`--timing-steps`).
     pub timing_steps: Vec<String>,
+    /// Where the buffer trees are built (`--buffer-order`).
+    pub buffer_order: BufferOrder,
     /// Write a Markdown summary against the previous run to this file.
     pub summary: Option<PathBuf>,
 }
@@ -1523,6 +1637,9 @@ pub(crate) struct FloorplanRecord {
     /// global route.
     #[serde(default)]
     pub front: bool,
+    /// Where the buffer trees are built; the default order is left out of the file.
+    #[serde(default, skip_serializing_if = "BufferOrder::is_default")]
+    pub buffer_order: BufferOrder,
 }
 
 /// The memory macros of a run, kept in the floorplan record.
@@ -1582,6 +1699,7 @@ impl FloorplanRecord {
             pdn: None,
             chip: None,
             front: false,
+            buffer_order: BufferOrder::Synthesis,
         }
     }
 }
@@ -1635,18 +1753,20 @@ fn back_steps_with(
     timing: &[&str],
 ) -> Result<String> {
     let mut text = String::new();
-    for (path, command) in synth_steps() {
+    for (path, command) in synth_steps(fp.buffer_order) {
         let params = if path == "sweep_flat" {
             serde_json::json!({"flat_only": true})
         } else if command == "io.write_verilog" {
             serde_json::json!({"out": "out/netlist.v", "hierarchy": "stored"})
         } else if command == "io.read_sdc" {
             cons.params()
+        } else if command == "opt.logical_trees" {
+            serde_json::json!({"select": "stage"})
         } else {
             serde_json::json!({})
         };
         text += &crate::corpus::step_text(path, command, &params)?;
-        if command == "timing.drc" {
+        if command == "timing.drc" || command == "opt.logical_trees" {
             text += DRC_NO_WIRE_KNOBS;
         }
         text.push('\n');
@@ -1654,7 +1774,7 @@ fn back_steps_with(
     let steps_of_flow = if fp.chip.is_some() {
         chip::steps(fp.macros.is_some())
     } else if fp.front {
-        front_place_steps(fp.macro_flow(), fp.pdn.is_some(), timing)
+        front_place_steps(fp.macro_flow(), fp.pdn.is_some(), timing, fp.buffer_order)
     } else {
         place_steps(
             cts.is_some(),
@@ -1662,6 +1782,7 @@ fn back_steps_with(
             fp.macro_flow(),
             fp.pdn.is_some(),
             timing,
+            fp.buffer_order,
         )
     };
     for (path, command) in steps_of_flow {
@@ -1738,6 +1859,13 @@ fn back_steps_with(
                 serde_json::json!({"mode": "hold", "legalize_changed": true})
             }
             "opt.repair_timing" => serde_json::json!({"legalize_changed": path != "timing_gp"}),
+            "opt.buffer_trees" => serde_json::json!({"select": "stage"}),
+            "opt.repair_design" if path == "drc_coarse" => {
+                serde_json::json!({"legalize_changed": false})
+            }
+            "io.write_verilog" if path == "trees_verilog" => {
+                serde_json::json!({"out": "out/trees.v", "hierarchy": "stored"})
+            }
             "opt.repair_design" if path != "repair" => {
                 serde_json::json!({"legalize_changed": true})
             }
@@ -1802,6 +1930,7 @@ fn back_steps_with(
             // are the larger part of their cost.
             let extra = match path {
                 "repair_legal" => "\"opt.buffer.recover\" = false, ".to_owned(),
+                "drc_coarse" => DRC_COARSE_KNOBS.to_owned(),
                 "timing_cts" | "timing_hold" | "io_latency" => {
                     "\"timing.clocks\" = \"propagated\", ".to_owned()
                 }
@@ -1817,7 +1946,13 @@ fn back_steps_with(
                 _ => String::new(),
             };
             if knobs.is_empty() {
-                one += knobs;
+                if !extra.is_empty() {
+                    let _ = writeln!(
+                        one,
+                        "knobs = {{ {} }}",
+                        extra.trim_end().trim_end_matches(',')
+                    );
+                }
             } else {
                 one += &knobs.replacen("knobs = { ", &format!("knobs = {{ {extra}"), 1);
             }
@@ -2138,6 +2273,7 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
     );
     fp.pdn = env.pdn.cloned();
     fp.front = env.o.front.measures();
+    fp.buffer_order = env.o.buffer_order;
     let mut sclibs = env.sclibs.to_vec();
     let mut black_boxes = None;
     if !v.macros.is_empty() {
@@ -3003,6 +3139,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             budget::BUDGETS
         );
     }
+    check_buffer_order(o, false)?;
     front_run::check_options(o)?;
     if o.flow != Flow::Ours {
         bail!("`run` is the flow of ours; `run_flow` dispatches the other flows");
@@ -3700,7 +3837,12 @@ mod tests {
         match s.get("knobs").and_then(toml::Value::as_table) {
             None => true,
             Some(k) => {
-                matches!(s["path"].as_str(), Some("global_first" | "global"))
+                matches!(
+                    s["path"].as_str(),
+                    Some("global_first" | "global" | "repair_legal")
+                ) || s["path"]
+                    .as_str()
+                    .is_some_and(|p| LAST_REPAIRS.contains(&p))
                     || (s["command"].as_str() == Some("timing.drc")
                         && k.len() == 2
                         && k.get("timing.delay_calc").and_then(toml::Value::as_str)
@@ -4198,6 +4340,7 @@ mod tests {
             macro_def: None,
             macro_placer: None,
             timing_steps: Vec::new(),
+            buffer_order: BufferOrder::Synthesis,
             summary: None,
         };
         assert_eq!(macro_placer(&o, "hier").as_deref(), Some("hier"));
@@ -4340,12 +4483,26 @@ mod tests {
     fn the_timing_steps_are_chosen_one_by_one_and_need_the_clock_tree_for_the_last() {
         let pos = |v: &[&str], n: &str| v.iter().position(|s| *s == n);
         for pick in TIMING_STEPS {
-            let v = steps_timed(true, false, MacroFlow::None, false, &[pick]);
+            let v = steps_timed(
+                true,
+                false,
+                MacroFlow::None,
+                false,
+                &[pick],
+                BufferOrder::Synthesis,
+            );
             for other in TIMING_STEPS {
                 assert_eq!(v.contains(&other), other == pick, "{pick}: {v:?}");
             }
         }
-        let none = steps_timed(true, true, MacroFlow::None, false, &[]);
+        let none = steps_timed(
+            true,
+            true,
+            MacroFlow::None,
+            false,
+            &[],
+            BufferOrder::Synthesis,
+        );
         // The timing of the routed design is a step of the routing, not a repair of the timing
         // steps.
         assert!(
@@ -4357,7 +4514,14 @@ mod tests {
         assert!(none.contains(&"timing_route"), "{none:?}");
         assert_eq!(none.len() + 4, steps(true, true).len());
         // A kit without clock tree data has the two placement steps only.
-        let no_cts = steps_timed(false, false, MacroFlow::None, false, &TIMING_STEPS);
+        let no_cts = steps_timed(
+            false,
+            false,
+            MacroFlow::None,
+            false,
+            &TIMING_STEPS,
+            BufferOrder::Synthesis,
+        );
         assert!(no_cts.contains(&"timing_gp") && no_cts.contains(&"timing_legal"));
         assert!(!no_cts.contains(&"timing_cts"), "{no_cts:?}");
         let all = steps(true, false);
@@ -5312,6 +5476,7 @@ mod tests {
             macro_def: None,
             macro_placer: None,
             timing_steps: Vec::new(),
+            buffer_order: BufferOrder::Synthesis,
             summary: None,
         };
         let mut o = base();
@@ -5373,6 +5538,7 @@ mod tests {
             macro_def: None,
             macro_placer: None,
             timing_steps: Vec::new(),
+            buffer_order: BufferOrder::Synthesis,
             summary: None,
         };
         let e = run(Path::new("/nonexistent"), &o).unwrap_err();
@@ -5442,6 +5608,7 @@ mod tests {
             macro_def: None,
             macro_placer: None,
             timing_steps: Vec::new(),
+            buffer_order: BufferOrder::Synthesis,
             summary: None,
         };
         let env = Env {
@@ -5495,6 +5662,28 @@ mod tests {
         // copy is written before them.
         let _ = prepare(&env, &v, Some(8000));
         let text = std::fs::read_to_string(logs.join("a.p").join(KEPT_SDC)).unwrap();
+        // The placed order reaches the floorplan record and the flow file: the record says
+        // `placed` and every step of the flow list is a step of the file.
+        let placed = Options {
+            buffer_order: BufferOrder::Placed,
+            ..o.clone()
+        };
+        let env_placed = Env { o: &placed, ..env };
+        let _ = prepare(&env_placed, &v, Some(8000));
+        let work = logs.join("a.p");
+        let fp = std::fs::read_to_string(work.join(KEPT_FLOORPLAN)).unwrap();
+        assert!(fp.contains("\"buffer_order\": \"placed\""), "{fp}");
+        let flow = std::fs::read_to_string(work.join("flow.toml")).unwrap();
+        for name in super::flow_steps(&env_placed, MacroFlow::None) {
+            // The fill steps are left out when the kit has no fill cells.
+            if FILL_STEPS.iter().any(|(p, _)| *p == name) {
+                continue;
+            }
+            // The steps of the front flow (`load`, `read`, `elaborate`) are written by the
+            // frontend job, with the same layout.
+            assert!(flow.contains(&format!("path = \"{name}\"")), "{name}");
+        }
+        assert!(flow.contains("path = \"unbuffer\"") && flow.contains("path = \"trees_logical\""));
         assert!(text.contains("set clk_period 8\n"), "{text}");
         assert!(text.contains("-name slow -period 128 b"), "{text}");
         // A variant without a period never reaches the copy.
@@ -5527,7 +5716,7 @@ mod tests {
 
     #[test]
     fn the_front_flow_ends_with_the_measuring_point_def_and_a_global_route() {
-        let steps = front_steps(MacroFlow::None, true, &TIMING_STEPS);
+        let steps = front_steps(MacroFlow::None, true, &TIMING_STEPS, BufferOrder::Synthesis);
         let n = steps.len();
         assert_eq!(
             steps[n - 5..],
@@ -6155,6 +6344,7 @@ mod tests {
             macro_def: None,
             macro_placer: None,
             timing_steps: Vec::new(),
+            buffer_order: BufferOrder::Synthesis,
             summary: None,
         };
         let e = run(Path::new("/nonexistent"), &o).unwrap_err();
@@ -6197,7 +6387,7 @@ mod tests {
     fn the_remap_step_belongs_to_the_synthesis_stage_and_follows_uniquify() {
         assert_eq!(stage_of("remap"), stage_of("uniquify"));
         assert_eq!(stage_of("remap"), Some("synth"));
-        let steps = synth_steps();
+        let steps = synth_steps(BufferOrder::Synthesis);
         let at = |k: &str| steps.iter().position(|(p, _)| *p == k).unwrap();
         assert_eq!(at("remap"), at("uniquify") + 1);
         assert_eq!(at("ties"), at("remap") + 1);
@@ -6221,7 +6411,10 @@ mod tests {
     fn pnr_synthesis_steps_are_those_of_synth_for_each_mode() {
         use crate::pulp::synth::{Buffering, back_steps_of};
         // The flow of today is the full mode, step for step.
-        assert_eq!(synth_steps(), back_steps_of(Buffering::Full));
+        assert_eq!(
+            synth_steps(BufferOrder::Synthesis),
+            back_steps_of(Buffering::Full)
+        );
         // The text of the flow says the same as synth's own text for those steps.
         let cons = crate::pulp::synth::Constraints::one(Path::new("/x/s.sdc"));
         let text =
@@ -6257,7 +6450,7 @@ mod tests {
             ("check", "synth.check"),
             ("verilog", "io.write_verilog"),
         ];
-        assert_eq!(synth_steps(), pinned);
+        assert_eq!(synth_steps(BufferOrder::Synthesis), pinned);
         // And their text, built here by hand: the step text of each, the knobs of the rule
         // checks, a blank line.
         let cons = crate::pulp::synth::Constraints::one(Path::new("/x/s.sdc"));
@@ -6281,5 +6474,303 @@ mod tests {
             want.push('\n');
         }
         assert!(text.starts_with(&want), "{text}");
+    }
+
+    fn placed_fp() -> FloorplanRecord {
+        let mut fp = test_fp();
+        fp.buffer_order = BufferOrder::Placed;
+        fp
+    }
+
+    #[test]
+    fn the_placed_order_runs_unbuffer_trees_drc_and_the_netlist_between_the_pins_and_the_second_placement()
+     {
+        const NEW: [&str; 4] = ["unbuffer", "trees", "drc_coarse", "trees_verilog"];
+        for macros in [
+            MacroFlow::None,
+            MacroFlow::Mixed,
+            MacroFlow::Manual,
+            MacroFlow::Auto,
+        ] {
+            for v in [
+                steps_timed(true, true, macros, true, &TIMING_STEPS, BufferOrder::Placed),
+                steps_timed(
+                    false,
+                    false,
+                    macros,
+                    false,
+                    &TIMING_STEPS,
+                    BufferOrder::Placed,
+                ),
+                front_steps(macros, true, &TIMING_STEPS, BufferOrder::Placed),
+            ] {
+                let at = |n: &str| v.iter().position(|s| *s == n).unwrap_or(usize::MAX);
+                let pins = at("pins");
+                assert_ne!(pins, usize::MAX, "{macros:?}: {v:?}");
+                for (k, n) in NEW.iter().enumerate() {
+                    assert_eq!(at(n), pins + 1 + k, "{macros:?} {n}: {v:?}");
+                }
+                assert_eq!(at("global"), pins + 5, "{macros:?}: {v:?}");
+                assert_eq!(at("global_first") + 1, pins, "{macros:?}: {v:?}");
+            }
+            // The default order has none of them.
+            for v in [
+                steps_timed(
+                    true,
+                    true,
+                    macros,
+                    true,
+                    &TIMING_STEPS,
+                    BufferOrder::Synthesis,
+                ),
+                front_steps(macros, true, &TIMING_STEPS, BufferOrder::Synthesis),
+            ] {
+                for n in NEW {
+                    assert!(!v.contains(&n), "{macros:?} {n}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_placed_order_synthesis_is_the_logical_mode() {
+        use crate::pulp::synth::{Buffering, TREES_LOGICAL, back_steps_of};
+        assert_eq!(
+            synth_steps(BufferOrder::Placed),
+            back_steps_of(Buffering::Logical)
+        );
+        assert_eq!(
+            synth_steps(BufferOrder::Synthesis),
+            back_steps_of(Buffering::Full)
+        );
+        let names: Vec<&str> = synth_steps(BufferOrder::Placed)
+            .into_iter()
+            .map(|(p, _)| p)
+            .collect();
+        assert!(names.contains(&TREES_LOGICAL), "{names:?}");
+        for gone in ["buffer", "drc_before", "drc_after"] {
+            assert!(!names.contains(&gone), "{gone}");
+        }
+        // The text: `opt.logical_trees` with the stage rule and the rule-check timer knobs.
+        let cons = crate::pulp::synth::Constraints::one(Path::new("/x/s.sdc"));
+        let text =
+            back_steps_with(&cons, &placed_fp(), &tap(), None, None, "", &TIMING_STEPS).unwrap();
+        let t: toml::Value = toml::from_str(&text).unwrap();
+        let s = t["step"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["path"].as_str() == Some(TREES_LOGICAL))
+            .unwrap_or_else(|| panic!("{text}"));
+        assert_eq!(s["command"].as_str(), Some("opt.logical_trees"));
+        assert_eq!(s["params"]["select"].as_str(), Some("stage"));
+        assert_eq!(s["knobs"]["timing.delay_calc"].as_str(), Some("correlate"));
+        assert_eq!(s["knobs"]["timing.wire"].as_str(), Some("none"));
+    }
+
+    #[test]
+    fn the_tree_and_drc_steps_take_their_params_and_step_knobs() {
+        let knobs =
+            "knobs = { \"timing.wire\" = \"steiner\", \"timing.delay_calc\" = \"correlate\" }\n";
+        let text = back_steps_timed(
+            Path::new("/x/s.sdc"),
+            &placed_fp(),
+            &tap(),
+            None,
+            None,
+            knobs,
+            &TIMING_STEPS,
+        )
+        .unwrap();
+        let t: toml::Value = toml::from_str(&text).unwrap();
+        let steps = t["step"].as_array().unwrap();
+        let get = |n: &str| {
+            steps
+                .iter()
+                .find(|s| s["path"].as_str() == Some(n))
+                .unwrap_or_else(|| panic!("{n}: {text}"))
+        };
+        let unbuffer = get("unbuffer");
+        assert_eq!(unbuffer["command"].as_str(), Some("opt.remove_buffers"));
+        let trees = get("trees");
+        assert_eq!(trees["command"].as_str(), Some("opt.buffer_trees"));
+        assert_eq!(trees["params"]["select"].as_str(), Some("stage"));
+        assert_eq!(trees["knobs"]["timing.wire"].as_str(), Some("steiner"));
+        assert_eq!(
+            trees["knobs"]["timing.delay_calc"].as_str(),
+            Some("correlate")
+        );
+        let drc = get("drc_coarse");
+        assert_eq!(drc["command"].as_str(), Some("opt.repair_design"));
+        assert_eq!(drc["params"]["legalize_changed"].as_bool(), Some(false));
+        assert_eq!(drc["knobs"]["opt.buffer.mode"].as_str(), Some("drc"));
+        assert_eq!(drc["knobs"]["opt.buffer.recover"].as_bool(), Some(false));
+        assert_eq!(drc["knobs"]["timing.wire"].as_str(), Some("steiner"));
+        assert_eq!(
+            drc["knobs"]["timing.delay_calc"].as_str(),
+            Some("correlate")
+        );
+        let nl = get("trees_verilog");
+        assert_eq!(nl["command"].as_str(), Some("io.write_verilog"));
+        assert_eq!(nl["params"]["out"].as_str(), Some("out/trees.v"));
+        // The later repairs keep their params: `repair` is the one with the default.
+        assert_eq!(
+            get("repair")["params"].as_table().map(toml::map::Map::len),
+            Some(0)
+        );
+        // The default order has none of these steps, and its text is unchanged.
+        let plain = back_steps_timed(
+            Path::new("/x/s.sdc"),
+            &test_fp(),
+            &tap(),
+            None,
+            None,
+            knobs,
+            &TIMING_STEPS,
+        )
+        .unwrap();
+        for n in ["unbuffer", "trees", "drc_coarse", "trees_verilog"] {
+            assert!(!plain.contains(&format!("path = \"{n}\"")), "{n}");
+        }
+    }
+
+    #[test]
+    fn every_new_step_has_its_stage_and_metrics() {
+        let metrics =
+            std::fs::read_to_string(crate::workspace_root().join("bench/metrics.toml")).unwrap();
+        let reg = crate::bench_metrics::Registry::load(&crate::workspace_root()).unwrap();
+        for (step, command) in PLACED_TREE_STEPS {
+            assert_eq!(stage_of(step), Some("placement"), "{step}");
+            assert!(all_step_commands().contains(&(step, command)), "{step}");
+            let key = format!("cost.{step}.wall_s");
+            assert!(
+                matches!(
+                    reg.lookup(&key),
+                    Some(crate::bench_metrics::Registered::Metric(_))
+                ),
+                "{key} is not a metric"
+            );
+        }
+        assert!(TIMED_STEPS.contains(&"trees") && TIMED_STEPS.contains(&"drc_coarse"));
+        assert!(!TIMED_STEPS.contains(&"unbuffer"));
+        for key in [
+            "trees.nets_selected",
+            "trees.buffers",
+            "trees.drc_before.fanout",
+            "drc_coarse.drc_before.transition",
+            "drc_coarse.drc_after.capacitance",
+            "drc_coarse.removal.trees",
+            "unbuffer.trees",
+            "unbuffer.buffers",
+        ] {
+            assert!(metrics.contains(&format!("key = \"{key}\"")), "{key}");
+        }
+    }
+
+    #[test]
+    fn the_placed_order_is_refused_with_record() {
+        let mut o = Options {
+            variants: Vec::new(),
+            max_cells: 1,
+            max_size: "1".into(),
+            cpu_limit_s: None,
+            mem_cap_mib: Some(1024),
+            jobs: 1,
+            dry: false,
+            record: true,
+            kit: Kit::Sky130,
+            threads: 1,
+            compare: false,
+            extra_sets: Vec::new(),
+            corpus: Corpus::Pulp,
+            stop_after: None,
+            front: FrontMode::Off,
+            front_at: Vec::new(),
+            flow: Flow::Ours,
+            keep_steps: Vec::new(),
+            period_ps: None,
+            macro_def: None,
+            macro_placer: None,
+            timing_steps: Vec::new(),
+            buffer_order: BufferOrder::Placed,
+            summary: None,
+        };
+        let e = run(Path::new("/nonexistent"), &o).unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("--record does not take --buffer-order placed"),
+            "{e}"
+        );
+        // The default order is not refused by this rule.
+        o.buffer_order = BufferOrder::Synthesis;
+        let e = run(Path::new("/nonexistent"), &o).unwrap_err();
+        assert!(!e.to_string().contains("--buffer-order"), "{e}");
+    }
+
+    #[test]
+    fn the_placed_order_is_refused_off_the_pulp_corpus_with_orfs_and_with_front_summary() {
+        let mk = |corpus, flow, order| Options {
+            variants: Vec::new(),
+            max_cells: 1,
+            max_size: "1".into(),
+            cpu_limit_s: None,
+            mem_cap_mib: Some(1024),
+            jobs: 1,
+            dry: true,
+            record: false,
+            kit: Kit::Sky130,
+            threads: 1,
+            compare: false,
+            extra_sets: Vec::new(),
+            corpus,
+            stop_after: None,
+            front: FrontMode::Off,
+            front_at: Vec::new(),
+            flow,
+            keep_steps: Vec::new(),
+            period_ps: None,
+            macro_def: None,
+            macro_placer: None,
+            timing_steps: Vec::new(),
+            buffer_order: order,
+            summary: None,
+        };
+        let placed = BufferOrder::Placed;
+        let e = check_buffer_order(&mk(Corpus::RtlBench, Flow::Ours, placed), false).unwrap_err();
+        assert!(e.to_string().contains("PULP corpus only"), "{e}");
+        let e = check_buffer_order(&mk(Corpus::Pulp, Flow::Orfs, placed), false).unwrap_err();
+        assert!(e.to_string().contains("flow of ORFS"), "{e}");
+        let e = check_buffer_order(&mk(Corpus::Pulp, Flow::Ours, placed), true).unwrap_err();
+        assert!(e.to_string().contains("--front-summary"), "{e}");
+        check_buffer_order(&mk(Corpus::Pulp, Flow::Ours, placed), false).unwrap();
+        // The default order is never refused.
+        for (c, f, fs) in [
+            (Corpus::RtlBench, Flow::Orfs, true),
+            (Corpus::Pulp, Flow::Ours, false),
+        ] {
+            check_buffer_order(&mk(c, f, BufferOrder::Synthesis), fs).unwrap();
+        }
+        // `run_flow` refuses before it dispatches.
+        let e = run_flow(
+            Path::new("/nonexistent"),
+            &mk(Corpus::Pulp, Flow::Orfs, placed),
+        )
+        .unwrap_err();
+        assert!(e.to_string().contains("flow of ORFS"), "{e}");
+    }
+
+    #[test]
+    fn the_buffer_order_of_the_floorplan_record_round_trips_and_defaults_to_synthesis() {
+        let mut fp = test_fp();
+        fp.buffer_order = BufferOrder::Placed;
+        let text = serde_json::to_string(&fp).unwrap();
+        assert!(text.contains("\"buffer_order\":\"placed\""), "{text}");
+        let back: FloorplanRecord = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, fp);
+        // The default order is left out, and a record without the field reads as synthesis.
+        let plain = serde_json::to_string(&test_fp()).unwrap();
+        assert!(!plain.contains("buffer_order"), "{plain}");
+        let back: FloorplanRecord = serde_json::from_str(&plain).unwrap();
+        assert_eq!(back.buffer_order, BufferOrder::Synthesis);
     }
 }
