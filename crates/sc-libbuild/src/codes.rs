@@ -393,6 +393,9 @@ pub const LB0120: Code = Code::error("LB0120");
 /// than an unknown name (warning).
 pub const LB0121: Code = Code::warning("LB0121");
 
+/// A `leakage_power` group has a `mode` and is not used (note).
+pub const LB0122: Code = Code::note("LB0122");
+
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -1371,6 +1374,15 @@ pub const CODES: &[CodeInfo] = &[
                       because it is too large. The group is not stored. The message names the \
                       group and the reason. An unknown name is `LB0116`. Severity: warning.",
     },
+    CodeInfo {
+        code: LB0122,
+        summary: "leakage group with a mode is not used",
+        explanation: "A `leakage_power` group has a `mode` attribute: it gives the leakage \
+                      of the cell in one mode only, and the compiled library has no mode of \
+                      a cell. The group is not stored, so its states take the cell value. \
+                      The message names the cell; the count of groups is in the payload. \
+                      Severity: note.",
+    },
 ];
 
 #[cfg(test)]
@@ -1386,9 +1398,9 @@ mod tests {
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        // LB0001 to LB0121 with no gap, except the retired `LB0111`.
-        assert_eq!(CODES.len(), 120);
-        for n in (1..=121).filter(|&n| n != 111) {
+        // LB0001 to LB0122 with no gap, except the retired `LB0111`.
+        assert_eq!(CODES.len(), 121);
+        for n in (1..=122).filter(|&n| n != 111) {
             assert!(
                 seen.contains(&format!("LB{n:04}")),
                 "LB{n:04} not registered"

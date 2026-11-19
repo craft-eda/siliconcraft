@@ -289,9 +289,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("leakage_current", "power data lost"; "pg_current", "gate_leakage");
     Ignored("gate_leakage", "data of a dropped group lost"; "input_low_value",
         "input_high_value");
-    Supported("leakage_power", ""; "value", "when", "related_pg_pin");
+    Supported("leakage_power", ""; "value", "when", "related_pg_pin", "mode");
     Ignored("leakage_power", "power data lost"; "power_level");
-    Ignored("leakage_power", "data of a dropped group lost"; "mode");
     Ignored("lut", "data of a dropped group lost"; "input_pins");
     Ignored("mode_definition", "data of a dropped group lost"; "mode_value");
     Ignored("mode_value", "data of a dropped group lost"; "when", "sdf_cond", "sdf");

@@ -32,6 +32,22 @@ pub fn lookup(t: &TableRef, data: &[f64], x1: f64, x2: f64) -> f64 {
     let n1 = a1.len();
     let n2 = a2.len().max(1);
     let vals = &data[t.v as usize..t.v as usize + n1.max(1) * n2];
+    grid(a1, a2, vals, x1, x2)
+}
+
+/// The value of a table of the compiled library at the argument of each axis variable, by the
+/// rule of [`lookup`]. `value` must return NaN for a variable it does not expect.
+#[must_use]
+pub fn lookup_table(t: &sc_db::library::Table, value: impl Fn(TableVar) -> f64) -> f64 {
+    let x1 = t.var_1.map_or(0.0, &value);
+    let x2 = t.var_2.map_or(0.0, &value);
+    grid(&t.index_1, &t.index_2, &t.values, x1, x2)
+}
+
+/// The interpolation of [`lookup`] on the axes `a1` and `a2` and the row-major values.
+fn grid(a1: &[f64], a2: &[f64], vals: &[f64], x1: f64, x2: f64) -> f64 {
+    let n1 = a1.len();
+    let n2 = a2.len().max(1);
     if n1 == 0 {
         // A constant table.
         return vals[0];

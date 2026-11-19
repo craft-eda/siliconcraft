@@ -6,6 +6,7 @@ Layer 3, see `xtask/layers.toml`; same layer as `sc-timing`, whose timer it read
 
 - Depends on `sc-api`, `sc-core`, `sc-db`, `sc-kernel` and `sc-timing`. Never on `sc-app`.
 - `prob.rs`: `Table`, a truth table of at most 12 variables from a `Function` (a larger one is `None`), with the signal probability and the transition density for independent inputs (Najm 1993). `signal_prob` and `transition_density` are the public forms and return `None` for a larger function; `propagate` raises `PWR0003`.
+- `power.rs`: `analyse` gives the leakage, internal and switching power of every instance (`InstPower`, nW) and the totals by `Group` (`report.rs`). The rules (leakage states, the share of an output pin's transitions between its groups and related pins, input pins, switching, the groups) are in its module comment and on the design page. Work per instance runs in parallel by cost (`try_map_costed`), the sums are made serially in instance order. Codes `PWR0017` (no voltage, error) to `PWR0023` (notes that count the cases the library leaves open).
 - `rules.rs` (the model and the rule of each kind of net), `solve.rs` (components and sweeps).
 - `activity.rs`: `propagate` gives `Activities` (by net of the timing graph, and by design net through `Activities::get`) from the clocks of the mode of the timer, the defaults of `PowerKnobs`, user values and the cell functions. The rules for inputs, clocks, registers, latches and clock gates are in its module comment and on the design page.
 - Codes use the prefix `PWR`, in `codes.rs`. Knobs `power.*` in `knobs.rs`. `sc-app` registers both.
@@ -22,6 +23,10 @@ Layer 3, see `xtask/layers.toml`; same layer as `sc-timing`, whose timer it read
 - Never read the OpenSTA source to copy it (GPL-3.0); the differences from its rules are recorded on the design page.
 
 ## Recurring mistakes
+
+- Energy in fJ times a density in 1/ns is uW: the factor is `NW_PER_UW`. A test with a literal value guards the unit.
+- A supply pin is bidirectional in the library (`PinUse::Power`, `Ground`) and is no output: it must not decide a group.
+- The data slew exists only on timed paths. The clock network has none: `analyse` takes the slews of the clock network from `Timer::clock_pin_times` (0 for an ideal clock).
 
 - Slow settling is not a bug: a pipeline of registers moves information one register per sweep. `power.max_passes` and `PWR0004` are the limit; do not raise the tolerance to hide it.
 - A stamp that a sweep overwrites while other chunks still read it makes the result depend on the batch size; the ring test in `tests/it/activity.rs` fails on it.

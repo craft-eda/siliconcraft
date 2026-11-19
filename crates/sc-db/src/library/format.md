@@ -143,7 +143,8 @@ is the `cell_leakage_power` in nW, `None` when the cell gives none (not zero).
 `Master.leakage_states` has one entry per `leakage_power` group, in file order: the `when` condition
 as a `Function` over the pins of the cell (inputs and outputs) and the value in nW. A group without
 `when` is the constant true function. The entries may overlap and need not cover every state; the
-reader of the library decides what the uncovered states take. `related_pg_pin` is not stored.
+reader of the library decides what the uncovered states take. `related_pg_pin` is not stored. A
+`leakage_power` group with a `mode` holds for one mode of the cell and is not stored (`LB0122`).
 
 `MasterPin.internal` has one `InternalPowerArc` per `internal_power` group, in file order: `related`
 (the related pins of the group as a list of pin indices, in file order and without repeats; empty when

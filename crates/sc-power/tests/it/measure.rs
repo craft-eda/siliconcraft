@@ -15,7 +15,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use sc_kernel::{Job, run_at};
-use sc_power::{PowerKnobs, propagate};
+use sc_power::{Group, PowerKnobs, analyse, propagate};
+use sc_timing::Scenario;
 
 use crate::common;
 
@@ -112,7 +113,58 @@ fn load() -> String {
         .join(" ")
 }
 
-fn measure(threads: usize, wide: bool) {
+/// One timed run of `analyse` at `threads` threads; the first round prints the totals and notes.
+fn power_round(
+    timer: &mut sc_timing::Timer,
+    snap: &sc_db::Snapshot,
+    acts: &sc_power::Activities,
+    threads: usize,
+    round: usize,
+) {
+    let (cpu0, _) = usage();
+    let load0 = load();
+    let sampler = Sampler::start();
+    let start = std::time::Instant::now();
+    let (rep, diags) = run_at(threads, || {
+        analyse(timer, Scenario(0), snap, acts, &Job::new(None)).unwrap()
+    })
+    .unwrap();
+    let wall = start.elapsed().as_secs_f64();
+    let one_busy = sampler.finish();
+    let (cpu1, hwm) = usage();
+    let cpu = cpu1 - cpu0;
+    println!(
+        "power threads {threads} round {round}: wall {wall:.3} s, cpu {cpu:.3} s, \
+         efficiency {:.2}, at most one thread busy {:.0} percent of the time, peak RSS \
+         {hwm:.0} MiB, instances {}, load before {load0}",
+        cpu / (wall * f64::from(u32::try_from(threads).unwrap())),
+        100.0 * one_busy,
+        rep.per_inst.len()
+    );
+    if round == 0 {
+        for g in Group::ALL {
+            let p = rep.groups[&g];
+            println!(
+                "{:14} leakage {:12.3} nW internal {:14.1} nW switching {:14.1} nW",
+                g.name(),
+                p.leakage_nw,
+                p.internal_nw,
+                p.switching_nw
+            );
+        }
+        let t = rep.total();
+        println!(
+            "total          leakage {:12.3} nW internal {:14.1} nW switching {:14.1} nW",
+            t.leakage_nw, t.internal_nw, t.switching_nw
+        );
+        println!("activity share {:?}", rep.activity_share);
+        for d in &diags {
+            println!("{} {}", d.code().as_str(), d.message);
+        }
+    }
+}
+
+fn measure(threads: usize, wide: bool, power: bool) {
     let snap = if wide {
         let n = std::env::var("SC_POWER_WIDE")
             .ok()
@@ -137,10 +189,23 @@ fn measure(threads: usize, wide: bool) {
         let _ = t.commit("ibex");
         db.snapshot()
     };
-    let timer = common::timer(&snap);
+    let mut timer = common::timer(&snap);
     let (_, built) = usage();
     println!("timer built, peak RSS so far {built:.0} MiB");
+    let acts = propagate(
+        &timer,
+        &snap,
+        &PowerKnobs::default(),
+        &BTreeMap::new(),
+        &Job::new(None),
+    )
+    .unwrap()
+    .0;
     for round in 0..3 {
+        if power {
+            power_round(&mut timer, &snap, &acts, threads, round);
+            continue;
+        }
         let (cpu0, _) = usage();
         let load0 = load();
         let sampler = Sampler::start();
@@ -180,23 +245,47 @@ fn measure(threads: usize, wide: bool) {
 #[test]
 #[ignore = "measurement: needs the reference netlist"]
 fn measure_1_thread() {
-    measure(1, false);
+    measure(1, false, false);
 }
 
 #[test]
 #[ignore = "measurement: needs the reference netlist"]
 fn measure_8_threads() {
-    measure(8, false);
+    measure(8, false, false);
 }
 
 #[test]
 #[ignore = "measurement: a generated design, SC_POWER_WIDE cells per level"]
 fn measure_wide_1_thread() {
-    measure(1, true);
+    measure(1, true, false);
 }
 
 #[test]
 #[ignore = "measurement: a generated design, SC_POWER_WIDE cells per level"]
 fn measure_wide_8_threads() {
-    measure(8, true);
+    measure(8, true, false);
+}
+
+#[test]
+#[ignore = "measurement: needs the reference netlist"]
+fn measure_power_1_thread() {
+    measure(1, false, true);
+}
+
+#[test]
+#[ignore = "measurement: needs the reference netlist"]
+fn measure_power_8_threads() {
+    measure(8, false, true);
+}
+
+#[test]
+#[ignore = "measurement: a generated design, SC_POWER_WIDE cells per level"]
+fn measure_power_wide_1_thread() {
+    measure(1, true, true);
+}
+
+#[test]
+#[ignore = "measurement: a generated design, SC_POWER_WIDE cells per level"]
+fn measure_power_wide_8_threads() {
+    measure(8, true, true);
 }

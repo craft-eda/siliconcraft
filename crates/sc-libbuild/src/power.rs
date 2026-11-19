@@ -16,7 +16,7 @@ use sc_text::num::Num;
 
 use crate::codes::{
     LB0007, LB0030, LB0094, LB0108, LB0109, LB0110, LB0112, LB0113, LB0114, LB0115, LB0116, LB0117,
-    LB0118, LB0119, LB0120, LB0121,
+    LB0118, LB0119, LB0120, LB0121, LB0122,
 };
 use crate::ctx::Ctx;
 use crate::function;
@@ -300,6 +300,18 @@ fn cell_power(env: &Env<'_>, cell: &Cell, m: &mut Master, ctx: &mut Ctx) {
             .as_ref()
             .and_then(|n| finite(n, exp, &at("cell_leakage_power"), env, cell.span, ctx));
         for g in &cell.leakage {
+            if g.has_mode {
+                ctx.fold(
+                    LB0122,
+                    &cell.name,
+                    &format!(
+                        "cell {}: a leakage_power group has a mode and is not used",
+                        cell.name
+                    ),
+                    Some(cell.span.loc(env.file)),
+                );
+                continue;
+            }
             let Some(v) = finite(
                 &g.value,
                 exp,
@@ -845,6 +857,28 @@ mod tests {
                 .contains("equal_or_opposite_output_net_capacitance")
         );
         assert_eq!(m.pins[1].internal, []);
+    }
+
+    /// A leakage group with a `mode` holds for one mode of the cell: it is not used, and a note
+    /// counts the groups of the cell.
+    #[test]
+    fn leakage_groups_with_a_mode_are_not_used_and_counted() {
+        let body = cell(
+            "cell_leakage_power : 0.5; leakage_power () { when : \"A\"; value : 9; mode : \"low\"; } \
+             leakage_power () { when : \"!A\"; value : 3; mode (m, v); } \
+             leakage_power () { when : \"A\"; value : 2; }",
+        );
+        let (m, _, d) = run(HEAD, &body);
+        assert_eq!(codes(&d), ["LB0122"]);
+        assert_eq!(d[0].severity(), Severity::Note);
+        assert!(d[0].message.contains("cell inv"), "{}", d[0].message);
+        assert!(d[0].message.contains("2 occurrences"), "{}", d[0].message);
+        // Only the group without a mode is stored.
+        let [(_, v)] = &m.leakage_states[..] else {
+            panic!("{:?}", m.leakage_states);
+        };
+        assert!((v - 2.0).abs() < 1e-12, "{v}");
+        assert_eq!(m.leakage_nw, Some(0.5));
     }
 
     #[test]

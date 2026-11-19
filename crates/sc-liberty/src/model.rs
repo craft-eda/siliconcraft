@@ -307,6 +307,8 @@ pub struct Cell {
 /// `when` condition holds, in the leakage power unit of the file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LeakageGroup {
+    /// The group has a `mode` attribute: it holds for one mode of the cell only.
+    pub has_mode: bool,
     /// `when`: the condition on the input pins, as written. `None` when the group has none.
     pub when: Option<String>,
     /// `value`: the leakage power.

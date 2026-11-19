@@ -35,6 +35,21 @@ pub const CLOCK_DUTY: Code = Code::note("PWR0015");
 /// Two clocks have their source on one net.
 pub const CLOCK_SHARED: Code = Code::note("PWR0016");
 
+/// A library has no `nom_voltage`, so the switching power has no supply voltage.
+pub const NO_VOLTAGE: Code = Code::error("PWR0017");
+/// A cell has leakage states that no group covers and no cell leakage value.
+pub const NO_LEAKAGE: Code = Code::note("PWR0018");
+/// An output pin has an internal power group without `related_pin`.
+pub const NO_RELATED_PIN: Code = Code::note("PWR0019");
+/// An internal power group has the table of one edge only.
+pub const MISSING_EDGE: Code = Code::note("PWR0020");
+/// An output edge has no slew at the related pin.
+pub const NO_SLEW: Code = Code::note("PWR0021");
+/// A condition of a power group has more variables than the method evaluates.
+pub const CONDITION_TOO_LARGE: Code = Code::note("PWR0022");
+/// A condition of a power group reads a state variable of the cell.
+pub const STATE_VARIABLE: Code = Code::note("PWR0023");
+
 /// The codes of this crate, with their explanations.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -165,6 +180,65 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "Two clocks have their source on the same net. The net has the \
                       activity of the first clock. The message names both. Severity: note.",
     },
+    CodeInfo {
+        code: NO_VOLTAGE,
+        summary: "Library without a supply voltage",
+        explanation: "A library of a cell of the design has no `nom_voltage`, so the \
+                      switching power, which is half the capacitance times the square of the \
+                      supply voltage times the density, has no voltage to use. None is \
+                      assumed. The message names the library. Severity: error.",
+    },
+    CodeInfo {
+        code: NO_LEAKAGE,
+        summary: "Leakage states without a value",
+        explanation: "A cell has states that no `leakage_power` group covers and has no \
+                      `cell_leakage_power` (or, with no group at all, no leakage data), so \
+                      those states take 0 nW. The message gives the number of evaluations \
+                      and the first cell. Severity: note.",
+    },
+    CodeInfo {
+        code: NO_RELATED_PIN,
+        summary: "Output power group without related pin",
+        explanation: "An `internal_power` group on an output pin has no `related_pin`, so \
+                      no input slew belongs to it. It is counted once per transition of the \
+                      output, times the probability of its `when` condition, at the input \
+                      slew 0. The message gives the number of evaluations and the first \
+                      cell. Severity: note.",
+    },
+    CodeInfo {
+        code: MISSING_EDGE,
+        summary: "Power group with one edge table",
+        explanation: "An `internal_power` group has `rise_power` or `fall_power` but not \
+                      both. The missing edge has the energy 0 and the mean over the two \
+                      edges still counts both. The message gives the number of evaluations \
+                      and the first cell. Severity: note.",
+    },
+    CodeInfo {
+        code: NO_SLEW,
+        summary: "Output edge without a slew",
+        explanation: "The related pin of an internal power group has no slew for the edge \
+                      that causes an output edge, for example a pin on a constant net. The \
+                      edge is left out of the mean of the energy. The message gives the \
+                      number of edges and the first cell. Severity: note.",
+    },
+    CodeInfo {
+        code: CONDITION_TOO_LARGE,
+        summary: "Power condition too large",
+        explanation: "The `when` conditions of a cell or pin, with the function of the pin, \
+                      name more than 12 pins, which the method does not evaluate. The \
+                      leakage takes the cell value and the output transitions are shared \
+                      equally between the groups, each with the condition probability 1. The \
+                      message gives the number of evaluations and the first cell. \
+                      Severity: note.",
+    },
+    CodeInfo {
+        code: STATE_VARIABLE,
+        summary: "Power condition reads a state variable",
+        explanation: "A `when` condition or the function of a pin reads a state variable of \
+                      the cell (the internal state of a register or latch), whose \
+                      probability the activities do not give. It is taken as 0.5. The \
+                      message gives the number of uses and the first cell. Severity: note.",
+    },
 ];
 
 #[cfg(test)]
@@ -183,6 +257,6 @@ mod tests {
             let want = format!("Severity: {sev}.");
             assert!(c.explanation.ends_with(&want), "{s}");
         }
-        assert_eq!(CODES.len(), 16);
+        assert_eq!(CODES.len(), 23);
     }
 }

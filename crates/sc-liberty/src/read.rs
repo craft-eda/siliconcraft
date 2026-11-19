@@ -23,6 +23,7 @@ const NO_PRODUCT: usize = usize::MAX;
 /// A `leakage_power` group under construction: the `value` is required, so it is checked when
 /// the group ends.
 struct LeakageBuild {
+    mode: bool,
     when: Option<String>,
     value: Option<Num>,
     related_pg_pin: Option<String>,
@@ -485,6 +486,12 @@ fn cell_attr(c: &mut Cell, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
 }
 
 fn leakage_attr(g: &mut LeakageBuild, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
+    if name == "mode" {
+        // The mode (a simple or a complex attribute) selects the group for one mode of the
+        // cell: the fact is kept, the value is not.
+        g.mode = true;
+        return Ok(());
+    }
     let v = simple(stmt)?;
     match name {
         "value" => g.value = Some(num(v)?),
@@ -758,6 +765,7 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
             span,
         }),
         ("cell", "leakage_power") => Frame::Leakage(LeakageBuild {
+            mode: false,
             when: None,
             value: None,
             related_pg_pin: None,
@@ -1086,6 +1094,7 @@ impl<'f> Reader<'f> {
             (Frame::Pin(p), Frame::InternalPower(g)) => p.internal_power.push(g),
             (Frame::Cell(c), Frame::Leakage(g)) => match g.value {
                 Some(value) => c.leakage.push(LeakageGroup {
+                    has_mode: g.mode,
                     when: g.when,
                     value,
                     related_pg_pin: g.related_pg_pin,

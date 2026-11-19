@@ -5,6 +5,8 @@
 //!   the defaults of the input ports, user values and the cell functions.
 //! - `rules` and `solve`: the rule of each kind of net, and the order and the sweeps of the
 //!   components with register feedback.
+//! - `power` and `report`: [`analyse`] gives the leakage, internal and switching power of every
+//!   instance and the totals by [`Group`].
 //! - `knobs`: [`PowerKnobs`].
 //! - `codes`: the `PWR` diagnostic codes.
 //!
@@ -13,11 +15,15 @@
 pub mod activity;
 pub mod codes;
 pub mod knobs;
+pub mod power;
 pub mod prob;
+pub mod report;
 mod rules;
 mod solve;
 
 pub use activity::{Activities, Activity, ActivitySource, SolveStats, propagate, propagate_with};
 pub use codes::CODES;
 pub use knobs::PowerKnobs;
+pub use power::analyse;
 pub use prob::{Table, signal_prob, transition_density};
+pub use report::{Group, InstPower, PowerReport};
