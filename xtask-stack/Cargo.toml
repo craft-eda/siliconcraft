@@ -46,6 +46,7 @@ sc-libbuild = { path = "../crates/sc-libbuild" }
 sc-power = { path = "../crates/sc-power" }
 sc-rcx-rules = { path = "../crates/sc-rcx-rules" }
 sc-route = { path = "../crates/sc-route" }
+sc-saif = { path = "../crates/sc-saif" }
 sc-sat = { path = "../crates/sc-sat" }
 sc-spef = { path = "../crates/sc-spef" }
 sc-steiner = { path = "../crates/sc-steiner" }

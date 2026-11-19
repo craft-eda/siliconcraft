@@ -1,0 +1,499 @@
+//! Bad input: a diagnostic with a code, a line and a detail, and no panic.
+
+use sc_api::diag::Severity;
+use sc_saif::{MAX_ERRORS, MAX_EXPR_DEPTH, MAX_INSTANCE_DEPTH, read};
+
+use crate::{backward, codes, errs, first_error, library, ok, rtl};
+
+/// A file that uses every kind of construct, for the truncation test.
+fn sample() -> String {
+    backward(
+        "(INSTANCE \"d\" top
+(NET (a (T0 1) (T1 2) (TC 3)) (b\\[1\\] (IG 4)))
+(PORT (p (T0 8) (COND A (RISE) (TC 1) COND_DEFAULT (TC 2)) (IOPATH B (TC 1) IOPATH_DEFAULT (TC 2))))
+(LEAKAGE (COND (A * !B) (T1 1) (T0 2) COND_DEFAULT (T1 3)))
+(INSTANCE u (NET (x (T0 1)))))
+(VIRTUAL_INSTANCE \"seq\" r (PORT (Q (T0 1))))",
+    )
+}
+
+#[test]
+fn every_strict_prefix_of_a_file_is_an_error_and_none_panics() {
+    for text in [
+        sample(),
+        library(
+            "(LIBRARY \"l\" (MODULE M (PORT A (COND B RISE_FALL (IOPATH C) COND_DEFAULT)) (LEAKAGE (COND (A | B) COND_DEFAULT))))",
+        ),
+        rtl("(INSTANCE \"d\" a (PORT (x y \"s\")) (NET (p q)) (INSTANCE b))"),
+    ] {
+        assert!(read(text.as_bytes(), "t").is_ok());
+        for end in 0..text.trim_end().len() {
+            if !text.is_char_boundary(end) {
+                continue;
+            }
+            let prefix = &text[..end];
+            let r = read(prefix.as_bytes(), "t.saif");
+            let d = r
+                .err()
+                .unwrap_or_else(|| panic!("a prefix of {end} bytes reads:\n{prefix}"));
+            assert!(d.iter().all(|d| d.severity() == Severity::Error));
+        }
+    }
+}
+
+#[test]
+fn a_truncated_file_says_where_it_ends() {
+    let text = "(SAIFILE\n(SAIFVERSION \"2.0\")\n(DIRECTION \"backward\")\n(DURATION 1)\n(INSTANCE top\n(NET (a (T0 1)";
+    let d = errs(text);
+    assert_eq!(d[0].code().as_str(), "SAF0104");
+    assert!(d[0].message.contains("ends inside"), "{}", d[0].message);
+    assert!(d[0].message.contains("line 6"), "{}", d[0].message);
+}
+
+#[test]
+fn bad_numbers_are_saf0107_with_the_text() {
+    for (bad, detail) in [
+        ("-5", "`-5`"),
+        ("+5", "`+5`"),
+        ("abc", "`abc`"),
+        ("1.2.3", "`1.2.3`"),
+        ("1e", "`1e`"),
+        ("1e+", "`1e+`"),
+        ("0x10", "`0x10`"),
+        ("1e999", "`1e999`"),
+        ("inf", "`inf`"),
+        ("nan", "`nan`"),
+        (".", "`.`"),
+        ("\"7\"", "the string"),
+    ] {
+        let text = backward(&format!("(INSTANCE t (NET (n (T0 {bad}))))"));
+        first_error(&text, "SAF0107", 12, detail);
+    }
+}
+
+#[test]
+fn a_huge_number_is_one_number_and_reads() {
+    let text = backward("(INSTANCE t (NET (n (T0 99999999999999999999999999999))))")
+        .replace("(DURATION 5000)", "(DURATION 1e300)");
+    let (s, _) = ok(&text);
+    assert_eq!(s.header.duration, Some(1e300));
+    assert_eq!(crate::top(&s).nets[0].activity.t0(), Some(1e29));
+}
+
+#[test]
+fn an_unknown_keyword_names_the_keyword_and_the_place() {
+    let text = backward("(INSTANCE t (FROB (x 1)) (NET (n (T0 1))))");
+    first_error(&text, "SAF0108", 12, "`FROB` is no keyword of an INSTANCE");
+    // The reader skips the group and finds the next error too.
+    let text = backward("(INSTANCE t (FROB (x 1)) (NET (n (T0 1) (WAT 3))))");
+    let d = errs(&text);
+    assert_eq!(codes(&d), ["SAF0108", "SAF0108"]);
+    assert!(d[1].message.contains("`WAT`"), "{}", d[1].message);
+    // Unknown at the top level and in the header.
+    first_error(&backward("(MYSTERY)"), "SAF0108", 12, "`MYSTERY`");
+    let text = backward("").replace("(DURATION 5000)", "(DURATION 5000)\n(COLOUR \"red\")");
+    first_error(&text, "SAF0108", 12, "`COLOUR`");
+}
+
+#[test]
+fn a_keyword_of_the_annex_in_the_wrong_place_is_saf0109() {
+    first_error(
+        &backward("(LIBRARY \"l\")"),
+        "SAF0109",
+        12,
+        "`LIBRARY` is not allowed in a backward file",
+    );
+    first_error(
+        &backward("(INSTANCE t (NET (n (COND A (TC 1)))))"),
+        "SAF0109",
+        12,
+        "`COND` is not allowed in a net entry",
+    );
+    first_error(
+        &backward("(INSTANCE t (NET (n (IOPATH A (TC 1)))))"),
+        "SAF0109",
+        12,
+        "`IOPATH`",
+    );
+    first_error(
+        &backward("(VIRTUAL_INSTANCE \"s\" r (NET (n (T0 1))))"),
+        "SAF0109",
+        12,
+        "`NET` is not allowed in a VIRTUAL_INSTANCE",
+    );
+    first_error(
+        &library("(INSTANCE x)"),
+        "SAF0109",
+        10,
+        "`INSTANCE` is not allowed in a library forward file",
+    );
+    first_error(
+        &rtl("(LIBRARY \"l\")"),
+        "SAF0109",
+        10,
+        "`LIBRARY` is not allowed in an RTL forward file",
+    );
+    // A header item after the first instance.
+    first_error(
+        &backward("(INSTANCE t) (DATE \"x\")"),
+        "SAF0109",
+        12,
+        "`DATE` is a header item",
+    );
+    // A time scale or duration in a forward file.
+    let text = rtl("").replace("(DIVIDER /)", "(DIVIDER /)\n(TIMESCALE 1 ns)");
+    first_error(
+        &text,
+        "SAF0109",
+        10,
+        "`TIMESCALE` is not part of the header of a forward file",
+    );
+    let text = library("").replace("(DIVIDER /)", "(DURATION 4)");
+    first_error(&text, "SAF0109", 9, "`DURATION`");
+}
+
+#[test]
+fn header_errors_have_their_own_codes() {
+    // Missing items.
+    let text = "(SAIFILE (DIRECTION \"backward\") (DURATION 1))";
+    first_error(text, "SAF0105", 1, "no `SAIFVERSION`");
+    let text = "(SAIFILE (SAIFVERSION \"2.0\") (DURATION 1))";
+    first_error(text, "SAF0105", 1, "no `DIRECTION`");
+    let text = backward("").replace("(DURATION 5000)", "");
+    first_error(&text, "SAF0105", 13, "no `DURATION`");
+    // An item twice.
+    let text = backward("").replace("(DATE", "(DESIGN \"b\")\n(DATE");
+    first_error(&text, "SAF0106", 5, "`DESIGN` occurs twice");
+    // Divider.
+    let text = backward("").replace("(DIVIDER /)", "(DIVIDER :)");
+    first_error(&text, "SAF0110", 9, "`:` is not `/` or `.`");
+    // An operator character is no divider word.
+    let text = backward("").replace("(DIVIDER /)", "(DIVIDER |)");
+    first_error(&text, "SAF0103", 9, "expected `/`, `.` or `)`");
+    // Time scale.
+    for (ts, detail) in [
+        ("7 ns", "the factor `7`"),
+        ("1000 ns", "the factor `1000`"),
+        ("1 xs", "`xs` is not one of"),
+        ("1", "is not a time unit"),
+        ("0 ns", "the factor `0`"),
+    ] {
+        let text = backward("").replace("1 ns", ts);
+        first_error(&text, "SAF0111", 10, detail);
+    }
+    // Direction and kind.
+    let text = backward("").replace("\"backward\"", "\"sideways\"");
+    first_error(
+        &text,
+        "SAF0112",
+        3,
+        "\"sideways\" is not \"backward\" or \"forward\"",
+    );
+    let text = backward("").replace("(SAIFVERSION \"2.0\")", "(SAIFVERSION \"2.0\" \"lib\")");
+    first_error(&text, "SAF0112", 3, "`lib` marker");
+    let text = backward("").replace("(SAIFVERSION \"2.0\")", "(SAIFVERSION \"2.0\" \"other\")");
+    first_error(&text, "SAF0112", 2, "not lib or LIB");
+    let text = library("").replace("\"forward\"", "\"backward\"");
+    first_error(&text, "SAF0112", 3, "`lib` marker");
+}
+
+#[test]
+fn an_attribute_twice_in_one_entry_is_saf0113() {
+    first_error(
+        &backward("(INSTANCE t (NET (n (T1 1) (T0 2) (T1 3))))"),
+        "SAF0113",
+        12,
+        "`T1` occurs twice",
+    );
+    first_error(
+        &backward("(INSTANCE t (LEAKAGE (COND A (T1 1) (T1 2))))"),
+        "SAF0113",
+        12,
+        "`T1` occurs twice",
+    );
+}
+
+#[test]
+fn comb_default_rules_are_saf0114() {
+    for defaults in [
+        "COND_DEFAULT (TC 1) COND_DEFAULT (TC 2)",
+        "COND_DEFAULT (RISE) (TC 1) COND_DEFAULT (RISE) (TC 2)",
+        "COND_DEFAULT (RISE) (TC 1) COND_DEFAULT (TC 2)",
+        "COND_DEFAULT (TC 1) COND_DEFAULT (FALL) (TC 2)",
+        "COND_DEFAULT (RISE) (TC 1) COND_DEFAULT (FALL) (TC 2) COND_DEFAULT (RISE) (TC 3)",
+    ] {
+        let text = backward(&format!(
+            "(INSTANCE t (PORT (p (COND A (TC 1) {defaults}))))"
+        ));
+        first_error(&text, "SAF0114", 12, "COND_DEFAULT");
+    }
+    // The allowed forms read.
+    for defaults in [
+        "COND_DEFAULT (TC 1)",
+        "COND_DEFAULT (RISE) (TC 1)",
+        "COND_DEFAULT (RISE) (TC 1) COND_DEFAULT (FALL) (TC 2)",
+        "COND_DEFAULT (FALL) (TC 2) COND_DEFAULT (RISE) (TC 1)",
+    ] {
+        ok(&backward(&format!(
+            "(INSTANCE t (PORT (p (COND A (TC 1) {defaults}))))"
+        )));
+    }
+}
+
+#[test]
+fn grammar_errors_are_saf0103_with_what_was_found() {
+    first_error(
+        &backward("(INSTANCE)"),
+        "SAF0103",
+        12,
+        "found `)`, expected an instance path",
+    );
+    first_error(
+        &backward("(INSTANCE t (NET (n (T0))))"),
+        "SAF0103",
+        12,
+        "the value of T0",
+    );
+    first_error(
+        &backward("(INSTANCE t (NET (n (T0 1 2))))"),
+        "SAF0103",
+        12,
+        "found `2`",
+    );
+    first_error(
+        &backward("(INSTANCE t (NET (\"n\" (T0 1))))"),
+        "SAF0103",
+        12,
+        "the string \"n\"",
+    );
+    first_error(
+        &backward("(INSTANCE t (PORT (p (COND A (T0 1)))))"),
+        "SAF0103",
+        12,
+        "expected TC, TG, IG or IK",
+    );
+    first_error(
+        &backward("(INSTANCE t (LEAKAGE (COND ))))"),
+        "SAF0103",
+        12,
+        "a pin name",
+    );
+    first_error(
+        &backward("(INSTANCE t (LEAKAGE (COND A ^)))"),
+        "SAF0103",
+        12,
+        "a pin name",
+    );
+    first_error(
+        &backward("(INSTANCE t) stray"),
+        "SAF0103",
+        12,
+        "found `stray`",
+    );
+    first_error(
+        &backward("").replace("(SAIFILE", "(NOTSAIF"),
+        "SAF0103",
+        1,
+        "`SAIFILE`",
+    );
+    first_error("SAIFILE", "SAF0103", 1, "`(SAIFILE`");
+    // Text after the closing parenthesis.
+    let text = format!("{} (SAIFILE)", backward(""));
+    first_error(&text, "SAF0103", 14, "after the closing");
+    // An IOPATH without a toggle attribute at port level.
+    first_error(
+        &backward("(INSTANCE t (PORT (p (IOPATH A))))"),
+        "SAF0103",
+        12,
+        "needs a toggle attribute",
+    );
+    // A COND after COND_DEFAULT.
+    first_error(
+        &backward("(INSTANCE t (PORT (p (COND A (TC 1) COND_DEFAULT (TC 2) COND B (TC 3)))))"),
+        "SAF0103",
+        12,
+        "`COND`, `COND_DEFAULT` or `)`",
+    );
+}
+
+#[test]
+fn lexical_errors() {
+    first_error(
+        &backward("/* open"),
+        "SAF0102",
+        12,
+        "a comment is not closed",
+    );
+    first_error(
+        &backward("(INSTANCE \"open\n)"),
+        "SAF0102",
+        12,
+        "a string is not closed",
+    );
+    first_error(
+        &backward("(INSTANCE t \"open"),
+        "SAF0102",
+        12,
+        "a string is not closed",
+    );
+    first_error(
+        "(SAIFILE (SAIFVERSION \"2.0\") a\\",
+        "SAF0117",
+        1,
+        "a backslash is not followed",
+    );
+    first_error(
+        "(SAIFILE (SAIFVERSION \"2.0\") a\\ b)",
+        "SAF0117",
+        1,
+        "a backslash is not followed",
+    );
+}
+
+#[test]
+fn text_that_is_not_utf8_is_saf0101_with_the_line() {
+    let mut bytes = backward("").into_bytes();
+    bytes.splice(40..40, [0xff, 0xfe]);
+    let d = read(&bytes, "t.saif").unwrap_err();
+    assert_eq!(d.len(), 1);
+    assert_eq!(d[0].code().as_str(), "SAF0101");
+    assert!(d[0].message.starts_with("line 3:"), "{}", d[0].message);
+    assert!(read(&[], "t.saif").is_err());
+}
+
+#[test]
+fn deep_nesting_is_saf0115_and_does_not_overflow_the_stack() {
+    let nest = |n: usize| {
+        let mut b = String::new();
+        for i in 0..n {
+            b.push_str(&format!("(INSTANCE i{i} "));
+        }
+        b.push_str(&")".repeat(n));
+        backward(&b)
+    };
+    // Test threads have small stacks: this runs on one.
+    ok(&nest(MAX_INSTANCE_DEPTH));
+    first_error(
+        &nest(MAX_INSTANCE_DEPTH + 1),
+        "SAF0115",
+        12,
+        "deeper than 256",
+    );
+    first_error(&nest(100_000), "SAF0115", 12, "deeper than 256");
+    // RTL declarations too.
+    let mut b = String::new();
+    for i in 0..300 {
+        b.push_str(&format!("(INSTANCE i{i} "));
+    }
+    b.push_str(&")".repeat(300));
+    let d = errs(&rtl(&b));
+    assert_eq!(d[0].code().as_str(), "SAF0115");
+    // Conditional expressions: parentheses and `!`.
+    let parens = |n: usize| {
+        backward(&format!(
+            "(INSTANCE t (LEAKAGE (COND {}A{} (T1 1))))",
+            "(".repeat(n),
+            ")".repeat(n)
+        ))
+    };
+    ok(&parens(MAX_EXPR_DEPTH - 1));
+    first_error(
+        &parens(MAX_EXPR_DEPTH + 1),
+        "SAF0115",
+        12,
+        "deeper than 128",
+    );
+    first_error(&parens(50_000), "SAF0115", 12, "deeper than 128");
+    let nots = backward(&format!(
+        "(INSTANCE t (LEAKAGE (COND {}A (T1 1))))",
+        "!".repeat(50_000)
+    ));
+    first_error(&nots, "SAF0115", 12, "deeper than 128");
+    // The ones that read drop without a stack overflow too.
+    drop(ok(&nest(MAX_INSTANCE_DEPTH)));
+}
+
+#[test]
+fn many_errors_stop_at_the_limit_with_saf0116_last() {
+    let body: String = (0..500).map(|i| format!("(BAD{i})\n")).collect();
+    let d = errs(&backward(&body));
+    assert_eq!(d.len(), MAX_ERRORS + 1);
+    assert_eq!(d[MAX_ERRORS].code().as_str(), "SAF0116");
+    assert!(
+        d[..MAX_ERRORS]
+            .iter()
+            .all(|d| d.code().as_str() == "SAF0108")
+    );
+    assert!(d[MAX_ERRORS].message.contains("stops after 100 errors"));
+    // Errors come in input order.
+    let lines: Vec<usize> = d[..MAX_ERRORS]
+        .iter()
+        .map(|d| crate::line_of(&backward(&body), d))
+        .collect();
+    assert!(lines.windows(2).all(|w| w[0] < w[1]));
+}
+
+#[test]
+fn counts_in_the_file_never_size_anything() {
+    // A million-looking count in a value reads as a number and costs nothing.
+    let text = backward("(INSTANCE t (NET (n (T0 1000000000000) (TC 18446744073709551615))))");
+    let (s, _) = ok(&text);
+    assert_eq!(
+        crate::top(&s).nets[0].activity.tc(),
+        Some(18_446_744_073_709_551_615.0)
+    );
+}
+
+#[test]
+fn arbitrary_bytes_never_panic() {
+    // A fixed pseudo-random sweep over short inputs built from the tokens of the grammar.
+    let toks = [
+        "(",
+        ")",
+        "(SAIFILE",
+        "SAIFVERSION",
+        "\"2.0\"",
+        "DIRECTION",
+        "\"backward\"",
+        "INSTANCE",
+        "NET",
+        "PORT",
+        "COND",
+        "IOPATH",
+        "T0",
+        "1",
+        "*",
+        "!",
+        "\\",
+        "/*",
+        "*/",
+        "//",
+        "\n",
+        "\"",
+        "x",
+        "[3]",
+        "COND_DEFAULT",
+        "(RISE)",
+        "LEAKAGE",
+        "LIBRARY",
+        "MODULE",
+        "VIRTUAL_INSTANCE",
+        "DURATION",
+    ];
+    let mut state = 0x2545_F491_4F6C_DD1Du64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    for _ in 0..20_000 {
+        let n = (next() % 24) as usize;
+        let mut s = String::new();
+        for _ in 0..n {
+            s.push_str(toks[(next() % toks.len() as u64) as usize]);
+            s.push(' ');
+        }
+        let _ = read(s.as_bytes(), "fuzz.saif");
+    }
+}

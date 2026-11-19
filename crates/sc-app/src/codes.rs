@@ -1534,6 +1534,11 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_spef::codes::CODES],
         },
         CrateCodes {
+            krate: "sc-saif",
+            about: "The SAIF reader (`SAF`).",
+            codes: &[sc_saif::codes::CODES],
+        },
+        CrateCodes {
             krate: "sc-rcx-rules",
             about: "The OpenRCX rules reader (`RCX`).",
             codes: &[sc_rcx_rules::codes::CODES],

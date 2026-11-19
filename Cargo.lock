@@ -4867,6 +4867,7 @@ dependencies = [
  "sc-rcx-rules",
  "sc-route",
  "sc-routefmt",
+ "sc-saif",
  "sc-sat",
  "sc-spef",
  "sc-steiner",
@@ -5429,6 +5430,13 @@ version = "0.0.0"
 dependencies = [
  "sc-api",
  "sc-format",
+]
+
+[[package]]
+name = "sc-saif"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
 ]
 
 [[package]]
@@ -7923,6 +7931,7 @@ dependencies = [
  "sc-rcx-rules",
  "sc-route",
  "sc-routefmt",
+ "sc-saif",
  "sc-sat",
  "sc-spef",
  "sc-steiner",

@@ -21,6 +21,7 @@
 "sc-bit" = 1
 "sc-irtext" = 1
 "sc-spef" = 1
+"sc-saif" = 1
 "sc-rcx-rules" = 1
 "sc-kernel" = 2
 "sc-io" = 2

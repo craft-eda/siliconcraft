@@ -45,6 +45,7 @@ default-members = [
   "crates/sc-power",
   "crates/sc-rcx-rules",
   "crates/sc-route",
+  "crates/sc-saif",
   "crates/sc-sat",
   "crates/sc-slang",
   "crates/sc-spef",

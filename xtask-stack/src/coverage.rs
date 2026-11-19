@@ -74,6 +74,18 @@ pub const FORMATS: &[Format] = &[
         edition: "OpenSTA SPEF grammar",
     },
     Format {
+        name: "SAIF",
+        table: sc_saif::CONSTRUCTS,
+        inventory: sc_saif::INVENTORY,
+        page: "saif.md",
+        title: "SAIF coverage",
+        source: "sc_saif::CONSTRUCTS",
+        versions: sc_saif::VERSIONS,
+        writes: &[],
+        reference: "IEEE Std 1801-2018, Annex I (Switching Activity Interchange Format), covering the backward, library forward and RTL forward files. Rows cite the clause, the syntax box and the printed page. Every keyword of Table I.1 and every syntax box has a row.",
+        edition: "IEEE 1801-2018 Annex I",
+    },
+    Format {
         name: "OpenRCX rules",
         table: sc_rcx_rules::CONSTRUCTS,
         inventory: sc_rcx_rules::INVENTORY,
