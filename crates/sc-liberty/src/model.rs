@@ -49,6 +49,10 @@ pub struct Library {
     /// `nom_voltage`: the supply voltage of the operating point, in the voltage unit of the
     /// file (Reference Manual R-2020.09, p20).
     pub nom_voltage: Option<Spanned<Num>>,
+    /// `default_cell_leakage_power`: the leakage of a cell that gives no `cell_leakage_power` or
+    /// a negative one, in the leakage power unit of the file (User Guide Volume 1, R-2020.09,
+    /// p304 and p307).
+    pub default_cell_leakage_power: Option<Spanned<Num>>,
     /// `leakage_power_unit` as a pair `(value, unit)`, such as `(1, "nW")`: the unit of every
     /// leakage and internal power value of the file (Reference Manual R-2020.09, p17).
     pub leakage_power_unit: Option<Spanned<(Num, String)>>,

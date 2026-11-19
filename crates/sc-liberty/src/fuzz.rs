@@ -42,6 +42,7 @@ library (tiny) {
   default_wire_load_mode : top;
   pulling_resistance_unit : "1kohm";
   nom_voltage : 1.8;
+  default_cell_leakage_power : 0.0;
   leakage_power_unit : "1nW";
   power_lut_template (pw_1) {
     variable_1 : input_transition_time;

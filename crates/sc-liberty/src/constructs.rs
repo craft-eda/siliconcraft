@@ -85,6 +85,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "pg_current_template", "power_model");
     Supported("library", "the power data reaches the library build as read, in the units of the file";
         "nom_voltage", "leakage_power_unit", "power_lut_template");
+    Supported("library", "the leakage of a cell that gives none, or a negative one (the library build applies it)";
+        "default_cell_leakage_power");
     Supported("power_lut_template", ""; "variable_1", "variable_2", "variable_3", "index_1",
         "index_2", "index_3");
     Supported("library", ""; "wire_load", "wire_load_selection", "default_wire_load",
@@ -289,7 +291,9 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("leakage_current", "power data lost"; "pg_current", "gate_leakage");
     Ignored("gate_leakage", "data of a dropped group lost"; "input_low_value",
         "input_high_value");
-    Supported("leakage_power", ""; "value", "when", "related_pg_pin", "mode");
+    Supported("leakage_power", ""; "value", "when", "related_pg_pin");
+    Supported("leakage_power", "a group with a mode is read, and the library build does not use it (LB0122)";
+        "mode");
     Ignored("leakage_power", "power data lost"; "power_level");
     Ignored("lut", "data of a dropped group lost"; "input_pins");
     Ignored("mode_definition", "data of a dropped group lost"; "mode_value");

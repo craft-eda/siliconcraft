@@ -135,6 +135,24 @@ fn power_attributes_are_read_with_their_text() {
 }
 
 #[test]
+fn default_cell_leakage_power_is_kept() {
+    let (lib, diags) = read(
+        "library (p) { default_cell_leakage_power : 0.5; cell (c) { pin (A) { direction : input; } } }",
+    );
+    let d = lib.default_cell_leakage_power.as_ref().unwrap();
+    assert_eq!(d.value.value, 0.5);
+    assert!(
+        diags
+            .iter()
+            .all(|d| !d.message.contains("default_cell_leakage_power")),
+        "{diags:?}"
+    );
+    assert!(sky130().default_cell_leakage_power.is_some());
+    let (none, _) = read("library (p) { cell (c) { pin (A) { direction : input; } } }");
+    assert!(none.default_cell_leakage_power.is_none());
+}
+
+#[test]
 fn a_cell_without_power_data_has_none_not_zero() {
     let (lib, _) = read("library (p) { cell (c) { pin (A) { direction : input; } } }");
     assert!(lib.nom_voltage.is_none());
@@ -235,6 +253,7 @@ fn power_constructs_are_supported() {
     for (ctx, name) in [
         ("library", "nom_voltage"),
         ("library", "leakage_power_unit"),
+        ("library", "default_cell_leakage_power"),
         ("library", "power_lut_template"),
         ("power_lut_template", "variable_1"),
         ("power_lut_template", "index_1"),

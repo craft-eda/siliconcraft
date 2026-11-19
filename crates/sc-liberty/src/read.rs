@@ -325,6 +325,7 @@ fn library_attr(l: &mut Library, name: &str, stmt: &Stmt<'_, '_>, span: Span) ->
         "voltage_unit" => l.voltage_unit = Some(spanned(simple(stmt)?)?),
         "current_unit" => l.current_unit = Some(spanned(simple(stmt)?)?),
         "nom_voltage" => l.nom_voltage = Some(num_at(stmt, span)?),
+        "default_cell_leakage_power" => l.default_cell_leakage_power = Some(num_at(stmt, span)?),
         "leakage_power_unit" => {
             let u = spanned(simple(stmt)?)?;
             let t = u.value.trim();
@@ -980,6 +981,7 @@ impl<'f> Reader<'f> {
                         voltage_unit: None,
                         current_unit: None,
                         nom_voltage: None,
+                        default_cell_leakage_power: None,
                         leakage_power_unit: None,
                         cell_areas: Vec::new(),
                         voltage_maps: Vec::new(),
