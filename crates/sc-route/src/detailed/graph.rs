@@ -326,6 +326,51 @@ pub(super) struct Marks {
     pub ww: Vec<WwMarks>,
     /// Per pin node the marks of its access via.
     pub pin: Vec<super::pins::PinMark>,
+    /// What a write does ([`Sink`]).
+    pub sink: Sink,
+    /// The writes logged by `sink`: slot and owner, in the order made.
+    pub log: Vec<(u64, u32)>,
+}
+
+/// What [`Marks::put`] does with a write.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Sink {
+    /// Merges the owner into the slot.
+    #[default]
+    Write,
+    /// Merges the owner into the slot and logs the slot.
+    Touch,
+    /// Logs the slot and leaves the marks as they are.
+    Record,
+}
+
+/// The arrays of the marks as the first part of a slot.
+pub(super) const WIRE_SHORT: u32 = 0;
+pub(super) const WIRE_SPACE: u32 = 1;
+pub(super) const VIA_SHORT: u32 = 2;
+pub(super) const VIA_SPACE: u32 = 3;
+pub(super) const VIA_GAP: u32 = 4;
+pub(super) const VIA_CUT: u32 = 5;
+pub(super) const END: u32 = 6;
+pub(super) const PIN_SHORT: u32 = 7;
+pub(super) const PIN_SPACE: u32 = 8;
+pub(super) const PIN_GAP: u32 = 9;
+/// The first array of the wrong-way marks; three per layer ([`ww_kind`]).
+const WW_FIRST: u32 = 16;
+pub(super) const WW_SHORT: u32 = 0;
+pub(super) const WW_SPACE: u32 = 1;
+pub(super) const WW_GAP: u32 = 2;
+
+/// The array of the wrong-way marks `which` (`WW_*`) of layer `l`.
+#[inline]
+pub(super) fn ww_kind(l: usize, which: u32) -> u32 {
+    WW_FIRST + 3 * l as u32 + which
+}
+
+/// A slot of the marks: one entry of one array, as the array and the index in it.
+#[inline]
+pub(super) fn slot(kind: u32, idx: usize) -> u64 {
+    (u64::from(kind) << 32) | idx as u64
 }
 
 /// The marks of the wrong-way sites of one layer: the metal of the step (the width, from the
@@ -346,6 +391,95 @@ pub(super) const END_DOWN: usize = 1;
 pub(super) const END_WIRE: usize = 2;
 
 impl Marks {
+    /// Merges `owner` into `slot`, as the sink says.
+    #[inline]
+    pub fn put(&mut self, slot: u64, owner: u32) {
+        if self.sink != Sink::Write {
+            self.log.push((slot, owner));
+            if self.sink == Sink::Record {
+                return;
+            }
+        }
+        add(self.cell_mut(slot), owner);
+    }
+
+    /// The value of `slot`.
+    pub fn get(&self, slot: u64) -> u32 {
+        let (kind, i) = ((slot >> 32) as u32, (slot & 0xffff_ffff) as usize);
+        match kind {
+            WIRE_SHORT => self.wire_short[i],
+            WIRE_SPACE => self.wire_space[i],
+            VIA_SHORT => self.via_short[i],
+            VIA_SPACE => self.via_space[i],
+            VIA_GAP => self.via_gap[i],
+            VIA_CUT => self.via_cut[i],
+            END => self.end[i],
+            PIN_SHORT => self.pin[i].short,
+            PIN_SPACE => self.pin[i].space,
+            PIN_GAP => self.pin[i].gap,
+            k => {
+                let m = &self.ww[((k - WW_FIRST) / 3) as usize];
+                match (k - WW_FIRST) % 3 {
+                    WW_SHORT => m.short[i],
+                    WW_SPACE => m.space[i],
+                    _ => m.gap[i],
+                }
+            }
+        }
+    }
+
+    /// The entry of `slot`.
+    fn cell_mut(&mut self, slot: u64) -> &mut u32 {
+        let (kind, i) = ((slot >> 32) as u32, (slot & 0xffff_ffff) as usize);
+        match kind {
+            WIRE_SHORT => &mut self.wire_short[i],
+            WIRE_SPACE => &mut self.wire_space[i],
+            VIA_SHORT => &mut self.via_short[i],
+            VIA_SPACE => &mut self.via_space[i],
+            VIA_GAP => &mut self.via_gap[i],
+            VIA_CUT => &mut self.via_cut[i],
+            END => &mut self.end[i],
+            PIN_SHORT => &mut self.pin[i].short,
+            PIN_SPACE => &mut self.pin[i].space,
+            PIN_GAP => &mut self.pin[i].gap,
+            k => {
+                let m = &mut self.ww[((k - WW_FIRST) / 3) as usize];
+                match (k - WW_FIRST) % 3 {
+                    WW_SHORT => &mut m.short[i],
+                    WW_SPACE => &mut m.space[i],
+                    _ => &mut m.gap[i],
+                }
+            }
+        }
+    }
+
+    /// True when every entry of every array equals the one of `o`, for the tests.
+    #[cfg(test)]
+    pub fn same_cells(&self, o: &Marks) -> bool {
+        let pins = |m: &Marks| -> Vec<(u32, u32, u32)> {
+            m.pin.iter().map(|p| (p.short, p.space, p.gap)).collect()
+        };
+        let ww = |m: &Marks| -> Vec<(Vec<u32>, Vec<u32>, Vec<u32>)> {
+            m.ww.iter()
+                .map(|w| (w.short.clone(), w.space.clone(), w.gap.clone()))
+                .collect()
+        };
+        self.wire_short == o.wire_short
+            && self.wire_space == o.wire_space
+            && self.via_short == o.via_short
+            && self.via_space == o.via_space
+            && self.via_gap == o.via_gap
+            && self.via_cut == o.via_cut
+            && self.end == o.end
+            && pins(self) == pins(o)
+            && ww(self) == ww(o)
+    }
+
+    /// Sets `slot` to `v`.
+    pub fn set(&mut self, slot: u64, v: u32) {
+        *self.cell_mut(slot) = v;
+    }
+
     /// The bytes the marks hold.
     pub fn bytes(&self) -> u64 {
         let v = [
@@ -739,6 +873,8 @@ impl WindowGraph {
                 },
                 ww: Vec::new(),
                 pin: Vec::new(),
+                sink: Sink::Write,
+                log: Vec::new(),
             },
         }
     }
@@ -1008,9 +1144,9 @@ impl WindowGraph {
                     let row = base + i * nc;
                     for c in c0..c1 {
                         let (p, q) = (g.coords[c], g.coords[c + 1]);
-                        add(&mut self.marks.wire_space[row + c], owner);
+                        self.marks.put(slot(WIRE_SPACE, row + c), owner);
                         if short && q + hw >= bl && p - hw <= bh {
-                            add(&mut self.marks.wire_short[row + c], owner);
+                            self.marks.put(slot(WIRE_SHORT, row + c), owner);
                         }
                     }
                 }
@@ -1168,15 +1304,14 @@ impl WindowGraph {
             let (a0, a1, b0, b1) = self.ww_box(kit, l, i, c);
             let side = kit.tech.spacing(lib, w, rmin, i64::from(a1 - a0), true) as i32;
             let (gap_a, gap_b) = ((al - a1).max(a0 - ah), (bl - b1).max(b0 - bh));
-            let m = &mut self.marks.ww[l];
             if gap_a < end && gap_b < side {
-                add(&mut m.space[site], owner);
+                self.marks.put(slot(ww_kind(l, WW_SPACE), site), owner);
                 if gap_a <= 0 && gap_b <= 0 {
-                    add(&mut m.short[site], owner);
+                    self.marks.put(slot(ww_kind(l, WW_SHORT), site), owner);
                 }
             }
             if gap_violates(kit.tech, lib, to_rect(a0, a1, b0, b1), rect) {
-                add(&mut m.gap[site], owner);
+                self.marks.put(slot(ww_kind(l, WW_GAP), site), owner);
             }
         }
     }
@@ -1234,7 +1369,7 @@ impl WindowGraph {
                     let row = g.base as usize + i * nc;
                     for c in c0..c1 {
                         if g.coords[c + 1] + hw > b0 && g.coords[c] - hw < b1 {
-                            add(&mut self.marks.wire_space[row + c], owner);
+                            self.marks.put(slot(WIRE_SPACE, row + c), owner);
                         }
                     }
                 }
@@ -1323,13 +1458,11 @@ impl WindowGraph {
                 } else {
                     g.base as usize + i * g.coords.len() + c
                 };
-                let m = match which {
-                    Mark::Space | Mark::SpaceBelow => &mut self.marks.via_space[site],
-                    Mark::End(kind, hi) => {
-                        &mut self.marks.end[site * 6 + kind * 2 + usize::from(hi)]
-                    }
+                let s = match which {
+                    Mark::Space | Mark::SpaceBelow => slot(VIA_SPACE, site),
+                    Mark::End(kind, hi) => slot(END, site * 6 + kind * 2 + usize::from(hi)),
                 };
-                add(m, owner);
+                self.marks.put(s, owner);
             }
         }
     }
@@ -1380,10 +1513,10 @@ impl WindowGraph {
         for i in i0..i1 {
             let row = g.base as usize + i * nc;
             for c in c0..c1 {
-                add(&mut self.marks.via_space[row + c], owner);
+                self.marks.put(slot(VIA_SPACE, row + c), owner);
                 let (t, v) = (g.lines[i], g.coords[c]);
                 if t >= sa0 && t <= sa1 && v >= sb0 && v <= sb1 {
-                    add(&mut self.marks.via_short[row + c], owner);
+                    self.marks.put(slot(VIA_SHORT, row + c), owner);
                 }
                 if table {
                     // Two cuts of one net apart that break the table: the price of a forbidden
@@ -1403,7 +1536,7 @@ impl WindowGraph {
                         },
                     };
                     if kit.tech.cut_pair_violates(lib, cut, rect) {
-                        add(&mut self.marks.via_cut[row + c], owner);
+                        self.marks.put(slot(VIA_CUT, row + c), owner);
                     }
                 }
             }
@@ -1599,9 +1732,9 @@ fn mark_sites(
                 }
             };
             let Some(site) = site else { continue };
-            add(&mut marks.via_space[site], owner);
+            marks.put(slot(VIA_SPACE, site), owner);
             if x >= sx0 && x <= sx1 && y >= sy0 && y <= sy1 {
-                add(&mut marks.via_short[site], owner);
+                marks.put(slot(VIA_SHORT, site), owner);
             }
         }
     }
@@ -1732,7 +1865,7 @@ fn mark_gap_sites(
                 }
             };
             let Some(site) = site else { continue };
-            add(&mut marks.via_gap[site], owner);
+            marks.put(slot(VIA_GAP, site), owner);
         }
     }
 }

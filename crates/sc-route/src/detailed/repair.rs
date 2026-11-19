@@ -103,6 +103,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::counters::Counters;
 use super::flows::{self, ClipGrowth, Crossing, Flow, FlowState, GBox, GuideMarker};
 use super::graph::{Kit, LayerUse, Marks, WindowGraph};
+use super::incr::ClipMarks;
 use super::initdr;
 use super::prep::{NetGuide, cell_of, gap};
 use super::saved::{self, Carried, Saved};
@@ -2422,11 +2423,10 @@ fn decay(e: &mut Extra, f: f32) {
     e.across.iter_mut().flatten().for_each(scale);
 }
 
-/// Marks the metal of the members other than `i` inside `near`: a routed member as its wires,
-/// vias and the pads of its access vias, a member that is not routed yet (an empty start) only by
-/// the access via of each of its pins where the pin is now (both pads and the cut), which stays
-/// reserved. `ids` holds the owner of each member.
+/// Marks the metal of the members other than `i` inside `near`, member by member in index
+/// order: see [`mark_member`]. `ids` holds the owner of each member.
 #[allow(clippy::too_many_arguments, reason = "the state of one queue")]
+#[cfg(test)]
 fn mark_others(
     router: &mut Router<'_>,
     ids: &[u32],
@@ -2434,6 +2434,24 @@ fn mark_others(
     access: &[Vec<(u32, Terminal)>],
     placed: &[bool],
     i: usize,
+    near: Rect,
+) {
+    for j in (0..current.len()).filter(|&j| j != i) {
+        mark_member(router, ids, current, access, placed, j, near);
+    }
+}
+
+/// Marks the metal of member `j` inside `near`: a routed member as its wires, vias and the pads
+/// of its access vias, a member that is not routed yet (an empty start) only by the access via of
+/// each of its pins where the pin is now (both pads and the cut), which stays reserved.
+#[allow(clippy::too_many_arguments, reason = "the state of one queue")]
+fn mark_member(
+    router: &mut Router<'_>,
+    ids: &[u32],
+    current: &[(Vec<RoutedWire>, Vec<RoutedVia>)],
+    access: &[Vec<(u32, Terminal)>],
+    placed: &[bool],
+    j: usize,
     near: Rect,
 ) {
     let (kit, input) = (router.kit, router.input);
@@ -2445,43 +2463,39 @@ fn mark_others(
             router.graph.mark_metal(kit, usize::from(t.layer), r, owner);
         }
     };
-    for (j, (wires, vias)) in current.iter().enumerate() {
-        if j == i {
-            continue;
-        }
-        if !placed[j] {
-            // The access via of each pin where the pin is now.
-            for (_, t) in &access[j] {
-                if let Some(v) = t.via
-                    && touches(near, Rect { lo: t.at, hi: t.at })
-                {
-                    let part = PieceRoute {
-                        vias: vec![RoutedVia { via: v, at: t.at }],
-                        ..PieceRoute::default()
-                    };
-                    mark_route(router, &part, ids[j]);
-                }
-            }
-            continue;
-        }
-        let part = PieceRoute {
-            wires: wires
-                .iter()
-                .filter(|x| touches(near, line_of(x)))
-                .copied()
-                .collect(),
-            vias: vias
-                .iter()
-                .filter(|v| touches(near, Rect { lo: v.at, hi: v.at }))
-                .copied()
-                .collect(),
-            ..PieceRoute::default()
-        };
-        mark_route(router, &part, ids[j]);
-        // The pad of an access via the other net holds at its point.
+    let (wires, vias) = &current[j];
+    if !placed[j] {
+        // The access via of each pin where the pin is now.
         for (_, t) in &access[j] {
-            pad(router, t, ids[j]);
+            if let Some(v) = t.via
+                && touches(near, Rect { lo: t.at, hi: t.at })
+            {
+                let part = PieceRoute {
+                    vias: vec![RoutedVia { via: v, at: t.at }],
+                    ..PieceRoute::default()
+                };
+                mark_route(router, &part, ids[j]);
+            }
         }
+        return;
+    }
+    let part = PieceRoute {
+        wires: wires
+            .iter()
+            .filter(|x| touches(near, line_of(x)))
+            .copied()
+            .collect(),
+        vias: vias
+            .iter()
+            .filter(|v| touches(near, Rect { lo: v.at, hi: v.at }))
+            .copied()
+            .collect(),
+        ..PieceRoute::default()
+    };
+    mark_route(router, &part, ids[j]);
+    // The pad of an access via the other net holds at its point.
+    for (_, t) in &access[j] {
+        pad(router, t, ids[j]);
     }
 }
 
@@ -2865,6 +2879,8 @@ pub(super) fn run_queue(
     }
     let mut searches = 0u64;
     let mut failed = 0u64;
+    // The marks of the graph: the base and the members but the one searched.
+    let mut clip_marks = ClipMarks::new(members.len());
     while let Some(entry) = queue.pop_front() {
         let i = entry.net;
         if !entry.route {
@@ -2900,7 +2916,10 @@ pub(super) fn run_queue(
             continue;
         }
         tries[i] += 1;
-        placed[i] = true;
+        if !placed[i] {
+            placed[i] = true;
+            clip_marks.changed(i);
+        }
         let p = &members[i];
         let me = ids[i];
         // The search runs over the whole clip, as the reference searches the graph of its worker.
@@ -2919,8 +2938,23 @@ pub(super) fn run_queue(
         let near = grown(bx, reach);
         // The whole marks, not only those about the box: the extension for the minimum area
         // reads the marks out to the window.
-        router.graph.marks.clone_from(base);
-        mark_others(router, &ids, &current, &access, &placed, i, near);
+        clip_marks.leave_out(router, base, &ids, i, &mut |r, j| {
+            mark_member(r, &ids, &current, &access, &placed, j, near);
+        });
+        #[cfg(test)]
+        {
+            // The marks equal the full marking: the base and every other member.
+            use super::graph::Sink;
+            let full = base.clone();
+            let mut got = std::mem::replace(&mut router.graph.marks, full);
+            mark_others(router, &ids, &current, &access, &placed, i, near);
+            std::mem::swap(&mut router.graph.marks, &mut got);
+            assert!(
+                router.graph.marks.same_cells(&got),
+                "the incremental marks of member {i} differ from the full marking"
+            );
+            router.graph.marks.sink = Sink::Touch;
+        }
         // The access vias of the pins it has a set for are part of its metal.
         let access_vias = |now: &[(u32, Terminal)]| -> Vec<RoutedVia> {
             now.iter()
@@ -3119,6 +3153,7 @@ pub(super) fn run_queue(
             current[i] = (wires, vias);
             access[i] = now;
             changed[i] = true;
+            clip_marks.changed(i);
         }
         mark_objects(
             kit,
@@ -5953,6 +5988,129 @@ mod tests {
         let placed = others(&[true, true]);
         assert_ne!(placed.0, via_only.0);
         assert_ne!(placed.1, via_only.1);
+    }
+
+    #[test]
+    fn the_incremental_marks_equal_the_base_and_every_other_member_marked_again() {
+        use super::super::graph::{LayerUse, Sink, WindowGraph};
+        use super::super::incr::ClipMarks;
+        use super::super::window::{Prices, Router};
+        let i = input();
+        with_kit(|kit| {
+            let uses: Vec<LayerUse> = (0..2)
+                .map(|_| LayerUse {
+                    forced: Vec::new(),
+                    coords: Vec::new(),
+                })
+                .collect();
+            let area = rect(0, 0, 2000, 2000);
+            let mut graph = WindowGraph::build(kit, area, (0, 0), (1, 1), &uses);
+            // The base: a shape of another net.
+            graph.mark_metal(kit, 0, rect(100, 900, 1900, 1000), 77);
+            let mut router = Router {
+                kit,
+                input: &i,
+                graph,
+                prices: Prices {
+                    via: 0,
+                    short: 0,
+                    space: 0,
+                    gap: 0,
+                    fixed: 1,
+                    hop: 0,
+                    min_area: 0,
+                    outside: 0,
+                    across: 0,
+                    off_track: 1,
+                    off_guide_via: 0,
+                    access: 0,
+                    per_length: false,
+                    drc: 0,
+                    marker: 0,
+                    fixed_mult: 0,
+                },
+                rect: area,
+            };
+            let base = router.graph.marks.clone();
+            // Members 0 and 1 are pieces of one net.
+            let ids = [9u32, 9, 10, 11];
+            let w = |l, y: i32, a: i32, b: i32| RoutedWire {
+                layer: l,
+                a: at(a, y),
+                b: at(b, y),
+            };
+            let v = |x: i32, y: i32| RoutedVia {
+                via: 0,
+                at: at(x, y),
+            };
+            let mut current: Vec<(Vec<RoutedWire>, Vec<RoutedVia>)> = vec![
+                (vec![w(0, 500, 300, 1700)], vec![v(1700, 500)]),
+                (vec![w(0, 520, 1000, 1500)], Vec::new()),
+                (vec![w(0, 480, 200, 1200), w(0, 900, 100, 600)], Vec::new()),
+                (Vec::new(), Vec::new()),
+            ];
+            let mut access: Vec<Vec<(u32, Terminal)>> = vec![
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                vec![(
+                    0,
+                    Terminal {
+                        at: at(800, 700),
+                        layer: 0,
+                        via: Some(0),
+                    },
+                )],
+            ];
+            let mut placed = vec![true, true, true, false];
+            let near = rect(0, 0, 2000, 2000);
+            let mut clip = ClipMarks::new(4);
+            let steps: [(usize, Option<usize>); 8] = [
+                (0, None),
+                (2, None),
+                (3, Some(3)),
+                (1, Some(2)),
+                (1, None),
+                (3, Some(0)),
+                (0, Some(1)),
+                (2, None),
+            ];
+            for (n, (k, change)) in steps.into_iter().enumerate() {
+                clip.leave_out(&mut router, &base, &ids, k, &mut |r, j| {
+                    super::mark_member(r, &ids, &current, &access, &placed, j, near);
+                });
+                let mut want = base.clone();
+                std::mem::swap(&mut router.graph.marks, &mut want);
+                super::mark_others(&mut router, &ids, &current, &access, &placed, k, near);
+                std::mem::swap(&mut router.graph.marks, &mut want);
+                assert!(
+                    router.graph.marks.same_cells(&want),
+                    "step {n}: member {k} left out"
+                );
+                assert_eq!(router.graph.marks.sink, Sink::Touch);
+                // The search of `k` writes its own tree into the marks.
+                let part = PieceRoute {
+                    wires: vec![w(0, 700, 100, 1900)],
+                    vias: vec![v(1000, 700)],
+                    ..PieceRoute::default()
+                };
+                mark_route(&mut router, &part, ids[k]);
+                // Then the metal of a member changes.
+                if let Some(c) = change {
+                    placed[c] = true;
+                    current[c] = (vec![w(0, 540 + 20 * n as i32, 100, 900)], vec![v(900, 300)]);
+                    access[c].clear();
+                    clip.changed(c);
+                }
+            }
+            // The check can fail: marks that were not put back differ.
+            let mut broken = router.graph.marks.clone();
+            broken.set(
+                super::super::graph::slot(super::super::graph::WIRE_SPACE, 0),
+                5,
+            );
+            assert!(!broken.same_cells(&router.graph.marks));
+        });
     }
 
     mod edits {

@@ -27,6 +27,7 @@
 pub mod counters;
 pub(crate) mod flows;
 pub(crate) mod graph;
+pub(crate) mod incr;
 pub(crate) mod initdr;
 pub(crate) mod pins;
 pub(crate) mod prep;

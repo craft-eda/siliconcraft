@@ -23,7 +23,9 @@
 
 use sc_core::geom::{Point, Rect};
 
-use super::graph::{EMPTY, Kit, WindowGraph, add, gap_violates, is_block, is_fixed};
+use super::graph::{
+    EMPTY, Kit, PIN_GAP, PIN_SHORT, PIN_SPACE, WindowGraph, gap_violates, is_block, is_fixed, slot,
+};
 use super::window::via_pad;
 use super::{DetailedInput, Terminal};
 
@@ -297,17 +299,16 @@ impl WindowGraph {
                 if !near {
                     continue;
                 }
-                let m = &mut self.marks.pin[k];
-                add(&mut m.space, owner);
+                self.marks.put(slot(PIN_SPACE, k), owner);
                 if rect.lo.x <= p.hi.x
                     && p.lo.x <= rect.hi.x
                     && rect.lo.y <= p.hi.y
                     && p.lo.y <= rect.hi.y
                 {
-                    add(&mut m.short, owner);
+                    self.marks.put(slot(PIN_SHORT, k), owner);
                 }
                 if !cut && gap_violates(kit.tech, usize::from(lib), p, rect) {
-                    add(&mut m.gap, owner);
+                    self.marks.put(slot(PIN_GAP, k), owner);
                 }
             }
         }
