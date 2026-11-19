@@ -197,20 +197,37 @@ pub(crate) fn node_caps(
                     ),
                 ));
             }
-            // The fringe and coupling per um of one side.
-            let per_um = |spacing: Option<i64>| -> (f64, f64) {
+            // The fringe and coupling per um of one side, in a context and for a width.
+            let per_um = |ctx: Context, width_um: f64, spacing: Option<i64>| -> (f64, f64) {
                 #[allow(clippy::cast_precision_loss, reason = "a spacing is far below 2^53")]
                 let d_um = spacing.map_or(far_um, |s| (s as f64 / 1000.0).min(far_um));
                 rules
                     .lookup(metal, ctx, width_um, d_um)
                     .map_or((0.0, 0.0), |r| (r.fringe, r.coupling))
             };
+            // The pair of a wire and its neighbour on the low side is measured with the
+            // neighbour as source (`measureRC`: the wire of the lower track): its context and
+            // its width give the row for both wires.
+            let (low_ctx, low_w) = c
+                .low_ctx
+                .and_then(|lc| {
+                    let w = f64::from(lc.width) / 1000.0;
+                    candidates(lc.below, lc.above)
+                        .into_iter()
+                        .find(|x| rules.lookup(metal, *x, w, far_um).is_some())
+                        .map(|x| (x, w))
+                })
+                .unwrap_or((ctx, width_um));
             let len_um = f64::from(c.t1 - c.t0) / 1000.0;
-            let (lo, hi) = (per_um(c.low), per_um(c.high));
+            let (lo, hi) = (per_um(low_ctx, low_w, c.low), per_um(ctx, width_um, c.high));
             let total = len_um * (lo.0 + lo.1 + (hi.0 + hi.1));
+            if let Some(g) = Group::of(low_ctx) {
+                terms.fringe[g as usize] += len_um * lo.0;
+                terms.coupling[g as usize] += len_um * lo.1;
+            }
             if let Some(g) = Group::of(ctx) {
-                terms.fringe[g as usize] += len_um * (lo.0 + hi.0);
-                terms.coupling[g as usize] += len_um * (lo.1 + hi.1);
+                terms.fringe[g as usize] += len_um * hi.0;
+                terms.coupling[g as usize] += len_um * hi.1;
             }
             let p = pieces[pi];
             gnd[p.a as usize] += total / 2.0;
@@ -236,6 +253,25 @@ struct Cut {
     /// units, `None` for none within the largest spacing.
     low: Option<i64>,
     high: Option<i64>,
+    /// The neighbourhood and width of the nearest neighbour on the low side, when it is the
+    /// source of the pair; `None` for none or for supply wiring.
+    low_ctx: Option<LowCtx>,
+}
+
+/// The neighbourhood of a neighbour that is the source of a pair.
+#[derive(Clone, Copy)]
+struct LowCtx {
+    below: u8,
+    above: Option<u8>,
+    width: Dbu,
+}
+
+/// A neighbour on the low side with its own neighbourhood along the wire.
+struct LowN {
+    width: Dbu,
+    supply: bool,
+    below: Vec<(Dbu, Dbu, u8)>,
+    above: Vec<(Dbu, Dbu, u8)>,
 }
 
 /// A sweep along a wire over spans with a key: the smallest key among the spans that cover the
@@ -316,8 +352,9 @@ fn cut_wire(
     let far = tech.far_dbu;
 
     // Neighbours on the same layer: other nets, wholly on one side, within the largest spacing.
-    let mut low: Vec<(Dbu, Dbu, i64)> = Vec::new();
-    let mut high: Vec<(Dbu, Dbu, i64)> = Vec::new();
+    let mut low: Vec<(Dbu, Dbu, (i64, u32))> = Vec::new();
+    let mut lows: Vec<LowN> = Vec::new();
+    let mut high: Vec<(Dbu, Dbu, (i64, u32))> = Vec::new();
     if let Some(Some(tree)) = index.trees.get(wire.layer.index()) {
         let q = window(horiz, along, (across.0 - far, across.1 + far));
         for s in tree.locate_in_envelope_intersecting(q) {
@@ -332,12 +369,35 @@ fn cut_wire(
             if i64::from(c1) <= across.0 {
                 let spacing = across.0 - i64::from(c1);
                 if spacing < far {
-                    low.push((a0, a1, spacing));
+                    let (n0, n1) = (i64::from(a0), i64::from(a1));
+                    let mut nb = LowN {
+                        width: Dbu::try_from(i64::from(c1) - i64::from(c0)).unwrap_or(0),
+                        supply: s.supply,
+                        below: Vec::new(),
+                        above: Vec::new(),
+                    };
+                    if !s.supply {
+                        let own = (i64::from(c0), i64::from(c1));
+                        for &(m, slot) in tech.metals.iter().filter(|(m, _)| *m != metal) {
+                            let key = if m < metal { u8::MAX - m } else { m };
+                            let list = if m < metal {
+                                &mut nb.below
+                            } else {
+                                &mut nb.above
+                            };
+                            for (r0, r1) in cover_runs(tech, index, slot, horiz, (n0, n1), own) {
+                                list.push((r0, r1, key));
+                            }
+                        }
+                    }
+                    let idx = u32::try_from(lows.len()).unwrap_or(u32::MAX);
+                    low.push((a0, a1, (spacing, idx)));
+                    lows.push(nb);
                 }
             } else if i64::from(c0) >= across.1 {
                 let spacing = i64::from(c0) - across.1;
                 if spacing < far {
-                    high.push((a0, a1, spacing));
+                    high.push((a0, a1, (spacing, 0)));
                 }
             }
         }
@@ -372,6 +432,11 @@ fn cut_wire(
     for &(a0, a1, _) in below.iter().chain(&above) {
         cuts_at.extend([a0, a1]);
     }
+    for n in &lows {
+        for &(a0, a1, _) in n.below.iter().chain(&n.above) {
+            cuts_at.extend([a0, a1]);
+        }
+    }
     cuts_at.retain(|&c| c >= reach_lo && c <= reach_hi);
     cuts_at.sort_unstable();
     cuts_at.dedup();
@@ -380,13 +445,32 @@ fn cut_wire(
     let (mut below, mut above) = (Sweep::new(below), Sweep::new(above));
     cuts_at
         .windows(2)
-        .map(|w| Cut {
-            t0: w[0],
-            t1: w[1],
-            below: below.at(w[0]).map_or(0, |k| u8::MAX - k),
-            above: above.at(w[0]),
-            low: low.at(w[0]),
-            high: high.at(w[0]),
+        .map(|w| {
+            let t = w[0];
+            let nearest = low.at(t);
+            let low_ctx = nearest.and_then(|(_, idx)| {
+                let n = &lows[idx as usize];
+                if n.supply {
+                    return None;
+                }
+                let at = |l: &[(Dbu, Dbu, u8)]| {
+                    l.iter().filter(|s| s.0 <= t && t < s.1).map(|s| s.2).min()
+                };
+                Some(LowCtx {
+                    below: at(&n.below).map_or(0, |k| u8::MAX - k),
+                    above: at(&n.above),
+                    width: n.width,
+                })
+            });
+            Cut {
+                t0: t,
+                t1: w[1],
+                below: below.at(t).map_or(0, |k| u8::MAX - k),
+                above: above.at(t),
+                low: nearest.map(|k| k.0),
+                high: high.at(t).map(|k| k.0),
+                low_ctx,
+            }
         })
         .collect()
 }

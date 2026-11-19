@@ -411,3 +411,36 @@ fn the_nearest_track_takes_the_position_first() {
         "{tn:?}"
     );
 }
+
+#[test]
+fn the_row_of_a_pair_comes_from_the_neighbour_below_it_as_source() {
+    let mut w = World::new();
+    // `n` is the neighbour of `a` on its low side, 0.34 um away edge to edge. An m2 wire ends
+    // over `n` at x = 5 um and does not reach `a`: `n` is under metal, `a` is not. `OpenRCX`
+    // measures the pair with `n` as the source, so the low side of `a` has the row of `n`.
+    let [a, _, _] = w.route(["a", "n", "c"], |t, [a, n, c]| {
+        t.add_seg(bare(a, M1, pt(4_000, 480), pt(6_000, 480)))
+            .unwrap();
+        t.add_seg(bare(n, M1, pt(0, 0), pt(10_000, 0))).unwrap();
+        t.add_seg(bare(c, M2, pt(5_000, -2_000), pt(5_000, 130)))
+            .unwrap();
+    });
+    let rules = rules();
+    let out = run(&w, &rules, &metal_of);
+    let far = far_um(&rules);
+    let row = |ctx, d| {
+        let r = rules.lookup(1, ctx, 0.14, d).unwrap();
+        r.fringe + r.coupling
+    };
+    let over = Context::Over { below: 0 };
+    let under = Context::Under { above: 2 };
+    // The m2 pixels over `n`: 4.76 to 5.099 um, 0.339 um, all inside the wire.
+    let want =
+        2.0 * (row(over, 0.34) + row(over, far)) + 0.339 * (row(under, 0.34) - row(over, 0.34));
+    assert!(row(under, 0.34) != row(over, 0.34));
+    assert!(
+        close(total(rc_of(&out, a)), want),
+        "{} {want}",
+        total(rc_of(&out, a))
+    );
+}
