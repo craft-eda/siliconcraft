@@ -107,6 +107,12 @@ title = "wellen: Fast VCD and FST library for waveform viewers written in Rust"
 url = "https://crates.io/crates/wellen/0.25.7"
 year = 2026
 
+[ieee1801-2018]
+title = "IEEE Standard for Design and Verification of Low-Power, Energy-Aware Electronic Systems"
+venue = "IEEE Std 1801-2018"
+publisher = "IEEE"
+year = 2018
+
 [ieee1364-1-2002]
 title = "IEEE Standard for Verilog Register Transfer Level Synthesis"
 venue = "IEEE Std 1364.1-2002"

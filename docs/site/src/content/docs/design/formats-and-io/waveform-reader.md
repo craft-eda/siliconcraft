@@ -1,86 +1,111 @@
 ---
 title: Waveform reader
-description: How the tool reads a VCD or FST file for activity and for the sampling of a replay, what it counts, and the cost in time and memory.
+description: How the tool reads a VCD or FST file for activity and for the sampling of a replay, what it counts, why the VCD reader is our own, and the cost in time and memory.
 ---
 
 ## Decision
 
-The crate `sc-wave` reads a VCD [@ieee1364-2005, clause 18] or FST file in passes over a list of signals. It never holds the whole trace in memory. The format code is the library `wellen` [@wellen], used through its streaming interface only. The crate has no database; the command that stores the result in the design is a later step.
+The crate `sc-wave` reads a VCD [@ieee1364-2005, clause 18] with a reader of its own and an FST file with the library `wellen` [@wellen]. It never holds the whole trace in memory. The crate has no database.
+
+The VCD reader is ours because the library cannot meet the rules of the repo for readers (never panic on file content, never allocate by a number of the file, nothing skipped without a code, a construct inventory) without a patch of most of its VCD path. The evidence is below.
 
 ```mermaid
 flowchart LR
-  f["VCD or FST file"] --> h["Header: scopes, variables, time scale"]
-  h --> sel["Selection of variables"]
-  sel --> c1["Pass 1: chunk of bits"]
-  sel --> c2["Pass 2: chunk of bits"]
-  sel --> cn["Pass n: chunk of bits"]
-  f --> c1
-  f --> c2
-  f --> cn
-  c1 --> j["Join in chunk order"]
-  c2 --> j
-  cn --> j
-  j --> out["Time at 0, 1, X, Z and transitions per bit"]
-  f --> s["Sampling pass at clock edges"]
-  sel --> s
-  s --> blocks["Blocks of 64 x W cycles as words per bit"]
+  f["VCD file"] --> h["Header: scopes, variables, time scale, table of identifier codes"]
+  f --> r["Byte ranges of the body, one scan each, in parallel"]
+  h --> r
+  r --> c["One state per selected bit and range"]
+  c --> j["Join in file order"]
+  j --> out["Time at 0, 1, X, Z, unset, toggles, excursions per bit"]
+  fst["FST file"] --> p["Passes over chunks of bits (library)"]
+  p --> out
 ```
 
 What it gives:
 
-- **Names.** Every variable keeps the name the file spells. Every bit has the file form (`top.u.bus[3]`, scopes joined with `.`) and a normalised form (`top/u/bus[3]`, the leading `\` of an escaped identifier removed, a `/` or `\` inside a name written `\/` or `\\`), and the name of its bus without the bit. `Wave::walk_bits` hands out both forms from reused buffers, so a matcher does not allocate per bit. A vector without a range of its width is numbered from 0 at its least significant bit, with a note (`WAV0112`).
-- **Activity.** For a window `[begin, end]` in ticks of the file (the whole file by default), each bit has the ticks at 0, 1, X and Z, the ticks before its first value, the transitions between 0 and 1 and the changes with X or Z at either end. A change at a time in `(begin, end]` counts. The value at `begin` is the last value given at or before it. A value dumped again is no transition. Several changes of a bit at one time all count, so a glitch inside a time step is a transition. The five times add up to the window for every bit.
-- **Time scale.** The unit of the file is resolved to a factor and a power of ten of seconds. A file without a usable one is `WAV0106` or `WAV0107` and the times stay in ticks; no unit is assumed.
-- **Sampling.** For a clock of one bit, an edge (rising, falling or both) and a list of variables, the value of each bit immediately before each edge, in blocks of `64 x W` cycles as `W` words per bit, a value plane and an unknown plane (X, Z or no value). A change at the time of the edge is not in the sample, which is what a flop captures. This is for the replay of an RTL trace.
+- **Names.** Every variable keeps the name the file spells, with its escape. A variable is never merged with another: two variables `\q[0]` and `\q[1]` stay two. Every bit has the file form (`top.u.bus[3]`, scopes joined with `.`) and the normalised form of the SAIF reader (`top/u/bus[3]`: the leading `\` of an escaped identifier removed, a `/` or `\` inside a name written `\/` or `\\`). A name with two trailing indices, `\mem[3][0]`, is `top/mem[3][0]` with the bus base `top/mem[3]`, as in SAIF. The bus bit has an index (`u32`; none for a negative index or one above `u32::MAX`, the name still shows it) and `escaped`, true when the brackets belong to an escaped identifier, like `a\[3\]` in SAIF. The test `names_have_the_forms_and_the_bus_bits_of_sc_saif` carries the strings of the SAIF tests. A vector without a range of its width is numbered from 0 at its least significant bit, with a note (`WAV0112`).
+- **Activity.** For a window `[begin, end]` in ticks of the file (the whole file by default), each bit has the ticks at 0, 1, X, Z and before its first value, and the counts below. The five times add up to the window for every bit.
+- **Time scale.** The unit of the file is resolved to a factor and a power of ten of seconds. A file without a usable one is `WAV0106`, `WAV0107` or `WAV0130` and the times stay in ticks; no unit is assumed.
+- **Sampling.** For a clock of one bit, an edge (rising, falling or both) and a list of variables, the value of each bit immediately before each edge, in blocks of `64 x W` cycles as `W` words per bit, a value plane and an unknown plane (X, Z or no value). A change at the time of the edge is not in the sample, which is what a flop captures. This is for the replay of an RTL trace. The pass is serial.
 
-Nothing is skipped without a code. A variable that is real, a string or an event has no value of 0, 1, X or Z and is not counted: `WAV0108`, `WAV0109` and `WAV0110` name how many and the first. A value outside 0, 1, X and Z (the other states of a nine state signal) counts as X with `WAV0111`. A window that ends after the file is cut with `WAV0114`; a window that begins at or after the end is `WAV0115`; bits that have no value for the first part of the window are `WAV0116`. A cut file is `WAV0103` (header), `WAV0104` (values) or `WAV0124` (the last value has no identifier). Time stamps that go back are `WAV0125`.
+### What a bit counts
 
-## Parallel passes and memory
+A change at a time in `(begin, end]` counts, a change at `end` included (it has no time after it). The value at `begin` is the last value given at or before it; a change at `begin` is that value, with no toggle and no time. A change after `end` is dropped, whether or not the end of the file is known. A value given again is nothing. Several changes of a bit at one time all count, so a glitch inside a time step is a toggle.
 
-The values of a VCD are text that one reader parses in order. A pass is one parse of the file for the signals of one chunk. The bits are cut into chunks and the chunks run in parallel on a pool of `threads` threads, each with its own reader and copy of the header. Each bit is accumulated alone, so the result does not depend on the cut, and the chunks are joined in order: the output is the same at any thread count (a test compares 1, 2, 3 and 8 threads with an oracle that counts tick by tick). The scan of the time stamps is one more task next to the chunks.
+| Field | Rule | SAIF field [@ieee1801-2018, p. 522] |
+|---|---|---|
+| `zero`, `one` | ticks at 0 and 1 | T0, T1 |
+| `x`, `z` | ticks at X and Z | TX, TZ |
+| `unset` | ticks before the first value of the bit | none: SAIF has no time without a value, so the three times of a SAIF entry do not add up to the duration unless a consumer adds `unset` to TX |
+| (none) | contention | TB is 0 |
+| `transitions` | 0 to 1 and 1 to 0, and the change from a known value to the other known value across X or Z: 0, X, 1 is one toggle | TC |
+| `excursions` | the change back to the same known value after X or Z: 0, X, 0 is one | IG, by a convention of this crate |
+| `xz_transitions` | every change with X or Z at either end | none |
 
-The number of chunks is the number of threads, but a chunk is at least 4096 bits (a small file is one pass) and at most 2^20 bits. A running pass holds one accumulator of 72 bytes per bit of its chunk, a table of 4 bytes per signal of the file up to the highest it needs, its copy of the header, and the value being delivered. The accumulators of a finished chunk stay until the join. The peak is `threads` times (header plus table), plus at most 184 bytes per selected bit at the join (the accumulators, the joined bits and the result of the variables, 56 bytes per bit). That part is in proportion to the answer, not to the trace. The file is mapped by the library and its pages are in the page cache, not in the memory of the process; they count in the resident size of each mapping.
+A toggle or excursion is counted at the change that completes it, so one that began before `begin` counts when it ends in the window. A bit that has no known value before the X or Z has neither. A `$dumpoff` dumps every variable as X, and the counts include that time; a note (`WAV0139`) gives the periods and their ticks in the window.
 
-The sampling pass is serial: its cycles are in order. A caller with many signals splits them over several calls on its own threads; each call takes the same clock and gives the same cycles. A call keeps 10 bytes per bit of the pass, 4 bytes per sampled bit and a block of `2 x bits x W` words.
+The annex defines TC as the number of 0 to 1 plus 1 to 0 transitions [@ieee1801-2018, p. 523] and says nothing about X or Z. It defines IG as the number of inertial glitch edges, the transitions that an inertial delay algorithm cancels [@ieee1801-2018, p. 524], which a trace of values cannot show. So the toggle across X or Z and the excursion are definitions of this crate, chosen so that power from TC counts a real toggle that went through X once, and the return to the same value is kept apart. For a 2-state trace (a simulator that has no X) the fields are exact: no X, no excursion.
 
-## The crate question
+## The reader
 
-`wellen` 0.25.7 (13 October 2026, BSD-3-Clause, the library of the Surfer viewer) reads VCD, FST and GHW. Its licence and those of its dependencies pass cargo-deny. It has two ways to read the body of a file:
+- **Words.** The file is read through a buffered reader in windows of at most 1 MiB that end after white space, so every word in a window is whole. There is no memory map: a file that is cut while it is read gives an I/O error. A word longer than the window is `WAV0141`.
+- **Header.** One pass over the words up to `$enddefinitions $end` builds the scopes, the variables, the time scale and a table from the bytes of an identifier code to the index of a signal. The table is built from the `$var` commands as they are read, so it grows with the header and never with a number of the file. Two variables with one code are aliases of one signal. A size is a limit error above 2^20 bits and a file with more than 2^28 bits is one too (`WAV0141`), so a few bytes cannot ask for gigabytes. Scopes nest to 256.
+- **Body.** A word that starts with `#` is a time stamp (unsigned decimal, 64 bits). A word that starts with `b`, `B`, `r`, `R`, `s` or `S` is a value and the next word is its identifier code, whatever the code looks like, so the code `#3` of a vector is no time stamp. A word that starts with `0`, `1`, `x`, `X`, `z` or `Z` is a scalar value and its code. A value shorter than the variable is extended on the left as clause 18 says. Values before the first time stamp are at time 0. A code that no `$var` declares is counted and named, not read (`WAV0138`).
+- **Errors.** Faults that leave the stream readable are collected, at most 16, with the byte offset of each; the 17th stops the read (`WAV0144`). Any error makes the result an error. Time stamps that go back are an error (`WAV0137`); equal stamps are fine.
+- **Construct inventory.** Every construct of clause 18 is classified as supported, ignored with a note or error in `data/vcd-inventory.tsv` and the table `CONSTRUCTS`; `cargo xtask coverage` checks both against each other and `tests/it/constructs.rs` has a file for every row. The repo does not hold the text of the standard, so the clause numbers are from its published structure, are not checked against the text and have no pages. Forms that SystemVerilog dumps use (`logic`, `int`, `string` and other type words, `struct` and other scope types) are `extra` rows read with a note (`WAV0131`). Extended VCD is `WAV0140`.
 
-- **Whole body.** `simple::read` parses the body once, with several threads for a VCD, and keeps all changes of all signals in memory, compressed. For FST it keeps only the time table and loads signals one by one from the file.
-- **Streaming.** `stream` parses the body and calls back for each change of the signals of a filter. It holds nothing but the value being delivered. For FST the filter is passed to the block reader.
+## Parallel read and memory
 
-The whole-body mode is the fastest, but a VCD costs memory in proportion to the trace (measured below), so it fails the rule that the whole trace is never in memory. The crate uses the streaming mode. A VCD stream is serial inside a pass, so the parallelism is across passes, and each pass pays the full parse; that limits the speed-up (measured below).
+A VCD body is cut into byte ranges. A range starts at a line that starts a time stamp (`#` and digits alone), found by a search from the target size, and ends where the next one starts. Each range is one scan with its own reader and one state per selected bit. The state of a bit that starts a range has no value before the range, so it keeps what the join needs: its first change and the first known value that came after X or Z. The join applies the first change of a range to the state of the ranges before it and adds the rest, in file order. The result is the one of a single read for any cut; a test cuts the files at every word and a generated file at several sizes and thread counts, and the fuzz entry compares a read with cut reads.
 
-Alternatives that were looked at: the `vcd` crate (MIT) reads and writes VCD one command at a time and has no FST. `fst-reader` (BSD-3-Clause), which `wellen` uses for FST, reads FST only. With either we would write the glue that `wellen` has: one hierarchy and one value interface over both formats.
+A cut is a guess: the word at the start of a range is taken for a time stamp. It is checked at the end of the range before it. If a range has an error, ends inside a command or after a value that waits for its code, or starts with a time stamp below the stamps before it, the whole body is read again by one range, and the result and the errors are those of a serial read. So the errors and the notes are identical at any thread count. A comment or a value code on a line of its own that starts with `#` is the case of the guess that fails; the cost is one more read of a file that is rare.
 
-Limits of the library that the crate guards or reports:
+The target size of a range is the body divided by four times the threads, at least 1 MiB and at most 64 MiB. At most `threads` ranges run at once, in waves; the joins of a wave run over chunks of bits in parallel. The peak is `(threads + 1)` states of 88 bytes per selected bit (one per running range and the one that joins), 64 bytes per bit for the result, 4 bytes per declared code for the slots, the table of the codes and the names, and a window of 1 MiB per thread. It does not grow with the trace. A thread count of 1 is one range and no join. The parts that are serial are the header (one pass over the declarations, in proportion to the header), the scan of the end of the file on opening (the last 1 MiB, then the last 16 MiB, for the last time stamp) and the search for the starts of the ranges (a few bytes each); the scans and the joins are parallel.
 
-- It has `assert!` and `unwrap` on file content. Every call goes through a guard that turns a panic into `WAV0105`, so a file never takes the process down. The panic message is still printed to standard error by the process hook.
-- It drops the changes under a time stamp that goes back and prints a warning to standard output. The crate scans the stamps itself and reports `WAV0125`.
-- It drops a value change for an identifier that no `$var` declares, without any report. The crate cannot see these values. This is the one place where the rule that nothing is skipped silently is not met; it needs either a change in the library or a reader of our own for the body.
-- It maps the file with `unsafe` code; a file that is shortened while it is read can end the process. Files must not change during a read.
+An FST is read in chunks of bits, one pass over the file per chunk. Each pass loads the time table of the file (8 bytes per time step) and arrays of 12 bytes per signal of the file, and the library prints a warning on standard output for a VHDL variable type. A file with a large number of time steps costs that memory in every thread.
 
 ## Evidence
 
-Tests: `crates/sc-wave/tests/it/`. Hand-written files with counts worked out from the definitions above (`activity.rs`, `names.rs`): bits, buses with X and Z, a window at the changes and a window between them, a window that ends after the file or begins after it, aliases, escaped names and a name with `/`, ranges that go up and down, time scales, no time scale, bits without a first value, nine state values, repeated values and glitches. `vcd_fst.rs`: one simulation of a small testbench by Icarus Verilog written as VCD and as FST gives the same hierarchy, the same numbers for five windows at 1 and 4 threads, and the same sampled cycles; the numbers of the clock and of one signal are the ones of the testbench. `generated.rs`: a generated file of 9000 bits, read at 1, 2, 3 and 8 threads in four windows, against an oracle that shares no code with the reader. `sample.rs`: edges, windows, X on the clock, and a counter sampled in blocks of 64, 128 and 192 cycles with the counter changing before or after the clock in the file. `malformed.rs`: missing file, directory, other formats, cut headers, bad values, a vector of the wrong width (a panic of the library), a cut last value and time stamps that go back, each with its code.
+**Why not the library for VCD.** A review of a reader built on `wellen` 0.25.7 for VCD read the code of the library and found:
 
-Measurements, from the ignored tests of `tests/it/measure.rs` in a release build, on a host of 28 cores shared with other jobs (the load average was between 20 and 60). Peak memory is read from the kernel every 5 ms and split in anonymous memory (the heap) and file pages. Each pass maps the file again, and each mapping counts its resident pages although they are the same pages of the page cache, so the file pages grow with the passes and are not memory of the process.
+- a value change for an identifier that no `$var` declares is dropped without a report, or, when the library chooses its sparse table of codes, makes it panic;
+- two adjacent variables with one name and adjacent single indices (`\q[0]`, `\q[1]`, the usual shape of a flattened gate-level netlist) become one derived vector: several changes in a time step are one change, a part without a value is X or 0 and not unset, and more than 65536 parts are wrong;
+- a name with several trailing indices is split into array scopes, so `\mem[3][0]` is `top/mem/[3][0]`, not `top/mem[3][0]` of SAIF;
+- the table of signals is sized by the largest code value, up to 4 KB per variable when the codes are sparse, and a declared size of 4 billion bits asks for 288 GB with an abort that cannot be caught;
+- the file is mapped, and a file that is shortened while it is read ends the process;
+- it prints on standard output (a time stamp that goes back), which corrupts the JSON of `--print-output` and the terminal UI;
+- it has `assert!` and `unwrap` on file content;
+- it has no list of constructs to classify.
 
-A generated VCD of 100,000 variables (170,000 bits, one in ten a byte) and 5,000 time steps, a change of 10 percent of the variables per step: 50.1 million changes in 280 MiB. Three runs of each; the range is given.
+A patch would touch the tokenizer, the id table, the signal model and the names, which is most of the VCD path. A reader of our own is smaller than the glue around the patch and meets the rules. Crates that were looked at: the `vcd` crate (MIT) reads and writes one command at a time, with no byte ranges, no limits and no construct classes; it does not give the id table, the activity or the parallel read.
 
-| Read | Threads | Wall (s) | CPU (s) | Peak anonymous (MiB) | Peak file pages (MiB) |
-|---|---|---|---|---|---|
-| Streaming (this crate) | 1 | 5.2 to 6.8 | 5.2 to 6.7 | 42 | 284 |
-| Streaming (this crate) | 8 | 2.1 to 2.4 | 12.5 to 14.5 | 157 | 1580 to 1840 |
-| Whole body (`simple::read`) | its own pool | 0.98 | 11.1 to 11.3 | 330 | 283 |
+**Tests**, `crates/sc-wave/tests/it/`:
 
-At 8 threads the parallel efficiency (CPU time over wall time times threads) is 0.64 to 0.85 and the share of the wall time with exactly one thread running is 0.09 to 0.25. The speed-up over one thread is 2.2 to 2.5, not 8: every pass parses the whole file, so the wall time cannot fall under one parse, and the CPU time grows with the number of passes. The whole-body mode parses the file in byte ranges and is faster, but it keeps 330 MiB of heap for a 280 MiB file, about 1.2 bytes per byte of file: it grows with the trace. The streaming mode keeps 42 MiB at one thread, in proportion to the selected bits (the result of 56 bytes per bit and the accumulators of 72 bytes per bit are 21 MiB for 170,000 bits), and 157 MiB at 8 threads, a copy of the header and the tables for each pass.
+- `activity.rs`, `semantics.rs`: hand-written files with counts worked out from the definitions: buses with X and Z, toggles and excursions across X and Z, a toggle that began before the window, changes at the begin and at the end of the window, a window end when the end of the file is unknown, `$dumpoff`, codes like time stamps, split bits, values before the first stamp, type words of later standards, time scale faults.
+- `generated.rs`: a generated file of 9000 bits whose codes include `#0` to `#9` on vectors, read at 1, 2, 3 and 8 threads and five range sizes in four windows, against an oracle that shares no code with the reader.
+- `constructs.rs`: one file for each of the 120 rows of the inventory, and a check that rows and cases agree.
+- `malformed.rs`: every error code of the reader with the place in its message, the limits, the error list, ranges that split a stamp that goes back.
+- `fuzz.rs`: 600 mutated seeds with a fixed generator in CI (a run of 40000 rounds found a stamp that goes back between two ranges of one wave, which has a test now); `cargo xtask fuzz vcd` explores.
+- `vcd_fst.rs`: one simulation of a small testbench by Icarus Verilog as VCD and as FST gives the same hierarchy, the same numbers for five windows at 1 and 4 threads and the same sampled cycles.
+- Each of these was checked with a mutation that must fail it: the window end, the code taken as a time stamp, the undeclared count, the stamp check across ranges of one wave, the first known value after X at the join, the excursion count, the rule at the begin, the check at the end of a range, the error limit, the width limit, `escaped`, the cut value and `$dumpoff`.
 
-A simulation of 5,000 small instances (45,049 bits, 2,000 clock cycles) by Verilator written as VCD (144 MiB) and as FST (0.4 MiB) gives the same numbers for every bit from both files (the test fails otherwise). VCD takes 1.85 s at 1 thread (8 MiB heap) and 1.30 s at 8 threads (26 MiB); FST takes 1.44 s (35 MiB) and 0.24 s (67 MiB). The FST is small and compressed, so a pass over it costs less than a parse of the VCD.
+**Measurements**, from the ignored tests of `tests/it/measure.rs` in a release build, on a host of 28 cores shared with other jobs (the load average was 63 to 95, so the times are upper bounds). Peak memory is read from the kernel every 5 ms.
 
-The trace of the Ibex benchmark is not measured here: the step that dumps it is a later change. The numbers of this page are for the generated file and the Verilator simulation.
+A generated VCD of 100,000 variables (170,000 bits, one in ten a byte) and 5,000 time steps, a change of 10 percent of the variables per step: 50.1 million changes in 280 MiB. Three runs of each, back to back.
+
+| Read | Threads | Wall (s) | CPU (s) | Peak anonymous (MiB) |
+|---|---|---|---|---|
+| Own reader | 1 | 2.9, 3.0, 4.8 | 2.9, 3.0, 4.9 | 29 to 38 |
+| Own reader | 8 | 1.1, 1.1, 1.9 | 7.4, 7.5, 12.3 | 158 to 162 |
+
+At 8 threads the parallel efficiency (CPU time over wall time times threads) is 0.82 to 0.85 and the share of the wall time with exactly one thread running is 0.05 to 0.07. The speed-up over one thread is 2.6 to 2.8. The CPU time at 8 threads is 2.5 times that at one thread although the work is one parse in both; the algorithm does not explain it and it was not isolated, the host being oversubscribed. The peak at 8 threads is `(8 + 1) x 88 x 170,000 = 135 MiB` of states plus 11 MiB of results, as stated above. The memory is in proportion to the selected bits and the threads, not to the file.
+
+For reference, a reader built on the library read the same file in 5.2 to 6.8 s at one thread (42 MiB) and 2.1 to 2.4 s at 8 threads (157 MiB), with every pass parsing the whole file (efficiency 0.64 to 0.85). Those runs were made at a load average of 20 to 60 and not back to back with these, so the comparison is indicative. The own reader parses the file once in total at any thread count.
+
+An FST of a simulation of 5,000 small instances (45,049 bits, 2,000 clock cycles) by Verilator takes 1.44 s at 1 thread (35 MiB) and 0.24 s at 8 threads (67 MiB); it is small and compressed, so a pass costs less than a parse of the VCD.
+
+The trace of the Ibex benchmark is not measured here. The numbers of this page are for the generated file and the Verilator simulation.
 
 ## Revisit when
 
-A trace is too large for the parse of every pass: read the body of a VCD in byte ranges by a reader of our own (the header and the names stay as they are), which also closes the gap of undeclared identifiers. The library gets a streaming interface that splits a VCD by time. The activity of a trace of many gigabytes is needed at the speed of the whole-body mode: split the bits over fewer passes and keep the result in memory.
+A VCD whose lines that start with `#` are often not time stamps makes the guess of the ranges fail often: cut by a scan for the commands instead. An FST is needed at the rules of the VCD reader (no allocation by a count of the file, no prints, bounded passes): read it with `fst-reader`, the layer under the library, or a patched copy. The activity of a trace of many gigabytes needs the join across files: keep the states per range and join later.
