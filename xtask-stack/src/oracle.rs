@@ -27,6 +27,20 @@ pub enum Format {
         #[arg(long)]
         bench: Option<String>,
     },
+    /// Run one logic pass of ABC and mockturtle on the AIGs of `bench/reference/logic/inputs.toml`
+    /// and print AND count, levels, mapped delay and area, and whether each answer is equal to
+    /// its input (decided by the SAT sweep of sc-check and by ABC `&cec`). Stores nothing in the
+    /// repository: the rows go to the screen and to `target/oracle/logic/`. Needs
+    /// `nix develop .#ref`.
+    Logic {
+        /// balance, sop-balance or recipe (the stages of the first pass of `synth.logic_opt`).
+        /// choices, delay-map, adders and mig-depth are refused.
+        #[arg(long)]
+        pass: String,
+        /// An input of the list, by name; repeatable. Default: all.
+        #[arg(long = "input")]
+        inputs: Vec<String>,
+    },
 }
 
 /// One node as printed by the dumper or derived from our model.
@@ -277,8 +291,10 @@ fn compare(ours: &Dump, theirs: &Dump) -> Vec<String> {
 }
 
 pub fn run(root: &Path, format: &Format) -> Result<()> {
-    let Format::Bookshelf { bench } = format;
-    run_bookshelf(root, bench.as_deref())
+    match format {
+        Format::Bookshelf { bench } => run_bookshelf(root, bench.as_deref()),
+        Format::Logic { pass, inputs } => crate::oracle_logic::run(root, pass, inputs),
+    }
 }
 
 /// Our model of the benchmark `name` in `dir`.

@@ -33,6 +33,7 @@ mod hier_bench;
 mod ispd08;
 mod mdtext;
 mod oracle;
+mod oracle_logic;
 mod place;
 mod place_eval;
 mod prose;

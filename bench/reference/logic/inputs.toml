@@ -1,0 +1,51 @@
+# The inputs of `cargo xtask oracle logic`: combinational AIGER files. `file` is relative to the
+# workspace root, or to the folder that `env` names. This is input data only; the oracle stores
+# nothing in the repository.
+
+[[input]]
+name = "dp-probe"
+file = "bench/reference/logic/dp-probe.aig"
+source = "bench/reference/logic/dp-probe.v lowered by `yosys -q bench/reference/logic/dp-probe.ys` (Yosys 0.70: proc, opt, alumacc, techmap, opt -fast, aigmap, write_aiger -symbols)"
+licence = "written for the oracle; repository licence"
+
+[[input]]
+name = "adder"
+env = "SC_EPFL"
+file = "arithmetic/adder.aig"
+source = "EPFL combinational benchmark suite (lsils/benchmarks, commit 82d8cc6910419298e713a46644ed59fd3df53038)"
+licence = "MIT"
+
+[[input]]
+name = "bar"
+env = "SC_EPFL"
+file = "arithmetic/bar.aig"
+source = "EPFL combinational benchmark suite (lsils/benchmarks, commit 82d8cc6910419298e713a46644ed59fd3df53038)"
+licence = "MIT"
+
+[[input]]
+name = "max"
+env = "SC_EPFL"
+file = "arithmetic/max.aig"
+source = "EPFL combinational benchmark suite (lsils/benchmarks, commit 82d8cc6910419298e713a46644ed59fd3df53038)"
+licence = "MIT"
+
+[[input]]
+name = "multiplier"
+env = "SC_EPFL"
+file = "arithmetic/multiplier.aig"
+source = "EPFL combinational benchmark suite (lsils/benchmarks, commit 82d8cc6910419298e713a46644ed59fd3df53038)"
+licence = "MIT"
+
+[[input]]
+name = "priority"
+env = "SC_EPFL"
+file = "random_control/priority.aig"
+source = "EPFL combinational benchmark suite (lsils/benchmarks, commit 82d8cc6910419298e713a46644ed59fd3df53038)"
+licence = "MIT"
+
+[[input]]
+name = "voter"
+env = "SC_EPFL"
+file = "random_control/voter.aig"
+source = "EPFL combinational benchmark suite (lsils/benchmarks, commit 82d8cc6910419298e713a46644ed59fd3df53038)"
+licence = "MIT"

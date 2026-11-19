@@ -1,0 +1,11 @@
+# Makes dp-probe.aig from dp-probe.v (Yosys 0.70, `SC_YOSYS` of `nix develop .#ref`):
+#   yosys -q bench/reference/logic/dp-probe.ys
+read_verilog bench/reference/logic/dp-probe.v
+hierarchy -top dp
+proc
+opt
+alumacc
+techmap
+opt -fast
+aigmap
+write_aiger -symbols bench/reference/logic/dp-probe.aig

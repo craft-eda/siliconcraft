@@ -7887,6 +7887,7 @@ dependencies = [
  "sc-app",
  "sc-bit",
  "sc-bookshelf",
+ "sc-check",
  "sc-cli",
  "sc-core",
  "sc-db",
