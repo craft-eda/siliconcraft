@@ -374,7 +374,7 @@ fn ours_options(
         profile: None,
         equiv,
         kit: Kit::Sky130,
-        buffering: Buffering::Full,
+        buffering: o.buffering,
         threads: o.threads,
         extra_sets: o.sets.clone(),
         period_ps,
@@ -542,6 +542,9 @@ pub(crate) struct Options {
     pub reference: RefKind,
     /// `--orfs-timeout`: the wall time limit of the ORFS synthesis stage, seconds.
     pub orfs_timeout_s: u64,
+    /// `--buffering`: the buffering mode of our flow, `full` or `logical` (the corpus default
+    /// is `synth::DEFAULT_BUFFERING`).
+    pub buffering: Buffering,
 }
 
 /// The tools and data every design shares.
@@ -1457,6 +1460,23 @@ fn empty_row(id: &str) -> OursRow {
     }
 }
 
+/// The refusals of `--buffering`: the flow without buffering is no mode of this comparison, and
+/// a record is the corpus default's.
+fn check_buffering(o: &Options) -> Result<()> {
+    if o.buffering == Buffering::Off {
+        bail!(
+            "--buffering takes full or logical: the flow without buffering is no mode of this comparison"
+        );
+    }
+    if o.record && o.buffering != synth::DEFAULT_BUFFERING {
+        bail!(
+            "--record needs the default --buffering ({:?}): a recorded row is the corpus flow",
+            synth::DEFAULT_BUFFERING
+        );
+    }
+    Ok(())
+}
+
 /// `cargo xtask bench synth-compare`.
 ///
 /// # Errors
@@ -1466,6 +1486,7 @@ fn empty_row(id: &str) -> OursRow {
     reason = "the stamp of the record names when it ran; no result reads it"
 )]
 pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
+    check_buffering(o)?;
     if o.record && !o.sets.is_empty() {
         bail!("--record does not take --set: a recorded run uses the default knobs");
     }
@@ -1586,6 +1607,7 @@ mod tests {
             reference: RefKind::Yosys,
             orfs_timeout_s: 7200,
             sets: Vec::new(),
+            buffering: synth::DEFAULT_BUFFERING,
         };
         let f = ours_options(&o, "ibex.minimal", None, None).unwrap();
         assert!(!f.steps().contains(&"map_delay"));
@@ -1593,6 +1615,43 @@ mod tests {
         assert!(!json.contains("map_delay"), "{json}");
         let t = table(&[row()]);
         assert!(!t.contains("md cpu s") && !t.contains("md rss"), "{t}");
+    }
+
+    #[test]
+    fn synth_compare_takes_the_buffering_of_the_corpus_default() {
+        let mut o = Options {
+            designs: Vec::new(),
+            threads: 2,
+            equiv: false,
+            equiv_time: None,
+            cpu_limit_s: 10,
+            record: false,
+            sweep: None,
+            fresh: false,
+            reference: RefKind::Yosys,
+            orfs_timeout_s: 7200,
+            sets: Vec::new(),
+            buffering: synth::DEFAULT_BUFFERING,
+        };
+        let f = ours_options(&o, "ibex.minimal", None, None).unwrap();
+        assert_eq!(f.buffering, synth::DEFAULT_BUFFERING);
+        assert_eq!(
+            f.steps().contains(&"buffer"),
+            synth::DEFAULT_BUFFERING == Buffering::Full
+        );
+        // The logical mode runs the logical trees and no trial placement.
+        o.buffering = Buffering::Logical;
+        let f = ours_options(&o, "ibex.minimal", None, None).unwrap();
+        assert!(f.steps().contains(&synth::TREES_LOGICAL), "{:?}", f.steps());
+        assert!(!f.steps().contains(&"buffer"));
+        // The flow without buffering is no mode of this comparison, and a record is the default's.
+        o.buffering = Buffering::Off;
+        let e = format!("{:#}", run(Path::new("/nonexistent"), &o).unwrap_err());
+        assert!(e.contains("--buffering"), "{e}");
+        o.buffering = Buffering::Logical;
+        o.record = true;
+        let e = format!("{:#}", run(Path::new("/nonexistent"), &o).unwrap_err());
+        assert!(e.contains("--record") && e.contains("--buffering"), "{e}");
     }
 
     #[test]
@@ -1609,6 +1668,7 @@ mod tests {
             reference: RefKind::Yosys,
             orfs_timeout_s: 7200,
             sets: vec!["synth.dont_use=[\"b\"]".into(), "map.x=1".into()],
+            buffering: synth::DEFAULT_BUFFERING,
         };
         let f = ours_options(&o, "ibex.minimal", Some(9000), None).unwrap();
         assert_eq!(f.extra_sets, o.sets);

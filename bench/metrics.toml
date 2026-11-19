@@ -11748,3 +11748,547 @@ label = "synth.map: scope cells with two outputs replaced"
 unit = ""
 digits = 0
 better = "none"
+
+[[metric]]
+key = "trees_logical.buffer_area_um2"
+stage = "synth"
+label = "trees_logical: buffer area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "trees_logical.buffers"
+stage = "synth"
+label = "trees_logical: buffers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees_logical.drc_after.capacitance"
+stage = "synth"
+label = "trees_logical: drc after capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees_logical.drc_after.fanout"
+stage = "synth"
+label = "trees_logical: drc after fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees_logical.drc_after.transition"
+stage = "synth"
+label = "trees_logical: drc after transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees_logical.drc_before.capacitance"
+stage = "synth"
+label = "trees_logical: drc before capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees_logical.drc_before.fanout"
+stage = "synth"
+label = "trees_logical: drc before fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees_logical.drc_before.transition"
+stage = "synth"
+label = "trees_logical: drc before transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees_logical.drc_trees.capacitance"
+stage = "synth"
+label = "trees_logical: drc trees capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees_logical.drc_trees.fanout"
+stage = "synth"
+label = "trees_logical: drc trees fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees_logical.drc_trees.transition"
+stage = "synth"
+label = "trees_logical: drc trees transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees_logical.legalized.cells"
+stage = "synth"
+label = "trees_logical: legalized cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.legalized.hpwl_dbu"
+stage = "synth"
+label = "trees_logical: legalized hpwl"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "trees_logical.legalized.max_move_dbu"
+stage = "synth"
+label = "trees_logical: legalized max move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees_logical.legalized.median_move_dbu"
+stage = "synth"
+label = "trees_logical: legalized median move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees_logical.legalized.moved"
+stage = "synth"
+label = "trees_logical: legalized moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.legalized.neighbours_moved"
+stage = "synth"
+label = "trees_logical: legalized neighbours moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.max_levels"
+stage = "synth"
+label = "trees_logical: max levels"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.max_root_load_ff"
+stage = "synth"
+label = "trees_logical: max root load ff"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "trees_logical.netlist.area_um2"
+stage = "synth"
+label = "buffer netlist: area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "trees_logical.netlist.cell_mix.buffers"
+stage = "synth"
+label = "buffer netlist: buffers in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.netlist.cell_mix.flops"
+stage = "synth"
+label = "buffer netlist: flops in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.netlist.cell_mix.inverters"
+stage = "synth"
+label = "buffer netlist: inverters"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.netlist.cell_mix.other"
+stage = "synth"
+label = "buffer netlist: other cells in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.netlist.cells"
+stage = "synth"
+label = "buffer netlist: cells"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees_logical.netlist.classes.*.area_um2"
+stage = "synth"
+label = "buffer netlist: class, area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "trees_logical.netlist.classes.*.cells"
+stage = "synth"
+label = "buffer netlist: class, cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.netlist.clock_gates"
+stage = "synth"
+label = "buffer netlist: clock gates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.netlist.dead_area_um2"
+stage = "synth"
+label = "buffer netlist: area of cells nothing reads (module ports no instance reads count as unread)"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "trees_logical.netlist.dead_cells"
+stage = "synth"
+label = "buffer netlist: cells nothing reads (module ports no instance reads count as unread)"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "trees_logical.netlist.flop_area_share"
+stage = "synth"
+label = "buffer netlist: flop area share"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "trees_logical.netlist.flops"
+stage = "synth"
+label = "buffer netlist: flops"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.netlist.instance_pins"
+stage = "synth"
+label = "buffer netlist: instance pins"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees_logical.netlist.largest_fanout"
+stage = "synth"
+label = "buffer netlist: largest fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees_logical.netlist.latches"
+stage = "synth"
+label = "buffer netlist: latches"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.netlist.logic_depth"
+stage = "synth"
+label = "buffer netlist: logic depth, every cell a level"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees_logical.netlist.logic_depth_no_repeaters"
+stage = "synth"
+label = "buffer netlist: logic depth, inverters and buffers not a level"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees_logical.netlist.nets"
+stage = "synth"
+label = "buffer netlist: nets"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees_logical.netlist.ports"
+stage = "synth"
+label = "buffer netlist: ports"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.nets_buffered"
+stage = "synth"
+label = "trees_logical: nets buffered"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.nets_selected"
+stage = "synth"
+label = "trees_logical: nets selected"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.recovery.candidates"
+stage = "synth"
+label = "trees_logical: recovery candidates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.recovery.inserted"
+stage = "synth"
+label = "trees_logical: recovery inserted"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.recovery.measures"
+stage = "synth"
+label = "trees_logical: recovery measures"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.recovery.passes"
+stage = "synth"
+label = "trees_logical: recovery passes"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.recovery.removed"
+stage = "synth"
+label = "trees_logical: recovery removed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.recovery.tries"
+stage = "synth"
+label = "trees_logical: recovery tries"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.removal.buffers"
+stage = "synth"
+label = "trees_logical: removal buffers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees_logical.removal.inserted"
+stage = "synth"
+label = "trees_logical: removal inserted"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.removal.kept.*"
+stage = "synth"
+label = "trees_logical: kept trees"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.removal.moved"
+stage = "synth"
+label = "trees_logical: removal moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.removal.trees"
+stage = "synth"
+label = "trees_logical: removal trees"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.repair.buffer_area_um2"
+stage = "synth"
+label = "trees_logical: repair buffer area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "trees_logical.repair.buffered_nets"
+stage = "synth"
+label = "trees_logical: repair buffered nets"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.repair.buffers"
+stage = "synth"
+label = "trees_logical: repair buffers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees_logical.repair.gain_overloads"
+stage = "synth"
+label = "trees_logical: repair gain overloads"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.repair.left.capacitance"
+stage = "synth"
+label = "trees_logical: repair left capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees_logical.repair.left.fanout"
+stage = "synth"
+label = "trees_logical: repair left fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees_logical.repair.left.transition"
+stage = "synth"
+label = "trees_logical: repair left transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees_logical.repair.start.capacitance"
+stage = "synth"
+label = "trees_logical: repair start capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees_logical.repair.start.fanout"
+stage = "synth"
+label = "trees_logical: repair start fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees_logical.repair.start.transition"
+stage = "synth"
+label = "trees_logical: repair start transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees_logical.repair.upsized"
+stage = "synth"
+label = "trees_logical: repair upsized"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.vg_candidates"
+ignore = true
+
+[[metric]]
+key = "trees_logical.vg_work"
+ignore = true

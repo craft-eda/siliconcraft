@@ -431,6 +431,11 @@ pub enum Suite {
         /// default is the 7200 s of the stage runs of `bench corpus pnr --flow orfs`.
         #[arg(long, value_name = "SECONDS", default_value_t = 7200)]
         orfs_timeout: u64,
+        /// The buffering mode of our flow: `full` (design-rule trees on a trial placement) or
+        /// `logical` (the logical trees of the nets that one stage of the largest buffer
+        /// cannot carry, before placement). The default is the one of the corpus flow.
+        #[arg(long, value_enum, default_value_t = crate::pulp::synth::DEFAULT_BUFFERING)]
+        buffering: crate::pulp::synth::Buffering,
     },
     /// Our rule checker (`sc-drc`) against `OpenROAD`'s checker on the same routed DEF, both
     /// reading the same LEF files: matched, ours-only and theirs-only violations per rule
@@ -1294,6 +1299,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             fresh,
             reference,
             orfs_timeout,
+            buffering,
         } => {
             return crate::synth_compare::run(
                 root,
@@ -1313,6 +1319,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     fresh: *fresh,
                     reference: *reference,
                     orfs_timeout_s: *orfs_timeout,
+                    buffering: *buffering,
                 },
             );
         }

@@ -132,6 +132,10 @@ pub(crate) fn equiv_row(text: &str) -> Result<EquivRow> {
 pub(crate) enum Buffering {
     /// `design.uniquify`, `timing.drc`, `opt.buffer` and `timing.drc` again.
     Full,
+    /// The logical mode: `design.uniquify`, the timing remap and `opt.logical_trees`, the
+    /// buffer trees of the nets that one stage of the largest buffer cannot carry, before any
+    /// placement. No trial placement and no design-rule step.
+    Logical,
     /// The mode of the stored rows that ran a second map for delay after `design.uniquify`:
     /// read from a record, never run.
     #[value(skip)]
@@ -144,38 +148,61 @@ pub(crate) enum Buffering {
     Off,
 }
 
+/// The buffering mode of the corpus flows when no `--buffering` is given.
+pub(crate) const DEFAULT_BUFFERING: Buffering = Buffering::Full;
+
 /// The step knobs of `drc_before` and `drc_after`: the delays and slews from the Liberty
 /// tables, no wires (the view of the `no_wire` columns). Step knobs, never a `--set`: a `--set`
 /// replaces the knob in every step, step knobs included.
 pub(crate) const DRC_KNOBS: &str =
     "knobs = { \"timing.delay_calc\" = \"correlate\", \"timing.wire\" = \"none\" }\n";
 
-/// The steps after the front steps (`load`, `read`, `elaborate`): path, command, and the least
-/// buffering mode that runs it. `drc_before` and `drc_after` count the violations of the design
-/// rules without wires (`timing.wire = none`) and with the Liberty tables
-/// (`timing.delay_calc = correlate`, [`DRC_KNOBS`]); the count on the trial placement is in the
-/// output of `opt.buffer`.
-const BACK_STEPS: [(&str, &str, Buffering); 15] = [
-    ("lower", "synth.lower", Buffering::Off),
-    ("sweep", "synth.remove_unread", Buffering::Off),
-    ("inline", "synth.inline", Buffering::Off),
-    ("sweep_flat", "synth.remove_unread", Buffering::Off),
-    ("opt", "synth.logic_opt", Buffering::Off),
-    ("constraints", "io.read_sdc", Buffering::Off),
-    ("map", "synth.map", Buffering::Off),
-    ("uniquify", "design.uniquify", Buffering::Full),
-    ("remap", "opt.remap_timing", Buffering::Full),
-    ("ties", "synth.insert_ties", Buffering::Off),
-    ("drc_before", "timing.drc", Buffering::Full),
-    ("buffer", "opt.buffer", Buffering::Full),
-    ("drc_after", "timing.drc", Buffering::Full),
-    ("check", "synth.check", Buffering::Off),
-    ("verilog", "io.write_verilog", Buffering::Off),
+/// The modes that run a step.
+const ALL: &[Buffering] = &[Buffering::Off, Buffering::Full, Buffering::Logical];
+const FULL_ONLY: &[Buffering] = &[Buffering::Full];
+const BUFFERED: &[Buffering] = &[Buffering::Full, Buffering::Logical];
+const LOGICAL_ONLY: &[Buffering] = &[Buffering::Logical];
+
+/// The step that builds the logical buffer trees, of the mode `Logical`.
+pub(crate) const TREES_LOGICAL: &str = "trees_logical";
+
+/// The steps after the front steps (`load`, `read`, `elaborate`): path, command, and the modes
+/// that run it. `drc_before` and `drc_after` count the violations of the design rules without
+/// wires (`timing.wire = none`) and with the Liberty tables (`timing.delay_calc = correlate`,
+/// [`DRC_KNOBS`]); the count on the trial placement is in the output of `opt.buffer`.
+/// `trees_logical` builds the trees of the mode `Logical` with the same timer knobs.
+const BACK_STEPS: [(&str, &str, &[Buffering]); 16] = [
+    ("lower", "synth.lower", ALL),
+    ("sweep", "synth.remove_unread", ALL),
+    ("inline", "synth.inline", ALL),
+    ("sweep_flat", "synth.remove_unread", ALL),
+    ("opt", "synth.logic_opt", ALL),
+    ("constraints", "io.read_sdc", ALL),
+    ("map", "synth.map", ALL),
+    ("uniquify", "design.uniquify", BUFFERED),
+    ("remap", "opt.remap_timing", BUFFERED),
+    ("ties", "synth.insert_ties", ALL),
+    (TREES_LOGICAL, "opt.logical_trees", LOGICAL_ONLY),
+    ("drc_before", "timing.drc", FULL_ONLY),
+    ("buffer", "opt.buffer", FULL_ONLY),
+    ("drc_after", "timing.drc", FULL_ONLY),
+    ("check", "synth.check", ALL),
+    ("verilog", "io.write_verilog", ALL),
 ];
+
+/// The synthesis steps of the flow in `mode` as `(path, command)`, in order. `bench corpus pnr`
+/// takes its synthesis steps from here.
+pub(crate) fn back_steps_of(mode: Buffering) -> Vec<(&'static str, &'static str)> {
+    BACK_STEPS
+        .iter()
+        .filter(|(_, _, modes)| runs_in(mode, modes))
+        .map(|(p, c, _)| (*p, *c))
+        .collect()
+}
 
 /// Every step the flow can have, in order: the full buffering flow. A run takes the steps of
 /// [`steps_of`].
-pub(crate) const STEPS: [&str; 18] = [
+pub(crate) const STEPS: [&str; 19] = [
     "load",
     "read",
     "elaborate",
@@ -189,6 +216,7 @@ pub(crate) const STEPS: [&str; 18] = [
     "uniquify",
     "remap",
     "ties",
+    TREES_LOGICAL,
     "drc_before",
     "buffer",
     "drc_after",
@@ -216,15 +244,12 @@ const LEGACY_STEPS: [&str; 13] = [
 
 /// The steps whose printed output is also kept as `<step>.output.json`, which the buffering
 /// columns read. Every step prints its output (`sc run --print-output`) for the row's `outputs`.
-const OUTPUT_STEPS: [&str; 4] = ["remap", "drc_before", "buffer", "drc_after"];
+const OUTPUT_STEPS: [&str; 5] = ["remap", TREES_LOGICAL, "drc_before", "buffer", "drc_after"];
 
-/// True when the flow in `mode` runs a step whose least mode is `from`.
-fn runs_in(mode: Buffering, from: Buffering) -> bool {
-    match from {
-        Buffering::Off => true,
-        Buffering::Full => mode == Buffering::Full,
-        Buffering::DelayMap => false,
-    }
+/// True when the flow in `mode` runs a step that the modes `modes` run. `DelayMap` runs none:
+/// it is the mode of stored rows.
+fn runs_in(mode: Buffering, modes: &[Buffering]) -> bool {
+    mode != Buffering::DelayMap && modes.contains(&mode)
 }
 
 /// The CPU time limit of a variant that has no `[[cpu_limit]]` row and no `--cpu-limit`, in s.
@@ -336,7 +361,7 @@ fn recorded_mode(mode: Option<&str>) -> Buffering {
 pub(crate) fn steps_of(mode: Buffering) -> Vec<&'static str> {
     let back: Vec<&str> = BACK_STEPS
         .iter()
-        .filter(|(_, _, from)| runs_in(mode, *from))
+        .filter(|(_, _, modes)| runs_in(mode, modes))
         .map(|(p, _, _)| *p)
         .collect();
     STEPS
@@ -848,14 +873,16 @@ fn back_steps_with(
     signoff: bool,
 ) -> Result<String> {
     let mut text = String::new();
-    for (path, command, from) in BACK_STEPS {
-        if !runs_in(mode, from) {
+    for (path, command, modes) in BACK_STEPS {
+        if !runs_in(mode, modes) {
             continue;
         }
         let params = if path == "sweep_flat" {
             serde_json::json!({"flat_only": true})
         } else if command == "io.write_verilog" {
             serde_json::json!({"out": "out/netlist.v", "hierarchy": "stored"})
+        } else if command == "opt.logical_trees" {
+            serde_json::json!({"select": "stage"})
         } else if command == "opt.buffer" && signoff {
             serde_json::json!({"def_out": format!("{SIGNOFF_DIR}/design.def")})
         } else if command == "io.read_sdc" {
@@ -864,7 +891,7 @@ fn back_steps_with(
             serde_json::json!({})
         };
         text += &crate::corpus::step_text(path, command, &params)?;
-        if command == "timing.drc" {
+        if command == "timing.drc" || command == "opt.logical_trees" {
             // Every design-rule column reads the Liberty tables, as `opt.buffer` does: estimate
             // mode clamps the slew of a driver above the range of its fit.
             text += DRC_KNOBS;
@@ -1910,7 +1937,7 @@ fn prepare(
     v: &Variant,
     sdc_period_ps: Option<u64>,
 ) -> Result<(PathBuf, Vec<String>, FlowLibs)> {
-    let stage = (env.o.buffering == Buffering::Full).then_some(env.buffering_kit);
+    let stage = (env.o.buffering != Buffering::Off).then_some(env.buffering_kit);
     let table = match &env.o.equiv {
         Some(e) => e.table.clone(),
         // A root without the table (a test folder) has no variant with a clock.
@@ -2016,6 +2043,7 @@ fn buffering_row(
         Buffering::Off => "off",
         Buffering::DelayMap => "delay-map",
         Buffering::Full => "full",
+        Buffering::Logical => "logical",
     };
     // Only the steps that the mode runs are read, so a file left in the folder is no column.
     let get = |f: &str| std::fs::read_to_string(work.join(f)).ok();
@@ -2316,10 +2344,10 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     if o.record && o.period_ps.is_some() {
         bail!("--record does not take --period-ps: a recorded run uses the period of the manifest");
     }
-    if o.signoff && (o.record || o.buffering != Buffering::Full) {
+    if o.signoff && (o.record || !matches!(o.buffering, Buffering::Full | Buffering::Logical)) {
         bail!(
-            "--signoff needs --buffering full and no --record: writing the files is part of the \
-             measured buffer step"
+            "--signoff needs --buffering full or logical and no --record: writing the files is \
+             part of the measured buffer step"
         );
     }
     if o.record && o.buffering != Buffering::Full {
@@ -3549,7 +3577,8 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
 
     #[test]
     fn the_buffering_modes_run_their_steps() {
-        assert_eq!(steps_of(Buffering::Full), STEPS);
+        let all: Vec<&str> = STEPS.into_iter().filter(|s| *s != TREES_LOGICAL).collect();
+        assert_eq!(steps_of(Buffering::Full), all);
         // Off is the flow without buffering.
         assert_eq!(steps_of(Buffering::Off), LEGACY_STEPS);
         let at = |v: &[&str], k: &str| v.iter().position(|s| *s == k).unwrap();
@@ -3699,7 +3728,10 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         );
         assert!(!text(Buffering::Off).contains("design.uniquify"));
         // The steps that the row reads print their output.
-        assert_eq!(OUTPUT_STEPS, ["remap", "drc_before", "buffer", "drc_after"]);
+        assert_eq!(
+            OUTPUT_STEPS,
+            ["remap", TREES_LOGICAL, "drc_before", "buffer", "drc_after"]
+        );
         let kit = BufferingKit {
             buffers: vec!["b1".into(), "b2".into()],
             site: "s".into(),
@@ -3851,7 +3883,9 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             .filter_map(|l| l.strip_prefix("path = \""))
             .map(|l| l.trim_end_matches('"'))
             .collect();
-        assert_eq!(paths, STEPS);
+        // The full mode has every step but the logical trees.
+        let full: Vec<&str> = STEPS.into_iter().filter(|s| *s != TREES_LOGICAL).collect();
+        assert_eq!(paths, full);
         assert!(text.contains("command = \"io.write_verilog\""), "{text}");
         assert!(text.contains("files = [\"/c.sdc\"]"), "{text}");
         let black_boxes = serde_json::json!([{"module": "m", "cell": "v"}]);
@@ -4227,7 +4261,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         assert_eq!(at("remap"), at("uniquify") + 1);
         assert_eq!(at("ties"), at("remap") + 1);
         assert_eq!(BACK_STEPS[at("remap")].1, "opt.remap_timing");
-        assert_eq!(BACK_STEPS[at("remap")].2, Buffering::Full);
+        assert!(BACK_STEPS[at("remap")].2.contains(&Buffering::Full));
         let at = |k: &str| STEPS.iter().position(|p| *p == k).unwrap();
         assert_eq!(at("remap"), at("uniquify") + 1);
         // The flow without buffering has no remap, the full flow has it.
@@ -4254,5 +4288,45 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         // The cost of the step is registered under its own name.
         let reg = crate::bench_metrics::Registry::parse(text).unwrap();
         assert!(reg.lookup("cost.remap.wall_s").is_some());
+    }
+
+    #[test]
+    fn the_logical_mode_builds_trees_after_the_ties_and_has_no_trial_placement() {
+        let v = steps_of(Buffering::Logical);
+        let at = |k: &str| v.iter().position(|s| *s == k).unwrap();
+        assert_eq!(at(TREES_LOGICAL), at("ties") + 1, "{v:?}");
+        assert_eq!(at("check"), at(TREES_LOGICAL) + 1, "{v:?}");
+        // The design-rule steps and the trial placement of `opt.buffer` are the full mode's.
+        for gone in ["drc_before", "buffer", "drc_after"] {
+            assert!(!v.contains(&gone), "{gone} in {v:?}");
+        }
+        assert!(v.contains(&"uniquify") && v.contains(&"remap"), "{v:?}");
+        let steps = back_steps_of(Buffering::Logical);
+        assert!(steps.iter().all(|(_, c)| *c != "opt.buffer"), "{steps:?}");
+        assert!(steps.contains(&(TREES_LOGICAL, "opt.logical_trees")));
+        // The other modes have no logical step.
+        for m in [Buffering::Full, Buffering::Off] {
+            assert!(!steps_of(m).contains(&TREES_LOGICAL), "{m:?}");
+        }
+        // The step text: the stage rule and the timer knobs of the design-rule steps.
+        let text = back_steps(Path::new("/c.sdc"), None, Buffering::Logical, false).unwrap();
+        let at_step = text.find("opt.logical_trees").expect("the step is written");
+        let block = text[at_step..].split("\n\n").next().unwrap();
+        assert!(block.contains("select"), "{block}");
+        assert!(block.contains("stage"), "{block}");
+        assert!(block.contains(DRC_KNOBS.trim_end()), "{block}");
+        assert!(!text.contains("\"opt.buffer\""), "{text}");
+    }
+
+    #[test]
+    fn back_steps_of_is_the_step_list_of_each_mode() {
+        for m in [Buffering::Off, Buffering::Full, Buffering::Logical] {
+            let paths: Vec<&str> = back_steps_of(m).into_iter().map(|(p, _)| p).collect();
+            let want: Vec<&str> = steps_of(m)
+                .into_iter()
+                .filter(|s| !["load", "read", "elaborate"].contains(s))
+                .collect();
+            assert_eq!(paths, want, "{m:?}");
+        }
     }
 }

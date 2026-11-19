@@ -168,9 +168,10 @@ pub enum Action {
         kit: kit::Kit,
         /// What the flow does between the technology map and the check: `full` (default)
         /// uniquifies the design and runs `opt.buffer` with a design-rule count
-        /// before and after, `off` neither (the
-        /// baseline of the cost of the copies).
-        #[arg(long, value_enum, default_value = "full")]
+        /// before and after, `logical` uniquifies the design and runs `opt.logical_trees` (the
+        /// trees of the nets that one stage of the largest buffer cannot carry, no trial
+        /// placement), `off` neither (the baseline of the cost of the copies).
+        #[arg(long, value_enum, default_value_t = synth::DEFAULT_BUFFERING)]
         buffering: synth::Buffering,
         /// `run.threads` of every `sc run` of the flow. Default: the physical cores of the host
         /// (the distinct core ids of `/sys/devices/system/cpu`; the logical count when the

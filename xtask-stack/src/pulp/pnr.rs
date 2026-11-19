@@ -129,25 +129,11 @@ const FRONT_AFTER: &str = "legalize_new";
 /// The DEF the measuring point writes, kept beside the placed DEF.
 pub(crate) const KEPT_FRONT_DEF: &str = "front.def";
 
-/// The synthesis steps, as `bench corpus synth` runs them in full buffering mode (`synth.rs`,
-/// `BACK_STEPS`). Duplicated here: see the module doc for why.
-const SYNTH_STEPS: [(&str, &str); 15] = [
-    ("lower", "synth.lower"),
-    ("sweep", "synth.remove_unread"),
-    ("inline", "synth.inline"),
-    ("sweep_flat", "synth.remove_unread"),
-    ("opt", "synth.logic_opt"),
-    ("constraints", "io.read_sdc"),
-    ("map", "synth.map"),
-    ("uniquify", "design.uniquify"),
-    ("remap", "opt.remap_timing"),
-    ("ties", "synth.insert_ties"),
-    ("drc_before", "timing.drc"),
-    ("buffer", "opt.buffer"),
-    ("drc_after", "timing.drc"),
-    ("check", "synth.check"),
-    ("verilog", "io.write_verilog"),
-];
+/// The synthesis steps, as `bench corpus synth` runs them in full buffering mode: taken from
+/// `synth.rs` (`back_steps_of`), so the two flows cannot differ.
+fn synth_steps() -> Vec<(&'static str, &'static str)> {
+    super::synth::back_steps_of(super::synth::Buffering::Full)
+}
 
 /// The step knobs of `drc_before` and `drc_after`: the Liberty tables and no wires, the view of
 /// the `no_wire` columns.
@@ -544,7 +530,8 @@ pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
     if named(&ROUTE_STEPS) || named(&FILL_STEPS) || step == GDS_STEP.0 || step == POWER_STEP.0 {
         Some("routing")
     } else if FRONT_STEPS.contains(&step)
-        || named(&SYNTH_STEPS)
+        || named(&synth_steps())
+        || step == super::synth::TREES_LOGICAL
         || timing::SYNTH_TIMING_STEPS.contains(&step)
         // The step of the files from before the flow steps had their own names.
         || step == "setup"
@@ -615,7 +602,7 @@ pub(crate) fn steps_timed(
     FRONT_STEPS
         .iter()
         .copied()
-        .chain(SYNTH_STEPS.iter().map(|(p, _)| *p))
+        .chain(synth_steps().into_iter().map(|(p, _)| p))
         .chain(
             place_steps(cts, route, macros, grid, timing)
                 .into_iter()
@@ -647,7 +634,7 @@ pub(crate) fn front_steps(macros: MacroFlow, grid: bool, timing: &[&str]) -> Vec
     FRONT_STEPS
         .iter()
         .copied()
-        .chain(SYNTH_STEPS.iter().map(|(p, _)| *p))
+        .chain(synth_steps().into_iter().map(|(p, _)| p))
         .chain(
             front_place_steps(macros, grid, timing)
                 .into_iter()
@@ -663,7 +650,7 @@ fn flow_steps(env: &Env, macros: MacroFlow) -> Vec<&'static str> {
         return FRONT_STEPS
             .iter()
             .copied()
-            .chain(SYNTH_STEPS.iter().map(|(p, _)| *p))
+            .chain(synth_steps().into_iter().map(|(p, _)| p))
             .chain(
                 chip::steps(macros != MacroFlow::None)
                     .into_iter()
@@ -695,7 +682,10 @@ pub(crate) fn all_step_commands() -> Vec<(&'static str, &'static str)> {
         // The step that times an rtl-bench variant with constraints (`bench corpus synth`).
         (super::synth::TIMING_STEP, "timing.summary"),
     ];
-    v.extend(SYNTH_STEPS);
+    v.extend(synth_steps());
+    v.extend(super::synth::back_steps_of(
+        super::synth::Buffering::Logical,
+    ));
     for macros in [
         MacroFlow::None,
         MacroFlow::Mixed,
@@ -1645,7 +1635,7 @@ fn back_steps_with(
     timing: &[&str],
 ) -> Result<String> {
     let mut text = String::new();
-    for (path, command) in SYNTH_STEPS {
+    for (path, command) in synth_steps() {
         let params = if path == "sweep_flat" {
             serde_json::json!({"flat_only": true})
         } else if command == "io.write_verilog" {
@@ -6207,9 +6197,89 @@ mod tests {
     fn the_remap_step_belongs_to_the_synthesis_stage_and_follows_uniquify() {
         assert_eq!(stage_of("remap"), stage_of("uniquify"));
         assert_eq!(stage_of("remap"), Some("synth"));
-        let at = |k: &str| SYNTH_STEPS.iter().position(|(p, _)| *p == k).unwrap();
+        let steps = synth_steps();
+        let at = |k: &str| steps.iter().position(|(p, _)| *p == k).unwrap();
         assert_eq!(at("remap"), at("uniquify") + 1);
         assert_eq!(at("ties"), at("remap") + 1);
-        assert_eq!(SYNTH_STEPS[at("remap")].1, "opt.remap_timing");
+        assert_eq!(steps[at("remap")].1, "opt.remap_timing");
+    }
+
+    fn test_fp() -> FloorplanRecord {
+        FloorplanRecord::new(
+            "unithd",
+            0.6,
+            &crate::pulp::kit::IoLayers {
+                horizontal: vec!["met3".into()],
+                vertical: vec!["met2".into()],
+            },
+            &[],
+            &[],
+        )
+    }
+
+    #[test]
+    fn pnr_synthesis_steps_are_those_of_synth_for_each_mode() {
+        use crate::pulp::synth::{Buffering, back_steps_of};
+        // The flow of today is the full mode, step for step.
+        assert_eq!(synth_steps(), back_steps_of(Buffering::Full));
+        // The text of the flow says the same as synth's own text for those steps.
+        let cons = crate::pulp::synth::Constraints::one(Path::new("/x/s.sdc"));
+        let text =
+            back_steps_with(&cons, &test_fp(), &tap(), None, None, "", &TIMING_STEPS).unwrap();
+        for (p, c) in back_steps_of(Buffering::Full) {
+            assert!(text.contains(&format!("path = \"{p}\"")), "{p}");
+            assert!(text.contains(&format!("command = \"{c}\"")), "{c}");
+        }
+        // The logical step is a synthesis step of the stage `synth` and has its command.
+        assert_eq!(stage_of(crate::pulp::synth::TREES_LOGICAL), Some("synth"));
+        assert!(
+            all_step_commands().contains(&(crate::pulp::synth::TREES_LOGICAL, "opt.logical_trees"))
+        );
+    }
+
+    #[test]
+    fn the_synthesis_order_is_the_step_list_of_main() {
+        // The paths and commands of the synthesis steps of the flow, pinned.
+        let pinned: [(&str, &str); 15] = [
+            ("lower", "synth.lower"),
+            ("sweep", "synth.remove_unread"),
+            ("inline", "synth.inline"),
+            ("sweep_flat", "synth.remove_unread"),
+            ("opt", "synth.logic_opt"),
+            ("constraints", "io.read_sdc"),
+            ("map", "synth.map"),
+            ("uniquify", "design.uniquify"),
+            ("remap", "opt.remap_timing"),
+            ("ties", "synth.insert_ties"),
+            ("drc_before", "timing.drc"),
+            ("buffer", "opt.buffer"),
+            ("drc_after", "timing.drc"),
+            ("check", "synth.check"),
+            ("verilog", "io.write_verilog"),
+        ];
+        assert_eq!(synth_steps(), pinned);
+        // And their text, built here by hand: the step text of each, the knobs of the rule
+        // checks, a blank line.
+        let cons = crate::pulp::synth::Constraints::one(Path::new("/x/s.sdc"));
+        let text =
+            back_steps_with(&cons, &test_fp(), &tap(), None, None, "", &TIMING_STEPS).unwrap();
+        let mut want = String::new();
+        for (path, command) in pinned {
+            let params = if path == "sweep_flat" {
+                serde_json::json!({"flat_only": true})
+            } else if command == "io.write_verilog" {
+                serde_json::json!({"out": "out/netlist.v", "hierarchy": "stored"})
+            } else if command == "io.read_sdc" {
+                cons.params()
+            } else {
+                serde_json::json!({})
+            };
+            want += &crate::corpus::step_text(path, command, &params).unwrap();
+            if command == "timing.drc" {
+                want += DRC_NO_WIRE_KNOBS;
+            }
+            want.push('\n');
+        }
+        assert!(text.starts_with(&want), "{text}");
     }
 }
