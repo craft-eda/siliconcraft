@@ -108,6 +108,13 @@ fn is_horiz(r: Rect) -> bool {
     r.hi.x - r.lo.x >= r.hi.y - r.lo.y
 }
 
+/// The order of the wires of a track: see [`Wire::key`].
+type WireKey = (i64, i64, i64, i64, usize, bool);
+
+/// A track of a layer and direction: the position of the layer, whether the wires run along x,
+/// and the track number.
+type TrackKey = (usize, bool, i64);
+
 /// A wire of a track: its extent along the track and across it.
 #[derive(Clone, Copy)]
 struct Wire<'a> {
@@ -136,7 +143,7 @@ impl<'a> Wire<'a> {
     }
 
     /// The order of a track: along it first, then across, a total order on shapes.
-    fn key(&self) -> (i64, i64, i64, i64, usize, bool) {
+    fn key(&self) -> WireKey {
         (
             self.lo,
             self.c0,
@@ -245,12 +252,12 @@ struct Entry<'a> {
 
 impl Entry<'_> {
     /// The track of a layer and direction that the entry is in.
-    fn group(&self) -> (usize, bool, i64) {
+    fn group(&self) -> TrackKey {
         (self.slot, self.horiz, self.track)
     }
 
     /// The order of the entries: by track, then the order of a track.
-    fn key(&self) -> ((usize, bool, i64), (i64, i64, i64, i64, usize, bool)) {
+    fn key(&self) -> (TrackKey, WireKey) {
         (self.group(), self.w.key())
     }
 }
@@ -684,7 +691,7 @@ struct Strip {
 }
 
 /// A track of a layer and direction and the range of the entries in it.
-type Run = ((usize, bool, i64), usize, usize);
+type Run = (TrackKey, usize, usize);
 
 /// The starts of the groups of the entries (the entries are sorted): the track, and the range of
 /// the entries in it. The starts are found in chunks in parallel.
@@ -803,12 +810,7 @@ fn gather<'a>(tech: &Tech, index: &'a Index) -> Result<Entries<'a>, Diagnostic> 
 }
 
 /// The entries of the run at `at` of `runs` when it is the track `key` (and move on), else none.
-fn take<'a>(
-    runs: &[Run],
-    at: &mut usize,
-    v: &'a [Entry<'a>],
-    key: (usize, bool, i64),
-) -> &'a [Entry<'a>] {
+fn take<'a>(runs: &[Run], at: &mut usize, v: &'a [Entry<'a>], key: TrackKey) -> &'a [Entry<'a>] {
     match runs.get(*at) {
         Some(&(k, s, e)) if k == key => {
             *at += 1;

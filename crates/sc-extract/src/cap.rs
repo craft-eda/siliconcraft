@@ -117,6 +117,32 @@ fn candidates(below: u8, above: Option<u8>) -> Vec<Context> {
     v
 }
 
+/// The context and the width in um of the row of a neighbour that is the source of a pair: its
+/// own neighbourhood, or the simpler one that the tables have.
+fn low_row(rules: &Rules, metal: u8, far_um: f64, low: Option<LowCtx>) -> Option<(Context, f64)> {
+    let lc = low?;
+    let w = f64::from(lc.width) / 1000.0;
+    candidates(lc.below, lc.above)
+        .into_iter()
+        .find(|x| rules.lookup(metal, *x, w, far_um).is_some())
+        .map(|x| (x, w))
+}
+
+/// The fringe and coupling per um of one side of a cut, from `row` of the table. A neighbour of
+/// the same net: in a context (metal above or below) the row gives half its fringe to each of the
+/// two wires and no coupling (`addRC`, `extRCmodel.cpp:2527-2549`, `_sameNetFlag`,
+/// `extmeasure.cpp:2532`); over the substrate (`OverSubRC_dist`, `extmeasure.cpp:2382-2386`) only
+/// the lower wire, the source of the pair (`source`), gets the fringe of the row, and no coupling.
+fn same_net_row(row: (f64, f64), ctx: Context, same: bool, source: bool) -> (f64, f64) {
+    let (fr, cc) = row;
+    match (same, Group::of(ctx) == Some(Group::Over0), source) {
+        (false, _, _) => (fr, cc),
+        (true, false, _) => (0.5 * fr, 0.0),
+        (true, true, true) => (fr, 0.0),
+        (true, true, false) => (0.0, 0.0),
+    }
+}
+
 /// The coordinates and capacitance contribution: the ground capacitance of every node of
 /// `graph` (fF), one value per node.
 #[allow(
@@ -210,30 +236,11 @@ pub(crate) fn node_caps(
             // The pair of a wire and its neighbour on the low side is measured with the
             // neighbour as source (`measureRC`: the wire of the lower track): its context and
             // its width give the row for both wires.
-            let (low_ctx, low_w) = c
-                .low_ctx
-                .and_then(|lc| {
-                    let w = f64::from(lc.width) / 1000.0;
-                    candidates(lc.below, lc.above)
-                        .into_iter()
-                        .find(|x| rules.lookup(metal, *x, w, far_um).is_some())
-                        .map(|x| (x, w))
-                })
-                .unwrap_or((ctx, width_um));
+            let (low_ctx, low_w) =
+                low_row(rules, metal, far_um, c.low_ctx).unwrap_or((ctx, width_um));
             let len_um = f64::from(c.t1 - c.t0) / 1000.0;
-            // A neighbour of the same net: in a context (metal above or below) the row gives half
-            // its fringe to each of the two wires and no coupling (`addRC`, `extRCmodel.cpp:2527-2549`,
-            // `_sameNetFlag`, `extmeasure.cpp:2532`); over the substrate (`OverSubRC_dist`,
-            // `extmeasure.cpp:2382-2386`) only the lower wire, the source of the pair, gets the
-            // fringe of the row, and no coupling.
             let side = |ctx: Context, w: f64, spacing: Option<i64>, same: bool, source: bool| {
-                let (fr, cc) = per_um(ctx, w, spacing);
-                match (same, Group::of(ctx) == Some(Group::Over0), source) {
-                    (false, _, _) => (fr, cc),
-                    (true, false, _) => (0.5 * fr, 0.0),
-                    (true, true, true) => (fr, 0.0),
-                    (true, true, false) => (0.0, 0.0),
-                }
+                same_net_row(per_um(ctx, w, spacing), ctx, same, source)
             };
             let (lo, hi) = (
                 side(low_ctx, low_w, c.low, c.low_same, false),

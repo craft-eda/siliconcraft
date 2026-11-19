@@ -123,11 +123,16 @@ fn lookup_without_a_table_or_with_bad_input_is_none() {
     assert_eq!(r.lookup(2, Context::ResOver, 0.14, 0.3), None);
 }
 
-/// The lookup as OpenRCX builds and reads its tables (`extDistRCTable::interpolate`,
+/// The lookup as `OpenRCX` builds and reads its tables (`extDistRCTable::interpolate`,
 /// `mapInterpolate`, `getComputeRC`, `extRCmodel.cpp:239-318`, `643-702`): scan all tables and
 /// rows, build the table of points on the 4 nm grid (each segment between two rows writes the
 /// points `sep + 4 k` into the slot `sep / 4`, a later segment over an earlier one), and read
 /// the slot of the spacing.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    reason = "spacings in nm are far below 2^52"
+)]
 fn brute(r: &Rules, metal: u8, ctx: Context, w: f64, d: f64) -> Option<sc_rcx_rules::Row> {
     if ctx == Context::ResOver || !w.is_finite() || !d.is_finite() {
         return None;
@@ -157,7 +162,8 @@ fn brute(r: &Rules, metal: u8, ctx: Context, w: f64, d: f64) -> Option<sc_rcx_ru
     if dist >= nm(last.dist_um) - 4 {
         return Some(*last);
     }
-    let mut slots: std::collections::BTreeMap<i64, sc_rcx_rules::Row> = Default::default();
+    let mut slots: std::collections::BTreeMap<i64, sc_rcx_rules::Row> =
+        std::collections::BTreeMap::default();
     for p in rows.windows(2) {
         let (d1, d2) = (nm(p[0].dist_um), nm(p[1].dist_um));
         let mut x = d1;
