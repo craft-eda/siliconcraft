@@ -112,13 +112,109 @@ params = { nets_out = "out/power-saif.nets" }
 target/debug/sc run out/power-saif.toml --run-dir out/power-saif --print-output
 ```
 
+```text out
+✓ load
+✓ netlist
+✓ constraints
+✓ activity
+note[PWR0031]: 11 entries are matched to nets, by rule: name 8 (top/d[2] as `d[2]`, top/d[3] as `d[3]`, top/r0 as `r0`, top/r1 as `r1`, top/r2 as `r2`, ...); escape 2 (top/d\[0\] as `d[0]`, top/d\[1\] as `d[1]`); port 1 (top/clk as `clk`)
+warning[PWR0033]: 1 entries have no net of the netlist and are left out; the first: top/u_sim_only
+note[PWR0054]: 1 entries name an input pin of a cell of the netlist and are left out; the first: top/b0/A
+note[PWR0053]: 1 entries reach a net that an earlier usable entry owns with the same values and are left out; the first: top/b0/X (net `r0`)
+note[PWR0035]: 15 of 26 nets have no entry in the file and take propagation from the annotated nets; the first: q[3], q[2], q[1], q[0], y
+✓ power
+note[PWR0050]: the activity of 11 nets is read from the SAIF file crates/sc-app/help/data/flat.saif at the scope `top` (annotated); 0 of them are replaced by `activity`; the other nets take propagation from them
+note[TIM0111]: constants disable 11 cell arcs and 3 net arcs: 2 nets became constant through logic or case analysis and 0 sink pins took a case analysis value
+note[TIM0275]: 1 endpoints are reached only from constant nets and are not timed; first: `y`
+note[TIM0509]: 4 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `f0/CLK`, `f1/CLK`, `f2/CLK`, `f3/CLK`
+note[PWR0001]: 0 of 26 nets (0.0 percent) take a default activity (power.input_activity 0.1 per cycle of the fastest clock = 0.1000 toggles per ns, power.input_duty 0.5); by source: default 0, clock 0, propagated 11, user 0, uniform 0, constant 4, annotated 11; 11 evaluations, 0 components with register feedback (largest 0 nets, at most 0 sweeps); inputs are independent
+note[PWR0027]: 8 uses of the slew of a clock pin with no propagated clock (an ideal clock): the slew 0, as the timer does (first: cell sky130_fd_sc_hd__dfxtp_1)
+{
+  "activity_share": {
+    "default": 0.0,
+    "clock": 0.0,
+    "propagated": 0.4230769230769231,
+    "user": 0.0,
+    "uniform": 0.0,
+    "constant": 0.15384615384615385,
+    "annotated": 0.4230769230769231
+  },
+  "saif": {
+    "file": "crates/sc-app/help/data/flat.saif",
+    "scope": "top",
+    "nets": 11,
+    "stale": 0,
+    "netlist_changed": false,
+    "overridden": 0
+  },
+  "scenarios": [
+    {
+      "scenario": "default",
+      "groups": [
+        {
+          "group": "clock network",
+          "leakage_nw": 0.0,
+          "internal_nw": 0.0,
+          "switching_nw": 0.0,
+          "total_nw": 0.0
+        },
+        {
+          "group": "registers",
+          "leakage_nw": 0.0337545,
+          "internal_nw": 171742.9522195133,
+          "switching_nw": 7254.360000000001,
+          "total_nw": 178997.34597401333
+        },
+        {
+          "group": "combinational",
+          "leakage_nw": 0.04540215795000001,
+          "internal_nw": 6443.6884293448375,
+          "switching_nw": 4707.72,
+          "total_nw": 11151.453831502788
+        },
+        {
+          "group": "macros",
+          "leakage_nw": 0.0,
+          "internal_nw": 0.0,
+          "switching_nw": 0.0,
+          "total_nw": 0.0
+        },
+        {
+          "group": "I/O",
+          "leakage_nw": 0.0,
+          "internal_nw": 0.0,
+          "switching_nw": 0.0,
+          "total_nw": 0.0
+        }
+      ],
+      "total": {
+        "leakage_nw": 0.07915665795000001,
+        "internal_nw": 178186.64064885813,
+        "switching_nw": 11962.080000000002,
+        "total_nw": 190148.7998055161
+      },
+      "instances": []
+    }
+  ]
+}
+```
+
 The nets that the file names take their measured density and probability and show the source `annotated` in `activity_share` and `nets_out`. The other nets are propagated from them.
 
-Read the report of `io.read_saif` as a ledger. Every entry of the file is in one class (matched by a rule, outside the scope, with no net, a cell internal, or not used) and every net is annotated, without an entry, or with an entry that is not used. The counts add up, each class has its first names, and `list_out` writes every entry and net to a file. Check three things:
+Read the report of `io.read_saif` as a ledger. Every entry of the file is in one class, and every net of the design, the nets of the modules below the top included, is annotated, joined to an annotated net, without an entry or with an entry that is not used. The counts add up, each class has its first names, and `list_out` writes every entry and net to a file. In the output above:
 
-- the share of the nets annotated (`annotated_net_share`) and of the instance pins on them (`annotated_pin_share`): a low share means the scope or the names are wrong, or the simulation did not cover the design;
-- the entries with no net: they show names the netlist does not have, which is usually a wrong scope;
+- `PWR0031` lists the 11 entries that gave activity, by the rule that found their net: 8 by name, 2 by name once the escapes of the file were removed (`d\[0\]` is the net `d[0]`), and 1 `PORT` entry, the clock.
+- `PWR0033` names `u_sim_only`: the simulation has it and the netlist does not. A long list here usually means a wrong `scope`.
+- `PWR0054` and `PWR0053` come from the instance `b0`, a cell of the netlist, which the file lists with its pins. The input pin `A` is no net. The output pin `X` drives `r0`, which has its own entry with the same values, so it adds nothing.
+- `PWR0035` counts the 15 of 26 nets that have no entry. They take propagation from the annotated nets.
+
+Check three things:
+
+- the share of the nets annotated (`annotated_net_share`) and of the instance pins on them (`annotated_pin_share`): a low share means the scope or the names are wrong, or the simulation did not cover the design. A file that annotates no net is an error, and a share below one half without `min_annotated_share` is a warning;
+- the entries with no net: they show names the netlist does not have;
 - the entries that are not used: the file and its simulation disagree with the duration or lack a count.
+
+When you run `power.report` later, a warning says if the netlist changed since the read, and another if the clock of the simulation runs at another rate than the clock of the constraints.
 
 The nets with no entry are not an error. They take propagation from the annotated nets, and the note says how many. See the [design page](/design/power/power-analysis/) for the rules of the match and the density and probability, and the [command reference](/reference/commands/io-read_saif/) for the parameters.
 </GuideSection>
@@ -167,7 +263,7 @@ target/debug/sc run out/power-uniform.toml --run-dir out/power-uniform --print-o
 note[TIM0111]: constants disable 11 cell arcs and 3 net arcs: 2 nets became constant through logic or case analysis and 0 sink pins took a case analysis value
 note[TIM0275]: 1 endpoints are reached only from constant nets and are not timed; first: `y`
 note[TIM0509]: 4 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `f0/CLK`, `f1/CLK`, `f2/CLK`, `f3/CLK`
-note[PWR0029]: uniform activity: density 0.02 toggles per ns, probability 0.5 on 21 of 26 nets, with no propagation; nets of the clock network keep the activity of the fastest clock that reaches them, constants and user values stay
+note[PWR0029]: uniform activity: density 0.02 toggles per ns, probability 0.5 on 21 of 26 nets, with no propagation; nets of the clock network keep the activity of the fastest clock that reaches them, constants, user values and annotated values stay
 note[PWR0001]: 0 of 26 nets (0.0 percent) take a default activity (power.input_activity 0.1 per cycle of the fastest clock = 0.1000 toggles per ns, power.input_duty 0.5); by source: default 0, clock 1, propagated 0, user 0, uniform 21, constant 4, annotated 0; 0 evaluations, 0 components with register feedback (largest 0 nets, at most 0 sweeps); inputs are independent
 note[PWR0021]: 2 output edges with no slew at the related pin, neither from the timer nor from the design-rule check: left out of the mean of the energy, and a pair with no edge left out of the shares (first: cell sky130_fd_sc_hd__inv_1)
 note[PWR0027]: 8 uses of the slew of a clock pin with no propagated clock (an ideal clock): the slew 0, as the timer does (first: cell sky130_fd_sc_hd__dfxtp_1)
