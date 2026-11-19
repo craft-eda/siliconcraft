@@ -24,7 +24,7 @@ use sc_core::geom::Point;
 use sc_core::id::{InstId, NetId, PinId, PortId};
 use sc_db::library::model::PinDirection;
 use sc_db::{Design, MasterRef, PortDir, RcNet, RcNode};
-use sc_io::IO0002;
+use sc_format::IO0002;
 use sc_kernel::{Ctx, try_map_costed};
 use sc_spef::{SpefCap, SpefConn, SpefDir, SpefNet, SpefNode, SpefPartner};
 use schemars::JsonSchema;

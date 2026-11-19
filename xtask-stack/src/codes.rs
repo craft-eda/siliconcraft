@@ -109,9 +109,7 @@ mod tests {
             ("sc-verilog", vec!["VLG"]),
             (
                 "sc-io",
-                vec![
-                    "BKS", "DEF", "GDE", "GDS", "IGR", "LEF", "SDC", "VLG",
-                ],
+                vec!["BKS", "DEF", "GDE", "GDS", "IGR", "LEF", "SDC", "VLG"],
             ),
             ("sc-db", vec!["SCL", "DB"]),
             ("sc-spef", vec!["SPF"]),

@@ -2,7 +2,6 @@
 
 use sc_api::diag::{Code, CodeInfo};
 
-pub(crate) use sc_format::codes::IO0002;
 pub(crate) use sc_verilog::codes::{VLG0005, VLG0006};
 
 /// Bookshelf syntax error.

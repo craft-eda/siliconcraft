@@ -10,7 +10,7 @@ use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_core::id::LayerId;
 use sc_db::library::model::LayerKind;
-use sc_io::IO0002;
+use sc_format::IO0002;
 use sc_kernel::Ctx;
 use sc_rcx_rules::Rules;
 use schemars::JsonSchema;
