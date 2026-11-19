@@ -42,12 +42,37 @@ fn lookup_between_rows_interpolates() {
     let got = r.lookup(2, OVER0, 0.14, 0.42).unwrap();
     assert_eq!(got.dist_um, 0.42);
     let (a, b) = (r.tables[0].rows[1], r.tables[0].rows[2]);
-    let line = |y1: f64, y2: f64| y2 - (y2 - y1) / (0.56 - 0.28) * (0.56 - 0.42);
+    // The line is evaluated in nm, as the tables of OpenRCX are (the point 420 is on the grid).
+    let line = |y1: f64, y2: f64| y2 - (y2 - y1) / (560.0 - 280.0) * (560.0 - 420.0);
     assert_eq!(got.coupling, line(a.coupling, b.coupling));
     assert_eq!(got.fringe, line(a.fringe, b.fringe));
     assert_eq!(got.res, line(a.res, b.res));
     assert!((got.res - 0.4).abs() < 1e-12);
     assert!((got.coupling - 0.03).abs() < 1e-9, "{}", got.coupling);
+}
+
+#[test]
+fn lookup_reads_the_slot_of_the_4_nm_grid_not_the_spacing() {
+    // Rows at 0.147, 0.150 and 0.250 um: the segment from 0.150 writes the points 150, 154, ...
+    // into the slots 37, 38, ... A spacing of 0.200 um is in the slot 50, whose point is
+    // 0.202 um (150 + 4 * 13), so the value is the one of the line at 0.202 um.
+    let text = format!(
+        "{HEAD}Metal 2 OVER\nWIDTH Table 1 entries: 0.14\n\nMetal 2 OVER 0\n\
+         DIST count 3 width 0.14\n0.147 2e-4 1e-5 0.5\n0.150 1e-4 2e-5 0.5\n\
+         0.250 5e-5 3e-5 0.3\nEND DIST\n\nEND DensityModel 0\n"
+    );
+    let r = ok(&text).0;
+    let got = r.lookup(2, OVER0, 0.14, 0.2).unwrap();
+    let line = |y1: f64, y2: f64, x: f64| y2 - (y2 - y1) / 100.0 * (250.0 - x);
+    assert_eq!(got.dist_um, 0.202);
+    assert_eq!(got.coupling, line(1e-4 * 1000.0, 5e-5 * 1000.0, 202.0));
+    assert_ne!(got.coupling, line(1e-4 * 1000.0, 5e-5 * 1000.0, 200.0));
+    // Within 4 nm of the last row: the last row. Below that: a point of the grid.
+    assert_eq!(
+        r.lookup(2, OVER0, 0.14, 0.246).unwrap(),
+        r.tables[0].rows[2]
+    );
+    assert_eq!(r.lookup(2, OVER0, 0.14, 0.245).unwrap().dist_um, 0.246);
 }
 
 #[test]
@@ -98,7 +123,11 @@ fn lookup_without_a_table_or_with_bad_input_is_none() {
     assert_eq!(r.lookup(2, Context::ResOver, 0.14, 0.3), None);
 }
 
-/// The lookup by scanning all tables and rows, as the definition says.
+/// The lookup as OpenRCX builds and reads its tables (`extDistRCTable::interpolate`,
+/// `mapInterpolate`, `getComputeRC`, `extRCmodel.cpp:239-318`, `643-702`): scan all tables and
+/// rows, build the table of points on the 4 nm grid (each segment between two rows writes the
+/// points `sep + 4 k` into the slot `sep / 4`, a later segment over an earlier one), and read
+/// the slot of the spacing.
 fn brute(r: &Rules, metal: u8, ctx: Context, w: f64, d: f64) -> Option<sc_rcx_rules::Row> {
     if ctx == Context::ResOver || !w.is_finite() || !d.is_finite() {
         return None;
@@ -119,27 +148,37 @@ fn brute(r: &Rules, metal: u8, ctx: Context, w: f64, d: f64) -> Option<sc_rcx_ru
         }
     }
     let rows = &best.or(narrow)?.rows;
+    let nm = |um: f64| (um * 1000.0).round() as i64;
     let (first, last) = (rows.first()?, rows.last()?);
-    if d <= first.dist_um {
+    let dist = nm(d).max(0);
+    if dist <= nm(first.dist_um) {
         return Some(*first);
     }
-    if d >= last.dist_um {
+    if dist >= nm(last.dist_um) - 4 {
         return Some(*last);
     }
+    let mut slots: std::collections::BTreeMap<i64, sc_rcx_rules::Row> = Default::default();
     for p in rows.windows(2) {
-        if p[0].dist_um < d && d <= p[1].dist_um {
+        let (d1, d2) = (nm(p[0].dist_um), nm(p[1].dist_um));
+        let mut x = d1;
+        while x <= d2 {
             let line = |y1: f64, y2: f64| {
-                y2 - (y2 - y1) / (p[1].dist_um - p[0].dist_um) * (p[1].dist_um - d)
+                let slope = (y2 - y1) / (d2 - d1) as f64;
+                y2 - slope * (d2 - x) as f64
             };
-            return Some(sc_rcx_rules::Row {
-                dist_um: d,
-                coupling: line(p[0].coupling, p[1].coupling),
-                fringe: line(p[0].fringe, p[1].fringe),
-                res: line(p[0].res, p[1].res),
-            });
+            slots.insert(
+                x / 4,
+                sc_rcx_rules::Row {
+                    dist_um: x as f64 / 1000.0,
+                    coupling: line(p[0].coupling, p[1].coupling),
+                    fringe: line(p[0].fringe, p[1].fringe),
+                    res: line(p[0].res, p[1].res),
+                },
+            );
+            x += 4;
         }
     }
-    None
+    slots.get(&(dist / 4)).copied()
 }
 
 #[test]
@@ -152,7 +191,7 @@ fn indexed_lookup_equals_the_scan_on_the_sky130hd_file() {
     contexts.push((1, Context::Over { below: 9 }));
     let widths = [0.0, 0.05, 0.14, 0.17, 0.2, 0.3, 0.5, 1.0, 1.6, 2.0, 10.0];
     let dists = [
-        0.0, 0.1, 0.17, 0.2, 0.34, 0.5, 0.7, 1.0, 1.9, 3.0, 8.0, 19.2, 30.0,
+        0.0, 0.1, 0.17, 0.2, 0.202, 0.34, 0.5, 0.54, 0.7, 0.88, 1.0, 1.9, 3.0, 8.0, 19.2, 30.0,
     ];
     let mut some = 0;
     for &(m, c) in &contexts {
