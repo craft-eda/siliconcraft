@@ -389,15 +389,18 @@ switching_rel = 0.0 # measured 0
 "tie cells/rel_prob" = 0.00000
 
 # The SAIF check of `--simulate` (page `design/power/power-analysis`), measured on the routed ibex
-# netlist. `count/...` are the classes of the read report of `io.read_saif` and must be equal
-# exactly. `class/<class>/rel_density` and `rel_prob` are the relative differences of the class
-# means from the file against the counts of the simulation of the other tool, and
-# `power/<group>/<part>` the same for the power; each has the band of `[power.simulate]`
-# (|v - m| <= max(0.25 |m|, floor)). The per-net values differ downstream of the flops and are
-# not gated; the clock nets are checked exactly by the run.
+# netlist. `count/...` are exact: the classes of the read report of `io.read_saif`, the nets that
+# differ from the prediction of the two end rules by net class (`count/unexplained/<class>`, the
+# order of the sequential cells in the other simulator reaches them) and the race-free nets (no
+# flop or latch in the fan-in cone: `count/race_free/unexplained` is 0, and the run fails on any
+# such net). `class/<class>/rel_density` and `rel_prob` are the relative differences of the
+# class means from the file against the counts, and `power/<group>/<part>` the same for the power.
+# They have their own band, not the one of `[power.simulate]`: |v - m| <= max(0.05 |m|, 1e-4).
+# Two runs give the same values to every printed digit, so the band holds no run-to-run noise
+# and fails a 1 % error of any value. The clock nets are checked exactly by the run.
 [power.saif]
-"class/clock network/rel_density" = 0.0
-"class/clock network/rel_prob" = 0.0
+"class/clock network/rel_density" = 0.00000e0
+"class/clock network/rel_prob" = 0.00000e0
 "class/combinational depth 1/rel_density" = 3.63132e-3
 "class/combinational depth 1/rel_prob" = 1.02555e-3
 "class/combinational depth 16+/rel_density" = 1.11952e-2
@@ -420,26 +423,46 @@ switching_rel = 0.0 # measured 0
 "class/primary inputs/rel_prob" = -2.68057e-7
 "class/register file/rel_density" = 1.80886e-2
 "class/register file/rel_prob" = 1.28895e-3
-"class/tie cells/rel_prob" = 0.0
-"count/entry/cell_internal" = 164915
+"class/tie cells/rel_prob" = 0.00000e0
+"count/entry/cell_internal" = 27013
+"count/entry/duplicate_same" = 15889
+"count/entry/input_pin" = 41202
 "count/entry/matched:escape" = 805
 "count/entry/matched:name" = 15505
 "count/entry/no_net" = 134
 "count/entry/outside_scope" = 842
+"count/entry/pin_no_net" = 80811
 "count/nets/annotated" = 16310
 "count/nets/no_entry" = 2
+"count/race_free/nets" = 949
+"count/race_free/unexplained" = 0
+"count/unexplained/clock network" = 0
+"count/unexplained/combinational depth 1" = 275
+"count/unexplained/combinational depth 16+" = 6066
+"count/unexplained/combinational depth 2-3" = 340
+"count/unexplained/combinational depth 4-7" = 1764
+"count/unexplained/combinational depth 8-15" = 1860
+"count/unexplained/inverted outputs" = 44
+"count/unexplained/latch outputs" = 0
+"count/unexplained/other enable flops" = 389
+"count/unexplained/other flops" = 4
+"count/unexplained/plain flops" = 6
+"count/unexplained/primary inputs" = 0
+"count/unexplained/register file" = 1006
+"count/unexplained/tie cells" = 0
+"count/unexplained/undriven nets" = 0
 "power/clock_network/internal" = 1.78991e-9
 "power/clock_network/leakage" = 1.73402e-6
-"power/clock_network/switching" = 0.0
+"power/clock_network/switching" = 0.00000e0
 "power/combinational/internal" = 6.31517e-3
 "power/combinational/leakage" = 7.48339e-5
 "power/combinational/switching" = 6.10752e-3
-"power/io/internal" = 0.0
-"power/io/leakage" = 0.0
-"power/io/switching" = 0.0
-"power/macros/internal" = 0.0
-"power/macros/leakage" = 0.0
-"power/macros/switching" = 0.0
+"power/io/internal" = 0.00000e0
+"power/io/leakage" = 0.00000e0
+"power/io/switching" = 0.00000e0
+"power/macros/internal" = 0.00000e0
+"power/macros/leakage" = 0.00000e0
+"power/macros/switching" = 0.00000e0
 "power/registers/internal" = 4.21017e-5
 "power/registers/leakage" = -1.19594e-3
 "power/registers/switching" = 1.31290e-2

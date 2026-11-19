@@ -1381,7 +1381,7 @@ struct SaifOutcome {
 
 /// The classes of entries that are expected in the file of the simulation, in report order;
 /// every other class is a failure.
-const EXPECTED_ENTRY_CLASSES: [&str; 8] = [
+const EXPECTED_ENTRY_CLASSES: [&str; 11] = [
     "matched:name",
     "matched:divider",
     "matched:escape",
@@ -1389,6 +1389,9 @@ const EXPECTED_ENTRY_CLASSES: [&str; 8] = [
     "matched:port",
     "outside_scope",
     "cell_internal",
+    "input_pin",
+    "pin_no_net",
+    "duplicate_same",
     "no_net",
 ];
 
@@ -1495,7 +1498,7 @@ fn report_saif(
     }
     let annotated = list.nets.get("annotated").copied().unwrap_or(0);
     let no_entry = list.nets.get("no_entry").copied().unwrap_or(0);
-    let unusable = list.nets.get("unusable").copied().unwrap_or(0);
+    let accounted: u64 = list.nets.values().sum();
     let names: std::collections::HashSet<&str> =
         regs.nets.iter().map(|n| n.name.as_str()).collect();
     let netlist = std::fs::read_to_string(work.join("reference/netlist.v"))
@@ -1511,27 +1514,34 @@ fn report_saif(
         .filter(|n| !names.contains(n.as_str()))
         .count() as u64;
     println!(
-        "  match of the nets of the design: {} nets, {annotated} annotated, {unusable} with an \
-         entry that is not used, {no_entry} with no entry ({extra} of them not in the netlist \
-         file)",
-        annotated + no_entry + unusable
+        "  match of the nets of the design: {accounted} nets, {annotated} annotated, {no_entry} \
+         with no entry ({extra} of them not in the netlist file); every net class of the list: \
+         {:?}",
+        list.nets
     );
-    if annotated + no_entry + unusable != regs.nets.len() as u64 + extra {
+    if accounted != regs.nets.len() as u64 + extra {
         failures.push(format!(
-            "SAIF: the nets of the list ({}) are not the nets of the netlist ({}) and the nets \
-             the flow adds ({extra})",
-            annotated + no_entry + unusable,
+            "SAIF: the nets of the list ({accounted}) are not the nets of the netlist ({}) and the \
+             nets the flow adds ({extra})",
             regs.nets.len()
         ));
     }
+    // Every class of nets other than these two is a class the Verilator file cannot give: a net
+    // with an entry that is not used, one joined across a boundary, one that shares a name, a
+    // supply net. None is expected, and a gated run counts each exactly.
+
     let nets_saif = read_nets(&work.join(NETS_SAIF))?;
     let mut sources: BTreeMap<&str, u64> = BTreeMap::new();
     for src in nets_saif.source.values() {
         *sources.entry(src.as_str()).or_default() += 1;
     }
     println!("  activity source of the nets in power.report: {sources:?}");
+    let classes = net_classes(regs, sr);
+    let class_names = sim_report::class_names();
     let cmp = power_saif::compare(
         &regs.nets,
+        &classes,
+        &power_saif::race_free(&regs.nets),
         &sr.data_idx,
         &sr.clock_idx,
         &sr.counts,
@@ -1539,20 +1549,31 @@ fn report_saif(
         &list,
         sr.period_ps,
     );
-    let (lines, bad) = power_saif::describe(&cmp);
+    let (lines, bad) = power_saif::describe(&cmp, &class_names);
     for line in lines {
         println!("  {line}");
     }
     failures.extend(bad);
+    // The nets that differ from the prediction, by class, and the race-free nets: exact counts.
+    for (ci, name) in class_names.iter().enumerate() {
+        measured.insert(
+            format!("count/unexplained/{name}"),
+            cmp.unexplained_by_class.get(&ci).copied().unwrap_or(0) as f64,
+        );
+    }
+    measured.insert("count/race_free/nets".to_owned(), cmp.race_free as f64);
+    measured.insert(
+        "count/race_free/unexplained".to_owned(),
+        cmp.race_free_unexplained.len() as f64,
+    );
     // The class means of the file against the counts. The per-net values differ downstream of
     // the flops (the model of the sequential primitives races in Verilator), so the check is
     // by class.
-    let classes = net_classes(regs, sr);
     let period_ns = sr.period_ps as f64 / 1000.0;
     println!(
         "  class means per cycle, counts / SAIF (relative difference), density and probability:"
     );
-    for (ci, name) in sim_report::class_names().iter().enumerate() {
+    for (ci, name) in class_names.iter().enumerate() {
         let (mut n, mut sums) = (0_u32, [0.0_f64; 4]);
         for (i, net) in regs.nets.iter().enumerate() {
             let Some(&(d, p)) = list.annotated.get(&net.name) else {
@@ -1570,18 +1591,27 @@ fn report_saif(
         if n == 0 {
             continue;
         }
-        // A class that never changes in the counts (the tie cells) has no relative difference;
-        // the file counts the start value of a net at 1 as one change.
-        let rd = (sums[0] > 0.0).then(|| rel(sums[1], sums[0]));
+        // The tie cells never change in the counts, so their density has no relative difference
+        // (each net is checked exactly as a race-free net instead). Any other class with no
+        // change in the counts is a failure: its density cannot be checked.
+        let rd = if name == SAIF_NO_DENSITY_CLASS {
+            None
+        } else if sums[0] > 0.0 {
+            Some(rel(sums[1], sums[0]))
+        } else {
+            failures.push(format!(
+                "SAIF: the class `{name}` has no change in the counts: its density has no relative \
+                 difference"
+            ));
+            None
+        };
         let rp = rel(sums[3], sums[2]);
         println!(
             "    {name:<24} {n:>6} nets  density {:.5} / {:.5} ({})  probability {:.5} / {:.5} \
              ({rp:+.3e})",
             sums[0] / f64::from(n),
             sums[1] / f64::from(n),
-            rd.map_or("no changes in the counts".to_owned(), |r| format!(
-                "{r:+.3e}"
-            )),
+            rd.map_or("not compared".to_owned(), |r| format!("{r:+.3e}")),
             sums[2] / f64::from(n),
             sums[3] / f64::from(n)
         );
@@ -1618,9 +1648,24 @@ fn report_saif(
     Ok(SaifOutcome { measured, failures })
 }
 
+/// The class whose density is not compared as a relative difference: the tie cells never change
+/// in the counts.
+const SAIF_NO_DENSITY_CLASS: &str = "tie cells";
+
+/// The band of a value of `[power.saif]` that is not a count: `|v - m| <= max(SAIF_REL |m|,
+/// SAIF_FLOOR)`. The two runs are of one netlist, one set of models, one stimulus and one pinned
+/// Verilator, and they give the same file and the same output to every printed digit, so the
+/// band holds no run-to-run noise: the relative part and the floor are above the six digits
+/// that the entries keep and far below a 1 % error of the power or of a class mean (0.01 in
+/// these quantities, 100 times the floor). The floors of `[power.simulate]` (0.02 and 0.01) are
+/// for a comparison with statistical intervals and do not apply.
+const SAIF_REL: f64 = 0.05;
+/// See [`SAIF_REL`].
+const SAIF_FLOOR: f64 = 1e-4;
+
 /// The values of the SAIF check outside their entries in `limits`, a value without an entry and
 /// an entry that was not measured. The counts of the read report (`count/`) are exact; the
-/// others have the band of `check_bands`.
+/// others have the band of [`SAIF_REL`] and [`SAIF_FLOOR`].
 fn check_saif(measured: &BTreeMap<String, f64>, limits: &BTreeMap<String, f64>) -> Vec<String> {
     let mut bad = Vec::new();
     for (k, v) in measured {
@@ -1631,7 +1676,7 @@ fn check_saif(measured: &BTreeMap<String, f64>, limits: &BTreeMap<String, f64>) 
         let tol = if k.starts_with("count/") {
             0.0
         } else {
-            (0.25 * m.abs()).max(sim_report::band_floor(k))
+            (SAIF_REL * m.abs()).max(SAIF_FLOOR)
         };
         if v.is_nan() || (v - m).abs() > tol {
             bad.push(format!(
@@ -1950,6 +1995,62 @@ mod tests {
             tie_rest_rel: None,
             groups: GROUPS.iter().map(|k| (k.0.to_owned(), g())).collect(),
         }
+    }
+
+    fn saif_values(total: f64, class: f64) -> (BTreeMap<String, f64>, BTreeMap<String, f64>) {
+        let limits: BTreeMap<String, f64> = [
+            ("power/total/total", 4.65e-4),
+            ("class/register file/rel_density", 1.8e-2),
+            ("class/tie cells/rel_prob", 0.0),
+            ("count/entry/no_net", 134.0),
+        ]
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), *v))
+        .collect();
+        let mut measured = limits.clone();
+        measured.insert("power/total/total".to_owned(), total);
+        measured.insert("class/register file/rel_density".to_owned(), class);
+        (measured, limits)
+    }
+
+    #[test]
+    fn the_saif_bands_hold_the_measured_values_and_fail_a_one_percent_error() {
+        let (m, l) = saif_values(4.65e-4, 1.8e-2);
+        assert_eq!(check_saif(&m, &l), Vec::<String>::new());
+        // The run-to-run noise is nil, so a change in the last printed digits still passes.
+        let (m, l) = saif_values(4.65e-4 + 1e-9, 1.8e-2 - 1e-7);
+        assert_eq!(check_saif(&m, &l), Vec::<String>::new());
+        // 1 % of the power, in both directions, and 1 % of a class density.
+        for d in [0.01, -0.01] {
+            let (m, l) = saif_values(4.65e-4 + d, 1.8e-2);
+            let bad = check_saif(&m, &l);
+            assert_eq!(bad.len(), 1, "{bad:?}");
+            assert!(bad[0].starts_with("power/total/total: "), "{bad:?}");
+            let (m, l) = saif_values(4.65e-4, 1.8e-2 + d);
+            let bad = check_saif(&m, &l);
+            assert_eq!(bad.len(), 1, "{bad:?}");
+            assert!(
+                bad[0].contains("class/register file/rel_density"),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_saif_count_is_exact_and_a_missing_or_extra_key_fails() {
+        let (mut m, l) = saif_values(4.65e-4, 1.8e-2);
+        m.insert("count/entry/no_net".to_owned(), 135.0);
+        let bad = check_saif(&m, &l);
+        assert_eq!(bad.len(), 1, "{bad:?}");
+        assert!(
+            bad[0].contains("count/entry/no_net: +1.35000e2 is outside"),
+            "{bad:?}"
+        );
+        let (mut m, l) = saif_values(4.65e-4, 1.8e-2);
+        m.remove("class/tie cells/rel_prob");
+        m.insert("class/new/rel_prob".to_owned(), 0.0);
+        let bad = check_saif(&m, &l);
+        assert_eq!(bad.len(), 2, "{bad:?}");
     }
 
     #[test]

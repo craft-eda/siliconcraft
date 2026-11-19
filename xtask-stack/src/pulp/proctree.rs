@@ -80,7 +80,7 @@ pub(crate) struct Measured {
 }
 
 /// `(pid, parent pid)` of every process.
-fn processes() -> Vec<(u32, u32)> {
+pub(crate) fn processes() -> Vec<(u32, u32)> {
     let mut out = Vec::new();
     let Ok(dir) = std::fs::read_dir("/proc") else {
         return out;
@@ -143,7 +143,7 @@ fn cpu_secs(pid: u32) -> f64 {
 }
 
 /// The resident set of `pid` in KiB.
-fn rss_kib(pid: u32) -> u64 {
+pub(crate) fn rss_kib(pid: u32) -> u64 {
     std::fs::read_to_string(format!("/proc/{pid}/status"))
         .ok()
         .and_then(|t| {

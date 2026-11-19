@@ -24,15 +24,17 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
-use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use nix::sys::signal::{Signal, kill};
+use nix::unistd::Pid;
 
-use super::power_regs::NetInfo;
+use super::power_regs::{Driver, NetInfo};
 use super::power_sim::{Counts, Plan, Spec, TOOL_LIMIT, UNIT_DELAY_DEFINE, dut_instance, hex_row};
+use crate::pulp::proctree::{descendants, processes, rss_kib};
 
 /// The folder of the run, relative to the work folder.
 pub const DIR: &str = "sim_verilator";
@@ -47,9 +49,15 @@ pub const TB_MODULE: &str = "sc_vtb";
 /// the instance of the design.
 pub const SCOPE: &str = "TOP/sc_vtb/dut";
 
-/// The flags of the translation, in order. `-Wno-PINMISSING`: the netlist leaves the outputs of
-/// its load cells open on purpose, and the tool names each in a warning that the counts path
-/// does not have. Every other warning is an error of the run.
+/// The flags of the translation, in order. `-Wno-PINMISSING` leaves out one warning, for two
+/// causes the netlist has on purpose: the load cells leave their output pin open, and each of
+/// the 143 `conb_1` tie cells connects only one of its two outputs (`HI` and `LO`). The flag also
+/// silences a missing input pin, which reads 0 in a two-state simulation. The counts path runs
+/// first in the same command and refuses that case: an unconnected input pin reads `z` in
+/// `iverilog`, and the run fails on a sampled net that is not 0 or 1 (a gate that reads it
+/// gives `x`, see the test
+/// `a_missing_input_pin_is_refused_by_the_counts_path`). Every other warning is an error of the
+/// run.
 pub const FLAGS: [&str; 7] = [
     "--cc",
     "--exe",
@@ -210,50 +218,69 @@ pub struct Timing {
     pub saif_bytes: u64,
 }
 
-/// The resident set in kB of the processes of the group `pgid`.
-fn group_rss_kb(group_id: u32) -> u64 {
-    let mut total = 0;
-    let Ok(dir) = std::fs::read_dir("/proc") else {
-        return 0;
-    };
-    for e in dir.flatten() {
-        let name = e.file_name();
-        let Some(proc_id) = name
-            .to_str()
-            .filter(|n| n.bytes().all(|b| b.is_ascii_digit()))
-        else {
-            continue;
-        };
-        let Ok(stat) = std::fs::read_to_string(format!("/proc/{proc_id}/stat")) else {
-            continue;
-        };
-        // The fields after the command (which may hold spaces and parentheses): state, parent,
-        // group.
-        let group = stat
-            .rsplit_once(')')
-            .and_then(|(_, r)| r.split_whitespace().nth(2))
-            .and_then(|g| g.parse::<u32>().ok());
-        if group != Some(group_id) {
-            continue;
-        }
-        if let Ok(status) = std::fs::read_to_string(format!("/proc/{proc_id}/status")) {
-            total += status
-                .lines()
-                .find_map(|l| l.strip_prefix("VmRSS:"))
-                .and_then(|v| v.split_whitespace().next())
-                .and_then(|v| v.parse::<u64>().ok())
-                .unwrap_or(0);
-        }
-    }
-    total
+/// The resident set in kB of `root` and its descendants.
+fn tree_rss_kb(root: u32) -> u64 {
+    rss_kib(root)
+        + descendants(root, &processes())
+            .into_iter()
+            .map(rss_kib)
+            .sum::<u64>()
 }
 
-/// Runs `cmd` in its own process group with its output in `log`, killed after `limit`. Returns
-/// whether it succeeded, its output, the wall time and the peak resident set of the group in kB.
+/// Kills the descendants of `root` (a SIGKILL each, deepest first, scanned again until none is
+/// left), then `root`. A tool that is killed leaves no compiler job behind.
+fn kill_tree(root: u32) {
+    let pid = |p: u32| i32::try_from(p).ok().map(Pid::from_raw);
+    for _ in 0..100 {
+        let tree = descendants(root, &processes());
+        if tree.is_empty() {
+            break;
+        }
+        for p in tree.into_iter().rev() {
+            if let Some(p) = pid(p) {
+                let _ = kill(p, Signal::SIGKILL);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if let Some(p) = pid(root) {
+        let _ = kill(p, Signal::SIGKILL);
+    }
+}
+
+/// Kills the tree of a tool when it is dropped before the tool was waited for: on the limit, on
+/// an error and on a panic.
+struct TreeGuard(Option<u32>);
+
+impl Drop for TreeGuard {
+    fn drop(&mut self) {
+        if let Some(root) = self.0 {
+            kill_tree(root);
+        }
+    }
+}
+
+/// Runs `cmd` with its output in `log`, killed with all its descendants after `TOOL_LIMIT`.
+/// Returns whether it succeeded, its output, the wall time and the peak resident set of the
+/// process and its descendants in kB.
+///
+/// The tool stays in the process group of this process, so Ctrl-C in the terminal reaches the
+/// whole tree (make and its compiler jobs) as well as this process. The limit, an error and a
+/// panic kill the tree through [`TreeGuard`].
 ///
 /// # Errors
 /// The tool cannot start, or it ran past the limit.
-fn run_measured(mut cmd: Command, log: &Path, what: &str) -> Result<(bool, String, Duration, u64)> {
+fn run_measured(cmd: Command, log: &Path, what: &str) -> Result<(bool, String, Duration, u64)> {
+    run_measured_for(cmd, log, what, TOOL_LIMIT)
+}
+
+/// [`run_measured`] with the limit given.
+fn run_measured_for(
+    mut cmd: Command,
+    log: &Path,
+    what: &str,
+    limit: Duration,
+) -> Result<(bool, String, Duration, u64)> {
     let file =
         std::fs::File::create(log).with_context(|| format!("cannot create {}", log.display()))?;
     #[allow(clippy::disallowed_methods, reason = "a timing report, not a result")]
@@ -262,23 +289,25 @@ fn run_measured(mut cmd: Command, log: &Path, what: &str) -> Result<(bool, Strin
         .stdin(Stdio::null())
         .stdout(Stdio::from(file.try_clone()?))
         .stderr(Stdio::from(file))
-        .process_group(0)
         .spawn()
         .with_context(|| format!("cannot run {what}"))?;
-    let group_id = child.id();
+    let root = child.id();
+    let mut guard = TreeGuard(Some(root));
     let mut peak = 0;
     let status = loop {
         if let Some(st) = child.try_wait()? {
             break st;
         }
-        peak = peak.max(group_rss_kb(group_id));
-        if start.elapsed() >= TOOL_LIMIT {
-            child.kill()?;
+        peak = peak.max(tree_rss_kb(root));
+        if start.elapsed() >= limit {
+            kill_tree(root);
             child.wait()?;
-            bail!("{what} ran longer than {TOOL_LIMIT:?} and was killed");
+            guard.0 = None;
+            bail!("{what} ran longer than {limit:?} and was killed");
         }
         std::thread::sleep(Duration::from_millis(100));
     };
+    guard.0 = None;
     let wall = start.elapsed();
     let text = String::from_utf8_lossy(&std::fs::read(log)?).into_owned();
     Ok((status.success(), text, wall, peak))
@@ -445,7 +474,7 @@ pub fn parse_list(text: &str) -> Result<List> {
                     });
                 }
             }
-            ["net", name, "annotated", d, p, _ig, _tg] => {
+            ["net", name, "annotated", d, p, _ig, _tg, _txz] => {
                 *out.nets.entry("annotated".to_owned()).or_default() += 1;
                 let num = |x: &str| -> Result<f64> {
                     x.parse().with_context(|| format!("bad number in `{l}`"))
@@ -477,8 +506,11 @@ pub fn entry_reason(class: &str) -> &'static str {
             "the root scope of the model and the testbench: its clock and input vector"
         }
         "no_net" => "under the scope, and no net has the name",
-        "cell_internal" => {
-            "the pins and the internal nets of a cell instance: no net of the netlist"
+        "cell_internal" => "a net inside a cell instance (a cell model): no net of the netlist",
+        "input_pin" => "an input pin of a cell: the net it reads has its own entry",
+        "pin_no_net" => "a pin on no net: a supply pin, or an output left open",
+        "duplicate_same" => {
+            "the output pin of a cell whose net has its own entry (same name for the same value)"
         }
         "duplicate" => "an earlier entry owns the net",
         _ => "an entry that is not used",
@@ -519,9 +551,9 @@ pub fn explain_unmatched(
         .filter(|n| !assigned.contains(*n))
         .collect();
     lines.push(format!(
-        "entries with no net: {}, each the right side of one of the {} `assign` statements of the \
-         netlist (the netlist reader merges it into the port, the simulator keeps both); {} \
-         are not",
+        "entries with no net (`no_net`): {}, each the right side of one of the {} `assign` \
+         statements of the netlist (the netlist reader keeps one name of two joined nets and the \
+         simulator writes both, so the activity of the other name is not used); {} are not",
         list.no_net.len(),
         assigned.len(),
         unexplained.len()
@@ -545,14 +577,16 @@ pub fn explain_unmatched(
         .collect();
     lines.push(format!(
         "nets of the design with no entry and no net in the netlist file: {} ({}), the nets the \
-         flow adds; the simulator has no signal for them and they take the default source",
+         flow adds; the simulator has no signal for them and they take the default source; \
+         supply nets of the netlist (class `supply`, a supply pin of a cell and no signal pin): {}",
         extra.len(),
         extra
             .iter()
             .take(5)
             .map(|s| s.as_str())
             .collect::<Vec<_>>()
-            .join(", ")
+            .join(", "),
+        list.nets.get("supply").copied().unwrap_or(0)
     ));
     (lines, bad)
 }
@@ -578,19 +612,88 @@ pub struct Comparison {
     pub missing: Vec<String>,
     /// The nets counted by their changes whose `TC` or time at 1 is not what the two rules
     /// predict, with the values. The two simulators differ in the flops (see the design page),
-    /// so these are counted and not failures.
+    /// so these are counted by class and not failures, except the race-free ones.
     pub unexplained: Vec<String>,
+    /// The nets counted by their changes that the file does not give as the two rules predict,
+    /// by net class (the position in the class names of the report).
+    pub unexplained_by_class: BTreeMap<usize, u64>,
+    /// The nets counted by their changes with no flop or latch in their fan-in cone (see
+    /// [`race_free`]), of the nets compared.
+    pub race_free: u64,
+    /// The race-free nets whose values are not what the two rules predict: failures, since no
+    /// simulator race can reach them.
+    pub race_free_unexplained: Vec<String>,
     /// The clock nets whose `TC` or time at 1 is not what the counts predict: failures.
     pub clock_unexplained: Vec<String>,
     /// The largest difference of the density against the counts, relative to the density of the
-    /// counts (nets with at least `FLOOR` changes).
+    /// counts, over all nets counted by their changes that have at least `FLOOR` changes (the
+    /// nets that do not match the prediction too).
     pub max_rel_density: f64,
-    /// The largest difference of the probability, absolute.
+    /// The largest difference of the probability, absolute, over all nets counted by their
+    /// changes.
     pub max_abs_prob: f64,
 }
 
 /// The counts below which a relative difference of the density is not given.
 const FLOOR: f64 = 100.0;
+
+/// The nets whose fan-in cone, back to the primary inputs and the tie cells, holds no flop and
+/// no other sequential cell. The state of such a net is a function of the inputs of the same
+/// cycle, so the order in which a simulator evaluates the sequential cells cannot reach it.
+/// A net driven by a flop or another sequential cell is not race-free; a combinational net is
+/// when every net it reads is. A combinational loop is not.
+///
+/// Work: one visit of every net and read, in an explicit stack (no recursion on deep cones).
+#[must_use]
+pub fn race_free(nets: &[NetInfo]) -> Vec<bool> {
+    // 0 unknown, 1 on the stack, 2 free, 3 not free.
+    let mut state = vec![0_u8; nets.len()];
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    for start in 0..nets.len() {
+        if state[start] != 0 {
+            continue;
+        }
+        stack.push((start, 0));
+        state[start] = 1;
+        while let Some(&(n, k)) = stack.last() {
+            let net = &nets[n];
+            match net.driver {
+                Driver::Flop | Driver::Other => {
+                    state[n] = 3;
+                    stack.pop();
+                }
+                Driver::None | Driver::Tie => {
+                    state[n] = 2;
+                    stack.pop();
+                }
+                Driver::Comb => {
+                    if let Some(&r) = net.reads.get(k) {
+                        match state[r] {
+                            0 => {
+                                state[r] = 1;
+                                stack.push((r, 0));
+                            }
+                            // A net on the stack is a loop; a net that is not free ends it.
+                            1 | 3 => {
+                                state[n] = 3;
+                                stack.pop();
+                            }
+                            _ => {
+                                if let Some(top) = stack.last_mut() {
+                                    top.1 += 1;
+                                }
+                            }
+                        }
+                    } else {
+                        state[n] = 2;
+                        stack.pop();
+                    }
+                }
+            }
+        }
+    }
+    state.iter().map(|&x| x == 2).collect()
+}
 
 /// Compares the activity of the file (`list`) with the counts of the simulation of `iverilog`,
 /// net by net. The file covers `plan.counted()` periods of `period_ps`.
@@ -610,7 +713,9 @@ const FLOOR: f64 = 100.0;
 /// - A net of the **clock network** is counted by its rising edges: `pulses` of them, so `TC`
 ///   is `2 pulses` (both edges) and `T1` is `pulses / 2` cycles (high for half of each).
 ///
-/// A net whose values are other than this is `unexplained`.
+/// A net whose values are other than this is `unexplained`, counted by its class (`class`, the
+/// class of each net of `nets`). A net in `race_free` (see [`race_free`]) must have exactly
+/// these values, and is a failure otherwise.
 #[must_use]
 #[allow(
     clippy::cast_precision_loss,
@@ -620,6 +725,8 @@ const FLOOR: f64 = 100.0;
 )]
 pub fn compare(
     nets: &[NetInfo],
+    class: &[usize],
+    race_free: &[bool],
     data: &[usize],
     clocks: &[usize],
     counts: &Counts,
@@ -631,41 +738,52 @@ pub fn compare(
     let n = f64::from(plan.counted());
     let duration_ns = n * period_ps as f64 / 1000.0;
     let check = |out: &mut Comparison,
-                 net: &NetInfo,
+                 index: usize,
                  want_tc: f64,
                  want_t1_half: f64,
                  changes: f64,
                  ones: f64,
                  clock: bool| {
+        let net = &nets[index];
         let Some(&(d, p)) = list.annotated.get(&net.name) else {
             out.missing.push(net.name.clone());
             return;
         };
         let tc = d * duration_ns;
         let t1_half = 2.0 * p * n;
-        if (tc - tc.round()).abs() > 1e-3 || (t1_half - t1_half.round()).abs() > 1e-3 {
-            let list = if clock {
-                &mut out.clock_unexplained
-            } else {
-                &mut out.unexplained
-            };
-            list.push(format!(
+        // The largest differences cover every net with a value, whether it matches the
+        // prediction or not.
+        if !clock {
+            if changes >= FLOOR {
+                out.max_rel_density = out.max_rel_density.max(((tc - changes) / changes).abs());
+            }
+            out.max_abs_prob = out.max_abs_prob.max((t1_half / 2.0 / n - ones / n).abs());
+        }
+        let whole = (tc - tc.round()).abs() <= 1e-3 && (t1_half - t1_half.round()).abs() <= 1e-3;
+        let message = if !whole {
+            Some(format!(
                 "{}: TC {tc} and 2 T1/period {t1_half} are not whole numbers",
                 net.name
-            ));
-            return;
-        }
-        if (tc - want_tc).abs() > 1e-3 || (t1_half - want_t1_half).abs() > 1e-3 {
-            let list = if clock {
-                &mut out.clock_unexplained
-            } else {
-                &mut out.unexplained
-            };
-            list.push(format!(
+            ))
+        } else if (tc - want_tc).abs() > 1e-3 || (t1_half - want_t1_half).abs() > 1e-3 {
+            Some(format!(
                 "{}: TC {tc} (predicted {want_tc}), 2 T1/period {t1_half} (predicted \
                  {want_t1_half})",
                 net.name
-            ));
+            ))
+        } else {
+            None
+        };
+        if let Some(m) = message {
+            if clock {
+                out.clock_unexplained.push(m);
+            } else {
+                *out.unexplained_by_class.entry(class[index]).or_default() += 1;
+                if race_free[index] {
+                    out.race_free_unexplained.push(m.clone());
+                }
+                out.unexplained.push(m);
+            }
             return;
         }
         if !clock {
@@ -679,11 +797,6 @@ pub fn compare(
                 _ => out.t1_equal += 1,
             }
         }
-        if changes >= FLOOR {
-            let rel = ((tc - changes) / changes).abs();
-            out.max_rel_density = out.max_rel_density.max(rel);
-        }
-        out.max_abs_prob = out.max_abs_prob.max((t1_half / 2.0 / n - ones / n).abs());
     };
     for (k, &i) in data.iter().enumerate() {
         let changes: f64 = counts.batches.iter().map(|b| f64::from(b.changes[k])).sum();
@@ -692,15 +805,8 @@ pub fn compare(
         out.data[usize::from(a) * 2 + usize::from(z)] += 1;
         let want_tc = changes + f64::from(u8::from(a));
         let want_t1_half = 2.0 * ones + f64::from(u8::from(a)) - f64::from(u8::from(z));
-        check(
-            &mut out,
-            &nets[i],
-            want_tc,
-            want_t1_half,
-            changes,
-            ones,
-            false,
-        );
+        out.race_free += u64::from(race_free[i]);
+        check(&mut out, i, want_tc, want_t1_half, changes, ones, false);
     }
     for (k, &i) in clocks.iter().enumerate() {
         let pulses: f64 = counts.batches.iter().map(|b| f64::from(b.pulses[k])).sum();
@@ -708,7 +814,7 @@ pub fn compare(
         // The counts path: density 2 pulses / n, probability pulses / (2 n).
         check(
             &mut out,
-            &nets[i],
+            i,
             2.0 * pulses,
             pulses,
             2.0 * pulses,
@@ -721,19 +827,40 @@ pub fn compare(
 
 /// The text of the comparison, as the report prints it, and the failures.
 #[must_use]
-pub fn describe(c: &Comparison) -> (Vec<String>, Vec<String>) {
+pub fn describe(c: &Comparison, class_names: &[String]) -> (Vec<String>, Vec<String>) {
     let mut lines = Vec::new();
     let mut bad = Vec::new();
     let data: u64 = c.data.iter().sum();
     lines.push(format!(
         "per net, {data} nets counted by their changes: {} have the file values that the two end \
-         rules predict from the counts, {} differ (downstream of the flops, where the two \
-         simulators differ; counted, not gated per net); {} nets counted by their rising edges: \
-         {} differ from the prediction (gated)",
+         rules predict from the counts, {} differ (counted by class; the order in which the \
+         other simulator evaluates the sequential cells can reach them, and the race-free nets \
+         below are gated); {} nets counted by their rising edges: {} differ from the \
+         prediction (gated)",
         data - c.unexplained.len() as u64,
         c.unexplained.len(),
         c.clocks,
         c.clock_unexplained.len()
+    ));
+    let by_class: Vec<String> = c
+        .unexplained_by_class
+        .iter()
+        .map(|(k, n)| format!("{} {n}", class_names.get(*k).map_or("?", String::as_str)))
+        .collect();
+    lines.push(format!(
+        "  nets that differ from the prediction, by class: {}",
+        if by_class.is_empty() {
+            "none".to_owned()
+        } else {
+            by_class.join(", ")
+        }
+    ));
+    lines.push(format!(
+        "  race-free nets (no flop or latch in the fan-in cone, so the order of the sequential \
+         cells cannot reach them): {} of {data}, {} differ from the prediction (gated, none \
+         allowed)",
+        c.race_free,
+        c.race_free_unexplained.len()
     ));
     lines.push(format!(
         "  start/end value of the nets counted by changes (0 or 1): 0/0 {}, 0/1 {}, 1/0 {}, 1/1 {}",
@@ -759,8 +886,9 @@ pub fn describe(c: &Comparison) -> (Vec<String>, Vec<String>) {
         c.clocks
     ));
     lines.push(format!(
-        "  largest difference of the density against the counts (nets with at least {FLOOR} \
-         changes): {:.3e} relative; of the probability: {:.3e} absolute",
+        "  largest difference of the density against the counts over all nets counted by their \
+         changes (those with at least {FLOOR} changes): {:.3e} relative; of the probability: \
+         {:.3e} absolute",
         c.max_rel_density, c.max_abs_prob
     ));
     if !c.missing.is_empty() {
@@ -773,6 +901,16 @@ pub fn describe(c: &Comparison) -> (Vec<String>, Vec<String>) {
                 .cloned()
                 .collect::<Vec<_>>()
                 .join(", ")
+        ));
+    }
+    if !c.race_free_unexplained.is_empty() {
+        let mut why = String::new();
+        for u in c.race_free_unexplained.iter().take(5) {
+            let _ = write!(why, "\n      {u}");
+        }
+        bad.push(format!(
+            "SAIF: {} race-free nets differ from the prediction, first:{why}",
+            c.race_free_unexplained.len()
         ));
     }
     if !c.clock_unexplained.is_empty() {
@@ -795,13 +933,17 @@ mod tests {
     use crate::timing::power_sim::{Batch, InBit, Role};
 
     fn net(name: &str) -> NetInfo {
+        net_with(name, Driver::None, &[])
+    }
+
+    fn net_with(name: &str, driver: Driver, reads: &[usize]) -> NetInfo {
         NetInfo {
             name: name.to_owned(),
             base: name.to_owned(),
             bit: None,
-            driver: Driver::None,
+            driver,
             clock: false,
-            reads: Vec::new(),
+            reads: reads.to_vec(),
             function: None,
             depth: 0,
             driver_pin: None,
@@ -895,7 +1037,7 @@ mod tests {
     fn the_list_is_read_by_class() {
         let text = "entry\tTOP/sc_vtb/dut/a\tmatched:name\ta\n\
                     entry\tTOP/clk\toutside_scope\t\n\
-                    net\ta\tannotated\t0.25\t0.5\t0\t0\n\
+                    net\ta\tannotated\t0.25\t0.5\t0\t0\t0\n\
                     net\tb\tno_entry\n";
         let l = parse_list(text).unwrap();
         assert_eq!(l.entries["matched:name"].0, 1);
@@ -911,7 +1053,14 @@ mod tests {
     /// rules give: the file of each net is written by hand from `changes`, `ones`, the first
     /// and the last value.
     fn fixture() -> (Vec<NetInfo>, Counts, Plan) {
-        let nets: Vec<NetInfo> = ["a", "b", "c", "d", "clk"].iter().map(|n| net(n)).collect();
+        // a: a primary input, b: a flop, c: a tie cell, d: a gate that reads the flop.
+        let nets = vec![
+            net("a"),
+            net_with("b", Driver::Flop, &[]),
+            net_with("c", Driver::Tie, &[]),
+            net_with("d", Driver::Comb, &[1]),
+            net("clk"),
+        ];
         let counts = Counts {
             batches: vec![
                 Batch {
@@ -944,6 +1093,94 @@ mod tests {
         l
     }
 
+    /// The class names of the fixture: the classes 1 and 2 are `register file` and
+    /// `plain flops` of the report.
+    fn names() -> Vec<String> {
+        ["clock network", "register file", "plain flops", "tie cells"]
+            .iter()
+            .map(|n| (*n).to_owned())
+            .collect()
+    }
+
+    /// The comparison of the fixture: the classes of a, b, c, d and the clock are 1, 2, 3, 2, 0.
+    fn cmp_of(nets: &[NetInfo], counts: &Counts, plan: &Plan, l: &List) -> Comparison {
+        compare(
+            nets,
+            &[1, 2, 3, 2, 0],
+            &race_free(nets),
+            &[0, 1, 2, 3],
+            &[4],
+            counts,
+            plan,
+            l,
+            10_000,
+        )
+    }
+
+    #[test]
+    fn a_net_is_race_free_when_no_flop_or_latch_is_in_its_cone() {
+        let nets = vec![
+            net("in"),                                // 0
+            net_with("tie", Driver::Tie, &[]),        // 1
+            net_with("g1", Driver::Comb, &[0, 1]),    // 2: inputs and a tie
+            net_with("f", Driver::Flop, &[2]),        // 3: a flop
+            net_with("g2", Driver::Comb, &[2, 3]),    // 4: reads a flop
+            net_with("g3", Driver::Comb, &[4]),       // 5: behind a net that reads a flop
+            net_with("l", Driver::Other, &[0]),       // 6: a latch or a clock gate
+            net_with("g4", Driver::Comb, &[0, 6]),    // 7: reads a latch
+            net_with("loop1", Driver::Comb, &[9]),    // 8: a loop
+            net_with("loop2", Driver::Comb, &[8, 0]), // 9
+            net_with("g5", Driver::Comb, &[2, 2]),    // 10: reads one free net twice
+        ];
+        assert_eq!(
+            race_free(&nets),
+            [
+                true, true, true, false, false, false, false, false, false, false, true
+            ]
+        );
+    }
+
+    #[test]
+    fn the_fan_in_cone_of_a_long_chain_is_walked_without_recursion() {
+        let mut nets = vec![net("in")];
+        for i in 1..200_000 {
+            nets.push(net_with("g", Driver::Comb, &[i - 1]));
+        }
+        assert!(race_free(&nets).iter().all(|&f| f));
+        nets[0] = net_with("f", Driver::Flop, &[]);
+        assert!(race_free(&nets).iter().all(|&f| !f));
+    }
+
+    #[test]
+    fn a_killed_tool_leaves_no_descendant_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg(format!(
+            "sleep 600 & echo $! > {}; wait",
+            pid_file.display()
+        ));
+        let e = run_measured_for(cmd, &dir.path().join("log"), "sh", Duration::from_secs(1))
+            .unwrap_err();
+        assert!(e.to_string().contains("was killed"), "{e}");
+        let grandchild: u32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // Gone, or an unreaped zombie (state Z) that no longer runs.
+        let state = std::fs::read_to_string(format!("/proc/{grandchild}/stat"))
+            .ok()
+            .and_then(|t| {
+                t.rsplit_once(')')
+                    .and_then(|(_, r)| r.split_whitespace().next().map(str::to_owned))
+            });
+        assert!(
+            state.is_none() || state.as_deref() == Some("Z"),
+            "the sleep {grandchild} is still running: {state:?}"
+        );
+    }
+
     #[test]
     fn each_net_is_predicted_from_the_counts_and_the_two_values() {
         let (nets, counts, plan) = fixture();
@@ -951,15 +1188,24 @@ mod tests {
         // TC = changes + first: 4, 4, 1, 7. 2 T1/period = 2 ones + first - last: 10, 9, 20, 11.
         // The clock net: 10 pulses, TC 20, 2 T1/period 10.
         let l = list_for([4.0, 4.0, 1.0, 7.0, 20.0], [10.0, 9.0, 20.0, 11.0, 10.0]);
-        let c = compare(&nets, &[0, 1, 2, 3], &[4], &counts, &plan, &l, 10_000);
+        let c = cmp_of(&nets, &counts, &plan, &l);
         assert!(c.unexplained.is_empty(), "{:?}", c.unexplained);
+        assert!(c.unexplained_by_class.is_empty());
+        // The input and the tie cell are race-free, the flop and the gate behind it are not.
+        assert_eq!(c.race_free, 2);
         assert_eq!(c.missing, Vec::<String>::new());
         assert_eq!(c.data, [1, 1, 1, 1]);
         assert_eq!((c.tc_equal, c.tc_plus1), (2, 2));
         assert_eq!((c.t1_equal, c.t1_half_more, c.t1_half_less), (2, 1, 1));
         assert_eq!(c.clocks, 1);
-        let (lines, bad) = describe(&c);
+        let (lines, bad) = describe(&c, &names());
         assert!(bad.is_empty(), "{bad:?}");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("race-free nets") && l.contains(": 2 of 4, 0 differ")),
+            "{lines:?}"
+        );
         assert!(lines[0].contains("4 nets counted by their changes: 4 have the file values"));
         assert!(lines[0].contains("1 nets counted by their rising edges: 0 differ"));
     }
@@ -970,8 +1216,11 @@ mod tests {
         // Net a one transition too many, net b a half cycle too much at 1; net d missing.
         let mut l = list_for([5.0, 4.0, 1.0, 7.0, 20.0], [10.0, 10.0, 20.0, 11.0, 10.0]);
         l.annotated.remove("d");
-        let c = compare(&nets, &[0, 1, 2, 3], &[4], &counts, &plan, &l, 10_000);
+        let c = cmp_of(&nets, &counts, &plan, &l);
         assert_eq!(c.missing, ["d"]);
+        // Net a (class 1, race-free) and net b (class 2, a flop).
+        assert_eq!(c.unexplained_by_class, BTreeMap::from([(1, 1), (2, 1)]));
+        assert_eq!(c.race_free_unexplained.len(), 1);
         assert_eq!(c.unexplained.len(), 2, "{:?}", c.unexplained);
         assert!(
             c.unexplained[0].contains("a: TC 5 (predicted 4)"),
@@ -979,13 +1228,25 @@ mod tests {
             c.unexplained
         );
         assert!(c.unexplained[1].contains("b: TC 4 (predicted 4), 2 T1/period 10 (predicted 9)"));
-        let (_, bad) = describe(&c);
+        let (lines, bad) = describe(&c, &names());
         assert!(
             bad[0].contains("1 nets have no activity from the file, first: d"),
             "{bad:?}"
         );
-        // A data net off its prediction is counted in the line, not a failure.
-        assert_eq!(bad.len(), 1, "{bad:?}");
+        // A race-free net off its prediction is a failure with its values; the flop that is off
+        // its prediction (the race can reach it) is counted by class only.
+        assert_eq!(bad.len(), 2, "{bad:?}");
+        assert!(
+            bad[1].contains("1 race-free nets differ from the prediction, first:")
+                && bad[1].contains("a: TC 5 (predicted 4)"),
+            "{bad:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("by class: register file 1, plain flops 1")),
+            "{lines:?}"
+        );
     }
 
     #[test]
@@ -993,7 +1254,7 @@ mod tests {
         let (nets, counts, plan) = fixture();
         // The clock net with TC 10 (the rising edges only) instead of 20.
         let l = list_for([4.0, 4.0, 1.0, 7.0, 10.0], [10.0, 9.0, 20.0, 11.0, 10.0]);
-        let c = compare(&nets, &[0, 1, 2, 3], &[4], &counts, &plan, &l, 10_000);
+        let c = cmp_of(&nets, &counts, &plan, &l);
         assert_eq!(c.unexplained.len(), 0);
         assert_eq!(c.clock_unexplained.len(), 1);
         assert!(
@@ -1001,7 +1262,7 @@ mod tests {
             "{:?}",
             c.clock_unexplained
         );
-        let (_, bad) = describe(&c);
+        let (_, bad) = describe(&c, &names());
         assert!(
             bad[0].contains("1 clock nets differ from the counts"),
             "{bad:?}"
@@ -1037,7 +1298,23 @@ mod tests {
         let (files, include) =
             crate::timing::power_sim::model_files(&models, &masters, &dir.path().join("models"))
                 .unwrap();
-        let nets: Vec<NetInfo> = data.iter().chain(clocks).map(|n| net(n)).collect();
+        // By the convention of these netlists a net named `q...` is the output of a flop, and
+        // every other net is a primary input or a gate of the inputs.
+        let nets: Vec<NetInfo> = data
+            .iter()
+            .chain(clocks)
+            .map(|n| {
+                net_with(
+                    n,
+                    if n.starts_with('q') {
+                        Driver::Flop
+                    } else {
+                        Driver::None
+                    },
+                    &[],
+                )
+            })
+            .collect();
         let d: Vec<&NetInfo> = nets[..data.len()].iter().collect();
         let c: Vec<&NetInfo> = nets[data.len()..].iter().collect();
         let sp = Spec {
@@ -1095,8 +1372,73 @@ mod tests {
         });
         let idx: Vec<usize> = (0..data.len()).collect();
         let cidx: Vec<usize> = (data.len()..nets.len()).collect();
-        let cmp = compare(&nets, &idx, &cidx, &counts, plan, &list, 10_000);
+        let cmp = compare(
+            &nets,
+            &vec![0; nets.len()],
+            &race_free(&nets),
+            &idx,
+            &cidx,
+            &counts,
+            plan,
+            &list,
+            10_000,
+        );
         (counts, cmp, raw)
+    }
+
+    /// The flag `-Wno-PINMISSING` lets Verilator accept a gate with a missing input pin, which
+    /// reads 0 there. The counts path of the same command reads `z` and refuses the run.
+    #[test]
+    #[ignore = "needs iverilog and the cell models of `nix develop .#ref`"]
+    fn a_missing_input_pin_is_refused_by_the_counts_path() {
+        let var = |v: &str| {
+            std::env::var_os(v).unwrap_or_else(|| panic!("{v} is not set (nix develop .#ref)"))
+        };
+        let (iverilog, models) = (
+            PathBuf::from(var("SC_IVERILOG")),
+            PathBuf::from(var("SC_SKY130_MODELS")),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("n.v");
+        std::fs::write(
+            &path,
+            "module top (clk_i, p0, y);\n input clk_i; input p0; output y;\n \
+             sky130_fd_sc_hd__and2_1 g1 (.A(p0), .X(y));\nendmodule\n",
+        )
+        .unwrap();
+        let masters = vec!["sky130_fd_sc_hd__and2_1".to_owned()];
+        let (files, include) =
+            crate::timing::power_sim::model_files(&models, &masters, &dir.path().join("models"))
+                .unwrap();
+        let inputs = inputs(1);
+        let p = plan();
+        let nets = [net("p0"), net("y"), net("clk_i")];
+        let data: Vec<&NetInfo> = nets[..2].iter().collect();
+        let clocks: Vec<&NetInfo> = nets[2..].iter().collect();
+        let sp = Spec {
+            top: "top",
+            clock: "clk_i",
+            inputs: &inputs,
+            data: &data,
+            clocks: &clocks,
+            plan: &p,
+        };
+        let rows: Vec<Vec<bool>> = (0..=p.total()).map(|c| vec![c % 2 == 0]).collect();
+        let e = crate::timing::power_sim::run(
+            &dir.path().join("iv"),
+            &iverilog,
+            &path,
+            &files,
+            &include,
+            &sp,
+            &rows,
+        )
+        .unwrap_err();
+        let msg = format!("{e:#}");
+        assert!(
+            msg.contains("a value that is not 0 or 1 in `A0 1x`"),
+            "the counts path did not refuse a missing input pin: {msg}"
+        );
     }
 
     /// A NAND, an inverter and a flop, nine rows chosen by hand (the netlist and the rows of
@@ -1305,10 +1647,18 @@ mod tests {
                     cmp.unexplained
                 );
             } else {
-                // Verilator evaluates the table of a sequential primitive with blocking
-                // assignments, in an order that follows the data (the launch flop first when it
-                // is declared last), and ignores the delay of the instance (`UNIT_DELAY`, also
-                // with `--timing`): the capture flop takes the new value of the launch flop.
+                // Verilator evaluates the tables of the sequential primitives with blocking
+                // assignments and ignores the delay of the instance (`UNIT_DELAY`): the order
+                // of the evaluation depends on the declaration order of the cells, and in this
+                // order the capture flop takes the new value of the launch flop. The input `a`
+                // has no flop in its cone, so no order reaches it.
+                assert_eq!(cmp.race_free, 1, "{order:?}");
+                assert!(cmp.race_free_unexplained.is_empty(), "{order:?}");
+                assert_eq!(
+                    cmp.unexplained_by_class,
+                    BTreeMap::from([(0, 2)]),
+                    "{order:?}"
+                );
                 assert_eq!(cmp.unexplained.len(), 2, "{order:?}: {:?}", cmp.unexplained);
                 assert!(
                     cmp.unexplained[0].starts_with("q2: "),
@@ -1338,13 +1688,18 @@ mod tests {
         };
         let names: std::collections::HashSet<&str> = ["x"].into_iter().collect();
         let (lines, bad) = explain_unmatched(&l, &names, netlist);
-        assert!(lines[0].contains("entries with no net: 2"), "{lines:?}");
+        assert!(
+            lines[0].contains("entries with no net (`no_net`): 2"),
+            "{lines:?}"
+        );
         assert!(lines[0].contains("1 are not"), "{lines:?}");
         assert!(
             bad[0].contains("1 entries with no net are no right side of an assign, first: net9")
         );
         assert!(
-            lines[1].contains("no net in the netlist file: 1 (VDD)"),
+            lines[1].contains("no net in the netlist file: 1 (VDD)")
+                && lines[1]
+                    .contains("(class `supply`, a supply pin of a cell and no signal pin): 0"),
             "{lines:?}"
         );
     }
