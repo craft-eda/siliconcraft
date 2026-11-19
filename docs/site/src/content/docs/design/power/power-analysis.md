@@ -73,6 +73,24 @@ The stop estimate of the solution below is ours too.
 
 What would change these: a published sequential rule that handles the cycle-to-cycle correlation of slow inputs would replace the bound; a published latch rule would replace ours; vector or simulation input would replace the defaults.
 
+## Activity from a SAIF file
+
+**Decision.** `io.read_saif` reads the activity of a gate-level simulation and stores it by net name. `power.report` uses it for the nets it matched (source `annotated`) and propagates the rest from them, seeded like the values of `activity`. The reader is the crate `sc-saif`, the match and the stored annotation are in `sc-power` (`saif.rs`), the command is in `sc-app`. No external crate reads SAIF; see the SAIF reader design page.
+
+**Match.** Every entry of the file and every net of the top module ends in exactly one class, each counted with its first names and its own code (`PWR0031` to `PWR0041`). The `scope` is the instance of the file that is the top of the netlist. An entry under it is matched by the first rule that finds a net: the name as the netlist writes it, the same name with the divider of the file replaced, the name with its escapes removed, `base[index]` as a bit of a bus, and a `PORT` entry of the scope instance as the net of the port of that name. An entry below the scope that is a `PORT`, or a net of an instance of the netlist, is a cell internal: the netlist has no net of it. The first entry of the file for a net owns it; later ones are duplicates. A net with no entry, or with an entry that is not used, takes propagation. Which entry wins is a rule of ours, stated here and in the output.
+
+**Values.** The density is $D = \mathrm{TC} / (\mathrm{DURATION} \cdot \mathrm{TIMESCALE})$ in toggles per ns, and the probability is $P = \mathrm{T1} / (\mathrm{T0} + \mathrm{T1})$, the share of the time with a known value. `TX` and `TZ` time is counted and reported (`PWR0042`), not hidden. `IG` and `TG` are kept per net and as totals (`PWR0043`) and are not added to the density: the density is the count of the settled toggles, and a glitch that the library power tables count as an input transition is a different quantity. An entry is not used when `TC` is missing, when `TC` has no `T0` or `T1`, when `T0 + T1 + TX + TZ` is not the duration (relative difference above 1e-6), when no time is at a known value, or when a value is negative or not finite.
+
+**Clock nets.** A net that is annotated keeps the measured values, also when it is a net of a clock: a measurement of the simulation takes the place of the rule of the clock, as a value of `activity` does. This is our rule; the reference tool is not read for it.
+
+**Annotation by name.** The annotation is stored in the design (extension `saif`) with the name of each net, so a netlist edit does not change it; `power.report` counts the names that are no nets any more (`PWR0049`). A value of `activity` replaces an annotated value (`PWR0050` counts them).
+
+**Evidence.** The tests of `sc-app` (`power/saif_tests.rs`) use a netlist with an inverter chain, a flop, two buses, an escaped name and a name with a divider, and SAIF files written by hand: each class and rule, the sums of the counts (19 entries and 13 nets), the density and probability by hand (`TC 100` over 1000 ns is 0.1, `T1 500` of `T0 400 + T1 500` is 5/9), the equality of the power with the same activity given through `activity` (bit for bit), the proportion of the switching power of an inverter to `TC`, and the same output at 1 and 8 threads.
+
+**Cost.** One serial pass over the tree of the file (the walk of the reader keeps the order), which keeps the name of each entry under the scope; the classification of the entries runs in parallel; the owner of each net is found in a serial pass over integers in file order, because the order is the rule. The tables of the netlist cost one hash insert per net. Memory: the relative name and the attributes of each entry under the scope, and tables by net of the top module. The counts of the pins are made in parallel by chunk. Cells outside the match (cell internals) cost nothing beyond the walk.
+
+**What would change it.** A simulation that names cell pins instead of nets would need a pin rule (the net of the pin). A file from a flow that flattens names with another rule would need another divider rule. A measured difference between the density rule and the reference tool on the same file would be recorded here.
+
 ## The solution of the register feedback
 
 The nets form a graph with an arc from each net a net reads. Reads of the same cycle (the inputs of a combinational cell, the clock of a register or a gate) are forward arcs. Reads of the data of a register and the enable of a clock gate are back arcs. The strongly connected components of the whole graph hold the feedback through registers. The condensation is acyclic, so:
@@ -118,6 +136,7 @@ Each difference is a decision. The reference tool is OpenSTA 3.1.0; line numbers
 | Macro and pad | by LEF class | by Liberty attributes (line 445) |
 | Voltage | `nom_voltage` | voltage of the operating conditions |
 | Cells without Liberty | left out, counted | skipped |
+| SAIF density and probability | $D = \mathrm{TC}/(\mathrm{DURATION} \cdot \mathrm{TIMESCALE})$, $P = \mathrm{T1}/(\mathrm{T0}+\mathrm{T1})$; `TX`, `TZ`, `IG` and `TG` reported per net and as totals | reads `T1` and `TC` only and takes the duty as $\mathrm{T1}/\mathrm{DURATION}$ |
 | Activity solution | fixed point of the components, `power.max_passes` sweeps | breadth-first passes, at most 50 |
 
 ## Correlation against the reference tool
@@ -359,6 +378,7 @@ The activity solution and the power evaluation run in parallel: the arcs, the le
 - The copy of a finished component into the table of the design, once per component.
 - The cut of a wave with fewer than 64 nets to evaluate, which is evaluated on the calling thread.
 - The user values and the clock sources, a few entries.
+- The SAIF read: the walk over the instance tree of the file, and the pass that gives each net to its first entry, both in file order. They grow with the file and cost one record or one integer per entry; the classification between them is parallel.
 - The lines of `nets_out` are formatted in parallel and joined in design order; the join and the write are as large as the output.
 - The copy of the lists of instances into the report: 32 bytes per instance, as large as the output.
 - The setup of the power run: the pin table (12 bytes per cell pin), the library cell of each instance, and the slews of the design-rule check, which are parallel by level but store about 5 ms per level serially.

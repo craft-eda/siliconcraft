@@ -71,6 +71,58 @@ A clock gate with a test enable that nothing drives takes the input default for 
 The [command reference](/reference/commands/power-report/) lists the parameters.
 </GuideSection>
 
+## Activity from a simulation
+
+<GuideSection id="saif" written>
+When you have simulated the netlist, read the measured activity from its SAIF file. `scope` is the instance of the file that is the top of the netlist; the names below it are the names of the nets. `min_annotated_share` stops the run when the file covers too few nets:
+
+```toml write title="out/power-saif.toml"
+[knobs.diag.policy]
+TIM0303 = "allow"
+TIM0304 = "allow"
+TIM0711 = "allow"
+
+[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+
+[[step]]
+path = "constraints"
+command = "io.read_sdc"
+params = { files = ["crates/sc-app/help/data/flat.sdc"] }
+
+[[step]]
+path = "activity"
+command = "io.read_saif"
+params = { path = "crates/sc-app/help/data/flat.saif", scope = "top", min_annotated_share = 0.3, list_out = "out/power-saif.list" }
+
+[[step]]
+path = "power"
+command = "power.report"
+params = { nets_out = "out/power-saif.nets" }
+```
+
+```sh run
+target/debug/sc run out/power-saif.toml --run-dir out/power-saif --print-output
+```
+
+The nets that the file names take their measured density and probability and show the source `annotated` in `activity_share` and `nets_out`. The other nets are propagated from them.
+
+Read the report of `io.read_saif` as a ledger. Every entry of the file is in one class (matched by a rule, outside the scope, with no net, a cell internal, or not used) and every net is annotated, without an entry, or with an entry that is not used. The counts add up, each class has its first names, and `list_out` writes every entry and net to a file. Check three things:
+
+- the share of the nets annotated (`annotated_net_share`) and of the instance pins on them (`annotated_pin_share`): a low share means the scope or the names are wrong, or the simulation did not cover the design;
+- the entries with no net: they show names the netlist does not have, which is usually a wrong scope;
+- the entries that are not used: the file and its simulation disagree with the duration or lack a count.
+
+The nets with no entry are not an error. They take propagation from the annotated nets, and the note says how many. See the [design page](/design/power/power-analysis/) for the rules of the match and the density and probability, and the [command reference](/reference/commands/io-read-saif/) for the parameters.
+</GuideSection>
+
 ## Uniform activity
 
 <GuideSection id="uniform-activity" written>

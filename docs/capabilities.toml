@@ -1553,7 +1553,7 @@ need = "Switching activity of a simulation as input to the power analysis"
 reference = "IEEE Std 1801-2018 Annex I"
 status = "in-progress"
 issues = [1434]
-note = "`sc_saif::read` reads backward, library forward and RTL forward files into a model with the instance tree, the nets and ports with their timing and toggle attributes, and the state- and path-dependent forms; every construct of the annex is classified; each entry has its name in the file form and a normalised form. `power.report` does not read SAIF yet"
+note = "`sc_saif::read` reads backward, library forward and RTL forward files into a model with the instance tree, the nets and ports with their timing and toggle attributes, and the state- and path-dependent forms; every construct of the annex is classified; each entry has its name in the file form and a normalised form. `io.read_saif` matches the entries of a backward file under a scope to the nets of the netlist: every entry and every net is in one counted class with its first names, the density and probability of the matched nets are stored as their own activity source, `power.report` uses them and propagates the rest, and a minimum annotated share can fail the step. The check against the simulation of the benchmark netlist is missing"
 
 [[capability]]
 guide = "power/voltage-drop-and-electromigration#ir-drop"
