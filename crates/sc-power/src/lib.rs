@@ -21,7 +21,9 @@ pub mod report;
 mod rules;
 mod solve;
 
-pub use activity::{Activities, Activity, ActivitySource, SolveStats, propagate, propagate_with};
+pub use activity::{
+    Activities, Activity, ActivitySource, SolveStats, propagate, propagate_uniform, propagate_with,
+};
 pub use codes::CODES;
 pub use knobs::PowerKnobs;
 pub use power::analyse;

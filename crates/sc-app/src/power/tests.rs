@@ -298,3 +298,48 @@ fn nets_out_lists_the_activity_of_every_net() {
     assert_eq!(e.code().as_str(), "APP1440");
     assert!(e.message.contains("no/such/dir/n.tsv"), "{}", e.message);
 }
+
+/// A uniform activity gives every net but the clock the same value: the share of the nets with a
+/// user value is 15 of 16, the note says the mode is in use, and a bad value is `PWR0009`.
+#[test]
+fn a_uniform_activity_takes_every_net() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = session(&reg, dir.path());
+    let out = run(
+        &reg,
+        "power.report",
+        &mut ctx,
+        json!({"uniform": {"density": 0.02, "prob": 0.5}}),
+    )
+    .unwrap();
+    let (diags, _) = events(&mut ctx);
+    let sh = &out["activity_share"];
+    assert!(
+        (sh["user"].as_f64().unwrap() - 15.0 / 16.0).abs() < 1e-12,
+        "{sh}"
+    );
+    assert!(
+        (sh["clock"].as_f64().unwrap() - 1.0 / 16.0).abs() < 1e-12,
+        "{sh}"
+    );
+    let note = diags
+        .iter()
+        .find(|d| d.code().as_str() == "PWR0029")
+        .unwrap();
+    assert!(
+        note.message.starts_with(
+            "uniform activity: density 0.02 toggles per ns, probability 0.5 on 15 of 16 nets"
+        ),
+        "{}",
+        note.message
+    );
+    let e = run(
+        &reg,
+        "power.report",
+        &mut ctx,
+        json!({"uniform": {"density": -1.0, "prob": 0.5}}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "PWR0009");
+}

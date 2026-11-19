@@ -44,6 +44,13 @@
 //!   enable counts, so a test enable that takes the input default (0.5) keeps the gated clock
 //!   running at least half the time: a note counts the gates.
 //! - A net with a **user** activity has it, and its inputs are not followed.
+//! - A **uniform activity** ([`propagate_uniform`]) gives every net one density and one probability
+//!   and propagates nothing, as `set_power_activity -global` of the reference tool does. Like
+//!   that tool, it keeps the nets of the clock network at the activity of their clock (the first
+//!   clock of the constraints, our rule for several), and it takes the output pins no net
+//!   carries too. Unlike it, a net with a user value keeps the value and a constant of the
+//!   timer (case analysis, tie cells and what they drive) stays a constant: both are our rules,
+//!   since a given value is more specific than a general one and a constant does not toggle.
 //! - An **output pin no net carries** (left out of the instance, or connected to nothing) gets
 //!   the activity of the rule of its function like any output: a slot after the nets, which
 //!   nothing reads ([`Activities::pin`]). A register with no connected output has its state
@@ -87,7 +94,7 @@ use sc_timing::types::VertexId;
 use crate::codes::{
     ASYNC_DEFAULT, BAD_ACTIVITY, CLOCK_DUTY, CLOCK_PERIOD, CLOCK_SHARED, DEFAULTED, LOOP, NO_CLOCK,
     NO_FUNCTION, NO_LIBRARY, NO_SEQ_FUNCTION, NOT_SETTLED, TEST_DEFAULT, TOO_MANY_INPUTS,
-    TOO_MANY_VARS, UNCONNECTED, UNKNOWN_NET,
+    TOO_MANY_VARS, UNCONNECTED, UNIFORM, UNKNOWN_NET,
 };
 use crate::knobs::PowerKnobs;
 use crate::prob::MAX_VARS;
@@ -281,6 +288,56 @@ pub fn propagate_with(
     job: &Job,
     chunk_cost: u64,
 ) -> Result<(Activities, Vec<Diagnostic>), Diagnostic> {
+    propagate_inner(timer, snap, knobs, user, None, job, chunk_cost)
+}
+
+/// The activity of every net with a **uniform activity**: `uniform = (density, prob)`, one
+/// density in toggles per ns and one probability for every net, with no propagation (see the
+/// module comment). `None` is [`propagate`].
+///
+/// # Errors
+/// As [`propagate`]; `PWR0009` also for a uniform value that is not valid.
+pub fn propagate_uniform(
+    timer: &Timer,
+    snap: &Snapshot,
+    knobs: &PowerKnobs,
+    user: &BTreeMap<NetId, Activity>,
+    uniform: Option<(f64, f64)>,
+    job: &Job,
+) -> Result<(Activities, Vec<Diagnostic>), Diagnostic> {
+    propagate_inner(timer, snap, knobs, user, uniform, job, sc_kernel::TASK_COST)
+}
+
+#[allow(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    reason = "setup, the solution and the notes of one run, in the order they happen"
+)]
+fn propagate_inner(
+    timer: &Timer,
+    snap: &Snapshot,
+    knobs: &PowerKnobs,
+    user: &BTreeMap<NetId, Activity>,
+    uniform: Option<(f64, f64)>,
+    job: &Job,
+    chunk_cost: u64,
+) -> Result<(Activities, Vec<Diagnostic>), Diagnostic> {
+    if let Some((density, prob)) = uniform
+        && !(density.is_finite() && density >= 0.0 && (0.0..=1.0).contains(&prob))
+    {
+        return Err(Diagnostic::new(
+            BAD_ACTIVITY,
+            format!(
+                "uniform activity: density {density} and probability {prob} are not valid \
+                 (density >= 0, 0 <= probability <= 1)"
+            ),
+        ));
+    }
+    let uniform = uniform.map(|(density, prob)| Activity {
+        density,
+        prob,
+        source: ActivitySource::User,
+    });
     let mut diags: Vec<Diagnostic> = Vec::new();
     let design = &snap.design;
     let libs: &LibSet = design.libs.as_deref().ok_or_else(|| {
@@ -433,6 +490,15 @@ pub fn propagate_with(
         );
     }
     let members = &timer.clock_net().members;
+    // With a uniform activity the nets of the clock network keep the activity of a clock: the
+    // first one of the constraints (our rule; the reference tool takes the clock found at the
+    // pin).
+    let first_clock: Option<Activity> = res.clock_sources.iter().find_map(|&(_, cid)| {
+        clock_src
+            .values()
+            .find(|(_, name)| *name == res.clocks[cid.0 as usize].name)
+            .map(|(a, _)| *a)
+    });
 
     // Kind, function and inputs of every net, one net at a time in parallel.
     let mut model = Model {
@@ -559,6 +625,14 @@ pub fn propagate_with(
             c.act = *a;
             return c;
         }
+        if let Some(u) = uniform {
+            c.kind = Kind::Fixed;
+            c.act = match first_clock {
+                Some(clk) if c.is_clock => clk,
+                _ => u,
+            };
+            return c;
+        }
         if dv == NONE {
             return c;
         }
@@ -581,6 +655,28 @@ pub fn propagate_with(
         rule(c)
     };
     model.class = sc_kernel::map_range(n_all, classify);
+    if let Some(u) = uniform {
+        // The output pins no net carries take the uniform activity too, or the activity of the
+        // clock when a combinational cell or a clock gate on the clock network drives them.
+        let on_clock: Vec<bool> = sc_kernel::map_range(slots.len(), |k| {
+            let n = id(n_nets + k);
+            let mut hit = false;
+            if matches!(model.class[n as usize].kind, Kind::Comb | Kind::Gate) {
+                model.reads(n, |m, _| hit |= model.class[m as usize].is_clock);
+            }
+            hit
+        });
+        for (k, clock) in on_clock.into_iter().enumerate() {
+            let c = &mut model.class[n_nets + k];
+            c.kind = Kind::Fixed;
+            c.why = 0;
+            c.unconnected = 0;
+            c.act = match first_clock {
+                Some(clk) if clock => clk,
+                _ => u,
+            };
+        }
+    }
     job.check()?;
 
     // The next-state function of every register output, with one level of its own loop
@@ -729,6 +825,29 @@ pub fn propagate_with(
         ));
     }
     drop(loops);
+    if let Some(u) = uniform {
+        let n = sc_kernel::tree_reduce(
+            &model.class[..n_nets],
+            sc_kernel::GRAIN,
+            |chunk| {
+                chunk
+                    .iter()
+                    .filter(|c| c.kind == Kind::Fixed && c.act == u)
+                    .count() as u64
+            },
+            |a, b| a + b,
+        )
+        .unwrap_or(0);
+        diags.push(Diagnostic::new(
+            UNIFORM,
+            format!(
+                "uniform activity: density {} toggles per ns, probability {} on {n} of {} nets, \
+                 with no propagation; nets of the clock network keep the activity of their \
+                 clock, constants and user values stay",
+                u.density, u.prob, n_nets
+            ),
+        ));
+    }
     let notes = tally(&model, &acts);
     diags.extend(notes.diagnostics());
     // The slots leave the table of the nets: they have no net, only the pin of their cell.

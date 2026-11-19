@@ -1089,3 +1089,149 @@ fn an_output_function_with_a_pin_is_a_leaf_of_the_hold_loop() {
     let q = act(&snap, &a, "q");
     assert!((q.prob - 0.3).abs() <= 0.01, "{q:?}");
 }
+
+// ----- uniform activity -----
+
+/// The activities with a uniform activity `(density, prob)` and the user values `user`.
+fn run_uniform(
+    snap: &sc_db::Snapshot,
+    user: &[(&str, f64, f64)],
+    uniform: (f64, f64),
+) -> Result<(Activities, Vec<sc_api::diag::Diagnostic>), sc_api::diag::Diagnostic> {
+    let t = timer(snap);
+    let user: BTreeMap<NetId, Activity> = user
+        .iter()
+        .map(|&(n, density, prob)| {
+            (
+                net(snap, n),
+                Activity {
+                    density,
+                    prob,
+                    source: ActivitySource::User,
+                },
+            )
+        })
+        .collect();
+    sc_power::propagate_uniform(
+        &t,
+        snap,
+        &PowerKnobs::default(),
+        &user,
+        Some(uniform),
+        &Job::new(None),
+    )
+}
+
+const CHAIN: &str = "module top(input clk, input a, output y);\n\
+    wire n1, n2, clkb;\n\
+    sky130_fd_sc_hd__inv_1 i1 (.A(a), .Y(n1));\n\
+    sky130_fd_sc_hd__inv_1 i2 (.A(n1), .Y(n2));\n\
+    sky130_fd_sc_hd__inv_1 i3 (.A(n2), .Y(y));\n\
+    sky130_fd_sc_hd__clkbuf_1 cb (.A(clk), .X(clkb));\n\
+    sky130_fd_sc_hd__clkinv_2 u_clk (.A(clkb));\n\
+    sky130_fd_sc_hd__inv_1 u_dat (.A(n1));\nendmodule\n";
+
+/// The activity of the output pin `Y` of instance `name` that no net carries.
+fn net_pin(snap: &sc_db::Snapshot, a: &Activities, name: &str) -> Activity {
+    let d = &snap.design;
+    let i = (0..d.insts.name.len())
+        .find(|&i| &**d.names.get(d.insts.name.get(i).raw()) == name)
+        .unwrap();
+    let cell = if name == "u_clk" {
+        "sky130_fd_sc_hd__clkinv_2"
+    } else {
+        "sky130_fd_sc_hd__inv_1"
+    };
+    let lib = &common::sky130().libs[0].library;
+    let m = lib.masters.iter().find(|m| m.name == cell).unwrap();
+    let y = u16::try_from(m.pins.iter().position(|p| p.name == "Y").unwrap()).unwrap();
+    *a.pin(sc_core::id::InstId::new(i), y).unwrap()
+}
+
+/// With a uniform activity every net of an inverter chain takes the value: no propagation, so the
+/// density does not follow the first input, and a note says the mode is in use.
+#[test]
+fn a_uniform_activity_is_every_net_of_a_chain() {
+    let snap = design(CHAIN, SDC);
+    let (a, diags) = run_uniform(&snap, &[], (0.02, 0.3)).unwrap();
+    for n in ["a", "n1", "n2", "y"] {
+        let x = act(&snap, &a, n);
+        assert_eq!(x.density.to_bits(), 0.02_f64.to_bits(), "{n}");
+        assert_eq!(x.prob.to_bits(), 0.3_f64.to_bits(), "{n}");
+        assert_eq!(x.source, ActivitySource::User, "{n}");
+    }
+    // The unconnected output of a cell on a data net takes the value too.
+    let u = net_pin(&snap, &a, "u_dat");
+    assert_eq!(u.density.to_bits(), 0.02_f64.to_bits());
+    let note = diags
+        .iter()
+        .find(|d| d.code().as_str() == "PWR0029")
+        .unwrap();
+    assert!(
+        note.message
+            .starts_with("uniform activity: density 0.02 toggles per ns, probability 0.3"),
+        "{}",
+        note.message
+    );
+    // Without the mode the chain propagates.
+    let (p, _) = run(&snap, &[]);
+    assert_eq!(act(&snap, &p, "n1").source, ActivitySource::Propagated);
+}
+
+/// A net of the clock network keeps the activity of its clock (the reference tool's global
+/// activity leaves the clock network alone), also the unconnected output of a cell on it; the
+/// data nets take the uniform value.
+#[test]
+fn a_uniform_activity_leaves_the_clock_network_alone() {
+    let snap = design(CHAIN, SDC);
+    let (a, _) = run_uniform(&snap, &[], (0.02, 0.3)).unwrap();
+    let clk = act(&snap, &a, "clk");
+    assert_eq!(act(&snap, &a, "clkb"), clk);
+    assert_eq!(clk.source, ActivitySource::Clock);
+    close(clk.density, 0.2);
+    close(clk.prob, 0.5);
+    assert_eq!(net_pin(&snap, &a, "u_clk"), clk);
+}
+
+/// A user activity wins over the uniform one (our rule: the more specific value), and the
+/// nets after it do not follow it.
+#[test]
+fn a_user_net_beats_the_uniform_activity() {
+    let snap = design(CHAIN, SDC);
+    let (a, _) = run_uniform(&snap, &[("n1", 0.5, 0.9)], (0.02, 0.3)).unwrap();
+    let n1 = act(&snap, &a, "n1");
+    assert_eq!(
+        (n1.density, n1.prob, n1.source),
+        (0.5, 0.9, ActivitySource::User)
+    );
+    let n2 = act(&snap, &a, "n2");
+    assert_eq!((n2.density, n2.prob), (0.02, 0.3));
+}
+
+/// A constant from case analysis stays a constant (our rule): it does not toggle.
+#[test]
+fn a_constant_stays_constant_under_a_uniform_activity() {
+    let sdc = format!("{SDC}set_case_analysis 1 [get_ports a]\n");
+    let snap = design(CHAIN, &sdc);
+    let (a, _) = run_uniform(&snap, &[], (0.02, 0.3)).unwrap();
+    let x = act(&snap, &a, "a");
+    assert_eq!((x.density, x.prob), (0.0, 1.0));
+    // The constant goes through the inverters, as the timer's constants do.
+    let n1 = act(&snap, &a, "n1");
+    assert_eq!((n1.density, n1.prob), (0.0, 0.0));
+}
+
+/// A uniform value that is not valid is `PWR0009` and names the uniform activity.
+#[test]
+fn a_bad_uniform_value_is_pwr0009() {
+    let snap = design(CHAIN, SDC);
+    for bad in [(-1.0, 0.5), (0.1, 1.5), (f64::NAN, 0.5)] {
+        let e = run_uniform(&snap, &[], bad).unwrap_err();
+        assert_eq!(e.code(), BAD_ACTIVITY);
+        assert!(
+            e.message.starts_with("uniform activity: density"),
+            "{}",
+            e.message
+        );
+    }
+}
