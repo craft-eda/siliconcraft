@@ -582,6 +582,11 @@ const ROUTE_GLOBAL_ITER: Kind = Kind {
             class: StopClass::GaveUp,
         },
         Stop {
+            code: "stall",
+            text: "the overflow stopped falling with overflow left",
+            class: StopClass::GaveUp,
+        },
+        Stop {
             code: "no_net",
             text: "no net on the overflow can be rerouted, each is too large for a search",
             class: StopClass::GaveUp,

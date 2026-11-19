@@ -258,6 +258,7 @@ params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
             stop: match rep.stop {
                 Stop::Clean => "clean",
                 Stop::Bound => "bound",
+                Stop::Stall => "stall",
                 Stop::NoNet => "no_net",
             }
             .to_owned(),

@@ -26,7 +26,10 @@
 //!
 //! **Main stage** ends when no more than the share `route.global.main_overflow_share` of the
 //! edge and layer pairs have overflow, or after `route.global.iterations` iterations (NTHU-Route 2.0 ends it at a
-//! total overflow threshold or an iteration bound, TCAD 2010, p. 1934).
+//! total overflow threshold or an iteration bound, TCAD 2010, p. 1934), or earlier when the least
+//! overflow seen fell by less than `route.global.stall_share` over the last
+//! `route.global.stall_window` iterations (a rule of ours: the cost of an iteration grows with
+//! the boxes while the overflow stays).
 //!
 //! **Refinement stage** (TCAD 2010, p. 1934), at most `route.global.refine_iterations`
 //! iterations while overflow is left. It differs from an iteration of the main stage in three
@@ -34,8 +37,8 @@
 //! overflowed edges crossed first (no order by box); an edge costs 1 if one more wire overflows
 //! it and 0 otherwise ([`RefineCost`], with a length tie-break of our own); the box margin
 //! grows by `route.global.refine_margin_growth` per iteration of the stage; every net runs in
-//! regions (one after the other inside a region, as one-by-one routing), never in a bulk batch. There is no
-//! patience: the stages end on a threshold and two bounds. The best state seen is restored: the
+//! regions (one after the other inside a region, as one-by-one routing), never in a bulk batch.
+//! It ends earlier after `route.global.refine_patience` iterations without a better state. The best state seen is restored: the
 //! least (total overflow, largest overflow of one edge and layer, demand plus the via weight
 //! times the vias), which is our own order.
 //!
@@ -86,6 +89,12 @@ pub struct Negotiation {
     pub main_share: f64,
     /// The most iterations of the refinement stage.
     pub refine_iterations: u32,
+    /// The window of the stall rule of the main stage in iterations, 0 for none.
+    pub stall_window: u32,
+    /// The share of the least overflow by which it must fall over the window.
+    pub stall_share: f64,
+    /// The iterations of the refinement stage without a better state that end it, 0 for none.
+    pub refine_patience: u32,
     /// The growth of the margin per iteration of the refinement stage, in `GCell`s.
     pub refine_margin_growth: GIdx,
     /// The margin of a box around the pins of a net, in `GCell`s.
@@ -114,6 +123,10 @@ pub enum Stop {
     /// The refinement stage ran its `route.global.refine_iterations` with overflow left (the
     /// main stage before it ended as [`MainEnd`] says).
     Bound,
+    /// A stage ended because its state stopped improving: the refinement stage after
+    /// `route.global.refine_patience` iterations without a better state, or the main stage on
+    /// the stall rule when no refinement iteration is set.
+    Stall,
     /// Overflow is left but no net on it can be rerouted: every one spans more than
     /// `route.maze.max_nodes` nodes (note `RTE0010`).
     NoNet,
@@ -126,6 +139,9 @@ pub enum MainEnd {
     Threshold,
     /// `route.global.iterations` iterations ran.
     Bound,
+    /// The least overflow fell by less than `route.global.stall_share` over the last
+    /// `route.global.stall_window` iterations.
+    Stall,
 }
 
 /// The state after one iteration (0: the estimate).
@@ -195,6 +211,14 @@ impl NegotiationReport {
         if k.overflowed > 0 {
             let why = match self.stop {
                 Stop::Clean => "no overflow left".to_owned(),
+                Stop::Stall if self.iterations.last().is_some_and(|s| s.refine) => {
+                    "the refinement stage found no better state in `route.global.refine_patience` iterations"
+                        .to_owned()
+                }
+                Stop::Stall => {
+                    "the main stage ended on its stall rule (`route.global.stall_window`)"
+                        .to_owned()
+                }
                 Stop::NoNet => {
                     "no net on overflow could be rerouted, each spans more than `route.maze.max_nodes` nodes"
                         .to_owned()
@@ -203,6 +227,9 @@ impl NegotiationReport {
                     let main = match self.main_end {
                         Some(MainEnd::Threshold) => {
                             "the main stage ended at `route.global.main_overflow_share`"
+                        }
+                        Some(MainEnd::Stall) => {
+                            "the main stage ended on its stall rule (`route.global.stall_window`)"
                         }
                         _ => "the main stage reached `route.global.iterations`",
                     };
@@ -251,6 +278,9 @@ impl Negotiation {
             iterations: u32_of(g.iterations),
             main_share: g.main_overflow_share,
             refine_iterations: u32_of(g.refine_iterations),
+            stall_window: u32_of(g.stall_window),
+            stall_share: g.stall_share,
+            refine_patience: u32_of(g.refine_patience),
             refine_margin_growth: gidx(g.refine_margin_growth),
             margin: gidx(g.margin),
             margin_growth: gidx(g.margin_growth),
@@ -923,22 +953,50 @@ impl PatternRouter {
         )]
         let main_pairs = (neg.main_share * (nl * nt) as f64).floor() as u64;
         let mut stop = Stop::Bound;
+        let mut stall_end = false;
         let mut main_end = None;
         let (mut k, mut main_done, mut round) = (0_u32, false, 0_u32);
+        // The least overflow after each iteration, for the stall rule, and the iteration the
+        // main stage ended at.
+        let mut floor = vec![best.0.0];
+        let mut main_at = 0_u32;
         loop {
             if last.overflowed == 0 {
                 break;
             }
-            if !main_done && (k >= neg.iterations || last.overflowed <= main_pairs) {
-                main_done = true;
-                main_end = Some(if k >= neg.iterations {
-                    MainEnd::Bound
-                } else {
-                    MainEnd::Threshold
-                });
+            if !main_done {
+                let w = neg.stall_window as usize;
+                let stalled = w > 0 && floor.len() > w && {
+                    let (then, now) = (floor[floor.len() - 1 - w], floor[floor.len() - 1]);
+                    // The fall over the window is below its share of the start: `then - now`
+                    // is at most `share * then`, in floats, the share being a rate.
+                    #[allow(clippy::cast_precision_loss, reason = "a ratio of two sums")]
+                    let fall = (then - now) as f64;
+                    #[allow(clippy::cast_precision_loss, reason = "a ratio of two sums")]
+                    let base = then as f64;
+                    fall < neg.stall_share * base
+                };
+                if k >= neg.iterations || last.overflowed <= main_pairs || stalled {
+                    main_done = true;
+                    main_at = k;
+                    main_end = Some(if k >= neg.iterations {
+                        MainEnd::Bound
+                    } else if last.overflowed <= main_pairs {
+                        MainEnd::Threshold
+                    } else {
+                        MainEnd::Stall
+                    });
+                }
             }
             if main_done {
                 if round >= neg.refine_iterations {
+                    if main_end == Some(MainEnd::Stall) {
+                        stall_end = true;
+                    }
+                    break;
+                }
+                if neg.refine_patience > 0 && k - best.1.max(main_at) >= neg.refine_patience {
+                    stall_end = true;
                     break;
                 }
                 round += 1;
@@ -1060,7 +1118,11 @@ impl PatternRouter {
                 best = (now, k, self.cur.copy(), self.maze.clone());
                 best_use = uses;
             }
+            floor.push(best.0.0);
             last = s;
+        }
+        if stall_end {
+            stop = Stop::Stall;
         }
         if last.overflowed == 0 {
             stop = Stop::Clean;
@@ -1087,6 +1149,7 @@ impl PatternRouter {
         let code = match stop {
             Stop::Clean => "clean",
             Stop::NoNet => "no_net",
+            Stop::Stall => "stall",
             Stop::Bound if main_end == Some(MainEnd::Threshold) && neg.refine_iterations == 0 => {
                 "share"
             }

@@ -277,6 +277,17 @@ pub(crate) fn router_with(
     neg.iterations = iterations;
     neg.main_share = threshold;
     neg.refine_iterations = refine;
+    neg.stall_window = 0;
+    neg.refine_patience = 0;
+    router_neg(g, window, neg)
+}
+
+/// The router with the settings `neg`.
+pub(crate) fn router_neg(
+    g: &RouteGrid,
+    window: usize,
+    neg: sc_route::Negotiation,
+) -> PatternRouter {
     PatternRouter::new(RouterParts {
         grid: g.clone(),
         cost: Box::new(LogisticCost::new(4.0, 1.0, 20)),
@@ -499,6 +510,64 @@ fn the_main_stage_runs_to_its_bound_and_the_refinement_stage_after_it() {
         }
     }
     assert!(ended > 0, "a case must end on the bounds");
+}
+
+/// The router of `router_with` with the stall rule of the main stage and the patience of the
+/// refinement stage set.
+fn stalling_router(
+    g: &RouteGrid,
+    cfg: (u32, f64, u32),
+    (window, share, patience): (u32, f64, u32),
+) -> PatternRouter {
+    let mut neg = negotiation();
+    neg.iterations = cfg.0;
+    neg.main_share = cfg.1;
+    neg.refine_iterations = cfg.2;
+    neg.stall_window = window;
+    neg.stall_share = share;
+    neg.refine_patience = patience;
+    router_neg(g, WINDOW, neg)
+}
+
+#[test]
+fn the_main_stage_ends_when_the_least_overflow_stops_falling() {
+    // A share of 1 asks the least overflow to fall to nothing over the window: it never does
+    // on a case that stays congested, so the stage ends after the window. With no rule the
+    // same case runs to its bound.
+    let (g, view) = hotspot_case(3, 200);
+    let mut free = router_with(&g, WINDOW, (8, 0.0, 0));
+    let free = free.route(&view, &Job::new(None)).unwrap();
+    assert_eq!(free.runs(), 8, "{free:?}");
+    assert!(free.kept().overflowed > 0, "the case must stay congested");
+    let mut r = stalling_router(&g, (8, 0.0, 0), (2, 1.0, 0));
+    let rep = r.route(&view, &Job::new(None)).unwrap();
+    assert_eq!(rep.runs(), 2, "{rep:?}");
+    assert_eq!(rep.main_end, Some(sc_route::MainEnd::Stall));
+    assert_eq!(rep.stop, sc_route::Stop::Stall);
+    let why = &rep.diagnostics()[0].message;
+    assert!(why.contains("stall rule"), "{why}");
+    // A share of 0 never stalls: the fall is never below nothing.
+    let mut r = stalling_router(&g, (8, 0.0, 0), (2, 0.0, 0));
+    assert_eq!(r.route(&view, &Job::new(None)).unwrap().runs(), 8);
+}
+
+#[test]
+fn the_refinement_stage_ends_after_its_patience_without_a_better_state() {
+    let (g, view) = hotspot_case(5, 200);
+    let mut r = stalling_router(&g, (2, 0.0, 8), (0, 0.0, 0));
+    let free = r.route(&view, &Job::new(None)).unwrap();
+    assert_eq!(free.runs(), 10, "{free:?}");
+    let mut r = stalling_router(&g, (2, 0.0, 8), (0, 0.0, 1));
+    let rep = r.route(&view, &Job::new(None)).unwrap();
+    assert_eq!(rep.stop, sc_route::Stop::Stall, "{rep:?}");
+    assert!(rep.runs() < 10, "{rep:?}");
+    // The last iteration is no better than the best state, which came before it.
+    assert!(rep.best < rep.runs(), "{rep:?}");
+    assert!(
+        rep.diagnostics()[0].message.contains("refine_patience"),
+        "{:?}",
+        rep.diagnostics()
+    );
 }
 
 #[test]

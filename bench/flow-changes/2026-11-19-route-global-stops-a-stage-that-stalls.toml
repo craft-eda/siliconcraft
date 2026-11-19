@@ -1,0 +1,4 @@
+subject = "feat(route): global routing ends a stage that stopped improving"
+date = "2026-11-19"
+text = "route.global ends its main stage when the least overflow fell by less than route.global.stall_share over the last route.global.stall_window iterations, and its refinement stage after route.global.refine_patience iterations without a better state; the kept state is the same on a design whose overflow has stalled, so only the iterations and the global route time change, and a design that was still falling slowly can keep more overflow."
+stages = ["routing"]

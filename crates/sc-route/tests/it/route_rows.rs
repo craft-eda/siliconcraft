@@ -167,6 +167,7 @@ fn check_global(g_layers: usize, cfg: Cfg, rep: &NegotiationReport, s: &Seen) ->
         (Stop::Clean, ..) => "clean",
         (Stop::NoNet, ..) => "no_net",
         (Stop::Bound, Some(sc_route::MainEnd::Threshold), 0) => "share",
+        (Stop::Stall, ..) => "stall",
         (Stop::Bound, ..) => "limit",
     };
     assert_eq!(s.stops, [code]);

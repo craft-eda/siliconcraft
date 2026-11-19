@@ -69,6 +69,19 @@ sc_api::knobs! {
         /// 2010, p. 1934); a share keeps the threshold the same measure on every grid. Proposed:
         /// our own value, see the global routing page.
         main_overflow_share: f64 = 0.0002, range(0.0, 1.0), proposed, experimental, semantic;
+        /// The window of the stall rule of the main stage, in iterations: the stage ends when
+        /// the least overflow seen fell by less than `route.global.stall_share` over the last
+        /// window. 0 switches the rule off. NTHU-Route 2.0 has no such rule (TCAD 2010, p.
+        /// 1934). Proposed: our own value, see the global routing page.
+        stall_window: i64 = 8, range(0, 1000), proposed, experimental, semantic;
+        /// The share of the least overflow at the start of the window by which it must fall
+        /// over `route.global.stall_window` iterations for the main stage to go on. Proposed:
+        /// our own value, see the global routing page.
+        stall_share: f64 = 0.01, range(0.0, 1.0), proposed, experimental, semantic;
+        /// The iterations of the refinement stage without a better state after which it ends,
+        /// 0 for none. The paper has no such rule. Proposed: our own value, see the global
+        /// routing page.
+        refine_patience: i64 = 2, range(0, 1000), proposed, experimental, semantic;
         /// The most iterations of the refinement stage, where every net on an overflowed edge is
         /// ripped up and rerouted at a cost of 1 per overflowed edge and 0 otherwise (TCAD 2010,
         /// p. 1934). The paper's order, the most overflowed edges crossed first, holds only inside a
