@@ -85,7 +85,7 @@ fn close(a: f64, b: f64) -> bool {
 
 #[test]
 fn compiled_inv_power_equals_liberty() {
-    use sc_db::library::{FnVar, Function, TableVar};
+    use sc_db::library::{FnVar, Function, LeakageState, TableVar};
     let dir = sc_testdata::sky130_hd();
     let bytes = std::fs::read(dir.join("sky130_fd_sc_hd__tt_025C_1v80.lib")).unwrap();
     let src = sc_liberty::read(&bytes, "sky130.lib").unwrap().0;
@@ -104,21 +104,23 @@ fn compiled_inv_power_equals_liberty() {
     // The library is in nW: the value is the file's, unchanged.
     assert_eq!(m.leakage_nw, Some(0.005_326_682_0));
     let a = u16::try_from(m.pins.iter().position(|p| p.name == "A").unwrap()).unwrap();
-    let states: Vec<(Function, f64)> = vec![
-        (
-            Function::TruthTable {
+    let states: Vec<LeakageState> = vec![
+        LeakageState {
+            when: Function::TruthTable {
                 vars: vec![FnVar::Pin(a)],
                 bits: 0b10,
             },
-            0.010_457_5,
-        ),
-        (
-            Function::TruthTable {
+            value_nw: 0.010_457_5,
+            pg_pin: None,
+        },
+        LeakageState {
+            when: Function::TruthTable {
                 vars: vec![FnVar::Pin(a)],
                 bits: 0b01,
             },
-            0.000_195_8,
-        ),
+            value_nw: 0.000_195_8,
+            pg_pin: None,
+        },
     ];
     assert_eq!(m.leakage_states, states);
     assert_eq!(m.leakage_states.len(), cell.leakage.len());
@@ -181,7 +183,7 @@ fn sky130_diagnostics() {
         ("LEF0003", Note, 7),
         ("LEF0011", Note, 1),
         ("LEF0012", Note, 1),
-        ("LIB0005", Note, 41),
+        ("LIB0005", Note, 40),
     ]
     .map(|(c, s, n)| (c.to_owned(), s, n))
     .to_vec();
@@ -545,8 +547,10 @@ fn sky130_thresholds_and_units_are_read() {
 
 /// The body digest for the default knobs and the tool version `test`. It changes when the
 /// fits, the readers or the model change in any bit, including a different `ln` or `pow` on
-/// another host. Update it only after checking why the output changed.
-const SKY130_BODY_DIGEST: &str = "76996c2b99bbc3f23dca7ed90cf15fbd1fdb5625743fe4411d0f90ce49d8889e";
+/// another host. Update it only after checking why the output changed. It changed with the
+/// supply pin of the power groups (the format of the library) and with the default cell
+/// leakage, which the build applies to a cell that gives none.
+const SKY130_BODY_DIGEST: &str = "ca01a18888eb49f2127c8d71e9e4480989e08eac6e22cf12db402b7b3c7bfdf4";
 
 #[test]
 fn sky130_body_digest_is_pinned() {

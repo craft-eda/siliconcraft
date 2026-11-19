@@ -449,13 +449,28 @@ pub struct Master {
     pub io: Option<super::io::MasterIo>,
     /// The `ORIGIN` and the `FOREIGN` structure of the macro.
     pub frame: MasterFrame,
-    /// The leakage of the cell in nW (`cell_leakage_power`), which holds for the states no
-    /// entry of `leakage_states` covers. `None` when the cell gives none: not zero.
+    /// The leakage of the cell in nW (`cell_leakage_power`, or the `default_cell_leakage_power`
+    /// of the library when the cell gives none or a negative value), which holds for the states
+    /// no entry of `leakage_states` covers. `None` when neither is given: not zero.
     pub leakage_nw: Option<f64>,
-    /// The state-dependent leakage (`leakage_power` groups) in nW: the condition (`when`) as a
-    /// function of the pins of the cell, and the value while it holds. In file order; the
-    /// conditions may overlap and need not cover every state. Empty when the cell has none.
-    pub leakage_states: Vec<(Function, f64)>,
+    /// The state-dependent leakage (`leakage_power` groups): the condition (`when`) as a
+    /// function of the pins of the cell, the value in nW while it holds, and the supply pin it
+    /// is drawn from. In file order; the conditions need not cover every state. Empty when the
+    /// cell has none.
+    pub leakage_states: Vec<LeakageState>,
+}
+
+/// One `leakage_power` group of a cell.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
+pub struct LeakageState {
+    /// The state condition (`when`) as a function of the pins of the cell. A group without
+    /// `when` is the constant true function.
+    pub when: Function,
+    /// The leakage in nW while the condition holds.
+    pub value_nw: f64,
+    /// The supply pin the leakage is drawn from (`related_pg_pin`), as a pin index of the
+    /// master. `None` when the group names none.
+    pub pg_pin: Option<u16>,
 }
 
 /// A bus port of a cell: the order of its bits as the Liberty `type` group declares it.
@@ -551,6 +566,9 @@ pub struct InternalPowerArc {
     pub related: Vec<u16>,
     /// The state condition (`when`) as a function of the pins of the cell, if given.
     pub when: Option<Function>,
+    /// The supply pin the power is drawn from (`related_pg_pin`), as a pin index of the master.
+    /// `None` when the group names none.
+    pub pg_pin: Option<u16>,
     /// The energy of a rising transition of the pin in fJ (`rise_power`, or `power`).
     pub rise: Option<Table>,
     /// The energy of a falling transition of the pin in fJ (`fall_power`, or `power`).

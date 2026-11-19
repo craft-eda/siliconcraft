@@ -396,6 +396,19 @@ pub const LB0121: Code = Code::warning("LB0121");
 /// A `leakage_power` group has a `mode` and is not used (note).
 pub const LB0122: Code = Code::note("LB0122");
 
+/// An `internal_power` group has the table of one edge only (warning).
+pub const LB0123: Code = Code::warning("LB0123");
+
+/// Two `leakage_power` groups of one supply pin hold in a common state (warning).
+pub const LB0124: Code = Code::warning("LB0124");
+
+/// A `related_pg_pin` is not a pin of the macro; the group is kept under an unknown rail
+/// (warning).
+pub const LB0125: Code = Code::warning("LB0125");
+
+/// Cells took the `default_cell_leakage_power` of the library (note).
+pub const LB0126: Code = Code::note("LB0126");
+
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -1383,6 +1396,46 @@ pub const CODES: &[CodeInfo] = &[
                       The message names the cell; the count of groups is in the payload. \
                       Severity: note.",
     },
+    CodeInfo {
+        code: LB0123,
+        summary: "internal power group with one edge table",
+        explanation: "An `internal_power` group has `rise_power` or `fall_power` but not \
+                      both. The reference requires both: a group with a `fall_power` must \
+                      have a `rise_power` and the other way round (Reference Manual R-2020.09, \
+                      p306; User Guide Volume 1, p330 and p333). The group is stored with the \
+                      table of the missing edge empty, and the power analysis takes the energy \
+                      of that edge as 0. The message names the cell, the pin and the missing \
+                      table. Severity: warning.",
+    },
+    CodeInfo {
+        code: LB0124,
+        summary: "leakage groups of one supply pin overlap",
+        explanation: "Two `leakage_power` groups with the same `related_pg_pin` (or both \
+                      without one) have `when` conditions that hold in a common state. The \
+                      reference requires exclusive conditions (User Guide Volume 1, R-2020.09, \
+                      p306). Both groups are stored and the power analysis takes the first \
+                      group, in file order, that holds. The message names the cell, the first \
+                      pair of conditions and the number of overlapping pairs. \
+                      Severity: warning.",
+    },
+    CodeInfo {
+        code: LB0125,
+        summary: "related_pg_pin is not a pin of the macro",
+        explanation: "The `related_pg_pin` of a `leakage_power` or `internal_power` group is \
+                      not a pin of the macro, for example because the LEF has no supply pins. \
+                      The group is stored under an unknown rail (no supply pin) and its power \
+                      is kept; the power analysis sums it with the groups of no rail. The \
+                      message names the cell, the group and the supply pin. \
+                      Severity: warning.",
+    },
+    CodeInfo {
+        code: LB0126,
+        summary: "cells took the default leakage of the library",
+        explanation: "A cell has no `cell_leakage_power`, or a negative one, and takes the \
+                      `default_cell_leakage_power` of the library (User Guide Volume 1, \
+                      R-2020.09, p304 and p307). The message names the first such cell of the \
+                      file; the count of cells is in the payload. Severity: note.",
+    },
 ];
 
 #[cfg(test)]
@@ -1398,9 +1451,9 @@ mod tests {
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        // LB0001 to LB0122 with no gap, except the retired `LB0111`.
-        assert_eq!(CODES.len(), 121);
-        for n in (1..=122).filter(|&n| n != 111) {
+        // LB0001 to LB0126 with no gap, except the retired `LB0111`.
+        assert_eq!(CODES.len(), 125);
+        for n in (1..=126).filter(|&n| n != 111) {
             assert!(
                 seen.contains(&format!("LB{n:04}")),
                 "LB{n:04} not registered"

@@ -139,24 +139,36 @@ thickness is not negative.
 
 `Library.nom_voltage_v` is the supply voltage of the library in volts (`nom_voltage` times the
 `voltage_unit`), `None` when the library gives none. Nothing assumes a voltage. `Master.leakage_nw`
-is the `cell_leakage_power` in nW, `None` when the cell gives none (not zero).
-`Master.leakage_states` has one entry per `leakage_power` group, in file order: the `when` condition
-as a `Function` over the pins of the cell (inputs and outputs) and the value in nW. A group without
-`when` is the constant true function. The entries may overlap and need not cover every state; the
-reader of the library decides what the uncovered states take. `related_pg_pin` is not stored. A
-`leakage_power` group with a `mode` holds for one mode of the cell and is not stored (`LB0122`).
+is the `cell_leakage_power` in nW. When the cell gives none, or a negative value, it is the
+`default_cell_leakage_power` of the Liberty file (Liberty User Guide Volume 1, R-2020.09, p304 and
+p307). It is `None` when neither is given (not zero).
+`Master.leakage_states` has one `LeakageState` per `leakage_power` group, in file order: `when`, the
+condition as a `Function` over the pins of the cell (inputs and outputs), `value_nw`, the value in
+nW, and `pg_pin`, the supply pin the group names in `related_pg_pin` as a pin index of the master
+(`None` when it names none). A group without `when` is the constant true function. The entries need
+not cover every state; the reader of the library decides what the uncovered states take. The
+conditions of the groups of one supply pin must be exclusive (User Guide p306); the build warns of
+an overlap (`LB0124`) and keeps the groups as they are. A `leakage_power` group with a `mode` holds
+for one mode of the cell and is not stored (`LB0122`). A group whose `related_pg_pin` is not a pin of
+the master (a LEF without supply pins) is stored with `pg_pin` `None`, as a group of an unknown
+rail, and the build warns (`LB0125`): power data is never dropped for a missing supply pin. A cell
+that took the `default_cell_leakage_power` is counted in a note (`LB0126`).
 
 `MasterPin.internal` has one `InternalPowerArc` per `internal_power` group, in file order: `related`
 (the related pins of the group as a list of pin indices, in file order and without repeats; empty when
 the group has no `related_pin`, as for an input pin or an output whose power is not tied to one
-input), `when` as a `Function`, and the energy per transition in fJ for a rising (`rise`) and a falling
-(`fall`) transition of the pin. A group with several related pins is one entry with one table, never
+input), `when` as a `Function`, `pg_pin` (the `related_pg_pin` of the group as a pin index of the
+master, `None` when it names none), and the energy per transition in fJ for a rising (`rise`) and a
+falling (`fall`) transition of the pin. A group with only one of the two tables keeps the other as
+`None`: the reference requires both (Liberty Reference Manual R-2020.09, p306, User Guide p330 and
+p333), the build warns (`LB0123`) and the reader of the library takes the energy of the missing edge as 0. A group with several related pins is one entry with one table, never
 one copy per pin. A `power` table, which holds for both edges, is stored as the same table in both. A
 group with no table is not stored; a group whose related pins are all unknown is not stored either
 (`LB0115`).
 
 The rule for combining the entries of a pin: a group counts once per transition of the pin, whatever
-the number of its related pins. The energy of a transition is the table of the group (read at the input
+the number of its related pins, and the groups of different supply pins add up (Reference Manual
+p301 to p304: the power is given per power and ground pin). The energy of a transition is the table of the group (read at the input
 slew and the output load) and the transitions of the pin are counted once for all the groups that
 hold: the group is weighted by the share of the output transitions it causes, not once for each
 related pin. The reader of the library decides how the shares and the `when` conditions are

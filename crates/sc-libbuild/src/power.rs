@@ -9,14 +9,14 @@
 use std::collections::{HashMap, HashSet};
 
 use sc_api::diag::Code;
-use sc_db::library::{FnVar, Function, InternalPowerArc, Master, Table, TableVar};
+use sc_db::library::{FnVar, Function, InternalPowerArc, LeakageState, Master, Table, TableVar};
 use sc_format::Span;
 use sc_liberty::{Cell, Library, Pin, Table as LibTable, Template, expr};
 use sc_text::num::Num;
 
 use crate::codes::{
     LB0007, LB0030, LB0094, LB0108, LB0109, LB0110, LB0112, LB0113, LB0114, LB0115, LB0116, LB0117,
-    LB0118, LB0119, LB0120, LB0121, LB0122,
+    LB0118, LB0119, LB0120, LB0121, LB0122, LB0123, LB0124, LB0125, LB0126,
 };
 use crate::ctx::Ctx;
 use crate::function;
@@ -113,10 +113,11 @@ fn leakage_exp10(lib: &Library, file: &str, ctx: &mut Ctx) -> Option<i32> {
 /// is not usable is reported and leaves its own data out: leakage does not depend on the voltage
 /// unit, and the voltage unit does not depend on the leakage unit.
 pub(crate) fn units(lib: &Library, file: &str, lu: LibertyUnits, ctx: &mut Ctx) -> PowerUnits {
-    let has_leakage = lib
-        .cells
-        .iter()
-        .any(|c| c.cell_leakage_power.is_some() || !c.leakage.is_empty());
+    let has_leakage = lib.default_cell_leakage_power.is_some()
+        || lib
+            .cells
+            .iter()
+            .any(|c| c.cell_leakage_power.is_some() || !c.leakage.is_empty());
     let has_internal = lib
         .cells
         .iter()
@@ -183,6 +184,8 @@ struct Env<'a> {
     file: &'a str,
     lu: LibertyUnits,
     pu: PowerUnits,
+    /// The `default_cell_leakage_power` of the file in nW, if it gives one and a leakage unit.
+    default_leak_nw: Option<f64>,
 }
 
 /// The power data of one file into `masters`, and its voltage into the library's.
@@ -209,7 +212,23 @@ pub(crate) fn apply(
     masters: &mut [Master],
     ctx: &mut Ctx,
 ) {
-    let env = Env { lib, file, lu, pu };
+    let mut env = Env {
+        lib,
+        file,
+        lu,
+        pu,
+        default_leak_nw: None,
+    };
+    if let (Some(exp), Some(d)) = (pu.leakage_exp10, &lib.default_cell_leakage_power) {
+        env.default_leak_nw = finite(
+            &d.value,
+            exp,
+            "default_cell_leakage_power",
+            &env,
+            d.span,
+            ctx,
+        );
+    }
     let mut seen: HashSet<&str> = HashSet::new();
     for cell in &lib.cells {
         if !seen.insert(cell.name.as_str()) {
@@ -284,6 +303,187 @@ fn when_failure(unknown: Option<String>, msg: String) -> (Code, String) {
     }
 }
 
+/// The index of the supply pin a group names in `related_pg_pin`: `None` when it names none.
+/// A name that is not a pin of the macro (a LEF without supply pins) is `LB0125` and also gives
+/// `None`: the group is kept under an unknown rail, power data is never dropped for it.
+fn pg_pin(
+    env: &Env<'_>,
+    what: &str,
+    name: Option<&str>,
+    span: Span,
+    index: &HashMap<&str, u16>,
+    ctx: &mut Ctx,
+) -> Option<u16> {
+    let name = name?;
+    let found = index.get(name).copied();
+    if found.is_none() {
+        ctx.emit(
+            LB0125,
+            format!(
+                "{what}: related_pg_pin `{name}` is not a pin of the macro; the group is kept under an unknown rail"
+            ),
+            Some(span.loc(env.file)),
+        );
+    }
+    found
+}
+
+/// `LB0124` for a cell with two `leakage_power` groups on one supply pin that hold in a common
+/// state (User Guide Volume 1, R-2020.09, p306 requires exclusive conditions). Groups without
+/// `when` are the rest of the states and never overlap. One diagnostic per cell, for the first
+/// pair, with the number of pairs. Rails are compared by name, so two unknown rails of different
+/// names are different rails.
+fn overlap(
+    env: &Env<'_>,
+    cell: &Cell,
+    states: &[LeakageState],
+    texts: &[Option<&str>],
+    rails: &[Option<&str>],
+    ctx: &mut Ctx,
+) {
+    let mut first: Option<(usize, usize)> = None;
+    let mut pairs = 0_usize;
+    for i in 0..states.len() {
+        for j in i + 1..states.len() {
+            if texts[i].is_none() || texts[j].is_none() || rails[i] != rails[j] {
+                continue;
+            }
+            let mut vars = fn_vars(&states[i].when);
+            for v in fn_vars(&states[j].when) {
+                if !vars.contains(&v) {
+                    vars.push(v);
+                }
+            }
+            let (Some(a), Some(b)) = (
+                function::simulate(&states[i].when, &vars),
+                function::simulate(&states[j].when, &vars),
+            ) else {
+                continue;
+            };
+            if a.iter().zip(&b).any(|(x, y)| x & y != 0) {
+                pairs += 1;
+                first.get_or_insert((i, j));
+            }
+        }
+    }
+    if let Some((i, j)) = first {
+        ctx.emit(
+            LB0124,
+            format!(
+                "cell {}: the leakage_power groups `when : \"{}\"` and `when : \"{}\"` hold in a common state ({pairs} overlapping pairs); the first group that holds is used",
+                cell.name,
+                texts[i].unwrap_or(""),
+                texts[j].unwrap_or("")
+            ),
+            Some(cell.span.loc(env.file)),
+        );
+    }
+}
+
+/// The variables of a function.
+fn fn_vars(f: &Function) -> Vec<FnVar> {
+    match f {
+        Function::TruthTable { vars, .. } => vars.clone(),
+        Function::Aig(a) => a.vars.clone(),
+    }
+}
+
+/// The cell leakage in nW and the stored `leakage_power` groups of a cell, with `exp` the
+/// exponent of ten of the leakage unit.
+fn cell_leakage(
+    env: &Env<'_>,
+    cell: &Cell,
+    exp: i32,
+    index: &HashMap<&str, u16>,
+    ctx: &mut Ctx,
+) -> (Option<f64>, Vec<LeakageState>) {
+    let mut states: Vec<LeakageState> = Vec::new();
+    // The `when` text of each stored group, for the overlap check.
+    let mut texts: Vec<Option<&str>> = Vec::new();
+    // The supply pin name of each stored group, as the file gives it.
+    let mut rails: Vec<Option<&str>> = Vec::new();
+    let at = |what: &str| format!("cell {}: {what}", cell.name);
+    // A missing or negative cell value is the default of the library (User Guide Volume 1,
+    // R-2020.09, p304 and p307).
+    let mut leakage_nw = cell
+        .cell_leakage_power
+        .as_ref()
+        .and_then(|n| finite(n, exp, &at("cell_leakage_power"), env, cell.span, ctx))
+        .filter(|v| *v >= 0.0);
+    if leakage_nw.is_none()
+        && let Some(d) = env.default_leak_nw
+    {
+        leakage_nw = Some(d);
+        // One note per file; the count is the number of cells that took the default.
+        ctx.fold(
+            LB0126,
+            env.file,
+            &format!(
+                "cell {}: no cell_leakage_power, the default_cell_leakage_power of the library is used",
+                cell.name
+            ),
+            Some(cell.span.loc(env.file)),
+        );
+    }
+    for g in &cell.leakage {
+        if g.has_mode {
+            ctx.fold(
+                LB0122,
+                &cell.name,
+                &format!(
+                    "cell {}: a leakage_power group has a mode and is not used",
+                    cell.name
+                ),
+                Some(cell.span.loc(env.file)),
+            );
+            continue;
+        }
+        let Some(v) = finite(
+            &g.value,
+            exp,
+            &at("leakage_power value"),
+            env,
+            cell.span,
+            ctx,
+        ) else {
+            continue;
+        };
+        let group = match &g.when {
+            Some(w) => at(&format!("leakage_power `when : \"{w}\"`")),
+            None => at("leakage_power"),
+        };
+        let pg_pin = pg_pin(
+            env,
+            &group,
+            g.related_pg_pin.as_deref(),
+            cell.span,
+            index,
+            ctx,
+        );
+        let f = match &g.when {
+            // A group without `when` holds in every state.
+            None => Function::TruthTable {
+                vars: Vec::new(),
+                bits: 1,
+            },
+            Some(w) => match when(env, w, cell.span, &at("leakage_power"), index, ctx) {
+                Some(f) => f,
+                None => continue,
+            },
+        };
+        states.push(LeakageState {
+            when: f,
+            value_nw: v,
+            pg_pin,
+        });
+        texts.push(g.when.as_deref());
+        rails.push(g.related_pg_pin.as_deref());
+    }
+    overlap(env, cell, &states, &texts, &rails, ctx);
+
+    (leakage_nw, states)
+}
+
 fn cell_power(env: &Env<'_>, cell: &Cell, m: &mut Master, ctx: &mut Ctx) {
     let index: HashMap<&str, u16> = m
         .pins
@@ -291,51 +491,10 @@ fn cell_power(env: &Env<'_>, cell: &Cell, m: &mut Master, ctx: &mut Ctx) {
         .enumerate()
         .filter_map(|(i, p)| Some((p.name.as_str(), u16::try_from(i).ok()?)))
         .collect();
-    let mut leakage_nw = None;
-    let mut states = Vec::new();
-    if let Some(exp) = env.pu.leakage_exp10 {
-        let at = |what: &str| format!("cell {}: {what}", cell.name);
-        leakage_nw = cell
-            .cell_leakage_power
-            .as_ref()
-            .and_then(|n| finite(n, exp, &at("cell_leakage_power"), env, cell.span, ctx));
-        for g in &cell.leakage {
-            if g.has_mode {
-                ctx.fold(
-                    LB0122,
-                    &cell.name,
-                    &format!(
-                        "cell {}: a leakage_power group has a mode and is not used",
-                        cell.name
-                    ),
-                    Some(cell.span.loc(env.file)),
-                );
-                continue;
-            }
-            let Some(v) = finite(
-                &g.value,
-                exp,
-                &at("leakage_power value"),
-                env,
-                cell.span,
-                ctx,
-            ) else {
-                continue;
-            };
-            let f = match &g.when {
-                // A group without `when` holds in every state.
-                None => Function::TruthTable {
-                    vars: Vec::new(),
-                    bits: 1,
-                },
-                Some(w) => match when(env, w, cell.span, &at("leakage_power"), &index, ctx) {
-                    Some(f) => f,
-                    None => continue,
-                },
-            };
-            states.push((f, v));
-        }
-    }
+    let (leakage_nw, states) = match env.pu.leakage_exp10 {
+        Some(exp) => cell_leakage(env, cell, exp, &index, ctx),
+        None => (None, Vec::new()),
+    };
     m.leakage_nw = leakage_nw;
     m.leakage_states = states;
     let mut internal: Vec<(usize, Vec<InternalPowerArc>)> = Vec::new();
@@ -422,6 +581,27 @@ fn pin_internal(
             Some(t) => (Some(t.clone()), Some(t)),
             None => (rise, fall),
         };
+        // The reference requires both edges (Reference Manual R-2020.09, p306; User Guide
+        // Volume 1, p330 and p333). The group is kept with the missing edge empty.
+        if let Some(missing) = match (&rise, &fall) {
+            (Some(_), None) => Some("fall_power"),
+            (None, Some(_)) => Some("rise_power"),
+            _ => None,
+        } {
+            ctx.emit(
+                LB0123,
+                format!("{what} has no {missing} next to its other edge table; the energy of the missing edge is taken as 0"),
+                Some(ip.span.loc(env.file)),
+            );
+        }
+        let pg_pin = pg_pin(
+            env,
+            &what,
+            ip.related_pg_pin.as_deref(),
+            ip.span,
+            index,
+            ctx,
+        );
         // A group counts once per output transition, whatever number of related pins it has.
         let mut related: Vec<u16> = Vec::new();
         for r in &ip.related_pin {
@@ -443,6 +623,7 @@ fn pin_internal(
         out.push(InternalPowerArc {
             related,
             when: cond,
+            pg_pin,
             rise,
             fall,
         });
@@ -708,9 +889,11 @@ mod tests {
         assert!(d.is_empty(), "{d:?}");
         assert_eq!(volts, Some(1.8));
         assert_eq!(m.leakage_nw, Some(0.5));
-        let [(f0, v0), (f1, v1)] = &m.leakage_states[..] else {
+        let [s0, s1] = &m.leakage_states[..] else {
             panic!("{:?}", m.leakage_states);
         };
+        let (f0, v0, f1, v1) = (&s0.when, &s0.value_nw, &s1.when, &s1.value_nw);
+        assert_eq!((s0.pg_pin, s1.pg_pin), (None, None));
         assert_eq!(
             *f0,
             Function::TruthTable {
@@ -874,10 +1057,10 @@ mod tests {
         assert!(d[0].message.contains("cell inv"), "{}", d[0].message);
         assert!(d[0].message.contains("2 occurrences"), "{}", d[0].message);
         // Only the group without a mode is stored.
-        let [(_, v)] = &m.leakage_states[..] else {
+        let [s] = &m.leakage_states[..] else {
             panic!("{:?}", m.leakage_states);
         };
-        assert!((v - 2.0).abs() < 1e-12, "{v}");
+        assert!((s.value_nw - 2.0).abs() < 1e-12, "{}", s.value_nw);
         assert_eq!(m.leakage_nw, Some(0.5));
     }
 
@@ -1129,14 +1312,185 @@ mod tests {
         assert!(d.is_empty(), "{d:?}");
         assert_eq!(
             m.leakage_states,
-            [(
-                Function::TruthTable {
+            [LeakageState {
+                when: Function::TruthTable {
                     vars: Vec::new(),
                     bits: 1
                 },
-                3.0
-            )]
+                value_nw: 3.0,
+                pg_pin: None,
+            }]
         );
+    }
+
+    const LEF_PG: &str = "MACRO inv\n CLASS CORE ;\n SIZE 1 BY 2 ;\n PIN A\n DIRECTION INPUT ;\n USE SIGNAL ;\n END A\n PIN Y\n DIRECTION OUTPUT ;\n USE SIGNAL ;\n END Y\n PIN VDD\n DIRECTION INOUT ;\n USE POWER ;\n END VDD\n PIN VSS\n DIRECTION INOUT ;\n USE GROUND ;\n END VSS\nEND inv\n";
+
+    /// `related_pg_pin` of leakage and internal power groups is stored as the index of the pin of
+    /// the master (the pins are sorted by name: A, VDD, VSS, Y).
+    #[test]
+    fn related_pg_pin_is_stored_as_a_pin_index() {
+        let y_power = "internal_power () { related_pin : \"A\"; related_pg_pin : VSS; rise_power (pw) { values (\"1, 2\", \"3, 4\"); } fall_power (pw) { values (\"5, 6\", \"7, 8\"); } } \
+                       internal_power () { related_pin : \"A\"; rise_power (pw) { values (\"1, 2\", \"3, 4\"); } fall_power (pw) { values (\"5, 6\", \"7, 8\"); } }";
+        let body = format!(
+            "{TPL}\ncell (inv) {{ cell_leakage_power : 0.5; leakage_power () {{ when : \"A\"; value : 2; related_pg_pin : VDD; }} leakage_power () {{ when : \"A\"; value : 1; related_pg_pin : VSS; }} leakage_power () {{ when : \"!A\"; value : 4; }} pin (A) {{ direction : input; capacitance : 0.002; }} pin (Y) {{ direction : output; function : \"!A\"; {y_power} }} pg_pin (VDD) {{ pg_type : primary_power; }} pg_pin (VSS) {{ pg_type : primary_ground; }} }}"
+        );
+        let (m, _, d) = run_lef(LEF_PG, HEAD, &body);
+        assert!(d.is_empty(), "{d:?}");
+        let pg: Vec<Option<u16>> = m.leakage_states.iter().map(|s| s.pg_pin).collect();
+        assert_eq!(pg, [Some(1), Some(2), None]);
+        let y = m.pins.iter().find(|p| p.name == "Y").unwrap();
+        let pg: Vec<Option<u16>> = y.internal.iter().map(|a| a.pg_pin).collect();
+        assert_eq!(pg, [Some(2), None]);
+    }
+
+    /// A `related_pg_pin` that is not a pin of the macro (a LEF without supply pins) is `LB0125`
+    /// naming the cell, the group and the pg pin. The group is stored under an unknown rail:
+    /// power data is never dropped for a missing supply pin.
+    #[test]
+    fn an_unknown_related_pg_pin_is_lb0125_and_the_group_is_kept_without_a_rail() {
+        let ip = "internal_power () { related_pin : \"A\"; related_pg_pin : VDDX; rise_power (pw) { values (\"1, 2\", \"3, 4\"); } fall_power (pw) { values (\"5, 6\", \"7, 8\"); } }";
+        let body = format!(
+            "{TPL}\ncell (inv) {{ leakage_power () {{ when : \"A\"; value : 2; related_pg_pin : VDD; }} leakage_power () {{ when : \"!A\"; value : 3; }} pin (A) {{ direction : input; capacitance : 0.002; }} pin (Y) {{ direction : output; function : \"!A\"; {ip} }} }}"
+        );
+        let (m, _, d) = run(HEAD, &body);
+        assert_eq!(codes(&d), ["LB0125", "LB0125"], "{d:?}");
+        assert_eq!(d[0].severity(), Severity::Warning);
+        let msg = &d[0].message;
+        assert!(
+            msg.contains("cell inv") && msg.contains("leakage_power"),
+            "{msg}"
+        );
+        assert!(
+            msg.contains("when : \"A\"") && msg.contains("`VDD`"),
+            "{msg}"
+        );
+        let msg = &d[1].message;
+        assert!(msg.contains("cell inv") && msg.contains("pin Y"), "{msg}");
+        assert!(
+            msg.contains("internal_power") && msg.contains("`VDDX`"),
+            "{msg}"
+        );
+        // Both groups are stored, with no supply pin.
+        let v: Vec<(f64, Option<u16>)> = m
+            .leakage_states
+            .iter()
+            .map(|s| (s.value_nw, s.pg_pin))
+            .collect();
+        assert_eq!(v, [(2.0, None), (3.0, None)]);
+        let [arc] = &m.pins[1].internal[..] else {
+            panic!("{:?}", m.pins[1].internal);
+        };
+        assert_eq!(arc.pg_pin, None);
+        assert!(arc.rise.is_some() && arc.fall.is_some());
+    }
+
+    /// Two unknown rails with different names are different rails: no `LB0124` between them.
+    #[test]
+    fn groups_of_two_unknown_rails_do_not_overlap() {
+        let body = cell(
+            "leakage_power () { when : \"A\"; value : 2; related_pg_pin : VDD; } leakage_power () { when : \"A\"; value : 1; related_pg_pin : VSS; }",
+        );
+        let (m, _, d) = run(HEAD, &body);
+        assert_eq!(codes(&d), ["LB0125", "LB0125"], "{d:?}");
+        assert_eq!(m.leakage_states.len(), 2);
+    }
+
+    /// A group with `rise_power` only (or `fall_power` only) is stored with the other edge empty
+    /// and gets `LB0123` naming the cell, the pin and the missing table.
+    #[test]
+    fn a_group_with_one_edge_is_lb0123_and_keeps_the_missing_edge_empty() {
+        let rise = "internal_power () { related_pin : \"A\"; rise_power (pw) { values (\"1, 2\", \"3, 4\"); } }";
+        let fall = "internal_power () { related_pin : \"A\"; fall_power (pw) { values (\"1, 2\", \"3, 4\"); } }";
+        for (group, missing, kept) in [(rise, "fall_power", true), (fall, "rise_power", false)] {
+            let body = format!(
+                "{TPL}\ncell (inv) {{ pin (A) {{ direction : input; capacitance : 0.002; }} pin (Y) {{ direction : output; function : \"!A\"; {group} }} }}"
+            );
+            let (m, _, d) = run(HEAD, &body);
+            assert_eq!(codes(&d), ["LB0123"], "{d:?}");
+            assert_eq!(d[0].severity(), Severity::Warning);
+            let msg = &d[0].message;
+            assert!(msg.contains("cell inv") && msg.contains("pin Y"), "{msg}");
+            assert!(msg.contains(&format!("no {missing}")), "{msg}");
+            let [arc] = &m.pins[1].internal[..] else {
+                panic!("{:?}", m.pins[1].internal);
+            };
+            assert_eq!((arc.rise.is_some(), arc.fall.is_some()), (kept, !kept));
+        }
+        // A `power` table holds for both edges and is not reported.
+        let body = format!(
+            "{TPL}\ncell (inv) {{ pin (A) {{ direction : input; capacitance : 0.002; }} pin (Y) {{ direction : output; function : \"!A\"; internal_power () {{ related_pin : \"A\"; power (pw) {{ values (\"1, 2\", \"3, 4\"); }} }} }} }}"
+        );
+        let (_, _, d) = run(HEAD, &body);
+        assert!(d.is_empty(), "{d:?}");
+    }
+
+    /// Overlapping conditions of one supply pin are `LB0124`; the same condition on two supply
+    /// pins is not an overlap.
+    #[test]
+    fn overlapping_leakage_conditions_are_lb0124_per_supply_pin() {
+        let pins = "pin (A) { direction : input; capacitance : 0.002; } pin (Y) { direction : output; function : \"!A\"; }";
+        let cell_with = |groups: &str| {
+            format!(
+                "cell (inv) {{ {groups} {pins} pg_pin (VDD) {{ pg_type : primary_power; }} pg_pin (VSS) {{ pg_type : primary_ground; }} }}"
+            )
+        };
+        // `A` and `A & Y` hold together when A and Y are 1.
+        let body = cell_with(
+            "leakage_power () { when : \"A\"; value : 7; } leakage_power () { when : \"A & Y\"; value : 100; }",
+        );
+        let (m, _, d) = run_lef(LEF_PG, HEAD, &body);
+        assert_eq!(codes(&d), ["LB0124"], "{d:?}");
+        assert_eq!(d[0].severity(), Severity::Warning);
+        let msg = &d[0].message;
+        assert!(msg.contains("cell inv"), "{msg}");
+        assert!(
+            msg.contains("`when : \"A\"`") && msg.contains("`when : \"A & Y\"`"),
+            "{msg}"
+        );
+        assert!(msg.contains("1 overlapping pairs"), "{msg}");
+        // Both groups are stored as they are.
+        assert_eq!(m.leakage_states.len(), 2);
+        // The same condition on VDD and on VSS is two rails, not an overlap.
+        let body = cell_with(
+            "leakage_power () { when : \"A\"; value : 7; related_pg_pin : VDD; } leakage_power () { when : \"A\"; value : 1; related_pg_pin : VSS; }",
+        );
+        let (_, _, d) = run_lef(LEF_PG, HEAD, &body);
+        assert!(d.is_empty(), "{d:?}");
+        // Exclusive conditions, and a group without `when`, do not overlap.
+        let body = cell_with(
+            "leakage_power () { when : \"A\"; value : 7; } leakage_power () { when : \"!A\"; value : 1; } leakage_power () { value : 3; }",
+        );
+        let (_, _, d) = run_lef(LEF_PG, HEAD, &body);
+        assert!(d.is_empty(), "{d:?}");
+    }
+
+    /// The `default_cell_leakage_power` of the file is the cell value of a cell that gives none or a
+    /// negative one (User Guide p304, p307); a cell value of zero or more stays.
+    #[test]
+    fn default_cell_leakage_power_serves_a_missing_or_negative_cell_value() {
+        let head = format!("{HEAD} default_cell_leakage_power : 0.75;");
+        let (m, _, d) = run(&head, &cell(""));
+        assert_eq!(codes(&d), ["LB0126"], "{d:?}");
+        assert_eq!(d[0].severity(), Severity::Note);
+        assert!(d[0].message.contains("cell inv"), "{}", d[0].message);
+        assert_eq!(m.leakage_nw, Some(0.75));
+        let (m, _, d) = run(&head, &cell("cell_leakage_power : -1;"));
+        assert_eq!(codes(&d), ["LB0126"], "{d:?}");
+        assert_eq!(m.leakage_nw, Some(0.75));
+        // A cell with its own value takes no default and gives no note.
+        let (m, _, d) = run(&head, &cell("cell_leakage_power : 0;"));
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(m.leakage_nw, Some(0.0));
+        let (m, _, d) = run(&head, &cell("cell_leakage_power : 0.25;"));
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(m.leakage_nw, Some(0.25));
+        // No default and a negative value: nothing is stored, not the negative value.
+        let (m, _, _) = run(HEAD, &cell("cell_leakage_power : -1;"));
+        assert_eq!(m.leakage_nw, None);
+        // The default is in the leakage unit of the file: 100 pW is 0.1 nW.
+        let head = "time_unit : \"1ns\"; capacitive_load_unit (1, pf); leakage_power_unit : \"100pW\"; default_cell_leakage_power : 5;";
+        let (m, _, _) = run(head, &cell(""));
+        assert_eq!(m.leakage_nw, Some(0.5));
     }
 
     #[test]

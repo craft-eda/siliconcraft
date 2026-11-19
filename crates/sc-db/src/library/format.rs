@@ -923,6 +923,9 @@ fn check_master(m: &Master, lib: &Library) -> Result<(), LibraryError> {
                     return Err(invalid(format!("{af}.related: pin {r} is listed twice")));
                 }
             }
+            if a.pg_pin.is_some_and(|g| usize::from(g) >= pins) {
+                return Err(invalid(format!("{af}.pg_pin: pin index out of range")));
+            }
             check_opt_function(a.when.as_ref(), pins, has_seq, format_args!("{af}.when"))?;
             if a.rise.is_none() && a.fall.is_none() {
                 return Err(invalid(format!("{af} has neither a rise nor a fall table")));
@@ -935,10 +938,13 @@ fn check_master(m: &Master, lib: &Library) -> Result<(), LibraryError> {
         }
     }
     opt_num(m.leakage_nw, format_args!("{field}.leakage_nw"))?;
-    for (i, (f, v)) in m.leakage_states.iter().enumerate() {
+    for (i, s) in m.leakage_states.iter().enumerate() {
         let lf = format_args!("{field}.leakage_states[{i}]");
-        num(*v, format_args!("{lf}.value"))?;
-        check_function(f, pins, has_seq, lf)?;
+        num(s.value_nw, format_args!("{lf}.value"))?;
+        if s.pg_pin.is_some_and(|g| usize::from(g) >= pins) {
+            return Err(invalid(format!("{lf}.pg_pin: pin index out of range")));
+        }
+        check_function(&s.when, pins, has_seq, lf)?;
     }
     for b in &m.buses {
         if b.pins.iter().any(|&i| usize::from(i) >= pins) {
@@ -1433,6 +1439,7 @@ mod tests {
             InternalPowerArc {
                 related: vec![0],
                 when: None,
+                pg_pin: Some(0),
                 rise: Some(table()),
                 fall: Some(table()),
             },
@@ -1442,6 +1449,7 @@ mod tests {
                     vars: vec![FnVar::Pin(0)],
                     bits: 0b10,
                 }),
+                pg_pin: None,
                 rise: Some(table()),
                 fall: None,
             },
@@ -1507,20 +1515,22 @@ mod tests {
             frame: crate::library::MasterFrame::default(),
             leakage_nw: Some(0.25),
             leakage_states: vec![
-                (
-                    Function::TruthTable {
+                LeakageState {
+                    when: Function::TruthTable {
                         vars: vec![FnVar::Pin(0)],
                         bits: 0b10,
                     },
-                    0.5,
-                ),
-                (
-                    Function::TruthTable {
+                    value_nw: 0.5,
+                    pg_pin: Some(1),
+                },
+                LeakageState {
+                    when: Function::TruthTable {
                         vars: vec![FnVar::Pin(0)],
                         bits: 0b01,
                     },
-                    0.125,
-                ),
+                    value_nw: 0.125,
+                    pg_pin: None,
+                },
             ],
         }
     }
@@ -2929,24 +2939,34 @@ mod tests {
         assert_eq!(back.nom_voltage_v, Some(1.8));
         assert_eq!(back.masters[0].leakage_nw, Some(0.25));
         assert_eq!(back.masters[0].leakage_states.len(), 2);
+        assert_eq!(back.masters[0].leakage_states[0].pg_pin, Some(1));
+        assert_eq!(back.masters[0].pins[1].internal[0].pg_pin, Some(0));
         assert_eq!(back.masters[0].pins[1].internal.len(), 2);
         assert_eq!(
             back.masters[0].pins[1].internal[1].related,
             Vec::<u16>::new()
         );
-        let cases: [(Edit, &str); 8] = [
+        let cases: [(Edit, &str); 10] = [
             (|l| l.nom_voltage_v = Some(f64::NAN), "nom_voltage_v"),
             (
                 |l| l.masters[0].leakage_nw = Some(f64::INFINITY),
                 "leakage_nw",
             ),
             (
-                |l| l.masters[0].leakage_states[0].1 = f64::NAN,
+                |l| l.masters[0].leakage_states[0].value_nw = f64::NAN,
                 "leakage_states[0].value",
             ),
             (
+                |l| l.masters[0].leakage_states[0].pg_pin = Some(9),
+                "leakage_states[0].pg_pin: pin index out of range",
+            ),
+            (
+                |l| l.masters[0].pins[1].internal[0].pg_pin = Some(9),
+                "internal[0].pg_pin: pin index out of range",
+            ),
+            (
                 |l| {
-                    l.masters[0].leakage_states[1].0 = Function::TruthTable {
+                    l.masters[0].leakage_states[1].when = Function::TruthTable {
                         vars: vec![FnVar::Pin(9)],
                         bits: 0b10,
                     };
@@ -2987,17 +3007,20 @@ mod tests {
         }
     }
 
+    /// The hashes changed with the supply pin (`pg_pin`) of the leakage states and of the
+    /// internal power groups, and with `LeakageState` as a record of its own. The format version
+    /// stays 1 before the first release candidate.
     #[test]
     fn golden_bytes() {
         let bytes = encode(&lib(), [7; 32], &meta()).unwrap();
         let body = &bytes[bytes.len() - body_len(&bytes)..];
         assert_eq!(
             blake3::hash(body).to_hex().as_str(),
-            "c8504e8bd9cb00e84a3781d4e6d0c621424522d038087ca8160af2630033b23e"
+            "cd21f031ea888ecd873c4d3629ab0417523c29326360705292594c33f4210c05"
         );
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            "fbcc1c4d64a804d7c75666e8d2dd074098f5fd3e3e895793fbd871475f01b1c3"
+            "7d0cade4bd3760c338b72fe23d99b2b14a0187118f3318cc83df3cd48e660fe8"
         );
     }
 
